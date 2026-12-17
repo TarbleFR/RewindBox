@@ -131,6 +131,11 @@ void EndActiveEncodersLocked(DeviceContext *ctx) {
         ctx->boundVertexBufMask = 0u;
         ctx->boundFragmentBufMask = 0u;
         ctx->encoderUsedResMask.clear();
+        for (int st = 0; st < 2; ++st) {
+            ctx->activeRenderWriteBuffers[st].clear();
+            ctx->activeRenderDirtyFallbacks[st].clear();
+            ctx->activeRenderBindlessDirtyFallbacks[st].clear();
+        }
     }
     if (ctx->computeEnc) {
         [ctx->computeEnc endEncoding];
@@ -139,6 +144,9 @@ void EndActiveEncodersLocked(DeviceContext *ctx) {
         ctx->boundComputeReqBufMask = 0u;
         ctx->boundComputeBufMask = 0u;
         ctx->encoderUsedResMask.clear();
+        ctx->activeComputeWriteBuffers.clear();
+        ctx->activeComputeDirtyFallbacks.clear();
+        ctx->activeComputeBindlessDirtyFallbacks.clear();
     }
     if (ctx->blitEnc) {
         [ctx->blitEnc endEncoding];
@@ -2504,12 +2512,82 @@ rbx_metal_status_t rbx_metal_cmd_bind_sampler(
     }
 }
 
+static void PushUniqueU64Bounded(std::vector<uint64_t> &vec, uint64_t val) {
+    if (val == 0u || vec.size() >= 64u) return;
+    for (uint64_t existing : vec) {
+        if (existing == val) return;
+    }
+    vec.push_back(val);
+}
+
+static void PushUniqueSetHandleBounded(std::vector<std::pair<uint8_t, uint64_t>> &vec, uint8_t set, uint64_t val) {
+    if (val == 0u || vec.size() >= 128u) return;
+    for (const auto &existing : vec) {
+        if (existing.first == set && existing.second == val) return;
+    }
+    vec.emplace_back(set, val);
+}
+
+static void EraseSetHandles(std::vector<std::pair<uint8_t, uint64_t>> &vec, uint8_t set) {
+    vec.erase(
+        std::remove_if(vec.begin(), vec.end(), [set](const std::pair<uint8_t, uint64_t> &e) {
+            return e.first == set;
+        }),
+        vec.end());
+}
+
+static void MarkFallbackDirtyWriteLocked(rbx_metal::DeviceContext *ctx, uint64_t texHandle) {
+    if (!ctx || texHandle == 0u) return;
+    auto tit = ctx->textures.find(texHandle);
+    if (tit != ctx->textures.end() &&
+        tit->second.isTextureBufferFallback != 0u &&
+        tit->second.fallbackDirtyWrite == 0u) {
+        tit->second.fallbackDirtyWrite = 1u;
+        ctx->dirtyFallbackTextures.push_back(texHandle);
+    }
+}
+
+static void CommitActiveRenderWritesLocked(rbx_metal::DeviceContext *ctx) {
+    if (!ctx) return;
+    for (int st = 0; st < 2; ++st) {
+        for (uint64_t bufHandle : ctx->activeRenderWriteBuffers[st]) {
+            auto bit = ctx->buffers.find(bufHandle);
+            if (bit != ctx->buffers.end()) {
+                bit->second.writeGeneration++;
+            }
+        }
+        for (uint64_t texHandle : ctx->activeRenderDirtyFallbacks[st]) {
+            MarkFallbackDirtyWriteLocked(ctx, texHandle);
+        }
+        for (const auto &entry : ctx->activeRenderBindlessDirtyFallbacks[st]) {
+            MarkFallbackDirtyWriteLocked(ctx, entry.second);
+        }
+    }
+}
+
+static void CommitActiveComputeWritesLocked(rbx_metal::DeviceContext *ctx) {
+    if (!ctx) return;
+    for (uint64_t bufHandle : ctx->activeComputeWriteBuffers) {
+        auto bit = ctx->buffers.find(bufHandle);
+        if (bit != ctx->buffers.end()) {
+            bit->second.writeGeneration++;
+        }
+    }
+    for (uint64_t texHandle : ctx->activeComputeDirtyFallbacks) {
+        MarkFallbackDirtyWriteLocked(ctx, texHandle);
+    }
+    for (const auto &entry : ctx->activeComputeBindlessDirtyFallbacks) {
+        MarkFallbackDirtyWriteLocked(ctx, entry.second);
+    }
+}
+
 static rbx_metal_status_t BindResourceArrayBatchLocked(
     rbx_metal::DeviceContext *ctx,
     uint32_t stage,
     uint32_t buffer_slot,
     rbx_metal_resource_array_t array,
     rbx_metal_shader_t shaderHandleOverride,
+    uint8_t boundSet,
     bool deferUseResources,
     std::vector<id<MTLResource>> &outRead,
     std::vector<id<MTLResource>> &outWrite) {
@@ -2616,14 +2694,18 @@ static rbx_metal_status_t BindResourceArrayBatchLocked(
             if (fbHandle == 0u) continue;
             auto ft = ctx->textures.find(fbHandle);
             if (ft != ctx->textures.end()) {
-                rbx_metal::SyncTextureBufferIfStaleLocked(ctx, ft->second);
+                if (!deferUseResources) {
+                    rbx_metal::SyncTextureBufferIfStaleLocked(ctx, ft->second);
+                }
                 ft->second.lastActiveCmdTag = ctx->activeCmdTag;
                 ft->second.lastUsedCmdSeq = nextSeq;
-                if (rec.isImage != 0u &&
-                    ft->second.isTextureBufferFallback != 0u &&
-                    ft->second.fallbackDirtyWrite == 0u) {
-                    ft->second.fallbackDirtyWrite = 1u;
-                    ctx->dirtyFallbackTextures.push_back(fbHandle);
+                if (rec.isImage != 0u && ft->second.isTextureBufferFallback != 0u) {
+                    if (stage == RBX_METAL_STAGE_COMPUTE) {
+                        PushUniqueSetHandleBounded(ctx->activeComputeBindlessDirtyFallbacks, boundSet, fbHandle);
+                    } else {
+                        int stIdx = (stage == RBX_METAL_STAGE_VERTEX) ? 0 : 1;
+                        PushUniqueSetHandleBounded(ctx->activeRenderBindlessDirtyFallbacks[stIdx], boundSet, fbHandle);
+                    }
                 }
                 if (ft->second.sourceBufferHandle != 0u) {
                     auto sbt = ctx->buffers.find(ft->second.sourceBufferHandle);
@@ -2746,6 +2828,7 @@ rbx_metal_status_t rbx_metal_cmd_bind_resource_array(
             buffer_slot,
             array,
             0u,
+            0xFFu,
             false,
             ctx->scratchBatchRead,
             ctx->scratchBatchWrite);
@@ -2836,6 +2919,14 @@ rbx_metal_status_t rbx_metal_cmd_begin_stage_args(
         sa.usedReadRes.clear();
         sa.usedWriteRes.clear();
         sa.pendingBufferSizes.clear();
+        if (stage == RBX_METAL_STAGE_COMPUTE) {
+            ctx->activeComputeWriteBuffers.clear();
+            ctx->activeComputeDirtyFallbacks.clear();
+        } else {
+            int stIdx = (stage == RBX_METAL_STAGE_VERTEX) ? 0 : 1;
+            ctx->activeRenderWriteBuffers[stIdx].clear();
+            ctx->activeRenderDirtyFallbacks[stIdx].clear();
+        }
         for (uint32_t s = 0u; s < 4u; ++s) {
             sa.setBuf[s] = nil;
             sa.setOff[s] = 0u;
@@ -2922,7 +3013,8 @@ static bool IsValidStageArgSlot(
     uint32_t set,
     uint32_t arg_id,
     uint8_t expected_kind,
-    uint8_t *outTexType = nullptr) {
+    uint8_t *outTexType = nullptr,
+    uint8_t *outWritable = nullptr) {
     if (!ctx || set >= 4u || sa.shaderHandle == 0u || !sa.setUsed[set] || !sa.setEnc[set]) return false;
     auto sit = ctx->shaders.find(sa.shaderHandle);
     if (sit == ctx->shaders.end()) return false;
@@ -2930,6 +3022,10 @@ static bool IsValidStageArgSlot(
     if (arg_id < kinds.size()) {
         if (kinds[arg_id] == expected_kind) {
             if (outTexType) *outTexType = sit->second.setSlotTexType[set][arg_id];
+            if (outWritable) {
+                const auto &wr = sit->second.setSlotWritable[set];
+                *outWritable = (arg_id < wr.size()) ? wr[arg_id] : ((set == 1u || set == 3u) ? 1u : 0u);
+            }
             return true;
         }
         return false;
@@ -2986,7 +3082,9 @@ rbx_metal_status_t rbx_metal_cmd_set_stage_arg_buffer(
         std::lock_guard<std::mutex> lock(ctx->mutex);
 
         auto &sa = ctx->activeStageArgs[stage];
-        if (!IsValidStageArgSlot(ctx, sa, set, arg_id, 0u)) return RBX_METAL_OK;
+        uint8_t slotWritable = 0u;
+        if (!IsValidStageArgSlot(ctx, sa, set, arg_id, 0u, nullptr, &slotWritable)) return RBX_METAL_OK;
+        bool isWritableBuf = (set == 1u && slotWritable != 0u);
 
         id<MTLBuffer> mtlBuf = ctx->zeroBuffer;
         NSUInteger effOffset = 0u;
@@ -2998,14 +3096,19 @@ rbx_metal_status_t rbx_metal_cmd_set_stage_arg_buffer(
                 effOffset = static_cast<NSUInteger>(offset);
                 bit->second.lastActiveCmdTag = ctx->activeCmdTag;
                 bit->second.lastUsedCmdSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
-                if (set == 1u) {
-                    bit->second.writeGeneration++;
+                if (isWritableBuf) {
+                    if (stage == RBX_METAL_STAGE_COMPUTE) {
+                        PushUniqueU64Bounded(ctx->activeComputeWriteBuffers, buffer);
+                    } else {
+                        int stIdx = (stage == RBX_METAL_STAGE_VERTEX) ? 0 : 1;
+                        PushUniqueU64Bounded(ctx->activeRenderWriteBuffers[stIdx], buffer);
+                    }
                 }
             }
         }
         [sa.setEnc[set] setBuffer:mtlBuf offset:effOffset atIndex:arg_id];
         if (mtlBuf) {
-            if (set == 1u) {
+            if (isWritableBuf) {
                 if (sa.usedWriteRes.size() < 4096u) sa.usedWriteRes.push_back(mtlBuf);
             } else {
                 if (sa.usedReadRes.size() < 4096u) sa.usedReadRes.push_back(mtlBuf);
@@ -3029,7 +3132,8 @@ rbx_metal_status_t rbx_metal_cmd_set_stage_arg_texture(
 
         auto &sa = ctx->activeStageArgs[stage];
         uint8_t expectedTexType = RBX_METAL_TEX_2D;
-        if (!IsValidStageArgSlot(ctx, sa, set, arg_id, 1u, &expectedTexType)) return RBX_METAL_OK;
+        uint8_t slotWritable = 0u;
+        if (!IsValidStageArgSlot(ctx, sa, set, arg_id, 1u, &expectedTexType, &slotWritable)) return RBX_METAL_OK;
         if (texture == 0u) return RBX_METAL_OK; // Keep typed dummy texture placed by begin_stage_args
 
         auto tit = ctx->textures.find(texture);
@@ -3067,11 +3171,16 @@ rbx_metal_status_t rbx_metal_cmd_set_stage_arg_texture(
             if (mtlTex && ([mtlTex usage] & reqUsage) != 0 &&
                 [mtlTex textureType] == wantType) {
                 [sa.setEnc[set] setTexture:mtlTex atIndex:arg_id];
-                if (set == 3u && ([mtlTex usage] & MTLTextureUsageShaderWrite) != 0) {
+                bool canWrite = (set == 3u && slotWritable != 0u && ([mtlTex usage] & MTLTextureUsageShaderWrite) != 0);
+                if (canWrite) {
                     if (sa.usedWriteRes.size() < 4096u) sa.usedWriteRes.push_back(mtlTex);
-                    if (tit->second.isTextureBufferFallback && tit->second.fallbackDirtyWrite == 0u) {
-                        tit->second.fallbackDirtyWrite = 1u;
-                        ctx->dirtyFallbackTextures.push_back(texture);
+                    if (tit->second.isTextureBufferFallback != 0u) {
+                        if (stage == RBX_METAL_STAGE_COMPUTE) {
+                            PushUniqueU64Bounded(ctx->activeComputeDirtyFallbacks, texture);
+                        } else {
+                            int stIdx = (stage == RBX_METAL_STAGE_VERTEX) ? 0 : 1;
+                            PushUniqueU64Bounded(ctx->activeRenderDirtyFallbacks[stIdx], texture);
+                        }
                     }
                 } else {
                     if (sa.usedReadRes.size() < 4096u) sa.usedReadRes.push_back(mtlTex);
@@ -3362,7 +3471,7 @@ rbx_metal_status_t rbx_metal_cmd_bind_stage_batch(
                 } else if (items[i].kind == 3u) {
                     auto rit = ctx->resourceArrays.find(items[i].handle);
                     if (rit != ctx->resourceArrays.end()) {
-                        const auto &fbList = !rit->second.trackedFallbackHandles.empty()
+                        const auto &fbList = (!rit->second.trackedDirty && !rit->second.trackedFallbackHandles.empty())
                             ? rit->second.trackedFallbackHandles
                             : rit->second.fallbackTextureHandles;
                         for (uint64_t fbHandle : fbList) {
@@ -3382,6 +3491,25 @@ rbx_metal_status_t rbx_metal_cmd_bind_stage_batch(
                         : ((ctx->renderEnc != nil) ? 1u : 0u);
                 }
                 return RBX_METAL_OK;
+            }
+        }
+
+        if (isCompute) {
+            if ((dirty_set_mask & (1u << 1)) != 0u) ctx->activeComputeWriteBuffers.clear();
+            if ((dirty_set_mask & (1u << 3)) != 0u) ctx->activeComputeDirtyFallbacks.clear();
+            for (uint32_t s = 4u; s < 12u; ++s) {
+                if ((dirty_set_mask & (1u << s)) != 0u) {
+                    EraseSetHandles(ctx->activeComputeBindlessDirtyFallbacks, static_cast<uint8_t>(s));
+                }
+            }
+        } else {
+            int stIdx = (stage == RBX_METAL_STAGE_VERTEX) ? 0 : 1;
+            if ((dirty_set_mask & (1u << 1)) != 0u) ctx->activeRenderWriteBuffers[stIdx].clear();
+            if ((dirty_set_mask & (1u << 3)) != 0u) ctx->activeRenderDirtyFallbacks[stIdx].clear();
+            for (uint32_t s = 4u; s < 12u; ++s) {
+                if ((dirty_set_mask & (1u << s)) != 0u) {
+                    EraseSetHandles(ctx->activeRenderBindlessDirtyFallbacks[stIdx], static_cast<uint8_t>(s));
+                }
             }
         }
 
@@ -3461,6 +3589,7 @@ rbx_metal_status_t rbx_metal_cmd_bind_stage_batch(
                             it.arg_id,
                             it.handle,
                             shader,
+                            static_cast<uint8_t>(it.set),
                             true,
                             batchRead,
                             batchWrite);
@@ -3483,8 +3612,17 @@ rbx_metal_status_t rbx_metal_cmd_bind_stage_batch(
                             effOffset = static_cast<NSUInteger>(it.offset);
                             bit->second.lastActiveCmdTag = ctx->activeCmdTag;
                             bit->second.lastUsedCmdSeq = nextSeq;
-                            if (it.set == 1u) {
-                                bit->second.writeGeneration++;
+                            bool isWritableBuf = (it.set == 1u) &&
+                                (it.arg_id < rec.setSlotWritable[it.set].size()
+                                    ? (rec.setSlotWritable[it.set][it.arg_id] != 0u)
+                                    : true);
+                            if (isWritableBuf) {
+                                if (isCompute) {
+                                    PushUniqueU64Bounded(ctx->activeComputeWriteBuffers, it.handle);
+                                } else {
+                                    int stIdx = (stage == RBX_METAL_STAGE_VERTEX) ? 0 : 1;
+                                    PushUniqueU64Bounded(ctx->activeRenderWriteBuffers[stIdx], it.handle);
+                                }
                             }
                             MarkEpochResUsed(
                                 ctx->encoderUseEpoch,
@@ -3493,7 +3631,7 @@ rbx_metal_status_t rbx_metal_cmd_bind_stage_batch(
                                 mtlBuf,
                                 readBit,
                                 writeBit,
-                                it.set == 1u,
+                                isWritableBuf,
                                 batchRead,
                                 batchWrite);
                             usedValidBuf = true;
@@ -3539,10 +3677,18 @@ rbx_metal_status_t rbx_metal_cmd_bind_stage_batch(
                     }
                     if (mtlTex && ([mtlTex usage] & reqUsage) != 0 && [mtlTex textureType] == wantType) {
                         [setEnc[it.set] setTexture:mtlTex atIndex:it.arg_id];
-                        bool canWrite = (it.set == 3u && ([mtlTex usage] & MTLTextureUsageShaderWrite) != 0);
-                        if (canWrite && tit->second.isTextureBufferFallback && tit->second.fallbackDirtyWrite == 0u) {
-                            tit->second.fallbackDirtyWrite = 1u;
-                            ctx->dirtyFallbackTextures.push_back(it.handle);
+                        bool slotWritable = (it.set == 3u) &&
+                            (it.arg_id < rec.setSlotWritable[it.set].size()
+                                ? (rec.setSlotWritable[it.set][it.arg_id] != 0u)
+                                : true);
+                        bool canWrite = (slotWritable && ([mtlTex usage] & MTLTextureUsageShaderWrite) != 0);
+                        if (canWrite && tit->second.isTextureBufferFallback != 0u) {
+                            if (isCompute) {
+                                PushUniqueU64Bounded(ctx->activeComputeDirtyFallbacks, it.handle);
+                            } else {
+                                int stIdx = (stage == RBX_METAL_STAGE_VERTEX) ? 0 : 1;
+                                PushUniqueU64Bounded(ctx->activeRenderDirtyFallbacks[stIdx], it.handle);
+                            }
                         }
                         MarkEpochResUsed(
                             ctx->encoderUseEpoch,
@@ -3679,6 +3825,7 @@ rbx_metal_status_t rbx_metal_cmd_draw(
                            vertexCount:vertex_count
                          instanceCount:instance_count
                           baseInstance:base_instance];
+        CommitActiveRenderWritesLocked(ctx);
         ctx->drawCalls.fetch_add(1u, std::memory_order_relaxed);
         return RBX_METAL_OK;
     }
@@ -3729,6 +3876,7 @@ rbx_metal_status_t rbx_metal_cmd_draw_indexed(
                                  baseInstance:base_instance];
         it->second.lastActiveCmdTag = ctx->activeCmdTag;
         it->second.lastUsedCmdSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+        CommitActiveRenderWritesLocked(ctx);
         ctx->drawCalls.fetch_add(1u, std::memory_order_relaxed);
         return RBX_METAL_OK;
     }
@@ -3761,6 +3909,7 @@ rbx_metal_status_t rbx_metal_cmd_draw_indirect(
                   indirectBufferOffset:static_cast<NSUInteger>(indirect_offset)];
         it->second.lastActiveCmdTag = ctx->activeCmdTag;
         it->second.lastUsedCmdSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+        CommitActiveRenderWritesLocked(ctx);
         ctx->drawCalls.fetch_add(1u, std::memory_order_relaxed);
         return RBX_METAL_OK;
     }
@@ -3810,6 +3959,7 @@ rbx_metal_status_t rbx_metal_cmd_draw_indexed_indirect(
         ibIt->second.lastUsedCmdSeq = nextSeq;
         indIt->second.lastActiveCmdTag = ctx->activeCmdTag;
         indIt->second.lastUsedCmdSeq = nextSeq;
+        CommitActiveRenderWritesLocked(ctx);
         ctx->drawCalls.fetch_add(1u, std::memory_order_relaxed);
         return RBX_METAL_OK;
     }
@@ -3853,6 +4003,7 @@ rbx_metal_status_t rbx_metal_cmd_dispatch_compute(
         }
         [ctx->computeEnc dispatchThreadgroups:MTLSizeMake(gx, gy, gz)
                         threadsPerThreadgroup:MTLSizeMake(lx, ly, lz)];
+        CommitActiveComputeWritesLocked(ctx);
         ctx->computeDispatches.fetch_add(1u, std::memory_order_relaxed);
         return RBX_METAL_OK;
     }

@@ -537,6 +537,187 @@ void BuildDefaultTemplatesLocked(
     }
 }
 
+// Sound static write analysis over SPIR-V SSA instructions.
+// Marks any candidate SSBO / atomic-counter / storage-image variable ID that can be
+// written by OpStore, OpCopyMemory*, OpImageWrite, any OpAtomic* RMW/Store, or passed
+// by pointer to OpFunctionCall / OpExtInst / OpConvertUToPtr. Never produces false
+// negatives: on malformed SPIR-V or ambiguous pointer aliasing, marks affected variables written.
+void AnalyzeSpirvWrittenVariables(
+    const uint32_t *words,
+    size_t wordCount,
+    const std::unordered_set<uint32_t> &candidateVars,
+    const std::unordered_set<uint32_t> &imageCandidateVars,
+    std::unordered_set<uint32_t> &outWrittenVars) {
+    outWrittenVars.clear();
+    if (candidateVars.empty()) return;
+
+    auto markAllWritten = [&]() {
+        for (uint32_t v : candidateVars) outWrittenVars.insert(v);
+    };
+
+    if (!words || wordCount < 5u || words[0] != 0x07230203u) {
+        markAllWritten();
+        return;
+    }
+
+    constexpr uint32_t kAmbiguousVar = 0xFFFFFFFFu;
+    std::unordered_map<uint32_t, uint32_t> ptrToVar;
+    ptrToVar.reserve(candidateVars.size() * 8u);
+    for (uint32_t v : candidateVars) {
+        ptrToVar[v] = v;
+    }
+
+    auto bindAlias = [&](uint32_t dstId, uint32_t srcId) -> bool {
+        auto sit = ptrToVar.find(srcId);
+        if (sit == ptrToVar.end()) return false;
+        auto dit = ptrToVar.find(dstId);
+        if (dit == ptrToVar.end()) {
+            ptrToVar.emplace(dstId, sit->second);
+            return true;
+        }
+        if (dit->second != sit->second) {
+            if (dit->second != kAmbiguousVar) outWrittenVars.insert(dit->second);
+            if (sit->second != kAmbiguousVar) outWrittenVars.insert(sit->second);
+            dit->second = kAmbiguousVar;
+            return true;
+        }
+        return false;
+    };
+
+    auto markWritten = [&](uint32_t id) {
+        auto it = ptrToVar.find(id);
+        if (it == ptrToVar.end()) return;
+        if (it->second == kAmbiguousVar) {
+            markAllWritten();
+        } else {
+            outWrittenVars.insert(it->second);
+        }
+    };
+
+    // Pass 1: propagate derived pointers / loaded storage-image handles to fixed point.
+    for (int pass = 0; pass < 4; ++pass) {
+        bool changed = false;
+        size_t pos = 5u;
+        while (pos < wordCount) {
+            uint32_t hdr = words[pos];
+            uint32_t wc = hdr >> 16;
+            uint32_t op = hdr & 0xFFFFu;
+            if (wc == 0u || pos + wc > wordCount) {
+                markAllWritten();
+                return;
+            }
+            switch (op) {
+                case spv::OpAccessChain:
+                case spv::OpInBoundsAccessChain:
+                case spv::OpPtrAccessChain:
+                case spv::OpInBoundsPtrAccessChain:
+                case spv::OpCopyObject:
+                case spv::OpBitcast:
+                case spv::OpImageTexelPointer:
+                    if (wc >= 4u && bindAlias(words[pos + 2u], words[pos + 3u])) {
+                        changed = true;
+                    }
+                    break;
+                case spv::OpLoad:
+                    if (wc >= 4u) {
+                        auto sit = ptrToVar.find(words[pos + 3u]);
+                        if (sit != ptrToVar.end() &&
+                            (sit->second == kAmbiguousVar || imageCandidateVars.count(sit->second) != 0u)) {
+                            if (bindAlias(words[pos + 2u], words[pos + 3u])) {
+                                changed = true;
+                            }
+                        }
+                    }
+                    break;
+                case spv::OpSelect:
+                    if (wc >= 6u) {
+                        if (bindAlias(words[pos + 2u], words[pos + 4u])) changed = true;
+                        if (bindAlias(words[pos + 2u], words[pos + 5u])) changed = true;
+                    }
+                    break;
+                case spv::OpPhi:
+                    if (wc >= 5u) {
+                        for (uint32_t k = 3u; k + 1u < wc; k += 2u) {
+                            if (bindAlias(words[pos + 2u], words[pos + k])) changed = true;
+                        }
+                    }
+                    break;
+                case spv::OpConvertUToPtr:
+                    markAllWritten();
+                    return;
+                default:
+                    break;
+            }
+            pos += wc;
+        }
+        if (!changed) break;
+    }
+
+    // Pass 2: detect any store, atomic RMW/store, image write, or pointer escape.
+    size_t pos = 5u;
+    while (pos < wordCount) {
+        uint32_t hdr = words[pos];
+        uint32_t wc = hdr >> 16;
+        uint32_t op = hdr & 0xFFFFu;
+        if (wc == 0u || pos + wc > wordCount) {
+            markAllWritten();
+            return;
+        }
+        switch (op) {
+            case spv::OpStore:
+                if (wc >= 3u) {
+                    markWritten(words[pos + 1u]);
+                    markWritten(words[pos + 2u]); // Conservatively treat escaping resource pointers as written
+                }
+                break;
+            case spv::OpCopyMemory:
+            case spv::OpCopyMemorySized:
+            case spv::OpAtomicStore:
+            case spv::OpImageWrite:
+            case spv::OpAtomicFlagClear:
+                if (wc >= 2u) {
+                    markWritten(words[pos + 1u]);
+                }
+                break;
+            case spv::OpAtomicExchange:
+            case spv::OpAtomicCompareExchange:
+            case spv::OpAtomicCompareExchangeWeak:
+            case spv::OpAtomicIIncrement:
+            case spv::OpAtomicIDecrement:
+            case spv::OpAtomicIAdd:
+            case spv::OpAtomicISub:
+            case spv::OpAtomicSMin:
+            case spv::OpAtomicUMin:
+            case spv::OpAtomicSMax:
+            case spv::OpAtomicUMax:
+            case spv::OpAtomicAnd:
+            case spv::OpAtomicOr:
+            case spv::OpAtomicXor:
+            case spv::OpAtomicFlagTestAndSet:
+            case spv::OpAtomicFMinEXT:
+            case spv::OpAtomicFMaxEXT:
+            case spv::OpAtomicFAddEXT:
+                if (wc >= 4u) {
+                    markWritten(words[pos + 3u]);
+                }
+                break;
+            case spv::OpFunctionCall:
+                for (uint32_t k = 4u; k < wc; ++k) {
+                    markWritten(words[pos + k]);
+                }
+                break;
+            case spv::OpExtInst:
+                for (uint32_t k = 5u; k < wc; ++k) {
+                    markWritten(words[pos + k]);
+                }
+                break;
+            default:
+                break;
+        }
+        pos += wc;
+    }
+}
+
 } // namespace
 
 extern "C" {
@@ -866,6 +1047,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                         rec.setArgDescs[s] = entry.setArgDescs[s];
                         rec.setSlotKind[s] = entry.setSlotKind[s];
                         rec.setSlotTexType[s] = entry.setSlotTexType[s];
+                        rec.setSlotWritable[s] = entry.setSlotWritable[s];
                         rec.setDefaultBytes[s] = entry.setDefaultBytes[s];
                         rec.setDefaultDummyBitmask[s] = entry.setDefaultDummyBitmask[s];
                     }
@@ -1203,11 +1385,23 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                 uint32_t arrLen;
                 uint8_t texType;
                 uint8_t isWritable;
+                uint8_t runtimeWritable;
                 uint8_t isFixedArray;
                 uint32_t id;
             };
             std::vector<RawBindingItem> rawItems;
             bool setUsed[8]{};
+
+            std::unordered_set<uint32_t> writeCandidateVars;
+            std::unordered_set<uint32_t> imageCandidateVars;
+            for (const auto &r : res.storage_buffers) writeCandidateVars.insert(r.id);
+            for (const auto &r : res.atomic_counters) writeCandidateVars.insert(r.id);
+            for (const auto &r : res.storage_images) {
+                writeCandidateVars.insert(r.id);
+                imageCandidateVars.insert(r.id);
+            }
+            std::unordered_set<uint32_t> writtenVars;
+            AnalyzeSpirvWrittenVariables(words, wordCount, writeCandidateVars, imageCandidateVars, writtenVars);
 
             auto pushItems = [&](const SPIRV_CROSS_NAMESPACE::SmallVector<SPIRV_CROSS_NAMESPACE::Resource> &list, uint32_t kind, bool checkDimBuffer) {
                 for (const auto &r : list) {
@@ -1228,6 +1422,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                         ? RBX_METAL_TEX_2D
                         : InferMetalTextureType(t);
                     item.isWritable = (effKind == RBX_METAL_BIND_SSBO || effKind == RBX_METAL_BIND_IMAGE) ? 1u : 0u;
+                    item.runtimeWritable = (item.isWritable != 0u && writtenVars.count(r.id) != 0u) ? 1u : 0u;
                     item.isFixedArray = (!t.array.empty() && t.array_size_literal[0] && t.array[0] > 0u) ? 1u : 0u;
                     item.id = r.id;
                     rawItems.push_back(item);
@@ -1286,6 +1481,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                 uint8_t kind;
                 uint8_t texType;
                 uint8_t isWritable;
+                uint8_t runtimeWritable;
             };
             std::vector<PendingDefaultItem> pendingDefaults;
 
@@ -1303,6 +1499,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                 bool needBuf = false, needTex = false, needSamp = false;
                 uint32_t maxBufArr = 0u, maxTexArr = 0u, maxSampArr = 0u;
                 uint8_t bufWritable = 0u, texWritable = 0u;
+                uint8_t bufRuntimeWritable = 0u, texRuntimeWritable = 0u;
                 uint8_t firstTexType = RBX_METAL_TEX_2D;
                 bool hasTexType = false;
                 for (size_t j = idx; j < end; ++j) {
@@ -1311,6 +1508,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                         needBuf = true;
                         maxBufArr = std::max(maxBufArr, it.arrLen);
                         if (it.isWritable) bufWritable = 1u;
+                        if (it.runtimeWritable) bufRuntimeWritable = 1u;
                     } else if (it.kind == RBX_METAL_BIND_SAMPLED_IMAGE) {
                         needTex = true;
                         needSamp = true;
@@ -1324,6 +1522,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                         needTex = true;
                         maxTexArr = std::max(maxTexArr, it.arrLen);
                         if (it.isWritable) texWritable = 1u;
+                        if (it.runtimeWritable) texRuntimeWritable = 1u;
                         if (!hasTexType) { firstTexType = it.texType; hasTexType = true; }
                     }
                 }
@@ -1397,19 +1596,19 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                     grpBufBase = nextIdInSet[s];
                     nextIdInSet[s] += maxBufArr;
                     mslRb.msl_buffer = grpBufBase;
-                    pendingDefaults.push_back({s, grpBufBase, maxBufArr, 0u, RBX_METAL_TEX_2D, bufWritable});
+                    pendingDefaults.push_back({s, grpBufBase, maxBufArr, 0u, RBX_METAL_TEX_2D, bufWritable, bufRuntimeWritable});
                 }
                 if (needTex) {
                     grpTexBase = nextIdInSet[s];
                     nextIdInSet[s] += maxTexArr;
                     mslRb.msl_texture = grpTexBase;
-                    pendingDefaults.push_back({s, grpTexBase, maxTexArr, 1u, firstTexType, texWritable});
+                    pendingDefaults.push_back({s, grpTexBase, maxTexArr, 1u, firstTexType, texWritable, texRuntimeWritable});
                 }
                 if (needSamp) {
                     grpSampBase = nextIdInSet[s];
                     nextIdInSet[s] += maxSampArr;
                     mslRb.msl_sampler = grpSampBase;
-                    pendingDefaults.push_back({s, grpSampBase, maxSampArr, 2u, RBX_METAL_TEX_2D, 0u});
+                    pendingDefaults.push_back({s, grpSampBase, maxSampArr, 2u, RBX_METAL_TEX_2D, 0u, 0u});
                 }
 
                 for (size_t j = idx; j < end; ++j) {
@@ -1493,7 +1692,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                 if (needsBufSizes && SetStructHasBufferSizeConstants(mslSource, s)) {
                     setBufferSizesArgId[s] = candidateBufSizesId[s];
                     if (std::binary_search(presentIdsBySet[s].begin(), presentIdsBySet[s].end(), candidateBufSizesId[s])) {
-                        setDefaults[s].push_back({candidateBufSizesId[s], 0u, RBX_METAL_TEX_2D});
+                        setDefaults[s].push_back({candidateBufSizesId[s], 0u, RBX_METAL_TEX_2D, 0u});
                         setArgDescs[s].push_back({candidateBufSizesId[s], 1u, 0u, RBX_METAL_TEX_2D, 0u});
                     }
                 }
@@ -1513,7 +1712,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                 }
                 setArgDescs[pd.set].push_back({pd.baseId, pd.count, pd.kind, pd.texType, pd.isWritable});
                 for (uint32_t k = 0u; k < pd.count; ++k) {
-                    setDefaults[pd.set].push_back({pd.baseId + k, pd.kind, pd.texType});
+                    setDefaults[pd.set].push_back({pd.baseId + k, pd.kind, pd.texType, pd.runtimeWritable});
                 }
             }
             for (uint32_t s = 0u; s < 4u; ++s) {
@@ -1685,6 +1884,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
         for (uint32_t s = 0u; s < 8u; ++s) rec.setArgBufSlot[s] = setArgBufSlot[s];
         std::vector<uint8_t> slotKind[4];
         std::vector<uint8_t> slotTexType[4];
+        std::vector<uint8_t> slotWritable[4];
         for (uint32_t s = 0u; s < 4u; ++s) {
             uint32_t maxArgId = 0u;
             for (const auto &sd : setDefaults[s]) {
@@ -1693,9 +1893,11 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
             if (maxArgId > 0u) {
                 slotKind[s].assign(maxArgId, 0xFFu);
                 slotTexType[s].assign(maxArgId, RBX_METAL_TEX_2D);
+                slotWritable[s].assign(maxArgId, 0u);
                 for (const auto &sd : setDefaults[s]) {
                     slotKind[s][sd.argId] = sd.kind;
                     slotTexType[s][sd.argId] = sd.texType;
+                    slotWritable[s][sd.argId] |= sd.isWritable;
                 }
             }
             rec.extraSetKind[s] = extraSetKind[s];
@@ -1708,6 +1910,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
             rec.setArgDescs[s] = setArgDescs[s];
             rec.setSlotKind[s] = slotKind[s];
             rec.setSlotTexType[s] = slotTexType[s];
+            rec.setSlotWritable[s] = slotWritable[s];
             rec.setDefaultBytes[s] = defaultBytes[s];
             rec.setDefaultDummyBitmask[s] = defaultDummyMask[s];
         }
@@ -1768,6 +1971,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                 ce.setArgDescs[s] = std::move(setArgDescs[s]);
                 ce.setSlotKind[s] = std::move(slotKind[s]);
                 ce.setSlotTexType[s] = std::move(slotTexType[s]);
+                ce.setSlotWritable[s] = std::move(slotWritable[s]);
                 ce.setDefaultBytes[s] = std::move(defaultBytes[s]);
                 ce.setDefaultDummyBitmask[s] = defaultDummyMask[s];
             }

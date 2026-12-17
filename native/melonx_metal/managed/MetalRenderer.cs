@@ -583,7 +583,8 @@ internal sealed class MetalRenderer : IRenderer
                     string summary = _allocator.FormatSummary();
                     if (!string.IsNullOrEmpty(summary))
                     {
-                        Logger.Info?.Print(LogClass.Gpu, $"[MetalMemSummary] avail={availPct}% {summary}");
+                        string skipSummary = _pipeline.FormatDrawSkipSummary();
+                        Logger.Info?.Print(LogClass.Gpu, $"[MetalMemSummary] avail={availPct}% {summary} {skipSummary}");
                     }
                 }
             }

@@ -293,6 +293,7 @@ struct ArgSlotDefault {
     uint32_t argId = 0;
     uint8_t kind = 0;    // 0 = buffer, 1 = texture, 2 = sampler
     uint8_t texType = RBX_METAL_TEX_2D;
+    uint8_t isWritable = 0;
 };
 
 struct ArgDescriptorItem {
@@ -328,6 +329,7 @@ struct ShaderRecord {
     std::vector<ArgDescriptorItem> setArgDescs[4];
     std::vector<uint8_t> setSlotKind[4];    // 0xFF = invalid, 0=buffer, 1=texture, 2=sampler
     std::vector<uint8_t> setSlotTexType[4]; // RBX_METAL_TEX_*
+    std::vector<uint8_t> setSlotWritable[4]; // 0 = read-only at runtime, 1 = may write at runtime
     std::vector<uint8_t> setDefaultBytes[4];
     uint16_t setDefaultDummyBitmask[4]{};
 };
@@ -357,6 +359,7 @@ struct CompiledShaderCacheEntry {
     std::vector<ArgDescriptorItem> setArgDescs[4];
     std::vector<uint8_t> setSlotKind[4];
     std::vector<uint8_t> setSlotTexType[4];
+    std::vector<uint8_t> setSlotWritable[4];
     std::vector<uint8_t> setDefaultBytes[4];
     uint16_t setDefaultDummyBitmask[4]{};
     uint64_t spirvHashHi = 0;
@@ -535,6 +538,12 @@ struct DeviceContext {
     std::deque<PooledBackingBuffer> tboFallbackPool;
     uint64_t tboFallbackPoolBytes = 0ull;
     std::vector<uint64_t> dirtyFallbackTextures;
+    std::vector<uint64_t> activeRenderWriteBuffers[2]; // [0]=VS, [1]=FS
+    std::vector<uint64_t> activeRenderDirtyFallbacks[2]; // [0]=VS, [1]=FS (direct set=3)
+    std::vector<std::pair<uint8_t, uint64_t>> activeRenderBindlessDirtyFallbacks[2]; // [0]=VS, [1]=FS (extra sets)
+    std::vector<uint64_t> activeComputeWriteBuffers;
+    std::vector<uint64_t> activeComputeDirtyFallbacks;
+    std::vector<std::pair<uint8_t, uint64_t>> activeComputeBindlessDirtyFallbacks;
     uint64_t shaderCacheUseCounter = 0;
     bool residencyHasAdditions = false;
     uint64_t residencyPendingRemovedBytes = 0;

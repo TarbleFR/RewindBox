@@ -1311,6 +1311,167 @@ std::vector<uint32_t> BuildCombinedBindlessSet4FragmentSpirv() {
     return b.finish();
 }
 
+// Vertex shader with Set 1 Binding 0 SSBO (read-only or writable) outputting a fullscreen triangle.
+std::vector<uint32_t> BuildFullscreenVertWithSsboSpirv(bool writeToSsbo) {
+    SpirvBuilder b;
+    uint32_t fnMain = b.id();
+    uint32_t varVtxIdx = b.id();
+    uint32_t varOutBlock = b.id();
+    uint32_t varSsbo = b.id();
+    uint32_t tVoid = b.id();
+    uint32_t tFn = b.id();
+    uint32_t tInt = b.id();
+    uint32_t tUint = b.id();
+    uint32_t tFloat = b.id();
+    uint32_t tBool = b.id();
+    uint32_t tVec4 = b.id();
+    uint32_t tPerVertex = b.id();
+    uint32_t tRtArr = b.id();
+    uint32_t tBlock = b.id();
+    uint32_t ptrInInt = b.id();
+    uint32_t ptrOutBlock = b.id();
+    uint32_t ptrOutVec4 = b.id();
+    uint32_t ptrBlock = b.id();
+    uint32_t ptrUint = b.id();
+    uint32_t cInt0 = b.id();
+    uint32_t cInt1 = b.id();
+    uint32_t cInt2 = b.id();
+    uint32_t cUintMagic = b.id();
+    uint32_t cNeg1 = b.id();
+    uint32_t cPos3 = b.id();
+    uint32_t cOne = b.id();
+    uint32_t lbl = b.id();
+    uint32_t idxVal = b.id();
+    uint32_t cmp1 = b.id();
+    uint32_t cmp2 = b.id();
+    uint32_t xVal = b.id();
+    uint32_t yVal = b.id();
+    uint32_t p0 = b.id();
+    uint32_t u0 = b.id();
+    uint32_t zVal = b.id();
+    uint32_t p1 = b.id();
+    uint32_t posVec = b.id();
+    uint32_t posPtr = b.id();
+
+    auto fbits = [](float f) {
+        uint32_t u = 0;
+        std::memcpy(&u, &f, sizeof(u));
+        return u;
+    };
+
+    b.pushOp(17, {1}); // OpCapability Shader
+    b.pushOp(14, {0, 1}); // OpMemoryModel Logical GLSL450
+    b.pushEntryPoint(0, fnMain, "main", {varVtxIdx, varOutBlock});
+    b.pushOp(71, {varVtxIdx, 11, 42});    // BuiltIn VertexIndex
+    b.pushOp(71, {tPerVertex, 2});        // Block
+    b.pushOp(72, {tPerVertex, 0, 11, 0}); // BuiltIn Position
+    b.pushOp(71, {tRtArr, 6, 4});         // ArrayStride 4
+    b.pushOp(71, {tBlock, 3});            // BufferBlock
+    b.pushOp(72, {tBlock, 0, 35, 0});     // MemberDecorate Offset 0
+    b.pushOp(71, {varSsbo, 34, 1});       // DescriptorSet 1
+    b.pushOp(71, {varSsbo, 33, 0});       // Binding 0
+
+    b.pushOp(19, {tVoid});
+    b.pushOp(33, {tFn, tVoid});
+    b.pushOp(21, {tInt, 32, 1});
+    b.pushOp(21, {tUint, 32, 0});
+    b.pushOp(22, {tFloat, 32});
+    b.pushOp(20, {tBool});
+    b.pushOp(23, {tVec4, tFloat, 4});
+    b.pushOp(30, {tPerVertex, tVec4});
+    b.pushOp(29, {tRtArr, tUint});
+    b.pushOp(30, {tBlock, tRtArr});
+    b.pushOp(32, {ptrInInt, 1, tInt});
+    b.pushOp(32, {ptrOutBlock, 3, tPerVertex});
+    b.pushOp(32, {ptrOutVec4, 3, tVec4});
+    b.pushOp(32, {ptrBlock, 2, tBlock});
+    b.pushOp(32, {ptrUint, 2, tUint});
+
+    b.pushOp(43, {tInt, cInt0, 0});
+    b.pushOp(43, {tInt, cInt1, 1});
+    b.pushOp(43, {tInt, cInt2, 2});
+    b.pushOp(43, {tUint, cUintMagic, 0xFF804020u});
+    b.pushOp(43, {tFloat, cNeg1, fbits(-1.0f)});
+    b.pushOp(43, {tFloat, cPos3, fbits(3.0f)});
+    b.pushOp(43, {tFloat, cOne, fbits(1.0f)});
+
+    b.pushOp(59, {ptrInInt, varVtxIdx, 1});
+    b.pushOp(59, {ptrOutBlock, varOutBlock, 3});
+    b.pushOp(59, {ptrBlock, varSsbo, 2});
+
+    b.pushOp(54, {tVoid, fnMain, 0, tFn});
+    b.pushOp(248, {lbl});
+    b.pushOp(61, {tInt, idxVal, varVtxIdx});
+    b.pushOp(170, {tBool, cmp1, idxVal, cInt1});
+    b.pushOp(169, {tFloat, xVal, cmp1, cPos3, cNeg1});
+    b.pushOp(170, {tBool, cmp2, idxVal, cInt2});
+    b.pushOp(169, {tFloat, yVal, cmp2, cPos3, cNeg1});
+    b.pushOp(65, {ptrUint, p0, varSsbo, cInt0, cInt0});
+    b.pushOp(61, {tUint, u0, p0});
+    b.pushOp(112, {tFloat, zVal, u0}); // OpConvertUToF
+    if (writeToSsbo) {
+        b.pushOp(65, {ptrUint, p1, varSsbo, cInt0, cInt1});
+        b.pushOp(62, {p1, cUintMagic});
+    }
+    b.pushOp(80, {tVec4, posVec, xVal, yVal, zVal, cOne});
+    b.pushOp(65, {ptrOutVec4, posPtr, varOutBlock, cInt0});
+    b.pushOp(62, {posPtr, posVec});
+    b.pushOp(253, {});
+    b.pushOp(56, {});
+    return b.finish();
+}
+
+// Fragment shader fetching texel 0 from Set 2 Binding 0 texture buffer (Dim=Buffer).
+std::vector<uint32_t> BuildSampleSet2BufferTexFragmentSpirv() {
+    SpirvBuilder b;
+    uint32_t fnMain = b.id();
+    uint32_t varOut = b.id();
+    uint32_t varTex = b.id();
+    uint32_t tVoid = b.id();
+    uint32_t tFn = b.id();
+    uint32_t tInt = b.id();
+    uint32_t tFloat = b.id();
+    uint32_t tVec4 = b.id();
+    uint32_t tImgBuf = b.id();
+    uint32_t ptrOutVec4 = b.id();
+    uint32_t ptrImg = b.id();
+    uint32_t cInt0 = b.id();
+    uint32_t lbl = b.id();
+    uint32_t imgVal = b.id();
+    uint32_t col = b.id();
+
+    b.pushOp(17, {1});  // OpCapability Shader
+    b.pushOp(17, {46}); // OpCapability SampledBuffer
+    b.pushOp(14, {0, 1});
+    b.pushEntryPoint(4, fnMain, "main", {varOut});
+    b.pushOp(16, {fnMain, 7}); // OriginUpperLeft
+    b.pushOp(71, {varOut, 30, 0});
+    b.pushOp(71, {varTex, 34, 2}); // Set 2
+    b.pushOp(71, {varTex, 33, 0}); // Binding 0
+
+    b.pushOp(19, {tVoid});
+    b.pushOp(33, {tFn, tVoid});
+    b.pushOp(21, {tInt, 32, 1});
+    b.pushOp(22, {tFloat, 32});
+    b.pushOp(23, {tVec4, tFloat, 4});
+    b.pushOp(25, {tImgBuf, tFloat, 5, 0, 0, 0, 1, 0}); // Dim=Buffer(5), Sampled=1
+    b.pushOp(32, {ptrOutVec4, 3, tVec4});
+    b.pushOp(32, {ptrImg, 0, tImgBuf});
+    b.pushOp(43, {tInt, cInt0, 0});
+
+    b.pushOp(59, {ptrOutVec4, varOut, 3});
+    b.pushOp(59, {ptrImg, varTex, 0});
+
+    b.pushOp(54, {tVoid, fnMain, 0, tFn});
+    b.pushOp(248, {lbl});
+    b.pushOp(61, {tImgBuf, imgVal, varTex});
+    b.pushOp(95, {tVec4, col, imgVal, cInt0}); // OpImageFetch
+    b.pushOp(62, {varOut, col});
+    b.pushOp(253, {});
+    b.pushOp(56, {});
+    return b.finish();
+}
+
 } // namespace
 
 int main() {
@@ -4151,6 +4312,142 @@ int main() {
         uint32_t fFlags = rbx_metal_device_get_feature_flags(dev);
         CHECK((fFlags & RBX_METAL_FEATURE_METAL4_QUEUE) == 0u,
               "34 unused MTL4 queue feature flag must not be advertised");
+    }
+
+    // 35. VS SSBO + FS unaligned fallback TBO on SAME shared buffer:
+    //     35a: read-only SSBO must NOT bump writeGeneration or kill renderEnc mid-draw
+    //     35b: writable SSBO defers writeGeneration++ until AFTER draw, preventing VS->FS ping-pong drop
+    {
+        std::vector<uint32_t> vsRoSpv = BuildFullscreenVertWithSsboSpirv(false);
+        std::vector<uint32_t> vsRwSpv = BuildFullscreenVertWithSsboSpirv(true);
+        std::vector<uint32_t> fsTboSpv = BuildSampleSet2BufferTexFragmentSpirv();
+
+        rbx_metal_shader_compile_desc_t dRo{};
+        dRo.spirv_bytes = vsRoSpv.data();
+        dRo.spirv_byte_length = static_cast<uint32_t>(vsRoSpv.size() * sizeof(uint32_t));
+        dRo.stage = RBX_METAL_STAGE_VERTEX;
+        rbx_metal_shader_t vsRo = 0;
+        CHECK(rbx_metal_shader_create_spirv(dev, &dRo, &vsRo, errBuf, sizeof(errBuf)) == RBX_METAL_OK && vsRo != 0, errBuf);
+
+        rbx_metal_shader_compile_desc_t dRw = dRo;
+        dRw.spirv_bytes = vsRwSpv.data();
+        dRw.spirv_byte_length = static_cast<uint32_t>(vsRwSpv.size() * sizeof(uint32_t));
+        rbx_metal_shader_t vsRw = 0;
+        CHECK(rbx_metal_shader_create_spirv(dev, &dRw, &vsRw, errBuf, sizeof(errBuf)) == RBX_METAL_OK && vsRw != 0, errBuf);
+
+        rbx_metal_shader_compile_desc_t dFs{};
+        dFs.spirv_bytes = fsTboSpv.data();
+        dFs.spirv_byte_length = static_cast<uint32_t>(fsTboSpv.size() * sizeof(uint32_t));
+        dFs.stage = RBX_METAL_STAGE_FRAGMENT;
+        rbx_metal_shader_t fsTbo = 0;
+        CHECK(rbx_metal_shader_create_spirv(dev, &dFs, &fsTbo, errBuf, sizeof(errBuf)) == RBX_METAL_OK && fsTbo != 0, errBuf);
+
+        rbx_metal_render_pipeline_desc_t p35Ro = psoDesc;
+        p35Ro.vertex_shader = vsRo;
+        p35Ro.fragment_shader = fsTbo;
+        p35Ro.binary_archive = 0;
+        rbx_metal_pipeline_t pso35Ro = 0;
+        CHECK(rbx_metal_render_pipeline_create(dev, &p35Ro, &pso35Ro, errBuf, sizeof(errBuf)) == RBX_METAL_OK && pso35Ro != 0, errBuf);
+
+        rbx_metal_render_pipeline_desc_t p35Rw = p35Ro;
+        p35Rw.vertex_shader = vsRw;
+        rbx_metal_pipeline_t pso35Rw = 0;
+        CHECK(rbx_metal_render_pipeline_create(dev, &p35Rw, &pso35Rw, errBuf, sizeof(errBuf)) == RBX_METAL_OK && pso35Rw != 0, errBuf);
+
+        rbx_metal_buffer_t sharedTboBuf = 0;
+        CHECK(rbx_metal_buffer_create(dev, 512u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_STORAGE, 0u, &sharedTboBuf) == RBX_METAL_OK && sharedTboBuf != 0,
+              "35 sharedTboBuf create failed");
+        uint32_t initWords[128]{};
+        initWords[0] = 0u;          // ssbo[0] = 0 -> zVal = 0.0f
+        initWords[1] = 0xFF000000u; // offset 4 (unaligned TBO 35b initial black RGBA)
+        initWords[5] = 0xFF66CC33u; // offset 20 (unaligned TBO 35a color: R=0x33, G=0xCC, B=0x66, A=0xFF)
+        CHECK(rbx_metal_buffer_write(dev, sharedTboBuf, 0u, initWords, sizeof(initWords)) == RBX_METAL_OK,
+              "35 sharedTboBuf init write failed");
+
+        // Unaligned offsets (20 and 4) force isTextureBufferFallback=1
+        rbx_metal_texture_t tboRo = 0, tboRw = 0;
+        CHECK(rbx_metal_texture_create_from_buffer(dev, sharedTboBuf, 20u, 16u, 1u, 64u, RBX_METAL_FMT_RGBA8_UNORM, &tboRo) == RBX_METAL_OK && tboRo != 0,
+              "35a tboRo create failed");
+        CHECK(rbx_metal_texture_create_from_buffer(dev, sharedTboBuf, 4u, 16u, 1u, 64u, RBX_METAL_FMT_RGBA8_UNORM, &tboRw) == RBX_METAL_OK && tboRw != 0,
+              "35b tboRw create failed");
+
+        // 35a: Read-only VS SSBO + FS unaligned fallback TBO on SAME buffer must stay in one render pass
+        rbx_metal_stage_arg_item_t vsItem{};
+        vsItem.handle = sharedTboBuf;
+        vsItem.offset = 0u;
+        vsItem.set = 1u;
+        vsItem.arg_id = 0u;
+        vsItem.kind = 0u;
+
+        rbx_metal_stage_arg_item_t fsItemRo{};
+        fsItemRo.handle = tboRo;
+        fsItemRo.offset = 0u;
+        fsItemRo.set = 2u;
+        fsItemRo.arg_id = 0u;
+        fsItemRo.kind = 1u;
+
+        uint32_t vsActive = 0u, fsActive = 0u;
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &passDesc) == RBX_METAL_OK, "35a begin pass failed");
+        CHECK(rbx_metal_cmd_set_render_pipeline(dev, pso35Ro) == RBX_METAL_OK, "35a set pso failed");
+        CHECK(rbx_metal_cmd_set_viewports(dev, &vp, 1) == RBX_METAL_OK, "35a set vp failed");
+        CHECK(rbx_metal_cmd_set_scissors(dev, &sc, 1) == RBX_METAL_OK, "35a set sc failed");
+        CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_VERTEX, vsRo, 0xFFFu, &vsItem, 1u, nullptr, 0u, &vsActive) == RBX_METAL_OK && vsActive == 1u,
+              "35a VS read-only SSBO bind must keep render pass active");
+        CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_FRAGMENT, fsTbo, 0xFFFu, &fsItemRo, 1u, nullptr, 0u, &fsActive) == RBX_METAL_OK && fsActive == 1u,
+              "35a FS unaligned fallback TBO after read-only VS SSBO must NOT kill render pass");
+        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLE, 0, 3, 1, 0) == RBX_METAL_OK, "35a draw failed");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "35a end pass failed");
+
+        std::vector<uint8_t> px35(64u * 64u * 4u, 0u);
+        CHECK(rbx_metal_texture_readback_2d(dev, rtTex, 0, 0, 64, 64, 64u * 4u, px35.data(), px35.size()) == RBX_METAL_OK, "35a readback failed");
+        CHECK(std::abs(int(px35[0]) - 0x33) <= 2 && std::abs(int(px35[1]) - 0xCC) <= 2 &&
+              std::abs(int(px35[2]) - 0x66) <= 2 && px35[3] == 255,
+              "35a rendered pixel mismatch from unaligned TBO");
+
+        // 35b: Writable VS SSBO + FS unaligned fallback TBO on SAME buffer:
+        //      Draw 1 must succeed in 1 pass (deferred writeGeneration++), Draw 2 syncs in 1 retry with updated data
+        rbx_metal_stage_arg_item_t fsItemRw = fsItemRo;
+        fsItemRw.handle = tboRw;
+
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &passDesc) == RBX_METAL_OK, "35b pass1 begin failed");
+        CHECK(rbx_metal_cmd_set_render_pipeline(dev, pso35Rw) == RBX_METAL_OK, "35b pass1 set pso failed");
+        CHECK(rbx_metal_cmd_set_viewports(dev, &vp, 1) == RBX_METAL_OK, "35b pass1 set vp failed");
+        CHECK(rbx_metal_cmd_set_scissors(dev, &sc, 1) == RBX_METAL_OK, "35b pass1 set sc failed");
+        CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_VERTEX, vsRw, 0xFFFu, &vsItem, 1u, nullptr, 0u, &vsActive) == RBX_METAL_OK && vsActive == 1u,
+              "35b pass1 VS writable SSBO bind must keep render pass active");
+        CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_FRAGMENT, fsTbo, 0xFFFu, &fsItemRw, 1u, nullptr, 0u, &fsActive) == RBX_METAL_OK && fsActive == 1u,
+              "35b pass1 FS unaligned TBO before draw must NOT ping-pong");
+        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLE, 0, 3, 1, 0) == RBX_METAL_OK, "35b draw1 failed");
+
+        // Rebind FS in same pass: now writeGeneration incremented AFTER draw1, so FS syncs TBO (closes pass once)
+        CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_FRAGMENT, fsTbo, 0xFFFu, &fsItemRw, 1u, nullptr, 0u, &fsActive) == RBX_METAL_OK && fsActive == 0u,
+              "35b post-draw1 FS rebind must detect deferred writeGeneration and sync fallback TBO");
+
+        // Retry reopening pass once: VS writable SSBO + FS TBO must now succeed immediately without ping-pong!
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &passDesc) == RBX_METAL_OK, "35b pass2 begin failed");
+        CHECK(rbx_metal_cmd_set_render_pipeline(dev, pso35Rw) == RBX_METAL_OK, "35b pass2 set pso failed");
+        CHECK(rbx_metal_cmd_set_viewports(dev, &vp, 1) == RBX_METAL_OK, "35b pass2 set vp failed");
+        CHECK(rbx_metal_cmd_set_scissors(dev, &sc, 1) == RBX_METAL_OK, "35b pass2 set sc failed");
+        CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_VERTEX, vsRw, 0xFFFu, &vsItem, 1u, nullptr, 0u, &vsActive) == RBX_METAL_OK && vsActive == 1u,
+              "35b pass2 VS writable SSBO bind must stay active");
+        CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_FRAGMENT, fsTbo, 0xFFFu, &fsItemRw, 1u, nullptr, 0u, &fsActive) == RBX_METAL_OK && fsActive == 1u,
+              "35b pass2 FS synced TBO must stay active without ping-pong");
+        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLE, 0, 3, 1, 0) == RBX_METAL_OK, "35b draw2 failed");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "35b pass2 end failed");
+
+        CHECK(rbx_metal_texture_readback_2d(dev, rtTex, 0, 0, 64, 64, 64u * 4u, px35.data(), px35.size()) == RBX_METAL_OK, "35b readback failed");
+        CHECK(std::abs(int(px35[0]) - 0x20) <= 2 && std::abs(int(px35[1]) - 0x40) <= 2 &&
+              std::abs(int(px35[2]) - 0x80) <= 2 && px35[3] == 255,
+              "35b draw2 must observe GPU-written SSBO value via synced unaligned TBO");
+
+        rbx_metal_texture_destroy(dev, tboRw);
+        rbx_metal_texture_destroy(dev, tboRo);
+        rbx_metal_buffer_destroy(dev, sharedTboBuf);
+        rbx_metal_pipeline_destroy(dev, pso35Rw);
+        rbx_metal_pipeline_destroy(dev, pso35Ro);
+        rbx_metal_shader_destroy(dev, fsTbo);
+        rbx_metal_shader_destroy(dev, vsRw);
+        rbx_metal_shader_destroy(dev, vsRo);
     }
 
     char summary[512]{};

@@ -314,7 +314,9 @@ rbx_metal_status_t rbx_metal_resource_array_set_textures(
                 auto tit = ctx->textures.find(h);
                 if (tit != ctx->textures.end() && tit->second.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS) {
                     tit->second.inBindlessArray = 1u;
-                    rbx_metal::SyncTextureBufferIfStaleLocked(ctx, tit->second);
+                    if (ctx->renderEnc == nil && ctx->computeEnc == nil) {
+                        rbx_metal::SyncTextureBufferIfStaleLocked(ctx, tit->second);
+                    }
                     isBackingBufferTex = (tit->second.sourceBufferHandle != 0u);
                     id<MTLTexture> useTex = rec.isImage
                         ? tit->second.texture

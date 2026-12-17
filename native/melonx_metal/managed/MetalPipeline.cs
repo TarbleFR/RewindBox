@@ -144,6 +144,27 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private bool _activeCmdHasBindless;
     private double _frameAsyncCompileBudgetMs = 8.0;
     private int _disposed;
+    private long _skipDrawCull;
+    private long _skipDrawNoProg;
+    private long _skipDrawProgWait;
+    private long _skipDrawNoVs;
+    private long _skipDrawRpOpen;
+    private long _skipDrawNoPso;
+    private long _skipDrawSetPso;
+    private long _skipDrawRpRetry;
+
+    internal string FormatDrawSkipSummary()
+    {
+        long c = Volatile.Read(ref _skipDrawCull);
+        long p = Volatile.Read(ref _skipDrawNoProg);
+        long w = Volatile.Read(ref _skipDrawProgWait);
+        long v = Volatile.Read(ref _skipDrawNoVs);
+        long r = Volatile.Read(ref _skipDrawRpOpen);
+        long o = Volatile.Read(ref _skipDrawNoPso);
+        long s = Volatile.Read(ref _skipDrawSetPso);
+        long b = Volatile.Read(ref _skipDrawRpRetry);
+        return $"skip={c}/{p}/{w}/{v}/{r}/{o}/{s}/{b}";
+    }
 
     public MetalPipeline(MetalRenderer renderer, ulong device)
     {
@@ -681,10 +702,12 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     {
         if (_scissorCount == 1 && _primaryScissorEmpty)
         {
+            _skipDrawCull++;
             return true;
         }
         if (_cullEnable && _cullFace == Face.FrontAndBack && !IsPointOrLineTopology(_topology))
         {
+            _skipDrawCull++;
             return true;
         }
         return false;
@@ -964,7 +987,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private bool PrepareGraphicsDraw(out uint firstVbSlot)
     {
         firstVbSlot = 0;
-        if (_program == null || _program.IsCompute) return false;
+        if (_program == null || _program.IsCompute)
+        {
+            _skipDrawNoProg++;
+            return false;
+        }
         _program.MarkUsed(_renderer.CurrentFrame);
         if (_program.IsAsyncCompileEnabled)
         {
@@ -977,11 +1004,16 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 bool ready = _program.TryWaitNativeReady(waitMs);
                 double elapsedMs = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
                 _frameAsyncCompileBudgetMs = Math.Max(0.0, _frameAsyncCompileBudgetMs - elapsedMs);
-                if (!ready) return false;
+                if (!ready)
+                {
+                    _skipDrawProgWait++;
+                    return false;
+                }
             }
         }
         else if (!_program.EnsureNativeReady(blocking: true))
         {
+            _skipDrawProgWait++;
             return false;
         }
 
@@ -1003,7 +1035,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             double vsElapsed = (Stopwatch.GetTimestamp() - vst0) * 1000.0 / Stopwatch.Frequency;
             _frameAsyncCompileBudgetMs = Math.Max(0.0, _frameAsyncCompileBudgetMs - vsElapsed);
         }
-        if (vsHandle == 0) return false;
+        if (vsHandle == 0)
+        {
+            _skipDrawNoVs++;
+            return false;
+        }
 
         for (int attempt = 0; attempt < 4; attempt++)
         {
@@ -1022,7 +1058,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             if (!_renderPassActive)
             {
                 BeginRenderPassInternal(allowAttachmentless: true);
-                if (!_renderPassActive) return false;
+                if (!_renderPassActive)
+                {
+                    _skipDrawRpOpen++;
+                    return false;
+                }
             }
 
             if (_stateDirty)
@@ -1044,13 +1084,18 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 {
                     pso = _program.GetOrCreateGraphicsPipeline(in desc, in key);
                 }
-                if (pso == 0) return false;
+                if (pso == 0)
+                {
+                    _skipDrawNoPso++;
+                    return false;
+                }
 
                 int setSt = MetalRhiNative.CmdSetRenderPipeline(_device, pso);
                 if (setSt != (int)RbxMetalStatus.Ok)
                 {
                     if (_program.IsDisposed)
                     {
+                        _skipDrawSetPso++;
                         return false;
                     }
                     if (setSt == (int)RbxMetalStatus.ErrInvalidArg && attempt < 3)
@@ -1071,6 +1116,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                             LogClass.Gpu,
                             $"Metal CmdSetRenderPipeline rejected draw (status={setSt}, samples={desc.SampleCount}, depth={desc.DepthFormat}, stencil={desc.StencilFormat}, colors={desc.ColorCount}).");
                     }
+                    _skipDrawSetPso++;
                     return false;
                 }
                 if (vbBindCount > 0)
@@ -1191,6 +1237,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
             MarkRenderPassClosedForRecovery();
         }
+        _skipDrawRpRetry++;
         return false;
     }
 

@@ -368,6 +368,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
                         if (offset + sliceSize > totalBytes) break;
                         uint slice = is3D ? (uint)z : (uint)layer;
                         int status = MetalRhiNative.TextureReadback2D(_device, h, (uint)level, slice, w, hPx, bpr, raw + offset, (ulong)sliceSize);
+                        _renderer?.PipelineImpl?.MarkExternalUpload();
                         _renderer?.PipelineImpl?.InvalidateComputeStageCache();
                         if (status != (int)RbxMetalStatus.Ok && Interlocked.Increment(ref _readbackWarnCount) <= 16)
                         {
@@ -406,6 +407,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
         if (!IsMemoryless)
         {
             int status = MetalRhiNative.TextureReadback2D(_device, h, (uint)level, (uint)Math.Max(0, layer), w, hPx, bpr, raw, (ulong)totalBytes);
+            _renderer?.PipelineImpl?.MarkExternalUpload();
             _renderer?.PipelineImpl?.InvalidateComputeStageCache();
             if (status != (int)RbxMetalStatus.Ok && Interlocked.Increment(ref _readbackWarnCount) <= 16)
             {
