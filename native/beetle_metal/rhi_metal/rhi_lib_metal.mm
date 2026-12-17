@@ -410,6 +410,7 @@ struct MetalVramSurface {
     std::vector<uint64_t> exactDirtyBits; // Pixel-exact dirty bitmap (stride=(vramW+63)>>6, rows=vramH)
     uint32_t exactDirtyStride = 0;
     uint64_t lastWriteGen = 0;      // Monotonic recency counter for multi-surface resolve ordering
+    uint64_t texGen = 0;            // Monotonic counter bumped whenever colorTex is reallocated
     uint64_t lastUsedFrame = 0;
     uint64_t lastDepthSplitFrame = 0;
     uint32_t drawOrderCounter = 0;
@@ -582,7 +583,23 @@ struct MetalRHIState {
     bool batchReadsVram = false;
     BlockMask batchReadBlocks{};
     bool frameMutated = false;
-    bool forcePresentNextFrame = false;
+    uint64_t surfaceTexGen = 1;
+    std::atomic<uint64_t> presentConfigGen{1};
+    // Exact identity of the last visibly presented frame: prevents leaky page-flip flags
+    // and hidden-backbuffer draws from re-presenting unchanged frontbuffers on 25/30 FPS games.
+    bool lastVisValid = false;
+    bool lastVisDisplayEnabled = false;
+    bool lastVisDirect = false;
+    int lastVisSurfIdx = -1;
+    uint64_t lastVisTexGen = 0;
+    uint64_t lastVisSurfWriteGen = 0;
+    uint64_t lastVisVramWriteGen = 0;
+    uint64_t lastVisConfigGen = 0;
+    uint32_t lastVisDispX = 0, lastVisDispY = 0, lastVisDispW = 0, lastVisDispH = 0;
+    uint32_t lastVisActX0 = 0, lastVisActY0 = 0, lastVisActX1 = 0, lastVisActY1 = 0;
+    uint32_t lastVisSurfX = 0, lastVisSurfY = 0, lastVisSurfW = 0, lastVisSurfH = 0;
+    uint16_t lastVisHorizStart = 0, lastVisHorizEnd = 0, lastVisVertStart = 0, lastVisVertEnd = 0;
+    bool lastVis24bpp = false, lastVisPal = false, lastVis480i = false, lastVisBobDeint = false;
     uint64_t frameCounter = 0;
     uint32_t frameDrawCalls = 0;
     uint32_t frameRenderPasses = 0;
@@ -1827,6 +1844,7 @@ static void EvictSurfaceSafe(int idx, bool immediateRelease) {
     s = MetalVramSurface{};
     if (gMtl.lastClipSurfIdx == idx) gMtl.lastClipSurfIdx = -1;
     if (gMtl.lastDispSurfIdx == idx) gMtl.lastDispSurfIdx = -1;
+    if (gMtl.lastVisSurfIdx == idx) gMtl.lastVisValid = false;
     if (gMtl.scanoutSurfIdx == idx) {
         gMtl.scanoutSurfIdx = -1;
         gMtl.scanoutValid = false;
@@ -1969,6 +1987,7 @@ static bool AllocateSurfaceTextures(MetalVramSurface& s, bool preserveOnFormatCh
     s.texW = tw;
     s.texH = th;
     s.format = fmt;
+    s.texGen = ++gMtl.surfaceTexGen;
     EnsureDepthTexture(s, false);
 
     if (hadPixels && gMtl.initialized) {
@@ -1980,6 +1999,7 @@ static bool AllocateSurfaceTextures(MetalVramSurface& s, bool preserveOnFormatCh
         s.clearColor = MTLClearColorMake(0, 0, 0, 0);
         s.maskKnownZero = true;
         s.pendingDepthClear = true;
+        s.lastWriteGen = ++gMtl.vramWriteGen;
     }
 
     if (oldTex) {
@@ -3900,6 +3920,8 @@ bool rhi_metal_open(bool is_pal) {
     gMtl.displayEnabled = false;
     gMtl.fieldOdd = false;
     gMtl.frameMutated = false;
+    gMtl.lastVisValid = false;
+    gMtl.lastVisSurfIdx = -1;
     gMtl.scanoutValid = false;
     gMtl.scanoutLastUsedFrame = 0;
     gMtl.lastClipSurfIdx = -1;
@@ -4025,6 +4047,8 @@ void rhi_metal_close(void) {
         std::fill(gMtl.vramShadow.begin(), gMtl.vramShadow.end(), uint16_t(0));
     }
     gMtl.gpuResolvedBlocks = BlockMask{};
+    gMtl.lastVisValid = false;
+    gMtl.lastVisSurfIdx = -1;
     gMtl.texTrackerSyncedOnce = false;
     gMtl.pendingTrackerConfig.store(false, std::memory_order_relaxed);
     gMtl.pendingTrackerReload.store(false, std::memory_order_relaxed);
@@ -4110,8 +4134,7 @@ void rhi_metal_prepare_frame(void) {
         ReleaseBatchResources();
     }
 
-    gMtl.frameMutated = gMtl.forcePresentNextFrame;
-    gMtl.forcePresentNextFrame = false;
+    gMtl.frameMutated = false;
     gMtl.frameDrawCalls = 0;
     gMtl.frameRenderPasses = 0;
     gMtl.frameVramUploads = 0;
@@ -4142,7 +4165,7 @@ void rhi_metal_prepare_frame(void) {
             r = RecycledSurfaceTex{};
         }
         gMtl.lastClipSurfIdx = -1;
-        gMtl.forcePresentNextFrame = true;
+        gMtl.lastVisValid = false;
         gMtl.frameMutated = true;
     }
 
@@ -4220,8 +4243,7 @@ void rhi_metal_set_vram_framebuffer_coords(uint32_t xstart, uint32_t ystart) {
     if (nx != gMtl.dispVramX || ny != gMtl.dispVramY) {
         gMtl.dispVramX = nx;
         gMtl.dispVramY = ny;
-        gMtl.frameMutated = true; // Page flip / scroll always presents new display rect
-        gMtl.forcePresentNextFrame = true;
+        gMtl.frameMutated = true; // Page flip / scroll presents new display rect
     }
 }
 
@@ -4230,7 +4252,6 @@ void rhi_metal_set_horizontal_display_range(uint16_t x1, uint16_t x2) {
         gMtl.horizStart = x1;
         gMtl.horizEnd = x2;
         gMtl.frameMutated = true;
-        gMtl.forcePresentNextFrame = true;
     }
 }
 
@@ -4239,7 +4260,6 @@ void rhi_metal_set_vertical_display_range(uint16_t y1, uint16_t y2) {
         gMtl.vertStart = y1;
         gMtl.vertEnd = y2;
         gMtl.frameMutated = true;
-        gMtl.forcePresentNextFrame = true;
     }
 }
 
@@ -4256,7 +4276,6 @@ void rhi_metal_set_display_mode(bool depth_24bpp, bool is_pal, bool is_480i, int
             EvictStale24bppSurfaces();
         }
         gMtl.frameMutated = true;
-        gMtl.forcePresentNextFrame = true;
     }
 }
 
@@ -4266,7 +4285,6 @@ void rhi_metal_toggle_display(bool status) {
     if (enable != gMtl.displayEnabled) {
         gMtl.displayEnabled = enable;
         gMtl.frameMutated = true;
-        gMtl.forcePresentNextFrame = true;
     }
 }
 
@@ -4381,6 +4399,7 @@ void rhi_metal_load_image(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
     }
     gMtl.frameVramUploads++;
     gMtl.frameMutated = true;
+    ++gMtl.vramWriteGen;
     InvalidateClutRect(x, y, w, h);
     BumpVramVersions(x, y, w, h);
 
@@ -4430,7 +4449,7 @@ void rhi_metal_load_image(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
         gMtl.lastClipSurfIdx = -1;
         gMtl.lastDispSurfIdx = -1;
         gMtl.scanoutSurfIdx = -1;
-        gMtl.forcePresentNextFrame = true;
+        gMtl.lastVisValid = false;
     }
 
 #ifdef TEXTURE_DUMPING_ENABLED
@@ -4528,6 +4547,7 @@ void rhi_metal_fill_rect(uint32_t color, uint16_t x, uint16_t y, uint16_t w, uin
     const uint16_t savedX0 = gMtl.clipX0, savedY0 = gMtl.clipY0, savedX1 = gMtl.clipX1, savedY1 = gMtl.clipY1;
     const int16_t savedOX = gMtl.drawOffX, savedOY = gMtl.drawOffY;
     gMtl.frameMutated = true;
+    ++gMtl.vramWriteGen;
 
     for (int i = 0; i < (int)kMaxSurfaces; ++i) {
         MetalVramSurface& s = gMtl.surfaces[i];
@@ -4552,6 +4572,7 @@ void rhi_metal_fill_rect(uint32_t color, uint16_t x, uint16_t y, uint16_t w, uin
                 s.pendingDepthClear = true;
                 s.maskKnownZero = true; // GP0(02h) clears bit 15 to 0
                 s.drawOrderCounter = 0;
+                s.lastWriteGen = ++gMtl.vramWriteGen;
                 ClearSurfaceAllDirty(s);
                 continue;
             }
@@ -4588,6 +4609,7 @@ void rhi_metal_copy_rect(uint16_t src_x, uint16_t src_y, uint16_t dst_x, uint16_
 
     gMtl.frameVramCopies++;
     gMtl.frameMutated = true;
+    ++gMtl.vramWriteGen;
 
     FlushPendingBatchesIfVramOverlap(dst_x, dst_y, w, h);
 
@@ -4887,10 +4909,24 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
     }
 
     // 2. Choose Direct True-16x Present (including PAL letterbox!) OR Scanout Compose
+    const uint64_t curCfgGen = gMtl.presentConfigGen.load(std::memory_order_acquire);
+    const bool dispGeomChanged =
+        !gMtl.lastVisValid ||
+        (gMtl.lastVisDisplayEnabled != gMtl.displayEnabled) ||
+        (gMtl.lastVisDirect != directHiResPresent) ||
+        (gMtl.lastVisConfigGen != curCfgGen) ||
+        (gMtl.lastVisDispX != gMtl.dispVramX) || (gMtl.lastVisDispY != gMtl.dispVramY) ||
+        (gMtl.lastVisDispW != dispW) || (gMtl.lastVisDispH != dispH) ||
+        (gMtl.lastVisHorizStart != gMtl.horizStart) || (gMtl.lastVisHorizEnd != gMtl.horizEnd) ||
+        (gMtl.lastVisVertStart != gMtl.vertStart) || (gMtl.lastVisVertEnd != gMtl.vertEnd) ||
+        (gMtl.lastVis24bpp != gMtl.disp24bpp) || (gMtl.lastVisPal != gMtl.dispPal) ||
+        (gMtl.lastVis480i != gMtl.disp480i) || (gMtl.lastVisBobDeint != bobDeint);
+
+    bool visibleFrameChanged = !gMtl.lastVisValid || gMtl.lastVisDisplayEnabled || (gMtl.lastVisConfigGen != curCfgGen);
+
     BeetleMetal::PresentFrameInput pIn{};
     pIn.blankDisplay = !gMtl.displayEnabled;
     pIn.contentAspect = (gMtl.cfg.widescreen_hack != 0) ? (16.0f / 9.0f) : (4.0f / 3.0f);
-    pIn.isDuplicateFrame = !gMtl.frameMutated;
     pIn.allowDuplicateSkip = !bobDeint;
     pIn.is24bppFmv = gMtl.disp24bpp;
     pIn.isPal = gMtl.dispPal;
@@ -4899,6 +4935,15 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
 
     if (directHiResPresent) {
         const auto& s = gMtl.surfaces[dispSurfIdx];
+        visibleFrameChanged =
+            dispGeomChanged ||
+            (gMtl.lastVisSurfIdx != dispSurfIdx) ||
+            (gMtl.lastVisTexGen != s.texGen) ||
+            (gMtl.lastVisSurfWriteGen != s.lastWriteGen) ||
+            (gMtl.lastVisSurfX != s.vramX) || (gMtl.lastVisSurfY != s.vramY) ||
+            (gMtl.lastVisSurfW != s.vramW) || (gMtl.lastVisSurfH != s.vramH) ||
+            (gMtl.lastVisActX0 != activeIx0) || (gMtl.lastVisActY0 != activeIy0) ||
+            (gMtl.lastVisActX1 != activeIx1) || (gMtl.lastVisActY1 != activeIy1);
         pIn.sourceTexture = s.colorTex;
         pIn.srcWidth = intW;
         pIn.srcHeight = intH;
@@ -4994,7 +5039,9 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
             }
         }
 
-        const bool needRecompose = !gMtl.scanoutValid || gMtl.frameMutated || resolvedScanoutDirty || bobDeint ||
+        const bool needRecompose = !gMtl.scanoutValid || !gMtl.lastVisValid || gMtl.frameMutated ||
+                                   resolvedScanoutDirty || bobDeint ||
+                                   (gMtl.lastVisVramWriteGen != gMtl.vramWriteGen) ||
                                    gMtl.scanoutDispX != gMtl.dispVramX || gMtl.scanoutDispY != gMtl.dispVramY ||
                                    gMtl.scanoutDispW != dispW || gMtl.scanoutDispH != dispH ||
                                    gMtl.scanoutFlags != sflags || gMtl.scanoutSurfIdx != dispSurfIdx;
@@ -5021,6 +5068,7 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
             gMtl.scanoutFlags = sflags;
             gMtl.scanoutSurfIdx = dispSurfIdx;
         }
+        visibleFrameChanged = dispGeomChanged || needRecompose;
         pIn.sourceTexture = gMtl.scanoutTex;
         pIn.srcWidth = outW;
         pIn.srcHeight = outH;
@@ -5028,9 +5076,49 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
         pIn.psxTexelStep[1] = 0.5f / float(dispH);
     }
 
+    pIn.isDuplicateFrame = !visibleFrameChanged;
+
     BeetleMetal::PresentStats pStats{};
     if (gMtl.presenter) {
         gMtl.presenter->Present(pIn, gMtl.lastGpuMs.load(std::memory_order_relaxed), pStats);
+    }
+
+    if (visibleFrameChanged && pStats.presentedCount > 0) {
+        gMtl.lastVisValid = true;
+        gMtl.lastVisDisplayEnabled = gMtl.displayEnabled;
+        gMtl.lastVisDirect = directHiResPresent;
+        gMtl.lastVisConfigGen = curCfgGen;
+        gMtl.lastVisDispX = gMtl.dispVramX;
+        gMtl.lastVisDispY = gMtl.dispVramY;
+        gMtl.lastVisDispW = dispW;
+        gMtl.lastVisDispH = dispH;
+        gMtl.lastVisHorizStart = gMtl.horizStart;
+        gMtl.lastVisHorizEnd = gMtl.horizEnd;
+        gMtl.lastVisVertStart = gMtl.vertStart;
+        gMtl.lastVisVertEnd = gMtl.vertEnd;
+        gMtl.lastVis24bpp = gMtl.disp24bpp;
+        gMtl.lastVisPal = gMtl.dispPal;
+        gMtl.lastVis480i = gMtl.disp480i;
+        gMtl.lastVisBobDeint = bobDeint;
+        gMtl.lastVisVramWriteGen = gMtl.vramWriteGen;
+        if (directHiResPresent) {
+            const auto& s = gMtl.surfaces[dispSurfIdx];
+            gMtl.lastVisSurfIdx = dispSurfIdx;
+            gMtl.lastVisTexGen = s.texGen;
+            gMtl.lastVisSurfWriteGen = s.lastWriteGen;
+            gMtl.lastVisSurfX = s.vramX;
+            gMtl.lastVisSurfY = s.vramY;
+            gMtl.lastVisSurfW = s.vramW;
+            gMtl.lastVisSurfH = s.vramH;
+            gMtl.lastVisActX0 = activeIx0;
+            gMtl.lastVisActY0 = activeIy0;
+            gMtl.lastVisActX1 = activeIx1;
+            gMtl.lastVisActY1 = activeIy1;
+        } else {
+            gMtl.lastVisSurfIdx = -1;
+            gMtl.lastVisTexGen = 0;
+            gMtl.lastVisSurfWriteGen = 0;
+        }
     }
 
     // 3. Safe asynchronous reclamation of idle surfaces (resolves dirty VRAM before drop!)
@@ -5047,7 +5135,7 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
     }
 #endif
 
-    const bool coreMutatedVisible = gMtl.displayEnabled && gMtl.frameMutated;
+    const bool coreMutatedVisible = gMtl.displayEnabled && visibleFrameChanged;
     UpdateMetricsAndLog(pStats, intW, intH, coreMutatedVisible, true);
 }
 
@@ -5138,6 +5226,7 @@ void rhi_metal_host_apply_config(const NeoBeetleMetalGraphicsConfig* cfg) {
         gMtl.cfg = *cfg;
         gMtl.configApplied = true;
         gMtl.scanoutValid = false;
+        gMtl.presentConfigGen.fetch_add(1u, std::memory_order_release);
     }
     if (needPoolFlush) {
         gMtl.pendingPoolFlush.store(true, std::memory_order_release);
