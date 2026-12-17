@@ -973,6 +973,7 @@ internal sealed class MetalProgram : IProgram
     private readonly ConcurrentDictionary<GraphicsPipelineKey, ulong> _graphicsPipelines = new();
     private readonly ConcurrentDictionary<GraphicsPipelineKey, byte> _failedGraphicsPipelines = new();
     private readonly ConcurrentDictionary<GraphicsPipelineKey, byte> _pendingGraphicsPipelines = new();
+    private readonly ConcurrentDictionary<GraphicsPipelineKey, byte> _archiveMissedPipelines = new();
     private readonly bool _isCompute;
     private int _compileClaimed;
     private int _deferredQueued;
@@ -1336,6 +1337,7 @@ internal sealed class MetalProgram : IProgram
 
             Volatile.Write(ref _nativeReady, 0);
             _failedGraphicsPipelines.Clear();
+            _archiveMissedPipelines.Clear();
             foreach (ulong pso in _graphicsPipelines.Values)
             {
                 if (pso != 0) MetalRhiNative.PipelineDestroy(_device, pso);
@@ -1783,7 +1785,10 @@ internal sealed class MetalProgram : IProgram
             return existing;
         }
 
-        if (_shaderCache != null && _shaderCache.NativeHandle != 0)
+        if (_shaderCache != null &&
+            _shaderCache.NativeHandle != 0 &&
+            !_pendingGraphicsPipelines.ContainsKey(key) &&
+            !_archiveMissedPipelines.ContainsKey(key))
         {
             PrimitiveTopology vsTopo = key.TopologyClass == RbxMetalTopologyClass.Point
                 ? PrimitiveTopology.Points
@@ -1809,6 +1814,10 @@ internal sealed class MetalProgram : IProgram
                         {
                             return raceHit;
                         }
+                    }
+                    else if (_archiveMissedPipelines.Count < 256)
+                    {
+                        _archiveMissedPipelines.TryAdd(key, 1);
                     }
                 }
             }
@@ -1877,6 +1886,7 @@ internal sealed class MetalProgram : IProgram
             {
                 _graphicsPipelines.TryRemove(key, out _);
             }
+            _archiveMissedPipelines.TryRemove(key, out _);
         }
     }
 
@@ -2508,6 +2518,7 @@ internal sealed class MetalProgram : IProgram
             ReleaseVertexStageEntryLocked();
             _sources = null;
             _failedGraphicsPipelines.Clear();
+            _archiveMissedPipelines.Clear();
 
             foreach (ulong pso in _graphicsPipelines.Values)
             {
