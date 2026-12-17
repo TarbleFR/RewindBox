@@ -1300,6 +1300,21 @@ static inline uint64_t MakeBitRangeMask64(uint32_t bit0, uint32_t bit1) {
     return (count >= 64u) ? ~0ull : (((1ull << count) - 1ull) << bit0);
 }
 
+static inline BlockMask BlockMaskAnd(const BlockMask& a, const BlockMask& b) {
+    BlockMask out{};
+    uint32_t rem = a.nonZeroRows & b.nonZeroRows;
+    while (rem) {
+        const uint32_t by = (uint32_t)__builtin_ctz(rem);
+        rem &= (rem - 1u);
+        const uint64_t bits = a.row[by] & b.row[by];
+        if (bits) {
+            out.row[by] = bits;
+            out.nonZeroRows |= (1u << by);
+        }
+    }
+    return out;
+}
+
 static void InitSurfaceExactDirtyBits(MetalVramSurface& s) {
     s.dirtyBlocks = BlockMask{};
     s.exactDirtyStride = (s.vramW + 63u) >> 6;
@@ -2825,17 +2840,20 @@ static void ResolveHiResToVram16(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
         if (SurfaceReferencedByPendingBatches(i)) {
             needBatchFlush = true;
         }
-        if (!syncCpu && i == selfFeedbackSurfIdx && gMtl.batchReadsVram &&
-            BlockMaskOverlaps(gMtl.batchReadBlocks, s.dirtyBlocks)) {
-            needBatchFlush = true;
+        if (gMtl.batchReadsVram) {
+            // Check WAR hazard ONLY against blocks that ResolveDirtyBlocksOfSurface will actually
+            // write to vram16Tex (never against already-clean blocks in reqMask, which falsely
+            // split multi-strip passes like FFIV Mode-7 World Map into 69 render passes!).
+            const BlockMask actualWriteMask = (!syncCpu && i == selfFeedbackSurfIdx)
+                                                  ? s.dirtyBlocks
+                                                  : BlockMaskAnd(s.dirtyBlocks, reqMask);
+            if (BlockMaskOverlaps(gMtl.batchReadBlocks, actualWriteMask)) {
+                needBatchFlush = true;
+            }
         }
     }
 
     if (nCands > 0) {
-        if (gMtl.batchReadsVram && BlockMaskOverlaps(gMtl.batchReadBlocks, reqMask)) {
-            needBatchFlush = true;
-        }
-
         // Sort ascending by recency so most recently modified pixels ALWAYS win on overlap!
         std::sort(cands, cands + nCands, [](const Candidate& a, const Candidate& b) {
             return a.writeGen < b.writeGen;
@@ -2849,16 +2867,34 @@ static void ResolveHiResToVram16(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
 
         for (int c = 0; c < nCands; ++c) {
             const int ci = cands[c].idx;
-            if (!syncCpu && ci == selfFeedbackSurfIdx) {
-                // Coalesce self-feedback resolve (e.g. PS1 mosaic/blur tiling sampling its own
-                // dirty render surface): resolve all dirty blocks of this surface once (clearing
-                // both dirtyBlocks and exactDirtyBits) so all subsequent disjoint <16x16 tiles
-                // batch into a single Metal render pass with zero false intra-block splits.
-                const BlockMask allDirty = gMtl.surfaces[ci].dirtyBlocks;
-                const uint32_t sx = gMtl.surfaces[ci].vramX;
-                const uint32_t sy = gMtl.surfaces[ci].vramY;
-                const uint32_t sw = gMtl.surfaces[ci].vramW;
-                const uint32_t sh = gMtl.surfaces[ci].vramH;
+            const auto& cs = gMtl.surfaces[ci];
+            bool coalesceAll = (!syncCpu && ci == selfFeedbackSurfIdx);
+            if (!coalesceAll && !syncCpu && !SurfaceReferencedByPendingBatches(ci) &&
+                !(gMtl.batchReadsVram && BlockMaskOverlaps(gMtl.batchReadBlocks, cs.dirtyBlocks))) {
+                // Finished offscreen/backbuffer surface with zero RAW/WAR conflict: coalesce all
+                // dirty blocks in one compute dispatch when no newer surface shadows them, so
+                // subsequent scanline/mosaic strips skip ResolveHiResToVram16 completely!
+                bool shadowedByNewer = false;
+                for (int j = 0; j < (int)kMaxSurfaces; ++j) {
+                    if (j == ci) continue;
+                    const auto& os = gMtl.surfaces[j];
+                    if (os.active && os.colorTex && os.dirtyBlocks.nonZeroRows &&
+                        os.lastWriteGen > cs.lastWriteGen &&
+                        BlockMaskOverlaps(os.dirtyBlocks, cs.dirtyBlocks)) {
+                        shadowedByNewer = true;
+                        break;
+                    }
+                }
+                if (!shadowedByNewer) {
+                    coalesceAll = true;
+                }
+            }
+            if (coalesceAll) {
+                const BlockMask allDirty = cs.dirtyBlocks;
+                const uint32_t sx = cs.vramX;
+                const uint32_t sy = cs.vramY;
+                const uint32_t sw = cs.vramW;
+                const uint32_t sh = cs.vramH;
                 ResolveDirtyBlocksOfSurface(ci, allDirty);
                 InvalidateClutRect(sx, sy, sw, sh);
                 BumpVramVersions(sx, sy, sw, sh);
@@ -3174,13 +3210,37 @@ static void AppendPrimitive(
 
     // Track sampled 16-bit VRAM region & asynchronously resolve any dirty GPU blocks on activeFrameCmd
     // before sampling 1x VRAM / CLUT — ZERO [cmd commit] and ZERO [cmd waitUntilCompleted]!
+    const bool twActiveForBounds = textured && !isVramUpload &&
+        (gMtl.twMaskX != 0xFF || gMtl.twMaskY != 0xFF || gMtl.twOrX != 0 || gMtl.twOrY != 0);
     bool hasGpuResolvedOverlap = false;
     if (textured && !hdImg && fbSurfaceIdx < 0) {
         const uint32_t shift = (depthShift == 2) ? 2u : ((depthShift == 1) ? 1u : 0u);
-        const uint32_t u0 = minU >> shift;
-        const uint32_t u1 = (maxU >> shift) + 1u;
-        const uint32_t v0 = minV;
-        const uint32_t v1 = maxV + 1u;
+        uint32_t effMinU = minU;
+        uint32_t effMaxU = maxU;
+        uint32_t effMinV = minV;
+        uint32_t effMaxV = maxV;
+        if (twActiveForBounds) {
+            // Exact post-GP0(E2h) texture-window texel bounds so masked/repeating texture windows
+            // never cause false VRAM dirty overlaps or redundant self-feedback pass splits.
+            effMinU = 255u; effMaxU = 0u;
+            const uint32_t uHi = std::min<uint32_t>(maxU, 255u);
+            for (uint32_t uu = std::min<uint32_t>(minU, uHi); uu <= uHi; ++uu) {
+                const uint32_t eu = (uu & gMtl.twMaskX) | gMtl.twOrX;
+                if (eu < effMinU) effMinU = eu;
+                if (eu > effMaxU) effMaxU = eu;
+            }
+            effMinV = 255u; effMaxV = 0u;
+            const uint32_t vHi = std::min<uint32_t>(maxV, 255u);
+            for (uint32_t vv = std::min<uint32_t>(minV, vHi); vv <= vHi; ++vv) {
+                const uint32_t ev = (vv & gMtl.twMaskY) | gMtl.twOrY;
+                if (ev < effMinV) effMinV = ev;
+                if (ev > effMaxV) effMaxV = ev;
+            }
+        }
+        const uint32_t u0 = effMinU >> shift;
+        const uint32_t u1 = (effMaxU >> shift) + 1u;
+        const uint32_t v0 = effMinV;
+        const uint32_t v1 = effMaxV + 1u;
         const uint32_t rw = std::max(1u, u1 - u0);
         const uint32_t rh = std::max(1u, v1 - v0);
         const uint32_t texX = (pageX + u0) & 1023u;
