@@ -3166,7 +3166,7 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
                         pso_mru_cursor = (pso_mru_cursor + 1u) % PSO_MRU_SIZE;
                     } else {
                         workers.QueueWork([finish_pso_build = std::move(finish_pso_build)]() {
-                            EnsureWorkerUserInitiatedQoS();
+                            EnsureWorkerUtilityQoS();
                             finish_pso_build(true);
                         });
                     }
