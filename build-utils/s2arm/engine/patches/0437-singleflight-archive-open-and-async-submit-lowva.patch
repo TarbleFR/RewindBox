@@ -1,0 +1,240 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index ed7d92aa7..8253d1c0a 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -5784,17 +5784,17 @@ static const s2a_lowva_api *rb_lowva_api(void) {
+ // and drained to 55 MB / 44 MB largest under ongoing archive/prewarm activity.
+ // Refresh=1 forces a live snapshot before opening any new MTLBinaryArchive (which
+ // on iOS never returns low-VA on release); refresh=0 uses a 250 ms cached sample.
++static os_unfair_lock g_rb_lowva_mu = OS_UNFAIR_LOCK_INIT;
++static uint64_t g_rb_lowva_ns, g_rb_lowva_h, g_rb_lowva_b, g_rb_lowva_r;
+ static int rb_lowva_read(int refresh, uint64_t *holes_out, uint64_t *largest_out, uint64_t *reserve_out) {
+     if (!rb_lowva_guard_on()) return 0;
+     const s2a_lowva_api *api = rb_lowva_api();
+     if (!api) return 0;
+-    static os_unfair_lock mu = OS_UNFAIR_LOCK_INIT;
+-    static uint64_t cached_ns, cached_h, cached_b, cached_r;
+     uint64_t now = bp_now();
+     if (!refresh) {
+-        os_unfair_lock_lock(&mu);
+-        uint64_t ts = cached_ns, h = cached_h, b = cached_b, r = cached_r;
+-        os_unfair_lock_unlock(&mu);
++        os_unfair_lock_lock(&g_rb_lowva_mu);
++        uint64_t ts = g_rb_lowva_ns, h = g_rb_lowva_h, b = g_rb_lowva_b, r = g_rb_lowva_r;
++        os_unfair_lock_unlock(&g_rb_lowva_mu);
+         if (ts && now >= ts && now - ts < 250000000ull) {
+             *holes_out = h; *largest_out = b; *reserve_out = r;
+             return 1;
+@@ -5803,9 +5803,9 @@ static int rb_lowva_read(int refresh, uint64_t *holes_out, uint64_t *largest_out
+     uint64_t h = 0, b = 0, r = 0, u = 0, tr = 0;
+     api->snapshot(&h, &b, &r, &u, &tr);
+     if (r < (256ull << 20)) r = (256ull << 20);
+-    os_unfair_lock_lock(&mu);
+-    cached_ns = now; cached_h = h; cached_b = b; cached_r = r;
+-    os_unfair_lock_unlock(&mu);
++    os_unfair_lock_lock(&g_rb_lowva_mu);
++    g_rb_lowva_ns = now; g_rb_lowva_h = h; g_rb_lowva_b = b; g_rb_lowva_r = r;
++    os_unfair_lock_unlock(&g_rb_lowva_mu);
+     *holes_out = h; *largest_out = b; *reserve_out = r;
+     return 1;
+ }
+@@ -5844,6 +5844,29 @@ static int rb_lowva_archive_ok(int submit) {
+     return 1;
+ #endif
+ }
++// RewindBox (patch 0437): non-blocking low-VA admission check for submit-thread
++// archive opens (uses the last snapshot without invoking vm_region_64 on nx-83),
++// paired with a coalesced live refresh on rb_archive_io() after each opened file.
++static int rb_lowva_archive_submit_cached_ok(void) {
++#if TARGET_OS_IPHONE
++    if (!rb_lowva_guard_on()) return 1;
++    if (!rb_lowva_api()) return 1;
++    os_unfair_lock_lock(&g_rb_lowva_mu);
++    uint64_t ts = g_rb_lowva_ns, h = g_rb_lowva_h, b = g_rb_lowva_b, r = g_rb_lowva_r;
++    os_unfair_lock_unlock(&g_rb_lowva_mu);
++    if (!ts) return 1;
++    uint64_t r_sub = r > (512ull << 20) ? (512ull << 20) : r;
++    return h >= r_sub + (64ull << 20) && b >= (128ull << 20);
++#else
++    return 1;
++#endif
++}
++static void rb_lowva_archive_refresh_async(void) {
++#if TARGET_OS_IPHONE
++    uint64_t h = 0, b = 0, r = 0;
++    (void)rb_lowva_read(1, &h, &b, &r);
++#endif
++}
+ static int rb_lowva_spec_ok(int refresh) {
+ #if TARGET_OS_IPHONE
+     uint64_t h = 0, b = 0, r = 0;
+@@ -13770,6 +13793,8 @@ static int rb_archive_preopen_on(void) {
+ #endif
+ #define RB_PAR_PREOPEN_LOWVA_OK() rb_lowva_preopen_ok(1)
+ #define RB_PAR_ARCHIVE_LOWVA_OK(submit) rb_lowva_archive_ok(submit)
++#define RB_PAR_ARCHIVE_LOWVA_SUBMIT_CACHED_OK() rb_lowva_archive_submit_cached_ok()
++#define RB_PAR_ARCHIVE_LOWVA_REFRESH_ASYNC() rb_lowva_archive_refresh_async()
+ #define RB_PAR_STARTUP_LIMIT(n) (rb_lowva_constrained(1) ? ((NSUInteger)(n) < 16u ? (NSUInteger)(n) : (NSUInteger)16u) : (NSUInteger)(n))
+ #ifndef RB_ECORE_SHADERS_DEFINED
+ #define RB_ECORE_SHADERS_DEFINED 1
+diff --git a/graphics/nvn/gfx/nvn/pso_archive.h b/graphics/nvn/gfx/nvn/pso_archive.h
+index 1fc13a934..1838ca4a6 100644
+--- a/graphics/nvn/gfx/nvn/pso_archive.h
++++ b/graphics/nvn/gfx/nvn/pso_archive.h
+@@ -58,6 +58,12 @@
+ #ifndef RB_PAR_ARCHIVE_LOWVA_OK
+ #define RB_PAR_ARCHIVE_LOWVA_OK(submit) ((void)(submit), 1)
+ #endif
++#ifndef RB_PAR_ARCHIVE_LOWVA_SUBMIT_CACHED_OK
++#define RB_PAR_ARCHIVE_LOWVA_SUBMIT_CACHED_OK() 1
++#endif
++#ifndef RB_PAR_ARCHIVE_LOWVA_REFRESH_ASYNC
++#define RB_PAR_ARCHIVE_LOWVA_REFRESH_ASYNC() ((void)0)
++#endif
+ #ifndef RB_PAR_STARTUP_LIMIT
+ #define RB_PAR_STARTUP_LIMIT(n) (n)
+ #endif
+@@ -1347,6 +1353,7 @@ static void par_retire_session(void) {
+     g_par_bmap = g_par_legacy_batches = nil;
+     g_par_open = nil;
+     g_rb_recent_archives = nil;
++    g_rb_arch_opening = nil;
+     g_par_reference_fresh = nil;
+     atomic_store(&g_par_reference_left, 0);
+     g_par_bundle_files = g_par_on = g_par_note_play = 0;
+diff --git a/graphics/nvn/gfx/nvn/rb_archive_preopen.inc b/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
+index 316e502a9..bc4823369 100644
+--- a/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
++++ b/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
+@@ -2,6 +2,7 @@
+ // A live lookup only inspects published mappings. A prewarm worker can open
+ // an archive itself without holding the mutex needed by other pipeline keys.
+ #include <fcntl.h>
++#include <pthread/qos.h>
+ enum rb_archive_source { RB_BUNDLE, RB_LOCAL, RB_LEGACY };
+ enum { RB_STARTUP_KEYS = 64 };
+ static _Atomic int rb_open_started;
+@@ -77,6 +78,40 @@ static void rb_apfs_advise_file(NSString *path) {
+     close(fd);
+ }
+ 
++// RewindBox (patch 0437): single-flight concurrent archive batch-file opens and
++// move submit-thread low-VA Mach VM walks off nx-83 to coalesced async refreshes
++// on rb_archive_io(). Opt-out via S2A_RB_ARCHIVE_ASYNC_LOWVA=0.
++@interface RBArchiveOpenFlight : NSObject {
++@public
++    dispatch_group_t done;
++    id<MTLBinaryArchive> archive;
++    pthread_t opener;
++}
++@end
++@implementation RBArchiveOpenFlight @end
++static NSMutableDictionary<NSString *, RBArchiveOpenFlight *> *g_rb_arch_opening; // under g_par_mu
++static _Atomic int g_rb_arch_lowva_pending;
++
++static int rb_archive_async_lowva_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_ARCHIVE_ASYNC_LOWVA");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
++
++static id<MTLBinaryArchive> rb_archive_wait_flight_locked(RBArchiveOpenFlight *inflight, BOOL submit) {
++    pthread_override_t ov = (submit && inflight->opener && !pthread_equal(inflight->opener, pthread_self()))
++        ? pthread_override_qos_class_start_np(inflight->opener, QOS_CLASS_USER_INTERACTIVE, 0) : NULL;
++    pthread_mutex_unlock(&g_par_mu);
++    dispatch_group_wait(inflight->done, DISPATCH_TIME_FOREVER);
++    if (ov) pthread_override_qos_class_end_np(ov);
++    return inflight->archive;
++}
++
+ static id<MTLBinaryArchive> rb_archive_fetch(NSString *key, enum rb_archive_source source, BOOL submit) {
+     if (!key || !atomic_load_explicit(&g_par_initialized, memory_order_acquire)) return nil;
+     pthread_mutex_lock(&g_par_mu);
+@@ -88,18 +123,58 @@ static id<MTLBinaryArchive> rb_archive_fetch(NSString *key, enum rb_archive_sour
+         if (archive && submit) atomic_fetch_add_explicit(&rb_ready_hits, 1, memory_order_relaxed);
+         return archive;
+     }
++    const int async_sf = rb_archive_async_lowva_on();
++    if (async_sf) {
++        RBArchiveOpenFlight *inflight = g_rb_arch_opening[cache];
++        if (inflight) {
++            if (submit) atomic_fetch_add_explicit(&rb_cold_submit, 1, memory_order_relaxed);
++            return rb_archive_wait_flight_locked(inflight, submit);
++        }
++    }
+     // RewindBox (patch 0388): when the submit thread hits a known on-disk archive
+     // outside the LRU cache, open it directly (~0.5-1.2 ms) instead of returning nil
+     // and forcing a cold 30-200 ms MTLCompilerService compile + duplicate batch write.
+     if (submit) atomic_fetch_add_explicit(&rb_cold_submit, 1, memory_order_relaxed);
+     pthread_mutex_unlock(&g_par_mu);
+-    // RewindBox (patch 0392): refuse new MTLBinaryArchive mappings when iOS low-VA
+-    // headroom is tight, preserving on-disk index mappings without exhausting low-VA.
+-    if (!RB_PAR_ARCHIVE_LOWVA_OK(submit)) return nil;
++    // RewindBox (patch 0392 / 0437): refuse new MTLBinaryArchive mappings when iOS low-VA
++    // headroom is tight, using non-blocking cached admission on submit + async refresh on rb_archive_io().
++    int lowva_ok = (async_sf && submit)
++        ? RB_PAR_ARCHIVE_LOWVA_SUBMIT_CACHED_OK()
++        : RB_PAR_ARCHIVE_LOWVA_OK(submit);
++    if (!lowva_ok) return nil;
++    RBArchiveOpenFlight *mine = nil;
++    if (async_sf) {
++        pthread_mutex_lock(&g_par_mu);
++        if (![cache isEqual:rb_archive_mapping(key, source, NULL)]) {
++            pthread_mutex_unlock(&g_par_mu);
++            return nil;
++        }
++        archive = rb_archive_lookup(cache);
++        if (archive) {
++            pthread_mutex_unlock(&g_par_mu);
++            return archive;
++        }
++        RBArchiveOpenFlight *inflight = g_rb_arch_opening[cache];
++        if (inflight) return rb_archive_wait_flight_locked(inflight, submit);
++        mine = [RBArchiveOpenFlight new];
++        mine->done = dispatch_group_create();
++        dispatch_group_enter(mine->done);
++        mine->opener = pthread_self();
++        if (!g_rb_arch_opening) g_rb_arch_opening = [NSMutableDictionary dictionary];
++        g_rb_arch_opening[cache] = mine;
++        pthread_mutex_unlock(&g_par_mu);
++    }
+     if (!submit) rb_apfs_advise_file(path);
+     MTLBinaryArchiveDescriptor *desc = [MTLBinaryArchiveDescriptor new];
+     desc.url = [NSURL fileURLWithPath:path];
+     id<MTLBinaryArchive> opened = [g_dev newBinaryArchiveWithDescriptor:desc error:nil];
++    if (opened && async_sf && submit &&
++        !atomic_exchange_explicit(&g_rb_arch_lowva_pending, 1, memory_order_acq_rel)) {
++        dispatch_group_async(rb_archive_jobs(), rb_archive_io(), ^{
++            if (!nvn_be_stopping()) RB_PAR_ARCHIVE_LOWVA_REFRESH_ASYNC();
++            atomic_store_explicit(&g_rb_arch_lowva_pending, 0, memory_order_release);
++        });
++    }
+     CFArrayRef retired = NULL;
+     pthread_mutex_lock(&g_par_mu);
+     if ([cache isEqual:rb_archive_mapping(key, source, NULL)]) {
+@@ -111,7 +186,12 @@ static id<MTLBinaryArchive> rb_archive_fetch(NSString *key, enum rb_archive_sour
+         } else if (!archive && source == RB_LEGACY) [g_par_legacy_have removeObject:key];
+         else if (!archive) [g_par_bhave removeObject:key];
+     }
++    if (mine) {
++        mine->archive = archive;
++        if (g_rb_arch_opening[cache] == mine) [g_rb_arch_opening removeObjectForKey:cache];
++    }
+     pthread_mutex_unlock(&g_par_mu);
++    if (mine) dispatch_group_leave(mine->done);
+     if (retired) CFRelease(retired);
+     return archive;
+ }
+@@ -230,6 +310,7 @@ static void rb_archive_note_startup(NSString *key) {
+ 
+ // Called only after all shader and PSO producers have stopped, before paths reset.
+ static void rb_archive_preopen_retire(void) {
++    dispatch_group_wait(rb_archive_jobs(), DISPATCH_TIME_FOREVER);
+     if (!rb_open_started && !rb_startup_keys) return;
+     dispatch_sync(rb_archive_io(), ^{ @autoreleasepool { rb_save_startup_keys(rb_startup_keys.array); }});
+     MLOG("[rb-archive-open] preopened=%u submit_ready=%u submit_cold=%u",
