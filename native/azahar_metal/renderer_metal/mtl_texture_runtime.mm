@@ -1145,7 +1145,12 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
     // Defer whole-dest D24S8 copy out of an open render pass's depth attachment until pass end
     // or hazard: ExecutePendingDeferredDepthCopies runs the copy + pre-staging + early Flush() at
     // natural pass close without splitting full-res TBDR passes mid-frame.
-    if (whole_dest && (copies.size() == 1 || copies.size() == 2) &&
+    // Exception: small learned D24S8 pre-stage targets (<=32 KiB, e.g. 8x8 MK7 sun occlusion)
+    // must flush immediately at CopyTextures so GPU compute overlaps subsequent 2D/HUD draws
+    // instead of stalling Surface::Download() at frame end.
+    const bool learned_small_d24s8_prestage =
+        both_d24s8 && CanPreStageD24S8(dest) && FindLearnedD24S8(dest.addr) != nullptr;
+    if (whole_dest && !learned_small_d24s8_prestage && (copies.size() == 1 || copies.size() == 2) &&
         all_src_level0 && &source != &dest && both_d24s8 && source.sample_count == 1 &&
         dest.sample_count == 1 && !source.HasPendingClear() && !source.is_memoryless &&
         !source.HasDeferredBlit()) {
