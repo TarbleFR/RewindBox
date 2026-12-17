@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "2d7102f32a370a6ff58caeddc58eb42e3067dcbe",
-  "run": 50078056077,
-  "job": 154390949382,
+  "source": "9c45023c2aa9fd7dfb50d8ff8d692654ed396c8d",
+  "run": 50105088435,
+  "job": 154486736457,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 17129766385,
-  "name": "MeloNX-engine-2d7102f32a370a6ff58caeddc58eb42e3067dcbe",
-  "bytes": 105208268,
-  "sha256": "d10411130593006daa0ee1042f3ba6406b6f5834332461a863c034c384348572",
-  "expiresAt": "2027-03-17T14:38:26Z",
+  "artifact": 17142490425,
+  "name": "MeloNX-engine-9c45023c2aa9fd7dfb50d8ff8d692654ed396c8d",
+  "bytes": 105220882,
+  "sha256": "8bbda6c08a35f1582f4a9cef388a7bd0730b392415179c5297bc468f42322991",
+  "expiresAt": "2027-03-17T16:46:05Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "913bfe7663d8867242365ff3e8b24240c3bfb0eb7b98a7239667fd29d650c904",
-      "bytes": 42644960
+      "sha256": "2205ca60d38ee650a97d264f79a8502349bee3c23bb0e06f1debc773b218b42e",
+      "bytes": 42644968
     },
     "iossimulator-arm64": {
-      "sha256": "7027a2ea13a2e012a9603ce4b93de716032d374b25cccd89aec2d98bb322a599",
-      "bytes": 42977912
+      "sha256": "7277f3974a6ec66afa8fa931da3eeb9505bb24cc23bb42a8f454b9ad85007405",
+      "bytes": 42994440
     }
   },
   "identities": {
-    "ios-arm64": "5753c9b8b0016ed668bef176b8f31de7450746f37dae0fed8fdadcf99b7941e5",
-    "iossimulator-arm64": "8a54b6ed31f391884449ced11768aef196b6f1a7025c535c42b6bb6da5c29722"
+    "ios-arm64": "fdde30f06ee71b3b85cf846a12a197b2c346b70aaacb2048083c2da31dac3596",
+    "iossimulator-arm64": "f05636a8a762d2bef515ac1e5b3645b631cb7e733613a66f1c76e3c48dbfbbaf"
   },
-  "contractSha256": "a700ede945744e7756b1c3438e53708011190705764ac306ea6465a1900bb68f",
-  "resultSha256": "8f37650f4adf601c8d576201eb59b06cc63da0c54123fd19a9a196c2dc43f711",
-  "packagedFingerprint": "8292b7f1304ae3c9f59426b8a158858117e33ac6ffb49a4e196dca5afc693b38",
+  "contractSha256": "502ed9dca176a473b682a66466f22c44d77dedc16c959e097dbc7358336bbc64",
+  "resultSha256": "57bec2c97ef9545fdf109c7be896f0d9fc6d143da14189024bac6ddc363bde11",
+  "packagedFingerprint": "7959f42d14de65b0c1c330e023b5ff4878849b4ec414a72c1cf5235dfdb5c405",
   "replaces": {
-    "source": "433f39bd3f5781de3d34bec14dcbeaee4c4433c4",
-    "run": 50038215544,
-    "artifact": 17109575705,
-    "packagedFingerprint": "39f67c069c6a7d4765b94264f7ebbea9a2d0b6722d202e1b4b7488b68366b9f8",
-    "reason": "LiveDebug V3 Segment 41 isolated fixes (4 trials on IPA 943 / 0100F7E00C70E000 Hogwarts Legacy, metal_native, MoltenVK default & fallback intact): (1) stability b71b2399a (trial 7dca4ee58ba7f237b7d34e745767a020): execute MetalRenderer.BackgroundContextAction synchronously (matching VulkanRenderer) to eliminate guest RAM overwrite by deferred Compute+StorageWrite readbacks (44k Invalid instruction + PID 1835 watchdog crash); (2) gpu_sync dac697c74 (trial 6d9e20f547d89593e009b3db515987e2): add rbx_metal_buffer_ensure_idle (O(1) GPU-idle check, 89 C-ABI functions), dedicated transient MTLCommandBuffer for untouched Private buffer readback, targeted FlushDirtyFallbackForBufferLocked & tag-gated lastPreloadCmd wait, broaden TextureReadback2D dedicatedCmd to activeCmd, remove cross-thread NotifyCommandBufferCommitted in ReadBufferInternal/EnsureUnifiedBufferIdle, throw TextureReleasedException on ErrInvalidArg in MetalTexture.GetData, return RBX_METAL_ERR_PIPELINE when !renderEnc with Draw/DrawIndexed retry recovery, plus Apple GPU probe Test 36; (3) gpu 68ed41138 (trial 3bb96bbd244f75e369a375ad43e7f24f): port adapt_async_regenerated_targets (MetalTextureAsyncState shared across views, AsyncFrame counter, full-clear/pass-complete tracking, close pass before replacing targets in SetRenderTargets, hold async draws synchronously on one-shot/non-regenerated offscreen targets + held= summary) eliminating neon-green/magenta LUT corruption and black 3D Viaduct; (4) pipeline e705f690a (trial e68ab40beaae9a02448c8c7c4a75fc25): demand-driven flipVertY initial vertex variant compilation + lock-free fast path for variants 0/2 eliminating duplicate RTT vertex compiles (skip.vs=3655-4007). Verified locally & CI: melonx_metal_rhi_contract_test (89 C-ABI), melonx_adapter_control_order_test (241), melonx_dma_core_contract_test (609), check_official_guard, MeloNX Metal RHI checks (run 50075267305, 6m20s, macOS Apple GPU probe PASS sections 1-36 + iOS/sim arm64 archives + .NET 10), MeloNX embedded engine (run 50078056077, 18m13s, NativeAOT ios-arm64/iossimulator-arm64 + ABI + 2 ARM64 simulator sessions). Not delivered in an IPA and not measured on physical iPhone."
+    "source": "2d7102f32a370a6ff58caeddc58eb42e3067dcbe",
+    "run": 50078056077,
+    "artifact": 17129766385,
+    "packagedFingerprint": "8292b7f1304ae3c9f59426b8a158858117e33ac6ffb49a4e196dca5afc693b38",
+    "reason": "LiveDebug V3 Segment 42 isolated fixes (6 trials on IPA 944 / 0100F7E00C70E000 Hogwarts Legacy, metal_native, MoltenVK default & fallback intact; 2 prior Segment 38 memory trials cbf89386c9 & 1e3e065292 kept on Segment 42 at 6494 -> 3999 MiB, -2495 MiB): (1) pipeline 9860bc452 (trial 4654a0aebfc4e0a0b96af62aa2be40ad): EnterSyncCompile/ExitSyncCompile priority yield on BackgroundCompile (1 thread) and AotPreload (1 thread), 3 DemandCompile threads with fair urgent/normal dequeue, urgent active-frame PSO misses, respect _info.AllowAsyncCompileSkip, fix TryEvictColdNativeResources eviction race inside _compileSync and clear _failedGraphicsPipelines on recompile, always log first shader/PSO failure even with empty error string, skip speculative prewarm when _everBound != 0 (eliminating 320k skip.noPso, 21k skip.progWait, 36.3s/5.1s freezes, and pitch-black player/floor); (2) gpu a93ba8027 (trial d8a0c777305c9ccbefd01a4e1fc0daff): remove hardcoded Hogwarts MTLMathModeSafe override (use MTLMathModeRelaxed aligned with EmbeddedRuntime Core 670/671 + SpirvNanScrub); (3) metal_preload c3ebf9c00 (trial 5d56acff8710aebfe3ae53771c16d871): record psoHash in bounded ctx->archiveMissedPsoHashes on fast-lookup miss to skip duplicate MTLPipelineOptionFailOnBinaryArchiveMiss XPC calls; (4) cpu 9be9bbb85 (trial 0b79a0bb003680a6f5787d900123239e): value-compare dedup across MetalPipeline state/resource setters, defer ComputeStageArrayDigest until shader+pass match, lock-free RenderThread fast path for IsBufferUsedInActiveCmd/IsTextureUsedInActiveCmd; (5) metal_views eaa5903e5 (trial ab2135deb3f6a2965d57a7682c6326fa): cache argRingActiveLen/argRingActivePtr for zero-lock/zero-ObjC fast bump allocation in AllocateArgSpaceLocked + direct memcpy, and track liveNonAliasSourceBufTextures to skip duplicate TBO pre-pass in rbx_metal_cmd_bind_stage_batch when 0; (6) memory 79f15b8c0 (trial ed14c3632c0d80615c592580c7585d4d): restrict cold shader eviction in PreFrame() to avail <= 10%, every 10 s, minIdleFrames = 18000 (~2 min), max 8 per pass. Verified locally & CI: melonx_metal_rhi_contract_test (89 C-ABI), melonx_adapter_control_order_test (241), melonx_dma_core_contract_test (609), check_official_guard, MeloNX Metal RHI checks (run 50103539649 on 79f15b8c0, macOS Apple GPU probe PASS sections 1-36 + iOS/sim arm64 archives + .NET 10), MeloNX embedded engine (run 50105088435 on 9c45023c2, 19m0s, NativeAOT ios-arm64/iossimulator-arm64 + ABI + 2 ARM64 simulator sessions). Not delivered in an IPA and not measured on physical iPhone."
   }
 }
