@@ -2,19 +2,19 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 50099137369,
-  "job": 154465786922,
+  "run": 50105023173,
+  "job": 154486504524,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17137847382,
-  "name": "AzaharMetalCore-62d5032668ba61a4c2a65537131487073f0067fb",
-  "bytes": 8082406,
-  "sha256": "fa05e58821fc3693198c4f701f8bbef438965c5e0fd4d4d1364def0d2773245f",
-  "expiresAt": "2026-12-31T16:22:25Z",
+  "artifact": 17141321719,
+  "name": "AzaharMetalCore-9c45023c2aa9fd7dfb50d8ff8d692654ed396c8d",
+  "bytes": 8082125,
+  "sha256": "b577242e369f7c37584d26876cae70e04295cebbdd7b3a674a702610a771b5ab",
+  "expiresAt": "2026-12-31T16:49:53Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "ec7800d2ad56338b2cc3615252b83d8ad5cb338952800c370c65aba51a7777d1",
+      "sha256": "cc3c55195ab792388d904fd1f6278f0452c4edd343ea5d6264c12cb6a24d991f",
       "bytes": 31561536
     }
   },
@@ -22,7 +22,7 @@
     "sha256": "64abbfb6bf3eaac58cca27c840dddbfee972221a6dafbfa4a72502258dac2d33",
     "bytes": 98322
   },
-  "packagedFingerprint": "2f40dc0f40e1f962561ab670983202171b424b1df7dc53309c085d86b5e22185",
+  "packagedFingerprint": "9420a20ef3559e1b9caf6677b7d796c6a8080ee3a63023a4bb0934966039c087",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 50068654710,
-    "artifact": 17123292849,
-    "packagedFingerprint": "0e14e43a2a26f50dacda5e84c684715ab944767ea0c05ab4049acbcc972ed385",
-    "reason": "rc33 after IPA 944 segment 42 audit: keep b38c5556 (boot Utility QoS -57.46ms), revert afd8e8c5/df77e1fe/60a75b59 regressions, plus 2 isolated trials (gpu multi-pass memoryless & shared LCD depth clears, pso Utility QoS runtime async compiles)"
+    "run": 50099137369,
+    "artifact": 17137847382,
+    "packagedFingerprint": "2f40dc0f40e1f962561ab670983202171b424b1df7dc53309c085d86b5e22185",
+    "reason": "rc34 after IPA 944 segment 42 audit: keep rc33 trials (bdf36f86 memoryless depth + shared LCD clears, 4180b651 Utility QoS async VS/PSO), add e38e1847 memory fix (release display active_pin immediately after Present), plus !need_build Utility QoS cleanup"
   }
 }
