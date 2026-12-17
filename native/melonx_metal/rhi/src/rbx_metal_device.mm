@@ -864,6 +864,8 @@ rbx_metal_status_t rbx_metal_device_create(
                     }
                     droppedArgRing = lockedCtx->argRingActive;
                     lockedCtx->argRingActive = nil;
+                    lockedCtx->argRingActiveLen = 0;
+                    lockedCtx->argRingActivePtr = nullptr;
                     lockedCtx->argRingOffset = 0;
                     retiredArgRings.swap(lockedCtx->argRingInFlight);
                     droppedUploadRing = lockedCtx->uploadRingActive;
@@ -1100,7 +1102,10 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         }
         ctx->argRingInFlight.clear();
         ctx->argRingActive = nil;
+        ctx->argRingActiveLen = 0;
+        ctx->argRingActivePtr = nullptr;
         ctx->argRingOffset = 0;
+        ctx->liveNonAliasSourceBufTextures = 0u;
 
         ctx->uploadRingInFlight.clear();
         ctx->uploadRingActive = nil;

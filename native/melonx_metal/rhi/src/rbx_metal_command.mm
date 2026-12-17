@@ -171,6 +171,8 @@ void AttachArgRingRecycleLocked(DeviceContext *ctx, id<MTLCommandBuffer> cmd) {
         if (ctx->argRingActive) {
             retired.push_back(ctx->argRingActive);
             ctx->argRingActive = nil;
+            ctx->argRingActiveLen = 0;
+            ctx->argRingActivePtr = nullptr;
             ctx->argRingOffset = 0;
         }
         if (!ctx->argRingInFlight.empty()) {
@@ -210,41 +212,52 @@ bool AllocateArgSpaceLocked(
     uint64_t *outOffset) {
     if (!ctx || !ctx->asyncState || !outBuf || !outOffset || sizeBytes == 0u) return false;
     uint64_t align = std::max<uint64_t>(alignBytes, 16ull);
-    std::lock_guard<std::mutex> ringLock(ctx->asyncState->argRingPoolMutex);
     uint64_t alignedOff = (ctx->argRingOffset + align - 1ull) & ~(align - 1ull);
-    if (!ctx->argRingActive || alignedOff + sizeBytes > static_cast<uint64_t>([ctx->argRingActive length])) {
-        if (ctx->argRingActive) {
-            ctx->argRingInFlight.push_back(ctx->argRingActive);
-            ctx->argRingActive = nil;
-        }
-        ctx->argRingOffset = 0u;
-        alignedOff = 0u;
+    // Fast path: bump-allocate from the active chunk without taking argRingPoolMutex or ObjC messaging.
+    // ctx->argRingActive / Len / Offset are exclusively mutated under ctx->mutex (held by caller).
+    if (ctx->argRingActive && alignedOff + sizeBytes <= ctx->argRingActiveLen) {
+        *outBuf = ctx->argRingActive;
+        *outOffset = alignedOff;
+        ctx->argRingOffset = alignedOff + sizeBytes;
+        return true;
+    }
 
-        id<MTLBuffer> chosen = nil;
-        while (!ctx->asyncState->argRingFree.empty()) {
-            size_t foundIdx = SIZE_MAX;
-            for (size_t i = 0; i < ctx->asyncState->argRingFree.size(); ++i) {
-                if (static_cast<uint64_t>([ctx->asyncState->argRingFree[i] length]) >= sizeBytes) {
-                    foundIdx = i;
-                    break;
-                }
-            }
-            if (foundIdx == SIZE_MAX) break;
-            id<MTLBuffer> cand = ctx->asyncState->argRingFree[foundIdx];
-            ctx->asyncState->argRingFree.erase(ctx->asyncState->argRingFree.begin() + static_cast<ptrdiff_t>(foundIdx));
-            if ([cand setPurgeableState:MTLPurgeableStateNonVolatile] != MTLPurgeableStateEmpty) {
-                chosen = cand;
+    std::lock_guard<std::mutex> ringLock(ctx->asyncState->argRingPoolMutex);
+    if (ctx->argRingActive) {
+        ctx->argRingInFlight.push_back(ctx->argRingActive);
+        ctx->argRingActive = nil;
+        ctx->argRingActiveLen = 0;
+        ctx->argRingActivePtr = nullptr;
+    }
+    ctx->argRingOffset = 0u;
+    alignedOff = 0u;
+
+    id<MTLBuffer> chosen = nil;
+    while (!ctx->asyncState->argRingFree.empty()) {
+        size_t foundIdx = SIZE_MAX;
+        for (size_t i = 0; i < ctx->asyncState->argRingFree.size(); ++i) {
+            if (static_cast<uint64_t>([ctx->asyncState->argRingFree[i] length]) >= sizeBytes) {
+                foundIdx = i;
                 break;
             }
         }
-        if (!chosen) {
-            uint64_t chunkLen = std::max<uint64_t>(kArgRingChunkBytes, sizeBytes);
-            chosen = [ctx->device newBufferWithLength:static_cast<NSUInteger>(chunkLen)
-                                             options:MTLResourceStorageModeShared];
-            if (!chosen) return false;
+        if (foundIdx == SIZE_MAX) break;
+        id<MTLBuffer> cand = ctx->asyncState->argRingFree[foundIdx];
+        ctx->asyncState->argRingFree.erase(ctx->asyncState->argRingFree.begin() + static_cast<ptrdiff_t>(foundIdx));
+        if ([cand setPurgeableState:MTLPurgeableStateNonVolatile] != MTLPurgeableStateEmpty) {
+            chosen = cand;
+            break;
         }
-        ctx->argRingActive = chosen;
     }
+    if (!chosen) {
+        uint64_t chunkLen = std::max<uint64_t>(kArgRingChunkBytes, sizeBytes);
+        chosen = [ctx->device newBufferWithLength:static_cast<NSUInteger>(chunkLen)
+                                         options:MTLResourceStorageModeShared];
+        if (!chosen) return false;
+    }
+    ctx->argRingActive = chosen;
+    ctx->argRingActiveLen = static_cast<uint64_t>([chosen length]);
+    ctx->argRingActivePtr = static_cast<uint8_t *>([chosen contents]);
 
     *outBuf = ctx->argRingActive;
     *outOffset = alignedOff;
@@ -497,6 +510,8 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
                 ctx->asyncState->argRingFree.push_back(ctx->argRingActive);
             }
             ctx->argRingActive = nil;
+            ctx->argRingActiveLen = 0;
+            ctx->argRingActivePtr = nullptr;
             ctx->argRingOffset = 0;
         }
         if (ctx->uploadRingActive && ctx->asyncState) {
@@ -3471,26 +3486,28 @@ rbx_metal_status_t rbx_metal_cmd_bind_stage_batch(
                     }
                 }
             }
-            for (uint32_t i = 0u; i < item_count; ++i) {
-                if (items[i].handle == 0u || items[i].set >= 12u || (dirty_set_mask & (1u << items[i].set)) == 0u) {
-                    continue;
-                }
-                if (items[i].kind == 1u) {
-                    auto tit = ctx->textures.find(items[i].handle);
-                    if (tit != ctx->textures.end() && tit->second.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS) {
-                        rbx_metal::SyncTextureBufferIfStaleLocked(ctx, tit->second);
+            if (ctx->liveNonAliasSourceBufTextures > 0u) {
+                for (uint32_t i = 0u; i < item_count; ++i) {
+                    if (items[i].handle == 0u || items[i].set >= 12u || (dirty_set_mask & (1u << items[i].set)) == 0u) {
+                        continue;
                     }
-                } else if (items[i].kind == 3u) {
-                    auto rit = ctx->resourceArrays.find(items[i].handle);
-                    if (rit != ctx->resourceArrays.end()) {
-                        const auto &fbList = (!rit->second.trackedDirty && !rit->second.trackedFallbackHandles.empty())
-                            ? rit->second.trackedFallbackHandles
-                            : rit->second.fallbackTextureHandles;
-                        for (uint64_t fbHandle : fbList) {
-                            if (fbHandle == 0u) continue;
-                            auto ft = ctx->textures.find(fbHandle);
-                            if (ft != ctx->textures.end() && ft->second.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS) {
-                                rbx_metal::SyncTextureBufferIfStaleLocked(ctx, ft->second);
+                    if (items[i].kind == 1u) {
+                        auto tit = ctx->textures.find(items[i].handle);
+                        if (tit != ctx->textures.end() && tit->second.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS) {
+                            rbx_metal::SyncTextureBufferIfStaleLocked(ctx, tit->second);
+                        }
+                    } else if (items[i].kind == 3u) {
+                        auto rit = ctx->resourceArrays.find(items[i].handle);
+                        if (rit != ctx->resourceArrays.end()) {
+                            const auto &fbList = (!rit->second.trackedDirty && !rit->second.trackedFallbackHandles.empty())
+                                ? rit->second.trackedFallbackHandles
+                                : rit->second.fallbackTextureHandles;
+                            for (uint64_t fbHandle : fbList) {
+                                if (fbHandle == 0u) continue;
+                                auto ft = ctx->textures.find(fbHandle);
+                                if (ft != ctx->textures.end() && ft->second.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS) {
+                                    rbx_metal::SyncTextureBufferIfStaleLocked(ctx, ft->second);
+                                }
                             }
                         }
                     }
@@ -3557,8 +3574,11 @@ rbx_metal_status_t rbx_metal_cmd_bind_stage_batch(
             }
             id<MTLArgumentEncoder> enc = rec.setArgEncoders[s];
             if (!rec.setDefaultBytes[s].empty() && rec.setDefaultBytes[s].size() <= len) {
+                uint8_t *dstBase = (buf == ctx->argRingActive && ctx->argRingActivePtr)
+                    ? ctx->argRingActivePtr
+                    : static_cast<uint8_t *>([buf contents]);
                 std::memcpy(
-                    static_cast<uint8_t *>([buf contents]) + off,
+                    dstBase + off,
                     rec.setDefaultBytes[s].data(),
                     rec.setDefaultBytes[s].size());
                 MarkDummyBitsUsed(ctx, rec.setDefaultDummyBitmask[s], readBit, batchRead);
@@ -3752,8 +3772,11 @@ rbx_metal_status_t rbx_metal_cmd_bind_stage_batch(
                 uint64_t szOff = 0u;
                 uint64_t szBytes = static_cast<uint64_t>(clampedSizesCount) * sizeof(uint32_t);
                 if (rbx_metal::AllocateArgSpaceLocked(ctx, szBytes, 16ull, &szBuf, &szOff) && szBuf) {
+                    uint8_t *szBase = (szBuf == ctx->argRingActive && ctx->argRingActivePtr)
+                        ? ctx->argRingActivePtr
+                        : static_cast<uint8_t *>([szBuf contents]);
                     std::memcpy(
-                        static_cast<uint8_t *>([szBuf contents]) + szOff,
+                        szBase + szOff,
                         buffer_sizes,
                         static_cast<size_t>(szBytes));
                     [setEnc[s] setArgumentBuffer:setBuf[s] offset:static_cast<NSUInteger>(setOff[s])];

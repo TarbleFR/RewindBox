@@ -2641,6 +2641,8 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
             rec.sourceBufferSize = trackedSourceSize;
             rec.sourceWriteGeneration = it->second.writeGeneration;
             rec.isTextureBufferFallback = isTbFallback;
+            rec.countedAsSourceBufTexture = 1u;
+            ctx->liveNonAliasSourceBufTextures++;
             it->second.lastActiveCmdTag = ctx->activeCmdTag;
             it->second.lastUsedCmdSeq = nextSeq;
             rec.lastActiveCmdTag = ctx->activeCmdTag;
@@ -2773,6 +2775,9 @@ void rbx_metal_texture_destroy(rbx_metal_device_t device, rbx_metal_texture_t te
         } else if (!rec.isAlias) {
             ctx->texturesPrivateBytes -= std::min(ctx->texturesPrivateBytes, rec.estimatedBytes);
             if (ctx->texturesPrivateCount > 0) ctx->texturesPrivateCount--;
+        }
+        if (rec.countedAsSourceBufTexture != 0u && ctx->liveNonAliasSourceBufTextures > 0u) {
+            ctx->liveNonAliasSourceBufTextures--;
         }
         if (rec.heapId != 0) {
             auto hit = ctx->heaps.find(rec.heapId);

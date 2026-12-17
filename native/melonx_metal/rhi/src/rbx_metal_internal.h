@@ -277,6 +277,7 @@ struct TextureRecord {
     uint64_t sourceWriteGeneration = 0u;
     uint8_t isTextureBufferFallback = 0;
     uint8_t fallbackDirtyWrite = 0;
+    uint8_t countedAsSourceBufTexture = 0;
     uint8_t inBindlessArray = 0;
     uint32_t encUseEpoch = 0u;
     uint8_t encUseMask = 0u;
@@ -706,8 +707,11 @@ struct DeviceContext {
     uint32_t boundComputeReqBufMask = 0u;
     uint32_t boundComputeBufMask = 0u;
     id<MTLBuffer> argRingActive = nil;
+    uint64_t argRingActiveLen = 0;
+    uint8_t *argRingActivePtr = nullptr;
     uint64_t argRingOffset = 0;
     std::vector<id<MTLBuffer>> argRingInFlight;
+    uint32_t liveNonAliasSourceBufTextures = 0u;
     id<MTLBuffer> uploadRingActive = nil;
     uint64_t uploadRingOffset = 0;
     std::vector<id<MTLBuffer>> uploadRingInFlight;
