@@ -1993,7 +1993,7 @@ bool PipelineCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
         if (!entry->ready.load(std::memory_order_acquire) &&
             !entry->started.load(std::memory_order_acquire)) {
             workers.QueueWork([this, vs_entry = entry]() {
-                EnsureWorkerUserInitiatedQoS();
+                EnsureWorkerUtilityQoS();
                 EnsureVertexCompiled(vs_entry, true);
             });
         }
@@ -3109,7 +3109,7 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
             if (!archive_resolved) {
                 if (async_shaders && !must_wait) {
                     workers.QueueWork([pso_entry, finish_pso_build = std::move(finish_pso_build)]() {
-                        EnsureWorkerUserInitiatedQoS();
+                        EnsureWorkerUtilityQoS();
                         bool expected = false;
                         if (!pso_entry->started.compare_exchange_strong(
                                 expected, true, std::memory_order_acq_rel)) {
