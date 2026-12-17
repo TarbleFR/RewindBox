@@ -2056,6 +2056,7 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
     bool fsNeedsBufSizes = false;
     bool fsHasSetBufSizes = false;
     bool fsHasDualSource = false;
+    bool skipRedundantArchiveProbe = false;
     uint64_t psoHash = 0;
 
     {
@@ -2120,6 +2121,9 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
             ctx->pipelinesShared.fetch_add(1u, std::memory_order_relaxed);
             *out_pipeline = handle;
             return RBX_METAL_OK;
+        }
+        if (!desc->archive_only_fast_lookup && !ctx->archiveMissedPsoHashes.empty()) {
+            skipRedundantArchiveProbe = (ctx->archiveMissedPsoHashes.erase(psoHash) > 0u);
         }
     }
 
@@ -2410,11 +2414,17 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                 ctx->binaryArchiveHits.fetch_add(1u, std::memory_order_relaxed);
             } else {
                 ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
+                {
+                    std::lock_guard<std::mutex> missLk(ctx->mutex);
+                    if (ctx->archiveMissedPsoHashes.size() < 4096u) {
+                        ctx->archiveMissedPsoHashes.insert(psoHash);
+                    }
+                }
                 return RBX_METAL_ERR_PIPELINE;
             }
         } else {
             bool loadedFromArchive = false;
-            if (nsReadArchives.count > 0) {
+            if (nsReadArchives.count > 0 && !skipRedundantArchiveProbe) {
                 @try {
                     pso = [mtlDev newRenderPipelineStateWithDescriptor:rp
                                                                options:MTLPipelineOptionFailOnBinaryArchiveMiss
