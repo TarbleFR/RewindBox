@@ -155,7 +155,7 @@ bool RasterizerMetal::TickFrame() {
     }
 
     const u32 ram_x10 = instance.Metrics().last_ram_mb_x10.load(std::memory_order_relaxed);
-    if (consecutive_zero_draw_frames == 45u && ram_x10 >= 22000u &&
+    if (consecutive_zero_draw_frames == 20u && ram_x10 >= 12000u &&
         frame_counter >= last_inter_race_trim_frame + 180u) {
         last_inter_race_trim_frame = frame_counter;
         LOG_INFO(Render, "Metal: proactive inter-scene RAM trim ({:.1f} MiB)",
