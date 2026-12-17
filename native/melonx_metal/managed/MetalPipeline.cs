@@ -113,6 +113,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private readonly object _activeCmdLock = new();
     private readonly HashSet<ulong> _activeCmdBuffers = new();
     private readonly HashSet<ulong> _activeCmdTextures = new();
+    private int _activeCmdBufferCount;
+    private int _activeCmdTextureCount;
+    private bool _activeCmdBindlessFlag;
+    private int _renderThreadId;
     private long _cmdEpoch = 1;
     private long _rtActiveEpoch = 1;
     private readonly HashSet<ulong> _rtActiveBuffers = new();
@@ -263,6 +267,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     private void EnsureRenderThreadActiveTrackingCurrent()
     {
+        int tid = Environment.CurrentManagedThreadId;
+        if (Volatile.Read(ref _renderThreadId) != tid)
+        {
+            Volatile.Write(ref _renderThreadId, tid);
+        }
         long epoch = Volatile.Read(ref _cmdEpoch);
         if (_rtActiveEpoch != epoch)
         {
@@ -281,6 +290,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         lock (_activeCmdLock)
         {
             _activeCmdBuffers.Add(handle);
+            Volatile.Write(ref _activeCmdBufferCount, _activeCmdBuffers.Count);
         }
     }
 
@@ -292,6 +302,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         lock (_activeCmdLock)
         {
             _activeCmdTextures.Add(handle);
+            Volatile.Write(ref _activeCmdTextureCount, _activeCmdTextures.Count);
         }
     }
 
@@ -303,6 +314,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         lock (_activeCmdLock)
         {
             _activeCmdHasBindless = true;
+            Volatile.Write(ref _activeCmdBindlessFlag, true);
         }
     }
 
@@ -343,12 +355,20 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             _activeCmdBuffers.Clear();
             _activeCmdTextures.Clear();
             _activeCmdHasBindless = false;
+            Volatile.Write(ref _activeCmdBufferCount, 0);
+            Volatile.Write(ref _activeCmdTextureCount, 0);
+            Volatile.Write(ref _activeCmdBindlessFlag, false);
         }
     }
 
     internal bool IsBufferUsedInActiveCmd(ulong handle)
     {
-        if (handle == 0) return false;
+        if (handle == 0 || Volatile.Read(ref _activeCmdBufferCount) == 0) return false;
+        if (Environment.CurrentManagedThreadId == Volatile.Read(ref _renderThreadId))
+        {
+            EnsureRenderThreadActiveTrackingCurrent();
+            return _rtActiveBuffers.Contains(handle);
+        }
         lock (_activeCmdLock)
         {
             return _activeCmdBuffers.Contains(handle);
@@ -358,6 +378,13 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     internal bool IsTextureUsedInActiveCmd(ulong handle)
     {
         if (handle == 0) return false;
+        if (Volatile.Read(ref _activeCmdBindlessFlag)) return true;
+        if (Volatile.Read(ref _activeCmdTextureCount) == 0) return false;
+        if (Environment.CurrentManagedThreadId == Volatile.Read(ref _renderThreadId))
+        {
+            EnsureRenderThreadActiveTrackingCurrent();
+            return _rtActiveTextures.Contains(handle);
+        }
         lock (_activeCmdLock)
         {
             return _activeCmdHasBindless || _activeCmdTextures.Contains(handle);
@@ -1578,6 +1605,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         long texEpoch = 0;
         long sampEpoch = 0;
         ulong arrayDigest = 0;
+        bool arrayDigestComputed = false;
         uint dirtyMask = 0xFFFu;
         int stageSetBase = (int)stageId * 12;
 
@@ -1586,10 +1614,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             passEpoch = isCompute ? Volatile.Read(ref _computePassEpoch) : Volatile.Read(ref _renderPassEpoch);
             texEpoch = MetalResourceEpoch.AnyTextureEpoch;
             sampEpoch = MetalResourceEpoch.SamplerEpoch;
-            arrayDigest = ComputeStageArrayDigest(bindings, isCompute);
             if (_boundStageShader[stageId] == shaderHandle &&
                 _boundStagePassEpoch[stageId] == passEpoch)
             {
+                arrayDigest = ComputeStageArrayDigest(bindings, isCompute);
+                arrayDigestComputed = true;
                 if (_boundStageResVersion[stageId] == _stageResourcesVersion &&
                     _boundStageTexEpoch[stageId] == texEpoch &&
                     _boundStageSampEpoch[stageId] == sampEpoch &&
@@ -1927,6 +1956,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             renderPassActive = bindStatus == (int)RbxMetalStatus.Ok && encoderActive;
             if (bindStatus == (int)RbxMetalStatus.Ok && cacheEligible && encoderActive)
             {
+                if (!arrayDigestComputed)
+                {
+                    arrayDigest = ComputeStageArrayDigest(bindings, isCompute);
+                }
                 _boundStageShader[stageId] = shaderHandle;
                 _boundStagePassEpoch[stageId] = passEpoch;
                 _boundStageResVersion[stageId] = _stageResourcesVersion;
@@ -2700,6 +2733,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     public void SetDepthBias(PolygonModeMask enables, float factor, float units, float clamp)
     {
+        if (_biasMask == enables && _biasFactor == factor && _biasUnits == units && _biasClamp == clamp)
+        {
+            return;
+        }
         _biasMask = enables;
         _biasFactor = factor;
         _biasUnits = units;
@@ -2707,17 +2744,33 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         _rasterizerDirty = true;
     }
 
-    public void SetDepthClamp(bool clamp) { _depthClamp = clamp; _rasterizerDirty = true; }
+    public void SetDepthClamp(bool clamp)
+    {
+        if (_depthClamp == clamp) return;
+        _depthClamp = clamp;
+        _rasterizerDirty = true;
+    }
+
     public void SetDepthMode(DepthMode mode) => _ = mode;
 
     public void SetDepthTest(DepthTestDescriptor depthTest)
     {
+        if (_depthTest.TestEnable == depthTest.TestEnable &&
+            _depthTest.WriteEnable == depthTest.WriteEnable &&
+            _depthTest.Func == depthTest.Func)
+        {
+            return;
+        }
         _depthTest = depthTest;
         _depthStencilDirty = true;
     }
 
     public void SetFaceCulling(bool enable, Face face)
     {
+        if (_cullEnable == enable && (!enable || _cullFace == face))
+        {
+            return;
+        }
         _cullEnable = enable;
         _cullFace = face;
         _rasterizerDirty = true;
@@ -2725,6 +2778,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     public void SetFrontFace(FrontFace frontFace)
     {
+        if (_frontFace == frontFace) return;
         _frontFace = frontFace;
         _rasterizerDirty = true;
     }
@@ -2741,12 +2795,20 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         {
             if (stage == ShaderStage.Compute)
             {
+                if (ReferenceEquals(_computeImages[binding], texture) && _computeImageArrays[binding] == null)
+                {
+                    return;
+                }
                 _computeImages[binding] = texture;
                 _computeImageArrays[binding] = null;
                 _cmpImgVersion++;
             }
             else
             {
+                if (ReferenceEquals(_images[binding], texture) && _imageArrays[binding] == null)
+                {
+                    return;
+                }
                 _images[binding] = texture;
                 _imageArrays[binding] = null;
                 _gfxImgVersion++;
@@ -2759,14 +2821,17 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     {
         if ((uint)binding < MaxImageSlots)
         {
+            var typed = array as MetalImageArray;
             if (stage == ShaderStage.Compute)
             {
-                _computeImageArrays[binding] = array as MetalImageArray;
+                if (ReferenceEquals(_computeImageArrays[binding], typed)) return;
+                _computeImageArrays[binding] = typed;
                 _cmpImgVersion++;
             }
             else
             {
-                _imageArrays[binding] = array as MetalImageArray;
+                if (ReferenceEquals(_imageArrays[binding], typed)) return;
+                _imageArrays[binding] = typed;
                 _gfxImgVersion++;
             }
             _stageResourcesVersion++;
@@ -2779,14 +2844,17 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         int slot = setIndex - 4;
         if ((uint)slot < 8u)
         {
+            var typed = array as MetalImageArray;
             if (stage == ShaderStage.Compute)
             {
-                _computeSeparateImageArrays[slot] = array as MetalImageArray;
+                if (ReferenceEquals(_computeSeparateImageArrays[slot], typed)) return;
+                _computeSeparateImageArrays[slot] = typed;
                 _cmpExtraSetVersion[slot]++;
             }
             else
             {
-                _separateImageArrays[slot] = array as MetalImageArray;
+                if (ReferenceEquals(_separateImageArrays[slot], typed)) return;
+                _separateImageArrays[slot] = typed;
                 _gfxExtraSetVersion[slot]++;
             }
             _stageResourcesVersion++;
@@ -2798,6 +2866,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     public void SetMultisampleState(MultisampleDescriptor multisample)
     {
+        if (_multisample.AlphaToCoverageEnable == multisample.AlphaToCoverageEnable &&
+            _multisample.AlphaToOneEnable == multisample.AlphaToOneEnable)
+        {
+            return;
+        }
         _multisample = multisample;
         _stateDirty = true;
     }
@@ -2817,6 +2890,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     public void SetPolygonMode(PolygonMode frontMode, PolygonMode backMode)
     {
         _ = backMode;
+        if (_polygonMode == frontMode) return;
         _polygonMode = frontMode;
         _rasterizerDirty = true;
     }
@@ -2917,6 +2991,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     {
         int n = Math.Min(regions.Length, _scissors.Length);
         if (n <= 0) return;
+        bool changed = n != _scissorCount;
         for (int i = 0; i < n; i++)
         {
             int x = regions[i].X;
@@ -2933,14 +3008,21 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 h += y;
                 y = 0;
             }
-            _scissors[i] = new RbxMetalScissor
+            var next = new RbxMetalScissor
             {
                 X = (uint)x,
                 Y = (uint)y,
                 Width = (uint)Math.Max(0, w),
                 Height = (uint)Math.Max(0, h),
             };
+            ref RbxMetalScissor prev = ref _scissors[i];
+            if (prev.X != next.X || prev.Y != next.Y || prev.Width != next.Width || prev.Height != next.Height)
+            {
+                prev = next;
+                changed = true;
+            }
         }
+        if (!changed) return;
         _scissorCount = n;
         _primaryScissorEmpty = _scissors[0].Width == 0u || _scissors[0].Height == 0u;
         _scissorsDirty = true;
@@ -2948,6 +3030,25 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     public void SetStencilTest(StencilTestDescriptor stencilTest)
     {
+        if (_stencilTest.TestEnable == stencilTest.TestEnable &&
+            (!stencilTest.TestEnable ||
+             (_stencilTest.FrontFunc == stencilTest.FrontFunc &&
+              _stencilTest.FrontSFail == stencilTest.FrontSFail &&
+              _stencilTest.FrontDpFail == stencilTest.FrontDpFail &&
+              _stencilTest.FrontDpPass == stencilTest.FrontDpPass &&
+              _stencilTest.FrontFuncMask == stencilTest.FrontFuncMask &&
+              _stencilTest.FrontMask == stencilTest.FrontMask &&
+              _stencilTest.FrontFuncRef == stencilTest.FrontFuncRef &&
+              _stencilTest.BackFunc == stencilTest.BackFunc &&
+              _stencilTest.BackSFail == stencilTest.BackSFail &&
+              _stencilTest.BackDpFail == stencilTest.BackDpFail &&
+              _stencilTest.BackDpPass == stencilTest.BackDpPass &&
+              _stencilTest.BackFuncMask == stencilTest.BackFuncMask &&
+              _stencilTest.BackMask == stencilTest.BackMask &&
+              _stencilTest.BackFuncRef == stencilTest.BackFuncRef)))
+        {
+            return;
+        }
         _stencilTest = stencilTest;
         _depthStencilDirty = true;
     }
@@ -2957,10 +3058,16 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         bool dirty = false;
         for (int i = 0; i < buffers.Length; i++)
         {
-            if ((uint)buffers[i].Binding < MaxStorageSlots)
+            int binding = buffers[i].Binding;
+            if ((uint)binding < MaxStorageSlots)
             {
-                _storageBuffers[buffers[i].Binding] = buffers[i].Range;
-                dirty = true;
+                BufferRange next = buffers[i].Range;
+                ref BufferRange prev = ref _storageBuffers[binding];
+                if (prev.Handle != next.Handle || prev.Offset != next.Offset || prev.Size != next.Size)
+                {
+                    prev = next;
+                    dirty = true;
+                }
             }
         }
         if (dirty)
@@ -2974,15 +3081,26 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     {
         if ((uint)binding < MaxTextureSlots)
         {
+            var ms = sampler as MetalSampler;
             if (stage == ShaderStage.Compute)
             {
-                _computeTextures[binding] = (texture, sampler as MetalSampler);
+                var prev = _computeTextures[binding];
+                if (ReferenceEquals(prev.Texture, texture) && ReferenceEquals(prev.Sampler, ms) && _computeTextureArrays[binding] == null)
+                {
+                    return;
+                }
+                _computeTextures[binding] = (texture, ms);
                 _computeTextureArrays[binding] = null;
                 _cmpTexVersion++;
             }
             else
             {
-                _textures[binding] = (texture, sampler as MetalSampler);
+                var prev = _textures[binding];
+                if (ReferenceEquals(prev.Texture, texture) && ReferenceEquals(prev.Sampler, ms) && _textureArrays[binding] == null)
+                {
+                    return;
+                }
+                _textures[binding] = (texture, ms);
                 _textureArrays[binding] = null;
                 _gfxTexVersion++;
             }
@@ -2994,14 +3112,17 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     {
         if ((uint)binding < MaxTextureSlots)
         {
+            var typed = array as MetalTextureArray;
             if (stage == ShaderStage.Compute)
             {
-                _computeTextureArrays[binding] = array as MetalTextureArray;
+                if (ReferenceEquals(_computeTextureArrays[binding], typed)) return;
+                _computeTextureArrays[binding] = typed;
                 _cmpTexVersion++;
             }
             else
             {
-                _textureArrays[binding] = array as MetalTextureArray;
+                if (ReferenceEquals(_textureArrays[binding], typed)) return;
+                _textureArrays[binding] = typed;
                 _gfxTexVersion++;
             }
             _stageResourcesVersion++;
@@ -3014,14 +3135,17 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         int slot = setIndex - 4;
         if ((uint)slot < 8u)
         {
+            var typed = array as MetalTextureArray;
             if (stage == ShaderStage.Compute)
             {
-                _computeSeparateTextureArrays[slot] = array as MetalTextureArray;
+                if (ReferenceEquals(_computeSeparateTextureArrays[slot], typed)) return;
+                _computeSeparateTextureArrays[slot] = typed;
                 _cmpExtraSetVersion[slot]++;
             }
             else
             {
-                _separateTextureArrays[slot] = array as MetalTextureArray;
+                if (ReferenceEquals(_separateTextureArrays[slot], typed)) return;
+                _separateTextureArrays[slot] = typed;
                 _gfxExtraSetVersion[slot]++;
             }
             _stageResourcesVersion++;
@@ -3033,10 +3157,16 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         bool dirty = false;
         for (int i = 0; i < buffers.Length; i++)
         {
-            if ((uint)buffers[i].Binding < MaxUniformSlots)
+            int binding = buffers[i].Binding;
+            if ((uint)binding < MaxUniformSlots)
             {
-                _uniformBuffers[buffers[i].Binding] = buffers[i].Range;
-                dirty = true;
+                BufferRange next = buffers[i].Range;
+                ref BufferRange prev = ref _uniformBuffers[binding];
+                if (prev.Handle != next.Handle || prev.Offset != next.Offset || prev.Size != next.Size)
+                {
+                    prev = next;
+                    dirty = true;
+                }
             }
         }
         if (dirty)
@@ -3115,12 +3245,13 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             _viewportFlippedY = flippedY;
             _stateDirty = true;
         }
+        bool changed = n != _viewportCount;
         for (int i = 0; i < n; i++)
         {
             var r = viewports[i].Region;
             float vx = r.Width < 0f ? r.X + r.Width : r.X;
             float vy = r.Height < 0f ? r.Y + r.Height : r.Y;
-            _viewports[i] = new RbxMetalViewport
+            var next = new RbxMetalViewport
             {
                 X = vx,
                 Y = vy,
@@ -3129,7 +3260,15 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 ZNear = viewports[i].DepthNear,
                 ZFar = viewports[i].DepthFar,
             };
+            ref RbxMetalViewport prev = ref _viewports[i];
+            if (prev.X != next.X || prev.Y != next.Y || prev.Width != next.Width ||
+                prev.Height != next.Height || prev.ZNear != next.ZNear || prev.ZFar != next.ZFar)
+            {
+                prev = next;
+                changed = true;
+            }
         }
+        if (!changed) return;
         _viewportCount = n;
         _viewportsDirty = true;
     }
