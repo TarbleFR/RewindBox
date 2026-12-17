@@ -2,19 +2,19 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 50161019707,
-  "job": 154683690894,
+  "run": 50166893506,
+  "job": 154704388666,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17164184388,
-  "name": "AzaharMetalCore-c4cbdf920ee8571ddf46a067464dec26c169e1a8",
-  "bytes": 8082741,
-  "sha256": "4e7db3d0e553db0f830cd1162c4453590e33570e123c7887001b49fa34598d83",
-  "expiresAt": "2026-12-31T21:28:15Z",
+  "artifact": 17167213561,
+  "name": "AzaharMetalCore-d3b28b2c9198af041eeb85282781619e804e5278",
+  "bytes": 8082739,
+  "sha256": "adf5ccf17681de4aacbbe18ee9d7e07a959274f744fea17bf0438b5f23675e8d",
+  "expiresAt": "2026-12-31T21:59:41Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "371c2af4f2369400a674db4ce7970fe9bf0354ff201d2db5b3723a376f6a51fb",
+      "sha256": "e9b20f2e0794e71569597e5e87ad7bdd9cee09b4d3073a74028b7f431e6ab788",
       "bytes": 31561616
     }
   },
@@ -22,7 +22,7 @@
     "sha256": "64abbfb6bf3eaac58cca27c840dddbfee972221a6dafbfa4a72502258dac2d33",
     "bytes": 98322
   },
-  "packagedFingerprint": "bf19927535544ca48c12a3221a5d78c73a4e7580c5803194f5c5438f35f698f5",
+  "packagedFingerprint": "7d96f043654a7f7383dca99c5ee2ea773cbff972cbc393fddd6c73ceece9ee38",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 50105023173,
-    "artifact": 17141321719,
-    "packagedFingerprint": "9420a20ef3559e1b9caf6677b7d796c6a8080ee3a63023a4bb0934966039c087",
-    "reason": "Azahar-Metal-2127.0-rc35: rollback rc34 trials + TBDR pass merge (gpu) + steady 2-slot RT ring (memory)"
+    "run": 50161019707,
+    "artifact": 17164184388,
+    "packagedFingerprint": "bf19927535544ca48c12a3221a5d78c73a4e7580c5803194f5c5438f35f698f5",
+    "reason": "Azahar-Metal-2127.0-rc36: keep rc35 gpu+memory + raise inter-scene ClearAll threshold to 2200 MiB (pacing)"
   }
 }
