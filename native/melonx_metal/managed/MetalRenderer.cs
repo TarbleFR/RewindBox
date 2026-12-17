@@ -601,20 +601,21 @@ internal sealed class MetalRenderer : IRenderer
             }
 
             long prevEvictTick = Interlocked.Read(ref _lastColdEvictTick);
-            if (prevEvictTick == 0 || (nowTick - prevEvictTick) >= freq * 5L)
+            if (availPct >= 0 && availPct <= 10 &&
+                (prevEvictTick == 0 || (nowTick - prevEvictTick) >= freq * 10L))
             {
                 if (Interlocked.CompareExchange(ref _lastColdEvictTick, nowTick, prevEvictTick) == prevEvictTick)
                 {
-                    // PreFrame runs per GPU kick (~145/s in heavy titles), not once per display frame.
-                    long minIdleFrames = (availPct >= 0 && availPct <= 15)
-                        ? 2200L
-                        : ((availPct >= 0 && availPct <= 25) ? 4500L : 9000L);
+                    // PreFrame runs per GPU kick (~145/s in heavy titles). Only evict shaders idle
+                    // for ~2 minutes under <= 10% device availability so active scene shaders never
+                    // thrash through destroy/recompile cycles.
+                    const long minIdleFrames = 18000L;
                     MetalProgram activeProgram = _pipeline.CurrentProgram;
                     int evicted = 0;
                     foreach (MetalProgram prog in _programs.Keys)
                     {
                         if (ReferenceEquals(prog, activeProgram)) continue;
-                        if (prog.TryEvictColdNativeResources(frame, minIdleFrames) && ++evicted >= 32)
+                        if (prog.TryEvictColdNativeResources(frame, minIdleFrames) && ++evicted >= 8)
                         {
                             break;
                         }
