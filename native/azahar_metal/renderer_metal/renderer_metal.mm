@@ -1055,9 +1055,8 @@ void RendererMetal::SwapBuffers() {
         scheduler.Flush();
     }
 
-    ClearDisplayPins();
-
     if (rasterizer.TickFrame()) {
+        ClearDisplayPins();
         rasterizer.Runtime().ReleaseRetired();
         instance.CommitResidencyIfNeeded();
     }
