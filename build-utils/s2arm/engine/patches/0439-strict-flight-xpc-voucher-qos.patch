@@ -1,0 +1,30 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 3a86396a7..2072b1d9f 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -13605,8 +13605,24 @@ static int rb_strict_flight_qos_on(void) {
+     }
+     return r;
+ }
++// RewindBox (patch 0439): observed workers (rb_observed_pool.h) run under
++// DISPATCH_BLOCK_ENFORCE_QOS_CLASS=QOS_CLASS_USER_INITIATED, then set t_rb_msl_urgent=1
++// to bypass rb_msl_bg_enter(). Decouple ShaderFlight.low_qos and hedging from t_rb_msl_urgent
++// so flight QoS reflects the thread's actual Darwin XPC voucher to MTLCompilerService.
++// S2A_RB_STRICT_OBSERVED_VOUCHER=0 restores treating t_rb_msl_urgent as high QoS.
++static int rb_strict_observed_voucher_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_STRICT_OBSERVED_VOUCHER");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
+ static int rb_flight_is_high_qos(void) {
+-    if (on_sub_thread() || t_rb_msl_urgent) return 1;
++    if (on_sub_thread()) return 1;
++    if (!rb_strict_observed_voucher_on() && t_rb_msl_urgent) return 1;
+     qos_class_t qc = QOS_CLASS_UNSPECIFIED;
+     int rp = 0;
+     pthread_get_qos_class_np(pthread_self(), &qc, &rp);
