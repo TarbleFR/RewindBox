@@ -403,6 +403,7 @@ struct MetalVramSurface {
     bool maskKnownZero = false;     // Lot 30: provably zero mask bits -> skip mask_test
     bool passHasFullOpaqueCover = false; // Lot 5/11/14: full-surface opaque sky/bg -> MTLLoadActionDontCare
     bool passHasNonCoverDraw = false;
+    bool passHasPgxpZ = false;          // True only if current pass has genuine 3D PGXP Z vertices
     uint32_t coverMinX = 0, coverMinY = 0, coverMaxX = 0, coverMaxY = 0;
     bool coverValid = false;
     BlockMask dirtyBlocks{};        // Exact 16x16 blocks where this surface is newer than 1x VRAM
@@ -447,6 +448,7 @@ struct MetalDrawBatch {
     bool alphaTest = true;
     int surfaceIndex = 0;
     int feedbackSurfaceIndex = -1;
+    bool hasPgxpZ = false;
     PSXDrawUniforms uniforms{};
     MetalHdImage* hdImage = nullptr; // Owned +1 ref released after encoding
 };
@@ -1645,13 +1647,14 @@ static void ReclaimIdleResources(int activeDispIdx) {
     uint32_t dispW = 320, dispH = 240;
     CurrentDisplayDimensions(dispW, dispH);
 
-    // 1. Evict idle surfaces (oversized stale BIOS/480i surfaces after 8 frames; regular after 120)
-    //    and demote Private depth textures back to Memoryless (0 DRAM) once mid-frame splits cease!
+    // 1. Evict idle surfaces (oversized stale BIOS/480i surfaces & 15bpp surfaces during 24bpp FMV after 8 frames;
+    //    regular after 120) and demote Private depth textures back to Memoryless (0 DRAM) once splits cease!
+    const uint64_t depthDemoteLimit = gMtl.disp24bpp ? kIdleOversizedEvictFrames : kDepthDemoteFrames;
     for (int i = 0; i < (int)kMaxSurfaces; ++i) {
         auto& s = gMtl.surfaces[i];
         if (!s.active || !s.colorTex) continue;
         if (gMtl.cfg.memoryless_depth != 0 && s.depthStoragePrivate &&
-            gMtl.frameCounter > s.lastDepthSplitFrame + kDepthDemoteFrames) {
+            gMtl.frameCounter > s.lastDepthSplitFrame + depthDemoteLimit) {
             if (s.depthTex) gMtl.rt.RetireAllocation(s.depthTex);
             s.depthTex = nil;
             s.depthStoragePrivate = false;
@@ -1660,14 +1663,16 @@ static void ReclaimIdleResources(int activeDispIdx) {
         if (i == activeDispIdx) continue;
         if (SurfaceReferencedByPendingBatches(i)) continue;
         const bool isOversized = (s.vramW > dispW + 64u) || (s.vramH > dispH + 64u);
-        const uint64_t threshold = isOversized ? kIdleOversizedEvictFrames : kIdleSurfaceEvictFrames;
+        const bool fastEvict = isOversized || gMtl.disp24bpp;
+        const uint64_t threshold = fastEvict ? kIdleOversizedEvictFrames : kIdleSurfaceEvictFrames;
         if (gMtl.frameCounter > s.lastUsedFrame + threshold) {
-            EvictSurfaceSafe(i, isOversized);
+            EvictSurfaceSafe(i, fastEvict);
         }
     }
-    // 2. Release pooled textures untouched for > kIdlePoolEvictFrames
+    // 2. Release pooled textures untouched for > poolEvictLimit (fast during 24bpp FMV)
+    const uint64_t poolEvictLimit = gMtl.disp24bpp ? kIdleOversizedEvictFrames : kIdlePoolEvictFrames;
     for (auto& r : gMtl.recycledPool) {
-        if (r.tex && gMtl.frameCounter > r.freedFrame + kIdlePoolEvictFrames) {
+        if (r.tex && gMtl.frameCounter > r.freedFrame + poolEvictLimit) {
             gMtl.rt.RetireAllocation(r.tex);
             r = RecycledSurfaceTex{};
         }
@@ -2216,6 +2221,7 @@ static void ReleaseBatchResources() {
     for (auto& s : gMtl.surfaces) {
         s.passHasFullOpaqueCover = false;
         s.passHasNonCoverDraw = false;
+        s.passHasPgxpZ = false;
         s.coverValid = false;
     }
 }
@@ -2283,10 +2289,12 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
         MetalVramSurface& surf = gMtl.surfaces[b.surfaceIndex];
         if (!surf.colorTex) continue;
         const bool wantDepth = (gMtl.cfg.pgxp_depth_buffer != 0);
-        if (wantDepth && !isEndOfFrame) {
+        const bool needPersistentDepth = wantDepth && !isEndOfFrame && !gMtl.disp24bpp &&
+                                         (surf.passHasPgxpZ || b.hasPgxpZ);
+        if (needPersistentDepth) {
             surf.lastDepthSplitFrame = gMtl.frameCounter;
             if (!surf.depthStoragePrivate) {
-                // Mid-frame pass split with PGXP Z-buffer: promote depth to Private storage so Z survives!
+                // Mid-frame pass split with active 3D PGXP Z-buffer: promote depth to Private storage so Z survives!
                 EnsureDepthTexture(surf, true);
             }
         } else if (wantDepth && !surf.depthTex) {
@@ -3067,6 +3075,7 @@ static void AppendPrimitive(
     PSXMetalVertex* dst = reinterpret_cast<PSXMetalVertex*>(gMtl.vertexRing[gMtl.ringIndex].contents) + gMtl.vertexRingCursor;
     const bool usePgxpZ = (gMtl.cfg.pgxp_depth_buffer != 0);
     const float painterZ = 1.0f - std::min(0.9999f, float(++surf.drawOrderCounter) / 65536.0f);
+    bool batchHasPgxpZ = false;
     for (uint32_t i = 0; i < vcount; ++i) {
         dst[i] = verts[i];
         dst[i].pos.x += float(gMtl.drawOffX);
@@ -3077,6 +3086,9 @@ static void AppendPrimitive(
         pMaxY = std::max(pMaxY, dst[i].pos.y);
         if (usePgxpZ && std::isfinite(dst[i].pos.w) && dst[i].pos.w > 0.0001f && dst[i].pos.w < 1e7f) {
             dst[i].pos.z = std::clamp(dst[i].pos.w / 65536.0f, 0.0001f, 0.9999f);
+            if (!isVramUpload && !isSprite && dst[i].pos.w > 1.0001f) {
+                batchHasPgxpZ = true;
+            }
         } else {
             dst[i].pos.z = painterZ;
         }
@@ -3088,6 +3100,9 @@ static void AppendPrimitive(
             twPacked,
             flags,
         };
+    }
+    if (batchHasPgxpZ) {
+        surf.passHasPgxpZ = true;
     }
 
     // Mark exact scissored written 16x16 blocks dirty in FBAtlas provenance (Lot 16: never outside clipRect!)
@@ -3122,6 +3137,7 @@ static void AppendPrimitive(
             (prev.firstVertex + prev.vertexCount) == gMtl.vertexRingCursor &&
             std::memcmp(&prev.uniforms, &u, sizeof(u)) == 0) {
             prev.vertexCount += vcount;
+            prev.hasPgxpZ = prev.hasPgxpZ || batchHasPgxpZ;
             merged = true;
         }
     }
@@ -3143,6 +3159,7 @@ static void AppendPrimitive(
         batch.alphaTest = alphaTest;
         batch.surfaceIndex = surfIdx;
         batch.feedbackSurfaceIndex = fbSurfaceIdx;
+        batch.hasPgxpZ = batchHasPgxpZ;
         batch.uniforms = u;
         batch.hdImage = hdImg;
         gMtl.batches.push_back(batch);
