@@ -1117,6 +1117,20 @@ COLLECTIONS = {
                       name='LibretroCores-31c5a915f74d48a1ab88d6c2e2ac94cb00ab2b39', bytes=56641337,
                       sha256='899629320ee135868fb264835f93fd52f4dd458c120048ae686db0a62ec9568f',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw', 'mupen64plus_next', 'ppsspp')),
+    # PPSSPP 2.0.1 (v2.0.1, hrydgard/ppsspp 267700baf996270cbc17dc8df31d6f817f6a25b2, ext/aemu_postoffice
+    # f9ac614f2962b7096beaf6d86bd00c727ce895a0, native/ppsspp/rewindbox-jit.patch 80be80a1... rebased cleanly onto
+    # v2.0.1 Core/MemMap.cpp; native/ppsspp at ba87642d500e05b5eef34c34b29569355af0cb05): upgrades ppsspp_libretro
+    # (55988316..., 13 630 744 B, LC_UUID 18000034-D99E-3D3D-B053-BD11927AE1C6, arm64, iOS 14.0.0, 26/26 retro+jit
+    # exports incl. _rewindbox_libretro_jit_install, +6/-0 standard OpenGLES/libc++ undefined symbols vs 16679677717,
+    # 0 forbidden imports, 0 warnings on patched files) and refreshes 49 LibretroSystem/PPSSPP assets; compared member
+    # by member with 16679677717, all other 34 cores (incl. azahar 806cc3ad..., desmume d466d7e5..., mednafen_psx
+    # 0cd5cd95..., mednafen_psx_hw 65b6e630..., mupen64plus_next 3caacc43...) and MoltenVK (199/251 files) are byte for
+    # byte identical (only ppsspp_libretro, 49 LibretroSystem/PPSSPP assets, identity.json and
+    # Libretro-Licenses/LIBRETRO_CORES.txt differ).
+    17065661367: dict(run=49939570488, source='ba87642d500e05b5eef34c34b29569355af0cb05',
+                      name='LibretroCores-ba87642d500e05b5eef34c34b29569355af0cb05', bytes=56702664,
+                      sha256='9055f9f1cf4629259301724f256c4b2f6e235439daee3ba1fe54ec5566f7cfec',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw', 'mupen64plus_next', 'ppsspp')),
 }
 
 

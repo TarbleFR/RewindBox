@@ -46,7 +46,7 @@ names, credits and licenses.
 | PlayStation | Beetle PSX + |
 | PlayStation 2 | ARMSX2 |
 | PlayStation 3 | RPCS3 + |
-| PSP | PPSSPP 2.0 |
+| PSP | PPSSPP 2.0.1 |
 | Xbox 360 | XeniOS |
 
 The [Libretro inventory](assets/legal/libretro/LIBRETRO_CORES.md) covers the

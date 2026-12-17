@@ -32,7 +32,7 @@ license terms.
 | Beetle PSX + | Mednafen, Libretro, Paul Cercueil and GNU Lightning contributors | [Metal](../assets/legal/beetle_metal/LICENSE.txt) · [Core](../assets/legal/libretro/beetle_psx-COPYING) · [Lightrec and GNU Lightning](../assets/legal/libretro/LIBRETRO_CORES.md#credits-and-license-texts) | [Metal](../build-utils/beetle_metal/source.json) · [Libretro](../native/beetle-psx/source.json) |
 | ARMSX2 | ARMSX2 and PCSX2 contributors | [GPL-3.0](../assets/legal/ARMSX2-GPL-3.0.txt) | [Engine](../build-utils/armsx2/source.json) |
 | RPCS3 + | RPCS3, XITRIX and ARMSX3 contributors | [GPL-2.0](../assets/legal/RPCS3-GPL-2.0.txt) · [Additional notices](../assets/legal/engines/) | [Engine](../build-utils/rpcs3/canonical-source.json) |
-| PPSSPP 2.0 | Henrik Rydgård and PPSSPP contributors | [GPL-2.0 or later](../assets/legal/libretro/ppsspp-LICENSE.TXT) · [2.0 dependencies](licenses/ppsspp-2.0/) | [Libretro](../native/ppsspp/source.json) · [Sources and checksums](licenses/ppsspp-2.0/license-sources.json) |
+| PPSSPP 2.0.1 | Henrik Rydgård and PPSSPP contributors | [GPL-2.0 or later](../assets/legal/libretro/ppsspp-LICENSE.TXT) · [2.0 dependencies](licenses/ppsspp-2.0/) | [Libretro](../native/ppsspp/source.json) · [Sources and checksums](licenses/ppsspp-2.0/license-sources.json) |
 | XeniOS | XeniOS, Xenia, Ben Vanik and contributors | [BSD-3-Clause](../assets/legal/xenios/XeniOS-LICENSE.txt) · [Acknowledgements](../assets/legal/xenios/XeniOS-Acknowledgements.json) | [Engine](../build-utils/xenia/source.json) · [Notice sources](../assets/legal/xenios/license-sources.json) |
 
 The [Libretro inventory](../assets/legal/libretro/LIBRETRO_CORES.md) covers all 35 cores.
