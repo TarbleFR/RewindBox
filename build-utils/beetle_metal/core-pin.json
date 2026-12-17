@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
   "release": "beetle-psx-10e4b0c6-lot30",
-  "run": 50172132744,
-  "job": 154722660730,
+  "run": 50186456603,
+  "job": 154772345469,
   "attempt": 1,
   "workflow": ".github/workflows/beetle-metal-core.yml",
-  "artifact": 17170003080,
-  "name": "BeetleMetalCore-a494794a7c8a22a4580e963fa0f994cd5dd9fa0f",
-  "bytes": 1626557,
-  "sha256": "c85b3cb1b95af94d3e5c9bab50c4b0844c1c9ff35a1eaa8bca5358d951984e5e",
-  "expiresAt": "2026-12-31T22:27:20Z",
+  "artifact": 17177283053,
+  "name": "BeetleMetalCore-3088e31ae0c1002e6a560fe12fbf16ef5caaae0d",
+  "bytes": 1627266,
+  "sha256": "59a6c9c5db144cfa04576fbe42ea81bf6aede4d46c08798869a511df577a2702",
+  "expiresAt": "2026-12-31T23:51:34Z",
   "image": "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "f915a962626dae0f8acd95c50e22cdf83bf3ee0e2f7720c6074eea603d5c47fe",
-      "bytes": 9149776
+      "sha256": "5c1266c2ea4bb1f660f267a82f332e1ff902ad44b77f003be6b0bee6786c0880",
+      "bytes": 9166160
     }
   },
   "metallib": {
-    "sha256": "436631cffaf6ec54288f220d1ce19d5e31815e01cdddd0f8d1bcb31f4a9b440d",
-    "bytes": 185422
+    "sha256": "bdfebd661c520013e518dfb7b12f658ab56d2c87fe6e0bd2c817d9d41e9c32d5",
+    "bytes": 185406
   },
-  "packagedFingerprint": "14ba1981054803a871bc8186117d273e0a4dedbbb7b327dffa30065d365b2d82",
+  "packagedFingerprint": "fa33d7eb654464718a68b92b5b453bd4dc55f90e8dce51b931454332d015fb46",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
-    "run": 50104045530,
-    "artifact": 17140671449,
-    "packagedFingerprint": "a36c1328809bcd702ed23059b31185d8b9f5b6c1773de51948ae733747e7bfda",
-    "reason": "Seg 24 SCES-03840: revert unused b092edc59 (7ef135b70), exact writeMask WAR + finished-surface resolve coalesce + post-texWindow bounds (1a7638468), and fused SMAA present + drop pongTex + nearest-center SMAA taps + preresolve shader + keepalive reuse + cached capture staging (a494794a7)"
+    "run": 50172132744,
+    "artifact": 17170003080,
+    "packagedFingerprint": "14ba1981054803a871bc8186117d273e0a4dedbbb7b327dffa30065d365b2d82",
+    "reason": "Seg 25 SCES-00344: exact visible-surface/display duplicate detection removing leaky forcePresentNextFrame (637f8017f) and mathematically exact SMAA C1 3-tap early-out for adaptive/pixel-art modes (3088e31ae)"
   }
 }
