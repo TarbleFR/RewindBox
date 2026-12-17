@@ -403,6 +403,7 @@ struct MetalVramSurface {
     bool maskKnownZero = false;     // Lot 30: provably zero mask bits -> skip mask_test
     bool passHasFullOpaqueCover = false; // Lot 5/11/14: full-surface opaque sky/bg -> MTLLoadActionDontCare
     bool passHasNonCoverDraw = false;
+    bool passHasPgxpZ = false;          // True only if current pass has genuine 3D PGXP Z vertices
     uint32_t coverMinX = 0, coverMinY = 0, coverMaxX = 0, coverMaxY = 0;
     bool coverValid = false;
     BlockMask dirtyBlocks{};        // Exact 16x16 blocks where this surface is newer than 1x VRAM
@@ -410,6 +411,7 @@ struct MetalVramSurface {
     uint64_t lastUsedFrame = 0;
     uint64_t lastDepthSplitFrame = 0;
     uint32_t drawOrderCounter = 0;
+    bool staleFrom24bpp = false;    // Overwritten in vram16Tex while disp24bpp skipped 16x upload blits
 };
 
 // ============================================================================
@@ -446,6 +448,7 @@ struct MetalDrawBatch {
     bool alphaTest = true;
     int surfaceIndex = 0;
     int feedbackSurfaceIndex = -1;
+    bool hasPgxpZ = false;
     PSXDrawUniforms uniforms{};
     MetalHdImage* hdImage = nullptr; // Owned +1 ref released after encoding
 };
@@ -1632,17 +1635,26 @@ static void EvictSurfaceSafe(int idx, bool immediateRelease) {
     }
 }
 
+static void EvictStale24bppSurfaces() {
+    for (int i = 0; i < (int)kMaxSurfaces; ++i) {
+        if (gMtl.surfaces[i].active && gMtl.surfaces[i].staleFrom24bpp) {
+            EvictSurfaceSafe(i, true);
+        }
+    }
+}
+
 static void ReclaimIdleResources(int activeDispIdx) {
     uint32_t dispW = 320, dispH = 240;
     CurrentDisplayDimensions(dispW, dispH);
 
-    // 1. Evict idle surfaces (oversized stale BIOS/480i surfaces after 8 frames; regular after 120)
-    //    and demote Private depth textures back to Memoryless (0 DRAM) once mid-frame splits cease!
+    // 1. Evict idle surfaces (oversized stale BIOS/480i surfaces & 15bpp surfaces during 24bpp FMV after 8 frames;
+    //    regular after 120) and demote Private depth textures back to Memoryless (0 DRAM) once splits cease!
+    const uint64_t depthDemoteLimit = gMtl.disp24bpp ? kIdleOversizedEvictFrames : kDepthDemoteFrames;
     for (int i = 0; i < (int)kMaxSurfaces; ++i) {
         auto& s = gMtl.surfaces[i];
         if (!s.active || !s.colorTex) continue;
         if (gMtl.cfg.memoryless_depth != 0 && s.depthStoragePrivate &&
-            gMtl.frameCounter > s.lastDepthSplitFrame + kDepthDemoteFrames) {
+            gMtl.frameCounter > s.lastDepthSplitFrame + depthDemoteLimit) {
             if (s.depthTex) gMtl.rt.RetireAllocation(s.depthTex);
             s.depthTex = nil;
             s.depthStoragePrivate = false;
@@ -1651,14 +1663,16 @@ static void ReclaimIdleResources(int activeDispIdx) {
         if (i == activeDispIdx) continue;
         if (SurfaceReferencedByPendingBatches(i)) continue;
         const bool isOversized = (s.vramW > dispW + 64u) || (s.vramH > dispH + 64u);
-        const uint64_t threshold = isOversized ? kIdleOversizedEvictFrames : kIdleSurfaceEvictFrames;
+        const bool fastEvict = isOversized || gMtl.disp24bpp;
+        const uint64_t threshold = fastEvict ? kIdleOversizedEvictFrames : kIdleSurfaceEvictFrames;
         if (gMtl.frameCounter > s.lastUsedFrame + threshold) {
-            EvictSurfaceSafe(i, isOversized);
+            EvictSurfaceSafe(i, fastEvict);
         }
     }
-    // 2. Release pooled textures untouched for > kIdlePoolEvictFrames
+    // 2. Release pooled textures untouched for > poolEvictLimit (fast during 24bpp FMV)
+    const uint64_t poolEvictLimit = gMtl.disp24bpp ? kIdleOversizedEvictFrames : kIdlePoolEvictFrames;
     for (auto& r : gMtl.recycledPool) {
-        if (r.tex && gMtl.frameCounter > r.freedFrame + kIdlePoolEvictFrames) {
+        if (r.tex && gMtl.frameCounter > r.freedFrame + poolEvictLimit) {
             gMtl.rt.RetireAllocation(r.tex);
             r = RecycledSurfaceTex{};
         }
@@ -2207,6 +2221,7 @@ static void ReleaseBatchResources() {
     for (auto& s : gMtl.surfaces) {
         s.passHasFullOpaqueCover = false;
         s.passHasNonCoverDraw = false;
+        s.passHasPgxpZ = false;
         s.coverValid = false;
     }
 }
@@ -2274,10 +2289,12 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
         MetalVramSurface& surf = gMtl.surfaces[b.surfaceIndex];
         if (!surf.colorTex) continue;
         const bool wantDepth = (gMtl.cfg.pgxp_depth_buffer != 0);
-        if (wantDepth && !isEndOfFrame) {
+        const bool needPersistentDepth = wantDepth && !isEndOfFrame && !gMtl.disp24bpp &&
+                                         (surf.passHasPgxpZ || b.hasPgxpZ);
+        if (needPersistentDepth) {
             surf.lastDepthSplitFrame = gMtl.frameCounter;
             if (!surf.depthStoragePrivate) {
-                // Mid-frame pass split with PGXP Z-buffer: promote depth to Private storage so Z survives!
+                // Mid-frame pass split with active 3D PGXP Z-buffer: promote depth to Private storage so Z survives!
                 EnsureDepthTexture(surf, true);
             }
         } else if (wantDepth && !surf.depthTex) {
@@ -3058,6 +3075,7 @@ static void AppendPrimitive(
     PSXMetalVertex* dst = reinterpret_cast<PSXMetalVertex*>(gMtl.vertexRing[gMtl.ringIndex].contents) + gMtl.vertexRingCursor;
     const bool usePgxpZ = (gMtl.cfg.pgxp_depth_buffer != 0);
     const float painterZ = 1.0f - std::min(0.9999f, float(++surf.drawOrderCounter) / 65536.0f);
+    bool batchHasPgxpZ = false;
     for (uint32_t i = 0; i < vcount; ++i) {
         dst[i] = verts[i];
         dst[i].pos.x += float(gMtl.drawOffX);
@@ -3068,6 +3086,9 @@ static void AppendPrimitive(
         pMaxY = std::max(pMaxY, dst[i].pos.y);
         if (usePgxpZ && std::isfinite(dst[i].pos.w) && dst[i].pos.w > 0.0001f && dst[i].pos.w < 1e7f) {
             dst[i].pos.z = std::clamp(dst[i].pos.w / 65536.0f, 0.0001f, 0.9999f);
+            if (!isVramUpload && !isSprite && dst[i].pos.w > 1.0001f) {
+                batchHasPgxpZ = true;
+            }
         } else {
             dst[i].pos.z = painterZ;
         }
@@ -3079,6 +3100,9 @@ static void AppendPrimitive(
             twPacked,
             flags,
         };
+    }
+    if (batchHasPgxpZ) {
+        surf.passHasPgxpZ = true;
     }
 
     // Mark exact scissored written 16x16 blocks dirty in FBAtlas provenance (Lot 16: never outside clipRect!)
@@ -3113,6 +3137,7 @@ static void AppendPrimitive(
             (prev.firstVertex + prev.vertexCount) == gMtl.vertexRingCursor &&
             std::memcmp(&prev.uniforms, &u, sizeof(u)) == 0) {
             prev.vertexCount += vcount;
+            prev.hasPgxpZ = prev.hasPgxpZ || batchHasPgxpZ;
             merged = true;
         }
     }
@@ -3134,6 +3159,7 @@ static void AppendPrimitive(
         batch.alphaTest = alphaTest;
         batch.surfaceIndex = surfIdx;
         batch.feedbackSurfaceIndex = fbSurfaceIdx;
+        batch.hasPgxpZ = batchHasPgxpZ;
         batch.uniforms = u;
         batch.hdImage = hdImg;
         gMtl.batches.push_back(batch);
@@ -3958,11 +3984,15 @@ void rhi_metal_set_vertical_display_range(uint16_t y1, uint16_t y2) {
 void rhi_metal_set_display_mode(bool depth_24bpp, bool is_pal, bool is_480i, int width_mode) {
     if (depth_24bpp != gMtl.disp24bpp || is_pal != gMtl.dispPal ||
         is_480i != gMtl.disp480i || width_mode != gMtl.dispWidthMode) {
+        const bool leaving24bpp = gMtl.disp24bpp && !depth_24bpp;
         gMtl.disp24bpp = depth_24bpp;
         gMtl.dispPal = is_pal;
         gMtl.disp480i = is_480i;
         gMtl.dispWidthMode = width_mode;
         gMtl.lastClipSurfIdx = -1; // Re-evaluate oversized surface retirement on mode change!
+        if (leaving24bpp) {
+            EvictStale24bppSurfaces();
+        }
         gMtl.frameMutated = true;
         gMtl.forcePresentNextFrame = true;
     }
@@ -4043,6 +4073,13 @@ void rhi_metal_load_image(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
 
     FlushPendingBatchesIfVramOverlap(x, y, w, h);
 
+    // In 24-bpp FMV mode, scanout reads directly from vram16Tex. Resolve any overlapping dirty
+    // 15-bpp surface blocks BEFORE staging the upload so non-16-word-aligned MDEC strips (24 words)
+    // preserve adjacent boundary pixels without rasterizing 24-bpp RGB bytes onto 16x surfaces.
+    if (gMtl.disp24bpp && !mask_test && AnySurfaceDirtyInRect(x, y, w, h)) {
+        ResolveHiResToVram16(x, y, w, h, false);
+    }
+
     // Zero-stall async GPU masked upload when GPU owns newer mask bits in the target region!
     const bool dstGpuDirty = mask_test &&
         (AnySurfaceDirtyInRect(x, y, w, h) || BlockMaskOverlapsRect(gMtl.gpuResolvedBlocks, x, y, w, h));
@@ -4100,8 +4137,28 @@ void rhi_metal_load_image(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
         }
     }
 
-    // Keep overlapping active high-res draw surfaces coherent with direct CPU->VRAM framebuffer writes
-    BlitVram16RectToOverlappingSurfaces(x, y, w, h, mask_test, set_mask);
+    if (gMtl.disp24bpp) {
+        // 24-bpp MDEC uploads target vram16Tex directly: mark overlapped 15-bpp surfaces stale
+        // and clear their overlapped dirtyBlocks instead of blitting 24-bpp RGB streams into 16x surfaces.
+        const BlockMask touched = MakeBlockMask(x, y, w, h);
+        VramRect subs[4];
+        const int nSub = SplitVramRect(x, y, w, h, subs);
+        for (int i = 0; i < (int)kMaxSurfaces; ++i) {
+            auto& s = gMtl.surfaces[i];
+            if (!s.active) continue;
+            BlockMaskClear(s.dirtyBlocks, touched);
+            for (int r = 0; r < nSub; ++r) {
+                if (subs[r].x < (s.vramX + s.vramW) && (subs[r].x + subs[r].w) > s.vramX &&
+                    subs[r].y < (s.vramY + s.vramH) && (subs[r].y + subs[r].h) > s.vramY) {
+                    s.staleFrom24bpp = true;
+                    break;
+                }
+            }
+        }
+    } else {
+        // Keep overlapping active high-res draw surfaces coherent with direct CPU->VRAM framebuffer writes
+        BlitVram16RectToOverlappingSurfaces(x, y, w, h, mask_test, set_mask);
+    }
 
     // Full-VRAM restore (e.g. savestate load via GPU_RestoreStateP3): drop stale scanout
     // cache and guarantee the very next frame presents the restored image even on static scenes.
@@ -4504,6 +4561,9 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
         dispW = std::min<uint32_t>(width, 640u);
     }
 
+    if (!gMtl.disp24bpp) {
+        EvictStale24bppSurfaces();
+    }
     int dispSurfIdx = gMtl.disp24bpp ? -1 : FindSurfaceContainingRect(gMtl.dispVramX, gMtl.dispVramY, dispW, dispH);
     bool dispFullyInsideSurf = (dispSurfIdx >= 0);
     if (!gMtl.disp24bpp && dispSurfIdx < 0) {
@@ -4624,7 +4684,43 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
         if (gMtl.cfg.adaptive_smoothing) sflags |= (1u << 4);
         if (hasHiRes) sflags |= (1u << 5);
 
-        const bool needRecompose = !gMtl.scanoutValid || gMtl.frameMutated || bobDeint ||
+        bool resolvedScanoutDirty = false;
+        if (gMtl.disp24bpp) {
+            // 24-bpp scanout reads (dispW * 3 + 1) / 2 16-bit VRAM words directly from vram16Tex:
+            // asynchronously resolve any dirty Hi-Res GP0 draws (e.g. FMV letterbox clears) first!
+            const uint16_t dispW24 = uint16_t(std::min<uint32_t>(kVramW, (dispW * 3u + 1u) / 2u));
+            if (AnySurfaceDirtyInRect(gMtl.dispVramX, gMtl.dispVramY, dispW24, uint16_t(dispH))) {
+                ResolveHiResToVram16(gMtl.dispVramX, gMtl.dispVramY, dispW24, uint16_t(dispH), false);
+                resolvedScanoutDirty = true;
+            }
+        } else {
+            // Non-direct 15-bpp scanout falls back to vram16Tex outside dispSurfIdx:
+            // asynchronously resolve dirty blocks from any OTHER overlapping surface into vram16Tex.
+            const BlockMask dispMask = MakeBlockMask(gMtl.dispVramX, gMtl.dispVramY, dispW, dispH);
+            struct ScanCand { int idx; uint64_t writeGen; };
+            ScanCand scands[kMaxSurfaces];
+            int nScands = 0;
+            for (int i = 0; i < (int)kMaxSurfaces; ++i) {
+                if (i == dispSurfIdx) continue;
+                const auto& os = gMtl.surfaces[i];
+                if (!os.active || !os.colorTex) continue;
+                if (BlockMaskOverlaps(os.dirtyBlocks, dispMask)) {
+                    scands[nScands++] = { i, os.lastWriteGen };
+                }
+            }
+            if (nScands > 0) {
+                std::sort(scands, scands + nScands, [](const ScanCand& a, const ScanCand& b) {
+                    return a.writeGen < b.writeGen;
+                });
+                FlushPendingVramBlitsToCmd();
+                for (int c = 0; c < nScands; ++c) {
+                    ResolveDirtyBlocksOfSurface(scands[c].idx, dispMask);
+                }
+                resolvedScanoutDirty = true;
+            }
+        }
+
+        const bool needRecompose = !gMtl.scanoutValid || gMtl.frameMutated || resolvedScanoutDirty || bobDeint ||
                                    gMtl.scanoutDispX != gMtl.dispVramX || gMtl.scanoutDispY != gMtl.dispVramY ||
                                    gMtl.scanoutDispW != dispW || gMtl.scanoutDispH != dispH ||
                                    gMtl.scanoutFlags != sflags || gMtl.scanoutSurfIdx != dispSurfIdx;

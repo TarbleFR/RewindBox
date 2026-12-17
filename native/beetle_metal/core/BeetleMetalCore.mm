@@ -20,6 +20,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <mach/mach_time.h>
 #include <memory>
 #include <mutex>
 #include <pthread.h>
@@ -891,13 +892,55 @@ static void FlushRetroMemoryFilesLocked(NeoBeetleMetalInstance* inst, bool onlyI
     }
 }
 
+static inline uint64_t NsToMachTicks(uint64_t ns, const mach_timebase_info_data_t& tb) {
+    if (tb.numer == tb.denom || tb.numer == 0) return ns;
+    return static_cast<uint64_t>((static_cast<unsigned __int128>(ns) * tb.denom) / tb.numer);
+}
+
+static inline double MachTicksToMs(uint64_t ticks, const mach_timebase_info_data_t& tb) {
+    if (tb.denom == 0) return 0.0;
+    return double(ticks) * (double(tb.numer) / double(tb.denom)) * 1e-6;
+}
+
+static void WaitUntilMachDeadline(uint64_t targetTicks,
+                                  const mach_timebase_info_data_t& tb,
+                                  const std::atomic<bool>& stopFlag) {
+    const uint64_t coarseLead = NsToMachTicks(600000ull, tb); // 0.60 ms early wake absorbs Darwin timer coalescing
+    const uint64_t fineLead   = NsToMachTicks(150000ull, tb); // 0.15 ms final low-power ARM64 yield tail
+    uint64_t now = mach_absolute_time();
+    if (now >= targetTicks) return;
+
+    if (targetTicks - now > coarseLead) {
+        mach_wait_until(targetTicks - coarseLead);
+        now = mach_absolute_time();
+    }
+    while (now < targetTicks && !stopFlag.load(std::memory_order_relaxed)) {
+        const uint64_t rem = targetTicks - now;
+        if (rem > fineLead) {
+            mach_wait_until(targetTicks - fineLead);
+        } else {
+#if defined(__aarch64__)
+            asm volatile("yield" ::: "memory");
+#else
+            std::this_thread::yield();
+#endif
+        }
+        now = mach_absolute_time();
+    }
+}
+
 static void EmulationLoop(NeoBeetleMetalInstance* inst) {
     // Request Apple Silicon P-core scheduling for both Lightrec JIT and interpreter modes
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
 
-    using clock = std::chrono::steady_clock;
-    auto nextTick = clock::now();
-    auto lastFrameEnd = clock::now();
+    mach_timebase_info_data_t tb{ 1, 1 };
+    mach_timebase_info(&tb);
+    if (tb.numer == 0 || tb.denom == 0) {
+        tb.numer = 1;
+        tb.denom = 1;
+    }
+    uint64_t nextTickMach = mach_absolute_time();
+    uint64_t lastFrameEndMach = nextTickMach;
     uint64_t coreFrameCount = 0;
     int lastLoggedJitStatus = -1;
 
@@ -908,12 +951,12 @@ static void EmulationLoop(NeoBeetleMetalInstance* inst) {
                 return !inst->paused.load(std::memory_order_acquire) ||
                        inst->stopRequested.load(std::memory_order_acquire);
             });
-            nextTick = clock::now();
-            lastFrameEnd = nextTick;
+            nextTickMach = mach_absolute_time();
+            lastFrameEndMach = nextTickMach;
             continue;
         }
 
-        const auto frameStart = clock::now();
+        const uint64_t frameStartMach = mach_absolute_time();
         bool coreRan = false;
         int realJitStatus = 0;
         bool realJitExecuting = false;
@@ -949,8 +992,8 @@ static void EmulationLoop(NeoBeetleMetalInstance* inst) {
                 }
             }
         }
-        const auto frameEnd = clock::now();
-        const double cpuMs = std::chrono::duration<double, std::milli>(frameEnd - frameStart).count();
+        const uint64_t frameEndMach = mach_absolute_time();
+        const double cpuMs = MachTicksToMs(frameEndMach - frameStartMach, tb);
 
         if (coreRan) {
             rhi_metal_host_record_frame_phases(&phaseStats);
@@ -976,18 +1019,19 @@ static void EmulationLoop(NeoBeetleMetalInstance* inst) {
 
         const double fps = inst->targetFps.load(std::memory_order_acquire);
         const double effFps = (fps > 20.0 && fps < 120.0) ? fps : 59.94;
-        const auto period = std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(1.0 / effFps));
-        nextTick += period;
-        const auto now = clock::now();
-        if (nextTick > now) {
-            std::this_thread::sleep_until(nextTick);
-        } else if (now - nextTick > period * 4) {
-            nextTick = now; // Re-sync cleanly after heavy spike/pause
+        const uint64_t periodNs = static_cast<uint64_t>(1e9 / effFps + 0.5);
+        const uint64_t periodTicks = NsToMachTicks(periodNs, tb);
+        nextTickMach += periodTicks;
+        const uint64_t nowMach = mach_absolute_time();
+        if (nextTickMach > nowMach) {
+            WaitUntilMachDeadline(nextTickMach, tb, inst->stopRequested);
+        } else if (nowMach - nextTickMach > periodTicks * 4ull) {
+            nextTickMach = nowMach; // Re-sync cleanly after heavy spike/pause
         }
 
-        const auto pacingEnd = clock::now();
-        const double frameIntervalMs = std::chrono::duration<double, std::milli>(pacingEnd - lastFrameEnd).count();
-        lastFrameEnd = pacingEnd;
+        const uint64_t pacingEndMach = mach_absolute_time();
+        const double frameIntervalMs = MachTicksToMs(pacingEndMach - lastFrameEndMach, tb);
+        lastFrameEndMach = pacingEndMach;
         rhi_metal_host_record_frame_timing(
             cpuMs, frameIntervalMs, realJitExecuting,
             (uint8_t)inst->graphics.renderer_mode, effFps, coreRan);
