@@ -17,8 +17,6 @@ namespace Ryujinx.Library.Metal;
 
 internal sealed class MetalRenderer : IRenderer
 {
-    private const string HogwartsTitleId = "0100f7e00c70e000";
-
     private ulong _device;
     private readonly MetalCapabilities _caps;
     private readonly MetalMemoryAllocator _allocator;
@@ -324,16 +322,16 @@ internal sealed class MetalRenderer : IRenderer
 
     public IProgram CreateProgram(ShaderSource[] shaders, ShaderInfo info)
     {
-        string tid = PipelineCacheScope?.Invoke() ?? GraphicsConfig.TitleId;
-        bool preciseMath = string.Equals(tid, HogwartsTitleId, StringComparison.OrdinalIgnoreCase);
+        // Aligned with EmbeddedRuntime Core 670/671: SpirvNanScrub already sanitizes Hogwarts Legacy
+        // FP32 color and image stores in SPIR-V integer bit-ops, so Metal stays on relaxed math
+        // without paying MTLMathModeSafe compiler and shader execution stalls.
+        const bool preciseMath = false;
         if (Interlocked.CompareExchange(ref _mathModeLogged, 1, 0) == 0)
         {
             Ryujinx.Common.EmbeddedLaunchDiagnostics.Record(
                 "configuration",
                 "metalMathMode",
-                detail: preciseMath
-                    ? "Metal math mode safe (Inf and NaN kept)"
-                    : "Metal math mode relaxed");
+                detail: "Metal math mode relaxed (SpirvNanScrub active for gated titles)");
         }
         MetalProgram prog = null;
         prog = new MetalProgram(
