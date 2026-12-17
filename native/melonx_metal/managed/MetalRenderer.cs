@@ -37,6 +37,8 @@ internal sealed class MetalRenderer : IRenderer
     private readonly object _sync = new();
     private Action<Action> _interruptAction;
     private long _frameCounter;
+    private long _lastTrimTick;
+    private long _lastColdEvictTick;
     private long _lastMemSummaryTick;
     private int _mathModeLogged;
     private int _disposed;
@@ -547,52 +549,64 @@ internal sealed class MetalRenderer : IRenderer
         _counterPool.Update();
 
         long frame = Interlocked.Increment(ref _frameCounter);
-        if ((frame % 60L) == 0)
+        if ((frame & 31L) == 0)
         {
+            long nowTick = Stopwatch.GetTimestamp();
+            long freq = Stopwatch.Frequency;
             int availPct = HostMemoryBudget.DeviceAvailablePercent;
-            bool trimmed = false;
-            if (availPct >= 0 && availPct <= 25)
-            {
-                TrimTextureBufferCaches();
-                _allocator.TrimIfConstrained(availPct);
-                trimmed = true;
-            }
-            else if ((frame % 300L) == 0)
-            {
-                _allocator.TrimIfConstrained(availPct >= 0 ? availPct : 30);
-            }
 
-            if ((frame % 300L) == 0 || (trimmed && availPct >= 0 && availPct <= 15))
+            long trimIntervalTicks = (availPct >= 0 && availPct <= 10)
+                ? freq * 3L
+                : ((availPct >= 0 && availPct <= 25) ? freq * 5L : freq * 15L);
+            long prevTrimTick = Interlocked.Read(ref _lastTrimTick);
+            if (prevTrimTick == 0 || (nowTick - prevTrimTick) >= trimIntervalTicks)
             {
-                long nowTick = Stopwatch.GetTimestamp();
-                long prevTick = Interlocked.Read(ref _lastMemSummaryTick);
-                if (prevTick == 0 || (nowTick - prevTick) >= Stopwatch.Frequency * 10L)
+                if (Interlocked.CompareExchange(ref _lastTrimTick, nowTick, prevTrimTick) == prevTrimTick)
                 {
-                    if (Interlocked.CompareExchange(ref _lastMemSummaryTick, nowTick, prevTick) == prevTick)
+                    if (availPct >= 0 && availPct <= 25)
                     {
-                        string summary = _allocator.FormatSummary();
-                        if (!string.IsNullOrEmpty(summary))
-                        {
-                            Logger.Info?.Print(LogClass.Gpu, $"[MetalMemSummary] avail={availPct}% {summary}");
-                        }
+                        TrimTextureBufferCaches();
+                        _allocator.TrimIfConstrained(availPct);
+                    }
+                    else
+                    {
+                        _allocator.TrimIfConstrained(availPct >= 0 ? availPct : 30);
                     }
                 }
             }
-        }
-        if ((frame % 120L) == 0)
-        {
-            int availPct = HostMemoryBudget.DeviceAvailablePercent;
-            long minIdleFrames = (availPct >= 0 && availPct <= 15)
-                ? 450L
-                : ((availPct >= 0 && availPct <= 25) ? 900L : 1800L);
-            MetalProgram activeProgram = _pipeline.CurrentProgram;
-            int evicted = 0;
-            foreach (MetalProgram prog in _programs.Keys)
+
+            long prevSummaryTick = Interlocked.Read(ref _lastMemSummaryTick);
+            if (prevSummaryTick == 0 || (nowTick - prevSummaryTick) >= freq * 10L)
             {
-                if (ReferenceEquals(prog, activeProgram)) continue;
-                if (prog.TryEvictColdNativeResources(frame, minIdleFrames) && ++evicted >= 32)
+                if (Interlocked.CompareExchange(ref _lastMemSummaryTick, nowTick, prevSummaryTick) == prevSummaryTick)
                 {
-                    break;
+                    string summary = _allocator.FormatSummary();
+                    if (!string.IsNullOrEmpty(summary))
+                    {
+                        Logger.Info?.Print(LogClass.Gpu, $"[MetalMemSummary] avail={availPct}% {summary}");
+                    }
+                }
+            }
+
+            long prevEvictTick = Interlocked.Read(ref _lastColdEvictTick);
+            if (prevEvictTick == 0 || (nowTick - prevEvictTick) >= freq * 5L)
+            {
+                if (Interlocked.CompareExchange(ref _lastColdEvictTick, nowTick, prevEvictTick) == prevEvictTick)
+                {
+                    // PreFrame runs per GPU kick (~145/s in heavy titles), not once per display frame.
+                    long minIdleFrames = (availPct >= 0 && availPct <= 15)
+                        ? 2200L
+                        : ((availPct >= 0 && availPct <= 25) ? 4500L : 9000L);
+                    MetalProgram activeProgram = _pipeline.CurrentProgram;
+                    int evicted = 0;
+                    foreach (MetalProgram prog in _programs.Keys)
+                    {
+                        if (ReferenceEquals(prog, activeProgram)) continue;
+                        if (prog.TryEvictColdNativeResources(frame, minIdleFrames) && ++evicted >= 32)
+                        {
+                            break;
+                        }
+                    }
                 }
             }
         }
