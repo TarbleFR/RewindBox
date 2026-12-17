@@ -784,7 +784,7 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
     }
 
     const u64 idle_frames = ram_pressure ? 30u : 480u;
-    const u64 extra_slot_frames = ram_pressure ? 90u : 180u;
+    const u64 extra_slot_frames = ram_pressure ? 180u : 600u;
     const u64 copy_idle_frames = ram_pressure ? 20u : 240u;
     const u64 base_idle_frames = ram_pressure ? 30u : 300u;
 
@@ -796,7 +796,7 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
             const bool trim_extra_slots =
                 is_idle || (frame_number >= s->last_slot_alloc_frame + extra_slot_frames);
             if (trim_extra_slots) {
-                const std::size_t keep_slots = is_idle ? 0u : (ram_pressure ? 1u : 2u);
+                const std::size_t keep_slots = is_idle ? 0u : (ram_pressure ? 1u : 3u);
                 for (std::size_t i = s->ring_slots.size();
                      i-- > 0 && s->ring_slots.size() > keep_slots;) {
                     auto& slot = s->ring_slots[i];
@@ -1803,8 +1803,8 @@ void Surface::RotateSlot() {
     const bool ram_pressure =
         (instance.Metrics().last_ram_mb_x10.load(std::memory_order_relaxed) >= 22000u);
     constexpr std::size_t MaxRingSlots = 4;
-    const std::size_t SteadyRingSlots = ram_pressure ? 1u : 2u;
-    constexpr u64 IdleRetireFrames = 180;
+    const std::size_t SteadyRingSlots = ram_pressure ? 2u : 3u;
+    constexpr u64 IdleRetireFrames = 600;
     last_used_frame = runtime.CurrentFrame();
 
     u64 free_tick = runtime.KnownCompletedTick();
