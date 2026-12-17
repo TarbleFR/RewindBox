@@ -741,7 +741,7 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
         if (IsDepthFormat(s->traits.native)) {
             if (s->depth_pass_count_in_frame > 0) {
                 const bool eligible =
-                    memless_enabled && s->depth_pass_count_in_frame >= 1 &&
+                    memless_enabled && s->depth_pass_count_in_frame == 1 &&
                     !s->depth_loaded_in_frame && s->res_scale > 1 &&
                     s->current == Type::Scaled && s->levels == 1 &&
                     s->texture_type == TextureType::Texture2D && !s->populated_by_copy &&
@@ -1034,16 +1034,7 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
         (clear.texture_rect.top >= h ||
          (clear.texture_rect.top >= 320u * surface.res_scale &&
           clear.texture_rect.top + pad_limit >= h));
-    const bool shared_lcd_depth_clear =
-        !exact_full_surface && IsDepthFormat(surface.traits.native) &&
-        surface.texture_type == TextureType::Texture2D && surface.levels == 1 &&
-        clear.texture_level == 0 && clear.texture_layer == 0 &&
-        clear.texture_rect.left == 0 && clear.texture_rect.bottom == 0 &&
-        w <= 256u * surface.res_scale && h <= 416u * surface.res_scale &&
-        clear.texture_rect.right >= 240u * surface.res_scale &&
-        clear.texture_rect.top >= 320u * surface.res_scale;
-    const bool full_surface =
-        exact_full_surface || padded_depth_viewport_clear || shared_lcd_depth_clear;
+    const bool full_surface = exact_full_surface || padded_depth_viewport_clear;
 
     if (id<MTLTexture> tex = surface.Texture()) {
         if (full_surface && surface.texture_type == TextureType::Texture2D) {
