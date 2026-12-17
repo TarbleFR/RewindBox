@@ -1097,20 +1097,32 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
         self.api->get_disc_info) {
         char serialBuf[64] = {0};
         char titleBuf[256] = {0};
-        if (self.api->get_disc_info(self.instance, serialBuf, sizeof(serialBuf),
-                                    titleBuf, sizeof(titleBuf), nullptr) == 0) {
-            if (serialBuf[0] != '\0') discSerial = [NSString stringWithUTF8String:serialBuf];
-            if (titleBuf[0] != '\0')  discTitle = [NSString stringWithUTF8String:titleBuf];
+        const int discRc = self.api->get_disc_info(self.instance, serialBuf, sizeof(serialBuf),
+                                                   titleBuf, sizeof(titleBuf), nullptr);
+        if (discRc >= 0) {
+            if (serialBuf[0] != '\0' && std::strcmp(serialBuf, "unknown") != 0) {
+                discSerial = [NSString stringWithUTF8String:serialBuf];
+            }
+            if (titleBuf[0] != '\0') {
+                discTitle = [NSString stringWithUTF8String:titleBuf];
+            }
         }
     }
     if (discSerial.length > 0) _discSerial = [discSerial copy];
     if (discTitle.length > 0) _discTitle = [discTitle copy];
     _autoRightStickProfile = RBBMResolveAutoRightStickProfile(
         self.gameTitle, self.gameStem, self.romPath.lastPathComponent, discSerial, discTitle);
+    NSString* backendName = @"metal3";
+    if (self.api && self.api->core_version) {
+        const char* cv = self.api->core_version();
+        if (cv && std::strstr(cv, "Metal 4") != nullptr) {
+            backendName = @"metal4";
+        }
+    }
     if (_liveTelemetryGen == 0) {
         _liveTelemetryGen = RBLiveTelemetryBeginSession(
             @"beetle_metal",
-            @"metal",
+            backendName,
             discSerial.length ? discSerial : [self translationGameId],
             discTitle.length ? discTitle : [self translationGameTitle],
             @"PS1/BeetleMetal/livedebug-telemetry.jsonl",
@@ -1118,7 +1130,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     } else {
         RBLiveTelemetryUpdateContext(
             _liveTelemetryGen,
-            @"metal",
+            backendName,
             discSerial.length ? discSerial : [self translationGameId],
             discTitle.length ? discTitle : [self translationGameTitle],
             @"effective_scale,vram,duplicates,pad_err,pso,gpu_ms,cpu_ms");
@@ -2068,14 +2080,28 @@ static UIColor* BeetleMetalThermalColor(int32_t thermalState) {
 
     NeoBeetleMetalMetrics m{};
     self.api->get_metrics(self.instance, &m);
-    if (wantTelemetry) {
+    const BOOL hasMetricsWindow =
+        (m.frametime_p50_ms > 0.0f || m.emulation_speed_pct > 0.0f || m.resident_memory_mb > 0.0f);
+    if (wantTelemetry && hasMetricsWindow) {
         NeoBeetleMetalPortInfo p0{};
         p0.struct_size = sizeof(p0);
         uint32_t padErr = 0;
         if ([self queryPortInfo:0 outInfo:&p0]) {
             padErr = p0.sio_unhandled_cmds;
         }
-        const uint32_t effScale = (m.internal_height > 0) ? ((m.internal_height + 120u) / 240u) * 100u : 0;
+        uint32_t effScale = 0;
+        if (m.is_24bpp != 0) {
+            effScale = 100u;
+        } else if (m.internal_height > 0) {
+            const uint32_t baseH = (m.is_interlaced != 0) ? 480u : 240u;
+            const uint32_t reqScale = self.graphicsConfig.resolution_scale_x100;
+            effScale = ((reqScale % 100u) != 0u)
+                ? ((m.internal_height * 100u + (baseH / 2u)) / baseH)
+                : (((m.internal_height + (baseH / 2u)) / baseH) * 100u);
+            if (reqScale > 0u && effScale > reqScale) {
+                effScale = reqScale;
+            }
+        }
         NSDictionary* payload = @{
             @"disc_serial": _discSerial ?: @"",
             @"disc_title": _discTitle ?: @"",
