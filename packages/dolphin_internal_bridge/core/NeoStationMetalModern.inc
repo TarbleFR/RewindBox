@@ -107,7 +107,6 @@ MRCOwned<id> Metal4CreateRenderEncoderDirect(id cb4, id d4, id<MTLBuffer> visibi
 void Metal4RecordComputePass();
 void Metal4RecordBarrier();
 void Metal4RecordDrawCall();
-void Metal4RecordDrawCalls(u32 count);
 void Metal4RecordPassTraits(bool depth_free, bool is_clear, u32 rt_w, u32 rt_h, u32 fb_w,
                             u32 fb_h);
 void Metal4RecordSelfHealSplit();
@@ -1167,12 +1166,6 @@ void Metal::Metal4RecordBarrier()
 void Metal::Metal4RecordDrawCall()
 {
   GetMetal4().stats_draw_calls.fetch_add(1, std::memory_order_relaxed);
-}
-
-void Metal::Metal4RecordDrawCalls(u32 count)
-{
-  if (count != 0)
-    GetMetal4().stats_draw_calls.fetch_add(count, std::memory_order_relaxed);
 }
 
 void Metal::Metal4RecordPassTraits(bool depth_free, bool is_clear, u32 rt_w, u32 rt_h, u32 fb_w,
