@@ -2,19 +2,19 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 49922816279,
-  "job": 153865684400,
+  "run": 49945449304,
+  "job": 153943894542,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17057156470,
-  "name": "AzaharMetalCore-45f21ab3878e27ad2ce18e48b08ec7c282525879",
-  "bytes": 8082533,
-  "sha256": "d482b1e335ac76b86cefb4acb08c6e0049643c633989afd3e13bc9b62c5c96f7",
-  "expiresAt": "2026-12-30T22:43:14Z",
+  "artifact": 17068125009,
+  "name": "AzaharMetalCore-589d12efa9ace8e01e1a94d538091d8c4829f980",
+  "bytes": 8082542,
+  "sha256": "675d7793c789c9d8b31cf1ff05ac76356ee463523d47f2d7f8bb9954300eee48",
+  "expiresAt": "2026-12-31T00:57:28Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "bad4f7ad2d24988b7be9581836692a9bd236259e6b04657abf563f0e6d91d537",
+      "sha256": "e6bf4a964a5bbd5df4576ec4e95dbb24f9a06bef16b672ffb35af702fa107ec5",
       "bytes": 31561536
     }
   },
@@ -22,7 +22,7 @@
     "sha256": "64abbfb6bf3eaac58cca27c840dddbfee972221a6dafbfa4a72502258dac2d33",
     "bytes": 98322
   },
-  "packagedFingerprint": "a3f3bb9b208ae7ccdfa57b44ae4fedf6c1a305dd80cf6742913649117881e968",
+  "packagedFingerprint": "75617b3f30eebcc1b5ed5cf87b043514dc3dd640824cab2d71827d9dbc6fadc7",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 49911126466,
-    "artifact": 17052510785,
-    "packagedFingerprint": "d003b878630c993c0b305670a2ab899e768b09fc1073870cb9c9d35c1f4e9d19",
-    "reason": "rc29 multi-axis batch (pacing rc28 + gpu mid-frame flush + pso archive-first prewarm & twin lookup mutex + memory triple-ring & copy retention) awaiting iPhone pass B"
+    "run": 49922816279,
+    "artifact": 17057156470,
+    "packagedFingerprint": "a3f3bb9b208ae7ccdfa57b44ae4fedf6c1a305dd80cf6742913649117881e968",
+    "reason": "rc30 after IPA 941 segment 37 verification: pacing kept (+11.77 ms p95 max), memory trial 672acc3f rolled back, gpu+pso awaiting boot/menu pass"
   }
 }
