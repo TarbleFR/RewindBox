@@ -4684,7 +4684,43 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
         if (gMtl.cfg.adaptive_smoothing) sflags |= (1u << 4);
         if (hasHiRes) sflags |= (1u << 5);
 
-        const bool needRecompose = !gMtl.scanoutValid || gMtl.frameMutated || bobDeint ||
+        bool resolvedScanoutDirty = false;
+        if (gMtl.disp24bpp) {
+            // 24-bpp scanout reads (dispW * 3 + 1) / 2 16-bit VRAM words directly from vram16Tex:
+            // asynchronously resolve any dirty Hi-Res GP0 draws (e.g. FMV letterbox clears) first!
+            const uint16_t dispW24 = uint16_t(std::min<uint32_t>(kVramW, (dispW * 3u + 1u) / 2u));
+            if (AnySurfaceDirtyInRect(gMtl.dispVramX, gMtl.dispVramY, dispW24, uint16_t(dispH))) {
+                ResolveHiResToVram16(gMtl.dispVramX, gMtl.dispVramY, dispW24, uint16_t(dispH), false);
+                resolvedScanoutDirty = true;
+            }
+        } else {
+            // Non-direct 15-bpp scanout falls back to vram16Tex outside dispSurfIdx:
+            // asynchronously resolve dirty blocks from any OTHER overlapping surface into vram16Tex.
+            const BlockMask dispMask = MakeBlockMask(gMtl.dispVramX, gMtl.dispVramY, dispW, dispH);
+            struct ScanCand { int idx; uint64_t writeGen; };
+            ScanCand scands[kMaxSurfaces];
+            int nScands = 0;
+            for (int i = 0; i < (int)kMaxSurfaces; ++i) {
+                if (i == dispSurfIdx) continue;
+                const auto& os = gMtl.surfaces[i];
+                if (!os.active || !os.colorTex) continue;
+                if (BlockMaskOverlaps(os.dirtyBlocks, dispMask)) {
+                    scands[nScands++] = { i, os.lastWriteGen };
+                }
+            }
+            if (nScands > 0) {
+                std::sort(scands, scands + nScands, [](const ScanCand& a, const ScanCand& b) {
+                    return a.writeGen < b.writeGen;
+                });
+                FlushPendingVramBlitsToCmd();
+                for (int c = 0; c < nScands; ++c) {
+                    ResolveDirtyBlocksOfSurface(scands[c].idx, dispMask);
+                }
+                resolvedScanoutDirty = true;
+            }
+        }
+
+        const bool needRecompose = !gMtl.scanoutValid || gMtl.frameMutated || resolvedScanoutDirty || bobDeint ||
                                    gMtl.scanoutDispX != gMtl.dispVramX || gMtl.scanoutDispY != gMtl.dispVramY ||
                                    gMtl.scanoutDispW != dispW || gMtl.scanoutDispH != dispH ||
                                    gMtl.scanoutFlags != sflags || gMtl.scanoutSurfIdx != dispSurfIdx;
