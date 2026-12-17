@@ -195,6 +195,7 @@ void MetalPresenter::EvictTransientTargets() {
     mfxInterpolator_ = nil;
     cachedW_ = cachedH_ = 0;
     cachedFmt_ = MTLPixelFormatInvalid;
+    cachedShaderWrite_ = false;
     mfxInW_ = mfxInH_ = mfxOutW_ = mfxOutH_ = 0;
     hasPrevFrame_ = false;
     consecutiveDupSkips_ = 0;
@@ -265,9 +266,12 @@ void MetalPresenter::EnsureSmaaLuts() {
 }
 
 void MetalPresenter::EnsureIntermediateTargets(uint32_t w, uint32_t h, MTLPixelFormat fmt,
-                                               bool needSmaa, bool needBloom) {
-    const MTLTextureUsage rw = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-    if (cachedW_ != w || cachedH_ != h || cachedFmt_ != fmt) {
+                                               bool needSmaa, bool needBloom, bool needShaderWrite) {
+    // Omit MTLTextureUsageShaderWrite when MetalFX/Slang compute writes are inactive
+    // so Apple Silicon GPUs enable Lossless Color Compression (LCC) on ping/pong targets.
+    const MTLTextureUsage rw = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead |
+                               (needShaderWrite ? MTLTextureUsageShaderWrite : 0);
+    if (cachedW_ != w || cachedH_ != h || cachedFmt_ != fmt || cachedShaderWrite_ != needShaderWrite) {
         if (rt_) {
             if (pingTex_) rt_->RetireAllocation(pingTex_);
             if (pongTex_) rt_->RetireAllocation(pongTex_);
@@ -288,6 +292,7 @@ void MetalPresenter::EnsureIntermediateTargets(uint32_t w, uint32_t h, MTLPixelF
         cachedW_ = w;
         cachedH_ = h;
         cachedFmt_ = fmt;
+        cachedShaderWrite_ = needShaderWrite;
     }
     if (needSmaa && (!smaaEdgeTex_ || !smaaWeightTex_)) {
         EnsureSmaaLuts();
@@ -378,6 +383,35 @@ void MetalPresenter::ComputeViewportRect(uint32_t drawW, uint32_t drawH, float c
         outRect[2] = 1.0f;
         outRect[3] = h;
     }
+}
+
+bool MetalPresenter::GetTargetViewportSize(float contentAspect, uint32_t& outW, uint32_t& outH) const {
+    if (!mainLayer_) return false;
+    const CGSize ds = mainLayer_.drawableSize;
+    const uint32_t drawW = std::max(1u, static_cast<uint32_t>(ds.width > 0 ? ds.width : surfaceW_));
+    const uint32_t drawH = std::max(1u, static_cast<uint32_t>(ds.height > 0 ? ds.height : surfaceH_));
+    float vp[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+    ComputeViewportRect(drawW, drawH, contentAspect, vp);
+    uint32_t targetW = std::clamp(
+        static_cast<uint32_t>(std::lround(double(drawW) * double(vp[2]))), 1u, 3840u);
+    uint32_t targetH = std::clamp(
+        static_cast<uint32_t>(std::lround(double(drawH) * double(vp[3]))), 1u, 2160u);
+    if (externalLayer_) {
+        const CGSize eds = externalLayer_.drawableSize;
+        if (eds.width > 0 && eds.height > 0) {
+            const uint32_t edw = std::max(1u, static_cast<uint32_t>(eds.width));
+            const uint32_t edh = std::max(1u, static_cast<uint32_t>(eds.height));
+            float extVp[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+            ComputeViewportRect(edw, edh, contentAspect, extVp);
+            targetW = std::max(targetW, std::clamp(
+                static_cast<uint32_t>(std::lround(double(edw) * double(extVp[2]))), 1u, 3840u));
+            targetH = std::max(targetH, std::clamp(
+                static_cast<uint32_t>(std::lround(double(edh) * double(extVp[3]))), 1u, 2160u));
+        }
+    }
+    outW = targetW;
+    outH = targetH;
+    return true;
 }
 
 static void EncodeFullscreenPass(MetalRuntime* rt,
@@ -508,8 +542,8 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         lastDrawW_ == drawW && lastDrawH_ == drawH &&
         lastPresentedConfigGen_ == configGen_ &&
         lastPresentedAdaptive_ == input.directAdaptiveSmoothing &&
-        std::memcmp(lastPresentedUvRect_, input.srcUvRect, sizeof(lastPresentedUvRect_)) == 0 &&
-        std::memcmp(lastActiveSubRect_, input.activeDisplaySubRect, sizeof(lastActiveSubRect_)) == 0 &&
+        std::memcmp(lastInputUvRect_, input.srcUvRect, sizeof(lastInputUvRect_)) == 0 &&
+        std::memcmp(lastInputActiveSubRect_, input.activeDisplaySubRect, sizeof(lastInputActiveSubRect_)) == 0 &&
         consecutiveDupSkips_ < 9u) {
         consecutiveDupSkips_++;
         std::strncpy(outStats.fiStatus, (cfg_.frame_interp_mode == NEO_PS1_FI_OFF) ? "off" : "bypass:duplicate",
@@ -517,8 +551,14 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         return;
     }
 
+    uint32_t targetVpW = std::min(drawW, 3840u);
+    uint32_t targetVpH = std::min(drawH, 2160u);
+    GetTargetViewportSize(input.contentAspect, targetVpW, targetVpH);
+
     const MTLPixelFormat workFmt = (cfg_.hdr_enabled != 0) ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm;
-    const bool wantMetalFx = (cfg_.metalfx_spatial != 0 && (drawW > input.srcWidth || drawH > input.srcHeight));
+    const bool wantMetalFx = (cfg_.metalfx_spatial != 0 &&
+                              targetVpW >= input.srcWidth && targetVpH >= input.srcHeight &&
+                              (targetVpW > input.srcWidth || targetVpH > input.srcHeight));
     const bool wantFsr1    = (cfg_.post_filter == NEO_PS1_POST_FSR1);
     const bool wantSmaa    = (cfg_.smaa_preset != NEO_PS1_SMAA_OFF);
     const bool wantBloom   = (cfg_.bloom_intensity > 0.005f);
@@ -527,16 +567,23 @@ void MetalPresenter::Present(const PresentFrameInput& input,
                                 cfg_.post_filter == NEO_PS1_POST_ANIME4K ||
                                 cfg_.post_filter == NEO_PS1_POST_CRT);
 
-    // Work resolution: upscale target for MetalFX/FSR1, otherwise source resolution (zero wasted fillrate!)
-    const uint32_t workW = (wantMetalFx || wantFsr1) ? std::min(drawW, 3840u) : input.srcWidth;
-    const uint32_t workH = (wantMetalFx || wantFsr1) ? std::min(drawH, 2160u) : input.srcHeight;
+    // Work resolution: exact physical viewport for upscalers or when hi-res source exceeds OLED viewport
+    // (preserves true 16x internal rasterization via 4-tap supersampled resolve while cutting post/SMAA
+    // memory & fillrate from 4096x3584 to native OLED viewport, without ever downscaling 1x-4x or FMV).
+    const uint32_t workW = (wantMetalFx || wantFsr1)
+        ? targetVpW
+        : std::max(1u, std::min(input.srcWidth, targetVpW));
+    const uint32_t workH = (wantMetalFx || wantFsr1)
+        ? targetVpH
+        : std::max(1u, std::min(input.srcHeight, targetVpH));
 
     const bool needWorkTargets = wantMetalFx || wantFsr1 || wantSmaa || wantOtherPost ||
                                  wantBloom || (slangHook_ != nullptr) ||
                                  (cfg_.frame_interp_mode != NEO_PS1_FI_OFF);
+    const bool needShaderWrite = wantMetalFx || (slangHook_ != nullptr);
     if (needWorkTargets) {
         workTargetIdleFrames_ = 0;
-        EnsureIntermediateTargets(workW, workH, workFmt, wantSmaa, wantBloom);
+        EnsureIntermediateTargets(workW, workH, workFmt, wantSmaa, wantBloom, needShaderWrite);
     } else if (pingTex_ || pongTex_ || smaaEdgeTex_ || bloomA_) {
         // Reclaim ~100-175 MiB of unused SMAA/post-filter targets within 4 frames (~80 ms)
         // instead of holding them for 120 frames after disabling post-processing.
@@ -555,6 +602,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
             prevNativeTex_ = nil; metalfxSpatial_ = nil;
             cachedW_ = cachedH_ = 0;
             cachedFmt_ = MTLPixelFormatInvalid;
+            cachedShaderWrite_ = false;
             hasPrevFrame_ = false;
             workTargetIdleFrames_ = 0;
         }
@@ -601,6 +649,65 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         usePingNext = !usePingNext;
         return dst;
     };
+
+    // Step 0: Neutral 4-tap rotated-grid supersampled resolve directly from true hi-res surface
+    // into viewport-sized LCC pingTex_ before running SMAA / CAS / FXAA / Anime4K / CRT / Bloom / Slang.
+    const bool fullSrcUv =
+        (std::fabs(input.srcUvRect[0]) < 1e-5f && std::fabs(input.srcUvRect[1]) < 1e-5f &&
+         std::fabs(input.srcUvRect[2] - 1.0f) < 1e-5f && std::fabs(input.srcUvRect[3] - 1.0f) < 1e-5f);
+    const bool fullActiveSubRect =
+        (std::fabs(input.activeDisplaySubRect[0]) < 1e-5f && std::fabs(input.activeDisplaySubRect[1]) < 1e-5f &&
+         std::fabs(input.activeDisplaySubRect[2] - 1.0f) < 1e-5f && std::fabs(input.activeDisplaySubRect[3] - 1.0f) < 1e-5f);
+    const bool needPreResolve =
+        needWorkTargets && !wantMetalFx && !wantFsr1 &&
+        (cur.width != workW || cur.height != workH ||
+         !fullSrcUv || !fullActiveSubRect ||
+         cur.pixelFormat == MTLPixelFormatA1BGR5Unorm ||
+         (input.directAdaptiveSmoothing && float(cur.width) * input.srcUvRect[2] >= 640.0f));
+    if (needPreResolve) {
+        id<MTLRenderPipelineState> resPso =
+            BuildPostPSO(@"psx_present_vert", @"psx_present_grade_frag", workFmt);
+        id<MTLTexture> resDst = nextDst();
+        if (resPso && resDst) {
+            PSXPostUniforms ru{};
+            ru.src_size = { float(cur.width), float(cur.height),
+                            1.0f / std::max(float(cur.width), 1.0f),
+                            1.0f / std::max(float(cur.height), 1.0f) };
+            const float dstRegionW = std::max(1.0f, float(workW) * input.activeDisplaySubRect[2]);
+            const float dstRegionH = std::max(1.0f, float(workH) * input.activeDisplaySubRect[3]);
+            ru.dst_size = { dstRegionW, dstRegionH, 1.0f / dstRegionW, 1.0f / dstRegionH };
+            ru.viewport_rect = { input.activeDisplaySubRect[0], input.activeDisplaySubRect[1],
+                                 input.activeDisplaySubRect[2], input.activeDisplaySubRect[3] };
+            ru.src_uv_rect = { input.srcUvRect[0], input.srcUvRect[1],
+                               input.srcUvRect[2], input.srcUvRect[3] };
+            ru.adaptive_params = { input.psxTexelStep[0], input.psxTexelStep[1], 0.0f, 0.0f };
+            ru.grade_a = { 0.0f, 0.0f, 1.0f, 1.0f };
+            ru.grade_b = { 1.0f, 0.0f, 0.0f, 0.0f };
+            ru.grade_c = { 0.0f, 0.0f, 0.0f, 0.75f };
+            ru.grade_d = { 0.0f, 1.5f, 1.0f, 1.0f };
+            uint32_t resolveFlagsY = 0u;
+            const float srcRegionW = float(cur.width) * input.srcUvRect[2];
+            const float srcRegionH = float(cur.height) * input.srcUvRect[3];
+            if (input.directAdaptiveSmoothing && srcRegionW >= 640.0f) {
+                resolveFlagsY |= (1u << 3);
+            }
+            if (srcRegionW > dstRegionW * 1.75f || srcRegionH > dstRegionH * 1.75f) {
+                resolveFlagsY |= (1u << 4);
+            }
+            ru.flags = { 0u, resolveFlagsY, input.frameIndex, 0u };
+            rt_->EncodeFullscreenPass(
+                resPso, resDst,
+                fullActiveSubRect ? MTLLoadActionDontCare : MTLLoadActionClear,
+                MTLClearColorMake(0.0, 0.0, 0.0, 1.0),
+                cur, cur, nil, &ru, sizeof(ru), true,
+                MTLPrimitiveTypeTriangleStrip, 4u, false);
+            cur = resDst;
+            u.src_size = { float(workW), float(workH),
+                           1.0f / std::max(float(workW), 1.0f),
+                           1.0f / std::max(float(workH), 1.0f) };
+            u.src_uv_rect = { 0.0f, 0.0f, 1.0f, 1.0f };
+        }
+    }
 
     // Pass A: MetalFX Spatial Upscaling (MTL4FXSpatialScaler on Metal 4 / MTLFX on Metal 3) OR AMD FSR 1 EASU+RCAS
     if (wantMetalFx) {
@@ -713,6 +820,8 @@ void MetalPresenter::Present(const PresentFrameInput& input,
     lastPresentedConfigGen_ = configGen_;
     lastPresentedAdaptive_ = input.directAdaptiveSmoothing;
     consecutiveDupSkips_ = 0;
+    std::memcpy(lastInputUvRect_, input.srcUvRect, sizeof(lastInputUvRect_));
+    std::memcpy(lastInputActiveSubRect_, input.activeDisplaySubRect, sizeof(lastInputActiveSubRect_));
     if (usedIntermediate) {
         lastPresentedUvRect_[0] = 0.0f; lastPresentedUvRect_[1] = 0.0f;
         lastPresentedUvRect_[2] = 1.0f; lastPresentedUvRect_[3] = 1.0f;

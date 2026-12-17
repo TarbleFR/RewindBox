@@ -1285,7 +1285,8 @@ static void ResolveSurfaceRectToVram16(int surfIdx,
                                        uint32_t ix, uint32_t iy, uint32_t iw, uint32_t ih);
 static void ResolveDirtyBlocksOfSurface(int surfIdx, const BlockMask& reqMask);
 static void ResolveHiResToVram16(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool syncCpu,
-                                 MetalSyncReason reason = MetalSyncReason::CpuReadback);
+                                 MetalSyncReason reason = MetalSyncReason::CpuReadback,
+                                 int selfFeedbackSurfIdx = -1);
 
 struct ScopedRhiCmdTimer {
     static inline thread_local int depth = 0;
@@ -2627,7 +2628,8 @@ static bool AnySurfaceDirtyInRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h
 }
 
 static void ResolveHiResToVram16(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool syncCpu,
-                                 MetalSyncReason reason) {
+                                 MetalSyncReason reason,
+                                 int selfFeedbackSurfIdx) {
     if (!w || !h || !gMtl.initialized) return;
 
     VramRect subRects[4];
@@ -2663,7 +2665,22 @@ static void ResolveHiResToVram16(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
         }
 
         for (int c = 0; c < nCands; ++c) {
-            ResolveDirtyBlocksOfSurface(cands[c].idx, reqMask);
+            const int ci = cands[c].idx;
+            if (!syncCpu && ci == selfFeedbackSurfIdx) {
+                // Coalesce self-feedback resolve (e.g. PS1 mosaic/blur tiling sampling its own
+                // dirty render surface): flush all currently dirty blocks of this surface once
+                // instead of splitting one render pass per tile.
+                const BlockMask allDirty = gMtl.surfaces[ci].dirtyBlocks;
+                const uint32_t sx = gMtl.surfaces[ci].vramX;
+                const uint32_t sy = gMtl.surfaces[ci].vramY;
+                const uint32_t sw = gMtl.surfaces[ci].vramW;
+                const uint32_t sh = gMtl.surfaces[ci].vramH;
+                ResolveDirtyBlocksOfSurface(ci, allDirty);
+                InvalidateClutRect(sx, sy, sw, sh);
+                BumpVramVersions(sx, sy, sw, sh);
+            } else {
+                ResolveDirtyBlocksOfSurface(ci, reqMask);
+            }
         }
         InvalidateClutRect(x, y, w, h);
         BumpVramVersions(x, y, w, h);
@@ -2989,7 +3006,8 @@ static void AppendPrimitive(
 
         if (!isVramUpload) {
             if (AnySurfaceDirtyInRect(texX, texY, rw, rh)) {
-                ResolveHiResToVram16(uint16_t(texX), uint16_t(texY), uint16_t(rw), uint16_t(rh), false);
+                ResolveHiResToVram16(uint16_t(texX), uint16_t(texY), uint16_t(rw), uint16_t(rh),
+                                     false, MetalSyncReason::CpuReadback, surfIdx);
             }
             if (hasClut && AnySurfaceDirtyInRect(clutX, clutY, clutW, 1u)) {
                 ResolveHiResToVram16(uint16_t(clutX & 1023u), uint16_t(clutY & 511u), uint16_t(clutW), 1u, false);
@@ -4597,16 +4615,16 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
     }
 
     const bool bobDeint = (gMtl.disp480i && gMtl.cfg.deinterlace_mode == 1);
-    const bool needsIntermediatePost =
-        (gMtl.cfg.post_filter != NEO_PS1_POST_NONE) ||
-        (gMtl.cfg.smaa_preset != NEO_PS1_SMAA_OFF) ||
+    // MetalPresenter Step 0 resolves true hi-res surfaces directly into viewport-sized LCC
+    // targets with 4-tap supersampling + PAL letterbox + adaptive smoothing, so SMAA/CAS/FXAA/
+    // Anime4K/CRT/Bloom/Slang no longer require allocating scanoutTex or running scanout compute.
+    const bool needsScanoutForPost =
         (gMtl.cfg.metalfx_spatial != 0) ||
-        (gMtl.cfg.bloom_intensity > 0.005f) ||
-        (gMtl.cfg.frame_interp_mode != NEO_PS1_FI_OFF) ||
-        (gMtl.pendingSlangHook != nullptr);
+        (gMtl.cfg.post_filter == NEO_PS1_POST_FSR1) ||
+        (gMtl.cfg.frame_interp_mode != NEO_PS1_FI_OFF);
     const bool directHiResPresent =
         gMtl.displayEnabled && hasHiRes && (dispFullyInsideSurf || palBlackBordersDirect) &&
-        !bobDeint && !needsIntermediatePost;
+        !bobDeint && !needsScanoutForPost;
 
     // 1. Flush pending VRAM upload blits & encode all coalesced PS1 GPU render batches (isEndOfFrame=true!)
     EncodeBatchesToCommandBuffer(true);
@@ -4654,6 +4672,13 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
         pIn.directAdaptiveSmoothing = (gMtl.cfg.adaptive_smoothing != 0);
     } else if (gMtl.displayEnabled) {
         uint32_t outW = intW, outH = intH;
+        uint32_t vpW = 4096u, vpH = 4096u;
+        if (gMtl.presenter && gMtl.presenter->GetTargetViewportSize(pIn.contentAspect, vpW, vpH)) {
+            if (outW > vpW || outH > vpH) {
+                outW = std::max(1u, std::min(outW, vpW));
+                outH = std::max(1u, std::min(outH, vpH));
+            }
+        }
         const uint32_t maxScanEdge = std::max(outW, outH);
         if (maxScanEdge > 4096u) {
             outW = std::max(1u, static_cast<uint32_t>((uint64_t(outW) * 4096u) / maxScanEdge));
