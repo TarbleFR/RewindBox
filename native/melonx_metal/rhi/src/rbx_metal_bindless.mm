@@ -122,11 +122,12 @@ void ScrubDestroyedTextureFromResourceArraysLocked(DeviceContext *ctx, uint64_t 
             if (syncCombined) {
                 rec.combinedVersion = rec.dataVersion;
             }
+        }
 
-            // Drop strong MTLResource references in-place so destroyed textures cannot stay pinned
-            // without forcing a full 19k-slot trackedResources rebuild on every texture expiration.
-            // Active in-flight lifetime is preserved by DeferObjectRetirementLocked in rbx_metal_texture_destroy.
-            size_t nTracked = std::min(rec.trackedResources.size(), rec.trackedTextureHandles.size());
+        // Always scrub trackedResources / trackedFallbackHandles even if slotTextureHandles[i]
+        // was already overwritten prior to TextureDestroy so destroyed textures cannot stay pinned.
+        size_t nTracked = std::min(rec.trackedResources.size(), rec.trackedTextureHandles.size());
+        if (nTracked > 0u) {
             size_t dst = 0u;
             for (size_t src = 0u; src < nTracked; ++src) {
                 if (rec.trackedTextureHandles[src] == textureHandle) {
@@ -142,11 +143,11 @@ void ScrubDestroyedTextureFromResourceArraysLocked(DeviceContext *ctx, uint64_t 
                 rec.trackedResources.resize(dst);
                 rec.trackedTextureHandles.resize(dst);
             }
-            if (!rec.trackedFallbackHandles.empty()) {
-                rec.trackedFallbackHandles.erase(
-                    std::remove(rec.trackedFallbackHandles.begin(), rec.trackedFallbackHandles.end(), textureHandle),
-                    rec.trackedFallbackHandles.end());
-            }
+        }
+        if (!rec.trackedFallbackHandles.empty()) {
+            rec.trackedFallbackHandles.erase(
+                std::remove(rec.trackedFallbackHandles.begin(), rec.trackedFallbackHandles.end(), textureHandle),
+                rec.trackedFallbackHandles.end());
         }
     }
 }

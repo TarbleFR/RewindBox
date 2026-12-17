@@ -61,11 +61,14 @@ void CommitResidencyIfNeededLocked(DeviceContext *ctx, bool forceCommit) {
 
         while (!ctx->deferredResidencyRemovals.empty()) {
             const auto &front = ctx->deferredResidencyRemovals.front();
-            if (!forceCommit && !destroyed && front.retireSeq > completedSeq) {
+            if (!destroyed && front.retireSeq > completedSeq) {
                 break;
             }
             if (front.allocation) {
-                [rset removeAllocation:(id<MTLAllocation>)front.allocation];
+                const void *key = (__bridge const void *)front.allocation;
+                if (ctx->residencyRefcounts.find(key) == ctx->residencyRefcounts.end()) {
+                    [rset removeAllocation:(id<MTLAllocation>)front.allocation];
+                }
             }
             ctx->residencyPendingRemovedBytes += front.bytes;
             ctx->residencyPendingRemovedCount++;
@@ -172,10 +175,12 @@ void AttachArgRingRecycleLocked(DeviceContext *ctx, id<MTLCommandBuffer> cmd) {
         __block std::vector<id<MTLBuffer>> recycleList = std::move(retired);
         [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
             if (!state || state->destroyed.load(std::memory_order_acquire)) {
+                recycleList.clear();
                 return;
             }
             std::lock_guard<std::mutex> ringLock(state->argRingPoolMutex);
             if (state->destroyed.load(std::memory_order_acquire)) {
+                recycleList.clear();
                 return;
             }
             for (id<MTLBuffer> b : recycleList) {
@@ -184,6 +189,7 @@ void AttachArgRingRecycleLocked(DeviceContext *ctx, id<MTLCommandBuffer> cmd) {
                     state->argRingFree.push_back(b);
                 }
             }
+            recycleList.clear();
         }];
     }
 }
@@ -258,10 +264,12 @@ void AttachUploadRingRecycleLocked(DeviceContext *ctx, id<MTLCommandBuffer> cmd)
         __block std::vector<id<MTLBuffer>> recycleList = std::move(retired);
         [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
             if (!state || state->destroyed.load(std::memory_order_acquire)) {
+                recycleList.clear();
                 return;
             }
             std::lock_guard<std::mutex> ringLock(state->uploadRingPoolMutex);
             if (state->destroyed.load(std::memory_order_acquire)) {
+                recycleList.clear();
                 return;
             }
             for (id<MTLBuffer> b : recycleList) {
@@ -270,6 +278,7 @@ void AttachUploadRingRecycleLocked(DeviceContext *ctx, id<MTLCommandBuffer> cmd)
                     state->uploadRingFree.push_back(b);
                 }
             }
+            recycleList.clear();
         }];
     }
 }

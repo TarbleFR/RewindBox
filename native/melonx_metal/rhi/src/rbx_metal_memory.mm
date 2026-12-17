@@ -2341,12 +2341,14 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
                     return RBX_METAL_ERR_OOM;
                 }
                 id<MTLBuffer> alignedBuf = nil;
+                bool reusedFromPool = false;
                 uint64_t completedSeq = ctx->asyncState ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire) : 0ull;
                 for (size_t pi = 0; pi < ctx->tboFallbackPool.size(); ++pi) {
                     const auto &cand = ctx->tboFallbackPool[pi];
                     if (cand.buffer && cand.retireSeq <= completedSeq &&
                         cand.sizeBytes >= alignedSize && cand.sizeBytes <= alignedSize * 2ull) {
                         alignedBuf = cand.buffer;
+                        reusedFromPool = true;
                         ctx->tboFallbackPoolBytes -= std::min(ctx->tboFallbackPoolBytes, cand.sizeBytes);
                         ctx->tboFallbackPool.erase(ctx->tboFallbackPool.begin() + static_cast<ptrdiff_t>(pi));
                         break;
@@ -2394,6 +2396,9 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
                     }
                     if (tex) {
                         ownedBackingBuf = alignedBuf;
+                        if (!reusedFromPool) {
+                            rbx_metal::TrackResidencyResourceLocked(ctx, alignedBuf);
+                        }
                         trackedSourceSize = byteSpan;
                         isTbFallback = 1u;
                     } else {
@@ -2401,11 +2406,16 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
                         if (abLen <= rbx_metal::kMaxTboFallbackSingleBufferBytes &&
                             ctx->tboFallbackPool.size() < rbx_metal::kMaxTboFallbackPoolBuffers &&
                             ctx->tboFallbackPoolBytes + abLen <= rbx_metal::kMaxTboFallbackPoolBytes) {
+                            if (!reusedFromPool) {
+                                rbx_metal::TrackResidencyResourceLocked(ctx, alignedBuf);
+                            }
                             ctx->tboFallbackPool.push_back(rbx_metal::PooledBackingBuffer{
                                 alignedBuf,
                                 abLen,
                                 ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u});
                             ctx->tboFallbackPoolBytes += abLen;
+                        } else if (reusedFromPool) {
+                            rbx_metal::UntrackResidencyResourceLocked(ctx, alignedBuf, abLen);
                         }
                     }
                 }
@@ -2502,7 +2512,6 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
 
         bool trackedTexRes = false;
         if (ownedBackingBuf) {
-            rbx_metal::TrackResidencyResourceLocked(ctx, ownedBackingBuf);
             trackedTexRes = true;
         } else if (!isAlias) {
             rbx_metal::TrackResidencyResourceLocked(ctx, tex);
@@ -2598,7 +2607,6 @@ void rbx_metal_texture_destroy(rbx_metal_device_t device, rbx_metal_texture_t te
         bool inUse = texInActive || (rec.lastUsedCmdSeq > 0ull && completedSeq < rec.lastUsedCmdSeq);
 
         if (rec.backingBuffer) {
-            rbx_metal::UntrackResidencyResourceLocked(ctx, rec.backingBuffer, rec.estimatedBytes);
             if (rec.fallbackBackingSize > 0ull &&
                 rec.fallbackBackingSize <= rbx_metal::kMaxTboFallbackSingleBufferBytes &&
                 ctx->tboFallbackPool.size() < rbx_metal::kMaxTboFallbackPoolBuffers &&
@@ -2607,8 +2615,12 @@ void rbx_metal_texture_destroy(rbx_metal_device_t device, rbx_metal_texture_t te
                 ctx->tboFallbackPool.push_back(rbx_metal::PooledBackingBuffer{
                     rec.backingBuffer, rec.fallbackBackingSize, retireSeq});
                 ctx->tboFallbackPoolBytes += rec.fallbackBackingSize;
-            } else if (inUse) {
-                rbx_metal::DeferObjectRetirementLocked(ctx, rec.backingBuffer);
+            } else {
+                uint64_t backingBytes = rec.fallbackBackingSize > 0ull ? rec.fallbackBackingSize : rec.estimatedBytes;
+                rbx_metal::UntrackResidencyResourceLocked(ctx, rec.backingBuffer, backingBytes);
+                if (inUse) {
+                    rbx_metal::DeferObjectRetirementLocked(ctx, rec.backingBuffer);
+                }
             }
         } else if (rec.residencyTracked && rec.heapId == 0 && rec.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS && rec.texture) {
             id<MTLTexture> resRoot = [rec.texture parentTexture] ? [rec.texture parentTexture] : rec.texture;
@@ -4198,6 +4210,9 @@ rbx_metal_status_t rbx_metal_memory_trim(
                     ((critical || constrained) && ctx->tboFallbackPoolBytes > 0ull))) {
                 if (ctx->tboFallbackPool[idx].retireSeq <= completedSeq) {
                     uint64_t sb = ctx->tboFallbackPool[idx].sizeBytes;
+                    if (ctx->tboFallbackPool[idx].buffer) {
+                        rbx_metal::UntrackResidencyResourceLocked(ctx, ctx->tboFallbackPool[idx].buffer, sb);
+                    }
                     reclaimed += sb;
                     ctx->tboFallbackPoolBytes -= std::min(ctx->tboFallbackPoolBytes, sb);
                     ctx->tboFallbackPool.erase(ctx->tboFallbackPool.begin() + static_cast<ptrdiff_t>(idx));
