@@ -3,17 +3,17 @@
   "core": "ppsspp",
   "framework": "ppsspp_libretro",
   "upstream": "https://github.com/hrydgard/ppsspp",
-  "tag": "v2.0",
-  "version": "2.0",
-  "revision": "30ac244e064748164c2ea4a135a597761aa1ab63",
+  "tag": "v2.0.1",
+  "version": "2.0.1",
+  "revision": "267700baf996270cbc17dc8df31d6f817f6a25b2",
   "sourceGit": {
     "url": "https://github.com/hrydgard/ppsspp.git",
-    "revision": "30ac244e064748164c2ea4a135a597761aa1ab63",
+    "revision": "267700baf996270cbc17dc8df31d6f817f6a25b2",
     "root": "ppsspp",
     "submodules": {
       "ext/OpenXR-SDK": "be392bf6949adeeabad5082aa79d12aacbda781f",
       "ext/SPIRV-Cross": "f11ba9f0b21ba8fc15153d50a2a1ae31ab1cf8f7",
-      "ext/aemu_postoffice": "5605688fa5b5c8d44934b726a01e0a4cb938bb50",
+      "ext/aemu_postoffice": "f9ac614f2962b7096beaf6d86bd00c727ce895a0",
       "ext/armips": "62adab4ef30da765f5cf22a451eb08a59c54dc8b",
       "ext/cpu_features": "fd4ffc1632db7b4e763bd28ffa6fc9d761cf3587",
       "ext/glslang": "50e0708ec3a5c16020c4f845c654b80b8edb80bd",
@@ -27,7 +27,7 @@
     }
   },
   "patch": "native/ppsspp/rewindbox-jit.patch",
-  "patchSHA256": "0231fa4bd1ff708656f70147c7cd0f75ae24e579393ff158f7c9d1c859ab94dc",
+  "patchSHA256": "80be80a11d9f6e90a631840e94225b7ff4e0b44492239d5b61277321c7726094",
   "abiHeader": "packages/libretro_internal_bridge/ios/Classes/RewindBoxLibretroJit.h",
   "abiHeaderSHA256": "84c59f2484336fa3c64bc68b51177211094083fd411f0b488fee6b79bda6bc22",
   "abiHeaderInTree": "Common/RewindBoxLibretroJit.h",
@@ -37,13 +37,13 @@
     "Common/CodeBlock.h": "8c4ebc5b2eab2c8243874ffe10a2a6a954283ef494f2658c3c2059bd8dd2036c",
     "Common/MemoryUtil.cpp": "98bb10bbcf1e9d80dd2baf3fa1791d53afbd5f69b6ce0d20dd5c5c734a6a37a7",
     "Common/MemoryUtil.h": "20eb46f2fcc4ebbaaeb17694111bfca51da4a48b7fbab2a6057e62e62a289e60",
-    "Core/MemMap.cpp": "9f6702cb5e16c83bad3c82eabd936f491f18fae6206cee7001bd096827983998",
+    "Core/MemMap.cpp": "92b5ab37d1953a2cbfb6418ce9689c8affa90febe1ee18287d445188359ef009",
     "libretro/Makefile": "8b30a4425dff6bf7284951786e5ebefe0ef0e8913c9ea47fc954700abe0514fb",
-    "libretro/Makefile.common": "2a7cb127e0667e4b52f6d67cb95ff37255b11e3d205aa34d41e66c958d675924",
+    "libretro/Makefile.common": "a2d5d023f20afcfb3d4a6fb89984698320321a209e05d8a895e4d07d150d0cd6",
     "libretro/libretro.cpp": "2b60d28044274b086138a9654d868ec2f956cb568d0e02a47689df638461e352",
     "libretro/libretro.osx.def": "23f37b001ed8be25d59b5c4d68cf4344a624d56b39a11d2a72d349b40f3e48db"
   },
-  "sourceDateEpoch": 1796824593,
+  "sourceDateEpoch": 1797454418,
   "build": {
     "kind": "make",
     "directory": "libretro",
@@ -51,7 +51,7 @@
       "platform=ios-arm64",
       "DEBUG=0",
       "IOSMINVER=14.0",
-      "GIT_VERSION=v2.0"
+      "GIT_VERSION=v2.0.1"
     ],
     "output": "libretro/ppsspp_libretro_ios.dylib",
     "strip": [
@@ -87,7 +87,7 @@
     "_retro_unserialize"
   ],
   "expectedStrings": [
-    "v2.0",
+    "v2.0.1",
     "ppsspp_cpu_core",
     "ppsspp_internal_resolution",
     "ppsspp_backend",
@@ -125,8 +125,8 @@
   "license": "GPL-2.0-or-later (PPSSPP); vendored FFmpeg LGPL-2.1-or-later, glslang/SPIRV-Cross/zstd/libchdr/rcheevos/lua/miniupnp/armips/aemu_postoffice/cpu_features per upstream LICENSE.TXT; ABI header MIT; RewindBox changes in native/ppsspp/rewindbox-jit.patch",
   "noticeLicense": "GPLv2+",
   "noticeLines": {
-    "- PPSSPP system assets - https://github.com/hrydgard/ppsspp": "- PPSSPP system assets (v2.0) - https://github.com/hrydgard/ppsspp/tree/30ac244e064748164c2ea4a135a597761aa1ab63",
-    "PPSSPP only: NeoStation managed Darwin backing arena": "PPSSPP 2.0 (v2.0): upstream Darwin atomic view reservation and RewindBox dual-mapped ARM64 JIT.",
-    "https://github.com/hrydgard/ppsspp/tree/1bd28b0d634d4ec31acb7092563f3e1e247d1e9c": "https://github.com/hrydgard/ppsspp/tree/30ac244e064748164c2ea4a135a597761aa1ab63 (GPL-2.0-or-later); modification sources: TarbleFR/RewindBox native/ppsspp/rewindbox-jit.patch and packages/libretro_internal_bridge/ios/Classes/RewindBoxLibretroJit.h."
+    "- PPSSPP system assets - https://github.com/hrydgard/ppsspp": "- PPSSPP system assets (v2.0.1) - https://github.com/hrydgard/ppsspp/tree/267700baf996270cbc17dc8df31d6f817f6a25b2",
+    "PPSSPP only: NeoStation managed Darwin backing arena": "PPSSPP 2.0.1 (v2.0.1): upstream Darwin atomic view reservation and RewindBox dual-mapped ARM64 JIT.",
+    "https://github.com/hrydgard/ppsspp/tree/1bd28b0d634d4ec31acb7092563f3e1e247d1e9c": "https://github.com/hrydgard/ppsspp/tree/267700baf996270cbc17dc8df31d6f817f6a25b2 (GPL-2.0-or-later); modification sources: TarbleFR/RewindBox native/ppsspp/rewindbox-jit.patch and packages/libretro_internal_bridge/ios/Classes/RewindBoxLibretroJit.h."
   }
 }

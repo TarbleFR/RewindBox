@@ -28,7 +28,7 @@ diff --git a/Common/CodeBlock.h b/Common/CodeBlock.h
 index 7a6ad86..9a4a879 100644
 --- a/Common/CodeBlock.h
 +++ b/Common/CodeBlock.h
-@@ -95,6 +95,17 @@ template<class T> class CodeBlock : public CodeBlockCommon, public T {
+@@ -95,6 +95,17 @@ public:
  
  		region = (u8 *)jitController.rx_addr;
  		writableRegion = (u8 *)jitController.rw_addr;
@@ -46,7 +46,7 @@ index 7a6ad86..9a4a879 100644
  #else // PPSSPP_PLATFORM(SWITCH)
  		// The protection will be set to RW if PlatformIsWXExclusive.
  		region = (u8 *)AllocateExecutableMemory(region_size);
-@@ -176,7 +187,11 @@ template<class T> class CodeBlock : public CodeBlockCommon, public T {
+@@ -176,7 +187,11 @@ public:
  
  	// Call this when shutting down. Don't rely on the destructor, even though it'll do the job.
  	void FreeCodeSpace() {
@@ -295,10 +295,10 @@ index 0440996..fcdd1ee 100644
  template <typename T, size_t A>
  class AlignedVector {
 diff --git a/Core/MemMap.cpp b/Core/MemMap.cpp
-index 4f306ee..fcc9bd9 100644
+index f05d1cb..a83f88d 100644
 --- a/Core/MemMap.cpp
 +++ b/Core/MemMap.cpp
-@@ -382,6 +382,8 @@ bool MemoryMap_Setup(MemMapSetupFlags flags) {
+@@ -384,6 +384,8 @@ bool MemoryMap_Setup(MemMapSetupFlags flags) {
  		uintptr_t min_base_addr = 0;
  		uintptr_t stride = 0;
  		ERROR_LOG(Log::MemMap, "MemoryMap_Setup: Hit a wrong path, should not be needed on this platform.");
@@ -307,7 +307,7 @@ index 4f306ee..fcc9bd9 100644
  		return false;
  #endif
  		for (uintptr_t base_addr = min_base_addr; base_addr < max_base_addr; base_addr += stride) {
-@@ -393,6 +395,8 @@ bool MemoryMap_Setup(MemMapSetupFlags flags) {
+@@ -395,6 +397,8 @@ bool MemoryMap_Setup(MemMapSetupFlags flags) {
  			}
  		}
  		ERROR_LOG(Log::MemMap, "MemoryMap_Setup: Failed finding a memory base.");
@@ -316,8 +316,8 @@ index 4f306ee..fcc9bd9 100644
  		return false;
  	}
  	else
-@@ -401,13 +405,21 @@ bool MemoryMap_Setup(MemMapSetupFlags flags) {
- #if !PPSSPP_PLATFORM(UWP)
+@@ -427,13 +431,21 @@ bool MemoryMap_Setup(MemMapSetupFlags flags) {
+ #elif !PPSSPP_PLATFORM(UWP)
  		base = g_arena.Find4GBBase();
  		if (!base) {
 +			g_arena.ReleaseSpace();
@@ -381,7 +381,7 @@ index 3a88e72..436e120 100644
  else
  	LD = $(CXX)
 diff --git a/libretro/Makefile.common b/libretro/Makefile.common
-index c9133f9..f6ec1a3 100644
+index e9898c2..b7383e8 100644
 --- a/libretro/Makefile.common
 +++ b/libretro/Makefile.common
 @@ -385,7 +385,7 @@ SOURCES_CXX += \
