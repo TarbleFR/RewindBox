@@ -3264,7 +3264,7 @@ rbx_metal_status_t rbx_metal_cmd_bind_vertex_buffers_batch(
     if (!binds || count == 0u) return RBX_METAL_OK;
     @autoreleasepool {
         std::lock_guard<std::mutex> lock(ctx->mutex);
-        if (!ctx->renderEnc) return RBX_METAL_OK;
+        if (!ctx->renderEnc) return RBX_METAL_ERR_PIPELINE;
 
         uint32_t n = std::min(count, 32u);
         if (!ctx->dirtyFallbackTextures.empty()) {
@@ -3273,7 +3273,7 @@ rbx_metal_status_t rbx_metal_cmd_bind_vertex_buffers_batch(
                     FlushDirtyFallbackForBufferLocked(ctx, binds[i].buffer);
                 }
             }
-            if (!ctx->renderEnc) return RBX_METAL_OK;
+            if (!ctx->renderEnc) return RBX_METAL_ERR_PIPELINE;
         }
 
         uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
@@ -3689,6 +3689,7 @@ rbx_metal_status_t rbx_metal_cmd_draw_indexed(
         std::lock_guard<std::mutex> lock(ctx->mutex);
         if (!ctx->renderEnc || !ctx->boundRenderPso) return RBX_METAL_ERR_INVALID_ARG;
         FlushDirtyFallbackForBufferLocked(ctx, index_buffer);
+        if (!ctx->renderEnc || !ctx->boundRenderPso) return RBX_METAL_ERR_PIPELINE;
         auto it = ctx->buffers.find(index_buffer);
         if (it == ctx->buffers.end() || !it->second.buffer) return RBX_METAL_ERR_INVALID_ARG;
         uint64_t idxAlign = (index_type != 0u) ? 4ull : 2ull;
@@ -3729,6 +3730,7 @@ rbx_metal_status_t rbx_metal_cmd_draw_indirect(
         std::lock_guard<std::mutex> lock(ctx->mutex);
         if (!ctx->renderEnc || !ctx->boundRenderPso) return RBX_METAL_ERR_INVALID_ARG;
         FlushDirtyFallbackForBufferLocked(ctx, indirect_buffer);
+        if (!ctx->renderEnc || !ctx->boundRenderPso) return RBX_METAL_ERR_PIPELINE;
         auto it = ctx->buffers.find(indirect_buffer);
         if (it == ctx->buffers.end() || !it->second.buffer ||
             indirect_offset >= it->second.sizeBytes || (indirect_offset % 4ull) != 0ull ||
@@ -3761,6 +3763,7 @@ rbx_metal_status_t rbx_metal_cmd_draw_indexed_indirect(
         if (!ctx->renderEnc || !ctx->boundRenderPso) return RBX_METAL_ERR_INVALID_ARG;
         FlushDirtyFallbackForBufferLocked(ctx, index_buffer);
         FlushDirtyFallbackForBufferLocked(ctx, indirect_buffer);
+        if (!ctx->renderEnc || !ctx->boundRenderPso) return RBX_METAL_ERR_PIPELINE;
         auto ibIt = ctx->buffers.find(index_buffer);
         auto indIt = ctx->buffers.find(indirect_buffer);
         if (ibIt == ctx->buffers.end() || !ibIt->second.buffer ||
