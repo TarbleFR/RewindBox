@@ -62,6 +62,7 @@ internal sealed class MetalRenderer : IRenderer
     internal MetalMemoryAllocator Allocator => _allocator;
     internal MetalCapabilities MetalCaps => _caps;
     internal long CurrentFrame => Volatile.Read(ref _frameCounter);
+    internal ulong AsyncFrame = 1;
 
     internal MetalRenderer(ulong device, MetalCapabilities caps)
     {

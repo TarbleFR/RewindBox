@@ -152,6 +152,9 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private long _skipDrawNoPso;
     private long _skipDrawSetPso;
     private long _skipDrawRpRetry;
+    private long _asyncHeldDraws;
+    private bool _currentPassHadDraw;
+    private bool _currentPassHadSkippedDraw;
 
     internal string FormatDrawSkipSummary()
     {
@@ -163,7 +166,88 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         long o = Volatile.Read(ref _skipDrawNoPso);
         long s = Volatile.Read(ref _skipDrawSetPso);
         long b = Volatile.Read(ref _skipDrawRpRetry);
-        return $"skip={c}/{p}/{w}/{v}/{r}/{o}/{s}/{b}";
+        long h = Volatile.Read(ref _asyncHeldDraws);
+        return $"skip={c}/{p}/{w}/{v}/{r}/{o}/{s}/{b} held={h}";
+    }
+
+    private void CompleteCurrentPassAsyncState()
+    {
+        if (_currentPassHadDraw && !_currentPassHadSkippedDraw)
+        {
+            for (int i = 0; i < MaxColorTargets; i++)
+            {
+                MetalTexture rt = _colorTargets[i];
+                if (rt != null && rt.NativeHandle != 0)
+                {
+                    rt.AsyncState.MarkRenderPassComplete();
+                }
+            }
+            if (_depthStencilTarget != null && _depthStencilTarget.NativeHandle != 0)
+            {
+                _depthStencilTarget.AsyncState.MarkRenderPassComplete();
+            }
+        }
+        _currentPassHadDraw = false;
+        _currentPassHadSkippedDraw = false;
+    }
+
+    private bool IsCriticalOffscreenFramebuffer()
+    {
+        ulong frame = _renderer.AsyncFrame;
+        bool anyAttachment = false;
+        bool incomplete = false;
+        bool allHadPrevPass = true;
+        bool anyClearedWhole = false;
+
+        for (int i = 0; i < MaxColorTargets; i++)
+        {
+            MetalTexture rt = _colorTargets[i];
+            if (rt == null || rt.NativeHandle == 0) continue;
+            anyAttachment = true;
+            MetalTextureAsyncState st = rt.AsyncState;
+            if (st.IsPresentationTarget)
+            {
+                return false;
+            }
+            if (!st.HasCompleteRenderPass)
+            {
+                incomplete = true;
+            }
+            if (!st.AsyncPassInPreviousFrame(frame))
+            {
+                allHadPrevPass = false;
+            }
+            if (st.AsyncClearedWholeIn(frame))
+            {
+                anyClearedWhole = true;
+            }
+        }
+
+        if (_depthStencilTarget != null && _depthStencilTarget.NativeHandle != 0)
+        {
+            anyAttachment = true;
+            MetalTextureAsyncState dst = _depthStencilTarget.AsyncState;
+            if (!dst.HasCompleteRenderPass)
+            {
+                incomplete = true;
+            }
+            if (!dst.AsyncPassInPreviousFrame(frame))
+            {
+                allHadPrevPass = false;
+            }
+            if (dst.AsyncClearedWholeIn(frame))
+            {
+                anyClearedWhole = true;
+            }
+        }
+
+        // Attachmentless (UAV/SSBO-only) passes and one-shot/cached offscreen targets must never skip draws.
+        if (!anyAttachment)
+        {
+            return true;
+        }
+
+        return incomplete || !(allHadPrevPass && anyClearedWhole);
     }
 
     public MetalPipeline(MetalRenderer renderer, ulong device)
@@ -243,6 +327,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     internal void NotifyCommandBufferCommitted()
     {
+        if (_renderPassActive)
+        {
+            CompleteCurrentPassAsyncState();
+        }
         Volatile.Write(ref _renderPassActive, false);
         Volatile.Write(ref _lastCommitTicks, Stopwatch.GetTimestamp());
         Interlocked.Increment(ref _renderPassEpoch);
@@ -283,6 +371,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (!HasPendingClears) return;
         if (_renderPassActive)
         {
+            CompleteCurrentPassAsyncState();
             MetalRhiNative.CmdEndRenderPass(_device);
             _renderPassActive = false;
         }
@@ -298,16 +387,25 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     {
         if (_renderPassActive)
         {
+            CompleteCurrentPassAsyncState();
             MetalRhiNative.CmdEndRenderPass(_device);
             _renderPassActive = false;
             InvalidateComputeStageCache();
             return;
+        }
+        if (_currentPassHadSkippedDraw || _currentPassHadDraw)
+        {
+            CompleteCurrentPassAsyncState();
         }
         FlushPendingClears();
     }
 
     public void Barrier()
     {
+        if (_renderPassActive)
+        {
+            CompleteCurrentPassAsyncState();
+        }
         MetalRhiNative.CmdMemoryBarrier(_device, 3u);
         _renderPassActive = false;
     }
@@ -321,12 +419,20 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     public void TextureBarrier()
     {
+        if (_renderPassActive)
+        {
+            CompleteCurrentPassAsyncState();
+        }
         MetalRhiNative.CmdMemoryBarrier(_device, 2u);
         _renderPassActive = false;
     }
 
     public void TextureBarrierTiled()
     {
+        if (_renderPassActive)
+        {
+            CompleteCurrentPassAsyncState();
+        }
         MetalRhiNative.CmdMemoryBarrier(_device, 2u);
         _renderPassActive = false;
     }
@@ -418,6 +524,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             return;
         }
 
+        bool clearsWholeSurface = fullMask && fullScissor && targetLayer == 0u && layers >= maxLayers;
         if (targetLayer > 0u || layers > 1)
         {
             EndActiveRenderPass();
@@ -427,6 +534,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 _pendingColorClearMask |= 1u << index;
                 _pendingColorClearValues[index] = color;
                 FlushPendingClears();
+            }
+            if (clearsWholeSurface)
+            {
+                rt.AsyncState.NoteAsyncFullClear(_renderer.AsyncFrame);
             }
             return;
         }
@@ -438,6 +549,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         _pendingClearLayer = 0u;
         _pendingColorClearMask |= 1u << index;
         _pendingColorClearValues[index] = color;
+        if (clearsWholeSurface)
+        {
+            rt.AsyncState.NoteAsyncFullClear(_renderer.AsyncFrame);
+        }
     }
 
     public void ClearRenderTargetDepthStencil(
@@ -506,6 +621,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             return;
         }
 
+        bool clearsWholeDepth = depthMask && !partialStencilMask && fullScissor && targetLayer == 0u && layers >= maxLayers;
         if (targetLayer > 0u || layers > 1)
         {
             EndActiveRenderPass();
@@ -524,6 +640,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 }
                 FlushPendingClears();
             }
+            if (clearsWholeDepth)
+            {
+                _depthStencilTarget.AsyncState.NoteAsyncFullClear(_renderer.AsyncFrame);
+            }
             return;
         }
 
@@ -541,6 +661,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         {
             _pendingStencilClear = true;
             _pendingStencilClearVal = (uint)stencilValue;
+        }
+        if (clearsWholeDepth)
+        {
+            _depthStencilTarget.AsyncState.NoteAsyncFullClear(_renderer.AsyncFrame);
         }
     }
 
@@ -659,17 +783,20 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             _viewportsDirty = true;
             _scissorsDirty = true;
             _blendColorDirty = true;
+            ulong asyncFrame = _renderer.AsyncFrame;
             for (int i = 0; i <= lastColor; i++)
             {
                 MetalTexture rt = _colorTargets[i];
                 if (rt != null && rt.NativeHandle != 0)
                 {
                     TrackActiveTexture(rt.NativeHandle);
+                    rt.AsyncState.NoteAsyncPass(asyncFrame);
                 }
             }
             if (_depthStencilTarget != null && _depthStencilTarget.NativeHandle != 0)
             {
                 TrackActiveTexture(_depthStencilTarget.NativeHandle);
+                _depthStencilTarget.AsyncState.NoteAsyncPass(asyncFrame);
             }
         }
     }
@@ -1067,7 +1194,9 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             return false;
         }
         _program.MarkUsed(_renderer.CurrentFrame);
-        if (_program.IsAsyncCompileEnabled)
+        bool requiresCompletePipeline = IsCriticalOffscreenFramebuffer();
+        bool canSkipAsync = _program.IsAsyncCompileEnabled && !requiresCompletePipeline;
+        if (canSkipAsync)
         {
             if (!_program.IsNativeReady)
             {
@@ -1080,19 +1209,28 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 _frameAsyncCompileBudgetMs = Math.Max(0.0, _frameAsyncCompileBudgetMs - elapsedMs);
                 if (!ready)
                 {
+                    _currentPassHadSkippedDraw = true;
                     _skipDrawProgWait++;
                     return false;
                 }
             }
         }
-        else if (!_program.EnsureNativeReady(blocking: true))
+        else
         {
-            _skipDrawProgWait++;
-            return false;
+            if (_program.IsAsyncCompileEnabled && !_program.IsNativeReady)
+            {
+                _asyncHeldDraws++;
+            }
+            if (!_program.EnsureNativeReady(blocking: true))
+            {
+                _currentPassHadSkippedDraw = true;
+                _skipDrawProgWait++;
+                return false;
+            }
         }
 
         bool flipVertY = !_viewportFlippedY;
-        int vsWaitMs = _program.IsAsyncCompileEnabled && _frameAsyncCompileBudgetMs > 0.5
+        int vsWaitMs = canSkipAsync && _frameAsyncCompileBudgetMs > 0.5
             ? (int)Math.Min(4.0, Math.Ceiling(_frameAsyncCompileBudgetMs))
             : 0;
         long vst0 = vsWaitMs > 0 ? Stopwatch.GetTimestamp() : 0L;
@@ -1102,7 +1240,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             out RbxMetalShaderBinding[] vsBindings,
             out firstVbSlot,
             out bool vsNeedsSizes,
-            allowBlocking: !_program.IsAsyncCompileEnabled,
+            allowBlocking: !canSkipAsync,
             asyncWaitMs: vsWaitMs);
         if (vsWaitMs > 0)
         {
@@ -1111,6 +1249,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         }
         if (vsHandle == 0)
         {
+            _currentPassHadSkippedDraw = true;
             _skipDrawNoVs++;
             return false;
         }
@@ -1134,6 +1273,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 BeginRenderPassInternal(allowAttachmentless: true);
                 if (!_renderPassActive)
                 {
+                    _currentPassHadSkippedDraw = true;
                     _skipDrawRpOpen++;
                     return false;
                 }
@@ -1144,7 +1284,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 var desc = BuildCurrentRenderPipelineDesc(firstVbSlot, out int vbBindCount);
                 var key = MetalProgram.BuildKeyFromDesc(in desc, _topology, flipVertY);
                 ulong pso;
-                if (_program.IsAsyncCompileEnabled)
+                if (canSkipAsync)
                 {
                     int psoWaitMs = _frameAsyncCompileBudgetMs > 0.5
                         ? (int)Math.Min(4.0, Math.Ceiling(_frameAsyncCompileBudgetMs))
@@ -1160,6 +1300,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 }
                 if (pso == 0)
                 {
+                    _currentPassHadSkippedDraw = true;
                     _skipDrawNoPso++;
                     return false;
                 }
@@ -1306,11 +1447,13 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
             if (vsRpActive && fsRpActive)
             {
+                _currentPassHadDraw = true;
                 return true;
             }
 
             MarkRenderPassClosedForRecovery();
         }
+        _currentPassHadSkippedDraw = true;
         _skipDrawRpRetry++;
         return false;
     }
@@ -2742,20 +2885,29 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             FlushPendingClears();
         }
         bool changed = !ReferenceEquals(_depthStencilTarget, depthStencil);
-        for (int i = 0; i < MaxColorTargets; i++)
+        if (!changed)
         {
-            MetalTexture next = i < colors.Length ? colors[i] as MetalTexture : null;
-            if (!ReferenceEquals(_colorTargets[i], next))
+            for (int i = 0; i < MaxColorTargets; i++)
             {
-                changed = true;
-                _colorTargets[i] = next;
+                MetalTexture next = i < colors.Length ? colors[i] as MetalTexture : null;
+                if (!ReferenceEquals(_colorTargets[i], next))
+                {
+                    changed = true;
+                    break;
+                }
             }
         }
-        _depthStencilTarget = depthStencil as MetalTexture;
 
         if (changed)
         {
+            // Close the active pass BEFORE replacing _colorTargets/_depthStencilTarget so
+            // CompleteCurrentPassAsyncState marks the previous pass's attachments, not the new ones.
             EndActiveRenderPass();
+            for (int i = 0; i < MaxColorTargets; i++)
+            {
+                _colorTargets[i] = i < colors.Length ? colors[i] as MetalTexture : null;
+            }
+            _depthStencilTarget = depthStencil as MetalTexture;
             _stateDirty = true;
         }
     }

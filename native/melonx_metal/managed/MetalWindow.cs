@@ -48,6 +48,8 @@ internal sealed class MetalWindow : IWindow, IDisposable
 
         if (texture is MetalTexture mt && mt.NativeHandle != 0 && !mt.IsMemoryless)
         {
+            mt.AsyncState.MarkPresentationTarget();
+            _renderer.AsyncFrame++;
             if (ScreenCaptureRequested)
             {
                 ScreenCaptureRequested = false;

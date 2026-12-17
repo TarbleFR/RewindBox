@@ -10,6 +10,49 @@ using Ryujinx.Graphics.GAL;
 
 namespace Ryujinx.Library.Metal;
 
+internal sealed class MetalTextureAsyncState
+{
+    // Render thread only (matches Vulkan TextureStorage async regeneration tracking).
+    // Frame 0 means "never".
+    private bool _hasCompleteRenderPass;
+    private bool _isPresentationTarget;
+    private ulong _asyncPassFrame;
+    private bool _asyncPassPrevious;
+    private ulong _asyncClearFrame;
+
+    internal bool HasCompleteRenderPass => _hasCompleteRenderPass;
+    internal bool IsPresentationTarget => _isPresentationTarget;
+
+    internal void MarkPresentationTarget() => _isPresentationTarget = true;
+    internal void MarkRenderPassComplete() => _hasCompleteRenderPass = true;
+
+    internal void NoteAsyncPass(ulong frame)
+    {
+        if (_asyncPassFrame != frame)
+        {
+            _asyncPassPrevious = _asyncPassFrame != 0 && _asyncPassFrame + 1 == frame;
+            _asyncPassFrame = frame;
+        }
+    }
+
+    internal void NoteAsyncFullClear(ulong frame)
+    {
+        _asyncClearFrame = frame;
+    }
+
+    internal bool AsyncPassInPreviousFrame(ulong frame)
+    {
+        return _asyncPassFrame == frame
+            ? _asyncPassPrevious
+            : (_asyncPassFrame != 0 && _asyncPassFrame + 1 == frame);
+    }
+
+    internal bool AsyncClearedWholeIn(ulong frame)
+    {
+        return _asyncClearFrame == frame;
+    }
+}
+
 internal sealed class MetalTexture : ITexture, IDisposable
 {
     private static int _viewFallbackWarnCount;
@@ -21,6 +64,8 @@ internal sealed class MetalTexture : ITexture, IDisposable
     private ulong _backingHandle;
     private readonly bool _isAlias;
     private bool _released;
+
+    internal MetalTextureAsyncState AsyncState { get; }
 
     public uint NativeWidth { get; }
     public uint NativeHeight { get; }
@@ -60,6 +105,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
         NativeHeight = height;
         Format = format;
         EffectiveStorage = effectiveStorage;
+        AsyncState = new MetalTextureAsyncState();
     }
 
     internal MetalTexture(
@@ -70,7 +116,8 @@ internal sealed class MetalTexture : ITexture, IDisposable
         RbxMetalPixelFormat format,
         RbxMetalStorage effectiveStorage,
         bool isAlias = false,
-        ulong backingHandle = 0)
+        ulong backingHandle = 0,
+        MetalTextureAsyncState asyncState = null)
     {
         _renderer = renderer;
         _device = device;
@@ -82,6 +129,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
         Format = format;
         EffectiveStorage = effectiveStorage;
         _isAlias = isAlias;
+        AsyncState = asyncState ?? new MetalTextureAsyncState();
     }
 
     public unsafe bool TryUpload2D(uint mipLevel, uint slice, uint x, uint y, uint width, uint height, uint bytesPerRow, ReadOnlySpan<byte> pixels)
@@ -303,7 +351,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
                     ? RbxMetalPixelFormat.Rgba8Srgb
                     : RbxMetalPixelFormat.Rgba8Unorm;
             }
-            var view = new MetalTexture(_renderer, _device, viewHandle, info, effectiveFormat, EffectiveStorage, isAlias: true);
+            var view = new MetalTexture(_renderer, _device, viewHandle, info, effectiveFormat, EffectiveStorage, isAlias: true, asyncState: AsyncState);
             _renderer?.RegisterTexture(view);
             return view;
         }
