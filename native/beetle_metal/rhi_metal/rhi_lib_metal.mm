@@ -423,7 +423,6 @@ struct MetalVramSurface {
 struct TexClassCacheEntry {
     uint64_t key = 0;
     uint32_t tileVerHash = 0;
-    uint32_t twPacked = 0;
     uint8_t flags = kTexAllFlags;
     bool valid = false;
 };
@@ -445,7 +444,6 @@ struct MetalDrawBatch {
     uint16_t clipX0 = 0, clipY0 = 0, clipX1 = 1023, clipY1 = 511;
     uint32_t psoKey = 0;        // Function constant bitmask
     uint8_t fragPath = kFragProgrammable;
-    uint8_t hwBlendMode = 0;    // 0=opaque/prog, 1=avg, 2=add, 3=sub, 4=add4 (fixed-function HW blend)
     uint8_t texFilter = 0;
     uint8_t texDepth = 0;
     bool texWindow = false;
@@ -783,8 +781,8 @@ static void SaveBinaryArchive() {
 // Render Pipeline Cache (Compile-Time Specialized + Guaranteed Non-Dropping Fallback)
 // ============================================================================
 
-static uint64_t MakePsoMapKey(uint32_t psoKey, uint8_t fragPath, uint8_t hwBlendMode,
-                              uint8_t texFilter, uint8_t texDepth, bool texWindow, bool target5551,
+static uint64_t MakePsoMapKey(uint32_t psoKey, uint8_t fragPath, uint8_t texFilter,
+                              uint8_t texDepth, bool texWindow, bool target5551,
                               bool alphaTest, bool hasDepth, MTLPixelFormat fmt) {
     const bool textured = (psoKey & 1u) != 0;
     const uint64_t cFilter = textured ? uint64_t(texFilter & 7u) : 0ull;
@@ -792,8 +790,7 @@ static uint64_t MakePsoMapKey(uint32_t psoKey, uint8_t fragPath, uint8_t hwBlend
     const uint64_t cTw     = (textured && texWindow) ? 1ull : 0ull;
     const uint64_t cAlpha  = (textured && alphaTest && fragPath != kFragEarlyZ) ? 1ull : 0ull;
     const uint64_t c5551   = target5551 ? 1ull : 0ull;
-    return (uint64_t(hwBlendMode & 7u) << 34) |
-           (uint64_t(psoKey & 0x3Fu) << 28) |
+    return (uint64_t(psoKey & 0x3Fu) << 28) |
            (uint64_t(fragPath & 3u) << 26) |
            (cFilter << 23) |
            (cDepth << 21) |
@@ -805,7 +802,6 @@ static uint64_t MakePsoMapKey(uint32_t psoKey, uint8_t fragPath, uint8_t hwBlend
 }
 
 static id<MTLRenderPipelineState> BuildRenderPSOInternal(uint32_t psoKey, uint8_t fragPath,
-                                                         uint8_t hwBlendMode,
                                                          uint8_t texFilter, uint8_t texDepth,
                                                          bool texWindow, bool target5551,
                                                          bool alphaTest, bool hasDepth,
@@ -847,37 +843,7 @@ static id<MTLRenderPipelineState> BuildRenderPSOInternal(uint32_t psoKey, uint8_
     MTLRenderPipelineDescriptor* desc = [MTLRenderPipelineDescriptor new];
     desc.vertexFunction = vf;
     desc.fragmentFunction = ff;
-    MTLRenderPipelineColorAttachmentDescriptor* ca = desc.colorAttachments[0];
-    ca.pixelFormat = fmt;
-    if (hwBlendMode >= 1u && hwBlendMode <= 4u) {
-        // Fixed-function TBDR hardware blending (zero [[color(0)]] serialization!).
-        // PS1 mask bit (alpha) always writes src.a directly (1*srcA + 0*dstA).
-        ca.blendingEnabled = YES;
-        ca.alphaBlendOperation = MTLBlendOperationAdd;
-        ca.sourceAlphaBlendFactor = MTLBlendFactorOne;
-        ca.destinationAlphaBlendFactor = MTLBlendFactorZero;
-        if (hwBlendMode == 1u) {
-            // Mode 0: 0.5*B + 0.5*F (blendColor = 0.5)
-            ca.rgbBlendOperation = MTLBlendOperationAdd;
-            ca.sourceRGBBlendFactor = MTLBlendFactorBlendColor;
-            ca.destinationRGBBlendFactor = MTLBlendFactorBlendColor;
-        } else if (hwBlendMode == 2u) {
-            // Mode 1: B + F
-            ca.rgbBlendOperation = MTLBlendOperationAdd;
-            ca.sourceRGBBlendFactor = MTLBlendFactorOne;
-            ca.destinationRGBBlendFactor = MTLBlendFactorOne;
-        } else if (hwBlendMode == 3u) {
-            // Mode 2: B - F
-            ca.rgbBlendOperation = MTLBlendOperationReverseSubtract;
-            ca.sourceRGBBlendFactor = MTLBlendFactorOne;
-            ca.destinationRGBBlendFactor = MTLBlendFactorOne;
-        } else {
-            // Mode 3: B + 0.25*F (blendColor = 0.25)
-            ca.rgbBlendOperation = MTLBlendOperationAdd;
-            ca.sourceRGBBlendFactor = MTLBlendFactorBlendColor;
-            ca.destinationRGBBlendFactor = MTLBlendFactorOne;
-        }
-    }
+    desc.colorAttachments[0].pixelFormat = fmt;
     desc.depthAttachmentPixelFormat = hasDepth ? MTLPixelFormatDepth32Float : MTLPixelFormatInvalid;
     if (useArchive && gMtl.binaryArchive) {
         desc.binaryArchives = @[ gMtl.binaryArchive ];
@@ -892,12 +858,11 @@ static id<MTLRenderPipelineState> BuildRenderPSOInternal(uint32_t psoKey, uint8_
 }
 
 static id<MTLRenderPipelineState> GetOrBuildRenderPSO(uint32_t psoKey, uint8_t fragPath,
-                                                      uint8_t hwBlendMode,
                                                       uint8_t texFilter, uint8_t texDepth,
                                                       bool texWindow, bool alphaTest,
                                                       bool hasDepth, MTLPixelFormat fmt) {
     const bool target5551 = (fmt == MTLPixelFormatA1BGR5Unorm);
-    const uint64_t mapKey = MakePsoMapKey(psoKey, fragPath, hwBlendMode, texFilter, texDepth,
+    const uint64_t mapKey = MakePsoMapKey(psoKey, fragPath, texFilter, texDepth,
                                           texWindow, target5551, alphaTest, hasDepth, fmt);
     {
         std::lock_guard<std::mutex> lock(gMtl.psoMutex);
@@ -906,11 +871,11 @@ static id<MTLRenderPipelineState> GetOrBuildRenderPSO(uint32_t psoKey, uint8_t f
     }
 
     id<MTLRenderPipelineState> pso = BuildRenderPSOInternal(
-        psoKey, fragPath, hwBlendMode, texFilter, texDepth, texWindow, target5551, alphaTest, hasDepth, fmt, true);
+        psoKey, fragPath, texFilter, texDepth, texWindow, target5551, alphaTest, hasDepth, fmt, true);
     if (!pso && gMtl.binaryArchive) {
         // Retry without binaryArchive if cached binary is stale/incompatible
         pso = BuildRenderPSOInternal(
-            psoKey, fragPath, hwBlendMode, texFilter, texDepth, texWindow, target5551, alphaTest, hasDepth, fmt, false);
+            psoKey, fragPath, texFilter, texDepth, texWindow, target5551, alphaTest, hasDepth, fmt, false);
     }
     if (pso) {
         std::lock_guard<std::mutex> lock(gMtl.psoMutex);
@@ -922,7 +887,7 @@ static id<MTLRenderPipelineState> GetOrBuildRenderPSO(uint32_t psoKey, uint8_t f
     // Guaranteed universal fallback PSO (runtime depth=3, filter=7, full features)
     // so a pipeline creation failure NEVER silently drops primitives!
     const uint32_t fallbackPsoKey = 0x0Fu; // textured + mask + semi_trans + dither
-    const uint64_t fbKey = MakePsoMapKey(fallbackPsoKey, kFragProgrammable, 0u, 7u, 3u,
+    const uint64_t fbKey = MakePsoMapKey(fallbackPsoKey, kFragProgrammable, 7u, 3u,
                                          true, target5551, true, hasDepth, fmt);
     {
         std::lock_guard<std::mutex> lock(gMtl.psoMutex);
@@ -930,7 +895,7 @@ static id<MTLRenderPipelineState> GetOrBuildRenderPSO(uint32_t psoKey, uint8_t f
         if (hit) return hit;
     }
     id<MTLRenderPipelineState> fbPso = BuildRenderPSOInternal(
-        fallbackPsoKey, kFragProgrammable, 0u, 7u, 3u, true, target5551, true, hasDepth, fmt, false);
+        fallbackPsoKey, kFragProgrammable, 7u, 3u, true, target5551, true, hasDepth, fmt, false);
     if (fbPso) {
         std::lock_guard<std::mutex> lock(gMtl.psoMutex);
         gMtl.renderPsos[@(fbKey)] = fbPso;
@@ -975,7 +940,7 @@ static void ProbeA1BGR5Support() {
 
     // Verify RenderTarget + ShaderRead + [[color(0)]] programmable blending PSO succeeds
     id<MTLRenderPipelineState> testPso = BuildRenderPSOInternal(
-        0x0Du, kFragProgrammable, 0u, 0u, 2u, false, true, true, false, MTLPixelFormatA1BGR5Unorm, false);
+        0x0Du, kFragProgrammable, 0u, 2u, false, true, true, false, MTLPixelFormatA1BGR5Unorm, false);
     if (!testPso) return;
 
     gMtl.a1bgr5Renderable = true;
@@ -983,40 +948,36 @@ static void ProbeA1BGR5Support() {
 
 static void PrewarmCommonPSOsAsync(MTLPixelFormat fmt, bool hasDepth, uint8_t filter) {
     if (!gMtl.library || !gMtl.device) return;
-    struct HotEntry { uint32_t key; uint8_t frag; uint8_t hwBlend; uint8_t depth; bool alpha; };
+    struct HotEntry { uint32_t key; uint8_t frag; uint8_t depth; bool alpha; };
     static const HotEntry kHot[] = {
-        { 0x00, kFragEarlyZ,       0, 0, false }, // Untextured opaque (Early-Z HSR)
-        { 0x08, kFragEarlyZ,       0, 0, false }, // Untextured opaque + dither (Early-Z HSR)
-        { 0x00, kFragEarlyZ,       1, 0, false }, // Untextured HW-blend avg (Early-Z, no [[color(0)]])
-        { 0x00, kFragEarlyZ,       2, 0, false }, // Untextured HW-blend add
-        { 0x00, kFragEarlyZ,       3, 0, false }, // Untextured HW-blend sub
-        { 0x00, kFragEarlyZ,       4, 0, false }, // Untextured HW-blend add/4
-        { 0x01, kFragEarlyZ,       0, 2, false }, // 4bpp textured opaque (Early-Z HSR)
-        { 0x01, kFragEarlyZ,       0, 1, false }, // 8bpp textured opaque (Early-Z HSR)
-        { 0x01, kFragPunchThrough, 0, 2, true  }, // 4bpp textured punch-through (NO [[color(0)]])
-        { 0x01, kFragPunchThrough, 0, 1, true  }, // 8bpp textured punch-through (NO [[color(0)]])
-        { 0x09, kFragEarlyZ,       0, 2, false }, // 4bpp opaque + dither (Early-Z HSR)
-        { 0x09, kFragEarlyZ,       0, 1, false }, // 8bpp opaque + dither (Early-Z HSR)
-        { 0x09, kFragPunchThrough, 0, 2, true  }, // 4bpp punch-through + dither
-        { 0x09, kFragPunchThrough, 0, 1, true  }, // 8bpp punch-through + dither
-        { 0x04, kFragProgrammable, 0, 0, false }, // Untextured semi-trans
-        { 0x0C, kFragProgrammable, 0, 0, false }, // Untextured semi-trans + dither
-        { 0x05, kFragProgrammable, 0, 2, true  }, // 4bpp semi-trans
-        { 0x0D, kFragProgrammable, 0, 2, true  }, // 4bpp semi-trans + dither
-        { 0x0D, kFragProgrammable, 0, 2, false }, // 4bpp semi-trans + dither (no discard)
-        { 0x05, kFragProgrammable, 0, 1, true  }, // 8bpp semi-trans
-        { 0x0D, kFragProgrammable, 0, 1, true  }, // 8bpp semi-trans + dither
-        { 0x03, kFragProgrammable, 0, 2, true  }, // 4bpp mask_test
-        { 0x07, kFragProgrammable, 0, 2, true  }, // 4bpp mask_test + semi-trans
-        { 0x01, kFragEarlyZ,       0, 0, false }, // 15bpp VRAM upload / opaque
+        { 0x00, kFragEarlyZ,       0, false }, // Untextured opaque (Early-Z HSR)
+        { 0x08, kFragEarlyZ,       0, false }, // Untextured opaque + dither (Early-Z HSR)
+        { 0x01, kFragEarlyZ,       2, false }, // 4bpp textured opaque (Early-Z HSR)
+        { 0x01, kFragEarlyZ,       1, false }, // 8bpp textured opaque (Early-Z HSR)
+        { 0x01, kFragPunchThrough, 2, true  }, // 4bpp textured punch-through (NO [[color(0)]])
+        { 0x01, kFragPunchThrough, 1, true  }, // 8bpp textured punch-through (NO [[color(0)]])
+        { 0x09, kFragEarlyZ,       2, false }, // 4bpp opaque + dither (Early-Z HSR)
+        { 0x09, kFragEarlyZ,       1, false }, // 8bpp opaque + dither (Early-Z HSR)
+        { 0x09, kFragPunchThrough, 2, true  }, // 4bpp punch-through + dither
+        { 0x09, kFragPunchThrough, 1, true  }, // 8bpp punch-through + dither
+        { 0x04, kFragProgrammable, 0, false }, // Untextured semi-trans
+        { 0x0C, kFragProgrammable, 0, false }, // Untextured semi-trans + dither
+        { 0x05, kFragProgrammable, 2, true  }, // 4bpp semi-trans
+        { 0x0D, kFragProgrammable, 2, true  }, // 4bpp semi-trans + dither
+        { 0x0D, kFragProgrammable, 2, false }, // 4bpp semi-trans + dither (no discard)
+        { 0x05, kFragProgrammable, 1, true  }, // 8bpp semi-trans
+        { 0x0D, kFragProgrammable, 1, true  }, // 8bpp semi-trans + dither
+        { 0x03, kFragProgrammable, 2, true  }, // 4bpp mask_test
+        { 0x07, kFragProgrammable, 2, true  }, // 4bpp mask_test + semi-trans
+        { 0x01, kFragEarlyZ,       0, false }, // 15bpp VRAM upload / opaque
     };
     gMtl.psoAsyncPending.fetch_add(1, std::memory_order_relaxed);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         for (const auto& item : kHot) {
-            GetOrBuildRenderPSO(item.key, item.frag, item.hwBlend, filter, item.depth, false, item.alpha, hasDepth, fmt);
+            GetOrBuildRenderPSO(item.key, item.frag, filter, item.depth, false, item.alpha, hasDepth, fmt);
         }
         // Also warm guaranteed universal fallback PSO
-        GetOrBuildRenderPSO(0x0Fu, kFragProgrammable, 0u, 7u, 3u, true, true, hasDepth, fmt);
+        GetOrBuildRenderPSO(0x0Fu, kFragProgrammable, 7u, 3u, true, true, hasDepth, fmt);
         SaveBinaryArchive();
         gMtl.psoAsyncPending.fetch_sub(1, std::memory_order_relaxed);
     });
@@ -2292,22 +2253,18 @@ static uint8_t ClassifySampledTexels(uint16_t pageX, uint16_t pageY,
         if ((clutFlags & (clutFlags - 1u)) == 0u) return clutFlags;
     }
 
-    // Exact UV-box scan supporting both identity and active GP0(E2h) texture windows up to 16384 texels
-    const uint32_t twMX = gMtl.twMaskX;
-    const uint32_t twMY = gMtl.twMaskY;
-    const uint32_t twOX = gMtl.twOrX;
-    const uint32_t twOY = gMtl.twOrY;
-    const bool twNoop = (twMX == 0xFFu && twMY == 0xFFu && twOX == 0u && twOY == 0u);
-    const uint32_t twPacked = twMX | (twMY << 8) | (twOX << 16) | (twOY << 24);
+    // Only scan exact texels when no texture-window wrapping complicates bounds and area <= 4096
+    const bool twNoop = (gMtl.twMaskX == 0xFF && gMtl.twMaskY == 0xFF && gMtl.twOrX == 0 && gMtl.twOrY == 0);
+    if (!twNoop) return clutFlags;
 
     const int u0 = std::max(0, int(minU) - (filtered ? 1 : 0));
     const int v0 = std::max(0, int(minV) - (filtered ? 1 : 0));
     const int u1 = std::min(255, int(maxU) + (filtered ? 1 : 0));
     const int v1 = std::min(255, int(maxV) + (filtered ? 1 : 0));
     const uint32_t area = uint32_t(u1 - u0 + 1) * uint32_t(v1 - v0 + 1);
-    if (area == 0u || area > 16384u) return clutFlags;
+    if (area == 0u || area > 4096u) return clutFlags;
 
-    // 512-entry direct-mapped cache validated by O(1) page + CLUT-row version hash + exact twPacked
+    // 512-entry direct-mapped cache validated by O(1) page + CLUT-row version hash
     const uint64_t key =
         (uint64_t(pageX & 1023u)) |
         (uint64_t(pageY & 511u) << 10) |
@@ -2318,15 +2275,10 @@ static uint8_t ClassifySampledTexels(uint16_t pageX, uint16_t pageY,
         (uint64_t(depthShift & 3u) << 51) |
         (uint64_t(((clutX >> 4) ^ (clutY << 2)) & 0x7FFu) << 53);
     const uint32_t verHash = HashSampledVramVersions(
-        pageX, pageY, clutY,
-        twNoop ? uint32_t(u0) : 0u,
-        twNoop ? uint32_t(v0) : 0u,
-        twNoop ? uint32_t(u1) : 255u,
-        twNoop ? uint32_t(v1) : 255u,
-        depthShift);
-    const uint32_t slot = uint32_t((key ^ (key >> 19) ^ (key >> 37) ^ (uint64_t(twPacked) * 2654435761ull)) & (kTexClassCacheSize - 1u));
+        pageX, pageY, clutY, uint32_t(u0), uint32_t(v0), uint32_t(u1), uint32_t(v1), depthShift);
+    const uint32_t slot = uint32_t((key ^ (key >> 19) ^ (key >> 37)) & (kTexClassCacheSize - 1u));
     TexClassCacheEntry& ce = gMtl.texClassCache[slot];
-    if (ce.valid && ce.key == key && ce.tileVerHash == verHash && ce.twPacked == twPacked) {
+    if (ce.valid && ce.key == key && ce.tileVerHash == verHash) {
         return ce.flags;
     }
 
@@ -2335,12 +2287,10 @@ static uint8_t ClassifySampledTexels(uint16_t pageX, uint16_t pageY,
     const uint16_t* clutRow = shadow + (clutY & 511u) * kVramW;
     if (depthShift == 2u) {
         for (int v = v0; v <= v1 && flags != kTexAllFlags; ++v) {
-            const uint32_t tv = twNoop ? uint32_t(v) : ((uint32_t(v) & twMY) | twOY);
-            const uint16_t* row = shadow + ((pageY + tv) & 511u) * kVramW;
+            const uint16_t* row = shadow + ((pageY + uint32_t(v)) & 511u) * kVramW;
             for (int u = u0; u <= u1; ++u) {
-                const uint32_t tu = twNoop ? uint32_t(u) : ((uint32_t(u) & twMX) | twOX);
-                const uint16_t word = row[(pageX + (tu >> 2)) & 1023u];
-                const uint32_t idx = (word >> ((tu & 3u) * 4u)) & 0xFu;
+                const uint16_t word = row[(pageX + (uint32_t(u) >> 2)) & 1023u];
+                const uint32_t idx = (word >> ((uint32_t(u) & 3u) * 4u)) & 0xFu;
                 const uint16_t px = clutRow[(clutX + idx) & 1023u];
                 if (px == 0) flags |= kTexHasZero;
                 else if (px & 0x8000u) flags |= kTexHasStp1;
@@ -2350,12 +2300,10 @@ static uint8_t ClassifySampledTexels(uint16_t pageX, uint16_t pageY,
         }
     } else if (depthShift == 1u) {
         for (int v = v0; v <= v1 && flags != kTexAllFlags; ++v) {
-            const uint32_t tv = twNoop ? uint32_t(v) : ((uint32_t(v) & twMY) | twOY);
-            const uint16_t* row = shadow + ((pageY + tv) & 511u) * kVramW;
+            const uint16_t* row = shadow + ((pageY + uint32_t(v)) & 511u) * kVramW;
             for (int u = u0; u <= u1; ++u) {
-                const uint32_t tu = twNoop ? uint32_t(u) : ((uint32_t(u) & twMX) | twOX);
-                const uint16_t word = row[(pageX + (tu >> 1)) & 1023u];
-                const uint32_t idx = (word >> ((tu & 1u) * 8u)) & 0xFFu;
+                const uint16_t word = row[(pageX + (uint32_t(u) >> 1)) & 1023u];
+                const uint32_t idx = (word >> ((uint32_t(u) & 1u) * 8u)) & 0xFFu;
                 const uint16_t px = clutRow[(clutX + idx) & 1023u];
                 if (px == 0) flags |= kTexHasZero;
                 else if (px & 0x8000u) flags |= kTexHasStp1;
@@ -2365,11 +2313,9 @@ static uint8_t ClassifySampledTexels(uint16_t pageX, uint16_t pageY,
         }
     } else {
         for (int v = v0; v <= v1 && flags != kTexAllFlags; ++v) {
-            const uint32_t tv = twNoop ? uint32_t(v) : ((uint32_t(v) & twMY) | twOY);
-            const uint16_t* row = shadow + ((pageY + tv) & 511u) * kVramW;
+            const uint16_t* row = shadow + ((pageY + uint32_t(v)) & 511u) * kVramW;
             for (int u = u0; u <= u1; ++u) {
-                const uint32_t tu = twNoop ? uint32_t(u) : ((uint32_t(u) & twMX) | twOX);
-                const uint16_t px = row[(pageX + tu) & 1023u];
+                const uint16_t px = row[(pageX + uint32_t(u)) & 1023u];
                 if (px == 0) flags |= kTexHasZero;
                 else if (px & 0x8000u) flags |= kTexHasStp1;
                 else flags |= kTexHasStp0;
@@ -2380,7 +2326,6 @@ static uint8_t ClassifySampledTexels(uint16_t pageX, uint16_t pageY,
 
     ce.key = key;
     ce.tileVerHash = verHash;
-    ce.twPacked = twPacked;
     ce.flags = flags;
     ce.valid = true;
     gMtl.winTexClassNs += (NowUptimeNs() - clsT0);
@@ -2548,7 +2493,6 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
     MTLScissorRect boundScissor{ 0, 0, 0, 0 };
     bool hasBoundUniforms = false;
     PSXDrawUniforms boundUniforms{};
-    int boundBlendColorMode = -1;
 
     auto closeEncoder = [&]() {
         if (enc4) {
@@ -2574,7 +2518,6 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
         boundFbTex = nil;
         hasBoundScissor = false;
         hasBoundUniforms = false;
-        boundBlendColorMode = -1;
         activeSurface = -1;
         activeHasDepth = false;
     };
@@ -2678,7 +2621,7 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
         }
 
         const bool target5551 = (surf.format == MTLPixelFormatA1BGR5Unorm);
-        const uint64_t mapKey = MakePsoMapKey(b.psoKey, b.fragPath, b.hwBlendMode, b.texFilter, b.texDepth,
+        const uint64_t mapKey = MakePsoMapKey(b.psoKey, b.fragPath, b.texFilter, b.texDepth,
                                               b.texWindow, target5551, b.alphaTest, activeHasDepth, surf.format);
         if (!hasBoundPsoKey || mapKey != boundPsoMapKey) {
             const uint32_t fastIdx = uint32_t((mapKey ^ (mapKey >> 11) ^ (mapKey >> 23)) & (kPsoFastCacheSize - 1u));
@@ -2688,7 +2631,7 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
                 pso = fast.pso;
             } else {
                 pso = GetOrBuildRenderPSO(
-                    b.psoKey, b.fragPath, b.hwBlendMode, b.texFilter, b.texDepth, b.texWindow,
+                    b.psoKey, b.fragPath, b.texFilter, b.texDepth, b.texWindow,
                     b.alphaTest, activeHasDepth, surf.format);
                 if (pso) {
                     fast.key = mapKey;
@@ -2711,19 +2654,6 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
             }
             boundPsoMapKey = mapKey;
             hasBoundPsoKey = true;
-        }
-        if ((b.hwBlendMode == 1u || b.hwBlendMode == 4u) && boundBlendColorMode != int(b.hwBlendMode)) {
-            const float k = (b.hwBlendMode == 1u) ? 0.5f : 0.25f;
-            if (useM4) {
-#if BEETLE_HAVE_MTL4_SDK
-                if (@available(iOS 26.0, *)) {
-                    [(id<MTL4RenderCommandEncoder>)enc4 setBlendColorRed:k green:k blue:k alpha:1.0f];
-                }
-#endif
-            } else {
-                [enc3 setBlendColorRed:k green:k blue:k alpha:1.0f];
-            }
-            boundBlendColorMode = int(b.hwBlendMode);
         }
 
         // Exact PS1 Draw Area Scissor mapped into high-res surface pixels
@@ -3408,28 +3338,18 @@ static void AppendPrimitive(
         surf.maskKnownZero = false;
     }
 
-    const bool effDither = dither && (gMtl.cfg.dither_mode != NEO_PS1_DITHER_OFF) && (gMtl.cfg.hdr_enabled == 0);
     const bool alphaTest = textured && !isVramUpload && (hdImg != nullptr || fbSurfaceIdx >= 0 || (texFlags & kTexHasZero) != 0u);
     uint8_t fragPath = kFragProgrammable;
-    uint8_t hwBlendMode = 0u;
-    bool psoSemiTrans = semiTrans;
     if (!effMaskTest && !semiTrans) {
         const bool canEarlyZ = !hdImg && fbSurfaceIdx < 0 && (!textured || isVramUpload || !alphaTest);
         fragPath = canEarlyZ ? kFragEarlyZ : kFragPunchThrough;
-    } else if (!effMaskTest && semiTrans && !effDither && gMtl.cfg.hdr_enabled == 0 &&
-               blendMode >= 0 && blendMode <= 3 &&
-               (!textured || (!hdImg && fbSurfaceIdx < 0 && !isVramUpload && (texFlags & kTexHasStp0) == 0u))) {
-        // Uniform-STP non-dithered semi-transparent draw -> Metal fixed-function HW blend
-        // (avoids [[color(0)]] TBDR serialization and unlocks Early-Z HSR when !alphaTest!).
-        hwBlendMode = uint8_t(blendMode + 1);
-        fragPath = (!textured || !alphaTest) ? kFragEarlyZ : kFragPunchThrough;
-        psoSemiTrans = false;
     }
 
+    const bool effDither = dither && (gMtl.cfg.dither_mode != NEO_PS1_DITHER_OFF) && (gMtl.cfg.hdr_enabled == 0);
     uint32_t psoKey = 0;
     if (textured)           psoKey |= (1u << 0);
     if (effMaskTest)        psoKey |= (1u << 1);
-    if (psoSemiTrans)       psoKey |= (1u << 2);
+    if (semiTrans)          psoKey |= (1u << 2);
     if (effDither)          psoKey |= (1u << 3);
     if (hdImg != nullptr)   psoKey |= (1u << 4);
     if (fbSurfaceIdx >= 0)  psoKey |= (1u << 5);
@@ -3521,7 +3441,6 @@ static void AppendPrimitive(
         if (prev.surfaceIndex == surfIdx &&
             prev.psoKey == psoKey &&
             prev.fragPath == fragPath &&
-            prev.hwBlendMode == hwBlendMode &&
             prev.texFilter == effFilter &&
             prev.texDepth == effDepth &&
             prev.texWindow == twActive &&
@@ -3550,7 +3469,6 @@ static void AppendPrimitive(
         batch.clipY1 = gMtl.clipY1;
         batch.psoKey = psoKey;
         batch.fragPath = fragPath;
-        batch.hwBlendMode = hwBlendMode;
         batch.texFilter = effFilter;
         batch.texDepth = effDepth;
         batch.texWindow = twActive;
