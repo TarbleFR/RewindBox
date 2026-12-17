@@ -12,26 +12,26 @@
   "upstreamRevision": "7cac54161659421ed95c2cd1c0b0746539a4cd38",
   "dolphinEngineRepository": "https://github.com/dolphin-emu/dolphin.git",
   "dolphinEngineRevision": "0678b22da67efe193456c79b27a3922a826d7047",
-  "payloadFingerprint": "244117561bfb7cc24434e6350cec03ac15db1db06e91cc17303161fcd28da425",
+  "payloadFingerprint": "c480db97084259484f56116fb130f8869c652b30785855ff94b319f928b48dc1",
   "origin": {
-    "run": 50033717087,
+    "run": 50070040956,
     "attempt": 1,
-    "artifact": 17106058605,
-    "name": "DolphinCore-AchievementTranslation-ac61b977e77a7a26859243e230b0416054f41c2b",
-    "bytes": 10181290,
-    "sha256": "5369ac39a0ab716ee2a53a43e22253d9a240da42ab53904d64289fba12daa632",
-    "expiresAt": "2026-12-31T10:55:44Z",
+    "artifact": 17122854792,
+    "name": "DolphinCore-AchievementTranslation-98d6b1c85baf0529925970a56ef91711b500af31",
+    "bytes": 10179919,
+    "sha256": "ed2364fe52a5ae1cabcf38c2901383031cc0672ede01363ad9e3c49afaab0e4f",
+    "expiresAt": "2026-12-31T14:07:35Z",
     "workflow": ".github/workflows/achievement-translation-dolphin.yml",
-    "job": 154237803443,
+    "job": 154362888123,
     "jobName": "Build Dolphin Core arm64",
-    "source": "ac61b977e77a7a26859243e230b0416054f41c2b",
-    "tree": "03e26f5489d47b4b4c23f73e49a9544dfe7972cc"
+    "source": "98d6b1c85baf0529925970a56ef91711b500af31",
+    "tree": "b9278ce1f204d240a7147fdef17c1d367398f405"
   },
   "binary": {
     "architecture": "arm64",
     "minimumOS": "17.4.0",
-    "bytes": 17050808,
-    "sha256": "5dc56ace11e53a1e0f3ef1c86e529352c08a61d8b54f7f1303f24fe96547ef07",
+    "bytes": 17050536,
+    "sha256": "e51bd1206812586fc921a713dc1542913261137bd60fb4638f0c6fa0748555c0",
     "weakFrameworks": [
       "/System/Library/Frameworks/MetalFX.framework/MetalFX"
     ],
@@ -40,10 +40,10 @@
     "useRetroAchievements": true
   },
   "sourceInputs": {
-    "build-utils/patch_dolphin_internal_core_v2.py": "8b0859fe91aa96f2c4d31665e7e4102768ec800cd6cb16add4f2fe8ffa43dd2e",
+    "build-utils/patch_dolphin_internal_core_v2.py": "f92e232770df3970bb89605031ceed3b5edcca516d34602f48b4474d522dce0a",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementPresentation.inc": "8402b3b8600a6b95ac71582023257eca506f223933ff4ca8994ace7560228980",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc": "d64962606b9205b38d3a00ba06626cd3b5140581b00128812d6b2f3a4dccb9e0",
-    "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "9d56c3a15a45ed2ef20038f6c7f187398be3336b6660b177cb53a94267471b6c",
+    "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "af88175f4b9b95583f008d4bac44eca275fbd7a4f487b45b195bb33e46a0279e",
     "packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc": "53a628d8ecdde815d5ac500326814b9c12d85a8b90fc6d52e4f35801abd4f1bc",
     "packages/dolphin_internal_bridge/core/NeoStationPerformance.inc": "9501a28ccc518a691dd26a5008a534365bb80cf50d5a1a67913ba10ac7fe20e9",
     "packages/dolphin_internal_bridge/core/NeoStationSavestates.inc": "b65ffe87f347d579314316d09980a7d9ee6a3a016045c839f71eb8cd7637df20",
@@ -51,10 +51,10 @@
     "packages/dolphin_internal_bridge/core/NeoStationStateCompression.inc": "99810629d90591bbd0dd614e77b283a75c2f3332e29ab0d1a938e34305d61780"
   },
   "replaces": {
-    "source": "c389c06b810cbf393805c4480adc01ca58cf94ba",
-    "run": 49952492965,
-    "artifact": 17069829254,
-    "payloadFingerprint": "1f6a27e5bfbad8efcb3ca7b6a90bf53c221a74ce89005074cbc110357ce36036"
+    "source": "ac61b977e77a7a26859243e230b0416054f41c2b",
+    "run": 50033717087,
+    "artifact": 17106058605,
+    "payloadFingerprint": "244117561bfb7cc24434e6350cec03ac15db1db06e91cc17303161fcd28da425"
   },
-  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 with hidden visibility, Release OBJC/OBJCXX -O3 -mcpu=apple-a12, videometal -fno-exceptions, and ThinLTO (run 50033717087, job 154237803443, source ac61b977e77a7a26859243e230b0416054f41c2b, upstream Dolphin 2609.0 0678b22da67efe193456c79b27a3922a826d7047; exports reduced 22249->775 with 55/55 neostation_dolphin_* preserved, binary reduced 25.40->17.05 MB -32.9%). Carries 5 isolated LiveDebug V3 Segment 29 scope=core trials on top of clean verified baseline c389c06b8 (IPA 942 / Segment 29: 0 crashes, 0 visual defects across 4/4 sheets, 30.0-30.6 barriers/frame, 48.7-52.3 FPS at Th=1): (1) efb ac2125c03 (ee0ddaaf62ceab01c87c06d50a1f8b34): suppress ExpandValidBounds during in-place FBFetch ReinterpretPixelData + 1e-4f viewport guard to restore TBDR hardware fast-clear & SubRect; (2) efb 6aedcbed0 (e97700bf37cecbaf12a0e3edfd58e4ed): sticky 60-180f split backoff + 64px SubRect alignment + sr_hold=12 + stale=60; (3) gpu a74f7e2a3 (9b25f979dd239bf34de557974e1a03ed): deferred SetAndDiscardFramebuffer, unified targets|sampled MTL4VisibilityOptionDevice barrier coalescing, MTLHazardTrackingModeUntracked private Metal 4 textures, commit:count: warning fix; (4) gpu 1f82b512a (20d605f82ace4184fe427136de3a0de5): gate redundant FORCE_EARLY_Z on opaque non-discard/non-depth/non-BBox Metal shaders (HSR), single-dot intensity & identity-depth EFB copy shaders, dynamic iOS concurrent compilation; (5) cpu ac61b977e (dc821a023f19f1ede32d43097e6668ab): hidden visibility + Release OBJCXX A12/ThinLTO + videometal -fno-exceptions + explicit 55 C exports, remove per-draw @autoreleasepool, 256-entry flat GetSampler4WithID cache, zero-copy ProcessEmulatedMesh, and Metal 4 IMP/hoist/batch draw fastpath. Preserves 4x IR (2560x2112), anisotropy=4, EFB accuracy, RetroAchievements single-core policy, 1-4P local multiplayer, NetPlay ABI 1, and 0 Wiimmfi. Physical runtime on iPhone 16 Pro Max NOT YET MEASURED (awaiting passage B)."
+  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 with hidden visibility, Release OBJC/OBJCXX -O3 -mcpu=apple-a12, videometal -fno-exceptions, and ThinLTO (run 50070040956, job 154362888123, source 98d6b1c85baf0529925970a56ef91711b500af31, upstream Dolphin 2609.0 0678b22da67efe193456c79b27a3922a826d7047; 775 exports with 55/55 neostation_dolphin_* preserved, binary 17050536 bytes / 16.26 MB). Clean post-rollback restoration after Segment 30 (IPA 943, Core ac61b977e, 0 crashes, 0 visual defects across 4/4 sheets, Th=0 across 385/385 samples): retains all 3 physically validated KEEP wins \u2014 (1) efb e97700bf (6aedcbed0): m4SelfHealSplits 4.5->0.0 sticky 60-180f hysteresis; (2) gpu 20d605f8 (1f82b512a): frameTimeMs 21.86->19.93 ms HSR/intensity/depth shaders + concurrent compile; (3) cpu dc821a02 (ac61b977e): frameTimeMs 22.39->20.01 ms (-32.5% CPU, menus 59.9 FPS, sustained Th=0) ThinLTO hidden visibility + OBJCXX A12 + draw fastpath \u2014 and cleanly reverts the 2 rejected trials via isolated commits 5931f6d5f (gpu 9b25f979 / a74f7e2a3: m4GpuMs -0.625 ms < 5.0 ms threshold) and 43069bf11 (efb ee0ddaaf / ac2125c03: m4ClearPasses 23->25 < +12 threshold, remained 1.00/f). Preserves 4x IR (2560x2112), anisotropy=4, EFB accuracy, RetroAchievements single-core policy, 1-4P local multiplayer, NetPlay ABI 1, and 0 Wiimmfi. Physical runtime of clean post-rollback core 98d6b1c85 on iPhone 16 Pro Max NOT YET MEASURED."
 }
