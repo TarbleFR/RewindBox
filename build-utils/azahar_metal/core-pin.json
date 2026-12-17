@@ -2,19 +2,19 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 49945449304,
-  "job": 153943894542,
+  "run": 50034267585,
+  "job": 154239679911,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17068125009,
-  "name": "AzaharMetalCore-589d12efa9ace8e01e1a94d538091d8c4829f980",
-  "bytes": 8082542,
-  "sha256": "675d7793c789c9d8b31cf1ff05ac76356ee463523d47f2d7f8bb9954300eee48",
-  "expiresAt": "2026-12-31T00:57:28Z",
+  "artifact": 17105812914,
+  "name": "AzaharMetalCore-76913cfb74e84731012998665ead252c13f492ce",
+  "bytes": 8082692,
+  "sha256": "2ef7d273e13241120a4241610a2e271f2d6c33385ad55ce0a0a25524b812d88f",
+  "expiresAt": "2026-12-31T10:48:21Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "e6bf4a964a5bbd5df4576ec4e95dbb24f9a06bef16b672ffb35af702fa107ec5",
+      "sha256": "3b28870be6d612a5636a813a42b731b2ec1c7e3e0b882c8ce4fd92a8dd5be3d8",
       "bytes": 31561536
     }
   },
@@ -22,7 +22,7 @@
     "sha256": "64abbfb6bf3eaac58cca27c840dddbfee972221a6dafbfa4a72502258dac2d33",
     "bytes": 98322
   },
-  "packagedFingerprint": "75617b3f30eebcc1b5ed5cf87b043514dc3dd640824cab2d71827d9dbc6fadc7",
+  "packagedFingerprint": "45cf593bf3e6d557ea49bf3f48f93eb101d8d282b63675906f338d64650dd86c",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 49922816279,
-    "artifact": 17057156470,
-    "packagedFingerprint": "a3f3bb9b208ae7ccdfa57b44ae4fedf6c1a305dd80cf6742913649117881e968",
-    "reason": "rc30 after IPA 941 segment 37 verification: pacing kept (+11.77 ms p95 max), memory trial 672acc3f rolled back, gpu+pso awaiting boot/menu pass"
+    "run": 49945449304,
+    "artifact": 17068125009,
+    "packagedFingerprint": "75617b3f30eebcc1b5ed5cf87b043514dc3dd640824cab2d71827d9dbc6fadc7",
+    "reason": "rc31 after IPA 942 segment 39 audit: gpu trial d1d819e11380d43e44ee7d419b1b0c28 (padded viewport depth clear + memoryless residency guard), awaiting iPhone B verification; gpu(menu)+pso(boot) deferred"
   }
 }
