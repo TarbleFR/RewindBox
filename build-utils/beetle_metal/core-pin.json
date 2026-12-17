@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
   "release": "beetle-psx-10e4b0c6-lot30",
-  "run": 50104045530,
-  "job": 154483001619,
+  "run": 50172132744,
+  "job": 154722660730,
   "attempt": 1,
   "workflow": ".github/workflows/beetle-metal-core.yml",
-  "artifact": 17140671449,
-  "name": "BeetleMetalCore-b092edc592cc64bcbd7efa370be21a47f1feb1aa",
-  "bytes": 1623359,
-  "sha256": "f1680452ec84633eba639be21f0a8e36b366de7c6f9f8cc4a47308b2c002360b",
-  "expiresAt": "2026-12-31T16:45:00Z",
+  "artifact": 17170003080,
+  "name": "BeetleMetalCore-a494794a7c8a22a4580e963fa0f994cd5dd9fa0f",
+  "bytes": 1626557,
+  "sha256": "c85b3cb1b95af94d3e5c9bab50c4b0844c1c9ff35a1eaa8bca5358d951984e5e",
+  "expiresAt": "2026-12-31T22:27:20Z",
   "image": "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "e93d93cea3b7005a40c400e2f9489a30a1d8579096eb08efcb598b393f5762ed",
-      "bytes": 9150272
+      "sha256": "f915a962626dae0f8acd95c50e22cdf83bf3ee0e2f7720c6074eea603d5c47fe",
+      "bytes": 9149776
     }
   },
   "metallib": {
-    "sha256": "d909faa42d9f9d0687e63ec7eb68ee22475c24eeb040401c83fd3b4dd7e731b6",
-    "bytes": 177541
+    "sha256": "436631cffaf6ec54288f220d1ce19d5e31815e01cdddd0f8d1bcb31f4a9b440d",
+    "bytes": 185422
   },
-  "packagedFingerprint": "a36c1328809bcd702ed23059b31185d8b9f5b6c1773de51948ae733747e7bfda",
+  "packagedFingerprint": "14ba1981054803a871bc8186117d273e0a4dedbbb7b327dffa30065d365b2d82",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
-    "run": 50073740810,
-    "artifact": 17127245935,
-    "packagedFingerprint": "cdccb17b65afddc25de3753930e8b5dfb9f3105b158c8cbad79786a68c04997f",
-    "reason": "Seg 23 SCES-03840: revert Trial 3 (39b469fe2), add pixel-exact dirty bitmap + self-feedback coalesce (b582e4ac5) and HW fixed-function blend + deduplicated texWindow/16k texclass (b092edc59), preserving Trials 1-2 (e457b5d76, b3a7c8252)"
+    "run": 50104045530,
+    "artifact": 17140671449,
+    "packagedFingerprint": "a36c1328809bcd702ed23059b31185d8b9f5b6c1773de51948ae733747e7bfda",
+    "reason": "Seg 24 SCES-03840: revert unused b092edc59 (7ef135b70), exact writeMask WAR + finished-surface resolve coalesce + post-texWindow bounds (1a7638468), and fused SMAA present + drop pongTex + nearest-center SMAA taps + preresolve shader + keepalive reuse + cached capture staging (a494794a7)"
   }
 }
