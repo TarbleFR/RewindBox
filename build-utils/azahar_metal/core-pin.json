@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 50105023173,
-  "job": 154486504524,
+  "run": 50161019707,
+  "job": 154683690894,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17141321719,
-  "name": "AzaharMetalCore-9c45023c2aa9fd7dfb50d8ff8d692654ed396c8d",
-  "bytes": 8082125,
-  "sha256": "b577242e369f7c37584d26876cae70e04295cebbdd7b3a674a702610a771b5ab",
-  "expiresAt": "2026-12-31T16:49:53Z",
+  "artifact": 17164184388,
+  "name": "AzaharMetalCore-c4cbdf920ee8571ddf46a067464dec26c169e1a8",
+  "bytes": 8082741,
+  "sha256": "4e7db3d0e553db0f830cd1162c4453590e33570e123c7887001b49fa34598d83",
+  "expiresAt": "2026-12-31T21:28:15Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "cc3c55195ab792388d904fd1f6278f0452c4edd343ea5d6264c12cb6a24d991f",
-      "bytes": 31561536
+      "sha256": "371c2af4f2369400a674db4ce7970fe9bf0354ff201d2db5b3723a376f6a51fb",
+      "bytes": 31561616
     }
   },
   "metallib": {
     "sha256": "64abbfb6bf3eaac58cca27c840dddbfee972221a6dafbfa4a72502258dac2d33",
     "bytes": 98322
   },
-  "packagedFingerprint": "9420a20ef3559e1b9caf6677b7d796c6a8080ee3a63023a4bb0934966039c087",
+  "packagedFingerprint": "bf19927535544ca48c12a3221a5d78c73a4e7580c5803194f5c5438f35f698f5",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 50099137369,
-    "artifact": 17137847382,
-    "packagedFingerprint": "2f40dc0f40e1f962561ab670983202171b424b1df7dc53309c085d86b5e22185",
-    "reason": "rc34 after IPA 944 segment 42 audit: keep rc33 trials (bdf36f86 memoryless depth + shared LCD clears, 4180b651 Utility QoS async VS/PSO), add e38e1847 memory fix (release display active_pin immediately after Present), plus !need_build Utility QoS cleanup"
+    "run": 50105023173,
+    "artifact": 17141321719,
+    "packagedFingerprint": "9420a20ef3559e1b9caf6677b7d796c6a8080ee3a63023a4bb0934966039c087",
+    "reason": "Azahar-Metal-2127.0-rc35: rollback rc34 trials + TBDR pass merge (gpu) + steady 2-slot RT ring (memory)"
   }
 }
