@@ -650,6 +650,39 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
         return candidate
     }
 
+    /// Computes pixel dimensions for `captureIsolatedRenderView`, clamping the longest edge to
+    /// `maxDimension` and gently restoring vertical height on ultra-wide stretched viewports
+    /// (`width / height > 1.85`, e.g. 19.5:9 fullscreen-stretched retro games on iPhone) down to
+    /// `1.60:1` so horizontally squashed pixel glyphs recover crisp proportions for Apple Vision.
+    /// Normalized `[0, 1] × [0, 1]` coordinates remain invariant under uniform X/Y scaling.
+    public static func isolatedCaptureDimensions(
+        boundsSize: CGSize,
+        nativeScale: CGFloat,
+        maxDimension: Int = 1024
+    ) -> (width: Int, height: Int) {
+        guard boundsSize.width >= 16, boundsSize.height >= 16 else { return (0, 0) }
+        let clampedMax = max(256, maxDimension)
+        let longestPoints = max(boundsSize.width, boundsSize.height)
+        let scale = max(0.5, min(max(1.0, nativeScale), max(1.0, CGFloat(clampedMax) / longestPoints)))
+        var dstW = boundsSize.width * scale
+        var dstH = boundsSize.height * scale
+        let aspect = boundsSize.width / boundsSize.height
+        if aspect > 1.85 {
+            // Clamp ultra-wide stretched landscape canvas to ~1.60:1 (~1.35× vertical de-stretch on 2.17:1)
+            // without touching standard 16:9 (1.78) or 4:3 (1.33) frames.
+            dstH = min(CGFloat(clampedMax), max(dstH, dstW / 1.60))
+        }
+        let maxSide = max(dstW, dstH)
+        if maxSide > CGFloat(clampedMax) {
+            let down = CGFloat(clampedMax) / maxSide
+            dstW *= down
+            dstH *= down
+        }
+        let outW = max(16, Int(dstW.rounded()) & ~1)
+        let outH = max(16, Int(dstH.rounded()) & ~1)
+        return (outW, outH)
+    }
+
     /// Captures an isolated game render view (strictly BELOW the translation overlay and touch controls)
     /// into a capped-resolution `CGImage` without forcing a synchronous CoreAnimation commit.
     @MainActor
@@ -672,16 +705,23 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
             return nil
         }
 
-        let longestPoints = max(bounds.width, bounds.height)
-        let nativeScale = max(1.0, targetView.contentScaleFactor)
-        let targetScale = min(nativeScale, max(1.0, CGFloat(maxDimension) / longestPoints))
+        let (outW, outH) = isolatedCaptureDimensions(
+            boundsSize: bounds.size,
+            nativeScale: targetView.contentScaleFactor,
+            maxDimension: maxDimension
+        )
+        guard outW >= 16, outH >= 16 else { return nil }
         let format = UIGraphicsImageRendererFormat()
-        format.scale = max(0.5, targetScale)
+        format.scale = 1.0
         format.opaque = true
         format.preferredRange = .standard
 
-        let renderer = UIGraphicsImageRenderer(size: bounds.size, format: format)
-        let image = renderer.image { _ in
+        let targetSize = CGSize(width: outW, height: outH)
+        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+        let scaleX = targetSize.width / bounds.width
+        let scaleY = targetSize.height / bounds.height
+        let image = renderer.image { ctx in
+            ctx.cgContext.scaleBy(x: scaleX, y: scaleY)
             targetView.drawHierarchy(in: bounds, afterScreenUpdates: false)
         }
         guard let cgImage = image.cgImage else { return nil }

@@ -829,6 +829,7 @@ public enum RBTranslationTextGrouper {
         //    ("To Move", "Fight", "Log", "Speed") are never dropped.
         if inTopHUDBand && overlayBox.maxY <= 0.14 && overlayBox.width <= 0.46
             && !hasCJK && trimmed.count <= 32 && averageConfidence < 0.62 && mixedCaseProseWords <= 1
+            && !(startsWithDialogueSpeakerPrefix(trimmed) && digitCount == 0 && hudKeywordCount == 0)
         {
             let isCleanMixedCaseWord = digitCount == 0
                 && !trimmed.contains(where: { "[]|/:;=-_*#".contains($0) })
@@ -1065,14 +1066,187 @@ public enum RBTranslationTextGrouper {
         return text
     }
 
+    /// Repairs retro pixel-font spaced apostrophe contractions (`I' m` -> `I'm`, `Don' t` -> `Don't`,
+    /// `you' ll` -> `you'll`, `we' re` -> `we're`, `that' s` -> `that's`) and pronoun-bound `'11` -> `'ll`
+    /// (`you' 11` / `you'11` -> `you'll`, strictly preserving numeric heights like `5'11` and years `'98`)
+    /// so fixed-width bitmap fonts never falsely fail spell-check or split contractions across tokens.
+    public static func repairRetroSpacedContractions(_ raw: String) -> String {
+        guard raw.contains("'") || raw.contains("’") else { return raw }
+        var text = raw
+        // Negative contractions: `Don' t`, `can' t`, `won' t`, `wouldn' t`, `didn' t`, `isn' t`.
+        if let negRegex = try? NSRegularExpression(
+            pattern: #"(\b[A-Za-z]*[nN])\s*['’]\s+([tT])(?=$|[\s.,;:?!])"#
+        ) {
+            let ns = text as NSString
+            let matches = negRegex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+            for match in matches.reversed() {
+                guard match.numberOfRanges >= 3 else { continue }
+                let stem = ns.substring(with: match.range(at: 1))
+                let suffixRaw = ns.substring(with: match.range(at: 2))
+                let isAllCapsStem = stem.count >= 2 && stem.allSatisfy { !$0.isLetter || $0.isUppercase }
+                let suffix = isAllCapsStem ? suffixRaw.uppercased() : suffixRaw.lowercased()
+                text = (text as NSString).replacingCharacters(in: match.range, with: "\(stem)'\(suffix)")
+            }
+        }
+        // Pronoun / auxiliary spaced contractions: `I' m`, `you' ll`, `we' re`, `I' ve`, `that' s`, `he' d`.
+        if let pronRegex = try? NSRegularExpression(
+            pattern: #"(?i)\b(I|we|you|they|he|she|it|that|what|who|where|when|why|how|there|here|let|someone|everyone|anyone|nobody|nothing|everything|something)\s*['’]\s+(ve|re|ll|s|m|d)(?=$|[\s.,;:?!])"#
+        ) {
+            let ns = text as NSString
+            let matches = pronRegex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+            for match in matches.reversed() {
+                guard match.numberOfRanges >= 3 else { continue }
+                let stem = ns.substring(with: match.range(at: 1))
+                let suffixRaw = ns.substring(with: match.range(at: 2))
+                let isAllCapsStem = stem.count >= 2 && stem.allSatisfy { !$0.isLetter || $0.isUppercase }
+                let suffix = isAllCapsStem ? suffixRaw.uppercased() : suffixRaw.lowercased()
+                text = (text as NSString).replacingCharacters(in: match.range, with: "\(stem)'\(suffix)")
+            }
+        }
+        // Retro pixel-font `ll` misread as `11` directly after an English pronoun apostrophe (`you' 11` -> `you'll`).
+        if let llDigitRegex = try? NSRegularExpression(
+            pattern: #"(?i)\b(I|we|you|they|he|she|it|that|who|there)\s*['’]\s*11(?=$|[\s.,;:?!])"#
+        ) {
+            let ns = text as NSString
+            let matches = llDigitRegex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+            for match in matches.reversed() {
+                guard match.numberOfRanges >= 2 else { continue }
+                let stem = ns.substring(with: match.range(at: 1))
+                let isAllCapsStem = stem.count >= 2 && stem.allSatisfy { !$0.isLetter || $0.isUppercase }
+                let suffix = isAllCapsStem ? "LL" : "ll"
+                text = (text as NSString).replacingCharacters(in: match.range, with: "\(stem)'\(suffix)")
+            }
+        }
+        return text
+    }
+
+    private static let lowercaseClauseFollowersAfterComma: Set<String> = [
+        "who", "which", "that", "where", "when", "while", "but", "and", "or", "nor", "yet", "so",
+        "as", "if", "though", "although", "because", "since", "unless", "until", "even", "just",
+        "not", "now", "then", "we", "we'll", "we're", "we've", "we'd", "you", "you'll", "you're",
+        "you've", "you'd", "they", "they'll", "they're", "he", "she", "it", "it's", "the", "a", "an",
+        "to", "of", "in", "on", "at", "for", "from", "with", "without", "about", "into",
+        "is", "are", "was", "were", "has", "have", "had", "will", "would", "can", "could",
+        "should", "must", "do", "did", "don't", "doesn't", "didn't", "my", "our", "your", "his", "her", "their",
+    ]
+
+    private static let preservedLeadingColonLabels: Set<String> = [
+        "note", "warning", "caution", "tip", "hint", "notice", "error", "info", "status",
+        "mission", "objective", "goal", "rule", "rules", "control", "controls", "target",
+        "reward", "effect", "description", "summary", "result", "results", "item", "quest",
+    ]
+
+    /// Repairs retro pixel-font commas misread as colons (`:`) inside mixed-case English dialogue
+    /// (e.g. `Crew: Captain: we'll arrive`, `orders are orders: but`, `Mysidians: who know`,
+    /// `Cecil: Yes: Your Majesty.`, `some: even displeased.`, `Baigan: Forgive me:`) while strictly
+    /// preserving leading speaker prefixes (`Baigan: ...`), numeric times/ratios (`12:30`), and
+    /// ALL-CAPS key-value labels (`LEVEL: EASY`, `HP: 100`).
+    public static func repairRetroCommaAsColonArtifacts(_ raw: String) -> String {
+        guard raw.contains(":") else { return raw }
+        if raw.contains("\n") {
+            return raw.components(separatedBy: "\n").map(repairRetroCommaAsColonArtifacts).joined(separator: "\n")
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isAllCapsLatin(trimmed), !isTabularStatLine(trimmed) else {
+            return raw
+        }
+        if trimmed.unicodeScalars.contains(where: isCJKScalar) {
+            return raw
+        }
+
+        let words = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard words.count >= 2 else { return raw }
+
+        // Determine if index 0 is a genuine leading RPG speaker prefix (`Baigan:`, `Crew:`, `King:`)
+        // or UI label (`Warning:`, `Tip:`) vs a comma-misread clause starter (`Mysidians: who know...`, `some: even...`).
+        let firstWord = words[0]
+        var speakerTokenIndex: Int?
+        if firstWord.hasSuffix(":") && firstWord.count >= 3 && firstWord.count <= 15 {
+            let stem = String(firstWord.dropLast())
+            let stemFirstUpper = stem.first.map { $0.isASCII && $0.isLetter && $0.isUppercase } ?? false
+            let stemHasLower = stem.dropFirst().contains(where: { $0.isASCII && $0.isLetter && $0.isLowercase })
+            let nextClean = words[1].trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}"))
+            let nextStartsLower = nextClean.first.map { $0.isASCII && $0.isLetter && $0.isLowercase } ?? false
+            let nextIsClauseFollower = nextStartsLower && lowercaseClauseFollowersAfterComma.contains(nextClean.lowercased())
+            if preservedLeadingColonLabels.contains(stem.lowercased()) {
+                speakerTokenIndex = 0
+            } else if stemFirstUpper && stemHasLower && !nextIsClauseFollower {
+                speakerTokenIndex = 0
+            }
+        } else if words.count >= 3,
+                  words[1] == ":",
+                  firstWord.count >= 2 && firstWord.count <= 14,
+                  firstWord.first.map({ $0.isASCII && $0.isLetter && $0.isUppercase }) == true,
+                  firstWord.dropFirst().contains(where: { $0.isASCII && $0.isLetter && $0.isLowercase })
+        {
+            let nextClean = words[2].trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}"))
+            let nextStartsLower = nextClean.first.map { $0.isASCII && $0.isLetter && $0.isLowercase } ?? false
+            if preservedLeadingColonLabels.contains(firstWord.lowercased())
+                || !(nextStartsLower && lowercaseClauseFollowersAfterComma.contains(nextClean.lowercased()))
+            {
+                speakerTokenIndex = 1
+            }
+        }
+
+        var resultWords = words
+        var sawSentenceTerminatorSinceSpeaker = false
+        var changed = false
+
+        for idx in resultWords.indices {
+            let tok = resultWords[idx]
+            if let spIdx = speakerTokenIndex, idx <= spIdx {
+                continue
+            }
+            if tok.hasSuffix(":") && tok.count >= 2 {
+                let stem = String(tok.dropLast())
+                let stemAllUpper = isAllCapsLatin(stem)
+                let stemHasDigit = stem.contains(where: \.isNumber)
+                let isLast = (idx == resultWords.count - 1)
+                let nextTok = !isLast ? resultWords[idx + 1] : nil
+                let nextHasDigit = nextTok?.contains(where: \.isNumber) ?? false
+
+                if !stemAllUpper && !stemHasDigit && !nextHasDigit {
+                    let stemStartsLower = stem.first.map { $0.isASCII && $0.isLetter && $0.isLowercase } ?? false
+                    let nextClean = nextTok?.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}")) ?? ""
+                    let nextStartsLower = nextClean.first.map { $0.isASCII && $0.isLetter && $0.isLowercase } ?? false
+                    let nextStartsLetter = nextClean.first.map { $0.isASCII && $0.isLetter } ?? false
+
+                    let isSecondColonInSpeakerClause = (speakerTokenIndex != nil)
+                        && !sawSentenceTerminatorSinceSpeaker
+                        && (nextStartsLetter || (isLast && words.count >= 3))
+                    let isMidProseCommaToColon = !isLast
+                        && nextStartsLower
+                        && (stemStartsLower || lowercaseClauseFollowersAfterComma.contains(nextClean.lowercased()) || idx >= 1)
+                    let isTrailingProseCommaToColon = isLast
+                        && words.count >= 4
+                        && (stemStartsLower || words.dropLast().contains(where: { $0.contains(where: \.isLowercase) }))
+
+                    if isSecondColonInSpeakerClause || isMidProseCommaToColon || isTrailingProseCommaToColon {
+                        resultWords[idx] = stem + ","
+                        changed = true
+                    }
+                }
+            }
+            if let last = tok.last, ".!?".contains(last) {
+                sawSentenceTerminatorSinceSpeaker = true
+            }
+        }
+
+        guard changed else { return raw }
+        return resultWords.joined(separator: " ")
+    }
+
     /// Normalizes ALL-CAPS Latin retro game strings into natural Sentence Case AND gently separates
     /// tightly kerned mixed-case game numbering (`Bonus2 Practice` -> `Bonus 2 Practice`) before
     /// querying Apple Translation so neural MT stops splitting compound proper nouns (e.g. `FILLMORE` ->
     /// `Fillmore` instead of `REMPLIR PLUS`) or leaving glued menu indices untranslated, while preserving
     /// acronyms (`HP`, `MP`, `OK`, `RPG`, `3DS`, `PS2`, `Lv12`, `III`) and controller buttons (`B`, `X`, `Y`).
     public static func normalizeForTranslation(_ raw: String) -> String {
-        let trimmed = repairRetroContractionBangArtifacts(raw)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = repairRetroCommaAsColonArtifacts(
+            repairRetroSpacedContractions(
+                repairRetroContractionBangArtifacts(raw)
+            )
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return trimmed }
         if trimmed.unicodeScalars.contains(where: isCJKScalar) {
             var normalizedCJK = trimmed.replacingOccurrences(of: "\u{3000}", with: " ")
@@ -1305,7 +1479,10 @@ public enum RBTranslationTextGrouper {
                     allowIsolatedDashStrip: singleDashLeaderCount == 1,
                     allowIsolatedDotBulletStrip: singleDotBulletLeaderCount == 1
                 )
+                cleanedLine = normalizeGluedSpeakerColon(cleanedLine)
                 cleanedLine = repairRetroContractionBangArtifacts(cleanedLine)
+                cleanedLine = repairRetroSpacedContractions(cleanedLine)
+                cleanedLine = repairRetroCommaAsColonArtifacts(cleanedLine)
                 if cleanedLine != mergedHorizontal[idx].text {
                     let orig = mergedHorizontal[idx]
                     mergedHorizontal[idx] = RBRecognizedLine(
@@ -2972,6 +3149,8 @@ public enum RBTranslationTextGrouper {
             } else if extractLeadingMarker(currTrim) != nil || startsWithDialogueSpeakerPrefix(currTrim) {
                 separator = "\n"
             } else if (prevTrim.hasSuffix(":") || prevTrim.hasSuffix("：")),
+                      !startsWithDialogueSpeakerPrefix(String(prevTrim.dropLast())),
+                      prevTrim.split(whereSeparator: \.isWhitespace).count <= 3,
                       (prevTrim.count <= 24 || pb.width < blockMaxWidth * 0.65)
             {
                 separator = "\n"
@@ -3591,6 +3770,15 @@ public enum RBTranslationTextGrouper {
                     }
                 }
             }
+            // Harmonize same-segment `"Et toi ? Vous..."` clashes when the same segment already uses explicit vouvoiement.
+            let segWords = words(in: out)
+            if segWords.contains("vous") || segWords.contains("votre") || segWords.contains("vos") {
+                for (tuPhrase, vousPhrase) in [("Et toi ?", "Et vous ?"), ("Et toi?", "Et vous ?"), ("et toi ?", "et vous ?"), ("et toi?", "et vous ?")] {
+                    if out.contains(tuPhrase) {
+                        out = out.replacingOccurrences(of: tuPhrase, with: vousPhrase)
+                    }
+                }
+            }
             return out
         }
 
@@ -3743,17 +3931,46 @@ public enum RBTranslationTextGrouper {
         if let cut = lastBoundaryCut {
             let prefix = String(trimmed[...cut]).trimmingCharacters(in: .whitespacesAndNewlines)
             if !prefix.isEmpty {
+                // Shrink the overlay/source box proportionally when trimming trailing unfinished line(s)
+                // of a multi-line block so the trimmed lower line is never covered in solid black with no translation.
+                let newLineCount = max(1, block.lineCount - 1)
+                let trimmedScreenBox: CGRect
+                let trimmedOverlayBox: CGRect
+                let trimmedSourceBox: CGRect
+                if block.lineCount >= 2 {
+                    let charFrac = CGFloat(prefix.count) / CGFloat(max(1, trimmed.count))
+                    let minLineFrac = CGFloat(1.0) / CGFloat(block.lineCount)
+                    let maxKeptFrac = CGFloat(newLineCount) / CGFloat(block.lineCount)
+                    let heightFrac = min(maxKeptFrac, max(minLineFrac, charFrac))
+                    trimmedScreenBox = CGRect(
+                        x: block.screenNormalizedBox.origin.x,
+                        y: block.screenNormalizedBox.origin.y,
+                        width: block.screenNormalizedBox.width,
+                        height: max(0.015, block.screenNormalizedBox.height * heightFrac)
+                    )
+                    trimmedOverlayBox = mapScreenBoxToOverlay(screenBox: trimmedScreenBox, screenOutputRect: block.screenOutputRect)
+                    trimmedSourceBox = CGRect(
+                        x: block.sourceNormalizedBox.origin.x,
+                        y: block.sourceNormalizedBox.origin.y,
+                        width: block.sourceNormalizedBox.width,
+                        height: max(0.015, block.sourceNormalizedBox.height * heightFrac)
+                    )
+                } else {
+                    trimmedScreenBox = block.screenNormalizedBox
+                    trimmedOverlayBox = block.overlayNormalizedBox
+                    trimmedSourceBox = block.sourceNormalizedBox
+                }
                 return RBGroupedTextBlock(
                     id: block.id,
                     text: prefix,
                     averageConfidence: block.averageConfidence,
-                    screenNormalizedBox: block.screenNormalizedBox,
-                    overlayNormalizedBox: block.overlayNormalizedBox,
+                    screenNormalizedBox: trimmedScreenBox,
+                    overlayNormalizedBox: trimmedOverlayBox,
                     screenIndex: block.screenIndex,
                     screenOutputRect: block.screenOutputRect,
-                    lineCount: max(1, block.lineCount - 1),
-                    sourceNormalizedBox: block.sourceNormalizedBox,
-                    segments: [RBStructuredTextSegment(text: prefix, screenNormalizedBox: block.screenNormalizedBox)],
+                    lineCount: newLineCount,
+                    sourceNormalizedBox: trimmedSourceBox,
+                    segments: [RBStructuredTextSegment(text: prefix, screenNormalizedBox: trimmedScreenBox)],
                     textAlignment: block.textAlignment,
                     qualityScore: block.qualityScore,
                     menuGroupID: block.menuGroupID

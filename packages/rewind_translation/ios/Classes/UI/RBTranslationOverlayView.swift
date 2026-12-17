@@ -192,30 +192,35 @@ public final class RBTranslationOverlayView: UIView {
         //   (`▶`, icons) remain clearly visible beside the option.
         let isDialogueBox = block.lineCount >= 2 && block.overlayNormalizedBox.width >= 0.36
         let isMenuOption = block.menuGroupID != nil && block.lineCount <= 1
-        let isWideSingleLineButton = block.lineCount <= 1 && block.overlayNormalizedBox.width >= 0.14
+        let isSingleLineDialogue = !isMenuOption && block.lineCount <= 1 && block.overlayNormalizedBox.width >= 0.22
+        let isWideSingleLineButton = !isMenuOption && block.lineCount <= 1 && block.overlayNormalizedBox.width >= 0.14
         let padX: CGFloat
         let padY: CGFloat
         if isDialogueBox {
             padX = max(7.0, min(14.0, screenRect.width * 0.022))
             padY = max(5.0, min(11.0, raw.height * 0.16))
-        } else if isWideSingleLineButton {
-            padX = max(6.0, min(12.0, raw.height * 0.24))
-            padY = max(3.5, min(7.0, raw.height * 0.16))
         } else if isMenuOption {
             padX = max(3.5, min(7.0, raw.height * 0.16))
             padY = max(2.0, min(5.0, raw.height * 0.11))
+        } else if isSingleLineDialogue {
+            padX = max(7.0, min(13.0, raw.height * 0.26))
+            padY = max(5.0, min(9.0, raw.height * 0.22))
+        } else if isWideSingleLineButton {
+            padX = max(6.0, min(12.0, raw.height * 0.24))
+            padY = max(3.5, min(7.0, raw.height * 0.16))
         } else {
             padX = max(6.0, min(12.0, raw.height * 0.28))
             padY = max(3.5, min(7.0, raw.height * 0.16))
         }
         raw = raw.insetBy(dx: -padX, dy: -padY)
 
-        // Guarantee a readable minimum width/height for short translated words.
+        // Guarantee a readable minimum width/height for short translated words and 1-line dialogues.
         var minWidth = min(screenRect.width - 8.0, max(44.0, raw.width))
         if block.lineCount <= 1, raw.width < 92.0, block.translatedText.count > block.sourceText.count + 1 {
             minWidth = min(screenRect.width - 8.0, max(minWidth, min(raw.width * 1.28, raw.width + 22.0)))
         }
-        let minHeight = min(screenRect.height - 8.0, max(24.0, raw.height))
+        let minHeightFloor: CGFloat = isSingleLineDialogue ? 30.0 : 24.0
+        let minHeight = min(screenRect.height - 8.0, max(minHeightFloor, raw.height))
         raw.size.width = min(max(raw.width, minWidth), max(1, screenRect.width - 6.0))
         raw.size.height = min(max(raw.height, minHeight), max(1, screenRect.height - 6.0))
 
@@ -593,11 +598,17 @@ private final class RBTranslationBubbleView: UIView {
         currentMaxFontSizeOverride = maxFontSizeOverride
 
         let baseAlpha = CGFloat(min(max(backdropOpacity, 0.25), 1.0))
-        // Overlay cards sit directly on top of high-contrast bright game text; boost opacity into a clean
-        // masking range (~0.95..0.99) unless the user deliberately chose a translucent look (< 0.55).
-        let alpha = (!isSubtitleBar && baseAlpha >= 0.55)
-            ? min(1.0, baseAlpha + (1.0 - baseAlpha) * 0.85)
-            : baseAlpha
+        // Overlay cards sit directly on top of high-contrast bright white game text; render fully
+        // opaque when the user selects standard/opaque masking (>= 0.75) so zero underlying bright
+        // retro pixels bleed through on OLED displays, while preserving explicit translucency (< 0.55).
+        let alpha: CGFloat
+        if !isSubtitleBar && baseAlpha >= 0.75 {
+            alpha = 1.0
+        } else if !isSubtitleBar && baseAlpha >= 0.55 {
+            alpha = min(1.0, baseAlpha + (1.0 - baseAlpha) * 0.90)
+        } else {
+            alpha = baseAlpha
+        }
         backgroundColor = UIColor(red: 0.04, green: 0.04, blue: 0.07, alpha: alpha)
         layer.cornerRadius = isSubtitleBar ? 12.0 : 7.0
 

@@ -6242,4 +6242,296 @@ final class RewindTranslationTests: XCTestCase {
         XCTAssertNotNil(dismissed)
         XCTAssertTrue(dismissed?.isEmpty ?? false, "Closing RPG dialogue box must evict stale overlay immediately")
     }
+
+    func testSegment23FF4StretchedOCRContractionsColonHygieneEvictionAndOverlay() async {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        // 1. Ultra-wide stretched landscape renderView capture (> 1.85:1, e.g. 932x430 iPhone 16 Pro)
+        //    gently restores vertical height to ~1.60:1 while leaving standard 16:9 / 4:3 untouched.
+        let wideDims = RBTranslationMetalCapture.isolatedCaptureDimensions(
+            boundsSize: CGSize(width: 932, height: 430),
+            nativeScale: 3.0,
+            maxDimension: 1024
+        )
+        XCTAssertEqual(wideDims.width, 1024)
+        XCTAssertGreaterThanOrEqual(wideDims.height, 636, "2.17:1 stretched retro viewport must restore height to ~640px for OCR")
+        XCTAssertLessThanOrEqual(wideDims.height, 644)
+
+        let std16x9 = RBTranslationMetalCapture.isolatedCaptureDimensions(
+            boundsSize: CGSize(width: 800, height: 450),
+            nativeScale: 2.0,
+            maxDimension: 1024
+        )
+        XCTAssertEqual(std16x9.width, 1024)
+        XCTAssertEqual(std16x9.height, 576, "Native 16:9 viewport must preserve exact aspect ratio")
+
+        // 2. Retro spaced apostrophe contractions (`I' m`, `Don' t`, `you' ll`, `you' 11`) are repaired
+        //    before spell-checking so full dialogues never falsely trigger severe corruption drops.
+        let kainRaw = [
+            RBRecognizedLine(text: "Cecil:I' m sorry, Kain.", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.08, y: 0.12, width: 0.56, height: 0.042), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Kain:Don' t worry. After we", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.08, y: 0.175, width: 0.68, height: 0.042), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "finish this task, you' 11", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.08, y: 0.230, width: 0.64, height: 0.042), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "be flying again in no time.", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.08, y: 0.285, width: 0.66, height: 0.042), screenIndex: 0, screenOutputRect: full),
+        ]
+        let groupedKain = RBTranslationTextGrouper.group(lines: kainRaw)
+        XCTAssertEqual(groupedKain.count, 1)
+        XCTAssertEqual(
+            groupedKain[0].text,
+            "Cecil: I'm sorry, Kain.\nKain: Don't worry. After we finish this task, you'll be flying again in no time."
+        )
+        let kainDiag = await RBTranslationVisionEngine.evaluateSpellDiagnosticsOnMain(
+            texts: groupedKain.map(\.text),
+            languageCode: "en",
+            visualProfile: .textured3D
+        )
+        XCTAssertFalse(kainDiag[0].hasSevereCorruption, "Repaired retro spaced contractions must never trigger severe corruption")
+        XCTAssertEqual(RBTranslationTextGrouper.repairRetroSpacedContractions("Height 5'11 in '98"), "Height 5'11 in '98")
+
+        // 3. Systemic retro comma->colon OCR confusions repair cleanly while preserving real speaker tags,
+        //    warning labels, times, and ALL-CAPS setting keys.
+        XCTAssertEqual(
+            RBTranslationTextGrouper.repairRetroCommaAsColonArtifacts("Crew: Captain: we'll arrive at Baron soon."),
+            "Crew: Captain, we'll arrive at Baron soon."
+        )
+        XCTAssertEqual(
+            RBTranslationTextGrouper.repairRetroCommaAsColonArtifacts("I mean, orders are orders: but killing innocent people"),
+            "I mean, orders are orders, but killing innocent people"
+        )
+        XCTAssertEqual(
+            RBTranslationTextGrouper.repairRetroCommaAsColonArtifacts("Mysidians: who know much about the Crystals:"),
+            "Mysidians, who know much about the Crystals,"
+        )
+        XCTAssertEqual(
+            RBTranslationTextGrouper.repairRetroCommaAsColonArtifacts("Cecil: Yes: Your Majesty."),
+            "Cecil: Yes, Your Majesty."
+        )
+        XCTAssertEqual(
+            RBTranslationTextGrouper.repairRetroCommaAsColonArtifacts("some: even displeased."),
+            "some, even displeased."
+        )
+        XCTAssertEqual(
+            RBTranslationTextGrouper.repairRetroCommaAsColonArtifacts("Baigan: Forgive me:"),
+            "Baigan: Forgive me,"
+        )
+        XCTAssertEqual(
+            RBTranslationTextGrouper.repairRetroCommaAsColonArtifacts("Warning: do not turn off the power."),
+            "Warning: do not turn off the power."
+        )
+        XCTAssertEqual(
+            RBTranslationTextGrouper.repairRetroCommaAsColonArtifacts("LEVEL : EASY"),
+            "LEVEL : EASY"
+        )
+        XCTAssertEqual(
+            RBTranslationTextGrouper.repairRetroCommaAsColonArtifacts("Time: 12:30"),
+            "Time: 12:30"
+        )
+        XCTAssertEqual(
+            RBTranslationTextGrouper.repairRetroCommaAsColonArtifacts("Hero: Hi! Guard: Stop!"),
+            "Hero: Hi! Guard: Stop!"
+        )
+
+        // Top-anchored speaker dialogue line (`Crew: Yes, sir.`) must NEVER be rejected by isGameplayHUD.
+        XCTAssertFalse(
+            RBTranslationTextGrouper.isGameplayHUD(
+                "Crew: Yes, sir.",
+                overlayBox: CGRect(x: 0.08, y: 0.095, width: 0.36, height: 0.042),
+                lineCount: 1,
+                averageConfidence: 0.55
+            )
+        )
+
+        // 4. Impossible 3-consonant onsets (`Crtal`), mid-word casing glitches (`MaJesty`), glued CamelCase
+        //    corruption leaks (`CreuiSo` -> `CreuiTant`), and same-segment `Et toi ? Vous...` register.
+        XCTAssertTrue(RBTranslationVisionEngine.hasDenseConsonantCluster("Crtal"))
+        XCTAssertFalse(RBTranslationVisionEngine.hasDenseConsonantCluster("Crystal"))
+        XCTAssertFalse(RBTranslationVisionEngine.hasDenseConsonantCluster("Strength"))
+        XCTAssertFalse(RBTranslationVisionEngine.hasDenseConsonantCluster("Chrono"))
+
+        let resolvedMajesty = await MainActor.run {
+            RBTranslationVisionEngine.resolveBestLineCandidatesOnMain(
+                [
+                    RBRecognizedLine(
+                        text: "Kain: Your MaJesty, I beg you.",
+                        confidence: 0.90,
+                        screenNormalizedBox: CGRect(x: 0.08, y: 0.12, width: 0.65, height: 0.045),
+                        screenIndex: 0,
+                        screenOutputRect: full
+                    ),
+                    RBRecognizedLine(
+                        text: "PlayStation ActRaiser BombRing McDonald",
+                        confidence: 0.95,
+                        screenNormalizedBox: CGRect(x: 0.08, y: 0.22, width: 0.65, height: 0.045),
+                        screenIndex: 0,
+                        screenOutputRect: full
+                    ),
+                ],
+                languageCode: "en",
+                visualProfile: .textured3D
+            )
+        }
+        XCTAssertEqual(resolvedMajesty[0].text, "Kain: Your Majesty, I beg you.")
+        XCTAssertEqual(resolvedMajesty[1].text, "PlayStation ActRaiser BombRing McDonald")
+
+        XCTAssertFalse(
+            RBTranslationVisionEngine.isTranslationOutputTrustworthy(
+                source: "CreuiSo many monsters",
+                translated: "CreuiTant de monstres",
+                minorSourceTokens: ["CreuiSo"],
+                sourceLanguage: "en",
+                targetLanguage: "fr"
+            )
+        )
+
+        let harmonizedEtVous = RBTranslationTextGrouper.harmonizeDialogueBlockRegister(
+            sourceSegments: ["King: And you? You question my command?"],
+            translatedSegments: ["Roi : Et toi ? Vous remettez en question mon commandement ?"],
+            targetLanguage: "fr"
+        )
+        XCTAssertEqual(harmonizedEtVous, ["Roi : Et vous ? Vous remettez en question mon commandement ?"])
+
+        // 5. Trimming a multi-line unfinished typewriter block shrinks overlay box height so trimmed lower
+        //    lines are never hidden behind a dark backdrop with no translation.
+        let twoLinePartial = RBGroupedTextBlock(
+            id: "s0_b0",
+            text: "Crew: More incoming ! Cecil: Dam",
+            averageConfidence: 0.92,
+            screenNormalizedBox: CGRect(x: 0.08, y: 0.10, width: 0.56, height: 0.14),
+            overlayNormalizedBox: CGRect(x: 0.08, y: 0.10, width: 0.56, height: 0.14),
+            screenIndex: 0,
+            screenOutputRect: full,
+            lineCount: 2
+        )
+        let trimmedTwoLine = RBTranslationTextGrouper.trimUnfinishedTypewriterTail(in: twoLinePartial)
+        XCTAssertEqual(trimmedTwoLine?.text, "Crew: More incoming !")
+        XCTAssertLessThan(
+            trimmedTwoLine?.overlayNormalizedBox.height ?? 1.0,
+            twoLinePartial.overlayNormalizedBox.height * 0.75,
+            "Trimmed multi-line typewriter block must shrink box height to avoid covering untranslated line 2"
+        )
+
+        // 6. Overlay opaque masking (alpha == 1.0 when backdropOpacity >= 0.75), menu cursor margin
+        //    precedence (wide menu option keeps compact padX), and readable 1-line dialogue height (>= 30pt).
+        await MainActor.run {
+            let overlay = RBTranslationOverlayView(frame: CGRect(x: 0, y: 0, width: 932, height: 430))
+            let menuOpt = RBTranslatedTextBlock(
+                stableID: "m1",
+                sourceText: "New Game",
+                translatedText: "Nouveau jeu",
+                targetLanguage: "fr",
+                isRightToLeft: false,
+                overlayNormalizedBox: CGRect(x: 0.36, y: 0.26, width: 0.22, height: 0.044),
+                screenIndex: 0,
+                screenOutputRect: full,
+                lineCount: 1,
+                fromCache: false,
+                menuGroupID: "s0_vmenu_0"
+            )
+            let singleDlg = RBTranslatedTextBlock(
+                stableID: "d1",
+                sourceText: "Cecil: Your Majesty!",
+                translatedText: "Cecil : Votre Majesté !",
+                targetLanguage: "fr",
+                isRightToLeft: false,
+                overlayNormalizedBox: CGRect(x: 0.08, y: 0.12, width: 0.42, height: 0.032),
+                screenIndex: 0,
+                screenOutputRect: full,
+                lineCount: 1,
+                fromCache: false
+            )
+            let menuFrame = RBTranslationOverlayView.computeOverlayFrame(for: menuOpt, in: overlay.bounds)
+            let rawMenuW = 0.22 * 932.0
+            XCTAssertLessThanOrEqual(menuFrame.width - rawMenuW, 15.0, "Discrete menu option must use compact padX to avoid covering hand cursor")
+            let dlgFrame = RBTranslationOverlayView.computeOverlayFrame(for: singleDlg, in: overlay.bounds)
+            XCTAssertGreaterThanOrEqual(dlgFrame.height, 30.0, "Standalone 1-line dialogue must have readable vertical room >= 30pt")
+
+            var pref = RBTranslationSettings.defaultSettings
+            pref.enabled = true
+            pref.backdropOpacity = 0.94
+            overlay.update(blocks: [singleDlg], settings: pref)
+            overlay.layoutIfNeeded()
+            let solidAlpha = overlay.subviews.first(where: { !$0.isHidden && $0.backgroundColor != nil })?.backgroundColor?.cgColor.alpha ?? 0.0
+            XCTAssertEqual(solidAlpha, 1.0, accuracy: 0.001, "Standard opaque preference must mask white pixel text 100% cleanly")
+        }
+
+        // 7. Dark RPG dialogue box dismissed over textured stone wall (low mortar shadows keeping minLuma low
+        //    while mean luma rises) OR replaced in-place with new white lines evicts stale overlay immediately.
+        func renderTexturedThroneFrame(dialogueLines: [String]?) -> CGImage {
+            let size = CGSize(width: 720, height: 480)
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 1
+            fmt.opaque = true
+            return UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+                // Textured bright stone bricks with dark mortar lines (minLuma stays ~15, mean ~145).
+                UIColor(red: 0.72, green: 0.70, blue: 0.66, alpha: 1.0).setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+                UIColor(red: 0.06, green: 0.06, blue: 0.08, alpha: 1.0).setFill()
+                for y in stride(from: 0, to: 480, by: 24) {
+                    ctx.fill(CGRect(x: 0, y: y, width: 720, height: 3))
+                }
+                guard let dialogueLines else { return }
+                UIColor(red: 0.02, green: 0.04, blue: 0.36, alpha: 1.0).setFill()
+                ctx.fill(CGRect(x: 24, y: 24, width: 672, height: 148))
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.monospacedSystemFont(ofSize: 26, weight: .bold),
+                    .foregroundColor: UIColor.white,
+                ]
+                for (i, line) in dialogueLines.enumerated() {
+                    (line as NSString).draw(at: CGPoint(x: 42, y: 40 + CGFloat(i) * 38), withAttributes: attrs)
+                }
+            }.cgImage!
+        }
+
+        let mock = MockGameTranslator(prefix: "[FR] ")
+        var settings = RBTranslationSettings.defaultSettings
+        settings.enabled = true
+        settings.sourceLanguage = "en"
+        settings.targetLanguage = "fr"
+        let worker = RBTranslationPipelineWorker(
+            settings: settings,
+            translator: mock,
+            cache: RBTranslationCache(useDiskPersistence: false),
+            metrics: RBTranslationMetricsJournal(engineId: "beetle_metal", logURL: makeTempURL("seg23_evict.log")),
+            outsideRescanIntervalSeconds: 0.30,
+            maxMotionWaitSeconds: 2.20,
+            requiredSettleQuietSeconds: 0.16
+        )
+
+        let p1 = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(
+                cgImage: renderTexturedThroneFrame(dialogueLines: ["Cecil: Your Majesty!"]),
+                screens: [.fullScreen],
+                capturedAtUptime: 1.0,
+                forceRefresh: false,
+                visualProfile: .textured3D
+            )
+        )
+        let settledOneLine: [RBTranslatedTextBlock]
+        if let p1 {
+            settledOneLine = p1
+        } else {
+            settledOneLine = await worker.processSingleFrame(
+                RBTranslationCapturedFrame(
+                    cgImage: renderTexturedThroneFrame(dialogueLines: ["Cecil: Your Majesty!"]),
+                    screens: [.fullScreen],
+                    capturedAtUptime: 1.25,
+                    forceRefresh: false,
+                    visualProfile: .textured3D
+                )
+            ) ?? []
+        }
+        XCTAssertEqual(settledOneLine.count, 1)
+
+        // Closing the 1-line blue dialogue box over textured stone + dark mortar MUST evict immediately.
+        let closedOverStone = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(
+                cgImage: renderTexturedThroneFrame(dialogueLines: nil),
+                screens: [.fullScreen],
+                capturedAtUptime: 1.50,
+                forceRefresh: false,
+                visualProfile: .textured3D
+            )
+        )
+        XCTAssertNotNil(closedOverStone)
+        XCTAssertTrue(closedOverStone?.isEmpty ?? false, "Closing dark RPG box over textured stone with dark mortar must evict immediately")
+    }
 }

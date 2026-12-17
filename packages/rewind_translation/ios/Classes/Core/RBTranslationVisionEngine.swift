@@ -502,11 +502,26 @@ public struct RBTranslationVisionEngine: Sendable {
             return OCRResult(lines: [], detectedLanguage: sessionDominantLanguage, elapsedMs: 0, isLocalizedROI: true)
         }
 
+        let payloadAspect: CGFloat = {
+            switch frame.payload {
+            case let .cgImage(img):
+                return img.height > 0 ? CGFloat(img.width) / CGFloat(img.height) : 1.0
+            case let .pixelBuffer(pb):
+                let h = CVPixelBufferGetHeight(pb)
+                return h > 0 ? CGFloat(CVPixelBufferGetWidth(pb)) / CGFloat(h) : 1.0
+            }
+        }()
+        let aspectBoost: CGFloat
+        if payloadAspect > 1.85 {
+            aspectBoost = 1.48
+        } else {
+            aspectBoost = frame.visualProfile == .retroPixel2D ? 1.32 : 1.24
+        }
         guard let enhanced = Self.makeContrastEnhancedROICropWithInsets(
             from: frame.payload,
             normalizedBufferROI: bufferROI,
             verticallyFlipped: frame.verticallyFlipped,
-            verticalAspectBoost: frame.visualProfile == .retroPixel2D ? 1.32 : 1.24
+            verticalAspectBoost: aspectBoost
         ) else {
             return OCRResult(lines: [], detectedLanguage: sessionDominantLanguage, elapsedMs: 0, isLocalizedROI: true)
         }
@@ -626,7 +641,7 @@ public struct RBTranslationVisionEngine: Sendable {
         let maxTargetDim: CGFloat = 768.0
         let rawScale = max(1.0, minTargetH / CGFloat(srcH))
         var dstW = CGFloat(srcW) * rawScale
-        var dstH = CGFloat(srcH) * rawScale * max(1.0, min(verticalAspectBoost, 1.40))
+        var dstH = CGFloat(srcH) * rawScale * max(1.0, min(verticalAspectBoost, 1.55))
         let maxDim = max(dstW, dstH)
         if maxDim > maxTargetDim {
             let down = maxTargetDim / maxDim
@@ -1870,6 +1885,46 @@ public struct RBTranslationVisionEngine: Sendable {
                 && idx == 1
                 && baseWord.count <= 4
                 && tokens[0].trimmingCharacters(in: .punctuationCharacters).count <= 4
+            // Detect mid-word uppercase OCR casing glitches inside ordinary dictionary words
+            // (e.g. `MaJesty`, `BaRon`, `CaPtain`) without flagging real CamelCase brands/compounds
+            // (`ActRaiser`, `PlayStation`, `RewindBox`, `McDonald`, `BombRing`).
+            let hasMidWordUpperGlitch: Bool = {
+                guard startsUpper, !allUpper, baseWord.count >= 5,
+                      baseWord.dropFirst().contains(where: { $0.isASCII && $0.isUppercase })
+                else {
+                    return false
+                }
+                let lower = baseWord.lowercased()
+                if lower.hasPrefix("mc") || lower.hasPrefix("mac") { return false }
+                let nsLower = lower as NSString
+                let lowerBad = checker.rangeOfMisspelledWord(
+                    in: lower,
+                    range: NSRange(location: 0, length: nsLower.length),
+                    startingAt: 0,
+                    wrap: false,
+                    language: language
+                )
+                guard lowerBad.location == NSNotFound else { return false }
+                // Exclude valid 2-word PascalCase compounds where both halves are real >= 3-letter words (e.g. PlayStation).
+                if let splitIdx = baseWord.dropFirst().firstIndex(where: \.isUppercase) {
+                    let left = String(baseWord[..<splitIdx]).lowercased()
+                    let right = String(baseWord[splitIdx...]).lowercased()
+                    if left.count >= 3 && right.count >= 3 {
+                        let leftOk = checker.rangeOfMisspelledWord(in: left, range: NSRange(location: 0, length: (left as NSString).length), startingAt: 0, wrap: false, language: language).location == NSNotFound
+                        let rightOk = checker.rangeOfMisspelledWord(in: right, range: NSRange(location: 0, length: (right as NSString).length), startingAt: 0, wrap: false, language: language).location == NSNotFound
+                        if leftOk && rightOk { return false }
+                    }
+                }
+                return true
+            }()
+            if hasMidWordUpperGlitch {
+                checkedWords += 1
+                misspelledWords += 1
+                minorMisspelledTokens.append(baseWord)
+                consecutiveBad += 1
+                if consecutiveBad > maxConsecutiveBad { maxConsecutiveBad = consecutiveBad }
+                continue
+            }
             if startsUpper
                 && !allUpper
                 && !isAfterSentenceBreak
@@ -1977,7 +2032,7 @@ public struct RBTranslationVisionEngine: Sendable {
         languageCode: String?,
         visualProfile: RBTranslationVisualProfile = .textured3D
     ) -> [RBRecognizedLine] {
-        guard lines.contains(where: { !$0.alternativeTexts.isEmpty }) else {
+        guard !lines.isEmpty else {
             return lines
         }
         guard let languageCode, !nonLatinGameCodes.contains(languageCode) else {
@@ -1996,28 +2051,57 @@ public struct RBTranslationVisionEngine: Sendable {
 
         let checker = UITextChecker()
         return lines.map { line in
-            guard !line.alternativeTexts.isEmpty else { return line }
+            let repairedPrimary = RBTranslationTextGrouper.repairRetroSpacedContractions(line.text)
+            let repairedAlts = line.alternativeTexts.map { RBTranslationTextGrouper.repairRetroSpacedContractions($0) }
+            let baseNormalized = repairInternalCasingGlitchesOnMain(repairedPrimary, checker: checker, language: checkerLang)
+            guard !repairedAlts.isEmpty else {
+                guard baseNormalized != line.text else { return line }
+                return RBRecognizedLine(
+                    text: baseNormalized,
+                    confidence: line.confidence,
+                    screenNormalizedBox: line.screenNormalizedBox,
+                    screenIndex: line.screenIndex,
+                    screenOutputRect: line.screenOutputRect,
+                    screenSourceRect: line.screenSourceRect,
+                    foregroundProminence: line.foregroundProminence,
+                    alternativeTexts: line.alternativeTexts
+                )
+            }
             let primaryDiag = spellDiagnostics(
-                for: line.text,
+                for: baseNormalized,
                 checker: checker,
                 language: checkerLang,
                 visualProfile: visualProfile
             )
-            let primaryStruct = structuralOCRQualityScore(text: line.text, confidence: line.confidence)
+            let primaryStruct = structuralOCRQualityScore(text: baseNormalized, confidence: line.confidence)
             guard primaryDiag.misspelledWords > 0
                 || primaryDiag.hasSevereCorruption
                 || primaryStruct < 0.78
                 || line.confidence < 0.85
             else {
-                return line
+                guard baseNormalized != line.text else { return line }
+                return RBRecognizedLine(
+                    text: baseNormalized,
+                    confidence: line.confidence,
+                    screenNormalizedBox: line.screenNormalizedBox,
+                    screenIndex: line.screenIndex,
+                    screenOutputRect: line.screenOutputRect,
+                    screenSourceRect: line.screenSourceRect,
+                    foregroundProminence: line.foregroundProminence,
+                    alternativeTexts: line.alternativeTexts
+                )
             }
 
-            var bestText = line.text
+            var bestText = baseNormalized
             var bestDiag = primaryDiag
             var bestStruct = primaryStruct
             let structMargin = (line.confidence < 0.85) ? 0.05 : 0.14
-            for alt in line.alternativeTexts {
-                let trimmedAlt = alt.trimmingCharacters(in: .whitespacesAndNewlines)
+            for alt in repairedAlts {
+                let trimmedAlt = repairInternalCasingGlitchesOnMain(
+                    alt.trimmingCharacters(in: .whitespacesAndNewlines),
+                    checker: checker,
+                    language: checkerLang
+                )
                 guard !trimmedAlt.isEmpty, trimmedAlt != bestText else { continue }
                 let altDiag = spellDiagnostics(
                     for: trimmedAlt,
@@ -2052,6 +2136,72 @@ public struct RBTranslationVisionEngine: Sendable {
                 alternativeTexts: line.alternativeTexts
             )
         }
+    }
+
+    /// Normalizes mid-word uppercase OCR glitches on ordinary dictionary words (`MaJesty` -> `Majesty`,
+    /// `BaRon` -> `Baron`) while strictly preserving brands, compounds (`PlayStation`, `ActRaiser`,
+    /// `RewindBox`, `BombRing`, `McDonald`, `iPhone`), and ALL-CAPS strings.
+    @MainActor
+    public static func repairInternalCasingGlitchesOnMain(
+        _ text: String,
+        checker: UITextChecker,
+        language: String
+    ) -> String {
+        let tokens = text.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
+        var changed = false
+        let mapped: [String] = tokens.map { raw in
+            let trimSet = CharacterSet(charactersIn: ".,!?;:'\"()[]{}")
+            guard !raw.isEmpty else { return raw }
+            var start = raw.startIndex
+            while start < raw.endIndex, raw[start].unicodeScalars.allSatisfy({ trimSet.contains($0) }) {
+                start = raw.index(after: start)
+            }
+            var end = raw.endIndex
+            while end > start {
+                let prev = raw.index(before: end)
+                if raw[prev].unicodeScalars.allSatisfy({ trimSet.contains($0) }) {
+                    end = prev
+                } else {
+                    break
+                }
+            }
+            let core = String(raw[start..<end])
+            guard core.count >= 5,
+                  core.allSatisfy({ $0.isASCII && $0.isLetter }),
+                  let first = core.first, first.isUppercase,
+                  core.dropFirst().contains(where: \.isLowercase),
+                  core.dropFirst().contains(where: \.isUppercase)
+            else {
+                return raw
+            }
+            let lower = core.lowercased()
+            if lower.hasPrefix("mc") || lower.hasPrefix("mac") {
+                return raw
+            }
+            let nsLower = lower as NSString
+            guard checker.rangeOfMisspelledWord(
+                in: lower,
+                range: NSRange(location: 0, length: nsLower.length),
+                startingAt: 0,
+                wrap: false,
+                language: language
+            ).location == NSNotFound else {
+                return raw
+            }
+            if let splitIdx = core.dropFirst().firstIndex(where: \.isUppercase) {
+                let left = String(core[..<splitIdx]).lowercased()
+                let right = String(core[splitIdx...]).lowercased()
+                if left.count >= 3 && right.count >= 3 {
+                    let leftOk = checker.rangeOfMisspelledWord(in: left, range: NSRange(location: 0, length: (left as NSString).length), startingAt: 0, wrap: false, language: language).location == NSNotFound
+                    let rightOk = checker.rangeOfMisspelledWord(in: right, range: NSRange(location: 0, length: (right as NSString).length), startingAt: 0, wrap: false, language: language).location == NSNotFound
+                    if leftOk && rightOk { return raw }
+                }
+            }
+            changed = true
+            let fixedCore = String(first) + String(lower.dropFirst())
+            return "\(raw[..<start])\(fixedCore)\(raw[end...])"
+        }
+        return changed ? mapped.joined(separator: " ") : text
     }
 
     /// Post-translation safety gate executed BEFORE display, BEFORE `cache.store`, and ON `cache.lookup`
@@ -2153,6 +2303,25 @@ public struct RBTranslationVisionEngine: Sendable {
                 }
                 if outWordSet.contains(cleanBad) || (cleanBad.count >= 7 && lowerOut.contains(cleanBad)) {
                     return false
+                }
+                // Catch glued speaker-tag OCR corruptions whose first corrupted half leaks into a
+                // CamelCase-glued translation token (e.g. source `CreuiSo` -> output `CreuiTant`).
+                if rawBad.count >= 6,
+                   let splitIdx = rawBad.dropFirst().firstIndex(where: { $0.isASCII && $0.isUppercase })
+                {
+                    let badPrefix = String(rawBad[..<splitIdx]).lowercased()
+                    if badPrefix.count >= 4 {
+                        let gluedInOutput = outTokens.contains { outTok in
+                            let cleanOut = outTok.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}"))
+                            guard cleanOut.count > badPrefix.count + 1 else { return false }
+                            let outPrefix = String(cleanOut.prefix(badPrefix.count)).lowercased()
+                            let nextIdx = cleanOut.index(cleanOut.startIndex, offsetBy: badPrefix.count)
+                            return outPrefix == badPrefix && cleanOut[nextIdx].isUppercase
+                        }
+                        if gluedInOutput {
+                            return false
+                        }
+                    }
                 }
             }
         }
@@ -2549,15 +2718,22 @@ public struct RBTranslationVisionEngine: Sendable {
         return !letters.contains(where: { vowels.contains($0) })
     }
 
-    /// Detects missing-vowel consonant clusters (e.g. `Crstals` where `y` was dropped from `Crystals`)
-    /// while preserving normal English and fantasy proper names (`Crystals`, `Christmas`, `Strength`, `Schwartz`).
+    private static let allowedThreeConsonantOnsets: Set<String> = [
+        "str", "spr", "spl", "scr", "skr", "shr", "thr", "sch", "phr", "chr", "chl",
+        "khr", "ghr", "sph", "sth", "tch", "scw", "skw", "svj", "dsh", "psh",
+    ]
+
+    /// Detects missing-vowel consonant clusters (e.g. `Crstals` or `Crtal` where `y`/`ys` was dropped
+    /// from `Crystals`/`Crystal`) while preserving normal English and fantasy proper names (`Crystals`,
+    /// `Christmas`, `Strength`, `Schwartz`, `Cecil`, `Baron`, `Mysidians`).
     public static func hasDenseConsonantCluster(_ token: String) -> Bool {
         let lowerLetters = token.filter { $0.isLetter && $0.isASCII }.lowercased()
         guard lowerLetters.count >= 5 else { return false }
         let vowels: Set<Character> = ["a", "e", "i", "o", "u", "y"]
         let chars = Array(lowerLetters)
 
-        // Word-initial 4+ ASCII consonant onset (impossible in English/Latin fantasy names except Germanic `schw-`).
+        // Word-initial 4+ ASCII consonant onset (impossible in English/Latin fantasy names except Germanic `schw-`),
+        // OR an impossible 3-consonant word-initial onset (e.g. `crt-` in `Crtal`).
         var leadingConsonants = 0
         for ch in chars {
             if vowels.contains(ch) { break }
@@ -2565,6 +2741,12 @@ public struct RBTranslationVisionEngine: Sendable {
         }
         if leadingConsonants >= 4 && !lowerLetters.hasPrefix("schw") {
             return true
+        }
+        if leadingConsonants == 3 {
+            let onset = String(chars[0..<3])
+            if !allowedThreeConsonantOnsets.contains(onset) {
+                return true
+            }
         }
 
         // Long internal 5+ ASCII consonant run outside standard English suffixes (`ngths`, `ghts`, `rstpl`, etc.).

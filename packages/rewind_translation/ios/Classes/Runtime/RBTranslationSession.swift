@@ -418,7 +418,8 @@ public actor RBTranslationPipelineWorker {
 
                     let elapsedMotion = motionStartedUptime.map { max(0.0, nowUptime - $0) } ?? activeSettleMaxWaitSeconds
                     // If an existing locked dialogue box changed internally while waiting on a sibling watch region,
-                    // drop only that obsolete locked dialogue immediately so it never lingers for seconds.
+                    // drop only that obsolete locked dialogue AND notify the overlay immediately so it never lingers.
+                    var phaseAEvictedBlocks: [RBTranslatedTextBlock]?
                     if pendingHighlightPreservedEntries.isEmpty, !lockedEntries.isEmpty {
                         var evictedLocked = false
                         var remainingLocked: [LockedBlockEntry] = []
@@ -437,12 +438,13 @@ public actor RBTranslationPipelineWorker {
                         }
                         if evictedLocked {
                             lockedEntries = remainingLocked
-                            _ = stabilizer.update(
+                            let updatedVisible = stabilizer.update(
                                 with: remainingLocked.map(\.block),
                                 clearImmediatelyOnEmpty: true,
                                 forceReplace: true
                             )
-                            hasVisibleOverlayBlocks = !remainingLocked.isEmpty
+                            hasVisibleOverlayBlocks = !updatedVisible.isEmpty
+                            phaseAEvictedBlocks = updatedVisible
                         }
                     }
                     if stillMoving {
@@ -451,6 +453,9 @@ public actor RBTranslationPipelineWorker {
                         if elapsedMotion < activeSettleMaxWaitSeconds {
                             metrics.recordFrameSkippedUnchanged()
                             cadenceHintHandler?(true, 0)
+                            if let evicted = phaseAEvictedBlocks {
+                                return (evicted, .none)
+                            }
                             return nil
                         }
                     } else if sawMotionDuringSettle
@@ -460,6 +465,9 @@ public actor RBTranslationPipelineWorker {
                         // Confirm text truly stopped typing (avoiding firing on a brief comma/line-wrap pause).
                         metrics.recordFrameSkippedUnchanged()
                         cadenceHintHandler?(true, 0)
+                        if let evicted = phaseAEvictedBlocks {
+                            return (evicted, .none)
+                        }
                         return nil
                     } else if !sawMotionDuringSettle
                         && elapsedMotion < 0.20
@@ -469,6 +477,9 @@ public actor RBTranslationPipelineWorker {
                         // frame-1 typewriter leads like "Please" are never translated before line 2 prints.
                         metrics.recordFrameSkippedUnchanged()
                         cadenceHintHandler?(true, 0)
+                        if let evicted = phaseAEvictedBlocks {
+                            return (evicted, .none)
+                        }
                         return nil
                     }
 
@@ -833,14 +844,16 @@ public actor RBTranslationPipelineWorker {
                                 bandMinY = max(bandMinY, min(dirty.minY, maxLockedY + 0.015))
                             }
                             let bandHeight = bandMaxY - bandMinY
-                            let touchesLockedMultiLineDialogue = stillLockedEntries.contains { locked in
-                                guard locked.block.lineCount >= 2 else { return false }
+                            let touchesLockedDialogue = stillLockedEntries.contains { locked in
+                                let isDialogueLike = locked.block.menuGroupID == nil
+                                    && (locked.block.lineCount >= 2 || locked.block.sourceNormalizedBox.width >= 0.24)
+                                guard isDialogueLike else { return false }
                                 let b = locked.block.sourceNormalizedBox
-                                return b.minY <= bandMaxY + 0.02 && b.maxY >= bandMinY - 0.02
+                                return b.minY <= bandMaxY + 0.06 && b.maxY >= bandMinY - 0.06
                             }
                             if bandHeight > 0.04,
                                bandHeight < 0.62,
-                               !touchesLockedMultiLineDialogue,
+                               !touchesLockedDialogue,
                                (nowUptime - lastFullOutsideScanUptime) < effectiveOutsideInterval * 4.0
                             {
                                 localizedDirtyROI = CGRect(x: 0.0, y: bandMinY, width: 1.0, height: bandHeight)
@@ -880,25 +893,70 @@ public actor RBTranslationPipelineWorker {
                             )
                             return (Int(luma.maxPeak) - Int(luma.minLuma)) < 80
                         }
-                        let anyUnlockedBackgroundPolarityShift = previousCommittedSignature.map { prevSig in
-                            unlocked.contains { item in
-                                let box = item.entry.block.sourceNormalizedBox
-                                guard item.entry.block.lineCount >= 2 || box.width >= 0.25 else { return false }
-                                let prevLuma = RBTranslationChangeDetector.roiLumaRange(in: prevSig, normalizedBox: box)
-                                let currLuma = RBTranslationChangeDetector.roiLumaRange(in: signature, normalizedBox: box)
-                                let closedDarkPanelToBright = prevLuma.minLuma <= 45 && currLuma.minLuma >= 75
-                                let backdropShift = abs(Int(prevLuma.minLuma) - Int(currLuma.minLuma)) >= 30
-                                return closedDarkPanelToBright || backdropShift
+                        func roiMeanLuma(in sig: RBTranslationChangeDetector.Signature, box: CGRect) -> (mean: Double, darkFraction: Double) {
+                            let gw = sig.gridWidth
+                            let gh = sig.gridHeight
+                            let count = sig.grid.count
+                            guard gw > 0, gh > 0, count == gw * gh else { return (128.0, 0.0) }
+                            let clamped = box.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+                            guard !clamped.isNull, clamped.width > 0.001, clamped.height > 0.001 else { return (128.0, 0.0) }
+                            let x0 = max(0, min(gw - 1, Int(floor(clamped.minX * CGFloat(gw)))))
+                            let x1 = max(x0, min(gw - 1, Int(ceil(clamped.maxX * CGFloat(gw))) - 1))
+                            let y0 = max(0, min(gh - 1, Int(floor(clamped.minY * CGFloat(gh)))))
+                            let y1 = max(y0, min(gh - 1, Int(ceil(clamped.maxY * CGFloat(gh))) - 1))
+                            var sum = 0
+                            var darkCells = 0
+                            var samples = 0
+                            for gy in y0...y1 {
+                                let row = gy * gw
+                                for gx in x0...x1 {
+                                    let v = Int(sig.grid[row + gx])
+                                    sum += v
+                                    if v <= 72 { darkCells += 1 }
+                                    samples += 1
+                                }
                             }
-                        } ?? false
+                            guard samples > 0 else { return (128.0, 0.0) }
+                            return (Double(sum) / Double(samples), Double(darkCells) / Double(samples))
+                        }
+                        let anyUnlockedBackgroundPolarityShift = unlocked.contains { item in
+                            let box = item.entry.block.sourceNormalizedBox
+                            guard item.entry.block.lineCount >= 2 || box.width >= 0.18 || item.entry.block.menuGroupID == nil else { return false }
+                            let prevSig = item.entry.lockedSignature
+                            let prevLuma = RBTranslationChangeDetector.roiLumaRange(in: prevSig, normalizedBox: box)
+                            let currLuma = RBTranslationChangeDetector.roiLumaRange(in: signature, normalizedBox: box)
+                            let closedDarkPanelToBright = prevLuma.minLuma <= 45 && currLuma.minLuma >= 75
+                            let backdropShift = abs(Int(prevLuma.minLuma) - Int(currLuma.minLuma)) >= 30
+                            let prevStats = roiMeanLuma(in: prevSig, box: box)
+                            let currStats = roiMeanLuma(in: signature, box: box)
+                            // Catch solid dark RPG panels (e.g. FF4 blue box mean ~25) closing over textured
+                            // stone/airship backgrounds (mean ~110) where mortar shadows keep `currLuma.minLuma` low.
+                            let closedDarkPanelByMean = prevStats.darkFraction >= 0.50 && currStats.mean >= prevStats.mean + 35.0
+                            return closedDarkPanelToBright || backdropShift || closedDarkPanelByMean
+                        }
                         let anyUnlockedDialogueReplaced = !isSameScreenMenuHighlightMove && unlocked.contains { item in
                             let box = item.entry.block.sourceNormalizedBox
-                            guard item.entry.block.lineCount >= 2 || box.width >= 0.25 else { return false }
+                            guard item.entry.block.lineCount >= 2 || box.width >= 0.18 || item.entry.block.menuGroupID == nil else { return false }
                             if item.change.meanDiff >= 7.5 {
                                 return true
                             }
-                            if item.change.sampleCount >= 8 {
-                                return Double(item.change.changedCells) / Double(item.change.sampleCount) >= 0.22
+                            if item.change.sampleCount >= 8,
+                               Double(item.change.changedCells) / Double(item.change.sampleCount) >= 0.22
+                            {
+                                return true
+                            }
+                            // For solid dark-panel dialogues (never translucent bright/pastel boxes), white text
+                            // occupies only ~15% of pixels, so scrolling/replacing lines yields meanDiff ~4.2..7.4.
+                            let prevStats = roiMeanLuma(in: item.entry.lockedSignature, box: box)
+                            if prevStats.darkFraction >= 0.50 {
+                                if item.change.meanDiff >= 4.2 {
+                                    return true
+                                }
+                                if item.change.sampleCount >= 8,
+                                   Double(item.change.changedCells) / Double(item.change.sampleCount) >= 0.14
+                                {
+                                    return true
+                                }
                             }
                             return false
                         }
@@ -1141,9 +1199,17 @@ public actor RBTranslationPipelineWorker {
             metrics.recordRegionDiagnostics(localizedROI: 1)
         }
 
-        // 3. Disambiguate top-3 Vision hypotheses using on-device UITextChecker, then group OCR lines.
+        // 3. Disambiguate top-3 Vision hypotheses & normalize mid-word casing glitches (`MaJesty` -> `Majesty`)
+        //    using on-device UITextChecker, then group OCR lines.
+        let needsLineNormalization = ocrResult.lines.contains { line in
+            if !line.alternativeTexts.isEmpty { return true }
+            return line.text.contains(where: { $0 == "'" || $0 == "’" })
+                || line.text.split(whereSeparator: \.isWhitespace).contains { tok in
+                    tok.count >= 5 && tok.dropFirst().contains(where: { $0.isASCII && $0.isUppercase }) && tok.contains(where: \.isLowercase)
+                }
+        }
         let disambiguatedLines: [RBRecognizedLine]
-        if ocrResult.lines.contains(where: { !$0.alternativeTexts.isEmpty }) {
+        if needsLineNormalization {
             let langHint = ocrResult.detectedLanguage
                 ?? confirmedSessionSourceLanguage
                 ?? (settings.sourceLanguage == "auto" ? nil : settings.sourceLanguage)
@@ -1270,8 +1336,15 @@ public actor RBTranslationPipelineWorker {
                 }
                 metrics.recordRegionDiagnostics(localizedROI: 1, uncertainRetry: 1)
                 if !enhancedLines.isEmpty {
+                    let needsEnhancedNorm = enhancedLines.contains { line in
+                        if !line.alternativeTexts.isEmpty { return true }
+                        return line.text.contains(where: { $0 == "'" || $0 == "’" })
+                            || line.text.split(whereSeparator: \.isWhitespace).contains { tok in
+                                tok.count >= 5 && tok.dropFirst().contains(where: { $0.isASCII && $0.isUppercase }) && tok.contains(where: \.isLowercase)
+                            }
+                    }
                     let disambiguatedEnhanced: [RBRecognizedLine]
-                    if enhancedLines.contains(where: { !$0.alternativeTexts.isEmpty }) {
+                    if needsEnhancedNorm {
                         let langHint = confirmedSessionSourceLanguage
                             ?? (settings.sourceLanguage == "auto" ? nil : settings.sourceLanguage)
                         disambiguatedEnhanced = await MainActor.run {
@@ -1540,8 +1613,15 @@ public actor RBTranslationPipelineWorker {
                     metrics.recordRegionDiagnostics(localizedROI: 1, uncertainRetry: 1)
 
                     if !refinedOCR.lines.isEmpty {
+                        let needsRefinedNorm = refinedOCR.lines.contains { line in
+                            if !line.alternativeTexts.isEmpty { return true }
+                            return line.text.contains(where: { $0 == "'" || $0 == "’" })
+                                || line.text.split(whereSeparator: \.isWhitespace).contains { tok in
+                                    tok.count >= 5 && tok.dropFirst().contains(where: { $0.isASCII && $0.isUppercase }) && tok.contains(where: \.isLowercase)
+                                }
+                        }
                         let resolvedRefinedLines: [RBRecognizedLine]
-                        if refinedOCR.lines.contains(where: { !$0.alternativeTexts.isEmpty }) {
+                        if needsRefinedNorm {
                             resolvedRefinedLines = await MainActor.run {
                                 RBTranslationVisionEngine.resolveBestLineCandidatesOnMain(
                                     refinedOCR.lines,
@@ -2820,12 +2900,74 @@ public actor RBTranslationPipelineWorker {
         return (result, overrides)
     }
 
+    /// Filters out blocks from a finished in-flight frame whose source ROI has ALREADY closed or
+    /// been replaced in a newer `pendingFrame` captured while OCR/Apple Translation was running,
+    /// so dismissed/scrolled RPG dialogues never flash onto the screen as stale ghosts.
+    private func filterBlocksStillFresh(
+        _ blocks: [RBTranslatedTextBlock],
+        against newerFrame: RBTranslationCapturedFrame
+    ) -> [RBTranslatedTextBlock] {
+        guard !blocks.isEmpty, let committedSig = lastCommittedSignature else {
+            return blocks
+        }
+        let newerSig: RBTranslationChangeDetector.Signature?
+        switch newerFrame.payload {
+        case let .pixelBuffer(pb):
+            newerSig = changeDetector.signature(from: pb, verticallyFlipped: newerFrame.verticallyFlipped)
+        case let .cgImage(img):
+            newerSig = changeDetector.signature(from: img, verticallyFlipped: newerFrame.verticallyFlipped)
+        }
+        guard let newerSig else { return blocks }
+        if newerSig.isUniformDark
+            || newerSig.isLowContrastTransition
+            || RBTranslationChangeDetector.hasMajorSceneShift(previous: committedSig, current: newerSig)
+        {
+            return []
+        }
+        return blocks.filter { block in
+            let luma = RBTranslationChangeDetector.roiLumaRange(
+                in: newerSig,
+                normalizedBox: block.sourceNormalizedBox
+            )
+            if (Int(luma.maxPeak) - Int(luma.minLuma)) < 55 {
+                return false
+            }
+            let rc = RBTranslationChangeDetector.measureROIChange(
+                previous: committedSig,
+                current: newerSig,
+                normalizedBox: block.sourceNormalizedBox
+            )
+            if rc.isIsolatedBottomIndicatorBlink {
+                return true
+            }
+            if rc.meanDiff >= 6.5 {
+                return false
+            }
+            if rc.sampleCount >= 8, Double(rc.changedCells) / Double(rc.sampleCount) >= 0.20 {
+                return false
+            }
+            return true
+        }
+    }
+
     private func drainLoop(startingWith first: RBTranslationCapturedFrame) async {
         var current: RBTranslationCapturedFrame? = first
         while let frame = current {
             if let outcome = await processSingleFrameDetailed(frame) {
                 let settingsSnapshot = currentSettings
-                resultHandler?(outcome.blocks, settingsSnapshot, outcome.notice, frame.forceRefresh)
+                var blocksToPublish = outcome.blocks
+                if !frame.forceRefresh, !blocksToPublish.isEmpty, let queuedNext = pendingFrame {
+                    let fresh = filterBlocksStillFresh(blocksToPublish, against: queuedNext)
+                    if fresh.count != blocksToPublish.count {
+                        blocksToPublish = fresh
+                        let freshIDs = Set(fresh.map(\.stableID))
+                        lockedEntries.removeAll { !freshIDs.contains($0.block.stableID) }
+                        lastActiveROIs = fresh.map(\.sourceNormalizedBox)
+                        _ = stabilizer.update(with: fresh, clearImmediatelyOnEmpty: true, forceReplace: true)
+                        hasVisibleOverlayBlocks = !fresh.isEmpty
+                    }
+                }
+                resultHandler?(blocksToPublish, settingsSnapshot, outcome.notice, frame.forceRefresh)
             }
             current = pendingFrame
             pendingFrame = nil
