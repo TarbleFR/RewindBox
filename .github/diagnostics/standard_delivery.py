@@ -3087,7 +3087,37 @@ def expand_image_patterns(patterns, names):
     return result
 
 
-def images_for_paths(paths, base_images):
+COMMENT_ONLY_C_SUFFIXES = frozenset({'.h', '.hh', '.hpp', '.c', '.cc', '.cpp', '.m', '.mm'})
+
+
+def _is_comment_only_c_diff(path, old_bytes, new_bytes):
+    """True when a C/C++/ObjC file changed only single-line // comment lines at unchanged line numbers."""
+    if PurePosixPath(path).suffix not in COMMENT_ONLY_C_SUFFIXES or old_bytes is None or new_bytes is None:
+        return False
+    try:
+        old_lines = old_bytes.decode('utf-8').splitlines()
+        new_lines = new_bytes.decode('utf-8').splitlines()
+    except UnicodeDecodeError:
+        return False
+    if len(old_lines) != len(new_lines) or old_lines == new_lines:
+        return False
+    tainted = False
+    for index, (old_line, new_line) in enumerate(zip(old_lines, new_lines)):
+        if old_line != new_line:
+            if tainted:
+                return False
+            if index > 0 and old_lines[index - 1].rstrip().endswith('\\'):
+                return False
+            if not (old_line.lstrip().startswith('//') and new_line.lstrip().startswith('//')):
+                return False
+            if old_line.rstrip().endswith('\\') or new_line.rstrip().endswith('\\'):
+                return False
+        elif '/*' in old_line or '*/' in old_line or 'R"' in old_line:
+            tainted = True
+    return True
+
+
+def images_for_paths(paths, base_images, base_reader=None, effective_reader=None):
     """Images whose sources a product path feeds (Dart -> App, package ios -> its framework)."""
     images, unmapped = set(), []
     for path in paths:
@@ -3100,8 +3130,13 @@ def images_for_paths(paths, base_images):
                 images.add(APP)
             # A plugin's ios/Resources are data files copied beside its framework binary, not compiled into it (IPA 768:
             # packages/neo_texture_catalog/ios/Resources/manifest.json.gz alone made the binary a must-change image, which
-            # rightly kept its base payload): reported as unmapped, like Frameworks and Tests
+            # rightly kept its base payload): reported as unmapped, like Frameworks and Tests. Likewise, a same-line-count
+            # // comment-only diff in a C/C++/ObjC header or source file cannot alter compiled code (IPA 950).
             elif parts[2] == 'ios' and not (len(parts) > 3 and parts[3] in ('Frameworks', 'Tests', 'Resources')):
+                if (base_reader is not None and effective_reader is not None
+                        and _is_comment_only_c_diff(path, base_reader(path), effective_reader(path))):
+                    unmapped.append(path)
+                    continue
                 name = PLUGIN_IMAGES.get(plugin, f'Frameworks/{plugin}.framework/{plugin}')
                 if name in base_images:
                     images.add(name)
@@ -3597,7 +3632,8 @@ def freeze(build, dry_run=False, repo=None, root=None):
         if not pin_matches_base:
             blockers.append(f'components.{key}: unchangedFromBase, but the pin file differs from the base delivery pin')
     reviewed_paths = sorted({path for path, entry in tree['effectiveRecords'].items()})
-    derived, unmapped = images_for_paths(reviewed_paths, set(names))
+    base_reader = EffectiveReader(repo, tree['baseEntries'])
+    derived, unmapped = images_for_paths(reviewed_paths, set(names), base_reader.read, reader.read)
     replaced = {}
     for component, image in images['replaced'].items():
         replaced[image] = (pin['core'].get('payloadFingerprint') if component == 'rpcs3' else

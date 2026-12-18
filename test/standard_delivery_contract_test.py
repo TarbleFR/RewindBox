@@ -371,7 +371,10 @@ class ManifestSchema(unittest.TestCase):
         self.assertFalse(set(retained_names) & set(images['mustChange']))
         self.assertTrue(set(images['replaced'].values()) <= set(base) and set(images['mustChange']) <= set(base))
         tree = effective_of_head()
-        derived, _ = sd.images_for_paths(sorted(tree['effectiveRecords']), set(base))
+        base_reader = sd.EffectiveReader(REPO, tree['baseEntries'])
+        eff_reader = sd.EffectiveReader(REPO, tree['effective'])
+        derived, _ = sd.images_for_paths(sorted(tree['effectiveRecords']), set(base),
+                                         base_reader.read, eff_reader.read)
         self.assertLessEqual(set(derived), set(images['mustChange']) | set(images.get('derivedMustChange', [])))
         if manifest['status'] == 'frozen':
             self.assertEqual(images['baseImages'], sorted(base))
@@ -388,6 +391,19 @@ class ManifestSchema(unittest.TestCase):
                        {'A': '1', 'B': '9', 'C': '3', 'Runner': '5', 'D': '6'}):
             with self.assertRaises(ValueError):
                 sd.check_images(actual, base, manifest)
+
+    def test_comment_only_header_diff_does_not_force_must_change(self):
+        path = 'packages/foo/ios/Classes/Bar.h'
+        base_images = {'Frameworks/foo.framework/foo'}
+        old = b'// header line 1\n// old comment\nint f(void);\n'
+        new_comment = b'// header line 1\n// new comment\nint f(void);\n'
+        new_extra_line = b'// header line 1\n// new comment\n// extra\nint f(void);\n'
+        new_code = b'// header line 1\n// old comment\nint g(void);\n'
+        self.assertEqual(sd.images_for_paths([path], base_images, lambda _: old, lambda _: new_comment), ([], [path]))
+        self.assertEqual(sd.images_for_paths([path], base_images, lambda _: old, lambda _: new_extra_line),
+                         (['Frameworks/foo.framework/foo'], []))
+        self.assertEqual(sd.images_for_paths([path], base_images, lambda _: old, lambda _: new_code),
+                         (['Frameworks/foo.framework/foo'], []))
 
 
 class Components(unittest.TestCase):
