@@ -602,58 +602,21 @@ static inline half4 sample_psx_texture_filtered(
         }
     }
 
-    int2 pc = int2(floor(uv));
-    int2 center_i = clamp(pc, uv_min, uv_max);
+    int2 center_i = clamp(int2(floor(uv)), uv_min, uv_max);
     int b_cx = simd_broadcast_first(center_i.x);
     int b_cy = simd_broadcast_first(center_i.y);
     bool same_center = same_meta && simd_all(center_i.x == b_cx && center_i.y == b_cy);
 
     if (filter_mode == 3u) {
-        // 3: Fast SABR — 32x transparent bailout + 5-lane cooperative cross fetch + uniform skip
-        uint c_raw = 0u;
-        bool has_center_raw = false;
+        // 3: Fast SABR — 32x transparent bailout + active quadrant neighbors C, H, V (3 texels vs 5)
         if (fc_alpha_test && same_center) {
+            uint c_raw = 0u;
             if (simd_is_first()) {
                 c_raw = read_vram_texel_raw16(vram16, center_i, tex_meta);
             }
-            c_raw = simd_broadcast_first(c_raw);
-            if (c_raw == 0u) return half4(0.0h);
-            has_center_raw = true;
+            if (simd_broadcast_first(c_raw) == 0u) return half4(0.0h);
         }
-        int b_pcx = simd_broadcast_first(pc.x);
-        int b_pcy = simd_broadcast_first(pc.y);
-        if (same_meta && (sg_size == 32u) && (simd_sum(1u) == 32u) &&
-            simd_all(pc.x == b_pcx && pc.y == b_pcy)) {
-            // Lanes 0..4 fetch the 5-tap cross: 0=(0,0), 1=(-1,0), 2=(+1,0), 3=(0,-1), 4=(0,+1)
-            uint my_raw = 0u;
-            if (sg_lane == 0u) {
-                my_raw = has_center_raw ? c_raw : read_vram_texel_raw16(vram16, center_i, tex_meta);
-            } else if (sg_lane < 5u) {
-                int dx = (sg_lane == 1u) ? -1 : ((sg_lane == 2u) ? 1 : 0);
-                int dy = (sg_lane == 3u) ? -1 : ((sg_lane == 4u) ? 1 : 0);
-                int2 q_uv = clamp(int2(pc.x + dx, pc.y + dy), uv_min, uv_max);
-                my_raw = read_vram_texel_raw16(vram16, q_uv, tex_meta);
-            }
-            uint raw0 = simd_broadcast_first(my_raw);
-            if (raw0 == 0u) return half4(0.0h);
-            if (simd_all(sg_lane >= 5u || my_raw == raw0)) {
-                return decode_abgr1555_8(raw0);
-            }
-            half4 my_c = (sg_lane < 5u) ? decode_abgr1555_8(my_raw) : half4(0.0h);
-            half2 fc = half2(fract(uv)) - 0.5h;
-            half4 C = simd_shuffle(my_c, ushort(0));
-            half4 H = simd_shuffle(my_c, (fc.x < 0.0h) ? ushort(1) : ushort(2));
-            half4 V = simd_shuffle(my_c, (fc.y < 0.0h) ? ushort(3) : ushort(4));
-            if (H.a < 0.1h || V.a < 0.1h) return C;
-            half dHV = color_dist8(H, V);
-            half dCH = color_dist8(C, H);
-            half dCV = color_dist8(C, V);
-            if (dHV < 0.35h && dHV < min(dCH, dCV)) {
-                half edge = saturate((abs(fc.x) + abs(fc.y) - 0.5h) * 4.0h);
-                return half4(mix(C.rgb, 0.5h * (H.rgb + V.rgb), edge), C.a);
-            }
-            return C;
-        }
+        int2 pc = int2(floor(uv));
         half2 fc = half2(fract(uv)) - 0.5h;
         int hx = (fc.x < 0.0h) ? (pc.x - 1) : (pc.x + 1);
         int vy = (fc.y < 0.0h) ? (pc.y - 1) : (pc.y + 1);
@@ -674,74 +637,15 @@ static inline half4 sample_psx_texture_filtered(
     }
 
     if (filter_mode == 4u || filter_mode == 5u) {
-        // 4: xBR / 5: xBRZ — 32x transparent bailout + 2-stage 5+4 cooperative 3x3 SIMD fetch
-        // + instant uniform 5-tap cross / 3x3 early-out (0.156 reads/frag on uniform areas!)
-        uint c_raw = 0u;
-        bool has_center_raw = false;
+        // 4: xBR / 5: xBRZ — 32x transparent bailout + 4-6 active texels vs 9
         if (fc_alpha_test && same_center) {
+            uint c_raw = 0u;
             if (simd_is_first()) {
                 c_raw = read_vram_texel_raw16(vram16, center_i, tex_meta);
             }
-            c_raw = simd_broadcast_first(c_raw);
-            if (c_raw == 0u) return half4(0.0h);
-            has_center_raw = true;
+            if (simd_broadcast_first(c_raw) == 0u) return half4(0.0h);
         }
-        int b_pcx = simd_broadcast_first(pc.x);
-        int b_pcy = simd_broadcast_first(pc.y);
-        if (same_meta && (sg_size == 32u) && (simd_sum(1u) == 32u) &&
-            simd_all(pc.x == b_pcx && pc.y == b_pcy)) {
-            // Stage 1: lanes 0..4 fetch the 5-tap cross: 0=E(0,0), 1=D(-1,0), 2=F(+1,0), 3=B(0,-1), 4=H(0,+1)
-            uint my_raw = 0u;
-            if (sg_lane == 0u) {
-                my_raw = has_center_raw ? c_raw : read_vram_texel_raw16(vram16, center_i, tex_meta);
-            } else if (sg_lane < 5u) {
-                int dx = (sg_lane == 1u) ? -1 : ((sg_lane == 2u) ? 1 : 0);
-                int dy = (sg_lane == 3u) ? -1 : ((sg_lane == 4u) ? 1 : 0);
-                int2 q_uv = clamp(int2(pc.x + dx, pc.y + dy), uv_min, uv_max);
-                my_raw = read_vram_texel_raw16(vram16, q_uv, tex_meta);
-            }
-            uint rawE = simd_broadcast_first(my_raw);
-            if (rawE == 0u) return half4(0.0h);
-            // If all 5 cross texels match E, dEH == dEV == 0 <= 0.15h for every quadrant -> exact E!
-            if (simd_all(sg_lane >= 5u || my_raw == rawE)) {
-                return decode_abgr1555_8(rawE);
-            }
-            // Stage 2: lanes 5..8 fetch the 4 diagonal corners: 5=(-1,-1), 6=(+1,-1), 7=(-1,+1), 8=(+1,+1)
-            if (sg_lane >= 5u && sg_lane < 9u) {
-                int dx = ((sg_lane & 1u) != 0u) ? -1 : 1;
-                int dy = (sg_lane >= 7u) ? 1 : -1;
-                int2 q_uv = clamp(int2(pc.x + dx, pc.y + dy), uv_min, uv_max);
-                my_raw = read_vram_texel_raw16(vram16, q_uv, tex_meta);
-            }
-            half4 my_c = (sg_lane < 9u) ? decode_abgr1555_8(my_raw) : half4(0.0h);
-            half2 fc = half2(fract(uv));
-            bool right = (fc.x >= 0.5h);
-            bool down  = (fc.y >= 0.5h);
-            half4 E  = simd_shuffle(my_c, ushort(0));
-            half4 nH = simd_shuffle(my_c, right ? ushort(2) : ushort(1));
-            half4 oH = simd_shuffle(my_c, right ? ushort(1) : ushort(2));
-            half4 nV = simd_shuffle(my_c, down  ? ushort(4) : ushort(3));
-            half4 oV = simd_shuffle(my_c, down  ? ushort(3) : ushort(4));
-            half4 nD = simd_shuffle(my_c, ushort(5u + (down ? 2u : 0u) + (right ? 1u : 0u)));
-            if (nH.a < 0.1h || nV.a < 0.1h) return E;
-
-            half dHV = color_dist8(nH, nV);
-            half dEH = color_dist8(E, nH);
-            half dEV = color_dist8(E, nV);
-            if (dHV >= 0.45h || (dEH <= 0.15h && dEV <= 0.15h)) {
-                return E;
-            }
-
-            half sharp = (filter_mode == 5u) ? 6.0h : 3.5h;
-            if (color_dist8(E, oH) + color_dist8(E, oV) < color_dist8(nH, nD) + color_dist8(nV, nD) + 0.6h) {
-                half2 q = half2(right ? (fc.x - 0.5h) : (0.5h - fc.x),
-                                down  ? (fc.y - 0.5h) : (0.5h - fc.y));
-                half w = saturate((q.x + q.y - 0.5h) * sharp + 0.5h);
-                half3 target = (dEH < dEV) ? nH.rgb : nV.rgb;
-                return half4(mix(E.rgb, target, w), E.a);
-            }
-            return E;
-        }
+        int2 pc = int2(floor(uv));
         half2 fc = half2(fract(uv));
         bool right = (fc.x >= 0.5h);
         bool down  = (fc.y >= 0.5h);
