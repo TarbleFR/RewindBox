@@ -55,11 +55,52 @@ def emit(destination):
             "candidate_recipe_sha256": AFTER, "frozen_recipe_modified": False}
 
 
+FFMPEG_VERSION = "8.1.1"
+FFMPEG_SHA256 = "b6863adde98898f42602017462871b5f6333e65aec803fdd7a6308639c52edf3"
+FFMPEG_REQUIRED_LIBS = ("avformat", "avcodec", "swscale", "swresample", "avutil")
+
+
+def _ffmpeg_tree_ready(root: Path) -> bool:
+    return (
+        (root / "include/libavutil/ffversion.h").is_file()
+        and all((root / "lib" / f"lib{lib}.a").is_file() and (root / "lib" / f"lib{lib}.a").stat().st_size > 0
+                for lib in FFMPEG_REQUIRED_LIBS)
+    )
+
+
+def stage_ffmpeg_cache(cache_dir: Path, work: Path) -> bool:
+    """Copy a previously built pinned FFmpeg iOS arm64 tree into WORK_ROOT/deps if complete."""
+    if not _ffmpeg_tree_ready(cache_dir):
+        return False
+    target = work / "deps" / f"ffmpeg-{FFMPEG_VERSION}-ios-arm64"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(cache_dir, target, symlinks=True)
+    return True
+
+
+def populate_ffmpeg_cache(work: Path, cache_dir: Path) -> bool:
+    """Persist a freshly built pinned FFmpeg iOS arm64 tree for later CI runs."""
+    built = work / "deps" / f"ffmpeg-{FFMPEG_VERSION}-ios-arm64"
+    if not _ffmpeg_tree_ready(built) or _ffmpeg_tree_ready(cache_dir):
+        return False
+    cache_dir.parent.mkdir(parents=True, exist_ok=True)
+    staging = cache_dir.parent / f".{cache_dir.name}.staging-{os.getpid()}"
+    if staging.exists():
+        shutil.rmtree(staging)
+    shutil.copytree(built, staging, symlinks=True)
+    if cache_dir.exists():
+        shutil.rmtree(cache_dir)
+    staging.replace(cache_dir)
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--proof", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--work-root", type=Path)
+    parser.add_argument("--ffmpeg-cache", type=Path,
+                        help="Optional external cache directory for the pinned FFmpeg iOS arm64 static prefix")
     parser.add_argument("--recipe-output", type=Path,
                         default=ROOT / "build/rpcs3-core-diagnostics/core610-recipe.sh")
     parser.add_argument("--materialize-only", action="store_true")
@@ -73,6 +114,9 @@ def main():
     proof, output, work = args.proof.resolve(), args.output.resolve(), args.work_root.resolve()
     if output.exists() or work.exists() or output == work or output in work.parents or work in output.parents:
         raise ValueError("Core output/work must be separate new dedicated directories")
+    ffmpeg_cache = args.ffmpeg_cache.resolve() if args.ffmpeg_cache else None
+    if ffmpeg_cache and (ffmpeg_cache in (work, output) or work in ffmpeg_cache.parents or output in ffmpeg_cache.parents):
+        raise ValueError("FFmpeg cache directory must be outside Core work and output directories")
     gate = ROOT / ".github/diagnostics/rpcs3_core610.py"
     subprocess.run([sys.executable, str(gate), "--verify-package", str(proof)], cwd=ROOT, check=True)
     data = json.loads(proof.read_text())
@@ -82,6 +126,8 @@ def main():
     work.mkdir(parents=True)
     staged = work / "moltenvk-1.4.2-compile-qos"
     shutil.copytree(data["dependency"]["package_root"], staged, symlinks=False)
+    if ffmpeg_cache and stage_ffmpeg_cache(ffmpeg_cache, work):
+        print(f"INFO: staged cached FFmpeg {FFMPEG_VERSION} iOS arm64 prefix from {ffmpeg_cache}")
     data["staged_package_root"] = str(staged)
     proof.write_text(json.dumps(data, indent=2) + "\n")
     subprocess.run([sys.executable, str(gate), "--verify-package", str(proof)], cwd=ROOT, check=True)
@@ -89,8 +135,8 @@ def main():
                RPCS3_REPOSITORY="https://github.com/XITRIX/rpcs3.git",
                RPCS3_COMMIT="22f1152783cef1f7e04af7b1c895173e28fd5b03", RPCS3_IOS_ABI="30",
                IOS_DEPLOYMENT_TARGET="16.3", MOLTENVK_VERSION="1.4.2",
-               FFMPEG_VERSION="8.1.1",
-               FFMPEG_SHA256="b6863adde98898f42602017462871b5f6333e65aec803fdd7a6308639c52edf3",
+               FFMPEG_VERSION=FFMPEG_VERSION,
+               FFMPEG_SHA256=FFMPEG_SHA256,
                RPCS3_MVK_CANDIDATE_PROOF=str(proof),
                RPCS3_MVK_CANDIDATE_PACKAGE=str(staged))
     proof.parent.mkdir(parents=True, exist_ok=True)
@@ -107,6 +153,8 @@ def main():
         code = process.wait()
     if code:
         raise RuntimeError(f"candidate Core build failed with exit code {code}; original recipe remains unchanged")
+    if ffmpeg_cache and populate_ffmpeg_cache(work, ffmpeg_cache):
+        print(f"INFO: saved built FFmpeg {FFMPEG_VERSION} iOS arm64 prefix into {ffmpeg_cache}")
     data["compiled_source_root"] = str(work / "rpcs3")
     data["build_root"] = str(work / "build")
     data["build_recipe"] = receipt

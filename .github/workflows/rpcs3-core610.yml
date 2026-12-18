@@ -71,6 +71,7 @@ concurrency:
   cancel-in-progress: false
 env:
   HOMEBREW_NO_AUTO_UPDATE: '1'
+  CCACHE_MAXSIZE: '6G'
 jobs:
   core:
     if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[rpcs3-core-build]') }}
@@ -110,6 +111,20 @@ jobs:
           path: ~/Library/Caches/ccache
           key: rpcs3-mvk-cache-arm64-xcode26.3-llvm22-${{ hashFiles('build-utils/build_rpcs3_embedded_core.sh','build-utils/rpcs3/llvm-aarch64-ghc-emergency-spill.patch') }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: rpcs3-mvk-cache-arm64-xcode26.3-llvm22-${{ hashFiles('build-utils/build_rpcs3_embedded_core.sh','build-utils/rpcs3/llvm-aarch64-ghc-emergency-spill.patch') }}-
+      - name: Restore Homebrew download cache
+        id: homebrew-cache
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: ~/Library/Caches/Homebrew/downloads
+          key: rpcs3-brew-downloads-macos15-llvm22-v1
+      - name: Restore pinned FFmpeg iOS arm64 cache
+        id: ffmpeg-cache
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/rpcs3-ffmpeg-8.1.1-ios-arm64
+          key: rpcs3-ffmpeg-8.1.1-ios-arm64-xcode26.3-llvm22-${{ hashFiles('build-utils/build_rpcs3_embedded_core.sh') }}-b6863adde98898f42
       - name: Authenticate the Core ${{ steps.core-build.outputs.build }} source closure and the native dependency
         shell: bash
         env:
@@ -120,7 +135,7 @@ jobs:
           set -euo pipefail
           mkdir -p build/rpcs3-core-diagnostics
           git diff --check
-          for formula in ccache ninja cmake llvm@22 ffmpeg; do
+          for formula in ccache ninja cmake llvm@22; do
             brew list --versions "$formula" >/dev/null 2>&1 || brew install "$formula"
           done
           SOURCE="$RUNNER_TEMP/rpcs3-core-source-preflight"
@@ -160,6 +175,7 @@ jobs:
               --proof "$PWD/build/rpcs3-core-diagnostics/core610-proof.json" \
               --output "$PWD/dist/rpcs3" \
               --work-root "$RUNNER_TEMP/neostation-rpcs3-embedded" \
+              --ffmpeg-cache "$RUNNER_TEMP/rpcs3-ffmpeg-8.1.1-ios-arm64" \
               2>&1 | tee build/rpcs3-core-diagnostics/core-driver.log
       - name: Verify the actual binary and write its Core ${{ steps.core-build.outputs.build }} identity
         shell: bash
@@ -262,6 +278,20 @@ jobs:
         with:
           path: ~/Library/Caches/ccache
           key: rpcs3-mvk-cache-arm64-xcode26.3-llvm22-${{ hashFiles('build-utils/build_rpcs3_embedded_core.sh','build-utils/rpcs3/llvm-aarch64-ghc-emergency-spill.patch') }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Preserve Homebrew download cache
+        if: always() && steps.homebrew-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ~/Library/Caches/Homebrew/downloads
+          key: rpcs3-brew-downloads-macos15-llvm22-v1
+      - name: Preserve pinned FFmpeg iOS arm64 cache
+        if: success() && steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/rpcs3-ffmpeg-8.1.1-ios-arm64
+          key: rpcs3-ffmpeg-8.1.1-ios-arm64-xcode26.3-llvm22-${{ hashFiles('build-utils/build_rpcs3_embedded_core.sh') }}-b6863adde98898f42
       - name: Preserve real diagnostics including partial failures
         if: always()
         uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
