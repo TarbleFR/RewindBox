@@ -656,8 +656,22 @@ struct DeviceContext {
     id pendingPreloadEnc4 = nil;      // id<MTL4ComputeCommandEncoder>
     id renderEnc4 = nil;              // id<MTL4RenderCommandEncoder>
     id computeEnc4 = nil;             // id<MTL4ComputeCommandEncoder> (unified compute + blit)
-    uint32_t m4DirtyQueueStages = 0u;
+    uint32_t m4CommittedDirtyStages = 0u;
+    uint32_t m4ActiveDirtyStages = 0u;
+    uint32_t m4PendingQueueAfterForBlit = 0u;
+    uint32_t m4PendingQueueAfterForDispatch = 0u;
     uint32_t m4ComputeEncDirtyStages = 0u;
+    uint32_t m4ComputeEncExplicitBarrierAfter = 0u;
+    bool m4ComputeEncHadDispatch = false;
+    bool m4ComputeEncHadBlit = false;
+    bool m4RenderEncHadDraw = false;
+    bool m4RenderEncPendingVertexBarrier = false;
+    bool m4PreloadQueueBarrierEmitted = false;
+    uint64_t m4ActiveWaitTickBeforeCommit = 0ull;
+    std::unordered_set<const void *> m4ComputeBlitWrittenTargets;
+    std::unordered_set<const void *> m4ComputeBlitReadTargets;
+    std::unordered_set<const void *> m4PreloadBlitWrittenTargets;
+    std::unordered_set<const void *> m4PreloadBlitReadTargets;
     std::atomic<uint64_t> m4TimelineSeq{0};
     std::atomic<uint64_t> m4CompletedTick{0};
     uint64_t lastSubmittedM4Tick = 0ull;
@@ -878,8 +892,9 @@ id OpenRenderEncoderFromM3DescLocked(
     DeviceContext *ctx,
     MTLRenderPassDescriptor *rp,
     bool useVisibilityBuffer,
-    bool persistentPass);
-void EndOneShotRenderEncoderLocked(DeviceContext *ctx, id enc);
+    bool persistentPass,
+    bool clearOnlyPass = false);
+void EndOneShotRenderEncoderLocked(DeviceContext *ctx, id enc, bool clearOnlyPass = false);
 rbx_metal_status_t CommitMetal4PresentLocked(
     DeviceContext *ctx,
     id<CAMetalDrawable> drawable,

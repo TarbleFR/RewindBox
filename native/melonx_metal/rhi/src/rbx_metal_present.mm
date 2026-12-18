@@ -287,17 +287,11 @@ void EncodeMetalFxSpatialIfEligibleLocked(
 #if RBX_HAS_METAL4_SDK
         if (isMetal4Cmd) {
             if (@available(iOS 26.0, macOS 26.0, *)) {
-                id<MTL4CommandBuffer> cb4 = (id<MTL4CommandBuffer>)cmdObj;
-                if (ctx->m4DirtyQueueStages != 0u) {
-                    id<MTL4ComputeCommandEncoder> barEnc = [cb4 computeCommandEncoder];
-                    if (barEnc) {
-                        [barEnc barrierAfterQueueStages:MTLStageAll
-                                           beforeStages:MTLStageDispatch
-                                      visibilityOptions:MTL4VisibilityOptionDevice];
-                        [barEnc endEncoding];
-                        ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
-                        ctx->m4DirtyQueueStages = 0u;
-                    }
+                // Synchronize prior committed scene/preload work via queue-level event wait
+                // instead of opening an empty compute encoder with zero GPU commands.
+                uint64_t priorTick = std::max(ctx->lastSubmittedM4Tick, ctx->lastPreloadM4Tick);
+                if (priorTick > 0ull) {
+                    ctx->m4ActiveWaitTickBeforeCommit = std::max(ctx->m4ActiveWaitTickBeforeCommit, priorTick);
                 }
             }
         }
@@ -310,7 +304,7 @@ void EncodeMetalFxSpatialIfEligibleLocked(
         ((void (*)(id, SEL, id))objc_msgSend)(scaler, NSSelectorFromString(@"encodeToCommandBuffer:"), cmdObj);
         ((void (*)(id, SEL, id<MTLTexture>))objc_msgSend)(scaler, NSSelectorFromString(@"setColorTexture:"), nil);
         if (isMetal4Cmd) {
-            ctx->m4DirtyQueueStages |= rbx_metal::kM4StageDispatch;
+            ctx->m4ActiveDirtyStages |= rbx_metal::kM4StageDispatch;
         }
         srcTex = ctx->metalFxOutTex;
         srcRect[0] = 0.0f;

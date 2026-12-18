@@ -108,24 +108,41 @@ void CommitResidencyIfNeededLocked(DeviceContext *ctx, bool forceCommit) {
 void EndActiveEncodersLocked(DeviceContext *ctx) {
     bool hadEncoder = (ctx->renderEnc != nil || ctx->computeEnc != nil || ctx->blitEnc != nil ||
                        ctx->renderEnc4 != nil || ctx->computeEnc4 != nil);
+    bool hadRender = (ctx->renderEnc != nil || ctx->renderEnc4 != nil ||
+                      ctx->activeRenderWidth != 0u || ctx->boundRenderPso != nil);
+    bool hadCompute = (ctx->computeEnc != nil || ctx->computeEnc4 != nil ||
+                       ctx->boundComputePso != nil || ctx->boundComputeBufMask != 0u);
 #if RBX_HAS_METAL4_SDK
     if (@available(iOS 26.0, macOS 26.0, *)) {
         if (ctx->renderEnc4) {
             [(id<MTL4RenderCommandEncoder>)ctx->renderEnc4 endEncoding];
             ctx->renderEnc4 = nil;
-            ctx->m4DirtyQueueStages |= (kM4StageVertex | kM4StageFragment);
+            ctx->m4ActiveDirtyStages |= ctx->m4RenderEncHadDraw
+                ? (kM4StageVertex | kM4StageFragment)
+                : kM4StageFragment;
+            ctx->m4RenderEncHadDraw = false;
+            ctx->m4RenderEncPendingVertexBarrier = false;
         }
         if (ctx->computeEnc4) {
             [(id<MTL4ComputeCommandEncoder>)ctx->computeEnc4 endEncoding];
             ctx->computeEnc4 = nil;
-            if (ctx->m4ComputeEncDirtyStages != 0u) {
-                ctx->m4DirtyQueueStages |= ctx->m4ComputeEncDirtyStages;
+            if (ctx->m4ComputeEncHadBlit) {
+                ctx->m4ActiveDirtyStages |= kM4StageBlit;
             }
+            if (ctx->m4ComputeEncHadDispatch) {
+                ctx->m4ActiveDirtyStages |= kM4StageDispatch;
+            }
+            ctx->m4PendingQueueAfterForBlit = 0u;
+            ctx->m4PendingQueueAfterForDispatch = 0u;
             ctx->m4ComputeEncDirtyStages = 0u;
+            ctx->m4ComputeEncExplicitBarrierAfter = 0u;
+            ctx->m4ComputeEncHadDispatch = false;
+            ctx->m4ComputeEncHadBlit = false;
+            ctx->m4ComputeBlitWrittenTargets.clear();
+            ctx->m4ComputeBlitReadTargets.clear();
         }
     }
 #endif
-    bool hadRender = (ctx->renderEnc != nil || ctx->activeRenderWidth != 0u || ctx->boundRenderPso != nil);
     if (ctx->renderEnc) {
         [ctx->renderEnc endEncoding];
         ctx->renderEnc = nil;
@@ -165,7 +182,6 @@ void EndActiveEncodersLocked(DeviceContext *ctx) {
             ctx->activeRenderBindlessDirtyFallbacks[st].clear();
         }
     }
-    bool hadCompute = (ctx->computeEnc != nil || ctx->boundComputePso != nil || ctx->boundComputeBufMask != 0u);
     if (ctx->computeEnc) {
         [ctx->computeEnc endEncoding];
         ctx->computeEnc = nil;
@@ -803,6 +819,9 @@ void Metal4WaitTickUnlocked(std::unique_lock<std::mutex> &lk, DeviceContext *ctx
             }
         }
         lk.lock();
+        if (Metal4CompletedTickLocked(ctx) >= ctx->m4TimelineSeq.load(std::memory_order_acquire)) {
+            ctx->m4CommittedDirtyStages = 0u;
+        }
     }
 #else
     (void)lk;
@@ -828,6 +847,28 @@ void Metal4WaitIdleUnlocked(std::unique_lock<std::mutex> &lk, DeviceContext *ctx
         ctx->lastPreloadM4Tick = 0ull;
         ctx->lastPreloadCmdTag = 0ull;
     }
+}
+
+static void ResetMetal4BarrierTrackingLocked(DeviceContext *ctx, bool clearCommitted) {
+    if (!ctx) return;
+    if (clearCommitted) {
+        ctx->m4CommittedDirtyStages = 0u;
+    }
+    ctx->m4ActiveDirtyStages = 0u;
+    ctx->m4PendingQueueAfterForBlit = 0u;
+    ctx->m4PendingQueueAfterForDispatch = 0u;
+    ctx->m4ComputeEncDirtyStages = 0u;
+    ctx->m4ComputeEncExplicitBarrierAfter = 0u;
+    ctx->m4ComputeEncHadDispatch = false;
+    ctx->m4ComputeEncHadBlit = false;
+    ctx->m4RenderEncHadDraw = false;
+    ctx->m4RenderEncPendingVertexBarrier = false;
+    ctx->m4PreloadQueueBarrierEmitted = false;
+    ctx->m4ActiveWaitTickBeforeCommit = 0ull;
+    ctx->m4ComputeBlitWrittenTargets.clear();
+    ctx->m4ComputeBlitReadTargets.clear();
+    ctx->m4PreloadBlitWrittenTargets.clear();
+    ctx->m4PreloadBlitReadTargets.clear();
 }
 
 bool InitMetal4RuntimeLocked(DeviceContext *ctx) {
@@ -918,8 +959,7 @@ bool InitMetal4RuntimeLocked(DeviceContext *ctx) {
             ctx->pendingPreloadEnc4 = nil;
             ctx->renderEnc4 = nil;
             ctx->computeEnc4 = nil;
-            ctx->m4DirtyQueueStages = 0u;
-            ctx->m4ComputeEncDirtyStages = 0u;
+            ResetMetal4BarrierTrackingLocked(ctx, /*clearCommitted=*/true);
             ctx->m4TimelineSeq.store(0ull, std::memory_order_release);
             ctx->lastSubmittedM4Tick = 0ull;
             ctx->lastPreloadM4Tick = 0ull;
@@ -999,6 +1039,7 @@ void DiscardActiveMetal4CmdsLocked(DeviceContext *ctx) {
             ctx->activeM4Slot = -1;
         }
         ctx->activeCmd4 = nil;
+        ResetMetal4BarrierTrackingLocked(ctx, /*clearCommitted=*/false);
     }
 #endif
 }
@@ -1041,8 +1082,7 @@ void ShutdownMetal4RuntimeLocked(DeviceContext *ctx) {
     ctx->queue4 = nil;
     ctx->lastSubmittedM4Tick = 0ull;
     ctx->lastPreloadM4Tick = 0ull;
-    ctx->m4DirtyQueueStages = 0u;
-    ctx->m4ComputeEncDirtyStages = 0u;
+    ResetMetal4BarrierTrackingLocked(ctx, /*clearCommitted=*/true);
 }
 
 static bool AcquireMetal4SlotLocked(DeviceContext *ctx, int *outSlot, id *outCb4) {
@@ -1108,7 +1148,8 @@ static rbx_metal_status_t CommitActiveOrSlotM4Locked(
     dispatch_semaphore_t frameSem,
     bool &acquiredFrameSem,
     const char *origin,
-    uint64_t *outM4Tick) {
+    uint64_t *outM4Tick,
+    uint64_t waitBeforeCommitTick = 0ull) {
     if (outM4Tick) *outM4Tick = 0ull;
 #if RBX_HAS_METAL4_SDK
     if (!ctx || !ctx->queue4 || !cb4Raw || slotIdx < 0 || slotIdx >= kMetal4SlotCount) {
@@ -1131,6 +1172,9 @@ static rbx_metal_status_t CommitActiveOrSlotM4Locked(
         }
 
         id<MTL4CommandQueue> q4 = (id<MTL4CommandQueue>)ctx->queue4;
+        if (waitBeforeCommitTick > 0ull && ctx->timelineEvent4) {
+            [q4 waitForEvent:(id<MTLSharedEvent>)ctx->timelineEvent4 value:waitBeforeCommitTick];
+        }
         if (drawable) {
             [q4 waitForDrawable:drawable];
         }
@@ -1183,7 +1227,7 @@ static rbx_metal_status_t CommitActiveOrSlotM4Locked(
 #else
     (void)ctx; (void)slotIdx; (void)cb4Raw; (void)cmdSeq; (void)signalVal;
     (void)preloadTag; (void)drawable; (void)targetPresentNs;
-    (void)frameSem; (void)acquiredFrameSem; (void)origin;
+    (void)frameSem; (void)acquiredFrameSem; (void)origin; (void)waitBeforeCommitTick;
 #endif
     return RBX_METAL_ERR_UNSUPPORTED;
 }
@@ -1208,6 +1252,18 @@ bool EnsureActiveCommandBufferLocked(DeviceContext *ctx) {
 }
 
 #if RBX_HAS_METAL4_SDK
+static inline const void *TextureRootKeyLocked(id<MTLTexture> tex) {
+    if (!tex) return nullptr;
+    id<MTLTexture> root = tex;
+    while (id<MTLTexture> parent = [root parentTexture]) {
+        root = parent;
+    }
+    if (id<MTLBuffer> backing = [root buffer]) {
+        return (__bridge const void *)backing;
+    }
+    return (__bridge const void *)root;
+}
+
 id<MTL4ComputeCommandEncoder> EnsureM4ComputeEncoderLocked(DeviceContext *ctx) API_AVAILABLE(ios(26.0), macos(26.0)) {
     if (!ctx || !ctx->useMetal4Commands) return nil;
     if (ctx->computeEnc4) return (id<MTL4ComputeCommandEncoder>)ctx->computeEnc4;
@@ -1218,71 +1274,161 @@ id<MTL4ComputeCommandEncoder> EnsureM4ComputeEncoderLocked(DeviceContext *ctx) A
     if (ctx->csArgTable4) {
         [enc4 setArgumentTable:(id<MTL4ArgumentTable>)ctx->csArgTable4];
     }
-    if (ctx->m4DirtyQueueStages != 0u) {
-        [enc4 barrierAfterQueueStages:ToMTLStages(ctx->m4DirtyQueueStages)
-                         beforeStages:(MTLStageDispatch | MTLStageBlit)
-                    visibilityOptions:MTL4VisibilityOptionDevice];
-        ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
-        ctx->m4DirtyQueueStages = 0u;
-    }
+    uint32_t priorStages = ctx->m4CommittedDirtyStages | ctx->m4ActiveDirtyStages;
+    ctx->m4PendingQueueAfterForBlit = priorStages;
+    ctx->m4PendingQueueAfterForDispatch = priorStages;
     ctx->computeEnc4 = enc4;
     ctx->m4ComputeEncDirtyStages = 0u;
+    ctx->m4ComputeEncExplicitBarrierAfter = 0u;
+    ctx->m4ComputeEncHadDispatch = false;
+    ctx->m4ComputeEncHadBlit = false;
+    ctx->m4ComputeBlitWrittenTargets.clear();
+    ctx->m4ComputeBlitReadTargets.clear();
     ctx->computeEncEpoch++;
     return enc4;
 }
 
-static id<MTL4ComputeCommandEncoder> PrepareM4BlitEncoderLocked(DeviceContext *ctx, bool preload) API_AVAILABLE(ios(26.0), macos(26.0)) {
+static id<MTL4ComputeCommandEncoder> PrepareM4BlitEncoderLocked(
+    DeviceContext *ctx,
+    bool preload,
+    const void *srcKey,
+    const void *dstKey) API_AVAILABLE(ios(26.0), macos(26.0)) {
     if (!ctx || !ctx->useMetal4Commands) return nil;
     if (preload) {
         if (ctx->uploadRingActive) {
             ctx->uploadRingActivePreloadTag = std::max(ctx->uploadRingActivePreloadTag, ctx->pendingPreloadTag);
         }
-        if (ctx->pendingPreloadEnc4) {
-            return (id<MTL4ComputeCommandEncoder>)ctx->pendingPreloadEnc4;
+        id<MTL4ComputeCommandEncoder> enc4 = (id<MTL4ComputeCommandEncoder>)ctx->pendingPreloadEnc4;
+        if (!enc4) {
+            if (!ctx->pendingPreloadCmd4) {
+                int slotIdx = -1;
+                id cb4 = nil;
+                if (!AcquireMetal4SlotLocked(ctx, &slotIdx, &cb4)) return nil;
+                ctx->preloadM4Slot = slotIdx;
+                ctx->pendingPreloadCmd4 = cb4;
+            }
+            enc4 = [(id<MTL4CommandBuffer>)ctx->pendingPreloadCmd4 computeCommandEncoder];
+            if (!enc4) return nil;
+            ctx->pendingPreloadEnc4 = enc4;
+            ctx->m4PreloadQueueBarrierEmitted = false;
+            ctx->m4PreloadBlitWrittenTargets.clear();
+            ctx->m4PreloadBlitReadTargets.clear();
         }
-        if (!ctx->pendingPreloadCmd4) {
-            int slotIdx = -1;
-            id cb4 = nil;
-            if (!AcquireMetal4SlotLocked(ctx, &slotIdx, &cb4)) return nil;
-            ctx->preloadM4Slot = slotIdx;
-            ctx->pendingPreloadCmd4 = cb4;
+        if (!ctx->m4PreloadQueueBarrierEmitted) {
+            // pendingPreloadCmd4 executes BEFORE activeCmd4, so synchronize only against
+            // already-committed queue stages (never activeCmd4's uncommitted stages).
+            if (ctx->m4CommittedDirtyStages != 0u) {
+                [enc4 barrierAfterQueueStages:ToMTLStages(ctx->m4CommittedDirtyStages)
+                                 beforeStages:MTLStageBlit
+                            visibilityOptions:MTL4VisibilityOptionDevice];
+                ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
+            }
+            ctx->m4PreloadQueueBarrierEmitted = true;
         }
-        id<MTL4ComputeCommandEncoder> enc4 = [(id<MTL4CommandBuffer>)ctx->pendingPreloadCmd4 computeCommandEncoder];
-        if (!enc4) return nil;
-        if (ctx->m4DirtyQueueStages != 0u) {
-            [enc4 barrierAfterQueueStages:ToMTLStages(ctx->m4DirtyQueueStages)
-                             beforeStages:MTLStageBlit
-                        visibilityOptions:MTL4VisibilityOptionDevice];
-            ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
+        bool hasPriorPreloadBlit = !ctx->m4PreloadBlitWrittenTargets.empty() || !ctx->m4PreloadBlitReadTargets.empty();
+        if (hasPriorPreloadBlit) {
+            bool hazard = (dstKey == nullptr) ||
+                          (srcKey != nullptr && ctx->m4PreloadBlitWrittenTargets.count(srcKey) > 0u) ||
+                          (dstKey != nullptr && (ctx->m4PreloadBlitWrittenTargets.count(dstKey) > 0u ||
+                                                 ctx->m4PreloadBlitReadTargets.count(dstKey) > 0u)) ||
+                          ctx->m4PreloadBlitWrittenTargets.size() >= 256u ||
+                          ctx->m4PreloadBlitReadTargets.size() >= 256u;
+            if (hazard) {
+                [enc4 barrierAfterEncoderStages:MTLStageBlit
+                            beforeEncoderStages:MTLStageBlit
+                              visibilityOptions:MTL4VisibilityOptionDevice];
+                ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
+                ctx->m4PreloadBlitWrittenTargets.clear();
+                ctx->m4PreloadBlitReadTargets.clear();
+            }
         }
-        ctx->pendingPreloadEnc4 = enc4;
+        if (srcKey) ctx->m4PreloadBlitReadTargets.insert(srcKey);
+        if (dstKey) ctx->m4PreloadBlitWrittenTargets.insert(dstKey);
         return enc4;
     }
     id<MTL4ComputeCommandEncoder> enc4 = EnsureM4ComputeEncoderLocked(ctx);
     if (!enc4) return nil;
-    if (ctx->m4ComputeEncDirtyStages != 0u) {
-        [enc4 barrierAfterEncoderStages:ToMTLStages(ctx->m4ComputeEncDirtyStages)
+    if (ctx->m4PendingQueueAfterForBlit != 0u) {
+        uint32_t waited = ctx->m4PendingQueueAfterForBlit;
+        [enc4 barrierAfterQueueStages:ToMTLStages(waited)
+                         beforeStages:MTLStageBlit
+                    visibilityOptions:MTL4VisibilityOptionDevice];
+        ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
+        ctx->m4CommittedDirtyStages &= ~waited;
+        ctx->m4ActiveDirtyStages &= ~waited;
+        ctx->m4PendingQueueAfterForBlit = 0u;
+    }
+    uint32_t intraAfter = ctx->m4ComputeEncExplicitBarrierAfter;
+    if ((ctx->m4ComputeEncDirtyStages & kM4StageDispatch) != 0u) {
+        intraAfter |= kM4StageDispatch;
+    }
+    if ((ctx->m4ComputeEncDirtyStages & kM4StageBlit) != 0u) {
+        bool blitHazard = (dstKey == nullptr) ||
+                          (srcKey != nullptr && ctx->m4ComputeBlitWrittenTargets.count(srcKey) > 0u) ||
+                          (dstKey != nullptr && (ctx->m4ComputeBlitWrittenTargets.count(dstKey) > 0u ||
+                                                 ctx->m4ComputeBlitReadTargets.count(dstKey) > 0u)) ||
+                          ctx->m4ComputeBlitWrittenTargets.size() >= 256u ||
+                          ctx->m4ComputeBlitReadTargets.size() >= 256u;
+        if (blitHazard) {
+            intraAfter |= kM4StageBlit;
+        }
+    }
+    if (intraAfter != 0u) {
+        [enc4 barrierAfterEncoderStages:ToMTLStages(intraAfter)
                     beforeEncoderStages:MTLStageBlit
                       visibilityOptions:MTL4VisibilityOptionDevice];
         ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
-        ctx->m4ComputeEncDirtyStages = 0u;
+        ctx->m4ComputeEncDirtyStages &= ~intraAfter;
+        ctx->m4ComputeEncExplicitBarrierAfter = 0u;
+        if ((intraAfter & kM4StageBlit) != 0u) {
+            ctx->m4ComputeBlitWrittenTargets.clear();
+            ctx->m4ComputeBlitReadTargets.clear();
+        }
     }
+    if (srcKey) ctx->m4ComputeBlitReadTargets.insert(srcKey);
+    if (dstKey) ctx->m4ComputeBlitWrittenTargets.insert(dstKey);
     ctx->m4ComputeEncDirtyStages |= kM4StageBlit;
-    ctx->m4DirtyQueueStages |= kM4StageBlit;
+    ctx->m4ComputeEncHadBlit = true;
     return enc4;
 }
 
 void PrepareM4ComputeDispatchBarrierLocked(DeviceContext *ctx, id<MTL4ComputeCommandEncoder> enc4) API_AVAILABLE(ios(26.0), macos(26.0)) {
     if (!ctx || !enc4) return;
-    if (ctx->m4ComputeEncDirtyStages != 0u) {
-        [enc4 barrierAfterEncoderStages:ToMTLStages(ctx->m4ComputeEncDirtyStages)
+    if (ctx->m4PendingQueueAfterForDispatch != 0u) {
+        uint32_t waited = ctx->m4PendingQueueAfterForDispatch;
+        [enc4 barrierAfterQueueStages:ToMTLStages(waited)
+                         beforeStages:MTLStageDispatch
+                    visibilityOptions:MTL4VisibilityOptionDevice];
+        ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
+        ctx->m4CommittedDirtyStages &= ~waited;
+        ctx->m4ActiveDirtyStages &= ~waited;
+        ctx->m4PendingQueueAfterForDispatch = 0u;
+    }
+    uint32_t intraAfter = ctx->m4ComputeEncDirtyStages | ctx->m4ComputeEncExplicitBarrierAfter;
+    if (intraAfter != 0u) {
+        [enc4 barrierAfterEncoderStages:ToMTLStages(intraAfter)
                     beforeEncoderStages:MTLStageDispatch
                       visibilityOptions:MTL4VisibilityOptionDevice];
         ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
         ctx->m4ComputeEncDirtyStages = 0u;
+        ctx->m4ComputeEncExplicitBarrierAfter = 0u;
+        ctx->m4ComputeBlitWrittenTargets.clear();
+        ctx->m4ComputeBlitReadTargets.clear();
     }
     ctx->m4ComputeEncDirtyStages |= kM4StageDispatch;
-    ctx->m4DirtyQueueStages |= kM4StageDispatch;
+    ctx->m4ComputeEncHadDispatch = true;
+}
+
+static inline void PrepareM4RenderDrawLocked(DeviceContext *ctx, id<MTL4RenderCommandEncoder> enc4) API_AVAILABLE(ios(26.0), macos(26.0)) {
+    if (!ctx || !enc4) return;
+    if (ctx->m4RenderEncPendingVertexBarrier) {
+        [enc4 barrierAfterEncoderStages:MTLStageVertex
+                    beforeEncoderStages:(MTLStageVertex | MTLStageFragment)
+                      visibilityOptions:MTL4VisibilityOptionDevice];
+        ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
+        ctx->m4RenderEncPendingVertexBarrier = false;
+    }
+    ctx->m4RenderEncHadDraw = true;
 }
 #endif
 
@@ -1344,9 +1490,13 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
 
             int slotIdx = ctx->activeM4Slot;
             id cb4 = ctx->activeCmd4;
+            uint64_t waitBeforeTick = ctx->m4ActiveWaitTickBeforeCommit;
+            uint32_t activeStages = ctx->m4ActiveDirtyStages;
             ctx->activeM4Slot = -1;
             ctx->activeCmd4 = nil;
             ctx->activeCmdTextures.clear();
+            ctx->m4ActiveWaitTickBeforeCommit = 0ull;
+            ctx->m4ActiveDirtyStages = 0u;
 
             uint64_t cmdSeq = ctx->lastCommittedCmdSeq.fetch_add(1u, std::memory_order_acq_rel) + 1u;
             NoteRingChunksCommittedLocked(ctx, cmdSeq);
@@ -1362,9 +1512,14 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
             bool noSem = false;
             uint64_t m4Tick = 0ull;
             rbx_metal_status_t st = CommitActiveOrSlotM4Locked(
-                ctx, slotIdx, cb4, cmdSeq, signalVal, 0ull, nil, 0ull, nil, noSem, "m4Cmd", &m4Tick);
+                ctx, slotIdx, cb4, cmdSeq, signalVal, 0ull, nil, 0ull, nil, noSem, "m4Cmd", &m4Tick, waitBeforeTick);
             if (st != RBX_METAL_OK) {
                 return st;
+            }
+            if (waitBeforeTick > 0ull) {
+                ctx->m4CommittedDirtyStages = activeStages;
+            } else {
+                ctx->m4CommittedDirtyStages |= activeStages;
             }
             ctx->lastSubmittedM4Tick = m4Tick;
             ctx->lastSubmittedCmdSeq = cmdSeq;
@@ -1372,6 +1527,9 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
                 id<MTLSharedEvent> ev4 = (id<MTLSharedEvent>)ctx->timelineEvent4;
                 if (ev4 && Metal4CompletedTickLocked(ctx) < m4Tick) {
                     [ev4 waitUntilSignaledValue:m4Tick timeoutMS:5000];
+                }
+                if (Metal4CompletedTickLocked(ctx) >= ctx->m4TimelineSeq.load(std::memory_order_acquire)) {
+                    ctx->m4CommittedDirtyStages = 0u;
                 }
                 AdvanceCompletedSeq(ctx->asyncState, cmdSeq);
                 AdvanceCompletedSync(ctx->asyncState, signalVal);
@@ -1544,8 +1702,10 @@ void FlushPendingPreloadLocked(DeviceContext *ctx, bool attachFenceBeforeActive)
             if (ctx->pendingPreloadEnc4) {
                 [(id<MTL4ComputeCommandEncoder>)ctx->pendingPreloadEnc4 endEncoding];
                 ctx->pendingPreloadEnc4 = nil;
-                ctx->m4DirtyQueueStages |= kM4StageBlit;
             }
+            ctx->m4PreloadQueueBarrierEmitted = false;
+            ctx->m4PreloadBlitWrittenTargets.clear();
+            ctx->m4PreloadBlitReadTargets.clear();
             if (ctx->pendingPreloadCmd4) {
                 int slotIdx = ctx->preloadM4Slot;
                 id cb4 = ctx->pendingPreloadCmd4;
@@ -1561,6 +1721,13 @@ void FlushPendingPreloadLocked(DeviceContext *ctx, bool attachFenceBeforeActive)
                     ctx, slotIdx, cb4, 0ull, 0ull, flushedTag, nil, 0ull, nil, noSem, "m4Preload", &m4Tick);
                 ctx->lastPreloadM4Tick = m4Tick;
                 ctx->lastPreloadCmdTag = flushedTag;
+                // Preload waited on prior committed stages; its blit is now the latest committed stage.
+                ctx->m4CommittedDirtyStages = kM4StageBlit;
+                // If activeCmd4 was already open when preload flushed, its encoders did not observe
+                // preload's blit; enforce strict queue ordering via waitForEvent before activeCmd4 commits.
+                if (ctx->activeCmd4 != nil && m4Tick > 0ull) {
+                    ctx->m4ActiveWaitTickBeforeCommit = std::max(ctx->m4ActiveWaitTickBeforeCommit, m4Tick);
+                }
             }
             return;
         }
@@ -1704,7 +1871,9 @@ static id<MTL4RenderCommandEncoder> OpenRenderEncoderOnCb4Locked(
     id<MTL4CommandBuffer> cb4,
     MTLRenderPassDescriptor *rp,
     bool useVisibilityBuffer,
-    bool emitQueueBarrier) API_AVAILABLE(ios(26.0), macos(26.0)) {
+    bool emitQueueBarrier,
+    bool clearOnlyPass = false,
+    bool isDedicated = false) API_AVAILABLE(ios(26.0), macos(26.0)) {
     if (!ctx || !cb4 || !rp) return nil;
     MTL4RenderPassDescriptor *d4 = (MTL4RenderPassDescriptor *)ctx->cachedRpDesc4;
     if (!d4) {
@@ -1797,12 +1966,21 @@ static id<MTL4RenderCommandEncoder> OpenRenderEncoderOnCb4Locked(
     if (ctx->fsArgTable4) {
         [enc4 setArgumentTable:(id<MTL4ArgumentTable>)ctx->fsArgTable4 atStages:MTLRenderStageFragment];
     }
-    if (emitQueueBarrier && ctx->m4DirtyQueueStages != 0u) {
-        [enc4 barrierAfterQueueStages:ToMTLStages(ctx->m4DirtyQueueStages)
-                         beforeStages:(MTLStageVertex | MTLStageFragment)
-                    visibilityOptions:MTL4VisibilityOptionDevice];
-        ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
-        ctx->m4DirtyQueueStages = 0u;
+    if (emitQueueBarrier) {
+        uint32_t dirty = isDedicated
+            ? ctx->m4CommittedDirtyStages
+            : (ctx->m4CommittedDirtyStages | ctx->m4ActiveDirtyStages);
+        if (dirty != 0u) {
+            MTLStages before = clearOnlyPass ? MTLStageFragment : (MTLStageVertex | MTLStageFragment);
+            [enc4 barrierAfterQueueStages:ToMTLStages(dirty)
+                             beforeStages:before
+                        visibilityOptions:MTL4VisibilityOptionDevice];
+            ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
+            if (!isDedicated) {
+                ctx->m4CommittedDirtyStages &= ~dirty;
+                ctx->m4ActiveDirtyStages &= ~dirty;
+            }
+        }
     }
     return enc4;
 }
@@ -1812,16 +1990,20 @@ id OpenRenderEncoderFromM3DescLocked(
     DeviceContext *ctx,
     MTLRenderPassDescriptor *rp,
     bool useVisibilityBuffer,
-    bool persistentPass) {
+    bool persistentPass,
+    bool clearOnlyPass) {
     if (!ctx || !rp) return nil;
 #if RBX_HAS_METAL4_SDK
     if (ctx->useMetal4Commands) {
         if (@available(iOS 26.0, macOS 26.0, *)) {
             if (!EnsureActiveCommandBufferLocked(ctx) || !ctx->activeCmd4) return nil;
             id<MTL4RenderCommandEncoder> enc4 = OpenRenderEncoderOnCb4Locked(
-                ctx, (id<MTL4CommandBuffer>)ctx->activeCmd4, rp, useVisibilityBuffer, /*emitQueueBarrier=*/true);
+                ctx, (id<MTL4CommandBuffer>)ctx->activeCmd4, rp, useVisibilityBuffer,
+                /*emitQueueBarrier=*/true, clearOnlyPass, /*isDedicated=*/false);
             if (enc4 && persistentPass) {
                 ctx->renderEnc4 = enc4;
+                ctx->m4RenderEncHadDraw = false;
+                ctx->m4RenderEncPendingVertexBarrier = false;
             }
             return enc4;
         }
@@ -1839,13 +2021,15 @@ id OpenRenderEncoderFromM3DescLocked(
     return enc;
 }
 
-void EndOneShotRenderEncoderLocked(DeviceContext *ctx, id enc) {
+void EndOneShotRenderEncoderLocked(DeviceContext *ctx, id enc, bool clearOnlyPass) {
     if (!ctx || !enc) return;
 #if RBX_HAS_METAL4_SDK
     if (ctx->useMetal4Commands) {
         if (@available(iOS 26.0, macOS 26.0, *)) {
             [(id<MTL4RenderCommandEncoder>)enc endEncoding];
-            ctx->m4DirtyQueueStages |= (kM4StageVertex | kM4StageFragment);
+            ctx->m4ActiveDirtyStages |= clearOnlyPass
+                ? kM4StageFragment
+                : (kM4StageVertex | kM4StageFragment);
             return;
         }
     }
@@ -1900,14 +2084,17 @@ rbx_metal_status_t CommitMetal4PresentLocked(
         }
         int slotIdx = ctx->activeM4Slot;
         id<MTL4CommandBuffer> cb4 = (id<MTL4CommandBuffer>)ctx->activeCmd4;
+        uint64_t waitBeforeTick = ctx->m4ActiveWaitTickBeforeCommit;
         ctx->activeM4Slot = -1;
         ctx->activeCmd4 = nil;
         ctx->activeCmdTextures.clear();
+        ctx->m4ActiveWaitTickBeforeCommit = 0ull;
 
         if (pso && srcTex && uniforms && uniformsSize > 0ull) {
             uint64_t uAddr = 0ull;
             if (!CopyInlineToArgRingLocked(ctx, uniforms, uniformsSize, &uAddr)) {
                 DiscardMetal4SlotLocked(ctx, slotIdx);
+                ctx->m4ActiveDirtyStages = 0u;
                 return RBX_METAL_ERR_OOM;
             }
             MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -1916,9 +2103,11 @@ rbx_metal_status_t CommitMetal4PresentLocked(
             rp.colorAttachments[0].storeAction = MTLStoreActionStore;
             rp.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
             id<MTL4RenderCommandEncoder> enc4 = OpenRenderEncoderOnCb4Locked(
-                ctx, cb4, rp, /*useVisibilityBuffer=*/false, /*emitQueueBarrier=*/true);
+                ctx, cb4, rp, /*useVisibilityBuffer=*/false, /*emitQueueBarrier=*/true,
+                /*clearOnlyPass=*/false, /*isDedicated=*/false);
             if (!enc4) {
                 DiscardMetal4SlotLocked(ctx, slotIdx);
+                ctx->m4ActiveDirtyStages = 0u;
                 return RBX_METAL_ERR_INTERNAL;
             }
             MTLViewport vp{0.0, 0.0, static_cast<double>(dw), static_cast<double>(dh), 0.0, 1.0};
@@ -1931,16 +2120,23 @@ rbx_metal_status_t CommitMetal4PresentLocked(
             }
             [enc4 drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
             [enc4 endEncoding];
-            ctx->m4DirtyQueueStages = kM4StageFragment;
+            ctx->m4ActiveDirtyStages |= kM4StageFragment;
         }
 
+        uint32_t activeStages = ctx->m4ActiveDirtyStages;
+        ctx->m4ActiveDirtyStages = 0u;
         NoteRingChunksCommittedLocked(ctx, cmdSeq);
         uint64_t m4Tick = 0ull;
         rbx_metal_status_t st = CommitActiveOrSlotM4Locked(
             ctx, slotIdx, cb4, cmdSeq, signalVal, 0ull,
             pso ? drawable : nil,
-            targetPresentNs, frameSem, acquiredInFlightSem, "m4Present", &m4Tick);
+            targetPresentNs, frameSem, acquiredInFlightSem, "m4Present", &m4Tick, waitBeforeTick);
         if (st == RBX_METAL_OK) {
+            if (waitBeforeTick > 0ull) {
+                ctx->m4CommittedDirtyStages = activeStages;
+            } else {
+                ctx->m4CommittedDirtyStages |= activeStages;
+            }
             ctx->lastSubmittedM4Tick = m4Tick;
             ctx->lastSubmittedCmdSeq = cmdSeq;
         }
@@ -2012,7 +2208,8 @@ bool EncodeCopyBufferLocked(
 #if RBX_HAS_METAL4_SDK
     if (ctx->useMetal4Commands) {
         if (@available(iOS 26.0, macOS 26.0, *)) {
-            id<MTL4ComputeCommandEncoder> enc4 = PrepareM4BlitEncoderLocked(ctx, preload);
+            id<MTL4ComputeCommandEncoder> enc4 = PrepareM4BlitEncoderLocked(
+                ctx, preload, (__bridge const void *)src, (__bridge const void *)dst);
             if (!enc4) return false;
             [enc4 copyFromBuffer:src
                     sourceOffset:static_cast<NSUInteger>(srcOffset)
@@ -2043,7 +2240,8 @@ bool EncodeFillBufferLocked(
 #if RBX_HAS_METAL4_SDK
     if (ctx->useMetal4Commands) {
         if (@available(iOS 26.0, macOS 26.0, *)) {
-            id<MTL4ComputeCommandEncoder> enc4 = PrepareM4BlitEncoderLocked(ctx, /*preload=*/false);
+            id<MTL4ComputeCommandEncoder> enc4 = PrepareM4BlitEncoderLocked(
+                ctx, /*preload=*/false, nullptr, (__bridge const void *)dst);
             if (!enc4) return false;
             [enc4 fillBuffer:dst
                        range:NSMakeRange(static_cast<NSUInteger>(offset), static_cast<NSUInteger>(size))
@@ -2077,7 +2275,8 @@ bool EncodeCopyBufferToTextureLocked(
 #if RBX_HAS_METAL4_SDK
     if (ctx->useMetal4Commands) {
         if (@available(iOS 26.0, macOS 26.0, *)) {
-            id<MTL4ComputeCommandEncoder> enc4 = PrepareM4BlitEncoderLocked(ctx, preload);
+            id<MTL4ComputeCommandEncoder> enc4 = PrepareM4BlitEncoderLocked(
+                ctx, preload, (__bridge const void *)src, TextureRootKeyLocked(dst));
             if (!enc4) return false;
             [enc4 copyFromBuffer:src
                     sourceOffset:static_cast<NSUInteger>(srcOffset)
@@ -2124,7 +2323,8 @@ bool EncodeCopyTextureToBufferLocked(
 #if RBX_HAS_METAL4_SDK
     if (ctx->useMetal4Commands) {
         if (@available(iOS 26.0, macOS 26.0, *)) {
-            id<MTL4ComputeCommandEncoder> enc4 = PrepareM4BlitEncoderLocked(ctx, /*preload=*/false);
+            id<MTL4ComputeCommandEncoder> enc4 = PrepareM4BlitEncoderLocked(
+                ctx, /*preload=*/false, TextureRootKeyLocked(src), (__bridge const void *)dst);
             if (!enc4) return false;
             [enc4 copyFromTexture:src
                       sourceSlice:srcSlice
@@ -2170,7 +2370,8 @@ bool EncodeCopyTextureToTextureLocked(
 #if RBX_HAS_METAL4_SDK
     if (ctx->useMetal4Commands) {
         if (@available(iOS 26.0, macOS 26.0, *)) {
-            id<MTL4ComputeCommandEncoder> enc4 = PrepareM4BlitEncoderLocked(ctx, /*preload=*/false);
+            id<MTL4ComputeCommandEncoder> enc4 = PrepareM4BlitEncoderLocked(
+                ctx, /*preload=*/false, TextureRootKeyLocked(src), TextureRootKeyLocked(dst));
             if (!enc4) return false;
             [enc4 copyFromTexture:src
                       sourceSlice:srcSlice
@@ -2281,8 +2482,8 @@ rbx_metal_status_t EncodeDedicatedReadbackCopyBufferUnlocked(
                 DiscardMetal4SlotLocked(ctx, slotIdx);
                 return RBX_METAL_ERR_INTERNAL;
             }
-            if (ctx->m4DirtyQueueStages != 0u) {
-                [enc4 barrierAfterQueueStages:ToMTLStages(ctx->m4DirtyQueueStages)
+            if (ctx->m4CommittedDirtyStages != 0u) {
+                [enc4 barrierAfterQueueStages:ToMTLStages(ctx->m4CommittedDirtyStages)
                                  beforeStages:MTLStageBlit
                             visibilityOptions:MTL4VisibilityOptionDevice];
                 ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
@@ -2298,6 +2499,7 @@ rbx_metal_status_t EncodeDedicatedReadbackCopyBufferUnlocked(
             rbx_metal_status_t st = CommitActiveOrSlotM4Locked(
                 ctx, slotIdx, cb4, 0ull, 0ull, 0ull, nil, 0ull, nil, noSem, "m4BufferRead", &m4Tick);
             if (st != RBX_METAL_OK) return st;
+            ctx->m4CommittedDirtyStages = kM4StageBlit;
             Metal4WaitTickUnlocked(lk, ctx, m4Tick);
             return RBX_METAL_OK;
         }
@@ -2349,7 +2551,7 @@ rbx_metal_status_t EncodeFullscreenBlitPassLocked(
             }
             [enc4 drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
             [enc4 endEncoding];
-            ctx->m4DirtyQueueStages |= (kM4StageVertex | kM4StageFragment);
+            ctx->m4ActiveDirtyStages |= (kM4StageVertex | kM4StageFragment);
             return RBX_METAL_OK;
         }
     }
@@ -2451,7 +2653,8 @@ rbx_metal_status_t EncodeTextureReadback2DUnlocked(
                     rp.colorAttachments[0].storeAction = MTLStoreActionStore;
                 }
                 id<MTL4RenderCommandEncoder> renc4 = OpenRenderEncoderOnCb4Locked(
-                    ctx, cb4, rp, /*useVisibilityBuffer=*/false, /*emitQueueBarrier=*/true);
+                    ctx, cb4, rp, /*useVisibilityBuffer=*/false, /*emitQueueBarrier=*/true,
+                    /*clearOnlyPass=*/false, /*isDedicated=*/needDedicated);
                 if (!renc4) {
                     abortDedicated();
                     return RBX_METAL_ERR_INTERNAL;
@@ -2464,7 +2667,9 @@ rbx_metal_status_t EncodeTextureReadback2DUnlocked(
                 [(id<MTL4ArgumentTable>)ctx->fsArgTable4 setTexture:[msView gpuResourceID] atIndex:0];
                 [renc4 drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
                 [renc4 endEncoding];
-                ctx->m4DirtyQueueStages |= (kM4StageVertex | kM4StageFragment);
+                if (!needDedicated) {
+                    ctx->m4ActiveDirtyStages |= (kM4StageVertex | kM4StageFragment);
+                }
                 readSrc = resolvedTex;
             }
             id<MTL4ComputeCommandEncoder> cenc4 = [cb4 computeCommandEncoder];
@@ -2472,13 +2677,18 @@ rbx_metal_status_t EncodeTextureReadback2DUnlocked(
                 abortDedicated();
                 return RBX_METAL_ERR_INTERNAL;
             }
-            MTLStages beforeBlit = doMsResolve ? MTLStageAll : ToMTLStages(ctx->m4DirtyQueueStages);
-            if (beforeBlit != 0) {
-                [cenc4 barrierAfterQueueStages:beforeBlit
+            uint32_t beforeMask = doMsResolve
+                ? (kM4StageVertex | kM4StageFragment)
+                : (needDedicated ? ctx->m4CommittedDirtyStages : (ctx->m4CommittedDirtyStages | ctx->m4ActiveDirtyStages));
+            if (beforeMask != 0u) {
+                [cenc4 barrierAfterQueueStages:ToMTLStages(beforeMask)
                                   beforeStages:MTLStageBlit
                              visibilityOptions:MTL4VisibilityOptionDevice];
                 ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
-                if (!needDedicated) ctx->m4DirtyQueueStages = 0u;
+                if (!needDedicated) {
+                    ctx->m4CommittedDirtyStages &= ~beforeMask;
+                    ctx->m4ActiveDirtyStages &= ~beforeMask;
+                }
             }
             if (splitDepthStencil) {
                 [cenc4 copyFromTexture:readSrc
@@ -2520,9 +2730,11 @@ rbx_metal_status_t EncodeTextureReadback2DUnlocked(
                 rbx_metal_status_t st = CommitActiveOrSlotM4Locked(
                     ctx, dedicatedSlot, cb4, 0ull, 0ull, 0ull, nil, 0ull, nil, noSem, "m4TexReadback", &m4Tick);
                 if (st != RBX_METAL_OK) return st;
+                ctx->m4CommittedDirtyStages = kM4StageBlit;
                 Metal4WaitTickUnlocked(lk, ctx, m4Tick);
                 return RBX_METAL_OK;
             }
+            ctx->m4ActiveDirtyStages |= kM4StageBlit;
             rbx_metal_status_t fst = CommitActiveCommandBufferLocked(ctx, false);
             if (fst != RBX_METAL_OK) return fst;
             rbx_metal_status_t pst = WaitLastPreloadWorkUnlocked(lk, ctx, "m4ReadbackPreload");
@@ -3901,6 +4113,7 @@ rbx_metal_status_t rbx_metal_cmd_clear_color_rect(
                             [enc4 setRenderPipelineState:inPassPso];
                             [(id<MTL4ArgumentTable>)ctx->vsArgTable4 setAddress:uAddr atIndex:30];
                             [(id<MTL4ArgumentTable>)ctx->fsArgTable4 setAddress:uAddr atIndex:30];
+                            rbx_metal::PrepareM4RenderDrawLocked(ctx, enc4);
                             [enc4 drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
                             drewInPass = true;
                         }
@@ -3953,9 +4166,9 @@ rbx_metal_status_t rbx_metal_cmd_clear_color_rect(
             rp.colorAttachments[0].clearColor = MTLClearColorMake(
                 uniforms.color[0], uniforms.color[1], uniforms.color[2], uniforms.color[3]);
             rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-            id enc = rbx_metal::OpenRenderEncoderFromM3DescLocked(ctx, rp, false, /*persistentPass=*/false);
+            id enc = rbx_metal::OpenRenderEncoderFromM3DescLocked(ctx, rp, false, /*persistentPass=*/false, /*clearOnlyPass=*/true);
             if (!enc) return RBX_METAL_ERR_INTERNAL;
-            rbx_metal::EndOneShotRenderEncoderLocked(ctx, enc);
+            rbx_metal::EndOneShotRenderEncoderLocked(ctx, enc, /*clearOnlyPass=*/true);
             it->second.lastActiveCmdTag = ctx->activeCmdTag;
             it->second.lastUsedCmdSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
             rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, dstTex);
@@ -4189,6 +4402,7 @@ rbx_metal_status_t rbx_metal_cmd_clear_depth_stencil_rect(
                             [enc4 setDepthStencilState:dsState];
                             [enc4 setStencilReferenceValue:(stencil_value & 0xFFu)];
                             [(id<MTL4ArgumentTable>)ctx->vsArgTable4 setAddress:uAddr atIndex:30];
+                            rbx_metal::PrepareM4RenderDrawLocked(ctx, enc4);
                             [enc4 drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
                             drewInPass = true;
                         }
@@ -4245,9 +4459,9 @@ rbx_metal_status_t rbx_metal_cmd_clear_depth_stencil_rect(
                 rp.stencilAttachment.clearStencil = stencil_value & 0xFFu;
                 rp.stencilAttachment.storeAction = MTLStoreActionStore;
             }
-            id enc = rbx_metal::OpenRenderEncoderFromM3DescLocked(ctx, rp, false, /*persistentPass=*/false);
+            id enc = rbx_metal::OpenRenderEncoderFromM3DescLocked(ctx, rp, false, /*persistentPass=*/false, /*clearOnlyPass=*/true);
             if (!enc) return RBX_METAL_ERR_INTERNAL;
-            rbx_metal::EndOneShotRenderEncoderLocked(ctx, enc);
+            rbx_metal::EndOneShotRenderEncoderLocked(ctx, enc, /*clearOnlyPass=*/true);
             it->second.lastActiveCmdTag = ctx->activeCmdTag;
             it->second.lastUsedCmdSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
             rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, dTex);
@@ -6029,11 +6243,13 @@ rbx_metal_status_t rbx_metal_cmd_draw(
 #if RBX_HAS_METAL4_SDK
     if (ctx->renderEnc4) {
         if (@available(iOS 26.0, macOS 26.0, *)) {
-            [(id<MTL4RenderCommandEncoder>)ctx->renderEnc4 drawPrimitives:ToMetalPrimitive(primitive_type)
-                                                              vertexStart:vertex_start
-                                                              vertexCount:vertex_count
-                                                            instanceCount:instance_count
-                                                             baseInstance:base_instance];
+            id<MTL4RenderCommandEncoder> enc4 = (id<MTL4RenderCommandEncoder>)ctx->renderEnc4;
+            rbx_metal::PrepareM4RenderDrawLocked(ctx, enc4);
+            [enc4 drawPrimitives:ToMetalPrimitive(primitive_type)
+                     vertexStart:vertex_start
+                     vertexCount:vertex_count
+                   instanceCount:instance_count
+                    baseInstance:base_instance];
         }
     } else
 #endif
@@ -6093,18 +6309,20 @@ rbx_metal_status_t rbx_metal_cmd_draw_indexed(
 #if RBX_HAS_METAL4_SDK
     if (ctx->renderEnc4) {
         if (@available(iOS 26.0, macOS 26.0, *)) {
+            id<MTL4RenderCommandEncoder> enc4 = (id<MTL4RenderCommandEncoder>)ctx->renderEnc4;
+            rbx_metal::PrepareM4RenderDrawLocked(ctx, enc4);
             uint64_t ibAddr = (it->second.gpuAddress != 0ull
                 ? it->second.gpuAddress
                 : static_cast<uint64_t>([it->second.buffer gpuAddress])) + index_offset;
             uint64_t ibLen = availIndices * idxAlign;
-            [(id<MTL4RenderCommandEncoder>)ctx->renderEnc4 drawIndexedPrimitives:ToMetalPrimitive(primitive_type)
-                                                                      indexCount:effIndexCount
-                                                                       indexType:mType
-                                                                     indexBuffer:ibAddr
-                                                               indexBufferLength:static_cast<NSUInteger>(ibLen)
-                                                                   instanceCount:instance_count
-                                                                      baseVertex:base_vertex
-                                                                    baseInstance:base_instance];
+            [enc4 drawIndexedPrimitives:ToMetalPrimitive(primitive_type)
+                             indexCount:effIndexCount
+                              indexType:mType
+                            indexBuffer:ibAddr
+                      indexBufferLength:static_cast<NSUInteger>(ibLen)
+                          instanceCount:instance_count
+                             baseVertex:base_vertex
+                           baseInstance:base_instance];
         }
     } else
 #endif
@@ -6153,11 +6371,13 @@ rbx_metal_status_t rbx_metal_cmd_draw_indirect(
 #if RBX_HAS_METAL4_SDK
         if (ctx->renderEnc4) {
             if (@available(iOS 26.0, macOS 26.0, *)) {
+                id<MTL4RenderCommandEncoder> enc4 = (id<MTL4RenderCommandEncoder>)ctx->renderEnc4;
+                rbx_metal::PrepareM4RenderDrawLocked(ctx, enc4);
                 uint64_t indAddr = (it->second.gpuAddress != 0ull
                     ? it->second.gpuAddress
                     : static_cast<uint64_t>([it->second.buffer gpuAddress])) + indirect_offset;
-                [(id<MTL4RenderCommandEncoder>)ctx->renderEnc4 drawPrimitives:ToMetalPrimitive(primitive_type)
-                                                               indirectBuffer:indAddr];
+                [enc4 drawPrimitives:ToMetalPrimitive(primitive_type)
+                      indirectBuffer:indAddr];
             }
         } else
 #endif
@@ -6217,6 +6437,8 @@ rbx_metal_status_t rbx_metal_cmd_draw_indexed_indirect(
 #if RBX_HAS_METAL4_SDK
         if (ctx->renderEnc4) {
             if (@available(iOS 26.0, macOS 26.0, *)) {
+                id<MTL4RenderCommandEncoder> enc4 = (id<MTL4RenderCommandEncoder>)ctx->renderEnc4;
+                rbx_metal::PrepareM4RenderDrawLocked(ctx, enc4);
                 uint64_t ibAddr = (ibIt->second.gpuAddress != 0ull
                     ? ibIt->second.gpuAddress
                     : static_cast<uint64_t>([ibIt->second.buffer gpuAddress])) + index_offset;
@@ -6224,11 +6446,11 @@ rbx_metal_status_t rbx_metal_cmd_draw_indexed_indirect(
                 uint64_t indAddr = (indIt->second.gpuAddress != 0ull
                     ? indIt->second.gpuAddress
                     : static_cast<uint64_t>([indIt->second.buffer gpuAddress])) + indirect_offset;
-                [(id<MTL4RenderCommandEncoder>)ctx->renderEnc4 drawIndexedPrimitives:ToMetalPrimitive(primitive_type)
-                                                                           indexType:mType
-                                                                         indexBuffer:ibAddr
-                                                                   indexBufferLength:static_cast<NSUInteger>(ibLen)
-                                                                      indirectBuffer:indAddr];
+                [enc4 drawIndexedPrimitives:ToMetalPrimitive(primitive_type)
+                                  indexType:mType
+                                indexBuffer:ibAddr
+                          indexBufferLength:static_cast<NSUInteger>(ibLen)
+                             indirectBuffer:indAddr];
             }
         } else
 #endif
@@ -6316,22 +6538,17 @@ rbx_metal_status_t rbx_metal_cmd_memory_barrier(
 #if RBX_HAS_METAL4_SDK
         if (ctx->computeEnc4) {
             if (@available(iOS 26.0, macOS 26.0, *)) {
-                [(id<MTL4ComputeCommandEncoder>)ctx->computeEnc4
-                    barrierAfterEncoderStages:(MTLStageDispatch | MTLStageBlit)
-                          beforeEncoderStages:(MTLStageDispatch | MTLStageBlit)
-                            visibilityOptions:MTL4VisibilityOptionDevice];
-                ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
-                ctx->m4ComputeEncDirtyStages = 0u;
+                // Defer barrier lazily until the next actual compute dispatch or blit so
+                // trailing memory barriers before endEncoding never emit dangling workless barriers.
+                ctx->m4ComputeEncExplicitBarrierAfter |= ctx->m4ComputeEncDirtyStages;
                 return RBX_METAL_OK;
             }
         } else if (ctx->renderEnc4) {
             if (@available(iOS 26.0, macOS 26.0, *)) {
                 if (scope_flags == 1u) {
-                    [(id<MTL4RenderCommandEncoder>)ctx->renderEnc4
-                        barrierAfterEncoderStages:MTLStageVertex
-                              beforeEncoderStages:(MTLStageVertex | MTLStageFragment)
-                                visibilityOptions:MTL4VisibilityOptionDevice];
-                    ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
+                    if (ctx->m4RenderEncHadDraw) {
+                        ctx->m4RenderEncPendingVertexBarrier = true;
+                    }
                 } else {
                     rbx_metal::EndActiveEncodersLocked(ctx);
                 }
