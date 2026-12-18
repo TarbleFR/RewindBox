@@ -2,8 +2,8 @@
  "schema": 1,
  "status": "verified",
  "component": "rpcs3",
- "build": 972,
- "note": "RPCS3 Core 972 = Core 971 + 4-fix GTA V BLES01807 SPU/PPU/TEXMEMO/Metal4 optimization (10 already-carried LF files in core972-from-971.patch, 0 new files, 0 newly carried upstream files, 538 postimages). Fixes from LiveDebug 8a4a426d/seg8 (IPA 946 / Core 970): (1) Split g_writer_range_set[64] from DMA g_range_lock_set[64], gate ios_had_ranges strictly on active_mask != 0, and give PPU do_cell_atomic_128_store (__dcbz) a lazy per-thread range_lock slot via try_alloc_range_lock() (vm_locking.h, vm.cpp, SPUThread.cpp, JITCacheCompatibility.cmake exact SPUThread.cpp alias); (2) Restore IOSPpuWaitFloor943 ceiling 400 -> 200 us leaving >=200 us RAGE sync sleeps untouched (IOSPpuWaitFloor943.h); (3) Revalidate cross-epoch / revision-stale TEXMEMO660 entries in-place via buffered_section::sync_protection() (IOSTextureLookupMemo.h, texture_cache.h); (4) Route compile_library off capturing serializer onto g_twin_compiler across the 4 PSO workers, widen MTLFXFrameInterpolator dt ceiling 110 -> 180 ms (delay cap 55 -> 85 ms), and serialize MTL4CommandQueue wait/commit/signal via queue_submit_guard (MTLAPI.h, MTLAPIApple.mm, MTLCommandContext.cpp). Compilation & verification: rpcs3-metal-checks run 50215453420 (12/12 steps green) and RPCS3 Core run 50215453462 (source b83d3c231, job 154869963359, build-only; hostTests: not-run). Codegen identities unchanged (PPU a987639e9f838d1c, SPU 477a3fa442d27917). Nothing measured on an iPhone.",
+ "build": 973,
+ "note": "RPCS3 Core 973 = Core 972 + Metal 4 Frame Generation disabled by default under Automatic (3 already-carried LF files in core973-from-972.patch, 0 new files, 0 newly carried upstream files, 538 postimages): RPCS3IOSExperimentalPolicy.cpp sets resolve_mode(g_cfg.ios_experimental.metal_frame_gen, false) while preserving explicit opt-in via Enabled, plus updated comment/description in system_config.h and RPCS3IOSSettings.cpp, following visual ghosting/tearing artifacts observed with FrameGen in LiveDebug segment 9 (IPA 947 / Core 972 / BLES01807). Compilation & verification: rpcs3-metal-checks run 50316462206 (12/12 steps green) and RPCS3 Core run 50316462177 (source 2a195ba77, job 155207722627, build-only; hostTests: not-run). Codegen identities unchanged (PPU a987639e9f838d1c, SPU 477a3fa442d27917). Nothing measured on an iPhone.",
  "producer": {
   "workflow": ".github/workflows/rpcs3-core610.yml",
   "validationMode": "build-only",
@@ -18,44 +18,43 @@
     "Restore compiler objects of the same frozen recipe",
     "Restore Homebrew download cache",
     "Restore pinned FFmpeg iOS arm64 cache",
-    "Authenticate the Core 972 source closure and the native dependency",
+    "Authenticate the Core 973 source closure and the native dependency",
     "Preserve the authenticated preflight",
-    "Compile and link the actual iPhone Core 972",
-    "Verify the actual binary and write its Core 972 identity",
+    "Compile and link the actual iPhone Core 973",
+    "Verify the actual binary and write its Core 973 identity",
     "Preserve an unverified binary and actual inputs after metadata failure",
     "Record observed compiler-cache counters and compile duration",
-    "Upload the verified Core 972 without an application delivery",
+    "Upload the verified Core 973 without an application delivery",
     "Preserve compiler objects for the same recipe",
-    "Preserve pinned FFmpeg iOS arm64 cache",
     "Preserve real diagnostics including partial failures",
     "Post Checkout immutable candidate and retained source history",
     "Complete job"
    ],
-   "source": "b83d3c2311dd2e5efb5c9c9ea3e496f6a8cd01da",
-   "run": 50215453462,
+   "source": "2a195ba770093bb3f19936aeb37b86b6a4af4f4b",
+   "run": 50316462177,
    "attempt": 1,
-   "job": 154869963359,
-   "artifact": 17191983648,
-   "name": "RPCS3Core-972-b83d3c2311dd2e5efb5c9c9ea3e496f6a8cd01da",
-   "bytes": 30744757,
-   "sha256": "3474f71bc6eede5627b5c476159c1be286c32bba14e60d56859bf6d8488cb1a8",
-   "expiresAt": "2027-01-17T03:33:27Z"
+   "job": 155207722627,
+   "artifact": 17237350601,
+   "name": "RPCS3Core-973-2a195ba770093bb3f19936aeb37b86b6a4af4f4b",
+   "bytes": 30744592,
+   "sha256": "3ebbb5121a95709f967241f425a35559d6c0572886a910f4e5cc8ee8ef3b489f",
+   "expiresAt": "2027-01-17T14:48:16Z"
   },
   "hostTests": {
    "mode": "not-run"
   }
  },
  "core": {
-  "type": "rpcs3-ios-core972",
+  "type": "rpcs3-ios-core973",
   "dylibBytes": 81491352,
-  "dylibSha256": "6fb5e15b3db8b041667d3aa389c9e169c8fdfa7a53f7f2a6c480a067456111ce",
-  "identitySha256": "9bbfdd2f9337035c7a7dc5180cd365aefe1c4029262cd957f9a2e68c212f8b87",
+  "dylibSha256": "23c002641a69754f70fbafcabf770c97887f7acc27065d50e1a12c4ceff91fbb",
+  "identitySha256": "1b901261d77b7622dc917185823fdebf6f5c186f6b8961ec6220ab981d3e80b7",
   "proofMember": "core610-proof.json",
-  "proofSha256": "f3235a0e27f52ecb2a41ac46cbfa635609ee633e122885f314fc24020d64c73f",
-  "payloadFingerprint": "5efeef23b686e3e2668cd253839e194b8bef4a1f14c079597ff245fece7f4820"
+  "proofSha256": "b33397edf9a29e728d0c608f11a8334c2030c5cd18feb1810dfdc62785823241",
+  "payloadFingerprint": "f011d733a476cd4c7e090a283e4fb91d0a70aafadc883d8e0bb1f203cb3a25f3"
  },
  "canonical": {
-  "patchSha256": "a30604be87d736c27761df2677e050426e07af03fabf9f50ab6f07232376e6fe",
+  "patchSha256": "569370994c43c9da344276ef7d62eb8732f950bd36f38203ccdf9f7e3cec56b4",
   "postimages": 538,
   "upstreamCommit": "22f1152783cef1f7e04af7b1c895173e28fd5b03"
  },
@@ -315,9 +314,9 @@
  ],
  "cachePath": "build/rpcs3-core-component",
  "replaces": {
-  "source": "229b54ad0da040478065af75acff724fb55831df",
-  "run": 50198982759,
-  "artifact": 17187807769,
-  "payloadFingerprint": "17070279e2271d6fe13e83b142e2693389be2c8cd49ec97c85049157abec43a0"
+  "source": "b83d3c2311dd2e5efb5c9c9ea3e496f6a8cd01da",
+  "run": 50215453462,
+  "artifact": 17191983648,
+  "payloadFingerprint": "5efeef23b686e3e2668cd253839e194b8bef4a1f14c079597ff245fece7f4820"
  }
 }
