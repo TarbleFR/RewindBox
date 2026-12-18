@@ -271,7 +271,8 @@ public:
 
     /// Binds pipeline, depth-stencil, viewport, scissor, cull, and blend state onto active encoder.
     /// Returns true if a valid pipeline (specialized or fallback) was bound.
-    bool BindPipeline(const PipelineInfo& info, bool wait_built);
+    bool BindPipeline(const PipelineInfo& info, bool wait_built, bool fallback_tex0_is_2d = true,
+                      bool fallback_alpha_test = false);
 
     /// Resets per-render-pass state tracking cache when starting a new encoder.
     void ResetBoundState() noexcept;
@@ -350,11 +351,15 @@ private:
                                                        bool add_to_archive,
                                                        bool is_async = false,
                                                        bool uses_fb_fetch = false);
+    id<MTLRenderPipelineState> BuildFallbackPipeline4(const StaticPipelineInfo& st,
+                                                      id<MTLLibrary> vs_lib, NSString* vs_name,
+                                                      id<MTLLibrary> def_lib, NSString* fs_name,
+                                                      MTLPixelFormat color_fmt, bool blocking);
     id<MTLRenderPipelineState> GetOrCreateFallbackPipeline(const StaticPipelineInfo& st,
                                                            MTLPixelFormat color_fmt,
                                                            MTLPixelFormat depth_fmt,
                                                            MTLPixelFormat stencil_fmt,
-                                                           bool uses_tex0,
+                                                           bool uses_tex0, bool alpha_test,
                                                            bool allow_sync_compile);
     id<MTLLibrary> CompileLibrary4(NSString* source, bool safe_math, NSError** error_out,
                                    bool is_async = false);
@@ -393,6 +398,7 @@ private:
     u64 last_observed_dirty_count{0};
     u64 last_saved_dirty_count{0};
     u32 frames_since_archive_add{0};
+    u32 fallback_builds_this_frame{0};
     std::string active_write_shard_path;
     std::unordered_set<u64> archived_pso_keys;
     std::unordered_set<u64> session_captured_pso_keys4;
@@ -436,6 +442,8 @@ private:
     id<MTLLibrary> trivial_vs_lib{nil};
     id<MTLFunction> fallback_fs_fn{nil};
     id<MTLFunction> fallback_fs_notex_fn{nil};
+    id<MTLFunction> fallback_fs_opaque_fn{nil};
+    id<MTLFunction> fallback_fs_notex_opaque_fn{nil};
     bool trivial_vs_archivable{false};
     id serializer4{nil};
     id compiler4_capturing{nil};

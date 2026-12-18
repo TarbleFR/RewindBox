@@ -1009,6 +1009,7 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
         if (is_m4) {
             const u64 prev_ptick = scheduler.LastPresentTick4();
             scheduler.PresentWithoutEndingPass(drawable, encode_present, pace_period_s);
+            scheduler.MarkRenderWrite4();
             const u64 committed_ptick = scheduler.LastPresentTick4();
             if (committed_ptick > prev_ptick) {
                 for (u32 i = 0; i < 3; ++i) {

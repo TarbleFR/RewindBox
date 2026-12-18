@@ -476,6 +476,9 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
             }
             fallback_fs_fn = [lib newFunctionWithName:@"guest_fs_fallback_main"];
             fallback_fs_notex_fn = [lib newFunctionWithName:@"guest_fs_fallback_notex_main"];
+            fallback_fs_opaque_fn = [lib newFunctionWithName:@"guest_fs_fallback_opaque_main"];
+            fallback_fs_notex_opaque_fn =
+                [lib newFunctionWithName:@"guest_fs_fallback_notex_opaque_main"];
         }
     }
 }
@@ -501,6 +504,8 @@ PipelineCache::~PipelineCache() {
         trivial_vs_fn = nil;
         fallback_fs_fn = nil;
         fallback_fs_notex_fn = nil;
+        fallback_fs_opaque_fn = nil;
+        fallback_fs_notex_opaque_fn = nil;
     }
 }
 
@@ -1572,6 +1577,7 @@ void PipelineCache::SaveBinaryArchiveAsync() {
 }
 
 void PipelineCache::TickFrame() {
+    fallback_builds_this_frame = 0;
     if (!archive_dirty.load(std::memory_order_acquire) &&
         !manifest_dirty.load(std::memory_order_acquire)) {
         frames_since_archive_add = 0;
@@ -2854,11 +2860,105 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
     return nil;
 }
 
+id<MTLRenderPipelineState> PipelineCache::BuildFallbackPipeline4(
+    const StaticPipelineInfo& st, id<MTLLibrary> vs_lib, NSString* vs_name, id<MTLLibrary> def_lib,
+    NSString* fs_name, MTLPixelFormat color_fmt, bool blocking) {
+#if RB_HAS_METAL4_SDK
+    if (@available(iOS 26.0, *)) {
+        if (!vs_lib || !vs_name || !def_lib || !fs_name || st.is_shadow_rendering ||
+            color_fmt == MTLPixelFormatInvalid) {
+            return nil;
+        }
+        std::unique_lock<std::mutex> lk{archive_lookup4_mutex, std::defer_lock};
+        if (blocking) {
+            lk.lock();
+        } else if (!lk.try_lock()) {
+            return nil;
+        }
+        id comp_obj = compiler4_twin ? compiler4_twin : instance.GetCompiler4();
+        if (!comp_obj) {
+            return nil;
+        }
+        @autoreleasepool {
+            MTL4LibraryFunctionDescriptor* vs_fd = [[MTL4LibraryFunctionDescriptor alloc] init];
+            vs_fd.library = vs_lib;
+            vs_fd.name = vs_name;
+            MTL4LibraryFunctionDescriptor* fs_fd = [[MTL4LibraryFunctionDescriptor alloc] init];
+            fs_fd.library = def_lib;
+            fs_fd.name = fs_name;
+
+            MTL4RenderPipelineDescriptor* desc4 = [[MTL4RenderPipelineDescriptor alloc] init];
+            desc4.vertexFunctionDescriptor = vs_fd;
+            desc4.fragmentFunctionDescriptor = fs_fd;
+            desc4.vertexDescriptor = MakeVertexDescriptor(st.vertex_layout, st.is_trivial_vs);
+            desc4.rasterSampleCount = std::max<NSUInteger>(1u, st.attachments.sample_count);
+
+            const bool hw_blend = (st.blending.blend_enable != 0) &&
+                                  !st.blending.rgb_blend_emulation &&
+                                  !st.blending.alpha_blend_emulation;
+            MTL4RenderPipelineColorAttachmentDescriptor* ca = desc4.colorAttachments[0];
+            ca.pixelFormat = color_fmt;
+            u32 mask = st.blending.color_write_mask;
+            if (!st.blending.blend_enable &&
+                st.blending.logic_op == Pica::FramebufferRegs::LogicOp::NoOp) {
+                mask = 0;
+            }
+            if (st.attachments.color == VideoCore::PixelFormat::RGB565) {
+                mask &= 0x7u;
+            }
+            ca.writeMask = PicaToMTL::ColorWriteMask(mask);
+            ca.blendingState = hw_blend ? MTL4BlendStateEnabled : MTL4BlendStateDisabled;
+            if (hw_blend) {
+                ca.rgbBlendOperation = PicaToMTL::BlendEquation(st.blending.color_blend_eq);
+                ca.sourceRGBBlendFactor =
+                    PicaToMTL::BlendFunc(st.blending.src_color_blend_factor);
+                ca.destinationRGBBlendFactor = SanitizeDestBlendFactor(
+                    PicaToMTL::BlendFunc(st.blending.dst_color_blend_factor));
+                ca.alphaBlendOperation = PicaToMTL::BlendEquation(st.blending.alpha_blend_eq);
+                ca.sourceAlphaBlendFactor =
+                    PicaToMTL::BlendFunc(st.blending.src_alpha_blend_factor);
+                ca.destinationAlphaBlendFactor = SanitizeDestBlendFactor(
+                    PicaToMTL::BlendFunc(st.blending.dst_alpha_blend_factor));
+            }
+
+            NSError* err = nil;
+            id<MTLRenderPipelineState> pso = nil;
+            @try {
+                pso = [(id<MTL4Compiler>)comp_obj
+                    newRenderPipelineStateWithDescriptor:desc4
+                                     compilerTaskOptions:nil
+                                                   error:&err];
+            } @catch (NSException* ex) {
+                pso = nil;
+                instance.EmitDiagnostic(
+                    "rb-metal",
+                    std::string("metal_nsexception op=build_fallback_pso4 name=") +
+                        (ex.name ? ex.name.UTF8String : "unknown") + " reason=" +
+                        (ex.reason ? ex.reason.UTF8String : "unknown"));
+            }
+            return pso;
+        }
+    }
+#else
+    (void)st;
+    (void)vs_lib;
+    (void)vs_name;
+    (void)def_lib;
+    (void)fs_name;
+    (void)color_fmt;
+    (void)blocking;
+#endif
+    return nil;
+}
+
 id<MTLRenderPipelineState> PipelineCache::GetOrCreateFallbackPipeline(
     const StaticPipelineInfo& st, MTLPixelFormat color_fmt, MTLPixelFormat depth_fmt,
-    MTLPixelFormat stencil_fmt, bool uses_tex0, bool allow_sync_compile) {
+    MTLPixelFormat stencil_fmt, bool uses_tex0, bool alpha_test, bool allow_sync_compile) {
+    if (st.is_shadow_rendering || color_fmt == MTLPixelFormatInvalid) {
+        return nil;
+    }
     StaticPipelineInfo fb_st = st;
-    const u64 tag = uses_tex0 ? 0xFA11BAC4ULL : 0xFA11BAC5ULL;
+    const u64 tag = 0xFA11BAC4ULL + (uses_tex0 ? 1ULL : 0ULL) + (alpha_test ? 2ULL : 0ULL);
     const MTLPixelFormat key_depth =
         instance.IsMetal4Active() ? MTLPixelFormatInvalid : depth_fmt;
     const MTLPixelFormat key_stencil =
@@ -2888,14 +2988,21 @@ id<MTLRenderPipelineState> PipelineCache::GetOrCreateFallbackPipeline(
         }
         id<MTLLibrary> def_lib = instance.GetDefaultLibrary();
         NSString* fb_name =
-            uses_tex0 ? @"guest_fs_fallback_main" : @"guest_fs_fallback_notex_main";
+            uses_tex0 ? (alpha_test ? @"guest_fs_fallback_main" : @"guest_fs_fallback_opaque_main")
+                      : (alpha_test ? @"guest_fs_fallback_notex_main"
+                                    : @"guest_fs_fallback_notex_opaque_main");
         if (!vs_lib || !def_lib) {
             return nil;
         }
         id<MTLRenderPipelineState> pso = nil;
         if (allow_sync_compile) {
-            pso = BuildRenderPipeline4(fb_st, vs_lib, vs_name, def_lib, fb_name, color_fmt, false,
-                                       false);
+            pso = BuildFallbackPipeline4(fb_st, vs_lib, vs_name, def_lib, fb_name, color_fmt, true);
+        } else if (fallback_builds_this_frame < 2u) {
+            pso =
+                BuildFallbackPipeline4(fb_st, vs_lib, vs_name, def_lib, fb_name, color_fmt, false);
+            if (pso) {
+                ++fallback_builds_this_frame;
+            }
         }
         if (pso) {
             auto entry = std::make_shared<CompiledPipelineEntry>();
@@ -2922,8 +3029,17 @@ id<MTLRenderPipelineState> PipelineCache::GetOrCreateFallbackPipeline(
         return nil;
     }
 
-    id<MTLFunction> fb_fs =
-        uses_tex0 ? fallback_fs_fn : (fallback_fs_notex_fn ? fallback_fs_notex_fn : fallback_fs_fn);
+    id<MTLFunction> fb_fs = nil;
+    if (uses_tex0) {
+        fb_fs = alpha_test ? fallback_fs_fn
+                           : (fallback_fs_opaque_fn ? fallback_fs_opaque_fn : fallback_fs_fn);
+    } else {
+        fb_fs = alpha_test
+                    ? (fallback_fs_notex_fn ? fallback_fs_notex_fn : fallback_fs_fn)
+                    : (fallback_fs_notex_opaque_fn
+                           ? fallback_fs_notex_opaque_fn
+                           : (fallback_fs_notex_fn ? fallback_fs_notex_fn : fallback_fs_fn));
+    }
     if (!fb_fs) {
         return nil;
     }
@@ -2931,9 +3047,12 @@ id<MTLRenderPipelineState> PipelineCache::GetOrCreateFallbackPipeline(
     // Keep disposable fallback PSOs (backed by offline default.metallib fragment shaders) in memory
     // only so they never enter or poison MTLBinaryArchive serialization on iOS.
     id<MTLRenderPipelineState> pso = nil;
-    if (allow_sync_compile) {
+    if (allow_sync_compile || fallback_builds_this_frame < 2u) {
         pso = BuildRenderPipelineSync(fb_st, vs_fn, fb_fs, color_fmt, depth_fmt, stencil_fmt, false,
                                       false);
+        if (!allow_sync_compile && pso) {
+            ++fallback_builds_this_frame;
+        }
     }
     if (pso) {
         auto entry = std::make_shared<CompiledPipelineEntry>();
@@ -2945,7 +3064,8 @@ id<MTLRenderPipelineState> PipelineCache::GetOrCreateFallbackPipeline(
     return pso;
 }
 
-bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
+bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built, bool fallback_tex0_is_2d,
+                                 bool fallback_alpha_test) {
     const bool is_m4 = instance.IsMetal4Active();
     id<MTLRenderCommandEncoder> enc = is_m4 ? nil : renderpass_cache.ActiveEncoder();
     id enc4_obj = is_m4 ? renderpass_cache.ActiveEncoder4() : nil;
@@ -3126,7 +3246,8 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
             instance.Metrics().pso_cache_hits.fetch_add(1, std::memory_order_relaxed);
         }
 
-        const bool fallback_uses_tex0 = (current_fs_used_tex_mask & 0x01u) != 0;
+        const bool fallback_uses_tex0 =
+            fallback_tex0_is_2d && ((current_fs_used_tex_mask & 0x01u) != 0);
 
         if (pso_entry->ready.load(std::memory_order_acquire)) {
             active_pso = pso_entry->pipeline;
@@ -3174,7 +3295,8 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
             }
             if (!active_pso) {
                 active_pso = GetOrCreateFallbackPipeline(st, color_fmt, depth_fmt, stencil_fmt,
-                                                         fallback_uses_tex0, false);
+                                                         fallback_uses_tex0, fallback_alpha_test,
+                                                         false);
                 if (active_pso) {
                     instance.Metrics().pso_fallback_draws.fetch_add(1, std::memory_order_relaxed);
                 }
@@ -3184,7 +3306,7 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
         if (!active_pso && pso_entry->ready.load(std::memory_order_acquire) &&
             pso_entry->failed.load(std::memory_order_acquire) && !st.is_shadow_rendering) {
             active_pso = GetOrCreateFallbackPipeline(st, color_fmt, depth_fmt, stencil_fmt,
-                                                     fallback_uses_tex0, true);
+                                                     fallback_uses_tex0, fallback_alpha_test, true);
         }
     }
 

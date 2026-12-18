@@ -719,7 +719,10 @@ void RasterizerMetal::SyncAndUploadLUTs() {
 }
 
 void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool shadow_rendering,
-                                       u8 used_tex_mask) {
+                                       u8 used_tex_mask, bool& used_feedback_copy,
+                                       bool& tex0_is_2d) {
+    used_feedback_copy = false;
+    tex0_is_2d = false;
     using TexType = Pica::TexturingRegs::TextureConfig::TextureType;
     // Snapshot ARC Metal handles up front instead of keeping Surface&/Sampler& references across
     // GetTextureSurface()/GetTextureCube()/GetSampler(), which can trigger SlotVector::Reserve()!
@@ -808,6 +811,7 @@ void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool sh
         }
 
         if (i == 0) {
+            tex0_is_2d = true;
             bound_textures[TEXTURE_SLOT_TEX_CUBE] = null_cube_view;
             bound_textures[TEXTURE_SLOT_SHADOW_2D] = null_2d_storage;
         }
@@ -816,6 +820,9 @@ void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool sh
         Sampler& smp = res_cache.GetSampler(tex.config);
         const bool is_feedback =
             fb_color_id && (&res_cache.GetSurface(fb_color_id) == &surf);
+        if (is_feedback) {
+            used_feedback_copy = true;
+        }
         id<MTLTexture> view = is_feedback ? surf.CopyImageView() : surf.SampleView();
         bound_textures[i] = view ? view : null_2d_view;
         bound_samplers[i] = smp.Handle();
@@ -1256,8 +1263,12 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         vertex_batch.clear();
         return true;
     }
+    bool used_feedback_copy = false;
+    bool tex0_is_2d = false;
     SyncTextureUnits(framebuffer->color_id, shadow_rendering,
-                     pipeline_cache.CurrentFSUsedTexMask());
+                     pipeline_cache.CurrentFSUsedTexMask(), used_feedback_copy, tex0_is_2d);
+    const bool fallback_alpha_test =
+        (fs_overrides & Pica::Shader::FSOverride::AlphaTestAlways) == 0;
     if (user_config.use_custom_normal != 0) {
         pipeline_cache.UseFragmentShader(regs, user_config, fs_overrides);
     }
@@ -1568,13 +1579,34 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                         (ch == 240u && (cw == 320u || cw == 400u || cw == 480u || cw == 800u));
     }
 
+    const auto& ds_state = pipeline_info.state.depth_stencil;
+    const auto& bl = pipeline_info.state.blending;
+    const bool is_unconditional_depth_clear =
+        !shadow_rendering && depth_surf != nullptr && ds_state.depth_write_enable &&
+        (!ds_state.depth_test_enable ||
+         ds_state.depth_compare_op == Pica::FramebufferRegs::CompareFunc::Always);
+    const bool is_fullscreen_coverage =
+        color_surf != nullptr && scissor.GetWidth() >= (color_surf->GetScaledWidth() / 2u) &&
+        scissor.GetHeight() >= (color_surf->GetScaledHeight() / 2u);
+    const bool is_opaque_write =
+        bl.blend_enable == 0 ||
+        (bl.color_blend_eq == Pica::FramebufferRegs::BlendEquation::Add &&
+         bl.src_color_blend_factor == Pica::FramebufferRegs::BlendFactor::One &&
+         bl.dst_color_blend_factor == Pica::FramebufferRegs::BlendFactor::Zero);
+
     bool succeeded = true;
     if (accelerate) {
         const u32 num_vertices = regs.pipeline.num_vertices;
-        // Wait synchronously only for offscreen/non-LCD small draws (e.g. baked emblems/RTT) so
-        // 60 Hz display framebuffers compile PSOs asynchronously with zero 0.1-1.0s freeze.
-        const bool wait_built = !async_shaders || (!is_display_fb && num_vertices <= 6);
-        if (pipeline_cache.BindPipeline(pipeline_info, wait_built)) {
+        const bool is_structural_quad =
+            (num_vertices <= 6) &&
+            (!is_display_fb ||
+             (is_fullscreen_coverage && (is_opaque_write || ds_state.depth_write_enable)));
+        // Never drop PICA depth clears, feedback/refraction passes, or full-screen opaque/depth
+        // composite quads on display framebuffers during async shader compilation.
+        const bool wait_built = !async_shaders || is_unconditional_depth_clear ||
+                                used_feedback_copy || is_structural_quad;
+        if (pipeline_cache.BindPipeline(pipeline_info, wait_built, tex0_is_2d,
+                                        fallback_alpha_test)) {
             BindDrawResources(true);
             const u32 binding_count = pipeline_info.state.vertex_layout.binding_count;
             const MTLPrimitiveType mtl_topo =
@@ -1627,10 +1659,16 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
             instance.Metrics().draw_calls.fetch_add(1, std::memory_order_relaxed);
         }
     } else {
-        // Software-vertex batches (2D/GS/UI): wait synchronously only for offscreen/non-LCD
-        // targets; live display framebuffers redraw at 60 Hz so compile high-priority async.
-        const bool wait_built = !async_shaders || (!is_display_fb && sw_vertex_count <= 6);
-        if (pipeline_cache.BindPipeline(pipeline_info, wait_built)) {
+        // Software-vertex batches (2D/GS/UI): wait synchronously for clears, feedback passes,
+        // offscreen small draws, and full-screen opaque/depth composite quads.
+        const bool is_structural_quad =
+            (sw_vertex_count <= 6) &&
+            (!is_display_fb ||
+             (is_fullscreen_coverage && (is_opaque_write || ds_state.depth_write_enable)));
+        const bool wait_built = !async_shaders || is_unconditional_depth_clear ||
+                                used_feedback_copy || is_structural_quad;
+        if (pipeline_cache.BindPipeline(pipeline_info, wait_built, tex0_is_2d,
+                                        fallback_alpha_test)) {
             BindDrawResources(false);
             id<MTLBuffer> sbuf = stream_buffer.Handle();
             if (is_m4) {

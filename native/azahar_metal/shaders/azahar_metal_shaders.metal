@@ -585,3 +585,18 @@ fragment float4 guest_fs_fallback_notex_main(
     }
     return col;
 }
+
+// Opaque textured variant (no alpha test active): never runs discard_fragment() on stale alphatest_ref.
+fragment float4 guest_fs_fallback_opaque_main(
+    GuestFallbackStageIn in [[stage_in]],
+    texture2d<float> tex0 [[texture(0)]],
+    sampler smp0 [[sampler(0)]]) {
+    float4 t0 = tex0.sample(smp0, in.texcoord0);
+    return saturate(in.primary_color * t0);
+}
+
+// Opaque untextured variant (no alpha test active, tex0 unused).
+fragment float4 guest_fs_fallback_notex_opaque_main(
+    GuestFallbackStageIn in [[stage_in]]) {
+    return saturate(in.primary_color);
+}
