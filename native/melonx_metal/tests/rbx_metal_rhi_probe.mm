@@ -4500,7 +4500,7 @@ int main() {
     {
         rbx_metal_buffer_t ringTarget = 0;
         CHECK(rbx_metal_buffer_create(
-                  dev, 4096u, RBX_METAL_STORAGE_PRIVATE, RBX_METAL_BUF_STORAGE, nullptr, &ringTarget) == RBX_METAL_OK,
+                  dev, 4096u, RBX_METAL_STORAGE_PRIVATE, RBX_METAL_BUF_STORAGE, 0u, &ringTarget) == RBX_METAL_OK,
               "37 create private target failed");
         for (uint32_t step = 0u; step < 8u; ++step) {
             uint8_t payload[256];
