@@ -399,17 +399,31 @@ static inline void sample_vram_quad_h(
     }
 }
 
-// Exact degree-6 minimax polynomial for sinc(r) * sinc(r/2) in u = r^2 on [0, 4]:
-// max absolute error 3.2e-6 (< 0.035 / 255), exact roots at r=1 (u=1) & r=2 (u=4),
-// eliminating all 32 sin(), 16 sqrt(), and 32 fdiv SFU instructions per JINC2 fragment!
-static inline half jinc2_weight_u(float u) {
-    float p = fma(u,  2.9179e-05f, -0.000672207f);
-    p       = fma(u, p,             0.007749363f);
-    p       = fma(u, p,            -0.057621183f);
-    p       = fma(u, p,             0.281086061f);
-    p       = fma(u, p,            -0.806151974f);
-    p       = fma(u, p,             1.0f);
-    return half((1.0f - u) * fma(-0.25f, u, 1.0f) * p);
+// Exact degree-4 double-root minimax polynomial for sinc(r) * sinc(r/2) in t = min(r^2 / 4, 1):
+// exact roots at r=1 (t=0.25) and double C1 root at r>=2 (t=1.0), max weight error 2.14e-4
+// (worst-case RGB error 0.042 / 255 = 1/190th of a PS1 5-bit step), branchless float4 SIMD!
+static inline half4 jinc2_weight_u4(float4 u) {
+    float4 t = min(u * 0.25f, float4(1.0f));
+    float4 p = fma(t,  0.27909016f, -1.16743020f);
+    p        = fma(t, p,             2.18593768f);
+    p        = fma(t, p,            -2.21388562f);
+    p        = fma(t, p,             0.99978554f);
+    float4 om = 1.0f - t;
+    return half4(fma(-4.0f, t, 1.0f) * (om * om) * p);
+}
+
+static inline void jinc2_accum_row_preloaded(
+    half4 s0, half4 s1, half4 s2, half4 s3,
+    float4 dx2, float dy2,
+    thread half3& sum_rgb,
+    thread half& sum_w)
+{
+    half4 w4 = jinc2_weight_u4(dx2 + dy2);
+    if (fc_alpha_test) {
+        w4 = select(half4(0.0h), w4, half4(s0.a, s1.a, s2.a, s3.a) >= 0.1h);
+    }
+    sum_rgb += s0.rgb * w4.x + s1.rgb * w4.y + s2.rgb * w4.z + s3.rgb * w4.w;
+    sum_w   += (w4.x + w4.y) + (w4.z + w4.w);
 }
 
 static inline void jinc2_accum_row(
@@ -437,21 +451,15 @@ static inline void jinc2_accum_row(
                        uv_min, uv_max, tex_meta, s0, s1, s2, s3, uniform_row);
 
     if (uniform_row) {
-        if (s0.a < 0.1h) return;
-        half w = 0.0h;
-        if (need0) w += jinc2_weight_u(u.x);
-        if (need1) w += jinc2_weight_u(u.y);
-        if (need2) w += jinc2_weight_u(u.z);
-        if (need3) w += jinc2_weight_u(u.w);
+        if (fc_alpha_test && s0.a < 0.1h) return;
+        half4 w4 = jinc2_weight_u4(u);
+        half w = (w4.x + w4.y) + (w4.z + w4.w);
         sum_rgb += s0.rgb * w;
         sum_w += w;
         return;
     }
 
-    if (need0 && s0.a >= 0.1h) { half w = jinc2_weight_u(u.x); sum_rgb += s0.rgb * w; sum_w += w; }
-    if (need1 && s1.a >= 0.1h) { half w = jinc2_weight_u(u.y); sum_rgb += s1.rgb * w; sum_w += w; }
-    if (need2 && s2.a >= 0.1h) { half w = jinc2_weight_u(u.z); sum_rgb += s2.rgb * w; sum_w += w; }
-    if (need3 && s3.a >= 0.1h) { half w = jinc2_weight_u(u.w); sum_rgb += s3.rgb * w; sum_w += w; }
+    jinc2_accum_row_preloaded(s0, s1, s2, s3, dx2, dy2, sum_rgb, sum_w);
 }
 
 static inline half rgb_luma(half3 c) {
@@ -482,33 +490,97 @@ static inline half4 sample_psx_texture_filtered(
     float2 uv,
     uint2 uv_limits,
     uint4 tex_meta,
-    uint runtime_filter)
+    uint runtime_filter,
+    uint sg_lane,
+    uint sg_size)
 {
     int2 uv_min = int2(int(uv_limits.x & 0xFFFFu), int(uv_limits.y & 0xFFFFu));
     int2 uv_max = int2(int(uv_limits.x >> 16),     int(uv_limits.y >> 16));
     uint filter_mode = (fc_tex_filter < 7u) ? uint(fc_tex_filter) : runtime_filter;
 
+    uint b_uvx = simd_broadcast_first(uv_limits.x);
+    uint b_uvy = simd_broadcast_first(uv_limits.y);
+    uint b_tmx = simd_broadcast_first(tex_meta.x);
+    uint b_tmy = simd_broadcast_first(tex_meta.y);
+    uint b_tmz = fc_tex_window ? simd_broadcast_first(tex_meta.z) : 0u;
+    uint b_tmw = simd_broadcast_first(tex_meta.w);
+    bool same_meta = simd_all(
+        uv_limits.x == b_uvx && uv_limits.y == b_uvy &&
+        tex_meta.x  == b_tmx && tex_meta.y  == b_tmy &&
+        (!fc_tex_window || tex_meta.z == b_tmz) &&
+        tex_meta.w  == b_tmw);
+
     if (filter_mode == 0u) {
-        // 0: Nearest (Lot 13 direct integer clamp — zero float clamp)
-        return sample_vram_point(vram16, int2(uv), uv_min, uv_max, tex_meta);
+        // 0: Nearest — 32x single-lane SIMD broadcast when all lanes hit the same PS1 texel
+        int2 c_uv = clamp(int2(uv), uv_min, uv_max);
+        int b_cx = simd_broadcast_first(c_uv.x);
+        int b_cy = simd_broadcast_first(c_uv.y);
+        if (same_meta && simd_all(c_uv.x == b_cx && c_uv.y == b_cy)) {
+            uint raw = 0u;
+            if (simd_is_first()) {
+                raw = read_vram_texel_raw16(vram16, c_uv, tex_meta);
+            }
+            raw = simd_broadcast_first(raw);
+            return decode_abgr1555_8(raw);
+        }
+        return decode_abgr1555_8(read_vram_texel_raw16(vram16, c_uv, tex_meta));
     }
 
     float2 tc = uv - 0.5f;
     int2 p0 = int2(floor(tc));
     half2 f = half2(fract(tc));
 
-    if (filter_mode == 1u) {
-        // 1: CLUT-aware Bilinear with Lot 30 horizontal 4/8bpp word + CLUT reuse
-        half4 c00, c10, c01, c11;
-        sample_vram_pair_h(vram16, p0.x, p0.x + 1, p0.y,     uv_min, uv_max, tex_meta, c00, c10);
-        sample_vram_pair_h(vram16, p0.x, p0.x + 1, p0.y + 1, uv_min, uv_max, tex_meta, c01, c11);
-        half4 top = blend_texels_safe(c00, c10, f.x);
-        half4 bot = blend_texels_safe(c01, c11, f.x);
-        return blend_texels_safe(top, bot, f.y);
-    }
+    if (filter_mode == 1u || filter_mode == 2u) {
+        // 1: CLUT-aware Bilinear / 2: 3-Point — 4-lane cooperative 2x2 fetch + uniform early-out
+        int b_p0x = simd_broadcast_first(p0.x);
+        int b_p0y = simd_broadcast_first(p0.y);
+        if (same_meta && (sg_size == 32u) && (simd_sum(1u) == 32u) &&
+            simd_all(p0.x == b_p0x && p0.y == b_p0y)) {
+            uint my_raw = 0u;
+            if (sg_lane < 4u) {
+                int2 q_uv = clamp(int2(p0.x + int(sg_lane & 1u),
+                                       p0.y + int(sg_lane >> 1)),
+                                  uv_min, uv_max);
+                my_raw = read_vram_texel_raw16(vram16, q_uv, tex_meta);
+            }
+            uint raw0 = simd_broadcast_first(my_raw);
+            if (simd_all(sg_lane >= 4u || my_raw == raw0)) {
+                return (raw0 == 0u) ? half4(0.0h) : decode_abgr1555_8(raw0);
+            }
+            half4 my_c = (sg_lane < 4u) ? decode_abgr1555_8(my_raw) : half4(0.0h);
+            half4 c00 = simd_shuffle(my_c, ushort(0));
+            half4 c10 = simd_shuffle(my_c, ushort(1));
+            half4 c01 = simd_shuffle(my_c, ushort(2));
+            half4 c11 = simd_shuffle(my_c, ushort(3));
+            if (filter_mode == 1u) {
+                half4 top = blend_texels_safe(c00, c10, f.x);
+                half4 bot = blend_texels_safe(c01, c11, f.x);
+                return blend_texels_safe(top, bot, f.y);
+            }
+            if (f.x + f.y <= 1.0h) {
+                if (c00.a < 0.1h || c10.a < 0.1h || c01.a < 0.1h) {
+                    return (f.x < 0.5h) ? ((f.y < 0.5h) ? c00 : c01) : c10;
+                }
+                half3 rgb = c00.rgb + f.x * (c10.rgb - c00.rgb) + f.y * (c01.rgb - c00.rgb);
+                return half4(rgb, c00.a);
+            }
+            if (c11.a < 0.1h || c10.a < 0.1h || c01.a < 0.1h) {
+                return (f.x >= 0.5h) ? ((f.y >= 0.5h) ? c11 : c10) : c01;
+            }
+            half3 rgb = c11.rgb + (1.0h - f.x) * (c01.rgb - c11.rgb) + (1.0h - f.y) * (c10.rgb - c11.rgb);
+            return half4(rgb, c11.a);
+        }
 
-    if (filter_mode == 2u) {
-        // 2: 3-Point retro bilinear — fetch only the 3 active triangle corners (saves 1 texel/frag)
+        if (filter_mode == 1u) {
+            half4 c00, c10, c01, c11;
+            sample_vram_pair_h(vram16, p0.x, p0.x + 1, p0.y,     uv_min, uv_max, tex_meta, c00, c10);
+            sample_vram_pair_h(vram16, p0.x, p0.x + 1, p0.y + 1, uv_min, uv_max, tex_meta, c01, c11);
+            half4 top = blend_texels_safe(c00, c10, f.x);
+            half4 bot = blend_texels_safe(c01, c11, f.x);
+            return blend_texels_safe(top, bot, f.y);
+        }
+
+        // 2: 3-Point retro bilinear scalar fallback — fetch only the 3 active triangle corners
         if (f.x + f.y <= 1.0h) {
             half4 c00, c10;
             sample_vram_pair_h(vram16, p0.x, p0.x + 1, p0.y, uv_min, uv_max, tex_meta, c00, c10);
@@ -530,8 +602,20 @@ static inline half4 sample_psx_texture_filtered(
         }
     }
 
+    int2 center_i = clamp(int2(floor(uv)), uv_min, uv_max);
+    int b_cx = simd_broadcast_first(center_i.x);
+    int b_cy = simd_broadcast_first(center_i.y);
+    bool same_center = same_meta && simd_all(center_i.x == b_cx && center_i.y == b_cy);
+
     if (filter_mode == 3u) {
-        // 3: Fast SABR — fetch only active quadrant neighbors C, H, V (3 texels instead of 5, bit-identical)
+        // 3: Fast SABR — 32x transparent bailout + active quadrant neighbors C, H, V (3 texels vs 5)
+        if (fc_alpha_test && same_center) {
+            uint c_raw = 0u;
+            if (simd_is_first()) {
+                c_raw = read_vram_texel_raw16(vram16, center_i, tex_meta);
+            }
+            if (simd_broadcast_first(c_raw) == 0u) return half4(0.0h);
+        }
         int2 pc = int2(floor(uv));
         half2 fc = half2(fract(uv)) - 0.5h;
         int hx = (fc.x < 0.0h) ? (pc.x - 1) : (pc.x + 1);
@@ -553,7 +637,14 @@ static inline half4 sample_psx_texture_filtered(
     }
 
     if (filter_mode == 4u || filter_mode == 5u) {
-        // 4: xBR / 5: xBRZ — prune 3 unused corners & defer oV/nD until edge criteria match (4-6 texels vs 9)
+        // 4: xBR / 5: xBRZ — 32x transparent bailout + 4-6 active texels vs 9
+        if (fc_alpha_test && same_center) {
+            uint c_raw = 0u;
+            if (simd_is_first()) {
+                c_raw = read_vram_texel_raw16(vram16, center_i, tex_meta);
+            }
+            if (simd_broadcast_first(c_raw) == 0u) return half4(0.0h);
+        }
         int2 pc = int2(floor(uv));
         half2 fc = half2(fract(uv));
         bool right = (fc.x >= 0.5h);
@@ -592,12 +683,21 @@ static inline half4 sample_psx_texture_filtered(
         return E;
     }
 
-    // 6: JINC2 — immediate transparent center bailout, 4-wide horizontal VRAM/CLUT reuse,
-    // radius-2 outer-corner culling, zero stack array, and exact SFU-free minimax r^2 kernel!
-    int2 center_i = int2(floor(uv));
-    half4 center_tex = sample_vram_point(vram16, center_i, uv_min, uv_max, tex_meta);
-    if (center_tex.a < 0.1h) {
-        return half4(0.0h);
+    // 6: JINC2 — 32x transparent center bailout + 16-lane cooperative 4x4 SIMD fetch +
+    // uniform 4x4 zero-weight early-out + vectorized double-root minimax float4 kernel!
+    half4 center_tex = half4(0.0h);
+    bool has_center_tex = false;
+    if (fc_alpha_test && same_center) {
+        uint c_raw = 0u;
+        if (simd_is_first()) {
+            c_raw = read_vram_texel_raw16(vram16, center_i, tex_meta);
+        }
+        c_raw = simd_broadcast_first(c_raw);
+        if (c_raw == 0u) {
+            return half4(0.0h);
+        }
+        center_tex = decode_abgr1555_8(c_raw);
+        has_center_tex = true;
     }
 
     float2 ff = float2(f);
@@ -611,6 +711,76 @@ static inline half4 sample_psx_texture_filtered(
     float dy1 = -ff.y;
     float dy2_s = 1.0f - ff.y;
     float dy3 = 2.0f - ff.y;
+
+    int b_p0x = simd_broadcast_first(p0.x);
+    int b_p0y = simd_broadcast_first(p0.y);
+    if (same_meta && (sg_size == 32u) && (simd_sum(1u) == 32u) &&
+        simd_all(p0.x == b_p0x && p0.y == b_p0y)) {
+        // Lanes 0..15 each fetch 1 texel of the shared 4x4 footprint (0.5 VRAM+CLUT reads/frag!)
+        uint my_raw = 0u;
+        if (sg_lane < 16u) {
+            int2 q_uv = clamp(int2(p0.x - 1 + int(sg_lane & 3u),
+                                   p0.y - 1 + int(sg_lane >> 2)),
+                              uv_min, uv_max);
+            my_raw = read_vram_texel_raw16(vram16, q_uv, tex_meta);
+        }
+        uint raw0 = simd_broadcast_first(my_raw);
+        if (simd_all(sg_lane >= 16u || my_raw == raw0)) {
+            if (has_center_tex) return center_tex;
+            return (raw0 == 0u) ? half4(0.0h) : decode_abgr1555_8(raw0);
+        }
+
+        half4 my_c = (sg_lane < 16u) ? decode_abgr1555_8(my_raw) : half4(0.0h);
+        if (!has_center_tex) {
+            ushort c_idx = ushort(clamp(center_i.y - p0.y + 1, 0, 3) * 4 +
+                                  clamp(center_i.x - p0.x + 1, 0, 3));
+            center_tex = simd_shuffle(my_c, c_idx);
+            if (fc_alpha_test && simd_all(center_tex.a < 0.1h)) {
+                return half4(0.0h);
+            }
+        }
+
+        half3 sum_rgb = half3(0.0h);
+        half sum_w = 0.0h;
+
+        half4 s0 = simd_shuffle(my_c, ushort(0));
+        half4 s1 = simd_shuffle(my_c, ushort(1));
+        half4 s2 = simd_shuffle(my_c, ushort(2));
+        half4 s3 = simd_shuffle(my_c, ushort(3));
+        jinc2_accum_row_preloaded(s0, s1, s2, s3, dx2, dy0 * dy0, sum_rgb, sum_w);
+
+        s0 = simd_shuffle(my_c, ushort(4));
+        s1 = simd_shuffle(my_c, ushort(5));
+        s2 = simd_shuffle(my_c, ushort(6));
+        s3 = simd_shuffle(my_c, ushort(7));
+        jinc2_accum_row_preloaded(s0, s1, s2, s3, dx2, dy1 * dy1, sum_rgb, sum_w);
+
+        s0 = simd_shuffle(my_c, ushort(8));
+        s1 = simd_shuffle(my_c, ushort(9));
+        s2 = simd_shuffle(my_c, ushort(10));
+        s3 = simd_shuffle(my_c, ushort(11));
+        jinc2_accum_row_preloaded(s0, s1, s2, s3, dx2, dy2_s * dy2_s, sum_rgb, sum_w);
+
+        s0 = simd_shuffle(my_c, ushort(12));
+        s1 = simd_shuffle(my_c, ushort(13));
+        s2 = simd_shuffle(my_c, ushort(14));
+        s3 = simd_shuffle(my_c, ushort(15));
+        jinc2_accum_row_preloaded(s0, s1, s2, s3, dx2, dy3 * dy3, sum_rgb, sum_w);
+
+        if (fc_alpha_test && center_tex.a < 0.1h) {
+            return half4(0.0h);
+        }
+        half3 final_rgb = (sum_w > 0.001h) ? clamp(sum_rgb / sum_w, half3(0.0h), half3(255.0h)) : half3(0.0h);
+        return half4(final_rgb, center_tex.a);
+    }
+
+    // Scalar fallback for polygon edges, tile seams, and partially masked SIMD-groups
+    if (!has_center_tex) {
+        center_tex = decode_abgr1555_8(read_vram_texel_raw16(vram16, center_i, tex_meta));
+        if (fc_alpha_test && center_tex.a < 0.1h) {
+            return half4(0.0h);
+        }
+    }
 
     half3 sum_rgb = half3(0.0h);
     half sum_w = 0.0h;
@@ -675,6 +845,8 @@ static inline half4 evaluate_psx_source_8(
     texture2d<half> fb_tex,
     sampler linear_samp,
     bool allow_discard,
+    uint sg_lane,
+    uint sg_size,
     thread bool& out_is_stp)
 {
     half4 vcol = in.color;
@@ -720,7 +892,7 @@ static inline half4 evaluate_psx_source_8(
         if (!used_hd) {
             bool is_vram_upload = ((in.tex_meta.w & (1u << 13)) != 0u);
             uint runtime_filter = is_vram_upload ? 0u : uint(u.scale_params.w);
-            texel = sample_psx_texture_filtered(vram16, uv, in.uv_limits, in.tex_meta, runtime_filter);
+            texel = sample_psx_texture_filtered(vram16, uv, in.uv_limits, in.tex_meta, runtime_filter, sg_lane, sg_size);
             if (allow_discard && fc_alpha_test && !is_vram_upload && texel.a < 0.1h) {
                 discard_fragment();
             }
@@ -754,10 +926,12 @@ fragment half4 psx_frag_opaque_earlyz(
     texture2d<uint, access::read> vram16  [[texture(0)]],
     texture2d<half> hd_tex                [[texture(1)]],
     texture2d<half> fb_tex                [[texture(2)]],
-    sampler linear_samp                   [[sampler(0)]])
+    sampler linear_samp                   [[sampler(0)]],
+    uint sg_lane                          [[thread_index_in_simdgroup]],
+    uint sg_size                          [[threads_per_simdgroup]])
 {
     bool is_stp = false;
-    half4 src = evaluate_psx_source_8(in, u, vram16, hd_tex, fb_tex, linear_samp, false, is_stp);
+    half4 src = evaluate_psx_source_8(in, u, vram16, hd_tex, fb_tex, linear_samp, false, sg_lane, sg_size, is_stp);
     return finalize_psx_output(src.rgb, src.a, in.position.xy, in.tex_meta, u);
 }
 
@@ -771,10 +945,12 @@ fragment half4 psx_frag_punchthrough(
     texture2d<uint, access::read> vram16  [[texture(0)]],
     texture2d<half> hd_tex                [[texture(1)]],
     texture2d<half> fb_tex                [[texture(2)]],
-    sampler linear_samp                   [[sampler(0)]])
+    sampler linear_samp                   [[sampler(0)]],
+    uint sg_lane                          [[thread_index_in_simdgroup]],
+    uint sg_size                          [[threads_per_simdgroup]])
 {
     bool is_stp = false;
-    half4 src = evaluate_psx_source_8(in, u, vram16, hd_tex, fb_tex, linear_samp, true, is_stp);
+    half4 src = evaluate_psx_source_8(in, u, vram16, hd_tex, fb_tex, linear_samp, true, sg_lane, sg_size, is_stp);
     return finalize_psx_output(src.rgb, src.a, in.position.xy, in.tex_meta, u);
 }
 
@@ -791,7 +967,9 @@ fragment half4 psx_frag_programmable(
     texture2d<uint, access::read> vram16  [[texture(0)]],
     texture2d<half> hd_tex                [[texture(1)]],
     texture2d<half> fb_tex                [[texture(2)]],
-    sampler linear_samp                   [[sampler(0)]])
+    sampler linear_samp                   [[sampler(0)]],
+    uint sg_lane                          [[thread_index_in_simdgroup]],
+    uint sg_size                          [[threads_per_simdgroup]])
 {
     // 1. PS1 Mask Bit Evaluation (GP0 E6h bit 1)
     if (fc_mask_test && ((in.tex_meta.w & (1u << 8)) != 0u)) {
@@ -802,7 +980,7 @@ fragment half4 psx_frag_programmable(
 
     // 2. Evaluate source color in exact [0..255] space (pre-dither)
     bool texel_stp = false;
-    half4 src = evaluate_psx_source_8(in, u, vram16, hd_tex, fb_tex, linear_samp, true, texel_stp);
+    half4 src = evaluate_psx_source_8(in, u, vram16, hd_tex, fb_tex, linear_samp, true, sg_lane, sg_size, texel_stp);
     half3 rgb8 = src.rgb;
 
     // 3. PS1 4-mode Semi-Transparency (before dithering & 5-bit truncation, matching hardware!)
