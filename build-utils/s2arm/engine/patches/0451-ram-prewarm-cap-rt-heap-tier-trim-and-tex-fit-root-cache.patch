@@ -1,5 +1,5 @@
 diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
-index 26dd8a1e4..271d1ba1f 100644
+index 26dd8a1e4..6327b6b1f 100644
 --- a/graphics/nvn/gfx/nvn/nvn_mtl.m
 +++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
 @@ -673,6 +673,7 @@ static rh_ent *g_rh;
@@ -50,7 +50,7 @@ index 26dd8a1e4..271d1ba1f 100644
  }
  static int rb_mem_low(void) {
      static dispatch_once_t once;
-@@ -15862,66 +15872,84 @@ int s2a_rb_heap_views(uint64_t *out)
+@@ -15862,66 +15872,85 @@ int s2a_rb_heap_views(uint64_t *out)
  }
  
  static void vc_rows_drop(vc_set *s) { if (s->rows) { defer_obj_release((__bridge id)s->rows); CFRelease(s->rows); s->rows = s->rows_of = NULL; s->rows_rid = s->rows_n = 0; s->rows_exact = 0; } }
@@ -105,6 +105,13 @@ index 26dd8a1e4..271d1ba1f 100644
 -    }
 -}
 -static id<MTLTexture> fit_fb_find(id<MTLTexture> base, const vc_key *k, uint64_t *rid) {
+-    void *bp = (__bridge void *)base;
+-    for (int i = 0; i < FIT_FB_MAX; i++) {
+-        if (g_fit_fb[i].base == bp && g_fit_fb[i].v && !memcmp(&g_fit_fb[i].k, k, sizeof *k)) {
+-            id<MTLTexture> v = (__bridge id<MTLTexture>)g_fit_fb[i].v;
+-            if (v.parentTexture == base) { *rid = g_fit_fb[i].rid; return v; }
+-            defer_obj_unref(v); CFRelease(g_fit_fb[i].v);
+-            g_fit_fb[i].v = NULL; g_fit_fb[i].base = NULL; g_fit_fb[i].rid = 0; g_fit_fb[i].ser = 0;
 +} fit_cache_ent;
 +static fit_cache_ent g_fit_cache[FIT_CACHE_MAX];
 +static uint64_t g_fit_cache_tick;
@@ -120,14 +127,9 @@ index 26dd8a1e4..271d1ba1f 100644
 +}
 +static void fit_cache_drop_base(id<MTLTexture> base) {
 +    if (!base) return;
-+    while (base.parentTexture) base = base.parentTexture;
-     void *bp = (__bridge void *)base;
--    for (int i = 0; i < FIT_FB_MAX; i++) {
--        if (g_fit_fb[i].base == bp && g_fit_fb[i].v && !memcmp(&g_fit_fb[i].k, k, sizeof *k)) {
--            id<MTLTexture> v = (__bridge id<MTLTexture>)g_fit_fb[i].v;
--            if (v.parentTexture == base) { *rid = g_fit_fb[i].rid; return v; }
--            defer_obj_unref(v); CFRelease(g_fit_fb[i].v);
--            g_fit_fb[i].v = NULL; g_fit_fb[i].base = NULL; g_fit_fb[i].rid = 0; g_fit_fb[i].ser = 0;
++    id<MTLTexture> root = base;
++    while (root.parentTexture) root = root.parentTexture;
++    void *bp = (__bridge void *)root;
 +    for (int i = 0; i < FIT_CACHE_MAX; i++)
 +        if (g_fit_cache[i].v && g_fit_cache[i].base == bp) fit_cache_clear_slot(i);
 +}
@@ -185,7 +187,7 @@ index 26dd8a1e4..271d1ba1f 100644
  }
  static void vc_set_free(void *p) {
      vc_set *s = p;
-@@ -15964,7 +15992,6 @@ static uint64_t *g_gone; static uint32_t g_gone_n, g_gone_cap;
+@@ -15964,7 +15993,6 @@ static uint64_t *g_gone; static uint32_t g_gone_n, g_gone_cap;
  void mtl_vc_drop(uint64_t ser) {
      pthread_mutex_lock(&g_rmu);
      vc_set *s = nvn_hm_del(&g_vc, &ser); if (s) vc_set_free(s);
@@ -193,7 +195,7 @@ index 26dd8a1e4..271d1ba1f 100644
      if (g_gone_n == g_gone_cap) { uint32_t c = g_gone_cap ? 2 * g_gone_cap : 256; uint64_t *n = realloc(g_gone, c * sizeof *n); if (n) { g_gone = n; g_gone_cap = c; } }
      if (g_gone_n < g_gone_cap) g_gone[g_gone_n++] = ser;
      pthread_mutex_unlock(&g_rmu);
-@@ -15988,7 +16015,7 @@ static void vc_drop_pool(const void *pool) {   // caller holds g_rmu
+@@ -15988,7 +16016,7 @@ static void vc_drop_pool(const void *pool) {   // caller holds g_rmu
          if (s && s->pool == pool) { uint64_t ser; memcpy(&ser, g_vc.keys + (size_t)i * 8, 8); nvn_hm_del(&g_vc, &ser); vc_set_free(s); }
          else i++;
      }
@@ -202,7 +204,7 @@ index 26dd8a1e4..271d1ba1f 100644
  }
  // A texture buffer bound to a slot whose 1D integer fetches the translator made 2D reads of rows of NVN_TBUF_ROW texels (nvn_refl f1d; Program.cs RecordTexelFetch1D): a linear 2D texture of
  // such rows over the same pool memory, so the shader reads the buffer. Maxwell reads 1D textures and texture buffers with the same instruction and the descriptor decides; without a type
-@@ -16574,10 +16601,15 @@ static id<MTLTexture> tex_fit(int tid, id<MTLTexture> t, MTLTextureType want, in
+@@ -16574,10 +16602,15 @@ static id<MTLTexture> tex_fit(int tid, id<MTLTexture> t, MTLTextureType want, in
          return nil; }
      if (!ns || !r) return nil;   // no view bridges it: the caller reports it (tex_mis_note)
      if (r->alt && r->alt_of == (__bridge void *)t && r->alt_type == (uint8_t)want) { *rid = r->alt_rid; return (__bridge id<MTLTexture>)r->alt; }
@@ -222,7 +224,7 @@ index 26dd8a1e4..271d1ba1f 100644
      const int own_view = r->ok && r->view == (__bridge void *)t;
      const int keep_on = rb_view_keep_on();
      vc_key fk; memset(&fk, 0, sizeof fk);
-@@ -16586,34 +16618,37 @@ static id<MTLTexture> tex_fit(int tid, id<MTLTexture> t, MTLTextureType want, in
+@@ -16586,34 +16619,37 @@ static id<MTLTexture> tex_fit(int tid, id<MTLTexture> t, MTLTextureType want, in
          fk.pf = (uint32_t)t.pixelFormat; fk.tt = (uint8_t)want; fk.l0 = (uint32_t)l0; fk.nl = (uint32_t)t.mipmapLevelCount; fk.s0 = (uint32_t)s0; fk.ns = (uint32_t)ns;
          fk.sw[0] = (uint8_t)fs.red; fk.sw[1] = (uint8_t)fs.green; fk.sw[2] = (uint8_t)fs.blue; fk.sw[3] = (uint8_t)fs.alpha;
      }
@@ -268,7 +270,7 @@ index 26dd8a1e4..271d1ba1f 100644
      }
      rb_treg_hold_mark(); r->alt = (void *)CFBridgingRetain(v); r->alt_of = (__bridge void *)t; r->alt_root = rb_tex_root(v, NULL); rb_th_take(r->alt, r->alt_of, r->alt_root); rb_treg_hold_mark();
      r->alt_type = (uint8_t)want; r->alt_rid = cached_rid ? cached_rid : v.gpuResourceID._impl;
-@@ -20494,6 +20529,7 @@ static BOOL rb_warm_idle_default_ok(void) {
+@@ -20494,6 +20530,7 @@ static BOOL rb_warm_idle_default_ok(void) {
      if (!rb_warm_idle_default_on() || rb_ecore_shaders_on()) return NO;
      if (dm_focus_now() != 1 || rb_cached_thermal() != 0 || NSProcessInfo.processInfo.isLowPowerModeEnabled) return NO;
      if (rb_bulk_busy() || (rb_warm_pause_3d_on() && rb_gpu_active())) return NO;
@@ -276,7 +278,7 @@ index 26dd8a1e4..271d1ba1f 100644
      return rb_ios_prewarm_headroom_ok() && rb_metal_working_room() && rb_lowva_shader_ok(0);
  }
  static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL required, BOOL background) {
-@@ -21335,14 +21371,13 @@ static void rb_warm_complete_hot(BOOL fg_completed) {
+@@ -21335,14 +21372,13 @@ static void rb_warm_complete_hot(BOOL fg_completed) {
  // A coordinator owns both indices and the shared seen set until warm_finish().
  // A phase group includes its registered workers. Replacing g_wu_claim is safe
  // only after those workers, and every row they handed off, have returned.
@@ -294,7 +296,7 @@ index 26dd8a1e4..271d1ba1f 100644
          if (n < 1) n = 1;
          if (n > 4) n = 4;
          v = n;
-@@ -27115,7 +27150,7 @@ static int fb_pinned_level(const NvShader *fs, unsigned reg, int sid) {
+@@ -27115,7 +27151,7 @@ static int fb_pinned_level(const NvShader *fs, unsigned reg, int sid) {
  }
  static uint64_t g_fb_pin;   // ⓪ pinned-level views (fb_prepare)
  static uint64_t g_fb_l1, g_fb_l1b, g_fb_l2, g_fb_l3;   // hits per layer ① narrowed view ② read memory as it was ③ pass ended first (④ = g_fb_count, a snapshot); see fb_prepare
@@ -303,7 +305,7 @@ index 26dd8a1e4..271d1ba1f 100644
  static __strong id<MTLTexture> g_fb_view[FB_VIEW_SLOTS];
  static __unsafe_unretained id<MTLTexture> g_fb_view_base[FB_VIEW_SLOTS];
  static NSUInteger g_fb_view_range[FB_VIEW_SLOTS][4];
-@@ -27181,6 +27216,7 @@ static void snp_drop(snp_pool_t *p, int i, int press) {   // entry i goes, relea
+@@ -27181,6 +27217,7 @@ static void snp_drop(snp_pool_t *p, int i, int press) {   // entry i goes, relea
          g_fb_view_base[v] = nil;
      }
      if (p == &g_snp_depth) rb_dsnap_forget_storage(p->t[i]);
@@ -311,7 +313,7 @@ index 26dd8a1e4..271d1ba1f 100644
      defer_obj_release(p->t[i]); p->held -= p->bytes[i]; if (press) p->press++; else p->out++;
      int l = --p->n; p->t[i] = p->t[l]; p->used[i] = p->used[l]; p->draw[i] = p->draw[l]; p->frame[i] = p->frame[l]; p->bytes[i] = p->bytes[l]; memmove(p->key[i], p->key[l], sizeof p->key[i]); p->t[l] = nil;
  }
-@@ -27192,9 +27228,11 @@ static void snp_tend(snp_pool_t *p, int give, int sweep) {   // RewindBox (patch
+@@ -27192,9 +27229,11 @@ static void snp_tend(snp_pool_t *p, int give, int sweep) {   // RewindBox (patch
  static void snp_maint(void) {   // RewindBox (patch 0071 review): nvn_be_sub_commit, before its fence is taken (what goes is released behind this submission), even when no draw asks for a snapshot
      uint64_t g = atomic_load(&g_rb_press);
      if (!atomic_load(&g_snp_give) && !atomic_load(&g_snp_sweep) && g == g_snp_depth.seen && g == g_snp_color.seen) return;
@@ -324,7 +326,7 @@ index 26dd8a1e4..271d1ba1f 100644
  }
  // RewindBox (patch 0622): the snapshots taken in this frame or the last one are the pool's working set, not an option.
  //   Under CRITICAL (2 MiB) snp_get created and dropped thousands of depth textures per 300 frames; keeping the last two
-@@ -27793,6 +27831,7 @@ static void rb_reuse_session_reset(void) {
+@@ -27793,6 +27832,7 @@ static void rb_reuse_session_reset(void) {
      atomic_store(&g_rb_low_until, 0);   // RewindBox (patch 0071): g_cur_frame starts again at 0 with the next session (nvn_session.inc): this session's low state must not hold it
      pthread_mutex_unlock(&g_smu);
      rh_drop_all();
@@ -332,3 +334,16 @@ index 26dd8a1e4..271d1ba1f 100644
      // Every view retains its base, including guest attachments and snapshots.
      // The backend has drained its work, so park must release these as well.
      for (unsigned i = 0; i < FB_VIEW_SLOTS; i++) {
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 8ce12d975..e133438d0 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -188,7 +188,7 @@ int nvn_be_shutdown_session(void) {
+     g_sreg = NULL; g_sreg_ok = NULL; g_sview = NULL; g_srid = NULL; g_nsreg = 0;
+     for (size_t i = 0; i < sizeof g_tser / sizeof *g_tser; i++) atomic_store(&g_tser[i], 0);
+     nvn_hm_clear(&g_vc, vc_set_free);
+-    fit_fb_drop_all();
++    fit_cache_drop_all();
+     nvn_hm_clear(&g_by_serial, session_resource_release);
+     nvn_hm_clear(&g_alias, session_resource_release);
+     rb_alias_idx_clear();
