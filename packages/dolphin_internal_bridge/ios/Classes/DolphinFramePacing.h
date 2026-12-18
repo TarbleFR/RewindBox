@@ -14,11 +14,13 @@ FOUNDATION_EXPORT NSInteger DOLRequestedRefresh(NSInteger requested,NSInteger ma
 @property(nonatomic,readonly) NSArray<NSDictionary*>* samples;
 /// Build 442: set by the session when the game is drawn on an external screen.
 @property(atomic,assign) BOOL externalDisplayActive;
-/// Modernized Metal backend: when MetalFX Frame Generation is enabled on a
-/// ProMotion 120 Hz display, promote the CADisplayLink timing hint to 120 Hz
-/// (subject to Low Power Mode and thermal throttling) without changing the
-/// user's stored refresh preference or emulation speed.
+/// Modernized Metal backend: when MetalFX Frame Generation is enabled and
+/// actively producing interpolated frames on a ProMotion 120 Hz display,
+/// promote the CADisplayLink timing hint to 120 Hz (subject to Low Power Mode
+/// and thermal throttling) without changing the user's stored refresh
+/// preference or emulation speed.
 @property(nonatomic,assign) BOOL frameGenerationEnabled;
+@property(nonatomic,assign) BOOL frameGenerationActive;
 /// Build 450: the post-processing effect page and the effect chosen for the
 /// running game, given by the session; the Display page shows a second
 /// section with its row only when both are set.
@@ -27,6 +29,7 @@ FOUNDATION_EXPORT NSInteger DOLRequestedRefresh(NSInteger requested,NSInteger ma
 - (void)startWithView:(UIView*)view;
 - (void)stop;
 - (void)refreshPreference;
+- (void)updateFrameGenerationActive:(BOOL)active;
 - (void)appendPerformance:(NSDictionary*)sample inputMs:(double)inputMs refreshed:(BOOL)refreshed;
 /// Build 442: a 10 Hz sub-sample of the core's last frame time (any thread).
 /// Folded into the next trace row (max/min/slow counts) and the summary.

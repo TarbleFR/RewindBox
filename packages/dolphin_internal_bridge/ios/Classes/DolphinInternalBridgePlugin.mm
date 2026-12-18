@@ -3306,6 +3306,7 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
           }
           NSDictionary* pacingSummary = nil;
           if (performance && !strongSelf.sessionMenu && !strongSelf.menuOpening) {
+            [owner.framePacing updateFrameGenerationActive:[performance[@"metalFxFrameGenActive"] boolValue]];
             if (owner.showingPerformance || owner.framePacing.traceEnabled) {
               [owner.framePacing appendPerformance:performance inputMs:inputMs refreshed:refreshInput];
             }

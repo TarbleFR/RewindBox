@@ -55,6 +55,7 @@ static double DOLMemoryFootprintMB(void) {
   double _frameWindow[256];
   NSUInteger _frameWindowCount;
   NSUInteger _frameWindowHead;
+  NSUInteger _frameGenInactiveSamples;
 }
 @property(nonatomic,strong,nullable) CADisplayLink* displayLink;
 @property(nonatomic,weak,nullable) UIView* view;
@@ -99,7 +100,7 @@ static double DOLMemoryFootprintMB(void) {
 }
 - (void)startWithView:(UIView*)view {
   NSAssert(NSThread.isMainThread,@"Display link belongs to the main run loop");
-  [self stop];self.view=view;self.running=YES;
+  [self stop];self.view=view;self.running=YES;self.frameGenerationActive=NO;_frameGenInactiveSamples=0;
   for(NSString* name in @[UIApplicationDidBecomeActiveNotification,UIApplicationWillResignActiveNotification,
       NSProcessInfoPowerStateDidChangeNotification,NSProcessInfoThermalStateDidChangeNotification])
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(environmentChanged:) name:name object:nil];
@@ -116,7 +117,7 @@ static double DOLMemoryFootprintMB(void) {
   NSAssert(NSThread.isMainThread,@"Display hints are configured on main");
   UIScreen* screen=self.view.window.screen;
   self.maximumHz=screen.maximumFramesPerSecond;
-  const NSInteger effectivePreferenceHz=(self.frameGenerationEnabled && self.maximumHz>=120)?120:DOLRefreshPreference();
+  const NSInteger effectivePreferenceHz=(self.frameGenerationEnabled && self.frameGenerationActive && self.maximumHz>=120)?120:DOLRefreshPreference();
   self.requestedHz=DOLRequestedRefresh(effectivePreferenceHz,self.maximumHz,NSProcessInfo.processInfo.lowPowerModeEnabled,NSProcessInfo.processInfo.thermalState);
   if(!self.running || !screen || !self.requestedHz || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) {
     [self.displayLink invalidate];self.displayLink=nil;self.observedHz=0;return;
@@ -130,6 +131,28 @@ static double DOLMemoryFootprintMB(void) {
   // A timing hint only. Never draw, acquire a drawable or advance emulation here.
   // A fixed range keeps the panel cadence steady during touch input.
   self.displayLink.preferredFrameRateRange=CAFrameRateRangeMake(self.requestedHz,self.requestedHz,self.requestedHz);
+}
+- (void)updateFrameGenerationActive:(BOOL)active {
+  NSAssert(NSThread.isMainThread,@"Frame generation pacing state belongs on main");
+  if(!self.frameGenerationEnabled)active=NO;
+  if(active) {
+    _frameGenInactiveSamples=0;
+    if(!self.frameGenerationActive) {
+      self.frameGenerationActive=YES;
+      [self refreshPreference];
+    }
+    return;
+  }
+  if(!self.frameGenerationActive) {
+    _frameGenInactiveSamples=0;
+    return;
+  }
+  _frameGenInactiveSamples++;
+  if(_frameGenInactiveSamples>=4) {
+    _frameGenInactiveSamples=0;
+    self.frameGenerationActive=NO;
+    [self refreshPreference];
+  }
 }
 - (void)tick:(CADisplayLink*)link {
   const double now=link.timestamp;
@@ -194,6 +217,7 @@ static double DOLMemoryFootprintMB(void) {
     @"externalDisplayEnabled":@(NeoExternalDisplayPreferences.enabled),@"externalDisplayGlobalMode":@((NSInteger)NeoExternalDisplayPreferences.mode),
     @"memoryFootprintMB":@(DOLMemoryFootprintMB()),
     @"frameGenerationEnabled":@(self.frameGenerationEnabled),
+    @"frameGenerationActive":@(self.frameGenerationActive),
     @"measurementNote":@"CADisplayLink timing is not panel scanout or emulator FPS. Performance samples are 2Hz aggregates with 10Hz frame-time sub-samples, not a per-frame trace."} mutableCopy];
   [summary addEntriesFromDictionary:[self frameTimeSummary]];
   return summary;
@@ -221,6 +245,7 @@ static double DOLMemoryFootprintMB(void) {
 }
 - (void)stop {
   [self.displayLink invalidate];self.displayLink=nil;self.running=NO;
+  self.frameGenerationActive=NO;_frameGenInactiveSamples=0;
   [NSNotificationCenter.defaultCenter removeObserver:self];self.view=nil;
 }
 - (void)dealloc {[self.displayLink invalidate];[NSNotificationCenter.defaultCenter removeObserver:self];}
