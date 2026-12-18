@@ -9292,10 +9292,10 @@ index 0000000..f451325
 +#endif
 diff --git a/desmume/src/utils/arm_jit/rb_cached.cpp b/desmume/src/utils/arm_jit/rb_cached.cpp
 new file mode 100644
-index 0000000..bcab322
+index 0000000..e455372
 --- /dev/null
 +++ b/desmume/src/utils/arm_jit/rb_cached.cpp
-@@ -0,0 +1,302 @@
+@@ -0,0 +1,1216 @@
 +/*
 +	Copyright (C) 2026 RewindBox
 +
@@ -9316,20 +9316,15 @@ index 0000000..bcab322
 +/*
 +	RewindBox: cached interpreter (desmume_cpu_mode "cached"), for players without executable memory.
 +
-+	Decoded blocks ({handler, opcode, condition} per instruction) live in ordinary memory, are found through
-+	the JIT table and are invalidated like compiled code (code bits, recompilation limit). Each instruction
-+	runs exactly as armcpu_exec runs it: the state the prefetch leaves (instruct_adr, next_instruction, R15,
-+	instruction), the condition, the handler, then the timing of the fetch of the next instruction
-+	(MMU_codeFetchCycles, with its cache model) and max(execute, fetch). Only the decoding and the read of
-+	the next opcode from memory are skipped.
-+
-+	A run of instructions goes on only while the CPU loop (armInnerLoop) would have given this CPU the next
-+	instruction too: its time strictly below the other CPU's and below the next hardware event, no
-+	reschedule, no halt. nds_timer advances as the loop would advance it. The emulated result is therefore
-+	the interpreter's, cycle for cycle; the gain is the work the loop, the fetch and the decoder no longer
-+	do for every instruction.
++	Decoded blocks live in contiguous slabs, are found through the JIT table and are invalidated like
++	compiled code (code bits, recompilation limit). Sequential fetch cycles are folded at block build
++	time (matching rb_jit's fold_fetch) and common pure ARM/Thumb ALU and branch instructions execute
++	inline without indirect handler calls or per-instruction prefetch/timer writes, while syncing exact
++	CPU/timer/fetch state before every fallback handler, branch or loop exit. The emulated result stays
++	cycle-for-cycle identical to armcpu_exec.
 +*/
 +
++#include <algorithm>
 +#include <stdlib.h>
 +#include <string.h>
 +#include <vector>
@@ -9348,12 +9343,41 @@ index 0000000..bcab322
 +
 +bool jit_cached_interpreter = false;
 +
++enum CachedKind : u8
++{
++	CK_FALLBACK = 0,
++	// ARM inline pure ops (1 execute cycle, Rd != 15, no memory/SMC/T change)
++	CK_ARM_DP_IMM,
++	CK_ARM_DP_REG,
++	// ARM inline branch (B / BL, cond != 0xF, verified not after no$gba mov r12, r12)
++	CK_ARM_BRANCH,
++	// Thumb inline pure ops (1 execute cycle, no PC write, no memory/SMC/T change)
++	CK_TH_SHIFT_IMM,
++	CK_TH_ADDSUB3,
++	CK_TH_IMM8,
++	CK_TH_ALU,
++	CK_TH_HIREG,
++	CK_TH_ADDPCSP,
++	CK_TH_ADDSP,
++	CK_TH_BL_HI,
++	// Thumb inline branches
++	CK_TH_BCOND,
++	CK_TH_B,
++	CK_TH_BL_LO
++};
++
 +struct CachedOp
 +{
-+	OpFunc fn;
++	union
++	{
++		OpFunc fn; // CK_FALLBACK
++		u32 imm;   // pre-rotated imm32 / branch target / precomputed PC-rel / BL offset
++	};
 +	u32 opcode;
-+	u8 cond; // ARM condition field (0xE: always, also for Thumb)
-+	u8 code; // CODE(opcode), for TEST_COND
++	u8 kind;
++	u8 cond;         // ARM condition (0..15); Thumb B<cond> condition; 0xE otherwise
++	u8 code;         // CODE(opcode) for CK_FALLBACK TEST_COND; or inline subflag (rot!=0 / link)
++	u8 fetch_cycles; // folded sequential fetch cycles to pc + size (0 => dynamic MMU_codeFetchCycles)
 +};
 +
 +struct CachedBlock
@@ -9364,16 +9388,42 @@ index 0000000..bcab322
 +
 +// A block's table entry holds (index + 2) << 2 with the tag in the two low bits.
 +static std::vector<CachedBlock *> cached_blocks;
++static std::vector<u8 *> cached_slabs;
++static u8 *cached_slab_cur = NULL;
++static size_t cached_slab_rem = 0;
 +static size_t cached_bytes;
 +static jit_cached_stats cached_stats;
 +
-+#define CACHED_MAX_OPS 32
++#define CACHED_MAX_OPS 64
++#define CACHED_SLAB_BYTES (256u << 10)
 +#define CACHED_MAX_BYTES (24u << 20) // blocks, live or dead, beyond which everything is forgotten
++
++static CachedBlock *cached_alloc_block(size_t bytes)
++{
++	bytes = (bytes + 7u) & ~(size_t)7u;
++	if (bytes > cached_slab_rem)
++	{
++		const size_t alloc_sz = bytes > CACHED_SLAB_BYTES ? bytes : CACHED_SLAB_BYTES;
++		u8 *slab = (u8 *)malloc(alloc_sz);
++		if (!slab)
++			return NULL;
++		cached_slabs.push_back(slab);
++		cached_slab_cur = slab;
++		cached_slab_rem = alloc_sz;
++	}
++	CachedBlock *b = (CachedBlock *)cached_slab_cur;
++	cached_slab_cur += bytes;
++	cached_slab_rem -= bytes;
++	return b;
++}
 +
 +void jit_cached_clear()
 +{
-+	for (size_t i = 0; i < cached_blocks.size(); i++)
-+		free(cached_blocks[i]);
++	for (size_t i = 0; i < cached_slabs.size(); i++)
++		free(cached_slabs[i]);
++	cached_slabs.clear();
++	cached_slab_cur = NULL;
++	cached_slab_rem = 0;
 +	cached_blocks.clear();
 +	cached_bytes = 0;
 +}
@@ -9382,6 +9432,23 @@ index 0000000..bcab322
 +{
 +	*stats = cached_stats;
 +	stats->bytes = cached_bytes;
++}
++
++static FORCEINLINE u32 cached_ror32(u32 v, u32 s)
++{
++	return s ? ((v >> s) | (v << (32u - s))) : v;
++}
++
++// Fast ARM condition evaluation matching arm_cond_table for cond 0..14 (cpsr bits 31..28 = NZCV)
++static FORCEINLINE bool cached_cond_pass(u32 cond, u32 cpsr)
++{
++	static const u16 cond_lut[16] = {
++		0xF0F0, 0x0F0F, 0xCCCC, 0x3333,
++		0xFF00, 0x00FF, 0xAAAA, 0x5555,
++		0x0C0C, 0xF3F3, 0xAA55, 0x55AA,
++		0x0A05, 0xF5FA, 0xFFFF, 0x0000
++	};
++	return (cond_lut[cond] >> (cpsr >> 28)) & 1u;
 +}
 +
 +// Same test as the JIT's: instructions after which the block's code ends.
@@ -9396,6 +9463,235 @@ index 0000000..bcab322
 +	const u32 x = instruction_attributes[INSTRUCTION_INDEX(opcode)];
 +	return (x & BRANCH_ALWAYS) || ((x & BRANCH_POS12) && REG_POS(opcode, 12) == 15) ||
 +	       ((x & BRANCH_LDM) && BIT15(opcode)) || (x & BRANCH_SWI) || (x & JIT_BYPASS);
++}
++
++// Exact same sequential fetch folding rules as rb_jit.cpp (fold_fetch).
++template<int PROCNUM>
++static bool cached_fold_fetch(u32 pc, u32 npc, bool thumb, u32 *cycles)
++{
++	const bool r32 = (PROCNUM == 0) || !thumb;
++	const u32 mask = r32 ? 0xFFFFFFFCu : 0xFFFFFFFEu;
++	const u32 adr = npc & mask, prev = pc & mask;
++	const bool sequential = (adr == prev + (r32 ? 4u : 2u));
++	if (PROCNUM == 0 && adr < 0x02000000u)
++	{
++		*cycles = 1; // ITCM
++		return true;
++	}
++	if (PROCNUM == 0 && (adr & 0x0F000000u) == 0x02000000u)
++	{
++		// Cache hit iff previous fetch (pc, in main RAM too) was in the same 32-byte cache line
++		if ((prev & 0x0F000000u) != 0x02000000u || (adr & 0x7E0u) != (prev & 0x7E0u))
++			return false;
++		*cycles = 1;
++		return true;
++	}
++	if (PROCNUM == 0)
++		*cycles = _MMU_accesstime<0, MMU_AT_CODE, 32, MMU_AD_READ, true>(adr, sequential);
++	else if (r32)
++		*cycles = _MMU_accesstime<1, MMU_AT_CODE, 32, MMU_AD_READ, true>(adr, sequential);
++	else
++		*cycles = _MMU_accesstime<1, MMU_AT_CODE, 16, MMU_AD_READ, true>(adr, sequential);
++	return (*cycles > 0 && *cycles <= 255);
++}
++
++template<int PROCNUM>
++static bool cached_same_arm(u32 i, u32 canon)
++{
++	return arm_instructions_set[PROCNUM][INSTRUCTION_INDEX(i)] == arm_instructions_set[PROCNUM][INSTRUCTION_INDEX(canon)];
++}
++
++template<int PROCNUM>
++static bool cached_same_thumb(u32 i, u32 canon)
++{
++	return thumb_instructions_set[PROCNUM][i >> 6] == thumb_instructions_set[PROCNUM][canon >> 6];
++}
++
++// Classify an ARM opcode into an inline fast path (verified against the interpreter dispatch table).
++template<int PROCNUM>
++static void cached_decode_arm(CachedOp &out, u32 i, u32 pc)
++{
++	const u32 cond = CONDITION(i);
++	out.opcode = i;
++	out.cond = (u8)cond;
++	out.code = (u8)CODE(i);
++	out.kind = CK_FALLBACK;
++	out.fn = arm_instructions_set[PROCNUM][INSTRUCTION_INDEX(i)];
++
++	if (cond == 0xF)
++		return;
++
++	// Data processing with immediate or immediate-shifted register, Rd != 15
++	if (((i >> 26) & 3u) == 0)
++	{
++		const u32 imm = (i >> 25) & 1u, op = (i >> 21) & 0xFu, S = (i >> 20) & 1u;
++		const u32 Rd = (i >> 12) & 0xFu;
++		const bool test = (op >= 8u && op <= 11u);
++		if (!(test && !S) && !(!imm && (i & 0x10u)) && (test || Rd != 15u))
++		{
++			const u32 canon = 0xE0000000u | (imm << 25) | (op << 21) | (S << 20) | (imm ? 0u : (((i >> 5) & 3u) << 5));
++			if (cached_same_arm<PROCNUM>(i, canon))
++			{
++				if (imm)
++				{
++					const u32 rot = ((i >> 8) & 0xFu) * 2u;
++					out.kind = CK_ARM_DP_IMM;
++					out.imm = cached_ror32(i & 0xFFu, rot);
++					out.code = (rot != 0) ? 1u : 0u;
++				}
++				else
++				{
++					out.kind = CK_ARM_DP_REG;
++					out.imm = 0;
++					out.code = 0;
++				}
++				return;
++			}
++		}
++	}
++
++	// B and BL (cond != 0xF)
++	if (((i >> 25) & 7u) == 5u)
++	{
++		const bool link = ((i >> 24) & 1u) != 0;
++		if (cached_same_arm<PROCNUM>(i, link ? 0xEB000000u : 0xEA000000u))
++		{
++			// B after "mov r12, r12" may emit a no$gba debug message: leave to handler
++			if (!link && _MMU_read32<PROCNUM, MMU_AT_DEBUG>(pc - 4u) == 0xE1A0C00Cu)
++				return;
++			out.kind = CK_ARM_BRANCH;
++			out.imm = (pc + 8u + ((u32)((s32)(i << 8) >> 8) << 2)) & 0xFFFFFFFCu;
++			out.code = link ? 1u : 0u;
++			return;
++		}
++	}
++}
++
++// Classify a Thumb opcode into an inline fast path (verified against the interpreter dispatch table).
++template<int PROCNUM>
++static void cached_decode_thumb(CachedOp &out, u32 i, u32 pc)
++{
++	out.opcode = i;
++	out.cond = 0xE;
++	out.code = 0;
++	out.kind = CK_FALLBACK;
++	out.fn = thumb_instructions_set[PROCNUM][i >> 6];
++
++	const u32 top5 = i >> 11;
++	if (top5 <= 2u) // LSL, LSR, ASR #imm5
++	{
++		const u32 amt = (i >> 6) & 0x1Fu;
++		if (cached_same_thumb<PROCNUM>(i, (top5 << 11) | (amt ? 0x40u : 0u)))
++		{
++			out.kind = CK_TH_SHIFT_IMM;
++			out.imm = 0;
++			return;
++		}
++	}
++	else if (top5 == 3u) // ADD/SUB reg or imm3
++	{
++		const u32 sub = (i >> 9) & 1u, isimm = (i >> 10) & 1u;
++		if (cached_same_thumb<PROCNUM>(i, 0x1800u | (isimm << 10) | (sub << 9)))
++		{
++			out.kind = CK_TH_ADDSUB3;
++			out.imm = 0;
++			return;
++		}
++	}
++	else if (top5 >= 4u && top5 <= 7u) // MOV, CMP, ADD, SUB #imm8
++	{
++		if (cached_same_thumb<PROCNUM>(i, top5 << 11))
++		{
++			out.kind = CK_TH_IMM8;
++			out.imm = i & 0xFFu;
++			return;
++		}
++	}
++	else if ((i >> 10) == 0x10u) // ALU ops (excluding shifts by reg and MUL)
++	{
++		const u32 op = (i >> 6) & 0xFu;
++		if (op != 2u && op != 3u && op != 4u && op != 7u && op != 13u &&
++		    cached_same_thumb<PROCNUM>(i, 0x4000u | (op << 6)))
++		{
++			out.kind = CK_TH_ALU;
++			out.imm = 0;
++			return;
++		}
++	}
++	else if ((i >> 10) == 0x11u) // Hi-reg ADD, CMP, MOV (Rd != 15 for ADD/MOV)
++	{
++		const u32 op = (i >> 8) & 3u, Rd = (i & 7u) | ((i >> 4) & 8u);
++		if (op < 3u && (op == 1u || Rd != 15u) &&
++		    cached_same_thumb<PROCNUM>(i, 0x4400u | (op << 8) | (i & 0xC0u)))
++		{
++			out.kind = CK_TH_HIREG;
++			out.imm = 0;
++			return;
++		}
++	}
++	else if ((i >> 12) == 0xAu) // ADD Rd, PC or SP, #imm8 * 4
++	{
++		const u32 sp = (i >> 11) & 1u;
++		if (cached_same_thumb<PROCNUM>(i, 0xA000u | (sp << 11)))
++		{
++			const u32 off = (i & 0xFFu) << 2;
++			out.kind = CK_TH_ADDPCSP;
++			out.imm = sp ? off : (((pc + 4u) & 0xFFFFFFFCu) + off);
++			out.code = (u8)sp;
++			return;
++		}
++	}
++	else if ((i >> 8) == 0xB0u) // ADD/SUB SP, #imm7 * 4
++	{
++		const u32 neg = (i >> 7) & 1u;
++		if (cached_same_thumb<PROCNUM>(i, 0xB000u | (neg << 7)))
++		{
++			out.kind = CK_TH_ADDSP;
++			out.imm = (i & 0x7Fu) << 2;
++			out.code = (u8)neg;
++			return;
++		}
++	}
++	else if ((i >> 12) == 0xDu && ((i >> 8) & 0xFu) < 14u) // B<cond>
++	{
++		const u32 cond = (i >> 8) & 0xFu;
++		if (cached_same_thumb<PROCNUM>(i, 0xD000u | (cond << 8)))
++		{
++			out.kind = CK_TH_BCOND;
++			out.cond = (u8)cond;
++			out.imm = pc + 4u + ((u32)(s32)(s8)(i & 0xFFu) << 1);
++			return;
++		}
++	}
++	else if (top5 == 0x1Cu) // B unconditional
++	{
++		if (cached_same_thumb<PROCNUM>(i, 0xE000u))
++		{
++			if (_MMU_read16<PROCNUM, MMU_AT_DEBUG>(pc - 2u) == 0x46E4u)
++				return;
++			out.kind = CK_TH_B;
++			out.imm = pc + 4u + ((u32)((s32)(i << 21) >> 21) << 1);
++			return;
++		}
++	}
++	else if (top5 == 0x1Eu) // BL first half
++	{
++		if (cached_same_thumb<PROCNUM>(i, 0xF000u))
++		{
++			out.kind = CK_TH_BL_HI;
++			out.imm = pc + 4u + ((u32)((s32)(i << 21) >> 21) << 12);
++			return;
++		}
++	}
++	else if (top5 == 0x1Fu) // BL second half
++	{
++		if (cached_same_thumb<PROCNUM>(i, 0xF800u))
++		{
++			out.kind = CK_TH_BL_LO;
++			out.imm = (i & 0x7FFu) << 1;
++			return;
++		}
++	}
 +}
 +
 +// Decodes the block at adr and installs it; NULL leaves the address to the interpreter.
@@ -9418,34 +9714,36 @@ index 0000000..bcab322
 +	}
 +
 +	CachedOp ops[CACHED_MAX_OPS];
-+	const u32 size = thumb ? 2 : 4;
++	const u32 size = thumb ? 2u : 4u;
 +	u32 n = 0;
 +	u32 pc = adr;
 +	for (;;)
 +	{
 +		const u32 opcode = thumb ? _MMU_read16<PROCNUM, MMU_AT_CODE>(pc) : _MMU_read32<PROCNUM, MMU_AT_CODE>(pc);
 +		CachedOp &op = ops[n++];
-+		op.opcode = opcode;
 +		if (thumb)
++			cached_decode_thumb<PROCNUM>(op, opcode, pc);
++		else
++			cached_decode_arm<PROCNUM>(op, opcode, pc);
++
++		const u32 npc = pc + size;
++		const bool stop = cached_ends_block(opcode, thumb != 0) || n == CACHED_MAX_OPS || (npc & 0x3FFFu) == 0;
++		if (!stop)
 +		{
-+			op.fn = thumb_instructions_set[PROCNUM][opcode >> 6];
-+			op.cond = 0xE;
-+			op.code = 0;
++			u32 fc = 0;
++			op.fetch_cycles = cached_fold_fetch<PROCNUM>(pc, npc, thumb != 0, &fc) ? (u8)fc : 0u;
 +		}
 +		else
 +		{
-+			op.fn = arm_instructions_set[PROCNUM][INSTRUCTION_INDEX(opcode)];
-+			op.cond = CONDITION(opcode);
-+			op.code = CODE(opcode);
-+		}
-+		pc += size;
-+		// a block stays within its 16 KiB page: the next one may be another region, or none
-+		if (cached_ends_block(opcode, thumb) || n == CACHED_MAX_OPS || (pc & 0x3FFF) == 0)
++			op.fetch_cycles = 0;
 +			break;
++		}
++		pc = npc;
 +	}
 +
-+	const size_t bytes = sizeof(CachedBlock) + (n - 1) * sizeof(CachedOp);
-+	CachedBlock *b = (CachedBlock *)malloc(bytes);
++	const size_t raw_bytes = sizeof(CachedBlock) + (n - 1) * sizeof(CachedOp);
++	const size_t aligned_bytes = (raw_bytes + 7u) & ~(size_t)7u;
++	CachedBlock *b = cached_alloc_block(aligned_bytes);
 +	if (!b)
 +	{
 +		cached_stats.failures++;
@@ -9456,11 +9754,12 @@ index 0000000..bcab322
 +	const u32 index = (u32)cached_blocks.size();
 +	if (!jit_table_set(adr, PROCNUM, ((index + 2) << 2) | tag))
 +	{
-+		free(b);
++		cached_slab_cur -= aligned_bytes;
++		cached_slab_rem += aligned_bytes;
 +		return NULL;
 +	}
 +	cached_blocks.push_back(b);
-+	cached_bytes += bytes;
++	cached_bytes += aligned_bytes;
 +	cached_stats.blocks++;
 +	jit_register_block(PROCNUM, adr, n * size, &JIT_COMPILED_FUNC(adr, PROCNUM));
 +	return b;
@@ -9473,17 +9772,17 @@ index 0000000..bcab322
 +	u32 cur = cpu->next_instruction;
 +	if (cpu->CPSR.bits.T == 0)
 +	{
-+		cur &= 0xFFFFFFFC;
++		cur &= 0xFFFFFFFCu;
 +		cpu->instruct_adr = cur;
-+		cpu->next_instruction = cur + 4;
-+		cpu->R[15] = cur + 8;
++		cpu->next_instruction = cur + 4u;
++		cpu->R[15] = cur + 8u;
 +		cpu->instruction = _MMU_read32<PROCNUM, MMU_AT_CODE>(cur);
 +		return MMU_codeFetchCycles<PROCNUM, 32>(cur);
 +	}
-+	cur &= 0xFFFFFFFE;
++	cur &= 0xFFFFFFFEu;
 +	cpu->instruct_adr = cur;
-+	cpu->next_instruction = cur + 2;
-+	cpu->R[15] = cur + 4;
++	cpu->next_instruction = cur + 2u;
++	cpu->R[15] = cur + 4u;
 +	cpu->instruction = _MMU_read16<PROCNUM, MMU_AT_CODE>(cur);
 +	// the ARM9 fetches Thumb code a word at a time (armcpu_prefetch's test is always true there)
 +	return PROCNUM == 0 ? MMU_codeFetchCycles<PROCNUM, 32>(cur) : MMU_codeFetchCycles<PROCNUM, 16>(cur);
@@ -9497,6 +9796,413 @@ index 0000000..bcab322
 +	return PROCNUM ? (s32)(c << 1) : (s32)c;
 +}
 +
++static FORCEINLINE void cached_set_nz(armcpu_t *cpu, u32 res)
++{
++	cpu->CPSR.val = (cpu->CPSR.val & 0x3FFFFFFFu) | (res & 0x80000000u) | ((res == 0) ? 0x40000000u : 0u);
++}
++
++static FORCEINLINE void cached_set_nzc(armcpu_t *cpu, u32 res, u32 c)
++{
++	cpu->CPSR.val = (cpu->CPSR.val & 0x1FFFFFFFu) | (res & 0x80000000u) | ((res == 0) ? 0x40000000u : 0u) | (c << 29);
++}
++
++static FORCEINLINE void cached_set_nzcv(armcpu_t *cpu, u32 res, u32 c, u32 v)
++{
++	cpu->CPSR.val = (cpu->CPSR.val & 0x0FFFFFFFu) | (res & 0x80000000u) | ((res == 0) ? 0x40000000u : 0u) | (c << 29) | (v << 28);
++}
++
++// Inline execution of ARM data processing (CK_ARM_DP_IMM / CK_ARM_DP_REG), 1 cycle, Rd != 15
++static FORCEINLINE void cached_exec_arm_dp(armcpu_t *cpu, const CachedOp *op, u32 pc)
++{
++	if (op->cond != 0xE && !cached_cond_pass(op->cond, cpu->CPSR.val))
++		return;
++
++	const u32 i = op->opcode;
++	const u32 alu = (i >> 21) & 0xFu;
++	const u32 S = (i >> 20) & 1u;
++	u32 op2;
++	u32 carry = (cpu->CPSR.val >> 29) & 1u;
++
++	if (op->kind == CK_ARM_DP_IMM)
++	{
++		op2 = op->imm;
++		if (op->code) // rot != 0
++			carry = op2 >> 31;
++	}
++	else
++	{
++		const u32 Rm = i & 0xFu;
++		const u32 v = (Rm == 15u) ? (pc + 8u) : cpu->R[Rm];
++		const u32 sh = (i >> 5) & 3u;
++		const u32 amt = (i >> 7) & 0x1Fu;
++		switch (sh)
++		{
++		case 0: // LSL
++			if (amt == 0)
++			{
++				op2 = v;
++			}
++			else
++			{
++				carry = (v >> (32u - amt)) & 1u;
++				op2 = v << amt;
++			}
++			break;
++		case 1: // LSR
++			if (amt == 0)
++			{
++				carry = v >> 31;
++				op2 = 0;
++			}
++			else
++			{
++				carry = (v >> (amt - 1u)) & 1u;
++				op2 = v >> amt;
++			}
++			break;
++		case 2: // ASR
++			if (amt == 0)
++			{
++				carry = v >> 31;
++				op2 = 0u - carry;
++			}
++			else
++			{
++				carry = (v >> (amt - 1u)) & 1u;
++				op2 = (u32)((s32)v >> amt);
++			}
++			break;
++		default: // ROR / RRX
++			if (amt == 0)
++			{
++				const u32 old_c = carry;
++				carry = v & 1u;
++				op2 = (old_c << 31) | (v >> 1);
++			}
++			else
++			{
++				carry = (v >> (amt - 1u)) & 1u;
++				op2 = cached_ror32(v, amt);
++			}
++			break;
++		}
++	}
++
++	const u32 Rn = (i >> 16) & 0xFu;
++	const u32 Rd = (i >> 12) & 0xFu;
++	const u32 lhs = (Rn == 15u) ? (pc + 8u) : cpu->R[Rn];
++	u32 res;
++
++	switch (alu)
++	{
++	case 0: // AND(S)
++		res = lhs & op2;
++		cpu->R[Rd] = res;
++		if (S) cached_set_nzc(cpu, res, carry);
++		break;
++	case 1: // EOR(S)
++		res = lhs ^ op2;
++		cpu->R[Rd] = res;
++		if (S) cached_set_nzc(cpu, res, carry);
++		break;
++	case 2: // SUB(S)
++	{
++		const u64 d = (u64)lhs + (u64)(~op2) + 1u;
++		res = (u32)d;
++		cpu->R[Rd] = res;
++		if (S) cached_set_nzcv(cpu, res, (u32)(d >> 32), ((lhs ^ op2) & (lhs ^ res)) >> 31);
++		break;
++	}
++	case 3: // RSB(S)
++	{
++		const u64 d = (u64)op2 + (u64)(~lhs) + 1u;
++		res = (u32)d;
++		cpu->R[Rd] = res;
++		if (S) cached_set_nzcv(cpu, res, (u32)(d >> 32), ((op2 ^ lhs) & (op2 ^ res)) >> 31);
++		break;
++	}
++	case 4: // ADD(S)
++	{
++		const u64 s = (u64)lhs + (u64)op2;
++		res = (u32)s;
++		cpu->R[Rd] = res;
++		if (S) cached_set_nzcv(cpu, res, (u32)(s >> 32), (~(lhs ^ op2) & (lhs ^ res)) >> 31);
++		break;
++	}
++	case 5: // ADC(S)
++	{
++		const u32 cin = (cpu->CPSR.val >> 29) & 1u;
++		const u64 s = (u64)lhs + (u64)op2 + cin;
++		res = (u32)s;
++		cpu->R[Rd] = res;
++		if (S) cached_set_nzcv(cpu, res, (u32)(s >> 32), (~(lhs ^ op2) & (lhs ^ res)) >> 31);
++		break;
++	}
++	case 6: // SBC(S)
++	{
++		const u32 cin = (cpu->CPSR.val >> 29) & 1u;
++		const u64 d = (u64)lhs + (u64)(~op2) + cin;
++		res = (u32)d;
++		cpu->R[Rd] = res;
++		if (S) cached_set_nzcv(cpu, res, (u32)(d >> 32), ((lhs ^ op2) & (lhs ^ res)) >> 31);
++		break;
++	}
++	case 7: // RSC(S)
++	{
++		const u32 cin = (cpu->CPSR.val >> 29) & 1u;
++		const u64 d = (u64)op2 + (u64)(~lhs) + cin;
++		res = (u32)d;
++		cpu->R[Rd] = res;
++		if (S) cached_set_nzcv(cpu, res, (u32)(d >> 32), ((op2 ^ lhs) & (op2 ^ res)) >> 31);
++		break;
++	}
++	case 8: // TST
++		cached_set_nzc(cpu, lhs & op2, carry);
++		break;
++	case 9: // TEQ
++		cached_set_nzc(cpu, lhs ^ op2, carry);
++		break;
++	case 10: // CMP
++	{
++		const u64 d = (u64)lhs + (u64)(~op2) + 1u;
++		res = (u32)d;
++		cached_set_nzcv(cpu, res, (u32)(d >> 32), ((lhs ^ op2) & (lhs ^ res)) >> 31);
++		break;
++	}
++	case 11: // CMN
++	{
++		const u64 s = (u64)lhs + (u64)op2;
++		res = (u32)s;
++		cached_set_nzcv(cpu, res, (u32)(s >> 32), (~(lhs ^ op2) & (lhs ^ res)) >> 31);
++		break;
++	}
++	case 12: // ORR(S)
++		res = lhs | op2;
++		cpu->R[Rd] = res;
++		if (S) cached_set_nzc(cpu, res, carry);
++		break;
++	case 13: // MOV(S)
++		cpu->R[Rd] = op2;
++		if (S) cached_set_nzc(cpu, op2, carry);
++		break;
++	case 14: // BIC(S)
++		res = lhs & ~op2;
++		cpu->R[Rd] = res;
++		if (S) cached_set_nzc(cpu, res, carry);
++		break;
++	default: // MVN(S)
++		res = ~op2;
++		cpu->R[Rd] = res;
++		if (S) cached_set_nzc(cpu, res, carry);
++		break;
++	}
++}
++
++// Inline execution of pure Thumb ops (CK_TH_SHIFT_IMM .. CK_TH_BL_HI), 1 cycle, no PC write
++static FORCEINLINE void cached_exec_thumb_pure(armcpu_t *cpu, const CachedOp *op, u32 pc)
++{
++	const u32 i = op->opcode;
++	switch (op->kind)
++	{
++	case CK_TH_SHIFT_IMM:
++	{
++		const u32 top5 = i >> 11;
++		const u32 Rd = i & 7u, Rm = (i >> 3) & 7u, amt = (i >> 6) & 0x1Fu;
++		const u32 v = cpu->R[Rm];
++		if (top5 == 0)
++		{
++			if (amt == 0)
++			{
++				cpu->R[Rd] = v;
++				cached_set_nz(cpu, v);
++			}
++			else
++			{
++				const u32 res = v << amt;
++				cpu->R[Rd] = res;
++				cached_set_nzc(cpu, res, (v >> (32u - amt)) & 1u);
++			}
++		}
++		else if (top5 == 1u)
++		{
++			if (amt == 0)
++			{
++				cpu->R[Rd] = 0;
++				cached_set_nzc(cpu, 0, v >> 31);
++			}
++			else
++			{
++				const u32 res = v >> amt;
++				cpu->R[Rd] = res;
++				cached_set_nzc(cpu, res, (v >> (amt - 1u)) & 1u);
++			}
++		}
++		else
++		{
++			if (amt == 0)
++			{
++				const u32 c = v >> 31;
++				const u32 res = 0u - c;
++				cpu->R[Rd] = res;
++				cached_set_nzc(cpu, res, c);
++			}
++			else
++			{
++				const u32 res = (u32)((s32)v >> amt);
++				cpu->R[Rd] = res;
++				cached_set_nzc(cpu, res, (v >> (amt - 1u)) & 1u);
++			}
++		}
++		break;
++	}
++	case CK_TH_ADDSUB3:
++	{
++		const u32 Rd = i & 7u, Rn = (i >> 3) & 7u, v = (i >> 6) & 7u;
++		const u32 lhs = cpu->R[Rn];
++		const u32 rhs = ((i >> 10) & 1u) ? v : cpu->R[v];
++		if ((i >> 9) & 1u)
++		{
++			const u64 d = (u64)lhs + (u64)(~rhs) + 1u;
++			const u32 res = (u32)d;
++			cpu->R[Rd] = res;
++			cached_set_nzcv(cpu, res, (u32)(d >> 32), ((lhs ^ rhs) & (lhs ^ res)) >> 31);
++		}
++		else
++		{
++			const u64 s = (u64)lhs + (u64)rhs;
++			const u32 res = (u32)s;
++			cpu->R[Rd] = res;
++			cached_set_nzcv(cpu, res, (u32)(s >> 32), (~(lhs ^ rhs) & (lhs ^ res)) >> 31);
++		}
++		break;
++	}
++	case CK_TH_IMM8:
++	{
++		const u32 subop = (i >> 11) - 4u;
++		const u32 Rd = (i >> 8) & 7u;
++		const u32 imm8 = op->imm;
++		if (subop == 0) // MOV
++		{
++			cpu->R[Rd] = imm8;
++			cpu->CPSR.val = (cpu->CPSR.val & 0x3FFFFFFFu) | ((imm8 == 0) ? 0x40000000u : 0u);
++		}
++		else if (subop == 1u) // CMP
++		{
++			const u32 lhs = cpu->R[Rd];
++			const u64 d = (u64)lhs + (u64)(~imm8) + 1u;
++			const u32 res = (u32)d;
++			cached_set_nzcv(cpu, res, (u32)(d >> 32), ((lhs ^ imm8) & (lhs ^ res)) >> 31);
++		}
++		else if (subop == 2u) // ADD
++		{
++			const u32 lhs = cpu->R[Rd];
++			const u64 s = (u64)lhs + (u64)imm8;
++			const u32 res = (u32)s;
++			cpu->R[Rd] = res;
++			cached_set_nzcv(cpu, res, (u32)(s >> 32), (~(lhs ^ imm8) & (lhs ^ res)) >> 31);
++		}
++		else // SUB
++		{
++			const u32 lhs = cpu->R[Rd];
++			const u64 d = (u64)lhs + (u64)(~imm8) + 1u;
++			const u32 res = (u32)d;
++			cpu->R[Rd] = res;
++			cached_set_nzcv(cpu, res, (u32)(d >> 32), ((lhs ^ imm8) & (lhs ^ res)) >> 31);
++		}
++		break;
++	}
++	case CK_TH_ALU:
++	{
++		const u32 alu = (i >> 6) & 0xFu;
++		const u32 Rd = i & 7u, Rm = (i >> 3) & 7u;
++		const u32 lhs = cpu->R[Rd], rhs = cpu->R[Rm];
++		switch (alu)
++		{
++		case 0: { const u32 r = lhs & rhs; cpu->R[Rd] = r; cached_set_nz(cpu, r); break; }
++		case 1: { const u32 r = lhs ^ rhs; cpu->R[Rd] = r; cached_set_nz(cpu, r); break; }
++		case 5: // ADC
++		{
++			const u32 cin = (cpu->CPSR.val >> 29) & 1u;
++			const u64 s = (u64)lhs + (u64)rhs + cin;
++			const u32 r = (u32)s;
++			cpu->R[Rd] = r;
++			cached_set_nzcv(cpu, r, (u32)(s >> 32), (~(lhs ^ rhs) & (lhs ^ r)) >> 31);
++			break;
++		}
++		case 6: // SBC
++		{
++			const u32 cin = (cpu->CPSR.val >> 29) & 1u;
++			const u64 d = (u64)lhs + (u64)(~rhs) + cin;
++			const u32 r = (u32)d;
++			cpu->R[Rd] = r;
++			cached_set_nzcv(cpu, r, (u32)(d >> 32), ((lhs ^ rhs) & (lhs ^ r)) >> 31);
++			break;
++		}
++		case 8: cached_set_nz(cpu, lhs & rhs); break; // TST
++		case 9: // NEG
++		{
++			const u64 d = (u64)(~rhs) + 1u;
++			const u32 r = (u32)d;
++			cpu->R[Rd] = r;
++			cached_set_nzcv(cpu, r, (u32)(d >> 32), (rhs & r) >> 31);
++			break;
++		}
++		case 10: // CMP
++		{
++			const u64 d = (u64)lhs + (u64)(~rhs) + 1u;
++			const u32 r = (u32)d;
++			cached_set_nzcv(cpu, r, (u32)(d >> 32), ((lhs ^ rhs) & (lhs ^ r)) >> 31);
++			break;
++		}
++		case 11: // CMN
++		{
++			const u64 s = (u64)lhs + (u64)rhs;
++			const u32 r = (u32)s;
++			cached_set_nzcv(cpu, r, (u32)(s >> 32), (~(lhs ^ rhs) & (lhs ^ r)) >> 31);
++			break;
++		}
++		case 12: { const u32 r = lhs | rhs; cpu->R[Rd] = r; cached_set_nz(cpu, r); break; }
++		case 14: { const u32 r = lhs & ~rhs; cpu->R[Rd] = r; cached_set_nz(cpu, r); break; }
++		default: { const u32 r = ~rhs; cpu->R[Rd] = r; cached_set_nz(cpu, r); break; } // 15 MVN
++		}
++		break;
++	}
++	case CK_TH_HIREG:
++	{
++		const u32 subop = (i >> 8) & 3u;
++		const u32 Rd = (i & 7u) | ((i >> 4) & 8u);
++		const u32 Rm = (i >> 3) & 0xFu;
++		const u32 rhs = (Rm == 15u) ? (pc + 4u) : cpu->R[Rm];
++		if (subop == 0)
++			cpu->R[Rd] = cpu->R[Rd] + rhs;
++		else if (subop == 1u)
++		{
++			const u32 lhs = (Rd == 15u) ? (pc + 4u) : cpu->R[Rd];
++			const u64 d = (u64)lhs + (u64)(~rhs) + 1u;
++			const u32 r = (u32)d;
++			cached_set_nzcv(cpu, r, (u32)(d >> 32), ((lhs ^ rhs) & (lhs ^ r)) >> 31);
++		}
++		else
++			cpu->R[Rd] = rhs;
++		break;
++	}
++	case CK_TH_ADDPCSP:
++	{
++		const u32 Rd = (i >> 8) & 7u;
++		cpu->R[Rd] = op->code ? (cpu->R[13] + op->imm) : op->imm;
++		break;
++	}
++	case CK_TH_ADDSP:
++		cpu->R[13] = op->code ? (cpu->R[13] - op->imm) : (cpu->R[13] + op->imm);
++		break;
++	case CK_TH_BL_HI:
++		cpu->R[14] = op->imm;
++		break;
++	default:
++		break;
++	}
++}
++
 +/*
 +	Runs this CPU from time t: at least one instruction (armInnerLoop chose it), then more while the loop
 +	would have chosen it again: t < limit (the other CPU's time; ties go to the other CPU or end the
@@ -9508,28 +10214,35 @@ index 0000000..bcab322
 +{
 +	armcpu_t *const cpu = &ARMPROC;
 +	const u32 stop = JIT_EXIT_RESCHEDULE | JIT_EXIT_HALT | (PROCNUM ? JIT_EXIT_WAIT7 : JIT_EXIT_WAIT9);
++	const s32 bound = (jit_exit_request & stop) ? t : ((limit < next) ? limit : next);
++	const bool timing = USE_TIMING();
++	u32 *const last_adr_ptr = MMU_timing.armCodeFetch<PROCNUM>().LastAddressPtr();
++	u32 pending_last = ~0u;
 +	bool first = true;
 +
-+#define CACHED_NEXT_OR_RETURN() \
-+	if (!first) \
-+	{ \
-+		if (!(t < limit && t < next) || (jit_exit_request & stop)) \
-+			return t; \
-+		nds_timer = base + t; \
-+	} \
-+	first = false;
++#define FLUSH_LAST() do { if (pending_last != ~0u) { *last_adr_ptr = pending_last; pending_last = ~0u; } } while (0)
 +
 +	for (;;)
 +	{
++		if (!first)
++		{
++			if (t >= bound || (jit_exit_request & stop))
++			{
++				FLUSH_LAST();
++				return t;
++			}
++			nds_timer = base + t;
++		}
++
 +		const u32 thumb = cpu->CPSR.bits.T;
 +		const u32 adr = cpu->instruct_adr;
 +		const u32 tag = JIT_ENTRY_TAG(PROCNUM, thumb);
 +		u32 *slot = &JIT_COMPILED_FUNC(adr, PROCNUM);
 +		const u32 e = *slot;
 +		CachedBlock *b = NULL;
-+		if ((e & 3) == tag && e >= 8)
++		if ((e & 3u) == tag && e >= 8u)
 +			b = cached_blocks[(e >> 2) - 2];
-+		else if (e != (JIT_ENTRY_INTERPRET | tag) && JIT_MAPPED(adr & 0x0FFFFFFF, PROCNUM))
++		else if (e != (JIT_ENTRY_INTERPRET | tag) && JIT_MAPPED(adr & 0x0FFFFFFFu, PROCNUM))
 +		{
 +			b = cached_build<PROCNUM>(adr, thumb);
 +			slot = &JIT_COMPILED_FUNC(adr, PROCNUM);
@@ -9539,7 +10252,8 @@ index 0000000..bcab322
 +		// a DMA) may have changed memory since, and then the interpreter runs the old one
 +		if (!b || b->ops[0].opcode != cpu->instruction)
 +		{
-+			CACHED_NEXT_OR_RETURN();
++			first = false;
++			FLUSH_LAST();
 +			t += PROCNUM ? (s32)(armcpu_exec<PROCNUM>() << 1) : (s32)armcpu_exec<PROCNUM>();
 +			continue;
 +		}
@@ -9549,49 +10263,249 @@ index 0000000..bcab322
 +		const CachedOp *op = b->ops;
 +		const CachedOp *const end = op + b->count;
 +		u32 pc = adr;
-+		for (;;)
++
++		if (thumb)
 +		{
-+			CACHED_NEXT_OR_RETURN();
-+			u32 execute;
-+			if (thumb || op->cond == 0xE || TEST_COND(op->cond, op->code, cpu->CPSR))
-+				execute = op->fn(op->opcode);
-+			else
-+				execute = 1;
-+			op++;
-+			if (thumb)
++			const u32 fetch_mask = (PROCNUM == 0) ? 0xFFFFFFFCu : 0xFFFFFFFEu;
++			for (;;)
 +			{
-+				if (cpu->next_instruction == pc + 2 && cpu->CPSR.bits.T && op != end &&
++				const u8 kind = op->kind;
++				if (kind >= CK_TH_SHIFT_IMM && kind <= CK_TH_BL_HI)
++				{
++					first = false;
++					cached_exec_thumb_pure(cpu, op, pc);
++					const u8 fc = op->fetch_cycles;
++					op++;
++					const u32 npc = pc + 2u;
++					if (op != end)
++					{
++						if (!timing)
++							t += PROCNUM ? 2 : 1;
++						else if (fc != 0)
++						{
++							t += PROCNUM ? (s32)((u32)fc << 1) : (s32)fc;
++							pending_last = npc & fetch_mask;
++						}
++						else
++						{
++							FLUSH_LAST();
++							const u32 dyn_f = (PROCNUM == 0) ? MMU_codeFetchCycles<PROCNUM, 32>(npc)
++							                                 : MMU_codeFetchCycles<PROCNUM, 16>(npc);
++							t += cached_time<PROCNUM>(1u, dyn_f);
++						}
++						pc = npc;
++						if (t >= bound)
++						{
++							cpu->instruct_adr = pc;
++							cpu->next_instruction = pc + 2u;
++							cpu->R[15] = pc + 4u;
++							cpu->instruction = op->opcode;
++							FLUSH_LAST();
++							return t;
++						}
++						continue;
++					}
++					cpu->next_instruction = npc;
++					FLUSH_LAST();
++					t += cached_time<PROCNUM>(1u, cached_prefetch<PROCNUM>(cpu));
++					break;
++				}
++				if (kind >= CK_TH_BCOND)
++				{
++					first = false;
++					u32 execute;
++					if (kind == CK_TH_BCOND)
++					{
++						if (cached_cond_pass(op->cond, cpu->CPSR.val))
++						{
++							cpu->next_instruction = op->imm;
++							execute = 3u;
++						}
++						else
++						{
++							cpu->next_instruction = pc + 2u;
++							execute = 1u;
++						}
++					}
++					else if (kind == CK_TH_B)
++					{
++						cpu->next_instruction = op->imm;
++						execute = 1u;
++					}
++					else // CK_TH_BL_LO
++					{
++						const u32 target = cpu->R[14] + op->imm;
++						cpu->R[14] = (pc + 2u) | 1u;
++						cpu->next_instruction = target;
++						execute = 4u;
++					}
++					FLUSH_LAST();
++					t += cached_time<PROCNUM>(execute, cached_prefetch<PROCNUM>(cpu));
++					break;
++				}
++
++				// CK_FALLBACK
++				if (!first)
++					nds_timer = base + t;
++				first = false;
++				cpu->instruct_adr = pc;
++				cpu->next_instruction = pc + 2u;
++				cpu->R[15] = pc + 4u;
++				cpu->instruction = op->opcode;
++				const u32 execute = op->fn(op->opcode);
++				const u8 fc = op->fetch_cycles;
++				op++;
++				const u32 npc = pc + 2u;
++				if (cpu->next_instruction == npc && cpu->CPSR.bits.T && op != end &&
 +				    !(jit_exit_request & JIT_EXIT_SMC))
 +				{
-+					// the next instruction is the next one of the block: the prefetch without its read
-+					pc += 2;
-+					cpu->instruct_adr = pc;
-+					cpu->next_instruction = pc + 2;
-+					cpu->R[15] = pc + 4;
-+					cpu->instruction = op->opcode;
-+					t += cached_time<PROCNUM>(execute, PROCNUM == 0 ? MMU_codeFetchCycles<PROCNUM, 32>(pc)
-+					                                               : MMU_codeFetchCycles<PROCNUM, 16>(pc));
++					if (!timing)
++						t += PROCNUM ? (s32)(execute << 1) : (s32)execute;
++					else if (fc != 0)
++					{
++						const u32 c = std::max(execute, (u32)fc);
++						t += PROCNUM ? (s32)(c << 1) : (s32)c;
++						pending_last = npc & fetch_mask;
++					}
++					else
++					{
++						FLUSH_LAST();
++						const u32 dyn_f = (PROCNUM == 0) ? MMU_codeFetchCycles<PROCNUM, 32>(npc)
++						                                 : MMU_codeFetchCycles<PROCNUM, 16>(npc);
++						t += cached_time<PROCNUM>(execute, dyn_f);
++					}
++					pc = npc;
++					if (t >= bound || (jit_exit_request & stop))
++					{
++						cpu->instruct_adr = pc;
++						cpu->next_instruction = pc + 2u;
++						cpu->R[15] = pc + 4u;
++						cpu->instruction = op->opcode;
++						FLUSH_LAST();
++						return t;
++					}
 +					continue;
 +				}
++				FLUSH_LAST();
++				t += cached_time<PROCNUM>(execute, cached_prefetch<PROCNUM>(cpu));
++				break;
 +			}
-+			else if (cpu->next_instruction == pc + 4 && !cpu->CPSR.bits.T && op != end &&
-+			         !(jit_exit_request & JIT_EXIT_SMC))
++		}
++		else
++		{
++			for (;;)
 +			{
-+				pc += 4;
++				const u8 kind = op->kind;
++				if (kind == CK_ARM_DP_IMM || kind == CK_ARM_DP_REG)
++				{
++					first = false;
++					cached_exec_arm_dp(cpu, op, pc);
++					const u8 fc = op->fetch_cycles;
++					op++;
++					const u32 npc = pc + 4u;
++					if (op != end)
++					{
++						if (!timing)
++							t += PROCNUM ? 2 : 1;
++						else if (fc != 0)
++						{
++							t += PROCNUM ? (s32)((u32)fc << 1) : (s32)fc;
++							pending_last = npc; // ARM pc is already word-aligned
++						}
++						else
++						{
++							FLUSH_LAST();
++							t += cached_time<PROCNUM>(1u, MMU_codeFetchCycles<PROCNUM, 32>(npc));
++						}
++						pc = npc;
++						if (t >= bound)
++						{
++							cpu->instruct_adr = pc;
++							cpu->next_instruction = pc + 4u;
++							cpu->R[15] = pc + 8u;
++							cpu->instruction = op->opcode;
++							FLUSH_LAST();
++							return t;
++						}
++						continue;
++					}
++					cpu->next_instruction = npc;
++					FLUSH_LAST();
++					t += cached_time<PROCNUM>(1u, cached_prefetch<PROCNUM>(cpu));
++					break;
++				}
++				if (kind == CK_ARM_BRANCH)
++				{
++					first = false;
++					u32 execute;
++					if (op->cond == 0xE || cached_cond_pass(op->cond, cpu->CPSR.val))
++					{
++						if (op->code)
++							cpu->R[14] = pc + 4u;
++						cpu->next_instruction = op->imm;
++						execute = 3u;
++					}
++					else
++					{
++						cpu->next_instruction = pc + 4u;
++						execute = 1u;
++					}
++					FLUSH_LAST();
++					t += cached_time<PROCNUM>(execute, cached_prefetch<PROCNUM>(cpu));
++					break;
++				}
++
++				// CK_FALLBACK
++				if (!first)
++					nds_timer = base + t;
++				first = false;
 +				cpu->instruct_adr = pc;
-+				cpu->next_instruction = pc + 4;
-+				cpu->R[15] = pc + 8;
++				cpu->next_instruction = pc + 4u;
++				cpu->R[15] = pc + 8u;
 +				cpu->instruction = op->opcode;
-+				t += cached_time<PROCNUM>(execute, MMU_codeFetchCycles<PROCNUM, 32>(pc));
-+				continue;
++				u32 execute;
++				if (op->cond == 0xE || TEST_COND(op->cond, op->code, cpu->CPSR))
++					execute = op->fn(op->opcode);
++				else
++					execute = 1u;
++				const u8 fc = op->fetch_cycles;
++				op++;
++				const u32 npc = pc + 4u;
++				if (cpu->next_instruction == npc && !cpu->CPSR.bits.T && op != end &&
++				    !(jit_exit_request & JIT_EXIT_SMC))
++				{
++					if (!timing)
++						t += PROCNUM ? (s32)(execute << 1) : (s32)execute;
++					else if (fc != 0)
++					{
++						const u32 c = std::max(execute, (u32)fc);
++						t += PROCNUM ? (s32)(c << 1) : (s32)c;
++						pending_last = npc;
++					}
++					else
++					{
++						FLUSH_LAST();
++						t += cached_time<PROCNUM>(execute, MMU_codeFetchCycles<PROCNUM, 32>(npc));
++					}
++					pc = npc;
++					if (t >= bound || (jit_exit_request & stop))
++					{
++						cpu->instruct_adr = pc;
++						cpu->next_instruction = pc + 4u;
++						cpu->R[15] = pc + 8u;
++						cpu->instruction = op->opcode;
++						FLUSH_LAST();
++						return t;
++					}
++					continue;
++				}
++				FLUSH_LAST();
++				t += cached_time<PROCNUM>(execute, cached_prefetch<PROCNUM>(cpu));
++				break;
 +			}
-+			// a branch, the end of the block, or its invalidation: the interpreter's prefetch, then the
-+			// block at the new address
-+			t += cached_time<PROCNUM>(execute, cached_prefetch<PROCNUM>(cpu));
-+			break;
 +		}
 +	}
-+#undef CACHED_NEXT_OR_RETURN
++#undef FLUSH_LAST
 +}
 +
 +template s32 jit_cached_run<0>(s32 t, const s32 limit, const s32 next, const u64 base);
