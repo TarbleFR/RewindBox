@@ -164,18 +164,20 @@ double Scheduler::ComputePacedPresentTime(double pace_period_s) noexcept {
         return 0.0;
     }
     const double now = CACurrentMediaTime();
-    constexpr double kTargetLead = 0.010;
-    constexpr double kMinLead = 0.002;
-    constexpr double kMaxLead = 0.016;
+    constexpr double kTargetLead = 0.004;
+    constexpr double kMinLead = 0.001;
+    constexpr double kMaxLead = 0.008;
     if (next_present_time <= 0.0) {
         next_present_time = now + kTargetLead;
-    } else {
-        next_present_time += pace_period_s;
-        if (next_present_time < now + kMinLead) {
-            next_present_time = now + kTargetLead;
-        } else if (next_present_time > now + kMaxLead) {
-            next_present_time = now + kMaxLead;
-        }
+        return 0.0;
+    }
+    next_present_time += pace_period_s;
+    if (next_present_time < now + kMinLead) {
+        next_present_time = now + kTargetLead;
+        return 0.0;
+    }
+    if (next_present_time > now + kMaxLead) {
+        next_present_time = now + kMaxLead;
     }
     return next_present_time;
 }
