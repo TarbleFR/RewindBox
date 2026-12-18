@@ -65,10 +65,12 @@ void ReleaseMetalFxStateLocked(DeviceContext *ctx) {
             ((void (*)(id, SEL, id<MTLTexture>))objc_msgSend)(scaler, NSSelectorFromString(@"setOutputTexture:"), nil);
         } @catch (NSException *) {
         }
+        DeferObjectRetirementLocked(ctx, ctx->metalFxScaler);
     }
     if (ctx->metalFxOutTex) {
         uint64_t fxBytes = static_cast<uint64_t>(ctx->metalFxOutW) * static_cast<uint64_t>(ctx->metalFxOutH) * 4ull;
         UntrackResidencyResourceLocked(ctx, ctx->metalFxOutTex, fxBytes);
+        DeferObjectRetirementLocked(ctx, ctx->metalFxOutTex);
     }
     ctx->metalFxScaler = nil;
     ctx->metalFxOutTex = nil;
@@ -409,6 +411,7 @@ rbx_metal_status_t rbx_metal_present(
 
         CAMetalLayer *layer = nil;
         id<MTLTexture> srcTex = nil;
+        id<MTLTexture> transientPresentView = nil;
         id<MTLSamplerState> samp = nil;
         id<MTLRenderPipelineState> pso = nil;
         id<MTLCommandBuffer> cmd = nil;
@@ -447,7 +450,7 @@ rbx_metal_status_t rbx_metal_present(
                                 srcTex = nil;
                             }
                             if (srcTex) {
-                                rbx_metal::TrackTransientResidencyLocked(ctx, srcTex, 0ull);
+                                transientPresentView = srcTex;
                             }
                         }
                     }
@@ -612,6 +615,9 @@ rbx_metal_status_t rbx_metal_present(
                     static_cast<uint32_t>(dw), static_cast<uint32_t>(dh),
                     &uniforms, sizeof(uniforms), desc->target_present_ns,
                     frameSem, acquiredInFlightSem, cmdSeq, signalVal);
+                if (transientPresentView) {
+                    rbx_metal::DeferObjectRetirementLocked(ctx, transientPresentView);
+                }
                 rbx_metal::UpdatePeakAllocated(ctx);
                 if (m4st != RBX_METAL_OK) {
                     releaseSemIfHeld();

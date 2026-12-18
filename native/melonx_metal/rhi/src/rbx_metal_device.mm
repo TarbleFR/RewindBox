@@ -434,6 +434,9 @@ bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
             id<MTLResidencySet> rset = [ctx->device newResidencySetWithDescriptor:rdesc error:&err];
             if (rset) {
                 [rset commit];
+                if ([rset respondsToSelector:@selector(requestResidency)]) {
+                    [rset requestResidency];
+                }
                 [ctx->queue addResidencySet:rset];
                 ctx->residencySet = rset;
                 ctx->caps.supports_residency_sets = 1u;
@@ -1115,6 +1118,9 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
             if (ctx->residencySet && ctx->queue) {
                 id<MTLResidencySet> rset = (id<MTLResidencySet>)ctx->residencySet;
                 [ctx->queue removeResidencySet:rset];
+                if ([rset respondsToSelector:@selector(endResidency)]) {
+                    [rset endResidency];
+                }
                 [rset removeAllAllocations];
                 [rset commit];
             }

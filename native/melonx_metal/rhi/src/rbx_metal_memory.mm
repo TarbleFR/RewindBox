@@ -741,6 +741,8 @@ void ReclaimExcessEmptyHeapsLocked(rbx_metal::DeviceContext *ctx, rbx_metal::Hea
     uint64_t completedSeq = ctx->asyncState
         ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
         : 0ull;
+    uint64_t doneM4 = rbx_metal::Metal4CompletedTickLocked(ctx);
+    bool m4Idle = rbx_metal::IsMetal4QueueIdleLocked(ctx);
     uint32_t emptyCount = 0u;
     for (const auto &kv : ctx->heaps) {
         if (kv.second.heapClass == heapClass && kv.second.activeAllocations == 0u) {
@@ -752,7 +754,8 @@ void ReclaimExcessEmptyHeapsLocked(rbx_metal::DeviceContext *ctx, rbx_metal::Hea
         if (hit->second.heapClass == heapClass && hit->second.activeAllocations == 0u) {
             if (hit->second.heap) {
                 rbx_metal::UntrackResidencyResourceLocked(ctx, hit->second.heap, hit->second.sizeBytes);
-                if (hit->second.lastUsedCmdSeq > completedSeq) {
+                if (hit->second.lastUsedCmdSeq > completedSeq ||
+                    (!m4Idle && hit->second.lastUsedM4Tick > doneM4)) {
                     rbx_metal::DeferObjectRetirementLocked(ctx, hit->second.heap);
                 }
             }
@@ -773,6 +776,8 @@ void ReclaimRetiredEmptyHeapsLocked(DeviceContext *ctx) {
     uint64_t completedSeq = ctx->asyncState
         ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
         : 0ull;
+    uint64_t doneM4 = Metal4CompletedTickLocked(ctx);
+    bool m4Idle = IsMetal4QueueIdleLocked(ctx);
     uint32_t emptyByClass[3]{0u, 0u, 0u};
     for (const auto &kv : ctx->heaps) {
         if (kv.second.activeAllocations == 0u) {
@@ -788,7 +793,8 @@ void ReclaimRetiredEmptyHeapsLocked(DeviceContext *ctx) {
         if (cls < 3u &&
             hit->second.activeAllocations == 0u &&
             emptyByClass[cls] > 1u &&
-            hit->second.lastUsedCmdSeq <= completedSeq) {
+            hit->second.lastUsedCmdSeq <= completedSeq &&
+            (m4Idle || hit->second.lastUsedM4Tick <= doneM4)) {
             if (hit->second.heap) {
                 UntrackResidencyResourceLocked(ctx, hit->second.heap, hit->second.sizeBytes);
             }
@@ -1228,8 +1234,11 @@ void rbx_metal_buffer_destroy(rbx_metal_device_t device, rbx_metal_buffer_t buff
         uint64_t completedSeq = ctx->asyncState
             ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
             : 0ull;
+        bool m4Busy = ctx->useMetal4Commands && !rbx_metal::IsMetal4QueueIdleLocked(ctx);
         bool inUse = (rbx_metal::HasActiveCmdLocked(ctx) && rec.lastActiveCmdTag == ctx->activeCmdTag) ||
-                     (rec.lastUsedCmdSeq > 0ull && completedSeq < rec.lastUsedCmdSeq);
+                     (rec.lastUsedCmdSeq > 0ull && completedSeq < rec.lastUsedCmdSeq) ||
+                     rbx_metal::IsResourcePreloadActiveLocked(ctx, rec.lastPreloadTag) ||
+                     m4Busy;
         if (rec.heapId == 0 && rec.buffer) {
             if (inUse) {
                 rbx_metal::UntrackResidencyResourceLocked(ctx, rec.buffer, rec.sizeBytes);
@@ -1270,6 +1279,8 @@ void rbx_metal_buffer_destroy(rbx_metal_device_t device, rbx_metal_buffer_t buff
                     ? (ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u)
                     : rec.lastUsedCmdSeq;
                 hit->second.lastUsedCmdSeq = std::max(hit->second.lastUsedCmdSeq, holdSeq);
+                uint64_t holdM4 = inUse ? rbx_metal::NextRetireM4TickLocked(ctx) : 0ull;
+                hit->second.lastUsedM4Tick = std::max(hit->second.lastUsedM4Tick, holdM4);
                 hit->second.activeAllocations--;
                 if (hit->second.activeAllocations == 0 && !inUse) {
                     ReclaimExcessEmptyHeapsLocked(ctx, hit->second.heapClass);
@@ -1312,7 +1323,8 @@ rbx_metal_status_t rbx_metal_buffer_write(
         it->second.writeGeneration++;
         uint64_t completedSeq = ctx->asyncState ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire) : 0ull;
         bool bufSafeForCpuWrite = (it->second.lastActiveCmdTag != ctx->activeCmdTag) &&
-                                  (completedSeq >= it->second.lastUsedCmdSeq);
+                                  (completedSeq >= it->second.lastUsedCmdSeq) &&
+                                  !rbx_metal::IsResourcePreloadActiveLocked(ctx, it->second.lastPreloadTag);
         if (it->second.hostPtr && it->second.textureAliasCount == 0u && bufSafeForCpuWrite) {
             std::memcpy(static_cast<uint8_t *>(it->second.hostPtr) + offset, src, static_cast<size_t>(size));
             return RBX_METAL_OK;
@@ -2282,16 +2294,24 @@ rbx_metal_status_t rbx_metal_texture_create_view(
         }
 
         bool trackedViewRes = false;
+        uint64_t viewHeapId = 0ull;
         uint32_t srcEffectiveStorage = it->second.effectiveStorage;
-        if (srcEffectiveStorage != RBX_METAL_STORAGE_MEMORYLESS &&
-            it->second.heapId == 0 &&
-            it->second.residencyTracked) {
-            id<MTLTexture> resRoot = [identityView parentTexture] ? [identityView parentTexture] : identityView;
-            while (id<MTLTexture> parent = [resRoot parentTexture]) {
-                resRoot = parent;
+        if (srcEffectiveStorage != RBX_METAL_STORAGE_MEMORYLESS) {
+            if (it->second.heapId != 0) {
+                auto hit = ctx->heaps.find(it->second.heapId);
+                if (hit != ctx->heaps.end()) {
+                    hit->second.activeAllocations++;
+                    viewHeapId = it->second.heapId;
+                }
+            } else if (it->second.residencyTracked) {
+                id<MTLTexture> resTex = [identityView parentTexture] ? [identityView parentTexture] : identityView;
+                while (id<MTLTexture> parent = [resTex parentTexture]) {
+                    resTex = parent;
+                }
+                id resRoot = [resTex buffer] ? static_cast<id>([resTex buffer]) : static_cast<id>(resTex);
+                rbx_metal::TrackResidencyResourceLocked(ctx, resRoot);
+                trackedViewRes = true;
             }
-            rbx_metal::TrackResidencyResourceLocked(ctx, resRoot);
-            trackedViewRes = true;
         }
         rbx_metal::TextureRecord rec;
         rec.texture = identityView;
@@ -2303,7 +2323,7 @@ rbx_metal_status_t rbx_metal_texture_create_view(
         rec.width = static_cast<uint32_t>(std::max<NSUInteger>(1, [baseTex width] >> firstLevel));
         rec.height = static_cast<uint32_t>(std::max<NSUInteger>(1, [baseTex height] >> firstLevel));
         rec.pixelFormat = effectiveRbxFmt;
-        rec.heapId = 0;
+        rec.heapId = viewHeapId;
         rec.parentTexHandle = desc->source_texture;
         rec.residencyTracked = trackedViewRes;
         rec.isAlias = 1;
@@ -2407,9 +2427,12 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
                 id<MTLBuffer> alignedBuf = nil;
                 bool reusedFromPool = false;
                 uint64_t completedSeq = ctx->asyncState ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire) : 0ull;
+                uint64_t doneM4 = rbx_metal::Metal4CompletedTickLocked(ctx);
+                bool m4Idle = rbx_metal::IsMetal4QueueIdleLocked(ctx);
                 for (size_t pi = 0; pi < ctx->tboFallbackPool.size(); ++pi) {
                     const auto &cand = ctx->tboFallbackPool[pi];
                     if (cand.buffer && cand.retireSeq <= completedSeq &&
+                        (m4Idle || cand.retireM4Tick <= doneM4) &&
                         cand.sizeBytes >= alignedSize && cand.sizeBytes <= alignedSize * 2ull) {
                         alignedBuf = cand.buffer;
                         reusedFromPool = true;
@@ -2468,7 +2491,8 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
                             ctx->tboFallbackPool.push_back(rbx_metal::PooledBackingBuffer{
                                 alignedBuf,
                                 abLen,
-                                ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u});
+                                ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u,
+                                rbx_metal::NextRetireM4TickLocked(ctx)});
                             ctx->tboFallbackPoolBytes += abLen;
                         } else {
                             rbx_metal::UntrackResidencyResourceLocked(ctx, alignedBuf, abLen);
@@ -2559,9 +2583,22 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
         }
 
         bool trackedTexRes = false;
+        uint64_t aliasHeapId = 0ull;
         if (ownedBackingBuf) {
             trackedTexRes = true;
-        } else if (!isAlias) {
+        } else if (isAlias) {
+            // Keep the backing buffer or its MTLHeap resident for the full lifetime of buffer-backed aliases.
+            if (it->second.heapId != 0) {
+                auto hit = ctx->heaps.find(it->second.heapId);
+                if (hit != ctx->heaps.end()) {
+                    hit->second.activeAllocations++;
+                    aliasHeapId = it->second.heapId;
+                }
+            } else if (mtlBuf) {
+                rbx_metal::TrackResidencyResourceLocked(ctx, mtlBuf);
+                trackedTexRes = true;
+            }
+        } else {
             rbx_metal::TrackResidencyResourceLocked(ctx, tex);
             trackedTexRes = true;
         }
@@ -2582,7 +2619,7 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
         rec.width = static_cast<uint32_t>([tex width]);
         rec.height = static_cast<uint32_t>([tex height]);
         rec.pixelFormat = pixel_format;
-        rec.heapId = 0;
+        rec.heapId = aliasHeapId;
         rec.residencyTracked = trackedTexRes;
         rec.isAlias = isAlias;
         rec.sourceBufferHandle = buffer;
@@ -2654,7 +2691,11 @@ void rbx_metal_texture_destroy(rbx_metal_device_t device, rbx_metal_texture_t te
         bool texInActive = rbx_metal::HasActiveCmdLocked(ctx) &&
             ((rec.lastActiveCmdTag == ctx->activeCmdTag) ||
              (rec.texture && ctx->activeCmdTextures.count((__bridge const void *)rec.texture) > 0u));
-        bool inUse = texInActive || (rec.lastUsedCmdSeq > 0ull && completedSeq < rec.lastUsedCmdSeq);
+        bool m4Busy = ctx->useMetal4Commands && !rbx_metal::IsMetal4QueueIdleLocked(ctx);
+        bool inUse = texInActive ||
+                     (rec.lastUsedCmdSeq > 0ull && completedSeq < rec.lastUsedCmdSeq) ||
+                     rbx_metal::IsResourcePreloadActiveLocked(ctx, rec.lastPreloadTag) ||
+                     m4Busy;
 
         if (rec.backingBuffer) {
             if (rec.fallbackBackingSize > 0ull &&
@@ -2662,8 +2703,9 @@ void rbx_metal_texture_destroy(rbx_metal_device_t device, rbx_metal_texture_t te
                 ctx->tboFallbackPool.size() < rbx_metal::kMaxTboFallbackPoolBuffers &&
                 ctx->tboFallbackPoolBytes + rec.fallbackBackingSize <= rbx_metal::kMaxTboFallbackPoolBytes) {
                 uint64_t retireSeq = inUse ? (ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u) : 0ull;
+                uint64_t retireM4 = inUse ? rbx_metal::NextRetireM4TickLocked(ctx) : 0ull;
                 ctx->tboFallbackPool.push_back(rbx_metal::PooledBackingBuffer{
-                    rec.backingBuffer, rec.fallbackBackingSize, retireSeq});
+                    rec.backingBuffer, rec.fallbackBackingSize, retireSeq, retireM4});
                 ctx->tboFallbackPoolBytes += rec.fallbackBackingSize;
             } else {
                 uint64_t backingBytes = rec.fallbackBackingSize > 0ull ? rec.fallbackBackingSize : rec.estimatedBytes;
@@ -2673,10 +2715,11 @@ void rbx_metal_texture_destroy(rbx_metal_device_t device, rbx_metal_texture_t te
                 }
             }
         } else if (rec.residencyTracked && rec.heapId == 0 && rec.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS && rec.texture) {
-            id<MTLTexture> resRoot = [rec.texture parentTexture] ? [rec.texture parentTexture] : rec.texture;
-            while (id<MTLTexture> parent = [resRoot parentTexture]) {
-                resRoot = parent;
+            id<MTLTexture> resTex = [rec.texture parentTexture] ? [rec.texture parentTexture] : rec.texture;
+            while (id<MTLTexture> parent = [resTex parentTexture]) {
+                resTex = parent;
             }
+            id resRoot = [resTex buffer] ? static_cast<id>([resTex buffer]) : static_cast<id>(resTex);
             if (inUse) {
                 rbx_metal::UntrackResidencyResourceLocked(ctx, resRoot, rec.estimatedBytes);
             } else if (@available(iOS 18.0, macOS 15.0, *)) {
@@ -2688,7 +2731,7 @@ void rbx_metal_texture_destroy(rbx_metal_device_t device, rbx_metal_texture_t te
                             rit->second--;
                         } else {
                             ctx->residencyRefcounts.erase(rit);
-                            [(id<MTLResidencySet>)ctx->residencySet removeAllocation:resRoot];
+                            [(id<MTLResidencySet>)ctx->residencySet removeAllocation:(id<MTLAllocation>)resRoot];
                             ctx->residencyPendingRemovedBytes += rec.estimatedBytes;
                             ctx->residencyPendingRemovedCount++;
                             if (ctx->residencyPendingRemovedBytes >= (8ull * 1024ull * 1024ull) ||
@@ -2736,6 +2779,8 @@ void rbx_metal_texture_destroy(rbx_metal_device_t device, rbx_metal_texture_t te
                     ? (ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u)
                     : rec.lastUsedCmdSeq;
                 hit->second.lastUsedCmdSeq = std::max(hit->second.lastUsedCmdSeq, holdSeq);
+                uint64_t holdM4 = inUse ? rbx_metal::NextRetireM4TickLocked(ctx) : 0ull;
+                hit->second.lastUsedM4Tick = std::max(hit->second.lastUsedM4Tick, holdM4);
                 hit->second.activeAllocations--;
                 if (hit->second.activeAllocations == 0 && !inUse) {
                     ReclaimExcessEmptyHeapsLocked(ctx, hit->second.heapClass);
@@ -3675,6 +3720,7 @@ rbx_metal_status_t rbx_metal_texture_blit_scaled(
             return RBX_METAL_ERR_UNSUPPORTED;
         }
 
+        id<MTLTexture> transientBlitView = nil;
         if (sType == MTLTextureType2DMultisample) {
             if (src_level != 0u || src_slice != 0u) {
                 return RBX_METAL_ERR_UNSUPPORTED;
@@ -3691,6 +3737,7 @@ rbx_metal_status_t rbx_metal_texture_blit_scaled(
                 viewTex = nil;
             }
             if (!viewTex) return RBX_METAL_ERR_UNSUPPORTED;
+            transientBlitView = viewTex;
             srcTex = viewTex;
         } else if (src_level != 0 || src_slice != 0 || sType != MTLTextureType2D) {
             id<MTLTexture> viewTex = nil;
@@ -3704,6 +3751,7 @@ rbx_metal_status_t rbx_metal_texture_blit_scaled(
                 viewTex = nil;
             }
             if (!viewTex) return RBX_METAL_ERR_UNSUPPORTED;
+            transientBlitView = viewTex;
             srcTex = viewTex;
         }
 
@@ -3802,6 +3850,10 @@ rbx_metal_status_t rbx_metal_texture_blit_scaled(
         rbx_metal_status_t bst = rbx_metal::EncodeFullscreenBlitPassLocked(
             ctx, rp, pso, depthWriteState, vp, &uniforms, sizeof(uniforms), srcTex, samp);
         if (bst != RBX_METAL_OK) return bst;
+        if (transientBlitView) {
+            // Metal 4 argument tables store only gpuResourceID without retaining the Objective-C view.
+            rbx_metal::DeferObjectRetirementLocked(ctx, transientBlitView);
+        }
         uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
         sit->second.lastActiveCmdTag = ctx->activeCmdTag;
         sit->second.lastUsedCmdSeq = nextSeq;
@@ -4036,6 +4088,8 @@ rbx_metal_status_t rbx_metal_memory_trim(
         uint64_t completedSeq = ctx->asyncState
             ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
             : 0ull;
+        uint64_t doneM4 = rbx_metal::Metal4CompletedTickLocked(ctx);
+        bool m4Idle = rbx_metal::IsMetal4QueueIdleLocked(ctx);
         bool memWarn = ctx->asyncState &&
                        (ctx->asyncState->memoryWarningActive.load(std::memory_order_acquire) ||
                         ctx->asyncState->pendingMemoryTrim.load(std::memory_order_acquire));
@@ -4057,7 +4111,8 @@ rbx_metal_status_t rbx_metal_memory_trim(
                 reclaimed += it->second.sizeBytes;
                 if (it->second.heap) {
                     rbx_metal::UntrackResidencyResourceLocked(ctx, it->second.heap, it->second.sizeBytes);
-                    if (it->second.lastUsedCmdSeq > completedSeq) {
+                    if (it->second.lastUsedCmdSeq > completedSeq ||
+                        (!m4Idle && it->second.lastUsedM4Tick > doneM4)) {
                         rbx_metal::DeferObjectRetirementLocked(ctx, it->second.heap);
                     }
                 }
@@ -4130,12 +4185,15 @@ rbx_metal_status_t rbx_metal_memory_trim(
             uint64_t completedSeq = ctx->asyncState
                 ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
                 : 0u;
+            uint64_t doneM4 = rbx_metal::Metal4CompletedTickLocked(ctx);
+            bool m4Idle = rbx_metal::IsMetal4QueueIdleLocked(ctx);
             size_t keepTbo = hardPressure ? 0u : (constrained ? 4u : (moderate ? 8u : 16u));
             size_t idx = 0u;
             while (idx < ctx->tboFallbackPool.size() &&
                    (ctx->tboFallbackPool.size() > keepTbo ||
                     (hardPressure && ctx->tboFallbackPoolBytes > 0ull))) {
-                if (ctx->tboFallbackPool[idx].retireSeq <= completedSeq) {
+                if (ctx->tboFallbackPool[idx].retireSeq <= completedSeq &&
+                    (m4Idle || ctx->tboFallbackPool[idx].retireM4Tick <= doneM4)) {
                     uint64_t sb = ctx->tboFallbackPool[idx].sizeBytes;
                     if (ctx->tboFallbackPool[idx].buffer) {
                         rbx_metal::UntrackResidencyResourceLocked(ctx, ctx->tboFallbackPool[idx].buffer, sb);

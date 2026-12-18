@@ -40,10 +40,18 @@ void UntrackResidencyResourceLocked(DeviceContext *ctx, id allocation, uint64_t 
                 ctx->residencyRefcounts.erase(it);
             }
             uint64_t retireSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+            uint64_t retireM4 = 0ull;
+            if (ctx->useMetal4Commands) {
+                uint64_t cur = ctx->m4TimelineSeq.load(std::memory_order_acquire);
+                uint64_t pendingCbs = (ctx->activeCmd4 != nil ? 1ull : 0ull) +
+                                      (ctx->pendingPreloadCmd4 != nil ? 1ull : 0ull);
+                retireM4 = cur + std::max<uint64_t>(pendingCbs, 1ull);
+            }
             DeferredResidencyRemoval rem;
             rem.allocation = allocation;
             rem.bytes = bytes;
             rem.retireSeq = retireSeq;
+            rem.retireM4Tick = retireM4;
             ctx->deferredResidencyRemovals.push_back(std::move(rem));
         }
     }
@@ -63,11 +71,14 @@ void CommitResidencyIfNeededLocked(DeviceContext *ctx, bool forceCommit) {
         uint64_t completedSeq = ctx->asyncState
             ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
             : 0ull;
+        uint64_t doneM4 = Metal4CompletedTickLocked(ctx);
+        bool m4Idle = IsMetal4QueueIdleLocked(ctx);
         bool destroyed = ctx->asyncState && ctx->asyncState->destroyed.load(std::memory_order_acquire);
 
         while (!ctx->deferredResidencyRemovals.empty()) {
             const auto &front = ctx->deferredResidencyRemovals.front();
-            if (!destroyed && front.retireSeq > completedSeq) {
+            if (!destroyed &&
+                (front.retireSeq > completedSeq || (!m4Idle && front.retireM4Tick > doneM4))) {
                 break;
             }
             if (front.allocation) {
@@ -224,6 +235,8 @@ void ReclaimCompletedRingChunksLocked(DeviceContext *ctx, bool forceAll) {
     uint64_t completedSeq = ctx->asyncState
         ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
         : 0ull;
+    uint64_t doneM4 = Metal4CompletedTickLocked(ctx);
+    bool m4Idle = IsMetal4QueueIdleLocked(ctx);
     uint64_t completedPreload = ctx->completedPreloadTag;
     if (ctx->asyncState) {
         completedPreload = std::max(
@@ -233,7 +246,8 @@ void ReclaimCompletedRingChunksLocked(DeviceContext *ctx, bool forceAll) {
 
     while (!ctx->argRingRetired.empty()) {
         const auto &front = ctx->argRingRetired.front();
-        if (!forceAll && front.retireSeq > completedSeq) {
+        if (!forceAll &&
+            (front.retireSeq > completedSeq || (!m4Idle && front.retireM4Tick > doneM4))) {
             break;
         }
         id<MTLBuffer> b = front.buffer;
@@ -251,6 +265,7 @@ void ReclaimCompletedRingChunksLocked(DeviceContext *ctx, bool forceAll) {
         const auto &front = ctx->uploadRingRetired.front();
         if (!forceAll &&
             (front.retireSeq > completedSeq ||
+             (!m4Idle && front.retireM4Tick > doneM4) ||
              (front.preloadTag != 0ull && front.preloadTag > completedPreload))) {
             break;
         }
@@ -266,14 +281,16 @@ void ReclaimCompletedRingChunksLocked(DeviceContext *ctx, bool forceAll) {
     }
 }
 
-void NoteRingChunksCommittedLocked(DeviceContext *ctx, uint64_t cmdSeq) {
-    if (!ctx || cmdSeq == 0ull) return;
+void NoteRingChunksCommittedLocked(DeviceContext *ctx, uint64_t cmdSeq, uint64_t m4Tick) {
+    if (!ctx || (cmdSeq == 0ull && m4Tick == 0ull)) return;
     if (ctx->argRingActive && ctx->argRingActiveDirty) {
-        ctx->argRingActiveLastSeq = cmdSeq;
+        if (cmdSeq > ctx->argRingActiveLastSeq) ctx->argRingActiveLastSeq = cmdSeq;
+        if (m4Tick > ctx->argRingActiveLastM4Tick) ctx->argRingActiveLastM4Tick = m4Tick;
         ctx->argRingActiveDirty = false;
     }
     if (ctx->uploadRingActive && ctx->uploadRingActiveDirty) {
-        ctx->uploadRingActiveLastSeq = cmdSeq;
+        if (cmdSeq > ctx->uploadRingActiveLastSeq) ctx->uploadRingActiveLastSeq = cmdSeq;
+        if (m4Tick > ctx->uploadRingActiveLastM4Tick) ctx->uploadRingActiveLastM4Tick = m4Tick;
         ctx->uploadRingActiveDirty = false;
     }
     ReclaimCompletedRingChunksLocked(ctx, false);
@@ -299,6 +316,7 @@ void ReleaseRingPoolsLocked(
             ctx->argRingActiveGpuAddr = 0;
             ctx->argRingOffset = 0;
             ctx->argRingActiveLastSeq = 0;
+            ctx->argRingActiveLastM4Tick = 0;
             ctx->argRingActiveDirty = false;
             if (len <= kArgRingChunkBytes && ctx->argRingFree.size() < keepFreeCount) {
                 ctx->argRingFree.push_back(b);
@@ -316,6 +334,7 @@ void ReleaseRingPoolsLocked(
             ctx->uploadRingActiveGpuAddr = 0;
             ctx->uploadRingOffset = 0;
             ctx->uploadRingActiveLastSeq = 0;
+            ctx->uploadRingActiveLastM4Tick = 0;
             ctx->uploadRingActivePreloadTag = 0;
             ctx->uploadRingActiveDirty = false;
             if (len <= kUploadRingChunkBytes && ctx->uploadRingFree.size() < keepFreeCount) {
@@ -394,13 +413,17 @@ bool AllocateArgSpaceLocked(
         uint64_t retireSeq = ctx->argRingActiveDirty
             ? (ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1ull)
             : ctx->argRingActiveLastSeq;
-        ctx->argRingRetired.push_back(RingRetiredChunk{ctx->argRingActive, retireSeq, 0ull});
+        uint64_t retireM4 = ctx->argRingActiveDirty
+            ? NextRetireM4TickLocked(ctx)
+            : ctx->argRingActiveLastM4Tick;
+        ctx->argRingRetired.push_back(RingRetiredChunk{ctx->argRingActive, retireSeq, 0ull, retireM4});
         ctx->argRingActive = nil;
         ctx->argRingActiveLen = 0;
         ctx->argRingActivePtr = nullptr;
         ctx->argRingActiveGpuAddr = 0;
         ctx->argRingOffset = 0;
         ctx->argRingActiveLastSeq = 0;
+        ctx->argRingActiveLastM4Tick = 0;
         ctx->argRingActiveDirty = false;
     }
     alignedOff = 0u;
@@ -440,6 +463,7 @@ bool AllocateArgSpaceLocked(
     ctx->argRingActivePtr = static_cast<uint8_t *>([chosen contents]);
     ctx->argRingActiveGpuAddr = [chosen gpuAddress];
     ctx->argRingActiveLastSeq = 0;
+    ctx->argRingActiveLastM4Tick = 0;
     ctx->argRingActiveDirty = true;
 
     *outBuf = ctx->argRingActive;
@@ -464,7 +488,7 @@ bool AllocateUploadSpaceLocked(
         *outOffset = alignedOff;
         ctx->uploadRingOffset = alignedOff + sizeBytes;
         ctx->uploadRingActiveDirty = true;
-        if (ctx->pendingPreloadCmd) {
+        if (HasPendingPreloadLocked(ctx)) {
             ctx->uploadRingActivePreloadTag = std::max(ctx->uploadRingActivePreloadTag, ctx->pendingPreloadTag);
         }
         return true;
@@ -474,10 +498,14 @@ bool AllocateUploadSpaceLocked(
         uint64_t retireSeq = ctx->uploadRingActiveDirty
             ? (ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1ull)
             : ctx->uploadRingActiveLastSeq;
+        uint64_t retireM4 = ctx->uploadRingActiveDirty
+            ? NextRetireM4TickLocked(ctx)
+            : ctx->uploadRingActiveLastM4Tick;
         ctx->uploadRingRetired.push_back(RingRetiredChunk{
             ctx->uploadRingActive,
             retireSeq,
             ctx->uploadRingActivePreloadTag,
+            retireM4,
         });
         ctx->uploadRingActive = nil;
         ctx->uploadRingActiveLen = 0;
@@ -485,6 +513,7 @@ bool AllocateUploadSpaceLocked(
         ctx->uploadRingActiveGpuAddr = 0;
         ctx->uploadRingOffset = 0;
         ctx->uploadRingActiveLastSeq = 0;
+        ctx->uploadRingActiveLastM4Tick = 0;
         ctx->uploadRingActivePreloadTag = 0;
         ctx->uploadRingActiveDirty = false;
     }
@@ -527,7 +556,8 @@ bool AllocateUploadSpaceLocked(
     ctx->uploadRingActivePtr = static_cast<uint8_t *>([chosen contents]);
     ctx->uploadRingActiveGpuAddr = [chosen gpuAddress];
     ctx->uploadRingActiveLastSeq = 0;
-    ctx->uploadRingActivePreloadTag = ctx->pendingPreloadCmd ? ctx->pendingPreloadTag : 0ull;
+    ctx->uploadRingActiveLastM4Tick = 0;
+    ctx->uploadRingActivePreloadTag = HasPendingPreloadLocked(ctx) ? ctx->pendingPreloadTag : 0ull;
     ctx->uploadRingActiveDirty = true;
 
     *outBuf = ctx->uploadRingActive;
@@ -559,14 +589,19 @@ void DeferObjectRetirementLocked(DeviceContext *ctx, id object) {
     uint64_t completed = ctx->asyncState
         ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
         : 0ull;
-    uint64_t retireSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + (ctx->activeCmd ? 1ull : 0ull);
-    if (retireSeq == 0ull || completed >= retireSeq) {
+    bool hasPending = HasActiveCmdLocked(ctx) || HasPendingPreloadLocked(ctx);
+    uint64_t retireSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + (hasPending ? 1ull : 0ull);
+    uint64_t doneM4 = Metal4CompletedTickLocked(ctx);
+    uint64_t retireM4 = NextRetireM4TickLocked(ctx);
+    bool waitSeq = (retireSeq > 0ull && completed < retireSeq);
+    bool waitM4 = (retireM4 > 0ull && doneM4 < retireM4);
+    if (!waitSeq && !waitM4) {
         return;
     }
     if (ctx->deferredObjectRetirements.size() >= 8192u) {
         DrainDeferredRetirementsLocked(ctx, false);
     }
-    ctx->deferredObjectRetirements.push_back(DeferredObjectRetirement{object, retireSeq});
+    ctx->deferredObjectRetirements.push_back(DeferredObjectRetirement{object, retireSeq, retireM4});
 }
 
 void DrainDeferredRetirementsLocked(DeviceContext *ctx, bool forceAll) {
@@ -574,10 +609,12 @@ void DrainDeferredRetirementsLocked(DeviceContext *ctx, bool forceAll) {
     uint64_t completed = ctx->asyncState
         ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
         : 0ull;
+    uint64_t doneM4 = Metal4CompletedTickLocked(ctx);
+    bool m4Idle = IsMetal4QueueIdleLocked(ctx);
     bool drainedAnyObj = false;
     while (!ctx->deferredObjectRetirements.empty()) {
         const auto &front = ctx->deferredObjectRetirements.front();
-        if (!forceAll && front.retireSeq > completed) {
+        if (!forceAll && (front.retireSeq > completed || (!m4Idle && front.retireM4Tick > doneM4))) {
             break;
         }
         ctx->deferredObjectRetirements.pop_front();
@@ -588,7 +625,7 @@ void DrainDeferredRetirementsLocked(DeviceContext *ctx, bool forceAll) {
     }
     while (!ctx->deferredVisibilitySlotReleases.empty()) {
         const auto &front = ctx->deferredVisibilitySlotReleases.front();
-        if (!forceAll && front.retireSeq > completed) {
+        if (!forceAll && (front.retireSeq > completed || (!m4Idle && front.retireM4Tick > doneM4))) {
             break;
         }
         if (front.slot < ctx->visibilitySlotInUse.size()) {
@@ -597,6 +634,11 @@ void DrainDeferredRetirementsLocked(DeviceContext *ctx, bool forceAll) {
         ctx->deferredVisibilitySlotReleases.pop_front();
     }
     if (forceAll) {
+        for (const auto &entry : ctx->tboFallbackPool) {
+            if (entry.buffer) {
+                UntrackResidencyResourceLocked(ctx, entry.buffer, entry.sizeBytes);
+            }
+        }
         ctx->tboFallbackPool.clear();
         ctx->tboFallbackPoolBytes = 0ull;
     } else if (ctx->tboFallbackPool.size() > kMaxTboFallbackPoolBuffers ||
@@ -605,8 +647,12 @@ void DrainDeferredRetirementsLocked(DeviceContext *ctx, bool forceAll) {
         while (idx < ctx->tboFallbackPool.size() &&
                (ctx->tboFallbackPool.size() > (kMaxTboFallbackPoolBuffers / 2u) ||
                 ctx->tboFallbackPoolBytes > (kMaxTboFallbackPoolBytes / 2u))) {
-            if (ctx->tboFallbackPool[idx].retireSeq <= completed) {
+            if (ctx->tboFallbackPool[idx].retireSeq <= completed &&
+                (m4Idle || ctx->tboFallbackPool[idx].retireM4Tick <= doneM4)) {
                 uint64_t sb = ctx->tboFallbackPool[idx].sizeBytes;
+                if (ctx->tboFallbackPool[idx].buffer) {
+                    UntrackResidencyResourceLocked(ctx, ctx->tboFallbackPool[idx].buffer, sb);
+                }
                 ctx->tboFallbackPoolBytes -= std::min(ctx->tboFallbackPoolBytes, sb);
                 ctx->tboFallbackPool.erase(ctx->tboFallbackPool.begin() + static_cast<ptrdiff_t>(idx));
             } else {
@@ -766,6 +812,39 @@ uint64_t Metal4CompletedTickLocked(const DeviceContext *ctx) {
     }
 #endif
     return done;
+}
+
+uint64_t NextRetireM4TickLocked(const DeviceContext *ctx) {
+    if (!ctx || !ctx->useMetal4Commands) return 0ull;
+    uint64_t cur = ctx->m4TimelineSeq.load(std::memory_order_acquire);
+    uint64_t pendingCbs = (ctx->activeCmd4 != nil ? 1ull : 0ull) +
+                          (ctx->pendingPreloadCmd4 != nil ? 1ull : 0ull);
+    return cur + pendingCbs;
+}
+
+bool IsMetal4QueueIdleLocked(const DeviceContext *ctx) {
+    if (!ctx || !ctx->useMetal4Commands) return true;
+    if (ctx->activeCmd4 != nil || ctx->pendingPreloadCmd4 != nil) return false;
+    return Metal4CompletedTickLocked(ctx) >= ctx->m4TimelineSeq.load(std::memory_order_acquire);
+}
+
+bool IsResourcePreloadActiveLocked(const DeviceContext *ctx, uint64_t lastPreloadTag) {
+    if (!ctx || lastPreloadTag == 0ull) return false;
+    if (HasPendingPreloadLocked(ctx) && lastPreloadTag == ctx->pendingPreloadTag) {
+        return true;
+    }
+    if (HasLastPreloadInFlightLocked(ctx)) {
+        uint64_t completedPreload = ctx->completedPreloadTag;
+        if (ctx->asyncState) {
+            completedPreload = std::max(
+                completedPreload,
+                ctx->asyncState->completedPreloadTag.load(std::memory_order_acquire));
+        }
+        if (lastPreloadTag > completedPreload) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool HasLastPreloadInFlightLocked(const DeviceContext *ctx) {
@@ -1158,9 +1237,10 @@ static rbx_metal_status_t CommitActiveOrSlotM4Locked(
     if (@available(iOS 26.0, macOS 26.0, *)) {
         id<MTL4CommandBuffer> cb4 = (id<MTL4CommandBuffer>)cb4Raw;
         [cb4 endCommandBuffer];
-        CommitResidencyIfNeededLocked(ctx, false);
 
         uint64_t m4Tick = ctx->m4TimelineSeq.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+        CommitResidencyIfNeededLocked(ctx, false);
+        NoteRingChunksCommittedLocked(ctx, cmdSeq, m4Tick);
         MTL4CommitOptions *opts = nil;
         bool needFeedback = (cmdSeq > 0ull || signalVal > 0ull || preloadTag > 0ull || acquiredFrameSem);
         if (needFeedback) {
@@ -1499,7 +1579,6 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
             ctx->m4ActiveDirtyStages = 0u;
 
             uint64_t cmdSeq = ctx->lastCommittedCmdSeq.fetch_add(1u, std::memory_order_acq_rel) + 1u;
-            NoteRingChunksCommittedLocked(ctx, cmdSeq);
             for (auto &[qid, qrec] : ctx->queries) {
                 (void)qid;
                 if (qrec.ended && qrec.submitSeq == 0u) {
@@ -2125,7 +2204,6 @@ rbx_metal_status_t CommitMetal4PresentLocked(
 
         uint32_t activeStages = ctx->m4ActiveDirtyStages;
         ctx->m4ActiveDirtyStages = 0u;
-        NoteRingChunksCommittedLocked(ctx, cmdSeq);
         uint64_t m4Tick = 0ull;
         rbx_metal_status_t st = CommitActiveOrSlotM4Locked(
             ctx, slotIdx, cb4, cmdSeq, signalVal, 0ull,
@@ -3053,8 +3131,11 @@ bool AllocVisibilitySlotLocked(rbx_metal::DeviceContext *ctx, uint32_t *outSlot)
     uint64_t completed = ctx->asyncState
         ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
         : 0ull;
+    uint64_t doneM4 = rbx_metal::Metal4CompletedTickLocked(ctx);
+    bool m4Idle = rbx_metal::IsMetal4QueueIdleLocked(ctx);
     while (!ctx->deferredVisibilitySlotReleases.empty() &&
-           ctx->deferredVisibilitySlotReleases.front().retireSeq <= completed) {
+           ctx->deferredVisibilitySlotReleases.front().retireSeq <= completed &&
+           (m4Idle || ctx->deferredVisibilitySlotReleases.front().retireM4Tick <= doneM4)) {
         uint32_t rel = ctx->deferredVisibilitySlotReleases.front().slot;
         if (rel < ctx->visibilitySlotInUse.size()) {
             ctx->visibilitySlotInUse[rel] = 0u;
@@ -6865,12 +6946,15 @@ rbx_metal_status_t rbx_metal_query_begin(
                 : 0ull;
             uint64_t retireSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) +
                                  ((rbx_metal::HasActiveCmdLocked(ctx) || rbx_metal::HasPendingPreloadLocked(ctx)) ? 1ull : 0ull);
-            bool deferRelease = (retireSeq > 0ull && completed < retireSeq);
+            uint64_t doneM4 = rbx_metal::Metal4CompletedTickLocked(ctx);
+            uint64_t retireM4 = rbx_metal::NextRetireM4TickLocked(ctx);
+            bool deferRelease = (retireSeq > 0ull && completed < retireSeq) ||
+                                (retireM4 > 0ull && doneM4 < retireM4);
             for (const auto &extra : it->second.extraSlots) {
                 if (extra.slot < ctx->visibilitySlotInUse.size()) {
                     if (deferRelease) {
                         ctx->deferredVisibilitySlotReleases.push_back(
-                            rbx_metal::DeferredVisibilitySlotRelease{extra.slot, retireSeq});
+                            rbx_metal::DeferredVisibilitySlotRelease{extra.slot, retireSeq, retireM4});
                     } else {
                         ctx->visibilitySlotInUse[extra.slot] = 0u;
                     }
@@ -6985,11 +7069,14 @@ void rbx_metal_query_destroy(
         : 0ull;
     uint64_t retireSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) +
                          ((rbx_metal::HasActiveCmdLocked(ctx) || rbx_metal::HasPendingPreloadLocked(ctx)) ? 1ull : 0ull);
-    bool deferRelease = (retireSeq > 0ull && completed < retireSeq);
+    uint64_t doneM4 = rbx_metal::Metal4CompletedTickLocked(ctx);
+    uint64_t retireM4 = rbx_metal::NextRetireM4TickLocked(ctx);
+    bool deferRelease = (retireSeq > 0ull && completed < retireSeq) ||
+                        (retireM4 > 0ull && doneM4 < retireM4);
     if (it->second.slot < ctx->visibilitySlotInUse.size()) {
         if (deferRelease) {
             ctx->deferredVisibilitySlotReleases.push_back(
-                rbx_metal::DeferredVisibilitySlotRelease{it->second.slot, retireSeq});
+                rbx_metal::DeferredVisibilitySlotRelease{it->second.slot, retireSeq, retireM4});
         } else {
             ctx->visibilitySlotInUse[it->second.slot] = 0u;
         }
@@ -6998,7 +7085,7 @@ void rbx_metal_query_destroy(
         if (extra.slot < ctx->visibilitySlotInUse.size()) {
             if (deferRelease) {
                 ctx->deferredVisibilitySlotReleases.push_back(
-                    rbx_metal::DeferredVisibilitySlotRelease{extra.slot, retireSeq});
+                    rbx_metal::DeferredVisibilitySlotRelease{extra.slot, retireSeq, retireM4});
             } else {
                 ctx->visibilitySlotInUse[extra.slot] = 0u;
             }

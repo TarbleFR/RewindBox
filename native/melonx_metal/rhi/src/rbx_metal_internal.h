@@ -252,6 +252,7 @@ struct HeapBucketEntry {
     uint64_t sizeBytes = 0;
     uint32_t activeAllocations = 0;
     uint64_t lastUsedCmdSeq = 0;
+    uint64_t lastUsedM4Tick = 0;
     HeapClass heapClass = HeapClass::SmallSharedBuffer;
 };
 
@@ -503,28 +504,33 @@ struct DeferredResidencyRemoval {
     id allocation = nil;
     uint64_t bytes = 0;
     uint64_t retireSeq = 0;
+    uint64_t retireM4Tick = 0;
 };
 
 struct DeferredObjectRetirement {
     id object = nil;
     uint64_t retireSeq = 0;
+    uint64_t retireM4Tick = 0;
 };
 
 struct DeferredVisibilitySlotRelease {
     uint32_t slot = 0;
     uint64_t retireSeq = 0;
+    uint64_t retireM4Tick = 0;
 };
 
 struct PooledBackingBuffer {
     id<MTLBuffer> buffer = nil;
     uint64_t sizeBytes = 0;
     uint64_t retireSeq = 0;
+    uint64_t retireM4Tick = 0;
 };
 
 struct RingRetiredChunk {
     id<MTLBuffer> buffer = nil;
     uint64_t retireSeq = 0;
     uint64_t preloadTag = 0;
+    uint64_t retireM4Tick = 0;
 };
 
 struct AsyncDeviceState {
@@ -782,6 +788,7 @@ struct DeviceContext {
     uint64_t argRingActiveGpuAddr = 0;
     uint64_t argRingOffset = 0;
     uint64_t argRingActiveLastSeq = 0;
+    uint64_t argRingActiveLastM4Tick = 0;
     bool argRingActiveDirty = false;
     bool argRingFreeVolatile = false;
     std::deque<RingRetiredChunk> argRingRetired;
@@ -793,6 +800,7 @@ struct DeviceContext {
     uint64_t uploadRingActiveGpuAddr = 0;
     uint64_t uploadRingOffset = 0;
     uint64_t uploadRingActiveLastSeq = 0;
+    uint64_t uploadRingActiveLastM4Tick = 0;
     uint64_t uploadRingActivePreloadTag = 0;
     bool uploadRingActiveDirty = false;
     bool uploadRingFreeVolatile = false;
@@ -874,6 +882,9 @@ void ShutdownMetal4RuntimeLocked(DeviceContext *ctx);
 void AttachLayerResidencyToQueue4Locked(DeviceContext *ctx, CAMetalLayer *layer);
 void DetachLayerResidencyFromQueue4Locked(DeviceContext *ctx);
 uint64_t Metal4CompletedTickLocked(const DeviceContext *ctx);
+uint64_t NextRetireM4TickLocked(const DeviceContext *ctx);
+bool IsMetal4QueueIdleLocked(const DeviceContext *ctx);
+bool IsResourcePreloadActiveLocked(const DeviceContext *ctx, uint64_t lastPreloadTag);
 bool HasLastPreloadInFlightLocked(const DeviceContext *ctx);
 bool HasLastSubmittedInFlightLocked(const DeviceContext *ctx);
 void Metal4WaitTickUnlocked(std::unique_lock<std::mutex> &lk, DeviceContext *ctx, uint64_t targetTick);
@@ -1058,7 +1069,7 @@ id<MTLDepthStencilState> GetOrCreateDepthStencilStateLocked(
 void TrackResidencyResourceLocked(DeviceContext *ctx, id allocation);
 void UntrackResidencyResourceLocked(DeviceContext *ctx, id allocation, uint64_t bytes = 0);
 void CommitResidencyIfNeededLocked(DeviceContext *ctx, bool forceCommit = false);
-void NoteRingChunksCommittedLocked(DeviceContext *ctx, uint64_t cmdSeq);
+void NoteRingChunksCommittedLocked(DeviceContext *ctx, uint64_t cmdSeq, uint64_t m4Tick = 0ull);
 void ReclaimCompletedRingChunksLocked(DeviceContext *ctx, bool forceAll = false);
 void ReleaseRingPoolsLocked(
     DeviceContext *ctx,
