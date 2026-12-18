@@ -4312,7 +4312,7 @@ index 8d41b61..3ec8b4b 100644
  void gfx3d_sendCommandToFIFO(u32 val);
  void gfx3d_sendCommand(u32 cmd, u32 param);
 diff --git a/desmume/src/rasterize.cpp b/desmume/src/rasterize.cpp
-index e42ef25..20dedc4 100644
+index e42ef25..7649e0a 100644
 --- a/desmume/src/rasterize.cpp
 +++ b/desmume/src/rasterize.cpp
 @@ -35,6 +35,9 @@
@@ -4737,7 +4737,7 @@ index e42ef25..20dedc4 100644
  	{
  		return;
  	}
-@@ -624,35 +798,551 @@ FORCEINLINE void RasterizerUnit<RENDERER>::_pixel(const POLYGON_ATTR polyAttr, c
+@@ -624,145 +798,906 @@ FORCEINLINE void RasterizerUnit<RENDERER>::_pixel(const POLYGON_ATTR polyAttr, c
  	isOpaquePixel = (shaderOutput.a == 0x1F);
  	if (isOpaquePixel)
  	{
@@ -4779,6 +4779,9 @@ index e42ef25..20dedc4 100644
  		dstAttributeDepth = newDepth;
  }
  
+-//draws a single scanline
+-template<bool RENDERER> template<bool ISFRONTFACING, bool ISSHADOWPOLYGON, bool USELINEHACK>
+-FORCEINLINE void RasterizerUnit<RENDERER>::_drawscanline(const POLYGON_ATTR polyAttr, const bool isTranslucent, FragmentColor *dstColor, const size_t framebufferWidth, const size_t framebufferHeight, edge_fx_fl *pLeft, edge_fx_fl *pRight)
 +#ifdef RB_RASTER_SIMD
 +
 +// RewindBox: four fragments of a scanline at a time. Each lane computes what _pixel computes for its fragment,
@@ -4802,7 +4805,9 @@ index e42ef25..20dedc4 100644
 +static FORCEINLINE rbu4 rbf4_floor_s32(const rbf4 a) { return vreinterpretq_u32_s32(vcvtmq_s32_f32(a)); } // FCVTMS, as rb_floor_s32
 +// rows (one fragment each) to columns (one interpolant each)
 +static FORCEINLINE void rbf4_transpose(rbf4 &r0, rbf4 &r1, rbf4 &r2, rbf4 &r3)
-+{
+ {
+-	const int XStart = pLeft->X;
+-	int width = pRight->X - XStart;
 +	const rbf4 t0 = vtrn1q_f32(r0, r1), t1 = vtrn2q_f32(r0, r1);
 +	const rbf4 t2 = vtrn1q_f32(r2, r3), t3 = vtrn2q_f32(r2, r3);
 +	r0 = vreinterpretq_f32_f64(vtrn1q_f64(vreinterpretq_f64_f32(t0), vreinterpretq_f64_f32(t2)));
@@ -4810,7 +4815,18 @@ index e42ef25..20dedc4 100644
 +	r2 = vreinterpretq_f32_f64(vtrn2q_f64(vreinterpretq_f64_f32(t0), vreinterpretq_f64_f32(t2)));
 +	r3 = vreinterpretq_f32_f64(vtrn2q_f64(vreinterpretq_f64_f32(t1), vreinterpretq_f64_f32(t3)));
 +}
-+
+ 
+-	// HACK: workaround for vertical/slant line poly
+-	if (USELINEHACK && width == 0)
+-	{
+-		int leftWidth = pLeft->XStep;
+-		if (pLeft->ErrorTerm + pLeft->Numerator >= pLeft->Denominator)
+-			leftWidth++;
+-		int rightWidth = pRight->XStep;
+-		if (pRight->ErrorTerm + pRight->Numerator >= pRight->Denominator)
+-			rightWidth++;
+-		width = max(1, max(abs(leftWidth), abs(rightWidth)));
+-	}
 +static FORCEINLINE rbu4 rbu4_set1(const u32 v) { return vdupq_n_u32(v); }
 +static FORCEINLINE rbu4 rbu4_load(const u32 *p) { return vld1q_u32(p); }
 +static FORCEINLINE void rbu4_store(u32 *p, const rbu4 v) { vst1q_u32(p, v); }
@@ -4821,8 +4837,10 @@ index e42ef25..20dedc4 100644
 +static FORCEINLINE rbu4 rbu4_or(const rbu4 a, const rbu4 b) { return vorrq_u32(a, b); }
 +static FORCEINLINE rbu4 rbu4_xor(const rbu4 a, const rbu4 b) { return veorq_u32(a, b); }
 +static FORCEINLINE rbu4 rbu4_andnot(const rbu4 a, const rbu4 b) { return vbicq_u32(a, b); } // a & ~b
-+static FORCEINLINE rbu4 rbu4_shl(const rbu4 a, const int n) { return vshlq_u32(a, vdupq_n_s32(n)); }
-+static FORCEINLINE rbu4 rbu4_shr(const rbu4 a, const int n) { return vshlq_u32(a, vdupq_n_s32(-n)); }
++template<int N> static FORCEINLINE rbu4 rbu4_shl_n(const rbu4 a) { return vshlq_n_u32(a, N); }
++template<int N> static FORCEINLINE rbu4 rbu4_shr_n(const rbu4 a) { return vshrq_n_u32(a, N); }
++template<int N> static FORCEINLINE rbu4 rbu4_sli_n(const rbu4 a, const rbu4 b) { return vsliq_n_u32(a, b, N); }
++static FORCEINLINE rbu4 rbu4_set_alpha(const rbu4 rgb, const rbu4 a) { return vsliq_n_u32(rgb, a, 24); }
 +static FORCEINLINE rbu4 rbu4_eq(const rbu4 a, const rbu4 b) { return vceqq_u32(a, b); }
 +static FORCEINLINE rbu4 rbu4_lt(const rbu4 a, const rbu4 b) { return vcltq_u32(a, b); } // unsigned
 +static FORCEINLINE rbu4 rbu4_ge(const rbu4 a, const rbu4 b) { return vcgeq_u32(a, b); } // unsigned
@@ -4832,20 +4850,62 @@ index e42ef25..20dedc4 100644
 +static FORCEINLINE rbu4 rbu4_smax(const rbu4 a, const rbu4 b) { return vreinterpretq_u32_s32(vmaxq_s32(vreinterpretq_s32_u32(a), vreinterpretq_s32_u32(b))); }
 +static FORCEINLINE rbu4 rbu4_select(const rbu4 mask, const rbu4 a, const rbu4 b) { return vbslq_u32(mask, a, b); } // mask ? a : b
 +static FORCEINLINE bool rbu4_any(const rbu4 mask) { return vmaxvq_u32(mask) != 0; }
++static FORCEINLINE bool rbu4_all(const rbu4 mask) { return vminvq_u32(mask) != 0; }
 +static FORCEINLINE rbu4 rbu4_gather(const u32 *base, const rbu4 index)
 +{
-+	rbu4 v = vld1q_dup_u32(base + vgetq_lane_u32(index, 0));
-+	v = vld1q_lane_u32(base + vgetq_lane_u32(index, 1), v, 1);
-+	v = vld1q_lane_u32(base + vgetq_lane_u32(index, 2), v, 2);
-+	v = vld1q_lane_u32(base + vgetq_lane_u32(index, 3), v, 3);
-+	return v;
++	// RewindBox: branchless 2-extract parallel gather (avoids 4-lane serialized vld1q_lane RMW chain)
++	const uint64x2_t idx64 = vreinterpretq_u64_u32(index);
++	const u64 p01 = vgetq_lane_u64(idx64, 0);
++	const u64 p23 = vgetq_lane_u64(idx64, 1);
++	const u32 t0 = base[(u32)p01];
++	const u32 t1 = base[(u32)(p01 >> 32)];
++	const u32 t2 = base[(u32)p23];
++	const u32 t3 = base[(u32)(p23 >> 32)];
++	const u64 lo = (u64)t0 | ((u64)t1 << 32);
++	const u64 hi = (u64)t2 | ((u64)t3 << 32);
++	return vreinterpretq_u32_u64(vcombine_u64(vcreate_u64(lo), vcreate_u64(hi)));
 +}
-+
+ 
+-	//these are the starting values, taken from the left edge
+-	CACHE_ALIGN float coord[4] = {
+-		pLeft->u.curr,
+-		pLeft->v.curr,
+-		pLeft->z.curr,
+-		pLeft->invw.curr
+-	};
+-	
+-	CACHE_ALIGN float color[4] = {
+-		pLeft->color[0].curr,
+-		pLeft->color[1].curr,
+-		pLeft->color[2].curr,
+-		(float)polyAttr.Alpha / 31.0f
+-	};
+-	
+-	//our dx values are taken from the steps up until the right edge
+-	const float invWidth = 1.0f / (float)width;
+-	
+-	const CACHE_ALIGN float coord_dx[4] = {
+-		(pRight->u.curr - coord[0]) * invWidth,
+-		(pRight->v.curr - coord[1]) * invWidth,
+-		(pRight->z.curr - coord[2]) * invWidth,
+-		(pRight->invw.curr - coord[3]) * invWidth
+-	};
+-	
+-	const CACHE_ALIGN float color_dx[4] = {
+-		(pRight->color[0].curr - color[0]) * invWidth,
+-		(pRight->color[1].curr - color[1]) * invWidth,
+-		(pRight->color[2].curr - color[2]) * invWidth,
+-		0.0f * invWidth
+-	};
 +#else // RB_RASTER_SIMD_X86: SSE4.1, for a bench only (the conversions below are those of AArch64)
-+
+ 
+-	size_t adr = (pLeft->Y*framebufferWidth)+XStart;
 +typedef __m128 rbf4;
 +typedef __m128i rbu4;
-+
+ 
+-	//CONSIDER: in case some other math is wrong (shouldve been clipped OK), we might go out of bounds here.
+-	//better check the Y value.
+-	if (RENDERER && (pLeft->Y < 0 || pLeft->Y > (framebufferHeight - 1)))
 +static FORCEINLINE rbf4 rbf4_set1(const float v) { return _mm_set1_ps(v); }
 +static FORCEINLINE rbf4 rbf4_load(const float *p) { return _mm_loadu_ps(p); }
 +static FORCEINLINE void rbf4_store(float *p, const rbf4 v) { _mm_storeu_ps(p, v); }
@@ -4881,7 +4941,10 @@ index e42ef25..20dedc4 100644
 +static FORCEINLINE rbu4 rbu4_xor(const rbu4 a, const rbu4 b) { return _mm_xor_si128(a, b); }
 +static FORCEINLINE rbu4 rbu4_andnot(const rbu4 a, const rbu4 b) { return _mm_andnot_si128(b, a); } // a & ~b
 +static FORCEINLINE rbu4 rbu4_shl(const rbu4 a, const int n) { return _mm_sll_epi32(a, _mm_cvtsi32_si128(n)); }
-+static FORCEINLINE rbu4 rbu4_shr(const rbu4 a, const int n) { return _mm_srl_epi32(a, _mm_cvtsi32_si128(n)); }
++template<int N> static FORCEINLINE rbu4 rbu4_shl_n(const rbu4 a) { return _mm_slli_epi32(a, N); }
++template<int N> static FORCEINLINE rbu4 rbu4_shr_n(const rbu4 a) { return _mm_srli_epi32(a, N); }
++template<int N> static FORCEINLINE rbu4 rbu4_sli_n(const rbu4 a, const rbu4 b) { return _mm_or_si128(a, _mm_slli_epi32(b, N)); }
++static FORCEINLINE rbu4 rbu4_set_alpha(const rbu4 rgb, const rbu4 a) { return _mm_or_si128(_mm_and_si128(rgb, _mm_set1_epi32(0x00FFFFFF)), _mm_slli_epi32(a, 24)); }
 +static FORCEINLINE rbu4 rbu4_eq(const rbu4 a, const rbu4 b) { return _mm_cmpeq_epi32(a, b); }
 +static FORCEINLINE rbu4 rbu4_min(const rbu4 a, const rbu4 b) { return _mm_min_epu32(a, b); }
 +static FORCEINLINE rbu4 rbu4_max(const rbu4 a, const rbu4 b) { return _mm_max_epu32(a, b); }
@@ -4891,6 +4954,7 @@ index e42ef25..20dedc4 100644
 +static FORCEINLINE rbu4 rbu4_smax(const rbu4 a, const rbu4 b) { return _mm_max_epi32(a, b); }
 +static FORCEINLINE rbu4 rbu4_select(const rbu4 mask, const rbu4 a, const rbu4 b) { return _mm_blendv_epi8(b, a, mask); }
 +static FORCEINLINE bool rbu4_any(const rbu4 mask) { return _mm_movemask_epi8(mask) != 0; }
++static FORCEINLINE bool rbu4_all(const rbu4 mask) { return _mm_movemask_epi8(mask) == 0xFFFF; }
 +static FORCEINLINE rbu4 rbu4_gather(const u32 *base, const rbu4 index)
 +{
 +	return _mm_setr_epi32((int)base[(u32)_mm_extract_epi32(index, 0)], (int)base[(u32)_mm_extract_epi32(index, 1)],
@@ -4943,10 +5007,19 @@ index e42ef25..20dedc4 100644
 +// four bytes of a table, one a lane
 +static FORCEINLINE rbu4 rbu4_gather8(const u8 *base, const rbu4 index)
 +{
++#if defined(__aarch64__)
++	const uint64x2_t idx64 = vreinterpretq_u64_u32(index);
++	const u64 p01 = vgetq_lane_u64(idx64, 0);
++	const u64 p23 = vgetq_lane_u64(idx64, 1);
++	const u64 lo = (u64)base[(u32)p01] | ((u64)base[(u32)(p01 >> 32)] << 32);
++	const u64 hi = (u64)base[(u32)p23] | ((u64)base[(u32)(p23 >> 32)] << 32);
++	return vreinterpretq_u32_u64(vcombine_u64(vcreate_u64(lo), vcreate_u64(hi)));
++#else
 +	CACHE_ALIGN u32 i[4];
 +	rbu4_store(i, index);
 +	CACHE_ALIGN u32 v[4] = { base[i[0]], base[i[1]], base[i[2]], base[i[3]] };
 +	return rbu4_load(v);
++#endif
 +}
 +
 +// One texture coordinate of four fragments brought into the texture (GetRenderSamplerCoordinates):
@@ -4954,24 +5027,31 @@ index e42ef25..20dedc4 100644
 +static FORCEINLINE rbu4 rb_wrap4(const rbu4 coordinate, const int mode, const s32 size, const s32 sizeMask)
 +{
 +	if (mode == 0)
-+	{
+ 	{
+-		printf("rasterizer rendering at y=%d! oops!\n",pLeft->Y);
+-		return;
 +		return rbu4_smin(rbu4_smax(coordinate, rbu4_set1(0)), rbu4_set1((u32)sizeMask));
-+	}
+ 	}
+-	if (!RENDERER && (pLeft->Y < 0 || pLeft->Y >= framebufferHeight))
 +	if (mode == 1)
-+	{
+ 	{
+-		printf("rasterizer rendering at y=%d! oops!\n",pLeft->Y);
+-		return;
 +		return rbu4_and(coordinate, rbu4_set1((u32)sizeMask));
-+	}
-+
+ 	}
+ 
+-	int x = XStart;
 +	const rbu4 doubleMask = rbu4_set1((u32)((size << 1) - 1));
 +	const rbu4 folded = rbu4_and(coordinate, doubleMask);
 +	const rbu4 upperHalf = rbu4_not(rbu4_eq(rbu4_and(folded, rbu4_set1((u32)size)), rbu4_set1(0)));
 +	return rbu4_xor(folded, rbu4_and(upperHalf, doubleMask)); // (2 size - 1) - folded in the upper half
 +}
-+
+ 
+-	if (x < 0)
 +// ((a + 1) * (b + 1) - 1) >> 6 for each lane, a1 = a + 1 and b1 = b + 1 given (rb_modulate)
 +static FORCEINLINE rbu4 rb_modulate4(const rbu4 a1, const rbu4 b1)
 +{
-+	return rbu4_shr(rbu4_sub(rbu4_mul(a1, b1), rbu4_set1(1)), 6);
++	return rbu4_shr_n<6>(rbu4_sub(rbu4_mul(a1, b1), rbu4_set1(1)));
 +}
 +
 +// Draws the whole groups of four fragments of a span that starts at adr and is width fragments long; coord and
@@ -5029,7 +5109,28 @@ index e42ef25..20dedc4 100644
 +	bool texIdentity = false; // the texture is drawn at its own size: _rbTexRenderWidth * _rbTexInvWidth is exactly 1
 +	s32 texWidth = 0, texHeight = 0, texWidthMask = 0, texHeightMask = 0;
 +	if (isTextured)
-+	{
+ 	{
+-		if (RENDERER && !USELINEHACK)
+-		{
+-			printf("rasterizer rendering at x=%d! oops!\n",x);
+-			return;
+-		}
+-		
+-		const float negativeX = (float)-x;
+-		
+-		coord[0] += coord_dx[0] * negativeX;
+-		coord[1] += coord_dx[1] * negativeX;
+-		coord[2] += coord_dx[2] * negativeX;
+-		coord[3] += coord_dx[3] * negativeX;
+-		
+-		color[0] += color_dx[0] * negativeX;
+-		color[1] += color_dx[1] * negativeX;
+-		color[2] += color_dx[2] * negativeX;
+-		color[3] += color_dx[3] * negativeX;
+-		
+-		adr += -x;
+-		width -= -x;
+-		x = 0;
 +		SoftRasterizerTexture *t = this->_currentTexture;
 +		textureData = t->GetRenderData();
 +		texScaleU = rbf4_set1(this->_rbTexRenderWidth);
@@ -5046,7 +5147,8 @@ index e42ef25..20dedc4 100644
 +		const u8 wrapMode = this->_textureWrapMode;
 +		wrapS = (WRAPS >= 0) ? WRAPS : ((wrapMode & 0x1) ? ((wrapMode & 0x4) ? 2 : 1) : 0);
 +		wrapT = (WRAPT >= 0) ? WRAPT : ((wrapMode & 0x2) ? ((wrapMode & 0x8) ? 2 : 1) : 0);
-+	}
+ 	}
+-	if (x+width > framebufferWidth)
 +
 +	u32 *depthPlane = target.depth;
 +	u32 *attrPlane = target.attr;
@@ -5057,8 +5159,134 @@ index e42ef25..20dedc4 100644
 +	rbf4 A = rbf4_load(coord);
 +	rbf4 B = rbf4_load(color);
 +
++#if defined(__aarch64__)
++	const int32x4_t vTexWidthShift = vdupq_n_s32(texWidthShift);
++#endif
++
++	// RewindBox: fast opaque textured MODULATE loop (alpha == 31 and every texel in texture has alpha == 31).
++	// outA is guaranteed 31 for every fragment: skips alpha modulation, alpha test, translucent branch,
++	// and avoids reading attrPlane/colorPlane on occluded groups and colorPlane on all-pass groups.
++	if ( (FAST != 0) && (MODE == POLYGON_MODE_MODULATE) && !ISSHADOWPOLYGON &&
++	     (polyAttr.Alpha == 0x1F) && texture->IsAllOpaque() )
+ 	{
+-		if (RENDERER && !USELINEHACK && framebufferWidth == GPU_FRAMEBUFFER_NATIVE_WIDTH)
++		const rbu4 vOpaqueAndFacing = rbu4_set1(opaqueBits | ((u32)((ISFRONTFACING) ? PolyFacing_Front : PolyFacing_Back) << RB_ATTR_FACING_SHIFT));
++		const rbu4 vOpaqueAttrKeep = rbu4_set1(~(RB_ATTR_OPAQUEID_MASK | RB_ATTR_TRANSLUCENT | RB_ATTR_FOGGED | RB_ATTR_FACING_MASK));
++
++		for (int group = 0; group < groups; group++, adr += 4)
+ 		{
+-			printf("rasterizer rendering at x=%d! oops!\n",x+width-1);
+-			return;
++			rbf4 cu = A;
++			rbf4 cv = rbf4_add(cu, dA);
++			rbf4 cz = rbf4_add(cv, dA);
++			rbf4 cw = rbf4_add(cz, dA);
++			A = rbf4_add(cw, dA);
++			rbf4_transpose(cu, cv, cz, cw);
++
++			rbf4 cr = B;
++			rbf4 cg = rbf4_add(cr, dB);
++			rbf4 cb = rbf4_add(cg, dB);
++			rbf4 cx = rbf4_add(cb, dB);
++			B = rbf4_add(cx, dB);
++
++			rbf4 w = fOne;
++			rbu4 newDepth;
++			if (wbuffer)
++			{
++				w = rbf4_div(fOne, cw);
++				newDepth = rbf4_to_u32(rbf4_mul(w, rbf4_set1(4096.0f)));
++			}
++			else
++			{
++				newDepth = rbu4_shl_n<2>(rbf4_to_u32(rbf4_mul(cz, rbf4_set1(4194303.0f))));
++			}
++
++			const rbu4 dstDepth = rbu4_load(depthPlane + adr);
++			rbu4 dstAttr = vZero;
++			rbu4 dstPixel = vZero;
++			bool dstLoaded = false;
++
++			rbu4 pass = rbu4_lt(newDepth, dstDepth);
++			if (ISFRONTFACING)
++			{
++				const rbu4 equalDepth = rb_mask(rbu4_eq(newDepth, dstDepth));
++				if (rbu4_any(equalDepth))
++				{
++					dstAttr = rbu4_load(attrPlane + adr);
++					dstPixel = rbu4_load(colorPlane + adr);
++					dstLoaded = true;
++					const rbu4 lequal = rbu4_and(rbu4_eq(rbu4_and(dstAttr, vFacingMask), vFacingBack),
++					                             rbu4_eq(rbu4_shr_n<24>(dstPixel), v1F));
++					pass = rbu4_or(pass, rbu4_and(lequal, equalDepth));
++				}
++			}
++
++			pass = rb_mask(pass);
++			if (!rbu4_any(pass))
++			{
++				continue;
++			}
++
++			if (!wbuffer)
++			{
++				w = rbf4_div(fOne, cw);
++			}
++			rbf4_transpose(cr, cg, cb, cx);
++			const rbu4 srcR = rbu4_min(rbf4_to_u32(rbf4_add(rbf4_mul(cr, w), fHalf)), v3F);
++			const rbu4 srcG = rbu4_min(rbf4_to_u32(rbf4_add(rbf4_mul(cg, w), fHalf)), v3F);
++			const rbu4 srcB = rbu4_min(rbf4_to_u32(rbf4_add(rbf4_mul(cb, w), fHalf)), v3F);
++
++			const rbf4 fu = rbf4_mul(cu, w);
++			const rbf4 fv = rbf4_mul(cv, w);
++			const rbu4 iu = rb_wrap4(rbf4_floor_s32(fu), wrapS, texWidth, texWidthMask);
++			const rbu4 iv = rb_wrap4(rbf4_floor_s32(fv), wrapT, texHeight, texHeightMask);
++#if defined(__aarch64__)
++			const rbu4 texIdx = rbu4_add(vshlq_u32(iv, vTexWidthShift), iu);
++#else
++			const rbu4 texIdx = rbu4_add(rbu4_shl(iv, texWidthShift), iu);
++#endif
++			const rbu4 texel = rbu4_gather(textureData, texIdx);
++			const rbu4 srcRGB = rbu4_sli_n<16>(rbu4_sli_n<8>(srcR, srcG), srcB);
++			const rbu4 srcPixel = rbu4_set_alpha(rb_modulate_bytes4(texel, srcRGB), v1F);
++
++			if (!dstLoaded)
++			{
++				dstAttr = rbu4_load(attrPlane + adr);
++			}
++			const rbu4 newAttr = rbu4_or(rbu4_and(dstAttr, vOpaqueAttrKeep), vOpaqueAndFacing);
++
++			if (rbu4_all(pass))
++			{
++				rbu4_store(colorPlane + adr, srcPixel);
++				rbu4_store(attrPlane + adr, newAttr);
++				rbu4_store(depthPlane + adr, newDepth);
++			}
++			else
++			{
++				if (!dstLoaded)
++				{
++					dstPixel = rbu4_load(colorPlane + adr);
++				}
++				rbu4_store(colorPlane + adr, rbu4_select(pass, srcPixel, dstPixel));
++				rbu4_store(attrPlane + adr, rbu4_select(pass, newAttr, dstAttr));
++				rbu4_store(depthPlane + adr, rbu4_select(pass, newDepth, dstDepth));
++			}
+ 		}
+-		width = framebufferWidth - x;
++
++		rbf4_store(coord, A);
++		rbf4_store(color, B);
++		return groups << 2;
+ 	}
+-	
+-	while (width-- > 0)
++
 +	for (int group = 0; group < groups; group++, adr += 4)
-+	{
+ 	{
+-		this->_pixel<ISFRONTFACING, ISSHADOWPOLYGON>(polyAttr, isTranslucent, adr, dstColor[adr], color[0], color[1], color[2], coord[0], coord[1], coord[2], 1.0f/coord[3]);
+-		adr++;
+-		x++;
 +		// the interpolants of the four fragments: the scalar loop's chain of additions
 +		rbf4 cu = A;
 +		rbf4 cv = rbf4_add(cu, dA);
@@ -5083,12 +5311,15 @@ index e42ef25..20dedc4 100644
 +		}
 +		else
 +		{
-+			newDepth = rbu4_shl(rbf4_to_u32(rbf4_mul(cz, rbf4_set1(4194303.0f))), 2);
++			newDepth = rbu4_shl_n<2>(rbf4_to_u32(rbf4_mul(cz, rbf4_set1(4194303.0f))));
 +		}
-+
+ 
+-		coord[0] += coord_dx[0];
+-		coord[1] += coord_dx[1];
 +		const rbu4 dstDepth = rbu4_load(depthPlane + adr);
-+		rbu4 dstAttr = rbu4_load(attrPlane + adr);
-+		const rbu4 dstPixel = rbu4_load(colorPlane + adr);
++		rbu4 dstAttr = vZero;
++		rbu4 dstPixel = vZero;
++		bool dstLoaded = false;
 +
 +		rbu4 pass;
 +		if (depthEqual)
@@ -5106,8 +5337,11 @@ index e42ef25..20dedc4 100644
 +				const rbu4 equalDepth = rb_mask(rbu4_eq(newDepth, dstDepth));
 +				if (rbu4_any(equalDepth))
 +				{
++					dstAttr = rbu4_load(attrPlane + adr);
++					dstPixel = rbu4_load(colorPlane + adr);
++					dstLoaded = true;
 +					const rbu4 lequal = rbu4_and(rbu4_eq(rbu4_and(dstAttr, vFacingMask), vFacingBack),
-+					                             rbu4_eq(rbu4_shr(dstPixel, 24), v1F));
++					                             rbu4_eq(rbu4_shr_n<24>(dstPixel), v1F));
 +					pass = rbu4_or(pass, rbu4_and(lequal, equalDepth));
 +				}
 +			}
@@ -5117,6 +5351,10 @@ index e42ef25..20dedc4 100644
 +		if (isShadowMask)
 +		{
 +			// a shadow mask only sets the stencil bit where its depth test fails
++			if (!dstLoaded)
++			{
++				dstAttr = rbu4_load(attrPlane + adr);
++			}
 +			rbu4_store(attrPlane + adr, rbu4_or(dstAttr, rbu4_andnot(vStencil, pass)));
 +			continue;
 +		}
@@ -5124,6 +5362,12 @@ index e42ef25..20dedc4 100644
 +		if (!rbu4_any(pass))
 +		{
 +			continue;
++		}
++
++		if (!dstLoaded)
++		{
++			dstAttr = rbu4_load(attrPlane + adr);
++			dstPixel = rbu4_load(colorPlane + adr);
 +		}
 +
 +		if (ISSHADOWPOLYGON)
@@ -5163,13 +5407,17 @@ index e42ef25..20dedc4 100644
 +				const rbf4 fv = texIdentity ? rbf4_mul(cv, w) : rbf4_mul(rbf4_mul(rbf4_mul(cv, w), texScaleV), texInvV);
 +				const rbu4 iu = rb_wrap4(rbf4_floor_s32(fu), wrapS, texWidth, texWidthMask);
 +				const rbu4 iv = rb_wrap4(rbf4_floor_s32(fv), wrapT, texHeight, texHeightMask);
++#if defined(__aarch64__)
++				texel = rbu4_gather(textureData, rbu4_add(vshlq_u32(iv, vTexWidthShift), iu));
++#else
 +				texel = rbu4_gather(textureData, rbu4_add(rbu4_shl(iv, texWidthShift), iu));
-+				texA = rbu4_shr(texel, 24);
++#endif
++				texA = rbu4_shr_n<24>(texel);
 +				if (mode != POLYGON_MODE_MODULATE)
 +				{
 +					texR = rbu4_and(texel, vFF);
-+					texG = rbu4_and(rbu4_shr(texel, 8), vFF);
-+					texB = rbu4_and(rbu4_shr(texel, 16), vFF);
++					texG = rbu4_and(rbu4_shr_n<8>(texel), vFF);
++					texB = rbu4_and(rbu4_shr_n<16>(texel), vFF);
 +				}
 +			}
 +
@@ -5178,11 +5426,11 @@ index e42ef25..20dedc4 100644
 +				case POLYGON_MODE_MODULATE:
 +					if (isTextured) // with the white of no texture the result is the vertex colour and alpha
 +					{
-+						const rbu4 srcRGB = rbu4_or(srcR, rbu4_or(rbu4_shl(srcG, 8), rbu4_shl(srcB, 16)));
-+						outRGB = rbu4_and(rb_modulate_bytes4(texel, srcRGB), rbu4_set1(0x00FFFFFF));
++						const rbu4 srcRGB = rbu4_sli_n<16>(rbu4_sli_n<8>(srcR, srcG), srcB);
++						outRGB = rb_modulate_bytes4(texel, srcRGB);
 +						packedRGB = true;
-+						const rbu4 texA6Plus1 = rbu4_add(rbu4_add(rbu4_shl(texA, 1), rbu4_min(texA, vOne)), vOne);
-+						outA = rbu4_shr(rb_modulate4(texA6Plus1, vAlpha6Plus1), 1);
++						const rbu4 texA6Plus1 = rbu4_add(rbu4_add(rbu4_shl_n<1>(texA), rbu4_min(texA, vOne)), vOne);
++						outA = rbu4_shr_n<1>(rb_modulate4(texA6Plus1, vAlpha6Plus1));
 +					}
 +					break;
 +
@@ -5190,20 +5438,20 @@ index e42ef25..20dedc4 100644
 +					if (isTextured)
 +					{
 +						const rbu4 invA = rbu4_sub(v1F, texA);
-+						outR = rbu4_shr(rbu4_add(rbu4_mul(texR, texA), rbu4_mul(srcR, invA)), 5);
-+						outG = rbu4_shr(rbu4_add(rbu4_mul(texG, texA), rbu4_mul(srcG, invA)), 5);
-+						outB = rbu4_shr(rbu4_add(rbu4_mul(texB, texA), rbu4_mul(srcB, invA)), 5);
++						outR = rbu4_shr_n<5>(rbu4_add(rbu4_mul(texR, texA), rbu4_mul(srcR, invA)));
++						outG = rbu4_shr_n<5>(rbu4_add(rbu4_mul(texG, texA), rbu4_mul(srcG, invA)));
++						outB = rbu4_shr_n<5>(rbu4_add(rbu4_mul(texB, texA), rbu4_mul(srcB, invA)));
 +					}
 +					break;
 +
 +				case POLYGON_MODE_TOONHIGHLIGHT:
 +				{
-+					const rbu4 toon = rbu4_gather((const u32 *)this->_softRender->toonColor32LUT, rbu4_shr(srcR, 1));
++					const rbu4 toon = rbu4_gather((const u32 *)this->_softRender->toonColor32LUT, rbu4_shr_n<1>(srcR));
 +					const rbu4 toonR = rbu4_and(toon, vFF);
-+					const rbu4 toonG = rbu4_and(rbu4_shr(toon, 8), vFF);
-+					const rbu4 toonB = rbu4_and(rbu4_shr(toon, 16), vFF);
-+					const rbu4 texA6Plus1 = rbu4_add(rbu4_add(rbu4_shl(texA, 1), rbu4_min(texA, vOne)), vOne);
-+					outA = rbu4_shr(rb_modulate4(texA6Plus1, vAlpha6Plus1), 1);
++					const rbu4 toonG = rbu4_and(rbu4_shr_n<8>(toon), vFF);
++					const rbu4 toonB = rbu4_and(rbu4_shr_n<16>(toon), vFF);
++					const rbu4 texA6Plus1 = rbu4_add(rbu4_add(rbu4_shl_n<1>(texA), rbu4_min(texA, vOne)), vOne);
++					outA = rbu4_shr_n<1>(rb_modulate4(texA6Plus1, vAlpha6Plus1));
 +					if (isHighlight)
 +					{
 +						const rbu4 srcR1 = rbu4_add(srcR, vOne);
@@ -5241,8 +5489,8 @@ index e42ef25..20dedc4 100644
 +			continue;
 +		}
 +
-+		const rbu4 srcPixel = packedRGB ? rbu4_or(outRGB, rbu4_shl(outA, 24))
-+		                                : rbu4_or(rbu4_or(outR, rbu4_shl(outG, 8)), rbu4_or(rbu4_shl(outB, 16), rbu4_shl(outA, 24)));
++		const rbu4 srcPixel = packedRGB ? rbu4_set_alpha(outRGB, outA)
++		                                : rbu4_sli_n<24>(rbu4_sli_n<16>(rbu4_sli_n<8>(outR, outG), outB), outA);
 +		const rbu4 isOpaque = rb_mask(rbu4_eq(outA, v1F));
 +		const rbu4 drawOpaque = rbu4_and(draw, isOpaque);
 +		rbu4 drawTranslucent = rbu4_andnot(draw, isOpaque);
@@ -5257,20 +5505,20 @@ index e42ef25..20dedc4 100644
 +			draw = rbu4_or(drawOpaque, drawTranslucent);
 +
 +			// alphaBlend(): the source replaces a destination of alpha 0, or any when blending is off
-+			const rbu4 dstA = rbu4_shr(dstPixel, 24);
++			const rbu4 dstA = rbu4_shr_n<24>(dstPixel);
 +			rbu4 blended = srcPixel;
 +			if (alphaBlending)
 +			{
 +				const rbu4 alpha = rbu4_add(outA, vOne);
 +				const rbu4 invAlpha = rbu4_sub(rbu4_set1(32), alpha);
 +				const rbu4 maskRB = rbu4_set1(0x00FF00FF);
-+				const rbu4 rb = rbu4_and(rbu4_shr(rbu4_add(rbu4_mul(alpha, rbu4_and(srcPixel, maskRB)),
-+				                                           rbu4_mul(invAlpha, rbu4_and(dstPixel, maskRB))), 5), maskRB);
-+				const rbu4 srcG8 = rbu4_and(rbu4_shr(srcPixel, 8), vFF);
-+				const rbu4 g = rbu4_and(rbu4_shr(rbu4_add(rbu4_mul(alpha, srcG8),
-+				                                          rbu4_mul(invAlpha, rbu4_and(rbu4_shr(dstPixel, 8), vFF))), 5), vFF);
++				const rbu4 rb = rbu4_and(rbu4_shr_n<5>(rbu4_add(rbu4_mul(alpha, rbu4_and(srcPixel, maskRB)),
++				                                                rbu4_mul(invAlpha, rbu4_and(dstPixel, maskRB)))), maskRB);
++				const rbu4 srcG8 = rbu4_and(rbu4_shr_n<8>(srcPixel), vFF);
++				const rbu4 g = rbu4_and(rbu4_shr_n<5>(rbu4_add(rbu4_mul(alpha, srcG8),
++				                                               rbu4_mul(invAlpha, rbu4_and(rbu4_shr_n<8>(dstPixel), vFF)))), vFF);
 +				const rbu4 a = rbu4_max(outA, dstA);
-+				blended = rbu4_or(rb, rbu4_or(rbu4_shl(g, 8), rbu4_shl(a, 24)));
++				blended = rbu4_or(rb, rbu4_or(rbu4_shl_n<8>(g), rbu4_shl_n<24>(a)));
 +				blended = rbu4_select(rbu4_eq(dstA, vZero), srcPixel, blended);
 +			}
 +			newPixel = rbu4_select(drawOpaque, srcPixel, blended);
@@ -5294,14 +5542,73 @@ index e42ef25..20dedc4 100644
 +
 +#endif // RB_RASTER_SIMD
 +
- //draws a single scanline
- template<bool RENDERER> template<bool ISFRONTFACING, bool ISSHADOWPOLYGON, bool USELINEHACK>
- FORCEINLINE void RasterizerUnit<RENDERER>::_drawscanline(const POLYGON_ATTR polyAttr, const bool isTranslucent, FragmentColor *dstColor, const size_t framebufferWidth, const size_t framebufferHeight, edge_fx_fl *pLeft, edge_fx_fl *pRight)
-@@ -720,7 +1410,18 @@ FORCEINLINE void RasterizerUnit<RENDERER>::_drawscanline(const POLYGON_ATTR poly
- 	}
- 
- 	int x = XStart;
--
++//draws a single scanline
++template<bool RENDERER> template<bool ISFRONTFACING, bool ISSHADOWPOLYGON, bool USELINEHACK>
++FORCEINLINE void RasterizerUnit<RENDERER>::_drawscanline(const POLYGON_ATTR polyAttr, const bool isTranslucent, FragmentColor *dstColor, const size_t framebufferWidth, const size_t framebufferHeight, edge_fx_fl *pLeft, edge_fx_fl *pRight)
++{
++	const int XStart = pLeft->X;
++	int width = pRight->X - XStart;
++
++	// HACK: workaround for vertical/slant line poly
++	if (USELINEHACK && width == 0)
++	{
++		int leftWidth = pLeft->XStep;
++		if (pLeft->ErrorTerm + pLeft->Numerator >= pLeft->Denominator)
++			leftWidth++;
++		int rightWidth = pRight->XStep;
++		if (pRight->ErrorTerm + pRight->Numerator >= pRight->Denominator)
++			rightWidth++;
++		width = max(1, max(abs(leftWidth), abs(rightWidth)));
++	}
++
++	//these are the starting values, taken from the left edge
++	CACHE_ALIGN float coord[4] = {
++		pLeft->u.curr,
++		pLeft->v.curr,
++		pLeft->z.curr,
++		pLeft->invw.curr
++	};
++	
++	CACHE_ALIGN float color[4] = {
++		pLeft->color[0].curr,
++		pLeft->color[1].curr,
++		pLeft->color[2].curr,
++		(float)polyAttr.Alpha / 31.0f
++	};
++	
++	//our dx values are taken from the steps up until the right edge
++	const float invWidth = 1.0f / (float)width;
++	
++	const CACHE_ALIGN float coord_dx[4] = {
++		(pRight->u.curr - coord[0]) * invWidth,
++		(pRight->v.curr - coord[1]) * invWidth,
++		(pRight->z.curr - coord[2]) * invWidth,
++		(pRight->invw.curr - coord[3]) * invWidth
++	};
++	
++	const CACHE_ALIGN float color_dx[4] = {
++		(pRight->color[0].curr - color[0]) * invWidth,
++		(pRight->color[1].curr - color[1]) * invWidth,
++		(pRight->color[2].curr - color[2]) * invWidth,
++		0.0f * invWidth
++	};
++
++	size_t adr = (pLeft->Y*framebufferWidth)+XStart;
++
++	//CONSIDER: in case some other math is wrong (shouldve been clipped OK), we might go out of bounds here.
++	//better check the Y value.
++	if (RENDERER && (pLeft->Y < 0 || pLeft->Y > (framebufferHeight - 1)))
++	{
++		printf("rasterizer rendering at y=%d! oops!\n",pLeft->Y);
++		return;
++	}
++	if (!RENDERER && (pLeft->Y < 0 || pLeft->Y >= framebufferHeight))
++	{
++		printf("rasterizer rendering at y=%d! oops!\n",pLeft->Y);
++		return;
++	}
++
++	int x = XStart;
 +	
 +	// RewindBox: read once for the whole scanline (RbFragmentTargets)
 +	const GFX3D_State *renderState = this->_softRender->currentRenderState;
@@ -5314,13 +5621,40 @@ index e42ef25..20dedc4 100644
 +		renderState->alphaTestRef
 +	};
 +	
- 	if (x < 0)
- 	{
- 		if (RENDERER && !USELINEHACK)
-@@ -755,9 +1456,86 @@ FORCEINLINE void RasterizerUnit<RENDERER>::_drawscanline(const POLYGON_ATTR poly
- 		width = framebufferWidth - x;
- 	}
- 	
++	if (x < 0)
++	{
++		if (RENDERER && !USELINEHACK)
++		{
++			printf("rasterizer rendering at x=%d! oops!\n",x);
++			return;
++		}
++		
++		const float negativeX = (float)-x;
++		
++		coord[0] += coord_dx[0] * negativeX;
++		coord[1] += coord_dx[1] * negativeX;
++		coord[2] += coord_dx[2] * negativeX;
++		coord[3] += coord_dx[3] * negativeX;
++		
++		color[0] += color_dx[0] * negativeX;
++		color[1] += color_dx[1] * negativeX;
++		color[2] += color_dx[2] * negativeX;
++		color[3] += color_dx[3] * negativeX;
++		
++		adr += -x;
++		width -= -x;
++		x = 0;
++	}
++	if (x+width > framebufferWidth)
++	{
++		if (RENDERER && !USELINEHACK && framebufferWidth == GPU_FRAMEBUFFER_NATIVE_WIDTH)
++		{
++			printf("rasterizer rendering at x=%d! oops!\n",x+width-1);
++			return;
++		}
++		width = framebufferWidth - x;
++	}
++	
 +#ifdef REWINDBOX_METAL_3D
 +	if (this->_rbMetalCollector != NULL)
 +	{
@@ -5398,14 +5732,18 @@ index e42ef25..20dedc4 100644
 +		width -= drawn;
 +	}
 +#endif
- 	while (width-- > 0)
- 	{
--		this->_pixel<ISFRONTFACING, ISSHADOWPOLYGON>(polyAttr, isTranslucent, adr, dstColor[adr], color[0], color[1], color[2], coord[0], coord[1], coord[2], 1.0f/coord[3]);
++	while (width-- > 0)
++	{
 +		this->_pixel<ISFRONTFACING, ISSHADOWPOLYGON>(target, polyAttr, isTranslucent, adr, dstColor[adr], color[0], color[1], color[2], coord[0], coord[1], coord[2], coord[3]);
- 		adr++;
- 		x++;
- 
-@@ -773,7 +1551,7 @@ FORCEINLINE void RasterizerUnit<RENDERER>::_drawscanline(const POLYGON_ATTR poly
++		adr++;
++		x++;
++
++		coord[0] += coord_dx[0];
++		coord[1] += coord_dx[1];
+ 		coord[2] += coord_dx[2];
+ 		coord[3] += coord_dx[3];
+ 		
+@@ -773,7 +1708,7 @@ FORCEINLINE void RasterizerUnit<RENDERER>::_drawscanline(const POLYGON_ATTR poly
  	}
  }
  
@@ -5414,7 +5752,7 @@ index e42ef25..20dedc4 100644
  
  template<bool RENDERER> template<bool ISFRONTFACING, bool ISSHADOWPOLYGON>
  FORCEINLINE void RasterizerUnit<RENDERER>::_pixel_SSE2(const POLYGON_ATTR polyAttr, const bool isTranslucent, const size_t fragmentIndex, FragmentColor &dstColor, const __m128 &srcColorf, float invu, float invv, float z, float w)
-@@ -1021,7 +1799,7 @@ FORCEINLINE void RasterizerUnit<RENDERER>::_drawscanline_SSE2(const POLYGON_ATTR
+@@ -1021,7 +1956,7 @@ FORCEINLINE void RasterizerUnit<RENDERER>::_drawscanline_SSE2(const POLYGON_ATTR
  	}
  }
  
@@ -5423,7 +5761,7 @@ index e42ef25..20dedc4 100644
  
  //runs several scanlines, until an edge is finished
  template<bool RENDERER> template<bool SLI, bool ISFRONTFACING, bool ISSHADOWPOLYGON, bool USELINEHACK>
-@@ -1036,27 +1814,26 @@ void RasterizerUnit<RENDERER>::_runscanlines(const POLYGON_ATTR polyAttr, const
+@@ -1036,27 +1971,26 @@ void RasterizerUnit<RENDERER>::_runscanlines(const POLYGON_ATTR polyAttr, const
  	//HACK: special handling for horizontal line poly
  	if ( USELINEHACK && (left->Height == 0) && (right->Height == 0) && (left->Y < framebufferHeight) && (left->Y >= 0) )
  	{
@@ -5460,7 +5798,7 @@ index e42ef25..20dedc4 100644
  		}
  		
  		const int xl = left->X;
-@@ -1209,6 +1986,7 @@ void RasterizerUnit<RENDERER>::_shape_engine(const POLYGON_ATTR polyAttr, const
+@@ -1209,6 +2143,7 @@ void RasterizerUnit<RENDERER>::_shape_engine(const POLYGON_ATTR polyAttr, const
  
  	edge_fx_fl left, right;
  	bool step_left = true, step_right = true;
@@ -5468,22 +5806,18 @@ index e42ef25..20dedc4 100644
  	for (;;)
  	{
  		//generate new edges if necessary. we must avoid regenerating edges when they are incomplete
-@@ -1225,8 +2003,12 @@ void RasterizerUnit<RENDERER>::_shape_engine(const POLYGON_ATTR polyAttr, const
+@@ -1225,6 +2160,10 @@ void RasterizerUnit<RENDERER>::_shape_engine(const POLYGON_ATTR polyAttr, const
  
  		const bool isHorizontal = (left.Y == right.Y);
  		this->_runscanlines<SLI, ISFRONTFACING, ISSHADOWPOLYGON, USELINEHACK>(polyAttr, isTranslucent, dstColor, framebufferWidth, framebufferHeight, isHorizontal, &left, &right);
--		
--		//if we ran out of an edge, step to the next one
 +		if (SLI && this->_pastBand)
 +		{
 +			return;
 +		}
-+		
-+		//if we ran out of an edge, step to the next one
+ 		
+ 		//if we ran out of an edge, step to the next one
  		if (right.Height == 0)
- 		{
- 			step_right = true;
-@@ -1249,6 +2031,8 @@ void RasterizerUnit<RENDERER>::SetSLI(u32 startLine, u32 endLine, bool debug)
+@@ -1249,6 +2188,8 @@ void RasterizerUnit<RENDERER>::SetSLI(u32 startLine, u32 endLine, bool debug)
  	this->_debug_thisPoly = debug;
  	this->_SLI_startLine = startLine;
  	this->_SLI_endLine = endLine;
@@ -5492,7 +5826,7 @@ index e42ef25..20dedc4 100644
  }
  
  template<bool RENDERER>
-@@ -1266,9 +2050,9 @@ FORCEINLINE void RasterizerUnit<RENDERER>::Render()
+@@ -1266,9 +2207,9 @@ FORCEINLINE void RasterizerUnit<RENDERER>::Render()
  		return;
  	}
  	
@@ -5505,7 +5839,7 @@ index e42ef25..20dedc4 100644
  	
  	const CPoly &firstClippedPoly = this->_softRender->GetClippedPolyByIndex(0);
  	const POLY &firstPoly = *firstClippedPoly.poly;
-@@ -1283,6 +2067,8 @@ FORCEINLINE void RasterizerUnit<RENDERER>::Render()
+@@ -1283,6 +2224,8 @@ FORCEINLINE void RasterizerUnit<RENDERER>::Render()
  	{
  		if (!RENDERER) _debug_thisPoly = (i == this->_softRender->_debug_drawClippedUserPoly);
  		if (!this->_softRender->polyVisible[i]) continue;
@@ -5514,7 +5848,7 @@ index e42ef25..20dedc4 100644
  		this->_polynum = i;
  
  		const CPoly &clippedPoly = this->_softRender->GetClippedPolyByIndex(i);
-@@ -1367,11 +2153,67 @@ void* _HACK_Viewer_ExecUnit(void *arg)
+@@ -1367,11 +2310,67 @@ void* _HACK_Viewer_ExecUnit(void *arg)
  	return 0;
  }
  
@@ -5583,22 +5917,35 @@ index e42ef25..20dedc4 100644
  	
  	return 0;
  }
-@@ -1420,6 +2262,60 @@ static void* SoftRasterizer_RunRenderEdgeMarkAndFog(void *arg)
+@@ -1420,40 +2419,80 @@ static void* SoftRasterizer_RunRenderEdgeMarkAndFog(void *arg)
  	return NULL;
  }
  
+-static void* SoftRasterizer_RunClearUsingValues(void *arg)
 +RbPerf rb_perf;
 +
 +static size_t gSoftRasterizerSupersampling = 1;
 +static size_t gSoftRasterizerActiveSupersampling = 1;
 +
 +void SoftRasterizer_SetSupersampling(size_t factor)
-+{
+ {
+-	SoftRasterizerClearParam *param = (SoftRasterizerClearParam *)arg;
+-	param->renderer->ClearUsingValues_Execute(param->startPixel, param->endPixel);
+-	
+-	return NULL;
 +	gSoftRasterizerSupersampling = (factor >= 2) ? 2 : 1;
-+}
-+
+ }
+ 
+-static Render3D* SoftRasterizerRendererCreate()
 +size_t SoftRasterizer_GetSupersampling()
-+{
+ {
+-#if defined(ENABLE_AVX2)
+-	return new SoftRasterizerRenderer_AVX2;
+-#elif defined(ENABLE_SSE2)
+-	return new SoftRasterizerRenderer_SSE2;
+-#elif defined(ENABLE_ALTIVEC)
+-	return new SoftRasterizerRenderer_Altivec;
+-#else
 +	return gSoftRasterizerSupersampling;
 +}
 +
@@ -5641,20 +5988,16 @@ index e42ef25..20dedc4 100644
 +	return NULL;
 +}
 +
- static void* SoftRasterizer_RunClearUsingValues(void *arg)
- {
- 	SoftRasterizerClearParam *param = (SoftRasterizerClearParam *)arg;
-@@ -1430,30 +2326,16 @@ static void* SoftRasterizer_RunClearUsingValues(void *arg)
- 
- static Render3D* SoftRasterizerRendererCreate()
- {
--#if defined(ENABLE_AVX2)
--	return new SoftRasterizerRenderer_AVX2;
--#elif defined(ENABLE_SSE2)
--	return new SoftRasterizerRenderer_SSE2;
--#elif defined(ENABLE_ALTIVEC)
--	return new SoftRasterizerRenderer_Altivec;
--#else
++static void* SoftRasterizer_RunClearUsingValues(void *arg)
++{
++	SoftRasterizerClearParam *param = (SoftRasterizerClearParam *)arg;
++	param->renderer->ClearUsingValues_Execute(param->startPixel, param->endPixel);
++	
++	return NULL;
++}
++
++static Render3D* SoftRasterizerRendererCreate()
++{
 +	// RewindBox: one renderer on every platform (the SIMD variants only differed by their clears, which wrote
 +	// the six attribute planes)
  	return new SoftRasterizerRenderer;
@@ -5677,7 +6020,15 @@ index e42ef25..20dedc4 100644
  		
  		CurrentRenderer = BaseRenderer;
  		delete oldRenderer;
-@@ -1540,6 +2422,7 @@ FORCEINLINE void SoftRasterizerTexture::_vflip(s32 &val) const
+@@ -1473,6 +2512,7 @@ SoftRasterizerTexture::SoftRasterizerTexture(TEXIMAGE_PARAM texAttributes, u32 p
+ 	_renderWidthMask = _renderWidth - 1;
+ 	_renderHeightMask = _renderHeight - 1;
+ 	_renderWidthShift = 0;
++	_rbAllOpaque = false;
+ 	
+ 	_deposterizeSrcSurface.Surface = (unsigned char *)_unpackData;
+ 	
+@@ -1540,6 +2580,7 @@ FORCEINLINE void SoftRasterizerTexture::_vflip(s32 &val) const
  
  void SoftRasterizerTexture::Load()
  {
@@ -5685,7 +6036,38 @@ index e42ef25..20dedc4 100644
  	if (this->_scalingFactor == 1 && !this->_useDeposterize)
  	{
  		this->Unpack<TexFormat_15bpp>((u32 *)this->_renderData);
-@@ -1740,7 +2623,9 @@ SoftRasterizerRenderer::SoftRasterizerRenderer()
+@@ -1573,6 +2614,14 @@ void SoftRasterizerTexture::Load()
+ 		ColorspaceConvertBuffer8888To6665<false, false>(this->_renderData, this->_renderData, this->_renderWidth * this->_renderHeight);
+ 	}
+ 	
++	const u32 *texData = this->_renderData;
++	const size_t texCount = (size_t)this->_renderWidth * (size_t)this->_renderHeight;
++	u32 alphaAnd = 0x1Fu;
++	for (size_t i = 0; i < texCount; i++)
++	{
++		alphaAnd &= (texData[i] >> 24);
++	}
++	this->_rbAllOpaque = (texCount > 0) && (alphaAnd == 0x1Fu);
+ 	this->_isLoadNeeded = false;
+ }
+ 
+@@ -1668,6 +2717,7 @@ void SoftRasterizerTexture::SetUseDeposterize(bool willDeposterize)
+ 	{
+ 		this->_renderData = this->_customBuffer;
+ 	}
++	this->_rbAllOpaque = false;
+ }
+ 
+ void SoftRasterizerTexture::SetScalingFactor(size_t scalingFactor)
+@@ -1716,6 +2766,7 @@ void SoftRasterizerTexture::SetScalingFactor(size_t scalingFactor)
+ 	{
+ 		this->_renderData = this->_customBuffer;
+ 	}
++	this->_rbAllOpaque = false;
+ }
+ 
+ GPU3DInterface gpu3DRasterize = {
+@@ -1740,7 +2791,9 @@ SoftRasterizerRenderer::SoftRasterizerRenderer()
  	_debug_drawClippedUserPoly = -1;
  	
  	_renderGeometryNeedsFinish = false;
@@ -5696,7 +6078,7 @@ index e42ef25..20dedc4 100644
  	
  	_enableHighPrecisionColorInterpolation = CommonSettings.GFX3D_HighResolutionInterpolateColor;
  	_enableLineHack = CommonSettings.GFX3D_LineHack;
-@@ -1748,6 +2633,56 @@ SoftRasterizerRenderer::SoftRasterizerRenderer()
+@@ -1748,6 +2801,56 @@ SoftRasterizerRenderer::SoftRasterizerRenderer()
  	
  	_HACK_viewer_rasterizerUnit.SetSLI(0, _framebufferHeight, false);
  	
@@ -5753,7 +6135,7 @@ index e42ef25..20dedc4 100644
  	const size_t coreCount = CommonSettings.num_cores;
  	_threadCount = coreCount;
  	
-@@ -1840,9 +2775,398 @@ SoftRasterizerRenderer::~SoftRasterizerRenderer()
+@@ -1840,9 +2943,389 @@ SoftRasterizerRenderer::~SoftRasterizerRenderer()
  	
  	delete[] this->_task;
  	this->_task = NULL;
@@ -6110,9 +6492,7 @@ index e42ef25..20dedc4 100644
 +	{
 +		return false;
 +	}
- 	
--	delete this->_framebufferAttributes;
--	this->_framebufferAttributes = NULL;
++	
 +	this->RenderFinish();
 +	return true;
 +}
@@ -6126,24 +6506,17 @@ index e42ef25..20dedc4 100644
 +	{
 +		return;
 +	}
-+	
-+	const u8 *sliceOfLine = this->_sliceOfLine;
+ 	
+-	delete this->_framebufferAttributes;
+-	this->_framebufferAttributes = NULL;
++	// RewindBox: each slice is a single contiguous band [slice * _bandLines, min(h, (slice + 1) * _bandLines))
 +	const size_t h = this->_sliceTableHeight;
 +	const size_t w = this->_renderWidth;
-+	for (size_t y = 0; y < h; )
++	const size_t first = (size_t)slice * this->_bandLines;
++	if (first < h)
 +	{
-+		if (sliceOfLine[y] != slice)
-+		{
-+			y++;
-+			continue;
-+		}
-+		
-+		const size_t first = y;
-+		while ( (y < h) && (sliceOfLine[y] == slice) )
-+		{
-+			y++;
-+		}
-+		this->ClearUsingValues_Execute(first * w, y * w);
++		const size_t last = std::min<size_t>(h, first + this->_bandLines);
++		this->ClearUsingValues_Execute(first * w, last * w);
 +	}
 +}
 +
@@ -6154,7 +6527,7 @@ index e42ef25..20dedc4 100644
  }
  
  Render3DError SoftRasterizerRenderer::InitTables()
-@@ -1874,8 +3198,8 @@ ClipperMode SoftRasterizerRenderer::GetPreferredPolygonClippingMode() const
+@@ -1874,8 +3357,8 @@ ClipperMode SoftRasterizerRenderer::GetPreferredPolygonClippingMode() const
  
  void SoftRasterizerRenderer::performViewportTransforms()
  {
@@ -6165,7 +6538,7 @@ index e42ef25..20dedc4 100644
  	
  	//viewport transforms
  	for (size_t i = 0; i < this->_clippedPolyCount; i++)
-@@ -2022,14 +3346,52 @@ Render3DError SoftRasterizerRenderer::BeginRender(const GFX3D &engine)
+@@ -2022,14 +3505,52 @@ Render3DError SoftRasterizerRenderer::BeginRender(const GFX3D &engine)
  	{
  		this->_task[i].finish();
  	}
@@ -6221,18 +6594,15 @@ index e42ef25..20dedc4 100644
  	
  	if (doMultithreadedStateSetup)
  	{
-@@ -2067,40 +3429,212 @@ Render3DError SoftRasterizerRenderer::BeginRender(const GFX3D &engine)
+@@ -2067,21 +3588,192 @@ Render3DError SoftRasterizerRenderer::BeginRender(const GFX3D &engine)
  	return RENDER3DERROR_NOERR;
  }
  
--Render3DError SoftRasterizerRenderer::RenderGeometry(const GFX3D_State &renderState, const POLYLIST *polyList, const INDEXLIST *indexList)
 +#ifdef REWINDBOX_METAL_3D
 +// Experimental GPU path: supported render features only, never touches the
 +// authoritative software framebuffer during collection or the reference trial.
 +bool SoftRasterizerRenderer::_TryMetalGeometry(const GFX3D_State &renderState)
- {
--	// Render the geometry
--	if (this->_threadCount > 0)
++{
 +	if (!rb_metal_3d_enabled || this->_rbMetalDecision < 0 ||
 +	    !this->_clearInSlices || !this->_sliceOfLine || this->_threadCount == 0 ||
 +	    this->_renderColor == NULL || this->_supersampling != 1 ||
@@ -6246,27 +6616,10 @@ index e42ef25..20dedc4 100644
 +	// All polygons in this render must be supported. Toon and shadow, as
 +	// well as fog/edge marking, are deliberately left on the existing path.
 +	for (size_t i = 0; i < this->_clippedPolyCount; ++i)
- 	{
--		if (this->_enableLineHack)
--		{
--			for (size_t i = 0; i < this->_threadCount; i++)
--			{
--				this->_task[i].execute(&SoftRasterizer_RunRasterizerUnit<true>, &this->_rasterizerUnit[i]);
--			}
--		}
--		else
--		{
--			for (size_t i = 0; i < this->_threadCount; i++)
--			{
--				this->_task[i].execute(&SoftRasterizer_RunRasterizerUnit<false>, &this->_rasterizerUnit[i]);
--			}
--		}
--		
--		this->_renderGeometryNeedsFinish = true;
++	{
 +		if (this->polyVisible[i] && this->_clippedPolyList[i].poly->attribute.Mode > POLYGON_MODE_DECAL)
 +			return false;
- 	}
--	else
++	}
 +	if (!this->_rbMetal)
 +		this->_rbMetal = new (std::nothrow) RbMetalRaster;
 +	if (!this->_rbMetal) return false;
@@ -6286,11 +6639,7 @@ index e42ef25..20dedc4 100644
 +	rb_perf.metalAttempts++;
 +#endif
 +	if (!this->_rbMetal->Begin(cfg))
- 	{
--		if (this->_enableLineHack)
--		{
--			SoftRasterizer_RunRasterizerUnit<true>(&this->_rasterizerUnit[0]);
--		}
++	{
 +		this->_rbMetalDecision = -1;
 +#ifdef REWINDBOX_PERF
 +		rb_perf.metalRejects++;
@@ -6371,8 +6720,8 @@ index e42ef25..20dedc4 100644
 +}
 +#endif
 +
-+Render3DError SoftRasterizerRenderer::RenderGeometry(const GFX3D_State &renderState, const POLYLIST *polyList, const INDEXLIST *indexList)
-+{
+ Render3DError SoftRasterizerRenderer::RenderGeometry(const GFX3D_State &renderState, const POLYLIST *polyList, const INDEXLIST *indexList)
+ {
 +	// RewindBox: the lines each polygon can draw (one line of margin), for a band to skip the others
 +	for (size_t i = 0; i < this->_clippedPolyCount; i++)
 +	{
@@ -6400,9 +6749,10 @@ index e42ef25..20dedc4 100644
 +#ifdef REWINDBOX_METAL_3D
 +	if (this->_TryMetalGeometry(renderState)) return RENDER3DERROR_NOERR;
 +#endif
-+	// Render the geometry
+ 	// Render the geometry
+-	if (this->_threadCount > 0)
 +	if ( (this->_threadCount > 0) && !this->_drawInline )
-+	{
+ 	{
 +		this->_UpdateSlices();
 +		this->_PrepareBands();
 +		this->_sliceNext = 0;
@@ -6425,32 +6775,22 @@ index e42ef25..20dedc4 100644
 +			}
 +		}
 +		
-+		if (this->_enableLineHack)
-+		{
+ 		if (this->_enableLineHack)
+ 		{
+-			for (size_t i = 0; i < this->_threadCount; i++)
 +			for (size_t i = 0; i < activeThreads; i++)
-+			{
-+				this->_task[i].execute(&SoftRasterizer_RunRasterizerUnit<true>, &this->_rasterizerUnit[i]);
-+			}
-+		}
-+		else
-+		{
-+			for (size_t i = 0; i < activeThreads; i++)
-+			{
-+				this->_task[i].execute(&SoftRasterizer_RunRasterizerUnit<false>, &this->_rasterizerUnit[i]);
-+			}
-+		}
-+		
-+		this->_renderGeometryNeedsFinish = true;
-+	}
-+	else
-+	{
-+		if (this->_enableLineHack)
-+		{
-+			SoftRasterizer_RunRasterizerUnit<true>(&this->_rasterizerUnit[0]);
-+		}
+ 			{
+ 				this->_task[i].execute(&SoftRasterizer_RunRasterizerUnit<true>, &this->_rasterizerUnit[i]);
+ 			}
+ 		}
  		else
  		{
- 			SoftRasterizer_RunRasterizerUnit<false>(&this->_rasterizerUnit[0]);
+-			for (size_t i = 0; i < this->_threadCount; i++)
++			for (size_t i = 0; i < activeThreads; i++)
+ 			{
+ 				this->_task[i].execute(&SoftRasterizer_RunRasterizerUnit<false>, &this->_rasterizerUnit[i]);
+ 			}
+@@ -2101,6 +3793,7 @@ Render3DError SoftRasterizerRenderer::RenderGeometry(const GFX3D_State &renderSt
  		}
  		
  		this->_renderGeometryNeedsFinish = false;
@@ -6458,7 +6798,7 @@ index e42ef25..20dedc4 100644
  		texCache.Evict(); // Since we're finishing geometry rendering here and now, also check the texture cache now.
  	}
  	
-@@ -2193,15 +3727,20 @@ Render3DError SoftRasterizerRenderer::UpdateFogTable(const u8 *fogDensityTable)
+@@ -2193,15 +3886,20 @@ Render3DError SoftRasterizerRenderer::UpdateFogTable(const u8 *fogDensityTable)
  	return RENDER3DERROR_NOERR;
  }
  
@@ -6485,7 +6825,7 @@ index e42ef25..20dedc4 100644
  			
  			if (param.enableEdgeMarking)
  			{
-@@ -2210,43 +3749,43 @@ Render3DError SoftRasterizerRenderer::RenderEdgeMarkingAndFog(const SoftRasteriz
+@@ -2210,43 +3908,43 @@ Render3DError SoftRasterizerRenderer::RenderEdgeMarkingAndFog(const SoftRasteriz
  				// - the level-start intro gets a pseudo-antialiasing effect around the silhouette,
  				// - the character edges in-level are clearly transparent, and also show well through shield powerups.
  				
@@ -6541,7 +6881,7 @@ index e42ef25..20dedc4 100644
  						}
  					}
  					
-@@ -2264,7 +3803,7 @@ Render3DError SoftRasterizerRenderer::RenderEdgeMarkingAndFog(const SoftRasteriz
+@@ -2264,7 +3962,7 @@ Render3DError SoftRasterizerRenderer::RenderEdgeMarkingAndFog(const SoftRasteriz
  				
  				const size_t fogIndex = depth >> 9;
  				assert(fogIndex < 32768);
@@ -6550,7 +6890,7 @@ index e42ef25..20dedc4 100644
  				
  				if (!param.fogAlphaOnly)
  				{
-@@ -2277,7 +3816,145 @@ Render3DError SoftRasterizerRenderer::RenderEdgeMarkingAndFog(const SoftRasteriz
+@@ -2277,7 +3975,162 @@ Render3DError SoftRasterizerRenderer::RenderEdgeMarkingAndFog(const SoftRasteriz
  			}
  		}
  	}
@@ -6582,7 +6922,7 @@ index e42ef25..20dedc4 100644
 +	const u32 *depthPlane = this->_rbDepth;
 +	const u32 *attrPlane = this->_rbAttr;
 +	u32 *colorPlane = (u32 *)this->_renderColor;
-+	
+ 	
 +	const rbu4 vIDMask = rbu4_set1(RB_ATTR_OPAQUEID_MASK);
 +	const rbu4 vZero = rbu4_set1(0);
 +	const rbu4 vFF = rbu4_set1(0xFF);
@@ -6598,8 +6938,10 @@ index e42ef25..20dedc4 100644
 +	for (size_t i = (y * width) + x; x + 4 <= xLimit; x += 4, i += 4)
 +	{
 +		const rbu4 attr = rbu4_load(attrPlane + i);
-+		const rbu4 depth = rbu4_load(depthPlane + i);
-+		rbu4 pixel = rbu4_load(colorPlane + i);
++		rbu4 depth = vZero;
++		rbu4 pixel = vZero;
++		bool depthLoaded = false;
++		bool pixelLoaded = false;
 +		bool changed = false;
 +		
 +		if (edge)
@@ -6613,6 +6955,8 @@ index e42ef25..20dedc4 100644
 +			const rbu4 sameLeft = rbu4_eq(id, idLeft), sameUp = rbu4_eq(id, idUp);
 +			if (rbu4_any(rbu4_not(rbu4_and(rbu4_and(sameRight, sameDown), rbu4_and(sameLeft, sameUp)))))
 +			{
++				depth = rbu4_load(depthPlane + i);
++				depthLoaded = true;
 +				// an edge towards a neighbour of another polygon ID that is not nearer
 +				const rbu4 right = rbu4_andnot(rbu4_ge(depth, rbu4_load(depthPlane + i + 1)), sameRight);
 +				const rbu4 down  = rbu4_andnot(rbu4_ge(depth, rbu4_load(depthPlane + i + width)), sameDown);
@@ -6622,19 +6966,21 @@ index e42ef25..20dedc4 100644
 +				mark = rbu4_and(mark, rbu4_eq(rbu4_and(attr, rbu4_set1(RB_ATTR_TRANSLUCENT)), vZero));
 +				if (rbu4_any(mark))
 +				{
++					pixel = rbu4_load(colorPlane + i);
++					pixelLoaded = true;
 +					// the colour of the first neighbour that makes the edge: right, down, left, up
 +					const rbu4 edgeID = rbu4_select(right, idRight, rbu4_select(down, idDown, rbu4_select(left, idLeft, idUp)));
-+					const rbu4 src = rbu4_gather((const u32 *)this->edgeMarkTable, rbu4_shr(edgeID, 3));
++					const rbu4 src = rbu4_gather((const u32 *)this->edgeMarkTable, rbu4_shr_n<3>(edgeID));
 +					// EdgeBlend()
-+					const rbu4 srcA = rbu4_shr(src, 24);
-+					const rbu4 dstA = rbu4_shr(pixel, 24);
++					const rbu4 srcA = rbu4_shr_n<24>(src);
++					const rbu4 dstA = rbu4_shr_n<24>(pixel);
 +					const rbu4 alpha = rbu4_add(srcA, rbu4_set1(1));
 +					const rbu4 invAlpha = rbu4_sub(rbu4_set1(32), alpha);
-+					const rbu4 rb = rbu4_and(rbu4_shr(rbu4_add(rbu4_mul(alpha, rbu4_and(src, vMaskRB)),
-+					                                           rbu4_mul(invAlpha, rbu4_and(pixel, vMaskRB))), 5), vMaskRB);
-+					const rbu4 g = rbu4_and(rbu4_shr(rbu4_add(rbu4_mul(alpha, rbu4_and(rbu4_shr(src, 8), vFF)),
-+					                                          rbu4_mul(invAlpha, rbu4_and(rbu4_shr(pixel, 8), vFF))), 5), vFF);
-+					const rbu4 blended = rbu4_or(rb, rbu4_or(rbu4_shl(g, 8), rbu4_shl(rbu4_max(srcA, dstA), 24)));
++					const rbu4 rb = rbu4_and(rbu4_shr_n<5>(rbu4_add(rbu4_mul(alpha, rbu4_and(src, vMaskRB)),
++					                                                rbu4_mul(invAlpha, rbu4_and(pixel, vMaskRB)))), vMaskRB);
++					const rbu4 g = rbu4_and(rbu4_shr_n<5>(rbu4_add(rbu4_mul(alpha, rbu4_and(rbu4_shr_n<8>(src), vFF)),
++					                                               rbu4_mul(invAlpha, rbu4_and(rbu4_shr_n<8>(pixel), vFF)))), vFF);
++					const rbu4 blended = rbu4_or(rb, rbu4_or(rbu4_shl_n<8>(g), rbu4_shl_n<24>(rbu4_max(srcA, dstA))));
 +					const rbu4 replace = rbu4_or(rbu4_eq(srcA, v1F), rbu4_eq(dstA, vZero));
 +					pixel = rbu4_select(mark, rbu4_select(replace, src, blended), pixel);
 +					changed = true;
@@ -6644,24 +6990,35 @@ index e42ef25..20dedc4 100644
 +		
 +		if (param.enableFog)
 +		{
-+			// a fragment that is not fogged keeps its colour (a fog of 0 in the scalar code)
++			// a fragment that is not fogged (or whose fog factor is 0) keeps its colour: delay depth/color loads
 +			const rbu4 fogged = rbu4_not(rbu4_eq(rbu4_and(attr, rbu4_set1(RB_ATTR_FOGGED)), vZero));
 +			if (rbu4_any(fogged))
 +			{
-+				const rbu4 fog = rbu4_and(rbu4_gather8(this->fogTable, rbu4_and(rbu4_shr(depth, 9), rbu4_set1(0x7FFF))), fogged);
-+				const rbu4 inv = rbu4_sub(rbu4_set1(128), fog);
-+				const rbu4 a = rbu4_and(rbu4_shr(rbu4_add(rbu4_mul(inv, rbu4_shr(pixel, 24)), rbu4_mul(vFogA, fog)), 7), vFF);
-+				if (!param.fogAlphaOnly)
++				if (!depthLoaded)
 +				{
-+					const rbu4 rb = rbu4_and(rbu4_shr(rbu4_add(rbu4_mul(inv, rbu4_and(pixel, vMaskRB)), rbu4_mul(vFogRB, fog)), 7), vMaskRB);
-+					const rbu4 g = rbu4_and(rbu4_shr(rbu4_add(rbu4_mul(inv, rbu4_and(rbu4_shr(pixel, 8), vFF)), rbu4_mul(vFogG, fog)), 7), vFF);
-+					pixel = rbu4_or(rb, rbu4_or(rbu4_shl(g, 8), rbu4_shl(a, 24)));
++					depth = rbu4_load(depthPlane + i);
 +				}
-+				else
++				const rbu4 fog = rbu4_and(rbu4_gather8(this->fogTable, rbu4_and(rbu4_shr_n<9>(depth), rbu4_set1(0x7FFF))), fogged);
++				if (rbu4_any(fog))
 +				{
-+					pixel = rbu4_or(rbu4_and(pixel, rbu4_set1(0x00FFFFFF)), rbu4_shl(a, 24));
++					if (!pixelLoaded)
++					{
++						pixel = rbu4_load(colorPlane + i);
++					}
++					const rbu4 inv = rbu4_sub(rbu4_set1(128), fog);
++					const rbu4 a = rbu4_and(rbu4_shr_n<7>(rbu4_add(rbu4_mul(inv, rbu4_shr_n<24>(pixel)), rbu4_mul(vFogA, fog))), vFF);
++					if (!param.fogAlphaOnly)
++					{
++						const rbu4 rb = rbu4_and(rbu4_shr_n<7>(rbu4_add(rbu4_mul(inv, rbu4_and(pixel, vMaskRB)), rbu4_mul(vFogRB, fog))), vMaskRB);
++						const rbu4 g = rbu4_and(rbu4_shr_n<7>(rbu4_add(rbu4_mul(inv, rbu4_and(rbu4_shr_n<8>(pixel), vFF)), rbu4_mul(vFogG, fog))), vFF);
++						pixel = rbu4_or(rb, rbu4_or(rbu4_shl_n<8>(g), rbu4_shl_n<24>(a)));
++					}
++					else
++					{
++						pixel = rbu4_set_alpha(pixel, a);
++					}
++					changed = true;
 +				}
-+				changed = true;
 +			}
 +		}
 +		
@@ -6670,7 +7027,7 @@ index e42ef25..20dedc4 100644
 +			rbu4_store(colorPlane + i, pixel);
 +		}
 +	}
- 	
++	
 +	this->_RbPostProcessScalar(param, y, y + 1, x, width);
 +}
 +#endif
@@ -6696,7 +7053,7 @@ index e42ef25..20dedc4 100644
  	return RENDER3DERROR_NOERR;
  }
  
-@@ -2318,25 +3995,21 @@ Render3DError SoftRasterizerRenderer::UpdateToonTable(const u16 *toonTableBuffer
+@@ -2318,43 +4171,81 @@ Render3DError SoftRasterizerRenderer::UpdateToonTable(const u16 *toonTableBuffer
  
  Render3DError SoftRasterizerRenderer::ClearUsingImage(const u16 *__restrict colorBuffer, const u32 *__restrict depthBuffer, const u8 *__restrict fogBuffer, const u8 opaquePolyID)
  {
@@ -6730,23 +7087,51 @@ index e42ef25..20dedc4 100644
  		}
  	}
  	
-@@ -2345,16 +4018,30 @@ Render3DError SoftRasterizerRenderer::ClearUsingImage(const u16 *__restrict colo
+ 	return RENDER3DERROR_NOERR;
+ }
  
- void SoftRasterizerRenderer::ClearUsingValues_Execute(const size_t startPixel, const size_t endPixel)
+-void SoftRasterizerRenderer::ClearUsingValues_Execute(const size_t startPixel, const size_t endPixel)
++#if defined(__aarch64__)
++static FORCEINLINE void rb_fill_u32(u32 *__restrict dst, const size_t n, const u32 val)
  {
 -	for (size_t i = startPixel; i < endPixel; i++)
--	{
++	const uint32x4_t v = vdupq_n_u32(val);
++	size_t i = 0;
++	for (; i + 16 <= n; i += 16)
++	{
++		vst1q_u32(dst + i + 0, v);
++		vst1q_u32(dst + i + 4, v);
++		vst1q_u32(dst + i + 8, v);
++		vst1q_u32(dst + i + 12, v);
++	}
++	for (; i + 4 <= n; i += 4)
++	{
++		vst1q_u32(dst + i, v);
++	}
++	for (; i < n; i++)
+ 	{
 -		this->_framebufferColor[i] = this->_clearColor6665;
 -		this->_framebufferAttributes->SetAtIndex(i, this->_clearAttributes);
--	}
-+	// RewindBox: each of the three planes (colour, depth, packed attributes) is filled in one go (the compiler
-+	// and the C library vectorize these fills) instead of one call a pixel writing to all of them: at 2560x1920
-+	// the clear of the 4.9 million pixels was the longest wait of the emulation thread.
++		dst[i] = val;
+ 	}
+ }
++#endif
++
++void SoftRasterizerRenderer::ClearUsingValues_Execute(const size_t startPixel, const size_t endPixel)
++{
++	// RewindBox: each of the three planes (colour, depth, packed attributes) is filled in 64-byte NEON
++	// bursts on AArch64 (FragmentColor is a 4-byte union, so writing u32 directly avoids struct-fill loops).
 +	const size_t count = endPixel - startPixel;
++#if defined(__aarch64__)
++	rb_fill_u32((u32 *)this->_renderColor + startPixel, count, this->_clearColor6665.color);
++	rb_fill_u32(this->_rbDepth + startPixel, count, (u32)this->_clearAttributes.depth);
++	rb_fill_u32(this->_rbAttr + startPixel, count, this->_rbClearAttr);
++#else
 +	std::fill_n(this->_renderColor + startPixel, count, this->_clearColor6665);
 +	std::fill_n(this->_rbDepth + startPixel, count, (u32)this->_clearAttributes.depth);
 +	std::fill_n(this->_rbAttr + startPixel, count, this->_rbClearAttr);
- }
++#endif
++}
  
  Render3DError SoftRasterizerRenderer::ClearUsingValues(const FragmentColor &clearColor6665, const FragmentAttributes &clearAttributes)
  {
@@ -6767,7 +7152,7 @@ index e42ef25..20dedc4 100644
  	
  	if (doMultithreadedClear)
  	{
-@@ -2365,7 +4052,7 @@ Render3DError SoftRasterizerRenderer::ClearUsingValues(const FragmentColor &clea
+@@ -2365,7 +4256,7 @@ Render3DError SoftRasterizerRenderer::ClearUsingValues(const FragmentColor &clea
  	}
  	else
  	{
@@ -6776,7 +7161,7 @@ index e42ef25..20dedc4 100644
  	}
  	
  	if (doMultithreadedClear)
-@@ -2390,6 +4077,9 @@ Render3DError SoftRasterizerRenderer::Reset()
+@@ -2390,6 +4281,9 @@ Render3DError SoftRasterizerRenderer::Reset()
  	}
  	
  	this->_renderGeometryNeedsFinish = false;
@@ -6786,7 +7171,7 @@ index e42ef25..20dedc4 100644
  	
  	texCache.Reset();
  	
-@@ -2398,6 +4088,9 @@ Render3DError SoftRasterizerRenderer::Reset()
+@@ -2398,6 +4292,9 @@ Render3DError SoftRasterizerRenderer::Reset()
  
  Render3DError SoftRasterizerRenderer::Render(const GFX3D &engine)
  {
@@ -6796,7 +7181,7 @@ index e42ef25..20dedc4 100644
  	Render3DError error = RENDER3DERROR_NOERR;
  	this->_isPoweredOn = true;
  	
-@@ -2414,16 +4107,33 @@ Render3DError SoftRasterizerRenderer::Render(const GFX3D &engine)
+@@ -2414,16 +4311,33 @@ Render3DError SoftRasterizerRenderer::Render(const GFX3D &engine)
  	this->_clearAttributes.isTranslucentPoly = 0;
  	this->_clearAttributes.polyFacing = PolyFacing_Unwritten;
  	this->_clearAttributes.isFogged = BIT15(clearColorSwapped);
@@ -6830,7 +7215,7 @@ index e42ef25..20dedc4 100644
  	return error;
  }
  
-@@ -2434,12 +4144,16 @@ Render3DError SoftRasterizerRenderer::EndRender(const u64 frameCount)
+@@ -2434,12 +4348,16 @@ Render3DError SoftRasterizerRenderer::EndRender(const u64 frameCount)
  	{
  		if (this->_enableEdgeMark || this->_enableFog)
  		{
@@ -6852,7 +7237,7 @@ index e42ef25..20dedc4 100644
  		}
  	}
  	
-@@ -2453,6 +4167,9 @@ Render3DError SoftRasterizerRenderer::RenderFinish()
+@@ -2453,6 +4371,9 @@ Render3DError SoftRasterizerRenderer::RenderFinish()
  		return RENDER3DERROR_NOERR;
  	}
  	
@@ -6862,7 +7247,7 @@ index e42ef25..20dedc4 100644
  	if (this->_renderGeometryNeedsFinish)
  	{
  		// Allow for the geometry rendering to finish.
-@@ -2465,8 +4182,9 @@ Render3DError SoftRasterizerRenderer::RenderFinish()
+@@ -2465,8 +4386,9 @@ Render3DError SoftRasterizerRenderer::RenderFinish()
  		// Now that geometry rendering is finished on all threads, check the texture cache.
  		texCache.Evict();
  		
@@ -6874,7 +7259,7 @@ index e42ef25..20dedc4 100644
  		{
  			for (size_t i = 0; i < this->_threadCount; i++)
  			{
-@@ -2486,6 +4204,21 @@ Render3DError SoftRasterizerRenderer::RenderFinish()
+@@ -2486,6 +4408,21 @@ Render3DError SoftRasterizerRenderer::RenderFinish()
  		}
  	}
  	
@@ -6896,7 +7281,7 @@ index e42ef25..20dedc4 100644
  	this->_renderNeedsFlushMain = true;
  	this->_renderNeedsFlush16 = true;
  	
-@@ -2500,12 +4233,525 @@ Render3DError SoftRasterizerRenderer::RenderFlush(bool willFlushBuffer32, bool w
+@@ -2500,12 +4437,525 @@ Render3DError SoftRasterizerRenderer::RenderFlush(bool willFlushBuffer32, bool w
  	}
  	
  	FragmentColor *framebufferMain = (willFlushBuffer32 && (this->_outputFormat == NDSColorFormat_BGR888_Rev)) ? GPU->GetEngineMain()->Get3DFramebufferMain() : NULL;
@@ -7424,7 +7809,7 @@ index e42ef25..20dedc4 100644
  Render3DError SoftRasterizerRenderer::SetFramebufferSize(size_t w, size_t h)
  {
  	Render3DError error = Render3D::SetFramebufferSize(w, h);
-@@ -2514,10 +4760,15 @@ Render3DError SoftRasterizerRenderer::SetFramebufferSize(size_t w, size_t h)
+@@ -2514,10 +4964,15 @@ Render3DError SoftRasterizerRenderer::SetFramebufferSize(size_t w, size_t h)
  		return RENDER3DERROR_NOERR;
  	}
  	
@@ -7443,7 +7828,7 @@ index e42ef25..20dedc4 100644
  	
  	if (this->_threadCount == 0)
  	{
-@@ -2552,6 +4803,7 @@ Render3DError SoftRasterizerRenderer::SetFramebufferSize(size_t w, size_t h)
+@@ -2552,6 +5007,7 @@ Render3DError SoftRasterizerRenderer::SetFramebufferSize(size_t w, size_t h)
  	return RENDER3DERROR_NOERR;
  }
  
@@ -7451,7 +7836,7 @@ index e42ef25..20dedc4 100644
  #if defined(ENABLE_AVX2) || defined(ENABLE_SSE2) || defined(ENABLE_ALTIVEC)
  
  template <size_t SIMDBYTES>
-@@ -2622,8 +4874,9 @@ Render3DError SoftRasterizer_SIMD<SIMDBYTES>::SetFramebufferSize(size_t w, size_
+@@ -2622,8 +5078,9 @@ Render3DError SoftRasterizer_SIMD<SIMDBYTES>::SetFramebufferSize(size_t w, size_
  		return RENDER3DERROR_NOERR;
  	}
  	
@@ -7463,13 +7848,13 @@ index e42ef25..20dedc4 100644
  	
  	const size_t pixCount = (this->_framebufferSIMDPixCount > 0) ? this->_framebufferSIMDPixCount : this->_framebufferPixCount;
  	
-@@ -2800,3 +5053,4 @@ void SoftRasterizerRenderer_Altivec::ClearUsingValues_Execute(const size_t start
+@@ -2800,3 +5257,4 @@ void SoftRasterizerRenderer_Altivec::ClearUsingValues_Execute(const size_t start
  }
  
  #endif
 +#endif // RB_LEGACY_RASTER_SIMD
 diff --git a/desmume/src/rasterize.h b/desmume/src/rasterize.h
-index becafc0..ee6af63 100644
+index becafc0..cdd8728 100644
 --- a/desmume/src/rasterize.h
 +++ b/desmume/src/rasterize.h
 @@ -26,6 +26,7 @@
@@ -7533,7 +7918,23 @@ index becafc0..ee6af63 100644
  struct SoftRasterizerPostProcessParams
  {
  	SoftRasterizerRenderer *renderer;
-@@ -96,6 +143,47 @@ public:
+@@ -74,6 +121,7 @@ protected:
+ 	s32 _renderWidthMask;
+ 	s32 _renderHeightMask;
+ 	u32 _renderWidthShift;
++	bool _rbAllOpaque;
+ 	
+ public:
+ 	SoftRasterizerTexture(TEXIMAGE_PARAM texAttributes, u32 palAttributes);
+@@ -89,6 +137,7 @@ public:
+ 	s32 GetRenderWidthMask() const;
+ 	s32 GetRenderHeightMask() const;
+ 	u32 GetRenderWidthShift() const;
++	bool IsAllOpaque() const { return this->_rbAllOpaque; }
+ 	
+ 	void GetRenderSamplerCoordinates(const u8 wrapMode, s32 &iu, s32 &iv) const;
+ 	
+@@ -96,6 +145,47 @@ public:
  	void SetScalingFactor(size_t scalingFactor);
  };
  
@@ -7581,7 +7982,7 @@ index becafc0..ee6af63 100644
  template <bool RENDERER>
  class RasterizerUnit
  {
-@@ -103,9 +191,20 @@ protected:
+@@ -103,9 +193,20 @@ protected:
  	bool _debug_thisPoly;
  	u32 _SLI_startLine;
  	u32 _SLI_endLine;
@@ -7602,7 +8003,7 @@ index becafc0..ee6af63 100644
  	const VERT *_verts[MAX_CLIPPED_VERTS];
  	size_t _polynum;
  	u8 _textureWrapMode;
-@@ -115,11 +214,22 @@ protected:
+@@ -115,11 +216,22 @@ protected:
  	FORCEINLINE float _round_s(double val);
  	
  	template<bool ISSHADOWPOLYGON> FORCEINLINE void _shade(const PolygonMode polygonMode, const FragmentColor src, FragmentColor &dst, const float texCoordU, const float texCoordV);
@@ -7627,7 +8028,7 @@ index becafc0..ee6af63 100644
  	template<bool ISFRONTFACING, bool ISSHADOWPOLYGON> FORCEINLINE void _pixel_SSE2(const POLYGON_ATTR polyAttr, const bool isTranslucent, const size_t fragmentIndex, FragmentColor &dstColor, const __m128 &srcColorf, float invu, float invv, float z, float w);
  	template<bool ISFRONTFACING, bool ISSHADOWPOLYGON, bool USELINEHACK> FORCEINLINE void _drawscanline_SSE2(const POLYGON_ATTR polyAttr, const bool isTranslucent, FragmentColor *dstColor, const size_t framebufferWidth, const size_t framebufferHeight, edge_fx_fl *pLeft, edge_fx_fl *pRight);
  #endif
-@@ -132,6 +242,10 @@ public:
+@@ -132,6 +244,10 @@ public:
  	void SetSLI(u32 startLine, u32 endLine, bool debug);
  	void SetRenderer(SoftRasterizerRenderer *theRenderer);
  	template<bool SLI, bool USELINEHACK> FORCEINLINE void Render();
@@ -7638,7 +8039,7 @@ index becafc0..ee6af63 100644
  };
  
  #if defined(ENABLE_AVX2)
-@@ -158,6 +272,130 @@ protected:
+@@ -158,6 +274,130 @@ protected:
  	size_t _customLinesPerThread;
  	size_t _customPixelsPerThread;
  	
@@ -7769,7 +8170,7 @@ index becafc0..ee6af63 100644
  	u8 fogTable[32768];
  	FragmentColor edgeMarkTable[8];
  	bool edgeMarkDisabled[8];
-@@ -181,7 +419,10 @@ protected:
+@@ -181,7 +421,10 @@ protected:
  public:
  	int _debug_drawClippedUserPoly;
  	FragmentColor toonColor32LUT[32];
@@ -7781,7 +8182,7 @@ index becafc0..ee6af63 100644
  	bool polyVisible[POLYLIST_SIZE];
  	bool polyBackfacing[POLYLIST_SIZE];
  	GFX3D_State *currentRenderState;
-@@ -191,6 +432,23 @@ public:
+@@ -191,6 +434,23 @@ public:
  	SoftRasterizerRenderer();
  	virtual ~SoftRasterizerRenderer();
  	
@@ -7805,7 +8206,7 @@ index becafc0..ee6af63 100644
  	virtual ClipperMode GetPreferredPolygonClippingMode() const;
  	
  	void performViewportTransforms();
-@@ -209,11 +467,26 @@ public:
+@@ -209,11 +469,26 @@ public:
  	virtual Render3DError ApplyRenderingSettings(const GFX3D_State &renderState);
  	virtual Render3DError Render(const GFX3D &engine);
  	virtual Render3DError RenderFinish();
@@ -7832,7 +8233,7 @@ index becafc0..ee6af63 100644
  template <size_t SIMDBYTES>
  class SoftRasterizer_SIMD : public SoftRasterizerRenderer
  {
-@@ -278,5 +551,6 @@ public:
+@@ -278,5 +553,6 @@ public:
  };
  
  #endif
