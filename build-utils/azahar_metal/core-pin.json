@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 50166893506,
-  "job": 154704388666,
+  "run": 50187569459,
+  "job": 154776209570,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17167213561,
-  "name": "AzaharMetalCore-d3b28b2c9198af041eeb85282781619e804e5278",
-  "bytes": 8082739,
-  "sha256": "adf5ccf17681de4aacbbe18ee9d7e07a959274f744fea17bf0438b5f23675e8d",
-  "expiresAt": "2026-12-31T21:59:41Z",
+  "artifact": 17176904496,
+  "name": "AzaharMetalCore-52b33282bff3c89ba73597911eb885507f28c8a2",
+  "bytes": 8082412,
+  "sha256": "d4a3280658470af062cdbc1dfdf8b47362414d2c3abf4bb6417e67a92ec50c23",
+  "expiresAt": "2026-12-31T23:59:42Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "e9b20f2e0794e71569597e5e87ad7bdd9cee09b4d3073a74028b7f431e6ab788",
-      "bytes": 31561616
+      "sha256": "d734ab821ff9305e2fc5ad405b5855c15216635fe2935a62493000b9e8a8dc97",
+      "bytes": 31561976
     }
   },
   "metallib": {
     "sha256": "64abbfb6bf3eaac58cca27c840dddbfee972221a6dafbfa4a72502258dac2d33",
     "bytes": 98322
   },
-  "packagedFingerprint": "7d96f043654a7f7383dca99c5ee2ea773cbff972cbc393fddd6c73ceece9ee38",
+  "packagedFingerprint": "2f85e3d4f382d41423da2446c508566c59b595eaeb6c5f8ce1a7ef5e5593f877",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 50161019707,
-    "artifact": 17164184388,
-    "packagedFingerprint": "bf19927535544ca48c12a3221a5d78c73a4e7580c5803194f5c5438f35f698f5",
-    "reason": "Azahar-Metal-2127.0-rc36: keep rc35 gpu+memory + raise inter-scene ClearAll threshold to 2200 MiB (pacing)"
+    "run": 50166893506,
+    "artifact": 17167213561,
+    "packagedFingerprint": "7d96f043654a7f7383dca99c5ee2ea773cbff972cbc393fddd6c73ceece9ee38",
+    "reason": "Azahar-Metal-2127.0-rc37: keep keeps_target; rollback c9c7d53ee (memory) + 4d22f6870 (pacing); defer PixelFormatView on large D32F_S8 + gate post-3D proactive_depth (gpu)"
   }
 }
