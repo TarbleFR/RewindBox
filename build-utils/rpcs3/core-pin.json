@@ -2,8 +2,8 @@
  "schema": 1,
  "status": "verified",
  "component": "rpcs3",
- "build": 973,
- "note": "RPCS3 Core 973 = Core 972 + Metal 4 Frame Generation disabled by default under Automatic (3 already-carried LF files in core973-from-972.patch, 0 new files, 0 newly carried upstream files, 538 postimages): RPCS3IOSExperimentalPolicy.cpp sets resolve_mode(g_cfg.ios_experimental.metal_frame_gen, false) while preserving explicit opt-in via Enabled, plus updated comment/description in system_config.h and RPCS3IOSSettings.cpp, following visual ghosting/tearing artifacts observed with FrameGen in LiveDebug segment 9 (IPA 947 / Core 972 / BLES01807). Compilation & verification: rpcs3-metal-checks run 50316462206 (12/12 steps green) and RPCS3 Core run 50316462177 (source 2a195ba77, job 155207722627, build-only; hostTests: not-run). Codegen identities unchanged (PPU a987639e9f838d1c, SPU 477a3fa442d27917). Nothing measured on an iPhone.",
+ "build": 974,
+ "note": "RPCS3 Core 974 = Core 973 + governor p_cores + SPU WFE poll pre-wait + Metal TEXMEMO context (verified in CI: rpcs3-metal-checks run 50324632906 and RPCS3 Core run 50324632990, source 111110b8a, job 155236173538, build-only; hostTests: not-run). Nothing measured on an iPhone.",
  "producer": {
   "workflow": ".github/workflows/rpcs3-core610.yml",
   "validationMode": "build-only",
@@ -18,43 +18,43 @@
     "Restore compiler objects of the same frozen recipe",
     "Restore Homebrew download cache",
     "Restore pinned FFmpeg iOS arm64 cache",
-    "Authenticate the Core 973 source closure and the native dependency",
+    "Authenticate the Core 974 source closure and the native dependency",
     "Preserve the authenticated preflight",
-    "Compile and link the actual iPhone Core 973",
-    "Verify the actual binary and write its Core 973 identity",
+    "Compile and link the actual iPhone Core 974",
+    "Verify the actual binary and write its Core 974 identity",
     "Preserve an unverified binary and actual inputs after metadata failure",
     "Record observed compiler-cache counters and compile duration",
-    "Upload the verified Core 973 without an application delivery",
+    "Upload the verified Core 974 without an application delivery",
     "Preserve compiler objects for the same recipe",
     "Preserve real diagnostics including partial failures",
     "Post Checkout immutable candidate and retained source history",
     "Complete job"
    ],
-   "source": "2a195ba770093bb3f19936aeb37b86b6a4af4f4b",
-   "run": 50316462177,
+   "source": "111110b8a9bc2284612b57a4461614db36d0dcda",
+   "run": 50324632990,
    "attempt": 1,
-   "job": 155207722627,
-   "artifact": 17237350601,
-   "name": "RPCS3Core-973-2a195ba770093bb3f19936aeb37b86b6a4af4f4b",
-   "bytes": 30744592,
-   "sha256": "3ebbb5121a95709f967241f425a35559d6c0572886a910f4e5cc8ee8ef3b489f",
-   "expiresAt": "2027-01-17T14:48:16Z"
+   "job": 155236173538,
+   "artifact": 17240516129,
+   "name": "RPCS3Core-974-111110b8a9bc2284612b57a4461614db36d0dcda",
+   "bytes": 30743865,
+   "sha256": "7bdb133993ed727a35b05a9b7c2bbe8ebd467474c411a945b86f10b9c0bef936",
+   "expiresAt": "2027-01-17T15:31:18Z"
   },
   "hostTests": {
    "mode": "not-run"
   }
  },
  "core": {
-  "type": "rpcs3-ios-core973",
+  "type": "rpcs3-ios-core974",
   "dylibBytes": 81491352,
-  "dylibSha256": "23c002641a69754f70fbafcabf770c97887f7acc27065d50e1a12c4ceff91fbb",
-  "identitySha256": "1b901261d77b7622dc917185823fdebf6f5c186f6b8961ec6220ab981d3e80b7",
+  "dylibSha256": "e7250358fae64d5a95fd898b518c27d614f5154eaf616d0a502680aa76263eba",
+  "identitySha256": "0e07a0dbe358229afcc4e41c97d11bc6a0888aa2307770e3f4e3fa2cad0225fa",
   "proofMember": "core610-proof.json",
-  "proofSha256": "b33397edf9a29e728d0c608f11a8334c2030c5cd18feb1810dfdc62785823241",
-  "payloadFingerprint": "f011d733a476cd4c7e090a283e4fb91d0a70aafadc883d8e0bb1f203cb3a25f3"
+  "proofSha256": "89015fcab5f221c7f0eafb1994355fa81a993df60c70ce195a9745cf14d1bbb2",
+  "payloadFingerprint": "828128401f7284cfdc9e747c0cafde01c1cb409906fa05bd7a166893ff156b8b"
  },
  "canonical": {
-  "patchSha256": "569370994c43c9da344276ef7d62eb8732f950bd36f38203ccdf9f7e3cec56b4",
+  "patchSha256": "fa42a58422ab4ab570091e6dd7d541ae4392bf469e871533448c65d633d1047f",
   "postimages": 538,
   "upstreamCommit": "22f1152783cef1f7e04af7b1c895173e28fd5b03"
  },
@@ -314,9 +314,9 @@
  ],
  "cachePath": "build/rpcs3-core-component",
  "replaces": {
-  "source": "b83d3c2311dd2e5efb5c9c9ea3e496f6a8cd01da",
-  "run": 50215453462,
-  "artifact": 17191983648,
-  "payloadFingerprint": "5efeef23b686e3e2668cd253839e194b8bef4a1f14c079597ff245fece7f4820"
+  "source": "2a195ba770093bb3f19936aeb37b86b6a4af4f4b",
+  "run": 50316462177,
+  "artifact": 17237350601,
+  "payloadFingerprint": "f011d733a476cd4c7e090a283e4fb91d0a70aafadc883d8e0bb1f203cb3a25f3"
  }
 }
