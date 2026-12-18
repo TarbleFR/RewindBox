@@ -1972,6 +1972,9 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
     @"legacyHandshakeValidated" : @NO,
     @"executableMemoryValidated" : @NO,
     @"jitArm64Initialized" : @NO,
+    @"cachedInterpreterInitialized" : @NO,
+    @"cpuCore" : @"",
+    @"jitFallbackReason" : @"",
     @"metalInitialized" : @NO,
     @"imageAccepted" : @NO,
     @"gameSubmitted" : @NO,
@@ -2043,20 +2046,30 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       fail(@"image.missing", @"The selected GameCube/Wii image is not readable.");
       return [self finishFailedLaunch:state];
     }
-    if (@available(iOS 17.4, *)) {
+    const BOOL allowJitAttempt = (arguments[@"allowJitAttempt"] == nil) || [arguments[@"allowJitAttempt"] boolValue];
+    NSString* jitSkipReason = nil;
+    NSData* pairingData = nil;
+    if (!allowJitAttempt) {
+      jitSkipReason = @"localdevvpn_unavailable";
+    } else if (@available(iOS 17.4, *)) {
+      if (!DOLHostHasGetTaskAllow()) {
+        jitSkipReason = @"entitlement_missing";
+      } else if (pairingPath.length == 0) {
+        jitSkipReason = @"pairing_missing";
+      } else {
+        pairingData = [[NSData alloc] initWithContentsOfFile:pairingPath options:NSDataReadingMappedIfSafe error:nil];
+        if (pairingData.length == 0) {
+          jitSkipReason = @"pairing_missing";
+        }
+      }
     } else {
-      fail(@"stikjit.unsupported_ios", @"Built-in StikJIT requires iOS 17.4 or newer.");
-      return [self finishFailedLaunch:state];
+      jitSkipReason = @"unsupported_ios";
     }
-    if (!DOLHostHasGetTaskAllow()) {
-      fail(@"stikjit.entitlement_missing",
-           @"This RewindBox installation does not preserve get-task-allow; Dolphin JIT is blocked.");
-      return [self finishFailedLaunch:state];
-    }
-    NSData* pairingData = [[NSData alloc] initWithContentsOfFile:pairingPath options:NSDataReadingMappedIfSafe error:nil];
-    if (pairingData.length == 0) {
-      fail(@"stikjit.pairing_missing", @"Import a readable pairing file before launching Dolphin.");
-      return [self finishFailedLaunch:state];
+    if (jitSkipReason.length > 0) {
+      state[@"jitFallbackReason"] = jitSkipReason;
+      DOLAppendJSONLog(logPath, @"jit.fallback_to_cir",
+                       @"JIT prerequisites are unavailable; launching directly with CachedInterpreter (CIR).",
+                       @{ @"reason" : jitSkipReason, @"wiiMenu" : @(wiiMenu), @"raEnabled" : @(raEnabled) });
     }
 
     // Resolve identity before startup. Only the rendering keys are temporary;
@@ -2141,62 +2154,91 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
     state[@"imageAccepted"] = @YES;
     DOLAppendJSONLog(logPath, @"image.accepted", @"Dolphin accepted the image for the requested system.", nil);
 
-    NSError* helperError = nil;
-    DOLHelperSession* helper = [[DOLHelperSession alloc] initWithLogPath:logPath error:&helperError];
-    if (helper == nil) {
-      fail(@"stikjit.helper_socket_failed", helperError.localizedDescription ?: @"Could not prepare the Dolphin JIT helper.");
-      return [self finishFailedLaunch:state];
-    }
-    self.helperSession = helper;
-    [helper startReader];
-    if (!DOLLaunchHelper(helper, pairingData, logPath, &helperError)) {
-      fail(@"stikjit.helper_launch_failed", helperError.localizedDescription ?: @"Could not launch the embedded Dolphin JIT helper.");
-      return [self finishFailedLaunch:state];
-    }
-    if (![helper waitUntilConnected:kHelperLaunchTimeout]) {
-      fail(@"stikjit.not_connected", helper.finalMessage.length > 0
-                                              ? helper.finalMessage
-                                              : @"The embedded StikJIT helper did not connect.");
-      return [self finishFailedLaunch:state];
-    }
-    state[@"stikjitConnected"] = @YES;
-    DOLAppendJSONLog(logPath, @"stikjit.connected", @"Embedded StikJIT helper connected.", nil);
+    if (jitSkipReason.length == 0 && pairingData.length > 0) {
+      NSString* jitFallbackStage = nil;
+      NSString* jitFallbackMessage = nil;
+      DOLHelperSession* helper = nil;
+      do {
+        NSError* helperError = nil;
+        helper = [[DOLHelperSession alloc] initWithLogPath:logPath error:&helperError];
+        if (helper == nil) {
+          jitFallbackStage = @"stikjit.helper_socket_failed";
+          jitFallbackMessage = helperError.localizedDescription ?: @"Could not prepare the Dolphin JIT helper.";
+          break;
+        }
+        self.helperSession = helper;
+        [helper startReader];
+        if (!DOLLaunchHelper(helper, pairingData, logPath, &helperError)) {
+          jitFallbackStage = @"stikjit.helper_launch_failed";
+          jitFallbackMessage = helperError.localizedDescription ?: @"Could not launch the embedded Dolphin JIT helper.";
+          break;
+        }
+        if (![helper waitUntilConnected:kHelperLaunchTimeout]) {
+          jitFallbackStage = @"stikjit.not_connected";
+          jitFallbackMessage = helper.finalMessage.length > 0
+                                   ? helper.finalMessage
+                                   : @"The embedded StikJIT helper did not connect.";
+          break;
+        }
+        state[@"stikjitConnected"] = @YES;
+        DOLAppendJSONLog(logPath, @"stikjit.connected", @"Embedded StikJIT helper connected.", nil);
 
-    if (!DOLWaitForFreshDebuggerAttach(helper, kDebuggerAttachTimeout)) {
-      NSString* reason = helper.finalMessage.length > 0
-                             ? helper.finalMessage
-                             : @"StikJIT did not confirm a fresh attachment to this RewindBox session before timeout.";
-      fail(@"stikjit.pid_attach_failed", reason);
-      return [self finishFailedLaunch:state];
-    }
-    state[@"pidAttached"] = @YES;
-    DOLAppendJSONLog(logPath, @"stikjit.pid_attached",
-                     @"The Dolphin legacy script is attached to the RewindBox PID.",
-                     @{ @"pid" : @(getpid()) });
+        if (!DOLWaitForFreshDebuggerAttach(helper, kDebuggerAttachTimeout)) {
+          jitFallbackStage = @"stikjit.pid_attach_failed";
+          jitFallbackMessage = helper.finalMessage.length > 0
+                                   ? helper.finalMessage
+                                   : @"StikJIT did not confirm a fresh attachment to this RewindBox session before timeout.";
+          break;
+        }
+        state[@"pidAttached"] = @YES;
+        DOLAppendJSONLog(logPath, @"stikjit.pid_attached",
+                         @"The Dolphin legacy script is attached to the RewindBox PID.",
+                         @{ @"pid" : @(getpid()) });
 
-    int32_t jitFlags = neostation_dolphin_prepare_legacy_jit(logPath.fileSystemRepresentation);
-    if ((jitFlags & 0x1) != 0) state[@"legacyHandshakeValidated"] = @YES;
-    if ((jitFlags & 0x2) != 0) state[@"executableMemoryValidated"] = @YES;
+        int32_t jitFlags = neostation_dolphin_prepare_legacy_jit(logPath.fileSystemRepresentation);
+        if ((jitFlags & 0x1) != 0) state[@"legacyHandshakeValidated"] = @YES;
+        if ((jitFlags & 0x2) != 0) state[@"executableMemoryValidated"] = @YES;
 
-    if (![helper waitUntilFinished:kLegacyCompletionTimeout] || !helper.success) {
-      NSString* reason = helper.finalMessage.length > 0
-                             ? helper.finalMessage
-                             : @"StikJIT did not complete the legacy breakpoint transaction.";
-      fail(@"stikjit.legacy_completion_failed", reason);
-      state[@"logs"] = helper.logs;
-      return [self finishFailedLaunch:state];
+        const BOOL helperFinished = [helper waitUntilFinished:kLegacyCompletionTimeout] && helper.success;
+        state[@"logs"] = helper.logs ?: @[];
+        if ((jitFlags & 0x1) == 0) {
+          jitFallbackStage = helperFinished ? @"stikjit.legacy_handshake_failed" : @"stikjit.legacy_completion_failed";
+          jitFallbackMessage = helper.finalMessage.length > 0
+                                   ? helper.finalMessage
+                                   : @"The legacy BRK #0x69 handshake did not return successfully.";
+          break;
+        }
+        if ((jitFlags & 0x2) == 0) {
+          jitFallbackStage = @"jit.executable_probe_failed";
+          jitFallbackMessage = @"The executable memory probe did not execute the generated ARM64 code.";
+          break;
+        }
+        if (!helperFinished) {
+          DOLAppendJSONLog(logPath, @"stikjit.helper_close_warning",
+                           @"Executable probe passed, though StikJIT did not send a clean completion event.",
+                           @{ @"detail" : helper.finalMessage ?: @"" });
+        }
+        DOLAppendJSONLog(logPath, @"jit.executable_probe_passed",
+                         @"Executable memory returned the expected ARM64 probe value.", nil);
+      } while (NO);
+
+      if (jitFallbackStage.length > 0) {
+        if (helper != nil) {
+          state[@"logs"] = helper.logs ?: @[];
+          [helper close];
+        }
+        self.helperSession = nil;
+        state[@"jitFallbackReason"] = jitFallbackStage;
+        DOLAppendJSONLog(logPath, @"jit.fallback_to_cir",
+                         @"StikJIT did not complete; continuing with CachedInterpreter (CIR) fallback.",
+                         @{
+                           @"reason" : jitFallbackStage,
+                           @"detail" : jitFallbackMessage ?: @"",
+                           @"wiiMenu" : @(wiiMenu),
+                           @"raEnabled" : @(raEnabled),
+                         });
+      }
     }
-    state[@"logs"] = helper.logs;
-    if ((jitFlags & 0x1) == 0) {
-      fail(@"stikjit.legacy_handshake_failed", @"The legacy BRK #0x69 handshake did not return successfully.");
-      return [self finishFailedLaunch:state];
-    }
-    if ((jitFlags & 0x2) == 0) {
-      fail(@"jit.executable_probe_failed", @"The executable memory probe did not execute the generated ARM64 code.");
-      return [self finishFailedLaunch:state];
-    }
-    DOLAppendJSONLog(logPath, @"jit.executable_probe_passed",
-                     @"Executable memory returned the expected ARM64 probe value.", nil);
 
     __block DOLDolphinViewController* controller = nil;
     __block CAMetalLayer* layer = nil;
@@ -2322,19 +2364,27 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
         ? neostation_dolphin_launch_wii_menu((__bridge void*)layer, metalScale, logPath.fileSystemRepresentation)
         : neostation_dolphin_launch(gamePath.fileSystemRepresentation, system.UTF8String,
                                     (__bridge void*)layer, metalScale, logPath.fileSystemRepresentation);
-    if ((launchFlags & 0x1) != 0) state[@"jitArm64Initialized"] = @YES;
-    if ((launchFlags & 0x2) != 0) state[@"metalInitialized"] = @YES;
-    if ((launchFlags & 0x4) != 0) state[@"gameSubmitted"] = @YES;
+    const BOOL jitInitialized = (launchFlags & 0x1) != 0;
+    const BOOL metalInitialized = (launchFlags & 0x2) != 0;
+    const BOOL gameSubmitted = (launchFlags & 0x4) != 0;
+    const BOOL cirInitialized = (launchFlags & 0x8) != 0;
+    if (jitInitialized) state[@"jitArm64Initialized"] = @YES;
+    if (cirInitialized) state[@"cachedInterpreterInitialized"] = @YES;
+    if (metalInitialized) state[@"metalInitialized"] = @YES;
+    if (gameSubmitted) state[@"gameSubmitted"] = @YES;
+    NSString* activeCpuCore = jitInitialized ? @"JITARM64" : (cirInitialized ? @"CachedInterpreter (CIR)" : @"");
+    state[@"cpuCore"] = activeCpuCore;
+    if (jitInitialized) state[@"jitFallbackReason"] = @"";
 
-    if ((launchFlags & 0x1) == 0) {
-      fail(@"jit.jitarm64_failed", @"Dolphin did not initialize JITARM64; interpreter fallback is forbidden.");
+    if (!jitInitialized && !cirInitialized) {
+      fail(@"cpu.initialize_failed", @"Dolphin could not initialize JITARM64 or CachedInterpreter (CIR).");
       return [self finishFailedLaunch:state];
     }
-    if ((launchFlags & 0x2) == 0) {
+    if (!metalInitialized) {
       fail(@"metal.initialize_failed", @"Dolphin did not initialize its Metal presenter.");
       return [self finishFailedLaunch:state];
     }
-    if ((launchFlags & 0x4) == 0) {
+    if (!gameSubmitted) {
       fail(@"core.game_not_submitted", @"The validated image was not submitted to the Dolphin core.");
       return [self finishFailedLaunch:state];
     }
@@ -2366,10 +2416,23 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
     }
 
     state[@"success"] = @YES;
-    state[@"message"] = @"Dolphin JITARM64 and Metal are ready; the game was submitted.";
+    state[@"message"] = jitInitialized
+        ? @"Dolphin JITARM64 and Metal are ready; the game was submitted."
+        : @"Dolphin CachedInterpreter (CIR) and Metal are ready; the game was submitted.";
     DOLAppendJSONLog(logPath, @"launch.authorized",
-                     @"All Dolphin readiness gates passed; launch authorized.",
-                     @{ @"system" : system, @"pid" : @(getpid()) });
+                     jitInitialized
+                         ? @"Dolphin launched with JITARM64 and Metal."
+                         : @"Dolphin launched with CachedInterpreter (CIR) fallback and Metal.",
+                     @{
+                       @"system" : system,
+                       @"pid" : @(getpid()),
+                       @"cpuCore" : activeCpuCore,
+                       @"jitActive" : @(jitInitialized),
+                       @"cirActive" : @(cirInitialized),
+                       @"jitFallbackReason" : state[@"jitFallbackReason"] ?: @"",
+                       @"wiiMenu" : @(wiiMenu),
+                       @"raEnabled" : @(raEnabled),
+                     });
     dispatch_sync(dispatch_get_main_queue(),^{
       [controller.framePacing startWithView:controller.view];
       controller.touchOverlay.sessionInputActive = YES;

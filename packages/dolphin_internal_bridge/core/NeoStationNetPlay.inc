@@ -845,7 +845,10 @@ char* neostation_dolphin_netplay_host(const char* config_json)
     g_netplay_use_traversal = use_traversal;
     g_netplay_golf_mode = (network_mode == "golf");
 
-    Config::SetBaseOrCurrent(Config::MAIN_CPU_CORE, PowerPC::CPUCore::JITARM64);
+    const PowerPC::CPUCore preferred_cpu =
+        (g_jit_handshake.load() && g_executable_probe.load()) ? PowerPC::CPUCore::JITARM64
+                                                              : PowerPC::CPUCore::CachedInterpreter;
+    Config::SetBaseOrCurrent(Config::MAIN_CPU_CORE, preferred_cpu);
     Config::SetBaseOrCurrent(Config::MAIN_GFX_BACKEND, std::string("Metal"));
     Config::SetBaseOrCurrent(Config::NETPLAY_NICKNAME, nickname);
     Config::SetBaseOrCurrent(Config::NETPLAY_TRAVERSAL_CHOICE, use_traversal ? std::string("traversal") : std::string("direct"));
@@ -1136,7 +1139,10 @@ char* neostation_dolphin_netplay_command(const char* command_json)
     {
       if (!g_netplay_server) return DOLNetPlayEncodeJSON(@{@"ok": @NO, @"error": @"not_hosting"});
       DOLClearAchievementSession();
-      Config::SetBaseOrCurrent(Config::MAIN_CPU_CORE, PowerPC::CPUCore::JITARM64);
+      const PowerPC::CPUCore preferred_cpu =
+          (g_jit_handshake.load() && g_executable_probe.load()) ? PowerPC::CPUCore::JITARM64
+                                                                : PowerPC::CPUCore::CachedInterpreter;
+      Config::SetBaseOrCurrent(Config::MAIN_CPU_CORE, preferred_cpu);
       Config::SetBaseOrCurrent(Config::MAIN_GFX_BACKEND, std::string("Metal"));
       const bool ok = g_netplay_server->RequestStartGame();
       return DOLNetPlayEncodeJSON(@{@"ok": @(ok), @"error": ok ? @"" : @"start_failed"});
@@ -1239,9 +1245,12 @@ char* neostation_dolphin_netplay_command(const char* command_json)
 extern "C" __attribute__((visibility("default")))
 int32_t neostation_dolphin_netplay_commit_boot(void)
 {
-  // Hot-boot a queued NetPlay game onto the already-validated Metal surface and JIT arena.
-  if (!g_initialized || g_cleanup_started || !g_jit_handshake || !g_executable_probe || !g_metal_surface)
+  // Hot-boot a queued NetPlay game onto the already-validated Metal surface (JITARM64 or CIR).
+  if (!g_initialized || g_cleanup_started || !g_metal_surface)
     return 0;
+  const PowerPC::CPUCore target_core =
+      (g_jit_handshake.load() && g_executable_probe.load()) ? PowerPC::CPUCore::JITARM64
+                                                            : PowerPC::CPUCore::CachedInterpreter;
   std::string boot_path, boot_system;
   std::unique_ptr<BootSessionData> session_data;
   if (!DOLNetPlayConsumePendingBoot(&boot_path, &boot_system, &session_data)) return 0;
@@ -1253,7 +1262,7 @@ int32_t neostation_dolphin_netplay_commit_boot(void)
     return 0;
   }
 
-  // Stop any running solo/previous game while keeping the Metal surface and JIT arena intact.
+  // Stop any running solo/previous game while keeping the Metal surface intact.
   const bool was_running = g_running.exchange(false);
   __block bool booted = false;
   __block WindowSystemInfo wsi;
@@ -1282,9 +1291,21 @@ int32_t neostation_dolphin_netplay_commit_boot(void)
     ApplyGraphicsPreferences();
     ConfigurePhysicalControllers();
     SConfig::GetInstance().bBootToPause = true;
-    Config::SetBase(Config::MAIN_CPU_CORE, PowerPC::CPUCore::JITARM64);
+    Config::SetBase(Config::MAIN_CPU_CORE, target_core);
+    Config::SetCurrent(Config::MAIN_CPU_CORE, target_core);
     Config::SetBase(Config::MAIN_GFX_BACKEND, std::string("Metal"));
-    Config::SetBase(Config::GFX_VERTEX_LOADER_TYPE, VertexLoaderType::Native);
+    if (target_core == PowerPC::CPUCore::JITARM64)
+    {
+      Config::SetBase(Config::GFX_VERTEX_LOADER_TYPE, VertexLoaderType::Native);
+    }
+    else
+    {
+      Config::SetBase(Config::GFX_VERTEX_LOADER_TYPE, VertexLoaderType::Software);
+      Config::SetCurrent(Config::GFX_VERTEX_LOADER_TYPE, VertexLoaderType::Software);
+      Config::SetCurrent(Config::MAIN_FASTMEM, false);
+      Config::SetCurrent(Config::MAIN_FASTMEM_ARENA, false);
+      Config::SetCurrent(Config::MAIN_DSP_JIT, false);
+    }
     if (!SelectRegionalIPL(boot_path)) return;
     Config::SetBase(Config::GFX_SHADER_CACHE, true);
     Config::SetBase(Config::GFX_WAIT_FOR_SHADERS_BEFORE_STARTING, true);
@@ -1302,7 +1323,7 @@ int32_t neostation_dolphin_netplay_commit_boot(void)
   }
   auto& system = Core::System::GetInstance();
   if (Core::IsRunning(system) &&
-      Config::Get(Config::MAIN_CPU_CORE) == PowerPC::CPUCore::JITARM64 &&
+      Config::Get(Config::MAIN_CPU_CORE) == target_core &&
       system.GetJitInterface().GetCore() != nullptr &&
       g_presenter != nullptr)
   {
@@ -1310,7 +1331,10 @@ int32_t neostation_dolphin_netplay_commit_boot(void)
     DOLHostQueueRunSync(^{
       Core::SetState(Core::System::GetInstance(), Core::State::Running);
     });
-    Log("netplay.game_started", "NetPlay game running on JITARM64/Metal.");
+    Log("netplay.game_started",
+        target_core == PowerPC::CPUCore::JITARM64
+            ? "NetPlay game running on JITARM64/Metal."
+            : "NetPlay game running on CachedInterpreter (CIR)/Metal.");
     return 1;
   }
   DOLNetPlayBeforeCoreStop();

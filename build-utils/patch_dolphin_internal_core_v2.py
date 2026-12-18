@@ -664,9 +664,9 @@ static int32_t DOLLaunch(const char* game_path, const char* expected_system,
 {
   if (log_path) g_log_path = log_path;
   if (!g_initialized || g_running || g_cleanup_started || !Core::IsUninitialized(Core::System::GetInstance()) ||
-      !g_jit_handshake || !g_executable_probe || !game_path || !expected_system || !metal_layer)
+      !game_path || !expected_system || !metal_layer)
   {
-    Log("launch.precondition_failed", "One or more strict Dolphin launch gates are incomplete.");
+    Log("launch.precondition_failed", "Core, image validation or Metal surface precondition is incomplete.");
     return 0;
   }
   const std::string path(game_path), system_name(expected_system);
@@ -676,59 +676,132 @@ static int32_t DOLLaunch(const char* game_path, const char* expected_system,
     Log("launch.image_changed", "The game or system changed after validation.");
     return 0;
   }
-  __block bool booted = false;
   __block WindowSystemInfo wsi;
   wsi.type = WindowSystemType::iOS;
   wsi.render_surface = metal_layer;
   wsi.render_surface_scale = metal_scale > 0.0 ? metal_scale : 1.0;
   g_metal_surface = metal_layer;
   g_metal_scale = wsi.render_surface_scale;
-  DOLHostQueueRunSync(^{
-    ApplyConsolePreferences();
-    ApplyGraphicsPreferences();
-    // A console restart clears CurrentRun. Reapply this launch's immutable
-    // snapshot before game INIs/Core initialization, without reading accounts.
-    std::string netplay_path, netplay_system;
-    std::unique_ptr<BootSessionData> netplay_session;
-    const bool netplay_boot = !wii_menu && DOLNetPlayConsumePendingBoot(&netplay_path, &netplay_system, &netplay_session);
-    if (netplay_boot) DOLClearAchievementSession();
-    else DOLApplyAchievementConfiguration();
-    DOLResetInputTelemetryCounters();
-    g_devices_changed = true;
-    ConfigurePhysicalControllers();
-    SConfig::GetInstance().bBootToPause = true;
-    Config::SetBase(Config::MAIN_CPU_CORE, PowerPC::CPUCore::JITARM64);
-    Config::SetBase(Config::MAIN_CPU_THREAD, true);
-    Config::SetBase(Config::MAIN_GFX_BACKEND, std::string("Metal"));
-    Config::SetBase(Config::GFX_VERTEX_LOADER_TYPE, VertexLoaderType::Native);
-    if (!SelectRegionalIPL(path)) return;
-    // Waiting for cached shaders moves their compilation out of gameplay.
-    // Keep the selected resolution and upstream shader mode unchanged.
-    Config::SetBase(Config::GFX_SHADER_CACHE, true);
-    Config::SetBase(Config::GFX_WAIT_FOR_SHADERS_BEFORE_STARTING, true);
-    std::unique_ptr<BootParameters> boot = wii_menu ?
-        std::make_unique<BootParameters>(BootParameters::NANDTitle{0x0000000100000002ULL}) :
-        (netplay_boot && netplay_session ?
-            BootParameters::GenerateFromFile(path, std::move(*netplay_session)) :
-            BootParameters::GenerateFromFile(path));
-    if (boot) booted = BootManager::BootCore(Core::System::GetInstance(), std::move(boot), wsi);
-  });
-  if (!booted || !WaitForCoreToLeaveStarting(std::chrono::seconds(120)))
-  {
-    Log("core.boot_failed", "BootManager did not start the selected image.");
-    ShutdownRuntime("boot_failed");
-    return 0;
-  }
+
+  std::string netplay_path, netplay_system;
+  std::unique_ptr<BootSessionData> netplay_session;
+  const bool netplay_boot = !wii_menu && DOLNetPlayConsumePendingBoot(&netplay_path, &netplay_system, &netplay_session);
+  BootSessionData* netplay_session_ptr = netplay_session.get();
+
+  auto boot_with_core = [&](PowerPC::CPUCore requested_core, bool use_netplay_session) -> bool {
+    __block bool attempt_booted = false;
+    DOLHostQueueRunSync(^{
+      ApplyConsolePreferences();
+      ApplyGraphicsPreferences();
+      // A console restart clears CurrentRun. Reapply this launch's immutable
+      // snapshot before game INIs/Core initialization, without reading accounts.
+      if (netplay_boot) DOLClearAchievementSession();
+      else DOLApplyAchievementConfiguration();
+      DOLResetInputTelemetryCounters();
+      g_devices_changed = true;
+      ConfigurePhysicalControllers();
+      SConfig::GetInstance().bBootToPause = true;
+      Config::SetBase(Config::MAIN_CPU_CORE, requested_core);
+      Config::SetCurrent(Config::MAIN_CPU_CORE, requested_core);
+      Config::SetBase(Config::MAIN_CPU_THREAD, true);
+      Config::SetBase(Config::MAIN_GFX_BACKEND, std::string("Metal"));
+      if (requested_core == PowerPC::CPUCore::JITARM64)
+      {
+        Config::SetBase(Config::GFX_VERTEX_LOADER_TYPE, VertexLoaderType::Native);
+      }
+      else
+      {
+        // Stock iOS without JIT: avoid executable codegen (VertexLoaderARM64 / DSP JIT)
+        // and avoid reserving a 4-8 GiB fastmem virtual arena (CIR uses BAT page tables).
+        Config::SetBase(Config::GFX_VERTEX_LOADER_TYPE, VertexLoaderType::Software);
+        Config::SetCurrent(Config::GFX_VERTEX_LOADER_TYPE, VertexLoaderType::Software);
+        Config::SetCurrent(Config::MAIN_FASTMEM, false);
+        Config::SetCurrent(Config::MAIN_FASTMEM_ARENA, false);
+        Config::SetCurrent(Config::MAIN_DSP_JIT, false);
+      }
+      if (!SelectRegionalIPL(path)) return;
+      // Waiting for cached shaders moves their compilation out of gameplay.
+      // Keep the selected resolution and upstream shader mode unchanged.
+      Config::SetBase(Config::GFX_SHADER_CACHE, true);
+      Config::SetBase(Config::GFX_WAIT_FOR_SHADERS_BEFORE_STARTING, true);
+      std::unique_ptr<BootParameters> boot = wii_menu ?
+          std::make_unique<BootParameters>(BootParameters::NANDTitle{0x0000000100000002ULL}) :
+          (use_netplay_session && netplay_session_ptr ?
+              BootParameters::GenerateFromFile(path, std::move(*netplay_session_ptr)) :
+              BootParameters::GenerateFromFile(path));
+      if (boot) attempt_booted = BootManager::BootCore(Core::System::GetInstance(), std::move(boot), wsi);
+    });
+    return attempt_booted && WaitForCoreToLeaveStarting(std::chrono::seconds(120));
+  };
+
+  const bool jit_ready = g_jit_handshake.load() && g_executable_probe.load();
   int32_t flags = 0;
-  if (Core::IsRunning(Core::System::GetInstance()) &&
-      Config::Get(Config::MAIN_CPU_CORE) == PowerPC::CPUCore::JITARM64 &&
-      Core::System::GetInstance().GetJitInterface().GetCore() != nullptr &&
-      std::strcmp(Core::System::GetInstance().GetPowerPC().GetCPUName(), "JITARM64") == 0)
+  bool booted = false;
+
+  if (jit_ready)
   {
-    flags |= 0x1;
-    Log("jit.jitarm64_initialized", "Dolphin reports an initialized JITARM64 CPU core.");
+    booted = boot_with_core(PowerPC::CPUCore::JITARM64, netplay_boot);
+    auto& sys = Core::System::GetInstance();
+    if (booted && Core::IsRunning(sys) &&
+        Config::Get(Config::MAIN_CPU_CORE) == PowerPC::CPUCore::JITARM64 &&
+        sys.GetJitInterface().GetCore() != nullptr &&
+        std::strcmp(sys.GetPowerPC().GetCPUName(), "JITARM64") == 0)
+    {
+      flags |= 0x1;
+      Log("jit.jitarm64_initialized", "Dolphin reports an initialized JITARM64 CPU core.");
+    }
+    else
+    {
+      Log("jit.jitarm64_fallback_to_cir",
+          "JITARM64 failed to initialize; tearing down attempt and falling back to CachedInterpreter (CIR).");
+      DOLHostQueueRunSync(^{
+        auto& s = Core::System::GetInstance();
+        if (!Core::IsUninitialized(s))
+        {
+          Core::Stop(s);
+          Core::Shutdown(s);
+        }
+      });
+      booted = false;
+    }
   }
-  else Log("jit.jitarm64_failed", "JITARM64 was not initialized; interpreter fallback is blocked.");
+  else
+  {
+    Log("cpu.cir_selected", "JIT unavailable; launching with iCube CachedInterpreter (CIR) and Metal.");
+  }
+
+  if ((flags & 0x1) == 0 && !netplay_boot)
+  {
+    booted = boot_with_core(PowerPC::CPUCore::CachedInterpreter, false);
+  }
+  else if ((flags & 0x1) == 0 && netplay_boot && !jit_ready)
+  {
+    booted = boot_with_core(PowerPC::CPUCore::CachedInterpreter, true);
+  }
+
+  if ((flags & 0x1) == 0)
+  {
+    if (!booted)
+    {
+      Log("core.boot_failed", "BootManager did not start the selected image in CachedInterpreter (CIR) mode.");
+      ShutdownRuntime("boot_failed");
+      return 0;
+    }
+    auto& sys = Core::System::GetInstance();
+    if (Core::IsRunning(sys) &&
+        Config::Get(Config::MAIN_CPU_CORE) == PowerPC::CPUCore::CachedInterpreter &&
+        sys.GetJitInterface().GetCore() != nullptr &&
+        std::strcmp(sys.GetPowerPC().GetCPUName(), "Cached Interpreter") == 0)
+    {
+      flags |= 0x8;
+      Log("cpu.cir_initialized", "Dolphin reports an initialized CachedInterpreter (CIR) CPU core.");
+    }
+    else
+    {
+      Log("cpu.cir_failed", "CachedInterpreter (CIR) failed to initialize.");
+    }
+  }
+
   if (g_presenter != nullptr && Core::IsRunning(Core::System::GetInstance()) &&
       Config::Get(Config::MAIN_GFX_BACKEND) == "Metal")
   {
@@ -736,8 +809,14 @@ static int32_t DOLLaunch(const char* game_path, const char* expected_system,
     Log("metal.initialized", "Dolphin Metal presenter initialized on NeoStation CAMetalLayer.");
     {
       auto& sys = Core::System::GetInstance();
+      const bool jit_active = (flags & 0x1) != 0;
+      const bool cir_active = (flags & 0x8) != 0;
+      const std::string cpu_label = jit_active ? "JITARM64" : (cir_active ? "CachedInterpreter(CIR)" : "unknown");
       const std::string summary =
           std::string("api=") + (neostation_dolphin_is_metal4_active() ? "Metal4" : "Metal3") +
+          " cpuCore=" + cpu_label +
+          " jitActive=" + (jit_active ? "1" : "0") +
+          " cirActive=" + (cir_active ? "1" : "0") +
           " dualCore=" + (sys.IsDualCoreMode() ? "1" : "0") +
           " ua=" + Common::GetUserAgentStr() +
           " efbScale=" + std::to_string(Config::Get(Config::GFX_EFB_SCALE)) +
@@ -746,12 +825,14 @@ static int32_t DOLLaunch(const char* game_path, const char* expected_system,
           " metalFxUpscaling=" + (Config::Get(Config::GFX_MTL_METALFX_UPSCALING) ? "1" : "0") +
           " metalFxFrameGen=" + (Config::Get(Config::GFX_MTL_METALFX_FRAME_INTERPOLATION) ? "1" : "0") +
           " raEnabled=" + (g_achievement_configuration.enabled ? "1" : "0") +
-          " raHardcore=" + (g_achievement_configuration.hardcore ? "1" : "0");
+          " raHardcore=" + (g_achievement_configuration.hardcore ? "1" : "0") +
+          " wiiMenu=" + (wii_menu ? "1" : "0");
       Log("metal.backend_active", summary);
     }
   }
   else Log("metal.initialize_failed", "Dolphin did not create a Metal presenter.");
-  if ((flags & 0x3) == 0x3 && Core::IsRunning(Core::System::GetInstance()))
+  const bool cpu_ready = ((flags & 0x1) != 0) || ((flags & 0x8) != 0);
+  if (cpu_ready && (flags & 0x2) != 0 && Core::IsRunning(Core::System::GetInstance()))
   {
     g_boot_language = system_name == "wii" ? static_cast<int>(Config::Get(Config::SYSCONF_LANGUAGE)) : Config::Get(Config::MAIN_GC_LANGUAGE);
     g_running = true;
@@ -760,9 +841,12 @@ static int32_t DOLLaunch(const char* game_path, const char* expected_system,
     });
     flags |= 0x4;
     Log("game.submitted", "Validated game submitted to the embedded core.");
-    Log("launch.authorized", "JITARM64 and Metal validated while paused; CPU execution now released.");
+    Log("launch.authorized",
+        (flags & 0x1) != 0
+            ? "JITARM64 and Metal validated while paused; CPU execution now released."
+            : "CachedInterpreter (CIR) and Metal validated while paused; CPU execution now released.");
   }
-  else ShutdownRuntime("strict_launch_gate_failed");
+  else ShutdownRuntime("launch_gate_failed");
   return flags;
 }
 

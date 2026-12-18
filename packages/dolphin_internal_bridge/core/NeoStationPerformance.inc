@@ -265,6 +265,13 @@ char* neostation_dolphin_performance_snapshot(void)
 
     auto& sys = Core::System::GetInstance();
     const auto& perf = sys.GetPerfMetrics();
+    const char* raw_cpu = sys.GetPowerPC().GetCPUName();
+    const bool is_jit_arm64 = raw_cpu != nullptr && std::strcmp(raw_cpu, "JITARM64") == 0;
+    const bool is_cir = raw_cpu != nullptr && std::strcmp(raw_cpu, "Cached Interpreter") == 0;
+    NSString* cpu_core_label = is_jit_arm64
+                                   ? @"JITARM64"
+                                   : (is_cir ? @"CachedInterpreter (CIR)"
+                                             : (raw_cpu ? [NSString stringWithUTF8String:raw_cpu] : @"unknown"));
     const int ra_err = g_achievement_login_error.load(std::memory_order_relaxed) != 0
                            ? g_achievement_login_error.load(std::memory_order_relaxed)
                            : g_achievement_load_error.load(std::memory_order_relaxed);
@@ -283,6 +290,9 @@ char* neostation_dolphin_performance_snapshot(void)
       @"metalFxUpscalingActive": @(metalfx_upscaling),
       @"metalFxFrameGenActive": @(frame_gen_active),
       @"metalApi": neostation_dolphin_is_metal4_active() ? @"Metal4" : @"Metal3",
+      @"cpuCore": cpu_core_label ?: @"unknown",
+      @"jitActive": @(is_jit_arm64),
+      @"cirActive": @(is_cir),
       @"dualCore": @(sys.IsDualCoreMode()),
       @"raEnabled": @(g_achievement_configuration.enabled),
       @"raGameLoaded": @(g_achievement_game_loaded_cached.load(std::memory_order_relaxed)),

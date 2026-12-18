@@ -44,6 +44,11 @@ class DolphinLaunchReport {
   final String? errorCode;
   final String logPath;
   final Map<String, bool> gates;
+  final String? cpuCore;
+
+  bool get jitActive => gates['jitArm64Initialized'] == true;
+  bool get cachedInterpreterActive =>
+      gates['cachedInterpreterInitialized'] == true;
 
   const DolphinLaunchReport({
     required this.ready,
@@ -52,6 +57,7 @@ class DolphinLaunchReport {
     required this.gates,
     this.failedStage,
     this.errorCode,
+    this.cpuCore,
   });
 }
 
@@ -644,23 +650,14 @@ class DolphinInternalV2Service {
     final marker = File(
       path.join(root.path, 'CrashMarkers', 'active-session.json'),
     );
+    var allowJitAttempt = pairing != null;
     if (pairing == null) {
       await _appendLogTo(
         logPath,
-        'stikjit.pairing_missing',
-        'No readable pairing file was found.',
+        'stikjit.pairing_missing_fallback_cir',
+        'No readable pairing file was found; continuing with CachedInterpreter (CIR) fallback.',
       );
-      return DolphinLaunchReport(
-        ready: false,
-        message:
-            'Import a pairing file in RewindBox before launching Dolphin.',
-        failedStage: 'stikjit.pairing_missing',
-        logPath: logPath,
-        gates: _emptyGates(),
-      );
-    }
-
-    if (Platform.isIOS) {
+    } else if (Platform.isIOS) {
       try {
         final route = await LocalDevVpnRouteService.ensureReachable();
         await _appendLogTo(
@@ -675,19 +672,12 @@ class DolphinInternalV2Service {
           },
         );
       } on LocalDevVpnRouteException catch (error) {
+        allowJitAttempt = false;
         await _appendLogTo(
           logPath,
-          'stikjit.localdevvpn_route_failed',
-          error.message,
+          'stikjit.localdevvpn_route_unavailable_fallback_cir',
+          'LocalDevVPN is unavailable (${error.message}); continuing with CachedInterpreter (CIR) fallback.',
           {'code': error.code},
-        );
-        return DolphinLaunchReport(
-          ready: false,
-          message: error.message,
-          failedStage: 'stikjit.localdevvpn_route_failed',
-          errorCode: error.code,
-          logPath: logPath,
-          gates: _emptyGates(),
         );
       }
     }
@@ -733,7 +723,8 @@ class DolphinInternalV2Service {
           'userDirectory': path.join(root.path, 'User'),
           'systemDirectory': systemDirectory,
           'logPath': logPath,
-          'pairingFilePath': pairing.path,
+          'pairingFilePath': pairing?.path ?? '',
+          'allowJitAttempt': allowJitAttempt,
           'raSessionId': raLaunch['raSessionId'],
         },
       );
@@ -746,12 +737,29 @@ class DolphinInternalV2Service {
         'executableMemoryValidated':
             response['executableMemoryValidated'] == true,
         'jitArm64Initialized': response['jitArm64Initialized'] == true,
+        'cachedInterpreterInitialized':
+            response['cachedInterpreterInitialized'] == true,
         'metalInitialized': response['metalInitialized'] == true,
         'imageAccepted': response['imageAccepted'] == true,
         'gameSubmitted': response['gameSubmitted'] == true,
       };
+      final cpuInitialized =
+          gates['jitArm64Initialized'] == true ||
+          gates['cachedInterpreterInitialized'] == true;
       final ready =
-          response['success'] == true && gates.values.every((gate) => gate);
+          response['success'] == true &&
+          cpuInitialized &&
+          gates['metalInitialized'] == true &&
+          gates['imageAccepted'] == true &&
+          gates['gameSubmitted'] == true;
+      final rawCpuCore = response['cpuCore']?.toString().trim() ?? '';
+      final cpuCore = rawCpuCore.isNotEmpty
+          ? rawCpuCore
+          : (gates['jitArm64Initialized'] == true
+                ? 'JITARM64'
+                : (gates['cachedInterpreterInitialized'] == true
+                      ? 'CachedInterpreter (CIR)'
+                      : null));
       final message =
           response['message']?.toString() ??
           (ready ? 'Dolphin started.' : 'Dolphin launch was refused.');
@@ -764,6 +772,7 @@ class DolphinInternalV2Service {
             'system': system,
             'bootKind': wiiSystemMenu ? 'wiiSystemMenu' : 'game',
             if (!wiiSystemMenu) 'gamePath': normalizedGame,
+            if (cpuCore != null) 'cpuCore': cpuCore,
             'logPath': logPath,
             'authorizedAt': DateTime.now().toUtc().toIso8601String(),
           }),
@@ -777,7 +786,11 @@ class DolphinInternalV2Service {
         logPath,
         ready ? 'launch.ready' : 'launch.refused',
         message,
-        {'gates': gates, 'failedStage': ?failedStage},
+        {
+          'gates': gates,
+          if (cpuCore != null) 'cpuCore': cpuCore,
+          'failedStage': ?failedStage,
+        },
       );
       return DolphinLaunchReport(
         ready: ready,
@@ -785,6 +798,7 @@ class DolphinInternalV2Service {
         failedStage: failedStage,
         logPath: logPath,
         gates: gates,
+        cpuCore: cpuCore,
       );
     } on PlatformException catch (error) {
       await raService.finishLaunch(raLaunch);
@@ -977,6 +991,7 @@ class DolphinInternalV2Service {
     'legacyHandshakeValidated': false,
     'executableMemoryValidated': false,
     'jitArm64Initialized': false,
+    'cachedInterpreterInitialized': false,
     'metalInitialized': false,
     'imageAccepted': false,
     'gameSubmitted': false,

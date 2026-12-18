@@ -187,10 +187,16 @@ bool ReadMetric(NSDictionary* snapshot, NSString* key, double* value) {
   BOOL validSize = ReadMetric(snapshot, @"renderWidth", &width) &&
       ReadMetric(snapshot, @"renderHeight", &height) && width > 0 && height > 0 &&
       width <= 65536 && height <= 65536;
+  NSString* cpuBadge = @"";
+  if ([snapshot[@"jitActive"] boolValue]) {
+    cpuBadge = @" · JIT";
+  } else if ([snapshot[@"cirActive"] boolValue]) {
+    cpuBadge = @" · CIR";
+  }
   self.resolutionLabel.text = validSize ?
-      [NSString stringWithFormat:@"%@: %.0f × %.0f",
-          [self label:@"resolution" fallback:@"Internal resolution"], width, height] :
-      [NSString stringWithFormat:@"%@: —", [self label:@"resolution" fallback:@"Internal resolution"]];
+      [NSString stringWithFormat:@"%@: %.0f × %.0f%@",
+          [self label:@"resolution" fallback:@"Internal resolution"], width, height, cpuBadge] :
+      [NSString stringWithFormat:@"%@: —%@", [self label:@"resolution" fallback:@"Internal resolution"], cpuBadge];
 
   [self updateHealthLabel:snapshot];
 
