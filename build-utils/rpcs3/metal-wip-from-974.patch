@@ -1,0 +1,243 @@
+diff --git a/rpcs3/Emu/CPU/JITCacheCompatibility.cmake b/rpcs3/Emu/CPU/JITCacheCompatibility.cmake
+index caa4194..00a4138 100644
+--- a/rpcs3/Emu/CPU/JITCacheCompatibility.cmake
++++ b/rpcs3/Emu/CPU/JITCacheCompatibility.cmake
+@@ -244,6 +244,15 @@ function(neostation_codegen_compatible_hash source actual output)
+            actual STREQUAL "cbaac5067bbf1626eea9f9884bc7aef203450a5ed8b673bb83b9020e58c0c068")
+         set(${output} "b9bc0cfeaeaac3a913e41e7890c7e14b758bd52efebdf56acdea343d9c12a1f4" PARENT_SCOPE)
+     # End of Core 974 alias.
++    # Core 975, SPUThread.cpp, host body only: ios_noop_poll_wait() extends the bounded WFE pre-wait from
++    # 12 us to 32 us on reservation_acquire(addr) when !idle before falling back to Mach kernel timed sleep.
++    # process_mfc_cmd() keeps its bytes. No emitter, helper signature, SPU layout (SPUThread.h unchanged) or
++    # relocation target changes: the objects call the same host functions. Preserve the delivered effective
++    # hash for this exact reviewed snapshot only.
++    elseif(source STREQUAL "Cell/SPUThread.cpp" AND
++           actual STREQUAL "21b8249c64c7fc9ce2c58d92ccfa05ceb75c6cbdb3f82b1e38b80868e50a4cb9")
++        set(${output} "b9bc0cfeaeaac3a913e41e7890c7e14b758bd52efebdf56acdea343d9c12a1f4" PARENT_SCOPE)
++    # End of Core 975 alias.
+     # Core 935, SPULLVMRecompiler.cpp (RPCS3 965f4f58): compile() clears the list of function names the ARM64 frame
+     # pass has visited before each program, as the constructor already did once. A function compiled for the first
+     # time by its compiler gets the same passes on the same IR; only a second compilation of the same name by the
+diff --git a/rpcs3/Emu/Cell/SPUThread.cpp b/rpcs3/Emu/Cell/SPUThread.cpp
+index 7fa2c6f..9c4c634 100644
+--- a/rpcs3/Emu/Cell/SPUThread.cpp
++++ b/rpcs3/Emu/Cell/SPUThread.cpp
+@@ -710,7 +710,7 @@ static void ios_noop_poll_wait(spu_thread& spu, u32 addr, u64 rtime, bool own_pu
+ 
+ 	if (t_ios_poll_idle.waits() < rpcs3::ios::spu_poll_idle::idle_waits && rpcs3::ios::thermal::event_waits())
+ 	{
+-		static const u64 s_wfe_prewait_ticks = utils::get_tsc_freq() * 12 / 1'000'000;
++		static const u64 s_wfe_prewait_ticks = utils::get_tsc_freq() * 32 / 1'000'000;
+ 		const u64 wfe_deadline = utils::get_tsc() + s_wfe_prewait_ticks;
+ 		const void* const ios_res_word = &vm::reservation_acquire(addr).raw();
+ 		do
+diff --git a/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
+index d2b548d..d27997e 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
++++ b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
+@@ -1255,12 +1255,10 @@ namespace mtl
+ 				}
+ 
+ 				MTLCompileOptions* compile = [[MTLCompileOptions alloc] init];
+-				// Core 971: always keep IEEE-safe mathMode so min/max/clamp/saturate never propagate NaN/Inf into HDR bloom
+-				// targets (GTA V snow/muzzle-flash 16x16 black/yellow blocks on Apple AGX under MTLMathModeFast).
++				// Core 971 + Core 975: always keep IEEE-safe mathMode and precise transcendental functions so
++				// fast SFU pow/exp2/log2/rsqrt/divide never emit NaN/Inf into HDR bloom targets on Apple AGX.
+ 				compile.mathMode = MTLMathModeSafe;
+-				compile.mathFloatingPointFunctions = options.fast_math
+-					? MTLMathFloatingPointFunctionsFast
+-					: MTLMathFloatingPointFunctionsPrecise;
++				compile.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
+ 				compile.preserveInvariance = options.preserve_invariance;
+ 
+ 				MTL4LibraryDescriptor* desc = [[MTL4LibraryDescriptor alloc] init];
+diff --git a/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
+index ac73364..0ce358e 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
+@@ -430,6 +430,15 @@ void MTLFragmentDecompilerThread::insertGlobalFunctions(std::stringstream &OS)
+ 		"#define TEX_PARAM(index) texture_parameters_##index\n\n";
+ 
+ 	glsl::insert_glsl_legacy_function(OS, m_shader_props);
++
++	// Core 975: sanitize fragment outputs against NaN/Inf and FP16 overflow (> 65504.0 -> +Inf in RGBA16Float).
++	OS <<
++		"\nvec4 _mtl_sanitize_color(vec4 v)\n"
++		"{\n"
++		"	v = mix(v, vec4(0.0), isnan(v));\n"
++		"	v = mix(v, vec4(0.0), isinf(v));\n"
++		"	return clamp(v, vec4(-65504.0), vec4(65504.0));\n"
++		"}\n\n";
+ }
+ 
+ void MTLFragmentDecompilerThread::insertMainStart(std::stringstream & OS)
+@@ -563,7 +572,9 @@ void MTLFragmentDecompilerThread::insertMainEnd(std::stringstream & OS)
+ 			"	gl_FragDepth = gl_FragCoord.z;\n\n";
+ 	}
+ 
++	OS << "\t// MTL_SANITIZE_PRE_ROP\n";
+ 	glsl::insert_rop(OS, m_shader_props);
++	OS << "\t// MTL_SANITIZE_POST_ROP\n";
+ 
+ 	if (m_prog.ctrl & CELL_GCM_SHADER_CONTROL_DEPTH_EXPORT)
+ 	{
+@@ -614,6 +625,40 @@ namespace mtl
+ 		decompiler.device_props.has_low_precision_rounding = caps.low_precision_rounding;
+ 		decompiler.Task();
+ 
++		// Core 975: inject output sanitization for non-bitpack color shaders to prevent 16x16 NaN/Inf bloom blocks.
++		const bool has_bitpack = (source.find("uintBitsToFloat(") != std::string::npos);
++		std::string pre_rop;
++		std::string post_rop;
++		if (!has_bitpack && prog.mrt_buffers_count >= 1)
++		{
++			const bool float_type = (prog.ctrl & CELL_GCM_SHADER_CONTROL_32_BITS_EXPORTS) || !decompiler.device_props.has_native_half_support;
++			const std::string half4_type = glsl::getHalfTypeNameImpl(4);
++			for (u32 i = 0; i < prog.mrt_buffers_count && i < 4; ++i)
++			{
++				if (output_color_masks[i] == 0)
++				{
++					continue;
++				}
++				if (float_type)
++				{
++					pre_rop += fmt::format("\tcol%u = _mtl_sanitize_color(col%u);\n", i, i);
++				}
++				else
++				{
++					pre_rop += fmt::format("\tcol%u = %s(_mtl_sanitize_color(vec4(col%u)));\n", i, half4_type, i);
++				}
++				post_rop += fmt::format("\tocol%u = _mtl_sanitize_color(ocol%u);\n", i, i);
++			}
++		}
++		if (const usz pos = source.find("\t// MTL_SANITIZE_PRE_ROP\n"); pos != std::string::npos)
++		{
++			source.replace(pos, sizeof("\t// MTL_SANITIZE_PRE_ROP\n") - 1, pre_rop);
++		}
++		if (const usz pos = source.find("\t// MTL_SANITIZE_POST_ROP\n"); pos != std::string::npos)
++		{
++			source.replace(pos, sizeof("\t// MTL_SANITIZE_POST_ROP\n") - 1, post_rop);
++		}
++
+ 		constant_offsets = std::move(decompiler.properties.constant_offsets);
+ 		glsl_source = std::move(source);
+ 
+diff --git a/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h b/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
+index 63829f1..22bc579 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
++++ b/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
+@@ -44,7 +44,7 @@ namespace mtl::pipeline_cache
+ 	// -----------------------------------------------------------------------------------------------------------------
+ 	// Archive identity
+ 
+-	constexpr u32 archive_format_version = 2;  // bump to reject every archive written before
++	constexpr u32 archive_format_version = 3;  // bump to reject every archive written before
+ 	constexpr std::string_view archive_prefix = "pipelines-";
+ 	// A Metal binary archive keeps the metallib extension Metal's archives use; a temporary file keeps the final
+ 	// extension too (".partial" before it), in case the serializer or the loader goes by the extension.
+diff --git a/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
+index 1204398..3bef3d6 100644
+--- a/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
++++ b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
+@@ -98,7 +98,7 @@ namespace
+ 		a.device = "Apple A17 Pro GPU";
+ 		a.system = "Version 26.1 (Build 23B85)";
+ 		check(a.version == archive_format_version, "the identity carries the archive format version");
+-		check(identity_text(a) == "RPCS3 Metal 4 pipeline archive\nversion=2\ndevice=Apple A17 Pro GPU\nsystem=Version 26.1 (Build 23B85)\n",
++		check(identity_text(a) == "RPCS3 Metal 4 pipeline archive\nversion=3\ndevice=Apple A17 Pro GPU\nsystem=Version 26.1 (Build 23B85)\n",
+ 			"sidecar text: one field per line");
+ 
+ 		const std::string base = archive_base_name(a);
+diff --git a/rpcs3/ios/IOSThermalGovernor955.h b/rpcs3/ios/IOSThermalGovernor955.h
+index 8e9da7a..305f752 100644
+--- a/rpcs3/ios/IOSThermalGovernor955.h
++++ b/rpcs3/ios/IOSThermalGovernor955.h
+@@ -357,11 +357,11 @@ namespace rpcs3::ios::thermal_governor955
+ 			{
+ 				target = max_proactive_tier;
+ 			}
+-			else if (spu_cores >= 2.10 && process_cores >= 3.30 && (p_cores >= 1.55 || m_tier >= max_proactive_tier || thermal_state >= 1))
++			else if (spu_cores >= 2.20 && process_cores >= 3.40 && (p_cores >= 1.75 || m_tier >= max_proactive_tier))
+ 			{
+ 				target = max_proactive_tier;
+ 			}
+-			else if (spu_cores >= tier1_spu_cores && process_cores >= tier1_proc_cores && (p_cores >= 1.40 || m_tier >= 1u || thermal_state >= 1))
++			else if (spu_cores >= tier1_spu_cores && process_cores >= tier1_proc_cores && (p_cores >= 1.60 || m_tier >= 1u))
+ 			{
+ 				target = 1u;
+ 			}
+@@ -447,7 +447,7 @@ namespace rpcs3::ios::thermal_governor955
+ 	{
+ 		std::uint64_t mach_tid = 0;
+ 		std::uint32_t seen_home_epoch = 0;
+-		std::uint8_t applied_ecore = 0; // 0=home QoS, 1=UTILITY E-core
++		std::uint8_t applied_ecore = 0; // 0=home QoS, 1=DEFAULT(-8) tier 1-2, 2=UTILITY(0) tier 3 critical
+ 	};
+ 	static_assert(alignof(tls_spu_qos_state) <= 8, "tls_spu_qos_state must stay <= 8B aligned");
+ 	static_assert(std::is_trivially_destructible_v<tls_spu_qos_state>, "tls_spu_qos_state must be trivially destructible");
+@@ -510,7 +510,7 @@ namespace rpcs3::ios::thermal_governor955
+ 		std::uint8_t want_ecore = 0u;
+ 		if (tier >= 3u)
+ 		{
+-			want_ecore = 1u;
++			want_ecore = 2u; // QOS_CLASS_UTILITY strictly for critical thermal_state >= 3
+ 		}
+ 		else if (tier != 0u)
+ 		{
+@@ -524,16 +524,16 @@ namespace rpcs3::ios::thermal_governor955
+ 			}
+ 		}
+ 
+-		// Hand off UTILITY seamlessly when light_load turns off while thermal governor still wants E-core.
+-		if (ll_want == 0u && light_load::t_class.applied != 0u && want_ecore != 0u) [[unlikely]]
++		// Hand off UTILITY seamlessly only when both sides use QOS_CLASS_UTILITY (tier >= 3, want_ecore == 2).
++		if (ll_want == 0u && light_load::t_class.applied != 0u && want_ecore == 2u) [[unlikely]]
+ 		{
+ 			light_load::t_class.applied = 0u;
+-			t_spu_qos.applied_ecore = 1u;
++			t_spu_qos.applied_ecore = 2u;
+ 			return;
+ 		}
+ 
+-		// Hand off UTILITY seamlessly when light_load turns on while thermal governor already set E-core.
+-		if (ll_want != 0u && light_load::t_class.applied == 0u && t_spu_qos.applied_ecore != 0u) [[unlikely]]
++		// Hand off UTILITY seamlessly when light_load turns on while thermal governor already set UTILITY.
++		if (ll_want != 0u && light_load::t_class.applied == 0u && t_spu_qos.applied_ecore == 2u) [[unlikely]]
+ 		{
+ 			t_spu_qos.applied_ecore = 0u;
+ 			light_load::t_class.applied = ll_want;
+@@ -557,10 +557,14 @@ namespace rpcs3::ios::thermal_governor955
+ 		}
+ 		t_spu_qos.applied_ecore = want_ecore;
+ #if defined(__APPLE__)
+-		const int err = want_ecore
++		// Core 975: use QOS_CLASS_DEFAULT (-8) for proactive tiers 1-2 to prevent XNU's ~50 ms UTILITY
++		// thermal duty-cycler from preempting SPUs holding vm::writer_lock (43-53 ms PPU stalls in Seg 11).
++		const int err = (want_ecore == 2u)
+ 			? pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0)
+-			: pthread_set_qos_class_self_np(
+-				static_cast<qos_class_t>(light_load::t_class.home_qos), light_load::t_class.home_relative);
++			: (want_ecore == 1u)
++				? pthread_set_qos_class_self_np(QOS_CLASS_DEFAULT, -8)
++				: pthread_set_qos_class_self_np(
++					static_cast<qos_class_t>(light_load::t_class.home_qos), light_load::t_class.home_relative);
+ 		(err ? spu_qos_failures : spu_qos_changes).fetch_add(1, std::memory_order_relaxed);
+ #endif
+ 	}
+diff --git a/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp b/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp
+index a87bf8e..cf9c545 100644
+--- a/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp
++++ b/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp
+@@ -387,7 +387,11 @@ void resolve_experimental_policy() noexcept
+ 	// REWINDBOX_PPU_WAIT_FLOOR_943 (ios/IOSPpuWaitFloor943.h): read by the PPU threads at each lv2 timed wait.
+ 	// Promoted to every title: only repeated identical timed-out polling waits are stretched; first waits and signalled
+ 	// wakes are unchanged; Disabled still restores upstream.
+-	resolved.ppu_wait_floor = resolve_mode(g_cfg.ios_experimental.ppu_wait_floor, true);
++	// Core 975: Segment 11 (IPA 948, BLES01807) proved PPUWAITFLOOR943 stretched 928-7,008 short 30-43 us
++	// sys_timer_usleep waits/5s by 4x (+450-891 ms/5s artificial PPU stall). Exclude GTA V from Automatic
++	// (same pattern as mvk_encode_lowered above); BO2/GOW3/other titles keep Automatic=on and manual Enabled still works.
++	resolved.ppu_wait_floor = resolve_mode(g_cfg.ios_experimental.ppu_wait_floor,
++		!rpcs3::ios::title_levers::is_gta_v_title(title_id));
+ 	rpcs3::ios::ppu_wait_floor943::enabled.store(resolved.ppu_wait_floor, std::memory_order_relaxed);
+ 	// REWINDBOX_WAITING_SUSPEND_944 (ios/IOSWaitingSuspend944.h): read by lv2_obj::awake_unlocked at each suspension.
+ 	// Promoted to every title: title-independent cpu_flag::wait invariant (GTA V IPA 869: 968 ms/5s blocked on
