@@ -12390,6 +12390,702 @@ def patch_ios_upstream_compat(root: Path) -> None:
               'poison only written JIT prefix on iOS Shutdown before returning arena to lwmem')
 
 
+def patch_cached_interpreter_cir(root: Path) -> None:
+    """Integrate Provenance-Emu/iCube's proven optimized Cached Interpreter (CIR, GPL-2.0-or-later).
+
+    Source provenance: https://github.com/Provenance-Emu/iCube (commit 13cb37e214e45c55b57bff1a7c40be30e5218716),
+    Copyright Dolphin Emulator Project & Provenance-Emu / iCube contributors (Joseph Mattiello et al.).
+    Includes direct-threaded tail-call record chaining, specialized ops, micro-op fusion/pairs,
+    BAT-table direct-pointer load/store (no fastmem arena needed on stock iOS without JIT),
+    static & dynamic block linking, branchless PerformanceMonitor, Memcheck fast-path, and
+    ARM64 NEON paired-single math (PsNeon). Excludes the experimental CachedInterpreterIR (CPUCore 6)
+    prototype and keeps JITARM64 + Metal 4 untouched.
+    """
+    def patch(path: Path, old: str, new: str, description: str) -> None:
+        if new in path.read_text(encoding='utf-8'):
+            return
+        replace_once(path, old, new, description)
+
+    core_dir = Path(__file__).resolve().parents[1] / 'packages/dolphin_internal_bridge/core'
+
+    # 1. Materialize adapted iCube CIR & PsNeon sources into upstream Dolphin source tree.
+    cir_payloads = (
+        ('iCubeCachedInterpreter.h.inc', 'Source/Core/Core/PowerPC/CachedInterpreter/CachedInterpreter.h'),
+        ('iCubeCachedInterpreter.cpp.inc', 'Source/Core/Core/PowerPC/CachedInterpreter/CachedInterpreter.cpp'),
+        ('iCubeCachedInterpreterBlockCache.h.inc',
+         'Source/Core/Core/PowerPC/CachedInterpreter/CachedInterpreterBlockCache.h'),
+        ('iCubeCachedInterpreterBlockCache.cpp.inc',
+         'Source/Core/Core/PowerPC/CachedInterpreter/CachedInterpreterBlockCache.cpp'),
+        ('iCubeCachedInterpreterEmitter.h.inc',
+         'Source/Core/Core/PowerPC/CachedInterpreter/CachedInterpreterEmitter.h'),
+        ('iCubeCachedInterpreterEmitter.cpp.inc',
+         'Source/Core/Core/PowerPC/CachedInterpreter/CachedInterpreterEmitter.cpp'),
+        ('iCubeCachedInterpreter_Disassembler.cpp.inc',
+         'Source/Core/Core/PowerPC/CachedInterpreter/CachedInterpreter_Disassembler.cpp'),
+        ('iCubeInterpreter_Paired.cpp.inc',
+         'Source/Core/Core/PowerPC/Interpreter/Interpreter_Paired.cpp'),
+    )
+    for inc_name, rel_dst in cir_payloads:
+        src = core_dir / inc_name
+        if not src.is_file():
+            raise SystemExit(f'Missing iCube CIR source payload: {src}')
+        dst = root / rel_dst
+        if not dst.is_file():
+            raise SystemExit(f'Missing expected upstream Dolphin CIR target: {dst}')
+        dst.write_bytes(src.read_bytes())
+
+    # 2. MainSettings.h / MainSettings.cpp: Provenance-Emu/iCube CIR configuration keys
+    #    with iCube's proven shipping defaults (no experimental MAIN_CIR_IR_* keys).
+    main_settings_h = root / 'Source/Core/Core/Config/MainSettings.h'
+    patch(
+        main_settings_h,
+        'bool AreCheatsEnabled();\nbool IsDebuggingEnabled();\n}  // namespace Config',
+        'bool AreCheatsEnabled();\nbool IsDebuggingEnabled();\n\n'
+        '// Provenance-Emu/iCube optimized Cached Interpreter (CIR) settings (GPL-2.0-or-later).\n'
+        'extern const Info<bool> MAIN_CACHED_INTERPRETER_PREFETCH;\n'
+        'extern const Info<bool> MAIN_FAST_FORWARD_CTR_IDLE;\n'
+        'extern const Info<bool> MAIN_RELAXED_IDLE_DETECTION;\n'
+        'extern const Info<bool> MAIN_CIR_SKIP_PERF_MONITOR;\n'
+        'extern const Info<bool> MAIN_CIR_SPECIALIZED_OPS;\n'
+        'extern const Info<bool> MAIN_CIR_SPECIALIZED_OPS_VALIDATE;\n'
+        'extern const Info<int> MAIN_CIR_TAPE_PREFETCH_DIST;\n'
+        'extern const Info<int> MAIN_CIR_TAPE_THRASH_STRIDE;\n'
+        'extern const Info<bool> MAIN_CIR_SPECIALIZED_FP_LS;\n'
+        'extern const Info<bool> MAIN_CIR_SPECIALIZED_PSQ;\n'
+        'extern const Info<bool> MAIN_CIR_SPECIALIZED_FP_ARITH;\n'
+        'extern const Info<bool> MAIN_CIR_SPECIALIZED_FP_ARITH_VALIDATE;\n'
+        'extern const Info<bool> MAIN_CIR_BLOCK_LINKING;\n'
+        'extern const Info<bool> MAIN_CIR_BLOCK_LINKING_VALIDATE;\n'
+        'extern const Info<bool> MAIN_CIR_DYN_LINKING;\n'
+        'extern const Info<bool> MAIN_CIR_MEM_MICROOPS;\n'
+        'extern const Info<bool> MAIN_CIR_RECORD_CHAINING;\n'
+        'extern const Info<bool> MAIN_CIR_LONG_BLOCKS;\n'
+        'extern const Info<bool> MAIN_CIR_MICRO_PAIRS;\n'
+        'extern const Info<bool> MAIN_CIR_DYN_TARGET_CACHE;\n'
+        'extern const Info<bool> MAIN_CIR_GP_COPY_FUSION;\n'
+        'extern const Info<bool> MAIN_CIR_PIC_LOADSTORE;\n'
+        'extern const Info<bool> MAIN_CIR_MICROOP_FUSION;\n'
+        'extern const Info<bool> MAIN_CIR_MICROOP_FUSION_VALIDATE;\n'
+        'extern const Info<bool> MAIN_CIR_TAIL_LINK;\n'
+        'extern const Info<bool> MAIN_CIR_PROFILE;\n'
+        'extern const Info<bool> MAIN_CIR_DEAD_FLAG_ELIM;\n'
+        'extern const Info<bool> MAIN_CIR_DEAD_FLAG_ELIM_VALIDATE;\n'
+        'extern const Info<bool> MAIN_CIR_DEAD_FPRF_ELIM;\n'
+        'extern const Info<bool> MAIN_CIR_DEAD_FPRF_ELIM_VALIDATE;\n'
+        'extern const Info<bool> MAIN_CIR_PSQ_FASTPATH;\n'
+        'extern const Info<bool> MAIN_CIR_PSQ_FASTPATH_VALIDATE;\n'
+        'extern const Info<bool> MAIN_CIR_CACHE_LOOP_FF;\n'
+        'extern const Info<bool> MAIN_CIR_CACHE_LOOP_FF_VALIDATE;\n'
+        'extern const Info<bool> MAIN_CIR_STORE_LOOP_FF;\n'
+        'extern const Info<bool> MAIN_CIR_STORE_LOOP_FF_VALIDATE;\n'
+        'extern const Info<bool> MAIN_CIR_PS_NEON;\n'
+        'extern const Info<bool> MAIN_CIR_PS_NEON_VALIDATE;\n'
+        '}  // namespace Config',
+        'declare iCube CIR config keys in MainSettings.h',
+    )
+
+    main_settings_cpp = root / 'Source/Core/Core/Config/MainSettings.cpp'
+    patch(
+        main_settings_cpp,
+        'bool IsDebuggingEnabled()\n'
+        '{\n'
+        '  return Config::Get(::Config::MAIN_ENABLE_DEBUGGING) &&\n'
+        '         !AchievementManager::GetInstance().IsHardcoreModeActive();\n'
+        '}\n\n'
+        '}  // namespace Config',
+        'bool IsDebuggingEnabled()\n'
+        '{\n'
+        '  return Config::Get(::Config::MAIN_ENABLE_DEBUGGING) &&\n'
+        '         !AchievementManager::GetInstance().IsHardcoreModeActive();\n'
+        '}\n\n'
+        '// Provenance-Emu/iCube optimized Cached Interpreter (CIR) defaults (GPL-2.0-or-later).\n'
+        'const Info<bool> MAIN_CACHED_INTERPRETER_PREFETCH{{System::Main, "Core", "CachedInterpreterPrefetch"}, false};\n'
+        'const Info<bool> MAIN_FAST_FORWARD_CTR_IDLE{{System::Main, "Core", "FastForwardCtrIdle"}, true};\n'
+        'const Info<bool> MAIN_RELAXED_IDLE_DETECTION{{System::Main, "Core", "RelaxedIdleDetection"}, true};\n'
+        'const Info<bool> MAIN_CIR_SKIP_PERF_MONITOR{{System::Main, "Core", "CIRSkipPerfMonitor"}, false};\n'
+        'const Info<bool> MAIN_CIR_SPECIALIZED_OPS{{System::Main, "Core", "CIRSpecializedOps"}, true};\n'
+        'const Info<bool> MAIN_CIR_SPECIALIZED_OPS_VALIDATE{{System::Main, "Core", "CIRSpecializedOpsValidate"}, false};\n'
+        'const Info<int> MAIN_CIR_TAPE_PREFETCH_DIST{{System::Main, "Core", "CIRTapePrefetchDist"}, 0};\n'
+        'const Info<int> MAIN_CIR_TAPE_THRASH_STRIDE{{System::Main, "Core", "CIRTapeThrashStride"}, 0};\n'
+        'const Info<bool> MAIN_CIR_SPECIALIZED_FP_LS{{System::Main, "Core", "CIRSpecializedFpLs"}, false};\n'
+        'const Info<bool> MAIN_CIR_SPECIALIZED_PSQ{{System::Main, "Core", "CIRSpecializedPsq"}, false};\n'
+        'const Info<bool> MAIN_CIR_SPECIALIZED_FP_ARITH{{System::Main, "Core", "CIRSpecializedFpArith"}, false};\n'
+        'const Info<bool> MAIN_CIR_SPECIALIZED_FP_ARITH_VALIDATE{{System::Main, "Core", "CIRSpecializedFpArithValidate"}, false};\n'
+        'const Info<bool> MAIN_CIR_BLOCK_LINKING{{System::Main, "Core", "CIRBlockLinking"}, true};\n'
+        'const Info<bool> MAIN_CIR_BLOCK_LINKING_VALIDATE{{System::Main, "Core", "CIRBlockLinkingValidate"}, false};\n'
+        'const Info<bool> MAIN_CIR_DYN_LINKING{{System::Main, "Core", "CIRDynLinking"}, true};\n'
+        'const Info<bool> MAIN_CIR_MEM_MICROOPS{{System::Main, "Core", "CIRMemMicroOps"}, true};\n'
+        'const Info<bool> MAIN_CIR_RECORD_CHAINING{{System::Main, "Core", "CIRRecordChaining"}, true};\n'
+        'const Info<bool> MAIN_CIR_LONG_BLOCKS{{System::Main, "Core", "CIRLongBlocks"}, true};\n'
+        'const Info<bool> MAIN_CIR_MICRO_PAIRS{{System::Main, "Core", "CIRMicroPairs"}, true};\n'
+        'const Info<bool> MAIN_CIR_DYN_TARGET_CACHE{{System::Main, "Core", "CIRDynTargetCache"}, false};\n'
+        'const Info<bool> MAIN_CIR_GP_COPY_FUSION{{System::Main, "Core", "CIRGatherPipeCopyFusion"}, false};\n'
+        'const Info<bool> MAIN_CIR_PIC_LOADSTORE{{System::Main, "Core", "CIRPICLoadStore"}, true};\n'
+        'const Info<bool> MAIN_CIR_MICROOP_FUSION{{System::Main, "Core", "CIRMicroOpFusion"}, true};\n'
+        'const Info<bool> MAIN_CIR_MICROOP_FUSION_VALIDATE{{System::Main, "Core", "CIRMicroOpFusionValidate"}, false};\n'
+        'const Info<bool> MAIN_CIR_TAIL_LINK{{System::Main, "Core", "CIRTailLink"}, false};\n'
+        'const Info<bool> MAIN_CIR_PROFILE{{System::Main, "Core", "CIRProfile"}, false};\n'
+        'const Info<bool> MAIN_CIR_DEAD_FLAG_ELIM{{System::Main, "Core", "CIRDeadFlagElim"}, false};\n'
+        'const Info<bool> MAIN_CIR_DEAD_FLAG_ELIM_VALIDATE{{System::Main, "Core", "CIRDeadFlagElimValidate"}, false};\n'
+        'const Info<bool> MAIN_CIR_DEAD_FPRF_ELIM{{System::Main, "Core", "CIRDeadFprfElim"}, false};\n'
+        'const Info<bool> MAIN_CIR_DEAD_FPRF_ELIM_VALIDATE{{System::Main, "Core", "CIRDeadFprfElimValidate"}, false};\n'
+        'const Info<bool> MAIN_CIR_PSQ_FASTPATH{{System::Main, "Core", "CIRPsqFastPath"}, false};\n'
+        'const Info<bool> MAIN_CIR_PSQ_FASTPATH_VALIDATE{{System::Main, "Core", "CIRPsqFastPathValidate"}, false};\n'
+        'const Info<bool> MAIN_CIR_CACHE_LOOP_FF{{System::Main, "Core", "CIRCacheLoopFF"}, false};\n'
+        'const Info<bool> MAIN_CIR_CACHE_LOOP_FF_VALIDATE{{System::Main, "Core", "CIRCacheLoopFFValidate"}, false};\n'
+        'const Info<bool> MAIN_CIR_STORE_LOOP_FF{{System::Main, "Core", "CIRStoreLoopFF"}, false};\n'
+        'const Info<bool> MAIN_CIR_STORE_LOOP_FF_VALIDATE{{System::Main, "Core", "CIRStoreLoopFFValidate"}, false};\n'
+        'const Info<bool> MAIN_CIR_PS_NEON{{System::Main, "Core", "CIRPsNeon"}, true};\n'
+        'const Info<bool> MAIN_CIR_PS_NEON_VALIDATE{{System::Main, "Core", "CIRPsNeonValidate"}, false};\n'
+        '}  // namespace Config',
+        'define iCube CIR config keys in MainSettings.cpp',
+    )
+
+    # 3. PowerPC.h / PowerPC.cpp: branchless inline UpdatePerformanceMonitor + PerformanceMonitorActive,
+    #    dead-FPRF elimination hint, and psq FLOAT fast-path toggles (no CachedInterpreterIR enum).
+    ppc_h = root / 'Source/Core/Core/PowerPC/PowerPC.h'
+    patch(
+        ppc_h,
+        'void UpdatePerformanceMonitor(u32 cycles, u32 num_load_stores, u32 num_fp_inst,\n'
+        '                              PowerPCState& ppc_state);',
+        '// Adapted from Provenance-Emu/iCube (GPL-2.0-or-later): branchless inline performance monitor.\n'
+        'inline void UpdatePerformanceMonitor(u32 cycles, u32 num_load_stores, u32 num_fp_inst,\n'
+        '                                     PowerPCState& ppc_state)\n'
+        '{\n'
+        '  const u32 mmcr0 = ppc_state.spr[SPR_MMCR0];\n'
+        '  const u32 mmcr1 = ppc_state.spr[SPR_MMCR1];\n'
+        '  const u32 pmc2sel = mmcr0 & 0x3f;          // BitField<0, 6>\n'
+        '  const u32 pmc1sel = (mmcr0 >> 6) & 0x7f;   // BitField<6, 7>\n'
+        '  const u32 pmc4sel = (mmcr1 >> 22) & 0x1f;  // BitField<22, 5>\n'
+        '  const u32 pmc3sel = (mmcr1 >> 27) & 0x1f;  // BitField<27, 5>\n'
+        '  const auto mask = [](bool cond) { return 0u - static_cast<u32>(cond); };\n'
+        '  ppc_state.spr[SPR_PMC1] += cycles & mask(pmc1sel == 1);\n'
+        '  ppc_state.spr[SPR_PMC2] += (cycles & mask(pmc2sel == 1)) | (num_load_stores & mask(pmc2sel == 11));\n'
+        '  ppc_state.spr[SPR_PMC3] += (cycles & mask(pmc3sel == 1)) | (num_fp_inst & mask(pmc3sel == 11));\n'
+        '  ppc_state.spr[SPR_PMC4] += cycles & mask(pmc4sel == 1);\n'
+        '  const u32 pmc1_int = (mmcr0 >> 15) & 1;  // PMC1INTCONTROL\n'
+        '  const u32 pmcn_int = (mmcr0 >> 14) & 1;  // PMCINTCONTROL\n'
+        '  const u32 overflow =\n'
+        '      ((ppc_state.spr[SPR_PMC1] >> 31) & pmc1_int) |\n'
+        '      (((ppc_state.spr[SPR_PMC2] | ppc_state.spr[SPR_PMC3] | ppc_state.spr[SPR_PMC4]) >> 31) &\n'
+        '       pmcn_int);\n'
+        '  if (overflow) [[unlikely]]\n'
+        '    ppc_state.Exceptions |= EXCEPTION_PERFORMANCE_MONITOR;\n'
+        '}\n\n'
+        'inline bool PerformanceMonitorActive(const PowerPCState& ppc_state)\n'
+        '{\n'
+        '  return ppc_state.spr[SPR_MMCR0] != 0 || ppc_state.spr[SPR_MMCR1] != 0;\n'
+        '}',
+        'inline branchless UpdatePerformanceMonitor and PerformanceMonitorActive in PowerPC.h',
+    )
+    patch(
+        ppc_h,
+        'void RecalculateAllFeatureFlags(PowerPCState& ppc_state);\n\n}  // namespace PowerPC',
+        'void RecalculateAllFeatureFlags(PowerPCState& ppc_state);\n\n'
+        '// Adapted from Provenance-Emu/iCube (GPL-2.0-or-later): CIR dead-FPRF & psq fast-path hooks.\n'
+        '// Free functions/globals keep PowerPCState struct offsets for JitArm64 unchanged.\n'
+        'inline bool g_dead_fprf_elim_hint = false;\n'
+        'inline bool GetDeadFPRFElimHint() { return g_dead_fprf_elim_hint; }\n'
+        'inline void SetDeadFPRFElimHint(bool value) { g_dead_fprf_elim_hint = value; }\n'
+        'bool GetPsqFastpathEnabled();\n'
+        'void SetPsqFastpathEnabled(bool value);\n'
+        'bool GetPsqFastpathValidate();\n'
+        'void SetPsqFastpathValidate(bool value);\n\n'
+        '}  // namespace PowerPC',
+        'add dead-FPRF hint and psq fast-path accessors to PowerPC.h',
+    )
+
+    ppc_cpp = root / 'Source/Core/Core/PowerPC/PowerPC.cpp'
+    patch(
+        ppc_cpp,
+        'void UpdatePerformanceMonitor(u32 cycles, u32 num_load_stores, u32 num_fp_inst,\n'
+        '                              PowerPCState& ppc_state)\n'
+        '{\n'
+        '  switch (MMCR0(ppc_state).PMC1SELECT)\n'
+        '  {\n'
+        '  case 0:  // No change\n'
+        '    break;\n'
+        '  case 1:  // Processor cycles\n'
+        '    ppc_state.spr[SPR_PMC1] += cycles;\n'
+        '    break;\n'
+        '  default:\n'
+        '    break;\n'
+        '  }\n\n'
+        '  switch (MMCR0(ppc_state).PMC2SELECT)\n'
+        '  {\n'
+        '  case 0:  // No change\n'
+        '    break;\n'
+        '  case 1:  // Processor cycles\n'
+        '    ppc_state.spr[SPR_PMC2] += cycles;\n'
+        '    break;\n'
+        '  case 11:  // Number of loads and stores completed\n'
+        '    ppc_state.spr[SPR_PMC2] += num_load_stores;\n'
+        '    break;\n'
+        '  default:\n'
+        '    break;\n'
+        '  }\n\n'
+        '  switch (MMCR1(ppc_state).PMC3SELECT)\n'
+        '  {\n'
+        '  case 0:  // No change\n'
+        '    break;\n'
+        '  case 1:  // Processor cycles\n'
+        '    ppc_state.spr[SPR_PMC3] += cycles;\n'
+        '    break;\n'
+        '  case 11:  // Number of FPU instructions completed\n'
+        '    ppc_state.spr[SPR_PMC3] += num_fp_inst;\n'
+        '    break;\n'
+        '  default:\n'
+        '    break;\n'
+        '  }\n\n'
+        '  switch (MMCR1(ppc_state).PMC4SELECT)\n'
+        '  {\n'
+        '  case 0:  // No change\n'
+        '    break;\n'
+        '  case 1:  // Processor cycles\n'
+        '    ppc_state.spr[SPR_PMC4] += cycles;\n'
+        '    break;\n'
+        '  default:\n'
+        '    break;\n'
+        '  }\n\n'
+        '  if ((MMCR0(ppc_state).PMC1INTCONTROL && (ppc_state.spr[SPR_PMC1] & 0x80000000) != 0) ||\n'
+        '      (MMCR0(ppc_state).PMCINTCONTROL && (ppc_state.spr[SPR_PMC2] & 0x80000000) != 0) ||\n'
+        '      (MMCR0(ppc_state).PMCINTCONTROL && (ppc_state.spr[SPR_PMC3] & 0x80000000) != 0) ||\n'
+        '      (MMCR0(ppc_state).PMCINTCONTROL && (ppc_state.spr[SPR_PMC4] & 0x80000000) != 0))\n'
+        '  {\n'
+        '    ppc_state.Exceptions |= EXCEPTION_PERFORMANCE_MONITOR;\n'
+        '  }\n'
+        '}',
+        '// UpdatePerformanceMonitor moved inline to PowerPC.h (adapted from Provenance-Emu/iCube).',
+        'remove out-of-line UpdatePerformanceMonitor definition in PowerPC.cpp',
+    )
+    patch(
+        ppc_cpp,
+        'void PowerPCState::UpdateFPRFDouble(double dvalue)\n'
+        '{\n'
+        '  fpscr.FPRF = Common::ClassifyDouble(dvalue);\n'
+        '}\n\n'
+        'void PowerPCState::UpdateFPRFSingle(float fvalue)\n'
+        '{\n'
+        '  fpscr.FPRF = Common::ClassifyFloat(fvalue);\n'
+        '}',
+        'static bool s_psq_fastpath_enabled = false;\n'
+        'static bool s_psq_fastpath_validate = false;\n\n'
+        'bool GetPsqFastpathEnabled() { return s_psq_fastpath_enabled; }\n'
+        'void SetPsqFastpathEnabled(bool value) { s_psq_fastpath_enabled = value; }\n'
+        'bool GetPsqFastpathValidate() { return s_psq_fastpath_validate; }\n'
+        'void SetPsqFastpathValidate(bool value) { s_psq_fastpath_validate = value; }\n\n'
+        'void PowerPCState::UpdateFPRFDouble(double dvalue)\n'
+        '{\n'
+        '  if (g_dead_fprf_elim_hint) [[unlikely]]\n'
+        '    return;\n'
+        '  fpscr.FPRF = Common::ClassifyDouble(dvalue);\n'
+        '}\n\n'
+        'void PowerPCState::UpdateFPRFSingle(float fvalue)\n'
+        '{\n'
+        '  if (g_dead_fprf_elim_hint) [[unlikely]]\n'
+        '    return;\n'
+        '  fpscr.FPRF = Common::ClassifyFloat(fvalue);\n'
+        '}',
+        'add psq fast-path storage and dead-FPRF early-return in PowerPC.cpp',
+    )
+
+    # 4. MMU.h / MMU.cpp: always-inline Memcheck fast-path into MemcheckSlow
+    #    while preserving all newer upstream Dolphin 0678b22da MMU fixes untouched.
+    mmu_h = root / 'Source/Core/Core/PowerPC/MMU.h'
+    patch(
+        mmu_h,
+        '  void Memcheck(u32 address, u64 var, bool write, size_t size);',
+        '  void Memcheck(u32 address, u64 var, bool write, size_t size);\n'
+        '  void MemcheckSlow(u32 address, u64 var, bool write, size_t size);',
+        'declare MMU::MemcheckSlow in MMU.h',
+    )
+    mmu_cpp = root / 'Source/Core/Core/PowerPC/MMU.cpp'
+    patch(
+        mmu_cpp,
+        '#include "Common/CommonTypes.h"\n#include "Common/Logging/Log.h"',
+        '#include "Common/CommonTypes.h"\n#include "Common/Inline.h"\n#include "Common/Logging/Log.h"',
+        'include Common/Inline.h in MMU.cpp',
+    )
+    patch(
+        mmu_cpp,
+        'void MMU::Memcheck(u32 address, u64 var, bool write, size_t size)\n'
+        '{\n'
+        '  if (!m_power_pc.GetMemChecks().HasAny())',
+        'DOLPHIN_FORCE_INLINE void MMU::Memcheck(u32 address, u64 var, bool write, size_t size)\n'
+        '{\n'
+        '  if (!m_power_pc.GetMemChecks().HasAny()) [[likely]]\n'
+        '    return;\n'
+        '  MemcheckSlow(address, var, write, size);\n'
+        '}\n\n'
+        'void MMU::MemcheckSlow(u32 address, u64 var, bool write, size_t size)\n'
+        '{\n'
+        '  if (!m_power_pc.GetMemChecks().HasAny())',
+        'split always-inline MMU::Memcheck fast-path from MemcheckSlow in MMU.cpp',
+    )
+
+    # 5. PPCAnalyst.h / PPCAnalyst.cpp: keep upstream BranchAction untouched for JITARM64;
+    #    add branchIsCtrIdleLoop and CIR-only relaxed idle detection for CachedInterpreter.
+    ppc_analyst_h = root / 'Source/Core/Core/PowerPC/PPCAnalyst.h'
+    patch(
+        ppc_analyst_h,
+        '  BranchAction branchAction = {};\n  BitSet8 wantsCR;',
+        '  BranchAction branchAction = {};\n  bool branchIsCtrIdleLoop = false;\n  BitSet8 wantsCR;',
+        'add branchIsCtrIdleLoop field to PPCAnalyst::CodeOp',
+    )
+    ppc_analyst_cpp = root / 'Source/Core/Core/PowerPC/PPCAnalyst.cpp'
+    patch(
+        ppc_analyst_cpp,
+        '#include "Common/Logging/Log.h"\n#include "Core/ConfigManager.h"',
+        '#include "Common/Logging/Log.h"\n#include "Core/Config/MainSettings.h"\n#include "Core/ConfigManager.h"',
+        'include Core/Config/MainSettings.h in PPCAnalyst.cpp',
+    )
+    patch(
+        ppc_analyst_cpp,
+        '        written_regs[reg] = true;\n'
+        '      }\n'
+        '    }\n'
+        '  }\n'
+        '  return false;\n'
+        '}\n\n'
+        'static bool CanCauseGatherPipeInterruptCheck(const CodeOp& op)',
+        '        written_regs[reg] = true;\n'
+        '      }\n'
+        '    }\n'
+        '  }\n'
+        '  // Adapted from Provenance-Emu/iCube (GPL-2.0-or-later): relaxed busy-wait loop detection\n'
+        '  // scoped exclusively to CachedInterpreter so JITARM64 analysis stays byte-identical.\n'
+        '  if (Config::Get(Config::MAIN_CPU_CORE) == PowerPC::CPUCore::CachedInterpreter &&\n'
+        '      Config::Get(Config::MAIN_RELAXED_IDLE_DETECTION))\n'
+        '  {\n'
+        '    if (instructions >= 1)\n'
+        '    {\n'
+        '      bool only_cmp = true;\n'
+        '      for (size_t i = 0; i < instructions; ++i)\n'
+        '      {\n'
+        '        const auto* info = code[i].opinfo;\n'
+        '        if (info->type == OpType::Branch || info->type == OpType::Store ||\n'
+        '            info->type == OpType::StoreFP || info->type == OpType::StorePS ||\n'
+        '            (info->type != OpType::Integer && info->type != OpType::Load))\n'
+        '        {\n'
+        '          only_cmp = false;\n'
+        '          break;\n'
+        '        }\n'
+        '      }\n'
+        '      const CodeOp& last = code[instructions];\n'
+        '      if (only_cmp && last.opinfo->type == OpType::Branch && !DoesBranchUseCtr(&code[instructions]) &&\n'
+        '          last.branchTo == block->m_address)\n'
+        '        return true;\n'
+        '    }\n'
+        '    if (instructions >= 2)\n'
+        '    {\n'
+        '      bool benign_body = true;\n'
+        '      size_t non_cmp_int_ops = 0;\n'
+        '      for (size_t i = 0; i < instructions; ++i)\n'
+        '      {\n'
+        '        const auto* info = code[i].opinfo;\n'
+        '        if (info->type == OpType::Branch || info->type == OpType::Store ||\n'
+        '            info->type == OpType::StoreFP || info->type == OpType::StorePS)\n'
+        '        {\n'
+        '          benign_body = false;\n'
+        '          break;\n'
+        '        }\n'
+        '        if (info->type == OpType::Integer)\n'
+        '        {\n'
+        '          const bool is_compare =\n'
+        '              (code[i].inst.OPCD == 11 || code[i].inst.OPCD == 10 ||\n'
+        '               (code[i].inst.OPCD == 31 && (code[i].inst.SUBOP10 == 0 || code[i].inst.SUBOP10 == 32)));\n'
+        '          if (!is_compare && ++non_cmp_int_ops > 2)\n'
+        '          {\n'
+        '            benign_body = false;\n'
+        '            break;\n'
+        '          }\n'
+        '        }\n'
+        '        else if (info->type != OpType::Load)\n'
+        '        {\n'
+        '          benign_body = false;\n'
+        '          break;\n'
+        '        }\n'
+        '      }\n'
+        '      const CodeOp& last = code[instructions];\n'
+        '      if (benign_body && last.opinfo->type == OpType::Branch && !DoesBranchUseCtr(&code[instructions]) &&\n'
+        '          last.branchTo == block->m_address)\n'
+        '        return true;\n'
+        '    }\n'
+        '  }\n'
+        '  return false;\n'
+        '}\n\n'
+        '// Adapted from Provenance-Emu/iCube (GPL-2.0-or-later): detect side-effect-free CTR tight loops\n'
+        '// for CachedInterpreter fast-forwarding (unused by JITARM64).\n'
+        'static bool IsCtrOnlyTightLoop(CodeBlock* block, CodeOp* code, size_t instructions)\n'
+        '{\n'
+        '  if (instructions == 0)\n'
+        '    return false;\n'
+        '  const CodeOp& last = code[instructions];\n'
+        '  if (!(last.opinfo->type == OpType::Branch && DoesBranchUseCtr(&code[instructions]) &&\n'
+        '        last.branchTo == block->m_address))\n'
+        '    return false;\n'
+        '  for (size_t i = 0; i < instructions; ++i)\n'
+        '  {\n'
+        '    const CodeOp& op = code[i];\n'
+        '    if (op.opinfo->type != OpType::Integer)\n'
+        '      return false;\n'
+        '    if (op.inst.OPCD == 31 && op.inst.SUBOP10 == 467)\n'
+        '    {\n'
+        '      const u32 spr = (op.inst.SPRU << 5) | (op.inst.SPRL & 0x1F);\n'
+        '      if (spr == SPR_CTR)\n'
+        '        return false;\n'
+        '    }\n'
+        '    if (op.crOut.Count() != 0 || op.regsOut.Count() != 0)\n'
+        '      return false;\n'
+        '  }\n'
+        '  return true;\n'
+        '}\n\n'
+        'static bool CanCauseGatherPipeInterruptCheck(const CodeOp& op)',
+        'add CIR-scoped relaxed idle detection and IsCtrOnlyTightLoop in PPCAnalyst.cpp',
+    )
+    patch(
+        ppc_analyst_cpp,
+        '    if (code[i].branchTo == block->m_address && IsBusyWaitLoop(block, code, i))\n'
+        '      code[i].branchAction = BranchAction::IdleLoop;',
+        '    if (code[i].branchTo == block->m_address && IsBusyWaitLoop(block, code, i))\n'
+        '      code[i].branchAction = BranchAction::IdleLoop;\n'
+        '    code[i].branchIsCtrIdleLoop =\n'
+        '        Config::Get(Config::MAIN_CPU_CORE) == PowerPC::CPUCore::CachedInterpreter &&\n'
+        '        Config::Get(Config::MAIN_FAST_FORWARD_CTR_IDLE) &&\n'
+        '        code[i].branchTo == block->m_address && DoesBranchUseCtr(&code[i]) &&\n'
+        '        IsCtrOnlyTightLoop(block, code, i);',
+        'populate branchIsCtrIdleLoop for CachedInterpreter in PPCAnalyst.cpp',
+    )
+
+    # 6. Interpreter.h / Interpreter.cpp: PsNeon hooks + safe Program Exception for unknown_instruction
+    #    (keeping upstream bool Interpreter::Init() override returning true, without iCube Sentry breadcrumb).
+    interp_h = root / 'Source/Core/Core/PowerPC/Interpreter/Interpreter.h'
+    patch(
+        interp_h,
+        '#include <array>\n\n#include "Common/CommonTypes.h"',
+        '#include <array>\n#include <string>\n\n#include "Common/CommonTypes.h"',
+        'include <string> in Interpreter.h',
+    )
+    patch(
+        interp_h,
+        '  const char* GetName() const override;\n\n  static void unknown_instruction(',
+        '  const char* GetName() const override;\n\n'
+        '  // Adapted from Provenance-Emu/iCube (GPL-2.0-or-later): ARM64 NEON paired-single controls.\n'
+        '  static void RefreshNeonPairedConfig();\n'
+        '  static std::string BuildPsNeonReport();\n\n'
+        '  static void unknown_instruction(',
+        'declare RefreshNeonPairedConfig and BuildPsNeonReport in Interpreter.h',
+    )
+
+    interp_cpp = root / 'Source/Core/Core/PowerPC/Interpreter/Interpreter.cpp'
+    patch(
+        interp_cpp,
+        '#include <array>\n#include <string>',
+        '#include <algorithm>\n#include <array>\n#include <mutex>\n#include <string>',
+        'include <algorithm> and <mutex> in Interpreter.cpp',
+    )
+    patch(
+        interp_cpp,
+        '#include "Core/Config/MainSettings.h"\n#include "Core/Core.h"',
+        '#include "Core/Config/MainSettings.h"\n#include "Core/ConfigManager.h"\n#include "Core/Core.h"',
+        'include Core/ConfigManager.h in Interpreter.cpp',
+    )
+    patch(
+        interp_cpp,
+        'bool Interpreter::Init()\n{\n  m_end_block = false;\n\n  return true;\n}',
+        'bool Interpreter::Init()\n{\n  m_end_block = false;\n  RefreshNeonPairedConfig();\n\n  return true;\n}',
+        'refresh PsNeon config in Interpreter::Init',
+    )
+    patch(
+        interp_cpp,
+        'void Interpreter::unknown_instruction(Interpreter& interpreter, UGeckoInstruction inst)\n'
+        '{\n'
+        '  ASSERT(Core::IsCPUThread());\n'
+        '  auto& system = interpreter.m_system;\n'
+        '  Core::CPUThreadGuard guard(system);\n\n'
+        '  const u32 last_pc = interpreter.m_last_pc;\n'
+        '  const u32 opcode = PowerPC::MMU::HostRead<u32>(guard, last_pc);\n'
+        '  const std::string disasm = Common::GekkoDisassembler::Disassemble(opcode, last_pc);\n'
+        '  NOTICE_LOG_FMT(POWERPC, "Last PC = {:08x} : {}", last_pc, disasm);\n'
+        '  Dolphin_Debugger::PrintCallstack(guard, Common::Log::LogType::POWERPC,\n'
+        '                                   Common::Log::LogLevel::LNOTICE);\n\n'
+        '  const auto& ppc_state = interpreter.m_ppc_state;\n'
+        '  NOTICE_LOG_FMT(\n'
+        '      POWERPC,\n'
+        '      "\\nIntCPU: Unknown instruction {:08x} at PC = {:08x}  last_PC = {:08x}  LR = {:08x}\\n",\n'
+        '      inst.hex, ppc_state.pc, last_pc, LR(ppc_state));\n'
+        '  for (int i = 0; i < 32; i += 4)\n'
+        '  {\n'
+        '    NOTICE_LOG_FMT(POWERPC, "r{}: {:#010x} r{}: {:#010x} r{}: {:#010x} r{}: {:#010x}", i,\n'
+        '                   ppc_state.gpr[i], i + 1, ppc_state.gpr[i + 1], i + 2, ppc_state.gpr[i + 2],\n'
+        '                   i + 3, ppc_state.gpr[i + 3]);\n'
+        '  }\n'
+        '  ASSERT_MSG(POWERPC, 0,\n'
+        '             "\\nIntCPU: Unknown instruction {:08x} at PC = {:08x}  last_PC = {:08x}  LR = {:08x}\\n",\n'
+        '             inst.hex, ppc_state.pc, last_pc, LR(ppc_state));\n'
+        '  if (system.IsPauseOnPanicMode())\n'
+        '    system.GetCPU().Break();\n'
+        '}',
+        'namespace\n'
+        '{\n'
+        'constexpr std::size_t MAX_REPORTED_UNKNOWN_INSTRUCTIONS = 8;\n'
+        'struct UnknownInstructionReports\n'
+        '{\n'
+        '  std::mutex mutex;\n'
+        '  std::string game_id;\n'
+        '  std::array<u64, MAX_REPORTED_UNKNOWN_INSTRUCTIONS> keys{};\n'
+        '  std::size_t num_keys = 0;\n'
+        '  u64 total = 0;\n'
+        '};\n'
+        'bool ShouldReportUnknownInstruction(const std::string& game_id, u32 pc, u32 opcode, u64* total)\n'
+        '{\n'
+        '  static UnknownInstructionReports s_reports;\n'
+        '  std::lock_guard lock(s_reports.mutex);\n'
+        '  if (s_reports.game_id != game_id)\n'
+        '  {\n'
+        '    s_reports.game_id = game_id;\n'
+        '    s_reports.num_keys = 0;\n'
+        '    s_reports.total = 0;\n'
+        '  }\n'
+        '  *total = ++s_reports.total;\n'
+        '  const u64 key = (u64{pc} << 32) | opcode;\n'
+        '  const auto end = s_reports.keys.begin() + s_reports.num_keys;\n'
+        '  if (std::find(s_reports.keys.begin(), end, key) != end ||\n'
+        '      s_reports.num_keys == s_reports.keys.size())\n'
+        '    return false;\n'
+        '  s_reports.keys[s_reports.num_keys++] = key;\n'
+        '  return true;\n'
+        '}\n'
+        '}  // namespace\n\n'
+        '// Adapted from Provenance-Emu/iCube (GPL-2.0-or-later): raise Gekko IllegalInstruction\n'
+        '// Program Exception instead of aborting iOS via ASSERT_MSG.\n'
+        'void Interpreter::unknown_instruction(Interpreter& interpreter, UGeckoInstruction inst)\n'
+        '{\n'
+        '  DEBUG_ASSERT(Core::IsCPUThread());\n'
+        '  auto& system = interpreter.m_system;\n'
+        '  auto& ppc_state = interpreter.m_ppc_state;\n'
+        '  const u32 pc = ppc_state.pc;\n'
+        '  const u32 lr = LR(ppc_state);\n'
+        '  const std::string game_id = SConfig::GetInstance().GetGameID();\n'
+        '  u64 total = 0;\n'
+        '  if (ShouldReportUnknownInstruction(game_id, pc, inst.hex, &total))\n'
+        '  {\n'
+        '    const std::string disasm = Common::GekkoDisassembler::Disassemble(inst.hex, pc);\n'
+        '    ERROR_LOG_FMT(POWERPC,\n'
+        '                  "IntCPU: Unknown instruction {:08x} at PC = {:08x}  last_PC = {:08x}  LR = {:08x} "\n'
+        '                  "({}), game {}; raising a program exception",\n'
+        '                  inst.hex, pc, interpreter.m_last_pc, lr, disasm, game_id);\n'
+        '    {\n'
+        '      Core::CPUThreadGuard guard(system);\n'
+        '      Dolphin_Debugger::PrintCallstack(guard, Common::Log::LogType::POWERPC,\n'
+        '                                       Common::Log::LogLevel::LNOTICE);\n'
+        '    }\n'
+        '  }\n'
+        '  else if ((total & (total - 1)) == 0)\n'
+        '  {\n'
+        '    ERROR_LOG_FMT(POWERPC, "IntCPU: {} unknown instructions so far (latest {:08x} at PC = {:08x})",\n'
+        '                  total, inst.hex, pc);\n'
+        '  }\n'
+        '  GenerateProgramException(ppc_state, ProgramExceptionCause::IllegalInstruction);\n'
+        '  system.GetPowerPC().CheckExceptions();\n'
+        '  interpreter.m_end_block = true;\n'
+        '  if (system.IsPauseOnPanicMode())\n'
+        '    system.GetCPU().Break();\n'
+        '}',
+        'raise hardware Program Exception for unknown_instruction on iOS instead of aborting',
+    )
+
+    # 7. Interpreter_LoadStorePaired.cpp: iCube psq FLOAT fast-path (default OFF, runtime-toggleable).
+    interp_lsp = root / 'Source/Core/Core/PowerPC/Interpreter/Interpreter_LoadStorePaired.cpp'
+    patch(
+        interp_lsp,
+        '  const double ps1 = ppcs->ps[instRS].PS1AsDouble();\n\n  switch (st_type)',
+        '  const double ps1 = ppcs->ps[instRS].PS1AsDouble();\n\n'
+        '  // Adapted from Provenance-Emu/iCube (GPL-2.0-or-later): psq FLOAT store fast-path.\n'
+        '  if (PowerPC::GetPsqFastpathEnabled() && st_type == QUANTIZE_FLOAT && st_scale == 0) [[unlikely]]\n'
+        '  {\n'
+        '    const bool fast_pair = instW == 0;\n'
+        '    const u32 fast_ps0 = ConvertToSingleFTZ(std::bit_cast<u64>(ps0));\n'
+        '    const u32 fast_ps1 = fast_pair ? ConvertToSingleFTZ(std::bit_cast<u64>(ps1)) : 0;\n'
+        '    if (PowerPC::GetPsqFastpathValidate()) [[unlikely]]\n'
+        '    {\n'
+        '      const bool ref_pair = instW == 0;\n'
+        '      const u32 ref_ps0 = ConvertToSingleFTZ(std::bit_cast<u64>(ps0));\n'
+        '      const u32 ref_ps1 = ref_pair ? ConvertToSingleFTZ(std::bit_cast<u64>(ps1)) : 0;\n'
+        '      ASSERT_MSG(POWERPC, fast_pair == ref_pair && fast_ps0 == ref_ps0 && (!ref_pair || fast_ps1 == ref_ps1),\n'
+        '                 "psq fast-path store diverged from generic FLOAT: addr={:08x} W={}", addr, instW);\n'
+        '    }\n'
+        '    if (fast_pair)\n'
+        '      WritePair<u32>(mmu, fast_ps0, fast_ps1, addr);\n'
+        '    else\n'
+        '      WriteUnpaired<u32>(mmu, fast_ps0, addr);\n'
+        '    return;\n'
+        '  }\n\n'
+        '  switch (st_type)',
+        'add iCube psq FLOAT store fast-path in Interpreter_LoadStorePaired.cpp',
+    )
+    patch(
+        interp_lsp,
+        'static void Helper_Dequantize(PowerPC::MMU& mmu, PowerPC::PowerPCState* ppcs, u32 addr, u32 instI,\n'
+        '                              u32 instRD, u32 instW)\n'
+        '{\n'
+        '  const UGQR gqr(ppcs->spr[SPR_GQR0 + instI]);\n'
+        '  const EQuantizeType ld_type = gqr.ld_type;\n'
+        '  const u32 ld_scale = gqr.ld_scale;\n\n'
+        '  double ps0 = 0.0;',
+        'static std::pair<double, double> Helper_Dequantize_Float(PowerPC::MMU& mmu, u32 addr, u32 instW)\n'
+        '{\n'
+        '  if (instW != 0)\n'
+        '  {\n'
+        '    const u32 value = ReadUnpaired<u32>(mmu, addr);\n'
+        '    return {std::bit_cast<double>(ConvertToDouble(value)), 1.0};\n'
+        '  }\n'
+        '  const auto [first, second] = ReadPair<u32>(mmu, addr);\n'
+        '  return {std::bit_cast<double>(ConvertToDouble(first)), std::bit_cast<double>(ConvertToDouble(second))};\n'
+        '}\n\n'
+        'static void Helper_Dequantize(PowerPC::MMU& mmu, PowerPC::PowerPCState* ppcs, u32 addr, u32 instI,\n'
+        '                              u32 instRD, u32 instW)\n'
+        '{\n'
+        '  const UGQR gqr(ppcs->spr[SPR_GQR0 + instI]);\n'
+        '  const EQuantizeType ld_type = gqr.ld_type;\n'
+        '  const u32 ld_scale = gqr.ld_scale;\n\n'
+        '  // Adapted from Provenance-Emu/iCube (GPL-2.0-or-later): psq FLOAT load fast-path.\n'
+        '  if (PowerPC::GetPsqFastpathEnabled() && ld_type == QUANTIZE_FLOAT && ld_scale == 0) [[unlikely]]\n'
+        '  {\n'
+        '    const auto [fp0, fp1] = Helper_Dequantize_Float(mmu, addr, instW);\n'
+        '    if (!PowerPC::GetPsqFastpathValidate()) [[likely]]\n'
+        '    {\n'
+        '      if ((ppcs->Exceptions & EXCEPTION_DSI) != 0)\n'
+        '        return;\n'
+        '      ppcs->ps[instRD].SetBoth(fp0, fp1);\n'
+        '      return;\n'
+        '    }\n'
+        '    double ref0 = 0.0, ref1 = 0.0;\n'
+        '    if (instW != 0)\n'
+        '    {\n'
+        '      ref0 = std::bit_cast<double>(ConvertToDouble(ReadUnpaired<u32>(mmu, addr)));\n'
+        '      ref1 = 1.0;\n'
+        '    }\n'
+        '    else\n'
+        '    {\n'
+        '      const auto [first, second] = ReadPair<u32>(mmu, addr);\n'
+        '      ref0 = std::bit_cast<double>(ConvertToDouble(first));\n'
+        '      ref1 = std::bit_cast<double>(ConvertToDouble(second));\n'
+        '    }\n'
+        '    ASSERT_MSG(POWERPC,\n'
+        '               std::bit_cast<u64>(fp0) == std::bit_cast<u64>(ref0) &&\n'
+        '                   std::bit_cast<u64>(fp1) == std::bit_cast<u64>(ref1),\n'
+        '               "psq fast-path load diverged from generic FLOAT: addr={:08x} W={}", addr, instW);\n'
+        '    if ((ppcs->Exceptions & EXCEPTION_DSI) != 0)\n'
+        '      return;\n'
+        '    ppcs->ps[instRD].SetBoth(ref0, ref1);\n'
+        '    return;\n'
+        '  }\n\n'
+        '  double ps0 = 0.0;',
+        'add iCube psq FLOAT load fast-path in Interpreter_LoadStorePaired.cpp',
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument('dolphin_root', type=Path)
@@ -12419,6 +13115,7 @@ def main() -> None:
         cmake.write_text(text + '\n' + arc + '\n')
     replace_once(memory, '  if (!rx_ptr)\n', '  if (rx_ptr == MAP_FAILED)\n', 'mmap failure detection')
     patch_ios_upstream_compat(root)
+    patch_cached_interpreter_cir(root)
     patch_savestate_results(root)
     patch_savestate_memory(root)
     patch_performance_metrics(root)
