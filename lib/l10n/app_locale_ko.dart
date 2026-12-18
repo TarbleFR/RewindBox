@@ -217,7 +217,6 @@ const Map<String, dynamic> appLocaleKo = {
   AppLocale.joinCommunity: '커뮤니티 참여 및 지원받기',
   AppLocale.specialThanks: '특별 감사',
   AppLocale.forInvaluableContributions: '소중한 기여에 감사드립니다',
-  AppLocale.supportOnKofi: 'Ko-fi에서 후원하기',
   AppLocale.openSourceLicense: '오픈 소스 프로젝트',
   AppLocale.openSourceLicenseDesc: 'GPLv3 라이선스 적용',
   AppLocale.leadMaintainer: '수석 관리자',

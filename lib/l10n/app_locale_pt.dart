@@ -255,7 +255,6 @@ const Map<String, dynamic> appLocalePt = {
   AppLocale.joinCommunity: 'Junte-se à nossa comunidade para suporte',
   AppLocale.specialThanks: 'Agradecimentos Especiais',
   AppLocale.forInvaluableContributions: 'por contribuições inestimáveis',
-  AppLocale.supportOnKofi: 'Apoie-nos no Ko-fi',
   AppLocale.openSourceLicense: 'Projeto de Código Aberto',
   AppLocale.openSourceLicenseDesc: 'Licenciado sob GPLv3',
   AppLocale.leadMaintainer: 'Mantenedor Principal',

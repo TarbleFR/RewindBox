@@ -255,7 +255,6 @@ const Map<String, dynamic> appLocaleRu = {
   AppLocale.joinCommunity: 'Присоединяйтесь к нашему сообществу для поддержки',
   AppLocale.specialThanks: 'Особая благодарность',
   AppLocale.forInvaluableContributions: 'За неоценимый вклад',
-  AppLocale.supportOnKofi: 'Поддержите нас на Ko-fi',
   AppLocale.openSourceLicense: 'Проект с открытым исходным кодом',
   AppLocale.openSourceLicenseDesc: 'Лицензия GPLv3',
   AppLocale.leadMaintainer: 'Ведущий разработчик',

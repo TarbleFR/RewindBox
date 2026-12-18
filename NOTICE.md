@@ -43,7 +43,7 @@ for changes by RewindBox in 2026.
 - Azahar + — [Metal renderer](assets/legal/azahar_metal/LICENSE.txt) · [Azahar 2127.0-rc5 and dependencies](docs/licenses/azahar/)
 - Beetle PSX + — [Metal renderer](assets/legal/beetle_metal/LICENSE.txt) · [Libretro components](assets/legal/libretro/LIBRETRO_CORES.md#credits-and-license-texts)
 - PPSSPP 2.0.1 — [Core](assets/legal/libretro/ppsspp-LICENSE.TXT) · [Dependency notices](docs/licenses/ppsspp-2.0/)
-- XeniOS 2.3.5 — [License](assets/legal/xenios/XeniOS-LICENSE.txt) · [Acknowledgements](assets/legal/xenios/XeniOS-Acknowledgements.json)
+- XeniOS 2.4.1 — [License](assets/legal/xenios/XeniOS-LICENSE.txt) · [Acknowledgements](assets/legal/xenios/XeniOS-Acknowledgements.json)
 
 [Public Build 721 notice review](docs/LICENSE_REVIEW_0.0.11.md)
 
