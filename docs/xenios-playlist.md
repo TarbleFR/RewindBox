@@ -947,6 +947,71 @@ SHA and compared directly (471 files, +80,979/−42,820 lines).
 - Not delivered: no IPA embeds this Core yet (IPAs 850 to 896 carry the 2.3.2
   Core `2c5af77b` and the converter). Nothing of this Core has run on an iPhone.
 
+## XeniOS 2.4.1 (18 Dec 2026)
+
+The owner's update: XeniOS 2.4.1 (12502), tag `release-v2.4.1-build-12502`
+(GitHub release « 2.4.1-12502 », Latest, stable, 18 Dec 2026), commit
+`c60adae7b8ea57c2a545b2e993bf180a48b6d074`, replacing 2.3.5 (`0761cac73`,
+shipped in IPAs 897 to 948). Both revisions were fetched by SHA and compared
+directly (542 files, +66,224/−9,448 lines).
+
+- **Build and targets.** Upstream added Mac Catalyst support, a built-in
+  StikJIT helper (`third_party/StikJIT`, `XENIA_IOS_BUILTIN_JIT`), offline copy
+  patch checks, GPU Lab, and Apple GPU render-pass memory traffic reductions.
+  `build_core.sh` passes `-DXENIA_IOS_BUILTIN_JIT=OFF` and `xenia-core.yml`
+  excludes `third_party/StikJIT` (RewindBox ships its own `XeniaJITHelper.appex`
+  and patched StikJIT). `packages/xenia_internal_bridge/core/target.cmake`
+  mirrors `xenia-app`'s added sources (`game_identity.cc`, `game_title.cc`,
+  `copy_patch_check.cc`, `copy_patch_store.cc`, `gpu_lab/*`,
+  `metal_trace_dump.cc`), `third_party/glslang` include directory, and
+  libraries (`xenia-hid-keyboard`, `Network`, `UserNotifications`).
+- **Patch.** Rebased on `c60adae7b` (added lines only, 9 files):
+  - `src/xenia/app/xenia_main_ios.mm`: keeps `ApplyGuestDisplayRefreshCapToWindowFromUIThread`
+    active on launch while guarding `xe_ios_diagnostics_note_*`; guards the two
+    new `XeniaViewController*` casts in `patch_state_handler_` (unavailable
+    patch status toast) and `on_guest_crash` (guest crash alert) under
+    `#if !XE_NEO_EMBEDDED_CORE`, because RewindBox's host controller is a plain
+    `UIViewController` (sending XeniOS-only selectors would raise an
+    unrecognized-selector exception).
+  - `src/xenia/ui/ios/shared/ios_alert_actions.mm`: iOS 26 SDK guard
+    (`#if __IPHONE_OS_VERSION_MAX_ALLOWED < 270000`) reading `element.subtitle`
+    instead of `leaf.subtitle` (`UIMenuLeaf.subtitle` was added in the iOS 27
+    SDK; `UIMenuElement.subtitle` exists since iOS 15; first attempt run
+    50365548368 failed at `[1238/1324]` under Xcode 26.6 / iPhoneOS 26.5 SDK).
+  - `src/xenia/ui/ios/app/ios_external_display.mm`, `CMakeLists.txt`,
+    `ios_state_reporting.mm`, `metal_command_processor.cc`, `jit_memory_ios.cc`,
+    `relay_client.cc`, `cmake/ios/App.cmake`: rebased with the same semantics.
+- **API files and settings.** 15 of the 22 tracked files in
+  `upstream-files.json` changed and `ios_alert_actions.mm` was added (23 files
+  total). `xenia_embedding_test.py --upstream` (9/9) and
+  `xenia_objc_namespace_test.py --upstream` (228 upstream declarations, 0
+  clashes) pass. All managed cvars except `mount_cache` (removed in 2.3.5) and
+  both policy cvars remain present.
+- **Legal.** `XeniOS-Acknowledgements.json` is an exact copy of upstream's at
+  `c60adae7b` (228,777 B, `6adc4acc…`, matches `XeniaCore.framework/Acknowledgements.json`;
+  upstream added StikJIT/idevice entries for its standalone app, though
+  `XeniaCore` disables `XENIA_IOS_BUILTIN_JIT` and does not link
+  `third_party/StikJIT`); `license-sources.json`, `date-notices.txt`,
+  `XeniOS-DXBC-notices.txt`, `RewindBox-MODIFICATIONS.md`,
+  `THIRD_PARTY_NOTICES.md` and `ENGINE_CORRESPONDING_SOURCES.md` name 2.4.1
+  (`c60adae7b`). The LGPL libraries (`third_party/FFmpeg` gitlink `dfc5a399…`,
+  `third_party/ffmpeg-xenia` tree `960c7c84…`, `third_party/mspack` tree
+  `91d0f943…`) are unchanged from 2.3.5.
+- **Core and pin.** Run 50371878430 (commit `17ca083fb`, `macos-26`, Xcode 26.6,
+  iOS SDK 26.5; 38 min 04 s, job `155400685669`) compiled it and
+  `verify_core.py` passed: binary `29,180,432` B (`0f804b73…0258`), minos
+  `26.0.0`, `NeoXenia_GetAPI` the only export, 91 Objective-C classes (no
+  bridge clash), 37 system dependencies (`CoreText` added; no shader converter
+  or non-system library). Artifact `17263990333` (`XeniaCore-17ca083fb…`,
+  `9,937,371` B, `66282999…96f1`, expires `2027-01-01T20:07:29Z`) downloaded,
+  digest-verified against the GitHub API, and pinned with `core_pin.py pin` /
+  `verify`: packaged fingerprint `9def0aef…e71f`, `core-pin.json` SHA-256
+  `dc9e1553…2599`. `docs/evidence/xenios-core-delivery-declarations-2026-11-12.json`
+  rebound to `c60adae7b`, the new pin and the 10 recipe digests.
+- **Not delivered / not measured on iPhone:** no IPA embeds this 2.4.1 Core yet
+  (IPA 948 still carries XeniOS 2.3.5 `fd64a511…`); nothing of 2.4.1 has run on
+  an iPhone.
+
 ## State and limits (10 Nov 2026)
 
 - Implemented and host-tested: catalog, policy, Consoles tab, playlist import
