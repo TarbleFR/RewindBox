@@ -3960,6 +3960,17 @@ static void UpdateMetricsAndLog(const BeetleMetal::PresentStats& pStats,
     }
 }
 
+static void LogMetalRuntimeError(const char* msg) {
+    if (!msg || !msg[0]) return;
+    std::lock_guard<std::mutex> lock(gMtl.metricsMutex);
+    if (gMtl.logFile) {
+        char isoBuf[40];
+        FormatUtcIsoNow(isoBuf, sizeof(isoBuf));
+        std::fprintf(gMtl.logFile, "%s [session=%s] %s\n", isoBuf, gMtl.sessionId.c_str(), msg);
+        std::fflush(gMtl.logFile);
+    }
+}
+
 static bool EnsureMetalInitialized() {
     if (gMtl.initialized) return true;
 
@@ -3969,6 +3980,7 @@ static bool EnsureMetalInitialized() {
     gMtl.device = MTLCreateSystemDefaultDevice();
     if (!gMtl.device) return false;
     if (!gMtl.rt.Init(gMtl.device)) return false;
+    gMtl.rt.SetErrorLogCallback(&LogMetalRuntimeError);
     gMtl.library = LoadCoreMetallib(gMtl.device);
     if (!gMtl.library) return false;
 
@@ -4261,11 +4273,21 @@ void rhi_metal_close(void) {
     if (gMtl.presenter) {
         gMtl.presenter->EvictTransientTargets();
     }
-    // Drain retired allocations from residency set immediately now that session is idle
+    // Drain retired allocations from residency set & scrub persistent arg tables before next session
     gMtl.rt.WaitIdleSync();
-    if (gMtl.logFile) {
-        std::fclose(gMtl.logFile);
-        gMtl.logFile = nullptr;
+    gMtl.rt.FlushResidencyAndResetArgTables(gMtl.dummyTex);
+    {
+        std::lock_guard<std::mutex> lock(gMtl.metricsMutex);
+        gMtl.lastGpuMs.store(0.0, std::memory_order_relaxed);
+        gMtl.lastCpuMs = 0.0;
+        gMtl.lastGpuWaitMs = 0.0;
+        gMtl.ftCursor = 0;
+        gMtl.ftCount = 0;
+        gMtl.latestMetrics = NeoBeetleMetalMetrics{};
+        if (gMtl.logFile) {
+            std::fclose(gMtl.logFile);
+            gMtl.logFile = nullptr;
+        }
     }
 }
 
@@ -5359,6 +5381,7 @@ void rhi_metal_host_set_content_paths(const char* saves_dir, const char* rom_pat
 }
 
 void rhi_metal_host_set_log_path(const char* log_path) {
+    std::lock_guard<std::mutex> lock(gMtl.metricsMutex);
     gMtl.logPath = log_path ? log_path : "";
     if (gMtl.logFile) {
         std::fclose(gMtl.logFile);

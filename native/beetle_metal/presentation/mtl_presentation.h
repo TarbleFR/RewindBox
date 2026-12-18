@@ -83,7 +83,8 @@ private:
                                    bool needPong);
     void EnsureMetalFXSpatial(uint32_t inW, uint32_t inH, uint32_t outW, uint32_t outH, MTLPixelFormat fmt);
     void ConfigureLayerPixelFormat(CAMetalLayer* layer, bool wantHdr);
-    void ComputeViewportRect(uint32_t drawW, uint32_t drawH, float contentAspect, float outRect[4]) const;
+    void ComputeViewportRect(uint32_t drawW, uint32_t drawH, float contentAspect,
+                             const NeoBeetleMetalGraphicsConfig& cfg, float outRect[4]) const;
     void TryEmitInterpolatedFrame(id<MTLTexture> prevTex,
                                   id<MTLTexture> curTex,
                                   const PresentFrameInput& input,
@@ -95,11 +96,15 @@ private:
     id<MTLLibrary> library_ = nil;
     id<MTLBinaryArchive> archive_ = nil;
 
+    mutable std::mutex layerMutex_;
     CAMetalLayer* mainLayer_ = nil;
     CAMetalLayer* externalLayer_ = nil;
+    id attachedMainLayerResSet_ = nil;
+    id attachedExtLayerResSet_ = nil;
     uint32_t surfaceW_ = 1;
     uint32_t surfaceH_ = 1;
 
+    NeoBeetleMetalGraphicsConfig pendingCfg_{};
     NeoBeetleMetalGraphicsConfig cfg_{};
     NeoBeetleMetalSlangHookFn slangHook_ = nullptr;
     void* slangUserData_ = nullptr;
@@ -150,6 +155,7 @@ private:
     id metalfxSpatial_ = nil;
     uint32_t mfxInW_ = 0, mfxInH_ = 0, mfxOutW_ = 0, mfxOutH_ = 0;
     MTLPixelFormat mfxFmt_ = MTLPixelFormatInvalid;
+    bool mfxWasMetal4_ = false;
 
     // Opt-in iOS 26 Frame Interpolation runtime handles (dynamically resolved)
     id vtProcessor_ = nil;

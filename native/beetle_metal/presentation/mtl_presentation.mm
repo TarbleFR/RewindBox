@@ -70,12 +70,20 @@ MetalPresenter::MetalPresenter(MetalRuntime* runtime, id<MTLLibrary> library, id
     cfg_.hdr_paper_white_nits = 200.0f;
     cfg_.frame_interp_mode = NEO_PS1_FI_OFF;
     cfg_.frame_interp_target_hz = 60;
+    pendingCfg_ = cfg_;
 }
 
 MetalPresenter::~MetalPresenter() {
-    if (rt_) {
-        if (mainLayer_) rt_->DetachLayerResidency(mainLayer_);
-        if (externalLayer_) rt_->DetachLayerResidency(externalLayer_);
+    {
+        std::lock_guard<std::mutex> lk(layerMutex_);
+        if (rt_) {
+            if (attachedMainLayerResSet_) rt_->DetachResidencyHandle(attachedMainLayerResSet_);
+            if (attachedExtLayerResSet_) rt_->DetachResidencyHandle(attachedExtLayerResSet_);
+        }
+        attachedMainLayerResSet_ = nil;
+        attachedExtLayerResSet_ = nil;
+        mainLayer_ = nil;
+        externalLayer_ = nil;
     }
     EvictTransientTargets();
     if (rt_) {
@@ -91,14 +99,25 @@ MetalPresenter::~MetalPresenter() {
 }
 
 void MetalPresenter::SetMainLayer(CAMetalLayer* layer, uint32_t width, uint32_t height) {
+    std::lock_guard<std::mutex> lk(layerMutex_);
     const bool layerChanged = (mainLayer_ != layer);
-    if (layerChanged && mainLayer_ && rt_) {
-        rt_->DetachLayerResidency(mainLayer_);
+    if (layerChanged && rt_ && attachedMainLayerResSet_) {
+        rt_->DetachResidencyHandle(attachedMainLayerResSet_);
+        attachedMainLayerResSet_ = nil;
     }
     mainLayer_ = layer;
     surfaceW_ = std::max(1u, width);
     surfaceH_ = std::max(1u, height);
     configGen_++;
+    if (layerChanged) {
+        lastPresentedBlank_ = false;
+        lastDrawW_ = 0;
+        lastDrawH_ = 0;
+        lastInputSourceTex_ = nil;
+        lastPresentedSmaaFused_ = false;
+        lastPresentedConfigGen_ = 0;
+        consecutiveDupSkips_ = 0;
+    }
     if (mainLayer_) {
         if (layerChanged) {
             mainLayer_.device = device_;
@@ -106,46 +125,58 @@ void MetalPresenter::SetMainLayer(CAMetalLayer* layer, uint32_t width, uint32_t 
             // Set framebufferOnly only on initial attach so RewindTranslation's temporary
             // framebufferOnly=NO override survives orientation and skin layout resizes.
             mainLayer_.framebufferOnly = YES;
-            if (rt_) rt_->AttachLayerResidency(mainLayer_);
         }
         if (mainLayer_.drawableSize.width <= 0 || mainLayer_.drawableSize.height <= 0) {
             mainLayer_.drawableSize = CGSizeMake(surfaceW_, surfaceH_);
         }
         if (layerChanged) {
-            ConfigureLayerPixelFormat(mainLayer_, cfg_.hdr_enabled != 0);
+            ConfigureLayerPixelFormat(mainLayer_, pendingCfg_.hdr_enabled != 0);
+        }
+        if (rt_) {
+            attachedMainLayerResSet_ =
+                rt_->AttachLayerResidencyHandle(mainLayer_, attachedMainLayerResSet_);
         }
     }
 }
 
 void MetalPresenter::SetExternalLayer(CAMetalLayer* layer) {
+    std::lock_guard<std::mutex> lk(layerMutex_);
     const bool layerChanged = (externalLayer_ != layer);
-    if (layerChanged && externalLayer_ && rt_) {
-        rt_->DetachLayerResidency(externalLayer_);
+    if (layerChanged && rt_ && attachedExtLayerResSet_) {
+        rt_->DetachResidencyHandle(attachedExtLayerResSet_);
+        attachedExtLayerResSet_ = nil;
     }
     externalLayer_ = layer;
     configGen_++;
-    if (externalLayer_ && layerChanged) {
-        externalLayer_.device = device_;
-        externalLayer_.maximumDrawableCount = 3;
-        externalLayer_.framebufferOnly = YES;
-        if (rt_) rt_->AttachLayerResidency(externalLayer_);
-        ConfigureLayerPixelFormat(externalLayer_, cfg_.hdr_enabled != 0);
+    if (externalLayer_) {
+        if (layerChanged) {
+            externalLayer_.device = device_;
+            externalLayer_.maximumDrawableCount = 3;
+            externalLayer_.framebufferOnly = YES;
+            ConfigureLayerPixelFormat(externalLayer_, pendingCfg_.hdr_enabled != 0);
+        }
+        if (rt_) {
+            attachedExtLayerResSet_ =
+                rt_->AttachLayerResidencyHandle(externalLayer_, attachedExtLayerResSet_);
+        }
     }
 }
 
 void MetalPresenter::SetSlangHook(NeoBeetleMetalSlangHookFn fn, void* userData) {
+    std::lock_guard<std::mutex> lk(layerMutex_);
     slangHook_ = fn;
     slangUserData_ = userData;
     configGen_++;
 }
 
 void MetalPresenter::ApplyConfig(const NeoBeetleMetalGraphicsConfig& cfg) {
-    const bool hdrChanged = (cfg_.hdr_enabled != cfg.hdr_enabled);
-    cfg_ = cfg;
+    std::lock_guard<std::mutex> lk(layerMutex_);
+    const bool hdrChanged = (pendingCfg_.hdr_enabled != cfg.hdr_enabled);
+    pendingCfg_ = cfg;
     configGen_++;
     if (hdrChanged) {
-        if (mainLayer_) ConfigureLayerPixelFormat(mainLayer_, cfg_.hdr_enabled != 0);
-        if (externalLayer_) ConfigureLayerPixelFormat(externalLayer_, cfg_.hdr_enabled != 0);
+        if (mainLayer_) ConfigureLayerPixelFormat(mainLayer_, pendingCfg_.hdr_enabled != 0);
+        if (externalLayer_) ConfigureLayerPixelFormat(externalLayer_, pendingCfg_.hdr_enabled != 0);
     }
 }
 
@@ -207,10 +238,18 @@ void MetalPresenter::EvictTransientTargets() {
     cachedFmt_ = MTLPixelFormatInvalid;
     cachedShaderWrite_ = false;
     mfxInW_ = mfxInH_ = mfxOutW_ = mfxOutH_ = 0;
+    mfxWasMetal4_ = false;
     hasPrevFrame_ = false;
+    lastPresentedBlank_ = false;
+    lastDrawW_ = 0;
+    lastDrawH_ = 0;
+    lastPresentedConfigGen_ = 0;
     consecutiveDupSkips_ = 0;
     workTargetIdleFrames_ = 0;
-    configGen_++;
+    {
+        std::lock_guard<std::mutex> lk(layerMutex_);
+        configGen_++;
+    }
 }
 
 id<MTLRenderPipelineState> MetalPresenter::BuildPostPSO(NSString* vertName,
@@ -357,7 +396,9 @@ void MetalPresenter::EnsureIntermediateTargets(uint32_t w, uint32_t h, MTLPixelF
 
 void MetalPresenter::EnsureMetalFXSpatial(uint32_t inW, uint32_t inH, uint32_t outW, uint32_t outH, MTLPixelFormat fmt) {
     if (!rt_) return;
-    if (metalfxSpatial_ && mfxInW_ == inW && mfxInH_ == inH && mfxOutW_ == outW && mfxOutH_ == outH && mfxFmt_ == fmt) {
+    const bool curM4 = rt_->IsMetal4Active();
+    if (metalfxSpatial_ && mfxWasMetal4_ == curM4 &&
+        mfxInW_ == inW && mfxInH_ == inH && mfxOutW_ == outW && mfxOutH_ == outH && mfxFmt_ == fmt) {
         return;
     }
     if (metalfxSpatial_) {
@@ -368,12 +409,14 @@ void MetalPresenter::EnsureMetalFXSpatial(uint32_t inW, uint32_t inH, uint32_t o
     metalfxSpatial_ = scaler;
     if (scaler) {
         mfxInW_ = inW; mfxInH_ = inH; mfxOutW_ = outW; mfxOutH_ = outH; mfxFmt_ = fmt;
+        mfxWasMetal4_ = curM4;
     }
 }
 
-void MetalPresenter::ComputeViewportRect(uint32_t drawW, uint32_t drawH, float contentAspect, float outRect[4]) const {
+void MetalPresenter::ComputeViewportRect(uint32_t drawW, uint32_t drawH, float contentAspect,
+                                         const NeoBeetleMetalGraphicsConfig& cfg, float outRect[4]) const {
     float targetAspect = contentAspect;
-    switch (cfg_.aspect_mode) {
+    switch (cfg.aspect_mode) {
         case NEO_PS1_ASPECT_16_9:   targetAspect = 16.0f / 9.0f; break;
         case NEO_PS1_ASPECT_16_10:  targetAspect = 16.0f / 10.0f; break;
         case NEO_PS1_ASPECT_19_5_9: targetAspect = 19.5f / 9.0f; break;
@@ -384,14 +427,14 @@ void MetalPresenter::ComputeViewportRect(uint32_t drawW, uint32_t drawH, float c
             return;
         case NEO_PS1_ASPECT_AUTO_4_3:
         default:
-            if (cfg_.widescreen_hack) {
+            if (cfg.widescreen_hack) {
                 targetAspect = 16.0f / 9.0f;
             }
             break;
     }
 
     const float screenAspect = float(drawW) / std::max(float(drawH), 1.0f);
-    if (cfg_.aspect_mode == NEO_PS1_ASPECT_INTEGER && drawW >= 320 && drawH >= 240) {
+    if (cfg.aspect_mode == NEO_PS1_ASPECT_INTEGER && drawW >= 320 && drawH >= 240) {
         uint32_t mult = std::max(1u, std::min(drawW / 320u, drawH / 240u));
         float w = float(320u * mult) / float(drawW);
         float h = float(240u * mult) / float(drawH);
@@ -418,23 +461,35 @@ void MetalPresenter::ComputeViewportRect(uint32_t drawW, uint32_t drawH, float c
 }
 
 bool MetalPresenter::GetTargetViewportSize(float contentAspect, uint32_t& outW, uint32_t& outH) const {
-    if (!mainLayer_) return false;
-    const CGSize ds = mainLayer_.drawableSize;
-    const uint32_t drawW = std::max(1u, static_cast<uint32_t>(ds.width > 0 ? ds.width : surfaceW_));
-    const uint32_t drawH = std::max(1u, static_cast<uint32_t>(ds.height > 0 ? ds.height : surfaceH_));
+    CAMetalLayer* mainL = nil;
+    CAMetalLayer* extL = nil;
+    uint32_t sw = 1, sh = 1;
+    NeoBeetleMetalGraphicsConfig cfgSnap{};
+    {
+        std::lock_guard<std::mutex> lk(layerMutex_);
+        mainL = mainLayer_;
+        extL = externalLayer_;
+        sw = surfaceW_;
+        sh = surfaceH_;
+        cfgSnap = pendingCfg_;
+    }
+    if (!mainL) return false;
+    const CGSize ds = mainL.drawableSize;
+    const uint32_t drawW = std::max(1u, static_cast<uint32_t>(ds.width > 0 ? ds.width : sw));
+    const uint32_t drawH = std::max(1u, static_cast<uint32_t>(ds.height > 0 ? ds.height : sh));
     float vp[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
-    ComputeViewportRect(drawW, drawH, contentAspect, vp);
+    ComputeViewportRect(drawW, drawH, contentAspect, cfgSnap, vp);
     uint32_t targetW = std::clamp(
         static_cast<uint32_t>(std::lround(double(drawW) * double(vp[2]))), 1u, 3840u);
     uint32_t targetH = std::clamp(
         static_cast<uint32_t>(std::lround(double(drawH) * double(vp[3]))), 1u, 2160u);
-    if (externalLayer_) {
-        const CGSize eds = externalLayer_.drawableSize;
+    if (extL) {
+        const CGSize eds = extL.drawableSize;
         if (eds.width > 0 && eds.height > 0) {
             const uint32_t edw = std::max(1u, static_cast<uint32_t>(eds.width));
             const uint32_t edh = std::max(1u, static_cast<uint32_t>(eds.height));
             float extVp[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
-            ComputeViewportRect(edw, edh, contentAspect, extVp);
+            ComputeViewportRect(edw, edh, contentAspect, cfgSnap, extVp);
             targetW = std::max(targetW, std::clamp(
                 static_cast<uint32_t>(std::lround(double(edw) * double(extVp[2]))), 1u, 3840u));
             targetH = std::max(targetH, std::clamp(
@@ -530,19 +585,47 @@ void MetalPresenter::Present(const PresentFrameInput& input,
                              double lastGpuMs,
                              PresentStats& outStats) {
     outStats = PresentStats{};
-    if (!mainLayer_ || !rt_) return;
+    if (!rt_) return;
+
+    CAMetalLayer* mainL = nil;
+    CAMetalLayer* extL = nil;
+    uint32_t sw = 1, sh = 1;
+    uint64_t curConfigGen = 0;
+    NeoBeetleMetalSlangHookFn activeSlangHook = nullptr;
+    void* activeSlangUserData = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(layerMutex_);
+        mainL = mainLayer_;
+        extL = externalLayer_;
+        sw = surfaceW_;
+        sh = surfaceH_;
+        cfg_ = pendingCfg_;
+        curConfigGen = configGen_;
+        activeSlangHook = slangHook_;
+        activeSlangUserData = slangUserData_;
+        if (mainL) {
+            attachedMainLayerResSet_ =
+                rt_->AttachLayerResidencyHandle(mainL, attachedMainLayerResSet_);
+        }
+        if (extL) {
+            attachedExtLayerResSet_ =
+                rt_->AttachLayerResidencyHandle(extL, attachedExtLayerResSet_);
+        }
+    }
+
+    if (!mainL) return;
     if (!input.blankDisplay && !input.sourceTexture) return;
 
-    const CGSize ds = mainLayer_.drawableSize;
-    const uint32_t drawW = std::max(1u, static_cast<uint32_t>(ds.width > 0 ? ds.width : surfaceW_));
-    const uint32_t drawH = std::max(1u, static_cast<uint32_t>(ds.height > 0 ? ds.height : surfaceH_));
+    const CGSize ds = mainL.drawableSize;
+    const uint32_t drawW = std::max(1u, static_cast<uint32_t>(ds.width > 0 ? ds.width : sw));
+    const uint32_t drawH = std::max(1u, static_cast<uint32_t>(ds.height > 0 ? ds.height : sh));
     outStats.outputWidth = drawW;
     outStats.outputHeight = drawH;
     outStats.hdrActive = (cfg_.hdr_enabled != 0);
 
     if (input.blankDisplay) {
         if (input.isDuplicateFrame && input.allowDuplicateSkip && lastPresentedBlank_ &&
-            lastDrawW_ == drawW && lastDrawH_ == drawH && lastPresentedConfigGen_ == configGen_ &&
+            lastDrawW_ == drawW && lastDrawH_ == drawH && lastPresentedConfigGen_ == curConfigGen &&
             consecutiveDupSkips_ < 9u) {
             consecutiveDupSkips_++;
             std::strncpy(outStats.fiStatus, "off", sizeof(outStats.fiStatus) - 1);
@@ -557,12 +640,12 @@ void MetalPresenter::Present(const PresentFrameInput& input,
             rt_->QueuePendingDrawable(drawable);
             if (countPrimary) outStats.presentedCount++;
         };
-        clearLayer(mainLayer_, true);
-        if (externalLayer_) clearLayer(externalLayer_, false);
+        clearLayer(mainL, true);
+        if (extL) clearLayer(extL, false);
         lastPresentedBlank_ = true;
         lastDrawW_ = drawW;
         lastDrawH_ = drawH;
-        lastPresentedConfigGen_ = configGen_;
+        lastPresentedConfigGen_ = curConfigGen;
         consecutiveDupSkips_ = 0;
         return;
     }
@@ -572,7 +655,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
     if (input.isDuplicateFrame && input.allowDuplicateSkip && !lastPresentedBlank_ &&
         lastInputSourceTex_ == input.sourceTexture &&
         lastDrawW_ == drawW && lastDrawH_ == drawH &&
-        lastPresentedConfigGen_ == configGen_ &&
+        lastPresentedConfigGen_ == curConfigGen &&
         lastPresentedAdaptive_ == input.directAdaptiveSmoothing &&
         std::memcmp(lastInputUvRect_, input.srcUvRect, sizeof(lastInputUvRect_)) == 0 &&
         std::memcmp(lastInputActiveSubRect_, input.activeDisplaySubRect, sizeof(lastInputActiveSubRect_)) == 0 &&
@@ -610,13 +693,13 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         : std::max(1u, std::min(input.srcHeight, targetVpH));
 
     const bool needWorkTargets = wantMetalFx || wantFsr1 || wantSmaa || wantOtherPost ||
-                                 wantBloom || (slangHook_ != nullptr) ||
+                                 wantBloom || (activeSlangHook != nullptr) ||
                                  (cfg_.frame_interp_mode != NEO_PS1_FI_OFF);
-    const bool fuseSmaaIntoPresent = wantSmaa && !wantBloom && (slangHook_ == nullptr) &&
+    const bool fuseSmaaIntoPresent = wantSmaa && !wantBloom && (activeSlangHook == nullptr) &&
                                      (cfg_.frame_interp_mode == NEO_PS1_FI_OFF);
     const bool needPong = (wantFsr1 && cfg_.sharpness > 0.01f) || wantOtherPost ||
-                          (slangHook_ != nullptr) || (wantSmaa && !fuseSmaaIntoPresent);
-    const bool needShaderWrite = wantMetalFx || (slangHook_ != nullptr);
+                          (activeSlangHook != nullptr) || (wantSmaa && !fuseSmaaIntoPresent);
+    const bool needShaderWrite = wantMetalFx || (activeSlangHook != nullptr);
     if (needWorkTargets) {
         workTargetIdleFrames_ = 0;
         EnsureIntermediateTargets(workW, workH, workFmt, wantSmaa, wantBloom, needShaderWrite, needPong);
@@ -692,14 +775,14 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         input.isDuplicateFrame && !lastPresentedBlank_ && lastPresentedTex_ != nil &&
         lastInputSourceTex_ == input.sourceTexture &&
         lastDrawW_ == drawW && lastDrawH_ == drawH &&
-        lastPresentedConfigGen_ == configGen_ &&
+        lastPresentedConfigGen_ == curConfigGen &&
         lastPresentedAdaptive_ == input.directAdaptiveSmoothing &&
         std::memcmp(lastInputUvRect_, input.srcUvRect, sizeof(lastInputUvRect_)) == 0 &&
         std::memcmp(lastInputActiveSubRect_, input.activeDisplaySubRect, sizeof(lastInputActiveSubRect_)) == 0 &&
         (!lastPresentedSmaaFused_ || smaaWeightTex_ != nil) &&
         (!wantBloom || bloomA_ != nil) &&
         (cfg_.frame_interp_mode == NEO_PS1_FI_OFF) &&
-        (slangHook_ == nullptr);
+        (activeSlangHook == nullptr);
 
     id<MTLTexture> cur = input.sourceTexture;
     id<MTLTexture> bloomSrc = cur;
@@ -834,9 +917,9 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         }
 
         // Pass D: Optional RewindBox NeoSlangRenderer hook (cross-queue MTLSharedEvent bridged on Metal 4)
-        if (slangHook_) {
+        if (activeSlangHook) {
             id<MTLTexture> slangDst = nextDst();
-            if (rt_->RunSlangBridgePass(slangHook_, slangUserData_, cur, slangDst, input.frameIndex)) {
+            if (rt_->RunSlangBridgePass(activeSlangHook, activeSlangUserData, cur, slangDst, input.frameIndex)) {
                 cur = slangDst;
             }
         }
@@ -904,7 +987,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
     lastPresentedBlank_ = false;
     lastDrawW_ = drawW;
     lastDrawH_ = drawH;
-    lastPresentedConfigGen_ = configGen_;
+    lastPresentedConfigGen_ = curConfigGen;
     lastPresentedAdaptive_ = input.directAdaptiveSmoothing;
     lastPresentedSmaaFused_ = smaaFusedInPresent;
     consecutiveDupSkips_ = 0;
@@ -920,7 +1003,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         const uint32_t dw = (uint32_t)drawable.texture.width;
         const uint32_t dh = (uint32_t)drawable.texture.height;
         float vp[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
-        ComputeViewportRect(dw, dh, input.contentAspect, vp);
+        ComputeViewportRect(dw, dh, input.contentAspect, cfg_, vp);
         if (!usedIntermediate) {
             // Direct PAL black-border letterboxing: position active surface inside display viewport
             // while MTLLoadActionClear {0,0,0,1} paints borders for free on TBDR!
@@ -994,9 +1077,9 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         if (countPrimary) outStats.presentedCount++;
     };
 
-    presentToLayer(mainLayer_, true);
-    if (externalLayer_) {
-        presentToLayer(externalLayer_, false);
+    presentToLayer(mainL, true);
+    if (extL) {
+        presentToLayer(extL, false);
     }
 }
 

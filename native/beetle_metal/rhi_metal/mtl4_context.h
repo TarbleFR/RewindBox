@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 
@@ -110,6 +111,10 @@ public:
     id FragArgTable() const { return fragArgTable_; }
     id CompArgTable() const { return compArgTable_; }
 
+    void SetErrorLogCallback(void (*fn)(const char*)) {
+        errorLogFn_.store(fn, std::memory_order_release);
+    }
+
     void MarkConsumerBarrierNeeded() { needConsumerBarrier_ = true; }
     bool ConsumeNeedConsumerBarrier() {
         bool v = needConsumerBarrier_;
@@ -142,35 +147,78 @@ public:
     // Keep evicted/resized textures alive AND resident until the next FIFO commit completes.
     void RetireAllocation(id obj) {
         if (!useMetal4_ || !obj) return;
+        if ([obj conformsToProtocol:@protocol(MTLTexture)]) {
+            if ([(id<MTLTexture>)obj storageMode] == MTLStorageModeMemoryless) {
+                return;
+            }
+        }
         std::lock_guard<std::mutex> lk(resMutex_);
         if (!pendingRetire_) pendingRetire_ = [NSMutableArray array];
         [pendingRetire_ addObject:obj];
     }
 
-    void AttachLayerResidency(CAMetalLayer* layer) {
-        if (!useMetal4_ || !layer || !q4_) return;
+    // Attach (or swap) CAMetalLayer.residencySet onto q4_ and return the exact attached handle.
+    // Re-verifying on resize/present handles layers whose residencySet appears after window attach.
+    id AttachLayerResidencyHandle(CAMetalLayer* layer, id prevSet) {
+        if (!useMetal4_ || !q4_) return nil;
 #if BEETLE_HAVE_MTL4_SDK
         if (@available(iOS 26.0, *)) {
-            if ([layer respondsToSelector:@selector(residencySet)]) {
-                id<MTLResidencySet> lrs = layer.residencySet;
-                if (lrs) {
-                    std::lock_guard<std::mutex> lk(commitMutex_);
-                    [(id<MTL4CommandQueue>)q4_ addResidencySet:lrs];
-                }
+            id<MTLResidencySet> newSet =
+                (layer && [layer respondsToSelector:@selector(residencySet)]) ? layer.residencySet : nil;
+            if (newSet == prevSet) return prevSet;
+            std::lock_guard<std::mutex> lk(commitMutex_);
+            id<MTL4CommandQueue> q = (id<MTL4CommandQueue>)q4_;
+            if (prevSet) {
+                [q removeResidencySet:(id<MTLResidencySet>)prevSet];
             }
+            if (newSet) {
+                [q addResidencySet:newSet];
+            }
+            return newSet;
+        }
+#endif
+        return nil;
+    }
+
+    void DetachResidencyHandle(id prevSet) {
+        if (!useMetal4_ || !prevSet || !q4_) return;
+#if BEETLE_HAVE_MTL4_SDK
+        if (@available(iOS 26.0, *)) {
+            std::lock_guard<std::mutex> lk(commitMutex_);
+            [(id<MTL4CommandQueue>)q4_ removeResidencySet:(id<MTLResidencySet>)prevSet];
         }
 #endif
     }
 
-    void DetachLayerResidency(CAMetalLayer* layer) {
-        if (!useMetal4_ || !layer || !q4_) return;
+    void ForceResidencyRefreshOnNextCommit() {
+        if (!useMetal4_) return;
+        std::lock_guard<std::mutex> lk(resMutex_);
+        resDirty_ = true;
+    }
+
+    // Flush any pending residency removals and scrub persistent argument table texture slots
+    // between game sessions so no freed Session 1 gpuResourceID lingers into Session 2.
+    void FlushResidencyAndResetArgTables(id<MTLTexture> fallbackTex) {
+        consecutiveCommitErrors_.store(0u, std::memory_order_relaxed);
+        loggedCommitErrors_.store(0u, std::memory_order_relaxed);
+        needResidencyRefresh_.store(false, std::memory_order_relaxed);
+        needConsumerBarrier_ = false;
+        if (!useMetal4_) return;
 #if BEETLE_HAVE_MTL4_SDK
         if (@available(iOS 26.0, *)) {
-            if ([layer respondsToSelector:@selector(residencySet)]) {
-                id<MTLResidencySet> lrs = layer.residencySet;
-                if (lrs) {
-                    std::lock_guard<std::mutex> lk(commitMutex_);
-                    [(id<MTL4CommandQueue>)q4_ removeResidencySet:lrs];
+            {
+                std::lock_guard<std::mutex> lk(commitMutex_);
+                CommitResidencyIfDirtyLocked();
+            }
+            if (fallbackTex) {
+                const MTLResourceID dummyId = fallbackTex.gpuResourceID;
+                id tables[3] = { fragArgTable_, compArgTable_, syncFragArgTable_ };
+                for (id tbl : tables) {
+                    if (!tbl) continue;
+                    id<MTL4ArgumentTable> at = (id<MTL4ArgumentTable>)tbl;
+                    for (NSUInteger idx = 0; idx < 4; ++idx) {
+                        [at setTexture:dummyId atIndex:idx];
+                    }
                 }
             }
         }
@@ -182,6 +230,14 @@ public:
     // ------------------------------------------------------------------------
 
     void BeginSlot(uint32_t slotIndex) {
+        if (useMetal4_) {
+            if (needResidencyRefresh_.exchange(false, std::memory_order_acq_rel)) {
+                ForceResidencyRefreshOnNextCommit();
+            }
+            if (consecutiveCommitErrors_.load(std::memory_order_acquire) >= 3u) {
+                RecoverFromPersistentMetal4Fault();
+            }
+        }
         activeSlot_ = slotIndex % kRuntimeInFlight;
         uniformCursor_ = 0;
         pendingDrawableCount_ = 0;
@@ -267,8 +323,14 @@ public:
                 __block double gpuMs = 0.0;
                 MTL4CommitOptions* opts = [MTL4CommitOptions new];
                 [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
-                    if (fb.GPUEndTime > fb.GPUStartTime) {
-                        gpuMs = (fb.GPUEndTime - fb.GPUStartTime) * 1000.0;
+                    NSError* fbErr = fb.error;
+                    if (fbErr) {
+                        NoteMetal4FeedbackError("sync", fbErr);
+                    } else {
+                        consecutiveCommitErrors_.store(0u, std::memory_order_relaxed);
+                        if (fb.GPUEndTime > fb.GPUStartTime) {
+                            gpuMs = (fb.GPUEndTime - fb.GPUStartTime) * 1000.0;
+                        }
                     }
                     if (retireBatch.count > 0) {
                         RemoveRetiredAllocations(retireBatch);
@@ -334,12 +396,18 @@ public:
                 NSArray* retireBatch = TakePendingRetireBatch();
                 MTL4CommitOptions* opts = [MTL4CommitOptions new];
                 [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
-                    double totalGpu = midGpuMs;
-                    if (fb.GPUEndTime > fb.GPUStartTime) {
-                        totalGpu += (fb.GPUEndTime - fb.GPUStartTime) * 1000.0;
-                    }
-                    if (totalGpu > 0.0 && lastGpuMsOut) {
-                        lastGpuMsOut->store(totalGpu, std::memory_order_relaxed);
+                    NSError* fbErr = fb.error;
+                    if (fbErr) {
+                        NoteMetal4FeedbackError("async", fbErr);
+                    } else {
+                        consecutiveCommitErrors_.store(0u, std::memory_order_relaxed);
+                        double totalGpu = midGpuMs;
+                        if (fb.GPUEndTime > fb.GPUStartTime) {
+                            totalGpu += (fb.GPUEndTime - fb.GPUStartTime) * 1000.0;
+                        }
+                        if (totalGpu > 0.0 && lastGpuMsOut) {
+                            lastGpuMsOut->store(totalGpu, std::memory_order_relaxed);
+                        }
                     }
                     if (retireBatch.count > 0) {
                         RemoveRetiredAllocations(retireBatch);
@@ -1140,6 +1208,45 @@ public:
     }
 
 private:
+    void EmitErrorLog(const char* msg) {
+        auto fn = errorLogFn_.load(std::memory_order_acquire);
+        if (fn && msg && msg[0]) {
+            fn(msg);
+        }
+    }
+
+    void NoteMetal4FeedbackError(const char* kind, NSError* err) {
+        const uint32_t consec = consecutiveCommitErrors_.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+        needResidencyRefresh_.store(true, std::memory_order_release);
+        const uint32_t logged = loggedCommitErrors_.fetch_add(1u, std::memory_order_relaxed);
+        if (logged < 5u) {
+            char buf[384];
+            const char* dom = (err && err.domain) ? err.domain.UTF8String : "unknown";
+            const char* desc = (err && err.localizedDescription) ? err.localizedDescription.UTF8String : "none";
+            std::snprintf(buf, sizeof(buf),
+                          "[beetle-metal][mtl4-err] kind=%s consec=%u domain=%s code=%ld desc=%s",
+                          kind ? kind : "commit", consec, dom, (long)(err ? err.code : 0), desc);
+            EmitErrorLog(buf);
+        }
+    }
+
+    void RecoverFromPersistentMetal4Fault() {
+        if (!useMetal4_) return;
+        WaitIdleSync();
+        id<MTLCommandQueue> q3 = EnsureQueue3();
+        if (!q3) {
+            consecutiveCommitErrors_.store(0u, std::memory_order_relaxed);
+            return;
+        }
+        useMetal4_ = false;
+        activeCb4_ = nil;
+        frameCmdOpen_ = false;
+        frameUsingCont_ = false;
+        needConsumerBarrier_ = false;
+        consecutiveCommitErrors_.store(0u, std::memory_order_relaxed);
+        EmitErrorLog("[beetle-metal][mtl4-recovery] switched to metal3 fallback after repeated MTL4CommitFeedback errors");
+    }
+
     id<MTLCommandQueue> EnsureQueue3() {
         std::lock_guard<std::mutex> lk(queue3Mutex_);
         if (!queue3_ && device_) {
@@ -1321,6 +1428,10 @@ private:
 
     std::mutex commitMutex_;
     std::mutex syncOpMutex_;
+    std::atomic<void (*)(const char*)> errorLogFn_{nullptr};
+    std::atomic<uint32_t> consecutiveCommitErrors_{0};
+    std::atomic<uint32_t> loggedCommitErrors_{0};
+    std::atomic<bool> needResidencyRefresh_{false};
 
     // Active frame recording state (emulation thread only)
     uint32_t activeSlot_ = 0;

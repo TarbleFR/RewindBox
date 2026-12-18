@@ -1137,6 +1137,9 @@ static void* ApiCreateRenderView(NeoBeetleMetalInstance* inst, float width, floa
 
 static void ApiReleaseRenderView(NeoBeetleMetalInstance* inst) {
     if (!inst) return;
+    if (inst->renderView) {
+        inst->renderView.onResize = nil;
+    }
     rhi_metal_host_set_layer(nullptr, 1, 1);
     inst->renderView = nil;
 }
