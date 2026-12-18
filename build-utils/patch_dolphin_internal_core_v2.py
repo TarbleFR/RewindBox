@@ -676,7 +676,7 @@ static int32_t DOLLaunch(const char* game_path, const char* expected_system,
     Log("launch.image_changed", "The game or system changed after validation.");
     return 0;
   }
-  __block WindowSystemInfo wsi;
+  WindowSystemInfo wsi;
   wsi.type = WindowSystemType::iOS;
   wsi.render_surface = metal_layer;
   wsi.render_surface_scale = metal_scale > 0.0 ? metal_scale : 1.0;
