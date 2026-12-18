@@ -11,8 +11,15 @@
 #include <vector>
 
 #include "Common/CommonTypes.h"
-#include "Common/Visibility.h"
 #include "Common/RangeSizeSet.h"
+
+#ifndef DOLPHIN_HIDDEN
+#if defined(__GNUC__) || defined(__clang__)
+#define DOLPHIN_HIDDEN __attribute__((visibility("hidden")))
+#else
+#define DOLPHIN_HIDDEN
+#endif
+#endif
 #include "Core/PowerPC/CachedInterpreter/CachedInterpreterBlockCache.h"
 #include "Core/PowerPC/CachedInterpreter/CachedInterpreterEmitter.h"
 #include "Core/PowerPC/Interpreter/Interpreter.h"
