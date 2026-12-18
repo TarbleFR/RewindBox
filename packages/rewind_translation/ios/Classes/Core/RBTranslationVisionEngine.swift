@@ -2357,12 +2357,11 @@ public struct RBTranslationVisionEngine: Sendable {
         }
         // Multi-speaker truncation guard: if a single segment carried two speaker lines
         // (e.g. "Crew: More incoming! Cecil: Dammit!") and neural MT swallowed the 2nd speaker
-        // altogether (dropping the proper speaker name and collapsing length < 65%), reject it.
+        // altogether (dropping the second proper speaker name AND losing the second colon), reject it.
         let srcTrimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
-        if srcTrimmed.count >= 22,
+        if srcTrimmed.count >= 18,
            let firstColon = srcTrimmed.firstIndex(of: ":"),
-           firstColon > srcTrimmed.startIndex,
-           trimmedOut.count * 100 < srcTrimmed.count * 65
+           firstColon > srcTrimmed.startIndex
         {
             let tailAfterFirst = String(srcTrimmed[srcTrimmed.index(after: firstColon)...])
             if let secondSpeakerRx = try? NSRegularExpression(pattern: #"(?:^|[.!?\n]\s*)([A-Z][a-z]{3,12})\s*:"#) {
@@ -2372,8 +2371,11 @@ public struct RBTranslationVisionEngine: Sendable {
                 {
                     let secondSpeakerName = nsTail.substring(with: match.range(at: 1))
                     let genericRoles: Set<String> = ["king", "queen", "crew", "captain", "soldier", "guard", "knight", "elder", "merchant", "villager", "narrator", "voice"]
+                    let srcColonCount = srcTrimmed.filter { $0 == ":" || $0 == "：" }.count
+                    let outColonCount = trimmedOut.filter { $0 == ":" || $0 == "：" }.count
                     if !genericRoles.contains(secondSpeakerName.lowercased()),
-                       !lowerOut.contains(secondSpeakerName.lowercased())
+                       !lowerOut.contains(secondSpeakerName.lowercased()),
+                       outColonCount < srcColonCount
                     {
                         return false
                     }
