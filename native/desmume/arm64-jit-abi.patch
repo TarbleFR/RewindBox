@@ -1,5 +1,5 @@
 diff --git a/desmume/src/GPU.cpp b/desmume/src/GPU.cpp
-index 026bf14..eda7d6a 100644
+index 026bf14..e378d4c 100644
 --- a/desmume/src/GPU.cpp
 +++ b/desmume/src/GPU.cpp
 @@ -38,6 +38,9 @@
@@ -956,7 +956,7 @@ index 026bf14..eda7d6a 100644
  	this->_captureWorkingDisplay16 = (u16 *)malloc_alignedPage(w * _gpuLargestDstLineCount * sizeof(u16));
  	this->_captureWorkingA16 = (u16 *)malloc_alignedPage(w * _gpuLargestDstLineCount * sizeof(u16));
  	this->_captureWorkingB16 = (u16 *)malloc_alignedPage(w * _gpuLargestDstLineCount * sizeof(u16));
-@@ -7311,6 +7766,432 @@ void GPUEngineA::RenderLine(const size_t l)
+@@ -7311,6 +7766,433 @@ void GPUEngineA::RenderLine(const size_t l)
  	}
  }
  
@@ -1030,6 +1030,10 @@ index 026bf14..eda7d6a 100644
 +	return vcombine_u8(vshrn_n_u16(lo, 6), vshrn_n_u16(hi, 6));
 +}
 +
++#define RB_UNDER_MEMORY 0
++#define RB_UNDER_WIDENED 1
++#define RB_UNDER_BACKDROP 2
++
 +// Fill a horizontal range [begin, end) where no 3D pixel passes (outside hofs or all-0 window)
 +template <int UNDER, bool WRITE_LAYER_ID>
 +static FORCEINLINE void RbFill3DUnderSpan(u16 *__restrict dstColor16, u8 *__restrict dstLayerID,
@@ -1074,9 +1078,6 @@ index 026bf14..eda7d6a 100644
 +// from srcLine[srcBegin..], while the remaining outside slice gets the underlying pixels only.
 +// WRITE_LAYER_ID may be false when no subsequent layer on this line can blend against dstLayerID.
 +// Returns the number of 16-pixel blocks that needed the 3D blend (translucent pixels over a blend target).
-+#define RB_UNDER_MEMORY 0
-+#define RB_UNDER_WIDENED 1
-+#define RB_UNDER_BACKDROP 2
 +template <GPUCompositorMode COMPOSITORMODE, bool WILLPERFORMWINDOWTEST, int UNDER, bool WRITE_LAYER_ID>
 +static size_t RbCompose3DLineNEON(const u8 *__restrict src8, u16 *__restrict dstColor16, u8 *__restrict dstLayerID,
 +                                  const size_t widthCustom, const size_t lineCount,
@@ -1389,7 +1390,7 @@ index 026bf14..eda7d6a 100644
  template <GPUCompositorMode COMPOSITORMODE, NDSColorFormat OUTPUTFORMAT, bool WILLPERFORMWINDOWTEST>
  void GPUEngineA::RenderLine_Layer3D(GPUEngineCompositorInfo &compInfo)
  {
-@@ -7320,12 +8201,235 @@ void GPUEngineA::RenderLine_Layer3D(GPUEngineCompositorInfo &compInfo)
+@@ -7320,12 +8202,235 @@ void GPUEngineA::RenderLine_Layer3D(GPUEngineCompositorInfo &compInfo)
  		return;
  	}
  	
@@ -1626,7 +1627,7 @@ index 026bf14..eda7d6a 100644
  	const FragmentColor *__restrict srcLinePtr = framebuffer3D + compInfo.line.blockOffsetCustom;
  	
  	compInfo.target.xNative = 0;
-@@ -7334,15 +8438,194 @@ void GPUEngineA::RenderLine_Layer3D(GPUEngineCompositorInfo &compInfo)
+@@ -7334,15 +8439,194 @@ void GPUEngineA::RenderLine_Layer3D(GPUEngineCompositorInfo &compInfo)
  	compInfo.target.lineColor32 = (FragmentColor *)compInfo.target.lineColorHead;
  	compInfo.target.lineLayerID = compInfo.target.lineLayerIDHead;
  	
@@ -1825,7 +1826,7 @@ index 026bf14..eda7d6a 100644
  		const size_t ssePixCount = (compInfo.line.pixelCount - (compInfo.line.pixelCount % 16));
  		const __m128i srcEffectEnableMask = compInfo.renderState.srcEffectEnable_SSE2[GPULayerID_BG0];
  		
-@@ -7408,7 +8691,7 @@ void GPUEngineA::RenderLine_Layer3D(GPUEngineCompositorInfo &compInfo)
+@@ -7408,7 +8692,7 @@ void GPUEngineA::RenderLine_Layer3D(GPUEngineCompositorInfo &compInfo)
  		}
  #endif
  		
@@ -1834,7 +1835,7 @@ index 026bf14..eda7d6a 100644
  #pragma LOOPVECTORIZE_DISABLE
  #endif
  		for (; i < compInfo.line.pixelCount; i++, srcLinePtr++, compInfo.target.xCustom++, compInfo.target.lineColor16++, compInfo.target.lineColor32++, compInfo.target.lineLayerID++)
-@@ -7429,6 +8712,9 @@ void GPUEngineA::RenderLine_Layer3D(GPUEngineCompositorInfo &compInfo)
+@@ -7429,6 +8713,9 @@ void GPUEngineA::RenderLine_Layer3D(GPUEngineCompositorInfo &compInfo)
  	}
  	else
  	{
@@ -1844,7 +1845,7 @@ index 026bf14..eda7d6a 100644
  		for (size_t line = 0; line < compInfo.line.renderCount; line++)
  		{
  			for (compInfo.target.xCustom = 0; compInfo.target.xCustom < compInfo.line.widthCustom; compInfo.target.xCustom++, compInfo.target.lineColor16++, compInfo.target.lineColor32++, compInfo.target.lineLayerID++)
-@@ -7845,7 +9131,7 @@ void GPUEngineA::_RenderLine_DisplayCapture(const GPUEngineCompositorInfo &compI
+@@ -7845,7 +9132,7 @@ void GPUEngineA::_RenderLine_DisplayCapture(const GPUEngineCompositorInfo &compI
  		}
  	}
  	
@@ -1853,7 +1854,7 @@ index 026bf14..eda7d6a 100644
  	MACRODO_N( CAPTURELENGTH / (sizeof(__m128i) / sizeof(u16)), _mm_stream_si128((__m128i *)(this->_VRAMNativeBlockCaptureCopyPtr[DISPCAPCNT.VRAMWriteBlock] + dstNativeOffset) + (X), _mm_load_si128((__m128i *)dstNative16 + (X))) );
  #else
  	memcpy(this->_VRAMNativeBlockCaptureCopyPtr[DISPCAPCNT.VRAMWriteBlock] + dstNativeOffset, dstNative16, CAPTURELENGTH * sizeof(u16));
-@@ -7865,7 +9151,7 @@ void GPUEngineA::_RenderLine_DisplayCapture(const GPUEngineCompositorInfo &compI
+@@ -7865,7 +9152,7 @@ void GPUEngineA::_RenderLine_DisplayCapture(const GPUEngineCompositorInfo &compI
  
  void GPUEngineA::_RenderLine_DispCapture_FIFOToBuffer(u16 *fifoLineBuffer)
  {
@@ -1862,7 +1863,7 @@ index 026bf14..eda7d6a 100644
  	for (size_t i = 0; i < GPU_FRAMEBUFFER_NATIVE_WIDTH * sizeof(u16) / sizeof(__m128i); i++)
  	{
  		const u32 srcA = DISP_FIFOrecv();
-@@ -7889,7 +9175,7 @@ void GPUEngineA::_RenderLine_DispCapture_Copy(const GPUEngineLineInfo &lineInfo,
+@@ -7889,7 +9176,7 @@ void GPUEngineA::_RenderLine_DispCapture_Copy(const GPUEngineLineInfo &lineInfo,
  	const u16 alphaBit16 = (SOURCESWITCH == 0) ? 0x8000 : 0x0000;
  	const u32 alphaBit32 = (SOURCESWITCH == 0) ? ((COLORFORMAT == NDSColorFormat_BGR888_Rev) ? 0xFF000000 : 0x1F000000) : 0x00000000;
  	
@@ -1871,7 +1872,7 @@ index 026bf14..eda7d6a 100644
  	const __m128i alpha_vec128 = (COLORFORMAT == NDSColorFormat_BGR555_Rev) ? _mm_set1_epi16(alphaBit16) : _mm_set1_epi32(alphaBit32);
  #endif
  	
-@@ -7897,7 +9183,7 @@ void GPUEngineA::_RenderLine_DispCapture_Copy(const GPUEngineLineInfo &lineInfo,
+@@ -7897,7 +9184,7 @@ void GPUEngineA::_RenderLine_DispCapture_Copy(const GPUEngineLineInfo &lineInfo,
  	{
  		if (CAPTUREFROMNATIVESRC)
  		{
@@ -1880,7 +1881,7 @@ index 026bf14..eda7d6a 100644
  			switch (COLORFORMAT)
  			{
  				case NDSColorFormat_BGR555_Rev:
-@@ -7988,7 +9274,7 @@ void GPUEngineA::_RenderLine_DispCapture_Copy(const GPUEngineLineInfo &lineInfo,
+@@ -7988,7 +9275,7 @@ void GPUEngineA::_RenderLine_DispCapture_Copy(const GPUEngineLineInfo &lineInfo,
  				const size_t pixCountExt = captureLengthExt * lineInfo.renderCount;
  				size_t i = 0;
  				
@@ -1889,7 +1890,7 @@ index 026bf14..eda7d6a 100644
  				switch (COLORFORMAT)
  				{
  					case NDSColorFormat_BGR555_Rev:
-@@ -8014,7 +9300,7 @@ void GPUEngineA::_RenderLine_DispCapture_Copy(const GPUEngineLineInfo &lineInfo,
+@@ -8014,7 +9301,7 @@ void GPUEngineA::_RenderLine_DispCapture_Copy(const GPUEngineLineInfo &lineInfo,
  				}
  #endif
  				
@@ -1898,7 +1899,7 @@ index 026bf14..eda7d6a 100644
  #pragma LOOPVECTORIZE_DISABLE
  #endif
  				for (; i < pixCountExt; i++)
-@@ -8042,7 +9328,7 @@ void GPUEngineA::_RenderLine_DispCapture_Copy(const GPUEngineLineInfo &lineInfo,
+@@ -8042,7 +9329,7 @@ void GPUEngineA::_RenderLine_DispCapture_Copy(const GPUEngineLineInfo &lineInfo,
  					{
  						case NDSColorFormat_BGR555_Rev:
  						{
@@ -1907,7 +1908,7 @@ index 026bf14..eda7d6a 100644
  							const size_t ssePixCount = captureLengthExt - (captureLengthExt % 8);
  							for (; i < ssePixCount; i += 8)
  							{
-@@ -8050,7 +9336,7 @@ void GPUEngineA::_RenderLine_DispCapture_Copy(const GPUEngineLineInfo &lineInfo,
+@@ -8050,7 +9337,7 @@ void GPUEngineA::_RenderLine_DispCapture_Copy(const GPUEngineLineInfo &lineInfo,
  							}
  #endif
  							
@@ -1916,7 +1917,7 @@ index 026bf14..eda7d6a 100644
  #pragma LOOPVECTORIZE_DISABLE
  #endif
  							for (; i < captureLengthExt; i++)
-@@ -8066,7 +9352,7 @@ void GPUEngineA::_RenderLine_DispCapture_Copy(const GPUEngineLineInfo &lineInfo,
+@@ -8066,7 +9353,7 @@ void GPUEngineA::_RenderLine_DispCapture_Copy(const GPUEngineLineInfo &lineInfo,
  						case NDSColorFormat_BGR666_Rev:
  						case NDSColorFormat_BGR888_Rev:
  						{
@@ -1925,7 +1926,7 @@ index 026bf14..eda7d6a 100644
  							const size_t ssePixCount = captureLengthExt - (captureLengthExt % 4);
  							for (; i < ssePixCount; i += 4)
  							{
-@@ -8074,7 +9360,7 @@ void GPUEngineA::_RenderLine_DispCapture_Copy(const GPUEngineLineInfo &lineInfo,
+@@ -8074,7 +9361,7 @@ void GPUEngineA::_RenderLine_DispCapture_Copy(const GPUEngineLineInfo &lineInfo,
  							}
  #endif
  							
@@ -1934,7 +1935,7 @@ index 026bf14..eda7d6a 100644
  #pragma LOOPVECTORIZE_DISABLE
  #endif
  							for (; i < captureLengthExt; i++)
-@@ -8177,7 +9463,7 @@ FragmentColor GPUEngineA::_RenderLine_DispCapture_BlendFunc(const FragmentColor
+@@ -8177,7 +9464,7 @@ FragmentColor GPUEngineA::_RenderLine_DispCapture_BlendFunc(const FragmentColor
  	return outColor;
  }
  
@@ -1943,7 +1944,7 @@ index 026bf14..eda7d6a 100644
  template <NDSColorFormat COLORFORMAT>
  __m128i GPUEngineA::_RenderLine_DispCapture_BlendFunc_SSE2(const __m128i &srcA, const __m128i &srcB, const __m128i &blendEVA, const __m128i &blendEVB)
  {
-@@ -8293,7 +9579,7 @@ __m128i GPUEngineA::_RenderLine_DispCapture_BlendFunc_SSE2(const __m128i &srcA,
+@@ -8293,7 +9580,7 @@ __m128i GPUEngineA::_RenderLine_DispCapture_BlendFunc_SSE2(const __m128i &srcA,
  template <NDSColorFormat OUTPUTFORMAT>
  void GPUEngineA::_RenderLine_DispCapture_BlendToCustomDstBuffer(const void *srcA, const void *srcB, void *dst, const u8 blendEVA, const u8 blendEVB, const size_t length)
  {
@@ -1952,7 +1953,7 @@ index 026bf14..eda7d6a 100644
  	const __m128i blendEVA_vec128 = _mm_set1_epi16(blendEVA);
  	const __m128i blendEVB_vec128 = _mm_set1_epi16(blendEVB);
  #endif
-@@ -8306,7 +9592,7 @@ void GPUEngineA::_RenderLine_DispCapture_BlendToCustomDstBuffer(const void *srcA
+@@ -8306,7 +9593,7 @@ void GPUEngineA::_RenderLine_DispCapture_BlendToCustomDstBuffer(const void *srcA
  		const FragmentColor *srcB_32 = (const FragmentColor *)srcB;
  		FragmentColor *dst32 = (FragmentColor *)dst;
  		
@@ -1961,7 +1962,7 @@ index 026bf14..eda7d6a 100644
  		const size_t ssePixCount = length - (length % 4);
  		for (; i < ssePixCount; i+=4)
  		{
-@@ -8317,7 +9603,7 @@ void GPUEngineA::_RenderLine_DispCapture_BlendToCustomDstBuffer(const void *srcA
+@@ -8317,7 +9604,7 @@ void GPUEngineA::_RenderLine_DispCapture_BlendToCustomDstBuffer(const void *srcA
  		}
  #endif
  		
@@ -1970,7 +1971,7 @@ index 026bf14..eda7d6a 100644
  #pragma LOOPVECTORIZE_DISABLE
  #endif
  		for (; i < length; i++)
-@@ -8334,7 +9620,7 @@ void GPUEngineA::_RenderLine_DispCapture_BlendToCustomDstBuffer(const void *srcA
+@@ -8334,7 +9621,7 @@ void GPUEngineA::_RenderLine_DispCapture_BlendToCustomDstBuffer(const void *srcA
  		const u16 *srcB_16 = (const u16 *)srcB;
  		u16 *dst16 = (u16 *)dst;
  		
@@ -1979,7 +1980,7 @@ index 026bf14..eda7d6a 100644
  		const size_t ssePixCount = length - (length % 8);
  		for (; i < ssePixCount; i+=8)
  		{
-@@ -8345,7 +9631,7 @@ void GPUEngineA::_RenderLine_DispCapture_BlendToCustomDstBuffer(const void *srcA
+@@ -8345,7 +9632,7 @@ void GPUEngineA::_RenderLine_DispCapture_BlendToCustomDstBuffer(const void *srcA
  		}
  #endif
  		
@@ -1988,7 +1989,7 @@ index 026bf14..eda7d6a 100644
  #pragma LOOPVECTORIZE_DISABLE
  #endif
  		for (; i < length; i++)
-@@ -8366,7 +9652,7 @@ void GPUEngineA::_RenderLine_DispCapture_Blend(const GPUEngineLineInfo &lineInfo
+@@ -8366,7 +9653,7 @@ void GPUEngineA::_RenderLine_DispCapture_Blend(const GPUEngineLineInfo &lineInfo
  	
  	if (CAPTURETONATIVEDST)
  	{
@@ -1997,7 +1998,7 @@ index 026bf14..eda7d6a 100644
  		const __m128i blendEVA_vec128 = _mm_set1_epi16(blendEVA);
  		const __m128i blendEVB_vec128 = _mm_set1_epi16(blendEVB);
  		
-@@ -8534,7 +9820,7 @@ void GPUEngineA::_HandleDisplayModeMainMemory(const GPUEngineLineInfo &lineInfo)
+@@ -8534,7 +9821,7 @@ void GPUEngineA::_HandleDisplayModeMainMemory(const GPUEngineLineInfo &lineInfo)
  	// Displays video using color data directly read from main memory.
  	// Doing this should always result in an output line that is at the native size (192px x 1px).
  	
@@ -2006,7 +2007,7 @@ index 026bf14..eda7d6a 100644
  	switch (OUTPUTFORMAT)
  	{
  		case NDSColorFormat_BGR555_Rev:
-@@ -8792,6 +10078,8 @@ GPUSubsystem::GPUSubsystem()
+@@ -8792,6 +10079,8 @@ GPUSubsystem::GPUSubsystem()
  	{
  		_asyncEngineBufferSetupTask = new Task;
  		_asyncEngineBufferSetupTask->start(false);
@@ -2015,7 +2016,7 @@ index 026bf14..eda7d6a 100644
  	}
  	else
  	{
-@@ -8933,6 +10221,7 @@ GPUEventHandler* GPUSubsystem::GetEventHandler()
+@@ -8933,6 +10222,7 @@ GPUEventHandler* GPUSubsystem::GetEventHandler()
  
  void GPUSubsystem::Reset()
  {
@@ -2023,7 +2024,7 @@ index 026bf14..eda7d6a 100644
  	this->_engineMain->RenderLineClearAsyncFinish();
  	this->_engineSub->RenderLineClearAsyncFinish();
  	this->AsyncSetupEngineBuffersFinish();
-@@ -9186,30 +10475,15 @@ void GPUSubsystem::SetCustomFramebufferSize(size_t w, size_t h)
+@@ -9186,30 +10476,15 @@ void GPUSubsystem::SetCustomFramebufferSize(size_t w, size_t h)
  		currentLineCount += lineCount;
  	}
  	
@@ -2060,7 +2061,7 @@ index 026bf14..eda7d6a 100644
  	}
  	
  	u8 *newGpuDstToSrcSSSE3_u8_8e = (u8 *)malloc_alignedCacheLine(w * sizeof(u8));
-@@ -9304,6 +10578,7 @@ void GPUSubsystem::SetColorFormat(const NDSColorFormat outputFormat)
+@@ -9304,6 +10579,7 @@ void GPUSubsystem::SetColorFormat(const NDSColorFormat outputFormat)
  
  void GPUSubsystem::_AllocateFramebuffers(NDSColorFormat outputFormat, size_t w, size_t h, size_t pageCount)
  {
@@ -2068,7 +2069,7 @@ index 026bf14..eda7d6a 100644
  	void *oldMasterFramebuffer = this->_masterFramebuffer;
  	void *oldCustomVRAM = this->_customVRAM;
  	
-@@ -9357,24 +10632,25 @@ void GPUSubsystem::_AllocateFramebuffers(NDSColorFormat outputFormat, size_t w,
+@@ -9357,24 +10633,25 @@ void GPUSubsystem::_AllocateFramebuffers(NDSColorFormat outputFormat, size_t w,
  	switch (outputFormat)
  	{
  		case NDSColorFormat_BGR555_Rev:
@@ -2100,7 +2101,7 @@ index 026bf14..eda7d6a 100644
  			memset_u32(this->_masterFramebuffer, 0xFF000000, (this->_displayInfo.framebufferPageSize * this->_displayInfo.framebufferPageCount) / sizeof(FragmentColor));
  			this->_customVRAM = newCustomVRAM;
  			this->_customVRAMBlank = (FragmentColor *)newCustomVRAM + (newCustomVRAMBlockSize * 4);
-@@ -9513,6 +10789,14 @@ void GPUSubsystem::SetWillPostprocessDisplays(const bool willPostprocess)
+@@ -9513,6 +10790,14 @@ void GPUSubsystem::SetWillPostprocessDisplays(const bool willPostprocess)
  
  void GPUSubsystem::PostprocessDisplay(const NDSDisplayID displayID, NDSDisplayInfo &mutableInfo)
  {
@@ -2115,7 +2116,7 @@ index 026bf14..eda7d6a 100644
  	if (mutableInfo.isDisplayEnabled[displayID])
  	{
  		if (mutableInfo.colorFormat == NDSColorFormat_BGR666_Rev)
-@@ -9622,6 +10906,10 @@ void GPUSubsystem::AsyncSetupEngineBuffersFinish()
+@@ -9622,6 +10907,10 @@ void GPUSubsystem::AsyncSetupEngineBuffersFinish()
  template <NDSColorFormat OUTPUTFORMAT>
  void GPUSubsystem::RenderLine(const size_t l)
  {
@@ -2126,7 +2127,7 @@ index 026bf14..eda7d6a 100644
  	if (!this->_frameNeedsFinish)
  	{
  		this->_event->DidApplyGPUSettingsBegin();
-@@ -9635,6 +10923,20 @@ void GPUSubsystem::RenderLine(const size_t l)
+@@ -9635,6 +10924,20 @@ void GPUSubsystem::RenderLine(const size_t l)
  	
  	const bool isDisplayCaptureNeeded = this->_engineMain->WillDisplayCapture(l);
  	const bool isFramebufferRenderNeeded[2]	= { this->_engineMain->GetEnableStateApplied(), this->_engineSub->GetEnableStateApplied() };
@@ -2147,7 +2148,7 @@ index 026bf14..eda7d6a 100644
  	
  	if (l == 0)
  	{
-@@ -9650,6 +10952,10 @@ void GPUSubsystem::RenderLine(const size_t l)
+@@ -9650,6 +10953,10 @@ void GPUSubsystem::RenderLine(const size_t l)
  			}
  			
  			this->UpdateRenderProperties();
@@ -2158,7 +2159,7 @@ index 026bf14..eda7d6a 100644
  		}
  	}
  	
-@@ -9659,6 +10965,23 @@ void GPUSubsystem::RenderLine(const size_t l)
+@@ -9659,6 +10966,23 @@ void GPUSubsystem::RenderLine(const size_t l)
  		this->_engineSub->UpdateRenderStates<OUTPUTFORMAT>(l);
  	}
  	
@@ -2182,7 +2183,7 @@ index 026bf14..eda7d6a 100644
  	if ( (isFramebufferRenderNeeded[GPUEngineID_Main] || isDisplayCaptureNeeded) && !this->_willFrameSkip )
  	{
  		// GPUEngineA:WillRender3DLayer() and GPUEngineA:WillCapture3DLayerDirect() both rely on register
-@@ -9673,21 +10996,55 @@ void GPUSubsystem::RenderLine(const size_t l)
+@@ -9673,21 +10997,55 @@ void GPUSubsystem::RenderLine(const size_t l)
  		
  		const bool need3DCaptureFramebuffer = this->_engineMain->WillCapture3DLayerDirect(l);
  		const bool need3DDisplayFramebuffer = this->_engineMain->WillRender3DLayer() || ((OUTPUTFORMAT == NDSColorFormat_BGR888_Rev) && need3DCaptureFramebuffer);
@@ -2242,7 +2243,7 @@ index 026bf14..eda7d6a 100644
  	}
  	else
  	{
-@@ -9696,7 +11053,13 @@ void GPUSubsystem::RenderLine(const size_t l)
+@@ -9696,7 +11054,13 @@ void GPUSubsystem::RenderLine(const size_t l)
  	
  	if (isFramebufferRenderNeeded[GPUEngineID_Sub] && !this->_willFrameSkip)
  	{
@@ -2256,7 +2257,7 @@ index 026bf14..eda7d6a 100644
  	}
  	else
  	{
-@@ -9705,6 +11068,9 @@ void GPUSubsystem::RenderLine(const size_t l)
+@@ -9705,6 +11069,9 @@ void GPUSubsystem::RenderLine(const size_t l)
  	
  	if (l == 191)
  	{
@@ -2266,7 +2267,7 @@ index 026bf14..eda7d6a 100644
  		this->_engineMain->LastLineProcess();
  		this->_engineSub->LastLineProcess();
  		
-@@ -9769,7 +11135,13 @@ void GPUSubsystem::RenderLine(const size_t l)
+@@ -9769,7 +11136,13 @@ void GPUSubsystem::RenderLine(const size_t l)
  			this->_displayInfo.sequenceNumber++;
  			this->_event->DidFrameEnd(this->_willFrameSkip, this->_displayInfo);
  		}
@@ -2280,7 +2281,7 @@ index 026bf14..eda7d6a 100644
  }
  
  void GPUSubsystem::UpdateAverageBacklightIntensityTotal()
-@@ -9800,6 +11172,7 @@ void GPUSubsystem::UpdateAverageBacklightIntensityTotal()
+@@ -9800,6 +11173,7 @@ void GPUSubsystem::UpdateAverageBacklightIntensityTotal()
  
  void GPUSubsystem::ClearWithColor(const u16 colorBGRA5551)
  {
@@ -2288,7 +2289,7 @@ index 026bf14..eda7d6a 100644
  	u16 color16 = colorBGRA5551;
  	FragmentColor color32;
  	
-@@ -9976,6 +11349,7 @@ void GPUSubsystem::SaveState(EMUFILE &os)
+@@ -9976,6 +11350,7 @@ void GPUSubsystem::SaveState(EMUFILE &os)
  
  bool GPUSubsystem::LoadState(EMUFILE &is, int size)
  {
