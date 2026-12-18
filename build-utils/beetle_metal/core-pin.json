@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
   "release": "beetle-psx-10e4b0c6-lot30",
-  "run": 50186456603,
-  "job": 154772345469,
+  "run": 50320887055,
+  "job": 155223147666,
   "attempt": 1,
   "workflow": ".github/workflows/beetle-metal-core.yml",
-  "artifact": 17177283053,
-  "name": "BeetleMetalCore-3088e31ae0c1002e6a560fe12fbf16ef5caaae0d",
-  "bytes": 1627266,
-  "sha256": "59a6c9c5db144cfa04576fbe42ea81bf6aede4d46c08798869a511df577a2702",
-  "expiresAt": "2026-12-31T23:51:34Z",
+  "artifact": 17236854089,
+  "name": "BeetleMetalCore-25b6a56b4931256658cb2339cfb54ed0145a3586",
+  "bytes": 1631701,
+  "sha256": "74e9745f9fa37c4795093d9a2130a99d1b0b41a7167680ab74c3d0e46ed828db",
+  "expiresAt": "2027-01-01T15:01:25Z",
   "image": "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "5c1266c2ea4bb1f660f267a82f332e1ff902ad44b77f003be6b0bee6786c0880",
-      "bytes": 9166160
+      "sha256": "ff3a8dae5fd4b72868098e1c64b87011ab96a86cb9f1122fa699e8662875fd9e",
+      "bytes": 9166232
     }
   },
   "metallib": {
-    "sha256": "bdfebd661c520013e518dfb7b12f658ab56d2c87fe6e0bd2c817d9d41e9c32d5",
-    "bytes": 185406
+    "sha256": "979fb077481926faa7a088b66c47650e2b8c9d80ff7b44d3bf6c42e77bdde1c4",
+    "bytes": 198718
   },
-  "packagedFingerprint": "fa33d7eb654464718a68b92b5b453bd4dc55f90e8dce51b931454332d015fb46",
+  "packagedFingerprint": "962d72308311c6de66ade6595e2e83b633a51e053b9b6fc8873c0eac4028545b",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
-    "run": 50172132744,
-    "artifact": 17170003080,
-    "packagedFingerprint": "14ba1981054803a871bc8186117d273e0a4dedbbb7b327dffa30065d365b2d82",
-    "reason": "Seg 25 SCES-00344: exact visible-surface/display duplicate detection removing leaky forcePresentNextFrame (637f8017f) and mathematically exact SMAA C1 3-tap early-out for adaptive/pixel-art modes (3088e31ae)"
+    "run": 50186456603,
+    "artifact": 17177283053,
+    "packagedFingerprint": "fa33d7eb654464718a68b92b5b453bd4dc55f90e8dce51b931454332d015fb46",
+    "reason": "Segment 26 GPU/VRAM fixes: SFU-free minimax JINC2 + dead-tap pruning across SABR/xBR/xBRZ/3-Point (b6c37ac4d), pixel-exact WAR & coalesced LoadImage blits + full-texpage classification (d29a8d1bc), nearest-center SMAA search fetches (25b6a56b4)"
   }
 }
