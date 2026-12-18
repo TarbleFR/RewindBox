@@ -2,8 +2,8 @@
  "schema": 1,
  "status": "verified",
  "component": "rpcs3",
- "build": 970,
- "note": "RPCS3 Core 970 = Core 969 + 5-axis GTA V BLES01807 / Metal 4 optimization (10 already-carried LF files in core970-from-969.patch, 0 new files, 0 newly carried upstream files, 538 postimages; MoltenVK dep run 49210882595 for host bridge 222f9344 unchanged). Axes from LiveDebug 8a4a426d/seg7 (IPA 930 / Core 969): (A) general zero-scratch 1-pass compute typeless conversions D32F_S8 <-> color and color <-> color (MTLM4Shaders.h, MTLComputeTasks, MTLTypelessCopy, mtl_m4_unit_test); (B) SPU P-core expansion (up to 4 P-SPUs, p_share tier promotion, 1.15x ranking hysteresis) and stall-safe relax_clpc (IOSThermalGovernor955.h); (C) vm writer_lock geometric WFE backoff in park_one (vm.cpp); (D) flip() stale-sweep bound_textures allocation gate via is_stale_sweep_due() (texture_cache.h, MTLGSRender.cpp; deferred zcull_sync rejected after verifying RSXZCULL sync_tag/pending invariants); (E) deterministic MTL4Archive render pipeline keys without session label & MTLFXFrameInterpolator motion-vector/output alignment (MTLAPIApple.mm). Compilation & verification: rpcs3-metal-checks run 49390353332 (12/12 steps green including iOS 26 SDK Metal 4, MSL air, UBSan host tests, macOS GPU probe) and rpcs3-core610 run 49390353314 (source 21b53ccab, job 152012570225, build-only; hostTests: not-run). Codegen identities unchanged (PPU a987639e9f838d1c, SPU 477a3fa442d27917). Nothing measured on an iPhone.",
+ "build": 971,
+ "note": "RPCS3 Core 971 = Core 970 + 4-fix GTA V BLES01807 / Metal 4 optimization (7 already-carried LF files in core971-from-970.patch, 0 new files, 0 newly carried upstream files, 538 postimages). Fixes from LiveDebug 8a4a426d/seg8 (IPA 946 / Core 970): (1) MTLMathModeSafe forced in compile_library preventing 16x16 black/yellow NaN blocks in snow HDR bloom, plus archive_format_version=2 & feedback_snapshot (MTLAPIApple.mm, MTLPipelineCache.h, mtl_m5_unit_test.cpp, MTLDraw.cpp); (2) 4 USER_INITIATED async PSO workers with lock-free twin compiler fallback resolving 162,900 skipped_program (MTLProgramBuffer.cpp, MTLAPIApple.mm); (3) thermal_state >= 1 gate on proactive SPU steering in IOSThermalGovernor955.h; (4) idle-GPU OPT561 TBDR pass-split removal (MTLQueries.cpp). Compilation & verification: rpcs3-metal-checks run 50198982723 (12/12 steps green) and RPCS3 Core run 50198982759 (source 229b54ad0, job 154815196295, build-only; hostTests: not-run). Codegen identities unchanged (PPU a987639e9f838d1c, SPU 477a3fa442d27917). Nothing measured on an iPhone.",
  "producer": {
   "workflow": ".github/workflows/rpcs3-core610.yml",
   "validationMode": "build-only",
@@ -16,43 +16,43 @@
     "Read the declared Core build",
     "Select the retained Core toolchain",
     "Restore compiler objects of the same frozen recipe",
-    "Authenticate the Core 970 source closure and the native dependency",
+    "Authenticate the Core 971 source closure and the native dependency",
     "Preserve the authenticated preflight",
-    "Compile and link the actual iPhone Core 970",
-    "Verify the actual binary and write its Core 970 identity",
+    "Compile and link the actual iPhone Core 971",
+    "Verify the actual binary and write its Core 971 identity",
     "Preserve an unverified binary and actual inputs after metadata failure",
     "Record observed compiler-cache counters and compile duration",
-    "Upload the verified Core 970 without an application delivery",
+    "Upload the verified Core 971 without an application delivery",
     "Preserve compiler objects for the same recipe",
     "Preserve real diagnostics including partial failures",
     "Post Checkout immutable candidate and retained source history",
     "Complete job"
    ],
-   "source": "21b53ccabc094f4692e98a85c87fd34bef4c7cee",
-   "run": 49390353314,
+   "source": "229b54ad0da040478065af75acff724fb55831df",
+   "run": 50198982759,
    "attempt": 1,
-   "job": 152012570225,
-   "artifact": 16809799362,
-   "name": "RPCS3Core-970-21b53ccabc094f4692e98a85c87fd34bef4c7cee",
-   "bytes": 30743395,
-   "sha256": "1967209743634bbfd7ea2c528090b3af8d45dab639b750e43e71c099da176d06",
-   "expiresAt": "2027-01-13T21:15:22Z"
+   "job": 154815196295,
+   "artifact": 17187807769,
+   "name": "RPCS3Core-971-229b54ad0da040478065af75acff724fb55831df",
+   "bytes": 30741317,
+   "sha256": "997e47157fd41c723ad3115072df6436e7b855347bd21ad6bd57de137f1a250d",
+   "expiresAt": "2027-01-17T02:15:27Z"
   },
   "hostTests": {
    "mode": "not-run"
   }
  },
  "core": {
-  "type": "rpcs3-ios-core970",
-  "dylibBytes": 81474488,
-  "dylibSha256": "30d97c4dd7924988b4429e96a664619eba2654af765e72099a23f936855a7c0b",
-  "identitySha256": "1fca78da011eba2c23c56900dc317311f240de34a517ae2fef2ce9a70f6d9dbf",
+  "type": "rpcs3-ios-core971",
+  "dylibBytes": 81474432,
+  "dylibSha256": "69b7916d934c9d4ac3fc7d000f8e02ce1c0027848f9b08f64b764bfc74739858",
+  "identitySha256": "cb70ace9a2c73a1c77014f421e1d92ffec337e9f7d5661c8b8bc69c2d1afc158",
   "proofMember": "core610-proof.json",
-  "proofSha256": "6fa8550aa5e45657acda135cea6a9a95ff1c88545274467153a806c2d6377eb9",
-  "payloadFingerprint": "aa76c770a9eabba560848eea2762f3547d7dbc18695b9881a2b9a3eef742f190"
+  "proofSha256": "a04bddda82713965fe63b6832b9f93b3f5defdab349045dc73e8ea7826d9e28e",
+  "payloadFingerprint": "17070279e2271d6fe13e83b142e2693389be2c8cd49ec97c85049157abec43a0"
  },
  "canonical": {
-  "patchSha256": "4cb1fa8942e42a3ad09331ad6a1be0a163faa396c5f604c5c47bf376b9426b3d",
+  "patchSha256": "f8dbdca2c18470133456398364394ce76f9dadba2a03b370493a58626ecf497e",
   "postimages": 538,
   "upstreamCommit": "22f1152783cef1f7e04af7b1c895173e28fd5b03"
  },
@@ -312,9 +312,9 @@
  ],
  "cachePath": "build/rpcs3-core-component",
  "replaces": {
-  "source": "a6a1bd2472beb9f2b3053de2ab8cc99deb882195",
-  "run": 49351793747,
-  "artifact": 16789518884,
-  "payloadFingerprint": "a3ec0b695adecfc0af4f918a126c4ee752d7a61f9e3c19cf988f85d37960151a"
+  "source": "21b53ccabc094f4692e98a85c87fd34bef4c7cee",
+  "run": 49390353314,
+  "artifact": 16809799362,
+  "payloadFingerprint": "aa76c770a9eabba560848eea2762f3547d7dbc18695b9881a2b9a3eef742f190"
  }
 }
