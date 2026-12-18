@@ -151,7 +151,7 @@ class ShaderConverterValidator(unittest.TestCase):
                   'XeniaInternalBridgePlugin.mm').read_text()
         self.assertNotIn('libmetalirconverter.dylib', plugin)
         self.assertNotIn('shaderConverterMissing', plugin)
-        self.assertEqual(PIN['revision'], '0761cac73829cbb7dc2b85ba4060fe01e6d4bb27')
+        self.assertEqual(PIN['revision'], 'c60adae7b8ea57c2a545b2e993bf180a48b6d074')
         # ABI 3 (get_stats, the performance overlay): the pin and the header agree.
         self.assertEqual(PIN['abi_version'], 4)
         header = (ROOT / 'packages' / 'xenia_internal_bridge' / 'ios' / 'Classes' / 'XeniaCoreABI.h').read_text()

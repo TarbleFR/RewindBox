@@ -12,6 +12,16 @@ endif()
 add_library(XeniaCore SHARED
   ${CMAKE_CURRENT_SOURCE_DIR}/xenia_main_ios.mm
   ${CMAKE_CURRENT_SOURCE_DIR}/game_title_db.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/game_identity.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/game_title.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/copy_patch_check.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/copy_patch_store.cc
+  ${PROJECT_SOURCE_DIR}/src/xenia/ui/ios/gpu_lab/gpu_lab_ios.mm
+  ${PROJECT_SOURCE_DIR}/src/xenia/gpu/metal/metal_trace_dump.cc
+  ${PROJECT_SOURCE_DIR}/src/xenia/ui/ios/gpu_lab/metal_pass_formats.cc
+  ${PROJECT_SOURCE_DIR}/src/xenia/ui/ios/gpu_lab/metal_pass_metrics.cc
+  ${PROJECT_SOURCE_DIR}/src/xenia/ui/ios/gpu_lab/metal_trace_viewer.cc
+  ${PROJECT_SOURCE_DIR}/src/xenia/ui/ios/gpu_lab/trace_viewer_ios.mm
   "${NEO_XENIA_ADAPTER_DIR}/core/XeniaCore.mm"
 )
 # Upstream Objective-C is manual retain/release; only the facade uses ARC.
@@ -26,6 +36,7 @@ target_compile_definitions(XeniaCore PRIVATE
 target_include_directories(XeniaCore PRIVATE
   "${NEO_XENIA_ADAPTER_DIR}/core"
   "${NEO_XENIA_ADAPTER_DIR}/ios/Classes"
+  "${PROJECT_SOURCE_DIR}/third_party/glslang"
   "${PROJECT_SOURCE_DIR}/third_party/rapidjson/include"
 )
 # The data xenia-app embeds, which xenia-ui-ios's launcher code references.
@@ -38,13 +49,14 @@ target_link_libraries(XeniaCore PRIVATE
   xenia-apu xenia-apu-nop xenia-apu-phase xenia-apu-sdl xenia-apu-voice-apple
   xenia-base xenia-core xenia-cpu xenia-cpu-backend-a64
   xenia-gpu xenia-gpu-metal
-  xenia-helper-sdl xenia-hid xenia-hid-nop xenia-hid-sdl xenia-hid-touch
+  xenia-helper-sdl xenia-hid xenia-hid-keyboard xenia-hid-nop xenia-hid-sdl xenia-hid-touch
   xenia-kernel xenia-patcher xenia-ui xenia-ui-ios xenia-ui-metal xenia-vfs
   capstone dxbc fmt imgui libavcodec libavformat libavutil mspack snappy xxhash
   "-framework AVFoundation" "-framework AudioToolbox" "-framework CoreFoundation"
   "-framework Foundation" "-framework GameController" "-framework Metal"
-  "-framework MetalKit" "-framework MetricKit" "-framework QuartzCore"
-  "-framework Security" "-framework UIKit" "-framework UniformTypeIdentifiers"
+  "-framework MetalKit" "-framework MetricKit" "-framework Network"
+  "-framework QuartzCore" "-framework Security" "-framework UIKit"
+  "-framework UniformTypeIdentifiers" "-framework UserNotifications"
 )
 target_link_options(XeniaCore PRIVATE
   "-Wl,-u,___clear_cache"

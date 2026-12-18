@@ -287,13 +287,15 @@ jobs:
           persist-credentials: false
       # Since XeniOS 2.3.5 (spirv2air, no Metal Shader Converter) DirectXShaderCompiler
       # and mesa only serve the Windows D3D12 backend, and `xenia-build.py msc` is gone.
+      # Since XeniOS 2.4.1 third_party/StikJIT only serves XeniOS's own built-in JIT
+      # helper (-DXENIA_IOS_BUILTIN_JIT=OFF: RewindBox ships its own XeniaJITHelper).
       - name: Submodules and data of the pinned revision (as XeniOS's apple-publish.yml)
         working-directory: .native-sources/XeniOS
         run: |
           set -euo pipefail
           git submodule update --init --depth=1 -j"$(sysctl -n hw.ncpu)" \
             $(grep -oE 'path = .+' .gitmodules | sed 's/path = //' \
-              | grep -Ev '^(third_party/DirectXShaderCompiler|third_party/mesa)$')
+              | grep -Ev '^(third_party/DirectXShaderCompiler|third_party/mesa|third_party/StikJIT)$')
           git submodule update --init --recursive --depth=1 -j"$(sysctl -n hw.ncpu)" third_party/wxWidgets
           ./xenia-build.py slang
           ./xenia-build.py fetchdata
