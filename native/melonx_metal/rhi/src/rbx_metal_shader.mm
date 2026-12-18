@@ -22,6 +22,10 @@ struct ActiveCompileGuard {
     }
     ~ActiveCompileGuard() {
         if (state) {
+            uint64_t nowNs = static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count());
+            state->lastCompileEndNs.store(nowNs, std::memory_order_release);
             state->activeCompiles.fetch_sub(1u, std::memory_order_acq_rel);
         }
     }
@@ -52,10 +56,12 @@ struct PendingArchiveAddGuard {
 };
 
 // Yield background MTLBinaryArchive population while foreground/demand shader or PSO compiles
-// are using Apple's global MTLCompilerService XPC daemon so gameplay never stalls on archive writes.
+// are using Apple's global MTLCompilerService XPC daemon, plus a short quiet cooldown so
+// archive writes never contend with active shader bursts.
 bool WaitForActiveCompilesToQuiet(
     const std::shared_ptr<rbx_metal::AsyncDeviceState> &st,
     const std::shared_ptr<std::atomic<bool>> &serializing) {
+    constexpr uint64_t kQuietCooldownNs = 250ull * 1000ull * 1000ull; // 250 ms
     for (int i = 0; i < 80; ++i) {
         if (st && (st->destroyed.load(std::memory_order_acquire) ||
                    st->memoryWarningActive.load(std::memory_order_acquire) ||
@@ -65,8 +71,20 @@ bool WaitForActiveCompilesToQuiet(
         if (serializing && serializing->load(std::memory_order_acquire)) {
             return true;
         }
-        if (!st || st->activeCompiles.load(std::memory_order_acquire) == 0u) {
+        if (!st) {
             return true;
+        }
+        if (st->activeCompiles.load(std::memory_order_acquire) == 0u) {
+            uint64_t lastEnd = st->lastCompileEndNs.load(std::memory_order_acquire);
+            if (lastEnd == 0ull) {
+                return true;
+            }
+            uint64_t nowNs = static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count());
+            if (nowNs >= lastEnd && (nowNs - lastEnd) >= kQuietCooldownNs) {
+                return true;
+            }
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(15));
     }
@@ -868,7 +886,11 @@ rbx_metal_status_t rbx_metal_archive_open(
         if (!writeArchive) {
             return RBX_METAL_ERR_ARCHIVE;
         }
-        readArchives.push_back(writeArchive);
+        // Keep readArchives strictly immutable (loaded on-disk primary + shards only).
+        // Never append the mutable writeArchive to readArchives: archiveWriteQueue mutates
+        // writeArchive at QOS_CLASS_BACKGROUND via add*PipelineFunctionsWithDescriptor, and
+        // probing it concurrently from RenderThread triggers libCoreFSCache lock contention.
+        // In-session PSOs are already deduplicated in O(1) via ctx->sharedRenderPsos.
 
         std::lock_guard<std::mutex> lock(ctx->mutex);
         rbx_metal::ArchiveRecord rec;
@@ -1058,7 +1080,6 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
 
     uint32_t epochStart = ctx->compileCancelEpoch.load(std::memory_order_acquire);
     id<MTLDevice> mtlDev = nil;
-    id mtl4Comp = nil;
     const bool enablePointSize =
         (desc->stage == RBX_METAL_STAGE_VERTEX) &&
         ((desc->reserved0 & RBX_METAL_SHADER_FLAG_ENABLE_POINT_SIZE) != 0u);
@@ -1077,7 +1098,6 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
     {
         std::lock_guard<std::mutex> lock(ctx->mutex);
         mtlDev = ctx->device;
-        mtl4Comp = ctx->mtl4Compiler;
         auto cit = ctx->compiledShaderCache.find(cacheHash);
         if (cit != ctx->compiledShaderCache.end()) {
             for (auto &entry : cit->second) {
@@ -1862,35 +1882,17 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
         NSError *err = nil;
         id<MTLLibrary> library = nil;
         NSException *libEx = nil;
-        (void)mtl4Comp;
         {
             ActiveCompileGuard compileGuard(ctx->asyncState);
-#if !TARGET_OS_SIMULATOR && __has_include(<Metal/MTL4Compiler.h>)
-            if (@available(iOS 26.0, macOS 26.0, *)) {
-                if (mtl4Comp) {
-                    MTL4LibraryDescriptor *ldesc = [[MTL4LibraryDescriptor alloc] init];
-                    ldesc.source = nsSource;
-                    ldesc.options = opts;
-                    @try {
-                        library = [(id<MTL4Compiler>)mtl4Comp newLibraryWithDescriptor:ldesc error:&err];
-                    } @catch (NSException *ex) {
-                        libEx = ex;
-                        library = nil;
-                    }
-                    if (!library) {
-                        err = nil;
-                        libEx = nil;
-                    }
-                }
-            }
-#endif
-            if (!library) {
-                @try {
-                    library = [mtlDev newLibraryWithSource:nsSource options:opts error:&err];
-                } @catch (NSException *ex) {
-                    libEx = ex;
-                    library = nil;
-                }
+            // Compile MSL through thread-safe [MTLDevice newLibraryWithSource:options:error:]
+            // instead of sharing a single device-global MTL4Compiler across worker threads.
+            // A shared MTL4Compiler serializes concurrent Demand/Background shader compiles on an
+            // internal dispatch queue (proven in Seg 46 #F2.0/#F2.2 stacks) and amplifies XPC RAM.
+            @try {
+                library = [mtlDev newLibraryWithSource:nsSource options:opts error:&err];
+            } @catch (NSException *ex) {
+                libEx = ex;
+                library = nil;
             }
         }
         if (!library) {
@@ -2164,9 +2166,6 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
             if (ait != ctx->archives.end()) {
                 writeArchive = ait->second.writeArchive ? ait->second.writeArchive : ait->second.archive;
                 readArchives = ait->second.readArchives;
-                if (readArchives.empty() && writeArchive) {
-                    readArchives.push_back(writeArchive);
-                }
                 archiveMutex = ait->second.archiveMutex;
                 archivedCount = ait->second.archivedCount;
                 pendingArchiveAdds = ait->second.pendingArchiveAdds;
@@ -2477,12 +2476,14 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
 
         id<MTLRenderPipelineState> pso = nil;
         NSError *err = nil;
-        if (nsReadArchives.count > 0 && desc->archive_only_fast_lookup) {
-            MTLPipelineOption opt = MTLPipelineOptionFailOnBinaryArchiveMiss;
-            @try {
-                pso = [mtlDev newRenderPipelineStateWithDescriptor:rp options:opt reflection:nil error:&err];
-            } @catch (NSException *) {
-                pso = nil;
+        if (desc->archive_only_fast_lookup) {
+            if (nsReadArchives.count > 0) {
+                MTLPipelineOption opt = MTLPipelineOptionFailOnBinaryArchiveMiss;
+                @try {
+                    pso = [mtlDev newRenderPipelineStateWithDescriptor:rp options:opt reflection:nil error:&err];
+                } @catch (NSException *) {
+                    pso = nil;
+                }
             }
             if (pso) {
                 ctx->binaryArchiveHits.fetch_add(1u, std::memory_order_relaxed);
@@ -2513,6 +2514,8 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                 } else {
                     ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
                 }
+            } else if (desc->binary_archive != 0 && !skipRedundantArchiveProbe) {
+                ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
             }
             NSException *psoEx = nil;
             if (!pso) {
@@ -2654,9 +2657,6 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
             if (ait != ctx->archives.end()) {
                 writeArchive = ait->second.writeArchive ? ait->second.writeArchive : ait->second.archive;
                 readArchives = ait->second.readArchives;
-                if (readArchives.empty() && writeArchive) {
-                    readArchives.push_back(writeArchive);
-                }
                 archiveMutex = ait->second.archiveMutex;
                 archivedCount = ait->second.archivedCount;
                 pendingArchiveAdds = ait->second.pendingArchiveAdds;
@@ -2708,6 +2708,8 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
             } else {
                 ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
             }
+        } else if (archive_handle != 0) {
+            ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
         }
         if (!pso) {
             ActiveCompileGuard compileGuard(ctx->asyncState);

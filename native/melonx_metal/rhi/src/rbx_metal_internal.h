@@ -554,6 +554,7 @@ struct AsyncDeviceState {
     std::atomic<bool> memoryWarningActive{false};
     std::atomic<bool> pendingMemoryTrim{false};
     std::atomic<uint32_t> activeCompiles{0};
+    std::atomic<uint64_t> lastCompileEndNs{0};
     dispatch_semaphore_t inFlightFramesSem = nil;
     std::atomic<bool> destroyed{false};
 };
