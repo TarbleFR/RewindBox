@@ -4753,7 +4753,7 @@ int main() {
                 uint32_t mw = 32u >> mip;
                 CHECK(rbx_metal_texture_upload_region(
                           dev, mipTex, mip, slice, 0u, 0u, 0u, mw, mw, 1u,
-                          mipPixels.data(), mw * 4u, mw * mw * 4u, mw * mw * 4u) == RBX_METAL_OK,
+                          mw * 4u, mw * mw * 4u, mipPixels.data(), mw * mw * 4u) == RBX_METAL_OK,
                       "39a disjoint mip/slice upload failed");
             }
         }
