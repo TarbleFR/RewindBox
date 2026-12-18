@@ -1,0 +1,261 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 4217c7018..00ad6c005 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -750,6 +750,12 @@ static id<MTLTexture> rh_texture(const tex_t *t, MTLTextureDescriptor *d) {
+         return nil;
+     return rh_place(d);
+ }
++// RewindBox (patch 0453): rh_place() places each private render target on its own exclusive
++// single-texture MTLHeap (offset:0, recycled only in -[NvRecycledHeap dealloc] after death).
++// No other live Metal texture can alias that heap, so it is as alias-free as a non-heap texture.
++static inline int rb_exclusive_heap_tex(id<MTLTexture> mt) {
++    return mt && (!mt.heap || objc_getAssociatedObject(mt, &g_rh_owner_key) != nil);
++}
+ static void rh_trim(void) {
+     if (!g_rh_n) return;
+     uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+@@ -12602,7 +12608,7 @@ static void rb_shadow_finish(void) {
+     }
+ }
+ static int rb_clear_private_texture(const tex_t *t, id<MTLTexture> mt) {
+-    return t && mt && !xv_present(t->serial) && !mt.isSparse && !mt.heap && !mt.buffer &&
++    return t && mt && !xv_present(t->serial) && !mt.isSparse && rb_exclusive_heap_tex(mt) && !mt.buffer &&
+            !mt.parentTexture && !mt.iosurface && !mt.framebufferOnly && mt.storageMode == MTLStorageModePrivate &&
+            mt.sampleCount == 1 && mt.textureType == MTLTextureType2D && !t->has_layout && rb_live_class(t) == RB_LIVE_UNEXPOSED;
+ }
+@@ -25584,7 +25590,7 @@ static int rb_tile_native_bind(const p_set_rt *rt) {
+         pthread_mutex_unlock(&g_smu);
+         if (![root conformsToProtocol:@protocol(MTLTexture)]) return 0;
+         id<MTLTexture> native = root;
+-        if (native.parentTexture || native.buffer || native.heap || native.iosurface ||
++        if (native.parentTexture || native.buffer || !rb_exclusive_heap_tex(native) || native.iosurface ||
+             native.isSparse || native.textureType != MTLTextureType2D ||
+             native.width != t->d.width || native.height != t->d.height ||
+             rs_state(native) == RS_SCALED) return 0;
+@@ -25656,68 +25662,88 @@ static unsigned rb_sealed_clear(const p_set_rt *rt, const uint8_t *next) {
+     }
+     return mask;
+ }
+-// RewindBox (patch 0421): immediate clear-before-draw dead-store elision when the tile mode is off.
+-// If the next SetRenderTargets is followed immediately (before any draw, dispatch, copy, call, or sync)
+-// by full-surface clears on matching non-external 2D attachments and an immediate non-tessellation draw
+-// consumes them as MTLLoadActionClear, the closing pass can safely skip storing those attachments (DontCare).
++// RewindBox (patch 0421 / 0453): immediate clear dead-store elision when the tile mode is off.
++// Follows real replay order across OP_JUMP / OP_CALL / OP_END (fz_cursor_from_exec) from the
++// rebinding OP_SET_RT through pure state ops and full-surface clears on matching non-external
++// 2D subresources until a landing draw, OP_SET_RT (lazy-clear push/flush), copy/dispatch, or
++// submission end proves the clear overwrites the closing pass before any reader can observe it.
+ static int rb_clear_store_elide_on(void) {
+     static int v = -1;
+     if (v < 0) {
+         const char *e = getenv("S2A_RB_CLEAR_STORE_ELIDE");
+         v = !(e && !strcmp(e, "0"));
+-        MLOG("RewindBox (patch 0421): immediate clear-before-draw store elision: %s (S2A_RB_CLEAR_STORE_ELIDE%s)",
++        MLOG("RewindBox (patch 0421/0453): immediate clear-before-draw store elision: %s (S2A_RB_CLEAR_STORE_ELIDE%s)",
+              v ? "on" : "off", v ? "=0 disables" : "=0");
+     }
+     return v;
+ }
++static int rb_clear_sub_view_ok(const view_t *v, const tex_t *t, uint16_t *out_lv, uint16_t *out_sl) {
++    if ((v->set_levels && !(v->nlevels == 0 || v->nlevels == 1 || v->nlevels == t->d.levels)) ||
++        (v->set_layers && !(v->nlayers == 0 || v->nlayers == 1 || v->nlayers == tex_layers(t))) ||
++        (v->set_format && v->format != t->d.format) ||
++        (v->set_target && v->target != t->d.target))
++        return 0;
++    *out_lv = (uint16_t)(v->set_levels ? v->base_level : 0);
++    *out_sl = (uint16_t)(v->set_layers ? v->min_layer : 0);
++    return *out_lv < t->d.levels && *out_sl < tex_layers(t);
++}
+ static unsigned rb_immediate_clear_mask(const p_set_rt *next, const uint8_t *op) {
+     if (!rb_clear_store_elide_on() || g_m3 || g_rb_clear_legacy || tbdr_on() ||
+         g_rc_skip || g_hoist_n || g_rt_merged || g_pass.layered || g_wd > 0 ||
+-        g_nbcrt || g_nubd || sub_cut_due() || rb_clear_readback_pending() ||
++        g_nbcrt || sub_cut_due() || rb_clear_readback_pending() ||
+         !rb_tile_scale_safe(&R.rt, next)) return 0;
+     const unsigned external = NVN_TEXTURE_FLAGS_DISPLAY | NVN_TEXTURE_FLAGS_VIDEO_DECODE |
+                               NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET |
+                               NVN_TEXTURE_FLAGS_SPARSE;
+-    const uint8_t *cur = op;
++    fz_cursor fc = fz_cursor_from_exec();
++    fc.p = op;
++    if (fc.bad || !fc.p) return 0;
+     p_scissor sc = R.sc;
+     int has_sc = R.has_sc;
+     uint8_t cc_mask = 0, cd_mask = 0, cs_mask = 0;
++    uint16_t next_clv[8] = {0}, next_csl[8] = {0}, next_dlv = 0, next_dsl = 0;
+     int landed = 0;
+-    for (int step = 0; step < 32 && cur; step++) {
+-        op_hdr h;
+-        memcpy(&h, cur, sizeof h);
+-        if (h.size < 8 || (h.size & 7)) return 0;
++    for (int step = 0; step < 128; step++) {
++        op_hdr h; const void *a = NULL;
++        if (!fz_next(&fc, NULL, &h, &a)) break;
+         switch (h.op) {
+             case OP_SCISSOR:
+                 if (h.size != 8 + sizeof(p_scissor)) return 0;
+-                memcpy(&sc, cur + 8, sizeof sc);
++                memcpy(&sc, a, sizeof sc);
+                 has_sc = 1;
+-                cur += h.size;
+                 continue;
+             case OP_CLEAR_COLOR: {
+                 if (h.size != 8 + sizeof(p_clear_color)) return 0;
+-                const p_clear_color *c = (const p_clear_color *)(cur + 8);
++                const p_clear_color *c = (const p_clear_color *)a;
+                 if (c->mask == 0xf && c->index >= 0 && c->index < next->n && c->index < 8 &&
+-                    next->color[c->index] && !next->has_cview[c->index] &&
+-                    (!has_sc || (sc.x <= 0 && sc.y <= 0 &&
+-                                 sc.x + sc.w >= (int)next->color[c->index]->d.width &&
+-                                 sc.y + sc.h >= (int)next->color[c->index]->d.height))) {
+-                    cc_mask |= (uint8_t)(1u << c->index);
++                    next->color[c->index]) {
++                    const tex_t *ct = next->color[c->index];
++                    uint16_t lv = 0, sl = 0;
++                    if (!next->has_cview[c->index] || rb_clear_sub_view_ok(&next->cview[c->index], ct, &lv, &sl)) {
++                        int mw = (int)mip_extent(ct->d.width, lv), mh = (int)mip_extent(ct->d.height, lv);
++                        if (!has_sc || (sc.x <= 0 && sc.y <= 0 && sc.x + sc.w >= mw && sc.y + sc.h >= mh)) {
++                            cc_mask |= (uint8_t)(1u << c->index);
++                            next_clv[c->index] = lv; next_csl[c->index] = sl;
++                        }
++                    }
+                 }
+-                cur += h.size;
+                 continue;
+             }
+             case OP_CLEAR_DS: {
+                 if (h.size != 8 + sizeof(p_clear_ds)) return 0;
+-                const p_clear_ds *c = (const p_clear_ds *)(cur + 8);
+-                if (next->depth && !next->has_dview &&
+-                    (!has_sc || (sc.x <= 0 && sc.y <= 0 &&
+-                                 sc.x + sc.w >= (int)next->depth->d.width &&
+-                                 sc.y + sc.h >= (int)next->depth->d.height))) {
+-                    if (c->depth_mask) cd_mask = 1;
+-                    if ((c->stencil_mask & 0xff) == 0xff) cs_mask = 1;
++                const p_clear_ds *c = (const p_clear_ds *)a;
++                if (next->depth) {
++                    const tex_t *dt = next->depth;
++                    uint16_t lv = 0, sl = 0;
++                    if (!next->has_dview || rb_clear_sub_view_ok(&next->dview, dt, &lv, &sl)) {
++                        int mw = (int)mip_extent(dt->d.width, lv), mh = (int)mip_extent(dt->d.height, lv);
++                        if (!has_sc || (sc.x <= 0 && sc.y <= 0 && sc.x + sc.w >= mw && sc.y + sc.h >= mh)) {
++                            if (c->depth_mask) cd_mask = 1;
++                            if ((c->stencil_mask & 0xff) == 0xff) cs_mask = 1;
++                            next_dlv = lv; next_dsl = sl;
++                        }
++                    }
+                 }
+-                cur += h.size;
+                 continue;
+             }
+             case OP_BEGIN: case OP_VIEWPORTS: case OP_DEPTH_RANGE: case OP_BIND_PROGRAM:
+@@ -25727,20 +25753,25 @@ static unsigned rb_immediate_clear_mask(const p_set_rt *next, const uint8_t *op)
+             case OP_BLEND_COLOR: case OP_DEPTH_CLAMP: case OP_VP_SWIZZLE: case OP_PRIM_RESTART:
+             case OP_SET_PATCH_SIZE: case OP_ALPHA_REF: case OP_BARRIER: case OP_RB_DISCARD:
+             case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: case OP_PUSH_CONST: case OP_PUSH_CONST_PTR:
+-                cur += h.size;
+                 continue;
++            case OP_SET_RT: case OP_DISPATCH: case OP_COPY_B2B: case OP_COPY_B2T:
++            case OP_COPY_T2B: case OP_COPY_T2T: case OP_CLEAR_TEX: case OP_CLEAR_BUF:
++                // Full-surface clear either pushes into g_lc[] (guaranteed to land before any
++                // shader/copy/readback sees the attachment) or flushes immediately via rp_flush().
++                if (cc_mask || cd_mask || cs_mask) { landed = 1; break; }
++                return 0;
+             case OP_DRAW: {
+                 if (h.size < 8 + 16) return 0;
+-                p_draw pd_; const p_draw *d = draw_rec(cur + 8, h.size, &pd_);
+-                if (d->prim == 14 || d->tfc || d->ind || d->mdi_cnt ||
++                p_draw pd_; const p_draw *d = draw_rec(a, h.size, &pd_);
++                if (d->prim == 14 || d->tfc || d->mdi_cnt ||
+                     !(d->prim == 0 || d->prim == 1 || (d->prim >= 3 && d->prim <= 7))) return 0;
+                 landed = 1;
+                 break;
+             }
+             case OP_DRAW_IDX: {
+                 if (h.size < 8 + sizeof(p_draw_idx_single)) return 0;
+-                p_draw_idx pdi_; const p_draw_idx *di = draw_idx_rec(cur + 8, h.size, &pdi_);
+-                if (di->prim == 14 || di->ind || di->mdi_cnt ||
++                p_draw_idx pdi_; const p_draw_idx *di = draw_idx_rec(a, h.size, &pdi_);
++                if (di->prim == 14 || di->mdi_cnt ||
+                     !(di->prim == 0 || di->prim == 1 || (di->prim >= 3 && di->prim <= 7))) return 0;
+                 landed = 1;
+                 break;
+@@ -25754,27 +25785,37 @@ static unsigned rb_immediate_clear_mask(const p_set_rt *next, const uint8_t *op)
+     unsigned mask = 0;
+     for (int i = 0; i < g_nsd; i++) {
+         const sd_att *a = &g_sd[i];
+-        if (a->lv || a->sl || lc_hits_serial(a->ser) || xv_present(a->ser)) continue;
++        if (lc_hits_serial(a->ser) || xv_present(a->ser)) continue;
+         const tex_t *old = NULL, *tex = NULL;
++        uint16_t olv = 0, osl = 0, nlv = 0, nsl = 0;
+         if (a->depth) {
+-            if ((a->depth == 1 && !cd_mask) || (a->depth == 2 && !cs_mask) || R.rt.has_dview) continue;
++            if ((a->depth == 1 && !cd_mask) || (a->depth == 2 && !cs_mask)) continue;
+             old = R.rt.depth;
+             tex = next->depth;
+-            if (!tex || !rb_discard_unique(tex, next, 8)) continue;
++            if (!old || !tex || (R.rt.has_dview && !rb_clear_sub_view_ok(&R.rt.dview, old, &olv, &osl)) ||
++                !rb_discard_unique(tex, next, 8)) continue;
++            nlv = next_dlv; nsl = next_dsl;
+         } else {
+-            if (a->idx < 0 || a->idx >= R.rt.n || a->idx >= 8 || R.rt.has_cview[a->idx]) continue;
++            if (a->idx < 0 || a->idx >= R.rt.n || a->idx >= 8) continue;
+             old = R.rt.color[a->idx];
++            if (!old || (R.rt.has_cview[a->idx] && !rb_clear_sub_view_ok(&R.rt.cview[a->idx], old, &olv, &osl))) continue;
+             for (int k = 0; k < next->n && k < 8; k++) {
+                 if ((cc_mask >> k & 1) && next->color[k] && next->color[k]->serial == a->ser &&
+-                    rb_discard_unique(next->color[k], next, k)) { tex = next->color[k]; break; }
++                    next_clv[k] == a->lv && next_csl[k] == a->sl &&
++                    rb_discard_unique(next->color[k], next, k)) {
++                    tex = next->color[k]; nlv = next_clv[k]; nsl = next_csl[k]; break;
++                }
+             }
+             if (!tex) continue;
+         }
++        if (olv != a->lv || osl != a->sl || nlv != a->lv || nsl != a->sl) continue;
+         if (!old || old->has_layout || tex->has_layout || old->serial != a->ser || tex->serial != a->ser ||
+             tex->mem != old->mem || tex->L.size != old->L.size ||
++            (g_nubd && (!tex->pool || !(tex->pool->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS))) ||
+             !rb_discard_unique(old, &R.rt, a->depth ? 8 : a->idx) ||
+-            (tex->d.flags & external) || tex->d.target != NVN_TEXTURE_TARGET_2D ||
+-            tex->d.levels != 1 || tex->d.samples > 1 || tex->d.depth > 1 ||
++            (tex->d.flags & external) ||
++            (tex->d.target != NVN_TEXTURE_TARGET_2D && !(tex->d.target == NVN_TEXTURE_TARGET_2D_ARRAY && nsl < tex_layers(tex))) ||
++            tex->d.samples > 1 || tex->d.depth > 1 ||
+             !tex->d.width || !tex->d.height || !rb_virtual_unaliased(tex)) continue;
+         mask |= 1u << i;
+     }
+@@ -29176,14 +29217,20 @@ static int rb_clear_include(RBClearPlan *plan, const lc_group *g, int same_slots
+         if (!depth && i>=g->rt.n) return 0;
+         const view_t *v=depth ? &g->rt.dview : &g->rt.cview[i];
+         int view=depth ? g->rt.has_dview : g->rt.has_cview[i];
+-        if (view && ((v->set_levels && v->nlevels > 1) || (v->set_layers && v->nlayers > 1) ||
+-            (v->set_format && v->format!=t->d.format) || v->set_target || v->set_dsmode || v->set_swizzle)) return 0;
++        const int relax = rb_clear_project_relax_on();
++        // RewindBox (patch 0453): sampling-only view fields (set_dsmode, set_swizzle, t->set_swz, t->stencil)
++        // and redundant target/all-levels/all-layers ranges do not affect MTLLoadActionClear.
++        if (view && (((v->set_levels && !(v->nlevels == 1 || (relax && (v->nlevels == 0 || v->nlevels == t->d.levels)))) ||
++            (v->set_layers && !(v->nlayers == 1 || (relax && (v->nlayers == 0 || v->nlayers == tex_layers(t))))) ||
++            (v->set_format && v->format != t->d.format) ||
++            (v->set_target && !(relax && v->target == t->d.target)) ||
++            (!relax && (v->set_dsmode || v->set_swizzle))))) return 0;
+         const uint16_t lv = (uint16_t)(view && v->set_levels ? v->base_level : 0);
+         const uint16_t sl = (uint16_t)(view && v->set_layers ? v->min_layer : 0);
+         if (t->magic!=MAGIC('T','E','X',0) || !t->serial || !t->mem || !t->pool ||
+             (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) ||
+             (t->d.target!=NVN_TEXTURE_TARGET_2D && !(t->d.target==NVN_TEXTURE_TARGET_2D_ARRAY && view && v->set_layers)) ||
+-            t->d.samples>1 || (!view && t->L.layers!=1) || t->set_swz || t->stencil) return 0;
++            t->d.samples>1 || (!view && t->L.layers!=1) || (!relax && (t->set_swz || t->stencil))) return 0;
+         // Reject alternate mappings and unknown pool offsets, even if the current
+         // native objects differ. Disjoint physical spans across distinct pools are safe (checked by rb_clear_batch_add).
+         if (!t->pool->mem || t->off<0 ||
+@@ -29201,7 +29248,7 @@ static int rb_clear_include(RBClearPlan *plan, const lc_group *g, int same_slots
+         id<MTLTexture> native=obj;
+         if ((native.textureType!=MTLTextureType2D && native.textureType!=MTLTextureType2DArray) ||
+             native.sampleCount!=1 || lv >= native.mipmapLevelCount || sl >= native.arrayLength ||
+-            native.parentTexture || native.buffer || native.heap ||
++            native.parentTexture || native.buffer || !rb_exclusive_heap_tex(native) ||
+             native.iosurface || native.framebufferOnly || native.isSparse ||
+             native.storageMode!=MTLStorageModePrivate || !(native.usage & MTLTextureUsageRenderTarget)) return rb_clear_reject(plan,RB_BATCH_LAYOUT);
+         const uint32_t nw = (uint32_t)mip_extent(native.width, lv), nh = (uint32_t)mip_extent(native.height, lv);
