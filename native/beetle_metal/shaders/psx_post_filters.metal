@@ -546,15 +546,18 @@ fragment half4 psx_smaa_weight_frag(
     float2 inv = u.src_size.zw;
 
     if (e.g > 0.0h) {
-        float dL = smaa_search_x_left(edges_tex, search_tex, s, in.uv, inv.x, max_steps);
-        float dR = smaa_search_x_right(edges_tex, search_tex, s, in.uv, inv.x, max_steps);
+        // Search loops and SearchTex LUT sit on exact integer texel centers: nearest cuts
+        // texture cache traffic 4x vs linear with bit-identical results; keep linear for
+        // fractional crossing-edge (-0.25) and AreaTex sqrt(dist) lookups.
+        float dL = smaa_search_x_left(edges_tex, search_tex, s_near, in.uv, inv.x, max_steps);
+        float dR = smaa_search_x_right(edges_tex, search_tex, s_near, in.uv, inv.x, max_steps);
         float e1 = float(edges_tex.sample(s, in.uv + float2(-dL * inv.x, -0.25f * inv.y)).r);
         float e2 = float(edges_tex.sample(s, in.uv + float2( dR * inv.x, -0.25f * inv.y)).r);
         weights.rg = smaa_area(area_tex, s, float2(dL, dR), e1, e2);
     }
     if (e.r > 0.0h) {
-        float dU = smaa_search_y_up(edges_tex, search_tex, s, in.uv, inv.y, max_steps);
-        float dD = smaa_search_y_down(edges_tex, search_tex, s, in.uv, inv.y, max_steps);
+        float dU = smaa_search_y_up(edges_tex, search_tex, s_near, in.uv, inv.y, max_steps);
+        float dD = smaa_search_y_down(edges_tex, search_tex, s_near, in.uv, inv.y, max_steps);
         float e1 = float(edges_tex.sample(s, in.uv + float2(-0.25f * inv.x, -dU * inv.y)).g);
         float e2 = float(edges_tex.sample(s, in.uv + float2(-0.25f * inv.x,  dD * inv.y)).g);
         weights.ba = smaa_area(area_tex, s, float2(dU, dD), e1, e2);
