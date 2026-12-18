@@ -1,12 +1,12 @@
-# BeetleMetalCore — Native Apple Metal 3.0 PlayStation Engine for RewindBox
+# BeetleMetalCore — Native Apple Metal 4 PlayStation Engine for RewindBox
 
-`BeetleMetalCore.framework` est le moteur PlayStation 1 natif Apple Metal 3.0 autonome de RewindBox, construit sur la base de Beetle PSX (`10e4b0c6ceae20daa65ddf436a4445dddd0982d2`, cherry-pick `ed9dabc61813f51ad30a678f5746362c8dde8b9d` + correctifs validés du Lot 30 `native/beetle-psx/lightrec-jit-abi.patch`), **sans aucune dépendance à Vulkan, MoltenVK, OpenGL ou au runtime Libretro**.
+`BeetleMetalCore.framework` est le moteur PlayStation 1 natif Apple Metal 4 autonome de RewindBox (avec repli automatique Metal 3 sur iOS 18–25), construit sur la base de Beetle PSX (`10e4b0c6ceae20daa65ddf436a4445dddd0982d2`, cherry-pick `ed9dabc61813f51ad30a678f5746362c8dde8b9d` + correctifs validés du Lot 30 `native/beetle-psx/lightrec-jit-abi.patch`), **sans aucune dépendance à Vulkan, MoltenVK, OpenGL ou au runtime Libretro**.
 
 ## Architecture modulaire
 
 - **ABI C versionnée (MIT)** : [`packages/beetle_metal_internal_bridge/ios/Classes/BeetleMetalCoreABI.h`](../../packages/beetle_metal_internal_bridge/ios/Classes/BeetleMetalCoreABI.h) — unique symbole exporté `_NeoBeetleMetal_GetAPI`.
 - **Façade cœur PS1 + Lightrec JIT** : [`native/beetle_metal/core/BeetleMetalCore.mm`](core/BeetleMetalCore.mm) — préserve Lightrec ARM64 16 Mio RW/RX (via `LibretroJITHelper.appex`, zéro `vm_protect`/`mach_vm_protect` dans le cœur), le correctif SMC, le repli interpréteur propre, les optimisations CPU/GTE/SPU du Lot 30, PGXP, M3U multi-disques, cartes mémoire, savestates compatibles Beetle PSX HW/SW, cheats et RAM RetroAchievements.
-- **Renderer Metal 3.0 PS1** : [`native/beetle_metal/rhi_metal/rhi_lib_metal.mm`](rhi_metal/rhi_lib_metal.mm) + [`native/beetle_metal/shaders/psx_vram_raster.metal`](shaders/psx_vram_raster.metal) :
+- **Renderer Metal 4 / Metal 3 PS1** : [`native/beetle_metal/rhi_metal/rhi_lib_metal.mm`](rhi_metal/rhi_lib_metal.mm) + [`native/beetle_metal/rhi_metal/mtl4_context.h`](rhi_metal/mtl4_context.h) + [`native/beetle_metal/shaders/psx_vram_raster.metal`](shaders/psx_vram_raster.metal) :
   - VRAM logique 1024×512 `R16Uint` sur `MTLBuffer` `MTLStorageModeShared` (UMA zéro copie CPU↔GPU sur Apple Silicon).
   - Surfaces haute résolution compactes (`MetalVramSurface` par zone de dessin active, ×1, ×1.25, ×1.5, ×1.75, ×2, ×4, ×8, ×16) avec attachement profondeur `MTLStorageModeMemoryless` (0 octet RAM physique sur TBDR).
   - Fusion `GP0(02h)` → `MTLLoadActionClear` + élision prouvée de `mask_test` (Lot 30).
@@ -38,7 +38,7 @@ Beetle Metal coexiste avec **Beetle PSX HW (Vulkan)** et **Beetle PSX (Logiciel)
 
 Les performances physiques sur appareil sont **non mesurées** tant qu'une IPA autorisée intégrant `BeetleMetalCore.framework` n'a pas été testée via LiveDebug :
 1. Scènes identiques à réglages comparables (ex. Crash Bandicoot PAL ×16 + JIT, Crash Bandicoot PAL ×16 interpréteur, scène 2D/UI avec mask bit et semi-transparence, FMV 24bpp MDEC, jeu PGXP).
-2. Comparer `Beetle PSX HW (Vulkan/MoltenVK)` vs `BeetleMetalCore (Metal 3.0)` sur : `native_fps`, `presented_fps`, `emulation_speed_pct`, `p50/p95/p99`, `cpu_ms`, `gpu_ms`, `gpu_wait_ms`, `ram_mb` et `thermal_state`.
+2. Comparer `Beetle PSX HW (Vulkan/MoltenVK)` vs `BeetleMetalCore (Metal 4 / Metal 3)` sur : `native_fps`, `presented_fps`, `emulation_speed_pct`, `p50/p95/p99`, `cpu_ms`, `gpu_ms`, `gpu_wait_ms`, `ram_mb` et `thermal_state`.
 3. Comparer la fidélité visuelle face au mode de référence logiciel (`rendererMode = 1`) sur transparences STP, mask bit, dithering, PGXP et packs HD.
 
 ## Licences et attributions

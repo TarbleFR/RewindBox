@@ -371,7 +371,7 @@
       "cores": [
         "ppsspp"
       ],
-      "source_build": "RewindBox build: hrydgard/ppsspp v2.0 (30ac244e064748164c2ea4a135a597761aa1ab63, 13 pinned submodules, v2.0 assets/ in LibretroSystem/PPSSPP) with ARM64 JIT on the RewindBox JIT interface, native/ppsspp/rewindbox-jit.patch; distributed under GPLv2+ (LICENSE.TXT identical at 761cf347 and 30ac244e)"
+      "source_build": "RewindBox build: hrydgard/ppsspp v2.0.1 (267700baf996270cbc17dc8df31d6f817f6a25b2, 13 pinned submodules, v2.0.1 assets/ in LibretroSystem/PPSSPP) with ARM64 JIT on the RewindBox JIT interface, native/ppsspp/rewindbox-jit.patch; distributed under GPLv2+ (LICENSE.TXT identical at 761cf347, 30ac244e and 267700ba)"
     },
     {
       "component": "azahar",

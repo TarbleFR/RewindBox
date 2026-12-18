@@ -501,7 +501,7 @@
           "path": "AzaharMetalCoreABI-NOTICE.txt",
           "sha256": "5ad6c80b65e44417763c9701ef1fb23895be63f111a97452b85402f6bea6c66a",
           "original": "packages/azahar_metal_internal_bridge/ios/Classes/AzaharMetalCoreABI.h",
-          "source_sha256": "4a16425d37a4fa484cfa4acce93351d2201bcb8ba99646a2107fa52fa45a4287",
+          "source_sha256": "e30ab82a3b0220e923840b6cf484faee9e31970fb43f8b354f98e5a955449d0d",
           "scope": "Leading notice. Only the ABI header has this license."
         },
         {

@@ -31,8 +31,8 @@ class LegalCreditsDialog {
     ),
     _LegalEntry(
       'Dolphin / DolphiniOS',
-      'Dolphin Emulator, OatmealDome and contributors',
-      'GPL-2.0-or-later for most Dolphin code; per-file SPDX applies',
+      'Dolphin Emulator, OatmealDome and Provenance-Emu/iCube (Joseph Mattiello et al.) contributors',
+      'GPL-2.0-or-later for most Dolphin & iCube CIR code; per-file SPDX applies',
       'https://github.com/OatmealDome/dolphin-ios',
       'assets/legal/Dolphin-COPYING.txt',
     ),
@@ -81,7 +81,7 @@ class LegalCreditsDialog {
     _LegalEntry(
       'XeniOS dependency acknowledgements',
       'XeniOS contributors and the authors named in the acknowledgements',
-      'Includes spirv2air in XeniOS 2.3.5. Component licenses apply.',
+      'Includes spirv2air (since XeniOS 2.3.5; pinned 2.4.1). Component licenses apply.',
       'https://github.com/xenios-jp/XeniOS',
       'assets/legal/xenios/XeniOS-Acknowledgements.json',
     ),
@@ -108,7 +108,7 @@ class LegalCreditsDialog {
     ),
     _LegalEntry(
       'Beetle Metal Native Core (PlayStation)',
-      'Mednafen / Beetle PSX, Lightrec, GNU Lightning, SMAA (MIT), AMD FSR 1 (MIT), and RewindBox Metal backend',
+      'Mednafen / Beetle PSX, Lightrec, GNU Lightning, SMAA (MIT), AMD FSR 1 / CAS (MIT), and RewindBox Metal 4 backend',
       'GPL-3.0-or-later',
       'https://github.com/libretro/beetle-psx-libretro',
       'assets/legal/beetle_metal/LICENSE.txt',

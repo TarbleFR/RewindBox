@@ -39,7 +39,7 @@ The [Libretro inventory](../assets/legal/libretro/LIBRETRO_CORES.md) covers all 
 The [modification record](../assets/legal/RewindBox-MODIFICATIONS.md) includes
 integration patches even where the display name stays unchanged.
 
-Additional notices cover [FSR 1](../native/beetle_metal/third_party/fsr1/LICENSE),
+Additional notices cover [FSR 1 / CAS](../native/beetle_metal/third_party/fsr1/LICENSE),
 [SMAA](../native/beetle_metal/third_party/smaa/LICENSE),
 [rcheevos](../packages/beetle_metal_internal_bridge/ios/ThirdParty/rcheevos/LICENSE)
 and [StikJIT](../assets/legal/StikJIT-MPL-2.0.txt) ([source](../build-utils/stikjit/source.json)).

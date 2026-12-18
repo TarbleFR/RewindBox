@@ -8,8 +8,9 @@ Upstream emulation core:
   RewindBox ARM64 Lightrec JIT / CPU / GTE / SPU optimizations:
     native/beetle-psx/lightrec-jit-abi.patch (Lot 30 validated)
 
-RewindBox standalone native Apple Metal 3.0 GPU renderer, presentation pipeline,
-CoreAudio sink, Upscale Studio, and iOS bridge:
+RewindBox standalone native Apple Metal 4 GPU renderer (automatic Metal 3
+fallback on iOS 18-25), presentation pipeline, CoreAudio sink, Upscale Studio,
+and iOS bridge:
   https://github.com/TarbleFR/RewindBox (branch Claude)
   Paths: native/beetle_metal, build-utils/beetle_metal, packages/beetle_metal_internal_bridge
 
@@ -46,7 +47,8 @@ Third-Party Components & Licenses
 5. SMAA (Subpixel Morphological Antialiasing) Lookup Tables (AreaTex.h, SearchTex.h) — MIT License
    Copyright (C) 2013 Jorge Jimenez, Jose I. Echevarria, Belen Masia,
    Fernando Navarro, Diego Gutierrez. (native/beetle_metal/third_party/smaa/LICENSE)
-6. AMD FidelityFX Super Resolution 1 (FSR 1) EASU/RCAS Algorithm — MIT License
+6. AMD FidelityFX Super Resolution 1 (FSR 1: EASU/RCAS) & Contrast Adaptive
+   Sharpening (CAS) Algorithms — MIT License
    Copyright (C) 2021 Advanced Micro Devices, Inc. (native/beetle_metal/third_party/fsr1/LICENSE)
 7. libretro-common codecs retain file-specific terms. See Legal/Engines for
    the MIT notices of rpng, rjpeg, rbmp, rtga, rwebp, rdds, rchd and encoding_rzstd.
@@ -62,7 +64,10 @@ Third-Party Components & Licenses
 Apple System Frameworks Only
 ----------------------------
 BeetleMetalCore.framework links exclusively against Apple iOS system frameworks
-(Metal, weak MetalFX, weak VideoToolbox, QuartzCore, AudioToolbox, AVFoundation,
-CoreAudio, CoreFoundation, CoreGraphics, CoreMedia, CoreVideo, Foundation, UIKit).
+(AudioToolbox, AVFAudio, AVFoundation, CoreAudio, CoreFoundation, CoreGraphics,
+Foundation, Metal, weak MetalFX, QuartzCore, UIKit, weak VideoToolbox).
+The iOS host bridge (beetle_metal_internal_bridge) additionally links Apple
+system frameworks (CoreHaptics, CoreImage, CoreML, GameController, ImageIO,
+Security).
 Zero Vulkan, zero MoltenVK, zero OpenGL, and zero Libretro runtime
 dependencies are linked or bundled.

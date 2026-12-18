@@ -388,6 +388,24 @@ are in `Libretro-Licenses/` and `assets/legal/libretro/` (Lightrec's upstream
 `COPYING` holds the LGPL 2.0 text; `LGPL-2.1.txt` is included for its
 LGPL-2.1-or-later source headers).
 
+## Beetle Metal Native Core (PlayStation) — standalone Metal 4 engine, built by RewindBox
+
+RewindBox also builds a standalone native Apple Metal 4 PlayStation engine
+(`BeetleMetalCore.framework`, with automatic Metal 3 fallback on iOS 18–25) from
+the same [libretro/beetle-psx-libretro](https://github.com/libretro/beetle-psx-libretro/tree/10e4b0c6ceae20daa65ddf436a4445dddd0982d2)
+base (`10e4b0c6ceae20daa65ddf436a4445dddd0982d2`, Lightrec + GNU Lightning,
+`native/beetle-psx/lightrec-jit-abi.patch`) with RewindBox's native Metal GPU
+renderer, presentation pipeline, CoreAudio sink and iOS bridge (`native/beetle_metal`,
+`build-utils/beetle_metal`, `packages/beetle_metal_internal_bridge`), distributed
+under **GPL-3.0-or-later** (`beetle_metal/LICENSE.txt`). It incorporates the
+MIT-licensed SMAA lookup tables (`AreaTex.h`/`SearchTex.h`, Jimenez et al. 2013,
+`engines/Beetle-smaa-LICENSE.txt`), AMD FidelityFX FSR 1 (EASU/RCAS) and CAS
+MIT algorithms (`engines/Beetle-fsr1-LICENSE.txt`), `libretro-common` codec
+notices (`engines/Beetle-libretro-common-*`), `rcheevos` v12.5.0 (MIT,
+`libretro/rcheevos-LICENSE.txt`), and the MIT `BeetleMetalCoreABI.h` header
+(`engines/BeetleMetalCoreABI-NOTICE.txt`). Optional Core ML upscaling models
+imported by the player are not bundled and retain their own licenses.
+
 ## Mupen64Plus-Next — embedded Nintendo 64 core, built by RewindBox
 
 RewindBox builds its Nintendo 64 libretro core from
@@ -438,13 +456,13 @@ from the software licenses above. The creator supplement also preserves
 verified author names where frozen catalogue fields are incomplete:
 https://github.com/TarbleFR/neostation-ios/blob/Claude/docs/HD_TEXTURE_SOURCES_AND_CREDITS.md
 
-## PPSSPP 2.0
+## PPSSPP 2.0.1
 
-PPSSPP by Henrik Rydgård and contributors is integrated at tag `v2.0`,
-revision `30ac244e064748164c2ea4a135a597761aa1ab63`. See
+PPSSPP by Henrik Rydgård and contributors is integrated at tag `v2.0.1`,
+revision `267700baf996270cbc17dc8df31d6f817f6a25b2`. See
 `libretro/ppsspp-LICENSE.TXT` for the core and `native/ppsspp/source.json`
 in the source repository for the build inputs. Selected dependency notices
-and checksums for this version are at
+and checksums for the 2.0 series are at
 https://github.com/TarbleFR/RewindBox/tree/Claude/docs/licenses/ppsspp-2.0
 
 The `Legal/PPSSPP` manifest identifies the v2.0 notices and the texts
