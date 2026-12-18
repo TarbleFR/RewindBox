@@ -2617,7 +2617,7 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
             if (@available(iOS 26.0, *)) {
                 id<MTL4RenderCommandEncoder> e4 = (id<MTL4RenderCommandEncoder>)enc4;
                 [e4 barrierAfterStages:MTLStageFragment
-                     beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                     beforeQueueStages:(MTLStageFragment | MTLStageDispatch | MTLStageBlit)
                      visibilityOptions:MTL4VisibilityOptionDevice];
                 [e4 endEncoding];
             }
@@ -2698,7 +2698,7 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
                         [(id<MTL4CommandBuffer>)gMtl.rt.ActiveCb4() renderCommandEncoderWithDescriptor:rp];
                     if (gMtl.rt.ConsumeNeedConsumerBarrier()) {
                         [e4 barrierAfterQueueStages:MTLStageAll
-                                       beforeStages:(MTLStageVertex | MTLStageFragment)
+                                       beforeStages:MTLStageFragment
                                   visibilityOptions:MTL4VisibilityOptionDevice];
                     }
                     if (surfHasDepth) {

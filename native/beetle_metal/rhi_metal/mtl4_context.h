@@ -518,7 +518,7 @@ public:
                     [(id<MTL4CommandBuffer>)activeCb4_ renderCommandEncoderWithDescriptor:rp];
                 if (!isDisplayDrawable) {
                     [enc barrierAfterStages:MTLStageFragment
-                          beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                          beforeQueueStages:(MTLStageFragment | MTLStageDispatch | MTLStageBlit)
                           visibilityOptions:MTL4VisibilityOptionDevice];
                 }
                 [enc endEncoding];
@@ -563,7 +563,7 @@ public:
                      destinationOrigin:MTLOriginMake(b.dstX, b.dstY, 0)];
                 }
                 [ce barrierAfterStages:MTLStageBlit
-                     beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                     beforeQueueStages:(MTLStageFragment | MTLStageDispatch | MTLStageBlit)
                      visibilityOptions:MTL4VisibilityOptionDevice];
                 [ce endEncoding];
                 return;
@@ -616,7 +616,7 @@ public:
                       destinationOrigin:MTLOriginMake(c.dstX, c.dstY, 0)];
                 }
                 [ce barrierAfterStages:MTLStageBlit
-                     beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                     beforeQueueStages:(MTLStageFragment | MTLStageDispatch | MTLStageBlit)
                      visibilityOptions:MTL4VisibilityOptionDevice];
                 [ce endEncoding];
                 return;
@@ -669,7 +669,7 @@ public:
                destinationBytesPerImage:size_t(c.dstBytesPerRow) * size_t(c.h)];
                 }
                 [ce barrierAfterStages:MTLStageBlit
-                     beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                     beforeQueueStages:(MTLStageFragment | MTLStageDispatch | MTLStageBlit)
                      visibilityOptions:MTL4VisibilityOptionDevice];
                 [ce endEncoding];
                 return;
@@ -703,7 +703,7 @@ public:
                 id<MTL4ComputeCommandEncoder> ce = [(id<MTL4CommandBuffer>)activeCb4_ computeCommandEncoder];
                 [ce generateMipmapsForTexture:tex];
                 [ce barrierAfterStages:MTLStageBlit
-                     beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                     beforeQueueStages:(MTLStageFragment | MTLStageDispatch | MTLStageBlit)
                      visibilityOptions:MTL4VisibilityOptionDevice];
                 [ce endEncoding];
                 return;
@@ -764,7 +764,7 @@ public:
                 [ce setComputePipelineState:pso];
                 [ce dispatchThreadgroups:groups threadsPerThreadgroup:tg];
                 [ce barrierAfterStages:(MTLStageBlit | MTLStageDispatch)
-                     beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                     beforeQueueStages:(MTLStageFragment | MTLStageDispatch | MTLStageBlit)
                      visibilityOptions:MTL4VisibilityOptionDevice];
                 [ce endEncoding];
                 return;
@@ -825,7 +825,7 @@ public:
                 [ce setComputePipelineState:pso];
                 [ce dispatchThreadgroups:groups threadsPerThreadgroup:tg];
                 [ce barrierAfterStages:(MTLStageBlit | MTLStageDispatch)
-                     beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                     beforeQueueStages:(MTLStageFragment | MTLStageDispatch | MTLStageBlit)
                      visibilityOptions:MTL4VisibilityOptionDevice];
                 [ce endEncoding];
                 return;
@@ -876,7 +876,7 @@ public:
                 [ce setComputePipelineState:pso];
                 [ce dispatchThreadgroups:groups threadsPerThreadgroup:tg];
                 [ce barrierAfterStages:MTLStageDispatch
-                     beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                     beforeQueueStages:(MTLStageFragment | MTLStageDispatch | MTLStageBlit)
                      visibilityOptions:MTL4VisibilityOptionDevice];
                 [ce endEncoding];
                 return;
@@ -927,7 +927,7 @@ public:
                     [(id<MTL4CommandBuffer>)activeCb4_ renderCommandEncoderWithDescriptor:rp];
                 if (needConsumerBarrier_) {
                     [enc barrierAfterQueueStages:MTLStageAll
-                                    beforeStages:(MTLStageVertex | MTLStageFragment)
+                                    beforeStages:MTLStageFragment
                                visibilityOptions:MTL4VisibilityOptionDevice];
                     needConsumerBarrier_ = false;
                 }
@@ -951,7 +951,7 @@ public:
                 [enc drawPrimitives:primType vertexStart:0 vertexCount:vertCount];
                 if (!isFinalDrawable) {
                     [enc barrierAfterStages:MTLStageFragment
-                          beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                          beforeQueueStages:(MTLStageFragment | MTLStageDispatch | MTLStageBlit)
                           visibilityOptions:MTL4VisibilityOptionDevice];
                 }
                 [enc endEncoding];
@@ -1078,7 +1078,7 @@ public:
 
                 id<MTL4RenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
                 [enc barrierAfterQueueStages:MTLStageAll
-                                beforeStages:(MTLStageVertex | MTLStageFragment)
+                                beforeStages:MTLStageFragment
                            visibilityOptions:MTL4VisibilityOptionDevice];
                 [enc setRenderPipelineState:pso];
 
