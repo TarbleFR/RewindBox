@@ -939,6 +939,7 @@ struct CoreSession {
     std::atomic<bool> emu_paused_ack{false};
     std::atomic<bool> memory_warning_pending{false};
     std::atomic<bool> external_surface_dirty{false};
+    std::atomic<bool> layout_update_pending{false};
     std::atomic<bool> first_frame_sent{false};
     std::atomic<bool> reset_pending{false};
 
@@ -1046,6 +1047,7 @@ void* Core_CreateRenderView(char* error, size_t capacity) {
                 g_session.layer_portrait.store(isPortrait != 0, std::memory_order_release);
                 if (auto win = g_session.MainWindowSnapshot()) {
                     win->UpdateSize(w, h, isPortrait != 0);
+                    g_session.layout_update_pending.store(true, std::memory_order_release);
                 }
             };
         }
@@ -1091,6 +1093,7 @@ void Core_Resize(uint32_t width, uint32_t height, uint8_t is_portrait) {
     g_session.layer_portrait.store(is_portrait != 0, std::memory_order_release);
     if (auto win = g_session.MainWindowSnapshot()) {
         win->UpdateSize(width, height, is_portrait != 0);
+        g_session.layout_update_pending.store(true, std::memory_order_release);
     }
 }
 
@@ -1665,36 +1668,58 @@ void* AzaharMetalEmuThreadEntry(void* arg) {
 
                 // Consume main-thread layout, memory warning & external display requests strictly
                 // on AzaharMetal.Emu between frames (never while an encoder/res_cache draw runs).
-                if (auto win = g_session.MainWindowSnapshot()) {
-                    win->ApplyPendingLayout();
-                }
-                if (g_session.memory_warning_pending.exchange(false, std::memory_order_acq_rel)) {
-                    if (auto* renderer = g_session.ActiveMetalRenderer()) {
-                        renderer->HandleMemoryWarning();
+                if (g_session.layout_update_pending.load(std::memory_order_acquire)) [[unlikely]] {
+                    g_session.layout_update_pending.store(false, std::memory_order_release);
+                    if (auto win = g_session.MainWindowSnapshot()) {
+                        win->ApplyPendingLayout();
                     }
                 }
-                if (g_session.external_surface_dirty.exchange(false, std::memory_order_acq_rel)) {
-                    if (auto* renderer = g_session.ActiveMetalRenderer()) {
-                        renderer->NotifySurfaceChanged(true);
+                if (g_session.memory_warning_pending.load(std::memory_order_acquire)) [[unlikely]] {
+                    if (g_session.memory_warning_pending.exchange(false, std::memory_order_acq_rel)) {
+                        if (auto* renderer = g_session.ActiveMetalRenderer()) {
+                            renderer->HandleMemoryWarning();
+                        }
+                    }
+                }
+                if (g_session.external_surface_dirty.load(std::memory_order_acquire)) [[unlikely]] {
+                    if (g_session.external_surface_dirty.exchange(false, std::memory_order_acq_rel)) {
+                        if (auto* renderer = g_session.ActiveMetalRenderer()) {
+                            renderer->NotifySurfaceChanged(true);
+                        }
                     }
                 }
 
                 Core::System::ResultStatus status = Core::System::ResultStatus::Success;
                 @autoreleasepool {
-                    status = system.RunLoop();
-                }
-                if (!g_session.first_frame_sent.load(std::memory_order_relaxed)) {
-                    if (system.GPU().Renderer().GetCurrentFrame() > 0) {
-                        if (!g_session.first_frame_sent.exchange(true, std::memory_order_acq_rel)) {
-                            log_emu("firstFrame rendered cpu_blocks=" +
-                                    std::to_string(MetalJitAllocator::CpuBlocksLive()) +
-                                    " cpu_flushes=" +
-                                    std::to_string(MetalJitAllocator::CpuFlushes()) +
-                                    " shader_blocks=" +
-                                    std::to_string(MetalJitAllocator::ShaderBlocksAllocated()) +
-                                    " shader_flushes=" +
-                                    std::to_string(MetalJitAllocator::ShaderFlushes()));
-                            g_session.EmitEvent("firstFrame", "metal-native");
+                    for (uint32_t slice = 0; slice < 64u; ++slice) {
+                        status = system.RunLoop();
+                        if (!g_session.first_frame_sent.load(std::memory_order_relaxed)) [[unlikely]] {
+                            if (system.GPU().Renderer().GetCurrentFrame() > 0) {
+                                if (!g_session.first_frame_sent.exchange(true,
+                                                                         std::memory_order_acq_rel)) {
+                                    log_emu("firstFrame rendered cpu_blocks=" +
+                                            std::to_string(MetalJitAllocator::CpuBlocksLive()) +
+                                            " cpu_flushes=" +
+                                            std::to_string(MetalJitAllocator::CpuFlushes()) +
+                                            " shader_blocks=" +
+                                            std::to_string(
+                                                MetalJitAllocator::ShaderBlocksAllocated()) +
+                                            " shader_flushes=" +
+                                            std::to_string(MetalJitAllocator::ShaderFlushes()));
+                                    g_session.EmitEvent("firstFrame", "metal-native");
+                                }
+                            }
+                            break;
+                        }
+                        if (status != Core::System::ResultStatus::Success ||
+                            g_session.stop_requested.load(std::memory_order_acquire) ||
+                            g_session.paused.load(std::memory_order_acquire) ||
+                            g_session.state_op_pending.load(std::memory_order_acquire) ||
+                            g_session.reset_pending.load(std::memory_order_acquire) ||
+                            g_session.layout_update_pending.load(std::memory_order_acquire) ||
+                            g_session.memory_warning_pending.load(std::memory_order_acquire) ||
+                            g_session.external_surface_dirty.load(std::memory_order_acquire)) {
+                            break;
                         }
                     }
                 }
@@ -1792,6 +1817,7 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
     g_session.emu_paused_ack.store(false, std::memory_order_release);
     g_session.memory_warning_pending.store(false, std::memory_order_release);
     g_session.external_surface_dirty.store(false, std::memory_order_release);
+    g_session.layout_update_pending.store(false, std::memory_order_release);
     g_session.first_frame_sent.store(false, std::memory_order_release);
     g_session.reset_pending.store(false, std::memory_order_release);
     g_session.dynarmic_active.store(false, std::memory_order_release);
@@ -2285,6 +2311,7 @@ void Core_SetLayoutMode(uint32_t layout_mode, uint8_t swap_screens) {
     Settings::values.swap_screen.SetValue(swap_screens != 0);
     if (auto win = g_session.MainWindowSnapshot()) {
         win->SetLayoutMode(layout_mode, swap_screens != 0);
+        g_session.layout_update_pending.store(true, std::memory_order_release);
     }
 }
 
