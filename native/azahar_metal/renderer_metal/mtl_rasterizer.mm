@@ -1865,11 +1865,22 @@ bool RasterizerMetal::AccelerateDisplay(const Pica::FramebufferConfig& config,
                                                                mipmapped:NO];
             desc.storageMode = MTLStorageModeShared;
             desc.usage = MTLTextureUsageShaderRead;
+            desc.allowGPUOptimizedContents = NO;
             solid = [instance.GetDevice() newTextureWithDescriptor:desc];
             screen_info.solid_textures[idx] = solid;
+            screen_info.solid_gpu_ticks[idx] = 0;
+            screen_info.solid_present_ticks[idx] = 0;
             instance.RegisterAllocation(solid);
         }
         if (solid) {
+            const u64 prev_gpu_tick = screen_info.solid_gpu_ticks[idx];
+            if (prev_gpu_tick != 0 && !scheduler.IsFree(prev_gpu_tick)) {
+                scheduler.Wait(prev_gpu_tick);
+            }
+            const u64 prev_present_tick = screen_info.solid_present_ticks[idx];
+            if (prev_present_tick != 0 && !scheduler.IsPresentFree(prev_present_tick)) {
+                scheduler.WaitPresent4(prev_present_tick);
+            }
             const auto& c = src.PendingClearValue().color;
             const auto to_u8 = [](f32 v) -> u8 {
                 return static_cast<u8>(std::clamp<s32>(

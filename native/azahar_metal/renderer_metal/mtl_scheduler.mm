@@ -695,13 +695,25 @@ void Scheduler::LimitFramesInFlight(u32 max_in_flight) {
     // Track per-frame submitted ticks rather than raw command-buffer ticks: multi-pass titles
     // like Mario Kart 7 emit 2-4 mid-frame Flushes, so subtracting from last_submitted_tick
     // would accidentally stall on the current frame instead of pacing by `max_in_flight` frames!
-    const u32 clamped = std::clamp<u32>(max_in_flight, 1u, static_cast<u32>(frame_ticks.size() - 1u));
-    frame_ticks[frame_tick_count % frame_ticks.size()] = last_submitted_tick;
+    // Also pace Metal 4 Present4 ticks so zero-draw boot/loading screens (where offscreen
+    // last_submitted_tick stays constant) cannot overrun CPU-uploaded shared screen rings.
+    const u32 clamped =
+        std::clamp<u32>(max_in_flight, 1u, static_cast<u32>(frame_ticks.size() - 1u));
+    const u32 slot = frame_tick_count % frame_ticks.size();
+    frame_ticks[slot] = last_submitted_tick;
+    present_frame_ticks[slot] = present_seq4;
     ++frame_tick_count;
     if (frame_tick_count > clamped) {
-        const u64 target = frame_ticks[(frame_tick_count - 1u - clamped) % frame_ticks.size()];
+        const u32 target_slot = (frame_tick_count - 1u - clamped) % frame_ticks.size();
+        const u64 target = frame_ticks[target_slot];
         if (target > 0 && !master_semaphore->IsFree(target)) {
             master_semaphore->Wait(target);
+        }
+        if (instance.IsMetal4Active()) {
+            const u64 ptarget = present_frame_ticks[target_slot];
+            if (ptarget > 0 && !IsPresentFree(ptarget)) {
+                WaitPresent4(ptarget);
+            }
         }
     }
 }

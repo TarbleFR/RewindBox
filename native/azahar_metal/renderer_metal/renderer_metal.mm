@@ -338,8 +338,9 @@ void RendererMetal::ConfigureFramebufferTexture(TextureInfo& texture,
                                                               height:h
                                                            mipmapped:NO];
         desc.storageMode = MTLStorageModeShared;
-        desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
-        // Triple-buffer fallback CPU upload textures to match 3 frames in flight and eliminate
+        desc.usage = MTLTextureUsageShaderRead;
+        desc.allowGPUOptimizedContents = NO;
+        // Quad-buffer fallback CPU upload textures to match kPresentSlotCount4 = 4 and eliminate
         // CPU replaceRegion / GPU Present read hazards!
         for (auto& slot : texture.textures) {
             if (slot) {
@@ -349,6 +350,8 @@ void RendererMetal::ConfigureFramebufferTexture(TextureInfo& texture,
             slot = [dev newTextureWithDescriptor:desc];
             instance.RegisterAllocation(slot);
         }
+        texture.slot_gpu_ticks.fill(0);
+        texture.slot_present_ticks.fill(0);
         texture.ring_index = 0;
         texture.width = w;
         texture.height = h;
@@ -356,46 +359,45 @@ void RendererMetal::ConfigureFramebufferTexture(TextureInfo& texture,
     }
 }
 
-void RendererMetal::FillScreen(Common::Vec3<u8> color, TextureInfo& texture) {
-    id<MTLTexture> dst = texture.AdvanceTexture();
-    if (!dst) return;
-    renderpass_cache.EndRendering();
+void RendererMetal::FillScreen(Common::Vec3<u8> color, ScreenInfo& screen_info) {
     @autoreleasepool {
-        const MTLClearColor cc =
-            MTLClearColorMake(color.r() / 255.0, color.g() / 255.0, color.b() / 255.0, 1.0);
-        if (instance.IsMetal4Active()) {
-#if RB_HAS_METAL4_SDK
-            if (@available(iOS 26.0, *)) {
-                id cb4 = scheduler.CommandBuffer4();
-                if (!cb4) return;
-                MTL4RenderPassDescriptor* rp = [[MTL4RenderPassDescriptor alloc] init];
-                rp.colorAttachments[0].texture = dst;
-                rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-                rp.colorAttachments[0].clearColor = cc;
-                rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-                id<MTL4RenderCommandEncoder> enc4 =
-                    [(id<MTL4CommandBuffer>)cb4 renderCommandEncoderWithDescriptor:rp];
-                if (!enc4) return;
-                enc4.label = @"AzaharMetal.FillScreen4";
-                scheduler.EmitRenderPassEntryBarrier4(enc4);
-                [enc4 endEncoding];
-                scheduler.MarkGpuWrite4();
-                scheduler.NoteNonPassCommand();
-            }
-#endif
-            return;
+        const u32 idx = screen_info.solid_ring_index % TextureInfo::RING_SIZE;
+        screen_info.solid_ring_index = (screen_info.solid_ring_index + 1u) % TextureInfo::RING_SIZE;
+        id<MTLTexture> solid = screen_info.solid_textures[idx];
+        if (!solid) {
+            id<MTLDevice> dev = instance.GetDevice();
+            if (!dev) return;
+            MTLTextureDescriptor* desc =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                   width:1
+                                                                  height:1
+                                                               mipmapped:NO];
+            desc.storageMode = MTLStorageModeShared;
+            desc.usage = MTLTextureUsageShaderRead;
+            desc.allowGPUOptimizedContents = NO;
+            solid = [dev newTextureWithDescriptor:desc];
+            screen_info.solid_textures[idx] = solid;
+            screen_info.solid_gpu_ticks[idx] = 0;
+            screen_info.solid_present_ticks[idx] = 0;
+            instance.RegisterAllocation(solid);
         }
-        id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
-        if (!cmd) return;
-        MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
-        rp.colorAttachments[0].texture = dst;
-        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-        rp.colorAttachments[0].clearColor = cc;
-        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-        id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];
-        enc.label = @"AzaharMetal.FillScreen";
-        [enc endEncoding];
-        scheduler.NoteNonPassCommand();
+        if (!solid) return;
+        const u64 prev_gpu_tick = screen_info.solid_gpu_ticks[idx];
+        if (prev_gpu_tick != 0 && !scheduler.IsFree(prev_gpu_tick)) {
+            scheduler.Wait(prev_gpu_tick);
+        }
+        const u64 prev_present_tick = screen_info.solid_present_ticks[idx];
+        if (prev_present_tick != 0 && !scheduler.IsPresentFree(prev_present_tick)) {
+            scheduler.WaitPresent4(prev_present_tick);
+        }
+        const std::array<u8, 4> px{color.r(), color.g(), color.b(), 255u};
+        [solid replaceRegion:MTLRegionMake2D(0, 0, 1, 1)
+                 mipmapLevel:0
+                   withBytes:px.data()
+                 bytesPerRow:4u];
+        screen_info.display_texture = solid;
+        screen_info.texcoords = Common::Rectangle<f32>{0.0f, 0.0f, 1.0f, 1.0f};
+        screen_info.active_pin.reset();
     }
 }
 
@@ -555,6 +557,15 @@ void RendererMetal::LoadFBToScreenInfo(const Pica::FramebufferConfig& framebuffe
                 }
             }
         }
+        const u32 slot_idx = screen_info.texture.ring_index;
+        const u64 prev_gpu_tick = screen_info.texture.slot_gpu_ticks[slot_idx];
+        if (prev_gpu_tick != 0 && !scheduler.IsFree(prev_gpu_tick)) {
+            scheduler.Wait(prev_gpu_tick);
+        }
+        const u64 prev_present_tick = screen_info.texture.slot_present_ticks[slot_idx];
+        if (prev_present_tick != 0 && !scheduler.IsPresentFree(prev_present_tick)) {
+            scheduler.WaitPresent4(prev_present_tick);
+        }
         [dst_tex replaceRegion:MTLRegionMake2D(0, 0, w, h)
                    mipmapLevel:0
                      withBytes:rgba
@@ -590,19 +601,10 @@ void RendererMetal::PrepareRendertarget() {
             (fb_id == 0) ? pica.regs_lcd.color_fill_top : pica.regs_lcd.color_fill_bottom;
 
         if (color_fill.is_enabled != 0) {
-            auto& tex = screen_infos[i].texture;
-            if (!tex.CurrentTexture() || tex.width == 0 || tex.height == 0) {
-                Pica::FramebufferConfig dummy = framebuffer;
-                if (dummy.width.Value() == 0) dummy.width.Assign(240);
-                if (dummy.height.Value() == 0) dummy.height.Assign(fb_id == 0 ? 400 : 320);
-                ConfigureFramebufferTexture(tex, dummy);
-            }
             FillScreen(Common::Vec3<u8>{static_cast<u8>(color_fill.color_r.Value()),
                                         static_cast<u8>(color_fill.color_g.Value()),
                                         static_cast<u8>(color_fill.color_b.Value())},
-                       tex);
-            screen_infos[i].display_texture = tex.CurrentTexture();
-            screen_infos[i].texcoords = Common::Rectangle<f32>{0.0f, 0.0f, 1.0f, 1.0f};
+                       screen_infos[i]);
             continue;
         }
 
@@ -1016,6 +1018,19 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
                     if (screen_infos[i].active_pin) {
                         screen_infos[i].active_pin->last_present_tick = committed_ptick;
                     }
+                    id<MTLTexture> ptex = present_tex[i];
+                    if (!ptex) continue;
+                    if (ptex == screen_infos[i].texture.CurrentTexture()) {
+                        screen_infos[i].texture.slot_present_ticks[screen_infos[i].texture.ring_index] =
+                            committed_ptick;
+                    } else {
+                        for (u32 s = 0; s < TextureInfo::RING_SIZE; ++s) {
+                            if (ptex == screen_infos[i].solid_textures[s]) {
+                                screen_infos[i].solid_present_ticks[s] = committed_ptick;
+                                break;
+                            }
+                        }
+                    }
                 }
             }
         } else {
@@ -1023,6 +1038,24 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
             if (!cmd) return;
             encode_present(cmd);
             scheduler.FlushAndPresent(drawable, pace_period_s);
+            const u64 submitted_tick = scheduler.LastSubmittedTick();
+            if (submitted_tick > 0) {
+                for (u32 i = 0; i < 3; ++i) {
+                    id<MTLTexture> ptex = present_tex[i];
+                    if (!ptex) continue;
+                    if (ptex == screen_infos[i].texture.CurrentTexture()) {
+                        screen_infos[i].texture.slot_gpu_ticks[screen_infos[i].texture.ring_index] =
+                            submitted_tick;
+                    } else {
+                        for (u32 s = 0; s < TextureInfo::RING_SIZE; ++s) {
+                            if (ptex == screen_infos[i].solid_textures[s]) {
+                                screen_infos[i].solid_gpu_ticks[s] = submitted_tick;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
         }
         instance.Metrics().presented_frames.fetch_add(1, std::memory_order_relaxed);
     }

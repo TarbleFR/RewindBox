@@ -183,6 +183,7 @@ private:
     StateFlags state{StateFlags::AllDirty};
     u64 last_submitted_tick{0};
     std::array<u64, 8> frame_ticks{};
+    std::array<u64, 8> present_frame_ticks{};
     u32 frame_tick_count{0};
     bool has_pre_pass_commands{false};
     bool is_submitting{false};

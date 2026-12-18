@@ -64,11 +64,13 @@ std::unique_ptr<VideoCore::RendererBase> CreateRendererMetal(
 namespace Metal {
 
 struct TextureInfo {
-    static constexpr u32 RING_SIZE = 3;
+    static constexpr u32 RING_SIZE = 4;
     u32 width{0};
     u32 height{0};
     Pica::PixelFormat format{Pica::PixelFormat::RGBA8};
     u32 ring_index{0};
+    std::array<u64, RING_SIZE> slot_gpu_ticks{};
+    std::array<u64, RING_SIZE> slot_present_ticks{};
 #ifdef __OBJC__
     std::array<id<MTLTexture>, RING_SIZE> textures{};
     id<MTLTexture> CurrentTexture() const noexcept { return textures[ring_index]; }
@@ -85,6 +87,8 @@ struct ScreenInfo {
     TextureInfo texture{};
     Common::Rectangle<f32> texcoords{0.0f, 0.0f, 1.0f, 1.0f};
     std::shared_ptr<TextureRuntime::PinnedTexture> active_pin{};
+    std::array<u64, TextureInfo::RING_SIZE> solid_gpu_ticks{};
+    std::array<u64, TextureInfo::RING_SIZE> solid_present_ticks{};
 #ifdef __OBJC__
     id<MTLTexture> display_texture{nil};
     std::array<id<MTLTexture>, TextureInfo::RING_SIZE> solid_textures{};
@@ -146,7 +150,7 @@ private:
     void PrepareRendertarget();
     void LoadFBToScreenInfo(const Pica::FramebufferConfig& framebuffer, ScreenInfo& screen_info,
                             bool right_eye);
-    void FillScreen(Common::Vec3<u8> color, TextureInfo& texture);
+    void FillScreen(Common::Vec3<u8> color, ScreenInfo& screen_info);
     void RenderToLayer(void* layer_ptr, const Layout::FramebufferLayout& layout);
     void LimitFramesAheadOfGpu() override;
 
