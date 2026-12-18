@@ -91,7 +91,8 @@ MRCOwned<id> Metal4CreateRenderEncoder(id cb4, MTLRenderPassDescriptor* m3_desc,
                                        u32 after_stages_for_vertex = 0,
                                        u32 after_stages_for_fragment = 0,
                                        u32 render_target_width = 0,
-                                       u32 render_target_height = 0);
+                                       u32 render_target_height = 0,
+                                       bool fs_device_visibility = true);
 // Fast-path encoder creation from a persistent Framebuffer-owned MTL4RenderPassDescriptor
 // (zero per-pass descriptor copying).
 MRCOwned<id> Metal4CreateRenderEncoderDirect(id cb4, id d4, id<MTLBuffer> visibility_buffer,
@@ -99,7 +100,8 @@ MRCOwned<id> Metal4CreateRenderEncoderDirect(id cb4, id d4, id<MTLBuffer> visibi
                                              u32 after_stages_for_vertex = 0,
                                              u32 after_stages_for_fragment = 0,
                                              u32 render_target_width = 0,
-                                             u32 render_target_height = 0);
+                                             u32 render_target_height = 0,
+                                             bool fs_device_visibility = true);
 
 // Lock-free Metal 4 diagnostic counters (zero locks on hot path; sampled at 2 Hz).
 void Metal4RecordComputePass();
@@ -1809,7 +1811,8 @@ MRCOwned<id> Metal::Metal4CreateRenderEncoder(id cb4, MTLRenderPassDescriptor* m
                                               u32 after_stages_for_vertex,
                                               u32 after_stages_for_fragment,
                                               u32 render_target_width,
-                                              u32 render_target_height)
+                                              u32 render_target_height,
+                                              bool fs_device_visibility)
 {
 #if DOL_HAS_METAL4_SDK
   if (!cb4 || !m3_desc)
@@ -1949,7 +1952,8 @@ MRCOwned<id> Metal::Metal4CreateRenderEncoder(id cb4, MTLRenderPassDescriptor* m
         {
           [enc4 barrierAfterQueueStages:fs_after
                            beforeStages:MTLStageFragment
-                      visibilityOptions:MTL4VisibilityOptionDevice];
+                      visibilityOptions:fs_device_visibility ? MTL4VisibilityOptionDevice :
+                                                               MTL4VisibilityOptionNone];
           ctx.stats_barriers.fetch_add(1, std::memory_order_relaxed);
         }
       }
@@ -1965,6 +1969,7 @@ MRCOwned<id> Metal::Metal4CreateRenderEncoder(id cb4, MTLRenderPassDescriptor* m
   (void)after_stages_for_fragment;
   (void)render_target_width;
   (void)render_target_height;
+  (void)fs_device_visibility;
 #endif
   return nullptr;
 }
@@ -1975,7 +1980,8 @@ MRCOwned<id> Metal::Metal4CreateRenderEncoderDirect(id cb4, id d4_raw,
                                                     u32 after_stages_for_vertex,
                                                     u32 after_stages_for_fragment,
                                                     u32 render_target_width,
-                                                    u32 render_target_height)
+                                                    u32 render_target_height,
+                                                    bool fs_device_visibility)
 {
 #if DOL_HAS_METAL4_SDK
   if (!cb4 || !d4_raw)
@@ -2028,7 +2034,8 @@ MRCOwned<id> Metal::Metal4CreateRenderEncoderDirect(id cb4, id d4_raw,
       {
         [enc4 barrierAfterQueueStages:fs_after
                          beforeStages:MTLStageFragment
-                    visibilityOptions:MTL4VisibilityOptionDevice];
+                    visibilityOptions:fs_device_visibility ? MTL4VisibilityOptionDevice :
+                                                             MTL4VisibilityOptionNone];
         ctx.stats_barriers.fetch_add(1, std::memory_order_relaxed);
       }
     }
@@ -2043,6 +2050,7 @@ MRCOwned<id> Metal::Metal4CreateRenderEncoderDirect(id cb4, id d4_raw,
   (void)after_stages_for_fragment;
   (void)render_target_width;
   (void)render_target_height;
+  (void)fs_device_visibility;
 #endif
   return nullptr;
 }
