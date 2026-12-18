@@ -2957,7 +2957,7 @@ index 9559212..24c04f8 100644
  	rm -f $(OBJECTS) $(TARGET)
  
 diff --git a/desmume/src/frontend/libretro/libretro.cpp b/desmume/src/frontend/libretro/libretro.cpp
-index 2314af9..25e9f82 100644
+index 2314af9..7e695ea 100644
 --- a/desmume/src/frontend/libretro/libretro.cpp
 +++ b/desmume/src/frontend/libretro/libretro.cpp
 @@ -1,4 +1,5 @@
@@ -3359,38 +3359,53 @@ index 2314af9..25e9f82 100644
  
  extern GPUSubsystem *GPU;
  
-@@ -310,6 +681,13 @@ void conv_0rgb1555_rb_swapped_rgb565(void * __restrict output_, const void * __r
+@@ -310,6 +681,10 @@ void conv_0rgb1555_rb_swapped_rgb565(void * __restrict output_, const void * __r
     const __m128i g_mask = _mm_set1_epi16(0x07c0);
     const __m128i r_mask = _mm_set1_epi16(0xf800);
     const __m128i a_mask = _mm_set1_epi16(0x0020);
 +#elif defined(__ARM_NEON) || defined(__ARM_NEON__)
-+   /* RewindBox: eight pixels at a time on AArch64, the same bit operations as the SSE2 path */
++   /* RewindBox: 6-op shift-and-insert BGR555->RGB565 (0 masks, bit-exact for all 65536 u16 values),
++      unrolled 4x (32 pixels / 64 bytes per iteration) */
 +   max_width = width - 7;
-+   const uint16x8_t b_mask = vdupq_n_u16(0x001f);
-+   const uint16x8_t g_mask = vdupq_n_u16(0x07c0);
-+   const uint16x8_t r_mask = vdupq_n_u16(0xf800);
-+   const uint16x8_t a_mask = vdupq_n_u16(0x0020);
  #elif defined(HOST_64)
     max_width = width - 3;
     const uint64_t b_mask = 0x001f001f001f001f;
-@@ -339,6 +717,16 @@ void conv_0rgb1555_rb_swapped_rgb565(void * __restrict output_, const void * __r
+@@ -339,6 +714,34 @@ void conv_0rgb1555_rb_swapped_rgb565(void * __restrict output_, const void * __r
           _mm_storeu_si128((__m128i*)(output + w),
                            _mm_or_si128(r, _mm_or_si128(g, _mm_or_si128(b, a))));
        }
 +#elif defined(__ARM_NEON) || defined(__ARM_NEON__)
++      const int max_width32 = width - 31;
++      for (; w < max_width32; w += 32)
++      {
++         const uint16x8_t in0 = vld1q_u16(input + w + 0);
++         const uint16x8_t in1 = vld1q_u16(input + w + 8);
++         const uint16x8_t in2 = vld1q_u16(input + w + 16);
++         const uint16x8_t in3 = vld1q_u16(input + w + 24);
++         uint16x8_t t0 = vsliq_n_u16(vshrq_n_u16(in0, 10), vshrq_n_u16(in0, 9), 5);
++         uint16x8_t t1 = vsliq_n_u16(vshrq_n_u16(in1, 10), vshrq_n_u16(in1, 9), 5);
++         uint16x8_t t2 = vsliq_n_u16(vshrq_n_u16(in2, 10), vshrq_n_u16(in2, 9), 5);
++         uint16x8_t t3 = vsliq_n_u16(vshrq_n_u16(in3, 10), vshrq_n_u16(in3, 9), 5);
++         t0 = vsliq_n_u16(vsliq_n_u16(t0, vshrq_n_u16(in0, 5), 6), in0, 11);
++         t1 = vsliq_n_u16(vsliq_n_u16(t1, vshrq_n_u16(in1, 5), 6), in1, 11);
++         t2 = vsliq_n_u16(vsliq_n_u16(t2, vshrq_n_u16(in2, 5), 6), in2, 11);
++         t3 = vsliq_n_u16(vsliq_n_u16(t3, vshrq_n_u16(in3, 5), 6), in3, 11);
++         vst1q_u16(output + w + 0, t0);
++         vst1q_u16(output + w + 8, t1);
++         vst1q_u16(output + w + 16, t2);
++         vst1q_u16(output + w + 24, t3);
++      }
 +      for (; w < max_width; w += 8)
 +      {
 +         const uint16x8_t in = vld1q_u16(input + w);
-+         const uint16x8_t r = vandq_u16(vshlq_n_u16(in, 11), r_mask);
-+         const uint16x8_t g = vandq_u16(vshlq_n_u16(in, 1), g_mask);
-+         const uint16x8_t b = vandq_u16(vshrq_n_u16(in, 10), b_mask);
-+         const uint16x8_t a = vandq_u16(vshrq_n_u16(in, 4), a_mask);
-+         vst1q_u16(output + w, vorrq_u16(vorrq_u16(r, g), vorrq_u16(b, a)));
++         uint16x8_t t = vsliq_n_u16(vshrq_n_u16(in, 10), vshrq_n_u16(in, 9), 5);
++         t = vsliq_n_u16(vsliq_n_u16(t, vshrq_n_u16(in, 5), 6), in, 11);
++         vst1q_u16(output + w, t);
 +      }
  #elif defined(HOST_64)
        for (; w < max_width; w += 4)
        {
-@@ -369,14 +757,201 @@ void conv_0rgb1555_rb_swapped_rgb565(void * __restrict output_, const void * __r
+@@ -369,14 +772,205 @@ void conv_0rgb1555_rb_swapped_rgb565(void * __restrict output_, const void * __r
     }
  }
  
@@ -3560,11 +3575,12 @@ index 2314af9..25e9f82 100644
 +                                      GPU_FRAMEBUFFER_NATIVE_WIDTH, 1, GPU_FRAMEBUFFER_NATIVE_WIDTH,
 +                                      GPU_FRAMEBUFFER_NATIVE_WIDTH);
 +      uint16_t *row = dst + (size_t)y * scale * pitch;
-+      /* the row is built aside when the line may be left alone (slot), in place otherwise */
++      /* RewindBox: build aside only when the line may be left alone (same == true); changed lines expand
++         directly into row, avoiding an extra 5 KB write + memcpy per native line. */
 +      const uint16_t *nativeLine = src + (size_t)y * GPU_FRAMEBUFFER_NATIVE_WIDTH;
 +      const bool same = (slot != NULL) && slot->valid[y] &&
 +                        (memcmp(nativeLine, slot->source[y], sizeof(slot->source[y])) == 0);
-+      uint16_t *build = (slot != NULL) ? expanded : row;
++      uint16_t *build = same ? expanded : row;
 +#if defined(__ARM_NEON) || defined(__ARM_NEON__)
 +      for (int x = 0; x < GPU_FRAMEBUFFER_NATIVE_WIDTH; x += 8)
 +      {
@@ -3578,14 +3594,17 @@ index 2314af9..25e9f82 100644
 +         for (int k = 0; k < scale; k++)
 +            build[x * scale + k] = line[x];
 +#endif
-+      if (slot != NULL)
++      if (same)
 +      {
-+         if (same && (memcmp(row, expanded, (size_t)width * sizeof(uint16_t)) == 0))
++         if (memcmp(row, expanded, (size_t)width * sizeof(uint16_t)) == 0)
 +         {
 +            kept++;
 +            continue;
 +         }
 +         memcpy(row, expanded, (size_t)width * sizeof(uint16_t));
++      }
++      else if (slot != NULL)
++      {
 +         memcpy(slot->source[y], nativeLine, sizeof(slot->source[y]));
 +         slot->valid[y] = 1;
 +      }
@@ -3598,7 +3617,7 @@ index 2314af9..25e9f82 100644
  }
  
  static void SwapScreen_32(uint32_t *dst, const uint32_t *src, uint32_t pitch)
-@@ -532,9 +1107,11 @@ static void update_layout_screen_buffers(LayoutData *layout)
+@@ -532,9 +1126,11 @@ static void update_layout_screen_buffers(LayoutData *layout)
          if (screen_buf)
              free(screen_buf);
  
@@ -3612,7 +3631,7 @@ index 2314af9..25e9f82 100644
      }
  
      layout->dst  = (uint16_t *)(((uint8_t *) screen_buf) + layout->offset1);
-@@ -731,6 +1308,20 @@ static void check_variables(bool first_boot)
+@@ -731,6 +1327,20 @@ static void check_variables(bool first_boot)
                CommonSettings.use_jit = true;
            else if (!strcmp(var.value, "interpreter"))
                CommonSettings.use_jit = false;
@@ -3633,7 +3652,7 @@ index 2314af9..25e9f82 100644
        }
       else
       {
-@@ -741,6 +1332,32 @@ static void check_variables(bool first_boot)
+@@ -741,6 +1351,32 @@ static void check_variables(bool first_boot)
  #endif
       }
  
@@ -3666,7 +3685,7 @@ index 2314af9..25e9f82 100644
  #ifdef HAVE_JIT
        var.key = "desmume_jit_block_size";
  
-@@ -889,12 +1506,74 @@ static void check_variables(bool first_boot)
+@@ -889,12 +1525,74 @@ static void check_variables(bool first_boot)
  
     }
  
@@ -3742,7 +3761,7 @@ index 2314af9..25e9f82 100644
  
      var.key = "desmume_screens_layout";
  
-@@ -1335,16 +2014,48 @@ GPU3DInterface* core3DList[] =
+@@ -1335,16 +2033,48 @@ GPU3DInterface* core3DList[] =
      NULL
  };
  
@@ -3794,7 +3813,7 @@ index 2314af9..25e9f82 100644
  }
  
  SoundInterface_struct SNDRetro = {
-@@ -1357,7 +2068,7 @@ SoundInterface_struct SNDRetro = {
+@@ -1357,7 +2087,7 @@ SoundInterface_struct SNDRetro = {
      SNDRetroMuteAudio,
      SNDRetroUnMuteAudio,
      SNDRetroSetVolume,
@@ -3803,7 +3822,7 @@ index 2314af9..25e9f82 100644
      SNDRetroFetchSamples,
      NULL
  };
-@@ -1576,6 +2287,7 @@ void retro_deinit(void)
+@@ -1576,6 +2306,7 @@ void retro_deinit(void)
         tex = 0;
      }
  #endif
@@ -3811,7 +3830,7 @@ index 2314af9..25e9f82 100644
      NDS_DeInit();
  
  #ifdef PERF_TEST
-@@ -1586,6 +2298,7 @@ void retro_deinit(void)
+@@ -1586,6 +2317,7 @@ void retro_deinit(void)
  
  void retro_reset (void)
  {
@@ -3819,7 +3838,7 @@ index 2314af9..25e9f82 100644
      NDS_Reset();
  }
  
-@@ -2079,26 +2792,106 @@ void retro_run (void)
+@@ -2079,26 +2811,106 @@ void retro_run (void)
     if (skipped)
        NDS_SkipNextFrame();
  
@@ -3842,13 +3861,13 @@ index 2314af9..25e9f82 100644
 +#ifdef REWINDBOX_PERF
 +   const u64 rbPerfEmu = rb_perf_now() - rbPerfRun;
 +#endif
- 
++
 +#if defined(HAVE_JIT) && defined(REWINDBOX_LIBRETRO_JIT)
 +   /* Every 30 s of emulated time (60 frames a second) */
 +   if (++rewindbox_jit_frames % 1800 == 0)
 +      rewindbox_jit_log_stats("running");
 +#endif
-+
+ 
 +   rb_audio_flush();
     SPU_Emulate_user();
  
@@ -3927,7 +3946,7 @@ index 2314af9..25e9f82 100644
            if (colorMode == RETRO_PIXEL_FORMAT_XRGB8888)
            {
                if (current_layout == LAYOUT_HYBRID_TOP_ONLY || current_layout == LAYOUT_HYBRID_BOTTOM_ONLY)
-@@ -2194,13 +2987,36 @@ void retro_run (void)
+@@ -2194,13 +3006,36 @@ void retro_run (void)
            //This is for every layout except Hybrid - same as before
                else
                {
@@ -3968,7 +3987,7 @@ index 2314af9..25e9f82 100644
                        DrawPointer(layout.dst2, layout.pitch);
                    }
                }
-@@ -2284,7 +3100,20 @@ void retro_run (void)
+@@ -2284,7 +3119,20 @@ void retro_run (void)
  #endif
     }
     else
@@ -3990,7 +4009,7 @@ index 2314af9..25e9f82 100644
  
     frameIndex = skipped ? frameIndex : 0;
  }
-@@ -2311,6 +3140,7 @@ bool retro_serialize(void *data, size_t size)
+@@ -2311,6 +3159,7 @@ bool retro_serialize(void *data, size_t size)
  
  bool retro_unserialize(const void * data, size_t size)
  {
@@ -3998,7 +4017,7 @@ index 2314af9..25e9f82 100644
      EMUFILE_MEMORY state(const_cast<void*>(data), size);
      return savestate_load(state);
  }
-@@ -2463,6 +3293,11 @@ bool retro_load_game_special(unsigned game_type, const struct retro_game_info *i
+@@ -2463,6 +3312,11 @@ bool retro_load_game_special(unsigned game_type, const struct retro_game_info *i
  
  void retro_unload_game (void)
  {
