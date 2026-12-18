@@ -1,0 +1,268 @@
+diff --git a/rpcs3/Emu/CPU/JITCacheCompatibility.cmake b/rpcs3/Emu/CPU/JITCacheCompatibility.cmake
+index eadb71f..caa4194 100644
+--- a/rpcs3/Emu/CPU/JITCacheCompatibility.cmake
++++ b/rpcs3/Emu/CPU/JITCacheCompatibility.cmake
+@@ -236,6 +236,14 @@ function(neostation_codegen_compatible_hash source actual output)
+            actual STREQUAL "e4c150f8922ed5fa1df90bd391b7e64f569e9795a89b4cce31ddf099f980a496")
+         set(${output} "b9bc0cfeaeaac3a913e41e7890c7e14b758bd52efebdf56acdea343d9c12a1f4" PARENT_SCOPE)
+     # End of Core 972 alias.
++    # Core 974, SPUThread.cpp, host body only: ios_noop_poll_wait() adds a bounded 12 us WFE pre-wait on
++    # reservation_acquire(addr) when !idle before falling back to Mach kernel timed sleep. process_mfc_cmd() keeps
++    # its bytes. No emitter, helper signature, SPU layout (SPUThread.h unchanged) or relocation target changes: the
++    # objects call the same host functions. Preserve the delivered effective hash for this exact reviewed snapshot only.
++    elseif(source STREQUAL "Cell/SPUThread.cpp" AND
++           actual STREQUAL "cbaac5067bbf1626eea9f9884bc7aef203450a5ed8b673bb83b9020e58c0c068")
++        set(${output} "b9bc0cfeaeaac3a913e41e7890c7e14b758bd52efebdf56acdea343d9c12a1f4" PARENT_SCOPE)
++    # End of Core 974 alias.
+     # Core 935, SPULLVMRecompiler.cpp (RPCS3 965f4f58): compile() clears the list of function names the ARM64 frame
+     # pass has visited before each program, as the constructor already did once. A function compiled for the first
+     # time by its compiler gets the same passes on the same IR; only a second compilation of the same name by the
+diff --git a/rpcs3/Emu/Cell/SPUThread.cpp b/rpcs3/Emu/Cell/SPUThread.cpp
+index b1b14dd..7fa2c6f 100644
+--- a/rpcs3/Emu/Cell/SPUThread.cpp
++++ b/rpcs3/Emu/Cell/SPUThread.cpp
+@@ -708,6 +708,29 @@ static void ios_noop_poll_wait(spu_thread& spu, u32 addr, u64 rtime, bool own_pu
+ 		return;
+ 	}
+ 
++	if (t_ios_poll_idle.waits() < rpcs3::ios::spu_poll_idle::idle_waits && rpcs3::ios::thermal::event_waits())
++	{
++		static const u64 s_wfe_prewait_ticks = utils::get_tsc_freq() * 12 / 1'000'000;
++		const u64 wfe_deadline = utils::get_tsc() + s_wfe_prewait_ticks;
++		const void* const ios_res_word = &vm::reservation_acquire(addr).raw();
++		do
++		{
++			const u64 ios_seen = rpcs3::ios::event_wait::load64(ios_res_word);
++			if (ios_seen != rtime)
++			{
++				t_ios_noop_spin.on_woken(utils::get_tsc(), 0, rpcs3::ios::spu_noop_spin::max_wait_ns);
++				return;
++			}
++			rpcs3::ios::event_wait::once64(ios_res_word, ios_seen);
++		} while (utils::get_tsc() < wfe_deadline);
++
++		if (vm::reservation_acquire(addr) != rtime)
++		{
++			t_ios_noop_spin.on_woken(utils::get_tsc(), 0, rpcs3::ios::spu_noop_spin::max_wait_ns);
++			return;
++		}
++	}
++
+ 	const u64 ios_reference_ns = t_ios_noop_spin.next_wait_ns();
+ 	// An idle thread takes in the lines written during its wait, and at the top of the reference its bound is
+ 	// lengthened (160, 320, 640 us).
+diff --git a/rpcs3/Emu/RSX/Common/texture_cache.h b/rpcs3/Emu/RSX/Common/texture_cache.h
+index a04fdbb..f8f4a00 100644
+--- a/rpcs3/Emu/RSX/Common/texture_cache.h
++++ b/rpcs3/Emu/RSX/Common/texture_cache.h
+@@ -4105,6 +4105,14 @@ namespace rsx
+ 				result.surface_cache_tag = m_rtts.write_tag;
+ 				result.ios_validation_stamp = validation_stamp;
+ 				finish_sampler_validation_locked(index, result, m_rtts);
++				if (auto* const sec = result.ios_validation_section)
++				{
++					const u64 cur_frame = rpcs3::ios::texture_residency::current_frame();
++					if (sec->last_use_frame != cur_frame) [[unlikely]]
++					{
++						sec->last_use_frame = cur_frame;
++					}
++				}
+ 				memo::count(memo::counters.hits);
+ 				memo::count(memo::counters.hit_ticks, utils::get_tsc() - lookup_begin);
+ 				return result;
+diff --git a/rpcs3/Emu/RSX/Metal/MTLDraw.cpp b/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
+index 8d01986..ef162c9 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
+@@ -619,8 +619,8 @@ void MTLGSRender::load_texture_env()
+ 	std::lock_guard lock(m_sampler_mutex);
+ #ifdef RPCS3_IOS
+ 	// REWINDBOX_TEXTURE_LOOKUP_MEMO_660: a global sampler refresh drops every texture lookup memo entry before any
+-	// slot is looked up.
+-	if (m_samplers_dirty && rpcs3::ios::texture_lookup_memo::consolidated())
++	// slot is looked up. On Metal, m_memo_context_dirty tracks genuine global invalidations separately from flip/blit.
++	if (m_memo_context_dirty.exchange(false) && rpcs3::ios::texture_lookup_memo::consolidated())
+ 	{
+ 		rpcs3::ios::texture_lookup_memo::sampler_refresh();
+ 	}
+diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
+index b8fac62..e59f427 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
+@@ -917,6 +917,7 @@ void MTLGSRender::flip(const rsx::display_flip_info_t& info)
+ 			m_textures_dirty.fill(true);
+ 			m_vertex_textures_dirty.fill(true);
+ 			m_samplers_dirty.store(true);
++			m_memo_context_dirty.store(true);
+ 		}
+ 	}
+ #endif
+@@ -1138,6 +1139,9 @@ bool MTLGSRender::on_access_violation(u32 address, bool is_writing)
+ 	{
+ 		std::lock_guard lock(m_sampler_mutex);
+ 		m_samplers_dirty.store(true);
++#ifdef RPCS3_IOS
++		m_memo_context_dirty.store(true);
++#endif
+ 	}
+ 
+ 	if (!result.violation_handled)
+@@ -1197,6 +1201,9 @@ bool MTLGSRender::flush_pending_requests()
+ 			{
+ 				std::lock_guard sampler_lock(m_sampler_mutex);
+ 				m_samplers_dirty.store(true);
++#ifdef RPCS3_IOS
++				m_memo_context_dirty.store(true);
++#endif
+ 			}
+ 			q.handled = result.violation_handled;
+ 		}
+@@ -1229,6 +1236,9 @@ void MTLGSRender::on_invalidate_memory_range(const utils::address_range32& range
+ 		{
+ 			std::lock_guard lock(m_sampler_mutex);
+ 			m_samplers_dirty.store(true);
++#ifdef RPCS3_IOS
++			m_memo_context_dirty.store(true);
++#endif
+ 		}
+ 	}
+ }
+@@ -1310,6 +1320,9 @@ void MTLGSRender::notify_tile_unbound(u32 /*tile*/)
+ 	// As VKGSRender / GLGSRender (the texture writeback of an unbound tile is a TODO there too).
+ 	std::lock_guard lock(m_sampler_mutex);
+ 	m_samplers_dirty.store(true);
++#ifdef RPCS3_IOS
++	m_memo_context_dirty.store(true);
++#endif
+ }
+ 
+ #ifdef RPCS3_IOS
+diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.h b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
+index bf7f3a1..1f53999 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLGSRender.h
++++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
+@@ -290,6 +290,9 @@ private:
+ 	mtl::texture_cache m_texture_cache;
+ 	shared_mutex m_sampler_mutex;
+ 	atomic_t<bool> m_samplers_dirty = { true };
++#ifdef RPCS3_IOS
++	atomic_t<bool> m_memo_context_dirty = { true };
++#endif
+ 	std::unordered_map<mtl::sampler_key, mtl::object, mtl::sampler_key_hash> m_sampler_pool;
+ 	std::array<mtl::sampler_key, rsx::limits::fragment_textures_count> m_fs_sampler_keys{};
+ 	std::array<mtl::object, rsx::limits::fragment_textures_count> m_fs_sampler_handles;
+diff --git a/rpcs3/ios/IOSSpuIdleBackoff935.h b/rpcs3/ios/IOSSpuIdleBackoff935.h
+index 51bf8ea..3a8edde 100644
+--- a/rpcs3/ios/IOSSpuIdleBackoff935.h
++++ b/rpcs3/ios/IOSSpuIdleBackoff935.h
+@@ -34,7 +34,8 @@ inline constexpr std::uint32_t empty_cap = empty_per_step * 8;
+ inline constexpr std::uint32_t event_max_shift = 3;       // event waits: 100 us, 200, 400, 800
+ inline constexpr std::uint32_t poll_max_shift = 3;        // polled queues: 160 us, 320, 640, 1280
+ inline constexpr std::uint32_t first_hold = 256;          // waits kept at the reference after a late find
+-inline constexpr std::uint32_t max_hold = 1u << 20;
++inline constexpr std::uint32_t max_hold = 4096u;
++inline constexpr std::uint16_t clean_waits_to_reset = 64u;
+ inline constexpr std::uint64_t late_find_window_ns = 250'000;
+ 
+ // For the existing report line (COREPROF THERMAL931): waits that reached a lengthened bound, and finds that came
+@@ -123,6 +124,7 @@ class tracker
+ 	std::uint32_t m_hold = 0;           // waits left at the reference bound
+ 	std::uint32_t m_next_hold = first_hold;
+ 	bool m_reached_bound = false;       // the last wait reached its bound
++	std::uint16_t m_clean_lengthened = 0;
+ 
+ public:
+ 	// The bound of the wait about to start. `allowed`: the lever is on and this wait may be lengthened.
+@@ -167,6 +169,11 @@ public:
+ 		if (lengthened)
+ 		{
+ 			m_lengthened_end = now_ticks ? now_ticks : 1;
++			if (++m_clean_lengthened >= clean_waits_to_reset) [[unlikely]]
++			{
++				m_next_hold = first_hold;
++				m_clean_lengthened = 0;
++			}
+ 			record_lengthened_wait();
+ 		}
+ 		else
+@@ -191,6 +198,7 @@ public:
+ 			m_hold = m_next_hold;
+ 			const std::uint32_t doubled = m_next_hold << 1;
+ 			m_next_hold = doubled < max_hold ? doubled : max_hold;
++			m_clean_lengthened = 0;
+ 		}
+ 
+ 		m_lengthened_end = 0;
+diff --git a/rpcs3/ios/IOSSpuPollIdle939.h b/rpcs3/ios/IOSSpuPollIdle939.h
+index a6d3681..5530499 100644
+--- a/rpcs3/ios/IOSSpuPollIdle939.h
++++ b/rpcs3/ios/IOSSpuPollIdle939.h
+@@ -66,7 +66,8 @@ inline constexpr std::uint32_t idle_step_shift = static_cast<std::uint32_t>(std:
+ inline constexpr std::uint32_t max_waits = idle_waits * 8;
+ inline constexpr std::uint32_t max_shift = 4;             // 160 us, 320, 640, 1280, 2560
+ inline constexpr std::uint32_t first_hold = 256;          // waits under the rule of before after a late find
+-inline constexpr std::uint32_t max_hold = 1u << 20;
++inline constexpr std::uint32_t max_hold = 4096u;
++inline constexpr std::uint16_t clean_waits_to_reset = 64u;
+ inline constexpr std::uint64_t late_find_window_ns = 250'000;
+ inline constexpr std::uint64_t look_gap_ns = 220'000;     // the longest reference wait (160 us) and its timer slack
+ 
+@@ -106,6 +107,7 @@ class tracker
+ 	std::uint32_t m_hold = 0;       // waits left under the rule of before
+ 	std::uint32_t m_next_hold = first_hold;
+ 	bool m_held = false;            // the wait in progress is one of a hold: it does not count
++	std::uint16_t m_clean_lengthened = 0;
+ 
+ public:
+ 	// Before a wait. `allowed`: the lever is on. True when the thread is idle: lines written during this wait are
+@@ -149,6 +151,11 @@ public:
+ 		if (lengthened_to_bound) [[likely]]
+ 		{
+ 			m_late_end = unseen ? (now_ticks ? now_ticks : 1ull) : 0ull;
++			if (++m_clean_lengthened >= clean_waits_to_reset) [[unlikely]]
++			{
++				m_next_hold = first_hold;
++				m_clean_lengthened = 0;
++			}
+ 			spu_idle_backoff::record_lengthened_wait();
+ 		}
+ 		else
+@@ -173,6 +180,7 @@ public:
+ 			m_hold = m_next_hold;
+ 			const std::uint32_t doubled = m_next_hold << 1;
+ 			m_next_hold = doubled < max_hold ? doubled : max_hold;
++			m_clean_lengthened = 0;
+ 		}
+ 
+ 		m_late_end = 0;
+diff --git a/rpcs3/ios/IOSThermalGovernor955.h b/rpcs3/ios/IOSThermalGovernor955.h
+index a36bd58..8e9da7a 100644
+--- a/rpcs3/ios/IOSThermalGovernor955.h
++++ b/rpcs3/ios/IOSThermalGovernor955.h
+@@ -343,7 +343,11 @@ namespace rpcs3::ios::thermal_governor955
+ 			// under thermal_state == 2 (serious) triggered XNU's UTILITY thermal duty-cycler, starving all
+ 			// 6 SPUs to 1.53 cores while leaving 74% of P-cores idle and crashing framerate -53% (11.9 -> 5.56 FPS)
+ 			// at identical energy/frame (141.8 vs 142.0 mJ/frame). Cap serious at max_proactive_tier (Tier 2:
+-			// 5/6 SPUs E-core, 1 SPU P-core capable) and reserve Tier 3 strictly for critical (thermal_state >= 3).
++			// 4/6 SPUs E-core, 2 SPU P-core capable) and reserve Tier 3 strictly for critical (thermal_state >= 3).
++			// Core 974: A18 Pro 2P+4E fix — p_share >= 0.56 was unreachable for process_cores >= 4.20 (max P = 2.0),
++			// and thermal_state >= 1 locked nominal gameplay in tier 0 at 1.26 GHz (IPA 947 Seg 9: gov_tier=0).
++			// Use actual busy P-cores (p_cores = process_cores * p_share) proactively when hybrid clusters saturate.
++			const double p_cores = process_cores * p_share;
+ 			std::uint32_t target = 0u;
+ 			if (thermal_state >= 3)
+ 			{
+@@ -353,11 +357,11 @@ namespace rpcs3::ios::thermal_governor955
+ 			{
+ 				target = max_proactive_tier;
+ 			}
+-			else if (thermal_state >= 1 && spu_cores >= 2.60 && process_cores >= 4.20 && p_share >= 0.56)
++			else if (spu_cores >= 2.10 && process_cores >= 3.30 && (p_cores >= 1.55 || m_tier >= max_proactive_tier || thermal_state >= 1))
+ 			{
+ 				target = max_proactive_tier;
+ 			}
+-			else if (thermal_state >= 1 && spu_cores >= tier1_spu_cores && process_cores >= 3.20 && p_share >= 0.44)
++			else if (spu_cores >= tier1_spu_cores && process_cores >= tier1_proc_cores && (p_cores >= 1.40 || m_tier >= 1u || thermal_state >= 1))
+ 			{
+ 				target = 1u;
+ 			}
