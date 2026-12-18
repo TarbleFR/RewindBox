@@ -4523,15 +4523,198 @@ int main() {
         rbx_metal_buffer_destroy(dev, ringTarget);
     }
 
+    // 38: Metal 4 regression suite: mid-pass preload ordering, >2 MiB upload-ring rollover,
+    //     transient 2DArray blit view lifetime, in-flight destroy deferral, and >16-slot burst
+    {
+        // 38a: Mid-pass preload write + texture upload -> consumed in SAME activeCmd
+        rbx_metal_buffer_t preBuf = 0;
+        rbx_metal_buffer_t preDst = 0;
+        CHECK(rbx_metal_buffer_create(dev, 4096u, RBX_METAL_STORAGE_PRIVATE, RBX_METAL_BUF_STORAGE, 0u, &preBuf) == RBX_METAL_OK,
+              "38a preBuf create failed");
+        CHECK(rbx_metal_buffer_create(dev, 4096u, RBX_METAL_STORAGE_PRIVATE, RBX_METAL_BUF_STORAGE, 0u, &preDst) == RBX_METAL_OK,
+              "38a preDst create failed");
+        rbx_metal_texture_desc_t preTexDesc{};
+        preTexDesc.texture_type = RBX_METAL_TEX_2D;
+        preTexDesc.pixel_format = RBX_METAL_FMT_RGBA8_UNORM;
+        preTexDesc.width = 8u;
+        preTexDesc.height = 8u;
+        preTexDesc.depth_or_layers = 1u;
+        preTexDesc.mip_levels = 1u;
+        preTexDesc.sample_count = 1u;
+        preTexDesc.usage = RBX_METAL_TEX_USAGE_SHADER_READ;
+        preTexDesc.storage_hint = RBX_METAL_STORAGE_PRIVATE;
+        preTexDesc.allow_heap_suballoc = 1u;
+        rbx_metal_texture_t preTex = 0;
+        uint32_t preEffStorage = 0u;
+        CHECK(rbx_metal_texture_create(dev, &preTexDesc, &preTex, &preEffStorage) == RBX_METAL_OK,
+              "38a preTex create failed");
+
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &passDesc) == RBX_METAL_OK, "38a begin pass failed");
+        CHECK(rbx_metal_cmd_set_render_pipeline(dev, renderPso) == RBX_METAL_OK, "38a set pso failed");
+        CHECK(rbx_metal_cmd_set_viewports(dev, &vp, 1u) == RBX_METAL_OK, "38a set vp failed");
+        CHECK(rbx_metal_cmd_set_scissors(dev, &sc, 1u) == RBX_METAL_OK, "38a set sc failed");
+        std::vector<uint8_t> prePayload(4096u, 0xAAu);
+        CHECK(rbx_metal_buffer_write(dev, preBuf, 0u, prePayload.data(), prePayload.size()) == RBX_METAL_OK,
+              "38a mid-pass buffer preload failed");
+        std::vector<uint8_t> prePx(8u * 8u * 4u);
+        for (size_t i = 0; i < 64u; ++i) {
+            prePx[i * 4u + 0u] = 0x12u;
+            prePx[i * 4u + 1u] = 0x34u;
+            prePx[i * 4u + 2u] = 0x56u;
+            prePx[i * 4u + 3u] = 0xFFu;
+        }
+        CHECK(rbx_metal_texture_upload_region(dev, preTex, 0u, 0u, 0u, 0u, 0u, 8u, 8u, 1u, 32u, 0u, prePx.data(), prePx.size()) == RBX_METAL_OK,
+              "38a mid-pass texture preload failed");
+        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLE, 0u, 3u, 1u, 0u) == RBX_METAL_OK, "38a draw failed");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "38a end pass failed");
+        // Consume preloaded buffer & texture in the SAME activeCmd before flush
+        CHECK(rbx_metal_buffer_copy(dev, preBuf, 0u, preDst, 0u, 4096u) == RBX_METAL_OK, "38a copy from preloaded buf failed");
+        CHECK(rbx_metal_texture_blit_scaled(dev, preTex, 0u, 0u, 0.f, 0.f, 1.f, 1.f,
+                                            blitTex, 0u, 0u, 0.f, 0.f, 1.f, 1.f, 0u) == RBX_METAL_OK,
+              "38a blit from preloaded tex failed");
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "38a sync flush failed");
+
+        std::vector<uint8_t> preDstRead(4096u, 0u);
+        CHECK(rbx_metal_buffer_read(dev, preDst, 0u, preDstRead.data(), preDstRead.size()) == RBX_METAL_OK,
+              "38a preDst readback failed");
+        for (size_t i = 0; i < preDstRead.size(); ++i) {
+            CHECK(preDstRead[i] == 0xAAu, "38a preloaded buffer data race mismatch");
+        }
+        std::vector<uint8_t> preBlitRead(32u * 32u * 4u, 0u);
+        CHECK(rbx_metal_texture_readback_2d(dev, blitTex, 0u, 0u, 32u, 32u, 32u * 4u, preBlitRead.data(), preBlitRead.size()) == RBX_METAL_OK,
+              "38a preTex blit readback failed");
+        CHECK(std::abs(int(preBlitRead[0]) - 0x12) <= 2 && std::abs(int(preBlitRead[1]) - 0x34) <= 2 &&
+              std::abs(int(preBlitRead[2]) - 0x56) <= 2 && preBlitRead[3] == 0xFFu,
+              "38a preloaded texture data race mismatch");
+        rbx_metal_texture_destroy(dev, preTex);
+        rbx_metal_buffer_destroy(dev, preDst);
+        rbx_metal_buffer_destroy(dev, preBuf);
+
+        // 38b: >2 MiB upload-ring rollover during mid-pass preload burst + chained/overlapping buffer copies
+        constexpr uint32_t kBurstCount = 36u;
+        constexpr uint64_t kBurstBytes = 96ull * 1024ull; // 36 * 96 KiB = 3.375 MiB (> 2 MiB chunk)
+        std::vector<rbx_metal_buffer_t> burstBufs(kBurstCount, 0u);
+        for (uint32_t i = 0u; i < kBurstCount; ++i) {
+            CHECK(rbx_metal_buffer_create(dev, kBurstBytes, RBX_METAL_STORAGE_PRIVATE, RBX_METAL_BUF_STORAGE, 0u, &burstBufs[i]) == RBX_METAL_OK,
+                  "38b burst buf create failed");
+        }
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &passDesc) == RBX_METAL_OK, "38b begin pass failed");
+        std::vector<uint8_t> chunkData(static_cast<size_t>(kBurstBytes));
+        for (uint32_t i = 0u; i < kBurstCount; ++i) {
+            std::memset(chunkData.data(), static_cast<int>(0x20u + i), chunkData.size());
+            CHECK(rbx_metal_buffer_write(dev, burstBufs[i], 0u, chunkData.data(), chunkData.size()) == RBX_METAL_OK,
+                  "38b burst preload write failed");
+        }
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "38b end pass failed");
+        // Chained RAW copy: burstBufs[1] -> burstBufs[2] -> burstBufs[3]
+        CHECK(rbx_metal_buffer_copy(dev, burstBufs[1], 0u, burstBufs[2], 0u, 256u) == RBX_METAL_OK, "38b chain copy 1 failed");
+        CHECK(rbx_metal_buffer_copy(dev, burstBufs[2], 0u, burstBufs[3], 0u, 256u) == RBX_METAL_OK, "38b chain copy 2 failed");
+        // Overlapping self-copy on burstBufs[0]
+        uint8_t ovHdr[64];
+        for (uint32_t b = 0u; b < 64u; ++b) ovHdr[b] = static_cast<uint8_t>(0x80u + b);
+        CHECK(rbx_metal_buffer_write(dev, burstBufs[0], 0u, ovHdr, sizeof(ovHdr)) == RBX_METAL_OK, "38b ovHdr write failed");
+        CHECK(rbx_metal_buffer_copy(dev, burstBufs[0], 0u, burstBufs[0], 32u, 64u) == RBX_METAL_OK, "38b overlapping self-copy failed");
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "38b sync flush failed");
+
+        uint8_t checkLast[64]{};
+        CHECK(rbx_metal_buffer_read(dev, burstBufs[kBurstCount - 1u], kBurstBytes - 64u, checkLast, sizeof(checkLast)) == RBX_METAL_OK,
+              "38b last burst read failed");
+        for (uint32_t b = 0u; b < 64u; ++b) {
+            CHECK(checkLast[b] == static_cast<uint8_t>(0x20u + kBurstCount - 1u), "38b rollover ring corruption");
+        }
+        uint8_t checkChain[64]{};
+        CHECK(rbx_metal_buffer_read(dev, burstBufs[3], 0u, checkChain, sizeof(checkChain)) == RBX_METAL_OK,
+              "38b chain read failed");
+        for (uint32_t b = 0u; b < 64u; ++b) {
+            CHECK(checkChain[b] == 0x21u, "38b chained copy barrier mismatch");
+        }
+        uint8_t checkOv[64]{};
+        CHECK(rbx_metal_buffer_read(dev, burstBufs[0], 32u, checkOv, sizeof(checkOv)) == RBX_METAL_OK,
+              "38b overlap read failed");
+        for (uint32_t b = 0u; b < 64u; ++b) {
+            CHECK(checkOv[b] == static_cast<uint8_t>(0x80u + b), "38b overlapping self-copy mismatch");
+        }
+        for (uint32_t i = 0u; i < kBurstCount; ++i) {
+            rbx_metal_buffer_destroy(dev, burstBufs[i]);
+        }
+
+        // 38c: Transient 2DArray slice view in blit_scaled + compute + trailing memory_barrier + in-flight destroy
+        rbx_metal_texture_desc_t arrDesc{};
+        arrDesc.texture_type = RBX_METAL_TEX_2D_ARRAY;
+        arrDesc.pixel_format = RBX_METAL_FMT_RGBA8_UNORM;
+        arrDesc.width = 16u;
+        arrDesc.height = 16u;
+        arrDesc.depth_or_layers = 2u;
+        arrDesc.mip_levels = 1u;
+        arrDesc.sample_count = 1u;
+        arrDesc.usage = RBX_METAL_TEX_USAGE_SHADER_READ;
+        arrDesc.storage_hint = RBX_METAL_STORAGE_PRIVATE;
+        arrDesc.allow_heap_suballoc = 1u;
+        rbx_metal_texture_t arrTex = 0;
+        uint32_t arrEffStorage = 0u;
+        CHECK(rbx_metal_texture_create(dev, &arrDesc, &arrTex, &arrEffStorage) == RBX_METAL_OK, "38c arrTex create failed");
+        std::vector<uint8_t> slice1Px(16u * 16u * 4u);
+        for (size_t i = 0; i < 256u; ++i) {
+            slice1Px[i * 4u + 0u] = 0xEEu;
+            slice1Px[i * 4u + 1u] = 0x22u;
+            slice1Px[i * 4u + 2u] = 0x99u;
+            slice1Px[i * 4u + 3u] = 0xFFu;
+        }
+        CHECK(rbx_metal_texture_upload_region(dev, arrTex, 0u, 1u, 0u, 0u, 0u, 16u, 16u, 1u, 64u, 0u, slice1Px.data(), slice1Px.size()) == RBX_METAL_OK,
+              "38c slice1 upload failed");
+        CHECK(rbx_metal_texture_blit_scaled(dev, arrTex, 1u, 0u, 0.f, 0.f, 1.f, 1.f,
+                                            blitTex, 0u, 0u, 0.f, 0.f, 1.f, 1.f, 0u) == RBX_METAL_OK,
+              "38c 2DArray slice1 blit_scaled failed");
+        // Destroy arrTex BEFORE flushing activeCmd (exercises Metal 4 DeferObjectRetirementLocked!)
+        rbx_metal_texture_destroy(dev, arrTex);
+        // Compute dispatch + trailing memory_barrier before encoder end + clear-only pass
+        CHECK(rbx_metal_cmd_set_compute_pipeline(dev, computePso) == RBX_METAL_OK, "38c set compute pso failed");
+        CHECK(rbx_metal_cmd_bind_buffer(dev, RBX_METAL_STAGE_COMPUTE, csBindings[0].msl_slot, sharedBuf, 0u, 4096u) == RBX_METAL_OK,
+              "38c bind compute ssbo failed");
+        CHECK(rbx_metal_cmd_dispatch_compute(dev, 8u, 1u, 1u, 0u, 0u, 0u) == RBX_METAL_OK, "38c dispatch failed");
+        CHECK(rbx_metal_cmd_memory_barrier(dev, 3u) == RBX_METAL_OK, "38c trailing memory_barrier failed");
+        CHECK(rbx_metal_cmd_clear_color_rect(dev, rtTex, 0u, 0u, 0u, 64u, 64u, 0xFu, 0.1f, 0.2f, 0.3f, 1.0f) == RBX_METAL_OK,
+              "38c clear-only pass failed");
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "38c sync flush failed");
+
+        std::vector<uint8_t> arrRead(32u * 32u * 4u, 0u);
+        CHECK(rbx_metal_texture_readback_2d(dev, blitTex, 0u, 0u, 32u, 32u, 32u * 4u, arrRead.data(), arrRead.size()) == RBX_METAL_OK,
+              "38c blitTex readback failed");
+        CHECK(std::abs(int(arrRead[0]) - 0xEE) <= 2 && std::abs(int(arrRead[1]) - 0x22) <= 2 &&
+              std::abs(int(arrRead[2]) - 0x99) <= 2 && arrRead[3] == 0xFFu,
+              "38c transient 2DArray slice view readback mismatch");
+
+        // 38d: >16-slot async commit burst (exercises dynamic overflow allocator pool without stall/corruption)
+        rbx_metal_buffer_t burstTarget = 0;
+        CHECK(rbx_metal_buffer_create(dev, 4096u, RBX_METAL_STORAGE_PRIVATE, RBX_METAL_BUF_STORAGE, 0u, &burstTarget) == RBX_METAL_OK,
+              "38d create target failed");
+        for (uint32_t k = 0u; k < 24u; ++k) {
+            uint8_t bv = static_cast<uint8_t>(0x40u + k);
+            uint32_t pat = static_cast<uint32_t>(bv) | (static_cast<uint32_t>(bv) << 8) |
+                           (static_cast<uint32_t>(bv) << 16) | (static_cast<uint32_t>(bv) << 24);
+            CHECK(rbx_metal_buffer_fill(dev, burstTarget, 0u, 4096u, pat) == RBX_METAL_OK, "38d fill failed");
+            CHECK(rbx_metal_cmd_flush(dev, 0u) == RBX_METAL_OK, "38d async flush failed");
+        }
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "38d final sync flush failed");
+        uint8_t finalRead[64]{};
+        CHECK(rbx_metal_buffer_read(dev, burstTarget, 0u, finalRead, sizeof(finalRead)) == RBX_METAL_OK,
+              "38d readback failed");
+        for (uint32_t b = 0u; b < 64u; ++b) {
+            CHECK(finalRead[b] == static_cast<uint8_t>(0x40u + 23u), "38d overflow allocator burst value mismatch");
+        }
+        rbx_metal_buffer_destroy(dev, burstTarget);
+    }
+
     char summary[512]{};
     CHECK(rbx_metal_format_memory_summary(dev, summary, sizeof(summary)) > 0, "format_memory_summary failed");
     uint32_t featFlags = rbx_metal_device_get_feature_flags(dev);
     CHECK(std::strstr(summary, "metal4=") != nullptr &&
           std::strstr(summary, "m4=") != nullptr &&
+          std::strstr(summary, "m4Fb=0") != nullptr &&
           std::strstr(summary, "hz=") != nullptr &&
           std::strstr(summary, "archiveMiss=") != nullptr &&
           std::strstr(summary, "dropDraw=0") != nullptr,
-          "34/36/37 summary missing metal4/m4/hz/archiveMiss/dropDraw=0 fields");
+          "34/36/37/38 summary missing metal4/m4/m4Fb=0/hz/archiveMiss/dropDraw=0 fields");
     if ((featFlags & RBX_METAL_FEATURE_METAL4_QUEUE) != 0u) {
         CHECK(std::strstr(summary, "metal4=1/1") != nullptr,
               "37 Metal 4 queue feature flag set but summary does not report metal4=1/1");

@@ -593,6 +593,7 @@ rbx_metal_status_t rbx_metal_present(
             rbx_metal::FlushPendingPreloadLocked(ctx, false);
             rbx_metal::CommitResidencyIfNeededLocked(ctx, false);
             rbx_metal::DrainDeferredRetirementsLocked(ctx, false);
+            rbx_metal::MaybeFallbackMetal4ToMetal3Locked(ctx);
 
             if (ctx->useMetal4Commands && ctx->queue4) {
                 if (pso && ctx->supportsMetalFxSpatial && ctx->presentUpscalerMode != 0u && ctx->mtl4Compiler) {

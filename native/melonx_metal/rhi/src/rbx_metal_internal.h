@@ -227,7 +227,8 @@ inline constexpr size_t   kMaxUploadRingPoolChunks      = 4u;
 inline constexpr size_t   kMaxTboFallbackPoolBuffers       = 32u;
 inline constexpr uint64_t kMaxTboFallbackPoolBytes         = 32ull * 1024ull * 1024ull;
 inline constexpr uint64_t kMaxTboFallbackSingleBufferBytes = 4ull * 1024ull * 1024ull;
-inline constexpr int      kMetal4SlotCount                 = 12;
+inline constexpr int      kMetal4SlotCount                 = 16;
+inline constexpr int      kMetal4MaxSlotCount              = 48;
 inline constexpr uint32_t kM4StageVertex                   = 1u << 0;
 inline constexpr uint32_t kM4StageFragment                 = 1u << 1;
 inline constexpr uint32_t kM4StageDispatch                 = 1u << 2;
@@ -538,6 +539,10 @@ struct AsyncDeviceState {
     std::atomic<uint64_t> completedCmdSeq{0};
     std::atomic<uint64_t> completedPreloadTag{0};
     std::atomic<uint64_t> m4CompletedTick{0};
+    std::mutex m4TickMutex;
+    std::condition_variable m4TickCv;
+    std::atomic<uint32_t> m4TimeoutCount{0};
+    std::atomic<bool> m4FallbackRequested{false};
     std::atomic<uint64_t> waitingSyncTarget{0};
     std::atomic<uint64_t> lastPresentedTimeNs{0};
     std::atomic<uint32_t> inFlightHandlers{0};
@@ -653,8 +658,9 @@ struct DeviceContext {
     id csArgTable4 = nil;             // id<MTL4ArgumentTable>
     id cachedRpDesc4 = nil;           // MTL4RenderPassDescriptor *
     id attachedLayerResidency4 = nil; // id<MTLResidencySet> from CAMetalLayer attached to queue4
-    Metal4CommandSlot m4Slots[kMetal4SlotCount];
+    std::vector<Metal4CommandSlot> m4Slots;
     int m4SlotCursor = 0;
+    bool m4FellBackToMetal3 = false;
     int activeM4Slot = -1;
     id activeCmd4 = nil;              // id<MTL4CommandBuffer>
     int preloadM4Slot = -1;
@@ -879,6 +885,8 @@ inline bool HasAnyQueueLocked(const DeviceContext *ctx) {
 
 bool InitMetal4RuntimeLocked(DeviceContext *ctx);
 void ShutdownMetal4RuntimeLocked(DeviceContext *ctx);
+void MaybeFallbackMetal4ToMetal3Locked(DeviceContext *ctx);
+void TrimMetal4OverflowSlotsLocked(DeviceContext *ctx);
 void AttachLayerResidencyToQueue4Locked(DeviceContext *ctx, CAMetalLayer *layer);
 void DetachLayerResidencyFromQueue4Locked(DeviceContext *ctx);
 uint64_t Metal4CompletedTickLocked(const DeviceContext *ctx);

@@ -731,22 +731,19 @@ static inline MTLStages ToMTLStages(uint32_t mask) API_AVAILABLE(ios(26.0), maco
     return s;
 }
 
-struct Metal4TickWaitState {
-    std::mutex mtx;
-    std::condition_variable cv;
-    bool signaled = false;
-};
-
 static void AttachMetal4TickListener(
     id<MTLSharedEvent> ev,
     MTLSharedEventListener *listener,
     uint64_t targetTick,
-    std::shared_ptr<Metal4TickWaitState> waitState) API_AVAILABLE(ios(26.0), macos(26.0)) {
-    if (!ev || !listener || !waitState) return;
-    [ev notifyListener:listener atValue:targetTick block:^(id<MTLSharedEvent>, uint64_t) {
-        std::lock_guard<std::mutex> lk(waitState->mtx);
-        waitState->signaled = true;
-        waitState->cv.notify_all();
+    std::shared_ptr<AsyncDeviceState> state) API_AVAILABLE(ios(26.0), macos(26.0)) {
+    if (!ev || !listener || !state) return;
+    [ev notifyListener:listener atValue:targetTick block:^(id<MTLSharedEvent>, uint64_t val) {
+        uint64_t prev = state->m4CompletedTick.load(std::memory_order_relaxed);
+        while (val > prev &&
+               !state->m4CompletedTick.compare_exchange_weak(prev, val, std::memory_order_release)) {
+        }
+        std::lock_guard<std::mutex> lk(state->m4TickMutex);
+        state->m4TickCv.notify_all();
     }];
 }
 
@@ -770,13 +767,24 @@ static void AttachMetal4CommitFeedback(
         }
         if (fb && fb.error && state) {
             uint32_t errIdx = state->gpuErrorCount.fetch_add(1u, std::memory_order_relaxed);
+            NSError *err = fb.error;
+            long errCode = static_cast<long>(err ? err.code : -1);
+            if (errCode == 1L) {
+                state->m4TimeoutCount.fetch_add(1u, std::memory_order_relaxed);
+                state->m4FallbackRequested.store(true, std::memory_order_release);
+            } else if (errIdx + 1u >= 2u) {
+                state->m4FallbackRequested.store(true, std::memory_order_release);
+            }
             if (errIdx < 16u) {
-                NSError *err = fb.error;
-                NSLog(@"[RewindBoxMetalRHI] %s Metal4 commit error #%u (%ld): %@",
+                NSLog(@"[RewindBoxMetalRHI] %s Metal4 commit error #%u (tick=%llu seq=%llu domain=%@ code=%ld): %@ userInfo=%@",
                       origin ? origin : "m4",
                       errIdx + 1u,
-                      static_cast<long>(err ? err.code : -1),
-                      err ? err.localizedDescription : @"unknown");
+                      static_cast<unsigned long long>(m4Tick),
+                      static_cast<unsigned long long>(cmdSeq),
+                      err ? err.domain : @"unknown",
+                      errCode,
+                      err ? err.localizedDescription : @"unknown",
+                      err ? err.userInfo : @{});
             }
         }
         if (state) {
@@ -784,6 +792,10 @@ static void AttachMetal4CommitFeedback(
                 uint64_t prev = state->m4CompletedTick.load(std::memory_order_relaxed);
                 while (m4Tick > prev &&
                        !state->m4CompletedTick.compare_exchange_weak(prev, m4Tick, std::memory_order_release)) {
+                }
+                {
+                    std::lock_guard<std::mutex> tlk(state->m4TickMutex);
+                    state->m4TickCv.notify_all();
                 }
             }
             if (cmdSeq > 0ull) AdvanceCompletedSeq(state, cmdSeq);
@@ -877,15 +889,22 @@ void Metal4WaitTickUnlocked(std::unique_lock<std::mutex> &lk, DeviceContext *ctx
         std::shared_ptr<AsyncDeviceState> state = ctx->asyncState;
         if (!ev) return;
         lk.unlock();
-        if ([ev signaledValue] < targetTick) {
-            if (listener) {
-                auto waitState = std::make_shared<Metal4TickWaitState>();
-                AttachMetal4TickListener(ev, listener, targetTick, waitState);
+        auto isDone = [&]() -> bool {
+            if ([ev signaledValue] >= targetTick) return true;
+            if (state && (state->m4CompletedTick.load(std::memory_order_acquire) >= targetTick ||
+                          state->destroyed.load(std::memory_order_acquire))) {
+                return true;
+            }
+            return false;
+        };
+        if (!isDone()) {
+            if (state) {
+                if (listener) {
+                    AttachMetal4TickListener(ev, listener, targetTick, state);
+                }
                 auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-                std::unique_lock<std::mutex> wlk(waitState->mtx);
-                waitState->cv.wait_until(wlk, deadline, [&] {
-                    return waitState->signaled || [ev signaledValue] >= targetTick;
-                });
+                std::unique_lock<std::mutex> wlk(state->m4TickMutex);
+                state->m4TickCv.wait_until(wlk, deadline, isDone);
             } else {
                 [ev waitUntilSignaledValue:targetTick timeoutMS:5000];
             }
@@ -975,6 +994,9 @@ bool InitMetal4RuntimeLocked(DeviceContext *ctx) {
                 td.maxBufferBindCount = maxBufs;
                 td.maxTextureBindCount = maxTexs;
                 td.maxSamplerStateBindCount = maxSamps;
+                if ([td respondsToSelector:@selector(setInitializeBindings:)]) {
+                    td.initializeBindings = YES;
+                }
                 NSError *terr = nil;
                 id<MTL4ArgumentTable> tbl = [ctx->device newArgumentTableWithDescriptor:td error:&terr];
                 if (!tbl && maxTexs > 32u) {
@@ -994,6 +1016,8 @@ bool InitMetal4RuntimeLocked(DeviceContext *ctx) {
                 return false;
             }
 
+            ctx->m4Slots.clear();
+            ctx->m4Slots.reserve(static_cast<size_t>(kMetal4SlotCount));
             bool slotsOk = true;
             for (int i = 0; i < kMetal4SlotCount; ++i) {
                 id<MTL4CommandAllocator> alloc = [ctx->device newCommandAllocator];
@@ -1002,18 +1026,15 @@ bool InitMetal4RuntimeLocked(DeviceContext *ctx) {
                     slotsOk = false;
                     break;
                 }
-                ctx->m4Slots[i].allocator = alloc;
-                ctx->m4Slots[i].cmdbuf = cb;
-                ctx->m4Slots[i].retireTick = 0ull;
-                ctx->m4Slots[i].inUse = false;
+                Metal4CommandSlot s;
+                s.allocator = alloc;
+                s.cmdbuf = cb;
+                s.retireTick = 0ull;
+                s.inUse = false;
+                ctx->m4Slots.push_back(std::move(s));
             }
             if (!slotsOk) {
-                for (int i = 0; i < kMetal4SlotCount; ++i) {
-                    ctx->m4Slots[i].allocator = nil;
-                    ctx->m4Slots[i].cmdbuf = nil;
-                    ctx->m4Slots[i].retireTick = 0ull;
-                    ctx->m4Slots[i].inUse = false;
-                }
+                ctx->m4Slots.clear();
                 [q4 removeResidencySet:rset];
                 return false;
             }
@@ -1083,8 +1104,8 @@ void DetachLayerResidencyFromQueue4Locked(DeviceContext *ctx) {
 }
 
 void DiscardMetal4SlotLocked(DeviceContext *ctx, int slotIdx) {
-    if (!ctx || slotIdx < 0 || slotIdx >= kMetal4SlotCount) return;
-    auto &slot = ctx->m4Slots[slotIdx];
+    if (!ctx || slotIdx < 0 || static_cast<size_t>(slotIdx) >= ctx->m4Slots.size()) return;
+    auto &slot = ctx->m4Slots[static_cast<size_t>(slotIdx)];
     if (!slot.inUse) return;
 #if RBX_HAS_METAL4_SDK
     if (@available(iOS 26.0, macOS 26.0, *)) {
@@ -1135,12 +1156,8 @@ void ShutdownMetal4RuntimeLocked(DeviceContext *ctx) {
         }
     }
 #endif
-    for (int i = 0; i < kMetal4SlotCount; ++i) {
-        ctx->m4Slots[i].cmdbuf = nil;
-        ctx->m4Slots[i].allocator = nil;
-        ctx->m4Slots[i].retireTick = 0ull;
-        ctx->m4Slots[i].inUse = false;
-    }
+    ctx->m4Slots.clear();
+    ctx->m4SlotCursor = 0;
     ctx->activeM4Slot = -1;
     ctx->activeCmd4 = nil;
     ctx->preloadM4Slot = -1;
@@ -1164,27 +1181,114 @@ void ShutdownMetal4RuntimeLocked(DeviceContext *ctx) {
     ResetMetal4BarrierTrackingLocked(ctx, /*clearCommitted=*/true);
 }
 
+void MaybeFallbackMetal4ToMetal3Locked(DeviceContext *ctx) {
+    if (!ctx || !ctx->useMetal4Commands || !ctx->queue) return;
+    if (!ctx->asyncState || !ctx->asyncState->m4FallbackRequested.load(std::memory_order_acquire)) {
+        return;
+    }
+    // Only transition at a clean command-buffer boundary (no open Metal 4 CB or encoder).
+    if (ctx->activeCmd4 != nil || ctx->pendingPreloadCmd4 != nil ||
+        ctx->renderEnc4 != nil || ctx->computeEnc4 != nil || ctx->pendingPreloadEnc4 != nil) {
+        return;
+    }
+    uint32_t timeouts = ctx->asyncState->m4TimeoutCount.load(std::memory_order_relaxed);
+    uint32_t errs = ctx->asyncState->gpuErrorCount.load(std::memory_order_relaxed);
+    NSLog(@"[RewindBoxMetalRHI] Metal 4 timeout/error detected (timeouts=%u gpuErr=%u); falling back cleanly to Metal 3 command encoding",
+          timeouts, errs);
+#if RBX_HAS_METAL4_SDK
+    if (@available(iOS 26.0, macOS 26.0, *)) {
+        // Give any non-hung prior Metal 4 work a brief window to finish cleanly before switching queues.
+        uint64_t targetTick = ctx->m4TimelineSeq.load(std::memory_order_acquire);
+        id<MTLSharedEvent> ev4 = (id<MTLSharedEvent>)ctx->timelineEvent4;
+        if (ev4 && targetTick > 0ull && Metal4CompletedTickLocked(ctx) < targetTick) {
+            [ev4 waitUntilSignaledValue:targetTick timeoutMS:250];
+        }
+    }
+#endif
+    // Release MetalFX Metal 4 scaler so Metal 3 recreates its compatible scaler on next present.
+    ReleaseMetalFxStateLocked(ctx);
+    // Unblock any guest sync waiter that was waiting on a timed-out Metal 4 commit.
+    uint64_t subSync = ctx->lastSubmittedSync.load(std::memory_order_acquire);
+    if (subSync > 0ull) {
+        if (ctx->sharedEvent && [ctx->sharedEvent signaledValue] < subSync) {
+            ctx->sharedEvent.signaledValue = subSync;
+        }
+        AdvanceCompletedSync(ctx->asyncState, subSync);
+    }
+    if (ctx->lastSubmittedCmdSeq > 0ull) {
+        AdvanceCompletedSeq(ctx->asyncState, ctx->lastSubmittedCmdSeq);
+        ctx->lastSubmittedCmdSeq = 0ull;
+    }
+    if (ctx->lastPreloadCmdTag > 0ull) {
+        if (ctx->lastPreloadCmdTag > ctx->completedPreloadTag) {
+            ctx->completedPreloadTag = ctx->lastPreloadCmdTag;
+        }
+        AdvanceCompletedPreloadTag(ctx->asyncState, ctx->lastPreloadCmdTag);
+        ctx->lastPreloadCmdTag = 0ull;
+    }
+    ctx->lastSubmittedM4Tick = 0ull;
+    ctx->lastPreloadM4Tick = 0ull;
+    ResetMetal4BarrierTrackingLocked(ctx, /*clearCommitted=*/true);
+    ctx->useMetal4Commands = false;
+    ctx->m4FellBackToMetal3 = true;
+    ctx->featureFlags &= ~RBX_METAL_FEATURE_METAL4_QUEUE;
+    // Keep queue4 / m4Slots retained until device destroy so any late GPU work never touches freed allocators.
+}
+
+void TrimMetal4OverflowSlotsLocked(DeviceContext *ctx) {
+    if (!ctx || ctx->m4Slots.size() <= static_cast<size_t>(kMetal4SlotCount)) return;
+    uint64_t doneTick = Metal4CompletedTickLocked(ctx);
+    // Shrink only trailing retired slots so indices of in-use activeM4Slot / preloadM4Slot never shift.
+    while (ctx->m4Slots.size() > static_cast<size_t>(kMetal4SlotCount)) {
+        const auto &back = ctx->m4Slots.back();
+        if (back.inUse || back.retireTick > doneTick) {
+            break;
+        }
+        ctx->m4Slots.pop_back();
+    }
+    if (ctx->m4SlotCursor >= static_cast<int>(ctx->m4Slots.size())) {
+        ctx->m4SlotCursor = 0;
+    }
+}
+
 static bool AcquireMetal4SlotLocked(DeviceContext *ctx, int *outSlot, id *outCb4) {
     if (outSlot) *outSlot = -1;
     if (outCb4) *outCb4 = nil;
     if (!ctx || !ctx->useMetal4Commands || !ctx->queue4) return false;
 #if RBX_HAS_METAL4_SDK
     if (@available(iOS 26.0, macOS 26.0, *)) {
+        int slotCount = static_cast<int>(ctx->m4Slots.size());
+        if (slotCount <= 0) return false;
         uint64_t doneTick = Metal4CompletedTickLocked(ctx);
         int chosen = -1;
-        for (int k = 0; k < kMetal4SlotCount; ++k) {
-            int idx = (ctx->m4SlotCursor + k) % kMetal4SlotCount;
-            const auto &s = ctx->m4Slots[idx];
+        for (int k = 0; k < slotCount; ++k) {
+            int idx = (ctx->m4SlotCursor + k) % slotCount;
+            const auto &s = ctx->m4Slots[static_cast<size_t>(idx)];
             if (!s.inUse && s.retireTick <= doneTick) {
                 chosen = idx;
                 break;
             }
         }
+        if (chosen < 0 && slotCount < kMetal4MaxSlotCount) {
+            // Dynamically grow an overflow allocator+CB instead of stalling or resetting in-flight GPU memory.
+            id<MTL4CommandAllocator> alloc = [ctx->device newCommandAllocator];
+            id<MTL4CommandBuffer> cb = [ctx->device newCommandBuffer];
+            if (alloc && cb) {
+                Metal4CommandSlot extra;
+                extra.allocator = alloc;
+                extra.cmdbuf = cb;
+                extra.retireTick = 0ull;
+                extra.inUse = false;
+                chosen = slotCount;
+                ctx->m4Slots.push_back(std::move(extra));
+                slotCount = static_cast<int>(ctx->m4Slots.size());
+            }
+        }
         if (chosen < 0) {
             uint64_t oldestTick = UINT64_MAX;
-            for (int k = 0; k < kMetal4SlotCount; ++k) {
-                int idx = (ctx->m4SlotCursor + k) % kMetal4SlotCount;
-                const auto &s = ctx->m4Slots[idx];
+            for (int k = 0; k < slotCount; ++k) {
+                int idx = (ctx->m4SlotCursor + k) % slotCount;
+                const auto &s = ctx->m4Slots[static_cast<size_t>(idx)];
                 if (!s.inUse && s.retireTick < oldestTick) {
                     oldestTick = s.retireTick;
                     chosen = idx;
@@ -1194,17 +1298,41 @@ static bool AcquireMetal4SlotLocked(DeviceContext *ctx, int *outSlot, id *outCb4
             if (oldestTick > 0ull && oldestTick != UINT64_MAX) {
                 ctx->m4SlotWaits.fetch_add(1u, std::memory_order_relaxed);
                 id<MTLSharedEvent> ev4 = (id<MTLSharedEvent>)ctx->timelineEvent4;
-                if (ev4 && [ev4 signaledValue] < oldestTick) {
-                    [ev4 waitUntilSignaledValue:oldestTick timeoutMS:2000];
+                if (ev4 && Metal4CompletedTickLocked(ctx) < oldestTick) {
+                    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(3000);
+                    while (Metal4CompletedTickLocked(ctx) < oldestTick &&
+                           std::chrono::steady_clock::now() < deadline) {
+                        [ev4 waitUntilSignaledValue:oldestTick timeoutMS:100];
+                    }
+                }
+                if (Metal4CompletedTickLocked(ctx) < oldestTick) {
+                    // NEVER call [alloc reset] while the GPU may still be reading that allocator!
+                    id<MTL4CommandAllocator> emergencyAlloc = [ctx->device newCommandAllocator];
+                    id<MTL4CommandBuffer> emergencyCb = [ctx->device newCommandBuffer];
+                    if (emergencyAlloc && emergencyCb) {
+                        Metal4CommandSlot em;
+                        em.allocator = emergencyAlloc;
+                        em.cmdbuf = emergencyCb;
+                        em.retireTick = 0ull;
+                        em.inUse = false;
+                        chosen = static_cast<int>(ctx->m4Slots.size());
+                        ctx->m4Slots.push_back(std::move(em));
+                        slotCount = static_cast<int>(ctx->m4Slots.size());
+                    } else {
+                        if (ctx->asyncState) {
+                            ctx->asyncState->m4FallbackRequested.store(true, std::memory_order_release);
+                        }
+                        return false;
+                    }
                 }
             }
         }
-        auto &slot = ctx->m4Slots[chosen];
+        auto &slot = ctx->m4Slots[static_cast<size_t>(chosen)];
         id<MTL4CommandAllocator> alloc = (id<MTL4CommandAllocator>)slot.allocator;
         id<MTL4CommandBuffer> cb = (id<MTL4CommandBuffer>)slot.cmdbuf;
         if (!alloc || !cb) return false;
         slot.inUse = true;
-        ctx->m4SlotCursor = (chosen + 1) % kMetal4SlotCount;
+        ctx->m4SlotCursor = (chosen + 1) % slotCount;
         [alloc reset];
         [cb beginCommandBufferWithAllocator:alloc];
         if (outSlot) *outSlot = chosen;
@@ -1231,7 +1359,7 @@ static rbx_metal_status_t CommitActiveOrSlotM4Locked(
     uint64_t waitBeforeCommitTick = 0ull) {
     if (outM4Tick) *outM4Tick = 0ull;
 #if RBX_HAS_METAL4_SDK
-    if (!ctx || !ctx->queue4 || !cb4Raw || slotIdx < 0 || slotIdx >= kMetal4SlotCount) {
+    if (!ctx || !ctx->queue4 || !cb4Raw || slotIdx < 0 || static_cast<size_t>(slotIdx) >= ctx->m4Slots.size()) {
         return RBX_METAL_ERR_INTERNAL;
     }
     if (@available(iOS 26.0, macOS 26.0, *)) {
@@ -1241,15 +1369,13 @@ static rbx_metal_status_t CommitActiveOrSlotM4Locked(
         uint64_t m4Tick = ctx->m4TimelineSeq.fetch_add(1u, std::memory_order_acq_rel) + 1u;
         CommitResidencyIfNeededLocked(ctx, false);
         NoteRingChunksCommittedLocked(ctx, cmdSeq, m4Tick);
-        MTL4CommitOptions *opts = nil;
-        bool needFeedback = (cmdSeq > 0ull || signalVal > 0ull || preloadTag > 0ull || acquiredFrameSem);
-        if (needFeedback) {
-            opts = [[MTL4CommitOptions alloc] init];
-            bool semOwned = acquiredFrameSem;
-            acquiredFrameSem = false;
-            AttachMetal4CommitFeedback(
-                opts, ctx->asyncState, frameSem, semOwned, m4Tick, cmdSeq, signalVal, preloadTag, origin);
-        }
+        // Always attach lightweight commit feedback so cmdSeq==0 commits (preload/readbacks/clearProbe)
+        // never swallow Metal 4 errors silently and always wake waiters immediately on completion/error.
+        MTL4CommitOptions *opts = [[MTL4CommitOptions alloc] init];
+        bool semOwned = acquiredFrameSem;
+        acquiredFrameSem = false;
+        AttachMetal4CommitFeedback(
+            opts, ctx->asyncState, frameSem, semOwned, m4Tick, cmdSeq, signalVal, preloadTag, origin);
 
         id<MTL4CommandQueue> q4 = (id<MTL4CommandQueue>)ctx->queue4;
         if (waitBeforeCommitTick > 0ull && ctx->timelineEvent4) {
@@ -1299,8 +1425,8 @@ static rbx_metal_status_t CommitActiveOrSlotM4Locked(
             [q4 signalEvent:ctx->sharedEvent value:signalVal];
             ctx->lastSubmittedSync.store(signalVal, std::memory_order_release);
         }
-        ctx->m4Slots[slotIdx].retireTick = m4Tick;
-        ctx->m4Slots[slotIdx].inUse = false;
+        ctx->m4Slots[static_cast<size_t>(slotIdx)].retireTick = m4Tick;
+        ctx->m4Slots[static_cast<size_t>(slotIdx)].inUse = false;
         if (outM4Tick) *outM4Tick = m4Tick;
         return RBX_METAL_OK;
     }
@@ -1317,10 +1443,20 @@ bool EnsureActiveCommandBufferLocked(DeviceContext *ctx) {
 #if RBX_HAS_METAL4_SDK
     if (ctx->useMetal4Commands && ctx->queue4) {
         if (ctx->activeCmd4 != nil) return true;
+        MaybeFallbackMetal4ToMetal3Locked(ctx);
+        if (!ctx->useMetal4Commands) {
+            return EnsureCommandBufferLocked(ctx) != nil;
+        }
         ctx->activeCmdTextures.clear();
         int slotIdx = -1;
         id cb4 = nil;
-        if (!AcquireMetal4SlotLocked(ctx, &slotIdx, &cb4)) return false;
+        if (!AcquireMetal4SlotLocked(ctx, &slotIdx, &cb4)) {
+            MaybeFallbackMetal4ToMetal3Locked(ctx);
+            if (!ctx->useMetal4Commands) {
+                return EnsureCommandBufferLocked(ctx) != nil;
+            }
+            return false;
+        }
         ctx->activeM4Slot = slotIdx;
         ctx->activeCmd4 = cb4;
         ctx->activeCmdTag++;
@@ -1605,7 +1741,11 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
             if (waitCompleted && m4Tick > 0ull) {
                 id<MTLSharedEvent> ev4 = (id<MTLSharedEvent>)ctx->timelineEvent4;
                 if (ev4 && Metal4CompletedTickLocked(ctx) < m4Tick) {
-                    [ev4 waitUntilSignaledValue:m4Tick timeoutMS:5000];
+                    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                    while (Metal4CompletedTickLocked(ctx) < m4Tick &&
+                           std::chrono::steady_clock::now() < deadline) {
+                        [ev4 waitUntilSignaledValue:m4Tick timeoutMS:100];
+                    }
                 }
                 if (Metal4CompletedTickLocked(ctx) >= ctx->m4TimelineSeq.load(std::memory_order_acquire)) {
                     ctx->m4CommittedDirtyStages = 0u;
@@ -1617,6 +1757,7 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
                     ctx->lastSubmittedCmdSeq = 0ull;
                 }
             }
+            MaybeFallbackMetal4ToMetal3Locked(ctx);
             UpdatePeakAllocated(ctx);
             return RBX_METAL_OK;
         }

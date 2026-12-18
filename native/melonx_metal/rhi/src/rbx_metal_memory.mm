@@ -4223,6 +4223,7 @@ rbx_metal_status_t rbx_metal_memory_trim(
         bool residencyDirty = ctx->residencyHasAdditions || ctx->residencyPendingRemovedCount > 0u;
         rbx_metal::CommitResidencyIfNeededLocked(ctx, residencyDirty);
         rbx_metal::DrainDeferredRetirementsLocked(ctx, false);
+        rbx_metal::TrimMetal4OverflowSlotsLocked(ctx);
         ctx->trimPasses++;
         ctx->trimReclaimedBytes += reclaimed;
     }
