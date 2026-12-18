@@ -357,7 +357,11 @@ void ApplyLayerConfigOnMain(CAMetalLayer *layer, id<MTLDevice> dev, id residency
 }
 
 void DetachLayerResidencyLocked(rbx_metal::DeviceContext *ctx) {
-    if (!ctx || !ctx->layerResidencySet) {
+    if (!ctx) {
+        return;
+    }
+    rbx_metal::DetachLayerResidencyFromQueue4Locked(ctx);
+    if (!ctx->layerResidencySet) {
         return;
     }
     CAMetalLayer *oldLayer = ctx->layer;
@@ -401,6 +405,7 @@ void ConfigureLayerLocked(rbx_metal::DeviceContext *ctx, void *caMetalLayer) {
     if (rset) {
         ctx->layerResidencySet = rset;
     }
+    rbx_metal::AttachLayerResidencyToQueue4Locked(ctx, newLayer);
     if ([NSThread isMainThread]) {
         ApplyLayerConfigOnMain(newLayer, dev, rset);
     } else {
@@ -548,6 +553,7 @@ bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
                                                length:zeroBufLen
                                               options:MTLResourceStorageModeShared];
     if (ctx->zeroBuffer) {
+        ctx->zeroBufferGpuAddr = [ctx->zeroBuffer gpuAddress];
         @try {
             MTLTextureDescriptor *tbd =
                 [MTLTextureDescriptor textureBufferDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
@@ -630,6 +636,7 @@ bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
             } @catch (NSException *) {
                 ctx->mtl4Compiler = nil;
             }
+            rbx_metal::InitMetal4RuntimeLocked(ctx);
         }
     }
 #endif
@@ -858,6 +865,7 @@ rbx_metal_status_t rbx_metal_device_create(
                         lockedCtx->activeCmd = nil;
                         lockedCtx->activeCmdTextures.clear();
                     }
+                    rbx_metal::DiscardActiveMetal4CmdsLocked(lockedCtx.get());
                     lockedCtx->argRingActiveDirty = false;
                     lockedCtx->uploadRingActiveDirty = false;
                     pendingCmd = lockedCtx->lastSubmittedCmd;
@@ -870,7 +878,8 @@ rbx_metal_status_t rbx_metal_device_create(
                     [pendingCmd waitUntilCompleted];
                 }
                 {
-                    std::lock_guard<std::mutex> lk(lockedCtx->mutex);
+                    std::unique_lock<std::mutex> lk(lockedCtx->mutex);
+                    rbx_metal::Metal4WaitIdleUnlocked(lk, lockedCtx.get());
                     // Only while backgrounded: release active rings back to pool and mark spares
                     // volatile so iOS can reclaim them without jetsam while foreground stays zero-fault.
                     rbx_metal::ReleaseRingPoolsLocked(
@@ -1018,6 +1027,7 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
                 rbx_metal::EndActiveEncodersLocked(ctx);
                 ctx->activeCmd = nil;
                 ctx->activeCmdTextures.clear();
+                rbx_metal::DiscardActiveMetal4CmdsLocked(ctx);
             } else {
                 rbx_metal::CommitActiveCommandBufferLocked(ctx, true);
             }
@@ -1043,6 +1053,10 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         if (pendingLastCmd) {
             [pendingLastCmd waitUntilCompleted];
             pendingLastCmd = nil;
+        }
+        {
+            std::unique_lock<std::mutex> m4lk(ctx->mutex);
+            rbx_metal::Metal4WaitIdleUnlocked(m4lk, ctx);
         }
         if (ctx->asyncState) {
             ctx->asyncState->destroyed.store(true, std::memory_order_release);
@@ -1093,6 +1107,7 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         rbx_metal::ReleaseAllHeapsLocked(ctx);
 
         DetachLayerResidencyLocked(ctx);
+        rbx_metal::ShutdownMetal4RuntimeLocked(ctx);
 
         ctx->mtl4Compiler = nil;
 
@@ -1213,13 +1228,20 @@ rbx_metal_status_t rbx_metal_device_present_clear_probe(
         return RBX_METAL_ERR_NO_DEVICE;
     }
     @autoreleasepool {
+        bool useM4 = false;
         id<MTLCommandQueue> queue = nil;
         CAMetalLayer *layer = nil;
         {
             std::lock_guard<std::mutex> lock(ctx->mutex);
             rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
+            useM4 = ctx->useMetal4Commands;
             queue = ctx->queue;
             layer = ctx->layer;
+            if (useM4 && layer) {
+                bool ok = rbx_metal::EncodeMetal4ClearProbeLocked(ctx, layer, r, g, b, a);
+                rbx_metal::UpdatePeakAllocated(ctx);
+                return ok ? RBX_METAL_OK : RBX_METAL_ERR_INTERNAL;
+            }
         }
         if (!queue) {
             return RBX_METAL_ERR_NO_DEVICE;

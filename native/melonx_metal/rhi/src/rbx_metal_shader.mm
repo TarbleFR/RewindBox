@@ -2789,20 +2789,28 @@ void rbx_metal_pipeline_destroy(rbx_metal_device_t device, rbx_metal_pipeline_t 
     if (pipeline == 0) return;
     rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
     if (!ctx) return;
-    std::lock_guard<std::mutex> lock(ctx->mutex);
-    auto it = ctx->pipelines.find(pipeline);
-    if (it == ctx->pipelines.end()) return;
-    if (it->second.sharedKey && it->second.psoKeyHash != 0) {
-        auto sit = ctx->sharedRenderPsos.find(it->second.psoKeyHash);
-        if (sit != ctx->sharedRenderPsos.end()) {
-            if (sit->second.refCount > 1) {
-                sit->second.refCount--;
-            } else {
-                ctx->sharedRenderPsos.erase(sit);
+    @autoreleasepool {
+        std::lock_guard<std::mutex> lock(ctx->mutex);
+        auto it = ctx->pipelines.find(pipeline);
+        if (it == ctx->pipelines.end()) return;
+        if (it->second.renderPso) {
+            rbx_metal::DeferObjectRetirementLocked(ctx, it->second.renderPso);
+        }
+        if (it->second.computePso) {
+            rbx_metal::DeferObjectRetirementLocked(ctx, it->second.computePso);
+        }
+        if (it->second.sharedKey && it->second.psoKeyHash != 0) {
+            auto sit = ctx->sharedRenderPsos.find(it->second.psoKeyHash);
+            if (sit != ctx->sharedRenderPsos.end()) {
+                if (sit->second.refCount > 1) {
+                    sit->second.refCount--;
+                } else {
+                    ctx->sharedRenderPsos.erase(sit);
+                }
             }
         }
+        ctx->pipelines.erase(it);
     }
-    ctx->pipelines.erase(it);
 }
 
 rbx_metal_status_t rbx_metal_cancel_pending_compiles(

@@ -4496,14 +4496,47 @@ int main() {
         rbx_metal_buffer_destroy(dev, privBuf);
     }
 
+    // 37: Verify persistent upload ring multi-commit sub-allocation + Metal 4 telemetry consistency
+    {
+        rbx_metal_buffer_t ringTarget = 0;
+        CHECK(rbx_metal_buffer_create(
+                  dev, 4096u, RBX_METAL_STORAGE_PRIVATE, RBX_METAL_BUF_STORAGE, nullptr, &ringTarget) == RBX_METAL_OK,
+              "37 create private target failed");
+        for (uint32_t step = 0u; step < 8u; ++step) {
+            uint8_t payload[256];
+            std::memset(payload, static_cast<int>(0x10u + step), sizeof(payload));
+            CHECK(rbx_metal_buffer_write(dev, ringTarget, static_cast<uint64_t>(step) * 256u, payload, sizeof(payload)) ==
+                      RBX_METAL_OK,
+                  "37 ring write failed");
+            CHECK(rbx_metal_cmd_flush(dev, 0u) == RBX_METAL_OK, "37 async flush failed");
+        }
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "37 sync flush failed");
+        uint8_t verifyBuf[2048]{};
+        CHECK(rbx_metal_buffer_read(dev, ringTarget, 0u, verifyBuf, sizeof(verifyBuf)) == RBX_METAL_OK,
+              "37 readback failed");
+        for (uint32_t step = 0u; step < 8u; ++step) {
+            uint8_t expected = static_cast<uint8_t>(0x10u + step);
+            for (uint32_t b = 0u; b < 256u; ++b) {
+                CHECK(verifyBuf[step * 256u + b] == expected, "37 ring sub-alloc byte mismatch");
+            }
+        }
+        rbx_metal_buffer_destroy(dev, ringTarget);
+    }
+
     char summary[512]{};
     CHECK(rbx_metal_format_memory_summary(dev, summary, sizeof(summary)) > 0, "format_memory_summary failed");
+    uint32_t featFlags = rbx_metal_device_get_feature_flags(dev);
     CHECK(std::strstr(summary, "metal4=") != nullptr &&
+          std::strstr(summary, "m4=") != nullptr &&
           std::strstr(summary, "hz=") != nullptr &&
           std::strstr(summary, "archiveMiss=") != nullptr &&
           std::strstr(summary, "dropDraw=0") != nullptr,
-          "34/36 summary missing metal4/hz/archiveMiss/dropDraw=0 fields");
-    std::printf("[rbx_metal_rhi_probe] PASS (%s): %s\n", caps.device_name, summary);
+          "34/36/37 summary missing metal4/m4/hz/archiveMiss/dropDraw=0 fields");
+    if ((featFlags & RBX_METAL_FEATURE_METAL4_QUEUE) != 0u) {
+        CHECK(std::strstr(summary, "metal4=1/1") != nullptr,
+              "37 Metal 4 queue feature flag set but summary does not report metal4=1/1");
+    }
+    std::printf("[rbx_metal_rhi_probe] PASS (%s, flags=0x%x): %s\n", caps.device_name, featFlags, summary);
 
     rbx_metal_shader_destroy(dev, dupFs);
     rbx_metal_resource_array_destroy(dev, sampOnlyArr);

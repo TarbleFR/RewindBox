@@ -72,6 +72,9 @@ int32_t rbx_metal_format_memory_summary(
     }
 
     uint32_t m4 = 0u;
+    uint32_t m4Queue = 0u;
+    uint64_t m4Commits = 0ull;
+    uint64_t m4Barriers = 0ull;
     uint32_t mfx = 0u;
     uint32_t mfxLive = 0u;
     uint32_t hz = 60u;
@@ -85,6 +88,9 @@ int32_t rbx_metal_format_memory_summary(
         rbx_metal::DeviceContext *ctx = ctxSp.get();
         std::lock_guard<std::mutex> lock(ctx->mutex);
         m4 = ctx->supportsMetal4 ? 1u : 0u;
+        m4Queue = ctx->useMetal4Commands ? 1u : 0u;
+        m4Commits = ctx->m4Commits.load(std::memory_order_relaxed);
+        m4Barriers = ctx->m4Barriers.load(std::memory_order_relaxed);
         mfx = ctx->supportsMetalFxSpatial ? 1u : 0u;
         mfxLive = (ctx->metalFxScaler != nil && ctx->metalFxOutTex != nil) ? 1u : 0u;
         hz = ctx->cachedDisplayHz > 0u ? ctx->cachedDisplayHz : 60u;
@@ -105,7 +111,7 @@ int32_t rbx_metal_format_memory_summary(
         "buffers s=%u/%.1f p=%u/%.1f MiB; "
         "textures p=%u/%.1f memoryless=%u (%.1f MiB saved); argBuf=%.1f MiB; "
         "shaders=%u pso=%u (shared=%u archiveHit=%u archiveMiss=%u); draws=%u dropDraw=%u compute=%u present=%u; "
-        "trims=%u (%.1f MiB); metal4=%u mfx=%u/%u hz=%u; tboFb=%u/%.1f defRet=%u defRes=%u rset=%u",
+        "trims=%u (%.1f MiB); metal4=%u/%u m4=%llu/%llu mfx=%u/%u hz=%u; tboFb=%u/%.1f defRet=%u defRes=%u rset=%u",
         toMiB(s.device_current_allocated_bytes),
         toMiB(s.peak_allocated_bytes),
         s.heaps_count, toMiB(s.heaps_used_bytes), toMiB(s.heaps_bytes),
@@ -119,7 +125,10 @@ int32_t rbx_metal_format_memory_summary(
         s.binary_archive_hits, s.binary_archive_misses,
         s.draw_calls, dropDraw, s.compute_dispatches, s.presents_count,
         s.trim_passes, toMiB(s.trim_reclaimed_bytes),
-        m4, mfx, mfxLive, hz,
+        m4, m4Queue,
+        static_cast<unsigned long long>(m4Commits),
+        static_cast<unsigned long long>(m4Barriers),
+        mfx, mfxLive, hz,
         tboFbCount, toMiB(tboFbBytes), defRet, defRes, rsetCnt);
 
     if (written < 0) return -1;

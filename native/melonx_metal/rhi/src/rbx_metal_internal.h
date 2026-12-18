@@ -11,6 +11,13 @@
 #include "melonx_metal_rhi.h"
 
 #include <TargetConditionals.h>
+#if !TARGET_OS_SIMULATOR && __has_include(<Metal/MTL4CommandQueue.h>) && \
+    ((defined(__IPHONE_26_0) && (__IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_26_0)) || \
+     (defined(__MAC_26_0) && (__MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_26_0)))
+#define RBX_HAS_METAL4_SDK 1
+#else
+#define RBX_HAS_METAL4_SDK 0
+#endif
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -220,6 +227,19 @@ inline constexpr size_t   kMaxUploadRingPoolChunks      = 4u;
 inline constexpr size_t   kMaxTboFallbackPoolBuffers       = 32u;
 inline constexpr uint64_t kMaxTboFallbackPoolBytes         = 32ull * 1024ull * 1024ull;
 inline constexpr uint64_t kMaxTboFallbackSingleBufferBytes = 4ull * 1024ull * 1024ull;
+inline constexpr int      kMetal4SlotCount                 = 12;
+inline constexpr uint32_t kM4StageVertex                   = 1u << 0;
+inline constexpr uint32_t kM4StageFragment                 = 1u << 1;
+inline constexpr uint32_t kM4StageDispatch                 = 1u << 2;
+inline constexpr uint32_t kM4StageBlit                     = 1u << 3;
+inline constexpr uint32_t kM4StageAll                      = kM4StageVertex | kM4StageFragment | kM4StageDispatch | kM4StageBlit;
+
+struct Metal4CommandSlot {
+    id allocator = nil;   // id<MTL4CommandAllocator>
+    id cmdbuf = nil;      // id<MTL4CommandBuffer>
+    uint64_t retireTick = 0ull;
+    bool inUse = false;
+};
 
 enum class HeapClass : uint8_t {
     SmallSharedBuffer = 0,
@@ -511,6 +531,7 @@ struct AsyncDeviceState {
     std::atomic<uint64_t> lastCompletedSync{0};
     std::atomic<uint64_t> completedCmdSeq{0};
     std::atomic<uint64_t> completedPreloadTag{0};
+    std::atomic<uint64_t> m4CompletedTick{0};
     std::atomic<uint64_t> waitingSyncTarget{0};
     std::atomic<uint64_t> lastPresentedTimeNs{0};
     std::atomic<uint32_t> inFlightHandlers{0};
@@ -576,6 +597,7 @@ struct DeviceContext {
     id<MTLTexture> dummyTexBuffer = nil;
     id<MTLSamplerState> dummySampler = nil;
     id<MTLBuffer> zeroBuffer = nil;
+    uint64_t zeroBufferGpuAddr = 0ull;
     id<MTLBuffer> visibilityBuffer = nil;
     std::vector<uint8_t> visibilitySlotInUse;
     uint64_t activeQueryHandle = 0;
@@ -614,7 +636,35 @@ struct DeviceContext {
 
     // Metal 4 runtime objects (iOS 26+ / macOS 26+, stored as id for iOS 18 deployment target)
     bool supportsMetal4 = false;
-    id mtl4Compiler = nil;
+    bool useMetal4Commands = false;
+    id mtl4Compiler = nil;            // id<MTL4Compiler>
+    id queue4 = nil;                  // id<MTL4CommandQueue>
+    id timelineEvent4 = nil;          // id<MTLSharedEvent>
+    dispatch_queue_t eventQueue4 = nil;
+    id eventListener4 = nil;          // MTLSharedEventListener *
+    id vsArgTable4 = nil;             // id<MTL4ArgumentTable>
+    id fsArgTable4 = nil;             // id<MTL4ArgumentTable>
+    id csArgTable4 = nil;             // id<MTL4ArgumentTable>
+    id cachedRpDesc4 = nil;           // MTL4RenderPassDescriptor *
+    id attachedLayerResidency4 = nil; // id<MTLResidencySet> from CAMetalLayer attached to queue4
+    Metal4CommandSlot m4Slots[kMetal4SlotCount];
+    int m4SlotCursor = 0;
+    int activeM4Slot = -1;
+    id activeCmd4 = nil;              // id<MTL4CommandBuffer>
+    int preloadM4Slot = -1;
+    id pendingPreloadCmd4 = nil;      // id<MTL4CommandBuffer>
+    id pendingPreloadEnc4 = nil;      // id<MTL4ComputeCommandEncoder>
+    id renderEnc4 = nil;              // id<MTL4RenderCommandEncoder>
+    id computeEnc4 = nil;             // id<MTL4ComputeCommandEncoder> (unified compute + blit)
+    uint32_t m4DirtyQueueStages = 0u;
+    uint32_t m4ComputeEncDirtyStages = 0u;
+    std::atomic<uint64_t> m4TimelineSeq{0};
+    std::atomic<uint64_t> m4CompletedTick{0};
+    uint64_t lastSubmittedM4Tick = 0ull;
+    uint64_t lastPreloadM4Tick = 0ull;
+    std::atomic<uint64_t> m4Commits{0};
+    std::atomic<uint64_t> m4Barriers{0};
+    std::atomic<uint64_t> m4SlotWaits{0};
     uint32_t featureFlags = 0u;
 
     // MetalFX Spatial Scaler & ProMotion presentation state
@@ -788,6 +838,183 @@ uint64_t EstimateTextureBytes(const rbx_metal_texture_desc_t &desc);
 void ReleaseAllHeapsLocked(DeviceContext *ctx);
 void ReclaimRetiredEmptyHeapsLocked(DeviceContext *ctx);
 void ScrubDestroyedTextureFromResourceArraysLocked(DeviceContext *ctx, uint64_t textureHandle);
+
+inline bool HasActiveCmdLocked(const DeviceContext *ctx) {
+    return ctx && (ctx->activeCmd != nil || ctx->activeCmd4 != nil);
+}
+inline bool HasActiveRenderEncLocked(const DeviceContext *ctx) {
+    return ctx && (ctx->renderEnc != nil || ctx->renderEnc4 != nil);
+}
+inline bool HasActiveComputeEncLocked(const DeviceContext *ctx) {
+    return ctx && (ctx->computeEnc != nil || ctx->computeEnc4 != nil);
+}
+inline bool HasPendingPreloadLocked(const DeviceContext *ctx) {
+    return ctx && (ctx->pendingPreloadCmd != nil || ctx->pendingPreloadCmd4 != nil);
+}
+inline bool HasAnyQueueLocked(const DeviceContext *ctx) {
+    return ctx && (ctx->queue4 != nil || ctx->queue != nil);
+}
+
+bool InitMetal4RuntimeLocked(DeviceContext *ctx);
+void ShutdownMetal4RuntimeLocked(DeviceContext *ctx);
+void AttachLayerResidencyToQueue4Locked(DeviceContext *ctx, CAMetalLayer *layer);
+void DetachLayerResidencyFromQueue4Locked(DeviceContext *ctx);
+uint64_t Metal4CompletedTickLocked(const DeviceContext *ctx);
+bool HasLastPreloadInFlightLocked(const DeviceContext *ctx);
+bool HasLastSubmittedInFlightLocked(const DeviceContext *ctx);
+void Metal4WaitTickUnlocked(std::unique_lock<std::mutex> &lk, DeviceContext *ctx, uint64_t targetTick);
+void Metal4WaitIdleUnlocked(std::unique_lock<std::mutex> &lk, DeviceContext *ctx);
+void DiscardActiveMetal4CmdsLocked(DeviceContext *ctx);
+bool EnsureActiveCommandBufferLocked(DeviceContext *ctx);
+rbx_metal_status_t WaitLastSubmittedWorkUnlocked(
+    std::unique_lock<std::mutex> &lk,
+    DeviceContext *ctx,
+    const char *origin);
+rbx_metal_status_t WaitLastPreloadWorkUnlocked(
+    std::unique_lock<std::mutex> &lk,
+    DeviceContext *ctx,
+    const char *origin);
+id OpenRenderEncoderFromM3DescLocked(
+    DeviceContext *ctx,
+    MTLRenderPassDescriptor *rp,
+    bool useVisibilityBuffer,
+    bool persistentPass);
+void EndOneShotRenderEncoderLocked(DeviceContext *ctx, id enc);
+rbx_metal_status_t CommitMetal4PresentLocked(
+    DeviceContext *ctx,
+    id<CAMetalDrawable> drawable,
+    id<MTLTexture> srcTex,
+    id<MTLSamplerState> samp,
+    id<MTLRenderPipelineState> pso,
+    uint32_t dw,
+    uint32_t dh,
+    const void *uniforms,
+    uint64_t uniformsSize,
+    uint64_t targetPresentNs,
+    dispatch_semaphore_t frameSem,
+    bool &acquiredInFlightSem,
+    uint64_t cmdSeq,
+    uint64_t signalVal);
+bool EncodeMetal4ClearProbeLocked(
+    DeviceContext *ctx,
+    CAMetalLayer *layer,
+    float r,
+    float g,
+    float b,
+    float a);
+
+void TrackTransientResidencyLocked(DeviceContext *ctx, id allocation, uint64_t bytes = 0);
+bool EncodeCopyBufferLocked(
+    DeviceContext *ctx,
+    bool preload,
+    id<MTLBuffer> src,
+    uint64_t srcOffset,
+    id<MTLBuffer> dst,
+    uint64_t dstOffset,
+    uint64_t size);
+bool EncodeFillBufferLocked(
+    DeviceContext *ctx,
+    id<MTLBuffer> dst,
+    uint64_t offset,
+    uint64_t size,
+    uint8_t value);
+bool EncodeCopyBufferToTextureLocked(
+    DeviceContext *ctx,
+    bool preload,
+    id<MTLBuffer> src,
+    uint64_t srcOffset,
+    NSUInteger sourceBytesPerRow,
+    NSUInteger sourceBytesPerImage,
+    MTLSize sourceSize,
+    id<MTLTexture> dst,
+    NSUInteger dstSlice,
+    NSUInteger dstLevel,
+    MTLOrigin dstOrigin,
+    MTLBlitOption options);
+bool EncodeCopyTextureToBufferLocked(
+    DeviceContext *ctx,
+    id<MTLTexture> src,
+    NSUInteger srcSlice,
+    NSUInteger srcLevel,
+    MTLOrigin srcOrigin,
+    MTLSize srcSize,
+    id<MTLBuffer> dst,
+    uint64_t dstOffset,
+    NSUInteger dstBytesPerRow,
+    NSUInteger dstBytesPerImage,
+    MTLBlitOption options);
+bool EncodeCopyTextureToTextureLocked(
+    DeviceContext *ctx,
+    id<MTLTexture> src,
+    NSUInteger srcSlice,
+    NSUInteger srcLevel,
+    MTLOrigin srcOrigin,
+    MTLSize srcSize,
+    id<MTLTexture> dst,
+    NSUInteger dstSlice,
+    NSUInteger dstLevel,
+    MTLOrigin dstOrigin);
+bool EncodeInternalComputeDispatchLocked(
+    DeviceContext *ctx,
+    id<MTLComputePipelineState> pso,
+    id<MTLBuffer> b0,
+    uint64_t off0,
+    id<MTLBuffer> b1,
+    uint64_t off1,
+    const void *uniforms,
+    uint64_t uniformsSize,
+    uint32_t uniformSlot,
+    id<MTLTexture> t0,
+    id<MTLTexture> t1,
+    MTLSize gridThreads,
+    MTLSize tgSize);
+rbx_metal_status_t EncodeDedicatedReadbackCopyBufferUnlocked(
+    std::unique_lock<std::mutex> &lk,
+    DeviceContext *ctx,
+    id<MTLBuffer> srcBuf,
+    uint64_t offset,
+    id<MTLBuffer> staging,
+    uint64_t size);
+rbx_metal_status_t EncodeFullscreenBlitPassLocked(
+    DeviceContext *ctx,
+    MTLRenderPassDescriptor *rp,
+    id<MTLRenderPipelineState> pso,
+    id<MTLDepthStencilState> dsState,
+    MTLViewport vp,
+    const void *uniforms,
+    uint64_t uniformsSize,
+    id<MTLTexture> srcTex,
+    id<MTLSamplerState> samp);
+rbx_metal_status_t EncodeTextureReadback2DUnlocked(
+    std::unique_lock<std::mutex> &lk,
+    DeviceContext *ctx,
+    bool needDedicated,
+    bool doMsResolve,
+    id<MTLTexture> msView,
+    id<MTLTexture> resolvedTex,
+    id<MTLRenderPipelineState> resolvePso,
+    id<MTLDepthStencilState> resolveDepthState,
+    bool isDepthMs,
+    MTLPixelFormat resolveStencilFmt,
+    NSUInteger mipW,
+    NSUInteger mipH,
+    id<MTLTexture> srcTex,
+    NSUInteger blitSlice,
+    uint32_t effMip,
+    MTLOrigin blitOrigin,
+    uint32_t width,
+    uint32_t effH,
+    bool splitDepthStencil,
+    id<MTLBuffer> dStaging,
+    uint64_t dBpr,
+    NSUInteger dBpi,
+    id<MTLBuffer> sStaging,
+    uint64_t sBpr,
+    NSUInteger sBpi,
+    id<MTLBuffer> staging,
+    NSUInteger bpr,
+    NSUInteger bpi,
+    MTLBlitOption blitOpts);
 
 void EndActiveEncodersLocked(DeviceContext *ctx);
 id<MTLCommandBuffer> EnsureCommandBufferLocked(DeviceContext *ctx);

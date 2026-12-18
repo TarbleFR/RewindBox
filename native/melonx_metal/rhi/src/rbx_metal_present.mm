@@ -66,6 +66,10 @@ void ReleaseMetalFxStateLocked(DeviceContext *ctx) {
         } @catch (NSException *) {
         }
     }
+    if (ctx->metalFxOutTex) {
+        uint64_t fxBytes = static_cast<uint64_t>(ctx->metalFxOutW) * static_cast<uint64_t>(ctx->metalFxOutH) * 4ull;
+        UntrackResidencyResourceLocked(ctx, ctx->metalFxOutTex, fxBytes);
+    }
     ctx->metalFxScaler = nil;
     ctx->metalFxOutTex = nil;
     ctx->metalFxInW = 0u;
@@ -183,13 +187,15 @@ bool IsMetalFxInputFormatSupported(MTLPixelFormat fmt) {
 
 void EncodeMetalFxSpatialIfEligibleLocked(
     rbx_metal::DeviceContext *ctx,
-    id<MTLCommandBuffer> cmd,
+    id cmdObj,
+    bool isMetal4Cmd,
     id<MTLTexture> __strong &srcTex,
     NSUInteger dstW,
     NSUInteger dstH,
     float (&srcRect)[4],
     const float dstRect[4]) {
-    if (!ctx || !cmd || !srcTex || !ctx->supportsMetalFxSpatial || ctx->presentUpscalerMode == 0u) return;
+    if (!ctx || !cmdObj || !srcTex || !ctx->supportsMetalFxSpatial || ctx->presentUpscalerMode == 0u) return;
+    if (isMetal4Cmd && !ctx->mtl4Compiler) return;
     if (srcTex == ctx->dummyTexture || [srcTex textureType] != MTLTextureType2D) return;
     if (([srcTex usage] & MTLTextureUsageShaderRead) == 0) return;
 
@@ -235,10 +241,19 @@ void EncodeMetalFxSpatialIfEligibleLocked(
             ((void (*)(id, SEL, NSUInteger))objc_msgSend)(descObj, NSSelectorFromString(@"setOutputHeight:"), targetH);
             NSUInteger colorMode = (inFmt == MTLPixelFormatRGBA16Float || inFmt == MTLPixelFormatRG11B10Float) ? 1u : 0u;
             ((void (*)(id, SEL, NSUInteger))objc_msgSend)(descObj, NSSelectorFromString(@"setColorProcessingMode:"), colorMode);
-            // newSpatialScalerWithDevice: returns a +1 retained object (new* family);
+            // newSpatialScalerWithDevice:* returns a +1 retained object (new* family);
             // transfer ownership via CFBridgingRelease so ARC does not add an extra +1 retain.
-            void *rawScaler = ((void *(*)(id, SEL, id<MTLDevice>))objc_msgSend)(
-                descObj, NSSelectorFromString(@"newSpatialScalerWithDevice:"), ctx->device);
+            void *rawScaler = nullptr;
+            if (isMetal4Cmd) {
+                SEL sel4 = NSSelectorFromString(@"newSpatialScalerWithDevice:compiler:");
+                if ([descObj respondsToSelector:sel4]) {
+                    rawScaler = ((void *(*)(id, SEL, id<MTLDevice>, id))objc_msgSend)(
+                        descObj, sel4, ctx->device, ctx->mtl4Compiler);
+                }
+            } else {
+                rawScaler = ((void *(*)(id, SEL, id<MTLDevice>))objc_msgSend)(
+                    descObj, NSSelectorFromString(@"newSpatialScalerWithDevice:"), ctx->device);
+            }
             id scaler = rawScaler ? CFBridgingRelease(static_cast<CFTypeRef>(rawScaler)) : nil;
             if (!scaler) return;
 
@@ -251,6 +266,7 @@ void EncodeMetalFxSpatialIfEligibleLocked(
             outDesc.storageMode = MTLStorageModePrivate;
             id<MTLTexture> outTex = [ctx->device newTextureWithDescriptor:outDesc];
             if (!outTex) return;
+            rbx_metal::TrackResidencyResourceLocked(ctx, outTex);
 
             ctx->metalFxScaler = scaler;
             ctx->metalFxOutTex = outTex;
@@ -268,13 +284,34 @@ void EncodeMetalFxSpatialIfEligibleLocked(
 
     if (!ctx->metalFxScaler || !ctx->metalFxOutTex) return;
     @try {
+#if RBX_HAS_METAL4_SDK
+        if (isMetal4Cmd) {
+            if (@available(iOS 26.0, macOS 26.0, *)) {
+                id<MTL4CommandBuffer> cb4 = (id<MTL4CommandBuffer>)cmdObj;
+                if (ctx->m4DirtyQueueStages != 0u) {
+                    id<MTL4ComputeCommandEncoder> barEnc = [cb4 computeCommandEncoder];
+                    if (barEnc) {
+                        [barEnc barrierAfterQueueStages:MTLStageAll
+                                           beforeStages:MTLStageDispatch
+                                      visibilityOptions:MTL4VisibilityOptionDevice];
+                        [barEnc endEncoding];
+                        ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
+                        ctx->m4DirtyQueueStages = 0u;
+                    }
+                }
+            }
+        }
+#endif
         id scaler = ctx->metalFxScaler;
         ((void (*)(id, SEL, id<MTLTexture>))objc_msgSend)(scaler, NSSelectorFromString(@"setColorTexture:"), srcTex);
         ((void (*)(id, SEL, NSUInteger))objc_msgSend)(scaler, NSSelectorFromString(@"setInputContentWidth:"), inW);
         ((void (*)(id, SEL, NSUInteger))objc_msgSend)(scaler, NSSelectorFromString(@"setInputContentHeight:"), inH);
         ((void (*)(id, SEL, id<MTLTexture>))objc_msgSend)(scaler, NSSelectorFromString(@"setOutputTexture:"), ctx->metalFxOutTex);
-        ((void (*)(id, SEL, id<MTLCommandBuffer>))objc_msgSend)(scaler, NSSelectorFromString(@"encodeToCommandBuffer:"), cmd);
+        ((void (*)(id, SEL, id))objc_msgSend)(scaler, NSSelectorFromString(@"encodeToCommandBuffer:"), cmdObj);
         ((void (*)(id, SEL, id<MTLTexture>))objc_msgSend)(scaler, NSSelectorFromString(@"setColorTexture:"), nil);
+        if (isMetal4Cmd) {
+            ctx->m4DirtyQueueStages |= rbx_metal::kM4StageDispatch;
+        }
         srcTex = ctx->metalFxOutTex;
         srcRect[0] = 0.0f;
         srcRect[1] = 0.0f;
@@ -370,6 +407,7 @@ rbx_metal_status_t rbx_metal_present(
         if (ctx->asyncState && ctx->asyncState->backgrounded.load(std::memory_order_acquire)) {
             std::lock_guard<std::mutex> lock(ctx->mutex);
             rbx_metal::EndActiveEncodersLocked(ctx);
+            rbx_metal::DiscardActiveMetal4CmdsLocked(ctx);
             ctx->activeCmd = nil;
             ctx->activeCmdTextures.clear();
             return RBX_METAL_ERR_LAYER;
@@ -414,6 +452,9 @@ rbx_metal_status_t rbx_metal_present(
                             } @catch (NSException *) {
                                 srcTex = nil;
                             }
+                            if (srcTex) {
+                                rbx_metal::TrackTransientResidencyLocked(ctx, srcTex, 0ull);
+                            }
                         }
                     }
                 }
@@ -435,6 +476,9 @@ rbx_metal_status_t rbx_metal_present(
                 } else {
                     dispatch_async(dispatch_get_main_queue(), updateCs);
                 }
+            }
+            if (ctx->useMetal4Commands) {
+                rbx_metal::AttachLayerResidencyToQueue4Locked(ctx, layer);
             }
             rbx_metal::EndActiveEncodersLocked(ctx);
             // Commit queued GPU scene work BEFORE acquiring frameSem / blocking on CAMetalLayer nextDrawable
@@ -469,6 +513,7 @@ rbx_metal_status_t rbx_metal_present(
             releaseSemIfHeld();
             std::lock_guard<std::mutex> lock(ctx->mutex);
             rbx_metal::EndActiveEncodersLocked(ctx);
+            rbx_metal::DiscardActiveMetal4CmdsLocked(ctx);
             ctx->activeCmd = nil;
             ctx->activeCmdTextures.clear();
             return RBX_METAL_ERR_LAYER;
@@ -534,6 +579,7 @@ rbx_metal_status_t rbx_metal_present(
             if (state && state->backgrounded.load(std::memory_order_acquire)) {
                 releaseSemIfHeld();
                 rbx_metal::EndActiveEncodersLocked(ctx);
+                rbx_metal::DiscardActiveMetal4CmdsLocked(ctx);
                 ctx->activeCmd = nil;
                 ctx->activeCmdTextures.clear();
                 return RBX_METAL_ERR_LAYER;
@@ -550,6 +596,36 @@ rbx_metal_status_t rbx_metal_present(
             rbx_metal::FlushPendingPreloadLocked(ctx, false);
             rbx_metal::CommitResidencyIfNeededLocked(ctx, false);
             rbx_metal::DrainDeferredRetirementsLocked(ctx, false);
+
+            if (ctx->useMetal4Commands && ctx->queue4) {
+                if (pso && ctx->supportsMetalFxSpatial && ctx->presentUpscalerMode != 0u && ctx->mtl4Compiler) {
+                    if (rbx_metal::EnsureActiveCommandBufferLocked(ctx) && ctx->activeCmd4) {
+                        EncodeMetalFxSpatialIfEligibleLocked(
+                            ctx, ctx->activeCmd4, /*isMetal4Cmd=*/true, srcTex, dw, dh, uniforms.srcRect, uniforms.dstRect);
+                    }
+                }
+                cmdSeq = ctx->lastCommittedCmdSeq.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+                for (auto &[qid, qrec] : ctx->queries) {
+                    (void)qid;
+                    if (qrec.ended && qrec.submitSeq == 0u) {
+                        qrec.submitSeq = cmdSeq;
+                    }
+                }
+                signalVal = ctx->pendingSignalSync;
+                ctx->pendingSignalSync = 0ull;
+                rbx_metal_status_t m4st = rbx_metal::CommitMetal4PresentLocked(
+                    ctx, drawable, srcTex, samp, pso,
+                    static_cast<uint32_t>(dw), static_cast<uint32_t>(dh),
+                    &uniforms, sizeof(uniforms), desc->target_present_ns,
+                    frameSem, acquiredInFlightSem, cmdSeq, signalVal);
+                rbx_metal::UpdatePeakAllocated(ctx);
+                if (m4st != RBX_METAL_OK) {
+                    releaseSemIfHeld();
+                    return m4st;
+                }
+                ctx->presentsCount.fetch_add(1u, std::memory_order_relaxed);
+                return RBX_METAL_OK;
+            }
 
             // Merge scene activeCmd + present blit into a single command buffer commit per frame
             if (ctx->activeCmd) {
@@ -588,7 +664,8 @@ rbx_metal_status_t rbx_metal_present(
             ctx->lastSubmittedCmdSeq = cmdSeq;
 
             if (pso) {
-                EncodeMetalFxSpatialIfEligibleLocked(ctx, cmd, srcTex, dw, dh, uniforms.srcRect, uniforms.dstRect);
+                EncodeMetalFxSpatialIfEligibleLocked(
+                    ctx, cmd, /*isMetal4Cmd=*/false, srcTex, dw, dh, uniforms.srcRect, uniforms.dstRect);
             }
             rbx_metal::UpdatePeakAllocated(ctx);
         }
