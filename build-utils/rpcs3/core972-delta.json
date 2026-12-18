@@ -5,7 +5,7 @@
   "upstream_commit": "22f1152783cef1f7e04af7b1c895173e28fd5b03",
   "base_canonical_patch_sha256": "a63b964354acb157f99fa9ba4787e18e19faf2473eb90b5710134bf9a88cdaaf",
   "patch": "build-utils/rpcs3/core972-delta.patch",
-  "patch_sha256": "93b5eaf82c6f652c41e86991bb7e8d5c4f0f32e749232cb387c3a76c0fea42a3",
+  "patch_sha256": "fa9a4bf1a8f6bfe640e6376727fda3408d2b5bc1472ff0ac5ccacc05052ac073",
   "abi_version": 30,
   "abi_version_changed": false,
   "exports_added": [
@@ -180,14 +180,14 @@
     "rpcs3/Emu/Cell/RawSPUThread.cpp": "e5e8d7bfbafb3fef5b8bab4dad64db2648448e096cb5b5d3b9c2c29e8daf7f96",
     "rpcs3/Emu/Cell/SPUCommonRecompiler.cpp": "b4fab733e3472599d4f0c3f98b78f500f68b2dabfee7a26d69ebc453a05c1197",
     "rpcs3/Emu/Cell/SPULLVMRecompiler.cpp": "7c7ceeba03e5cfa8df1de9533adb2dab1041a6bdf24ca2287e15025de18b24ea",
-    "rpcs3/Emu/Cell/SPUThread.cpp": "1cbb7bb22b5e482e61dce900bf53ba8cdab3519c046b4d88063329b3485a4e62",
+    "rpcs3/Emu/Cell/SPUThread.cpp": "e4c150f8922ed5fa1df90bd391b7e64f569e9795a89b4cce31ddf099f980a496",
     "rpcs3/Emu/Cell/lv2/lv2.cpp": "d57649e811c58de8d376031efbf0cde2ef3f6755c02170eb4e52c277a9b7168f",
     "rpcs3/Emu/Cell/lv2/sys_fs.cpp": "610096efc54262220c4f82d9ea08e895d1a3b75fbf8a57eaf4de9b61cd99c686",
     "rpcs3/Emu/Cell/lv2/sys_fs.h": "62cb9cbf740d244df8604a28c4fa36e1a762243505b8e316095843a7811b9de1",
     "rpcs3/Emu/Cell/lv2/sys_rsx.cpp": "72c34308a591a15bb75f8dbd7c81db3d3400b8516a07694b25396fb7dca5f86e",
     "rpcs3/Emu/Cell/lv2/sys_spu.cpp": "091ffbe4ebad34e3207851bcb13e1a1da9229aa2edde4123424b89ae4032a54b",
     "rpcs3/Emu/GDB.cpp": "6cc4d97fa8ac678d5002c9194fa4bd9efcdcca02b065d642ad6d38c84ab8a0d7",
-    "rpcs3/Emu/Memory/vm.cpp": "aa050e50889f7950d793b8fa5385cd23f28a1bb9e4c73eecfb70b9780d48e597",
+    "rpcs3/Emu/Memory/vm.cpp": "355cc32cc1b7aab5edded44962dc18340fb2b1f8e9cc4b49aa00380e634187ab",
     "rpcs3/Emu/Memory/vm_locking.h": "348eddaa38f72f84983551346f9560b42023ee27decd745c9c43fc480b7df6ec",
     "rpcs3/Emu/RSX/Common/texture_cache.cpp": "d54f93060e546e1bab9f7c2f0ff362a52681cf4112f3e1510260ae0e8692bc15",
     "rpcs3/Emu/RSX/Common/texture_cache.h": "ec2dce1ec707e2200209a131bb6ba18abd2c3e56fb19b8d9c910ffad7d11ff7e",
@@ -1037,7 +1037,7 @@
   "iphone_validation_run": false,
   "increment_from_core971": {
     "patch": "build-utils/rpcs3/core972-from-971.patch",
-    "patch_sha256": "6b153f1b4f558544043f1f664a4bf4b422cde03f6b01b8c15b93cd0d2b33ab5d",
+    "patch_sha256": "e8cdbb41885cb9d300da5b83961e56aac187ee8765294d3536a5b6ace30c6852",
     "review": "Core 972 4-fix lot across 9 already-carried LF files (0 new files, 0 newly carried upstream files, ABI 30/92 unchanged, Rpcs3InternalBridgePlugin untouched): writer/DMA range array split + lazy PPU store128 slot, IOSPpuWaitFloor943 200 us ceiling, cross-epoch TEXMEMO660 buffered_section::sync() revalidation, and compile_library twin routing + FrameGen 180 ms + queue_submit_guard; nothing measured on device.",
     "files_modified": [
       "rpcs3/Emu/Cell/SPUThread.cpp",
@@ -1051,8 +1051,8 @@
       "rpcs3/ios/IOSTextureLookupMemo.h"
     ],
     "files_after_sha256": {
-      "rpcs3/Emu/Cell/SPUThread.cpp": "1cbb7bb22b5e482e61dce900bf53ba8cdab3519c046b4d88063329b3485a4e62",
-      "rpcs3/Emu/Memory/vm.cpp": "aa050e50889f7950d793b8fa5385cd23f28a1bb9e4c73eecfb70b9780d48e597",
+      "rpcs3/Emu/Cell/SPUThread.cpp": "e4c150f8922ed5fa1df90bd391b7e64f569e9795a89b4cce31ddf099f980a496",
+      "rpcs3/Emu/Memory/vm.cpp": "355cc32cc1b7aab5edded44962dc18340fb2b1f8e9cc4b49aa00380e634187ab",
       "rpcs3/Emu/Memory/vm_locking.h": "348eddaa38f72f84983551346f9560b42023ee27decd745c9c43fc480b7df6ec",
       "rpcs3/Emu/RSX/Common/texture_cache.h": "ec2dce1ec707e2200209a131bb6ba18abd2c3e56fb19b8d9c910ffad7d11ff7e",
       "rpcs3/Emu/RSX/Metal/MTLAPI.h": "3ca23fe14efb60cbc4aff700b920218d8521b062a2da771823f8d54002316473",

@@ -80582,7 +80582,7 @@ index faf4082..d08c480 100644
  	// Interpreter table (spu_itype -> ptr)
  	static std::array<u64, 256> g_interpreter_table;
 diff --git a/rpcs3/Emu/Cell/SPUThread.cpp b/rpcs3/Emu/Cell/SPUThread.cpp
-index bc9ec5e..dbcb323 100644
+index bc9ec5e..b1b14dd 100644
 --- a/rpcs3/Emu/Cell/SPUThread.cpp
 +++ b/rpcs3/Emu/Cell/SPUThread.cpp
 @@ -25,11 +25,30 @@
@@ -81646,7 +81646,7 @@ index bc9ec5e..dbcb323 100644
 +
 +					~ppu_store128_range_slot()
 +					{
-+						if (slot && epoch == vm::g_range_lock_epoch.load(std::memory_order_acquire))
++						if (slot && epoch == vm::g_range_lock_epoch.load())
 +						{
 +							vm::free_range_lock(slot);
 +						}
@@ -81654,7 +81654,7 @@ index bc9ec5e..dbcb323 100644
 +
 +					atomic_t<u64, 128>* get() noexcept
 +					{
-+						const u64 cur_epoch = vm::g_range_lock_epoch.load(std::memory_order_acquire);
++						const u64 cur_epoch = vm::g_range_lock_epoch.load();
 +						if (!slot || epoch != cur_epoch)
 +						{
 +							slot = vm::try_alloc_range_lock();
@@ -84047,7 +84047,7 @@ index 669f759..d0e01fd 100644
  
  		return false;
 diff --git a/rpcs3/Emu/Memory/vm.cpp b/rpcs3/Emu/Memory/vm.cpp
-index e7f55d7..8036ceb 100644
+index e7f55d7..01b0a6f 100644
 --- a/rpcs3/Emu/Memory/vm.cpp
 +++ b/rpcs3/Emu/Memory/vm.cpp
 @@ -12,8 +12,21 @@
@@ -85161,7 +85161,7 @@ index e7f55d7..8036ceb 100644
  			std::memset(g_range_lock_set, 0, sizeof(g_range_lock_set));
 +#ifdef RPCS3_IOS
 +			std::memset(g_writer_range_set, 0, sizeof(g_writer_range_set));
-+			g_range_lock_epoch.fetch_add(1, std::memory_order_release);
++			g_range_lock_epoch.fetch_add(1);
 +#endif
  			std::memset(g_range_lock_bits, 0, sizeof(g_range_lock_bits));
  
@@ -85172,7 +85172,7 @@ index e7f55d7..8036ceb 100644
  		std::memset(g_range_lock_set, 0, sizeof(g_range_lock_set));
 +#ifdef RPCS3_IOS
 +		std::memset(g_writer_range_set, 0, sizeof(g_writer_range_set));
-+		g_range_lock_epoch.fetch_add(1, std::memory_order_release);
++		g_range_lock_epoch.fetch_add(1);
 +#endif
  		std::memset(g_range_lock_bits, 0, sizeof(g_range_lock_bits));
 +#ifdef RPCS3_IOS

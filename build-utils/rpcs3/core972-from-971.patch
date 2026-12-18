@@ -1,5 +1,5 @@
 diff --git a/rpcs3/Emu/Cell/SPUThread.cpp b/rpcs3/Emu/Cell/SPUThread.cpp
-index c52d12e..dbcb323 100644
+index c52d12e..b1b14dd 100644
 --- a/rpcs3/Emu/Cell/SPUThread.cpp
 +++ b/rpcs3/Emu/Cell/SPUThread.cpp
 @@ -797,6 +797,9 @@ const extern spu_decoder<spu_iflag> g_spu_iflag;
@@ -48,7 +48,7 @@ index c52d12e..dbcb323 100644
 +
 +					~ppu_store128_range_slot()
 +					{
-+						if (slot && epoch == vm::g_range_lock_epoch.load(std::memory_order_acquire))
++						if (slot && epoch == vm::g_range_lock_epoch.load())
 +						{
 +							vm::free_range_lock(slot);
 +						}
@@ -56,7 +56,7 @@ index c52d12e..dbcb323 100644
 +
 +					atomic_t<u64, 128>* get() noexcept
 +					{
-+						const u64 cur_epoch = vm::g_range_lock_epoch.load(std::memory_order_acquire);
++						const u64 cur_epoch = vm::g_range_lock_epoch.load();
 +						if (!slot || epoch != cur_epoch)
 +						{
 +							slot = vm::try_alloc_range_lock();
@@ -79,7 +79,7 @@ index c52d12e..dbcb323 100644
  			vm::reservation_acquire(addr) += 32;
  		}
 diff --git a/rpcs3/Emu/Memory/vm.cpp b/rpcs3/Emu/Memory/vm.cpp
-index 55bb0de..8036ceb 100644
+index 55bb0de..01b0a6f 100644
 --- a/rpcs3/Emu/Memory/vm.cpp
 +++ b/rpcs3/Emu/Memory/vm.cpp
 @@ -158,6 +158,12 @@ namespace vm
@@ -226,7 +226,7 @@ index 55bb0de..8036ceb 100644
  			std::memset(g_range_lock_set, 0, sizeof(g_range_lock_set));
 +#ifdef RPCS3_IOS
 +			std::memset(g_writer_range_set, 0, sizeof(g_writer_range_set));
-+			g_range_lock_epoch.fetch_add(1, std::memory_order_release);
++			g_range_lock_epoch.fetch_add(1);
 +#endif
  			std::memset(g_range_lock_bits, 0, sizeof(g_range_lock_bits));
  
@@ -237,7 +237,7 @@ index 55bb0de..8036ceb 100644
  		std::memset(g_range_lock_set, 0, sizeof(g_range_lock_set));
 +#ifdef RPCS3_IOS
 +		std::memset(g_writer_range_set, 0, sizeof(g_writer_range_set));
-+		g_range_lock_epoch.fetch_add(1, std::memory_order_release);
++		g_range_lock_epoch.fetch_add(1);
 +#endif
  		std::memset(g_range_lock_bits, 0, sizeof(g_range_lock_bits));
  #ifdef RPCS3_IOS
