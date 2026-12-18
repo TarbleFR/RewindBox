@@ -152,8 +152,6 @@ private:
     std::array<PassTargets, MaxCZTargets> cz_target_history{};
     std::size_t cz_target_count{0};
     std::size_t cz_target_cursor{0};
-    std::array<PassTargets, MaxCZTargets> frame_depth_targets{};
-    std::size_t frame_depth_target_count{0};
 
 #ifdef __OBJC__
     std::array<id<MTLTexture>, 7> bound_textures{};
