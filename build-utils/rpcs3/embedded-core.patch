@@ -89714,10 +89714,10 @@ index 0000000..c4afab4
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
 new file mode 100644
-index 0000000..dc4ce5b
+index 0000000..4a082fe
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
-@@ -0,0 +1,2737 @@
+@@ -0,0 +1,2739 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE: MTLAPI.h on the Metal 4 and QuartzCore frameworks (iOS 26). Compiled with ARC.
 +//
@@ -90757,8 +90757,15 @@ index 0000000..dc4ce5b
 +
 +				if (lock.owns_lock())
 +				{
-+					serializer_lock = std::unique_lock<std::mutex>(g_serializer_capture_lock);
-+					return;
++					std::unique_lock<std::mutex> try_ser(g_serializer_capture_lock, std::try_to_lock);
++					if (try_ser.owns_lock())
++					{
++						serializer_lock = std::move(try_ser);
++						return;
++					}
++					// Another worker already holds the single serializer: switch without waiting to the twin compiler
++					// so all async pipeline workers compile Metal 4 PSOs concurrently.
++					lock.unlock();
 +				}
 +
 +				std::unique_lock twins(g_lookup_lock);
@@ -90956,17 +90963,12 @@ index 0000000..dc4ce5b
 +			@try
 +			{
 +				MTLCompileOptions* compile = [[MTLCompileOptions alloc] init];
-+				if (options.fast_math)
-+				{
-+					// MoltenVK's choice for SPIR-V without float controls (MVKDevice::getMTLCompileOptions).
-+					compile.mathMode = MTLMathModeFast;
-+					compile.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsFast;
-+				}
-+				else
-+				{
-+					compile.mathMode = MTLMathModeSafe;
-+					compile.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
-+				}
++				// Core 971: always keep IEEE-safe mathMode so min/max/clamp/saturate never propagate NaN/Inf into HDR bloom
++				// targets (GTA V snow/muzzle-flash 16x16 black/yellow blocks on Apple AGX under MTLMathModeFast).
++				compile.mathMode = MTLMathModeSafe;
++				compile.mathFloatingPointFunctions = options.fast_math
++					? MTLMathFloatingPointFunctionsFast
++					: MTLMathFloatingPointFunctionsPrecise;
 +				compile.preserveInvariance = options.preserve_invariance;
 +
 +				MTL4LibraryDescriptor* desc = [[MTL4LibraryDescriptor alloc] init];
@@ -94893,10 +94895,10 @@ index 0000000..bb306e9
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLDraw.cpp b/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
 new file mode 100644
-index 0000000..a7f39c5
+index 0000000..8d01986
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
-@@ -0,0 +1,2518 @@
+@@ -0,0 +1,2509 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M2.2): the draw path of the native Metal 4 renderer (VKDraw.cpp and the draw parts of
 +// VKGSRender.cpp ported to Metal 4 argument tables and render encoders).
@@ -95964,25 +95966,16 @@ index 0000000..a7f39c5
 +	}
 +	// M4 end
 +
-+	// Core 969 (Axis C): TBDR read-only direct sampling when this draw does not write the sampled attachment.
++	// Core 969 (Axis C) + Core 971: TBDR read-only direct sampling only for depth (color attachment feedback uses snapshot pool).
 +	const bool ro_depth = attached_ds && draw_is_depth_read_only();
-+	const bool ro_color = attached_rt && !ro_depth && draw_is_color_read_only();
-+	if (ro_depth || ro_color)
++	if (ro_depth)
 +	{
-+		if (m_commands.kind() == mtl::command_context::encoder_kind::render &&
-+			((ro_depth && m_depth_written_in_pass) || (ro_color && m_color_written_in_pass)))
++		if (m_commands.kind() == mtl::command_context::encoder_kind::render && m_depth_written_in_pass)
 +		{
 +			m_commands.end_encoder();
 +			m_render_pass_dirty = true;
 +		}
-+		if (ro_depth)
-+		{
-+			m_pending_depth_direct_sample = true;
-+		}
-+		if (ro_color)
-+		{
-+			m_pending_color_direct_sample = true;
-+		}
++		m_pending_depth_direct_sample = true;
 +		return view;
 +	}
 +
@@ -103065,7 +103058,7 @@ index 0000000..3e9e1c4
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h b/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
 new file mode 100644
-index 0000000..a0fd34c
+index 0000000..63829f1
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
 @@ -0,0 +1,353 @@
@@ -103115,7 +103108,7 @@ index 0000000..a0fd34c
 +	// -----------------------------------------------------------------------------------------------------------------
 +	// Archive identity
 +
-+	constexpr u32 archive_format_version = 1;  // bump to reject every archive written before
++	constexpr u32 archive_format_version = 2;  // bump to reject every archive written before
 +	constexpr std::string_view archive_prefix = "pipelines-";
 +	// A Metal binary archive keeps the metallib extension Metal's archives use; a temporary file keeps the final
 +	// extension too (".partial" before it), in case the serializer or the loader goes by the extension.
@@ -104028,10 +104021,10 @@ index 0000000..4973e36
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp b/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp
 new file mode 100644
-index 0000000..d5a8797
+index 0000000..66507cc
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp
-@@ -0,0 +1,436 @@
+@@ -0,0 +1,443 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M2.2): program cache traits and pipeline builds of the native Metal 4 renderer.
 +
@@ -104044,6 +104037,9 @@ index 0000000..d5a8797
 +#include <deque>
 +#include <mutex>
 +#include <pthread.h>
++#if defined(__APPLE__)
++#include <pthread/qos.h>
++#endif
 +
 +namespace mtl
 +{
@@ -104061,7 +104057,7 @@ index 0000000..d5a8797
 +			std::function<program*(std::unique_ptr<program>&)> callback;
 +		};
 +
-+		constexpr usz pipeline_worker_count = 2;
++		constexpr usz pipeline_worker_count = 4;
 +		std::mutex g_worker_mutex;
 +		std::condition_variable g_worker_cv;
 +		std::deque<async_compile_job> g_worker_queue;
@@ -104244,6 +104240,10 @@ index 0000000..d5a8797
 +
 +		void* pipeline_worker_entry(void*)
 +		{
++#if defined(__APPLE__)
++			pthread_setname_np("MTL_Pipe_W");
++			pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
++#endif
 +			while (true)
 +			{
 +				async_compile_job job;
@@ -104638,10 +104638,10 @@ index 0000000..4a2cbd0
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLQueries.cpp b/rpcs3/Emu/RSX/Metal/MTLQueries.cpp
 new file mode 100644
-index 0000000..f64afa5
+index 0000000..97de95d
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLQueries.cpp
-@@ -0,0 +1,685 @@
+@@ -0,0 +1,659 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M4): ZCULL occlusion queries of the native Metal 4 renderer (see MTLQueries.h), and what the
 +// Vulkan renderer does around them: ZCULL sync hints, report pages, semaphore waits and native UI flips.
@@ -105209,7 +105209,7 @@ index 0000000..f64afa5
 +	namespace early = rpcs3::ios::early_submit;
 +	namespace ef = rpcs3::ios::zcull_edge_flush954;
 +	ios_sync_external_submit();
-+	const u32 draws_since_submit = ++m_ios_draws_since_submit;
++	++m_ios_draws_since_submit;
 +
 +	if (m_ios_early_armed_edge && m_ios_armed_draws)
 +	{
@@ -105258,34 +105258,8 @@ index 0000000..f64afa5
 +		}
 +	}
 +
-+	if (draws_since_submit < early::min_draws)
-+	{
-+		return;
-+	}
-+
-+	const bool gpu_idle = (m_commands.completed() >= m_commands.last_submitted());
-+	switch (early::decide(true, draws_since_submit, m_ios_early_submits_this_frame, gpu_idle))
-+	{
-+	case early::verdict::submit:
-+		if (early::arm_instead(early::at_pass_boundary.load(std::memory_order_relaxed), ios_is_renderpass_open()))
-+		{
-+			m_ios_armed_draws = 1;
-+			early::armed.fetch_add(1, std::memory_order_relaxed);
-+		}
-+		else
-+		{
-+			ios_take_early_submit();
-+		}
-+		break;
-+	case early::verdict::gpu_busy:
-+		early::gpu_busy.fetch_add(1, std::memory_order_relaxed);
-+		break;
-+	case early::verdict::capped:
-+		early::frame_capped.fetch_add(1, std::memory_order_relaxed);
-+		break;
-+	case early::verdict::keep:
-+		break;
-+	}
++	// Core 971: under native Metal 4, keep ZCULL EDGE/watched boundary handling above and disable idle-GPU OPT561
++	// early submits that split TBDR render passes mid-frame (127-130 fallback_submits/5s in Segment 8).
 +}
 +
 +void MTLGSRender::ios_take_early_submit()
@@ -113189,7 +113163,7 @@ index 0000000..5829456
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
 new file mode 100644
-index 0000000..3383ad1
+index 0000000..1204398
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
 @@ -0,0 +1,498 @@
@@ -113293,7 +113267,7 @@ index 0000000..3383ad1
 +		a.device = "Apple A17 Pro GPU";
 +		a.system = "Version 26.1 (Build 23B85)";
 +		check(a.version == archive_format_version, "the identity carries the archive format version");
-+		check(identity_text(a) == "RPCS3 Metal 4 pipeline archive\nversion=1\ndevice=Apple A17 Pro GPU\nsystem=Version 26.1 (Build 23B85)\n",
++		check(identity_text(a) == "RPCS3 Metal 4 pipeline archive\nversion=2\ndevice=Apple A17 Pro GPU\nsystem=Version 26.1 (Build 23B85)\n",
 +			"sidecar text: one field per line");
 +
 +		const std::string base = archive_base_name(a);
@@ -153789,7 +153763,7 @@ index 0000000..7ea9eae
 +}
 diff --git a/rpcs3/ios/IOSThermalGovernor955.h b/rpcs3/ios/IOSThermalGovernor955.h
 new file mode 100644
-index 0000000..6751041
+index 0000000..a36bd58
 --- /dev/null
 +++ b/rpcs3/ios/IOSThermalGovernor955.h
 @@ -0,0 +1,568 @@
@@ -154148,11 +154122,11 @@ index 0000000..6751041
 +			{
 +				target = max_proactive_tier;
 +			}
-+			else if (spu_cores >= 2.60 && process_cores >= 4.20 && p_share >= 0.56)
++			else if (thermal_state >= 1 && spu_cores >= 2.60 && process_cores >= 4.20 && p_share >= 0.56)
 +			{
 +				target = max_proactive_tier;
 +			}
-+			else if (spu_cores >= tier1_spu_cores && process_cores >= 3.20 && p_share >= 0.44)
++			else if (thermal_state >= 1 && spu_cores >= tier1_spu_cores && process_cores >= 3.20 && p_share >= 0.44)
 +			{
 +				target = 1u;
 +			}
