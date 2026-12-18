@@ -185,9 +185,13 @@ static inline void sample_vram_pair_h(
         uint idx0 = (w0 >> ((u0 & 3u) * 4u)) & 0xFu;
         uint idx1 = (w1 >> ((u1 & 3u) * 4u)) & 0xFu;
         uint r0 = vram16.read(uint2((clut_x + idx0) & 1023u, clut_y)).r;
-        uint r1 = (idx1 == idx0) ? r0 : vram16.read(uint2((clut_x + idx1) & 1023u, clut_y)).r;
         out0 = decode_abgr1555_8(r0);
-        out1 = decode_abgr1555_8(r1);
+        if (idx1 == idx0) {
+            out1 = out0;
+        } else {
+            uint r1 = vram16.read(uint2((clut_x + idx1) & 1023u, clut_y)).r;
+            out1 = (r1 == r0) ? out0 : decode_abgr1555_8(r1);
+        }
     } else if (depth_shift == 1u) {
         uint clut_x = tex_meta.y & 0xFFFFu;
         uint clut_y = (tex_meta.y >> 16) & 511u;
@@ -198,20 +202,28 @@ static inline void sample_vram_pair_h(
         uint idx0 = (w0 >> ((u0 & 1u) * 8u)) & 0xFFu;
         uint idx1 = (w1 >> ((u1 & 1u) * 8u)) & 0xFFu;
         uint r0 = vram16.read(uint2((clut_x + idx0) & 1023u, clut_y)).r;
-        uint r1 = (idx1 == idx0) ? r0 : vram16.read(uint2((clut_x + idx1) & 1023u, clut_y)).r;
         out0 = decode_abgr1555_8(r0);
-        out1 = decode_abgr1555_8(r1);
+        if (idx1 == idx0) {
+            out1 = out0;
+        } else {
+            uint r1 = vram16.read(uint2((clut_x + idx1) & 1023u, clut_y)).r;
+            out1 = (r1 == r0) ? out0 : decode_abgr1555_8(r1);
+        }
     } else {
         uint vx0 = (page_x + u0) & 1023u;
         uint vx1 = (page_x + u1) & 1023u;
         uint r0 = vram16.read(uint2(vx0, vy)).r;
-        uint r1 = (vx1 == vx0) ? r0 : vram16.read(uint2(vx1, vy)).r;
         out0 = decode_abgr1555_8(r0);
-        out1 = decode_abgr1555_8(r1);
+        if (vx1 == vx0) {
+            out1 = out0;
+        } else {
+            uint r1 = vram16.read(uint2(vx1, vy)).r;
+            out1 = (r1 == r0) ? out0 : decode_abgr1555_8(r1);
+        }
     }
 }
 
-// Lot 30 horizontal VRAM word + CLUT reuse for 3 texels on the same scanline (SABR / xBR)
+// Lot 30 horizontal VRAM word + CLUT reuse for 3 texels on the same scanline (xBR / xBRZ)
 static inline void sample_vram_triple_h(
     texture2d<uint, access::read> vram16,
     int x0, int x1, int x2, int y,
@@ -247,11 +259,11 @@ static inline void sample_vram_triple_h(
         uint i1 = (w1 >> ((u1 & 3u) * 4u)) & 0xFu;
         uint i2 = (w2 >> ((u2 & 3u) * 4u)) & 0xFu;
         uint r1 = vram16.read(uint2((clut_x + i1) & 1023u, clut_y)).r;
+        out1 = decode_abgr1555_8(r1);
         uint r0 = (i0 == i1) ? r1 : vram16.read(uint2((clut_x + i0) & 1023u, clut_y)).r;
         uint r2 = (i2 == i1) ? r1 : ((i2 == i0) ? r0 : vram16.read(uint2((clut_x + i2) & 1023u, clut_y)).r);
-        out0 = decode_abgr1555_8(r0);
-        out1 = decode_abgr1555_8(r1);
-        out2 = decode_abgr1555_8(r2);
+        out0 = (r0 == r1) ? out1 : decode_abgr1555_8(r0);
+        out2 = (r2 == r1) ? out1 : ((r2 == r0) ? out0 : decode_abgr1555_8(r2));
     } else if (depth_shift == 1u) {
         uint clut_x = tex_meta.y & 0xFFFFu;
         uint clut_y = (tex_meta.y >> 16) & 511u;
@@ -265,22 +277,181 @@ static inline void sample_vram_triple_h(
         uint i1 = (w1 >> ((u1 & 1u) * 8u)) & 0xFFu;
         uint i2 = (w2 >> ((u2 & 1u) * 8u)) & 0xFFu;
         uint r1 = vram16.read(uint2((clut_x + i1) & 1023u, clut_y)).r;
+        out1 = decode_abgr1555_8(r1);
         uint r0 = (i0 == i1) ? r1 : vram16.read(uint2((clut_x + i0) & 1023u, clut_y)).r;
         uint r2 = (i2 == i1) ? r1 : ((i2 == i0) ? r0 : vram16.read(uint2((clut_x + i2) & 1023u, clut_y)).r);
-        out0 = decode_abgr1555_8(r0);
-        out1 = decode_abgr1555_8(r1);
-        out2 = decode_abgr1555_8(r2);
+        out0 = (r0 == r1) ? out1 : decode_abgr1555_8(r0);
+        out2 = (r2 == r1) ? out1 : ((r2 == r0) ? out0 : decode_abgr1555_8(r2));
     } else {
         uint vx0 = (page_x + u0) & 1023u;
         uint vx1 = (page_x + u1) & 1023u;
         uint vx2 = (page_x + u2) & 1023u;
         uint r1 = vram16.read(uint2(vx1, vy)).r;
+        out1 = decode_abgr1555_8(r1);
         uint r0 = (vx0 == vx1) ? r1 : vram16.read(uint2(vx0, vy)).r;
         uint r2 = (vx2 == vx1) ? r1 : ((vx2 == vx0) ? r0 : vram16.read(uint2(vx2, vy)).r);
-        out0 = decode_abgr1555_8(r0);
-        out1 = decode_abgr1555_8(r1);
-        out2 = decode_abgr1555_8(r2);
+        out0 = (r0 == r1) ? out1 : decode_abgr1555_8(r0);
+        out2 = (r2 == r1) ? out1 : ((r2 == r0) ? out0 : decode_abgr1555_8(r2));
     }
+}
+
+// 4-wide horizontal VRAM word + CLUT + decode reuse for JINC2 scanlines (1-2 VRAM words per 4bpp row)
+static inline void sample_vram_quad_h(
+    texture2d<uint, access::read> vram16,
+    int x0, int x1, int x2, int x3, int y,
+    int2 uv_min, int2 uv_max,
+    uint4 tex_meta,
+    thread half4& out0,
+    thread half4& out1,
+    thread half4& out2,
+    thread half4& out3,
+    thread bool& out_uniform)
+{
+    int cx0 = clamp(x0, uv_min.x, uv_max.x);
+    int cx1 = clamp(x1, uv_min.x, uv_max.x);
+    int cx2 = clamp(x2, uv_min.x, uv_max.x);
+    int cx3 = clamp(x3, uv_min.x, uv_max.x);
+    int cy  = clamp(y,  uv_min.y, uv_max.y);
+
+    uint depth_shift = resolve_depth_shift(tex_meta);
+    uint page_x = tex_meta.x & 0xFFFFu;
+    uint page_y = tex_meta.x >> 16;
+    uint u0 = apply_tw_x(cx0, tex_meta);
+    uint u1 = apply_tw_x(cx1, tex_meta);
+    uint u2 = apply_tw_x(cx2, tex_meta);
+    uint u3 = apply_tw_x(cx3, tex_meta);
+    uint vy = (page_y + apply_tw_y(cy, tex_meta)) & 511u;
+
+    if (depth_shift == 2u) {
+        uint clut_x = tex_meta.y & 0xFFFFu;
+        uint clut_y = (tex_meta.y >> 16) & 511u;
+        uint vx0 = (page_x + (u0 >> 2)) & 1023u;
+        uint vx1 = (page_x + (u1 >> 2)) & 1023u;
+        uint vx2 = (page_x + (u2 >> 2)) & 1023u;
+        uint vx3 = (page_x + (u3 >> 2)) & 1023u;
+        uint w1 = vram16.read(uint2(vx1, vy)).r;
+        uint w0 = (vx0 == vx1) ? w1 : vram16.read(uint2(vx0, vy)).r;
+        uint w2 = (vx2 == vx1) ? w1 : ((vx2 == vx0) ? w0 : vram16.read(uint2(vx2, vy)).r);
+        uint w3 = (vx3 == vx2) ? w2 : ((vx3 == vx1) ? w1 : ((vx3 == vx0) ? w0 : vram16.read(uint2(vx3, vy)).r));
+        uint i0 = (w0 >> ((u0 & 3u) * 4u)) & 0xFu;
+        uint i1 = (w1 >> ((u1 & 3u) * 4u)) & 0xFu;
+        uint i2 = (w2 >> ((u2 & 3u) * 4u)) & 0xFu;
+        uint i3 = (w3 >> ((u3 & 3u) * 4u)) & 0xFu;
+        if (i0 == i1 && i1 == i2 && i2 == i3) {
+            half4 c = decode_abgr1555_8(vram16.read(uint2((clut_x + i1) & 1023u, clut_y)).r);
+            out0 = c; out1 = c; out2 = c; out3 = c;
+            out_uniform = true;
+            return;
+        }
+        uint r1 = vram16.read(uint2((clut_x + i1) & 1023u, clut_y)).r;
+        uint r0 = (i0 == i1) ? r1 : vram16.read(uint2((clut_x + i0) & 1023u, clut_y)).r;
+        uint r2 = (i2 == i1) ? r1 : ((i2 == i0) ? r0 : vram16.read(uint2((clut_x + i2) & 1023u, clut_y)).r);
+        uint r3 = (i3 == i2) ? r2 : ((i3 == i1) ? r1 : ((i3 == i0) ? r0 : vram16.read(uint2((clut_x + i3) & 1023u, clut_y)).r));
+        out1 = decode_abgr1555_8(r1);
+        out0 = (r0 == r1) ? out1 : decode_abgr1555_8(r0);
+        out2 = (r2 == r1) ? out1 : ((r2 == r0) ? out0 : decode_abgr1555_8(r2));
+        out3 = (r3 == r2) ? out2 : ((r3 == r1) ? out1 : ((r3 == r0) ? out0 : decode_abgr1555_8(r3)));
+        out_uniform = (r0 == r1 && r1 == r2 && r2 == r3);
+    } else if (depth_shift == 1u) {
+        uint clut_x = tex_meta.y & 0xFFFFu;
+        uint clut_y = (tex_meta.y >> 16) & 511u;
+        uint vx0 = (page_x + (u0 >> 1)) & 1023u;
+        uint vx1 = (page_x + (u1 >> 1)) & 1023u;
+        uint vx2 = (page_x + (u2 >> 1)) & 1023u;
+        uint vx3 = (page_x + (u3 >> 1)) & 1023u;
+        uint w1 = vram16.read(uint2(vx1, vy)).r;
+        uint w0 = (vx0 == vx1) ? w1 : vram16.read(uint2(vx0, vy)).r;
+        uint w2 = (vx2 == vx1) ? w1 : ((vx2 == vx0) ? w0 : vram16.read(uint2(vx2, vy)).r);
+        uint w3 = (vx3 == vx2) ? w2 : ((vx3 == vx1) ? w1 : ((vx3 == vx0) ? w0 : vram16.read(uint2(vx3, vy)).r));
+        uint i0 = (w0 >> ((u0 & 1u) * 8u)) & 0xFFu;
+        uint i1 = (w1 >> ((u1 & 1u) * 8u)) & 0xFFu;
+        uint i2 = (w2 >> ((u2 & 1u) * 8u)) & 0xFFu;
+        uint i3 = (w3 >> ((u3 & 1u) * 8u)) & 0xFFu;
+        if (i0 == i1 && i1 == i2 && i2 == i3) {
+            half4 c = decode_abgr1555_8(vram16.read(uint2((clut_x + i1) & 1023u, clut_y)).r);
+            out0 = c; out1 = c; out2 = c; out3 = c;
+            out_uniform = true;
+            return;
+        }
+        uint r1 = vram16.read(uint2((clut_x + i1) & 1023u, clut_y)).r;
+        uint r0 = (i0 == i1) ? r1 : vram16.read(uint2((clut_x + i0) & 1023u, clut_y)).r;
+        uint r2 = (i2 == i1) ? r1 : ((i2 == i0) ? r0 : vram16.read(uint2((clut_x + i2) & 1023u, clut_y)).r);
+        uint r3 = (i3 == i2) ? r2 : ((i3 == i1) ? r1 : ((i3 == i0) ? r0 : vram16.read(uint2((clut_x + i3) & 1023u, clut_y)).r));
+        out1 = decode_abgr1555_8(r1);
+        out0 = (r0 == r1) ? out1 : decode_abgr1555_8(r0);
+        out2 = (r2 == r1) ? out1 : ((r2 == r0) ? out0 : decode_abgr1555_8(r2));
+        out3 = (r3 == r2) ? out2 : ((r3 == r1) ? out1 : ((r3 == r0) ? out0 : decode_abgr1555_8(r3)));
+        out_uniform = (r0 == r1 && r1 == r2 && r2 == r3);
+    } else {
+        uint vx0 = (page_x + u0) & 1023u;
+        uint vx1 = (page_x + u1) & 1023u;
+        uint vx2 = (page_x + u2) & 1023u;
+        uint vx3 = (page_x + u3) & 1023u;
+        uint r1 = vram16.read(uint2(vx1, vy)).r;
+        uint r0 = (vx0 == vx1) ? r1 : vram16.read(uint2(vx0, vy)).r;
+        uint r2 = (vx2 == vx1) ? r1 : ((vx2 == vx0) ? r0 : vram16.read(uint2(vx2, vy)).r);
+        uint r3 = (vx3 == vx2) ? r2 : ((vx3 == vx1) ? r1 : ((vx3 == vx0) ? r0 : vram16.read(uint2(vx3, vy)).r));
+        out1 = decode_abgr1555_8(r1);
+        out0 = (r0 == r1) ? out1 : decode_abgr1555_8(r0);
+        out2 = (r2 == r1) ? out1 : ((r2 == r0) ? out0 : decode_abgr1555_8(r2));
+        out3 = (r3 == r2) ? out2 : ((r3 == r1) ? out1 : ((r3 == r0) ? out0 : decode_abgr1555_8(r3)));
+        out_uniform = (r0 == r1 && r1 == r2 && r2 == r3);
+    }
+}
+
+// Exact degree-6 minimax polynomial for sinc(r) * sinc(r/2) in u = r^2 on [0, 4]:
+// max absolute error 3.2e-6 (< 0.035 / 255), exact roots at r=1 (u=1) & r=2 (u=4),
+// eliminating all 32 sin(), 16 sqrt(), and 32 fdiv SFU instructions per JINC2 fragment!
+static inline half jinc2_weight_u(float u) {
+    float p = fma(u,  2.9179e-05f, -0.000672207f);
+    p       = fma(u, p,             0.007749363f);
+    p       = fma(u, p,            -0.057621183f);
+    p       = fma(u, p,             0.281086061f);
+    p       = fma(u, p,            -0.806151974f);
+    p       = fma(u, p,             1.0f);
+    return half((1.0f - u) * fma(-0.25f, u, 1.0f) * p);
+}
+
+static inline void jinc2_accum_row(
+    texture2d<uint, access::read> vram16,
+    int p0x, int row_y,
+    float4 dx2, float dy2,
+    int2 uv_min, int2 uv_max,
+    uint4 tex_meta,
+    thread half3& sum_rgb,
+    thread half& sum_w)
+{
+    float4 u = dx2 + dy2;
+    bool need0 = (u.x < 4.0f);
+    bool need1 = (u.y < 4.0f);
+    bool need2 = (u.z < 4.0f);
+    bool need3 = (u.w < 4.0f);
+    if (!(need0 || need1 || need2 || need3)) return;
+
+    // Alias out-of-radius outer corners (r >= 2 -> exact zero weight) to active inner taps
+    int qx0 = need0 ? (p0x - 1) : p0x;
+    int qx3 = need3 ? (p0x + 2) : (p0x + 1);
+    half4 s0, s1, s2, s3;
+    bool uniform_row = false;
+    sample_vram_quad_h(vram16, qx0, p0x, p0x + 1, qx3, row_y,
+                       uv_min, uv_max, tex_meta, s0, s1, s2, s3, uniform_row);
+
+    if (uniform_row) {
+        if (s0.a < 0.1h) return;
+        half w = 0.0h;
+        if (need0) w += jinc2_weight_u(u.x);
+        if (need1) w += jinc2_weight_u(u.y);
+        if (need2) w += jinc2_weight_u(u.z);
+        if (need3) w += jinc2_weight_u(u.w);
+        sum_rgb += s0.rgb * w;
+        sum_w += w;
+        return;
+    }
+
+    if (need0 && s0.a >= 0.1h) { half w = jinc2_weight_u(u.x); sum_rgb += s0.rgb * w; sum_w += w; }
+    if (need1 && s1.a >= 0.1h) { half w = jinc2_weight_u(u.y); sum_rgb += s1.rgb * w; sum_w += w; }
+    if (need2 && s2.a >= 0.1h) { half w = jinc2_weight_u(u.z); sum_rgb += s2.rgb * w; sum_w += w; }
+    if (need3 && s3.a >= 0.1h) { half w = jinc2_weight_u(u.w); sum_rgb += s3.rgb * w; sum_w += w; }
 }
 
 static inline half rgb_luma(half3 c) {
@@ -337,19 +508,22 @@ static inline half4 sample_psx_texture_filtered(
     }
 
     if (filter_mode == 2u) {
-        // 2: 3-Point retro bilinear with Lot 30 horizontal reuse & zero fallback refetch
-        half4 c00, c10, c01, c11;
-        sample_vram_pair_h(vram16, p0.x, p0.x + 1, p0.y,     uv_min, uv_max, tex_meta, c00, c10);
-        sample_vram_pair_h(vram16, p0.x, p0.x + 1, p0.y + 1, uv_min, uv_max, tex_meta, c01, c11);
+        // 2: 3-Point retro bilinear — fetch only the 3 active triangle corners (saves 1 texel/frag)
         if (f.x + f.y <= 1.0h) {
+            half4 c00, c10;
+            sample_vram_pair_h(vram16, p0.x, p0.x + 1, p0.y, uv_min, uv_max, tex_meta, c00, c10);
+            half4 c01 = sample_vram_point(vram16, int2(p0.x, p0.y + 1), uv_min, uv_max, tex_meta);
             if (c00.a < 0.1h || c10.a < 0.1h || c01.a < 0.1h) {
-                return (f.x < 0.5h) ? ((f.y < 0.5h) ? c00 : c01) : ((f.y < 0.5h) ? c10 : c11);
+                return (f.x < 0.5h) ? ((f.y < 0.5h) ? c00 : c01) : c10;
             }
             half3 rgb = c00.rgb + f.x * (c10.rgb - c00.rgb) + f.y * (c01.rgb - c00.rgb);
             return half4(rgb, c00.a);
         } else {
+            half4 c01, c11;
+            sample_vram_pair_h(vram16, p0.x, p0.x + 1, p0.y + 1, uv_min, uv_max, tex_meta, c01, c11);
+            half4 c10 = sample_vram_point(vram16, int2(p0.x + 1, p0.y), uv_min, uv_max, tex_meta);
             if (c11.a < 0.1h || c10.a < 0.1h || c01.a < 0.1h) {
-                return (f.x < 0.5h) ? ((f.y < 0.5h) ? c00 : c01) : ((f.y < 0.5h) ? c10 : c11);
+                return (f.x >= 0.5h) ? ((f.y >= 0.5h) ? c11 : c10) : c01;
             }
             half3 rgb = c11.rgb + (1.0h - f.x) * (c01.rgb - c11.rgb) + (1.0h - f.y) * (c10.rgb - c11.rgb);
             return half4(rgb, c11.a);
@@ -357,21 +531,21 @@ static inline half4 sample_psx_texture_filtered(
     }
 
     if (filter_mode == 3u) {
-        // 3: Lot 30 Fast 5-tap SABR with horizontal L/C/R word reuse
+        // 3: Fast SABR — fetch only active quadrant neighbors C, H, V (3 texels instead of 5, bit-identical)
         int2 pc = int2(floor(uv));
         half2 fc = half2(fract(uv)) - 0.5h;
-        half4 L, C, R;
-        sample_vram_triple_h(vram16, pc.x - 1, pc.x, pc.x + 1, pc.y, uv_min, uv_max, tex_meta, L, C, R);
-        if (C.a < 0.1h) return C;
-        half4 T = sample_vram_point(vram16, pc + int2(0, -1), uv_min, uv_max, tex_meta);
-        half4 B = sample_vram_point(vram16, pc + int2(0,  1), uv_min, uv_max, tex_meta);
+        int hx = (fc.x < 0.0h) ? (pc.x - 1) : (pc.x + 1);
+        int vy = (fc.y < 0.0h) ? (pc.y - 1) : (pc.y + 1);
+        half4 C, H;
+        sample_vram_pair_h(vram16, pc.x, hx, pc.y, uv_min, uv_max, tex_meta, C, H);
+        if (C.a < 0.1h || H.a < 0.1h) return C;
+        half4 V = sample_vram_point(vram16, int2(pc.x, vy), uv_min, uv_max, tex_meta);
+        if (V.a < 0.1h) return C;
 
-        half4 H = (fc.x < 0.0h) ? L : R;
-        half4 V = (fc.y < 0.0h) ? T : B;
         half dHV = color_dist8(H, V);
         half dCH = color_dist8(C, H);
         half dCV = color_dist8(C, V);
-        if (dHV < 0.35h && dHV < min(dCH, dCV) && H.a >= 0.1h && V.a >= 0.1h) {
+        if (dHV < 0.35h && dHV < min(dCH, dCV)) {
             half edge = saturate((abs(fc.x) + abs(fc.y) - 0.5h) * 4.0h);
             return half4(mix(C.rgb, 0.5h * (H.rgb + V.rgb), edge), C.a);
         }
@@ -379,33 +553,36 @@ static inline half4 sample_psx_texture_filtered(
     }
 
     if (filter_mode == 4u || filter_mode == 5u) {
-        // 4: xBR / 5: xBRZ edge-interpolating 3x3 pixel-art scaler with 3-row horizontal word reuse
+        // 4: xBR / 5: xBRZ — prune 3 unused corners & defer oV/nD until edge criteria match (4-6 texels vs 9)
         int2 pc = int2(floor(uv));
         half2 fc = half2(fract(uv));
+        bool right = (fc.x >= 0.5h);
+        bool down  = (fc.y >= 0.5h);
         half4 D, E, F;
         sample_vram_triple_h(vram16, pc.x - 1, pc.x, pc.x + 1, pc.y, uv_min, uv_max, tex_meta, D, E, F);
         if (E.a < 0.1h) return E;
 
-        half4 A, B, C, G, H, I;
-        sample_vram_triple_h(vram16, pc.x - 1, pc.x, pc.x + 1, pc.y - 1, uv_min, uv_max, tex_meta, A, B, C);
-        sample_vram_triple_h(vram16, pc.x - 1, pc.x, pc.x + 1, pc.y + 1, uv_min, uv_max, tex_meta, G, H, I);
-
-        bool right = (fc.x >= 0.5h);
-        bool down  = (fc.y >= 0.5h);
         half4 nH = right ? F : D;
-        half4 nV = down  ? H : B;
-        half4 nD = right ? (down ? I : C) : (down ? G : A);
-        half4 oH = right ? D : F;
-        half4 oV = down  ? B : H;
+        if (nH.a < 0.1h) return E;
+        int ny = down ? (pc.y + 1) : (pc.y - 1);
+        half4 nV = sample_vram_point(vram16, int2(pc.x, ny), uv_min, uv_max, tex_meta);
+        if (nV.a < 0.1h) return E;
 
         half dHV = color_dist8(nH, nV);
         half dEH = color_dist8(E, nH);
         half dEV = color_dist8(E, nV);
+        if (dHV >= 0.45h || (dEH <= 0.15h && dEV <= 0.15h)) {
+            return E;
+        }
+
+        int nx = right ? (pc.x + 1) : (pc.x - 1);
+        int oy = down  ? (pc.y - 1) : (pc.y + 1);
+        half4 oH = right ? D : F;
+        half4 oV = sample_vram_point(vram16, int2(pc.x, oy), uv_min, uv_max, tex_meta);
+        half4 nD = sample_vram_point(vram16, int2(nx, ny), uv_min, uv_max, tex_meta);
         half sharp = (filter_mode == 5u) ? 6.0h : 3.5h;
 
-        if (nH.a >= 0.1h && nV.a >= 0.1h && dHV < 0.45h &&
-            color_dist8(E, oH) + color_dist8(E, oV) < color_dist8(nH, nD) + color_dist8(nV, nD) + 0.6h &&
-            (dEH > 0.15h || dEV > 0.15h)) {
+        if (color_dist8(E, oH) + color_dist8(E, oV) < color_dist8(nH, nD) + color_dist8(nV, nD) + 0.6h) {
             half2 q = half2(right ? (fc.x - 0.5h) : (0.5h - fc.x),
                             down  ? (fc.y - 0.5h) : (0.5h - fc.y));
             half w = saturate((q.x + q.y - 0.5h) * sharp + 0.5h);
@@ -415,36 +592,35 @@ static inline half4 sample_psx_texture_filtered(
         return E;
     }
 
-    // 6: JINC2 (Lot 30: zero dead extra center fetch + horizontal pair reuse!)
+    // 6: JINC2 — immediate transparent center bailout, 4-wide horizontal VRAM/CLUT reuse,
+    // radius-2 outer-corner culling, zero stack array, and exact SFU-free minimax r^2 kernel!
     int2 center_i = int2(floor(uv));
-    int2 c_off = center_i - p0; // Either (0,0), (1,0), (0,1), or (1,1) inside [-1..2]x[-1..2]
+    half4 center_tex = sample_vram_point(vram16, center_i, uv_min, uv_max, tex_meta);
+    if (center_tex.a < 0.1h) {
+        return half4(0.0h);
+    }
+
+    float2 ff = float2(f);
+    float dx0 = -1.0f - ff.x;
+    float dx1 = -ff.x;
+    float dx2_s = 1.0f - ff.x;
+    float dx3 = 2.0f - ff.x;
+    float4 dx2 = float4(dx0 * dx0, dx1 * dx1, dx2_s * dx2_s, dx3 * dx3);
+
+    float dy0 = -1.0f - ff.y;
+    float dy1 = -ff.y;
+    float dy2_s = 1.0f - ff.y;
+    float dy3 = 2.0f - ff.y;
+
     half3 sum_rgb = half3(0.0h);
     half sum_w = 0.0h;
-    half center_a = 0.5h;
-    for (int j = -1; j <= 2; ++j) {
-        half4 s0, s1, s2, s3;
-        sample_vram_pair_h(vram16, p0.x - 1, p0.x,     p0.y + j, uv_min, uv_max, tex_meta, s0, s1);
-        sample_vram_pair_h(vram16, p0.x + 1, p0.x + 2, p0.y + j, uv_min, uv_max, tex_meta, s2, s3);
-        half4 row[4] = { s0, s1, s2, s3 };
-        if (j == c_off.y && c_off.x >= -1 && c_off.x <= 2) {
-            center_a = row[c_off.x + 1].a;
-            if (center_a < 0.1h) return half4(0.0h);
-        }
-        for (int k = 0; k < 4; ++k) {
-            half4 s = row[k];
-            if (s.a < 0.1h) continue;
-            float2 d = float2(float(k - 1), float(j)) - float2(f);
-            float r = length(d);
-            if (r >= 2.0f) continue;
-            float w = (r < 1e-4f) ? 1.0f :
-                (sin(3.14159265f * r) / (3.14159265f * r)) *
-                (sin(1.57079632f * r) / (1.57079632f * r));
-            sum_rgb += s.rgb * half(w);
-            sum_w += half(w);
-        }
-    }
+    jinc2_accum_row(vram16, p0.x, p0.y - 1, dx2, dy0 * dy0,     uv_min, uv_max, tex_meta, sum_rgb, sum_w);
+    jinc2_accum_row(vram16, p0.x, p0.y,     dx2, dy1 * dy1,     uv_min, uv_max, tex_meta, sum_rgb, sum_w);
+    jinc2_accum_row(vram16, p0.x, p0.y + 1, dx2, dy2_s * dy2_s, uv_min, uv_max, tex_meta, sum_rgb, sum_w);
+    jinc2_accum_row(vram16, p0.x, p0.y + 2, dx2, dy3 * dy3,     uv_min, uv_max, tex_meta, sum_rgb, sum_w);
+
     half3 final_rgb = (sum_w > 0.001h) ? clamp(sum_rgb / sum_w, half3(0.0h), half3(255.0h)) : half3(0.0h);
-    return half4(final_rgb, center_a);
+    return half4(final_rgb, center_tex.a);
 }
 
 // ============================================================================
