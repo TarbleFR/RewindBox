@@ -424,6 +424,7 @@ struct MetalVramSurface {
 struct TexClassCacheEntry {
     uint64_t key = 0;
     uint32_t tileVerHash = 0;
+    uint32_t twPacked = 0;
     uint8_t flags = kTexAllFlags;
     bool valid = false;
 };
@@ -2323,13 +2324,11 @@ static uint8_t ClassifySampledTexels(uint16_t pageX, uint16_t pageY,
         if ((clutFlags & (clutFlags - 1u)) == 0u) return clutFlags;
     }
 
-    // Only scan exact texels when no texture-window wrapping complicates bounds.
-    // Every texture filter in psx_vram_raster.metal clamps strictly inside [minU..maxU, minV..maxV],
-    // so scanning exact [minU..maxU, minV..maxV] never misses a sampled texel and avoids picking up
-    // adjacent 0x0000 atlas gutter pixels under Bilinear/SABR/xBR/JINC2 (unlocking Early-Z HSR!).
+    // Every texture filter in psx_vram_raster.metal clamps strictly inside [minU..maxU, minV..maxV]
+    // before applying GP0(E2h) texture-window masking, so scanning exact post-window texels never
+    // misses a sampled texel and unlocks Early-Z / HSR even on texture-windowed repeating layers!
     (void)filtered;
     const bool twNoop = (gMtl.twMaskX == 0xFF && gMtl.twMaskY == 0xFF && gMtl.twOrX == 0 && gMtl.twOrY == 0);
-    if (!twNoop) return clutFlags;
 
     const int u0 = std::clamp<int>(minU, 0, 255);
     const int v0 = std::clamp<int>(minV, 0, 255);
@@ -2338,7 +2337,53 @@ static uint8_t ClassifySampledTexels(uint16_t pageX, uint16_t pageY,
     const uint32_t area = uint32_t(u1 - u0 + 1) * uint32_t(v1 - v0 + 1);
     if (area == 0u || area > 65536u) return clutFlags;
 
-    // 512-entry direct-mapped cache validated by O(1) page + CLUT-row version hash
+    const uint32_t twPacked = twNoop
+        ? 0x0000FFFFu
+        : (uint32_t(gMtl.twMaskX) |
+           (uint32_t(gMtl.twMaskY) << 8) |
+           (uint32_t(gMtl.twOrX) << 16) |
+           (uint32_t(gMtl.twOrY) << 24));
+
+    uint32_t verU0 = uint32_t(u0), verU1 = uint32_t(u1);
+    uint32_t verV0 = uint32_t(v0), verV1 = uint32_t(v1);
+    uint8_t uniqU[256];
+    uint8_t uniqV[256];
+    uint32_t nUniqU = 0u, nUniqV = 0u;
+    if (!twNoop) {
+        uint64_t uBits[4] = {};
+        for (int u = u0; u <= u1; ++u) {
+            const uint32_t eu = (uint32_t(u) & gMtl.twMaskX) | gMtl.twOrX;
+            uBits[eu >> 6] |= (1ull << (eu & 63u));
+        }
+        for (uint32_t w = 0u; w < 4u; ++w) {
+            uint64_t bits = uBits[w];
+            while (bits) {
+                const uint32_t b = (uint32_t)__builtin_ctzll(bits);
+                bits &= (bits - 1ull);
+                uniqU[nUniqU++] = uint8_t((w << 6) | b);
+            }
+        }
+        uint64_t vBits[4] = {};
+        for (int v = v0; v <= v1; ++v) {
+            const uint32_t ev = (uint32_t(v) & gMtl.twMaskY) | gMtl.twOrY;
+            vBits[ev >> 6] |= (1ull << (ev & 63u));
+        }
+        for (uint32_t w = 0u; w < 4u; ++w) {
+            uint64_t bits = vBits[w];
+            while (bits) {
+                const uint32_t b = (uint32_t)__builtin_ctzll(bits);
+                bits &= (bits - 1ull);
+                uniqV[nUniqV++] = uint8_t((w << 6) | b);
+            }
+        }
+        if (nUniqU == 0u || nUniqV == 0u) return clutFlags;
+        verU0 = uniqU[0];
+        verU1 = uniqU[nUniqU - 1u];
+        verV0 = uniqV[0];
+        verV1 = uniqV[nUniqV - 1u];
+    }
+
+    // 512-entry direct-mapped cache validated by O(1) page + CLUT-row version hash + exact twPacked
     const uint64_t key =
         (uint64_t(pageX & 1023u)) |
         (uint64_t(pageY & 511u) << 10) |
@@ -2349,22 +2394,62 @@ static uint8_t ClassifySampledTexels(uint16_t pageX, uint16_t pageY,
         (uint64_t(depthShift & 3u) << 51) |
         (uint64_t(((clutX >> 4) ^ (clutY << 2)) & 0x7FFu) << 53);
     const uint32_t verHash = HashSampledVramVersions(
-        pageX, pageY, clutY, uint32_t(u0), uint32_t(v0), uint32_t(u1), uint32_t(v1), depthShift);
-    const uint32_t slot = uint32_t((key ^ (key >> 19) ^ (key >> 37)) & (kTexClassCacheSize - 1u));
+        pageX, pageY, clutY, verU0, verV0, verU1, verV1, depthShift);
+    const uint32_t slot = uint32_t((key ^ (key >> 19) ^ (key >> 37) ^ (uint64_t(twPacked) * 2654435761ull)) & (kTexClassCacheSize - 1u));
     TexClassCacheEntry& ce = gMtl.texClassCache[slot];
-    if (ce.valid && ce.key == key && ce.tileVerHash == verHash) {
+    if (ce.valid && ce.key == key && ce.tileVerHash == verHash && ce.twPacked == twPacked) {
         return ce.flags;
     }
 
     const uint64_t clsT0 = NowUptimeNs();
     uint8_t flags = 0;
     const uint16_t* clutRow = shadow + (clutY & 511u) * kVramW;
-    if (depthShift == 2u) {
-        for (int v = v0; v <= v1 && flags != clutFlags; ++v) {
-            const uint16_t* row = shadow + ((pageY + uint32_t(v)) & 511u) * kVramW;
-            for (int u = u0; u <= u1; ++u) {
-                const uint16_t word = row[(pageX + (uint32_t(u) >> 2)) & 1023u];
-                const uint32_t idx = (word >> ((uint32_t(u) & 3u) * 4u)) & 0xFu;
+    if (twNoop) {
+        if (depthShift == 2u) {
+            for (int v = v0; v <= v1 && flags != clutFlags; ++v) {
+                const uint16_t* row = shadow + ((pageY + uint32_t(v)) & 511u) * kVramW;
+                for (int u = u0; u <= u1; ++u) {
+                    const uint16_t word = row[(pageX + (uint32_t(u) >> 2)) & 1023u];
+                    const uint32_t idx = (word >> ((uint32_t(u) & 3u) * 4u)) & 0xFu;
+                    const uint16_t px = clutRow[(clutX + idx) & 1023u];
+                    if (px == 0) flags |= kTexHasZero;
+                    else if (px & 0x8000u) flags |= kTexHasStp1;
+                    else flags |= kTexHasStp0;
+                    if (flags == clutFlags) break;
+                }
+            }
+        } else if (depthShift == 1u) {
+            for (int v = v0; v <= v1 && flags != clutFlags; ++v) {
+                const uint16_t* row = shadow + ((pageY + uint32_t(v)) & 511u) * kVramW;
+                for (int u = u0; u <= u1; ++u) {
+                    const uint16_t word = row[(pageX + (uint32_t(u) >> 1)) & 1023u];
+                    const uint32_t idx = (word >> ((uint32_t(u) & 1u) * 8u)) & 0xFFu;
+                    const uint16_t px = clutRow[(clutX + idx) & 1023u];
+                    if (px == 0) flags |= kTexHasZero;
+                    else if (px & 0x8000u) flags |= kTexHasStp1;
+                    else flags |= kTexHasStp0;
+                    if (flags == clutFlags) break;
+                }
+            }
+        } else {
+            for (int v = v0; v <= v1 && flags != clutFlags; ++v) {
+                const uint16_t* row = shadow + ((pageY + uint32_t(v)) & 511u) * kVramW;
+                for (int u = u0; u <= u1; ++u) {
+                    const uint16_t px = row[(pageX + uint32_t(u)) & 1023u];
+                    if (px == 0) flags |= kTexHasZero;
+                    else if (px & 0x8000u) flags |= kTexHasStp1;
+                    else flags |= kTexHasStp0;
+                    if (flags == clutFlags) break;
+                }
+            }
+        }
+    } else if (depthShift == 2u) {
+        for (uint32_t iv = 0u; iv < nUniqV && flags != clutFlags; ++iv) {
+            const uint16_t* row = shadow + ((pageY + uint32_t(uniqV[iv])) & 511u) * kVramW;
+            for (uint32_t iu = 0u; iu < nUniqU; ++iu) {
+                const uint32_t eu = uniqU[iu];
+                const uint16_t word = row[(pageX + (eu >> 2)) & 1023u];
+                const uint32_t idx = (word >> ((eu & 3u) * 4u)) & 0xFu;
                 const uint16_t px = clutRow[(clutX + idx) & 1023u];
                 if (px == 0) flags |= kTexHasZero;
                 else if (px & 0x8000u) flags |= kTexHasStp1;
@@ -2373,11 +2458,12 @@ static uint8_t ClassifySampledTexels(uint16_t pageX, uint16_t pageY,
             }
         }
     } else if (depthShift == 1u) {
-        for (int v = v0; v <= v1 && flags != clutFlags; ++v) {
-            const uint16_t* row = shadow + ((pageY + uint32_t(v)) & 511u) * kVramW;
-            for (int u = u0; u <= u1; ++u) {
-                const uint16_t word = row[(pageX + (uint32_t(u) >> 1)) & 1023u];
-                const uint32_t idx = (word >> ((uint32_t(u) & 1u) * 8u)) & 0xFFu;
+        for (uint32_t iv = 0u; iv < nUniqV && flags != clutFlags; ++iv) {
+            const uint16_t* row = shadow + ((pageY + uint32_t(uniqV[iv])) & 511u) * kVramW;
+            for (uint32_t iu = 0u; iu < nUniqU; ++iu) {
+                const uint32_t eu = uniqU[iu];
+                const uint16_t word = row[(pageX + (eu >> 1)) & 1023u];
+                const uint32_t idx = (word >> ((eu & 1u) * 8u)) & 0xFFu;
                 const uint16_t px = clutRow[(clutX + idx) & 1023u];
                 if (px == 0) flags |= kTexHasZero;
                 else if (px & 0x8000u) flags |= kTexHasStp1;
@@ -2386,10 +2472,10 @@ static uint8_t ClassifySampledTexels(uint16_t pageX, uint16_t pageY,
             }
         }
     } else {
-        for (int v = v0; v <= v1 && flags != clutFlags; ++v) {
-            const uint16_t* row = shadow + ((pageY + uint32_t(v)) & 511u) * kVramW;
-            for (int u = u0; u <= u1; ++u) {
-                const uint16_t px = row[(pageX + uint32_t(u)) & 1023u];
+        for (uint32_t iv = 0u; iv < nUniqV && flags != clutFlags; ++iv) {
+            const uint16_t* row = shadow + ((pageY + uint32_t(uniqV[iv])) & 511u) * kVramW;
+            for (uint32_t iu = 0u; iu < nUniqU; ++iu) {
+                const uint16_t px = row[(pageX + uint32_t(uniqU[iu])) & 1023u];
                 if (px == 0) flags |= kTexHasZero;
                 else if (px & 0x8000u) flags |= kTexHasStp1;
                 else flags |= kTexHasStp0;
@@ -2400,6 +2486,7 @@ static uint8_t ClassifySampledTexels(uint16_t pageX, uint16_t pageY,
 
     ce.key = key;
     ce.tileVerHash = verHash;
+    ce.twPacked = twPacked;
     ce.flags = flags;
     ce.valid = true;
     gMtl.winTexClassNs += (NowUptimeNs() - clsT0);
@@ -3200,6 +3287,47 @@ static void AppendPrimitive(
     const bool textured = (texBlendMode != 0u);
     bool semiTrans = (blendMode >= 0);
 
+    // Exact per-axis exclusive UV endpoint tightening for planar axis-aligned 2D quads:
+    // Beetle's gpu_polygon_sub.c only decrements max_u/max_v when BOTH axes are 1:1 (may_be_2d).
+    // On 1D-scaled 2D strips (e.g. FFIV separable mosaic transitions where one axis is 1:1 and the
+    // other is stretched/shrunk), the 1:1 axis keeps its exclusive right/bottom UV endpoint (+1),
+    // causing FindSurfaceContainingRect to miss and spilling 1 phantom pixel into adjacent dirty
+    // strips/buffers (63-75 redundant full-surface render passes & 510ms stall!). Tighten each axis
+    // independently ONLY when all 6 vertices form a planar axis-aligned rectangle whose vertex UVs
+    // match the [min, max] box and whose screen extent on that axis equals (max - min) exactly.
+    if (textured && !isVramUpload && vcount == 6u && primType == 0u && (maxU > minU || maxV > minV)) {
+        float qMinX = verts[0].pos.x, qMaxX = verts[0].pos.x;
+        float qMinY = verts[0].pos.y, qMaxY = verts[0].pos.y;
+        for (uint32_t i = 1u; i < 6u; ++i) {
+            qMinX = std::min(qMinX, verts[i].pos.x);
+            qMaxX = std::max(qMaxX, verts[i].pos.x);
+            qMinY = std::min(qMinY, verts[i].pos.y);
+            qMaxY = std::max(qMaxY, verts[i].pos.y);
+        }
+        bool axisAlignedQuad = (qMaxX > qMinX + 0.5f) && (qMaxY > qMinY + 0.5f);
+        const float fMinU = float(minU), fMaxU = float(maxU);
+        const float fMinV = float(minV), fMaxV = float(maxV);
+        const float refW = verts[0].pos.w;
+        for (uint32_t i = 0u; i < 6u && axisAlignedQuad; ++i) {
+            const bool onX = (std::fabs(verts[i].pos.x - qMinX) < 0.01f) || (std::fabs(verts[i].pos.x - qMaxX) < 0.01f);
+            const bool onY = (std::fabs(verts[i].pos.y - qMinY) < 0.01f) || (std::fabs(verts[i].pos.y - qMaxY) < 0.01f);
+            const bool onU = (std::fabs(verts[i].uv.x - fMinU) < 0.01f) || (std::fabs(verts[i].uv.x - fMaxU) < 0.01f);
+            const bool onV = (std::fabs(verts[i].uv.y - fMinV) < 0.01f) || (std::fabs(verts[i].uv.y - fMaxV) < 0.01f);
+            const bool flatW = (std::fabs(verts[i].pos.w - refW) < 0.001f);
+            if (!onX || !onY || !onU || !onV || !flatW) {
+                axisAlignedQuad = false;
+            }
+        }
+        if (axisAlignedQuad) {
+            if (maxU > minU && std::fabs((qMaxX - qMinX) - float(maxU - minU)) < 0.01f) {
+                maxU = uint16_t(maxU - 1u);
+            }
+            if (maxV > minV && std::fabs((qMaxY - qMinY) - float(maxV - minV)) < 0.01f) {
+                maxV = uint16_t(maxV - 1u);
+            }
+        }
+    }
+
     // Lot 30: Provable no-op mask_test skip if surface mask bits are known zero!
     const bool effMaskTest = maskTest && !surf.maskKnownZero;
     if (setMask) {
@@ -3269,7 +3397,7 @@ static void AppendPrimitive(
         const uint32_t sw = std::max(1u, uint32_t(maxU - minU + 1));
         const uint32_t sh = std::max(1u, uint32_t(maxV - minV + 1));
         int candidate = FindSurfaceContainingRect(pageX + minU, pageY + minV, sw, sh);
-        if (candidate >= 0 && candidate != surfIdx) {
+        if (candidate >= 0 && candidate != surfIdx && !gMtl.surfaces[candidate].pendingClear) {
             fbSurfaceIdx = candidate;
             const auto& fs = gMtl.surfaces[candidate];
             fbSrcIs5551 = (fs.format == MTLPixelFormatA1BGR5Unorm);
@@ -3438,10 +3566,16 @@ static void AppendPrimitive(
 
     // Mark exact scissored written pixels & 16x16 blocks dirty in FBAtlas provenance
     if (!isVramUpload || effMaskTest) {
-        const int sx0 = std::max<int>(gMtl.clipX0, int(std::floor(pMinX)));
-        const int sy0 = std::max<int>(gMtl.clipY0, int(std::floor(pMinY)));
-        const int sx1 = std::min<int>(gMtl.clipX1 + 1, int(std::ceil(pMaxX)) + (primType == 1u ? 1 : 0));
-        const int sy1 = std::min<int>(gMtl.clipY1 + 1, int(std::ceil(pMaxY)) + (primType == 1u ? 1 : 0));
+        const float epsX = (pMaxX > pMinX + 1e-3f) ? 1e-4f : 0.0f;
+        const float epsY = (pMaxY > pMinY + 1e-3f) ? 1e-4f : 0.0f;
+        const int rawX0 = int(std::floor(pMinX + epsX));
+        const int rawY0 = int(std::floor(pMinY + epsY));
+        const int rawX1 = (pMaxX > pMinX + 1e-3f) ? std::max(rawX0 + 1, int(std::ceil(pMaxX - epsX))) : int(std::ceil(pMaxX));
+        const int rawY1 = (pMaxY > pMinY + 1e-3f) ? std::max(rawY0 + 1, int(std::ceil(pMaxY - epsY))) : int(std::ceil(pMaxY));
+        const int sx0 = std::max<int>(gMtl.clipX0, rawX0);
+        const int sy0 = std::max<int>(gMtl.clipY0, rawY0);
+        const int sx1 = std::min<int>(gMtl.clipX1 + 1, rawX1 + (primType == 1u ? 1 : 0));
+        const int sy1 = std::min<int>(gMtl.clipY1 + 1, rawY1 + (primType == 1u ? 1 : 0));
         if (sx1 > sx0 && sy1 > sy0) {
             MarkSurfaceDirtyRect(surf, uint32_t(sx0), uint32_t(sy0),
                                  uint32_t(sx1 - sx0), uint32_t(sy1 - sy0));
@@ -3451,7 +3585,7 @@ static void AppendPrimitive(
 
     // Coalesce consecutive compatible batches to slash draw calls on Apple Silicon!
     bool merged = false;
-    if (!gMtl.batches.empty() && !hdImg && fbSurfaceIdx < 0) {
+    if (!gMtl.batches.empty() && !hdImg) {
         auto& prev = gMtl.batches.back();
         if (prev.surfaceIndex == surfIdx &&
             prev.psoKey == psoKey &&
@@ -3462,7 +3596,7 @@ static void AppendPrimitive(
             prev.alphaTest == alphaTest &&
             prev.primitiveType == primType &&
             prev.hdImage == nullptr &&
-            prev.feedbackSurfaceIndex < 0 &&
+            prev.feedbackSurfaceIndex == fbSurfaceIdx &&
             prev.clipX0 == gMtl.clipX0 && prev.clipY0 == gMtl.clipY0 &&
             prev.clipX1 == gMtl.clipX1 && prev.clipY1 == gMtl.clipY1 &&
             (prev.firstVertex + prev.vertexCount) == gMtl.vertexRingCursor &&
