@@ -578,10 +578,14 @@ struct MetalRHIState {
     bool clutRowValid[512][64];
     TexClassCacheEntry texClassCache[kTexClassCacheSize];
 
-    // Per-frame draw batch queue + exact 16x16 VRAM read hazard bitmask
+    // Per-frame draw batch queue + 16x16 block bitmask + pixel-exact VRAM read rects for WAR
+    static constexpr uint32_t kMaxBatchReadRects = 128u;
     std::vector<MetalDrawBatch> batches;
     bool batchReadsVram = false;
     BlockMask batchReadBlocks{};
+    VramRect batchReadRects[kMaxBatchReadRects]{};
+    uint32_t batchReadRectCount = 0;
+    bool batchReadRectsOverflow = false;
     bool frameMutated = false;
     uint64_t surfaceTexGen = 1;
     std::atomic<uint64_t> presentConfigGen{1};
@@ -2319,16 +2323,20 @@ static uint8_t ClassifySampledTexels(uint16_t pageX, uint16_t pageY,
         if ((clutFlags & (clutFlags - 1u)) == 0u) return clutFlags;
     }
 
-    // Only scan exact texels when no texture-window wrapping complicates bounds and area <= 4096
+    // Only scan exact texels when no texture-window wrapping complicates bounds.
+    // Every texture filter in psx_vram_raster.metal clamps strictly inside [minU..maxU, minV..maxV],
+    // so scanning exact [minU..maxU, minV..maxV] never misses a sampled texel and avoids picking up
+    // adjacent 0x0000 atlas gutter pixels under Bilinear/SABR/xBR/JINC2 (unlocking Early-Z HSR!).
+    (void)filtered;
     const bool twNoop = (gMtl.twMaskX == 0xFF && gMtl.twMaskY == 0xFF && gMtl.twOrX == 0 && gMtl.twOrY == 0);
     if (!twNoop) return clutFlags;
 
-    const int u0 = std::max(0, int(minU) - (filtered ? 1 : 0));
-    const int v0 = std::max(0, int(minV) - (filtered ? 1 : 0));
-    const int u1 = std::min(255, int(maxU) + (filtered ? 1 : 0));
-    const int v1 = std::min(255, int(maxV) + (filtered ? 1 : 0));
+    const int u0 = std::clamp<int>(minU, 0, 255);
+    const int v0 = std::clamp<int>(minV, 0, 255);
+    const int u1 = std::clamp<int>(maxU, u0, 255);
+    const int v1 = std::clamp<int>(maxV, v0, 255);
     const uint32_t area = uint32_t(u1 - u0 + 1) * uint32_t(v1 - v0 + 1);
-    if (area == 0u || area > 4096u) return clutFlags;
+    if (area == 0u || area > 65536u) return clutFlags;
 
     // 512-entry direct-mapped cache validated by O(1) page + CLUT-row version hash
     const uint64_t key =
@@ -2352,7 +2360,7 @@ static uint8_t ClassifySampledTexels(uint16_t pageX, uint16_t pageY,
     uint8_t flags = 0;
     const uint16_t* clutRow = shadow + (clutY & 511u) * kVramW;
     if (depthShift == 2u) {
-        for (int v = v0; v <= v1 && flags != kTexAllFlags; ++v) {
+        for (int v = v0; v <= v1 && flags != clutFlags; ++v) {
             const uint16_t* row = shadow + ((pageY + uint32_t(v)) & 511u) * kVramW;
             for (int u = u0; u <= u1; ++u) {
                 const uint16_t word = row[(pageX + (uint32_t(u) >> 2)) & 1023u];
@@ -2361,11 +2369,11 @@ static uint8_t ClassifySampledTexels(uint16_t pageX, uint16_t pageY,
                 if (px == 0) flags |= kTexHasZero;
                 else if (px & 0x8000u) flags |= kTexHasStp1;
                 else flags |= kTexHasStp0;
-                if (flags == kTexAllFlags) break;
+                if (flags == clutFlags) break;
             }
         }
     } else if (depthShift == 1u) {
-        for (int v = v0; v <= v1 && flags != kTexAllFlags; ++v) {
+        for (int v = v0; v <= v1 && flags != clutFlags; ++v) {
             const uint16_t* row = shadow + ((pageY + uint32_t(v)) & 511u) * kVramW;
             for (int u = u0; u <= u1; ++u) {
                 const uint16_t word = row[(pageX + (uint32_t(u) >> 1)) & 1023u];
@@ -2374,18 +2382,18 @@ static uint8_t ClassifySampledTexels(uint16_t pageX, uint16_t pageY,
                 if (px == 0) flags |= kTexHasZero;
                 else if (px & 0x8000u) flags |= kTexHasStp1;
                 else flags |= kTexHasStp0;
-                if (flags == kTexAllFlags) break;
+                if (flags == clutFlags) break;
             }
         }
     } else {
-        for (int v = v0; v <= v1 && flags != kTexAllFlags; ++v) {
+        for (int v = v0; v <= v1 && flags != clutFlags; ++v) {
             const uint16_t* row = shadow + ((pageY + uint32_t(v)) & 511u) * kVramW;
             for (int u = u0; u <= u1; ++u) {
                 const uint16_t px = row[(pageX + uint32_t(u)) & 1023u];
                 if (px == 0) flags |= kTexHasZero;
                 else if (px & 0x8000u) flags |= kTexHasStp1;
                 else flags |= kTexHasStp0;
-                if (flags == kTexAllFlags) break;
+                if (flags == clutFlags) break;
             }
         }
     }
@@ -2405,17 +2413,58 @@ static uint8_t ClassifySampledTexels(uint16_t pageX, uint16_t pageY,
 static void ResetBatchVramReadBounds() {
     gMtl.batchReadsVram = false;
     gMtl.batchReadBlocks = BlockMask{};
+    gMtl.batchReadRectCount = 0;
+    gMtl.batchReadRectsOverflow = false;
 }
 
 static void ExpandBatchVramReadRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
     if (!w || !h) return;
     gMtl.batchReadsVram = true;
     BlockMaskOrRect(gMtl.batchReadBlocks, x, y, w, h);
+    if (gMtl.batchReadRectsOverflow) return;
+    VramRect subs[4];
+    const int nSub = SplitVramRect(x, y, w, h, subs);
+    for (int r = 0; r < nSub; ++r) {
+        const auto& sr = subs[r];
+        bool covered = false;
+        const uint32_t scanStart = (gMtl.batchReadRectCount > 8u) ? (gMtl.batchReadRectCount - 8u) : 0u;
+        for (uint32_t i = gMtl.batchReadRectCount; i > scanStart; --i) {
+            const auto& e = gMtl.batchReadRects[i - 1u];
+            if (sr.x >= e.x && sr.y >= e.y &&
+                (sr.x + sr.w) <= (e.x + e.w) && (sr.y + sr.h) <= (e.y + e.h)) {
+                covered = true;
+                break;
+            }
+        }
+        if (covered) continue;
+        if (gMtl.batchReadRectCount < MetalRHIState::kMaxBatchReadRects) {
+            gMtl.batchReadRects[gMtl.batchReadRectCount++] = sr;
+        } else {
+            gMtl.batchReadRectsOverflow = true;
+            break;
+        }
+    }
 }
 
 static bool BatchReadBlocksOverlap(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
     if (!gMtl.batchReadsVram || !w || !h) return false;
-    return BlockMaskOverlapsRect(gMtl.batchReadBlocks, x, y, w, h);
+    if (!BlockMaskOverlapsRect(gMtl.batchReadBlocks, x, y, w, h)) return false;
+    if (gMtl.batchReadRectsOverflow) return true;
+    VramRect qSubs[4];
+    const int nQ = SplitVramRect(x, y, w, h, qSubs);
+    for (int q = 0; q < nQ; ++q) {
+        const auto& qr = qSubs[q];
+        const uint32_t qx1 = qr.x + qr.w;
+        const uint32_t qy1 = qr.y + qr.h;
+        for (uint32_t i = 0; i < gMtl.batchReadRectCount; ++i) {
+            const auto& rr = gMtl.batchReadRects[i];
+            if (qr.x < (rr.x + rr.w) && qx1 > rr.x &&
+                qr.y < (rr.y + rr.h) && qy1 > rr.y) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 // Asynchronous WAR hazard resolution: encodes pending draw batches onto activeFrameCmd
@@ -3485,17 +3534,19 @@ static void BlitVram16RectToOverlappingSurfaces(uint16_t x, uint16_t y, uint16_t
     for (int i = 0; i < (int)kMaxSurfaces; ++i) {
         const auto& s = gMtl.surfaces[i];
         if (!s.active || !s.colorTex) continue;
+        // Quads below are exact integer sub-rects clamped to the surface intersection; using the
+        // full surface scissor allows consecutive disjoint LoadImage strips (e.g. 26 tile rows)
+        // to coalesce into a single Metal render pass & draw call and unlock MTLLoadActionDontCare.
+        gMtl.clipX0 = (uint16_t)s.vramX;
+        gMtl.clipY0 = (uint16_t)s.vramY;
+        gMtl.clipX1 = (uint16_t)(s.vramX + s.vramW - 1u);
+        gMtl.clipY1 = (uint16_t)(s.vramY + s.vramH - 1u);
         for (int r = 0; r < nSub; ++r) {
             const uint32_t ix0 = std::max(subRects[r].x, s.vramX);
             const uint32_t iy0 = std::max(subRects[r].y, s.vramY);
             const uint32_t ix1 = std::min(subRects[r].x + subRects[r].w, s.vramX + s.vramW);
             const uint32_t iy1 = std::min(subRects[r].y + subRects[r].h, s.vramY + s.vramH);
             if (ix1 <= ix0 || iy1 <= iy0) continue;
-
-            gMtl.clipX0 = (uint16_t)ix0;
-            gMtl.clipY0 = (uint16_t)iy0;
-            gMtl.clipX1 = (uint16_t)(ix1 - 1u);
-            gMtl.clipY1 = (uint16_t)(iy1 - 1u);
 
             for (uint32_t ty = iy0; ty < iy1; ty += 256u) {
                 const uint32_t th = std::min<uint32_t>(256u, iy1 - ty);
