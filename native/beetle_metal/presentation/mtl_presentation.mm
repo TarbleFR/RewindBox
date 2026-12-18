@@ -754,8 +754,14 @@ void MetalPresenter::Present(const PresentFrameInput& input,
                 if (input.directAdaptiveSmoothing && srcRegionW >= 640.0f) {
                     resolveFlagsY |= (1u << 3);
                 }
-                if (srcRegionW > dstRegionW * 1.75f || srcRegionH > dstRegionH * 1.75f) {
+                const bool ssX = (srcRegionW > dstRegionW * 1.75f);
+                const bool ssY = (srcRegionH > dstRegionH * 1.75f);
+                if (ssX && ssY) {
                     resolveFlagsY |= (1u << 4);
+                } else if (ssX) {
+                    resolveFlagsY |= (1u << 6);
+                } else if (ssY) {
+                    resolveFlagsY |= (1u << 7);
                 }
                 ru.flags = { 0u, resolveFlagsY, input.frameIndex, cfg_.hdr_enabled ? 1u : 0u };
                 rt_->EncodeFullscreenPass(
@@ -936,22 +942,44 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         pu.dst_size = { dstRegionW, dstRegionH, 1.0f / dstRegionW, 1.0f / dstRegionH };
 
         id<MTLTexture> auxTex = bloomSrc;
+        bool useLeanSmaaPresent = false;
         if (smaaFusedInPresent && smaaWeightTex_) {
             pu.flags.y |= (1u << 5);
             auxTex = smaaWeightTex_;
+            const bool hasGrading =
+                (cfg_.hdr_enabled != 0) ||
+                (std::fabs(cfg_.exposure) > 0.001f) ||
+                (std::fabs(cfg_.brightness) > 0.001f) ||
+                (std::fabs(cfg_.contrast - 1.0f) > 0.001f) ||
+                (std::fabs(cfg_.gamma - 1.0f) > 0.002f) ||
+                (std::fabs(cfg_.saturation - 1.0f) > 0.001f) ||
+                (std::fabs(cfg_.vibrance) > 0.001f) ||
+                (std::fabs(cfg_.color_temperature) > 0.001f) ||
+                (std::fabs(cfg_.shadow_lift) > 0.001f) ||
+                (std::fabs(cfg_.highlight_rolloff) > 0.001f) ||
+                (std::fabs(cfg_.vignette_intensity) > 0.001f);
+            const bool hasPresentUnsharp = (cfg_.sharpness > 0.01f && cfg_.post_filter == NEO_PS1_POST_NONE);
+            useLeanSmaaPresent = (!wantBloom && !hasGrading && !hasPresentUnsharp);
         } else {
             const float srcRegionW = float(cur.width) * lastPresentedUvRect_[2];
             const float srcRegionH = float(cur.height) * lastPresentedUvRect_[3];
             if (!usedIntermediate && input.directAdaptiveSmoothing && srcRegionW >= 640.0f) {
                 pu.flags.y |= (1u << 3);
             }
-            if (srcRegionW > dstRegionW * 1.75f || srcRegionH > dstRegionH * 1.75f) {
+            const bool ssX = (srcRegionW > dstRegionW * 1.75f);
+            const bool ssY = (srcRegionH > dstRegionH * 1.75f);
+            if (ssX && ssY) {
                 pu.flags.y |= (1u << 4);
+            } else if (ssX) {
+                pu.flags.y |= (1u << 6);
+            } else if (ssY) {
+                pu.flags.y |= (1u << 7);
             }
         }
 
+        NSString* presentFrag = useLeanSmaaPresent ? @"psx_present_smaa_fast_frag" : @"psx_present_grade_frag";
         id<MTLRenderPipelineState> presentPso =
-            BuildPostPSO(@"psx_present_vert", @"psx_present_grade_frag", drawable.texture.pixelFormat);
+            BuildPostPSO(@"psx_present_vert", presentFrag, drawable.texture.pixelFormat);
         if (!presentPso) return;
 
         const bool fullDrawableVp =
