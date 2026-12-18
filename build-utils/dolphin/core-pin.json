@@ -12,26 +12,26 @@
   "upstreamRevision": "7cac54161659421ed95c2cd1c0b0746539a4cd38",
   "dolphinEngineRepository": "https://github.com/dolphin-emu/dolphin.git",
   "dolphinEngineRevision": "0678b22da67efe193456c79b27a3922a826d7047",
-  "payloadFingerprint": "80a678fb41a3d730121cd1b79522bfa3f8ff900462d8cf6bf7bff68727848614",
+  "payloadFingerprint": "e9b2650bf29e33c3f0577b89a4adf712a40b576b9b80852a0244f7ed637be275",
   "origin": {
-    "run": 50365428556,
+    "run": 50394643679,
     "attempt": 1,
-    "artifact": 17258925362,
-    "name": "DolphinCore-AchievementTranslation-d31a39979b04463c02e4dc48634bbb360b3ed752",
-    "bytes": 10183282,
-    "sha256": "f252323fa0035f6cf3efb510928ad02c294872538a9bd3b286b124665ecbfd00",
-    "expiresAt": "2027-01-01T19:01:16Z",
+    "artifact": 17269914664,
+    "name": "DolphinCore-AchievementTranslation-e34a21bdaaf3a5cdefbb9f87407d768b0c723203",
+    "bytes": 10291229,
+    "sha256": "31a94df6e40625d38303417d4eae2416060dd627a6d213282a36cd475fb04a75",
+    "expiresAt": "2027-01-01T21:50:57Z",
     "workflow": ".github/workflows/achievement-translation-dolphin.yml",
-    "job": 155378159406,
+    "job": 155481354058,
     "jobName": "Build Dolphin Core arm64",
-    "source": "d31a39979b04463c02e4dc48634bbb360b3ed752",
-    "tree": "624cdd7434d1a87ad37dbe4a576dafc90f776444"
+    "source": "e34a21bdaaf3a5cdefbb9f87407d768b0c723203",
+    "tree": "2538e87a09c9925b5b5dec63c4996d980917c392"
   },
   "binary": {
     "architecture": "arm64",
     "minimumOS": "17.4.0",
-    "bytes": 17051088,
-    "sha256": "4a04f941a54f9ac4cf642233078eac45a61e273c16084f280041fb17aa262761",
+    "bytes": 17677872,
+    "sha256": "f0589824e4e1807022ae49e9a54c830633be1b143ab80931faf66c4abc79cb3f",
     "weakFrameworks": [
       "/System/Library/Frameworks/MetalFX.framework/MetalFX"
     ],
@@ -40,21 +40,29 @@
     "useRetroAchievements": true
   },
   "sourceInputs": {
-    "build-utils/patch_dolphin_internal_core_v2.py": "fc84eb81857488aa9abc7a9ed2474e03049b10b533697e4711d6a272b586b83d",
+    "build-utils/patch_dolphin_internal_core_v2.py": "34f81da2eaf24a8fe5ddbaa52322271009e6d345f62118bb4ac0a48942a34873",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementPresentation.inc": "8402b3b8600a6b95ac71582023257eca506f223933ff4ca8994ace7560228980",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc": "d64962606b9205b38d3a00ba06626cd3b5140581b00128812d6b2f3a4dccb9e0",
     "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "6b24381d8d21321647bc52fe2e66acf215399572b817b89e5840ad0a42730861",
-    "packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc": "53a628d8ecdde815d5ac500326814b9c12d85a8b90fc6d52e4f35801abd4f1bc",
-    "packages/dolphin_internal_bridge/core/NeoStationPerformance.inc": "9501a28ccc518a691dd26a5008a534365bb80cf50d5a1a67913ba10ac7fe20e9",
+    "packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc": "17e4f2d7cfc14c02b855739f6686a55d7bb7ff7fdb78a2c030e9734e1a298b4b",
+    "packages/dolphin_internal_bridge/core/NeoStationPerformance.inc": "761ac03414be887b38d13e4bd183e321fa67583370d6ae73985c72c0cc6b934b",
     "packages/dolphin_internal_bridge/core/NeoStationSavestates.inc": "b65ffe87f347d579314316d09980a7d9ee6a3a016045c839f71eb8cd7637df20",
     "packages/dolphin_internal_bridge/core/NeoStationSession.inc": "f99e12aef52d08932c9cfbeaa9320007389ea5cb36da304dfdc3b6904e41a5bc",
-    "packages/dolphin_internal_bridge/core/NeoStationStateCompression.inc": "99810629d90591bbd0dd614e77b283a75c2f3332e29ab0d1a938e34305d61780"
+    "packages/dolphin_internal_bridge/core/NeoStationStateCompression.inc": "99810629d90591bbd0dd614e77b283a75c2f3332e29ab0d1a938e34305d61780",
+    "packages/dolphin_internal_bridge/core/iCubeCachedInterpreter.cpp.inc": "d1ba92544bf70b94a233bb30c63c337226248381613e94aa2c64f443699a181d",
+    "packages/dolphin_internal_bridge/core/iCubeCachedInterpreter.h.inc": "cca06a58561002a53181fc72627f17b5147a02a039995c33a8864613ea901e85",
+    "packages/dolphin_internal_bridge/core/iCubeCachedInterpreterBlockCache.cpp.inc": "f0c6bb867604f3823b2c2fd5bd246fc684bc2a7623ee19ba756915f4894d8bad",
+    "packages/dolphin_internal_bridge/core/iCubeCachedInterpreterBlockCache.h.inc": "cdbb584d294501d3f4984b9327644a92356d300059b5c6d8945e9172c6846a38",
+    "packages/dolphin_internal_bridge/core/iCubeCachedInterpreterEmitter.cpp.inc": "767a674fdf12e14dae4dcb45cbe2dcf47ed9835c017db5f75c92bf4eb7539a9e",
+    "packages/dolphin_internal_bridge/core/iCubeCachedInterpreterEmitter.h.inc": "afdb9b2289b01ef9c1795824bb183172cfff67e3113b1aa77277035b1ee85279",
+    "packages/dolphin_internal_bridge/core/iCubeCachedInterpreter_Disassembler.cpp.inc": "ff77e74817d220d8215ce79770fcb9d33e597dfbdc78f3241bf58274b8ccb574",
+    "packages/dolphin_internal_bridge/core/iCubeInterpreter_Paired.cpp.inc": "e41979f837495d1f2a0a052be2fc155f299778f95681e233f0a7600ce50a6aa9"
   },
   "replaces": {
-    "source": "6e0a97bcd1984c9dac9ea711dab69188e12620c6",
-    "run": 50317524668,
-    "artifact": 17237255150,
-    "payloadFingerprint": "eb335385cbb92ea54e6dd57f78158a094fea24a198d58bdea8235a003529c191"
+    "source": "d31a39979b04463c02e4dc48634bbb360b3ed752",
+    "run": 50365428556,
+    "artifact": 17258925362,
+    "payloadFingerprint": "80a678fb41a3d730121cd1b79522bfa3f8ff900462d8cf6bf7bff68727848614"
   },
-  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 with hidden visibility, Release OBJC/OBJCXX -O3 -mcpu=apple-a12, videometal -fno-exceptions, and ThinLTO (run 50365428556, job 155378159406, source d31a39979b04463c02e4dc48634bbb360b3ed752, upstream Dolphin 2609.0 0678b22da67efe193456c79b27a3922a826d7047; 775 exports with 55/55 neostation_dolphin_* preserved, 0 Wiimmfi, binary 17051088 bytes / 16.26 MB). Built from Segment 36 (IPA 948, Core 6e0a97bcd, RMCP01 4x 2560x2112, Metal 4, Th=0 nominal across 368/368 rows, 0 crashes, 0 visual defects across 4/4 contact sheets, RAM 1100-2101 MB, 0 memoryWarnings; kept 9a92e3045 SubRect +2.4..+5.5/f / Track Select 51.50->59.92 FPS gpu 9.81->8.23 ms and 98afd340d Bar-RP +3.20->+1.92 down to +0.94..+1.07) with 2 isolated reversible commits: (1) bd79b2d28: fix the 33,017 DepthFree self-heal splits regression from 6e0a97bcd (3.21/f in race, 8.00/f in menu) by removing the Utility cooldown bypass in allow_df, applying ApplyEfbSubRectHint before reopening on DepthFree split recovery, and learning sub-EFB slot extents on already-narrowed ReinterpretPixelData passes; (2) d31a39979: discard dead sub-EFB depth stores via CurrentPassFitsInOriginRect in OnBeforeEFBCopy when will_clear && z_update_enable covers the open SubRect pass. Preserves 4x IR (2560x2112), anisotropy=4, EFB accuracy, FP32 3-tap copy filters, RetroAchievements single-core policy, 1-4P local multiplayer, NetPlay ABI 1, and 0 Wiimmfi. Physical runtime on iPhone 16 Pro Max NOT YET MEASURED."
+  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 with hidden visibility, Release OBJC/OBJCXX -O3 -mcpu=apple-a12, videometal -fno-exceptions, and ThinLTO (run 50394643679, job 155481354058, source e34a21bdaaf3a5cdefbb9f87407d768b0c723203, upstream Dolphin 2609.0 0678b22da67efe193456c79b27a3922a826d7047 + DolphiniOS 7cac54161659421ed95c2cd1c0b0746539a4cd38 + Provenance-Emu/iCube CIR & PsNeon 13cb37e214e45c55b57bff1a7c40be30e5218716 GPL-2.0-or-later; 775 exports with 55/55 neostation_dolphin_* preserved, 0 Wiimmfi, binary 17677872 bytes / 16.86 MB, 1594 CachedInterpreter symbols + RefreshNeonPairedConfig + MemcheckSlow + Metal4 MTL4RenderPassDescriptor). Integrates iCube proven CIR cached interpreter (direct-threaded musttail chaining, specialized ops, micro-op fusion/pairs, BAT-table direct-pointer loads/stores without fastmem arena reservation, static/dynamic block linking, branchless inline UpdatePerformanceMonitor, Memcheck fast-path, ARM64 NEON PsNeon; excludes experimental CachedInterpreterIR CPUCore 6) and lifts the strict JIT-only gate across native C++ (DOLLaunch + NetPlay + Performance telemetry), iOS bridge (DolphinInternalBridgePlugin + DolphinPerformanceOverlay), and Flutter (DolphinInternalV2Service): prioritizes JITARM64 + VertexLoaderType::Native whenever JIT is available and automatically falls back to CachedInterpreter (CIR) + VertexLoaderType::Software without fastmem arena / DSP JIT when pairing file, LocalDevVPN, get-task-allow, or StikJIT attach is unavailable. Preserves all prior Metal 4, EFB, 4x IR, RetroAchievements single-core policy, Wii System Menu, 1-4P local multiplayer, NetPlay ABI 1, and 0 Wiimmfi. Physical runtime on iPhone (with and without JIT) NOT YET MEASURED."
 }
