@@ -843,10 +843,6 @@ rbx_metal_status_t rbx_metal_device_create(
                 if (!lockedCtx) return;
                 id<MTLCommandBuffer> pendingCmd = nil;
                 id<MTLCommandBuffer> pendingPreload = nil;
-                id<MTLBuffer> droppedArgRing = nil;
-                id<MTLBuffer> droppedUploadRing = nil;
-                std::vector<id<MTLBuffer>> retiredArgRings;
-                std::vector<id<MTLBuffer>> retiredUploadRings;
                 {
                     std::lock_guard<std::mutex> lk(lockedCtx->mutex);
                     if (lockedCtx->pendingPreloadBlit) {
@@ -862,16 +858,8 @@ rbx_metal_status_t rbx_metal_device_create(
                         lockedCtx->activeCmd = nil;
                         lockedCtx->activeCmdTextures.clear();
                     }
-                    droppedArgRing = lockedCtx->argRingActive;
-                    lockedCtx->argRingActive = nil;
-                    lockedCtx->argRingActiveLen = 0;
-                    lockedCtx->argRingActivePtr = nullptr;
-                    lockedCtx->argRingOffset = 0;
-                    retiredArgRings.swap(lockedCtx->argRingInFlight);
-                    droppedUploadRing = lockedCtx->uploadRingActive;
-                    lockedCtx->uploadRingActive = nil;
-                    lockedCtx->uploadRingOffset = 0;
-                    retiredUploadRings.swap(lockedCtx->uploadRingInFlight);
+                    lockedCtx->argRingActiveDirty = false;
+                    lockedCtx->uploadRingActiveDirty = false;
                     pendingCmd = lockedCtx->lastSubmittedCmd;
                     lockedCtx->lastSubmittedCmd = nil;
                 }
@@ -881,35 +869,16 @@ rbx_metal_status_t rbx_metal_device_create(
                 if (pendingCmd) {
                     [pendingCmd waitUntilCompleted];
                 }
-                if (lockedCtx->asyncState) {
-                    if (droppedArgRing || !retiredArgRings.empty()) {
-                        std::lock_guard<std::mutex> rlk(lockedCtx->asyncState->argRingPoolMutex);
-                        auto pushArg = [&](id<MTLBuffer> b) {
-                            if (!b) return;
-                            [b setPurgeableState:MTLPurgeableStateVolatile];
-                            if (lockedCtx->asyncState->argRingFree.size() < rbx_metal::kMaxArgRingPoolChunks) {
-                                lockedCtx->asyncState->argRingFree.push_back(b);
-                            }
-                        };
-                        pushArg(droppedArgRing);
-                        for (id<MTLBuffer> b : retiredArgRings) {
-                            pushArg(b);
-                        }
-                    }
-                    if (droppedUploadRing || !retiredUploadRings.empty()) {
-                        std::lock_guard<std::mutex> ulk(lockedCtx->asyncState->uploadRingPoolMutex);
-                        auto pushUpload = [&](id<MTLBuffer> b) {
-                            if (!b) return;
-                            [b setPurgeableState:MTLPurgeableStateVolatile];
-                            if (lockedCtx->asyncState->uploadRingFree.size() < rbx_metal::kMaxUploadRingPoolChunks) {
-                                lockedCtx->asyncState->uploadRingFree.push_back(b);
-                            }
-                        };
-                        pushUpload(droppedUploadRing);
-                        for (id<MTLBuffer> b : retiredUploadRings) {
-                            pushUpload(b);
-                        }
-                    }
+                {
+                    std::lock_guard<std::mutex> lk(lockedCtx->mutex);
+                    // Only while backgrounded: release active rings back to pool and mark spares
+                    // volatile so iOS can reclaim them without jetsam while foreground stays zero-fault.
+                    rbx_metal::ReleaseRingPoolsLocked(
+                        lockedCtx.get(),
+                        rbx_metal::kMaxArgRingPoolChunks,
+                        /*includeActive=*/true,
+                        /*markRemainingVolatile=*/true);
+                    rbx_metal::CommitResidencyIfNeededLocked(lockedCtx.get(), true);
                 }
             }];
             id obsFg = [nc addObserverForName:@"UIApplicationWillEnterForegroundNotification"
@@ -1085,14 +1054,6 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
 
         std::lock_guard<std::mutex> lock(ctx->mutex);
         if (ctx->asyncState) {
-            {
-                std::lock_guard<std::mutex> ringLock(ctx->asyncState->argRingPoolMutex);
-                ctx->asyncState->argRingFree.clear();
-            }
-            {
-                std::lock_guard<std::mutex> upLock(ctx->asyncState->uploadRingPoolMutex);
-                ctx->asyncState->uploadRingFree.clear();
-            }
             if (ctx->asyncState->inFlightFramesSem) {
                 for (uint32_t k = 0u; k < rbx_metal::kMaxFramesInFlight; ++k) {
                     dispatch_semaphore_signal(ctx->asyncState->inFlightFramesSem);
@@ -1100,16 +1061,8 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
                 ctx->asyncState->inFlightFramesSem = nil;
             }
         }
-        ctx->argRingInFlight.clear();
-        ctx->argRingActive = nil;
-        ctx->argRingActiveLen = 0;
-        ctx->argRingActivePtr = nullptr;
-        ctx->argRingOffset = 0;
+        rbx_metal::ReleaseRingPoolsLocked(ctx, 0u, /*includeActive=*/true, /*markRemainingVolatile=*/false);
         ctx->liveNonAliasSourceBufTextures = 0u;
-
-        ctx->uploadRingInFlight.clear();
-        ctx->uploadRingActive = nil;
-        ctx->uploadRingOffset = 0;
 
         ctx->queries.clear();
         ctx->resourceArrays.clear();

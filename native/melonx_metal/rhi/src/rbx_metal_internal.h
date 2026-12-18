@@ -215,8 +215,8 @@ inline constexpr size_t   kMaxCompiledShaderCache       = 4096u;
 #else
 inline constexpr size_t   kMaxCompiledShaderCache       = 1024u;
 #endif
-inline constexpr size_t   kMaxArgRingPoolChunks         = 8u;
-inline constexpr size_t   kMaxUploadRingPoolChunks      = 8u;
+inline constexpr size_t   kMaxArgRingPoolChunks         = 4u;
+inline constexpr size_t   kMaxUploadRingPoolChunks      = 4u;
 inline constexpr size_t   kMaxTboFallbackPoolBuffers       = 32u;
 inline constexpr uint64_t kMaxTboFallbackPoolBytes         = 32ull * 1024ull * 1024ull;
 inline constexpr uint64_t kMaxTboFallbackSingleBufferBytes = 4ull * 1024ull * 1024ull;
@@ -501,9 +501,16 @@ struct PooledBackingBuffer {
     uint64_t retireSeq = 0;
 };
 
+struct RingRetiredChunk {
+    id<MTLBuffer> buffer = nil;
+    uint64_t retireSeq = 0;
+    uint64_t preloadTag = 0;
+};
+
 struct AsyncDeviceState {
     std::atomic<uint64_t> lastCompletedSync{0};
     std::atomic<uint64_t> completedCmdSeq{0};
+    std::atomic<uint64_t> completedPreloadTag{0};
     std::atomic<uint64_t> waitingSyncTarget{0};
     std::atomic<uint64_t> lastPresentedTimeNs{0};
     std::atomic<uint32_t> inFlightHandlers{0};
@@ -515,10 +522,6 @@ struct AsyncDeviceState {
     std::atomic<bool> memoryWarningActive{false};
     std::atomic<bool> pendingMemoryTrim{false};
     std::atomic<uint32_t> activeCompiles{0};
-    std::mutex argRingPoolMutex;
-    std::vector<id<MTLBuffer>> argRingFree;
-    std::mutex uploadRingPoolMutex;
-    std::vector<id<MTLBuffer>> uploadRingFree;
     dispatch_semaphore_t inFlightFramesSem = nil;
     std::atomic<bool> destroyed{false};
 };
@@ -712,14 +715,25 @@ struct DeviceContext {
     id<MTLBuffer> argRingActive = nil;
     uint64_t argRingActiveLen = 0;
     uint8_t *argRingActivePtr = nullptr;
+    uint64_t argRingActiveGpuAddr = 0;
     uint64_t argRingOffset = 0;
-    std::vector<id<MTLBuffer>> argRingInFlight;
+    uint64_t argRingActiveLastSeq = 0;
+    bool argRingActiveDirty = false;
+    bool argRingFreeVolatile = false;
+    std::deque<RingRetiredChunk> argRingRetired;
+    std::vector<id<MTLBuffer>> argRingFree;
     uint32_t liveNonAliasSourceBufTextures = 0u;
     id<MTLBuffer> uploadRingActive = nil;
     uint64_t uploadRingActiveLen = 0;
     uint8_t *uploadRingActivePtr = nullptr;
+    uint64_t uploadRingActiveGpuAddr = 0;
     uint64_t uploadRingOffset = 0;
-    std::vector<id<MTLBuffer>> uploadRingInFlight;
+    uint64_t uploadRingActiveLastSeq = 0;
+    uint64_t uploadRingActivePreloadTag = 0;
+    bool uploadRingActiveDirty = false;
+    bool uploadRingFreeVolatile = false;
+    std::deque<RingRetiredChunk> uploadRingRetired;
+    std::vector<id<MTLBuffer>> uploadRingFree;
     ActiveStageArgs activeStageArgs[3];
     std::chrono::steady_clock::time_point renderPassStartedAt{};
     std::atomic<uint32_t> stageTextureMismatchWarnCount{0};
@@ -784,7 +798,8 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
 void CommitPreloadCommandBufferLocked(
     DeviceContext *ctx,
     id<MTLCommandBuffer> preloadCmd,
-    uint64_t *outSeq);
+    uint64_t *outSeq,
+    uint64_t preloadTag = 0ull);
 id<MTLBlitCommandEncoder> EnsurePreloadBlitEncoderLocked(DeviceContext *ctx);
 void FlushPendingPreloadLocked(DeviceContext *ctx, bool attachFenceBeforeActive = false);
 void FlushDirtyFallbackTextureBuffersLocked(DeviceContext *ctx);
@@ -801,20 +816,27 @@ id<MTLDepthStencilState> GetOrCreateDepthStencilStateLocked(
 void TrackResidencyResourceLocked(DeviceContext *ctx, id allocation);
 void UntrackResidencyResourceLocked(DeviceContext *ctx, id allocation, uint64_t bytes = 0);
 void CommitResidencyIfNeededLocked(DeviceContext *ctx, bool forceCommit = false);
-void AttachArgRingRecycleLocked(DeviceContext *ctx, id<MTLCommandBuffer> cmd);
+void NoteRingChunksCommittedLocked(DeviceContext *ctx, uint64_t cmdSeq);
+void ReclaimCompletedRingChunksLocked(DeviceContext *ctx, bool forceAll = false);
+void ReleaseRingPoolsLocked(
+    DeviceContext *ctx,
+    size_t keepFreeCount,
+    bool includeActive,
+    bool markRemainingVolatile,
+    uint64_t *outReclaimedBytes = nullptr);
 bool AllocateArgSpaceLocked(
     DeviceContext *ctx,
     uint64_t sizeBytes,
     uint64_t alignBytes,
     id<MTLBuffer> *outBuf,
     uint64_t *outOffset);
-void AttachUploadRingRecycleLocked(DeviceContext *ctx, id<MTLCommandBuffer> cmd);
 bool AllocateUploadSpaceLocked(
     DeviceContext *ctx,
     uint64_t sizeBytes,
     uint64_t alignBytes,
     id<MTLBuffer> *outBuf,
     uint64_t *outOffset);
+void AdvanceCompletedPreloadTag(const std::shared_ptr<AsyncDeviceState> &state, uint64_t tag);
 void NoteCommandBufferErrorLockedOrAsync(
     const std::shared_ptr<AsyncDeviceState> &state,
     id<MTLCommandBuffer> completed,

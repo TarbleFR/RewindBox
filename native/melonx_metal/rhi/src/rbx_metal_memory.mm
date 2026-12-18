@@ -4365,32 +4365,18 @@ rbx_metal_status_t rbx_metal_memory_trim(
             }
         }
         if (constrained) {
+            const size_t keepCount = hardPressure ? 0u : (critical ? 1u : 2u);
+            rbx_metal::ReleaseRingPoolsLocked(
+                ctx,
+                keepCount,
+                /*includeActive=*/false,
+                /*markRemainingVolatile=*/false,
+                &reclaimed);
             if (ctx->asyncState) {
-                std::vector<id<MTLBuffer>> evicted;
-                const size_t keepCount = hardPressure ? 0u : 2u;
-                {
-                    std::lock_guard<std::mutex> ringLock(ctx->asyncState->argRingPoolMutex);
-                    while (ctx->asyncState->argRingFree.size() > keepCount) {
-                        evicted.push_back(ctx->asyncState->argRingFree.back());
-                        ctx->asyncState->argRingFree.pop_back();
-                    }
-                }
-                {
-                    std::lock_guard<std::mutex> upLock(ctx->asyncState->uploadRingPoolMutex);
-                    while (ctx->asyncState->uploadRingFree.size() > keepCount) {
-                        evicted.push_back(ctx->asyncState->uploadRingFree.back());
-                        ctx->asyncState->uploadRingFree.pop_back();
-                    }
-                }
-                for (id<MTLBuffer> b : evicted) {
-                    if (b) {
-                        [b setPurgeableState:MTLPurgeableStateNonVolatile];
-                        uint64_t len = static_cast<uint64_t>([b length]);
-                        reclaimed += len;
-                    }
-                }
                 ctx->asyncState->pendingMemoryTrim.store(false, std::memory_order_release);
             }
+        } else {
+            rbx_metal::ReclaimCompletedRingChunksLocked(ctx, false);
         }
         bool residencyDirty = ctx->residencyHasAdditions || ctx->residencyPendingRemovedCount > 0u;
         rbx_metal::CommitResidencyIfNeededLocked(ctx, residencyDirty);

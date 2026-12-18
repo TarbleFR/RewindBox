@@ -164,44 +164,164 @@ void EndActiveEncodersLocked(DeviceContext *ctx) {
     }
 }
 
-void AttachArgRingRecycleLocked(DeviceContext *ctx, id<MTLCommandBuffer> cmd) {
-    if (!ctx || !cmd || !ctx->asyncState) return;
-    std::vector<id<MTLBuffer>> retired;
-    {
-        std::lock_guard<std::mutex> ringLock(ctx->asyncState->argRingPoolMutex);
+void AdvanceCompletedPreloadTag(const std::shared_ptr<AsyncDeviceState> &state, uint64_t tag) {
+    if (!state || tag == 0ull) return;
+    uint64_t prev = state->completedPreloadTag.load(std::memory_order_relaxed);
+    while (tag > prev &&
+           !state->completedPreloadTag.compare_exchange_weak(
+               prev, tag, std::memory_order_release)) {
+    }
+}
+
+void ReclaimCompletedRingChunksLocked(DeviceContext *ctx, bool forceAll) {
+    if (!ctx) return;
+    uint64_t completedSeq = ctx->asyncState
+        ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
+        : 0ull;
+    uint64_t completedPreload = ctx->completedPreloadTag;
+    if (ctx->asyncState) {
+        completedPreload = std::max(
+            completedPreload,
+            ctx->asyncState->completedPreloadTag.load(std::memory_order_acquire));
+    }
+
+    while (!ctx->argRingRetired.empty()) {
+        const auto &front = ctx->argRingRetired.front();
+        if (!forceAll && front.retireSeq > completedSeq) {
+            break;
+        }
+        id<MTLBuffer> b = front.buffer;
+        ctx->argRingRetired.pop_front();
+        if (!b) continue;
+        uint64_t len = static_cast<uint64_t>([b length]);
+        if (!forceAll && len <= kArgRingChunkBytes && ctx->argRingFree.size() < kMaxArgRingPoolChunks) {
+            ctx->argRingFree.push_back(b);
+        } else {
+            UntrackResidencyResourceLocked(ctx, b, len);
+        }
+    }
+
+    while (!ctx->uploadRingRetired.empty()) {
+        const auto &front = ctx->uploadRingRetired.front();
+        if (!forceAll &&
+            (front.retireSeq > completedSeq ||
+             (front.preloadTag != 0ull && front.preloadTag > completedPreload))) {
+            break;
+        }
+        id<MTLBuffer> b = front.buffer;
+        ctx->uploadRingRetired.pop_front();
+        if (!b) continue;
+        uint64_t len = static_cast<uint64_t>([b length]);
+        if (!forceAll && len <= kUploadRingChunkBytes && ctx->uploadRingFree.size() < kMaxUploadRingPoolChunks) {
+            ctx->uploadRingFree.push_back(b);
+        } else {
+            UntrackResidencyResourceLocked(ctx, b, len);
+        }
+    }
+}
+
+void NoteRingChunksCommittedLocked(DeviceContext *ctx, uint64_t cmdSeq) {
+    if (!ctx || cmdSeq == 0ull) return;
+    if (ctx->argRingActive && ctx->argRingActiveDirty) {
+        ctx->argRingActiveLastSeq = cmdSeq;
+        ctx->argRingActiveDirty = false;
+    }
+    if (ctx->uploadRingActive && ctx->uploadRingActiveDirty) {
+        ctx->uploadRingActiveLastSeq = cmdSeq;
+        ctx->uploadRingActiveDirty = false;
+    }
+    ReclaimCompletedRingChunksLocked(ctx, false);
+}
+
+void ReleaseRingPoolsLocked(
+    DeviceContext *ctx,
+    size_t keepFreeCount,
+    bool includeActive,
+    bool markRemainingVolatile,
+    uint64_t *outReclaimedBytes) {
+    if (!ctx) return;
+    uint64_t reclaimed = 0ull;
+    ReclaimCompletedRingChunksLocked(ctx, includeActive);
+
+    if (includeActive) {
         if (ctx->argRingActive) {
-            retired.push_back(ctx->argRingActive);
+            id<MTLBuffer> b = ctx->argRingActive;
+            uint64_t len = ctx->argRingActiveLen;
             ctx->argRingActive = nil;
             ctx->argRingActiveLen = 0;
             ctx->argRingActivePtr = nullptr;
+            ctx->argRingActiveGpuAddr = 0;
             ctx->argRingOffset = 0;
+            ctx->argRingActiveLastSeq = 0;
+            ctx->argRingActiveDirty = false;
+            if (len <= kArgRingChunkBytes && ctx->argRingFree.size() < keepFreeCount) {
+                ctx->argRingFree.push_back(b);
+            } else {
+                UntrackResidencyResourceLocked(ctx, b, len);
+                reclaimed += len;
+            }
         }
-        if (!ctx->argRingInFlight.empty()) {
-            retired.insert(retired.end(), ctx->argRingInFlight.begin(), ctx->argRingInFlight.end());
-            ctx->argRingInFlight.clear();
+        if (ctx->uploadRingActive) {
+            id<MTLBuffer> b = ctx->uploadRingActive;
+            uint64_t len = ctx->uploadRingActiveLen;
+            ctx->uploadRingActive = nil;
+            ctx->uploadRingActiveLen = 0;
+            ctx->uploadRingActivePtr = nullptr;
+            ctx->uploadRingActiveGpuAddr = 0;
+            ctx->uploadRingOffset = 0;
+            ctx->uploadRingActiveLastSeq = 0;
+            ctx->uploadRingActivePreloadTag = 0;
+            ctx->uploadRingActiveDirty = false;
+            if (len <= kUploadRingChunkBytes && ctx->uploadRingFree.size() < keepFreeCount) {
+                ctx->uploadRingFree.push_back(b);
+            } else {
+                UntrackResidencyResourceLocked(ctx, b, len);
+                reclaimed += len;
+            }
         }
     }
-    if (!retired.empty()) {
-        std::shared_ptr<AsyncDeviceState> state = ctx->asyncState;
-        __block std::vector<id<MTLBuffer>> recycleList = std::move(retired);
-        [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
-            if (!state || state->destroyed.load(std::memory_order_acquire)) {
-                recycleList.clear();
-                return;
+
+    while (ctx->argRingFree.size() > keepFreeCount) {
+        id<MTLBuffer> b = ctx->argRingFree.back();
+        ctx->argRingFree.pop_back();
+        if (b) {
+            uint64_t len = static_cast<uint64_t>([b length]);
+            if (ctx->argRingFreeVolatile) {
+                [b setPurgeableState:MTLPurgeableStateNonVolatile];
             }
-            std::lock_guard<std::mutex> ringLock(state->argRingPoolMutex);
-            if (state->destroyed.load(std::memory_order_acquire)) {
-                recycleList.clear();
-                return;
+            UntrackResidencyResourceLocked(ctx, b, len);
+            reclaimed += len;
+        }
+    }
+    while (ctx->uploadRingFree.size() > keepFreeCount) {
+        id<MTLBuffer> b = ctx->uploadRingFree.back();
+        ctx->uploadRingFree.pop_back();
+        if (b) {
+            uint64_t len = static_cast<uint64_t>([b length]);
+            if (ctx->uploadRingFreeVolatile) {
+                [b setPurgeableState:MTLPurgeableStateNonVolatile];
             }
-            for (id<MTLBuffer> b : recycleList) {
-                if (b && state->argRingFree.size() < kMaxArgRingPoolChunks) {
-                    [b setPurgeableState:MTLPurgeableStateVolatile];
-                    state->argRingFree.push_back(b);
-                }
-            }
-            recycleList.clear();
-        }];
+            UntrackResidencyResourceLocked(ctx, b, len);
+            reclaimed += len;
+        }
+    }
+
+    if (markRemainingVolatile) {
+        for (id<MTLBuffer> b : ctx->argRingFree) {
+            if (b) [b setPurgeableState:MTLPurgeableStateVolatile];
+        }
+        if (!ctx->argRingFree.empty()) ctx->argRingFreeVolatile = true;
+        for (id<MTLBuffer> b : ctx->uploadRingFree) {
+            if (b) [b setPurgeableState:MTLPurgeableStateVolatile];
+        }
+        if (!ctx->uploadRingFree.empty()) ctx->uploadRingFreeVolatile = true;
+    } else {
+        if (ctx->argRingFree.empty()) ctx->argRingFreeVolatile = false;
+        if (ctx->uploadRingFree.empty()) ctx->uploadRingFreeVolatile = false;
+    }
+
+    if (outReclaimedBytes) {
+        *outReclaimedBytes += reclaimed;
     }
 }
 
@@ -214,97 +334,72 @@ bool AllocateArgSpaceLocked(
     if (!ctx || !ctx->asyncState || !outBuf || !outOffset || sizeBytes == 0u) return false;
     uint64_t align = std::max<uint64_t>(alignBytes, 16ull);
     uint64_t alignedOff = (ctx->argRingOffset + align - 1ull) & ~(align - 1ull);
-    // Fast path: bump-allocate from the active chunk without taking argRingPoolMutex or ObjC messaging.
-    // ctx->argRingActive / Len / Offset are exclusively mutated under ctx->mutex (held by caller).
+    // Fast path: bump-allocate linearly across multiple command buffers without per-CB retirement
+    // or purgeable state transitions (disjoint byte ranges never alias on unified memory).
     if (ctx->argRingActive && alignedOff + sizeBytes <= ctx->argRingActiveLen) {
         *outBuf = ctx->argRingActive;
         *outOffset = alignedOff;
         ctx->argRingOffset = alignedOff + sizeBytes;
+        ctx->argRingActiveDirty = true;
         return true;
     }
 
-    std::lock_guard<std::mutex> ringLock(ctx->asyncState->argRingPoolMutex);
     if (ctx->argRingActive) {
-        ctx->argRingInFlight.push_back(ctx->argRingActive);
+        uint64_t retireSeq = ctx->argRingActiveDirty
+            ? (ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1ull)
+            : ctx->argRingActiveLastSeq;
+        ctx->argRingRetired.push_back(RingRetiredChunk{ctx->argRingActive, retireSeq, 0ull});
         ctx->argRingActive = nil;
         ctx->argRingActiveLen = 0;
         ctx->argRingActivePtr = nullptr;
+        ctx->argRingActiveGpuAddr = 0;
+        ctx->argRingOffset = 0;
+        ctx->argRingActiveLastSeq = 0;
+        ctx->argRingActiveDirty = false;
     }
-    ctx->argRingOffset = 0u;
     alignedOff = 0u;
+    ReclaimCompletedRingChunksLocked(ctx, false);
 
     id<MTLBuffer> chosen = nil;
-    while (!ctx->asyncState->argRingFree.empty()) {
+    while (!ctx->argRingFree.empty()) {
         size_t foundIdx = SIZE_MAX;
-        for (size_t i = 0; i < ctx->asyncState->argRingFree.size(); ++i) {
-            if (static_cast<uint64_t>([ctx->asyncState->argRingFree[i] length]) >= sizeBytes) {
+        for (size_t i = 0; i < ctx->argRingFree.size(); ++i) {
+            if (static_cast<uint64_t>([ctx->argRingFree[i] length]) >= sizeBytes) {
                 foundIdx = i;
                 break;
             }
         }
         if (foundIdx == SIZE_MAX) break;
-        id<MTLBuffer> cand = ctx->asyncState->argRingFree[foundIdx];
-        ctx->asyncState->argRingFree.erase(ctx->asyncState->argRingFree.begin() + static_cast<ptrdiff_t>(foundIdx));
-        if ([cand setPurgeableState:MTLPurgeableStateNonVolatile] != MTLPurgeableStateEmpty) {
+        id<MTLBuffer> cand = ctx->argRingFree[foundIdx];
+        ctx->argRingFree.erase(ctx->argRingFree.begin() + static_cast<ptrdiff_t>(foundIdx));
+        if (!ctx->argRingFreeVolatile ||
+            [cand setPurgeableState:MTLPurgeableStateNonVolatile] != MTLPurgeableStateEmpty) {
             chosen = cand;
             break;
         }
+        UntrackResidencyResourceLocked(ctx, cand, static_cast<uint64_t>([cand length]));
+    }
+    if (ctx->argRingFree.empty()) {
+        ctx->argRingFreeVolatile = false;
     }
     if (!chosen) {
         uint64_t chunkLen = std::max<uint64_t>(kArgRingChunkBytes, sizeBytes);
         chosen = [ctx->device newBufferWithLength:static_cast<NSUInteger>(chunkLen)
                                          options:MTLResourceStorageModeShared];
         if (!chosen) return false;
+        TrackResidencyResourceLocked(ctx, chosen);
     }
     ctx->argRingActive = chosen;
     ctx->argRingActiveLen = static_cast<uint64_t>([chosen length]);
     ctx->argRingActivePtr = static_cast<uint8_t *>([chosen contents]);
+    ctx->argRingActiveGpuAddr = [chosen gpuAddress];
+    ctx->argRingActiveLastSeq = 0;
+    ctx->argRingActiveDirty = true;
 
     *outBuf = ctx->argRingActive;
     *outOffset = alignedOff;
     ctx->argRingOffset = alignedOff + sizeBytes;
     return true;
-}
-
-void AttachUploadRingRecycleLocked(DeviceContext *ctx, id<MTLCommandBuffer> cmd) {
-    if (!ctx || !cmd || !ctx->asyncState) return;
-    std::vector<id<MTLBuffer>> retired;
-    {
-        std::lock_guard<std::mutex> ringLock(ctx->asyncState->uploadRingPoolMutex);
-        if (ctx->uploadRingActive) {
-            retired.push_back(ctx->uploadRingActive);
-            ctx->uploadRingActive = nil;
-            ctx->uploadRingActiveLen = 0;
-            ctx->uploadRingActivePtr = nullptr;
-            ctx->uploadRingOffset = 0;
-        }
-        if (!ctx->uploadRingInFlight.empty()) {
-            retired.insert(retired.end(), ctx->uploadRingInFlight.begin(), ctx->uploadRingInFlight.end());
-            ctx->uploadRingInFlight.clear();
-        }
-    }
-    if (!retired.empty()) {
-        std::shared_ptr<AsyncDeviceState> state = ctx->asyncState;
-        __block std::vector<id<MTLBuffer>> recycleList = std::move(retired);
-        [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
-            if (!state || state->destroyed.load(std::memory_order_acquire)) {
-                recycleList.clear();
-                return;
-            }
-            std::lock_guard<std::mutex> ringLock(state->uploadRingPoolMutex);
-            if (state->destroyed.load(std::memory_order_acquire)) {
-                recycleList.clear();
-                return;
-            }
-            for (id<MTLBuffer> b : recycleList) {
-                if (b && state->uploadRingFree.size() < kMaxUploadRingPoolChunks) {
-                    [b setPurgeableState:MTLPurgeableStateVolatile];
-                    state->uploadRingFree.push_back(b);
-                }
-            }
-            recycleList.clear();
-        }];
-    }
 }
 
 bool AllocateUploadSpaceLocked(
@@ -316,40 +411,61 @@ bool AllocateUploadSpaceLocked(
     if (!ctx || !ctx->asyncState || !outBuf || !outOffset || sizeBytes == 0u) return false;
     uint64_t align = std::max<uint64_t>(alignBytes, 16ull);
     uint64_t alignedOff = (ctx->uploadRingOffset + align - 1ull) & ~(align - 1ull);
-    // Fast path: bump-allocate from the active chunk without taking uploadRingPoolMutex or ObjC messaging.
+    // Fast path: bump-allocate linearly across multiple command buffers while keeping hot chunks
+    // non-volatile and residency-tracked (eliminates per-CB purgeable syscalls and page faults).
     if (ctx->uploadRingActive && alignedOff + sizeBytes <= ctx->uploadRingActiveLen) {
         *outBuf = ctx->uploadRingActive;
         *outOffset = alignedOff;
         ctx->uploadRingOffset = alignedOff + sizeBytes;
+        ctx->uploadRingActiveDirty = true;
+        if (ctx->pendingPreloadCmd) {
+            ctx->uploadRingActivePreloadTag = std::max(ctx->uploadRingActivePreloadTag, ctx->pendingPreloadTag);
+        }
         return true;
     }
 
-    std::lock_guard<std::mutex> ringLock(ctx->asyncState->uploadRingPoolMutex);
     if (ctx->uploadRingActive) {
-        ctx->uploadRingInFlight.push_back(ctx->uploadRingActive);
+        uint64_t retireSeq = ctx->uploadRingActiveDirty
+            ? (ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1ull)
+            : ctx->uploadRingActiveLastSeq;
+        ctx->uploadRingRetired.push_back(RingRetiredChunk{
+            ctx->uploadRingActive,
+            retireSeq,
+            ctx->uploadRingActivePreloadTag,
+        });
         ctx->uploadRingActive = nil;
         ctx->uploadRingActiveLen = 0;
         ctx->uploadRingActivePtr = nullptr;
+        ctx->uploadRingActiveGpuAddr = 0;
+        ctx->uploadRingOffset = 0;
+        ctx->uploadRingActiveLastSeq = 0;
+        ctx->uploadRingActivePreloadTag = 0;
+        ctx->uploadRingActiveDirty = false;
     }
-    ctx->uploadRingOffset = 0u;
     alignedOff = 0u;
+    ReclaimCompletedRingChunksLocked(ctx, false);
 
     id<MTLBuffer> chosen = nil;
-    while (!ctx->asyncState->uploadRingFree.empty()) {
+    while (!ctx->uploadRingFree.empty()) {
         size_t foundIdx = SIZE_MAX;
-        for (size_t i = 0; i < ctx->asyncState->uploadRingFree.size(); ++i) {
-            if (static_cast<uint64_t>([ctx->asyncState->uploadRingFree[i] length]) >= sizeBytes) {
+        for (size_t i = 0; i < ctx->uploadRingFree.size(); ++i) {
+            if (static_cast<uint64_t>([ctx->uploadRingFree[i] length]) >= sizeBytes) {
                 foundIdx = i;
                 break;
             }
         }
         if (foundIdx == SIZE_MAX) break;
-        id<MTLBuffer> cand = ctx->asyncState->uploadRingFree[foundIdx];
-        ctx->asyncState->uploadRingFree.erase(ctx->asyncState->uploadRingFree.begin() + static_cast<ptrdiff_t>(foundIdx));
-        if ([cand setPurgeableState:MTLPurgeableStateNonVolatile] != MTLPurgeableStateEmpty) {
+        id<MTLBuffer> cand = ctx->uploadRingFree[foundIdx];
+        ctx->uploadRingFree.erase(ctx->uploadRingFree.begin() + static_cast<ptrdiff_t>(foundIdx));
+        if (!ctx->uploadRingFreeVolatile ||
+            [cand setPurgeableState:MTLPurgeableStateNonVolatile] != MTLPurgeableStateEmpty) {
             chosen = cand;
             break;
         }
+        UntrackResidencyResourceLocked(ctx, cand, static_cast<uint64_t>([cand length]));
+    }
+    if (ctx->uploadRingFree.empty()) {
+        ctx->uploadRingFreeVolatile = false;
     }
     if (!chosen) {
         uint64_t chunkLen = std::max<uint64_t>(kUploadRingChunkBytes, sizeBytes);
@@ -358,10 +474,15 @@ bool AllocateUploadSpaceLocked(
         chosen = [ctx->device newBufferWithLength:static_cast<NSUInteger>(chunkLen)
                                          options:opts];
         if (!chosen) return false;
+        TrackResidencyResourceLocked(ctx, chosen);
     }
     ctx->uploadRingActive = chosen;
     ctx->uploadRingActiveLen = static_cast<uint64_t>([chosen length]);
     ctx->uploadRingActivePtr = static_cast<uint8_t *>([chosen contents]);
+    ctx->uploadRingActiveGpuAddr = [chosen gpuAddress];
+    ctx->uploadRingActiveLastSeq = 0;
+    ctx->uploadRingActivePreloadTag = ctx->pendingPreloadCmd ? ctx->pendingPreloadTag : 0ull;
+    ctx->uploadRingActiveDirty = true;
 
     *outBuf = ctx->uploadRingActive;
     *outOffset = alignedOff;
@@ -516,28 +637,8 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
             ctx->pendingPreloadBlit = nil;
         }
         ctx->pendingPreloadCmd = nil;
-        if (ctx->argRingActive && ctx->asyncState) {
-            std::lock_guard<std::mutex> ringLock(ctx->asyncState->argRingPoolMutex);
-            if (ctx->asyncState->argRingFree.size() < kMaxArgRingPoolChunks) {
-                [ctx->argRingActive setPurgeableState:MTLPurgeableStateVolatile];
-                ctx->asyncState->argRingFree.push_back(ctx->argRingActive);
-            }
-            ctx->argRingActive = nil;
-            ctx->argRingActiveLen = 0;
-            ctx->argRingActivePtr = nullptr;
-            ctx->argRingOffset = 0;
-        }
-        if (ctx->uploadRingActive && ctx->asyncState) {
-            std::lock_guard<std::mutex> ringLock(ctx->asyncState->uploadRingPoolMutex);
-            if (ctx->asyncState->uploadRingFree.size() < kMaxUploadRingPoolChunks) {
-                [ctx->uploadRingActive setPurgeableState:MTLPurgeableStateVolatile];
-                ctx->asyncState->uploadRingFree.push_back(ctx->uploadRingActive);
-            }
-            ctx->uploadRingActive = nil;
-            ctx->uploadRingActiveLen = 0;
-            ctx->uploadRingActivePtr = nullptr;
-            ctx->uploadRingOffset = 0;
-        }
+        ctx->argRingActiveDirty = false;
+        ctx->uploadRingActiveDirty = false;
         ctx->activeCmd = nil;
         ctx->activeCmdTextures.clear();
         return RBX_METAL_OK;
@@ -561,6 +662,7 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
                 if (waitPreTag > ctx->completedPreloadTag) {
                     ctx->completedPreloadTag = waitPreTag;
                 }
+                AdvanceCompletedPreloadTag(ctx->asyncState, waitPreTag);
             }
             if (ctx->lastSubmittedCmd) {
                 uint64_t waitSeq = ctx->lastSubmittedCmdSeq;
@@ -598,10 +700,9 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
     ctx->activeCmdTextures.clear();
     ctx->lastPreloadCmd = nil; // Serial queue order guarantees preloads finish before activeCmd
     ctx->lastPreloadCmdTag = 0ull;
-    AttachArgRingRecycleLocked(ctx, cmd);
-    AttachUploadRingRecycleLocked(ctx, cmd);
 
     uint64_t cmdSeq = ctx->lastCommittedCmdSeq.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+    NoteRingChunksCommittedLocked(ctx, cmdSeq);
     for (auto &[qid, qrec] : ctx->queries) {
         (void)qid;
         if (qrec.ended && qrec.submitSeq == 0u) {
@@ -653,7 +754,8 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
 void CommitPreloadCommandBufferLocked(
     DeviceContext *ctx,
     id<MTLCommandBuffer> preloadCmd,
-    uint64_t *outSeq) {
+    uint64_t *outSeq,
+    uint64_t preloadTag) {
     // Keep sequence numbers strictly owned by activeCmd so preload completions
     // never retire or mark in-flight activeCmd buffers/textures premature.
     uint64_t boundSeq = ctx ? (ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u) : 0ull;
@@ -669,6 +771,7 @@ void CommitPreloadCommandBufferLocked(
     [preloadCmd addCompletedHandler:^(id<MTLCommandBuffer> completed) {
         if (state) {
             NoteCommandBufferErrorLockedOrAsync(state, completed, "preloadCmd");
+            AdvanceCompletedPreloadTag(state, preloadTag);
             if (state->inFlightHandlers.fetch_sub(1u, std::memory_order_acq_rel) == 1u) {
                 std::lock_guard<std::mutex> hlk(state->handlersMutex);
                 state->handlersCv.notify_all();
@@ -681,6 +784,9 @@ void CommitPreloadCommandBufferLocked(
 
 id<MTLBlitCommandEncoder> EnsurePreloadBlitEncoderLocked(DeviceContext *ctx) {
     if (!ctx || !ctx->queue) return nil;
+    if (ctx->uploadRingActive) {
+        ctx->uploadRingActivePreloadTag = std::max(ctx->uploadRingActivePreloadTag, ctx->pendingPreloadTag);
+    }
     if (ctx->pendingPreloadBlit) {
         return ctx->pendingPreloadBlit;
     }
@@ -706,7 +812,7 @@ void FlushPendingPreloadLocked(DeviceContext *ctx, bool attachFenceBeforeActive)
         if (++ctx->pendingPreloadTag == 0ull) {
             ctx->pendingPreloadTag = 1ull;
         }
-        CommitPreloadCommandBufferLocked(ctx, preloadCmd, nullptr);
+        CommitPreloadCommandBufferLocked(ctx, preloadCmd, nullptr, flushedTag);
         ctx->lastPreloadCmdTag = flushedTag;
     }
 }
@@ -738,6 +844,7 @@ rbx_metal_status_t WaitCommandBufferUnlocked(
         if (ctx->lastPreloadCmdTag > ctx->completedPreloadTag) {
             ctx->completedPreloadTag = ctx->lastPreloadCmdTag;
         }
+        AdvanceCompletedPreloadTag(ctx->asyncState, ctx->lastPreloadCmdTag);
         ctx->lastPreloadCmd = nil;
         ctx->lastPreloadCmdTag = 0ull;
     }

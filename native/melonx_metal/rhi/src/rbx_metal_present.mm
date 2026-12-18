@@ -568,10 +568,8 @@ rbx_metal_status_t rbx_metal_present(
                 return RBX_METAL_ERR_INTERNAL;
             }
 
-            rbx_metal::AttachArgRingRecycleLocked(ctx, cmd);
-            rbx_metal::AttachUploadRingRecycleLocked(ctx, cmd);
-
             cmdSeq = ctx->lastCommittedCmdSeq.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+            rbx_metal::NoteRingChunksCommittedLocked(ctx, cmdSeq);
             for (auto &[qid, qrec] : ctx->queries) {
                 (void)qid;
                 if (qrec.ended && qrec.submitSeq == 0u) {
