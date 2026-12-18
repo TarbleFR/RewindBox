@@ -97901,10 +97901,10 @@ index 0000000..01da0b9
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
 new file mode 100644
-index 0000000..0ce358e
+index 0000000..eef905b
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
-@@ -0,0 +1,711 @@
+@@ -0,0 +1,718 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M2): RSX fragment program decompiler for the native Metal 4 renderer.
 +// The generated GLSL follows VKFragmentProgram.cpp line for line; only the device queries differ.
@@ -98338,14 +98338,8 @@ index 0000000..0ce358e
 +
 +	glsl::insert_glsl_legacy_function(OS, m_shader_props);
 +
-+	// Core 975: sanitize fragment outputs against NaN/Inf and FP16 overflow (> 65504.0 -> +Inf in RGBA16Float).
-+	OS <<
-+		"\nvec4 _mtl_sanitize_color(vec4 v)\n"
-+		"{\n"
-+		"	v = mix(v, vec4(0.0), isnan(v));\n"
-+		"	v = mix(v, vec4(0.0), isinf(v));\n"
-+		"	return clamp(v, vec4(-65504.0), vec4(65504.0));\n"
-+		"}\n\n";
++	// Core 975: emit _mtl_sanitize_color only when at least one color output is sanitized.
++	OS << "\n// MTL_SANITIZE_HELPER\n";
 +}
 +
 +void MTLFragmentDecompilerThread::insertMainStart(std::stringstream & OS)
@@ -98530,32 +98524,45 @@ index 0000000..0ce358e
 +
 +		decompiler.device_props.emulate_depth_compare = caps.emulate_depth_compare;
 +		decompiler.device_props.has_low_precision_rounding = caps.low_precision_rounding;
++		output_color_masks.fill(0);
 +		decompiler.Task();
 +
 +		// Core 975: inject output sanitization for non-bitpack color shaders to prevent 16x16 NaN/Inf bloom blocks.
-+		const bool has_bitpack = (source.find("uintBitsToFloat(") != std::string::npos);
++		// Restrict bitpack detection to fs_main() so RSXFragmentPrologue.glsl's #define _fx12_truncate never matches.
++		const usz fs_main_pos = source.find("void fs_main()\n");
++		const usz main_pos = (fs_main_pos != std::string::npos) ? source.find("\nvoid main()\n", fs_main_pos) : std::string::npos;
++		const std::string_view fs_body = (fs_main_pos != std::string::npos && main_pos != std::string::npos)
++			? std::string_view(source).substr(fs_main_pos, main_pos - fs_main_pos)
++			: std::string_view{};
++		const bool has_bitpack =
++			decompiler.properties.has_pkg ||
++			(fs_body.find("uintBitsToFloat(") != std::string_view::npos);
 +		std::string pre_rop;
 +		std::string post_rop;
 +		if (!has_bitpack && prog.mrt_buffers_count >= 1)
 +		{
-+			const bool float_type = (prog.ctrl & CELL_GCM_SHADER_CONTROL_32_BITS_EXPORTS) || !decompiler.device_props.has_native_half_support;
-+			const std::string half4_type = glsl::getHalfTypeNameImpl(4);
 +			for (u32 i = 0; i < prog.mrt_buffers_count && i < 4; ++i)
 +			{
 +				if (output_color_masks[i] == 0)
 +				{
 +					continue;
 +				}
-+				if (float_type)
-+				{
-+					pre_rop += fmt::format("\tcol%u = _mtl_sanitize_color(col%u);\n", i, i);
-+				}
-+				else
-+				{
-+					pre_rop += fmt::format("\tcol%u = %s(_mtl_sanitize_color(vec4(col%u)));\n", i, half4_type, i);
-+				}
++				pre_rop += fmt::format("\tcol%u = _mrt_color_t(_mtl_sanitize_color(vec4(col%u)));\n", i, i);
 +				post_rop += fmt::format("\tocol%u = _mtl_sanitize_color(ocol%u);\n", i, i);
 +			}
++		}
++		const std::string sanitize_helper = pre_rop.empty()
++			? std::string{}
++			: std::string(
++				"\nvec4 _mtl_sanitize_color(vec4 v)\n"
++				"{\n"
++				"	v = mix(v, vec4(0.0), isnan(v));\n"
++				"	v = mix(v, vec4(0.0), isinf(v));\n"
++				"	return clamp(v, vec4(-65504.0), vec4(65504.0));\n"
++				"}\n\n");
++		if (const usz pos = source.find("\n// MTL_SANITIZE_HELPER\n"); pos != std::string::npos)
++		{
++			source.replace(pos, sizeof("\n// MTL_SANITIZE_HELPER\n") - 1, sanitize_helper);
 +		}
 +		if (const usz pos = source.find("\t// MTL_SANITIZE_PRE_ROP\n"); pos != std::string::npos)
 +		{
