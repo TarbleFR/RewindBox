@@ -24,7 +24,7 @@
   - **MetalFX Temporal (`MTLFXTemporalScaler`) volontairement non simulé** : la PS1 ne possède ni matrice caméra, ni vrai Z-buffer matériel, ni vecteurs de mouvement réels ; injecter des vecteurs nuls dégraderait la qualité sans véritable reconstruction temporelle.
   - **Interpolation d'images (désactivée par défaut)** : backends opt-in `MTLFXFrameInterpolator` et `VTLowLatencyFrameInterpolation` (iOS 26+), gardés par détection de changement de scène (SAD luma 16×16), détection d'images dupliquées, contournement FMV 24bpp, garde thermique (`>= Serious`) et garde de budget GPU (`> 80 %`).
 - **Audio natif CoreAudio** : [`native/beetle_metal/audio/core_audio_sink.mm`](audio/core_audio_sink.mm) (RemoteIO 44100 Hz stéréo S16 sur anneau SPSC sans verrou).
-- **Upscale Studio hors-jeu (MetalFX + Core ML)** : [`packages/beetle_metal_internal_bridge/ios/Classes/BeetleMetalUpscaleStudio.mm`](../../packages/beetle_metal_internal_bridge/ios/Classes/BeetleMetalUpscaleStudio.mm) — scan des textures dumpées, import et compilation sur appareil des modèles `.mlmodel` / `.mlmodelc` / `.mlpackage` (ex. `Fast-SRGAN` MIT, `Real-ESRGAN` BSD-3-Clause), aperçu avant/après, traitement par lots résumable avec manifeste de cache persistant, écriture directe dans `Documents/Libretro/Saves/Beetle PSX HW/<jeu>-texture-replacements/`.
+- **Upscale Studio hors-jeu (MetalFX + Core ML)** : [`packages/beetle_metal_internal_bridge/ios/Classes/BeetleMetalUpscaleStudio.mm`](../../packages/beetle_metal_internal_bridge/ios/Classes/BeetleMetalUpscaleStudio.mm) — scan des textures dumpées, import et compilation sur appareil de modèles `.mlmodel` / `.mlmodelc` / `.mlpackage` fournis par l'utilisateur, aperçu avant/après, traitement par lots résumable avec manifeste de cache persistant, écriture directe dans `Documents/Libretro/Saves/Beetle PSX HW/<jeu>-texture-replacements/`.
 
 ## Coexistence et compteurs de performance
 
@@ -43,4 +43,4 @@ Les performances physiques sur appareil sont **non mesurées** tant qu'une IPA a
 
 ## Licences et attributions
 
-Voir [`assets/legal/beetle_metal/LICENSE.txt`](../../assets/legal/beetle_metal/LICENSE.txt) et [`assets/legal/RewindBox-MODIFICATIONS.md`](../../assets/legal/RewindBox-MODIFICATIONS.md). Aucun binaire chiffré ni shader compilé tiers n'est réutilisé.
+Voir [`assets/legal/beetle_metal/LICENSE.txt`](../../assets/legal/beetle_metal/LICENSE.txt) et [`assets/legal/RewindBox-MODIFICATIONS.md`](../../assets/legal/RewindBox-MODIFICATIONS.md).

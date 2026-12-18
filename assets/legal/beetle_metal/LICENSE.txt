@@ -52,9 +52,9 @@ Third-Party Components & Licenses
    the MIT notices of rpng, rjpeg, rbmp, rtga, rwebp, rdds, rchd and encoding_rzstd.
    David Reid's rflac offers a public domain or MIT-0 choice.
    rvorbis derives from stb_vorbis. See the source at the revision above.
-8. Optional user-imported Core ML upscaling models (e.g. Fast-SRGAN MIT,
-   Real-ESRGAN BSD-3-Clause) remain governed by their respective upstream licenses
-   and are not embedded inside BeetleMetalCore.framework.
+8. Optional user-imported Core ML upscaling models remain governed by their
+   respective upstream licenses and are not embedded inside
+   BeetleMetalCore.framework.
 9. rcheevos v12.5.0 (RetroAchievements client, hosted inside the iOS bridge
    packages/beetle_metal_internal_bridge/ios/ThirdParty/rcheevos) — MIT License
    Copyright (c) 2018 RetroAchievements.org. See Legal/Libretro/rcheevos-LICENSE.txt.
@@ -64,5 +64,5 @@ Apple System Frameworks Only
 BeetleMetalCore.framework links exclusively against Apple iOS system frameworks
 (Metal, weak MetalFX, weak VideoToolbox, QuartzCore, AudioToolbox, AVFoundation,
 CoreAudio, CoreFoundation, CoreGraphics, CoreMedia, CoreVideo, Foundation, UIKit).
-Zero Vulkan, zero MoltenVK, zero OpenGL, zero Libretro runtime, and zero
-proprietary third-party binaries or shaders are linked or bundled.
+Zero Vulkan, zero MoltenVK, zero OpenGL, and zero Libretro runtime
+dependencies are linked or bundled.

@@ -2,8 +2,8 @@
 // Licensed under GPLv3 or any later version.
 //
 // Offline HD Texture Upscale Studio for BeetleMetalCore & Beetle PSX HW.
-// Supports Apple MetalFX Spatial (2x / 4x) and Core ML (.mlmodel / .mlmodelc / .mlpackage)
-// super-resolution models (e.g. MIT Fast-SRGAN, Real-ESRGAN, Nomos2), with before/after
+// Supports Apple MetalFX Spatial (2x / 4x) and user-supplied Core ML
+// (.mlmodel / .mlmodelc / .mlpackage) super-resolution models, with before/after
 // preview, resumable batch processing, persistent cache, and direct output to Beetle's
 // canonical texture replacement directory (Documents/Libretro/Saves/Beetle PSX HW).
 
