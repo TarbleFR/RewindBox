@@ -239,30 +239,52 @@ void RasterizerMetal::SyncDrawState() {
     pipeline_info.state.blending.alpha_blend_emulation.Assign(alpha_emul);
 
     const auto& stencil = regs.framebuffer.output_merger.stencil_test;
-    const bool stencil_enable =
-        stencil.enable &&
-        regs.framebuffer.framebuffer.depth_format == Pica::FramebufferRegs::DepthFormat::D24S8;
-    pipeline_info.state.depth_stencil.stencil_test_enable.Assign(stencil_enable);
-    pipeline_info.state.depth_stencil.stencil_fail_op.Assign(stencil.action_stencil_fail);
-    pipeline_info.state.depth_stencil.stencil_pass_op.Assign(stencil.action_depth_pass);
-    pipeline_info.state.depth_stencil.stencil_depth_fail_op.Assign(stencil.action_depth_fail);
-    pipeline_info.state.depth_stencil.stencil_compare_op.Assign(stencil.func);
-    pipeline_info.dynamic_info.stencil_reference = stencil.reference_value;
-    pipeline_info.dynamic_info.stencil_compare_mask = stencil.input_mask;
-    pipeline_info.dynamic_info.stencil_write_mask =
+    const u32 stencil_write_mask =
         (regs.framebuffer.framebuffer.allow_depth_stencil_write != 0)
             ? static_cast<u32>(stencil.write_mask)
             : 0u;
+    const bool stencil_noop =
+        stencil.func == Pica::FramebufferRegs::CompareFunc::Always &&
+        (stencil_write_mask == 0 ||
+         (stencil.action_depth_pass == Pica::FramebufferRegs::StencilAction::Keep &&
+          stencil.action_depth_fail == Pica::FramebufferRegs::StencilAction::Keep));
+    const bool stencil_enable =
+        stencil.enable &&
+        regs.framebuffer.framebuffer.depth_format == Pica::FramebufferRegs::DepthFormat::D24S8 &&
+        !stencil_noop;
+    pipeline_info.state.depth_stencil.stencil_test_enable.Assign(stencil_enable);
+    if (stencil_enable) {
+        pipeline_info.state.depth_stencil.stencil_fail_op.Assign(stencil.action_stencil_fail);
+        pipeline_info.state.depth_stencil.stencil_pass_op.Assign(stencil.action_depth_pass);
+        pipeline_info.state.depth_stencil.stencil_depth_fail_op.Assign(stencil.action_depth_fail);
+        pipeline_info.state.depth_stencil.stencil_compare_op.Assign(stencil.func);
+        pipeline_info.dynamic_info.stencil_reference = stencil.reference_value;
+        pipeline_info.dynamic_info.stencil_compare_mask = stencil.input_mask;
+        pipeline_info.dynamic_info.stencil_write_mask = stencil_write_mask;
+    } else {
+        pipeline_info.state.depth_stencil.stencil_fail_op.Assign(
+            Pica::FramebufferRegs::StencilAction::Keep);
+        pipeline_info.state.depth_stencil.stencil_pass_op.Assign(
+            Pica::FramebufferRegs::StencilAction::Keep);
+        pipeline_info.state.depth_stencil.stencil_depth_fail_op.Assign(
+            Pica::FramebufferRegs::StencilAction::Keep);
+        pipeline_info.state.depth_stencil.stencil_compare_op.Assign(
+            Pica::FramebufferRegs::CompareFunc::Always);
+        pipeline_info.dynamic_info.stencil_write_mask = 0u;
+    }
 
-    const bool depth_test = regs.framebuffer.output_merger.depth_test_enable == 1 ||
-                            regs.framebuffer.output_merger.depth_write_enable == 1;
-    const auto depth_op = regs.framebuffer.output_merger.depth_test_enable == 1
-                              ? regs.framebuffer.output_merger.depth_test_func.Value()
-                              : Pica::FramebufferRegs::CompareFunc::Always;
-    pipeline_info.state.depth_stencil.depth_test_enable.Assign(depth_test);
-    pipeline_info.state.depth_stencil.depth_compare_op.Assign(depth_op);
     const bool depth_write = regs.framebuffer.framebuffer.allow_depth_stencil_write != 0 &&
                              regs.framebuffer.output_merger.depth_write_enable != 0;
+    const bool depth_test_raw = regs.framebuffer.output_merger.depth_test_enable == 1;
+    const auto depth_func_raw = depth_test_raw
+                                    ? regs.framebuffer.output_merger.depth_test_func.Value()
+                                    : Pica::FramebufferRegs::CompareFunc::Always;
+    const bool depth_test =
+        depth_write || (depth_test_raw && depth_func_raw != Pica::FramebufferRegs::CompareFunc::Always);
+    const auto depth_op =
+        depth_test ? depth_func_raw : Pica::FramebufferRegs::CompareFunc::Always;
+    pipeline_info.state.depth_stencil.depth_test_enable.Assign(depth_test);
+    pipeline_info.state.depth_stencil.depth_compare_op.Assign(depth_op);
     pipeline_info.state.depth_stencil.depth_write_enable.Assign(depth_write);
 }
 
@@ -1082,7 +1104,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         regs.framebuffer.framebuffer.GetColorBufferPhysicalAddress() != 0 && write_color_fb;
     bool using_depth_fb =
         !shadow_rendering && regs.framebuffer.framebuffer.GetDepthBufferPhysicalAddress() != 0 &&
-        (write_depth_fb || regs.framebuffer.output_merger.depth_test_enable != 0 ||
+        (write_depth_fb || pipeline_info.state.depth_stencil.depth_test_enable != 0 ||
          (has_stencil && pipeline_info.state.depth_stencil.stencil_test_enable));
 
     const auto& fb_cfg = regs.framebuffer.framebuffer;
