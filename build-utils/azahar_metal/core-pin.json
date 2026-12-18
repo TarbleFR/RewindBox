@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 50316997647,
-  "job": 155209580181,
+  "run": 50323868004,
+  "job": 155233525763,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17235761528,
-  "name": "AzaharMetalCore-1efb89b8d620e8d50ad93b3374be5f4b15df3944",
-  "bytes": 8082108,
-  "sha256": "2270e209e309acf738881fadb83f70f491f6ff91596942f53133acd460c9b914",
-  "expiresAt": "2027-01-01T14:40:58Z",
+  "artifact": 17239940886,
+  "name": "AzaharMetalCore-8f19499ec4975a729eb9efbad305e58fecc377c3",
+  "bytes": 8083186,
+  "sha256": "20cd09509f04c2de53037550837de5fef1f6a068d52d5b87f751345a4693c46b",
+  "expiresAt": "2027-01-01T15:18:00Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "728404c8289db4a853f6aceea552ae99a63840c89734ab86d194026345e07328",
-      "bytes": 31561768
+      "sha256": "2734e96fec70fb0dff26ece5891e50e68038e0de52a5309ac3453b91c7c6cc0d",
+      "bytes": 31562664
     }
   },
   "metallib": {
     "sha256": "64abbfb6bf3eaac58cca27c840dddbfee972221a6dafbfa4a72502258dac2d33",
     "bytes": 98322
   },
-  "packagedFingerprint": "cde6fc54cff12e8cec90214c75aa9be54ccd4b2815f6e4ea3596080da4a0db47",
+  "packagedFingerprint": "6f213454af9697f6c056948ee3877468a098acff9a8415e1ca815f7fb83c0f10",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 50187569459,
-    "artifact": 17176904496,
-    "packagedFingerprint": "2f85e3d4f382d41423da2446c508566c59b595eaeb6c5f8ce1a7ef5e5593f877",
-    "reason": "Azahar-Metal-2127.0-rc38: keep keeps_target + memless reverts; rollback bf539e7ed + a87b25d6a; tighten presentAtTime lead + 4th Metal 4 present slot (pacing); batch emu slices & elide per-slice locks (cpu)"
+    "run": 50316997647,
+    "artifact": 17235761528,
+    "packagedFingerprint": "cde6fc54cff12e8cec90214c75aa9be54ccd4b2815f6e4ea3596080da4a0db47",
+    "reason": "Azahar-Metal-2127.0-rc39: pipeline <=16x16 D24S8 probes and canonicalize depth/stencil state"
   }
 }
