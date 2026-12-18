@@ -131778,7 +131778,7 @@ index 130f54b..4c096c9 100644
  void clean_savestates(std::string_view title_id, std::string_view boot_path, usz max_files, usz max_files_size);
 +void clean_orphaned_savestate_temps();
 diff --git a/rpcs3/Emu/system_config.h b/rpcs3/Emu/system_config.h
-index 7072922..2a8b000 100644
+index 7072922..5a3bf2c 100644
 --- a/rpcs3/Emu/system_config.h
 +++ b/rpcs3/Emu/system_config.h
 @@ -26,6 +26,9 @@ struct cfg_root : cfg::node
@@ -131829,7 +131829,7 @@ index 7072922..2a8b000 100644
 +		cfg::_enum<ios_experimental_mode> ppu_grace{ this, "PPU Grace After Starvation", ios_experimental_mode::automatic };
 +		// REWINDBOX_METAL_NATIVE: the native Metal 4 renderer; Automatic keeps Vulkan while it is incomplete.
 +		cfg::_enum<ios_experimental_mode> metal_renderer{ this, "Native Metal Renderer", ios_experimental_mode::automatic };
-+		// REWINDBOX_METAL_FRAMEGEN: native Metal 4 MTLFXFrameInterpolator presentation pacing; Automatic enables it on Metal 4 iOS 26+.
++		// REWINDBOX_METAL_FRAMEGEN: native Metal 4 MTLFXFrameInterpolator presentation pacing; Automatic keeps it off by default (opt-in via Enabled).
 +		cfg::_enum<ios_experimental_mode> metal_frame_gen{ this, "Metal 4 Frame Generation", ios_experimental_mode::automatic };
 +		// CELL573_TEXTURE_RESIDENCY / CELL573_SCOPED_RSX_WRITES: Automatic enables them for God of War III.
 +		cfg::_enum<ios_experimental_mode> texture_residency{ this, "Texture Residency Cap", ios_experimental_mode::automatic };
@@ -162802,7 +162802,7 @@ index b4602fe..37a708a 100644
  
  	rpcs3_ios_status begin_content_install() noexcept
 diff --git a/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp b/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp
-index 7c3389b..b3d2103 100644
+index 7c3389b..a87bf8e 100644
 --- a/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp
 +++ b/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp
 @@ -1,8 +1,53 @@
@@ -163030,7 +163030,7 @@ index 7c3389b..b3d2103 100644
 +	resolved.ppu_grace = resolved.passive_lock_fairness && resolve_mode(g_cfg.ios_experimental.ppu_grace, true);
 +	// REWINDBOX_METAL_NATIVE: Automatic is off until the renderer shows games; the device check is at renderer creation.
 +	resolved.metal_renderer = resolve_mode(g_cfg.ios_experimental.metal_renderer, false);
-+	resolved.metal_frame_gen = resolve_mode(g_cfg.ios_experimental.metal_frame_gen, true);
++	resolved.metal_frame_gen = resolve_mode(g_cfg.ios_experimental.metal_frame_gen, false);
 +	rpcs3::ios::passive_gate::grace_until.store(0, std::memory_order_relaxed);
 +	rpcs3::ios::passive_gate::grace_enabled.store(resolved.ppu_grace, std::memory_order_relaxed);
 +	// CELL579_WRITER_YIELD: Automatic is every title. Resolved before the emulation threads start.
@@ -170858,7 +170858,7 @@ index 6a52e85..f4b30ed 100644
  
  	return true;
 diff --git a/rpcs3/ios/RPCS3IOSSettings.cpp b/rpcs3/ios/RPCS3IOSSettings.cpp
-index b7b0474..cbb7cf9 100644
+index b7b0474..ab7a83c 100644
 --- a/rpcs3/ios/RPCS3IOSSettings.cpp
 +++ b/rpcs3/ios/RPCS3IOSSettings.cpp
 @@ -1,21 +1,45 @@
@@ -170943,7 +170943,7 @@ index b7b0474..cbb7cf9 100644
 +	SETTING("experimental.rsx_thread_priority", "Experimental", "FPS Experiments", "RSX thread priority", "Gives the RSX thread and the audio threads precedence over the PPU and SPU threads when the game asks for more CPU than the performance cores provide, as RPCS3 intends; iOS otherwise treats them alike. Automatic enables it for every title; Disabled gives every emulation thread the same priority as before. Takes effect on the next boot.", kind::RPCS3_IOS_SETTING_CHOICE, g_cfg.ios_experimental.rsx_thread_priority, 0, 0, 0),
 +	SETTING("experimental.passive_lock_fairness", "Experimental", "FPS Experiments", "Passive lock fairness", "When a PPU or SPU thread has waited a long time to resume guest memory access while SPUs keep taking reservation write locks, new write locks briefly let it through first. No lock is skipped. Automatic enables it for every title; Disabled restores the previous lock order. Takes effect on the next boot.", kind::RPCS3_IOS_SETTING_CHOICE, g_cfg.ios_experimental.passive_lock_fairness, 0, 0, 0),
 +	GAME_SETTING("experimental.metal_renderer", "Experimental", "Renderer", "Native Metal 4 renderer", "Draws the PlayStation 3 graphics with the native Metal 4 renderer instead of Vulkan on MoltenVK: textures, render-to-texture and readback, exact occlusion queries, MSAA and native overlays run on Metal 4; paths still missing are counted in the log. Needs iOS 26 and a Metal 4 GPU, otherwise Vulkan is used. Automatic keeps Vulkan. Takes effect on the next boot.", kind::RPCS3_IOS_SETTING_CHOICE, g_cfg.ios_experimental.metal_renderer, 0, 0, 0),
-+	GAME_SETTING("experimental.metal_frame_gen", "Experimental", "Renderer", "Metal 4 frame generation", "Synthesizes an intermediate presented frame on Apple MetalFX MTLFXFrameInterpolator when the native Metal 4 renderer is active on iOS 26+. Automatic enables it by default for testing; Disabled turns off frame generation without affecting native RSX rendering. Takes effect on the next boot.", kind::RPCS3_IOS_SETTING_CHOICE, g_cfg.ios_experimental.metal_frame_gen, 0, 0, 0),
++	GAME_SETTING("experimental.metal_frame_gen", "Experimental", "Renderer", "Metal 4 frame generation", "Synthesizes an intermediate presented frame on Apple MetalFX MTLFXFrameInterpolator when the native Metal 4 renderer is active on iOS 26+. Automatic keeps it off by default; Enabled turns on frame generation on Metal 4 iOS 26+ without affecting native RSX rendering. Takes effect on the next boot.", kind::RPCS3_IOS_SETTING_CHOICE, g_cfg.ios_experimental.metal_frame_gen, 0, 0, 0),
 +	GAME_SETTING("experimental.ppu_grace", "Experimental", "FPS Experiments", "PPU grace after starvation", "When a PPU or SPU thread finally resumes guest memory access after starving behind SPU reservation write locks, new write locks wait about 100 us more before stopping the PPU threads again, so the thread runs before the next one. Every write lock is still taken and parks every PPU thread; it is only taken later, within the same bound. Automatic enables it for every title, with Passive lock fairness. Takes effect on the next boot.", kind::RPCS3_IOS_SETTING_CHOICE, g_cfg.ios_experimental.ppu_grace, 0, 0, 0),
 +	SETTING("experimental.writer_yield_no_depress", "Experimental", "FPS Experiments", "Writer lock yield without depression", "When an SPU or PPU atomic write that holds the reservation write lock waits for other threads, it yields its CPU core without iOS lowering its priority for a whole scheduling quantum (about 10 ms), so the PPU threads it keeps waiting resume sooner. No lock is skipped. Automatic enables it for every title; Disabled yields as before. Takes effect on the next boot.", kind::RPCS3_IOS_SETTING_CHOICE, g_cfg.ios_experimental.writer_yield_no_depress, 0, 0, 0),
 +	SETTING("experimental.writer_park_spin", "Experimental", "FPS Experiments", "Writer lock park spin", "When an SPU or PPU atomic write takes the reservation write lock, it waits for every PPU thread to stop at its next check. It used to hand its CPU core off with a system call after a fraction of a microsecond, although the PPU thread it waits for is usually running and stops within about two microseconds; it now spins for 8 microseconds before the first hand-off. Every write lock is still taken and stops every PPU thread before the write. Automatic enables it for every title; Disabled hands off as before. Takes effect on the next boot.", kind::RPCS3_IOS_SETTING_CHOICE, g_cfg.ios_experimental.writer_park_spin, 0, 0, 0),
