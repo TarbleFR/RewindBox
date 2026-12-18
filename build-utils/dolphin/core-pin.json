@@ -12,26 +12,26 @@
   "upstreamRevision": "7cac54161659421ed95c2cd1c0b0746539a4cd38",
   "dolphinEngineRepository": "https://github.com/dolphin-emu/dolphin.git",
   "dolphinEngineRevision": "0678b22da67efe193456c79b27a3922a826d7047",
-  "payloadFingerprint": "eb335385cbb92ea54e6dd57f78158a094fea24a198d58bdea8235a003529c191",
+  "payloadFingerprint": "80a678fb41a3d730121cd1b79522bfa3f8ff900462d8cf6bf7bff68727848614",
   "origin": {
-    "run": 50317524668,
+    "run": 50365428556,
     "attempt": 1,
-    "artifact": 17237255150,
-    "name": "DolphinCore-AchievementTranslation-6e0a97bcd1984c9dac9ea711dab69188e12620c6",
-    "bytes": 10183307,
-    "sha256": "e69335eff68438a49c7331389a03ef9396c896e106f99754b9f2cc4601f8c78b",
-    "expiresAt": "2027-01-01T14:46:10Z",
+    "artifact": 17258925362,
+    "name": "DolphinCore-AchievementTranslation-d31a39979b04463c02e4dc48634bbb360b3ed752",
+    "bytes": 10183282,
+    "sha256": "f252323fa0035f6cf3efb510928ad02c294872538a9bd3b286b124665ecbfd00",
+    "expiresAt": "2027-01-01T19:01:16Z",
     "workflow": ".github/workflows/achievement-translation-dolphin.yml",
-    "job": 155211422985,
+    "job": 155378159406,
     "jobName": "Build Dolphin Core arm64",
-    "source": "6e0a97bcd1984c9dac9ea711dab69188e12620c6",
-    "tree": "c9300bb924231131a13fad86b88df0992db7fcda"
+    "source": "d31a39979b04463c02e4dc48634bbb360b3ed752",
+    "tree": "624cdd7434d1a87ad37dbe4a576dafc90f776444"
   },
   "binary": {
     "architecture": "arm64",
     "minimumOS": "17.4.0",
     "bytes": 17051088,
-    "sha256": "17f98aced140756ec102007bb493e6033e2003a9fa0662bf6dc37e07aba1bdd7",
+    "sha256": "4a04f941a54f9ac4cf642233078eac45a61e273c16084f280041fb17aa262761",
     "weakFrameworks": [
       "/System/Library/Frameworks/MetalFX.framework/MetalFX"
     ],
@@ -40,7 +40,7 @@
     "useRetroAchievements": true
   },
   "sourceInputs": {
-    "build-utils/patch_dolphin_internal_core_v2.py": "29dbf3c8d9f35fde39cef322c6aeca7a3011bf70b21c7a16488d73eb1519a749",
+    "build-utils/patch_dolphin_internal_core_v2.py": "fc84eb81857488aa9abc7a9ed2474e03049b10b533697e4711d6a272b586b83d",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementPresentation.inc": "8402b3b8600a6b95ac71582023257eca506f223933ff4ca8994ace7560228980",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc": "d64962606b9205b38d3a00ba06626cd3b5140581b00128812d6b2f3a4dccb9e0",
     "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "6b24381d8d21321647bc52fe2e66acf215399572b817b89e5840ad0a42730861",
@@ -51,10 +51,10 @@
     "packages/dolphin_internal_bridge/core/NeoStationStateCompression.inc": "99810629d90591bbd0dd614e77b283a75c2f3332e29ab0d1a938e34305d61780"
   },
   "replaces": {
-    "source": "a9aa1a5eaba5f49a928a37d8708076e6207a3bbe",
-    "run": 50188565272,
-    "artifact": 17177624562,
-    "payloadFingerprint": "b68c4ec681b15d2daa319eb8d7c90214fcfb2200b52619507f6d9ed70a1080c4"
+    "source": "6e0a97bcd1984c9dac9ea711dab69188e12620c6",
+    "run": 50317524668,
+    "artifact": 17237255150,
+    "payloadFingerprint": "eb335385cbb92ea54e6dd57f78158a094fea24a198d58bdea8235a003529c191"
   },
-  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 with hidden visibility, Release OBJC/OBJCXX -O3 -mcpu=apple-a12, videometal -fno-exceptions, and ThinLTO (run 50317524668, job 155211422985, source 6e0a97bcd1984c9dac9ea711dab69188e12620c6, upstream Dolphin 2609.0 0678b22da67efe193456c79b27a3922a826d7047; 775 exports with 55/55 neostation_dolphin_* preserved, 0 Wiimmfi, binary 17051088 bytes / 16.26 MB). Built from Segment 35 (IPA 947, Core a9aa1a5ea, RMCP01 4x 2560x2112, Metal 4, Th=0 nominal across 388/388 rows, 0 crashes, 0 visual defects across 4/4 contact sheets, RAM 962-2148 MB, 0 memoryWarnings, m4GpuMs reduced 23.74->21.08 ms / p90 35.84->31.69 ms and clean straightaway peaks 53.3-56.0 FPS, racing median 50.70 FPS with two Bloopers + Blue Shell) with 3 isolated reversible commits: (1) 9a92e3045: break the ReinterpretPixelData / ObserveXFBDisplayClear valid-bounds deadlock via SetSuppressValidBounds(true/false) around in-place FBFetch reinterpret (unlocking 2432x1824/2560x1824 SubRect, depth_covered=true ClearRegion fusion, DiscardCurrentDepthStore on OnBeforeEFBCopy, and -18% FBFetch reinterpret pixels) plus 1px Metal line viewport clipping and 1e-4f float-rounding guard; (2) 98afd340d: coalesce pending fragment-visible writes into WAR render-pass barriers (ConsumeMetal4RenderPassBarrierStages/ForTargets) to fix the +0.88-1.39 Bar-RP regression from 14653f455 while keeping pure-WAR MTL4VisibilityOptionNone savings on compute/blit uploads and write-free render passes; (3) 6e0a97bcd: eliminate the 184 m4SelfHealSplits by closing strict_depth split depth-clears, warming up brand-new GX DepthFree slots for 1 frame (keeping Utility passes immediate), and raising SubRect slot hold window from 12 to 60 frames. Preserves 4x IR (2560x2112), anisotropy=4, EFB accuracy, FP32 3-tap copy filters, RetroAchievements single-core policy, 1-4P local multiplayer, NetPlay ABI 1, and 0 Wiimmfi. Physical runtime on iPhone 16 Pro Max NOT YET MEASURED."
+  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 with hidden visibility, Release OBJC/OBJCXX -O3 -mcpu=apple-a12, videometal -fno-exceptions, and ThinLTO (run 50365428556, job 155378159406, source d31a39979b04463c02e4dc48634bbb360b3ed752, upstream Dolphin 2609.0 0678b22da67efe193456c79b27a3922a826d7047; 775 exports with 55/55 neostation_dolphin_* preserved, 0 Wiimmfi, binary 17051088 bytes / 16.26 MB). Built from Segment 36 (IPA 948, Core 6e0a97bcd, RMCP01 4x 2560x2112, Metal 4, Th=0 nominal across 368/368 rows, 0 crashes, 0 visual defects across 4/4 contact sheets, RAM 1100-2101 MB, 0 memoryWarnings; kept 9a92e3045 SubRect +2.4..+5.5/f / Track Select 51.50->59.92 FPS gpu 9.81->8.23 ms and 98afd340d Bar-RP +3.20->+1.92 down to +0.94..+1.07) with 2 isolated reversible commits: (1) bd79b2d28: fix the 33,017 DepthFree self-heal splits regression from 6e0a97bcd (3.21/f in race, 8.00/f in menu) by removing the Utility cooldown bypass in allow_df, applying ApplyEfbSubRectHint before reopening on DepthFree split recovery, and learning sub-EFB slot extents on already-narrowed ReinterpretPixelData passes; (2) d31a39979: discard dead sub-EFB depth stores via CurrentPassFitsInOriginRect in OnBeforeEFBCopy when will_clear && z_update_enable covers the open SubRect pass. Preserves 4x IR (2560x2112), anisotropy=4, EFB accuracy, FP32 3-tap copy filters, RetroAchievements single-core policy, 1-4P local multiplayer, NetPlay ABI 1, and 0 Wiimmfi. Physical runtime on iPhone 16 Pro Max NOT YET MEASURED."
 }
