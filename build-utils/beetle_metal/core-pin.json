@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
   "release": "beetle-psx-10e4b0c6-lot30",
-  "run": 50381398584,
-  "job": 155434829225,
+  "run": 50402231101,
+  "job": 155507368667,
   "attempt": 1,
   "workflow": ".github/workflows/beetle-metal-core.yml",
-  "artifact": 17263448329,
-  "name": "BeetleMetalCore-a3bf1f6e3d9a35f2fa5db9cf54b6835d52ef0063",
-  "bytes": 1689406,
-  "sha256": "a1183ae5906c8b3454bf675a9c3b77207049714f1a3ce3a79dd4b9e94600943f",
-  "expiresAt": "2027-01-01T20:28:39Z",
+  "artifact": 17274016352,
+  "name": "BeetleMetalCore-fbdbf2ae88148e95904a77a5113b2c703a3feb04",
+  "bytes": 1649036,
+  "sha256": "ae892a3a51ce7a9f45c53a735982b9ae7115dc5e480d39daed5b761f800f810b",
+  "expiresAt": "2027-01-01T22:35:33Z",
   "image": "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "c76e356705258ea4b8a67e926a0a6d8a308404ebb8038b9a638fb5254583255c",
-      "bytes": 9166232
+      "sha256": "e45d6df5d3ce4c43e81c1d1748fdd524bb4eb0385fbc0f3f5f46b56ec7d9e7e1",
+      "bytes": 9167192
     }
   },
   "metallib": {
-    "sha256": "0b46a6ac294f2ac5125e868d53c3b9b3ffa9f454a68c17abf4cedbf44cb3f2fc",
-    "bytes": 236398
+    "sha256": "456320c07de7c3e2deb49886301a670f1642646dadcd5c4d663383365bf005ce",
+    "bytes": 223870
   },
-  "packagedFingerprint": "27ea425e8e6c3250007cdfc1afce0d17a9835095b8a464af8d63a1f975461f90",
+  "packagedFingerprint": "4010af38112a3efd0b7a2573a2c2d413914bd599ba92656de5756df7e38b431f",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
-    "run": 50379202591,
-    "artifact": 17263721225,
-    "packagedFingerprint": "a5e84fad3ad8d7c713bd7d3f9d05ba4e5b4538b8c76cadfbf45b2c288c12fcd5",
-    "reason": "Seg 28 active pipeline optimizations: 2-stage 3x3 cooperative SIMD fetch + uniform skip for xBRZ/xBR/SABR (fb0b348f4); quad-shared integer Anime4K + SMAA Edge/Blend, 4-wide batched SMAA Ultra search + empty AreaTex skip, directional 2-tap pre-resolve, and lean fused SMAA present (a3bf1f6e3)"
+    "run": 50381398584,
+    "artifact": 17263448329,
+    "packagedFingerprint": "27ea425e8e6c3250007cdfc1afce0d17a9835095b8a464af8d63a1f975461f90",
+    "reason": "Segment 29 fixes: revert Metal4 vertex barrier & xBRZ SIMD regressions, exact xBRZ/xBR/SABR diamond early-out, Metal 4 relaunch & fault recovery, 2D depth-skip & tight scissor & fused VRAM resolve"
   }
 }
