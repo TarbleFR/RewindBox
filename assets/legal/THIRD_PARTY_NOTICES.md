@@ -27,6 +27,9 @@ or datasets.
 The second source-rights review records unresolved permission, FBNeo/Patreon,
 source-correspondence and overlay-notice findings:
 https://github.com/TarbleFR/RewindBox/blob/main/docs/SOURCE_RIGHTS_REVIEW_2026-10-18.md
+On 18 December 2026, Patreon solicitation was removed from the repository
+(`.github/FUNDING.yml`, `.github/SUPPORT.md`) and app source (`AboutSettingsContent`),
+taking effect in the next IPA build (historical IPAs remain unchanged).
 Credits and included license texts do not establish complete redistribution
 clearance. Additional verified upstream cheat notices are archived in the
 source repository at `docs/licenses/cheats/`. The next-release packager copies

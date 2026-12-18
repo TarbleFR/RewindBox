@@ -153,6 +153,9 @@ docs/EMBEDDED_RUNTIME_PROVENANCE.md. Existing IPAs are unchanged.
 docs/SOURCE_RIGHTS_REVIEW_2026-10-18.md records unresolved data permissions,
 the FBNeo donation restriction alongside Patreon solicitations, exact binary
 source correspondence, and preservation of individual overlay notices.
+On 18 December 2026, Patreon solicitation was removed from the repository
+(.github/FUNDING.yml, .github/SUPPORT.md) and app source (AboutSettingsContent),
+taking effect in the next IPA build; historical IPAs remain unchanged.
 Credits are not a clearance of these findings. Verified upstream cheat
 notices supplement the frozen catalogue metadata and are archived under
 docs/licenses/cheats/. This documentation does not change existing IPAs.

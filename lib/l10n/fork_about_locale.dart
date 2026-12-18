@@ -2,24 +2,8 @@ import 'package:flutter/widgets.dart';
 
 /// Fork-specific labels for the About page.
 ///
-/// These strings deliberately distinguish support for the iOS fork from
-/// informational links to the upstream NeoStation project.
+/// These strings provide informational links to the upstream NeoStation project.
 abstract final class ForkAboutLocale {
-  static const Map<String, String> _patreonTitles = {
-    'de': 'Diesen iOS-Fork auf Patreon unterstützen',
-    'en': 'Support this iOS fork on Patreon',
-    'es': 'Apoya este fork de iOS en Patreon',
-    'fr': 'Soutenir ce fork iOS sur Patreon',
-    'id': 'Dukung fork iOS ini di Patreon',
-    'it': 'Supporta questo fork iOS su Patreon',
-    'ja': 'PatreonでこのiOSフォークを支援',
-    'ko': 'Patreon에서 이 iOS 포크 후원',
-    'pt': 'Apoie este fork iOS no Patreon',
-    'ru': 'Поддержать этот iOS-форк на Patreon',
-    'zh': '在 Patreon 上支持此 iOS 分支',
-    'zh_Hant': '在 Patreon 上支持此 iOS 分支',
-  };
-
   static const Map<String, String> _upstreamWebsiteTitles = {
     'de': 'Offizielle NeoStation-Website (Informationen)',
     'en': 'Official NeoStation website (information)',
@@ -50,8 +34,6 @@ abstract final class ForkAboutLocale {
     'zh_Hant': '關於原始 NeoStation 專案的資訊',
   };
 
-  static String patreonTitle(BuildContext context) =>
-      _lookup(_patreonTitles, context);
   static String upstreamWebsiteTitle(BuildContext context) =>
       _lookup(_upstreamWebsiteTitles, context);
   static String upstreamWebsiteDescription(BuildContext context) =>

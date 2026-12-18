@@ -257,7 +257,6 @@ const Map<String, dynamic> appLocaleEs = {
   AppLocale.specialThanks: 'Agradecimientos Especiales',
   AppLocale.forInvaluableContributions: 'Por sus invaluables contribuciones',
   AppLocale.supportOnKofi: 'Apóyanos en Ko-fi',
-  AppLocale.supportOnPatreon: 'Apóyanos en Patreon',
   AppLocale.openSourceLicense: 'Proyecto de Código Abierto',
   AppLocale.openSourceLicenseDesc: 'Licenciado bajo GPLv3',
   AppLocale.leadMaintainer: 'Mantenedor Principal',

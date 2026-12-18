@@ -12,10 +12,6 @@ For technical problems with the iOS port, use the repository's [Bug Report](http
 
 Use [GitHub Issues](https://github.com/TarbleFR/RewindBox/issues/new/choose) for feature requests that apply to the iOS port.
 
-## Alpha / experimental-build feedback
-
-The iOS-port maintainer also uses [Patreon](https://www.patreon.com/cw/TarbleFR) for release announcements, alpha feedback and discussion around experimental builds.
-
 ## Upstream RewindBox
 
 If a problem is unrelated to the iOS-specific port and reproduces in the original project, use the upstream repository instead:

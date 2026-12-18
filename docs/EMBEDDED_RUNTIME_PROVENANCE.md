@@ -125,7 +125,7 @@ Nestopia also needs its recorded NeoStation patch (`53847d26b0f914e6fe7ae00415a9
 
 The [45 preserved core notice files](../assets/legal/libretro/LIBRETRO_CORES.md) are present in the actual 479 IPA. Their [reference revisions](../assets/legal/libretro/license-sources.json) prove where the license texts were retrieved, not which source built an unrelated buildbot artifact.
 
-**Funding remains a concrete open finding:** FBNeo’s notice prohibits donation solicitation for a project using its source, while the repository and app solicit Patreon support. [Preserved restriction](../assets/legal/libretro/fbneo-src-license.txt). Resolve the solicitation, obtain applicable permission or change the component; source credits do not resolve this condition. Other non-commercial core terms also remain applicable.
+**Funding follow-up (18 December 2026):** FBNeo’s notice prohibits donation solicitation for a project using its source ([preserved restriction](../assets/legal/libretro/fbneo-src-license.txt)). At the time of Build 479, the repository and app solicited Patreon support. On 18 December 2026, Patreon solicitation was removed from the repository (`.github/FUNDING.yml`, `.github/SUPPORT.md`) and from the app source (`AboutSettingsContent` and localization strings); this removal takes effect in the next IPA build (already delivered IPAs remain unchanged). Other non-commercial core terms also remain applicable.
 
 ### Additional binary evidence recovered in the Build 479 follow-up
 

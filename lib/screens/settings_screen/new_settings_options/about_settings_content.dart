@@ -76,7 +76,7 @@ class AboutSettingsContentState extends State<AboutSettingsContent> {
     }
   }
 
-  int getItemCount() => 5;
+  int getItemCount() => 4;
 
   void selectItem(int index) {
     switch (index) {
@@ -90,9 +90,6 @@ class AboutSettingsContentState extends State<AboutSettingsContent> {
         _launchUrl('https://github.com/misobadev/neostation-frontend');
         break;
       case 3:
-        _launchUrl('https://www.patreon.com/cw/TarbleFR');
-        break;
-      case 4:
         _launchUrl('https://neostation.dev/');
         break;
     }
@@ -195,17 +192,6 @@ class AboutSettingsContentState extends State<AboutSettingsContent> {
                       ),
                       SizedBox(height: 8.h),
                       _buildInfoCard(
-                        icon: Symbols.favorite_rounded,
-                        title: ForkAboutLocale.patreonTitle(context),
-                        value: 'patreon.com/cw/TarbleFR',
-                        url: 'https://www.patreon.com/cw/TarbleFR',
-                        theme: theme,
-                        isFocused:
-                            widget.isContentFocused &&
-                            widget.selectedContentIndex == 3,
-                      ),
-                      SizedBox(height: 8.h),
-                      _buildInfoCard(
                         icon: Symbols.language_rounded,
                         title: ForkAboutLocale.upstreamWebsiteTitle(context),
                         value: ForkAboutLocale.upstreamWebsiteDescription(
@@ -215,7 +201,7 @@ class AboutSettingsContentState extends State<AboutSettingsContent> {
                         theme: theme,
                         isFocused:
                             widget.isContentFocused &&
-                            widget.selectedContentIndex == 4,
+                            widget.selectedContentIndex == 3,
                       ),
                     ],
                   ),
