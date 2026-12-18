@@ -226,6 +226,7 @@ static void TestConsoleTables(void) {
   CHECK(ExpectedButtons().count == consoles.count, @"one expected table per console");
   NSDictionary<NSString *, NSArray *> *expected = ExpectedButtons();
   NSSet<NSString *> *leftStick = [NSSet setWithArray:@[ @"n64", @"psp", @"3ds" ]];
+  NSSet<NSString *> *coreOwnedLeftStick = [NSSet setWithArray:@[ @"5200", @"cv", @"intv" ]];
   NSSet<NSString *> *touch = [NSSet setWithArray:@[ @"nds", @"3ds" ]];
   NSDictionary<NSString *, NSNumber *> *actions = @{
     @"menu" : @(LibretroFrontendActionMenu),
@@ -275,8 +276,10 @@ static void TestConsoleTables(void) {
     // input adaptations: rightStick* was refused before).
     BOOL rightAxes = hasRight || [console isEqualToString:@"n64"];
     BOOL hasTouch = [touch containsObject:console];
-    CHECK(map.hasLeftStick == hasLeft && map.hasRightStick == hasRight && map.hasTouchScreen == hasTouch,
-          @"%@: sticks and touch screen flags", console);
+    BOOL mirrorsDPad = !hasLeft && ![coreOwnedLeftStick containsObject:console];
+    CHECK(map.hasLeftStick == hasLeft && map.hasRightStick == hasRight && map.hasTouchScreen == hasTouch &&
+              map.leftStickMirrorsDPad == mirrorsDPad,
+          @"%@: sticks, touch screen and left-stick D-pad mirroring flags", console);
     NSArray<NSString *> *left = StickInputs(@"leftStick");
     NSArray<NSString *> *right = StickInputs(@"rightStick");
     const unsigned axes[4] = {1, 1, 0, 0};
@@ -449,8 +452,8 @@ static void TestDefaultsPerConsole(void) {
         @"unknown console: empty logical table");
   CHECK(IsButton([unknown gamepadTargetForElement:@"buttonA" overrides:nil], RETRO_DEVICE_ID_JOYPAD_B) &&
             IsButton([unknown gamepadTargetForElement:@"dpadLeft" overrides:nil], RETRO_DEVICE_ID_JOYPAD_LEFT) &&
-            unknown.blockedButtons == 0,
-        @"unknown console: controllers use the passthrough mapping");
+            unknown.blockedButtons == 0 && !unknown.leftStickMirrorsDPad,
+        @"unknown console: controllers use the passthrough mapping without left-stick D-pad mirroring");
   CHECK(IsAction([unknown targetForInput:@"menu"], LibretroFrontendActionMenu) &&
             [[unknown canonicalInput:@"Menu"] isEqualToString:@"menu"] && [unknown canonicalInput:@"a"] == nil,
         @"unknown console: frontend actions only");
@@ -872,6 +875,31 @@ static void TestControllerProfiles(void) {
         @"profile detection matches canonical overrides & aliases, and reports Custom (nil) after edits");
 }
 
+static void TestLeftStickDPadMirroring(void) {
+  LibretroInputMap *nds = [LibretroInputMap mapForConsole:@"nds"];
+  LibretroInputMap *snes = [LibretroInputMap mapForConsole:@"snes"];
+  CHECK(nds.leftStickMirrorsDPad && snes.leftStickMirrorsDPad,
+        @"nds and snes mirror physical left stick onto the D-pad by default");
+  CHECK([nds buttonsWithMirroredLeftStickX:0.15 y:-0.15 buttons:BIT(A)] == BIT(A),
+        @"nds: stick inside dead zone preserves existing buttons without D-pad noise");
+  CHECK([nds buttonsWithMirroredLeftStickX:-0.90 y:0.0 buttons:BIT(A)] == (BIT(A) | BIT(LEFT)) &&
+            [nds buttonsWithMirroredLeftStickX:0.95 y:-0.30 buttons:0] == BIT(RIGHT) &&
+            [nds buttonsWithMirroredLeftStickX:0.0 y:0.85 buttons:0] == BIT(UP) &&
+            [nds buttonsWithMirroredLeftStickX:0.0 y:-0.85 buttons:0] == BIT(DOWN) &&
+            [snes buttonsWithMirroredLeftStickX:0.70 y:0.70 buttons:BIT(B)] == (BIT(B) | BIT(UP) | BIT(RIGHT)),
+        @"nds / snes: left stick drives cardinals and diagonals alongside held face buttons");
+  CHECK([nds buttonsWithMirroredLeftStickX:0.90 y:0.0 buttons:BIT(UP)] == (BIT(UP) | BIT(RIGHT)),
+        @"nds: physical D-pad and left stick combine cleanly on orthogonal axes");
+  CHECK([nds buttonsWithMirroredLeftStickX:0.90 y:0.0 buttons:BIT(LEFT)] == BIT(LEFT) &&
+            [nds buttonsWithMirroredLeftStickX:0.0 y:-0.90 buttons:BIT(UP)] == BIT(UP),
+        @"nds: physical D-pad wins over opposing left-stick deflection (never LEFT+RIGHT or UP+DOWN)");
+  for (NSString *console in @[ @"n64", @"psp", @"3ds", @"5200", @"cv", @"intv" ]) {
+    LibretroInputMap *map = [LibretroInputMap mapForConsole:console];
+    CHECK(!map.leftStickMirrorsDPad && [map buttonsWithMirroredLeftStickX:1.0 y:1.0 buttons:BIT(A)] == BIT(A),
+          @"%@: left stick stays native/core-owned and never synthesizes D-pad bits", console);
+  }
+}
+
 int main(int argc, const char *argv[]) {
   @autoreleasepool {
     TestElements();
@@ -885,6 +913,7 @@ int main(int argc, const char *argv[]) {
     TestApplyInput();
     TestLabels();
     TestControllerProfiles();
+    TestLeftStickDPadMirroring();
   }
   if (failures > 0) {
     printf("%d input map check(s) failed\n", failures);

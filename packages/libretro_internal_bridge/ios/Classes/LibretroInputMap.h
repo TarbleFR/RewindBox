@@ -167,6 +167,11 @@ typedef struct {
 @property(nonatomic, readonly) BOOL hasLeftStick;   // n64, psp, 3ds
 @property(nonatomic, readonly) BOOL hasRightStick;  // 3ds (n64 C buttons are buttons)
 @property(nonatomic, readonly) BOOL hasTouchScreen; // nds, 3ds
+/// YES when the physical left thumbstick mirrors the D-pad by default on
+/// controllers (D-pad-only consoles whose core does not bind the left stick
+/// to its own analog or keypad input: every known console except n64, psp,
+/// 3ds, 5200, cv and intv).
+@property(nonatomic, readonly) BOOL leftStickMirrorsDPad;
 /// RetroPad bits never sent to the core (see above).
 @property(nonatomic, readonly) uint16_t blockedButtons;
 
@@ -237,6 +242,13 @@ typedef struct {
 /// blocked.
 - (LibretroInputTarget)gamepadTargetForElement:(NSString *)element
                                      overrides:(nullable NSDictionary<NSString *, NSString *> *)overrides;
+
+/// Mirrors physical left-stick deflections (`x` positive right, `y` positive
+/// upward, matching GCControllerDirectionPad) onto the console's D-pad bits
+/// when `leftStickMirrorsDPad` is YES, keeping buttons already held (including
+/// the physical D-pad) and never asserting an opposing direction against an
+/// already-held D-pad axis.
+- (uint16_t)buttonsWithMirroredLeftStickX:(double)x y:(double)y buttons:(uint16_t)buttons;
 
 @end
 

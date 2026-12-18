@@ -112,6 +112,13 @@ typedef NS_OPTIONS(uint8_t, LibretroDirection) {
 };
 FOUNDATION_EXPORT LibretroDirection LibretroDPadDirections(LibretroRect frame, double x, double y);
 
+/// 8-way D-pad directions for an analog stick vector `(x, y)` where `x` is
+/// positive right and `y` is positive upward (GCControllerDirectionPad axes),
+/// with a radial dead zone `deadzone`. Cardinal directions span 45 degrees
+/// around each axis so slight vertical wobble while steering never triggers
+/// unintended diagonals.
+FOUNDATION_EXPORT LibretroDirection LibretroStickDPadDirections(double x, double y, double deadzone);
+
 /// Stick deflection in [-1, 1] (y positive downward, libretro convention),
 /// clamped to the unit circle, radius = half the frame width.
 FOUNDATION_EXPORT void LibretroStickVector(LibretroRect frame, double x, double y, double *outX, double *outY);

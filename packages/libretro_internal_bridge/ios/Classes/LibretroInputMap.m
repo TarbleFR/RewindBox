@@ -1,5 +1,7 @@
 #import "LibretroInputMap.h"
 
+#import "LibretroGeometry.h"
+
 #include <math.h>
 
 #include "libretro.h"
@@ -7,6 +9,9 @@
 #define JOYPAD_BIT(identifier) ((uint16_t)(1u << (identifier)))
 
 static const double kAnalogScale = 0x7fff;
+/// Radial dead zone when the physical left stick mirrors the D-pad on
+/// compatible D-pad-only consoles (matches the right-stick button threshold).
+static const double kLeftStickDPadDeadzone = 0.30;
 
 NSArray<NSString *> *LibretroGamepadElements(void) {
   return @[
@@ -579,6 +584,8 @@ static NSSet<NSString *> *PlayStationAliases(void) {
     LibretroInputTarget target = UnboxTarget(targets[name]);
     if (target.kind == LibretroInputTargetButton) inputForJoypad[@(target.identifier)] = name;
   }
+  NSSet<NSString *> *coreOwnedLeftStick = [NSSet setWithArray:@[ @"5200", @"cv", @"intv" ]];
+  _leftStickMirrorsDPad = known && !_hasLeftStick && ![coreOwnedLeftStick containsObject:console];
   _targets = [targets copy];
   _glyphs = [glyphs copy];
   _buttons = [buttons copy];
@@ -732,6 +739,22 @@ static NSSet<NSString *> *PlayStationAliases(void) {
   // No logical input for this id: keep the historical RetroPad id so core
   // functions on extra buttons (Nestopia FDS disk side on L...) still work.
   return ButtonTarget((unsigned)identifier);
+}
+
+- (uint16_t)buttonsWithMirroredLeftStickX:(double)x y:(double)y buttons:(uint16_t)buttons {
+  if (!_leftStickMirrorsDPad) return buttons;
+  LibretroDirection directions = LibretroStickDPadDirections(x, y, kLeftStickDPadDeadzone);
+  if (directions == 0) return buttons;
+  const uint16_t upBit = JOYPAD_BIT(RETRO_DEVICE_ID_JOYPAD_UP);
+  const uint16_t downBit = JOYPAD_BIT(RETRO_DEVICE_ID_JOYPAD_DOWN);
+  const uint16_t leftBit = JOYPAD_BIT(RETRO_DEVICE_ID_JOYPAD_LEFT);
+  const uint16_t rightBit = JOYPAD_BIT(RETRO_DEVICE_ID_JOYPAD_RIGHT);
+  uint16_t merged = buttons;
+  if ((directions & LibretroDirectionUp) != 0 && (buttons & downBit) == 0) merged |= upBit;
+  if ((directions & LibretroDirectionDown) != 0 && (buttons & upBit) == 0) merged |= downBit;
+  if ((directions & LibretroDirectionLeft) != 0 && (buttons & rightBit) == 0) merged |= leftBit;
+  if ((directions & LibretroDirectionRight) != 0 && (buttons & leftBit) == 0) merged |= rightBit;
+  return (uint16_t)(merged & (uint16_t)~_blockedButtons);
 }
 
 @end

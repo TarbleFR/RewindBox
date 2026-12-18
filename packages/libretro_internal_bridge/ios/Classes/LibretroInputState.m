@@ -57,6 +57,7 @@ static GCControllerButtonInput *ElementButton(GCExtendedGamepad *pad, NSString *
   LibretroInputSnapshot _delivered;
   uint64_t _deliveredFrame;
   // Main thread only.
+  LibretroInputMap *_inputMap;
   NSArray<NSString *> *_elements;
   LibretroInputTarget _elementTargets[LIBRETRO_GAMEPAD_ELEMENT_LIMIT];
   NSUInteger _elementCount;
@@ -97,6 +98,7 @@ static GCControllerButtonInput *ElementButton(GCExtendedGamepad *pad, NSString *
 
 - (void)setInputMap:(LibretroInputMap *)inputMap gamepadRemap:(NSDictionary<NSString *, NSString *> *)remap {
   LibretroInputMap *map = inputMap ?: [LibretroInputMap mapForConsole:@"nes"];
+  _inputMap = map;
   // Dart null arrives as NSNull: no remap then.
   NSDictionary<NSString *, NSString *> *overrides = [remap isKindOfClass:[NSDictionary class]] ? remap : nil;
   NSArray<NSString *> *elements = LibretroGamepadElements();
@@ -148,11 +150,15 @@ static GCControllerButtonInput *ElementButton(GCExtendedGamepad *pad, NSString *
     any = YES;
     // Sticks keep their analog role unless a right-stick axis is remapped
     // (for example PSP camera profiles): left -> analog 0, right -> analog 1,
-    // Y inverted (libretro: positive is down).
+    // Y inverted (libretro: positive is down). On D-pad-only consoles whose
+    // core does not claim the left stick, left-stick deflections also mirror
+    // onto the D-pad while keeping the physical D-pad active.
+    float leftX = pad.leftThumbstick.xAxis.value;
+    float leftY = pad.leftThumbstick.yAxis.value;
     float rightX = pad.rightThumbstick.xAxis.value;
     float rightY = pad.rightThumbstick.yAxis.value;
-    analog[port][0][0] = AxisValue(pad.leftThumbstick.xAxis.value);
-    analog[port][0][1] = AxisValue(-pad.leftThumbstick.yAxis.value);
+    analog[port][0][0] = AxisValue(leftX);
+    analog[port][0][1] = AxisValue(-leftY);
     analog[port][1][0] = _rightStickXRemapped ? 0 : AxisValue(rightX);
     analog[port][1][1] = _rightStickYRemapped ? 0 : AxisValue(-rightY);
     LibretroCoreInput remapped = {0, {{0, 0}, {0, 0}}};
@@ -212,6 +218,7 @@ static GCControllerButtonInput *ElementButton(GCExtendedGamepad *pad, NSString *
         }
       }
     }
+    remapped.buttons = [_inputMap buttonsWithMirroredLeftStickX:leftX y:leftY buttons:remapped.buttons];
     buttons[port] = remapped.buttons;
     // A button remapped to a stick direction wins over the resting stick.
     for (unsigned stick = 0; stick < 2; stick++) {
