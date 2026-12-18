@@ -1699,7 +1699,10 @@ public struct RBTranslationVisionEngine: Sendable {
         language: String,
         visualProfile: RBTranslationVisualProfile = .textured3D
     ) -> SpellDiagnostics {
-        let tokens = text.split(whereSeparator: \.isWhitespace).map(String.init)
+        let normalizedInput = RBTranslationTextGrouper.normalizeColloquialInterjections(
+            RBTranslationTextGrouper.repairRetroHonorificPossessiveArtifacts(text)
+        )
+        let tokens = normalizedInput.split(whereSeparator: \.isWhitespace).map(String.init)
         guard !tokens.isEmpty else { return .clean }
 
         let lowercaseProseWordCount = tokens.reduce(into: 0) { count, tok in
@@ -1709,6 +1712,7 @@ public struct RBTranslationVisionEngine: Sendable {
 
         var checkedWords = 0
         var misspelledWords = 0
+        var sawTitleCaseSpeakerTag = false
         var consecutiveBad = 0
         var maxConsecutiveBad = 0
         var severeDigitCorruptCount = 0
@@ -1867,6 +1871,7 @@ public struct RBTranslationVisionEngine: Sendable {
                 && (rawToken.hasSuffix(":") || rawToken.hasSuffix("：")
                     || (idx + 1 < tokens.count && (tokens[idx + 1] == ":" || tokens[idx + 1] == "：")))
             if isTitleCaseSpeakerTag {
+                sawTitleCaseSpeakerTag = true
                 consecutiveBad = 0
                 continue
             }
@@ -1979,7 +1984,19 @@ public struct RBTranslationVisionEngine: Sendable {
                 let c = tok.trimmingCharacters(in: .punctuationCharacters)
                 return c == "Se" || c == "se" || c == "uper" || c == "Oros"
             })
-        let allCheckedMisspelled = checkedWords > 0 && misspelledWords == checkedWords
+        let isSingleWordSpeakerExclamation = sawTitleCaseSpeakerTag
+            && checkedWords == 1
+            && misspelledWords == 1
+            && severeDigitCorruptCount == 0
+            && severeLongMisspelledCount == 0
+            && !hasLeadingPunctArtifact
+            && minorMisspelledTokens.count == 1
+            && minorMisspelledTokens[0].count <= 9
+            && !isVowelStarvedNonAcronym(minorMisspelledTokens[0])
+            && !hasDenseConsonantCluster(minorMisspelledTokens[0])
+        let allCheckedMisspelled = checkedWords > 0
+            && misspelledWords == checkedWords
+            && !isSingleWordSpeakerExclamation
         // Multiple minor long typos ("recorer ... prosress") or a long typo inside a short <= 4-word
         // fragment stays severe, while a single 1-letter pixel-font typo inside a clean multi-word
         // dialogue (`checkedWords >= 5`, or `>= 4` in `.retroPixel2D`) triggers Pass 2 refinement
@@ -2333,6 +2350,31 @@ public struct RBTranslationVisionEngine: Sendable {
                 if srcLower.contains(cleaned) && !["communication", "configuration", "international", "entertainment", "documentation", "multiplication", "administration", "representation", "recommendation", "responsibilities"].contains(cleaned) {
                     // Long ASCII lowercase word copied verbatim from EN source into FR output: check for nonsense cluster.
                     if cleaned.contains("fitten") || hasUnusualConsonantOrSyllableCluster(cleaned) {
+                        return false
+                    }
+                }
+            }
+        }
+        // Multi-speaker truncation guard: if a single segment carried two speaker lines
+        // (e.g. "Crew: More incoming! Cecil: Dammit!") and neural MT swallowed the 2nd speaker
+        // altogether (dropping the proper speaker name and collapsing length < 65%), reject it.
+        let srcTrimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        if srcTrimmed.count >= 22,
+           let firstColon = srcTrimmed.firstIndex(of: ":"),
+           firstColon > srcTrimmed.startIndex,
+           trimmedOut.count * 100 < srcTrimmed.count * 65
+        {
+            let tailAfterFirst = String(srcTrimmed[srcTrimmed.index(after: firstColon)...])
+            if let secondSpeakerRx = try? NSRegularExpression(pattern: #"(?:^|[.!?\n]\s*)([A-Z][a-z]{3,12})\s*:"#) {
+                let nsTail = tailAfterFirst as NSString
+                if let match = secondSpeakerRx.firstMatch(in: tailAfterFirst, range: NSRange(location: 0, length: nsTail.length)),
+                   match.numberOfRanges >= 2
+                {
+                    let secondSpeakerName = nsTail.substring(with: match.range(at: 1))
+                    let genericRoles: Set<String> = ["king", "queen", "crew", "captain", "soldier", "guard", "knight", "elder", "merchant", "villager", "narrator", "voice"]
+                    if !genericRoles.contains(secondSpeakerName.lowercased()),
+                       !lowerOut.contains(secondSpeakerName.lowercased())
+                    {
                         return false
                     }
                 }
@@ -2921,6 +2963,79 @@ public struct RBTranslationVisionEngine: Sendable {
                 || $0.lowercased().hasPrefix(primary + "-")
                 || $0.lowercased() == primary
         })
+    }
+
+    /// Repairs single-character retro pixel-font OCR misreads on TitleCase proper nouns & speaker tags
+    /// (e.g. `"Earon"` -> `"Baron"`, `"Saigan:"` -> `"Baigan:"`) across a batch of texts using Apple's
+    /// offline `UITextChecker` dictionary so valid source-language words are never modified.
+    @MainActor
+    public static func repairSessionProperNounsOnMain(
+        _ texts: [String],
+        knownProperNouns: Set<String>,
+        languageCode: String?
+    ) -> [String] {
+        guard !knownProperNouns.isEmpty, !texts.isEmpty else { return texts }
+        let lang = languageCode ?? "en"
+        guard !nonLatinGameCodes.contains(lang),
+              let checkerLang = resolveUITextCheckerLanguage(for: lang)
+        else {
+            return texts
+        }
+        let checker = UITextChecker()
+        return texts.map { text in
+            RBTranslationTextGrouper.repairSessionProperNounOCR(
+                text,
+                knownProperNouns: knownProperNouns,
+                isKnownDictionaryWord: { lowerWord in
+                    let ns = lowerWord as NSString
+                    return checker.rangeOfMisspelledWord(
+                        in: lowerWord,
+                        range: NSRange(location: 0, length: ns.length),
+                        startingAt: 0,
+                        wrap: false,
+                        language: checkerLang
+                    ).location == NSNotFound
+                }
+            )
+        }
+    }
+
+    /// Recovers a short standalone single-word UI menu label corrupted by a single retro glyph confusion
+    /// (e.g. `"Memo"` misread as `"Meno"` / `"Merno"` -> `"Mémo"`), strictly skipping valid source-language
+    /// dictionary words verified on `@MainActor` via `UITextChecker`.
+    @MainActor
+    public static func lookupFuzzyConfusableUIOnMain(
+        text: String,
+        sourceLanguage: String?,
+        targetLanguage: String,
+        context: RBTranslationGlossary.Context
+    ) -> String? {
+        let lang = sourceLanguage.flatMap {
+            let norm = RBTranslationSettings.normalizeLanguageCode($0, allowAuto: true)
+            return norm == "auto" ? nil : norm
+        } ?? "en"
+        guard !nonLatinGameCodes.contains(lang),
+              let checkerLang = resolveUITextCheckerLanguage(for: lang)
+        else {
+            return nil
+        }
+        let checker = UITextChecker()
+        return RBTranslationGlossary.lookupFuzzyConfusableUI(
+            text: text,
+            sourceLanguage: sourceLanguage,
+            targetLanguage: targetLanguage,
+            context: context,
+            isKnownSourceWord: { lowerWord in
+                let ns = lowerWord as NSString
+                return checker.rangeOfMisspelledWord(
+                    in: lowerWord,
+                    range: NSRange(location: 0, length: ns.length),
+                    startingAt: 0,
+                    wrap: false,
+                    language: checkerLang
+                ).location == NSNotFound
+            }
+        )
     }
 
     /// Verifies on `@MainActor` via Apple's offline `UITextChecker` dictionaries whether Latin text

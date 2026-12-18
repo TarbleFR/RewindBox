@@ -1022,6 +1022,212 @@ public enum RBTranslationTextGrouper {
         return (rebuilt.joined(separator: " "), tokens)
     }
 
+    private static let excludedTitleCaseSessionNouns: Set<String> = [
+        "king", "queen", "prince", "princess", "crew", "captain", "soldier", "soldiers", "guard", "guards",
+        "knight", "knights", "elder", "merchant", "villager", "narrator", "voice", "stranger", "priest",
+        "monk", "wizard", "mage", "innkeeper", "shopkeeper", "man", "woman", "boy", "girl", "child",
+        "system", "majesty", "highness", "grace", "excellency", "lordship", "ladyship", "honor", "honour",
+        "eminence", "sir", "lord", "lady", "master", "mistress", "general", "commander", "chief", "royal",
+        "force", "crystal", "crystals", "wing", "wings", "button", "start", "select", "mode", "game",
+        "level", "world", "stage", "save", "load", "slot", "memo", "info", "note", "warning", "caution",
+        "tip", "hint", "notice", "error", "status", "mission", "objective", "goal", "rule", "rules",
+        "control", "controls", "target", "reward", "effect", "description", "summary", "result", "results",
+        "item", "items", "quest", "yes", "no", "ok", "back", "option", "options", "data", "menu", "new",
+        "continue", "east", "west", "north", "south", "monday", "tuesday", "wednesday", "thursday",
+        "friday", "saturday", "sunday", "january", "february", "march", "april", "may", "june", "july",
+        "august", "september", "october", "november", "december", "english", "french", "japanese",
+        "spanish", "german", "italian", "magic", "fire", "water", "wind", "earth", "ice", "lightning",
+        "thunder", "light", "dark", "shadow", "sword", "shield", "armor", "ring", "crown", "throne",
+        "castle", "palace", "tower", "temple", "shrine", "village", "town", "city", "kingdom", "empire",
+        "forest", "mountain", "cave", "ship", "airship", "dragon", "monster", "monsters", "enemy", "enemies",
+        "angel", "demon", "spirit", "hero", "boss", "player", "party", "attack", "defend", "skills",
+        "equip", "here", "there", "that", "this", "these", "those", "what", "when", "where", "why", "how",
+        "who", "which", "please", "thank", "thanks", "sorry", "wait", "stop", "come", "look", "listen",
+        "hello", "good", "well", "very", "much", "more", "most", "some", "many", "such", "each", "every",
+        "both", "never", "always", "often", "after", "before", "until", "while", "since", "because",
+        "though", "although", "however", "therefore", "forgive", "silence", "dismissed", "alright",
+        "dammit", "damnit", "damn", "power", "peace", "truth", "hope", "fate", "destiny", "time", "space",
+        "life", "death", "soul", "heart", "mind", "body", "blood", "hand", "hands", "eyes", "name",
+        "order", "orders", "story", "chapter", "part", "page", "room", "floor", "door", "gate", "key",
+        "red", "blue", "black", "white", "gold", "silver", "iron", "steel", "air", "god", "heaven", "hell",
+    ]
+
+    private static let sentenceOpenerProperNounPredecessors: Set<String> = [
+        "for", "to", "in", "at", "from", "of", "the", "by", "with", "into", "near",
+        "over", "through", "under", "above", "below", "across", "toward", "towards",
+    ]
+
+    private static func isCleanTitleCaseProperNounCore(_ core: String) -> Bool {
+        guard core.count >= 4 && core.count <= 14,
+              let first = core.first,
+              first.isASCII && first.isLetter && first.isUppercase,
+              core.dropFirst().allSatisfy({ $0.isASCII && $0.isLetter && $0.isLowercase })
+        else {
+            return false
+        }
+        return !excludedTitleCaseSessionNouns.contains(core.lowercased())
+    }
+
+    private static func stripPossessiveSuffix(_ core: String) -> (stem: String, possessive: String) {
+        if core.hasSuffix("'s") || core.hasSuffix("’s") {
+            return (String(core.dropLast(2)), String(core.suffix(2)))
+        }
+        return (core, "")
+    }
+
+    /// Extracts confirmed TitleCase proper nouns (character speaker prefixes like `"Baigan:"`, `"Cecil:"`
+    /// and mid-sentence capitalized proper names like `"arrive at Baron shortly"`, `"For Baron to prosper"`,
+    /// `"The Mysidians"`) so subsequent 1-glyph retro OCR misreads (`"Earon"` -> `"Baron"`, `"Saigan:"` ->
+    /// `"Baigan:"`) can be repaired cleanly across the session.
+    public static func extractSessionTitleCaseProperNouns(from text: String) -> [String] {
+        var found: [String] = []
+        for rawLine in text.components(separatedBy: "\n") {
+            let words = rawLine.split(whereSeparator: \.isWhitespace).map(String.init)
+            guard !words.isEmpty else { continue }
+            for i in words.indices {
+                let rawWord = words[i]
+                let parts = splitWordPunctuation(rawWord)
+                let (stem, _) = stripPossessiveSuffix(parts.core)
+                guard isCleanTitleCaseProperNounCore(stem) else { continue }
+
+                let isSpeakerTag = (i == 0)
+                    && (parts.trailing.hasPrefix(":") || parts.trailing.hasPrefix("：")
+                        || (i + 1 < words.count && (words[i + 1] == ":" || words[i + 1] == "：")))
+                if isSpeakerTag {
+                    if !found.contains(stem) { found.append(stem) }
+                    continue
+                }
+
+                guard i > 0 else { continue }
+                let prevRaw = words[i - 1]
+                if let last = prevRaw.last, ".!?:\n：".contains(last) {
+                    continue
+                }
+                let prevParts = splitWordPunctuation(prevRaw)
+                guard !prevParts.core.isEmpty else { continue }
+                let prevStartsLower = prevParts.core.first.map { $0.isASCII && $0.isLowercase } ?? false
+                let prevStartsSentence = (i == 1)
+                    || (i >= 2 && (words[i - 2].last.map { ".!?:：".contains($0) } ?? false))
+                let prevIsOpenerCue = prevStartsSentence
+                    && sentenceOpenerProperNounPredecessors.contains(prevParts.core.lowercased())
+                if prevStartsLower || prevIsOpenerCue {
+                    if !found.contains(stem) { found.append(stem) }
+                }
+            }
+        }
+        return found
+    }
+
+    /// Repairs single-character retro pixel-font OCR misreads on TitleCase proper nouns & speaker tags
+    /// (e.g. `"Earon"` -> `"Baron"`, `"Saigan:"` -> `"Baigan:"`) against already-confirmed proper nouns
+    /// from the active game session, strictly skipping valid source-language dictionary words.
+    public static func repairSessionProperNounOCR(
+        _ text: String,
+        knownProperNouns: Set<String>,
+        isKnownDictionaryWord: (String) -> Bool
+    ) -> String {
+        guard !knownProperNouns.isEmpty, !text.isEmpty else { return text }
+        let lines = text.components(separatedBy: "\n")
+        var anyChanged = false
+        let repairedLines: [String] = lines.map { line in
+            let words = line.split(whereSeparator: \.isWhitespace).map(String.init)
+            guard !words.isEmpty else { return line }
+            var lineChanged = false
+            let mapped: [String] = words.map { rawWord in
+                let parts = splitWordPunctuation(rawWord)
+                let (stem, possessive) = stripPossessiveSuffix(parts.core)
+                guard isCleanTitleCaseProperNounCore(stem),
+                      !knownProperNouns.contains(stem),
+                      !isKnownDictionaryWord(stem.lowercased())
+                else {
+                    return rawWord
+                }
+                var uniqueMatch: String?
+                for known in knownProperNouns {
+                    guard RBTranslationGlossary.isSingleConfusableRetroGlyphDiff(stem, known) else {
+                        continue
+                    }
+                    // Require >= 5 letters when repairing the initial capital letter (`Earon` -> `Baron`,
+                    // `Saigan` -> `Baigan`) so short 4-letter character names (`Bora`/`Sora`) never collide.
+                    if stem.first != known.first && stem.count < 5 {
+                        continue
+                    }
+                    if uniqueMatch != nil {
+                        return rawWord
+                    }
+                    uniqueMatch = known
+                }
+                guard let replacement = uniqueMatch else { return rawWord }
+                lineChanged = true
+                return "\(parts.leading)\(replacement)\(possessive)\(parts.trailing)"
+            }
+            if lineChanged {
+                anyChanged = true
+                return mapped.joined(separator: " ")
+            }
+            return line
+        }
+        return anyChanged ? repairedLines.joined(separator: "\n") : text
+    }
+
+    /// Repairs retro pixel-font `Y -> T` / `F` / `P` / `V` OCR confusions immediately before royal/formal
+    /// honorifics (`"Tour Majesty"` -> `"Your Majesty"`, `"Four Highness"` -> `"Your Highness"`), which
+    /// evade dictionary spell-check because `"Tour"` / `"Four"` / `"Pour"` are valid English words.
+    public static func repairRetroHonorificPossessiveArtifacts(_ raw: String) -> String {
+        guard let rx = try? NSRegularExpression(
+            pattern: #"\b(Tour|Four|Pour|Vour|Yoor|Toor|tour|four|pour|vour|yoor|toor|TOUR|FOUR|POUR|VOUR)\s+(Majesty|Highness|Grace|Excellency|Lordship|Ladyship|Honor|Honour|Eminence|MAJESTY|HIGHNESS|GRACE|EXCELLENCY|LORDSHIP|LADYSHIP|HONOR|HONOUR|EMINENCE)\b"#
+        ) else {
+            return raw
+        }
+        let ns = raw as NSString
+        let matches = rx.matches(in: raw, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return raw }
+        var out = raw
+        for match in matches.reversed() {
+            guard match.numberOfRanges >= 3 else { continue }
+            let firstWord = ns.substring(with: match.range(at: 1))
+            let honorific = ns.substring(with: match.range(at: 2))
+            let repairedPossessive: String
+            if firstWord.allSatisfy({ !$0.isLetter || $0.isUppercase }) {
+                repairedPossessive = "YOUR"
+            } else if firstWord.first?.isUppercase == true {
+                repairedPossessive = "Your"
+            } else {
+                repairedPossessive = "your"
+            }
+            out = (out as NSString).replacingCharacters(in: match.range, with: "\(repairedPossessive) \(honorific)")
+        }
+        return out
+    }
+
+    /// Normalizes colloquial single-token interjections (`"Dammit"` / `"Damnit"` -> `"Damn it"`) so
+    /// on-device spell-check does not misclassify them as OCR gibberish and Apple Translation renders
+    /// them naturally instead of dropping or skipping the speaker line.
+    public static func normalizeColloquialInterjections(_ raw: String) -> String {
+        guard let rx = try? NSRegularExpression(
+            pattern: #"\b(Dammit|Damnit|dammit|damnit|DAMMIT|DAMNIT)\b"#
+        ) else {
+            return raw
+        }
+        let ns = raw as NSString
+        let matches = rx.matches(in: raw, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return raw }
+        var out = raw
+        for match in matches.reversed() {
+            let token = ns.substring(with: match.range)
+            let replacement: String
+            if token.allSatisfy({ !$0.isLetter || $0.isUppercase }) {
+                replacement = "DAMN IT"
+            } else if token.first?.isUppercase == true {
+                replacement = "Damn it"
+            } else {
+                replacement = "damn it"
+            }
+            out = (out as NSString).replacingCharacters(in: match.range, with: replacement)
+        }
+        return out
+    }
+
     /// Repairs common retro pixel-font apostrophe misreads where `!` (often followed by a stray space or
     /// uppercase contraction suffix) replaces `'` inside English contractions (`don! t` -> `don't`,
     /// `wouldn! T` -> `wouldn't`, `we! ve` -> `we've`, `you! re` -> `you're`, `that! s` -> `that's`),
@@ -1242,9 +1448,13 @@ public enum RBTranslationTextGrouper {
     /// `Fillmore` instead of `REMPLIR PLUS`) or leaving glued menu indices untranslated, while preserving
     /// acronyms (`HP`, `MP`, `OK`, `RPG`, `3DS`, `PS2`, `Lv12`, `III`) and controller buttons (`B`, `X`, `Y`).
     public static func normalizeForTranslation(_ raw: String) -> String {
-        let trimmed = repairRetroCommaAsColonArtifacts(
-            repairRetroSpacedContractions(
-                repairRetroContractionBangArtifacts(raw)
+        let trimmed = normalizeColloquialInterjections(
+            repairRetroHonorificPossessiveArtifacts(
+                repairRetroCommaAsColonArtifacts(
+                    repairRetroSpacedContractions(
+                        repairRetroContractionBangArtifacts(raw)
+                    )
+                )
             )
         ).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return trimmed }
@@ -1483,6 +1693,8 @@ public enum RBTranslationTextGrouper {
                 cleanedLine = repairRetroContractionBangArtifacts(cleanedLine)
                 cleanedLine = repairRetroSpacedContractions(cleanedLine)
                 cleanedLine = repairRetroCommaAsColonArtifacts(cleanedLine)
+                cleanedLine = repairRetroHonorificPossessiveArtifacts(cleanedLine)
+                cleanedLine = normalizeColloquialInterjections(cleanedLine)
                 if cleanedLine != mergedHorizontal[idx].text {
                     let orig = mergedHorizontal[idx]
                     mergedHorizontal[idx] = RBRecognizedLine(
@@ -2490,6 +2702,101 @@ public enum RBTranslationTextGrouper {
             }
         }
 
+        // Consistent French RPG speaker role prefix when Apple MT leaves a generic English role tag
+        // untranslated (`King : Et vous ?` -> `Roi : Et vous ?`, matching `Roi : Silence !` in the same box).
+        let frenchRoleSpeakerTags: [String: String] = [
+            "king": "Roi",
+            "queen": "Reine",
+            "crew": "Équipage",
+            "captain": "Capitaine",
+            "soldier": "Soldat",
+            "guard": "Garde",
+            "knight": "Chevalier",
+            "elder": "Ancien",
+            "merchant": "Marchand",
+            "villager": "Villageois",
+            "narrator": "Narrateur",
+            "innkeeper": "Aubergiste",
+            "shopkeeper": "Boutiquier",
+            "priest": "Prêtre",
+            "monk": "Moine",
+            "wizard": "Sorcier",
+            "voice": "Voix",
+            "stranger": "Inconnu",
+        ]
+        if let srcColon = src.firstIndex(of: ":") ?? src.firstIndex(of: "：") {
+            let srcPrefix = src[..<srcColon].trimmingCharacters(in: .whitespaces)
+            if let frRole = frenchRoleSpeakerTags[srcPrefix.lowercased()],
+               let outColon = out.firstIndex(of: ":") ?? out.firstIndex(of: "：")
+            {
+                let outPrefix = out[..<outColon].trimmingCharacters(in: .whitespaces)
+                if outPrefix.lowercased() == srcPrefix.lowercased() {
+                    let afterColon = out[out.index(after: outColon)...].trimmingCharacters(in: .whitespaces)
+                    out = afterColon.isEmpty ? "\(frRole) :" : "\(frRole) : \(afterColon)"
+                }
+            }
+        }
+
+        // Natural French gaming idioms when Apple MT translates combat/military cues literally:
+        // 1. `"More incoming!"` -> `"D'autres en approche !"` (instead of nonsensical `"Plus d'entrée !"`).
+        if let moreIncRx = try? NSRegularExpression(pattern: #"(?i)\bmore\s+incoming(?=\s*[!.…]|$)"#),
+           moreIncRx.firstMatch(in: src, range: NSRange(src.startIndex..<src.endIndex, in: src)) != nil,
+           let badMoreRx = try? NSRegularExpression(
+               pattern: #"(?i)\b(plus\s+d['’]entrée|plus\s+à\s+venir|plus\s+entrante?s?|encore\s+d['’]entrée|plus\s+d['’]arrivées)\b"#
+           )
+        {
+            let nsOut = out as NSString
+            let matches = badMoreRx.matches(in: out, range: NSRange(location: 0, length: nsOut.length))
+            for match in matches.reversed() {
+                let matched = nsOut.substring(with: match.range)
+                let rep = (matched.first?.isUppercase == true) ? "D'autres en approche" : "d'autres en approche"
+                out = (out as NSString).replacingCharacters(in: match.range, with: rep)
+            }
+        }
+        // 2. `"Monsters incoming!"` / `"Enemies incoming!"` / `"Incoming!"` -> `"Monstres en approche !"`
+        //    / `"Ennemis en approche !"` / `"En approche !"` (instead of calendar `"à venir"` / `"d'entrée"`).
+        if let subIncRx = try? NSRegularExpression(
+            pattern: #"(?i)(?:^|[:.!?…]\s*|\b(?!more\b|the\b|a\b|an\b|my\b|your\b|our\b|their\b|his\b|her\b|its\b|this\b|that\b|of\b|from\b|with\b|for\b)[A-Za-z]+\s+)incoming(?=\s*[!.…]|$)"#
+        ),
+           subIncRx.firstMatch(in: src, range: NSRange(src.startIndex..<src.endIndex, in: src)) != nil,
+           let badIncRx = try? NSRegularExpression(
+               pattern: #"(?i)\b(à\s+venir|d['’]entrée|entrante?s?)\b(?=\s*[!.…]|$)"#
+           )
+        {
+            let nsOut = out as NSString
+            let matches = badIncRx.matches(in: out, range: NSRange(location: 0, length: nsOut.length))
+            for match in matches.reversed() {
+                let matched = nsOut.substring(with: match.range)
+                let rep = (matched.first?.isUppercase == true) ? "En approche" : "en approche"
+                out = (out as NSString).replacingCharacters(in: match.range, with: rep)
+            }
+        }
+        // 3. Military/royal `"Dismissed, Cecil."` / `"Dismissed!"` -> `"Vous pouvez disposer, Cecil."` / `"Rompez !"`
+        //    (instead of broken Apple MT `"Mis au revoir, Cecil."`).
+        if let dismissedRx = try? NSRegularExpression(
+            pattern: #"(?i)(?:^|[.!?…:]\s*)dismissed(?:(\s*,)|(?=\s*[!.…]|$))"#
+        ),
+           let srcDismissMatch = dismissedRx.firstMatch(in: src, range: NSRange(src.startIndex..<src.endIndex, in: src)),
+           let badDismissRx = try? NSRegularExpression(
+               pattern: #"(?i)\b(mis\s+au\s+revoir|rejetée?s?|licenciée?s?)\b(?=\s*[,!.…]|$)"#
+           )
+        {
+            let hasAddresseeComma = srcDismissMatch.numberOfRanges >= 2 && srcDismissMatch.range(at: 1).location != NSNotFound
+            let nsOut = out as NSString
+            let matches = badDismissRx.matches(in: out, range: NSRange(location: 0, length: nsOut.length))
+            for match in matches.reversed() {
+                let matched = nsOut.substring(with: match.range)
+                let upper = matched.first?.isUppercase == true
+                let rep: String
+                if hasAddresseeComma {
+                    rep = upper ? "Vous pouvez disposer" : "vous pouvez disposer"
+                } else {
+                    rep = upper ? "Rompez" : "rompez"
+                }
+                out = (out as NSString).replacingCharacters(in: match.range, with: rep)
+            }
+        }
+
         while out.contains("  ") {
             out = out.replacingOccurrences(of: "  ", with: " ")
         }
@@ -3144,9 +3451,36 @@ public enum RBTranslationTextGrouper {
                     w.first(where: \.isLetter)?.isUppercase ?? false
                 }
             let separator: String?
-            if ordered.count >= 3, medianGap > 0.002, gap >= max(medianGap * 1.65, maxH * 0.55) {
+            let prevHadSpeakerAndTerminator = startsWithDialogueSpeakerPrefix(prevTrim) && endsWithSentenceTerminator(prevTrim)
+            let currStartsFuzzySpeaker: Bool = {
+                guard prevHadSpeakerAndTerminator, !currLowerCont else { return false }
+                let words = currTrim.split(whereSeparator: \.isWhitespace).map(String.init)
+                guard words.count >= 2 else { return false }
+                let firstWord = words[0]
+                guard firstWord.count >= 3 && firstWord.count <= 14,
+                      let sepChar = firstWord.last, ";.,".contains(sepChar)
+                else {
+                    return false
+                }
+                let stem = String(firstWord.dropLast())
+                return isCleanTitleCaseProperNounCore(stem)
+                    && (words[1].first(where: \.isLetter)?.isUppercase ?? false)
+            }()
+            if ordered.count >= 3,
+               medianGap > 0.002,
+               gap >= max(medianGap * 1.65, maxH * 0.55),
+               !currLowerCont,
+               !endsWithContinuationCue(prevTrim),
+               (endsWithSentenceTerminator(prevTrim)
+                   || startsWithDialogueSpeakerPrefix(currTrim)
+                   || extractLeadingMarker(currTrim) != nil
+                   || gap >= max(medianGap * 2.35, maxH * 1.35))
+            {
                 separator = "\n\n"
-            } else if extractLeadingMarker(currTrim) != nil || startsWithDialogueSpeakerPrefix(currTrim) {
+            } else if extractLeadingMarker(currTrim) != nil
+                || startsWithDialogueSpeakerPrefix(currTrim)
+                || currStartsFuzzySpeaker
+            {
                 separator = "\n"
             } else if (prevTrim.hasSuffix(":") || prevTrim.hasSuffix("：")),
                       !startsWithDialogueSpeakerPrefix(String(prevTrim.dropLast())),
@@ -3429,7 +3763,19 @@ public enum RBTranslationTextGrouper {
         // to overlap up to 60% vertically as long as centers clearly advance downward).
         let verticalGap = nb.minY - pb.maxY
         guard nb.midY > pb.midY + minH * 0.30, verticalGap >= -minH * 0.60 else { return false }
-        let maxAllowedGap = maxH * options.maxVerticalGapFactor
+        let prevTrimForGap = previousLine.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextTrimForGap = nextLine.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isLeftAlignedRetroProseWrap = abs(clusterUnion.minX - nb.minX) <= max(options.minHorizontalOverlapOrMargin, 0.05)
+            && maxH <= 0.055
+            && (endsWithContinuationCue(prevTrimForGap)
+                || startsWithLowercaseContinuation(nextTrimForGap)
+                || startsWithDialogueSpeakerPrefix(prevTrimForGap)
+                || startsWithDialogueSpeakerPrefix(nextTrimForGap)
+                || (!endsWithSentenceTerminator(prevTrimForGap) && pb.width >= 0.28))
+        let effectiveGapFactor = isLeftAlignedRetroProseWrap
+            ? max(options.maxVerticalGapFactor, 1.85)
+            : options.maxVerticalGapFactor
+        let maxAllowedGap = maxH * effectiveGapFactor
         guard verticalGap <= maxAllowedGap else { return false }
 
         // Never collapse discrete menu options, title/copyright rows, or tabular stats into prose.

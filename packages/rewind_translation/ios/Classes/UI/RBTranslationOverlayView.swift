@@ -341,23 +341,14 @@ public final class RBTranslationOverlayView: UIView {
 
             let incomingIDs = Set(blocks.map(\.stableID))
             let incomingFrames = Self.computeOverlayFrames(for: blocks, in: bounds)
+            // Remove departing overlay bubbles immediately so dismissed translations never leave
+            // semi-transparent double-text ghosts over newly appearing game dialogue.
             for (id, existing) in bubbleViewsByID where !incomingIDs.contains(id) {
                 bubbleViewsByID.removeValue(forKey: id)
-                // Never cross-fade a departing bubble on top of an incoming bubble in the same area.
-                let overlapsIncoming = incomingFrames.contains { frame in
-                    RBTranslationStabilizer.overlapRatio(existing.frame, frame) >= 0.15
-                }
-                if animated && !overlapsIncoming {
-                    UIView.animate(withDuration: 0.14, animations: {
-                        existing.alpha = 0
-                    }, completion: { _ in
-                        existing.removeFromSuperview()
-                    })
-                } else {
-                    existing.removeFromSuperview()
-                }
+                existing.removeFromSuperview()
             }
 
+            let opaqueOverlayMasking = settings.backdropOpacity >= 0.55
             var activeBubbles: [(block: RBTranslatedTextBlock, bubble: RBTranslationBubbleView)] = []
             activeBubbles.reserveCapacity(blocks.count)
 
@@ -369,7 +360,7 @@ public final class RBTranslationOverlayView: UIView {
                     isNew = false
                 } else {
                     bubble = RBTranslationBubbleView()
-                    bubble.alpha = animated ? 0 : 1
+                    bubble.alpha = (animated && !opaqueOverlayMasking) ? 0 : 1
                     addSubview(bubble)
                     bubbleViewsByID[block.stableID] = bubble
                     isNew = true
@@ -389,7 +380,7 @@ public final class RBTranslationOverlayView: UIView {
                 )
                 activeBubbles.append((block, bubble))
 
-                if isNew && animated {
+                if isNew && animated && !opaqueOverlayMasking {
                     UIView.animate(withDuration: 0.16) {
                         bubble.alpha = 1
                     }
@@ -497,20 +488,21 @@ public final class RBTranslationOverlayView: UIView {
     }
 
     private func hideAll(animated: Bool) {
-        // Snapshot and detach tracked references immediately so a new `update(blocks:)` arriving
-        // mid-fade can NEVER have its fresh bubbles wiped out by the stale fade-out completion.
+        // Remove in-place overlay bubbles immediately so dismissed dialogue boxes never ghost
+        // semi-transparently over incoming game text; keep smooth fade only for the subtitle bar.
         let departing = Array(bubbleViewsByID.values)
         bubbleViewsByID.removeAll()
+        for view in departing {
+            view.removeFromSuperview()
+        }
+        guard !subtitleContainer.isHidden else {
+            subtitleContainer.alpha = 0
+            return
+        }
         let work = {
-            for view in departing {
-                view.alpha = 0
-            }
             self.subtitleContainer.alpha = 0
         }
         let cleanup = {
-            for view in departing {
-                view.removeFromSuperview()
-            }
             if self.blocks.isEmpty {
                 self.subtitleContainer.isHidden = true
             }

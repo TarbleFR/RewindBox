@@ -77,6 +77,7 @@ public actor RBTranslationPipelineWorker {
     private var lastDetectedSourceLanguage: String?
     private var lastScriptSwitchProbeUptime: TimeInterval = 0
     private var sessionProtectedProperNames: Set<String> = []
+    private var sessionTitleCaseProperNouns: Set<String> = []
     private var recentConfirmedSentences: [ConfirmedSentenceMemory] = []
     private var pendingFrame: RBTranslationCapturedFrame?
     private var isProcessing: Bool = false
@@ -161,6 +162,7 @@ public actor RBTranslationPipelineWorker {
             lastDetectedSourceLanguage = nil
             lastScriptSwitchProbeUptime = 0
             sessionProtectedProperNames.removeAll()
+            sessionTitleCaseProperNouns.removeAll()
             recentConfirmedSentences.removeAll()
             detectedLanguageHandler?(nil)
             changeDetector.reset()
@@ -1518,9 +1520,64 @@ public actor RBTranslationPipelineWorker {
             ?? (settings.sourceLanguage == "auto" ? nil : RBTranslationSettings.normalizeLanguageCode(settings.sourceLanguage, allowAuto: false))
         let targetIsRTL = RBTranslationLocale.isRightToLeft(language: targetLang)
 
-        // 3b. Orthographic quality check (Apple UITextChecker on MainActor, < 0.1 ms) + bounded localized
-        //     second-pass OCR strictly on the worst uncertain region (or corrupted sub-segment of a dialogue
-        //     box) — never rescanning the full screen and never inventing missing text!
+        // 3b. Session proper-noun OCR repair (e.g. `"Earon"` -> `"Baron"`, `"Saigan:"` -> `"Baigan:"`)
+        //     against confirmed TitleCase names already observed in this session, followed by
+        //     orthographic quality check (Apple UITextChecker on MainActor, < 0.1 ms) + bounded localized
+        //     second-pass OCR strictly on the worst uncertain region.
+        if !grouped.isEmpty, !sessionTitleCaseProperNouns.isEmpty {
+            let knownNouns = sessionTitleCaseProperNouns
+            let flatSegTexts = grouped.flatMap { $0.segments.map(\.text) }
+            let repairedSegTexts = await MainActor.run {
+                RBTranslationVisionEngine.repairSessionProperNounsOnMain(
+                    flatSegTexts,
+                    knownProperNouns: knownNouns,
+                    languageCode: resolvedSource
+                )
+            }
+            var cursor = 0
+            for idx in grouped.indices {
+                let block = grouped[idx]
+                let segCount = block.segments.count
+                guard cursor + segCount <= repairedSegTexts.count else { break }
+                var changed = false
+                var patchedSegments: [RBStructuredTextSegment] = []
+                patchedSegments.reserveCapacity(segCount)
+                for seg in block.segments {
+                    let fixed = repairedSegTexts[cursor]
+                    cursor += 1
+                    if fixed != seg.text { changed = true }
+                    patchedSegments.append(
+                        RBStructuredTextSegment(
+                            leadingMarker: seg.leadingMarker,
+                            text: fixed,
+                            trailingSeparator: seg.trailingSeparator,
+                            screenNormalizedBox: seg.screenNormalizedBox
+                        )
+                    )
+                }
+                if changed {
+                    let rebuiltText = patchedSegments.map { $0.leadingMarker + $0.text + $0.trailingSeparator }.joined()
+                    grouped[idx] = RBGroupedTextBlock(
+                        id: block.id,
+                        text: rebuiltText,
+                        averageConfidence: block.averageConfidence,
+                        screenNormalizedBox: block.screenNormalizedBox,
+                        overlayNormalizedBox: block.overlayNormalizedBox,
+                        screenIndex: block.screenIndex,
+                        screenOutputRect: block.screenOutputRect,
+                        lineCount: block.lineCount,
+                        sourceNormalizedBox: block.sourceNormalizedBox,
+                        segments: patchedSegments,
+                        textAlignment: block.textAlignment,
+                        qualityScore: RBTranslationVisionEngine.structuralOCRQualityScore(
+                            text: rebuiltText,
+                            confidence: block.averageConfidence
+                        ),
+                        menuGroupID: block.menuGroupID
+                    )
+                }
+            }
+        }
         var blockQualities: [Double] = []
         var blockSevereTokens: [[String]] = []
         var blockAllMisspelledTokens: [[String]] = []
@@ -1814,6 +1871,35 @@ public actor RBTranslationPipelineWorker {
                             }
                         }
                     }
+                    // Preserve standalone 1-word menu options with a single confusable retro OCR glitch
+                    // (e.g. `"Memo"` misread as `"Meno"` / `"Merno"`) when they uniquely match the UI glossary.
+                    if block.segments.count == 1,
+                       block.text.split(whereSeparator: \.isWhitespace).count == 1
+                    {
+                        let fuzzyCtx = RBTranslationGlossary.Context(
+                            gameId: gameId,
+                            gameTitle: gameTitle,
+                            isMenuOrShortLabel: true,
+                            screenSiblingTexts: []
+                        )
+                        let blockSingleText = block.text
+                        let hasUniqueGlossaryRecovery = await MainActor.run {
+                            RBTranslationVisionEngine.lookupFuzzyConfusableUIOnMain(
+                                text: blockSingleText,
+                                sourceLanguage: resolvedSource,
+                                targetLanguage: targetLang,
+                                context: fuzzyCtx
+                            ) != nil
+                        }
+                        if hasUniqueGlossaryRecovery {
+                            cleanBlocks.append(block)
+                            cleanQualities.append(max(q, 0.78))
+                            cleanSevereTokens.append([])
+                            cleanAllMisspelledTokens.append([])
+                            cleanSpellDiags.append(.clean)
+                            continue
+                        }
+                    }
                     groupDiag.rejectedLowQuality += 1
                     continue
                 }
@@ -1822,6 +1908,19 @@ public actor RBTranslationPipelineWorker {
                 cleanSevereTokens.append(diag.severeMisspelledTokens)
                 cleanAllMisspelledTokens.append(diag.allMisspelledTokens)
                 cleanSpellDiags.append(diag)
+                // Record confirmed TitleCase proper nouns & speaker names from clean passes so subsequent
+                // 1-char retro glyph misreads (`"Earon"` -> `"Baron"`, `"Saigan:"` -> `"Baigan:"`) self-heal.
+                if q >= 0.76 && !diag.hasSevereCorruption && diag.misspelledWords == 0 && sessionTitleCaseProperNouns.count < 32 {
+                    for candidateName in RBTranslationTextGrouper.extractSessionTitleCaseProperNouns(from: block.text) {
+                        guard sessionTitleCaseProperNouns.count < 32 else { break }
+                        let conflictsWithExisting = sessionTitleCaseProperNouns.contains { existing in
+                            existing == candidateName || RBTranslationGlossary.isSingleConfusableRetroGlyphDiff(existing, candidateName)
+                        }
+                        if !conflictsWithExisting {
+                            sessionTitleCaseProperNouns.insert(candidateName)
+                        }
+                    }
+                }
             }
             grouped = cleanBlocks
             blockQualities = cleanQualities
@@ -2252,6 +2351,23 @@ public actor RBTranslationPipelineWorker {
                     cachedTexts[segID] = glossaryHit
                     hits += 1
                     continue
+                }
+                if isShortStandaloneUI,
+                   segText.split(whereSeparator: \.isWhitespace).count == 1
+                {
+                    let fuzzyHit = await MainActor.run {
+                        RBTranslationVisionEngine.lookupFuzzyConfusableUIOnMain(
+                            text: segText,
+                            sourceLanguage: resolvedSource,
+                            targetLanguage: targetLang,
+                            context: glossaryContext
+                        )
+                    }
+                    if let fuzzyHit {
+                        cachedTexts[segID] = fuzzyHit
+                        hits += 1
+                        continue
+                    }
                 }
 
                 let baseQueryText: String
@@ -2886,6 +3002,8 @@ public actor RBTranslationPipelineWorker {
             let itemNorm = RBTranslationCache.normalizeTextForKey(item.block.sourceText).lowercased()
             let replacedByDifferentText = rawGrouped.contains { cand in
                 guard cand.screenIndex == item.block.screenIndex,
+                      cand.qualityScore >= 0.68,
+                      !RBTranslationTextGrouper.isLikelyOCRGibberish(cand.text),
                       RBTranslationStabilizer.overlapRatio(cand.overlayNormalizedBox, item.block.overlayNormalizedBox) >= 0.25
                 else {
                     return false

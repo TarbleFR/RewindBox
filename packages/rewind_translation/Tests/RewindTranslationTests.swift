@@ -6534,4 +6534,219 @@ final class RewindTranslationTests: XCTestCase {
         XCTAssertNotNil(closedOverStone)
         XCTAssertTrue(closedOverStone?.isEmpty ?? false, "Closing dark RPG box over textured stone with dark mortar must evict immediately")
     }
+
+    func testSegment24RetroProperNounsIdiomsGroupingAndInstantOverlay() async {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        // 1. Session TitleCase proper-noun extraction + single-glyph retro OCR healing (`Earon` -> `Baron`, `Saigan:` -> `Baigan:`).
+        let extractedBaron = RBTranslationTextGrouper.extractSessionTitleCaseProperNouns(
+            from: "Crew: Captain, we will arrive at Baron shortly."
+        )
+        XCTAssertTrue(extractedBaron.contains("Baron"))
+        XCTAssertFalse(extractedBaron.contains("Crew"))
+        XCTAssertFalse(extractedBaron.contains("Captain"))
+
+        let extractedCastle = RBTranslationTextGrouper.extractSessionTitleCaseProperNouns(
+            from: "Baigan: Ah, the Crystal is now ours, yes?\nCecil: The Mysidians put up no resistance."
+        )
+        XCTAssertTrue(extractedCastle.contains("Baigan"))
+        XCTAssertTrue(extractedCastle.contains("Cecil"))
+        XCTAssertTrue(extractedCastle.contains("Mysidians"))
+        XCTAssertFalse(extractedCastle.contains("Crystal"))
+
+        let repairedProperNouns = await MainActor.run {
+            RBTranslationVisionEngine.repairSessionProperNounsOnMain(
+                [
+                    "For Earon to prosper, we need the Crystals.",
+                    "Saigan: Your Majesty, I'm afraid Cecil can no longer be trusted.",
+                    "For Earth to prosper, we need peace.",
+                    "Sora: Wait for me!",
+                ],
+                knownProperNouns: ["Baron", "Baigan", "Cecil", "Bora"],
+                languageCode: "en"
+            )
+        }
+        XCTAssertEqual(repairedProperNouns[0], "For Baron to prosper, we need the Crystals.")
+        XCTAssertEqual(repairedProperNouns[1], "Baigan: Your Majesty, I'm afraid Cecil can no longer be trusted.")
+        XCTAssertEqual(repairedProperNouns[2], "For Earth to prosper, we need peace.", "Real English dictionary words must never be rewritten")
+        XCTAssertEqual(repairedProperNouns[3], "Sora: Wait for me!", "Short 4-letter initial-letter names must never collide across characters")
+
+        // 2. Retro pixel-font possessive-honorific repair (`Tour Majesty` -> `Your Majesty`).
+        XCTAssertEqual(
+            RBTranslationTextGrouper.repairRetroHonorificPossessiveArtifacts("Cecil: Tour Majesty, forgive me, but what do you intend?"),
+            "Cecil: Your Majesty, forgive me, but what do you intend?"
+        )
+        XCTAssertEqual(
+            RBTranslationTextGrouper.normalizeForTranslation("Cecil: Tour Majesty, forgive me."),
+            "Cecil: Your Majesty, forgive me."
+        )
+        XCTAssertEqual(
+            RBTranslationTextGrouper.repairRetroHonorificPossessiveArtifacts("Take a tour of the castle."),
+            "Take a tour of the castle."
+        )
+
+        // 3. Standalone single-word confusable menu OCR recovery (`Memo` misread as `Meno` / `Merno` -> `Mémo`).
+        let menuCtx = RBTranslationGlossary.Context(
+            gameId: "SCES-03840",
+            gameTitle: "Final Fantasy IV",
+            isMenuOrShortLabel: true,
+            screenSiblingTexts: ["New Game", "Meno", "Slot 1", "Slot 2", "Save Info"]
+        )
+        let fuzzyMemoResults: [String?] = await MainActor.run {
+            [
+                RBTranslationVisionEngine.lookupFuzzyConfusableUIOnMain(text: "Meno", sourceLanguage: "en", targetLanguage: "fr", context: menuCtx),
+                RBTranslationVisionEngine.lookupFuzzyConfusableUIOnMain(text: "Merno", sourceLanguage: "en", targetLanguage: "fr", context: menuCtx),
+                RBTranslationVisionEngine.lookupFuzzyConfusableUIOnMain(text: "Menu", sourceLanguage: "en", targetLanguage: "fr", context: menuCtx),
+                RBTranslationVisionEngine.lookupFuzzyConfusableUIOnMain(text: "More", sourceLanguage: "en", targetLanguage: "fr", context: menuCtx),
+                RBTranslationVisionEngine.lookupFuzzyConfusableUIOnMain(text: "Lead", sourceLanguage: "en", targetLanguage: "fr", context: menuCtx),
+            ]
+        }
+        XCTAssertEqual(fuzzyMemoResults[0], "Mémo")
+        XCTAssertEqual(fuzzyMemoResults[1], "Mémo")
+        XCTAssertNil(fuzzyMemoResults[2], "Valid English word 'Menu' must not fuzzy-match 'Memo'")
+        XCTAssertNil(fuzzyMemoResults[3], "Valid English word 'More' must not fuzzy-match")
+        XCTAssertNil(fuzzyMemoResults[4], "Valid English word 'Lead' must not fuzzy-match 'Load'")
+
+        // 4. Natural EN -> FR gaming idioms & consistent RPG role speaker tags.
+        XCTAssertEqual(
+            RBTranslationTextGrouper.polishTranslatedTypography(
+                source: "Crew: Monsters incoming!",
+                translated: "Équipage : Monstres à venir !",
+                targetLanguage: "fr"
+            ),
+            "Équipage : Monstres en approche !"
+        )
+        XCTAssertEqual(
+            RBTranslationTextGrouper.polishTranslatedTypography(
+                source: "Crew: More incoming!",
+                translated: "Équipage : Plus d'entrée !",
+                targetLanguage: "fr"
+            ),
+            "Équipage : D'autres en approche !"
+        )
+        XCTAssertEqual(
+            RBTranslationTextGrouper.polishTranslatedTypography(
+                source: "Incoming!",
+                translated: "À venir !",
+                targetLanguage: "fr"
+            ),
+            "En approche !"
+        )
+        XCTAssertEqual(
+            RBTranslationTextGrouper.polishTranslatedTypography(
+                source: "Check your incoming messages.",
+                translated: "Vérifiez vos messages entrants.",
+                targetLanguage: "fr"
+            ),
+            "Vérifiez vos messages entrants."
+        )
+        XCTAssertEqual(
+            RBTranslationTextGrouper.polishTranslatedTypography(
+                source: "King: So this is the Crystal. What splendor... Dismissed, Cecil.",
+                translated: "King : C'est donc le cristal. Quelle splendeur... Mis au revoir, Cecil.",
+                targetLanguage: "fr"
+            ),
+            "Roi : C'est donc le cristal. Quelle splendeur... Vous pouvez disposer, Cecil."
+        )
+        XCTAssertEqual(
+            RBTranslationTextGrouper.polishTranslatedTypography(
+                source: "King: Dismissed!",
+                translated: "King : Mis au revoir !",
+                targetLanguage: "fr"
+            ),
+            "Roi : Rompez !"
+        )
+        XCTAssertEqual(
+            RBTranslationTextGrouper.polishTranslatedTypography(
+                source: "King: And you? You question my command?",
+                translated: "King : Et vous ? Vous remettez en question mon ordre ?",
+                targetLanguage: "fr"
+            ),
+            "Roi : Et vous ? Vous remettez en question mon ordre ?"
+        )
+
+        // 5. Wide retro bitmap leading (gap/height ~ 1.60 on no-descender lines) must keep all 4 lines unified.
+        let wideLeadingDialogue: [RBRecognizedLine] = [
+            RBRecognizedLine(text: "As soldiers of the", confidence: 0.96, screenNormalizedBox: CGRect(x: 0.10, y: 0.129, width: 0.44, height: 0.028), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Royal Air Force,", confidence: 0.96, screenNormalizedBox: CGRect(x: 0.10, y: 0.202, width: 0.40, height: 0.028), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "we must achieve this by", confidence: 0.96, screenNormalizedBox: CGRect(x: 0.10, y: 0.274, width: 0.56, height: 0.028), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "any means necessary.", confidence: 0.96, screenNormalizedBox: CGRect(x: 0.10, y: 0.351, width: 0.52, height: 0.028), screenIndex: 0, screenOutputRect: full),
+        ]
+        let unifiedFourLine = RBTranslationTextGrouper.group(lines: wideLeadingDialogue)
+        XCTAssertEqual(unifiedFourLine.count, 1, "Wrapped retro dialogue with wide leading must never split line 1 into a tiny separate bubble")
+        XCTAssertEqual(unifiedFourLine.first?.text, "As soldiers of the Royal Air Force, we must achieve this by any means necessary.")
+
+        // 6. No-ascender wrapped lowercase line (`no resistance.`) must never insert a bogus `\n\n` paragraph break.
+        let castleDialogue: [RBRecognizedLine] = [
+            RBRecognizedLine(text: "Baigan: Ah, the Crystal is", confidence: 0.96, screenNormalizedBox: CGRect(x: 0.09, y: 0.120, width: 0.63, height: 0.036), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "now ours, yes?", confidence: 0.96, screenNormalizedBox: CGRect(x: 0.10, y: 0.184, width: 0.38, height: 0.034), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Cecil: The Mysidians put up", confidence: 0.96, screenNormalizedBox: CGRect(x: 0.09, y: 0.244, width: 0.64, height: 0.036), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "no resistance.", confidence: 0.96, screenNormalizedBox: CGRect(x: 0.10, y: 0.328, width: 0.36, height: 0.024), screenIndex: 0, screenOutputRect: full),
+        ]
+        let groupedCastle = RBTranslationTextGrouper.group(lines: castleDialogue)
+        XCTAssertEqual(groupedCastle.count, 1)
+        XCTAssertEqual(groupedCastle[0].segments.count, 2)
+        XCTAssertEqual(groupedCastle[0].segments[0].text, "Baigan: Ah, the Crystal is now ours, yes?")
+        XCTAssertEqual(groupedCastle[0].segments[1].text, "Cecil: The Mysidians put up no resistance.")
+
+        // 7. 2nd speaker line (`Cecil: Dammit!`), fuzzy colon recovery, and multi-speaker truncation rejection.
+        XCTAssertEqual(RBTranslationTextGrouper.normalizeColloquialInterjections("Cecil: Dammit!"), "Cecil: Damn it!")
+        let dammitDiag = await MainActor.run {
+            RBTranslationVisionEngine.evaluateSpellDiagnosticsOnMain(
+                texts: ["Cecil: Dammit!"],
+                languageCode: "en",
+                visualProfile: .retroPixel2D
+            ).first ?? .clean
+        }
+        XCTAssertFalse(dammitDiag.hasSevereCorruption)
+        XCTAssertEqual(dammitDiag.misspelledWords, 0)
+
+        let fuzzySecondSpeaker: [RBRecognizedLine] = [
+            RBRecognizedLine(text: "Crew: More incoming!", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.09, y: 0.129, width: 0.48, height: 0.028), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Cecil; Dammit!", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.09, y: 0.202, width: 0.33, height: 0.028), screenIndex: 0, screenOutputRect: full),
+        ]
+        let groupedTwoSpeakers = RBTranslationTextGrouper.group(lines: fuzzySecondSpeaker)
+        XCTAssertEqual(groupedTwoSpeakers.count, 1)
+        XCTAssertEqual(groupedTwoSpeakers[0].segments.count, 2, "Second speaker line with OCR colon-as-semicolon must stay a distinct segment")
+        XCTAssertEqual(groupedTwoSpeakers[0].segments[1].text, "Cecil; Damn it!")
+
+        XCTAssertFalse(
+            RBTranslationVisionEngine.isTranslationOutputTrustworthy(
+                source: "Crew: More incoming! Cecil: Dammit!",
+                translated: "Équipage : Plus d'entrée !",
+                sourceLanguage: "en",
+                targetLanguage: "fr"
+            ),
+            "Half-swallowed multi-speaker translation dropping the 2nd speaker must be rejected"
+        )
+
+        // 8. Instant opaque overlay appearance & instant removal (zero double-text alpha ghosting).
+        await MainActor.run {
+            let overlay = RBTranslationOverlayView(frame: CGRect(x: 0, y: 0, width: 874, height: 402))
+            let dlg = RBTranslatedTextBlock(
+                stableID: "seg24_dlg",
+                sourceText: "Cecil: Your Majesty!",
+                translatedText: "Cecil : Votre Majesté !",
+                targetLanguage: "fr",
+                isRightToLeft: false,
+                overlayNormalizedBox: CGRect(x: 0.09, y: 0.12, width: 0.42, height: 0.04),
+                screenIndex: 0,
+                screenOutputRect: full,
+                lineCount: 1,
+                fromCache: false
+            )
+            var pref = RBTranslationSettings.defaultSettings
+            pref.enabled = true
+            pref.displayStyle = .overlay
+            pref.backdropOpacity = 0.94
+            overlay.update(blocks: [dlg], settings: pref)
+            let activeBubbles = overlay.subviews.filter { !$0.isHidden && $0.backgroundColor != nil }
+            XCTAssertEqual(activeBubbles.count, 1)
+            XCTAssertEqual(activeBubbles[0].alpha, 1.0, accuracy: 0.001, "Opaque overlay bubbles must appear at full alpha immediately to avoid double-text bleed")
+
+            overlay.update(blocks: [], settings: pref)
+            let remainingBubbles = overlay.subviews.filter { !$0.isHidden && $0.backgroundColor != nil }
+            XCTAssertEqual(remainingBubbles.count, 0, "Dismissed overlay bubbles must detach immediately without leaving a semi-transparent ghost")
+        }
+    }
 }

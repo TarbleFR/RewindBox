@@ -210,4 +210,104 @@ public enum RBTranslationGlossary {
         }
         return nil
     }
+
+    private static let retroConfusableCharPairs: Set<String> = [
+        "be", "bs", "br", "bp", "bd", "bh", "b8",
+        "ef", "ec", "eo", "ea",
+        "cg", "co", "od", "oq", "o0", "oa",
+        "il", "i1", "it", "ij", "l1", "lt",
+        "ty", "tf", "tr",
+        "vy", "vu", "un", "ua",
+        "mn", "mh", "mw", "nh", "nr",
+        "kr", "kh", "kx", "pr", "pf",
+        "s5", "gq", "g9", "da",
+    ]
+
+    /// Returns true when two ASCII lowercase words differ by exactly one retro pixel-font
+    /// visually confusable glyph substitution (e.g. `E↔B`, `S↔B`, `m↔n`, `I↔l`, `O↔D`)
+    /// or one `rn↔m` ligature confusion (`merno` ↔ `memo`).
+    public static func isSingleConfusableRetroGlyphDiff(_ lhs: String, _ rhs: String) -> Bool {
+        let a = Array(lhs.lowercased().utf8)
+        let b = Array(rhs.lowercased().utf8)
+        guard !a.isEmpty, !b.isEmpty else { return false }
+        if a == b { return false }
+
+        if a.count == b.count {
+            var diffIdx: Int?
+            for i in 0..<a.count where a[i] != b[i] {
+                if diffIdx != nil { return false }
+                diffIdx = i
+            }
+            guard let idx = diffIdx else { return false }
+            let c1 = Character(UnicodeScalar(a[idx]))
+            let c2 = Character(UnicodeScalar(b[idx]))
+            let pair1 = "\(c1)\(c2)"
+            let pair2 = "\(c2)\(c1)"
+            return retroConfusableCharPairs.contains(pair1) || retroConfusableCharPairs.contains(pair2)
+        }
+
+        // Single `rn` <-> `m` pixel-font ligature confusion (e.g. `merno` <-> `memo`).
+        let longer = a.count > b.count ? lhs.lowercased() : rhs.lowercased()
+        let shorter = a.count > b.count ? rhs.lowercased() : lhs.lowercased()
+        guard longer.count == shorter.count + 1 else { return false }
+        var searchStart = longer.startIndex
+        while let range = longer.range(of: "rn", range: searchStart..<longer.endIndex) {
+            var candidate = longer
+            candidate.replaceSubrange(range, with: "m")
+            if candidate == shorter {
+                return true
+            }
+            searchStart = longer.index(after: range.lowerBound)
+        }
+        return false
+    }
+
+    /// Recovers a short standalone single-word UI menu label corrupted by a single retro pixel-font
+    /// glyph confusion (e.g. `"Memo"` misread as `"Meno"` / `"Merno"` -> `"Mémo"` instead of `"Moins"`),
+    /// strictly requiring the OCR token NOT to be a valid dictionary word in the source language so real
+    /// English menu words (`"menu"`, `"more"`, `"move"`, `"load"`, `"save"`, `"back"`) are never altered.
+    public static func lookupFuzzyConfusableUI(
+        text: String,
+        sourceLanguage: String?,
+        targetLanguage: String,
+        context: Context,
+        isKnownSourceWord: (String) -> Bool
+    ) -> String? {
+        guard context.isMenuOrShortLabel else { return nil }
+        let targetNorm = RBTranslationSettings.normalizeLanguageCode(targetLanguage, allowAuto: false)
+        guard targetNorm == "fr" else { return nil }
+        if let sourceLanguage {
+            let srcNorm = RBTranslationSettings.normalizeLanguageCode(sourceLanguage, allowAuto: true)
+            guard srcNorm == "en" || srcNorm == "auto" else { return nil }
+        }
+
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 16 else { return nil }
+        let words = trimmed.split(whereSeparator: \.isWhitespace)
+        guard words.count == 1 else { return nil }
+        let key = normalizeLookupKey(trimmed)
+        guard key.count >= 4 && key.count <= 12,
+              key.allSatisfy({ $0.isASCII && $0.isLetter }),
+              universalUIEnToFr[key] == nil,
+              !isKnownSourceWord(key)
+        else {
+            return nil
+        }
+
+        var matchedValue: String?
+        for (glossaryKey, translation) in universalUIEnToFr where !glossaryKey.contains(" ") && !glossaryKey.contains("/") {
+            guard glossaryKey.count >= 4,
+                  glossaryKey.allSatisfy({ $0.isASCII && $0.isLetter }),
+                  isSingleConfusableRetroGlyphDiff(key, glossaryKey)
+            else {
+                continue
+            }
+            if matchedValue != nil {
+                // Ambiguous match — refuse to guess.
+                return nil
+            }
+            matchedValue = translation
+        }
+        return matchedValue
+    }
 }
