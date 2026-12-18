@@ -267,13 +267,27 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         _scissors[0] = new RbxMetalScissor { X = 0u, Y = 0u, Width = 16384u, Height = 16384u };
     }
 
-    private void EnsureRenderThreadActiveTrackingCurrent()
+    internal void BindRenderThread()
     {
         int tid = Environment.CurrentManagedThreadId;
         if (Volatile.Read(ref _renderThreadId) != tid)
         {
             Volatile.Write(ref _renderThreadId, tid);
         }
+    }
+
+    internal bool IsCurrentThreadRenderThread
+    {
+        get
+        {
+            int rt = Volatile.Read(ref _renderThreadId);
+            return rt == 0 || Environment.CurrentManagedThreadId == rt;
+        }
+    }
+
+    private void EnsureRenderThreadActiveTrackingCurrent()
+    {
+        BindRenderThread();
         long epoch = Volatile.Read(ref _cmdEpoch);
         if (_rtActiveEpoch != epoch)
         {
@@ -500,7 +514,6 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (src == 0 || dst == 0 || size <= 0) return;
         TrackActiveBuffer(src);
         TrackActiveBuffer(dst);
-        Volatile.Write(ref _hasPendingReadbackCopy, true);
         MetalRhiNative.BufferCopy(_device, src, (ulong)Math.Max(0, srcOffset), dst, (ulong)Math.Max(0, dstOffset), (ulong)size);
     }
 

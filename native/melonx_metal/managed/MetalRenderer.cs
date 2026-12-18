@@ -263,7 +263,20 @@ internal sealed class MetalRenderer : IRenderer
         {
             return default;
         }
-        bool flushActive = syncFlush && (buf.Storage == RbxMetalStorage.Private || _pipeline.IsBufferUsedInActiveCmd(buf.NativeHandle));
+
+        // Off-render-thread reads (ThreadedRenderer.GetBufferDataAfterSync on GPU.MainThread or
+        // guest threads after WaitSync) already waited for the sync covering the flushed GPU write
+        // (including any dirty TBO fallback writebacks flushed before MTLSharedEvent signal).
+        // Return a zero-copy, zero-alloc refcounted view into the coherent unified-memory buffer
+        // instead of breaking open TBDR passes cross-thread or draining the entire GPU queue.
+        bool isRenderThread = _pipeline.IsCurrentThreadRenderThread;
+        bool doSyncFlush = syncFlush && isRenderThread;
+        if (!doSyncFlush && buf.HostPtr != nint.Zero && buf.TryAddRef())
+        {
+            return new PinnedSpan<byte>((void*)(buf.HostPtr + offset), size, buf.ReleaseAction);
+        }
+
+        bool flushActive = doSyncFlush && (buf.Storage == RbxMetalStorage.Private || _pipeline.IsBufferUsedInActiveCmd(buf.NativeHandle));
         if (flushActive)
         {
             _pipeline.EndActiveRenderPass();
@@ -277,11 +290,6 @@ internal sealed class MetalRenderer : IRenderer
             {
                 _pipeline.NotifyCommandBufferCommitted();
             }
-            else if (!syncFlush)
-            {
-                _pipeline.MarkExternalUpload();
-                _pipeline.InvalidateComputeStageCache();
-            }
             Marshal.FreeHGlobal(raw);
             return default;
         }
@@ -289,19 +297,15 @@ internal sealed class MetalRenderer : IRenderer
         {
             _pipeline.NotifyCommandBufferCommitted();
         }
-        else if (!syncFlush)
-        {
-            _pipeline.MarkExternalUpload();
-            _pipeline.InvalidateComputeStageCache();
-        }
         return new PinnedSpan<byte>((void*)raw, size, () => Marshal.FreeHGlobal(raw));
     }
 
     public void SetBufferData(BufferHandle buffer, int offset, ReadOnlySpan<byte> data)
     {
         if (data.IsEmpty || !_allocator.TryGetBuffer(buffer, out var buf)) return;
+        bool isRenderThread = _pipeline.IsCurrentThreadRenderThread;
         bool activeInCmd = _pipeline.IsBufferUsedInActiveCmd(buf.NativeHandle);
-        if (activeInCmd)
+        if (isRenderThread && activeInCmd)
         {
             _pipeline.EndActiveRenderPass();
         }
@@ -517,6 +521,7 @@ internal sealed class MetalRenderer : IRenderer
     public void CreateSync(ulong id, bool strict)
     {
         if (Volatile.Read(ref _disposed) != 0) return;
+        _pipeline.BindRenderThread();
         bool flushNow = strict;
         if (strict && _pipeline.IsRenderPassActive)
         {
@@ -529,9 +534,9 @@ internal sealed class MetalRenderer : IRenderer
         }
         else if (!strict && !_pipeline.IsRenderPassActive)
         {
-            // Commit pending DMA readback copies immediately before the next 3D render pass queues
-            // behind them, and coalesce compute-storage-write syncs on a 2 ms cadence so guest
-            // <RenderThread 1> readbacks never wait behind 30+ ms of subsequent 3D draws.
+            // Commit true DMA texture-to-buffer readback copies immediately before the next 3D
+            // pass queues behind them, and pace compute-storage-write syncs at 4 ms (without
+            // flushing on generic GPU-to-GPU CopyBuffer traffic).
             if (_pipeline.HasPendingReadbackCopy)
             {
                 flushNow = true;
@@ -539,7 +544,7 @@ internal sealed class MetalRenderer : IRenderer
             else if (_pipeline.HasPendingComputeWrite)
             {
                 long lastCommit = _pipeline.LastCommitTicks;
-                long minComputeInterval = Stopwatch.Frequency / 500L; // 2 ms compute-write pacing
+                long minComputeInterval = Stopwatch.Frequency / 250L; // 4 ms compute-write pacing
                 if (lastCommit == 0 || (Stopwatch.GetTimestamp() - lastCommit) >= minComputeInterval)
                 {
                     flushNow = true;

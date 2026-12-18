@@ -12,10 +12,15 @@ internal sealed class MetalBuffer : IDisposable
 {
     private readonly ulong _device;
     private ulong _handle;
+    private int _refCount = 1;
+    private int _disposed;
+    private readonly Action _releaseAction;
 
     public ulong NativeHandle => Volatile.Read(ref _handle);
     public ulong SizeBytes { get; }
     public RbxMetalStorage Storage { get; }
+    public nint HostPtr { get; }
+    public Action ReleaseAction => _releaseAction;
     public bool IsUnifiedNoCopy => Storage == RbxMetalStorage.UnifiedNoCopy;
     public bool IsDemoted { get; internal set; }
     public ulong LastWrittenSync { get; set; }
@@ -27,6 +32,10 @@ internal sealed class MetalBuffer : IDisposable
         _handle = handle;
         SizeBytes = sizeBytes;
         Storage = storage;
+        HostPtr = (handle != 0 && storage != RbxMetalStorage.Private)
+            ? MetalRhiNative.BufferContents(device, handle, out _)
+            : nint.Zero;
+        _releaseAction = Release;
     }
 
     public static BufferHandle ToGalHandle(ulong id) => Unsafe.As<ulong, BufferHandle>(ref id);
@@ -64,15 +73,36 @@ internal sealed class MetalBuffer : IDisposable
     {
         ulong h = Volatile.Read(ref _handle);
         if (h == 0) return nint.Zero;
-        return MetalRhiNative.BufferContents(_device, h, out _);
+        return HostPtr != nint.Zero ? HostPtr : MetalRhiNative.BufferContents(_device, h, out _);
+    }
+
+    public bool TryAddRef()
+    {
+        while (true)
+        {
+            int current = Volatile.Read(ref _refCount);
+            if (current <= 0) return false;
+            if (Interlocked.CompareExchange(ref _refCount, current + 1, current) == current) return true;
+        }
+    }
+
+    public void Release()
+    {
+        if (Interlocked.Decrement(ref _refCount) == 0)
+        {
+            ulong handle = Interlocked.Exchange(ref _handle, 0);
+            if (handle != 0)
+            {
+                MetalRhiNative.BufferDestroy(_device, handle);
+            }
+        }
     }
 
     public void Dispose()
     {
-        ulong handle = Interlocked.Exchange(ref _handle, 0);
-        if (handle != 0)
+        if (Interlocked.Exchange(ref _disposed, 1) == 0)
         {
-            MetalRhiNative.BufferDestroy(_device, handle);
+            Release();
         }
     }
 }
