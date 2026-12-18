@@ -30,6 +30,7 @@ void main() {
     expect(defaults.focusIndicator, FocusIndicatorStyle.ring);
     expect(defaults.showSideMenuPanel, isFalse);
     expect(defaults.showSystemBubbles, isTrue);
+    expect(defaults.showSystemTitles, isTrue);
   });
 
   test('encode and decode round-trip every field', () {
@@ -58,6 +59,7 @@ void main() {
       focusIndicator: FocusIndicatorStyle.ringGlow,
       showSideMenuPanel: true,
       showSystemBubbles: false,
+      showSystemTitles: false,
     );
     final decoded = InterfaceStyleSettings.decode(custom.encode());
     expect(decoded, custom);
@@ -104,13 +106,15 @@ void main() {
         'accent': 'magenta',
         'showSideMenuPanel': 1,
         'showSystemBubbles': 'off',
+        'showSystemTitles': 'off',
       });
       expect(v1.style, InterfaceStyle.classic);
       expect(v1.showClock, isTrue);
       expect(v1.accent, AccentColor.theme);
       expect(v1.showSideMenuPanel, isFalse);
-      // Saved before the option existed: the bubbles stay on.
+      // Saved before the option existed: the bubbles and titles stay on.
       expect(v1.showSystemBubbles, isTrue);
+      expect(v1.showSystemTitles, isTrue);
       // An untouched v2 Liquid Glass default migrates HUD fields to v3 while
       // keeping personal status/accent/bubble toggles intact.
       final migrated = InterfaceStyleSettings.fromJson({
@@ -122,6 +126,7 @@ void main() {
         'showClock': false,
         'accent': 'violet',
         'showSystemBubbles': false,
+        'showSystemTitles': false,
       });
       expect(migrated.style, InterfaceStyle.neoStation);
       expect(migrated.tabBarStyle, TabBarStyle.classic);
@@ -130,6 +135,7 @@ void main() {
       expect(migrated.showClock, isFalse);
       expect(migrated.accent, AccentColor.violet);
       expect(migrated.showSystemBubbles, isFalse);
+      expect(migrated.showSystemTitles, isFalse);
     },
   );
 
@@ -158,6 +164,7 @@ void main() {
       focusIndicator: FocusIndicatorStyle.glow,
       showSideMenuPanel: true,
       showSystemBubbles: false,
+      showSystemTitles: false,
     );
     final minimal = InterfaceStyleSettings.presetFor(
       InterfaceStyle.minimal,
@@ -203,6 +210,7 @@ void main() {
       expect(styled.focusIndicator, FocusIndicatorStyle.glow);
       expect(styled.showSideMenuPanel, isTrue);
       expect(styled.showSystemBubbles, isFalse);
+      expect(styled.showSystemTitles, isFalse);
     }
     // Leaving NeoStation drops its glyphs again.
     expect(

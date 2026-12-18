@@ -82,6 +82,7 @@ class InterfaceStyleSettings {
     this.focusIndicator = FocusIndicatorStyle.ring,
     this.showSideMenuPanel = false,
     this.showSystemBubbles = true,
+    this.showSystemTitles = true,
   });
 
   static const int schemaVersion = 3;
@@ -137,6 +138,12 @@ class InterfaceStyleSettings {
   /// the artwork sits directly on the menu background and only a discreet
   /// marker follows the selection. Other menus keep their bubbles either way.
   final bool showSystemBubbles;
+
+  /// Console name displayed at the bottom of main-menu system cards. Off,
+  /// system cards show only their artwork/logo without the bottom text label
+  /// (and without the Glacier text scrim), while the recent-game card keeps
+  /// its title and screen readers still announce the system name.
+  final bool showSystemTitles;
 
   /// A general style sets its surfaces, its navigation bar and its motion;
   /// labels, icon size, density, tint, colours and the status pill are kept.
@@ -252,6 +259,7 @@ class InterfaceStyleSettings {
     FocusIndicatorStyle? focusIndicator,
     bool? showSideMenuPanel,
     bool? showSystemBubbles,
+    bool? showSystemTitles,
   }) => InterfaceStyleSettings(
     style: style ?? this.style,
     tabBarStyle: tabBarStyle ?? this.tabBarStyle,
@@ -277,6 +285,7 @@ class InterfaceStyleSettings {
     focusIndicator: focusIndicator ?? this.focusIndicator,
     showSideMenuPanel: showSideMenuPanel ?? this.showSideMenuPanel,
     showSystemBubbles: showSystemBubbles ?? this.showSystemBubbles,
+    showSystemTitles: showSystemTitles ?? this.showSystemTitles,
   );
 
   Map<String, Object> toJson() => <String, Object>{
@@ -305,6 +314,7 @@ class InterfaceStyleSettings {
     'focusIndicator': focusIndicator.name,
     'showSideMenuPanel': showSideMenuPanel,
     'showSystemBubbles': showSystemBubbles,
+    'showSystemTitles': showSystemTitles,
   };
 
   String encode() => jsonEncode(toJson());
@@ -399,6 +409,7 @@ class InterfaceStyleSettings {
       ),
       showSideMenuPanel: flag('showSideMenuPanel', d.showSideMenuPanel),
       showSystemBubbles: flag('showSystemBubbles', d.showSystemBubbles),
+      showSystemTitles: flag('showSystemTitles', d.showSystemTitles),
     );
   }
 
@@ -438,7 +449,8 @@ class InterfaceStyleSettings {
       other.accent == accent &&
       other.focusIndicator == focusIndicator &&
       other.showSideMenuPanel == showSideMenuPanel &&
-      other.showSystemBubbles == showSystemBubbles;
+      other.showSystemBubbles == showSystemBubbles &&
+      other.showSystemTitles == showSystemTitles;
 
   @override
   int get hashCode => Object.hashAll([
@@ -466,6 +478,7 @@ class InterfaceStyleSettings {
     focusIndicator,
     showSideMenuPanel,
     showSystemBubbles,
+    showSystemTitles,
   ]);
 
   @override

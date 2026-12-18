@@ -340,6 +340,7 @@ void main() {
         const mine = InterfaceStyleSettings(
           motion: MotionLevel.reduced,
           showSystemBubbles: false,
+          showSystemTitles: false,
           density: InterfaceDensity.comfortable,
           tabIconSize: TabIconSize.large,
           showClock: false,
@@ -351,6 +352,7 @@ void main() {
         expect(glacier.showTabBumpers, isTrue);
         expect(glacier.motion, MotionLevel.reduced);
         expect(glacier.showSystemBubbles, isFalse);
+        expect(glacier.showSystemTitles, isFalse);
         expect(glacier.density, InterfaceDensity.comfortable);
         expect(glacier.tabIconSize, TabIconSize.large);
         expect(glacier.showClock, isFalse);

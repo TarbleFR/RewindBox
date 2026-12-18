@@ -381,7 +381,9 @@ class _SystemCardState extends State<SystemCard> {
     final game = info.isGame;
     final title = info.title ?? info.shortName ?? '';
     final recent = GlacierLocale.text(context, GlacierLocale.recent);
-    final bubbles = LiquidGlassTheme.of(context).settings.showSystemBubbles;
+    final styleSettings = LiquidGlassTheme.of(context).settings;
+    final bubbles = styleSettings.showSystemBubbles;
+    final showTitle = game || styleSettings.showSystemTitles;
     final hasArt =
         info.customBackgroundPath?.isNotEmpty == true ||
         _themeBackgroundExists ||
@@ -450,7 +452,9 @@ class _SystemCardState extends State<SystemCard> {
                   art,
                   if (!hasArt && !game)
                     Align(
-                      alignment: const Alignment(0, -.2),
+                      alignment: showTitle
+                          ? const Alignment(0, -.2)
+                          : Alignment.center,
                       child: FractionallySizedBox(
                         widthFactor: .7,
                         heightFactor: .45,
@@ -464,65 +468,71 @@ class _SystemCardState extends State<SystemCard> {
                       ),
                     ),
                   // Legibility gradient under the name.
-                  const IgnorePointer(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          stops: [.45, 1],
-                          colors: [Color(0x00000000), Color(0xC6050709)],
+                  if (showTitle)
+                    const IgnorePointer(
+                      child: DecoratedBox(
+                        key: ValueKey('glacier-card-title-scrim'),
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            stops: [.45, 1],
+                            colors: [Color(0x00000000), Color(0xC6050709)],
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                  Positioned(
-                    left: 6.r,
-                    right: 6.r,
-                    bottom: 5.r,
-                    child: game
-                        ? Row(
-                            children: [
-                              Icon(
-                                Symbols.history,
-                                size: 11.r,
-                                color: GlacierColors.text,
-                              ),
-                              SizedBox(width: 5.r),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Text(
-                                      title,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: nameStyle.copyWith(fontSize: 7.5.r),
-                                    ),
-                                    Text(
-                                      recent,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: nameStyle.copyWith(
-                                        fontSize: 6.5.r,
-                                        fontWeight: FontWeight.w500,
-                                        color: GlacierColors.secondaryText,
-                                      ),
-                                    ),
-                                  ],
+                  if (showTitle)
+                    Positioned(
+                      left: 6.r,
+                      right: 6.r,
+                      bottom: 5.r,
+                      child: game
+                          ? Row(
+                              children: [
+                                Icon(
+                                  Symbols.history,
+                                  size: 11.r,
+                                  color: GlacierColors.text,
                                 ),
-                              ),
-                            ],
-                          )
-                        : Text(
-                            title,
-                            maxLines: 2,
-                            textAlign: TextAlign.center,
-                            overflow: TextOverflow.ellipsis,
-                            style: nameStyle,
-                          ),
-                  ),
+                                SizedBox(width: 5.r),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: nameStyle.copyWith(
+                                          fontSize: 7.5.r,
+                                        ),
+                                      ),
+                                      Text(
+                                        recent,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: nameStyle.copyWith(
+                                          fontSize: 6.5.r,
+                                          fontWeight: FontWeight.w500,
+                                          color: GlacierColors.secondaryText,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            )
+                          : Text(
+                              title,
+                              maxLines: 2,
+                              textAlign: TextAlign.center,
+                              overflow: TextOverflow.ellipsis,
+                              style: nameStyle,
+                            ),
+                    ),
                   if (bubbles)
                     IgnorePointer(
                       child: DecoratedBox(
@@ -951,43 +961,53 @@ class _SystemCardState extends State<SystemCard> {
   Widget _buildSystemFooter(BuildContext context) {
     final assetLogoPath = _resolveSystemLogoPath();
     final theme = Theme.of(context);
-    final highlighted =
-        widget.isSelected &&
-        LiquidGlassTheme.of(context).settings.showSystemBubbles;
+    final styleSettings = LiquidGlassTheme.of(context).settings;
+    final highlighted = widget.isSelected && styleSettings.showSystemBubbles;
+    final showTitle = styleSettings.showSystemTitles;
     final foregroundColor = highlighted
         ? theme.colorScheme.onSecondary
         : theme.colorScheme.onSurface;
+    final title = widget.info.title ?? widget.info.shortName ?? '';
 
     return Expanded(
-      child: Container(
-        alignment: Alignment.center,
-        padding: EdgeInsets.only(top: 1.r, bottom: 1.r, left: 2.r, right: 2.r),
-        child: Column(
-          children: [
-            Expanded(
-              child: FittedBox(
-                fit: BoxFit.contain,
-                child: _buildSystemLogo(
-                  assetLogoPath,
-                  height: 128.r,
-                  color: foregroundColor,
+      child: Semantics(
+        label: showTitle || title.isEmpty ? null : title,
+        child: Container(
+          alignment: Alignment.center,
+          padding: EdgeInsets.only(
+            top: 1.r,
+            bottom: showTitle ? 1.r : 3.r,
+            left: 2.r,
+            right: 2.r,
+          ),
+          child: Column(
+            children: [
+              Expanded(
+                child: FittedBox(
+                  fit: BoxFit.contain,
+                  child: _buildSystemLogo(
+                    assetLogoPath,
+                    height: 128.r,
+                    color: foregroundColor,
+                  ),
                 ),
               ),
-            ),
-            Padding(
-              padding: EdgeInsets.only(bottom: 3.r, left: 5.r, right: 5.r),
-              child: Text(
-                widget.info.title ?? widget.info.shortName ?? '',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: foregroundColor,
-                  fontSize: 8.r,
-                  fontWeight: FontWeight.w600,
+              if (showTitle)
+                Padding(
+                  padding: EdgeInsets.only(bottom: 3.r, left: 5.r, right: 5.r),
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: foregroundColor,
+                      fontSize: 8.r,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
                 ),
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

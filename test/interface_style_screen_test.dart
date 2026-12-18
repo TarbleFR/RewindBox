@@ -290,4 +290,28 @@ void main() {
     expect(previewTheme.colorScheme.primary, accentColorOf(AccentColor.green));
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('systemTitles switch applies and persists immediately', (
+    tester,
+  ) async {
+    final provider = await pumpScreen(tester);
+    expect(provider.interfaceStyle.showSystemTitles, isTrue);
+
+    await reveal(tester, row('systemTitles'));
+    expect(tester.widget(row('systemTitles')), isA<CustomToggleSwitch>());
+    await tester.tap(row('systemTitles'));
+    await tester.pumpAndSettle();
+
+    expect(provider.interfaceStyle.showSystemTitles, isFalse);
+    expect(previewGlass(tester).settings.showSystemTitles, isFalse);
+    expect(find.byKey(const ValueKey('interface-style-unsaved')), findsNothing);
+    final prefs = await SharedPreferences.getInstance();
+    expect(
+      InterfaceStyleSettings.decode(
+        prefs.getString(ThemeProvider.interfaceStylePreferenceKey),
+      ).showSystemTitles,
+      isFalse,
+    );
+    expect(tester.takeException(), isNull);
+  });
 }

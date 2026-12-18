@@ -3,12 +3,16 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter_localization/flutter_localization.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:neostation/l10n/app_locale.dart';
 import 'package:neostation/models/my_systems.dart';
 import 'package:neostation/providers/neo_assets_provider.dart';
 import 'package:neostation/screens/systems_screen/my_systems_section/system_card.dart';
+import 'package:neostation/themes/liquid_glass_theme.dart';
 import 'package:neostation/utils/nav_tabs.dart';
 import 'package:neostation/widgets/main_menu_tab_strip.dart';
 
@@ -134,4 +138,117 @@ void main() {
       },
     );
   }
+
+  testWidgets(
+    'showSystemTitles hides console labels on Glacier and classic cards while keeping recent game title',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await FlutterLocalization.instance.ensureInitialized();
+      FlutterLocalization.instance.init(
+        mapLocales: [MapLocale('en', AppLocale.en)],
+        initLanguageCode: 'en',
+      );
+      const size = Size(844, 390);
+      await tester.binding.setSurfaceSize(size);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final assets = NeoAssetsProvider();
+      addTearDown(assets.dispose);
+      final art = File('assets/images/logos/32x.webp').absolute.path;
+      await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+      final imageContext = tester.element(find.byType(SizedBox).last);
+      await tester.runAsync(() async {
+        await precacheImage(
+          ResizeImage(FileImage(File(art)), width: 512),
+          imageContext,
+        );
+        await precacheImage(
+          const ResizeImage(
+            AssetImage('assets/images/logos/32x.webp'),
+            width: 256,
+          ),
+          imageContext,
+        );
+      });
+      await tester.pumpWidget(
+        ScreenUtilInit(
+          designSize: const Size(640, 480),
+          builder: (_, _) => ChangeNotifierProvider.value(
+            value: assets,
+            child: MaterialApp(
+              localizationsDelegates:
+                  FlutterLocalization.instance.localizationsDelegates,
+              supportedLocales: FlutterLocalization.instance.supportedLocales,
+              theme: ThemeData.dark().copyWith(
+                extensions: const [
+                  LiquidGlassTheme(
+                    settings: InterfaceStyleSettings(showSystemTitles: false),
+                  ),
+                ],
+              ),
+              home: MediaQuery(
+                data: const MediaQueryData(size: size, disableAnimations: true),
+                child: Scaffold(
+                  body: Row(
+                    children: [
+                      SizedBox(
+                        width: 150,
+                        height: 150,
+                        child: SystemCard(
+                          glacierRadius: 5.r,
+                          info: SystemInfo(
+                            folderName: 'gb',
+                            title: 'Game Boy',
+                            customBackgroundPath: art,
+                          ),
+                        ),
+                      ),
+                      SizedBox(
+                        width: 150,
+                        height: 150,
+                        child: SystemCard(
+                          glacierRadius: 5.r,
+                          info: SystemInfo(
+                            folderName: 'gc',
+                            title: 'Resident Evil 4',
+                            isGame: true,
+                            customBackgroundPath: art,
+                          ),
+                        ),
+                      ),
+                      SizedBox(
+                        width: 150,
+                        height: 190,
+                        child: SystemCard(
+                          info: SystemInfo(
+                            folderName: '32x',
+                            title: 'Sega 32X',
+                            customBackgroundPath: art,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Game Boy'), findsNothing);
+      expect(find.text('Sega 32X'), findsNothing);
+      expect(find.text('Resident Evil 4'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('glacier-card-title-scrim')),
+        findsOneWidget,
+      );
+      final gbSemantics = tester.widget<Semantics>(
+        find.byKey(const ValueKey('glacier-card-gb')),
+      );
+      expect(gbSemantics.properties.label, 'Game Boy');
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 }

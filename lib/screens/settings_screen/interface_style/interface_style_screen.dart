@@ -614,6 +614,13 @@ class _InterfaceStyleScreenState extends State<InterfaceStyleScreen> {
         value: d.showSystemBubbles,
         onChanged: (v) => _applyNow((s) => s.copyWith(showSystemBubbles: v)),
       ),
+      _ToggleRow(
+        'systemTitles',
+        title: _t(InterfaceStyleLocale.systemTitles),
+        subtitle: _t(InterfaceStyleLocale.systemTitlesHint),
+        value: d.showSystemTitles,
+        onChanged: (v) => _applyNow((s) => s.copyWith(showSystemTitles: v)),
+      ),
       _SectionRow(
         'section.motion',
         label: _t(InterfaceStyleLocale.sectionMotion),
