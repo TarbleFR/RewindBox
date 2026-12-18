@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 50323868004,
-  "job": 155233525763,
+  "run": 50386565513,
+  "job": 155453103673,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17239940886,
-  "name": "AzaharMetalCore-8f19499ec4975a729eb9efbad305e58fecc377c3",
-  "bytes": 8083186,
-  "sha256": "20cd09509f04c2de53037550837de5fef1f6a068d52d5b87f751345a4693c46b",
-  "expiresAt": "2027-01-01T15:18:00Z",
+  "artifact": 17267595405,
+  "name": "AzaharMetalCore-6105cd1d69cc477d5c7e032ca0b60692e825834f",
+  "bytes": 8086743,
+  "sha256": "e5d368d4b381c20521bcf5c5494c6889b9afc185ba09744935765e7bf97c3430",
+  "expiresAt": "2027-01-01T21:00:02Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "2734e96fec70fb0dff26ece5891e50e68038e0de52a5309ac3453b91c7c6cc0d",
-      "bytes": 31562664
+      "sha256": "d13c7c686a741faf695d6b833658fe8e1c6fa577e12cda7d86a964a7eff12a3d",
+      "bytes": 31563040
     }
   },
   "metallib": {
-    "sha256": "64abbfb6bf3eaac58cca27c840dddbfee972221a6dafbfa4a72502258dac2d33",
-    "bytes": 98322
+    "sha256": "ac8572acf810bede901c19bfd57dab0369e1f45932879b91ed08ac311615bd00",
+    "bytes": 105678
   },
-  "packagedFingerprint": "6f213454af9697f6c056948ee3877468a098acff9a8415e1ca815f7fb83c0f10",
+  "packagedFingerprint": "20a52a42fa36f80cd390fd58dae1c59c50eab412b13102a135147262195fe7ab",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 50316997647,
-    "artifact": 17235761528,
-    "packagedFingerprint": "cde6fc54cff12e8cec90214c75aa9be54ccd4b2815f6e4ea3596080da4a0db47",
-    "reason": "Azahar-Metal-2127.0-rc39: pipeline <=16x16 D24S8 probes and canonicalize depth/stencil state"
+    "run": 50323868004,
+    "artifact": 17239940886,
+    "packagedFingerprint": "6f213454af9697f6c056948ee3877468a098acff9a8415e1ca815f7fb83c0f10",
+    "reason": "rc41: Kirby Segment 49 visual fixes (5bb4d4c87) + MK7 JIT loading-wheel shared framebuffer sync & Present4 pacing (3deb2c34a)"
   }
 }
