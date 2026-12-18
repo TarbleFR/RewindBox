@@ -89,9 +89,32 @@ internal static unsafe class RbxMetalDescHelpers
     }
 }
 
-internal sealed class MetalCompileScheduler : IDisposable
+internal sealed partial class MetalCompileScheduler : IDisposable
 {
     private const int CompileWorkerStackBytes = 4 * 1024 * 1024;
+
+    // Darwin pthread QoS classes (sys/qos.h): NativeAOT ignores ThreadPriority on iOS,
+    // leaving DemandCompile at Mach priority 31 behind RenderThread (47).
+    private const uint QosClassUserInitiated = 0x19;
+    private const uint QosClassUtility = 0x11;
+    private const uint QosClassBackground = 0x09;
+
+    [LibraryImport("/usr/lib/libSystem.B.dylib", EntryPoint = "pthread_set_qos_class_self_np")]
+    private static partial int PthreadSetQosClassSelfNp(uint qosClass, int relativePriority);
+
+    private static void TrySetDarwinThreadQos(uint qosClass)
+    {
+        if (OperatingSystem.IsIOS() || OperatingSystem.IsMacOS())
+        {
+            try
+            {
+                _ = PthreadSetQosClassSelfNp(qosClass, 0);
+            }
+            catch
+            {
+            }
+        }
+    }
 
     private readonly ConcurrentStack<Action> _urgentDemandStack = new();
     private readonly ConcurrentQueue<Action> _normalDemandQueue = new();
@@ -105,11 +128,25 @@ internal sealed class MetalCompileScheduler : IDisposable
     private volatile bool _disposed;
     private int _activeDemandWork;
     private int _activeSyncCompiles;
+    private long _lastForegroundCompileTicks;
 
     public void EnterSyncCompile() => Interlocked.Increment(ref _activeSyncCompiles);
-    public void ExitSyncCompile() => Interlocked.Decrement(ref _activeSyncCompiles);
+    public void ExitSyncCompile()
+    {
+        Volatile.Write(ref _lastForegroundCompileTicks, Stopwatch.GetTimestamp());
+        Interlocked.Decrement(ref _activeSyncCompiles);
+    }
+
     private bool HasHighPriorityCompile =>
         Volatile.Read(ref _activeSyncCompiles) > 0 || Volatile.Read(ref _activeDemandWork) > 0;
+
+    private bool IsQuietSinceForeground(long minQuietMs)
+    {
+        long last = Volatile.Read(ref _lastForegroundCompileTicks);
+        if (last == 0) return true;
+        long elapsedMs = (Stopwatch.GetTimestamp() - last) * 1000L / Stopwatch.Frequency;
+        return elapsedMs >= minQuietMs;
+    }
 
     public MetalCompileScheduler()
     {
@@ -177,6 +214,7 @@ internal sealed class MetalCompileScheduler : IDisposable
 
     private void RunDemandLane()
     {
+        TrySetDarwinThreadQos(QosClassUserInitiated);
         try
         {
             int urgentStreak = 0;
@@ -209,6 +247,7 @@ internal sealed class MetalCompileScheduler : IDisposable
                     }
                     finally
                     {
+                        Volatile.Write(ref _lastForegroundCompileTicks, Stopwatch.GetTimestamp());
                         Interlocked.Decrement(ref _activeDemandWork);
                     }
                 }
@@ -256,19 +295,20 @@ internal sealed class MetalCompileScheduler : IDisposable
 
     private void RunAotLane()
     {
+        TrySetDarwinThreadQos(QosClassBackground);
         try
         {
             foreach (Action work in _aotQueue.GetConsumingEnumerable(_shutdownCts.Token))
             {
                 while (!_disposed && !_shutdownCts.IsCancellationRequested)
                 {
-                    if (HasHighPriorityCompile)
+                    if (HasHighPriorityCompile || !IsQuietSinceForeground(1500))
                     {
-                        if (_shutdownCts.Token.WaitHandle.WaitOne(25)) return;
+                        if (_shutdownCts.Token.WaitHandle.WaitOne(100)) return;
                         continue;
                     }
                     int avail = HostMemoryBudget.DeviceAvailablePercent;
-                    if (avail < 0 || avail > 18) break;
+                    if (avail < 0 || avail > 25) break;
                     if (_shutdownCts.Token.WaitHandle.WaitOne(250)) return;
                 }
                 if (_disposed || _shutdownCts.IsCancellationRequested) return;
@@ -280,6 +320,9 @@ internal sealed class MetalCompileScheduler : IDisposable
                 {
                     Logger.Warning?.Print(LogClass.Gpu, $"[MetalAotPreload] Metal compile task error: {ex.Message}");
                 }
+                // Gentle pacing so speculative AOT archive prewarming never floods MTLCompilerService
+                // or evicts live gameplay shaders from compiledShaderCache.
+                if (_shutdownCts.Token.WaitHandle.WaitOne(150)) return;
             }
         }
         catch (OperationCanceledException)
@@ -289,13 +332,21 @@ internal sealed class MetalCompileScheduler : IDisposable
 
     private void RunLane(BlockingCollection<Action> queue, string laneName)
     {
+        TrySetDarwinThreadQos(QosClassUtility);
         try
         {
             foreach (Action work in queue.GetConsumingEnumerable(_shutdownCts.Token))
             {
-                while (!_disposed && !_shutdownCts.IsCancellationRequested && HasHighPriorityCompile)
+                while (!_disposed && !_shutdownCts.IsCancellationRequested)
                 {
-                    if (_shutdownCts.Token.WaitHandle.WaitOne(25)) return;
+                    if (HasHighPriorityCompile || !IsQuietSinceForeground(500))
+                    {
+                        if (_shutdownCts.Token.WaitHandle.WaitOne(50)) return;
+                        continue;
+                    }
+                    int avail = HostMemoryBudget.DeviceAvailablePercent;
+                    if (avail < 0 || avail > 20) break;
+                    if (_shutdownCts.Token.WaitHandle.WaitOne(250)) return;
                 }
                 if (_disposed || _shutdownCts.IsCancellationRequested) return;
                 try
@@ -1136,7 +1187,9 @@ internal sealed class MetalProgram : IProgram
         }
         else
         {
-            _scheduler.Enqueue(RunClaimedCompile, demand: false);
+            // Live non-cached async shaders belong to the active scene: route them to the
+            // UserInitiated DemandCompile pool instead of the single Utility Background lane.
+            _scheduler.Enqueue(RunClaimedCompile, demand: true, urgent: _isCompute);
         }
     }
 
@@ -1232,7 +1285,7 @@ internal sealed class MetalProgram : IProgram
         }
 
         int avail = HostMemoryBudget.DeviceAvailablePercent;
-        if (avail >= 0 && avail <= 18)
+        if (avail >= 0 && avail <= 25)
         {
             return;
         }
@@ -2131,7 +2184,10 @@ internal sealed class MetalProgram : IProgram
                     Volatile.Write(ref _nativeReady, 1);
                     SignalWaiters();
 
-                    if (!_isCompute && Volatile.Read(ref _everBound) == 0 && _info.State.HasValue && Volatile.Read(ref _vertexVariantHandles[initVsIdx]) != 0)
+                    int availPrewarm = HostMemoryBudget.DeviceAvailablePercent;
+                    if (!_isCompute && Volatile.Read(ref _everBound) == 0 && _info.State.HasValue &&
+                        Volatile.Read(ref _vertexVariantHandles[initVsIdx]) != 0 &&
+                        (availPrewarm < 0 || availPrewarm > 20))
                     {
                         ProgramPipelineState st = _info.State.Value;
                         var prewarmDesc = BuildPipelineDescFromProgramState(in st, _vertexVariantFirstVbSlots[initVsIdx]);
@@ -2350,7 +2406,10 @@ internal sealed class MetalProgram : IProgram
                     _status = ProgramLinkStatus.Failure;
                 }
 
-                if (allOk && !_isCompute && Volatile.Read(ref _everBound) == 0 && _info.State.HasValue && Volatile.Read(ref _vertexVariantHandles[initVsIdx]) != 0)
+                int availSyncPrewarm = HostMemoryBudget.DeviceAvailablePercent;
+                if (allOk && !_isCompute && Volatile.Read(ref _everBound) == 0 && _info.State.HasValue &&
+                    Volatile.Read(ref _vertexVariantHandles[initVsIdx]) != 0 &&
+                    (availSyncPrewarm < 0 || availSyncPrewarm > 20))
                 {
                     ProgramPipelineState st = _info.State.Value;
                     var prewarmDesc = BuildPipelineDescFromProgramState(in st, _vertexVariantFirstVbSlots[initVsIdx]);
