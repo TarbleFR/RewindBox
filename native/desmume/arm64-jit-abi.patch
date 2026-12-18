@@ -2625,7 +2625,7 @@ index 9559212..24c04f8 100644
  	rm -f $(OBJECTS) $(TARGET)
  
 diff --git a/desmume/src/frontend/libretro/libretro.cpp b/desmume/src/frontend/libretro/libretro.cpp
-index 2314af9..f206aae 100644
+index 2314af9..25e9f82 100644
 --- a/desmume/src/frontend/libretro/libretro.cpp
 +++ b/desmume/src/frontend/libretro/libretro.cpp
 @@ -1,4 +1,5 @@
@@ -3410,7 +3410,68 @@ index 2314af9..f206aae 100644
  
      var.key = "desmume_screens_layout";
  
-@@ -1576,6 +2255,7 @@ void retro_deinit(void)
+@@ -1335,16 +2014,48 @@ GPU3DInterface* core3DList[] =
+     NULL
+ };
+ 
+-int SNDRetroInit(int buffersize) { return 0; }
+-void SNDRetroDeInit() {}
++/* RewindBox: SPU_Emulate_core() calls FetchSamples once per DS scanline (~263 times/frame, ~2.8 stereo
++   frames per call = ~15,780 audio_batch_cb calls/s). Accumulate the stereo frames of the emulated frame
++   and submit them in one audio_batch_cb call after NDS_exec(). */
++#define RB_AUDIO_BATCH_CAPACITY 2048
++static s16 rb_audio_buf[RB_AUDIO_BATCH_CAPACITY * 2];
++static size_t rb_audio_frames = 0;
++
++static void rb_audio_flush(void)
++{
++    if (rb_audio_frames > 0 && audio_batch_cb)
++        audio_batch_cb(rb_audio_buf, rb_audio_frames);
++    rb_audio_frames = 0;
++}
++
++static void rb_audio_reset(void)
++{
++    rb_audio_frames = 0;
++}
++
++int SNDRetroInit(int buffersize) { rb_audio_reset(); return 0; }
++void SNDRetroDeInit() { rb_audio_reset(); }
+ u32 SNDRetroGetAudioSpace() { return 0; }
+ void SNDRetroMuteAudio() {}
+ void SNDRetroUnMuteAudio() {}
+ void SNDRetroSetVolume(int volume) {}
+ void SNDRetroUpdateAudio(s16 *buffer, u32 num_samples) {}
++void SNDRetroClearBuffer() { rb_audio_reset(); }
+ void SNDRetroFetchSamples(s16 *sampleBuffer, size_t sampleCount, ESynchMode synchMode, ISynchronizingAudioBuffer *theSynchronizer)
+ {
+-    audio_batch_cb(sampleBuffer, sampleCount);
++    if (sampleCount == 0 || sampleBuffer == NULL)
++        return;
++    if (sampleCount > RB_AUDIO_BATCH_CAPACITY)
++    {
++        rb_audio_flush();
++        if (audio_batch_cb)
++            audio_batch_cb(sampleBuffer, sampleCount);
++        return;
++    }
++    if (rb_audio_frames + sampleCount > RB_AUDIO_BATCH_CAPACITY)
++        rb_audio_flush();
++    memcpy(rb_audio_buf + rb_audio_frames * 2, sampleBuffer, sampleCount * 2 * sizeof(s16));
++    rb_audio_frames += sampleCount;
+ }
+ 
+ SoundInterface_struct SNDRetro = {
+@@ -1357,7 +2068,7 @@ SoundInterface_struct SNDRetro = {
+     SNDRetroMuteAudio,
+     SNDRetroUnMuteAudio,
+     SNDRetroSetVolume,
+-    NULL,
++    SNDRetroClearBuffer,
+     SNDRetroFetchSamples,
+     NULL
+ };
+@@ -1576,6 +2287,7 @@ void retro_deinit(void)
         tex = 0;
      }
  #endif
@@ -3418,7 +3479,15 @@ index 2314af9..f206aae 100644
      NDS_DeInit();
  
  #ifdef PERF_TEST
-@@ -2079,7 +2759,31 @@ void retro_run (void)
+@@ -1586,6 +2298,7 @@ void retro_deinit(void)
+ 
+ void retro_reset (void)
+ {
++    rb_audio_reset();
+     NDS_Reset();
+ }
+ 
+@@ -2079,26 +2792,106 @@ void retro_run (void)
     if (skipped)
        NDS_SkipNextFrame();
  
@@ -3441,16 +3510,17 @@ index 2314af9..f206aae 100644
 +#ifdef REWINDBOX_PERF
 +   const u64 rbPerfEmu = rb_perf_now() - rbPerfRun;
 +#endif
-+
+ 
 +#if defined(HAVE_JIT) && defined(REWINDBOX_LIBRETRO_JIT)
 +   /* Every 30 s of emulated time (60 frames a second) */
 +   if (++rewindbox_jit_frames % 1800 == 0)
 +      rewindbox_jit_log_stats("running");
 +#endif
- 
++
++   rb_audio_flush();
     SPU_Emulate_user();
  
-@@ -2087,18 +2791,73 @@ void retro_run (void)
+    static int previous_layout = LAYOUTS_MAX;
     static int previous_screen_gap = 0;
     static int previous_showbothscreens = true;
  
@@ -3525,7 +3595,7 @@ index 2314af9..f206aae 100644
            if (colorMode == RETRO_PIXEL_FORMAT_XRGB8888)
            {
                if (current_layout == LAYOUT_HYBRID_TOP_ONLY || current_layout == LAYOUT_HYBRID_BOTTOM_ONLY)
-@@ -2194,13 +2953,36 @@ void retro_run (void)
+@@ -2194,13 +2987,36 @@ void retro_run (void)
            //This is for every layout except Hybrid - same as before
                else
                {
@@ -3566,7 +3636,7 @@ index 2314af9..f206aae 100644
                        DrawPointer(layout.dst2, layout.pitch);
                    }
                }
-@@ -2284,7 +3066,20 @@ void retro_run (void)
+@@ -2284,7 +3100,20 @@ void retro_run (void)
  #endif
     }
     else
@@ -3588,10 +3658,19 @@ index 2314af9..f206aae 100644
  
     frameIndex = skipped ? frameIndex : 0;
  }
-@@ -2463,6 +3258,10 @@ bool retro_load_game_special(unsigned game_type, const struct retro_game_info *i
+@@ -2311,6 +3140,7 @@ bool retro_serialize(void *data, size_t size)
+ 
+ bool retro_unserialize(const void * data, size_t size)
+ {
++    rb_audio_reset();
+     EMUFILE_MEMORY state(const_cast<void*>(data), size);
+     return savestate_load(state);
+ }
+@@ -2463,6 +3293,11 @@ bool retro_load_game_special(unsigned game_type, const struct retro_game_info *i
  
  void retro_unload_game (void)
  {
++    rb_audio_reset();
 +#if defined(HAVE_JIT) && defined(REWINDBOX_LIBRETRO_JIT)
 +    rewindbox_jit_log_stats("unload");
 +    rewindbox_jit_frames = 0;

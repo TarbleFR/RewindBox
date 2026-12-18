@@ -23,7 +23,7 @@
     }
   },
   "patch": "native/desmume/arm64-jit-abi.patch",
-  "patchSHA256": "0345df85b3e38763c003c2f4daa2c0a42a98bf4458cf59e0cf4013bb0f3990c7",
+  "patchSHA256": "11b7ab4b04ae44edd10db9f452595942518df326a227d5fd99094c715ae531f1",
   "abiHeader": "packages/libretro_internal_bridge/ios/Classes/RewindBoxLibretroJit.h",
   "abiHeaderSHA256": "84c59f2484336fa3c64bc68b51177211094083fd411f0b488fee6b79bda6bc22",
   "abiHeaderInTree": "desmume/src/frontend/libretro/rewindbox/RewindBoxLibretroJit.h",
