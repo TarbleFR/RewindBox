@@ -262,6 +262,13 @@ public enum RBTranslationGlossary {
         return false
     }
 
+    // Rare foreign musical/loanword tokens accepted by Apple's en_US UITextChecker that never appear
+    // as genuine English game menu options (e.g. `"meno"` from retro bitmap `"Memo"`, which Apple MT
+    // otherwise translates from Italian as `"Moins"`).
+    private static let nonEnglishMenuLoanwords: Set<String> = [
+        "meno",
+    ]
+
     /// Recovers a short standalone single-word UI menu label corrupted by a single retro pixel-font
     /// glyph confusion (e.g. `"Memo"` misread as `"Meno"` / `"Merno"` -> `"Mémo"` instead of `"Moins"`),
     /// strictly requiring the OCR token NOT to be a valid dictionary word in the source language so real
@@ -289,7 +296,7 @@ public enum RBTranslationGlossary {
         guard key.count >= 4 && key.count <= 12,
               key.allSatisfy({ $0.isASCII && $0.isLetter }),
               universalUIEnToFr[key] == nil,
-              !isKnownSourceWord(key)
+              (!isKnownSourceWord(key) || nonEnglishMenuLoanwords.contains(key))
         else {
             return nil
         }
