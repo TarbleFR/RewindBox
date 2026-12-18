@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
   "release": "beetle-psx-10e4b0c6-lot30",
-  "run": 50320887055,
-  "job": 155223147666,
+  "run": 50379202591,
+  "job": 155426768406,
   "attempt": 1,
   "workflow": ".github/workflows/beetle-metal-core.yml",
-  "artifact": 17236854089,
-  "name": "BeetleMetalCore-25b6a56b4931256658cb2339cfb54ed0145a3586",
-  "bytes": 1631701,
-  "sha256": "74e9745f9fa37c4795093d9a2130a99d1b0b41a7167680ab74c3d0e46ed828db",
-  "expiresAt": "2027-01-01T15:01:25Z",
+  "artifact": 17263721225,
+  "name": "BeetleMetalCore-a63941a665a39445dc60338f67ff51ca7532a2bc",
+  "bytes": 1675064,
+  "sha256": "9fe509e14294ea554f31fd796384077567e35a3c3fb8ba1c88c9e584ad5f097d",
+  "expiresAt": "2027-01-01T20:15:43Z",
   "image": "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "ff3a8dae5fd4b72868098e1c64b87011ab96a86cb9f1122fa699e8662875fd9e",
+      "sha256": "17d081873e50a865162e3b8c2338b2da43c02b18d0c3affa8d5f2423e7962d50",
       "bytes": 9166232
     }
   },
   "metallib": {
-    "sha256": "979fb077481926faa7a088b66c47650e2b8c9d80ff7b44d3bf6c42e77bdde1c4",
-    "bytes": 198718
+    "sha256": "8678ca564a5103406c70dad4fe6ee8616335f17f087629f8c45949da15f43e22",
+    "bytes": 216206
   },
-  "packagedFingerprint": "962d72308311c6de66ade6595e2e83b633a51e053b9b6fc8873c0eac4028545b",
+  "packagedFingerprint": "a5e84fad3ad8d7c713bd7d3f9d05ba4e5b4538b8c76cadfbf45b2c288c12fcd5",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
-    "run": 50186456603,
-    "artifact": 17177283053,
-    "packagedFingerprint": "fa33d7eb654464718a68b92b5b453bd4dc55f90e8dce51b931454332d015fb46",
-    "reason": "Segment 26 GPU/VRAM fixes: SFU-free minimax JINC2 + dead-tap pruning across SABR/xBR/xBRZ/3-Point (b6c37ac4d), pixel-exact WAR & coalesced LoadImage blits + full-texpage classification (d29a8d1bc), nearest-center SMAA search fetches (25b6a56b4)"
+    "run": 50320887055,
+    "artifact": 17236854089,
+    "packagedFingerprint": "962d72308311c6de66ade6595e2e83b633a51e053b9b6fc8873c0eac4028545b",
+    "reason": "Seg 28 optimizations: SIMD-group 4x4/2x2 texture fetch + uniform early-out + vectorized JINC2 (9ebfc0f78), per-axis 2D quad UV bounds + texture-window texel classification (148833257), Metal 4 barrier vertex-stage overlap (a63941a66)"
   }
 }
