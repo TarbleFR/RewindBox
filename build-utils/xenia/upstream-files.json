@@ -20,5 +20,6 @@
   "src/xenia/ui/ios/shared/ios_state_reporting.mm": "ee2535e35c5dcef49a35eabe429dcaa98b53fba6a2c9a6837203c6e6d8d109f1",
   "src/xenia/base/system_ios.h": "29b2ea2e364ad71a8eb57ddfab2406a9ad84aa75bc47745ad968222b22f68ab9",
   "src/xenia/net/relay_client.h": "c0d9468c5230df21c64c6ea45d08d35a0610df1336451f007231bdb08d775d7c",
-  "src/xenia/net/relay_client.cc": "086d4667502b6689777aab34498958e8aa367c86d2e733fb7874e79779c9f1fd"
+  "src/xenia/net/relay_client.cc": "086d4667502b6689777aab34498958e8aa367c86d2e733fb7874e79779c9f1fd",
+  "src/xenia/ui/ios/shared/ios_alert_actions.mm": "137b9355d325d8b911369dcc980e150b753dc95835e0e79136d8dee92b6aaa1b"
 }

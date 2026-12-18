@@ -262,6 +262,36 @@ index 7c4ee63..d15d0bf 100644
    }
 +#endif
  }
+diff --git a/src/xenia/ui/ios/shared/ios_alert_actions.mm b/src/xenia/ui/ios/shared/ios_alert_actions.mm
+index f3bccef..3e36f54 100644
+--- a/src/xenia/ui/ios/shared/ios_alert_actions.mm
++++ b/src/xenia/ui/ios/shared/ios_alert_actions.mm
+@@ -236,6 +236,17 @@ void XeniaPresentMenuAsAlert(UIMenu* menu, NSString* title, UIViewController* pr
+     if (current && action.enabled && !alert.preferredAction) {
+       alert.preferredAction = action;
+     }
++#if __IPHONE_OS_VERSION_MAX_ALLOWED < 270000
++    // RewindBox embedded Core: UIMenuLeaf.subtitle is an iOS 27 SDK addition;
++    // in an iOS 26 SDK the property lives on UIMenuElement (element).
++    if (element.subtitle.length) {
++      [details addObject:[NSString stringWithFormat:NSLocalizedString(
++                                                        @"%@: %@",
++                                                        @"A menu choice and what it does, in an "
++                                                        @"alert's message"),
++                                                    leaf.title, element.subtitle]];
++    }
++#else
+     if (leaf.subtitle.length) {
+       [details addObject:[NSString stringWithFormat:NSLocalizedString(
+                                                         @"%@: %@",
+@@ -243,6 +254,7 @@ void XeniaPresentMenuAsAlert(UIMenu* menu, NSString* title, UIViewController* pr
+                                                         @"alert's message"),
+                                                     leaf.title, leaf.subtitle]];
+     }
++#endif
+   }
+   if (details.count) {
+     [lines addObject:[details componentsJoinedByString:@"\n"]];
 diff --git a/src/xenia/gpu/metal/metal_command_processor.cc b/src/xenia/gpu/metal/metal_command_processor.cc
 index be15779..2b00b75 100644
 --- a/src/xenia/gpu/metal/metal_command_processor.cc

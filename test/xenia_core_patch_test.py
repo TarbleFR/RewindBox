@@ -25,19 +25,27 @@ def fail(message: str) -> None:
     raise SystemExit('xenia core patch: ' + message)
 
 
-# Built on GitHub's runners, which have no Xcode 27: the two iOS 27 SDK uses
-# of xenia-ui-ios (StateReporting, scene accessories) are compiled only when
-# the SDK has them. Upstream already calls both under @available(iOS 27.0, *);
-# with an iOS 27 SDK every line here is a no-op.
+# Built on GitHub's runners, which have no Xcode 27: the iOS 27 SDK uses
+# of xenia-ui-ios (StateReporting, scene accessories, UIMenuLeaf.subtitle) are
+# adapted only when built with an iOS 26 SDK. With an iOS 27 SDK every line
+# here is a no-op.
 SDK_FILES = ['src/xenia/ui/ios/CMakeLists.txt', 'src/xenia/ui/ios/app/ios_external_display.mm',
-             'src/xenia/ui/ios/shared/ios_state_reporting.mm']
+             'src/xenia/ui/ios/shared/ios_state_reporting.mm',
+             'src/xenia/ui/ios/shared/ios_alert_actions.mm']
 SDK_ALLOWED = re.compile(
     r'^(#if __has_include\(<StateReporting/StateReporting\.h>\)|#ifndef XE_NEO_HAS_STATE_REPORTING|'
-    r'#define XE_NEO_HAS_STATE_REPORTING 1|#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 270000|#else|#endif|'
+    r'#define XE_NEO_HAS_STATE_REPORTING 1|#if __IPHONE_OS_VERSION_MAX_ALLOWED [<>]=? 270000|#else|#endif|'
     r'  \(void\)title_id;|//.*|#.*|execute_process\(COMMAND xcrun --sdk iphoneos --show-sdk-path|'
     r'  OUTPUT_VARIABLE XE_NEO_IOS_SDK_PATH OUTPUT_STRIP_TRAILING_WHITESPACE\)|'
     r'if\(EXISTS "\$\{XE_NEO_IOS_SDK_PATH\}/System/Library/Frameworks/StateReporting\.framework"\)|'
-    r'endif\(\))$')
+    r'endif\(\)|'
+    r'    //.*|    if \(element\.subtitle\.length\) \{|'
+    r'      \[details addObject:\[NSString stringWithFormat:NSLocalizedString\(|'
+    r'                                                        @"%@: %@",|'
+    r'                                                        @"A menu choice and what it does, in an "|'
+    r'                                                        @"alert\'s message"\),|'
+    r'                                                    leaf\.title, element\.subtitle\]\];|'
+    r'    \})$')
 
 
 # The guest frame counter of the host's performance overlay (ABI 3): one weak
