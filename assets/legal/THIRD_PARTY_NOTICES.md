@@ -11,7 +11,7 @@ https://github.com/TarbleFR/RewindBox/blob/Claude/docs/LEGAL_AND_CREDITS.md
 The exact 0.0.1 source/binary identity manifest is:
 https://github.com/TarbleFR/neostation-ios/blob/main/docs/RELEASE_0.0.1_SOURCE_MANIFEST.md
 
-Primary credited projects include NeoStation, Dolphin/DolphiniOS, RPCS3,
+Primary credited projects include NeoStation, Dolphin/DolphiniOS, Provenance-Emu/iCube, RPCS3,
 XITRIX, ARMSX3, ARMSX2/PCSX2, StikJIT, RetroArch/libretro, Mesen,
 PPSSPP, libarchive, the LZMA SDK, ps2ktxpak, GameDB/GameDB-PS3, ScreenScraper
 and RetroAchievements. The engine notices also credit MeloNX/Ryujinx,
@@ -63,6 +63,23 @@ Code from FAAD2 is copyright (c) Nero AG, www.nero.com
 See `Legal/Engines` for the Azahar dependencies, FAAD2, the Beetle codecs,
 Metal presentation libraries and bridge headers. `Legal/Libretro` includes
 the Avery Lee Altirra notice and the dependency records in license-sources.json.
+
+## Dolphin Cached Interpreter (CIR) and PsNeon (Provenance-Emu/iCube)
+
+Dolphin's automatic JIT-less fallback uses the optimized Cached Interpreter
+("CIR": direct-threaded tail-call record chaining, specialized micro-ops,
+micro-op fusion/pairs, BAT-table direct-pointer loads/stores, static/dynamic
+block linking, branchless performance monitor, Memcheck fast-path) and ARM64
+NEON paired-single math (`PsNeon`) adapted from **Provenance-Emu/iCube**:
+
+- Repository: https://github.com/Provenance-Emu/iCube
+- Pinned source commit: `13cb37e214e45c55b57bff1a7c40be30e5218716`
+- Authors / Copyright: Dolphin Emulator Project contributors; **Joseph Mattiello**
+  and **Provenance-Emu / iCube** contributors
+- License: **GPL-2.0-or-later** (per-file SPDX headers preserved in
+  `packages/dolphin_internal_bridge/core/iCube*.inc` and applied via
+  `build-utils/patch_dolphin_internal_core_v2.py`; full GPL-2.0 text in
+  `Dolphin-COPYING.txt` and `engines/Dolphin-GPL-2.0-or-later.txt`).
 
 ## Mario Kart Wii Wiimmfi patch data (Wiimms SZS Tools — earlier builds only)
 

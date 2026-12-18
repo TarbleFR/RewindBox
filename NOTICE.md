@@ -37,6 +37,7 @@ license texts, credits and source records for this branch. See the
 [integration and modification record](assets/legal/RewindBox-MODIFICATIONS.md)
 for changes by RewindBox in 2026.
 
+- Dolphin + — Dolphin Emulator contributors, OatmealDome / DolphiniOS contributors, and [Provenance-Emu/iCube](https://github.com/Provenance-Emu/iCube) contributors (Joseph Mattiello et al., CIR Cached Interpreter & PsNeon). [Dolphin COPYING](assets/legal/Dolphin-COPYING.txt) · [GPL-2.0-or-later](assets/legal/engines/Dolphin-GPL-2.0-or-later.txt) · [Third-party notices](assets/legal/THIRD_PARTY_NOTICES.md)
 - S2Arm + (experimental) — Copyright 2026 S2Arm contributors.
   RewindBox adapted the engine for iOS. [Apache-2.0](docs/licenses/s2arm/S2Arm/LICENSE) · [NOTICE](docs/licenses/s2arm/S2Arm/NOTICE) · [Changes and dependencies](docs/licenses/s2arm/RewindBox-S2Arm-NOTICE.txt)
 - Azahar + — [Metal renderer](assets/legal/azahar_metal/LICENSE.txt) · [Azahar 2127.0-rc5 and dependencies](docs/licenses/azahar/)

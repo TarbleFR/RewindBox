@@ -411,6 +411,12 @@ def main() -> None:
         "dolphin": {
             "repository": "https://github.com/OatmealDome/dolphin-ios",
             "revision": args.dolphin_sha,
+            "cir_upstream": {
+                "repository": "https://github.com/Provenance-Emu/iCube",
+                "revision": "13cb37e214e45c55b57bff1a7c40be30e5218716",
+                "license": "GPL-2.0-or-later",
+                "authors": "Joseph Mattiello and Provenance-Emu/iCube contributors",
+            },
         },
         "rpcs3": {
             "repository": "https://github.com/XITRIX/rpcs3",
