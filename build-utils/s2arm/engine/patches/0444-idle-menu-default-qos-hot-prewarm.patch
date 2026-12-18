@@ -1,0 +1,168 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 1c49fe322..17cd311b1 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -345,8 +345,9 @@ static _Atomic int rb_session_thermal;
+ static int rb_thermal_pacing(void) {
+     return rb_direct_apple() && rb_pacing_setting(&rb_session_thermal, "S2A_RB_THERMAL_PACING");
+ }
+-static _Atomic int g_rb_tiers_option, g_rb_live_option;
+-static _Thread_local int rb_startup_worker, rb_cold_worker, rb_warm_fair_floor;
++static _Atomic int g_rb_tiers_option, g_rb_live_option, g_rb_warm_idle_default_opt;
++static _Thread_local int rb_startup_worker, rb_cold_worker, rb_warm_fair_floor, rb_idle_default_worker, rb_hot_utility_worker;
++static _Atomic uint64_t g_rb_warm_idle_since;
+ static _Atomic unsigned rb_tier_cold_active;
+ static int rb_startup_tiers(void) {
+     return (nvn_rb_thermal_scope() || rb_thermal_pacing()) && rb_pacing_setting(&g_rb_tiers_option,"S2A_RB_PREWARM_TIERS");
+@@ -20377,6 +20378,19 @@ static BOOL rb_registered_capacity(void) {
+     return !nvn_rb_pso_snapshot(live) && rb_gov_admit_registered(
+         atomic_load(&rb_gov_plan), atomic_load(&rb_gov_room), live[3], live[0]+live[1]+live[2]);
+ }
++static int rb_warm_idle_default_on(void) {
++    return rb_pacing_setting(&g_rb_warm_idle_default_opt, "S2A_RB_WARM_IDLE_DEFAULT");
++}
++// RewindBox (patch 0444): allow hot-tier prewarm on 2 QOS_CLASS_DEFAULT workers strictly
++// during Nominal idle menus/loading (!active3d, thermal=0, !lowPower, healthy memory),
++// stepping down immediately to UTILITY as soon as active 3D gameplay or Fair+ heat begins.
++// Opt-out via S2A_RB_WARM_IDLE_DEFAULT=0.
++static BOOL rb_warm_idle_default_ok(void) {
++    if (!rb_warm_idle_default_on() || rb_ecore_shaders_on()) return NO;
++    if (dm_focus_now() != 1 || rb_cached_thermal() != 0 || NSProcessInfo.processInfo.isLowPowerModeEnabled) return NO;
++    if (rb_bulk_busy() || (rb_warm_pause_3d_on() && rb_gpu_active())) return NO;
++    return rb_ios_prewarm_headroom_ok() && rb_metal_working_room() && rb_lowva_shader_ok(0);
++}
+ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL required, BOOL background) {
+     *lease = 0;
+     for (;;) {
+@@ -20395,6 +20409,24 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+             rb_spec_wake(&g_spec_gate);
+             return -1;
+         }
++        if (rb_idle_default_worker && background && !required && !rb_ref_path() &&
++            !rb_warm_idle_default_ok()) {
++            rb_spec_wake(&g_spec_gate);
++            return -1;
++        }
++        if (rb_hot_utility_worker && background && !required && !rb_ref_path()) {
++            if (rb_warm_idle_default_ok()) {
++                uint64_t now = bp_now(), since = atomic_load_explicit(&g_rb_warm_idle_since, memory_order_relaxed);
++                if (!since) {
++                    atomic_compare_exchange_strong_explicit(&g_rb_warm_idle_since, &since, now, memory_order_relaxed, memory_order_relaxed);
++                } else if (now >= since && now - since >= 2000000000ull) {
++                    rb_spec_wake(&g_spec_gate);
++                    return -1;
++                }
++            } else {
++                atomic_store_explicit(&g_rb_warm_idle_since, 0, memory_order_relaxed);
++            }
++        }
+         if (rb_cold_worker && atomic_load(&g_fu_waiting)) continue;
+         long i = -1;
+         BOOL active3d = rb_bulk_busy() || (rb_warm_pause_3d_on() && rb_gpu_active());
+@@ -21219,10 +21251,58 @@ static void rb_run_tiers(NSArray<NSString *> *paths) {
+         const int ecore = rb_ecore_shaders_on() || rb_spec_bg_ecore_on();
+         int workers = (phase || ecore) ? 2 : 4;
+         atomic_store(&rb_tier_cold_active,phase!=0);
++        __block _Atomic long next=0;
++        if (!phase && ecore && !rb_ecore_shaders_on() && rb_warm_idle_default_on() && !rb_ref_path()) {
++            BOOL idleMode = rb_warm_idle_default_ok();
++            for (unsigned step = 0; tasks.count && !nvn_be_stopping() && !dm_gfx_session_stopping(); ++step) {
++                BOOL canStepUp = step < 64;
++                if (!canStepUp) idleMode = NO;
++                qos_class_t sqos = idleMode ? QOS_CLASS_DEFAULT : QOS_CLASS_UTILITY;
++                atomic_store_explicit(&g_rb_warm_idle_since, 0, memory_order_relaxed);
++                if (!step) {
++                    MLOG("[rb-prewarm] tier=hot rows=%ld qos=%s workers=2", count,
++                         idleMode ? "default_idle" : "utility");
++                } else {
++                    MLOG("[rb-prewarm] tier=hot handoff=%s done=%ld/%ld thermal=%d active3d=%d",
++                         idleMode ? "default_idle" : "utility",
++                         (long)atomic_load(&g_warm_done), count,
++                         rb_cached_thermal(),
++                         (rb_bulk_busy() || (rb_warm_pause_3d_on() && rb_gpu_active())) ? 1 : 0);
++                }
++                dispatch_group_t g = dispatch_group_create();
++                for (int w = 0; w < 2; ++w) {
++                    dispatch_block_t work = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, sqos, 0, ^{
++                        rb_startup_worker = 0;
++                        rb_cold_worker = 0;
++                        rb_idle_default_worker = idleMode ? 1 : 0;
++                        rb_hot_utility_worker = (!idleMode && canStepUp) ? 1 : 0;
++                        rb_warm_fair_floor = (w == 0);
++                        warm_background_rows(tasks, &next, w, 0);
++                        rb_idle_default_worker = 0;
++                        rb_hot_utility_worker = 0;
++                        rb_warm_fair_floor = 0;
++                    });
++                    dispatch_group_async(g, dispatch_get_global_queue(sqos, 0), work);
++#if !__has_feature(objc_arc)
++                    Block_release(work);
++#endif
++                }
++                dispatch_group_wait(g, DISPATCH_TIME_FOREVER);
++                if (!canStepUp) break;
++                os_unfair_lock_lock(&g_wu_lock);
++                BOOL hasQ = g_wu_q.count > 0;
++                BOOL hasRem = !g_wu_claim || atomic_load(&g_wu_remaining) > 0;
++                os_unfair_lock_unlock(&g_wu_lock);
++                BOOL left = !nvn_be_stopping() && !dm_gfx_session_stopping() &&
++                            (hasQ || (atomic_load(&next) < (long)tasks.count && hasRem));
++                if (!left) break;
++                idleMode = rb_warm_idle_default_ok();
++            }
++            continue;
++        }
+         qos_class_t qos = ecore ? QOS_CLASS_UTILITY : (phase ? QOS_CLASS_DEFAULT : QOS_CLASS_USER_INITIATED);
+         MLOG("[rb-prewarm] tier=%s rows=%ld qos=%s workers=%d",phase ? "cold":"hot",count,
+             qos == QOS_CLASS_UTILITY ? "utility" : qos == QOS_CLASS_DEFAULT ? "default" : "userInitiated",workers);
+-        __block _Atomic long next=0;
+         dispatch_group_t group=dispatch_group_create();
+         for (int w=0;w<workers;++w) {
+             dispatch_block_t work=dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS,qos,0,^{
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index a15a0dfce..6e9dbc7dc 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -285,6 +285,7 @@ int nvn_be_shutdown_session(void) {
+     g_geo_program = nil; g_pso_fsfn = nil; g_pso_lmap = NULL;
+     atomic_store(&g_rb_first_recovery_option,0); atomic_store(&g_rb_first_draw_option,0); g_rb_first_ro=nil; g_rb_first_indexed=NULL;
+     atomic_store(&g_rb_first_lazy_clear_opt,0); atomic_store(&g_rb_first_stencil_ro_opt,0); atomic_store(&g_rb_first_defer_enqueue_opt,0);
++    atomic_store(&g_rb_warm_idle_default_opt,0); atomic_store(&g_rb_warm_idle_since,0);
+     g_rb_first_snap=g_rb_first_live=NULL; g_rb_first_st_live[0]=g_rb_first_st_live[1]=NULL; g_rb_first_st_snap[0]=g_rb_first_st_snap[1]=NULL;
+     memset(g_rb_first_refused,0,sizeof g_rb_first_refused);
+     memset(g_rb_first_pass_why,0,sizeof g_rb_first_pass_why);
+diff --git a/graphics/nvn/tests/t_nvn_warmbump.m b/graphics/nvn/tests/t_nvn_warmbump.m
+index 6f38f59a9..4447740eb 100644
+--- a/graphics/nvn/tests/t_nvn_warmbump.m
++++ b/graphics/nvn/tests/t_nvn_warmbump.m
+@@ -355,6 +355,30 @@ int main(int argc, char **argv) {
+         while (atomic_load(&g_spec_parks) == parks && bp_now() < deadline) sched_yield();
+         rb_spec_publish(&g_spec_gate, RB_SPEC_RUN);
+         ck(!dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 3000000000ll)) && got == 0, "return to RUN resumes held row");
++        // RewindBox (patch 0444): idle-menu DEFAULT prewarm gating and immediate active-3D step-down.
++        if (rb_cached_thermal() == 0 && !NSProcessInfo.processInfo.isLowPowerModeEnabled) {
++            atomic_store(&g_rb_bulk_busy, 0);
++            atomic_store(&g_rb_gpu_active, 0);
++            ck(rb_warm_idle_default_ok(), "idle Nominal menu admits DEFAULT hot-tier prewarm");
++            atomic_store(&g_rb_gpu_active, 1);
++            ck(!rb_warm_idle_default_ok(), "active 3D GPU load immediately blocks DEFAULT hot-tier prewarm");
++            next = 0; warm_urgent_index(mk());
++            rb_idle_default_worker = 1;
++            int stepLease = 0;
++            long stepRow = warm_pick(&next, 6, 0, &stepLease);
++            rb_idle_default_worker = 0;
++            rb_spec_done(&stepLease);
++            ck(stepRow == -1 && next == 0, "DEFAULT idle worker yields cursor immediately on active 3D");
++            atomic_store(&g_rb_gpu_active, 0);
++            atomic_store(&g_rb_bulk_busy, 1);
++            ck(!rb_warm_idle_default_ok(), "bulk busy immediately blocks DEFAULT hot-tier prewarm");
++            atomic_store(&g_rb_bulk_busy, 0);
++            setenv("S2A_RB_WARM_IDLE_DEFAULT", "0", 1);
++            atomic_store(&g_rb_warm_idle_default_opt, 0);
++            ck(!rb_warm_idle_default_ok(), "S2A_RB_WARM_IDLE_DEFAULT=0 disables idle DEFAULT prewarm");
++            unsetenv("S2A_RB_WARM_IDLE_DEFAULT");
++            atomic_store(&g_rb_warm_idle_default_opt, 0);
++        }
+         rb_spec_publish(&g_spec_gate, RB_SPEC_HOLD); got = -9;
+         parks = atomic_load(&g_spec_parks);
+         dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
