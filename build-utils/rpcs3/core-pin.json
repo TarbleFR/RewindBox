@@ -2,8 +2,8 @@
  "schema": 1,
  "status": "verified",
  "component": "rpcs3",
- "build": 971,
- "note": "RPCS3 Core 971 = Core 970 + 4-fix GTA V BLES01807 / Metal 4 optimization (7 already-carried LF files in core971-from-970.patch, 0 new files, 0 newly carried upstream files, 538 postimages). Fixes from LiveDebug 8a4a426d/seg8 (IPA 946 / Core 970): (1) MTLMathModeSafe forced in compile_library preventing 16x16 black/yellow NaN blocks in snow HDR bloom, plus archive_format_version=2 & feedback_snapshot (MTLAPIApple.mm, MTLPipelineCache.h, mtl_m5_unit_test.cpp, MTLDraw.cpp); (2) 4 USER_INITIATED async PSO workers with lock-free twin compiler fallback resolving 162,900 skipped_program (MTLProgramBuffer.cpp, MTLAPIApple.mm); (3) thermal_state >= 1 gate on proactive SPU steering in IOSThermalGovernor955.h; (4) idle-GPU OPT561 TBDR pass-split removal (MTLQueries.cpp). Compilation & verification: rpcs3-metal-checks run 50198982723 (12/12 steps green) and RPCS3 Core run 50198982759 (source 229b54ad0, job 154815196295, build-only; hostTests: not-run). Codegen identities unchanged (PPU a987639e9f838d1c, SPU 477a3fa442d27917). Nothing measured on an iPhone.",
+ "build": 972,
+ "note": "RPCS3 Core 972 = Core 971 + 4-fix GTA V BLES01807 SPU/PPU/TEXMEMO/Metal4 optimization (10 already-carried LF files in core972-from-971.patch, 0 new files, 0 newly carried upstream files, 538 postimages). Fixes from LiveDebug 8a4a426d/seg8 (IPA 946 / Core 970): (1) Split g_writer_range_set[64] from DMA g_range_lock_set[64], gate ios_had_ranges strictly on active_mask != 0, and give PPU do_cell_atomic_128_store (__dcbz) a lazy per-thread range_lock slot via try_alloc_range_lock() (vm_locking.h, vm.cpp, SPUThread.cpp, JITCacheCompatibility.cmake exact SPUThread.cpp alias); (2) Restore IOSPpuWaitFloor943 ceiling 400 -> 200 us leaving >=200 us RAGE sync sleeps untouched (IOSPpuWaitFloor943.h); (3) Revalidate cross-epoch / revision-stale TEXMEMO660 entries in-place via buffered_section::sync_protection() (IOSTextureLookupMemo.h, texture_cache.h); (4) Route compile_library off capturing serializer onto g_twin_compiler across the 4 PSO workers, widen MTLFXFrameInterpolator dt ceiling 110 -> 180 ms (delay cap 55 -> 85 ms), and serialize MTL4CommandQueue wait/commit/signal via queue_submit_guard (MTLAPI.h, MTLAPIApple.mm, MTLCommandContext.cpp). Compilation & verification: rpcs3-metal-checks run 50215453420 (12/12 steps green) and RPCS3 Core run 50215453462 (source b83d3c231, job 154869963359, build-only; hostTests: not-run). Codegen identities unchanged (PPU a987639e9f838d1c, SPU 477a3fa442d27917). Nothing measured on an iPhone.",
  "producer": {
   "workflow": ".github/workflows/rpcs3-core610.yml",
   "validationMode": "build-only",
@@ -16,43 +16,46 @@
     "Read the declared Core build",
     "Select the retained Core toolchain",
     "Restore compiler objects of the same frozen recipe",
-    "Authenticate the Core 971 source closure and the native dependency",
+    "Restore Homebrew download cache",
+    "Restore pinned FFmpeg iOS arm64 cache",
+    "Authenticate the Core 972 source closure and the native dependency",
     "Preserve the authenticated preflight",
-    "Compile and link the actual iPhone Core 971",
-    "Verify the actual binary and write its Core 971 identity",
+    "Compile and link the actual iPhone Core 972",
+    "Verify the actual binary and write its Core 972 identity",
     "Preserve an unverified binary and actual inputs after metadata failure",
     "Record observed compiler-cache counters and compile duration",
-    "Upload the verified Core 971 without an application delivery",
+    "Upload the verified Core 972 without an application delivery",
     "Preserve compiler objects for the same recipe",
+    "Preserve pinned FFmpeg iOS arm64 cache",
     "Preserve real diagnostics including partial failures",
     "Post Checkout immutable candidate and retained source history",
     "Complete job"
    ],
-   "source": "229b54ad0da040478065af75acff724fb55831df",
-   "run": 50198982759,
+   "source": "b83d3c2311dd2e5efb5c9c9ea3e496f6a8cd01da",
+   "run": 50215453462,
    "attempt": 1,
-   "job": 154815196295,
-   "artifact": 17187807769,
-   "name": "RPCS3Core-971-229b54ad0da040478065af75acff724fb55831df",
-   "bytes": 30741317,
-   "sha256": "997e47157fd41c723ad3115072df6436e7b855347bd21ad6bd57de137f1a250d",
-   "expiresAt": "2027-01-17T02:15:27Z"
+   "job": 154869963359,
+   "artifact": 17191983648,
+   "name": "RPCS3Core-972-b83d3c2311dd2e5efb5c9c9ea3e496f6a8cd01da",
+   "bytes": 30744757,
+   "sha256": "3474f71bc6eede5627b5c476159c1be286c32bba14e60d56859bf6d8488cb1a8",
+   "expiresAt": "2027-01-17T03:33:27Z"
   },
   "hostTests": {
    "mode": "not-run"
   }
  },
  "core": {
-  "type": "rpcs3-ios-core971",
-  "dylibBytes": 81474432,
-  "dylibSha256": "69b7916d934c9d4ac3fc7d000f8e02ce1c0027848f9b08f64b764bfc74739858",
-  "identitySha256": "cb70ace9a2c73a1c77014f421e1d92ffec337e9f7d5661c8b8bc69c2d1afc158",
+  "type": "rpcs3-ios-core972",
+  "dylibBytes": 81491352,
+  "dylibSha256": "6fb5e15b3db8b041667d3aa389c9e169c8fdfa7a53f7f2a6c480a067456111ce",
+  "identitySha256": "9bbfdd2f9337035c7a7dc5180cd365aefe1c4029262cd957f9a2e68c212f8b87",
   "proofMember": "core610-proof.json",
-  "proofSha256": "a04bddda82713965fe63b6832b9f93b3f5defdab349045dc73e8ea7826d9e28e",
-  "payloadFingerprint": "17070279e2271d6fe13e83b142e2693389be2c8cd49ec97c85049157abec43a0"
+  "proofSha256": "f3235a0e27f52ecb2a41ac46cbfa635609ee633e122885f314fc24020d64c73f",
+  "payloadFingerprint": "5efeef23b686e3e2668cd253839e194b8bef4a1f14c079597ff245fece7f4820"
  },
  "canonical": {
-  "patchSha256": "f8dbdca2c18470133456398364394ce76f9dadba2a03b370493a58626ecf497e",
+  "patchSha256": "a30604be87d736c27761df2677e050426e07af03fabf9f50ab6f07232376e6fe",
   "postimages": 538,
   "upstreamCommit": "22f1152783cef1f7e04af7b1c895173e28fd5b03"
  },
@@ -312,9 +315,9 @@
  ],
  "cachePath": "build/rpcs3-core-component",
  "replaces": {
-  "source": "21b53ccabc094f4692e98a85c87fd34bef4c7cee",
-  "run": 49390353314,
-  "artifact": 16809799362,
-  "payloadFingerprint": "aa76c770a9eabba560848eea2762f3547d7dbc18695b9881a2b9a3eef742f190"
+  "source": "229b54ad0da040478065af75acff724fb55831df",
+  "run": 50198982759,
+  "artifact": 17187807769,
+  "payloadFingerprint": "17070279e2271d6fe13e83b142e2693389be2c8cd49ec97c85049157abec43a0"
  }
 }
