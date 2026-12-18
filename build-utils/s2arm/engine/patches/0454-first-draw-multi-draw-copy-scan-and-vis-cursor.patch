@@ -1,0 +1,152 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 00ad6c005..0e73e314b 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -23947,7 +23947,7 @@ static inline fz_cursor fz_cursor_from_exec(void) {
+     c.ret_n = g_ret_n; memcpy(c.ret, g_ret, sizeof(*g_ret) * (size_t)g_ret_n);
+     return c;
+ }
+-static int fz_next_until(fz_cursor *c, const uint8_t **out, op_hdr *oh, const void **oa, uint64_t deadline) {
++static int fz_next_ex(fz_cursor *c, const uint8_t **out, op_hdr *oh, const void **oa, uint64_t deadline, int allow_multi) {
+     for (int guard = 0; guard < 1000000; guard++) {
+         // RewindBox (patch 0315): the deadline is read every 8 commands, not at each (one clock_gettime per command of the lookahead: its scans ran up to the 2 ms budget)
+         if (!c->p || (deadline && !(c->tick++ & 7) && bp_now() >= deadline)) return 0;
+@@ -23960,7 +23960,9 @@ static int fz_next_until(fz_cursor *c, const uint8_t **out, op_hdr *oh, const vo
+                 else { c->p = NULL; return 0; }
+                 continue;
+             case OP_JUMP: memcpy(&c->p, a, 8); continue;
+-            case OP_MULTI_DRAW: c->bad = 1; return 0;   // its live draws and their argument addresses are resolved at replay (draw_multi): a lookahead cannot move work across the range (c7ba23df)
++            case OP_MULTI_DRAW:
++                if (!allow_multi) { c->bad = 1; return 0; }   // its live draws and their argument addresses are resolved at replay (draw_multi): a lookahead cannot move work across the range (c7ba23df)
++                break;
+             case OP_CALL: { uint64_t t; memcpy(&t, a, 8); if (c->ret_n >= (int)(sizeof c->ret / sizeof *c->ret)) { c->bad = 1; return 0; }
+                 c->ret[c->ret_n++] = c->p + h.size; c->p = (const uint8_t *)t; continue; }
+             default: break;
+@@ -23971,8 +23973,25 @@ static int fz_next_until(fz_cursor *c, const uint8_t **out, op_hdr *oh, const vo
+     }
+     c->bad = 1; return 0;
+ }
++static int fz_next_until(fz_cursor *c, const uint8_t **out, op_hdr *oh, const void **oa, uint64_t deadline) {
++    return fz_next_ex(c, out, oh, oa, deadline, 0);
++}
+ static inline int fz_next(fz_cursor *c, const uint8_t **out, op_hdr *oh, const void **oa) {
+-    return fz_next_until(c,out,oh,oa,0);
++    return fz_next_ex(c, out, oh, oa, 0, 0);
++}
++// RewindBox (patch 0454): read-only replay cursor for copy/counter safety checks.
++// Steps past OP_MULTI_DRAW without hoisting work across it and starts after OP_MULTI_DRAW
++// when called from inside draw_multi() (where g_exec_next is intentionally NULL).
++static inline fz_cursor rb_scan_cursor_from_exec(void) {
++    fz_cursor c = fz_cursor_from_exec();
++    if (!c.p && !c.bad && g_exec_cur) {
++        op_hdr ch; memcpy(&ch, g_exec_cur, sizeof ch);
++        if (!rec_bad(ch) && ch.op == OP_MULTI_DRAW) c.p = g_exec_cur + ch.size;
++    }
++    return c;
++}
++static inline int rb_scan_next(fz_cursor *c, const uint8_t **out, op_hdr *oh, const void **oa) {
++    return fz_next_ex(c, out, oh, oa, 0, 1);
+ }
+ // State of the readable-tile pass merge (merge B step 2): the earlier pass (phase 1) and the later pass (phase 2) share one render pass, and the attachments are the union
+ typedef struct {
+@@ -30580,15 +30599,34 @@ static int rb_first_stencil_writes(void) {
+                         {S.ds.fail_f, S.ds.zfail_f, S.ds.zpass_f, S.ds.fail_b, S.ds.zfail_b, S.ds.zpass_b}};
+     return rb_dsnap_stencil_writes(&dd, 0);
+ }
++// RewindBox (patch 0454): check SAMPLES_PASSED occlusion query liveness across OP_CALL /
++// OP_END / OP_MULTI_DRAW using rb_scan_next() (zskip_vis_dead() aborted on OP_CALL and ignored
++// g_ret[]). Also treat boilerplate per-frame ResetCounter(SAMPLES_PASSED) with zero
++// ReportCounter(SAMPLES_PASSED) in the session as dead.
++static int rb_first_vis_dead(void) {
++    if (!g_vis_counting && !g_enc_vis) return 1;
++    if (g_cnt_reset[NVN_COUNTER_TYPE_SAMPLES_PASSED] >= 2 &&
++        !g_cnt_report[NVN_COUNTER_TYPE_SAMPLES_PASSED]) return 1;
++    fz_cursor c = rb_scan_cursor_from_exec();
++    if (!c.p || c.bad) return 0;
++    const uint8_t *p; op_hdr h; const void *a;
++    for (unsigned n = 0; n < 32768; n++) {
++        if (!rb_scan_next(&c, &p, &h, &a)) return 0;
++        if ((h.op == OP_RESET_COUNTER || h.op == OP_REPORT_COUNTER) && h.size >= 16) {
++            uint64_t t = 0; memcpy(&t, a, 8);
++            if (t == NVN_COUNTER_TYPE_SAMPLES_PASSED) return h.op == OP_RESET_COUNTER;
++        }
++    }
++    return 0;
++}
+ static int rb_first_scene(const p_draw_idx *di) {
+     if (!di) return rb_first_basic_no(RB_FBASIC_NODI, 0);
+     if (di->mdi_cnt) return rb_first_pass_no(RB_FPASS_MDI);
+     if (di->prim != 4 && di->prim != 5) return rb_first_basic_no(RB_FBASIC_PRIM, 0);
+-    // RewindBox (patch 0449): g_vis_counting stays 1 for the entire session after the game's
+-    // first ResetCounter(SAMPLES_PASSED), which previously forced RB_FBASIC_FLAG on 99.7% of
+-    // MKW first-use draws. Match skip_safe() / first_skip_ok() by checking !zskip_vis_dead()
+-    // (only blocks when a live SAMPLES_PASSED report can actually observe this draw).
+-    const int vis_blocked = rb_first_vis_dead_on() ? !zskip_vis_dead() : (g_vis_counting || g_enc_vis);
++    // RewindBox (patch 0449 / 0454): g_vis_counting stays 1 for the entire session after the game's
++    // first ResetCounter(SAMPLES_PASSED). Check rb_first_vis_dead() across OP_CALL / g_ret[] /
++    // OP_MULTI_DRAW and boilerplate zero-report counter resets.
++    const int vis_blocked = rb_first_vis_dead_on() ? !rb_first_vis_dead() : (g_vis_counting || g_enc_vis);
+     uint32_t fmask = (S.tf_on ? 1u << 0 : 0u) | (S.rast_discard ? 1u << 1 : 0u) |
+                      (vis_blocked ? 1u << 2 : 0u) | (g_rc_skip ? 1u << 3 : 0u) |
+                      ((g_fz.active || g_fz_checking) ? 1u << 4 : 0u) | (g_defer_replaying ? 1u << 5 : 0u) |
+@@ -30646,11 +30684,12 @@ static int rb_first_scene(const p_draw_idx *di) {
+     return recurring ? 1 : rb_first_pass_no(RB_FPASS_NOT_RECURRING);
+ }
+ static int rb_first_copy_clear(void) {
+-    if (!g_exec_next) return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
+     const int span_ok = rb_first_copy_span_on();
+-    fz_cursor c=fz_cursor_from_exec(); const uint8_t *p; op_hdr h; const void *a;
+-    for (unsigned n=0;n<4096;n++) {
+-        if (!fz_next(&c,&p,&h,&a)) return !c.bad ? 1 : rb_first_pass_no(RB_FPASS_COPY_CLEAR);
++    fz_cursor c = rb_scan_cursor_from_exec();
++    if (!c.p || c.bad) return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
++    const uint8_t *p; op_hdr h; const void *a;
++    for (unsigned n = 0; n < 32768; n++) {
++        if (!rb_scan_next(&c, &p, &h, &a)) return !c.bad ? 1 : rb_first_pass_no(RB_FPASS_COPY_CLEAR);
+         const tex_t *source=NULL;
+         rb_attachment_span read = {0};
+         int have_span = 0, virtual_src = 0;
+@@ -30661,8 +30700,12 @@ static int rb_first_copy_clear(void) {
+             uint64_t s_ = 0, sz = 0; memcpy(&s_, a, 8); memcpy(&sz, (const uint8_t *)a + 16, 8);
+             if (!sz) continue;
+             s_ = nvn_ga2ca_inline(s_);
+-            if (!s_ || !rb_attachment_span_make((uintptr_t)s_, sz, &read)) return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
+-            have_span = 1;
++            if (!s_ || (s_ >= NVN_GVA_LO && s_ < NVN_GVA_HI)) {
++                virtual_src = 1;
++            } else {
++                if (!rb_attachment_span_make((uintptr_t)s_, sz, &read)) return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
++                have_span = 1;
++            }
+         } else if (h.op==OP_COPY_B2T) {
+             if (!span_ok || h.size < 8 + sizeof(p_copy_b2t)) return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
+             const p_copy_b2t *cb = (const p_copy_b2t *)a;
+@@ -30677,11 +30720,15 @@ static int rb_first_copy_clear(void) {
+             const uint64_t nz = cb->r.depth ? (uint64_t)cb->r.depth : 1u;
+             if (!img || img > UINT64_MAX / nz) return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
+             const uint64_t bsrc = nvn_ga2ca_inline(cb->src);
+-            if (!bsrc || !rb_attachment_span_make((uintptr_t)bsrc, img * nz, &read))
+-                return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
+-            have_span = 1;
++            if (!bsrc || (bsrc >= NVN_GVA_LO && bsrc < NVN_GVA_HI)) {
++                virtual_src = 1;
++            } else {
++                if (!rb_attachment_span_make((uintptr_t)bsrc, img * nz, &read))
++                    return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
++                have_span = 1;
++            }
+         } else continue;
+-        if (!have_span) {
++        if (!have_span && !virtual_src) {
+             if (!source || !source->pool) return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
+             if (source->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) {
+                 if (!span_ok) return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
+@@ -30696,7 +30743,7 @@ static int rb_first_copy_clear(void) {
+             if (!rb_guest_span(t,&write) || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL))
+                 return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
+             if (virtual_src) {
+-                if (source->serial == t->serial || !rb_virtual_unaliased(t))
++                if ((source && source->serial == t->serial) || !rb_virtual_unaliased(t))
+                     return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
+             } else {
+                 if ((have_span && !rb_virtual_unaliased(t)) || !(read.last<write.first || write.last<read.first))
