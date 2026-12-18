@@ -1,0 +1,598 @@
+diff --git a/rpcs3/Emu/Cell/SPUThread.cpp b/rpcs3/Emu/Cell/SPUThread.cpp
+index c52d12e..dbcb323 100644
+--- a/rpcs3/Emu/Cell/SPUThread.cpp
++++ b/rpcs3/Emu/Cell/SPUThread.cpp
+@@ -797,6 +797,9 @@ const extern spu_decoder<spu_iflag> g_spu_iflag;
+ namespace vm
+ {
+ 	extern atomic_t<u64, 128> g_range_lock_set[64];
++#ifdef RPCS3_IOS
++	extern atomic_t<u64, 128> g_writer_range_set[64];
++#endif
+ 
+ 	// Defined here for performance reasons
+ 	writer_lock::~writer_lock() noexcept
+@@ -809,8 +812,13 @@ namespace vm
+ 		// NEOSTATION_ARMSX3_RANGE_LOCK_WAIT_V1: wake PPUs only when the shared word becomes clear.
+ 		if (range_lock)
+ 		{
+-			const u64 left = (g_range_lock_bits[1] &= ~(1ull << (range_lock - g_range_lock_set)));
++			const auto diff = range_lock - g_range_lock_set;
++			const u64 left = (g_range_lock_bits[1] &= ~(1ull << diff));
++#ifdef RPCS3_IOS
++			g_writer_range_set[diff].release(0);
++#else
+ 			range_lock->release(0);
++#endif
+ 			if (!left)
+ 			{
+ 				g_range_lock_bits[1].notify_all();
+@@ -4330,17 +4338,49 @@ void do_cell_atomic_128_store(u32 addr, const void* to_write)
+ 
+ 			// Hard lock
+ 			auto spu = cpu ? cpu->try_get<spu_thread>() : nullptr;
++			atomic_t<u64, 128>* wl_slot = spu ? spu->range_lock : nullptr;
+ 
+ 			if (!spu && cpu)
+ 			{
+ 				// For vm::writer_lock
+ 				cpu->state += cpu_flag::wait;
++#ifdef RPCS3_IOS
++				// Core 972: give each PPU thread performing __dcbz / do_cell_atomic_128_store its own
++				// lazy range_lock slot so store128 waits only on overlapping 128B lines instead of
++				// taking the global nullptr (bits == 0 -> umax) serialization barrier across all SPUs.
++				struct ppu_store128_range_slot
++				{
++					atomic_t<u64, 128>* slot = nullptr;
++					u64 epoch = 0;
++
++					~ppu_store128_range_slot()
++					{
++						if (slot && epoch == vm::g_range_lock_epoch.load(std::memory_order_acquire))
++						{
++							vm::free_range_lock(slot);
++						}
++					}
++
++					atomic_t<u64, 128>* get() noexcept
++					{
++						const u64 cur_epoch = vm::g_range_lock_epoch.load(std::memory_order_acquire);
++						if (!slot || epoch != cur_epoch)
++						{
++							slot = vm::try_alloc_range_lock();
++							epoch = slot ? cur_epoch : 0;
++						}
++						return slot;
++					}
++				};
++				static thread_local ppu_store128_range_slot tls_slot;
++				wl_slot = tls_slot.get();
++#endif
+ 			}
+ 
+ #ifdef RPCS3_IOS
+ 			vm::writer_lock_tag tag(vm::writer_lock_source::spu_store128);
+ #endif
+-			vm::writer_lock lock(addr, spu ? spu->range_lock : nullptr);
++			vm::writer_lock lock(addr, wl_slot);
+ 			mov_rdata(sdata, *static_cast<const spu_rdata_t*>(to_write));
+ 			vm::reservation_acquire(addr) += 32;
+ 		}
+diff --git a/rpcs3/Emu/Memory/vm.cpp b/rpcs3/Emu/Memory/vm.cpp
+index 55bb0de..8036ceb 100644
+--- a/rpcs3/Emu/Memory/vm.cpp
++++ b/rpcs3/Emu/Memory/vm.cpp
+@@ -158,6 +158,12 @@ namespace vm
+ 
+ 	// Memory range lock slots (sparse atomics)
+ 	atomic_t<u64, 128> g_range_lock_set[64]{};
++#ifdef RPCS3_IOS
++	// Core 972: keep writer_lock address/size metadata separate from DMA g_range_lock_set
++	// so heavy SPU PUTLLC releases never dirty the DMA range cache lines scanned by other writers.
++	atomic_t<u64, 128> g_writer_range_set[64]{};
++	atomic_t<u64> g_range_lock_epoch{1};
++#endif
+ 
+ #ifdef RPCS3_IOS
+ 	// NEOSTATION_WRITER_LOCK_ATTRIBUTION_V1 (see vm_locking.h)
+@@ -355,9 +361,62 @@ namespace vm
+ 		return &g_range_lock_set[std::countr_one(bits)];
+ 	}
+ 
++#ifdef RPCS3_IOS
++	atomic_t<u64, 128>* try_alloc_range_lock() noexcept
++	{
++		const auto [bits, ok] = get_range_lock_bits(false).fetch_op([](u64& bits)
++		{
++			// Reserve 15 slots for SPU/RSX callers and keep the MSB slot reserved for _lock_main_range_lock.
++			if (std::popcount(bits) < 48 && (~(bits | (bits + 1))) << 1) [[likely]]
++			{
++				bits |= bits + 1;
++				return true;
++			}
++
++			return false;
++		});
++
++		if (!ok) [[unlikely]]
++		{
++			return nullptr;
++		}
++
++		return &g_range_lock_set[std::countr_one(bits)];
++	}
++#endif
++
+ 	template <typename F>
+ 	static u64 for_all_range_locks(u64 input, F func);
+ 
++#ifdef RPCS3_IOS
++	template <typename F>
++	FORCE_INLINE static u64 for_all_writer_range_locks(u64 input, F func)
++	{
++		u64 result = input;
++
++		for (u64 bits = input; bits; bits &= bits - 1)
++		{
++			const u32 id = std::countr_zero(bits);
++
++			const u64 lock_val = g_writer_range_set[id].load();
++
++			if (const u32 size = static_cast<u32>(lock_val >> 32)) [[unlikely]]
++			{
++				const u32 addr = static_cast<u32>(lock_val);
++
++				if (func(addr, size)) [[unlikely]]
++				{
++					continue;
++				}
++			}
++
++			result &= ~(1ull << id);
++		}
++
++		return result;
++	}
++#endif
++
+ 	void range_lock_internal(atomic_t<u64, 128>* range_lock, u32 begin, u32 size)
+ 	{
+ 		perf_meter<"RHW_LOCK"_u64> perf0(0);
+@@ -373,7 +432,11 @@ namespace vm
+ 		{
+ 			const u64 is_share = g_shmem[begin >> 16].load();
+ 
++#ifdef RPCS3_IOS
++			const u64 busy = for_all_writer_range_locks(get_range_lock_bits(true), [&](u64 addr_exec, u32 size_exec)
++#else
+ 			const u64 busy = for_all_range_locks(get_range_lock_bits(true), [&](u64 addr_exec, u32 size_exec)
++#endif
+ 			{
+ 				u64 addr = begin;
+ 
+@@ -813,16 +876,23 @@ namespace vm
+ 			}
+ 			else
+ 			{
+-				range_lock->release(addr | u64{size} << 32 | flags);
+-
+ 				const auto diff = range_lock - g_range_lock_set;
++#ifdef RPCS3_IOS
++				g_writer_range_set[diff].release(addr | u64{size} << 32 | flags);
++#else
++				range_lock->release(addr | u64{size} << 32 | flags);
++#endif
+ 
+ 				if (bits != umax && !bits.bit_test_set(static_cast<u32>(diff)))
+ 				{
+ 					break;
+ 				}
+ 
++#ifdef RPCS3_IOS
++				g_writer_range_set[diff].release(0);
++#else
+ 				range_lock->release(0);
++#endif
+ 			}
+ 
+ #ifdef RPCS3_IOS
+@@ -911,12 +981,9 @@ namespace vm
+ #ifdef RPCS3_IOS
+ 			if (u64 to_clear = get_range_lock_bits(false).load(); to_clear) [[unlikely]]
+ 			{
+-				ios_had_ranges = true;
+-				// REWINDBOX_RANGE_SCAN_FAST_965: g_range_lock_bits[0] stays non-zero for the lifetime of SPU
+-				// threads (alloc_range_lock), while >99.9% of writer locks encounter zero active DMA ranges.
+-				// The acquire load above (LDAR after LDSETAL bit_test_set) orders pipelined relaxed loads of
+-				// g_range_lock_set[id] after our exclusive bit publication; one acquire fence synchronizes with
+-				// every observed release(0), avoiding 6-12 serial LDAR stalls and g_shmem[addr >> 16] lookups.
++				// REWINDBOX_RANGE_SCAN_FAST_965 + Core 972 writer/DMA array split:
++				// g_range_lock_set holds DMA range_lock entries only (writer_lock metadata lives in g_writer_range_set).
++				// Skip the redundant phase TSC read unless an active DMA range was actually observed.
+ 				const u64 candidates = to_clear & ~get_range_lock_bits(true).observe();
+ 				u64 active_mask = 0;
+ 				for (u64 bits = candidates; bits; bits &= bits - 1)
+@@ -931,6 +998,7 @@ namespace vm
+ 
+ 				if (active_mask) [[unlikely]]
+ 				{
++					ios_had_ranges = true;
+ 					to_clear = active_mask;
+ 					u64 addr1 = addr;
+ 
+@@ -2972,6 +3040,10 @@ namespace vm
+ 			std::memset(g_reservations, 0, sizeof(g_reservations));
+ 			std::memset(g_shmem, 0, sizeof(g_shmem));
+ 			std::memset(g_range_lock_set, 0, sizeof(g_range_lock_set));
++#ifdef RPCS3_IOS
++			std::memset(g_writer_range_set, 0, sizeof(g_writer_range_set));
++			g_range_lock_epoch.fetch_add(1, std::memory_order_release);
++#endif
+ 			std::memset(g_range_lock_bits, 0, sizeof(g_range_lock_bits));
+ 
+ #ifdef _WIN32
+@@ -3011,6 +3083,10 @@ namespace vm
+ #endif
+ 
+ 		std::memset(g_range_lock_set, 0, sizeof(g_range_lock_set));
++#ifdef RPCS3_IOS
++		std::memset(g_writer_range_set, 0, sizeof(g_writer_range_set));
++		g_range_lock_epoch.fetch_add(1, std::memory_order_release);
++#endif
+ 		std::memset(g_range_lock_bits, 0, sizeof(g_range_lock_bits));
+ #ifdef RPCS3_IOS
+ 		g_ios_locks_scan_count.release(0);
+diff --git a/rpcs3/Emu/Memory/vm_locking.h b/rpcs3/Emu/Memory/vm_locking.h
+index 6a2c5f7..78d9717 100644
+--- a/rpcs3/Emu/Memory/vm_locking.h
++++ b/rpcs3/Emu/Memory/vm_locking.h
+@@ -29,6 +29,11 @@ namespace vm
+ 	};
+ 
+ 	extern atomic_t<u64, 128> g_range_lock_bits[2];
++#ifdef RPCS3_IOS
++	extern atomic_t<u64, 128> g_writer_range_set[64];
++	extern atomic_t<u64> g_range_lock_epoch;
++	atomic_t<u64, 128>* try_alloc_range_lock() noexcept;
++#endif
+ 
+ 	extern atomic_t<u64> g_shmem[];
+ 
+diff --git a/rpcs3/Emu/RSX/Common/texture_cache.h b/rpcs3/Emu/RSX/Common/texture_cache.h
+index 31f12e3..a04fdbb 100644
+--- a/rpcs3/Emu/RSX/Common/texture_cache.h
++++ b/rpcs3/Emu/RSX/Common/texture_cache.h
+@@ -416,6 +416,7 @@ namespace rsx
+ #ifdef RPCS3_IOS
+ 			rpcs3::ios::texture_validation::sampler_stamp ios_validation_stamp;
+ 			address_range32 ios_validation_range;
++			section_storage_type* ios_validation_section = nullptr;
+ 			bool ios_direct_framebuffer = false;
+ #endif
+ 
+@@ -2988,6 +2989,7 @@ namespace rsx
+ 					};
+ #ifdef RPCS3_IOS
+ 					exact_match.ios_validation_range = cached_texture->get_section_range();
++					exact_match.ios_validation_section = cached_texture;
+ #endif
+ 					return exact_match;
+ 				}
+@@ -3113,6 +3115,7 @@ namespace rsx
+ 								cached_texture->get_section_base()
+ 							};
+ 							exact_match.ios_validation_range = cached_texture->get_section_range();
++							exact_match.ios_validation_section = cached_texture;
+ 							return exact_match;
+ 						}
+ 						rsx_log.warning("A texture was found in cache for address 0x%x, but swizzle flag does not match", attr.address);
+@@ -3219,6 +3222,7 @@ namespace rsx
+ 					};
+ #ifdef RPCS3_IOS
+ 					exact_match.ios_validation_range = cached_texture->get_section_range();
++					exact_match.ios_validation_section = cached_texture;
+ #endif
+ 					return exact_match;
+ 				}
+@@ -4022,6 +4026,7 @@ namespace rsx
+ 			};
+ #ifdef RPCS3_IOS
+ 			uploaded_descriptor.ios_validation_range = tex_range;
++			uploaded_descriptor.ios_validation_section = uploaded;
+ #endif
+ 			return uploaded_descriptor;
+ 		}
+@@ -4070,7 +4075,21 @@ namespace rsx
+ 			// The only surface store input of an exact local lookup (fast_texture_search); address 0 is never memoized.
+ 			const bool bound = !compressed && (!key.address || m_rtts.address_is_bound(key.address));
+ 
+-			const auto found = m_lookup_memo.find(index, key, compressed, bound);
++			auto found = m_lookup_memo.find_for_revalidation(index, key, compressed, bound);
++			if (found.value && found.reason != memo::miss::none)
++			{
++				auto* const sec = found.value->ios_validation_section;
++				if (sec && !sec->is_dirty() && sec->is_locked() && sec->sync_protection())
++				{
++					m_lookup_memo.complete_revalidation(found.index, found.epoch, found.rev);
++					found.reason = memo::miss::none;
++				}
++				else
++				{
++					m_lookup_memo.discard_entry(found.index);
++					found.value = nullptr;
++				}
++			}
+ 			// The first reuse of each (slot, key) of the boot, then the sampled hits (IOSTextureLookupMemo.h).
+ 			const bool first_reuse = found.value && memo_mode != memo::mode::verify_all &&
+ 				memo::verify_first_reuse.load(std::memory_order_relaxed) && m_lookup_memo.first_reuse(index, key);
+@@ -4147,7 +4166,8 @@ namespace rsx
+ 				const bool direct = result.image_handle && result.upload_context == rsx::texture_upload_context::shader_read &&
+ 					result.external_subresource_desc.op == deferred_request_command::nop && !result.is_cyclic_reference &&
+ 					!result.ios_direct_framebuffer && result.ref_address == key.address &&
+-					result.ios_validation_range.valid() && result.ios_validation_range.start == key.address;
++					result.ios_validation_range.valid() && result.ios_validation_range.start == key.address &&
++					result.ios_validation_section != nullptr;
+ 				switch (m_lookup_memo.end(ticket, key, compressed, bound, result, direct, key.address, bound_length))
+ 				{
+ 				case lookup_memo_type::store_result::stored: memo::count(memo::counters.stores); break;
+diff --git a/rpcs3/Emu/RSX/Metal/MTLAPI.h b/rpcs3/Emu/RSX/Metal/MTLAPI.h
+index c4afab4..129ef5b 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLAPI.h
++++ b/rpcs3/Emu/RSX/Metal/MTLAPI.h
+@@ -662,6 +662,16 @@ namespace mtl
+ 	void signal_drawable(const object& queue, const object& drawable);
+ 	void present(const object& drawable);
+ 
++	// Core 972: serialize MTL4CommandQueue wait/commit/signal sequences between RSX and FrameGen follow-up queue.
++	class queue_submit_guard
++	{
++	public:
++		queue_submit_guard();
++		~queue_submit_guard();
++		queue_submit_guard(const queue_submit_guard&) = delete;
++		queue_submit_guard& operator=(const queue_submit_guard&) = delete;
++	};
++
+ 	// Core 969 (Axis F): native Metal 4 Frame Generation via MTLFXFrameInterpolator (weak-loaded at runtime).
+ 	object frame_gen_create(const object& device, const object& compiler, const object& queue, std::string_view msl_source, std::string& error);
+ 	void frame_gen_destroy(object& fg);
+diff --git a/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
+index 4a082fe..d2b548d 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
++++ b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
+@@ -1242,6 +1242,18 @@ namespace mtl
+ 			}
+ 			@try
+ 			{
++				// Core 972: compile_library produces an independent MTLLibrary (not captured by MTL4PipelineDataSetSerializer);
++				// route off the capturing compiler to its serializer-free twin so the 4 PSO workers never contend inside Apple's serializer.
++				object effective_compiler = compiler;
++				if (compiler.get() == g_capturing_compiler_ptr.load(std::memory_order_acquire))
++				{
++					std::lock_guard lock(g_lookup_lock);
++					if (g_twin_compiler && compiler.get() == g_capturing_compiler.get())
++					{
++						effective_compiler = g_twin_compiler;
++					}
++				}
++
+ 				MTLCompileOptions* compile = [[MTLCompileOptions alloc] init];
+ 				// Core 971: always keep IEEE-safe mathMode so min/max/clamp/saturate never propagate NaN/Inf into HDR bloom
+ 				// targets (GTA V snow/muzzle-flash 16x16 black/yellow blocks on Apple AGX under MTLMathModeFast).
+@@ -1255,7 +1267,7 @@ namespace mtl
+ 				desc.source = string(source);
+ 				desc.options = compile;
+ 				NSError* failure = nil;
+-				const id<MTLLibrary> library = [as<id<MTL4Compiler>>(compiler) newLibraryWithDescriptor:desc error:&failure];
++				const id<MTLLibrary> library = [as<id<MTL4Compiler>>(effective_compiler) newLibraryWithDescriptor:desc error:&failure];
+ 				if (!library)
+ 				{
+ 					error = describe(failure);
+@@ -2431,15 +2443,18 @@ namespace mtl
+ 					end_command_buffer(follow_cb);
+ 
+ 					// Sync against the real frame's handoff signal on the queue before committing.
+-					if (job.handoff_event && job.handoff_value != 0)
+ 					{
+-						wait_event(job.queue, job.handoff_event, job.handoff_value);
++						const queue_submit_guard submit_guard;
++						if (job.handoff_event && job.handoff_value != 0)
++						{
++							wait_event(job.queue, job.handoff_event, job.handoff_value);
++						}
++						wait_for_drawable(job.queue, drawable);
++						commit(job.queue, follow_cb);
++						++follow_submitted;
++						signal_event(job.queue, follow_event, follow_submitted);
++						signal_drawable(job.queue, drawable);
+ 					}
+-					wait_for_drawable(job.queue, drawable);
+-					commit(job.queue, follow_cb);
+-					++follow_submitted;
+-					signal_event(job.queue, follow_event, follow_submitted);
+-					signal_drawable(job.queue, drawable);
+ 					present(drawable);
+ 				}
+ 			}
+@@ -2553,6 +2568,17 @@ namespace mtl
+ 	{
+ 		std::mutex g_active_fg_mtx;
+ 		__weak RBXMTL4FrameGenHolder* g_active_fg_holder = nil;
++		std::mutex g_queue_submit_mtx;
++	}
++
++	queue_submit_guard::queue_submit_guard()
++	{
++		g_queue_submit_mtx.lock();
++	}
++
++	queue_submit_guard::~queue_submit_guard()
++	{
++		g_queue_submit_mtx.unlock();
+ 	}
+ 
+ 	RBX_METAL4 object frame_gen_create(const object& device, const object& compiler, const object& queue, std::string_view msl_source, std::string& error)
+@@ -2686,7 +2712,7 @@ namespace mtl
+ 			FrameGenState& st = *holder->cpp;
+ 			if (!allow_interpolate || st.shutting_down.load(std::memory_order_acquire) ||
+ 				st.paused.load(std::memory_order_acquire) || st.history_count < 2 ||
+-				thermal_state >= 2 || real_dt_ms < 12.0 || real_dt_ms > 110.0)
++				thermal_state >= 2 || real_dt_ms < 12.0 || real_dt_ms > 180.0)
+ 			{
+ 				return;
+ 			}
+@@ -2704,14 +2730,14 @@ namespace mtl
+ 				st.pending.vp_y = vp_y;
+ 				st.pending.vp_w = vp_w;
+ 				st.pending.vp_h = vp_h;
+-				st.pending.dt_s = static_cast<float>(std::clamp(real_dt_ms * 0.001, 0.004, 0.120));
++				st.pending.dt_s = static_cast<float>(std::clamp(real_dt_ms * 0.001, 0.004, 0.180));
+ 				st.pending.curr_slot = st.curr_slot;
+ 				st.pending.prev_slot = st.curr_slot ^ 1u;
+ 				st.pending.reset_history = st.reset_next;
+ 				st.reset_next = false;
+ 			}
+ 
+-			const f64 delay_ms = std::clamp(real_dt_ms * 0.5, 6.0, 55.0);
++			const f64 delay_ms = std::clamp(real_dt_ms * 0.5, 6.0, 85.0);
+ 			const int64_t delay_ns = static_cast<int64_t>(delay_ms * 1'000'000.0);
+ 			auto* tok = new FrameGenDispatchToken{ holder->cpp, gen };
+ 			dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, delay_ns), st.serial_q, tok, &framegen_timer_trampoline);
+diff --git a/rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp b/rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp
+index 14c8d4a..416dd10 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp
+@@ -227,6 +227,7 @@ namespace mtl
+ #ifdef RPCS3_IOS
+ 			const rpcs3::ios::gpu_gate::pass ios_gpu_pass;
+ #endif
++			const queue_submit_guard submit_guard;
+ 			if (drawable)
+ 			{
+ 				wait_for_drawable(m_queue, drawable);
+diff --git a/rpcs3/ios/IOSPpuWaitFloor943.h b/rpcs3/ios/IOSPpuWaitFloor943.h
+index c62e044..a0a3ad6 100644
+--- a/rpcs3/ios/IOSPpuWaitFloor943.h
++++ b/rpcs3/ios/IOSPpuWaitFloor943.h
+@@ -41,15 +41,14 @@
+ // 200 us thinning out.
+ namespace rpcs3::ios::ppu_wait_floor943
+ {
+-// REWINDBOX_PPU_WAIT_COALESCE_953 + REWINDBOX_PPU_WAIT_CAP_966:
+-// Segment 3 (Core 965, GTA V BLES01807, W18-W160) showed PPUWAITFLOOR943 stretching 1,280-2,592
+-// sys_timer_usleep (syscall 141) calls per 5 s from ~173-209 us to 1,399-1,692 us avg (2.2-3.8 s of
+-// uninterruptible sleep/5 s on [RAGE]_RenderThread, starving RSX FIFO by 628-911 ms/5 s).
+-// Bound ceiling strictly to floor_us=400 / input_limit_us=400 without runaway 32x doubling:
+-// <100 us micro-polls cap at min(4*t, 200 us) (preserving exact GOW3 30->120 us and BO2 50->200 us
+-// wakeup reduction), while [100, 400) us polls cap at min(2*t, 400 us) (5x less overshoot on 250 us).
+-inline constexpr std::uint64_t floor_us = 400;
+-inline constexpr std::uint64_t input_limit_us = 400;
++// REWINDBOX_PPU_WAIT_COALESCE_953 + REWINDBOX_PPU_WAIT_CAP_966 + Core 972:
++// Segment 3 & Segment 8 (BLES01807, W35/W64/W72-W73) showed floor_us=400 / input_limit_us=400 stretching
++// 5,024-7,936 sys_timer_usleep (syscall 141) waits per 5 s from ~210 us avg (mainly 250 us RAGE sync sleeps
++// ending at bound 98% of the time in WAKE936) to ~350-382 us avg (~710-1,114 ms/5 s of added PPU stall).
++// Restore the original Core 943 200 us ceiling so <100 us micro-polls ramp 4x up to 200 us (BO2 50->200 us,
++// GOW3 30->120 us) and [100, 200) us polls ramp 2x up to 200 us, while >=200 us sync sleeps are untouched.
++inline constexpr std::uint64_t floor_us = 200;
++inline constexpr std::uint64_t input_limit_us = 200;
+ inline constexpr std::uint64_t stretch = 4;
+ 
+ inline std::atomic<bool> enabled{false}; // resolved at boot (RPCS3IOSExperimentalPolicy.cpp)
+diff --git a/rpcs3/ios/IOSTextureLookupMemo.h b/rpcs3/ios/IOSTextureLookupMemo.h
+index 9920813..e4209c9 100644
+--- a/rpcs3/ios/IOSTextureLookupMemo.h
++++ b/rpcs3/ios/IOSTextureLookupMemo.h
+@@ -643,6 +643,93 @@ public:
+ 		return { nullptr, miss::empty };
+ 	}
+ 
++	// Core 972: keep cross-epoch / revision-stale entries intact when section metadata, range binding,
++	// sampler context, and FBO bound state are all still valid, so the caller can revalidate via
++	// buffered_section::sync() and restamp the entry in place instead of redoing a full cache lookup.
++	struct revalidatable_found
++	{
++		const Descriptor* value = nullptr;
++		miss reason = miss::empty;
++		std::size_t index = 0;
++		std::uint64_t epoch = 0;
++		std::uint64_t rev = 0;
++	};
++
++	revalidatable_found find_for_revalidation(std::size_t slot, const key& k, bool compressed, bool bound) noexcept
++	{
++		if (disabled.load(std::memory_order_relaxed))
++		{
++			return { nullptr, miss::disabled, 0, 0, 0 };
++		}
++
++		const std::uint32_t tag = make_find_tag(make_key_tag(k), compressed);
++		const std::size_t base = slot * ways;
++		std::uint32_t match_mask = eq_mask(m_find_tags.data() + base, tag);
++
++		while (match_mask)
++		{
++			const std::size_t way = static_cast<std::size_t>(std::countr_zero(match_mask));
++			match_mask &= match_mask - 1;
++			const std::size_t index = base + way;
++			auto& e = m_entries[index];
++			if (!e.valid || !(e.k == k) || e.compressed != compressed)
++			{
++				continue;
++			}
++
++			const std::uint64_t epoch = texture_validation::epoch_enabled.load(std::memory_order_relaxed)
++				? texture_validation::validation_epoch.load(std::memory_order_relaxed) : 0;
++			const std::uint64_t rev = texture_validation::sampler_revision.load(std::memory_order_relaxed);
++			const std::uint64_t ctx = context_generation.load(std::memory_order_relaxed);
++			const std::uint64_t loc = local_generation.load(std::memory_order_relaxed);
++			const bool range_ok = m_ranges.matches_range_relaxed(index, e.stamp);
++			std::atomic_thread_fence(std::memory_order_acquire);
++
++			if (!epoch || !e.stamp.memory || !range_ok || e.gen.context != ctx || e.gen.local != loc || (!compressed && bound))
++			{
++				const miss reason =
++					!epoch ? miss::epoch :
++					!e.stamp.memory ? miss::revision :
++					!range_ok ? miss::range :
++					(e.gen.context != ctx) ? miss::context :
++					(e.gen.local != loc) ? miss::section : miss::bound;
++				e.valid = false;
++				m_find_tags[index] = 0;
++				m_ranges.forget(index);
++				return { nullptr, reason, 0, 0, 0 };
++			}
++
++			if (e.gen.epoch != epoch || e.stamp.memory != rev) [[unlikely]]
++			{
++				return { &e.value, (e.gen.epoch != epoch) ? miss::epoch : miss::revision, index, epoch, rev };
++			}
++
++			m_used[index] = ++m_clock;
++			return { &e.value, miss::none, index, epoch, rev };
++		}
++
++		if (evicted_recently(slot, k, compressed, bound))
++		{
++			count(counters.miss_evicted);
++		}
++		return { nullptr, miss::empty, 0, 0, 0 };
++	}
++
++	void complete_revalidation(std::size_t index, std::uint64_t epoch, std::uint64_t rev) noexcept
++	{
++		auto& e = m_entries[index];
++		e.gen.epoch = epoch;
++		e.stamp.memory = rev;
++		m_used[index] = ++m_clock;
++	}
++
++	void discard_entry(std::size_t index) noexcept
++	{
++		m_entries[index].valid = false;
++		m_find_tags[index] = 0;
++		m_ranges.forget(index);
++	}
++
+ 	// Under the cache reader lock, on the RSX thread, for a hit: true the first time this (slot, key) is
+ 	// reused in this table's life (that hit is verified). Once the key table is half full, false (only the
+ 	// sampled verification remains) and counted.
