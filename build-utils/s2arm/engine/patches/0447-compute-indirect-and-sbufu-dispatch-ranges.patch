@@ -1,0 +1,84 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 4fcb003bd..f46df7031 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -31492,9 +31492,21 @@ static int dr_add_ser(uint64_t *arr, int *n, uint64_t s) {
+     if (*n >= DR_MAX) return 0;
+     arr[(*n)++] = s; return 1;
+ }
+-static int disp_ranges(NvShader *cs, int indirect, disp_rng *o) {   // 1 with the dispatch's ranges, 0 when they cannot be known
++static int rb_disp_ind_ranges_on(void) {
++    static int v = -1;
++    if (v < 0) { const char *e = getenv("S2A_RB_DISP_INDIRECT_RANGES"); v = !(e && !strcmp(e, "0")); }
++    return v;
++}
++static int disp_ranges(NvShader *cs, uint64_t ind_addr, disp_rng *o) {   // 1 with the dispatch's ranges, 0 when they cannot be known
+     o->nw = o->nr = o->nws = o->nrs = o->reads_texp = 0;
+-    if (!cs || indirect || !disp_mode()) return 0;
++    if (!cs || !disp_mode()) return 0;
++    // RewindBox (patch 0447): include the 12-byte indirect dispatch argument buffer in the
++    // read range set instead of falling back to the [0, ~0] wildcard (16 indirect dispatches/frame
++    // on MKW forced ~32 full compute encoder barriers/frame).
++    if (ind_addr) {
++        if (!rb_disp_ind_ranges_on() || g_m3 || cs->spill || ind_addr + 12 < ind_addr) return 0;
++        if (!dr_add_rng(o->rlo, o->rhi, &o->nr, ind_addr, ind_addr + 12)) return 0;
++    }
+     for (int i = 0; i < cs->rf.nb; i++) { const nvn_rbind *b = &cs->rf.b[i];
+         switch (b->kind) {
+             case NVN_RB_SUPPORT: case NVN_RB_C1: case NVN_RB_UBOLEN: case NVN_RB_SBSZ: case NVN_RB_UVX: case NVN_RB_SAMP: case NVN_RB_SAMPT: case NVN_RB_SAMPI: case NVN_RB_SAMPU: case NVN_RB_SAMPP: case NVN_RB_SAMPA: case NVN_RB_SAMPD: case NVN_RB_PUSH: case NVN_RB_LB: case NVN_RB_DRV0: case NVN_RB_DRV2: break;   // host tables and samplers
+@@ -31539,6 +31551,46 @@ static int disp_ranges(NvShader *cs, int indirect, disp_rng *o) {   // 1 with th
+                     if (b->rw && !dr_add_rng(o->wlo, o->whi, &o->nw, tmem, tmem + tsz)) return 0;
+                 }
+                 break; }
++            case NVN_RB_SBUFU: {   // storage buffer pointer stored in compute UBO
++                if (!rb_disp_ind_ranges_on() || b->reg >= 16) return 0;
++                const p_bind_buf *u = &S.ubo[5][b->reg];
++                if (u->addr) {
++                    if (!u->size || u->addr + u->size < u->addr) return 0;
++                    if (sbw_hits(u->addr, u->addr + u->size) || pend_hits(u->addr, u->size)) return 0;
++                    if (!dr_add_rng(o->rlo, o->rhi, &o->nr, u->addr, u->addr + u->size)) return 0;
++                }
++                uint64_t addr = 0; ubo_read(5, b->reg, b->off, 8, &addr); addr = nvn_ga2ca(addr);
++                if (!addr) break;
++                void *mb; uint64_t mo, gpu;
++                if (!mtl_gpu_addr(addr, 1, &mb, &mo, &gpu)) break;
++                const uint64_t sz = sbw_to_end(mb, mo);
++                if (!sz || addr + sz < addr) return 0;
++                if (!dr_add_rng(o->rlo, o->rhi, &o->nr, addr, addr + sz)) return 0;
++                if (b->rw && !dr_add_rng(o->wlo, o->whi, &o->nw, addr, addr + sz)) return 0;
++                break; }
++            case NVN_RB_TBUF: case NVN_RB_TBUFU: {   // typed buffer texture (read-only)
++                if (!rb_disp_ind_ranges_on()) return 0;
++                if (b->kind == NVN_RB_TBUFU) {
++                    const int regs[2] = { b->reg, b->pair ? b->pair_reg : 16 };
++                    for (int ri = 0; ri < 2; ri++) {
++                        if (regs[ri] >= 16) continue;
++                        const p_bind_buf *u = &S.ubo[5][regs[ri]];
++                        if (u->addr) {
++                            if (!u->size || u->addr + u->size < u->addr) return 0;
++                            if (sbw_hits(u->addr, u->addr + u->size) || pend_hits(u->addr, u->size)) return 0;
++                            if (!dr_add_rng(o->rlo, o->rhi, &o->nr, u->addr, u->addr + u->size)) return 0;
++                        }
++                    }
++                }
++                const int tid = b->kind == NVN_RB_TBUFU ? ubo_tex_id(ubo_packed(5, b)) : (int)(tex_slot_h(S.tex[5], S.img[5], b->reg) & 0xfffff);
++                uint64_t tser = 0, tmem = 0, tsz = 0;
++                pthread_mutex_lock(&g_rmu);
++                const tex_t *tt = tid > 0 && tid < g_ntreg && g_treg[tid].ok ? &g_treg[tid].t : NULL;
++                if (tt) { tser = tt->serial; tmem = tt->mem ? (uint64_t)(uintptr_t)tt->mem : 0; tsz = tt->L.size; }
++                pthread_mutex_unlock(&g_rmu);
++                if (tser && !dr_add_ser(o->rser, &o->nrs, tser)) return 0;
++                if (tmem && tsz && tmem + tsz > tmem && !dr_add_rng(o->rlo, o->rhi, &o->nr, tmem, tmem + tsz)) return 0;
++                break; }
+             case NVN_RB_SBUFQ: {   // NVN2 compute push block 1 storage buffer pointer
+                 uint64_t addr = 0; memcpy(&addr, S.push[1][b->reg & (NVN2_PUSH_SLOTS - 1)] + b->off, 8); addr = nvn_ga2ca(addr);
+                 if (!addr) break;
+@@ -31780,7 +31832,7 @@ static void dispatch(const p_dispatch *dp) {
+     if (rb_pass_why_on()) g_rb_do_ind = dp->ind != 0;   // RewindBox (lean 0329): [rb-dispatch-order]
+     int own = dispatch_own();
+     if (own && g_blit) { enc_b_end(g_blit); g_blit = nil; }
+-    disp_rng drg; int drok = !own && disp_ranges(cs, dp->ind != 0, &drg);   // RewindBox (lean 0335): this dispatch's read / write ranges, when every binding gives one (dispatch_enc)
++    disp_rng drg; int drok = !own && disp_ranges(cs, dp->ind, &drg);   // RewindBox (lean 0335 / patch 0447): include indirect arg range when known
+     id<MTLComputeCommandEncoder> ce = own ? own_compute() : (id<MTLComputeCommandEncoder>)dispatch_enc(drok ? &drg : NULL);
+     enc_c_pso(ce, ps);
+     g_dispatch_dim[0] = gx; g_dispatch_dim[1] = gy; g_dispatch_dim[2] = (uint32_t)dp->z;   // read back by the driver segment c0 (encode_args_)
