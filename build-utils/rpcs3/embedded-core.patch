@@ -69805,10 +69805,10 @@ index e11a275..353f459 100644
  	{
 diff --git a/rpcs3/Emu/CPU/JITCacheCompatibility.cmake b/rpcs3/Emu/CPU/JITCacheCompatibility.cmake
 new file mode 100644
-index 0000000..fda4c24
+index 0000000..eadb71f
 --- /dev/null
 +++ b/rpcs3/Emu/CPU/JITCacheCompatibility.cmake
-@@ -0,0 +1,240 @@
+@@ -0,0 +1,250 @@
 +# CELL591: the exact reviewed JITLLVM change clears a stack ObjectCache on
 +# recoverable failure; SPULLVM drops finalized IR after obtaining native code.
 +# Neither changes object emission, relocations or the callable ABI.
@@ -70037,6 +70037,16 @@ index 0000000..fda4c24
 +           actual STREQUAL "d869a06ae81c12bd82f7c18e2b23a14dec50f5d13c30b844676adfc9ab63ef36")
 +        set(${output} "b9bc0cfeaeaac3a913e41e7890c7e14b758bd52efebdf56acdea343d9c12a1f4" PARENT_SCOPE)
 +    # End of Core 958 alias.
++    # Core 972, SPUThread.cpp, host bodies only: writer_lock::~writer_lock() releases g_writer_range_set[diff]
++    # (split from DMA g_range_lock_set) and do_cell_atomic_128_store() gives PPU threads a lazy per-thread
++    # range_lock slot via vm::try_alloc_range_lock() instead of nullptr. process_mfc_cmd() keeps its bytes.
++    # No emitter, helper signature, SPU layout (SPUThread.h unchanged) or relocation target changes: the
++    # objects call the same host functions. Preserve the delivered effective hash for this exact reviewed
++    # snapshot only.
++    elseif(source STREQUAL "Cell/SPUThread.cpp" AND
++           actual STREQUAL "e4c150f8922ed5fa1df90bd391b7e64f569e9795a89b4cce31ddf099f980a496")
++        set(${output} "b9bc0cfeaeaac3a913e41e7890c7e14b758bd52efebdf56acdea343d9c12a1f4" PARENT_SCOPE)
++    # End of Core 972 alias.
 +    # Core 935, SPULLVMRecompiler.cpp (RPCS3 965f4f58): compile() clears the list of function names the ARM64 frame
 +    # pass has visited before each program, as the constructor already did once. A function compiled for the first
 +    # time by its compiler gets the same passes on the same IR; only a second compilation of the same name by the

@@ -1,11 +1,11 @@
 {
   "schema": 1,
   "marker": "REWINDBOX_CORE972",
-  "status": "folded into the canonical delta for RPCS3 Core 972 (delivered Core 610 canonical patch a63b9643 plus this patch: Core 612 to 971 records unchanged and Core 972 4-fix LiveDebug seg8 lot across 9 already-carried LF files, 0 new files, ABI 30/92 unchanged; compile only, nothing measured on a device)",
+  "status": "folded into the canonical delta for RPCS3 Core 972 (delivered Core 610 canonical patch a63b9643 plus this patch: Core 612 to 971 records unchanged and Core 972 4-fix LiveDebug seg8 lot across 10 already-carried LF files, 0 new files, ABI 30/92 unchanged; compile only, nothing measured on a device)",
   "upstream_commit": "22f1152783cef1f7e04af7b1c895173e28fd5b03",
   "base_canonical_patch_sha256": "a63b964354acb157f99fa9ba4787e18e19faf2473eb90b5710134bf9a88cdaaf",
   "patch": "build-utils/rpcs3/core972-delta.patch",
-  "patch_sha256": "fa9a4bf1a8f6bfe640e6376727fda3408d2b5bc1472ff0ac5ccacc05052ac073",
+  "patch_sha256": "cc6b142aaf7b4ac0bd3bc966d9efbaa25b3486a8817608ce75e12b30711bab2e",
   "abi_version": 30,
   "abi_version_changed": false,
   "exports_added": [
@@ -161,7 +161,7 @@
     "rpcs3/Emu/Audio/IOS/IOSAudioBackend.cpp": "d4c2e330148c796a3cd655a1907521f07292ddae5b005e88efd560810545df97",
     "rpcs3/Emu/CMakeLists.txt": "89b822c99adaa81022f812412a8cba6fa21a42e452ec817de2b4caf0fe519a19",
     "rpcs3/Emu/CPU/CPUThread.cpp": "bf8f4c443c7a8629241a948998a9758bf996eaa348a178f40a04b88ee4f66db4",
-    "rpcs3/Emu/CPU/JITCacheCompatibility.cmake": "e548f01afe67ab50a6a6f6706143037430242b01286f2d7444b90aebc178b837",
+    "rpcs3/Emu/CPU/JITCacheCompatibility.cmake": "6aba1af3e5402df1d042e9168da13c4020f32198af14d0fc77d160b38c5a892f",
     "rpcs3/Emu/Cell/Modules/cellAudio.cpp": "5b69e8072c2482cc8748035840519eb196a36d90397d2d9be47759a76d32a5f8",
     "rpcs3/Emu/Cell/Modules/cellAudio.h": "f48928fb43a66a831e8f6a469ed9516414dee099ce87bc06795b849a6f7ea0bc",
     "rpcs3/Emu/Cell/Modules/cellCamera.cpp": "c8beb44bfd3ab4b88c5b26df5f1d0cf0089c0485c4596820d5f947b77417d9da",
@@ -939,7 +939,7 @@
     "core969_gta5_framegen_tbdr_typeless_spu_residency": "REWINDBOX_CORE969_6AXES (22 already-carried LF files, 0 new files, 0 newly carried upstream files, ABI 30/92 unchanged): (A) scoped RSX writes ios_rsx_wrote_guest_memory + per-frame texture residency eviction & stale sweep in MTLTextureCache/MTLGSRender; (B) single-pass D32F_S8 <-> BGRA8/RGBA8 typeless render pass + reusable MTLStorageModePrivate GPU scratch buffer eliminating ring_texture_upload exhaustion on typeless/scaled depth transfers + unit tests & offline MSL emission; (C) TBDR read-only direct attachment sampling with cross-tile WAR guards, hardware MTLLoadActionClear via try_clear_as_load_op(), and batched prepare_rtts() DMA transfers; (D) 32-byte static zero push-constants for non-progblend single draws, split VS/FS table rebinds, and 1-entry DS MRU; (E) dynamic Mach-TID SPU P-core ranking moving hottest SPUs (e.g. SecondaryCellSpursKernel0) onto P-cores in IOSThermalGovernor955 / RPCS3IOSPerformance; (F) native Metal 4 Frame Generation enabled by default via experimental.metal_frame_gen (Automatic=ON on Metal 4 iOS 26+) using weak-loaded MTLFXFrameInterpolator + 1/4-res Rec.709 luma & 5x5 Lucas-Kanade optical flow with dt 12..110 ms, thermal < 2, overlay/pause/quit/background safety guards.",
     "core970_gta5_seg7_typeless_spu_wfe_archive_fg": "REWINDBOX_CORE970_5AXES (10 already-carried LF files, 0 new files, 0 newly carried upstream files, ABI 30/92 unchanged): (A) direct single-pass zero-scratch render transfers in MTLM4Shaders/MTLComputeTasks/MTLTypelessCopy for D32F_S8 <-> color (rgba8/bgra8/rg16f/rg16u/r32f/r16f/r16u/rg8/rgba16f) and color <-> color conversions matching bswap_u16_u32 / odd-safe 2B rules + expanded mtl_m4_unit_test bit-exact checks; (B) IOSThermalGovernor955 hybrid 2P+4E SPU P-core ranking with max_p_preferred_spus=4 (3 in tier 1, 2 in tier 2) and 1.15x incumbent hysteresis, p_share-gated promotion (p_share>=0.56 tier 2, >=0.44 tier 1) preventing E-core entrapment under fair headroom, and guarded relax_clpc above 27.5 FPS; (C) vm::writer_lock WFE park geometric Mach thread_switch yield backoff (mask 1/3/7/15) keeping instant cache-coherent wakeups; (D) texture_cache::is_stale_sweep_due() gating MTLGSRender::flip() bound_textures std::set allocation without modifying synchronous ZCULL sync_hint; (E) deterministic MTL4Archive pipeline keys (omit session-varying desc.label) and aligned MTLFXFrameInterpolatorDescriptor inputWidth/inputHeight == outputWidth/outputHeight dimensions.",
     "core971_gta5_seg8_nan_psoworkers_gov_opt561": "REWINDBOX_CORE971_4FIXES (7 already-carried LF files, 0 new files, 0 newly carried upstream files, ABI 30/92 unchanged): (1) MTLAPIApple::compile_library always uses MTLMathModeSafe (never MTLMathModeFast) so min/max/clamp/saturate never propagate NaN/Inf into HDR bloom targets (fixing GTA V Clip 7 16x16 black/yellow NaN blocks on Apple AGX) + MTLPipelineCache::archive_format_version bumped 1->2 + mtl_m5_unit_test updated + MTLDraw::snapshot_if_attachment drops ro_color direct attachment sampling so color feedback always snapshots; (2) MTLProgramBuffer increases async PSO compiler workers 2->4 with pthread_setname_np('MTL_Pipe_W') & QOS_CLASS_USER_INITIATED + MTLAPIApple capture_guard uses try_to_lock on g_serializer_capture_lock and switches non-blocking to g_twin_compiler when contended (fixing 162,900 skipped_program); (3) IOSThermalGovernor955 requires thermal_state >= 1 for proactive SPU E-core steering, eliminating nominal tier 0<->1 oscillation and 3x writer_park/W20-W45 E-core drops; (4) MTLQueries::ios_watched_submit_at_draw_end removes idle-GPU OPT561 early submits under native Metal 4 that caused 127-130 fallback_submits/5s splitting TBDR passes mid-frame.",
-    "core972_gta5_seg8_spu_ppu_texmemo_metal4": "REWINDBOX_CORE972_4FIXES (9 already-carried LF files, 0 new files, 0 newly carried upstream files, ABI 30/92 unchanged): (1) Split g_writer_range_set[64] from DMA g_range_lock_set[64], skip redundant phase_ranges_end CNTVCT_EL0 serialization when active_mask==0, and give PPU do_cell_atomic_128_store (__dcbz) a per-thread lazy range_lock slot via try_alloc_range_lock() so store128 no longer blocks on bits==0 -> umax; (2) Restore IOSPpuWaitFloor943 ceiling from 400 us to 200 us (floor_us=200, input_limit_us=200) so >=200 us RAGE syscall-141 waits are left untouched while <100 us polls still ramp 4x to 200 us; (3) Revalidate cross-epoch / revision-stale TEXMEMO660 entries in-place via cached buffered_section::sync() under the existing cache reader lock; (4) Route compile_library off g_capturing_compiler onto serializer-free g_twin_compiler across the 4 PSO workers, widen MTLFXFrameInterpolator dt ceiling 110->180 ms (delay cap 55->85 ms), and serialize MTL4CommandQueue submit/wait/signal sequences via mtl::queue_submit_guard."
+    "core972_gta5_seg8_spu_ppu_texmemo_metal4": "REWINDBOX_CORE972_4FIXES (10 already-carried LF files + SPUThread codegen alias in JITCacheCompatibility.cmake, 0 new files, 0 newly carried upstream files, ABI 30/92 unchanged): (1) Split g_writer_range_set[64] from DMA g_range_lock_set[64], skip redundant phase_ranges_end CNTVCT_EL0 serialization when active_mask==0, and give PPU do_cell_atomic_128_store (__dcbz) a per-thread lazy range_lock slot via try_alloc_range_lock() so store128 no longer blocks on bits==0 -> umax; (2) Restore IOSPpuWaitFloor943 ceiling from 400 us to 200 us (floor_us=200, input_limit_us=200) so >=200 us RAGE syscall-141 waits are left untouched while <100 us polls still ramp 4x to 200 us; (3) Revalidate cross-epoch / revision-stale TEXMEMO660 entries in-place via cached buffered_section::sync() under the existing cache reader lock; (4) Route compile_library off g_capturing_compiler onto serializer-free g_twin_compiler across the 4 PSO workers, widen MTLFXFrameInterpolator dt ceiling 110->180 ms (delay cap 55->85 ms), and serialize MTL4CommandQueue submit/wait/signal sequences via mtl::queue_submit_guard."
   },
   "behaviour": {
     "defaults": "Every title: SPIR-V pack, parallel PPU object check, link and finalize, object bytes released, the GDB listener unregistered, cryptography instructions; Assassin's Creed also gets the SPU object prefetch. Each setting has Enabled and Disabled",
@@ -1037,9 +1037,10 @@
   "iphone_validation_run": false,
   "increment_from_core971": {
     "patch": "build-utils/rpcs3/core972-from-971.patch",
-    "patch_sha256": "e8cdbb41885cb9d300da5b83961e56aac187ee8765294d3536a5b6ace30c6852",
-    "review": "Core 972 4-fix lot across 9 already-carried LF files (0 new files, 0 newly carried upstream files, ABI 30/92 unchanged, Rpcs3InternalBridgePlugin untouched): writer/DMA range array split + lazy PPU store128 slot, IOSPpuWaitFloor943 200 us ceiling, cross-epoch TEXMEMO660 buffered_section::sync() revalidation, and compile_library twin routing + FrameGen 180 ms + queue_submit_guard; nothing measured on device.",
+    "patch_sha256": "7fe2b2af67a48f2af784b4cad842ae11ff8edf0767785082b3215a6a0b17215d",
+    "review": "Core 972 4-fix lot across 10 already-carried LF files (0 new files, 0 newly carried upstream files, ABI 30/92 unchanged, Rpcs3InternalBridgePlugin untouched): writer/DMA range array split + lazy PPU store128 slot, IOSPpuWaitFloor943 200 us ceiling, cross-epoch TEXMEMO660 buffered_section::sync() revalidation, and compile_library twin routing + FrameGen 180 ms + queue_submit_guard; nothing measured on device.",
     "files_modified": [
+      "rpcs3/Emu/CPU/JITCacheCompatibility.cmake",
       "rpcs3/Emu/Cell/SPUThread.cpp",
       "rpcs3/Emu/Memory/vm.cpp",
       "rpcs3/Emu/Memory/vm_locking.h",
@@ -1051,6 +1052,7 @@
       "rpcs3/ios/IOSTextureLookupMemo.h"
     ],
     "files_after_sha256": {
+      "rpcs3/Emu/CPU/JITCacheCompatibility.cmake": "6aba1af3e5402df1d042e9168da13c4020f32198af14d0fc77d160b38c5a892f",
       "rpcs3/Emu/Cell/SPUThread.cpp": "e4c150f8922ed5fa1df90bd391b7e64f569e9795a89b4cce31ddf099f980a496",
       "rpcs3/Emu/Memory/vm.cpp": "355cc32cc1b7aab5edded44962dc18340fb2b1f8e9cc4b49aa00380e634187ab",
       "rpcs3/Emu/Memory/vm_locking.h": "348eddaa38f72f84983551346f9560b42023ee27decd745c9c43fc480b7df6ec",
