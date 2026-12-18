@@ -967,6 +967,79 @@ public:
         [ce endEncoding];
     }
 
+    struct ComputeDispatchItem {
+        const void* uniformData = nullptr;
+        size_t uniformBytes = 0;
+        uint32_t gridW = 0;
+        uint32_t gridH = 0;
+    };
+
+    // Single-encoder batched compute dispatch (1 encoder + 1 trailing barrier for all rects!)
+    void EncodeComputeDispatchBatch(id<MTLComputePipelineState> pso,
+                                    id<MTLTexture> t0,
+                                    id<MTLTexture> t1,
+                                    id<MTLTexture> t2,
+                                    const ComputeDispatchItem* items,
+                                    size_t count,
+                                    uint32_t tgW = 8u,
+                                    uint32_t tgH = 8u) {
+        if (!pso || !items || count == 0 || !EnsureFrameCommandBuffer()) return;
+        const MTLSize tg = MTLSizeMake(tgW, tgH, 1);
+
+        if (useMetal4_) {
+#if BEETLE_HAVE_MTL4_SDK
+            if (@available(iOS 26.0, *)) {
+                id<MTL4ComputeCommandEncoder> ce = [(id<MTL4CommandBuffer>)activeCb4_ computeCommandEncoder];
+                if (needConsumerBarrier_) {
+                    [ce barrierAfterQueueStages:MTLStageAll
+                                   beforeStages:MTLStageDispatch
+                              visibilityOptions:MTL4VisibilityOptionDevice];
+                    needConsumerBarrier_ = false;
+                }
+                id<MTL4ArgumentTable> ct = (id<MTL4ArgumentTable>)compArgTable_;
+                if (t0) [ct setTexture:t0.gpuResourceID atIndex:0];
+                if (t1) [ct setTexture:t1.gpuResourceID atIndex:1];
+                if (t2) [ct setTexture:t2.gpuResourceID atIndex:2];
+                [ce setArgumentTable:ct];
+                [ce setComputePipelineState:pso];
+                for (size_t i = 0; i < count; ++i) {
+                    const auto& it = items[i];
+                    if (it.gridW == 0 || it.gridH == 0) continue;
+                    if (it.uniformData && it.uniformBytes > 0) {
+                        [ct setAddress:AllocUniform(it.uniformData, it.uniformBytes) atIndex:0];
+                    }
+                    const MTLSize groups = MTLSizeMake((it.gridW + tgW - 1u) / tgW,
+                                                       (it.gridH + tgH - 1u) / tgH, 1);
+                    [ce dispatchThreadgroups:groups threadsPerThreadgroup:tg];
+                }
+                [ce barrierAfterStages:MTLStageDispatch
+                     beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                     visibilityOptions:MTL4VisibilityOptionDevice];
+                [ce endEncoding];
+                return;
+            }
+#endif
+            return;
+        }
+
+        id<MTLComputeCommandEncoder> ce = [activeCb3_ computeCommandEncoder];
+        [ce setComputePipelineState:pso];
+        if (t0) [ce setTexture:t0 atIndex:0];
+        if (t1) [ce setTexture:t1 atIndex:1];
+        if (t2) [ce setTexture:t2 atIndex:2];
+        for (size_t i = 0; i < count; ++i) {
+            const auto& it = items[i];
+            if (it.gridW == 0 || it.gridH == 0) continue;
+            if (it.uniformData && it.uniformBytes > 0) {
+                [ce setBytes:it.uniformData length:it.uniformBytes atIndex:0];
+            }
+            const MTLSize groups = MTLSizeMake((it.gridW + tgW - 1u) / tgW,
+                                               (it.gridH + tgH - 1u) / tgH, 1);
+            [ce dispatchThreadgroups:groups threadsPerThreadgroup:tg];
+        }
+        [ce endEncoding];
+    }
+
     void EncodeFullscreenPass(id<MTLRenderPipelineState> pso,
                               id<MTLTexture> dst,
                               MTLLoadAction loadAction,

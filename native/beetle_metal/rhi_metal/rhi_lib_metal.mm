@@ -444,6 +444,8 @@ struct MetalDrawBatch {
     uint32_t vertexCount = 0;
     uint32_t primitiveType = 0; // 0=Triangle, 1=Line
     uint16_t clipX0 = 0, clipY0 = 0, clipX1 = 1023, clipY1 = 511;
+    uint16_t boundX0 = 0, boundY0 = 0, boundX1 = 1023, boundY1 = 511;
+    bool hasTightBounds = false;
     uint32_t psoKey = 0;        // Function constant bitmask
     uint8_t fragPath = kFragProgrammable;
     uint8_t texFilter = 0;
@@ -1305,8 +1307,6 @@ static void SyncTextureTrackerOnEmuThread(bool reloadFromDisk) {
 
 // Forward declarations
 static void EncodeBatchesToCommandBuffer(bool isEndOfFrame);
-static void ResolveSurfaceRectToVram16(int surfIdx,
-                                       uint32_t ix, uint32_t iy, uint32_t iw, uint32_t ih);
 static void ResolveDirtyBlocksOfSurface(int surfIdx, const BlockMask& reqMask);
 static void ResolveHiResToVram16(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool syncCpu,
                                  MetalSyncReason reason = MetalSyncReason::CpuReadback,
@@ -2639,23 +2639,42 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
         activeHasDepth = false;
     };
 
+    // Determine per-surface whether this pass actually needs a 32-bit PGXP depth buffer.
+    // Pure 2D passes use monotonically decreasing painterZ (LessEqual always passes), so
+    // omitting Depth32Float cuts Apple TBDR tile memory by 3x (2 B/px vs 6 B/px), skips
+    // 14.7M depth clears/writes per pass, and lets TBDR skip untouched tiles on strip passes!
+    const bool wantDepth = (gMtl.cfg.pgxp_depth_buffer != 0);
+    bool surfNeedsDepth[kMaxSurfaces] = {};
+    if (wantDepth) {
+        for (int i = 0; i < (int)kMaxSurfaces; ++i) {
+            const auto& s = gMtl.surfaces[i];
+            if (s.active && (s.passHasPgxpZ || (s.depthStoragePrivate && !s.pendingDepthClear))) {
+                surfNeedsDepth[i] = true;
+            }
+        }
+        for (const auto& b : gMtl.batches) {
+            if (b.surfaceIndex >= 0 && b.surfaceIndex < (int)kMaxSurfaces && b.hasPgxpZ) {
+                surfNeedsDepth[b.surfaceIndex] = true;
+            }
+        }
+    }
+
     for (const auto& b : gMtl.batches) {
         if (b.surfaceIndex < 0 || b.surfaceIndex >= (int)kMaxSurfaces) continue;
         MetalVramSurface& surf = gMtl.surfaces[b.surfaceIndex];
         if (!surf.colorTex) continue;
-        const bool wantDepth = (gMtl.cfg.pgxp_depth_buffer != 0);
-        const bool needPersistentDepth = wantDepth && !isEndOfFrame && !gMtl.disp24bpp &&
-                                         (surf.passHasPgxpZ || b.hasPgxpZ);
+        const bool passWantsDepth = surfNeedsDepth[b.surfaceIndex];
+        const bool needPersistentDepth = passWantsDepth && !isEndOfFrame && !gMtl.disp24bpp;
         if (needPersistentDepth) {
             surf.lastDepthSplitFrame = gMtl.frameCounter;
             if (!surf.depthStoragePrivate) {
                 // Mid-frame pass split with active 3D PGXP Z-buffer: promote depth to Private storage so Z survives!
                 EnsureDepthTexture(surf, true);
             }
-        } else if (wantDepth && !surf.depthTex) {
+        } else if (passWantsDepth && !surf.depthTex) {
             EnsureDepthTexture(surf, false);
         }
-        const bool surfHasDepth = (wantDepth && surf.depthTex != nil);
+        const bool surfHasDepth = (passWantsDepth && surf.depthTex != nil);
 
         if (activeSurface != b.surfaceIndex || activeHasDepth != surfHasDepth || (!enc4 && !enc3)) {
             closeEncoder();
@@ -2773,13 +2792,18 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
             hasBoundPsoKey = true;
         }
 
-        // Exact PS1 Draw Area Scissor mapped into high-res surface pixels
+        // Exact PS1 Draw Area Scissor (tightened conservatively to batch geometry when widescreen is off
+        // so Apple TBDR skips untouched 32x32 tiles on narrow strip/mosaic Load+Store passes)
+        const uint16_t scX0 = b.hasTightBounds ? b.boundX0 : b.clipX0;
+        const uint16_t scY0 = b.hasTightBounds ? b.boundY0 : b.clipY0;
+        const uint16_t scX1 = b.hasTightBounds ? b.boundX1 : b.clipX1;
+        const uint16_t scY1 = b.hasTightBounds ? b.boundY1 : b.clipY1;
         const float sx = float(surf.texW) / float(surf.vramW);
         const float sy = float(surf.texH) / float(surf.vramH);
-        const int rx0 = std::max(0, int(std::floor((float(b.clipX0) - float(surf.vramX)) * sx)));
-        const int ry0 = std::max(0, int(std::floor((float(b.clipY0) - float(surf.vramY)) * sy)));
-        const int rx1 = std::min((int)surf.texW, int(std::ceil((float(b.clipX1 + 1) - float(surf.vramX)) * sx)));
-        const int ry1 = std::min((int)surf.texH, int(std::ceil((float(b.clipY1 + 1) - float(surf.vramY)) * sy)));
+        const int rx0 = std::max(0, int(std::floor((float(scX0) - float(surf.vramX)) * sx)));
+        const int ry0 = std::max(0, int(std::floor((float(scY0) - float(surf.vramY)) * sy)));
+        const int rx1 = std::min((int)surf.texW, int(std::ceil((float(scX1 + 1) - float(surf.vramX)) * sx)));
+        const int ry1 = std::min((int)surf.texH, int(std::ceil((float(scY1 + 1) - float(surf.vramY)) * sy)));
         if (rx1 <= rx0 || ry1 <= ry0) continue;
 
         MTLScissorRect sc{ (NSUInteger)rx0, (NSUInteger)ry0, (NSUInteger)(rx1 - rx0), (NSUInteger)(ry1 - ry0) };
@@ -2876,21 +2900,8 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
 // Multi-Surface Provenance-Ordered Async Resolve High-Res -> Private R16Uint VRAM
 // ============================================================================
 
-static void ResolveSurfaceRectToVram16(int surfIdx,
-                                       uint32_t ix, uint32_t iy, uint32_t iw, uint32_t ih) {
-    if (surfIdx < 0 || surfIdx >= (int)kMaxSurfaces || !iw || !ih) return;
-    MetalVramSurface& s = gMtl.surfaces[surfIdx];
-    if (!gMtl.resolveToVram16Pso || !s.colorTex || !gMtl.vram16Tex) return;
-
-    PSXVramOpParams p{};
-    p.src_rect = { ix, iy, iw, ih };
-    p.surface_rect = { float(s.vramX), float(s.vramY), float(s.vramW), float(s.vramH) };
-    p.flags = { (s.format == MTLPixelFormatA1BGR5Unorm) ? (1u << 8) : 0u, 0u, 0u, 0u };
-
-    gMtl.rt.EncodeComputeDispatch(
-        gMtl.resolveToVram16Pso, s.colorTex, gMtl.vram16Tex, nil,
-        &p, sizeof(p), nil, iw, ih);
-
+static void ClearResolvedSurfaceRectMetadata(MetalVramSurface& s,
+                                             uint32_t ix, uint32_t iy, uint32_t iw, uint32_t ih) {
     // Clear every 16x16 block where [ix..ix+iw, iy..iy+ih] covers 100% of surface s's pixels
     // (handles unaligned surface edges like 512x216 cleanly without leaving phantom dirty bits!).
     const uint32_t x1 = std::min(kVramW, ix + iw);
@@ -2917,12 +2928,11 @@ static void ResolveSurfaceRectToVram16(int surfIdx,
 }
 
 // Resolve ONLY blocks that are BOTH dirty on surfIdx AND set in reqMask, merging contiguous
-// runs into minimal rectangles so every resolved block is guaranteed cleared (no re-resolve loop!)
-// while non-dirty neighboring blocks are never overwritten.
+// runs into minimal rectangles and dispatching ALL rects in ONE compute encoder + ONE barrier!
 static void ResolveDirtyBlocksOfSurface(int surfIdx, const BlockMask& reqMask) {
     if (surfIdx < 0 || surfIdx >= (int)kMaxSurfaces) return;
     MetalVramSurface& s = gMtl.surfaces[surfIdx];
-    if (!s.active || !s.colorTex) return;
+    if (!s.active || !s.colorTex || !gMtl.resolveToVram16Pso || !gMtl.vram16Tex) return;
 
     const uint32_t activeRows = s.dirtyBlocks.nonZeroRows & reqMask.nonZeroRows;
     if (!activeRows) return;
@@ -2941,6 +2951,19 @@ static void ResolveDirtyBlocksOfSurface(int surfIdx, const BlockMask& reqMask) {
             rows[by] = s.dirtyBlocks.row[by] & reqMask.row[by] & surfColMask;
         }
     }
+
+    static constexpr size_t kMaxBatchRects = 64u;
+    PSXVramOpParams paramsBuf[kMaxBatchRects];
+    BeetleMetal::MetalRuntime::ComputeDispatchItem items[kMaxBatchRects];
+    size_t nItems = 0u;
+    const uint32_t fmtFlag = (s.format == MTLPixelFormatA1BGR5Unorm) ? (1u << 8) : 0u;
+
+    auto flushBatch = [&]() {
+        if (nItems == 0u) return;
+        gMtl.rt.EncodeComputeDispatchBatch(
+            gMtl.resolveToVram16Pso, s.colorTex, gMtl.vram16Tex, nil, items, nItems);
+        nItems = 0u;
+    };
 
     for (uint32_t by = sBy0; by < sBy1; ++by) {
         while (rows[by]) {
@@ -2961,10 +2984,23 @@ static void ResolveDirtyBlocksOfSurface(int surfIdx, const BlockMask& reqMask) {
             const uint32_t rx1 = std::min(sX1, (bx0 + runLen) << 4);
             const uint32_t ry1 = std::min(sY1, byEnd << 4);
             if (rx1 > rx0 && ry1 > ry0) {
-                ResolveSurfaceRectToVram16(surfIdx, rx0, ry0, rx1 - rx0, ry1 - ry0);
+                const uint32_t rw = rx1 - rx0;
+                const uint32_t rh = ry1 - ry0;
+                if (nItems >= kMaxBatchRects) {
+                    flushBatch();
+                }
+                auto& p = paramsBuf[nItems];
+                p = PSXVramOpParams{};
+                p.src_rect = { rx0, ry0, rw, rh };
+                p.surface_rect = { float(s.vramX), float(s.vramY), float(s.vramW), float(s.vramH) };
+                p.flags = { fmtFlag, 0u, 0u, 0u };
+                items[nItems] = { &p, sizeof(p), rw, rh };
+                nItems++;
+                ClearResolvedSurfaceRectMetadata(s, rx0, ry0, rw, rh);
             }
         }
     }
+    flushBatch();
 }
 
 static bool AnySurfaceDirtyInRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
@@ -3545,7 +3581,7 @@ static void AppendPrimitive(
         pMaxY = std::max(pMaxY, dst[i].pos.y);
         if (usePgxpZ && std::isfinite(dst[i].pos.w) && dst[i].pos.w > 0.0001f && dst[i].pos.w < 1e7f) {
             dst[i].pos.z = std::clamp(dst[i].pos.w / 65536.0f, 0.0001f, 0.9999f);
-            if (!isVramUpload && !isSprite && dst[i].pos.w > 1.0001f) {
+            if (!isVramUpload && !isSprite && std::fabs(dst[i].pos.w - 1.0f) > 0.001f) {
                 batchHasPgxpZ = true;
             }
         } else {
@@ -3583,6 +3619,20 @@ static void AppendPrimitive(
         }
     }
 
+    // Conservative per-batch scissor bounds (±1 PS1 pixel padding) for Apple TBDR tile skipping
+    const bool canTighten = (gMtl.cfg.widescreen_hack == 0 && !isVramUpload && pMaxX >= pMinX && pMaxY >= pMinY);
+    uint16_t bx0 = gMtl.clipX0, by0 = gMtl.clipY0, bx1 = gMtl.clipX1, by1 = gMtl.clipY1;
+    if (canTighten) {
+        const int tx0 = std::clamp<int>(int(std::floor(pMinX)) - 1, int(gMtl.clipX0), int(gMtl.clipX1));
+        const int ty0 = std::clamp<int>(int(std::floor(pMinY)) - 1, int(gMtl.clipY0), int(gMtl.clipY1));
+        const int tx1 = std::clamp<int>(int(std::ceil(pMaxX)) + 1, tx0, int(gMtl.clipX1));
+        const int ty1 = std::clamp<int>(int(std::ceil(pMaxY)) + 1, ty0, int(gMtl.clipY1));
+        bx0 = uint16_t(tx0);
+        by0 = uint16_t(ty0);
+        bx1 = uint16_t(tx1);
+        by1 = uint16_t(ty1);
+    }
+
     // Coalesce consecutive compatible batches to slash draw calls on Apple Silicon!
     bool merged = false;
     if (!gMtl.batches.empty() && !hdImg) {
@@ -3603,6 +3653,14 @@ static void AppendPrimitive(
             std::memcmp(&prev.uniforms, &u, sizeof(u)) == 0) {
             prev.vertexCount += vcount;
             prev.hasPgxpZ = prev.hasPgxpZ || batchHasPgxpZ;
+            if (prev.hasTightBounds && canTighten) {
+                prev.boundX0 = std::min(prev.boundX0, bx0);
+                prev.boundY0 = std::min(prev.boundY0, by0);
+                prev.boundX1 = std::max(prev.boundX1, bx1);
+                prev.boundY1 = std::max(prev.boundY1, by1);
+            } else {
+                prev.hasTightBounds = false;
+            }
             merged = true;
         }
     }
@@ -3616,6 +3674,11 @@ static void AppendPrimitive(
         batch.clipY0 = gMtl.clipY0;
         batch.clipX1 = gMtl.clipX1;
         batch.clipY1 = gMtl.clipY1;
+        batch.boundX0 = bx0;
+        batch.boundY0 = by0;
+        batch.boundX1 = bx1;
+        batch.boundY1 = by1;
+        batch.hasTightBounds = canTighten;
         batch.psoKey = psoKey;
         batch.fragPath = fragPath;
         batch.texFilter = effFilter;
