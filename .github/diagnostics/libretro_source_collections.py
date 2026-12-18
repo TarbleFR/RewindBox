@@ -1131,6 +1131,30 @@ COLLECTIONS = {
                       name='LibretroCores-ba87642d500e05b5eef34c34b29569355af0cb05', bytes=56702664,
                       sha256='9055f9f1cf4629259301724f256c4b2f6e235439daee3ba1fe54ec5566f7cfec',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw', 'mupen64plus_next', 'ppsspp')),
+    # DeSmuME direct optimization lot from IPA 946 LiveDebug segment 1 (Mario Kart DS & Animal Crossing - Wild World
+    # 10x 2560x1920, native/desmume at 89812fffb70fbc8c095fc63baafd97ac5f45bf92, patch 50e432bd..., 6 commits
+    # be0a4933e..89812fffb) + all 5 other source-built cores preserved byte-identical to 17065661367 (azahar
+    # 806cc3ad..., mednafen_psx 0cd5cd95..., mednafen_psx_hw 65b6e630..., mupen64plus_next 3caacc43..., ppsspp
+    # 55988316...): batches SNDRetroFetchSamples per-scanline audio callbacks (~15,780/s -> ~60/s) into one
+    # audio_batch_cb per frame (libretro.cpp); extends NEON RbCompose3DLineNEON and RbLine3DRecord to horizontal 3D
+    # offset hofs != 0 (fixing the 44 FPS / engAd=13.37 ms scalar fallback on Mario Kart DS kart select), adds
+    # per-line uniform window test & windowed RbLine3DRecord reuse, and skips dead dstLayerID writes when
+    # !dstAnyBlendEnable or no layer follows 3D (GPU.cpp); streamlines NEON BGR555->RGB565 (6-op 4x-unrolled
+    # shift-and-insert, 65536/65536 bit-exact) and avoids redundant expanded[] copy on changed lines in
+    # SwapScreenNative (libretro.cpp); accelerates rb_cached.cpp with 256 KiB slab allocator, precomputed folded
+    # sequential fetch cycles, split ARM/Thumb loops, and inline cycle-exact ARM/Thumb ALU & branch fast paths;
+    # optimizes 3D SoftRasterizer (rasterize.{h,cpp}) with immediate NEON shifts, branchless parallel gather,
+    # post-depth-rejection attr/color loads, SoftRasterizerTexture::IsAllOpaque() opaque MODULATE fast path,
+    # O(1) ClearSliceIfPending + 64-byte NEON ClearUsingValues_Execute, and lazy depth/color loads in
+    # _RbPostProcessLine4; 0 compiler errors and 0 warnings on modified lines in desmume-build.log;
+    # desmume_libretro (37db10e4..., 5 135 832 B, LC_UUID 31A3BB98-06F0-36D3-9450-C2E51D6DA8B6, arm64, iOS 14.0.0,
+    # 26/26 exports incl. _rewindbox_libretro_jit_install, 18/18 expectedStrings, 0 forbiddenImports, +0/-0
+    # undefined symbols vs 17065661367); compared member by member with 17065661367, 248/251 files are byte for
+    # byte identical (only desmume_libretro, identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ).
+    17237366574: dict(run=50317076668, source='89812fffb70fbc8c095fc63baafd97ac5f45bf92',
+                      name='LibretroCores-89812fffb70fbc8c095fc63baafd97ac5f45bf92', bytes=56739065,
+                      sha256='f220b163f5f73f9b8ed0d34528102cc3a066c1d94454cf1f6712290fdee823ef',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw', 'mupen64plus_next', 'ppsspp')),
 }
 
 
