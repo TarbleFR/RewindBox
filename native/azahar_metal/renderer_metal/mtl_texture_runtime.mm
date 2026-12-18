@@ -247,6 +247,7 @@ TextureRuntime::~TextureRuntime() {
     renderpass_cache.RegisterOnEndRendering({});
     FlushDeferredDepthCopies();
     Finish();
+    ClearPipelinedD24S8Probes();
     for (Surface* s : live_surfaces) {
         if (s) {
             s->registered_in_runtime = false;
@@ -366,6 +367,93 @@ void TextureRuntime::LearnDirectD24S8Readback(PAddr addr, const Common::Rectangl
                                        learned_direct_d24s8_readbacks.size()] = entry;
         ++learned_direct_d24s8_next;
     }
+}
+
+bool TextureRuntime::CanPipelineD24S8Probe(const Surface& surf) const noexcept {
+    return pre_stage_buffer != nil && pre_stage_mapped != nullptr && !surf.IsCustom() &&
+           surf.levels == 1 && surf.texture_type == TextureType::Texture2D &&
+           surf.pixel_format == PixelFormat::D24S8 && surf.sample_count == 1 &&
+           surf.populated_by_copy && surf.width >= 1 && surf.height >= 1 &&
+           surf.width <= PIPELINED_PROBE_MAX_DIM && surf.height <= PIPELINED_PROBE_MAX_DIM &&
+           static_cast<u64>(surf.width) * static_cast<u64>(surf.height) * 4ULL <=
+               PIPELINED_PROBE_MAX_BYTES;
+}
+
+TextureRuntime::PipelinedD24S8Probe* TextureRuntime::FindPipelinedD24S8Probe(
+    PAddr addr, u32 width, u32 height) noexcept {
+    if (addr == 0) {
+        return nullptr;
+    }
+    for (u32 i = 0; i < pipelined_d24s8_count; ++i) {
+        auto& entry = pipelined_d24s8_probes[i];
+        if (entry.addr == addr && entry.width == width && entry.height == height) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+TextureRuntime::PipelinedD24S8Probe* TextureRuntime::UpsertPipelinedD24S8Probe(
+    PAddr addr, u32 width, u32 height) noexcept {
+    if (addr == 0 || width == 0 || height == 0 || width > PIPELINED_PROBE_MAX_DIM ||
+        height > PIPELINED_PROBE_MAX_DIM) {
+        return nullptr;
+    }
+    if (auto* existing = FindPipelinedD24S8Probe(addr, width, height)) {
+        return existing;
+    }
+    PipelinedD24S8Probe* slot = nullptr;
+    if (pipelined_d24s8_count < pipelined_d24s8_probes.size()) {
+        slot = &pipelined_d24s8_probes[pipelined_d24s8_count++];
+    } else {
+        slot = &pipelined_d24s8_probes[pipelined_d24s8_next % pipelined_d24s8_probes.size()];
+        ++pipelined_d24s8_next;
+    }
+    *slot = PipelinedD24S8Probe{};
+    slot->addr = addr;
+    slot->width = width;
+    slot->height = height;
+    slot->byte_size = width * height * 4u;
+    return slot;
+}
+
+void TextureRuntime::InvalidatePipelinedD24S8Probe(PAddr addr) noexcept {
+    if (addr == 0) {
+        return;
+    }
+    for (u32 i = 0; i < pipelined_d24s8_count; ++i) {
+        auto& entry = pipelined_d24s8_probes[i];
+        if (entry.addr == addr) {
+            entry.has_last_bytes = false;
+            entry.pending_state.reset();
+        }
+    }
+}
+
+void TextureRuntime::ClearPipelinedD24S8Probes() noexcept {
+    for (u32 i = 0; i < pipelined_d24s8_count; ++i) {
+        pipelined_d24s8_probes[i] = PipelinedD24S8Probe{};
+    }
+    pipelined_d24s8_count = 0;
+    pipelined_d24s8_next = 0;
+}
+
+bool TextureRuntime::HarvestPreStagedToBytes(const PreStagedDepth& state, u8* dst,
+                                             u32 dst_size) const noexcept {
+    if (!state.valid || pre_stage_mapped == nullptr || !dst || state.byte_size == 0 ||
+        state.slot >= PRE_STAGE_SLOTS || state.byte_size > PRE_STAGE_SLOT_SIZE ||
+        dst_size < state.byte_size) {
+        return false;
+    }
+    const u8* base_src = pre_stage_mapped + static_cast<std::size_t>(state.slot) * PRE_STAGE_SLOT_SIZE;
+    std::memcpy(dst, base_src, state.byte_size);
+    if (state.patch_virtual_stencil) {
+        const std::size_t words = static_cast<std::size_t>(state.byte_size) / sizeof(u32);
+        for (std::size_t i = 0; i < words; ++i) {
+            dst[i * 4u] = state.virtual_stencil_val;
+        }
+    }
+    return true;
 }
 
 std::optional<u32> TextureRuntime::AcquirePreStageSlot(
@@ -849,6 +937,7 @@ u64 TextureRuntime::GetResourceFreeTick() {
 
 void TextureRuntime::Finish() {
     FlushDeferredDepthCopies();
+    ClearPipelinedD24S8Probes();
     scheduler.Finish();
     ReleaseRetired();
     instance.CommitResidencyIfNeeded();
@@ -1013,6 +1102,7 @@ bool TextureRuntime::NeedsConversion(const Surface& surface) const {
 
 bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClear& clear) {
     surface.last_used_frame = current_frame;
+    InvalidatePipelinedD24S8Probe(surface.addr);
     surface.ClearPreStagedDepth();
     surface.populated_by_copy = false;
 
@@ -1179,7 +1269,9 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
                         dest.stencil_virtual = false;
                     }
                     const bool want_pre_stage =
-                        CanPreStageD24S8(dest) && FindLearnedD24S8(dest.addr) != nullptr;
+                        CanPreStageD24S8(dest) &&
+                        (FindLearnedD24S8(dest.addr) != nullptr ||
+                         FindPipelinedD24S8Probe(dest.addr, dest.width, dest.height) != nullptr);
                     if (want_pre_stage) {
                         dest.pre_staged_depth = std::make_shared<PreStagedDepth>();
                     }
@@ -1359,7 +1451,9 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
         dest.texture_type == TextureType::Texture2D && dest.sample_count == 1) {
         if (whole_dest) {
             dest.populated_by_copy = true;
-            if (CanPreStageD24S8(dest) && FindLearnedD24S8(dest.addr) != nullptr) {
+            if (CanPreStageD24S8(dest) &&
+                (FindLearnedD24S8(dest.addr) != nullptr ||
+                 FindPipelinedD24S8Probe(dest.addr, dest.width, dest.height) != nullptr)) {
                 auto state = std::make_shared<PreStagedDepth>();
                 if (auto slot = AcquirePreStageSlot(dest.width, dest.height, state)) {
                     const bool early_flush = RecordPreStageDepth(*slot, dest, state);
@@ -1931,7 +2025,11 @@ void Surface::ClearPreStagedDepth() noexcept {
         if (pre_staged_depth->valid && pre_staged_depth->tick > last_pre_stage_tick) {
             last_pre_stage_tick = pre_staged_depth->tick;
         }
-        pre_staged_depth->valid = false;
+        // Only invalidate when no PipelinedD24S8Probe still holds this frame N-1 state across
+        // frame N's CopyTextures().
+        if (pre_staged_depth.use_count() == 1) {
+            pre_staged_depth->valid = false;
+        }
         pre_staged_depth.reset();
     }
 }
@@ -2342,6 +2440,7 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
     }
 
     runtime.FlushDeferredDepthCopiesForTexture(Texture());
+    runtime.InvalidatePipelinedD24S8Probe(addr);
     ClearPreStagedDepth();
     populated_by_copy = false;
     stencil_virtual = false;
@@ -2617,6 +2716,83 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
         return;
     }
 
+    const auto& drect = download.texture_rect;
+    const u32 drw = (drect.right > drect.left) ? drect.GetWidth() : 0u;
+    const u32 drh = (drect.top > drect.bottom) ? drect.GetHeight() : 0u;
+    const u32 copy_bytes = drw * drh * 4u;
+
+    const auto copy_bytes_rect_to_staging = [&](const u8* src_base) {
+        if (drect.left == 0 && drect.bottom == 0 && drect.right == width && drect.top == height) {
+            std::memcpy(staging.mapped.data(), src_base, copy_bytes);
+        } else {
+            const std::size_t row_bytes = static_cast<std::size_t>(drw) * 4u;
+            const std::size_t src_stride = static_cast<std::size_t>(width) * 4u;
+            for (u32 y = 0; y < drh; ++y) {
+                const u8* src_row = src_base +
+                                    static_cast<std::size_t>(drect.bottom + y) * src_stride +
+                                    static_cast<std::size_t>(drect.left) * 4u;
+                std::memcpy(staging.mapped.data() + static_cast<std::size_t>(y) * row_bytes,
+                            src_row, row_bytes);
+            }
+        }
+    };
+
+    // 1-frame pipelined readback for small continuous D24S8 probes (e.g. MK7 sun occlusion):
+    // serve frame N from the harvested frame N-1 probe BEFORE FlushDeferredDepthCopiesForTexture(),
+    // avoiding both mid-pass TBDR pass splitting and synchronous GPU waits.
+    if (pixel_format == PixelFormat::D24S8 && !has_pending_clear && download.texture_level == 0 &&
+        drect.right > drect.left && drect.top > drect.bottom && drect.right <= width &&
+        drect.top <= height && staging.size >= copy_bytes && runtime.CanPipelineD24S8Probe(*this)) {
+        if (auto* probe = runtime.FindPipelinedD24S8Probe(addr, width, height);
+            probe != nullptr && probe->has_last_bytes &&
+            runtime.current_frame >= probe->last_download_frame &&
+            (runtime.current_frame - probe->last_download_frame) <=
+                TextureRuntime::PIPELINED_PROBE_MAX_FRAME_GAP) {
+            if (pre_staged_depth && pre_staged_depth->valid &&
+                pre_staged_depth->width == width && pre_staged_depth->height == height &&
+                pre_staged_depth->byte_size == width * height * 4u &&
+                scheduler.IsFree(pre_staged_depth->tick) &&
+                runtime.HarvestPreStagedToBytes(*pre_staged_depth, probe->last_bytes.data(),
+                                                static_cast<u32>(probe->last_bytes.size()))) {
+                pre_staged_depth->consumed = true;
+                probe->pending_state.reset();
+                copy_bytes_rect_to_staging(probe->last_bytes.data());
+                probe->last_download_frame = runtime.current_frame;
+                runtime.download_buffer.Commit(staging.size);
+                return;
+            }
+            if (pre_staged_depth != nullptr) {
+                bool can_serve = true;
+                if (probe->pending_state && probe->pending_state != pre_staged_depth) {
+                    auto prev = probe->pending_state;
+                    if (prev->valid && prev->tick < scheduler.CurrentTick() &&
+                        prev->byte_size == probe->byte_size) {
+                        scheduler.Wait(prev->tick);
+                        if (runtime.HarvestPreStagedToBytes(
+                                *prev, probe->last_bytes.data(),
+                                static_cast<u32>(probe->last_bytes.size()))) {
+                            prev->consumed = true;
+                            probe->pending_state.reset();
+                        } else {
+                            probe->pending_state.reset();
+                            can_serve = false;
+                        }
+                    } else {
+                        probe->pending_state.reset();
+                        can_serve = false;
+                    }
+                }
+                if (can_serve) {
+                    copy_bytes_rect_to_staging(probe->last_bytes.data());
+                    probe->pending_state = pre_staged_depth;
+                    probe->last_download_frame = runtime.current_frame;
+                    runtime.download_buffer.Commit(staging.size);
+                    return;
+                }
+            }
+        }
+    }
+
     if (pixel_format == PixelFormat::D24S8) {
         runtime.FlushDeferredDepthCopiesForTexture(Texture());
         if (!has_pending_clear) {
@@ -2677,10 +2853,6 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
     }
 
     // Series 13 fast path: learned pre-staged small D24S8 readback (e.g. MK7 sun occlusion).
-    const auto& drect = download.texture_rect;
-    const u32 drw = drect.GetWidth();
-    const u32 drh = drect.GetHeight();
-    const u32 copy_bytes = drw * drh * 4u;
     if (pixel_format == PixelFormat::D24S8 && pre_staged_depth && pre_staged_depth->valid &&
         download.texture_level == 0 && drect.right > drect.left && drect.top > drect.bottom &&
         drect.left >= pre_staged_depth->rect.left &&
@@ -2731,6 +2903,18 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
             }
         }
         state->consumed = true;
+        if (runtime.CanPipelineD24S8Probe(*this) && download.texture_level == 0 && drect.left == 0 &&
+            drect.bottom == 0 && drect.right == width && drect.top == height &&
+            copy_bytes <= TextureRuntime::PIPELINED_PROBE_MAX_BYTES &&
+            staging.mapped.size() >= copy_bytes) {
+            if (auto* probe = runtime.UpsertPipelinedD24S8Probe(addr, width, height)) {
+                std::memcpy(probe->last_bytes.data(), staging.mapped.data(), copy_bytes);
+                probe->byte_size = copy_bytes;
+                probe->has_last_bytes = true;
+                probe->last_download_frame = runtime.current_frame;
+                probe->pending_state.reset();
+            }
+        }
         return;
     }
 
@@ -2748,6 +2932,19 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
             const std::size_t words = staging.mapped.size() / sizeof(u32);
             for (std::size_t i = 0; i < words; ++i) {
                 dst[i * 4] = virtual_stencil_val;
+            }
+        }
+        if (encoded && pixel_format == PixelFormat::D24S8 &&
+            runtime.CanPipelineD24S8Probe(*this) && download.texture_level == 0 && drect.left == 0 &&
+            drect.bottom == 0 && drect.right == width && drect.top == height &&
+            copy_bytes <= TextureRuntime::PIPELINED_PROBE_MAX_BYTES &&
+            staging.mapped.size() >= copy_bytes) {
+            if (auto* probe = runtime.UpsertPipelinedD24S8Probe(addr, width, height)) {
+                std::memcpy(probe->last_bytes.data(), staging.mapped.data(), copy_bytes);
+                probe->byte_size = copy_bytes;
+                probe->has_last_bytes = true;
+                probe->last_download_frame = runtime.current_frame;
+                probe->pending_state.reset();
             }
         }
     });

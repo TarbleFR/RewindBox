@@ -140,6 +140,10 @@ public:
 
     static constexpr u32 PRE_STAGE_SLOTS = 8;
     static constexpr u32 PRE_STAGE_SLOT_SIZE = 32768;
+    static constexpr u32 PIPELINED_PROBE_MAX_DIM = 16;
+    static constexpr u32 PIPELINED_PROBE_MAX_BYTES =
+        PIPELINED_PROBE_MAX_DIM * PIPELINED_PROBE_MAX_DIM * 4u;
+    static constexpr u64 PIPELINED_PROBE_MAX_FRAME_GAP = 3;
 
     [[nodiscard]] bool CanPreStageD24S8(const Surface& dest) const noexcept;
     [[nodiscard]] bool CanPreStageD24S8Rect(const Surface& surf,
@@ -147,6 +151,7 @@ public:
     void LearnD24S8Readback(PAddr addr, bool needs_early_flush) noexcept;
     void LearnDirectD24S8Readback(PAddr addr, const Common::Rectangle<u32>& rect,
                                   bool needs_early_flush) noexcept;
+    void ClearPipelinedD24S8Probes() noexcept;
 
     [[nodiscard]] bool HasPendingDeferredDepthCopy() const noexcept {
         return !pending_depth_copies.empty();
@@ -224,8 +229,27 @@ private:
         bool needs_early_flush{false};
     };
 
+    struct PipelinedD24S8Probe {
+        PAddr addr{0};
+        u32 width{0};
+        u32 height{0};
+        u64 last_download_frame{0};
+        u32 byte_size{0};
+        bool has_last_bytes{false};
+        std::array<u8, PIPELINED_PROBE_MAX_BYTES> last_bytes{};
+        std::shared_ptr<PreStagedDepth> pending_state{};
+    };
+
     [[nodiscard]] LearnedD24S8Readback* FindLearnedD24S8(PAddr addr) noexcept;
     [[nodiscard]] LearnedDirectD24S8Readback* FindLearnedDirectD24S8(PAddr addr) noexcept;
+    [[nodiscard]] bool CanPipelineD24S8Probe(const Surface& surf) const noexcept;
+    [[nodiscard]] PipelinedD24S8Probe* FindPipelinedD24S8Probe(PAddr addr, u32 width,
+                                                               u32 height) noexcept;
+    [[nodiscard]] PipelinedD24S8Probe* UpsertPipelinedD24S8Probe(PAddr addr, u32 width,
+                                                                 u32 height) noexcept;
+    void InvalidatePipelinedD24S8Probe(PAddr addr) noexcept;
+    bool HarvestPreStagedToBytes(const PreStagedDepth& state, u8* dst,
+                                 u32 dst_size) const noexcept;
     u64 KnownCompletedTick();
     [[nodiscard]] std::optional<u32> AcquirePreStageSlot(
         u32 width, u32 height, const std::shared_ptr<PreStagedDepth>& state) noexcept;
@@ -265,6 +289,9 @@ private:
     std::array<LearnedDirectD24S8Readback, 16> learned_direct_d24s8_readbacks{};
     u32 learned_direct_d24s8_count{0};
     u32 learned_direct_d24s8_next{0};
+    std::array<PipelinedD24S8Probe, 16> pipelined_d24s8_probes{};
+    u32 pipelined_d24s8_count{0};
+    u32 pipelined_d24s8_next{0};
     std::unordered_set<u64> storage_hints;
     std::unordered_map<u64, u64> persistent_depth_cooldowns;
     std::unordered_set<Surface*> live_surfaces;

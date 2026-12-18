@@ -1722,6 +1722,7 @@ void RasterizerMetal::ResetBoundTexturesToNull() {
 
 void RasterizerMetal::ClearAll(bool flush) {
     res_cache.ClearAll(flush);
+    runtime.ClearPipelinedD24S8Probes();
     ResetBoundTexturesToNull();
 }
 
