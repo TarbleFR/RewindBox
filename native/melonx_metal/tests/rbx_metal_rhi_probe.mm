@@ -4705,6 +4705,143 @@ int main() {
         rbx_metal_buffer_destroy(dev, burstTarget);
     }
 
+    // 39. Metal 4 exact blit range/subresource & resource-aware compute dispatch barrier tracking
+    {
+        auto readM4Barriers = [&]() -> uint64_t {
+            char sbuf[512]{};
+            if (rbx_metal_format_memory_summary(dev, sbuf, sizeof(sbuf)) <= 0) return 0ull;
+            const char *p = std::strstr(sbuf, "m4=");
+            if (!p) return 0ull;
+            unsigned long long c = 0, b = 0, w = 0;
+            if (std::sscanf(p, "m4=%llu/%llu/%llu", &c, &b, &w) >= 2) return static_cast<uint64_t>(b);
+            return 0ull;
+        };
+        const bool isMetal4 = (rbx_metal_device_get_feature_flags(dev) & RBX_METAL_FEATURE_METAL4_QUEUE) != 0u;
+
+        // 39a: Disjoint buffer sub-ranges + disjoint texture (mip, slice) uploads emit zero intra-encoder Blit->Blit barriers
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "39a initial flush failed");
+        rbx_metal_buffer_t bufA = 0, bufB = 0;
+        CHECK(rbx_metal_buffer_create(dev, 4096u, RBX_METAL_STORAGE_PRIVATE, RBX_METAL_BUF_STORAGE, 0u, &bufA) == RBX_METAL_OK,
+              "39a bufA create failed");
+        CHECK(rbx_metal_buffer_create(dev, 4096u, RBX_METAL_STORAGE_PRIVATE, RBX_METAL_BUF_STORAGE, 0u, &bufB) == RBX_METAL_OK,
+              "39a bufB create failed");
+        rbx_metal_texture_desc_t mipDesc{};
+        mipDesc.width = 32u;
+        mipDesc.height = 32u;
+        mipDesc.depth_or_layers = 2u;
+        mipDesc.mip_levels = 3u;
+        mipDesc.sample_count = 1u;
+        mipDesc.texture_type = RBX_METAL_TEX_2D_ARRAY;
+        mipDesc.pixel_format = RBX_METAL_FMT_RGBA8_UNORM;
+        mipDesc.usage = RBX_METAL_TEX_USAGE_SHADER_READ;
+        mipDesc.storage_hint = RBX_METAL_STORAGE_PRIVATE;
+        rbx_metal_texture_t mipTex = 0;
+        CHECK(rbx_metal_texture_create(dev, &mipDesc, &mipTex, nullptr) == RBX_METAL_OK && mipTex != 0,
+              "39a mipTex create failed");
+
+        uint64_t bDisjoint0 = readM4Barriers();
+        for (uint32_t i = 0u; i < 8u; ++i) {
+            uint8_t bv = static_cast<uint8_t>(0x10u + i);
+            uint32_t pat = static_cast<uint32_t>(bv) | (static_cast<uint32_t>(bv) << 8) |
+                           (static_cast<uint32_t>(bv) << 16) | (static_cast<uint32_t>(bv) << 24);
+            CHECK(rbx_metal_buffer_fill(dev, bufA, static_cast<uint64_t>(i) * 256ull, 256ull, pat) == RBX_METAL_OK,
+                  "39a disjoint buffer_fill failed");
+        }
+        std::vector<uint8_t> mipPixels(32u * 32u * 4u, 0x7Au);
+        for (uint32_t slice = 0u; slice < 2u; ++slice) {
+            for (uint32_t mip = 0u; mip < 3u; ++mip) {
+                uint32_t mw = 32u >> mip;
+                CHECK(rbx_metal_texture_upload_region(
+                          dev, mipTex, mip, slice, 0u, 0u, 0u, mw, mw, 1u,
+                          mipPixels.data(), mw * 4u, mw * mw * 4u, mw * mw * 4u) == RBX_METAL_OK,
+                      "39a disjoint mip/slice upload failed");
+            }
+        }
+        uint64_t bDisjoint1 = readM4Barriers();
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "39a sync flush failed");
+        if (isMetal4) {
+            CHECK((bDisjoint1 - bDisjoint0) <= 2ull,
+                  "39a disjoint buffer sub-ranges & mip/slice uploads must not emit intra-encoder Blit->Blit barriers");
+        }
+        uint8_t checkDisjoint[2048]{};
+        CHECK(rbx_metal_buffer_read(dev, bufA, 0ull, checkDisjoint, sizeof(checkDisjoint)) == RBX_METAL_OK,
+              "39a bufA readback failed");
+        for (uint32_t i = 0u; i < 8u; ++i) {
+            uint8_t expect = static_cast<uint8_t>(0x10u + i);
+            CHECK(checkDisjoint[i * 256u] == expect && checkDisjoint[i * 256u + 255u] == expect,
+                  "39a disjoint buffer sub-range value mismatch");
+        }
+
+        // 39b: Overlapping RAW/WAR/WAW buffer chain must emit exact barriers and preserve order
+        CHECK(rbx_metal_buffer_fill(dev, bufA, 0ull, 256ull, 0x22222222u) == RBX_METAL_OK, "39b fill 0x22 failed");
+        CHECK(rbx_metal_buffer_copy(dev, bufA, 0ull, bufA, 128ull, 256ull) == RBX_METAL_OK, "39b overlap copy failed");
+        CHECK(rbx_metal_buffer_fill(dev, bufA, 0ull, 128ull, 0x99999999u) == RBX_METAL_OK, "39b overwrite 0x99 failed");
+        CHECK(rbx_metal_buffer_copy(dev, bufA, 128ull, bufB, 0ull, 256ull) == RBX_METAL_OK, "39b copy to bufB failed");
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "39b sync flush failed");
+        uint8_t readA[384]{};
+        uint8_t readB[256]{};
+        CHECK(rbx_metal_buffer_read(dev, bufA, 0ull, readA, sizeof(readA)) == RBX_METAL_OK, "39b readA failed");
+        CHECK(rbx_metal_buffer_read(dev, bufB, 0ull, readB, sizeof(readB)) == RBX_METAL_OK, "39b readB failed");
+        CHECK(readA[0] == 0x99u && readA[127] == 0x99u && readA[128] == 0x22u && readA[383] == 0x22u &&
+              readB[0] == 0x22u && readB[255] == 0x22u,
+              "39b overlapping RAW/WAR/WAW copy chain data mismatch");
+
+        // 39c: Resource-aware compute dispatch barriers via rbx_metal_cmd_bind_stage_batch
+        rbx_metal_buffer_t cBuf0 = 0, cBuf1 = 0, cBuf2 = 0;
+        CHECK(rbx_metal_buffer_create(dev, 4096u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_STORAGE, 0u, &cBuf0) == RBX_METAL_OK &&
+              rbx_metal_buffer_create(dev, 4096u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_STORAGE, 0u, &cBuf1) == RBX_METAL_OK &&
+              rbx_metal_buffer_create(dev, 4096u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_STORAGE, 0u, &cBuf2) == RBX_METAL_OK,
+              "39c compute buffer create failed");
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "39c clean flush failed");
+        uint64_t bCompStart = readM4Barriers();
+        CHECK(rbx_metal_cmd_set_compute_pipeline(dev, lenPso) == RBX_METAL_OK, "39c set lenPso failed");
+        uint32_t sz0[8]{}; sz0[lenBindings[0].msl_slot] = 260u;  // 64
+        uint32_t sz1[8]{}; sz1[lenBindings[0].msl_slot] = 516u;  // 128
+        uint32_t sz2[8]{}; sz2[lenBindings[0].msl_slot] = 772u;  // 192
+        uint32_t sz3[8]{}; sz3[lenBindings[0].msl_slot] = 1028u; // 256
+        rbx_metal_stage_arg_item_t it0{cBuf0, 0ull, 1u, lenBindings[0].msl_slot, 0u, 0u};
+        rbx_metal_stage_arg_item_t it1{cBuf1, 0ull, 1u, lenBindings[0].msl_slot, 0u, 0u};
+        rbx_metal_stage_arg_item_t it2{cBuf2, 0ull, 1u, lenBindings[0].msl_slot, 0u, 0u};
+        CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_COMPUTE, lenCs, 0xFFFu, &it0, 1u, sz0, lenBindings[0].msl_slot + 1u, nullptr) == RBX_METAL_OK,
+              "39c bind cBuf0 failed");
+        CHECK(rbx_metal_cmd_dispatch_compute(dev, 1u, 1u, 1u, 1u, 1u, 1u) == RBX_METAL_OK, "39c dispatch 0 failed");
+        CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_COMPUTE, lenCs, (1u << 1), &it1, 1u, sz1, lenBindings[0].msl_slot + 1u, nullptr) == RBX_METAL_OK,
+              "39c bind cBuf1 failed");
+        CHECK(rbx_metal_cmd_dispatch_compute(dev, 1u, 1u, 1u, 1u, 1u, 1u) == RBX_METAL_OK, "39c dispatch 1 failed");
+        CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_COMPUTE, lenCs, (1u << 1), &it2, 1u, sz2, lenBindings[0].msl_slot + 1u, nullptr) == RBX_METAL_OK,
+              "39c bind cBuf2 failed");
+        CHECK(rbx_metal_cmd_dispatch_compute(dev, 1u, 1u, 1u, 1u, 1u, 1u) == RBX_METAL_OK, "39c dispatch 2 failed");
+        uint64_t bAfterIndep = readM4Barriers();
+
+        // Dependent WAW on cBuf0 (Dispatch->Dispatch) + RAW/WAW copy cBuf0->cBuf2 (Dispatch->Blit)
+        CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_COMPUTE, lenCs, (1u << 1), &it0, 1u, sz3, lenBindings[0].msl_slot + 1u, nullptr) == RBX_METAL_OK,
+              "39c rebind cBuf0 failed");
+        CHECK(rbx_metal_cmd_dispatch_compute(dev, 1u, 1u, 1u, 1u, 1u, 1u) == RBX_METAL_OK, "39c dispatch 3 WAW failed");
+        CHECK(rbx_metal_buffer_copy(dev, cBuf0, 0ull, cBuf2, 0ull, 16ull) == RBX_METAL_OK, "39c copy cBuf0->cBuf2 failed");
+        uint64_t bAfterDep = readM4Barriers();
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "39c final flush failed");
+
+        uint32_t out0 = 0u, out1 = 0u, out2 = 0u;
+        CHECK(rbx_metal_buffer_read(dev, cBuf0, 0ull, &out0, sizeof(out0)) == RBX_METAL_OK &&
+              rbx_metal_buffer_read(dev, cBuf1, 0ull, &out1, sizeof(out1)) == RBX_METAL_OK &&
+              rbx_metal_buffer_read(dev, cBuf2, 0ull, &out2, sizeof(out2)) == RBX_METAL_OK,
+              "39c readback failed");
+        CHECK(out0 == 256u && out1 == 128u && out2 == 256u, "39c compute dependency output mismatch");
+        if (isMetal4) {
+            CHECK((bAfterIndep - bCompStart) <= 1ull,
+                  "39c independent compute dispatches must not emit Dispatch->Dispatch barriers");
+            CHECK((bAfterDep - bAfterIndep) >= 2ull,
+                  "39c dependent WAW dispatch + RAW Dispatch->Blit must emit exact barriers");
+        }
+
+        rbx_metal_buffer_destroy(dev, cBuf0);
+        rbx_metal_buffer_destroy(dev, cBuf1);
+        rbx_metal_buffer_destroy(dev, cBuf2);
+        rbx_metal_texture_destroy(dev, mipTex);
+        rbx_metal_buffer_destroy(dev, bufA);
+        rbx_metal_buffer_destroy(dev, bufB);
+    }
+
     char summary[512]{};
     CHECK(rbx_metal_format_memory_summary(dev, summary, sizeof(summary)) > 0, "format_memory_summary failed");
     uint32_t featFlags = rbx_metal_device_get_feature_flags(dev);

@@ -18,6 +18,7 @@
 #else
 #define RBX_HAS_METAL4_SDK 0
 #endif
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -240,6 +241,14 @@ struct Metal4CommandSlot {
     id cmdbuf = nil;      // id<MTL4CommandBuffer>
     uint64_t retireTick = 0ull;
     bool inUse = false;
+};
+
+struct M4BlitRange {
+    const void *resource = nullptr;
+    uint64_t start = 0ull; // buffer: byte offset; texture: (absLevel << 32) | absSlice
+    uint64_t end = 0ull;   // buffer: byte end (exclusive)
+    bool isTexture = false;
+    bool isFullResource = false;
 };
 
 enum class HeapClass : uint8_t {
@@ -681,10 +690,20 @@ struct DeviceContext {
     bool m4RenderEncPendingVertexBarrier = false;
     bool m4PreloadQueueBarrierEmitted = false;
     uint64_t m4ActiveWaitTickBeforeCommit = 0ull;
-    std::unordered_set<const void *> m4ComputeBlitWrittenTargets;
-    std::unordered_set<const void *> m4ComputeBlitReadTargets;
-    std::unordered_set<const void *> m4PreloadBlitWrittenTargets;
-    std::unordered_set<const void *> m4PreloadBlitReadTargets;
+    std::vector<M4BlitRange> m4ComputeBlitWrittenRanges;
+    std::vector<M4BlitRange> m4ComputeBlitReadRanges;
+    bool m4ComputeBlitOverflow = false;
+    std::vector<M4BlitRange> m4PreloadBlitWrittenRanges;
+    std::vector<M4BlitRange> m4PreloadBlitReadRanges;
+    bool m4PreloadBlitOverflow = false;
+    std::vector<const void *> m4ComputeDispatchWrittenRes;
+    std::vector<const void *> m4ComputeDispatchReadRes;
+    bool m4ComputeDispatchOpaque = false;
+    std::array<std::vector<const void *>, 12> m4ComputeBoundSetReads;
+    std::array<std::vector<const void *>, 12> m4ComputeBoundSetWrites;
+    std::array<bool, 12> m4ComputeBoundSetOpaque{};
+    bool m4ComputeDiscreteOpaque = false;
+    uint64_t m4ComputeBoundPsoHandle = 0ull;
     std::atomic<uint64_t> m4TimelineSeq{0};
     std::atomic<uint64_t> m4CompletedTick{0};
     uint64_t lastSubmittedM4Tick = 0ull;
