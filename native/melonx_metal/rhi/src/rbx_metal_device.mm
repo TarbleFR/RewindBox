@@ -337,7 +337,7 @@ void ApplyLayerConfigOnMain(CAMetalLayer *layer, id<MTLDevice> dev, id residency
         layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
     }
 #if TARGET_OS_IOS || TARGET_OS_OSX
-    if ([layer respondsToSelector:@selector(setMaximumDrawableCount:)] && layer.maximumDrawableCount < 2) {
+    if ([layer respondsToSelector:@selector(setMaximumDrawableCount:)] && layer.maximumDrawableCount < 3) {
         layer.maximumDrawableCount = 3;
     }
 #endif

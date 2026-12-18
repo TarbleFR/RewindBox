@@ -544,7 +544,7 @@ internal sealed class MetalRenderer : IRenderer
             else if (_pipeline.HasPendingComputeWrite)
             {
                 long lastCommit = _pipeline.LastCommitTicks;
-                long minComputeInterval = Stopwatch.Frequency / 250L; // 4 ms compute-write pacing
+                long minComputeInterval = Stopwatch.Frequency / 1000L; // 1 ms compute-write pacing (no active TBDR render pass)
                 if (lastCommit == 0 || (Stopwatch.GetTimestamp() - lastCommit) >= minComputeInterval)
                 {
                     flushNow = true;
