@@ -109,8 +109,8 @@ class BeetleMetalSettings {
     this.smaaLinearSpace = false,
     this.smaaEdgeThreshold = 0.10,
     this.metalfxSpatial = false,
-    this.frameInterpMode = 0, // 0=Off (default), 1=MetalFX FI (iOS 26), 2=VideoToolbox FI (iOS 26)
-    this.frameInterpTargetHz = 60,
+    this.frameInterpMode = 0, // 0=Off (default), 1=MetalFX FI (iOS 26+)
+    this.frameInterpTargetHz = 120,
     this.hdrEnabled = false,
     this.hdrPeakNits = 1000.0,
     this.hdrPaperWhiteNits = 200.0,
@@ -144,6 +144,7 @@ class BeetleMetalSettings {
     this.port2ControllerMode = Ps1ControllerMode.auto,
     this.leftStickToDpad = 0, // 0=Auto (digital games), 1=Forced (always), 2=Off
     this.rightStickCameraMode = Ps1RightStickMode.auto,
+    this.rumbleEnabled = false, // Disabled by default (controller & phone haptics)
   });
 
   final Ps1EngineBackend backend;
@@ -207,6 +208,7 @@ class BeetleMetalSettings {
   final int port2ControllerMode;
   final int leftStickToDpad;
   final int rightStickCameraMode;
+  final bool rumbleEnabled;
 
   static const BeetleMetalSettings defaults = BeetleMetalSettings();
 
@@ -272,6 +274,7 @@ class BeetleMetalSettings {
     'port2ControllerMode': port2ControllerMode,
     'leftStickToDpad': leftStickToDpad,
     'rightStickCameraMode': rightStickCameraMode,
+    'rumbleEnabled': rumbleEnabled,
   };
 
   factory BeetleMetalSettings.fromJson(Map<String, dynamic> j) {
@@ -313,7 +316,7 @@ class BeetleMetalSettings {
       smaaEdgeThreshold: f('smaaEdgeThreshold', 0.10).clamp(0.03, 0.30),
       metalfxSpatial: b('metalfxSpatial', false),
       frameInterpMode: i('frameInterpMode', 0).clamp(0, 2),
-      frameInterpTargetHz: i('frameInterpTargetHz', 60) >= 100 ? 120 : 60,
+      frameInterpTargetHz: i('frameInterpTargetHz', 120) >= 100 ? 120 : 60,
       hdrEnabled: b('hdrEnabled', false),
       hdrPeakNits: f('hdrPeakNits', 1000.0).clamp(200.0, 4000.0),
       hdrPaperWhiteNits: f('hdrPaperWhiteNits', 200.0).clamp(80.0, 600.0),
@@ -353,6 +356,7 @@ class BeetleMetalSettings {
       rightStickCameraMode: Ps1RightStickMode.sanitize(
         i('rightStickCameraMode', Ps1RightStickMode.auto),
       ),
+      rumbleEnabled: b('rumbleEnabled', false),
     );
   }
 
@@ -410,6 +414,7 @@ class BeetleMetalSettings {
     int? port2ControllerMode,
     int? leftStickToDpad,
     int? rightStickCameraMode,
+    bool? rumbleEnabled,
   }) {
     return BeetleMetalSettings(
       backend: backend ?? this.backend,
@@ -473,6 +478,7 @@ class BeetleMetalSettings {
       port2ControllerMode: port2ControllerMode ?? this.port2ControllerMode,
       leftStickToDpad: leftStickToDpad ?? this.leftStickToDpad,
       rightStickCameraMode: rightStickCameraMode ?? this.rightStickCameraMode,
+      rumbleEnabled: rumbleEnabled ?? this.rumbleEnabled,
     );
   }
 }
@@ -632,8 +638,18 @@ abstract final class BeetleMetalInternalService {
         textureFilter: (event['textureFilter'] as num?)?.toInt().clamp(0, 6) ?? cur.textureFilter,
         postFilter: (event['postFilter'] as num?)?.toInt().clamp(0, 5) ?? cur.postFilter,
         smaaPreset: (event['smaaPreset'] as num?)?.toInt().clamp(0, 4) ?? cur.smaaPreset,
+        metalfxSpatial: (event['metalfxSpatial'] is bool)
+            ? event['metalfxSpatial'] as bool
+            : cur.metalfxSpatial,
+        frameInterpMode: (event['frameInterpMode'] as num?)?.toInt().clamp(0, 2) ?? cur.frameInterpMode,
+        frameInterpTargetHz: (event['frameInterpTargetHz'] as num?) != null
+            ? (((event['frameInterpTargetHz'] as num).toInt() >= 100) ? 120 : 60)
+            : cur.frameInterpTargetHz,
         showHud: (event['showHud'] is bool) ? event['showHud'] as bool : cur.showHud,
         leftStickToDpad: (event['leftStickToDpad'] as num?)?.toInt().clamp(0, 2) ?? cur.leftStickToDpad,
+        rumbleEnabled: (event['rumbleEnabled'] is bool)
+            ? event['rumbleEnabled'] as bool
+            : cur.rumbleEnabled,
       );
       await saveSettings(updated);
     } catch (e) {
