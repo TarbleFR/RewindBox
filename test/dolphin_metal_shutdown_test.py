@@ -354,8 +354,10 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('track_clear_slot', patch_src)
         self.assertIn('(draw_wants_depth || m_current_perf_query || !pipe->GetDepthFree())', patch_src)
         self.assertIn('bool WritesColor() const', patch_src)
-        self.assertIn('m_current_pass_has_unknown_color_store', patch_src)
-        self.assertIn('m_current_pass_wrote_depth', patch_src)
+        self.assertNotIn('m_current_pass_has_unknown_color_store', patch_src)
+        self.assertNotIn('m_current_pass_wrote_depth', patch_src)
+        self.assertNotIn('CurrentPassFitsInOriginRect', patch_src)
+        self.assertIn('const bool discard_depth = m_discard_depth_on_end;', patch_src)
         netplay = (ROOT / 'packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc').read_text(
             encoding='utf-8')
         self.assertIn('neostation_dolphin_netplay_is_active', netplay)
