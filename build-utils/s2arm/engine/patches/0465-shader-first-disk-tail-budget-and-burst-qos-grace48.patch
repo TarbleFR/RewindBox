@@ -1,0 +1,163 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index f7504bd2b..afed9c28c 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -14574,6 +14574,12 @@ static NSUInteger rb_msl_cache_cap(void) {
+     }
+     return (NSUInteger)v;
+ }
++static NSUInteger rb_msl_cache_count(void) {
++    os_unfair_lock_lock(&g_shader_lock);
++    NSUInteger n = g_rb_msl_cache.count;
++    os_unfair_lock_unlock(&g_shader_lock);
++    return n;
++}
+ 
+ static uint64_t flight_wait_locked(ShaderFlight *flight);
+ static uint64_t rb_submit_hedge_grace_ns(void);
+@@ -15263,15 +15269,15 @@ static uint64_t flight_wait_locked(ShaderFlight *flight) {
+     }
+     return elapsed;
+ }
+-// RewindBox (patch 0462): bounded grace wait (default 16 ms, S2A_RB_SUBMIT_HEDGE_GRACE_MS=0 disables)
+-// when submit hits an off-submit USER_INITIATED ShaderFlight: avoids duplicating nearly-finished
+-// compiles while hedging onto USER_INTERACTIVE rb.submit.msl instead of stalling 1+ s behind XPC.
++// RewindBox (patch 0462 / 0465): bounded grace wait (default 48 ms, S2A_RB_SUBMIT_HEDGE_GRACE_MS=0 disables)
++// when submit hits an off-submit USER_INITIATED ShaderFlight: lets 30-50 ms Switch 2 shader compiles
++// finish without duplication while hedging onto USER_INTERACTIVE rb.submit.msl instead of stalling 1+ s.
+ static uint64_t rb_submit_hedge_grace_ns(void) {
+     static _Atomic int64_t ns = -1;
+     int64_t v = atomic_load_explicit(&ns, memory_order_relaxed);
+     if (v < 0) {
+         const char *e = getenv("S2A_RB_SUBMIT_HEDGE_GRACE_MS");
+-        long ms = (e && *e) ? atol(e) : 16;
++        long ms = (e && *e) ? atol(e) : 48;
+         if (ms < 0) ms = 0;
+         if (ms > 200) ms = 200;
+         v = (int64_t)ms * 1000000ll;
+@@ -19524,7 +19530,7 @@ static NSString *warm_key(const char *s, size_t n) {
+ // shaders, so one worker builds them one after the other). The tasks keep the lists' order (a pair at its first line). shader_load shares successful objects and in-flight loads
+ // with prefetch and runtime, without negatively caching failures. After the upstream reference implementation (MIT) warm_parse / warm_task
+ #include "rb_reference.inc"
+-@interface WarmTask : NSObject { @public RBReferenceProof *reference; NSString *referenceIdentity; BOOL externalOnly, recent, drawSeen, rbSlow; uint8_t cupRank,drawRank; NSString *drawCue; uint64_t drawWait, drawFrame; int kind, stage, fc; uint32_t pad; NSString *key, *vkey, *fkey, *tkey; NSMutableArray<NSData *> *rs; } @end   // fc: a C line's sampler-emulation bits this GPU runs (#800, warm_parse)
++@interface WarmTask : NSObject { @public RBReferenceProof *reference; NSString *referenceIdentity; BOOL externalOnly, recent, drawSeen, rbSlow, rbDiskTail; uint8_t cupRank,drawRank; NSString *drawCue; uint64_t drawWait, drawFrame; int kind, stage, fc; uint32_t pad; NSString *key, *vkey, *fkey, *tkey; NSMutableArray<NSData *> *rs; } @end   // fc: a C line's sampler-emulation bits this GPU runs (#800, warm_parse)
+ @implementation WarmTask @end
+ static _Atomic long g_warm_done;   // lines done (the prepare step's progress)
+ static _Atomic int g_wp_why, g_wp_play; static _Atomic long g_wp_total; static _Atomic uint64_t g_wp_t0;
+@@ -20998,6 +21004,11 @@ static void warm_task_(WarmTask *t) {
+     @autoreleasepool {
+         if (t->kind == 0) {
+             if (!t->reference && !rb_ios_prewarm_headroom_ok()) { g_warm_done++; return; }
++            if (t->rbDiskTail) {
++                NSUInteger cap = rb_msl_cache_cap();
++                NSUInteger tailCap = cap > 256 ? cap - 256 : cap;
++                if (rb_msl_cache_count() >= tailCap) { g_warm_done++; return; }
++            }
+             NvShader *sh = warm_shader(t->key, t->stage);
+             if (sh && sh->fn) rb_ref_shader(t->reference);
+             if (sh) { WarmItem *item = [WarmItem new]; item->kind = 0; item->key = t->key; item->shader = sh; warm_enqueue(item); g_warm_shaders++; }
+@@ -21530,21 +21541,34 @@ static NSArray<WarmTask *> *rb_inject_shader_first_tasks(NSArray<WarmTask *> *ta
+         while (slowPrefix < tasks.count && slowPrefix < (NSUInteger)RB_PSO_HOT_HISTORY && tasks[slowPrefix]->rbSlow)
+             slowPrefix++;
+     }
++    // RewindBox (patch 0465): keep ONLY unique pso_user.tsv stages right after slowPrefix,
++    // strictly bounded under rb_msl_cache_cap() (reserving 256 slots of runtime headroom so
++    // g_rb_msl_cache never evicts freshly warmed manifest shaders). Move unlisted diskKeys
++    // AFTER all pso_user.tsv PSOs (at the tail of tier=hot) within the remaining cache budget.
++    NSUInteger cacheCap = rb_msl_cache_cap();
++    NSUInteger safeBudget = cacheCap > 256 ? cacheCap - 256 : cacheCap;
+     NSMutableSet<NSString *> *seenStages = [NSMutableSet setWithCapacity:tasks.count];
+     NSMutableSet<NSString *> *seenKeys = [NSMutableSet setWithCapacity:tasks.count];
+-    NSMutableArray<WarmTask *> *shaderTasks = [NSMutableArray array];
++    NSMutableArray<WarmTask *> *manifestTasks = [NSMutableArray array];
+     void (^noteStage)(NSString *, int, BOOL) = ^(NSString *key, int stage, BOOL emit) {
+         if (!key.length || stage < 0 || stage > 5) return;
+-        [seenKeys addObject:key];
++        BOOL newKey = ![seenKeys containsObject:key];
+         NSString *tag = [NSString stringWithFormat:@"%@|%d", key, stage];
+         if ([seenStages containsObject:tag]) return;
++        if (!emit) {
++            [seenKeys addObject:key];
++            [seenStages addObject:tag];
++            return;
++        }
++        if (!shader_loadable(key)) return;
++        if (newKey && seenKeys.count >= safeBudget) return;
++        [seenKeys addObject:key];
+         [seenStages addObject:tag];
+-        if (!emit || !shader_loadable(key)) return;
+         WarmTask *st = [WarmTask new];
+         st->kind = 0;
+         st->key = key;
+         st->stage = stage;
+-        [shaderTasks addObject:st];
++        [manifestTasks addObject:st];
+     };
+     for (NSUInteger i = 0; i < tasks.count; ++i) {
+         if (nvn_be_stopping() || dm_gfx_session_stopping()) return tasks;
+@@ -21564,10 +21588,12 @@ static NSArray<WarmTask *> *rb_inject_shader_first_tasks(NSArray<WarmTask *> *ta
+             noteStage(t->fkey, sk.fs_stage, emit);
+         }
+     }
+-    unsigned long manifestAdded = (unsigned long)shaderTasks.count;
+-    unsigned long diskAdded = 0;
++    unsigned long manifestAdded = (unsigned long)manifestTasks.count;
++    NSMutableArray<WarmTask *> *diskTasks = [NSMutableArray array];
++    NSUInteger diskBudget = seenKeys.count < safeBudget ? safeBudget - seenKeys.count : 0;
+     const char *fbPath = getenv("DM_MSL_FALLBACK");
+-    if (fbPath && *fbPath && strcmp(fbPath, "/dev/null") != 0 &&
++    if (diskBudget > 0 && rb_ios_prewarm_headroom_ok() &&
++        fbPath && *fbPath && strcmp(fbPath, "/dev/null") != 0 &&
+         !nvn_be_stopping() && !dm_gfx_session_stopping()) {
+         NSString *root = @(fbPath);
+         NSUInteger orphans = 0;
+@@ -21576,25 +21602,27 @@ static NSArray<WarmTask *> *rb_inject_shader_first_tasks(NSArray<WarmTask *> *ta
+         static const int host[] = {0, 1, 5, 2, 3, 4}; // reflection order: vs, ps, cs, gs, ts, ms
+         const char *xfp = fb_xfp();
+         for (NSString *key in diskKeys) {
+-            if (diskAdded >= 4096 || nvn_be_stopping() || dm_gfx_session_stopping()) break;
++            if (diskTasks.count >= diskBudget || nvn_be_stopping() || dm_gfx_session_stopping()) break;
+             int st = -1;
+             if (!rb_translation_available(root.fileSystemRepresentation, key, xfp, 1, &st) || st < 0 || st >= 6) continue;
+             WarmTask *wt = [WarmTask new];
+             wt->kind = 0;
++            wt->rbDiskTail = YES;
+             wt->key = key;
+             wt->stage = host[st];
+-            [shaderTasks addObject:wt];
+-            diskAdded++;
++            [diskTasks addObject:wt];
+         }
+     }
+-    if (!shaderTasks.count) return tasks;
+-    NSMutableArray<WarmTask *> *merged = [NSMutableArray arrayWithCapacity:tasks.count + shaderTasks.count];
++    unsigned long diskAdded = (unsigned long)diskTasks.count;
++    if (!manifestAdded && !diskAdded) return tasks;
++    NSMutableArray<WarmTask *> *merged = [NSMutableArray arrayWithCapacity:tasks.count + manifestTasks.count + diskTasks.count];
+     if (slowPrefix) [merged addObjectsFromArray:[tasks subarrayWithRange:NSMakeRange(0, slowPrefix)]];
+-    [merged addObjectsFromArray:shaderTasks];
++    if (manifestTasks.count) [merged addObjectsFromArray:manifestTasks];
+     if (slowPrefix < tasks.count) [merged addObjectsFromArray:[tasks subarrayWithRange:NSMakeRange(slowPrefix, tasks.count - slowPrefix)]];
+-    if (count) *count += (long)shaderTasks.count;
+-    MLOG("[rb-prewarm] shader_first=%lu (manifest=%lu disk=%lu) prefix_slow=%lu",
+-         (unsigned long)shaderTasks.count, manifestAdded, diskAdded, (unsigned long)slowPrefix);
++    if (diskTasks.count) [merged addObjectsFromArray:diskTasks];
++    if (count) *count += (long)(manifestTasks.count + diskTasks.count);
++    MLOG("[rb-prewarm] shader_first=%lu (manifest=%lu) disk_tail=%lu (budget=%lu) prefix_slow=%lu",
++         manifestAdded, manifestAdded, diskAdded, (unsigned long)diskBudget, (unsigned long)slowPrefix);
+     return merged;
+ }
+ static void rb_run_tiers(NSArray<NSString *> *paths) {
+@@ -26533,9 +26561,9 @@ static int rb_burst_kick_stage(NSString *k, int st, int dz, int cap, int urgent,
+     }
+     atomic_fetch_add_explicit(&g_rb_burst_live, 1, memory_order_relaxed);
+     if (urgent) atomic_fetch_add_explicit(&g_rb_burst_urgent_live, 1, memory_order_relaxed);
+-    qos_class_t qos = urgent
+-        ? ((rb_obs_msl_qos_on() && rb_cached_thermal() <= 1) ? QOS_CLASS_USER_INTERACTIVE : QOS_CLASS_USER_INITIATED)
+-        : rb_spec_bg_qos();
++    // RewindBox (patch 0465): keep speculative burst/sibling dispatches at
++    // QOS_CLASS_USER_INITIATED so only live submit / rb.submit.msl uses USER_INTERACTIVE.
++    qos_class_t qos = urgent ? QOS_CLASS_USER_INITIATED : rb_spec_bg_qos();
+     dispatch_block_t task = dispatch_block_create_with_qos_class(
+         DISPATCH_BLOCK_ENFORCE_QOS_CLASS, qos, 0, ^{ @autoreleasepool {
+             // The sibling may be missing its translation, not just its Metal
