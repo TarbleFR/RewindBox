@@ -359,7 +359,7 @@ bool MetalPresenter::EnsurePipelines() {
 }
 
 void MetalPresenter::EnsureScreenTextures(uint32_t topW, uint32_t topH, uint32_t botW, uint32_t botH) {
-    auto ensureOne = [&](id<MTLTexture>& tex, uint32_t& curW, uint32_t& curH,
+    auto ensureOne = [&](id<MTLTexture> __strong& tex, uint32_t& curW, uint32_t& curH,
                          uint32_t reqW, uint32_t reqH, NSString* label) {
         reqW = std::clamp(reqW, 1u, 4096u);
         reqH = std::clamp(reqH, 1u, 4096u);
@@ -620,7 +620,7 @@ bool MetalPresenter::EnsureFrameInterpResources(uint32_t surfW, uint32_t surfH) 
 }
 
 void MetalPresenter::ReleaseFrameInterpResources() {
-    auto releaseObj = [&](id& obj) {
+    auto releaseObj = [&](auto& obj) {
         if (obj && rt_) {
             if ([obj conformsToProtocol:@protocol(MTLAllocation)]) {
                 rt_->UntrackAndDeferRelease(obj);
