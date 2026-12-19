@@ -1,20 +1,20 @@
 {
   "status": "verified",
-  "packagedFingerprint": "e01f98eaae5cf24f1a7755f26b10a736feffeb97a37eb36b58fffeb319272063",
+  "packagedFingerprint": "d567471662878fb1075978b130441a176a79f293bfc9262db1fdf3dfe784f41a",
   "producers": {
     "engine": {
-      "run": 50370486862,
+      "run": 50418339681,
       "attempt": 1,
-      "artifact": 17260786704,
-      "name": "s2arm-engine-framework-3fcefe0735d7cb14fc374bb5d775a2139ecf65d1",
-      "bytes": 25901791,
-      "sha256": "46ea616b1dd7d9c75d3d2ebecd4dfaa13e33f6f8b122d21478e81529e43cc078",
-      "headSha": "3fcefe0735d7cb14fc374bb5d775a2139ecf65d1",
+      "artifact": 17281311801,
+      "name": "s2arm-engine-framework-13af7b42f5c6d16c5483284d3e692b9aae07629d",
+      "bytes": 25901804,
+      "sha256": "dba6b31498d653afffe01ecf27253709b09bd5814ed2eb80916e636e3e497c7c",
+      "headSha": "13af7b42f5c6d16c5483284d3e692b9aae07629d",
       "headBranch": "Claude",
-      "expiresAt": "2027-01-17T19:35:31Z",
+      "expiresAt": "2027-01-18T00:47:14Z",
       "members": {
-        "S2ArmEngine.framework.zip": "59698444eb0c33780682415dab74b22dff2cadedd56146f91fe78ad7e928043b",
-        "NS2Pro.framework.zip": "e4e13fc91cc2c53ed0179cc34039ac5549be683f2f16c9405079ab2cc6cb48e8"
+        "S2ArmEngine.framework.zip": "fd1d23196b61a0b0aa2eca8bdbe5d378540668d1fe47f09299f9e7ef0e0c59de",
+        "NS2Pro.framework.zip": "ad3b5d22af2443920833545c255bd8a4722a18c0618e8c75e15d4f25cdb87b7c"
       },
       "unpack": [
         "S2ArmEngine.framework.zip",
@@ -59,7 +59,7 @@
     }
   },
   "zips": {
-    "engine": "46ea616b1dd7d9c75d3d2ebecd4dfaa13e33f6f8b122d21478e81529e43cc078",
+    "engine": "dba6b31498d653afffe01ecf27253709b09bd5814ed2eb80916e636e3e497c7c",
     "prepare": "272aad12a61c0431ee02762acfc325709fb8569bfd44036d32d7a7e25ea4fde3",
     "sysdata": "28e7c0b5f9bbf809163c2e80210ea7cea793c14afedbf3e9d2a86fae9ec5be78"
   },
@@ -106,9 +106,9 @@
       "bytes": 13
     },
     "S2ArmEngine.framework/S2ArmEngine": {
-      "sha256": "d9dae25149138ca58b6ba5ef4745b732721addf9995043253c14310e414cb3ce",
-      "bytes": 117260192,
-      "fingerprint": "e01f98eaae5cf24f1a7755f26b10a736feffeb97a37eb36b58fffeb319272063"
+      "sha256": "ce1799b9dbb7f05cf9bbc7e5b1f03205d67b483b10606a8593dee17b0d4b8e3e",
+      "bytes": 117260688,
+      "fingerprint": "d567471662878fb1075978b130441a176a79f293bfc9262db1fdf3dfe784f41a"
     },
     "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
       "sha256": "ff27ab24225d19bbaccc9c542807f476e6aa0e04f614bd4e2dbc9f27914b1cb3",
@@ -145,9 +145,9 @@
   },
   "identity": {
     "sourceIdentity": {
-      "run": 50370486862,
+      "run": 50418339681,
       "attempt": 1,
-      "head_sha": "3fcefe0735d7cb14fc374bb5d775a2139ecf65d1",
+      "head_sha": "13af7b42f5c6d16c5483284d3e692b9aae07629d",
       "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
       "xcode": "Xcode 26.6",
       "patches": [
@@ -1950,11 +1950,15 @@
         {
           "name": "0456-first-draw-vis-sub-scope-safe-small-quads-and-flight-window.patch",
           "sha256": "c3cf254499e296e4f829fd0003b5117c7f7b191a7d67205341f70b1042136061"
+        },
+        {
+          "name": "0457-guest-perf-stats-export.patch",
+          "sha256": "fac3bb63b21511c56788bbdd740008a43328e760d6a6ea260dd5f03cc97b1208"
         }
       ],
       "files": {
-        "S2ArmEngine.framework.zip": "59698444eb0c33780682415dab74b22dff2cadedd56146f91fe78ad7e928043b",
-        "NS2Pro.framework.zip": "e4e13fc91cc2c53ed0179cc34039ac5549be683f2f16c9405079ab2cc6cb48e8"
+        "S2ArmEngine.framework.zip": "fd1d23196b61a0b0aa2eca8bdbe5d378540668d1fe47f09299f9e7ef0e0c59de",
+        "NS2Pro.framework.zip": "ad3b5d22af2443920833545c255bd8a4722a18c0618e8c75e15d4f25cdb87b7c"
       },
       "licenses": {
         "manifest": "licenses/license-sources.json",
