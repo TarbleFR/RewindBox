@@ -1,0 +1,198 @@
+diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
+index 6b1b79b35..bbc48117a 100644
+--- a/graphics/nvn/gfx/nvn/hle_nvn.c
++++ b/graphics/nvn/gfx/nvn/hle_nvn.c
+@@ -5944,15 +5944,30 @@ NVN(nvnMemoryPoolMapVirtual, NVNboolean, NVNmemoryPool *p, int n, const NVNmappi
+     pool_t *o = (pool_t *)p; const map_req *r = (const map_req *)rq;
+     int hint=nvn_be_guest_hint_on();
+     vp_lock(); struct vpool *v = vpool_of(o); int ok = v != NULL;
+-    // Copy the mapped physical coordinates while the page-table operation owns
+-    // them. No address translation, I/O or dispatch under the page-table lock.
+-    rb_guest_hint hints[8]; unsigned count=0;
++    // Copy and coalesce contiguous mapped physical runs (up to 2 MiB each, matching
++    // RB_HINT_MAX_ITEM) while the page-table operation owns them. RewindBox (patch 0463):
++    // replacing the uncoalesced 8-slot cap so bulk sparse terrain MapVirtual bursts (MKW
++    // frame 136: 12,299 tiles / 760 MB) prefetch sequentially ahead of sparse_sync.
++    // No address translation, I/O or dispatch under the page-table lock.
++    enum { RB_MAP_HINTS_MAX = 32 };
++    const uint64_t rb_map_coalesce_max = 2ull << 20;
++    rb_guest_hint hints[RB_MAP_HINTS_MAX]; unsigned count=0;
+     for (int i=0; v && i<n && ok; ++i) {
+         ok=vpool_map(v,&r[i]);
+-        if (ok && hint && count<8 && r[i].phys) {
++        if (ok && hint && r[i].phys && r[i].size > 0 && r[i].poff >= 0) {
+             const pool_t *ph=(const pool_t *)r[i].phys;
+-            if (ph->mem && !(ph->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL))
+-                hints[count++]=(rb_guest_hint){(uintptr_t)ph->mem,ph->size,r[i].poff,r[i].size,RB_RANGE_MAP};
++            if (ph->mem && !(ph->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL)) {
++                uintptr_t pbase = (uintptr_t)ph->mem;
++                if (count > 0 && hints[count - 1].base == pbase && hints[count - 1].capacity == ph->size &&
++                    hints[count - 1].offset >= 0 &&
++                    (uint64_t)hints[count - 1].offset + hints[count - 1].bytes == (uint64_t)r[i].poff &&
++                    hints[count - 1].bytes <= rb_map_coalesce_max &&
++                    r[i].size <= rb_map_coalesce_max - hints[count - 1].bytes) {
++                    hints[count - 1].bytes += r[i].size;
++                } else if (count < RB_MAP_HINTS_MAX) {
++                    hints[count++]=(rb_guest_hint){pbase,ph->size,r[i].poff,r[i].size,RB_RANGE_MAP};
++                }
++            }
+         }
+     }
+     vp_unlock();
+diff --git a/graphics/nvn/gfx/nvn/nvn_sparse_tiles.inc b/graphics/nvn/gfx/nvn/nvn_sparse_tiles.inc
+index 987b2d2b8..765d71988 100644
+--- a/graphics/nvn/gfx/nvn/nvn_sparse_tiles.inc
++++ b/graphics/nvn/gfx/nvn/nvn_sparse_tiles.inc
+@@ -40,6 +40,7 @@
+ // tile all of whose pages the game has mapped, uploading that tile's 64 KB; a tile the game unmaps is unmapped and its heap tile reused once the GPU is past it. Each layer's mip tail is
+ // one Metal tile, mapped and uploaded when the game has mapped all of its storage. Only a texture that would take at least SP_MIN bytes made whole goes this way: smaller ones keep the
+ // whole upload (pkg_upload_), which costs no mapping operations and keeps sparse_view's level clamp (Monster Hunter Rise's streamed clothes)
++#include "rb_guest_hint.h"
+ #define SP_TILE 0x10000u
+ #define SP_MIN (64ull << 20)
+ #define SP_STG ((size_t)8 << 20)       // S2Arm: a round's staging piece (upstream sp_stg's 8 MB)
+@@ -611,6 +612,59 @@ static void sp_queue(sp_look *c) {
+ }
+ #include "rb_sparse_reclaim.inc"
+ 
++// RewindBox (patch 0463): pipeline asynchronous MADV_WILLNEED + F_RDADVISE for the upcoming
++// 8 MiB round of packaged placement-sparse tiles outside g_sp_mu while submit CPU-deswizzles
++// the current round, smoothing 50k+ pagein spikes (e.g. MKW frame 136 8192x8192x68 terrain).
++static void sp_prefault_ahead(const NvSparse *s, const tex_t *t, uint32_t start_y, uint32_t start_i) {
++    if (!s || !t || !t->mem || !t->pool || s->gpu || !nvn_be_guest_hint_on() ||
++        rb_mem_low() || dm_gfx_session_stopping() || nvn_be_stopping()) return;
++    static _Atomic int opt = -1;
++    int on = atomic_load_explicit(&opt, memory_order_relaxed);
++    if (on < 0) {
++        const char *e = getenv("S2A_RB_SPARSE_PREFETCH");
++        on = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&opt, on, memory_order_relaxed);
++    }
++    if (!on) return;
++    // Skip ~128 tiles (current 8 MiB round) and coalesce up to 4 contiguous runs (<= 2 MiB each)
++    // for the next 8 MiB round ahead of the submit thread.
++    uint32_t y = start_y, i = start_i;
++    uint32_t skip = 128;
++    while (y < s->layers && skip > 0) {
++        uint32_t rem = s->per_layer > i ? s->per_layer - i : 0;
++        if (skip < rem) { i += skip; skip = 0; }
++        else { skip -= rem; y++; i = 0; }
++    }
++    if (y >= s->layers) return;
++    uint64_t run_lo = 0, run_len = 0;
++    const uint64_t max_run = 2ull << 20;
++    unsigned emitted = 0, scanned = 0;
++    while (y < s->layers && emitted < 4 && scanned < 256) {
++        for (; i < s->per_layer && emitted < 4 && scanned < 256; i++, scanned++) {
++            if (i == s->tail_at) continue;
++            uint32_t l = 0;
++            while (l + 1 < s->ntiled && i >= s->loff_t[l + 1]) l++;
++            uint64_t a = (uint64_t)(uintptr_t)t->mem + (uint64_t)y * s->layer_size +
++                         s->loff[l] + (uint64_t)(i - s->loff_t[l]) * SP_TILE;
++            const uint8_t *p = nvn_sparse_tile_phys(t->pool, a);
++            if (!p) continue;
++            uint64_t pa = (uint64_t)(uintptr_t)p;
++            if (run_len && pa == run_lo + run_len && run_len + SP_TILE <= max_run) {
++                run_len += SP_TILE;
++            } else {
++                if (run_len) {
++                    nvn_be_guest_range_hint((rb_guest_hint){run_lo, run_len, 0, run_len, RB_RANGE_MAP});
++                    emitted++;
++                }
++                run_lo = pa;
++                run_len = SP_TILE;
++            }
++        }
++        if (i >= s->per_layer) { y++; i = 0; }
++    }
++    if (run_len && emitted < 4)
++        nvn_be_guest_range_hint((rb_guest_hint){run_lo, run_len, 0, run_len, RB_RANGE_MAP});
++}
+ static void sp_stg_refused(const tex_t *t, size_t z) {   // S2Arm: Metal refused a round's staging piece (rb_up_staging gave nil); submit thread, not holding g_sp_mu
+     RED_ONCE(189, "Metal refused %zu bytes of staging for the tiles of placement sparse texture ser=%llu: the tiles that need content stay unmapped (read 0), every tile is looked at again 60 frames on", z, (unsigned long long)t->serial);
+     rb_res_top_refused("Metal refused a staging buffer for sparse tiles");   // patch 0023: forced at the first refusal of any staging
+@@ -662,7 +716,11 @@ static void sparse_sync(NvSparse *s, const tex_t *t, int whole) {
+                                                     "looked at again 60 frames on", z, (unsigned long long)t->serial); }
+         } else if (c.full && !c.refused) {   // S2Arm: the round's staging piece, g_sp_mu not held: rb_up_staging may flush the upload batch and wait (RB_UP_INFLIGHT, patch 0021)
+             size_t z = MAX(SP_STG, c.tail_need); c.stg = rb_up_staging_at(z,&c.stg_off); c.stg_end=c.stg_off+z;
+-            if (c.stg) c.staged += z; else { c.refused = 1; sp_stg_refused(t, z); }
++            if (c.stg) {
++                c.staged += z;
++                if (nr < 0 && !s->gpu && (uint64_t)s->layers * s->per_layer >= 256)
++                    sp_prefault_ahead(s, t, cy, ci);
++            } else { c.refused = 1; sp_stg_refused(t, z); }
+         }
+         c.full = 0; c.round_up = 0; c.newh = nil; c.rounds++; c.done = rc_done();   // S2Arm: g_done under g_mu, read without g_sp_mu
+         c.nheaps = (uint32_t)g_sp_heaps.count + 64;
+diff --git a/graphics/nvn/gfx/nvn/rb_guest_range.inc b/graphics/nvn/gfx/nvn/rb_guest_range.inc
+index 02264dd04..8f7b2ea08 100644
+--- a/graphics/nvn/gfx/nvn/rb_guest_range.inc
++++ b/graphics/nvn/gfx/nvn/rb_guest_range.inc
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: Apache-2.0
+ #include "rb_guest_hint.h"
+-enum { RB_RANGE_RECENT=32, RB_RANGE_PENDING=8, RB_RANGE_POSTS=16, RB_RANGE_PERIOD_MS=100 };
++enum { RB_RANGE_RECENT=32, RB_RANGE_PENDING=8, RB_RANGE_POSTS=16, RB_RANGE_MAP_PENDING=16, RB_RANGE_MAP_POSTS=32, RB_RANGE_PERIOD_MS=100 };
+ static pthread_mutex_t rb_ranges_lock=PTHREAD_MUTEX_INITIALIZER;
+ static rb_stream_range rb_ranges[RB_RANGE_RECENT];
+ static uint64_t rb_ranges_epoch,rb_ranges_window;
+@@ -8,11 +8,21 @@ static unsigned rb_ranges_cursor,rb_ranges_pending,rb_ranges_posts;
+ static dispatch_queue_t rb_ranges_queue; // protected by rb_ranges_lock
+ static _Atomic int rb_ranges_option;
+ static _Atomic uint64_t rb_ranges_queued[RB_RANGE_KINDS],rb_ranges_duplicate,rb_ranges_refused,rb_ranges_advised;
++static int rb_sparse_prefetch_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_SPARSE_PREFETCH");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
+ int nvn_be_guest_hint_on(void) {
+     return g_dev && !g_m3 &&
+         rb_pacing_setting(&rb_ranges_option,"S2A_RB_GUEST_RANGE_PREFETCH");
+ }
+-static void rb_range_read(uint64_t address,uint64_t bytes,uint64_t epoch,uint64_t posted) {
++static void rb_range_read(uint64_t address,uint64_t bytes,uint64_t epoch,uint64_t posted,unsigned source) {
+     uint64_t now=bp_now()/NSEC_PER_MSEC;
+     if (dm_gfx_session_stopping() || nvn_be_stopping() || now-posted>=250 ||
+         epoch!=atomic_load(&rb_ra_backing_epoch) || atomic_load(&g_fu_waiting) ||
+@@ -23,10 +33,11 @@ static void rb_range_read(uint64_t address,uint64_t bytes,uint64_t epoch,uint64_
+         atomic_fetch_add_explicit(&rb_ranges_refused,1,memory_order_relaxed);
+         return;
+     }
+-    // rb_wn runs mincore on the worker. F_RDADVISE applies to confirmed missing
+-    // pages in current file descriptors, including splits between backing files.
++    // RewindBox (patch 0463): for RB_RANGE_MAP (explicit sparse virtual pool mappings about
++    // to be uploaded on submit), allow MADV_WILLNEED + F_RDADVISE (rb_bind_fd_only=0) so both
++    // file-backed pages and iOS VM-compressed pages warm asynchronously off submit.
+     uint64_t before=atomic_load_explicit(&rb_bind_advised,memory_order_relaxed);
+-    rb_bind_fd_only=1;
++    rb_bind_fd_only=(source == RB_RANGE_MAP && rb_sparse_prefetch_on()) ? 0 : 1;
+     (void)rb_wn((const void *)(uintptr_t)address,bytes,RA_BIND,epoch);
+     rb_bind_fd_only=0;
+     uint64_t after=atomic_load_explicit(&rb_bind_advised,memory_order_relaxed);
+@@ -49,7 +60,9 @@ void nvn_be_guest_range_hint(rb_guest_hint h) {
+     if (now-rb_ranges_window>=RB_RANGE_PERIOD_MS) { rb_ranges_posts=0; rb_ranges_window=now; }
+     // Cap producer submissions even when the worker can immediately reject
+     // anonymous ranges. Bind-heavy command lists must not wake it for every draw.
+-    if (rb_ranges_pending>=RB_RANGE_PENDING || rb_ranges_posts>=RB_RANGE_POSTS || nvn_be_stopping()) {
++    unsigned max_pending = (h.source == RB_RANGE_MAP && rb_sparse_prefetch_on()) ? RB_RANGE_MAP_PENDING : RB_RANGE_PENDING;
++    unsigned max_posts = (h.source == RB_RANGE_MAP && rb_sparse_prefetch_on()) ? RB_RANGE_MAP_POSTS : RB_RANGE_POSTS;
++    if (rb_ranges_pending>=max_pending || rb_ranges_posts>=max_posts || nvn_be_stopping()) {
+         atomic_fetch_add_explicit(&rb_ranges_refused,1,memory_order_relaxed);
+         pthread_mutex_unlock(&rb_ranges_lock);
+         return;
+@@ -63,8 +76,9 @@ void nvn_be_guest_range_hint(rb_guest_hint h) {
+     rb_ranges_pending++; rb_ranges_posts++;
+     atomic_fetch_add_explicit(&rb_ranges_queued[h.source],1,memory_order_relaxed);
+     rb_ranges_queue=rb_guest_page_queue();
++    unsigned source=h.source;
+     dispatch_async(rb_ranges_queue, ^{ @autoreleasepool {
+-        rb_range_read(addr,length,epoch,now);
++        rb_range_read(addr,length,epoch,now,source);
+         pthread_mutex_lock(&rb_ranges_lock);
+         rb_ranges_pending--;
+         pthread_mutex_unlock(&rb_ranges_lock);
