@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
   "release": "beetle-psx-10e4b0c6-lot30",
-  "run": 50549557533,
-  "job": 155975353545,
+  "run": 50552676082,
+  "job": 155985064613,
   "attempt": 1,
   "workflow": ".github/workflows/beetle-metal-core.yml",
-  "artifact": 17334751938,
-  "name": "BeetleMetalCore-4608475aa6acad5bb65b43a4a3849d9f12d2b288",
-  "bytes": 1689786,
-  "sha256": "71ddb008ab0c45872f57942acdc05e4a03505e416d7d1d1d17224ff39a2058c2",
-  "expiresAt": "2027-01-02T22:48:26Z",
+  "artifact": 17336365537,
+  "name": "BeetleMetalCore-09e588b9ad2f684f8a556612b07788b9de12efa3",
+  "bytes": 1713925,
+  "sha256": "80db11b098e62e36977e0ad86f3060c6b391b32206c58fcd5dfbd38e2a161536",
+  "expiresAt": "2027-01-02T23:19:45Z",
   "image": "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "e45d6df5d3ce4c43e81c1d1748fdd524bb4eb0385fbc0f3f5f46b56ec7d9e7e1",
-      "bytes": 9167192
+      "sha256": "10ff549384431d2847431743d030ae76920fb1fd6af3cc648fe5e86658ab6182",
+      "bytes": 9186192
     }
   },
   "metallib": {
-    "sha256": "1a0fae08cbdd1ce13f85eb73f309482a01836d03b172c129a1d02484bae4aeb8",
-    "bytes": 235070
+    "sha256": "5aced1d5c9bc7b4225380359618528246c59c2c1ce2c2f34c9aba490a3297969",
+    "bytes": 270492
   },
-  "packagedFingerprint": "4010af38112a3efd0b7a2573a2c2d413914bd599ba92656de5756df7e38b431f",
+  "packagedFingerprint": "ef973251495fb29caa590b2af805c3e36c9a39e7ab9362d09af888bc7d91eb0b",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
-    "run": 50402231101,
-    "artifact": 17274016352,
+    "run": 50549557533,
+    "artifact": 17334751938,
     "packagedFingerprint": "4010af38112a3efd0b7a2573a2c2d413914bd599ba92656de5756df7e38b431f",
-    "reason": "Segment 30 GPU fixes: single-lane SIMD quadrant broadcast for xBRZ/xBR/SABR, canonical bilinear SMAA search & SearchTex fix, Anime4K 2x2 quad diagonal sharing, and true 16x HUD/telemetry scale"
+    "reason": "Real iOS 26 MetalFX Frame Interpolation (optical flow + MTL4FXFrameInterpolator + timed dual-drawable present), MetalFX/FI in-game menu, and default-off controller/phone rumble"
   }
 }
