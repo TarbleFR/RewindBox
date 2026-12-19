@@ -228,7 +228,23 @@ static NSString *_Nullable shippedShaderXfp(void) {
   BOOL hasSource = _source && [fm fileExistsAtPath:_source];
   NSArray *roots = hasSource ? [fm contentsOfDirectoryAtPath:_source error:error] : nil;
   if (hasSource && !roots) return NO;
+  // Do not clone an obsolete legacy `pipelines/` directory into a new graphics generation when
+  // `pipelines-v2/` already exists and `pipelines/` is neither pinned by pso_reference.archives.tsv
+  // nor compatible with the target chain/osBuild.
+  BOOL skipObsoleteLegacyPipelines = NO;
+  if (hasSource) {
+    NSArray *v2Dirs = [fm contentsOfDirectoryAtPath:[_source stringByAppendingPathComponent:@"pipelines-v2"] error:nil];
+    NSDictionary *legId = json([_source stringByAppendingPathComponent:@"pipelines/identity.json"]);
+    BOOL legConflict = legId && (
+        (legId[@"chain"] && _identity[@"chain"] && ![legId[@"chain"] isEqual:_identity[@"chain"]]) ||
+        (legId[@"osBuild"] && _identity[@"osBuild"] && ![legId[@"osBuild"] isEqual:_identity[@"osBuild"]]));
+    NSString *refArch = [NSString stringWithContentsOfFile:[_source stringByAppendingPathComponent:@"pso_reference.archives.tsv"]
+                                                  encoding:NSUTF8StringEncoding error:nil];
+    BOOL legPinned = refArch.length > 0 && ![refArch hasPrefix:@"D\tpipelines-v2/"];
+    skipObsoleteLegacyPipelines = v2Dirs.count > 0 && legConflict && !legPinned;
+  }
   for (NSString *name in roots) {
+    if (skipObsoleteLegacyPipelines && [name isEqual:@"pipelines"]) continue;
     BOOL stageIndex = [name isEqual:@"stage-index-v1.tsv"] ||
                       ([name hasPrefix:@"stage-index-external-v1-"] && [name hasSuffix:@".tsv"]);
     BOOL nxnativeFiles = [name isEqual:@"pso_nxnative.tsv"] || [name isEqual:@"nxnative_pso.tsv"] ||

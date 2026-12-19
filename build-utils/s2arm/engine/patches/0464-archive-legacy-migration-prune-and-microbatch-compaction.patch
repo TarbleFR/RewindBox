@@ -1,0 +1,460 @@
+diff --git a/graphics/nvn/gfx/nvn/pso_archive.h b/graphics/nvn/gfx/nvn/pso_archive.h
+index 1838ca4a6..f70933063 100644
+--- a/graphics/nvn/gfx/nvn/pso_archive.h
++++ b/graphics/nvn/gfx/nvn/pso_archive.h
+@@ -86,6 +86,11 @@ static _Atomic int g_par_initialized;
+ static NSString *g_par_legacy_dir;
+ static NSMutableSet<NSString *> *g_par_legacy_have;
+ static NSMutableDictionary<NSString *, NSString *> *g_par_legacy_batches;
++static _Atomic uint64_t g_par_legacy_hits;
++static NSMutableSet<NSString *> *g_par_compact_files;
++static NSMutableSet<NSString *> *g_par_compact_pending;
++static NSMutableSet<NSString *> *g_par_pinned_keys;
++static _Atomic uint64_t g_par_compact_noted;
+ static _Atomic uint64_t g_rb_par_stats[16];
+ static __attribute__((unused)) void rb_par_snapshot(uint64_t out[16]) {
+     for (unsigned i = 0; i < 16; i++) out[i] = atomic_load_explicit(&g_rb_par_stats[i], memory_order_relaxed);
+@@ -291,6 +296,60 @@ static NSDictionary *par_read_identity(NSString *dir) {
+     id stamp = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+     return [stamp isKindOfClass:NSDictionary.class] ? stamp : nil;
+ }
++// RewindBox (patch 0464): read keys and batch filenames pinned by S2ArmGraphicsGeneration's
++// pso_reference.archives.tsv so compaction and garbage collection never alter a verified slot.
++static void par_read_pinned_refs(NSString *wireDir, NSString *targetRelDir,
++                                 NSMutableSet<NSString *> *pinnedKeys,
++                                 NSMutableSet<NSString *> *pinnedFiles) {
++    if (!wireDir.length || !targetRelDir.length) return;
++    NSString *text = [NSString stringWithContentsOfFile:[wireDir stringByAppendingPathComponent:@"pso_reference.archives.tsv"]
++                                               encoding:NSUTF8StringEncoding error:nil];
++    if (!text.length) return;
++    NSString *archives = @"pipelines";
++    NSMutableArray<NSArray<NSString *> *> *pairs = [NSMutableArray array];
++    for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
++        if (!line.length) continue;
++        NSArray<NSString *> *fields = [line componentsSeparatedByString:@"\t"];
++        if (fields.count != 2) continue;
++        if ([fields[0] isEqualToString:@"D"]) { archives = fields[1]; continue; }
++        [pairs addObject:fields];
++    }
++    if (![archives isEqualToString:targetRelDir]) return;
++    for (NSArray<NSString *> *pair in pairs) {
++        if (pinnedKeys) [pinnedKeys addObject:pair[0]];
++        if (pinnedFiles) [pinnedFiles addObject:pair[1]];
++    }
++}
++static int rb_legacy_archive_prune_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_LEGACY_ARCHIVE_PRUNE");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
++static int rb_archive_compact_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_ARCHIVE_COMPACT");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
++static int par_read_zero_hit_runs(NSString *dir) {
++    NSString *s = [NSString stringWithContentsOfFile:[dir stringByAppendingPathComponent:@"legacy-zero-hits.txt"]
++                                            encoding:NSUTF8StringEncoding error:nil];
++    return s.length ? (int)strtol(s.UTF8String, NULL, 10) : 0;
++}
++static void par_write_zero_hit_runs(NSString *dir, int runs) {
++    if (!dir.length) return;
++    NSString *p = [dir stringByAppendingPathComponent:@"legacy-zero-hits.txt"];
++    [[NSString stringWithFormat:@"%d\n", runs] writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil];
++}
+ // Initialization is single-flight within a session. A successful renderer drain
+ // retires the paths and dictionaries before another game can open its cache.
+ static void par_init_dir(void) {
+@@ -332,10 +391,22 @@ static void par_init_dir(void) {
+     }
+     NSUInteger legNb = 0;
+     uint64_t legBytes = 0;
++    NSString *wireDir = user ? user.stringByDeletingLastPathComponent : nil;
++    NSMutableSet<NSString *> *legPinnedFiles = [NSMutableSet set];
+     if (scoped) {
+         NSDictionary *scope = par_scoped_identity(current);
+         if (!scope) { MLOG("pipeline archive: scoped game/device identity incomplete; package probes only"); return; }
+-        if (!par_stamp_conflicts(stamp, current) && [fm fileExistsAtPath:g_par_dir]) {
++        par_read_pinned_refs(wireDir, @"pipelines", nil, legPinnedFiles);
++        BOOL legExists = [fm fileExistsAtPath:g_par_dir];
++        if (legExists && par_stamp_conflicts(stamp, current)) {
++            if (rb_legacy_archive_prune_on() && !legPinnedFiles.count) {
++                NSString *obsoleteDir = g_par_dir;
++                dispatch_async(s2a_qos_global(S2A_QOS_IO_BG), ^{
++                    if ([NSFileManager.defaultManager removeItemAtPath:obsoleteDir error:nil])
++                        MLOG("pipeline archive legacy: removed obsolete legacy directory %s", obsoleteDir.UTF8String);
++                });
++            }
++        } else if (legExists) {
+             g_par_legacy_dir = g_par_dir;
+             g_par_legacy_have = [NSMutableSet set];
+             g_par_legacy_batches = [NSMutableDictionary dictionary];
+@@ -371,6 +442,134 @@ static void par_init_dir(void) {
+     g_par_bmap = [NSMutableDictionary dictionary];
+     NSUInteger nb = 0;
+     uint64_t bytes = par_read_inventory(g_par_dir, g_par_have, g_par_bmap, &nb);
++    // RewindBox (patch 0464): prune 100%-redundant legacy batch files (or retire unused legacy
++    // archives after 2 zero-hit sessions), garbage-collect unreferenced pipelines-v2 batch files,
++    // and mark fragmented <8-key micro-batches for gentle off-submit compaction (never touching
++    // any key or file pinned by pso_reference.archives.tsv).
++    const char *refProfile = getenv("S2A_RB_PREPARE_PROFILE");
++    BOOL inRefRun = refProfile && *refProfile;
++    if (scoped && !inRefRun) {
++        g_par_pinned_keys = [NSMutableSet set];
++        NSMutableSet<NSString *> *v2PinnedFiles = [NSMutableSet set];
++        NSString *v2Rel = [@"pipelines-v2/" stringByAppendingString:g_par_dir.lastPathComponent];
++        par_read_pinned_refs(wireDir, v2Rel, g_par_pinned_keys, v2PinnedFiles);
++        if (g_par_legacy_dir && rb_legacy_archive_prune_on()) {
++            int zeroRuns = par_read_zero_hit_runs(g_par_dir);
++            if (!legPinnedFiles.count && zeroRuns >= 2 && g_par_have.count >= 500) {
++                NSString *retireDir = g_par_legacy_dir;
++                double mb = legBytes / 1048576.0;
++                g_par_legacy_dir = nil; g_par_legacy_have = nil; g_par_legacy_batches = nil;
++                legNb = 0; legBytes = 0;
++                dispatch_async(s2a_qos_global(S2A_QOS_IO_BG), ^{
++                    if ([NSFileManager.defaultManager removeItemAtPath:retireDir error:nil])
++                        MLOG("pipeline archive legacy: retired unused legacy directory after %d zero-hit sessions (%.1f MB reclaimed)", zeroRuns, mb);
++                });
++            } else if (g_par_legacy_have.count) {
++                NSMutableDictionary<NSString *, NSNumber *> *legUnique = [NSMutableDictionary dictionary];
++                NSMutableSet<NSString *> *legFiles = [NSMutableSet set];
++                for (NSString *k in g_par_legacy_have) {
++                    NSString *f = g_par_legacy_batches[k] ?: [k stringByAppendingPathExtension:@"metalarchive"];
++                    [legFiles addObject:f];
++                    if (![g_par_have containsObject:k]) {
++                        legUnique[f] = @([legUnique[f] unsignedIntegerValue] + 1);
++                    }
++                }
++                NSMutableArray<NSString *> *pruneFiles = [NSMutableArray array];
++                uint64_t pruneBytes = 0;
++                for (NSString *f in legFiles) {
++                    if ([legPinnedFiles containsObject:f] || [legUnique[f] unsignedIntegerValue] > 0) continue;
++                    NSString *fp = [g_par_legacy_dir stringByAppendingPathComponent:f];
++                    pruneBytes += [[fm attributesOfItemAtPath:fp error:nil] fileSize];
++                    [pruneFiles addObject:f];
++                }
++                if (pruneFiles.count) {
++                    NSSet<NSString *> *pruneSet = [NSSet setWithArray:pruneFiles];
++                    NSMutableArray<NSString *> *dropKeys = [NSMutableArray array];
++                    for (NSString *k in g_par_legacy_have) {
++                        NSString *f = g_par_legacy_batches[k] ?: [k stringByAppendingPathExtension:@"metalarchive"];
++                        if ([pruneSet containsObject:f]) [dropKeys addObject:k];
++                    }
++                    for (NSString *k in dropKeys) {
++                        [g_par_legacy_have removeObject:k];
++                        [g_par_legacy_batches removeObjectForKey:k];
++                    }
++                    NSString *legRoot = g_par_legacy_dir;
++                    BOOL retireAll = !g_par_legacy_have.count && !legPinnedFiles.count;
++                    if (retireAll) { g_par_legacy_dir = nil; g_par_legacy_have = nil; g_par_legacy_batches = nil; }
++                    dispatch_async(s2a_qos_global(S2A_QOS_IO_BG), ^{
++                        NSFileManager *bgfm = NSFileManager.defaultManager;
++                        if (retireAll) {
++                            [bgfm removeItemAtPath:legRoot error:nil];
++                            MLOG("pipeline archive legacy: removed fully migrated legacy directory (%.1f MB reclaimed)", pruneBytes / 1048576.0);
++                        } else {
++                            NSUInteger removed = 0;
++                            for (NSString *f in pruneFiles) {
++                                if ([bgfm removeItemAtPath:[legRoot stringByAppendingPathComponent:f] error:nil]) removed++;
++                                [bgfm removeItemAtPath:[legRoot stringByAppendingPathComponent:[f stringByAppendingString:@".rows"]] error:nil];
++                            }
++                            MLOG("pipeline archive legacy: pruned %lu redundant files (%.1f MB)", (unsigned long)removed, pruneBytes / 1048576.0);
++                        }
++                    });
++                }
++            }
++        }
++        NSMutableDictionary<NSString *, NSNumber *> *v2Counts = [NSMutableDictionary dictionary];
++        for (NSString *k in g_par_bmap) {
++            NSString *f = g_par_bmap[k];
++            v2Counts[f] = @([v2Counts[f] unsignedIntegerValue] + 1);
++        }
++        NSArray<NSString *> *v2Entries = [fm contentsOfDirectoryAtPath:g_par_dir error:nil] ?: @[];
++        NSMutableArray<NSString *> *deadBatches = [NSMutableArray array];
++        BOOL hasRecoveryRows = NO;
++        for (NSString *name in v2Entries) {
++            if ([name hasPrefix:@"batch-"] && [name hasSuffix:@".metalarchive.rows"]) { hasRecoveryRows = YES; continue; }
++            if ([name hasPrefix:@"batch-"] && [name hasSuffix:@".metalarchive"] &&
++                ![v2PinnedFiles containsObject:name] && [v2Counts[name] unsignedIntegerValue] == 0) {
++                [deadBatches addObject:name];
++            }
++        }
++        if (deadBatches.count) {
++            NSString *v2Root = g_par_dir;
++            dispatch_async(s2a_qos_global(S2A_QOS_IO_BG), ^{
++                NSFileManager *bgfm = NSFileManager.defaultManager;
++                NSUInteger rm = 0;
++                for (NSString *f in deadBatches)
++                    if ([bgfm removeItemAtPath:[v2Root stringByAppendingPathComponent:f] error:nil]) rm++;
++                if (rm) MLOG("pipeline archive: reclaimed %lu unreferenced compacted batch files", (unsigned long)rm);
++            });
++        }
++        // Compact batches.tsv atomically when >25% of rows are superseded (never altering pinned mappings).
++        if (!hasRecoveryRows && g_par_bmap.count > 0) {
++            NSString *idxPath = [g_par_dir stringByAppendingPathComponent:@"batches.tsv"];
++            NSData *rawIdx = [NSData dataWithContentsOfFile:idxPath];
++            if (rawIdx.length) {
++                NSUInteger rawLines = 0;
++                const uint8_t *bp = rawIdx.bytes;
++                for (NSUInteger i = 0; i < rawIdx.length; ++i) if (bp[i] == '\n') rawLines++;
++                if (rawLines > g_par_bmap.count + g_par_bmap.count / 4 + 64) {
++                    NSMutableString *rebuilt = [NSMutableString stringWithCapacity:g_par_bmap.count * 72];
++                    for (NSString *k in g_par_bmap) [rebuilt appendFormat:@"%@\t%@\n", k, g_par_bmap[k]];
++                    NSString *tmpIdx = [idxPath stringByAppendingString:@".compact.tmp"];
++                    if ([rebuilt writeToFile:tmpIdx atomically:NO encoding:NSUTF8StringEncoding error:nil] &&
++                        rename(tmpIdx.fileSystemRepresentation, idxPath.fileSystemRepresentation) == 0) {
++                        MLOG("pipeline archive: compacted batches.tsv (%lu -> %lu rows)", (unsigned long)rawLines, (unsigned long)g_par_bmap.count);
++                    } else {
++                        unlink(tmpIdx.fileSystemRepresentation);
++                    }
++                }
++            }
++        }
++        if (rb_archive_compact_on()) {
++            g_par_compact_files = [NSMutableSet set];
++            for (NSString *f in v2Counts) {
++                NSUInteger c = [v2Counts[f] unsignedIntegerValue];
++                if (c > 0 && c < 8 && ![v2PinnedFiles containsObject:f]) [g_par_compact_files addObject:f];
++            }
++            if (g_par_compact_files.count)
++                MLOG("pipeline archive: %lu fragmented micro-batch files (<8 keys) eligible for gentle compaction",
++                     (unsigned long)g_par_compact_files.count);
++        }
++    }
+     g_par_on = 1;
+     MLOG("pipeline archive %s: %lu pipelines (%lu in %lu batch files, the rest one file each; %.1f MB), %s", g_par_dir.UTF8String, (unsigned long)g_par_have.count,
+          (unsigned long)g_par_bmap.count, (unsigned long)nb, bytes / 1048576.0, RB_PAR_PREOPEN() ? "startup archive preopen enabled" : "opened when used");
+@@ -634,7 +833,11 @@ static BOOL par_serialize(id<MTLBinaryArchive> archive, NSString *path, NSArray<
+ }
+ static void par_publish(NSString *path, NSArray<NSString *> *keys) {
+     pthread_mutex_lock(&g_par_mu);
+-    for (NSString *key in keys) { g_par_bmap[key] = path.lastPathComponent; [g_par_have addObject:key]; }
++    for (NSString *key in keys) {
++        g_par_bmap[key] = path.lastPathComponent;
++        [g_par_have addObject:key];
++        [g_par_compact_pending removeObject:key];
++    }
+     pthread_mutex_unlock(&g_par_mu);
+     atomic_fetch_add(&g_par_written, keys.count);
+ }
+@@ -649,7 +852,8 @@ static NSUInteger par_write_batch_try(NSArray<NSArray *> *items, RBArchiveSerial
+     pthread_mutex_lock(&g_par_mu);
+     for (NSUInteger i = 0; i < items.count; ++i) {
+         NSString *key = items[i][0];
+-        if ([g_par_have containsObject:key] || [seen containsObject:key]) [skip addIndex:i];
++        BOOL compacting = g_par_compact_pending && [g_par_compact_pending containsObject:key];
++        if (([g_par_have containsObject:key] && !compacting) || [seen containsObject:key]) [skip addIndex:i];
+         else [seen addObject:key];
+     }
+     pthread_mutex_unlock(&g_par_mu);
+@@ -675,7 +879,15 @@ static NSUInteger par_write_batch_try(NSArray<NSArray *> *items, RBArchiveSerial
+             int mode = RB_PAR_WRITE_MODE();
+             if (mode == RB_ARCHIVE_PAUSE || par_close_expired(deadline, mode)) break;
+ #ifdef RB_PAR_FU_WAITING
+-            if (!deadline && consumed && RB_PAR_FU_WAITING()) break;
++            if (!deadline && consumed && RB_PAR_FU_WAITING()) {
++                // RewindBox (patch 0464): do not flush a tiny fragmented batch (<8 keys)
++                // when interrupted by a brief first-use wait; requeue for a full batch.
++                if (g_rb_archive_batch32 && keys.count < 8) {
++                    [keys removeAllObjects];
++                    consumed = 0;
++                }
++                break;
++            }
+ #endif
+             // The first descriptor already owns the writer's lease. The
+             // admission point for each further descriptor observes the current
+@@ -841,6 +1053,7 @@ static void par_writer(void) { @autoreleasepool {
+             MLOG("RewindBox: session close left %lu optional descriptors for a later prewarm", (unsigned long)g_par_todo.count);
+             [g_par_todo removeAllObjects];
+             [g_par_pending_keys removeAllObjects];  // this is the sole writer, between batches
++            [g_par_compact_pending removeAllObjects];
+             g_rb_archive_has_warm = 0;
+         }
+         BOOL single = mode == RB_ARCHIVE_LEGACY &&
+@@ -854,7 +1067,9 @@ static void par_writer(void) { @autoreleasepool {
+         if (n && !deadline && g_rb_archive_coalesce && (g_rb_archive_batch32 || !g_rb_archive_has_warm)) {
+             uint64_t age = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - g_rb_archive_first;
+             uint64_t delay = 0;
+-            uint64_t window = g_rb_archive_batch32 ? 15000000000ull : 250000000ull;
++            // RewindBox (patch 0464): coalesce play batches for 45 s (was 15 s) so sporadic
++            // mid-session compiles pack into dense 32-key batches instead of 500+ micro-files.
++            uint64_t window = g_rb_archive_batch32 ? 45000000000ull : 250000000ull;
+             uint64_t fu_cap = g_rb_archive_batch32 ? 6000000000ull : 2000000000ull;
+             if (age < fu_cap && atomic_load_explicit(&g_fu_waiting, memory_order_relaxed)) {
+                 delay = MIN(100000000ull, fu_cap - age);
+@@ -890,7 +1105,10 @@ static void par_writer(void) { @autoreleasepool {
+                  (unsigned long long)serial, (unsigned long)n, (unsigned long long)delays, (unsigned long long)priority_delays);
+         NSUInteger consumed = par_write_batch_try(batch, &retry);
+         pthread_mutex_lock(&g_par_mu);
+-        for (NSUInteger i = 0; i < consumed; ++i) [g_par_pending_keys removeObject:batch[i][0]];
++        for (NSUInteger i = 0; i < consumed; ++i) {
++            [g_par_pending_keys removeObject:batch[i][0]];
++            [g_par_compact_pending removeObject:batch[i][0]];
++        }
+         if (consumed < n) {
+             NSRange tail = NSMakeRange(consumed, n - consumed);
+             [g_par_todo insertObjects:[batch subarrayWithRange:tail]
+@@ -913,10 +1131,10 @@ static void par_writer(void) { @autoreleasepool {
+         pthread_mutex_unlock(&g_par_mu);
+     }
+ } }
+-static void par_note(NSString *key, id desc) {
+-    if (!par_write_in_place) { static _Atomic int said; if (!atomic_exchange(&said, 1)) MLOG("pipeline archive: pipeline first compiled in play queued for background archival"); }   // RewindBox (patch 0033): g_par_note_play
++static void par_note_ex(NSString *key, id desc, BOOL compact) {
++    if (!par_write_in_place && !compact) { static _Atomic int said; if (!atomic_exchange(&said, 1)) MLOG("pipeline archive: pipeline first compiled in play queued for background archival"); }   // RewindBox (patch 0033): g_par_note_play
+     pthread_mutex_lock(&g_par_mu);
+-    if ([g_par_have containsObject:key] || [g_par_pending_keys containsObject:key]) {
++    if ((!compact && [g_par_have containsObject:key]) || [g_par_pending_keys containsObject:key]) {
+         pthread_mutex_unlock(&g_par_mu);
+         return;
+     }
+@@ -937,6 +1155,10 @@ static void par_note(NSString *key, id desc) {
+     }
+     if (!g_par_pending_keys) g_par_pending_keys = [NSMutableSet set];
+     [g_par_pending_keys addObject:key];
++    if (compact) {
++        if (!g_par_compact_pending) g_par_compact_pending = [NSMutableSet set];
++        [g_par_compact_pending addObject:key];
++    }
+     if (!g_par_todo) g_par_todo = [NSMutableArray array];
+     if (g_rb_archive_coalesce) {
+         if (!g_par_todo.count) g_rb_archive_first = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+@@ -955,6 +1177,23 @@ static void par_note(NSString *key, id desc) {
+     pthread_mutex_unlock(&g_par_mu);
+     if (start) dispatch_async(s2a_qos_global(S2A_QOS_IO_BG), ^{ par_writer(); });
+ }
++static void par_note(NSString *key, id desc) {
++    par_note_ex(key, desc, NO);
++}
++// RewindBox (patch 0464): off-submit micro-batch compaction helper (<=256 keys/session,
++// never touching keys pinned by pso_reference.archives.tsv).
++static BOOL par_try_claim_compact(NSString *key) {
++    if (!key || !g_par_on || g_par_harvest || RB_PAR_SUBMIT_THREAD() || !rb_archive_compact_on()) return NO;
++    if (atomic_load_explicit(&g_par_compact_noted, memory_order_relaxed) >= 256) return NO;
++    pthread_mutex_lock(&g_par_mu);
++    BOOL ok = g_par_compact_files.count &&
++              ![g_par_pinned_keys containsObject:key] &&
++              ![g_par_pending_keys containsObject:key] &&
++              g_par_bmap[key] && [g_par_compact_files containsObject:g_par_bmap[key]];
++    pthread_mutex_unlock(&g_par_mu);
++    if (!ok) return NO;
++    return atomic_fetch_add_explicit(&g_par_compact_noted, 1, memory_order_relaxed) < 256;
++}
+ // After the prewarm: how far the writer is (it goes on until what the prewarm noted is written)
+ // Share the existing thermal pending limit while the initial catalogue is being
+ // built. A permanently disabled archive never retains a descriptor.
+@@ -1193,11 +1432,13 @@ static void par_scope_build(int compute, uint64_t started) {
+     atomic_fetch_add_explicit(&g_rb_par_stats[i + 1], bp_now() - started, memory_order_relaxed);
+ }
+ static int rb_promote_legacy_batch_on(void) {
++    // RewindBox (patch 0464): default ON (opt-out via S2A_RB_PROMOTE_LEGACY_BATCH=0) so active
++    // legacy keys migrate cleanly into scoped pipelines-v2/ batches and allow safe legacy retirement.
+     static _Atomic int v = -1;
+     int r = atomic_load_explicit(&v, memory_order_relaxed);
+     if (r < 0) {
+         const char *e = getenv("S2A_RB_PROMOTE_LEGACY_BATCH");
+-        r = (e && !strcmp(e, "1")) ? 1 : 0;
++        r = !(e && !strcmp(e, "0"));
+         atomic_store_explicit(&v, r, memory_order_relaxed);
+     }
+     return r;
+@@ -1223,7 +1464,11 @@ static id<MTLRenderPipelineState> par_render_(MTLRenderPipelineDescriptor *d, NS
+         d.binaryArchives = @[a];
+         id<MTLRenderPipelineState> ps = [g_dev newRenderPipelineStateWithDescriptor:d options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
+         d.binaryArchives = nil;
+-        if (ps) { rb_pso_track(ps, RB_RENDER, key, YES); par_count(1); par_scope_result(0, 1); rb_par_last_way = 1; return ps; }
++        if (ps) {
++            rb_pso_track(ps, RB_RENDER, key, YES); par_count(1); par_scope_result(0, 1); rb_par_last_way = 1;
++            if (par_try_claim_compact(key)) par_note_ex(key, d, YES);
++            return ps;
++        }
+         par_drop(key);
+     }
+     id<MTLBinaryArchive> legacy = rebuild ? nil : par_legacy_for(key);
+@@ -1232,9 +1477,10 @@ static id<MTLRenderPipelineState> par_render_(MTLRenderPipelineDescriptor *d, NS
+         id<MTLRenderPipelineState> ps = [g_dev newRenderPipelineStateWithDescriptor:d options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
+         d.binaryArchives = nil;
+         if (ps) {
++            atomic_fetch_add_explicit(&g_par_legacy_hits, 1, memory_order_relaxed);
+             rb_pso_track(ps, RB_RENDER, key, YES);
+             par_count(1); par_scope_result(0, 1); rb_par_last_way = 1;
+-            if (rb_promote_legacy_batch_on() || !rb_par_is_legacy_batch(key)) par_note(key, d);  // promote only unbatched legacy files unless opted in
++            if (rb_promote_legacy_batch_on() || !rb_par_is_legacy_batch(key)) par_note(key, d);
+             return ps;
+         }
+         pthread_mutex_lock(&g_par_mu);
+@@ -1266,7 +1512,11 @@ static id<MTLComputePipelineState> par_compute_(id<MTLFunction> fn, NSString *ke
+         d.binaryArchives = @[a];
+         id<MTLComputePipelineState> ps = [g_dev newComputePipelineStateWithDescriptor:d options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
+         d.binaryArchives = nil;
+-        if (ps) { rb_pso_track(ps, RB_COMPUTE, key, YES); par_count(1); par_scope_result(1, 1); return ps; }
++        if (ps) {
++            rb_pso_track(ps, RB_COMPUTE, key, YES); par_count(1); par_scope_result(1, 1);
++            if (par_try_claim_compact(key)) par_note_ex(key, d, YES);
++            return ps;
++        }
+         par_drop(key);
+     }
+     id<MTLBinaryArchive> legacy = par_legacy_for(key);
+@@ -1275,9 +1525,10 @@ static id<MTLComputePipelineState> par_compute_(id<MTLFunction> fn, NSString *ke
+         id<MTLComputePipelineState> ps = [g_dev newComputePipelineStateWithDescriptor:d options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
+         d.binaryArchives = nil;
+         if (ps) {
++            atomic_fetch_add_explicit(&g_par_legacy_hits, 1, memory_order_relaxed);
+             rb_pso_track(ps, RB_COMPUTE, key, YES);
+             par_count(1); par_scope_result(1, 1);
+-            if (rb_promote_legacy_batch_on() || !rb_par_is_legacy_batch(key)) par_note(key, d);  // promote only unbatched legacy files unless opted in
++            if (rb_promote_legacy_batch_on() || !rb_par_is_legacy_batch(key)) par_note(key, d);
+             return ps;
+         }
+         pthread_mutex_lock(&g_par_mu);
+@@ -1308,7 +1559,11 @@ static id<MTLRenderPipelineState> par_mesh_(MTLMeshRenderPipelineDescriptor *m,
+             m.binaryArchives = @[a];
+             id<MTLRenderPipelineState> ps = [g_dev newRenderPipelineStateWithMeshDescriptor:m options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
+             m.binaryArchives = nil;
+-            if (ps) { rb_pso_track(ps, RB_PAR_MESH_KIND, key, YES); par_count(1); par_scope_result(0, 1); return ps; }
++            if (ps) {
++                rb_pso_track(ps, RB_PAR_MESH_KIND, key, YES); par_count(1); par_scope_result(0, 1);
++                if (par_try_claim_compact(key)) par_note_ex(key, m, YES);
++                return ps;
++            }
+             par_drop(key);
+         }
+         id<MTLBinaryArchive> legacy = rebuild ? nil : par_legacy_for(key);
+@@ -1317,6 +1572,7 @@ static id<MTLRenderPipelineState> par_mesh_(MTLMeshRenderPipelineDescriptor *m,
+             id<MTLRenderPipelineState> ps = [g_dev newRenderPipelineStateWithMeshDescriptor:m options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
+             m.binaryArchives = nil;
+             if (ps) {
++                atomic_fetch_add_explicit(&g_par_legacy_hits, 1, memory_order_relaxed);
+                 rb_pso_track(ps, RB_PAR_MESH_KIND, key, YES);
+                 par_count(1); par_scope_result(0, 1);
+                 if (rb_promote_legacy_batch_on() || !rb_par_is_legacy_batch(key)) par_note(key, m);
+@@ -1348,9 +1604,17 @@ static void par_retire_session(void) {
+     rb_archive_preopen_retire();
+     pthread_mutex_lock(&g_par_init_mu);
+     pthread_mutex_lock(&g_par_mu);
++    if (g_par_dir && g_par_legacy_dir && atomic_load_explicit(&g_par_hits, memory_order_relaxed) >= 100) {
++        uint64_t legHits = atomic_load_explicit(&g_par_legacy_hits, memory_order_relaxed);
++        int zeroRuns = legHits == 0 ? par_read_zero_hit_runs(g_par_dir) + 1 : 0;
++        par_write_zero_hit_runs(g_par_dir, zeroRuns);
++    }
+     g_par_bdir = g_par_dir = g_par_legacy_dir = nil;
+     g_par_have = g_par_bhave = g_par_legacy_have = nil;
+     g_par_bmap = g_par_legacy_batches = nil;
++    g_par_compact_files = g_par_compact_pending = g_par_pinned_keys = nil;
++    atomic_store_explicit(&g_par_legacy_hits, 0, memory_order_relaxed);
++    atomic_store_explicit(&g_par_compact_noted, 0, memory_order_relaxed);
+     g_par_open = nil;
+     g_rb_recent_archives = nil;
+     g_rb_arch_opening = nil;
