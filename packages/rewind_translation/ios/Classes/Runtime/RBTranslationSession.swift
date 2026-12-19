@@ -22,6 +22,7 @@ public actor RBTranslationPipelineWorker {
     private struct LockedBlockEntry: Sendable {
         let block: RBTranslatedTextBlock
         let lockedSignature: RBTranslationChangeDetector.Signature
+        let panelKind: RBTranslationPanelKind
     }
 
     private struct ConfirmedSentenceMemory: Sendable {
@@ -33,6 +34,7 @@ public actor RBTranslationPipelineWorker {
     private let visionEngine: RBTranslationVisionEngine
     private let translator: any RBTextTranslating
     private let cache: RBTranslationCache
+    private let profileStore: RBTranslationGameProfileStore
     private let metrics: RBTranslationMetricsJournal
     private let gameId: String?
     private let gameTitle: String?
@@ -40,6 +42,7 @@ public actor RBTranslationPipelineWorker {
     private let outsideRescanIntervalSeconds: TimeInterval
     private let maxMotionWaitSeconds: TimeInterval
     private let requiredSettleQuietSeconds: TimeInterval
+    private var learnedPanelKind: RBTranslationPanelKind = .unknown
 
     private var changeDetector = RBTranslationChangeDetector()
     private var stabilizer = RBTranslationStabilizer()
@@ -96,6 +99,7 @@ public actor RBTranslationPipelineWorker {
         visionEngine: RBTranslationVisionEngine = RBTranslationVisionEngine(),
         translator: any RBTextTranslating,
         cache: RBTranslationCache = .shared,
+        profileStore: RBTranslationGameProfileStore = .shared,
         metrics: RBTranslationMetricsJournal,
         outsideRescanIntervalSeconds: TimeInterval = 0.75,
         maxMotionWaitSeconds: TimeInterval = 3.60,
@@ -107,10 +111,16 @@ public actor RBTranslationPipelineWorker {
         self.visionEngine = visionEngine
         self.translator = translator
         self.cache = cache
+        self.profileStore = profileStore
         self.metrics = metrics
         self.gameId = gameId
         self.gameTitle = gameTitle
-        self.gameScopeKey = RBTranslationGlossary.gameScopeKey(gameId: gameId, gameTitle: gameTitle)
+        let scopeKey = RBTranslationGlossary.gameScopeKey(gameId: gameId, gameTitle: gameTitle)
+        self.gameScopeKey = scopeKey
+        let persistedProfile = profileStore.profile(forGameScope: scopeKey)
+        self.learnedPanelKind = persistedProfile.dominantPanelKind
+        self.sessionTitleCaseProperNouns = persistedProfile.confirmedProperNounsSet
+        self.sessionProtectedProperNames = persistedProfile.protectedAllCapsNamesSet
         self.outsideRescanIntervalSeconds = max(0.0, outsideRescanIntervalSeconds)
         let clampedMotion = max(0.0, maxMotionWaitSeconds)
         self.maxMotionWaitSeconds = clampedMotion
@@ -121,6 +131,21 @@ public actor RBTranslationPipelineWorker {
         self.requiredSettleQuietSeconds = quietSeconds
         self.activeSettleMaxWaitSeconds = clampedMotion
         self.activeSettleQuietSeconds = quietSeconds
+    }
+
+    private func resolvePanelKind(
+        in signature: RBTranslationChangeDetector.Signature,
+        normalizedBox: CGRect
+    ) -> RBTranslationPanelKind {
+        let live = RBTranslationChangeDetector.classifyPanelKind(in: signature, normalizedBox: normalizedBox)
+        return live == .unknown ? learnedPanelKind : live
+    }
+
+    public func clearLearnedSessionMemory() {
+        sessionProtectedProperNames.removeAll()
+        sessionTitleCaseProperNouns.removeAll()
+        recentConfirmedSentences.removeAll()
+        learnedPanelKind = .unknown
     }
 
     public func setResultHandler(
@@ -151,7 +176,8 @@ public actor RBTranslationPipelineWorker {
     }
 
     public func updateSettings(_ settings: RBTranslationSettings) {
-        let languageChanged = currentSettings.sourceLanguage != settings.sourceLanguage
+        let sourceLanguageChanged = currentSettings.sourceLanguage != settings.sourceLanguage
+        let languageChanged = sourceLanguageChanged
             || currentSettings.targetLanguage != settings.targetLanguage
             || currentSettings.enabled != settings.enabled
         currentSettings = settings
@@ -161,8 +187,15 @@ public actor RBTranslationPipelineWorker {
             confirmedSessionLanguageStreak = 0
             lastDetectedSourceLanguage = nil
             lastScriptSwitchProbeUptime = 0
-            sessionProtectedProperNames.removeAll()
-            sessionTitleCaseProperNouns.removeAll()
+            if sourceLanguageChanged {
+                sessionProtectedProperNames.removeAll()
+                sessionTitleCaseProperNouns.removeAll()
+            } else {
+                let persistedProfile = profileStore.profile(forGameScope: gameScopeKey)
+                learnedPanelKind = persistedProfile.dominantPanelKind
+                sessionTitleCaseProperNouns.formUnion(persistedProfile.confirmedProperNounsSet)
+                sessionProtectedProperNames.formUnion(persistedProfile.protectedAllCapsNamesSet)
+            }
             recentConfirmedSentences.removeAll()
             detectedLanguageHandler?(nil)
             changeDetector.reset()
@@ -427,12 +460,29 @@ public actor RBTranslationPipelineWorker {
                         var remainingLocked: [LockedBlockEntry] = []
                         remainingLocked.reserveCapacity(lockedEntries.count)
                         for entry in lockedEntries {
-                            let rc = RBTranslationChangeDetector.measureROIChange(
-                                previous: entry.lockedSignature,
-                                current: signature,
-                                normalizedBox: entry.block.sourceNormalizedBox
-                            )
-                            if !rc.isIsolatedBottomIndicatorBlink && rc.meanDiff >= 2.6 {
+                            let policy = RBTranslationPanelPolicy.policy(for: entry.panelKind)
+                            let shouldEvict: Bool
+                            if policy.useDarkInkStability {
+                                let luma = RBTranslationChangeDetector.roiLumaRange(
+                                    in: signature,
+                                    normalizedBox: entry.block.sourceNormalizedBox
+                                )
+                                let lostContrast = (Int(luma.maxPeak) - Int(luma.minLuma)) < 55
+                                shouldEvict = lostContrast || RBTranslationChangeDetector.hasDarkInkChanged(
+                                    previous: entry.lockedSignature,
+                                    current: signature,
+                                    normalizedBox: entry.block.sourceNormalizedBox,
+                                    policy: policy
+                                )
+                            } else {
+                                let rc = RBTranslationChangeDetector.measureROIChange(
+                                    previous: entry.lockedSignature,
+                                    current: signature,
+                                    normalizedBox: entry.block.sourceNormalizedBox
+                                )
+                                shouldEvict = !rc.isIsolatedBottomIndicatorBlink && rc.meanDiff >= policy.phaseAEvictMeanDiff
+                            }
+                            if shouldEvict {
                                 evictedLocked = true
                             } else {
                                 remainingLocked.append(entry)
@@ -639,6 +689,7 @@ public actor RBTranslationPipelineWorker {
                             unlocked.append((entry, synthChange))
                             continue
                         }
+                        let policy = RBTranslationPanelPolicy.policy(for: entry.panelKind)
                         let roiChange = RBTranslationChangeDetector.measureROIChange(
                             previous: entry.lockedSignature,
                             current: signature,
@@ -646,12 +697,19 @@ public actor RBTranslationPipelineWorker {
                         )
                         // Ignore isolated bottom-center blinking prompt arrows (`▼`) on large dialogue boxes
                         // so static dialogues (e.g. Tanzra) NEVER unlock and churn translations!
-                        if roiChange.isIsolatedBottomIndicatorBlink {
+                        if !policy.useDarkInkStability && roiChange.isIsolatedBottomIndicatorBlink {
                             locked.append(entry)
                             continue
                         }
                         let changed: Bool
-                        if roiChange.sampleCount <= 0 {
+                        if policy.useDarkInkStability {
+                            changed = RBTranslationChangeDetector.hasDarkInkChanged(
+                                previous: entry.lockedSignature,
+                                current: signature,
+                                normalizedBox: entry.block.sourceNormalizedBox,
+                                policy: policy
+                            )
+                        } else if roiChange.sampleCount <= 0 {
                             changed = false
                         } else if roiChange.sampleCount >= 12 {
                             // Large multi-line dialogue box: detect page advances promptly while still ignoring blinking arrows.
@@ -924,7 +982,15 @@ public actor RBTranslationPipelineWorker {
                         let anyUnlockedBackgroundPolarityShift = unlocked.contains { item in
                             let box = item.entry.block.sourceNormalizedBox
                             guard item.entry.block.lineCount >= 2 || box.width >= 0.18 || item.entry.block.menuGroupID == nil else { return false }
+                            let policy = RBTranslationPanelPolicy.policy(for: item.entry.panelKind)
                             let prevSig = item.entry.lockedSignature
+                            if !policy.allowBackgroundPolarityEvict {
+                                return RBTranslationChangeDetector.measureDarkInkChange(
+                                    previous: prevSig,
+                                    current: signature,
+                                    normalizedBox: box
+                                ).backdropVanished
+                            }
                             let prevLuma = RBTranslationChangeDetector.roiLumaRange(in: prevSig, normalizedBox: box)
                             let currLuma = RBTranslationChangeDetector.roiLumaRange(in: signature, normalizedBox: box)
                             let closedDarkPanelToBright = prevLuma.minLuma <= 45 && currLuma.minLuma >= 75
@@ -939,25 +1005,36 @@ public actor RBTranslationPipelineWorker {
                         let anyUnlockedDialogueReplaced = !isSameScreenMenuHighlightMove && unlocked.contains { item in
                             let box = item.entry.block.sourceNormalizedBox
                             guard item.entry.block.lineCount >= 2 || box.width >= 0.18 || item.entry.block.menuGroupID == nil else { return false }
-                            if item.change.meanDiff >= 7.5 {
+                            let policy = RBTranslationPanelPolicy.policy(for: item.entry.panelKind)
+                            if policy.useDarkInkStability {
+                                return RBTranslationChangeDetector.hasDarkInkChanged(
+                                    previous: item.entry.lockedSignature,
+                                    current: signature,
+                                    normalizedBox: box,
+                                    policy: policy
+                                )
+                            }
+                            if item.change.meanDiff >= policy.phaseBReplaceMeanDiff {
                                 return true
                             }
                             if item.change.sampleCount >= 8,
-                               Double(item.change.changedCells) / Double(item.change.sampleCount) >= 0.22
+                               Double(item.change.changedCells) / Double(item.change.sampleCount) >= policy.phaseBReplaceChangedFraction
                             {
                                 return true
                             }
-                            // For solid dark-panel dialogues (never translucent bright/pastel boxes), white text
-                            // occupies only ~15% of pixels, so scrolling/replacing lines yields meanDiff ~4.2..7.4.
-                            let prevStats = roiMeanLuma(in: item.entry.lockedSignature, box: box)
-                            if prevStats.darkFraction >= 0.50 {
-                                if item.change.meanDiff >= 4.2 {
-                                    return true
-                                }
-                                if item.change.sampleCount >= 8,
-                                   Double(item.change.changedCells) / Double(item.change.sampleCount) >= 0.14
-                                {
-                                    return true
+                            // Fallback for solid dark-panel dialogues if locked before panelKind was classified.
+                            if item.entry.panelKind == .unknown {
+                                let prevStats = roiMeanLuma(in: item.entry.lockedSignature, box: box)
+                                if prevStats.darkFraction >= 0.50 {
+                                    let darkPolicy = RBTranslationPanelPolicy.policy(for: .opaqueDarkPanel)
+                                    if item.change.meanDiff >= darkPolicy.phaseBReplaceMeanDiff {
+                                        return true
+                                    }
+                                    if item.change.sampleCount >= 8,
+                                       Double(item.change.changedCells) / Double(item.change.sampleCount) >= darkPolicy.phaseBReplaceChangedFraction
+                                    {
+                                        return true
+                                    }
                                 }
                             }
                             return false
@@ -970,9 +1047,12 @@ public actor RBTranslationPipelineWorker {
                             && !anyUnlockedDialogueReplaced
                             && maxDiff < 18.0
 
+                        let policyPreserveMaxWait = unlocked
+                            .map { RBTranslationPanelPolicy.policy(for: $0.entry.panelKind).preserveSettleMaxWait }
+                            .max() ?? 0.90
                         activeSettleMaxWaitSeconds = isCompactMenuOnly
                             ? min(maxMotionWaitSeconds, 0.70)
-                            : (shouldPreserveOverlayDuringSettle ? min(maxMotionWaitSeconds, 0.90) : min(maxMotionWaitSeconds, 3.60))
+                            : (shouldPreserveOverlayDuringSettle ? min(maxMotionWaitSeconds, policyPreserveMaxWait) : min(maxMotionWaitSeconds, 3.60))
                         activeSettleQuietSeconds = isCompactMenuOnly
                             ? min(requiredSettleQuietSeconds, 0.18)
                             : (shouldPreserveOverlayDuringSettle ? min(requiredSettleQuietSeconds, 0.26) : requiredSettleQuietSeconds)
@@ -1909,8 +1989,10 @@ public actor RBTranslationPipelineWorker {
                 cleanAllMisspelledTokens.append(diag.allMisspelledTokens)
                 cleanSpellDiags.append(diag)
                 // Record confirmed TitleCase proper nouns & speaker names from clean passes so subsequent
-                // 1-char retro glyph misreads (`"Earon"` -> `"Baron"`, `"Saigan:"` -> `"Baigan:"`) self-heal.
+                // 1-char retro glyph misreads (`"Earon"` -> `"Baron"`, `"Saigan:"` -> `"Baigan:"`) self-heal,
+                // and persist them per game in the background so future sessions heal on line 1.
                 if q >= 0.76 && !diag.hasSevereCorruption && diag.misspelledWords == 0 && sessionTitleCaseProperNouns.count < 32 {
+                    var newlyConfirmedTitleCase: [String] = []
                     for candidateName in RBTranslationTextGrouper.extractSessionTitleCaseProperNouns(from: block.text) {
                         guard sessionTitleCaseProperNouns.count < 32 else { break }
                         let conflictsWithExisting = sessionTitleCaseProperNouns.contains { existing in
@@ -1918,7 +2000,14 @@ public actor RBTranslationPipelineWorker {
                         }
                         if !conflictsWithExisting {
                             sessionTitleCaseProperNouns.insert(candidateName)
+                            newlyConfirmedTitleCase.append(candidateName)
                         }
+                    }
+                    if !newlyConfirmedTitleCase.isEmpty {
+                        profileStore.recordConfirmedProperNouns(
+                            titleCase: newlyConfirmedTitleCase,
+                            forGameScope: gameScopeKey
+                        )
                     }
                 }
             }
@@ -2136,8 +2225,14 @@ public actor RBTranslationPipelineWorker {
                     priorByID[id] = sig
                 }
                 if let signature {
+                    let priorPanelByID = Dictionary(
+                        uniqueKeysWithValues: stillLockedEntries.map { ($0.block.stableID, $0.panelKind) }
+                    )
                     lockedEntries = stabilized.map { block in
-                        LockedBlockEntry(block: block, lockedSignature: priorByID[block.stableID] ?? signature)
+                        let lockedSig = priorByID[block.stableID] ?? signature
+                        let panelKind = priorPanelByID[block.stableID]
+                            ?? resolvePanelKind(in: lockedSig, normalizedBox: block.sourceNormalizedBox)
+                        return LockedBlockEntry(block: block, lockedSignature: lockedSig, panelKind: panelKind)
                     }
                 } else {
                     lockedEntries = stillLockedEntries
@@ -2203,8 +2298,14 @@ public actor RBTranslationPipelineWorker {
                     priorByID[id] = sig
                 }
                 if let signature {
+                    let priorPanelByID = Dictionary(
+                        uniqueKeysWithValues: stillLockedEntries.map { ($0.block.stableID, $0.panelKind) }
+                    )
                     lockedEntries = stabilized.map { block in
-                        LockedBlockEntry(block: block, lockedSignature: priorByID[block.stableID] ?? signature)
+                        let lockedSig = priorByID[block.stableID] ?? signature
+                        let panelKind = priorPanelByID[block.stableID]
+                            ?? resolvePanelKind(in: lockedSig, normalizedBox: block.sourceNormalizedBox)
+                        return LockedBlockEntry(block: block, lockedSignature: lockedSig, panelKind: panelKind)
                     }
                 } else {
                     lockedEntries = stillLockedEntries
@@ -2303,7 +2404,9 @@ public actor RBTranslationPipelineWorker {
                    core.allSatisfy({ $0.isASCII && $0.isLetter && $0.isUppercase }),
                    sessionProtectedProperNames.count < 16
                 {
-                    sessionProtectedProperNames.insert(core)
+                    if sessionProtectedProperNames.insert(core).inserted {
+                        profileStore.recordConfirmedProperNouns(allCaps: [core], forGameScope: gameScopeKey)
+                    }
                 }
             }
             let wordCount = block.text.split(whereSeparator: \.isWhitespace).count
@@ -2377,15 +2480,23 @@ public actor RBTranslationPipelineWorker {
                     honorificSuffixes[segID] = " \(split.name)\(split.trailingPunctuation)"
                     isHonorificSplit = true
                     if sessionProtectedProperNames.count < 16 {
-                        sessionProtectedProperNames.insert(split.name)
+                        if sessionProtectedProperNames.insert(split.name).inserted {
+                            profileStore.recordConfirmedProperNouns(allCaps: [split.name], forGameScope: gameScopeKey)
+                        }
                     }
                 } else {
                     baseQueryText = RBTranslationTextGrouper.normalizeForTranslation(segText)
                     isHonorificSplit = false
+                    var newlyLearnedInline: [String] = []
                     for inlineName in RBTranslationTextGrouper.extractInlineHonorificAllCapsNames(from: segText) {
                         if sessionProtectedProperNames.count < 16 {
-                            sessionProtectedProperNames.insert(inlineName)
+                            if sessionProtectedProperNames.insert(inlineName).inserted {
+                                newlyLearnedInline.append(inlineName)
+                            }
                         }
+                    }
+                    if !newlyLearnedInline.isEmpty {
+                        profileStore.recordConfirmedProperNouns(allCaps: newlyLearnedInline, forGameScope: gameScopeKey)
                     }
                 }
 
@@ -2763,13 +2874,30 @@ public actor RBTranslationPipelineWorker {
             var priorLockedByID = Dictionary(
                 uniqueKeysWithValues: stillLockedEntries.map { ($0.block.stableID, $0.lockedSignature) }
             )
+            let priorPanelByID = Dictionary(
+                uniqueKeysWithValues: stillLockedEntries.map { ($0.block.stableID, $0.panelKind) }
+            )
             for (id, sig) in reconciled.signatureOverrides {
                 priorLockedByID[id] = sig
             }
             lockedEntries = stabilized.map { block in
-                LockedBlockEntry(
+                let lockedSig = priorLockedByID[block.stableID] ?? signature
+                let panelKind = priorPanelByID[block.stableID]
+                    ?? resolvePanelKind(in: lockedSig, normalizedBox: block.sourceNormalizedBox)
+                if priorPanelByID[block.stableID] == nil,
+                   panelKind != .unknown,
+                   block.menuGroupID == nil,
+                   (block.lineCount >= 2 || block.sourceNormalizedBox.width >= 0.22)
+                {
+                    let updatedDominant = profileStore.recordObservedPanelKind(panelKind, forGameScope: gameScopeKey)
+                    if updatedDominant != .unknown {
+                        learnedPanelKind = updatedDominant
+                    }
+                }
+                return LockedBlockEntry(
                     block: block,
-                    lockedSignature: priorLockedByID[block.stableID] ?? signature
+                    lockedSignature: lockedSig,
+                    panelKind: panelKind
                 )
             }
             lastPassWasProvisional = false
@@ -3050,6 +3178,16 @@ public actor RBTranslationPipelineWorker {
             if (Int(luma.maxPeak) - Int(luma.minLuma)) < 55 {
                 return false
             }
+            let panelKind = resolvePanelKind(in: committedSig, normalizedBox: block.sourceNormalizedBox)
+            let policy = RBTranslationPanelPolicy.policy(for: panelKind)
+            if policy.useDarkInkStability {
+                return !RBTranslationChangeDetector.hasDarkInkChanged(
+                    previous: committedSig,
+                    current: newerSig,
+                    normalizedBox: block.sourceNormalizedBox,
+                    policy: policy
+                )
+            }
             let rc = RBTranslationChangeDetector.measureROIChange(
                 previous: committedSig,
                 current: newerSig,
@@ -3058,10 +3196,10 @@ public actor RBTranslationPipelineWorker {
             if rc.isIsolatedBottomIndicatorBlink {
                 return true
             }
-            if rc.meanDiff >= 6.5 {
+            if rc.meanDiff >= policy.filterFreshMeanDiff {
                 return false
             }
-            if rc.sampleCount >= 8, Double(rc.changedCells) / Double(rc.sampleCount) >= 0.20 {
+            if rc.sampleCount >= 8, Double(rc.changedCells) / Double(rc.sampleCount) >= policy.filterFreshChangedFraction {
                 return false
             }
             return true
@@ -3465,7 +3603,8 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
         onDismiss: (() -> Void)?,
         onCloseAndResume: (() -> Void)?
     ) -> UIViewController {
-        RBTranslationMenuViewController(
+        let activeGameScopeKey = RBTranslationGlossary.gameScopeKey(gameId: gameId, gameTitle: gameTitle)
+        return RBTranslationMenuViewController(
             gameId: gameId,
             gameTitle: gameTitle,
             locale: uiLocale,
@@ -3480,8 +3619,12 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
             onManualTranslateRequested: { [weak self] in
                 self?.triggerManualTranslation()
             },
-            onClearCacheRequested: {
-                Task { await RBTranslationCache.shared.clearAll() }
+            onClearCacheRequested: { [worker] in
+                RBTranslationGameProfileStore.shared.clearProfile(forGameScope: activeGameScopeKey)
+                Task {
+                    await RBTranslationCache.shared.clearAll()
+                    await worker.clearLearnedSessionMemory()
+                }
             },
             onDismiss: onDismiss,
             onCloseAndResume: onCloseAndResume

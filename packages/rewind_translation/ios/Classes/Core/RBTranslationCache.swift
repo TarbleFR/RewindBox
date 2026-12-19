@@ -8,10 +8,16 @@ private let rbSQLiteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.se
 /// 1. Fast in-memory LRU map (bounded, O(1) lookup, trimmed under memory warning)
 /// 2. Persistent SQLite database in `Library/Caches/RewindTranslation/cache.sqlite3`
 ///
-/// Keyed by SHA-256 of `(sourceLanguage, targetLanguage, normalizedText)` so identical
-/// game dialogues, menus, and repeated UI labels translate in < 0.1 ms with zero OCR-to-Translation wait.
+/// Keyed by SHA-256 of `(pipelineVersion, sourceLanguage, targetLanguage, contextScope, normalizedText)`
+/// so identical game dialogues, menus, and repeated UI labels translate in < 0.1 ms with zero wait,
+/// while pipeline/glossary upgrades automatically purge stale entries from older app builds on open
+/// without touching user preferences (`settings.json`).
 public actor RBTranslationCache {
     public static let shared = RBTranslationCache()
+
+    /// Bump whenever OCR post-processing, glossary mappings, or register harmonization changes so
+    /// legacy SQLite entries produced by older IPAs never keep replaying fixed errors across upgrades.
+    public static let currentPipelineVersion = "v2"
 
     public struct Stats: Sendable, Equatable {
         public let hits: Int
@@ -42,6 +48,7 @@ public actor RBTranslationCache {
     private let maxMemoryEntries: Int
     private let maxDiskEntries: Int
     private let databaseURL: URL?
+    public let pipelineVersion: String
     private var memory: [String: MemoryEntry] = [:]
     private var accessTick: UInt64 = 0
     private var hitCount: Int = 0
@@ -49,15 +56,19 @@ public actor RBTranslationCache {
     private var diskWritesSincePrune: Int = 0
     private let sqliteHandle = SQLiteHandle()
     private var databaseOpened: Bool = false
+    private var didPurgeLegacyVersionOnOpen: Bool = false
 
     public init(
         databaseURL: URL? = nil,
         maxMemoryEntries: Int = 1024,
         maxDiskEntries: Int = 10_000,
-        useDiskPersistence: Bool = true
+        useDiskPersistence: Bool = true,
+        pipelineVersion: String = RBTranslationCache.currentPipelineVersion
     ) {
         self.maxMemoryEntries = max(32, maxMemoryEntries)
         self.maxDiskEntries = max(128, maxDiskEntries)
+        let trimmedVersion = pipelineVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.pipelineVersion = trimmedVersion.isEmpty ? Self.currentPipelineVersion : trimmedVersion
         if useDiskPersistence {
             self.databaseURL = databaseURL ?? Self.defaultDatabaseURL()
         } else {
@@ -77,15 +88,18 @@ public actor RBTranslationCache {
         sourceLanguage: String,
         targetLanguage: String,
         text: String,
-        contextScope: String = ""
+        contextScope: String = "",
+        pipelineVersion: String = RBTranslationCache.currentPipelineVersion
     ) -> String {
+        let normalizedVersion = pipelineVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+        let versionTag = normalizedVersion.isEmpty ? Self.currentPipelineVersion : normalizedVersion
         let normalizedSource = RBTranslationSettings.normalizeLanguageCode(sourceLanguage, allowAuto: true)
         let normalizedTarget = RBTranslationSettings.normalizeLanguageCode(targetLanguage, allowAuto: false)
         let normalizedText = normalizeTextForKey(text)
         let normalizedScope = contextScope.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let raw = normalizedScope.isEmpty
-            ? "\(normalizedSource)\u{1F}\(normalizedTarget)\u{1F}\(normalizedText)"
-            : "\(normalizedSource)\u{1F}\(normalizedTarget)\u{1F}\(normalizedScope)\u{1F}\(normalizedText)"
+            ? "\(versionTag)\u{1F}\(normalizedSource)\u{1F}\(normalizedTarget)\u{1F}\(normalizedText)"
+            : "\(versionTag)\u{1F}\(normalizedSource)\u{1F}\(normalizedTarget)\u{1F}\(normalizedScope)\u{1F}\(normalizedText)"
         let digest = SHA256.hash(data: Data(raw.utf8))
         return digest.map { String(format: "%02x", $0) }.joined()
     }
@@ -120,7 +134,8 @@ public actor RBTranslationCache {
             sourceLanguage: sourceLanguage,
             targetLanguage: targetLanguage,
             text: text,
-            contextScope: contextScope
+            contextScope: contextScope,
+            pipelineVersion: pipelineVersion
         )
         if var entry = memory[key] {
             accessTick &+= 1
@@ -153,7 +168,8 @@ public actor RBTranslationCache {
             sourceLanguage: sourceLanguage,
             targetLanguage: targetLanguage,
             text: sourceText,
-            contextScope: contextScope
+            contextScope: contextScope,
+            pipelineVersion: pipelineVersion
         )
         storeInMemory(key: key, value: trimmedTranslated)
         writeToSQLite(key: key, value: trimmedTranslated)
@@ -171,7 +187,8 @@ public actor RBTranslationCache {
             sourceLanguage: sourceLanguage,
             targetLanguage: targetLanguage,
             text: text,
-            contextScope: contextScope
+            contextScope: contextScope,
+            pipelineVersion: pipelineVersion
         )
         memory.removeValue(forKey: key)
         deleteFromSQLite(key: key)
@@ -184,6 +201,13 @@ public actor RBTranslationCache {
     public func resetCounters() {
         hitCount = 0
         missCount = 0
+    }
+
+    /// Ensures the SQLite database is opened (running automatic pipeline-version migration if needed)
+    /// and reports whether stale entries from an older pipeline version were purged.
+    public func purgedLegacyVersionOnOpen() -> Bool {
+        ensureDatabaseOpen()
+        return didPurgeLegacyVersionOnOpen
     }
 
     /// Drops half of the in-memory entries on memory warnings while keeping SQLite intact.
@@ -244,9 +268,64 @@ public actor RBTranslationCache {
             updated_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_translations_updated ON translations(updated_at);
+        CREATE TABLE IF NOT EXISTS cache_meta (
+            meta_key TEXT PRIMARY KEY NOT NULL,
+            meta_value TEXT NOT NULL
+        );
         """
         sqlite3_exec(handle, schema, nil, nil, nil)
+        let storedVersion = readMetaValue(from: handle, key: "pipeline_version")
+        if storedVersion != pipelineVersion {
+            let hadLegacyRows = countTranslations(in: handle) > 0
+            sqlite3_exec(handle, "DELETE FROM translations;", nil, nil, nil)
+            writeMetaValue(to: handle, key: "pipeline_version", value: pipelineVersion)
+            didPurgeLegacyVersionOnOpen = hadLegacyRows || (storedVersion != nil)
+        }
         sqliteHandle.pointer = handle
+    }
+
+    private func readMetaValue(from db: OpaquePointer, key: String) -> String? {
+        var stmt: OpaquePointer?
+        let sql = "SELECT meta_value FROM cache_meta WHERE meta_key = ?1 LIMIT 1;"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            return nil
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, key, -1, rbSQLiteTransient)
+        guard sqlite3_step(stmt) == SQLITE_ROW, let cStr = sqlite3_column_text(stmt, 0) else {
+            return nil
+        }
+        return String(cString: cStr)
+    }
+
+    private func writeMetaValue(to db: OpaquePointer, key: String, value: String) {
+        var stmt: OpaquePointer?
+        let sql = """
+        INSERT INTO cache_meta (meta_key, meta_value)
+        VALUES (?1, ?2)
+        ON CONFLICT(meta_key) DO UPDATE SET
+            meta_value = excluded.meta_value;
+        """
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            return
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, key, -1, rbSQLiteTransient)
+        sqlite3_bind_text(stmt, 2, value, -1, rbSQLiteTransient)
+        sqlite3_step(stmt)
+    }
+
+    private func countTranslations(in db: OpaquePointer) -> Int {
+        var stmt: OpaquePointer?
+        let sql = "SELECT COUNT(*) FROM translations;"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            return 0
+        }
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_ROW else {
+            return 0
+        }
+        return Int(sqlite3_column_int64(stmt, 0))
     }
 
     private func readFromSQLite(key: String) -> String? {

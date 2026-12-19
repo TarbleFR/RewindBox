@@ -96,6 +96,44 @@ public struct RBTranslationChangeDetector: Sendable {
         }
     }
 
+    /// Dark-ink stability measurement strictly anchored on `minGrid` for translucent/light dialogue
+    /// panels (dark ink on bright/pastel animated backdrops such as Harvest Moon GBA).
+    public struct DarkInkChange: Sendable, Equatable {
+        public let inkMeanDiff: Double
+        public let inkChangedCells: Int
+        public let inkSampleCount: Int
+        public let prevInkCells: Int
+        public let currInkCells: Int
+        /// True when a light dialogue box that previously contained dark ink lost nearly all ink
+        /// (e.g. dismissed back to bright grass/sky).
+        public let inkVanished: Bool
+        /// True when a bright/pastel dialogue panel vanished over a dark backdrop (e.g. closed indoors/at night).
+        public let backdropVanished: Bool
+
+        public var inkChangedFraction: Double {
+            guard inkSampleCount > 0 else { return 0.0 }
+            return Double(inkChangedCells) / Double(inkSampleCount)
+        }
+
+        public init(
+            inkMeanDiff: Double,
+            inkChangedCells: Int,
+            inkSampleCount: Int,
+            prevInkCells: Int,
+            currInkCells: Int,
+            inkVanished: Bool,
+            backdropVanished: Bool
+        ) {
+            self.inkMeanDiff = inkMeanDiff
+            self.inkChangedCells = inkChangedCells
+            self.inkSampleCount = inkSampleCount
+            self.prevInkCells = prevInkCells
+            self.currInkCells = currInkCells
+            self.inkVanished = inkVanished
+            self.backdropVanished = backdropVanished
+        }
+    }
+
     public let gridWidth: Int
     public let gridHeight: Int
     /// Mean absolute luma difference (0...255) over the full frame required to mark as changed.
@@ -872,6 +910,181 @@ public struct RBTranslationChangeDetector: Sendable {
             }
         }
         return (minVal, maxVal)
+    }
+
+    /// Classifies the presentation panel family strictly inside `normalizedBox` using the
+    /// already-computed luma signature grid (zero extra pixel readback):
+    /// - `.opaqueDarkPanel`: dark/blue/black solid RPG dialogue panels (e.g. FF4, ActRaiser).
+    /// - `.translucentLightPanel`: bright/pastel or semi-transparent dialogue boxes with dark ink
+    ///   (e.g. Harvest Moon GBA) when `minGrid` sub-samples are populated.
+    /// - `.floatingOverlayUI`: textured/3D floating menus or mixed-polarity labels.
+    public static func classifyPanelKind(
+        in signature: Signature,
+        normalizedBox: CGRect
+    ) -> RBTranslationPanelKind {
+        let gw = signature.gridWidth
+        let gh = signature.gridHeight
+        let count = signature.grid.count
+        guard gw > 0, gh > 0, count == gw * gh else { return .unknown }
+        let clamped = normalizedBox.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard !clamped.isNull, clamped.width > 0.001, clamped.height > 0.001 else { return .unknown }
+
+        let minX = max(0, min(gw - 1, Int(floor(clamped.minX * CGFloat(gw)))))
+        let maxX = max(minX, min(gw - 1, Int(ceil(clamped.maxX * CGFloat(gw))) - 1))
+        let minY = max(0, min(gh - 1, Int(floor(clamped.minY * CGFloat(gh)))))
+        let maxY = max(minY, min(gh - 1, Int(ceil(clamped.maxY * CGFloat(gh))) - 1))
+        let useMins = signature.minGrid.count == count
+
+        var darkCells = 0
+        var lightCells = 0
+        var darkInkCells = 0
+        var minLuma: UInt8 = 255
+        var samples = 0
+        for gy in minY...maxY {
+            let rowStart = gy * gw
+            for gx in minX...maxX {
+                let idx = rowStart + gx
+                let mean = signature.grid[idx]
+                let low = useMins ? signature.minGrid[idx] : mean
+                if mean <= 72 { darkCells += 1 }
+                if mean >= 150 { lightCells += 1 }
+                if useMins && low <= 105 && mean >= 140 { darkInkCells += 1 }
+                if low < minLuma { minLuma = low }
+                samples += 1
+            }
+        }
+        guard samples > 0 else { return .unknown }
+        if darkCells * 100 >= samples * 50 {
+            return .opaqueDarkPanel
+        }
+        if useMins && lightCells * 100 >= samples * 50 && (darkInkCells >= 2 || minLuma <= 96) {
+            return .translucentLightPanel
+        }
+        return .floatingOverlayUI
+    }
+
+    /// Measures dark-ink stroke changes inside a translucent/light dialogue panel strictly via
+    /// clamped `minGrid` deltas so background sprites/grass moving behind a semi-transparent pastel
+    /// box (luma 125..245) yield near-zero ink delta while real text changes or box dismissal fire cleanly.
+    public static func measureDarkInkChange(
+        previous: Signature,
+        current: Signature,
+        normalizedBox: CGRect,
+        inkThreshold: UInt8 = 105,
+        clampCeiling: Int = 120,
+        cellDeltaThreshold: Int = 28
+    ) -> DarkInkChange {
+        let gw = current.gridWidth
+        let gh = current.gridHeight
+        let count = current.grid.count
+        guard gw > 0, gh > 0,
+              previous.gridWidth == gw,
+              previous.gridHeight == gh,
+              previous.grid.count == count,
+              previous.minGrid.count == count,
+              current.minGrid.count == count
+        else {
+            return DarkInkChange(
+                inkMeanDiff: 255.0,
+                inkChangedCells: 1,
+                inkSampleCount: 1,
+                prevInkCells: 0,
+                currInkCells: 0,
+                inkVanished: false,
+                backdropVanished: false
+            )
+        }
+        let clamped = normalizedBox.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard !clamped.isNull, clamped.width > 0.001, clamped.height > 0.001 else {
+            return DarkInkChange(
+                inkMeanDiff: 0.0,
+                inkChangedCells: 0,
+                inkSampleCount: 0,
+                prevInkCells: 0,
+                currInkCells: 0,
+                inkVanished: false,
+                backdropVanished: false
+            )
+        }
+
+        let minX = max(0, min(gw - 1, Int(floor(clamped.minX * CGFloat(gw)))))
+        let maxX = max(minX, min(gw - 1, Int(ceil(clamped.maxX * CGFloat(gw))) - 1))
+        let minY = max(0, min(gh - 1, Int(floor(clamped.minY * CGFloat(gh)))))
+        let maxY = max(minY, min(gh - 1, Int(ceil(clamped.maxY * CGFloat(gh))) - 1))
+
+        var samples = 0
+        var prevLightCells = 0
+        var currLightCells = 0
+        var prevInkCells = 0
+        var currInkCells = 0
+        var inkSamples = 0
+        var inkTotalDiff = 0
+        var inkChangedCells = 0
+
+        for gy in minY...maxY {
+            let rowStart = gy * gw
+            for gx in minX...maxX {
+                let idx = rowStart + gx
+                samples += 1
+                if previous.grid[idx] >= 150 { prevLightCells += 1 }
+                if current.grid[idx] >= 150 { currLightCells += 1 }
+                let prevMin = previous.minGrid[idx]
+                let currMin = current.minGrid[idx]
+                let hadInk = prevMin <= inkThreshold
+                let hasInk = currMin <= inkThreshold
+                if hadInk { prevInkCells += 1 }
+                if hasInk { currInkCells += 1 }
+                if hadInk || hasInk {
+                    let clampedPrev = min(Int(prevMin), clampCeiling)
+                    let clampedCurr = min(Int(currMin), clampCeiling)
+                    let delta = abs(clampedCurr - clampedPrev)
+                    inkSamples += 1
+                    inkTotalDiff += delta
+                    if delta >= cellDeltaThreshold {
+                        inkChangedCells += 1
+                    }
+                }
+            }
+        }
+
+        let inkMean = inkSamples > 0 ? Double(inkTotalDiff) / Double(inkSamples) : 0.0
+        let inkVanished = prevInkCells >= 3 && currInkCells <= 1
+        let backdropVanished = samples > 0
+            && (prevLightCells * 100 >= samples * 50)
+            && (currLightCells * 100 < samples * 25)
+        return DarkInkChange(
+            inkMeanDiff: inkMean,
+            inkChangedCells: inkChangedCells,
+            inkSampleCount: inkSamples,
+            prevInkCells: prevInkCells,
+            currInkCells: currInkCells,
+            inkVanished: inkVanished,
+            backdropVanished: backdropVanished
+        )
+    }
+
+    /// Evaluates whether a translucent light panel's dark ink meaningfully changed or disappeared
+    /// under an isolated `RBTranslationPanelPolicy`.
+    public static func hasDarkInkChanged(
+        previous: Signature,
+        current: Signature,
+        normalizedBox: CGRect,
+        policy: RBTranslationPanelPolicy = RBTranslationPanelPolicy.policy(for: .translucentLightPanel)
+    ) -> Bool {
+        let ink = measureDarkInkChange(
+            previous: previous,
+            current: current,
+            normalizedBox: normalizedBox
+        )
+        if ink.inkVanished || ink.backdropVanished {
+            return true
+        }
+        guard ink.inkSampleCount > 0 else { return false }
+        if ink.inkMeanDiff >= policy.darkInkChangeMeanThreshold {
+            return true
+        }
+        return ink.inkChangedCells >= policy.darkInkMinChangedCells
+            && ink.inkChangedFraction >= policy.darkInkChangedCellRatioThreshold
     }
 
     /// Returns true when pixels strictly inside `normalizedBox` changed meaningfully between two signatures,
