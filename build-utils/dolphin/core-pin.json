@@ -12,26 +12,26 @@
   "upstreamRevision": "7cac54161659421ed95c2cd1c0b0746539a4cd38",
   "dolphinEngineRepository": "https://github.com/dolphin-emu/dolphin.git",
   "dolphinEngineRevision": "0678b22da67efe193456c79b27a3922a826d7047",
-  "payloadFingerprint": "e9b2650bf29e33c3f0577b89a4adf712a40b576b9b80852a0244f7ed637be275",
+  "payloadFingerprint": "b79e7d782bffeca437b65cadff89636c6a4c450976692e4450dccf07129fe9a2",
   "origin": {
-    "run": 50394643679,
+    "run": 50550441221,
     "attempt": 1,
-    "artifact": 17269914664,
-    "name": "DolphinCore-AchievementTranslation-e34a21bdaaf3a5cdefbb9f87407d768b0c723203",
-    "bytes": 10291229,
-    "sha256": "31a94df6e40625d38303417d4eae2416060dd627a6d213282a36cd475fb04a75",
-    "expiresAt": "2027-01-01T21:50:57Z",
+    "artifact": 17334638546,
+    "name": "DolphinCore-AchievementTranslation-c1955830ec3c0323ba0fe4854dc54acda8c977c9",
+    "bytes": 10291068,
+    "sha256": "5d8428dcdc6b2e078c5b2a498936900cf0662c6154eaeb1eb3fad0b74831033b",
+    "expiresAt": "2027-01-02T23:00:05Z",
     "workflow": ".github/workflows/achievement-translation-dolphin.yml",
-    "job": 155481354058,
+    "job": 155978149627,
     "jobName": "Build Dolphin Core arm64",
-    "source": "e34a21bdaaf3a5cdefbb9f87407d768b0c723203",
-    "tree": "2538e87a09c9925b5b5dec63c4996d980917c392"
+    "source": "c1955830ec3c0323ba0fe4854dc54acda8c977c9",
+    "tree": "719d78ca9ad7de4f3dd4ce8e1e8b3b0df2b9c37e"
   },
   "binary": {
     "architecture": "arm64",
     "minimumOS": "17.4.0",
-    "bytes": 17677872,
-    "sha256": "f0589824e4e1807022ae49e9a54c830633be1b143ab80931faf66c4abc79cb3f",
+    "bytes": 17677816,
+    "sha256": "829dc2ec88f288692ec836166dc9230094ff3764d83c1d5d4e59075e9b5c746d",
     "weakFrameworks": [
       "/System/Library/Frameworks/MetalFX.framework/MetalFX"
     ],
@@ -40,7 +40,7 @@
     "useRetroAchievements": true
   },
   "sourceInputs": {
-    "build-utils/patch_dolphin_internal_core_v2.py": "34f81da2eaf24a8fe5ddbaa52322271009e6d345f62118bb4ac0a48942a34873",
+    "build-utils/patch_dolphin_internal_core_v2.py": "bf4a0a2357fa7741ba7b2c8f771fc6257a4cdf560aea191900a9f01230f07bf2",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementPresentation.inc": "8402b3b8600a6b95ac71582023257eca506f223933ff4ca8994ace7560228980",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc": "d64962606b9205b38d3a00ba06626cd3b5140581b00128812d6b2f3a4dccb9e0",
     "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "6b24381d8d21321647bc52fe2e66acf215399572b817b89e5840ad0a42730861",
@@ -59,10 +59,10 @@
     "packages/dolphin_internal_bridge/core/iCubeInterpreter_Paired.cpp.inc": "e41979f837495d1f2a0a052be2fc155f299778f95681e233f0a7600ce50a6aa9"
   },
   "replaces": {
-    "source": "d31a39979b04463c02e4dc48634bbb360b3ed752",
-    "run": 50365428556,
-    "artifact": 17258925362,
-    "payloadFingerprint": "80a678fb41a3d730121cd1b79522bfa3f8ff900462d8cf6bf7bff68727848614"
+    "source": "e34a21bdaaf3a5cdefbb9f87407d768b0c723203",
+    "run": 50394643679,
+    "artifact": 17269914664,
+    "payloadFingerprint": "e9b2650bf29e33c3f0577b89a4adf712a40b576b9b80852a0244f7ed637be275"
   },
-  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 with hidden visibility, Release OBJC/OBJCXX -O3 -mcpu=apple-a12, videometal -fno-exceptions, and ThinLTO (run 50394643679, job 155481354058, source e34a21bdaaf3a5cdefbb9f87407d768b0c723203, upstream Dolphin 2609.0 0678b22da67efe193456c79b27a3922a826d7047 + DolphiniOS 7cac54161659421ed95c2cd1c0b0746539a4cd38 + Provenance-Emu/iCube CIR & PsNeon 13cb37e214e45c55b57bff1a7c40be30e5218716 GPL-2.0-or-later; 775 exports with 55/55 neostation_dolphin_* preserved, 0 Wiimmfi, binary 17677872 bytes / 16.86 MB, 1594 CachedInterpreter symbols + RefreshNeonPairedConfig + MemcheckSlow + Metal4 MTL4RenderPassDescriptor). Integrates iCube proven CIR cached interpreter (direct-threaded musttail chaining, specialized ops, micro-op fusion/pairs, BAT-table direct-pointer loads/stores without fastmem arena reservation, static/dynamic block linking, branchless inline UpdatePerformanceMonitor, Memcheck fast-path, ARM64 NEON PsNeon; excludes experimental CachedInterpreterIR CPUCore 6) and lifts the strict JIT-only gate across native C++ (DOLLaunch + NetPlay + Performance telemetry), iOS bridge (DolphinInternalBridgePlugin + DolphinPerformanceOverlay), and Flutter (DolphinInternalV2Service): prioritizes JITARM64 + VertexLoaderType::Native whenever JIT is available and automatically falls back to CachedInterpreter (CIR) + VertexLoaderType::Software without fastmem arena / DSP JIT when pairing file, LocalDevVPN, get-task-allow, or StikJIT attach is unavailable. Preserves all prior Metal 4, EFB, 4x IR, RetroAchievements single-core policy, Wii System Menu, 1-4P local multiplayer, NetPlay ABI 1, and 0 Wiimmfi. Physical runtime on iPhone (with and without JIT) NOT YET MEASURED."
+  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 with hidden visibility, Release OBJC/OBJCXX -O3 -mcpu=apple-a12, videometal -fno-exceptions, and ThinLTO (run 50550441221, job 155978149627, source c1955830ec3c0323ba0fe4854dc54acda8c977c9, upstream Dolphin 2609.0 0678b22da67efe193456c79b27a3922a826d7047 + DolphiniOS 7cac54161659421ed95c2cd1c0b0746539a4cd38 + Provenance-Emu/iCube CIR & PsNeon 13cb37e214e45c55b57bff1a7c40be30e5218716 GPL-2.0-or-later; 775 exports with 55/55 neostation_dolphin_* preserved, 0 Wiimmfi, binary 17677816 bytes / 16.86 MB). Fixes two Segment 37 (IPA 951, RMCP01 2560x2112 4x Metal 4) regressions: (1) commit 7d7777611 stops emitting MTLStoreActionDontCare on live loaded color/depth attachments when a pass does not write them (Metal spec violation that wiped Mario Kart Wii 3D menu white striped backgrounds to pitch black after depth-only passes) and reverts unsafe pass_covered sub-rect depth discard in OnBeforeEFBCopy; (2) commit 5e78c4f09 lets per-slot SubRect learning converge across ReinterpretPixelData (m_suppress_valid_bounds) while keeping Texture::ExpandValidBounds suppressed, removes the m_efb_frame_stable>=4 gate from expanding helpers, and preserves SubRect bounds on split recovery, targeting the 17,093 per-frame self-heal splits (+2.0 RP/f race, +3.0 RP/f menus) observed in Segment 37. Preserves CIR JIT-less fallback + JITARM64 priority, Metal 4, 4x IR, 16x AF, RetroAchievements single-core policy, Wii System Menu, 1-4P local multiplayer, NetPlay ABI 1, and 0 Wiimmfi. Physical runtime on iPhone NOT YET MEASURED."
 }
