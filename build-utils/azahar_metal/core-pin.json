@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 50386565513,
-  "job": 155453103673,
+  "run": 50550978799,
+  "job": 155979850575,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17267595405,
-  "name": "AzaharMetalCore-6105cd1d69cc477d5c7e032ca0b60692e825834f",
-  "bytes": 8086743,
-  "sha256": "e5d368d4b381c20521bcf5c5494c6889b9afc185ba09744935765e7bf97c3430",
-  "expiresAt": "2027-01-01T21:00:02Z",
+  "artifact": 17335437920,
+  "name": "AzaharMetalCore-71fe450a2b58b8c419dfb7666c18c45a5ae5d373",
+  "bytes": 8086947,
+  "sha256": "6241d3975bdea425729af51c06928716691f8ecc593fa266a7cb5d86d748669c",
+  "expiresAt": "2027-01-02T23:14:20Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "d13c7c686a741faf695d6b833658fe8e1c6fa577e12cda7d86a964a7eff12a3d",
-      "bytes": 31563040
+      "sha256": "86484848dab1925e356f0cbcba8fa89c84a016cc6f7f49e94cdf49ff4d6ef43f",
+      "bytes": 31563176
     }
   },
   "metallib": {
     "sha256": "ac8572acf810bede901c19bfd57dab0369e1f45932879b91ed08ac311615bd00",
     "bytes": 105678
   },
-  "packagedFingerprint": "20a52a42fa36f80cd390fd58dae1c59c50eab412b13102a135147262195fe7ab",
+  "packagedFingerprint": "e118b4da7e2f5793c084ece2558a1086abc1d4b8198a4b366b3eddf1afae8fe0",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -40,12 +40,5 @@
     "/usr/lib/libSystem.B.dylib",
     "/System/Library/Frameworks/AVFAudio.framework/AVFAudio",
     "/usr/lib/libobjc.A.dylib"
-  ],
-  "replaces": {
-    "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 50323868004,
-    "artifact": 17239940886,
-    "packagedFingerprint": "6f213454af9697f6c056948ee3877468a098acff9a8415e1ca815f7fb83c0f10",
-    "reason": "rc41: Kirby Segment 49 visual fixes (5bb4d4c87) + MK7 JIT loading-wheel shared framebuffer sync & Present4 pacing (3deb2c34a)"
-  }
+  ]
 }
