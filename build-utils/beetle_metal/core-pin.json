@@ -2,15 +2,15 @@
   "status": "verified",
   "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
   "release": "beetle-psx-10e4b0c6-lot30",
-  "run": 50402231101,
-  "job": 155507368667,
+  "run": 50549557533,
+  "job": 155975353545,
   "attempt": 1,
   "workflow": ".github/workflows/beetle-metal-core.yml",
-  "artifact": 17274016352,
-  "name": "BeetleMetalCore-fbdbf2ae88148e95904a77a5113b2c703a3feb04",
-  "bytes": 1649036,
-  "sha256": "ae892a3a51ce7a9f45c53a735982b9ae7115dc5e480d39daed5b761f800f810b",
-  "expiresAt": "2027-01-01T22:35:33Z",
+  "artifact": 17334751938,
+  "name": "BeetleMetalCore-4608475aa6acad5bb65b43a4a3849d9f12d2b288",
+  "bytes": 1689786,
+  "sha256": "71ddb008ab0c45872f57942acdc05e4a03505e416d7d1d1d17224ff39a2058c2",
+  "expiresAt": "2027-01-02T22:48:26Z",
   "image": "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
   "binaries": {
     "ios-arm64": {
@@ -19,8 +19,8 @@
     }
   },
   "metallib": {
-    "sha256": "456320c07de7c3e2deb49886301a670f1642646dadcd5c4d663383365bf005ce",
-    "bytes": 223870
+    "sha256": "1a0fae08cbdd1ce13f85eb73f309482a01836d03b172c129a1d02484bae4aeb8",
+    "bytes": 235070
   },
   "packagedFingerprint": "4010af38112a3efd0b7a2573a2c2d413914bd599ba92656de5756df7e38b431f",
   "minimumOS": "18.0.0",
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
-    "run": 50381398584,
-    "artifact": 17263448329,
-    "packagedFingerprint": "27ea425e8e6c3250007cdfc1afce0d17a9835095b8a464af8d63a1f975461f90",
-    "reason": "Segment 29 fixes: revert Metal4 vertex barrier & xBRZ SIMD regressions, exact xBRZ/xBR/SABR diamond early-out, Metal 4 relaunch & fault recovery, 2D depth-skip & tight scissor & fused VRAM resolve"
+    "run": 50402231101,
+    "artifact": 17274016352,
+    "packagedFingerprint": "4010af38112a3efd0b7a2573a2c2d413914bd599ba92656de5756df7e38b431f",
+    "reason": "Segment 30 GPU fixes: single-lane SIMD quadrant broadcast for xBRZ/xBR/SABR, canonical bilinear SMAA search & SearchTex fix, Anime4K 2x2 quad diagonal sharing, and true 16x HUD/telemetry scale"
   }
 }

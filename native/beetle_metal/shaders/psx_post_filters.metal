@@ -279,9 +279,9 @@ fragment half4 psx_anime4k_frag(
     texture2d<half> src         [[texture(0)]],
     constant PSXPostUniforms& u [[buffer(0)]])
 {
-    // Pass B runs 1:1 on viewport-sized pingTex_: integer read() + 2x2 quad_shuffle_xor cuts
-    // the 5-tap cross from 20 bilinear texels (5 linear taps) down to 3 integer reads/pixel,
-    // and skips all 4 diagonal corners + Sobel + sqrt + smoothstep on flat/dark interiors!
+    // Pass B runs 1:1 on viewport-sized pingTex_: integer read() + 2x2 quad_shuffle_xor shares
+    // BOTH the 5-tap cross AND 3 of 4 Sobel diagonal corners across the 2x2 quad (1 outer corner
+    // read vs 4, 4 luma dot products vs 8), with instant whole-SIMD exit on flat/dark tiles.
     int2 max_p = int2(int(src.get_width()) - 1, int(src.get_height()) - 1);
     int2 p = clamp(int2(in.position.xy), int2(0), max_p);
 
@@ -290,43 +290,62 @@ fragment half4 psx_anime4k_frag(
     half3 qy = quad_shuffle_xor(c4, ushort(2)).rgb;
     half3 c  = c4.rgb;
 
-    bool odd_x = ((uint(p.x) & 1u) != 0u);
-    bool odd_y = ((uint(p.y) & 1u) != 0u);
-    half3 l = odd_x ? qx : src.read(uint2(uint(max(p.x - 1, 0)),       uint(p.y))).rgb;
-    half3 r = odd_x ? src.read(uint2(uint(min(p.x + 1, max_p.x)),      uint(p.y))).rgb : qx;
-    half3 t = odd_y ? qy : src.read(uint2(uint(p.x), uint(max(p.y - 1, 0)))).rgb;
-    half3 b = odd_y ? src.read(uint2(uint(p.x), uint(min(p.y + 1, max_p.y)))).rgb : qy;
-
-    // Exact 5-tap cross bounds: when min_n == max_n, clamp(sharpened, min_n, max_n) == min_n == c
-    // and mix(c, c, line_w) == c for EVERY gradient, skipping all 4 corners + Sobel + sqrt!
-    half3 min_n = min(min(min(t, b), min(l, r)), c);
-    half3 max_n = max(max(max(t, b), max(l, r)), c);
-    if (all((max_n - min_n) <= 1e-4h)) {
-        return half4(c, 1.0h);
-    }
-
-    half3 avg_n = 0.25h * (t + b + l + r);
-    half strength = clamp(half(u.grade_b.w), 0.15h, 1.0h);
-    half3 sharpened = clamp(c + (c - avg_n) * (strength * 1.15h), min_n, max_n);
-
-    // If sharpened already equals min_n, mix(sharpened, min_n, line_w) == sharpened identically!
-    if (all((sharpened - min_n) <= 1e-4h)) {
-        return half4(sharpened, 1.0h);
-    }
-
-    // Active bright-side edge pixels only: read 4 diagonal corners once and compute 8 lumas (vs 12)
+    bool odd_x = ((uint(in.position.x) & 1u) != 0u);
+    bool odd_y = ((uint(in.position.y) & 1u) != 0u);
     uint xm = uint(max(p.x - 1, 0));
     uint xp = uint(min(p.x + 1, max_p.x));
     uint ym = uint(max(p.y - 1, 0));
     uint yp = uint(min(p.y + 1, max_p.y));
-    half l_tl = luma_bt709(src.read(uint2(xm, ym)).rgb);
-    half l_tr = luma_bt709(src.read(uint2(xp, ym)).rgb);
-    half l_bl = luma_bt709(src.read(uint2(xm, yp)).rgb);
-    half l_br = luma_bt709(src.read(uint2(xp, yp)).rgb);
-    half l_l  = luma_bt709(l);
-    half l_r  = luma_bt709(r);
-    half l_t  = luma_bt709(t);
-    half l_b  = luma_bt709(b);
+
+    half3 ext_h = src.read(uint2(odd_x ? xp : xm, uint(p.y))).rgb;
+    half3 ext_v = src.read(uint2(uint(p.x), odd_y ? yp : ym)).rgb;
+    half3 l = odd_x ? qx    : ext_h;
+    half3 r = odd_x ? ext_h : qx;
+    half3 t = odd_y ? qy    : ext_v;
+    half3 b = odd_y ? ext_v : qy;
+
+    // Exact 5-tap cross bounds: when min_n == max_n, clamp(sharpened, min_n, max_n) == min_n == c
+    // and mix(c, c, line_w) == c for EVERY gradient, skipping all Sobel work.
+    half3 min_n = min(min(min(t, b), min(l, r)), c);
+    half3 max_n = max(max(max(t, b), max(l, r)), c);
+    bool flat_cross = all((max_n - min_n) <= 1e-4h);
+
+    half3 avg_n = 0.25h * (t + b + l + r);
+    half strength = clamp(half(u.grade_b.w), 0.15h, 1.0h);
+    half3 sharpened = flat_cross ? c : clamp(c + (c - avg_n) * (strength * 1.15h), min_n, max_n);
+
+    // If sharpened already equals min_n, mix(sharpened, min_n, line_w) == sharpened identically.
+    bool need_sobel = !flat_cross && !all((sharpened - min_n) <= 1e-4h);
+    if (simd_all(!need_sobel)) {
+        return half4(sharpened, 1.0h);
+    }
+
+    // Uniform across all 4 lanes of every 2x2 quad: share center + external lumas via quad_shuffle_xor
+    // so each active Sobel lane already has 3 of 4 diagonal corners + all 4 cardinal lumas!
+    half l_c    = luma_bt709(c);
+    half l_eh   = luma_bt709(ext_h);
+    half l_ev   = luma_bt709(ext_v);
+    half l_qx   = quad_shuffle_xor(l_c,  ushort(1));
+    half l_qy   = quad_shuffle_xor(l_c,  ushort(2));
+    half l_qxy  = quad_shuffle_xor(l_c,  ushort(3));
+    half l_eh_y = quad_shuffle_xor(l_eh, ushort(2));
+    half l_ev_x = quad_shuffle_xor(l_ev, ushort(1));
+
+    if (!need_sobel) {
+        return half4(sharpened, 1.0h);
+    }
+
+    // Active bright-side edge pixels only: 1 outer diagonal read (vs 4) + 1 luma dot product (vs 8)
+    half l_outer = luma_bt709(src.read(uint2(odd_x ? xp : xm, odd_y ? yp : ym)).rgb);
+    half l_l = odd_x ? l_qx : l_eh;
+    half l_r = odd_x ? l_eh : l_qx;
+    half l_t = odd_y ? l_qy : l_ev;
+    half l_b = odd_y ? l_ev : l_qy;
+
+    half l_tl = odd_x ? (odd_y ? l_qxy   : l_ev_x) : (odd_y ? l_eh_y  : l_outer);
+    half l_tr = odd_x ? (odd_y ? l_eh_y  : l_outer) : (odd_y ? l_qxy   : l_ev_x);
+    half l_bl = odd_x ? (odd_y ? l_ev_x  : l_qxy)  : (odd_y ? l_outer : l_eh_y);
+    half l_br = odd_x ? (odd_y ? l_outer : l_eh_y) : (odd_y ? l_ev_x  : l_qxy);
 
     half gx = (l_tr - l_tl) + 2.0h * (l_r - l_l) + (l_br - l_bl);
     half gy = (l_bl - l_tl) + 2.0h * (l_b - l_t) + (l_br - l_tr);
@@ -478,172 +497,124 @@ fragment half4 psx_smaa_edge_frag(
     return half4(edges, 0.0h, 1.0h);
 }
 
+// Canonical MIT SMAA SearchTex lookup (Jorge Jimenez et al., 2013; 66x33 packed into 64x16 R8Unorm).
+// Rows 12..15 are identically zero (e.y <= 0.64), so e.y <= 0.60h skips search_tex reads cleanly.
 static inline float smaa_search_length(
     texture2d<half> search_tex,
-    sampler s,
+    sampler s_near,
     half2 e,
     float offset)
 {
-    float2 scale = float2(64.0f, 16.0f);
-    float2 coord = float2(offset * 0.5f + float(e.x) * 0.25f, float(e.y) * 0.5f);
-    coord = (coord * float2(64.0f, 16.0f) + 0.5f) / scale;
-    return 255.0f * float(search_tex.sample(s, coord).r);
+    if (e.y <= 0.60h) {
+        return 0.0f;
+    }
+    float2 coord = float2(
+        (32.0f * float(e.x) + 66.0f * offset + 0.5f) * (1.0f / 64.0f),
+        (-32.0f * float(e.y) + 32.5f) * (1.0f / 16.0f));
+    return (255.0f / 127.0f) * float(search_tex.sample(s_near, coord).r);
 }
 
-// 4-step parallel batched integer reads hide L1/L2 memory latency 4x across SMAA Ultra's 32 steps
-// while keeping bit-identical stopping positions and search lengths.
+// Canonical 2-pixel hardware bilinear SMAA search: inspects both even and odd pixels per tap,
+// eliminates speculative 4-tap over-fetch on short edges, stops immediately at screen borders,
+// and applies exact 0/1/2-pixel SearchTex remainder (fixing the broken +63.5px LUT decode).
 static inline float smaa_search_x_left(
     texture2d<half> edges_tex,
     texture2d<half> search_tex,
+    sampler s_lin,
     sampler s_near,
-    int2 p,
+    float2 uv,
+    float2 inv,
+    float src_w,
     int max_steps)
 {
+    if (uv.x <= inv.x) {
+        return 0.0f;
+    }
+    float2 coord = uv + float2(-0.25f, -0.125f) * inv;
+    float end_x = max(0.0f, uv.x - 2.0f * float(max_steps) * inv.x);
     half2 e = half2(0.0h, 1.0h);
-    float dist = 0.0f;
-    int x = p.x;
-    uint uy = uint(p.y);
-    int i = 0;
-    bool done = false;
-    for (; i + 3 < max_steps; i += 4) {
-        half2 e0 = edges_tex.read(uint2(uint(max(x - 2, 0)), uy)).rg;
-        half2 e1 = edges_tex.read(uint2(uint(max(x - 4, 0)), uy)).rg;
-        half2 e2 = edges_tex.read(uint2(uint(max(x - 6, 0)), uy)).rg;
-        half2 e3 = edges_tex.read(uint2(uint(max(x - 8, 0)), uy)).rg;
-        if (e0.g < 0.8281h || e0.r > 0.0h) { e = e0; done = true; break; }
-        if (e1.g < 0.8281h || e1.r > 0.0h) { e = e1; dist += 2.0f; done = true; break; }
-        if (e2.g < 0.8281h || e2.r > 0.0h) { e = e2; dist += 4.0f; done = true; break; }
-        if (e3.g < 0.8281h || e3.r > 0.0h) { e = e3; dist += 6.0f; done = true; break; }
-        x -= 8;
-        dist += 8.0f;
-        e = e3;
+    while (coord.x > end_x && e.g > 0.8281h && e.r == 0.0h) {
+        e = edges_tex.sample(s_lin, coord).rg;
+        coord.x -= 2.0f * inv.x;
     }
-    if (!done) {
-        for (; i < max_steps; ++i) {
-            x -= 2;
-            e = edges_tex.read(uint2(uint(max(x, 0)), uy)).rg;
-            if (e.g < 0.8281h || e.r > 0.0h) break;
-            dist += 2.0f;
-        }
-    }
-    dist += smaa_search_length(search_tex, s_near, e, 0.0f) * 0.25f;
-    return dist;
+    float off = smaa_search_length(search_tex, s_near, e, 0.0f);
+    float end_pos = max(0.5f * inv.x, coord.x + (3.25f - off) * inv.x);
+    return max(0.0f, round((uv.x - end_pos) * src_w));
 }
 
 static inline float smaa_search_x_right(
     texture2d<half> edges_tex,
     texture2d<half> search_tex,
+    sampler s_lin,
     sampler s_near,
-    int2 p,
-    int max_x,
+    float2 uv,
+    float2 inv,
+    float src_w,
     int max_steps)
 {
+    if (uv.x >= 1.0f - inv.x) {
+        return 0.0f;
+    }
+    float2 coord = uv + float2(1.25f, -0.125f) * inv;
+    float end_x = min(1.0f, uv.x + 2.0f * float(max_steps) * inv.x);
     half2 e = half2(0.0h, 1.0h);
-    float dist = 0.0f;
-    int x = p.x;
-    uint uy = uint(p.y);
-    int i = 0;
-    bool done = false;
-    for (; i + 3 < max_steps; i += 4) {
-        half2 e0 = edges_tex.read(uint2(uint(min(x + 2, max_x)), uy)).rg;
-        half2 e1 = edges_tex.read(uint2(uint(min(x + 4, max_x)), uy)).rg;
-        half2 e2 = edges_tex.read(uint2(uint(min(x + 6, max_x)), uy)).rg;
-        half2 e3 = edges_tex.read(uint2(uint(min(x + 8, max_x)), uy)).rg;
-        if (e0.g < 0.8281h || e0.r > 0.0h) { e = e0; done = true; break; }
-        if (e1.g < 0.8281h || e1.r > 0.0h) { e = e1; dist += 2.0f; done = true; break; }
-        if (e2.g < 0.8281h || e2.r > 0.0h) { e = e2; dist += 4.0f; done = true; break; }
-        if (e3.g < 0.8281h || e3.r > 0.0h) { e = e3; dist += 6.0f; done = true; break; }
-        x += 8;
-        dist += 8.0f;
-        e = e3;
+    while (coord.x < end_x && e.g > 0.8281h && e.r == 0.0h) {
+        e = edges_tex.sample(s_lin, coord).rg;
+        coord.x += 2.0f * inv.x;
     }
-    if (!done) {
-        for (; i < max_steps; ++i) {
-            x += 2;
-            e = edges_tex.read(uint2(uint(min(x, max_x)), uy)).rg;
-            if (e.g < 0.8281h || e.r > 0.0h) break;
-            dist += 2.0f;
-        }
-    }
-    dist += smaa_search_length(search_tex, s_near, e, 0.5f) * 0.25f;
-    return dist;
+    float off = smaa_search_length(search_tex, s_near, e, 0.5f);
+    float end_pos = min(1.0f - 0.5f * inv.x, coord.x + (-3.25f + off) * inv.x);
+    return max(0.0f, round((end_pos - uv.x) * src_w));
 }
 
 static inline float smaa_search_y_up(
     texture2d<half> edges_tex,
     texture2d<half> search_tex,
+    sampler s_lin,
     sampler s_near,
-    int2 p,
+    float2 uv,
+    float2 inv,
+    float src_h,
     int max_steps)
 {
+    if (uv.y <= inv.y) {
+        return 0.0f;
+    }
+    float2 coord = uv + float2(-0.125f, -0.25f) * inv;
+    float end_y = max(0.0f, uv.y - 2.0f * float(max_steps) * inv.y);
     half2 e = half2(1.0h, 0.0h);
-    float dist = 0.0f;
-    int y = p.y;
-    uint ux = uint(p.x);
-    int i = 0;
-    bool done = false;
-    for (; i + 3 < max_steps; i += 4) {
-        half2 e0 = edges_tex.read(uint2(ux, uint(max(y - 2, 0)))).rg;
-        half2 e1 = edges_tex.read(uint2(ux, uint(max(y - 4, 0)))).rg;
-        half2 e2 = edges_tex.read(uint2(ux, uint(max(y - 6, 0)))).rg;
-        half2 e3 = edges_tex.read(uint2(ux, uint(max(y - 8, 0)))).rg;
-        if (e0.r < 0.8281h || e0.g > 0.0h) { e = e0; done = true; break; }
-        if (e1.r < 0.8281h || e1.g > 0.0h) { e = e1; dist += 2.0f; done = true; break; }
-        if (e2.r < 0.8281h || e2.g > 0.0h) { e = e2; dist += 4.0f; done = true; break; }
-        if (e3.r < 0.8281h || e3.g > 0.0h) { e = e3; dist += 6.0f; done = true; break; }
-        y -= 8;
-        dist += 8.0f;
-        e = e3;
+    while (coord.y > end_y && e.r > 0.8281h && e.g == 0.0h) {
+        e = edges_tex.sample(s_lin, coord).rg;
+        coord.y -= 2.0f * inv.y;
     }
-    if (!done) {
-        for (; i < max_steps; ++i) {
-            y -= 2;
-            e = edges_tex.read(uint2(ux, uint(max(y, 0)))).rg;
-            if (e.r < 0.8281h || e.g > 0.0h) break;
-            dist += 2.0f;
-        }
-    }
-    dist += smaa_search_length(search_tex, s_near, e.yx, 0.0f) * 0.25f;
-    return dist;
+    float off = smaa_search_length(search_tex, s_near, e.yx, 0.0f);
+    float end_pos = max(0.5f * inv.y, coord.y + (3.25f - off) * inv.y);
+    return max(0.0f, round((uv.y - end_pos) * src_h));
 }
 
 static inline float smaa_search_y_down(
     texture2d<half> edges_tex,
     texture2d<half> search_tex,
+    sampler s_lin,
     sampler s_near,
-    int2 p,
-    int max_y,
+    float2 uv,
+    float2 inv,
+    float src_h,
     int max_steps)
 {
+    if (uv.y >= 1.0f - inv.y) {
+        return 0.0f;
+    }
+    float2 coord = uv + float2(-0.125f, 1.25f) * inv;
+    float end_y = min(1.0f, uv.y + 2.0f * float(max_steps) * inv.y);
     half2 e = half2(1.0h, 0.0h);
-    float dist = 0.0f;
-    int y = p.y;
-    uint ux = uint(p.x);
-    int i = 0;
-    bool done = false;
-    for (; i + 3 < max_steps; i += 4) {
-        half2 e0 = edges_tex.read(uint2(ux, uint(min(y + 2, max_y)))).rg;
-        half2 e1 = edges_tex.read(uint2(ux, uint(min(y + 4, max_y)))).rg;
-        half2 e2 = edges_tex.read(uint2(ux, uint(min(y + 6, max_y)))).rg;
-        half2 e3 = edges_tex.read(uint2(ux, uint(min(y + 8, max_y)))).rg;
-        if (e0.r < 0.8281h || e0.g > 0.0h) { e = e0; done = true; break; }
-        if (e1.r < 0.8281h || e1.g > 0.0h) { e = e1; dist += 2.0f; done = true; break; }
-        if (e2.r < 0.8281h || e2.g > 0.0h) { e = e2; dist += 4.0f; done = true; break; }
-        if (e3.r < 0.8281h || e3.g > 0.0h) { e = e3; dist += 6.0f; done = true; break; }
-        y += 8;
-        dist += 8.0f;
-        e = e3;
+    while (coord.y < end_y && e.r > 0.8281h && e.g == 0.0h) {
+        e = edges_tex.sample(s_lin, coord).rg;
+        coord.y += 2.0f * inv.y;
     }
-    if (!done) {
-        for (; i < max_steps; ++i) {
-            y += 2;
-            e = edges_tex.read(uint2(ux, uint(min(y, max_y)))).rg;
-            if (e.r < 0.8281h || e.g > 0.0h) break;
-            dist += 2.0f;
-        }
-    }
-    dist += smaa_search_length(search_tex, s_near, e.yx, 0.5f) * 0.25f;
-    return dist;
+    float off = smaa_search_length(search_tex, s_near, e.yx, 0.5f);
+    float end_pos = min(1.0f - 0.5f * inv.y, coord.y + (-3.25f + off) * inv.y);
+    return max(0.0f, round((end_pos - uv.y) * src_h));
 }
 
 static inline half2 smaa_area(
@@ -680,20 +651,20 @@ fragment half4 psx_smaa_weight_frag(
     float2 inv = u.src_size.zw;
 
     if (e.g > 0.0h) {
-        float dL = smaa_search_x_left(edges_tex, search_tex, s_near, p, max_steps);
-        float dR = smaa_search_x_right(edges_tex, search_tex, s_near, p, max_p.x, max_steps);
+        float dL = smaa_search_x_left(edges_tex, search_tex, s, s_near, in.uv, inv, u.src_size.x, max_steps);
+        float dR = smaa_search_x_right(edges_tex, search_tex, s, s_near, in.uv, inv, u.src_size.x, max_steps);
         float e1 = float(edges_tex.sample(s, in.uv + float2(-dL * inv.x, -0.25f * inv.y)).r);
-        float e2 = float(edges_tex.sample(s, in.uv + float2( dR * inv.x, -0.25f * inv.y)).r);
+        float e2 = float(edges_tex.sample(s, in.uv + float2((dR + 1.0f) * inv.x, -0.25f * inv.y)).r);
         // AreaTex tile (0,0) is identically zero: skip sqrt + AreaTex fetch on straight edges
         if (e1 >= 0.125f || e2 >= 0.125f) {
             weights.rg = smaa_area(area_tex, s, float2(dL, dR), e1, e2);
         }
     }
     if (e.r > 0.0h) {
-        float dU = smaa_search_y_up(edges_tex, search_tex, s_near, p, max_steps);
-        float dD = smaa_search_y_down(edges_tex, search_tex, s_near, p, max_p.y, max_steps);
+        float dU = smaa_search_y_up(edges_tex, search_tex, s, s_near, in.uv, inv, u.src_size.y, max_steps);
+        float dD = smaa_search_y_down(edges_tex, search_tex, s, s_near, in.uv, inv, u.src_size.y, max_steps);
         float e1 = float(edges_tex.sample(s, in.uv + float2(-0.25f * inv.x, -dU * inv.y)).g);
-        float e2 = float(edges_tex.sample(s, in.uv + float2(-0.25f * inv.x,  dD * inv.y)).g);
+        float e2 = float(edges_tex.sample(s, in.uv + float2(-0.25f * inv.x, (dD + 1.0f) * inv.y)).g);
         if (e1 >= 0.125f || e2 >= 0.125f) {
             weights.ba = smaa_area(area_tex, s, float2(dU, dD), e1, e2);
         }
