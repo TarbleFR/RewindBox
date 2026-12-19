@@ -322,6 +322,17 @@ class _LibretroPs1MetalSettingsScreenState
                 items: [for (final e in rightStickModes.entries) DropdownMenuItem(value: e.key, child: Text(e.value))],
                 onChanged: (v) { if (v != null) _update(_s.copyWith(rightStickCameraMode: v)); },
               ),
+              const SizedBox(height: 4),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(_tr('Vibrations (manette & téléphone)', 'Vibration (Controller & Phone Haptics)')),
+                subtitle: Text(_tr(
+                  'Désactivées par défaut pour éviter les vibrations continues du téléphone en jeu (collisions, accélérations).',
+                  'Disabled by default to prevent continuous phone buzzing during gameplay (collisions, engine revving).',
+                )),
+                value: _s.rumbleEnabled,
+                onChanged: (v) => _update(_s.copyWith(rumbleEnabled: v)),
+              ),
               if (_gameCtrlOverrides.isNotEmpty) ...[
                 const Divider(),
                 Text(
@@ -471,18 +482,39 @@ class _LibretroPs1MetalSettingsScreenState
                 value: _s.metalfxSpatial,
                 onChanged: _avail.metalfxSpatialSupported ? (v) => _update(_s.copyWith(metalfxSpatial: v)) : null,
               ),
-              DropdownButtonFormField<int>(
-                initialValue: _s.frameInterpMode,
-                decoration: InputDecoration(
-                  labelText: _tr('Interpolation d’images (désactivée par défaut)', 'Frame Interpolation (Off by default)'),
-                ),
-                items: [
-                  DropdownMenuItem(value: 0, child: Text(_tr('Désactivée', 'Off'))),
-                  DropdownMenuItem(value: 1, child: Text('MetalFX FI (iOS 26+${_avail.metalfxFiSupported ? "" : " — N/A"})')),
-                  DropdownMenuItem(value: 2, child: Text('VideoToolbox FI (iOS 26+${_avail.vtFiSupported ? "" : " — N/A"})')),
-                ],
-                onChanged: (v) { if (v != null) _update(_s.copyWith(frameInterpMode: v)); },
+              SwitchListTile(
+                title: Text(_tr('Frame Interpolation (MetalFX)', 'Frame Interpolation (MetalFX)')),
+                subtitle: Text(_avail.metalfxFiSupported
+                    ? _tr(
+                        'Génère une image intermédiaire par flux optique GPU (30→60, 50→100, 60→120 FPS sur iOS 26+). Désactivée par défaut, avec coupure auto sur cinématiques, changements de scène et chauffe.',
+                        'Synthesizes an intermediate frame via GPU optical flow (30→60, 50→100, 60→120 FPS on iOS 26+). Off by default, with automatic bypass on FMV, scene cuts, and thermal load.',
+                      )
+                    : _tr(
+                        'Indisponible sur cet appareil (nécessite iOS 26+ et MetalFX Frame Interpolation).',
+                        'Unavailable on this device (requires iOS 26+ with MetalFX Frame Interpolation).',
+                      )),
+                value: _s.frameInterpMode != 0,
+                onChanged: _avail.metalfxFiSupported
+                    ? (v) => _update(_s.copyWith(frameInterpMode: v ? 1 : 0))
+                    : null,
               ),
+              if (_s.frameInterpMode != 0) ...[
+                Padding(
+                  padding: const EdgeInsets.only(top: 6, bottom: 4),
+                  child: Text(
+                    _tr('Fréquence cible Frame Interpolation', 'Frame Interpolation Target Rate'),
+                    style: theme.textTheme.labelMedium,
+                  ),
+                ),
+                SegmentedButton<int>(
+                  segments: [
+                    ButtonSegment(value: 60, label: Text(_tr('60 Hz (30→60)', '60 Hz (30→60)'))),
+                    ButtonSegment(value: 120, label: Text(_tr('120 Hz (ProMotion)', '120 Hz (ProMotion)'))),
+                  ],
+                  selected: {_s.frameInterpTargetHz >= 100 ? 120 : 60},
+                  onSelectionChanged: (v) => _update(_s.copyWith(frameInterpTargetHz: v.first)),
+                ),
+              ],
             ],
           ),
 

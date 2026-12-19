@@ -595,6 +595,7 @@ static CGRect BMSkinPlace(BMSkinRepresentation* skin, CGRect bounds, UIEdgeInset
     _skinRect = CGRectNull;
     _screenFrame = CGRectNull;
     _userOpacity = 1.0;
+    _hapticsEnabled = NO;
     _haptics = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
     self.backgroundColor = UIColor.clearColor;
     self.multipleTouchEnabled = YES;
@@ -943,7 +944,7 @@ static BOOL BMSkinAlphaOpaqueAt(BMSkinItem* item, CGPoint local) {
         tr.itemIndex = [self itemAtPoint:tr.location];
         [_tracks setObject:tr forKey:t];
     }
-    [_haptics prepare];
+    if (self.hapticsEnabled) [_haptics prepare];
     [self updateInputs];
 }
 
@@ -1058,7 +1059,7 @@ static BOOL BMSkinAlphaOpaqueAt(BMSkinItem* item, CGPoint local) {
         }
     }
 
-    if (newlyPressed) [_haptics impactOccurred];
+    if (self.hapticsEnabled && newlyPressed) [_haptics impactOccurred];
     _pressedCanonical = [pressed copy];
     _pressedItems = pressedItems;
     _pressedArms = pressedArms;

@@ -16,6 +16,7 @@
 
 #import <CoreGraphics/CoreGraphics.h>
 #import <MetalFX/MetalFX.h>
+#import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -69,7 +70,7 @@ MetalPresenter::MetalPresenter(MetalRuntime* runtime, id<MTLLibrary> library, id
     cfg_.hdr_peak_nits = 1000.0f;
     cfg_.hdr_paper_white_nits = 200.0f;
     cfg_.frame_interp_mode = NEO_PS1_FI_OFF;
-    cfg_.frame_interp_target_hz = 60;
+    cfg_.frame_interp_target_hz = 120;
     pendingCfg_ = cfg_;
 }
 
@@ -86,6 +87,7 @@ MetalPresenter::~MetalPresenter() {
         externalLayer_ = nil;
     }
     EvictTransientTargets();
+    ReleaseFrameInterpolator();
     if (rt_) {
         if (smaaAreaTex_) rt_->RetireAllocation(smaaAreaTex_);
         if (smaaSearchTex_) rt_->RetireAllocation(smaaSearchTex_);
@@ -95,6 +97,10 @@ MetalPresenter::~MetalPresenter() {
     smaaSearchTex_ = nil;
     psoCache_ = nil;
     frameDiffComp_ = nil;
+    fiLumaPso_ = nil;
+    fiCoarsePso_ = nil;
+    fiFinePso_ = nil;
+    fiUpsamplePso_ = nil;
     sadScratchBuf_ = nil;
 }
 
@@ -232,8 +238,7 @@ void MetalPresenter::EvictTransientTargets() {
     lastPresentedSmaaFused_ = false;
     prevNativeTex_ = nil;
     metalfxSpatial_ = nil;
-    vtProcessor_ = nil;
-    mfxInterpolator_ = nil;
+    ReleaseFrameInterpolator();
     cachedW_ = cachedH_ = 0;
     cachedFmt_ = MTLPixelFormatInvalid;
     cachedShaderWrite_ = false;
@@ -514,15 +519,170 @@ static void EncodeFullscreenPass(MetalRuntime* rt,
                              MTLPrimitiveTypeTriangle, 3u, false);
 }
 
-void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> prevTex,
-                                              id<MTLTexture> curTex,
+void MetalPresenter::ReleaseFrameInterpolator() {
+    if (rt_) {
+        for (int i = 0; i < 2; ++i) {
+            if (fiHalfColor_[i]) rt_->RetireAllocation(fiHalfColor_[i]);
+            if (fiLuma4_[i])     rt_->RetireAllocation(fiLuma4_[i]);
+            if (fiLuma16_[i])    rt_->RetireAllocation(fiLuma16_[i]);
+        }
+        if (fiDepthTex_)      rt_->RetireAllocation(fiDepthTex_);
+        if (fiMotionTex_)     rt_->RetireAllocation(fiMotionTex_);
+        if (fiMidTex_)        rt_->RetireAllocation(fiMidTex_);
+        if (fiCoarseMvBuf_)   rt_->RetireAllocation(fiCoarseMvBuf_);
+        if (fiFineMvBuf_)     rt_->RetireAllocation(fiFineMvBuf_);
+        if (fiCutCounterBuf_) rt_->RetireAllocation(fiCutCounterBuf_);
+        if (fiSceneCutBuf_)   rt_->RetireAllocation(fiSceneCutBuf_);
+    }
+    for (int i = 0; i < 2; ++i) {
+        fiHalfColor_[i] = nil;
+        fiLuma4_[i] = nil;
+        fiLuma16_[i] = nil;
+    }
+    fiDepthTex_ = nil;
+    fiMotionTex_ = nil;
+    fiMidTex_ = nil;
+    fiCoarseMvBuf_ = nil;
+    fiFineMvBuf_ = nil;
+    fiCutCounterBuf_ = nil;
+    fiSceneCutBuf_ = nil;
+    mfxInterpolator_ = nil;
+    vtProcessor_ = nil;
+    fiFence_ = nil;
+    fiW_ = fiH_ = 0;
+    fiMvW_ = fiMvH_ = fiInterpW_ = fiInterpH_ = 0;
+    fiL16W_ = fiL16H_ = 0;
+    fiCoarseBx_ = fiCoarseBy_ = fiFineBx_ = fiFineBy_ = 0;
+    fiFmt_ = MTLPixelFormatInvalid;
+    fiWasMetal4_ = false;
+    fiDepthCleared_ = false;
+    fiSlot_ = 0;
+    fiHasPrev_ = false;
+    fiResetNext_ = true;
+    fiLastTime_ = 0.0;
+}
+
+bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFormat fmt) {
+    if (!rt_ || !device_ || w < 64u || h < 64u) return false;
+    if (fmt != MTLPixelFormatRGBA8Unorm && fmt != MTLPixelFormatBGRA8Unorm) return false;
+    const bool curM4 = rt_->IsMetal4Active();
+    if (mfxInterpolator_ && fiWasMetal4_ == curM4 &&
+        fiW_ == w && fiH_ == h && fiFmt_ == fmt) {
+        return true;
+    }
+
+    if (!fiPsosAttempted_) {
+        fiPsosAttempted_ = true;
+        auto buildComp = [&](NSString* fnName) -> id<MTLComputePipelineState> {
+            id<MTLFunction> fn = [library_ newFunctionWithName:fnName];
+            if (!fn) return nil;
+            NSError* err = nil;
+            return [device_ newComputePipelineStateWithFunction:fn error:&err];
+        };
+        fiLumaPso_     = buildComp(@"psx_fi_luma_pyramid_comp");
+        fiCoarsePso_   = buildComp(@"psx_fi_block_match_coarse_comp");
+        fiFinePso_     = buildComp(@"psx_fi_block_match_fine_comp");
+        fiUpsamplePso_ = buildComp(@"psx_fi_upsample_mv_comp");
+    }
+    if (!fiLumaPso_ || !fiCoarsePso_ || !fiFinePso_ || !fiUpsamplePso_) {
+        return false;
+    }
+
+    ReleaseFrameInterpolator();
+
+    const uint32_t mvW = std::max<uint32_t>(w / 4u, 16u);
+    const uint32_t mvH = std::max<uint32_t>(h / 4u, 16u);
+    const uint32_t interpW = mvW * 2u;
+    const uint32_t interpH = mvH * 2u;
+    const uint32_t l16W = std::max<uint32_t>(mvW / 4u, 8u);
+    const uint32_t l16H = std::max<uint32_t>(mvH / 4u, 8u);
+
+    MTLTextureUsage colorU = MTLTextureUsageShaderRead;
+    MTLTextureUsage outU = MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
+    MTLTextureUsage depthU = MTLTextureUsageShaderRead;
+    MTLTextureUsage motionU = MTLTextureUsageShaderRead;
+    id<MTLFence> fence = nil;
+    id fiObj = rt_->CreateMetalFXFrameInterpolator(
+        mvW, mvH, interpW, interpH, fmt,
+        colorU, outU, depthU, motionU, fence);
+    if (!fiObj) {
+        return false;
+    }
+
+    const MTLTextureUsage halfColorUsage = colorU | MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead;
+    const MTLTextureUsage midUsage       = outU | MTLTextureUsageShaderRead;
+    const MTLTextureUsage depthUsage     = depthU | MTLTextureUsageRenderTarget;
+    const MTLTextureUsage motionUsage    = motionU | MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead;
+    const MTLTextureUsage lumaUsage      = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+
+    for (int i = 0; i < 2; ++i) {
+        fiHalfColor_[i] = CreateTargetTex(rt_, device_, interpW, interpH, fmt, halfColorUsage);
+        fiLuma4_[i]     = CreateTargetTex(rt_, device_, mvW, mvH, MTLPixelFormatR8Unorm, lumaUsage);
+        fiLuma16_[i]    = CreateTargetTex(rt_, device_, l16W, l16H, MTLPixelFormatR8Unorm, lumaUsage);
+    }
+    fiDepthTex_  = CreateTargetTex(rt_, device_, mvW, mvH, MTLPixelFormatR32Float, depthUsage);
+    fiMotionTex_ = CreateTargetTex(rt_, device_, mvW, mvH, MTLPixelFormatRG16Float, motionUsage);
+    fiMidTex_    = CreateTargetTex(rt_, device_, interpW, interpH, fmt, midUsage);
+
+    const uint32_t coarseBx = (l16W + 7u) / 8u;
+    const uint32_t coarseBy = (l16H + 7u) / 8u;
+    const uint32_t fineBx   = (mvW + 7u) / 8u;
+    const uint32_t fineBy   = (mvH + 7u) / 8u;
+
+    fiCoarseMvBuf_   = [device_ newBufferWithLength:std::max<size_t>(size_t(coarseBx) * coarseBy * 8u, 16u)
+                                            options:MTLResourceStorageModePrivate];
+    fiFineMvBuf_     = [device_ newBufferWithLength:std::max<size_t>(size_t(fineBx) * fineBy * 8u, 16u)
+                                            options:MTLResourceStorageModePrivate];
+    fiCutCounterBuf_ = [device_ newBufferWithLength:16 options:MTLResourceStorageModePrivate];
+    fiSceneCutBuf_   = [device_ newBufferWithLength:16 options:MTLResourceStorageModePrivate];
+    if (fiCoarseMvBuf_)   rt_->TrackAllocation(fiCoarseMvBuf_);
+    if (fiFineMvBuf_)     rt_->TrackAllocation(fiFineMvBuf_);
+    if (fiCutCounterBuf_) rt_->TrackAllocation(fiCutCounterBuf_);
+    if (fiSceneCutBuf_)   rt_->TrackAllocation(fiSceneCutBuf_);
+
+    if (!fiHalfColor_[0] || !fiHalfColor_[1] || !fiLuma4_[0] || !fiLuma4_[1] ||
+        !fiLuma16_[0] || !fiLuma16_[1] || !fiDepthTex_ || !fiMotionTex_ || !fiMidTex_ ||
+        !fiCoarseMvBuf_ || !fiFineMvBuf_ || !fiCutCounterBuf_ || !fiSceneCutBuf_) {
+        ReleaseFrameInterpolator();
+        return false;
+    }
+
+    mfxInterpolator_ = fiObj;
+    fiFence_ = fence;
+    fiW_ = w;
+    fiH_ = h;
+    fiMvW_ = mvW;
+    fiMvH_ = mvH;
+    fiInterpW_ = interpW;
+    fiInterpH_ = interpH;
+    fiL16W_ = l16W;
+    fiL16H_ = l16H;
+    fiCoarseBx_ = coarseBx;
+    fiCoarseBy_ = coarseBy;
+    fiFineBx_ = fineBx;
+    fiFineBy_ = fineBy;
+    fiFmt_ = fmt;
+    fiWasMetal4_ = curM4;
+    fiDepthCleared_ = false;
+    fiSlot_ = 0;
+    fiHasPrev_ = false;
+    fiResetNext_ = true;
+    return true;
+}
+
+void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> curTex,
                                               const PresentFrameInput& input,
                                               double lastGpuMs,
-                                              PresentStats& stats) {
+                                              PresentStats& stats,
+                                              double& outHalfDtSec) {
     stats.fiActive = false;
     stats.emittedInterpolatedFrame = false;
+    outHalfDtSec = 0.0;
 
     if (cfg_.frame_interp_mode == NEO_PS1_FI_OFF) {
+        if (mfxInterpolator_ || fiMidTex_) {
+            ReleaseFrameInterpolator();
+        }
         std::strncpy(stats.fiStatus, "off", sizeof(stats.fiStatus) - 1);
         return;
     }
@@ -532,10 +692,16 @@ void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> prevTex,
         fiVideoToolboxAvailable_ = (NSClassFromString(@"VTLowLatencyFrameInterpolationConfiguration") != nil &&
                                     NSClassFromString(@"VTFrameProcessor") != nil);
     }
+    if (!fiMetalFXAvailable_) {
+        std::strncpy(stats.fiStatus, "unavailable:requires_ios26_metalfx_fi", sizeof(stats.fiStatus) - 1);
+        return;
+    }
 
     // Strict runtime safety guards: never corrupt image, never overheat, never stall!
     const NSProcessInfoThermalState thermal = [NSProcessInfo processInfo].thermalState;
     if (thermal >= NSProcessInfoThermalStateSerious) {
+        fiHasPrev_ = false;
+        fiResetNext_ = true;
         std::strncpy(stats.fiStatus, "bypass:thermal", sizeof(stats.fiStatus) - 1);
         return;
     }
@@ -544,41 +710,100 @@ void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> prevTex,
         return;
     }
     if (input.is24bppFmv) {
+        fiHasPrev_ = false;
+        fiResetNext_ = true;
         std::strncpy(stats.fiStatus, "bypass:fmv24bpp", sizeof(stats.fiStatus) - 1);
         return;
     }
-    const double budgetMs = (cfg_.frame_interp_target_hz >= 100) ? 8.33 : 16.66;
-    if (lastGpuMs > budgetMs * 0.80) {
+    if (!curTex) {
+        std::strncpy(stats.fiStatus, "warming_up", sizeof(stats.fiStatus) - 1);
+        return;
+    }
+    if (curTex.pixelFormat != MTLPixelFormatRGBA8Unorm && curTex.pixelFormat != MTLPixelFormatBGRA8Unorm) {
+        fiHasPrev_ = false;
+        fiResetNext_ = true;
+        std::strncpy(stats.fiStatus, "bypass:hdr_format", sizeof(stats.fiStatus) - 1);
+        return;
+    }
+
+    const double now = CACurrentMediaTime();
+    const double measuredDt = (fiLastTime_ > 0.0) ? (now - fiLastTime_) : 0.0;
+    fiLastTime_ = now;
+    const double nomDt = input.isPal ? (1.0 / 50.0) : (1.0 / 59.94);
+    const double effDt = (measuredDt >= 0.008 && measuredDt <= 0.055) ? measuredDt : nomDt;
+
+    // 60 Hz target only doubles sub-45 FPS games (e.g. 25->50 / 30->60); 50/60 FPS native needs 120 Hz
+    if (cfg_.frame_interp_target_hz < 100 && measuredDt > 0.005 && measuredDt < 0.022) {
+        fiHasPrev_ = false;
+        fiResetNext_ = true;
+        std::strncpy(stats.fiStatus, "bypass:native_at_60hz", sizeof(stats.fiStatus) - 1);
+        return;
+    }
+
+    // Native frame GPU headroom guard (leave >= 3.5 ms margin for half-res MetalFX synthesis)
+    const double nativePeriodMs = std::clamp(effDt * 1000.0, 16.0, 40.0);
+    if (lastGpuMs > (nativePeriodMs - 3.5)) {
+        fiHasPrev_ = false;
+        fiResetNext_ = true;
         std::strncpy(stats.fiStatus, "bypass:gpu_budget", sizeof(stats.fiStatus) - 1);
         return;
     }
-    // Scene-cut detection from previous frame's 16x16 luma SAD (0..262144)
-    // Threshold ~0.22 average luma jump (~58000) cleanly blocks cuts & menu flashes
-    if (lastSadValue_ > 58000u) {
-        std::strncpy(stats.fiStatus, "bypass:scene_cut", sizeof(stats.fiStatus) - 1);
+
+    if (!EnsureFrameInterpolator((uint32_t)curTex.width, (uint32_t)curTex.height, curTex.pixelFormat)) {
+        std::strncpy(stats.fiStatus, "unavailable:metalfx_fi_init", sizeof(stats.fiStatus) - 1);
         return;
     }
-    if (!prevTex || !curTex || !hasPrevFrame_) {
+
+    if (!fiDepthCleared_) {
+        rt_->EncodeClearTexture(fiDepthTex_, MTLClearColorMake(1.0, 0.0, 0.0, 0.0), false);
+        fiDepthCleared_ = true;
+    }
+
+    const uint32_t curr = fiSlot_;
+    const uint32_t prev = curr ^ 1u;
+
+    if (!fiHasPrev_) {
+        rt_->EncodeFiOpticalFlow(
+            fiLumaPso_, fiCoarsePso_, fiFinePso_, fiUpsamplePso_,
+            curTex, fiHalfColor_[curr], fiLuma4_[curr], fiLuma16_[curr],
+            nil, nil, nil, nil, nil, nil, nil,
+            fiMvW_, fiMvH_, fiL16W_, fiL16H_,
+            fiCoarseBx_, fiCoarseBy_, fiFineBx_, fiFineBy_,
+            false);
+        fiHasPrev_ = true;
+        fiResetNext_ = true;
+        fiSlot_ ^= 1u;
         std::strncpy(stats.fiStatus, "warming_up", sizeof(stats.fiStatus) - 1);
         return;
     }
 
-    const bool wantMfx = (cfg_.frame_interp_mode == NEO_PS1_FI_METALFX);
-    if (wantMfx && !fiMetalFXAvailable_) {
-        std::strncpy(stats.fiStatus, "unavailable:requires_ios26_metalfx_fi", sizeof(stats.fiStatus) - 1);
-        return;
-    }
-    if (!wantMfx && !fiVideoToolboxAvailable_) {
-        std::strncpy(stats.fiStatus, "unavailable:requires_ios26_vt_fi", sizeof(stats.fiStatus) - 1);
+    rt_->EncodeFiOpticalFlow(
+        fiLumaPso_, fiCoarsePso_, fiFinePso_, fiUpsamplePso_,
+        curTex, fiHalfColor_[curr], fiLuma4_[curr], fiLuma16_[curr],
+        fiLuma4_[prev], fiLuma16_[prev], fiMotionTex_,
+        fiCoarseMvBuf_, fiFineMvBuf_, fiCutCounterBuf_, fiSceneCutBuf_,
+        fiMvW_, fiMvH_, fiL16W_, fiL16H_,
+        fiCoarseBx_, fiCoarseBy_, fiFineBx_, fiFineBy_,
+        true);
+
+    const float aspect = float(fiInterpW_) / std::max(float(fiInterpH_), 1.0f);
+    const bool encoded = rt_->EncodeMetalFXFrameInterpolate(
+        mfxInterpolator_,
+        fiHalfColor_[curr], fiHalfColor_[prev],
+        fiDepthTex_, fiMotionTex_, fiMidTex_,
+        float(effDt), aspect, fiResetNext_);
+    fiResetNext_ = false;
+    fiSlot_ ^= 1u;
+
+    if (!encoded) {
+        std::strncpy(stats.fiStatus, "bypass:encode_failed", sizeof(stats.fiStatus) - 1);
         return;
     }
 
-    // iOS 26+ hardware optical-flow interpolation is ready & within thermal/GPU budget.
-    // Report active backend status; actual intermediate submission occurs only when the
-    // iOS 26 VTFrameProcessor / MTLFXFrameInterpolator runtime instance produces a valid mid-frame.
+    outHalfDtSec = std::clamp(effDt * 0.5, 0.006, 0.020);
     stats.fiActive = true;
-    std::strncpy(stats.fiStatus, wantMfx ? "active:metalfx_ios26" : "active:videotoolbox_ios26",
-                 sizeof(stats.fiStatus) - 1);
+    stats.emittedInterpolatedFrame = true;
+    std::strncpy(stats.fiStatus, "active:metalfx_ios26", sizeof(stats.fiStatus) - 1);
 }
 
 void MetalPresenter::Present(const PresentFrameInput& input,
@@ -787,6 +1012,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
     id<MTLTexture> cur = input.sourceTexture;
     id<MTLTexture> bloomSrc = cur;
     bool smaaFusedInPresent = false;
+    double fiHalfDtSec = 0.0;
     bool usePingNext = true;
     auto nextDst = [&]() -> id<MTLTexture> {
         id<MTLTexture> dst = usePingNext ? pingTex_ : pongTex_;
@@ -941,29 +1167,13 @@ void MetalPresenter::Present(const PresentFrameInput& input,
             bloomSrc = bloomA_;
         }
 
-        // Pass F: Scene-cut / duplicate SAD metric & optional Frame Interpolation gate
-        if (cfg_.frame_interp_mode != NEO_PS1_FI_OFF && frameDiffComp_ && sadScratchBuf_) {
-            lastSadValue_ = *reinterpret_cast<uint32_t*>(sadScratchBuf_.contents);
-            TryEmitInterpolatedFrame(prevNativeTex_, cur, input, lastGpuMs, outStats);
-
-            if (!prevNativeTex_ || prevNativeTex_.width != cur.width || prevNativeTex_.height != cur.height) {
-                if (prevNativeTex_) rt_->RetireAllocation(prevNativeTex_);
-                prevNativeTex_ = CreateTargetTex(rt_, device_, (uint32_t)cur.width, (uint32_t)cur.height,
-                                                 cur.pixelFormat, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
-            }
-            if (hasPrevFrame_ && prevNativeTex_) {
-                *reinterpret_cast<uint32_t*>(sadScratchBuf_.contents) = 0u;
-                rt_->EncodeComputeDispatch(frameDiffComp_, cur, prevNativeTex_, nil,
-                                           nullptr, 0u, sadScratchBuf_, 16u, 16u, 8u, 8u);
-            }
-            if (prevNativeTex_) {
-                TexToTexCopyItem ci{};
-                ci.w = (uint32_t)cur.width;
-                ci.h = (uint32_t)cur.height;
-                rt_->EncodeCopyTextureToTexture(cur, prevNativeTex_, &ci, 1u);
-                hasPrevFrame_ = true;
-            }
+        // Pass F: Opt-in iOS 26 MetalFX Frame Interpolation (optical flow + half-res synthesis)
+        if (cfg_.frame_interp_mode != NEO_PS1_FI_OFF) {
+            TryEmitInterpolatedFrame(cur, input, lastGpuMs, outStats, fiHalfDtSec);
         } else {
+            if (mfxInterpolator_ || fiMidTex_) {
+                ReleaseFrameInterpolator();
+            }
             std::strncpy(outStats.fiStatus, "off", sizeof(outStats.fiStatus) - 1);
         }
     }
@@ -994,11 +1204,35 @@ void MetalPresenter::Present(const PresentFrameInput& input,
     std::memcpy(lastInputUvRect_, input.srcUvRect, sizeof(lastInputUvRect_));
     std::memcpy(lastInputActiveSubRect_, input.activeDisplaySubRect, sizeof(lastInputActiveSubRect_));
 
-    // Pass G: Final Color Grading + Fused SMAA Blend / Direct 16x Supersampling + PAL Letterbox + HDR/EDR Present
+    // Pass G: Final Color Grading + Fused SMAA Blend / Direct 16x Supersampling + Timed FI Mid/Native + HDR/EDR Present
     auto presentToLayer = [&](CAMetalLayer* layer, bool countPrimary) {
         if (!layer) return;
+        const bool wantDualFi = countPrimary && outStats.emittedInterpolatedFrame &&
+                                fiMidTex_ != nil && fiSceneCutBuf_ != nil && fiHalfDtSec > 0.0;
         id<CAMetalDrawable> drawable = [layer nextDrawable];
-        if (!drawable || !drawable.texture) return;
+        if (!drawable || !drawable.texture) {
+            if (wantDualFi) {
+                outStats.emittedInterpolatedFrame = false;
+                std::strncpy(outStats.fiStatus, "bypass:drawable_busy", sizeof(outStats.fiStatus) - 1);
+            }
+            return;
+        }
+        id<MTLRenderPipelineState> fiMidPso = nil;
+        id<CAMetalDrawable> nativeDrawable = nil;
+        if (wantDualFi) {
+            fiMidPso = BuildPostPSO(@"psx_present_vert", @"psx_fi_present_cut_frag", drawable.texture.pixelFormat);
+            if (!fiMidPso) {
+                outStats.emittedInterpolatedFrame = false;
+                std::strncpy(outStats.fiStatus, "bypass:mid_pso_missing", sizeof(outStats.fiStatus) - 1);
+            } else {
+                nativeDrawable = [layer nextDrawable];
+                if (!nativeDrawable || !nativeDrawable.texture) {
+                    // Only 1 drawable free right now: present native frame immediately without stalling
+                    outStats.emittedInterpolatedFrame = false;
+                    std::strncpy(outStats.fiStatus, "bypass:drawable_busy", sizeof(outStats.fiStatus) - 1);
+                }
+            }
+        }
 
         const uint32_t dw = (uint32_t)drawable.texture.width;
         const uint32_t dh = (uint32_t)drawable.texture.height;
@@ -1068,12 +1302,34 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         const bool fullDrawableVp =
             (vp[0] <= 1e-5f && vp[1] <= 1e-5f &&
              vp[2] >= 1.0f - 1e-5f && vp[3] >= 1.0f - 1e-5f);
+        const MTLLoadAction loadAct = fullDrawableVp ? MTLLoadActionDontCare : MTLLoadActionClear;
+
+        if (wantDualFi && fiMidPso && nativeDrawable && nativeDrawable.texture) {
+            // Drawable 1: synthesized midpoint frame (immediate; GPU scene-cut auto-selects native cur)
+            rt_->EncodeFullscreenPass(fiMidPso, drawable.texture,
+                                      loadAct, MTLClearColorMake(0.0, 0.0, 0.0, 1.0),
+                                      fiMidTex_, cur, wantBloom ? bloomSrc : cur,
+                                      &pu, sizeof(pu), true,
+                                      MTLPrimitiveTypeTriangleStrip, 4u, true,
+                                      fiSceneCutBuf_);
+            rt_->QueuePendingDrawable(drawable, 0.0);
+
+            // Drawable 2: crisp native frame timed at +halfDt (e.g. +10 ms PAL / +8.3 ms NTSC)
+            rt_->EncodeFullscreenPass(presentPso, nativeDrawable.texture,
+                                      loadAct, MTLClearColorMake(0.0, 0.0, 0.0, 1.0),
+                                      cur, auxTex, nil, &pu, sizeof(pu), true,
+                                      MTLPrimitiveTypeTriangleStrip, 4u, true);
+            rt_->QueuePendingDrawable(nativeDrawable, CACurrentMediaTime() + fiHalfDtSec);
+            if (countPrimary) outStats.presentedCount++;
+            return;
+        }
+
         rt_->EncodeFullscreenPass(presentPso, drawable.texture,
-                                  fullDrawableVp ? MTLLoadActionDontCare : MTLLoadActionClear,
+                                  loadAct,
                                   MTLClearColorMake(0.0, 0.0, 0.0, 1.0),
                                   cur, auxTex, nil, &pu, sizeof(pu), true,
                                   MTLPrimitiveTypeTriangleStrip, 4u, true);
-        rt_->QueuePendingDrawable(drawable);
+        rt_->QueuePendingDrawable(drawable, 0.0);
         if (countPrimary) outStats.presentedCount++;
     };
 

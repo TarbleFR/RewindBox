@@ -866,6 +866,73 @@ fragment half4 psx_present_smaa_fast_frag(
     return half4(saturate(c1 * bw.x + c2 * bw.y), 1.0h);
 }
 
+static inline half3 apply_psx_color_grade(
+    half3 rgb,
+    float2 uv_unit,
+    constant PSXPostUniforms& u)
+{
+    // Exposure (EV) & Brightness (skip exp2 when neutral)
+    if (abs(u.grade_a.x) > 0.001f || abs(u.grade_a.y) > 0.001f) {
+        half exposure_mul = half(exp2(u.grade_a.x));
+        rgb = rgb * exposure_mul + half(u.grade_a.y);
+    }
+
+    // Shadow lift
+    half lift = half(u.grade_c.x);
+    if (abs(lift) > 0.001h) {
+        rgb += lift * (1.0h - saturate(rgb));
+    }
+
+    // Contrast around mid-gray 0.5
+    if (abs(u.grade_a.z - 1.0f) > 0.001f) {
+        rgb = (rgb - 0.5h) * half(u.grade_a.z) + 0.5h;
+    }
+
+    // Color temperature (warm/cool white balance)
+    half temp = half(u.grade_b.z);
+    if (abs(temp) > 0.001h) {
+        rgb *= half3(1.0h + temp * 0.14h, 1.0h + temp * 0.02h, 1.0h - temp * 0.16h);
+    }
+
+    // Saturation & Vibrance (skip when neutral)
+    half sat = half(u.grade_b.x);
+    half vib = half(u.grade_b.y);
+    if (abs(sat - 1.0h) > 0.001h || abs(vib) > 0.001h) {
+        half l = luma_bt709(rgb);
+        if (abs(vib) > 0.001h) {
+            half max_c = max(rgb.r, max(rgb.g, rgb.b));
+            half min_c = min(rgb.r, min(rgb.g, rgb.b));
+            sat += vib * (1.0h - (max_c - min_c));
+        }
+        rgb = mix(half3(l), rgb, max(sat, 0.0h));
+    }
+
+    // Highlight roll-off (soft filmic shoulder)
+    half rolloff = half(u.grade_c.y);
+    if (rolloff > 0.001h) {
+        half3 soft = rgb / (1.0h + max(rgb - 0.5h, half3(0.0h)) * (rolloff * 1.5h));
+        rgb = mix(rgb, soft, rolloff);
+    }
+
+    // Gamma (skip pow when neutral 1.0)
+    half g = max(half(u.grade_a.w), 0.1h);
+    if (abs(g - 1.0h) > 0.002h) {
+        rgb = pow(max(rgb, half3(0.0h)), half3(1.0h / g));
+    }
+
+    // Vignette
+    half vig_int = half(u.grade_c.z);
+    if (vig_int > 0.001h) {
+        float2 d = uv_unit - 0.5f;
+        float dist = length(d) * 1.4142135f;
+        float rad = max(u.grade_c.w, 0.1f);
+        half vig = half(1.0f - smoothstep(rad * 0.5f, rad * 1.35f, dist) * float(vig_int));
+        rgb *= vig;
+    }
+
+    return rgb;
+}
+
 fragment half4 psx_present_grade_frag(
     QuadOut in                  [[stage_in]],
     texture2d<half> src         [[texture(0)]],
@@ -1003,64 +1070,7 @@ fragment half4 psx_present_grade_frag(
         rgb += bloom_tex.sample(s, in.uv_unit).rgb * bloom_int;
     }
 
-    // Exposure (EV) & Brightness (skip exp2 when neutral)
-    if (abs(u.grade_a.x) > 0.001f || abs(u.grade_a.y) > 0.001f) {
-        half exposure_mul = half(exp2(u.grade_a.x));
-        rgb = rgb * exposure_mul + half(u.grade_a.y);
-    }
-
-    // Shadow lift
-    half lift = half(u.grade_c.x);
-    if (abs(lift) > 0.001h) {
-        rgb += lift * (1.0h - saturate(rgb));
-    }
-
-    // Contrast around mid-gray 0.5
-    if (abs(u.grade_a.z - 1.0f) > 0.001f) {
-        rgb = (rgb - 0.5h) * half(u.grade_a.z) + 0.5h;
-    }
-
-    // Color temperature (warm/cool white balance)
-    half temp = half(u.grade_b.z);
-    if (abs(temp) > 0.001h) {
-        rgb *= half3(1.0h + temp * 0.14h, 1.0h + temp * 0.02h, 1.0h - temp * 0.16h);
-    }
-
-    // Saturation & Vibrance (skip when neutral)
-    half sat = half(u.grade_b.x);
-    half vib = half(u.grade_b.y);
-    if (abs(sat - 1.0h) > 0.001h || abs(vib) > 0.001h) {
-        half l = luma_bt709(rgb);
-        if (abs(vib) > 0.001h) {
-            half max_c = max(rgb.r, max(rgb.g, rgb.b));
-            half min_c = min(rgb.r, min(rgb.g, rgb.b));
-            sat += vib * (1.0h - (max_c - min_c));
-        }
-        rgb = mix(half3(l), rgb, max(sat, 0.0h));
-    }
-
-    // Highlight roll-off (soft filmic shoulder)
-    half rolloff = half(u.grade_c.y);
-    if (rolloff > 0.001h) {
-        half3 soft = rgb / (1.0h + max(rgb - 0.5h, half3(0.0h)) * (rolloff * 1.5h));
-        rgb = mix(rgb, soft, rolloff);
-    }
-
-    // Gamma (skip pow when neutral 1.0)
-    half g = max(half(u.grade_a.w), 0.1h);
-    if (abs(g - 1.0h) > 0.002h) {
-        rgb = pow(max(rgb, half3(0.0h)), half3(1.0h / g));
-    }
-
-    // Vignette
-    half vig_int = half(u.grade_c.z);
-    if (vig_int > 0.001h) {
-        float2 d = in.uv_unit - 0.5f;
-        float dist = length(d) * 1.4142135f;
-        float rad = max(u.grade_c.w, 0.1f);
-        half vig = half(1.0f - smoothstep(rad * 0.5f, rad * 1.35f, dist) * float(vig_int));
-        rgb *= vig;
-    }
+    rgb = apply_psx_color_grade(rgb, in.uv_unit, u);
 
     // HDR / EDR linear scaling vs SDR clamp
     if (u.flags.w != 0u) {
@@ -1071,4 +1081,282 @@ fragment half4 psx_present_grade_frag(
     }
 
     return half4(saturate(rgb), 1.0h);
+}
+
+// ============================================================================
+// 9. iOS 26 MetalFX Frame Interpolation — Optical Flow + Scene-Cut Mid Present
+// ============================================================================
+
+struct PSXFiMatchParams {
+    uint2 cur_size;
+    uint2 block_grid;
+    uint2 pred_grid;
+    uint  pred_stride;
+    uint  pad0;
+};
+
+// Present synthesized midpoint frame (falls back atomically to native frame on GPU scene cut)
+fragment half4 psx_fi_present_cut_frag(
+    QuadOut in                  [[stage_in]],
+    texture2d<half> mid_tex     [[texture(0)]],
+    texture2d<half> native_tex  [[texture(1)]],
+    texture2d<half> bloom_tex   [[texture(2)]],
+    constant PSXPostUniforms& u [[buffer(0)]],
+    constant uint* scene_cut    [[buffer(1)]])
+{
+    constexpr sampler s(coord::normalized, filter::linear, address::clamp_to_edge);
+    half3 rgb = (scene_cut[0] != 0u)
+                    ? native_tex.sample(s, in.uv_unit).rgb
+                    : mid_tex.sample(s, in.uv_unit).rgb;
+    half bloom_int = half(u.grade_d.x);
+    if (bloom_int > 0.001h) {
+        rgb += bloom_tex.sample(s, in.uv_unit).rgb * bloom_int;
+    }
+    rgb = apply_psx_color_grade(rgb, in.uv_unit, u);
+    return half4(saturate(rgb), 1.0h);
+}
+
+// Single-pass 1/2 color + 1/4 & 1/16 luminance pyramid using hardware bilinear 2x2 taps
+kernel void psx_fi_luma_pyramid_comp(
+    texture2d<half, access::sample> src      [[texture(0)]],
+    texture2d<half, access::write>  dst4     [[texture(1)]],
+    texture2d<half, access::write>  dst16    [[texture(2)]],
+    texture2d<half, access::write>  dst_half [[texture(3)]],
+    uint2 gid [[thread_position_in_grid]],
+    uint2 tid [[thread_position_in_threadgroup]])
+{
+    threadgroup half sh[16][16];
+    constexpr sampler lin(coord::pixel, address::clamp_to_edge, filter::linear);
+    uint qw = dst4.get_width();
+    uint qh = dst4.get_height();
+    uint2 cg = min(gid, uint2(max(qw, 1u) - 1u, max(qh, 1u) - 1u));
+    float2 base = float2(cg * 4u);
+    half4 s00 = src.sample(lin, base + float2(1.0f, 1.0f));
+    half4 s10 = src.sample(lin, base + float2(3.0f, 1.0f));
+    half4 s01 = src.sample(lin, base + float2(1.0f, 3.0f));
+    half4 s11 = src.sample(lin, base + float2(3.0f, 3.0f));
+
+    uint hw = dst_half.get_width();
+    uint hh = dst_half.get_height();
+    uint2 hbase = gid * 2u;
+    if (hbase.x < hw && hbase.y < hh) {
+        dst_half.write(half4(s00.rgb, 1.0h), hbase);
+        if (hbase.x + 1u < hw) dst_half.write(half4(s10.rgb, 1.0h), hbase + uint2(1u, 0u));
+        if (hbase.y + 1u < hh) dst_half.write(half4(s01.rgb, 1.0h), hbase + uint2(0u, 1u));
+        if (hbase.x + 1u < hw && hbase.y + 1u < hh) dst_half.write(half4(s11.rgb, 1.0h), hbase + uint2(1u, 1u));
+    }
+
+    half3 sum = s00.rgb + s10.rgb + s01.rgb + s11.rgb;
+    half y = dot(sum, half3(0.07475h, 0.14675h, 0.0285h));
+    if (gid.x < qw && gid.y < qh) {
+        dst4.write(half4(y, 0.0h, 0.0h, 0.0h), gid);
+    }
+
+    sh[tid.y][tid.x] = y;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if ((tid.x & 3u) == 0u && (tid.y & 3u) == 0u) {
+        uint2 g16 = gid >> 2u;
+        if (g16.x < dst16.get_width() && g16.y < dst16.get_height()) {
+            half4 acc = half4(sh[tid.y][tid.x],     sh[tid.y][tid.x + 1],     sh[tid.y][tid.x + 2],     sh[tid.y][tid.x + 3])
+                      + half4(sh[tid.y + 1][tid.x], sh[tid.y + 1][tid.x + 1], sh[tid.y + 1][tid.x + 2], sh[tid.y + 1][tid.x + 3])
+                      + half4(sh[tid.y + 2][tid.x], sh[tid.y + 2][tid.x + 1], sh[tid.y + 2][tid.x + 2], sh[tid.y + 2][tid.x + 3])
+                      + half4(sh[tid.y + 3][tid.x], sh[tid.y + 3][tid.x + 1], sh[tid.y + 3][tid.x + 2], sh[tid.y + 3][tid.x + 3]);
+            half y16 = (acc.x + acc.y + acc.z + acc.w) * 0.0625h;
+            dst16.write(half4(y16, 0.0h, 0.0h, 0.0h), g16);
+        }
+    }
+}
+
+// Coarse 8x8 block matcher at 1/16 res: 16x16 threads search [-8, +7] (= [-128, +112] full-res px)
+kernel void psx_fi_block_match_coarse_comp(
+    texture2d<half, access::read> cur  [[texture(0)]],
+    texture2d<half, access::read> prev [[texture(1)]],
+    constant PSXFiMatchParams& p       [[buffer(0)]],
+    device float2* out_mv              [[buffer(1)]],
+    uint2 b        [[threadgroup_position_in_grid]],
+    uint2 t        [[thread_position_in_threadgroup]],
+    uint li        [[thread_index_in_threadgroup]],
+    uint sl        [[thread_index_in_simdgroup]],
+    uint sg        [[simdgroup_index_in_threadgroup]],
+    uint sg_count  [[simdgroups_per_threadgroup]])
+{
+    if (b.x >= p.block_grid.x || b.y >= p.block_grid.y) return;
+
+    threadgroup half  blk[64];
+    threadgroup half  win[24 * 24];
+    threadgroup uint  sg_best[16];
+    threadgroup float sg_zsad[16];
+
+    int W = int(p.cur_size.x);
+    int H = int(p.cur_size.y);
+    int2 orig = int2(b) * 8;
+
+    float zdiff = 0.0f;
+    if (li < 64u) {
+        int2 cpos = clamp(orig + int2(int(li & 7u), int(li >> 3u)), int2(0), int2(W - 1, H - 1));
+        half cval = cur.read(uint2(cpos)).r;
+        blk[li] = cval;
+        zdiff = float(abs(cval - prev.read(uint2(cpos)).r));
+    }
+    float z_sg = simd_sum(zdiff);
+    if (sl == 0u) sg_zsad[sg] = z_sg;
+
+    for (uint k = li; k < 576u; k += 256u) {
+        int wy = int(k / 24u);
+        int wx = int(k - uint(wy) * 24u);
+        int2 qpos = clamp(orig + int2(wx - 8, wy - 8), int2(0), int2(W - 1, H - 1));
+        win[k] = prev.read(uint2(qpos)).r;
+    }
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    half4 acc = half4(0.0h);
+    int base = int(t.y) * 24 + int(t.x);
+    for (int y = 0; y < 8; ++y) {
+        int bi = y * 8;
+        int wi = base + y * 24;
+        acc += abs(half4(blk[bi], blk[bi + 1], blk[bi + 2], blk[bi + 3])
+                 - half4(win[wi], win[wi + 1], win[wi + 2], win[wi + 3]))
+             + abs(half4(blk[bi + 4], blk[bi + 5], blk[bi + 6], blk[bi + 7])
+                 - half4(win[wi + 4], win[wi + 5], win[wi + 6], win[wi + 7]));
+    }
+    float sad = float(acc.x + acc.y + acc.z + acc.w);
+    uint key = (as_type<uint>(sad) & ~0x3FFu) | (t.y << 5u) | t.x;
+    key = simd_min(key);
+    if (sl == 0u) sg_best[sg] = key;
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (sg == 0u) {
+        uint k2 = simd_min(sl < sg_count ? sg_best[sl] : 0xFFFFFFFFu);
+        float zsad = simd_sum(sl < sg_count ? sg_zsad[sl] : 0.0f);
+        if (sl == 0u) {
+            int dx = int(k2 & 31u) - 8;
+            int dy = int((k2 >> 5u) & 31u) - 8;
+            float best = as_type<float>(k2 & ~0x3FFu);
+            int2 vec = int2(dx, dy);
+            if (zsad <= best * 1.04f + 0.08f) {
+                vec = int2(0);
+            }
+            out_mv[b.y * p.block_grid.x + b.x] = float2(vec);
+        }
+    }
+}
+
+// Fine 8x8 block matcher at 1/4 res: 8x8 threads refine [-4, +3] around coarse prediction
+kernel void psx_fi_block_match_fine_comp(
+    texture2d<half, access::read> cur  [[texture(0)]],
+    texture2d<half, access::read> prev [[texture(1)]],
+    constant PSXFiMatchParams& p       [[buffer(0)]],
+    device const float2* pred          [[buffer(1)]],
+    device float2* out_mv              [[buffer(2)]],
+    device atomic_uint* cut_blocks     [[buffer(3)]],
+    uint2 b        [[threadgroup_position_in_grid]],
+    uint2 t        [[thread_position_in_threadgroup]],
+    uint li        [[thread_index_in_threadgroup]],
+    uint sl        [[thread_index_in_simdgroup]],
+    uint sg        [[simdgroup_index_in_threadgroup]],
+    uint sg_count  [[simdgroups_per_threadgroup]])
+{
+    if (b.x >= p.block_grid.x || b.y >= p.block_grid.y) return;
+
+    threadgroup half  blk[64];
+    threadgroup half  win[16 * 16];
+    threadgroup uint  sg_best[4];
+    threadgroup float sg_zsad[4];
+
+    int W = int(p.cur_size.x);
+    int H = int(p.cur_size.y);
+    int2 orig = int2(b) * 8;
+    int2 pred_off = int2(0);
+    if (p.pred_grid.x > 0u && p.pred_grid.y > 0u) {
+        uint2 pb = min(b / max(p.pred_stride, 1u), p.pred_grid - 1u);
+        pred_off = int2(round(pred[pb.y * p.pred_grid.x + pb.x] * 4.0f));
+    }
+
+    int2 cpos = clamp(orig + int2(int(li & 7u), int(li >> 3u)), int2(0), int2(W - 1, H - 1));
+    half cval = cur.read(uint2(cpos)).r;
+    blk[li] = cval;
+    float z_sg = simd_sum(float(abs(cval - prev.read(uint2(cpos)).r)));
+    if (sl == 0u) sg_zsad[sg] = z_sg;
+
+    for (uint k = li; k < 256u; k += 64u) {
+        int wx = int(k & 15u);
+        int wy = int(k >> 4u);
+        int2 qpos = clamp(orig + pred_off + int2(wx - 4, wy - 4), int2(0), int2(W - 1, H - 1));
+        win[k] = prev.read(uint2(qpos)).r;
+    }
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    half4 acc = half4(0.0h);
+    int base = int(t.y) * 16 + int(t.x);
+    for (int y = 0; y < 8; ++y) {
+        int bi = y * 8;
+        int wi = base + y * 16;
+        acc += abs(half4(blk[bi], blk[bi + 1], blk[bi + 2], blk[bi + 3])
+                 - half4(win[wi], win[wi + 1], win[wi + 2], win[wi + 3]))
+             + abs(half4(blk[bi + 4], blk[bi + 5], blk[bi + 6], blk[bi + 7])
+                 - half4(win[wi + 4], win[wi + 5], win[wi + 6], win[wi + 7]));
+    }
+    float sad = float(acc.x + acc.y + acc.z + acc.w);
+    uint key = (as_type<uint>(sad) & ~0x3FFu) | (t.y << 5u) | t.x;
+    key = simd_min(key);
+    if (sl == 0u) sg_best[sg] = key;
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (sg == 0u) {
+        uint k2 = simd_min(sl < sg_count ? sg_best[sl] : 0xFFFFFFFFu);
+        float zsad = simd_sum(sl < sg_count ? sg_zsad[sl] : 0.0f);
+        if (sl == 0u) {
+            int dx = int(k2 & 31u) - 4;
+            int dy = int((k2 >> 5u) & 31u) - 4;
+            float best = as_type<float>(k2 & ~0x3FFu);
+            int2 vec = pred_off + int2(dx, dy);
+            if (zsad <= best * 1.04f + 0.08f) {
+                vec = int2(0);
+                best = zsad;
+            }
+            out_mv[b.y * p.block_grid.x + b.x] = float2(vec);
+            if ((best * (1.0f / 64.0f)) > 0.16f) {
+                atomic_fetch_add_explicit(cut_blocks, 1u, memory_order_relaxed);
+            }
+        }
+    }
+}
+
+// Bilinearly upsamples block MVs into 1/4-res RG16Float motionTexture and sets GPU scene_cut flag
+kernel void psx_fi_upsample_mv_comp(
+    device const float2* fine_mv           [[buffer(0)]],
+    device const uint*   cut_blocks        [[buffer(1)]],
+    device uint*         scene_cut         [[buffer(2)]],
+    constant uint4&      dims              [[buffer(3)]],
+    texture2d<half, access::write> mv_tex  [[texture(0)]],
+    texture2d<half, access::read>  cur_l4  [[texture(1)]],
+    texture2d<half, access::read>  prev_l4 [[texture(2)]],
+    uint2 gid [[thread_position_in_grid]])
+{
+    uint mw = dims.x, mh = dims.y, bx = dims.z, by = dims.w;
+    if (gid.x == 0u && gid.y == 0u) {
+        uint total = max(bx * by, 1u);
+        scene_cut[0] = (cut_blocks[0] * 100u >= total * 45u) ? 1u : 0u;
+    }
+    if (gid.x >= mw || gid.y >= mh) return;
+
+    float2 fpos = (float2(gid) + 0.5f) * 0.125f - 0.5f;
+    int2 p0 = clamp(int2(floor(fpos)), int2(0), int2(int(bx) - 1, int(by) - 1));
+    int2 p1 = min(p0 + 1, int2(int(bx) - 1, int(by) - 1));
+    float2 frac = clamp(fpos - float2(p0), 0.0f, 1.0f);
+    float2 v00 = fine_mv[p0.y * int(bx) + p0.x];
+    float2 v10 = fine_mv[p0.y * int(bx) + p1.x];
+    float2 v01 = fine_mv[p1.y * int(bx) + p0.x];
+    float2 v11 = fine_mv[p1.y * int(bx) + p1.x];
+    float2 mv = mix(mix(v00, v10, frac.x), mix(v01, v11, frac.x), frac.y);
+
+    // Zero motion on static texels (HUD/menus/text) so static UI never drifts
+    if (abs(cur_l4.read(gid).r - prev_l4.read(gid).r) < 0.006h) {
+        mv = float2(0.0f);
+    }
+    mv_tex.write(half4(half(mv.x), half(mv.y), 0.0h, 0.0h), gid);
 }

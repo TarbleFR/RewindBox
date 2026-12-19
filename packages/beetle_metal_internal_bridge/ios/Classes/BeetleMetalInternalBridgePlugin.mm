@@ -32,6 +32,7 @@
 #import <Metal/Metal.h>
 #import <MetalFX/MetalFX.h>
 #import <QuartzCore/CAMetalLayer.h>
+#import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 
@@ -442,7 +443,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 
     c.metalfx_spatial        = u8(@"metalfxSpatial", 0);
     c.frame_interp_mode      = (uint8_t)u32(@"frameInterpMode", NEO_PS1_FI_OFF);
-    c.frame_interp_target_hz = (uint8_t)u32(@"frameInterpTargetHz", 60);
+    c.frame_interp_target_hz = (uint8_t)u32(@"frameInterpTargetHz", 120);
     c.hdr_enabled            = u8(@"hdrEnabled", 0);
     c.hdr_peak_nits          = flt(@"hdrPeakNits", 1000.0f);
     c.hdr_paper_white_nits   = flt(@"hdrPaperWhiteNits", 200.0f);
@@ -977,6 +978,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 @property(nonatomic, assign) uint32_t port1ControllerMode;
 @property(nonatomic, assign) uint32_t port2ControllerMode;
 @property(nonatomic, assign) uint32_t rightStickCameraMode;
+@property(nonatomic, assign) BOOL rumbleEnabled;
 @property(nonatomic, copy, nullable) void (^onGraphicsConfigChanged)(NSDictionary<NSString*, id>* payload);
 @property(nonatomic, copy, nullable) void (^onControllerConfigChanged)(NSDictionary<NSString*, id>* payload);
 @property(nonatomic, copy) void (^onSessionEnded)(void);
@@ -985,6 +987,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 - (void)refreshAutoRightStickProfileFromDisc;
 - (void)applyLiveGraphicsConfig:(NeoBeetleMetalGraphicsConfig)cfg;
 - (void)applyLiveGraphicsConfig:(NeoBeetleMetalGraphicsConfig)cfg persist:(BOOL)persist resolutionExplicit:(BOOL)resExplicit;
+- (void)applyRumbleEnabled:(BOOL)enabled persist:(BOOL)persist;
 - (void)loadAndApplyCheats;
 - (void)startAchievementsIfConfigured;
 - (void)openQuickMenu;
@@ -1004,6 +1007,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     RBPerformanceHudView* _perfOverlay;
     UILabel* _toastLabel;
     NSTimer* _hudTimer;
+    CADisplayLink* _proMotionLink;
     UINavigationController* _menuNav;
     __weak RBBeetleMetalMenuViewController* _menuVC;
     BOOL _menuOpen;
@@ -1050,6 +1054,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
                                                                             frontendDir:self.frontendDir
                                                                                 gameKey:self.gameKey];
         if (skin.hasSkin) {
+            skin.hapticsEnabled = self.rumbleEnabled;
             _skinOverlay = skin;
         }
     }
@@ -1280,6 +1285,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 
     [self setupControllers];
     [self setupHaptics];
+    [self updateDisplayRefreshRateForConfig:self.graphicsConfig];
 
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(onMemoryWarning)
@@ -1607,6 +1613,7 @@ static const int kBeetleMetalStateSlots = 5;
 
 - (void)applyLiveGraphicsConfig:(NeoBeetleMetalGraphicsConfig)cfg persist:(BOOL)persist resolutionExplicit:(BOOL)resExplicit {
     self.graphicsConfig = cfg;
+    [self updateDisplayRefreshRateForConfig:cfg];
     _perfOverlay.hidden = (cfg.show_hud == 0);
     if (cfg.show_hud != 0) {
         [self refreshHud];
@@ -1625,13 +1632,41 @@ static const int kBeetleMetalStateSlots = 5;
             @"textureFilter" : @(cfg.texture_filter),
             @"postFilter" : @(cfg.post_filter),
             @"smaaPreset" : @(cfg.smaa_preset),
+            @"metalfxSpatial" : @(cfg.metalfx_spatial != 0),
+            @"frameInterpMode" : @(cfg.frame_interp_mode),
+            @"frameInterpTargetHz" : @(cfg.frame_interp_target_hz >= 100 ? 120 : 60),
             @"showHud" : @(cfg.show_hud != 0),
             @"leftStickToDpad" : @(cfg.left_stick_to_dpad),
+            @"rumbleEnabled" : @(self.rumbleEnabled),
         } mutableCopy];
         if (resExplicit) {
             payload[@"resolutionExplicit"] = @YES;
         }
         self.onGraphicsConfigChanged(payload);
+    }
+}
+
+- (void)onProMotionTick:(CADisplayLink*)link {
+    (void)link;
+}
+
+- (void)updateDisplayRefreshRateForConfig:(NeoBeetleMetalGraphicsConfig)cfg {
+    const BOOL wantHighHz =
+        !_closing &&
+        (cfg.frame_interp_mode != NEO_PS1_FI_OFF) &&
+        (cfg.frame_interp_target_hz >= 100) &&
+        (UIScreen.mainScreen.maximumFramesPerSecond >= 100);
+    if (wantHighHz) {
+        if (!_proMotionLink) {
+            _proMotionLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(onProMotionTick:)];
+            if (@available(iOS 15.0, *)) {
+                _proMotionLink.preferredFrameRateRange = CAFrameRateRangeMake(80.0f, 120.0f, 120.0f);
+            }
+            [_proMotionLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+        }
+    } else if (_proMotionLink) {
+        [_proMotionLink invalidate];
+        _proMotionLink = nil;
     }
 }
 
@@ -1693,14 +1728,29 @@ static const int kBeetleMetalStateSlots = 5;
 }
 
 - (void)setupHaptics {
+    if (_skinOverlay) {
+        _skinOverlay.hapticsEnabled = self.rumbleEnabled;
+    }
+    if (!self.rumbleEnabled) {
+        if (_hapticEngine) {
+            [_hapticEngine stopWithCompletionHandler:nil];
+            _hapticEngine = nil;
+        }
+        if (self.api && self.instance) {
+            self.api->set_rumble_callback(self.instance, nullptr, nullptr);
+        }
+        return;
+    }
     if (!CHHapticEngine.capabilitiesForHardware.supportsHaptics) return;
-    _hapticEngine = [[CHHapticEngine alloc] initAndReturnError:nil];
+    if (!_hapticEngine) {
+        _hapticEngine = [[CHHapticEngine alloc] initAndReturnError:nil];
+    }
     [_hapticEngine startAndReturnError:nil];
     if (self.api && self.instance) {
         self.api->set_rumble_callback(self.instance, [](void* ud, uint32_t port, uint16_t strong, uint16_t weak) {
             if (port != 0 || (strong == 0 && weak == 0)) return;
             RBBeetleMetalSessionViewController* vc = (__bridge RBBeetleMetalSessionViewController*)ud;
-            if (!vc || vc->_closing || !vc->_hapticEngine) return;
+            if (!vc || vc->_closing || !vc.rumbleEnabled || !vc->_hapticEngine) return;
             @try {
                 float intensity = std::min(1.0f, float(std::max(strong, weak)) / 65535.0f);
                 CHHapticEventParameter* pInt = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:intensity];
@@ -1712,6 +1762,14 @@ static const int kBeetleMetalStateSlots = 5;
             } @catch (NSException*) {
             }
         }, (__bridge void*)self);
+    }
+}
+
+- (void)applyRumbleEnabled:(BOOL)enabled persist:(BOOL)persist {
+    self.rumbleEnabled = enabled;
+    [self setupHaptics];
+    if (persist) {
+        [self applyLiveGraphicsConfig:self.graphicsConfig persist:YES resolutionExplicit:NO];
     }
 }
 
@@ -2146,8 +2204,8 @@ static const int kBeetleMetalStateSlots = 5;
     RBPerformanceHudSnapshot* snap = [[RBPerformanceHudSnapshot alloc] init];
     snap.engineName = @"Beetle Metal";
     snap.fps = std::max(0.0f, m.native_fps);
-    if (m.fi_active != 0 && m.interpolated_fps > m.native_fps + 1.0f) {
-        snap.presentedFps = m.interpolated_fps;
+    if (m.fi_active != 0 && m.presented_fps > m.native_fps + 1.0f) {
+        snap.presentedFps = m.presented_fps;
     }
     snap.speedPercent = std::max(0.0f, m.emulation_speed_pct);
     snap.resolutionText = resLabel;
@@ -2486,6 +2544,120 @@ static NSString* AspectModeLabel(uint32_t m) {
     [_menuNav pushViewController:page animated:YES];
 }
 
+- (void)pushFrameInterpPage {
+    if (!_menuNav) return;
+    __weak __typeof__(self) weakSelf = self;
+    const BOOL fiSupported = (NSClassFromString(@"MTLFXFrameInterpolatorDescriptor") != nil);
+    const NeoBeetleMetalGraphicsConfig g = self.graphicsConfig;
+    const BOOL fiOn = (g.frame_interp_mode != NEO_PS1_FI_OFF);
+    const BOOL hz120 = (g.frame_interp_target_hz >= 100);
+    const BOOL screen120 = (UIScreen.mainScreen.maximumFramesPerSecond >= 100);
+
+    NSString* liveStatus = @"Désactivée";
+    if (self.api && self.instance) {
+        NeoBeetleMetalMetrics mm{};
+        self.api->get_metrics(self.instance, &mm);
+        if (mm.fi_status[0] != '\0') {
+            NSString* raw = [NSString stringWithUTF8String:mm.fi_status];
+            if ([raw hasPrefix:@"active:"]) liveStatus = @"Active (MetalFX iOS 26)";
+            else if ([raw isEqualToString:@"warming_up"]) liveStatus = @"Préparation…";
+            else if ([raw isEqualToString:@"bypass:thermal"]) liveStatus = @"En pause (thermique)";
+            else if ([raw isEqualToString:@"bypass:gpu_budget"]) liveStatus = @"En pause (charge GPU)";
+            else if ([raw isEqualToString:@"bypass:fmv24bpp"]) liveStatus = @"En pause (cinématique FMV)";
+            else if ([raw isEqualToString:@"bypass:hdr_format"]) liveStatus = @"Indisponible en mode HDR";
+            else if ([raw isEqualToString:@"bypass:native_at_60hz"]) liveStatus = @"Jeu déjà à 50/60 FPS (choisir 120 Hz)";
+            else if ([raw isEqualToString:@"bypass:duplicate"]) liveStatus = @"Image fixe";
+            else if ([raw hasPrefix:@"unavailable:"]) liveStatus = @"Nécessite iOS 26+ (MetalFX)";
+            else if ([raw isEqualToString:@"off"]) liveStatus = @"Désactivée";
+            else liveStatus = raw;
+        }
+    }
+
+    RBBeetleMetalMenuRow* offRow = [RBBeetleMetalMenuRow
+        rowWithTitle:@"Désactivée"
+              detail:@"Cadence native uniquement"
+         destructive:NO
+             handler:^{
+        __typeof__(self) s = weakSelf;
+        if (!s) return;
+        NeoBeetleMetalGraphicsConfig cfg = s.graphicsConfig;
+        cfg.frame_interp_mode = NEO_PS1_FI_OFF;
+        [s applyLiveGraphicsConfig:cfg persist:YES resolutionExplicit:NO];
+        [s reloadMenuData];
+        [s->_menuNav popViewControllerAnimated:YES];
+    }];
+    offRow.checked = !fiOn;
+
+    RBBeetleMetalMenuRow* mfxFiRow = [RBBeetleMetalMenuRow
+        rowWithTitle:@"MetalFX Frame Interpolation"
+              detail:(fiSupported ? @"iOS 26+ · flux optique GPU" : @"Indisponible (iOS 26+)")
+         destructive:NO
+             handler:^{
+        __typeof__(self) s = weakSelf;
+        if (!s) return;
+        if (!fiSupported) {
+            [s showToast:@"Frame Interpolation nécessite iOS 26+"];
+            return;
+        }
+        NeoBeetleMetalGraphicsConfig cfg = s.graphicsConfig;
+        cfg.frame_interp_mode = NEO_PS1_FI_METALFX;
+        if (cfg.frame_interp_target_hz < 60) {
+            cfg.frame_interp_target_hz = screen120 ? 120 : 60;
+        }
+        [s applyLiveGraphicsConfig:cfg persist:YES resolutionExplicit:NO];
+        [s reloadMenuData];
+        [s->_menuNav popViewControllerAnimated:YES];
+    }];
+    mfxFiRow.checked = fiOn;
+
+    RBBeetleMetalMenuRow* hz60Row = [RBBeetleMetalMenuRow
+        rowWithTitle:@"60 Hz"
+              detail:@"Jeux 25/30 FPS → 50/60 FPS"
+         destructive:NO
+             handler:^{
+        __typeof__(self) s = weakSelf;
+        if (!s) return;
+        NeoBeetleMetalGraphicsConfig cfg = s.graphicsConfig;
+        cfg.frame_interp_target_hz = 60;
+        [s applyLiveGraphicsConfig:cfg persist:YES resolutionExplicit:NO];
+        [s reloadMenuData];
+        [s->_menuNav popViewControllerAnimated:YES];
+    }];
+    hz60Row.checked = !hz120;
+
+    RBBeetleMetalMenuRow* hz120Row = [RBBeetleMetalMenuRow
+        rowWithTitle:@"120 Hz (ProMotion)"
+              detail:(screen120 ? @"30→60 · 50→100 · 60→120 FPS" : @"Écran 60 Hz détecté")
+         destructive:NO
+             handler:^{
+        __typeof__(self) s = weakSelf;
+        if (!s) return;
+        NeoBeetleMetalGraphicsConfig cfg = s.graphicsConfig;
+        cfg.frame_interp_target_hz = 120;
+        [s applyLiveGraphicsConfig:cfg persist:YES resolutionExplicit:NO];
+        [s reloadMenuData];
+        [s->_menuNav popViewControllerAnimated:YES];
+    }];
+    hz120Row.checked = hz120;
+
+    RBBeetleMetalMenuRow* statusRow = [RBBeetleMetalMenuRow
+        rowWithTitle:@"État en direct"
+              detail:liveStatus
+         destructive:NO
+             handler:^{}];
+
+    RBBeetleMetalMenuViewController* page = [[RBBeetleMetalMenuViewController alloc] init];
+    page.title = @"Frame Interpolation";
+    page.sections = @[
+        @{ @"title" : @"Interpolation d’images", @"rows" : @[ offRow, mfxFiRow ] },
+        @{ @"title" : @"Fréquence cible", @"rows" : @[ hz60Row, hz120Row ] },
+        @{ @"title" : @"Diagnostic", @"rows" : @[ statusRow ] },
+    ];
+    page.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
+    page.onQuit = ^{ [weakSelf stopAndDismiss]; };
+    [_menuNav pushViewController:page animated:YES];
+}
+
 - (NSArray<NSDictionary*>*)buildMenuSections {
     __weak __typeof__(self) weakSelf = self;
 
@@ -2620,6 +2792,35 @@ static NSString* AspectModeLabel(uint32_t m) {
             [s applyLiveGraphicsConfig:cfg persist:YES resolutionExplicit:NO];
             [s reloadMenuData];
         }],
+        [RBBeetleMetalMenuRow rowWithTitle:@"MetalFX Spatial"
+                                    detail:(g.metalfx_spatial ? @"Activé" : @"Désactivé")
+                               destructive:NO
+                                   handler:^{
+            __typeof__(self) s = weakSelf;
+            if (!s) return;
+            BOOL mfxOk = NO;
+            if (@available(iOS 16.0, *)) {
+                id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+                mfxOk = (dev != nil && [MTLFXSpatialScalerDescriptor supportsDevice:dev]);
+            }
+            if (!mfxOk) {
+                [s showToast:@"MetalFX Spatial indisponible sur cet appareil"];
+                return;
+            }
+            NeoBeetleMetalGraphicsConfig cfg = s.graphicsConfig;
+            cfg.metalfx_spatial = cfg.metalfx_spatial ? 0 : 1;
+            [s applyLiveGraphicsConfig:cfg persist:YES resolutionExplicit:NO];
+            [s reloadMenuData];
+        }],
+        [RBBeetleMetalMenuRow rowWithTitle:@"Frame Interpolation"
+                                    detail:(g.frame_interp_mode != NEO_PS1_FI_OFF
+                                                ? [NSString stringWithFormat:@"MetalFX · %u Hz ›",
+                                                   g.frame_interp_target_hz >= 100 ? 120u : 60u]
+                                                : @"Désactivée ›")
+                               destructive:NO
+                                   handler:^{
+            [weakSelf pushFrameInterpPage];
+        }],
         [RBBeetleMetalMenuRow rowWithTitle:@"HUD Performance"
                                     detail:(g.show_hud ? @"Affiché" : @"Masqué")
                                destructive:NO
@@ -2722,6 +2923,15 @@ static NSString* AspectModeLabel(uint32_t m) {
                                destructive:NO
                                    handler:^{
             [weakSelf pushRightStickModePage];
+        }],
+        [RBBeetleMetalMenuRow rowWithTitle:@"Vibrations (manette & téléphone)"
+                                    detail:(self.rumbleEnabled ? @"Activées" : @"Désactivées")
+                               destructive:NO
+                                   handler:^{
+            __typeof__(self) s = weakSelf;
+            if (!s) return;
+            [s applyRumbleEnabled:!s.rumbleEnabled persist:YES];
+            [s reloadMenuData];
         }],
     ];
 
@@ -2883,6 +3093,12 @@ static NSString* AspectModeLabel(uint32_t m) {
     _menuOpen = NO;
     [_hudTimer invalidate];
     _hudTimer = nil;
+    [_proMotionLink invalidate];
+    _proMotionLink = nil;
+    if (_hapticEngine) {
+        [_hapticEngine stopWithCompletionHandler:nil];
+        _hapticEngine = nil;
+    }
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [self clearControllerHandlers];
     [_overlay releaseAllTouches];
@@ -3123,6 +3339,8 @@ static NSString* AspectModeLabel(uint32_t m) {
         const uint32_t p1CtrlMode = parseCtrl(@"port1ControllerMode", NEO_PS1_CTRL_AUTO);
         const uint32_t p2CtrlMode = parseCtrl(@"port2ControllerMode", NEO_PS1_CTRL_AUTO);
         const uint32_t rsCamMode  = RBBMSanitizeRightStickMode(parseCtrl(@"rightStickCameraMode", RBBMRightStickAuto));
+        id rumbleVal = args[@"rumbleEnabled"] ?: gfxDict[@"rumbleEnabled"];
+        const BOOL rumbleEnabled = [rumbleVal isKindOfClass:NSNumber.class] ? [rumbleVal boolValue] : NO;
         // Set initial per-port controller modes BEFORE load_game so Frame 0 uses the exact device!
         gBmCoreAPI->set_controller_type(inst, 0, p1CtrlMode);
         gBmCoreAPI->set_controller_type(inst, 1, p2CtrlMode);
@@ -3146,6 +3364,7 @@ static NSString* AspectModeLabel(uint32_t m) {
         vc.port1ControllerMode = p1CtrlMode;
         vc.port2ControllerMode = p2CtrlMode;
         vc.rightStickCameraMode = rsCamMode;
+        vc.rumbleEnabled = rumbleEnabled;
 
         __weak __typeof__(self) weakSelf = self;
         vc.onGraphicsConfigChanged = ^(NSDictionary<NSString*, id>* payload) {
@@ -3210,6 +3429,9 @@ static NSString* AspectModeLabel(uint32_t m) {
 
     if ([method isEqualToString:@"updateGraphicsConfig"]) {
         if (self.activeSession) {
+            if ([args[@"rumbleEnabled"] isKindOfClass:NSNumber.class]) {
+                [self.activeSession applyRumbleEnabled:[args[@"rumbleEnabled"] boolValue] persist:NO];
+            }
             [self.activeSession applyLiveGraphicsConfig:ParseGraphicsConfig(args)];
         }
         result(@YES);

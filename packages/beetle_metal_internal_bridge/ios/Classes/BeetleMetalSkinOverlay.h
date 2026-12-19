@@ -50,6 +50,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// and returns full screen to the renderer.
 @property(nonatomic, assign) BOOL controlsHidden;
 
+/// When YES, plays light touch haptics on virtual skin button presses (NO by default).
+@property(nonatomic, assign) BOOL hapticsEnabled;
+
 @property(nonatomic, copy, nullable) void (^onButtonMaskChanged)(uint32_t mask);
 @property(nonatomic, copy, nullable) void (^onLeftStickChanged)(float x, float y);
 @property(nonatomic, copy, nullable) void (^onRightStickChanged)(float x, float y);
