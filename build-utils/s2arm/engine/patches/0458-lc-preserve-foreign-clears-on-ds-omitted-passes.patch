@@ -1,0 +1,90 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 4044f51e9..6090b08d2 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -4246,6 +4246,7 @@ static void alias_dead_views(void);
+ static void snp_maint(void);   // RewindBox (patch 0071 review): the snapshot pools' sweep and pressure release (defined with fb_prepare)
+ static const char *cctx_snap(void);   // What is in this submission (printed into the failure line on error; defined before nvn_be_exec)
+ static void lc_land(void); static int g_nlc;   // lazy clears waiting (lc_push; fb_prepare lands them before a feedback read)
++static void rb_lc_rp_flush_clear(void);
+ static void rb_lc_flush_pending(void);
+ static int g_lc_carry_sub;
+ static int g_lc_take_kept;   // draw_impl's lc_take kept non-conflicting foreign clears queued for later passes
+@@ -12699,8 +12700,8 @@ static id rp_begin_ex_(int clear_only) {
+     const int lc_kept = g_lc_take_kept;
+     g_lc_take_kept = 0;
+     if (g_nlc) {
+-        if (!clear_only && lc_kept) lc_land_rt(&R.rt, RB_LC_WHY_PASS);
+-        else lc_land_why(RB_LC_WHY_PASS);   // RewindBox (lean 0329): the cause, for [rb-lc-why]
++        if (clear_only != 1 && lc_kept) lc_land_rt(&R.rt, RB_LC_WHY_PASS);
++        else lc_land_why(RB_LC_WHY_PASS);   // RewindBox (lean 0329 / patch 0458): mode 2/3/4 are DS-omitted draw passes, only 1 is clear-only
+     }
+     memset(g_zskip_cand_ok, 0, sizeof g_zskip_cand_ok);
+     g_enc_mode = clear_only; g_pass_swrite = 0; memset(g_fb_dirty, 0, sizeof g_fb_dirty); g_fb_loaded = 0;
+@@ -13088,7 +13089,7 @@ static void rt_dims(NSUInteger *tw, NSUInteger *th) {
+ static void rp_flush(void) {
+     int pend = R.clear_d || R.clear_s;
+     for (int i = 0; i < 8; i++) pend |= R.clear_c[i];
+-    if (pend && !g_enc && g_cb) { if (rb_pass_why_on()) g_rb_lc_flushed++; rp_begin_ex(1); }   // RewindBox (lean 0329): [rb-lc-why] flushed
++    if (pend && !g_enc && g_cb) { if (rb_pass_why_on()) g_rb_lc_flushed++; rb_lc_rp_flush_clear(); }   // RewindBox (lean 0329 / patch 0458): preserve unrelated foreign lazy clears across rp_flush
+     rp_end();
+ }
+ static int scissor_full(const tex_t *t, const view_t *v, int has_v) {
+@@ -29989,6 +29990,25 @@ static void lc_take_matching_rt(void) {
+     }
+     lc_land_why(RB_LC_WHY_FOREIGN);   // RewindBox (lean 0329): clears of other subresources, for [rb-lc-why]
+ }
++static void rb_lc_rp_flush_clear(void) {
++    if (g_nlc && rb_lc_selective_on() && !tbdr_on() && !g_defer_replaying &&
++        !g_fz.active && !g_hoist_n && !g_rlane && !g_rb_shadow_native && !g_geo_program) {
++        lc_land_rt(&R.rt, RB_LC_WHY_PASS);
++        if (g_nlc) {
++            lc_group keep[LC_MAX]; int nk = g_nlc;
++            memcpy(keep, g_lc, (size_t)nk * sizeof keep[0]);
++            g_nlc = 0;
++            rp_begin_ex(1);
++            if (g_nlc) {
++                for (int i = 0; i < g_nlc && nk < LC_MAX; i++) keep[nk++] = g_lc[i];
++            }
++            memcpy(g_lc, keep, (size_t)nk * sizeof keep[0]);
++            g_nlc = nk;
++            return;
++        }
++    }
++    rp_begin_ex(1);
++}
+ static void lc_take(NvProg *pr) {
+     if (rb_lc_selective_on() && rb_lc_bindless_resolve_on()) {
+         lc_land_prog_sampled(pr);
+@@ -33143,11 +33163,18 @@ static void clr_note(int slot, int depth, int stencil) {   // as udc_note_draw f
+         if ((t->depth == 0 && slot >= 0 && t->idx == slot) || (t->depth == 1 && depth) || (t->depth == 2 && stencil)) { if (t->lskip && !t->wrote) noload_witness(i, 2, 2); t->wrote = 1; t->wwhy = 2; } }
+ }
+ static uint64_t g_clr_tri[2];   // clears drawn as a triangle: colour, depth / stencil
++static id rb_tri_rp_begin(void) {
++    if (!g_enc && g_nlc && rb_lc_selective_on() && !tbdr_on() && !g_defer_replaying &&
++        !g_fz.active && !g_hoist_n && !g_rlane && !g_rb_shadow_native && !g_geo_program) {
++        lc_take_matching_rt();
++    }
++    return rp_begin();
++}
+ static void clear_color_tri(const p_clear_color *c) {
+     int slot = c->index, mask = c->mask & 0xf;
+     if (!mask || slot < 0 || slot >= 8 || slot >= R.rt.n || !R.rt.color[slot]) return;
+-    id<MTL4RenderCommandEncoder> en = rp_begin();   // a clear outside a pass opens it as a draw would (pending clears land first)
+-    if (en && !g_pass.cfmt[slot] && g_enc_mode) { rp_end(); en = rp_begin(); }   // opened without this attachment (clear-only / TBDR modes): reopen with all of them
++    id<MTL4RenderCommandEncoder> en = rb_tri_rp_begin();   // a clear outside a pass opens it as a draw would (matching clears adopted, unrelated foreign clears preserved)
++    if (en && !g_pass.cfmt[slot] && g_enc_mode) { rp_end(); en = rb_tri_rp_begin(); }   // opened without this attachment (clear-only / TBDR modes): reopen with all of them
+     if (!en) return;
+     int at = slot;
+     if (!g_pass.cfmt[at] && rt_dup_slot(&R.rt, slot))   // a slot attached twice is attached only once (rt_dup_slot): clear the first one
+@@ -33219,8 +33246,8 @@ static void wd_p2_self_clear(id en, const uint32_t r5[5]) {
+ static void clear_ds_tri(const p_clear_ds *c) {
+     unsigned want_s = (unsigned)c->stencil_mask & 0xff;
+     if (!c->depth_mask && !want_s) return;
+-    id<MTL4RenderCommandEncoder> en = rp_begin();
+-    if (en && g_enc_mode && ((c->depth_mask && !g_pass.hd) || (want_s && !g_pass.hs))) { rp_end(); en = rp_begin(); }   // opened without the depth or stencil plane (TBDR lookahead): reopen with all attachments
++    id<MTL4RenderCommandEncoder> en = rb_tri_rp_begin();
++    if (en && g_enc_mode && ((c->depth_mask && !g_pass.hd) || (want_s && !g_pass.hs))) { rp_end(); en = rb_tri_rp_begin(); }   // opened without the depth or stencil plane (TBDR lookahead): reopen with all attachments
+     if (!en) return;
+     int dw = c->depth_mask && g_pass.hd; unsigned sm = g_pass.hs ? want_s : 0;
+     if (!dw && !sm) return;
