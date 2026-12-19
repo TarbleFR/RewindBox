@@ -292,14 +292,20 @@ public:
         return frameCmdOpen_;
     }
 
-    void QueuePendingDrawable(id<CAMetalDrawable> drawable) {
+    void QueuePendingDrawable(id<CAMetalDrawable> drawable, double presentAtTime = 0.0) {
         if (!drawable) return;
         if (useMetal4_) {
             if (pendingDrawableCount_ < kMaxPendingDrawables) {
-                pendingDrawables_[pendingDrawableCount_++] = drawable;
+                pendingDrawables_[pendingDrawableCount_] = drawable;
+                pendingDrawableTimes_[pendingDrawableCount_] = presentAtTime;
+                pendingDrawableCount_++;
             }
         } else if (activeCb3_) {
-            [activeCb3_ presentDrawable:drawable];
+            if (presentAtTime > 0.0) {
+                [activeCb3_ presentDrawable:drawable atTime:presentAtTime];
+            } else {
+                [activeCb3_ presentDrawable:drawable];
+            }
         }
     }
 
@@ -386,10 +392,13 @@ public:
                 [cb endCommandBuffer];
 
                 id<CAMetalDrawable> drawables[kMaxPendingDrawables] = {};
+                double drawableTimes[kMaxPendingDrawables] = {};
                 const uint32_t nDrawables = pendingDrawableCount_;
                 for (uint32_t i = 0; i < nDrawables; ++i) {
                     drawables[i] = pendingDrawables_[i];
+                    drawableTimes[i] = pendingDrawableTimes_[i];
                     pendingDrawables_[i] = nil;
+                    pendingDrawableTimes_[i] = 0.0;
                 }
                 pendingDrawableCount_ = 0;
 
@@ -431,7 +440,11 @@ public:
                     }
                 }
                 for (uint32_t i = 0; i < nDrawables; ++i) {
-                    [drawables[i] present];
+                    if (drawableTimes[i] > 0.0) {
+                        [drawables[i] presentAtTime:drawableTimes[i]];
+                    } else {
+                        [drawables[i] present];
+                    }
                     drawables[i] = nil;
                 }
                 return;
@@ -1052,7 +1065,8 @@ public:
                               bool bindVertexUniform,
                               MTLPrimitiveType primType,
                               uint32_t vertCount,
-                              bool isFinalDrawable) {
+                              bool isFinalDrawable,
+                              id<MTLBuffer> extraFragBuf1 = nil) {
         if (!pso || !dst || !EnsureFrameCommandBuffer()) return;
 
         if (useMetal4_) {
@@ -1084,6 +1098,7 @@ public:
                     [enc setArgumentTable:vt atStages:MTLRenderStageVertex];
                 }
                 if (uAddr != 0ull) [ft setAddress:uAddr atIndex:0];
+                if (extraFragBuf1) [ft setAddress:extraFragBuf1.gpuAddress atIndex:1];
                 if (t0) [ft setTexture:t0.gpuResourceID atIndex:0];
                 if (t1) [ft setTexture:t1.gpuResourceID atIndex:1];
                 if (t2) [ft setTexture:t2.gpuResourceID atIndex:2];
@@ -1116,6 +1131,7 @@ public:
             }
             [enc setFragmentBytes:uniformData length:uniformBytes atIndex:0];
         }
+        if (extraFragBuf1) [enc setFragmentBuffer:extraFragBuf1 offset:0 atIndex:1];
         if (t0) [enc setFragmentTexture:t0 atIndex:0];
         if (t1) [enc setFragmentTexture:t1 atIndex:1];
         if (t2) [enc setFragmentTexture:t2 atIndex:2];
@@ -1183,6 +1199,296 @@ public:
             return true;
         }
         return false;
+    }
+
+    // MetalFX Frame Interpolator (MTL4FXFrameInterpolator on Metal 4 / MTLFXFrameInterpolator on Metal 3, iOS 26+)
+    id CreateMetalFXFrameInterpolator(uint32_t mvW, uint32_t mvH,
+                                      uint32_t interpW, uint32_t interpH,
+                                      MTLPixelFormat fmt,
+                                      MTLTextureUsage& outColorUsage,
+                                      MTLTextureUsage& outOutputUsage,
+                                      MTLTextureUsage& outDepthUsage,
+                                      MTLTextureUsage& outMotionUsage,
+                                      id<MTLFence>& outFence) {
+        outColorUsage  = MTLTextureUsageShaderRead;
+        outOutputUsage = MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
+        outDepthUsage  = MTLTextureUsageShaderRead;
+        outMotionUsage = MTLTextureUsageShaderRead;
+        outFence = nil;
+#if BEETLE_HAVE_MTL4_SDK && __has_include(<MetalFX/MTLFXFrameInterpolator.h>)
+        if (@available(iOS 26.0, *)) {
+            if (fmt != MTLPixelFormatRGBA8Unorm && fmt != MTLPixelFormatBGRA8Unorm) return nil;
+            if (![MTLFXFrameInterpolatorDescriptor supportsDevice:device_]) return nil;
+            MTLFXFrameInterpolatorDescriptor* desc = [MTLFXFrameInterpolatorDescriptor new];
+            desc.colorTextureFormat  = fmt;
+            desc.outputTextureFormat = fmt;
+            desc.depthTextureFormat  = MTLPixelFormatR32Float;
+            desc.motionTextureFormat = MTLPixelFormatRG16Float;
+            desc.inputWidth   = mvW;
+            desc.inputHeight  = mvH;
+            desc.outputWidth  = interpW;
+            desc.outputHeight = interpH;
+
+            if (useMetal4_) {
+                if (!compiler4_ || ![MTLFXFrameInterpolatorDescriptor supportsMetal4FX:device_]) {
+                    return nil;
+                }
+                id<MTL4FXFrameInterpolator> fi4 =
+                    [desc newFrameInterpolatorWithDevice:device_ compiler:(id<MTL4Compiler>)compiler4_];
+                if (!fi4) return nil;
+                id<MTLFence> fence = [device_ newFence];
+                if (!fence) return nil;
+                fi4.fence = fence;
+                outFence = fence;
+                outColorUsage  = fi4.colorTextureUsage;
+                outOutputUsage = fi4.outputTextureUsage;
+                outDepthUsage  = fi4.depthTextureUsage;
+                outMotionUsage = fi4.motionTextureUsage;
+                return fi4;
+            }
+            id<MTLFXFrameInterpolator> fi3 = [desc newFrameInterpolatorWithDevice:device_];
+            if (!fi3) return nil;
+            outColorUsage  = fi3.colorTextureUsage;
+            outOutputUsage = fi3.outputTextureUsage;
+            outDepthUsage  = fi3.depthTextureUsage;
+            outMotionUsage = fi3.motionTextureUsage;
+            return fi3;
+        }
+#else
+        (void)mvW; (void)mvH; (void)interpW; (void)interpH; (void)fmt;
+#endif
+        return nil;
+    }
+
+    bool EncodeMetalFXFrameInterpolate(id fiObj,
+                                       id<MTLTexture> curHalf,
+                                       id<MTLTexture> prevHalf,
+                                       id<MTLTexture> depthTex,
+                                       id<MTLTexture> motionTex,
+                                       id<MTLTexture> outMid,
+                                       float dtSec,
+                                       float aspect,
+                                       bool resetHistory) {
+        if (!fiObj || !curHalf || !prevHalf || !depthTex || !motionTex || !outMid || !EnsureFrameCommandBuffer()) {
+            return false;
+        }
+#if BEETLE_HAVE_MTL4_SDK && __has_include(<MetalFX/MTLFXFrameInterpolator.h>)
+        if (@available(iOS 26.0, *)) {
+            if (useMetal4_) {
+                id<MTL4FXFrameInterpolator> fi4 = (id<MTL4FXFrameInterpolator>)fiObj;
+                fi4.colorTexture = curHalf;
+                fi4.prevColorTexture = prevHalf;
+                fi4.depthTexture = depthTex;
+                fi4.motionTexture = motionTex;
+                fi4.outputTexture = outMid;
+                fi4.motionVectorScaleX = 1.0f;
+                fi4.motionVectorScaleY = 1.0f;
+                fi4.deltaTime = dtSec;
+                fi4.nearPlane = 0.1f;
+                fi4.farPlane = 1000.0f;
+                fi4.fieldOfView = 60.0f;
+                fi4.aspectRatio = aspect;
+                fi4.jitterOffsetX = 0.0f;
+                fi4.jitterOffsetY = 0.0f;
+                fi4.depthReversed = NO;
+                fi4.shouldResetHistory = resetHistory ? YES : NO;
+                [fi4 encodeToCommandBuffer:(id<MTL4CommandBuffer>)activeCb4_];
+                fi4.colorTexture = nil;
+                fi4.prevColorTexture = nil;
+                fi4.depthTexture = nil;
+                fi4.motionTexture = nil;
+                fi4.outputTexture = nil;
+                needConsumerBarrier_ = true;
+                return true;
+            }
+            id<MTLFXFrameInterpolator> fi3 = (id<MTLFXFrameInterpolator>)fiObj;
+            fi3.colorTexture = curHalf;
+            fi3.prevColorTexture = prevHalf;
+            fi3.depthTexture = depthTex;
+            fi3.motionTexture = motionTex;
+            fi3.outputTexture = outMid;
+            fi3.motionVectorScaleX = 1.0f;
+            fi3.motionVectorScaleY = 1.0f;
+            fi3.deltaTime = dtSec;
+            fi3.nearPlane = 0.1f;
+            fi3.farPlane = 1000.0f;
+            fi3.fieldOfView = 60.0f;
+            fi3.aspectRatio = aspect;
+            fi3.jitterOffsetX = 0.0f;
+            fi3.jitterOffsetY = 0.0f;
+            fi3.depthReversed = NO;
+            fi3.shouldResetHistory = resetHistory ? YES : NO;
+            [fi3 encodeToCommandBuffer:activeCb3_];
+            fi3.colorTexture = nil;
+            fi3.prevColorTexture = nil;
+            fi3.depthTexture = nil;
+            fi3.motionTexture = nil;
+            fi3.outputTexture = nil;
+            return true;
+        }
+#else
+        (void)dtSec; (void)aspect; (void)resetHistory;
+#endif
+        return false;
+    }
+
+    // Single-encoder 1/2 color + 1/4 & 1/16 luma pyramid + coarse-to-fine optical flow + GPU scene-cut
+    void EncodeFiOpticalFlow(id<MTLComputePipelineState> psoLuma,
+                             id<MTLComputePipelineState> psoCoarse,
+                             id<MTLComputePipelineState> psoFine,
+                             id<MTLComputePipelineState> psoUpsample,
+                             id<MTLTexture> curSrc,
+                             id<MTLTexture> curHalf,
+                             id<MTLTexture> curLuma4,
+                             id<MTLTexture> curLuma16,
+                             id<MTLTexture> prevLuma4,
+                             id<MTLTexture> prevLuma16,
+                             id<MTLTexture> motionTex,
+                             id<MTLBuffer> coarseMvBuf,
+                             id<MTLBuffer> fineMvBuf,
+                             id<MTLBuffer> cutCounterBuf,
+                             id<MTLBuffer> sceneCutBuf,
+                             uint32_t mvW, uint32_t mvH,
+                             uint32_t l16W, uint32_t l16H,
+                             uint32_t coarseBx, uint32_t coarseBy,
+                             uint32_t fineBx, uint32_t fineBy,
+                             bool doMotion) {
+        if (!psoLuma || !curSrc || !curHalf || !curLuma4 || !curLuma16 || !EnsureFrameCommandBuffer()) return;
+        struct FiMatchParamsHost {
+            uint32_t cur_w, cur_h;
+            uint32_t bx, by;
+            uint32_t pred_bx, pred_by;
+            uint32_t pred_stride;
+            uint32_t pad0;
+        };
+        const FiMatchParamsHost coarseP = { l16W, l16H, coarseBx, coarseBy, 0u, 0u, 1u, 0u };
+        const FiMatchParamsHost fineP   = { mvW,  mvH,  fineBx,   fineBy,   coarseBx, coarseBy, 4u, 0u };
+        const uint32_t dims[4]          = { mvW, mvH, fineBx, fineBy };
+        const MTLSize lumaGroups = MTLSizeMake((mvW + 15u) / 16u, (mvH + 15u) / 16u, 1u);
+
+        if (useMetal4_) {
+#if BEETLE_HAVE_MTL4_SDK
+            if (@available(iOS 26.0, *)) {
+                id<MTL4ComputeCommandEncoder> ce = [(id<MTL4CommandBuffer>)activeCb4_ computeCommandEncoder];
+                if (needConsumerBarrier_) {
+                    [ce barrierAfterQueueStages:MTLStageAll
+                                   beforeStages:(MTLStageDispatch | MTLStageBlit)
+                              visibilityOptions:MTL4VisibilityOptionDevice];
+                    needConsumerBarrier_ = false;
+                }
+                id<MTL4ArgumentTable> ct = (id<MTL4ArgumentTable>)compArgTable_;
+                [ce setArgumentTable:ct];
+
+                // Step 1: 1/2 color + 1/4 & 1/16 luma pyramid
+                [ce setComputePipelineState:psoLuma];
+                [ct setTexture:curSrc.gpuResourceID    atIndex:0];
+                [ct setTexture:curLuma4.gpuResourceID  atIndex:1];
+                [ct setTexture:curLuma16.gpuResourceID atIndex:2];
+                [ct setTexture:curHalf.gpuResourceID   atIndex:3];
+                [ce dispatchThreadgroups:lumaGroups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+
+                if (doMotion && psoCoarse && psoFine && psoUpsample && prevLuma4 && prevLuma16 &&
+                    motionTex && coarseMvBuf && fineMvBuf && cutCounterBuf && sceneCutBuf) {
+                    const uint64_t coarseAddr = AllocUniform(&coarseP, sizeof(coarseP));
+                    const uint64_t fineAddr   = AllocUniform(&fineP, sizeof(fineP));
+                    const uint64_t dimsAddr   = AllocUniform(dims, sizeof(dims));
+
+                    [ce fillBuffer:cutCounterBuf range:NSMakeRange(0, 16) value:0];
+                    [ce barrierAfterEncoderStages:(MTLStageDispatch | MTLStageBlit)
+                              beforeEncoderStages:MTLStageDispatch
+                                visibilityOptions:MTL4VisibilityOptionDevice];
+
+                    // Step 2: Coarse 1/16 search
+                    [ce setComputePipelineState:psoCoarse];
+                    [ct setTexture:curLuma16.gpuResourceID  atIndex:0];
+                    [ct setTexture:prevLuma16.gpuResourceID atIndex:1];
+                    [ct setAddress:coarseAddr               atIndex:0];
+                    [ct setAddress:coarseMvBuf.gpuAddress   atIndex:1];
+                    [ce dispatchThreadgroups:MTLSizeMake(coarseBx, coarseBy, 1)
+                       threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+                    [ce barrierAfterEncoderStages:MTLStageDispatch
+                              beforeEncoderStages:MTLStageDispatch
+                                visibilityOptions:MTL4VisibilityOptionDevice];
+
+                    // Step 3: Fine 1/4 refinement + scene-cut counter
+                    [ce setComputePipelineState:psoFine];
+                    [ct setTexture:curLuma4.gpuResourceID   atIndex:0];
+                    [ct setTexture:prevLuma4.gpuResourceID  atIndex:1];
+                    [ct setAddress:fineAddr                 atIndex:0];
+                    [ct setAddress:coarseMvBuf.gpuAddress   atIndex:1];
+                    [ct setAddress:fineMvBuf.gpuAddress     atIndex:2];
+                    [ct setAddress:cutCounterBuf.gpuAddress atIndex:3];
+                    [ce dispatchThreadgroups:MTLSizeMake(fineBx, fineBy, 1)
+                       threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+                    [ce barrierAfterEncoderStages:MTLStageDispatch
+                              beforeEncoderStages:MTLStageDispatch
+                                visibilityOptions:MTL4VisibilityOptionDevice];
+
+                    // Step 4: Bilinear upsample into RG16Float motionTex + scene_cut flag
+                    [ce setComputePipelineState:psoUpsample];
+                    [ct setAddress:fineMvBuf.gpuAddress     atIndex:0];
+                    [ct setAddress:cutCounterBuf.gpuAddress atIndex:1];
+                    [ct setAddress:sceneCutBuf.gpuAddress   atIndex:2];
+                    [ct setAddress:dimsAddr                 atIndex:3];
+                    [ct setTexture:motionTex.gpuResourceID  atIndex:0];
+                    [ct setTexture:curLuma4.gpuResourceID   atIndex:1];
+                    [ct setTexture:prevLuma4.gpuResourceID  atIndex:2];
+                    [ce dispatchThreadgroups:lumaGroups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+                }
+
+                [ce barrierAfterStages:(MTLStageDispatch | MTLStageBlit)
+                     beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                     visibilityOptions:MTL4VisibilityOptionDevice];
+                [ce endEncoding];
+                return;
+            }
+#endif
+            return;
+        }
+
+        if (doMotion && cutCounterBuf) {
+            id<MTLBlitCommandEncoder> blit = [activeCb3_ blitCommandEncoder];
+            [blit fillBuffer:cutCounterBuf range:NSMakeRange(0, 16) value:0];
+            [blit endEncoding];
+        }
+        id<MTLComputeCommandEncoder> ce = [activeCb3_ computeCommandEncoder];
+        [ce setComputePipelineState:psoLuma];
+        [ce setTexture:curSrc    atIndex:0];
+        [ce setTexture:curLuma4  atIndex:1];
+        [ce setTexture:curLuma16 atIndex:2];
+        [ce setTexture:curHalf   atIndex:3];
+        [ce dispatchThreadgroups:lumaGroups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+        if (doMotion && psoCoarse && psoFine && psoUpsample && prevLuma4 && prevLuma16 &&
+            motionTex && coarseMvBuf && fineMvBuf && cutCounterBuf && sceneCutBuf) {
+            [ce setComputePipelineState:psoCoarse];
+            [ce setTexture:curLuma16  atIndex:0];
+            [ce setTexture:prevLuma16 atIndex:1];
+            [ce setBytes:&coarseP length:sizeof(coarseP) atIndex:0];
+            [ce setBuffer:coarseMvBuf offset:0 atIndex:1];
+            [ce dispatchThreadgroups:MTLSizeMake(coarseBx, coarseBy, 1)
+               threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+
+            [ce setComputePipelineState:psoFine];
+            [ce setTexture:curLuma4  atIndex:0];
+            [ce setTexture:prevLuma4 atIndex:1];
+            [ce setBytes:&fineP length:sizeof(fineP) atIndex:0];
+            [ce setBuffer:coarseMvBuf   offset:0 atIndex:1];
+            [ce setBuffer:fineMvBuf     offset:0 atIndex:2];
+            [ce setBuffer:cutCounterBuf offset:0 atIndex:3];
+            [ce dispatchThreadgroups:MTLSizeMake(fineBx, fineBy, 1)
+               threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+
+            [ce setComputePipelineState:psoUpsample];
+            [ce setBuffer:fineMvBuf     offset:0 atIndex:0];
+            [ce setBuffer:cutCounterBuf offset:0 atIndex:1];
+            [ce setBuffer:sceneCutBuf   offset:0 atIndex:2];
+            [ce setBytes:dims length:sizeof(dims) atIndex:3];
+            [ce setTexture:motionTex atIndex:0];
+            [ce setTexture:curLuma4  atIndex:1];
+            [ce setTexture:prevLuma4 atIndex:2];
+            [ce dispatchThreadgroups:lumaGroups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+        }
+        [ce endEncoding];
     }
 
     // Thread-safe synchronous copy pass for screenshots / RewindTranslation OCR (may run on UI thread!)
@@ -1514,6 +1820,7 @@ private:
     id activeCb4_ = nil;
     id<MTLCommandBuffer> activeCb3_ = nil;
     id<CAMetalDrawable> pendingDrawables_[kMaxPendingDrawables] = {};
+    double pendingDrawableTimes_[kMaxPendingDrawables] = {};
     uint32_t pendingDrawableCount_ = 0;
 };
 

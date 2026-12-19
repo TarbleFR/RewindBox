@@ -82,14 +82,16 @@ private:
                                    bool needSmaa, bool needBloom, bool needShaderWrite,
                                    bool needPong);
     void EnsureMetalFXSpatial(uint32_t inW, uint32_t inH, uint32_t outW, uint32_t outH, MTLPixelFormat fmt);
+    bool EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFormat fmt);
+    void ReleaseFrameInterpolator();
     void ConfigureLayerPixelFormat(CAMetalLayer* layer, bool wantHdr);
     void ComputeViewportRect(uint32_t drawW, uint32_t drawH, float contentAspect,
                              const NeoBeetleMetalGraphicsConfig& cfg, float outRect[4]) const;
-    void TryEmitInterpolatedFrame(id<MTLTexture> prevTex,
-                                  id<MTLTexture> curTex,
+    void TryEmitInterpolatedFrame(id<MTLTexture> curTex,
                                   const PresentFrameInput& input,
                                   double lastGpuMs,
-                                  PresentStats& stats);
+                                  PresentStats& stats,
+                                  double& outHalfDtSec);
 
     MetalRuntime* rt_ = nullptr;
     id<MTLDevice> device_ = nil;
@@ -157,9 +159,36 @@ private:
     MTLPixelFormat mfxFmt_ = MTLPixelFormatInvalid;
     bool mfxWasMetal4_ = false;
 
-    // Opt-in iOS 26 Frame Interpolation runtime handles (dynamically resolved)
+    // Opt-in iOS 26 MetalFX Frame Interpolation runtime handles & optical-flow ring
     id vtProcessor_ = nil;
     id mfxInterpolator_ = nil;
+    id<MTLFence> fiFence_ = nil;
+    id<MTLComputePipelineState> fiLumaPso_ = nil;
+    id<MTLComputePipelineState> fiCoarsePso_ = nil;
+    id<MTLComputePipelineState> fiFinePso_ = nil;
+    id<MTLComputePipelineState> fiUpsamplePso_ = nil;
+    bool fiPsosAttempted_ = false;
+    id<MTLTexture> fiHalfColor_[2] = { nil, nil };
+    id<MTLTexture> fiLuma4_[2]     = { nil, nil };
+    id<MTLTexture> fiLuma16_[2]    = { nil, nil };
+    id<MTLTexture> fiDepthTex_     = nil;
+    id<MTLTexture> fiMotionTex_    = nil;
+    id<MTLTexture> fiMidTex_       = nil;
+    id<MTLBuffer>  fiCoarseMvBuf_  = nil;
+    id<MTLBuffer>  fiFineMvBuf_    = nil;
+    id<MTLBuffer>  fiCutCounterBuf_= nil;
+    id<MTLBuffer>  fiSceneCutBuf_  = nil;
+    uint32_t fiW_ = 0, fiH_ = 0;
+    uint32_t fiMvW_ = 0, fiMvH_ = 0, fiInterpW_ = 0, fiInterpH_ = 0;
+    uint32_t fiL16W_ = 0, fiL16H_ = 0;
+    uint32_t fiCoarseBx_ = 0, fiCoarseBy_ = 0, fiFineBx_ = 0, fiFineBy_ = 0;
+    MTLPixelFormat fiFmt_ = MTLPixelFormatInvalid;
+    bool fiWasMetal4_ = false;
+    bool fiDepthCleared_ = false;
+    uint32_t fiSlot_ = 0;
+    bool fiHasPrev_ = false;
+    bool fiResetNext_ = true;
+    double fiLastTime_ = 0.0;
     bool fiProbed_ = false;
     bool fiMetalFXAvailable_ = false;
     bool fiVideoToolboxAvailable_ = false;
