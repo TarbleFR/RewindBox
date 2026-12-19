@@ -1,0 +1,298 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index b2ef75f9b..c562e5c8b 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -13989,16 +13989,18 @@ static int rb_msl_bg_limit(void) {
+         int w = shq_width();
+         return w > 2 ? w : 2;
+     }
+-    // RewindBox (patch 0395 / 0397 / 0410 / 0414): cap background MSL compiles to 1 during active
+-    // 3D gameplay (rb_bulk_busy or active 3D GPU load >= 12 ms), first-use waits, or Fair+ heat,
+-    // while keeping 2 E-core utility compiles in Nominal idle menus/pause/loading.
+-    if (rb_cached_thermal() >= 1) return 1;
++    // RewindBox (patch 0395 / 0397 / 0410 / 0414 / 0461): cap background MSL compiles to 1
++    // during active 3D gameplay, first-use waits, or Serious+ heat, while allowing 3 during
++    // Nominal idle menus/loading and 2 during Fair idle menus/loading (so Fair-boot titles
++    // like Fire Emblem complete prewarm before gameplay).
++    int th = rb_cached_thermal();
++    if (th >= 2) return 1;
++    if (atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) > 0) return 1;
+     if (atomic_load_explicit(&g_cur_frame, memory_order_relaxed) >= 30 &&
+         (rb_bulk_busy() ||
+-         (rb_msl_active_cap_on() && atomic_load_explicit(&g_rb_gpu_active, memory_order_relaxed)) ||
+-         atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) > 0))
++         (rb_msl_active_cap_on() && atomic_load_explicit(&g_rb_gpu_active, memory_order_relaxed))))
+         return 1;
+-    return 2;
++    return th == 0 ? 3 : 2;
+ }
+ static void rb_msl_bg_wake(void) {
+     pthread_mutex_lock(&g_msl_bg_mu);
+@@ -14553,12 +14555,12 @@ static int rb_binst_copy(NSString *src, NSString *dst) {
+     if (w) { fputs(o, w); fprintf(w, "\n// RewindBox (patch 0066): as compiled on the device: %u reads of c0 + 0x644 in %u entry points replaced by Metal's base instance, %u kept (a source Metal refused so is built as translated: see the journal)\n", r, en, l); ok = !fclose(w); }
+     free(o); return ok ? 2 : 0;
+ }
+-// RewindBox (patch 0123 / 0409). Depth/layer select different functions in the same
++// RewindBox (patch 0123 / 0409 / 0461). Depth/layer select different functions in the same
+ // library. Share only the exact post-rewrite MSL, with the same device and compile
+-// options. Keep a bounded 256-entry LRU cache (replacing the 16-slot direct-mapped
+-// table that suffered hash collisions across 1600+ compiles) and clear it on title
++// options. Keep a 4096-entry LRU cache (replacing 1024, which evicted and recompiled
++// 41+ unique _b shaders mid-session on MKW and 22+ on FE) and clear it on title
+ // switch in rb_drop_title_shaders. Opt-in cap via S2A_RB_MSL_CACHE_CAP.
+-enum { RB_RECENT_MSL = 1024 };
++enum { RB_RECENT_MSL = 4096 };
+ static NSMutableDictionary<NSString *, id<MTLLibrary>> *g_rb_msl_cache;
+ static NSMutableOrderedSet<NSString *> *g_rb_msl_lru;
+ static NSUInteger rb_msl_cache_cap(void) {
+@@ -14567,7 +14569,7 @@ static NSUInteger rb_msl_cache_cap(void) {
+     if (v < 0) {
+         const char *e = getenv("S2A_RB_MSL_CACHE_CAP");
+         long n = e && *e ? atol(e) : RB_RECENT_MSL;
+-        v = n < 16 ? 16 : n > 2048 ? 2048 : (int)n;
++        v = n < 16 ? 16 : n > 8192 ? 8192 : (int)n;
+         atomic_store_explicit(&cap, v, memory_order_relaxed);
+     }
+     return (NSUInteger)v;
+@@ -20557,16 +20559,23 @@ static BOOL rb_registered_capacity(void) {
+ static int rb_warm_idle_default_on(void) {
+     return rb_pacing_setting(&g_rb_warm_idle_default_opt, "S2A_RB_WARM_IDLE_DEFAULT");
+ }
+-// RewindBox (patch 0444): allow hot-tier prewarm on 2 QOS_CLASS_DEFAULT workers strictly
+-// during Nominal idle menus/loading (!active3d, thermal=0, !lowPower, healthy memory),
+-// stepping down immediately to UTILITY as soon as active 3D gameplay or Fair+ heat begins.
++// RewindBox (patch 0444 / 0461): accelerate hot-tier prewarm strictly outside active 3D
++// gameplay (!active3d, !lowPower, healthy memory):
++//   level 2: Nominal (thermal=0) -> QOS_CLASS_USER_INITIATED, 3 workers (finishes before race)
++//   level 1: Fair    (thermal=1) -> QOS_CLASS_DEFAULT, 2 workers (unblocks Fair-boot titles like FE)
++//   level 0: active 3D or thermal>=2 -> QOS_CLASS_UTILITY, 2 workers (paused in active 3D)
+ // Opt-out via S2A_RB_WARM_IDLE_DEFAULT=0.
++static int rb_warm_idle_level(void) {
++    if (!rb_warm_idle_default_on() || rb_ecore_shaders_on()) return 0;
++    int th = rb_cached_thermal();
++    if (dm_focus_now() != 1 || th >= 2 || NSProcessInfo.processInfo.isLowPowerModeEnabled) return 0;
++    if (rb_bulk_busy() || (rb_warm_pause_3d_on() && rb_gpu_active())) return 0;
++    if (rb_gov_on() && (atomic_load_explicit(&rb_gov_plan, memory_order_relaxed) & 3u) != RB_GOV_NORMAL) return 0;
++    if (!rb_ios_prewarm_headroom_ok() || !rb_metal_working_room() || !rb_lowva_shader_ok(0)) return 0;
++    return th == 0 ? 2 : 1;
++}
+ static BOOL rb_warm_idle_default_ok(void) {
+-    if (!rb_warm_idle_default_on() || rb_ecore_shaders_on()) return NO;
+-    if (dm_focus_now() != 1 || rb_cached_thermal() != 0 || NSProcessInfo.processInfo.isLowPowerModeEnabled) return NO;
+-    if (rb_bulk_busy() || (rb_warm_pause_3d_on() && rb_gpu_active())) return NO;
+-    if (rb_gov_on() && (atomic_load_explicit(&rb_gov_plan, memory_order_relaxed) & 3u) != RB_GOV_NORMAL) return NO;
+-    return rb_ios_prewarm_headroom_ok() && rb_metal_working_room() && rb_lowva_shader_ok(0);
++    return rb_warm_idle_level() > 0;
+ }
+ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL required, BOOL background) {
+     *lease = 0;
+@@ -20587,12 +20596,12 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+             return -1;
+         }
+         if (rb_idle_default_worker && background && !required && !rb_ref_path() &&
+-            !rb_warm_idle_default_ok()) {
++            rb_warm_idle_level() < rb_idle_default_worker) {
+             rb_spec_wake(&g_spec_gate);
+             return -1;
+         }
+         if (rb_hot_utility_worker && background && !required && !rb_ref_path()) {
+-            if (rb_warm_idle_default_ok()) {
++            if (rb_warm_idle_level() > 0) {
+                 uint64_t now = bp_now(), since = atomic_load_explicit(&g_rb_warm_idle_since, memory_order_relaxed);
+                 if (!since) {
+                     atomic_compare_exchange_strong_explicit(&g_rb_warm_idle_since, &since, now, memory_order_relaxed, memory_order_relaxed);
+@@ -20610,7 +20619,7 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+         BOOL limited = background && rb_gov_on() && rb_gov_all_nvn2();
+         BOOL capacity = !limited || rb_registered_capacity();
+         BOOL stageOnlyCap = !capacity && rb_stage_warm_over_cap_on() &&
+-                            !active3d && rb_cached_thermal() == 0 &&
++                            !active3d && rb_cached_thermal() <= 1 &&
+                             rb_ios_prewarm_headroom_ok() && rb_metal_working_room() && rb_lowva_shader_ok(0);
+         // Even if a promoted row is over the optional cache quota, allow the
+         // primary nominal startup worker to claim it through its normal lease.
+@@ -20892,7 +20901,7 @@ static void warm_task_(WarmTask *t) {
+             (dm_focus_now() == 1 && rb_ios_prewarm_headroom_ok() && rb_metal_working_room() &&
+              !atomic_load(&g_fu_waiting) &&
+              !NSProcessInfo.processInfo.isLowPowerModeEnabled &&
+-             !active3d && rb_cached_thermal() == 0 &&
++             !active3d && rb_cached_thermal() <= 1 &&
+              (stageOnly || RB_PAR_PREOPEN_ROOM()));
+         if (warmStages) {
+             @autoreleasepool {
+@@ -20912,6 +20921,7 @@ static void warm_task_(WarmTask *t) {
+     }
+     @autoreleasepool {
+         if (t->kind == 0) {
++            if (!t->reference && !rb_ios_prewarm_headroom_ok()) { g_warm_done++; return; }
+             NvShader *sh = warm_shader(t->key, t->stage);
+             if (sh && sh->fn) rb_ref_shader(t->reference);
+             if (sh) { WarmItem *item = [WarmItem new]; item->kind = 0; item->key = t->key; item->shader = sh; warm_enqueue(item); g_warm_shaders++; }
+@@ -21407,19 +21417,110 @@ static void rb_warm_complete_hot(BOOL fg_completed) {
+ // A coordinator owns both indices and the shared seen set until warm_finish().
+ // A phase group includes its registered workers. Replacing g_wu_claim is safe
+ // only after those workers, and every row they handed off, have returned.
+-// RewindBox (patch 0451): cap idle menu tier=hot prewarm back to 2 workers by default
+-// (4 concurrent workers in 0449 inflated malloc + untrackable Metal RAM in Seg 46).
++// RewindBox (patch 0451 / 0461): 3 workers during Nominal idle menus/loading (!active3d,
++// thermal=0) for fast pre-gameplay shader/PSO warmup, stepping down to 2 at Fair idle
++// and utility during active 3D gameplay (keeping < 4 to avoid 0449's RAM spike).
+ static int rb_warm_idle_workers(void) {
+     static int v = -1;
+     if (v < 0) {
+         const char *e = getenv("S2A_RB_WARM_IDLE_WORKERS");
+-        int n = e && *e ? atoi(e) : 2;
++        int n = e && *e ? atoi(e) : 3;
+         if (n < 1) n = 1;
+         if (n > 4) n = 4;
+         v = n;
+     }
+     return v;
+ }
++// RewindBox (patch 0461): inject a shader-first (kind=0) pass into hot-tier prewarm right
++// after the leading rbSlow prefix, covering every unique loadable stage in pso_user.tsv plus
++// unlisted on-disk fallback _b translations in DM_MSL_FALLBACK. Compiling MTLLibrary objects
++// upfront populates g_shcache + g_rb_msl_cache (4096 cap) before gameplay so archived PSOs hit
++// immediately instead of stalling submit on synchronous MSL compiles. Opt-out: S2A_RB_SHADER_FIRST_WARM=0.
++static int rb_shader_first_warm_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_SHADER_FIRST_WARM");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
++static NSArray<WarmTask *> *rb_inject_shader_first_tasks(NSArray<WarmTask *> *tasks, long *count) {
++    if (!tasks.count || rb_ref_path() || !rb_shader_first_warm_on() ||
++        nvn_be_stopping() || dm_gfx_session_stopping()) return tasks;
++    NSUInteger slowPrefix = 0;
++    if (rb_slow_order_on()) {
++        while (slowPrefix < tasks.count && slowPrefix < (NSUInteger)RB_PSO_HOT_HISTORY && tasks[slowPrefix]->rbSlow)
++            slowPrefix++;
++    }
++    NSMutableSet<NSString *> *seenStages = [NSMutableSet setWithCapacity:tasks.count];
++    NSMutableSet<NSString *> *seenKeys = [NSMutableSet setWithCapacity:tasks.count];
++    NSMutableArray<WarmTask *> *shaderTasks = [NSMutableArray array];
++    void (^noteStage)(NSString *, int, BOOL) = ^(NSString *key, int stage, BOOL emit) {
++        if (!key.length || stage < 0 || stage > 5) return;
++        [seenKeys addObject:key];
++        NSString *tag = [NSString stringWithFormat:@"%@|%d", key, stage];
++        if ([seenStages containsObject:tag]) return;
++        [seenStages addObject:tag];
++        if (!emit || !shader_loadable(key)) return;
++        WarmTask *st = [WarmTask new];
++        st->kind = 0;
++        st->key = key;
++        st->stage = stage;
++        [shaderTasks addObject:st];
++    };
++    for (NSUInteger i = 0; i < tasks.count; ++i) {
++        if (nvn_be_stopping() || dm_gfx_session_stopping()) return tasks;
++        WarmTask *t = tasks[i];
++        BOOL emit = (i >= slowPrefix);
++        if (t->kind == 0) {
++            noteStage(t->key, t->stage, NO);
++        } else if (t->kind == 2) {
++            noteStage(t->key, 5, emit);
++        } else if (t->kind == 4) {
++            noteStage(t->tkey, 3, emit);
++            noteStage(t->vkey, 4, emit);
++            noteStage(t->fkey, 1, emit);
++        } else if (t->kind == 1 && t->rs.count) {
++            pso_skey sk; [t->rs[0] getBytes:&sk length:sizeof sk];
++            noteStage(t->vkey, sk.vs_stage, emit);
++            noteStage(t->fkey, sk.fs_stage, emit);
++        }
++    }
++    unsigned long manifestAdded = (unsigned long)shaderTasks.count;
++    unsigned long diskAdded = 0;
++    const char *fbPath = getenv("DM_MSL_FALLBACK");
++    if (fbPath && *fbPath && strcmp(fbPath, "/dev/null") != 0 &&
++        !nvn_be_stopping() && !dm_gfx_session_stopping()) {
++        NSString *root = @(fbPath);
++        NSUInteger orphans = 0;
++        NSArray<NSString *> *diskKeys = rb_disk_stage_candidates(root, seenKeys, NO, &orphans,
++            ^BOOL{ return nvn_be_stopping() || dm_gfx_session_stopping(); });
++        static const int host[] = {0, 1, 5, 2, 3, 4}; // reflection order: vs, ps, cs, gs, ts, ms
++        const char *xfp = fb_xfp();
++        for (NSString *key in diskKeys) {
++            if (diskAdded >= 4096 || nvn_be_stopping() || dm_gfx_session_stopping()) break;
++            int st = -1;
++            if (!rb_translation_available(root.fileSystemRepresentation, key, xfp, 1, &st) || st < 0 || st >= 6) continue;
++            WarmTask *wt = [WarmTask new];
++            wt->kind = 0;
++            wt->key = key;
++            wt->stage = host[st];
++            [shaderTasks addObject:wt];
++            diskAdded++;
++        }
++    }
++    if (!shaderTasks.count) return tasks;
++    NSMutableArray<WarmTask *> *merged = [NSMutableArray arrayWithCapacity:tasks.count + shaderTasks.count];
++    if (slowPrefix) [merged addObjectsFromArray:[tasks subarrayWithRange:NSMakeRange(0, slowPrefix)]];
++    [merged addObjectsFromArray:shaderTasks];
++    if (slowPrefix < tasks.count) [merged addObjectsFromArray:[tasks subarrayWithRange:NSMakeRange(slowPrefix, tasks.count - slowPrefix)]];
++    if (count) *count += (long)shaderTasks.count;
++    MLOG("[rb-prewarm] shader_first=%lu (manifest=%lu disk=%lu) prefix_slow=%lu",
++         (unsigned long)shaderTasks.count, manifestAdded, diskAdded, (unsigned long)slowPrefix);
++    return merged;
++}
+ static void rb_run_tiers(NSArray<NSString *> *paths) {
+     warm_fb_prefill();
+     NSMutableArray *hot=[NSMutableArray array], *cold=[NSMutableArray array];
+@@ -21433,6 +21534,7 @@ static void rb_run_tiers(NSArray<NSString *> *paths) {
+         NSArray *list=phase ? cold : hot;
+         if (phase && !list.count) break;
+         NSArray *tasks=warm_parse_list(list,&count,seen,reference,!phase,phase);
++        if (!phase) tasks = rb_inject_shader_first_tasks(tasks, &count);
+         if (phase || !cold.count) warm_fb_seen_drop();
+         [all addObjectsFromArray:tasks];
+         if ((phase || !cold.count) && !nvn_be_stopping()) { rb_disk_launch(all,NO); all=nil; }
+@@ -21443,19 +21545,19 @@ static void rb_run_tiers(NSArray<NSString *> *paths) {
+         atomic_store(&rb_tier_cold_active,phase!=0);
+         __block _Atomic long next=0;
+         if (!phase && ecore && !rb_ecore_shaders_on() && rb_warm_idle_default_on() && !rb_ref_path()) {
+-            BOOL idleMode = rb_warm_idle_default_ok();
++            int idleLevel = rb_warm_idle_level();
+             for (unsigned step = 0; tasks.count && !nvn_be_stopping() && !dm_gfx_session_stopping(); ++step) {
+                 BOOL canStepUp = step < 64;
+-                if (!canStepUp) idleMode = NO;
+-                qos_class_t sqos = idleMode ? QOS_CLASS_DEFAULT : QOS_CLASS_UTILITY;
+-                int stepWorkers = idleMode ? rb_warm_idle_workers() : 2;
++                if (!canStepUp) idleLevel = 0;
++                qos_class_t sqos = idleLevel >= 2 ? QOS_CLASS_USER_INITIATED : idleLevel == 1 ? QOS_CLASS_DEFAULT : QOS_CLASS_UTILITY;
++                int stepWorkers = idleLevel >= 2 ? rb_warm_idle_workers() : 2;
++                const char *modeName = idleLevel >= 2 ? "userInitiated_idle" : idleLevel == 1 ? "default_idle" : "utility";
+                 atomic_store_explicit(&g_rb_warm_idle_since, 0, memory_order_relaxed);
+                 if (!step) {
+-                    MLOG("[rb-prewarm] tier=hot rows=%ld qos=%s workers=%d", count,
+-                         idleMode ? "default_idle" : "utility", stepWorkers);
++                    MLOG("[rb-prewarm] tier=hot rows=%ld qos=%s workers=%d", count, modeName, stepWorkers);
+                 } else {
+                     MLOG("[rb-prewarm] tier=hot handoff=%s workers=%d done=%ld/%ld thermal=%d active3d=%d",
+-                         idleMode ? "default_idle" : "utility", stepWorkers,
++                         modeName, stepWorkers,
+                          (long)atomic_load(&g_warm_done), count,
+                          rb_cached_thermal(),
+                          (rb_bulk_busy() || (rb_warm_pause_3d_on() && rb_gpu_active())) ? 1 : 0);
+@@ -21465,8 +21567,8 @@ static void rb_run_tiers(NSArray<NSString *> *paths) {
+                     dispatch_block_t work = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, sqos, 0, ^{
+                         rb_startup_worker = 0;
+                         rb_cold_worker = 0;
+-                        rb_idle_default_worker = idleMode ? 1 : 0;
+-                        rb_hot_utility_worker = (!idleMode && canStepUp) ? 1 : 0;
++                        rb_idle_default_worker = idleLevel;
++                        rb_hot_utility_worker = (idleLevel == 0 && canStepUp) ? 1 : 0;
+                         rb_warm_fair_floor = (w == 0);
+                         warm_background_rows(tasks, &next, w, 0);
+                         rb_idle_default_worker = 0;
+@@ -21487,7 +21589,7 @@ static void rb_run_tiers(NSArray<NSString *> *paths) {
+                 BOOL left = !nvn_be_stopping() && !dm_gfx_session_stopping() &&
+                             (hasQ || (atomic_load(&next) < (long)tasks.count && hasRem));
+                 if (!left) break;
+-                idleMode = rb_warm_idle_default_ok();
++                idleLevel = rb_warm_idle_level();
+             }
+             continue;
+         }
