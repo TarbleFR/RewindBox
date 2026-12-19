@@ -4121,19 +4121,17 @@ rbx_metal_status_t rbx_metal_memory_trim(
                 ++it;
             }
         }
-        // Never wipe the entire compiled MTLLibrary/MTLFunction cache during routine 6-10%
-        // availability trims; keep a hot LRU window unless iOS signals an actual memory warning.
-        if (hardPressure) {
-            ctx->compiledShaderCache.clear();
-            if (ctx->presentUpscalerMode == 0u) {
-                rbx_metal::ReleaseMetalFxStateLocked(ctx);
-            }
-        } else if (critical || moderate) {
+        // Non-destructive LRU pruning across all pressure tiers (never wipe the full hot cache
+        // on iOS memoryWarning, which otherwise triggers recompile thrash of active shaders).
+        if (hardPressure && ctx->presentUpscalerMode == 0u) {
+            rbx_metal::ReleaseMetalFxStateLocked(ctx);
+        }
+        if (hardPressure || critical || moderate) {
             size_t totalCached = 0u;
             for (const auto &kv : ctx->compiledShaderCache) {
                 totalCached += kv.second.size();
             }
-            const size_t keepShaderEntries = critical ? 256u : 512u;
+            const size_t keepShaderEntries = hardPressure ? 64u : (critical ? 128u : 160u);
             if (totalCached > keepShaderEntries) {
                 std::vector<uint64_t> ticks;
                 ticks.reserve(totalCached);

@@ -221,7 +221,7 @@ inline constexpr uint32_t kMaxFramesInFlight            = 3u;
 #if TARGET_OS_OSX
 inline constexpr size_t   kMaxCompiledShaderCache       = 4096u;
 #else
-inline constexpr size_t   kMaxCompiledShaderCache       = 1024u;
+inline constexpr size_t   kMaxCompiledShaderCache       = 192u;
 #endif
 inline constexpr size_t   kMaxArgRingPoolChunks         = 4u;
 inline constexpr size_t   kMaxUploadRingPoolChunks      = 4u;
@@ -572,6 +572,7 @@ struct AsyncDeviceState {
     std::atomic<bool> backgrounded{false};
     std::atomic<bool> memoryWarningActive{false};
     std::atomic<bool> pendingMemoryTrim{false};
+    std::atomic<uint64_t> lastMemoryWarningTrimNs{0};
     std::atomic<uint32_t> activeCompiles{0};
     std::atomic<uint64_t> lastCompileEndNs{0};
     dispatch_semaphore_t inFlightFramesSem = nil;

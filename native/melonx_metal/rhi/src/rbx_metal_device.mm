@@ -917,6 +917,18 @@ rbx_metal_status_t rbx_metal_device_create(
                                          queue:nil
                                     usingBlock:^(NSNotification *) {
                 if (!asyncState || asyncState->destroyed.load(std::memory_order_acquire)) return;
+                uint64_t nowNs = static_cast<uint64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch()).count());
+                uint64_t prevNs = asyncState->lastMemoryWarningTrimNs.load(std::memory_order_acquire);
+                constexpr uint64_t kMinMemoryWarningTrimIntervalNs = 15ull * 1000ull * 1000ull * 1000ull; // 15 s
+                if (prevNs != 0ull && nowNs >= prevNs && (nowNs - prevNs) < kMinMemoryWarningTrimIntervalNs) {
+                    return;
+                }
+                if (!asyncState->lastMemoryWarningTrimNs.compare_exchange_strong(
+                        prevNs, nowNs, std::memory_order_acq_rel)) {
+                    return;
+                }
                 asyncState->memoryWarningActive.store(true, std::memory_order_release);
                 if (!asyncState->pendingMemoryTrim.exchange(true, std::memory_order_acq_rel)) {
                     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{

@@ -125,6 +125,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
     private readonly Thread[] _backgroundThreads;
     private readonly Thread[] _aotThreads;
     private readonly CancellationTokenSource _shutdownCts = new();
+    private readonly Func<bool> _isGameplayActive;
     private volatile bool _disposed;
     private int _activeDemandWork;
     private int _activeSyncCompiles;
@@ -148,8 +149,9 @@ internal sealed partial class MetalCompileScheduler : IDisposable
         return elapsedMs >= minQuietMs;
     }
 
-    public MetalCompileScheduler()
+    public MetalCompileScheduler(Func<bool> isGameplayActive = null)
     {
+        _isGameplayActive = isGameplayActive;
         // Cap in-game demand shader workers to 2 max so each thread owns 1 dedicated MTL4Compiler
         // without multiplying concurrent MTLCompilerService XPC memory spikes.
         const int demandCount = 2;
@@ -266,6 +268,9 @@ internal sealed partial class MetalCompileScheduler : IDisposable
     public void EnqueueAot(Action work)
     {
         if (_disposed || work == null) return;
+        if (_isGameplayActive?.Invoke() == true) return;
+        int avail = HostMemoryBudget.DeviceAvailablePercent;
+        if (avail >= 0 && avail < 30) return;
         try
         {
             _aotQueue.Add(work);
@@ -302,18 +307,29 @@ internal sealed partial class MetalCompileScheduler : IDisposable
         {
             foreach (Action work in _aotQueue.GetConsumingEnumerable(_shutdownCts.Token))
             {
+                if (_isGameplayActive?.Invoke() == true)
+                {
+                    DrainPendingAotWork();
+                    continue;
+                }
                 while (!_disposed && !_shutdownCts.IsCancellationRequested)
                 {
+                    if (_isGameplayActive?.Invoke() == true)
+                    {
+                        DrainPendingAotWork();
+                        break;
+                    }
                     if (HasHighPriorityCompile || !IsQuietSinceForeground(1500))
                     {
                         if (_shutdownCts.Token.WaitHandle.WaitOne(100)) return;
                         continue;
                     }
                     int avail = HostMemoryBudget.DeviceAvailablePercent;
-                    if (avail < 0 || avail > 25) break;
+                    if (avail < 0 || avail >= 30) break;
                     if (_shutdownCts.Token.WaitHandle.WaitOne(250)) return;
                 }
                 if (_disposed || _shutdownCts.IsCancellationRequested) return;
+                if (_isGameplayActive?.Invoke() == true) continue;
                 try
                 {
                     work();
@@ -347,7 +363,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                         continue;
                     }
                     int avail = HostMemoryBudget.DeviceAvailablePercent;
-                    if (avail < 0 || avail > 20) break;
+                    if (avail < 0 || avail >= 30) break;
                     if (_shutdownCts.Token.WaitHandle.WaitOne(250)) return;
                 }
                 if (_disposed || _shutdownCts.IsCancellationRequested) return;
@@ -1018,6 +1034,7 @@ internal sealed class MetalProgram : IProgram
     private bool _vertexDeclaresPointSize;
     private readonly ShaderInfo _info;
     private readonly Action _onDisposed;
+    private readonly Func<bool> _isGameplayActive;
     private readonly bool _preciseMath;
     private readonly bool _isDeferredCache;
     private readonly object _compileSync = new();
@@ -1126,7 +1143,8 @@ internal sealed class MetalProgram : IProgram
         ShaderSource[] shaders,
         ShaderInfo info,
         bool preciseMath,
-        Action onDisposed)
+        Action onDisposed,
+        Func<bool> isGameplayActive = null)
     {
         _device = device;
         _scheduler = scheduler;
@@ -1135,6 +1153,7 @@ internal sealed class MetalProgram : IProgram
         _info = info;
         _preciseMath = preciseMath;
         _onDisposed = onDisposed;
+        _isGameplayActive = isGameplayActive;
 
         for (int i = 0; i < _sources.Length; i++)
         {
@@ -1275,13 +1294,14 @@ internal sealed class MetalProgram : IProgram
         if (Volatile.Read(ref _disposed) != 0 ||
             Volatile.Read(ref _nativeReady) != 0 ||
             Volatile.Read(ref _everBound) != 0 ||
-            Volatile.Read(ref _compileClaimed) != 0)
+            Volatile.Read(ref _compileClaimed) != 0 ||
+            _isGameplayActive?.Invoke() == true)
         {
             return;
         }
 
         int avail = HostMemoryBudget.DeviceAvailablePercent;
-        if (avail >= 0 && avail <= 25)
+        if (avail >= 0 && avail < 30)
         {
             return;
         }
@@ -1376,15 +1396,10 @@ internal sealed class MetalProgram : IProgram
                 desc.BinaryArchive = _shaderCache.NativeHandle;
                 desc.ArchiveOnlyFastLookup = 1;
 
+                // Archive-only fast lookup: never trigger speculative XPC compilation on miss.
                 if (MetalRhiNative.RenderPipelineCreate(_device, ref desc, out pso, null, 0) == (int)RbxMetalStatus.Ok && pso != 0)
                 {
                     return;
-                }
-
-                desc.ArchiveOnlyFastLookup = 0;
-                if (MetalRhiNative.RenderPipelineCreate(_device, ref desc, out pso, null, 0) == (int)RbxMetalStatus.Ok && pso != 0)
-                {
-                    _shaderCache.NoteNewPipelineCompiled();
                 }
             }
             catch
@@ -2183,7 +2198,8 @@ internal sealed class MetalProgram : IProgram
                     int availPrewarm = HostMemoryBudget.DeviceAvailablePercent;
                     if (!_isCompute && Volatile.Read(ref _everBound) == 0 && _info.State.HasValue &&
                         Volatile.Read(ref _vertexVariantHandles[initVsIdx]) != 0 &&
-                        (availPrewarm < 0 || availPrewarm > 20))
+                        _isGameplayActive?.Invoke() != true &&
+                        (availPrewarm < 0 || availPrewarm >= 30))
                     {
                         ProgramPipelineState st = _info.State.Value;
                         var prewarmDesc = BuildPipelineDescFromProgramState(in st, _vertexVariantFirstVbSlots[initVsIdx]);
@@ -2405,7 +2421,8 @@ internal sealed class MetalProgram : IProgram
                 int availSyncPrewarm = HostMemoryBudget.DeviceAvailablePercent;
                 if (allOk && !_isCompute && Volatile.Read(ref _everBound) == 0 && _info.State.HasValue &&
                     Volatile.Read(ref _vertexVariantHandles[initVsIdx]) != 0 &&
-                    (availSyncPrewarm < 0 || availSyncPrewarm > 20))
+                    _isGameplayActive?.Invoke() != true &&
+                    (availSyncPrewarm < 0 || availSyncPrewarm >= 30))
                 {
                     ProgramPipelineState st = _info.State.Value;
                     var prewarmDesc = BuildPipelineDescFromProgramState(in st, _vertexVariantFirstVbSlots[initVsIdx]);

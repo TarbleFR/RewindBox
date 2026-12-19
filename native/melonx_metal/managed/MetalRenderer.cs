@@ -41,6 +41,7 @@ internal sealed class MetalRenderer : IRenderer
     private long _lastColdEvictTick;
     private long _lastMemSummaryTick;
     private int _mathModeLogged;
+    private int _hasEnteredGameplay;
     private int _disposed;
 
     public static Func<string> PipelineCacheScope { get; set; }
@@ -62,6 +63,8 @@ internal sealed class MetalRenderer : IRenderer
     internal MetalMemoryAllocator Allocator => _allocator;
     internal MetalCapabilities MetalCaps => _caps;
     internal long CurrentFrame => Volatile.Read(ref _frameCounter);
+    internal bool HasEnteredGameplay => Volatile.Read(ref _hasEnteredGameplay) != 0;
+    internal void MarkGameplayEntered() => Volatile.Write(ref _hasEnteredGameplay, 1);
     internal ulong AsyncFrame = 1;
 
     internal MetalRenderer(ulong device, MetalCapabilities caps)
@@ -69,7 +72,7 @@ internal sealed class MetalRenderer : IRenderer
         _device = device;
         _caps = caps;
         _allocator = new MetalMemoryAllocator(device, caps);
-        _compileScheduler = new MetalCompileScheduler();
+        _compileScheduler = new MetalCompileScheduler(() => HasEnteredGameplay);
         string titleId = PipelineCacheScope?.Invoke() ?? GraphicsConfig.TitleId;
         _shaderCache = new MetalShaderCache(device, titleId);
         _counterPool = new MetalCounterPool(this, device);
@@ -156,10 +159,16 @@ internal sealed class MetalRenderer : IRenderer
         }
         // Thread-safe O(1) GPU-idle query: returns waited=0 without flushing or mutating render-thread
         // pipeline state when no active/in-flight Metal command buffer references this unified buffer.
+        bool onRenderThread = _pipeline.IsCurrentThreadRenderThread;
+        bool wasInActiveCmd = onRenderThread && _pipeline.IsBufferUsedInActiveCmd(buf.NativeHandle);
         int status = MetalRhiNative.BufferEnsureIdle(_device, buf.NativeHandle, out byte waited);
         if (status != (int)RbxMetalStatus.Ok || waited == 0)
         {
             return false;
+        }
+        if (wasInActiveCmd)
+        {
+            _pipeline.NotifyCommandBufferCommitted();
         }
         _pipeline.MarkExternalUpload();
         _pipeline.InvalidateComputeStageCache();
@@ -276,6 +285,30 @@ internal sealed class MetalRenderer : IRenderer
             return new PinnedSpan<byte>((void*)(buf.HostPtr + offset), size, buf.ReleaseAction);
         }
 
+        if (buf.IsUnifiedNoCopy && buf.HostPtr != nint.Zero)
+        {
+            bool activeInCmd = doSyncFlush && _pipeline.IsBufferUsedInActiveCmd(buf.NativeHandle);
+            if (activeInCmd)
+            {
+                _pipeline.EndActiveRenderPass();
+            }
+            if (MetalRhiNative.BufferEnsureIdle(_device, buf.NativeHandle, out _) == (int)RbxMetalStatus.Ok)
+            {
+                if (activeInCmd)
+                {
+                    _pipeline.NotifyCommandBufferCommitted();
+                }
+                if (buf.TryAddRef())
+                {
+                    return new PinnedSpan<byte>((void*)(buf.HostPtr + offset), size, buf.ReleaseAction);
+                }
+            }
+            else if (activeInCmd)
+            {
+                _pipeline.NotifyCommandBufferCommitted();
+            }
+        }
+
         bool flushActive = doSyncFlush && (buf.Storage == RbxMetalStorage.Private || _pipeline.IsBufferUsedInActiveCmd(buf.NativeHandle));
         if (flushActive)
         {
@@ -350,7 +383,8 @@ internal sealed class MetalRenderer : IRenderer
             shaders,
             info,
             preciseMath,
-            () => { if (prog != null) _programs.TryRemove(prog, out _); });
+            () => { if (prog != null) _programs.TryRemove(prog, out _); },
+            () => HasEnteredGameplay);
         _programs[prog] = 0;
         return prog;
     }
@@ -595,11 +629,13 @@ internal sealed class MetalRenderer : IRenderer
             long freq = Stopwatch.Frequency;
             int availPct = HostMemoryBudget.DeviceAvailablePercent;
 
+            // Space native GPU trims well above GpuContext.CheckHostMemory() (10 s) so
+            // metal_native never duplicates TextureCache/BufferCache trim churn every 5 s.
             long trimIntervalTicks = (availPct >= 0 && availPct <= 5)
-                ? freq * 5L
+                ? freq * 20L
                 : ((availPct >= 0 && availPct <= 10)
-                    ? freq * 15L
-                    : ((availPct >= 0 && availPct <= 25) ? freq * 25L : freq * 45L));
+                    ? freq * 30L
+                    : ((availPct >= 0 && availPct <= 25) ? freq * 45L : freq * 60L));
             long prevTrimTick = Interlocked.Read(ref _lastTrimTick);
             if (prevTrimTick == 0 || (nowTick - prevTrimTick) >= trimIntervalTicks)
             {
@@ -633,7 +669,8 @@ internal sealed class MetalRenderer : IRenderer
 
             long prevEvictTick = Interlocked.Read(ref _lastColdEvictTick);
             if (availPct >= 0 && availPct <= 10 &&
-                (prevEvictTick == 0 || (nowTick - prevEvictTick) >= freq * 10L))
+                _programs.Count > 256 &&
+                (prevEvictTick == 0 || (nowTick - prevEvictTick) >= freq * 30L))
             {
                 if (Interlocked.CompareExchange(ref _lastColdEvictTick, nowTick, prevEvictTick) == prevEvictTick)
                 {
