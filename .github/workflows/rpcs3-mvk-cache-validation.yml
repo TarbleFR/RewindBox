@@ -35,6 +35,9 @@
 # Run request: the dependency of RPCS3 Core 967 (same MoltenVK source and patch; the host bridge
 # carries RewindTranslation 222f9344 from commits 8808795b/486f1a88, so run 46723212048 from 1 December 2026
 # no longer authenticates), 14 December 2026; no IPA or release.
+# Run request: the dependency of RPCS3 Core 976 (same MoltenVK source and patch; the host bridge
+# carries c7871a12 from IPA 951 unified HUD + Metal 4 Graphics toggle & real M4/MVK HUD badge, so
+# run 49210882595 from 14 December 2026 no longer authenticates), 19 December 2026; no IPA or release.
 name: RPCS3 MoltenVK cache candidate validation
 run-name: "RPCS3 MoltenVK cache candidate • ${{ github.sha }}"
 'on':
