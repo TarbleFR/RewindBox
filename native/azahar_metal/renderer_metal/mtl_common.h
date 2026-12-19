@@ -103,6 +103,7 @@ struct LiveMetrics {
     std::atomic<bool> memoryless_depth_active{false};
     std::atomic<bool> metal4_active{false};
     std::atomic<u32> last_ram_mb_x10{0};
+    std::atomic<u32> last_avail_ram_mb{0};
 
     /// Records a command buffer [GPUStartTime, GPUEndTime] interval without double-counting
     /// overlapping command buffers executing concurrently on the GPU timeline.

@@ -154,12 +154,16 @@ bool RasterizerMetal::TickFrame() {
         last_tick_draws = cur_draws;
     }
 
+    const u32 avail_mb = instance.Metrics().last_avail_ram_mb.load(std::memory_order_relaxed);
     const u32 ram_x10 = instance.Metrics().last_ram_mb_x10.load(std::memory_order_relaxed);
-    if (consecutive_zero_draw_frames == 20u && ram_x10 >= 12000u &&
+    const bool need_inter_scene_trim =
+        (avail_mb > 0u) ? (avail_mb < 900u) : (ram_x10 >= 18000u);
+    if (consecutive_zero_draw_frames == 20u && need_inter_scene_trim &&
         frame_counter >= last_inter_race_trim_frame + 180u) {
         last_inter_race_trim_frame = frame_counter;
-        LOG_INFO(Render, "Metal: proactive inter-scene RAM trim ({:.1f} MiB)",
-                 static_cast<double>(ram_x10) / 10.0);
+        LOG_INFO(Render,
+                 "Metal: proactive inter-scene RAM trim (footprint={:.1f} MiB, avail={} MiB)",
+                 static_cast<double>(ram_x10) / 10.0, avail_mb);
         res_cache.ClearAll(true);
         ResetBoundTexturesToNull();
         res_cache.TickFrame();

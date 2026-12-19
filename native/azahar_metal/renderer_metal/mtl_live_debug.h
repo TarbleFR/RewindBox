@@ -108,6 +108,7 @@ private:
         u32 resolution_scale{1};
         bool memoryless_depth{false};
         std::atomic<u32>* ram_mb_x10_out{nullptr};
+        std::atomic<u32>* avail_ram_mb_out{nullptr};
     };
 
     struct PendingLogItem {
@@ -117,6 +118,7 @@ private:
     };
 
     static double QueryPhysFootprintMB();
+    static u32 QueryAvailableMemoryMB();
     static int QueryThermalState();
     static void* WriterEntry(void* arg);
     void StartWriterLocked();

@@ -2,7 +2,11 @@
 // Licensed under GPLv3 or any later version.
 
 #import <Foundation/Foundation.h>
+#import <TargetConditionals.h>
 #include <mach/mach.h>
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+#include <os/proc.h>
+#endif
 #include <pthread.h>
 
 #include "common/settings.h"
@@ -98,6 +102,11 @@ void LiveDebugLogger::WriterLoop() {
                                 static_cast<u32>(std::clamp(ram_mb * 10.0, 0.0, 1000000.0));
                             item.window.ram_mb_x10_out->store(clamped_x10,
                                                               std::memory_order_relaxed);
+                        }
+                        const u32 avail_mb = QueryAvailableMemoryMB();
+                        if (item.window.avail_ram_mb_out != nullptr && avail_mb > 0u) {
+                            item.window.avail_ram_mb_out->store(avail_mb,
+                                                                std::memory_order_relaxed);
                         }
                         const int thermal = QueryThermalState();
                         const auto& w = item.window;
@@ -256,6 +265,16 @@ double LiveDebugLogger::QueryPhysFootprintMB() {
     return 0.0;
 }
 
+u32 LiveDebugLogger::QueryAvailableMemoryMB() {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    if (@available(iOS 13.0, *)) {
+        const size_t avail = os_proc_available_memory();
+        return static_cast<u32>(avail / (1024u * 1024u));
+    }
+#endif
+    return 0u;
+}
+
 int LiveDebugLogger::QueryThermalState() {
     @autoreleasepool {
         return static_cast<int>([NSProcessInfo processInfo].thermalState);
@@ -388,6 +407,7 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
         std::clamp<u32>(Settings::values.resolution_factor.GetValue(), 1u, 10u);
     item.window.memoryless_depth = metrics.memoryless_depth_active.load(std::memory_order_relaxed);
     item.window.ram_mb_x10_out = &metrics.last_ram_mb_x10;
+    item.window.avail_ram_mb_out = &metrics.last_avail_ram_mb;
 
     {
         std::scoped_lock lock{io_mutex};

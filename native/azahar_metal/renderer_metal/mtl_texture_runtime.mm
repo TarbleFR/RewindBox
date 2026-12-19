@@ -855,8 +855,9 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
     instance.Metrics().memoryless_depth_active.store(active_memoryless > 0,
                                                      std::memory_order_relaxed);
 
+    const u32 avail_mb = instance.Metrics().last_avail_ram_mb.load(std::memory_order_relaxed);
     const u32 ram_x10 = instance.Metrics().last_ram_mb_x10.load(std::memory_order_relaxed);
-    const bool ram_pressure = (ram_x10 >= 22000u);
+    const bool ram_pressure = (avail_mb > 0u) ? (avail_mb < 700u) : (ram_x10 >= 22000u);
     const u64 trim_interval = ram_pressure ? 30u : 60u;
     if ((frame_number % trim_interval) != 0u || live_surfaces.empty()) {
         return;
@@ -1894,8 +1895,9 @@ void Surface::RotateSlot() {
     runtime.FlushDeferredDepthCopiesForTexture(Texture());
     EnsureCurrentHandle();
     ClearPreStagedDepth();
-    const bool ram_pressure =
-        (instance.Metrics().last_ram_mb_x10.load(std::memory_order_relaxed) >= 22000u);
+    const u32 avail_mb = instance.Metrics().last_avail_ram_mb.load(std::memory_order_relaxed);
+    const u32 ram_x10 = instance.Metrics().last_ram_mb_x10.load(std::memory_order_relaxed);
+    const bool ram_pressure = (avail_mb > 0u) ? (avail_mb < 700u) : (ram_x10 >= 22000u);
     constexpr std::size_t MaxRingSlots = 4;
     const std::size_t SteadyRingSlots = ram_pressure ? 2u : 3u;
     constexpr u64 IdleRetireFrames = 600;
