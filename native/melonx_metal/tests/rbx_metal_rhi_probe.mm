@@ -2183,6 +2183,8 @@ int main() {
         // 10b. Hardened MTLBinaryArchive: corrupt file recovery + concurrent add_pipeline + serialize
         std::string recPath = (std::filesystem::temp_directory_path() / "rbx_probe_corrupt_recovery.mtlarchive").string();
         std::filesystem::remove(recPath);
+        std::filesystem::remove(recPath + ".s1");
+        std::filesystem::remove(recPath + ".s2");
         {
             std::ofstream ofs(recPath, std::ios::binary);
             const char corrupt[] = "CORRUPT_ARCHIVE_BYTES_1234567890";
@@ -2217,6 +2219,8 @@ int main() {
               "recArchive reopen failed");
         rbx_metal_archive_destroy(dev, recArchive);
         std::filesystem::remove(recPath);
+        std::filesystem::remove(recPath + ".s1");
+        std::filesystem::remove(recPath + ".s2");
 
         // 10c. Upload ring + async-commit write/read consistency (gpuIdle == false staging path)
         uint32_t patA[16];
@@ -4840,6 +4844,176 @@ int main() {
         rbx_metal_texture_destroy(dev, mipTex);
         rbx_metal_buffer_destroy(dev, bufA);
         rbx_metal_buffer_destroy(dev, bufB);
+    }
+
+    // 40. Per-worker MTL4Compiler concurrent multi-thread compile + single-pass archive flush + cold fast-lookup hits
+    {
+        std::string m4Path = (std::filesystem::temp_directory_path() / "rbx_probe_m4_workers.mtlarchive").string();
+        std::filesystem::remove(m4Path);
+        std::filesystem::remove(m4Path + ".s1");
+        std::filesystem::remove(m4Path + ".s2");
+        {
+            rbx_metal_device_t dA = 0;
+            CHECK(rbx_metal_device_create(nullptr, &dA, nullptr) == RBX_METAL_OK && dA != 0, "40 dA create failed");
+            rbx_metal_shader_t vA = 0, fA = 0;
+            CHECK(rbx_metal_shader_create_spirv(dA, &vsDesc, &vA, errBuf, sizeof(errBuf)) == RBX_METAL_OK, errBuf);
+            CHECK(rbx_metal_shader_create_spirv(dA, &fsDesc, &fA, errBuf, sizeof(errBuf)) == RBX_METAL_OK, errBuf);
+            rbx_metal_archive_t aA = 0;
+            CHECK(rbx_metal_archive_open(dA, m4Path.c_str(), &aA) == RBX_METAL_OK && aA != 0, "40 aA open failed");
+
+            rbx_metal_render_pipeline_desc_t d0 = psoDesc;
+            d0.vertex_shader = vA;
+            d0.fragment_shader = fA;
+            d0.binary_archive = aA;
+            d0.color_formats[0] = RBX_METAL_FMT_RGBA8_UNORM;
+            d0.blends[0].enable = 0u;
+
+            rbx_metal_render_pipeline_desc_t d1 = d0;
+            d1.color_formats[0] = RBX_METAL_FMT_RGBA16_FLOAT;
+            d1.blends[0].enable = 1u;
+            d1.blends[0].src_rgb = 6u; // SrcAlpha
+            d1.blends[0].dst_rgb = 7u; // OneMinusSrcAlpha
+            d1.blends[0].src_alpha = 1u;
+            d1.blends[0].dst_alpha = 0u;
+
+            rbx_metal_pipeline_t p0 = 0, p1 = 0;
+            rbx_metal_status_t s0 = RBX_METAL_ERR_INTERNAL, s1 = RBX_METAL_ERR_INTERNAL;
+            char e0[256]{}, e1[256]{};
+            std::thread w0([&]() { s0 = rbx_metal_render_pipeline_create(dA, &d0, &p0, e0, sizeof(e0)); });
+            std::thread w1([&]() { s1 = rbx_metal_render_pipeline_create(dA, &d1, &p1, e1, sizeof(e1)); });
+            w0.join();
+            w1.join();
+            CHECK(s0 == RBX_METAL_OK && p0 != 0, e0);
+            CHECK(s1 == RBX_METAL_OK && p1 != 0, e1);
+            CHECK(rbx_metal_archive_serialize(dA, aA, m4Path.c_str()) == RBX_METAL_OK, "40 serialize 1 failed");
+            CHECK(std::filesystem::exists(m4Path), "40 primary archive file missing");
+            CHECK(rbx_metal_archive_serialize(dA, aA, m4Path.c_str()) == RBX_METAL_OK, "40 clean re-serialize failed");
+            rbx_metal_pipeline_destroy(dA, p0);
+            rbx_metal_pipeline_destroy(dA, p1);
+            rbx_metal_archive_destroy(dA, aA);
+            rbx_metal_shader_destroy(dA, fA);
+            rbx_metal_shader_destroy(dA, vA);
+            rbx_metal_device_destroy(dA);
+        }
+        {
+            rbx_metal_device_t dB = 0;
+            CHECK(rbx_metal_device_create(nullptr, &dB, nullptr) == RBX_METAL_OK && dB != 0, "40 dB create failed");
+            rbx_metal_shader_t vB = 0, fB = 0;
+            CHECK(rbx_metal_shader_create_spirv(dB, &vsDesc, &vB, errBuf, sizeof(errBuf)) == RBX_METAL_OK, errBuf);
+            CHECK(rbx_metal_shader_create_spirv(dB, &fsDesc, &fB, errBuf, sizeof(errBuf)) == RBX_METAL_OK, errBuf);
+            rbx_metal_archive_t aB = 0;
+            CHECK(rbx_metal_archive_open(dB, m4Path.c_str(), &aB) == RBX_METAL_OK && aB != 0, "40 aB reopen failed");
+
+            rbx_metal_render_pipeline_desc_t h0 = psoDesc;
+            h0.vertex_shader = vB;
+            h0.fragment_shader = fB;
+            h0.binary_archive = aB;
+            h0.archive_only_fast_lookup = 1u;
+            h0.color_formats[0] = RBX_METAL_FMT_RGBA8_UNORM;
+            h0.blends[0].enable = 0u;
+
+            rbx_metal_render_pipeline_desc_t h1 = h0;
+            h1.color_formats[0] = RBX_METAL_FMT_RGBA16_FLOAT;
+            h1.blends[0].enable = 1u;
+            h1.blends[0].src_rgb = 6u;
+            h1.blends[0].dst_rgb = 7u;
+            h1.blends[0].src_alpha = 1u;
+            h1.blends[0].dst_alpha = 0u;
+
+            rbx_metal_pipeline_t hp0 = 0, hp1 = 0;
+            CHECK(rbx_metal_render_pipeline_create(dB, &h0, &hp0, errBuf, sizeof(errBuf)) == RBX_METAL_OK && hp0 != 0,
+                  "40 cold fast-lookup hit for worker-0 PSO failed");
+            CHECK(rbx_metal_render_pipeline_create(dB, &h1, &hp1, errBuf, sizeof(errBuf)) == RBX_METAL_OK && hp1 != 0,
+                  "40 cold fast-lookup hit for worker-1 PSO failed");
+            rbx_metal_pipeline_destroy(dB, hp0);
+            rbx_metal_pipeline_destroy(dB, hp1);
+            rbx_metal_archive_destroy(dB, aB);
+            rbx_metal_shader_destroy(dB, fB);
+            rbx_metal_shader_destroy(dB, vB);
+            rbx_metal_device_destroy(dB);
+        }
+        std::filesystem::remove(m4Path);
+        std::filesystem::remove(m4Path + ".s1");
+        std::filesystem::remove(m4Path + ".s2");
+    }
+
+    // 41. Non-destructive hard-pressure LRU shader trim + mipmapped ASTC heap suballoc + O(1) Metal 4 bindless upload safety
+    {
+        rbx_metal_memory_stats_t sBefore{};
+        CHECK(rbx_metal_get_memory_stats(dev, &sBefore) == RBX_METAL_OK, "41 stats before failed");
+        uint64_t trimHard = 0;
+        CHECK(rbx_metal_memory_trim(dev, 5, &trimHard) == RBX_METAL_OK, "41 hard-pressure trim failed");
+        rbx_metal_shader_t cachedVs = 0;
+        CHECK(rbx_metal_shader_create_spirv(dev, &vsDesc, &cachedVs, errBuf, sizeof(errBuf)) == RBX_METAL_OK && cachedVs != 0,
+              "41 cached vs lookup after hard trim failed");
+        rbx_metal_memory_stats_t sAfter{};
+        CHECK(rbx_metal_get_memory_stats(dev, &sAfter) == RBX_METAL_OK, "41 stats after failed");
+        CHECK(sAfter.shaders_compiled == sBefore.shaders_compiled,
+              "41 hard-pressure trim must retain hot LRU shaders instead of wiping compiledShaderCache");
+        rbx_metal_shader_destroy(dev, cachedVs);
+
+        if (caps.supports_astc != 0u) {
+            rbx_metal_texture_desc_t astcDesc{};
+            astcDesc.width = 256u;
+            astcDesc.height = 256u;
+            astcDesc.depth_or_layers = 1u;
+            astcDesc.mip_levels = 5u;
+            astcDesc.sample_count = 1u;
+            astcDesc.texture_type = RBX_METAL_TEX_2D;
+            astcDesc.pixel_format = RBX_METAL_FMT_ASTC_4X4_UNORM;
+            astcDesc.usage = RBX_METAL_TEX_USAGE_SHADER_READ;
+            astcDesc.storage = RBX_METAL_STORAGE_PRIVATE;
+            astcDesc.allow_heap_suballoc = 1u;
+            rbx_metal_texture_t astcTex = 0;
+            uint32_t effStor = 0u;
+            CHECK(rbx_metal_texture_create(dev, &astcDesc, &astcTex, &effStor) == RBX_METAL_OK && astcTex != 0,
+                  "41 mipmapped ASTC heap texture create failed");
+            std::vector<uint8_t> astcMip0(64u * 64u * 16u, 0u);
+            std::vector<uint8_t> astcMip4(4u * 4u * 16u, 0u);
+            CHECK(rbx_metal_texture_upload_2d(dev, astcTex, 0u, 0u, 0u, 0u, 256u, 256u, 64u * 16u, astcMip0.data(), astcMip0.size()) == RBX_METAL_OK,
+                  "41 ASTC mip 0 upload failed");
+            CHECK(rbx_metal_texture_upload_2d(dev, astcTex, 4u, 0u, 0u, 0u, 16u, 16u, 4u * 16u, astcMip4.data(), astcMip4.size()) == RBX_METAL_OK,
+                  "41 ASTC mip 4 upload failed");
+            rbx_metal_memory_stats_t astcStats{};
+            CHECK(rbx_metal_get_memory_stats(dev, &astcStats) == RBX_METAL_OK && astcStats.heap_count > 0u,
+                  "41 mipmapped ASTC should suballocate inside MTLHeap");
+            CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "41 ASTC flush failed");
+            rbx_metal_texture_destroy(dev, astcTex);
+        }
+
+        // O(1) Metal 4 bindless array active-cmd hazard check: texture placed in bindless array
+        // and bound inside a render pass must remain upload/destroy hazard-safe without useResources scan.
+        rbx_metal_texture_desc_t bTexDesc{};
+        bTexDesc.width = 4u;
+        bTexDesc.height = 4u;
+        bTexDesc.depth_or_layers = 1u;
+        bTexDesc.mip_levels = 1u;
+        bTexDesc.sample_count = 1u;
+        bTexDesc.texture_type = RBX_METAL_TEX_2D;
+        bTexDesc.pixel_format = RBX_METAL_FMT_RGBA8_UNORM;
+        bTexDesc.usage = RBX_METAL_TEX_USAGE_SHADER_READ;
+        bTexDesc.storage = RBX_METAL_STORAGE_PRIVATE;
+        rbx_metal_texture_t bTex = 0;
+        CHECK(rbx_metal_texture_create(dev, &bTexDesc, &bTex, nullptr) == RBX_METAL_OK && bTex != 0,
+              "41 bindless tex create failed");
+        rbx_metal_resource_array_t bArr = 0;
+        CHECK(rbx_metal_resource_array_create(dev, 8u, 0u, 0u, &bArr) == RBX_METAL_OK && bArr != 0,
+              "41 bindless array create failed");
+        CHECK(rbx_metal_resource_array_set_textures(dev, bArr, 0u, 1u, &bTex) == RBX_METAL_OK,
+              "41 bindless set textures failed");
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &passDesc) == RBX_METAL_OK, "41 begin pass failed");
+        CHECK(rbx_metal_cmd_bind_resource_array(dev, RBX_METAL_STAGE_FRAGMENT, 0u, bArr) == RBX_METAL_OK,
+              "41 bind bindless array failed");
+        uint8_t px41[64]{};
+        std::memset(px41, 0xAB, sizeof(px41));
+        CHECK(rbx_metal_texture_upload_2d(dev, bTex, 0u, 0u, 0u, 0u, 4u, 4u, 16u, px41, sizeof(px41)) == RBX_METAL_OK,
+              "41 upload to active bindless texture failed");
+        uint8_t px41Read[64]{};
+        CHECK(rbx_metal_texture_readback_2d(dev, bTex, 0u, 0u, 4u, 4u, 16u, px41Read, sizeof(px41Read)) == RBX_METAL_OK,
+              "41 readback active bindless texture failed");
+        CHECK(std::memcmp(px41, px41Read, sizeof(px41)) == 0, "41 bindless texture upload/readback mismatch");
+        rbx_metal_resource_array_destroy(dev, bArr);
+        rbx_metal_texture_destroy(dev, bTex);
     }
 
     char summary[512]{};
