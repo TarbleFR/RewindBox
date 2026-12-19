@@ -1,0 +1,44 @@
+{
+  "status": "verified",
+  "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
+  "release": "desmume-95b4d798-metal4",
+  "run": 50554669192,
+  "job": 155991280706,
+  "attempt": 1,
+  "workflow": ".github/workflows/desmume-metal-core.yml",
+  "artifact": 17336009611,
+  "name": "DesmumeMetalCore-4dac714e166ea6a037b7287e2af13027ca809f5f",
+  "bytes": 1390459,
+  "sha256": "5cd2393748faa7879443df01a0939b803172cc8fe482e6c096a121556ece01c1",
+  "expiresAt": "2027-01-02T23:40:01Z",
+  "image": "Frameworks/DesmumeMetalCore.framework/DesmumeMetalCore",
+  "binaries": {
+    "ios-arm64": {
+      "sha256": "353175c68ee55f95044c9d4f0059675ff214c65cb7d663ecb7f6adfe172fab9e",
+      "bytes": 5117704
+    }
+  },
+  "metallib": {
+    "sha256": "5db93c19059027ab25c91e306cb9aac2f655704963663ea3f129a295c95ba02c",
+    "bytes": 78529
+  },
+  "packagedFingerprint": "8d7b5be3e610452702c1f3e1a6ac1899fe43d67134be33b143b721eb2de80bee",
+  "minimumOS": "18.0.0",
+  "sdk": "26.5.0",
+  "dependencies": [
+    "/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox",
+    "/System/Library/Frameworks/AVFoundation.framework/AVFoundation",
+    "/System/Library/Frameworks/CoreAudio.framework/CoreAudio",
+    "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",
+    "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics",
+    "/System/Library/Frameworks/Foundation.framework/Foundation",
+    "/System/Library/Frameworks/Metal.framework/Metal",
+    "/System/Library/Frameworks/QuartzCore.framework/QuartzCore",
+    "/System/Library/Frameworks/UIKit.framework/UIKit",
+    "/usr/lib/libc++.1.dylib",
+    "/usr/lib/libz.1.dylib",
+    "/usr/lib/libSystem.B.dylib",
+    "/System/Library/Frameworks/AVFAudio.framework/AVFAudio",
+    "/usr/lib/libobjc.A.dylib"
+  ]
+}
