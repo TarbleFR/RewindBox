@@ -4960,9 +4960,9 @@ int main() {
             astcDesc.mip_levels = 5u;
             astcDesc.sample_count = 1u;
             astcDesc.texture_type = RBX_METAL_TEX_2D;
-            astcDesc.pixel_format = RBX_METAL_FMT_ASTC_4X4_UNORM;
+            astcDesc.pixel_format = RBX_METAL_FMT_ASTC_4X4_LDR;
             astcDesc.usage = RBX_METAL_TEX_USAGE_SHADER_READ;
-            astcDesc.storage = RBX_METAL_STORAGE_PRIVATE;
+            astcDesc.storage_hint = RBX_METAL_STORAGE_PRIVATE;
             astcDesc.allow_heap_suballoc = 1u;
             rbx_metal_texture_t astcTex = 0;
             uint32_t effStor = 0u;
@@ -4975,7 +4975,7 @@ int main() {
             CHECK(rbx_metal_texture_upload_2d(dev, astcTex, 4u, 0u, 0u, 0u, 16u, 16u, 4u * 16u, astcMip4.data(), astcMip4.size()) == RBX_METAL_OK,
                   "41 ASTC mip 4 upload failed");
             rbx_metal_memory_stats_t astcStats{};
-            CHECK(rbx_metal_get_memory_stats(dev, &astcStats) == RBX_METAL_OK && astcStats.heap_count > 0u,
+            CHECK(rbx_metal_get_memory_stats(dev, &astcStats) == RBX_METAL_OK && astcStats.heaps_count > 0u,
                   "41 mipmapped ASTC should suballocate inside MTLHeap");
             CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "41 ASTC flush failed");
             rbx_metal_texture_destroy(dev, astcTex);
@@ -4992,7 +4992,7 @@ int main() {
         bTexDesc.texture_type = RBX_METAL_TEX_2D;
         bTexDesc.pixel_format = RBX_METAL_FMT_RGBA8_UNORM;
         bTexDesc.usage = RBX_METAL_TEX_USAGE_SHADER_READ;
-        bTexDesc.storage = RBX_METAL_STORAGE_PRIVATE;
+        bTexDesc.storage_hint = RBX_METAL_STORAGE_PRIVATE;
         rbx_metal_texture_t bTex = 0;
         CHECK(rbx_metal_texture_create(dev, &bTexDesc, &bTex, nullptr) == RBX_METAL_OK && bTex != 0,
               "41 bindless tex create failed");
