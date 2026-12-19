@@ -140,9 +140,10 @@ class InterfaceStyleSettings {
   final bool showSystemBubbles;
 
   /// Console name displayed at the bottom of main-menu system cards. Off,
-  /// system cards show only their artwork/logo without the bottom text label
-  /// (and without the Glacier text scrim), while the recent-game card keeps
-  /// its title and screen readers still announce the system name.
+  /// system cards hide their bottom label/footer (including the classic card
+  /// logo footer and carousel name strip, and the Glacier text scrim), falling
+  /// back to a centered logo only when a card has no artwork; the recent-game
+  /// card keeps its title and screen readers still announce the system name.
   final bool showSystemTitles;
 
   /// A general style sets its surfaces, its navigation bar and its motion;

@@ -290,6 +290,9 @@ class MySystems extends StatelessWidget {
       );
     }
 
+    final showSystemTitles =
+        LiquidGlassTheme.of(context).settings.showSystemTitles;
+
     return Column(
       children: [
         Expanded(
@@ -304,7 +307,7 @@ class MySystems extends StatelessWidget {
               crossAxisCount: Responsive.getSystemsCrossAxisCountFromSize(
                 configProvider.config.systemGridColumns,
               ),
-              childAspectRatio: 0.80,
+              childAspectRatio: showSystemTitles ? 0.80 : 1.0,
               selectedIndex: selectedIndex,
               onCardTapped: onCardTapped,
               systems: allSystems,

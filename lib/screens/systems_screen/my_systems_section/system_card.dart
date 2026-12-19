@@ -294,6 +294,14 @@ class _SystemCardState extends State<SystemCard> {
     final glacierRadius = widget.glacierRadius;
     if (glacierRadius != null) return _buildGlacierCard(context, glacierRadius);
 
+    final styleSettings = LiquidGlassTheme.of(context).settings;
+    final showSystemTitles = styleSettings.showSystemTitles;
+    final hasSystemArt =
+        widget.info.customBackgroundPath?.isNotEmpty == true ||
+        _themeBackgroundExists ||
+        _shouldShowMusicPlaybackBackground;
+    final systemTitle = widget.info.title ?? widget.info.shortName ?? '';
+
     final card = Padding(
       padding: EdgeInsets.all(2.r),
       child: MouseRegion(
@@ -323,12 +331,14 @@ class _SystemCardState extends State<SystemCard> {
               highlightColor: Colors.transparent,
               splashColor: Colors.transparent,
               child: Padding(
-                padding: EdgeInsets.only(
-                  top: SystemCardCorners.artInset,
-                  bottom: 0.r,
-                  left: SystemCardCorners.artInset,
-                  right: SystemCardCorners.artInset,
-                ),
+                padding: (!widget.info.isGame && !showSystemTitles)
+                    ? EdgeInsets.all(SystemCardCorners.artInset)
+                    : EdgeInsets.only(
+                        top: SystemCardCorners.artInset,
+                        bottom: 0.r,
+                        left: SystemCardCorners.artInset,
+                        right: SystemCardCorners.artInset,
+                      ),
                 child: widget.info.isGame
                     ? Column(
                         children: [
@@ -344,7 +354,8 @@ class _SystemCardState extends State<SystemCard> {
                           _buildGameFooter(context),
                         ],
                       )
-                    : Column(
+                    : showSystemTitles
+                    ? Column(
                         children: [
                           AspectRatio(
                             aspectRatio: 1,
@@ -355,6 +366,41 @@ class _SystemCardState extends State<SystemCard> {
                           ),
                           _buildSystemFooter(context),
                         ],
+                      )
+                    : Semantics(
+                        key: ValueKey(
+                          'system-card-art-only-${widget.info.folderName}',
+                        ),
+                        label: systemTitle.isEmpty ? null : systemTitle,
+                        child: Stack(
+                          key: _contentStackKey,
+                          fit: StackFit.expand,
+                          children: [
+                            _buildSystemBackground(),
+                            if (!hasSystemArt)
+                              Center(
+                                child: Padding(
+                                  padding: EdgeInsets.all(14.r),
+                                  child: FittedBox(
+                                    fit: BoxFit.contain,
+                                    child: _buildSystemLogo(
+                                      _resolveSystemLogoPath(),
+                                      height: 48.r,
+                                      color:
+                                          (widget.isSelected &&
+                                              styleSettings.showSystemBubbles)
+                                          ? Theme.of(
+                                              context,
+                                            ).colorScheme.onSecondary
+                                          : Theme.of(
+                                              context,
+                                            ).colorScheme.onSurface,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
                       ),
               ),
             ),
@@ -963,51 +1009,41 @@ class _SystemCardState extends State<SystemCard> {
     final theme = Theme.of(context);
     final styleSettings = LiquidGlassTheme.of(context).settings;
     final highlighted = widget.isSelected && styleSettings.showSystemBubbles;
-    final showTitle = styleSettings.showSystemTitles;
     final foregroundColor = highlighted
         ? theme.colorScheme.onSecondary
         : theme.colorScheme.onSurface;
     final title = widget.info.title ?? widget.info.shortName ?? '';
 
     return Expanded(
-      child: Semantics(
-        label: showTitle || title.isEmpty ? null : title,
-        child: Container(
-          alignment: Alignment.center,
-          padding: EdgeInsets.only(
-            top: 1.r,
-            bottom: showTitle ? 1.r : 3.r,
-            left: 2.r,
-            right: 2.r,
-          ),
-          child: Column(
-            children: [
-              Expanded(
-                child: FittedBox(
-                  fit: BoxFit.contain,
-                  child: _buildSystemLogo(
-                    assetLogoPath,
-                    height: 128.r,
-                    color: foregroundColor,
-                  ),
+      child: Container(
+        alignment: Alignment.center,
+        padding: EdgeInsets.only(top: 1.r, bottom: 1.r, left: 2.r, right: 2.r),
+        child: Column(
+          children: [
+            Expanded(
+              child: FittedBox(
+                fit: BoxFit.contain,
+                child: _buildSystemLogo(
+                  assetLogoPath,
+                  height: 128.r,
+                  color: foregroundColor,
                 ),
               ),
-              if (showTitle)
-                Padding(
-                  padding: EdgeInsets.only(bottom: 3.r, left: 5.r, right: 5.r),
-                  child: Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: foregroundColor,
-                      fontSize: 8.r,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
+            ),
+            Padding(
+              padding: EdgeInsets.only(bottom: 3.r, left: 5.r, right: 5.r),
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: foregroundColor,
+                  fontSize: 8.r,
+                  fontWeight: FontWeight.w600,
                 ),
-            ],
-          ),
+              ),
+            ),
+          ],
         ),
       ),
     );

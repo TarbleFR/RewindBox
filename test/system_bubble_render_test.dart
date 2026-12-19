@@ -217,12 +217,23 @@ void main() {
                       ),
                       SizedBox(
                         width: 150,
-                        height: 190,
+                        height: 150,
                         child: SystemCard(
                           info: SystemInfo(
                             folderName: '32x',
                             title: 'Sega 32X',
                             customBackgroundPath: art,
+                          ),
+                        ),
+                      ),
+                      SizedBox(
+                        width: 150,
+                        height: 150,
+                        child: SystemCard(
+                          info: SystemInfo(
+                            folderName: '32x_no_art',
+                            primaryFolderName: '32x',
+                            title: 'Sega 32X No Art',
                           ),
                         ),
                       ),
@@ -238,6 +249,7 @@ void main() {
 
       expect(find.text('Game Boy'), findsNothing);
       expect(find.text('Sega 32X'), findsNothing);
+      expect(find.text('Sega 32X No Art'), findsNothing);
       expect(find.text('Resident Evil 4'), findsOneWidget);
       expect(
         find.byKey(const ValueKey('glacier-card-title-scrim')),
@@ -247,6 +259,48 @@ void main() {
         find.byKey(const ValueKey('glacier-card-gb')),
       );
       expect(gbSemantics.properties.label, 'Game Boy');
+
+      // Classic/NeoStation card with artwork omits the bottom footer (both
+      // logo wordmark and title text) while keeping accessibility semantics.
+      final classicArtCard = find.byKey(
+        const ValueKey('system-card-art-only-32x'),
+      );
+      expect(classicArtCard, findsOneWidget);
+      expect(
+        tester.widget<Semantics>(classicArtCard).properties.label,
+        'Sega 32X',
+      );
+      expect(
+        find.descendant(
+          of: classicArtCard,
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w is Image &&
+                w.image is ResizeImage &&
+                (w.image as ResizeImage).imageProvider is AssetImage,
+          ),
+        ),
+        findsNothing,
+      );
+
+      // Classic/NeoStation card without artwork still centers the fallback
+      // logo inside the card rather than leaving an empty square.
+      final classicNoArtCard = find.byKey(
+        const ValueKey('system-card-art-only-32x_no_art'),
+      );
+      expect(classicNoArtCard, findsOneWidget);
+      expect(
+        find.descendant(
+          of: classicNoArtCard,
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w is Image &&
+                w.image is ResizeImage &&
+                (w.image as ResizeImage).imageProvider is AssetImage,
+          ),
+        ),
+        findsOneWidget,
+      );
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
     },
