@@ -1182,8 +1182,8 @@ static int Core_LoadState(const char* pathStr, char* errBuf, size_t errCap) {
         CopyErr(errBuf, errCap, "Savestate file size is invalid.");
         return -3;
     }
-    std::vector<uint8_t> data(size_t(len));
-    if (std::fread(data.data(), 1, size_t(len), f) != size_t(len)) {
+    std::vector<uint8_t> data(static_cast<size_t>(len));
+    if (std::fread(data.data(), 1, data.size(), f) != data.size()) {
         std::fclose(f);
         CopyErr(errBuf, errCap, "Failed to read savestate file.");
         return -4;
@@ -1193,7 +1193,7 @@ static int Core_LoadState(const char* pathStr, char* errBuf, size_t errCap) {
     std::lock_guard<std::mutex> lk(gActive->coreMutex);
     gActive->audioBatchFrames = 0;
     gActive->audioSink.ClearBuffer();
-    EMUFILE_MEMORY state(data.data(), int(data.size()));
+    EMUFILE_MEMORY state(&data);
     if (!savestate_load(state)) {
         CopyErr(errBuf, errCap, "DeSmuME savestate_load rejected this state.");
         return -5;
