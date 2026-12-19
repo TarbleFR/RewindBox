@@ -243,6 +243,14 @@ struct Metal4CommandSlot {
     bool inUse = false;
 };
 
+struct Metal4WorkerCompilerSlot {
+    std::mutex mutex;
+    id compiler = nil;   // id<MTL4Compiler>
+    id serializer = nil; // id<MTL4PipelineDataSetSerializer>
+    uint64_t deviceInstanceId = 0ull;
+    std::atomic<uint32_t> harvestedCount{0u};
+};
+
 struct M4BlitRange {
     const void *resource = nullptr;
     uint64_t start = 0ull; // buffer: byte offset; texture: (absLevel << 32) | absSlice
@@ -404,11 +412,13 @@ struct CompiledShaderCacheEntry {
 struct ArchiveRecord {
     id<MTLBinaryArchive> archive = nil;
     std::vector<id<MTLBinaryArchive>> readArchives;
+    std::vector<id> readArchives4; // immutable id<MTL4Archive> handles loaded from disk / flushed shards
     id<MTLBinaryArchive> writeArchive = nil;
     std::string basePath;
     uint32_t nextShardIndex = 1u;
     bool hasWrittenPrimary = false;
     bool writeArchiveTargetsPrimary = true;
+    bool useMetal4Archive = false;
     uint32_t lastSerializedCount = 0u;
     std::shared_ptr<std::mutex> archiveMutex = std::make_shared<std::mutex>();
     std::shared_ptr<std::atomic<uint32_t>> archivedCount = std::make_shared<std::atomic<uint32_t>>(0);
@@ -656,9 +666,13 @@ struct DeviceContext {
     uint8_t lastLayerPassthroughColorspace = 2u; // 2 = uninitialized
 
     // Metal 4 runtime objects (iOS 26+ / macOS 26+, stored as id for iOS 18 deployment target)
+    uint64_t deviceInstanceId = 0ull;
     bool supportsMetal4 = false;
     bool useMetal4Commands = false;
-    id mtl4Compiler = nil;            // id<MTL4Compiler>
+    bool hasMetal4Compiler = false;
+    id metalFxCompiler4 = nil;        // lazy id<MTL4Compiler> dedicated to MetalFX Spatial Scaler only
+    std::mutex m4CompilerRegistryMutex;
+    std::vector<std::shared_ptr<Metal4WorkerCompilerSlot>> m4WorkerCompilers;
     id queue4 = nil;                  // id<MTL4CommandQueue>
     id timelineEvent4 = nil;          // id<MTLSharedEvent>
     dispatch_queue_t eventQueue4 = nil;

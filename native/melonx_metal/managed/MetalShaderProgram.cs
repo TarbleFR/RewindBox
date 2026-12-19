@@ -150,7 +150,9 @@ internal sealed partial class MetalCompileScheduler : IDisposable
 
     public MetalCompileScheduler()
     {
-        int demandCount = Math.Clamp(Environment.ProcessorCount >= 6 ? 3 : 2, 2, 3);
+        // Cap in-game demand shader workers to 2 max so each thread owns 1 dedicated MTL4Compiler
+        // without multiplying concurrent MTLCompilerService XPC memory spikes.
+        const int demandCount = 2;
         _demandThreads = new Thread[demandCount];
         for (int i = 0; i < _demandThreads.Length; i++)
         {
@@ -868,7 +870,8 @@ internal sealed class MetalShaderCache : IDisposable
                 Directory.CreateDirectory(cacheDir);
                 _stagePool.InitializeDiskBacking(cacheDir);
                 TryDeleteLegacyArchive(Path.Combine(cacheDir, "archive_v2.mtlarchive"));
-                _archivePath = Path.Combine(cacheDir, "archive_v3.mtlarchive");
+                TryDeleteLegacyArchive(Path.Combine(cacheDir, "archive_v3.mtlarchive"));
+                _archivePath = Path.Combine(cacheDir, "archive_v4.mtlarchive");
 
                 byte[] utf8Path = Encoding.UTF8.GetBytes(_archivePath + "\0");
                 fixed (byte* p = utf8Path)
@@ -905,14 +908,9 @@ internal sealed class MetalShaderCache : IDisposable
     public void NoteNewPipelineCompiled()
     {
         if (_disposed || _archiveHandle == 0) return;
-        int count = Interlocked.Increment(ref _dirtyCompiles);
-        int threshold = Volatile.Read(ref _hasSavedOnce) ? 256 : 64;
-        if (count >= threshold &&
-            Environment.TickCount64 >= Volatile.Read(ref _serializeBackoffUntilMs) &&
-            Interlocked.CompareExchange(ref _checkpointQueued, 1, 0) == 0)
-        {
-            ThreadPool.UnsafeQueueUserWorkItem(_ => Checkpoint(), null);
-        }
+        // Zero disk archive serialization during active gameplay: only mark dirty here and flush
+        // on pause/menu transitions (CheckpointPipelineCacheOnPause) or clean shutdown (Dispose).
+        Interlocked.Increment(ref _dirtyCompiles);
     }
 
     public unsafe void Checkpoint()
@@ -957,9 +955,7 @@ internal sealed class MetalShaderCache : IDisposable
         lock (_sync)
         {
             if (_disposed) return;
-            int availPct = HostMemoryBudget.DeviceAvailablePercent;
-            if (Volatile.Read(ref _dirtyCompiles) > 0 && _archiveHandle != 0 && !string.IsNullOrWhiteSpace(_archivePath) &&
-                (availPct < 0 || availPct > 10))
+            if (Volatile.Read(ref _dirtyCompiles) > 0 && _archiveHandle != 0 && !string.IsNullOrWhiteSpace(_archivePath))
             {
                 try
                 {

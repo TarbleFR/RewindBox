@@ -47,6 +47,7 @@ struct DeviceSlot {
 std::mutex g_devicesMutex;
 std::vector<DeviceSlot> g_devices;
 uint64_t g_nextDeviceId = 1;
+std::atomic<uint64_t> g_nextDeviceInstanceId{1u};
 std::atomic<uint64_t> g_fastDeviceId{0u};
 std::atomic<rbx_metal::DeviceContext *> g_fastDevicePtr{nullptr};
 
@@ -621,23 +622,25 @@ bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
     if (ctx->zeroBuffer) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->zeroBuffer);
     if (ctx->visibilityBuffer) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->visibilityBuffer);
 
-    // Probe Metal 4 runtime capabilities (iOS 26+ / macOS 26+, safe Metal 3 fallback)
-#if !TARGET_OS_SIMULATOR && __has_include(<Metal/MTL4Compiler.h>)
+    // Probe Metal 4 runtime capabilities (iOS 26+ / macOS 26+, safe Metal 3 fallback).
+    // Shader compilation creates 1 dedicated MTL4Compiler + MTL4PipelineDataSetSerializer per worker
+    // thread lazily (never a single global shared compiler across threads).
+#if RBX_HAS_METAL4_SDK
     if (@available(iOS 26.0, macOS 26.0, *)) {
         if ([ctx->device supportsFamily:MTLGPUFamilyMetal4]) {
             ctx->supportsMetal4 = true;
             ctx->featureFlags |= RBX_METAL_FEATURE_METAL4;
             NSError *m4Err = nil;
             MTL4CompilerDescriptor *cdesc = [[MTL4CompilerDescriptor alloc] init];
-            cdesc.label = @"RewindBoxMetal4Compiler";
+            cdesc.label = @"RewindBoxMetal4CompilerProbe";
             @try {
                 id<MTL4Compiler> comp = [ctx->device newCompilerWithDescriptor:cdesc error:&m4Err];
                 if (comp) {
-                    ctx->mtl4Compiler = comp;
+                    ctx->hasMetal4Compiler = true;
                     ctx->featureFlags |= RBX_METAL_FEATURE_METAL4_COMPILER;
                 }
             } @catch (NSException *) {
-                ctx->mtl4Compiler = nil;
+                ctx->hasMetal4Compiler = false;
             }
             rbx_metal::InitMetal4RuntimeLocked(ctx);
         }
@@ -787,6 +790,7 @@ rbx_metal_status_t rbx_metal_device_create(
 
         auto ctxSp = std::make_shared<rbx_metal::DeviceContext>();
         rbx_metal::DeviceContext *ctx = ctxSp.get();
+        ctx->deviceInstanceId = g_nextDeviceInstanceId.fetch_add(1u, std::memory_order_relaxed);
         ctx->device = device;
         ctx->queue = queue;
         ctx->asyncState->inFlightFramesSem = dispatch_semaphore_create(rbx_metal::kMaxFramesInFlight);
@@ -1112,7 +1116,20 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         DetachLayerResidencyLocked(ctx);
         rbx_metal::ShutdownMetal4RuntimeLocked(ctx);
 
-        ctx->mtl4Compiler = nil;
+        ctx->metalFxCompiler4 = nil;
+        {
+            std::vector<std::shared_ptr<rbx_metal::Metal4WorkerCompilerSlot>> slots;
+            {
+                std::lock_guard<std::mutex> regLk(ctx->m4CompilerRegistryMutex);
+                slots.swap(ctx->m4WorkerCompilers);
+            }
+            for (auto &slot : slots) {
+                if (!slot) continue;
+                std::lock_guard<std::mutex> slotLk(slot->mutex);
+                slot->compiler = nil;
+                slot->serializer = nil;
+            }
+        }
 
         if (@available(iOS 18.0, macOS 15.0, *)) {
             if (ctx->residencySet && ctx->queue) {

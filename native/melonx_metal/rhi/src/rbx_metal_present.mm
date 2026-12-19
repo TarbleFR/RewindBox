@@ -197,7 +197,7 @@ void EncodeMetalFxSpatialIfEligibleLocked(
     float (&srcRect)[4],
     const float dstRect[4]) {
     if (!ctx || !cmdObj || !srcTex || !ctx->supportsMetalFxSpatial || ctx->presentUpscalerMode == 0u) return;
-    if (isMetal4Cmd && !ctx->mtl4Compiler) return;
+    if (isMetal4Cmd && !ctx->hasMetal4Compiler) return;
     if (srcTex == ctx->dummyTexture || [srcTex textureType] != MTLTextureType2D) return;
     if (([srcTex usage] & MTLTextureUsageShaderRead) == 0) return;
 
@@ -247,11 +247,23 @@ void EncodeMetalFxSpatialIfEligibleLocked(
             // transfer ownership via CFBridgingRelease so ARC does not add an extra +1 retain.
             void *rawScaler = nullptr;
             if (isMetal4Cmd) {
-                SEL sel4 = NSSelectorFromString(@"newSpatialScalerWithDevice:compiler:");
-                if ([descObj respondsToSelector:sel4]) {
-                    rawScaler = ((void *(*)(id, SEL, id<MTLDevice>, id))objc_msgSend)(
-                        descObj, sel4, ctx->device, ctx->mtl4Compiler);
+#if RBX_HAS_METAL4_SDK
+                if (@available(iOS 26.0, macOS 26.0, *)) {
+                    if (!ctx->metalFxCompiler4) {
+                        MTL4CompilerDescriptor *cdesc = [[MTL4CompilerDescriptor alloc] init];
+                        cdesc.label = @"RewindBoxMetalFx4Compiler";
+                        NSError *cErr = nil;
+                        ctx->metalFxCompiler4 = [ctx->device newCompilerWithDescriptor:cdesc error:&cErr];
+                    }
+                    if (ctx->metalFxCompiler4) {
+                        SEL sel4 = NSSelectorFromString(@"newSpatialScalerWithDevice:compiler:");
+                        if ([descObj respondsToSelector:sel4]) {
+                            rawScaler = ((void *(*)(id, SEL, id<MTLDevice>, id))objc_msgSend)(
+                                descObj, sel4, ctx->device, ctx->metalFxCompiler4);
+                        }
+                    }
                 }
+#endif
             } else {
                 rawScaler = ((void *(*)(id, SEL, id<MTLDevice>))objc_msgSend)(
                     descObj, NSSelectorFromString(@"newSpatialScalerWithDevice:"), ctx->device);
@@ -596,7 +608,7 @@ rbx_metal_status_t rbx_metal_present(
             rbx_metal::MaybeFallbackMetal4ToMetal3Locked(ctx);
 
             if (ctx->useMetal4Commands && ctx->queue4) {
-                if (pso && ctx->supportsMetalFxSpatial && ctx->presentUpscalerMode != 0u && ctx->mtl4Compiler) {
+                if (pso && ctx->supportsMetalFxSpatial && ctx->presentUpscalerMode != 0u && ctx->hasMetal4Compiler) {
                     if (rbx_metal::EnsureActiveCommandBufferLocked(ctx) && ctx->activeCmd4) {
                         EncodeMetalFxSpatialIfEligibleLocked(
                             ctx, ctx->activeCmd4, /*isMetal4Cmd=*/true, srcTex, dw, dh, uniforms.srcRect, uniforms.dstRect);
