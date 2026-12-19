@@ -165,7 +165,7 @@
  },
  "host": {
   "path": "packages/rpcs3_internal_bridge/ios/Classes/Rpcs3InternalBridgePlugin.mm",
-  "sha256": "222f9344f24afe879fba7db74199efca4a58e31570b4e1adee31b4f78cc5f88e"
+  "sha256": "762441b2d665bf9dd04c33e4a8aaeee71b08bfb1027bd5e8d5cc46959344d972"
  },
  "hostStore": {
   "path": "native/neoswap-storage/Store.cpp",
