@@ -22,17 +22,17 @@
       ]
     },
     "prepare": {
-      "run": 44555747908,
+      "run": 50511168720,
       "attempt": 1,
-      "artifact": 14544697879,
-      "name": "S2ArmPrepare-f299358c05efe50cc182775902bffbeb96f46f0f",
-      "bytes": 511751,
-      "sha256": "272aad12a61c0431ee02762acfc325709fb8569bfd44036d32d7a7e25ea4fde3",
-      "headSha": "f299358c05efe50cc182775902bffbeb96f46f0f",
+      "artifact": 17318384433,
+      "name": "S2ArmPrepare-50eb890c211776ddf56c1458d7ad5b0ab56b6637",
+      "bytes": 511524,
+      "sha256": "466034b26136fd49754df7714ab67a2ee480e1de2d4fd6a97337014ba9349f26",
+      "headSha": "50eb890c211776ddf56c1458d7ad5b0ab56b6637",
       "headBranch": "Claude",
-      "expiresAt": "2026-12-19T15:33:17Z",
+      "expiresAt": "2027-01-18T16:30:50Z",
       "members": {
-        "S2ArmPrepare.xcframework.zip": "80ed6cd43bdc67fa1936f5ec130f29ffb309c1ad41d39ab068dfc16f76f53b4c"
+        "S2ArmPrepare.xcframework.zip": "5dabe74b8951efb0970ca89e341810752a84a7957049d07d70f5992be6799008"
       },
       "subdir": "prepare"
     },
@@ -60,7 +60,7 @@
   },
   "zips": {
     "engine": "dba6b31498d653afffe01ecf27253709b09bd5814ed2eb80916e636e3e497c7c",
-    "prepare": "272aad12a61c0431ee02762acfc325709fb8569bfd44036d32d7a7e25ea4fde3",
+    "prepare": "466034b26136fd49754df7714ab67a2ee480e1de2d4fd6a97337014ba9349f26",
     "sysdata": "28e7c0b5f9bbf809163c2e80210ea7cea793c14afedbf3e9d2a86fae9ec5be78"
   },
   "binaries": {
@@ -135,8 +135,8 @@
       "bytes": 30922
     },
     "prepare/S2ArmPrepare.xcframework.zip": {
-      "sha256": "80ed6cd43bdc67fa1936f5ec130f29ffb309c1ad41d39ab068dfc16f76f53b4c",
-      "bytes": 523201
+      "sha256": "5dabe74b8951efb0970ca89e341810752a84a7957049d07d70f5992be6799008",
+      "bytes": 523203
     },
     "sysdata/SHA256SUMS": {
       "sha256": "d69cee225120276ede73c2a7710a2f40df0fc85443f498254538b24f557ace29",
