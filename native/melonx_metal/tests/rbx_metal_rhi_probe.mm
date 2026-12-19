@@ -3736,11 +3736,11 @@ int main() {
 
         rbx_metal_shader_t postTrimFs = 0;
         CHECK(rbx_metal_shader_create_spirv(dev, &hdFsDesc, &postTrimFs, errBuf, sizeof(errBuf)) == RBX_METAL_OK && postTrimFs != 0,
-              "23 post-trim recompile failed");
+              "23 post-trim cached lookup failed");
         rbx_metal_memory_stats_t statsAfterTrim{};
         CHECK(rbx_metal_get_memory_stats(dev, &statsAfterTrim) == RBX_METAL_OK, "23 post-trim stats failed");
-        CHECK(statsAfterTrim.shaders_compiled > stats.shaders_compiled,
-              "23 critical trim must evict compiledShaderCache entries");
+        CHECK(statsAfterTrim.shaders_compiled == stats.shaders_compiled,
+              "23 hard-pressure trim must preserve hot LRU compiledShaderCache entries");
         rbx_metal_shader_destroy(dev, postTrimFs);
         close(ssdFd);
         std::error_code ec;
