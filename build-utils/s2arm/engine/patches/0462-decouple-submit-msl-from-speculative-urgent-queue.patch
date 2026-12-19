@@ -1,0 +1,168 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index c562e5c8b..f7504bd2b 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -13532,7 +13532,7 @@ static NSMutableDictionary<NSString *, NvShader *> *g_shcache;
+ // The lock protects lookup/publication only: file I/O, Metal construction and
+ // waiting for another loader never hold it. g_shcache remains the session's
+ // owning cache, so session retirement can release it after draining warm/prefetch.
+-@interface ShaderFlight : NSObject { @public dispatch_group_t done; NvShader *shader; id<MTLLibrary> library; NSError *libraryError; pthread_t builder; uint8_t low_qos; } @end   // builder: the thread building it (flight_wait_locked lends it the waiter's QoS); low_qos: immutable UTILITY/BACKGROUND XPC voucher
++@interface ShaderFlight : NSObject { @public dispatch_group_t done; NvShader *shader; id<MTLLibrary> library; NSError *libraryError; pthread_t builder; uint8_t low_qos; uint8_t submit_owner; } @end   // builder: the thread building it (flight_wait_locked lends it the waiter's QoS); low_qos: immutable UTILITY/BACKGROUND XPC voucher; submit_owner: owned by submit thread
+ static int rb_flight_hedge_on(void) {
+     // RewindBox (patch 0399): default ON (opt-out via S2A_RB_FLIGHT_HEDGE=0).
+     // Background prefetch/prewarm compiles run on E-cores at QOS_CLASS_UTILITY,
+@@ -14576,6 +14576,8 @@ static NSUInteger rb_msl_cache_cap(void) {
+ }
+ 
+ static uint64_t flight_wait_locked(ShaderFlight *flight);
++static uint64_t rb_submit_hedge_grace_ns(void);
++static int flight_wait_grace_locked(ShaderFlight *flight, uint64_t grace_ns, uint64_t *elapsed_out);
+ 
+ #include "rb_stage_binary.h"
+ static os_unfair_lock g_rb_disk_mu = OS_UNFAIR_LOCK_INIT;
+@@ -14642,14 +14644,17 @@ static id<MTLLibrary> rb_high_qos_msl_compile(id<MTLDevice> device, NSString *sr
+     qos_class_t qc = QOS_CLASS_UNSPECIFIED;
+     int rp = 0;
+     pthread_get_qos_class_np(pthread_self(), &qc, &rp);
+-    if (qc == QOS_CLASS_USER_INTERACTIVE) return s2a_mtl_source(device, src, options, error);
++    if (is_submit && qc == QOS_CLASS_USER_INTERACTIVE) return s2a_mtl_source(device, src, options, error);
+     static dispatch_queue_t submit_q, urgent_q;
+     static dispatch_once_t once;
+     dispatch_once(&once, ^{
+         submit_q = dispatch_queue_create("rb.submit.msl",
+             dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
++        // RewindBox (patch 0462): reserve USER_INTERACTIVE XPC strictly for rb.submit.msl
++        // and serialize off-submit urgent compiles at USER_INITIATED so speculative work
++        // never starves live submit compiles inside MTLCompilerService.
+         urgent_q = dispatch_queue_create("rb.urgent.msl",
+-            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_CONCURRENT, QOS_CLASS_USER_INTERACTIVE, 0));
++            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
+     });
+     dispatch_queue_t q = is_submit ? submit_q : urgent_q;
+     if (!q) return s2a_mtl_source(device, src, options, error);
+@@ -14657,8 +14662,9 @@ static id<MTLLibrary> rb_high_qos_msl_compile(id<MTLDevice> device, NSString *sr
+     if (!done) return s2a_mtl_source(device, src, options, error);
+     __block id<MTLLibrary> out = nil;
+     __block NSError *outErr = nil;
++    qos_class_t targetQos = is_submit ? QOS_CLASS_USER_INTERACTIVE : QOS_CLASS_USER_INITIATED;
+     dispatch_block_t work = dispatch_block_create_with_qos_class(
+-        DISPATCH_BLOCK_ENFORCE_QOS_CLASS, QOS_CLASS_USER_INTERACTIVE, 0, ^{
++        DISPATCH_BLOCK_ENFORCE_QOS_CLASS, targetQos, 0, ^{
+             @autoreleasepool {
+                 NSError *e = nil;
+                 id<MTLLibrary> lib = s2a_mtl_source(device, src, options, &e);
+@@ -14754,6 +14760,25 @@ static id<MTLLibrary> rb_source_library(NSString *src, int share, NSError **erro
+     if (flight) {
+         if (flight->low_qos && rb_flight_is_urgent() && rb_flight_hedge_on()) {
+             flight = nil;
++        } else if (on_sub_thread() && !flight->submit_owner && rb_flight_hedge_on() && rb_submit_hedge_grace_ns() > 0) {
++            atomic_fetch_add_explicit(&g_fu_waiting, 1, memory_order_acq_rel);
++            int finished = flight_wait_grace_locked(flight, rb_submit_hedge_grace_ns(), NULL);
++            rb_fu_end();
++            if (finished) {
++                if (flight->library) atomic_fetch_add(&g_rb_msl_shared, 1);
++                else if (error) *error = flight->libraryError;
++                return flight->library;
++            }
++            os_unfair_lock_lock(&g_shader_lock);
++            cachedLib = g_rb_msl_cache[identity];
++            if (cachedLib) {
++                [g_rb_msl_lru removeObject:identity];
++                [g_rb_msl_lru addObject:identity];
++                os_unfair_lock_unlock(&g_shader_lock);
++                atomic_fetch_add(&g_rb_msl_shared, 1);
++                return cachedLib;
++            }
++            flight = nil;
+         } else {
+             int sub = on_sub_thread();
+             if (sub) atomic_fetch_add_explicit(&g_fu_waiting, 1, memory_order_acq_rel);
+@@ -14767,6 +14792,7 @@ static id<MTLLibrary> rb_source_library(NSString *src, int share, NSError **erro
+     flight = [ShaderFlight new];
+     flight->builder = pthread_self();
+     flight->low_qos = (uint8_t)rb_flight_is_low_qos();
++    flight->submit_owner = (uint8_t)(on_sub_thread() != 0);
+     flight->done = dispatch_group_create();
+     dispatch_group_enter(flight->done);
+     if (!g_shader_flights) g_shader_flights = [NSMutableDictionary dictionary];
+@@ -15237,6 +15263,36 @@ static uint64_t flight_wait_locked(ShaderFlight *flight) {
+     }
+     return elapsed;
+ }
++// RewindBox (patch 0462): bounded grace wait (default 16 ms, S2A_RB_SUBMIT_HEDGE_GRACE_MS=0 disables)
++// when submit hits an off-submit USER_INITIATED ShaderFlight: avoids duplicating nearly-finished
++// compiles while hedging onto USER_INTERACTIVE rb.submit.msl instead of stalling 1+ s behind XPC.
++static uint64_t rb_submit_hedge_grace_ns(void) {
++    static _Atomic int64_t ns = -1;
++    int64_t v = atomic_load_explicit(&ns, memory_order_relaxed);
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_SUBMIT_HEDGE_GRACE_MS");
++        long ms = (e && *e) ? atol(e) : 16;
++        if (ms < 0) ms = 0;
++        if (ms > 200) ms = 200;
++        v = (int64_t)ms * 1000000ll;
++        atomic_store_explicit(&ns, v, memory_order_relaxed);
++    }
++    return (uint64_t)v;
++}
++static int flight_wait_grace_locked(ShaderFlight *flight, uint64_t grace_ns, uint64_t *elapsed_out) {
++    pthread_override_t ov = flight->builder && !pthread_equal(flight->builder, pthread_self()) ? pthread_override_qos_class_start_np(flight->builder, QOS_CLASS_USER_INTERACTIVE, 0) : NULL;
++    os_unfair_lock_unlock(&g_shader_lock);
++    uint64_t start = bp_now();
++    long timed_out = dispatch_group_wait(flight->done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)grace_ns));
++    uint64_t elapsed = bp_now() - start;
++    if (ov) pthread_override_qos_class_end_np(ov);
++    if (on_sub_thread()) {
++        atomic_fetch_add_explicit(&g_rb_submit_shared_count, 1, memory_order_relaxed);
++        atomic_fetch_add_explicit(&g_rb_submit_shared_ns, elapsed, memory_order_relaxed);
++    }
++    if (elapsed_out) *elapsed_out = elapsed;
++    return timed_out == 0;
++}
+ static NvShader *shader_build(NSString *pc, int stage, int layer, int depth_zero) {
+     return shader_build_attempt(pc, stage, layer, depth_zero, 1);
+ }
+@@ -15258,6 +15314,23 @@ static NvShader *rb_shader_load_depth(NSString *pc, int stage, int layer, int de
+         if (hint) { os_unfair_lock_unlock(&g_shader_lock); return nil; }
+         if (flight->low_qos && rb_flight_is_urgent() && rb_flight_hedge_on()) {
+             flight = nil;
++        } else if (on_sub_thread() && !flight->submit_owner && rb_flight_hedge_on() && rb_submit_hedge_grace_ns() > 0) {
++            atomic_fetch_add_explicit(&g_shader_waits, 1, memory_order_relaxed);
++            atomic_fetch_add_explicit(&g_fu_waiting, 1, memory_order_acq_rel);
++            uint64_t elapsed = 0;
++            int finished = flight_wait_grace_locked(flight, rb_submit_hedge_grace_ns(), &elapsed);
++            rb_fu_end();
++            atomic_fetch_add_explicit(&g_shader_wait_ns, elapsed, memory_order_relaxed);
++            if (wait_ns) *wait_ns += elapsed;
++            if (finished) return flight->shader;
++            os_unfair_lock_lock(&g_shader_lock);
++            cached = g_shcache[identity];
++            if (cached) {
++                atomic_fetch_add_explicit(&g_shader_hits, 1, memory_order_relaxed);
++                os_unfair_lock_unlock(&g_shader_lock);
++                return cached;
++            }
++            flight = nil;
+         } else {
+             atomic_fetch_add_explicit(&g_shader_waits, 1, memory_order_relaxed);
+             int sub = on_sub_thread();
+@@ -15296,7 +15369,7 @@ static NvShader *rb_shader_load_depth(NSString *pc, int stage, int layer, int de
+             return flight->shader;
+         }
+     }
+-    flight = [ShaderFlight new]; flight->done = dispatch_group_create(); dispatch_group_enter(flight->done); flight->builder = pthread_self(); flight->low_qos = (uint8_t)rb_flight_is_low_qos();
++    flight = [ShaderFlight new]; flight->done = dispatch_group_create(); dispatch_group_enter(flight->done); flight->builder = pthread_self(); flight->low_qos = (uint8_t)rb_flight_is_low_qos(); flight->submit_owner = (uint8_t)(on_sub_thread() != 0);
+     if (!g_shader_flights) g_shader_flights = [NSMutableDictionary dictionary];
+     g_shader_flights[identity] = flight;
+     os_unfair_lock_unlock(&g_shader_lock);
+@@ -19690,7 +19763,10 @@ static NSMutableSet<NSString *> *g_rb_observed_shaders; // g_shpre_mu
+ // Shared by the two observed lanes and the exact sibling of a cold draw.
+ static _Atomic int g_rb_obs_msl_active;
+ static int rb_scene_msl_cap(void) {
++    // RewindBox (patch 0462): keep off-submit urgent compiles at 1 during active 3D
++    // gameplay so MTLCompilerService always has headroom for live submit compiles.
+     if (rb_urgent_par2_on() && rb_cached_thermal() == 0 &&
++        !rb_bulk_busy() && !rb_gpu_active() &&
+         !atomic_load_explicit(&g_fu_waiting, memory_order_relaxed)) {
+         return 2;
+     }
