@@ -846,6 +846,7 @@ static NSString* RPCS3Build487MilestoneText(const char* message) {
 // effective values of the last boot and which of them are test overrides.
 static os_unfair_lock gRPCS3RsxConfigLock = OS_UNFAIR_LOCK_INIT;
 static std::string gRPCS3RsxConfigLine;
+static std::atomic<bool> gRPCS3ActiveMetal4{false};
 
 static void RPCS3RememberRsxConfig(const char* message) {
   const char* line = strstr(message, "CONFIG_LAYERS part=rsx");
@@ -941,7 +942,6 @@ static NSDictionary<NSString*, NSArray<NSString*>*>* RPCS3TestSettingValues(void
       @"experimental.texture_lookup_memo": @[@"Enabled", @"Disabled"],
       @"experimental.zcull_depth_guard": @[@"Enabled", @"Disabled"],
       @"experimental.ppu_grace": @[@"Enabled", @"Disabled"],
-      @"experimental.metal_renderer": @[@"Enabled", @"Disabled"],
       // Core 912: PUT horizon A/B and the two captures started by closing the menu.
       @"experimental.put_epoch_horizon": @[@"Enabled", @"Disabled"],
       @"experimental.heavy_putllc_trace": @[@"Enabled", @"Disabled"],
@@ -1027,6 +1027,9 @@ static void RPCS3Log(void* context, int32_t level, const char* message) {
   Rpcs3InternalBridgePlugin* bridge = (__bridge Rpcs3InternalBridgePlugin*)context;
   if (!bridge || !message) return;
   // REWINDBOX_GRAPHICS_TESTS_612: kept for the accuracy test page (one line per boot).
+  if (strstr(message, "RSX renderer: native Metal 4 on ") != nullptr) {
+    gRPCS3ActiveMetal4.store(true, std::memory_order_relaxed);
+  }
   if (strstr(message, "CONFIG_LAYERS part=rsx") != nullptr) RPCS3RememberRsxConfig(message);
   else if (strstr(message, "CONFIG_LAYERS title=") != nullptr) RPCS3RememberTitleConfig(message);  // REWINDBOX_MENU_RESOLUTION_729
   const std::string executable=RPCS3PPUIdentityFromLog(message);
@@ -1577,6 +1580,7 @@ static void RPCS3Progress(void* context,
                                   relayGuestPublishedBytes:relayGuestPublishedBytes
                                         relayGuestMeasured:relayGuestMeasured
                                      processFootprintBytes:processFootprintBytes
+                                        graphicsApi:(gRPCS3ActiveMetal4.load(std::memory_order_relaxed) ? @"M4" : @"MVK")
                                                     locale:owner.uiLocale];
       });
     });
@@ -1738,6 +1742,7 @@ static void RPCS3Progress(void* context,
   if (++_performanceEpoch == 0) ++_performanceEpoch;
   _performanceSnapshot.begin(_performanceEpoch);
   _performanceDisplayEpoch.store(_performanceEpoch, std::memory_order_release);
+  gRPCS3ActiveMetal4.store(false, std::memory_order_relaxed);
 }
 
 - (rpcs3_ios_status)bootTitleForCore:(const char*)title savestate:(const char*)identifier {
@@ -1900,6 +1905,9 @@ static void RPCS3CollectSavestate(void* context, const rpcs3_ios_savestate_info*
   } else if ([command isEqual:@"stretch"]) {
     setting = @"gpu.stretch_to_display";
     settingValue = [value boolValue] ? @"true" : @"false";
+  } else if ([command isEqual:@"metalRenderer"]) {
+    setting = @"experimental.metal_renderer";
+    settingValue = [value boolValue] ? @"Enabled" : @"@inherit";
   } else if ([command isEqual:@"language"] && [value isKindOfClass:NSString.class]) {
     setting = @"system.language";
     settingValue = value;

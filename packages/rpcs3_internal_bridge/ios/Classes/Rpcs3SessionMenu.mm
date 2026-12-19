@@ -98,9 +98,6 @@ static NSArray<NSDictionary*>* RPCS3AccuracyLevers(void) {
       // Core 664: digit 17 of levers627=.
       @{@"key": @"experimental.ppu_grace", @"title": @"testPpuGrace", @"field": @"levers627", @"bit": @16,
         @"values": @[@"Enabled", @"Disabled"], @"labels": @[@"enabled", @"disabled"]},
-      // Metal branch: digit 18 of levers627= (the native Metal 4 renderer).
-      @{@"key": @"experimental.metal_renderer", @"title": @"testMetalRenderer", @"field": @"levers627", @"bit": @17,
-        @"values": @[@"Enabled", @"Disabled"], @"labels": @[@"enabled", @"disabled"]},
       // Core 912: digits 19 to 21 of levers627=. A/B of the PUT horizon (Automatic: God of War III) and two bounded
       // captures that start when the in-game menu is closed (off unless enabled).
       @{@"key": @"experimental.put_epoch_horizon", @"title": @"testPutEpochHorizon", @"field": @"levers627", @"bit": @18,
@@ -352,6 +349,13 @@ static void RPCS3MenuOnMain(dispatch_block_t block) {
 
 // REWINDBOX_MENU_RESOLUTION_729: the resolution scale (percent, digits only) of
 // the title's last boot, from its CONFIG_LAYERS line; nil when unknown.
+- (BOOL)metalRendererEnabled {
+  NSString* digits = self.accuracyState[@"levers627"];
+  if (![digits isKindOfClass:NSString.class] || digits.length <= 17) return NO;
+  const NSInteger digit = [digits characterAtIndex:17] - '0';
+  return digit >= 0 && digit <= 9 && (digit & 1) != 0;
+}
+
 - (nullable NSString*)appliedResolution {
   NSString* value = self.accuracyState[@"rsx_res"];
   if (![value isKindOfClass:NSString.class] || !value.length || value.length > 3) return nil;
@@ -375,7 +379,7 @@ static void RPCS3MenuOnMain(dispatch_block_t block) {
 - (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
   switch (self.page) {
     case RPCS3MenuRoot: return self.rootKeys.count;
-    case RPCS3MenuGraphics: return 4;
+    case RPCS3MenuGraphics: return 5;
     case RPCS3MenuAccuracy: return RPCS3AccuracyLevers().count + 1;
     case RPCS3MenuSystem: return 1;
     case RPCS3MenuControls: return 1;
@@ -520,6 +524,13 @@ static void RPCS3MenuOnMain(dispatch_block_t block) {
       cell.textLabel.text = [self text:@"performanceOverlay"];
       cell.detailTextLabel.text = [self text:(self.performanceVisible ? @"enabled" : @"disabled")];
       cell.accessoryType = UITableViewCellAccessoryNone;
+    } else if (row == 3) {
+      const BOOL metalOn = [self metalRendererEnabled];
+      cell.textLabel.text = [self text:@"metalRendererTitle"];
+      cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %@",
+          [self text:(metalOn ? @"enabled" : @"disabled")], [self text:@"perGameRestart"]];
+      cell.accessoryType = UITableViewCellAccessoryNone;
+      cell.accessibilityIdentifier = @"rpcs3.menu.metalRenderer";
     } else {
       cell.textLabel.text = [self text:@"accuracyMenu"];
       cell.detailTextLabel.text = [self text:@"accuracyMenuDetail"];
@@ -644,7 +655,7 @@ static void RPCS3MenuOnMain(dispatch_block_t block) {
         } else if ([command isEqual:@"touchHideWithController"]) {
           menu.touchHideWithController = [value boolValue];
           menu.returnPage.touchHideWithController = menu.touchHideWithController;
-        } else if ([command isEqual:@"testReset"]) {
+        } else if ([command isEqual:@"testReset"] || [command isEqual:@"metalRenderer"]) {
           menu.accuracyState = menu.readAccuracy ? menu.readAccuracy() : nil;
         }
         [menu.tableView reloadData];
@@ -756,6 +767,8 @@ static void RPCS3MenuOnMain(dispatch_block_t block) {
                          titles:@[[self text:@"normal"], [self text:@"stretched"]]];
     } else if (row == 2) {
       [self performCommand:@"performance" value:@(!self.performanceVisible)];
+    } else if (row == 3) {
+      [self performCommand:@"metalRenderer" value:@(![self metalRendererEnabled])];
     } else {
       [self.navigationController pushViewController:[self child:RPCS3MenuAccuracy title:[self text:@"accuracyMenu"]]
                                            animated:YES];

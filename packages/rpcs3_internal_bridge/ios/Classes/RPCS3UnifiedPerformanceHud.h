@@ -13,6 +13,7 @@ NS_ASSUME_NONNULL_BEGIN
      relayGuestPublishedBytes:(uint64_t)relayGuestPublishedBytes
            relayGuestMeasured:(BOOL)relayGuestMeasured
         processFootprintBytes:(uint64_t)processFootprintBytes
+                  graphicsApi:(nullable NSString*)graphicsApi
                        locale:(nullable NSString*)locale;
 @end
 
