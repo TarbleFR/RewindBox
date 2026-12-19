@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "2f0e401eca9042b58ec39f2a3cca64226a9c00fa",
-  "run": 50368599453,
-  "job": 155389215270,
+  "source": "2c2baa97b64ef3624728f17c0920035e8977221e",
+  "run": 50551823674,
+  "job": 155982407909,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 17258709153,
-  "name": "MeloNX-engine-2f0e401eca9042b58ec39f2a3cca64226a9c00fa",
-  "bytes": 105256800,
-  "sha256": "611269983c996c9c7a07956292822d8f595b7ae0fd65c77a301e5561f500bb52",
-  "expiresAt": "2027-03-18T19:11:31Z",
+  "artifact": 17336496484,
+  "name": "MeloNX-engine-2c2baa97b64ef3624728f17c0920035e8977221e",
+  "bytes": 105272491,
+  "sha256": "f92e42b3f6a58fe618c70dc575ed7e8aae3c3dcad8b515ea0ac2b6bb5be7f239",
+  "expiresAt": "2027-03-19T23:07:50Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "5a805e4f5722a0e0c2d71bb8b526c38280e347734df3a2523afea7c932135350",
-      "bytes": 42694832
+      "sha256": "8a2e3156229d6c1038da16800b8ff65ed588329238fbf40cdb69dd02fa03922a",
+      "bytes": 42711816
     },
     "iossimulator-arm64": {
-      "sha256": "9a46d4bd8e21cfefb9c0bcd64836e20896ebbc8146c33a9f2ee3688b8106855e",
+      "sha256": "6f5acb998c3ec66827af6e47a2b0d3eeba9b1455d464195b1fa9ae7815cf63f2",
       "bytes": 43011304
     }
   },
   "identities": {
-    "ios-arm64": "e2096303033aac8089cd9f91ae6e69c01c07d6b66858a3a36013e795db2a4f50",
-    "iossimulator-arm64": "e024e64f775e82eaa4405418440c8eaaf75120da05ea13e864d35bb918140a5d"
+    "ios-arm64": "da0bca7ca7bc0b492b1ae63c1bfe9e3b4e2eaa6b60dea02bf1545c9cd7744afa",
+    "iossimulator-arm64": "cf40cad870d0c0a3534f5b4b73a311edcd5ee018662b4ba88b21e6d99d8579f3"
   },
-  "contractSha256": "6eb5b79fbc568ce00300b5b9347f5661a5467d4776c61d594d33250de1c0a253",
-  "resultSha256": "bf2256d5b68368e6d5997527949226084127ecb527e2036cb74add3a03d7cce1",
-  "packagedFingerprint": "dd082af031ede1b7aafd21ae637f47f717a7fa83af3d8987ef8da4e88d1fe207",
+  "contractSha256": "6dc0a70ea477f12e82e877daa14e44ec70f0c3d5ec68db469d5e79909e98fb5d",
+  "resultSha256": "cd330e48456302d8b61807d74715cb7638fe179a20ce470c1360ddde255a9d25",
+  "packagedFingerprint": "ba002038d38763560d381a0e91fc093b78c996274d86d7ff6caf4397f4c5fb46",
   "replaces": {
-    "source": "a1742f599a561d84a28f710c876e04dfc6135e91",
-    "run": 50322585855,
-    "artifact": 17238988087,
-    "packagedFingerprint": "a58f8ccf351be6b87eac2dc057286ee8c565678e54efa5e49c56cd8e428f91c2",
-    "reason": "Segment 46 direct fixes on Metal 4 native (IPA 948 / a1742f599a56 confirmed Metal 4 timeout hang 100% gone with metal4=1/1 m4Fb=0, clean visuals on both titles, SSBU Mishima Dojo combat at 60.0 FPS between compile stutters, and Hogwarts NoteGuestFlushWaits reduced 10-20x; metal_native, MoltenVK default & fallback intact, 89 C-ABI functions): (1) 2c60874fd (shader/archive contention): stop serializing concurrent Demand/Background MSL compiles through a single device-global MTL4Compiler (compile via thread-safe [MTLDevice newLibraryWithSource:options:error:] while retaining ctx->mtl4Compiler for feature flags and MetalFX), exclude mutable writeArchive from readArchives so RenderThread never contends on libCoreFSCache against QOS_CLASS_BACKGROUND archiveWriteQueue mutations, fix archive_only_fast_lookup empty-archive fallthrough to synchronous compile, and add a 250 ms quiet cooldown after active compiles in WaitForActiveCompilesToQuiet; (2) c15d1b030 (scheduler QoS, background/AOT gating & Hogwarts 25 s watchdog deadlock): set real Darwin pthread QoS via pthread_set_qos_class_self_np (UserInitiated on DemandCompile, Utility on BackgroundCompile, Background on AotPreload), route live non-cached async shaders to DemandCompile instead of single-threaded BackgroundCompile, gate BackgroundCompile (>20% avail + 500 ms foreground quiet) and AotPreload (>25% avail + 1500 ms quiet + 150 ms pacing) and suppress speculative PSO prewarms <=20% avail, and bound synchronous first-frame offscreen holds on large (>256x256) cleared 2D scene RTs to 80 ms/frame in MetalPipeline while keeping unconditional strict holds on attachmentless, uncleared, small (<=256px), and non-2D targets so UE4 castle-entry shader bursts degrade to parallel DemandCompile instead of tripping UE4's 25 s FHeartBeatThread SIGABRT; (3) d9740ec3a + c3bef4064 (Metal 4 exact barriers & probe Test 39): replace coarse pointer-only blit tracking with exact byte-range [offset, offset+size) buffer and absolute (mip, slice) texture subresource tracking (with conservative full-resource handling for buffer-backed textures) and track per-set compute read/write resources via SPIRV-Cross setSlotWritable so disjoint buffer/mip uploads and independent compute dispatches emit zero spurious intra-encoder barriers while preserving strict RAW/WAW/WAR ordering, verified by new probe Test 39a-c; (4) 2f0e401ec (sync/triple-buffer): tighten non-render-pass compute-write sync flush interval from 4 ms to 1 ms and enforce CAMetalLayer.maximumDrawableCount = 3 when < 3. Verified locally & CI: melonx_metal_rhi_contract_test (89 C-ABI), melonx_dma_core_contract_test, check_official_guard, MeloNX Metal RHI checks (run 50369679626 on c3bef4064, macOS GPU probe PASS sections 1-39 + iOS/sim archives + .NET 10), MeloNX embedded engine (run 50368599453 on 2f0e401ec, NativeAOT ios-arm64/iossimulator-arm64 + ABI + 2 ARM64 simulator sessions). Not delivered in an IPA and not measured on physical iPhone."
+    "source": "2f0e401eca9042b58ec39f2a3cca64226a9c00fa",
+    "run": 50368599453,
+    "artifact": 17258709153,
+    "packagedFingerprint": "dd082af031ede1b7aafd21ae637f47f717a7fa83af3d8987ef8da4e88d1fe207",
+    "reason": "Metal 4 architecture recadrage after IPA 951 / Segment 47 reference measurement (Hogwarts Legacy 0100F7E00C70E000 PID 13388: 0 crashes, clean visuals, steady courtyard 14.1-15.5 FPS, peak footprint 5,723.8 MiB / compressedLedger 6,479.9 MiB, 34 iOS memory warnings, 52 trims, 705/900 archiveMiss=78%, m4=42,409/801,520, rset=5,575; SSBU not launched in Segment 47; MoltenVK default & fallback intact, 89 C-ABI functions): (1) aa33edd66 (per-worker MTL4Compiler & single-pass MTL4Archive): replace Metal 3 [MTLDevice newLibraryWithSource:] + 2nd XPC pass (add*PipelineFunctionsWithDescriptor on archiveWriteQueue) with 1 dedicated MTL4Compiler + MTL4PipelineDataSetSerializer per worker thread (capped at 2 in-game demand workers, lazy MetalFX MTL4Compiler only if enabled), direct MTL4Archive lookup/harvesting on iOS 26+ (clean Metal 3 fallback), bump archive_v4.mtlarchive, eliminate all mid-gameplay disk serializeToURL calls (pause/shutdown only), and remove memoryWarningActive refusal on pause/shutdown save; (2) ffa0cd9af (dead shader RAM, speculative preloads, duplicate trims & UnifiedNoCopy reads): shrink iOS kMaxCompiledShaderCache 1024->192 with non-destructive LRU retention (64/128/160 entries instead of compiledShaderCache.clear() on hardPressure), drop nsSource/mslSource immediately after library compile, rate-limit iOS UIApplicationDidReceiveMemoryWarningNotification native trim to 15 s, cut speculative AotPreload whenever avail < 30% or once gameplay starts (first Present) and remove speculative XPC compile on miss, raise background/prewarm RAM gate to >= 30%, space PreFrame native trims to 20/30/45/60 s and cold evict to 30 s only if _programs.Count > 256, and return zero-copy refcounted PinnedSpan on UnifiedNoCopy reads; (3) dc3221b42 (verified Seg 47 Metal 4 structural fixes): O(1) Metal 4 bindless path in BindResourceArrayBatchLocked skipping the 7,380-texture useResources scan and 24,191-slot seen-set rebuild while keeping activeCmdHasBindlessTextures + parent inBindlessArray hazard-safe, enable mipmapped compressed/ASTC MTLHeap suballocation (512 KiB max in 2 MiB heaps, <= 1024x1024), restore 4 ms compute-write sync pacing (Stopwatch.Frequency / 250L), and track MetalTextureAsyncState.InBindlessArray so streaming texture uploads not yet in bindless arrays do not shatter open TBDR render passes; (4) e432c0bfb + c8cbe148c + fbb614396 (probe tests 40-41 & contract sync): added probe tests 40 (concurrent worker archive flush + cold fast-lookup hits) and 41 (non-destructive hard-pressure LRU trim, mipmapped ASTC heap suballoc, bindless upload safety) and synced dma-core-contract.json. Verified locally & CI: melonx_metal_rhi_contract_test (89 C-ABI), melonx_dma_core_contract_test (609), check_official_guard, MeloNX Metal RHI checks (run 50553277121 on 8a28a40a3: macOS GPU probe PASS sections 1-41 on Apple Paravirtual Metal 3 fallback + Xcode 26 iOS/sim Metal 4 SDK archives + .NET 10), MeloNX embedded engine (run 50551823674 on 2c2baa97b: NativeAOT ios-arm64/iossimulator-arm64 + ABI + 2 ARM64 simulator sessions). Not delivered in an IPA and not measured on physical iPhone."
   }
 }
