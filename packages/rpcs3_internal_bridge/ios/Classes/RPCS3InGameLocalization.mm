@@ -1801,6 +1801,7 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BuildMetalTranslat
     values = @{
       @"en": @{
         @"testMetalRenderer": @"Native Metal 4 renderer",
+        @"metalRendererTitle": @"Metal 4 Engine (Experimental)",
         // Core 912: the PUT horizon A/B row and the two captures started by closing the menu.
         @"testPutEpochHorizon": @"Texture recheck at the PUT horizon",
         @"testHeavyPutllcTrace": @"Capture: heavy PUTLLC (after closing the menu)",
@@ -1808,6 +1809,7 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BuildMetalTranslat
       },
       @"es": @{
         @"testMetalRenderer": @"Renderizador Metal 4 nativo",
+        @"metalRendererTitle": @"Motor Metal 4 (experimental)",
         // Core 912: the PUT horizon A/B row and the two captures started by closing the menu.
         @"testPutEpochHorizon": @"Revisión de texturas en el horizonte PUT",
         @"testHeavyPutllcTrace": @"Captura: PUTLLC pesados (al cerrar el menú)",
@@ -1815,6 +1817,7 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BuildMetalTranslat
       },
       @"ru": @{
         @"testMetalRenderer": @"Нативный рендерер Metal 4",
+        @"metalRendererTitle": @"Движок Metal 4 (эксперимент.)",
         // Core 912: the PUT horizon A/B row and the two captures started by closing the menu.
         @"testPutEpochHorizon": @"Проверка текстур на горизонте PUT",
         @"testHeavyPutllcTrace": @"Захват: тяжёлые PUTLLC (после закрытия меню)",
@@ -1822,6 +1825,7 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BuildMetalTranslat
       },
       @"zh": @{
         @"testMetalRenderer": @"原生 Metal 4 渲染器",
+        @"metalRendererTitle": @"Metal 4 引擎（实验性）",
         // Core 912: the PUT horizon A/B row and the two captures started by closing the menu.
         @"testPutEpochHorizon": @"在 PUT 边界重新检查纹理",
         @"testHeavyPutllcTrace": @"采集:重型 PUTLLC(关闭菜单后)",
@@ -1829,6 +1833,7 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BuildMetalTranslat
       },
       @"zh_Hant": @{
         @"testMetalRenderer": @"原生 Metal 4 渲染器",
+        @"metalRendererTitle": @"Metal 4 引擎（實驗性）",
         // Core 912: the PUT horizon A/B row and the two captures started by closing the menu.
         @"testPutEpochHorizon": @"在 PUT 邊界重新檢查紋理",
         @"testHeavyPutllcTrace": @"擷取:重型 PUTLLC(關閉選單後)",
@@ -1836,6 +1841,7 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BuildMetalTranslat
       },
       @"pt": @{
         @"testMetalRenderer": @"Renderizador Metal 4 nativo",
+        @"metalRendererTitle": @"Motor Metal 4 (experimental)",
         // Core 912: the PUT horizon A/B row and the two captures started by closing the menu.
         @"testPutEpochHorizon": @"Reverificação de texturas no horizonte PUT",
         @"testHeavyPutllcTrace": @"Captura: PUTLLC pesados (ao fechar o menu)",
@@ -1843,6 +1849,7 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BuildMetalTranslat
       },
       @"fr": @{
         @"testMetalRenderer": @"Moteur Metal 4 natif",
+        @"metalRendererTitle": @"Moteur Metal 4 (expérimental)",
         // Core 912: the PUT horizon A/B row and the two captures started by closing the menu.
         @"testPutEpochHorizon": @"Revérification des textures à l’horizon PUT",
         @"testHeavyPutllcTrace": @"Capture : PUTLLC lourds (à la fermeture du menu)",
@@ -1850,6 +1857,7 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BuildMetalTranslat
       },
       @"de": @{
         @"testMetalRenderer": @"Nativer Metal-4-Renderer",
+        @"metalRendererTitle": @"Metal-4-Engine (experimentell)",
         // Core 912: the PUT horizon A/B row and the two captures started by closing the menu.
         @"testPutEpochHorizon": @"Texturprüfung am PUT-Horizont",
         @"testHeavyPutllcTrace": @"Aufzeichnung: schwere PUTLLC (nach Schließen des Menüs)",
@@ -1857,6 +1865,7 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BuildMetalTranslat
       },
       @"it": @{
         @"testMetalRenderer": @"Renderer Metal 4 nativo",
+        @"metalRendererTitle": @"Motore Metal 4 (sperimentale)",
         // Core 912: the PUT horizon A/B row and the two captures started by closing the menu.
         @"testPutEpochHorizon": @"Riverifica delle texture all’orizzonte PUT",
         @"testHeavyPutllcTrace": @"Cattura: PUTLLC pesanti (alla chiusura del menu)",
@@ -1864,6 +1873,7 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BuildMetalTranslat
       },
       @"id": @{
         @"testMetalRenderer": @"Perender Metal 4 native",
+        @"metalRendererTitle": @"Mesin Metal 4 (eksperimental)",
         // Core 912: the PUT horizon A/B row and the two captures started by closing the menu.
         @"testPutEpochHorizon": @"Pemeriksaan ulang tekstur di batas PUT",
         @"testHeavyPutllcTrace": @"Rekam: PUTLLC berat (setelah menu ditutup)",
@@ -1871,6 +1881,7 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BuildMetalTranslat
       },
       @"ja": @{
         @"testMetalRenderer": @"ネイティブ Metal 4 レンダラー",
+        @"metalRendererTitle": @"Metal 4 エンジン（実験的）",
         // Core 912: the PUT horizon A/B row and the two captures started by closing the menu.
         @"testPutEpochHorizon": @"PUT 境界でのテクスチャ再検査",
         @"testHeavyPutllcTrace": @"記録:重い PUTLLC(メニューを閉じた後)",
@@ -1878,6 +1889,7 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BuildMetalTranslat
       },
       @"ko": @{
         @"testMetalRenderer": @"네이티브 Metal 4 렌더러",
+        @"metalRendererTitle": @"Metal 4 엔진(실험적)",
         // Core 912: the PUT horizon A/B row and the two captures started by closing the menu.
         @"testPutEpochHorizon": @"PUT 경계에서 텍스처 재검사",
         @"testHeavyPutllcTrace": @"캡처: 무거운 PUTLLC(메뉴를 닫은 후)",

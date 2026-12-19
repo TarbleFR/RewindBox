@@ -11,6 +11,7 @@
      relayGuestPublishedBytes:(uint64_t)relayGuestPublishedBytes
            relayGuestMeasured:(BOOL)relayGuestMeasured
         processFootprintBytes:(uint64_t)processFootprintBytes
+                  graphicsApi:(nullable NSString*)graphicsApi
                        locale:(nullable NSString*)locale {
   if (!metrics) return;
   const auto swapPoint = NeoSwapMemoryGraph(hostValid ? host : nullptr,
@@ -27,7 +28,7 @@
     hud.fps = metrics->frames_per_second;
   }
   hud.cpuModeText = @"LLVM";
-  hud.graphicsApiText = @"MVK";
+  hud.graphicsApiText = graphicsApi.length > 0 ? graphicsApi : @"MVK";
   if ((metrics->valid_fields & rpcs3_ios_performance_cpu) &&
       std::isfinite(metrics->cpu_usage_percent) &&
       metrics->cpu_usage_percent >= 0.0) {
