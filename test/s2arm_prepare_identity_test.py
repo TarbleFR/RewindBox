@@ -38,6 +38,7 @@ PKG = ROOT / 'packages/s2arm_engine_bridge/ios/Classes'
 # record the new digest and the number it goes with.
 RUN_STEPS_SHA256 = '934589529af8a2feb87f1b54b13980cc75a0939f4f0d69092044283a75df9b50'
 PREPARED_STEPS = '1'
+PREPARED_FORMAT_VERSION = '1'
 failures, checks = [], 0
 
 
@@ -80,29 +81,38 @@ check(re.fullmatch(r'[0-9a-f]{40}', str(source.get('s2arm_commit', ''))) is not 
       "the pin's sourceIdentity gives the engine's S2Arm commit (40 lowercase hex) and its run (a number)")
 
 # ---- the bridge reads those names, and only falls back to the build number ----
-identity = prep[prep.index('static NSString *preparationCodeIdentity('):prep.index('// What a finished preparation depends on')]
+check(f'PREPARE_FORMAT_VERSION = {PREPARED_FORMAT_VERSION}' in pin_tool
+      and 'prepareFormatVersion=PREPARE_FORMAT_VERSION' in pin_tool,
+      'engine_pin.py exports an explicit prepareFormatVersion instead of coupling preparations to the ZIP hash')
+identity = prep[prep.index('static BOOL readPinnedPreparationRecord('):prep.index('// What a finished preparation depends on')]
 check(ordered(identity, '[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"S2Arm-native-identity.json"]',
               '[NSJSONSerialization JSONObjectWithData:data options:0 error:nil]', 'record[@"binaries"]', 'record[@"sourceIdentity"]',
-              f'binaries[@"{LIBRARY}"]', 'source[@"s2arm_commit"]', 'source[@"run"]'),
-      'the identity is read from the record at the app root: binaries, sourceIdentity, the archive, the commit, the run')
-check(identity.count('isKindOfClass:NSDictionary.class]') == 5 and '[run isKindOfClass:NSNumber.class]' in identity,
+              f'binaries[@"{LIBRARY}"]', 'source[@"s2arm_commit"]', 'source[@"run"]', 'record[@"prepareFormatVersion"]'),
+      'the identity is read from the record at the app root: binaries, sourceIdentity, the archive, the commit, the run and prepareFormatVersion')
+check(identity.count('isKindOfClass:NSDictionary.class]') == 6 and '[run isKindOfClass:NSNumber.class]' in identity,
       'each level of the record is checked for its type before it is read')
-check(ordered(identity, 'if (isLowerHex(library, 64) && isLowerHex(commit, 40)) {', '*kind = "pin";',
-              'return [NSString stringWithFormat:@"prepare %@ steps %@ s2arm %@", library, kPreparedSteps, commit];', '*kind = "build";',
+check(ordered(identity, 'if (!isLowerHex(library, 64) || !isLowerHex(commit, 40)) return NO;',
+              'isPositiveIntegerNumber(format)',
+              'kPreparedFormatVersion;',
+              'static NSString *preparationCodeIdentity(',
+              '*kind = "pin";',
+              'return [NSString stringWithFormat:@"prepare-format %@ steps %@ s2arm %@", formatVersion, kPreparedSteps, commit];',
+              '*kind = "build";',
               'return [NSString stringWithFormat:@"build %@", NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"] ?: @"-"];'),
-      'both pinned values and the steps number, or the build number as before: never one pinned value alone')
+      'pinned identity keys on explicit prepare-format version, steps and commit (or falls back to build number)')
 check(ordered(prep, 'static BOOL isLowerHex(id value, NSUInteger length) {', 'if (![value isKindOfClass:NSString.class]) return NO;',
               'characterSetWithCharactersInString:@"0123456789abcdef"].invertedSet;', 'text.length == length &&'),
       'a value of the record counts only as lowercase hex of the expected length')
-check('[text appendFormat:@"%@\\nchain %@\\nexport %@\\n", preparationCodeIdentity(identityKind, engineRun), chain, exportKey];' in prep
-      and 'NSMutableString *text = [NSMutableString stringWithString:@"s2arm-prepared 1\\n"];' in prep,
+check(ordered(prep, 'NSMutableString *text = [NSMutableString stringWithString:@"s2arm-prepared 1\\n"];',
+              '[text appendFormat:@"%@\\nchain %@\\nexport %@\\n%@", codeIdentity, chain, exportKey, exportSuffix];',
+              'return preparationFingerprintFor(preparationCodeIdentity(identityKind, engineRun), exportKey, chain, exportSuffix);'),
       'the fingerprint holds the identity where it held the build number; the chain (the shader library\'s key) stays in it')
 check(ordered(prep, 'NSString *managedPath = managedExportPath(exportDir);',
               'managedPath ? [@"container:" stringByAppendingString:managedPath] : exportDir',
               'preparationFingerprint(exportDir, exportKey, chain, systemData',
               'reusablePreparation(stampPath, fingerprint, gid, paths, exportDir, managedPath, chain, systemData)'),
       'managed export identities survive a container move and external exports keep their absolute key')
-check(ordered(prep, 'NSString *legacyKey = preparationFingerprint(exportDir, legacyExport, chain, systemData',
+check(ordered(prep, 'NSString *legacyKey = preparationFingerprintFor(candId, candExport, chain, exportSuffix);',
               '[files fileExistsAtPath:paths[key] isDirectory:&directory]', 'image.fileSize == 0',
               'stringByAppendingPathComponent:@"romfs"] isDirectory:&romfsDirectory',
               '@[ @"exefs/main.npdm", @"index.tsv", @"index.applied.tsv", @"manifest.json" ]',
@@ -123,13 +133,15 @@ check(ordered(prep, 'NSData *sums = [NSData dataWithContentsOfFile:[systemData s
 check('dladdr' not in prep and 'S2ArmCodeIdentity' not in prep and not (PKG / 'S2ArmCodeIdentity.c').exists() and not (PKG / 'S2ArmCodeIdentity.h').exists(),
       "no identity taken from a linked image: the app's binary changes with any native code linked into it")
 
-# The 795 preparation archive adds bounded zstd for the graphics warmer. Its
-# CPU image/pack outputs have the 794 format. No unreviewed producer inherits
-# that canonical hash. Source commit, export, data, chain and steps remain keyed.
-check(ordered(identity, 'if ([library isEqual:@"80ed6cd43bdc67fa1936f5ec130f29ffb309c1ad41d39ab068dfc16f76f53b4c"])',
-              'library = @"1c0969b69e5502a27b72d8946f3698cca850089237d7a04282dc94d99191cde5";',
-              'return [NSString stringWithFormat:@"prepare %@ steps %@ s2arm %@", library, kPreparedSteps, commit];'),
-      'only the reviewed 795 library is canonicalized to its CPU-compatible 794 preparation hash')
+# Seamless format-1 migration: existing valid ZIP-SHA stamps (IPA 951 renewal and 794/795 canonical hash)
+# migrate in place to prepare-format 1 without triggering an extra full CPU unpack on upgrade, while any
+# future format bump (prepareFormatVersion > 1) skips format-1 migration and cleanly rebuilds once.
+check(ordered(prep, f'static NSString *const kPreparedFormatVersion = @"{PREPARED_FORMAT_VERSION}";',
+              'if (readPinnedPreparationRecord(&library, &commit, &formatVersion, NULL) && [formatVersion isEqualToString:@"1"]) {',
+              '@"5dabe74b8951efb0970ca89e341810752a84a7957049d07d70f5992be6799008",',
+              '@"1c0969b69e5502a27b72d8946f3698cca850089237d7a04282dc94d99191cde5",',
+              'NSString *legacyId = [NSString stringWithFormat:@"prepare %@ steps %@ s2arm %@", legacyLib, kPreparedSteps, commit];'),
+      'valid format-1 ZIP-SHA stamps migrate cleanly in place without forcing an extra rebuild on upgrade')
 
 # ---- the bridge's steps are the ones the number stands for ----
 check(f'static NSString *const kPreparedSteps = @"{PREPARED_STEPS}";' in prep, f'kPreparedSteps is {PREPARED_STEPS}, the number this test records the steps for')

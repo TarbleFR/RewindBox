@@ -51,6 +51,11 @@ PREPARE_MEMBERS = (PREPARE_ZIP, 'sha256.txt', 'undefined.txt', 'S2ArmPrepare-ide
 PREPARE_XCFRAMEWORK = 'S2ArmPrepare.xcframework'
 PREPARE_LIBRARY = 'libS2ArmPrepare.a'
 PREPARE_PATCHES = 'build-utils/s2arm/prepare/patches'
+# Explicit format version of S2ArmPrepare CPU outputs (root/module/images/pack).
+# Copied into S2Arm-native-identity.json and read by S2ArmGamePreparation.m instead of hashing
+# S2ArmPrepare.xcframework.zip, so routine CI artifact renewals never wipe valid preparations.
+# Bump ONLY when S2ArmPrepare changes its on-disk output format incompatibly.
+PREPARE_FORMAT_VERSION = 1
 BRIDGE_FRAMEWORKS = 'packages/s2arm_engine_bridge/ios/Frameworks'
 SYSDATA_SUMS = 'SHA256SUMS'
 SYSDATA_SOURCES = 'SOURCES.tsv'
@@ -357,7 +362,7 @@ def build_pin(meta, archives):
         binaries.update(binary_entries(kind, files, facts))
     image = binaries['S2ArmEngine.framework/S2ArmEngine']
     if prepare_patches is not None:
-        identity = dict(identity, preparePatches=prepare_patches)
+        identity = dict(identity, preparePatches=prepare_patches, prepareFormatVersion=PREPARE_FORMAT_VERSION)
     return dict(status='verified', packagedFingerprint=image['fingerprint'], producers=producers, zips=zips,
                 binaries=dict(sorted(binaries.items())), identity=identity)
 
@@ -389,11 +394,16 @@ def verify(archive, pin_path):
             ident = facts['identity']
             if ident['run'] != entry.get('run') or ident['head_sha'] != entry.get('headSha'):
                 failures.append(f'{ENGINE_IDENTITY} names another run or commit than the pin')
-            recorded = {key: value for key, value in (pin.get('identity') or {}).items() if key != 'preparePatches'}
+            recorded = {key: value for key, value in (pin.get('identity') or {}).items()
+                        if key not in ('preparePatches', 'prepareFormatVersion')}
             if recorded != dict(sourceIdentity=ident, licenses=facts['licences']):
                 failures.append('the engine identity or licence record differs from the pin')
-        if kind == 'prepare' and (pin.get('identity') or {}).get('preparePatches') != facts['patches']:
-            failures.append('the preparation patch series differs from the pin (identity.preparePatches)')
+        if kind == 'prepare':
+            if (pin.get('identity') or {}).get('preparePatches') != facts['patches']:
+                failures.append('the preparation patch series differs from the pin (identity.preparePatches)')
+            fmt = (pin.get('identity') or {}).get('prepareFormatVersion')
+            if fmt is not None and (isinstance(fmt, bool) or not isinstance(fmt, int) or fmt < 1):
+                failures.append('identity.prepareFormatVersion must be a positive integer')
         if kind == 'sysdata' and facts['sources'] != entry.get('sources'):
             failures.append('SOURCES.tsv differs from the pin')
     if failures:

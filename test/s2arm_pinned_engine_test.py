@@ -354,6 +354,7 @@ class PreparePatches(Fixture):
 
     def test_the_pin_records_the_series_of_the_artifact(self):
         self.assertEqual(self.pin['identity']['preparePatches'], pin_tool.prepare_patch_series())
+        self.assertEqual(self.pin['identity']['prepareFormatVersion'], pin_tool.PREPARE_FORMAT_VERSION)
         names = [patch['name'] for patch in self.pin['identity']['preparePatches']]
         self.assertIn('0001-rewriter-progress-report.patch', names)
         notice = (ROOT / 'build-utils/s2arm/engine/RewindBox-S2Arm-NOTICE.txt').read_text()
@@ -377,6 +378,17 @@ class PreparePatches(Fixture):
         with contextlib.redirect_stdout(output):
             self.assertEqual(pin_tool.main(['verify', str(path), '--pin', str(self.root / 'build-utils/s2arm/engine-pin.json')]), 1)
         self.assertIn('preparation patch series differs', output.getvalue())
+
+    def test_verify_refuses_an_invalid_prepare_format_version(self):
+        pin = json.loads(json.dumps(self.pin))
+        pin['identity']['prepareFormatVersion'] = 0
+        self.write_pin(pin)
+        path = self.root / 'prepare.zip'
+        path.write_bytes(self.archives['prepare'])
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(pin_tool.main(['verify', str(path), '--pin', str(self.root / 'build-utils/s2arm/engine-pin.json')]), 1)
+        self.assertIn('prepareFormatVersion', output.getvalue())
 
 
 class Accepted(Fixture):
@@ -416,6 +428,7 @@ class Accepted(Fixture):
         self.assertEqual(sorted(identity['producers']), ['engine', 'prepare', 'sysdata'])
         # The preparation library's RewindBox patch series is packaged too, as the engine's (notice: "preparePatches").
         self.assertEqual(identity['preparePatches'], pin_tool.prepare_patch_series())
+        self.assertEqual(identity['prepareFormatVersion'], pin_tool.PREPARE_FORMAT_VERSION)
         self.assertTrue(identity['preparePatches'], 'build-utils/s2arm/prepare/patches holds the rewriter patch')
         self.assertEqual(record['identity'], identity)
         self.assertIn('S2Arm app OK', app_check.check_app(app, self.root))

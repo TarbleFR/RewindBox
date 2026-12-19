@@ -321,21 +321,19 @@ check(run.index('reusablePreparation(stampPath, fingerprint, gid, paths, exportD
       'a finished preparation is reused first; otherwise its stamp goes, then the previous outputs, before the unpack')
 check(run.index('rb_s2arm_resource_pack(&resource') < run.index('[stamp writeToFile:stampPath atomically:YES]'),
       'the stamp is written only after the last step succeeded')
-fingerprint = prep[prep.index('static NSString *preparationFingerprint('):]
-fingerprint = fingerprint[:fingerprint.index('\n}\n')]
+fingerprint = prep[prep.index('static NSString *preparationExportSuffix('):prep.index('// The result of a finished preparation')]
 for part in ('preparationCodeIdentity(identityKind, engineRun)', 'chain', 'exportDir', '@"exefs"', '@"romfs"', 'SHA256SUMS'):
     check(part in fingerprint, f'the preparation fingerprint covers {part}')
-# The pinned preparation library, the bridge's steps and the engine's S2Arm commit, not the build number: a delivery that
-# changes none of them keeps the preparation (test/s2arm_prepare_identity_test.py). The build number stays the identity
-# of an app without the delivery's record.
-identity = prep[prep.index('static NSString *preparationCodeIdentity('):]
-identity = identity[:identity.index('\n}\n')]
+# The explicit prepareFormatVersion, the bridge's steps and the engine's S2Arm commit, not the build number or the
+# transient preparation archive ZIP SHA-256: a delivery or artifact renewal that changes none of them keeps the
+# preparation (test/s2arm_prepare_identity_test.py). The build number stays the identity of an app without the record.
+identity = prep[prep.index('static BOOL readPinnedPreparationRecord('):prep.index('// What a finished preparation depends on')]
 check('stringByAppendingPathComponent:@"S2Arm-native-identity.json"]' in identity and 'binaries[@"prepare/S2ArmPrepare.xcframework.zip"]' in identity
-      and 'source[@"s2arm_commit"]' in identity,
-      "the identity is the pinned preparation library and the engine's S2Arm commit, from the record the delivery writes in the app")
-check('return [NSString stringWithFormat:@"prepare %@ steps %@ s2arm %@", library, kPreparedSteps, commit];' in identity
+      and 'source[@"s2arm_commit"]' in identity and 'record[@"prepareFormatVersion"]' in identity,
+      "the identity checks the pinned preparation archive and reads prepareFormatVersion and s2arm_commit from the delivery record")
+check('return [NSString stringWithFormat:@"prepare-format %@ steps %@ s2arm %@", formatVersion, kPreparedSteps, commit];' in identity
       and 'return [NSString stringWithFormat:@"build %@", NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"] ?: @"-"];' in identity,
-      'both pinned values with the steps number, or the build number: never one pinned value alone')
+      'explicit prepare-format version with steps and commit, or the build number: never one pinned value alone')
 reuse = prep[prep.index('static NSDictionary *_Nullable reusablePreparation('):]
 reuse = reuse[:reuse.index('\n}\n')]
 check('@".applied"' in reuse and '@"imagesPath"' in reuse, 'a reused preparation still has its image pack and .applied')

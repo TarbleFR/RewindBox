@@ -531,6 +531,10 @@ static NSString *_Nullable contentIdentity(NSString *root) {
 // finished preparations valid keeps it. test/s2arm_prepare_identity_test.py holds the digest of runSteps and fails when
 // runSteps changes without that digest being recorded again, so the question is asked each time.
 static NSString *const kPreparedSteps = @"1";
+// Explicit format version of S2ArmPrepare's on-disk CPU outputs (read from S2Arm-native-identity.json
+// as `prepareFormatVersion`, falling back to this constant). Replaces hashing the binary ZIP SHA-256
+// of S2ArmPrepare.xcframework.zip so CI artifact renewals never discard valid prepared games.
+static NSString *const kPreparedFormatVersion = @"1";
 
 static BOOL isLowerHex(id value, NSUInteger length) {
   if (![value isKindOfClass:NSString.class]) return NO;
@@ -539,18 +543,22 @@ static BOOL isLowerHex(id value, NSUInteger length) {
   return text.length == length && [text rangeOfCharacterFromSet:other].location == NSNotFound;
 }
 
+static BOOL isPositiveIntegerNumber(id value) {
+  if (![value isKindOfClass:NSNumber.class]) return NO;
+  if (CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID()) return NO;
+  return ((NSNumber *)value).longLongValue > 0;
+}
+
 // The pinned pieces a preparation depends on, read from <app>/S2Arm-native-identity.json. The delivery writes that record
 // once it has proved the embedded pieces are the pinned bytes (standard_delivery.py engine_identity; check_app.py reads it
-// too): binaries gives the SHA-256 of the preparation library's archive, the one linked into this app, and sourceIdentity
-// the S2Arm commit the engine is built from, whose formats the prepared files are in.
-// Before, the app's build number stood for both, and it changes with every delivery whatever the delivery contains:
-// Mario Kart World was prepared again after each one, 92 s on an iPhone17,2 (journal of 13 Nov, IPA 734), and the engine's
-// RomFS index and translated shaders went with it. A delivery that changes neither piece nor kPreparedSteps now keeps the
-// preparation: one that only brings engine patches does, since what the engine itself writes into a prepared game carries
-// its own key (shader library: the chain, in the fingerprint below; RomFS index: its stamp, engine patch 0014).
+// too): binaries confirms the pinned preparation archive was delivered, prepareFormatVersion versions the CPU output
+// format independently of artifact renewals, and sourceIdentity gives the S2Arm commit the engine is built from.
 // Without the record, or with one that lacks either value (a build outside the delivery), the build number is used, as
 // before. *kind says which, for the journal; *engineRun is the engine's CI run (0: unknown), for the journal too.
-static NSString *preparationCodeIdentity(const char **kind, long long *engineRun) {
+static BOOL readPinnedPreparationRecord(NSString *_Nullable *_Nonnull libraryOut,
+                                        NSString *_Nullable *_Nonnull commitOut,
+                                        NSString *_Nullable *_Nonnull formatVersionOut,
+                                        long long *engineRun) {
   NSData *data = [NSData dataWithContentsOfFile:[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"S2Arm-native-identity.json"]];
   id record = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
   id binaries = [record isKindOfClass:NSDictionary.class] ? record[@"binaries"] : nil;
@@ -558,16 +566,24 @@ static NSString *preparationCodeIdentity(const char **kind, long long *engineRun
   id library = [binaries isKindOfClass:NSDictionary.class] ? binaries[@"prepare/S2ArmPrepare.xcframework.zip"] : nil;
   id commit = [source isKindOfClass:NSDictionary.class] ? source[@"s2arm_commit"] : nil;
   id run = [source isKindOfClass:NSDictionary.class] ? source[@"run"] : nil;
-  *engineRun = [run isKindOfClass:NSNumber.class] ? ((NSNumber *)run).longLongValue : 0;
-  if (isLowerHex(library, 64) && isLowerHex(commit, 40)) {
+  id format = [record isKindOfClass:NSDictionary.class] ? record[@"prepareFormatVersion"] : nil;
+  if (engineRun) *engineRun = [run isKindOfClass:NSNumber.class] ? ((NSNumber *)run).longLongValue : 0;
+  if (!isLowerHex(library, 64) || !isLowerHex(commit, 40)) return NO;
+  if (libraryOut) *libraryOut = library;
+  if (commitOut) *commitOut = commit;
+  if (formatVersionOut) {
+    *formatVersionOut = isPositiveIntegerNumber(format)
+        ? [NSString stringWithFormat:@"%lld", ((NSNumber *)format).longLongValue]
+        : kPreparedFormatVersion;
+  }
+  return YES;
+}
+
+static NSString *preparationCodeIdentity(const char **kind, long long *engineRun) {
+  NSString *library = nil, *commit = nil, *formatVersion = nil;
+  if (readPinnedPreparationRecord(&library, &commit, &formatVersion, engineRun)) {
     *kind = "pin";
-    // The 795 library adds bounded memory and streaming shader decompression. Its CPU
-    // unpack/rewrite/pack outputs are compatible with 794. Bind the exception
-    // to this pair of archive hashes so that any subsequent library change
-    // still invalidates the CPU preparation unless reviewed separately.
-    if ([library isEqual:@"80ed6cd43bdc67fa1936f5ec130f29ffb309c1ad41d39ab068dfc16f76f53b4c"])
-      library = @"1c0969b69e5502a27b72d8946f3698cca850089237d7a04282dc94d99191cde5";
-    return [NSString stringWithFormat:@"prepare %@ steps %@ s2arm %@", library, kPreparedSteps, commit];
+    return [NSString stringWithFormat:@"prepare-format %@ steps %@ s2arm %@", formatVersion, kPreparedSteps, commit];
   }
   *kind = "build";
   return [NSString stringWithFormat:@"build %@", NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"] ?: @"-"];
@@ -588,11 +604,9 @@ static NSString *_Nullable managedExportPath(NSString *exportDir) {
   return [resolved substringFromIndex:home.length + 1];
 }
 
-static NSString *preparationFingerprint(NSString *exportDir, NSString *exportKey, NSString *chain, NSString *systemData,
-                                        const char **identityKind, long long *engineRun) {
+static NSString *preparationExportSuffix(NSString *exportDir, NSString *systemData) {
   NSFileManager *files = NSFileManager.defaultManager;
-  NSMutableString *text = [NSMutableString stringWithString:@"s2arm-prepared 1\n"];
-  [text appendFormat:@"%@\nchain %@\nexport %@\n", preparationCodeIdentity(identityKind, engineRun), chain, exportKey];
+  NSMutableString *text = [NSMutableString string];
   NSArray<NSString *> *parts = [[files contentsOfDirectoryAtPath:exportDir error:nil] sortedArrayUsingSelector:@selector(compare:)] ?: @[];
   BOOL wrappedBase = [files fileExistsAtPath:[exportDir stringByAppendingPathComponent:@"base/exefs/main.npdm"]];
   if (!wrappedBase) parts = [@[@"."] arrayByAddingObjectsFromArray:parts];
@@ -621,7 +635,19 @@ static NSString *preparationFingerprint(NSString *exportDir, NSString *exportKey
     sums = [NSData dataWithContentsOfFile:[systemData.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"SHA256SUMS"]];
   }
   [text appendFormat:@"systemdata %@\n", sums.length ? sha256Hex(sums) : @"-"];
+  return text;
+}
+
+static NSString *preparationFingerprintFor(NSString *codeIdentity, NSString *exportKey, NSString *chain, NSString *exportSuffix) {
+  NSMutableString *text = [NSMutableString stringWithString:@"s2arm-prepared 1\n"];
+  [text appendFormat:@"%@\nchain %@\nexport %@\n%@", codeIdentity, chain, exportKey, exportSuffix];
   return sha256Hex([text dataUsingEncoding:NSUTF8StringEncoding]);
+}
+
+static NSString *preparationFingerprint(NSString *exportDir, NSString *exportKey, NSString *chain, NSString *systemData,
+                                        const char **identityKind, long long *engineRun) {
+  NSString *exportSuffix = preparationExportSuffix(exportDir, systemData);
+  return preparationFingerprintFor(preparationCodeIdentity(identityKind, engineRun), exportKey, chain, exportSuffix);
 }
 
 // The result of a finished preparation of the same inputs, still on disk, or nil. Before, every launch prepared the game
@@ -636,26 +662,49 @@ static NSDictionary *_Nullable reusablePreparation(
   if (![result isKindOfClass:NSDictionary.class] || ![result[@"gid"] isEqual:gid] || ![result[@"success"] isEqual:@YES]) return nil;
   BOOL migrate = ![stamp[@"fingerprint"] isEqual:fingerprint];
   if (migrate) {
-    // A previous stamp used the full export path. Recompute its exact key from the current metadata and the
-    // previous container prefix, using only the bridge's managed directory layout. No legacy path is opened.
-    if (!managedPath) return nil;
-    NSString *oldGameDir = [result[@"gameDir"] isKindOfClass:NSString.class] ? result[@"gameDir"] : nil;
-    NSString *suffix = [@"/Library/S2Arm/" stringByAppendingString:gid];
-    if (![oldGameDir hasSuffix:suffix]) return nil;
-    NSString *oldHome = [oldGameDir substringToIndex:oldGameDir.length - suffix.length];
-    if (!oldHome.isAbsolutePath) return nil;
-    const char *identityKind;
-    long long engineRun;
-    NSString *legacyExport = [oldHome stringByAppendingPathComponent:managedPath];
-    NSString *legacyKey = preparationFingerprint(exportDir, legacyExport, chain, systemData, &identityKind, &engineRun);
-    if (![stamp[@"fingerprint"] isEqual:legacyKey]) {
-      // The former caller could use the /private/var or /var spelling for the same directory.
-      if ([legacyExport hasPrefix:@"/private/var/"]) legacyExport = [legacyExport substringFromIndex:8];
-      else if ([legacyExport hasPrefix:@"/var/"]) legacyExport = [@"/private" stringByAppendingString:legacyExport];
-      else return nil;
-      legacyKey = preparationFingerprint(exportDir, legacyExport, chain, systemData, &identityKind, &engineRun);
-      if (![stamp[@"fingerprint"] isEqual:legacyKey]) return nil;
+    // Seamlessly migrate valid stamps from either (a) pre-format-version ZIP-SHA stamps (format 1,
+    // same s2arm_commit / steps / chain / export / systemdata) or (b) pre-container-relative full export paths.
+    NSString *exportSuffix = preparationExportSuffix(exportDir, systemData);
+    NSMutableArray<NSString *> *exportKeys = [NSMutableArray array];
+    NSString *currentExportKey = managedPath ? [@"container:" stringByAppendingString:managedPath] : exportDir;
+    [exportKeys addObject:currentExportKey];
+    if (managedPath) {
+      NSString *oldGameDir = [result[@"gameDir"] isKindOfClass:NSString.class] ? result[@"gameDir"] : nil;
+      NSString *suffix = [@"/Library/S2Arm/" stringByAppendingString:gid];
+      if ([oldGameDir hasSuffix:suffix]) {
+        NSString *oldHome = [oldGameDir substringToIndex:oldGameDir.length - suffix.length];
+        if (oldHome.isAbsolutePath) {
+          NSString *legacyExport = [oldHome stringByAppendingPathComponent:managedPath];
+          [exportKeys addObject:legacyExport];
+          if ([legacyExport hasPrefix:@"/private/var/"]) [exportKeys addObject:[legacyExport substringFromIndex:8]];
+          else if ([legacyExport hasPrefix:@"/var/"]) [exportKeys addObject:[@"/private" stringByAppendingString:legacyExport]];
+        }
+      }
     }
+    const char *identityKind = "build";
+    long long engineRun = 0;
+    NSMutableArray<NSString *> *identities = [NSMutableArray arrayWithObject:preparationCodeIdentity(&identityKind, &engineRun)];
+    NSString *library = nil, *commit = nil, *formatVersion = nil;
+    if (readPinnedPreparationRecord(&library, &commit, &formatVersion, NULL) && [formatVersion isEqualToString:@"1"]) {
+      // Compatible format-1 legacy ZIP hashes (current pinned prepare ZIP, IPA 951 renewal, and 794/795 canonical hash).
+      for (NSString *legacyLib in @[
+             library,
+             @"5dabe74b8951efb0970ca89e341810752a84a7957049d07d70f5992be6799008",
+             @"1c0969b69e5502a27b72d8946f3698cca850089237d7a04282dc94d99191cde5",
+           ]) {
+        NSString *legacyId = [NSString stringWithFormat:@"prepare %@ steps %@ s2arm %@", legacyLib, kPreparedSteps, commit];
+        if (![identities containsObject:legacyId]) [identities addObject:legacyId];
+      }
+    }
+    BOOL matched = NO;
+    for (NSString *candId in identities) {
+      for (NSString *candExport in exportKeys) {
+        NSString *legacyKey = preparationFingerprintFor(candId, candExport, chain, exportSuffix);
+        if ([stamp[@"fingerprint"] isEqual:legacyKey]) { matched = YES; break; }
+      }
+      if (matched) break;
+    }
+    if (!matched) return nil;
   }
   NSFileManager *files = NSFileManager.defaultManager;
   for (NSString *key in @[ @"root", @"moduleDir", @"gameData", @"docs" ]) {
