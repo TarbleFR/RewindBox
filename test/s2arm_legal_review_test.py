@@ -38,6 +38,12 @@ APP_VERSION_REVIEW = 'docs/evidence/version-0-0-12-declarations-2026-12-10.json'
 APP_VERSION_BEFORE = b'version: 0.0.8+480\n'
 APP_VERSION_AFTER = b'version: 0.0.12+480\n'
 METAL_ENGINES_TRANSLATION_REVIEW = 'docs/evidence/metal-engines-translation-declarations-2026-12-11.json'
+DESMUME_METAL_REVIEW = 'docs/evidence/desmume-metal-declarations-2026-12-19.json'
+DESMUME_METAL_PUBSPEC_LINES = (
+    b'  - packages/desmume_metal_internal_bridge\n',
+    b'  desmume_metal_internal_bridge:\n    path: packages/desmume_metal_internal_bridge\n',
+    b'    - assets/legal/desmume_metal/\n',
+)
 METAL_TRANSLATION_PUBSPEC_LINES = (
     b'  - packages/rewind_translation\n',
     b'  - packages/azahar_metal_internal_bridge\n',
@@ -73,9 +79,17 @@ def without(data, lines, what):
     return data
 
 
+def metal_engines_pubspec():
+    """pubspec.yaml as the metal engines/translation review left it: before the DeSmuME Metal review."""
+    data = (ROOT / 'pubspec.yaml').read_bytes()
+    if (ROOT / DESMUME_METAL_REVIEW).is_file():
+        data = without(data, DESMUME_METAL_PUBSPEC_LINES, 'desmume metal')
+    return data
+
+
 def app_version_pubspec():
     """pubspec.yaml as the app version review left it: before the metal engines and translation review."""
-    data = (ROOT / 'pubspec.yaml').read_bytes()
+    data = metal_engines_pubspec()
     if (ROOT / METAL_ENGINES_TRANSLATION_REVIEW).is_file():
         data = without(data, METAL_TRANSLATION_PUBSPEC_LINES, 'metal engines/translation')
     return data
@@ -231,8 +245,14 @@ class EngineReview(Gate, unittest.TestCase):
         if (ROOT / METAL_ENGINES_TRANSLATION_REVIEW).is_file():
             metal = json.loads((ROOT / METAL_ENGINES_TRANSLATION_REVIEW).read_bytes())
             self.assertEqual(metal['declarations']['pubspec.yaml'],
-                             dict(before=sha(app_version_pubspec()), after=sha((ROOT / 'pubspec.yaml').read_bytes())),
-                             'the metal engines/translation review starts where the app version review ended and ends the chain')
+                             dict(before=sha(app_version_pubspec()), after=sha(metal_engines_pubspec())),
+                             'the metal engines/translation review starts where the app version review ended')
+        if (ROOT / DESMUME_METAL_REVIEW).is_file():
+            desmume = json.loads((ROOT / DESMUME_METAL_REVIEW).read_bytes())
+            self.assertEqual(desmume['baseline_inventory'], METAL_ENGINES_TRANSLATION_REVIEW)
+            self.assertEqual(desmume['declarations']['pubspec.yaml'],
+                             dict(before=sha(metal_engines_pubspec()), after=sha((ROOT / 'pubspec.yaml').read_bytes())),
+                             'the desmume metal review starts where the metal engines/translation review ended and ends the chain')
         pre_metal = pre_metal_podspecs()
         for name in ENGINE_PACKAGE:
             expected_bytes = pre_metal.get(name, (ROOT / name).read_bytes())
@@ -271,22 +291,26 @@ class EngineReview(Gate, unittest.TestCase):
         pre_metal = pre_metal_podspecs()
         self.refused({**pre_metal, 'pubspec.yaml': engine_pubspec() + b'# changed after the review\n'},
                      'S2Arm engine source/license declaration changed since review: pubspec.yaml',
-                     hidden=[LEGAL_ASSETS_REVIEW, APP_VERSION_REVIEW, METAL_ENGINES_TRANSLATION_REVIEW])
+                     hidden=[LEGAL_ASSETS_REVIEW, APP_VERSION_REVIEW, METAL_ENGINES_TRANSLATION_REVIEW, DESMUME_METAL_REVIEW])
         if (ROOT / LEGAL_ASSETS_REVIEW).is_file():
             self.refused({**pre_metal, 'pubspec.yaml': legal_assets_pubspec() + b'# changed after the review\n'},
                          'Legal assets source/license declaration changed since review: pubspec.yaml',
-                         hidden=[APP_VERSION_REVIEW, METAL_ENGINES_TRANSLATION_REVIEW])
+                         hidden=[APP_VERSION_REVIEW, METAL_ENGINES_TRANSLATION_REVIEW, DESMUME_METAL_REVIEW])
         if (ROOT / APP_VERSION_REVIEW).is_file():
             self.refused({**pre_metal, 'pubspec.yaml': app_version_pubspec() + b'# changed after the review\n'},
                          'App version source/license declaration changed since review: pubspec.yaml',
-                         hidden=[METAL_ENGINES_TRANSLATION_REVIEW])
+                         hidden=[METAL_ENGINES_TRANSLATION_REVIEW, DESMUME_METAL_REVIEW])
         if (ROOT / METAL_ENGINES_TRANSLATION_REVIEW).is_file():
+            self.refused({'pubspec.yaml': metal_engines_pubspec() + b'# changed after the review\n'},
+                         'Metal engines/translation source/license declaration changed since review: pubspec.yaml',
+                         hidden=[DESMUME_METAL_REVIEW])
+        if (ROOT / DESMUME_METAL_REVIEW).is_file():
             self.refused({'pubspec.yaml': (ROOT / 'pubspec.yaml').read_bytes() + b'# changed after the review\n'},
-                         'Metal engines/translation source/license declaration changed since review: pubspec.yaml')
+                         'DeSmuME Metal source/license declaration changed since review: pubspec.yaml')
 
     def test_the_engine_review_postimage_is_accepted_without_the_legal_assets_review(self):
         declarations = self.run_with({**pre_metal_podspecs(), 'pubspec.yaml': engine_pubspec()},
-                                     hidden=[LEGAL_ASSETS_REVIEW, APP_VERSION_REVIEW, METAL_ENGINES_TRANSLATION_REVIEW])
+                                     hidden=[LEGAL_ASSETS_REVIEW, APP_VERSION_REVIEW, METAL_ENGINES_TRANSLATION_REVIEW, DESMUME_METAL_REVIEW])
         self.assertIsInstance(declarations, dict)
 
     def test_bridge_declarations_changed_after_the_review_are_refused(self):
@@ -296,7 +320,7 @@ class EngineReview(Gate, unittest.TestCase):
                 self.refused({**pre_metal, 'pubspec.yaml': app_version_pubspec(),
                               name: pre_metal[name] + b'# changed after the review\n'},
                              'S2Arm engine source/license declaration changed since review: ' + name,
-                             hidden=[METAL_ENGINES_TRANSLATION_REVIEW])
+                             hidden=[METAL_ENGINES_TRANSLATION_REVIEW, DESMUME_METAL_REVIEW])
                 self.refused({name: (ROOT / name).read_bytes() + b'# changed after the review\n'},
                              'Metal engines/translation source/license declaration changed since review: ' + name)
             else:
@@ -352,7 +376,7 @@ class EngineReview(Gate, unittest.TestCase):
         # The engine review absent and pubspec.yaml without its two lines: the XeniOS playlist review's chain as it was.
         declarations = self.run_with({**pre_metal_podspecs(), 'pubspec.yaml': prior_pubspec()},
                                      hidden=[ENGINE_REVIEW, LEGAL_ASSETS_REVIEW, APP_VERSION_REVIEW,
-                                             METAL_ENGINES_TRANSLATION_REVIEW])
+                                             METAL_ENGINES_TRANSLATION_REVIEW, DESMUME_METAL_REVIEW])
         self.assertIsInstance(declarations, dict)
 
 

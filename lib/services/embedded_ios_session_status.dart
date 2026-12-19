@@ -14,6 +14,7 @@ abstract final class EmbeddedIOSSessionStatus {
     'ios_libretro_internal': MethodChannel('neostation/libretro_internal'),
     'ios_azahar_metal_internal': MethodChannel('neostation/azahar_metal_internal'),
     'ios_beetle_metal_internal': MethodChannel('neostation/beetle_metal_internal'),
+    'ios_desmume_metal_internal': MethodChannel('neostation/desmume_metal_internal'),
   };
 
   /// All in-process embedded iOS runtimes (both polled and event-driven).
@@ -29,6 +30,7 @@ abstract final class EmbeddedIOSSessionStatus {
     'ios_s2arm_internal',
     'ios_azahar_metal_internal',
     'ios_beetle_metal_internal',
+    'ios_desmume_metal_internal',
   };
 
   static bool handles(String? name) => _channels.containsKey(name);

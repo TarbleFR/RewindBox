@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "review_date": "2026-12-19",
+  "scope": "Standalone native Apple Metal 4 Nintendo DS engine bridge (DesmumeMetalCore.framework, automatic Metal 3 fallback on iOS 18-25, MetalFX Spatial Upscaling, MetalFX Frame Interpolation on iOS 26+). Adds one local workspace plugin (desmume_metal_internal_bridge) depending on Flutter and local workspace plugin rewind_translation, one legal asset directory (assets/legal/desmume_metal/), and Apple system frameworks only. No external hosted packages added or removed; pubspec.lock is unchanged.",
+  "baseline_inventory": "docs/evidence/metal-engines-translation-declarations-2026-12-11.json",
+  "baseline_inventory_sha256": "5750c507f3ae8446eafb34c77b81fbb8eeae755392a1bf0dd85452949af26784",
+  "pubspec_lock_sha256": "6ceb0c3787c1c35c844950338e99e408ff548dbc4aacfff0270c5b1ddd285a8e",
+  "declarations": {
+    "pubspec.yaml": {
+      "before": "a523e67d9e0a96f13ee1c9442e42a884487cbd1934df2652ef2e3a30f53d32a7",
+      "after": "8698f84db2b13e550a83e9a9cf2daf5dbf1f02aded5bab3ff421e36b8767de03"
+    },
+    "packages/desmume_metal_internal_bridge/pubspec.yaml": {
+      "before": null,
+      "after": "a9c286894e4ce5b755b2ea9299b0039a8f9a2887c30743dd873afa9f2e658a6d"
+    },
+    "packages/desmume_metal_internal_bridge/ios/desmume_metal_internal_bridge.podspec": {
+      "before": null,
+      "after": "5cf1f2afe5a6a0f1063a490820edf583655350e2f9ecfc8d3e100c58dea9b64a"
+    }
+  },
+  "dependency_changes": {
+    "external_packages_added": [],
+    "external_packages_removed": [],
+    "local_plugins_added": [
+      "desmume_metal_internal_bridge"
+    ],
+    "assets_added": [
+      "assets/legal/desmume_metal/"
+    ],
+    "system_frameworks_added": {
+      "packages/desmume_metal_internal_bridge/ios/desmume_metal_internal_bridge.podspec": [
+        "UIKit",
+        "Foundation",
+        "GameController",
+        "QuartzCore",
+        "Security",
+        "CoreHaptics",
+        "AVFoundation",
+        "Metal",
+        "MetalFX"
+      ]
+    }
+  },
+  "host_license": "GPL-3.0-or-later; no external hosted packages added.",
+  "complete_corresponding_source_attested": false
+}

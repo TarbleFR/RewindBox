@@ -1,0 +1,529 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:ui';
+
+import 'package:desmume_metal_internal_bridge/desmume_metal_internal_bridge.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../models/game_model.dart';
+import '../models/system_model.dart';
+import 'diagnostics_directory.dart';
+import 'libretro_internal_service.dart';
+import 'local_dev_vpn_route_service.dart';
+import 'logger_service.dart';
+import 'pairing_file_service.dart';
+
+/// Nintendo DS emulation engine selection.
+///
+/// [metalNative] is the default engine (`DesmumeMetalCore.framework`, native
+/// Apple Metal 4 on iOS 26+ with Metal 3 fallback on iOS 18–25).
+/// [libretro] keeps the existing embedded Libretro DeSmuME core available as
+/// a user-selectable backup sharing the same canonical saves, savestates, and BIOS.
+enum NdsEngineBackend {
+  /// Standalone Apple Metal 4 native Nintendo DS engine (default).
+  metalNative,
+
+  /// Existing embedded Libretro DeSmuME core (user-selectable backup).
+  libretro,
+}
+
+/// Complete persisted settings for RewindBox's DeSmuME Metal 4 Native DS engine.
+class DesmumeMetalSettings {
+  const DesmumeMetalSettings({
+    this.backend = NdsEngineBackend.metalNative,
+    this.rendererMode = 0, // 0=Metal 4 HW, 1=Software Reference
+    this.resolutionScale = 4, // 1..10 (default 4x = 1024x768 per DS screen)
+    this.layoutMode = 0, // 0=Auto, 1=Top/Bottom, 2=Side-by-Side, 3=HybridTop, 4=TopOnly, 5=BottomOnly
+    this.swapScreens = false,
+    this.screenGap = 0, // 0..64 px
+    this.textureSmoothing = false,
+    this.edgeMarking = true,
+    this.fogEnabled = true,
+    this.postFilter = 1, // 0=Nearest, 1=Bilinear, 2=DS LCD Grid, 3=CAS Sharp
+    this.sharpness = 0.25,
+    this.metalfxSpatial = false,
+    this.frameInterpMode = 0, // 0=Off, 1=MetalFX Frame Interpolation (iOS 26+)
+    this.frameInterpTargetHz = 120,
+    this.saturation = 1.0,
+    this.brightness = 0.0,
+    this.contrast = 1.0,
+    this.gamma = 1.0,
+    this.cpuMode = 0, // 0=Auto (JIT/Cached), 1=JIT, 2=Cached, 3=Interpreter
+    this.jitBlockSize = 100,
+    this.useExternalBios = false,
+    this.showHud = true,
+  });
+
+  final NdsEngineBackend backend;
+  final int rendererMode;
+  final int resolutionScale;
+  final int layoutMode;
+  final bool swapScreens;
+  final int screenGap;
+  final bool textureSmoothing;
+  final bool edgeMarking;
+  final bool fogEnabled;
+  final int postFilter;
+  final double sharpness;
+  final bool metalfxSpatial;
+  final int frameInterpMode;
+  final int frameInterpTargetHz;
+  final double saturation;
+  final double brightness;
+  final double contrast;
+  final double gamma;
+  final int cpuMode;
+  final int jitBlockSize;
+  final bool useExternalBios;
+  final bool showHud;
+
+  static const DesmumeMetalSettings defaults = DesmumeMetalSettings();
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'backend': backend.name,
+    'rendererMode': rendererMode,
+    'resolutionScale': resolutionScale,
+    'layoutMode': layoutMode,
+    'swapScreens': swapScreens,
+    'screenGap': screenGap,
+    'textureSmoothing': textureSmoothing,
+    'edgeMarking': edgeMarking,
+    'fogEnabled': fogEnabled,
+    'postFilter': postFilter,
+    'sharpness': sharpness,
+    'metalfxSpatial': metalfxSpatial,
+    'frameInterpMode': frameInterpMode,
+    'frameInterpTargetHz': frameInterpTargetHz,
+    'saturation': saturation,
+    'brightness': brightness,
+    'contrast': contrast,
+    'gamma': gamma,
+    'cpuMode': cpuMode,
+    'jitBlockSize': jitBlockSize,
+    'useExternalBios': useExternalBios,
+    'showHud': showHud,
+  };
+
+  factory DesmumeMetalSettings.fromJson(Map<String, dynamic> j) {
+    NdsEngineBackend parseBackend(Object? v) {
+      final s = v?.toString() ?? '';
+      if (s == NdsEngineBackend.libretro.name) return NdsEngineBackend.libretro;
+      return NdsEngineBackend.metalNative;
+    }
+
+    int i(String k, int d) => (j[k] as num?)?.toInt() ?? d;
+    double f(String k, double d) => (j[k] as num?)?.toDouble() ?? d;
+    bool b(String k, bool d) => (j[k] is bool) ? j[k] as bool : d;
+
+    return DesmumeMetalSettings(
+      backend: parseBackend(j['backend']),
+      rendererMode: i('rendererMode', 0).clamp(0, 1),
+      resolutionScale: i('resolutionScale', 4).clamp(1, 10),
+      layoutMode: i('layoutMode', 0).clamp(0, 5),
+      swapScreens: b('swapScreens', false),
+      screenGap: i('screenGap', 0).clamp(0, 64),
+      textureSmoothing: b('textureSmoothing', false),
+      edgeMarking: b('edgeMarking', true),
+      fogEnabled: b('fogEnabled', true),
+      postFilter: i('postFilter', 1).clamp(0, 3),
+      sharpness: f('sharpness', 0.25).clamp(0.0, 1.0),
+      metalfxSpatial: b('metalfxSpatial', false),
+      frameInterpMode: i('frameInterpMode', 0).clamp(0, 1),
+      frameInterpTargetHz: i('frameInterpTargetHz', 120) >= 100 ? 120 : 60,
+      saturation: f('saturation', 1.0).clamp(0.0, 2.0),
+      brightness: f('brightness', 0.0).clamp(-0.5, 0.5),
+      contrast: f('contrast', 1.0).clamp(0.5, 2.0),
+      gamma: f('gamma', 1.0).clamp(0.5, 2.5),
+      cpuMode: i('cpuMode', 0).clamp(0, 3),
+      jitBlockSize: i('jitBlockSize', 100).clamp(1, 100),
+      useExternalBios: b('useExternalBios', false),
+      showHud: b('showHud', true),
+    );
+  }
+
+  DesmumeMetalSettings copyWith({
+    NdsEngineBackend? backend,
+    int? rendererMode,
+    int? resolutionScale,
+    int? layoutMode,
+    bool? swapScreens,
+    int? screenGap,
+    bool? textureSmoothing,
+    bool? edgeMarking,
+    bool? fogEnabled,
+    int? postFilter,
+    double? sharpness,
+    bool? metalfxSpatial,
+    int? frameInterpMode,
+    int? frameInterpTargetHz,
+    double? saturation,
+    double? brightness,
+    double? contrast,
+    double? gamma,
+    int? cpuMode,
+    int? jitBlockSize,
+    bool? useExternalBios,
+    bool? showHud,
+  }) {
+    return DesmumeMetalSettings(
+      backend: backend ?? this.backend,
+      rendererMode: rendererMode ?? this.rendererMode,
+      resolutionScale: resolutionScale ?? this.resolutionScale,
+      layoutMode: layoutMode ?? this.layoutMode,
+      swapScreens: swapScreens ?? this.swapScreens,
+      screenGap: screenGap ?? this.screenGap,
+      textureSmoothing: textureSmoothing ?? this.textureSmoothing,
+      edgeMarking: edgeMarking ?? this.edgeMarking,
+      fogEnabled: fogEnabled ?? this.fogEnabled,
+      postFilter: postFilter ?? this.postFilter,
+      sharpness: sharpness ?? this.sharpness,
+      metalfxSpatial: metalfxSpatial ?? this.metalfxSpatial,
+      frameInterpMode: frameInterpMode ?? this.frameInterpMode,
+      frameInterpTargetHz: frameInterpTargetHz ?? this.frameInterpTargetHz,
+      saturation: saturation ?? this.saturation,
+      brightness: brightness ?? this.brightness,
+      contrast: contrast ?? this.contrast,
+      gamma: gamma ?? this.gamma,
+      cpuMode: cpuMode ?? this.cpuMode,
+      jitBlockSize: jitBlockSize ?? this.jitBlockSize,
+      useExternalBios: useExternalBios ?? this.useExternalBios,
+      showHud: showHud ?? this.showHud,
+    );
+  }
+}
+
+class DesmumeMetalLaunchOutcome {
+  const DesmumeMetalLaunchOutcome.ok({
+    required this.jitActive,
+    required this.resolutionScale,
+    required this.coreVersion,
+  }) : success = true,
+       errorCode = null,
+       errorMessage = null,
+       technicalDetails = null;
+
+  const DesmumeMetalLaunchOutcome.failure({
+    required this.errorCode,
+    required this.errorMessage,
+    this.technicalDetails,
+  }) : success = false,
+       jitActive = false,
+       resolutionScale = 1,
+       coreVersion = '';
+
+  final bool success;
+  final bool jitActive;
+  final int resolutionScale;
+  final String coreVersion;
+  final String? errorCode;
+  final String? errorMessage;
+  final String? technicalDetails;
+}
+
+/// Manages RewindBox's standalone native Apple Metal 4 Nintendo DS engine
+/// (`DesmumeMetalCore.framework`), default engine for Nintendo DS while keeping
+/// embedded Libretro DeSmuME available as a user-selectable backup sharing the
+/// same canonical saves (`Documents/Libretro/Saves/DeSmuME`), savestates
+/// (`Documents/Libretro/States/DeSmuME`), and BIOS (`Documents/Libretro/System`).
+abstract final class DesmumeMetalInternalService {
+  static const String sessionExecutable = 'ios_desmume_metal_internal';
+  static const String _prefSettingsJson = 'nds_desmume_metal_settings_v1';
+  static const int _jitArenaBytes = 64 * 1024 * 1024;
+  static final _log = LoggerService.instance;
+  static StreamSubscription<Map<String, dynamic>>? _livePersistSub;
+
+  static void _ensureLiveConfigPersistence() {
+    if (_livePersistSub != null || !Platform.isIOS) return;
+    _livePersistSub = DesmumeMetalInternalBridge.sessionEvents.listen((event) {
+      if (event['event'] == 'settingsChanged') {
+        unawaited(_persistLiveSettingsUpdate(event));
+      }
+    });
+  }
+
+  static Future<void> _persistLiveSettingsUpdate(Map<String, dynamic> event) async {
+    try {
+      final cur = await loadSettings();
+      final updated = cur.copyWith(
+        resolutionScale: (event['resolutionScale'] as num?)?.toInt().clamp(1, 10) ?? cur.resolutionScale,
+        rendererMode: (event['rendererMode'] as num?)?.toInt().clamp(0, 1) ?? cur.rendererMode,
+        layoutMode: (event['layoutMode'] as num?)?.toInt().clamp(0, 5) ?? cur.layoutMode,
+        swapScreens: (event['swapScreens'] is bool) ? event['swapScreens'] as bool : cur.swapScreens,
+        postFilter: (event['postFilter'] as num?)?.toInt().clamp(0, 3) ?? cur.postFilter,
+        textureSmoothing: (event['textureSmoothing'] is bool) ? event['textureSmoothing'] as bool : cur.textureSmoothing,
+        edgeMarking: (event['edgeMarking'] is bool) ? event['edgeMarking'] as bool : cur.edgeMarking,
+        fogEnabled: (event['fogEnabled'] is bool) ? event['fogEnabled'] as bool : cur.fogEnabled,
+        metalfxSpatial: (event['metalfxSpatial'] is bool) ? event['metalfxSpatial'] as bool : cur.metalfxSpatial,
+        frameInterpMode: (event['frameInterpMode'] as num?)?.toInt().clamp(0, 1) ?? cur.frameInterpMode,
+        showHud: (event['showHud'] is bool) ? event['showHud'] as bool : cur.showHud,
+      );
+      await saveSettings(updated);
+    } catch (e) {
+      _log.w('[DesmumeMetal] Failed to persist live quick-menu update: $e');
+    }
+  }
+
+  static Stream<Map<String, dynamic>> get sessionEvents =>
+      DesmumeMetalInternalBridge.sessionEvents;
+
+  static bool isNintendoDsSystem(SystemModel system) {
+    final folder = system.folderName.trim().toLowerCase();
+    final name = system.realName.trim().toLowerCase();
+    return folder == 'ds' ||
+        folder == 'nds' ||
+        folder == 'nintendods' ||
+        folder == 'nintendo_ds' ||
+        name == 'nintendo ds' ||
+        name == 'nds' ||
+        name == 'ds';
+  }
+
+  static Future<DesmumeMetalAvailability> availability() =>
+      DesmumeMetalInternalBridge.availability();
+
+  static Future<DesmumeMetalSettings> loadSettings() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_prefSettingsJson);
+      if (raw == null || raw.isEmpty) return DesmumeMetalSettings.defaults;
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) {
+        return DesmumeMetalSettings.fromJson(decoded);
+      }
+      return DesmumeMetalSettings.defaults;
+    } catch (_) {
+      return DesmumeMetalSettings.defaults;
+    }
+  }
+
+  static Future<void> saveSettings(DesmumeMetalSettings settings) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefSettingsJson, jsonEncode(settings.toJson()));
+  }
+
+  /// True when the user has Metal 4 Native selected (default) AND
+  /// `DesmumeMetalCore.framework` is bundled on this iOS build.
+  /// If the user explicitly selected [NdsEngineBackend.libretro] (backup) or if
+  /// the framework is not bundled, returns false so launch falls through to the
+  /// existing DeSmuME Libretro core seamlessly.
+  static Future<bool> shouldLaunchMetalNative(SystemModel system) async {
+    if (!Platform.isIOS || !isNintendoDsSystem(system)) return false;
+    final settings = await loadSettings();
+    if (settings.backend != NdsEngineBackend.metalNative) return false;
+    final probe = await availability();
+    return probe.available;
+  }
+
+  static Future<Directory> cacheDirectory() async {
+    final base = await getApplicationSupportDirectory();
+    final dir = Directory(p.join(base.path, 'DesmumeMetal'));
+    if (!await dir.exists()) await dir.create(recursive: true);
+    return dir;
+  }
+
+  /// Canonical DeSmuME saves folder shared with Libretro DeSmuME backup.
+  static Future<Directory> savesDirectory() async {
+    final base = await LibretroInternalService.savesDirectory();
+    final dir = Directory(p.join(base.path, 'DeSmuME'));
+    if (!await dir.exists()) await dir.create(recursive: true);
+    return dir;
+  }
+
+  /// Canonical DeSmuME savestates folder shared with Libretro DeSmuME backup.
+  static Future<Directory> statesDirectory() async {
+    final base = await LibretroInternalService.statesDirectory();
+    final dir = Directory(p.join(base.path, 'DeSmuME'));
+    if (!await dir.exists()) await dir.create(recursive: true);
+    return dir;
+  }
+
+  static Future<Map<String, dynamic>> _readBundledIdentity() async {
+    try {
+      final file = File(p.join(p.dirname(Platform.resolvedExecutable), 'DesmumeMetal-native-identity.json'));
+      if (!await file.exists()) return const <String, dynamic>{};
+      final decoded = jsonDecode(await file.readAsString());
+      return decoded is Map ? Map<String, dynamic>.from(decoded) : const <String, dynamic>{};
+    } catch (_) {
+      return const <String, dynamic>{};
+    }
+  }
+
+  static Future<File> liveDebugLogFile() async {
+    // Write to RewindBox's canonical Nintendo DS LiveDebug session log so
+    // LiveDebug captures Metal 4 telemetry without collector changes.
+    final dir = await DiagnosticsDirectory.directory(system: 'NintendoDS', service: 'Libretro');
+    final session = File(p.join(dir.path, 'session.log'));
+    final previous = File(p.join(dir.path, 'previous-session.log'));
+    try {
+      if (await session.exists()) {
+        final len = await session.length();
+        if (len > 8 * 1024 * 1024) {
+          if (await previous.exists()) await previous.delete();
+          await session.rename(previous.path);
+        }
+      }
+    } catch (_) {}
+    return session;
+  }
+
+  static int _firmwareLanguageForLocale(Locale locale) {
+    switch (locale.languageCode.toLowerCase()) {
+      case 'ja':
+        return 0;
+      case 'en':
+        return 1;
+      case 'fr':
+        return 2;
+      case 'de':
+        return 3;
+      case 'it':
+        return 4;
+      case 'es':
+        return 5;
+      default:
+        return 1;
+    }
+  }
+
+  static Future<bool> _tryPrepareJit(DesmumeMetalSettings settings) async {
+    if (!Platform.isIOS) return false;
+    // Only request JIT when Auto (0) or JIT (1) is selected.
+    if (settings.cpuMode == 2 || settings.cpuMode == 3) return false;
+    try {
+      await LocalDevVpnRouteService.ensureReachable();
+    } catch (e) {
+      _log.i('[DesmumeMetal] LocalDevVPN unavailable ($e); launching in Cached Interpreter + Metal 4 mode.');
+      return false;
+    }
+    if (!await PairingFileService.hasStoredPairingFile()) {
+      _log.i('[DesmumeMetal] No stored pairing file; launching in Cached Interpreter + Metal 4 mode.');
+      return false;
+    }
+    try {
+      final pairing = await PairingFileService.storedFile();
+      final facts = await DesmumeMetalInternalBridge.prepareJit(
+        pairingFilePath: pairing.path,
+        bytes: _jitArenaBytes,
+      );
+      final ok = facts['success'] == true;
+      _log.i(
+        '[DesmumeMetal] AArch64 64 MiB JIT prepare: success=$ok mode=${facts['mode']} '
+        'code=${facts['code'] ?? ''} helper=${facts['helperConnected']} '
+        'attached=${facts['pidAttached']} prepared=${facts['prepared']} '
+        'probe=${facts['executableProbe']} nonce=${facts['nonceProbe']} '
+        'detached=${facts['detached']} completed=${facts['helperCompleted']} '
+        'released=${facts['debuggerReleased']} capacity=${facts['capacity']} '
+        'ms=${facts['elapsedMs']} ${facts['failure'] ?? ''} ${facts['message'] ?? ''}',
+      );
+      return ok;
+    } catch (e) {
+      _log.w('[DesmumeMetal] JIT prepare exception ($e); continuing in Cached Interpreter mode.');
+      return false;
+    }
+  }
+
+  static Future<DesmumeMetalLaunchOutcome> launch({
+    required SystemModel system,
+    required GameModel game,
+    required Locale locale,
+  }) async {
+    final romPath = (game.romPath ?? '').trim();
+    if (romPath.isEmpty || !await File(romPath).exists()) {
+      return DesmumeMetalLaunchOutcome.failure(
+        errorCode: 'ROM_MISSING',
+        errorMessage: 'Fichier de jeu Nintendo DS introuvable.',
+        technicalDetails: romPath,
+      );
+    }
+
+    _ensureLiveConfigPersistence();
+    final settings = await loadSettings();
+    final sysDir = await LibretroInternalService.systemDirectory();
+    final savesDir = await savesDirectory();
+    final statesDir = await statesDirectory();
+    final cacheDir = await cacheDirectory();
+    final logFile = await liveDebugLogFile();
+    final identity = await _readBundledIdentity();
+    final jitPrepared = await _tryPrepareJit(settings);
+
+    final graphicsPayload = <String, Object?>{
+      ...settings.toJson(),
+      'firmwareLanguage': _firmwareLanguageForLocale(locale),
+    };
+
+    try {
+      final utcNow = DateTime.now().toUtc().toIso8601String();
+      final header =
+          '$utcNow [desmume-metal] identity engine=DesmumeMetalCore '
+          'renderer=${settings.rendererMode == 0 ? 'metal' : 'software'} '
+          'run=${identity['run'] ?? 'unknown'} artifact=${identity['artifact'] ?? 'unknown'} '
+          'fingerprint=${identity['packagedFingerprint'] ?? 'unknown'} '
+          'source=${identity['source'] ?? 'unknown'} '
+          'scale=${settings.resolutionScale}x metalfx=${settings.metalfxSpatial} '
+          'fi=${settings.frameInterpMode} target_hz=${settings.frameInterpTargetHz} '
+          'jit_prepared=$jitPrepared rom=${p.basename(romPath)}\n';
+      await logFile.writeAsString(header, mode: FileMode.append, flush: true);
+    } catch (_) {}
+
+    final sessionId = 'dm-${DateTime.now().millisecondsSinceEpoch}';
+    final title = game.name.trim().isNotEmpty
+        ? game.name.trim()
+        : p.basenameWithoutExtension(romPath);
+
+    try {
+      final res = await DesmumeMetalInternalBridge.launch(<String, Object?>{
+        'romPath': p.normalize(romPath),
+        'systemDir': sysDir.path,
+        'savesDir': savesDir.path,
+        'statesDir': statesDir.path,
+        'cacheDir': cacheDir.path,
+        'logPath': logFile.path,
+        'sessionId': sessionId,
+        'title': title,
+        'locale': locale.toLanguageTag(),
+        'graphics': graphicsPayload,
+      });
+
+      if (res['success'] == true) {
+        final jitActive = res['jitActive'] == true || jitPrepared;
+        final ver = res['coreVersion']?.toString() ?? 'DesmumeMetalCore';
+        _log.i(
+          '[DesmumeMetal] Session running: $ver engine=DesmumeMetalCore '
+          'fingerprint=${identity['packagedFingerprint'] ?? 'unknown'} '
+          'scale=${settings.resolutionScale}x metalfx=${settings.metalfxSpatial} '
+          'fi=${settings.frameInterpMode} jit=$jitActive',
+        );
+        return DesmumeMetalLaunchOutcome.ok(
+          jitActive: jitActive,
+          resolutionScale: settings.resolutionScale,
+          coreVersion: ver,
+        );
+      }
+
+      if (jitPrepared) {
+        await DesmumeMetalInternalBridge.releaseJit();
+      }
+      final code = res['code']?.toString() ?? 'LAUNCH_FAILED';
+      final msg = res['message']?.toString() ?? 'Échec du démarrage DeSmuME Metal 4.';
+      _log.e('[DesmumeMetal] Launch failed ($code): $msg');
+      return DesmumeMetalLaunchOutcome.failure(
+        errorCode: code,
+        errorMessage: msg,
+        technicalDetails: 'DesmumeMetal ($code): $msg',
+      );
+    } catch (e) {
+      if (jitPrepared) {
+        await DesmumeMetalInternalBridge.releaseJit();
+      }
+      _log.e('[DesmumeMetal] Launch exception: $e');
+      return DesmumeMetalLaunchOutcome.failure(
+        errorCode: 'EXCEPTION',
+        errorMessage: 'Erreur inattendue lors du lancement DeSmuME Metal 4.',
+        technicalDetails: e.toString(),
+      );
+    }
+  }
+}

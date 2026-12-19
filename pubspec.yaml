@@ -31,6 +31,7 @@ workspace:
   - packages/s2arm_engine_bridge
   - packages/azahar_metal_internal_bridge
   - packages/beetle_metal_internal_bridge
+  - packages/desmume_metal_internal_bridge
 
 version: 0.0.12+480
 environment:
@@ -76,6 +77,8 @@ dependencies:
     path: packages/azahar_metal_internal_bridge
   beetle_metal_internal_bridge:
     path: packages/beetle_metal_internal_bridge
+  desmume_metal_internal_bridge:
+    path: packages/desmume_metal_internal_bridge
   libretro_internal_bridge:
     path: packages/libretro_internal_bridge
   ui_refresh_rate:
@@ -171,6 +174,7 @@ flutter:
     - assets/legal/xenios/
     - assets/legal/azahar_metal/
     - assets/legal/beetle_metal/
+    - assets/legal/desmume_metal/
   shaders:
     - assets/shaders/stripes.frag
     - assets/shaders/fluid.frag

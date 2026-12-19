@@ -622,7 +622,7 @@ jobs:
         from pathlib import Path
         # Identity file -> the JIT helpers it adds; equal to IDENTITY_ENGINES of
         # build-utils/validate_single_ipa_distribution.py (test/ipa_identity_engines_test.py).
-        ENGINE_HELPERS = {'Xenia-native-identity.json': ['XeniaJITHelper.appex'], 'S2Arm-native-identity.json': ['S2ArmJITHelper.appex'], 'Libretro-JIT-helper-identity.json': ['LibretroJITHelper.appex'], 'AzaharMetal-native-identity.json': [], 'BeetleMetal-native-identity.json': []}
+        ENGINE_HELPERS = {'Xenia-native-identity.json': ['XeniaJITHelper.appex'], 'S2Arm-native-identity.json': ['S2ArmJITHelper.appex'], 'Libretro-JIT-helper-identity.json': ['LibretroJITHelper.appex'], 'AzaharMetal-native-identity.json': [], 'BeetleMetal-native-identity.json': [], 'DesmumeMetal-native-identity.json': []}
         version = next(line.partition(':')[2].strip().strip('"' + chr(39)).split('+')[0]
                        for line in Path('pubspec.yaml').read_text().splitlines() if line.startswith('version:'))
         with zipfile.ZipFile('dist/' + os.environ['IPA_NAME'] + '.ipa') as archive:

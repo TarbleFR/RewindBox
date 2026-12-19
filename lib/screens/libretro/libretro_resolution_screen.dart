@@ -8,6 +8,7 @@ import '../../services/libretro_core_option_store.dart';
 import '../../services/libretro_resolution.dart';
 import '../../services/libretro_resolution_service.dart';
 import '../../services/logger_service.dart';
+import 'libretro_ds_metal_settings_screen.dart';
 import 'libretro_skin_manager_screen.dart';
 
 /// "Resolution and picture" of a console (System Settings › Emulators and
@@ -215,8 +216,33 @@ class _LibretroResolutionScreenState extends State<LibretroResolutionScreen>
                       padding: EdgeInsets.all(32),
                       child: Center(child: CircularProgressIndicator()),
                     ),
-                  if (cores != null)
+                  if (cores != null) ...[
+                    if (widget.console == 'nds')
+                      Card(
+                        key: const ValueKey('libretro-resolution-nds-metal4'),
+                        margin: const EdgeInsets.only(bottom: 12),
+                        child: ListTile(
+                          leading: Icon(Icons.auto_awesome_outlined, color: theme.colorScheme.primary),
+                          title: Text(
+                            (Localizations.maybeLocaleOf(context)?.languageCode.toLowerCase().startsWith('fr') ?? false)
+                                ? 'DeSmuME Metal 4 (Moteur principal) — MetalFX & Frame Interpolation'
+                                : 'DeSmuME Metal 4 (Default Engine) — MetalFX & Frame Interpolation',
+                          ),
+                          subtitle: Text(
+                            (Localizations.maybeLocaleOf(context)?.languageCode.toLowerCase().startsWith('fr') ?? false)
+                                ? 'Choisir Metal 4 ou DeSmuME Libretro (backup), activer MetalFX Spatial et Metal Frame Interpolation.'
+                                : 'Switch between Metal 4 and DeSmuME Libretro (backup), toggle MetalFX Spatial and Metal Frame Interpolation.',
+                          ),
+                          trailing: const Icon(Icons.chevron_right_rounded),
+                          onTap: () => Navigator.of(context).push<void>(
+                            MaterialPageRoute<void>(
+                              builder: (_) => const LibretroDsMetalSettingsScreen(),
+                            ),
+                          ),
+                        ),
+                      ),
                     for (final resolution in cores) _buildCore(context, resolution),
+                  ],
                   Padding(
                     padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
                     child: Text(_t('resolutionInGameHint'), style: theme.textTheme.bodySmall),

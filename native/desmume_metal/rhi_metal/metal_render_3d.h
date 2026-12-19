@@ -1,0 +1,32 @@
+// Copyright 2026 RewindBox
+// Licensed under GPLv3 or any later version.
+//
+// Native Apple Metal 4 Hardware 3D Renderer subclassing DeSmuME's Render3D
+// (RENDERID_METAL = 2000) with Metal 3 fallback on iOS 18..25.
+
+#ifndef DESMUME_METAL_RENDER_3D_H
+#define DESMUME_METAL_RENDER_3D_H
+
+#include "render3D.h"
+#include "rhi_metal/mtl4_context.h"
+
+namespace DesmumeMetal {
+
+struct Metal3DSettings {
+    bool textureSmoothing = false;
+    bool edgeMarking = true;
+    bool fogEnabled = true;
+    uint32_t textureScaling = 1;
+};
+
+// Registers runtime/library handles used by gpu3DMetal (called by DesmumeMetalCore before NDS_Init)
+void SetMetal3DRuntime(MetalRuntime* runtime, id<MTLLibrary> library, id<MTLBinaryArchive> archive);
+void ApplyMetal3DSettings(const Metal3DSettings& settings);
+uint32_t GetMetal3DLastPolyCount();
+void NotifyMetal3DMemoryPressure();
+
+} // namespace DesmumeMetal
+
+extern GPU3DInterface gpu3DMetal;
+
+#endif // DESMUME_METAL_RENDER_3D_H

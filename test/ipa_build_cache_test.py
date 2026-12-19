@@ -230,7 +230,10 @@ class Recipe(unittest.TestCase):
         # fetch-tags: false (with filter: blob:none on application/republish), added a root pubspec.lock pub cache,
         # consolidated component preparation into parallel prepare-components, conditioned snapshot on cache miss, and
         # dropped the pre-validation recovery-part and duplicate unsplit uploads while keeping all 4 transport pieces.
-        self.assertEqual(hashlib.sha256(reduced.encode()).hexdigest(), 'fb8b44d9580349e4cfde09e54eff693ac804521c8361a900c3c7b9512ae0dcd6')
+        # 19 December 2026: added 'DesmumeMetal-native-identity.json': [] to ENGINE_HELPERS in the version step for the
+        # pinned native Apple Metal 4 Nintendo DS engine (DesmumeMetalCore.framework, handled automatically by
+        # prepare-engines / embed-engines when listed in a manifest).
+        self.assertEqual(hashlib.sha256(reduced.encode()).hexdigest(), '1e35ee3f3fb7bd667728a75c23f6379e399cede423fb811c11ef65f5f23a37c0')
         self.assertLess(workflow.index(names[3]), workflow.index('    - name: Compile Release device binary'))
         self.assertLess(workflow.index('neostation-fast-xcodebuild.log"\n', workflow.index('    - name: Compile Release device binary')),
                         workflow.index(names[4]))

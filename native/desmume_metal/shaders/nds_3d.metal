@@ -1,0 +1,309 @@
+// Copyright 2026 RewindBox
+// Licensed under GPLv3 or any later version.
+//
+// Precompiled Metal 3.0 Nintendo DS 3D Hardware Renderer shaders (DesmumeMetalCore).
+// Implements the full DS 3D pipeline on Apple Silicon TBDR GPU:
+//   - Perspective-correct Z-buffer and W-buffer depth calculation
+//   - All 4 DS polygon modes: Modulate, Decal, Toon/Highlight (32-entry table), Shadow
+//   - Alpha test & translucent polygon blending semantics
+//   - Rear-plane ClearImage (color + 24-bit depth + fog flag)
+//   - Hardware Edge Marking pass (8-color edge table + PolyID / depth neighborhood)
+//   - Hardware Distance Fog pass (32-entry density table, color+alpha or alpha-only)
+//   - Fast GPU RGBA8888 -> RGBA5551 conversion for direct DS Display Capture (DISPCAPCNT)
+
+#include <metal_stdlib>
+using namespace metal;
+
+struct Nds3DVertex {
+    float4 position;    // Clip space (x, y, z, w) from DeSmuME GE
+    float2 texCoord;    // Unnormalized texels (u, v)
+    float4 color;       // Vertex color RGB [0..1], poly alpha [0..1]
+    uint   polyFlags;   // Bit-packed per-polygon flags:
+                        //   0..5  : polyID (6 bits)
+                        //   6..7  : polyMode (0=Modulate, 1=Decal, 2=Toon/Highlight, 3=Shadow)
+                        //   8     : enableTexture
+                        //   9     : enableFog
+                        //   10    : isWireframe
+                        //   11    : depthEqualTest
+                        //   12    : singleBitAlpha
+                        //   13    : drawOpaquePass (1=opaque only, 0=translucent only, 2=all)
+                        //   14    : drawAllPass (bypass opaque/translucent split)
+                        //   15..16: wrapMode S (0=clamp, 1=repeat, 2=mirror)
+                        //   17..18: wrapMode T (0=clamp, 1=repeat, 2=mirror)
+    float2 texInvSize;  // (1/texW, 1/texH)
+    uint   pad0;
+};
+
+struct Nds3DFrameUniforms {
+    uint   enableTexturing;
+    uint   enableAlphaTest;
+    uint   enableFog;
+    uint   enableFogAlphaOnly;
+    uint   enableEdgeMark;
+    uint   shadingMode;      // 0=Toon, 1=Highlight
+    uint   useWBuffer;       // 0=Z-buffer, 1=W-buffer
+    uint   clearPolyID;
+    float  alphaTestRef;     // [0..1]
+    float  clearDepth;       // [0..1]
+    float  fogOffset;        // [0..1]
+    float  fogStep;          // step per entry in [0..1]
+    uint   fbWidth;
+    uint   fbHeight;
+    uint   texSmoothing;     // 0=nearest, 1=linear
+    uint   depthOffsetMode;  // 0=none, 1=-tol, 2=+tol
+    float4 fogColor;
+    float4 toonTable[32];
+    float4 edgeColor[8];
+    float  fogDensity[32];
+};
+
+struct Nds3DVOut {
+    float4 position [[position]];
+    float2 texCoord;
+    float4 color;
+    float  clipW;
+    uint   polyFlags [[flat]];
+};
+
+struct Nds3DFragOut {
+    float4 color    [[color(0)]];
+    float4 polyInfo [[color(1)]]; // r=polyID/63, g=isWireframe, b=enableFog, a=isOpaque?1:0.5
+    float  depthOut [[depth(any)]];
+};
+
+vertex Nds3DVOut nds3d_geometry_vertex(uint vid [[vertex_id]],
+                                       const device Nds3DVertex* verts [[buffer(0)]]) {
+    const Nds3DVertex v = verts[vid];
+    Nds3DVOut o;
+    // Map OpenGL-style clip Z [-w, +w] directly to Metal clip Z [0, +w] while
+    // keeping +Y upward (Metal renders +Y to top row y=0, matching DeSmuME top-down memory!).
+    o.position = float4(v.position.x, v.position.y, 0.5f * (v.position.z + v.position.w), v.position.w);
+    o.texCoord = v.texCoord * v.texInvSize;
+    o.color = v.color;
+    o.clipW = v.position.w;
+    o.polyFlags = v.polyFlags;
+    return o;
+}
+
+static inline float wrap_coord(float c, uint mode) {
+    if (mode == 0u) return clamp(c, 0.0f, 1.0f);
+    if (mode == 1u) return fract(c);
+    // Mirrored repeat
+    const float t = c * 0.5f;
+    const float f = fract(t) * 2.0f;
+    return (f > 1.0f) ? (2.0f - f) : f;
+}
+
+fragment Nds3DFragOut nds3d_geometry_fragment(Nds3DVOut in [[stage_in]],
+                                              texture2d<float, access::sample> tex [[texture(0)]],
+                                              constant Nds3DFrameUniforms& u [[buffer(0)]]) {
+    const uint polyID         = (in.polyFlags >> 0u) & 0x3Fu;
+    const uint polyMode       = (in.polyFlags >> 6u) & 0x03u;
+    const bool polyEnableTex  = ((in.polyFlags >> 8u) & 1u) != 0u;
+    const bool polyEnableFog  = ((in.polyFlags >> 9u) & 1u) != 0u;
+    const bool isWireframe    = ((in.polyFlags >> 10u) & 1u) != 0u;
+    const bool singleBitAlpha = ((in.polyFlags >> 12u) & 1u) != 0u;
+    const uint wrapS          = (in.polyFlags >> 15u) & 0x03u;
+    const uint wrapT          = (in.polyFlags >> 17u) & 0x03u;
+
+    float4 texColor = float4(1.0f);
+    if (u.enableTexturing != 0u && polyEnableTex) {
+        const float2 uv = float2(wrap_coord(in.texCoord.x, wrapS),
+                                 wrap_coord(in.texCoord.y, wrapT));
+        if (u.texSmoothing != 0u) {
+            constexpr sampler sLin(coord::normalized, address::clamp_to_edge, filter::linear);
+            texColor = tex.sample(sLin, uv);
+            if (singleBitAlpha) {
+                if (texColor.a < 0.5f) {
+                    texColor.a = 0.0f;
+                } else {
+                    texColor.rgb = texColor.rgb / max(texColor.a, 1e-4f);
+                    texColor.a = 1.0f;
+                }
+            }
+        } else {
+            constexpr sampler sNear(coord::normalized, address::clamp_to_edge, filter::nearest);
+            texColor = tex.sample(sNear, uv);
+        }
+    }
+
+    float4 outCol = texColor * in.color;
+    if (polyMode == 1u) {
+        // Decal mode
+        if (u.enableTexturing != 0u && polyEnableTex) {
+            outCol.rgb = mix(in.color.rgb, texColor.rgb, texColor.a);
+        } else {
+            outCol.rgb = in.color.rgb;
+        }
+        outCol.a = in.color.a;
+    } else if (polyMode == 2u) {
+        // Toon / Highlight shading
+        const uint toonIdx = clamp(uint(in.color.r * 31.0f + 0.5f), 0u, 31u);
+        const float3 toonCol = u.toonTable[toonIdx].rgb;
+        if (u.shadingMode != 0u) {
+            outCol.rgb = min(texColor.rgb * in.color.r + toonCol, float3(1.0f));
+        } else {
+            outCol.rgb = texColor.rgb * toonCol;
+        }
+    } else if (polyMode == 3u) {
+        // Shadow polygon
+        outCol = in.color;
+    }
+
+    if (outCol.a < 0.001f) {
+        discard_fragment();
+    }
+    if (u.enableAlphaTest != 0u && outCol.a <= u.alphaTestRef + 1e-4f) {
+        discard_fragment();
+    }
+
+    // DS 24-bit depth calculation (W-buffer or Z-buffer)
+    float d;
+    if (u.useWBuffer != 0u) {
+        d = clamp((4096.0f * max(in.clipW, 0.0f)) / 16777215.0f, 0.0f, 1.0f);
+    } else {
+        d = clamp((floor(clamp(in.position.z, 0.0f, 1.0f) * 4194303.0f) * 4.0f) / 16777215.0f, 0.0f, 1.0f);
+    }
+
+    Nds3DFragOut out;
+    out.color = clamp(outCol, 0.0f, 1.0f);
+    out.polyInfo = float4(float(polyID) / 63.0f,
+                          isWireframe ? 1.0f : 0.0f,
+                          polyEnableFog ? 1.0f : 0.0f,
+                          (outCol.a > 0.999f) ? 1.0f : 0.5f);
+    out.depthOut = d;
+    return out;
+}
+
+// ============================================================================
+// ClearImage Fullscreen Pass (writes rear-plane RGBA + Depth + PolyInfo)
+// ============================================================================
+
+struct Nds3DFullOut {
+    float4 pos [[position]];
+    float2 uv;
+};
+
+vertex Nds3DFullOut nds3d_fullscreen_vertex(uint vid [[vertex_id]]) {
+    Nds3DFullOut o;
+    const float2 p = float2((vid == 1u) ? 3.0f : -1.0f, (vid == 2u) ? 3.0f : -1.0f);
+    o.pos = float4(p, 0.0f, 1.0f);
+    o.uv = float2((p.x + 1.0f) * 0.5f, (1.0f - p.y) * 0.5f);
+    return o;
+}
+
+fragment Nds3DFragOut nds3d_clear_image_fragment(
+    Nds3DFullOut in [[stage_in]],
+    texture2d<float, access::sample> clearColorTex [[texture(0)]],
+    texture2d<float, access::sample> clearDepthTex [[texture(1)]],
+    texture2d<float, access::sample> clearFogTex   [[texture(2)]],
+    constant Nds3DFrameUniforms& u [[buffer(0)]]) {
+    constexpr sampler sNear(coord::normalized, address::clamp_to_edge, filter::nearest);
+    Nds3DFragOut out;
+    out.color = clearColorTex.sample(sNear, in.uv);
+    out.depthOut = clamp(clearDepthTex.sample(sNear, in.uv).r, 0.0f, 1.0f);
+    const float fogBit = clearFogTex.sample(sNear, in.uv).r;
+    out.polyInfo = float4(float(u.clearPolyID) / 63.0f, 0.0f, fogBit > 0.5f ? 1.0f : 0.0f, 1.0f);
+    return out;
+}
+
+// ============================================================================
+// Post-3D Compute Pass: Edge Marking + Distance Fog + Optional RGBA5551 Copy
+// (Runs directly on Apple Silicon TBDR output before DeSmuME 2D composition)
+// ============================================================================
+
+kernel void nds3d_post_edgemark_fog(
+    texture2d<float, access::read>  inColor    [[texture(0)]],
+    texture2d<float, access::read>  inPolyInfo [[texture(1)]],
+    texture2d<float, access::read>  inDepth    [[texture(2)]],
+    device uchar4*                  outColor8888 [[buffer(0)]],
+    device ushort*                  outColor5551 [[buffer(1)]],
+    constant Nds3DFrameUniforms&    u            [[buffer(2)]],
+    uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= u.fbWidth || gid.y >= u.fbHeight) return;
+
+    float4 col = inColor.read(gid);
+    const float4 info0 = inPolyInfo.read(gid);
+    const float d0 = inDepth.read(gid).r;
+
+    // 1. Hardware Edge Marking (Nintendo DS 4-neighbor PolyID & depth check)
+    if (u.enableEdgeMark != 0u && info0.g < 0.5f) {
+        const uint id0 = uint(info0.r * 63.0f + 0.5f);
+        const bool clearEdge = (id0 != u.clearPolyID) && (d0 < u.clearDepth);
+
+        bool mark = false;
+        uint markId = id0;
+
+        auto checkNeighbor = [&](int dx, int dy) {
+            if (mark) return;
+            const int nx = int(gid.x) + dx;
+            const int ny = int(gid.y) + dy;
+            if (nx < 0 || ny < 0 || nx >= int(u.fbWidth) || ny >= int(u.fbHeight)) {
+                if (clearEdge) {
+                    mark = true;
+                    markId = id0;
+                }
+                return;
+            }
+            const float4 ni = inPolyInfo.read(uint2(nx, ny));
+            if (ni.g >= 0.5f) return; // wireframe neighbor
+            const uint nid = uint(ni.r * 63.0f + 0.5f);
+            const float nd = inDepth.read(uint2(nx, ny)).r;
+            if (id0 != nid && d0 >= nd) {
+                mark = true;
+                markId = nid;
+            }
+        };
+
+        checkNeighbor( 1,  0);
+        checkNeighbor( 0,  1);
+        checkNeighbor(-1,  0);
+        checkNeighbor( 0, -1);
+
+        if (mark) {
+            const float4 ec = u.edgeColor[(markId >> 3u) & 7u];
+            col.rgb = mix(col.rgb, ec.rgb, 0.5f);
+        }
+    }
+
+    // 2. Hardware Distance Fog
+    if (u.enableFog != 0u && info0.b > 0.5f) {
+        float fogWeight = 0.0f;
+        if (d0 <= u.fogOffset) {
+            fogWeight = u.fogDensity[0];
+        } else if (u.fogStep <= 1e-7f) {
+            fogWeight = u.fogDensity[31];
+        } else {
+            const float fidx = (d0 - u.fogOffset) / u.fogStep;
+            if (fidx >= 31.0f) {
+                fogWeight = u.fogDensity[31];
+            } else if (fidx <= 0.0f) {
+                fogWeight = u.fogDensity[0];
+            } else {
+                const uint i0 = uint(floor(fidx));
+                const uint i1 = min(i0 + 1u, 31u);
+                fogWeight = mix(u.fogDensity[i0], u.fogDensity[i1], fract(fidx));
+            }
+        }
+        fogWeight = clamp(fogWeight, 0.0f, 1.0f);
+        if (u.enableFogAlphaOnly != 0u) {
+            col.a = mix(col.a, u.fogColor.a, fogWeight);
+        } else {
+            col = mix(col, u.fogColor, fogWeight);
+        }
+    }
+
+    // Write directly to shared UMA FragmentColor buffer (RGBA8888: r, g, b, a)
+    const uint idx = gid.y * u.fbWidth + gid.x;
+    const uint4 q = uint4(clamp(col, 0.0f, 1.0f) * 255.0f + 0.5f);
+    outColor8888[idx] = uchar4(q);
+
+    // Optional RGBA5551 output (bit 15 = alpha != 0) for direct 3D Display Capture
+    if (outColor5551 != nullptr) {
+        const ushort r5 = ushort(q.r >> 3u);
+        const ushort g5 = ushort(q.g >> 3u);
+        const ushort b5 = ushort(q.b >> 3u);
+        const ushort a1 = (q.a > 0u) ? 0x8000u : 0x0000u;
+        outColor5551[idx] = a1 | (b5 << 10u) | (g5 << 5u) | r5;
+    }
+}

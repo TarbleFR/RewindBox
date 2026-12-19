@@ -1,0 +1,395 @@
+// Copyright 2026 RewindBox
+// Licensed under GPLv3 or any later version.
+//
+// Precompiled Metal 3.0 presentation, post-processing (Nearest, Bilinear, DS LCD Grid,
+// Contrast Adaptive Sharpening, Color Grading), and Optical-Flow Motion Estimation
+// shaders for Apple MetalFX Frame Interpolation (MTL4FXFrameInterpolator / MTLFXFrameInterpolator).
+
+#include <metal_stdlib>
+using namespace metal;
+
+// ============================================================================
+// Dual-Screen Composition & Post-Processing
+// ============================================================================
+
+struct NdsPresentVertexIn {
+    float2 pos;
+    float2 uv;
+};
+
+struct NdsPresentUniforms {
+    float4 screenRect;      // (x, y, w, h) in NDC [-1..1]
+    float2 srcTexSize;      // (width, height) in texels
+    float2 dstPixelSize;    // (width, height) in destination pixels
+    uint   postFilter;      // 0=Nearest, 1=Bilinear, 2=LCD Grid, 3=CAS
+    float  sharpness;       // 0.0 .. 1.0
+    float  saturation;      // 0.0 .. 2.0
+    float  brightness;      // -0.5 .. 0.5
+    float  contrast;        // 0.5 .. 2.0
+    float  gamma;           // 0.5 .. 2.2
+    uint   isRgb555Input;   // 0=RGBA8/BGRA8, 1=convert from BGR555
+    uint   pad0;
+};
+
+struct NdsPresentOut {
+    float4 pos [[position]];
+    float2 uv;
+};
+
+vertex NdsPresentOut nds_present_vertex(uint vid [[vertex_id]],
+                                        constant NdsPresentUniforms& u [[buffer(0)]]) {
+    // Fullscreen quad strip (6 vertices -> 2 triangles) mapped into u.screenRect (x,y,w,h in NDC)
+    constexpr float2 kCorners[6] = {
+        float2(0.0f, 0.0f), float2(1.0f, 0.0f), float2(0.0f, 1.0f),
+        float2(1.0f, 0.0f), float2(1.0f, 1.0f), float2(0.0f, 1.0f),
+    };
+    const float2 c = kCorners[vid % 6u];
+    NdsPresentOut o;
+    o.pos = float4(u.screenRect.x + c.x * u.screenRect.z,
+                   u.screenRect.y + (1.0f - c.y) * u.screenRect.w,
+                   0.0f, 1.0f);
+    o.uv = c;
+    return o;
+}
+
+static inline half3 apply_color_grade(half3 col, constant NdsPresentUniforms& u) {
+    // Brightness & Contrast
+    col = (col - half3(0.5h)) * half(u.contrast) + half3(0.5h + u.brightness);
+    col = clamp(col, half3(0.0h), half3(1.0h));
+    // Saturation
+    if (abs(u.saturation - 1.0f) > 0.002f) {
+        const half luma = dot(col, half3(0.2126h, 0.7152h, 0.0722h));
+        col = clamp(mix(half3(luma), col, half(u.saturation)), half3(0.0h), half3(1.0h));
+    }
+    // Gamma
+    if (abs(u.gamma - 1.0f) > 0.002f) {
+        col = half3(pow(max(float3(col), float3(1e-5f)), float3(u.gamma)));
+    }
+    return clamp(col, half3(0.0h), half3(1.0h));
+}
+
+fragment half4 nds_present_fragment(NdsPresentOut in [[stage_in]],
+                                    texture2d<half, access::sample> tex [[texture(0)]],
+                                    constant NdsPresentUniforms& u [[buffer(0)]]) {
+    constexpr sampler sNearest(coord::normalized, address::clamp_to_edge, filter::nearest);
+    constexpr sampler sLinear(coord::normalized, address::clamp_to_edge, filter::linear);
+
+    half3 rgb;
+    if (u.postFilter == 0u) {
+        // Sharp pixel-accurate nearest
+        rgb = tex.sample(sNearest, in.uv).rgb;
+    } else if (u.postFilter == 1u) {
+        // Smooth bilinear
+        rgb = tex.sample(sLinear, in.uv).rgb;
+    } else if (u.postFilter == 2u) {
+        // Subtle Nintendo DS LCD pixel grid (scale-aware so high-res 3D stays clean)
+        rgb = tex.sample(sLinear, in.uv).rgb;
+        const float2 dsPx = in.uv * float2(256.0f, 192.0f);
+        const float2 f = fract(dsPx);
+        const float gridX = smoothstep(0.0f, 0.08f, f.x) * smoothstep(1.0f, 0.92f, f.x);
+        const float gridY = smoothstep(0.0f, 0.08f, f.y) * smoothstep(1.0f, 0.92f, f.y);
+        const float strength = clamp(u.sharpness, 0.0f, 1.0f) * 0.28f;
+        const float mask = mix(1.0f, 0.65f + 0.35f * (gridX * gridY), strength);
+        rgb *= half(mask);
+    } else {
+        // Contrast Adaptive Sharpening (CAS)
+        const float2 inv = 1.0f / max(u.srcTexSize, float2(1.0f));
+        const half3 c = tex.sample(sLinear, in.uv).rgb;
+        const half3 n = tex.sample(sLinear, in.uv + float2(0.0f, -inv.y)).rgb;
+        const half3 s = tex.sample(sLinear, in.uv + float2(0.0f,  inv.y)).rgb;
+        const half3 w = tex.sample(sLinear, in.uv + float2(-inv.x, 0.0f)).rgb;
+        const half3 e = tex.sample(sLinear, in.uv + float2( inv.x, 0.0f)).rgb;
+        const half3 mn = min(c, min(min(n, s), min(w, e)));
+        const half3 mx = max(c, max(max(n, s), max(w, e)));
+        const half3 amp = sqrt(clamp(min(mn, half3(1.0h) - mx) / max(mx, half3(1e-4h)), half3(0.0h), half3(1.0h)));
+        const half peak = mix(-0.125h, -0.22h, half(clamp(u.sharpness, 0.0f, 1.0f)));
+        const half3 wgt = amp * peak;
+        rgb = clamp((c + (n + s + w + e) * wgt) / (half3(1.0h) + 4.0h * wgt), half3(0.0h), half3(1.0h));
+    }
+
+    rgb = apply_color_grade(rgb, u);
+    return half4(rgb, 1.0h);
+}
+
+// ============================================================================
+// MetalFX Frame Interpolation — Optical Flow + Copy / Scene-Cut Fallback
+// (Proven Apple Silicon 1/4-res hierarchical block matcher feeding
+//  MTL4FXFrameInterpolator / MTLFXFrameInterpolator on iOS 26+)
+// ============================================================================
+
+struct NdsFGMatchParams {
+    uint2 cur_size;
+    uint2 block_grid;
+    uint2 pred_grid;
+    uint  pred_stride;
+    uint  pad0;
+};
+
+struct NdsFGCopyOut {
+    float4 pos [[position]];
+    float2 uv;
+};
+
+vertex NdsFGCopyOut nds_fg_copy_vertex(uint vid [[vertex_id]]) {
+    NdsFGCopyOut o;
+    float2 p = float2((vid == 1u) ? 3.0f : -1.0f, (vid == 2u) ? 3.0f : -1.0f);
+    o.pos = float4(p, 0.0f, 1.0f);
+    o.uv = float2((p.x + 1.0f) * 0.5f, (1.0f - p.y) * 0.5f);
+    return o;
+}
+
+fragment half4 nds_fg_copy_fragment(
+    NdsFGCopyOut in [[stage_in]],
+    texture2d<half, access::sample> primary_tex [[texture(0)]]) {
+    constexpr sampler pt(coord::normalized, address::clamp_to_edge, filter::nearest);
+    return primary_tex.sample(pt, in.uv);
+}
+
+fragment half4 nds_fg_copy_cut_fragment(
+    NdsFGCopyOut in [[stage_in]],
+    texture2d<half, access::sample> mid_tex [[texture(0)]],
+    texture2d<half, access::sample> native_tex [[texture(1)]],
+    constant uint* scene_cut [[buffer(0)]]) {
+    constexpr sampler pt(coord::normalized, address::clamp_to_edge, filter::nearest);
+    constexpr sampler lin(coord::normalized, address::clamp_to_edge, filter::linear);
+    if (scene_cut[0] != 0u) {
+        return native_tex.sample(pt, in.uv);
+    }
+    return mid_tex.sample(lin, in.uv);
+}
+
+// Single-pass 1/2 color + 1/4 and 1/16 luminance pyramid using hardware bilinear 2x2 taps.
+kernel void nds_fg_luma_pyramid(
+    texture2d<half, access::sample> src [[texture(0)]],
+    texture2d<half, access::write> dst4 [[texture(1)]],
+    texture2d<half, access::write> dst16 [[texture(2)]],
+    texture2d<half, access::write> dst_half [[texture(3)]],
+    uint2 gid [[thread_position_in_grid]],
+    uint2 tid [[thread_position_in_threadgroup]]) {
+    threadgroup half sh[16][16];
+    constexpr sampler lin(coord::pixel, address::clamp_to_edge, filter::linear);
+    const uint qw = dst4.get_width();
+    const uint qh = dst4.get_height();
+    const uint2 cg = min(gid, uint2(max(qw, 1u) - 1u, max(qh, 1u) - 1u));
+    const float2 base = float2(cg * 4u);
+    const half4 s00 = src.sample(lin, base + float2(1.0f, 1.0f));
+    const half4 s10 = src.sample(lin, base + float2(3.0f, 1.0f));
+    const half4 s01 = src.sample(lin, base + float2(1.0f, 3.0f));
+    const half4 s11 = src.sample(lin, base + float2(3.0f, 3.0f));
+    const uint hw = dst_half.get_width();
+    const uint hh = dst_half.get_height();
+    const uint2 hbase = gid * 2u;
+    if (hbase.x < hw && hbase.y < hh) {
+        dst_half.write(half4(s00.rgb, 1.0h), hbase);
+        if (hbase.x + 1u < hw) dst_half.write(half4(s10.rgb, 1.0h), hbase + uint2(1u, 0u));
+        if (hbase.y + 1u < hh) dst_half.write(half4(s01.rgb, 1.0h), hbase + uint2(0u, 1u));
+        if (hbase.x + 1u < hw && hbase.y + 1u < hh) dst_half.write(half4(s11.rgb, 1.0h), hbase + uint2(1u, 1u));
+    }
+    const half3 sum = s00.rgb + s10.rgb + s01.rgb + s11.rgb;
+    const half y = dot(sum, half3(0.07475h, 0.14675h, 0.0285h));
+    if (gid.x < qw && gid.y < qh) {
+        dst4.write(half4(y, 0.0h, 0.0h, 0.0h), gid);
+    }
+    sh[tid.y][tid.x] = y;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if ((tid.x & 3u) == 0u && (tid.y & 3u) == 0u) {
+        const uint2 g16 = gid >> 2u;
+        if (g16.x < dst16.get_width() && g16.y < dst16.get_height()) {
+            const half4 acc =
+                half4(sh[tid.y][tid.x], sh[tid.y][tid.x + 1], sh[tid.y][tid.x + 2], sh[tid.y][tid.x + 3]) +
+                half4(sh[tid.y + 1][tid.x], sh[tid.y + 1][tid.x + 1], sh[tid.y + 1][tid.x + 2], sh[tid.y + 1][tid.x + 3]) +
+                half4(sh[tid.y + 2][tid.x], sh[tid.y + 2][tid.x + 1], sh[tid.y + 2][tid.x + 2], sh[tid.y + 2][tid.x + 3]) +
+                half4(sh[tid.y + 3][tid.x], sh[tid.y + 3][tid.x + 1], sh[tid.y + 3][tid.x + 2], sh[tid.y + 3][tid.x + 3]);
+            const half y16 = (acc.x + acc.y + acc.z + acc.w) * 0.0625h;
+            dst16.write(half4(y16, 0.0h, 0.0h, 0.0h), g16);
+        }
+    }
+}
+
+// Coarse 8x8 block matcher at 1/16 res: 16x16 threads search [-8, +7].
+kernel void nds_fg_block_match_coarse(
+    texture2d<half, access::read> cur [[texture(0)]],
+    texture2d<half, access::read> prev [[texture(1)]],
+    constant NdsFGMatchParams& p [[buffer(0)]],
+    device float2* out_mv [[buffer(1)]],
+    uint2 b [[threadgroup_position_in_grid]],
+    uint2 t [[thread_position_in_threadgroup]],
+    uint li [[thread_index_in_threadgroup]],
+    uint sl [[thread_index_in_simdgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]],
+    uint sg_count [[simdgroups_per_threadgroup]]) {
+    if (b.x >= p.block_grid.x || b.y >= p.block_grid.y) return;
+
+    threadgroup half blk[64];
+    threadgroup half win[24 * 24];
+    threadgroup uint sg_best[16];
+    threadgroup float sg_zsad[16];
+
+    const int W = int(p.cur_size.x);
+    const int H = int(p.cur_size.y);
+    const int2 orig = int2(b) * 8;
+
+    float zdiff = 0.0f;
+    if (li < 64u) {
+        const int2 cpos = clamp(orig + int2(int(li & 7u), int(li >> 3u)), int2(0), int2(W - 1, H - 1));
+        const half cval = cur.read(uint2(cpos)).r;
+        blk[li] = cval;
+        zdiff = float(abs(cval - prev.read(uint2(cpos)).r));
+    }
+    const float z_sg = simd_sum(zdiff);
+    if (sl == 0u) sg_zsad[sg] = z_sg;
+
+    for (uint k = li; k < 576u; k += 256u) {
+        const int wy = int(k / 24u);
+        const int wx = int(k - uint(wy) * 24u);
+        const int2 qpos = clamp(orig + int2(wx - 8, wy - 8), int2(0), int2(W - 1, H - 1));
+        win[k] = prev.read(uint2(qpos)).r;
+    }
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    half4 acc = half4(0.0h);
+    const int base = int(t.y) * 24 + int(t.x);
+    for (int y = 0; y < 8; ++y) {
+        const int bi = y * 8;
+        const int wi = base + y * 24;
+        acc += abs(half4(blk[bi], blk[bi + 1], blk[bi + 2], blk[bi + 3]) -
+                   half4(win[wi], win[wi + 1], win[wi + 2], win[wi + 3])) +
+               abs(half4(blk[bi + 4], blk[bi + 5], blk[bi + 6], blk[bi + 7]) -
+                   half4(win[wi + 4], win[wi + 5], win[wi + 6], win[wi + 7]));
+    }
+    const float sad = float(acc.x + acc.y + acc.z + acc.w);
+    uint key = (as_type<uint>(sad) & ~0x3FFu) | (t.y << 5u) | t.x;
+    key = simd_min(key);
+    if (sl == 0u) sg_best[sg] = key;
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (sg == 0u) {
+        const uint k2 = simd_min(sl < sg_count ? sg_best[sl] : 0xFFFFFFFFu);
+        const float zsad = simd_sum(sl < sg_count ? sg_zsad[sl] : 0.0f);
+        if (sl == 0u) {
+            const int dx = int(k2 & 31u) - 8;
+            const int dy = int((k2 >> 5u) & 31u) - 8;
+            const float best = as_type<float>(k2 & ~0x3FFu);
+            int2 vec = int2(dx, dy);
+            if (zsad <= best * 1.04f + 0.08f) {
+                vec = int2(0);
+            }
+            out_mv[b.y * p.block_grid.x + b.x] = float2(vec);
+        }
+    }
+}
+
+// Fine 8x8 block matcher at 1/4 res: 8x8 threads refine [-4, +3] around coarse prediction.
+kernel void nds_fg_block_match_fine(
+    texture2d<half, access::read> cur [[texture(0)]],
+    texture2d<half, access::read> prev [[texture(1)]],
+    constant NdsFGMatchParams& p [[buffer(0)]],
+    device const float2* pred [[buffer(1)]],
+    device float2* out_mv [[buffer(2)]],
+    device atomic_uint* cut_blocks [[buffer(3)]],
+    uint2 b [[threadgroup_position_in_grid]],
+    uint2 t [[thread_position_in_threadgroup]],
+    uint li [[thread_index_in_threadgroup]],
+    uint sl [[thread_index_in_simdgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]],
+    uint sg_count [[simdgroups_per_threadgroup]]) {
+    if (b.x >= p.block_grid.x || b.y >= p.block_grid.y) return;
+
+    threadgroup half blk[64];
+    threadgroup half win[16 * 16];
+    threadgroup uint sg_best[4];
+    threadgroup float sg_zsad[4];
+
+    const int W = int(p.cur_size.x);
+    const int H = int(p.cur_size.y);
+    const int2 orig = int2(b) * 8;
+    int2 pred_off = int2(0);
+    if (p.pred_grid.x > 0u && p.pred_grid.y > 0u) {
+        const uint2 pb = min(b / max(p.pred_stride, 1u), p.pred_grid - 1u);
+        pred_off = int2(round(pred[pb.y * p.pred_grid.x + pb.x] * 4.0f));
+    }
+
+    const int2 cpos = clamp(orig + int2(int(li & 7u), int(li >> 3u)), int2(0), int2(W - 1, H - 1));
+    const half cval = cur.read(uint2(cpos)).r;
+    blk[li] = cval;
+    const float z_sg = simd_sum(float(abs(cval - prev.read(uint2(cpos)).r)));
+    if (sl == 0u) sg_zsad[sg] = z_sg;
+
+    for (uint k = li; k < 256u; k += 64u) {
+        const int wx = int(k & 15u);
+        const int wy = int(k >> 4u);
+        const int2 qpos = clamp(orig + pred_off + int2(wx - 4, wy - 4), int2(0), int2(W - 1, H - 1));
+        win[k] = prev.read(uint2(qpos)).r;
+    }
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    half4 acc = half4(0.0h);
+    const int base = int(t.y) * 16 + int(t.x);
+    for (int y = 0; y < 8; ++y) {
+        const int bi = y * 8;
+        const int wi = base + y * 16;
+        acc += abs(half4(blk[bi], blk[bi + 1], blk[bi + 2], blk[bi + 3]) -
+                   half4(win[wi], win[wi + 1], win[wi + 2], win[wi + 3])) +
+               abs(half4(blk[bi + 4], blk[bi + 5], blk[bi + 6], blk[bi + 7]) -
+                   half4(win[wi + 4], win[wi + 5], win[wi + 6], win[wi + 7]));
+    }
+    const float sad = float(acc.x + acc.y + acc.z + acc.w);
+    uint key = (as_type<uint>(sad) & ~0x3FFu) | (t.y << 5u) | t.x;
+    key = simd_min(key);
+    if (sl == 0u) sg_best[sg] = key;
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (sg == 0u) {
+        const uint k2 = simd_min(sl < sg_count ? sg_best[sl] : 0xFFFFFFFFu);
+        const float zsad = simd_sum(sl < sg_count ? sg_zsad[sl] : 0.0f);
+        if (sl == 0u) {
+            const int dx = int(k2 & 31u) - 4;
+            const int dy = int((k2 >> 5u) & 31u) - 4;
+            float best = as_type<float>(k2 & ~0x3FFu);
+            int2 vec = pred_off + int2(dx, dy);
+            if (zsad <= best * 1.04f + 0.08f) {
+                vec = int2(0);
+                best = zsad;
+            }
+            out_mv[b.y * p.block_grid.x + b.x] = float2(vec);
+            if ((best * (1.0f / 64.0f)) > 0.16f) {
+                atomic_fetch_add_explicit(cut_blocks, 1u, memory_order_relaxed);
+            }
+        }
+    }
+}
+
+// Bilinearly writes block motion vectors to 1/4-res RG16Float motionTexture and sets scene_cut flag.
+kernel void nds_fg_upsample_mv(
+    device const float2* fine_mv [[buffer(0)]],
+    device const uint* cut_blocks [[buffer(1)]],
+    device uint* scene_cut [[buffer(2)]],
+    constant uint4& dims [[buffer(3)]],
+    texture2d<half, access::write> mv_tex [[texture(0)]],
+    texture2d<half, access::read> cur_luma4 [[texture(1)]],
+    texture2d<half, access::read> prev_luma4 [[texture(2)]],
+    uint2 gid [[thread_position_in_grid]]) {
+    const uint mw = dims.x, mh = dims.y, bx = dims.z, by = dims.w;
+    if (gid.x == 0u && gid.y == 0u) {
+        const uint total = max(bx * by, 1u);
+        scene_cut[0] = (cut_blocks[0] * 100u >= total * 45u) ? 1u : 0u;
+    }
+    if (gid.x >= mw || gid.y >= mh) return;
+    const float2 fpos = (float2(gid) + 0.5f) * 0.125f - 0.5f;
+    const int2 p0 = clamp(int2(floor(fpos)), int2(0), int2(int(bx) - 1, int(by) - 1));
+    const int2 p1 = min(p0 + 1, int2(int(bx) - 1, int(by) - 1));
+    const float2 frac = clamp(fpos - float2(p0), 0.0f, 1.0f);
+    const float2 v00 = fine_mv[p0.y * int(bx) + p0.x];
+    const float2 v10 = fine_mv[p0.y * int(bx) + p1.x];
+    const float2 v01 = fine_mv[p1.y * int(bx) + p0.x];
+    const float2 v11 = fine_mv[p1.y * int(bx) + p1.x];
+    float2 mv = mix(mix(v00, v10, frac.x), mix(v01, v11, frac.x), frac.y);
+    if (abs(cur_luma4.read(gid).r - prev_luma4.read(gid).r) < 0.006h) {
+        mv = float2(0.0f);
+    }
+    mv_tex.write(half4(half(mv.x), half(mv.y), 0.0h, 0.0h), gid);
+}

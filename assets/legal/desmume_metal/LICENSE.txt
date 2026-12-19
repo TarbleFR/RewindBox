@@ -1,0 +1,52 @@
+DeSmuME Metal 4 Native Core for RewindBox (Nintendo DS)
+=======================================================
+
+Upstream emulation core:
+  DeSmuME (libretro fork) commit 95b4d798731caa809125b6c3c11d17cc332ff6ef
+  Upstream repository: https://github.com/libretro/desmume
+  AArch64 JIT sources (utils/arm_jit/arm_jit_arm.cpp, emit_core.cpp, arm64_emit.cpp):
+    https://github.com/TASEmulators/desmume commit b549f71b83287f265b6d74b9e77ef5d98a617190
+  RewindBox AArch64 64 MiB W^X JIT / Cached Interpreter / perf patch:
+    native/desmume/arm64-jit-abi.patch
+
+RewindBox standalone native Apple Metal 4 GPU 3D renderer (automatic Metal 3
+fallback on iOS 18-25), MetalFX Spatial upscaling, MetalFX Frame Interpolation
+(iOS 26+), dual-screen presentation pipeline, CoreAudio sink, and iOS bridge:
+  https://github.com/TarbleFR/RewindBox (branch Claude)
+  Paths: native/desmume_metal, build-utils/desmume_metal, packages/desmume_metal_internal_bridge
+
+Combined Work License: GNU General Public License v3.0 or later (GPL-3.0-or-later)
+
+Copyright (C) 2006-2026 DeSmuME Team & libretro/desmume contributors
+Copyright (C) 2026 RewindBox / TarbleFR contributors
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along with
+RewindBox (LICENSE.md / assets/legal/NeoStation-GPL-3.0.txt). If not, see
+<https://www.gnu.org/licenses/>.
+
+Component Licenses
+------------------
+1. DeSmuME & AArch64 JIT (TASEmulators/desmume) — GPL-2.0-or-later
+   https://github.com/libretro/desmume
+   https://github.com/TASEmulators/desmume
+2. arm_jit.h (DeSmuME JIT interface) — GPL-3.0-or-later
+3. DesmumeMetalCoreABI.h — MIT License (RewindBox)
+
+Apple System Frameworks Only
+----------------------------
+DesmumeMetalCore.framework links exclusively against Apple iOS system frameworks
+(AudioToolbox, AVFAudio, AVFoundation, CoreAudio, CoreFoundation, CoreGraphics,
+Foundation, Metal, weak MetalFX, QuartzCore, UIKit).
+The iOS host bridge (desmume_metal_internal_bridge) additionally links Apple
+system frameworks (CoreHaptics, GameController, Security).
+Zero OpenGL, zero Vulkan, zero MoltenVK, and zero Libretro runtime dependencies
+are linked or bundled.

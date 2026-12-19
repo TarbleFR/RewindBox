@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:armsx2_internal_bridge/armsx2_internal_bridge.dart';
 import 'package:azahar_metal_internal_bridge/azahar_metal_internal_bridge.dart';
 import 'package:beetle_metal_internal_bridge/beetle_metal_internal_bridge.dart';
+import 'package:desmume_metal_internal_bridge/desmume_metal_internal_bridge.dart';
 import 'package:libretro_internal_bridge/libretro_internal_bridge.dart';
 import 'package:xenia_internal_bridge/xenia_internal_bridge.dart';
 import 'package:neostation/services/s2arm_internal_service.dart';
@@ -85,6 +86,7 @@ class GameLaunchManager extends ChangeNotifier with WidgetsBindingObserver {
     'ios_libretro_internal',
     'ios_azahar_metal_internal',
     'ios_beetle_metal_internal',
+    'ios_desmume_metal_internal',
   };
   String? _activeEmulatorExe;
   int _sessionGeneration = 0;
@@ -428,6 +430,23 @@ class GameLaunchManager extends ChangeNotifier with WidgetsBindingObserver {
           });
       _startDesktopPolling(emulatorExe, generation);
       _log.i('[GameLaunchManager] Beetle Metal uses native session-end monitoring.');
+      return;
+    }
+
+    if (Platform.isIOS && emulatorExe == 'ios_desmume_metal_internal') {
+      _embeddedSessionSubscription = DesmumeMetalInternalBridge.sessionEvents
+          .where((event) => event['event'] == 'sessionEnded' || event['event'] == 'ended')
+          .listen((event) {
+            if (current()) {
+              _log.i(
+                '[GameLaunchManager] DeSmuME Metal 4 native session ended: '
+                '${event['reason'] ?? 'user'}',
+              );
+              _triggerClose();
+            }
+          });
+      _startDesktopPolling(emulatorExe, generation);
+      _log.i('[GameLaunchManager] DeSmuME Metal 4 uses native session-end monitoring.');
       return;
     }
 

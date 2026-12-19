@@ -1,0 +1,1349 @@
+// Copyright 2026 RewindBox
+// Licensed under GPLv3 or any later version.
+//
+// Standalone iOS arm64 Native Apple Metal 4 Nintendo DS Engine (`DesmumeMetalCore.framework`).
+// Exposes ONLY `_NeoDesmumeMetal_GetAPI` (DesmumeMetalCoreABI.h).
+// Strictly zero OpenGL, zero Vulkan, zero MoltenVK, zero Libretro runtime dependency.
+//
+// Features:
+//   - Native Apple Metal 4 Hardware 3D renderer (`gpu3DMetal`) with Metal 3 fallback on iOS 18..25
+//   - Selectable Software Reference (`gpu3DRasterize`) for A/B visual verification
+//   - Genuine Apple MetalFX Spatial Upscaling (`MTL4FXSpatialScaler` / `MTLFXSpatialScaler`)
+//   - Genuine Apple MetalFX Frame Interpolation (`MTL4FXFrameInterpolator` / `MTLFXFrameInterpolator`, iOS 26+)
+//   - Dual-mapped 64 MiB W^X AArch64 JIT (`jit_exact`) + Cached Interpreter + Interpreter fallback
+//   - Lock-free CoreAudio RemoteIO 44.1 kHz stereo S16 sink
+//   - Shared canonical DS saves (.dsv/.sav), savestates, and BIOS paths with DeSmuME Libretro backup
+
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
+#import <UIKit/UIKit.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <dlfcn.h>
+#include <memory>
+#include <mutex>
+#include <pthread.h>
+#include <pthread/qos.h>
+#include <string>
+#include <sys/time.h>
+#include <thread>
+#include <vector>
+
+#include "DesmumeMetalCoreABI.h"
+#include "audio/core_audio_sink.h"
+#include "presentation/mtl_presentation.h"
+#include "rhi_metal/metal_render_3d.h"
+#include "rhi_metal/mtl4_context.h"
+
+// DeSmuME C++ core headers
+#include <libretro.h>
+#include "GPU.h"
+#include "MMU.h"
+#include "NDSSystem.h"
+#include "SPU.h"
+#include "cheatSystem.h"
+#include "common.h"
+#include "debug.h"
+#include "emufile.h"
+#include "firmware.h"
+#include "path.h"
+#include "rasterize.h"
+#include "render3D.h"
+#include "saves.h"
+
+#if defined(HAVE_JIT) && defined(REWINDBOX_LIBRETRO_JIT)
+#include "arm_jit.h"
+#endif
+
+#ifdef REWINDBOX_PERF
+#include "utils/rb_perf.h"
+#endif
+
+#ifndef NEO_DESMUME_METAL_SOURCE_REVISION
+#define NEO_DESMUME_METAL_SOURCE_REVISION "95b4d798731caa809125b6c3c11d17cc332ff6ef"
+#endif
+
+// ============================================================================
+// UIView backed by CAMetalLayer (owned by Core until release_render_view)
+// ============================================================================
+
+@interface DesmumeMetalCoreRenderView : UIView
+@property(nonatomic, copy) void (^onResize)(uint32_t width, uint32_t height, BOOL isPortrait);
+@end
+
+@implementation DesmumeMetalCoreRenderView
+
++ (Class)layerClass {
+    return [CAMetalLayer class];
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.opaque = YES;
+        self.backgroundColor = [UIColor blackColor];
+        self.contentScaleFactor = [UIScreen mainScreen].nativeScale;
+        self.autoresizingMask =
+            UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        CAMetalLayer* ml = (CAMetalLayer*)self.layer;
+        ml.contentsScale = self.contentScaleFactor;
+        ml.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        ml.framebufferOnly = YES;
+    }
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    const CGFloat scale =
+        self.window ? self.window.screen.nativeScale : [UIScreen mainScreen].nativeScale;
+    self.contentScaleFactor = scale;
+    CAMetalLayer* ml = (CAMetalLayer*)self.layer;
+    ml.contentsScale = scale;
+    const uint32_t w = static_cast<uint32_t>(std::max(1.0, self.bounds.size.width * scale));
+    const uint32_t h = static_cast<uint32_t>(std::max(1.0, self.bounds.size.height * scale));
+    ml.drawableSize = CGSizeMake(w, h);
+    if (self.onResize) {
+        self.onResize(w, h, h > w);
+    }
+}
+
+@end
+
+// ============================================================================
+// DeSmuME Frontend Extern Globals (Zero Libretro Runtime Dependency)
+// ============================================================================
+
+volatile bool execute = false;
+retro_log_printf_t log_cb = nullptr;
+retro_environment_t environ_cb = nullptr;
+#ifdef REWINDBOX_PERF
+RbPerf rb_perf = {};
+#endif
+
+#define GPU3D_NULL           0
+#define GPU3D_SOFTRASTERIZER 1
+#define GPU3D_METAL          2
+
+GPU3DInterface* core3DList[] = {
+    &gpu3DNull,
+    &gpu3DRasterize,
+    &gpu3DMetal,
+    nullptr
+};
+
+extern CHEATS* cheats;
+
+namespace {
+
+// ============================================================================
+// Core Instance State
+// ============================================================================
+
+static constexpr double kNdsNativeFps = 59.8261;
+static constexpr size_t kAudioBatchCapacity = 2048;
+
+struct NeoDesmumeMetalInstance {
+    DesmumeMetalCoreRenderView* renderView = nil;
+    DesmumeMetal::MetalRuntime runtime;
+    id<MTLLibrary> shaderLibrary = nil;
+    id<MTLBinaryArchive> binaryArchive = nil;
+    std::string archivePath;
+    std::unique_ptr<DesmumeMetal::MetalPresenter> presenter;
+    DesmumeMetal::CoreAudioSink audioSink;
+
+    std::string romPath;
+    std::string systemDir;
+    std::string savesDir;
+    std::string statesDir;
+    std::string cacheDir;
+    std::string logPath;
+    std::string sessionId;
+    std::string nickname;
+
+    std::mutex logMutex;
+    FILE* logFile = nullptr;
+
+    std::mutex configMutex;
+    NeoDesmumeMetalGraphicsConfig graphics{};
+    std::atomic<bool> graphicsDirty{false};
+    std::atomic<uint32_t> activeScale{4};
+    std::atomic<uint32_t> activeRenderer{NEO_NDS_RENDERER_METAL_HW};
+
+    // Emulation thread lifecycle
+    std::thread emuThread;
+    std::atomic<bool> running{false};
+    std::atomic<bool> stopRequested{false};
+    std::atomic<bool> paused{false};
+    std::mutex coreMutex;
+    std::mutex pauseMutex;
+    std::condition_variable pauseCv;
+
+    // Input state
+    std::atomic<uint32_t> buttons{0};
+    std::atomic<uint16_t> touchX{0};
+    std::atomic<uint16_t> touchY{0};
+    std::atomic<bool> touchDown{false};
+    std::atomic<bool> lidClosed{false};
+    std::atomic<bool> micPressed{false};
+
+    // Audio accumulation buffer (SPU emits ~2.8 stereo samples per scanline -> flush once/frame)
+    int16_t audioBatch[kAudioBatchCapacity * 2] = {0};
+    size_t audioBatchFrames = 0;
+
+    // Telemetry
+    std::mutex statsMutex;
+    double nativeFps = 0.0;
+    double presentedFps = 0.0;
+    double duplicatedFps = 0.0;
+    double interpolatedFps = 0.0;
+    double cpuFrameMs = 0.0;
+    double gpuFrameMs = 0.0;
+    double p95FrameMs = 0.0;
+    uint32_t outputW = 0;
+    uint32_t outputH = 0;
+    bool metalfxSpatialActive = false;
+    bool fiActive = false;
+    char fiStatus[64] = "off";
+    std::atomic<uint32_t> totalFrames{0};
+    std::vector<double> frameMsWindow;
+
+    bool ndsInited = false;
+    bool romLoaded = false;
+    uint32_t jitMode = 0; // 0=interpreter, 1=cached, 2=jit_arm64
+    std::string cpuEngineTag = "interpreter";
+    std::string gpuDeviceName;
+};
+
+static NeoDesmumeMetalInstance* gActive = nullptr;
+static NeoDesmumeMetalJitV1 gHostJit{};
+static std::atomic<bool> gJitInstalled{false};
+
+static void FormatUtcIso(char* buf, size_t cap) {
+    if (!buf || cap == 0) return;
+    struct timeval tv{};
+    gettimeofday(&tv, nullptr);
+    struct tm tmUtc{};
+    gmtime_r(&tv.tv_sec, &tmUtc);
+    std::snprintf(buf, cap, "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ",
+                  tmUtc.tm_year + 1900, tmUtc.tm_mon + 1, tmUtc.tm_mday,
+                  tmUtc.tm_hour, tmUtc.tm_min, tmUtc.tm_sec,
+                  int(tv.tv_usec / 1000));
+}
+
+static void WriteSessionLog(NeoDesmumeMetalInstance* inst, const char* fmt, ...) {
+    if (!inst || !fmt) return;
+    std::lock_guard<std::mutex> lk(inst->logMutex);
+    if (!inst->logFile) return;
+    char isoBuf[40];
+    FormatUtcIso(isoBuf, sizeof(isoBuf));
+    std::fprintf(inst->logFile, "%s [session=%s] ",
+                 isoBuf, inst->sessionId.empty() ? "dm0" : inst->sessionId.c_str());
+    va_list args;
+    va_start(args, fmt);
+    std::vfprintf(inst->logFile, fmt, args);
+    va_end(args);
+    std::fputc('\n', inst->logFile);
+    std::fflush(inst->logFile);
+}
+
+static void CopyErr(char* errBuf, size_t errCap, const char* msg) {
+    if (!errBuf || errCap == 0) return;
+    std::snprintf(errBuf, errCap, "%s", msg ? msg : "");
+}
+
+// ============================================================================
+// Path / Log Shims for DeSmuME's path.cpp (no Libretro runtime involved)
+// ============================================================================
+
+static void HostLogCallback(enum retro_log_level level, const char* fmt, ...) {
+    if (!gActive || !fmt) return;
+    char msg[1024];
+    va_list args;
+    va_start(args, fmt);
+    std::vsnprintf(msg, sizeof(msg), fmt, args);
+    va_end(args);
+    size_t len = std::strlen(msg);
+    while (len > 0 && (msg[len - 1] == '\n' || msg[len - 1] == '\r')) {
+        msg[--len] = '\0';
+    }
+    if (len > 0) {
+        WriteSessionLog(gActive, "[core/%d] %s", int(level), msg);
+    }
+}
+
+static bool HostEnvironCallback(unsigned cmd, void* data) {
+    if (!gActive || !data) return false;
+    if (cmd == RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY) {
+        *static_cast<const char**>(data) =
+            gActive->savesDir.empty() ? nullptr : gActive->savesDir.c_str();
+        return !gActive->savesDir.empty();
+    }
+    if (cmd == RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY) {
+        *static_cast<const char**>(data) =
+            gActive->systemDir.empty() ? nullptr : gActive->systemDir.c_str();
+        return !gActive->systemDir.empty();
+    }
+    return false;
+}
+
+// ============================================================================
+// DeSmuME Message Box & CoreAudio SoundInterface
+// ============================================================================
+
+static void DmMsgInfo(const char* fmt, ...) {
+    if (!gActive || !fmt) return;
+    char buf[512];
+    va_list a;
+    va_start(a, fmt);
+    std::vsnprintf(buf, sizeof(buf), fmt, a);
+    va_end(a);
+    WriteSessionLog(gActive, "[info] %s", buf);
+}
+
+static bool DmMsgConfirm(const char* fmt, ...) {
+    if (!gActive || !fmt) return true;
+    char buf[512];
+    va_list a;
+    va_start(a, fmt);
+    std::vsnprintf(buf, sizeof(buf), fmt, a);
+    va_end(a);
+    WriteSessionLog(gActive, "[confirm] %s", buf);
+    return true;
+}
+
+static void DmMsgError(const char* fmt, ...) {
+    if (!gActive || !fmt) return;
+    char buf[512];
+    va_list a;
+    va_start(a, fmt);
+    std::vsnprintf(buf, sizeof(buf), fmt, a);
+    va_end(a);
+    WriteSessionLog(gActive, "[error] %s", buf);
+}
+
+static void DmMsgWarn(const char* fmt, ...) {
+    if (!gActive || !fmt) return;
+    char buf[512];
+    va_list a;
+    va_start(a, fmt);
+    std::vsnprintf(buf, sizeof(buf), fmt, a);
+    va_end(a);
+    WriteSessionLog(gActive, "[warn] %s", buf);
+}
+
+static msgBoxInterface gMsgBoxWnd = {
+    DmMsgInfo,
+    DmMsgConfirm,
+    DmMsgError,
+    DmMsgWarn,
+};
+
+static void FlushCoreAudioBatch() {
+    if (!gActive || gActive->audioBatchFrames == 0) return;
+    gActive->audioSink.PushStereoFrames(gActive->audioBatch, gActive->audioBatchFrames);
+    gActive->audioBatchFrames = 0;
+}
+
+static int SndMetalInit(int /*buffersize*/) {
+    if (gActive) gActive->audioBatchFrames = 0;
+    return 0;
+}
+static void SndMetalDeInit() {
+    if (gActive) gActive->audioBatchFrames = 0;
+}
+static u32 SndMetalGetAudioSpace() { return 0; }
+static void SndMetalMuteAudio() {}
+static void SndMetalUnMuteAudio() {}
+static void SndMetalSetVolume(int /*volume*/) {}
+static void SndMetalUpdateAudio(s16* /*buffer*/, u32 /*num_samples*/) {}
+static void SndMetalClearBuffer() {
+    if (gActive) {
+        gActive->audioBatchFrames = 0;
+        gActive->audioSink.ClearBuffer();
+    }
+}
+static void SndMetalFetchSamples(s16* sampleBuffer, size_t sampleCount,
+                                 ESynchMode /*synchMode*/,
+                                 ISynchronizingAudioBuffer* /*theSynchronizer*/) {
+    if (!gActive || !sampleBuffer || sampleCount == 0) return;
+    if (sampleCount > kAudioBatchCapacity) {
+        FlushCoreAudioBatch();
+        gActive->audioSink.PushStereoFrames(sampleBuffer, sampleCount);
+        return;
+    }
+    if (gActive->audioBatchFrames + sampleCount > kAudioBatchCapacity) {
+        FlushCoreAudioBatch();
+    }
+    std::memcpy(gActive->audioBatch + gActive->audioBatchFrames * 2u,
+                sampleBuffer, sampleCount * 2u * sizeof(int16_t));
+    gActive->audioBatchFrames += sampleCount;
+}
+
+static SoundInterface_struct gSndCoreAudio = {
+    0,
+    "Apple CoreAudio RemoteIO",
+    SndMetalInit,
+    SndMetalDeInit,
+    SndMetalUpdateAudio,
+    SndMetalGetAudioSpace,
+    SndMetalMuteAudio,
+    SndMetalUnMuteAudio,
+    SndMetalSetVolume,
+    SndMetalClearBuffer,
+    SndMetalFetchSamples,
+    nullptr
+};
+
+// ============================================================================
+// Shader Library Loader (bundled default.metallib inside DesmumeMetalCore.framework)
+// ============================================================================
+
+static id<MTLLibrary> LoadBundledMetallib(id<MTLDevice> dev, std::string& outErr) {
+    if (!dev) {
+        outErr = "No Metal device available";
+        return nil;
+    }
+    Dl_info info{};
+    if (dladdr(reinterpret_cast<const void*>(&LoadBundledMetallib), &info) == 0 || !info.dli_fname) {
+        outErr = "Unable to locate DesmumeMetalCore.framework bundle path";
+        return nil;
+    }
+    NSString* binPath = [NSString stringWithUTF8String:info.dli_fname];
+    NSString* fwDir = [binPath stringByDeletingLastPathComponent];
+    NSString* mlPath = [fwDir stringByAppendingPathComponent:@"default.metallib"];
+    NSURL* url = [NSURL fileURLWithPath:mlPath];
+    NSError* err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithURL:url error:&err];
+    if (!lib) {
+        outErr = err ? std::string(err.localizedDescription.UTF8String) : "Failed to load default.metallib";
+    }
+    return lib;
+}
+
+static id<MTLBinaryArchive> OpenBinaryArchive(id<MTLDevice> dev, const std::string& cacheDir,
+                                              std::string& outPath) {
+    if (!dev || cacheDir.empty()) return nil;
+    NSString* dir = [NSString stringWithUTF8String:cacheDir.c_str()];
+    [NSFileManager.defaultManager createDirectoryAtPath:dir
+                            withIntermediateDirectories:YES
+                                             attributes:nil
+                                                  error:nil];
+    NSString* path = [dir stringByAppendingPathComponent:@"desmume_metal_pso.metallib"];
+    outPath = path.UTF8String;
+    MTLBinaryArchiveDescriptor* desc = [MTLBinaryArchiveDescriptor new];
+    if ([NSFileManager.defaultManager isReadableFileAtPath:path]) {
+        desc.url = [NSURL fileURLWithPath:path];
+    }
+    NSError* err = nil;
+    id<MTLBinaryArchive> arch = [dev newBinaryArchiveWithDescriptor:desc error:&err];
+    if (!arch && desc.url != nil) {
+        desc.url = nil;
+        arch = [dev newBinaryArchiveWithDescriptor:desc error:&err];
+    }
+    return arch;
+}
+
+static void SaveBinaryArchive(NeoDesmumeMetalInstance* inst) {
+    if (!inst || !inst->binaryArchive || inst->archivePath.empty()) return;
+    NSURL* url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:inst->archivePath.c_str()]];
+    NSError* err = nil;
+    [inst->binaryArchive serializeToURL:url error:&err];
+}
+
+// ============================================================================
+// Apply Live Graphics & 3D Renderer Settings
+// ============================================================================
+
+static void ApplyCoreSettingsLocked(NeoDesmumeMetalInstance* inst, bool forceInitial) {
+    NeoDesmumeMetalGraphicsConfig cfg{};
+    {
+        std::lock_guard<std::mutex> lk(inst->configMutex);
+        cfg = inst->graphics;
+    }
+
+    const uint32_t scale = std::clamp<uint32_t>(cfg.resolutionScale, 1u, 10u);
+    const uint32_t rendererMode = (cfg.rendererMode == NEO_NDS_RENDERER_SOFTWARE_REF)
+                                      ? NEO_NDS_RENDERER_SOFTWARE_REF
+                                      : NEO_NDS_RENDERER_METAL_HW;
+
+    DesmumeMetal::Metal3DSettings m3d{};
+    m3d.textureSmoothing = (cfg.textureSmoothing != 0);
+    m3d.edgeMarking = (cfg.edgeMarking != 0);
+    m3d.fogEnabled = (cfg.fogEnabled != 0);
+    m3d.textureScaling = (cfg.textureScaling == 2 || cfg.textureScaling == 4) ? cfg.textureScaling : 1u;
+    DesmumeMetal::ApplyMetal3DSettings(m3d);
+
+    CommonSettings.GFX3D_EdgeMark = m3d.edgeMarking;
+    CommonSettings.GFX3D_Fog = m3d.fogEnabled;
+    CommonSettings.GFX3D_Renderer_TextureSmoothing = m3d.textureSmoothing;
+    CommonSettings.GFX3D_Renderer_TextureScalingFactor = int(m3d.textureScaling);
+
+    if (inst->presenter) {
+        inst->presenter->ApplyConfig(cfg);
+    }
+
+    if (GPU) {
+        const int wantedCoreId =
+            (rendererMode == NEO_NDS_RENDERER_SOFTWARE_REF) ? GPU3D_SOFTRASTERIZER : GPU3D_METAL;
+        if (forceInitial || inst->activeRenderer.load(std::memory_order_relaxed) != rendererMode) {
+            GPU->Change3DRendererByID(wantedCoreId);
+            inst->activeRenderer.store(rendererMode, std::memory_order_relaxed);
+            WriteSessionLog(inst, "renderer_switched=%s",
+                            rendererMode == NEO_NDS_RENDERER_METAL_HW ? "metal4_hw" : "softrasterizer_ref");
+        }
+        const size_t wantedW = size_t(GPU_FRAMEBUFFER_NATIVE_WIDTH) * scale;
+        const size_t wantedH = size_t(GPU_FRAMEBUFFER_NATIVE_HEIGHT) * scale;
+        if (forceInitial ||
+            GPU->GetCustomFramebufferWidth() != wantedW ||
+            GPU->GetCustomFramebufferHeight() != wantedH) {
+            GPU->SetCustomFramebufferSize(wantedW, wantedH);
+            inst->activeScale.store(scale, std::memory_order_relaxed);
+            WriteSessionLog(inst, "internal_resolution=%zux%zu (scale=%ux)", wantedW, wantedH, scale);
+        }
+    }
+}
+
+// ============================================================================
+// Emulation Thread (59.8261 Hz Paced DS Main Loop)
+// ============================================================================
+
+static void EmulationLoop(NeoDesmumeMetalInstance* inst) {
+    pthread_setname_np("DesmumeMetal.Emu");
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+
+    using Clock = std::chrono::steady_clock;
+    const auto framePeriod = std::chrono::duration_cast<Clock::duration>(
+        std::chrono::duration<double>(1.0 / kNdsNativeFps));
+
+    auto nextDeadline = Clock::now();
+    auto fpsWindowStart = Clock::now();
+    uint32_t windowFrames = 0;
+    uint32_t frameIdx = 0;
+
+    while (!inst->stopRequested.load(std::memory_order_acquire)) {
+        if (inst->paused.load(std::memory_order_acquire)) {
+            std::unique_lock<std::mutex> lk(inst->pauseMutex);
+            inst->pauseCv.wait_for(lk, std::chrono::milliseconds(25), [inst] {
+                return !inst->paused.load(std::memory_order_acquire) ||
+                       inst->stopRequested.load(std::memory_order_acquire);
+            });
+            nextDeadline = Clock::now();
+            fpsWindowStart = Clock::now();
+            windowFrames = 0;
+            continue;
+        }
+
+        const auto frameStart = Clock::now();
+        bool fastForward = false;
+        {
+            std::lock_guard<std::mutex> lk(inst->coreMutex);
+            if (inst->graphicsDirty.exchange(false, std::memory_order_acq_rel)) {
+                ApplyCoreSettingsLocked(inst, false);
+            }
+            {
+                std::lock_guard<std::mutex> clk(inst->configMutex);
+                fastForward = (inst->graphics.fastForward != 0);
+            }
+
+            // Apply digital buttons, touch, lid, and microphone
+            const uint32_t b = inst->buttons.load(std::memory_order_relaxed);
+            const bool lid = inst->lidClosed.load(std::memory_order_relaxed) ||
+                             ((b & NEO_NDS_BTN_LID) != 0);
+            const bool mic = inst->micPressed.load(std::memory_order_relaxed) ||
+                             ((b & NEO_NDS_BTN_MIC) != 0);
+
+            if (inst->touchDown.load(std::memory_order_relaxed)) {
+                NDS_setTouchPos(inst->touchX.load(std::memory_order_relaxed),
+                                inst->touchY.load(std::memory_order_relaxed));
+            } else {
+                NDS_releaseTouch();
+            }
+
+            NDS_setPad(
+                (b & NEO_NDS_BTN_RIGHT) != 0,
+                (b & NEO_NDS_BTN_LEFT) != 0,
+                (b & NEO_NDS_BTN_DOWN) != 0,
+                (b & NEO_NDS_BTN_UP) != 0,
+                (b & NEO_NDS_BTN_SELECT) != 0,
+                (b & NEO_NDS_BTN_START) != 0,
+                (b & NEO_NDS_BTN_B) != 0,
+                (b & NEO_NDS_BTN_A) != 0,
+                (b & NEO_NDS_BTN_Y) != 0,
+                (b & NEO_NDS_BTN_X) != 0,
+                (b & NEO_NDS_BTN_L) != 0,
+                (b & NEO_NDS_BTN_R) != 0,
+                false,
+                lid);
+            NDS_setMic(mic);
+
+            NDS_beginProcessingInput();
+            NDS_endProcessingInput();
+
+            // Keep pure-2D screens at native 256x192 (GPU scales cleanly via Metal / MetalFX Spatial)
+            GPU->SetWillAutoResolveToCustomBuffer(false);
+            NDS_exec<false>();
+
+            FlushCoreAudioBatch();
+            SPU_Emulate_user();
+
+            // Grab display pointers (custom high-res buffer if 3D/custom ran, else compact 256x192 native)
+            const NDSDisplayInfo& di = GPU->GetDisplayInfo();
+            DesmumeMetal::DualScreenFrame dsf{};
+            if (di.didPerformCustomRender[NDSDisplayID_Main]) {
+                dsf.topRgba = di.customBuffer[NDSDisplayID_Main];
+                dsf.topWidth = uint32_t(di.customWidth);
+                dsf.topHeight = uint32_t(di.customHeight);
+            } else {
+                dsf.topRgba = di.nativeBuffer[NDSDisplayID_Main];
+                dsf.topWidth = GPU_FRAMEBUFFER_NATIVE_WIDTH;
+                dsf.topHeight = GPU_FRAMEBUFFER_NATIVE_HEIGHT;
+            }
+            if (di.didPerformCustomRender[NDSDisplayID_Touch]) {
+                dsf.bottomRgba = di.customBuffer[NDSDisplayID_Touch];
+                dsf.bottomWidth = uint32_t(di.customWidth);
+                dsf.bottomHeight = uint32_t(di.customHeight);
+            } else {
+                dsf.bottomRgba = di.nativeBuffer[NDSDisplayID_Touch];
+                dsf.bottomWidth = GPU_FRAMEBUFFER_NATIVE_WIDTH;
+                dsf.bottomHeight = GPU_FRAMEBUFFER_NATIVE_HEIGHT;
+            }
+            dsf.frameIndex = frameIdx++;
+
+            DesmumeMetal::PresentMetrics pm{};
+            if (inst->presenter) {
+                inst->presenter->Present(dsf, pm);
+            }
+
+            const double cpuMs = std::chrono::duration<double, std::milli>(Clock::now() - frameStart).count();
+            inst->totalFrames.fetch_add(1, std::memory_order_relaxed);
+            windowFrames++;
+
+            const auto now = Clock::now();
+            const double winSec = std::chrono::duration<double>(now - fpsWindowStart).count();
+            {
+                std::lock_guard<std::mutex> slk(inst->statsMutex);
+                inst->cpuFrameMs = (inst->cpuFrameMs <= 0.0) ? cpuMs : (inst->cpuFrameMs * 0.90 + cpuMs * 0.10);
+                inst->gpuFrameMs = inst->runtime.LastGpuMs();
+                inst->presentedFps = pm.presentedFps;
+                inst->interpolatedFps = pm.interpolatedFps;
+                inst->outputW = pm.outputWidth;
+                inst->outputH = pm.outputHeight;
+                inst->metalfxSpatialActive = pm.metalfxSpatialActive;
+                inst->fiActive = pm.fiActive;
+                std::snprintf(inst->fiStatus, sizeof(inst->fiStatus), "%s", pm.fiStatus);
+                inst->frameMsWindow.push_back(cpuMs);
+                if (winSec >= 0.5) {
+                    inst->nativeFps = double(windowFrames) / winSec;
+                    if (!inst->frameMsWindow.empty()) {
+                        std::sort(inst->frameMsWindow.begin(), inst->frameMsWindow.end());
+                        const size_t p95Idx = std::min(inst->frameMsWindow.size() - 1u,
+                                                       size_t(double(inst->frameMsWindow.size()) * 0.95));
+                        inst->p95FrameMs = inst->frameMsWindow[p95Idx];
+                        inst->frameMsWindow.clear();
+                    }
+                    fpsWindowStart = now;
+                    windowFrames = 0;
+                }
+            }
+        }
+
+        // Frame pacing (59.8261 Hz native DS cadence unless Fast Forward is active)
+        if (!fastForward) {
+            nextDeadline += framePeriod;
+            const auto now = Clock::now();
+            if (nextDeadline > now) {
+                std::this_thread::sleep_until(nextDeadline);
+            } else if ((now - nextDeadline) > std::chrono::milliseconds(50)) {
+                nextDeadline = now;
+            }
+        } else {
+            nextDeadline = Clock::now();
+        }
+    }
+
+    inst->running.store(false, std::memory_order_release);
+}
+
+// ============================================================================
+// JIT Arena Adapter (64 MiB Dual-Mapped W^X -> arm_jit_set_code_arena)
+// ============================================================================
+
+#if defined(HAVE_JIT) && defined(REWINDBOX_LIBRETRO_JIT)
+static void DesmumeJitFlush(void* rx, size_t bytes) {
+    if (gHostJit.flush && rx && bytes) {
+        gHostJit.flush(uint64_t(uintptr_t(rx)), uint64_t(bytes));
+    }
+}
+#endif
+
+static int Core_InstallJit(const NeoDesmumeMetalJitV1* jit) {
+#if defined(HAVE_JIT) && defined(REWINDBOX_LIBRETRO_JIT)
+    gJitInstalled.store(false, std::memory_order_release);
+    std::memset(&gHostJit, 0, sizeof(gHostJit));
+    arm_jit_set_code_arena(nullptr);
+
+    if (!jit || jit->version != NEO_DESMUME_METAL_ABI_VERSION ||
+        jit->structBytes < sizeof(NeoDesmumeMetalJitV1) ||
+        !jit->available || !jit->allocate || !jit->flush ||
+        !jit->pageBytes || (jit->pageBytes & (jit->pageBytes - 1u)) != 0) {
+        return -1;
+    }
+
+    const uint64_t bytes = jit->available() & ~(jit->pageBytes - 1u);
+    uint64_t rx = 0, rw = 0;
+    if (bytes < (4u << 20) || jit->allocate(bytes, &rx, &rw) != 0 ||
+        !rx || !rw || ((rx | rw) & (jit->pageBytes - 1u)) != 0) {
+        return -1;
+    }
+
+    gHostJit = *jit;
+    arm_jit_code_arena arena{};
+    arena.rx = reinterpret_cast<void*>(uintptr_t(rx));
+    arena.rw = reinterpret_cast<void*>(uintptr_t(rw));
+    arena.bytes = size_t(bytes);
+    arena.flush = &DesmumeJitFlush;
+    arm_jit_set_code_arena(&arena);
+    gJitInstalled.store(true, std::memory_order_release);
+    return 0;
+#else
+    (void)jit;
+    return -1;
+#endif
+}
+
+static int Core_ProbeCapabilities(NeoDesmumeMetalCapabilities* outCaps) {
+    if (!outCaps || outCaps->structSize < sizeof(NeoDesmumeMetalCapabilities)) return -1;
+    std::memset(outCaps, 0, sizeof(*outCaps));
+    outCaps->structSize = sizeof(*outCaps);
+    outCaps->abiVersion = NEO_DESMUME_METAL_ABI_VERSION;
+    std::snprintf(outCaps->sourceRevision, sizeof(outCaps->sourceRevision), "%s",
+                  NEO_DESMUME_METAL_SOURCE_REVISION);
+    @autoreleasepool {
+        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+        if (dev) {
+            outCaps->metal4Supported = DesmumeMetal::MetalRuntime::DeviceSupportsMetal4(dev) ? 1u : 0u;
+            outCaps->metalfxSpatialSupported = DesmumeMetal::MetalRuntime::DeviceSupportsMetalFXSpatial(dev) ? 1u : 0u;
+            outCaps->metalfxFiSupported = DesmumeMetal::MetalRuntime::DeviceSupportsMetalFXFrameInterp(dev) ? 1u : 0u;
+            outCaps->maxTextureSize = 16384u;
+            if (dev.name.UTF8String) {
+                std::snprintf(outCaps->metalDeviceName, sizeof(outCaps->metalDeviceName), "%s",
+                              dev.name.UTF8String);
+            }
+        }
+    }
+    return 0;
+}
+
+static void Core_Destroy(void);
+
+static int Core_Create(const NeoDesmumeMetalCreateParams* params, char* errBuf, size_t errCap) {
+    if (!params || params->structSize < sizeof(NeoDesmumeMetalCreateParams) ||
+        !params->romPath || params->romPath[0] == '\0') {
+        CopyErr(errBuf, errCap, "Invalid create parameters (romPath missing).");
+        return -1;
+    }
+
+    if (gActive) {
+        Core_Destroy();
+    }
+
+    auto* inst = new NeoDesmumeMetalInstance();
+    gActive = inst;
+
+    inst->romPath = params->romPath;
+    if (params->systemDir) inst->systemDir = params->systemDir;
+    if (params->savesDir) inst->savesDir = params->savesDir;
+    if (params->statesDir) inst->statesDir = params->statesDir;
+    if (params->cacheDir) inst->cacheDir = params->cacheDir;
+    if (params->logPath) inst->logPath = params->logPath;
+    if (params->sessionId) inst->sessionId = params->sessionId;
+    if (params->nickname) inst->nickname = params->nickname;
+    inst->graphics = params->graphics;
+
+    if (!inst->logPath.empty()) {
+        NSString* dir = [[NSString stringWithUTF8String:inst->logPath.c_str()] stringByDeletingLastPathComponent];
+        [NSFileManager.defaultManager createDirectoryAtPath:dir
+                                withIntermediateDirectories:YES
+                                                 attributes:nil
+                                                      error:nil];
+        inst->logFile = std::fopen(inst->logPath.c_str(), "a");
+    }
+
+    // 1. Initialize Metal 4 runtime (with automatic Metal 3 fallback on iOS 18..25)
+    id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+    if (!dev || !inst->runtime.Init(dev)) {
+        CopyErr(errBuf, errCap, "Failed to initialize Apple Metal device/runtime.");
+        Core_Destroy();
+        return -2;
+    }
+    inst->gpuDeviceName = dev.name ? std::string(dev.name.UTF8String) : "Apple GPU";
+
+    std::string mlErr;
+    inst->shaderLibrary = LoadBundledMetallib(dev, mlErr);
+    if (!inst->shaderLibrary) {
+        CopyErr(errBuf, errCap, mlErr.c_str());
+        Core_Destroy();
+        return -3;
+    }
+
+    inst->binaryArchive = OpenBinaryArchive(dev, inst->cacheDir, inst->archivePath);
+    DesmumeMetal::SetMetal3DRuntime(&inst->runtime, inst->shaderLibrary, inst->binaryArchive);
+    inst->presenter = std::make_unique<DesmumeMetal::MetalPresenter>(
+        &inst->runtime, inst->shaderLibrary, inst->binaryArchive);
+    inst->presenter->ApplyConfig(inst->graphics);
+
+    // 2. Wire path/log shims & DeSmuME settings before NDS_Init
+    log_cb = &HostLogCallback;
+    environ_cb = &HostEnvironCallback;
+    msgbox = &gMsgBoxWnd;
+
+    // CPU execution mode selection (JIT vs Cached Interpreter vs Interpreter)
+    const uint32_t reqCpu = inst->graphics.cpuMode;
+#if defined(HAVE_JIT) && defined(REWINDBOX_LIBRETRO_JIT)
+    const bool hasArena = gJitInstalled.load(std::memory_order_acquire) && arm_jit_has_code_arena();
+    CommonSettings.jit_max_block_size = std::clamp<uint32_t>(
+        inst->graphics.jitBlockSize ? inst->graphics.jitBlockSize : 100u, 1u, 100u);
+    if ((reqCpu == NEO_NDS_CPU_AUTO || reqCpu == NEO_NDS_CPU_JIT_EXACT) && hasArena) {
+        CommonSettings.use_jit = true;
+        rb_jit_enabled = true;
+        rb_jit_exact = true;
+        jit_cached_interpreter = false;
+        inst->jitMode = 2;
+        inst->cpuEngineTag = "jit_arm64";
+    } else if (reqCpu == NEO_NDS_CPU_INTERPRETER) {
+        CommonSettings.use_jit = false;
+        rb_jit_enabled = false;
+        jit_cached_interpreter = false;
+        inst->jitMode = 0;
+        inst->cpuEngineTag = "interpreter";
+    } else {
+        CommonSettings.use_jit = false;
+        rb_jit_enabled = false;
+        jit_cached_interpreter = true;
+        inst->jitMode = 1;
+        inst->cpuEngineTag = "cached";
+    }
+#else
+    CommonSettings.use_jit = false;
+    inst->jitMode = 0;
+    inst->cpuEngineTag = "interpreter";
+#endif
+
+    // External BIOS / Firmware support (shared with DeSmuME Libretro in Documents/Libretro/System)
+    CommonSettings.UseExtBIOS = false;
+    CommonSettings.UseExtFirmware = false;
+    CommonSettings.BootFromFirmware = false;
+    CommonSettings.SWIFromBIOS = false;
+    if (inst->graphics.useExternalBios && !inst->systemDir.empty()) {
+        const std::string bios7 = inst->systemDir + "/bios7.bin";
+        const std::string bios9 = inst->systemDir + "/bios9.bin";
+        const std::string fw    = inst->systemDir + "/firmware.bin";
+        NSFileManager* fm = NSFileManager.defaultManager;
+        if ([fm isReadableFileAtPath:[NSString stringWithUTF8String:bios7.c_str()]] &&
+            [fm isReadableFileAtPath:[NSString stringWithUTF8String:bios9.c_str()]]) {
+            std::snprintf(CommonSettings.ARM7BIOS, sizeof(CommonSettings.ARM7BIOS), "%s", bios7.c_str());
+            std::snprintf(CommonSettings.ARM9BIOS, sizeof(CommonSettings.ARM9BIOS), "%s", bios9.c_str());
+            CommonSettings.UseExtBIOS = true;
+            CommonSettings.SWIFromBIOS = true;
+            CommonSettings.PatchSWI3 = true;
+            if ([fm isReadableFileAtPath:[NSString stringWithUTF8String:fw.c_str()]]) {
+                std::snprintf(CommonSettings.ExtFirmwarePath, sizeof(CommonSettings.ExtFirmwarePath), "%s", fw.c_str());
+                CommonSettings.UseExtFirmware = true;
+            }
+        }
+    }
+
+    // SoftRasterizer thread count (used if user switches to Software Reference A/B)
+    const int ncpu = int(NSProcessInfo.processInfo.activeProcessorCount);
+    CommonSettings.num_cores = std::clamp(ncpu, 1, 8);
+    CommonSettings.advanced_timing = true;
+
+    NDS_SetupDefaultFirmware();
+    static const u8 kFwLangMap[6] = {
+        NDS_FW_LANG_JAP, NDS_FW_LANG_ENG, NDS_FW_LANG_FRE,
+        NDS_FW_LANG_GER, NDS_FW_LANG_ITA, NDS_FW_LANG_SPA
+    };
+    CommonSettings.fwConfig.language = kFwLangMap[inst->graphics.firmwareLanguage < 6 ? inst->graphics.firmwareLanguage : 1];
+    if (!inst->nickname.empty()) {
+        const size_t len = std::min<size_t>(inst->nickname.size(), MAX_FW_NICKNAME_LENGTH);
+        for (size_t i = 0; i < len; ++i) {
+            CommonSettings.fwConfig.nickname[i] = uint16_t(uint8_t(inst->nickname[i]));
+        }
+        CommonSettings.fwConfig.nicknameLength = int(len);
+    }
+
+    // 3. Initialize DeSmuME engine, SPU, and native Metal 4 3D renderer
+    if (NDS_Init() != 0) {
+        CopyErr(errBuf, errCap, "DeSmuME NDS_Init() failed.");
+        Core_Destroy();
+        return -4;
+    }
+    inst->ndsInited = true;
+
+    SPU_ChangeSoundCore(0, 0);
+    SPU_SetSynchMode(ESynchMode_Synchronous, ESynchMethod_N);
+    GPU->SetColorFormat(NDSColorFormat_BGR888_Rev);
+    backup_setManualBackupType(MC_TYPE_AUTODETECT);
+
+    ApplyCoreSettingsLocked(inst, true);
+
+    // 4. Load DS ROM
+    if (NDS_LoadROM(inst->romPath.c_str()) < 0) {
+        CopyErr(errBuf, errCap, "Failed to load Nintendo DS ROM.");
+        Core_Destroy();
+        return -5;
+    }
+    inst->romLoaded = true;
+    execute = true;
+
+    WriteSessionLog(inst,
+                    "created rom=%s gpu=%s metal4=%d mfx_spatial_req=%u fi_req=%u cpu=%s scale=%ux",
+                    inst->romPath.c_str(), inst->gpuDeviceName.c_str(),
+                    inst->runtime.IsMetal4Active() ? 1 : 0,
+                    inst->graphics.metalfxSpatial, inst->graphics.frameInterpMode,
+                    inst->cpuEngineTag.c_str(), inst->activeScale.load());
+    return 0;
+}
+
+static void* Core_GetRenderView(void) {
+    if (!gActive) return nullptr;
+    if (!gActive->renderView) {
+        auto createView = ^{
+            DesmumeMetalCoreRenderView* v =
+                [[DesmumeMetalCoreRenderView alloc] initWithFrame:CGRectMake(0, 0, 320, 480)];
+            CAMetalLayer* ml = (CAMetalLayer*)v.layer;
+            v.onResize = ^(uint32_t w, uint32_t h, BOOL isPortrait) {
+                if (gActive && gActive->presenter) {
+                    gActive->presenter->SetMainLayer(ml, w, h, isPortrait != NO);
+                }
+            };
+            gActive->renderView = v;
+            if (gActive->presenter) {
+                const CGFloat sc = UIScreen.mainScreen.nativeScale;
+                gActive->presenter->SetMainLayer(ml, uint32_t(320 * sc), uint32_t(480 * sc), true);
+            }
+        };
+        if (NSThread.isMainThread) {
+            createView();
+        } else {
+            dispatch_sync(dispatch_get_main_queue(), createView);
+        }
+    }
+    return (__bridge void*)gActive->renderView;
+}
+
+static void Core_ReleaseRenderView(void) {
+    if (!gActive) return;
+    if (gActive->presenter) {
+        gActive->presenter->SetMainLayer(nil, 1, 1, false);
+    }
+    if (gActive->renderView) {
+        DesmumeMetalCoreRenderView* view = gActive->renderView;
+        gActive->renderView = nil;
+        auto releaseOnMain = ^{
+            view.onResize = nil;
+            [view removeFromSuperview];
+        };
+        if (NSThread.isMainThread) {
+            releaseOnMain();
+        } else {
+            dispatch_sync(dispatch_get_main_queue(), releaseOnMain);
+        }
+    }
+}
+
+static void Core_Resize(uint32_t pixelWidth, uint32_t pixelHeight, int isPortrait) {
+    if (!gActive || !gActive->presenter || !gActive->renderView) return;
+    CAMetalLayer* ml = (CAMetalLayer*)gActive->renderView.layer;
+    gActive->presenter->SetMainLayer(ml, std::max(1u, pixelWidth), std::max(1u, pixelHeight),
+                                     isPortrait != 0);
+}
+
+static void Core_SetExternalLayer(void* caMetalLayer) {
+    if (!gActive || !gActive->presenter) return;
+    CAMetalLayer* layer = caMetalLayer ? (__bridge CAMetalLayer*)caMetalLayer : nil;
+    gActive->presenter->SetExternalLayer(layer);
+}
+
+static int Core_Boot(char* errBuf, size_t errCap) {
+    if (!gActive || !gActive->romLoaded) {
+        CopyErr(errBuf, errCap, "No Nintendo DS ROM loaded.");
+        return -1;
+    }
+    if (gActive->running.load(std::memory_order_acquire)) return 0;
+
+    gActive->audioSink.Start(44100.0);
+    gActive->stopRequested.store(false, std::memory_order_release);
+    gActive->paused.store(false, std::memory_order_release);
+    gActive->running.store(true, std::memory_order_release);
+    gActive->emuThread = std::thread(&EmulationLoop, gActive);
+    WriteSessionLog(gActive, "booted");
+    return 0;
+}
+
+static void Core_RequestStop(void) {
+    if (!gActive) return;
+    gActive->stopRequested.store(true, std::memory_order_release);
+    gActive->paused.store(false, std::memory_order_release);
+    gActive->pauseCv.notify_all();
+    execute = false;
+}
+
+static int Core_Shutdown(uint32_t /*timeoutMs*/, char* /*errBuf*/, size_t /*errCap*/) {
+    if (!gActive) return 0;
+    Core_RequestStop();
+    if (gActive->emuThread.joinable()) {
+        gActive->emuThread.join();
+    }
+    gActive->audioSink.Stop();
+    if (gActive->presenter) {
+        gActive->presenter->SetPaused(true);
+    }
+    SaveBinaryArchive(gActive);
+    WriteSessionLog(gActive, "shutdown frames=%u", gActive->totalFrames.load());
+    return 0;
+}
+
+static void Core_Destroy(void) {
+    if (!gActive) return;
+    NeoDesmumeMetalInstance* inst = gActive;
+    Core_Shutdown(2000, nullptr, 0);
+    Core_ReleaseRenderView();
+
+    {
+        std::lock_guard<std::mutex> lk(inst->coreMutex);
+        if (inst->romLoaded) {
+            NDS_FreeROM();
+            inst->romLoaded = false;
+        }
+        if (inst->ndsInited) {
+            NDS_DeInit();
+            inst->ndsInited = false;
+        }
+    }
+
+    inst->presenter.reset();
+    DesmumeMetal::SetMetal3DRuntime(nullptr, nil, nil);
+    inst->runtime.Shutdown();
+    inst->binaryArchive = nil;
+    inst->shaderLibrary = nil;
+
+    if (inst->logFile) {
+        std::fclose(inst->logFile);
+        inst->logFile = nullptr;
+    }
+    log_cb = nullptr;
+    environ_cb = nullptr;
+
+    gActive = nullptr;
+    delete inst;
+}
+
+static void Core_SetPaused(int paused) {
+    if (!gActive) return;
+    const bool p = (paused != 0);
+    gActive->paused.store(p, std::memory_order_release);
+    gActive->audioSink.SetMuted(p);
+    if (gActive->presenter) {
+        gActive->presenter->SetPaused(p);
+    }
+    if (p) {
+        SaveBinaryArchive(gActive);
+    } else {
+        gActive->pauseCv.notify_all();
+    }
+}
+
+static void Core_Reset(void) {
+    if (!gActive || !gActive->romLoaded) return;
+    std::lock_guard<std::mutex> lk(gActive->coreMutex);
+    gActive->audioBatchFrames = 0;
+    gActive->audioSink.ClearBuffer();
+    NDS_Reset();
+    WriteSessionLog(gActive, "reset");
+}
+
+static void Core_ApplyGraphicsConfig(const NeoDesmumeMetalGraphicsConfig* cfg) {
+    if (!gActive || !cfg) return;
+    {
+        std::lock_guard<std::mutex> lk(gActive->configMutex);
+        gActive->graphics = *cfg;
+    }
+    if (gActive->presenter) {
+        gActive->presenter->ApplyConfig(*cfg);
+    }
+    gActive->graphicsDirty.store(true, std::memory_order_release);
+}
+
+static void Core_SetButtons(uint32_t mask) {
+    if (!gActive) return;
+    gActive->buttons.store(mask, std::memory_order_relaxed);
+}
+
+static void Core_SetTouchViewPoint(float viewX, float viewY, float viewW, float viewH, int pressed) {
+    if (!gActive || !gActive->presenter) return;
+    if (!pressed) {
+        gActive->touchDown.store(false, std::memory_order_relaxed);
+        return;
+    }
+    uint16_t dx = 0, dy = 0;
+    if (gActive->presenter->MapViewPointToTouch(viewX, viewY, viewW, viewH, dx, dy)) {
+        gActive->touchX.store(dx, std::memory_order_relaxed);
+        gActive->touchY.store(dy, std::memory_order_relaxed);
+        gActive->touchDown.store(true, std::memory_order_relaxed);
+    } else {
+        gActive->touchDown.store(false, std::memory_order_relaxed);
+    }
+}
+
+static void Core_SetTouchRaw(uint16_t dsX, uint16_t dsY, int pressed) {
+    if (!gActive) return;
+    if (!pressed) {
+        gActive->touchDown.store(false, std::memory_order_relaxed);
+        return;
+    }
+    gActive->touchX.store(std::min<uint16_t>(dsX, 255), std::memory_order_relaxed);
+    gActive->touchY.store(std::min<uint16_t>(dsY, 191), std::memory_order_relaxed);
+    gActive->touchDown.store(true, std::memory_order_relaxed);
+}
+
+static void Core_SetLidClosed(int closed) {
+    if (!gActive) return;
+    gActive->lidClosed.store(closed != 0, std::memory_order_relaxed);
+}
+
+static void Core_SetMicPressed(int pressed) {
+    if (!gActive) return;
+    gActive->micPressed.store(pressed != 0, std::memory_order_relaxed);
+}
+
+static int Core_SaveState(const char* pathStr, char* errBuf, size_t errCap) {
+    if (!gActive || !gActive->romLoaded || !pathStr || pathStr[0] == '\0') {
+        CopyErr(errBuf, errCap, "Invalid savestate path or session inactive.");
+        return -1;
+    }
+    std::lock_guard<std::mutex> lk(gActive->coreMutex);
+    NSString* dir = [[NSString stringWithUTF8String:pathStr] stringByDeletingLastPathComponent];
+    [NSFileManager.defaultManager createDirectoryAtPath:dir
+                            withIntermediateDirectories:YES
+                                             attributes:nil
+                                                  error:nil];
+    EMUFILE_MEMORY state;
+    if (!savestate_save(state, 0)) {
+        CopyErr(errBuf, errCap, "DeSmuME savestate_save failed.");
+        return -2;
+    }
+    FILE* f = std::fopen(pathStr, "wb");
+    if (!f) {
+        CopyErr(errBuf, errCap, "Unable to open savestate file for writing.");
+        return -3;
+    }
+    const size_t written = std::fwrite(state.buf(), 1, state.size(), f);
+    std::fclose(f);
+    if (written != size_t(state.size())) {
+        CopyErr(errBuf, errCap, "Short write while saving state.");
+        return -4;
+    }
+    WriteSessionLog(gActive, "save_state path=%s bytes=%zu", pathStr, written);
+    return 0;
+}
+
+static int Core_LoadState(const char* pathStr, char* errBuf, size_t errCap) {
+    if (!gActive || !gActive->romLoaded || !pathStr || pathStr[0] == '\0') {
+        CopyErr(errBuf, errCap, "Invalid savestate path or session inactive.");
+        return -1;
+    }
+    FILE* f = std::fopen(pathStr, "rb");
+    if (!f) {
+        CopyErr(errBuf, errCap, "Savestate file not found.");
+        return -2;
+    }
+    std::fseek(f, 0, SEEK_END);
+    const long len = std::ftell(f);
+    std::fseek(f, 0, SEEK_SET);
+    if (len <= 0 || len > 64 * 1024 * 1024) {
+        std::fclose(f);
+        CopyErr(errBuf, errCap, "Savestate file size is invalid.");
+        return -3;
+    }
+    std::vector<uint8_t> data(size_t(len));
+    if (std::fread(data.data(), 1, size_t(len), f) != size_t(len)) {
+        std::fclose(f);
+        CopyErr(errBuf, errCap, "Failed to read savestate file.");
+        return -4;
+    }
+    std::fclose(f);
+
+    std::lock_guard<std::mutex> lk(gActive->coreMutex);
+    gActive->audioBatchFrames = 0;
+    gActive->audioSink.ClearBuffer();
+    EMUFILE_MEMORY state(data.data(), int(data.size()));
+    if (!savestate_load(state)) {
+        CopyErr(errBuf, errCap, "DeSmuME savestate_load rejected this state.");
+        return -5;
+    }
+    WriteSessionLog(gActive, "load_state path=%s bytes=%zu", pathStr, data.size());
+    return 0;
+}
+
+static void Core_FlushSaves(void) {
+    if (!gActive || !gActive->romLoaded) return;
+    std::lock_guard<std::mutex> lk(gActive->coreMutex);
+    MMU_new.backupDevice.flushBackup();
+}
+
+static void Core_SetAudioMuted(int muted) {
+    if (!gActive) return;
+    gActive->audioSink.SetMuted(muted != 0);
+}
+
+static void Core_SetAudioVolume(float volume) {
+    if (!gActive) return;
+    gActive->audioSink.SetVolume(volume);
+}
+
+static void Core_ClearCheats(void) {
+    if (!gActive) return;
+    std::lock_guard<std::mutex> lk(gActive->coreMutex);
+    if (cheats) cheats->clear();
+}
+
+static int Core_AddArCheat(const char* code, const char* description) {
+    if (!gActive || !code) return -1;
+    std::lock_guard<std::mutex> lk(gActive->coreMutex);
+    if (!cheats) return -1;
+    char dsCode[1024];
+    char desc[256];
+    std::snprintf(dsCode, sizeof(dsCode), "%s", code);
+    std::snprintf(desc, sizeof(desc), "%s", (description && description[0]) ? description : "Cheat");
+    return (cheats->add_AR(dsCode, desc, TRUE) == TRUE) ? 0 : -2;
+}
+
+static void* Core_GetMainRam(size_t* outBytes) {
+    if (!gActive || !gActive->romLoaded) {
+        if (outBytes) *outBytes = 0;
+        return nullptr;
+    }
+    if (outBytes) {
+        *outBytes = (CommonSettings.ConsoleType == NDS_CONSOLE_TYPE_DSI) ? 0x1000000u : 0x0400000u;
+    }
+    return MMU.MAIN_MEM;
+}
+
+static int Core_CaptureFrameRgba(uint8_t** outRgba, uint32_t* outWidth, uint32_t* outHeight) {
+    if (!gActive || !gActive->presenter) return -1;
+    return gActive->presenter->CaptureLastRGBA(outRgba, outWidth, outHeight);
+}
+
+static void Core_FreeBuffer(void* ptr) {
+    std::free(ptr);
+}
+
+static void Core_GetStats(NeoDesmumeMetalStats* outStats) {
+    if (!outStats || outStats->structSize < sizeof(NeoDesmumeMetalStats)) return;
+    std::memset(outStats, 0, sizeof(*outStats));
+    outStats->structSize = sizeof(*outStats);
+    if (!gActive) return;
+
+    std::lock_guard<std::mutex> lk(gActive->statsMutex);
+    const uint32_t scale = gActive->activeScale.load(std::memory_order_relaxed);
+    const uint32_t rend = gActive->activeRenderer.load(std::memory_order_relaxed);
+    outStats->nativeFps = gActive->nativeFps;
+    outStats->presentedFps = gActive->presentedFps;
+    outStats->duplicatedFps = gActive->duplicatedFps;
+    outStats->interpolatedFps = gActive->interpolatedFps;
+    outStats->cpuFrameMs = gActive->cpuFrameMs;
+    outStats->gpuFrameMs = gActive->gpuFrameMs;
+    outStats->p95FrameMs = gActive->p95FrameMs;
+    outStats->internalWidth = GPU_FRAMEBUFFER_NATIVE_WIDTH * scale;
+    outStats->internalHeight = GPU_FRAMEBUFFER_NATIVE_HEIGHT * scale;
+    outStats->outputWidth = gActive->outputW;
+    outStats->outputHeight = gActive->outputH;
+    outStats->metal4Active = gActive->runtime.IsMetal4Active() ? 1u : 0u;
+    outStats->metalfxSpatialActive = gActive->metalfxSpatialActive ? 1u : 0u;
+    outStats->fiActive = gActive->fiActive ? 1u : 0u;
+    outStats->jitActive = (gActive->jitMode == 2) ? 1u : 0u;
+    outStats->jitMode = gActive->jitMode;
+    outStats->rendererMode = rend;
+    outStats->polyCount = DesmumeMetal::GetMetal3DLastPolyCount();
+    outStats->totalFrames = gActive->totalFrames.load(std::memory_order_relaxed);
+    std::snprintf(outStats->cpuEngineTag, sizeof(outStats->cpuEngineTag), "%s",
+                  gActive->cpuEngineTag.c_str());
+    std::snprintf(outStats->rendererTag, sizeof(outStats->rendererTag), "%s",
+                  (rend == NEO_NDS_RENDERER_METAL_HW)
+                      ? (outStats->metal4Active ? "Metal 4" : "Metal 3")
+                      : "Software");
+    std::snprintf(outStats->fiStatus, sizeof(outStats->fiStatus), "%s", gActive->fiStatus);
+    std::snprintf(outStats->gpuDeviceName, sizeof(outStats->gpuDeviceName), "%s",
+                  gActive->gpuDeviceName.c_str());
+}
+
+static void Core_NotifyMemoryPressure(int level) {
+    if (!gActive) return;
+    DesmumeMetal::NotifyMetal3DMemoryPressure();
+    if (level >= 1 && gActive->presenter) {
+        gActive->presenter->EvictTransientTargets();
+    }
+    WriteSessionLog(gActive, "memory_pressure level=%d", level);
+}
+
+static const NeoDesmumeMetalAPI gApiTable = {
+    NEO_DESMUME_METAL_ABI_VERSION,
+    sizeof(NeoDesmumeMetalAPI),
+    &Core_InstallJit,
+    &Core_ProbeCapabilities,
+    &Core_Create,
+    &Core_Destroy,
+    &Core_Boot,
+    &Core_RequestStop,
+    &Core_Shutdown,
+    &Core_SetPaused,
+    &Core_Reset,
+    &Core_GetRenderView,
+    &Core_ReleaseRenderView,
+    &Core_Resize,
+    &Core_SetExternalLayer,
+    &Core_ApplyGraphicsConfig,
+    &Core_SetButtons,
+    &Core_SetTouchViewPoint,
+    &Core_SetTouchRaw,
+    &Core_SetLidClosed,
+    &Core_SetMicPressed,
+    &Core_SaveState,
+    &Core_LoadState,
+    &Core_FlushSaves,
+    &Core_SetAudioMuted,
+    &Core_SetAudioVolume,
+    &Core_ClearCheats,
+    &Core_AddArCheat,
+    &Core_GetMainRam,
+    &Core_CaptureFrameRgba,
+    &Core_FreeBuffer,
+    &Core_GetStats,
+    &Core_NotifyMemoryPressure,
+};
+
+} // namespace
+
+SoundInterface_struct* SNDCoreList[] = {
+    &gSndCoreAudio,
+    nullptr
+};
+
+extern "C" __attribute__((visibility("default")))
+const NeoDesmumeMetalAPI* NeoDesmumeMetal_GetAPI(uint32_t requestedVersion) {
+    if (requestedVersion != NEO_DESMUME_METAL_ABI_VERSION) {
+        return nullptr;
+    }
+    return &gApiTable;
+}

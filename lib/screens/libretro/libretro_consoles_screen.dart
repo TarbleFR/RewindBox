@@ -29,6 +29,7 @@ import '../../widgets/horizontal_swipe.dart';
 import '../../widgets/libretro_engine_panel.dart';
 import '../armsx2/armsx2_metal_settings_screen.dart';
 import 'libretro_library_actions.dart';
+import 'libretro_ds_metal_settings_screen.dart';
 import 'libretro_ps1_metal_settings_screen.dart';
 import 'libretro_skin_manager_screen.dart';
 import '../../widgets/glass/glass_banner.dart';
@@ -1160,6 +1161,25 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
                       ),
               icon: const Icon(Icons.auto_awesome_outlined),
               label: const Text('Metal & Upscale Studio'),
+            ),
+          ),
+        if (console.id == 'nds' || console.id == 'ds')
+          LibretroFocusRing(
+            child: OutlinedButton.icon(
+              key: const ValueKey('libretro-console-metal-nds'),
+              onPressed: busy
+                  ? null
+                  : () => Navigator.of(context).push<void>(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const LibretroDsMetalSettingsScreen(),
+                        ),
+                      ),
+              icon: const Icon(Icons.auto_awesome_outlined),
+              label: Text(
+                _locale.languageCode.toLowerCase().startsWith('fr')
+                    ? 'Metal 4 & Graphismes'
+                    : 'Metal 4 & Graphics',
+              ),
             ),
           ),
       ],

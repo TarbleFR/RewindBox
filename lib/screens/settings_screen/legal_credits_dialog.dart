@@ -114,6 +114,13 @@ class LegalCreditsDialog {
       'assets/legal/beetle_metal/LICENSE.txt',
     ),
     _LegalEntry(
+      'DeSmuME Metal Native Core (Nintendo DS)',
+      'DeSmuME contributors (libretro/desmume, TASEmulators/desmume AArch64 JIT) and RewindBox Metal 4 backend',
+      'GPL-2.0-or-later / GPL-3.0-or-later',
+      'https://github.com/libretro/desmume',
+      'assets/legal/desmume_metal/LICENSE.txt',
+    ),
+    _LegalEntry(
       'RewindBox modifications to the engines',
       'TarbleFR; changes made from August 2026',
       'Notice of modified engines, revisions and change locations',

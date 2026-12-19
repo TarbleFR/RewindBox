@@ -73,31 +73,36 @@ def is_beetle_metal(node):
     return any(isinstance(child, ast.Name) and child.id.startswith('BEETLE_METAL_') for child in ast.walk(node))
 
 
+def is_desmume_metal(node):
+    return any(isinstance(child, ast.Name) and child.id.startswith('DESMUME_METAL_') for child in ast.walk(node))
+
+
 def stripped_tree():
     """The current validator's syntax tree without the S2Arm statements (three constants, one table entry),
     the libretro JIT helper's (23 November 2026: two constants, one table entry), Azahar Metal's
-    (11 December 2026: two constants, one table entry), and Beetle Metal's (11 December 2026: two constants,
-    one table entry)."""
+    (11 December 2026: two constants, one table entry), Beetle Metal's (11 December 2026: two constants,
+    one table entry), and DeSmuME Metal's (19 December 2026: two constants, one table entry)."""
     tree = ast.parse((ROOT / PATH).read_text())
     assigned = lambda prefix: [node for node in tree.body if isinstance(node, ast.Assign) and all(
         isinstance(target, ast.Name) and target.id.startswith(prefix) for target in node.targets)]
     removed, libretro = assigned('S2ARM_'), assigned('LIBRETRO_JIT_')
     azahar_metal, beetle_metal = assigned('AZAHAR_METAL_'), assigned('BEETLE_METAL_')
+    desmume_metal = assigned('DESMUME_METAL_')
     tree.body = [node for node in tree.body if node not in removed and node not in libretro
-                 and node not in azahar_metal and node not in beetle_metal]
+                 and node not in azahar_metal and node not in beetle_metal and node not in desmume_metal]
     table = next(node.value for node in tree.body if isinstance(node, ast.Assign) and
                  [getattr(target, 'id', None) for target in node.targets] == ['IDENTITY_ENGINES'])
     entries = [(key, value) for key, value in zip(table.keys, table.values)
                if not is_s2arm(key) and not is_libretro_jit(key)
-               and not is_azahar_metal(key) and not is_beetle_metal(key)]
+               and not is_azahar_metal(key) and not is_beetle_metal(key) and not is_desmume_metal(key)]
     entries_removed = len(table.keys) - len(entries)
     table.keys, table.values = [key for key, _ in entries], [value for _, value in entries]
     if (len(removed) != 3 or len(libretro) != 2 or len(azahar_metal) != 2 or len(beetle_metal) != 2 or
-            entries_removed != 4 or is_s2arm(tree) or is_libretro_jit(tree) or
-            is_azahar_metal(tree) or is_beetle_metal(tree)):
+            len(desmume_metal) != 2 or entries_removed != 5 or is_s2arm(tree) or is_libretro_jit(tree) or
+            is_azahar_metal(tree) or is_beetle_metal(tree) or is_desmume_metal(tree)):
         raise AssertionError(f'unexpected identity-engine statements: {len(removed)} S2Arm, {len(libretro)} '
-                             f'libretro, {len(azahar_metal)} Azahar Metal and {len(beetle_metal)} Beetle Metal '
-                             f'constants, {entries_removed} table entries')
+                             f'libretro, {len(azahar_metal)} Azahar Metal, {len(beetle_metal)} Beetle Metal '
+                             f'and {len(desmume_metal)} DeSmuME Metal constants, {entries_removed} table entries')
     return tree
 
 

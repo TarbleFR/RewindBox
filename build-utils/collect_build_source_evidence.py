@@ -61,6 +61,7 @@ DOLPHIN_PODSPEC = "packages/dolphin_internal_bridge/ios/dolphin_internal_bridge.
 WIIMMFI_DECLARATIONS_REVIEW = "docs/evidence/wiimmfi-playlist-declarations-2026-11-27.json"
 LIBRETRO_NETPLAY_DECLARATIONS_REVIEW = "docs/evidence/libretro-netplay-declarations-2026-12-10.json"
 METAL_ENGINES_TRANSLATION_REVIEW = "docs/evidence/metal-engines-translation-declarations-2026-12-11.json"
+DESMUME_METAL_REVIEW = "docs/evidence/desmume-metal-declarations-2026-12-19.json"
 XENIOS_CORE_PIN = "build-utils/xenia/core-pin.json"
 XENIOS_CORE_RECIPE = (
     "build-utils/xenia/build_core.sh",
@@ -207,8 +208,38 @@ def check_metal_engines_translation_declarations(root: Path, pubspec_lock_sha256
         if update.get("before") != declarations.get(name):
             raise SystemExit(f"Wrong previous declaration identity: {name}")
         current = sha256(read_input(root, root / name))
-        if update.get("after") != current:
+        if not (name == "pubspec.yaml" and (root / DESMUME_METAL_REVIEW).is_file()) and update.get("after") != current:
             raise SystemExit(f"Metal engines/translation source/license declaration changed since review: {name}")
+        declarations[name] = update["after"]
+
+
+def check_desmume_metal_declarations(root: Path, pubspec_lock_sha256: str, declarations: dict) -> None:
+    """Standalone native Metal 4 Nintendo DS (DesmumeMetalCore) bridge declarations, chained after Metal engines/translation."""
+    review = json.loads(read_input(root, root / DESMUME_METAL_REVIEW))
+    changes = review.get("dependency_changes", {})
+    if (review.get("schema") != 1 or
+            review.get("baseline_inventory") != METAL_ENGINES_TRANSLATION_REVIEW or
+            review.get("baseline_inventory_sha256") != sha256(read_input(root, root / METAL_ENGINES_TRANSLATION_REVIEW)) or
+            review.get("pubspec_lock_sha256") != pubspec_lock_sha256 or
+            review.get("complete_corresponding_source_attested") is not False or
+            changes.get("external_packages_added") != [] or changes.get("external_packages_removed") != [] or
+            changes.get("local_plugins_added") != ["desmume_metal_internal_bridge"] or
+            changes.get("assets_added") != ["assets/legal/desmume_metal/"]):
+        raise SystemExit("DeSmuME Metal declaration review has a different baseline or dependency scope")
+    expected_updates = {
+        "pubspec.yaml",
+        "packages/desmume_metal_internal_bridge/pubspec.yaml",
+        "packages/desmume_metal_internal_bridge/ios/desmume_metal_internal_bridge.podspec",
+    }
+    updates = review.get("declarations", {})
+    if set(updates) != expected_updates:
+        raise SystemExit("DeSmuME Metal declaration review scope changed")
+    for name, update in updates.items():
+        if update.get("before") != declarations.get(name):
+            raise SystemExit(f"Wrong previous declaration identity: {name}")
+        current = sha256(read_input(root, root / name))
+        if update.get("after") != current:
+            raise SystemExit(f"DeSmuME Metal source/license declaration changed since review: {name}")
         declarations[name] = update["after"]
 
 
@@ -854,6 +885,8 @@ def check_review_chain(root: Path, package_audit: dict, declarations: dict) -> N
         declarations[XENIA_BRIDGE_PODSPEC] = update["after"]
     if (root / METAL_ENGINES_TRANSLATION_REVIEW).is_file():
         check_metal_engines_translation_declarations(root, package_audit["pubspec_lock_sha256"], declarations)
+    if (root / DESMUME_METAL_REVIEW).is_file():
+        check_desmume_metal_declarations(root, package_audit["pubspec_lock_sha256"], declarations)
 
 
 def repository_inputs(root: Path) -> dict[str, str]:

@@ -1,0 +1,205 @@
+// Copyright 2026 RewindBox
+// Licensed under GPLv3 or any later version.
+//
+// Native Apple Metal 4 Dual-Screen Presentation Engine for DesmumeMetalCore:
+//   - All 6 DS layouts (Auto, Stacked, Side-by-Side, Large Top, Top Only, Bottom Only) + Swap + Gap
+//   - Pixel-accurate touch-to-bottom-screen coordinate mapping
+//   - Post-filters (Nearest, Bilinear, DS LCD Grid, CAS) + Color Grading
+//   - Genuine Apple MetalFX Spatial Upscaling (MTL4FXSpatialScaler / MTLFXSpatialScaler)
+//   - Genuine Apple MetalFX Frame Interpolation (MTL4FXFrameInterpolator / MTLFXFrameInterpolator,
+//     iOS 26+, with 1/4-res hierarchical optical-flow motion vectors, scene-cut guard,
+//     thermal/power safety guard, and 120 Hz ProMotion pacing)
+//   - AirPlay external CAMetalLayer mirror + RGBA screenshot/OCR capture
+
+#ifndef DESMUME_METAL_PRESENTATION_H
+#define DESMUME_METAL_PRESENTATION_H
+
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
+
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+
+#include "DesmumeMetalCoreABI.h"
+#include "rhi_metal/mtl4_context.h"
+
+namespace DesmumeMetal {
+
+struct ScreenRectPx {
+    float x = 0.0f;
+    float y = 0.0f;
+    float w = 0.0f;
+    float h = 0.0f;
+    bool visible = false;
+};
+
+struct DualScreenFrame {
+    const void* topRgba = nullptr;
+    uint32_t topWidth = 256;
+    uint32_t topHeight = 192;
+    const void* bottomRgba = nullptr;
+    uint32_t bottomWidth = 256;
+    uint32_t bottomHeight = 192;
+    bool isDuplicate = false;
+    uint32_t frameIndex = 0;
+};
+
+struct PresentMetrics {
+    bool metal4Active = false;
+    bool metalfxSpatialActive = false;
+    bool fiActive = false;
+    bool emittedInterpolated = false;
+    uint32_t outputWidth = 0;
+    uint32_t outputHeight = 0;
+    double presentedFps = 0.0;
+    double interpolatedFps = 0.0;
+    char fiStatus[64] = {0};
+};
+
+class MetalPresenter {
+public:
+    MetalPresenter(MetalRuntime* runtime, id<MTLLibrary> library, id<MTLBinaryArchive> archive);
+    ~MetalPresenter();
+
+    MetalPresenter(const MetalPresenter&) = delete;
+    MetalPresenter& operator=(const MetalPresenter&) = delete;
+
+    void SetMainLayer(CAMetalLayer* layer, uint32_t pixelW, uint32_t pixelH, bool isPortrait);
+    void SetExternalLayer(CAMetalLayer* layer);
+    void ApplyConfig(const NeoDesmumeMetalGraphicsConfig& cfg);
+    void SetPaused(bool paused);
+    void EvictTransientTargets();
+
+    // Computes pixel-exact bottom-screen touch coordinates (0..255, 0..191) from view coordinates.
+    bool MapViewPointToTouch(float viewX, float viewY, float viewW, float viewH,
+                             uint16_t& outDsX, uint16_t& outDsY) const;
+
+    // Uploads dual DS screens, runs optional MetalFX Spatial + Post-filters + optional MetalFX
+    // Frame Interpolation, and presents to main (and optional AirPlay) CAMetalLayer.
+    void Present(const DualScreenFrame& frame, PresentMetrics& outMetrics);
+
+    // Captures last composed dual-screen image as RGBA8888 for screenshots & RewindTranslation OCR.
+    int CaptureLastRGBA(uint8_t** outRgba, uint32_t* outW, uint32_t* outH);
+
+private:
+    void ComputeLayout(uint32_t surfW, uint32_t surfH, bool isPortrait,
+                       const NeoDesmumeMetalGraphicsConfig& cfg,
+                       ScreenRectPx& outTop, ScreenRectPx& outBottom) const;
+
+    bool EnsurePipelines();
+    void EnsureScreenTextures(uint32_t topW, uint32_t topH, uint32_t botW, uint32_t botH);
+    id<MTLTexture> EnsureMetalFXSpatial(int slot, uint32_t inW, uint32_t inH,
+                                        uint32_t outW, uint32_t outH);
+    bool EnsureFrameInterpResources(uint32_t surfW, uint32_t surfH);
+    void ReleaseFrameInterpResources();
+
+    void EncodeComposePass(FramePacket& pkt,
+                           id<MTLTexture> targetTex,
+                           uint32_t surfW,
+                           uint32_t surfH,
+                           const ScreenRectPx& topRect,
+                           const ScreenRectPx& botRect,
+                           id<MTLTexture> topSrc,
+                           id<MTLTexture> botSrc,
+                           const NeoDesmumeMetalGraphicsConfig& cfg);
+
+    void RecordPresented(bool interpolated);
+
+    MetalRuntime* rt_ = nullptr;
+    id<MTLDevice> device_ = nil;
+    id<MTLLibrary> library_ = nil;
+    id<MTLBinaryArchive> archive_ = nil;
+
+    mutable std::mutex layerMutex_;
+    CAMetalLayer* mainLayer_ = nil;
+    CAMetalLayer* externalLayer_ = nil;
+    uint32_t surfaceW_ = 1;
+    uint32_t surfaceH_ = 1;
+    bool isPortrait_ = false;
+    ScreenRectPx lastTopRect_{};
+    ScreenRectPx lastBottomRect_{};
+
+    std::mutex cfgMutex_;
+    NeoDesmumeMetalGraphicsConfig cfg_{};
+
+    // Core rendering PSOs
+    id<MTLRenderPipelineState> presentPso_ = nil;
+    id<MTLRenderPipelineState> fgCopyPso_ = nil;
+    id<MTLRenderPipelineState> fgCopyCutPso_ = nil;
+    id<MTLComputePipelineState> fgLumaPso_ = nil;
+    id<MTLComputePipelineState> fgCoarsePso_ = nil;
+    id<MTLComputePipelineState> fgFinePso_ = nil;
+    id<MTLComputePipelineState> fgUpsamplePso_ = nil;
+    bool pipelinesInit_ = false;
+
+    // Source screen textures (UMA shared)
+    id<MTLTexture> topTex_ = nil;
+    uint32_t topTexW_ = 0, topTexH_ = 0;
+    id<MTLTexture> botTex_ = nil;
+    uint32_t botTexW_ = 0, botTexH_ = 0;
+
+    // MetalFX Spatial Scalers (one per DS screen: 0=Top, 1=Bottom)
+    id mfxSpatial_[2] = {nil, nil};
+    id<MTLTexture> mfxOutTex_[2] = {nil, nil};
+    uint32_t mfxInW_[2] = {0, 0}, mfxInH_[2] = {0, 0};
+    uint32_t mfxOutW_[2] = {0, 0}, mfxOutH_[2] = {0, 0};
+    bool mfxSpatialIsM4_[2] = {false, false};
+
+    // MetalFX Frame Interpolation (iOS 26+ MTL4FXFrameInterpolator / MTLFXFrameInterpolator)
+    struct SharedFGState {
+        std::atomic<uint64_t> followupGen{0};
+        std::atomic<bool> shutdown{false};
+        std::atomic<bool> paused{false};
+        std::mutex drawableMutex;
+        std::mutex metricsMutex;
+        double windowStartS = 0.0;
+        uint32_t windowPresented = 0;
+        uint32_t windowInterpolated = 0;
+        std::atomic<double> presentedFps{0.0};
+        std::atomic<double> interpolatedFps{0.0};
+        std::atomic<bool> lastSceneCut{false};
+    };
+    std::shared_ptr<SharedFGState> fgState_;
+    dispatch_queue_t fgPresentQueue_ = nil;
+
+    id fgInterpolator_ = nil;
+    id<MTLFence> fgFence_ = nil;
+    bool fgUsesMetal4_ = false;
+    uint32_t fgW_ = 0, fgH_ = 0;
+    uint32_t fgMvW_ = 0, fgMvH_ = 0;
+    uint32_t fgInterpW_ = 0, fgInterpH_ = 0;
+    uint32_t fgCoarseBx_ = 0, fgCoarseBy_ = 0;
+    uint32_t fgFineBx_ = 0, fgFineBy_ = 0;
+
+    id<MTLTexture> fgHistory_[2] = {nil, nil};
+    id<MTLTexture> fgHalfColor_[2] = {nil, nil};
+    id<MTLTexture> fgLuma4_[2] = {nil, nil};
+    id<MTLTexture> fgLuma16_[2] = {nil, nil};
+    id<MTLTexture> fgMidTex_ = nil;
+    id<MTLTexture> fgDepthTex_ = nil;
+    id<MTLTexture> fgMotionTex_ = nil;
+    id<MTLBuffer> fgCoarseMv_ = nil;
+    id<MTLBuffer> fgFineMv_ = nil;
+    id<MTLBuffer> fgCutCounter_ = nil;
+    id<MTLBuffer> fgSceneCutFlag_[2] = {nil, nil};
+
+    bool fgDepthCleared_ = false;
+    bool fgHasPrev_ = false;
+    bool fgLumaValid_[2] = {false, false};
+    bool fgResetNext_ = true;
+    uint32_t fgSlot_ = 0;
+    double fgLastNativeTimeS_ = 0.0;
+
+    // Screenshot / OCR capture staging
+    std::mutex captureMutex_;
+    id<MTLTexture> lastComposedTex_ = nil;
+    uint32_t lastComposedW_ = 0;
+    uint32_t lastComposedH_ = 0;
+};
+
+} // namespace DesmumeMetal
+
+#endif // DESMUME_METAL_PRESENTATION_H

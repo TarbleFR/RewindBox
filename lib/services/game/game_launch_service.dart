@@ -28,6 +28,7 @@ import 'package:neostation/widgets/rpcs3_library_file_install_dialog.dart';
 import 'package:neostation/services/libretro_internal_service.dart';
 import '../azahar_metal_internal_service.dart';
 import '../beetle_metal_internal_service.dart';
+import '../desmume_metal_internal_service.dart';
 import '../xenia_internal_service.dart';
 import '../../l10n/xenia_locale.dart';
 import '../s2arm_internal_service.dart';
@@ -657,6 +658,35 @@ class GameLaunchService {
           return GameLaunchResult.success();
         }
         // BEETLE_METAL_INTERNAL_END: embedded_ps1_metal_route
+
+        // DESMUME_METAL_INTERNAL_BEGIN: embedded_nds_metal_route
+        // Standalone Apple Metal 4 Nintendo DS engine (default for Nintendo DS;
+        // coexists with Libretro DeSmuME backup sharing canonical DS saves/states/BIOS).
+        if (DesmumeMetalInternalService.isNintendoDsSystem(system) &&
+            await EmbeddedEnginePolicy.instance.allowsSystem(system) &&
+            await DesmumeMetalInternalService.shouldLaunchMetalNative(system)) {
+          final locale = Localizations.localeOf(context);
+          final outcome = await DesmumeMetalInternalService.launch(
+            system: system,
+            game: game,
+            locale: locale,
+          );
+          if (!context.mounted) return GameLaunchResult.failure('', '');
+          if (!outcome.success) {
+            return GameLaunchResult.failure(
+              outcome.errorMessage ?? 'Échec du démarrage DeSmuME Metal 4.',
+              outcome.technicalDetails,
+            );
+          }
+          GameSessionManager.registerGameLaunch(
+            system,
+            game,
+            DesmumeMetalInternalService.sessionExecutable,
+          );
+          await FavoritesService.recordGamePlayed(game);
+          return GameLaunchResult.success();
+        }
+        // DESMUME_METAL_INTERNAL_END: embedded_nds_metal_route
 
         // LIBRETRO_INTERNAL_BEGIN: embedded_route
         // Systems whose libretro core ships with NeoStation run inside the

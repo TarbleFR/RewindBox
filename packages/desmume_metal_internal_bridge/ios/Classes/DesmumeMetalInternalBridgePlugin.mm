@@ -1,0 +1,1819 @@
+// Copyright 2026 RewindBox
+// Licensed under GPLv3 or any later version.
+//
+// Host bridge plugin for DesmumeMetalCore.framework (Standalone Native Apple Metal 4 Nintendo DS Engine).
+// Features:
+//   - Lazy dlopen loader for Frameworks/DesmumeMetalCore.framework (single C ABI symbol)
+//   - 64 MiB dual-mapped W^X AArch64 JIT via LibretroJITHelper.appex (+ Cached Interpreter fallback)
+//   - Full-screen dual-screen DS iOS ViewController with direct bottom-screen touch input,
+//     virtual DS controls, MFi/GCController with left-analog-stick-as-D-pad mirroring by default,
+//     AirPlay external display, memory-pressure & background lifecycle handling
+//   - Unified RBPerformanceHudView + LiveDebug telemetry + RewindTranslation integration
+//   - Controller-friendly in-game pause menu with live Graphics Options:
+//     Resolution (1x..10x), 3D Renderer (Metal 4 HW / Software Ref), Screen Layout & Swap,
+//     Post-Filter, MetalFX Spatial Upscaling, and Metal Frame Interpolation (iOS 26+)
+
+#import "DesmumeMetalInternalBridgePlugin.h"
+#import "DesmumeMetalCoreABI.h"
+#import "DesmumeMetalJitArena.h"
+#import "DesmumeMetalJitSession.h"
+
+#import <AVFoundation/AVFoundation.h>
+#import <CommonCrypto/CommonDigest.h>
+#import <GameController/GameController.h>
+#import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
+#import <UIKit/UIKit.h>
+#import <objc/runtime.h>
+#import <rewind_translation/RewindTranslation.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdlib>
+#include <dlfcn.h>
+
+// ============================================================================
+// Lazy Framework Loader
+// ============================================================================
+
+static void* gDmCoreHandle = nullptr;
+static const NeoDesmumeMetalAPI* gDmCoreAPI = nullptr;
+static NSString* gDmCoreLoadError = nil;
+
+static NSString* DesmumeMetalFrameworkPath(void) {
+    NSString* frameworks = NSBundle.mainBundle.privateFrameworksPath;
+    if (frameworks.length == 0) return nil;
+    return [frameworks stringByAppendingPathComponent:
+                           @"DesmumeMetalCore.framework/DesmumeMetalCore"];
+}
+
+static BOOL DesmumeMetalLoadCore(NSString* _Nullable* outError) {
+    if (gDmCoreAPI) return YES;
+    NSString* path = DesmumeMetalFrameworkPath();
+    if (path.length == 0 || ![NSFileManager.defaultManager isReadableFileAtPath:path]) {
+        gDmCoreLoadError = @"DesmumeMetalCore.framework is not bundled in this build.";
+        if (outError) *outError = gDmCoreLoadError;
+        return NO;
+    }
+    gDmCoreHandle = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
+    if (!gDmCoreHandle) {
+        const char* err = dlerror();
+        gDmCoreLoadError = [NSString stringWithFormat:@"dlopen failed: %s", err ? err : "unknown"];
+        if (outError) *outError = gDmCoreLoadError;
+        return NO;
+    }
+    auto get_api = reinterpret_cast<NeoDesmumeMetalGetAPIFn>(
+        dlsym(gDmCoreHandle, NEO_DESMUME_METAL_GET_API_SYMBOL));
+    if (!get_api) {
+        gDmCoreLoadError = @"Missing NeoDesmumeMetal_GetAPI symbol.";
+        if (outError) *outError = gDmCoreLoadError;
+        return NO;
+    }
+    const NeoDesmumeMetalAPI* api = get_api(NEO_DESMUME_METAL_ABI_VERSION);
+    if (!api || api->version != NEO_DESMUME_METAL_ABI_VERSION ||
+        api->size < sizeof(NeoDesmumeMetalAPI)) {
+        gDmCoreLoadError = @"DesmumeMetalCore ABI version mismatch.";
+        if (outError) *outError = gDmCoreLoadError;
+        return NO;
+    }
+    gDmCoreAPI = api;
+    return YES;
+}
+
+// ============================================================================
+// Chain-Safe iOS Portrait Orientation Hook
+// ============================================================================
+
+typedef UIInterfaceOrientationMask (*DesmumeMetalOrientationIMP)(
+    id, SEL, UIApplication*, UIWindow*);
+
+static UIInterfaceOrientationMask gDesmumeGameOrientationMask = 0;
+static NSMutableSet<NSString*>* gDesmumeOrientInstalledClasses = nil;
+static NSMutableSet<NSValue*>* gDesmumeOrientInstalledIMPs = nil;
+static id<UIApplicationDelegate> gDesmumeOrientRetainedDelegate = nil;
+
+static SEL DesmumeMetalOrientationSelector(void) {
+    return @selector(application:supportedInterfaceOrientationsForWindow:);
+}
+
+static UIInterfaceOrientationMask DesmumeMetalInfoPlistMask(void) {
+    const BOOL iPad = (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad);
+    return iPad ? UIInterfaceOrientationMaskAll : UIInterfaceOrientationMaskAllButUpsideDown;
+}
+
+static void DesmumeMetalRememberOrientationIMP(IMP implementation) {
+    if (implementation == NULL) return;
+    if (gDesmumeOrientInstalledIMPs == nil) gDesmumeOrientInstalledIMPs = [NSMutableSet set];
+    [gDesmumeOrientInstalledIMPs addObject:[NSValue valueWithPointer:(const void*)implementation]];
+}
+
+static BOOL DesmumeMetalIsOurOrientationIMP(IMP implementation) {
+    if (implementation == NULL || gDesmumeOrientInstalledIMPs == nil) return NO;
+    return [gDesmumeOrientInstalledIMPs
+        containsObject:[NSValue valueWithPointer:(const void*)implementation]];
+}
+
+static BOOL DesmumeMetalInstallOrientationOnClass(Class cls) {
+    if (cls == Nil) return NO;
+    NSString* name = NSStringFromClass(cls);
+    if (gDesmumeOrientInstalledClasses == nil) gDesmumeOrientInstalledClasses = [NSMutableSet set];
+    if ([gDesmumeOrientInstalledClasses containsObject:name]) return YES;
+    SEL selector = DesmumeMetalOrientationSelector();
+    const char* types = "Q@:@@";
+    Method own = NULL;
+    unsigned int count = 0;
+    Method* methods = class_copyMethodList(cls, &count);
+    for (unsigned int i = 0; i < count; ++i) {
+        if (method_getName(methods[i]) == selector) {
+            own = methods[i];
+            break;
+        }
+    }
+    std::free(methods);
+
+    IMP replacement = NULL;
+    if (own != NULL) {
+        DesmumeMetalOrientationIMP original =
+            reinterpret_cast<DesmumeMetalOrientationIMP>(method_getImplementation(own));
+        if (DesmumeMetalIsOurOrientationIMP(reinterpret_cast<IMP>(original))) {
+            [gDesmumeOrientInstalledClasses addObject:name];
+            return YES;
+        }
+        replacement = imp_implementationWithBlock(^UIInterfaceOrientationMask(
+            id receiver, UIApplication* application, UIWindow* window) {
+            const UIInterfaceOrientationMask game = gDesmumeGameOrientationMask;
+            if (game != 0) return game;
+            return original(receiver, selector, application, window);
+        });
+        method_setImplementation(own, replacement);
+    } else {
+        Method inherited = class_getInstanceMethod(cls, selector);
+        DesmumeMetalOrientationIMP superImpl =
+            inherited != NULL
+                ? reinterpret_cast<DesmumeMetalOrientationIMP>(method_getImplementation(inherited))
+                : NULL;
+        if (superImpl != NULL && DesmumeMetalIsOurOrientationIMP(reinterpret_cast<IMP>(superImpl))) {
+            [gDesmumeOrientInstalledClasses addObject:name];
+            return YES;
+        }
+        if (inherited != NULL && method_getTypeEncoding(inherited) != NULL) {
+            types = method_getTypeEncoding(inherited);
+        }
+        replacement = imp_implementationWithBlock(^UIInterfaceOrientationMask(
+            id receiver, UIApplication* application, UIWindow* window) {
+            const UIInterfaceOrientationMask game = gDesmumeGameOrientationMask;
+            if (game != 0) return game;
+            if (superImpl != NULL) return superImpl(receiver, selector, application, window);
+            return DesmumeMetalInfoPlistMask();
+        });
+        if (!class_addMethod(cls, selector, replacement, types)) {
+            imp_removeBlock(replacement);
+            return NO;
+        }
+    }
+    DesmumeMetalRememberOrientationIMP(replacement);
+    [gDesmumeOrientInstalledClasses addObject:name];
+    return YES;
+}
+
+@interface RBDesmumeMetalOrientationLoader : NSObject
+@end
+
+@implementation RBDesmumeMetalOrientationLoader
++ (void)load {
+    Class flutterDelegate = NSClassFromString(@"FlutterAppDelegate");
+    if (flutterDelegate != Nil) DesmumeMetalInstallOrientationOnClass(flutterDelegate);
+}
+@end
+
+static void DesmumeMetalOrientationInstall(void) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ DesmumeMetalOrientationInstall(); });
+        return;
+    }
+    UIApplication* app = UIApplication.sharedApplication;
+    id<UIApplicationDelegate> del = app.delegate;
+    if (del == nil) return;
+    Class cls = [(NSObject*)del class];
+    SEL sel = DesmumeMetalOrientationSelector();
+    if ([(NSObject*)del respondsToSelector:sel] &&
+        DesmumeMetalIsOurOrientationIMP(class_getMethodImplementation(cls, sel))) {
+        return;
+    }
+    if (!DesmumeMetalInstallOrientationOnClass(cls)) return;
+    gDesmumeOrientRetainedDelegate = del;
+    app.delegate = nil;
+    app.delegate = gDesmumeOrientRetainedDelegate;
+}
+
+static void DesmumeMetalRefreshOrientations(void) {
+    if (@available(iOS 16.0, *)) {
+        for (UIScene* scene in UIApplication.sharedApplication.connectedScenes) {
+            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+            for (UIWindow* w in ((UIWindowScene*)scene).windows) {
+                UIViewController* root = w.rootViewController;
+                [root setNeedsUpdateOfSupportedInterfaceOrientations];
+                UIViewController* p = root.presentedViewController;
+                while (p) {
+                    [p setNeedsUpdateOfSupportedInterfaceOrientations];
+                    p = p.presentedViewController;
+                }
+            }
+        }
+    }
+}
+
+static void DesmumeMetalSetGameOrientationMask(UIInterfaceOrientationMask mask) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ DesmumeMetalSetGameOrientationMask(mask); });
+        return;
+    }
+    if (gDesmumeGameOrientationMask == mask) return;
+    gDesmumeGameOrientationMask = mask;
+    DesmumeMetalRefreshOrientations();
+}
+
+// ============================================================================
+// Virtual Nintendo DS Touch Overlay (D-Pad, ABXY, L/R, Start/Select + Menu/HUD)
+// ============================================================================
+
+@interface RBDesmumeMetalOverlayView : UIView
+@property(nonatomic, copy) void (^onButtonMaskChanged)(uint32_t mask);
+@property(nonatomic, copy) void (^onMenuPressed)(void);
+@property(nonatomic, copy) void (^onPerformanceTogglePressed)(void);
+@property(nonatomic, assign) BOOL controlsHidden;
+@property(nonatomic, assign) BOOL hudActive;
+- (void)releaseAllTouches;
+@end
+
+@implementation RBDesmumeMetalOverlayView {
+    NSMutableArray<UIView*>* _controlViews;
+    NSMutableDictionary<NSValue*, NSNumber*>* _buttonMasks;
+    uint32_t _touchButtons;
+    UIButton* _menuBtn;
+    UIButton* _perfBtn;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    self.backgroundColor = UIColor.clearColor;
+    self.multipleTouchEnabled = YES;
+    _controlViews = [NSMutableArray array];
+    _buttonMasks = [NSMutableDictionary dictionary];
+
+    _menuBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    if (@available(iOS 13.0, *)) {
+        UIImageSymbolConfiguration* cfg =
+            [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightSemibold];
+        [_menuBtn setImage:[UIImage systemImageNamed:@"line.3.horizontal" withConfiguration:cfg]
+                  forState:UIControlStateNormal];
+    } else {
+        [_menuBtn setTitle:@"☰" forState:UIControlStateNormal];
+    }
+    _menuBtn.tintColor = UIColor.whiteColor;
+    _menuBtn.accessibilityIdentifier = @"desmume-metal-menu-button";
+    _menuBtn.accessibilityLabel = @"Menu RewindBox";
+    _menuBtn.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.65];
+    _menuBtn.layer.cornerRadius = 22.0;
+    _menuBtn.layer.borderColor = [UIColor.whiteColor colorWithAlphaComponent:0.35].CGColor;
+    _menuBtn.layer.borderWidth = 1.25;
+    [_menuBtn addTarget:self action:@selector(menuTap) forControlEvents:UIControlEventTouchUpInside];
+    [self addSubview:_menuBtn];
+
+    _perfBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    if (@available(iOS 13.0, *)) {
+        UIImageSymbolConfiguration* cfg =
+            [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightSemibold];
+        [_perfBtn setImage:[UIImage systemImageNamed:@"chart.xyaxis.line" withConfiguration:cfg]
+                  forState:UIControlStateNormal];
+    } else {
+        [_perfBtn setTitle:@"FPS" forState:UIControlStateNormal];
+    }
+    _perfBtn.accessibilityIdentifier = @"desmume-metal-performance-button";
+    _perfBtn.accessibilityLabel = @"Graphique performances";
+    _perfBtn.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.65];
+    _perfBtn.layer.cornerRadius = 22.0;
+    _perfBtn.layer.borderWidth = 1.25;
+    [_perfBtn addTarget:self action:@selector(perfTap) forControlEvents:UIControlEventTouchUpInside];
+    [self addSubview:_perfBtn];
+    [self updatePerfButtonAppearance];
+
+    auto addPad = ^(NSString* title, uint32_t bit, CGFloat radius) {
+        UILabel* lbl = [[UILabel alloc] initWithFrame:CGRectZero];
+        lbl.text = title;
+        lbl.textAlignment = NSTextAlignmentCenter;
+        lbl.textColor = [UIColor.whiteColor colorWithAlphaComponent:0.88];
+        lbl.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBold];
+        lbl.backgroundColor = [UIColor.whiteColor colorWithAlphaComponent:0.16];
+        lbl.layer.cornerRadius = radius;
+        lbl.layer.masksToBounds = YES;
+        lbl.layer.borderWidth = 1.0;
+        lbl.layer.borderColor = [UIColor.whiteColor colorWithAlphaComponent:0.28].CGColor;
+        lbl.userInteractionEnabled = NO;
+        [self addSubview:lbl];
+        [self->_controlViews addObject:lbl];
+        self->_buttonMasks[[NSValue valueWithNonretainedObject:lbl]] = @(bit);
+    };
+
+    addPad(@"A", NEO_NDS_BTN_A, 24);
+    addPad(@"B", NEO_NDS_BTN_B, 24);
+    addPad(@"X", NEO_NDS_BTN_X, 24);
+    addPad(@"Y", NEO_NDS_BTN_Y, 24);
+    addPad(@"▲", NEO_NDS_BTN_UP, 14);
+    addPad(@"▼", NEO_NDS_BTN_DOWN, 14);
+    addPad(@"◀", NEO_NDS_BTN_LEFT, 14);
+    addPad(@"▶", NEO_NDS_BTN_RIGHT, 14);
+    addPad(@"L", NEO_NDS_BTN_L, 14);
+    addPad(@"R", NEO_NDS_BTN_R, 14);
+    addPad(@"SEL", NEO_NDS_BTN_SELECT, 11);
+    addPad(@"STA", NEO_NDS_BTN_START, 11);
+    return self;
+}
+
+- (void)menuTap { if (self.onMenuPressed) self.onMenuPressed(); }
+- (void)perfTap { if (self.onPerformanceTogglePressed) self.onPerformanceTogglePressed(); }
+
+- (void)updatePerfButtonAppearance {
+    const BOOL on = _hudActive;
+    UIColor* tint = on ? UIColor.systemGreenColor : [UIColor colorWithWhite:1.0 alpha:0.85];
+    _perfBtn.tintColor = tint;
+    _perfBtn.layer.borderColor =
+        (on ? [UIColor.systemGreenColor colorWithAlphaComponent:0.65]
+            : [UIColor.whiteColor colorWithAlphaComponent:0.35]).CGColor;
+}
+
+- (void)setHudActive:(BOOL)hudActive {
+    _hudActive = hudActive;
+    [self updatePerfButtonAppearance];
+}
+
+- (void)setControlsHidden:(BOOL)controlsHidden {
+    _controlsHidden = controlsHidden;
+    for (UIView* v in _controlViews) v.hidden = controlsHidden;
+    if (controlsHidden) [self releaseAllTouches];
+}
+
+- (void)releaseAllTouches {
+    if (_touchButtons != 0) {
+        _touchButtons = 0;
+        if (self.onButtonMaskChanged) self.onButtonMaskChanged(0);
+    }
+}
+
+- (UIView*)viewForBit:(uint32_t)bit {
+    for (NSValue* key in _buttonMasks) {
+        if (_buttonMasks[key].unsignedIntValue == bit) {
+            return (UIView*)key.nonretainedObjectValue;
+        }
+    }
+    return nil;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    const UIEdgeInsets safe = self.safeAreaInsets;
+    const CGFloat w = self.bounds.size.width;
+    const CGFloat h = self.bounds.size.height;
+    const BOOL landscape = (w > h);
+
+    const CGFloat topBtnY = landscape ? (safe.top + 8.0) : (safe.top + 6.0);
+    _menuBtn.frame = CGRectMake(safe.left + 12.0, topBtnY, 44.0, 44.0);
+    _perfBtn.frame = CGRectMake(safe.left + 64.0, topBtnY, 44.0, 44.0);
+
+    if (landscape) {
+        const CGFloat baseY = h - safe.bottom - 148.0;
+        const CGFloat leftX = safe.left + 22.0;
+        const CGFloat rightX = w - safe.right - 22.0;
+
+        const CGFloat dpCx = leftX + 64.0;
+        const CGFloat dpCy = baseY + 60.0;
+        [self viewForBit:NEO_NDS_BTN_UP].frame    = CGRectMake(dpCx - 20.0, dpCy - 56.0, 40.0, 40.0);
+        [self viewForBit:NEO_NDS_BTN_DOWN].frame  = CGRectMake(dpCx - 20.0, dpCy + 16.0, 40.0, 40.0);
+        [self viewForBit:NEO_NDS_BTN_LEFT].frame  = CGRectMake(dpCx - 56.0, dpCy - 20.0, 40.0, 40.0);
+        [self viewForBit:NEO_NDS_BTN_RIGHT].frame = CGRectMake(dpCx + 16.0, dpCy - 20.0, 40.0, 40.0);
+
+        const CGFloat abCx = rightX - 64.0;
+        const CGFloat abCy = baseY + 60.0;
+        [self viewForBit:NEO_NDS_BTN_A].frame = CGRectMake(abCx + 24.0, abCy - 24.0, 48.0, 48.0);
+        [self viewForBit:NEO_NDS_BTN_B].frame = CGRectMake(abCx - 24.0, abCy + 24.0, 48.0, 48.0);
+        [self viewForBit:NEO_NDS_BTN_X].frame = CGRectMake(abCx - 24.0, abCy - 72.0, 48.0, 48.0);
+        [self viewForBit:NEO_NDS_BTN_Y].frame = CGRectMake(abCx - 72.0, abCy - 24.0, 48.0, 48.0);
+
+        const CGFloat shY = safe.top + 60.0;
+        [self viewForBit:NEO_NDS_BTN_L].frame = CGRectMake(leftX, shY, 68.0, 34.0);
+        [self viewForBit:NEO_NDS_BTN_R].frame = CGRectMake(rightX - 68.0, shY, 68.0, 34.0);
+
+        const CGFloat ssY = h - safe.bottom - 34.0;
+        [self viewForBit:NEO_NDS_BTN_SELECT].frame = CGRectMake(w * 0.5 - 64.0, ssY, 54.0, 24.0);
+        [self viewForBit:NEO_NDS_BTN_START].frame  = CGRectMake(w * 0.5 + 10.0, ssY, 54.0, 24.0);
+    } else {
+        const CGFloat leftX = safe.left + 18.0;
+        const CGFloat rightX = w - safe.right - 18.0;
+        const CGFloat ssY = h - safe.bottom - 28.0;
+        const CGFloat deckCy = ssY - 72.0;
+
+        const CGFloat dpCx = leftX + 58.0;
+        [self viewForBit:NEO_NDS_BTN_UP].frame    = CGRectMake(dpCx - 18.0, deckCy - 52.0, 36.0, 36.0);
+        [self viewForBit:NEO_NDS_BTN_DOWN].frame  = CGRectMake(dpCx - 18.0, deckCy + 16.0, 36.0, 36.0);
+        [self viewForBit:NEO_NDS_BTN_LEFT].frame  = CGRectMake(dpCx - 52.0, deckCy - 18.0, 36.0, 36.0);
+        [self viewForBit:NEO_NDS_BTN_RIGHT].frame = CGRectMake(dpCx + 16.0, deckCy - 18.0, 36.0, 36.0);
+
+        const CGFloat abCx = rightX - 60.0;
+        [self viewForBit:NEO_NDS_BTN_A].frame = CGRectMake(abCx + 20.0, deckCy - 21.0, 42.0, 42.0);
+        [self viewForBit:NEO_NDS_BTN_B].frame = CGRectMake(abCx - 21.0, deckCy + 20.0, 42.0, 42.0);
+        [self viewForBit:NEO_NDS_BTN_X].frame = CGRectMake(abCx - 21.0, deckCy - 62.0, 42.0, 42.0);
+        [self viewForBit:NEO_NDS_BTN_Y].frame = CGRectMake(abCx - 62.0, deckCy - 21.0, 42.0, 42.0);
+
+        const CGFloat shY = deckCy - 92.0;
+        [self viewForBit:NEO_NDS_BTN_L].frame = CGRectMake(leftX, shY, 64.0, 30.0);
+        [self viewForBit:NEO_NDS_BTN_R].frame = CGRectMake(rightX - 64.0, shY, 64.0, 30.0);
+
+        [self viewForBit:NEO_NDS_BTN_SELECT].frame = CGRectMake(w * 0.5 - 60.0, ssY, 54.0, 24.0);
+        [self viewForBit:NEO_NDS_BTN_START].frame  = CGRectMake(w * 0.5 + 6.0, ssY, 54.0, 24.0);
+    }
+}
+
+// Pass through any touch NOT landing on a control so the underlying DS bottom touchscreen receives it!
+- (UIView*)hitTest:(CGPoint)point withEvent:(UIEvent*)event {
+    (void)event;
+    if (CGRectContainsPoint(CGRectInset(_menuBtn.frame, -6, -6), point)) return _menuBtn;
+    if (CGRectContainsPoint(CGRectInset(_perfBtn.frame, -6, -6), point)) return _perfBtn;
+    if (self.controlsHidden) return nil;
+    for (NSValue* key in _buttonMasks) {
+        UIView* v = (UIView*)key.nonretainedObjectValue;
+        if (!v.hidden && CGRectContainsPoint(CGRectInset(v.frame, -8, -8), point)) return self;
+    }
+    return nil;
+}
+
+- (void)recomputeTouches:(NSSet<UITouch*>*)allTouches {
+    uint32_t mask = 0;
+    for (UITouch* t in allTouches) {
+        if (t.phase == UITouchPhaseEnded || t.phase == UITouchPhaseCancelled) continue;
+        const CGPoint pt = [t locationInView:self];
+        for (NSValue* key in _buttonMasks) {
+            UIView* v = (UIView*)key.nonretainedObjectValue;
+            if (!v.hidden && CGRectContainsPoint(CGRectInset(v.frame, -8, -8), pt)) {
+                mask |= _buttonMasks[key].unsignedIntValue;
+            }
+        }
+    }
+    if (mask != _touchButtons) {
+        _touchButtons = mask;
+        if (self.onButtonMaskChanged) self.onButtonMaskChanged(mask);
+    }
+}
+
+- (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event { [self recomputeTouches:event.allTouches]; }
+- (void)touchesMoved:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event { [self recomputeTouches:event.allTouches]; }
+- (void)touchesEnded:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event { [self recomputeTouches:event.allTouches]; }
+- (void)touchesCancelled:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event { [self recomputeTouches:event.allTouches]; }
+
+@end
+
+// ============================================================================
+// Controller-Friendly Native In-Game Pause Menu
+// ============================================================================
+
+@interface RBDesmumeMetalMenuRow : NSObject
+@property(nonatomic, copy) NSString* title;
+@property(nonatomic, copy, nullable) NSString* detail;
+@property(nonatomic, assign) BOOL destructive;
+@property(nonatomic, assign) BOOL checked;
+@property(nonatomic, copy) void (^handler)(void);
++ (instancetype)rowWithTitle:(NSString*)title
+                      detail:(nullable NSString*)detail
+                 destructive:(BOOL)destructive
+                     handler:(void (^)(void))handler;
+@end
+
+@implementation RBDesmumeMetalMenuRow
++ (instancetype)rowWithTitle:(NSString*)title
+                      detail:(nullable NSString*)detail
+                 destructive:(BOOL)destructive
+                     handler:(void (^)(void))handler {
+    RBDesmumeMetalMenuRow* r = [[RBDesmumeMetalMenuRow alloc] init];
+    r.title = title;
+    r.detail = detail;
+    r.destructive = destructive;
+    r.handler = handler;
+    return r;
+}
+@end
+
+@interface RBDesmumeMetalMenuViewController : UITableViewController
+@property(nonatomic, copy) NSArray<NSDictionary*>* sections;
+@property(nonatomic, copy) void (^onResume)(void);
+@property(nonatomic, copy) void (^onQuit)(void);
+- (void)moveSelectionBy:(NSInteger)delta;
+- (void)activateSelection;
+@end
+
+@implementation RBDesmumeMetalMenuViewController {
+    NSIndexPath* _selectedPath;
+}
+
+- (instancetype)init {
+    self = [super initWithStyle:UITableViewStyleInsetGrouped];
+    if (self) self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    return self;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    if (self.title.length == 0) self.title = @"DeSmuME Metal 4";
+    if (self.navigationController == nil || self.navigationController.viewControllers.count <= 1) {
+        self.navigationItem.leftBarButtonItem =
+            [[UIBarButtonItem alloc] initWithTitle:@"Quitter"
+                                             style:UIBarButtonItemStylePlain
+                                            target:self
+                                            action:@selector(quitTapped)];
+        self.navigationItem.leftBarButtonItem.tintColor = UIColor.systemRedColor;
+    }
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:@"Reprendre"
+                                         style:UIBarButtonItemStyleDone
+                                        target:self
+                                        action:@selector(resumeTapped)];
+    self.tableView.backgroundColor = [UIColor colorWithRed:0.08 green:0.08 blue:0.10 alpha:1.0];
+    self.tableView.separatorColor = [UIColor colorWithWhite:1.0 alpha:0.12];
+}
+
+- (void)quitTapped { if (self.onQuit) self.onQuit(); }
+- (void)resumeTapped { if (self.onResume) self.onResume(); }
+
+- (NSArray<NSIndexPath*>*)allIndexPaths {
+    NSMutableArray<NSIndexPath*>* list = [NSMutableArray array];
+    for (NSInteger s = 0; s < (NSInteger)self.sections.count; ++s) {
+        NSArray* rows = self.sections[(NSUInteger)s][@"rows"];
+        for (NSInteger r = 0; r < (NSInteger)rows.count; ++r) {
+            [list addObject:[NSIndexPath indexPathForRow:r inSection:s]];
+        }
+    }
+    return list;
+}
+
+- (void)moveSelectionBy:(NSInteger)delta {
+    NSArray<NSIndexPath*>* all = [self allIndexPaths];
+    if (all.count == 0) return;
+    NSInteger idx = 0;
+    if (_selectedPath) {
+        NSUInteger found = [all indexOfObject:_selectedPath];
+        if (found != NSNotFound) idx = ((NSInteger)found + delta + (NSInteger)all.count) % (NSInteger)all.count;
+    }
+    _selectedPath = all[(NSUInteger)idx];
+    [self.tableView selectRowAtIndexPath:_selectedPath animated:YES scrollPosition:UITableViewScrollPositionMiddle];
+}
+
+- (void)activateSelection {
+    NSIndexPath* path = _selectedPath ?: self.tableView.indexPathForSelectedRow;
+    if (!path) {
+        NSArray<NSIndexPath*>* all = [self allIndexPaths];
+        if (all.count == 0) return;
+        path = all[0];
+    }
+    [self tableView:self.tableView didSelectRowAtIndexPath:path];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView*)tableView {
+    (void)tableView;
+    return (NSInteger)self.sections.count;
+}
+- (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
+    (void)tableView;
+    return (NSInteger)[self.sections[(NSUInteger)section][@"rows"] count];
+}
+- (NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
+    (void)tableView;
+    return self.sections[(NSUInteger)section][@"title"];
+}
+- (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
+    static NSString* const kCellId = @"DMMenuCell";
+    UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:kCellId];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:kCellId];
+        cell.backgroundColor = [UIColor colorWithRed:0.13 green:0.13 blue:0.16 alpha:1.0];
+        cell.textLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+        cell.detailTextLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightRegular];
+        cell.detailTextLabel.textColor = [UIColor colorWithWhite:0.78 alpha:1.0];
+    }
+    RBDesmumeMetalMenuRow* row = self.sections[(NSUInteger)indexPath.section][@"rows"][(NSUInteger)indexPath.row];
+    cell.textLabel.text = row.title;
+    cell.textLabel.textColor = row.destructive ? UIColor.systemRedColor : UIColor.whiteColor;
+    cell.detailTextLabel.text = row.detail ?: @"";
+    cell.accessoryType = row.checked ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryDisclosureIndicator;
+    cell.tintColor = UIColor.systemBlueColor;
+    return cell;
+}
+- (void)tableView:(UITableView*)tableView didSelectRowAtIndexPath:(NSIndexPath*)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    _selectedPath = indexPath;
+    RBDesmumeMetalMenuRow* row = self.sections[(NSUInteger)indexPath.section][@"rows"][(NSUInteger)indexPath.row];
+    if (row.handler) row.handler();
+}
+@end
+
+// ============================================================================
+// Unified Performance HUD Adapter
+// ============================================================================
+
+static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMetalStats* st) {
+    RBPerformanceHudSnapshot* snap = [[RBPerformanceHudSnapshot alloc] init];
+    snap.engineName = @"DeSmuME Metal 4";
+    snap.fps = std::max(0.0, st->nativeFps);
+    snap.presentedFps = (st->fiActive && st->presentedFps > 0.5) ? st->presentedFps : -1.0;
+    snap.speedPercent = (st->nativeFps > 0.0) ? (st->nativeFps / 59.8261 * 100.0) : 0.0;
+
+    const uint32_t scale = std::max(1u, st->internalWidth / 256u);
+    NSMutableString* res = [NSMutableString stringWithFormat:@"%u×", scale];
+    if (st->metalfxSpatialActive) [res appendString:@" MFX"];
+    if (st->fiActive) [res appendString:@" FI"];
+    snap.resolutionText = res;
+
+    snap.cpuModeText = (st->jitMode == 2) ? @"JIT" : ((st->jitMode == 1) ? @"CCH" : @"INT");
+    snap.graphicsApiText =
+        (st->rendererMode == NEO_NDS_RENDERER_SOFTWARE_REF)
+            ? @"SW"
+            : (st->metal4Active ? @"M4" : @"M3");
+    snap.gpuMs = st->gpuFrameMs;
+    snap.frameMs = st->cpuFrameMs;
+    snap.p99Ms = st->p95FrameMs;
+    return snap;
+}
+
+// ============================================================================
+// Full-Screen Native Metal 4 DS Session View Controller
+// ============================================================================
+
+@interface RBDesmumeMetalSessionViewController
+    : UIViewController <UIAdaptivePresentationControllerDelegate>
+@property(nonatomic, copy) void (^onSessionEnded)(NSString* reason);
+@property(nonatomic, copy, nullable) void (^onSettingsChanged)(NSDictionary<NSString*, id>* payload);
+@property(nonatomic, copy, nullable) NSString* romPath;
+@property(nonatomic, copy, nullable) NSString* romTitle;
+@property(nonatomic, copy, nullable) NSString* statesDir;
+@property(nonatomic, copy, nullable) NSString* localeTag;
+@property(nonatomic, assign) NeoDesmumeMetalGraphicsConfig graphicsConfig;
+@property(nonatomic, assign) BOOL metalfxSpatialSupported;
+@property(nonatomic, assign) BOOL metalfxFiSupported;
+@property(nonatomic, assign) BOOL showHud;
+- (instancetype)initWithCoreAPI:(const NeoDesmumeMetalAPI*)api renderView:(UIView*)renderView;
+- (void)activateSessionInput;
+- (void)restoreGameControllersAndCleanup;
+- (void)applyExternalGraphicsConfig:(NeoDesmumeMetalGraphicsConfig)cfg;
+- (void)markClosed;
+@end
+
+@implementation RBDesmumeMetalSessionViewController {
+    const NeoDesmumeMetalAPI* _api;
+    UIView* _renderView;
+    RBDesmumeMetalOverlayView* _overlayView;
+    RBPerformanceHudView* _perfOverlay;
+    UILabel* _toastLabel;
+    NSTimer* _hudTimer;
+    RBTranslationSessionHandle* _translationSession;
+
+    std::atomic<uint32_t> _touchButtons;
+    std::atomic<uint32_t> _gamepadButtons;
+    std::atomic<bool> _closed;
+    std::atomic<bool> _menuOpen;
+    BOOL _inputActivated;
+    BOOL _orientationRestored;
+    BOOL _appBackgroundPaused;
+    BOOL _touchControlsForceShown;
+    BOOL _lidClosed;
+    BOOL _micHeld;
+
+    BOOL _menuChordHeld;
+    BOOL _menuNavUpHeld;
+    BOOL _menuNavDownHeld;
+    BOOL _menuNavConfirmHeld;
+    BOOL _menuNavBackHeld;
+    uint32_t _selectedSaveSlot;
+    BOOL _stateOpInFlight;
+
+    UINavigationController* _menuNav;
+    RBDesmumeMetalMenuViewController* _menuVC;
+    NSMapTable<GCController*, id>* _savedExtendedHandlers;
+
+    uint64_t _liveTelemetryGen;
+    uint32_t _liveTelemetryTick;
+}
+
+- (instancetype)initWithCoreAPI:(const NeoDesmumeMetalAPI*)api renderView:(UIView*)renderView {
+    self = [super initWithNibName:nil bundle:nil];
+    if (!self) return nil;
+    _api = api;
+    _renderView = renderView;
+    _touchButtons.store(0, std::memory_order_relaxed);
+    _gamepadButtons.store(0, std::memory_order_relaxed);
+    _closed.store(false, std::memory_order_relaxed);
+    _menuOpen.store(false, std::memory_order_relaxed);
+    _selectedSaveSlot = 1;
+    _savedExtendedHandlers = [NSMapTable weakToStrongObjectsMapTable];
+    self.modalPresentationStyle = UIModalPresentationFullScreen;
+    return self;
+}
+
+- (void)dealloc {
+    [self restoreGameControllersAndCleanup];
+    if (!_orientationRestored) {
+        _orientationRestored = YES;
+        DesmumeMetalSetGameOrientationMask(0);
+    }
+}
+
+- (BOOL)prefersStatusBarHidden { return YES; }
+- (BOOL)prefersHomeIndicatorAutoHidden { return YES; }
+- (UIRectEdge)preferredScreenEdgesDeferringSystemGestures { return UIRectEdgeAll; }
+- (BOOL)shouldAutorotate { return YES; }
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    return UIInterfaceOrientationMaskAllButUpsideDown;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = UIColor.blackColor;
+    self.view.multipleTouchEnabled = YES;
+
+    _renderView.frame = self.view.bounds;
+    _renderView.autoresizingMask = UIViewAutoresizingNone;
+    [self.view addSubview:_renderView];
+
+    _overlayView = [[RBDesmumeMetalOverlayView alloc] initWithFrame:self.view.bounds];
+    _overlayView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _overlayView.hudActive = self.showHud;
+    __weak __typeof__(self) weakSelf = self;
+    _overlayView.onButtonMaskChanged = ^(uint32_t mask) {
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s || s->_closed.load(std::memory_order_acquire) || s->_menuOpen.load(std::memory_order_acquire)) return;
+        s->_touchButtons.store(mask, std::memory_order_relaxed);
+        s->_api->set_buttons(mask | s->_gamepadButtons.load(std::memory_order_relaxed));
+    };
+    _overlayView.onMenuPressed = ^{ [weakSelf presentQuickMenu]; };
+    _overlayView.onPerformanceTogglePressed = ^{ [weakSelf togglePerformanceHud]; };
+    [self.view addSubview:_overlayView];
+
+    _perfOverlay = [[RBPerformanceHudView alloc] initWithFrame:CGRectZero];
+    _perfOverlay.engineName = @"DeSmuME Metal 4";
+    _perfOverlay.localeIdentifier = self.localeTag;
+    _perfOverlay.hidden = !self.showHud;
+    [self.view addSubview:_perfOverlay];
+
+    _toastLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _toastLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    _toastLabel.textColor = UIColor.whiteColor;
+    _toastLabel.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.82];
+    _toastLabel.layer.cornerRadius = 10.0;
+    _toastLabel.layer.masksToBounds = YES;
+    _toastLabel.textAlignment = NSTextAlignmentCenter;
+    _toastLabel.userInteractionEnabled = NO;
+    _toastLabel.alpha = 0.0;
+    [self.view addSubview:_toastLabel];
+
+    _overlayView.controlsHidden = ([GCController controllers].count > 0);
+
+    // Attach universal on-device RewindTranslation overlay session
+    NSString* gameId = self.romPath.lastPathComponent.stringByDeletingPathExtension ?: @"nds";
+    _translationSession = [RBTranslationSessionHandle
+        attachWithEngineId:@"desmume_metal"
+                    gameId:gameId
+                 gameTitle:self.romTitle ?: gameId
+                    locale:self.localeTag
+          overlayContainer:self.view
+        renderViewProvider:^UIView* _Nullable {
+            __strong __typeof__(weakSelf) s = weakSelf;
+            return s ? s->_renderView : nil;
+        }
+        screenDescriptorsProvider:^NSArray<RBTranslationScreenDescriptor*>* {
+            return @[
+                [RBTranslationScreenDescriptor screenWithIndex:0
+                                                    sourceRect:CGRectMake(0, 0, 1, 1)
+                                                    outputRect:CGRectMake(0, 0, 1, 1)
+                                                 rotationSteps:0]
+            ];
+        }];
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    if (@available(iOS 16.0, *)) {
+        [self setNeedsUpdateOfSupportedInterfaceOrientations];
+        [self.view.window.rootViewController setNeedsUpdateOfSupportedInterfaceOrientations];
+    }
+    [self.view setNeedsLayout];
+}
+
+- (void)viewSafeAreaInsetsDidChange {
+    [super viewSafeAreaInsetsDidChange];
+    [self.view setNeedsLayout];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    const UIEdgeInsets safe = self.view.safeAreaInsets;
+    const CGFloat w = self.view.bounds.size.width;
+    const CGFloat h = self.view.bounds.size.height;
+    const BOOL portrait = (h > w);
+
+    const CGFloat renderTop = portrait ? (safe.top + 54.0) : 0.0;
+    const CGRect renderFrame = CGRectMake(0.0, renderTop, std::max<CGFloat>(1.0, w),
+                                          std::max<CGFloat>(1.0, h - renderTop));
+    if (!CGRectEqualToRect(_renderView.frame, renderFrame)) {
+        _renderView.frame = renderFrame;
+    }
+
+    const CGFloat topBtnY = portrait ? (safe.top + 6.0) : (safe.top + 8.0);
+    const CGFloat minHudX = safe.left + 116.0;
+    const CGFloat maxHudRight = w - safe.right - 12.0;
+    const CGFloat cardW = std::min<CGFloat>(252.0, std::max<CGFloat>(164.0, maxHudRight - minHudX));
+    const CGFloat cardH = portrait ? 96.0 : 102.0;
+    _perfOverlay.frame = CGRectMake(maxHudRight - cardW, topBtnY, cardW, cardH);
+
+    const CGFloat toastW = std::min<CGFloat>(300.0, std::max<CGFloat>(180.0, w - 40.0));
+    _toastLabel.frame = CGRectMake((w - toastW) * 0.5, h - safe.bottom - 52.0, toastW, 34.0);
+
+    const CGFloat scale = self.view.window.screen.nativeScale ?: UIScreen.mainScreen.nativeScale;
+    const uint32_t pw = uint32_t(std::max(1.0, _renderView.bounds.size.width * scale));
+    const uint32_t ph = uint32_t(std::max(1.0, _renderView.bounds.size.height * scale));
+    if (!_closed.load(std::memory_order_acquire) && _api && _api->resize) {
+        _api->resize(pw, ph, portrait ? 1 : 0);
+    }
+    [_translationSession setNeedsLayoutUpdate];
+}
+
+// Direct DS bottom-screen touch forwarding
+- (void)forwardTouch:(UITouch*)touch pressed:(BOOL)pressed {
+    if (_closed.load(std::memory_order_acquire) || _menuOpen.load(std::memory_order_acquire) ||
+        !_api || !_api->set_touch_view_point) return;
+    if (!pressed || !touch) {
+        _api->set_touch_view_point(0, 0, 1, 1, 0);
+        return;
+    }
+    const CGPoint pt = [touch locationInView:_renderView];
+    _api->set_touch_view_point(float(pt.x), float(pt.y),
+                               float(_renderView.bounds.size.width),
+                               float(_renderView.bounds.size.height), 1);
+}
+
+- (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    (void)event;
+    if (UITouch* t = touches.anyObject) [self forwardTouch:t pressed:YES];
+}
+- (void)touchesMoved:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    (void)event;
+    if (UITouch* t = touches.anyObject) [self forwardTouch:t pressed:YES];
+}
+- (void)touchesEnded:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    (void)event;
+    [self forwardTouch:touches.anyObject pressed:NO];
+}
+- (void)touchesCancelled:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    (void)event;
+    [self forwardTouch:touches.anyObject pressed:NO];
+}
+
+- (void)activateSessionInput {
+    if (_closed.load(std::memory_order_acquire) || _inputActivated) return;
+    _inputActivated = YES;
+    [self bindGameControllers];
+
+    NSNotificationCenter* nc = NSNotificationCenter.defaultCenter;
+    [nc addObserver:self selector:@selector(onControllerChanged:) name:GCControllerDidConnectNotification object:nil];
+    [nc addObserver:self selector:@selector(onControllerChanged:) name:GCControllerDidDisconnectNotification object:nil];
+    [nc addObserver:self selector:@selector(onMemoryWarning:) name:UIApplicationDidReceiveMemoryWarningNotification object:nil];
+    [nc addObserver:self selector:@selector(onAppWillResignActive:) name:UIApplicationWillResignActiveNotification object:nil];
+    [nc addObserver:self selector:@selector(onAppDidBecomeActive:) name:UIApplicationDidBecomeActiveNotification object:nil];
+    [nc addObserver:self selector:@selector(onAppDidEnterBackground:) name:UIApplicationDidEnterBackgroundNotification object:nil];
+
+    // LiveDebug telemetry hook
+    NSString* stem = self.romPath.lastPathComponent.stringByDeletingPathExtension ?: @"nds";
+    _liveTelemetryGen = RBLiveTelemetryBeginSession(
+        @"desmume",
+        @"metal4",
+        stem,
+        self.romTitle ?: stem,
+        @"NintendoDS/DesmumeMetal/livedebug-telemetry.jsonl",
+        @"native_fps,presented_fps,interpolated_fps,gpu_ms,cpu_ms,p95_ms,scale,metalfx,fi");
+
+    _hudTimer = [NSTimer scheduledTimerWithTimeInterval:0.5
+                                                 target:self
+                                               selector:@selector(refreshHud)
+                                               userInfo:nil
+                                                repeats:YES];
+}
+
+- (void)restoreGameControllersAndCleanup {
+    [_hudTimer invalidate];
+    _hudTimer = nil;
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    _inputActivated = NO;
+    [_translationSession invalidate];
+    _translationSession = nil;
+    if (_liveTelemetryGen != 0) {
+        RBLiveTelemetryEndSession(_liveTelemetryGen);
+        _liveTelemetryGen = 0;
+    }
+    if (_savedExtendedHandlers) {
+        for (GCController* ctrl in [_savedExtendedHandlers.keyEnumerator allObjects]) {
+            id saved = [_savedExtendedHandlers objectForKey:ctrl];
+            if (ctrl.extendedGamepad) {
+                ctrl.extendedGamepad.valueChangedHandler =
+                    (saved && saved != [NSNull null]) ? (GCExtendedGamepadValueChangedHandler)saved : nil;
+            }
+        }
+        [_savedExtendedHandlers removeAllObjects];
+    }
+}
+
+- (void)onControllerChanged:(NSNotification*)note {
+    (void)note;
+    [self bindGameControllers];
+}
+
+- (void)bindGameControllers {
+    NSArray<GCController*>* controllers = [GCController controllers];
+    _overlayView.controlsHidden = (controllers.count > 0) && !_touchControlsForceShown;
+    __weak __typeof__(self) weakSelf = self;
+    for (GCController* ctrl in controllers) {
+        GCExtendedGamepad* pad = ctrl.extendedGamepad;
+        if (!pad) continue;
+        if (![_savedExtendedHandlers objectForKey:ctrl]) {
+            GCExtendedGamepadValueChangedHandler prev = pad.valueChangedHandler;
+            [_savedExtendedHandlers setObject:(prev ? (id)[prev copy] : [NSNull null]) forKey:ctrl];
+        }
+        pad.valueChangedHandler = ^(GCExtendedGamepad* gp, GCControllerElement* el) {
+            (void)el;
+            __strong __typeof__(weakSelf) s = weakSelf;
+            if (!s || s->_closed.load(std::memory_order_acquire)) return;
+
+            const BOOL home = gp.buttonHome.isPressed;
+            const BOOL selStart = (gp.buttonOptions.isPressed && gp.buttonMenu.isPressed);
+            const BOOL l3r3 = (gp.leftThumbstickButton.isPressed && gp.rightThumbstickButton.isPressed);
+            const BOOL menuChord = home || selStart || l3r3;
+            const BOOL menuEdge = menuChord && !s->_menuChordHeld;
+            s->_menuChordHeld = menuChord;
+
+            if (menuEdge) {
+                s->_gamepadButtons.store(0, std::memory_order_relaxed);
+                s->_api->set_buttons(s->_touchButtons.load(std::memory_order_relaxed));
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (s->_closed.load(std::memory_order_acquire)) return;
+                    if (s->_menuOpen.load(std::memory_order_acquire)) [s closeQuickMenuAndResume];
+                    else [s presentQuickMenu];
+                });
+                return;
+            }
+
+            if (s->_menuOpen.load(std::memory_order_acquire)) {
+                const BOOL up = gp.dpad.up.isPressed || gp.leftThumbstick.yAxis.value > 0.65f;
+                const BOOL down = gp.dpad.down.isPressed || gp.leftThumbstick.yAxis.value < -0.65f;
+                const BOOL confirm = gp.buttonA.isPressed;
+                const BOOL back = gp.buttonB.isPressed;
+                const BOOL upEdge = up && !s->_menuNavUpHeld;
+                const BOOL downEdge = down && !s->_menuNavDownHeld;
+                const BOOL confirmEdge = confirm && !s->_menuNavConfirmHeld;
+                const BOOL backEdge = back && !s->_menuNavBackHeld;
+                s->_menuNavUpHeld = up;
+                s->_menuNavDownHeld = down;
+                s->_menuNavConfirmHeld = confirm;
+                s->_menuNavBackHeld = back;
+                if (upEdge || downEdge || confirmEdge || backEdge) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (!s->_menuOpen.load(std::memory_order_acquire) || !s->_menuNav) return;
+                        RBDesmumeMetalMenuViewController* top =
+                            [s->_menuNav.topViewController isKindOfClass:RBDesmumeMetalMenuViewController.class]
+                                ? (RBDesmumeMetalMenuViewController*)s->_menuNav.topViewController
+                                : s->_menuVC;
+                        if (backEdge) {
+                            if (s->_menuNav.viewControllers.count > 1) [s->_menuNav popViewControllerAnimated:YES];
+                            else [s closeQuickMenuAndResume];
+                        } else if (confirmEdge) [top activateSelection];
+                        else if (upEdge) [top moveSelectionBy:-1];
+                        else if (downEdge) [top moveSelectionBy:1];
+                    });
+                }
+                return;
+            }
+
+            // Nintendo DS layout + left analog stick mirrored to D-Pad by default (deadzone 0.30)
+            uint32_t m = 0;
+            if (gp.buttonB.isPressed) m |= NEO_NDS_BTN_A;
+            if (gp.buttonA.isPressed) m |= NEO_NDS_BTN_B;
+            if (gp.buttonY.isPressed) m |= NEO_NDS_BTN_X;
+            if (gp.buttonX.isPressed) m |= NEO_NDS_BTN_Y;
+
+            const float lx = gp.leftThumbstick.xAxis.value;
+            const float ly = gp.leftThumbstick.yAxis.value;
+            constexpr float kStickDeadzone = 0.30f;
+            if (gp.dpad.up.isPressed    || ly >  kStickDeadzone) m |= NEO_NDS_BTN_UP;
+            if (gp.dpad.down.isPressed  || ly < -kStickDeadzone) m |= NEO_NDS_BTN_DOWN;
+            if (gp.dpad.left.isPressed  || lx < -kStickDeadzone) m |= NEO_NDS_BTN_LEFT;
+            if (gp.dpad.right.isPressed || lx >  kStickDeadzone) m |= NEO_NDS_BTN_RIGHT;
+
+            if (gp.leftShoulder.isPressed) m |= NEO_NDS_BTN_L;
+            if (gp.rightShoulder.isPressed) m |= NEO_NDS_BTN_R;
+            if (gp.buttonMenu.isPressed) m |= NEO_NDS_BTN_START;
+            if (gp.buttonOptions.isPressed) m |= NEO_NDS_BTN_SELECT;
+            if (gp.leftTrigger.value > 0.5f) m |= NEO_NDS_BTN_MIC;
+            s->_gamepadButtons.store(m, std::memory_order_relaxed);
+            s->_api->set_buttons(s->_touchButtons.load(std::memory_order_relaxed) | m);
+        };
+    }
+}
+
+- (void)onMemoryWarning:(NSNotification*)note {
+    (void)note;
+    if (!_closed.load(std::memory_order_acquire) && _api && _api->notify_memory_pressure) {
+        _api->notify_memory_pressure(1);
+    }
+}
+
+- (void)onAppWillResignActive:(NSNotification*)note {
+    (void)note;
+    if (_closed.load(std::memory_order_acquire) || !_api) return;
+    [_overlayView releaseAllTouches];
+    if (_api->flush_saves) _api->flush_saves();
+    if (!_menuOpen.load(std::memory_order_acquire)) {
+        _appBackgroundPaused = YES;
+        _api->set_paused(1);
+    }
+}
+
+- (void)onAppDidBecomeActive:(NSNotification*)note {
+    (void)note;
+    if (_closed.load(std::memory_order_acquire) || !_api) return;
+    if (_appBackgroundPaused && !_menuOpen.load(std::memory_order_acquire)) {
+        _appBackgroundPaused = NO;
+        _api->set_paused(0);
+    }
+}
+
+- (void)onAppDidEnterBackground:(NSNotification*)note {
+    (void)note;
+    if (_closed.load(std::memory_order_acquire) || !_api) return;
+    if (_api->flush_saves) _api->flush_saves();
+    _appBackgroundPaused = YES;
+    _api->set_paused(1);
+}
+
+- (void)refreshHud {
+    if (_closed.load(std::memory_order_acquire) || !_api || !_api->get_stats) return;
+    const BOOL captureActive = (_liveTelemetryGen != 0 && RBLiveTelemetryIsCaptureActive(@"desmume"));
+    const BOOL wantOverlay = !_perfOverlay.hidden;
+    const BOOL wantTelemetry = captureActive && ((++_liveTelemetryTick % 2) == 0);
+    if (!wantOverlay && !wantTelemetry) return;
+
+    NeoDesmumeMetalStats st{};
+    st.structSize = sizeof(st);
+    _api->get_stats(&st);
+
+    if (wantOverlay) {
+        [_perfOverlay updateWithSnapshot:DesmumeMetalMakeHudSnapshot(&st)];
+    }
+    if (wantTelemetry && st.totalFrames > 0) {
+        NSDictionary* payload = @{
+            @"native_fps": @(round(st.nativeFps * 100.0) / 100.0),
+            @"presented_fps": @(round(st.presentedFps * 100.0) / 100.0),
+            @"interpolated_fps": @(round(st.interpolatedFps * 100.0) / 100.0),
+            @"cpu_ms": @(round(st.cpuFrameMs * 1000.0) / 1000.0),
+            @"gpu_ms": @(round(st.gpuFrameMs * 1000.0) / 1000.0),
+            @"p95_ms": @(round(st.p95FrameMs * 1000.0) / 1000.0),
+            @"internal_width": @(st.internalWidth),
+            @"internal_height": @(st.internalHeight),
+            @"metal4": @(st.metal4Active != 0),
+            @"metalfx_spatial": @(st.metalfxSpatialActive != 0),
+            @"frame_interp": @(st.fiActive != 0),
+            @"fi_status": [NSString stringWithUTF8String:st.fiStatus] ?: @"off",
+            @"cpu_mode": [NSString stringWithUTF8String:st.cpuEngineTag] ?: @"unknown",
+            @"renderer": [NSString stringWithUTF8String:st.rendererTag] ?: @"unknown",
+            @"polys": @(st.polyCount),
+        };
+        NSData* d = [NSJSONSerialization dataWithJSONObject:payload options:NSJSONWritingSortedKeys error:nil];
+        if (d) {
+            NSString* js = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+            RBLiveTelemetryEmitEvent(_liveTelemetryGen, @"telemetry_window", js, @"");
+        }
+    }
+}
+
+- (void)togglePerformanceHud {
+    if (_closed.load(std::memory_order_acquire) || _menuOpen.load(std::memory_order_acquire)) return;
+    self.showHud = !self.showHud;
+    _perfOverlay.hidden = !self.showHud;
+    _overlayView.hudActive = self.showHud;
+    [self emitSettingsChanged];
+}
+
+- (void)applyExternalGraphicsConfig:(NeoDesmumeMetalGraphicsConfig)cfg {
+    self.graphicsConfig = cfg;
+    if (_api && _api->apply_graphics_config) {
+        _api->apply_graphics_config(&cfg);
+    }
+}
+
+- (void)commitGraphicsChange {
+    NeoDesmumeMetalGraphicsConfig cfg = self.graphicsConfig;
+    if (_api && _api->apply_graphics_config) {
+        _api->apply_graphics_config(&cfg);
+    }
+    [self emitSettingsChanged];
+    [self reloadMenuData];
+}
+
+- (void)emitSettingsChanged {
+    if (!self.onSettingsChanged) return;
+    const NeoDesmumeMetalGraphicsConfig c = self.graphicsConfig;
+    self.onSettingsChanged(@{
+        @"event": @"settingsChanged",
+        @"resolutionScale": @(c.resolutionScale),
+        @"rendererMode": @(c.rendererMode),
+        @"layoutMode": @(c.layoutMode),
+        @"swapScreens": @(c.swapScreens != 0),
+        @"postFilter": @(c.postFilter),
+        @"textureSmoothing": @(c.textureSmoothing != 0),
+        @"edgeMarking": @(c.edgeMarking != 0),
+        @"fogEnabled": @(c.fogEnabled != 0),
+        @"metalfxSpatial": @(c.metalfxSpatial != 0),
+        @"frameInterpMode": @(c.frameInterpMode),
+        @"showHud": @(self.showHud),
+    });
+}
+
+- (NSString*)statePathForSlot:(uint32_t)slot {
+    NSString* stem = self.romPath.lastPathComponent.stringByDeletingPathExtension ?: @"game";
+    NSString* ext = (slot == 0) ? @"state" : [NSString stringWithFormat:@"state%u", slot];
+    return [self.statesDir stringByAppendingPathComponent:[stem stringByAppendingPathExtension:ext]];
+}
+
+- (void)showToast:(NSString*)text isError:(BOOL)isError {
+    if (!text.length || _closed.load(std::memory_order_acquire)) return;
+    _toastLabel.text = text;
+    _toastLabel.backgroundColor =
+        isError ? [UIColor colorWithRed:0.62 green:0.12 blue:0.12 alpha:0.92]
+                : [UIColor.blackColor colorWithAlphaComponent:0.82];
+    _toastLabel.alpha = 1.0;
+    __weak __typeof__(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, int64_t(2.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s) return;
+        [UIView animateWithDuration:0.25 animations:^{ s->_toastLabel.alpha = 0.0; }];
+    });
+}
+
+- (void)performStateOp:(BOOL)saving slot:(uint32_t)slot {
+    if (_closed.load(std::memory_order_acquire) || _stateOpInFlight || !_api) return;
+    _stateOpInFlight = YES;
+    NSString* path = [self statePathForSlot:slot];
+    __weak __typeof__(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        char err[256] = {0};
+        const int rc = saving ? self->_api->save_state(path.UTF8String, err, sizeof(err))
+                              : self->_api->load_state(path.UTF8String, err, sizeof(err));
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong __typeof__(weakSelf) s = weakSelf;
+            if (!s) return;
+            s->_stateOpInFlight = NO;
+            if (rc == 0) {
+                [s closeQuickMenuAndResume];
+                [s showToast:(saving ? @"État sauvegardé" : @"État chargé") isError:NO];
+            } else {
+                NSString* msg = err[0] ? [NSString stringWithUTF8String:err] : @"Opération impossible";
+                [s showToast:msg isError:YES];
+            }
+        });
+    });
+}
+
+- (NSString*)layoutLabel:(uint32_t)m {
+    switch (m) {
+        case NEO_NDS_LAYOUT_STACKED: return @"Empilé (Haut/Bas)";
+        case NEO_NDS_LAYOUT_SIDE_BY_SIDE: return @"Côte à côte";
+        case NEO_NDS_LAYOUT_LARGE_TOP: return @"Grand écran haut";
+        case NEO_NDS_LAYOUT_TOP_ONLY: return @"Écran haut seul";
+        case NEO_NDS_LAYOUT_BOTTOM_ONLY: return @"Écran bas seul";
+        default: return @"Auto";
+    }
+}
+
+- (NSString*)postFilterLabel:(uint32_t)f {
+    switch (f) {
+        case NEO_NDS_POST_NEAREST: return @"Nearest (Pixel)";
+        case NEO_NDS_POST_LCD_GRID: return @"Grille LCD DS";
+        case NEO_NDS_POST_CAS: return @"Netteté CAS";
+        default: return @"Bilinéaire";
+    }
+}
+
+- (NSArray<NSDictionary*>*)buildMenuSections {
+    __weak __typeof__(self) weakSelf = self;
+    const NeoDesmumeMetalGraphicsConfig c = self.graphicsConfig;
+    NSString* gameId = self.romPath.lastPathComponent.stringByDeletingPathExtension ?: @"nds";
+
+    NSMutableArray<RBDesmumeMetalMenuRow*>* gameRows = [NSMutableArray array];
+    [gameRows addObject:[RBDesmumeMetalMenuRow rowWithTitle:@"Reprendre la partie" detail:nil destructive:NO handler:^{
+        [weakSelf closeQuickMenuAndResume];
+    }]];
+    [gameRows addObject:[RBDesmumeMetalMenuRow rowWithTitle:@"Sauvegarder l'état"
+                                                     detail:[NSString stringWithFormat:@"Slot %u", _selectedSaveSlot]
+                                                destructive:NO handler:^{
+        [weakSelf performStateOp:YES slot:weakSelf ? self->_selectedSaveSlot : 1];
+    }]];
+    [gameRows addObject:[RBDesmumeMetalMenuRow rowWithTitle:@"Charger l'état"
+                                                     detail:[NSString stringWithFormat:@"Slot %u", _selectedSaveSlot]
+                                                destructive:NO handler:^{
+        [weakSelf performStateOp:NO slot:weakSelf ? self->_selectedSaveSlot : 1];
+    }]];
+    [gameRows addObject:[RBDesmumeMetalMenuRow rowWithTitle:@"Changer de slot"
+                                                     detail:[NSString stringWithFormat:@"Slot %u", _selectedSaveSlot]
+                                                destructive:NO handler:^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s) return;
+        s->_selectedSaveSlot = (s->_selectedSaveSlot + 1u) % 6u;
+        [s reloadMenuData];
+    }]];
+    [gameRows addObject:[RBDesmumeMetalMenuRow rowWithTitle:@"Redémarrer le jeu" detail:nil destructive:NO handler:^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s) return;
+        if (s->_api && s->_api->reset) s->_api->reset();
+        [s closeQuickMenuAndResume];
+    }]];
+
+    // Live Graphics Options (including MetalFX Spatial & Metal Frame Interpolation!)
+    NSMutableArray<RBDesmumeMetalMenuRow*>* gfxRows = [NSMutableArray array];
+    [gfxRows addObject:[RBDesmumeMetalMenuRow
+        rowWithTitle:@"Résolution interne"
+              detail:[NSString stringWithFormat:@"%u× (%ux%u)", c.resolutionScale, 256u * c.resolutionScale, 192u * c.resolutionScale]
+         destructive:NO handler:^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s) return;
+        static const uint32_t kScales[] = {1, 2, 3, 4, 6, 8, 10};
+        uint32_t next = 4;
+        for (size_t i = 0; i < sizeof(kScales)/sizeof(kScales[0]); ++i) {
+            if (kScales[i] == s.graphicsConfig.resolutionScale) {
+                next = kScales[(i + 1) % (sizeof(kScales)/sizeof(kScales[0]))];
+                break;
+            }
+        }
+        NeoDesmumeMetalGraphicsConfig nc = s.graphicsConfig;
+        nc.resolutionScale = next;
+        s.graphicsConfig = nc;
+        [s commitGraphicsChange];
+    }]];
+
+    [gfxRows addObject:[RBDesmumeMetalMenuRow
+        rowWithTitle:@"Rendu 3D"
+              detail:(c.rendererMode == NEO_NDS_RENDERER_METAL_HW ? @"Metal 4 Matériel" : @"Logiciel (Réf.)")
+         destructive:NO handler:^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s) return;
+        NeoDesmumeMetalGraphicsConfig nc = s.graphicsConfig;
+        nc.rendererMode = (nc.rendererMode == NEO_NDS_RENDERER_METAL_HW)
+                              ? NEO_NDS_RENDERER_SOFTWARE_REF : NEO_NDS_RENDERER_METAL_HW;
+        s.graphicsConfig = nc;
+        [s commitGraphicsChange];
+    }]];
+
+    [gfxRows addObject:[RBDesmumeMetalMenuRow
+        rowWithTitle:@"MetalFX Spatial"
+              detail:(self.metalfxSpatialSupported ? (c.metalfxSpatial ? @"Activé" : @"Désactivé") : @"Non supporté")
+         destructive:NO handler:^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s || !s.metalfxSpatialSupported) return;
+        NeoDesmumeMetalGraphicsConfig nc = s.graphicsConfig;
+        nc.metalfxSpatial = nc.metalfxSpatial ? 0u : 1u;
+        s.graphicsConfig = nc;
+        [s commitGraphicsChange];
+    }]];
+
+    [gfxRows addObject:[RBDesmumeMetalMenuRow
+        rowWithTitle:@"Metal Frame Interpolation"
+              detail:(self.metalfxFiSupported
+                          ? (c.frameInterpMode == NEO_NDS_FI_METALFX ? @"MetalFX FI (120 Hz)" : @"Désactivé")
+                          : @"iOS 26+ requis")
+         destructive:NO handler:^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s || !s.metalfxFiSupported) return;
+        NeoDesmumeMetalGraphicsConfig nc = s.graphicsConfig;
+        nc.frameInterpMode = (nc.frameInterpMode == NEO_NDS_FI_METALFX) ? NEO_NDS_FI_OFF : NEO_NDS_FI_METALFX;
+        s.graphicsConfig = nc;
+        [s commitGraphicsChange];
+    }]];
+
+    [gfxRows addObject:[RBDesmumeMetalMenuRow
+        rowWithTitle:@"Disposition des écrans"
+              detail:[self layoutLabel:c.layoutMode]
+         destructive:NO handler:^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s) return;
+        NeoDesmumeMetalGraphicsConfig nc = s.graphicsConfig;
+        nc.layoutMode = (nc.layoutMode + 1u) % 6u;
+        s.graphicsConfig = nc;
+        [s commitGraphicsChange];
+    }]];
+
+    [gfxRows addObject:[RBDesmumeMetalMenuRow
+        rowWithTitle:@"Inverser les écrans"
+              detail:(c.swapScreens ? @"Oui" : @"Non")
+         destructive:NO handler:^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s) return;
+        NeoDesmumeMetalGraphicsConfig nc = s.graphicsConfig;
+        nc.swapScreens = nc.swapScreens ? 0u : 1u;
+        s.graphicsConfig = nc;
+        [s commitGraphicsChange];
+    }]];
+
+    [gfxRows addObject:[RBDesmumeMetalMenuRow
+        rowWithTitle:@"Filtre d'affichage"
+              detail:[self postFilterLabel:c.postFilter]
+         destructive:NO handler:^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s) return;
+        NeoDesmumeMetalGraphicsConfig nc = s.graphicsConfig;
+        nc.postFilter = (nc.postFilter + 1u) % 4u;
+        s.graphicsConfig = nc;
+        [s commitGraphicsChange];
+    }]];
+
+    [gfxRows addObject:[RBDesmumeMetalMenuRow
+        rowWithTitle:@"Lissage textures 3D"
+              detail:(c.textureSmoothing ? @"Bilinéaire" : @"Nearest")
+         destructive:NO handler:^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s) return;
+        NeoDesmumeMetalGraphicsConfig nc = s.graphicsConfig;
+        nc.textureSmoothing = nc.textureSmoothing ? 0u : 1u;
+        s.graphicsConfig = nc;
+        [s commitGraphicsChange];
+    }]];
+
+    // Tools & RewindTranslation
+    NSMutableArray<RBDesmumeMetalMenuRow*>* toolRows = [NSMutableArray array];
+    [toolRows addObject:[RBDesmumeMetalMenuRow
+        rowWithTitle:RBTranslationMenuTitle(self.localeTag)
+              detail:RBTranslationMenuSummary(gameId, self.localeTag)
+         destructive:NO handler:^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s || !s->_translationSession) return;
+        UIViewController* presenter = s->_menuNav ?: s;
+        [s->_translationSession presentSettingsFromViewController:presenter
+                                                        onDismiss:^{ [s reloadMenuData]; }
+                                                 onCloseAndResume:^{ [s closeQuickMenuAndResume]; }];
+    }]];
+    [toolRows addObject:[RBDesmumeMetalMenuRow
+        rowWithTitle:@"Graphique performances (HUD)"
+              detail:(self.showHud ? @"Activé" : @"Désactivé")
+         destructive:NO handler:^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s) return;
+        s.showHud = !s.showHud;
+        s->_perfOverlay.hidden = !s.showHud;
+        s->_overlayView.hudActive = s.showHud;
+        [s emitSettingsChanged];
+        [s reloadMenuData];
+    }]];
+    [toolRows addObject:[RBDesmumeMetalMenuRow
+        rowWithTitle:@"Avance rapide"
+              detail:(c.fastForward ? @"Activée" : @"Désactivée")
+         destructive:NO handler:^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s) return;
+        NeoDesmumeMetalGraphicsConfig nc = s.graphicsConfig;
+        nc.fastForward = nc.fastForward ? 0u : 1u;
+        s.graphicsConfig = nc;
+        [s commitGraphicsChange];
+    }]];
+    [toolRows addObject:[RBDesmumeMetalMenuRow
+        rowWithTitle:@"Fermer / Ouvrir le clapet DS"
+              detail:(_lidClosed ? @"Fermé" : @"Ouvert")
+         destructive:NO handler:^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s) return;
+        s->_lidClosed = !s->_lidClosed;
+        if (s->_api && s->_api->set_lid_closed) s->_api->set_lid_closed(s->_lidClosed ? 1 : 0);
+        [s reloadMenuData];
+    }]];
+    [toolRows addObject:[RBDesmumeMetalMenuRow
+        rowWithTitle:@"Contrôles tactiles"
+              detail:(_overlayView.controlsHidden ? @"Masqués" : @"Affichés")
+         destructive:NO handler:^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s) return;
+        s->_touchControlsForceShown = s->_overlayView.controlsHidden;
+        s->_overlayView.controlsHidden = !s->_touchControlsForceShown;
+        [s reloadMenuData];
+    }]];
+    [toolRows addObject:[RBDesmumeMetalMenuRow
+        rowWithTitle:@"Quitter la partie" detail:nil destructive:YES handler:^{
+        [weakSelf closeSessionWithReason:@"user_quit"];
+    }]];
+
+    return @[
+        @{@"title": @"Session Nintendo DS", @"rows": gameRows},
+        @{@"title": @"Graphismes & Metal 4", @"rows": gfxRows},
+        @{@"title": @"Outils & Console", @"rows": toolRows},
+    ];
+}
+
+- (void)reloadMenuData {
+    if (_menuVC) {
+        _menuVC.sections = [self buildMenuSections];
+        [_menuVC.tableView reloadData];
+    }
+}
+
+- (void)presentQuickMenu {
+    if (_closed.load(std::memory_order_acquire) || _menuOpen.exchange(true, std::memory_order_acq_rel)) return;
+    [_overlayView releaseAllTouches];
+    [_translationSession setPaused:YES];
+    if (_api && _api->set_paused) _api->set_paused(1);
+
+    __weak __typeof__(self) weakSelf = self;
+    _menuVC = [[RBDesmumeMetalMenuViewController alloc] init];
+    _menuVC.title = self.romTitle.length > 0 ? self.romTitle : @"DeSmuME Metal 4";
+    _menuVC.sections = [self buildMenuSections];
+    _menuVC.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
+    _menuVC.onQuit = ^{ [weakSelf closeSessionWithReason:@"user_quit"]; };
+
+    _menuNav = [[UINavigationController alloc] initWithRootViewController:_menuVC];
+    _menuNav.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    _menuNav.modalPresentationStyle = UIModalPresentationPageSheet;
+    _menuNav.presentationController.delegate = self;
+    [self presentViewController:_menuNav animated:YES completion:nil];
+}
+
+- (void)presentationControllerDidDismiss:(UIPresentationController*)presentationController {
+    (void)presentationController;
+    _menuNav = nil;
+    _menuVC = nil;
+    _menuOpen.store(false, std::memory_order_release);
+    [_translationSession setPaused:NO];
+    if (!_closed.load(std::memory_order_acquire) && _api && _api->set_paused) {
+        _api->set_paused(0);
+    }
+}
+
+- (void)closeQuickMenuAndResume {
+    if (!_menuOpen.exchange(false, std::memory_order_acq_rel)) return;
+    UINavigationController* nav = _menuNav;
+    _menuNav = nil;
+    _menuVC = nil;
+    __weak __typeof__(self) weakSelf = self;
+    void (^resumeBlock)(void) = ^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s || s->_closed.load(std::memory_order_acquire)) return;
+        [s->_translationSession setPaused:NO];
+        if (s->_api && s->_api->set_paused) s->_api->set_paused(0);
+    };
+    if (nav) {
+        [nav dismissViewControllerAnimated:YES completion:resumeBlock];
+    } else {
+        resumeBlock();
+    }
+}
+
+- (void)markClosed {
+    _closed.store(true, std::memory_order_release);
+}
+
+- (void)closeSessionWithReason:(NSString*)reason {
+    if (_closed.exchange(true, std::memory_order_acq_rel)) return;
+    _menuOpen.store(false, std::memory_order_release);
+    [self restoreGameControllersAndCleanup];
+    if (!_orientationRestored) {
+        _orientationRestored = YES;
+        DesmumeMetalSetGameOrientationMask(0);
+    }
+    if (_api) {
+        if (_api->flush_saves) _api->flush_saves();
+        if (_api->set_paused) _api->set_paused(1);
+        if (_api->request_stop) _api->request_stop();
+    }
+    void (^notifyEnded)(void) = ^{
+        if (self.onSessionEnded) self.onSessionEnded(reason ?: @"stopped");
+    };
+    if (self.presentedViewController) {
+        [self dismissViewControllerAnimated:NO completion:^{
+            [self dismissViewControllerAnimated:YES completion:notifyEnded];
+        }];
+    } else if (self.presentingViewController) {
+        [self dismissViewControllerAnimated:YES completion:notifyEnded];
+    } else {
+        notifyEnded();
+    }
+}
+
+@end
+
+// ============================================================================
+// Flutter Plugin Entrypoint
+// ============================================================================
+
+@implementation DesmumeMetalInternalBridgePlugin {
+    FlutterEventSink _eventSink;
+    RBDesmumeMetalSessionViewController* _activeVC;
+    BOOL _sessionActive;
+}
+
++ (void)registerWithRegistrar:(NSObject<FlutterPluginRegistrar>*)registrar {
+    FlutterMethodChannel* channel =
+        [FlutterMethodChannel methodChannelWithName:@"neostation/desmume_metal_internal"
+                                    binaryMessenger:[registrar messenger]];
+    FlutterEventChannel* events =
+        [FlutterEventChannel eventChannelWithName:@"neostation/desmume_metal_internal/events"
+                                  binaryMessenger:[registrar messenger]];
+    DesmumeMetalInternalBridgePlugin* instance = [[DesmumeMetalInternalBridgePlugin alloc] init];
+    [registrar addMethodCallDelegate:instance channel:channel];
+    [events setStreamHandler:instance];
+    DesmumeMetalOrientationInstall();
+}
+
+- (FlutterError*)onListenWithArguments:(id)arguments eventSink:(FlutterEventSink)events {
+    (void)arguments;
+    _eventSink = events;
+    return nil;
+}
+
+- (FlutterError*)onCancelWithArguments:(id)arguments {
+    (void)arguments;
+    _eventSink = nil;
+    return nil;
+}
+
+- (void)emitEvent:(NSDictionary<NSString*, id>*)payload {
+    FlutterEventSink sink = _eventSink;
+    if (!sink || !payload) return;
+    if (NSThread.isMainThread) {
+        sink(payload);
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self->_eventSink) self->_eventSink(payload);
+        });
+    }
+}
+
+static NeoDesmumeMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
+    NeoDesmumeMetalGraphicsConfig c{};
+    c.structSize = sizeof(c);
+    auto u32 = ^(NSString* k, uint32_t def) -> uint32_t {
+        id v = dict[k];
+        return [v respondsToSelector:@selector(unsignedIntValue)] ? [v unsignedIntValue] : def;
+    };
+    auto f32 = ^(NSString* k, float def) -> float {
+        id v = dict[k];
+        return [v respondsToSelector:@selector(floatValue)] ? [v floatValue] : def;
+    };
+    auto b32 = ^(NSString* k, uint32_t def) -> uint32_t {
+        id v = dict[k];
+        return [v respondsToSelector:@selector(boolValue)] ? ([v boolValue] ? 1u : 0u) : def;
+    };
+    c.rendererMode = u32(@"rendererMode", NEO_NDS_RENDERER_METAL_HW);
+    c.resolutionScale = std::clamp<uint32_t>(u32(@"resolutionScale", 4u), 1u, 10u);
+    c.layoutMode = u32(@"layoutMode", NEO_NDS_LAYOUT_AUTO);
+    c.swapScreens = b32(@"swapScreens", 0u);
+    c.screenGap = u32(@"screenGap", 0u);
+    c.textureSmoothing = b32(@"textureSmoothing", 0u);
+    c.edgeMarking = b32(@"edgeMarking", 1u);
+    c.fogEnabled = b32(@"fogEnabled", 1u);
+    c.textureScaling = u32(@"textureScaling", 1u);
+    c.postFilter = u32(@"postFilter", NEO_NDS_POST_BILINEAR);
+    c.sharpness = f32(@"sharpness", 0.25f);
+    c.metalfxSpatial = b32(@"metalfxSpatial", 0u);
+    c.frameInterpMode = u32(@"frameInterpMode", NEO_NDS_FI_OFF);
+    c.frameInterpTargetHz = u32(@"frameInterpTargetHz", 120u);
+    c.saturation = f32(@"saturation", 1.0f);
+    c.brightness = f32(@"brightness", 0.0f);
+    c.contrast = f32(@"contrast", 1.0f);
+    c.gamma = f32(@"gamma", 1.0f);
+    c.cpuMode = u32(@"cpuMode", NEO_NDS_CPU_AUTO);
+    c.jitBlockSize = std::clamp<uint32_t>(u32(@"jitBlockSize", 100u), 1u, 100u);
+    c.useExternalBios = b32(@"useExternalBios", 0u);
+    c.firmwareLanguage = u32(@"firmwareLanguage", 2u); // Default FR
+    c.fastForward = b32(@"fastForward", 0u);
+    c.showHud = b32(@"showHud", 1u);
+    return c;
+}
+
+static UIViewController* TopPresenterViewController(void) {
+    UIWindow* keyWin = nil;
+    for (UIScene* scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow* w in ((UIWindowScene*)scene).windows) {
+            if (w.isKeyWindow) { keyWin = w; break; }
+        }
+        if (keyWin) break;
+    }
+    UIViewController* top = keyWin.rootViewController;
+    while (top.presentedViewController) top = top.presentedViewController;
+    return top;
+}
+
+- (void)handleMethodCall:(FlutterMethodCall*)call result:(FlutterResult)result {
+    NSString* method = call.method;
+
+    if ([method isEqualToString:@"isAvailable"]) {
+        NSString* fwPath = DesmumeMetalFrameworkPath();
+        const BOOL fwPresent =
+            (fwPath.length > 0 && [NSFileManager.defaultManager isReadableFileAtPath:fwPath]);
+        const BOOL helperPresent = (DesmumeMetalJitFindHelperBundleIdentifier().length > 0);
+        NSString* loadErr = nil;
+        const BOOL loaded = fwPresent && DesmumeMetalLoadCore(&loadErr);
+
+        NeoDesmumeMetalCapabilities caps{};
+        caps.structSize = sizeof(caps);
+        if (loaded && gDmCoreAPI && gDmCoreAPI->probe_capabilities) {
+            gDmCoreAPI->probe_capabilities(&caps);
+        }
+        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+        NSString* devName = caps.metalDeviceName[0]
+                                ? [NSString stringWithUTF8String:caps.metalDeviceName]
+                                : (dev.name ?: @"");
+        result(@{
+            @"available": @(loaded && dev != nil),
+            @"frameworkPresent": @(fwPresent),
+            @"metalDevice": devName ?: @"",
+            @"metal4Supported": @(caps.metal4Supported != 0),
+            @"jitHelperPresent": @(helperPresent),
+            @"abiVersion": @(caps.abiVersion),
+            @"metalfxSpatialSupported": @(caps.metalfxSpatialSupported != 0),
+            @"metalfxFiSupported": @(caps.metalfxFiSupported != 0),
+            @"error": loadErr ?: @"",
+        });
+        return;
+    }
+
+    if ([method isEqualToString:@"isSessionActive"]) {
+        result(@(_sessionActive));
+        return;
+    }
+
+    if ([method isEqualToString:@"prepareJit"]) {
+        NSDictionary* args = [call.arguments isKindOfClass:NSDictionary.class] ? call.arguments : @{};
+        NSString* pairing = [args[@"pairingFilePath"] isKindOfClass:NSString.class] ? args[@"pairingFilePath"] : @"";
+        uint64_t bytes = [args[@"bytes"] respondsToSelector:@selector(unsignedLongLongValue)]
+                             ? [args[@"bytes"] unsignedLongLongValue]
+                             : DESMUME_METAL_JIT_DEFAULT_CAPACITY;
+        [[DesmumeMetalJitCoordinator shared] prepareWithPairingFile:pairing
+                                                              bytes:bytes
+                                                         completion:^(NSDictionary<NSString*, id>* facts) {
+            result(facts);
+        }];
+        return;
+    }
+
+    if ([method isEqualToString:@"releaseJit"]) {
+        desmume_metal_jit_arena_release();
+        result(nil);
+        return;
+    }
+
+    if ([method isEqualToString:@"updateGraphicsConfig"]) {
+        NSDictionary* args = [call.arguments isKindOfClass:NSDictionary.class] ? call.arguments : @{};
+        NeoDesmumeMetalGraphicsConfig cfg = ParseGraphicsConfig(args);
+        if (_activeVC) {
+            [_activeVC applyExternalGraphicsConfig:cfg];
+        } else if (gDmCoreAPI && gDmCoreAPI->apply_graphics_config) {
+            gDmCoreAPI->apply_graphics_config(&cfg);
+        }
+        result(nil);
+        return;
+    }
+
+    if ([method isEqualToString:@"stop"]) {
+        if (_activeVC) {
+            [_activeVC closeSessionWithReason:@"host_stop"];
+        }
+        result(nil);
+        return;
+    }
+
+    if ([method isEqualToString:@"launch"]) {
+        if (_sessionActive) {
+            result(@{@"success": @NO, @"code": @"SESSION_ACTIVE", @"message": @"A DeSmuME Metal session is already active."});
+            return;
+        }
+        NSString* loadErr = nil;
+        if (!DesmumeMetalLoadCore(&loadErr) || !gDmCoreAPI) {
+            result(@{@"success": @NO, @"code": @"CORE_LOAD_FAILED", @"message": loadErr ?: @"Failed to load DesmumeMetalCore.framework."});
+            return;
+        }
+        NSDictionary* args = [call.arguments isKindOfClass:NSDictionary.class] ? call.arguments : @{};
+        NSString* romPath = [args[@"romPath"] isKindOfClass:NSString.class] ? args[@"romPath"] : @"";
+        if (romPath.length == 0) {
+            result(@{@"success": @NO, @"code": @"MISSING_ROM", @"message": @"romPath is required."});
+            return;
+        }
+
+        // Install 64 MiB W^X JIT arena if prepared by host
+        if (desmume_metal_jit_arena_ready() && gDmCoreAPI->install_jit) {
+            if (gDmCoreAPI->install_jit(desmume_metal_jit_arena_interface()) == 0) {
+                desmume_metal_jit_arena_note_installed();
+            }
+        }
+
+        NSString* systemDir = [args[@"systemDir"] isKindOfClass:NSString.class] ? args[@"systemDir"] : @"";
+        NSString* savesDir  = [args[@"savesDir"] isKindOfClass:NSString.class] ? args[@"savesDir"] : @"";
+        NSString* statesDir = [args[@"statesDir"] isKindOfClass:NSString.class] ? args[@"statesDir"] : @"";
+        NSString* cacheDir  = [args[@"cacheDir"] isKindOfClass:NSString.class] ? args[@"cacheDir"] : @"";
+        NSString* logPath   = [args[@"logPath"] isKindOfClass:NSString.class] ? args[@"logPath"] : @"";
+        NSString* sessionId = [args[@"sessionId"] isKindOfClass:NSString.class] ? args[@"sessionId"] : @"dm1";
+        NSString* romTitle  = [args[@"title"] isKindOfClass:NSString.class] ? args[@"title"] : romPath.lastPathComponent;
+        NSString* localeTag = [args[@"locale"] isKindOfClass:NSString.class] ? args[@"locale"] : @"fr";
+        NSDictionary* gfxDict = [args[@"graphics"] isKindOfClass:NSDictionary.class] ? args[@"graphics"] : @{};
+        NeoDesmumeMetalGraphicsConfig gfxCfg = ParseGraphicsConfig(gfxDict);
+
+        NeoDesmumeMetalCreateParams params{};
+        params.structSize = sizeof(params);
+        params.romPath = romPath.UTF8String;
+        params.systemDir = systemDir.UTF8String;
+        params.savesDir = savesDir.UTF8String;
+        params.statesDir = statesDir.UTF8String;
+        params.cacheDir = cacheDir.UTF8String;
+        params.logPath = logPath.UTF8String;
+        params.sessionId = sessionId.UTF8String;
+        params.nickname = "RewindBox";
+        params.graphics = gfxCfg;
+
+        char errBuf[512] = {0};
+        if (gDmCoreAPI->create(&params, errBuf, sizeof(errBuf)) != 0) {
+            NSString* msg = errBuf[0] ? [NSString stringWithUTF8String:errBuf] : @"DesmumeMetalCore create failed.";
+            result(@{@"success": @NO, @"code": @"CREATE_FAILED", @"message": msg});
+            return;
+        }
+
+        UIView* renderView = (__bridge UIView*)gDmCoreAPI->get_render_view();
+        if (!renderView) {
+            gDmCoreAPI->destroy();
+            result(@{@"success": @NO, @"code": @"NO_RENDER_VIEW", @"message": @"Core did not provide a Metal render view."});
+            return;
+        }
+
+        NeoDesmumeMetalCapabilities caps{};
+        caps.structSize = sizeof(caps);
+        if (gDmCoreAPI->probe_capabilities) gDmCoreAPI->probe_capabilities(&caps);
+
+        RBDesmumeMetalSessionViewController* vc =
+            [[RBDesmumeMetalSessionViewController alloc] initWithCoreAPI:gDmCoreAPI renderView:renderView];
+        vc.romPath = romPath;
+        vc.romTitle = romTitle;
+        vc.statesDir = statesDir;
+        vc.localeTag = localeTag;
+        vc.graphicsConfig = gfxCfg;
+        vc.showHud = (gfxCfg.showHud != 0);
+        vc.metalfxSpatialSupported = (caps.metalfxSpatialSupported != 0);
+        vc.metalfxFiSupported = (caps.metalfxFiSupported != 0);
+
+        __weak __typeof__(self) weakSelf = self;
+        vc.onSettingsChanged = ^(NSDictionary<NSString*, id>* payload) {
+            [weakSelf emitEvent:payload];
+        };
+        vc.onSessionEnded = ^(NSString* reason) {
+            __strong __typeof__(weakSelf) s = weakSelf;
+            if (!s) return;
+            s->_activeVC = nil;
+            s->_sessionActive = NO;
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                if (gDmCoreAPI) gDmCoreAPI->destroy();
+                [s emitEvent:@{@"event": @"sessionEnded", @"reason": reason ?: @"stopped"}];
+            });
+        };
+
+        UIViewController* presenter = TopPresenterViewController();
+        if (!presenter) {
+            gDmCoreAPI->destroy();
+            result(@{@"success": @NO, @"code": @"NO_PRESENTER", @"message": @"No active iOS view controller to present session."});
+            return;
+        }
+
+        _activeVC = vc;
+        _sessionActive = YES;
+        DesmumeMetalSetGameOrientationMask(UIInterfaceOrientationMaskAllButUpsideDown);
+
+        [presenter presentViewController:vc animated:YES completion:^{
+            char bootErr[256] = {0};
+            if (gDmCoreAPI->boot(bootErr, sizeof(bootErr)) != 0) {
+                NSString* msg = bootErr[0] ? [NSString stringWithUTF8String:bootErr] : @"DesmumeMetalCore boot failed.";
+                [vc closeSessionWithReason:@"boot_failed"];
+                result(@{@"success": @NO, @"code": @"BOOT_FAILED", @"message": msg});
+                return;
+            }
+            [vc activateSessionInput];
+            result(@{
+                @"success": @YES,
+                @"metal4Supported": @(caps.metal4Supported != 0),
+                @"metalfxSpatialSupported": @(caps.metalfxSpatialSupported != 0),
+                @"metalfxFiSupported": @(caps.metalfxFiSupported != 0),
+                @"jitReady": @(desmume_metal_jit_arena_ready() != 0),
+            });
+        }];
+        return;
+    }
+
+    result(FlutterMethodNotImplemented);
+}
+
+@end
