@@ -179,4 +179,75 @@ FOUNDATION_EXPORT void RBLiveTelemetryC_RecordSignpost(uint64_t generation,
                                                        const char * _Nullable outcome);
 FOUNDATION_EXPORT void RBLiveTelemetryC_EndSession(uint64_t generation);
 
+// =============================================================================
+// RewindBox Unified Native Performance HUD (3DS AzaharMetal Style)
+// =============================================================================
+
+/// Snapshot of real-time engine metrics rendered by RBPerformanceHudView.
+/// Numeric properties initialize to -1 so unset metrics are never shown as 0.
+@interface RBPerformanceHudSnapshot : NSObject
+
+@property(nonatomic, copy, nullable) NSString *engineName;
+/// Native game frame rate (FPS). < 0 indicates unavailable; 0 renders warming/stalled state.
+@property(nonatomic, assign) double fps;
+/// Presented/interpolated FPS when frame generation is active (<= 0 when inactive).
+@property(nonatomic, assign) double presentedFps;
+/// Emulation speed percentage (e.g. 100.0). < 0 omits percentage from the primary line.
+@property(nonatomic, assign) double speedPercent;
+/// Scale or internal resolution label (e.g. @"4×", @"4× MFX", @"1920×1584").
+@property(nonatomic, copy, nullable) NSString *resolutionText;
+/// CPU execution engine badge (e.g. @"JIT", @"FI", @"CIR", @"INT", @"LLVM").
+@property(nonatomic, copy, nullable) NSString *cpuModeText;
+/// Graphics backend/API badge (e.g. @"M4", @"M3", @"MTL", @"VK", @"GL", @"MVK", @"SW").
+@property(nonatomic, copy, nullable) NSString *graphicsApiText;
+/// Explicit timing line override; nil formats structured GPU/Frame/CPU/p99 values below.
+@property(nonatomic, copy, nullable) NSString *timingText;
+/// GPU frame time in milliseconds (< 0 if not measured).
+@property(nonatomic, assign) double gpuMs;
+/// 99th-percentile frame time in milliseconds (< 0 if not measured).
+@property(nonatomic, assign) double p99Ms;
+/// Emulation/frame duration in milliseconds (< 0 if not measured).
+@property(nonatomic, assign) double frameMs;
+/// Host or guest CPU utilization percentage (< 0 if not measured).
+@property(nonatomic, assign) double cpuPercent;
+/// Guest GPU utilization percentage (< 0 if not measured).
+@property(nonatomic, assign) double gpuPercent;
+/// Resident/footprint RAM in MB (<= 0 falls back to +[RBPerformanceHudView processFootprintMB]).
+@property(nonatomic, assign) double ramMb;
+/// Optional extra system badge placed between RAM and thermal state (e.g. @"Swap 0.50 Go").
+@property(nonatomic, copy, nullable) NSString *secondarySystemText;
+/// Highlights secondarySystemText in green when YES (neutral muted white otherwise).
+@property(nonatomic, assign) BOOL highlightSecondarySystem;
+/// NSProcessInfoThermalState (0..3). < 0 queries NSProcessInfo.processInfo.thermalState.
+@property(nonatomic, assign) NSInteger thermalState;
+/// Optional locale identifier for localized thermal labels and decimal formatting.
+@property(nonatomic, copy, nullable) NSString *localeIdentifier;
+
+@end
+
+/// Unified translucent dark performance card with 3 monospace metric rows + 60-sample FPS curve
+/// and dashed 60/30 FPS guidelines (matching RewindBox's 3DS AzaharMetal HUD).
+@interface RBPerformanceHudView : UIView
+
+@property(nonatomic, assign, readonly) NSUInteger sampleCount;
+@property(nonatomic, copy, nullable) NSString *engineName;
+@property(nonatomic, copy, nullable) NSString *localeIdentifier;
+@property(nonatomic, copy) NSString *primaryAccessibilityIdentifier;
+@property(nonatomic, copy) NSString *timingAccessibilityIdentifier;
+@property(nonatomic, copy) NSString *systemAccessibilityIdentifier;
+
+- (void)reset;
+- (void)updateWithSnapshot:(RBPerformanceHudSnapshot *)snapshot;
+/// Records a measured frame interval (ms) into a 120-sample ring buffer and updates computedP99Ms.
+- (void)recordFrameTimeMs:(double)frameTimeMs;
+- (double)computedP99Ms;
+
++ (double)processFootprintMB;
++ (double)processCpuSeconds;
++ (NSString *)thermalDisplayNameForState:(NSInteger)state localeIdentifier:(nullable NSString *)localeIdentifier;
++ (UIColor *)thermalColorForState:(NSInteger)state;
++ (UIColor *)fpsColorForValue:(double)fps;
+
+@end
+
 NS_ASSUME_NONNULL_END

@@ -1,0 +1,492 @@
+#import "../Public/RewindTranslation.h"
+
+#include <mach/mach.h>
+#include <math.h>
+#include <string.h>
+
+static const NSUInteger RBPerfHudFpsCapacity = 60u;
+static const NSUInteger RBPerfHudFrameTimeCapacity = 120u;
+
+@implementation RBPerformanceHudSnapshot
+
+- (instancetype)init {
+    self = [super init];
+    if (!self) return nil;
+    _fps = -1.0;
+    _presentedFps = -1.0;
+    _speedPercent = -1.0;
+    _gpuMs = -1.0;
+    _p99Ms = -1.0;
+    _frameMs = -1.0;
+    _cpuPercent = -1.0;
+    _gpuPercent = -1.0;
+    _ramMb = -1.0;
+    _thermalState = -1;
+    return self;
+}
+
+@end
+
+@implementation RBPerformanceHudView {
+    UILabel *_primaryLabel;
+    UILabel *_timingLabel;
+    UILabel *_systemLabel;
+    double _fpsSamples[RBPerfHudFpsCapacity];
+    NSUInteger _sampleHead;
+    NSUInteger _sampleCount;
+    double _lastFps;
+    double _frameTimeSamples[RBPerfHudFrameTimeCapacity];
+    NSUInteger _frameTimeHead;
+    NSUInteger _frameTimeCount;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    [self commonInit];
+    return self;
+}
+
+- (instancetype)initWithCoder:(NSCoder *)coder {
+    self = [super initWithCoder:coder];
+    if (!self) return nil;
+    [self commonInit];
+    return self;
+}
+
+- (void)commonInit {
+    self.opaque = NO;
+    self.backgroundColor = [UIColor colorWithWhite:0.035 alpha:0.84];
+    self.layer.cornerRadius = 10.0;
+    self.layer.borderWidth = 0.75;
+    self.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.16].CGColor;
+    self.clipsToBounds = YES;
+    self.userInteractionEnabled = NO;
+    self.isAccessibilityElement = YES;
+    self.accessibilityTraits = UIAccessibilityTraitStaticText;
+    self.accessibilityIdentifier = @"rewindbox.performance.hud";
+
+    _primaryLabel = [self makeLabelWithSize:11.5 weight:UIFontWeightBold];
+    _timingLabel = [self makeLabelWithSize:10.0 weight:UIFontWeightMedium];
+    _timingLabel.textColor = [UIColor colorWithWhite:0.86 alpha:1.0];
+    _systemLabel = [self makeLabelWithSize:10.0 weight:UIFontWeightMedium];
+
+    _primaryAccessibilityIdentifier = @"rewindbox.performance.primary";
+    _timingAccessibilityIdentifier = @"rewindbox.performance.timing";
+    _systemAccessibilityIdentifier = @"rewindbox.performance.system";
+    _primaryLabel.accessibilityIdentifier = _primaryAccessibilityIdentifier;
+    _timingLabel.accessibilityIdentifier = _timingAccessibilityIdentifier;
+    _systemLabel.accessibilityIdentifier = _systemAccessibilityIdentifier;
+
+    [self reset];
+}
+
+- (void)setPrimaryAccessibilityIdentifier:(NSString *)primaryAccessibilityIdentifier {
+    _primaryAccessibilityIdentifier = [primaryAccessibilityIdentifier copy] ?: @"rewindbox.performance.primary";
+    _primaryLabel.accessibilityIdentifier = _primaryAccessibilityIdentifier;
+}
+
+- (void)setTimingAccessibilityIdentifier:(NSString *)timingAccessibilityIdentifier {
+    _timingAccessibilityIdentifier = [timingAccessibilityIdentifier copy] ?: @"rewindbox.performance.timing";
+    _timingLabel.accessibilityIdentifier = _timingAccessibilityIdentifier;
+}
+
+- (void)setSystemAccessibilityIdentifier:(NSString *)systemAccessibilityIdentifier {
+    _systemAccessibilityIdentifier = [systemAccessibilityIdentifier copy] ?: @"rewindbox.performance.system";
+    _systemLabel.accessibilityIdentifier = _systemAccessibilityIdentifier;
+}
+
+- (UILabel *)makeLabelWithSize:(CGFloat)size weight:(UIFontWeight)weight {
+    UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    lbl.font = [UIFont monospacedDigitSystemFontOfSize:size weight:weight];
+    lbl.textColor = [UIColor whiteColor];
+    lbl.adjustsFontSizeToFitWidth = YES;
+    lbl.minimumScaleFactor = 0.72;
+    lbl.isAccessibilityElement = NO;
+    [self addSubview:lbl];
+    return lbl;
+}
+
+- (CGSize)intrinsicContentSize {
+    return CGSizeMake(246.0, 102.0);
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    const CGFloat padX = 8.0;
+    const CGFloat availW = MAX(1.0, self.bounds.size.width - padX * 2.0);
+    _primaryLabel.frame = CGRectMake(padX, 5.0, availW, 15.0);
+    _timingLabel.frame = CGRectMake(padX, 21.0, availW, 13.0);
+    _systemLabel.frame = CGRectMake(padX, 35.0, availW, 13.0);
+    [self setNeedsDisplay];
+}
+
+- (void)setEngineName:(NSString *)engineName {
+    _engineName = [engineName copy];
+    if (_sampleCount == 0 && _lastFps <= 0.0) {
+        [self updateStartupPlaceholders];
+    }
+}
+
+- (void)updateStartupPlaceholders {
+    NSString *title = _engineName.length > 0 ? _engineName : @"RewindBox";
+    _primaryLabel.text = [NSString stringWithFormat:@"%@ · démarrage…", title];
+    _primaryLabel.textColor = [UIColor colorWithWhite:0.90 alpha:1.0];
+    _timingLabel.text = @"GPU — ms · p99 — ms";
+    _systemLabel.attributedText =
+        [[NSAttributedString alloc] initWithString:@"RAM — · Therm: —"
+                                        attributes:@{
+                                            NSForegroundColorAttributeName :
+                                                [UIColor colorWithWhite:0.78 alpha:1.0]
+                                        }];
+    self.accessibilityValue = [NSString stringWithFormat:@"%@. %@. %@",
+                                                         _primaryLabel.text,
+                                                         _timingLabel.text,
+                                                         _systemLabel.attributedText.string];
+}
+
+- (void)reset {
+    _sampleHead = 0;
+    _sampleCount = 0;
+    _lastFps = 0.0;
+    _frameTimeHead = 0;
+    _frameTimeCount = 0;
+    [self updateStartupPlaceholders];
+    [self setNeedsDisplay];
+}
+
+- (void)recordFrameTimeMs:(double)frameTimeMs {
+    if (!isfinite(frameTimeMs) || frameTimeMs <= 0.0 || frameTimeMs > 5000.0) {
+        return;
+    }
+    _frameTimeSamples[_frameTimeHead] = frameTimeMs;
+    _frameTimeHead = (_frameTimeHead + 1u) % RBPerfHudFrameTimeCapacity;
+    if (_frameTimeCount < RBPerfHudFrameTimeCapacity) {
+        _frameTimeCount++;
+    }
+}
+
+- (double)computedP99Ms {
+    if (_frameTimeCount < 2u) {
+        return -1.0;
+    }
+    double sorted[RBPerfHudFrameTimeCapacity];
+    const NSUInteger n = _frameTimeCount;
+    const NSUInteger start = (_frameTimeHead + RBPerfHudFrameTimeCapacity - n) % RBPerfHudFrameTimeCapacity;
+    for (NSUInteger i = 0; i < n; ++i) {
+        sorted[i] = _frameTimeSamples[(start + i) % RBPerfHudFrameTimeCapacity];
+    }
+    for (NSUInteger i = 1; i < n; ++i) {
+        const double key = sorted[i];
+        NSInteger j = (NSInteger)i - 1;
+        while (j >= 0 && sorted[j] > key) {
+            sorted[j + 1] = sorted[j];
+            j--;
+        }
+        sorted[j + 1] = key;
+    }
+    NSUInteger idx = (NSUInteger)ceil(0.99 * (double)n);
+    if (idx > 0) idx--;
+    if (idx >= n) idx = n - 1u;
+    return sorted[idx];
+}
+
+- (void)updateWithSnapshot:(RBPerformanceHudSnapshot *)snapshot {
+    if (!snapshot) return;
+    if (snapshot.engineName.length > 0 && ![snapshot.engineName isEqualToString:_engineName]) {
+        _engineName = [snapshot.engineName copy];
+    }
+
+    const BOOL validFps = isfinite(snapshot.fps) && snapshot.fps >= 0.0;
+    const double fps = validFps ? snapshot.fps : 0.0;
+    const BOOL hasSpeed = isfinite(snapshot.speedPercent) && snapshot.speedPercent >= 0.0;
+    const unsigned speedPct = hasSpeed ? (unsigned)(snapshot.speedPercent + 0.5) : 0u;
+    const BOOL hasFrameGen = isfinite(snapshot.presentedFps) && snapshot.presentedFps > 0.0 &&
+                             validFps && snapshot.presentedFps > fps + 1.0;
+
+    NSMutableArray<NSString *> *primaryParts = [NSMutableArray arrayWithCapacity:5];
+    if (!validFps) {
+        [primaryParts addObject:@"— FPS"];
+    } else if (hasFrameGen) {
+        [primaryParts addObject:[NSString stringWithFormat:@"%.1f→%.0f FPS", fps, snapshot.presentedFps]];
+    } else {
+        [primaryParts addObject:[NSString stringWithFormat:@"%.1f FPS", fps]];
+    }
+    if (hasSpeed) {
+        [primaryParts addObject:[NSString stringWithFormat:@"%u%%", speedPct]];
+    }
+    if (snapshot.resolutionText.length > 0) {
+        [primaryParts addObject:snapshot.resolutionText];
+    }
+    if (snapshot.cpuModeText.length > 0) {
+        [primaryParts addObject:snapshot.cpuModeText];
+    }
+    if (snapshot.graphicsApiText.length > 0) {
+        [primaryParts addObject:snapshot.graphicsApiText];
+    }
+
+    _primaryLabel.text = [primaryParts componentsJoinedByString:@" · "];
+    _primaryLabel.textColor = (validFps && fps > 0.0)
+                                  ? [RBPerformanceHudView fpsColorForValue:fps]
+                                  : [UIColor colorWithWhite:0.90 alpha:1.0];
+
+    if (snapshot.timingText.length > 0) {
+        _timingLabel.text = snapshot.timingText;
+    } else {
+        const BOOL hasGpuMs = isfinite(snapshot.gpuMs) && snapshot.gpuMs >= 0.0;
+        const BOOL hasFrameMs = isfinite(snapshot.frameMs) && snapshot.frameMs >= 0.0;
+        const BOOL hasCpuPct = isfinite(snapshot.cpuPercent) && snapshot.cpuPercent >= 0.0;
+        const BOOL hasGpuPct = isfinite(snapshot.gpuPercent) && snapshot.gpuPercent >= 0.0;
+        const double effP99 = (isfinite(snapshot.p99Ms) && snapshot.p99Ms >= 0.0)
+                                  ? snapshot.p99Ms
+                                  : [self computedP99Ms];
+        const BOOL hasP99 = isfinite(effP99) && effP99 >= 0.0;
+
+        NSMutableArray<NSString *> *timingParts = [NSMutableArray arrayWithCapacity:3];
+        if (hasGpuMs) {
+            [timingParts addObject:[NSString stringWithFormat:@"GPU %.1f ms", snapshot.gpuMs]];
+            if (hasP99) {
+                [timingParts addObject:[NSString stringWithFormat:@"p99 %.1f ms", effP99]];
+            } else if (hasCpuPct) {
+                [timingParts addObject:[NSString stringWithFormat:@"CPU %.0f%%", snapshot.cpuPercent]];
+            } else {
+                [timingParts addObject:@"p99 — ms"];
+            }
+        } else if (hasGpuPct || hasCpuPct) {
+            if (hasCpuPct) {
+                [timingParts addObject:[NSString stringWithFormat:@"CPU %.0f%%", snapshot.cpuPercent]];
+            }
+            if (hasGpuPct) {
+                [timingParts addObject:[NSString stringWithFormat:@"GPU %.0f%%", snapshot.gpuPercent]];
+            } else if (hasFrameMs) {
+                [timingParts addObject:[NSString stringWithFormat:@"Frame %.1f ms", snapshot.frameMs]];
+            }
+            if (hasP99) {
+                [timingParts addObject:[NSString stringWithFormat:@"p99 %.1f ms", effP99]];
+            } else if (!hasGpuPct) {
+                [timingParts addObject:@"GPU — ms"];
+            }
+        } else if (hasFrameMs || hasP99) {
+            if (hasFrameMs) {
+                [timingParts addObject:[NSString stringWithFormat:@"Frame %.1f ms", snapshot.frameMs]];
+            } else {
+                [timingParts addObject:@"GPU — ms"];
+            }
+            [timingParts addObject:hasP99
+                                       ? [NSString stringWithFormat:@"p99 %.1f ms", effP99]
+                                       : @"p99 — ms"];
+        } else {
+            [timingParts addObject:@"GPU — ms"];
+            [timingParts addObject:@"p99 — ms"];
+        }
+        _timingLabel.text = [timingParts componentsJoinedByString:@" · "];
+    }
+
+    NSString *localeId = snapshot.localeIdentifier ?: self.localeIdentifier;
+    const BOOL isEnglish = [localeId.lowercaseString hasPrefix:@"en"];
+    const double ramMb = (isfinite(snapshot.ramMb) && snapshot.ramMb > 0.0)
+                             ? snapshot.ramMb
+                             : [RBPerformanceHudView processFootprintMB];
+    NSString *ramText = nil;
+    if (ramMb >= 1024.0) {
+        ramText = [NSString stringWithFormat:@"RAM %.2f %@", ramMb / 1024.0, isEnglish ? @"GB" : @"Go"];
+    } else if (ramMb > 0.0) {
+        ramText = [NSString stringWithFormat:@"RAM %.0f %@", ramMb, isEnglish ? @"MB" : @"Mo"];
+    } else {
+        ramText = @"RAM —";
+    }
+
+    const NSInteger rawThermal = (snapshot.thermalState >= 0)
+                                     ? snapshot.thermalState
+                                     : (NSInteger)NSProcessInfo.processInfo.thermalState;
+    const NSInteger thermalIdx = MAX((NSInteger)0, MIN((NSInteger)3, rawThermal));
+    NSString *thermalName = [RBPerformanceHudView thermalDisplayNameForState:thermalIdx localeIdentifier:localeId];
+    NSString *thermalText = [NSString stringWithFormat:@"Therm: %@", thermalName];
+    UIColor *thermalColor = [RBPerformanceHudView thermalColorForState:thermalIdx];
+    UIColor *neutralColor = [UIColor colorWithWhite:0.86 alpha:1.0];
+
+    NSMutableAttributedString *sysAttr = [[NSMutableAttributedString alloc]
+        initWithString:ramText
+            attributes:@{NSForegroundColorAttributeName : neutralColor}];
+    if (snapshot.secondarySystemText.length > 0) {
+        [sysAttr appendAttributedString:[[NSAttributedString alloc]
+                                            initWithString:@" · "
+                                                attributes:@{NSForegroundColorAttributeName : neutralColor}]];
+        UIColor *secColor = snapshot.highlightSecondarySystem
+                                ? [UIColor colorWithRed:0.35 green:0.94 blue:0.54 alpha:1.0]
+                                : neutralColor;
+        [sysAttr appendAttributedString:[[NSAttributedString alloc]
+                                            initWithString:snapshot.secondarySystemText
+                                                attributes:@{NSForegroundColorAttributeName : secColor}]];
+    }
+    [sysAttr appendAttributedString:[[NSAttributedString alloc]
+                                        initWithString:@" · "
+                                            attributes:@{NSForegroundColorAttributeName : neutralColor}]];
+    [sysAttr appendAttributedString:[[NSAttributedString alloc]
+                                        initWithString:thermalText
+                                            attributes:@{NSForegroundColorAttributeName : thermalColor}]];
+    _systemLabel.attributedText = sysAttr;
+
+    self.accessibilityValue = [NSString stringWithFormat:@"%@. %@. %@",
+                                                         _primaryLabel.text ?: @"",
+                                                         _timingLabel.text ?: @"",
+                                                         sysAttr.string ?: @""];
+
+    if (validFps && fps > 0.0) {
+        _fpsSamples[_sampleHead] = fps;
+        _sampleHead = (_sampleHead + 1u) % RBPerfHudFpsCapacity;
+        if (_sampleCount < RBPerfHudFpsCapacity) {
+            _sampleCount++;
+        }
+        _lastFps = fps;
+    }
+    [self setNeedsDisplay];
+}
+
+- (void)drawRect:(CGRect)rect {
+    [super drawRect:rect];
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    if (!ctx) return;
+
+    const CGRect graph = CGRectMake(24.0,
+                                    52.0,
+                                    MAX(0.0, self.bounds.size.width - 32.0),
+                                    MAX(0.0, self.bounds.size.height - 58.0));
+    if (graph.size.width <= 4.0 || graph.size.height <= 4.0) return;
+
+    double peakFps = 65.0;
+    const NSUInteger cap = RBPerfHudFpsCapacity;
+    const NSUInteger start = (_sampleHead + cap - _sampleCount) % cap;
+    for (NSUInteger i = 0; i < _sampleCount; ++i) {
+        const double val = _fpsSamples[(start + i) % cap];
+        if (val > peakFps) peakFps = val;
+    }
+    const double maxFps = ceil(peakFps / 5.0) * 5.0;
+
+    NSDictionary *axisAttrs = @{
+        NSFontAttributeName : [UIFont monospacedDigitSystemFontOfSize:8.5 weight:UIFontWeightRegular],
+        NSForegroundColorAttributeName : [UIColor colorWithWhite:0.65 alpha:1.0],
+    };
+
+    const CGFloat dashLengths[2] = {2.5, 2.5};
+    const double refs[2] = {60.0, 30.0};
+    for (NSUInteger rIdx = 0; rIdx < 2; ++rIdx) {
+        const double refFps = refs[rIdx];
+        double ratio = refFps / maxFps;
+        if (ratio < 0.0) ratio = 0.0;
+        if (ratio > 1.0) ratio = 1.0;
+        const CGFloat y = CGRectGetMaxY(graph) - graph.size.height * (CGFloat)ratio;
+        CGContextSaveGState(ctx);
+        CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithWhite:1.0 alpha:0.20].CGColor);
+        CGContextSetLineWidth(ctx, 0.5);
+        CGContextSetLineDash(ctx, 0.0, dashLengths, 2);
+        CGContextMoveToPoint(ctx, CGRectGetMinX(graph), y);
+        CGContextAddLineToPoint(ctx, CGRectGetMaxX(graph), y);
+        CGContextStrokePath(ctx);
+        CGContextRestoreGState(ctx);
+        [[NSString stringWithFormat:@"%.0f", refFps] drawAtPoint:CGPointMake(6.0, y - 5.0)
+                                                   withAttributes:axisAttrs];
+    }
+
+    if (_sampleCount < 2u) {
+        if (_sampleCount == 1u) {
+            double ratio = _lastFps / maxFps;
+            if (ratio < 0.0) ratio = 0.0;
+            if (ratio > 1.0) ratio = 1.0;
+            const CGFloat y = CGRectGetMaxY(graph) - graph.size.height * (CGFloat)ratio;
+            [[RBPerformanceHudView fpsColorForValue:_lastFps] setFill];
+            [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(CGRectGetMaxX(graph) - 3.0, y - 2.0, 4.0, 4.0)] fill];
+        }
+        return;
+    }
+
+    UIBezierPath *line = [UIBezierPath bezierPath];
+    UIBezierPath *fill = [UIBezierPath bezierPath];
+    for (NSUInteger i = 0; i < _sampleCount; ++i) {
+        const double val = _fpsSamples[(start + i) % cap];
+        const CGFloat t = (CGFloat)i / (CGFloat)(_sampleCount - 1u);
+        const CGFloat x = CGRectGetMinX(graph) + graph.size.width * t;
+        double ratio = val / maxFps;
+        if (ratio < 0.0) ratio = 0.0;
+        if (ratio > 1.0) ratio = 1.0;
+        const CGFloat y = CGRectGetMaxY(graph) - graph.size.height * (CGFloat)ratio;
+        if (i == 0u) {
+            [line moveToPoint:CGPointMake(x, y)];
+            [fill moveToPoint:CGPointMake(x, CGRectGetMaxY(graph))];
+            [fill addLineToPoint:CGPointMake(x, y)];
+        } else {
+            [line addLineToPoint:CGPointMake(x, y)];
+            [fill addLineToPoint:CGPointMake(x, y)];
+        }
+    }
+    [fill addLineToPoint:CGPointMake(CGRectGetMaxX(graph), CGRectGetMaxY(graph))];
+    [fill closePath];
+
+    UIColor *curveColor = [RBPerformanceHudView fpsColorForValue:_lastFps];
+    [[curveColor colorWithAlphaComponent:0.18] setFill];
+    [fill fill];
+    [curveColor setStroke];
+    line.lineWidth = 1.5;
+    line.lineJoinStyle = kCGLineJoinRound;
+    [line stroke];
+}
+
++ (double)processFootprintMB {
+    task_vm_info_data_t vmInfo;
+    memset(&vmInfo, 0, sizeof(vmInfo));
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vmInfo, &count) == KERN_SUCCESS) {
+        return (double)vmInfo.phys_footprint / (1024.0 * 1024.0);
+    }
+    return 0.0;
+}
+
++ (double)processCpuSeconds {
+    task_thread_times_info_data_t threadInfo;
+    memset(&threadInfo, 0, sizeof(threadInfo));
+    mach_msg_type_number_t count = TASK_THREAD_TIMES_INFO_COUNT;
+    double total = 0.0;
+    if (task_info(mach_task_self(), TASK_THREAD_TIMES_INFO, (task_info_t)&threadInfo, &count) == KERN_SUCCESS) {
+        total += (double)threadInfo.user_time.seconds + (double)threadInfo.user_time.microseconds / 1e6;
+        total += (double)threadInfo.system_time.seconds + (double)threadInfo.system_time.microseconds / 1e6;
+    }
+    task_basic_info_data_t basicInfo;
+    memset(&basicInfo, 0, sizeof(basicInfo));
+    count = TASK_BASIC_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_BASIC_INFO, (task_info_t)&basicInfo, &count) == KERN_SUCCESS) {
+        total += (double)basicInfo.user_time.seconds + (double)basicInfo.user_time.microseconds / 1e6;
+        total += (double)basicInfo.system_time.seconds + (double)basicInfo.system_time.microseconds / 1e6;
+    }
+    return total;
+}
+
++ (NSString *)thermalDisplayNameForState:(NSInteger)state localeIdentifier:(nullable NSString *)localeIdentifier {
+    NSString *code = localeIdentifier.lowercaseString ?: @"";
+    if ([code hasPrefix:@"en"]) {
+        NSArray<NSString *> *en = @[ @"Nominal", @"Fair", @"Hot", @"Critical" ];
+        return en[MAX(0, MIN(3, (int)state))];
+    }
+    NSArray<NSString *> *fr = @[ @"Nominal", @"Modéré", @"Élevé", @"Critique" ];
+    return fr[MAX(0, MIN(3, (int)state))];
+}
+
++ (UIColor *)thermalColorForState:(NSInteger)state {
+    switch (MAX(0, MIN(3, (int)state))) {
+        case 0: return [UIColor colorWithRed:0.35 green:0.92 blue:0.50 alpha:1.0];
+        case 1: return [UIColor colorWithRed:1.00 green:0.84 blue:0.28 alpha:1.0];
+        case 2: return [UIColor colorWithRed:1.00 green:0.56 blue:0.22 alpha:1.0];
+        default: return [UIColor colorWithRed:1.00 green:0.30 blue:0.30 alpha:1.0];
+    }
+}
+
++ (UIColor *)fpsColorForValue:(double)fps {
+    if (fps >= 57.0) {
+        return [UIColor colorWithRed:0.35 green:0.94 blue:0.54 alpha:1.0];
+    }
+    if (fps >= 45.0) {
+        return [UIColor colorWithRed:1.00 green:0.78 blue:0.26 alpha:1.0];
+    }
+    return [UIColor colorWithRed:1.00 green:0.34 blue:0.34 alpha:1.0];
+}
+
+@end

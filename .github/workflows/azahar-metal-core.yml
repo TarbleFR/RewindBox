@@ -164,6 +164,7 @@ jobs:
           extern NSObject * const FlutterMethodNotImplemented;
           EOF
           CLASSES="packages/azahar_metal_internal_bridge/ios/Classes"
+          ln -sfn "$PWD/packages/rewind_translation/ios/Classes/Public" "$STUB/rewind_translation"
           xcrun clang -fobjc-arc -fblocks -fsyntax-only -x objective-c \
             -isysroot "$SDK" -target arm64-apple-ios18.0 -I "$CLASSES" \
             "$CLASSES/AzaharMetalJitArena.m" "$CLASSES/AzaharMetalJitSession.m"
@@ -333,3 +334,74 @@ jobs:
           assert not errs, f'engine_pin_errors: {errs}'
           print('AzaharMetalCore pin schema check: OK', pin['packagedFingerprint'])
           PY
+
+  bridge_syntax:
+    name: Syntax-check Azahar Metal iOS bridge (ObjC/ObjC++)
+    if: ${{ github.repository == 'TarbleFR/RewindBox' && ((github.event_name == 'workflow_dispatch' && inputs.run_checks) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[azahar-metal-checks]'))) }}
+    runs-on: macos-26
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select newest Xcode 26.x
+        run: |
+          set -euo pipefail
+          xcode="$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "$xcode" ]; then
+            xcode="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
+          sudo xcode-select -s "$xcode"
+          xcodebuild -version
+          echo "iPhoneOS SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
+      - name: Syntax-check iOS host bridge plugin (ObjC/ObjC++)
+        run: |
+          set -euo pipefail
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          STUB="$RUNNER_TEMP/flutter-stub"
+          mkdir -p "$STUB/Flutter"
+          cat > "$STUB/Flutter/Flutter.h" <<'EOF'
+          #import <UIKit/UIKit.h>
+          @class FlutterError;
+          typedef void (^FlutterResult)(id _Nullable result);
+          typedef void (^FlutterEventSink)(id _Nullable event);
+          @interface FlutterMethodCall : NSObject
+          @property(readonly, nonatomic) NSString *method;
+          @property(readonly, nonatomic, nullable) id arguments;
+          @end
+          @protocol FlutterBinaryMessenger <NSObject> @end
+          @protocol FlutterPluginRegistrar <NSObject>
+          - (NSObject<FlutterBinaryMessenger> *)messenger;
+          - (void)addMethodCallDelegate:(id)delegate channel:(id)channel;
+          @end
+          @protocol FlutterPlugin <NSObject>
+          + (void)registerWithRegistrar:(NSObject<FlutterPluginRegistrar> *)registrar;
+          @optional
+          - (void)handleMethodCall:(FlutterMethodCall *)call result:(FlutterResult)result;
+          @end
+          @protocol FlutterStreamHandler <NSObject>
+          - (FlutterError * _Nullable)onListenWithArguments:(id _Nullable)arguments eventSink:(FlutterEventSink)events;
+          - (FlutterError * _Nullable)onCancelWithArguments:(id _Nullable)arguments;
+          @end
+          @interface FlutterMethodChannel : NSObject
+          + (instancetype)methodChannelWithName:(NSString *)name binaryMessenger:(NSObject<FlutterBinaryMessenger> *)messenger;
+          @end
+          @interface FlutterEventChannel : NSObject
+          + (instancetype)eventChannelWithName:(NSString *)name binaryMessenger:(NSObject<FlutterBinaryMessenger> *)messenger;
+          - (void)setStreamHandler:(NSObject<FlutterStreamHandler> * _Nullable)handler;
+          @end
+          @interface FlutterError : NSObject
+          + (instancetype)errorWithCode:(NSString *)code message:(NSString * _Nullable)message details:(id _Nullable)details;
+          @end
+          extern NSObject * const FlutterMethodNotImplemented;
+          EOF
+          CLASSES="packages/azahar_metal_internal_bridge/ios/Classes"
+          ln -sfn "$PWD/packages/rewind_translation/ios/Classes/Public" "$STUB/rewind_translation"
+          xcrun clang -fobjc-arc -fblocks -fsyntax-only -x objective-c \
+            -isysroot "$SDK" -target arm64-apple-ios18.0 -I "$CLASSES" \
+            "$CLASSES/AzaharMetalJitArena.m" "$CLASSES/AzaharMetalJitSession.m"
+          xcrun clang++ -std=c++20 -fobjc-arc -fblocks -fsyntax-only -x objective-c++ \
+            -isysroot "$SDK" -target arm64-apple-ios18.0 -I "$STUB" -I "$CLASSES" \
+            "$CLASSES/AzaharMetalInternalBridgePlugin.mm"

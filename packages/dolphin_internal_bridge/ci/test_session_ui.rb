@@ -16,16 +16,19 @@ sources = [File.join(__dir__, 'SessionMenuHarness.mm'), File.join(package, 'ios/
 sources += [File.join(package, 'ios/Classes/DolphinFramePacing.mm'), File.join(package, 'ios/Classes/DolphinExternalDisplay.mm')]
 sources += Dir[File.join(package, 'ios/Classes/TouchController/*.{swift,mm}')]
 # The session menu imports two other pods as <pod/Header.h> (neo_cheat_catalog,
-# external_display) and, since the orientation lock, DOLOrientation. Stage those
-# headers under their pod names and compile the pods' non-plugin sources (no Flutter).
+# external_display) and rewind_translation for RBPerformanceHudView, and since
+# the orientation lock, DOLOrientation. Stage those headers under their pod names
+# and compile the pods' non-plugin sources (no Flutter).
 packages = File.expand_path('..', package)
 staged = File.join(output, 'staged-headers')
 FileUtils.rm_rf(staged)
 { 'neo_cheat_catalog' => Dir[File.join(packages, 'neo_cheat_catalog/ios/Classes/**/*.h')],
-  'external_display' => Dir[File.join(packages, 'external_display/ios/Classes/*.h')] }.each do |pod, headers|
+  'external_display' => Dir[File.join(packages, 'external_display/ios/Classes/*.h')],
+  'rewind_translation' => Dir[File.join(packages, 'rewind_translation/ios/Classes/Public/*.h')] }.each do |pod, headers|
   FileUtils.mkdir_p(File.join(staged, pod))
   headers.each { |header| FileUtils.cp(header, File.join(staged, pod, File.basename(header))) }
 end
+sources << File.join(packages, 'rewind_translation/ios/Classes/UI/RBPerformanceHudView.m')
 sources << File.join(package, 'ios/Classes/DOLOrientation.mm')
 sources << File.join(package, 'ios/Classes/DolphinRetroAchievementsAccount.mm')
 sources += Dir[File.join(packages, 'neo_cheat_catalog/ios/Classes/*.m')].reject { |path| path.end_with?('Plugin.m') }

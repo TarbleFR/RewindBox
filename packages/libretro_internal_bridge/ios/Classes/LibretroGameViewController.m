@@ -2,6 +2,7 @@
 
 #import <external_display/NeoExternalDisplayCoordinator.h>
 #import <external_display/NeoExternalDisplayLabels.h>
+#import <rewind_translation/RewindTranslation.h>
 
 #import "LibretroChromeLayout.h"
 #import "LibretroInputState.h"
@@ -665,19 +666,30 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   }
   if (_performanceOverlay == nil) {
     _performanceOverlay = [[LibretroPerformanceOverlay alloc] initWithFrame:CGRectZero];
+    _performanceOverlay.localeIdentifier = self.uiLocale;
     // Under the status line: a message stays readable over the numbers.
     [self.view insertSubview:_performanceOverlay belowSubview:_statusLabel];
   }
   _performanceRefreshed = 0;
+  [_performanceOverlay reset];
   [self refreshPerformanceOverlay];
 }
 
-/// Display link: new lines twice a second.
+/// Display link: new metrics twice a second.
 - (void)refreshPerformanceOverlay {
   if (_performanceOverlay == nil) return;
   CFTimeInterval now = CACurrentMediaTime();
   if (_performanceRefreshed != 0 && now - _performanceRefreshed < 0.5) return;
   _performanceRefreshed = now;
+  RBPerformanceHudSnapshot * _Nullable (^snapProvider)(void) = self.performanceSnapshotProvider;
+  if (snapProvider != nil) {
+    RBPerformanceHudSnapshot *snapshot = snapProvider();
+    if (snapshot != nil) {
+      [_performanceOverlay updateWithSnapshot:snapshot];
+      [self layoutPerformanceOverlay];
+      return;
+    }
+  }
   NSArray<NSString *> * (^provider)(void) = self.performanceLinesProvider;
   NSArray<NSString *> *lines = provider != nil ? provider() : nil;
   [_performanceOverlay showLines:lines.count > 0 ? lines : @[ @"FPS -" ]];
@@ -690,14 +702,18 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
 - (void)layoutPerformanceOverlay {
   if (_performanceOverlay == nil) return;
   UIEdgeInsets insets = self.view.safeAreaInsets;
-  CGRect frame = _performanceOverlay.frame;
-  frame.origin = CGPointMake(insets.left + 8, insets.top + 8);
+  const CGSize viewSize = self.view.bounds.size;
+  const BOOL portrait = (viewSize.height > viewSize.width);
+  const CGFloat maxW = MAX(164.0, viewSize.width - insets.left - insets.right - 16.0);
+  const CGFloat cardW = MIN(246.0, maxW);
+  const CGFloat cardH = portrait ? 96.0 : 102.0;
+  CGRect frame = CGRectMake(insets.left + 8.0, insets.top + 8.0, cardW, cardH);
   UIButton *buttons[] = {_menuButton, _netplayButton, _performanceButton};
   for (int pass = 0; pass < 2; pass++) {
     for (size_t index = 0; index < sizeof(buttons) / sizeof(buttons[0]); index++) {
       UIButton *button = buttons[index];
       if (button != nil && !button.hidden && CGRectIntersectsRect(CGRectInset(frame, -4, -4), button.frame)) {
-        frame.origin.y = CGRectGetMaxY(button.frame) + 8;
+        frame.origin.y = CGRectGetMaxY(button.frame) + 8.0;
       }
     }
   }
@@ -746,6 +762,7 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   self.screenMappingsProvider = nil;
   self.menuHandler = nil;
   self.activeHandler = nil;
+  self.performanceSnapshotProvider = nil;
   self.performanceLinesProvider = nil;
   self.performanceHandler = nil;
   self.netplayHandler = nil;

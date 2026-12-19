@@ -8,6 +8,7 @@
 @class LibretroInputState;
 @class LibretroSkinRenderer;
 @class LibretroTouchOverlay;
+@class RBPerformanceHudSnapshot;
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -101,6 +102,7 @@ typedef NSDictionary<NSString *, NSDictionary *> * (^LibretroControlsOverridesPr
 /// line, while the picture is on a TV. The performance button (chart, beside
 /// the menu button, LibretroChromeLayout) shows it green while it is on.
 @property(nonatomic, assign) BOOL performanceOverlayEnabled;
+@property(nonatomic, copy, nullable) RBPerformanceHudSnapshot * _Nullable (^performanceSnapshotProvider)(void);
 @property(nonatomic, copy, nullable) NSArray<NSString *> * (^performanceLinesProvider)(void);
 /// Performance button pressed: the session turns the overlay on or off.
 @property(nonatomic, copy, nullable) void (^performanceHandler)(void);

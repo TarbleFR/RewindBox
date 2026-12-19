@@ -14,6 +14,7 @@
 #import "LibretroDefaultSkins.h"
 #import <GameController/GameController.h>
 #import <QuartzCore/QuartzCore.h>
+#import <os/lock.h>
 #import "LibretroFrontendMenu.h"
 #import "LibretroFrontendStore.h"
 #import "LibretroGLRenderer.h"
@@ -287,6 +288,10 @@ static NSString *LibretroThreadPlace(mach_port_t thread) {
   uint64_t _perfLastFrames;
   uint64_t _perfLastBusyTicks;
   NSArray<NSString *> *_perfLines;
+  os_unfair_lock _perfRingLock;
+  double _perfDeltaSamples[120];
+  NSUInteger _perfDeltaHead;
+  NSUInteger _perfDeltaCount;
   // JIT mode shown at the start of the game (emulation thread).
   BOOL _jitStatusShown;
   // The JIT mode on screen (main thread). It shares the top centre with the
@@ -394,6 +399,7 @@ static NSString *LibretroThreadPlace(mach_port_t thread) {
     _glFrameSemaphore = dispatch_semaphore_create(1);
     _cheats = [NSMutableArray array];
     _diskLabels = @[];
+    _perfRingLock = OS_UNFAIR_LOCK_INIT;
     _screensAndShadersAvailable = YES;
     _beetleListedReplacements = -1;
     _currentOrientation = LibretroSkinOrientationLandscape;
@@ -475,6 +481,12 @@ static NSString *LibretroThreadPlace(mach_port_t thread) {
   if (on) UIDevice.currentDevice.batteryMonitoringEnabled = YES;
   _perfLastTime = 0;
   _perfLines = nil;
+  if (on) {
+    os_unfair_lock_lock(&_perfRingLock);
+    _perfDeltaHead = 0;
+    _perfDeltaCount = 0;
+    os_unfair_lock_unlock(&_perfRingLock);
+  }
   _controller.performanceOverlayEnabled = on;
 }
 
@@ -628,6 +640,92 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
   return _perfLines;
 }
 
+- (double)sampledP99Ms {
+  double sorted[120];
+  os_unfair_lock_lock(&_perfRingLock);
+  const NSUInteger n = _perfDeltaCount;
+  if (n < 2u) {
+    os_unfair_lock_unlock(&_perfRingLock);
+    return -1.0;
+  }
+  const NSUInteger start = (_perfDeltaHead + 120u - n) % 120u;
+  for (NSUInteger i = 0; i < n; ++i) {
+    sorted[i] = _perfDeltaSamples[(start + i) % 120u];
+  }
+  os_unfair_lock_unlock(&_perfRingLock);
+  for (NSUInteger i = 1; i < n; ++i) {
+    const double key = sorted[i];
+    NSInteger j = (NSInteger)i - 1;
+    while (j >= 0 && sorted[j] > key) {
+      sorted[j + 1] = sorted[j];
+      j--;
+    }
+    sorted[j + 1] = key;
+  }
+  NSUInteger idx = (NSUInteger)ceil(0.99 * (double)n);
+  if (idx > 0u) idx--;
+  if (idx >= n) idx = n - 1u;
+  return sorted[idx];
+}
+
+- (RBPerformanceHudSnapshot *)performanceSnapshot {
+  static mach_timebase_info_data_t timebase;
+  if (timebase.denom == 0) mach_timebase_info(&timebase);
+  const uint64_t now = mach_absolute_time();
+  const uint64_t frames = atomic_load(&_perfFrames);
+  const uint64_t busy = atomic_load(&_perfBusyTicks);
+  const double seconds = (double)(now - _perfLastTime) * timebase.numer / timebase.denom / 1e9;
+  const BOOL first = (_perfLastTime == 0);
+  const uint64_t ranFrames = frames - _perfLastFrames;
+  const double busyMs = (double)(busy - _perfLastBusyTicks) * timebase.numer / timebase.denom / 1e6;
+  _perfLastTime = now;
+  _perfLastFrames = frames;
+  _perfLastBusyTicks = busy;
+
+  RBPerformanceHudSnapshot *snap = [[RBPerformanceHudSnapshot alloc] init];
+  snap.engineName = _host.libraryName.length > 0 ? _host.libraryName : (_configuration.coreId ?: @"Libretro");
+  snap.localeIdentifier = [self uiLocale];
+  if (!first) {
+    const double fps = ranFrames / MAX(seconds, 0.001);
+    const double target = _presenter.coreFPS > 1.0f ? _presenter.coreFPS : 60.0;
+    snap.fps = fps;
+    snap.speedPercent = (fps / target) * 100.0;
+    if (ranFrames > 0) {
+      snap.frameMs = busyMs / (double)ranFrames;
+    }
+  }
+  const uint32_t fw = atomic_load(&_frameWidth);
+  const uint32_t fh = atomic_load(&_frameHeight);
+  if (fw > 0 && fh > 0) {
+    snap.resolutionText = [NSString stringWithFormat:@"%u×%u%@", fw, fh, _presenter.metalFXActive ? @" MFX" : @""];
+  } else if (_presenter.metalFXActive) {
+    snap.resolutionText = @"MFX";
+  }
+  NSString *jitEngine = _host.jitReportedEngine ?: @"";
+  NSString *jitLower = jitEngine.lowercaseString;
+  if (_host.jitReportedActive) {
+    if ([jitLower containsString:@"cir"] || [jitLower containsString:@"cached"]) {
+      snap.cpuModeText = @"CIR";
+    } else {
+      snap.cpuModeText = @"JIT";
+    }
+  } else if (jitEngine.length > 0 && ![jitLower isEqualToString:@"interpreter"] && ![jitLower isEqualToString:@"off"]) {
+    snap.cpuModeText = ([jitLower containsString:@"cir"] || [jitLower containsString:@"cached"]) ? @"CIR" : @"JIT";
+  } else if (_host.jitCapable && jitEngine.length == 0 && _configuration.jitExpected) {
+    snap.cpuModeText = @"JIT";
+  } else {
+    snap.cpuModeText = @"INT";
+  }
+  snap.graphicsApiText = (_vulkan != nil) ? @"VK" : ((_gl != nil) ? @"GL" : @"SW");
+  const double gpu = _presenter.gpuMilliseconds;
+  if (gpu > 0.0) {
+    snap.gpuMs = gpu;
+  }
+  snap.p99Ms = [self sampledP99Ms];
+  snap.thermalState = (NSInteger)NSProcessInfo.processInfo.thermalState;
+  return snap;
+}
+
 /// The CPU engine for the overlay: what the core reported, else what the
 /// host granted it ("granted": the core received the JIT capability but did
 /// not report its engine; "off": no JIT capability).
@@ -702,6 +800,10 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
   _controller.allowedOrientations = [self gameOrientationMask];
   _controller.layoutSource = self;
   __weak LibretroSession *weakSelf = self;
+  _controller.performanceSnapshotProvider = ^RBPerformanceHudSnapshot * _Nullable {
+    LibretroSession *session = weakSelf;
+    return session != nil ? [session performanceSnapshot] : nil;
+  };
   _controller.performanceLinesProvider = ^NSArray<NSString *> * {
     LibretroSession *session = weakSelf;
     return session != nil ? [session performanceLines] : @[];
@@ -1876,6 +1978,7 @@ static BOOL LibretroExtendedControllerConnected(void) {
   uint64_t next = mach_absolute_time();
   // Previous frame of the startup period; 0 after a pause.
   uint64_t lastStartupFrame = 0;
+  uint64_t prevPerfFrameStart = 0;
   while (YES) {
     @autoreleasepool {
       [_condition lock];
@@ -1895,6 +1998,7 @@ static BOOL LibretroExtendedControllerConnected(void) {
       if (paused) {
         next = mach_absolute_time();
         lastStartupFrame = 0;
+        prevPerfFrameStart = 0;
         continue;
       }
       BOOL netplayActive = [_netplay isActive];
@@ -1908,6 +2012,17 @@ static BOOL LibretroExtendedControllerConnected(void) {
         }
       }
       uint64_t frameStart = mach_absolute_time();
+      if (prevPerfFrameStart != 0 && frameStart > prevPerfFrameStart) {
+        const double deltaMs = (double)(frameStart - prevPerfFrameStart) * timebase.numer / timebase.denom / 1e6;
+        if (deltaMs > 0.0 && deltaMs < 5000.0) {
+          os_unfair_lock_lock(&_perfRingLock);
+          _perfDeltaSamples[_perfDeltaHead] = deltaMs;
+          _perfDeltaHead = (_perfDeltaHead + 1u) % 120u;
+          if (_perfDeltaCount < 120u) _perfDeltaCount++;
+          os_unfair_lock_unlock(&_perfRingLock);
+        }
+      }
+      prevPerfFrameStart = frameStart;
       [self runOneFrame];
       if (netplayActive) [_netplay postFrame];
       atomic_fetch_add(&_perfBusyTicks, mach_absolute_time() - frameStart);

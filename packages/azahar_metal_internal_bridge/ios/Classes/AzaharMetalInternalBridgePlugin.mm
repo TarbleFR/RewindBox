@@ -16,6 +16,7 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <UIKit/UIKit.h>
+#import <rewind_translation/RewindTranslation.h>
 #import <objc/runtime.h>
 
 #include <algorithm>
@@ -1054,247 +1055,28 @@ static void AzaharMetalRestoreAppOrientations(UIViewController* _Nullable presen
 @end
 
 // ============================================================================
-// Live Metal Performance Graph HUD (FPS curve + GPU/p99 + RAM + Thermal)
+// Live Metal Performance Graph HUD (shared RBPerformanceHudView adapter)
 // ============================================================================
 
-static double AzaharMetalFallbackFootprintMB(void) {
-    task_vm_info_data_t vm_info{};
-    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
-    if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&vm_info),
-                  &count) == KERN_SUCCESS) {
-        return static_cast<double>(vm_info.phys_footprint) / (1024.0 * 1024.0);
+static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetalStats* stats) {
+    RBPerformanceHudSnapshot* snap = [[RBPerformanceHudSnapshot alloc] init];
+    snap.engineName = @"Azahar Metal";
+    snap.fps = std::max(0.0, stats->native_fps);
+    snap.speedPercent = std::max(0.0, stats->emu_speed_pct);
+    snap.resolutionText =
+        [NSString stringWithFormat:@"%u×", stats->resolution_scale ?: 1u];
+    snap.cpuModeText = (stats->flags & NEO_N3DS_STAT_DYNARMIC_ACTIVE)
+                           ? @"JIT"
+                           : ((stats->flags & NEO_N3DS_STAT_FASTINTERP_ACTIVE) ? @"FI" : @"INT");
+    snap.graphicsApiText = (stats->flags & NEO_N3DS_STAT_METAL4_ACTIVE) ? @"M4" : @"M3";
+    snap.gpuMs = stats->gpu_ms;
+    snap.p99Ms = stats->frame_p99_ms;
+    if (stats->ram_mb > 0.0) {
+        snap.ramMb = stats->ram_mb;
+        snap.thermalState = std::clamp<int32_t>(stats->thermal_state, 0, 3);
     }
-    return 0.0;
+    return snap;
 }
-
-static UIColor* AzaharMetalFpsColor(double fps) {
-    if (fps >= 57.0) {
-        return [UIColor colorWithRed:0.35 green:0.94 blue:0.54 alpha:1.0];
-    }
-    if (fps >= 45.0) {
-        return [UIColor colorWithRed:1.00 green:0.78 blue:0.26 alpha:1.0];
-    }
-    return [UIColor colorWithRed:1.00 green:0.34 blue:0.34 alpha:1.0];
-}
-
-@interface RBAzaharMetalPerfOverlayView : UIView
-- (void)reset;
-- (void)updateWithStats:(const NeoAzaharMetalStats*)stats;
-@end
-
-@implementation RBAzaharMetalPerfOverlayView {
-    UILabel* _primaryLabel;
-    UILabel* _timingLabel;
-    UILabel* _systemLabel;
-    std::array<double, 60> _fpsSamples;
-    NSUInteger _sampleHead;
-    NSUInteger _sampleCount;
-    double _lastFps;
-}
-
-- (instancetype)initWithFrame:(CGRect)frame {
-    self = [super initWithFrame:frame];
-    if (!self) return nil;
-    self.opaque = NO;
-    self.backgroundColor = [UIColor colorWithWhite:0.035 alpha:0.84];
-    self.layer.cornerRadius = 10.0;
-    self.layer.borderWidth = 0.75;
-    self.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.16].CGColor;
-    self.clipsToBounds = YES;
-    self.userInteractionEnabled = NO;
-    self.accessibilityIdentifier = @"azahar-metal-perf-overlay";
-
-    _primaryLabel = [self makeLabelWithSize:11.5 weight:UIFontWeightBold];
-    _timingLabel = [self makeLabelWithSize:10.0 weight:UIFontWeightMedium];
-    _timingLabel.textColor = [UIColor colorWithWhite:0.86 alpha:1.0];
-    _systemLabel = [self makeLabelWithSize:10.0 weight:UIFontWeightMedium];
-
-    [self reset];
-    return self;
-}
-
-- (UILabel*)makeLabelWithSize:(CGFloat)size weight:(UIFontWeight)weight {
-    UILabel* lbl = [[UILabel alloc] initWithFrame:CGRectZero];
-    lbl.font = [UIFont monospacedDigitSystemFontOfSize:size weight:weight];
-    lbl.textColor = [UIColor whiteColor];
-    lbl.adjustsFontSizeToFitWidth = YES;
-    lbl.minimumScaleFactor = 0.72;
-    [self addSubview:lbl];
-    return lbl;
-}
-
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    const CGFloat padX = 8.0;
-    const CGFloat availW = std::max<CGFloat>(1.0, self.bounds.size.width - padX * 2.0);
-    _primaryLabel.frame = CGRectMake(padX, 5.0, availW, 15.0);
-    _timingLabel.frame = CGRectMake(padX, 21.0, availW, 13.0);
-    _systemLabel.frame = CGRectMake(padX, 35.0, availW, 13.0);
-    [self setNeedsDisplay];
-}
-
-- (void)reset {
-    _sampleHead = 0;
-    _sampleCount = 0;
-    _lastFps = 0.0;
-    _primaryLabel.text = @"Azahar Metal · démarrage…";
-    _primaryLabel.textColor = [UIColor colorWithWhite:0.90 alpha:1.0];
-    _timingLabel.text = @"GPU — ms · p99 — ms";
-    _systemLabel.attributedText =
-        [[NSAttributedString alloc] initWithString:@"RAM — · Therm: —"
-                                        attributes:@{
-                                            NSForegroundColorAttributeName :
-                                                [UIColor colorWithWhite:0.78 alpha:1.0]
-                                        }];
-    [self setNeedsDisplay];
-}
-
-- (void)updateWithStats:(const NeoAzaharMetalStats*)stats {
-    if (!stats) return;
-
-    const char* mode = (stats->flags & NEO_N3DS_STAT_DYNARMIC_ACTIVE)
-                           ? "JIT"
-                           : ((stats->flags & NEO_N3DS_STAT_FASTINTERP_ACTIVE) ? "FI" : "INT");
-    const char* metalApi = (stats->flags & NEO_N3DS_STAT_METAL4_ACTIVE) ? "M4" : "M3";
-    const double fps = std::max(0.0, stats->native_fps);
-    const unsigned speedPct = static_cast<unsigned>(std::max(0.0, stats->emu_speed_pct));
-
-    _primaryLabel.text = [NSString stringWithFormat:@"%.1f FPS · %u%% · %u× · %s · %s", fps, speedPct,
-                                                    stats->resolution_scale ?: 1u, mode, metalApi];
-    _primaryLabel.textColor = (fps > 0.0) ? AzaharMetalFpsColor(fps)
-                                          : [UIColor colorWithWhite:0.90 alpha:1.0];
-    _timingLabel.text =
-        [NSString stringWithFormat:@"GPU %.1f ms · p99 %.1f ms", stats->gpu_ms, stats->frame_p99_ms];
-
-    const double ramMb =
-        (stats->ram_mb > 0.0) ? stats->ram_mb : AzaharMetalFallbackFootprintMB();
-    NSString* ramText = nil;
-    if (ramMb >= 1024.0) {
-        ramText = [NSString stringWithFormat:@"RAM %.2f Go", ramMb / 1024.0];
-    } else if (ramMb > 0.0) {
-        ramText = [NSString stringWithFormat:@"RAM %.0f Mo", ramMb];
-    } else {
-        ramText = @"RAM —";
-    }
-
-    int32_t thermalRaw = (stats->ram_mb > 0.0)
-                             ? stats->thermal_state
-                             : static_cast<int32_t>(NSProcessInfo.processInfo.thermalState);
-    const NSUInteger thermalIdx = static_cast<NSUInteger>(std::clamp<int32_t>(thermalRaw, 0, 3));
-    NSArray<NSString*>* thermalNames = @[ @"Nominal", @"Modéré", @"Élevé", @"Critique" ];
-    NSArray<UIColor*>* thermalColors = @[
-        [UIColor colorWithRed:0.35 green:0.92 blue:0.50 alpha:1.0],
-        [UIColor colorWithRed:1.00 green:0.84 blue:0.28 alpha:1.0],
-        [UIColor colorWithRed:1.00 green:0.56 blue:0.22 alpha:1.0],
-        [UIColor colorWithRed:1.00 green:0.30 blue:0.30 alpha:1.0],
-    ];
-    NSString* thermalText =
-        [NSString stringWithFormat:@"Therm: %@", thermalNames[thermalIdx]];
-
-    NSMutableAttributedString* sysAttr = [[NSMutableAttributedString alloc]
-        initWithString:[NSString stringWithFormat:@"%@ · ", ramText]
-            attributes:@{
-                NSForegroundColorAttributeName : [UIColor colorWithWhite:0.86 alpha:1.0]
-            }];
-    [sysAttr appendAttributedString:[[NSAttributedString alloc]
-                                        initWithString:thermalText
-                                            attributes:@{
-                                                NSForegroundColorAttributeName :
-                                                    thermalColors[thermalIdx]
-                                            }]];
-    _systemLabel.attributedText = sysAttr;
-
-    if (fps > 0.0) {
-        _fpsSamples[_sampleHead] = fps;
-        _sampleHead = (_sampleHead + 1u) % _fpsSamples.size();
-        if (_sampleCount < _fpsSamples.size()) {
-            _sampleCount++;
-        }
-        _lastFps = fps;
-    }
-    [self setNeedsDisplay];
-}
-
-- (void)drawRect:(CGRect)rect {
-    [super drawRect:rect];
-    CGContextRef ctx = UIGraphicsGetCurrentContext();
-    if (!ctx) return;
-
-    const CGRect graph =
-        CGRectMake(24.0, 52.0, std::max<CGFloat>(0.0, self.bounds.size.width - 32.0),
-                   std::max<CGFloat>(0.0, self.bounds.size.height - 58.0));
-    if (graph.size.width <= 4.0 || graph.size.height <= 4.0) return;
-
-    double peakFps = 65.0;
-    const NSUInteger cap = _fpsSamples.size();
-    const NSUInteger start = (_sampleHead + cap - _sampleCount) % cap;
-    for (NSUInteger i = 0; i < _sampleCount; ++i) {
-        peakFps = std::max(peakFps, _fpsSamples[(start + i) % cap]);
-    }
-    const double maxFps = std::ceil(peakFps / 5.0) * 5.0;
-
-    NSDictionary* axisAttrs = @{
-        NSFontAttributeName : [UIFont monospacedDigitSystemFontOfSize:8.5 weight:UIFontWeightRegular],
-        NSForegroundColorAttributeName : [UIColor colorWithWhite:0.65 alpha:1.0],
-    };
-
-    const CGFloat dashLengths[2] = {2.5, 2.5};
-    for (double refFps : {60.0, 30.0}) {
-        const CGFloat ratio = static_cast<CGFloat>(std::clamp(refFps / maxFps, 0.0, 1.0));
-        const CGFloat y = CGRectGetMaxY(graph) - graph.size.height * ratio;
-        CGContextSaveGState(ctx);
-        CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithWhite:1.0 alpha:0.20].CGColor);
-        CGContextSetLineWidth(ctx, 0.5);
-        CGContextSetLineDash(ctx, 0.0, dashLengths, 2);
-        CGContextMoveToPoint(ctx, CGRectGetMinX(graph), y);
-        CGContextAddLineToPoint(ctx, CGRectGetMaxX(graph), y);
-        CGContextStrokePath(ctx);
-        CGContextRestoreGState(ctx);
-        [[NSString stringWithFormat:@"%.0f", refFps] drawAtPoint:CGPointMake(6.0, y - 5.0)
-                                                  withAttributes:axisAttrs];
-    }
-
-    if (_sampleCount < 2) {
-        if (_sampleCount == 1) {
-            const CGFloat r = static_cast<CGFloat>(std::clamp(_lastFps / maxFps, 0.0, 1.0));
-            const CGFloat y = CGRectGetMaxY(graph) - graph.size.height * r;
-            [AzaharMetalFpsColor(_lastFps) setFill];
-            [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(CGRectGetMaxX(graph) - 3.0, y - 2.0,
-                                                               4.0, 4.0)] fill];
-        }
-        return;
-    }
-
-    UIBezierPath* line = [UIBezierPath bezierPath];
-    UIBezierPath* fill = [UIBezierPath bezierPath];
-    for (NSUInteger i = 0; i < _sampleCount; ++i) {
-        const double val = _fpsSamples[(start + i) % cap];
-        const CGFloat t = static_cast<CGFloat>(i) / static_cast<CGFloat>(_sampleCount - 1u);
-        const CGFloat x = CGRectGetMinX(graph) + graph.size.width * t;
-        const CGFloat r = static_cast<CGFloat>(std::clamp(val / maxFps, 0.0, 1.0));
-        const CGFloat y = CGRectGetMaxY(graph) - graph.size.height * r;
-        if (i == 0) {
-            [line moveToPoint:CGPointMake(x, y)];
-            [fill moveToPoint:CGPointMake(x, CGRectGetMaxY(graph))];
-            [fill addLineToPoint:CGPointMake(x, y)];
-        } else {
-            [line addLineToPoint:CGPointMake(x, y)];
-            [fill addLineToPoint:CGPointMake(x, y)];
-        }
-    }
-    [fill addLineToPoint:CGPointMake(CGRectGetMaxX(graph), CGRectGetMaxY(graph))];
-    [fill closePath];
-
-    UIColor* curveColor = AzaharMetalFpsColor(_lastFps);
-    [[curveColor colorWithAlphaComponent:0.18] setFill];
-    [fill fill];
-    [curveColor setStroke];
-    line.lineWidth = 1.5;
-    line.lineJoinStyle = kCGLineJoinRound;
-    [line stroke];
-}
-
-@end
 
 // ============================================================================
 // Full-Screen Native Metal Session View Controller
@@ -1326,7 +1108,7 @@ static UIColor* AzaharMetalFpsColor(double fps) {
     const NeoAzaharMetalAPI* _api;
     UIView* _renderView;
     RBAzaharMetalOverlayView* _overlayView;
-    RBAzaharMetalPerfOverlayView* _perfOverlay;
+    RBPerformanceHudView* _perfOverlay;
     UILabel* _toastLabel;
     NSTimer* _hudTimer;
     std::atomic<uint32_t> _touchButtons;
@@ -1447,7 +1229,9 @@ static UIColor* AzaharMetalFpsColor(double fps) {
     };
     [self.view addSubview:_overlayView];
 
-    _perfOverlay = [[RBAzaharMetalPerfOverlayView alloc] initWithFrame:CGRectZero];
+    _perfOverlay = [[RBPerformanceHudView alloc] initWithFrame:CGRectZero];
+    _perfOverlay.engineName = @"Azahar Metal";
+    _perfOverlay.accessibilityIdentifier = @"azahar-metal-perf-overlay";
     _perfOverlay.hidden = !self.showHud;
     [self.view addSubview:_perfOverlay];
 
@@ -1926,7 +1710,7 @@ static UIColor* AzaharMetalFpsColor(double fps) {
     if (!_api->get_stats(&st)) return;
 
     if (wantOverlay) {
-        [_perfOverlay updateWithStats:&st];
+        [_perfOverlay updateWithSnapshot:AzaharMetalMakeHudSnapshot(&st)];
     }
     if (wantTelemetry && fns.emitEvent && st.guest_frames > 0) {
         NSString* cpuMode = (st.flags & NEO_N3DS_STAT_DYNARMIC_ACTIVE) ? @"dynarmic"

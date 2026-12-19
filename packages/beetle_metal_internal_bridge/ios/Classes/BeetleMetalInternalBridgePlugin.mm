@@ -1001,7 +1001,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     BeetleMetalAchievements* _achievements;
     RBTranslationSessionHandle* _translationSession;
     UIButton* _menuButton;
-    UILabel* _hudLabel;
+    RBPerformanceHudView* _perfOverlay;
     UILabel* _toastLabel;
     NSTimer* _hudTimer;
     UINavigationController* _menuNav;
@@ -1204,19 +1204,12 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
         [self.view addSubview:_skinOverlay];
     }
 
-    // Live Performance HUD (strictly distinguishes Native FPS, Presented FPS, Dup, Interp)
-    _hudLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    _hudLabel.font = [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightMedium];
-    _hudLabel.textColor = [UIColor colorWithRed:0.85 green:1.0 blue:0.85 alpha:0.95];
-    _hudLabel.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.58];
-    _hudLabel.layer.cornerRadius = 6;
-    _hudLabel.layer.masksToBounds = YES;
-    _hudLabel.numberOfLines = 2;
-    _hudLabel.adjustsFontSizeToFitWidth = YES;
-    _hudLabel.minimumScaleFactor = 0.65;
-    _hudLabel.userInteractionEnabled = NO;
-    _hudLabel.hidden = (self.graphicsConfig.show_hud == 0);
-    [self.view addSubview:_hudLabel];
+    // Live Performance HUD (unified RewindBox style via RBPerformanceHudView)
+    _perfOverlay = [[RBPerformanceHudView alloc] initWithFrame:CGRectZero];
+    _perfOverlay.engineName = @"Beetle Metal";
+    _perfOverlay.accessibilityIdentifier = @"beetle-metal-perf-overlay";
+    _perfOverlay.hidden = (self.graphicsConfig.show_hud == 0);
+    [self.view addSubview:_perfOverlay];
 
     // Always-visible 44x44 RewindBox standard floating menu button (top-most in z-order!)
     _menuButton = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -1407,9 +1400,11 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     [super viewDidLayoutSubviews];
     [self applyOverlayLayout];
     const UIEdgeInsets safe = self.view.safeAreaInsets;
-    _hudLabel.frame = CGRectMake(safe.left + 64, safe.top + 14,
-                                 std::max<CGFloat>(160.0, self.view.bounds.size.width - safe.left - safe.right - 76),
-                                 32);
+    const BOOL portrait = (self.view.bounds.size.height > self.view.bounds.size.width);
+    const CGFloat hudAvailW = std::max<CGFloat>(164.0, self.view.bounds.size.width - safe.left - safe.right - 76.0);
+    const CGFloat hudW = std::min<CGFloat>(246.0, hudAvailW);
+    const CGFloat hudH = portrait ? 96.0 : 102.0;
+    _perfOverlay.frame = CGRectMake(safe.left + 64.0, safe.top + 8.0, hudW, hudH);
     _toastLabel.frame = CGRectMake((self.view.bounds.size.width - 260) * 0.5,
                                    safe.top + 56, 260, 32);
     [_translationSession setNeedsLayoutUpdate];
@@ -1612,7 +1607,10 @@ static const int kBeetleMetalStateSlots = 5;
 
 - (void)applyLiveGraphicsConfig:(NeoBeetleMetalGraphicsConfig)cfg persist:(BOOL)persist resolutionExplicit:(BOOL)resExplicit {
     self.graphicsConfig = cfg;
-    _hudLabel.hidden = (cfg.show_hud == 0);
+    _perfOverlay.hidden = (cfg.show_hud == 0);
+    if (cfg.show_hud != 0) {
+        [self refreshHud];
+    }
     if (self.api && self.instance) {
         self.api->update_graphics_config(self.instance, &cfg);
     }
@@ -2036,45 +2034,9 @@ static const int kBeetleMetalStateSlots = 5;
     self.api->set_pad_state(self.instance, port, mask, lx, ly, outRx, outRy);
 }
 
-static NSString* BeetleMetalThermalLabel(int32_t thermalState, NSString* _Nullable localeIdentifier) {
-    NSString* raw = [(localeIdentifier ?: NSLocale.preferredLanguages.firstObject ?: @"en") lowercaseString];
-    raw = [raw stringByReplacingOccurrencesOfString:@"-" withString:@"_"];
-    NSString* lang = [raw hasPrefix:@"zh"]
-        ? (([raw containsString:@"hant"] || [raw hasSuffix:@"_tw"] || [raw hasSuffix:@"_hk"] || [raw hasSuffix:@"_mo"])
-               ? @"zh_Hant"
-               : @"zh")
-        : ([raw componentsSeparatedByString:@"_"].firstObject ?: @"en");
-    NSDictionary<NSString*, NSArray<NSString*>*>* table = @{
-        @"en" : @[ @"Nominal", @"Fair", @"Hot", @"Critical" ],
-        @"fr" : @[ @"Normal", @"Modéré", @"Chaud", @"Critique" ],
-        @"de" : @[ @"Normal", @"Warm", @"Heiß", @"Kritisch" ],
-        @"es" : @[ @"Normal", @"Templado", @"Caliente", @"Crítico" ],
-        @"it" : @[ @"Normale", @"Tiepido", @"Caldo", @"Critico" ],
-        @"pt" : @[ @"Normal", @"Morno", @"Quente", @"Crítico" ],
-        @"id" : @[ @"Normal", @"Hangat", @"Panas", @"Kritis" ],
-        @"ru" : @[ @"Норма", @"Тёплый", @"Горячий", @"Критич." ],
-        @"ja" : @[ @"通常", @"やや高い", @"高温", @"危険" ],
-        @"ko" : @[ @"정상", @"약간 높음", @"높음", @"위험" ],
-        @"zh" : @[ @"正常", @"温热", @"过热", @"严重" ],
-        @"zh_Hant" : @[ @"正常", @"溫熱", @"過熱", @"嚴重" ],
-    };
-    NSArray<NSString*>* labels = table[lang] ?: table[@"en"];
-    const NSUInteger idx = static_cast<NSUInteger>(std::clamp<int32_t>(thermalState, 0, 3));
-    return [NSString stringWithFormat:@"Therm: %@", labels[idx]];
-}
-
-static UIColor* BeetleMetalThermalColor(int32_t thermalState) {
-    switch (std::clamp<int32_t>(thermalState, 0, 3)) {
-        case 0: return [UIColor colorWithRed:0.35 green:0.92 blue:0.50 alpha:1.0];
-        case 1: return [UIColor colorWithRed:1.00 green:0.84 blue:0.28 alpha:1.0];
-        case 2: return [UIColor colorWithRed:1.00 green:0.56 blue:0.22 alpha:1.0];
-        default: return [UIColor colorWithRed:1.00 green:0.30 blue:0.30 alpha:1.0];
-    }
-}
-
 - (void)refreshHud {
     if (!self.api || !self.instance) return;
-    const BOOL wantOverlay = !_hudLabel.hidden;
+    const BOOL wantOverlay = !_perfOverlay.hidden;
     const BOOL wantTelemetry = (_liveTelemetryGen != 0 && RBLiveTelemetryIsCaptureActive(@"beetle_metal") && ((++_liveTelemetryTick % 2) == 0));
     if (!wantOverlay && !wantTelemetry) return;
 
@@ -2142,33 +2104,45 @@ static UIColor* BeetleMetalThermalColor(int32_t thermalState) {
         }
     }
     if (!wantOverlay) return;
-    NSString* therm = BeetleMetalThermalLabel(m.thermal_state, [self translationLocale]);
     const BOOL isM4 = (std::strstr(m.gpu_name, "Metal 4") != nullptr);
-    const char* apiTag = m.metalfx_spatial_active
-        ? (isM4 ? "MetalFX 4" : "MetalFX")
-        : (m.hdr_active ? (isM4 ? "HDR M4" : "HDR") : (isM4 ? "Metal 4" : "Metal 3"));
-    NSString* prefix = [NSString stringWithFormat:
-        @" Nat %.1f | Pres %.1f | Dup %.0f | FI %.0f | Spd %.0f%% | %ux%u %s\n"
-         " CPU %.1fms GPU %.1fms p95 %.1fms | %.0fMB | ",
-        m.native_fps, m.presented_fps, m.duplicated_fps, m.interpolated_fps,
-        m.emulation_speed_pct, m.internal_width, m.internal_height,
-        m.jit_active ? "JIT" : "Interp",
-        m.cpu_ms, m.gpu_ms, m.frametime_p95_ms,
-        m.resident_memory_mb];
-    NSString* suffix = [NSString stringWithFormat:@" | %s", apiTag];
-    NSDictionary<NSAttributedStringKey, id>* baseAttrs = @{
-        NSFontAttributeName : _hudLabel.font,
-        NSForegroundColorAttributeName : [UIColor colorWithRed:0.85 green:1.0 blue:0.85 alpha:0.95],
-    };
-    NSMutableAttributedString* attr = [[NSMutableAttributedString alloc] initWithString:prefix attributes:baseAttrs];
-    [attr appendAttributedString:[[NSAttributedString alloc]
-        initWithString:therm
-            attributes:@{
-                NSFontAttributeName : _hudLabel.font,
-                NSForegroundColorAttributeName : BeetleMetalThermalColor(m.thermal_state),
-            }]];
-    [attr appendAttributedString:[[NSAttributedString alloc] initWithString:suffix attributes:baseAttrs]];
-    _hudLabel.attributedText = attr;
+    NSString* resLabel = nil;
+    if (m.internal_height > 0 && m.internal_width > 0) {
+        const uint32_t baseH = (m.is_interlaced != 0) ? 480u : 240u;
+        const uint32_t reqScale = self.graphicsConfig.resolution_scale_x100;
+        const uint32_t mul = (m.internal_height + (baseH / 2u)) / baseH;
+        if (m.is_24bpp != 0) {
+            resLabel = @"24b";
+        } else if (reqScale > 0 && (reqScale % 100u) == 0 && mul >= 1 && mul <= 16 &&
+                   std::abs((int)m.internal_height - (int)(baseH * mul)) <= 16) {
+            resLabel = [NSString stringWithFormat:@"%u×%s", mul, m.metalfx_spatial_active ? " MFX" : ""];
+        } else {
+            resLabel = [NSString stringWithFormat:@"%u×%u%s",
+                        m.internal_width, m.internal_height,
+                        m.metalfx_spatial_active ? " MFX" : ""];
+        }
+    } else if (self.graphicsConfig.resolution_scale_x100 >= 100u &&
+               (self.graphicsConfig.resolution_scale_x100 % 100u) == 0u) {
+        resLabel = [NSString stringWithFormat:@"%u×%s",
+                    self.graphicsConfig.resolution_scale_x100 / 100u,
+                    m.metalfx_spatial_active ? " MFX" : ""];
+    }
+
+    RBPerformanceHudSnapshot* snap = [[RBPerformanceHudSnapshot alloc] init];
+    snap.engineName = @"Beetle Metal";
+    snap.fps = std::max(0.0f, m.native_fps);
+    if (m.fi_active != 0 && m.interpolated_fps > m.native_fps + 1.0f) {
+        snap.presentedFps = m.interpolated_fps;
+    }
+    snap.speedPercent = std::max(0.0f, m.emulation_speed_pct);
+    snap.resolutionText = resLabel;
+    snap.cpuModeText = m.jit_active ? @"JIT" : @"INT";
+    snap.graphicsApiText = (m.renderer_mode != 0) ? @"SW" : (isM4 ? @"M4" : @"M3");
+    snap.gpuMs = m.gpu_ms;
+    snap.p99Ms = m.frametime_p99_ms;
+    snap.ramMb = m.resident_memory_mb;
+    snap.thermalState = std::clamp<int32_t>(m.thermal_state, 0, 3);
+    snap.localeIdentifier = [self translationLocale];
+    [_perfOverlay updateWithSnapshot:snap];
 }
 
 static NSString* ControllerModeShortLabel(uint32_t mode) {

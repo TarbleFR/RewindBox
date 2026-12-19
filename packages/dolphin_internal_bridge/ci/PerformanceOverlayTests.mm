@@ -23,8 +23,8 @@
 
 - (void)testMeasuredSamplesBoundHistoryAndReportActualRenderSize {
   DolphinPerformanceOverlay* overlay = [[DolphinPerformanceOverlay alloc] initWithLabels:
-      @{@"frameTime": @"Temps par image", @"resolution": @"Résolution interne"}];
-  overlay.frame = CGRectMake(0, 0, 300, 170);
+      @{@"__locale": @"fr"}];
+  overlay.frame = CGRectMake(0, 0, 268, 102);
   [overlay layoutIfNeeded];
   XCTAssertFalse(overlay.userInteractionEnabled, @"Graph must not intercept game touch input");
   XCTAssertEqual([[overlay valueForKey:@"sampleCount"] unsignedIntegerValue], 0U);
@@ -33,11 +33,11 @@
         frameTime:index == 145 ? 85 : 16.7 width:index >= 140 ? 1920 : 640]];
   XCTAssertEqual([[overlay valueForKey:@"sampleCount"] unsignedIntegerValue], 120U,
       @"Continuous play must keep a bounded history");
-  XCTAssertEqualObjects([self labelIn:overlay identifier:@"dolphin.performance.resolution"].text,
-      @"Résolution interne: 1920 × 1584");
+  XCTAssertEqualObjects([self labelIn:overlay identifier:@"dolphin.performance.rates"].text,
+      @"59.8 FPS · 100% · 1920×1584");
   XCTAssertEqualObjects([self labelIn:overlay identifier:@"dolphin.performance.frameTime"].text,
-      @"Temps par image: 16.7 ± 1.4 ms");
-  XCTAssertTrue([overlay.accessibilityValue containsString:@"FPS 59.8"]);
+      @"Frame 16.7 ms · p99 85.0 ms");
+  XCTAssertTrue([overlay.accessibilityValue containsString:@"59.8 FPS"]);
 
   // Execute the real graph drawing with a measured 85 ms spike and scaled EFB.
   UIGraphicsImageRenderer* renderer = [[UIGraphicsImageRenderer alloc] initWithSize:overlay.bounds.size];
@@ -45,7 +45,7 @@
     [overlay.layer renderInContext:context.CGContext];
   }];
   XCTAssertTrue(rendered.CGImage != nullptr);
-  XCTAssertEqual(CGImageGetWidth(rendered.CGImage), (size_t)(300 * rendered.scale));
+  XCTAssertEqual(CGImageGetWidth(rendered.CGImage), (size_t)(268 * rendered.scale));
 
   [overlay appendSnapshot:[self snapshotAt:300000 frameTime:20 width:1280]];
   XCTAssertEqual([[overlay valueForKey:@"sampleCount"] unsignedIntegerValue], 1U,
@@ -89,6 +89,6 @@
   [overlay appendSnapshot:startup];
   XCTAssertEqual([[overlay valueForKey:@"sampleCount"] unsignedIntegerValue], 0U,
       @"Before the first frame there is no measured graph sample");
-  XCTAssertTrue([[self labelIn:overlay identifier:@"dolphin.performance.resolution"].text hasSuffix:@"—"]);
+  XCTAssertFalse([[self labelIn:overlay identifier:@"dolphin.performance.rates"].text containsString:@"×"]);
 }
 @end

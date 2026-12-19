@@ -14,6 +14,7 @@ versioned C ABI (AzaharMetalCoreABI.h). Zero Vulkan, MoltenVK, Libretro, or SDL2
   s.source_files     = 'Classes/**/*'
   s.public_header_files = 'Classes/AzaharMetalInternalBridgePlugin.h'
   s.dependency 'Flutter'
+  s.dependency 'rewind_translation'
   s.platform = :ios, '18.0'
   s.ios.deployment_target = '18.0'
   s.frameworks = 'UIKit', 'Foundation', 'GameController', 'QuartzCore', 'Security', 'CoreHaptics', 'AVFoundation', 'Metal'
