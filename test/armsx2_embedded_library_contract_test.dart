@@ -80,7 +80,7 @@ void main() {
       'packages/armsx2_internal_bridge/ios/Classes/Armsx2SessionMenu.mm',
     ).readAsStringSync();
 
-    expect(abi, contains('NEO_ARMSX2_ABI_VERSION 10u'));
+    expect(abi, contains('NEO_ARMSX2_ABI_VERSION 11u'));
     // ABI 10: Metal & Vulkan graphics parameters and renderer switching.
     expect(abi, contains('get_graphics_settings_json'));
     expect(abi, contains('set_graphics_setting'));

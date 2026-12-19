@@ -49,6 +49,8 @@ typedef int (*s2a_rb_guest_set_display_rate_fn)(int mode);
 // engine rb_fg_host.inc (S2Arm patch 0856): read-only live status JSON of frame generation for the in-game menu (non-blocking, zero GPU calls).
 // Returns 0 on success, -1 on invalid/small buffer.
 typedef int (*s2a_rb_guest_fg_status_fn)(char *out, size_t cap);
+// patch 0457: read-only live telemetry JSON for unified RBPerformanceHudView (non-blocking, zero GPU calls).
+typedef int (*s2a_rb_guest_perf_stats_fn)(char *out, size_t cap);
 
 #define S2A_RB_GUEST_CONFIGURE "s2a_rb_guest_configure"
 #define S2A_RB_GUEST_MAKE_VIEW_CONTROLLER "s2a_rb_guest_make_view_controller"
@@ -66,6 +68,7 @@ typedef int (*s2a_rb_stage_title_fn)(const s2a_rb_guest_config *, char *, size_t
 #define S2A_RB_GUEST_SET_FLUID_PSO "s2a_rb_guest_set_fluid_pso"         // patch 0419: absent in engines before it
 #define S2A_RB_GUEST_SET_DISPLAY_RATE "s2a_rb_guest_set_display_rate"   // engine rb_fg_host.inc: absent in engines before it
 #define S2A_RB_GUEST_FG_STATUS "s2a_rb_guest_fg_status"                 // engine rb_fg_host.inc (0856): absent in engines before it
+#define S2A_RB_GUEST_PERF_STATS "s2a_rb_guest_perf_stats"               // patch 0457: absent in engines before it
 
 // The title profile is processed on the host work queue before game start. GPU
 // status comes from strict probes in the game's own NVN renderer.

@@ -48,7 +48,7 @@ jobs:
           import json, os, re
           from pathlib import Path
           source = json.loads(Path('build-utils/armsx2/source.json').read_text())
-          assert source['abi_version'] == 10
+          assert source['abi_version'] == 11
           assert source['repository'] == 'https://github.com/ARMSX2/ARMSX2.git'
           assert re.fullmatch('[0-9a-f]{40}', source['revision'])
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
@@ -75,7 +75,7 @@ jobs:
           path: ${{ runner.temp }}/armsx2-host-source/
           if-no-files-found: error
           retention-days: 3
-      - name: Select Xcode26.3 for ARMSX2 native ABI10
+      - name: Select Xcode26.3 for ARMSX2 native ABI11
         uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: '26.3'
@@ -183,7 +183,7 @@ jobs:
           cache: true
       - run: flutter precache --ios
       - run: flutter pub get --enforce-lockfile
-      - name: Compile actual embedded host against Flutter and ABI 10
+      - name: Compile actual embedded host against Flutter and ABI 11
         run: |
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           FLUTTER_FRAMEWORK=$(find "$FLUTTER_ROOT/bin/cache/artifacts/engine/ios" -path '*/Flutter.framework' -type d | head -1)

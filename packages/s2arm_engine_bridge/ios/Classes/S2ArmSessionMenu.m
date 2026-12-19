@@ -13,6 +13,8 @@
 
 #import <GameController/GameController.h>
 #import <dlfcn.h>
+#include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 static NSString *const kMenuButtonIdentifier = @"rewindbox.s2arm.menu";
@@ -130,6 +132,7 @@ static NSArray *Choices(NSString *setting) {
   return S2ArmSettingsValues(setting);
 }
 
+#if !RB_S2ARM_HAS_TRANSLATION
 static NSString *S2ArmThermalText(NSProcessInfoThermalState state) {
   NSString *preferred = NSLocale.preferredLanguages.firstObject.lowercaseString ?: @"en";
   NSString *raw = [preferred stringByReplacingOccurrencesOfString:@"-" withString:@"_"];
@@ -166,6 +169,7 @@ static UIColor *S2ArmThermalColor(NSProcessInfoThermalState state) {
   }
   return UIColor.whiteColor;
 }
+#endif
 
 @interface S2ArmSessionMenu ()
 @property(nonatomic, weak) UIViewController *viewController;
@@ -183,8 +187,15 @@ static UIColor *S2ArmThermalColor(NSProcessInfoThermalState state) {
 #if RB_S2ARM_HAS_TRANSLATION
 @property(nonatomic, strong, nullable) RBTranslationSessionHandle *translationSession;
 @property(nonatomic, strong, nullable) S2ArmLiveTelemetry *liveTelemetry;
-#endif
+@property(nonatomic, strong, nullable) RBPerformanceHudView *perfHudView;
+@property(nonatomic, strong, nullable) NSTimer *perfTimer;
+@property(nonatomic, assign) double lastCpuSeconds;
+@property(nonatomic, assign) NSTimeInterval lastCpuWallTime;
+@property(nonatomic, assign) s2a_rb_guest_perf_stats_fn perfStatsFn;
+@property(nonatomic, assign) BOOL perfStatsLookedUp;
+#else
 - (void)refreshThermalBadge;
+#endif
 @end
 
 @implementation S2ArmSessionMenu
@@ -261,11 +272,33 @@ static UIView *_Nullable S2ArmFindMetalSubview(UIView *view) {
     [thermalBadge.heightAnchor constraintEqualToConstant:20],
   ]];
   self.thermalBadge = thermalBadge;
+#if RB_S2ARM_HAS_TRANSLATION
+  RBPerformanceHudView *perfHud = [[RBPerformanceHudView alloc] initWithFrame:CGRectZero];
+  perfHud.translatesAutoresizingMaskIntoConstraints = NO;
+  perfHud.engineName = @"S2Arm";
+  perfHud.systemAccessibilityIdentifier = @"rewindbox.s2arm.thermal";
+  perfHud.layer.zPosition = 10000;
+  perfHud.hidden = YES;
+  [root addSubview:perfHud];
+  [NSLayoutConstraint activateConstraints:@[
+    [perfHud.topAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.topAnchor constant:6],
+    [perfHud.trailingAnchor constraintEqualToAnchor:button.leadingAnchor constant:-8],
+    [perfHud.widthAnchor constraintEqualToConstant:246],
+    [perfHud.heightAnchor constraintEqualToConstant:102],
+  ]];
+  self.perfHudView = perfHud;
+#endif
   __weak S2ArmSessionMenu *weakSelf = self;
   self.controllerConnected = [NSNotificationCenter.defaultCenter addObserverForName:GCControllerDidConnectNotification
       object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) { [weakSelf watchControllerCombo]; }];
   self.thermalObserver = [NSNotificationCenter.defaultCenter addObserverForName:NSProcessInfoThermalStateDidChangeNotification
-      object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) { [weakSelf refreshThermalBadge]; }];
+      object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+#if RB_S2ARM_HAS_TRANSLATION
+        [weakSelf refreshPerformanceHud];
+#else
+        [weakSelf refreshThermalBadge];
+#endif
+      }];
   [self watchControllerCombo];
   [self applyOverlay];
 #if RB_S2ARM_HAS_TRANSLATION
@@ -304,6 +337,12 @@ static UIView *_Nullable S2ArmFindMetalSubview(UIView *view) {
 
 - (void)detach {
 #if RB_S2ARM_HAS_TRANSLATION
+  [self.perfTimer invalidate];
+  self.perfTimer = nil;
+  [self.perfHudView reset];
+  [self.perfHudView removeFromSuperview];
+  self.perfHudView = nil;
+  self.lastCpuWallTime = 0;
   [self.liveTelemetry stop];
   self.liveTelemetry = nil;
   [self.translationSession invalidate];
@@ -374,21 +413,111 @@ static UIView *FindView(UIView *view, NSString *identifier) {
   return scope ? overlay : nil;
 }
 
+#if RB_S2ARM_HAS_TRANSLATION
+- (void)refreshPerformanceHud {
+  if (!self.perfHudView || self.perfHudView.hidden || self.stopping) return;
+  if (!self.perfStatsLookedUp) {
+    self.perfStatsLookedUp = YES;
+    self.perfStatsFn = (s2a_rb_guest_perf_stats_fn)dlsym(RTLD_DEFAULT, S2A_RB_GUEST_PERF_STATS);
+  }
+  NSDictionary<NSString *, id> *stats = nil;
+  if (self.perfStatsFn) {
+    char buf[1024] = {0};
+    if (self.perfStatsFn(buf, sizeof buf) == 0 && buf[0] != '\0') {
+      NSData *data = [NSData dataWithBytes:buf length:strnlen(buf, sizeof buf)];
+      id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+      if ([parsed isKindOfClass:NSDictionary.class]) stats = parsed;
+    }
+  }
+  RBPerformanceHudSnapshot *snap = [RBPerformanceHudSnapshot new];
+  snap.engineName = @"S2Arm";
+  snap.thermalState = NSProcessInfo.processInfo.thermalState;
+  snap.ramMb = [RBPerformanceHudView processFootprintMB];
+  const double nowCpu = [RBPerformanceHudView processCpuSeconds];
+  const NSTimeInterval nowWall = NSProcessInfo.processInfo.systemUptime;
+  if (self.lastCpuWallTime > 0 && nowWall > self.lastCpuWallTime && nowCpu >= self.lastCpuSeconds) {
+    snap.cpuPercent = ((nowCpu - self.lastCpuSeconds) / (nowWall - self.lastCpuWallTime)) * 100.0;
+  }
+  self.lastCpuSeconds = nowCpu;
+  self.lastCpuWallTime = nowWall;
+
+  if (stats) {
+    const double nativeFps = [stats[@"native_fps"] doubleValue];
+    const double targetFps = [stats[@"target_fps"] doubleValue];
+    const BOOL fgActive = [stats[@"fg_active"] boolValue];
+    const double scale = [stats[@"scale"] doubleValue];
+    snap.fps = nativeFps;
+    snap.presentedFps = fgActive ? [stats[@"presented_fps"] doubleValue] : 0.0;
+    snap.speedPercent = (targetFps > 0.0 && nativeFps >= 0.0) ? (nativeFps / targetFps) * 100.0 : -1.0;
+    snap.resolutionText = scale > 0.0 ? [NSString stringWithFormat:@"%g×", round(scale * 100.0) / 100.0] : nil;
+    id cpuMode = stats[@"cpu_mode"];
+    snap.cpuModeText = [cpuMode isKindOfClass:NSString.class] && [cpuMode length] ? cpuMode : @"JIT";
+    snap.graphicsApiText = [stats[@"metal4"] boolValue] ? @"M4" : @"M3";
+    snap.gpuMs = [stats[@"gpu_ms"] doubleValue];
+    snap.frameMs = [stats[@"frame_ms"] doubleValue];
+    snap.p99Ms = [stats[@"p99_ms"] doubleValue];
+  } else {
+    snap.fps = -1.0;
+    snap.cpuModeText = @"JIT";
+    snap.graphicsApiText = @"MTL";
+    const char *scaleEnv = getenv("S2A_RES_SCALE");
+    double scale = scaleEnv ? strtod(scaleEnv, NULL) : 0.0;
+    if (scale <= 0.0) {
+      id storedScale = S2ArmSettingsForGame(self.gameId)[@"resolutionScale"];
+      scale = [storedScale isKindOfClass:NSString.class] ? [storedScale doubleValue] : 1.0;
+    }
+    if (scale <= 0.0) scale = 1.0;
+    snap.resolutionText = [NSString stringWithFormat:@"%g×", round(scale * 100.0) / 100.0];
+  }
+  [self.perfHudView updateWithSnapshot:snap];
+}
+#else
 - (void)refreshThermalBadge {
   if (!self.thermalBadge || self.thermalBadge.hidden) return;
   const NSProcessInfoThermalState state = NSProcessInfo.processInfo.thermalState;
   self.thermalBadge.text = S2ArmThermalText(state);
   self.thermalBadge.textColor = S2ArmThermalColor(state);
 }
+#endif
 
 - (void)applyOverlay {
   UIView *overlay = [self engineOverlay];
   BOOL hidden = !S2ArmSettingsPerformanceOverlay(self.gameId);   // the game's profile when it has one
   if (overlay && overlay.hidden != hidden) overlay.hidden = hidden;
+#if RB_S2ARM_HAS_TRANSLATION
+  if (overlay && overlay.alpha != 0.0) overlay.alpha = 0.0;
+  if (self.thermalBadge) self.thermalBadge.hidden = YES;
+  if (self.perfHudView) {
+    self.perfHudView.hidden = hidden;
+    if (!hidden) {
+      if (!self.perfTimer) {
+        self.lastCpuSeconds = [RBPerformanceHudView processCpuSeconds];
+        self.lastCpuWallTime = NSProcessInfo.processInfo.systemUptime;
+        __weak S2ArmSessionMenu *weakSelf = self;
+        self.perfTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *timer) {
+          S2ArmSessionMenu *strongSelf = weakSelf;
+          if (!strongSelf || strongSelf.stopping || !strongSelf.perfHudView || strongSelf.perfHudView.hidden) {
+            [timer invalidate];
+            if (strongSelf.perfTimer == timer) strongSelf.perfTimer = nil;
+            return;
+          }
+          [strongSelf refreshPerformanceHud];
+        }];
+      }
+      [self refreshPerformanceHud];
+    } else {
+      [self.perfTimer invalidate];
+      self.perfTimer = nil;
+      [self.perfHudView reset];
+      self.lastCpuWallTime = 0;
+    }
+  }
+#else
   if (self.thermalBadge) {
     self.thermalBadge.hidden = hidden;
     if (!hidden) [self refreshThermalBadge];
   }
+#endif
 }
 
 #pragma mark - menus

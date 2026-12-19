@@ -94,27 +94,6 @@ static UIViewController* ARMSX2RootViewController(void) {
 }
 @end
 
-static NSString* ARMSX2ThermalBadgeText(NSProcessInfoThermalState state, NSString* _Nullable localeIdentifier) {
-  NSString* lang = ARMSX2CanonicalLocale(localeIdentifier);
-  NSDictionary<NSString*, NSArray<NSString*>*>* table = @{
-    @"en" : @[ @"Nominal", @"Fair", @"Hot", @"Critical" ],
-    @"fr" : @[ @"Normal", @"Modéré", @"Chaud", @"Critique" ],
-    @"de" : @[ @"Normal", @"Warm", @"Heiß", @"Kritisch" ],
-    @"es" : @[ @"Normal", @"Templado", @"Caliente", @"Crítico" ],
-    @"it" : @[ @"Normale", @"Tiepido", @"Caldo", @"Critico" ],
-    @"pt" : @[ @"Normal", @"Morno", @"Quente", @"Crítico" ],
-    @"id" : @[ @"Normal", @"Hangat", @"Panas", @"Kritis" ],
-    @"ru" : @[ @"Норма", @"Тёплый", @"Горячий", @"Критич." ],
-    @"ja" : @[ @"通常", @"やや高い", @"高温", @"危険" ],
-    @"ko" : @[ @"정상", @"약간 높음", @"높음", @"위험" ],
-    @"zh" : @[ @"正常", @"温热", @"过热", @"严重" ],
-    @"zh_Hant" : @[ @"正常", @"溫熱", @"過熱", @"嚴重" ],
-  };
-  NSArray<NSString*>* labels = table[lang] ?: table[@"en"];
-  const NSInteger clamped = (NSInteger)state < 0 ? 0 : ((NSInteger)state > 3 ? 3 : (NSInteger)state);
-  return [NSString stringWithFormat:@"  Therm: %@  ", labels[(NSUInteger)clamped]];
-}
-
 static NSString* ARMSX2ExtractDiscIdentity(NSString* gamePath, BOOL biosBoot) {
   if (biosBoot || !gamePath.length) return @"PS2_BIOS";
   NSFileHandle* fh = [NSFileHandle fileHandleForReadingAtPath:gamePath];
@@ -164,16 +143,6 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
   return @"metal";
 }
 
-static UIColor* ARMSX2ThermalBadgeColor(NSProcessInfoThermalState state) {
-  switch (state) {
-    case NSProcessInfoThermalStateNominal: return [UIColor colorWithRed:0.35 green:0.92 blue:0.50 alpha:1.0];
-    case NSProcessInfoThermalStateFair: return [UIColor colorWithRed:1.00 green:0.84 blue:0.28 alpha:1.0];
-    case NSProcessInfoThermalStateSerious: return [UIColor colorWithRed:1.00 green:0.56 blue:0.22 alpha:1.0];
-    case NSProcessInfoThermalStateCritical: return [UIColor colorWithRed:1.00 green:0.30 blue:0.30 alpha:1.0];
-  }
-  return UIColor.whiteColor;
-}
-
 @interface Armsx2GameViewController : UIViewController
 /// The skin's orientations, or every one while a controller hides the skin.
 - (UIInterfaceOrientationMask)skinOrientationMask;
@@ -189,7 +158,10 @@ static UIColor* ARMSX2ThermalBadgeColor(NSProcessInfoThermalState state) {
 @property(nonatomic, strong, nullable) ARMSX2SkinOverlay* skinOverlay;
 @property(nonatomic, strong) UIButton* menuButton;
 @property(nonatomic, strong) UILabel* statusLabel;
-@property(nonatomic, strong) UILabel* thermalBadgeLabel;
+@property(nonatomic, strong) RBPerformanceHudView* perfHudView;
+@property(nonatomic, strong, nullable) NSTimer* perfTimer;
+@property(nonatomic, assign) double lastCpuSeconds;
+@property(nonatomic, assign) NSTimeInterval lastCpuWallTime;
 @property(nonatomic, assign) NSInteger performanceOverlayPreset;
 /// The Touch Controls switch of the in-game Controls page.
 @property(nonatomic, assign) BOOL touchControlsVisible;
@@ -214,7 +186,8 @@ static UIColor* ARMSX2ThermalBadgeColor(NSProcessInfoThermalState state) {
 - (void)applyTouchVisibility;
 - (void)beginTouchLayoutEditing:(dispatch_block_t)completion;
 - (void)updatePerformanceOverlayPreset:(NSInteger)preset;
-- (void)refreshThermalBadge;
+- (void)refreshPerformanceHud;
+- (void)stopPerformanceHudTimer;
 @end
 
 @implementation Armsx2GameViewController
@@ -231,6 +204,7 @@ static UIColor* ARMSX2ThermalBadgeColor(NSProcessInfoThermalState state) {
 }
 
 - (void)dealloc {
+  [self stopPerformanceHudTimer];
   [self.controllerMonitor invalidate];
   [NSNotificationCenter.defaultCenter removeObserver:self];
 }
@@ -325,21 +299,16 @@ static UIColor* ARMSX2ThermalBadgeColor(NSProcessInfoThermalState state) {
   self.statusLabel.alpha = 0;
   [root addSubview:self.statusLabel];
 
-  self.thermalBadgeLabel = [UILabel new];
-  self.thermalBadgeLabel.translatesAutoresizingMaskIntoConstraints = NO;
-  self.thermalBadgeLabel.backgroundColor = [UIColor colorWithWhite:0 alpha:0.65];
-  self.thermalBadgeLabel.font = [UIFont monospacedDigitSystemFontOfSize:11.5 weight:UIFontWeightSemibold];
-  self.thermalBadgeLabel.textAlignment = NSTextAlignmentCenter;
-  self.thermalBadgeLabel.layer.cornerRadius = 6;
-  self.thermalBadgeLabel.clipsToBounds = YES;
-  self.thermalBadgeLabel.userInteractionEnabled = NO;
-  self.thermalBadgeLabel.accessibilityElementsHidden = YES;
-  self.thermalBadgeLabel.accessibilityIdentifier = @"armsx2-thermal-overlay";
-  self.thermalBadgeLabel.hidden = YES;
-  [root addSubview:self.thermalBadgeLabel];
+  self.perfHudView = [[RBPerformanceHudView alloc] initWithFrame:CGRectZero];
+  self.perfHudView.translatesAutoresizingMaskIntoConstraints = NO;
+  self.perfHudView.engineName = @"ARMSX2";
+  self.perfHudView.localeIdentifier = self.uiLocale;
+  self.perfHudView.systemAccessibilityIdentifier = @"armsx2-thermal-overlay";
+  self.perfHudView.hidden = YES;
+  [root addSubview:self.perfHudView];
 
   [NSNotificationCenter.defaultCenter addObserver:self
-                                         selector:@selector(refreshThermalBadge)
+                                         selector:@selector(refreshPerformanceHud)
                                              name:NSProcessInfoThermalStateDidChangeNotification
                                            object:nil];
 
@@ -351,9 +320,10 @@ static UIColor* ARMSX2ThermalBadgeColor(NSProcessInfoThermalState state) {
     [self.statusLabel.centerXAnchor constraintEqualToAnchor:root.centerXAnchor],
     [self.statusLabel.topAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.topAnchor constant:14],
     [self.statusLabel.widthAnchor constraintLessThanOrEqualToAnchor:root.widthAnchor multiplier:0.62],
-    [self.thermalBadgeLabel.trailingAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.trailingAnchor constant:-12],
-    [self.thermalBadgeLabel.topAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.topAnchor constant:12],
-    [self.thermalBadgeLabel.heightAnchor constraintGreaterThanOrEqualToConstant:24],
+    [self.perfHudView.trailingAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.trailingAnchor constant:-12],
+    [self.perfHudView.topAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.topAnchor constant:12],
+    [self.perfHudView.widthAnchor constraintEqualToConstant:248],
+    [self.perfHudView.heightAnchor constraintEqualToConstant:102],
   ]];
   [self refreshMenu];
   [self applyTouchVisibility];
@@ -497,6 +467,7 @@ static UIColor* ARMSX2ThermalBadgeColor(NSProcessInfoThermalState state) {
 - (void)closePressed {
   if (self.closing) return;
   self.closing=YES;
+  [self stopPerformanceHudTimer];
   [self resetInput];
   if (self.closeHandler) self.closeHandler();
 }
@@ -506,22 +477,82 @@ static UIColor* ARMSX2ThermalBadgeColor(NSProcessInfoThermalState state) {
   if (self.menuHandler) self.menuHandler();
 }
 
-- (void)updatePerformanceOverlayPreset:(NSInteger)preset {
-  self.performanceOverlayPreset = preset;
-  self.thermalBadgeLabel.hidden = (preset <= 0);
-  if (!self.thermalBadgeLabel.hidden) [self refreshThermalBadge];
+- (void)stopPerformanceHudTimer {
+  [self.perfTimer invalidate];
+  self.perfTimer = nil;
 }
 
-- (void)refreshThermalBadge {
-  if (!NSThread.isMainThread) {
-    __weak Armsx2GameViewController* weakSelf = self;
-    dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf refreshThermalBadge]; });
+- (void)updatePerformanceOverlayPreset:(NSInteger)preset {
+  self.performanceOverlayPreset = preset;
+  const BOOL show = (preset > 0);
+  self.perfHudView.hidden = !show;
+  if (!show) {
+    [self stopPerformanceHudTimer];
+    [self.perfHudView reset];
+    self.lastCpuWallTime = 0;
     return;
   }
-  if (!self.thermalBadgeLabel || self.performanceOverlayPreset <= 0) return;
-  const NSProcessInfoThermalState state = NSProcessInfo.processInfo.thermalState;
-  self.thermalBadgeLabel.text = ARMSX2ThermalBadgeText(state, self.uiLocale);
-  self.thermalBadgeLabel.textColor = ARMSX2ThermalBadgeColor(state);
+  self.lastCpuSeconds = [RBPerformanceHudView processCpuSeconds];
+  self.lastCpuWallTime = NSProcessInfo.processInfo.systemUptime;
+  [self refreshPerformanceHud];
+  if (!self.perfTimer) {
+    __weak Armsx2GameViewController* weakSelf = self;
+    self.perfTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer* _Nonnull timer) {
+      Armsx2GameViewController* strongSelf = weakSelf;
+      if (!strongSelf || strongSelf.closing || strongSelf.perfHudView.hidden) {
+        [timer invalidate];
+        if (strongSelf.perfTimer == timer) strongSelf.perfTimer = nil;
+        return;
+      }
+      [strongSelf refreshPerformanceHud];
+    }];
+  }
+}
+
+- (void)refreshPerformanceHud {
+  if (!NSThread.isMainThread) {
+    __weak Armsx2GameViewController* weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf refreshPerformanceHud]; });
+    return;
+  }
+  if (!self.perfHudView || self.performanceOverlayPreset <= 0 || self.closing) return;
+  NeoARMSX2Stats stats = {};
+  stats.size = sizeof(NeoARMSX2Stats);
+  const BOOL hasStats = (self.api && self.api->get_stats && self.api->get_stats(&stats) != 0);
+  RBPerformanceHudSnapshot* snap = [RBPerformanceHudSnapshot new];
+  snap.engineName = @"ARMSX2";
+  snap.localeIdentifier = self.uiLocale;
+  snap.thermalState = NSProcessInfo.processInfo.thermalState;
+  snap.ramMb = [RBPerformanceHudView processFootprintMB];
+
+  const double nowCpu = [RBPerformanceHudView processCpuSeconds];
+  const NSTimeInterval nowWall = NSProcessInfo.processInfo.systemUptime;
+  if (self.lastCpuWallTime > 0 && nowWall > self.lastCpuWallTime && nowCpu >= self.lastCpuSeconds) {
+    snap.cpuPercent = ((nowCpu - self.lastCpuSeconds) / (nowWall - self.lastCpuWallTime)) * 100.0;
+  }
+  self.lastCpuSeconds = nowCpu;
+  self.lastCpuWallTime = nowWall;
+
+  const float scaleVal = (hasStats && stats.upscale_multiplier > 0.0f)
+      ? stats.upscale_multiplier
+      : (self.upscaleMultiplier > 0.0f ? self.upscaleMultiplier : 1.0f);
+  snap.resolutionText = [NSString stringWithFormat:@"%g×", round((double)scaleVal * 100.0) / 100.0];
+  if (hasStats) {
+    snap.fps = stats.fps >= 0.0f ? (double)stats.fps : -1.0;
+    snap.speedPercent = stats.speed_pct > 0.0f ? (double)stats.speed_pct : -1.0;
+    snap.cpuModeText = stats.jit_active ? @"JIT" : @"INT";
+    snap.graphicsApiText = (stats.renderer == NEO_ARMSX2_RENDERER_METAL) ? @"MTL"
+        : (stats.renderer == NEO_ARMSX2_RENDERER_VULKAN ? @"MVK"
+        : (stats.renderer == NEO_ARMSX2_RENDERER_SOFTWARE ? @"SW" : @"MTL"));
+    snap.gpuMs = (stats.gpu_timer_ok && stats.gpu_ms >= 0.0f) ? (double)stats.gpu_ms : -1.0;
+    snap.frameMs = stats.frame_ms > 0.0f ? (double)stats.frame_ms : -1.0;
+    snap.p99Ms = stats.p99_ms > 0.0f ? (double)stats.p99_ms : -1.0;
+  } else {
+    snap.fps = -1.0;
+    snap.cpuModeText = @"JIT";
+    snap.graphicsApiText = @"MTL";
+  }
+  [self.perfHudView updateWithSnapshot:snap];
 }
 
 - (void)refreshMenu {
@@ -799,7 +830,8 @@ static UIColor* ARMSX2ThermalBadgeColor(NSProcessInfoThermalState state) {
       !api->get_texture_replacements_json || !api->set_texture_replacements ||
       !api->reload_texture_replacements || !api->set_texture_boot_preferences ||
       !api->expand_texture_archive ||
-      !api->get_graphics_settings_json || !api->set_graphics_setting) {
+      !api->get_graphics_settings_json || !api->set_graphics_setting ||
+      !api->get_stats) {
     if (error) *error = @"Embedded ARMSX2 Core ABI is incompatible.";
     return NO;
   }

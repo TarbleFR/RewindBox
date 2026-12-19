@@ -103,7 +103,7 @@ def verify(directory, compiled, spec):
                      'ARMSX2 archive or patched source inventory differs')
     identity = json.loads((directory / 'identity.json').read_bytes())
     pin = json.loads((ROOT / 'build-utils/armsx2/source.json').read_bytes())
-    retained.require(all(identity.get(k) == pin[k] for k in pin) and identity['abi_version'] == 10 and
+    retained.require(all(identity.get(k) == pin[k] for k in pin) and identity['abi_version'] == 11 and
                      identity['revision'] == spec['upstreamRevision'] and
                      identity['host_commit'] == compiled['execution']['source'] and
                      identity['architectures'] == ['arm64'] and identity['shader_chains'] is True and

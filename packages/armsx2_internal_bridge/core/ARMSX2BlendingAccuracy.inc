@@ -88,5 +88,8 @@ int set_blending_accuracy(uint32_t scope,int level,char* error,size_t capacity) 
   },true);
   if(!success) return error_out("ARMSX2 could not persist the blending accuracy.",error,capacity);
   [ARMSX2Bridge applyGraphicsSettingsNow];
+#ifdef NEO_ARMSX2_SOURCE_REVISION
+  Host::RunOnCPUThread([] { armsx2_suppress_builtin_osd(); }, false);
+#endif
   return 1;
 }

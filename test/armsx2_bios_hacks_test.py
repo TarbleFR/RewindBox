@@ -27,7 +27,7 @@ def main():
     headers=ROOT/'packages/armsx2_internal_bridge/ios/Classes'
     abi=(headers/'ARMSX2CoreABI.h').read_text()
     manifest=json.loads((ROOT/'build-utils/armsx2/source.json').read_text())
-    assert manifest['abi_version']==int(re.search(r'NEO_ARMSX2_ABI_VERSION (\d+)u',abi)[1])==10
+    assert manifest['abi_version']==int(re.search(r'NEO_ARMSX2_ABI_VERSION (\d+)u',abi)[1])==11
     assert 'get_graphics_settings_json' in abi and 'set_graphics_setting' in abi
     metal_inc=(ROOT/'packages/armsx2_internal_bridge/core/ARMSX2MetalSettings.inc').read_text()
     assert 'int get_graphics_settings_json(' in metal_inc and 'int set_graphics_setting(' in metal_inc

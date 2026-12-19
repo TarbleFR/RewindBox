@@ -6,7 +6,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define NEO_ARMSX2_ABI_VERSION 10u
+#define NEO_ARMSX2_ABI_VERSION 11u
 #define NEO_ARMSX2_BOOT_DISC 1u
 #define NEO_ARMSX2_BOOT_ELF 2u
 // No ROM: use the installed BIOS and the same owned VM lifecycle.
@@ -146,7 +146,24 @@ typedef struct NeoARMSX2API {
   // next launch without tearing down the active Metal/Vulkan device.
   int (*set_graphics_setting)(uint32_t scope, const char* key, const char* value,
                               char* error, size_t capacity);
+  int (*get_stats)(struct NeoARMSX2Stats* out);
 } NeoARMSX2API;
+
+typedef struct NeoARMSX2Stats {
+  uint32_t size;
+  float fps;
+  float vps;
+  float speed_pct;
+  float frame_ms;
+  float p99_ms;
+  float gpu_ms;
+  float gs_ms;
+  float ee_ms;
+  float upscale_multiplier;
+  int32_t renderer;
+  uint32_t jit_active;
+  uint32_t gpu_timer_ok;
+} NeoARMSX2Stats;
 
 typedef const NeoARMSX2API* (*NeoARMSX2GetAPI)(uint32_t version);
 __attribute__((visibility("default"))) const NeoARMSX2API* NeoARMSX2_GetAPI(uint32_t version);

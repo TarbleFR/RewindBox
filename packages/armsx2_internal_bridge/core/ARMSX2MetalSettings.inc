@@ -228,7 +228,11 @@ int set_graphics_setting(uint32_t scope, const char* key_c, const char* value_c,
   }, true);
   if (!success)
     return error_out("ARMSX2 could not persist the graphics setting.", error, capacity);
-  if (!spec->boot_only)
+  if (!spec->boot_only) {
     [ARMSX2Bridge applyGraphicsSettingsNow];
+#ifdef NEO_ARMSX2_SOURCE_REVISION
+    Host::RunOnCPUThread([] { armsx2_suppress_builtin_osd(); }, false);
+#endif
+  }
   return 1;
 }
