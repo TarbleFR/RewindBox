@@ -2044,6 +2044,36 @@ static const int kBeetleMetalStateSlots = 5;
 
     NeoBeetleMetalMetrics m{};
     self.api->get_metrics(self.instance, &m);
+    const uint32_t reqScale = self.graphicsConfig.resolution_scale_x100;
+    const uint32_t minPsxH = (m.is_interlaced != 0) ? 400u : 200u;
+    const uint32_t maxPsxH = (m.is_interlaced != 0) ? 512u : 256u;
+    const uint32_t baseH = (m.is_interlaced != 0) ? 480u : 240u;
+    uint32_t effScale = 0u;
+    BOOL exactIntMul = NO;
+    if (m.is_24bpp != 0) {
+        effScale = 100u;
+    } else if (m.internal_height > 0u && m.internal_width > 0u) {
+        if (reqScale >= 100u && (reqScale % 100u) == 0u) {
+            const uint32_t reqMul = reqScale / 100u;
+            if (reqMul >= 1u && reqMul <= 16u &&
+                (m.internal_width % reqMul) == 0u && (m.internal_height % reqMul) == 0u) {
+                const uint32_t baseW = m.internal_width / reqMul;
+                const uint32_t rawH = m.internal_height / reqMul;
+                if (baseW >= 240u && baseW <= 640u && rawH >= minPsxH && rawH <= maxPsxH) {
+                    effScale = reqScale;
+                    exactIntMul = YES;
+                }
+            }
+        }
+        if (!exactIntMul) {
+            effScale = ((reqScale % 100u) != 0u)
+                ? ((m.internal_height * 100u + (baseH / 2u)) / baseH)
+                : (((m.internal_height + (baseH / 2u)) / baseH) * 100u);
+            if (reqScale > 0u && effScale > reqScale) {
+                effScale = reqScale;
+            }
+        }
+    }
     const BOOL hasMetricsWindow =
         (m.frametime_p50_ms > 0.0f || m.emulation_speed_pct > 0.0f || m.resident_memory_mb > 0.0f);
     if (wantTelemetry && hasMetricsWindow) {
@@ -2053,23 +2083,10 @@ static const int kBeetleMetalStateSlots = 5;
         if ([self queryPortInfo:0 outInfo:&p0]) {
             padErr = p0.sio_unhandled_cmds;
         }
-        uint32_t effScale = 0;
-        if (m.is_24bpp != 0) {
-            effScale = 100u;
-        } else if (m.internal_height > 0) {
-            const uint32_t baseH = (m.is_interlaced != 0) ? 480u : 240u;
-            const uint32_t reqScale = self.graphicsConfig.resolution_scale_x100;
-            effScale = ((reqScale % 100u) != 0u)
-                ? ((m.internal_height * 100u + (baseH / 2u)) / baseH)
-                : (((m.internal_height + (baseH / 2u)) / baseH) * 100u);
-            if (reqScale > 0u && effScale > reqScale) {
-                effScale = reqScale;
-            }
-        }
         NSDictionary* payload = @{
             @"disc_serial": _discSerial ?: @"",
             @"disc_title": _discTitle ?: @"",
-            @"requested_scale_x100": @(self.graphicsConfig.resolution_scale_x100),
+            @"requested_scale_x100": @(reqScale),
             @"effective_scale_x100": @(effScale),
             @"internal_width": @(m.internal_width),
             @"internal_height": @(m.internal_height),
@@ -2109,23 +2126,20 @@ static const int kBeetleMetalStateSlots = 5;
     const BOOL isM4 = (std::strstr(m.gpu_name, "Metal 4") != nullptr);
     NSString* resLabel = nil;
     if (m.internal_height > 0 && m.internal_width > 0) {
-        const uint32_t baseH = (m.is_interlaced != 0) ? 480u : 240u;
-        const uint32_t reqScale = self.graphicsConfig.resolution_scale_x100;
-        const uint32_t mul = (m.internal_height + (baseH / 2u)) / baseH;
+        const uint32_t mul = (effScale >= 100u) ? (effScale / 100u) : ((m.internal_height + (baseH / 2u)) / baseH);
         if (m.is_24bpp != 0) {
             resLabel = @"24b";
         } else if (reqScale > 0 && (reqScale % 100u) == 0 && mul >= 1 && mul <= 16 &&
-                   std::abs((int)m.internal_height - (int)(baseH * mul)) <= 16) {
+                   (exactIntMul || std::abs((int)m.internal_height - (int)(baseH * mul)) <= 16)) {
             resLabel = [NSString stringWithFormat:@"%u×%s", mul, m.metalfx_spatial_active ? " MFX" : ""];
         } else {
             resLabel = [NSString stringWithFormat:@"%u×%u%s",
                         m.internal_width, m.internal_height,
                         m.metalfx_spatial_active ? " MFX" : ""];
         }
-    } else if (self.graphicsConfig.resolution_scale_x100 >= 100u &&
-               (self.graphicsConfig.resolution_scale_x100 % 100u) == 0u) {
+    } else if (reqScale >= 100u && (reqScale % 100u) == 0u) {
         resLabel = [NSString stringWithFormat:@"%u×%s",
-                    self.graphicsConfig.resolution_scale_x100 / 100u,
+                    reqScale / 100u,
                     m.metalfx_spatial_active ? " MFX" : ""];
     }
 
