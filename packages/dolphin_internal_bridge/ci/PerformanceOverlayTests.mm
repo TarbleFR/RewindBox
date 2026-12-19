@@ -30,7 +30,7 @@
   XCTAssertEqual([[overlay valueForKey:@"sampleCount"] unsignedIntegerValue], 0U);
   for (NSUInteger index = 0; index < 150; ++index)
     [overlay appendSnapshot:[self snapshotAt:100000 + index * 500
-        frameTime:index == 145 ? 85 : 16.7 width:index >= 140 ? 1920 : 640]];
+        frameTime:(index == 145 || index == 146) ? 85 : 16.7 width:index >= 140 ? 1920 : 640]];
   XCTAssertEqual([[overlay valueForKey:@"sampleCount"] unsignedIntegerValue], 120U,
       @"Continuous play must keep a bounded history");
   XCTAssertEqualObjects([self labelIn:overlay identifier:@"dolphin.performance.rates"].text,
