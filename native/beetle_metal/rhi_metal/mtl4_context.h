@@ -1209,7 +1209,7 @@ public:
                                       MTLTextureUsage& outOutputUsage,
                                       MTLTextureUsage& outDepthUsage,
                                       MTLTextureUsage& outMotionUsage,
-                                      id<MTLFence>& outFence) {
+                                      id<MTLFence> __strong& outFence) {
         outColorUsage  = MTLTextureUsageShaderRead;
         outOutputUsage = MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
         outDepthUsage  = MTLTextureUsageShaderRead;
