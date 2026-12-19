@@ -373,14 +373,15 @@ typedef NS_ENUM(NSInteger, RBXeniaGameRow) {
 @implementation RBXeniaPerformanceOverlay {
   NSDictionary<NSString*, NSString*>* _texts;
   NSString* _locale;
-  UILabel* _label;
-  NSNumberFormatter* _decimal;
   BOOL _hasSample;
   uint64_t _lastFrames;
   uint64_t _lastNanoseconds;
+  BOOL _hasCpuSample;
+  double _lastCpuSeconds;
   BOOL _hasRate;
   double _fps;
   double _frameMilliseconds;
+  double _cpuPercent;
   id _thermalObserver;
 }
 
@@ -389,28 +390,12 @@ typedef NS_ENUM(NSInteger, RBXeniaGameRow) {
     _texts = [texts copy];
     _locale = [locale copy];
     _level = @"off";
-    self.userInteractionEnabled = NO;
+    _cpuPercent = -1.0;
+    self.engineName = @"XeniOS";
+    self.localeIdentifier = _locale;
+    self.accessibilityIdentifier = @"xenia.performance.overlay";
     self.hidden = YES;
-    self.backgroundColor = [UIColor colorWithWhite:0 alpha:0.55];
-    self.layer.cornerRadius = 8;
     self.accessibilityElementsHidden = YES;
-    _label = [[UILabel alloc] init];
-    _label.numberOfLines = 0;
-    _label.textColor = UIColor.whiteColor;
-    _label.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightSemibold];
-    _label.translatesAutoresizingMaskIntoConstraints = NO;
-    [self addSubview:_label];
-    [NSLayoutConstraint activateConstraints:@[
-      [_label.topAnchor constraintEqualToAnchor:self.topAnchor constant:4],
-      [_label.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-4],
-      [_label.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:8],
-      [_label.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-8],
-    ]];
-    _decimal = [[NSNumberFormatter alloc] init];
-    _decimal.numberStyle = NSNumberFormatterDecimalStyle;
-    _decimal.minimumFractionDigits = 1;
-    _decimal.maximumFractionDigits = 1;
-    _decimal.locale = [NSLocale localeWithLocaleIdentifier:_locale.length ? _locale : @"en"];
     __weak RBXeniaPerformanceOverlay* weakSelf = self;
     _thermalObserver = [NSNotificationCenter.defaultCenter
         addObserverForName:NSProcessInfoThermalStateDidChangeNotification
@@ -420,9 +405,13 @@ typedef NS_ENUM(NSInteger, RBXeniaGameRow) {
                   RBXeniaPerformanceOverlay* strongSelf = weakSelf;
                   if (strongSelf && !strongSelf.hidden) [strongSelf render];
                 }];
-    [self render];
+    [self reset];
   }
   return self;
+}
+
+- (CGSize)intrinsicContentSize {
+  return CGSizeMake(256.0, 102.0);
 }
 
 - (void)dealloc {
@@ -434,97 +423,64 @@ typedef NS_ENUM(NSInteger, RBXeniaGameRow) {
   self.hidden = [_level isEqualToString:@"off"];
   if (self.hidden) {
     _hasSample = NO;
+    _hasCpuSample = NO;
     _hasRate = NO;
+    _cpuPercent = -1.0;
+    [self reset];
+    return;
   }
   [self render];
 }
 
 - (void)resetSamples {
   _hasSample = NO;
+  _hasCpuSample = NO;
 }
 
 - (void)sampleGuestFrames:(uint64_t)frames atNanoseconds:(uint64_t)nanoseconds {
+  const double cpuSec = [RBPerformanceHudView processCpuSeconds];
   if (_hasSample && frames >= _lastFrames && nanoseconds > _lastNanoseconds) {
     const double seconds = (double)(nanoseconds - _lastNanoseconds) / 1e9;
     const uint64_t presented = frames - _lastFrames;
     _fps = (double)presented / seconds;
-    _frameMilliseconds = presented ? seconds * 1000.0 / (double)presented : 0;
+    _frameMilliseconds = presented ? seconds * 1000.0 / (double)presented : 0.0;
+    if (_frameMilliseconds > 0.0) {
+      [self recordFrameTimeMs:_frameMilliseconds];
+    }
+    if (_hasCpuSample && cpuSec >= _lastCpuSeconds && seconds > 0.0) {
+      const NSUInteger cores = MAX((NSUInteger)1, NSProcessInfo.processInfo.activeProcessorCount);
+      const double pct = ((cpuSec - _lastCpuSeconds) / (seconds * (double)cores)) * 100.0;
+      _cpuPercent = isfinite(pct) && pct >= 0.0 ? MIN(pct, 100.0) : -1.0;
+    }
     _hasRate = YES;
   }
   _lastFrames = frames;
   _lastNanoseconds = nanoseconds;
+  _lastCpuSeconds = cpuSec;
+  _hasCpuSample = YES;
   _hasSample = YES;
   [self render];
 }
 
-- (NSString*)text:(NSString*)key fallback:(NSString*)fallback {
-  return RBXeniaText(_texts, key, fallback);
-}
-
-- (NSString*)thermalText {
-  switch (NSProcessInfo.processInfo.thermalState) {
-    case NSProcessInfoThermalStateNominal: return [self text:@"thermalNominal" fallback:@"Normal"];
-    case NSProcessInfoThermalStateFair: return [self text:@"thermalFair" fallback:@"Warm"];
-    case NSProcessInfoThermalStateSerious: return [self text:@"thermalSerious" fallback:@"Hot"];
-    case NSProcessInfoThermalStateCritical: return [self text:@"thermalCritical" fallback:@"Critical"];
-  }
-  return @"–";
-}
-
-- (UIColor*)thermalColor {
-  switch (NSProcessInfo.processInfo.thermalState) {
-    case NSProcessInfoThermalStateNominal: return [UIColor colorWithRed:0.35 green:0.92 blue:0.50 alpha:1.0];
-    case NSProcessInfoThermalStateFair: return [UIColor colorWithRed:1.00 green:0.84 blue:0.28 alpha:1.0];
-    case NSProcessInfoThermalStateSerious: return [UIColor colorWithRed:1.00 green:0.56 blue:0.22 alpha:1.0];
-    case NSProcessInfoThermalStateCritical: return [UIColor colorWithRed:1.00 green:0.30 blue:0.30 alpha:1.0];
-  }
-  return UIColor.whiteColor;
-}
-
-// The process footprint (what iOS counts against the memory limit).
-static long long RBXeniaFootprintBytes(void) {
-  task_vm_info_data_t info;
-  mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
-  if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS) return -1;
-  return (long long)info.phys_footprint;
-}
-
 - (void)render {
   if (self.hidden) return;
-  NSString* fps = _hasRate ? [NSString stringWithFormat:@"%.0f", _fps] : @"–";
-  NSString* fpsLabel = [self text:@"fps" fallback:@"FPS"];
-  NSString* thermal = [self thermalText];
-  UIColor* thermalColor = [self thermalColor];
-  NSDictionary<NSAttributedStringKey, id>* baseAttrs = @{
-    NSFontAttributeName : _label.font,
-    NSForegroundColorAttributeName : UIColor.whiteColor,
-  };
-  NSDictionary<NSAttributedStringKey, id>* thermAttrs = @{
-    NSFontAttributeName : _label.font,
-    NSForegroundColorAttributeName : thermalColor,
-  };
-  NSMutableAttributedString* attr = nil;
-  if ([_level isEqualToString:@"simple"]) {
-    attr = [[NSMutableAttributedString alloc]
-        initWithString:[NSString stringWithFormat:@"%@ %@ · ", fps, fpsLabel]
-            attributes:baseAttrs];
-    [attr appendAttributedString:[[NSAttributedString alloc] initWithString:thermal attributes:thermAttrs]];
-  } else {
-    NSString* frame = _hasRate && _frameMilliseconds > 0
-                          ? [NSString stringWithFormat:@"%@ ms", [_decimal stringFromNumber:@(_frameMilliseconds)]]
-                          : @"–";
-    const long long footprint = RBXeniaFootprintBytes();
-    NSString* memory = footprint >= 0 ? [NSByteCountFormatter stringFromByteCount:footprint
-                                                                       countStyle:NSByteCountFormatterCountStyleMemory]
-                                      : @"–";
-    NSString* body = [NSString stringWithFormat:@"%@ %@\n%@ %@\n%@ %@\n%@ ", fpsLabel, fps,
-                   [self text:@"frameTime" fallback:@"Frame time"], frame,
-                   [self text:@"memory" fallback:@"Memory"], memory,
-                   [self text:@"thermal" fallback:@"Temperature"]];
-    attr = [[NSMutableAttributedString alloc] initWithString:body attributes:baseAttrs];
-    [attr appendAttributedString:[[NSAttributedString alloc] initWithString:thermal attributes:thermAttrs]];
+  RBPerformanceHudSnapshot* snap = [[RBPerformanceHudSnapshot alloc] init];
+  snap.engineName = @"XeniOS";
+  snap.localeIdentifier = _locale;
+  if (_hasRate && isfinite(_fps) && _fps >= 0.0) {
+    snap.fps = _fps;
   }
-  _label.attributedText = attr;
+  snap.resolutionText = self.resolutionBadge;
+  snap.cpuModeText = self.cpuModeBadge.length > 0 ? self.cpuModeBadge : @"JIT";
+  snap.graphicsApiText = @"MTL";
+  if (_hasRate && _frameMilliseconds > 0.0) {
+    snap.frameMs = _frameMilliseconds;
+  }
+  if (_cpuPercent >= 0.0) {
+    snap.cpuPercent = _cpuPercent;
+  }
+  snap.thermalState = (NSInteger)NSProcessInfo.processInfo.thermalState;
+  [self updateWithSnapshot:snap];
 }
 
 @end

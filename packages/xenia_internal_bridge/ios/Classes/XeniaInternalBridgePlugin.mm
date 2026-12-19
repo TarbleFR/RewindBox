@@ -323,11 +323,24 @@ static XeniaPadState XeniaMergePads(const XeniaPadState& a, const XeniaPadState&
       screenDescriptorsProvider:nil];
   // Above the controls (it takes no touch), top centre, clear of the Menu button.
   _overlay = [[RBXeniaPerformanceOverlay alloc] initWithTexts:self.texts locale:self.locale];
+  NSString* resValue = self.gameSettings[@"internal_display_resolution"];
+  NSInteger resIndex = [resValue isKindOfClass:NSString.class] && resValue.length ? resValue.integerValue : 8;
+  _overlay.resolutionBadge = RBXeniaResolutionLabel(resIndex);
+  if (self.api && self.api->jit_state) {
+    const uint32_t jState = self.api->jit_state();
+    const BOOL jitOk = !(jState & NEO_XENIA_JIT_NEEDS_TOOL) ||
+                       (jState & (NEO_XENIA_JIT_CS_DEBUGGED | NEO_XENIA_JIT_TOOL_ATTACHED | NEO_XENIA_JIT_BROKER_PATH));
+    _overlay.cpuModeBadge = jitOk ? @"JIT" : @"INT";
+  } else {
+    _overlay.cpuModeBadge = @"JIT";
+  }
   _overlay.translatesAutoresizingMaskIntoConstraints = NO;
   [self.view addSubview:_overlay];
   [NSLayoutConstraint activateConstraints:@[
     [_overlay.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:8],
     [_overlay.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+    [_overlay.widthAnchor constraintEqualToConstant:256],
+    [_overlay.heightAnchor constraintEqualToConstant:102],
   ]];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(applicationBecameActive:)
                                              name:UIApplicationDidBecomeActiveNotification

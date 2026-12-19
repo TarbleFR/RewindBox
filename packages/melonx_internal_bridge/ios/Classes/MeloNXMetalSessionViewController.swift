@@ -126,6 +126,11 @@ final class MeloNXMetalSessionViewController: UIViewController {
     private var generation: Int64?
     private var saving = false
     private var memoryGraph: MeloNXMemoryGraph?
+    #if canImport(rewind_translation)
+    private var perfHud: RBPerformanceHudView?
+    private var perfHudTimer: DispatchSourceTimer?
+    private var lastHudCpuSample: (time: Double, seconds: Double)?
+    #endif
     private var visible = false
     private var started = false
     private var ready = false
@@ -212,6 +217,21 @@ final class MeloNXMetalSessionViewController: UIViewController {
             graph.widthAnchor.constraint(equalToConstant:MeloNXMemoryGraph.barSize.width),
             graph.heightAnchor.constraint(equalToConstant:MeloNXMemoryGraph.barSize.height)
         ])
+        #if canImport(rewind_translation)
+        let hud = RBPerformanceHudView(frame:.zero)
+        hud.engineName = "MeloNX"
+        hud.localeIdentifier = MeloNXStrings.canonical(MeloNXStrings.locale)
+        hud.accessibilityIdentifier = "melonx.performance.hud"
+        hud.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(hud)
+        perfHud = hud
+        NSLayoutConstraint.activate([
+            hud.leadingAnchor.constraint(equalTo:view.safeAreaLayoutGuide.leadingAnchor,constant:8),
+            hud.topAnchor.constraint(equalTo:view.safeAreaLayoutGuide.topAnchor,constant:8),
+            hud.widthAnchor.constraint(equalToConstant:264),
+            hud.heightAnchor.constraint(equalToConstant:102)
+        ])
+        #endif
         updateMemoryGraph()
         #if canImport(rewind_translation)
         let gameName = game.deletingPathExtension().lastPathComponent
@@ -558,9 +578,94 @@ final class MeloNXMetalSessionViewController: UIViewController {
     }
     private func updateMemoryGraph() {
         let enabled = settings["showRamGraph"] as? Bool ?? true
+        let active = enabled && visible && !closing && !pauseReasons.contains("background") && UIApplication.shared.applicationState == .active
+        #if canImport(rewind_translation)
+        memoryGraph?.isHidden = true
+        memoryGraph?.setSampling(false)
+        perfHud?.isHidden = !enabled
+        updatePerfHudSampling(active)
+        #else
         memoryGraph?.isHidden = !enabled
-        memoryGraph?.setSampling(enabled && visible && !closing && !pauseReasons.contains("background") && UIApplication.shared.applicationState == .active)
+        memoryGraph?.setSampling(active)
+        #endif
     }
+    #if canImport(rewind_translation)
+    private func updatePerfHudSampling(_ active: Bool) {
+        if !active {
+            perfHudTimer?.cancel()
+            perfHudTimer = nil
+            lastHudCpuSample = nil
+            if !(settings["showRamGraph"] as? Bool ?? true) {
+                perfHud?.reset()
+            }
+            return
+        }
+        guard perfHudTimer == nil else { return }
+        lastHudCpuSample = nil
+        let sampleRuntime = self.runtime
+        let procCount = max(1, ProcessInfo.processInfo.processorCount)
+        let localeId = MeloNXStrings.canonical(MeloNXStrings.locale)
+        let preferMetal = (settings["graphicsBackend"] as? String)?.lowercased() == "metal"
+        let resScale = (settings["resolutionScale"] as? NSNumber)?.doubleValue
+            ?? (settings["resScale"] as? NSNumber)?.doubleValue
+        let resBadge: String? = resScale.flatMap { val in
+            guard val.isFinite && val > 0 else { return nil }
+            if abs(val.rounded() - val) < 0.01 { return "\(Int(val.rounded()))×" }
+            return String(format: "%.2g×", val)
+        }
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        timer.schedule(deadline: .now(), repeating: .milliseconds(500), leeway: .milliseconds(100))
+        timer.setEventHandler { [weak self] in
+            var values = MeloNXMemoryGraph.processSample()
+            for (key, value) in MeloNXMemoryLease.shared.snapshot() { values[key] = value }
+            for (key, value) in sampleRuntime?.memorySnapshot() ?? [:] { values[key] = value }
+            let now = CACurrentMediaTime()
+            let cpuSec = RBPerformanceHudView.processCpuSeconds()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let hud = self.perfHud, !hud.isHidden, !self.closing else { return }
+                let snap = RBPerformanceHudSnapshot()
+                snap.engineName = "MeloNX"
+                snap.localeIdentifier = localeId
+                snap.resolutionText = resBadge
+                snap.cpuModeText = "JIT"
+                let mvk = sampleRuntime?.moltenVk == 1
+                snap.graphicsApiText = preferMetal ? "MTL" : (mvk ? "MVK" : "VK")
+                if let gen = self.generation, let runtime = self.runtime {
+                    let perfMap = Self.sanitizedPerformanceSnapshot(runtime: runtime, generation: gen)
+                    if let fpsNum = perfMap["gameFps"] as? NSNumber {
+                        let fpsVal = fpsNum.doubleValue
+                        if fpsVal.isFinite && fpsVal >= 0 { snap.fps = fpsVal }
+                    }
+                    if let frameNum = perfMap["gameFrameTimeMs"] as? NSNumber {
+                        let ms = frameNum.doubleValue
+                        if ms.isFinite && ms > 0 {
+                            snap.frameMs = ms
+                            hud.recordFrameTimeMs(ms)
+                        }
+                    }
+                }
+                if let prev = self.lastHudCpuSample, now > prev.time, cpuSec >= prev.seconds {
+                    let pct = ((cpuSec - prev.seconds) / ((now - prev.time) * Double(procCount))) * 100.0
+                    if pct.isFinite && pct >= 0 { snap.cpuPercent = min(pct, 100.0) }
+                }
+                self.lastHudCpuSample = (now, cpuSec)
+                if let fp = (values["footprintBytes"] as? NSNumber)?.uint64Value, fp > 0 {
+                    snap.ramMb = Double(fp) / (1024.0 * 1024.0)
+                }
+                if let donor = (values["donorUsedBytes"] as? NSNumber)?.uint64Value, donor > 0 {
+                    let go = Double(donor) / 1e9
+                    let unit = localeId.lowercased().hasPrefix("en") ? "GB" : "Go"
+                    snap.secondarySystemText = String(format: "Donor %.2f %@", go, unit)
+                    snap.highlightSecondarySystem = true
+                }
+                snap.thermalState = ProcessInfo.processInfo.thermalState.rawValue
+                hud.update(with: snap)
+            }
+        }
+        perfHudTimer = timer
+        timer.resume()
+    }
+    #endif
     private func showFormats() {
         guard !closing else { return }
         let menu = UIAlertController(title:MeloNXText("Screen format"),message:nil,preferredStyle:.actionSheet)
@@ -746,6 +851,10 @@ final class MeloNXMetalSessionViewController: UIViewController {
     deinit {
         ssdSweepTimer?.cancel()
         ssdSweepTimer = nil
+        #if canImport(rewind_translation)
+        perfHudTimer?.cancel()
+        perfHudTimer = nil
+        #endif
         perf?.stop()
         if backgroundDrainTask != .invalid {
             let task = backgroundDrainTask

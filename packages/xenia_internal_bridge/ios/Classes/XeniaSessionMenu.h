@@ -3,6 +3,7 @@
 // § In-game menu). Texts come from Dart (XeniaLocale, 12 locales) with English
 // fallbacks; values are the XeniOS cvar values RewindBox manages.
 #import <UIKit/UIKit.h>
+#import <rewind_translation/RewindTranslation.h>
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -43,13 +44,15 @@ FOUNDATION_EXPORT const NSInteger RBXeniaResolutionCount;
 - (instancetype)initWithNibName:(nullable NSString*)nibName bundle:(nullable NSBundle*)bundle NS_UNAVAILABLE;
 @end
 
-/// Passive, non-interactive overlay: the session feeds it guest frame samples
-/// (NeoXeniaAPI get_stats); it adds the process memory footprint and the
-/// device thermal state. All methods on main.
-@interface RBXeniaPerformanceOverlay : UIView
+/// Passive, non-interactive overlay rendered through the unified RewindBox
+/// RBPerformanceHudView card: the session feeds it guest frame samples
+/// (NeoXeniaAPI get_stats); it adds process CPU/RAM and device thermal state.
+@interface RBXeniaPerformanceOverlay : RBPerformanceHudView
 - (instancetype)initWithTexts:(NSDictionary<NSString*, NSString*>*)texts locale:(NSString*)locale;
 /// off | simple | detailed. Off hides the view and forgets the samples.
 @property(nonatomic, copy) NSString* level;
+@property(nonatomic, copy, nullable) NSString* resolutionBadge;
+@property(nonatomic, copy, nullable) NSString* cpuModeBadge;
 /// Forget the previous sample (after a pause, so the rate never spans it).
 - (void)resetSamples;
 - (void)sampleGuestFrames:(uint64_t)frames atNanoseconds:(uint64_t)nanoseconds;

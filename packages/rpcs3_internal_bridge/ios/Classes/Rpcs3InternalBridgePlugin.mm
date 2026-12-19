@@ -264,6 +264,7 @@ static UIViewController* RPCS3RootViewController(void) {
 @property(nonatomic, readonly) CAMetalLayer* metalLayer;
 @property(nonatomic, strong) RPCS3GameInputController* inputController;
 @property(nonatomic, strong) RPCS3PerformanceOverlay* performanceOverlay;
+@property(nonatomic, strong, nullable) RBPerformanceHudView* unifiedPerformanceHud;
 @property(nonatomic, strong) UIButton* menuButton;
 @property(nonatomic, strong) UIButton* performanceButton;
 @property(nonatomic, assign) BOOL showingPerformance;
@@ -332,6 +333,14 @@ static UIViewController* RPCS3RootViewController(void) {
   self.performanceOverlay.hidden = YES;
   [view addSubview:self.performanceOverlay];
 
+  self.unifiedPerformanceHud = [[RBPerformanceHudView alloc] initWithFrame:CGRectZero];
+  self.unifiedPerformanceHud.engineName = @"RPCS3";
+  self.unifiedPerformanceHud.localeIdentifier = self.uiLocale;
+  self.unifiedPerformanceHud.accessibilityIdentifier = @"rpcs3.performance.hud";
+  self.unifiedPerformanceHud.translatesAutoresizingMaskIntoConstraints = YES;
+  self.unifiedPerformanceHud.hidden = YES;
+  [view addSubview:self.unifiedPerformanceHud];
+
   // Frames come from rpcs3_overlay::compute (see layoutOverlayButtons).
   menu.translatesAutoresizingMaskIntoConstraints = YES;
   performance.translatesAutoresizingMaskIntoConstraints = YES;
@@ -376,6 +385,12 @@ static CGRect RPCS3ToCG(const rpcs3_overlay::Rect& r) { return CGRectMake(r.x, r
   self.menuButton.frame = RPCS3ToCG(layout.menu);
   self.performanceButton.frame = RPCS3ToCG(layout.performanceButton);
   self.performanceOverlay.frame = RPCS3ToCG(layout.panel);
+  CGRect panelRect = RPCS3ToCG(layout.panel);
+  const CGFloat maxHudW = MAX(184.0, CGRectGetMaxX(panelRect) - (safe.left + 10.0));
+  const CGFloat hudW = MIN(264.0, maxHudW);
+  const CGFloat hudH = 102.0;
+  const CGFloat hudX = MAX(safe.left + 10.0, CGRectGetMaxX(panelRect) - hudW);
+  self.unifiedPerformanceHud.frame = CGRectMake(hudX, panelRect.origin.y, hudW, hudH);
 }
 - (void)viewSafeAreaInsetsDidChange {
   [super viewSafeAreaInsetsDidChange];
@@ -393,6 +408,7 @@ static CGRect RPCS3ToCG(const rpcs3_overlay::Rect& r) { return CGRectMake(r.x, r
   // The virtual pad is installed after loadView; preserve the independent
   // action rail's hit testing above it without sharing any pad geometry.
   [self.view bringSubviewToFront:self.performanceOverlay];
+  [self.view bringSubviewToFront:self.unifiedPerformanceHud];
   [self.view bringSubviewToFront:self.menuButton];
   [self.view bringSubviewToFront:self.performanceButton];
   // Build 484: the touch-layout editor covers the action rail while it is open.
@@ -409,7 +425,9 @@ static CGRect RPCS3ToCG(const rpcs3_overlay::Rect& r) { return CGRectMake(r.x, r
   self.showingPerformance = !self.showingPerformance;
   [self layoutOverlayButtons];  // controller visibility may have changed since the last layout
   [self.performanceOverlay reset];
-  self.performanceOverlay.hidden = !self.showingPerformance;
+  self.performanceOverlay.hidden = YES;
+  [self.unifiedPerformanceHud reset];
+  self.unifiedPerformanceHud.hidden = !self.showingPerformance;
   self.performanceButton.tintColor = self.showingPerformance ? UIColor.systemGreenColor : UIColor.whiteColor;
   self.performanceButton.accessibilityValue = RPCS3LocalizedString(
       self.showingPerformance ? @"enabled" : @"disabled", self.uiLocale);
@@ -1549,6 +1567,37 @@ static void RPCS3Progress(void* context,
                                            relayGuestMeasured:relayGuestMeasured
                                    processFootprintBytes:processFootprintBytes
                                                timestamp:timestamp];
+        owner.performanceOverlay.hidden = YES;
+        const auto swapPoint = NeoSwapMemoryGraph(hostValid ? &host : nullptr, relayGuestPublishedBytes,
+                                                  relayGuestMeasured, processFootprintBytes);
+        RBPerformanceHudSnapshot* hud = [[RBPerformanceHudSnapshot alloc] init];
+        hud.engineName = @"RPCS3";
+        hud.localeIdentifier = owner.uiLocale;
+        const BOOL fpsValid = (metrics.valid_fields & rpcs3_ios_performance_fps) &&
+                              std::isfinite(metrics.frames_per_second) && metrics.frames_per_second >= 0.0;
+        if (fpsValid) hud.fps = metrics.frames_per_second;
+        hud.cpuModeText = @"LLVM";
+        hud.graphicsApiText = @"MVK";
+        if ((metrics.valid_fields & rpcs3_ios_performance_cpu) &&
+            std::isfinite(metrics.cpu_usage_percent) && metrics.cpu_usage_percent >= 0.0) {
+          hud.cpuPercent = metrics.cpu_usage_percent;
+        }
+        if ((metrics.valid_fields & rpcs3_ios_performance_gpu) &&
+            std::isfinite(metrics.gpu_usage_percent) && metrics.gpu_usage_percent >= 0.0) {
+          hud.gpuPercent = metrics.gpu_usage_percent;
+        }
+        if (swapPoint.footprintValid && swapPoint.footprint > 0) {
+          hud.ramMb = (double)swapPoint.footprint / (1024.0 * 1024.0);
+        }
+        if (swapPoint.donatedValid && swapPoint.donated > 0) {
+          const BOOL isEn = [owner.uiLocale.lowercaseString hasPrefix:@"en"];
+          hud.secondarySystemText = [NSString stringWithFormat:@"Swap %.2f %@",
+                                                               NeoSwapDecimalGB(swapPoint.donated),
+                                                               isEn ? @"GB" : @"Go"];
+          hud.highlightSecondarySystem = YES;
+        }
+        hud.thermalState = (NSInteger)NSProcessInfo.processInfo.thermalState;
+        [owner.unifiedPerformanceHud updateWithSnapshot:hud];
       });
     });
     dispatch_resume(timer);
@@ -1806,7 +1855,9 @@ static void RPCS3CollectSavestate(void* context, const rpcs3_ios_savestate_info*
     BOOL visible = [value boolValue];
     controller.showingPerformance = visible;
     [controller.performanceOverlay reset];
-    controller.performanceOverlay.hidden = !visible;
+    controller.performanceOverlay.hidden = YES;
+    [controller.unifiedPerformanceHud reset];
+    controller.unifiedPerformanceHud.hidden = !visible;
     controller.performanceButton.tintColor = visible ? UIColor.systemGreenColor : UIColor.whiteColor;
     controller.performanceButton.accessibilityValue =
         RPCS3LocalizedString(visible ? @"enabled" : @"disabled", controller.uiLocale);
