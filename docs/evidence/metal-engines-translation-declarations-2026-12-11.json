@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "review_date": "2026-12-11",
-  "scope": "Universal on-device RewindTranslation (81df72ff8, Apple Vision/Translation local workspace plugin) plus standalone native Apple Metal 3.0 engine bridges AzaharMetalCore (546dd1216) and BeetleMetalCore (670523c39; RetroAchievements local workspace deps achievement_translation/retro_achievements_session and vendored MIT rcheevos in 553200c7c; local pod dependency rewind_translation in beetle_metal_internal_bridge), Dolphin MetalFX/controller-profile bridge headers (0a3ad1dab, ed84522e8), and ARMSX2 Metal settings private header (b356964c5). Adds three local workspace plugins (rewind_translation, azahar_metal_internal_bridge, beetle_metal_internal_bridge), two legal asset directories (assets/legal/azahar_metal/, assets/legal/beetle_metal/), local pod dependency rewind_translation on the eight engine bridges, and Apple system frameworks only. No external hosted packages added or removed; pubspec.lock is unchanged.",
+  "scope": "Universal on-device RewindTranslation (81df72ff8, Apple Vision/Translation local workspace plugin) plus standalone native Apple Metal 3.0 engine bridges AzaharMetalCore (546dd1216; local pod dependency rewind_translation for unified RBPerformanceHudView in b57f08553) and BeetleMetalCore (670523c39; RetroAchievements local workspace deps achievement_translation/retro_achievements_session and vendored MIT rcheevos in 553200c7c; local pod dependency rewind_translation in beetle_metal_internal_bridge), Dolphin MetalFX/controller-profile bridge headers (0a3ad1dab, ed84522e8), and ARMSX2 Metal settings private header (b356964c5). Adds three local workspace plugins (rewind_translation, azahar_metal_internal_bridge, beetle_metal_internal_bridge), two legal asset directories (assets/legal/azahar_metal/, assets/legal/beetle_metal/), local pod dependency rewind_translation on the nine engine bridges, and Apple system frameworks only. No external hosted packages added or removed; pubspec.lock is unchanged.",
   "baseline_inventories": {
     "docs/evidence/version-0-0-12-declarations-2026-12-10.json": "5792895dd915d7f556a8ad9181b73309303658647566ba434b876975987c4ef2",
     "docs/evidence/libretro-netplay-declarations-2026-12-10.json": "a44b571e2202961724dea4527d9363cdab56b530155396c133ef3dbdf7016ace"
@@ -54,7 +54,7 @@
     },
     "packages/azahar_metal_internal_bridge/ios/azahar_metal_internal_bridge.podspec": {
       "before": null,
-      "after": "b5cee3da637d5e4a1b173b003b51adc4694d4201e03546cb26709d376f51cd9f"
+      "after": "4d74777ee819f9c9f5816ff180bc7e89748ca6834dd7b62c439484fb1f964dbb"
     },
     "packages/beetle_metal_internal_bridge/pubspec.yaml": {
       "before": null,
