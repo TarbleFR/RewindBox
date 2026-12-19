@@ -2530,4 +2530,5 @@ Suite directe de `0451 + 0452 + 0454` après retrait propre de `0453` (`2e705b3f
 ### 0457 — Export télémétrie `s2a_rb_guest_perf_stats` pour HUD unifié (19 décembre 2026)
 
 - [`0457-guest-perf-stats-export.patch`](patches/0457-guest-perf-stats-export.patch) (`runtime/src/hud.c`, `graphics/nvn/gfx/nvn/rb_fg_host.inc`) : ajoute `s2a_rb_hud_frame_stats()` sur l’anneau d’horodatages `g_ft` (`ap_host.c`, sans blocage) et exporte `s2a_rb_guest_perf_stats(char *out, size_t cap)` dans `export_list.py` / `S2ArmGuestABI.h` (sans modifier `s2a_rb_guest_config`) pour alimenter `RBPerformanceHudView` dans `S2ArmSessionMenu.m` (FPS natifs, FPS présentés en Frame Generation, temps GPU Metal `nvn_be_gpu_ms`, durée d’image, p99, `M4`/`M3`, échelle `S2A_RES_SCALE`, zéro appel GPU).
+- **Compilation iPhoneOS verte** sur `13af7b42f5` (`s2arm-engine.yml`, [run 50418339681](https://github.com/TarbleFR/RewindBox/actions/runs/50418339681)) : `engine (macos-26)` (`155562052440`) et `engine (macos-15)` (`155562052773`) verts ; `157` exports `S2ArmEngine` (`glslang=0`).
 - **Validation physique A18 Pro pour `0457` : `NON MESURÉ`**.

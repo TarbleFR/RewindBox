@@ -29,6 +29,7 @@ FileUtils.rm_rf(staged)
   headers.each { |header| FileUtils.cp(header, File.join(staged, pod, File.basename(header))) }
 end
 sources << File.join(packages, 'rewind_translation/ios/Classes/UI/RBPerformanceHudView.m')
+sources << File.join(File.expand_path('..', packages), 'test/rewind_translation_test_boundary.m')
 sources << File.join(package, 'ios/Classes/DOLOrientation.mm')
 sources << File.join(package, 'ios/Classes/DolphinRetroAchievementsAccount.mm')
 sources += Dir[File.join(packages, 'neo_cheat_catalog/ios/Classes/*.m')].reject { |path| path.end_with?('Plugin.m') }
