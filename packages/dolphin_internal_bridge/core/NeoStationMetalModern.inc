@@ -33,6 +33,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <time.h>
 #include <utility>
 
 #include "Common/CommonTypes.h"
@@ -104,10 +105,31 @@ MRCOwned<id> Metal4CreateRenderEncoderDirect(id cb4, id d4, id<MTLBuffer> visibi
                                              bool fs_device_visibility = true);
 
 // Lock-free Metal 4 diagnostic counters (zero locks on hot path; sampled at 2 Hz).
-void Metal4RecordComputePass();
+enum class Metal4ComputeKind : u8
+{
+  BlitTexCopy = 0,
+  BlitDownload = 1,
+  BlitUpload = 2,
+  ComputeDispatch = 3,
+};
+
+enum class Metal4RenderPassKind : u8
+{
+  Efb3D = 0,
+  EfbCopy = 1,
+  UtilityOther = 2,
+  Present = 3,
+};
+
+void Metal4RecordComputePass(Metal4ComputeKind kind = Metal4ComputeKind::ComputeDispatch);
 void Metal4RecordBarrier();
 void Metal4RecordDrawCall();
 void Metal4RecordDrawCalls(u32 count);
+void Metal4RecordRenderPassDetails(Metal4RenderPassKind kind, u32 fbfetch_draws,
+                                   u32 alpha_discard_draws);
+void Metal4RecordCpuEncodeUs(u64 encode_us);
+void Metal4RecordCpuGpuSyncWaitNs(u64 wait_ns);
+u64 Metal4ThreadSyncWaitNs();
 void Metal4RecordPassTraits(bool depth_free, bool is_clear, u32 rt_w, u32 rt_h, u32 fb_w,
                             u32 fb_h);
 void Metal4RecordSelfHealSplit();
@@ -904,15 +926,28 @@ void neostation_dolphin_present_metrics_snapshot(double* presented_fps,
 namespace
 {
 #if DOL_HAS_METAL4_SDK
+struct Metal4GpuFrameBucket
+{
+  std::atomic<u64> frame_id{0};
+  std::atomic<u64> total_us{0};
+};
+
 struct Metal4CommitFeedbackState
 {
   std::function<void(bool had_error, double gpu_start, double gpu_end)> user_cb;
   std::atomic<int>* inflight_feedbacks = nullptr;
   std::atomic<u64>* completed_tick = nullptr;
   std::atomic<u64>* last_gpu_us = nullptr;
+  std::atomic<u64>* gpu_offscreen_us = nullptr;
+  std::atomic<u64>* gpu_present_us = nullptr;
+  std::atomic<u64>* gpu_frames = nullptr;
+  std::atomic<u64>* gpu_frame_max_us = nullptr;
+  Metal4GpuFrameBucket* frame_bucket = nullptr;
   std::mutex* wait_mtx = nullptr;
   std::condition_variable* wait_cv = nullptr;
   u64 tick = 0;
+  u64 frame_id = 0;
+  bool is_present = false;
 };
 
 // Free function (NOT inside any [&] C++ lambda) so Clang ObjC++ ALWAYS generates
@@ -929,14 +964,48 @@ static void AttachMetal4CommitFeedback(MTL4CommitOptions* opts,
     const bool had_error = (fb && [fb error] != nil);
     const double g_start = fb ? [fb GPUStartTime] : 0.0;
     const double g_end = fb ? [fb GPUEndTime] : 0.0;
-    if (state->last_gpu_us && g_end > g_start)
+    if (g_end > g_start)
     {
       const double gpu_ms = (g_end - g_start) * 1000.0;
-      if (std::isfinite(gpu_ms) && gpu_ms > 0.0 && gpu_ms < 250.0)
+      if (std::isfinite(gpu_ms) && gpu_ms > 0.0 && gpu_ms < 500.0)
       {
-        state->last_gpu_us->store(static_cast<u64>(gpu_ms * 1000.0), std::memory_order_relaxed);
+        const u64 gpu_us = static_cast<u64>(gpu_ms * 1000.0);
+        if (state->is_present)
+        {
+          if (state->gpu_present_us)
+            state->gpu_present_us->fetch_add(gpu_us, std::memory_order_relaxed);
+        }
+        else
+        {
+          if (state->gpu_offscreen_us)
+            state->gpu_offscreen_us->fetch_add(gpu_us, std::memory_order_relaxed);
+        }
+        if (state->frame_bucket && state->frame_id > 0 &&
+            state->frame_bucket->frame_id.load(std::memory_order_acquire) == state->frame_id)
+        {
+          const u64 frame_total =
+              state->frame_bucket->total_us.fetch_add(gpu_us, std::memory_order_acq_rel) + gpu_us;
+          if (state->gpu_frame_max_us)
+          {
+            u64 cur_max = state->gpu_frame_max_us->load(std::memory_order_relaxed);
+            while (cur_max < frame_total &&
+                   !state->gpu_frame_max_us->compare_exchange_weak(
+                       cur_max, frame_total, std::memory_order_relaxed,
+                       std::memory_order_relaxed))
+            {
+            }
+          }
+          if (state->is_present && state->last_gpu_us)
+            state->last_gpu_us->store(frame_total, std::memory_order_relaxed);
+        }
+        else if (state->last_gpu_us)
+        {
+          state->last_gpu_us->store(gpu_us, std::memory_order_relaxed);
+        }
       }
     }
+    if (state->is_present && state->gpu_frames)
+      state->gpu_frames->fetch_add(1, std::memory_order_relaxed);
     if (state->user_cb)
       state->user_cb(had_error, g_start, g_end);
     if (state->completed_tick && state->tick > 0)
@@ -965,6 +1034,7 @@ struct Metal4ContextState
   // 10 command-buffer slots accommodate 2 commits/frame (offscreen EFB/XFB + Present)
   // across triple-buffered CAMetalLayer frames with texture uploads without slot waits.
   static constexpr int kSlotCount = 12;
+  static constexpr size_t kGpuFrameRingSize = 32;
   static constexpr u32 kInlineRingSize = 4u * 1024u * 1024u;
   static constexpr size_t kRemovalCommitBytesThreshold = 8u * 1024u * 1024u;
   static constexpr u32 kRemovalCommitCountThreshold = 256u;
@@ -1020,6 +1090,28 @@ struct Metal4ContextState
   std::atomic<u64> stats_next_drawable_calls{0};
   std::atomic<u64> stats_last_gpu_us{0};
   u32 gpu_sample_counter = 0;
+  // Passive breakdown telemetry (zero locks, zero hot-path allocations):
+  std::atomic<u64> stats_gpu_offscreen_us{0};
+  std::atomic<u64> stats_gpu_present_us{0};
+  std::atomic<u64> stats_gpu_frames{0};
+  std::atomic<u64> stats_gpu_frame_max_us{0};
+  u64 gpu_frame_seq = 1;
+#if DOL_HAS_METAL4_SDK
+  Metal4GpuFrameBucket gpu_frame_ring[kGpuFrameRingSize];
+#endif
+  std::atomic<u64> stats_blit_tex_copies{0};
+  std::atomic<u64> stats_blit_downloads{0};
+  std::atomic<u64> stats_blit_uploads{0};
+  std::atomic<u64> stats_compute_dispatches{0};
+  std::atomic<u64> stats_rp_efb_3d{0};
+  std::atomic<u64> stats_rp_efb_copy{0};
+  std::atomic<u64> stats_rp_utility_other{0};
+  std::atomic<u64> stats_rp_present{0};
+  std::atomic<u64> stats_dc_fbfetch{0};
+  std::atomic<u64> stats_dc_alpha_discard{0};
+  std::atomic<u64> stats_cpu_encode_us{0};
+  std::atomic<u64> stats_cpu_gpu_sync_wait_us{0};
+  std::atomic<u64> stats_cpu_gpu_sync_count{0};
 
   // 4 MiB shared write-combined resident inline uniform ring (replaces set*Bytes).
   MRCOwned<id<MTLBuffer>> inline_ring_buf;
@@ -1162,9 +1254,126 @@ void neostation_dolphin_metal4_xray_snapshot(
     *last_gpu_us = ctx.stats_last_gpu_us.load(std::memory_order_relaxed);
 }
 
-void Metal::Metal4RecordComputePass()
+extern "C" __attribute__((visibility("default")))
+void neostation_dolphin_metal4_breakdown_snapshot(
+    uint64_t* gpu_offscreen_us, uint64_t* gpu_present_us, uint64_t* gpu_frames,
+    uint64_t* gpu_frame_max_us, uint64_t* blit_tex_copies, uint64_t* blit_downloads,
+    uint64_t* blit_uploads, uint64_t* compute_dispatches, uint64_t* rp_efb_3d,
+    uint64_t* rp_efb_copy, uint64_t* rp_utility_other, uint64_t* rp_present,
+    uint64_t* dc_fbfetch, uint64_t* dc_alpha_discard, uint64_t* cpu_encode_us,
+    uint64_t* cpu_gpu_sync_wait_us, uint64_t* cpu_gpu_sync_count, bool reset_window_max)
 {
-  GetMetal4().stats_compute_passes.fetch_add(1, std::memory_order_relaxed);
+  auto& ctx = GetMetal4();
+  if (gpu_offscreen_us)
+    *gpu_offscreen_us = ctx.stats_gpu_offscreen_us.load(std::memory_order_relaxed);
+  if (gpu_present_us)
+    *gpu_present_us = ctx.stats_gpu_present_us.load(std::memory_order_relaxed);
+  if (gpu_frames)
+    *gpu_frames = ctx.stats_gpu_frames.load(std::memory_order_relaxed);
+  if (gpu_frame_max_us)
+  {
+    *gpu_frame_max_us = reset_window_max
+                            ? ctx.stats_gpu_frame_max_us.exchange(0, std::memory_order_relaxed)
+                            : ctx.stats_gpu_frame_max_us.load(std::memory_order_relaxed);
+  }
+  if (blit_tex_copies)
+    *blit_tex_copies = ctx.stats_blit_tex_copies.load(std::memory_order_relaxed);
+  if (blit_downloads)
+    *blit_downloads = ctx.stats_blit_downloads.load(std::memory_order_relaxed);
+  if (blit_uploads)
+    *blit_uploads = ctx.stats_blit_uploads.load(std::memory_order_relaxed);
+  if (compute_dispatches)
+    *compute_dispatches = ctx.stats_compute_dispatches.load(std::memory_order_relaxed);
+  if (rp_efb_3d)
+    *rp_efb_3d = ctx.stats_rp_efb_3d.load(std::memory_order_relaxed);
+  if (rp_efb_copy)
+    *rp_efb_copy = ctx.stats_rp_efb_copy.load(std::memory_order_relaxed);
+  if (rp_utility_other)
+    *rp_utility_other = ctx.stats_rp_utility_other.load(std::memory_order_relaxed);
+  if (rp_present)
+    *rp_present = ctx.stats_rp_present.load(std::memory_order_relaxed);
+  if (dc_fbfetch)
+    *dc_fbfetch = ctx.stats_dc_fbfetch.load(std::memory_order_relaxed);
+  if (dc_alpha_discard)
+    *dc_alpha_discard = ctx.stats_dc_alpha_discard.load(std::memory_order_relaxed);
+  if (cpu_encode_us)
+    *cpu_encode_us = ctx.stats_cpu_encode_us.load(std::memory_order_relaxed);
+  if (cpu_gpu_sync_wait_us)
+    *cpu_gpu_sync_wait_us = ctx.stats_cpu_gpu_sync_wait_us.load(std::memory_order_relaxed);
+  if (cpu_gpu_sync_count)
+    *cpu_gpu_sync_count = ctx.stats_cpu_gpu_sync_count.load(std::memory_order_relaxed);
+}
+
+namespace
+{
+thread_local u64 t_m4_thread_sync_wait_ns = 0;
+}
+
+void Metal::Metal4RecordComputePass(Metal4ComputeKind kind)
+{
+  auto& ctx = GetMetal4();
+  ctx.stats_compute_passes.fetch_add(1, std::memory_order_relaxed);
+  switch (kind)
+  {
+  case Metal4ComputeKind::BlitTexCopy:
+    ctx.stats_blit_tex_copies.fetch_add(1, std::memory_order_relaxed);
+    break;
+  case Metal4ComputeKind::BlitDownload:
+    ctx.stats_blit_downloads.fetch_add(1, std::memory_order_relaxed);
+    break;
+  case Metal4ComputeKind::BlitUpload:
+    ctx.stats_blit_uploads.fetch_add(1, std::memory_order_relaxed);
+    break;
+  case Metal4ComputeKind::ComputeDispatch:
+  default:
+    ctx.stats_compute_dispatches.fetch_add(1, std::memory_order_relaxed);
+    break;
+  }
+}
+
+void Metal::Metal4RecordRenderPassDetails(Metal4RenderPassKind kind, u32 fbfetch_draws,
+                                          u32 alpha_discard_draws)
+{
+  auto& ctx = GetMetal4();
+  switch (kind)
+  {
+  case Metal4RenderPassKind::Efb3D:
+    ctx.stats_rp_efb_3d.fetch_add(1, std::memory_order_relaxed);
+    break;
+  case Metal4RenderPassKind::EfbCopy:
+    ctx.stats_rp_efb_copy.fetch_add(1, std::memory_order_relaxed);
+    break;
+  case Metal4RenderPassKind::Present:
+    ctx.stats_rp_present.fetch_add(1, std::memory_order_relaxed);
+    break;
+  case Metal4RenderPassKind::UtilityOther:
+  default:
+    ctx.stats_rp_utility_other.fetch_add(1, std::memory_order_relaxed);
+    break;
+  }
+  if (fbfetch_draws != 0)
+    ctx.stats_dc_fbfetch.fetch_add(fbfetch_draws, std::memory_order_relaxed);
+  if (alpha_discard_draws != 0)
+    ctx.stats_dc_alpha_discard.fetch_add(alpha_discard_draws, std::memory_order_relaxed);
+}
+
+void Metal::Metal4RecordCpuEncodeUs(u64 encode_us)
+{
+  if (encode_us != 0)
+    GetMetal4().stats_cpu_encode_us.fetch_add(encode_us, std::memory_order_relaxed);
+}
+
+void Metal::Metal4RecordCpuGpuSyncWaitNs(u64 wait_ns)
+{
+  t_m4_thread_sync_wait_ns += wait_ns;
+  auto& ctx = GetMetal4();
+  ctx.stats_cpu_gpu_sync_wait_us.fetch_add(wait_ns / 1000u, std::memory_order_relaxed);
+  ctx.stats_cpu_gpu_sync_count.fetch_add(1, std::memory_order_relaxed);
+}
+
+u64 Metal::Metal4ThreadSyncWaitNs()
+{
+  return t_m4_thread_sync_wait_ns;
 }
 
 void Metal::Metal4RecordBarrier()
@@ -1315,6 +1524,29 @@ bool Metal::Metal4Init(id<MTLDevice> device)
       ctx.stats_next_drawable_calls.store(0, std::memory_order_relaxed);
       ctx.stats_last_gpu_us.store(0, std::memory_order_relaxed);
       ctx.gpu_sample_counter = 0;
+      ctx.stats_gpu_offscreen_us.store(0, std::memory_order_relaxed);
+      ctx.stats_gpu_present_us.store(0, std::memory_order_relaxed);
+      ctx.stats_gpu_frames.store(0, std::memory_order_relaxed);
+      ctx.stats_gpu_frame_max_us.store(0, std::memory_order_relaxed);
+      ctx.gpu_frame_seq = 1;
+      for (size_t i = 0; i < Metal4ContextState::kGpuFrameRingSize; ++i)
+      {
+        ctx.gpu_frame_ring[i].frame_id.store(0, std::memory_order_relaxed);
+        ctx.gpu_frame_ring[i].total_us.store(0, std::memory_order_relaxed);
+      }
+      ctx.stats_blit_tex_copies.store(0, std::memory_order_relaxed);
+      ctx.stats_blit_downloads.store(0, std::memory_order_relaxed);
+      ctx.stats_blit_uploads.store(0, std::memory_order_relaxed);
+      ctx.stats_compute_dispatches.store(0, std::memory_order_relaxed);
+      ctx.stats_rp_efb_3d.store(0, std::memory_order_relaxed);
+      ctx.stats_rp_efb_copy.store(0, std::memory_order_relaxed);
+      ctx.stats_rp_utility_other.store(0, std::memory_order_relaxed);
+      ctx.stats_rp_present.store(0, std::memory_order_relaxed);
+      ctx.stats_dc_fbfetch.store(0, std::memory_order_relaxed);
+      ctx.stats_dc_alpha_discard.store(0, std::memory_order_relaxed);
+      ctx.stats_cpu_encode_us.store(0, std::memory_order_relaxed);
+      ctx.stats_cpu_gpu_sync_wait_us.store(0, std::memory_order_relaxed);
+      ctx.stats_cpu_gpu_sync_count.store(0, std::memory_order_relaxed);
 
       bool slots_ok = true;
       for (int i = 0; i < Metal4ContextState::kSlotCount; ++i)
@@ -1634,6 +1866,7 @@ void Metal::Metal4WaitTick(u64 target_tick)
   if (Metal4CompletedTick() >= target_tick)
     return;
 
+  const u64 sync_t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 #if DOL_HAS_METAL4_SDK
   if (@available(iOS 26.0, macOS 26.0, *))
   {
@@ -1649,6 +1882,7 @@ void Metal::Metal4WaitTick(u64 target_tick)
       state->cv.wait_until(lk, deadline, [&] {
         return state->signaled || Metal4CompletedTick() >= target_tick;
       });
+      Metal4RecordCpuGpuSyncWaitNs(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - sync_t0);
       return;
     }
   }
@@ -1662,6 +1896,7 @@ void Metal::Metal4WaitTick(u64 target_tick)
       break;
     ctx.wait_cv.wait_for(lk, std::chrono::microseconds(200));
   }
+  Metal4RecordCpuGpuSyncWaitNs(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - sync_t0);
 }
 
 void Metal::Metal4WaitIdle()
@@ -2327,22 +2562,40 @@ u64 Metal::Metal4CommitBatch(
       if (ctx.inline_dirty_halves & 2u)
         ctx.inline_half_ticks[1] = std::max(ctx.inline_half_ticks[1], tick);
       ctx.inline_dirty_halves = 0;
-      const bool sample_gpu_time =
-          sample_gpu && ((++ctx.gpu_sample_counter & 31u) == 0u);
-      MRCOwned<MTL4CommitOptions*> opts;
-      if (on_done || sample_gpu_time)
+      (void)sample_gpu;
+      const bool is_present = (drawable != nil) || (signal_extra_shared_event != nil);
+      const u64 frame_id = ctx.gpu_frame_seq;
+      Metal4GpuFrameBucket* bucket =
+          &ctx.gpu_frame_ring[frame_id & (Metal4ContextState::kGpuFrameRingSize - 1)];
+      if (bucket->frame_id.load(std::memory_order_relaxed) != frame_id)
       {
-        opts = MRCTransfer([MTL4CommitOptions new]);
+        bucket->total_us.store(0, std::memory_order_relaxed);
+        bucket->frame_id.store(frame_id, std::memory_order_release);
+      }
+      if (is_present)
+        ++ctx.gpu_frame_seq;
+
+      auto make_opts = [&](bool commit_is_present, u64 commit_tick,
+                           std::function<void(bool, double, double)> cb) -> MRCOwned<MTL4CommitOptions*> {
+        MRCOwned<MTL4CommitOptions*> o = MRCTransfer([MTL4CommitOptions new]);
         auto fb_state = std::make_shared<Metal4CommitFeedbackState>();
-        fb_state->user_cb = std::move(on_done);
+        fb_state->user_cb = std::move(cb);
         fb_state->inflight_feedbacks = &ctx.inflight_feedbacks;
-        fb_state->completed_tick = &ctx.completed_tick;
-        fb_state->last_gpu_us = sample_gpu_time ? &ctx.stats_last_gpu_us : nullptr;
+        fb_state->completed_tick = (commit_tick > 0) ? &ctx.completed_tick : nullptr;
+        fb_state->last_gpu_us = &ctx.stats_last_gpu_us;
+        fb_state->gpu_offscreen_us = &ctx.stats_gpu_offscreen_us;
+        fb_state->gpu_present_us = &ctx.stats_gpu_present_us;
+        fb_state->gpu_frames = &ctx.stats_gpu_frames;
+        fb_state->gpu_frame_max_us = &ctx.stats_gpu_frame_max_us;
+        fb_state->frame_bucket = bucket;
         fb_state->wait_mtx = &ctx.wait_mtx;
         fb_state->wait_cv = &ctx.wait_cv;
-        fb_state->tick = tick;
-        AttachMetal4CommitFeedback(opts.Get(), fb_state);
-      }
+        fb_state->tick = commit_tick;
+        fb_state->frame_id = frame_id;
+        fb_state->is_present = commit_is_present;
+        AttachMetal4CommitFeedback(o.Get(), fb_state);
+        return o;
+      };
 
       id<MTL4CommandQueue> q4 = static_cast<id<MTL4CommandQueue>>(ctx.queue4.Get());
       if (wait_shared_event && wait_value > 0)
@@ -2352,12 +2605,15 @@ u64 Metal::Metal4CommitBatch(
       if (drawable && valid > 1)
       {
         // Submit offscreen upload/decode command buffers before waiting for the display drawable.
-        [q4 commit:cbs count:(valid - 1) options:nil];
+        MRCOwned<MTL4CommitOptions*> opts_pre = make_opts(false, 0, nullptr);
+        MRCOwned<MTL4CommitOptions*> opts = make_opts(true, tick, std::move(on_done));
+        [q4 commit:cbs count:(valid - 1) options:opts_pre.Get()];
         [q4 waitForDrawable:drawable];
         [q4 commit:&cbs[valid - 1] count:1 options:opts.Get()];
       }
       else
       {
+        MRCOwned<MTL4CommitOptions*> opts = make_opts(is_present, tick, std::move(on_done));
         if (drawable)
         {
           [q4 waitForDrawable:drawable];

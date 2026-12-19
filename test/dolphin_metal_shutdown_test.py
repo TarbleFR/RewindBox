@@ -303,7 +303,23 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('neostation_dolphin_last_frame_sample', perf)
         for token in (
             'm4GpuMs',
+            'gpuOffscreenMs',
+            'gpuPresentMs',
+            'gpuFrameMaxMs',
             'm4NextDrawableMs',
+            'cpuEncodeMs',
+            'cpuGpuSyncWaitMs',
+            'cpuGpuSyncCount',
+            'm4BlitTexCopies',
+            'm4BlitDownloads',
+            'm4BlitUploads',
+            'm4ComputeDispatches',
+            'rpEfb3D',
+            'rpEfbCopy',
+            'rpUtilityOther',
+            'rpPresent',
+            'dcFbfetch',
+            'dcAlphaDiscard',
             'm4DepthFreePasses',
             'm4SubRectPasses',
             'm4SubRectSavedPct',
@@ -312,6 +328,7 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         ):
             self.assertIn(token, perf)
         self.assertIn('neostation_dolphin_metal4_xray_snapshot', modern)
+        self.assertIn('neostation_dolphin_metal4_breakdown_snapshot', modern)
         self.assertIn('Metal4RecordPassTraits', modern)
         self.assertIn('Metal4RecordSelfHealSplit', modern)
         self.assertIn('kMaxEfbSlots = 128u', patch_src)

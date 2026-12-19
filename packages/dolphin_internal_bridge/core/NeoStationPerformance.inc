@@ -17,6 +17,13 @@ extern "C" void neostation_dolphin_metal4_xray_snapshot(
     uint64_t* depth_free_passes, uint64_t* subrect_passes, uint64_t* subrect_saved_bps,
     uint64_t* clear_passes, uint64_t* self_heal_splits, uint64_t* next_drawable_us,
     uint64_t* next_drawable_calls, uint64_t* last_gpu_us);
+extern "C" void neostation_dolphin_metal4_breakdown_snapshot(
+    uint64_t* gpu_offscreen_us, uint64_t* gpu_present_us, uint64_t* gpu_frames,
+    uint64_t* gpu_frame_max_us, uint64_t* blit_tex_copies, uint64_t* blit_downloads,
+    uint64_t* blit_uploads, uint64_t* compute_dispatches, uint64_t* rp_efb_3d,
+    uint64_t* rp_efb_copy, uint64_t* rp_utility_other, uint64_t* rp_present,
+    uint64_t* dc_fbfetch, uint64_t* dc_alpha_discard, uint64_t* cpu_encode_us,
+    uint64_t* cpu_gpu_sync_wait_us, uint64_t* cpu_gpu_sync_count, bool reset_window_max);
 #pragma GCC visibility pop
 
 namespace
@@ -57,6 +64,22 @@ struct DOLMetal4LastCounters
   uint64_t self_heal_splits = 0;
   uint64_t next_drawable_us = 0;
   uint64_t next_drawable_calls = 0;
+  uint64_t gpu_offscreen_us = 0;
+  uint64_t gpu_present_us = 0;
+  uint64_t gpu_frames = 0;
+  uint64_t blit_tex_copies = 0;
+  uint64_t blit_downloads = 0;
+  uint64_t blit_uploads = 0;
+  uint64_t compute_dispatches = 0;
+  uint64_t rp_efb_3d = 0;
+  uint64_t rp_efb_copy = 0;
+  uint64_t rp_utility_other = 0;
+  uint64_t rp_present = 0;
+  uint64_t dc_fbfetch = 0;
+  uint64_t dc_alpha_discard = 0;
+  uint64_t cpu_encode_us = 0;
+  uint64_t cpu_gpu_sync_wait_us = 0;
+  uint64_t cpu_gpu_sync_count = 0;
   uint64_t latched_rp = 0;
   uint64_t latched_cp = 0;
   uint64_t latched_cm = 0;
@@ -71,6 +94,23 @@ struct DOLMetal4LastCounters
   uint64_t latched_sh = 0;
   uint64_t latched_nd_us = 0;
   uint64_t latched_nd_n = 0;
+  uint64_t latched_gpu_off_us = 0;
+  uint64_t latched_gpu_pres_us = 0;
+  uint64_t latched_gpu_frames = 0;
+  uint64_t latched_gpu_max_us = 0;
+  uint64_t latched_blit_copies = 0;
+  uint64_t latched_blit_downloads = 0;
+  uint64_t latched_blit_uploads = 0;
+  uint64_t latched_compute_dispatches = 0;
+  uint64_t latched_rp_efb_3d = 0;
+  uint64_t latched_rp_efb_copy = 0;
+  uint64_t latched_rp_utility_other = 0;
+  uint64_t latched_rp_present = 0;
+  uint64_t latched_dc_fbfetch = 0;
+  uint64_t latched_dc_alpha_discard = 0;
+  uint64_t latched_cpu_encode_us = 0;
+  uint64_t latched_cpu_sync_us = 0;
+  uint64_t latched_cpu_sync_n = 0;
   uint64_t gc_tot[4] = {};
   uint64_t gc_act[4] = {};
   uint64_t wii_tot[4] = {};
@@ -162,8 +202,18 @@ char* neostation_dolphin_performance_snapshot(void)
       if (gc_tot_now[i] < m4.gc_tot[i] || wii_tot_now[i] < m4.wii_tot[i])
         input_counter_reset = true;
     }
-    if (!m4.initialized || rp < m4.render_passes || dc < m4.draw_calls ||
-        nd_n < m4.next_drawable_calls || input_counter_reset)
+    const bool needs_reset = !m4.initialized || rp < m4.render_passes || dc < m4.draw_calls ||
+                             nd_n < m4.next_drawable_calls || input_counter_reset;
+    const bool should_latch = !needs_reset && (timestamp - m4.last_window_ms >= 450.0);
+    uint64_t gpu_off_us = 0, gpu_pres_us = 0, gpu_fr = 0, gpu_max_us = 0;
+    uint64_t bl_copy = 0, bl_dl = 0, bl_ul = 0, cs_disp = 0;
+    uint64_t rp3d = 0, rpefb = 0, rputil = 0, rppres = 0, dcfbf = 0, dcdisc = 0;
+    uint64_t enc_us = 0, sync_us = 0, sync_n = 0;
+    neostation_dolphin_metal4_breakdown_snapshot(
+        &gpu_off_us, &gpu_pres_us, &gpu_fr, &gpu_max_us, &bl_copy, &bl_dl, &bl_ul, &cs_disp,
+        &rp3d, &rpefb, &rputil, &rppres, &dcfbf, &dcdisc, &enc_us, &sync_us, &sync_n,
+        needs_reset || should_latch);
+    if (needs_reset || gpu_fr < m4.gpu_frames || enc_us < m4.cpu_encode_us)
     {
       m4.render_passes = rp;
       m4.compute_passes = cp;
@@ -179,10 +229,33 @@ char* neostation_dolphin_performance_snapshot(void)
       m4.self_heal_splits = sh;
       m4.next_drawable_us = nd_us;
       m4.next_drawable_calls = nd_n;
+      m4.gpu_offscreen_us = gpu_off_us;
+      m4.gpu_present_us = gpu_pres_us;
+      m4.gpu_frames = gpu_fr;
+      m4.blit_tex_copies = bl_copy;
+      m4.blit_downloads = bl_dl;
+      m4.blit_uploads = bl_ul;
+      m4.compute_dispatches = cs_disp;
+      m4.rp_efb_3d = rp3d;
+      m4.rp_efb_copy = rpefb;
+      m4.rp_utility_other = rputil;
+      m4.rp_present = rppres;
+      m4.dc_fbfetch = dcfbf;
+      m4.dc_alpha_discard = dcdisc;
+      m4.cpu_encode_us = enc_us;
+      m4.cpu_gpu_sync_wait_us = sync_us;
+      m4.cpu_gpu_sync_count = sync_n;
       m4.latched_rp = m4.latched_cp = m4.latched_cm = m4.latched_br = 0;
       m4.latched_sw = m4.latched_rc = m4.latched_dc = 0;
       m4.latched_df = m4.latched_sr = m4.latched_sr_bps = m4.latched_clr = 0;
       m4.latched_sh = m4.latched_nd_us = m4.latched_nd_n = 0;
+      m4.latched_gpu_off_us = m4.latched_gpu_pres_us = m4.latched_gpu_frames = 0;
+      m4.latched_gpu_max_us = 0;
+      m4.latched_blit_copies = m4.latched_blit_downloads = m4.latched_blit_uploads = 0;
+      m4.latched_compute_dispatches = 0;
+      m4.latched_rp_efb_3d = m4.latched_rp_efb_copy = m4.latched_rp_utility_other = 0;
+      m4.latched_rp_present = m4.latched_dc_fbfetch = m4.latched_dc_alpha_discard = 0;
+      m4.latched_cpu_encode_us = m4.latched_cpu_sync_us = m4.latched_cpu_sync_n = 0;
       for (int i = 0; i < 4; ++i)
       {
         m4.gc_tot[i] = gc_tot_now[i];
@@ -195,7 +268,7 @@ char* neostation_dolphin_performance_snapshot(void)
       m4.last_window_ms = timestamp;
       m4.initialized = true;
     }
-    else if (timestamp - m4.last_window_ms >= 450.0)
+    else if (should_latch)
     {
       // Latch on a >=450 ms window so 60 Hz HUD overlay snapshots do not wipe
       // the 500 ms JSONL telemetry deltas.
@@ -213,6 +286,23 @@ char* neostation_dolphin_performance_snapshot(void)
       m4.latched_sh = sh - m4.self_heal_splits;
       m4.latched_nd_us = nd_us - m4.next_drawable_us;
       m4.latched_nd_n = nd_n - m4.next_drawable_calls;
+      m4.latched_gpu_off_us = gpu_off_us - m4.gpu_offscreen_us;
+      m4.latched_gpu_pres_us = gpu_pres_us - m4.gpu_present_us;
+      m4.latched_gpu_frames = gpu_fr - m4.gpu_frames;
+      m4.latched_gpu_max_us = gpu_max_us;
+      m4.latched_blit_copies = bl_copy - m4.blit_tex_copies;
+      m4.latched_blit_downloads = bl_dl - m4.blit_downloads;
+      m4.latched_blit_uploads = bl_ul - m4.blit_uploads;
+      m4.latched_compute_dispatches = cs_disp - m4.compute_dispatches;
+      m4.latched_rp_efb_3d = rp3d - m4.rp_efb_3d;
+      m4.latched_rp_efb_copy = rpefb - m4.rp_efb_copy;
+      m4.latched_rp_utility_other = rputil - m4.rp_utility_other;
+      m4.latched_rp_present = rppres - m4.rp_present;
+      m4.latched_dc_fbfetch = dcfbf - m4.dc_fbfetch;
+      m4.latched_dc_alpha_discard = dcdisc - m4.dc_alpha_discard;
+      m4.latched_cpu_encode_us = enc_us - m4.cpu_encode_us;
+      m4.latched_cpu_sync_us = sync_us - m4.cpu_gpu_sync_wait_us;
+      m4.latched_cpu_sync_n = sync_n - m4.cpu_gpu_sync_count;
       m4.render_passes = rp;
       m4.compute_passes = cp;
       m4.commits = cm;
@@ -227,6 +317,22 @@ char* neostation_dolphin_performance_snapshot(void)
       m4.self_heal_splits = sh;
       m4.next_drawable_us = nd_us;
       m4.next_drawable_calls = nd_n;
+      m4.gpu_offscreen_us = gpu_off_us;
+      m4.gpu_present_us = gpu_pres_us;
+      m4.gpu_frames = gpu_fr;
+      m4.blit_tex_copies = bl_copy;
+      m4.blit_downloads = bl_dl;
+      m4.blit_uploads = bl_ul;
+      m4.compute_dispatches = cs_disp;
+      m4.rp_efb_3d = rp3d;
+      m4.rp_efb_copy = rpefb;
+      m4.rp_utility_other = rputil;
+      m4.rp_present = rppres;
+      m4.dc_fbfetch = dcfbf;
+      m4.dc_alpha_discard = dcdisc;
+      m4.cpu_encode_us = enc_us;
+      m4.cpu_gpu_sync_wait_us = sync_us;
+      m4.cpu_gpu_sync_count = sync_n;
       for (int i = 0; i < 4; ++i)
       {
         m4.latched_gc_tot[i] = gc_tot_now[i] - m4.gc_tot[i];
@@ -252,6 +358,8 @@ char* neostation_dolphin_performance_snapshot(void)
     const uint64_t d_sr_bps = m4.latched_sr_bps;
     const uint64_t d_clr = m4.latched_clr;
     const uint64_t d_sh = m4.latched_sh;
+    const uint64_t d_gpu_fr = m4.latched_gpu_frames;
+    const uint64_t frame_denom = d_gpu_fr > 0 ? d_gpu_fr : m4.latched_nd_n;
     const double nd_ms = m4.latched_nd_n > 0
                              ? (static_cast<double>(m4.latched_nd_us) /
                                 (static_cast<double>(m4.latched_nd_n) * 1000.0))
@@ -260,8 +368,28 @@ char* neostation_dolphin_performance_snapshot(void)
                                     ? (static_cast<double>(d_sr_bps) /
                                        (static_cast<double>(d_sr) * 100.0))
                                     : 0.0;
+    const double gpu_off_ms = d_gpu_fr > 0
+                                  ? (static_cast<double>(m4.latched_gpu_off_us) /
+                                     (static_cast<double>(d_gpu_fr) * 1000.0))
+                                  : 0.0;
+    const double gpu_pres_ms = d_gpu_fr > 0
+                                   ? (static_cast<double>(m4.latched_gpu_pres_us) /
+                                      (static_cast<double>(d_gpu_fr) * 1000.0))
+                                   : 0.0;
+    const double gpu_max_ms = m4.latched_gpu_max_us > 0
+                                  ? (static_cast<double>(m4.latched_gpu_max_us) / 1000.0)
+                                  : 0.0;
     const double gpu_ms =
-        last_gpu_us > 0 ? (static_cast<double>(last_gpu_us) / 1000.0) : -1.0;
+        d_gpu_fr > 0 ? (gpu_off_ms + gpu_pres_ms)
+                     : (last_gpu_us > 0 ? (static_cast<double>(last_gpu_us) / 1000.0) : -1.0);
+    const double cpu_encode_ms = frame_denom > 0
+                                     ? (static_cast<double>(m4.latched_cpu_encode_us) /
+                                        (static_cast<double>(frame_denom) * 1000.0))
+                                     : 0.0;
+    const double cpu_sync_wait_ms = frame_denom > 0
+                                        ? (static_cast<double>(m4.latched_cpu_sync_us) /
+                                           (static_cast<double>(frame_denom) * 1000.0))
+                                        : 0.0;
 
     auto& sys = Core::System::GetInstance();
     const auto& perf = sys.GetPerfMetrics();
@@ -308,7 +436,23 @@ char* neostation_dolphin_performance_snapshot(void)
       @"m4ResidencyCommits": @(d_rc),
       @"m4DrawCalls": @(d_dc),
       @"m4GpuMs": DOLPerformanceNumber(gpu_ms),
+      @"gpuOffscreenMs": DOLPerformanceNumber(gpu_off_ms),
+      @"gpuPresentMs": DOLPerformanceNumber(gpu_pres_ms),
+      @"gpuFrameMaxMs": DOLPerformanceNumber(gpu_max_ms),
       @"m4NextDrawableMs": DOLPerformanceNumber(nd_ms),
+      @"cpuEncodeMs": DOLPerformanceNumber(cpu_encode_ms),
+      @"cpuGpuSyncWaitMs": DOLPerformanceNumber(cpu_sync_wait_ms),
+      @"cpuGpuSyncCount": @(m4.latched_cpu_sync_n),
+      @"m4BlitTexCopies": @(m4.latched_blit_copies),
+      @"m4BlitDownloads": @(m4.latched_blit_downloads),
+      @"m4BlitUploads": @(m4.latched_blit_uploads),
+      @"m4ComputeDispatches": @(m4.latched_compute_dispatches),
+      @"rpEfb3D": @(m4.latched_rp_efb_3d),
+      @"rpEfbCopy": @(m4.latched_rp_efb_copy),
+      @"rpUtilityOther": @(m4.latched_rp_utility_other),
+      @"rpPresent": @(m4.latched_rp_present),
+      @"dcFbfetch": @(m4.latched_dc_fbfetch),
+      @"dcAlphaDiscard": @(m4.latched_dc_alpha_discard),
       @"m4DepthFreePasses": @(d_df),
       @"m4SubRectPasses": @(d_sr),
       @"m4SubRectSavedPct": DOLPerformanceNumber(sr_saved_pct),
