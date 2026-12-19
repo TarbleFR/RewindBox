@@ -358,6 +358,9 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertNotIn('m_current_pass_wrote_depth', patch_src)
         self.assertNotIn('CurrentPassFitsInOriginRect', patch_src)
         self.assertIn('const bool discard_depth = m_discard_depth_on_end;', patch_src)
+        self.assertNotIn('if (!m_suppress_valid_bounds && saved_slot < kMaxEfbSlots)', patch_src)
+        self.assertIn('const bool allow_frame_extent = !m_suppress_valid_bounds || req_r < fb_w || req_b < fb_h;', patch_src)
+        self.assertIn('u32 rec_r = std::max(req_r, old_rt_w);', patch_src)
         netplay = (ROOT / 'packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc').read_text(
             encoding='utf-8')
         self.assertIn('neostation_dolphin_netplay_is_active', netplay)
