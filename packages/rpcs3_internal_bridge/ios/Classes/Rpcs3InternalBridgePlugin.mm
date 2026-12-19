@@ -17,6 +17,7 @@
 #import "RPCS3TouchControls.h"
 #import <neo_touch_layout/NeoTouchLayout.h>
 #import "RPCS3PerformanceOverlay.h"
+#import "RPCS3UnifiedPerformanceHud.h"
 #include "RPCS3OverlayButtonLayout.h"
 #include "RPCS3PerformanceSnapshot.h"
 #include "RPCS3FrameRateHold.h"
@@ -390,7 +391,9 @@ static CGRect RPCS3ToCG(const rpcs3_overlay::Rect& r) { return CGRectMake(r.x, r
   const CGFloat hudW = MIN(264.0, maxHudW);
   const CGFloat hudH = 102.0;
   const CGFloat hudX = MAX(safe.left + 10.0, CGRectGetMaxX(panelRect) - hudW);
-  self.unifiedPerformanceHud.frame = CGRectMake(hudX, panelRect.origin.y, hudW, hudH);
+  const CGFloat maxHudY = MAX(safe.top + 10.0, self.view.bounds.size.height - safe.bottom - 10.0 - hudH);
+  const CGFloat hudY = MIN(panelRect.origin.y, maxHudY);
+  self.unifiedPerformanceHud.frame = CGRectMake(hudX, hudY, hudW, hudH);
 }
 - (void)viewSafeAreaInsetsDidChange {
   [super viewSafeAreaInsetsDidChange];
@@ -1568,36 +1571,13 @@ static void RPCS3Progress(void* context,
                                    processFootprintBytes:processFootprintBytes
                                                timestamp:timestamp];
         owner.performanceOverlay.hidden = YES;
-        const auto swapPoint = NeoSwapMemoryGraph(hostValid ? &host : nullptr, relayGuestPublishedBytes,
-                                                  relayGuestMeasured, processFootprintBytes);
-        RBPerformanceHudSnapshot* hud = [[RBPerformanceHudSnapshot alloc] init];
-        hud.engineName = @"RPCS3";
-        hud.localeIdentifier = owner.uiLocale;
-        const BOOL fpsValid = (metrics.valid_fields & rpcs3_ios_performance_fps) &&
-                              std::isfinite(metrics.frames_per_second) && metrics.frames_per_second >= 0.0;
-        if (fpsValid) hud.fps = metrics.frames_per_second;
-        hud.cpuModeText = @"LLVM";
-        hud.graphicsApiText = @"MVK";
-        if ((metrics.valid_fields & rpcs3_ios_performance_cpu) &&
-            std::isfinite(metrics.cpu_usage_percent) && metrics.cpu_usage_percent >= 0.0) {
-          hud.cpuPercent = metrics.cpu_usage_percent;
-        }
-        if ((metrics.valid_fields & rpcs3_ios_performance_gpu) &&
-            std::isfinite(metrics.gpu_usage_percent) && metrics.gpu_usage_percent >= 0.0) {
-          hud.gpuPercent = metrics.gpu_usage_percent;
-        }
-        if (swapPoint.footprintValid && swapPoint.footprint > 0) {
-          hud.ramMb = (double)swapPoint.footprint / (1024.0 * 1024.0);
-        }
-        if (swapPoint.donatedValid && swapPoint.donated > 0) {
-          const BOOL isEn = [owner.uiLocale.lowercaseString hasPrefix:@"en"];
-          hud.secondarySystemText = [NSString stringWithFormat:@"Swap %.2f %@",
-                                                               NeoSwapDecimalGB(swapPoint.donated),
-                                                               isEn ? @"GB" : @"Go"];
-          hud.highlightSecondarySystem = YES;
-        }
-        hud.thermalState = (NSInteger)NSProcessInfo.processInfo.thermalState;
-        [owner.unifiedPerformanceHud updateWithSnapshot:hud];
+        [owner.unifiedPerformanceHud rb_updateRpcs3Metrics:&metrics
+                                                 hostValid:hostValid
+                                                      host:hostValid ? &host : nullptr
+                                  relayGuestPublishedBytes:relayGuestPublishedBytes
+                                        relayGuestMeasured:relayGuestMeasured
+                                     processFootprintBytes:processFootprintBytes
+                                                    locale:owner.uiLocale];
       });
     });
     dispatch_resume(timer);

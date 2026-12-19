@@ -114,6 +114,9 @@ def achievement_boundary_units(sources):
         units.append(ROOT / 'test/achievement_translation_test_boundary.m')
     if any('<rewind_translation/' in text for text in contents):
         units.append(ROOT / 'test/rewind_translation_test_boundary.m')
+        hud_unit = ROOT / 'packages/rewind_translation/ios/Classes/UI/RBPerformanceHudView.m'
+        if hud_unit.is_file():
+            units.append(hud_unit)
     if any('<retro_achievements_session/' in text for text in contents):
         units.append(ROOT / 'test/retro_achievements_session_test_boundary.m')
     return units

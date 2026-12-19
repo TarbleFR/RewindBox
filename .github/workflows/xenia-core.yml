@@ -191,12 +191,12 @@ jobs:
           APP="$RUNNER_TEMP/xenia_plugin_app"
           flutter create --platforms ios --org com.rewindbox.check --project-name xenia_plugin_app "$APP"
           mkdir -p "$APP/local"
-          cp -R packages/xenia_internal_bridge packages/neo_touch_layout "$APP/local/"
+          cp -R packages/xenia_internal_bridge packages/neo_touch_layout packages/rewind_translation "$APP/local/"
           python3 - "$APP" <<'PY'
           import re, sys
           from pathlib import Path
           app = Path(sys.argv[1])
-          for name in ('xenia_internal_bridge', 'neo_touch_layout'):
+          for name in ('xenia_internal_bridge', 'neo_touch_layout', 'rewind_translation'):
               manifest = app / 'local' / name / 'pubspec.yaml'
               manifest.write_text(re.sub(r'(?m)^resolution: workspace\n', '', manifest.read_text()))
           pubspec = app / 'pubspec.yaml'
@@ -204,7 +204,8 @@ jobs:
           text = text.replace('dependencies:\n  flutter:\n    sdk: flutter\n',
                               'dependencies:\n  flutter:\n    sdk: flutter\n'
                               '  xenia_internal_bridge:\n    path: local/xenia_internal_bridge\n'
-                              '  neo_touch_layout:\n    path: local/neo_touch_layout\n', 1)
+                              '  neo_touch_layout:\n    path: local/neo_touch_layout\n'
+                              '  rewind_translation:\n    path: local/rewind_translation\n', 1)
           assert 'xenia_internal_bridge' in text
           pubspec.write_text(text)
           main = app / 'lib' / 'main.dart'
@@ -227,7 +228,7 @@ jobs:
           # Proof the bridge was compiled and linked into the app, whatever the
           # pod linkage: its Objective-C class names are in the built binaries.
           for class in XeniaInternalBridgePlugin XeniaJitBridgePlugin RBXeniaSessionController \
-                       RBXeniaTouchControlsView RBXeniaJitSession NeoTouchLayoutPlugin; do
+                       RBXeniaTouchControlsView RBXeniaJitSession NeoTouchLayoutPlugin RBPerformanceHudView; do
             grep -rlaq "$class" "$APPDIR" || { echo "::error::$class is not in the built app"; exit 1; }
             echo "$class: linked"
           done

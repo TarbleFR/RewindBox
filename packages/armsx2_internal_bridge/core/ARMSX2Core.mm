@@ -120,7 +120,6 @@ void folder(std::string& slot, const std::string& root, const char* name) {
 void repair_shader_paths();
 void armsx2_suppress_builtin_osd() {
   EmuConfig.GS.OsdPerformancePos = OsdOverlayPos::None;
-  EmuConfig.GS.OsdMessagesPos = OsdOverlayPos::None;
   EmuConfig.GS.OsdShowFPS = false;
   EmuConfig.GS.OsdShowSpeed = false;
   EmuConfig.GS.OsdShowCPU = false;
@@ -298,8 +297,8 @@ void vm_worker() {
       if (stopped()) throw std::runtime_error("ARMSX2 launch cancelled during boot.");
       // Serial and CRC are known from here: a per-game HD texture choice made in
       // the library reaches this game's INI before its first frame (ABI 8).
-      apply_texture_boot_preference();
       armsx2_suppress_builtin_osd();
+      apply_texture_boot_preference();
       VMManager::SetState(VMState::Running);
       if (VMManager::GetState()!=VMState::Running) throw std::runtime_error("ARMSX2 did not enter Running.");
       { std::lock_guard lock(r.mutex); r.phase=Phase::Running; }
@@ -736,10 +735,13 @@ int get_stats(NeoARMSX2Stats* out) {
   if (!out || out->size < sizeof(NeoARMSX2Stats) || !has_running_game()) return 0;
   std::memset(out, 0, sizeof(NeoARMSX2Stats));
   out->size = sizeof(NeoARMSX2Stats);
-  out->fps = PerformanceMetrics::GetFPS();
-  out->vps = PerformanceMetrics::GetAvgVPS();
-  out->speed_pct = PerformanceMetrics::GetSpeed();
-  out->frame_ms = PerformanceMetrics::GetAverageFrameTime();
+  auto finite_or = [](float v, float fallback) -> float {
+    return std::isfinite(v) ? v : fallback;
+  };
+  out->fps = finite_or(PerformanceMetrics::GetFPS(), -1.0f);
+  out->vps = finite_or(PerformanceMetrics::GetAvgVPS(), -1.0f);
+  out->speed_pct = finite_or(PerformanceMetrics::GetSpeed(), -1.0f);
+  out->frame_ms = finite_or(PerformanceMetrics::GetAverageFrameTime(), -1.0f);
   const auto& hist = PerformanceMetrics::GetFrameTimeHistory();
   std::vector<float> samples;
   samples.reserve(PerformanceMetrics::NUM_FRAME_TIME_SAMPLES);
@@ -759,12 +761,12 @@ int get_stats(NeoARMSX2Stats* out) {
   const bool timer_ok = has_win ? win.has_gpu_timer : PerformanceMetrics::HasGPUTimer();
   out->gpu_timer_ok = timer_ok ? 1u : 0u;
   if (timer_ok) {
-    out->gpu_ms = has_win ? win.gpu_ms : PerformanceMetrics::GetGPUAverageTime();
+    out->gpu_ms = finite_or(has_win ? win.gpu_ms : PerformanceMetrics::GetGPUAverageTime(), -1.0f);
   } else {
     out->gpu_ms = -1.0f;
   }
-  out->gs_ms = has_win ? win.gs_ms : PerformanceMetrics::GetGSThreadAverageTime();
-  out->ee_ms = has_win ? win.ee_ms : static_cast<float>(PerformanceMetrics::GetCPUThreadAverageTime());
+  out->gs_ms = finite_or(has_win ? win.gs_ms : PerformanceMetrics::GetGSThreadAverageTime(), -1.0f);
+  out->ee_ms = finite_or(has_win ? win.ee_ms : static_cast<float>(PerformanceMetrics::GetCPUThreadAverageTime()), -1.0f);
   out->upscale_multiplier = EmuConfig.GS.UpscaleMultiplier > 0.0f ? EmuConfig.GS.UpscaleMultiplier : 1.0f;
   const RenderAPI api_kind = GSGetCurrentRenderAPI();
   if (api_kind == RenderAPI::Metal) out->renderer = NEO_ARMSX2_RENDERER_METAL;

@@ -606,12 +606,19 @@ final class MeloNXMetalSessionViewController: UIViewController {
         let procCount = max(1, ProcessInfo.processInfo.processorCount)
         let localeId = MeloNXStrings.canonical(MeloNXStrings.locale)
         let preferMetal = (settings["graphicsBackend"] as? String)?.lowercased() == "metal"
-        let resScale = (settings["resolutionScale"] as? NSNumber)?.doubleValue
-            ?? (settings["resScale"] as? NSNumber)?.doubleValue
-        let resBadge: String? = resScale.flatMap { val in
-            guard val.isFinite && val > 0 else { return nil }
-            if abs(val.rounded() - val) < 0.01 { return "\(Int(val.rounded()))×" }
-            return String(format: "%.2g×", val)
+        let parseScale: ([String: Any]) -> String? = { cfg in
+            let raw = cfg["resolutionScale"] ?? cfg["resScale"]
+            let val: Double?
+            if let num = raw as? NSNumber {
+                val = num.doubleValue
+            } else if let str = raw as? String {
+                val = Double(str)
+            } else {
+                val = nil
+            }
+            guard let s = val, s.isFinite && s > 0 else { return nil }
+            if abs(s.rounded() - s) < 0.01 { return "\(Int(s.rounded()))×" }
+            return String(format: "%.2g×", s)
         }
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
         timer.schedule(deadline: .now(), repeating: .milliseconds(500), leeway: .milliseconds(100))
@@ -626,7 +633,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
                 let snap = RBPerformanceHudSnapshot()
                 snap.engineName = "MeloNX"
                 snap.localeIdentifier = localeId
-                snap.resolutionText = resBadge
+                snap.resolutionText = parseScale(self.settings)
                 snap.cpuModeText = "JIT"
                 let mvk = sampleRuntime?.moltenVk == 1
                 snap.graphicsApiText = preferMetal ? "MTL" : (mvk ? "MVK" : "VK")

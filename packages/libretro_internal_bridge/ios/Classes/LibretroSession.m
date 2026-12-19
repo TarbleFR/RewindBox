@@ -709,9 +709,13 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
     } else {
       snap.cpuModeText = @"JIT";
     }
-  } else if (jitEngine.length > 0 && ![jitLower isEqualToString:@"interpreter"] && ![jitLower isEqualToString:@"off"]) {
-    snap.cpuModeText = ([jitLower containsString:@"cir"] || [jitLower containsString:@"cached"]) ? @"CIR" : @"JIT";
-  } else if (_host.jitCapable && jitEngine.length == 0 && _configuration.jitExpected) {
+  } else if ([jitLower containsString:@"cir"] || [jitLower containsString:@"cached"]) {
+    snap.cpuModeText = @"CIR";
+  } else if ([jitLower containsString:@"ir_interp"] || [jitLower isEqualToString:@"ir"]) {
+    snap.cpuModeText = @"IR";
+  } else if (jitEngine.length > 0) {
+    snap.cpuModeText = @"INT";
+  } else if (_host.jitCapable && _configuration.jitExpected) {
     snap.cpuModeText = @"JIT";
   } else {
     snap.cpuModeText = @"INT";

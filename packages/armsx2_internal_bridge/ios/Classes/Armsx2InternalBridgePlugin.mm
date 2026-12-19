@@ -528,25 +528,29 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
   const double nowCpu = [RBPerformanceHudView processCpuSeconds];
   const NSTimeInterval nowWall = NSProcessInfo.processInfo.systemUptime;
   if (self.lastCpuWallTime > 0 && nowWall > self.lastCpuWallTime && nowCpu >= self.lastCpuSeconds) {
-    snap.cpuPercent = ((nowCpu - self.lastCpuSeconds) / (nowWall - self.lastCpuWallTime)) * 100.0;
+    const NSUInteger cores = MAX((NSUInteger)1, NSProcessInfo.processInfo.activeProcessorCount);
+    const double pct = ((nowCpu - self.lastCpuSeconds) / ((nowWall - self.lastCpuWallTime) * (double)cores)) * 100.0;
+    if (std::isfinite(pct) && pct >= 0.0) {
+      snap.cpuPercent = MIN(pct, 100.0);
+    }
   }
   self.lastCpuSeconds = nowCpu;
   self.lastCpuWallTime = nowWall;
 
-  const float scaleVal = (hasStats && stats.upscale_multiplier > 0.0f)
+  const float scaleVal = (hasStats && std::isfinite(stats.upscale_multiplier) && stats.upscale_multiplier > 0.0f)
       ? stats.upscale_multiplier
       : (self.upscaleMultiplier > 0.0f ? self.upscaleMultiplier : 1.0f);
   snap.resolutionText = [NSString stringWithFormat:@"%g×", round((double)scaleVal * 100.0) / 100.0];
   if (hasStats) {
-    snap.fps = stats.fps >= 0.0f ? (double)stats.fps : -1.0;
-    snap.speedPercent = stats.speed_pct > 0.0f ? (double)stats.speed_pct : -1.0;
+    snap.fps = (std::isfinite(stats.fps) && stats.fps >= 0.0f) ? (double)stats.fps : -1.0;
+    snap.speedPercent = (std::isfinite(stats.speed_pct) && stats.speed_pct > 0.0f) ? (double)stats.speed_pct : -1.0;
     snap.cpuModeText = stats.jit_active ? @"JIT" : @"INT";
     snap.graphicsApiText = (stats.renderer == NEO_ARMSX2_RENDERER_METAL) ? @"MTL"
         : (stats.renderer == NEO_ARMSX2_RENDERER_VULKAN ? @"MVK"
         : (stats.renderer == NEO_ARMSX2_RENDERER_SOFTWARE ? @"SW" : @"MTL"));
-    snap.gpuMs = (stats.gpu_timer_ok && stats.gpu_ms >= 0.0f) ? (double)stats.gpu_ms : -1.0;
-    snap.frameMs = stats.frame_ms > 0.0f ? (double)stats.frame_ms : -1.0;
-    snap.p99Ms = stats.p99_ms > 0.0f ? (double)stats.p99_ms : -1.0;
+    snap.gpuMs = (stats.gpu_timer_ok && std::isfinite(stats.gpu_ms) && stats.gpu_ms >= 0.0f) ? (double)stats.gpu_ms : -1.0;
+    snap.frameMs = (std::isfinite(stats.frame_ms) && stats.frame_ms > 0.0f) ? (double)stats.frame_ms : -1.0;
+    snap.p99Ms = (std::isfinite(stats.p99_ms) && stats.p99_ms > 0.0f) ? (double)stats.p99_ms : -1.0;
   } else {
     snap.fps = -1.0;
     snap.cpuModeText = @"JIT";

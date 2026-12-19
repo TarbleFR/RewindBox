@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CLASSES = ROOT / 'packages/rpcs3_internal_bridge/ios/Classes'
 # Rpcs3DocumentPickerPlugin.mm (11 November 2026): the PS3 file and folder picker, changed without a compiler at hand
 # (a pick whose sheet was dismissed is answered instead of blocking every later pick).
-SOURCES = ('Rpcs3InternalBridgePlugin.mm', 'Rpcs3SessionMenu.mm', 'Rpcs3DocumentPickerPlugin.mm')
+SOURCES = ('Rpcs3InternalBridgePlugin.mm', 'RPCS3UnifiedPerformanceHud.mm', 'Rpcs3SessionMenu.mm', 'Rpcs3DocumentPickerPlugin.mm')
 IMPORT = re.compile(r'^\s*#\s*(?:import|include)\s*<([A-Za-z0-9_]+)/[^>]+>', re.M)
 
 

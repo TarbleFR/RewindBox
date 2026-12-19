@@ -9,6 +9,7 @@
 
 - (void)testDefaultsAndResetDoNotInventMetrics {
     RBPerformanceHudView *hud = [[RBPerformanceHudView alloc] initWithFrame:CGRectMake(0, 0, 246, 102)];
+    hud.localeIdentifier = @"fr";
     hud.engineName = @"TestCore";
     [hud layoutIfNeeded];
     XCTAssertEqual(hud.sampleCount, (NSUInteger)0);
@@ -16,6 +17,10 @@
     XCTAssertTrue([hud.accessibilityValue containsString:@"TestCore · démarrage…"]);
     XCTAssertTrue([hud.accessibilityValue containsString:@"GPU — ms · p99 — ms"]);
     XCTAssertGreaterThan([RBPerformanceHudView processFootprintMB], 0.0);
+    XCTAssertGreaterThanOrEqual([RBPerformanceHudView processCpuSeconds], 0.0);
+
+    hud.localeIdentifier = @"en_US";
+    XCTAssertTrue([hud.accessibilityValue containsString:@"TestCore · starting…"]);
 }
 
 - (void)testUpdatesLabelsRecordsCurveAndRenders {
@@ -37,6 +42,21 @@
     XCTAssertTrue([hud.accessibilityValue containsString:@"GPU 1.8 ms · p99 16.9 ms"]);
     XCTAssertTrue([hud.accessibilityValue containsString:@"RAM 1.50 Go"]);
     XCTAssertTrue([hud.accessibilityValue containsString:@"Therm: Modéré"]);
+
+    RBPerformanceHudSnapshot *enSnap = [[RBPerformanceHudSnapshot alloc] init];
+    enSnap.fps = 30.0;
+    enSnap.presentedFps = 60.0;
+    enSnap.cpuPercent = 42.0;
+    enSnap.frameMs = 16.4;
+    enSnap.ramMb = 2048.0;
+    enSnap.secondarySystemText = @"Swap 0.50 GB";
+    enSnap.highlightSecondarySystem = YES;
+    enSnap.thermalState = 1;
+    enSnap.localeIdentifier = @"en";
+    [hud updateWithSnapshot:enSnap];
+    XCTAssertTrue([hud.accessibilityValue containsString:@"30.0→60 FPS"]);
+    XCTAssertTrue([hud.accessibilityValue containsString:@"CPU 42%"]);
+    XCTAssertTrue([hud.accessibilityValue containsString:@"RAM 2.00 GB · Swap 0.50 GB · Therm: Fair"]);
 
     for (NSUInteger i = 0; i < 80; ++i) {
         [hud recordFrameTimeMs:(i == 79 ? 32.0 : 16.6)];

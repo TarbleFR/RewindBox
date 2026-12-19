@@ -121,6 +121,14 @@ static const NSUInteger RBPerfHudFrameTimeCapacity = 120u;
     [self setNeedsDisplay];
 }
 
+static NSString *RBPerfHudResolveLocale(NSString * _Nullable explicitLocale,
+                                        NSString * _Nullable fallbackLocale) {
+    if (explicitLocale.length > 0) return explicitLocale;
+    if (fallbackLocale.length > 0) return fallbackLocale;
+    NSString *preferred = NSLocale.preferredLanguages.firstObject;
+    return preferred.length > 0 ? preferred : @"fr";
+}
+
 - (void)setEngineName:(NSString *)engineName {
     _engineName = [engineName copy];
     if (_sampleCount == 0 && _lastFps <= 0.0) {
@@ -128,9 +136,18 @@ static const NSUInteger RBPerfHudFrameTimeCapacity = 120u;
     }
 }
 
+- (void)setLocaleIdentifier:(NSString *)localeIdentifier {
+    _localeIdentifier = [localeIdentifier copy];
+    if (_sampleCount == 0 && _lastFps <= 0.0) {
+        [self updateStartupPlaceholders];
+    }
+}
+
 - (void)updateStartupPlaceholders {
     NSString *title = _engineName.length > 0 ? _engineName : @"RewindBox";
-    _primaryLabel.text = [NSString stringWithFormat:@"%@ · démarrage…", title];
+    NSString *localeId = RBPerfHudResolveLocale(self.localeIdentifier, nil);
+    const BOOL isEnglish = [localeId.lowercaseString hasPrefix:@"en"];
+    _primaryLabel.text = [NSString stringWithFormat:@"%@ · %@", title, isEnglish ? @"starting…" : @"démarrage…"];
     _primaryLabel.textColor = [UIColor colorWithWhite:0.90 alpha:1.0];
     _timingLabel.text = @"GPU — ms · p99 — ms";
     _systemLabel.attributedText =
@@ -282,7 +299,7 @@ static const NSUInteger RBPerfHudFrameTimeCapacity = 120u;
         _timingLabel.text = [timingParts componentsJoinedByString:@" · "];
     }
 
-    NSString *localeId = snapshot.localeIdentifier ?: self.localeIdentifier;
+    NSString *localeId = RBPerfHudResolveLocale(snapshot.localeIdentifier, self.localeIdentifier);
     const BOOL isEnglish = [localeId.lowercaseString hasPrefix:@"en"];
     const double ramMb = (isfinite(snapshot.ramMb) && snapshot.ramMb > 0.0)
                              ? snapshot.ramMb
@@ -450,10 +467,10 @@ static const NSUInteger RBPerfHudFrameTimeCapacity = 120u;
         total += (double)threadInfo.user_time.seconds + (double)threadInfo.user_time.microseconds / 1e6;
         total += (double)threadInfo.system_time.seconds + (double)threadInfo.system_time.microseconds / 1e6;
     }
-    task_basic_info_data_t basicInfo;
+    mach_task_basic_info_data_t basicInfo;
     memset(&basicInfo, 0, sizeof(basicInfo));
-    count = TASK_BASIC_INFO_COUNT;
-    if (task_info(mach_task_self(), TASK_BASIC_INFO, (task_info_t)&basicInfo, &count) == KERN_SUCCESS) {
+    count = MACH_TASK_BASIC_INFO_COUNT;
+    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&basicInfo, &count) == KERN_SUCCESS) {
         total += (double)basicInfo.user_time.seconds + (double)basicInfo.user_time.microseconds / 1e6;
         total += (double)basicInfo.system_time.seconds + (double)basicInfo.system_time.microseconds / 1e6;
     }
@@ -461,7 +478,7 @@ static const NSUInteger RBPerfHudFrameTimeCapacity = 120u;
 }
 
 + (NSString *)thermalDisplayNameForState:(NSInteger)state localeIdentifier:(nullable NSString *)localeIdentifier {
-    NSString *code = localeIdentifier.lowercaseString ?: @"";
+    NSString *code = RBPerfHudResolveLocale(localeIdentifier, nil).lowercaseString;
     if ([code hasPrefix:@"en"]) {
         NSArray<NSString *> *en = @[ @"Nominal", @"Fair", @"Hot", @"Critical" ];
         return en[MAX(0, MIN(3, (int)state))];

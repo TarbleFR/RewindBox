@@ -335,6 +335,13 @@ static UIView *_Nullable S2ArmFindMetalSubview(UIView *view) {
 #endif
 }
 
+- (void)dealloc {
+#if RB_S2ARM_HAS_TRANSLATION
+  [_perfTimer invalidate];
+#endif
+  [_timer invalidate];
+}
+
 - (void)detach {
 #if RB_S2ARM_HAS_TRANSLATION
   [self.perfTimer invalidate];
@@ -414,6 +421,19 @@ static UIView *FindView(UIView *view, NSString *identifier) {
 }
 
 #if RB_S2ARM_HAS_TRANSLATION
+static double S2ArmJsonDouble(NSDictionary<NSString *, id> *dict, NSString *key, double fallback) {
+  id val = dict[key];
+  if (![val isKindOfClass:NSNumber.class]) return fallback;
+  const double d = [val doubleValue];
+  return isfinite(d) ? d : fallback;
+}
+
+static BOOL S2ArmJsonBool(NSDictionary<NSString *, id> *dict, NSString *key, BOOL fallback) {
+  id val = dict[key];
+  if (![val isKindOfClass:NSNumber.class]) return fallback;
+  return [val boolValue];
+}
+
 - (void)refreshPerformanceHud {
   if (!self.perfHudView || self.perfHudView.hidden || self.stopping) return;
   if (!self.perfStatsLookedUp) {
@@ -436,26 +456,30 @@ static UIView *FindView(UIView *view, NSString *identifier) {
   const double nowCpu = [RBPerformanceHudView processCpuSeconds];
   const NSTimeInterval nowWall = NSProcessInfo.processInfo.systemUptime;
   if (self.lastCpuWallTime > 0 && nowWall > self.lastCpuWallTime && nowCpu >= self.lastCpuSeconds) {
-    snap.cpuPercent = ((nowCpu - self.lastCpuSeconds) / (nowWall - self.lastCpuWallTime)) * 100.0;
+    const NSUInteger cores = MAX((NSUInteger)1, NSProcessInfo.processInfo.activeProcessorCount);
+    const double pct = ((nowCpu - self.lastCpuSeconds) / ((nowWall - self.lastCpuWallTime) * (double)cores)) * 100.0;
+    if (isfinite(pct) && pct >= 0.0) {
+      snap.cpuPercent = MIN(pct, 100.0);
+    }
   }
   self.lastCpuSeconds = nowCpu;
   self.lastCpuWallTime = nowWall;
 
   if (stats) {
-    const double nativeFps = [stats[@"native_fps"] doubleValue];
-    const double targetFps = [stats[@"target_fps"] doubleValue];
-    const BOOL fgActive = [stats[@"fg_active"] boolValue];
-    const double scale = [stats[@"scale"] doubleValue];
+    const double nativeFps = S2ArmJsonDouble(stats, @"native_fps", -1.0);
+    const double targetFps = S2ArmJsonDouble(stats, @"target_fps", 60.0);
+    const BOOL fgActive = S2ArmJsonBool(stats, @"fg_active", NO);
+    const double scale = S2ArmJsonDouble(stats, @"scale", 1.0);
     snap.fps = nativeFps;
-    snap.presentedFps = fgActive ? [stats[@"presented_fps"] doubleValue] : 0.0;
+    snap.presentedFps = fgActive ? S2ArmJsonDouble(stats, @"presented_fps", 0.0) : 0.0;
     snap.speedPercent = (targetFps > 0.0 && nativeFps >= 0.0) ? (nativeFps / targetFps) * 100.0 : -1.0;
     snap.resolutionText = scale > 0.0 ? [NSString stringWithFormat:@"%g×", round(scale * 100.0) / 100.0] : nil;
     id cpuMode = stats[@"cpu_mode"];
     snap.cpuModeText = [cpuMode isKindOfClass:NSString.class] && [cpuMode length] ? cpuMode : @"JIT";
-    snap.graphicsApiText = [stats[@"metal4"] boolValue] ? @"M4" : @"M3";
-    snap.gpuMs = [stats[@"gpu_ms"] doubleValue];
-    snap.frameMs = [stats[@"frame_ms"] doubleValue];
-    snap.p99Ms = [stats[@"p99_ms"] doubleValue];
+    snap.graphicsApiText = S2ArmJsonBool(stats, @"metal4", YES) ? @"M4" : @"M3";
+    snap.gpuMs = S2ArmJsonDouble(stats, @"gpu_ms", -1.0);
+    snap.frameMs = S2ArmJsonDouble(stats, @"frame_ms", -1.0);
+    snap.p99Ms = S2ArmJsonDouble(stats, @"p99_ms", -1.0);
   } else {
     snap.fps = -1.0;
     snap.cpuModeText = @"JIT";

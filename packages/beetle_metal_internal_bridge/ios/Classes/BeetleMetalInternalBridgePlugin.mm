@@ -1610,6 +1610,8 @@ static const int kBeetleMetalStateSlots = 5;
     _perfOverlay.hidden = (cfg.show_hud == 0);
     if (cfg.show_hud != 0) {
         [self refreshHud];
+    } else {
+        [_perfOverlay reset];
     }
     if (self.api && self.instance) {
         self.api->update_graphics_config(self.instance, &cfg);
@@ -2137,8 +2139,9 @@ static const int kBeetleMetalStateSlots = 5;
     snap.resolutionText = resLabel;
     snap.cpuModeText = m.jit_active ? @"JIT" : @"INT";
     snap.graphicsApiText = (m.renderer_mode != 0) ? @"SW" : (isM4 ? @"M4" : @"M3");
-    snap.gpuMs = m.gpu_ms;
-    snap.p99Ms = m.frametime_p99_ms;
+    snap.gpuMs = (std::isfinite(m.gpu_ms) && m.gpu_ms > 0.0f) ? (double)m.gpu_ms : -1.0;
+    snap.frameMs = (std::isfinite(m.cpu_ms) && m.cpu_ms > 0.0f) ? (double)m.cpu_ms : -1.0;
+    snap.p99Ms = (std::isfinite(m.frametime_p99_ms) && m.frametime_p99_ms > 0.0f) ? (double)m.frametime_p99_ms : -1.0;
     snap.ramMb = m.resident_memory_mb;
     snap.thermalState = std::clamp<int32_t>(m.thermal_state, 0, 3);
     snap.localeIdentifier = [self translationLocale];
