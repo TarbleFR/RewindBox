@@ -2533,8 +2533,8 @@ def source_contract():
     pins = pins_check(manifest)
     inputs = retained_inputs_unchanged(manifest, repo, worktree_listing, read_worktree)
     recipient = recipient_check(manifest)
-    require(json.loads((ROOT / 'build-utils/armsx2/source.json').read_bytes())['abi_version'] in (9, 10),
-            'The ARMSX2 Core needs the launch-policy ABI9 or ABI10')
+    require(json.loads((ROOT / 'build-utils/armsx2/source.json').read_bytes())['abi_version'] in (9, 10, 11),
+            'The ARMSX2 Core needs the launch-policy ABI9, ABI10 or ABI11')
     from helper_initialization import verify as verify_helper
     from collect_build_source_evidence import repository_inputs
     verify_helper()
