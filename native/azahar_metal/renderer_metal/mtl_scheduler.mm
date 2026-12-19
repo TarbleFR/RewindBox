@@ -709,10 +709,16 @@ void Scheduler::LimitFramesInFlight(u32 max_in_flight) {
         if (target > 0 && !master_semaphore->IsFree(target)) {
             master_semaphore->Wait(target);
         }
-        if (instance.IsMetal4Active()) {
-            const u64 ptarget = present_frame_ticks[target_slot];
-            if (ptarget > 0 && !IsPresentFree(ptarget)) {
-                WaitPresent4(ptarget);
+        if (instance.IsMetal4Active() && target == last_submitted_tick) {
+            const u32 present_clamped =
+                std::min<u32>(clamped + 1u, static_cast<u32>(present_frame_ticks.size() - 1u));
+            if (frame_tick_count > present_clamped) {
+                const u32 pslot =
+                    (frame_tick_count - 1u - present_clamped) % present_frame_ticks.size();
+                const u64 ptarget = present_frame_ticks[pslot];
+                if (ptarget > 0 && !IsPresentFree(ptarget)) {
+                    WaitPresent4(ptarget);
+                }
             }
         }
     }
