@@ -41,11 +41,16 @@
 #include "DesmumeMetalCoreABI.h"
 #include "audio/core_audio_sink.h"
 #include "presentation/mtl_presentation.h"
-#include "rhi_metal/metal_render_3d.h"
 #include "rhi_metal/mtl4_context.h"
 
-// DeSmuME C++ core headers
+// DeSmuME C++ core headers (use OBJ_C / desmume_BOOL so DeSmuME's int BOOL
+// matches libdesmume_core.a without clashing with Apple objc.h bool BOOL).
 #include <libretro.h>
+#ifndef OBJ_C
+#define OBJ_C
+#endif
+#include "rhi_metal/metal_render_3d.h"
+#define BOOL desmume_BOOL
 #include "GPU.h"
 #include "MMU.h"
 #include "NDSSystem.h"
@@ -67,6 +72,7 @@
 #ifdef REWINDBOX_PERF
 #include "utils/rb_perf.h"
 #endif
+#undef BOOL
 
 #ifndef NEO_DESMUME_METAL_SOURCE_REVISION
 #define NEO_DESMUME_METAL_SOURCE_REVISION "95b4d798731caa809125b6c3c11d17cc332ff6ef"

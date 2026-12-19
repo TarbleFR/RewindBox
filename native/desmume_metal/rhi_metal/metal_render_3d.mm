@@ -6,11 +6,13 @@
 
 #import "metal_render_3d.h"
 
+#define BOOL desmume_BOOL
 #include "GPU.h"
 #include "MMU.h"
 #include "NDSSystem.h"
 #include "gfx3d.h"
 #include "texcache.h"
+#undef BOOL
 
 #include <algorithm>
 #include <atomic>
@@ -303,7 +305,8 @@ public:
 
         for (size_t i = 0; i < _clippedPolyCount; ++i) {
             const CPoly& cpoly = _clippedPolyList[i];
-            if (!cpoly.poly || cpoly.type < 3 || cpoly.type > MAX_CLIPPED_VERTS) continue;
+            const int vCount = static_cast<int>(cpoly.type);
+            if (!cpoly.poly || vCount < 3 || vCount > MAX_CLIPPED_VERTS) continue;
             const POLY& poly = *cpoly.poly;
             const uint8_t cullMode = poly.attribute.SurfaceCullingMode;
             if (cullMode == 0) continue; // Cull front & back

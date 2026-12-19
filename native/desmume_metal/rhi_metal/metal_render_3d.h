@@ -7,8 +7,13 @@
 #ifndef DESMUME_METAL_RENDER_3D_H
 #define DESMUME_METAL_RENDER_3D_H
 
-#include "render3D.h"
 #include "rhi_metal/mtl4_context.h"
+
+#ifndef OBJ_C
+#define OBJ_C
+#endif
+#include "render3D.h"
+#undef BOOL
 
 namespace DesmumeMetal {
 
