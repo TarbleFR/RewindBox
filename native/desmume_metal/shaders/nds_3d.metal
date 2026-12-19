@@ -234,31 +234,26 @@ kernel void nds3d_post_edgemark_fog(
         bool mark = false;
         uint markId = id0;
 
-        auto checkNeighbor = [&](int dx, int dy) {
-            if (mark) return;
-            const int nx = int(gid.x) + dx;
-            const int ny = int(gid.y) + dy;
+        constexpr int2 kOffsets[4] = { int2(1, 0), int2(0, 1), int2(-1, 0), int2(0, -1) };
+        for (int k = 0; k < 4 && !mark; ++k) {
+            const int nx = int(gid.x) + kOffsets[k].x;
+            const int ny = int(gid.y) + kOffsets[k].y;
             if (nx < 0 || ny < 0 || nx >= int(u.fbWidth) || ny >= int(u.fbHeight)) {
                 if (clearEdge) {
                     mark = true;
                     markId = id0;
                 }
-                return;
+                continue;
             }
             const float4 ni = inPolyInfo.read(uint2(nx, ny));
-            if (ni.g >= 0.5f) return; // wireframe neighbor
+            if (ni.g >= 0.5f) continue; // wireframe neighbor
             const uint nid = uint(ni.r * 63.0f + 0.5f);
             const float nd = inDepth.read(uint2(nx, ny)).r;
             if (id0 != nid && d0 >= nd) {
                 mark = true;
                 markId = nid;
             }
-        };
-
-        checkNeighbor( 1,  0);
-        checkNeighbor( 0,  1);
-        checkNeighbor(-1,  0);
-        checkNeighbor( 0, -1);
+        }
 
         if (mark) {
             const float4 ec = u.edgeColor[(markId >> 3u) & 7u];

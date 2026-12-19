@@ -920,8 +920,11 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         for (GCController* ctrl in [_savedExtendedHandlers.keyEnumerator allObjects]) {
             id saved = [_savedExtendedHandlers objectForKey:ctrl];
             if (ctrl.extendedGamepad) {
-                ctrl.extendedGamepad.valueChangedHandler =
-                    (saved && saved != [NSNull null]) ? (GCExtendedGamepadValueChangedHandler)saved : nil;
+                if (saved && saved != [NSNull null]) {
+                    ctrl.extendedGamepad.valueChangedHandler = (GCExtendedGamepadValueChangedHandler)saved;
+                } else {
+                    ctrl.extendedGamepad.valueChangedHandler = nil;
+                }
             }
         }
         [_savedExtendedHandlers removeAllObjects];
@@ -1173,6 +1176,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         char err[256] = {0};
         const int rc = saving ? self->_api->save_state(path.UTF8String, err, sizeof(err))
                               : self->_api->load_state(path.UTF8String, err, sizeof(err));
+        NSString* errMsg = err[0] ? [NSString stringWithUTF8String:err] : @"Opération impossible";
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong __typeof__(weakSelf) s = weakSelf;
             if (!s) return;
@@ -1181,8 +1185,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
                 [s closeQuickMenuAndResume];
                 [s showToast:(saving ? @"État sauvegardé" : @"État chargé") isError:NO];
             } else {
-                NSString* msg = err[0] ? [NSString stringWithUTF8String:err] : @"Opération impossible";
-                [s showToast:msg isError:YES];
+                [s showToast:errMsg isError:YES];
             }
         });
     });
@@ -1559,15 +1562,15 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 static NeoDesmumeMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     NeoDesmumeMetalGraphicsConfig c{};
     c.structSize = sizeof(c);
-    auto u32 = ^(NSString* k, uint32_t def) -> uint32_t {
+    auto u32 = [&](NSString* k, uint32_t def) -> uint32_t {
         id v = dict[k];
         return [v respondsToSelector:@selector(unsignedIntValue)] ? [v unsignedIntValue] : def;
     };
-    auto f32 = ^(NSString* k, float def) -> float {
+    auto f32 = [&](NSString* k, float def) -> float {
         id v = dict[k];
         return [v respondsToSelector:@selector(floatValue)] ? [v floatValue] : def;
     };
-    auto b32 = ^(NSString* k, uint32_t def) -> uint32_t {
+    auto b32 = [&](NSString* k, uint32_t def) -> uint32_t {
         id v = dict[k];
         return [v respondsToSelector:@selector(boolValue)] ? ([v boolValue] ? 1u : 0u) : def;
     };
