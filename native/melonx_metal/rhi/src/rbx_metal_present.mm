@@ -417,7 +417,7 @@ rbx_metal_status_t rbx_metal_present(
             rbx_metal::EndActiveEncodersLocked(ctx);
             rbx_metal::DiscardActiveMetal4CmdsLocked(ctx);
             ctx->activeCmd = nil;
-            ctx->activeCmdTextures.clear();
+            rbx_metal::ClearActiveCmdTexturesLocked(ctx);
             return RBX_METAL_ERR_LAYER;
         }
 
@@ -524,7 +524,7 @@ rbx_metal_status_t rbx_metal_present(
             rbx_metal::EndActiveEncodersLocked(ctx);
             rbx_metal::DiscardActiveMetal4CmdsLocked(ctx);
             ctx->activeCmd = nil;
-            ctx->activeCmdTextures.clear();
+            rbx_metal::ClearActiveCmdTexturesLocked(ctx);
             return RBX_METAL_ERR_LAYER;
         }
 
@@ -590,7 +590,7 @@ rbx_metal_status_t rbx_metal_present(
                 rbx_metal::EndActiveEncodersLocked(ctx);
                 rbx_metal::DiscardActiveMetal4CmdsLocked(ctx);
                 ctx->activeCmd = nil;
-                ctx->activeCmdTextures.clear();
+                rbx_metal::ClearActiveCmdTexturesLocked(ctx);
                 return RBX_METAL_ERR_LAYER;
             }
             MTLPixelFormat drawFmt = [drawable.texture pixelFormat];
@@ -644,7 +644,7 @@ rbx_metal_status_t rbx_metal_present(
             if (ctx->activeCmd) {
                 cmd = ctx->activeCmd;
                 ctx->activeCmd = nil;
-                ctx->activeCmdTextures.clear();
+                rbx_metal::ClearActiveCmdTexturesLocked(ctx);
                 ctx->lastPreloadCmd = nil;
                 ctx->lastPreloadCmdTag = 0ull;
             } else if (ctx->queue) {

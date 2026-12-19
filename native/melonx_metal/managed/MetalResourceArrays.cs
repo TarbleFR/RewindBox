@@ -144,6 +144,7 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
                 _textureHandles[index + i] = GetTextureNativeHandle(tex);
                 if (tex != null)
                 {
+                    if (tex is MetalTexture mt) mt.AsyncState.MarkInBindlessArray();
                     if (tex is MetalTextureBuffer) _hasTextureBufferElements = true;
                     else _hasNonBufferElements = true;
                     if (index + i + 1 > _maxPopulatedEnd)
@@ -443,6 +444,7 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
                 _imageHandles[index + i] = GetImageNativeHandle(tex);
                 if (tex != null)
                 {
+                    if (tex is MetalTexture mt) mt.AsyncState.MarkInBindlessArray();
                     if (tex is MetalTextureBuffer) _hasTextureBufferElements = true;
                     else _hasNonBufferElements = true;
                     if (index + i + 1 > _maxPopulatedEnd)

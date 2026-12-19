@@ -450,7 +450,10 @@ internal sealed class MetalRenderer : IRenderer
                 fmt,
                 usage,
                 storage,
-                allowHeapSuballoc: info.Levels == 1 && info.Width <= 1024 && info.Height <= 1024,
+                // Allow MTLHeap suballocation for mipmapped ASTC/compressed textures <= 1024x1024
+                // (capped natively at 512 KiB in 2 MiB heaps) and single-mip small textures <= 512x512.
+                allowHeapSuballoc: (MetalFormatTable.IsCompressed(fmt) && info.Width <= 1024 && info.Height <= 1024 && info.Samples <= 1) ||
+                                   (info.Levels == 1 && info.Width <= 512 && info.Height <= 512 && info.Samples <= 1),
                 out ulong texHandle,
                 out RbxMetalStorage effectiveStorage))
         {
@@ -578,7 +581,7 @@ internal sealed class MetalRenderer : IRenderer
             else if (_pipeline.HasPendingComputeWrite)
             {
                 long lastCommit = _pipeline.LastCommitTicks;
-                long minComputeInterval = Stopwatch.Frequency / 1000L; // 1 ms compute-write pacing (no active TBDR render pass)
+                long minComputeInterval = Stopwatch.Frequency / 250L; // 4 ms compute-write pacing (no active TBDR render pass)
                 if (lastCommit == 0 || (Stopwatch.GetTimestamp() - lastCommit) >= minComputeInterval)
                 {
                     flushNow = true;

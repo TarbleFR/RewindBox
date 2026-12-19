@@ -870,7 +870,7 @@ rbx_metal_status_t rbx_metal_device_create(
                     if (lockedCtx->activeCmd) {
                         rbx_metal::EndActiveEncodersLocked(lockedCtx.get());
                         lockedCtx->activeCmd = nil;
-                        lockedCtx->activeCmdTextures.clear();
+                        rbx_metal::ClearActiveCmdTexturesLocked(lockedCtx.get());
                     }
                     rbx_metal::DiscardActiveMetal4CmdsLocked(lockedCtx.get());
                     lockedCtx->argRingActiveDirty = false;
@@ -1045,7 +1045,7 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
             if (backgrounded) {
                 rbx_metal::EndActiveEncodersLocked(ctx);
                 ctx->activeCmd = nil;
-                ctx->activeCmdTextures.clear();
+                rbx_metal::ClearActiveCmdTexturesLocked(ctx);
                 rbx_metal::DiscardActiveMetal4CmdsLocked(ctx);
             } else {
                 rbx_metal::CommitActiveCommandBufferLocked(ctx, true);

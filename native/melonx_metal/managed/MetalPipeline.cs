@@ -445,10 +445,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         }
     }
 
-    internal bool IsTextureUsedInActiveCmd(ulong handle)
+    internal bool IsTextureUsedInActiveCmd(ulong handle, bool inBindlessArray = true)
     {
         if (handle == 0) return false;
-        if (Volatile.Read(ref _activeCmdBindlessFlag)) return true;
+        if (inBindlessArray && Volatile.Read(ref _activeCmdBindlessFlag)) return true;
         if (Volatile.Read(ref _activeCmdTextureCount) == 0) return false;
         if (Environment.CurrentManagedThreadId == Volatile.Read(ref _renderThreadId))
         {
@@ -457,7 +457,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         }
         lock (_activeCmdLock)
         {
-            return _activeCmdHasBindless || _activeCmdTextures.Contains(handle);
+            return (inBindlessArray && _activeCmdHasBindless) || _activeCmdTextures.Contains(handle);
         }
     }
 

@@ -211,8 +211,8 @@ inline constexpr uint64_t kSmallSharedBufferMaxBytes    = 512ull * 1024ull;
 inline constexpr uint64_t kSmallSharedBufferHeapBytes   = 2ull * 1024ull * 1024ull;
 inline constexpr uint64_t kSmallPrivateTextureMaxBytes  = 256ull * 1024ull;
 inline constexpr uint64_t kSmallPrivateTextureHeapBytes = 2ull * 1024ull * 1024ull;
-inline constexpr uint64_t kAstcPrivateTextureMaxBytes   = 1024ull * 1024ull;
-inline constexpr uint64_t kAstcPrivateTextureHeapBytes  = 4ull * 1024ull * 1024ull;
+inline constexpr uint64_t kAstcPrivateTextureMaxBytes   = 512ull * 1024ull;
+inline constexpr uint64_t kAstcPrivateTextureHeapBytes  = 2ull * 1024ull * 1024ull;
 inline constexpr uint32_t kMaxOcclusionQuerySlots       = 16384u;
 inline constexpr uint32_t kBufferSizeSlot               = 29u;
 inline constexpr uint64_t kArgRingChunkBytes            = 4ull * 1024ull * 1024ull;
@@ -485,6 +485,7 @@ struct ResourceArrayRecord {
     std::vector<uint64_t> trackedTextureHandles;
     std::vector<uint64_t> trackedFallbackHandles;
     bool trackedDirty = false;
+    bool trackedResourcesM3Pending = false;
     uint32_t encUseEpoch = 0u;
     uint64_t encUseDataVersion = 0ull;
     uint8_t encUseStageMask = 0u;
@@ -784,6 +785,7 @@ struct DeviceContext {
     std::vector<MTLRenderStages> pendingUseStages;
     std::unordered_map<const void *, uint8_t> encoderUsedResMask;
     std::unordered_set<const void *> activeCmdTextures;
+    bool activeCmdHasBindlessTextures = false;
     std::vector<id<MTLResource>> scratchBatchRead;
     std::vector<id<MTLResource>> scratchBatchWrite;
     uint32_t activeRenderWidth = 0;
@@ -916,6 +918,11 @@ inline bool HasPendingPreloadLocked(const DeviceContext *ctx) {
 }
 inline bool HasAnyQueueLocked(const DeviceContext *ctx) {
     return ctx && (ctx->queue4 != nil || ctx->queue != nil);
+}
+inline void ClearActiveCmdTexturesLocked(DeviceContext *ctx) {
+    if (!ctx) return;
+    ctx->activeCmdTextures.clear();
+    ctx->activeCmdHasBindlessTextures = false;
 }
 
 bool InitMetal4RuntimeLocked(DeviceContext *ctx);

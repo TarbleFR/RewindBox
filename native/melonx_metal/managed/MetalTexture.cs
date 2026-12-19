@@ -19,12 +19,15 @@ internal sealed class MetalTextureAsyncState
     private ulong _asyncPassFrame;
     private bool _asyncPassPrevious;
     private ulong _asyncClearFrame;
+    private int _inBindlessArray;
 
     internal bool HasCompleteRenderPass => _hasCompleteRenderPass;
     internal bool IsPresentationTarget => _isPresentationTarget;
+    internal bool InBindlessArray => Volatile.Read(ref _inBindlessArray) != 0;
 
     internal void MarkPresentationTarget() => _isPresentationTarget = true;
     internal void MarkRenderPassComplete() => _hasCompleteRenderPass = true;
+    internal void MarkInBindlessArray() => Volatile.Write(ref _inBindlessArray, 1);
 
     internal void NoteAsyncPass(ulong frame)
     {
@@ -136,7 +139,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
     {
         ulong h = Volatile.Read(ref _handle);
         if (h == 0 || IsMemoryless || pixels.IsEmpty) return false;
-        if (_renderer != null && _renderer.PipelineImpl.IsTextureUsedInActiveCmd(h))
+        if (_renderer != null && _renderer.PipelineImpl.IsTextureUsedInActiveCmd(h, AsyncState.InBindlessArray))
         {
             _renderer.PipelineImpl.EndActiveRenderPass();
         }
@@ -577,7 +580,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
     {
         ulong texH = NativeHandle;
         if (texH == 0 || pixels.IsEmpty) return;
-        if (_renderer != null && _renderer.PipelineImpl.IsTextureUsedInActiveCmd(texH))
+        if (_renderer != null && _renderer.PipelineImpl.IsTextureUsedInActiveCmd(texH, AsyncState.InBindlessArray))
         {
             _renderer.PipelineImpl.EndActiveRenderPass();
         }

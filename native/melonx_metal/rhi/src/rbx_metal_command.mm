@@ -701,7 +701,7 @@ void MarkTextureUsedInActiveCmdLocked(DeviceContext *ctx, id<MTLTexture> tex) {
 
 id<MTLCommandBuffer> EnsureCommandBufferLocked(DeviceContext *ctx) {
     if (!ctx->activeCmd && ctx->queue) {
-        ctx->activeCmdTextures.clear();
+        rbx_metal::ClearActiveCmdTexturesLocked(ctx);
         ctx->activeCmd = [ctx->queue commandBuffer];
         if (ctx->activeCmd) {
             ctx->activeCmdTag++;
@@ -1470,7 +1470,7 @@ bool EnsureActiveCommandBufferLocked(DeviceContext *ctx) {
         if (!ctx->useMetal4Commands) {
             return EnsureCommandBufferLocked(ctx) != nil;
         }
-        ctx->activeCmdTextures.clear();
+        rbx_metal::ClearActiveCmdTexturesLocked(ctx);
         int slotIdx = -1;
         id cb4 = nil;
         if (!AcquireMetal4SlotLocked(ctx, &slotIdx, &cb4)) {
@@ -1903,7 +1903,7 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
         ctx->argRingActiveDirty = false;
         ctx->uploadRingActiveDirty = false;
         ctx->activeCmd = nil;
-        ctx->activeCmdTextures.clear();
+        rbx_metal::ClearActiveCmdTexturesLocked(ctx);
         return RBX_METAL_OK;
     }
     if (!ctx->dirtyFallbackTextures.empty()) {
@@ -1953,7 +1953,7 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
             uint32_t activeStages = ctx->m4ActiveDirtyStages;
             ctx->activeM4Slot = -1;
             ctx->activeCmd4 = nil;
-            ctx->activeCmdTextures.clear();
+            rbx_metal::ClearActiveCmdTexturesLocked(ctx);
             ctx->m4ActiveWaitTickBeforeCommit = 0ull;
             ctx->m4ActiveDirtyStages = 0u;
 
@@ -2055,7 +2055,7 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
 
     id<MTLCommandBuffer> cmd = ctx->activeCmd;
     ctx->activeCmd = nil;
-    ctx->activeCmdTextures.clear();
+    rbx_metal::ClearActiveCmdTexturesLocked(ctx);
     ctx->lastPreloadCmd = nil; // Serial queue order guarantees preloads finish before activeCmd
     ctx->lastPreloadCmdTag = 0ull;
 
@@ -2551,7 +2551,7 @@ rbx_metal_status_t CommitMetal4PresentLocked(
         uint64_t waitBeforeTick = ctx->m4ActiveWaitTickBeforeCommit;
         ctx->activeM4Slot = -1;
         ctx->activeCmd4 = nil;
-        ctx->activeCmdTextures.clear();
+        rbx_metal::ClearActiveCmdTexturesLocked(ctx);
         ctx->m4ActiveWaitTickBeforeCommit = 0ull;
 
         if (pso && srcTex && uniforms && uniformsSize > 0ull) {
@@ -5641,30 +5641,49 @@ static rbx_metal_status_t BindResourceArrayBatchLocked(
     }
 
     uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
-    if (!isSamplerOnlyBind && rec.trackedDirty) {
-        rec.trackedResources.clear();
-        rec.trackedTextureHandles.clear();
-        rec.trackedFallbackHandles.clear();
-        uint32_t scanEnd = std::min<uint32_t>(rec.maxPopulatedSlotEnd, static_cast<uint32_t>(rec.slotResources.size()));
-        std::unordered_set<const void *> seen;
-        seen.reserve(scanEnd);
-        std::unordered_set<uint64_t> seenFb;
-        for (uint32_t idx = 0u; idx < scanEnd; ++idx) {
-            id<MTLResource> r = rec.slotResources[idx];
-            if (r) {
-                const void *k = (__bridge const void *)r;
-                if (seen.insert(k).second) {
-                    rec.trackedResources.push_back(r);
-                    uint64_t th = (idx < rec.slotTextureHandles.size()) ? rec.slotTextureHandles[idx] : 0ull;
-                    rec.trackedTextureHandles.push_back(th);
+    if (!isSamplerOnlyBind) {
+        if (ctx->useMetal4Commands) {
+            if (rec.trackedDirty) {
+                rec.trackedFallbackHandles.clear();
+                uint32_t scanEnd = std::min<uint32_t>(
+                    rec.maxPopulatedSlotEnd,
+                    static_cast<uint32_t>(rec.fallbackTextureHandles.size()));
+                std::unordered_set<uint64_t> seenFb;
+                for (uint32_t idx = 0u; idx < scanEnd; ++idx) {
+                    uint64_t fbh = rec.fallbackTextureHandles[idx];
+                    if (fbh != 0ull && seenFb.insert(fbh).second) {
+                        rec.trackedFallbackHandles.push_back(fbh);
+                    }
+                }
+                rec.trackedDirty = false;
+                rec.trackedResourcesM3Pending = true;
+            }
+        } else if (rec.trackedDirty || rec.trackedResourcesM3Pending) {
+            rec.trackedResources.clear();
+            rec.trackedTextureHandles.clear();
+            rec.trackedFallbackHandles.clear();
+            uint32_t scanEnd = std::min<uint32_t>(rec.maxPopulatedSlotEnd, static_cast<uint32_t>(rec.slotResources.size()));
+            std::unordered_set<const void *> seen;
+            seen.reserve(scanEnd);
+            std::unordered_set<uint64_t> seenFb;
+            for (uint32_t idx = 0u; idx < scanEnd; ++idx) {
+                id<MTLResource> r = rec.slotResources[idx];
+                if (r) {
+                    const void *k = (__bridge const void *)r;
+                    if (seen.insert(k).second) {
+                        rec.trackedResources.push_back(r);
+                        uint64_t th = (idx < rec.slotTextureHandles.size()) ? rec.slotTextureHandles[idx] : 0ull;
+                        rec.trackedTextureHandles.push_back(th);
+                    }
+                }
+                uint64_t fbh = (idx < rec.fallbackTextureHandles.size()) ? rec.fallbackTextureHandles[idx] : 0ull;
+                if (fbh != 0ull && seenFb.insert(fbh).second) {
+                    rec.trackedFallbackHandles.push_back(fbh);
                 }
             }
-            uint64_t fbh = (idx < rec.fallbackTextureHandles.size()) ? rec.fallbackTextureHandles[idx] : 0ull;
-            if (fbh != 0ull && seenFb.insert(fbh).second) {
-                rec.trackedFallbackHandles.push_back(fbh);
-            }
+            rec.trackedDirty = false;
+            rec.trackedResourcesM3Pending = false;
         }
-        rec.trackedDirty = false;
     }
 
     if (!isSamplerOnlyBind && !rec.trackedFallbackHandles.empty()) {
@@ -5697,7 +5716,16 @@ static rbx_metal_status_t BindResourceArrayBatchLocked(
     }
 
     auto flushBindlessUse = [&](bool isCompute, MTLRenderStages renderStages) {
-        if (isSamplerOnlyBind || rec.trackedResources.empty()) return;
+        if (isSamplerOnlyBind) return;
+        // Metal 4 residency is queue-wide via MTLResidencySet (FlushEncoderUseBatchLocked is a
+        // no-op). Skip the 7,000+ texture useResources scan and mark active bindless in O(1).
+        if (ctx->useMetal4Commands) {
+            if (rec.hasTextures != 0u) {
+                ctx->activeCmdHasBindlessTextures = true;
+            }
+            return;
+        }
+        if (rec.trackedResources.empty()) return;
         uint8_t stageBit = isCompute ? 4u : ((renderStages == MTLRenderStageVertex) ? 1u : 2u);
         if (rec.encUseEpoch == ctx->encoderUseEpoch &&
             rec.encUseDataVersion == rec.dataVersion &&

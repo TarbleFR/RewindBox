@@ -314,6 +314,12 @@ rbx_metal_status_t rbx_metal_resource_array_set_textures(
                 auto tit = ctx->textures.find(h);
                 if (tit != ctx->textures.end() && tit->second.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS) {
                     tit->second.inBindlessArray = 1u;
+                    if (tit->second.parentTexHandle != 0u) {
+                        auto pit = ctx->textures.find(tit->second.parentTexHandle);
+                        if (pit != ctx->textures.end()) {
+                            pit->second.inBindlessArray = 1u;
+                        }
+                    }
                     if (!rbx_metal::HasActiveRenderEncLocked(ctx) && !rbx_metal::HasActiveComputeEncLocked(ctx)) {
                         rbx_metal::SyncTextureBufferIfStaleLocked(ctx, tit->second);
                     }

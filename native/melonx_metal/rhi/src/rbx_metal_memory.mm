@@ -2690,6 +2690,7 @@ void rbx_metal_texture_destroy(rbx_metal_device_t device, rbx_metal_texture_t te
             : 0ull;
         bool texInActive = rbx_metal::HasActiveCmdLocked(ctx) &&
             ((rec.lastActiveCmdTag == ctx->activeCmdTag) ||
+             (rec.inBindlessArray != 0u && ctx->activeCmdHasBindlessTextures) ||
              (rec.texture && ctx->activeCmdTextures.count((__bridge const void *)rec.texture) > 0u));
         bool m4Busy = ctx->useMetal4Commands && !rbx_metal::IsMetal4QueueIdleLocked(ctx);
         bool inUse = texInActive ||
@@ -2901,10 +2902,13 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
         }
 
         bool is1D = (dstType == MTLTextureType1D || dstType == MTLTextureType1DArray);
-        bool usedInActiveCmd = (it->second.lastActiveCmdTag == ctx->activeCmdTag);
+        bool usedInActiveCmd = (it->second.lastActiveCmdTag == ctx->activeCmdTag) ||
+                               (it->second.inBindlessArray != 0u && ctx->activeCmdHasBindlessTextures);
         if (!usedInActiveCmd && it->second.parentTexHandle != 0u) {
             auto pit = ctx->textures.find(it->second.parentTexHandle);
-            if (pit != ctx->textures.end() && pit->second.lastActiveCmdTag == ctx->activeCmdTag) {
+            if (pit != ctx->textures.end() &&
+                (pit->second.lastActiveCmdTag == ctx->activeCmdTag ||
+                 (pit->second.inBindlessArray != 0u && ctx->activeCmdHasBindlessTextures))) {
                 usedInActiveCmd = true;
             }
         }
@@ -3214,10 +3218,13 @@ rbx_metal_status_t rbx_metal_texture_readback_2d(
         if (backgrounded) {
             return RBX_METAL_ERR_LAYER;
         }
-        bool usedInActiveCmd = (it->second.lastActiveCmdTag == ctx->activeCmdTag);
+        bool usedInActiveCmd = (it->second.lastActiveCmdTag == ctx->activeCmdTag) ||
+                               (it->second.inBindlessArray != 0u && ctx->activeCmdHasBindlessTextures);
         if (!usedInActiveCmd && it->second.parentTexHandle != 0u) {
             auto pit = ctx->textures.find(it->second.parentTexHandle);
-            if (pit != ctx->textures.end() && pit->second.lastActiveCmdTag == ctx->activeCmdTag) {
+            if (pit != ctx->textures.end() &&
+                (pit->second.lastActiveCmdTag == ctx->activeCmdTag ||
+                 (pit->second.inBindlessArray != 0u && ctx->activeCmdHasBindlessTextures))) {
                 usedInActiveCmd = true;
             }
         }
