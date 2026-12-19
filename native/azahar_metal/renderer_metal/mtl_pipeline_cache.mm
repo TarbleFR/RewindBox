@@ -3293,7 +3293,10 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built, bool
                     }
                 }
             }
-            if (!active_pso) {
+            const bool allow_async_fallback =
+                !st.blending.blend_enable && !fallback_alpha_test && !uses_fb_fetch &&
+                ((current_fs_used_tex_mask & ~0x01u) == 0);
+            if (!active_pso && allow_async_fallback) {
                 active_pso = GetOrCreateFallbackPipeline(st, color_fmt, depth_fmt, stencil_fmt,
                                                          fallback_uses_tex0, fallback_alpha_test,
                                                          false);
