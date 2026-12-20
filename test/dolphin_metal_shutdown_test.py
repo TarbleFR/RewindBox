@@ -380,6 +380,8 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('u32 rec_r = std::max(req_r, old_rt_w);', patch_src)
         self.assertIn('bool fuse_pending_color = false;', patch_src)
         self.assertIn('if (!pc.color || pc.strict_rect)', patch_src)
+        self.assertIn('DOLPHIN_FORCE_INLINE bool TestValue(u32 a) const', patch_src)
+        self.assertIn('kConstKonstAlpha[16]', patch_src)
         netplay = (ROOT / 'packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc').read_text(
             encoding='utf-8')
         self.assertIn('neostation_dolphin_netplay_is_active', netplay)
