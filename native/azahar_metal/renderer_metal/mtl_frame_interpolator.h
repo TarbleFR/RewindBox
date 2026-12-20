@@ -119,7 +119,7 @@ private:
                         bool is_m4,
                         id<MTLTexture> dst_tex,
                         bool use_cut_mid);
-    void ReleaseObjWithResidency(id& obj, bool& need_commit);
+    void ReleaseObjWithResidency(id __strong& obj, bool& need_commit);
 #endif
     void UpdateStatus(LiveDebugLogger& live_debug, const char* new_status);
 

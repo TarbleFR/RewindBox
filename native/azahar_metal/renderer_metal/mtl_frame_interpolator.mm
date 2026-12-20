@@ -85,12 +85,12 @@ PresentEnhancer::~PresentEnhancer() {
         }
         fg_interpolator = nil;
         fg_fence = nil;
-        auto rel_tex = [&](id<MTLTexture>& t) {
+        auto rel_tex = [&](id<MTLTexture> __strong& t) {
             id obj = t;
             ReleaseObjWithResidency(obj, need_commit);
             t = nil;
         };
-        auto rel_buf = [&](id<MTLBuffer>& b) {
+        auto rel_buf = [&](id<MTLBuffer> __strong& b) {
             id obj = b;
             ReleaseObjWithResidency(obj, need_commit);
             b = nil;
@@ -114,7 +114,7 @@ PresentEnhancer::~PresentEnhancer() {
     }
 }
 
-void PresentEnhancer::ReleaseObjWithResidency(id& obj, bool& need_commit) {
+void PresentEnhancer::ReleaseObjWithResidency(id __strong& obj, bool& need_commit) {
     if (obj) {
         instance.UnregisterAllocation(obj);
         need_commit = true;
@@ -508,12 +508,12 @@ void PresentEnhancer::ReleaseFiResources(Scheduler& scheduler) {
         bool need_commit = false;
         fg_interpolator = nil;
         fg_fence = nil;
-        auto rel_tex = [&](id<MTLTexture>& t) {
+        auto rel_tex = [&](id<MTLTexture> __strong& t) {
             id obj = t;
             ReleaseObjWithResidency(obj, need_commit);
             t = nil;
         };
-        auto rel_buf = [&](id<MTLBuffer>& b) {
+        auto rel_buf = [&](id<MTLBuffer> __strong& b) {
             id obj = b;
             ReleaseObjWithResidency(obj, need_commit);
             b = nil;
