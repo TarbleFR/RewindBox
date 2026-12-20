@@ -22,6 +22,13 @@ namespace {
 static void DummyAnchorSymbol() {}
 } // namespace
 
+void Instance::EnsureMetalFXLoaded() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        dlopen("/System/Library/Frameworks/MetalFX.framework/MetalFX", RTLD_LAZY | RTLD_LOCAL);
+    });
+}
+
 Instance::Instance(Frontend::EmuWindow&) {
     @autoreleasepool {
         device = MTLCreateSystemDefaultDevice();
@@ -138,11 +145,19 @@ Instance::Instance(Frontend::EmuWindow&) {
             command_queue.label = @"AzaharMetal.MainQueue";
         }
 
-#if AZAHAR_METAL_HAS_METALFX
-        if (@available(iOS 16.0, *)) {
-            supports_metalfx_spatial = [MTLFXSpatialScalerDescriptor supportsDevice:device];
+        EnsureMetalFXLoaded();
+        {
+            Class spatialCls = NSClassFromString(@"MTLFXSpatialScalerDescriptor");
+            if (spatialCls && [spatialCls respondsToSelector:@selector(supportsDevice:)]) {
+                supports_metalfx_spatial = [spatialCls supportsDevice:device] != NO;
+            }
+            if (@available(iOS 26.0, *)) {
+                Class fiCls = NSClassFromString(@"MTLFXFrameInterpolatorDescriptor");
+                if (fiCls && [fiCls respondsToSelector:@selector(supportsDevice:)]) {
+                    supports_metalfx_fi = [fiCls supportsDevice:device] != NO;
+                }
+            }
         }
-#endif
 
         // Apple Silicon uniform buffer offset alignment is 16 bytes for iOS Apple GPUs,
         // but 256 bytes is universally safe across all Metal GPU families & macOS simulators.
@@ -154,10 +169,10 @@ Instance::Instance(Frontend::EmuWindow&) {
 
         LOG_INFO(Render,
                  "Metal native backend initialized: api={} gpu='{}' family={} fb_fetch={} "
-                 "memoryless={} binary_archive={} metalfx={} align={}",
+                 "memoryless={} binary_archive={} metalfx={} fi={} align={}",
                  metal4_active ? "Metal4" : "Metal3", device_name, gpu_family_name,
                  supports_fb_fetch, supports_memoryless, supports_binary_archives,
-                 supports_metalfx_spatial, uniform_alignment);
+                 supports_metalfx_spatial, supports_metalfx_fi, uniform_alignment);
     }
 }
 

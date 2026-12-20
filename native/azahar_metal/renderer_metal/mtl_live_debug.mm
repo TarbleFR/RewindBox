@@ -129,6 +129,7 @@ void LiveDebugLogger::WriterLoop() {
                             snapshot.native_fps = w.game_fps;
                             snapshot.system_fps = w.sys_fps;
                             snapshot.presented_fps = w.pres_fps;
+                            snapshot.interpolated_fps = w.interp_fps;
                             snapshot.emu_speed_pct = w.emu_pct;
                             snapshot.frame_p50_ms = w.p50;
                             snapshot.frame_p95_ms = w.p95;
@@ -154,6 +155,8 @@ void LiveDebugLogger::WriterLoop() {
                             snapshot.shaders_accurate_mul = shaders_accurate_mul;
                             snapshot.memoryless_depth = w.memoryless_depth;
                             snapshot.metal4_active = metal4_active;
+                            snapshot.metalfx_spatial_active = w.metalfx_spatial_active;
+                            snapshot.fi_active = w.fi_active;
                             res_scale = resolution_scale;
                             jit = jit_active;
                             fi = fastinterp_active;
@@ -172,7 +175,7 @@ void LiveDebugLogger::WriterLoop() {
                                 "p99=%.2fms cpu=%.2fms gpu=%.2fms passes=%.1f draws=%.1f "
                                 "waits=%llu(%.2fms) pso_hit=%llu pso_comp=%llu arch_hit=%llu "
                                 "ram=%.1fMB thermal=%d scale=%ux memless=%d cpu_mode=%s "
-                                "shader_jit=%d api=%s\n",
+                                "shader_jit=%d api=%s mfx=%d fi=%d interp_fps=%.2f\n",
                                 w.game_fps, w.sys_fps, w.pres_fps,
                                 static_cast<unsigned long long>(w.d_dup), w.emu_pct, w.p50, w.p95,
                                 w.p99, w.avg_cpu_ms, w.avg_gpu_ms, w.avg_passes, w.avg_draws,
@@ -181,7 +184,10 @@ void LiveDebugLogger::WriterLoop() {
                                 static_cast<unsigned long long>(w.d_pso_comp),
                                 static_cast<unsigned long long>(w.d_arch_hits), ram_mb, thermal,
                                 res_scale, w.memoryless_depth ? 1 : 0, cpu_label, sh_jit ? 1 : 0,
-                                m4 ? "metal4" : "metal3");
+                                m4 ? "metal4" : "metal3",
+                                w.metalfx_spatial_active ? 1 : 0,
+                                w.fi_active ? 1 : 0,
+                                w.interp_fps);
                             if (w.d_waits > 0 || w.avg_cpu_ms >= 1.5) {
                                 static constexpr std::array<const char*,
                                                             LiveMetrics::kWaitReasonCount>
@@ -303,6 +309,7 @@ void LiveDebugLogger::Open(const std::string& log_path, u32 scale, bool jit, boo
     fb_cpu_uploads_accum = 0;
     prev_guest_frames = 0;
     prev_presented_frames = 0;
+    prev_interpolated_frames = 0;
     prev_duplicate_frames = 0;
     prev_render_passes = 0;
     prev_draw_calls = 0;
@@ -398,6 +405,7 @@ void LiveDebugLogger::ResetWindow(LiveMetrics& metrics, Core::System& system) {
     fb_cpu_uploads_accum = 0;
     prev_guest_frames = metrics.guest_frames.load(std::memory_order_relaxed);
     prev_presented_frames = metrics.presented_frames.load(std::memory_order_relaxed);
+    prev_interpolated_frames = metrics.interpolated_frames.load(std::memory_order_relaxed);
     prev_duplicate_frames = metrics.duplicate_frames.load(std::memory_order_relaxed);
     prev_render_passes = metrics.render_passes.load(std::memory_order_relaxed);
     prev_draw_calls = metrics.draw_calls.load(std::memory_order_relaxed);
@@ -466,6 +474,7 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
 
     const u64 cur_frames = metrics.guest_frames.load(std::memory_order_relaxed);
     const u64 cur_presented = metrics.presented_frames.load(std::memory_order_relaxed);
+    const u64 cur_interp = metrics.interpolated_frames.load(std::memory_order_relaxed);
     const u64 cur_dup = metrics.duplicate_frames.load(std::memory_order_relaxed);
     const u64 cur_passes = metrics.render_passes.load(std::memory_order_relaxed);
     const u64 cur_draws = metrics.draw_calls.load(std::memory_order_relaxed);
@@ -512,6 +521,7 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
 
     const u64 d_frames = cur_frames - prev_guest_frames;
     const u64 d_presented = cur_presented - prev_presented_frames;
+    const u64 d_interp = cur_interp - prev_interpolated_frames;
     const u64 d_dup = cur_dup - prev_duplicate_frames;
     const u64 d_passes = cur_passes - prev_render_passes;
     const u64 d_draws = cur_draws - prev_draw_calls;
@@ -544,6 +554,7 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
     item.window.game_fps = core_perf.game_fps;
     item.window.sys_fps = core_perf.system_fps;
     item.window.pres_fps = static_cast<double>(d_presented) / elapsed_s;
+    item.window.interp_fps = static_cast<double>(d_interp) / elapsed_s;
     item.window.emu_pct = core_perf.emulation_speed * 100.0;
     item.window.p50 = p50;
     item.window.p95 = p95;
@@ -611,6 +622,9 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
     item.window.resolution_scale =
         std::clamp<u32>(Settings::values.resolution_factor.GetValue(), 1u, 10u);
     item.window.memoryless_depth = metrics.memoryless_depth_active.load(std::memory_order_relaxed);
+    item.window.metalfx_spatial_active =
+        metrics.metalfx_spatial_active.load(std::memory_order_relaxed);
+    item.window.fi_active = metrics.fi_active.load(std::memory_order_relaxed);
     item.window.ram_mb_x10_out = &metrics.last_ram_mb_x10;
     item.window.avail_ram_mb_out = &metrics.last_avail_ram_mb;
     item.window.thermal_state_out = &metrics.last_thermal_state;
@@ -634,6 +648,7 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
     fb_cpu_uploads_accum = 0;
     prev_guest_frames = cur_frames;
     prev_presented_frames = cur_presented;
+    prev_interpolated_frames = cur_interp;
     prev_duplicate_frames = cur_dup;
     prev_render_passes = cur_passes;
     prev_draw_calls = cur_draws;

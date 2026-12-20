@@ -60,6 +60,8 @@ RendererMetal::RendererMetal(Core::System& system_, Pica::PicaCore& pica_,
       pica{pica_}, instance{window}, scheduler{instance}, renderpass_cache{instance, scheduler},
       rasterizer{memory, pica_, system_.CustomTexManager(), *this, window, instance, scheduler,
                  renderpass_cache},
+      live_debug{},
+      present_enhancer{std::make_unique<PresentEnhancer>(instance)},
       last_swap_time{std::chrono::steady_clock::now()} {
     ConfigureLayer(false);
     if (secondary_window) {
@@ -70,6 +72,10 @@ RendererMetal::RendererMetal(Core::System& system_, Pica::PicaCore& pica_,
 
 RendererMetal::~RendererMetal() {
     scheduler.Finish();
+    if (present_enhancer) {
+        present_enhancer->Shutdown(scheduler);
+        present_enhancer.reset();
+    }
     instance.SetDiagnosticCallback({});
     live_debug.Close();
     @autoreleasepool {
@@ -128,6 +134,18 @@ void RendererMetal::SetMemorylessDepthEnabled(bool enabled) {
     rasterizer.SetMemorylessDepthEnabled(enabled);
 }
 
+void RendererMetal::SetMetalFXSpatialEnabled(bool enabled) noexcept {
+    if (present_enhancer) {
+        present_enhancer->SetMetalFXSpatialEnabled(enabled);
+    }
+}
+
+void RendererMetal::SetFrameInterpolation(u32 mode, u32 target_hz, u32 max_display_hz) noexcept {
+    if (present_enhancer) {
+        present_enhancer->SetFrameInterpolation(mode, target_hz, max_display_hz);
+    }
+}
+
 void RendererMetal::SavePipelineCache() {
     rasterizer.SavePipelineCache();
 }
@@ -138,6 +156,9 @@ void RendererMetal::OnEnterPause() {
     // commits while paused/backgrounded, then persist the PSO cache.
     scheduler.Finish();
     scheduler.SetBackgrounded(true);
+    if (present_enhancer) {
+        present_enhancer->OnPause();
+    }
     rasterizer.SavePipelineCache();
 }
 
@@ -157,6 +178,9 @@ void RendererMetal::ClearDisplayPins() {
 void RendererMetal::HandleMemoryWarning() {
     scheduler.Finish();
     ClearDisplayPins();
+    if (present_enhancer) {
+        present_enhancer->HandleMemoryWarning(scheduler);
+    }
     rasterizer.HandleMemoryWarning();
     double ram_mb = 0.0;
     task_vm_info_data_t vm_info{};
@@ -224,6 +248,9 @@ void RendererMetal::ConfigureLayer(bool secondary) {
 
 void RendererMetal::NotifySurfaceChanged(bool second) {
     scheduler.Finish();
+    if (!second && present_enhancer) {
+        present_enhancer->OnSurfaceChanged();
+    }
     ConfigureLayer(second);
 }
 
@@ -847,7 +874,8 @@ void RendererMetal::DrawBottomScreen(id enc, const Layout::FramebufferLayout& la
     }
 }
 
-void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayout& layout) {
+void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayout& layout,
+                                  bool is_secondary, u32 dups_before_unique) {
     CAMetalLayer* layer = (__bridge CAMetalLayer*)layer_ptr;
     if (!layer || layout.width == 0 || layout.height == 0) {
         scheduler.Flush();
@@ -887,30 +915,48 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
             }
         }
 
-        // Never mutate CAMetalLayer.drawableSize from the emulation thread — layoutSubviews owns
-        // drawableSize on the main thread. Always size viewport & scissor to the acquired drawable.
-        const auto drawable_wait_start = std::chrono::steady_clock::now();
-        id<CAMetalDrawable> drawable = [layer nextDrawable];
-        drawable_wait_ms += std::chrono::duration<double, std::milli>(
-                                std::chrono::steady_clock::now() - drawable_wait_start)
-                                .count();
-        if (!drawable || !drawable.texture) {
-            if (!is_m4) {
-                scheduler.Flush();
+        // Optional MetalFX Spatial Upscaling (default-on, active only when upscaling e.g. 1x-4x;
+        // zero allocations and zero overhead at 10x where internal target already exceeds screen).
+        std::array<bool, 3> spatial_active_slots{false, false, false};
+        bool any_spatial_active = false;
+        if (!is_secondary && present_enhancer) {
+            auto screen_dst_size = [&](const Common::Rectangle<u32>& rect) -> std::pair<u32, u32> {
+                u32 w = rect.GetWidth();
+                u32 h = rect.GetHeight();
+                if (layout.is_rotated) {
+                    std::swap(w, h);
+                }
+                return {w, h};
+            };
+            const auto [top_dw, top_dh] = screen_dst_size(layout.top_screen);
+            const auto [bot_dw, bot_dh] = screen_dst_size(layout.bottom_screen);
+            if (layout.top_screen_enabled && top_dw > 0u && top_dh > 0u) {
+                present_tex[0] = present_enhancer->PrepareSpatialSlot(
+                    scheduler, 0, present_tex[0], top_dw, top_dh, spatial_active_slots[0]);
+                if (layout.render_3d_mode != Settings::StereoRenderOption::Off) {
+                    present_tex[1] = present_enhancer->PrepareSpatialSlot(
+                        scheduler, 1, present_tex[1], top_dw, top_dh, spatial_active_slots[1]);
+                } else {
+                    present_enhancer->ReleaseSpatialSlot(scheduler, 1);
+                }
+            } else {
+                present_enhancer->ReleaseSpatialSlot(scheduler, 0);
+                present_enhancer->ReleaseSpatialSlot(scheduler, 1);
             }
-            return;
-        }
-        const u32 dw = static_cast<u32>(drawable.texture.width);
-        const u32 dh = static_cast<u32>(drawable.texture.height);
-        if (dw == 0 || dh == 0) {
-            if (!is_m4) {
-                scheduler.Flush();
+            if (layout.bottom_screen_enabled && bot_dw > 0u && bot_dh > 0u) {
+                present_tex[2] = present_enhancer->PrepareSpatialSlot(
+                    scheduler, 2, present_tex[2], bot_dw, bot_dh, spatial_active_slots[2]);
+            } else {
+                present_enhancer->ReleaseSpatialSlot(scheduler, 2);
             }
-            return;
+            any_spatial_active =
+                spatial_active_slots[0] || spatial_active_slots[1] || spatial_active_slots[2];
+            instance.Metrics().metalfx_spatial_active.store(
+                any_spatial_active, std::memory_order_relaxed);
         }
 
-        auto encode_present = [&](id cmd_obj) {
-            if (!cmd_obj) return;
+        auto encode_compose_to = [&](id cmd_obj, id<MTLTexture> target_tex, u32 dw, u32 dh) {
+            if (!cmd_obj || !target_tex || dw == 0u || dh == 0u) return;
 
             const auto stereo = layout.render_3d_mode;
             id<MTLRenderPipelineState> pso =
@@ -932,7 +978,7 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
                 if (@available(iOS 26.0, *)) {
                     id<MTL4CommandBuffer> cb4 = (id<MTL4CommandBuffer>)cmd_obj;
                     MTL4RenderPassDescriptor* rp = [[MTL4RenderPassDescriptor alloc] init];
-                    rp.colorAttachments[0].texture = drawable.texture;
+                    rp.colorAttachments[0].texture = target_tex;
                     rp.colorAttachments[0].loadAction = MTLLoadActionClear;
                     rp.colorAttachments[0].clearColor = MTLClearColorMake(
                         Settings::values.bg_red.GetValue(), Settings::values.bg_green.GetValue(),
@@ -945,11 +991,10 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
                         return;
                     }
                     enc4.label = @"AzaharMetal.Present4";
-                    // Granular barrier in Metal 4: wait only for Fragment/Blit/Dispatch writes on
-                    // `present_tex[0..2]` before Present fragment sampling begins.
-                    [enc4 barrierAfterQueueStages:(MTLStageFragment | MTLStageBlit |
-                                                   MTLStageDispatch)
-                                     beforeStages:MTLStageFragment
+                    // Granular barrier in Metal 4: wait for Fragment/Blit/Dispatch writes on
+                    // `present_tex[0..2]` (including optional MetalFX Spatial output) before sampling.
+                    [enc4 barrierAfterQueueStages:MTLStageAll
+                                     beforeStages:(MTLStageVertex | MTLStageFragment)
                                 visibilityOptions:MTL4VisibilityOptionDevice];
 
                     if (pso) {
@@ -985,7 +1030,7 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
 
             id<MTLCommandBuffer> cmd = (id<MTLCommandBuffer>)cmd_obj;
             MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
-            rp.colorAttachments[0].texture = drawable.texture;
+            rp.colorAttachments[0].texture = target_tex;
             rp.colorAttachments[0].loadAction = MTLLoadActionClear;
             rp.colorAttachments[0].clearColor = MTLClearColorMake(
                 Settings::values.bg_red.GetValue(), Settings::values.bg_green.GetValue(),
@@ -1019,57 +1064,116 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
         };
 
         const double fl = Settings::values.frame_limit.GetValue();
-        const double pace_period_s =
-            (fl >= 50.0 && fl <= 105.0) ? ((1.0 / 59.831223) * (100.0 / fl)) : 0.0;
-        if (is_m4) {
-            const u64 prev_ptick = scheduler.LastPresentTick4();
-            scheduler.PresentWithoutEndingPass(drawable, encode_present, pace_period_s);
-            scheduler.MarkRenderWrite4();
-            const u64 committed_ptick = scheduler.LastPresentTick4();
-            if (committed_ptick > prev_ptick) {
-                for (u32 i = 0; i < 3; ++i) {
-                    if (screen_infos[i].active_pin) {
-                        screen_infos[i].active_pin->last_present_tick = committed_ptick;
+        const u64 prev_ptick = is_m4 ? scheduler.LastPresentTick4() : 0u;
+        auto mark_present_ticks = [&]() {
+            if (is_m4) {
+                scheduler.MarkRenderWrite4();
+                const u64 committed_ptick = scheduler.LastPresentTick4();
+                if (committed_ptick > prev_ptick) {
+                    for (u32 i = 0; i < 3; ++i) {
+                        if (screen_infos[i].active_pin) {
+                            screen_infos[i].active_pin->last_present_tick = committed_ptick;
+                        }
+                        id<MTLTexture> ptex = screen_infos[i].display_texture
+                                                  ? screen_infos[i].display_texture
+                                                  : screen_infos[i].texture.CurrentTexture();
+                        if (!ptex) continue;
+                        if (ptex == screen_infos[i].texture.CurrentTexture()) {
+                            screen_infos[i].texture
+                                .slot_present_ticks[screen_infos[i].texture.ring_index] =
+                                committed_ptick;
+                        } else {
+                            for (u32 s = 0; s < TextureInfo::RING_SIZE; ++s) {
+                                if (ptex == screen_infos[i].solid_textures[s]) {
+                                    screen_infos[i].solid_present_ticks[s] = committed_ptick;
+                                    break;
+                                }
+                            }
+                        }
                     }
-                    id<MTLTexture> ptex = present_tex[i];
-                    if (!ptex) continue;
-                    if (ptex == screen_infos[i].texture.CurrentTexture()) {
-                        screen_infos[i].texture.slot_present_ticks[screen_infos[i].texture.ring_index] =
-                            committed_ptick;
-                    } else {
-                        for (u32 s = 0; s < TextureInfo::RING_SIZE; ++s) {
-                            if (ptex == screen_infos[i].solid_textures[s]) {
-                                screen_infos[i].solid_present_ticks[s] = committed_ptick;
-                                break;
+                }
+            } else {
+                const u64 submitted_tick = scheduler.LastSubmittedTick();
+                if (submitted_tick > 0) {
+                    for (u32 i = 0; i < 3; ++i) {
+                        id<MTLTexture> ptex = screen_infos[i].display_texture
+                                                  ? screen_infos[i].display_texture
+                                                  : screen_infos[i].texture.CurrentTexture();
+                        if (!ptex) continue;
+                        if (ptex == screen_infos[i].texture.CurrentTexture()) {
+                            screen_infos[i].texture
+                                .slot_gpu_ticks[screen_infos[i].texture.ring_index] =
+                                submitted_tick;
+                        } else {
+                            for (u32 s = 0; s < TextureInfo::RING_SIZE; ++s) {
+                                if (ptex == screen_infos[i].solid_textures[s]) {
+                                    screen_infos[i].solid_gpu_ticks[s] = submitted_tick;
+                                    break;
+                                }
                             }
                         }
                     }
                 }
             }
+        };
+
+        // Path A: Opt-in MetalFX Frame Interpolation (3-CB split, primary display only).
+        if (!is_secondary && present_enhancer) {
+            const FiFramePlan fi_plan = present_enhancer->EvaluateFiFrame(
+                scheduler, layout.width, layout.height, secondary_layer != nil, fl,
+                dups_before_unique, live_debug);
+            if (fi_plan.run_fi) {
+                const bool handled = present_enhancer->ExecuteSplitFiPresent(
+                    scheduler, layer, fi_plan, any_spatial_active, spatial_active_slots,
+                    encode_compose_to, layout.width, layout.height, live_debug);
+                if (handled) {
+                    mark_present_ticks();
+                    return;
+                }
+            }
+        }
+
+        // Path B: Direct rc51 presentation (zero FI overhead).
+        // Never mutate CAMetalLayer.drawableSize from the emulation thread — layoutSubviews owns
+        // drawableSize on the main thread. Always size viewport & scissor to the acquired drawable.
+        const auto drawable_wait_start = std::chrono::steady_clock::now();
+        id<CAMetalDrawable> drawable = [layer nextDrawable];
+        drawable_wait_ms += std::chrono::duration<double, std::milli>(
+                                std::chrono::steady_clock::now() - drawable_wait_start)
+                                .count();
+        if (!drawable || !drawable.texture) {
+            if (!is_m4) {
+                scheduler.Flush();
+            }
+            return;
+        }
+        const u32 dw = static_cast<u32>(drawable.texture.width);
+        const u32 dh = static_cast<u32>(drawable.texture.height);
+        if (dw == 0 || dh == 0) {
+            if (!is_m4) {
+                scheduler.Flush();
+            }
+            return;
+        }
+
+        auto encode_present = [&](id cmd_obj) {
+            if (any_spatial_active && present_enhancer) {
+                present_enhancer->EncodeSpatial(cmd_obj, is_m4, spatial_active_slots);
+            }
+            encode_compose_to(cmd_obj, drawable.texture, dw, dh);
+        };
+
+        const double pace_period_s =
+            (fl >= 50.0 && fl <= 105.0) ? ((1.0 / 59.831223) * (100.0 / fl)) : 0.0;
+        if (is_m4) {
+            scheduler.PresentWithoutEndingPass(drawable, encode_present, pace_period_s);
         } else {
             id cmd = static_cast<id>(scheduler.CommandBuffer());
             if (!cmd) return;
             encode_present(cmd);
             scheduler.FlushAndPresent(drawable, pace_period_s);
-            const u64 submitted_tick = scheduler.LastSubmittedTick();
-            if (submitted_tick > 0) {
-                for (u32 i = 0; i < 3; ++i) {
-                    id<MTLTexture> ptex = present_tex[i];
-                    if (!ptex) continue;
-                    if (ptex == screen_infos[i].texture.CurrentTexture()) {
-                        screen_infos[i].texture.slot_gpu_ticks[screen_infos[i].texture.ring_index] =
-                            submitted_tick;
-                    } else {
-                        for (u32 s = 0; s < TextureInfo::RING_SIZE; ++s) {
-                            if (ptex == screen_infos[i].solid_textures[s]) {
-                                screen_infos[i].solid_gpu_ticks[s] = submitted_tick;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
         }
+        mark_present_ticks();
         instance.Metrics().presented_frames.fetch_add(1, std::memory_order_relaxed);
     }
 }
@@ -1095,14 +1199,24 @@ void RendererMetal::SwapBuffers() {
     const double prep_ms = std::chrono::duration<double, std::milli>(after_prep - swap_start).count();
 
     const bool updated = Core::PerfStats::game_frames_updated;
-    if (!Settings::values.use_skip_duplicate_frames.GetValue() || updated) {
-        RenderToLayer((__bridge void*)main_layer, render_window.GetFramebufferLayout());
+    const bool fi_requested =
+        present_enhancer && present_enhancer->GetFrameInterpMode() != 0u;
+    const bool skip_dup_for_fi = fi_requested && !updated && dups_since_unique < 10u;
+    if ((!Settings::values.use_skip_duplicate_frames.GetValue() && !skip_dup_for_fi) || updated) {
+        const u32 dups_before = dups_since_unique;
+        dups_since_unique = 0u;
+        RenderToLayer((__bridge void*)main_layer, render_window.GetFramebufferLayout(),
+                      false, dups_before);
         if (secondary_window && secondary_layer) {
             RenderToLayer((__bridge void*)secondary_layer,
-                          secondary_window->GetFramebufferLayout());
+                          secondary_window->GetFramebufferLayout(), true, dups_before);
         }
         Core::PerfStats::game_frames_updated = false;
     } else {
+        ++dups_since_unique;
+        if (present_enhancer) {
+            present_enhancer->NoteSkippedDuplicate(dups_since_unique);
+        }
         instance.Metrics().duplicate_frames.fetch_add(1, std::memory_order_relaxed);
         const auto flush_start = std::chrono::steady_clock::now();
         scheduler.Flush();

@@ -59,6 +59,12 @@ enum NeoAzaharMetalLayoutMode {
   NEO_N3DS_LAYOUT_SINGLE_BOTTOM = 4,
 };
 
+/* MetalFX Frame Interpolation modes */
+enum NeoAzaharMetalFrameInterpMode {
+  NEO_N3DS_FI_OFF     = 0, /* Disabled (default, zero allocs) */
+  NEO_N3DS_FI_METALFX = 1, /* Apple MetalFX Frame Interpolation (iOS 26+) */
+};
+
 /* Async events emitted by the Core on any thread: "firstFrame", "paused", "resumed", "stopped", "error". */
 typedef void (*NeoAzaharMetalEventFn)(void* context, uint64_t transaction,
                                       const char* event, const char* detail);
@@ -90,6 +96,11 @@ typedef struct NeoAzaharMetalConfig {
   uint32_t cpu_clock_pct;     /* 100 = native 3DS clock (5..400, 0 -> 100) */
   uint8_t shaders_accurate_mul;/* 1 = accurate PICA mul (default), 0 = fast */
   uint8_t custom_textures;    /* 1 = load custom textures */
+  uint8_t metalfx_spatial;    /* 1 = MetalFX Spatial upscaling enabled (default) */
+  uint8_t frame_interp_mode;  /* NeoAzaharMetalFrameInterpMode (0 = Off default) */
+  uint16_t pad_fi;
+  uint32_t frame_interp_target_hz; /* 120 (ProMotion) or 60 (30->60 FPS games) */
+  uint32_t max_display_hz;    /* Host screen maximumFramesPerSecond */
 } NeoAzaharMetalConfig;
 
 /* Real measured hardware & emulation telemetry for HUD and LiveDebug comparison. */
@@ -101,7 +112,11 @@ enum NeoAzaharMetalStatFlags {
   NEO_N3DS_STAT_DYNARMIC_FLUSHED     = 1u << 4, /* Dynarmic icache flush observed (blocks emitted) */
   NEO_N3DS_STAT_NEW_3DS              = 1u << 5, /* New 3DS 4-core model active */
   NEO_N3DS_STAT_SHADERS_ACCURATE_MUL = 1u << 6, /* shaders_accurate_mul enabled */
-  NEO_N3DS_STAT_METAL4_ACTIVE        = 1u << 7, /* Apple Metal 4 native pipeline active (iOS 26+) */
+  NEO_N3DS_STAT_METAL4_ACTIVE            = 1u << 7,  /* Apple Metal 4 native pipeline active (iOS 26+) */
+  NEO_N3DS_STAT_METALFX_SPATIAL_SUPPORTED = 1u << 8, /* MetalFX Spatial supported on this GPU */
+  NEO_N3DS_STAT_METALFX_SPATIAL_ACTIVE    = 1u << 9, /* MetalFX Spatial upscaling active this frame */
+  NEO_N3DS_STAT_FI_SUPPORTED              = 1u << 10,/* MetalFX Frame Interpolation supported (iOS 26+) */
+  NEO_N3DS_STAT_FI_ACTIVE                 = 1u << 11,/* MetalFX Frame Interpolation emitting mid frames */
 };
 
 typedef struct NeoAzaharMetalStats {
@@ -132,6 +147,7 @@ typedef struct NeoAzaharMetalStats {
   uint64_t jit_cpu_blocks;    /* Live Dynarmic allocations inside W^X arena */
   uint64_t jit_cpu_flushes;   /* Instruction-cache flushes on Dynarmic code */
   uint64_t jit_shader_blocks; /* Live PICA shader JIT allocations inside W^X arena */
+  double interpolated_fps;    /* Synthetic intermediate frames presented / s (0 when FI off) */
 } NeoAzaharMetalStats;
 
 typedef struct NeoAzaharMetalAPI {
@@ -176,6 +192,10 @@ typedef struct NeoAzaharMetalAPI {
 
   /* Telemetry (any thread) */
   int (*get_stats)(NeoAzaharMetalStats* out);
+
+  /* MetalFX Spatial & Frame Interpolation runtime setters (appended; check api->size) */
+  void (*set_metalfx_spatial)(uint8_t enabled);
+  void (*set_frame_interp)(uint32_t mode, uint32_t target_hz, uint32_t max_display_hz);
 } NeoAzaharMetalAPI;
 
 typedef const NeoAzaharMetalAPI* (*NeoAzaharMetalGetAPIFn)(uint32_t version);

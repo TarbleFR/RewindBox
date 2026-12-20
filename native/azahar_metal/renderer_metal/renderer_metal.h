@@ -50,6 +50,7 @@ std::unique_ptr<VideoCore::RendererBase> CreateRendererMetal(
 
 #ifdef __OBJC__
 
+#include "video_core/renderer_metal/mtl_frame_interpolator.h"
 #include "video_core/renderer_metal/mtl_instance.h"
 #include "video_core/renderer_metal/mtl_live_debug.h"
 #include "video_core/renderer_metal/mtl_rasterizer.h"
@@ -132,6 +133,8 @@ public:
     void SetShaderCacheDirectory(const std::string& dir);
     void SetMemorylessDepthEnabled(bool enabled);
     void SetBicubicPresentation(bool enabled) noexcept { use_bicubic_present = enabled; }
+    void SetMetalFXSpatialEnabled(bool enabled) noexcept;
+    void SetFrameInterpolation(u32 mode, u32 target_hz, u32 max_display_hz) noexcept;
     void SavePipelineCache();
     void OnEnterPause();
     void OnLeavePause();
@@ -151,7 +154,8 @@ private:
     void LoadFBToScreenInfo(const Pica::FramebufferConfig& framebuffer, ScreenInfo& screen_info,
                             bool right_eye);
     void FillScreen(Common::Vec3<u8> color, ScreenInfo& screen_info);
-    void RenderToLayer(void* layer_ptr, const Layout::FramebufferLayout& layout);
+    void RenderToLayer(void* layer_ptr, const Layout::FramebufferLayout& layout,
+                       bool is_secondary, u32 dups_before_unique);
     void LimitFramesAheadOfGpu() override;
 
 #ifdef __OBJC__
@@ -174,11 +178,13 @@ private:
     RenderManager renderpass_cache;
     RasterizerMetal rasterizer;
     LiveDebugLogger live_debug;
+    std::unique_ptr<PresentEnhancer> present_enhancer;
 
     std::array<ScreenInfo, 3> screen_infos{};
     std::vector<u8> fb_upload_scratch;
     PresentUniformData draw_info{};
     bool use_bicubic_present{false};
+    u32 dups_since_unique{0};
     double drawable_wait_ms{0.0};
     double render_flush_ms{0.0};
     u32 fb_cpu_uploads_frame{0};

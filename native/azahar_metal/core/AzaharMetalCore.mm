@@ -965,6 +965,12 @@ struct CoreSession {
     bool memoryless_depth{true};
     bool bicubic_present{false};
     std::atomic<uint32_t> active_scale{1};
+    std::atomic<bool> metalfx_spatial{true};
+    std::atomic<bool> metalfx_spatial_dirty{false};
+    std::atomic<uint32_t> fi_mode{0};
+    std::atomic<uint32_t> fi_target_hz{120};
+    std::atomic<uint32_t> max_display_hz{60};
+    std::atomic<bool> fi_dirty{false};
     std::atomic<bool> dynarmic_active{false};
     std::atomic<bool> fastinterp_active{false};
     std::atomic<bool> shader_jit_active{false};
@@ -1391,6 +1397,12 @@ void ReconfigureMetalRendererLocked(Core::System& system, uint64_t program_id) {
         }
         renderer->SetMemorylessDepthEnabled(g_session.memoryless_depth);
         renderer->SetBicubicPresentation(g_session.bicubic_present);
+        g_session.metalfx_spatial_dirty.store(false, std::memory_order_release);
+        renderer->SetMetalFXSpatialEnabled(g_session.metalfx_spatial.load(std::memory_order_acquire));
+        g_session.fi_dirty.store(false, std::memory_order_release);
+        renderer->SetFrameInterpolation(g_session.fi_mode.load(std::memory_order_acquire),
+                                        g_session.fi_target_hz.load(std::memory_order_acquire),
+                                        g_session.max_display_hz.load(std::memory_order_acquire));
         renderer->ConfigureLiveDebug(log_str,
                                      g_session.active_scale.load(std::memory_order_acquire),
                                      dyn_ok, fi_ok, sh_ok, n3ds_now, acc_mul);
@@ -1698,6 +1710,24 @@ void* AzaharMetalEmuThreadEntry(void* arg) {
                         }
                     }
                 }
+                if (g_session.metalfx_spatial_dirty.load(std::memory_order_acquire)) [[unlikely]] {
+                    if (g_session.metalfx_spatial_dirty.exchange(false, std::memory_order_acq_rel)) {
+                        if (auto* renderer = g_session.ActiveMetalRenderer()) {
+                            renderer->SetMetalFXSpatialEnabled(
+                                g_session.metalfx_spatial.load(std::memory_order_acquire));
+                        }
+                    }
+                }
+                if (g_session.fi_dirty.load(std::memory_order_acquire)) [[unlikely]] {
+                    if (g_session.fi_dirty.exchange(false, std::memory_order_acq_rel)) {
+                        if (auto* renderer = g_session.ActiveMetalRenderer()) {
+                            renderer->SetFrameInterpolation(
+                                g_session.fi_mode.load(std::memory_order_acquire),
+                                g_session.fi_target_hz.load(std::memory_order_acquire),
+                                g_session.max_display_hz.load(std::memory_order_acquire));
+                        }
+                    }
+                }
 
                 Core::System::ResultStatus status = Core::System::ResultStatus::Success;
                 @autoreleasepool {
@@ -1816,6 +1846,22 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
     g_session.cache_dir = cfg->cache_dir ? cfg->cache_dir : "";
     g_session.memoryless_depth = (cfg->memoryless_depth != 0);
     g_session.bicubic_present = (cfg->bicubic_present != 0);
+    const bool has_mfx_cfg =
+        cfg->size >= offsetof(NeoAzaharMetalConfig, metalfx_spatial) + sizeof(cfg->metalfx_spatial);
+    const bool has_fi_cfg =
+        cfg->size >= offsetof(NeoAzaharMetalConfig, max_display_hz) + sizeof(cfg->max_display_hz);
+    g_session.metalfx_spatial.store(has_mfx_cfg ? (cfg->metalfx_spatial != 0) : true,
+                                    std::memory_order_release);
+    g_session.metalfx_spatial_dirty.store(false, std::memory_order_release);
+    g_session.fi_mode.store(has_fi_cfg ? ((cfg->frame_interp_mode != 0) ? 1u : 0u) : 0u,
+                            std::memory_order_release);
+    g_session.fi_target_hz.store(
+        (has_fi_cfg && cfg->frame_interp_target_hz >= 100u) ? 120u : (has_fi_cfg ? 60u : 120u),
+        std::memory_order_release);
+    g_session.max_display_hz.store(
+        (has_fi_cfg && cfg->max_display_hz >= 60u) ? cfg->max_display_hz : 60u,
+        std::memory_order_release);
+    g_session.fi_dirty.store(false, std::memory_order_release);
     {
         std::scoped_lock slk{g_session.state_op_mutex};
         g_session.pending_state_op = CoreSession::StateOpKind::None;
@@ -2077,6 +2123,12 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
         }
         renderer->SetMemorylessDepthEnabled(memless);
         renderer->SetBicubicPresentation(bicubic);
+        g_session.metalfx_spatial_dirty.store(false, std::memory_order_release);
+        renderer->SetMetalFXSpatialEnabled(g_session.metalfx_spatial.load(std::memory_order_acquire));
+        g_session.fi_dirty.store(false, std::memory_order_release);
+        renderer->SetFrameInterpolation(g_session.fi_mode.load(std::memory_order_acquire),
+                                        g_session.fi_target_hz.load(std::memory_order_acquire),
+                                        g_session.max_display_hz.load(std::memory_order_acquire));
         renderer->ConfigureLiveDebug(log_str,
                                      g_session.active_scale.load(std::memory_order_acquire),
                                      dynarmic_verified, fastinterp_verified, shader_jit_verified,
@@ -2339,6 +2391,19 @@ void Core_SetFrameLimit(uint32_t pct) {
     Settings::values.frame_limit.SetValue(pct > 0 ? static_cast<double>(pct) : 0.0);
 }
 
+void Core_SetMetalFXSpatial(uint8_t enabled) {
+    g_session.metalfx_spatial.store(enabled != 0, std::memory_order_release);
+    g_session.metalfx_spatial_dirty.store(true, std::memory_order_release);
+}
+
+void Core_SetFrameInterp(uint32_t mode, uint32_t target_hz, uint32_t max_display_hz) {
+    g_session.fi_mode.store((mode != 0u) ? 1u : 0u, std::memory_order_release);
+    g_session.fi_target_hz.store((target_hz >= 100u) ? 120u : 60u, std::memory_order_release);
+    g_session.max_display_hz.store(std::max<uint32_t>(60u, max_display_hz),
+                                   std::memory_order_release);
+    g_session.fi_dirty.store(true, std::memory_order_release);
+}
+
 void Core_HandleMemoryWarning(void) {
     // UIApplicationDidReceiveMemoryWarningNotification runs on the UIKit main thread.
     // NEVER call res_cache.ClearAll() or scheduler.Finish() directly here while AzaharMetal.Emu
@@ -2405,13 +2470,18 @@ int Core_GetStats(NeoAzaharMetalStats* out) {
         out->pso_hits = 0;
         out->pso_compiles = 0;
         out->binary_archive_hits = 0;
-        if (out->size >= sizeof(NeoAzaharMetalStats)) {
+        if (out->size >= offsetof(NeoAzaharMetalStats, jit_shader_blocks) +
+                             sizeof(out->jit_shader_blocks)) {
             out->system_fps = 0.0;
             out->presented_fps = 0.0;
             out->duplicate_frames = 0;
             out->jit_cpu_blocks = cpu_blocks;
             out->jit_cpu_flushes = cpu_flushes;
             out->jit_shader_blocks = shader_blocks;
+        }
+        if (out->size >= offsetof(NeoAzaharMetalStats, interpolated_fps) +
+                             sizeof(out->interpolated_fps)) {
+            out->interpolated_fps = 0.0;
         }
         return g_session.running.load(std::memory_order_acquire) ? 1 : 0;
     }
@@ -2423,6 +2493,21 @@ int Core_GetStats(NeoAzaharMetalStats* out) {
     }
     if (snap.metal4_active || renderer->GetInstance().IsMetal4Active()) {
         flags |= NEO_N3DS_STAT_METAL4_ACTIVE;
+    }
+    if (renderer->GetInstance().SupportsMetalFXSpatial()) {
+        flags |= NEO_N3DS_STAT_METALFX_SPATIAL_SUPPORTED;
+        if (snap.metalfx_spatial_active ||
+            renderer->GetInstance().Metrics().metalfx_spatial_active.load(
+                std::memory_order_relaxed)) {
+            flags |= NEO_N3DS_STAT_METALFX_SPATIAL_ACTIVE;
+        }
+    }
+    if (renderer->GetInstance().SupportsMetalFXFrameInterp()) {
+        flags |= NEO_N3DS_STAT_FI_SUPPORTED;
+        if (snap.fi_active ||
+            renderer->GetInstance().Metrics().fi_active.load(std::memory_order_relaxed)) {
+            flags |= NEO_N3DS_STAT_FI_ACTIVE;
+        }
     }
     out->resolution_scale =
         snap.resolution_scale ? snap.resolution_scale
@@ -2445,13 +2530,18 @@ int Core_GetStats(NeoAzaharMetalStats* out) {
     out->pso_hits = snap.pso_hits;
     out->pso_compiles = snap.pso_compiles;
     out->binary_archive_hits = snap.binary_archive_hits;
-    if (out->size >= sizeof(NeoAzaharMetalStats)) {
+    if (out->size >= offsetof(NeoAzaharMetalStats, jit_shader_blocks) +
+                         sizeof(out->jit_shader_blocks)) {
         out->system_fps = snap.system_fps;
         out->presented_fps = snap.presented_fps;
         out->duplicate_frames = snap.duplicate_frames;
         out->jit_cpu_blocks = cpu_blocks;
         out->jit_cpu_flushes = cpu_flushes;
         out->jit_shader_blocks = shader_blocks;
+    }
+    if (out->size >= offsetof(NeoAzaharMetalStats, interpolated_fps) +
+                         sizeof(out->interpolated_fps)) {
+        out->interpolated_fps = snap.interpolated_fps;
     }
     return 1;
 }
@@ -2484,6 +2574,8 @@ const NeoAzaharMetalAPI g_api = {
     &Core_SetFrameLimit,
     &Core_HandleMemoryWarning,
     &Core_GetStats,
+    &Core_SetMetalFXSpatial,
+    &Core_SetFrameInterp,
 };
 
 } // namespace

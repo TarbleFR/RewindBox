@@ -53,6 +53,7 @@ Scheduler::Scheduler(const Instance& instance_)
                     cs_arg_table = make_table(4, 4, 2);
                     present_vs_arg_table = make_table(4, 0, 0);
                     present_fs_arg_table = make_table(4, 4, 2);
+                    present_cs_arg_table = make_table(4, 4, 2);
 
                     inline_ring_buf4 =
                         [dev newBufferWithLength:kInlineRingSize4
@@ -79,6 +80,7 @@ Scheduler::~Scheduler() {
             inline_ring_buf4 = nil;
             inline_mapped4 = nullptr;
         }
+        present_cs_arg_table = nil;
         present_fs_arg_table = nil;
         present_vs_arg_table = nil;
         cs_arg_table = nil;
@@ -584,6 +586,107 @@ void Scheduler::PresentWithoutEndingPass(id<CAMetalDrawable> drawable,
         // Committed ahead of the uncommitted `active_cmdbuf`, so Metal executes this presentation
         // strictly after all already-submitted prior passes and strictly before the kept-open pass.
         [present_cmd commit];
+    }
+}
+
+void Scheduler::PresentSubBuffer(id<CAMetalDrawable> drawable,
+                                 const std::function<void(id)>& encode_cb,
+                                 double min_duration_s,
+                                 NSString* label) {
+    std::scoped_lock lock{submit_mutex};
+    if (backgrounded.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (instance.IsMetal4Active()) {
+#if RB_HAS_METAL4_SDK
+        if (@available(iOS 26.0, *)) {
+            @autoreleasepool {
+                const int p_idx = AcquirePresentSlot4();
+                if (p_idx < 0) return;
+                id<MTL4CommandBuffer> p_cb = (id<MTL4CommandBuffer>)present_slots4[p_idx].cmdbuf;
+                id<MTL4CommandQueue> q4 = (id<MTL4CommandQueue>)instance.GetCommandQueue4();
+                if (!p_cb || !q4) return;
+                p_cb.label = label ?: @"AzaharMetal.PresentSub4";
+                if (encode_cb) {
+                    encode_cb(p_cb);
+                }
+                [p_cb endCommandBuffer];
+                instance.CommitResidencyIfNeeded();
+                MTL4CommitOptions* opts =
+                    static_cast<MTL4CommitOptions*>(master_semaphore->MakeCommitOptions4(0));
+                if (drawable) {
+                    [q4 waitForDrawable:drawable];
+                }
+                id<MTL4CommandBuffer> cbs[1] = {p_cb};
+                [q4 commit:cbs count:1 options:opts];
+                if (drawable) {
+                    [q4 signalDrawable:drawable];
+#if !TARGET_OS_SIMULATOR
+                    if (min_duration_s > 0.0) {
+                        [drawable presentAfterMinimumDuration:min_duration_s];
+                    } else
+#endif
+                    {
+                        [drawable present];
+                    }
+                }
+                if (present_event4) {
+                    const u64 ptick = ++present_seq4;
+                    [q4 signalEvent:present_event4 value:ptick];
+                    present_slots4[p_idx].tick = ptick;
+                }
+            }
+        }
+#endif
+        return;
+    }
+    @autoreleasepool {
+        id<MTLCommandQueue> queue = instance.GetCommandQueue();
+        if (!queue) {
+            return;
+        }
+        id<MTLCommandBuffer> cmd = [queue commandBuffer];
+        if (!cmd) {
+            return;
+        }
+        cmd.label = label ?: @"AzaharMetal.PresentSub";
+        if (encode_cb) {
+            encode_cb(cmd);
+        }
+        if (drawable) {
+#if !TARGET_OS_SIMULATOR
+            if (min_duration_s > 0.0) {
+                [cmd presentDrawable:drawable afterMinimumDuration:min_duration_s];
+            } else
+#endif
+            {
+                [cmd presentDrawable:drawable];
+            }
+        }
+        const Instance* inst = &instance;
+        std::atomic<u32>* err_counter = &present_error_log_count;
+        auto drain = master_semaphore->AcquireHandlerToken();
+        [cmd addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+            if (completed.status == MTLCommandBufferStatusError) {
+                NSError* err = completed.error;
+                const char* desc = err ? err.localizedDescription.UTF8String : "unknown";
+                const long code = err ? static_cast<long>(err.code) : -1L;
+                LOG_ERROR(Render, "Metal present sub command buffer error (code={}): {}", code, desc);
+                if (err_counter->fetch_add(1, std::memory_order_relaxed) < 16) {
+                    inst->EmitDiagnostic("rb-metal",
+                                         "gpu_present_error code=" + std::to_string(code) +
+                                             " desc=" + desc);
+                }
+            }
+            const CFTimeInterval start = completed.GPUStartTime;
+            const CFTimeInterval end = completed.GPUEndTime;
+            if (end > start && start > 0.0) {
+                inst->Metrics().RecordGpuInterval(start, end);
+            }
+            drain->Release();
+        }];
+        last_present_cmdbuf = cmd;
+        [cmd commit];
     }
 }
 

@@ -32,6 +32,7 @@ struct PerfSnapshot {
     double native_fps{0.0};
     double system_fps{0.0};
     double presented_fps{0.0};
+    double interpolated_fps{0.0};
     double emu_speed_pct{0.0};
     double frame_p50_ms{0.0};
     double frame_p95_ms{0.0};
@@ -57,6 +58,8 @@ struct PerfSnapshot {
     bool shaders_accurate_mul{true};
     bool memoryless_depth{false};
     bool metal4_active{false};
+    bool metalfx_spatial_active{false};
+    bool fi_active{false};
 };
 
 struct SwapStageSample {
@@ -91,6 +94,7 @@ private:
         double game_fps{0.0};
         double sys_fps{0.0};
         double pres_fps{0.0};
+        double interp_fps{0.0};
         double emu_pct{0.0};
         double p50{0.0};
         double p95{0.0};
@@ -137,6 +141,8 @@ private:
         u64 cur_arch_hits{0};
         u32 resolution_scale{1};
         bool memoryless_depth{false};
+        bool metalfx_spatial_active{false};
+        bool fi_active{false};
         std::atomic<u32>* ram_mb_x10_out{nullptr};
         std::atomic<u32>* avail_ram_mb_out{nullptr};
         std::atomic<int>* thermal_state_out{nullptr};
@@ -187,6 +193,7 @@ private:
     u64 fb_cpu_uploads_accum{0};
     u64 prev_guest_frames{0};
     u64 prev_presented_frames{0};
+    u64 prev_interpolated_frames{0};
     u64 prev_duplicate_frames{0};
     u64 prev_render_passes{0};
     u64 prev_draw_calls{0};

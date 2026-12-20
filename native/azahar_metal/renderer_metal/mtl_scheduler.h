@@ -145,6 +145,7 @@ public:
     id CsArgTable() const noexcept { return cs_arg_table; }
     id PresentVsArgTable() const noexcept { return present_vs_arg_table; }
     id PresentFsArgTable() const noexcept { return present_fs_arg_table; }
+    id PresentCsArgTable() const noexcept { return present_cs_arg_table; }
     std::pair<u64, void*> AllocateInline4(u32 size, u32 align = 16);
 
     /// Unified Metal 4 compute/blit encoder helpers with granular queue-stage barriers.
@@ -168,6 +169,14 @@ public:
     void PresentWithoutEndingPass(id<CAMetalDrawable> drawable,
                                   const std::function<void(id)>& encode_present,
                                   double pace_period_s = 0.0);
+
+    /// Submits a dedicated presentation/enhance sub-command buffer (used by opt-in
+    /// Frame Interpolation split 3-CB pacing: offscreen flow/FI, mid drawable, native drawable).
+    /// When `drawable == nil`, commits offscreen work immediately without touching swapchain.
+    void PresentSubBuffer(id<CAMetalDrawable> drawable,
+                          const std::function<void(id)>& encode_cb,
+                          double min_duration_s,
+                          NSString* label);
 #endif
 
     /// Invokes on_submit (closes open render pass) before blit/compute encoders start.
@@ -196,7 +205,7 @@ private:
     std::atomic<u32> present_error_log_count{0};
 
     static constexpr u32 kCmdSlotCount4 = 16;
-    static constexpr u32 kPresentSlotCount4 = 4;
+    static constexpr u32 kPresentSlotCount4 = 8;
     static constexpr u32 kInlineRingSize4 = 4u * 1024u * 1024u;
     static constexpr u32 kWriteStageFragment4 = 1u << 0;
     static constexpr u32 kWriteStageComputeBlit4 = 1u << 1;
@@ -232,6 +241,7 @@ private:
     id cs_arg_table{nil};
     id present_vs_arg_table{nil};
     id present_fs_arg_table{nil};
+    id present_cs_arg_table{nil};
     id<MTLBuffer> inline_ring_buf4{nil};
 #else
     void* active_cmdbuf{nullptr};

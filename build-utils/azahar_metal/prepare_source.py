@@ -235,6 +235,7 @@ def wire_metal_and_coreaudio(src_dir: Path) -> None:
     metal_block = """if (ENABLE_METAL)
     set(METAL_OBJCXX_SOURCES
         renderer_metal/mtl_blit_helper.mm
+        renderer_metal/mtl_frame_interpolator.mm
         renderer_metal/mtl_instance.mm
         renderer_metal/mtl_live_debug.mm
         renderer_metal/mtl_master_semaphore.mm
@@ -257,6 +258,7 @@ def wire_metal_and_coreaudio(src_dir: Path) -> None:
         renderer_metal/msl_shader_gen.h
         renderer_metal/mtl_blit_helper.h
         renderer_metal/mtl_common.h
+        renderer_metal/mtl_frame_interpolator.h
         renderer_metal/mtl_instance.h
         renderer_metal/mtl_live_debug.h
         renderer_metal/mtl_master_semaphore.h
