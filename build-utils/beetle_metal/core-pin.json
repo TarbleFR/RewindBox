@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
   "release": "beetle-psx-10e4b0c6-lot30",
-  "run": 50552676082,
-  "job": 155985064613,
+  "run": 50624171536,
+  "job": 156208290389,
   "attempt": 1,
   "workflow": ".github/workflows/beetle-metal-core.yml",
-  "artifact": 17336365537,
-  "name": "BeetleMetalCore-09e588b9ad2f684f8a556612b07788b9de12efa3",
-  "bytes": 1713925,
-  "sha256": "80db11b098e62e36977e0ad86f3060c6b391b32206c58fcd5dfbd38e2a161536",
-  "expiresAt": "2027-01-02T23:19:45Z",
+  "artifact": 17365825827,
+  "name": "BeetleMetalCore-182d678fbc01f6fc19e42a3df490e67c651fa764",
+  "bytes": 1719818,
+  "sha256": "14d10581069c85425a1ed904ca5183f0d3b516072763775ad4ff695cbc69e896",
+  "expiresAt": "2027-01-03T12:22:02Z",
   "image": "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "10ff549384431d2847431743d030ae76920fb1fd6af3cc648fe5e86658ab6182",
-      "bytes": 9186192
+      "sha256": "a9c3b00b55907bdece8f04f4425fd80f4d54dd257c6d26b731902eb04b618692",
+      "bytes": 9204064
     }
   },
   "metallib": {
     "sha256": "5aced1d5c9bc7b4225380359618528246c59c2c1ce2c2f34c9aba490a3297969",
     "bytes": 270492
   },
-  "packagedFingerprint": "ef973251495fb29caa590b2af805c3e36c9a39e7ab9362d09af888bc7d91eb0b",
+  "packagedFingerprint": "83a17e8a1fbde614e0cb521e5519028855013fd815c8cb7f1ef7d8acd7960abb",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
-    "run": 50549557533,
-    "artifact": 17334751938,
-    "packagedFingerprint": "4010af38112a3efd0b7a2573a2c2d413914bd599ba92656de5756df7e38b431f",
-    "reason": "Real iOS 26 MetalFX Frame Interpolation (optical flow + MTL4FXFrameInterpolator + timed dual-drawable present), MetalFX/FI in-game menu, and default-off controller/phone rumble"
+    "run": 50552676082,
+    "artifact": 17336365537,
+    "packagedFingerprint": "ef973251495fb29caa590b2af805c3e36c9a39e7ab9362d09af888bc7d91eb0b",
+    "reason": "Guard each Metal 4 frame slot with dedicated semaphore (fix MTL4CommandQueueErrorDomain code=1 on skipped frames) and add CPU finalize/nextDrawable breakdown + Metal 4 MTL4CounterHeap per-subpass GPU timestamps"
   }
 }
