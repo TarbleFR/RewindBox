@@ -2203,8 +2203,15 @@ static const int kBeetleMetalStateSlots = 5;
 
     RBPerformanceHudSnapshot* snap = [[RBPerformanceHudSnapshot alloc] init];
     snap.engineName = @"Beetle Metal";
-    snap.fps = std::max(0.0f, m.native_fps);
-    if (m.fi_active != 0 && m.presented_fps > m.native_fps + 1.0f) {
+    // Display console video refresh rate (50 Hz PAL / 60 Hz NTSC at 100% speed)
+    // rather than half-rate internal draws (25/30 FPS); LiveDebug keeps raw native_fps.
+    const double videoFps =
+        (std::isfinite(m.target_fps) && m.target_fps > 1.0f &&
+         std::isfinite(m.emulation_speed_pct) && m.emulation_speed_pct > 0.0f)
+            ? ((double)m.target_fps * ((double)m.emulation_speed_pct / 100.0))
+            : (double)std::max(0.0f, m.native_fps + m.duplicated_fps);
+    snap.fps = (videoFps > 0.0) ? videoFps : (double)std::max(0.0f, m.native_fps);
+    if (m.fi_active != 0 && m.presented_fps > snap.fps + 1.0) {
         snap.presentedFps = m.presented_fps;
     }
     snap.speedPercent = std::max(0.0f, m.emulation_speed_pct);

@@ -542,7 +542,11 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
       : (self.upscaleMultiplier > 0.0f ? self.upscaleMultiplier : 1.0f);
   snap.resolutionText = [NSString stringWithFormat:@"%g×", round((double)scaleVal * 100.0) / 100.0];
   if (hasStats) {
-    snap.fps = (std::isfinite(stats.fps) && stats.fps >= 0.0f) ? (double)stats.fps : -1.0;
+    // Prefer console video refresh rate (50 Hz PAL / 59.94 Hz NTSC VPS) over
+    // half-rate internal game draws (25/30 FPS) for consistent user-facing HUDs.
+    const BOOL hasVps = std::isfinite(stats.vps) && stats.vps > 0.0f;
+    const BOOL hasFps = std::isfinite(stats.fps) && stats.fps >= 0.0f;
+    snap.fps = hasVps ? (double)stats.vps : (hasFps ? (double)stats.fps : -1.0);
     snap.speedPercent = (std::isfinite(stats.speed_pct) && stats.speed_pct > 0.0f) ? (double)stats.speed_pct : -1.0;
     snap.cpuModeText = stats.jit_active ? @"JIT" : @"INT";
     snap.graphicsApiText = (stats.renderer == NEO_ARMSX2_RENDERER_METAL) ? @"MTL"

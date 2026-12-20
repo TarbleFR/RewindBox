@@ -106,11 +106,14 @@ bool ReadMetric(NSDictionary* snapshot, NSString* key, double* value) {
 
   RBPerformanceHudSnapshot* hud = [[RBPerformanceHudSnapshot alloc] init];
   hud.engineName = @"Dolphin";
-  hud.fps = fps;
+  // Display console video output rate (50 Hz PAL / 60 Hz NTSC VPS) once frames
+  // are rendering so 25/30 FPS games at 100% speed report 50/60 FPS cleanly.
+  const double displayFps = (fps > 0.0 && vps > 0.0) ? vps : fps;
+  hud.fps = displayFps;
 
   double presentedFps = 0;
   if ([snapshot[@"metalFxFrameGenActive"] boolValue] &&
-      ReadMetric(snapshot, @"presentedFps", &presentedFps) && presentedFps > 0) {
+      ReadMetric(snapshot, @"presentedFps", &presentedFps) && presentedFps > displayFps + 1.0) {
     hud.presentedFps = presentedFps;
   }
   hud.speedPercent = speed;

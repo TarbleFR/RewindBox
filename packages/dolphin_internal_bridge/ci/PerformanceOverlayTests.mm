@@ -34,10 +34,10 @@
   XCTAssertEqual([[overlay valueForKey:@"sampleCount"] unsignedIntegerValue], 120U,
       @"Continuous play must keep a bounded history");
   XCTAssertEqualObjects([self labelIn:overlay identifier:@"dolphin.performance.rates"].text,
-      @"59.8 FPS · 100% · 1920×1584");
+      @"59.9 FPS · 100% · 1920×1584");
   XCTAssertEqualObjects([self labelIn:overlay identifier:@"dolphin.performance.frameTime"].text,
       @"Frame 16.7 ms · p99 85.0 ms");
-  XCTAssertTrue([overlay.accessibilityValue containsString:@"59.8 FPS"]);
+  XCTAssertTrue([overlay.accessibilityValue containsString:@"59.9 FPS"]);
 
   // Execute the real graph drawing with a measured 85 ms spike and scaled EFB.
   UIGraphicsImageRenderer* renderer = [[UIGraphicsImageRenderer alloc] initWithSize:overlay.bounds.size];

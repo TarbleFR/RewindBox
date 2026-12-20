@@ -375,7 +375,12 @@ static NSString *RBPerfHudResolveLocale(NSString * _Nullable explicitLocale,
                                     MAX(0.0, self.bounds.size.height - 58.0));
     if (graph.size.width <= 4.0 || graph.size.height <= 4.0) return;
 
-    double peakFps = 65.0;
+    const double inferredTarget =
+        (_lastFps > 0.0 && isfinite(_lastSpeedPercent) && _lastSpeedPercent > 0.0)
+            ? (_lastFps / (_lastSpeedPercent / 100.0))
+            : 60.0;
+    const BOOL isPal50 = (inferredTarget >= 45.0 && inferredTarget <= 54.0);
+    double peakFps = isPal50 ? 55.0 : 65.0;
     const NSUInteger cap = RBPerfHudFpsCapacity;
     const NSUInteger start = (_sampleHead + cap - _sampleCount) % cap;
     for (NSUInteger i = 0; i < _sampleCount; ++i) {
@@ -390,7 +395,7 @@ static NSString *RBPerfHudResolveLocale(NSString * _Nullable explicitLocale,
     };
 
     const CGFloat dashLengths[2] = {2.5, 2.5};
-    const double refs[2] = {60.0, 30.0};
+    const double refs[2] = {isPal50 ? 50.0 : 60.0, isPal50 ? 25.0 : 30.0};
     for (NSUInteger rIdx = 0; rIdx < 2; ++rIdx) {
         const double refFps = refs[rIdx];
         double ratio = refFps / maxFps;

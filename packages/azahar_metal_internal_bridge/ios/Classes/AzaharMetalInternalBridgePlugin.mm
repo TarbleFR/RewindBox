@@ -1075,7 +1075,14 @@ static void AzaharMetalRestoreAppOrientations(UIViewController* _Nullable presen
 static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetalStats* stats) {
     RBPerformanceHudSnapshot* snap = [[RBPerformanceHudSnapshot alloc] init];
     snap.engineName = @"Azahar Metal";
-    snap.fps = std::max(0.0, stats->native_fps);
+    // Prefer 3DS LCD VBlank rate (60 Hz at 100% speed) over half-rate game
+    // submissions (30 FPS) for the user-facing HUD; LiveDebug keeps both.
+    const double displayFps =
+        (stats->size >= sizeof(NeoAzaharMetalStats) &&
+         std::isfinite(stats->system_fps) && stats->system_fps > 0.0)
+            ? stats->system_fps
+            : std::max(0.0, stats->native_fps);
+    snap.fps = displayFps;
     snap.speedPercent = std::max(0.0, stats->emu_speed_pct);
     snap.resolutionText =
         [NSString stringWithFormat:@"%u×", stats->resolution_scale ?: 1u];
