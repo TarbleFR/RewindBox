@@ -278,6 +278,8 @@ static void RPCS3WriteAdmissionLines(const std::string& text) {
   NSTimeInterval _sessionWrittenAt;
   uint64_t _liveTelemetryGeneration;
   NSString* _liveTelemetryTitle;
+  NSString* _liveTelemetryBackend;
+  NSString* _liveTelemetryAppliedBackend;
 #if defined(RPCS3_DIAGNOSTICS_TESTING)
   NSString* _testDirectory;
 #endif
@@ -651,19 +653,23 @@ static void RPCS3WriteAdmissionLines(const std::string& text) {
     _hostSwap = RPCS3TimelineFamily(line, @[@"swap_attempts", @"swap_successes", @"swap_failures", @"donor_lost"]);
 #if RB_RPCS3_HAS_TELEMETRY
     NSString* telTitle = RPCS3TokenValue(line, "title") ?: (_causeTitle ?: (_timelineTitle ?: @"rpcs3"));
+    NSString* telBackend = _liveTelemetryBackend ?: @"vulkan_moltenvk";
     if (telTitle.length > 0) {
       if (_liveTelemetryGeneration == 0) {
         _liveTelemetryGeneration = RBLiveTelemetryBeginSession(
             @"rpcs3",
-            @"vulkan_moltenvk",
+            telBackend,
             telTitle,
             telTitle,
             @"PS3/RPCS3-telemetry.jsonl",
             @"fps,guest_frames,cpu_pct,rsx_pct,coreprof_ppu_ms,coreprof_spu_ms,coreprof_rsx_ms,gputime_valid,memory_bytes,thermal");
         _liveTelemetryTitle = [telTitle copy];
-      } else if (![telTitle isEqualToString:_liveTelemetryTitle]) {
-        RBLiveTelemetryUpdateContext(_liveTelemetryGeneration, @"vulkan_moltenvk", telTitle, telTitle, nil);
+        _liveTelemetryAppliedBackend = [telBackend copy];
+      } else if (![telTitle isEqualToString:_liveTelemetryTitle] ||
+                 ![telBackend isEqualToString:_liveTelemetryAppliedBackend]) {
+        RBLiveTelemetryUpdateContext(_liveTelemetryGeneration, telBackend, telTitle, telTitle, nil);
         _liveTelemetryTitle = [telTitle copy];
+        _liveTelemetryAppliedBackend = [telBackend copy];
       }
     }
     if (_liveTelemetryGeneration != 0 && RBLiveTelemetryIsCaptureActive(@"rpcs3")) {
@@ -736,6 +742,26 @@ static void RPCS3WriteAdmissionLines(const std::string& text) {
     return;
   }
   if (![stage isEqualToString:@"core_log"]) return;
+  if (strstr(line, "RSX renderer: native Metal 4 on ") != nullptr ||
+      strstr(line, "COREPROF METAL frames=") != nullptr) {
+    _liveTelemetryBackend = @"metal4";
+#if RB_RPCS3_HAS_TELEMETRY
+    if (_liveTelemetryGeneration != 0 && ![_liveTelemetryBackend isEqualToString:_liveTelemetryAppliedBackend]) {
+      NSString* curTitle = _liveTelemetryTitle ?: (_causeTitle ?: (_timelineTitle ?: @"rpcs3"));
+      RBLiveTelemetryUpdateContext(_liveTelemetryGeneration, _liveTelemetryBackend, curTitle, curTitle, nil);
+      _liveTelemetryAppliedBackend = [_liveTelemetryBackend copy];
+    }
+#endif
+  } else if (strstr(line, "RSX renderer: native Metal 4 requested, but") != nullptr) {
+    _liveTelemetryBackend = @"vulkan_moltenvk";
+#if RB_RPCS3_HAS_TELEMETRY
+    if (_liveTelemetryGeneration != 0 && ![_liveTelemetryBackend isEqualToString:_liveTelemetryAppliedBackend]) {
+      NSString* curTitle = _liveTelemetryTitle ?: (_causeTitle ?: (_timelineTitle ?: @"rpcs3"));
+      RBLiveTelemetryUpdateContext(_liveTelemetryGeneration, _liveTelemetryBackend, curTitle, curTitle, nil);
+      _liveTelemetryAppliedBackend = [_liveTelemetryBackend copy];
+    }
+#endif
+  }
   if (strstr(line, "COREPROF FRAMEPROF527 ") != nullptr) {
     // A window without its closing summary is still exported, marked incomplete.
     if (_timelineRow) [self emitTimelineRowAt:timestamp complete:NO];
@@ -1029,8 +1055,10 @@ static void RPCS3WriteAdmissionLines(const std::string& text) {
     RBLiveTelemetryEndSession(_liveTelemetryGeneration);
     _liveTelemetryGeneration = 0;
     _liveTelemetryTitle = nil;
+    _liveTelemetryAppliedBackend = nil;
   }
 #endif
+  _liveTelemetryBackend = nil;
   _incidents.begin_session(RPCS3StdString(title), RPCS3StdString(build), "", timestamp);
   _session = rpcs3_host::session_record{};
   _session.state = "running";
@@ -1136,8 +1164,10 @@ static void RPCS3WriteAdmissionLines(const std::string& text) {
           RBLiveTelemetryEndSession(self->_liveTelemetryGeneration);
           self->_liveTelemetryGeneration = 0;
           self->_liveTelemetryTitle = nil;
+          self->_liveTelemetryAppliedBackend = nil;
         }
 #endif
+        self->_liveTelemetryBackend = nil;
       } @catch (__unused NSException* exception) {
       }
     }
