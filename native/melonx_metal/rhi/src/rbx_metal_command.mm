@@ -850,6 +850,24 @@ uint64_t Metal4CompletedTickLocked(const DeviceContext *ctx) {
     return done;
 }
 
+uint64_t RefreshCompletedCmdSeqLocked(DeviceContext *ctx) {
+    if (!ctx || !ctx->asyncState) return 0ull;
+    uint64_t completed = ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire);
+    if (ctx->useMetal4Commands && !ctx->m4PendingSeqTicks.empty()) {
+        uint64_t doneM4 = Metal4CompletedTickLocked(ctx);
+        uint64_t advanced = completed;
+        while (!ctx->m4PendingSeqTicks.empty() && ctx->m4PendingSeqTicks.front().second <= doneM4) {
+            advanced = std::max(advanced, ctx->m4PendingSeqTicks.front().first);
+            ctx->m4PendingSeqTicks.pop_front();
+        }
+        if (advanced > completed) {
+            AdvanceCompletedSeq(ctx->asyncState, advanced);
+            completed = advanced;
+        }
+    }
+    return completed;
+}
+
 uint64_t NextRetireM4TickLocked(const DeviceContext *ctx) {
     if (!ctx || !ctx->useMetal4Commands) return 0ull;
     uint64_t cur = ctx->m4TimelineSeq.load(std::memory_order_acquire);
@@ -1475,6 +1493,12 @@ static rbx_metal_status_t CommitActiveOrSlotM4Locked(
         }
         ctx->m4Slots[static_cast<size_t>(slotIdx)].retireTick = m4Tick;
         ctx->m4Slots[static_cast<size_t>(slotIdx)].inUse = false;
+        if (cmdSeq > 0ull && m4Tick > 0ull) {
+            ctx->m4PendingSeqTicks.emplace_back(cmdSeq, m4Tick);
+            if (ctx->m4PendingSeqTicks.size() > 64u) {
+                ctx->m4PendingSeqTicks.pop_front();
+            }
+        }
         if (outM4Tick) *outM4Tick = m4Tick;
         return RBX_METAL_OK;
     }
@@ -1702,7 +1726,8 @@ static id<MTL4ComputeCommandEncoder> PrepareM4BlitEncoderLocked(
     DeviceContext *ctx,
     bool preload,
     const M4BlitRange &srcRange,
-    const M4BlitRange &dstRange) API_AVAILABLE(ios(26.0), macos(26.0)) {
+    const M4BlitRange &dstRange,
+    bool dstMayAliasTexture = false) API_AVAILABLE(ios(26.0), macos(26.0)) {
     if (!ctx || !ctx->useMetal4Commands) return nil;
     if (preload) {
         if (ctx->uploadRingActive) {
@@ -1776,7 +1801,7 @@ static id<MTL4ComputeCommandEncoder> PrepareM4BlitEncoderLocked(
     }
     bool blitWritesTex = dstRange.isTexture ||
                          (dstRange.resource == nullptr) ||
-                         (ctx->liveNonAliasSourceBufTextures > 0u);
+                         dstMayAliasTexture;
     uint32_t intraAfter = ctx->m4ComputeEncExplicitBarrierAfter;
     if ((ctx->m4ComputeEncDirtyStages & kM4StageDispatch) != 0u &&
         (intraAfter & kM4StageDispatch) == 0u) {
@@ -2040,11 +2065,14 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
             ctx->m4ActiveDirtyStages = 0u;
 
             uint64_t cmdSeq = ctx->lastCommittedCmdSeq.fetch_add(1u, std::memory_order_acq_rel) + 1u;
-            for (auto &[qid, qrec] : ctx->queries) {
-                (void)qid;
-                if (qrec.ended && qrec.submitSeq == 0u) {
-                    qrec.submitSeq = cmdSeq;
+            if (ctx->pendingEndedQueries > 0u) {
+                for (auto &[qid, qrec] : ctx->queries) {
+                    (void)qid;
+                    if (qrec.ended && qrec.submitSeq == 0u) {
+                        qrec.submitSeq = cmdSeq;
+                    }
                 }
+                ctx->pendingEndedQueries = 0u;
             }
             uint64_t signalVal = ctx->pendingSignalSync;
             ctx->pendingSignalSync = 0ull;
@@ -2146,11 +2174,14 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
 
     uint64_t cmdSeq = ctx->lastCommittedCmdSeq.fetch_add(1u, std::memory_order_acq_rel) + 1u;
     NoteRingChunksCommittedLocked(ctx, cmdSeq);
-    for (auto &[qid, qrec] : ctx->queries) {
-        (void)qid;
-        if (qrec.ended && qrec.submitSeq == 0u) {
-            qrec.submitSeq = cmdSeq;
+    if (ctx->pendingEndedQueries > 0u) {
+        for (auto &[qid, qrec] : ctx->queries) {
+            (void)qid;
+            if (qrec.ended && qrec.submitSeq == 0u) {
+                qrec.submitSeq = cmdSeq;
+            }
         }
+        ctx->pendingEndedQueries = 0u;
     }
 
     uint64_t signalVal = ctx->pendingSignalSync;
@@ -2756,13 +2787,14 @@ bool EncodeCopyBufferLocked(
     uint64_t srcOffset,
     id<MTLBuffer> dst,
     uint64_t dstOffset,
-    uint64_t size) {
+    uint64_t size,
+    bool dstMayAliasTexture) {
     if (!ctx || !src || !dst || size == 0ull) return false;
 #if RBX_HAS_METAL4_SDK
     if (ctx->useMetal4Commands) {
         if (@available(iOS 26.0, macOS 26.0, *)) {
             id<MTL4ComputeCommandEncoder> enc4 = PrepareM4BlitEncoderLocked(
-                ctx, preload, MakeM4BufferRange(src, srcOffset, size), MakeM4BufferRange(dst, dstOffset, size));
+                ctx, preload, MakeM4BufferRange(src, srcOffset, size), MakeM4BufferRange(dst, dstOffset, size), dstMayAliasTexture);
             if (!enc4) return false;
             [enc4 copyFromBuffer:src
                     sourceOffset:static_cast<NSUInteger>(srcOffset)
@@ -2772,6 +2804,8 @@ bool EncodeCopyBufferLocked(
             return true;
         }
     }
+#else
+    (void)dstMayAliasTexture;
 #endif
     id<MTLBlitCommandEncoder> blit = preload ? EnsurePreloadBlitEncoderLocked(ctx) : EnsureBlitEncoderLocked(ctx);
     if (!blit) return false;
@@ -2788,13 +2822,14 @@ bool EncodeFillBufferLocked(
     id<MTLBuffer> dst,
     uint64_t offset,
     uint64_t size,
-    uint8_t value) {
+    uint8_t value,
+    bool dstMayAliasTexture) {
     if (!ctx || !dst || size == 0ull) return false;
 #if RBX_HAS_METAL4_SDK
     if (ctx->useMetal4Commands) {
         if (@available(iOS 26.0, macOS 26.0, *)) {
             id<MTL4ComputeCommandEncoder> enc4 = PrepareM4BlitEncoderLocked(
-                ctx, /*preload=*/false, M4BlitRange{}, MakeM4BufferRange(dst, offset, size));
+                ctx, /*preload=*/false, M4BlitRange{}, MakeM4BufferRange(dst, offset, size), dstMayAliasTexture);
             if (!enc4) return false;
             [enc4 fillBuffer:dst
                        range:NSMakeRange(static_cast<NSUInteger>(offset), static_cast<NSUInteger>(size))
@@ -2802,6 +2837,8 @@ bool EncodeFillBufferLocked(
             return true;
         }
     }
+#else
+    (void)dstMayAliasTexture;
 #endif
     id<MTLBlitCommandEncoder> blit = EnsureBlitEncoderLocked(ctx);
     if (!blit) return false;
@@ -7690,62 +7727,61 @@ rbx_metal_status_t rbx_metal_sync_signal(
     rbx_metal_device_t device,
     uint64_t sync_id,
     uint8_t flush_now) {
-    std::shared_ptr<rbx_metal::DeviceContext> ctxSp = rbx_metal::AcquireDevice(device);
-    rbx_metal::DeviceContext *ctx = ctxSp.get();
+    rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
     if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
-    @autoreleasepool {
-        std::lock_guard<std::mutex> lock(ctx->mutex);
-        ctx->pendingSignalSync = std::max(ctx->pendingSignalSync, sync_id);
-        if (ctx->asyncState && ctx->asyncState->backgrounded.load(std::memory_order_acquire)) {
-            if (sync_id > 0 && ctx->sharedEvent) {
-                ctx->lastSubmittedSync.store(sync_id, std::memory_order_release);
-                ctx->asyncState->lastCompletedSync.store(sync_id, std::memory_order_release);
-                ctx->pendingSignalSync = 0;
-            }
-            return RBX_METAL_OK;
-        }
-        uint64_t waitTarget = ctx->asyncState
-            ? ctx->asyncState->waitingSyncTarget.load(std::memory_order_acquire)
-            : 0ull;
-        bool waiterNeedFlush = (waitTarget > 0ull) && (ctx->pendingSignalSync >= waitTarget);
-        if (flush_now) {
-            if (!rbx_metal::HasActiveCmdLocked(ctx)) {
-                if (!rbx_metal::EnsureActiveCommandBufferLocked(ctx)) return RBX_METAL_ERR_INTERNAL;
-            }
-            return rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
-        }
-        if (waiterNeedFlush) {
-            if (rbx_metal::HasActiveRenderEncLocked(ctx)) {
-                ctx->urgentFlushRequested.store(true, std::memory_order_release);
-                return RBX_METAL_OK;
-            }
-            if (!rbx_metal::HasActiveCmdLocked(ctx)) {
-                if (!rbx_metal::EnsureActiveCommandBufferLocked(ctx)) return RBX_METAL_ERR_INTERNAL;
-            }
-            return rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
-        }
-        if (!rbx_metal::HasActiveCmdLocked(ctx) && ctx->pendingSignalSync > 0ull) {
-            uint64_t completedSeq = ctx->asyncState
-                ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
-                : 0ull;
-            uint64_t committedSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire);
-            bool preloadIdle = (!rbx_metal::HasPendingPreloadLocked(ctx)) &&
-                               (!rbx_metal::HasLastPreloadInFlightLocked(ctx));
-            if (preloadIdle && completedSeq >= committedSeq) {
-                uint64_t target = ctx->pendingSignalSync;
-                if (ctx->sharedEvent && [ctx->sharedEvent signaledValue] < target) {
-                    ctx->sharedEvent.signaledValue = target;
-                }
-                uint64_t prevSub = ctx->lastSubmittedSync.load(std::memory_order_relaxed);
-                while (target > prevSub &&
-                       !ctx->lastSubmittedSync.compare_exchange_weak(prevSub, target, std::memory_order_release)) {
-                }
-                rbx_metal::AdvanceCompletedSync(ctx->asyncState, target);
-                ctx->pendingSignalSync = 0ull;
-            }
+    std::lock_guard<std::mutex> lock(ctx->mutex);
+    ctx->pendingSignalSync = std::max(ctx->pendingSignalSync, sync_id);
+    if (ctx->asyncState && ctx->asyncState->backgrounded.load(std::memory_order_acquire)) {
+        if (sync_id > 0 && ctx->sharedEvent) {
+            ctx->lastSubmittedSync.store(sync_id, std::memory_order_release);
+            ctx->asyncState->lastCompletedSync.store(sync_id, std::memory_order_release);
+            ctx->pendingSignalSync = 0;
         }
         return RBX_METAL_OK;
     }
+    uint64_t waitTarget = ctx->asyncState
+        ? ctx->asyncState->waitingSyncTarget.load(std::memory_order_acquire)
+        : 0ull;
+    bool waiterNeedFlush = (waitTarget > 0ull) && (ctx->pendingSignalSync >= waitTarget);
+    if (flush_now) {
+        @autoreleasepool {
+            if (!rbx_metal::HasActiveCmdLocked(ctx)) {
+                if (!rbx_metal::EnsureActiveCommandBufferLocked(ctx)) return RBX_METAL_ERR_INTERNAL;
+            }
+            return rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
+        }
+    }
+    if (waiterNeedFlush) {
+        if (rbx_metal::HasActiveRenderEncLocked(ctx)) {
+            ctx->urgentFlushRequested.store(true, std::memory_order_release);
+            return RBX_METAL_OK;
+        }
+        @autoreleasepool {
+            if (!rbx_metal::HasActiveCmdLocked(ctx)) {
+                if (!rbx_metal::EnsureActiveCommandBufferLocked(ctx)) return RBX_METAL_ERR_INTERNAL;
+            }
+            return rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
+        }
+    }
+    if (!rbx_metal::HasActiveCmdLocked(ctx) && ctx->pendingSignalSync > 0ull) {
+        uint64_t completedSeq = rbx_metal::RefreshCompletedCmdSeqLocked(ctx);
+        uint64_t committedSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire);
+        bool preloadIdle = (!rbx_metal::HasPendingPreloadLocked(ctx)) &&
+                           (!rbx_metal::HasLastPreloadInFlightLocked(ctx));
+        if (preloadIdle && completedSeq >= committedSeq) {
+            uint64_t target = ctx->pendingSignalSync;
+            if (ctx->sharedEvent && [ctx->sharedEvent signaledValue] < target) {
+                ctx->sharedEvent.signaledValue = target;
+            }
+            uint64_t prevSub = ctx->lastSubmittedSync.load(std::memory_order_relaxed);
+            while (target > prevSub &&
+                   !ctx->lastSubmittedSync.compare_exchange_weak(prevSub, target, std::memory_order_release)) {
+            }
+            rbx_metal::AdvanceCompletedSync(ctx->asyncState, target);
+            ctx->pendingSignalSync = 0ull;
+        }
+    }
+    return RBX_METAL_OK;
 }
 
 rbx_metal_status_t rbx_metal_sync_wait(
@@ -7941,6 +7977,9 @@ rbx_metal_status_t rbx_metal_query_begin(
         std::lock_guard<std::mutex> lock(ctx->mutex);
         auto it = ctx->queries.find(query);
         if (it == ctx->queries.end()) return RBX_METAL_ERR_INVALID_ARG;
+        if (it->second.ended != 0u && it->second.submitSeq == 0ull && ctx->pendingEndedQueries > 0u) {
+            ctx->pendingEndedQueries--;
+        }
         it->second.ended = 0u;
         it->second.usedInRenderPass = 0u;
         it->second.retiredSamples = 0ull;
@@ -7996,9 +8035,16 @@ rbx_metal_status_t rbx_metal_query_end(
         if (ctx->activeQueryHandle == query) {
             ctx->activeQueryHandle = 0;
         }
+        bool wasPending = (it->second.ended != 0u && it->second.submitSeq == 0ull);
         it->second.ended = 1u;
         it->second.signalAtEnd = ctx->lastSubmittedSync.load(std::memory_order_acquire) + 1u;
         it->second.submitSeq = rbx_metal::HasActiveCmdLocked(ctx) ? 0ull : ctx->lastCommittedCmdSeq.load(std::memory_order_acquire);
+        bool nowPending = (it->second.submitSeq == 0ull);
+        if (!wasPending && nowPending) {
+            ctx->pendingEndedQueries++;
+        } else if (wasPending && !nowPending && ctx->pendingEndedQueries > 0u) {
+            ctx->pendingEndedQueries--;
+        }
         return RBX_METAL_OK;
     }
 }
@@ -8097,6 +8143,9 @@ void rbx_metal_query_destroy(
                 ctx->visibilitySlotInUse[extra.slot] = 0u;
             }
         }
+    }
+    if (it->second.ended != 0u && it->second.submitSeq == 0ull && ctx->pendingEndedQueries > 0u) {
+        ctx->pendingEndedQueries--;
     }
     ctx->queries.erase(it);
     }

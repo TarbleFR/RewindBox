@@ -880,7 +880,7 @@ void SyncTextureBufferIfStaleLocked(DeviceContext *ctx, TextureRecord &rec) {
             uint64_t copyLen = std::min(span, dstLen);
             if (copyLen > 0ull) {
                 encoded = EncodeCopyBufferLocked(
-                    ctx, /*preload=*/true, bit->second.buffer, rec.sourceBufferOffset, rec.backingBuffer, 0ull, copyLen);
+                    ctx, /*preload=*/true, bit->second.buffer, rec.sourceBufferOffset, rec.backingBuffer, 0ull, copyLen, /*dstMayAliasTexture=*/true);
             }
         } else if (rec.texture && rec.height > 0u) {
             uint32_t bpr = static_cast<uint32_t>(rec.sourceBufferSize / std::max(1u, rec.height));
@@ -921,7 +921,7 @@ void SyncTextureBufferIfStaleLocked(DeviceContext *ctx, TextureRecord &rec) {
         uint64_t copyLen = std::min(span, dstLen);
         if (copyLen > 0ull) {
             encoded = EncodeCopyBufferLocked(
-                ctx, /*preload=*/false, bit->second.buffer, rec.sourceBufferOffset, rec.backingBuffer, 0ull, copyLen);
+                ctx, /*preload=*/false, bit->second.buffer, rec.sourceBufferOffset, rec.backingBuffer, 0ull, copyLen, /*dstMayAliasTexture=*/true);
         }
     } else if (rec.texture && rec.height > 0u) {
         uint32_t bpr = static_cast<uint32_t>(rec.sourceBufferSize / std::max(1u, rec.height));
@@ -981,7 +981,8 @@ static void FlushSingleFallbackTextureLocked(
     }
     if (!EncodeCopyBufferLocked(
             ctx, /*preload=*/false, tit->second.backingBuffer, 0ull,
-            bit->second.buffer, tit->second.sourceBufferOffset, copyLen)) {
+            bit->second.buffer, tit->second.sourceBufferOffset, copyLen,
+            /*dstMayAliasTexture=*/(bit->second.textureAliasCount > 0u))) {
         return;
     }
     bit->second.writeGeneration++;
@@ -1366,7 +1367,7 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
         }
         bool hadRenderEnc = rbx_metal::HasActiveRenderEncLocked(ctx);
         it->second.writeGeneration++;
-        uint64_t completedSeq = ctx->asyncState ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire) : 0ull;
+        uint64_t completedSeq = rbx_metal::RefreshCompletedCmdSeqLocked(ctx);
         bool conflictsActiveCmd = rbx_metal::DoesBufferRangeConflictActiveCmdLocked(ctx, it->second, offset, size);
         uint64_t inFlightSeq = rbx_metal::GetBufferInFlightCmdSeqLocked(ctx, it->second);
         bool bufSafeForCpuWrite = !conflictsActiveCmd &&
@@ -1405,7 +1406,8 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                     rbx_metal::TrackTransientResidencyLocked(ctx, preloadStaging, size);
                 }
                 if (rbx_metal::EncodeCopyBufferLocked(
-                        ctx, /*preload=*/true, preloadStaging, preloadOff, it->second.buffer, offset, size)) {
+                        ctx, /*preload=*/true, preloadStaging, preloadOff, it->second.buffer, offset, size,
+                        /*dstMayAliasTexture=*/(it->second.textureAliasCount > 0u))) {
                     uint64_t boundSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
                     it->second.lastUsedCmdSeq = std::max(it->second.lastUsedCmdSeq, boundSeq);
                     it->second.lastPreloadTag = ctx->pendingPreloadTag;
@@ -1432,7 +1434,8 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                 rbx_metal::TrackTransientResidencyLocked(ctx, staging, size);
             }
             if (!rbx_metal::EncodeCopyBufferLocked(
-                    ctx, /*preload=*/false, staging, stagingOff, it->second.buffer, offset, size)) {
+                    ctx, /*preload=*/false, staging, stagingOff, it->second.buffer, offset, size,
+                    /*dstMayAliasTexture=*/(it->second.textureAliasCount > 0u))) {
                 if (out_ended_render_pass && hadRenderEnc && !rbx_metal::HasActiveRenderEncLocked(ctx)) {
                     *out_ended_render_pass = 1u;
                 }
@@ -1661,9 +1664,7 @@ rbx_metal_status_t rbx_metal_buffer_copy_ex(
             return RBX_METAL_OK;
         }
         bool hadRenderEnc = rbx_metal::HasActiveRenderEncLocked(ctx);
-        uint64_t completedSeq = ctx->asyncState
-            ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
-            : 0ull;
+        uint64_t completedSeq = rbx_metal::RefreshCompletedCmdSeqLocked(ctx);
         bool preloadIdleSrc = !rbx_metal::IsResourcePreloadActiveLocked(ctx, sit->second.lastPreloadTag);
         bool preloadIdleDst = !rbx_metal::IsResourcePreloadActiveLocked(ctx, dit->second.lastPreloadTag);
         bool srcActiveWritten = rbx_metal::DoesBufferRangeHaveActiveWriteLocked(ctx, sit->second, src_offset, size);
@@ -1697,7 +1698,8 @@ rbx_metal_status_t rbx_metal_buffer_copy_ex(
                 !backgrounded &&
                 rbx_metal::HasAnyQueueLocked(ctx)) {
                 if (rbx_metal::EncodeCopyBufferLocked(
-                        ctx, /*preload=*/true, sit->second.buffer, src_offset, dit->second.buffer, dst_offset, size)) {
+                        ctx, /*preload=*/true, sit->second.buffer, src_offset, dit->second.buffer, dst_offset, size,
+                        /*dstMayAliasTexture=*/(dit->second.textureAliasCount > 0u))) {
                     uint64_t boundSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
                     sit->second.lastUsedCmdSeq = std::max(sit->second.lastUsedCmdSeq, boundSeq);
                     sit->second.lastPreloadTag = ctx->pendingPreloadTag;
@@ -1737,7 +1739,8 @@ rbx_metal_status_t rbx_metal_buffer_copy_ex(
                 }
                 rbx_metal::TrackTransientResidencyLocked(ctx, staging, size);
                 if (!rbx_metal::EncodeCopyBufferLocked(ctx, /*preload=*/false, sit->second.buffer, src_offset, staging, 0ull, size) ||
-                    !rbx_metal::EncodeCopyBufferLocked(ctx, /*preload=*/false, staging, 0ull, dit->second.buffer, dst_offset, size)) {
+                    !rbx_metal::EncodeCopyBufferLocked(ctx, /*preload=*/false, staging, 0ull, dit->second.buffer, dst_offset, size,
+                                                       /*dstMayAliasTexture=*/(dit->second.textureAliasCount > 0u))) {
                     if (out_ended_render_pass && hadRenderEnc && !rbx_metal::HasActiveRenderEncLocked(ctx)) {
                         *out_ended_render_pass = 1u;
                     }
@@ -1752,7 +1755,8 @@ rbx_metal_status_t rbx_metal_buffer_copy_ex(
                 }
                 return RBX_METAL_OK;
             }
-            if (!rbx_metal::EncodeCopyBufferLocked(ctx, /*preload=*/false, sit->second.buffer, src_offset, dit->second.buffer, dst_offset, size)) {
+            if (!rbx_metal::EncodeCopyBufferLocked(ctx, /*preload=*/false, sit->second.buffer, src_offset, dit->second.buffer, dst_offset, size,
+                                                   /*dstMayAliasTexture=*/(dit->second.textureAliasCount > 0u))) {
                 if (out_ended_render_pass && hadRenderEnc && !rbx_metal::HasActiveRenderEncLocked(ctx)) {
                     *out_ended_render_pass = 1u;
                 }
@@ -1801,7 +1805,8 @@ rbx_metal_status_t rbx_metal_buffer_fill(
                            ((value >> 16) & 0xFFu) == byteVal &&
                            ((value >> 24) & 0xFFu) == byteVal;
         if (allSameByte) {
-            if (!rbx_metal::EncodeFillBufferLocked(ctx, it->second.buffer, offset, size, byteVal)) {
+            if (!rbx_metal::EncodeFillBufferLocked(ctx, it->second.buffer, offset, size, byteVal,
+                                                   /*dstMayAliasTexture=*/(it->second.textureAliasCount > 0u))) {
                 return RBX_METAL_ERR_INTERNAL;
             }
             it->second.writeGeneration++;
@@ -1839,7 +1844,8 @@ rbx_metal_status_t rbx_metal_buffer_fill(
             rbx_metal::TrackTransientResidencyLocked(ctx, staging, size);
         }
         if (!rbx_metal::EncodeCopyBufferLocked(
-                ctx, /*preload=*/false, staging, stagingOff, it->second.buffer, offset, size)) {
+                ctx, /*preload=*/false, staging, stagingOff, it->second.buffer, offset, size,
+                /*dstMayAliasTexture=*/(it->second.textureAliasCount > 0u))) {
             return RBX_METAL_ERR_INTERNAL;
         }
         it->second.writeGeneration++;
@@ -2572,7 +2578,7 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
                             !backgrounded &&
                             rbx_metal::HasAnyQueueLocked(ctx)) {
                             copied = rbx_metal::EncodeCopyBufferLocked(
-                                ctx, /*preload=*/true, mtlBuf, offset, alignedBuf, 0ull, byteSpan);
+                                ctx, /*preload=*/true, mtlBuf, offset, alignedBuf, 0ull, byteSpan, /*dstMayAliasTexture=*/true);
                             if (copied) {
                                 usedFallbackPreload = true;
                                 it->second.lastPreloadTag = ctx->pendingPreloadTag;
@@ -2580,7 +2586,7 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
                         }
                         if (!copied) {
                             rbx_metal::EncodeCopyBufferLocked(
-                                ctx, /*preload=*/false, mtlBuf, offset, alignedBuf, 0ull, byteSpan);
+                                ctx, /*preload=*/false, mtlBuf, offset, alignedBuf, 0ull, byteSpan, /*dstMayAliasTexture=*/true);
                         }
                     }
                     @try {
@@ -2965,7 +2971,8 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
                 rbx_metal::TrackTransientResidencyLocked(ctx, staging, span);
             }
             if (!rbx_metal::EncodeCopyBufferLocked(
-                    ctx, /*preload=*/false, staging, stagingOff, tbBuf, static_cast<uint64_t>(tbOff), span)) {
+                    ctx, /*preload=*/false, staging, stagingOff, tbBuf, static_cast<uint64_t>(tbOff), span,
+                    /*dstMayAliasTexture=*/true)) {
                 return RBX_METAL_ERR_INTERNAL;
             }
             it->second.lastActiveCmdTag = ctx->activeCmdTag;
@@ -4165,7 +4172,8 @@ rbx_metal_status_t rbx_metal_texture_copy_to_buffer(
             uint64_t span = std::min<uint64_t>(requiredBytes, availDst);
             if (span > 0ull) {
                 if (!rbx_metal::EncodeCopyBufferLocked(
-                        ctx, /*preload=*/false, staging, 0ull, dit->second.buffer, dst_offset, span)) {
+                        ctx, /*preload=*/false, staging, 0ull, dit->second.buffer, dst_offset, span,
+                        /*dstMayAliasTexture=*/(dit->second.textureAliasCount > 0u))) {
                     return RBX_METAL_ERR_INTERNAL;
                 }
             }
@@ -4178,7 +4186,8 @@ rbx_metal_status_t rbx_metal_texture_copy_to_buffer(
                 if (rowSpan > 0ull) {
                     if (!rbx_metal::EncodeCopyBufferLocked(
                             ctx, /*preload=*/false, staging, r * effBpr,
-                            dit->second.buffer, dst_offset + rowDstRel, rowSpan)) {
+                            dit->second.buffer, dst_offset + rowDstRel, rowSpan,
+                            /*dstMayAliasTexture=*/(dit->second.textureAliasCount > 0u))) {
                         return RBX_METAL_ERR_INTERNAL;
                     }
                 }

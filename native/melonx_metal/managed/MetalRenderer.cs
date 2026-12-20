@@ -338,8 +338,6 @@ internal sealed class MetalRenderer : IRenderer
     {
         if (data.IsEmpty || !_allocator.TryGetBuffer(buffer, out var buf)) return;
         bool isRenderThread = _pipeline.IsCurrentThreadRenderThread;
-        bool activeInCmd = _pipeline.IsBufferUsedInActiveCmd(buf.NativeHandle);
-        bool hasTboRefs = HasTextureBufferRefs(buf.NativeHandle);
         bool ok = buf.TryWriteEx((ulong)Math.Max(0, offset), data, out bool endedRenderPass);
         if (endedRenderPass)
         {
@@ -351,12 +349,30 @@ internal sealed class MetalRenderer : IRenderer
             {
                 _pipeline.MarkExternalUpload();
             }
+            if (ok)
+            {
+                _pipeline.InvalidateComputeStageCache();
+            }
+            return;
         }
-        else if (!isRenderThread && (activeInCmd || hasTboRefs || buf.Storage == RbxMetalStorage.Private))
+
+        // Fast path: on the render thread during an active render pass (the common case),
+        // neither MarkExternalUpload nor InvalidateComputeStageCache can run — skip both
+        // _activeCmdLock and _tboIndexSync locks completely.
+        bool checkComputeCache = ok && !_pipeline.IsRenderPassActive;
+        if (isRenderThread && !checkComputeCache)
+        {
+            return;
+        }
+
+        bool activeInCmd = _pipeline.IsBufferUsedInActiveCmd(buf.NativeHandle);
+        bool hasTboRefs = !activeInCmd && HasTextureBufferRefs(buf.NativeHandle);
+        bool referenced = activeInCmd || hasTboRefs;
+        if (!isRenderThread && (referenced || buf.Storage == RbxMetalStorage.Private))
         {
             _pipeline.MarkExternalUpload();
         }
-        if (ok && (endedRenderPass || ((!_pipeline.IsRenderPassActive) && (activeInCmd || hasTboRefs))))
+        if (checkComputeCache && referenced)
         {
             _pipeline.InvalidateComputeStageCache();
         }
@@ -588,7 +604,7 @@ internal sealed class MetalRenderer : IRenderer
             else if (_pipeline.HasPendingComputeWrite || _pipeline.HasPendingBufferCopy)
             {
                 long lastCommit = _pipeline.LastCommitTicks;
-                long minAsyncWriteInterval = Stopwatch.Frequency / 500L; // 2 ms pacing (no active TBDR render pass)
+                long minAsyncWriteInterval = Stopwatch.Frequency / 250L; // 4 ms pacing (no active TBDR render pass; WaitSync still wakes at 1 ms)
                 if (lastCommit == 0 || (Stopwatch.GetTimestamp() - lastCommit) >= minAsyncWriteInterval)
                 {
                     flushNow = true;

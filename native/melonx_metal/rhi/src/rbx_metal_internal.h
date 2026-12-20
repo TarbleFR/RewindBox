@@ -836,6 +836,8 @@ struct DeviceContext {
     std::unordered_map<uint64_t, SharedPsoEntry> sharedRenderPsos;
     SlotMap<ResourceArrayRecord> resourceArrays;
     SlotMap<QueryRecord> queries;
+    uint32_t pendingEndedQueries = 0u;
+    std::deque<std::pair<uint64_t, uint64_t>> m4PendingSeqTicks;
     SlotMap<HeapBucketEntry> heaps;
 
     // Active command recording state (owned by render thread)
@@ -1132,6 +1134,7 @@ void TrimMetal4OverflowSlotsLocked(DeviceContext *ctx);
 void AttachLayerResidencyToQueue4Locked(DeviceContext *ctx, CAMetalLayer *layer);
 void DetachLayerResidencyFromQueue4Locked(DeviceContext *ctx);
 uint64_t Metal4CompletedTickLocked(const DeviceContext *ctx);
+uint64_t RefreshCompletedCmdSeqLocked(DeviceContext *ctx);
 uint64_t NextRetireM4TickLocked(const DeviceContext *ctx);
 bool IsMetal4QueueIdleLocked(const DeviceContext *ctx);
 bool IsResourcePreloadActiveLocked(const DeviceContext *ctx, uint64_t lastPreloadTag);
@@ -1187,13 +1190,15 @@ bool EncodeCopyBufferLocked(
     uint64_t srcOffset,
     id<MTLBuffer> dst,
     uint64_t dstOffset,
-    uint64_t size);
+    uint64_t size,
+    bool dstMayAliasTexture = false);
 bool EncodeFillBufferLocked(
     DeviceContext *ctx,
     id<MTLBuffer> dst,
     uint64_t offset,
     uint64_t size,
-    uint8_t value);
+    uint8_t value,
+    bool dstMayAliasTexture = false);
 bool EncodeCopyBufferToTextureLocked(
     DeviceContext *ctx,
     bool preload,
