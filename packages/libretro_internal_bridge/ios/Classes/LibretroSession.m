@@ -2024,6 +2024,55 @@ static BOOL LibretroExtendedControllerConnected(void) {
         return !stopped;
       });
     };
+    _achievements.progress = ^(NSUInteger achievementID, NSString *title, NSString *description,
+                               NSString *measuredProgress) {
+      LibretroSession *session = weakSelf;
+      if (session == nil || session->_controller == nil ||
+          ![session->_achievementSession[@"notifications"] boolValue]) return;
+      __weak LibretroGameViewController *owner = session->_controller;
+      RBAchievementPresent(session->_controller, achievementID, title, description,
+                           measuredProgress ?: @"", 2.2, 2, ^UIView* {
+        UIViewController* controller = owner;
+        NeoExternalDisplayCoordinator* display = NeoExternalDisplayCoordinator.shared;
+        if (controller && display.renderHost.placeholderView == controller.view && !display.window.hidden &&
+            display.renderHost.renderView.window == display.window && display.window != nil)
+          return display.window.rootViewController.view;
+        return controller.view;
+      }, ^BOOL {
+        LibretroSession *active = weakSelf;
+        if (active == nil || owner == nil || active->_controller != owner ||
+            atomic_load(&active->_achievementSessionEnded) ||
+            ![active->_achievementSession[@"notifications"] boolValue]) return NO;
+        [active->_condition lock];
+        BOOL stopped = active->_stopRequested || active->_coreStopRequested;
+        [active->_condition unlock];
+        return !stopped;
+      });
+    };
+    _achievements.challenge = ^(NSUInteger achievementID, BOOL active, NSString *title,
+                                NSString *description) {
+      LibretroSession *session = weakSelf;
+      if (session == nil || session->_controller == nil) return;
+      if (active && ![session->_achievementSession[@"notifications"] boolValue]) return;
+      __weak LibretroGameViewController *owner = session->_controller;
+      RBAchievementChallenge(session->_controller, achievementID, active, title, description, ^UIView* {
+        UIViewController* controller = owner;
+        NeoExternalDisplayCoordinator* display = NeoExternalDisplayCoordinator.shared;
+        if (controller && display.renderHost.placeholderView == controller.view && !display.window.hidden &&
+            display.renderHost.renderView.window == display.window && display.window != nil)
+          return display.window.rootViewController.view;
+        return controller.view;
+      }, ^BOOL {
+        LibretroSession *current = weakSelf;
+        if (current == nil || owner == nil || current->_controller != owner ||
+            atomic_load(&current->_achievementSessionEnded) ||
+            ![current->_achievementSession[@"notifications"] boolValue]) return NO;
+        [current->_condition lock];
+        BOOL stopped = current->_stopRequested || current->_coreStopRequested;
+        [current->_condition unlock];
+        return !stopped;
+      });
+    };
     [_achievements startWithContentPath:configuration.contentPath];
   } else {
     RBRAPublishSessionState(_achievementSession, @{@"active": @NO, @"gameLoaded": @NO,
@@ -2291,6 +2340,8 @@ static BOOL LibretroExtendedControllerConnected(void) {
 }
 
 - (void)endAchievementSession {
+  LibretroGameViewController *controller = _controller;
+  if (controller != nil) RBAchievementClearChallenges(controller);
   if (!atomic_exchange(&_achievementSessionEnded, true)) RBRAEndSession(_achievementSession);
 }
 

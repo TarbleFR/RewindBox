@@ -2293,6 +2293,34 @@ static UIView* RPCS3AchievementSurface(UIViewController* owner) {
           active.achievementConfiguration == configuration && [configuration[@"notifications"] boolValue];
     });
   };
+  achievements.progress = ^(NSUInteger achievementID, NSString* title, NSString* description,
+                            NSString* measuredProgress) {
+    Rpcs3InternalBridgePlugin* bridge = weakSelf;
+    RPCS3GameViewController* owner = weakOwner;
+    if (!bridge || !owner || bridge.gameController != owner || bridge.achievementConfiguration != configuration ||
+        ![configuration[@"notifications"] boolValue]) return;
+    RBAchievementPresent(owner, (NSInteger)achievementID, title, description, measuredProgress ?: @"",
+                         2.2, 2, ^UIView* {
+      return RPCS3AchievementSurface(weakOwner);
+    }, ^BOOL {
+      Rpcs3InternalBridgePlugin* active = weakSelf;
+      return active && weakOwner && active.gameController == weakOwner &&
+          active.achievementConfiguration == configuration && [configuration[@"notifications"] boolValue];
+    });
+  };
+  achievements.challenge = ^(NSUInteger achievementID, BOOL active, NSString* title, NSString* description) {
+    Rpcs3InternalBridgePlugin* bridge = weakSelf;
+    RPCS3GameViewController* owner = weakOwner;
+    if (!bridge || !owner || bridge.gameController != owner || bridge.achievementConfiguration != configuration) return;
+    if (active && ![configuration[@"notifications"] boolValue]) return;
+    RBAchievementChallenge(owner, (NSInteger)achievementID, active, title, description, ^UIView* {
+      return RPCS3AchievementSurface(weakOwner);
+    }, ^BOOL {
+      Rpcs3InternalBridgePlugin* current = weakSelf;
+      return current && weakOwner && current.gameController == weakOwner &&
+          current.achievementConfiguration == configuration && [configuration[@"notifications"] boolValue];
+    });
+  };
   self.achievements = achievements;
   [achievements startWithSavestateBoot:savestateBoot cheatsEnabled:[self titleHasEnabledCheats:titleId]];
 }
@@ -2300,6 +2328,8 @@ static UIView* RPCS3AchievementSurface(UIViewController* owner) {
 // Any queue; idempotent. The client stops before the Core memory goes away,
 // then the central ticket of this launch is released.
 - (void)endAchievementSession {
+  RPCS3GameViewController* controller = self.gameController;
+  if (controller != nil) RBAchievementClearChallenges(controller);
   Rpcs3Achievements* achievements = self.achievements;
   self.achievements = nil;
   [achievements shutdown];

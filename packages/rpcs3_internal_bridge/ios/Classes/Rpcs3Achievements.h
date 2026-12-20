@@ -27,6 +27,12 @@ NS_ASSUME_NONNULL_BEGIN
 /// Main queue, display only: an unlock committed by rcheevos.
 @property(nonatomic, copy, nullable) void (^unlocked)(NSUInteger achievementID, NSString *title,
                                                        NSString *description, NSUInteger points);
+/// Main queue, display only: live measured progress (e.g. "3/10", "45%").
+@property(nonatomic, copy, nullable) void (^progress)(NSUInteger achievementID, NSString *title,
+                                                       NSString *description, NSString *measuredProgress);
+/// Main queue, display only: primed challenge indicator shown/hidden.
+@property(nonatomic, copy, nullable) void (^challenge)(NSUInteger achievementID, BOOL active,
+                                                        NSString *title, NSString *description);
 /// Host journal (event, detail). Codes and counters only, never account data.
 @property(nonatomic, copy, nullable) void (^journal)(NSString *event, NSString *detail);
 /// Main queue, once: the game is running (first emulated VBlank, which only

@@ -150,6 +150,46 @@ static void EventHandler(const rc_client_event_t *event, rc_client_t *client) {
           generation != atomic_load(&achievements->_callbackGeneration)) return;
       if (achievements.unlocked != nil) achievements.unlocked(achievementID, title ?: @"", description ?: @"", points);
     });
+  } else if ((event->type == RC_CLIENT_EVENT_ACHIEVEMENT_PROGRESS_INDICATOR_SHOW ||
+              event->type == RC_CLIENT_EVENT_ACHIEVEMENT_PROGRESS_INDICATOR_UPDATE) &&
+             event->achievement != NULL) {
+    if (![achievements->_configuration[@"notifications"] boolValue]) return;
+    NSString *measured = event->achievement->measured_progress[0] != '\0'
+        ? [NSString stringWithUTF8String:event->achievement->measured_progress]
+        : (event->achievement->measured_percent > 0.0f
+           ? [NSString stringWithFormat:@"%.0f%%", event->achievement->measured_percent] : @"");
+    if (measured.length == 0) return;
+    const NSUInteger achievementID = event->achievement->id;
+    NSString *title = event->achievement->title != NULL
+        ? [NSString stringWithUTF8String:event->achievement->title] : @"";
+    NSString *description = event->achievement->description != NULL
+        ? [NSString stringWithUTF8String:event->achievement->description] : @"";
+    const uint64_t generation = atomic_load(&achievements->_callbackGeneration);
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (atomic_load(&achievements->_shutdown) ||
+          generation != atomic_load(&achievements->_callbackGeneration)) return;
+      if (achievements.progress != nil) {
+        achievements.progress(achievementID, title ?: @"", description ?: @"", measured);
+      }
+    });
+  } else if ((event->type == RC_CLIENT_EVENT_ACHIEVEMENT_CHALLENGE_INDICATOR_SHOW ||
+              event->type == RC_CLIENT_EVENT_ACHIEVEMENT_CHALLENGE_INDICATOR_HIDE) &&
+             event->achievement != NULL) {
+    const BOOL active = event->type == RC_CLIENT_EVENT_ACHIEVEMENT_CHALLENGE_INDICATOR_SHOW;
+    if (active && ![achievements->_configuration[@"notifications"] boolValue]) return;
+    const NSUInteger achievementID = event->achievement->id;
+    NSString *title = (active && event->achievement->title != NULL)
+        ? [NSString stringWithUTF8String:event->achievement->title] : @"";
+    NSString *description = (active && event->achievement->description != NULL)
+        ? [NSString stringWithUTF8String:event->achievement->description] : @"";
+    const uint64_t generation = atomic_load(&achievements->_callbackGeneration);
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (atomic_load(&achievements->_shutdown) ||
+          generation != atomic_load(&achievements->_callbackGeneration)) return;
+      if (achievements.challenge != nil) {
+        achievements.challenge(achievementID, active, title ?: @"", description ?: @"");
+      }
+    });
   } else if (event->type == RC_CLIENT_EVENT_SERVER_ERROR) {
     // rcheevos retains its own award/retry/synchronization behavior.
     achievements->_errorCode = @"RA_SERVER_ERROR";

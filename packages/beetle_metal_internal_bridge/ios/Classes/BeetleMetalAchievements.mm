@@ -192,6 +192,38 @@ static void BMRAEventHandler(const rc_client_event_t* event, rc_client_t* client
             });
             return;
         }
+        case RC_CLIENT_EVENT_ACHIEVEMENT_PROGRESS_INDICATOR_SHOW:
+        case RC_CLIENT_EVENT_ACHIEVEMENT_PROGRESS_INDICATOR_UPDATE: {
+            if (event->achievement == NULL) return;
+            if (![ra->_configuration[@"notifications"] boolValue]) return;
+            NSString* measured = event->achievement->measured_progress[0] != '\0'
+                ? BMRAString(event->achievement->measured_progress)
+                : (event->achievement->measured_percent > 0.0f
+                   ? [NSString stringWithFormat:@"%.0f%%", event->achievement->measured_percent] : @"");
+            if (measured.length == 0) return;
+            const NSUInteger achievementID = event->achievement->id;
+            NSString* title = BMRAString(event->achievement->title);
+            NSString* description = BMRAString(event->achievement->description);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (ra->_shutdown.load() || generation != ra->_generation.load()) return;
+                if (ra.progress != nil) ra.progress(achievementID, title, description, measured);
+            });
+            return;
+        }
+        case RC_CLIENT_EVENT_ACHIEVEMENT_CHALLENGE_INDICATOR_SHOW:
+        case RC_CLIENT_EVENT_ACHIEVEMENT_CHALLENGE_INDICATOR_HIDE: {
+            if (event->achievement == NULL) return;
+            const BOOL active = (event->type == RC_CLIENT_EVENT_ACHIEVEMENT_CHALLENGE_INDICATOR_SHOW);
+            if (active && ![ra->_configuration[@"notifications"] boolValue]) return;
+            const NSUInteger achievementID = event->achievement->id;
+            NSString* title = active ? BMRAString(event->achievement->title) : @"";
+            NSString* description = active ? BMRAString(event->achievement->description) : @"";
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (ra->_shutdown.load() || generation != ra->_generation.load()) return;
+                if (ra.challenge != nil) ra.challenge(achievementID, active, title, description);
+            });
+            return;
+        }
         case RC_CLIENT_EVENT_SERVER_ERROR:
         case RC_CLIENT_EVENT_DISCONNECTED:
         case RC_CLIENT_EVENT_RECONNECTED: {

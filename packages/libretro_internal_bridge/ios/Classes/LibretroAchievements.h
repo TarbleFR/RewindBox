@@ -19,6 +19,10 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property(nonatomic, copy, nullable) void (^unlocked)(NSUInteger achievementID, NSString *title, NSString *description,
                                                        NSUInteger points);
+@property(nonatomic, copy, nullable) void (^progress)(NSUInteger achievementID, NSString *title, NSString *description,
+                                                       NSString *measuredProgress);
+@property(nonatomic, copy, nullable) void (^challenge)(NSUInteger achievementID, BOOL active, NSString *title,
+                                                        NSString *description);
 @property(nonatomic, readonly) BOOL loggedIn;
 @property(nonatomic, readonly, nullable) NSString *username;
 @property(nonatomic, readonly) BOOL gameLoaded;

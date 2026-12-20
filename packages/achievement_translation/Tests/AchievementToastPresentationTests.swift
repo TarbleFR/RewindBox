@@ -143,4 +143,102 @@ final class AchievementToastPresentationTests: XCTestCase {
         let dismissed = try await waitFor { owner.view.subviews.allSatisfy { !($0 is UIVisualEffectView) } }
         XCTAssertTrue(dismissed)
     }
+
+    func testChallengeIndicatorDisplaysTracksMultipleRefreshesLanguageAndDismissesOnUnlock() async throws {
+        let provider = AchievementTextProvider.shared
+        provider.configure(translator: SlowTranslator())
+        provider.setLanguage("en")
+        let (window, owner) = makeSurface()
+        defer {
+            AchievementToastPresenter.clearChallenges(on: owner)
+            window.isHidden = true
+            window.rootViewController = nil
+            provider.setLanguage("en")
+        }
+        XCTAssertTrue(owner.view.window === window)
+        var valid = true
+        let id1 = Int.random(in: 1_000_000_000...1_499_999_999)
+        let id2 = Int.random(in: 1_500_000_000...1_999_999_999)
+
+        AchievementToastPresenter.updateChallenge(
+            on: owner, achievementID: id1, active: true,
+            title: "No Damage Boss", description: "Defeat the boss without taking damage",
+            surface: { [weak owner] in owner?.view }, valid: { valid }
+        )
+        XCTAssertTrue(labels(in: owner.view).contains("🎯 No Damage Boss"))
+        XCTAssertTrue(labels(in: owner.view).contains("Defeat the boss without taking damage"))
+        XCTAssertEqual(owner.view.subviews.filter { $0.accessibilityIdentifier == "rb.achievement.challenge.overlay" }.count, 1)
+
+        AchievementToastPresenter.updateChallenge(
+            on: owner, achievementID: id2, active: true,
+            title: "Speed Runner", description: "Finish stage under 60 seconds",
+            surface: { [weak owner] in owner?.view }, valid: { valid }
+        )
+        XCTAssertTrue(labels(in: owner.view).contains("🎯 Speed Runner (+1)"))
+        XCTAssertTrue(labels(in: owner.view).contains("Finish stage under 60 seconds"))
+        XCTAssertEqual(owner.view.subviews.filter { $0.accessibilityIdentifier == "rb.achievement.challenge.overlay" }.count, 1)
+
+        provider.setLanguage("ja")
+        let refreshed = try await waitFor { self.labels(in: owner.view).contains("🎯 [ja-JP] Speed Runner (+1)") }
+        XCTAssertTrue(refreshed)
+
+        // Unlocking challenge #2 removes it from the challenge pill and reveals #1.
+        provider.setLanguage("en")
+        AchievementToastPresenter.present(
+            on: owner, achievementID: id2, title: "Speed Runner",
+            description: "Finish stage under 60 seconds", suffix: "10", duration: 1, kind: 1,
+            surface: { [weak owner] in owner?.view }, valid: { valid }
+        )
+        let fellBack = try await waitFor { self.labels(in: owner.view).contains("🎯 No Damage Boss") }
+        XCTAssertTrue(fellBack)
+        XCTAssertFalse(labels(in: owner.view).contains("🎯 Speed Runner (+1)"))
+
+        // Hiding the last challenge removes the challenge overlay cleanly.
+        AchievementToastPresenter.updateChallenge(
+            on: owner, achievementID: id1, active: false,
+            title: "", description: "",
+            surface: { [weak owner] in owner?.view }, valid: { valid }
+        )
+        XCTAssertEqual(owner.view.subviews.filter { $0.accessibilityIdentifier == "rb.achievement.challenge.overlay" }.count, 0)
+
+        valid = false
+        let allDismissed = try await waitFor { owner.view.subviews.allSatisfy { !($0 is UIVisualEffectView) } }
+        XCTAssertTrue(allDismissed)
+    }
+
+    func testChallengeIndicatorClearsExplicitlyAndWhenSessionInvalidates() async throws {
+        let provider = AchievementTextProvider.shared
+        provider.setLanguage("en")
+        let (window, owner) = makeSurface()
+        defer {
+            AchievementToastPresenter.clearChallenges(on: owner)
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        XCTAssertTrue(owner.view.window === window)
+        var valid = true
+
+        AchievementToastPresenter.updateChallenge(
+            on: owner, achievementID: 910010, active: true,
+            title: "Stealth Clear", description: "Complete the mission unseen",
+            surface: { [weak owner] in owner?.view }, valid: { valid }
+        )
+        XCTAssertEqual(owner.view.subviews.filter { $0.accessibilityIdentifier == "rb.achievement.challenge.overlay" }.count, 1)
+
+        AchievementToastPresenter.clearChallenges(on: owner)
+        XCTAssertEqual(owner.view.subviews.filter { $0.accessibilityIdentifier == "rb.achievement.challenge.overlay" }.count, 0)
+
+        AchievementToastPresenter.updateChallenge(
+            on: owner, achievementID: 910011, active: true,
+            title: "Pacifist", description: "Reach the exit without attacking",
+            surface: { [weak owner] in owner?.view }, valid: { valid }
+        )
+        XCTAssertEqual(owner.view.subviews.filter { $0.accessibilityIdentifier == "rb.achievement.challenge.overlay" }.count, 1)
+
+        valid = false
+        let dismissed = try await waitFor {
+            owner.view.subviews.allSatisfy { $0.accessibilityIdentifier != "rb.achievement.challenge.overlay" }
+        }
+        XCTAssertTrue(dismissed, "Challenge overlay must vanish when session validity ends")
+    }
 }

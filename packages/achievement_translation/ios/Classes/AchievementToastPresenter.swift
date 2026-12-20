@@ -14,12 +14,52 @@ public final class AchievementToastPresenter: NSObject {
         var progress: Task<Void, Never>?
         init(owner: UIViewController) { self.owner = owner }
     }
+    @MainActor
+    private final class ChallengeHost {
+        weak var owner: UIViewController?
+        var challenges: [AchievementSource] = []
+        var surface: () -> UIView?
+        var valid: () -> Bool
+        var panel: UIVisualEffectView?
+        var titleLabel: UILabel?
+        var descriptionLabel: UILabel?
+        var attachedSurface: UIView?
+        var surfaceConstraints: [NSLayoutConstraint] = []
+        var observer: AnyCancellable?
+        var watcher: Task<Void, Never>?
+
+        init(owner: UIViewController, surface: @escaping () -> UIView?, valid: @escaping () -> Bool) {
+            self.owner = owner
+            self.surface = surface
+            self.valid = valid
+        }
+
+        func tearDown() {
+            watcher?.cancel()
+            watcher = nil
+            observer?.cancel()
+            observer = nil
+            NSLayoutConstraint.deactivate(surfaceConstraints)
+            surfaceConstraints = []
+            panel?.removeFromSuperview()
+            panel = nil
+            titleLabel = nil
+            descriptionLabel = nil
+            attachedSurface = nil
+            challenges.removeAll()
+        }
+    }
+
     private static var queues: [ObjectIdentifier: Queue] = [:]
+    private static var challengeHosts: [ObjectIdentifier: ChallengeHost] = [:]
 
     @objc(presentOn:achievementID:title:description:suffix:duration:kind:surface:valid:)
     public static func present(on owner: UIViewController, achievementID: Int, title: String,
                                description: String, suffix: String, duration: Double,
                                kind: Int, surface: @escaping () -> UIView?, valid: @escaping () -> Bool) {
+        if kind == 1 && achievementID > 0 {
+            removeChallenge(achievementID: achievementID, on: owner)
+        }
         queues = queues.filter { $0.value.owner != nil || $0.value.count > 0 }
         let identity = ObjectIdentifier(owner)
         let queue = queues[identity] ?? Queue(owner: owner)
@@ -141,5 +181,167 @@ public final class AchievementToastPresenter: NSObject {
             panel.removeFromSuperview()
         }
         if isProgress { queue.progress = task } else { queue.tail = task }
+    }
+
+    @objc(updateChallengeOn:achievementID:active:title:description:surface:valid:)
+    public static func updateChallenge(on owner: UIViewController, achievementID: Int, active: Bool,
+                                       title: String, description: String,
+                                       surface: @escaping () -> UIView?, valid: @escaping () -> Bool) {
+        pruneChallengeHosts()
+        guard achievementID > 0 else { return }
+        if !active {
+            removeChallenge(achievementID: achievementID, on: owner)
+            return
+        }
+        guard owner.viewIfLoaded?.window != nil, valid(), let initialSurface = surface(),
+              initialSurface.window != nil else { return }
+
+        let identity = ObjectIdentifier(owner)
+        let host: ChallengeHost
+        if let existing = challengeHosts[identity] {
+            host = existing
+            host.surface = surface
+            host.valid = valid
+        } else {
+            host = ChallengeHost(owner: owner, surface: surface, valid: valid)
+            challengeHosts[identity] = host
+        }
+
+        let source = AchievementSource(id: achievementID, title: title, description: description)
+        host.challenges.removeAll { $0.id == achievementID }
+        host.challenges.append(source)
+
+        ensureChallengeOverlay(host: host, identity: identity, owner: owner, target: initialSurface)
+        refreshChallengeLabels(host)
+    }
+
+    @objc(clearChallengesOn:)
+    public static func clearChallenges(on owner: UIViewController) {
+        let identity = ObjectIdentifier(owner)
+        challengeHosts.removeValue(forKey: identity)?.tearDown()
+    }
+
+    private static func pruneChallengeHosts() {
+        var stale: [ObjectIdentifier] = []
+        for (identity, host) in challengeHosts where host.owner == nil {
+            host.tearDown()
+            stale.append(identity)
+        }
+        for identity in stale { challengeHosts.removeValue(forKey: identity) }
+    }
+
+    private static func removeChallenge(achievementID: Int, on owner: UIViewController) {
+        let identity = ObjectIdentifier(owner)
+        guard let host = challengeHosts[identity] else { return }
+        host.challenges.removeAll { $0.id == achievementID }
+        if host.challenges.isEmpty {
+            host.tearDown()
+            challengeHosts.removeValue(forKey: identity)
+        } else {
+            refreshChallengeLabels(host)
+        }
+    }
+
+    private static func ensureChallengeOverlay(host: ChallengeHost, identity: ObjectIdentifier,
+                                               owner: UIViewController, target: UIView) {
+        if host.panel == nil {
+            let panel = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterialDark))
+            panel.translatesAutoresizingMaskIntoConstraints = false
+            panel.layer.cornerRadius = 10
+            panel.layer.borderWidth = 1
+            panel.layer.borderColor = UIColor.systemYellow.withAlphaComponent(0.45).cgColor
+            panel.clipsToBounds = true
+            panel.isUserInteractionEnabled = false
+            panel.accessibilityIdentifier = "rb.achievement.challenge.overlay"
+
+            let stack = UIStackView()
+            stack.axis = .vertical
+            stack.spacing = 2
+            stack.translatesAutoresizingMaskIntoConstraints = false
+            panel.contentView.addSubview(stack)
+
+            let titleLabel = UILabel()
+            titleLabel.textColor = .white
+            titleLabel.textAlignment = .natural
+            titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+            titleLabel.numberOfLines = 1
+            titleLabel.lineBreakMode = .byTruncatingTail
+            stack.addArrangedSubview(titleLabel)
+
+            let descriptionLabel = UILabel()
+            descriptionLabel.textColor = UIColor.white.withAlphaComponent(0.85)
+            descriptionLabel.textAlignment = .natural
+            descriptionLabel.font = .systemFont(ofSize: 11)
+            descriptionLabel.numberOfLines = 2
+            descriptionLabel.lineBreakMode = .byTruncatingTail
+            stack.addArrangedSubview(descriptionLabel)
+
+            NSLayoutConstraint.activate([
+                stack.leadingAnchor.constraint(equalTo: panel.contentView.leadingAnchor, constant: 10),
+                stack.trailingAnchor.constraint(equalTo: panel.contentView.trailingAnchor, constant: -10),
+                stack.topAnchor.constraint(equalTo: panel.contentView.topAnchor, constant: 6),
+                stack.bottomAnchor.constraint(equalTo: panel.contentView.bottomAnchor, constant: -6)
+            ])
+
+            host.panel = panel
+            host.titleLabel = titleLabel
+            host.descriptionLabel = descriptionLabel
+        }
+
+        attachChallengePanel(host, to: target)
+
+        if host.observer == nil {
+            host.observer = AchievementTextProvider.shared.$revision.dropFirst().sink { [weak owner] _ in
+                guard owner != nil, let activeHost = challengeHosts[identity] else { return }
+                refreshChallengeLabels(activeHost)
+            }
+        }
+
+        if host.watcher == nil {
+            host.watcher = Task { @MainActor [weak owner] in
+                while !Task.isCancelled {
+                    guard let owner, let activeHost = challengeHosts[identity],
+                          activeHost.valid(), owner.viewIfLoaded?.window != nil else {
+                        challengeHosts.removeValue(forKey: identity)?.tearDown()
+                        return
+                    }
+                    if let nextSurface = activeHost.surface(), nextSurface.window != nil {
+                        attachChallengePanel(activeHost, to: nextSurface)
+                    }
+                    do { try await Task.sleep(for: .milliseconds(200)) } catch { break }
+                }
+            }
+        }
+    }
+
+    private static func attachChallengePanel(_ host: ChallengeHost, to target: UIView) {
+        guard let panel = host.panel, host.attachedSurface !== target else { return }
+        NSLayoutConstraint.deactivate(host.surfaceConstraints)
+        panel.removeFromSuperview()
+        target.addSubview(panel)
+        host.attachedSurface = target
+        host.surfaceConstraints = [
+            panel.bottomAnchor.constraint(equalTo: target.safeAreaLayoutGuide.bottomAnchor, constant: -8),
+            panel.centerXAnchor.constraint(equalTo: target.centerXAnchor),
+            panel.widthAnchor.constraint(lessThanOrEqualToConstant: 320),
+            panel.leadingAnchor.constraint(greaterThanOrEqualTo: target.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            panel.trailingAnchor.constraint(lessThanOrEqualTo: target.safeAreaLayoutGuide.trailingAnchor, constant: -12)
+        ]
+        NSLayoutConstraint.activate(host.surfaceConstraints)
+    }
+
+    private static func refreshChallengeLabels(_ host: ChallengeHost) {
+        guard let current = host.challenges.last,
+              let titleLabel = host.titleLabel,
+              let descriptionLabel = host.descriptionLabel else { return }
+        let text = AchievementTextProvider.shared.text(for: current)
+        let extra = host.challenges.count - 1
+        let countSuffix = extra > 0 ? " (+\(extra))" : ""
+        let renderedTitle = "🎯 " + text.title + countSuffix
+        titleLabel.text = renderedTitle
+        titleLabel.accessibilityLabel = renderedTitle
+        descriptionLabel.text = text.description
+        descriptionLabel.accessibilityLabel = text.description
+        descriptionLabel.isHidden = text.description.isEmpty
     }
 }

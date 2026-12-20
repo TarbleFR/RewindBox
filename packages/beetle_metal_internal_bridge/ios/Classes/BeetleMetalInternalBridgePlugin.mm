@@ -1604,6 +1604,34 @@ static const int kBeetleMetalStateSlots = 5;
                    [cfg[@"notifications"] boolValue];
         });
     };
+    _achievements.progress = ^(NSUInteger achievementID, NSString* title, NSString* description,
+                               NSString* measuredProgress) {
+        __typeof__(self) owner = weakSelf;
+        if (!owner || owner->_closing || owner.achievementConfiguration != cfg ||
+            ![cfg[@"notifications"] boolValue]) return;
+        RBAchievementPresent(owner, (NSInteger)achievementID, title, description,
+                             measuredProgress ?: @"", 2.2, 2, ^UIView* {
+            __typeof__(self) s = weakSelf;
+            return s ? s.view : nil;
+        }, ^BOOL {
+            __typeof__(self) s = weakSelf;
+            return s != nil && !s->_closing && s.achievementConfiguration == cfg &&
+                   [cfg[@"notifications"] boolValue];
+        });
+    };
+    _achievements.challenge = ^(NSUInteger achievementID, BOOL active, NSString* title, NSString* description) {
+        __typeof__(self) owner = weakSelf;
+        if (!owner || owner->_closing || owner.achievementConfiguration != cfg) return;
+        if (active && ![cfg[@"notifications"] boolValue]) return;
+        RBAchievementChallenge(owner, (NSInteger)achievementID, active, title, description, ^UIView* {
+            __typeof__(self) s = weakSelf;
+            return s ? s.view : nil;
+        }, ^BOOL {
+            __typeof__(self) s = weakSelf;
+            return s != nil && !s->_closing && s.achievementConfiguration == cfg &&
+                   [cfg[@"notifications"] boolValue];
+        });
+    };
     [_achievements startWithCheatsEnabled:_hasEnabledCheats];
 }
 
@@ -3181,6 +3209,7 @@ static NSString* AspectModeLabel(uint32_t m) {
     NSDictionary* raConfig = self.achievementConfiguration;
     self.achievementConfiguration = nil;
     if (raConfig) RBRASetStatusPresenter(raConfig, nil);
+    RBAchievementClearChallenges(self);
     [_achievements shutdown];
     _achievements = nil;
     if (raConfig) RBRAEndSession(raConfig);

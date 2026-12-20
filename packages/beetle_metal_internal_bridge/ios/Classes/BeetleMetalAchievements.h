@@ -27,6 +27,16 @@ NS_ASSUME_NONNULL_BEGIN
                                                        NSString *title,
                                                        NSString *description,
                                                        NSUInteger points);
+/// Main queue, display only: live measured progress (e.g. "3/10", "45%").
+@property(nonatomic, copy, nullable) void (^progress)(NSUInteger achievementID,
+                                                       NSString *title,
+                                                       NSString *description,
+                                                       NSString *measuredProgress);
+/// Main queue, display only: primed challenge indicator shown/hidden.
+@property(nonatomic, copy, nullable) void (^challenge)(NSUInteger achievementID,
+                                                        BOOL active,
+                                                        NSString *title,
+                                                        NSString *description);
 
 /// Optional session diagnostics callback (event, detail; never logs credentials).
 @property(nonatomic, copy, nullable) void (^journal)(NSString *event, NSString *detail);
