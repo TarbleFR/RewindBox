@@ -889,15 +889,19 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     [nc addObserver:self selector:@selector(onAppDidBecomeActive:) name:UIApplicationDidBecomeActiveNotification object:nil];
     [nc addObserver:self selector:@selector(onAppDidEnterBackground:) name:UIApplicationDidEnterBackgroundNotification object:nil];
 
-    // LiveDebug telemetry hook
+    // LiveDebug telemetry hook (canonical Nintendo DS Libretro path so the DeSmuME lease matches)
     NSString* stem = self.romPath.lastPathComponent.stringByDeletingPathExtension ?: @"nds";
+    NSString* backend =
+        (self.graphicsConfig.rendererMode == NEO_NDS_RENDERER_SOFTWARE_REF)
+            ? @"desmume_metal_sw"
+            : @"metal4_hw";
     _liveTelemetryGen = RBLiveTelemetryBeginSession(
-        @"desmume",
-        @"metal4",
+        @"libretro",
+        backend,
         stem,
         self.romTitle ?: stem,
-        @"NintendoDS/DesmumeMetal/livedebug-telemetry.jsonl",
-        @"native_fps,presented_fps,interpolated_fps,gpu_ms,cpu_ms,p95_ms,scale,metalfx,fi");
+        @"NintendoDS/Libretro/livedebug-telemetry.jsonl",
+        @"desmume_metal,native_fps,presented_fps,interpolated_fps,gpu_ms,cpu_ms,p95_ms,scale,metalfx,fi");
 
     _hudTimer = [NSTimer scheduledTimerWithTimeInterval:0.5
                                                  target:self
@@ -1065,7 +1069,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 
 - (void)refreshHud {
     if (_closed.load(std::memory_order_acquire) || !_api || !_api->get_stats) return;
-    const BOOL captureActive = (_liveTelemetryGen != 0 && RBLiveTelemetryIsCaptureActive(@"desmume"));
+    const BOOL captureActive = (_liveTelemetryGen != 0 && RBLiveTelemetryIsCaptureActive(@"libretro"));
     const BOOL wantOverlay = !_perfOverlay.hidden;
     const BOOL wantTelemetry = captureActive && ((++_liveTelemetryTick % 2) == 0);
     if (!wantOverlay && !wantTelemetry) return;
@@ -1078,22 +1082,42 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         [_perfOverlay updateWithSnapshot:DesmumeMetalMakeHudSnapshot(&st)];
     }
     if (wantTelemetry && st.totalFrames > 0) {
+        const double fps = round(st.nativeFps * 100.0) / 100.0;
+        const double cpuMs = round(st.cpuFrameMs * 1000.0) / 1000.0;
+        const double gpuMs = round(st.gpuFrameMs * 1000.0) / 1000.0;
+        const double p95Ms = round(st.p95FrameMs * 1000.0) / 1000.0;
+        NSString* cpuTag = [NSString stringWithUTF8String:st.cpuEngineTag] ?: @"unknown";
+        NSString* rendererTag = [NSString stringWithUTF8String:st.rendererTag] ?: @"unknown";
+        NSString* fiStatus = [NSString stringWithUTF8String:st.fiStatus] ?: @"off";
         NSDictionary* payload = @{
-            @"native_fps": @(round(st.nativeFps * 100.0) / 100.0),
+            @"core_id": @"desmume_metal",
+            @"core_name": @"DeSmuME Metal 4",
+            @"console": @"NintendoDS",
+            @"metric_source": @"desmume_metal",
+            @"target_fps": @(59.8261),
+            @"fps": @(fps),
+            @"native_fps": @(fps),
             @"presented_fps": @(round(st.presentedFps * 100.0) / 100.0),
             @"interpolated_fps": @(round(st.interpolatedFps * 100.0) / 100.0),
-            @"cpu_ms": @(round(st.cpuFrameMs * 1000.0) / 1000.0),
-            @"gpu_ms": @(round(st.gpuFrameMs * 1000.0) / 1000.0),
-            @"p95_ms": @(round(st.p95FrameMs * 1000.0) / 1000.0),
+            @"emu_busy_ms": @(cpuMs),
+            @"cpu_ms": @(cpuMs),
+            @"gpu_ms": @(gpuMs),
+            @"p95_ms": @(p95Ms),
             @"internal_width": @(st.internalWidth),
             @"internal_height": @(st.internalHeight),
+            @"metal4_active": @(st.metal4Active != 0),
             @"metal4": @(st.metal4Active != 0),
+            @"metalfx_active": @(st.metalfxSpatialActive != 0),
             @"metalfx_spatial": @(st.metalfxSpatialActive != 0),
+            @"fi_active": @(st.fiActive != 0),
             @"frame_interp": @(st.fiActive != 0),
-            @"fi_status": [NSString stringWithUTF8String:st.fiStatus] ?: @"off",
-            @"cpu_mode": [NSString stringWithUTF8String:st.cpuEngineTag] ?: @"unknown",
-            @"renderer": [NSString stringWithUTF8String:st.rendererTag] ?: @"unknown",
+            @"fi_status": fiStatus,
+            @"jit_active": @(st.jitActive != 0),
+            @"jit_engine": cpuTag,
+            @"cpu_mode": cpuTag,
+            @"renderer": rendererTag,
             @"polys": @(st.polyCount),
+            @"thermal_state": @(NSProcessInfo.processInfo.thermalState),
         };
         NSData* d = [NSJSONSerialization dataWithJSONObject:payload options:NSJSONWritingSortedKeys error:nil];
         if (d) {
@@ -1116,12 +1140,22 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     if (_api && _api->apply_graphics_config) {
         _api->apply_graphics_config(&cfg);
     }
+    if (_liveTelemetryGen != 0) {
+        NSString* backend =
+            (cfg.rendererMode == NEO_NDS_RENDERER_SOFTWARE_REF) ? @"desmume_metal_sw" : @"metal4_hw";
+        RBLiveTelemetryUpdateContext(_liveTelemetryGen, backend, nil, nil, nil);
+    }
 }
 
 - (void)commitGraphicsChange {
     NeoDesmumeMetalGraphicsConfig cfg = self.graphicsConfig;
     if (_api && _api->apply_graphics_config) {
         _api->apply_graphics_config(&cfg);
+    }
+    if (_liveTelemetryGen != 0) {
+        NSString* backend =
+            (cfg.rendererMode == NEO_NDS_RENDERER_SOFTWARE_REF) ? @"desmume_metal_sw" : @"metal4_hw";
+        RBLiveTelemetryUpdateContext(_liveTelemetryGen, backend, nil, nil, nil);
     }
     [self emitSettingsChanged];
     [self reloadMenuData];
