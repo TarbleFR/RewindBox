@@ -2463,6 +2463,51 @@ def patch_metal_modernization(root: Path) -> None:
               '{\n'
               '  const PortableVertexDeclaration& vert_decl = format->GetVertexDeclaration();',
               'pass PortableVertexDeclaration by const-ref in VertexManagerBase::CalculateNormals')
+        patch(vmb_cpp,
+              '    // Can we background compile shaders? If so, get the pipeline asynchronously.\n'
+              '    auto res = g_shader_cache->GetPipelineForUidAsync(m_current_pipeline_config);\n'
+              '    if (res)\n'
+              '    {\n'
+              '      // Specialized shaders are ready, prefer these.\n'
+              '      m_current_pipeline_object = *res;\n'
+              '      return;\n'
+              '    }\n\n'
+              '    if (g_ActiveConfig.iShaderCompilationMode == ShaderCompilationMode::AsynchronousUberShaders)\n'
+              '    {\n'
+              '      // Specialized shaders not ready, use the ubershaders.\n'
+              '      m_current_pipeline_object =\n'
+              '          g_shader_cache->GetUberPipelineForUid(m_current_uber_pipeline_config);\n'
+              '    }\n'
+              '    else\n'
+              '    {\n'
+              '      // Ensure we try again next draw. Otherwise, if no registers change between frames, the\n'
+              '      // object will never be drawn, even when the shader is ready.\n'
+              '      m_pipeline_config_changed = true;\n'
+              '    }',
+              '    // Can we background compile shaders? If so, get the pipeline asynchronously.\n'
+              '    auto res = g_shader_cache->GetPipelineForUidAsync(m_current_pipeline_config);\n'
+              '    if (!res)\n'
+              '    {\n'
+              '      // Harvest specialized pipelines finished on worker threads before falling back to UberShaders.\n'
+              '      g_shader_cache->RetrieveAsyncShaders();\n'
+              '      res = g_shader_cache->GetPipelineForUidAsync(m_current_pipeline_config);\n'
+              '    }\n'
+              '    if (res)\n'
+              '    {\n'
+              '      // Specialized shaders are ready, prefer these.\n'
+              '      m_current_pipeline_object = *res;\n'
+              '      return;\n'
+              '    }\n\n'
+              '    // Re-check GetPipelineForUidAsync on the next draw in BOTH Hybrid UberShader and\n'
+              '    // SkipRendering modes so draws never stay stuck on UberShaders after compile finishes.\n'
+              '    m_pipeline_config_changed = true;\n'
+              '    if (g_ActiveConfig.iShaderCompilationMode == ShaderCompilationMode::AsynchronousUberShaders)\n'
+              '    {\n'
+              '      // Specialized shaders not ready, use the ubershaders.\n'
+              '      m_current_pipeline_object =\n'
+              '          g_shader_cache->GetUberPipelineForUid(m_current_uber_pipeline_config);\n'
+              '    }',
+              'harvest ready async specialized pipelines and force immediate exit from Hybrid UberShaders')
 
     # 0b2f. AudioCommon/Mixer.{h,cpp}: bit-exact skip of never-enqueued idle MixerFifos
     #       (10-11 of 12 mixers stay silent during Wii/GC play, cutting ~90% of Mixer::Mix CPU/heat).
