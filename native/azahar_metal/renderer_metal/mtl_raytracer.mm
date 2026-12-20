@@ -7,7 +7,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <string>
 
 #include "common/logging/log.h"
 #include "video_core/pica/regs_internal.h"
@@ -68,10 +70,14 @@ struct RtCompositeParams {
     f32 scene_radius;
 };
 
-id<MTLComputePipelineState> BuildComputePso(const Instance& instance, const char* name) {
+id<MTLComputePipelineState> BuildComputePso(const Instance& instance, const char* name,
+                                            std::string* out_err = nullptr) {
     id<MTLDevice> dev = instance.GetDevice();
     id<MTLLibrary> lib = instance.GetDefaultLibrary();
-    if (!dev || !lib) return nil;
+    if (!dev || !lib) {
+        if (out_err) *out_err = !dev ? "no_device" : "no_default_library";
+        return nil;
+    }
     NSString* fn_name = [NSString stringWithUTF8String:name];
     NSError* err = nil;
     id<MTLComputePipelineState> pso = nil;
@@ -89,6 +95,8 @@ id<MTLComputePipelineState> BuildComputePso(const Instance& instance, const char
                 pso = [comp4 newComputePipelineStateWithDescriptor:desc4
                                                compilerTaskOptions:nil
                                                              error:&err];
+            } else if (out_err) {
+                *out_err = "no_compiler4";
             }
         }
 #endif
@@ -96,13 +104,17 @@ id<MTLComputePipelineState> BuildComputePso(const Instance& instance, const char
         id<MTLFunction> fn = [lib newFunctionWithName:fn_name];
         if (!fn) {
             LOG_WARNING(Render, "Metal RT: missing kernel {}", name);
+            if (out_err) *out_err = "missing_kernel";
             return nil;
         }
         pso = [dev newComputePipelineStateWithFunction:fn error:&err];
     }
     if (!pso) {
-        LOG_WARNING(Render, "Metal RT: failed building compute PSO {}: {}", name,
-                    err ? err.localizedDescription.UTF8String : "unknown");
+        const char* msg = (err && err.localizedDescription)
+                              ? err.localizedDescription.UTF8String
+                              : "unknown";
+        LOG_WARNING(Render, "Metal RT: failed building compute PSO {}: {}", name, msg);
+        if (out_err && out_err->empty()) *out_err = msg;
     }
     return pso;
 }
@@ -196,6 +208,8 @@ void RayTracer::ReleaseResources() {
     }
     pipelines_ready = false;
     resources_ready = false;
+    logged_active = false;
+    logged_failure = false;
     pending_work = false;
     gbuf_cleared_this_frame = false;
     tex_w = 0;
@@ -213,6 +227,25 @@ void RayTracer::ReleaseResources() {
     instance.Metrics().rt_ram_bytes.store(0u, std::memory_order_relaxed);
 }
 
+void RayTracer::LogFailureOnce(const char* stage, const char* err) {
+    if (logged_failure) {
+        return;
+    }
+    logged_failure = true;
+    char msg[256];
+    std::snprintf(msg, sizeof(msg), "status=fail stage=%s err=%s", stage ? stage : "unknown",
+                  err ? err : "unknown");
+    instance.EmitDiagnostic("rb-metal-rt", msg);
+}
+
+bool RayTracer::PreparePipelines() {
+    SyncMode();
+    if (active_mode == 0u || !instance.SupportsRaytracing()) {
+        return false;
+    }
+    return EnsurePipelines();
+}
+
 bool RayTracer::EnsurePipelines() {
     if (pipelines_ready) {
         return true;
@@ -221,9 +254,21 @@ bool RayTracer::EnsurePipelines() {
         return false;
     }
     @autoreleasepool {
-        pso_assemble = BuildComputePso(instance, "rt_assemble_triangles_comp");
-        pso_trace = BuildComputePso(instance, "rt_trace_halfres_comp");
-        pso_denoise = BuildComputePso(instance, "rt_atrous_denoise_comp");
+        std::string err_str;
+        pso_assemble = BuildComputePso(instance, "rt_assemble_triangles_comp", &err_str);
+        if (!pso_assemble) {
+            LogFailureOnce("pso_assemble", err_str.c_str());
+        }
+        err_str.clear();
+        pso_trace = BuildComputePso(instance, "rt_trace_halfres_comp", &err_str);
+        if (!pso_trace) {
+            LogFailureOnce("pso_trace", err_str.c_str());
+        }
+        err_str.clear();
+        pso_denoise = BuildComputePso(instance, "rt_atrous_denoise_comp", &err_str);
+        if (!pso_denoise) {
+            LogFailureOnce("pso_denoise", err_str.c_str());
+        }
         if (instance.IsMetal4Active()) {
 #if RB_HAS_METAL4_SDK
             if (@available(iOS 26.0, *)) {
@@ -234,8 +279,11 @@ bool RayTracer::EnsurePipelines() {
                 NSError* err = nil;
                 cs_arg_table4 = [instance.GetDevice() newArgumentTableWithDescriptor:desc error:&err];
                 if (!cs_arg_table4) {
-                    LOG_WARNING(Render, "Metal RT: failed creating argument table: {}",
-                                err ? err.localizedDescription.UTF8String : "unknown");
+                    const char* emsg = (err && err.localizedDescription)
+                                           ? err.localizedDescription.UTF8String
+                                           : "unknown";
+                    LOG_WARNING(Render, "Metal RT: failed creating argument table: {}", emsg);
+                    LogFailureOnce("cs_arg_table4", emsg);
                     return false;
                 }
                 MTL4ArgumentTableDescriptor* fdesc = [[MTL4ArgumentTableDescriptor alloc] init];
@@ -245,8 +293,11 @@ bool RayTracer::EnsurePipelines() {
                 fs_arg_table4 =
                     [instance.GetDevice() newArgumentTableWithDescriptor:fdesc error:&err];
                 if (!fs_arg_table4) {
-                    LOG_WARNING(Render, "Metal RT: failed creating FS argument table: {}",
-                                err ? err.localizedDescription.UTF8String : "unknown");
+                    const char* emsg = (err && err.localizedDescription)
+                                           ? err.localizedDescription.UTF8String
+                                           : "unknown";
+                    LOG_WARNING(Render, "Metal RT: failed creating FS argument table: {}", emsg);
+                    LogFailureOnce("fs_arg_table4", emsg);
                     return false;
                 }
             }
@@ -313,8 +364,11 @@ bool RayTracer::EnsureCompositeRenderPipeline(MTLPixelFormat color_fmt) {
         }
     }
     if (!pso) {
-        LOG_WARNING(Render, "Metal RT: failed building composite render PSO: {}",
-                    err ? err.localizedDescription.UTF8String : "unknown");
+        const char* emsg = (err && err.localizedDescription)
+                               ? err.localizedDescription.UTF8String
+                               : "unknown";
+        LOG_WARNING(Render, "Metal RT: failed building composite render PSO: {}", emsg);
+        LogFailureOnce("pso_composite_render", emsg);
         return false;
     }
     pso_composite_render = pso;
@@ -388,6 +442,7 @@ bool RayTracer::EnsureRingSlots() {
             if (!s.vtx_pool || !s.idx_buf || !s.batch_buf || !s.tri_buf || !s.blas ||
                 !s.scratch_buf) {
                 LOG_WARNING(Render, "Metal RT: ring slot {} allocation failed", i);
+                LogFailureOnce("ring_slot_alloc", "nil_buffer_or_blas");
                 return false;
             }
             instance.RegisterAllocation(s.vtx_pool);
@@ -469,6 +524,7 @@ bool RayTracer::EnsureSharedTextures(u32 width, u32 height, bool need_refl) {
                                   MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite,
                                   @"AzaharMetal.RT.Tmp");
             if (!gbuf_pos || !gbuf_norm || !rt_raw_tex || !rt_tmp_tex) {
+                LogFailureOnce("shared_textures", "nil_texture");
                 return false;
             }
             tex_w = width;
@@ -534,6 +590,15 @@ RtPassAttachments RayTracer::BeginTopScreenPass(id<MTLTexture> color_tex, u32 wi
         return att;
     }
     resources_ready = true;
+    if (!logged_active) {
+        logged_active = true;
+        char msg[192];
+        std::snprintf(msg, sizeof(msg),
+                      "status=active mode=%u tex=%ux%u trace=%ux%u div=%u ram_mb=%.1f",
+                      active_mode, tex_w, tex_h, trace_w, trace_h, trace_div,
+                      static_cast<double>(allocated_bytes) / (1024.0 * 1024.0));
+        instance.EmitDiagnostic("rb-metal-rt", msg);
+    }
 
     const bool starting_new_frame = !pending_work || (pending_color_tex != color_tex) ||
                                     (clear_targets && gbuf_cleared_this_frame);

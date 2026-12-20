@@ -5,7 +5,9 @@
 #import <Metal/Metal.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <span>
 
@@ -48,7 +50,10 @@ bool BlendFactorReadsSourceAlpha(Pica::FramebufferRegs::BlendFactor f) noexcept 
 }
 
 constexpr bool IsTopScreenNativeSize(u32 w, u32 h) noexcept {
-    return (w == 240u && (h == 400u || h == 800u)) || (h == 240u && (w == 400u || w == 800u));
+    const u32 lo = (w < h) ? w : h;
+    const u32 hi = (w < h) ? h : w;
+    return lo >= 232u && lo <= 256u &&
+           ((hi >= 384u && hi <= 512u) || (hi >= 768u && hi <= 832u));
 }
 
 } // namespace
@@ -653,8 +658,7 @@ u32 RasterizerMetal::SetupFixedAttribs(u8* fixed_ptr, u32 fixed_offset) {
 }
 
 bool RasterizerMetal::SetupVertexShader() {
-    raytracer.SyncMode();
-    const bool rt_on = raytracer.ActiveMode() > 0 && instance.SupportsRaytracing();
+    const bool rt_on = raytracer.PreparePipelines();
     bool rt_capture = false;
     if (rt_on && regs.framebuffer.output_merger.fragment_operation_mode !=
                      Pica::FramebufferRegs::FragmentOperationMode::Shadow) {
@@ -1255,11 +1259,20 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
 
     // Series 16: compute exact FSOverride flags (tautological alpha test, unused color/alpha)
     // so pica_fs_config.cpp prunes dead TEV stages, dead lighting, and dead textures!
-    raytracer.SyncMode();
-    const bool rt_on = raytracer.ActiveMode() > 0 && instance.SupportsRaytracing();
+    const bool rt_on = raytracer.PreparePipelines();
     const bool rt_top_screen = rt_on && !shadow_rendering && framebuffer->color_id &&
                                framebuffer->depth_id &&
                                IsTopScreenNativeSize(cur_targets.fb_w, cur_targets.fb_h);
+    if (rt_on && !shadow_rendering && framebuffer->color_id && framebuffer->depth_id &&
+        !rt_top_screen) {
+        static std::atomic<u32> unmatched_rt_draws{0};
+        if (unmatched_rt_draws.fetch_add(1, std::memory_order_relaxed) == 29u) {
+            char msg[96];
+            std::snprintf(msg, sizeof(msg), "status=fb_skip fb=%ux%u", cur_targets.fb_w,
+                          cur_targets.fb_h);
+            instance.EmitDiagnostic("rb-metal-rt", msg);
+        }
+    }
 
     u8 fs_overrides = Pica::Shader::FSOverride::None;
     {
@@ -1579,6 +1592,9 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     }
     const bool rt_pass_active = (rt_att.gbuf_pos != nil && rt_att.gbuf_norm != nil);
     const RtPassAttachments* rt_att_ptr = rt_pass_active ? &rt_att : nullptr;
+    if (rt_top_screen && !rt_pass_active) {
+        pipeline_cache.UseFragmentShader(regs, user_config, fs_overrides, false);
+    }
 
     renderpass_cache.BeginRendering(framebuffer, color_surf, depth_surf,
                                     fb_helper.FramebufferRect(), shadow_rendering, stencil_plan,
@@ -1904,7 +1920,11 @@ void RasterizerMetal::ClearAll(bool flush) {
 }
 
 bool RasterizerMetal::AccelerateDisplayTransfer(const Pica::DisplayTransferConfig& config) {
-    FlushPendingRayTracing();
+    if (raytracer.HasPendingFrame() &&
+        (IsTopScreenNativeSize(config.input_width.Value(), config.input_height.Value()) ||
+         IsTopScreenNativeSize(config.output_width.Value(), config.output_height.Value()))) {
+        FlushPendingRayTracing();
+    }
     return res_cache.AccelerateDisplayTransfer(config);
 }
 

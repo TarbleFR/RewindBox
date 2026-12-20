@@ -70,6 +70,9 @@ public:
     bool IsActive() const noexcept { return active_mode > 0 && resources_ready; }
     bool HasPendingFrame() const noexcept { return pending_work; }
 
+    /// Ensures RT mode is synced and compute/arg-table pipelines are built before MRT capture.
+    bool PreparePipelines();
+
     /// Releases all GPU buffers, textures, BLAS, and pipelines immediately (after Finish()).
     void ReleaseResources();
 
@@ -104,6 +107,7 @@ private:
     bool EnsureRingSlots();
     void PublishMetrics(u32 tris, u32 draws, u32 build_us, u32 trace_us, u32 thermal_level);
     void ComputeRamBytes();
+    void LogFailureOnce(const char* stage, const char* err);
 
     struct DrawBatchRecord {
         u32 vtx_base;
@@ -123,6 +127,8 @@ private:
     u32 active_mode{0};
     bool pipelines_ready{false};
     bool resources_ready{false};
+    bool logged_active{false};
+    bool logged_failure{false};
     bool pending_work{false};
     bool gbuf_cleared_this_frame{false};
     u32 cur_slot_idx{0};
