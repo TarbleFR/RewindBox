@@ -177,18 +177,10 @@ public:
                         MTLComputePipelineReflection** out_reflection, NSError** out_error);
 
 private:
-  std::mutex m_mutex;
-  MRCOwned<id<MTLBinaryArchive>> m_archive;
-  std::string m_path;
-  dispatch_queue_t m_archive_queue = nullptr;
-  u32 m_added_count = 0;
-  bool m_loaded_from_disk = false;
-  bool m_dirty = false;
-  bool m_enabled = false;
+  struct ArchiveState;
+  std::mutex m_state_mtx;
+  std::shared_ptr<ArchiveState> m_state;
   id m_memory_observer = nullptr;
-  std::atomic<bool> m_memory_warning{false};
-  std::atomic<bool> m_shutting_down{false};
-  std::atomic<u32> m_pending_adds{0};
 };
 
 // Native Apple MetalFX Spatial Upscaler (iOS 16+, weak-linked).
@@ -2901,17 +2893,55 @@ void Metal::ShutdownLifecycleObservers()
 // Persistent MTLBinaryArchive Pipeline Cache
 // ============================================================================
 
+namespace
+{
+dispatch_queue_t GetBinaryArchiveIoQueue()
+{
+  static dispatch_queue_t s_queue = nullptr;
+  static dispatch_once_t s_once;
+  dispatch_once(&s_once, ^{
+    dispatch_queue_attr_t attr =
+        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
+    s_queue = dispatch_queue_create("com.neostation.dolphin.metal.binarchive", attr);
+    if (attr)
+      dispatch_release(attr);
+  });
+  return s_queue;
+}
+
+std::atomic<u64>& BinaryArchiveTmpSeq()
+{
+  static std::atomic<u64> s_seq{1};
+  return s_seq;
+}
+
+std::atomic<bool>& BinaryArchiveMemoryWarning()
+{
+  static std::atomic<bool> s_warn{false};
+  return s_warn;
+}
+}  // namespace
+
+struct Metal::PipelineBinaryArchive::ArchiveState
+{
+  std::mutex mutex;
+  MRCOwned<id<MTLDevice>> device;
+  MRCOwned<id<MTLBinaryArchive>> archive;
+  std::string path;
+  u32 added_count = 0;
+  bool loaded_from_disk = false;
+  bool dirty = false;
+  bool enabled = false;
+  std::atomic<bool> shutting_down{false};
+  std::atomic<u32> pending_adds{0};
+};
+
 Metal::PipelineBinaryArchive::PipelineBinaryArchive()
 {
-  dispatch_queue_attr_t attr =
-      dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
-  m_archive_queue = dispatch_queue_create("com.neostation.dolphin.metal.binarchive", attr);
-  if (attr)
-    dispatch_release(attr);
 #if TARGET_OS_IOS
   @autoreleasepool
   {
-    std::atomic<bool>* flag = &m_memory_warning;
+    std::atomic<bool>* flag = &BinaryArchiveMemoryWarning();
     m_memory_observer = [[[NSNotificationCenter defaultCenter]
         addObserverForName:@"UIApplicationDidReceiveMemoryWarningNotification"
                     object:nil
@@ -2934,36 +2964,18 @@ Metal::PipelineBinaryArchive::~PipelineBinaryArchive()
   }
 #endif
   Shutdown();
-  if (m_archive_queue)
-  {
-    dispatch_release(m_archive_queue);
-    m_archive_queue = nullptr;
-  }
 }
 
 void Metal::PipelineBinaryArchive::Initialize(id<MTLDevice> device, const std::string& game_id)
 {
-  m_shutting_down.store(true, std::memory_order_release);
-  if (m_archive_queue)
-  {
-    dispatch_sync(m_archive_queue, ^{
-    });
-  }
+  Shutdown();
+  BinaryArchiveMemoryWarning().store(false, std::memory_order_release);
+
+  if (!device)
+    return;
+
   @autoreleasepool
   {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    m_archive = nullptr;
-    m_loaded_from_disk = false;
-    m_dirty = false;
-    m_added_count = 0;
-    m_enabled = false;
-    m_memory_warning.store(false, std::memory_order_release);
-    m_shutting_down.store(false, std::memory_order_release);
-    m_path.clear();
-
-    if (!device)
-      return;
-
     if (@available(iOS 14.0, macOS 11.0, *))
     {
       const std::string dir = File::GetUserPath(D_SHADERCACHE_IDX);
@@ -2982,16 +2994,16 @@ void Metal::PipelineBinaryArchive::Initialize(id<MTLDevice> device, const std::s
       const std::string legacy_v1 = dir + "Metal-BinArchive-v1-" + suffix;
       if (File::Exists(legacy_v1))
         File::Delete(legacy_v1);
-      m_path = dir + "Metal-BinArchive-v2-" + suffix;
+      const std::string path = dir + "Metal-BinArchive-v2-" + suffix;
 
       auto bdesc = MRCTransfer([MTLBinaryArchiveDescriptor new]);
-      NSString* ns_path = [NSString stringWithUTF8String:m_path.c_str()];
+      NSString* ns_path = [NSString stringWithUTF8String:path.c_str()];
       NSURL* url = ns_path ? [NSURL fileURLWithPath:ns_path] : nil;
       NSError* err = nil;
       id<MTLBinaryArchive> archive = nil;
       bool loaded_existing = false;
 
-      if (url && File::Exists(m_path))
+      if (url && File::Exists(path))
       {
         [bdesc setUrl:url];
         archive = [device newBinaryArchiveWithDescriptor:bdesc error:&err];
@@ -3002,7 +3014,7 @@ void Metal::PipelineBinaryArchive::Initialize(id<MTLDevice> device, const std::s
         else
         {
           // Stale or incompatible archive (e.g., OS/driver update): silently discard and recreate.
-          File::Delete(m_path);
+          File::Delete(path);
           err = nil;
           [bdesc setUrl:nil];
         }
@@ -3013,9 +3025,14 @@ void Metal::PipelineBinaryArchive::Initialize(id<MTLDevice> device, const std::s
       }
       if (archive)
       {
-        m_archive = MRCTransfer(archive);
-        m_loaded_from_disk = loaded_existing;
-        m_enabled = true;
+        auto state = std::make_shared<ArchiveState>();
+        state->device = MRCRetain(device);
+        state->archive = MRCTransfer(archive);
+        state->path = path;
+        state->loaded_from_disk = loaded_existing;
+        state->enabled = true;
+        std::lock_guard<std::mutex> slock(m_state_mtx);
+        m_state = std::move(state);
       }
     }
   }
@@ -3031,14 +3048,22 @@ MRCOwned<id<MTLRenderPipelineState>> Metal::PipelineBinaryArchive::CreateRenderP
 
   if (@available(iOS 14.0, macOS 11.0, *))
   {
-    // Non-blocking lookup under m_mutex: Apple's MTLBinaryArchive is not thread-safe for
+    std::shared_ptr<ArchiveState> state;
+    {
+      std::lock_guard<std::mutex> slock(m_state_mtx);
+      state = m_state;
+    }
+
+    // Non-blocking lookup under state->mutex: Apple's MTLBinaryArchive is not thread-safe for
     // concurrent lookup vs add*FunctionsWithDescriptor: across async compiler threads.
     // Using try_to_lock guarantees the GPU thread never stalls behind a background add.
+    if (state && !state->shutting_down.load(std::memory_order_acquire))
     {
-      std::unique_lock<std::mutex> lock(m_mutex, std::try_to_lock);
-      if (lock.owns_lock() && m_enabled && m_archive && (m_loaded_from_disk || m_added_count > 0))
+      std::unique_lock<std::mutex> lock(state->mutex, std::try_to_lock);
+      if (lock.owns_lock() && state->enabled && state->archive &&
+          (state->loaded_from_disk || state->added_count > 0))
       {
-        id<MTLBinaryArchive> arc = m_archive.Get();
+        id<MTLBinaryArchive> arc = state->archive.Get();
         NSArray* archives = [[NSArray alloc] initWithObjects:&arc count:1];
         [desc setBinaryArchives:archives];
         NSError* miss_err = nil;
@@ -3068,42 +3093,45 @@ MRCOwned<id<MTLRenderPipelineState>> Metal::PipelineBinaryArchive::CreateRenderP
                                              options:MTLPipelineOptionArgumentInfo
                                           reflection:out_reflection
                                                error:out_error];
-    // Archive asynchronously on a low-priority serial queue so gameplay shader compiler threads
-    // return the compiled PSO immediately instead of paying a second synchronous compile on miss.
+    // Archive asynchronously on a process-lifetime serial queue so gameplay shader compiler
+    // threads return immediately and Shutdown() never blocks UI quit on pending archive adds.
     static constexpr u32 kMaxPendingAdds = 64;
-    if (compiled && m_archive_queue && !m_memory_warning.load(std::memory_order_acquire) &&
-        !m_shutting_down.load(std::memory_order_acquire) &&
-        m_pending_adds.load(std::memory_order_relaxed) < kMaxPendingAdds)
+    dispatch_queue_t io_queue = GetBinaryArchiveIoQueue();
+    if (compiled && state && io_queue &&
+        !BinaryArchiveMemoryWarning().load(std::memory_order_acquire) &&
+        !state->shutting_down.load(std::memory_order_acquire) &&
+        state->pending_adds.load(std::memory_order_relaxed) < kMaxPendingAdds)
     {
       if (MTLRenderPipelineDescriptor* desc_copy =
               static_cast<MTLRenderPipelineDescriptor*>([desc copy]))
       {
         [desc_copy setBinaryArchives:nil];
         void* raw_desc = static_cast<void*>(desc_copy);
-        m_pending_adds.fetch_add(1, std::memory_order_relaxed);
-        dispatch_async(m_archive_queue, ^{
+        state->pending_adds.fetch_add(1, std::memory_order_relaxed);
+        dispatch_async(io_queue, ^{
           @autoreleasepool
           {
             struct PendingGuard
             {
               std::atomic<u32>* counter;
               ~PendingGuard() { counter->fetch_sub(1, std::memory_order_relaxed); }
-            } pending_guard{&m_pending_adds};
+            } pending_guard{&state->pending_adds};
             auto owned_desc = MRCTransfer(static_cast<MTLRenderPipelineDescriptor*>(raw_desc));
-            if (m_shutting_down.load(std::memory_order_acquire) ||
-                m_memory_warning.load(std::memory_order_acquire) || Metal::IsBackgrounded())
+            if (state->shutting_down.load(std::memory_order_acquire) ||
+                BinaryArchiveMemoryWarning().load(std::memory_order_acquire) ||
+                Metal::IsBackgrounded())
               return;
             if (@available(iOS 14.0, macOS 11.0, *))
             {
-              std::lock_guard<std::mutex> lock(m_mutex);
-              if (m_enabled && m_archive && m_added_count < kMaxArchivedPipelines)
+              std::lock_guard<std::mutex> lock(state->mutex);
+              if (state->enabled && state->archive && state->added_count < kMaxArchivedPipelines)
               {
                 NSError* add_err = nil;
-                if ([m_archive addRenderPipelineFunctionsWithDescriptor:owned_desc.Get()
-                                                                  error:&add_err])
+                if ([state->archive addRenderPipelineFunctionsWithDescriptor:owned_desc.Get()
+                                                                       error:&add_err])
                 {
-                  ++m_added_count;
-                  m_dirty = true;
+                  ++state->added_count;
+                  state->dirty = true;
                 }
               }
             }
@@ -3128,11 +3156,19 @@ MRCOwned<id<MTLComputePipelineState>> Metal::PipelineBinaryArchive::CreateComput
 
   if (@available(iOS 14.0, macOS 11.0, *))
   {
+    std::shared_ptr<ArchiveState> state;
     {
-      std::unique_lock<std::mutex> lock(m_mutex, std::try_to_lock);
-      if (lock.owns_lock() && m_enabled && m_archive && (m_loaded_from_disk || m_added_count > 0))
+      std::lock_guard<std::mutex> slock(m_state_mtx);
+      state = m_state;
+    }
+
+    if (state && !state->shutting_down.load(std::memory_order_acquire))
+    {
+      std::unique_lock<std::mutex> lock(state->mutex, std::try_to_lock);
+      if (lock.owns_lock() && state->enabled && state->archive &&
+          (state->loaded_from_disk || state->added_count > 0))
       {
-        id<MTLBinaryArchive> arc = m_archive.Get();
+        id<MTLBinaryArchive> arc = state->archive.Get();
         NSArray* archives = [[NSArray alloc] initWithObjects:&arc count:1];
         [desc setBinaryArchives:archives];
         NSError* miss_err = nil;
@@ -3162,39 +3198,42 @@ MRCOwned<id<MTLComputePipelineState>> Metal::PipelineBinaryArchive::CreateComput
                                            reflection:out_reflection
                                                 error:out_error];
     static constexpr u32 kMaxPendingAdds = 64;
-    if (compiled && m_archive_queue && !m_memory_warning.load(std::memory_order_acquire) &&
-        !m_shutting_down.load(std::memory_order_acquire) &&
-        m_pending_adds.load(std::memory_order_relaxed) < kMaxPendingAdds)
+    dispatch_queue_t io_queue = GetBinaryArchiveIoQueue();
+    if (compiled && state && io_queue &&
+        !BinaryArchiveMemoryWarning().load(std::memory_order_acquire) &&
+        !state->shutting_down.load(std::memory_order_acquire) &&
+        state->pending_adds.load(std::memory_order_relaxed) < kMaxPendingAdds)
     {
       if (MTLComputePipelineDescriptor* desc_copy =
               static_cast<MTLComputePipelineDescriptor*>([desc copy]))
       {
         [desc_copy setBinaryArchives:nil];
         void* raw_desc = static_cast<void*>(desc_copy);
-        m_pending_adds.fetch_add(1, std::memory_order_relaxed);
-        dispatch_async(m_archive_queue, ^{
+        state->pending_adds.fetch_add(1, std::memory_order_relaxed);
+        dispatch_async(io_queue, ^{
           @autoreleasepool
           {
             struct PendingGuard
             {
               std::atomic<u32>* counter;
               ~PendingGuard() { counter->fetch_sub(1, std::memory_order_relaxed); }
-            } pending_guard{&m_pending_adds};
+            } pending_guard{&state->pending_adds};
             auto owned_desc = MRCTransfer(static_cast<MTLComputePipelineDescriptor*>(raw_desc));
-            if (m_shutting_down.load(std::memory_order_acquire) ||
-                m_memory_warning.load(std::memory_order_acquire) || Metal::IsBackgrounded())
+            if (state->shutting_down.load(std::memory_order_acquire) ||
+                BinaryArchiveMemoryWarning().load(std::memory_order_acquire) ||
+                Metal::IsBackgrounded())
               return;
             if (@available(iOS 14.0, macOS 11.0, *))
             {
-              std::lock_guard<std::mutex> lock(m_mutex);
-              if (m_enabled && m_archive && m_added_count < kMaxArchivedPipelines)
+              std::lock_guard<std::mutex> lock(state->mutex);
+              if (state->enabled && state->archive && state->added_count < kMaxArchivedPipelines)
               {
                 NSError* add_err = nil;
-                if ([m_archive addComputePipelineFunctionsWithDescriptor:owned_desc.Get()
-                                                                   error:&add_err])
+                if ([state->archive addComputePipelineFunctionsWithDescriptor:owned_desc.Get()
+                                                                        error:&add_err])
                 {
-                  ++m_added_count;
-                  m_dirty = true;
+                  ++state->added_count;
+                  state->dirty = true;
                 }
               }
             }
@@ -3214,45 +3253,58 @@ MRCOwned<id<MTLComputePipelineState>> Metal::PipelineBinaryArchive::CreateComput
 
 void Metal::PipelineBinaryArchive::Shutdown()
 {
-  m_shutting_down.store(true, std::memory_order_release);
-  if (m_archive_queue)
+  std::shared_ptr<ArchiveState> state;
   {
-    dispatch_sync(m_archive_queue, ^{
-    });
+    std::lock_guard<std::mutex> slock(m_state_mtx);
+    state = std::move(m_state);
   }
-  @autoreleasepool
-  {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (@available(iOS 14.0, macOS 11.0, *))
+  if (!state)
+    return;
+
+  // Signal all queued async archive adds to bail out immediately, then detach persistence onto
+  // the process-lifetime serial queue so Core::Shutdown() never blocks UI quit (fixes 9s hang).
+  state->shutting_down.store(true, std::memory_order_release);
+  dispatch_queue_t io_queue = GetBinaryArchiveIoQueue();
+  if (!io_queue)
+    return;
+
+  dispatch_async(io_queue, ^{
+    @autoreleasepool
     {
-      if (m_enabled && m_dirty && m_archive && !m_path.empty() &&
-          !m_memory_warning.load(std::memory_order_acquire))
+      std::lock_guard<std::mutex> lock(state->mutex);
+      if (@available(iOS 14.0, macOS 11.0, *))
       {
-        static constexpr u64 kMaxArchiveBytes = 32ULL * 1024ULL * 1024ULL;
-        const std::string tmp_path = m_path + ".tmp";
-        NSString* ns_tmp = [NSString stringWithUTF8String:tmp_path.c_str()];
-        NSURL* tmp_url = ns_tmp ? [NSURL fileURLWithPath:ns_tmp] : nil;
-        NSError* err = nil;
-        if (tmp_url && [m_archive serializeToURL:tmp_url error:&err])
+        if (state->enabled && state->dirty && state->archive && !state->path.empty() &&
+            !BinaryArchiveMemoryWarning().load(std::memory_order_acquire))
         {
-          if (File::GetSize(tmp_path) <= kMaxArchiveBytes)
-            File::Rename(tmp_path, m_path);
+          static constexpr u64 kMaxArchiveBytes = 32ULL * 1024ULL * 1024ULL;
+          const u64 seq = BinaryArchiveTmpSeq().fetch_add(1, std::memory_order_relaxed);
+          const std::string tmp_path = state->path + ".tmp." + std::to_string(seq);
+          NSString* ns_tmp = [NSString stringWithUTF8String:tmp_path.c_str()];
+          NSURL* tmp_url = ns_tmp ? [NSURL fileURLWithPath:ns_tmp] : nil;
+          NSError* err = nil;
+          if (tmp_url && [state->archive serializeToURL:tmp_url error:&err])
+          {
+            if (File::GetSize(tmp_path) <= kMaxArchiveBytes)
+              File::Rename(tmp_path, state->path);
+            else
+              File::Delete(tmp_path);
+          }
           else
+          {
             File::Delete(tmp_path);
-        }
-        else
-        {
-          File::Delete(tmp_path);
+          }
         }
       }
+      state->archive = nullptr;
+      state->device = nullptr;
+      state->loaded_from_disk = false;
+      state->dirty = false;
+      state->enabled = false;
+      state->added_count = 0;
+      state->path.clear();
     }
-    m_archive = nullptr;
-    m_loaded_from_disk = false;
-    m_dirty = false;
-    m_enabled = false;
-    m_added_count = 0;
-    m_path.clear();
-  }
+  });
 }
 
 // ============================================================================

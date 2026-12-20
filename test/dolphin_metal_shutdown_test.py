@@ -388,8 +388,15 @@ class DolphinMetalShutdownTests(unittest.TestCase):
             'Metal4BeginPassTimestamp',
             'Metal4EndPassTimestamp',
             'efb.menu3d_frame_trace',
+            'dispatch_sync(m_archive_queue',
         ):
             self.assertNotIn(forbidden, modern)
+        for token in (
+            'GetBinaryArchiveIoQueue',
+            'BinaryArchiveTmpSeq',
+            'struct Metal::PipelineBinaryArchive::ArchiveState',
+        ):
+            self.assertIn(token, modern)
         for forbidden in (
             'ScopedFifoCpuTimer',
             'ScopedVtxFlushTimer',
