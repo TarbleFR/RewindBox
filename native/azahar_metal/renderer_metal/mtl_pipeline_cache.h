@@ -362,7 +362,7 @@ private:
                                                            bool uses_tex0, bool alpha_test,
                                                            bool allow_sync_compile);
     id<MTLLibrary> CompileLibrary4(NSString* source, bool safe_math, NSError** error_out,
-                                   bool is_async = false);
+                                   bool is_async = false, bool preserve_invariance = false);
     id<MTLRenderPipelineState> TryLookupArchive4(const StaticPipelineInfo& st,
                                                  id<MTLLibrary> vs_lib, NSString* vs_name,
                                                  id<MTLLibrary> fs_lib, NSString* fs_name,
@@ -411,6 +411,8 @@ private:
     mutable std::mutex compile_lib4_mutex;
     mutable std::shared_mutex serializer4_mutex;
     mutable std::mutex manifest_mutex;
+    std::unordered_map<u64, u64> vs_config_to_hash;
+    std::unordered_map<u64, u64> fs_config_to_hash;
     tsl::robin_map<u64, std::shared_ptr<CompiledFunctionEntry>> vs_cache;
     tsl::robin_map<u64, std::shared_ptr<CompiledFunctionEntry>> fs_cache;
     tsl::robin_map<u64, std::shared_ptr<CompiledPipelineEntry>> pso_cache;

@@ -446,7 +446,7 @@ struct GuestTrivialVertexIn {
 };
 
 struct GuestStageOut {
-    float4 position [[position]];
+    float4 position [[position, invariant]];
     float clip_distance [[clip_distance]][3];
     float4 primary_color [[user(locn0)]];
     float2 texcoord0 [[user(locn1)]];

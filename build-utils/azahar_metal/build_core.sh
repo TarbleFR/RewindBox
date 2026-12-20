@@ -31,6 +31,7 @@ echo "[azahar-metal] Compiling default.metallib (metal3.0, iphoneos-min=$MIN_IOS
 xcrun -sdk iphoneos metal \
     -std=metal3.0 \
     -mios-version-min="$MIN_IOS" \
+    -fpreserve-invariance \
     -O2 \
     -c "$METAL_SRC" \
     -o "$AIR_OUT"

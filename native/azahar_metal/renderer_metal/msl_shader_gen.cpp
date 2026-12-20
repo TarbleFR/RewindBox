@@ -66,7 +66,7 @@ std::string GenerateVertexShaderMSL(const Pica::ShaderSetup& setup, const PicaVS
     // disabled; matches GuestStageIn in msl_fs_shader_gen.cpp!
     const bool emit_lighting_outputs = (config.state.lighting_disable == 0);
     out += "struct GuestStageOut {\n"
-           "    float4 position [[position]];\n"
+           "    float4 position [[position, invariant]];\n"
            "    float clip_distance [[clip_distance]][3];\n"
            "    float4 primary_color [[user(locn0)]];\n"
            "    float2 texcoord0 [[user(locn1)]];\n"
@@ -181,10 +181,8 @@ std::string GenerateVertexShaderMSL(const Pica::ShaderSetup& setup, const PicaVS
     out += "    float out_z = vs_data.depth_map ? "
            "(vtx_pos.z * vs_data.depth_scale + vtx_pos.w * vs_data.depth_offset) : -vtx_pos.z;\n";
     out += "    out.position = float4(vtx_pos.x, out_y, out_z, vtx_pos.w);\n";
-    out += "    float4 clip_pos = vs_data.flip_viewport ? "
-           "float4(vtx_pos.x, -vtx_pos.y, vtx_pos.z, vtx_pos.w) : vtx_pos;\n";
     out += "    out.clip_distance[0] = -vtx_pos.z;\n";
-    out += "    out.clip_distance[1] = vs_data.enable_clip1 ? dot(vs_data.clip_coef, clip_pos) : 0.0f;\n";
+    out += "    out.clip_distance[1] = vs_data.enable_clip1 ? dot(vs_data.clip_coef, vtx_pos) : 0.0f;\n";
     out += "    out.clip_distance[2] = vs_data.depth_map ? (vtx_pos.z + vtx_pos.w) : 1.0f;\n";
 
     out += fmt::format("    float4 vtx_color = float4({}, {}, {}, {});\n",
