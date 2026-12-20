@@ -690,6 +690,7 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
     const double fps = ranFrames / MAX(seconds, 0.001);
     const double target = _presenter.coreFPS > 1.0f ? _presenter.coreFPS : 60.0;
     snap.fps = fps;
+    snap.targetFps = target;
     snap.speedPercent = (fps / target) * 100.0;
     if (ranFrames > 0) {
       snap.frameMs = busyMs / (double)ranFrames;

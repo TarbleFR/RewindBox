@@ -95,10 +95,31 @@
     XCTAssertEqualObjects([RBPerformanceHudView fpsColorForValue:35.0 speedPercent:70.0], red);
     XCTAssertEqualObjects([RBPerformanceHudView fpsColorForValue:30.0 speedPercent:60.0], red);
 
+    // Rounding boundary must match displayed integer percentage ("95%" green, "75%" yellow).
+    XCTAssertEqualObjects([RBPerformanceHudView fpsColorForValue:47.3 speedPercent:94.6], green);
+    XCTAssertEqualObjects([RBPerformanceHudView fpsColorForValue:47.2 speedPercent:94.4], yellow);
+    XCTAssertEqualObjects([RBPerformanceHudView fpsColorForValue:37.3 speedPercent:74.6], yellow);
+    XCTAssertEqualObjects([RBPerformanceHudView fpsColorForValue:37.2 speedPercent:74.4], red);
+
     // Missing or zero speedPercent falls back to raw FPS thresholds.
     XCTAssertEqualObjects([RBPerformanceHudView fpsColorForValue:60.0 speedPercent:-1.0], green);
     XCTAssertEqualObjects([RBPerformanceHudView fpsColorForValue:50.0 speedPercent:-1.0], yellow);
     XCTAssertEqualObjects([RBPerformanceHudView fpsColorForValue:30.0 speedPercent:0.0], red);
+
+    // PAL 50 Hz snapshot with explicit targetFps renders cleanly.
+    RBPerformanceHudView *palHud = [[RBPerformanceHudView alloc] initWithFrame:CGRectMake(0, 0, 246, 102)];
+    RBPerformanceHudSnapshot *palSnap = [[RBPerformanceHudSnapshot alloc] init];
+    palSnap.engineName = @"Beetle Metal";
+    palSnap.fps = 49.8;
+    palSnap.targetFps = 49.76;
+    palSnap.speedPercent = 100.0;
+    [palHud updateWithSnapshot:palSnap];
+    [palHud updateWithSnapshot:palSnap];
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:palHud.bounds.size];
+    UIImage *img = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        [palHud.layer renderInContext:ctx.CGContext];
+    }];
+    XCTAssertNotNil(img.CGImage);
 }
 
 @end

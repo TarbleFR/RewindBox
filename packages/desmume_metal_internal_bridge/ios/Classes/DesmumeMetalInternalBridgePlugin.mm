@@ -623,6 +623,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     RBPerformanceHudSnapshot* snap = [[RBPerformanceHudSnapshot alloc] init];
     snap.engineName = @"DeSmuME Metal 4";
     snap.fps = std::max(0.0, st->nativeFps);
+    snap.targetFps = 59.8261;
     snap.presentedFps = (st->fiActive && st->presentedFps > 0.5) ? st->presentedFps : -1.0;
     snap.speedPercent = (st->nativeFps > 0.0) ? (st->nativeFps / 59.8261 * 100.0) : 0.0;
 

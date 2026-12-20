@@ -14,6 +14,7 @@ static const NSUInteger RBPerfHudFrameTimeCapacity = 120u;
     if (!self) return nil;
     _fps = -1.0;
     _presentedFps = -1.0;
+    _targetFps = -1.0;
     _speedPercent = -1.0;
     _gpuMs = -1.0;
     _p99Ms = -1.0;
@@ -36,6 +37,7 @@ static const NSUInteger RBPerfHudFrameTimeCapacity = 120u;
     NSUInteger _sampleCount;
     double _lastFps;
     double _lastSpeedPercent;
+    double _lastTargetFps;
     double _frameTimeSamples[RBPerfHudFrameTimeCapacity];
     NSUInteger _frameTimeHead;
     NSUInteger _frameTimeCount;
@@ -168,6 +170,7 @@ static NSString *RBPerfHudResolveLocale(NSString * _Nullable explicitLocale,
     _sampleCount = 0;
     _lastFps = 0.0;
     _lastSpeedPercent = -1.0;
+    _lastTargetFps = -1.0;
     _frameTimeHead = 0;
     _frameTimeCount = 0;
     [self updateStartupPlaceholders];
@@ -352,6 +355,9 @@ static NSString *RBPerfHudResolveLocale(NSString * _Nullable explicitLocale,
                                                          _timingLabel.text ?: @"",
                                                          sysAttr.string ?: @""];
 
+    if (isfinite(snapshot.targetFps) && snapshot.targetFps > 0.0) {
+        _lastTargetFps = snapshot.targetFps;
+    }
     if (validFps && fps > 0.0) {
         _fpsSamples[_sampleHead] = fps;
         _sampleHead = (_sampleHead + 1u) % RBPerfHudFpsCapacity;
@@ -376,9 +382,11 @@ static NSString *RBPerfHudResolveLocale(NSString * _Nullable explicitLocale,
     if (graph.size.width <= 4.0 || graph.size.height <= 4.0) return;
 
     const double inferredTarget =
-        (_lastFps > 0.0 && isfinite(_lastSpeedPercent) && _lastSpeedPercent > 0.0)
-            ? (_lastFps / (_lastSpeedPercent / 100.0))
-            : 60.0;
+        (isfinite(_lastTargetFps) && _lastTargetFps > 0.0)
+            ? _lastTargetFps
+            : ((_lastFps > 0.0 && isfinite(_lastSpeedPercent) && _lastSpeedPercent >= 20.0)
+                   ? (_lastFps / (_lastSpeedPercent / 100.0))
+                   : 60.0);
     const BOOL isPal50 = (inferredTarget >= 45.0 && inferredTarget <= 54.0);
     double peakFps = isPal50 ? 55.0 : 65.0;
     const NSUInteger cap = RBPerfHudFpsCapacity;
@@ -517,10 +525,13 @@ static NSString *RBPerfHudResolveLocale(NSString * _Nullable explicitLocale,
 
 + (UIColor *)fpsColorForValue:(double)fps speedPercent:(double)speedPercent {
     if (isfinite(speedPercent) && speedPercent > 0.0) {
-        if (speedPercent >= 95.0) {
+        // Match the rounded integer percentage shown in the primary label so
+        // "95%" is always green and "75%" is always yellow.
+        const double roundedSpeed = floor(speedPercent + 0.5);
+        if (roundedSpeed >= 95.0) {
             return [UIColor colorWithRed:0.35 green:0.94 blue:0.54 alpha:1.0];
         }
-        if (speedPercent >= 75.0) {
+        if (roundedSpeed >= 75.0) {
             return [UIColor colorWithRed:1.00 green:0.78 blue:0.26 alpha:1.0];
         }
         return [UIColor colorWithRed:1.00 green:0.34 blue:0.34 alpha:1.0];

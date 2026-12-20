@@ -471,6 +471,7 @@ static BOOL S2ArmJsonBool(NSDictionary<NSString *, id> *dict, NSString *key, BOO
     const BOOL fgActive = S2ArmJsonBool(stats, @"fg_active", NO);
     const double scale = S2ArmJsonDouble(stats, @"scale", 1.0);
     snap.fps = nativeFps;
+    snap.targetFps = (targetFps > 0.0) ? targetFps : -1.0;
     snap.presentedFps = fgActive ? S2ArmJsonDouble(stats, @"presented_fps", 0.0) : 0.0;
     snap.speedPercent = (targetFps > 0.0 && nativeFps >= 0.0) ? (nativeFps / targetFps) * 100.0 : -1.0;
     snap.resolutionText = scale > 0.0 ? [NSString stringWithFormat:@"%g×", round(scale * 100.0) / 100.0] : nil;

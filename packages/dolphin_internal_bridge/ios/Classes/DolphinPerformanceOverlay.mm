@@ -112,7 +112,8 @@ bool ReadMetric(NSDictionary* snapshot, NSString* key, double* value) {
   hud.fps = displayFps;
 
   double presentedFps = 0;
-  if ([snapshot[@"metalFxFrameGenActive"] boolValue] &&
+  const BOOL fgActive = [snapshot[@"metalFxFrameGenActive"] boolValue];
+  if (fgActive &&
       ReadMetric(snapshot, @"presentedFps", &presentedFps) && presentedFps > displayFps + 1.0) {
     hud.presentedFps = presentedFps;
   }
@@ -122,11 +123,12 @@ bool ReadMetric(NSDictionary* snapshot, NSString* key, double* value) {
                    ReadMetric(snapshot, @"renderHeight", &height) &&
                    width > 0 && height > 0 && width <= 65536 && height <= 65536;
   BOOL mfxUpscale = [snapshot[@"metalFxUpscalingActive"] boolValue];
-  if (validSize) {
-    hud.resolutionText = [NSString stringWithFormat:@"%.0f×%.0f%@", width, height,
-                                                    mfxUpscale ? @" MFX" : @""];
-  } else if (mfxUpscale) {
-    hud.resolutionText = @"MFX";
+  NSMutableArray<NSString*>* resBadges = [NSMutableArray arrayWithCapacity:3];
+  if (validSize) [resBadges addObject:[NSString stringWithFormat:@"%.0f×%.0f", width, height]];
+  if (mfxUpscale) [resBadges addObject:@"MFX"];
+  if (fgActive) [resBadges addObject:@"FI"];
+  if (resBadges.count > 0) {
+    hud.resolutionText = [resBadges componentsJoinedByString:@" "];
   }
 
   if ([snapshot[@"jitActive"] boolValue]) {

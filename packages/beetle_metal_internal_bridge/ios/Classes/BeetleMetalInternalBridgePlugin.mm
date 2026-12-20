@@ -2201,6 +2201,10 @@ static const int kBeetleMetalStateSlots = 5;
                     m.metalfx_spatial_active ? " MFX" : ""];
     }
 
+    if (m.fi_active != 0) {
+        resLabel = resLabel.length > 0 ? [resLabel stringByAppendingString:@" FI"] : @"FI";
+    }
+
     RBPerformanceHudSnapshot* snap = [[RBPerformanceHudSnapshot alloc] init];
     snap.engineName = @"Beetle Metal";
     // Display console video refresh rate (50 Hz PAL / 60 Hz NTSC at 100% speed)
@@ -2211,6 +2215,9 @@ static const int kBeetleMetalStateSlots = 5;
             ? ((double)m.target_fps * ((double)m.emulation_speed_pct / 100.0))
             : (double)std::max(0.0f, m.native_fps + m.duplicated_fps);
     snap.fps = (videoFps > 0.0) ? videoFps : (double)std::max(0.0f, m.native_fps);
+    if (std::isfinite(m.target_fps) && m.target_fps > 1.0f) {
+        snap.targetFps = (double)m.target_fps;
+    }
     if (m.fi_active != 0 && m.presented_fps > snap.fps + 1.0) {
         snap.presentedFps = m.presented_fps;
     }

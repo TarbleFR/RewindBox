@@ -1083,6 +1083,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
             ? stats->system_fps
             : std::max(0.0, stats->native_fps);
     snap.fps = displayFps;
+    snap.targetFps = 60.0;
     snap.speedPercent = std::max(0.0, stats->emu_speed_pct);
     snap.resolutionText =
         [NSString stringWithFormat:@"%u×", stats->resolution_scale ?: 1u];
