@@ -2396,20 +2396,6 @@ def patch_metal_modernization(root: Path) -> None:
               '{\n'
               '  const PortableVertexDeclaration& vert_decl = format->GetVertexDeclaration();',
               'pass PortableVertexDeclaration by const-ref in VertexManagerBase::CalculateNormals')
-        patch(vmb_cpp,
-              '        samplers[i] = TextureCacheBase::GetSamplerState(\n'
-              '            i, custom_tex_scale, cache_entry->is_custom_tex, cache_entry->has_arbitrary_mips);',
-              '        samplers[i] = TextureCacheBase::GetSamplerState(\n'
-              '            i, custom_tex_scale, cache_entry->is_custom_tex, cache_entry->has_arbitrary_mips,\n'
-              '            cache_entry->is_efb_copy);',
-              'pass is_efb_copy to TextureCacheBase::GetSamplerState in VertexManagerBase (default path)')
-        patch(vmb_cpp,
-              '          samplers[i] = TextureCacheBase::GetSamplerState(\n'
-              '              i, custom_tex_scale, cache_entry->is_custom_tex, cache_entry->has_arbitrary_mips);',
-              '          samplers[i] = TextureCacheBase::GetSamplerState(\n'
-              '              i, custom_tex_scale, cache_entry->is_custom_tex, cache_entry->has_arbitrary_mips,\n'
-              '              cache_entry->is_efb_copy);',
-              'pass is_efb_copy to TextureCacheBase::GetSamplerState in VertexManagerBase (graphic-mods path)')
 
     # 0b2f. AudioCommon/Mixer.{h,cpp}: bit-exact skip of never-enqueued idle MixerFifos
     #       (10-11 of 12 mixers stay silent during Wii/GC play, cutting ~90% of Mixer::Mix CPU/heat).
@@ -3889,36 +3875,6 @@ def patch_metal_modernization(root: Path) -> None:
           '      pixel_shader_manager.SetSamplerState(i, state.tm0.hex, state.tm1.hex);\n'
           '    }',
           'skip duplicate g_gfx SetTexture/SetSamplerState in TextureCacheBase::BindTextures')
-    tc_h = root / 'Source/Core/VideoCommon/TextureCacheBase.h'
-    patch(tc_h,
-          '  static SamplerState GetSamplerState(u32 index, float custom_tex_scale, bool custom_tex,\n'
-          '                                      bool has_arbitrary_mips);',
-          '  static SamplerState GetSamplerState(u32 index, float custom_tex_scale, bool custom_tex,\n'
-          '                                      bool has_arbitrary_mips, bool is_efb_copy = false);',
-          'add is_efb_copy parameter to TextureCacheBase::GetSamplerState declaration')
-    patch(tc_cpp,
-          'SamplerState TextureCacheBase::GetSamplerState(u32 index, float custom_tex_scale, bool custom_tex,\n'
-          '                                               bool has_arbitrary_mips)',
-          'SamplerState TextureCacheBase::GetSamplerState(u32 index, float custom_tex_scale, bool custom_tex,\n'
-          '                                               bool has_arbitrary_mips, bool is_efb_copy)',
-          'add is_efb_copy parameter to TextureCacheBase::GetSamplerState definition')
-    patch(tc_cpp,
-          '  // Anisotropic filtering option.\n'
-          '  if (g_ActiveConfig.iMaxAnisotropy != AnisotropicFilteringMode::Default &&\n'
-          '      IsAnisotropicEnhancementSafe(tm0))\n'
-          '  {\n'
-          '    state.tm0.anisotropic_filtering = std::to_underlying(g_ActiveConfig.iMaxAnisotropy);\n'
-          '  }',
-          '  // Anisotropic filtering option: keep full AF on mipmapped 3D textures while avoiding\n'
-          '  // wasted anisotropic Jacobian taps on non-mipmapped (MipMode::None) textures and\n'
-          '  // 2D fullscreen EFB copy targets (bloom/blur/glow/minimap).\n'
-          '  if (g_ActiveConfig.iMaxAnisotropy != AnisotropicFilteringMode::Default &&\n'
-          '      !is_efb_copy && tm0.mipmap_filter != MipMode::None &&\n'
-          '      IsAnisotropicEnhancementSafe(tm0))\n'
-          '  {\n'
-          '    state.tm0.anisotropic_filtering = std::to_underlying(g_ActiveConfig.iMaxAnisotropy);\n'
-          '  }',
-          'skip 16x AF on MipMode::None and is_efb_copy textures while preserving full AF on mipmapped 3D textures')
     # Upstream master already includes both the single-memset UninitializeEFBMemory fast-path
     # and the 32-byte autovectorized pattern fill in UninitializeXFBMemory; verify both remain present.
     tc_text = tc_cpp.read_text(encoding='utf-8')
@@ -5257,9 +5213,7 @@ def patch_metal_modernization(root: Path) -> None:
           '    [desc setMipFilter:ConvertMip(sel.MipFilter())];\n'
           '    [desc setSAddressMode:Convert(sel.WrapU())];\n'
           '    [desc setTAddressMode:Convert(sel.WrapV())];\n'
-          '    const NSUInteger max_aniso =\n'
-          '        (state.tm1.max_lod.Value() == 0u) ? 1u : (1u << sel.AnisotropicFiltering());\n'
-          '    [desc setMaxAnisotropy:max_aniso];\n'
+          '    [desc setMaxAnisotropy:1 << sel.AnisotropicFiltering()];\n'
           '    [desc setSupportArgumentBuffers:YES];\n'
           '    const float min_lod = static_cast<float>(state.tm1.min_lod.Value()) / 16.0f;\n'
           '    const float max_lod =\n'
@@ -5270,7 +5224,7 @@ def patch_metal_modernization(root: Path) -> None:
           '                       initWithFormat:@"M4 %s%s%s %s%s%d [%.1f..%.1f]",\n'
           '                                      to_string(sel.MinFilter()), to_string(sel.MagFilter()),\n'
           '                                      to_string(sel.MipFilter()), to_string(sel.WrapU()),\n'
-          '                                      to_string(sel.WrapV()), static_cast<int>(max_aniso),\n'
+          '                                      to_string(sel.WrapV()), 1 << sel.AnisotropicFiltering(),\n'
           '                                      min_lod, max_lod])];\n'
           '    Sampler4Entry out;\n'
           '    out.sampler = MRCTransfer([Metal::g_device newSamplerStateWithDescriptor:desc]);\n'
