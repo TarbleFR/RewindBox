@@ -1,25 +1,26 @@
 #import "LibretroMetal4Runtime.h"
 
 #import <Availability.h>
+#import <TargetConditionals.h>
 #import <dlfcn.h>
 #import <os/lock.h>
 #import <stdatomic.h>
 #import <string.h>
 
-#if defined(__IPHONE_26_0) && (__IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_26_0)
+#if !TARGET_OS_SIMULATOR && defined(__IPHONE_26_0) && (__IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_26_0)
 #define LIBRETRO_HAVE_MTL4_SDK 1
 #else
 #define LIBRETRO_HAVE_MTL4_SDK 0
 #endif
 
-#if __has_include(<MetalFX/MetalFX.h>)
+#if !TARGET_OS_SIMULATOR && __has_include(<MetalFX/MetalFX.h>)
 #import <MetalFX/MetalFX.h>
 #define LIBRETRO_HAS_METALFX_HEADER 1
 #else
 #define LIBRETRO_HAS_METALFX_HEADER 0
 #endif
 
-#if __has_include(<MetalFX/MTLFXFrameInterpolator.h>)
+#if !TARGET_OS_SIMULATOR && __has_include(<MetalFX/MTLFXFrameInterpolator.h>)
 #import <MetalFX/MTLFXFrameInterpolator.h>
 #define LIBRETRO_HAS_METALFX_FI_HEADER 1
 #else
