@@ -426,9 +426,9 @@ class DolphinMetalShutdownTests(unittest.TestCase):
             'if ((m_m4_tex_writes[i].fs_after & read_stages) != 0)',
             'Metal::Metal4RecordBarrier(blit_device_vis);',
             'g_shader_cache->RetrieveAsyncShaders();',
-            'copy_data.half_scale || copy_data.is_intensity_format',
         ):
             self.assertIn(token, patch_src)
+        self.assertNotIn('copy_data.half_scale || copy_data.is_intensity_format', patch_src)
         netplay = (ROOT / 'packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc').read_text(
             encoding='utf-8')
         self.assertIn('neostation_dolphin_netplay_is_active', netplay)

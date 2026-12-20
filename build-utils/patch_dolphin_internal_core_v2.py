@@ -3899,33 +3899,6 @@ def patch_metal_modernization(root: Path) -> None:
           '  }\n'
           '  entry->texture->FinishedRendering();',
           'route TextureCacheBase GPU decode through upload-cmdbuf hook when safe')
-    patch(tc_cpp,
-          '  if (!result.is_xfb && !g_ActiveConfig.bCopyEFBScaled)\n'
-          '  {\n'
-          '    // No upscaling\n'
-          '    result.scaled_memory_width = result.memory_width;\n'
-          '    result.scaled_memory_height = result.memory_height;\n'
-          '  }',
-          '  if (!result.is_xfb && !g_ActiveConfig.bCopyEFBScaled)\n'
-          '  {\n'
-          '    // No upscaling\n'
-          '    result.scaled_memory_width = result.memory_width;\n'
-          '    result.scaled_memory_height = result.memory_height;\n'
-          '  }\n'
-          '  else if (!result.is_xfb && !copy_data.is_depth_format &&\n'
-          '           g_framebuffer_manager->GetEFBScale() > 2 &&\n'
-          '           (copy_data.half_scale || copy_data.is_intensity_format))\n'
-          '  {\n'
-          '    // At >2x IR, non-XFB half-scale (bloom/blur/downscale) and intensity-mask EFB copies\n'
-          '    // do not affect 4x primary 3D or XFB sharpness; cap intensity+half-scale to 1x and\n'
-          '    // other half-scale/intensity effect copies to 2x to cut 4x-16x fragment/DRAM cost.\n'
-          '    const u32 cap_scale = (copy_data.half_scale && copy_data.is_intensity_format) ? 1u : 2u;\n'
-          '    const u32 cap_w = std::max<u32>(1u, result.memory_width * cap_scale);\n'
-          '    const u32 cap_h = std::max<u32>(1u, result.memory_height * cap_scale);\n'
-          '    result.scaled_memory_width = std::min(result.scaled_memory_width, cap_w);\n'
-          '    result.scaled_memory_height = std::min(result.scaled_memory_height, cap_h);\n'
-          '  }',
-          'cap non-XFB half-scale and intensity EFB effect copies at >2x IR while keeping 4x 3D and XFB intact')
 
     # 3b. TextureConverterShaderGen: direct float fast-path for identity, 1-tap, and 3-tap
     #     non-overflowing copy filters (including Wii 3-tap deflicker {16,32,16}), eliminating
