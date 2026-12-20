@@ -52,6 +52,19 @@ internal sealed class MetalBuffer : IDisposable
         }
     }
 
+    public unsafe bool TryWriteEx(ulong offset, ReadOnlySpan<byte> data, out bool endedRenderPass)
+    {
+        endedRenderPass = false;
+        ulong h = Volatile.Read(ref _handle);
+        if (h == 0 || data.IsEmpty) return false;
+        fixed (byte* ptr = data)
+        {
+            int st = MetalRhiNative.BufferWriteEx(_device, h, offset, (nint)ptr, (ulong)data.Length, out byte ended);
+            endedRenderPass = ended != 0;
+            return st == (int)RbxMetalStatus.Ok;
+        }
+    }
+
     public unsafe bool TryRead(ulong offset, Span<byte> destination)
     {
         ulong h = Volatile.Read(ref _handle);

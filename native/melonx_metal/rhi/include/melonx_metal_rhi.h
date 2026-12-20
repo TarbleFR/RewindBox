@@ -552,14 +552,14 @@ typedef struct rbx_metal_stage_arg_item_t {
     uint32_t set;      /* 0..3 for arg-buffer sets, 4..7 for extra bindless sets */
     uint32_t arg_id;   /* arg id (sets 0..3) or msl buffer slot (sets 4..7) */
     uint32_t kind;     /* 0=buffer, 1=texture, 2=sampler, 3=resource_array */
-    uint32_t reserved;
+    uint32_t reserved; /* byte range size for kind==0 buffers (0 = whole buffer / unknown) */
 } rbx_metal_stage_arg_item_t;
 
 typedef struct rbx_metal_vb_bind_t {
     uint64_t buffer;
     uint64_t offset;
     uint32_t slot;
-    uint32_t reserved;
+    uint32_t reserved; /* byte range size for vertex buffer (0 = whole buffer / unknown) */
 } rbx_metal_vb_bind_t;
 
 typedef void (*rbx_metal_release_cb_t)(void *user_ctx, void *host_ptr, uint64_t size);
@@ -625,6 +625,14 @@ rbx_metal_status_t rbx_metal_buffer_write(
     const void *src,
     uint64_t size);
 
+rbx_metal_status_t rbx_metal_buffer_write_ex(
+    rbx_metal_device_t device,
+    rbx_metal_buffer_t buffer,
+    uint64_t offset,
+    const void *src,
+    uint64_t size,
+    uint8_t *out_ended_render_pass);
+
 rbx_metal_status_t rbx_metal_buffer_read(
     rbx_metal_device_t device,
     rbx_metal_buffer_t buffer,
@@ -644,6 +652,15 @@ rbx_metal_status_t rbx_metal_buffer_copy(
     rbx_metal_buffer_t dst,
     uint64_t dst_offset,
     uint64_t size);
+
+rbx_metal_status_t rbx_metal_buffer_copy_ex(
+    rbx_metal_device_t device,
+    rbx_metal_buffer_t src,
+    uint64_t src_offset,
+    rbx_metal_buffer_t dst,
+    uint64_t dst_offset,
+    uint64_t size,
+    uint8_t *out_ended_render_pass);
 
 rbx_metal_status_t rbx_metal_buffer_fill(
     rbx_metal_device_t device,

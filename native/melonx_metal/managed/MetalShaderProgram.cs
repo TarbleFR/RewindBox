@@ -1628,6 +1628,29 @@ internal sealed class MetalProgram : IProgram
     private static int GetVertexVariantIndex(bool enablePointSize, bool flipVertY)
         => (enablePointSize ? 1 : 0) | (flipVertY ? 0 : 2);
 
+    internal ulong TryGetFastVertexShader(
+        PrimitiveTopology topology,
+        bool flipVertY,
+        out RbxMetalShaderBinding[] bindings,
+        out uint firstVbSlot,
+        out bool needsSizes)
+    {
+        bool wantPoint = topology == PrimitiveTopology.Points && _vertexDeclaresPointSize;
+        int idx = GetVertexVariantIndex(wantPoint, flipVertY);
+        ulong fastHandle = Volatile.Read(ref _vertexVariantHandles[idx]);
+        if (fastHandle != 0)
+        {
+            bindings = _vertexVariantBindings[idx] ?? Array.Empty<RbxMetalShaderBinding>();
+            firstVbSlot = _vertexVariantFirstVbSlots[idx];
+            needsSizes = _vertexVariantNeedsSizes[idx];
+            return fastHandle;
+        }
+        bindings = Array.Empty<RbxMetalShaderBinding>();
+        firstVbSlot = 0;
+        needsSizes = false;
+        return 0;
+    }
+
     internal ulong GetVertexShaderForState(
         PrimitiveTopology topology,
         bool flipVertY,
@@ -1838,6 +1861,16 @@ internal sealed class MetalProgram : IProgram
     public ProgramLinkStatus PeekLinkStatus() => _status;
 
     public byte[] GetBinary() => Array.Empty<byte>();
+
+    internal bool TryGetCachedGraphicsPipeline(in GraphicsPipelineKey key, out ulong pso)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _nativeReady) == 0)
+        {
+            pso = 0;
+            return false;
+        }
+        return _graphicsPipelines.TryGetValue(key, out pso) && pso != 0;
+    }
 
     internal ulong GetOrCreateGraphicsPipeline(in RbxMetalRenderPipelineDesc desc, in GraphicsPipelineKey key, bool trackSync = true)
     {

@@ -152,13 +152,18 @@ void EndActiveEncodersLocked(DeviceContext *ctx) {
             ctx->m4ComputeBlitWrittenRanges.clear();
             ctx->m4ComputeBlitReadRanges.clear();
             ctx->m4ComputeBlitOverflow = false;
+            ctx->m4ComputeBlitWroteTexture = false;
             ctx->m4ComputeDispatchWrittenRes.clear();
             ctx->m4ComputeDispatchReadRes.clear();
             ctx->m4ComputeDispatchOpaque = false;
+            ctx->m4ComputeDispatchWroteTexture = false;
+            ctx->m4ComputeDispatchReadTexOpaque = false;
             for (uint32_t s = 0u; s < 12u; ++s) {
                 ctx->m4ComputeBoundSetReads[s].clear();
                 ctx->m4ComputeBoundSetWrites[s].clear();
                 ctx->m4ComputeBoundSetOpaque[s] = false;
+                ctx->m4ComputeBoundSetReadTexOpaque[s] = false;
+                ctx->m4ComputeBoundSetWritesTex[s] = false;
             }
             ctx->m4ComputeDiscreteOpaque = false;
             ctx->m4ComputeBoundPsoHandle = 0ull;
@@ -977,16 +982,21 @@ static void ResetMetal4BarrierTrackingLocked(DeviceContext *ctx, bool clearCommi
     ctx->m4ComputeBlitWrittenRanges.clear();
     ctx->m4ComputeBlitReadRanges.clear();
     ctx->m4ComputeBlitOverflow = false;
+    ctx->m4ComputeBlitWroteTexture = false;
     ctx->m4PreloadBlitWrittenRanges.clear();
     ctx->m4PreloadBlitReadRanges.clear();
     ctx->m4PreloadBlitOverflow = false;
     ctx->m4ComputeDispatchWrittenRes.clear();
     ctx->m4ComputeDispatchReadRes.clear();
     ctx->m4ComputeDispatchOpaque = false;
+    ctx->m4ComputeDispatchWroteTexture = false;
+    ctx->m4ComputeDispatchReadTexOpaque = false;
     for (uint32_t s = 0u; s < 12u; ++s) {
         ctx->m4ComputeBoundSetReads[s].clear();
         ctx->m4ComputeBoundSetWrites[s].clear();
         ctx->m4ComputeBoundSetOpaque[s] = false;
+        ctx->m4ComputeBoundSetReadTexOpaque[s] = false;
+        ctx->m4ComputeBoundSetWritesTex[s] = false;
     }
     ctx->m4ComputeDiscreteOpaque = false;
     ctx->m4ComputeBoundPsoHandle = 0ull;
@@ -1502,8 +1512,24 @@ static inline const void *TextureRootKeyLocked(id<MTLTexture> tex) {
     return (__bridge const void *)root;
 }
 
-static inline void TrackM4ComputeSetResLocked(DeviceContext *ctx, uint32_t set, const void *resKey, bool isWrite) {
-    if (!ctx || set >= 12u || !resKey || ctx->m4ComputeBoundSetOpaque[set]) return;
+static inline void RefreshM4CommittedDirtyStagesLocked(DeviceContext *ctx) {
+    if (ctx && ctx->m4CommittedDirtyStages != 0u &&
+        Metal4CompletedTickLocked(ctx) >= ctx->m4TimelineSeq.load(std::memory_order_acquire)) {
+        ctx->m4CommittedDirtyStages = 0u;
+    }
+}
+
+static inline void TrackM4ComputeSetResLocked(
+    DeviceContext *ctx,
+    uint32_t set,
+    const void *resKey,
+    bool isWrite,
+    bool isTexture = false) {
+    if (!ctx || set >= 12u || !resKey) return;
+    if (isWrite && isTexture) {
+        ctx->m4ComputeBoundSetWritesTex[set] = true;
+    }
+    if (ctx->m4ComputeBoundSetOpaque[set]) return;
     auto pushBounded = [&](std::vector<const void *> &vec) {
         for (const void *existing : vec) {
             if (existing == resKey) return;
@@ -1625,6 +1651,7 @@ id<MTL4ComputeCommandEncoder> EnsureM4ComputeEncoderLocked(DeviceContext *ctx) A
     if (ctx->csArgTable4) {
         [enc4 setArgumentTable:(id<MTL4ArgumentTable>)ctx->csArgTable4];
     }
+    RefreshM4CommittedDirtyStagesLocked(ctx);
     uint32_t priorStages = ctx->m4CommittedDirtyStages | ctx->m4ActiveDirtyStages;
     ctx->m4PendingQueueAfterForBlit = priorStages;
     ctx->m4PendingQueueAfterForDispatch = priorStages;
@@ -1636,13 +1663,18 @@ id<MTL4ComputeCommandEncoder> EnsureM4ComputeEncoderLocked(DeviceContext *ctx) A
     ctx->m4ComputeBlitWrittenRanges.clear();
     ctx->m4ComputeBlitReadRanges.clear();
     ctx->m4ComputeBlitOverflow = false;
+    ctx->m4ComputeBlitWroteTexture = false;
     ctx->m4ComputeDispatchWrittenRes.clear();
     ctx->m4ComputeDispatchReadRes.clear();
     ctx->m4ComputeDispatchOpaque = false;
+    ctx->m4ComputeDispatchWroteTexture = false;
+    ctx->m4ComputeDispatchReadTexOpaque = false;
     for (uint32_t s = 0u; s < 12u; ++s) {
         ctx->m4ComputeBoundSetReads[s].clear();
         ctx->m4ComputeBoundSetWrites[s].clear();
         ctx->m4ComputeBoundSetOpaque[s] = false;
+        ctx->m4ComputeBoundSetReadTexOpaque[s] = false;
+        ctx->m4ComputeBoundSetWritesTex[s] = false;
     }
     ctx->m4ComputeDiscreteOpaque = false;
     ctx->m4ComputeBoundPsoHandle = 0ull;
@@ -1680,6 +1712,7 @@ static id<MTL4ComputeCommandEncoder> PrepareM4BlitEncoderLocked(
         if (!ctx->m4PreloadQueueBarrierEmitted) {
             // pendingPreloadCmd4 executes BEFORE activeCmd4, so synchronize only against
             // already-committed queue stages (never activeCmd4's uncommitted stages).
+            RefreshM4CommittedDirtyStagesLocked(ctx);
             if (ctx->m4CommittedDirtyStages != 0u) {
                 [enc4 barrierAfterQueueStages:ToMTLStages(ctx->m4CommittedDirtyStages)
                                  beforeStages:MTLStageBlit
@@ -1715,19 +1748,25 @@ static id<MTL4ComputeCommandEncoder> PrepareM4BlitEncoderLocked(
     if (!enc4) return nil;
     if (ctx->m4PendingQueueAfterForBlit != 0u) {
         uint32_t waited = ctx->m4PendingQueueAfterForBlit;
+        // Coalesce Blit + Dispatch queue-stage wait once per unified MTL4ComputeCommandEncoder.
         [enc4 barrierAfterQueueStages:ToMTLStages(waited)
-                         beforeStages:MTLStageBlit
+                         beforeStages:(MTLStageBlit | MTLStageDispatch)
                     visibilityOptions:MTL4VisibilityOptionDevice];
         ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
         ctx->m4CommittedDirtyStages &= ~waited;
         ctx->m4ActiveDirtyStages &= ~waited;
         ctx->m4PendingQueueAfterForBlit = 0u;
+        ctx->m4PendingQueueAfterForDispatch &= ~waited;
     }
+    bool blitWritesTex = dstRange.isTexture ||
+                         (dstRange.resource == nullptr) ||
+                         (ctx->liveNonAliasSourceBufTextures > 0u);
     uint32_t intraAfter = ctx->m4ComputeEncExplicitBarrierAfter;
     if ((ctx->m4ComputeEncDirtyStages & kM4StageDispatch) != 0u &&
         (intraAfter & kM4StageDispatch) == 0u) {
         bool dispatchToBlitHazard = ctx->m4ComputeDispatchOpaque ||
                                     (dstRange.resource == nullptr) ||
+                                    (ctx->m4ComputeDispatchReadTexOpaque && blitWritesTex) ||
                                     M4PtrListContains(ctx->m4ComputeDispatchWrittenRes, srcRange.resource) ||
                                     M4PtrListContains(ctx->m4ComputeDispatchWrittenRes, dstRange.resource) ||
                                     M4PtrListContains(ctx->m4ComputeDispatchReadRes, dstRange.resource);
@@ -1759,15 +1798,21 @@ static id<MTL4ComputeCommandEncoder> PrepareM4BlitEncoderLocked(
             ctx->m4ComputeBlitWrittenRanges.clear();
             ctx->m4ComputeBlitReadRanges.clear();
             ctx->m4ComputeBlitOverflow = false;
+            ctx->m4ComputeBlitWroteTexture = false;
         }
         if ((intraAfter & kM4StageDispatch) != 0u) {
             ctx->m4ComputeDispatchWrittenRes.clear();
             ctx->m4ComputeDispatchReadRes.clear();
             ctx->m4ComputeDispatchOpaque = false;
+            ctx->m4ComputeDispatchWroteTexture = false;
+            ctx->m4ComputeDispatchReadTexOpaque = false;
         }
     }
     M4PushBlitRange(ctx->m4ComputeBlitReadRanges, ctx->m4ComputeBlitOverflow, srcRange);
     M4PushBlitRange(ctx->m4ComputeBlitWrittenRanges, ctx->m4ComputeBlitOverflow, dstRange);
+    if (blitWritesTex) {
+        ctx->m4ComputeBlitWroteTexture = true;
+    }
     ctx->m4ComputeEncDirtyStages |= kM4StageBlit;
     ctx->m4ComputeEncHadBlit = true;
     return enc4;
@@ -1780,27 +1825,36 @@ void PrepareM4ComputeDispatchBarrierLocked(
     if (!ctx || !enc4) return;
     if (ctx->m4PendingQueueAfterForDispatch != 0u) {
         uint32_t waited = ctx->m4PendingQueueAfterForDispatch;
+        // Coalesce Blit + Dispatch queue-stage wait once per unified MTL4ComputeCommandEncoder.
         [enc4 barrierAfterQueueStages:ToMTLStages(waited)
-                         beforeStages:MTLStageDispatch
+                         beforeStages:(MTLStageBlit | MTLStageDispatch)
                     visibilityOptions:MTL4VisibilityOptionDevice];
         ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
         ctx->m4CommittedDirtyStages &= ~waited;
         ctx->m4ActiveDirtyStages &= ~waited;
         ctx->m4PendingQueueAfterForDispatch = 0u;
+        ctx->m4PendingQueueAfterForBlit &= ~waited;
     }
     bool curOpaque = forceOpaque || ctx->m4ComputeDiscreteOpaque;
-    if (!curOpaque) {
-        for (uint32_t s = 0u; s < 12u; ++s) {
-            if (ctx->m4ComputeBoundSetOpaque[s]) {
-                curOpaque = true;
-                break;
-            }
+    bool curReadTexOpaque = false;
+    bool curWritesTex = false;
+    for (uint32_t s = 0u; s < 12u; ++s) {
+        if (ctx->m4ComputeBoundSetOpaque[s]) {
+            curOpaque = true;
+        }
+        if (ctx->m4ComputeBoundSetReadTexOpaque[s]) {
+            curReadTexOpaque = true;
+        }
+        if (ctx->m4ComputeBoundSetWritesTex[s]) {
+            curWritesTex = true;
         }
     }
     uint32_t intraAfter = ctx->m4ComputeEncExplicitBarrierAfter;
     if ((ctx->m4ComputeEncDirtyStages & kM4StageBlit) != 0u &&
         (intraAfter & kM4StageBlit) == 0u) {
-        bool blitToDispatchHazard = curOpaque || ctx->m4ComputeBlitOverflow;
+        bool blitToDispatchHazard = curOpaque ||
+                                    ctx->m4ComputeBlitOverflow ||
+                                    (curReadTexOpaque && ctx->m4ComputeBlitWroteTexture);
         for (uint32_t s = 0u; !blitToDispatchHazard && s < 12u; ++s) {
             for (const void *r : ctx->m4ComputeBoundSetReads[s]) {
                 if (M4BlitListTouchesResource(ctx->m4ComputeBlitWrittenRanges, r)) {
@@ -1823,7 +1877,10 @@ void PrepareM4ComputeDispatchBarrierLocked(
     }
     if ((ctx->m4ComputeEncDirtyStages & kM4StageDispatch) != 0u &&
         (intraAfter & kM4StageDispatch) == 0u) {
-        bool dispatchToDispatchHazard = curOpaque || ctx->m4ComputeDispatchOpaque;
+        bool dispatchToDispatchHazard = curOpaque ||
+                                        ctx->m4ComputeDispatchOpaque ||
+                                        (curReadTexOpaque && ctx->m4ComputeDispatchWroteTexture) ||
+                                        (curWritesTex && ctx->m4ComputeDispatchReadTexOpaque);
         for (uint32_t s = 0u; !dispatchToDispatchHazard && s < 12u; ++s) {
             for (const void *r : ctx->m4ComputeBoundSetReads[s]) {
                 if (M4PtrListContains(ctx->m4ComputeDispatchWrittenRes, r)) {
@@ -1855,16 +1912,25 @@ void PrepareM4ComputeDispatchBarrierLocked(
             ctx->m4ComputeBlitWrittenRanges.clear();
             ctx->m4ComputeBlitReadRanges.clear();
             ctx->m4ComputeBlitOverflow = false;
+            ctx->m4ComputeBlitWroteTexture = false;
         }
         if ((intraAfter & kM4StageDispatch) != 0u) {
             ctx->m4ComputeDispatchWrittenRes.clear();
             ctx->m4ComputeDispatchReadRes.clear();
             ctx->m4ComputeDispatchOpaque = false;
+            ctx->m4ComputeDispatchWroteTexture = false;
+            ctx->m4ComputeDispatchReadTexOpaque = false;
         }
     }
     if (curOpaque) {
         ctx->m4ComputeDispatchOpaque = true;
     } else {
+        if (curReadTexOpaque) {
+            ctx->m4ComputeDispatchReadTexOpaque = true;
+        }
+        if (curWritesTex) {
+            ctx->m4ComputeDispatchWroteTexture = true;
+        }
         for (uint32_t s = 0u; s < 12u && !ctx->m4ComputeDispatchOpaque; ++s) {
             for (const void *r : ctx->m4ComputeBoundSetReads[s]) {
                 M4PushDispatchRes(ctx->m4ComputeDispatchReadRes, ctx->m4ComputeDispatchOpaque, r);
@@ -2431,6 +2497,7 @@ static id<MTL4RenderCommandEncoder> OpenRenderEncoderOnCb4Locked(
         [enc4 setArgumentTable:(id<MTL4ArgumentTable>)ctx->fsArgTable4 atStages:MTLRenderStageFragment];
     }
     if (emitQueueBarrier) {
+        RefreshM4CommittedDirtyStagesLocked(ctx);
         uint32_t dirty = isDedicated
             ? ctx->m4CommittedDirtyStages
             : (ctx->m4CommittedDirtyStages | ctx->m4ActiveDirtyStages);
@@ -2964,6 +3031,7 @@ rbx_metal_status_t EncodeDedicatedReadbackCopyBufferUnlocked(
                 DiscardMetal4SlotLocked(ctx, slotIdx);
                 return RBX_METAL_ERR_INTERNAL;
             }
+            RefreshM4CommittedDirtyStagesLocked(ctx);
             if (ctx->m4CommittedDirtyStages != 0u) {
                 [enc4 barrierAfterQueueStages:ToMTLStages(ctx->m4CommittedDirtyStages)
                                  beforeStages:MTLStageBlit
@@ -3159,6 +3227,7 @@ rbx_metal_status_t EncodeTextureReadback2DUnlocked(
                 abortDedicated();
                 return RBX_METAL_ERR_INTERNAL;
             }
+            RefreshM4CommittedDirtyStagesLocked(ctx);
             uint32_t beforeMask = doMsResolve
                 ? (kM4StageVertex | kM4StageFragment)
                 : (needDedicated ? ctx->m4CommittedDirtyStages : (ctx->m4CommittedDirtyStages | ctx->m4ActiveDirtyStages));
@@ -5112,7 +5181,6 @@ rbx_metal_status_t rbx_metal_cmd_set_compute_pipeline(
                 }
                 if (ctx->m4ComputeBoundPsoHandle != pipeline) {
                     ctx->m4ComputeBoundPsoHandle = pipeline;
-                    ctx->m4ComputeDiscreteOpaque = true;
                 }
                 ctx->boundTgX = it->second.tgSizeX;
                 ctx->boundTgY = it->second.tgSizeY;
@@ -5430,8 +5498,9 @@ rbx_metal_status_t rbx_metal_cmd_bind_buffer(
                 mtlBuf = it->second.buffer;
                 gpuAddr = it->second.gpuAddress;
                 effOffset = offset;
-                it->second.lastActiveCmdTag = ctx->activeCmdTag;
-                it->second.lastUsedCmdSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+                uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+                rbx_metal::TouchBufferInActiveCmdLocked(
+                    ctx, it->second, nextSeq, offset, size, /*isWrite=*/true, /*forceAllDirty=*/true);
             }
         }
 
@@ -5707,8 +5776,8 @@ static rbx_metal_status_t BindResourceArrayBatchLocked(
                 if (ft->second.sourceBufferHandle != 0u) {
                     auto sbt = ctx->buffers.find(ft->second.sourceBufferHandle);
                     if (sbt != ctx->buffers.end()) {
-                        sbt->second.lastActiveCmdTag = ctx->activeCmdTag;
-                        sbt->second.lastUsedCmdSeq = nextSeq;
+                        rbx_metal::TouchBufferInActiveCmdLocked(
+                            ctx, sbt->second, nextSeq, 0ull, 0ull, /*isWrite=*/(rec.isImage != 0u), /*forceAllDirty=*/true);
                     }
                 }
             }
@@ -5802,6 +5871,13 @@ static rbx_metal_status_t BindResourceArrayBatchLocked(
 
     if (stage == RBX_METAL_STAGE_COMPUTE) {
         if (!rbx_metal::HasActiveComputeEncLocked(ctx)) return RBX_METAL_OK;
+        if (boundSet < 12u && !isSamplerOnlyBind) {
+            if (rec.isImage != 0u || wantKind == 4u) {
+                ctx->m4ComputeBoundSetOpaque[boundSet] = true;
+            } else if (rec.hasTextures != 0u) {
+                ctx->m4ComputeBoundSetReadTexOpaque[boundSet] = true;
+            }
+        }
         BindStageBufferActiveLocked(ctx, stage, chosenBuf, 0ull, 0ull, buffer_slot);
         flushBindlessUse(true, 0);
     } else if (rbx_metal::HasActiveRenderEncLocked(ctx)) {
@@ -5859,8 +5935,9 @@ rbx_metal_status_t rbx_metal_cmd_bind_vertex_buffer(
                     mtlBuf = it->second.buffer;
                     gpuAddr = it->second.gpuAddress;
                     effOffset = offset;
-                    it->second.lastActiveCmdTag = ctx->activeCmdTag;
-                    it->second.lastUsedCmdSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+                    uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+                    rbx_metal::TouchBufferInActiveCmdLocked(
+                        ctx, it->second, nextSeq, offset, 0ull, /*isWrite=*/false, /*forceAllDirty=*/true);
                 }
             }
         }
@@ -6081,8 +6158,9 @@ rbx_metal_status_t rbx_metal_cmd_set_stage_arg_buffer(
             if (bit != ctx->buffers.end() && bit->second.buffer && offset < bit->second.sizeBytes) {
                 mtlBuf = bit->second.buffer;
                 effOffset = static_cast<NSUInteger>(offset);
-                bit->second.lastActiveCmdTag = ctx->activeCmdTag;
-                bit->second.lastUsedCmdSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+                uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+                rbx_metal::TouchBufferInActiveCmdLocked(
+                    ctx, bit->second, nextSeq, offset, 0ull, /*isWrite=*/isWritableBuf, /*forceAllDirty=*/true);
                 if (isWritableBuf) {
                     if (stage == RBX_METAL_STAGE_COMPUTE) {
                         PushUniqueU64Bounded(ctx->activeComputeWriteBuffers, buffer);
@@ -6367,8 +6445,9 @@ rbx_metal_status_t rbx_metal_cmd_bind_vertex_buffers_batch(
                 mtlBuf = bit->second.buffer;
                 gpuAddr = bit->second.gpuAddress;
                 effOffset = binds[i].offset;
-                bit->second.lastActiveCmdTag = ctx->activeCmdTag;
-                bit->second.lastUsedCmdSeq = nextSeq;
+                uint64_t vbSpan = static_cast<uint64_t>(binds[i].reserved);
+                rbx_metal::TouchBufferInActiveCmdLocked(
+                    ctx, bit->second, nextSeq, binds[i].offset, vbSpan, /*isWrite=*/false, /*forceAllDirty=*/(vbSpan == 0ull));
             }
         }
         BindStageBufferActiveLocked(ctx, RBX_METAL_STAGE_VERTEX, mtlBuf, gpuAddr, effOffset, slot);
@@ -6389,7 +6468,7 @@ rbx_metal_status_t rbx_metal_cmd_bind_stage_batch(
     if (stage > RBX_METAL_STAGE_COMPUTE) return RBX_METAL_ERR_INVALID_ARG;
     rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
     if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
-    @autoreleasepool {
+    {
         std::lock_guard<std::mutex> lock(ctx->mutex);
 
         bool isCompute = (stage == RBX_METAL_STAGE_COMPUTE);
@@ -6414,33 +6493,37 @@ rbx_metal_status_t rbx_metal_cmd_bind_stage_batch(
 
         if (items && item_count > 0u) {
             if (!ctx->dirtyFallbackTextures.empty()) {
-                for (uint32_t i = 0u; i < item_count; ++i) {
-                    if (items[i].kind == 0u && items[i].handle != 0u) {
-                        FlushDirtyFallbackForBufferLocked(ctx, items[i].handle);
+                @autoreleasepool {
+                    for (uint32_t i = 0u; i < item_count; ++i) {
+                        if (items[i].kind == 0u && items[i].handle != 0u) {
+                            FlushDirtyFallbackForBufferLocked(ctx, items[i].handle);
+                        }
                     }
                 }
             }
             if (ctx->liveNonAliasSourceBufTextures > 0u) {
-                for (uint32_t i = 0u; i < item_count; ++i) {
-                    if (items[i].handle == 0u || items[i].set >= 12u || (dirty_set_mask & (1u << items[i].set)) == 0u) {
-                        continue;
-                    }
-                    if (items[i].kind == 1u) {
-                        auto tit = ctx->textures.find(items[i].handle);
-                        if (tit != ctx->textures.end() && tit->second.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS) {
-                            rbx_metal::SyncTextureBufferIfStaleLocked(ctx, tit->second);
+                @autoreleasepool {
+                    for (uint32_t i = 0u; i < item_count; ++i) {
+                        if (items[i].handle == 0u || items[i].set >= 12u || (dirty_set_mask & (1u << items[i].set)) == 0u) {
+                            continue;
                         }
-                    } else if (items[i].kind == 3u) {
-                        auto rit = ctx->resourceArrays.find(items[i].handle);
-                        if (rit != ctx->resourceArrays.end()) {
-                            const auto &fbList = (!rit->second.trackedDirty && !rit->second.trackedFallbackHandles.empty())
-                                ? rit->second.trackedFallbackHandles
-                                : rit->second.fallbackTextureHandles;
-                            for (uint64_t fbHandle : fbList) {
-                                if (fbHandle == 0u) continue;
-                                auto ft = ctx->textures.find(fbHandle);
-                                if (ft != ctx->textures.end() && ft->second.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS) {
-                                    rbx_metal::SyncTextureBufferIfStaleLocked(ctx, ft->second);
+                        if (items[i].kind == 1u) {
+                            auto tit = ctx->textures.find(items[i].handle);
+                            if (tit != ctx->textures.end() && tit->second.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS) {
+                                rbx_metal::SyncTextureBufferIfStaleLocked(ctx, tit->second);
+                            }
+                        } else if (items[i].kind == 3u) {
+                            auto rit = ctx->resourceArrays.find(items[i].handle);
+                            if (rit != ctx->resourceArrays.end()) {
+                                const auto &fbList = (!rit->second.trackedDirty && !rit->second.trackedFallbackHandles.empty())
+                                    ? rit->second.trackedFallbackHandles
+                                    : rit->second.fallbackTextureHandles;
+                                for (uint64_t fbHandle : fbList) {
+                                    if (fbHandle == 0u) continue;
+                                    auto ft = ctx->textures.find(fbHandle);
+                                    if (ft != ctx->textures.end() && ft->second.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS) {
+                                        rbx_metal::SyncTextureBufferIfStaleLocked(ctx, ft->second);
+                                    }
                                 }
                             }
                         }
@@ -6466,6 +6549,8 @@ rbx_metal_status_t rbx_metal_cmd_bind_stage_batch(
                     ctx->m4ComputeBoundSetReads[s].clear();
                     ctx->m4ComputeBoundSetWrites[s].clear();
                     ctx->m4ComputeBoundSetOpaque[s] = false;
+                    ctx->m4ComputeBoundSetReadTexOpaque[s] = false;
+                    ctx->m4ComputeBoundSetWritesTex[s] = false;
                     if (s >= 4u) {
                         EraseSetHandles(ctx->activeComputeBindlessDirtyFallbacks, static_cast<uint8_t>(s));
                     }
@@ -6485,10 +6570,13 @@ rbx_metal_status_t rbx_metal_cmd_bind_stage_batch(
             }
         }
 
+        const bool trackM3UseRes = !ctx->useMetal4Commands;
         auto &batchRead = ctx->scratchBatchRead;
         auto &batchWrite = ctx->scratchBatchWrite;
-        batchRead.clear();
-        batchWrite.clear();
+        if (trackM3UseRes) {
+            batchRead.clear();
+            batchWrite.clear();
+        }
 
         uint8_t readBit = isCompute
             ? (1u << 4)
@@ -6524,7 +6612,9 @@ rbx_metal_status_t rbx_metal_cmd_bind_stage_batch(
                     dstBase + off,
                     rec.setDefaultBytes[s].data(),
                     rec.setDefaultBytes[s].size());
-                MarkDummyBitsUsed(ctx, rec.setDefaultDummyBitmask[s], readBit, batchRead);
+                if (trackM3UseRes) {
+                    MarkDummyBitsUsed(ctx, rec.setDefaultDummyBitmask[s], readBit, batchRead);
+                }
                 [enc setArgumentBuffer:buf offset:static_cast<NSUInteger>(off)];
             } else {
                 [enc setArgumentBuffer:buf offset:static_cast<NSUInteger>(off)];
@@ -6532,14 +6622,18 @@ rbx_metal_status_t rbx_metal_cmd_bind_stage_batch(
                     if (def.kind == 0u) {
                         if (ctx->zeroBuffer) {
                             [enc setBuffer:ctx->zeroBuffer offset:0 atIndex:def.argId];
-                            MarkDummyBitsUsed(ctx, 1u, readBit, batchRead);
+                            if (trackM3UseRes) {
+                                MarkDummyBitsUsed(ctx, 1u, readBit, batchRead);
+                            }
                         }
                     } else if (def.kind == 1u) {
                         id<MTLTexture> dt = rbx_metal::GetDummyTextureForType(ctx, def.texType);
                         if (dt) {
                             [enc setTexture:dt atIndex:def.argId];
-                            uint32_t bitIdx = (def.texType < 10u) ? (1u + static_cast<uint32_t>(def.texType)) : 11u;
-                            MarkDummyBitsUsed(ctx, static_cast<uint16_t>(1u << bitIdx), readBit, batchRead);
+                            if (trackM3UseRes) {
+                                uint32_t bitIdx = (def.texType < 10u) ? (1u + static_cast<uint32_t>(def.texType)) : 11u;
+                                MarkDummyBitsUsed(ctx, static_cast<uint16_t>(1u << bitIdx), readBit, batchRead);
+                            }
                         }
                     } else if (ctx->dummySampler) {
                         [enc setSamplerState:ctx->dummySampler atIndex:def.argId];
@@ -6558,9 +6652,6 @@ rbx_metal_status_t rbx_metal_cmd_bind_stage_batch(
                 const auto &it = items[i];
                 if (it.kind == 3u) {
                     if (it.set < 12u && (dirty_set_mask & (1u << it.set)) != 0u) {
-                        if (isCompute) {
-                            ctx->m4ComputeBoundSetOpaque[it.set] = true;
-                        }
                         BindResourceArrayBatchLocked(
                             ctx,
                             stage,
@@ -6588,12 +6679,19 @@ rbx_metal_status_t rbx_metal_cmd_bind_stage_batch(
                         if (bit != ctx->buffers.end() && bit->second.buffer && it.offset < bit->second.sizeBytes) {
                             mtlBuf = bit->second.buffer;
                             effOffset = static_cast<NSUInteger>(it.offset);
-                            bit->second.lastActiveCmdTag = ctx->activeCmdTag;
-                            bit->second.lastUsedCmdSeq = nextSeq;
                             bool isWritableBuf = (it.set == 1u) &&
                                 (it.arg_id < rec.setSlotWritable[it.set].size()
                                     ? (rec.setSlotWritable[it.set][it.arg_id] != 0u)
                                     : true);
+                            uint64_t bufSpan = static_cast<uint64_t>(it.reserved);
+                            rbx_metal::TouchBufferInActiveCmdLocked(
+                                ctx,
+                                bit->second,
+                                nextSeq,
+                                it.offset,
+                                bufSpan,
+                                /*isWrite=*/isWritableBuf,
+                                /*forceAllDirty=*/(isWritableBuf || bufSpan == 0ull));
                             if (isWritableBuf) {
                                 if (isCompute) {
                                     PushUniqueU64Bounded(ctx->activeComputeWriteBuffers, it.handle);
@@ -6604,22 +6702,28 @@ rbx_metal_status_t rbx_metal_cmd_bind_stage_batch(
                             }
                             if (isCompute) {
                                 rbx_metal::TrackM4ComputeSetResLocked(
-                                    ctx, it.set, (__bridge const void *)mtlBuf, isWritableBuf);
+                                    ctx,
+                                    it.set,
+                                    (__bridge const void *)mtlBuf,
+                                    isWritableBuf,
+                                    /*isTexture=*/(isWritableBuf && bit->second.textureAliasCount > 0u));
                             }
-                            MarkEpochResUsed(
-                                ctx->encoderUseEpoch,
-                                bit->second.encUseEpoch,
-                                bit->second.encUseMask,
-                                mtlBuf,
-                                readBit,
-                                writeBit,
-                                isWritableBuf,
-                                batchRead,
-                                batchWrite);
+                            if (trackM3UseRes) {
+                                MarkEpochResUsed(
+                                    ctx->encoderUseEpoch,
+                                    bit->second.encUseEpoch,
+                                    bit->second.encUseMask,
+                                    mtlBuf,
+                                    readBit,
+                                    writeBit,
+                                    isWritableBuf,
+                                    batchRead,
+                                    batchWrite);
+                            }
                             usedValidBuf = true;
                         }
                     }
-                    if (!usedValidBuf && mtlBuf) {
+                    if (trackM3UseRes && !usedValidBuf && mtlBuf) {
                         MarkDummyBitsUsed(ctx, 1u, readBit, batchRead);
                     }
                     [setEnc[it.set] setBuffer:mtlBuf offset:effOffset atIndex:it.arg_id];
@@ -6652,9 +6756,11 @@ rbx_metal_status_t rbx_metal_cmd_bind_stage_batch(
                         : MTLTextureUsageShaderRead;
                     MTLTextureType wantType = rbx_metal::ToMetalTextureType(expectedTexType);
                     if (mtlTex && [mtlTex textureType] != wantType) {
-                        id<MTLTexture> retyped = GetOrCreateRetypedViewLocked(tit->second, mtlTex, wantType, expectedTexType, it.set != 3u);
-                        if (retyped) {
-                            mtlTex = retyped;
+                        @autoreleasepool {
+                            id<MTLTexture> retyped = GetOrCreateRetypedViewLocked(tit->second, mtlTex, wantType, expectedTexType, it.set != 3u);
+                            if (retyped) {
+                                mtlTex = retyped;
+                            }
                         }
                     }
                     if (mtlTex && ([mtlTex usage] & reqUsage) != 0 && [mtlTex textureType] == wantType) {
@@ -6674,18 +6780,20 @@ rbx_metal_status_t rbx_metal_cmd_bind_stage_batch(
                         }
                         if (isCompute) {
                             rbx_metal::TrackM4ComputeSetResLocked(
-                                ctx, it.set, rbx_metal::TextureRootKeyLocked(mtlTex), canWrite);
+                                ctx, it.set, rbx_metal::TextureRootKeyLocked(mtlTex), canWrite, /*isTexture=*/true);
                         }
-                        MarkEpochResUsed(
-                            ctx->encoderUseEpoch,
-                            tit->second.encUseEpoch,
-                            tit->second.encUseMask,
-                            mtlTex,
-                            readBit,
-                            writeBit,
-                            canWrite,
-                            batchRead,
-                            batchWrite);
+                        if (trackM3UseRes) {
+                            MarkEpochResUsed(
+                                ctx->encoderUseEpoch,
+                                tit->second.encUseEpoch,
+                                tit->second.encUseMask,
+                                mtlTex,
+                                readBit,
+                                writeBit,
+                                canWrite,
+                                batchRead,
+                                batchWrite);
+                        }
                         if (tit->second.lastActiveCmdTag != ctx->activeCmdTag) {
                             tit->second.lastActiveCmdTag = ctx->activeCmdTag;
                             tit->second.lastUsedCmdSeq = nextSeq;
@@ -6694,13 +6802,15 @@ rbx_metal_status_t rbx_metal_cmd_bind_stage_batch(
                     } else if (mtlTex) {
                         uint32_t warnIdx = ctx->batchTexMismatchWarnCount.fetch_add(1u, std::memory_order_relaxed);
                         if (warnIdx < 16u) {
-                            NSLog(@"[RewindBoxMetalRHI] Batch texture binding skipped (set=%u arg=%u type=%lu want=%lu usage=0x%lx req=0x%lx)",
-                                  it.set,
-                                  it.arg_id,
-                                  static_cast<unsigned long>([mtlTex textureType]),
-                                  static_cast<unsigned long>(wantType),
-                                  static_cast<unsigned long>([mtlTex usage]),
-                                  static_cast<unsigned long>(reqUsage));
+                            @autoreleasepool {
+                                NSLog(@"[RewindBoxMetalRHI] Batch texture binding skipped (set=%u arg=%u type=%lu want=%lu usage=0x%lx req=0x%lx)",
+                                      it.set,
+                                      it.arg_id,
+                                      static_cast<unsigned long>([mtlTex textureType]),
+                                      static_cast<unsigned long>(wantType),
+                                      static_cast<unsigned long>([mtlTex usage]),
+                                      static_cast<unsigned long>(reqUsage));
+                            }
                         }
                     }
                 } else if (it.kind == 2u) {
@@ -6737,7 +6847,9 @@ rbx_metal_status_t rbx_metal_cmd_bind_stage_batch(
                         static_cast<size_t>(szBytes));
                     [setEnc[s] setArgumentBuffer:setBuf[s] offset:static_cast<NSUInteger>(setOff[s])];
                     [setEnc[s] setBuffer:szBuf offset:static_cast<NSUInteger>(szOff) atIndex:rec.setBufferSizesArgId[s]];
-                    batchRead.push_back(szBuf);
+                    if (trackM3UseRes) {
+                        batchRead.push_back(szBuf);
+                    }
                 }
             }
             uint32_t slot = rec.setArgBufSlot[s];
@@ -6752,7 +6864,7 @@ rbx_metal_status_t rbx_metal_cmd_bind_stage_batch(
             }
         }
 
-        if (!ctx->useMetal4Commands && (!batchRead.empty() || !batchWrite.empty())) {
+        if (trackM3UseRes && (!batchRead.empty() || !batchWrite.empty())) {
             MTLRenderStages rs = (stage == RBX_METAL_STAGE_VERTEX) ? MTLRenderStageVertex : MTLRenderStageFragment;
             FlushEncoderUseBatchLocked(ctx, isCompute, rs, batchRead, batchWrite);
         }
@@ -6884,8 +6996,9 @@ rbx_metal_status_t rbx_metal_cmd_draw_indexed(
                                    baseVertex:base_vertex
                                  baseInstance:base_instance];
     }
-    it->second.lastActiveCmdTag = ctx->activeCmdTag;
-    it->second.lastUsedCmdSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+    uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+    rbx_metal::TouchBufferInActiveCmdLocked(
+        ctx, it->second, nextSeq, index_offset, static_cast<uint64_t>(effIndexCount) * idxAlign, /*isWrite=*/false);
     CommitActiveRenderWritesLocked(ctx);
     ctx->drawCalls.fetch_add(1u, std::memory_order_relaxed);
     return RBX_METAL_OK;
@@ -6934,8 +7047,9 @@ rbx_metal_status_t rbx_metal_cmd_draw_indirect(
                             indirectBuffer:it->second.buffer
                       indirectBufferOffset:static_cast<NSUInteger>(indirect_offset)];
         }
-        it->second.lastActiveCmdTag = ctx->activeCmdTag;
-        it->second.lastUsedCmdSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+        uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+        rbx_metal::TouchBufferInActiveCmdLocked(
+            ctx, it->second, nextSeq, indirect_offset, 16ull, /*isWrite=*/false);
         CommitActiveRenderWritesLocked(ctx);
         ctx->drawCalls.fetch_add(1u, std::memory_order_relaxed);
         return RBX_METAL_OK;
@@ -7011,10 +7125,10 @@ rbx_metal_status_t rbx_metal_cmd_draw_indexed_indirect(
                              indirectBufferOffset:static_cast<NSUInteger>(indirect_offset)];
         }
         uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
-        ibIt->second.lastActiveCmdTag = ctx->activeCmdTag;
-        ibIt->second.lastUsedCmdSeq = nextSeq;
-        indIt->second.lastActiveCmdTag = ctx->activeCmdTag;
-        indIt->second.lastUsedCmdSeq = nextSeq;
+        rbx_metal::TouchBufferInActiveCmdLocked(
+            ctx, ibIt->second, nextSeq, index_offset, availIndices * idxAlign, /*isWrite=*/false);
+        rbx_metal::TouchBufferInActiveCmdLocked(
+            ctx, indIt->second, nextSeq, indirect_offset, 20ull, /*isWrite=*/false);
         CommitActiveRenderWritesLocked(ctx);
         ctx->drawCalls.fetch_add(1u, std::memory_order_relaxed);
         return RBX_METAL_OK;

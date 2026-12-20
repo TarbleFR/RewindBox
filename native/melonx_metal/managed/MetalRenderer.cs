@@ -338,21 +338,26 @@ internal sealed class MetalRenderer : IRenderer
         if (data.IsEmpty || !_allocator.TryGetBuffer(buffer, out var buf)) return;
         bool isRenderThread = _pipeline.IsCurrentThreadRenderThread;
         bool activeInCmd = _pipeline.IsBufferUsedInActiveCmd(buf.NativeHandle);
-        if (isRenderThread && activeInCmd)
-        {
-            _pipeline.EndActiveRenderPass();
-        }
         bool hasTboRefs = HasTextureBufferRefs(buf.NativeHandle);
-        if (activeInCmd || hasTboRefs)
+        bool ok = buf.TryWriteEx((ulong)Math.Max(0, offset), data, out bool endedRenderPass);
+        if (endedRenderPass)
         {
-            _pipeline.InvalidateComputeStageCache();
-        }
-        if (buf.TryWrite((ulong)Math.Max(0, offset), data))
-        {
-            if (activeInCmd || hasTboRefs || buf.Storage == RbxMetalStorage.Private)
+            if (isRenderThread)
+            {
+                _pipeline.MarkRenderPassClosedFromNative();
+            }
+            else
             {
                 _pipeline.MarkExternalUpload();
             }
+        }
+        else if (!isRenderThread && (activeInCmd || hasTboRefs || buf.Storage == RbxMetalStorage.Private))
+        {
+            _pipeline.MarkExternalUpload();
+        }
+        if (ok && (endedRenderPass || ((!_pipeline.IsRenderPassActive) && (activeInCmd || hasTboRefs))))
+        {
+            _pipeline.InvalidateComputeStageCache();
         }
     }
 

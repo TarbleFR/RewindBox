@@ -12,15 +12,18 @@ internal static class MetalResourceEpoch
     private static long _textureEpoch = 1;
     private static long _textureBufferEpoch = 1;
     private static long _samplerEpoch = 1;
+    private static long _resourceArrayMutationEpoch = 1;
 
     public static long TextureEpoch => Volatile.Read(ref _textureEpoch);
     public static long TextureBufferEpoch => Volatile.Read(ref _textureBufferEpoch);
     public static long AnyTextureEpoch => Volatile.Read(ref _textureEpoch) + Volatile.Read(ref _textureBufferEpoch);
     public static long SamplerEpoch => Volatile.Read(ref _samplerEpoch);
+    public static long ResourceArrayMutationEpoch => Volatile.Read(ref _resourceArrayMutationEpoch);
 
     public static void BumpTexture() => Interlocked.Increment(ref _textureEpoch);
     public static void BumpTextureBuffer() => Interlocked.Increment(ref _textureBufferEpoch);
     public static void BumpSampler() => Interlocked.Increment(ref _samplerEpoch);
+    public static void BumpResourceArrayMutation() => Interlocked.Increment(ref _resourceArrayMutationEpoch);
 }
 
 internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<ITexture>, IArrayRangeWriter<ISampler>
@@ -118,6 +121,7 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
             _dirtySampEnd = Math.Max(_dirtySampEnd, index + count);
             _dirty = true;
             Interlocked.Increment(ref _mutationVersion);
+            MetalResourceEpoch.BumpResourceArrayMutation();
         }
     }
 
@@ -158,6 +162,7 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
             _dirtyTexEnd = Math.Max(_dirtyTexEnd, index + count);
             _dirty = true;
             Interlocked.Increment(ref _mutationVersion);
+            MetalResourceEpoch.BumpResourceArrayMutation();
         }
     }
 
@@ -276,6 +281,7 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
                 if (staleDetected)
                 {
                     Interlocked.Increment(ref _mutationVersion);
+                    MetalResourceEpoch.BumpResourceArrayMutation();
                 }
                 _checkedTextureEpoch = curTexEpoch;
                 if (!_isBuffer) _checkedSamplerEpoch = curSampEpoch;
@@ -349,6 +355,7 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
             if (_disposed) return;
             _disposed = true;
             Interlocked.Increment(ref _mutationVersion);
+            MetalResourceEpoch.BumpResourceArrayMutation();
             if (_trackedLarge)
             {
                 Interlocked.Decrement(ref TextureArrayInventory.LargeBackendArrays);
@@ -458,6 +465,7 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
             _dirtyEnd = Math.Max(_dirtyEnd, index + count);
             _dirty = true;
             Interlocked.Increment(ref _mutationVersion);
+            MetalResourceEpoch.BumpResourceArrayMutation();
         }
     }
 
@@ -551,6 +559,7 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
                 if (staleDetected)
                 {
                     Interlocked.Increment(ref _mutationVersion);
+                    MetalResourceEpoch.BumpResourceArrayMutation();
                 }
                 _checkedTextureEpoch = curTexEpoch;
             }
@@ -594,6 +603,7 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
             if (_disposed) return;
             _disposed = true;
             Interlocked.Increment(ref _mutationVersion);
+            MetalResourceEpoch.BumpResourceArrayMutation();
             if (_trackedLarge)
             {
                 Interlocked.Decrement(ref TextureArrayInventory.LargeBackendArrays);

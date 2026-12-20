@@ -274,6 +274,11 @@ struct HeapBucketEntry {
     HeapClass heapClass = HeapClass::SmallSharedBuffer;
 };
 
+struct BufferActiveRange {
+    uint64_t start = 0ull;
+    uint64_t end = 0ull; // exclusive
+};
+
 struct BufferRecord {
     id<MTLBuffer> buffer = nil;
     uint64_t sizeBytes = 0;
@@ -284,11 +289,15 @@ struct BufferRecord {
     void *hostPtr = nullptr;
     uint32_t lastActiveCmdTag = 0u;
     uint64_t lastUsedCmdSeq = 0u;
+    uint64_t prevUsedCmdSeq = 0u;
     uint64_t lastPreloadTag = 0u;
     uint64_t writeGeneration = 1u;
     uint32_t textureAliasCount = 0u;
     uint32_t encUseEpoch = 0u;
     uint8_t encUseMask = 0u;
+    uint8_t activeCmdAllDirty = 0u;
+    uint8_t activeCmdHasWrite = 0u;
+    std::vector<BufferActiveRange> activeCmdRanges;
 };
 
 struct TextureRecord {
@@ -709,15 +718,20 @@ struct DeviceContext {
     std::vector<M4BlitRange> m4ComputeBlitWrittenRanges;
     std::vector<M4BlitRange> m4ComputeBlitReadRanges;
     bool m4ComputeBlitOverflow = false;
+    bool m4ComputeBlitWroteTexture = false;
     std::vector<M4BlitRange> m4PreloadBlitWrittenRanges;
     std::vector<M4BlitRange> m4PreloadBlitReadRanges;
     bool m4PreloadBlitOverflow = false;
     std::vector<const void *> m4ComputeDispatchWrittenRes;
     std::vector<const void *> m4ComputeDispatchReadRes;
     bool m4ComputeDispatchOpaque = false;
+    bool m4ComputeDispatchWroteTexture = false;
+    bool m4ComputeDispatchReadTexOpaque = false;
     std::array<std::vector<const void *>, 12> m4ComputeBoundSetReads;
     std::array<std::vector<const void *>, 12> m4ComputeBoundSetWrites;
     std::array<bool, 12> m4ComputeBoundSetOpaque{};
+    std::array<bool, 12> m4ComputeBoundSetReadTexOpaque{};
+    std::array<bool, 12> m4ComputeBoundSetWritesTex{};
     bool m4ComputeDiscreteOpaque = false;
     uint64_t m4ComputeBoundPsoHandle = 0ull;
     std::atomic<uint64_t> m4TimelineSeq{0};
@@ -923,6 +937,103 @@ inline void ClearActiveCmdTexturesLocked(DeviceContext *ctx) {
     if (!ctx) return;
     ctx->activeCmdTextures.clear();
     ctx->activeCmdHasBindlessTextures = false;
+}
+
+inline void TouchBufferInActiveCmdLocked(
+    const DeviceContext *ctx,
+    BufferRecord &rec,
+    uint64_t nextSeq,
+    uint64_t offset,
+    uint64_t size,
+    bool isWrite,
+    bool forceAllDirty = false) {
+    if (!ctx) return;
+    if (rec.lastActiveCmdTag != ctx->activeCmdTag) {
+        rec.prevUsedCmdSeq = rec.lastUsedCmdSeq;
+        rec.lastActiveCmdTag = ctx->activeCmdTag;
+        rec.activeCmdAllDirty = 0u;
+        rec.activeCmdHasWrite = 0u;
+        rec.activeCmdRanges.clear();
+    }
+    if (nextSeq > rec.lastUsedCmdSeq) {
+        rec.lastUsedCmdSeq = nextSeq;
+    }
+    if (isWrite) {
+        rec.activeCmdHasWrite = 1u;
+    }
+    if (forceAllDirty || size == 0ull || rec.activeCmdAllDirty != 0u) {
+        rec.activeCmdAllDirty = 1u;
+        rec.activeCmdRanges.clear();
+        return;
+    }
+    uint64_t start = std::min(offset, rec.sizeBytes);
+    uint64_t maxSpan = rec.sizeBytes - start;
+    uint64_t clampedSize = std::min(size, maxSpan);
+    if (clampedSize == 0ull) return;
+    uint64_t end = start + clampedSize;
+    for (size_t i = 0u; i < rec.activeCmdRanges.size(); ++i) {
+        auto &r = rec.activeCmdRanges[i];
+        if (r.start <= end && start <= r.end) {
+            r.start = std::min(r.start, start);
+            r.end = std::max(r.end, end);
+            // Coalesce any subsequent overlapping/adjacent ranges into r.
+            for (size_t j = i + 1u; j < rec.activeCmdRanges.size(); ) {
+                if (rec.activeCmdRanges[j].start <= r.end && r.start <= rec.activeCmdRanges[j].end) {
+                    r.start = std::min(r.start, rec.activeCmdRanges[j].start);
+                    r.end = std::max(r.end, rec.activeCmdRanges[j].end);
+                    rec.activeCmdRanges[j] = rec.activeCmdRanges.back();
+                    rec.activeCmdRanges.pop_back();
+                } else {
+                    ++j;
+                }
+            }
+            return;
+        }
+    }
+    if (rec.activeCmdRanges.size() >= 32u) {
+        rec.activeCmdAllDirty = 1u;
+        rec.activeCmdRanges.clear();
+        return;
+    }
+    rec.activeCmdRanges.push_back(BufferActiveRange{start, end});
+}
+
+inline uint64_t GetBufferInFlightCmdSeqLocked(const DeviceContext *ctx, const BufferRecord &rec) {
+    if (ctx && HasActiveCmdLocked(ctx) && rec.lastActiveCmdTag == ctx->activeCmdTag) {
+        return rec.prevUsedCmdSeq;
+    }
+    return rec.lastUsedCmdSeq;
+}
+
+inline bool DoesBufferRangeConflictActiveCmdLocked(
+    const DeviceContext *ctx,
+    const BufferRecord &rec,
+    uint64_t offset,
+    uint64_t size) {
+    if (!ctx || !HasActiveCmdLocked(ctx) || rec.lastActiveCmdTag != ctx->activeCmdTag) {
+        return false;
+    }
+    if (rec.activeCmdAllDirty != 0u || size == 0ull) {
+        return true;
+    }
+    uint64_t end = (offset > (UINT64_MAX - size)) ? UINT64_MAX : (offset + size);
+    for (const auto &r : rec.activeCmdRanges) {
+        if (r.start < end && offset < r.end) {
+            return true;
+        }
+    }
+    return false;
+}
+
+inline bool DoesBufferRangeHaveActiveWriteLocked(
+    const DeviceContext *ctx,
+    const BufferRecord &rec,
+    uint64_t offset,
+    uint64_t size) {
+    if (!ctx || !HasActiveCmdLocked(ctx) || rec.lastActiveCmdTag != ctx->activeCmdTag || rec.activeCmdHasWrite == 0u) {
+        return false;
+    }
+    return DoesBufferRangeConflictActiveCmdLocked(ctx, rec, offset, size);
 }
 
 bool InitMetal4RuntimeLocked(DeviceContext *ctx);

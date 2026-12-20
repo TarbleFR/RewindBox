@@ -645,6 +645,9 @@ internal static unsafe class MetalRhiNative
     [DllImport(LibraryName, EntryPoint = "rbx_metal_buffer_write", CallingConvention = CallingConvention.Cdecl)]
     internal static extern int BufferWrite(ulong device, ulong buffer, ulong offset, nint src, ulong size);
 
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_buffer_write_ex", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int BufferWriteEx(ulong device, ulong buffer, ulong offset, nint src, ulong size, out byte outEndedRenderPass);
+
     [DllImport(LibraryName, EntryPoint = "rbx_metal_buffer_read", CallingConvention = CallingConvention.Cdecl)]
     internal static extern int BufferRead(ulong device, ulong buffer, ulong offset, nint dst, ulong size);
 
@@ -653,6 +656,9 @@ internal static unsafe class MetalRhiNative
 
     [DllImport(LibraryName, EntryPoint = "rbx_metal_buffer_copy", CallingConvention = CallingConvention.Cdecl)]
     internal static extern int BufferCopy(ulong device, ulong src, ulong srcOffset, ulong dst, ulong dstOffset, ulong size);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_buffer_copy_ex", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int BufferCopyEx(ulong device, ulong src, ulong srcOffset, ulong dst, ulong dstOffset, ulong size, out byte outEndedRenderPass);
 
     [DllImport(LibraryName, EntryPoint = "rbx_metal_buffer_fill", CallingConvention = CallingConvention.Cdecl)]
     internal static extern int BufferFill(ulong device, ulong buffer, ulong offset, ulong size, uint value);
