@@ -538,6 +538,7 @@ static NSString *LibretroThreadPlace(mach_port_t thread) {
   }
   const uint64_t frames = atomic_load(&_perfFrames);
   const CFTimeInterval now = CACurrentMediaTime();
+  [self syncPresenterDisplayMetrics];
   [self sampleLiveTelemetryIfActive];
   if (frames != _stallFrames) {
     if (_stallReports > 0) {
@@ -696,10 +697,15 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
   }
   const uint32_t fw = atomic_load(&_frameWidth);
   const uint32_t fh = atomic_load(&_frameHeight);
+  NSMutableArray<NSString *> *badges = [NSMutableArray arrayWithCapacity:3];
+  if (_presenter.hdrActive) [badges addObject:@"HDR"];
+  if (_presenter.metalFXActive) [badges addObject:@"MFX"];
+  if (_presenter.frameInterpActive) [badges addObject:@"FI"];
+  NSString *badgeSuffix = badges.count > 0 ? [@" " stringByAppendingString:[badges componentsJoinedByString:@" "]] : @"";
   if (fw > 0 && fh > 0) {
-    snap.resolutionText = [NSString stringWithFormat:@"%u×%u%@", fw, fh, _presenter.metalFXActive ? @" MFX" : @""];
-  } else if (_presenter.metalFXActive) {
-    snap.resolutionText = @"MFX";
+    snap.resolutionText = [NSString stringWithFormat:@"%u×%u%@", fw, fh, badgeSuffix];
+  } else if (badges.count > 0) {
+    snap.resolutionText = [badges componentsJoinedByString:@" "];
   }
   NSString *jitEngine = _host.jitReportedEngine ?: @"";
   NSString *jitLower = jitEngine.lowercaseString;
@@ -720,7 +726,8 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
   } else {
     snap.cpuModeText = @"INT";
   }
-  snap.graphicsApiText = (_vulkan != nil) ? @"VK" : ((_gl != nil) ? @"GL" : @"SW");
+  NSString *baseApi = (_vulkan != nil) ? @"VK" : ((_gl != nil) ? @"GL" : @"SW");
+  snap.graphicsApiText = _presenter.metal4Active ? [baseApi stringByAppendingString:@"·M4"] : baseApi;
   const double gpu = _presenter.gpuMilliseconds;
   if (gpu > 0.0) {
     snap.gpuMs = gpu;
@@ -791,6 +798,10 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
       NSProcessInfoThermalStateDidChangeNotification]) {
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(systemDiagnostic:) name:name object:nil];
   }
+  [NSNotificationCenter.defaultCenter addObserver:self
+                                         selector:@selector(displayMetricsDidChange:)
+                                             name:UIScreenBrightnessDidChangeNotification
+                                           object:nil];
   [self prepareFrontend];
   _shaderRecovery = [[LibretroShaderRecovery alloc] initWithDirectory:_configuration.frontendDirectory ?: @""];
   NSString *cacheDirectory =
@@ -830,6 +841,7 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
                    status.state == LibretroNetplayStateHosting ||
                    status.state == LibretroNetplayStateConnected);
     session->_controller.netplayActive = active;
+    session->_presenter.frameInterpBypassed = atomic_load(&session->_fastForward) || active;
     [session->_netplayMenu refreshVisiblePage];
   };
   _netplay.noticeHandler = ^(NSString *rawNotice) {
@@ -897,11 +909,14 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
                         verticallyFlipped:flipped
                         screenDescriptors:descriptors];
   };
-  _metalFX = _presenter.metalFXSupported && [NSUserDefaults.standardUserDefaults boolForKey:[self metalFXDefaultsKey]];
-  _presenter.metalFXEnabled = _metalFX;
+  [self syncPresenterDisplayMetrics];
+  [self applyVideoSettings];
   [self updateMetalFXSuspension];
   [_journal note:[NSString stringWithFormat:@"[rb-metalfx] supported=%d enabled=%d suspended=%d core=%@",
     _presenter.metalFXSupported, _metalFX, _metalFXSuspended, _configuration.coreId ?: @""]];
+  [_journal note:[NSString stringWithFormat:@"[rb-metal4] active=%d hdr=%d fi_mfx=%d fi_vt=%d core=%@ console=%@",
+    _presenter.metal4Active, _presenter.hdrActive, _presenter.metalFXFrameInterpSupported,
+    _presenter.videoToolboxFrameInterpSupported, _configuration.coreId ?: @"", _console ?: @""]];
   [_journal note:[NSString stringWithFormat:@"controller=%p renderer=%p presenter=%p layer=%p ready device=%@",
     _controller, _controller.skinRenderer, _presenter, _metalLayer, _presenter.device.name]];
   [self beginLiveTelemetrySession];
@@ -1093,7 +1108,11 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
 }
 
 - (void)beginLiveTelemetrySession {
-  NSString *backend = _vulkan != nil ? @"vulkan_moltenvk" : (_gl != nil ? @"gles_metal" : @"metal_sw");
+  const BOOL m4 = _presenter.metal4Active;
+  NSString *backend = _vulkan != nil
+      ? (m4 ? @"vulkan_moltenvk_m4" : @"vulkan_moltenvk")
+      : (_gl != nil ? (m4 ? @"gles_metal4" : @"gles_metal")
+                    : (m4 ? @"metal4_sw" : @"metal_sw"));
   NSString *titleId = _configuration.gameKey.length > 0 ? _configuration.gameKey
       : (_configuration.contentPath.lastPathComponent ?: @"unknown");
   NSString *caps = _vulkan != nil
@@ -1177,6 +1196,7 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
   const double sec = (double)(now - previousTicks) * tb.numer / tb.denom / 1e9;
   const double fps = sec > 0.05 ? ((double)dFrames / sec) : 0.0;
   const double busyMs = dFrames > 0 ? ((double)dBusy * tb.numer / tb.denom / 1e6 / (double)dFrames) : 0.0;
+  const LibretroVideoSettings videoSettings = _presenter.videoSettings;
   NSMutableDictionary<NSString *, id> *payload = [NSMutableDictionary dictionaryWithDictionary:@{
     @"core_id": _configuration.coreId ?: @"",
     @"core_name": _host.libraryName ?: @"",
@@ -1187,6 +1207,15 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
     @"fps": @(round(fps * 100.0) / 100.0),
     @"emu_busy_ms": @(round(busyMs * 1000.0) / 1000.0),
     @"gpu_ms": @(round(_presenter.gpuMilliseconds * 1000.0) / 1000.0),
+    @"metal4_active": @(_presenter.metal4Active),
+    @"hdr_active": @(_presenter.hdrActive),
+    @"edr_headroom": @(round((double)_presenter.currentEDRHeadroom * 1000.0) / 1000.0),
+    @"upscale_mode": LibretroVideoUpscaleModeIdentifier(videoSettings.upscaleMode),
+    @"metalfx_active": @(_presenter.metalFXActive),
+    @"color_profile": LibretroVideoColorProfileIdentifier(videoSettings.colorProfile),
+    @"fi_mode": LibretroVideoFrameInterpModeIdentifier(videoSettings.frameInterpMode),
+    @"fi_active": @(_presenter.frameInterpActive),
+    @"fi_status": _presenter.frameInterpStatus ?: @"off",
     @"thermal_state": @(NSProcessInfo.processInfo.thermalState),
     @"jit_engine": _host.jitReportedEngine ?: (_host.jitCapable ? @"granted" : @"off"),
     @"jit_active": @(_host.jitReportedActive),
@@ -2041,6 +2070,7 @@ static BOOL LibretroExtendedControllerConnected(void) {
       if (!_startupConfirmed) [self countStartupFrame:&lastStartupFrame];
       double fps = _host.avInfo.timing.fps > 1.0 ? _host.avInfo.timing.fps : 60.0;
       bool fast = atomic_load(&_fastForward) && !netplayActive;
+      _presenter.frameInterpBypassed = fast || netplayActive;
       double seconds = 1.0 / (fps * (fast ? 3.0 : 1.0));
       uint64_t period = (uint64_t)(seconds * 1e9 * timebase.denom / timebase.numer);
       next += period;
@@ -3013,6 +3043,7 @@ static BOOL LibretroExtendedControllerConnected(void) {
   }
   _presenterScreens = [screens copy];
   [_presenter setDrawableSize:drawableSize screens:_presenterScreens];
+  [self syncPresenterDisplayMetrics];
   [_translationSession setNeedsLayoutUpdate];
   LibretroSkin *skin = representation.generated ? _defaultSkin : (_currentSkin ?: _defaultSkin);
   [_controller.overlay applyLayout:layout inputMap:_inputMap touchRemap:[self touchRemapForSkin:skin]];
@@ -3191,6 +3222,137 @@ static BOOL LibretroExtendedControllerConnected(void) {
   return _input.hasPhysicalController;
 }
 
+- (BOOL)metal4Active {
+  return _presenter.metal4Active;
+}
+
+- (BOOL)metalFXSupported {
+  return _presenter.metalFXSupported;
+}
+
+- (BOOL)metalFXSuspended {
+  return _metalFXSuspended;
+}
+
+- (BOOL)hdrActive {
+  return _presenter.hdrActive;
+}
+
+- (BOOL)frameInterpSupported {
+  return _presenter.frameInterpSupported;
+}
+
+- (BOOL)metalFXFrameInterpSupported {
+  return _presenter.metalFXFrameInterpSupported;
+}
+
+- (BOOL)videoToolboxFrameInterpSupported {
+  return _presenter.videoToolboxFrameInterpSupported;
+}
+
+- (nullable NSString *)frameInterpStatus {
+  return _presenter.frameInterpStatus;
+}
+
+- (nullable NSString *)activeShaderIdentifier {
+  return _presenter.activePresetIdentifier;
+}
+
+- (BOOL)legacyMetalFXDefault {
+  return _presenter.metalFXSupported && [NSUserDefaults.standardUserDefaults boolForKey:[self metalFXDefaultsKey]];
+}
+
+- (LibretroVideoSettings)resolveVideoSettings {
+  LibretroVideoSettings s = LibretroVideoSettingsDefault();
+  id hdr = [self settingValue:LibretroSettingVideoHDR];
+  if ([hdr isKindOfClass:NSNumber.class]) s.hdrEnabled = ((NSNumber *)hdr).boolValue;
+
+  NSString *profile = SettingString([self settingValue:LibretroSettingVideoColorProfile]);
+  if (profile != nil) s.colorProfile = LibretroVideoColorProfileFromIdentifier(profile);
+
+  id gamma = [self settingValue:LibretroSettingVideoGamma];
+  if ([gamma isKindOfClass:NSNumber.class]) s.gamma = ((NSNumber *)gamma).floatValue;
+
+  id contrast = [self settingValue:LibretroSettingVideoContrast];
+  if ([contrast isKindOfClass:NSNumber.class]) s.contrast = ((NSNumber *)contrast).floatValue;
+
+  id saturation = [self settingValue:LibretroSettingVideoSaturation];
+  if ([saturation isKindOfClass:NSNumber.class]) s.saturation = ((NSNumber *)saturation).floatValue;
+
+  id paperWhite = [self settingValue:LibretroSettingVideoHdrPaperWhite];
+  if ([paperWhite isKindOfClass:NSNumber.class]) s.hdrPaperWhiteNits = ((NSNumber *)paperWhite).floatValue;
+
+  id peakNits = [self settingValue:LibretroSettingVideoHdrPeakNits];
+  if ([peakNits isKindOfClass:NSNumber.class]) s.hdrPeakNits = ((NSNumber *)peakNits).floatValue;
+
+  NSString *upscale = SettingString([self settingValue:LibretroSettingVideoUpscaleMode]);
+  if (upscale != nil) {
+    s.upscaleMode = LibretroVideoUpscaleModeFromIdentifier(upscale);
+  } else if ([self legacyMetalFXDefault]) {
+    s.upscaleMode = LibretroVideoUpscaleModeMetalFX;
+  }
+
+  NSString *fi = SettingString([self settingValue:LibretroSettingVideoFrameInterp]);
+  if (fi != nil) s.frameInterpMode = LibretroVideoFrameInterpModeFromIdentifier(fi);
+
+  id fiHz = [self settingValue:LibretroSettingVideoFrameInterpTargetHz];
+  if ([fiHz isKindOfClass:NSNumber.class]) s.frameInterpTargetHz = ((NSNumber *)fiHz).integerValue;
+
+  id fiGuard = [self settingValue:LibretroSettingVideoFrameInterpFlickerGuard];
+  if ([fiGuard isKindOfClass:NSNumber.class]) s.frameInterpFlickerGuard = ((NSNumber *)fiGuard).boolValue;
+
+  return LibretroVideoSettingsClamp(s);
+}
+
+- (void)displayMetricsDidChange:(NSNotification *)notification {
+  (void)notification;
+  if ([NSThread isMainThread]) {
+    [self syncPresenterDisplayMetrics];
+    return;
+  }
+  __weak LibretroSession *weakSelf = self;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [weakSelf syncPresenterDisplayMetrics];
+  });
+}
+
+- (void)syncPresenterDisplayMetrics {
+  if (_presenter == nil) return;
+  UIScreen *screen = _controller.activeRenderScreen ?: UIScreen.mainScreen;
+  float potential = 1.0f;
+  float current = 1.0f;
+  NSInteger maxRefresh = screen != nil ? MAX((NSInteger)60, screen.maximumFramesPerSecond) : 60;
+  if (@available(iOS 16.0, *)) {
+    if (screen != nil) {
+      potential = (float)fmax(1.0, screen.potentialEDRHeadroom);
+      current = (float)fmax(1.0, screen.currentEDRHeadroom);
+    }
+  }
+  [_presenter updateDisplayPotentialEDRHeadroom:potential
+                             currentEDRHeadroom:current
+                                 maxRefreshRate:maxRefresh
+                              onExternalDisplay:_controller.onExternalDisplay];
+}
+
+- (void)applyVideoSettings {
+  if (_presenter == nil) return;
+  LibretroVideoSettings s = [self resolveVideoSettings];
+  _metalFX = _presenter.metalFXSupported && (s.upscaleMode == LibretroVideoUpscaleModeMetalFX);
+  _presenter.videoSettings = s;
+  _presenter.frameInterpBypassed = atomic_load(&_fastForward) || [_netplay isActive];
+  _controller.highRefreshRatePreferred =
+      (s.frameInterpMode != LibretroVideoFrameInterpModeOff && s.frameInterpTargetHz >= 100);
+  [self syncPresenterDisplayMetrics];
+  if (s.hdrEnabled) {
+    // Re-read currentEDRHeadroom shortly after wantsExtendedDynamicRangeContent
+    // engages so iOS OLED EDR ramp takes effect without waiting for the 1s timer.
+    __weak LibretroSession *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+      [weakSelf syncPresenterDisplayMetrics];
+    });
+  }
+}
+
 - (void)frontendSettingsDidChange {
   // A deliberate menu selection can retry a repaired layout. Keep failures
   // isolated from the catalogue and preserve the user's persisted identifiers.
@@ -3208,11 +3370,13 @@ static BOOL LibretroExtendedControllerConnected(void) {
     }
   }
   _availableSkins = nil;
+  [self applyVideoSettings];
   [self refreshOrientationLock];
   [_input setInputMap:_inputMap gamepadRemap:[self gamepadRemap]];
   // Layout, screens, format, touch remaps and opacity are resolved again by
   // the layout pass, which ends with a coalesced redraw.
   [_controller setNeedsSkinLayout];
+  [self requestRedraw];
 }
 
 - (void)applyShaderPreset:(NSString *)presetIdentifier
@@ -3701,6 +3865,7 @@ static BOOL LibretroExtendedControllerConnected(void) {
 - (void)setFastForward:(BOOL)on {
   if (atomic_load(&_fastForward) == (bool)on) return;
   atomic_store(&_fastForward, on);
+  _presenter.frameInterpBypassed = on || [_netplay isActive];
   LibretroCoreHost *host = _host;
   LibretroAudioOutput *audio = _audio;
   [self enqueue:^{
@@ -4147,7 +4312,8 @@ static BOOL LibretroExtendedControllerConnected(void) {
   // and Shaders pages, and the catalogue's upscaling shaders.
   NSMutableArray<LibretroMenuRow *> *enlargement = [NSMutableArray array];
   NSSet<NSString *> *kept = [NSSet setWithArray:@[
-    @"libretro-menu-screen-format", @"libretro-menu-screen-layout", @"libretro-menu-shaders"
+    @"libretro-menu-screen-format", @"libretro-menu-screen-layout", @"libretro-menu-shaders",
+    @"libretro-menu-video-metal"
   ]];
   for (LibretroMenuRow *row in [_frontendMenu rootRows] ?: @[]) {
     if (![kept containsObject:row.identifier]) continue;
@@ -4234,8 +4400,12 @@ static BOOL LibretroExtendedControllerConnected(void) {
 - (void)setMetalFX:(BOOL)on {
   if (_presenter == nil || !_presenter.metalFXSupported) return;
   _metalFX = on;
-  _presenter.metalFXEnabled = on;
   [NSUserDefaults.standardUserDefaults setBool:on forKey:[self metalFXDefaultsKey]];
+  [_store setValue:(on ? @"metalfx" : @"standard")
+            forKey:LibretroSettingVideoUpscaleMode
+           console:_console
+              game:nil];
+  [self applyVideoSettings];
   [_journal note:[NSString stringWithFormat:@"[rb-metalfx] %@ for %@ (menu) suspended=%d shader=%@",
     on ? @"enabled" : @"disabled", _configuration.coreId ?: @"", _metalFXSuspended,
     _presenter.activePresetIdentifier ?: @"none"]];

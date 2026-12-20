@@ -1,0 +1,200 @@
+// Portable video presentation configuration shared by LibretroFrontendStore,
+// LibretroSession, LibretroFrontendMenu and LibretroMetalPresenter.
+// Plain Foundation + C math (no Metal / UIKit) so portable frontend tests can
+// import it directly.
+#pragma once
+#import <Foundation/Foundation.h>
+
+#include <math.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+/// Built-in display color correction profile applied in linear space before
+/// user grading and HDR/EDR transfer.
+typedef NS_ENUM(NSInteger, LibretroVideoColorProfile) {
+  LibretroVideoColorProfileOff = 0,
+  /// Authentic GBA non-backlit TFT LCD matrix + gamma (mGBA / Pokefan531 style).
+  LibretroVideoColorProfileGBALcd = 1,
+  /// GBA color correction tuned for modern iPhone OLED contrast and luminance.
+  LibretroVideoColorProfileGBAOled = 2,
+  /// Gentle warm handheld LCD correction (GBC / Game Gear / Neo Geo Pocket).
+  LibretroVideoColorProfileHandheldWarm = 3,
+};
+
+/// Image enlargement mode when no built-in/Slang shader preset overrides it.
+typedef NS_ENUM(NSInteger, LibretroVideoUpscaleMode) {
+  /// Standard presenter scaling (follows the Smooth picture toggle).
+  LibretroVideoUpscaleModeStandard = 0,
+  /// 2D-friendly sharp prescaled bilinear (crisp pixel art without shimmer,
+  /// combinable with GBA color correction and HDR/EDR).
+  LibretroVideoUpscaleModeSharp2D = 1,
+  /// Apple MetalFX Spatial (MTL4FXSpatialScaler on Metal 4 / MTLFXSpatialScaler
+  /// on Metal 3), bounded by LibretroMetalFXPolicy.
+  LibretroVideoUpscaleModeMetalFX = 2,
+};
+
+/// Opt-in ProMotion Frame Interpolation mode (iOS 26+, OFF by default).
+typedef NS_ENUM(NSInteger, LibretroVideoFrameInterpMode) {
+  LibretroVideoFrameInterpModeOff = 0,
+  /// Prefer MetalFX Frame Interpolator (GPU optical flow + 2D guards), falling
+  /// back to VideoToolbox Low-Latency Frame Interpolation when available.
+  LibretroVideoFrameInterpModeAuto = 1,
+  /// Force MetalFX Frame Interpolator (MTL4FX / MTLFX).
+  LibretroVideoFrameInterpModeMetalFX = 2,
+  /// Force VideoToolbox Low-Latency Frame Interpolation (iOS 26+).
+  LibretroVideoFrameInterpModeVideoToolbox = 3,
+};
+
+typedef struct {
+  BOOL hdrEnabled;
+  LibretroVideoColorProfile colorProfile;
+  float gamma;
+  float contrast;
+  float saturation;
+  float hdrPaperWhiteNits;
+  float hdrPeakNits;
+  LibretroVideoUpscaleMode upscaleMode;
+  LibretroVideoFrameInterpMode frameInterpMode;
+  NSInteger frameInterpTargetHz;
+  BOOL frameInterpFlickerGuard;
+} LibretroVideoSettings;
+
+static inline float LibretroVideoClampFloat(float value, float minimum, float maximum, float fallback) {
+  if (!isfinite(value)) return fallback;
+  if (value < minimum) return minimum;
+  if (value > maximum) return maximum;
+  return value;
+}
+
+static inline LibretroVideoSettings LibretroVideoSettingsDefault(void) {
+  LibretroVideoSettings settings;
+  settings.hdrEnabled = NO;
+  settings.colorProfile = LibretroVideoColorProfileOff;
+  settings.gamma = 1.0f;
+  settings.contrast = 1.0f;
+  settings.saturation = 1.0f;
+  settings.hdrPaperWhiteNits = 200.0f;
+  settings.hdrPeakNits = 1000.0f;
+  settings.upscaleMode = LibretroVideoUpscaleModeStandard;
+  settings.frameInterpMode = LibretroVideoFrameInterpModeOff;
+  settings.frameInterpTargetHz = 120;
+  settings.frameInterpFlickerGuard = YES;
+  return settings;
+}
+
+static inline LibretroVideoSettings LibretroVideoSettingsClamp(LibretroVideoSettings s) {
+  if (s.colorProfile < LibretroVideoColorProfileOff || s.colorProfile > LibretroVideoColorProfileHandheldWarm) {
+    s.colorProfile = LibretroVideoColorProfileOff;
+  }
+  s.gamma = LibretroVideoClampFloat(s.gamma, 0.70f, 1.50f, 1.0f);
+  s.contrast = LibretroVideoClampFloat(s.contrast, 0.75f, 1.35f, 1.0f);
+  s.saturation = LibretroVideoClampFloat(s.saturation, 0.50f, 1.50f, 1.0f);
+  s.hdrPaperWhiteNits = LibretroVideoClampFloat(s.hdrPaperWhiteNits, 100.0f, 400.0f, 200.0f);
+  s.hdrPeakNits = LibretroVideoClampFloat(s.hdrPeakNits, 400.0f, 1600.0f, 1000.0f);
+  if (s.hdrPeakNits < s.hdrPaperWhiteNits) s.hdrPeakNits = s.hdrPaperWhiteNits;
+  if (s.upscaleMode < LibretroVideoUpscaleModeStandard || s.upscaleMode > LibretroVideoUpscaleModeMetalFX) {
+    s.upscaleMode = LibretroVideoUpscaleModeStandard;
+  }
+  if (s.frameInterpMode < LibretroVideoFrameInterpModeOff ||
+      s.frameInterpMode > LibretroVideoFrameInterpModeVideoToolbox) {
+    s.frameInterpMode = LibretroVideoFrameInterpModeOff;
+  }
+  s.frameInterpTargetHz = (s.frameInterpTargetHz < 100) ? 60 : 120;
+  return s;
+}
+
+static inline BOOL LibretroVideoSettingsEqual(LibretroVideoSettings a, LibretroVideoSettings b) {
+  return a.hdrEnabled == b.hdrEnabled &&
+         a.colorProfile == b.colorProfile &&
+         fabsf(a.gamma - b.gamma) < 1e-4f &&
+         fabsf(a.contrast - b.contrast) < 1e-4f &&
+         fabsf(a.saturation - b.saturation) < 1e-4f &&
+         fabsf(a.hdrPaperWhiteNits - b.hdrPaperWhiteNits) < 1e-2f &&
+         fabsf(a.hdrPeakNits - b.hdrPeakNits) < 1e-2f &&
+         a.upscaleMode == b.upscaleMode &&
+         a.frameInterpMode == b.frameInterpMode &&
+         a.frameInterpTargetHz == b.frameInterpTargetHz &&
+         a.frameInterpFlickerGuard == b.frameInterpFlickerGuard;
+}
+
+/// YES when color correction, user grading, or HDR/EDR output transfer is active
+/// (independent of 2D sharp scaling, which does not apply on top of Slang/MetalFX).
+static inline BOOL LibretroVideoNeedsColorOrHdrPass(LibretroVideoSettings s) {
+  return s.hdrEnabled ||
+         s.colorProfile != LibretroVideoColorProfileOff ||
+         fabsf(s.gamma - 1.0f) > 0.002f ||
+         fabsf(s.contrast - 1.0f) > 0.002f ||
+         fabsf(s.saturation - 1.0f) > 0.002f;
+}
+
+/// YES when the final presentation pass must run the OLED/HDR/grading/2D-sharp
+/// fragment shader instead of the plain pass-through.
+static inline BOOL LibretroVideoNeedsPostPass(LibretroVideoSettings s) {
+  return LibretroVideoNeedsColorOrHdrPass(s) ||
+         s.upscaleMode == LibretroVideoUpscaleModeSharp2D;
+}
+
+static inline NSString *LibretroVideoColorProfileIdentifier(LibretroVideoColorProfile profile) {
+  switch (profile) {
+    case LibretroVideoColorProfileGBALcd:
+      return @"gba_lcd";
+    case LibretroVideoColorProfileGBAOled:
+      return @"gba_oled";
+    case LibretroVideoColorProfileHandheldWarm:
+      return @"handheld_warm";
+    case LibretroVideoColorProfileOff:
+    default:
+      return @"off";
+  }
+}
+
+static inline LibretroVideoColorProfile LibretroVideoColorProfileFromIdentifier(nullable NSString *identifier) {
+  if (![identifier isKindOfClass:[NSString class]]) return LibretroVideoColorProfileOff;
+  if ([identifier isEqualToString:@"gba_lcd"]) return LibretroVideoColorProfileGBALcd;
+  if ([identifier isEqualToString:@"gba_oled"]) return LibretroVideoColorProfileGBAOled;
+  if ([identifier isEqualToString:@"handheld_warm"]) return LibretroVideoColorProfileHandheldWarm;
+  return LibretroVideoColorProfileOff;
+}
+
+static inline NSString *LibretroVideoUpscaleModeIdentifier(LibretroVideoUpscaleMode mode) {
+  switch (mode) {
+    case LibretroVideoUpscaleModeSharp2D:
+      return @"sharp_2d";
+    case LibretroVideoUpscaleModeMetalFX:
+      return @"metalfx";
+    case LibretroVideoUpscaleModeStandard:
+    default:
+      return @"standard";
+  }
+}
+
+static inline LibretroVideoUpscaleMode LibretroVideoUpscaleModeFromIdentifier(nullable NSString *identifier) {
+  if (![identifier isKindOfClass:[NSString class]]) return LibretroVideoUpscaleModeStandard;
+  if ([identifier isEqualToString:@"sharp_2d"]) return LibretroVideoUpscaleModeSharp2D;
+  if ([identifier isEqualToString:@"metalfx"]) return LibretroVideoUpscaleModeMetalFX;
+  return LibretroVideoUpscaleModeStandard;
+}
+
+static inline NSString *LibretroVideoFrameInterpModeIdentifier(LibretroVideoFrameInterpMode mode) {
+  switch (mode) {
+    case LibretroVideoFrameInterpModeAuto:
+      return @"auto";
+    case LibretroVideoFrameInterpModeMetalFX:
+      return @"metalfx";
+    case LibretroVideoFrameInterpModeVideoToolbox:
+      return @"videotoolbox";
+    case LibretroVideoFrameInterpModeOff:
+    default:
+      return @"off";
+  }
+}
+
+static inline LibretroVideoFrameInterpMode LibretroVideoFrameInterpModeFromIdentifier(nullable NSString *identifier) {
+  if (![identifier isKindOfClass:[NSString class]]) return LibretroVideoFrameInterpModeOff;
+  if ([identifier isEqualToString:@"auto"]) return LibretroVideoFrameInterpModeAuto;
+  if ([identifier isEqualToString:@"metalfx"]) return LibretroVideoFrameInterpModeMetalFX;
+  if ([identifier isEqualToString:@"videotoolbox"]) return LibretroVideoFrameInterpModeVideoToolbox;
+  return LibretroVideoFrameInterpModeOff;
+}
+
+NS_ASSUME_NONNULL_END

@@ -79,6 +79,12 @@ typedef NSDictionary<NSString *, NSDictionary *> * (^LibretroControlsOverridesPr
 - (instancetype)initWithInput:(LibretroInputState *)input cacheDirectory:(NSString *)cacheDirectory;
 
 @property(nonatomic, readonly) CAMetalLayer *metalLayer;
+/// YES when the render view is currently hosted on an external display (TV).
+@property(nonatomic, readonly) BOOL onExternalDisplay;
+/// Active UIScreen currently displaying the Metal render view (TV or iPhone).
+@property(nonatomic, readonly, nullable) UIScreen *activeRenderScreen;
+/// YES when opt-in 120 Hz Frame Interpolation requests ProMotion refresh cadence.
+@property(nonatomic, assign) BOOL highRefreshRatePreferred;
 /// NeoStation language of the session (LibretroSessionConfiguration
 /// .uiLocale): selects the native external-display status line
 /// (NeoExternalDisplayLabels). Set by the session before the view appears.

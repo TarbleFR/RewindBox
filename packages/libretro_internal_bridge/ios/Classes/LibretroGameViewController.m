@@ -125,6 +125,30 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   return (CAMetalLayer *)_metalView.layer;
 }
 
+- (nullable UIScreen *)activeRenderScreen {
+  if (!self.isViewLoaded) return UIScreen.mainScreen;
+  return _metalView.window.screen ?: self.view.window.screen ?: UIScreen.mainScreen;
+}
+
+- (void)setHighRefreshRatePreferred:(BOOL)highRefreshRatePreferred {
+  if (_highRefreshRatePreferred == highRefreshRatePreferred) return;
+  _highRefreshRatePreferred = highRefreshRatePreferred;
+  [self applyDisplayLinkFrameRate];
+}
+
+- (void)applyDisplayLinkFrameRate {
+  if (_displayLink == nil) return;
+  if (@available(iOS 15.0, *)) {
+    UIScreen *screen = [self activeRenderScreen];
+    const NSInteger maxFps = screen != nil ? MAX((NSInteger)60, screen.maximumFramesPerSecond) : 60;
+    if (_highRefreshRatePreferred && maxFps >= 120) {
+      _displayLink.preferredFrameRateRange = CAFrameRateRangeMake(60.0f, 120.0f, 120.0f);
+    } else {
+      _displayLink.preferredFrameRateRange = CAFrameRateRangeDefault;
+    }
+  }
+}
+
 #pragma mark - View
 
 - (void)loadView {
@@ -354,6 +378,7 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   if (_inputPollingStopped) return;
   if (_displayLink == nil) {
     _displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick)];
+    [self applyDisplayLinkFrameRate];
     [_displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
   }
   // A phone already held in portrait rotates now (LibretroOrientation).
@@ -1074,6 +1099,7 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   // The placement follows at the next layout; until then the touch screens
   // are converted again from the surface they are drawn in.
   _lastMappingSize = CGSizeZero;
+  [self applyDisplayLinkFrameRate];
   [self setNeedsSkinLayout];
 }
 

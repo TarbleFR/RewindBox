@@ -10,6 +10,7 @@ import '../../services/libretro_resolution_service.dart';
 import '../../services/logger_service.dart';
 import 'libretro_ds_metal_settings_screen.dart';
 import 'libretro_skin_manager_screen.dart';
+import 'libretro_video_metal_settings_screen.dart';
 
 /// "Resolution and picture" of a console (System Settings › Emulators and
 /// the Consoles tab, Build 455): the internal resolution each core of the
@@ -217,6 +218,21 @@ class _LibretroResolutionScreenState extends State<LibretroResolutionScreen>
                       child: Center(child: CircularProgressIndicator()),
                     ),
                   if (cores != null) ...[
+                    Card(
+                      key: const ValueKey('libretro-resolution-video-metal'),
+                      margin: const EdgeInsets.only(bottom: 12),
+                      child: ListTile(
+                        leading: Icon(Icons.display_settings_rounded, color: theme.colorScheme.primary),
+                        title: Text(_t('videoMetalPage')),
+                        subtitle: Text(_t('videoMetalCardSubtitle')),
+                        trailing: const Icon(Icons.chevron_right_rounded),
+                        onTap: () => Navigator.of(context).push<void>(
+                          MaterialPageRoute<void>(
+                            builder: (_) => LibretroVideoMetalSettingsScreen(console: widget.console),
+                          ),
+                        ),
+                      ),
+                    ),
                     if (widget.console == 'nds')
                       Card(
                         key: const ValueKey('libretro-resolution-nds-metal4'),

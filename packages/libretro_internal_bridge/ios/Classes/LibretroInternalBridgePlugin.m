@@ -8,12 +8,14 @@
 #import "LibretroJit.h"
 #import "LibretroJitArena.h"
 #import "LibretroJitBridge.h"
+#import "LibretroMetal4Runtime.h"
 #import "LibretroNetplayEngine.h"
 #import "LibretroOrientation.h"
 #import "LibretroSession.h"
 #import "LibretroSkin.h"
 #import "LibretroSkinCompatibility.h"
 #import "LibretroSkinRenderer.h"
+#import "LibretroVTFrameInterpolator.h"
 
 #include <dlfcn.h>
 #include <math.h>
@@ -110,6 +112,15 @@ static NSArray<NSString *> *LibretroRequiredUIText(void) {
     @"pspProfileStandard", @"pspProfileStandardSummary", @"pspProfileShooter", @"pspProfileShooterSummary",
     @"pspProfileFaceCamera", @"pspProfileFaceCameraSummary", @"pspProfileDpadCamera", @"pspProfileDpadCameraSummary",
     @"pspProfileShoulderCamera", @"pspProfileShoulderCameraSummary",
+    // Metal 4, OLED HDR/EDR, GBA color profile, 2D smoothing and Frame Interpolation.
+    @"videoMetalPage", @"videoMetalSummary", @"videoMetalBackend", @"videoMetal4Active", @"videoMetal3Fallback",
+    @"videoHdrSection", @"videoHdrToggle", @"videoHdrFooter", @"videoHdrPaperWhite", @"videoHdrPeakNits",
+    @"videoColorSection", @"videoColorProfileOff", @"videoColorProfileGbaLcd", @"videoColorProfileGbaOled",
+    @"videoColorProfileHandheldWarm", @"videoColorFooter", @"videoContrast", @"videoSaturation", @"videoGamma",
+    @"videoUpscaleSection", @"videoUpscaleStandard", @"videoUpscaleSharp2d", @"videoUpscaleMetalFx",
+    @"videoUpscaleFooter", @"videoFrameInterpSection", @"videoFrameInterpOff", @"videoFrameInterpAuto",
+    @"videoFrameInterpMetalFx", @"videoFrameInterpVideoToolbox", @"videoFrameInterpTargetHz", @"videoFrameInterp120Hz",
+    @"videoFrameInterp60Hz", @"videoFrameInterpFlickerGuard", @"videoFrameInterpFooter", @"videoFrameInterpUnavailable",
   ];
 }
 
@@ -383,6 +394,17 @@ static NSDictionary<NSString *, id> *Failure(NSString *code, NSString *message) 
   if ([call.method isEqualToString:@"diagnostics"]) {
     NSString *molten = [[LibretroInternalBridgePlugin frameworksDirectory]
         stringByAppendingPathComponent:@"MoltenVK.framework/MoltenVK"];
+    id<MTLDevice> metalDev = MTLCreateSystemDefaultDevice();
+    UIScreen *mainScreen = UIScreen.mainScreen;
+    NSInteger maxRefresh = mainScreen != nil ? MAX((NSInteger)60, mainScreen.maximumFramesPerSecond) : 60;
+    BOOL hdrCapable = NO;
+    if (@available(iOS 16.0, *)) {
+      hdrCapable = mainScreen != nil && mainScreen.potentialEDRHeadroom > 1.05;
+    }
+    const BOOL m4Sup = [LibretroMetal4Runtime supportsMetal4OnDevice:metalDev];
+    const BOOL mfxSup = [LibretroMetal4Runtime supportsMetalFXSpatialOnDevice:metalDev];
+    const BOOL mfxFiSup = [LibretroMetal4Runtime supportsMetalFXFrameInterpolationOnDevice:metalDev];
+    const BOOL vtFiSup = [LibretroVTFrameInterpolator isAvailable];
     result(@{
       @"availableCores" : [LibretroInternalBridgePlugin availableCores],
       @"moltenVK" : @([NSFileManager.defaultManager isReadableFileAtPath:molten]),
@@ -390,6 +412,13 @@ static NSDictionary<NSString *, id> *Failure(NSString *code, NSString *message) 
       @"debugged" : @(LibretroHostIsDebugged()),
       @"jitCapable" : @(LibretroJitUsableByCores()),
       @"jitArena" : LibretroJitArenaReport(),
+      @"metal4Supported" : @(m4Sup),
+      @"metalFXSupported" : @(mfxSup),
+      @"metalFXFrameInterpSupported" : @(mfxFiSup),
+      @"videoToolboxFrameInterpSupported" : @(vtFiSup),
+      @"hdrSupported" : @(hdrCapable),
+      @"maxRefreshRate" : @(maxRefresh),
+      @"metalDevice" : metalDev.name ?: @"",
       @"log" : self.session != nil ? self.session.recentLog : (self.lastLog ?: @[]),
     });
     return;

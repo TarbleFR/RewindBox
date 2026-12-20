@@ -12,6 +12,17 @@ NSString *const LibretroSettingShaderParameters = @"shader.parameters";
 NSString *const LibretroSettingGamepad = @"controls.gamepad";
 NSString *const LibretroSettingOpacity = @"controls.opacity";
 NSString *const LibretroSettingPressureIntensity = @"controls.pressureIntensity";
+NSString *const LibretroSettingVideoHDR = @"video.hdrEnabled";
+NSString *const LibretroSettingVideoColorProfile = @"video.colorProfile";
+NSString *const LibretroSettingVideoGamma = @"video.gamma";
+NSString *const LibretroSettingVideoContrast = @"video.contrast";
+NSString *const LibretroSettingVideoSaturation = @"video.saturation";
+NSString *const LibretroSettingVideoHdrPaperWhite = @"video.hdrPaperWhite";
+NSString *const LibretroSettingVideoHdrPeakNits = @"video.hdrPeakNits";
+NSString *const LibretroSettingVideoUpscaleMode = @"video.upscaleMode";
+NSString *const LibretroSettingVideoFrameInterp = @"video.frameInterp";
+NSString *const LibretroSettingVideoFrameInterpTargetHz = @"video.frameInterpTargetHz";
+NSString *const LibretroSettingVideoFrameInterpFlickerGuard = @"video.frameInterpFlickerGuard";
 
 static NSString *const kTouchRemapPrefix = @"controls.touch.";
 static NSString *const kLayoutPrefix = @"controls.layout.";

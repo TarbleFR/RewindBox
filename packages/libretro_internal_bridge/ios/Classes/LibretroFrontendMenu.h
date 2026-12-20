@@ -77,6 +77,16 @@ NS_ASSUME_NONNULL_BEGIN
 @optional
 @property(nonatomic, readonly, copy, nullable) NSString *gameTitle;
 @property(nonatomic, readonly, copy, nullable) NSString *contentPath;
+@property(nonatomic, readonly) BOOL metal4Active;
+@property(nonatomic, readonly) BOOL metalFXSupported;
+@property(nonatomic, readonly) BOOL metalFXSuspended;
+@property(nonatomic, readonly) BOOL hdrActive;
+@property(nonatomic, readonly) BOOL frameInterpSupported;
+@property(nonatomic, readonly) BOOL metalFXFrameInterpSupported;
+@property(nonatomic, readonly) BOOL videoToolboxFrameInterpSupported;
+@property(nonatomic, readonly, copy, nullable) NSString *frameInterpStatus;
+@property(nonatomic, readonly, copy, nullable) NSString *activeShaderIdentifier;
+@property(nonatomic, readonly) BOOL legacyMetalFXDefault;
 @end
 
 /// Builds the "Skins", "Format d'écran", "Disposition des écrans" (DS / 3DS),
@@ -102,6 +112,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// for the console unless the game has its own shader. Nil when the
 /// catalogue is unavailable or the category empty.
 - (nullable LibretroMenuPage *)shaderCategoryPage:(NSString *)category;
+/// "Metal 4 & picture" page: OLED 16-bit HDR/EDR, GBA color profile & grading,
+/// 2D sharp smoothing / MetalFX Spatial, and opt-in ProMotion Frame Interpolation.
+- (LibretroMenuPage *)videoSettingsPage;
 /// Translated name of a shader catalogue category.
 - (NSString *)textForCategory:(NSString *)category;
 

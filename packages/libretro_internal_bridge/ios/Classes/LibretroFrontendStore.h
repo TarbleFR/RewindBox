@@ -22,6 +22,17 @@ typedef NS_ENUM(NSInteger, LibretroSettingScope) {
 ///   controls.layout.<skinId>.<orientation>   NSDictionary itemId -> {dx, dy, scale}
 ///   controls.opacity                         NSNumber 0.15 ... 1.0
 ///   controls.pressureIntensity               NSString light/normal/pronounced/veryPronounced
+///   video.hdrEnabled                         NSNumber BOOL (OLED 16-bit HDR/EDR, default NO)
+///   video.colorProfile                       NSString ("off", "gba_lcd", "gba_oled", "handheld_warm")
+///   video.gamma                              NSNumber 0.70 ... 1.50 (default 1.0)
+///   video.contrast                           NSNumber 0.75 ... 1.35 (default 1.0)
+///   video.saturation                         NSNumber 0.50 ... 1.50 (default 1.0)
+///   video.hdrPaperWhite                      NSNumber 100 ... 400 nits (default 200)
+///   video.hdrPeakNits                        NSNumber 400 ... 1600 nits (default 1000)
+///   video.upscaleMode                        NSString ("standard", "sharp_2d", "metalfx")
+///   video.frameInterp                        NSString ("off", "auto", "metalfx", "videotoolbox")
+///   video.frameInterpTargetHz                NSNumber 60 or 120 (default 120)
+///   video.frameInterpFlickerGuard            NSNumber BOOL (2D flicker/cut guard, default YES)
 FOUNDATION_EXPORT NSString *const LibretroSettingSkinPortrait;
 FOUNDATION_EXPORT NSString *const LibretroSettingSkinLandscape;
 FOUNDATION_EXPORT NSString *const LibretroSettingScreenFormat;
@@ -34,6 +45,17 @@ FOUNDATION_EXPORT NSString *const LibretroSettingShaderParameters;
 FOUNDATION_EXPORT NSString *const LibretroSettingGamepad;
 FOUNDATION_EXPORT NSString *const LibretroSettingOpacity;
 FOUNDATION_EXPORT NSString *const LibretroSettingPressureIntensity;
+FOUNDATION_EXPORT NSString *const LibretroSettingVideoHDR;
+FOUNDATION_EXPORT NSString *const LibretroSettingVideoColorProfile;
+FOUNDATION_EXPORT NSString *const LibretroSettingVideoGamma;
+FOUNDATION_EXPORT NSString *const LibretroSettingVideoContrast;
+FOUNDATION_EXPORT NSString *const LibretroSettingVideoSaturation;
+FOUNDATION_EXPORT NSString *const LibretroSettingVideoHdrPaperWhite;
+FOUNDATION_EXPORT NSString *const LibretroSettingVideoHdrPeakNits;
+FOUNDATION_EXPORT NSString *const LibretroSettingVideoUpscaleMode;
+FOUNDATION_EXPORT NSString *const LibretroSettingVideoFrameInterp;
+FOUNDATION_EXPORT NSString *const LibretroSettingVideoFrameInterpTargetHz;
+FOUNDATION_EXPORT NSString *const LibretroSettingVideoFrameInterpFlickerGuard;
 FOUNDATION_EXPORT NSString *LibretroSettingTouchRemapKey(NSString *skinId);
 FOUNDATION_EXPORT NSString *LibretroSettingLayoutKey(NSString *skinId, NSString *orientation);
 

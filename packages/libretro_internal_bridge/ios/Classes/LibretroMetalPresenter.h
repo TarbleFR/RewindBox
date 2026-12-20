@@ -3,6 +3,7 @@
 #import <QuartzCore/QuartzCore.h>
 
 #import "LibretroGeometry.h"
+#import "LibretroVideoConfig.h"
 
 #include "libretro.h"
 
@@ -59,6 +60,34 @@ NS_ASSUME_NONNULL_BEGIN
 - (nullable instancetype)initWithLayer:(CAMetalLayer *)layer;
 
 @property(nonatomic, readonly) id<MTLDevice> device;
+/// YES when the Metal 4 command path (iOS 26+ / MTLGPUFamilyMetal4) is active;
+/// NO on Metal 3 fallback (iOS 18-25, Simulator, or after fault recovery).
+@property(atomic, readonly) BOOL metal4Active;
+/// Thread-safe video presentation settings (OLED HDR/EDR, GBA color profile,
+/// color grading, 2D sharp scaling / MetalFX, opt-in Frame Interpolation).
+@property(atomic, assign) LibretroVideoSettings videoSettings;
+/// YES when the layer is currently configured for 16-bit RGBA16Float EDR.
+@property(atomic, readonly) BOOL hdrActive;
+/// Latest observed current EDR headroom of the active display (>= 1.0).
+@property(atomic, readonly) float currentEDRHeadroom;
+/// Main thread: updates active display EDR headroom and refresh capability
+/// (called on launch, screen move to/from external TV, and brightness changes).
+- (void)updateDisplayPotentialEDRHeadroom:(float)potentialHeadroom
+                       currentEDRHeadroom:(float)currentHeadroom
+                           maxRefreshRate:(NSInteger)maxRefreshRate
+                        onExternalDisplay:(BOOL)onExternalDisplay;
+/// YES when either MetalFX Frame Interpolation or VideoToolbox Low-Latency FI
+/// is available at runtime (iOS 26+).
+@property(nonatomic, readonly) BOOL frameInterpSupported;
+@property(nonatomic, readonly) BOOL metalFXFrameInterpSupported;
+@property(nonatomic, readonly) BOOL videoToolboxFrameInterpSupported;
+/// Any thread: bypasses Frame Interpolation during fast-forward or netplay.
+@property(atomic, assign) BOOL frameInterpBypassed;
+/// YES when the last presented frame emitted an interpolated midpoint frame.
+@property(atomic, readonly) BOOL frameInterpActive;
+/// Diagnostic status of the last frame's interpolation path ("off",
+/// "active:metalfx_ios26", "active:videotoolbox_ios26", "bypass:thermal", ...).
+@property(atomic, copy, readonly) NSString *frameInterpStatus;
 /// Linear (YES) or nearest (NO) sampling when no preset is active; a preset
 /// uses its own filter.
 @property(atomic, assign) BOOL smooth;
