@@ -571,7 +571,10 @@ void MetalPresenter::ReleaseFrameInterpolator() {
     fiHasPrev_ = false;
     fiResetNext_ = true;
     fiDupsSinceUnique_ = 0;
-    fiGpuEmaMs_ = 0.0;
+    fiGpuLoadEma_ = 0.0;
+    fiNextDrawEmaMs_ = 0.0;
+    std::strncpy(fiLastUniqueStatus_, "off", sizeof(fiLastUniqueStatus_) - 1);
+    fiLastUniqueStatus_[sizeof(fiLastUniqueStatus_) - 1] = '\0';
     fiOverBudgetStreak_ = 0;
     fiBudgetCooldown_ = 0;
     fiBudgetBypassed_ = false;
@@ -689,10 +692,12 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
                                          bool hasExternalDisplay,
                                          uint32_t dupsBeforeUnique,
                                          PresentStats& stats,
-                                         double& outFiDtSec) {
+                                         double& outFiDtSec,
+                                         uint32_t& outFrameStep) {
     stats.fiActive = false;
     stats.emittedInterpolatedFrame = false;
     outFiDtSec = 0.0;
+    outFrameStep = 1u;
 
     if (cfg_.frame_interp_mode == NEO_PS1_FI_OFF) {
         if (mfxInterpolator_ || fiMidTex_) {
@@ -739,7 +744,12 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
         return false;
     }
     if (input.isDuplicateFrame) {
-        std::strncpy(stats.fiStatus, "bypass:duplicate", sizeof(stats.fiStatus) - 1);
+        if (fiDupsSinceUnique_ < 10u && fiLastUniqueStatus_[0] != '\0') {
+            std::strncpy(stats.fiStatus, fiLastUniqueStatus_, sizeof(stats.fiStatus) - 1);
+            stats.fiActive = (std::strncmp(fiLastUniqueStatus_, "active:", 7) == 0);
+        } else {
+            std::strncpy(stats.fiStatus, "bypass:duplicate", sizeof(stats.fiStatus) - 1);
+        }
         return false;
     }
     if (input.is24bppFmv) {
@@ -765,18 +775,33 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
         return false;
     }
 
-    // Anchor optical-flow deltaTime & GPU budget strictly to nominal PS1 frame period
-    // (never to stalled wall-clock intervals, eliminating positive-feedback pacing spirals).
-    const double nomDt = input.isPal ? (1.0 / 49.76) : (1.0 / 59.826);
-    const double fiDt = (cfg_.frame_interp_target_hz < 100 && dupsBeforeUnique >= 1u) ? (nomDt * 2.0) : nomDt;
-    const double nativePeriodMs = std::clamp(fiDt * 1000.0, 16.0, 40.0);
+    // Resuming from a static screen / pause (>100-120 ms without a unique frame):
+    // reset temporal history so optical flow never interpolates across a menu/pause jump.
+    if (dupsBeforeUnique >= 6u) {
+        fiHasPrev_ = false;
+        fiResetNext_ = true;
+    }
 
-    // Smoothed EMA + hysteresis GPU budget guard (prevents 2-frame flapping between active/bypass/warming_up)
+    // Anchor optical-flow deltaTime & pacing to the true unique-frame cadence (1x for 50/60 FPS,
+    // 2x for 25/30 FPS, 3x for 16/20 FPS) at BOTH 60 Hz and 120 Hz, while keeping GPU budget
+    // normalized by cycle duration and guarded against CAMetalLayer drawable starvation.
+    const uint32_t frameStep = (dupsBeforeUnique >= 1u && dupsBeforeUnique < 6u)
+        ? std::min(dupsBeforeUnique + 1u, 3u)
+        : 1u;
+    const double nomDt = input.isPal ? (1.0 / 49.76) : (1.0 / 59.826);
+    const double fiDt = nomDt * double(frameStep);
+    const double nomPeriodMs = nomDt * 1000.0;
+    const double ndEnterMs = nomPeriodMs * 0.65;
+    const double ndExitMs = nomPeriodMs * 0.35;
+
+    // Smoothed EMA + hysteresis GPU budget & swapchain-starvation guard
+    const bool overBudgetNow = (fiGpuLoadEma_ > 0.92) || (fiNextDrawEmaMs_ > ndEnterMs);
+    const bool underBudgetNow = (fiGpuLoadEma_ < 0.825) && (fiNextDrawEmaMs_ < ndExitMs);
     if (fiBudgetBypassed_) {
         if (fiBudgetCooldown_ > 0u) {
             fiBudgetCooldown_--;
         }
-        if (fiBudgetCooldown_ == 0u && fiGpuEmaMs_ < (nativePeriodMs - 3.5)) {
+        if (fiBudgetCooldown_ == 0u && underBudgetNow) {
             fiBudgetBypassed_ = false;
             fiOverBudgetStreak_ = 0u;
         } else {
@@ -785,7 +810,7 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
             std::strncpy(stats.fiStatus, "bypass:gpu_budget", sizeof(stats.fiStatus) - 1);
             return false;
         }
-    } else if (fiGpuEmaMs_ > (nativePeriodMs - 1.5)) {
+    } else if (overBudgetNow) {
         if (++fiOverBudgetStreak_ >= 6u) {
             fiBudgetBypassed_ = true;
             fiBudgetCooldown_ = 30u;
@@ -800,11 +825,14 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
     }
 
     outFiDtSec = fiDt;
+    outFrameStep = frameStep;
     return true;
 }
 
 void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> curTex,
                                               double fiDtSec,
+                                              uint32_t frameStep,
+                                              bool isPal,
                                               PresentStats& stats,
                                               double& outMinDurationSec) {
     stats.fiActive = false;
@@ -874,10 +902,23 @@ void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> curTex,
         return;
     }
 
-    // Relative VSYNC pacing (immune to encode/GPU jitter):
-    // - 120 Hz ProMotion (8.33 ms refresh): 5.0 ms lands Drawable 2 on exact VSYNC k+1
-    // - 60 Hz (16.67 ms refresh, 25/30 -> 50/60 FPS): 10.0 ms lands Drawable 2 on exact VSYNC k+1
-    outMinDurationSec = (cfg_.frame_interp_target_hz >= 100) ? 0.005 : 0.010;
+    // Relative VSYNC pacing matched to actual unique-frame cadence (immune to encode/GPU jitter):
+    // - 120 Hz ProMotion (8.33 ms refresh):
+    //     * 50/60 FPS (frameStep=1): 5.0 ms  -> 1 VSYNC (8.33 ms) for 100/120 FPS
+    //     * 25/30 FPS (frameStep=2): 14/12 ms -> 2 VSYNCs (16.67 ms) eliminating 1:4 judder & 3-drawable starvation
+    //     * 16/20 FPS (frameStep>=3): 20.0 ms -> 3 VSYNCs (25.0 ms)
+    // - 60 Hz (16.67 ms refresh, 25/30 -> 50/60 FPS): 10.0 ms -> 1 VSYNC (16.67 ms)
+    if (cfg_.frame_interp_target_hz >= 100) {
+        if (frameStep >= 3u) {
+            outMinDurationSec = 0.020;
+        } else if (frameStep == 2u) {
+            outMinDurationSec = isPal ? 0.014 : 0.012;
+        } else {
+            outMinDurationSec = 0.005;
+        }
+    } else {
+        outMinDurationSec = 0.010;
+    }
     stats.fiActive = true;
     stats.emittedInterpolatedFrame = true;
     std::strncpy(stats.fiStatus, "active:metalfx_ios26", sizeof(stats.fiStatus) - 1);
@@ -955,7 +996,11 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         fiBudgetBypassed_ = false;
         fiOverBudgetStreak_ = 0u;
         fiBudgetCooldown_ = 0u;
-        fiGpuEmaMs_ = 0.0;
+        fiGpuLoadEma_ = 0.0;
+        fiNextDrawEmaMs_ = 0.0;
+        std::strncpy(fiLastUniqueStatus_, (cfg_.frame_interp_mode == NEO_PS1_FI_OFF) ? "off" : "warming_up",
+                     sizeof(fiLastUniqueStatus_) - 1);
+        fiLastUniqueStatus_[sizeof(fiLastUniqueStatus_) - 1] = '\0';
         fiResetNext_ = true;
     }
 
@@ -963,16 +1008,17 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         fiHasPrev_ = false;
         fiResetNext_ = true;
         fiDupsSinceUnique_ = 0u;
+        const char* blankStatus = (cfg_.frame_interp_mode == NEO_PS1_FI_OFF) ? "off" : "bypass:duplicate";
+        std::strncpy(fiLastUniqueStatus_, blankStatus, sizeof(fiLastUniqueStatus_) - 1);
+        fiLastUniqueStatus_[sizeof(fiLastUniqueStatus_) - 1] = '\0';
         if (input.isDuplicateFrame && input.allowDuplicateSkip && lastPresentedBlank_ &&
             lastDrawW_ == drawW && lastDrawH_ == drawH && lastPresentedConfigGen_ == curConfigGen &&
             consecutiveDupSkips_ < 9u) {
             consecutiveDupSkips_++;
-            std::strncpy(outStats.fiStatus, (cfg_.frame_interp_mode == NEO_PS1_FI_OFF) ? "off" : "bypass:duplicate",
-                         sizeof(outStats.fiStatus) - 1);
+            std::strncpy(outStats.fiStatus, blankStatus, sizeof(outStats.fiStatus) - 1);
             return;
         }
-        std::strncpy(outStats.fiStatus, (cfg_.frame_interp_mode == NEO_PS1_FI_OFF) ? "off" : "bypass:duplicate",
-                     sizeof(outStats.fiStatus) - 1);
+        std::strncpy(outStats.fiStatus, blankStatus, sizeof(outStats.fiStatus) - 1);
         auto clearLayer = [&](CAMetalLayer* layer, bool countPrimary) {
             if (!layer) return;
             id<CAMetalDrawable> drawable = acquireDrawable(layer);
@@ -996,7 +1042,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         return;
     }
 
-    // Track consecutive duplicate frames BEFORE the unchanged-frame skip so 60 Hz FI
+    // Track consecutive duplicate frames BEFORE the unchanged-frame skip so 60/120 Hz FI
     // accurately detects true 25/30 FPS PS1 games inside a 50/60 Hz container.
     uint32_t dupsBeforeUnique = 0u;
     if (input.isDuplicateFrame) {
@@ -1004,9 +1050,19 @@ void MetalPresenter::Present(const PresentFrameInput& input,
     } else {
         dupsBeforeUnique = fiDupsSinceUnique_;
         fiDupsSinceUnique_ = 0u;
+        const uint32_t effStep = (dupsBeforeUnique >= 1u && dupsBeforeUnique < 6u)
+            ? std::min(dupsBeforeUnique + 1u, 3u)
+            : 1u;
+        const double nomDt = input.isPal ? (1.0 / 49.76) : (1.0 / 59.826);
+        const double cycleBudgetMs = nomDt * double(effStep) * 1000.0;
         if (lastGpuMs > 0.0 && std::isfinite(lastGpuMs)) {
-            const double clampedGpu = std::clamp(lastGpuMs, 0.5, 60.0);
-            fiGpuEmaMs_ = (fiGpuEmaMs_ <= 0.0) ? clampedGpu : (fiGpuEmaMs_ * 0.80 + clampedGpu * 0.20);
+            const double unpresGpu = (effStep > 1u &&
+                                      input.lastUnpresentedGpuMs > 0.0 &&
+                                      std::isfinite(input.lastUnpresentedGpuMs))
+                ? (input.lastUnpresentedGpuMs * double(effStep - 1u))
+                : 0.0;
+            const double loadRatio = std::clamp((lastGpuMs + unpresGpu) / cycleBudgetMs, 0.02, 4.0);
+            fiGpuLoadEma_ = (fiGpuLoadEma_ <= 0.0) ? loadRatio : (fiGpuLoadEma_ * 0.80 + loadRatio * 0.20);
         }
     }
 
@@ -1021,13 +1077,22 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         std::memcmp(lastInputActiveSubRect_, input.activeDisplaySubRect, sizeof(lastInputActiveSubRect_)) == 0 &&
         consecutiveDupSkips_ < 9u) {
         consecutiveDupSkips_++;
-        std::strncpy(outStats.fiStatus, (cfg_.frame_interp_mode == NEO_PS1_FI_OFF) ? "off" : "bypass:duplicate",
-                     sizeof(outStats.fiStatus) - 1);
+        if (cfg_.frame_interp_mode == NEO_PS1_FI_OFF) {
+            std::strncpy(outStats.fiStatus, "off", sizeof(outStats.fiStatus) - 1);
+        } else if (fiDupsSinceUnique_ < 10u && fiLastUniqueStatus_[0] != '\0') {
+            std::strncpy(outStats.fiStatus, fiLastUniqueStatus_, sizeof(outStats.fiStatus) - 1);
+            outStats.fiActive = (std::strncmp(fiLastUniqueStatus_, "active:", 7) == 0);
+        } else {
+            std::strncpy(outStats.fiStatus, "bypass:duplicate", sizeof(outStats.fiStatus) - 1);
+            std::strncpy(fiLastUniqueStatus_, "bypass:duplicate", sizeof(fiLastUniqueStatus_) - 1);
+            fiLastUniqueStatus_[sizeof(fiLastUniqueStatus_) - 1] = '\0';
+        }
         return;
     }
 
     double fiDtSec = 0.0;
-    const bool willAttemptFi = EvaluateFiPreGuards(input, extL != nil, dupsBeforeUnique, outStats, fiDtSec);
+    uint32_t fiFrameStep = 1u;
+    const bool willAttemptFi = EvaluateFiPreGuards(input, extL != nil, dupsBeforeUnique, outStats, fiDtSec, fiFrameStep);
 
     uint32_t targetVpW = std::min(drawW, 3840u);
     uint32_t targetVpH = std::min(drawH, 2160u);
@@ -1346,7 +1411,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
 
         // Pass F: Opt-in iOS 26 MetalFX Frame Interpolation (optical flow + half-res synthesis)
         if (willAttemptFi) {
-            TryEmitInterpolatedFrame(cur, fiDtSec, outStats, fiMinDurationSec);
+            TryEmitInterpolatedFrame(cur, fiDtSec, fiFrameStep, input.isPal, outStats, fiMinDurationSec);
         }
     }
 
@@ -1559,6 +1624,21 @@ void MetalPresenter::Present(const PresentFrameInput& input,
     presentToLayer(mainL, true);
     if (extL) {
         presentToLayer(extL, false);
+    }
+
+    if (!input.isDuplicateFrame) {
+        if (outStats.fiStatus[0] != '\0') {
+            std::strncpy(fiLastUniqueStatus_, outStats.fiStatus, sizeof(fiLastUniqueStatus_) - 1);
+            fiLastUniqueStatus_[sizeof(fiLastUniqueStatus_) - 1] = '\0';
+        }
+        if (outStats.presentedCount > 0u) {
+            const double ndMs = std::clamp(double(nextDrawTotalNs) * 1e-6, 0.0, 60.0);
+            fiNextDrawEmaMs_ = (fiNextDrawEmaMs_ <= 0.0) ? ndMs : (fiNextDrawEmaMs_ * 0.75 + ndMs * 0.25);
+        }
+    } else if (fiDupsSinceUnique_ >= 10u) {
+        const char* dupStatus = (cfg_.frame_interp_mode == NEO_PS1_FI_OFF) ? "off" : "bypass:duplicate";
+        std::strncpy(fiLastUniqueStatus_, dupStatus, sizeof(fiLastUniqueStatus_) - 1);
+        fiLastUniqueStatus_[sizeof(fiLastUniqueStatus_) - 1] = '\0';
     }
 }
 

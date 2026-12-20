@@ -629,6 +629,8 @@ struct MetalRHIState {
     // Real GPU timing & LiveDebug metrics window
     std::mutex metricsMutex;
     std::atomic<double> lastGpuMs{0.0};
+    std::atomic<double> lastPresentedGpuMs{0.0};
+    std::atomic<double> lastUnpresentedGpuMs{0.0};
     double lastGpuWaitMs = 0.0;
     double lastCpuMs = 0.0;
     double hostTargetFps = 59.94;
@@ -4758,6 +4760,8 @@ bool rhi_metal_open(bool is_pal) {
         gMtl.lastCpuMs = 0.0;
         gMtl.lastGpuWaitMs = 0.0;
         gMtl.lastGpuMs.store(0.0, std::memory_order_relaxed);
+        gMtl.lastPresentedGpuMs.store(0.0, std::memory_order_relaxed);
+        gMtl.lastUnpresentedGpuMs.store(0.0, std::memory_order_relaxed);
         gMtl.latestMetrics = NeoBeetleMetalMetrics{};
         gMtl.winNextDrawNs = 0;
         gMtl.winNextDrawMaxMs = 0.0;
@@ -4906,6 +4910,8 @@ void rhi_metal_close(void) {
     {
         std::lock_guard<std::mutex> lock(gMtl.metricsMutex);
         gMtl.lastGpuMs.store(0.0, std::memory_order_relaxed);
+        gMtl.lastPresentedGpuMs.store(0.0, std::memory_order_relaxed);
+        gMtl.lastUnpresentedGpuMs.store(0.0, std::memory_order_relaxed);
         gMtl.lastCpuMs = 0.0;
         gMtl.lastGpuWaitMs = 0.0;
         gMtl.ftCursor = 0;
@@ -6054,8 +6060,13 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
 
     BeetleMetal::PresentStats pStats{};
     const uint64_t presT0 = NowUptimeNs();
+    const double presGpuMs = gMtl.lastPresentedGpuMs.load(std::memory_order_relaxed);
+    pIn.lastUnpresentedGpuMs = gMtl.lastUnpresentedGpuMs.load(std::memory_order_relaxed);
     if (gMtl.presenter) {
-        gMtl.presenter->Present(pIn, gMtl.lastGpuMs.load(std::memory_order_relaxed), pStats);
+        gMtl.presenter->Present(
+            pIn,
+            (presGpuMs > 0.0) ? presGpuMs : gMtl.lastGpuMs.load(std::memory_order_relaxed),
+            pStats);
     }
     const uint64_t presTotalNs = NowUptimeNs() - presT0;
 
@@ -6102,8 +6113,13 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
     const bool releaseSlot = gMtl.frameSlotAcquired;
     gMtl.frameSlotAcquired = false;
     const double midGpuMs = gMtl.frameMidGpuMs;
+    std::atomic<double>* splitGpuPtr =
+        (pStats.presentedCount > 0u) ? &gMtl.lastPresentedGpuMs : &gMtl.lastUnpresentedGpuMs;
     const bool submitted = gMtl.rt.CommitFrameAsync(
-        gMtl.slotSem[commitSlot], releaseSlot, midGpuMs, &gMtl.lastGpuMs);
+        gMtl.slotSem[commitSlot], releaseSlot, midGpuMs, &gMtl.lastGpuMs, splitGpuPtr);
+    if (pStats.presentedCount == 0u && !submitted) {
+        gMtl.lastUnpresentedGpuMs.store(0.0, std::memory_order_relaxed);
+    }
     if (submitted) {
         gMtl.ringIndex = (commitSlot + 1u) % kMaxInFlight;
     }
@@ -6281,11 +6297,16 @@ void rhi_metal_host_present_software_frame(const void* fb, unsigned width, unsig
     pIn.frameIndex = (uint32_t)(++gMtl.frameCounter);
 
     BeetleMetal::PresentStats pStats{};
-    gMtl.presenter->Present(pIn, gMtl.lastGpuMs.load(std::memory_order_relaxed), pStats);
+    const double swPresGpuMs = gMtl.lastPresentedGpuMs.load(std::memory_order_relaxed);
+    gMtl.presenter->Present(
+        pIn,
+        (swPresGpuMs > 0.0) ? swPresGpuMs : gMtl.lastGpuMs.load(std::memory_order_relaxed),
+        pStats);
     const bool releaseSwSlot = gMtl.frameSlotAcquired;
     gMtl.frameSlotAcquired = false;
+    gMtl.lastUnpresentedGpuMs.store(0.0, std::memory_order_relaxed);
     const bool submitted = gMtl.rt.CommitFrameAsync(
-        gMtl.slotSem[swSlot], releaseSwSlot, 0.0, &gMtl.lastGpuMs);
+        gMtl.slotSem[swSlot], releaseSwSlot, 0.0, &gMtl.lastGpuMs, &gMtl.lastPresentedGpuMs);
     if (submitted) {
         gMtl.ringIndex = (swSlot + 1u) % kMaxInFlight;
     }

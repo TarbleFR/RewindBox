@@ -36,6 +36,7 @@ struct PresentFrameInput {
     bool blankDisplay = false;
     bool directAdaptiveSmoothing = false;
     uint32_t frameIndex = 0;
+    double lastUnpresentedGpuMs = 0.0;
 };
 
 struct PresentStats {
@@ -94,9 +95,12 @@ private:
                              bool hasExternalDisplay,
                              uint32_t dupsBeforeUnique,
                              PresentStats& stats,
-                             double& outFiDtSec);
+                             double& outFiDtSec,
+                             uint32_t& outFrameStep);
     void TryEmitInterpolatedFrame(id<MTLTexture> curTex,
                                   double fiDtSec,
+                                  uint32_t frameStep,
+                                  bool isPal,
                                   PresentStats& stats,
                                   double& outMinDurationSec);
 
@@ -196,7 +200,9 @@ private:
     bool fiHasPrev_ = false;
     bool fiResetNext_ = true;
     uint32_t fiDupsSinceUnique_ = 0;
-    double fiGpuEmaMs_ = 0.0;
+    double fiGpuLoadEma_ = 0.0;
+    double fiNextDrawEmaMs_ = 0.0;
+    char fiLastUniqueStatus_[64] = "off";
     uint32_t fiOverBudgetStreak_ = 0;
     uint32_t fiBudgetCooldown_ = 0;
     bool fiBudgetBypassed_ = false;

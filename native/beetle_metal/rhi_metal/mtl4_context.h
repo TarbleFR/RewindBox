@@ -289,6 +289,7 @@ public:
                 st.sem = nil;
                 st.releaseSem = false;
                 st.lastGpuMsOut = nullptr;
+                st.extraGpuMsOut = nullptr;
                 st.midGpuMs = 0.0;
                 st.offscreenGpuMs = 0.0;
                 st.presentGpuMs = 0.0;
@@ -771,7 +772,8 @@ public:
     bool CommitFrameAsync(dispatch_semaphore_t slotSem,
                           bool releaseSlot,
                           double midGpuMs,
-                          std::atomic<double>* lastGpuMsOut) {
+                          std::atomic<double>* lastGpuMsOut,
+                          std::atomic<double>* extraGpuMsOut = nullptr) {
         if (useMetal4_) {
 #if BEETLE_HAVE_MTL4_SDK
             if (@available(iOS 26.0, *)) {
@@ -806,6 +808,7 @@ public:
                         st.hadGpuWork = true;
                     }
                     st.lastGpuMsOut = lastGpuMsOut;
+                    st.extraGpuMsOut = extraGpuMsOut;
                     st.tsSnap = tsSnap;
                     st.hasTsSnap = true;
                     st.tsHeap = tsHeap_;
@@ -983,8 +986,13 @@ public:
             if (doneCb.GPUEndTime > doneCb.GPUStartTime) {
                 totalGpu += (doneCb.GPUEndTime - doneCb.GPUStartTime) * 1000.0;
             }
-            if (totalGpu > 0.0 && lastGpuMsOut) {
-                lastGpuMsOut->store(totalGpu, std::memory_order_relaxed);
+            if (totalGpu > 0.0) {
+                if (lastGpuMsOut) {
+                    lastGpuMsOut->store(totalGpu, std::memory_order_relaxed);
+                }
+                if (extraGpuMsOut) {
+                    extraGpuMsOut->store(totalGpu, std::memory_order_relaxed);
+                }
             }
             if (releaseSlot && slotSem) {
                 dispatch_semaphore_signal(slotSem);
@@ -2220,6 +2228,7 @@ private:
         double offStart = 0.0, offEnd = 0.0;
         double presStart = 0.0, presEnd = 0.0;
         std::atomic<double>* lastGpuMsOut = nullptr;
+        std::atomic<double>* extraGpuMsOut = nullptr;
         bool hasTsSnap = false;
         GpuPassCommitSnapshot tsSnap{};
         id capturedTsHeap = nil;
@@ -2244,6 +2253,8 @@ private:
             presEnd = st.presEndSec;
             lastGpuMsOut = st.lastGpuMsOut;
             st.lastGpuMsOut = nullptr;
+            extraGpuMsOut = st.extraGpuMsOut;
+            st.extraGpuMsOut = nullptr;
             hasTsSnap = st.hasTsSnap;
             if (hasTsSnap) {
                 tsSnap = st.tsSnap;
@@ -2268,8 +2279,13 @@ private:
                 }
             }
             const double totalGpu = offMs + marginalPresMs + midGpuMs;
-            if (totalGpu > 0.0 && lastGpuMsOut) {
-                lastGpuMsOut->store(totalGpu, std::memory_order_relaxed);
+            if (totalGpu > 0.0) {
+                if (lastGpuMsOut) {
+                    lastGpuMsOut->store(totalGpu, std::memory_order_relaxed);
+                }
+                if (extraGpuMsOut) {
+                    extraGpuMsOut->store(totalGpu, std::memory_order_relaxed);
+                }
             }
 
             double stageMs[(size_t)GpuPassStage::Count] = {};
@@ -2640,6 +2656,7 @@ private:
         dispatch_semaphore_t sem = nil;
         bool releaseSem = false;
         std::atomic<double>* lastGpuMsOut = nullptr;
+        std::atomic<double>* extraGpuMsOut = nullptr;
         double midGpuMs = 0.0;
         double offscreenGpuMs = 0.0;
         double presentGpuMs = 0.0;
