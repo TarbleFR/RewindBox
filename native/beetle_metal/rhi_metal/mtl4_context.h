@@ -70,6 +70,10 @@ struct GpuPassWindowSnapshot {
     uint32_t overflowFrames = 0;
     bool timestampAvailable = false;
     double totalGpuMs = 0.0;
+    double offscreenGpuMs = 0.0;
+    double presentCbGpuMs = 0.0;
+    double drawableWaitGapMs = 0.0;
+    double spanWallMs = 0.0;
     double stageMs[(size_t)GpuPassStage::Count] = {};
 };
 
@@ -268,6 +272,8 @@ public:
         uniformCursor_ = 0;
         pendingDrawableCount_ = 0;
         frameUsingCont_ = false;
+        frameUsingPresent_ = false;
+        frameHadAsyncCommit_ = false;
         needConsumerBarrier_ = false;
         slotTsCursor_[activeSlot_] = 0;
         slotSpanCount_[activeSlot_] = 0;
@@ -275,12 +281,41 @@ public:
         std::memset(slotSyncStageMs_[activeSlot_], 0, sizeof(slotSyncStageMs_[activeSlot_]));
         activeGpuSpanOpen_ = false;
 #if BEETLE_HAVE_MTL4_SDK
-        if (useMetal4_ && tsHeap_) {
-            if (@available(iOS 26.0, *)) {
-                [(id<MTL4CounterHeap>)tsHeap_ invalidateCounterRange:
-                    NSMakeRange(NSUInteger(activeSlot_) * kMaxTsEntriesPerSlot, kMaxTsEntriesPerSlot)];
+        if (useMetal4_) {
+            auto& st = slotFlight_[activeSlot_];
+            {
+                std::lock_guard<std::mutex> lk(st.cbMutex);
+                st.sem = nil;
+                st.releaseSem = false;
+                st.lastGpuMsOut = nullptr;
+                st.midGpuMs = 0.0;
+                st.offscreenGpuMs = 0.0;
+                st.presentGpuMs = 0.0;
+                st.offStartSec = 0.0;
+                st.offEndSec = 0.0;
+                st.presStartSec = 0.0;
+                st.presEndSec = 0.0;
+                st.hasOffTiming = false;
+                st.hasPresTiming = false;
+                st.hadError = false;
+                st.hadGpuWork = false;
+                st.hasTsSnap = false;
+                st.tsHeap = nil;
+                st.tsFreq = 0;
             }
+            st.pending.store(1u, std::memory_order_release);
+            slotFlightActive_ = true;
+            if (tsHeap_) {
+                if (@available(iOS 26.0, *)) {
+                    [(id<MTL4CounterHeap>)tsHeap_ invalidateCounterRange:
+                        NSMakeRange(NSUInteger(activeSlot_) * kMaxTsEntriesPerSlot, kMaxTsEntriesPerSlot)];
+                }
+            }
+        } else {
+            slotFlightActive_ = false;
         }
+#else
+        slotFlightActive_ = false;
 #endif
     }
 
@@ -370,9 +405,11 @@ public:
 #if BEETLE_HAVE_MTL4_SDK
             if (@available(iOS 26.0, *)) {
                 id<MTL4CommandAllocator> alloc = (id<MTL4CommandAllocator>)(
-                    frameUsingCont_ ? slotContAlloc_[activeSlot_] : slotAlloc_[activeSlot_]);
+                    frameUsingPresent_ ? presentAlloc_[activeSlot_]
+                                       : (frameUsingCont_ ? slotContAlloc_[activeSlot_] : slotAlloc_[activeSlot_]));
                 id<MTL4CommandBuffer> cb = (id<MTL4CommandBuffer>)(
-                    frameUsingCont_ ? slotContCb_[activeSlot_] : slotCb_[activeSlot_]);
+                    frameUsingPresent_ ? presentCb_[activeSlot_]
+                                       : (frameUsingCont_ ? slotContCb_[activeSlot_] : slotCb_[activeSlot_]));
                 if (!alloc || !cb) return false;
                 [alloc reset];
                 [cb beginCommandBufferWithAllocator:alloc];
@@ -388,6 +425,82 @@ public:
         activeCb3_.label = @"BeetleMetalFrame";
         frameCmdOpen_ = (activeCb3_ != nil);
         return frameCmdOpen_;
+    }
+
+    // Metal 4 split-CB flush: submit all offscreen work (VRAM + raster + scanout/pre-resolve +
+    // MetalFX/post + SMAA + Bloom + FI) to q4_ WITHOUT waitForDrawable: BEFORE [CAMetalLayer nextDrawable]
+    // so the GPU executes offscreen passes immediately while the CPU waits for display scanout,
+    // and only the lightweight Present pass runs behind waitForDrawable: in presentCb_[s].
+    void FlushOffscreenBeforePresent() {
+        if (!useMetal4_ || frameUsingPresent_) return;
+        frameUsingPresent_ = true;
+        if (!frameCmdOpen_) return;
+#if BEETLE_HAVE_MTL4_SDK
+        if (@available(iOS 26.0, *)) {
+            const uint32_t s = activeSlot_;
+            id<MTL4CommandBuffer> cb = (id<MTL4CommandBuffer>)activeCb4_;
+            activeCb4_ = nil;
+            frameCmdOpen_ = false;
+            needConsumerBarrier_ = true;
+            frameHadAsyncCommit_ = true;
+            [cb endCommandBuffer];
+
+            if (slotFlightActive_) {
+                auto& st = slotFlight_[s];
+                {
+                    std::lock_guard<std::mutex> lk(st.cbMutex);
+                    st.hadGpuWork = true;
+                }
+                st.pending.fetch_add(1u, std::memory_order_acq_rel);
+            }
+            const bool trackFlight = slotFlightActive_;
+            NSArray* retireBatch = TakePendingRetireBatch();
+            MTL4CommitOptions* opts = [MTL4CommitOptions new];
+            [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
+                NSError* fbErr = fb.error;
+                if (trackFlight) {
+                    auto& st = slotFlight_[s];
+                    std::lock_guard<std::mutex> lk(st.cbMutex);
+                    if (fbErr) {
+                        st.hadError = true;
+                        NoteMetal4FeedbackError("offscreen", fbErr);
+                    } else {
+                        consecutiveCommitErrors_.store(0u, std::memory_order_relaxed);
+                        const double t0 = fb.GPUStartTime;
+                        const double t1 = fb.GPUEndTime;
+                        if (t1 > t0) {
+                            st.offscreenGpuMs += (t1 - t0) * 1000.0;
+                            if (!st.hasOffTiming) {
+                                st.offStartSec = t0;
+                                st.offEndSec = t1;
+                                st.hasOffTiming = true;
+                            } else {
+                                if (t0 < st.offStartSec) st.offStartSec = t0;
+                                if (t1 > st.offEndSec) st.offEndSec = t1;
+                            }
+                        }
+                    }
+                } else if (fbErr) {
+                    NoteMetal4FeedbackError("offscreen", fbErr);
+                } else {
+                    consecutiveCommitErrors_.store(0u, std::memory_order_relaxed);
+                }
+                if (retireBatch.count > 0) {
+                    RemoveRetiredAllocations(retireBatch);
+                }
+                if (trackFlight) {
+                    ReleaseSlotFlightRef(s);
+                }
+            }];
+
+            {
+                std::lock_guard<std::mutex> lk(commitMutex_);
+                CommitResidencyIfDirtyLocked();
+                id<MTL4CommandBuffer> cbs[1] = { cb };
+                [(id<MTL4CommandQueue>)q4_ commit:cbs count:1 options:opts];
+            }
+        }
+#endif
     }
 
     void QueuePendingDrawable(id<CAMetalDrawable> drawable, double presentAtTime = 0.0) {
@@ -419,6 +532,7 @@ public:
                 activeCb4_ = nil;
                 frameCmdOpen_ = false;
                 frameUsingCont_ = false;
+                frameUsingPresent_ = false;
                 needConsumerBarrier_ = false;
                 [cb endCommandBuffer];
 
@@ -471,139 +585,188 @@ public:
     }
 
     // Commit current frame command buffer asynchronously & present any queued drawables.
-    // Returns true iff a GPU command buffer was submitted (and will signal slotSem on completion).
+    // Returns true iff any GPU command buffer was submitted for this slot (slotSem will be signaled
+    // once all CBs for the slot finish).
     bool CommitFrameAsync(dispatch_semaphore_t slotSem,
                           bool releaseSlot,
                           double midGpuMs,
                           std::atomic<double>* lastGpuMsOut) {
-        if (!frameCmdOpen_) {
+        if (useMetal4_) {
+#if BEETLE_HAVE_MTL4_SDK
+            if (@available(iOS 26.0, *)) {
+                const uint32_t s = activeSlot_;
+                const bool wasPresentCb = frameUsingPresent_;
+                const bool hasOpenCb = frameCmdOpen_ && (activeCb4_ != nil);
+
+                // Snapshot hardware timestamp spans for this slot before dropping CPU ref
+                GpuPassCommitSnapshot tsSnap{};
+                tsSnap.slotIndex = s;
+                tsSnap.tsUsed = slotTsCursor_[s];
+                tsSnap.spanCount = slotSpanCount_[s];
+                tsSnap.overflowed = slotSpanOverflow_[s];
+                if (tsSnap.spanCount > 0) {
+                    std::memcpy(tsSnap.spans, slotSpans_[s], tsSnap.spanCount * sizeof(GpuPassSpan));
+                }
+                std::memcpy(tsSnap.syncStageMs, slotSyncStageMs_[s], sizeof(tsSnap.syncStageMs));
+                slotTsCursor_[s] = 0;
+                slotSpanCount_[s] = 0;
+                slotSpanOverflow_[s] = false;
+                std::memset(slotSyncStageMs_[s], 0, sizeof(slotSyncStageMs_[s]));
+                activeGpuSpanOpen_ = false;
+
+                if (slotFlightActive_) {
+                    auto& st = slotFlight_[s];
+                    std::lock_guard<std::mutex> lk(st.cbMutex);
+                    st.sem = slotSem;
+                    st.releaseSem = releaseSlot;
+                    st.midGpuMs = midGpuMs;
+                    if (midGpuMs > 0.0) {
+                        st.hadGpuWork = true;
+                    }
+                    st.lastGpuMsOut = lastGpuMsOut;
+                    st.tsSnap = tsSnap;
+                    st.hasTsSnap = true;
+                    st.tsHeap = tsHeap_;
+                    st.tsFreq = timestampFreq_;
+                }
+
+                if (hasOpenCb) {
+                    id<MTL4CommandBuffer> cb = (id<MTL4CommandBuffer>)activeCb4_;
+                    activeCb4_ = nil;
+                    frameCmdOpen_ = false;
+                    frameUsingCont_ = false;
+                    frameUsingPresent_ = false;
+                    needConsumerBarrier_ = false;
+                    frameHadAsyncCommit_ = true;
+                    [cb endCommandBuffer];
+
+                    id<CAMetalDrawable> drawables[kMaxPendingDrawables] = {};
+                    double drawableTimes[kMaxPendingDrawables] = {};
+                    const uint32_t nDrawables = pendingDrawableCount_;
+                    for (uint32_t i = 0; i < nDrawables; ++i) {
+                        drawables[i] = pendingDrawables_[i];
+                        drawableTimes[i] = pendingDrawableTimes_[i];
+                        pendingDrawables_[i] = nil;
+                        pendingDrawableTimes_[i] = 0.0;
+                    }
+                    pendingDrawableCount_ = 0;
+
+                    const bool isPresentCommit = wasPresentCb || (nDrawables > 0);
+                    const bool trackFlight = slotFlightActive_;
+                    if (trackFlight) {
+                        auto& st = slotFlight_[s];
+                        {
+                            std::lock_guard<std::mutex> lk(st.cbMutex);
+                            st.hadGpuWork = true;
+                        }
+                        st.pending.fetch_add(1u, std::memory_order_acq_rel);
+                    }
+
+                    NSArray* retireBatch = TakePendingRetireBatch();
+                    MTL4CommitOptions* opts = [MTL4CommitOptions new];
+                    [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
+                        NSError* fbErr = fb.error;
+                        if (trackFlight) {
+                            auto& st = slotFlight_[s];
+                            std::lock_guard<std::mutex> lk(st.cbMutex);
+                            if (fbErr) {
+                                st.hadError = true;
+                                NoteMetal4FeedbackError(isPresentCommit ? "present" : "async", fbErr);
+                            } else {
+                                consecutiveCommitErrors_.store(0u, std::memory_order_relaxed);
+                                const double t0 = fb.GPUStartTime;
+                                const double t1 = fb.GPUEndTime;
+                                if (t1 > t0) {
+                                    const double durMs = (t1 - t0) * 1000.0;
+                                    if (isPresentCommit) {
+                                        st.presentGpuMs += durMs;
+                                        if (!st.hasPresTiming) {
+                                            st.presStartSec = t0;
+                                            st.presEndSec = t1;
+                                            st.hasPresTiming = true;
+                                        } else {
+                                            if (t0 < st.presStartSec) st.presStartSec = t0;
+                                            if (t1 > st.presEndSec) st.presEndSec = t1;
+                                        }
+                                    } else {
+                                        st.offscreenGpuMs += durMs;
+                                        if (!st.hasOffTiming) {
+                                            st.offStartSec = t0;
+                                            st.offEndSec = t1;
+                                            st.hasOffTiming = true;
+                                        } else {
+                                            if (t0 < st.offStartSec) st.offStartSec = t0;
+                                            if (t1 > st.offEndSec) st.offEndSec = t1;
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (fbErr) {
+                            NoteMetal4FeedbackError(isPresentCommit ? "present" : "async", fbErr);
+                        } else {
+                            consecutiveCommitErrors_.store(0u, std::memory_order_relaxed);
+                        }
+                        if (retireBatch.count > 0) {
+                            RemoveRetiredAllocations(retireBatch);
+                        }
+                        if (trackFlight) {
+                            ReleaseSlotFlightRef(s);
+                        } else if (releaseSlot && slotSem) {
+                            dispatch_semaphore_signal(slotSem);
+                        }
+                    }];
+
+                    {
+                        std::lock_guard<std::mutex> lk(commitMutex_);
+                        CommitResidencyIfDirtyLocked();
+                        id<MTL4CommandQueue> q = (id<MTL4CommandQueue>)q4_;
+                        for (uint32_t i = 0; i < nDrawables; ++i) {
+                            [q waitForDrawable:drawables[i]];
+                        }
+                        id<MTL4CommandBuffer> cbs[1] = { cb };
+                        [q commit:cbs count:1 options:opts];
+                        for (uint32_t i = 0; i < nDrawables; ++i) {
+                            [q signalDrawable:drawables[i]];
+                        }
+                    }
+                    for (uint32_t i = 0; i < nDrawables; ++i) {
+                        if (drawableTimes[i] > 0.0) {
+                            [drawables[i] presentAtTime:drawableTimes[i]];
+                        } else {
+                            [drawables[i] present];
+                        }
+                        drawables[i] = nil;
+                    }
+                } else {
+                    // Release any queued drawables defensively if CB never opened
+                    for (uint32_t i = 0; i < pendingDrawableCount_; ++i) {
+                        pendingDrawables_[i] = nil;
+                        pendingDrawableTimes_[i] = 0.0;
+                    }
+                    pendingDrawableCount_ = 0;
+                    frameUsingCont_ = false;
+                    frameUsingPresent_ = false;
+                    needConsumerBarrier_ = false;
+                }
+
+                const bool hadAsync = frameHadAsyncCommit_;
+                frameHadAsyncCommit_ = false;
+                if (slotFlightActive_) {
+                    slotFlightActive_ = false;
+                    ReleaseSlotFlightRef(s);
+                } else if (!hasOpenCb && releaseSlot && slotSem) {
+                    dispatch_semaphore_signal(slotSem);
+                }
+                return hadAsync;
+            }
+#endif
             if (releaseSlot && slotSem) {
                 dispatch_semaphore_signal(slotSem);
             }
             return false;
         }
 
-        if (useMetal4_) {
-#if BEETLE_HAVE_MTL4_SDK
-            if (@available(iOS 26.0, *)) {
-                id<MTL4CommandBuffer> cb = (id<MTL4CommandBuffer>)activeCb4_;
-                activeCb4_ = nil;
-                frameCmdOpen_ = false;
-                frameUsingCont_ = false;
-                needConsumerBarrier_ = false;
-                [cb endCommandBuffer];
-
-                id<CAMetalDrawable> drawables[kMaxPendingDrawables] = {};
-                double drawableTimes[kMaxPendingDrawables] = {};
-                const uint32_t nDrawables = pendingDrawableCount_;
-                for (uint32_t i = 0; i < nDrawables; ++i) {
-                    drawables[i] = pendingDrawables_[i];
-                    drawableTimes[i] = pendingDrawableTimes_[i];
-                    pendingDrawables_[i] = nil;
-                    pendingDrawableTimes_[i] = 0.0;
-                }
-                pendingDrawableCount_ = 0;
-
-                GpuPassCommitSnapshot tsSnap{};
-                const uint32_t tsSlot = activeSlot_;
-                tsSnap.slotIndex = tsSlot;
-                tsSnap.tsUsed = slotTsCursor_[tsSlot];
-                tsSnap.spanCount = slotSpanCount_[tsSlot];
-                tsSnap.overflowed = slotSpanOverflow_[tsSlot];
-                if (tsSnap.spanCount > 0) {
-                    std::memcpy(tsSnap.spans, slotSpans_[tsSlot], tsSnap.spanCount * sizeof(GpuPassSpan));
-                }
-                std::memcpy(tsSnap.syncStageMs, slotSyncStageMs_[tsSlot], sizeof(tsSnap.syncStageMs));
-                slotTsCursor_[tsSlot] = 0;
-                slotSpanCount_[tsSlot] = 0;
-                slotSpanOverflow_[tsSlot] = false;
-                std::memset(slotSyncStageMs_[tsSlot], 0, sizeof(slotSyncStageMs_[tsSlot]));
-                activeGpuSpanOpen_ = false;
-                id<MTL4CounterHeap> capturedTsHeap = (id<MTL4CounterHeap>)tsHeap_;
-                const uint64_t capturedTsFreq = timestampFreq_;
-
-                NSArray* retireBatch = TakePendingRetireBatch();
-                MTL4CommitOptions* opts = [MTL4CommitOptions new];
-                [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
-                    NSError* fbErr = fb.error;
-                    if (fbErr) {
-                        NoteMetal4FeedbackError("async", fbErr);
-                    } else {
-                        consecutiveCommitErrors_.store(0u, std::memory_order_relaxed);
-                        double totalGpu = midGpuMs;
-                        if (fb.GPUEndTime > fb.GPUStartTime) {
-                            totalGpu += (fb.GPUEndTime - fb.GPUStartTime) * 1000.0;
-                        }
-                        if (totalGpu > 0.0 && lastGpuMsOut) {
-                            lastGpuMsOut->store(totalGpu, std::memory_order_relaxed);
-                        }
-                        if (capturedTsHeap && capturedTsFreq > 0) {
-                            double stageMs[(size_t)GpuPassStage::Count];
-                            std::memcpy(stageMs, tsSnap.syncStageMs, sizeof(stageMs));
-                            bool hadAny = false;
-                            for (size_t st = 0; st < (size_t)GpuPassStage::Count; ++st) {
-                                if (stageMs[st] > 0.0) hadAny = true;
-                            }
-                            if (tsSnap.tsUsed > 0 && tsSnap.spanCount > 0) {
-                                @autoreleasepool {
-                                    const NSUInteger base = NSUInteger(tsSnap.slotIndex) * kMaxTsEntriesPerSlot;
-                                    NSData* data = [capturedTsHeap resolveCounterRange:NSMakeRange(base, tsSnap.tsUsed)];
-                                    if (data && data.length >= size_t(tsSnap.tsUsed) * sizeof(MTL4TimestampHeapEntry)) {
-                                        const auto* entries =
-                                            reinterpret_cast<const MTL4TimestampHeapEntry*>(data.bytes);
-                                        const double ticksToMs = 1000.0 / double(capturedTsFreq);
-                                        for (uint32_t i = 0; i < tsSnap.spanCount; ++i) {
-                                            const auto& sp = tsSnap.spans[i];
-                                            if (sp.startIdx < tsSnap.tsUsed && sp.endIdx < tsSnap.tsUsed &&
-                                                sp.stage < (uint8_t)GpuPassStage::Count) {
-                                                const uint64_t t0 = entries[sp.startIdx].timestamp;
-                                                const uint64_t t1 = entries[sp.endIdx].timestamp;
-                                                if (t0 != 0 && t1 > t0) {
-                                                    stageMs[sp.stage] += double(t1 - t0) * ticksToMs;
-                                                    hadAny = true;
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if (hadAny || totalGpu > 0.0) {
-                                RecordGpuPassSample(totalGpu, stageMs, tsSnap.overflowed);
-                            }
-                        }
-                    }
-                    if (retireBatch.count > 0) {
-                        RemoveRetiredAllocations(retireBatch);
-                    }
-                    if (releaseSlot && slotSem) {
-                        dispatch_semaphore_signal(slotSem);
-                    }
-                }];
-
-                {
-                    std::lock_guard<std::mutex> lk(commitMutex_);
-                    CommitResidencyIfDirtyLocked();
-                    id<MTL4CommandQueue> q = (id<MTL4CommandQueue>)q4_;
-                    for (uint32_t i = 0; i < nDrawables; ++i) {
-                        [q waitForDrawable:drawables[i]];
-                    }
-                    id<MTL4CommandBuffer> cbs[1] = { cb };
-                    [q commit:cbs count:1 options:opts];
-                    for (uint32_t i = 0; i < nDrawables; ++i) {
-                        [q signalDrawable:drawables[i]];
-                    }
-                }
-                for (uint32_t i = 0; i < nDrawables; ++i) {
-                    if (drawableTimes[i] > 0.0) {
-                        [drawables[i] presentAtTime:drawableTimes[i]];
-                    } else {
-                        [drawables[i] present];
-                    }
-                    drawables[i] = nil;
-                }
-                return true;
-            }
-#endif
+        if (!frameCmdOpen_) {
             if (releaseSlot && slotSem) {
                 dispatch_semaphore_signal(slotSem);
             }
@@ -671,6 +834,14 @@ public:
             dispatch_semaphore_wait(doneSem, DISPATCH_TIME_FOREVER);
         }
 #endif
+        if (slotFlightActive_) {
+            const uint32_t s = activeSlot_;
+            slotFlightActive_ = false;
+            ReleaseSlotFlightRef(s);
+        }
+        frameUsingCont_ = false;
+        frameUsingPresent_ = false;
+        frameHadAsyncCommit_ = false;
     }
 
     // ------------------------------------------------------------------------
@@ -696,22 +867,62 @@ public:
             if (!q3 || !bridgeEvent_ || !q4_) return false;
 
             // 1. Submit all Metal 4 passes encoded so far on q4 and signal bridgeEvent=v1
+            const uint32_t s = activeSlot_;
             id<MTL4CommandBuffer> primaryCb = (id<MTL4CommandBuffer>)activeCb4_;
             activeCb4_ = nil;
             frameCmdOpen_ = false;
+            frameUsingCont_ = true; // Never reset primary slotAlloc_[s] while primaryCb is in flight
+            frameHadAsyncCommit_ = true;
             [primaryCb endCommandBuffer];
+
+            const bool trackFlight = slotFlightActive_;
+            if (trackFlight) {
+                auto& st = slotFlight_[s];
+                {
+                    std::lock_guard<std::mutex> lk(st.cbMutex);
+                    st.hadGpuWork = true;
+                }
+                st.pending.fetch_add(1u, std::memory_order_acq_rel);
+            }
 
             const uint64_t v1 = bridgeEventVal_.fetch_add(2u, std::memory_order_relaxed) + 1u;
             const uint64_t v2 = v1 + 1u;
             NSArray* retireBatch = TakePendingRetireBatch();
-            MTL4CommitOptions* opts = nil;
-            if (retireBatch.count > 0) {
-                opts = [MTL4CommitOptions new];
-                [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
-                    (void)fb;
+            MTL4CommitOptions* opts = [MTL4CommitOptions new];
+            [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
+                NSError* fbErr = fb.error;
+                if (trackFlight) {
+                    auto& st = slotFlight_[s];
+                    std::lock_guard<std::mutex> lk(st.cbMutex);
+                    if (fbErr) {
+                        st.hadError = true;
+                        NoteMetal4FeedbackError("slang_pre", fbErr);
+                    } else {
+                        consecutiveCommitErrors_.store(0u, std::memory_order_relaxed);
+                        const double t0 = fb.GPUStartTime;
+                        const double t1 = fb.GPUEndTime;
+                        if (t1 > t0) {
+                            st.offscreenGpuMs += (t1 - t0) * 1000.0;
+                            if (!st.hasOffTiming) {
+                                st.offStartSec = t0;
+                                st.offEndSec = t1;
+                                st.hasOffTiming = true;
+                            } else {
+                                if (t0 < st.offStartSec) st.offStartSec = t0;
+                                if (t1 > st.offEndSec) st.offEndSec = t1;
+                            }
+                        }
+                    }
+                } else if (fbErr) {
+                    NoteMetal4FeedbackError("slang_pre", fbErr);
+                }
+                if (retireBatch.count > 0) {
                     RemoveRetiredAllocations(retireBatch);
-                }];
-            }
+                }
+                if (trackFlight) {
+                    ReleaseSlotFlightRef(s);
+                }
+            }];
 
             {
                 std::lock_guard<std::mutex> lk(commitMutex_);
@@ -736,7 +947,6 @@ public:
                 std::lock_guard<std::mutex> lk(commitMutex_);
                 [(id<MTL4CommandQueue>)q4_ waitForEvent:bridgeEvent_ value:v2];
             }
-            frameUsingCont_ = true;
             needConsumerBarrier_ = true;
             EnsureFrameCommandBuffer();
             return handled != 0;
@@ -1785,9 +1995,149 @@ private:
         activeCb4_ = nil;
         frameCmdOpen_ = false;
         frameUsingCont_ = false;
+        frameUsingPresent_ = false;
+        frameHadAsyncCommit_ = false;
+        slotFlightActive_ = false;
         needConsumerBarrier_ = false;
         consecutiveCommitErrors_.store(0u, std::memory_order_relaxed);
         EmitErrorLog("[beetle-metal][mtl4-recovery] switched to metal3 fallback after repeated MTL4CommitFeedback errors");
+    }
+
+    void ReleaseSlotFlightRef(uint32_t s) {
+        if (s >= kRuntimeInFlight) return;
+        if (slotFlight_[s].pending.fetch_sub(1u, std::memory_order_acq_rel) == 1u) {
+            FinalizeSlotFlight(s);
+        }
+    }
+
+    void FinalizeSlotFlight(uint32_t s) {
+        auto& st = slotFlight_[s];
+        dispatch_semaphore_t sem = nil;
+        bool releaseSem = false;
+        bool hadError = false;
+        bool hadGpuWork = false;
+        bool hasOff = false;
+        bool hasPres = false;
+        double midGpuMs = 0.0;
+        double offMs = 0.0;
+        double presMs = 0.0;
+        double offStart = 0.0, offEnd = 0.0;
+        double presStart = 0.0, presEnd = 0.0;
+        std::atomic<double>* lastGpuMsOut = nullptr;
+        bool hasTsSnap = false;
+        GpuPassCommitSnapshot tsSnap{};
+        id capturedTsHeap = nil;
+        uint64_t capturedTsFreq = 0;
+
+        {
+            std::lock_guard<std::mutex> lk(st.cbMutex);
+            sem = st.sem;
+            st.sem = nil;
+            releaseSem = st.releaseSem;
+            st.releaseSem = false;
+            hadError = st.hadError;
+            hadGpuWork = st.hadGpuWork;
+            hasOff = st.hasOffTiming;
+            hasPres = st.hasPresTiming;
+            midGpuMs = st.midGpuMs;
+            offMs = st.offscreenGpuMs;
+            presMs = st.presentGpuMs;
+            offStart = st.offStartSec;
+            offEnd = st.offEndSec;
+            presStart = st.presStartSec;
+            presEnd = st.presEndSec;
+            lastGpuMsOut = st.lastGpuMsOut;
+            st.lastGpuMsOut = nullptr;
+            hasTsSnap = st.hasTsSnap;
+            if (hasTsSnap) {
+                tsSnap = st.tsSnap;
+                st.hasTsSnap = false;
+            }
+            capturedTsHeap = st.tsHeap;
+            st.tsHeap = nil;
+            capturedTsFreq = st.tsFreq;
+        }
+
+        if (!hadError && hadGpuWork) {
+            double marginalPresMs = presMs;
+            double dwGapMs = 0.0;
+            if (hasOff && hasPres) {
+                if (presEnd <= offEnd) {
+                    marginalPresMs = 0.0;
+                } else if (presStart < offEnd) {
+                    marginalPresMs = (presEnd - offEnd) * 1000.0;
+                }
+                if (presStart > offEnd) {
+                    dwGapMs = (presStart - offEnd) * 1000.0;
+                }
+            }
+            const double totalGpu = offMs + marginalPresMs + midGpuMs;
+            if (totalGpu > 0.0 && lastGpuMsOut) {
+                lastGpuMsOut->store(totalGpu, std::memory_order_relaxed);
+            }
+
+            double stageMs[(size_t)GpuPassStage::Count] = {};
+            double spanWallMs = 0.0;
+            bool hadAny = false;
+#if BEETLE_HAVE_MTL4_SDK
+            if (@available(iOS 26.0, *)) {
+                if (hasTsSnap && capturedTsHeap && capturedTsFreq > 0) {
+                    std::memcpy(stageMs, tsSnap.syncStageMs, sizeof(stageMs));
+                    for (size_t stIdx = 0; stIdx < (size_t)GpuPassStage::Count; ++stIdx) {
+                        if (stageMs[stIdx] > 0.0) hadAny = true;
+                    }
+                    if (tsSnap.tsUsed > 0 && tsSnap.spanCount > 0) {
+                        @autoreleasepool {
+                            const NSUInteger base = NSUInteger(tsSnap.slotIndex) * kMaxTsEntriesPerSlot;
+                            NSData* data = [(id<MTL4CounterHeap>)capturedTsHeap
+                                resolveCounterRange:NSMakeRange(base, tsSnap.tsUsed)];
+                            if (data && data.length >= size_t(tsSnap.tsUsed) * sizeof(MTL4TimestampHeapEntry)) {
+                                const auto* entries =
+                                    reinterpret_cast<const MTL4TimestampHeapEntry*>(data.bytes);
+                                const double ticksToMs = 1000.0 / double(capturedTsFreq);
+                                uint64_t offMinTs = UINT64_MAX, offMaxTs = 0;
+                                uint64_t allMinTs = UINT64_MAX, allMaxTs = 0;
+                                for (uint32_t i = 0; i < tsSnap.spanCount; ++i) {
+                                    const auto& sp = tsSnap.spans[i];
+                                    if (sp.startIdx < tsSnap.tsUsed && sp.endIdx < tsSnap.tsUsed &&
+                                        sp.stage < (uint8_t)GpuPassStage::Count) {
+                                        const uint64_t t0 = entries[sp.startIdx].timestamp;
+                                        const uint64_t t1 = entries[sp.endIdx].timestamp;
+                                        if (t0 != 0 && t1 > t0) {
+                                            stageMs[sp.stage] += double(t1 - t0) * ticksToMs;
+                                            hadAny = true;
+                                            if (t0 < allMinTs) allMinTs = t0;
+                                            if (t1 > allMaxTs) allMaxTs = t1;
+                                            if (sp.stage != (uint8_t)GpuPassStage::Present) {
+                                                if (t0 < offMinTs) offMinTs = t0;
+                                                if (t1 > offMaxTs) offMaxTs = t1;
+                                            }
+                                        }
+                                    }
+                                }
+                                if (offMinTs < offMaxTs) {
+                                    spanWallMs = double(offMaxTs - offMinTs) * ticksToMs;
+                                } else if (allMinTs < allMaxTs) {
+                                    spanWallMs = double(allMaxTs - allMinTs) * ticksToMs;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+#else
+            (void)capturedTsHeap;
+            (void)capturedTsFreq;
+#endif
+            if (hadAny || totalGpu > 0.0) {
+                RecordGpuPassSample(totalGpu, offMs, presMs, dwGapMs, spanWallMs,
+                                    stageMs, hasTsSnap ? tsSnap.overflowed : false);
+            }
+        }
+
+        if (releaseSem && sem) {
+            dispatch_semaphore_signal(sem);
+        }
     }
 
     id<MTLCommandQueue> EnsureQueue3() {
@@ -1832,10 +2182,13 @@ private:
         for (uint32_t i = 0; i < kRuntimeInFlight; ++i) {
             slotAlloc_[i] = makeAlloc();
             slotContAlloc_[i] = makeAlloc();
+            presentAlloc_[i] = makeAlloc();
             slotCb_[i] = [dev newCommandBuffer];
             slotContCb_[i] = [dev newCommandBuffer];
+            presentCb_[i] = [dev newCommandBuffer];
             uniformRing_[i] = [dev newBufferWithLength:kUniformRingBytes options:MTLResourceStorageModeShared];
-            if (!slotAlloc_[i] || !slotContAlloc_[i] || !slotCb_[i] || !slotContCb_[i] || !uniformRing_[i]) {
+            if (!slotAlloc_[i] || !slotContAlloc_[i] || !presentAlloc_[i] ||
+                !slotCb_[i] || !slotContCb_[i] || !presentCb_[i] || !uniformRing_[i]) {
                 return false;
             }
             [rs addAllocation:uniformRing_[i]];
@@ -1905,8 +2258,10 @@ private:
         for (uint32_t i = 0; i < kRuntimeInFlight; ++i) {
             slotAlloc_[i] = nil;
             slotContAlloc_[i] = nil;
+            presentAlloc_[i] = nil;
             slotCb_[i] = nil;
             slotContCb_[i] = nil;
+            presentCb_[i] = nil;
             uniformRing_[i] = nil;
         }
         syncAlloc_ = nil;
@@ -1961,11 +2316,21 @@ private:
     }
 #endif
 
-    void RecordGpuPassSample(double totalGpuMs, const double stageMs[(size_t)GpuPassStage::Count], bool overflowed) {
+    void RecordGpuPassSample(double totalGpuMs,
+                             double offscreenGpuMs,
+                             double presentCbGpuMs,
+                             double drawableWaitGapMs,
+                             double spanWallMs,
+                             const double stageMs[(size_t)GpuPassStage::Count],
+                             bool overflowed) {
         std::lock_guard<std::mutex> lk(gpuPassMutex_);
         gpuPassWin_.sampleCount++;
         if (overflowed) gpuPassWin_.overflowFrames++;
         gpuPassWin_.totalGpuMs += totalGpuMs;
+        gpuPassWin_.offscreenGpuMs += offscreenGpuMs;
+        gpuPassWin_.presentCbGpuMs += presentCbGpuMs;
+        gpuPassWin_.drawableWaitGapMs += drawableWaitGapMs;
+        gpuPassWin_.spanWallMs += spanWallMs;
         for (size_t i = 0; i < (size_t)GpuPassStage::Count; ++i) {
             gpuPassWin_.stageMs[i] += stageMs[i];
         }
@@ -2019,8 +2384,10 @@ private:
     id resSet_ = nil;
     id slotAlloc_[kRuntimeInFlight] = {nil, nil, nil};
     id slotContAlloc_[kRuntimeInFlight] = {nil, nil, nil};
+    id presentAlloc_[kRuntimeInFlight] = {nil, nil, nil};
     id slotCb_[kRuntimeInFlight] = {nil, nil, nil};
     id slotContCb_[kRuntimeInFlight] = {nil, nil, nil};
+    id presentCb_[kRuntimeInFlight] = {nil, nil, nil};
     id syncAlloc_ = nil;
     id syncCb_ = nil;
     id vertArgTable_ = nil;
@@ -2065,10 +2432,37 @@ private:
         double syncStageMs[(size_t)GpuPassStage::Count];
     };
 
+    struct SlotFlightState {
+        std::atomic<uint32_t> pending{0};
+        std::mutex cbMutex;
+        dispatch_semaphore_t sem = nil;
+        bool releaseSem = false;
+        std::atomic<double>* lastGpuMsOut = nullptr;
+        double midGpuMs = 0.0;
+        double offscreenGpuMs = 0.0;
+        double presentGpuMs = 0.0;
+        double offStartSec = 0.0;
+        double offEndSec = 0.0;
+        double presStartSec = 0.0;
+        double presEndSec = 0.0;
+        bool hasOffTiming = false;
+        bool hasPresTiming = false;
+        bool hadError = false;
+        bool hadGpuWork = false;
+        bool hasTsSnap = false;
+        GpuPassCommitSnapshot tsSnap{};
+        id tsHeap = nil;
+        uint64_t tsFreq = 0;
+    };
+    SlotFlightState slotFlight_[kRuntimeInFlight];
+
     // Active frame recording state (emulation thread only)
     uint32_t activeSlot_ = 0;
     bool frameCmdOpen_ = false;
     bool frameUsingCont_ = false;
+    bool frameUsingPresent_ = false;
+    bool frameHadAsyncCommit_ = false;
+    bool slotFlightActive_ = false;
     bool needConsumerBarrier_ = false;
     id activeCb4_ = nil;
     id<MTLCommandBuffer> activeCb3_ = nil;

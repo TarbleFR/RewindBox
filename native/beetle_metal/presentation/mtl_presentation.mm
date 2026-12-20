@@ -898,6 +898,8 @@ void MetalPresenter::Present(const PresentFrameInput& input,
             rt_->QueuePendingDrawable(drawable);
             if (countPrimary) outStats.presentedCount++;
         };
+        // Flush any pending offscreen work (e.g., VRAM uploads/eviction) before nextDrawable stall
+        rt_->FlushOffscreenBeforePresent();
         clearLayer(mainL, true);
         if (extL) clearLayer(extL, false);
         lastPresentedBlank_ = true;
@@ -1399,6 +1401,11 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         rt_->QueuePendingDrawable(drawable, 0.0);
         if (countPrimary) outStats.presentedCount++;
     };
+
+    // Submit all offscreen passes (VRAM, raster, scanout/pre-resolve, post, SMAA, bloom, FI)
+    // to Metal 4 q4_ BEFORE [CAMetalLayer nextDrawable] so the GPU executes them immediately
+    // while the CPU waits for display scanout and only Pass G waits behind waitForDrawable:.
+    rt_->FlushOffscreenBeforePresent();
 
     presentToLayer(mainL, true);
     if (extL) {

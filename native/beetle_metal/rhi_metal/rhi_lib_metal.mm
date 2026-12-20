@@ -4077,7 +4077,8 @@ static void UpdateMetricsAndLog(const BeetleMetal::PresentStats& pStats,
                 "%s [session=%s] [rb-gpu-passes] cfg=texf:%s,post:%s,smaa:%s,mfx_cfg:%u,hdr:%u,adapt:%u,depth:%u "
                 "direct=%u/%u scan=%u verts=%u ts=%u samples=%u ovf=%u "
                 "gpu_tot=%.2f vram=%.2f raster=%.2f scanout=%.2f pre=%.2f mfx=%.2f post=%.2f "
-                "smaa_e=%.2f smaa_w=%.2f smaa_b=%.2f bloom=%.2f fi=%.2f pres=%.2f\n",
+                "smaa_e=%.2f smaa_w=%.2f smaa_b=%.2f bloom=%.2f fi=%.2f pres=%.2f "
+                "off=%.2f pcb=%.2f dwg=%.2f wall=%.2f\n",
                 isoBuf, gMtl.sessionId.c_str(),
                 texFilterName(gMtl.cfg.texture_filter),
                 postFilterName(gMtl.cfg.post_filter),
@@ -4100,7 +4101,11 @@ static void UpdateMetricsAndLog(const BeetleMetal::PresentStats& pStats,
                 gp.stageMs[(size_t)BeetleMetal::GpuPassStage::SmaaBlend] * invGp,
                 gp.stageMs[(size_t)BeetleMetal::GpuPassStage::Bloom] * invGp,
                 gp.stageMs[(size_t)BeetleMetal::GpuPassStage::FrameInterp] * invGp,
-                gp.stageMs[(size_t)BeetleMetal::GpuPassStage::Present] * invGp);
+                gp.stageMs[(size_t)BeetleMetal::GpuPassStage::Present] * invGp,
+                gp.offscreenGpuMs * invGp,
+                gp.presentCbGpuMs * invGp,
+                gp.drawableWaitGapMs * invGp,
+                gp.spanWallMs * invGp);
             std::fflush(gMtl.logFile);
         } else {
             gMtl.rt.ResetGpuPassWindow();
@@ -5514,6 +5519,11 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
         pIn.psxTexelStep[1] = 0.5f / float(dispH);
     }
 
+    // 3. Safe asynchronous reclamation of idle surfaces BEFORE Present so any eviction
+    // VRAM resolve encodes into the offscreen CB prior to FlushOffscreenBeforePresent(),
+    // keeping presentCb_ strictly Present-only.
+    ReclaimIdleResources(dispSurfIdx);
+
     pIn.isDuplicateFrame = !visibleFrameChanged;
 
     BeetleMetal::PresentStats pStats{};
@@ -5560,9 +5570,6 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
             gMtl.lastVisSurfWriteGen = 0;
         }
     }
-
-    // 3. Safe asynchronous reclamation of idle surfaces (resolves dirty VRAM before drop!)
-    ReclaimIdleResources(dispSurfIdx);
 
     const uint64_t comT0 = NowUptimeNs();
     const uint32_t commitSlot = gMtl.ringIndex % kMaxInFlight;
