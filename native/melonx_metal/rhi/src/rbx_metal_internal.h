@@ -704,6 +704,7 @@ struct DeviceContext {
     id renderEnc4 = nil;              // id<MTL4RenderCommandEncoder>
     id computeEnc4 = nil;             // id<MTL4ComputeCommandEncoder> (unified compute + blit)
     uint32_t m4CommittedDirtyStages = 0u;
+    uint32_t m4QueueDirtyStages = 0u;
     uint32_t m4ActiveDirtyStages = 0u;
     uint32_t m4PendingQueueAfterForBlit = 0u;
     uint32_t m4PendingQueueAfterForDispatch = 0u;
