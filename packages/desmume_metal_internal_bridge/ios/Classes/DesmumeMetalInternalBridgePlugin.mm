@@ -653,6 +653,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 @property(nonatomic, copy) void (^onSessionEnded)(NSString* reason);
 @property(nonatomic, copy, nullable) void (^onSettingsChanged)(NSDictionary<NSString*, id>* payload);
 @property(nonatomic, copy, nullable) NSString* romPath;
+@property(nonatomic, copy, nullable) NSString* contentName;
 @property(nonatomic, copy, nullable) NSString* romTitle;
 @property(nonatomic, copy, nullable) NSString* statesDir;
 @property(nonatomic, copy, nullable) NSString* localeTag;
@@ -1180,10 +1181,54 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     });
 }
 
+- (NSString*)effectiveContentStem {
+    if (self.contentName.length > 0) return self.contentName;
+    return self.romPath.lastPathComponent.stringByDeletingPathExtension ?: @"game";
+}
+
 - (NSString*)statePathForSlot:(uint32_t)slot {
-    NSString* stem = self.romPath.lastPathComponent.stringByDeletingPathExtension ?: @"game";
+    NSString* stem = [self effectiveContentStem];
     NSString* ext = (slot == 0) ? @"state" : [NSString stringWithFormat:@"state%u", slot];
     return [self.statesDir stringByAppendingPathComponent:[stem stringByAppendingPathExtension:ext]];
+}
+
+- (nullable NSString*)existingStatePathForSlot:(uint32_t)slot {
+    if (self.statesDir.length == 0) return nil;
+    NSFileManager* fm = NSFileManager.defaultManager;
+    NSString* primaryStem = [self effectiveContentStem];
+    NSString* romStem = self.romPath.lastPathComponent.stringByDeletingPathExtension ?: primaryStem;
+    NSString* parentDir = [self.statesDir stringByDeletingLastPathComponent];
+
+    NSMutableArray<NSString*>* stems = [NSMutableArray arrayWithObject:primaryStem];
+    if (romStem.length > 0 && ![romStem isEqualToString:primaryStem]) {
+        [stems addObject:romStem];
+    }
+    NSMutableArray<NSString*>* dirs = [NSMutableArray arrayWithObject:self.statesDir];
+    if (parentDir.length > 0 && ![parentDir isEqualToString:self.statesDir]) {
+        [dirs addObject:parentDir];
+    }
+    NSArray<NSString*>* exts =
+        (slot == 0)
+            ? @[ @"state", @"dst" ]
+            : @[ [NSString stringWithFormat:@"state%u", slot], [NSString stringWithFormat:@"ds%u", slot] ];
+
+    for (NSString* dir in dirs) {
+        for (NSString* stem in stems) {
+            for (NSString* ext in exts) {
+                NSString* cand = [dir stringByAppendingPathComponent:[stem stringByAppendingPathExtension:ext]];
+                if ([fm isReadableFileAtPath:cand]) return cand;
+            }
+        }
+    }
+    return nil;
+}
+
+- (NSUInteger)availableSaveStateCount {
+    NSUInteger count = 0;
+    for (uint32_t slot = 0; slot <= 5; ++slot) {
+        if ([self existingStatePathForSlot:slot] != nil) count++;
+    }
+    return count;
 }
 
 - (void)showToast:(NSString*)text isError:(BOOL)isError {
@@ -1204,26 +1249,88 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 
 - (void)performStateOp:(BOOL)saving slot:(uint32_t)slot {
     if (_closed.load(std::memory_order_acquire) || _stateOpInFlight || !_api) return;
+    NSString* path = saving ? [self statePathForSlot:slot] : [self existingStatePathForSlot:slot];
+    if (!saving && path.length == 0) {
+        if (_menuNav) {
+            UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Charger l'état"
+                                                                           message:@"Aucune sauvegarde d'état trouvée dans ce slot."
+                                                                    preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+            [_menuNav presentViewController:alert animated:YES completion:nil];
+        } else {
+            [self showToast:@"Slot vide" isError:YES];
+        }
+        return;
+    }
+    _selectedSaveSlot = slot;
     _stateOpInFlight = YES;
-    NSString* path = [self statePathForSlot:slot];
     __weak __typeof__(self) weakSelf = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         char err[256] = {0};
-        const int rc = saving ? self->_api->save_state(path.UTF8String, err, sizeof(err))
-                              : self->_api->load_state(path.UTF8String, err, sizeof(err));
+        const int rc = saving ? self->_api->save_state(path.fileSystemRepresentation, err, sizeof(err))
+                              : self->_api->load_state(path.fileSystemRepresentation, err, sizeof(err));
         NSString* errMsg = err[0] ? [NSString stringWithUTF8String:err] : @"Opération impossible";
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong __typeof__(weakSelf) s = weakSelf;
             if (!s) return;
             s->_stateOpInFlight = NO;
             if (rc == 0) {
+                NSString* slotLabel =
+                    (slot == 0) ? @"Slot rapide" : [NSString stringWithFormat:@"Slot %u", slot];
                 [s closeQuickMenuAndResume];
-                [s showToast:(saving ? @"État sauvegardé" : @"État chargé") isError:NO];
+                [s showToast:[NSString stringWithFormat:@"%@ (%@)",
+                                                        saving ? @"État sauvegardé" : @"État chargé",
+                                                        slotLabel]
+                     isError:NO];
+            } else if (s->_menuNav) {
+                UIAlertController* alert = [UIAlertController alertControllerWithTitle:(saving ? @"Échec sauvegarde" : @"Échec chargement")
+                                                                               message:errMsg
+                                                                        preferredStyle:UIAlertControllerStyleAlert];
+                [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+                [s->_menuNav presentViewController:alert animated:YES completion:nil];
             } else {
                 [s showToast:errMsg isError:YES];
             }
         });
     });
+}
+
+- (void)presentStateSlotPicker:(BOOL)saving {
+    if (!_menuNav) return;
+    __weak __typeof__(self) weakSelf = self;
+    NSDateFormatter* fmt = [[NSDateFormatter alloc] init];
+    fmt.locale = [NSLocale localeWithLocaleIdentifier:self.localeTag.length > 0 ? self.localeTag : @"fr"];
+    fmt.dateStyle = NSDateFormatterShortStyle;
+    fmt.timeStyle = NSDateFormatterShortStyle;
+
+    NSMutableArray<RBDesmumeMetalMenuRow*>* rows = [NSMutableArray array];
+    // List Slots 1..5 (matching RewindBox Libretro menu order) plus Quick Slot (0)
+    static const uint32_t kOrder[] = {1, 2, 3, 4, 5, 0};
+    for (size_t i = 0; i < sizeof(kOrder) / sizeof(kOrder[0]); ++i) {
+        const uint32_t slot = kOrder[i];
+        NSString* existing = [self existingStatePathForSlot:slot];
+        NSDate* modDate = nil;
+        if (existing.length > 0) {
+            NSDictionary* attrs = [NSFileManager.defaultManager attributesOfItemAtPath:existing error:nil];
+            modDate = attrs.fileModificationDate;
+        }
+        NSString* title = (slot == 0) ? @"Slot rapide (0)" : [NSString stringWithFormat:@"Slot %u", slot];
+        NSString* detail = modDate ? [fmt stringFromDate:modDate] : (existing ? @"Présent" : @"Vide");
+        RBDesmumeMetalMenuRow* row = [RBDesmumeMetalMenuRow rowWithTitle:title
+                                                                  detail:detail
+                                                             destructive:NO
+                                                                 handler:^{
+            [weakSelf performStateOp:saving slot:slot];
+        }];
+        row.checked = (existing != nil && slot == _selectedSaveSlot);
+        [rows addObject:row];
+    }
+
+    RBDesmumeMetalMenuViewController* picker = [[RBDesmumeMetalMenuViewController alloc] init];
+    picker.title = saving ? @"Sauvegarder l'état" : @"Charger l'état";
+    picker.sections = @[ @{@"title": @"Emplacements (compatibles DeSmuME / Libretro)", @"rows": rows} ];
+    picker.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
+    [_menuNav pushViewController:picker animated:YES];
 }
 
 - (NSString*)layoutLabel:(uint32_t)m {
@@ -1255,23 +1362,20 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     [gameRows addObject:[RBDesmumeMetalMenuRow rowWithTitle:@"Reprendre la partie" detail:nil destructive:NO handler:^{
         [weakSelf closeQuickMenuAndResume];
     }]];
+    const NSUInteger stateCount = [self availableSaveStateCount];
+    NSString* loadSummary =
+        (stateCount == 0)
+            ? @"Aucun état"
+            : [NSString stringWithFormat:@"%lu %@", (unsigned long)stateCount, (stateCount == 1 ? @"état" : @"états")];
     [gameRows addObject:[RBDesmumeMetalMenuRow rowWithTitle:@"Sauvegarder l'état"
                                                      detail:[NSString stringWithFormat:@"Slot %u", _selectedSaveSlot]
                                                 destructive:NO handler:^{
-        [weakSelf performStateOp:YES slot:weakSelf ? self->_selectedSaveSlot : 1];
+        [weakSelf presentStateSlotPicker:YES];
     }]];
     [gameRows addObject:[RBDesmumeMetalMenuRow rowWithTitle:@"Charger l'état"
-                                                     detail:[NSString stringWithFormat:@"Slot %u", _selectedSaveSlot]
+                                                     detail:loadSummary
                                                 destructive:NO handler:^{
-        [weakSelf performStateOp:NO slot:weakSelf ? self->_selectedSaveSlot : 1];
-    }]];
-    [gameRows addObject:[RBDesmumeMetalMenuRow rowWithTitle:@"Changer de slot"
-                                                     detail:[NSString stringWithFormat:@"Slot %u", _selectedSaveSlot]
-                                                destructive:NO handler:^{
-        __strong __typeof__(weakSelf) s = weakSelf;
-        if (!s) return;
-        s->_selectedSaveSlot = (s->_selectedSaveSlot + 1u) % 6u;
-        [s reloadMenuData];
+        [weakSelf presentStateSlotPicker:NO];
     }]];
     [gameRows addObject:[RBDesmumeMetalMenuRow rowWithTitle:@"Redémarrer le jeu" detail:nil destructive:NO handler:^{
         __strong __typeof__(weakSelf) s = weakSelf;
@@ -1772,6 +1876,10 @@ static UIViewController* TopPresenterViewController(void) {
         NSString* cacheDir  = [args[@"cacheDir"] isKindOfClass:NSString.class] ? args[@"cacheDir"] : @"";
         NSString* logPath   = [args[@"logPath"] isKindOfClass:NSString.class] ? args[@"logPath"] : @"";
         NSString* sessionId = [args[@"sessionId"] isKindOfClass:NSString.class] ? args[@"sessionId"] : @"dm1";
+        NSString* contentName =
+            [args[@"contentName"] isKindOfClass:NSString.class]
+                ? args[@"contentName"]
+                : (romPath.lastPathComponent.stringByDeletingPathExtension ?: @"game");
         NSString* romTitle  = [args[@"title"] isKindOfClass:NSString.class] ? args[@"title"] : romPath.lastPathComponent;
         NSString* localeTag = [args[@"locale"] isKindOfClass:NSString.class] ? args[@"locale"] : @"fr";
         NSDictionary* gfxDict = [args[@"graphics"] isKindOfClass:NSDictionary.class] ? args[@"graphics"] : @{};
@@ -1863,6 +1971,7 @@ static UIViewController* TopPresenterViewController(void) {
                 RBDesmumeMetalSessionViewController* vc =
                     [[RBDesmumeMetalSessionViewController alloc] initWithCoreAPI:gDmCoreAPI renderView:renderView];
                 vc.romPath = romPath;
+                vc.contentName = contentName;
                 vc.romTitle = romTitle;
                 vc.statesDir = statesDir;
                 vc.localeTag = localeTag;

@@ -650,6 +650,249 @@ static bool ExtractNdsFromZipIfNeeded(const std::string& inputPath,
 }
 
 // ============================================================================
+// Battery Save (.dsv / .sav / .srm) & Libretro/RetroArch Save-State Compatibility
+// ============================================================================
+
+static std::string FileStemFromPath(const std::string& p) {
+    const size_t slash = p.find_last_of("/\\");
+    const std::string base = (slash == std::string::npos) ? p : p.substr(slash + 1);
+    const size_t dot = base.find_last_of('.');
+    return (dot == std::string::npos || dot == 0) ? base : base.substr(0, dot);
+}
+
+static std::string ParentDirOf(const std::string& p) {
+    if (p.empty()) return "";
+    size_t end = p.size();
+    while (end > 1 && (p[end - 1] == '/' || p[end - 1] == '\\')) --end;
+    const size_t slash = p.find_last_of("/\\", end - 1);
+    return (slash == std::string::npos) ? "" : p.substr(0, slash);
+}
+
+static bool FileExistsNonEmpty(const std::string& pathStr) {
+    struct stat st{};
+    return !pathStr.empty() && stat(pathStr.c_str(), &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0;
+}
+
+static bool CopyFileAtomic(const std::string& src, const std::string& dst) {
+    FILE* in = std::fopen(src.c_str(), "rb");
+    if (!in) return false;
+    const std::string tmp = dst + ".tmp";
+    FILE* out = std::fopen(tmp.c_str(), "wb");
+    if (!out) {
+        std::fclose(in);
+        return false;
+    }
+    uint8_t buf[65536];
+    bool ok = true;
+    size_t n = 0;
+    while ((n = std::fread(buf, 1, sizeof(buf), in)) > 0) {
+        if (std::fwrite(buf, 1, n, out) != n) {
+            ok = false;
+            break;
+        }
+    }
+    if (std::ferror(in)) ok = false;
+    std::fclose(in);
+    if (std::fclose(out) != 0) ok = false;
+    if (!ok) {
+        std::remove(tmp.c_str());
+        return false;
+    }
+    if (std::rename(tmp.c_str(), dst.c_str()) != 0) {
+        std::remove(tmp.c_str());
+        return false;
+    }
+    return true;
+}
+
+// Ensures existing Nintendo DS saves (.dsv, .sav, or .srm) from Libretro DeSmuME or
+// RetroArch imports are picked up even when a .zip archive stem differs from its inner
+// .nds filename or when an imported save lives directly in Documents/Libretro/Saves/.
+static void PrepareCompatibleBatterySaveIfNeeded(NeoDesmumeMetalInstance* inst,
+                                                 const std::string& loadRomPath) {
+    if (!inst || inst->savesDir.empty()) return;
+    const std::string ndsStem = FileStemFromPath(loadRomPath);
+    if (ndsStem.empty()) return;
+
+    const std::string canonicalDsv = inst->savesDir + "/" + ndsStem + ".dsv";
+    if (FileExistsNonEmpty(canonicalDsv)) return;
+
+    NSString* nsSavesDir = [NSString stringWithUTF8String:inst->savesDir.c_str()];
+    [NSFileManager.defaultManager createDirectoryAtPath:nsSavesDir
+                            withIntermediateDirectories:YES
+                                             attributes:nil
+                                                  error:nil];
+
+    const std::string origStem = FileStemFromPath(inst->romPath);
+    const std::string parentDir = ParentDirOf(inst->savesDir);
+
+    std::vector<std::string> dsvCandidates;
+    if (!origStem.empty() && origStem != ndsStem) {
+        dsvCandidates.push_back(inst->savesDir + "/" + origStem + ".dsv");
+    }
+    if (!parentDir.empty() && parentDir != inst->savesDir) {
+        dsvCandidates.push_back(parentDir + "/" + ndsStem + ".dsv");
+        if (!origStem.empty() && origStem != ndsStem) {
+            dsvCandidates.push_back(parentDir + "/" + origStem + ".dsv");
+        }
+    }
+    for (const std::string& cand : dsvCandidates) {
+        if (FileExistsNonEmpty(cand) && CopyFileAtomic(cand, canonicalDsv)) {
+            WriteSessionLog(inst, "save_imported_dsv src=%s dst=%s", cand.c_str(), canonicalDsv.c_str());
+            return;
+        }
+    }
+
+    // No .dsv found: check raw .sav / .srm so DeSmuME's BackupDevice auto-converts it to .dsv.
+    const std::string canonicalSav = inst->savesDir + "/" + ndsStem + ".sav";
+    if (FileExistsNonEmpty(canonicalSav)) return;
+
+    std::vector<std::string> rawCandidates;
+    if (!origStem.empty() && origStem != ndsStem) {
+        rawCandidates.push_back(inst->savesDir + "/" + origStem + ".sav");
+    }
+    rawCandidates.push_back(inst->savesDir + "/" + ndsStem + ".srm");
+    if (!origStem.empty() && origStem != ndsStem) {
+        rawCandidates.push_back(inst->savesDir + "/" + origStem + ".srm");
+    }
+    if (!parentDir.empty() && parentDir != inst->savesDir) {
+        rawCandidates.push_back(parentDir + "/" + ndsStem + ".sav");
+        rawCandidates.push_back(parentDir + "/" + ndsStem + ".srm");
+        if (!origStem.empty() && origStem != ndsStem) {
+            rawCandidates.push_back(parentDir + "/" + origStem + ".sav");
+            rawCandidates.push_back(parentDir + "/" + origStem + ".srm");
+        }
+    }
+    for (const std::string& cand : rawCandidates) {
+        if (FileExistsNonEmpty(cand) && CopyFileAtomic(cand, canonicalSav)) {
+            WriteSessionLog(inst, "save_imported_raw src=%s dst=%s", cand.c_str(), canonicalSav.c_str());
+            return;
+        }
+    }
+}
+
+static inline uint64_t ReadLe64(const uint8_t* p) {
+    return uint64_t(ReadLe32(p)) | (uint64_t(ReadLe32(p + 4)) << 32);
+}
+
+static inline void WriteLe32(uint8_t* p, uint32_t v) {
+    p[0] = uint8_t(v & 0xFFu);
+    p[1] = uint8_t((v >> 8) & 0xFFu);
+    p[2] = uint8_t((v >> 16) & 0xFFu);
+    p[3] = uint8_t((v >> 24) & 0xFFu);
+}
+
+static long InflateRzipChunk(const uint8_t* input, uint32_t inputSize,
+                             uint8_t* output, uint32_t outputSize) {
+    const int windowBits[2] = {MAX_WBITS + 32, -MAX_WBITS};
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        z_stream zs{};
+        if (inflateInit2(&zs, windowBits[attempt]) != Z_OK) continue;
+        zs.next_in = const_cast<Bytef*>(input);
+        zs.avail_in = inputSize;
+        zs.next_out = output;
+        zs.avail_out = outputSize;
+        const int rc = inflate(&zs, Z_FINISH);
+        const uLong produced = zs.total_out;
+        inflateEnd(&zs);
+        if (rc == Z_STREAM_END && produced > 0) return long(produced);
+    }
+    return -1;
+}
+
+// Unwraps RetroArch #RZIPv1# compression and/or RewindBox Libretro RASTATE\x01 containers
+// so save states created by Libretro DeSmuME or RetroArch load directly in DesmumeMetalCore.
+static bool UnwrapLibretroOrRzipState(const std::vector<uint8_t>& fileData,
+                                      std::vector<uint8_t>& outCoreState,
+                                      std::string& outErr) {
+    constexpr size_t kMaxUnpackedBytes = 64u * 1024u * 1024u;
+    std::vector<uint8_t> working;
+    const uint8_t* curPtr = fileData.data();
+    size_t curLen = fileData.size();
+
+    if (curLen >= 20u && std::memcmp(curPtr, "#RZIPv", 6) == 0 && curPtr[7] == '#') {
+        if (curPtr[6] != 1) {
+            outErr = "Unsupported RZIP save-state compression version.";
+            return false;
+        }
+        const uint32_t chunkSize = ReadLe32(curPtr + 8);
+        const uint64_t totalSize = ReadLe64(curPtr + 12);
+        if (chunkSize == 0 || chunkSize > kMaxUnpackedBytes ||
+            totalSize == 0 || totalSize > kMaxUnpackedBytes) {
+            outErr = "Corrupt RZIP save-state header.";
+            return false;
+        }
+        working.reserve(size_t(totalSize));
+        std::vector<uint8_t> chunkBuf(chunkSize);
+        size_t off = 20u;
+        while (working.size() < totalSize) {
+            if (off + 4u > curLen) {
+                outErr = "Truncated RZIP save-state chunk header.";
+                return false;
+            }
+            const uint32_t compSize = ReadLe32(curPtr + off);
+            off += 4u;
+            if (compSize == 0 || compSize > uint64_t(chunkSize) * 2u || compSize > curLen - off) {
+                outErr = "Invalid RZIP save-state chunk size.";
+                return false;
+            }
+            const long produced = InflateRzipChunk(curPtr + off, compSize, chunkBuf.data(), chunkSize);
+            if (produced < 0) {
+                outErr = "Failed to decompress RZIP save-state chunk.";
+                return false;
+            }
+            const size_t take = std::min<size_t>(size_t(produced), size_t(totalSize - working.size()));
+            working.insert(working.end(), chunkBuf.begin(), chunkBuf.begin() + take);
+            off += compSize;
+        }
+        curPtr = working.data();
+        curLen = working.size();
+    }
+
+    if (curLen >= 8u && std::memcmp(curPtr, "RASTATE", 7) == 0) {
+        size_t off = 8u;
+        while (off + 8u <= curLen) {
+            const uint8_t* ident = curPtr + off;
+            const uint32_t blockSize = ReadLe32(curPtr + off + 4);
+            off += 8u;
+            if (std::memcmp(ident, "END ", 4) == 0) break;
+            if (blockSize > curLen - off) {
+                outErr = "Truncated RASTATE block in save state.";
+                return false;
+            }
+            if (std::memcmp(ident, "MEM ", 4) == 0) {
+                outCoreState.assign(curPtr + off, curPtr + off + blockSize);
+                return !outCoreState.empty();
+            }
+            const size_t aligned = (size_t(blockSize) + 7u) & ~size_t(7u);
+            off += std::min(aligned, curLen - off);
+        }
+        outErr = "RASTATE save-state container is missing MEM block.";
+        return false;
+    }
+
+    outCoreState.assign(curPtr, curPtr + curLen);
+    return !outCoreState.empty();
+}
+
+// Wraps raw DeSmuME state bytes in RewindBox's canonical RASTATE\x01 container so save states
+// created in DesmumeMetalCore also load cleanly in the Libretro DeSmuME backup core.
+static std::vector<uint8_t> WrapLibretroRastate(const uint8_t* raw, size_t rawLen) {
+    const size_t aligned = (rawLen + 7u) & ~size_t(7u);
+    std::vector<uint8_t> out(8u + 8u + aligned + 8u, 0);
+    std::memcpy(out.data(), "RASTATE", 7);
+    out[7] = 1;
+    std::memcpy(out.data() + 8, "MEM ", 4);
+    WriteLe32(out.data() + 12, uint32_t(rawLen));
+    if (rawLen > 0) {
+        std::memcpy(out.data() + 16, raw, rawLen);
+    }
+    std::memcpy(out.data() + 16 + aligned, "END ", 4);
+    WriteLe32(out.data() + 20 + aligned, 0);
+    return out;
+}
+
+// ============================================================================
 // Path / Log Shims for DeSmuME's path.cpp (no Libretro runtime involved)
 // ============================================================================
 
@@ -1316,7 +1559,8 @@ static int Core_Create(const NeoDesmumeMetalCreateParams* params, char* errBuf, 
 
     ApplyCoreSettingsLocked(inst, true);
 
-    // 5. Load DS ROM
+    // 5. Ensure compatible battery saves (.dsv/.sav/.srm) are ready and load DS ROM
+    PrepareCompatibleBatterySaveIfNeeded(inst, loadRomPath);
     const int loadRc = NDS_LoadROM(loadRomPath.c_str());
     if (loadRc <= 0) {
         WriteSessionLog(inst, "load_rom_failed rc=%d path=%s", loadRc, loadRomPath.c_str());
@@ -1585,18 +1829,28 @@ static int Core_SaveState(const char* pathStr, char* errBuf, size_t errCap) {
         CopyErr(errBuf, errCap, "DeSmuME savestate_save failed.");
         return -2;
     }
-    FILE* f = std::fopen(pathStr, "wb");
+    const std::vector<uint8_t> container =
+        WrapLibretroRastate(static_cast<const uint8_t*>(state.buf()), size_t(state.size()));
+    const std::string tmpPath = std::string(pathStr) + ".tmp";
+    FILE* f = std::fopen(tmpPath.c_str(), "wb");
     if (!f) {
         CopyErr(errBuf, errCap, "Unable to open savestate file for writing.");
         return -3;
     }
-    const size_t written = std::fwrite(state.buf(), 1, state.size(), f);
-    std::fclose(f);
-    if (written != size_t(state.size())) {
+    const size_t written = std::fwrite(container.data(), 1, container.size(), f);
+    const int closeRc = std::fclose(f);
+    if (written != container.size() || closeRc != 0) {
+        std::remove(tmpPath.c_str());
         CopyErr(errBuf, errCap, "Short write while saving state.");
         return -4;
     }
-    WriteSessionLog(gActive, "save_state path=%s bytes=%zu", pathStr, written);
+    if (std::rename(tmpPath.c_str(), pathStr) != 0) {
+        std::remove(tmpPath.c_str());
+        CopyErr(errBuf, errCap, "Unable to commit savestate file.");
+        return -5;
+    }
+    WriteSessionLog(gActive, "save_state path=%s raw_bytes=%zu container_bytes=%zu",
+                    pathStr, size_t(state.size()), container.size());
     return 0;
 }
 
@@ -1618,23 +1872,41 @@ static int Core_LoadState(const char* pathStr, char* errBuf, size_t errCap) {
         CopyErr(errBuf, errCap, "Savestate file size is invalid.");
         return -3;
     }
-    std::vector<uint8_t> data(static_cast<size_t>(len));
-    if (std::fread(data.data(), 1, data.size(), f) != data.size()) {
+    std::vector<uint8_t> fileData(static_cast<size_t>(len));
+    if (std::fread(fileData.data(), 1, fileData.size(), f) != fileData.size()) {
         std::fclose(f);
         CopyErr(errBuf, errCap, "Failed to read savestate file.");
         return -4;
     }
     std::fclose(f);
 
+    std::vector<uint8_t> decoded;
+    std::string unwrapErr;
+    if (!UnwrapLibretroOrRzipState(fileData, decoded, unwrapErr)) {
+        CopyErr(errBuf, errCap, unwrapErr.empty() ? "Invalid savestate container." : unwrapErr.c_str());
+        return -5;
+    }
+
     std::lock_guard<std::mutex> lk(gActive->coreMutex);
     gActive->audioBatchFrames = 0;
     gActive->audioSink.ClearBuffer();
-    EMUFILE_MEMORY state(&data);
+    EMUFILE_MEMORY state(&decoded);
     if (!savestate_load(state)) {
         CopyErr(errBuf, errCap, "DeSmuME savestate_load rejected this state.");
-        return -5;
+        return -6;
     }
-    WriteSessionLog(gActive, "load_state path=%s bytes=%zu", pathStr, data.size());
+#if defined(HAVE_JIT) && defined(REWINDBOX_LIBRETRO_JIT)
+    arm_jit_reset(CommonSettings.use_jit, true);
+#endif
+    if (GPU) {
+        GPU->SetColorFormat(NDSColorFormat_BGR888_Rev);
+    }
+    if (CurrentRenderer) {
+        CurrentRenderer->VramReconfigureSignal();
+    }
+    execute = true;
+    WriteSessionLog(gActive, "load_state path=%s file_bytes=%zu state_bytes=%zu",
+                    pathStr, fileData.size(), decoded.size());
     return 0;
 }
 

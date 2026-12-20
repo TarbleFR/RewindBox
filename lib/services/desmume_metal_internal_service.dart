@@ -498,6 +498,7 @@ abstract final class DesmumeMetalInternalService {
     try {
       final res = await DesmumeMetalInternalBridge.launch(<String, Object?>{
         'romPath': p.normalize(effectiveRomPath),
+        'contentName': p.basenameWithoutExtension(originalRomPath),
         'systemDir': sysDir.path,
         'savesDir': savesDir.path,
         'statesDir': statesDir.path,
