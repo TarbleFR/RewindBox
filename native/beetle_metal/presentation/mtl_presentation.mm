@@ -573,6 +573,7 @@ void MetalPresenter::ReleaseFrameInterpolator() {
     fiDupsSinceUnique_ = 0;
     fiGpuLoadEma_ = 0.0;
     fiNextDrawEmaMs_ = 0.0;
+    fiSlotWaitEmaMs_ = 0.0;
     std::strncpy(fiLastUniqueStatus_, "off", sizeof(fiLastUniqueStatus_) - 1);
     fiLastUniqueStatus_[sizeof(fiLastUniqueStatus_) - 1] = '\0';
     fiOverBudgetStreak_ = 0;
@@ -717,9 +718,11 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
         return false;
     }
 
-    // Strict runtime safety guards: never corrupt image, never overheat, never stall!
+    // Strict runtime safety guards: never corrupt image, never critically overheat, never stall!
+    // Nominal/Fair/Serious stay active as long as real emulation speed & swapchain hold;
+    // any thermal GPU throttling is caught dynamically by backpressure below.
     NSProcessInfo* procInfo = [NSProcessInfo processInfo];
-    if (procInfo.thermalState >= NSProcessInfoThermalStateSerious) {
+    if (procInfo.thermalState >= NSProcessInfoThermalStateCritical) {
         fiHasPrev_ = false;
         fiResetNext_ = true;
         std::strncpy(stats.fiStatus, "bypass:thermal", sizeof(stats.fiStatus) - 1);
@@ -791,12 +794,22 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
     const double nomDt = input.isPal ? (1.0 / 49.76) : (1.0 / 59.826);
     const double fiDt = nomDt * double(frameStep);
     const double nomPeriodMs = nomDt * 1000.0;
-    const double ndEnterMs = nomPeriodMs * 0.65;
-    const double ndExitMs = nomPeriodMs * 0.35;
+    const double ndWarnMs  = nomPeriodMs * 0.45;
+    const double ndEnterMs = nomPeriodMs * 0.78;
+    const double ndExitMs  = nomPeriodMs * 0.40;
 
-    // Smoothed EMA + hysteresis GPU budget & swapchain-starvation guard
-    const bool overBudgetNow = (fiGpuLoadEma_ > 0.92) || (fiNextDrawEmaMs_ > ndEnterMs);
-    const bool underBudgetNow = (fiGpuLoadEma_ < 0.825) && (fiNextDrawEmaMs_ < ndExitMs);
+    // Apple Silicon AGX DVFS scales GPU clocks down 3-4x when a game runs at 100% with idle
+    // headroom, stretching wall-clock GPU times without slowing emulation. Gate FI bypass on
+    // CounterHeap active GPU work + real pipeline backpressure (nextDrawable or ring-slot wait)
+    // so ProMotion 120 Hz stays locked ON whenever speed is sustained, while immediately yielding
+    // on genuine GPU or swapchain saturation.
+    const bool gpuSaturated = (fiGpuLoadEma_ > 0.98) &&
+                              (fiNextDrawEmaMs_ > ndWarnMs || fiSlotWaitEmaMs_ > 1.5);
+    const bool severeStall  = (fiNextDrawEmaMs_ > ndEnterMs) || (fiSlotWaitEmaMs_ > 4.0);
+    const bool overBudgetNow = gpuSaturated || severeStall;
+    const bool underBudgetNow = (fiGpuLoadEma_ < 0.95) &&
+                                (fiNextDrawEmaMs_ < ndExitMs) &&
+                                (fiSlotWaitEmaMs_ < 1.0);
     if (fiBudgetBypassed_) {
         if (fiBudgetCooldown_ > 0u) {
             fiBudgetCooldown_--;
@@ -813,7 +826,7 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
     } else if (overBudgetNow) {
         if (++fiOverBudgetStreak_ >= 6u) {
             fiBudgetBypassed_ = true;
-            fiBudgetCooldown_ = 30u;
+            fiBudgetCooldown_ = 20u;
             fiOverBudgetStreak_ = 0u;
             fiHasPrev_ = false;
             fiResetNext_ = true;
@@ -998,6 +1011,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         fiBudgetCooldown_ = 0u;
         fiGpuLoadEma_ = 0.0;
         fiNextDrawEmaMs_ = 0.0;
+        fiSlotWaitEmaMs_ = 0.0;
         std::strncpy(fiLastUniqueStatus_, (cfg_.frame_interp_mode == NEO_PS1_FI_OFF) ? "off" : "warming_up",
                      sizeof(fiLastUniqueStatus_) - 1);
         fiLastUniqueStatus_[sizeof(fiLastUniqueStatus_) - 1] = '\0';
@@ -1064,6 +1078,10 @@ void MetalPresenter::Present(const PresentFrameInput& input,
             const double loadRatio = std::clamp((lastGpuMs + unpresGpu) / cycleBudgetMs, 0.02, 4.0);
             fiGpuLoadEma_ = (fiGpuLoadEma_ <= 0.0) ? loadRatio : (fiGpuLoadEma_ * 0.80 + loadRatio * 0.20);
         }
+        const double waitMs = std::clamp(
+            (std::isfinite(input.lastGpuWaitMs) && input.lastGpuWaitMs > 0.0) ? input.lastGpuWaitMs : 0.0,
+            0.0, 60.0);
+        fiSlotWaitEmaMs_ = (fiSlotWaitEmaMs_ <= 0.0) ? waitMs : (fiSlotWaitEmaMs_ * 0.75 + waitMs * 0.25);
     }
 
     // Lot 1 / Lot 26 L7: Unchanged-frame presentation skip (capped at 9 consecutive skips

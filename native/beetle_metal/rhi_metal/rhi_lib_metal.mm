@@ -6062,6 +6062,7 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
     const uint64_t presT0 = NowUptimeNs();
     const double presGpuMs = gMtl.lastPresentedGpuMs.load(std::memory_order_relaxed);
     pIn.lastUnpresentedGpuMs = gMtl.lastUnpresentedGpuMs.load(std::memory_order_relaxed);
+    pIn.lastGpuWaitMs = gMtl.lastGpuWaitMs;
     if (gMtl.presenter) {
         gMtl.presenter->Present(
             pIn,
@@ -6114,10 +6115,10 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
     gMtl.frameSlotAcquired = false;
     const double midGpuMs = gMtl.frameMidGpuMs;
     std::atomic<double>* splitGpuPtr =
-        (pStats.presentedCount > 0u) ? &gMtl.lastPresentedGpuMs : &gMtl.lastUnpresentedGpuMs;
+        (!pIn.isDuplicateFrame) ? &gMtl.lastPresentedGpuMs : &gMtl.lastUnpresentedGpuMs;
     const bool submitted = gMtl.rt.CommitFrameAsync(
         gMtl.slotSem[commitSlot], releaseSlot, midGpuMs, &gMtl.lastGpuMs, splitGpuPtr);
-    if (pStats.presentedCount == 0u && !submitted) {
+    if (pIn.isDuplicateFrame && !submitted) {
         gMtl.lastUnpresentedGpuMs.store(0.0, std::memory_order_relaxed);
     }
     if (submitted) {

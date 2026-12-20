@@ -2279,13 +2279,8 @@ private:
                 }
             }
             const double totalGpu = offMs + marginalPresMs + midGpuMs;
-            if (totalGpu > 0.0) {
-                if (lastGpuMsOut) {
-                    lastGpuMsOut->store(totalGpu, std::memory_order_relaxed);
-                }
-                if (extraGpuMsOut) {
-                    extraGpuMsOut->store(totalGpu, std::memory_order_relaxed);
-                }
+            if (totalGpu > 0.0 && lastGpuMsOut) {
+                lastGpuMsOut->store(totalGpu, std::memory_order_relaxed);
             }
 
             double stageMs[(size_t)GpuPassStage::Count] = {};
@@ -2341,6 +2336,20 @@ private:
             (void)capturedTsHeap;
             (void)capturedTsFreq;
 #endif
+            // Feed true CounterHeap GPU execution span (offscreen wall + present stage, without
+            // WindowServer preemption gaps in MTL4CommitFeedback) to the FI budget accumulator.
+            if (extraGpuMsOut) {
+                double activeWorkMs = totalGpu;
+                if (hadAny) {
+                    const double stageWall = spanWallMs + stageMs[(size_t)GpuPassStage::Present];
+                    if (stageWall > 0.0) {
+                        activeWorkMs = (totalGpu > 0.0) ? std::min(totalGpu, stageWall) : stageWall;
+                    }
+                }
+                if (activeWorkMs > 0.0) {
+                    extraGpuMsOut->store(activeWorkMs, std::memory_order_relaxed);
+                }
+            }
             if (hadAny || totalGpu > 0.0) {
                 RecordGpuPassSample(totalGpu, offMs, presMs, dwGapMs, spanWallMs,
                                     stageMs, hasTsSnap ? tsSnap.overflowed : false);

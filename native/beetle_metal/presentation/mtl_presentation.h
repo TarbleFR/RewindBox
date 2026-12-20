@@ -37,6 +37,7 @@ struct PresentFrameInput {
     bool directAdaptiveSmoothing = false;
     uint32_t frameIndex = 0;
     double lastUnpresentedGpuMs = 0.0;
+    double lastGpuWaitMs = 0.0;
 };
 
 struct PresentStats {
@@ -202,6 +203,7 @@ private:
     uint32_t fiDupsSinceUnique_ = 0;
     double fiGpuLoadEma_ = 0.0;
     double fiNextDrawEmaMs_ = 0.0;
+    double fiSlotWaitEmaMs_ = 0.0;
     char fiLastUniqueStatus_[64] = "off";
     uint32_t fiOverBudgetStreak_ = 0;
     uint32_t fiBudgetCooldown_ = 0;
