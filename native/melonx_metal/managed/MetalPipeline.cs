@@ -2029,7 +2029,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
             RbxMetalDrawSubmit submit = default;
             uint submitFlags = RbxMetalDrawFlags.DoDraw | (isIndexed ? RbxMetalDrawFlags.Indexed : 0u);
-            GraphicsPipelineKey psoKey = default;
+            MetalProgram.GraphicsPipelineKey psoKey = default;
             ulong pso = 0;
             bool submittedPso = false;
             bool submittedVbs = false;
@@ -3500,7 +3500,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         _vtxKeyDirty = false;
     }
 
-    private GraphicsPipelineKey BuildCurrentPipelineKeyFast(uint firstVbSlot, bool flipVertY)
+    private MetalProgram.GraphicsPipelineKey BuildCurrentPipelineKeyFast(uint firstVbSlot, bool flipVertY)
     {
         long curTexEpoch = MetalResourceEpoch.TextureEpoch;
         if (_rtFmtKeyDirty || _rtFmtCheckedTexEpoch != curTexEpoch)
@@ -3579,7 +3579,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
         EnsureVertexKeyCached(firstVbSlot);
 
-        return new GraphicsPipelineKey(
+        return new MetalProgram.GraphicsPipelineKey(
             _cachedSampleCount,
             _cachedColorCount,
             _cachedDepthFmt,
