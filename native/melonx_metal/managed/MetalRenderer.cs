@@ -40,6 +40,7 @@ internal sealed class MetalRenderer : IRenderer
     private long _lastTrimTick;
     private long _lastColdEvictTick;
     private long _lastMemSummaryTick;
+    private long _lastArchiveCheckpointTick;
     private int _mathModeLogged;
     private int _hasEnteredGameplay;
     private int _disposed;
@@ -672,6 +673,24 @@ internal sealed class MetalRenderer : IRenderer
                     {
                         string skipSummary = _pipeline.FormatDrawSkipSummary();
                         Logger.Info?.Print(LogClass.Gpu, $"[MetalMemSummary] avail={availPct}% {summary} {skipSummary}");
+                    }
+                }
+            }
+
+            // Metal 4 archive serialization detaches each worker's serializer lock-free (<0.5 ms) and
+            // flushes already-captured binaries to a new shard with zero XPC compilation, reclaiming
+            // serializer RAM and ensuring compiled pipelines survive even if a session ends without pause.
+            if (_caps.SupportsMetal4Queue && _caps.SupportsMetal4Compiler &&
+                (availPct < 0 || availPct >= 5) &&
+                _shaderCache.DirtyCompiles >= 64)
+            {
+                long prevArchTick = Interlocked.Read(ref _lastArchiveCheckpointTick);
+                if (prevArchTick == 0 || (nowTick - prevArchTick) >= freq * 20L)
+                {
+                    if (_compileScheduler.IsQuietForArchiveSave(3000) &&
+                        Interlocked.CompareExchange(ref _lastArchiveCheckpointTick, nowTick, prevArchTick) == prevArchTick)
+                    {
+                        _shaderCache.TryScheduleQuietCheckpoint(64);
                     }
                 }
             }

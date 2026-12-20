@@ -102,7 +102,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
     [LibraryImport("/usr/lib/libSystem.B.dylib", EntryPoint = "pthread_set_qos_class_self_np")]
     private static partial int PthreadSetQosClassSelfNp(uint qosClass, int relativePriority);
 
-    private static void TrySetDarwinThreadQos(uint qosClass)
+    internal static void TrySetDarwinThreadQos(uint qosClass)
     {
         if (OperatingSystem.IsIOS() || OperatingSystem.IsMacOS())
         {
@@ -148,6 +148,9 @@ internal sealed partial class MetalCompileScheduler : IDisposable
         long elapsedMs = (Stopwatch.GetTimestamp() - last) * 1000L / Stopwatch.Frequency;
         return elapsedMs >= minQuietMs;
     }
+
+    public bool IsQuietForArchiveSave(long minQuietMs) =>
+        !HasHighPriorityCompile && IsQuietSinceForeground(minQuietMs);
 
     public MetalCompileScheduler(Func<bool> isGameplayActive = null)
     {
@@ -870,6 +873,7 @@ internal sealed class MetalShaderCache : IDisposable
     private bool _disposed;
 
     public ulong NativeHandle => Volatile.Read(ref _archiveHandle);
+    public int DirtyCompiles => Volatile.Read(ref _dirtyCompiles);
     internal MetalDeferredStagePool StagePool => _stagePool;
 
     public unsafe MetalShaderCache(ulong device, string titleId)
@@ -914,7 +918,9 @@ internal sealed class MetalShaderCache : IDisposable
         try
         {
             if (File.Exists(legacyBasePath)) File.Delete(legacyBasePath);
-            for (int s = 1; s <= 15; s++)
+            string legacyKeys = $"{legacyBasePath}.keys";
+            if (File.Exists(legacyKeys)) File.Delete(legacyKeys);
+            for (int s = 1; s <= 31; s++)
             {
                 string shard = $"{legacyBasePath}.s{s}";
                 if (File.Exists(shard)) File.Delete(shard);
@@ -928,45 +934,87 @@ internal sealed class MetalShaderCache : IDisposable
     public void NoteNewPipelineCompiled()
     {
         if (_disposed || _archiveHandle == 0) return;
-        // Zero disk archive serialization during active gameplay: only mark dirty here and flush
-        // on pause/menu transitions (CheckpointPipelineCacheOnPause) or clean shutdown (Dispose).
         Interlocked.Increment(ref _dirtyCompiles);
+    }
+
+    public bool TryScheduleQuietCheckpoint(int minDirty = 64)
+    {
+        if (_disposed || _archiveHandle == 0 || string.IsNullOrWhiteSpace(_archivePath))
+        {
+            return false;
+        }
+        if (Volatile.Read(ref _dirtyCompiles) < minDirty)
+        {
+            return false;
+        }
+        if (Environment.TickCount64 < Volatile.Read(ref _serializeBackoffUntilMs))
+        {
+            return false;
+        }
+        if (Interlocked.CompareExchange(ref _checkpointQueued, 1, 0) != 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            var t = new Thread(() =>
+            {
+                MetalCompileScheduler.TrySetDarwinThreadQos(0x09); // QOS_CLASS_BACKGROUND
+                try
+                {
+                    Checkpoint();
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    Volatile.Write(ref _checkpointQueued, 0);
+                }
+            })
+            {
+                Name = "Metal.ArchiveCheckpoint",
+                IsBackground = true,
+                Priority = ThreadPriority.Lowest,
+            };
+            t.Start();
+            return true;
+        }
+        catch
+        {
+            Volatile.Write(ref _checkpointQueued, 0);
+            return false;
+        }
     }
 
     public unsafe void Checkpoint()
     {
-        try
+        lock (_sync)
         {
-            lock (_sync)
-            {
-                if (_disposed || _archiveHandle == 0 || string.IsNullOrWhiteSpace(_archivePath)) return;
-                int pending = Interlocked.Exchange(ref _dirtyCompiles, 0);
-                if (pending == 0) return;
+            if (_disposed || _archiveHandle == 0 || string.IsNullOrWhiteSpace(_archivePath)) return;
+            int pending = Interlocked.Exchange(ref _dirtyCompiles, 0);
+            if (pending == 0) return;
 
-                byte[] utf8Path = Encoding.UTF8.GetBytes(_archivePath + "\0");
-                int status;
-                fixed (byte* p = utf8Path)
-                {
-                    status = MetalRhiNative.ArchiveSerialize(_device, _archiveHandle, p);
-                }
-                if (status == (int)RbxMetalStatus.Ok)
-                {
-                    Volatile.Write(ref _hasSavedOnce, true);
-                    _serializeFailures = 0;
-                    Volatile.Write(ref _serializeBackoffUntilMs, 0);
-                }
-                else
-                {
-                    _serializeFailures++;
-                    long delayMs = Math.Min(60_000L, 5000L << Math.Min(4, _serializeFailures - 1));
-                    Volatile.Write(ref _serializeBackoffUntilMs, Environment.TickCount64 + delayMs);
-                    Interlocked.Add(ref _dirtyCompiles, pending);
-                }
+            byte[] utf8Path = Encoding.UTF8.GetBytes(_archivePath + "\0");
+            int status;
+            fixed (byte* p = utf8Path)
+            {
+                status = MetalRhiNative.ArchiveSerialize(_device, _archiveHandle, p);
             }
-        }
-        finally
-        {
-            Volatile.Write(ref _checkpointQueued, 0);
+            if (status == (int)RbxMetalStatus.Ok)
+            {
+                Volatile.Write(ref _hasSavedOnce, true);
+                _serializeFailures = 0;
+                Volatile.Write(ref _serializeBackoffUntilMs, 0);
+            }
+            else
+            {
+                _serializeFailures++;
+                long delayMs = Math.Min(60_000L, 5000L << Math.Min(4, _serializeFailures - 1));
+                Volatile.Write(ref _serializeBackoffUntilMs, Environment.TickCount64 + delayMs);
+                Interlocked.Add(ref _dirtyCompiles, pending);
+            }
         }
     }
 
