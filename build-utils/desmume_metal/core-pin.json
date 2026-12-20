@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
   "release": "desmume-95b4d798-metal4",
-  "run": 50568185417,
-  "job": 156033725550,
+  "run": 50616911819,
+  "job": 156185649102,
   "attempt": 1,
   "workflow": ".github/workflows/desmume-metal-core.yml",
-  "artifact": 17341973470,
-  "name": "DesmumeMetalCore-a0f8b401ae00ea7d09f3ad6c6f5dd01a35eee73d",
-  "bytes": 1396049,
-  "sha256": "94a59d91d6f274f1c6329ffdc8efdb7b18b75a26eb41b01ae916d484be460b08",
-  "expiresAt": "2027-01-03T02:06:24Z",
+  "artifact": 17362168378,
+  "name": "DesmumeMetalCore-c9e3dba9dcdadc5a967c7968517b3ba586b6cd3c",
+  "bytes": 1403629,
+  "sha256": "9211cf2fc85b2a9f6dbe00b641124bb2ba5672dc89c45e816db11a7e9d709714",
+  "expiresAt": "2027-01-03T11:08:00Z",
   "image": "Frameworks/DesmumeMetalCore.framework/DesmumeMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "6e205458408a9a777ffcd9d894acd381cdbf92c7cfbbb8550aa08b7abd87cabc",
-      "bytes": 5135944
+      "sha256": "ad9dcb3b98e22cd7394c534b480fd81adc6c22daf0eb426c6ed74df34417f838",
+      "bytes": 5153168
     }
   },
   "metallib": {
     "sha256": "ecf71d9c7ac42391ede05392aae8314243b885bf600a929029e89c315b7b504c",
     "bytes": 78625
   },
-  "packagedFingerprint": "872ed52196712d6e9eadaba77c14c818d82d01d0bf419c388eab26dc93eae277",
+  "packagedFingerprint": "ed8bed39d6b6afb346cb49d47760e6782e87d27cde76c32e318d406df45cc772",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
-    "run": 50554669192,
-    "artifact": 17336009611,
-    "packagedFingerprint": "8d7b5be3e610452702c1f3e1a6ac1899fe43d67134be33b143b721eb2de80bee",
-    "reason": "Native .zip streaming extraction, Render3D 2nd-launch SIGSEGV fix, Nds3DVertex 64-byte MSL alignment, fcolor clipped vertices"
+    "run": 50568185417,
+    "artifact": 17341973470,
+    "packagedFingerprint": "872ed52196712d6e9eadaba77c14c818d82d01d0bf419c388eab26dc93eae277",
+    "reason": ""
   }
 }
