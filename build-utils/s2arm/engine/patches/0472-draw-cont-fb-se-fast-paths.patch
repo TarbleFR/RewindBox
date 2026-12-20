@@ -230,7 +230,7 @@ index 9942ed7..9521c92 100644
 +    for (int i = 0; i < sh->rf.nb; i++) {
 +        const nvn_rbind *b = &sh->rf.b[i];
 +        const int cls = rb_cont_binding_class(b->kind, b->n);
-+        if (cls == RB_CONT_NONE) continue;
++        if (cls == RB_CONT_SKIP) continue;
 +        if (cls == RB_CONT_UNKNOWN) { df->cont_has_unknown = 1; break; }
 +        if (df->cont_n >= RB_DF_MAX) { df->cont_over = 1; break; }
 +        df->cont_idx[df->cont_n] = (uint16_t)i;
