@@ -26,7 +26,7 @@
   },
   "contractSha256": "6dc0a70ea477f12e82e877daa14e44ec70f0c3d5ec68db469d5e79909e98fb5d",
   "resultSha256": "cd330e48456302d8b61807d74715cb7638fe179a20ce470c1360ddde255a9d25",
-  "packagedFingerprint": "ba002038d38763560d381a0e91fc093b78c996274d86d7ff6caf4397f4c5fb46",
+  "packagedFingerprint": "d815df8bb144264ee9c6281251307263c835d03e1f2970e5bd6d7d1f63dd5901",
   "replaces": {
     "source": "2f0e401eca9042b58ec39f2a3cca64226a9c00fa",
     "run": 50368599453,
