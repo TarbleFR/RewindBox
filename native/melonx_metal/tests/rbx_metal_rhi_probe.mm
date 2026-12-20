@@ -5261,17 +5261,17 @@ int main() {
               "43a fs43 get_bindings failed");
 
         rbx_metal_render_pipeline_desc_t pso43Desc{};
-        pso43Desc.vertex_shader = vs;
+        pso43Desc.vertex_shader = vsArg;
         pso43Desc.fragment_shader = fs43;
         pso43Desc.binary_archive = archive;
         pso43Desc.color_formats[0] = RBX_METAL_FMT_RGBA8_UNORM;
         pso43Desc.color_count = 1u;
         pso43Desc.sample_count = 1u;
-        pso43Desc.topology_class = RBX_METAL_TOPO_TRIANGLE;
+        pso43Desc.topology_class = RBX_METAL_TOPO_CLASS_TRIANGLE;
         pso43Desc.rasterization_enabled = 1u;
         pso43Desc.blends[0].write_mask = 0xFu;
         rbx_metal_pipeline_t pso43 = 0;
-        CHECK(rbx_metal_pipeline_create_render(dev, &pso43Desc, &pso43, errBuf, sizeof(errBuf)) == RBX_METAL_OK && pso43 != 0,
+        CHECK(rbx_metal_render_pipeline_create(dev, &pso43Desc, &pso43, errBuf, sizeof(errBuf)) == RBX_METAL_OK && pso43 != 0,
               "43a pso43 create failed");
 
         rbx_metal_buffer_t ubo43 = 0, ib43 = 0;
@@ -5351,11 +5351,11 @@ int main() {
               "43b resource_array create failed");
         rbx_metal_texture_desc_t t43Desc{};
         t43Desc.width = 4u; t43Desc.height = 4u; t43Desc.depth_or_layers = 1u;
-        t43Desc.mip_levels = 1u; t43Desc.samples = 1u;
+        t43Desc.mip_levels = 1u; t43Desc.sample_count = 1u;
         t43Desc.texture_type = RBX_METAL_TEX_2D;
         t43Desc.pixel_format = RBX_METAL_FMT_RGBA8_UNORM;
         t43Desc.usage = RBX_METAL_TEX_USAGE_SHADER_READ;
-        t43Desc.storage = RBX_METAL_STORAGE_PRIVATE;
+        t43Desc.storage_hint = RBX_METAL_STORAGE_PRIVATE;
         rbx_metal_texture_t tmpTex43 = 0;
         CHECK(rbx_metal_texture_create(dev, &t43Desc, &tmpTex43, nullptr) == RBX_METAL_OK && tmpTex43 != 0,
               "43b tmpTex43 create failed");
