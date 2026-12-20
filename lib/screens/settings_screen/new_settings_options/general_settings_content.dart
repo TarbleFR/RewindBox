@@ -5,6 +5,7 @@ import 'package:material_symbols_icons/symbols.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localization/flutter_localization.dart';
 import 'package:neostation/l10n/app_locale.dart';
+import 'package:neostation/l10n/duplicate_games_locale.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:provider/provider.dart';
 import 'package:window_manager/window_manager.dart';
@@ -18,8 +19,10 @@ import 'package:neostation/utils/adaptive_scroll.dart';
 import 'package:neostation/utils/nav_tabs.dart';
 import '../../../providers/sqlite_config_provider.dart';
 import '../../../widgets/custom_toggle_switch.dart';
+import '../duplicate_games_screen.dart';
 import 'settings_title.dart';
 import 'widgets/setting_row.dart';
+import 'widgets/settings_action_button.dart';
 import 'widgets/setting_value_chip.dart';
 import 'widgets/ambient_music_setting_rows.dart';
 import 'widgets/embedded_engines_setting_row.dart';
@@ -72,7 +75,7 @@ class GeneralSettingsContentState extends State<GeneralSettingsContent>
 
     // Pre-allocate keys for maximum theoretical setting items (the fixed rows
     // plus one per navigation tab that can be toggled).
-    for (int i = 0; i < 17 + NavTab.values.length; i++) {
+    for (int i = 0; i < 18 + NavTab.values.length; i++) {
       _itemKeys.add(GlobalKey());
     }
   }
@@ -176,11 +179,18 @@ class GeneralSettingsContentState extends State<GeneralSettingsContent>
     }
   }
 
+  void _openDuplicateGamesCleaner() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const DuplicateGamesScreen()),
+    );
+  }
+
   /// Dynamic Item Resolution: Calculates the total setting items available for the current platform/configuration.
   int getItemCount() {
     int count = 0;
     count++; // Scan on Startup
     count++; // Ignore hidden files in scan
+    count++; // Remove duplicate games
     count++; // SFX Sounds
     count += 2; // Ambient music: switch, volume (Build 448)
     count++; // 12-Hour Clock
@@ -229,6 +239,13 @@ class GeneralSettingsContentState extends State<GeneralSettingsContent>
     if (index == currentItemIndex) {
       final ignoreHiddenFiles = configProvider.config.ignoreHiddenFiles;
       configProvider.updateIgnoreHiddenFiles(!ignoreHiddenFiles);
+      return;
+    }
+    currentItemIndex++;
+
+    // Protocol: Remove duplicate games.
+    if (index == currentItemIndex) {
+      _openDuplicateGamesCleaner();
       return;
     }
     currentItemIndex++;
@@ -443,6 +460,33 @@ class GeneralSettingsContentState extends State<GeneralSettingsContent>
                             .updateIgnoreHiddenFiles(value);
                       },
                       activeColor: theme.colorScheme.primary,
+                    ),
+                  );
+                }(),
+
+                // Setting: Remove duplicate games.
+                const GlassGap(),
+                () {
+                  final index = currentItemIdx++;
+                  final focused =
+                      widget.isContentFocused &&
+                      widget.selectedContentIndex == index;
+                  return SettingRow(
+                    key: _itemKeys[index],
+                    focused: focused,
+                    title: DuplicateGamesLocale.text(
+                      context,
+                      DuplicateGamesLocale.settingTitle,
+                    ),
+                    subtitle: DuplicateGamesLocale.text(
+                      context,
+                      DuplicateGamesLocale.settingSubtitle,
+                    ),
+                    onTap: _openDuplicateGamesCleaner,
+                    trailing: SettingsActionButton(
+                      icon: Symbols.delete_rounded,
+                      selected: focused,
+                      isDestructive: true,
                     ),
                   );
                 }(),

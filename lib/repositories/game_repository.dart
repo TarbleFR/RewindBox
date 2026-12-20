@@ -80,6 +80,7 @@ class GameRepository {
     required String romBaseName,
     String? romPath,
     FileProvider? fileProvider,
+    bool deleteScrapedMedia = true,
   }) async {
     if (Platform.isIOS && systemFolderName.toLowerCase() == 'switch') {
       final extension = romPath?.split('.').last.toLowerCase();
@@ -95,6 +96,7 @@ class GameRepository {
           romBaseName: romBaseName,
           romPath: romPath,
           fileProvider: fileProvider,
+          deleteScrapedMedia: deleteScrapedMedia,
         ),
       );
     }
@@ -105,6 +107,7 @@ class GameRepository {
       romBaseName: romBaseName,
       romPath: romPath,
       fileProvider: fileProvider,
+      deleteScrapedMedia: deleteScrapedMedia,
     );
   }
 
@@ -115,6 +118,7 @@ class GameRepository {
     required String romBaseName,
     String? romPath,
     FileProvider? fileProvider,
+    bool deleteScrapedMedia = true,
   }) async {
     final log = LoggerService.instance;
 
@@ -186,7 +190,7 @@ class GameRepository {
       rethrow;
     }
 
-    if (!canRemoveSharedMedia) return;
+    if (!deleteScrapedMedia || !canRemoveSharedMedia) return;
     final deletedMedia = await deleteNeoStationScrapedMedia(
       systemFolderName: systemFolderName,
       filename: filename,
