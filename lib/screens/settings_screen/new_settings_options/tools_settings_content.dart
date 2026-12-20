@@ -5,12 +5,14 @@ import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
 import 'package:neostation/l10n/app_locale.dart';
+import 'package:neostation/l10n/duplicate_games_locale.dart';
 import 'package:neostation/l10n/enhancements_locale.dart';
 import 'package:neostation/l10n/libretro_locale.dart';
 import 'package:neostation/l10n/neoswap_locale.dart';
 import 'package:neostation/l10n/storage_locale.dart';
 import 'package:neostation/screens/enhancements/enhancements_catalog_screen.dart';
 import 'package:neostation/screens/libretro/libretro_bios_checker_screen.dart';
+import 'package:neostation/screens/settings_screen/duplicate_games_screen.dart';
 import 'package:neostation/screens/settings_screen/neoswap_dialog.dart';
 import 'package:neostation/screens/storage/storage_audit_screen.dart';
 import 'package:neostation/l10n/pairing_file_locale.dart';
@@ -64,14 +66,19 @@ class ToolsSettingsContentState extends State<ToolsSettingsContent> {
   /// files: iOS only, the same gate.
   bool get _showEnhancements => defaultTargetPlatform == TargetPlatform.iOS;
 
-  /// Pairing and NeoSwap everywhere; the BIOS checker third, the storage
-  /// analysis fourth and the Cheats & Enhancements catalogue fifth, on iOS.
-  /// The StikDebug fallback row was removed: the integrated helper is the
-  /// only JIT method.
-  int getItemCount() => _showBiosChecker ? 5 : 2;
+  /// Index of the cross-platform "Remove duplicate games" row: immediately
+  /// after "Storage analysis and cleanup" on iOS (index 4), and after NeoSwap
+  /// on other platforms (index 2).
+  int get _duplicateGamesIndex => _showStorageAudit ? 4 : 2;
+
+  /// Pairing, NeoSwap and duplicate games cleaner everywhere; the BIOS checker
+  /// third, the storage analysis fourth, duplicate games fifth and the Cheats
+  /// & Enhancements catalogue sixth, on iOS. The StikDebug fallback row was
+  /// removed: the integrated helper is the only JIT method.
+  int getItemCount() => _showBiosChecker ? 6 : 3;
 
   final List<GlobalKey> _rowKeys = List<GlobalKey>.generate(
-    5,
+    6,
     (_) => GlobalKey(),
   );
 
@@ -99,6 +106,12 @@ class ToolsSettingsContentState extends State<ToolsSettingsContent> {
     ).push(MaterialPageRoute<void>(builder: (_) => const StorageAuditScreen()));
   }
 
+  void _openDuplicateGamesCleaner() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const DuplicateGamesScreen()),
+    );
+  }
+
   /// Keeps the row the controller selects on screen.
   void scrollToIndex(int index) {
     if (index < 0 || index >= _rowKeys.length) return;
@@ -112,8 +125,12 @@ class ToolsSettingsContentState extends State<ToolsSettingsContent> {
   }
 
   void selectItem(int index) {
-    if (index == 4 && _showEnhancements) {
+    if (index == 5 && _showEnhancements) {
       _openEnhancements();
+      return;
+    }
+    if (index == _duplicateGamesIndex) {
+      _openDuplicateGamesCleaner();
       return;
     }
     if (index == 3 && _showStorageAudit) {
@@ -321,9 +338,27 @@ class ToolsSettingsContentState extends State<ToolsSettingsContent> {
                   onTap: _openStorageAudit,
                   trailing: const Icon(Icons.chevron_right),
                 ),
+              SettingsCardRow(
+                key: _rowKeys[_duplicateGamesIndex],
+                icon: Symbols.delete_sweep_rounded,
+                title: DuplicateGamesLocale.text(
+                  context,
+                  DuplicateGamesLocale.settingTitle,
+                ),
+                subtitle: DuplicateGamesLocale.text(
+                  context,
+                  DuplicateGamesLocale.settingSubtitle,
+                ),
+                subtitleMaxLines: 4,
+                selected:
+                    widget.isContentFocused &&
+                    widget.selectedContentIndex == _duplicateGamesIndex,
+                onTap: _openDuplicateGamesCleaner,
+                trailing: const Icon(Icons.chevron_right),
+              ),
               if (_showEnhancements)
                 SettingsCardRow(
-                  key: _rowKeys[4],
+                  key: _rowKeys[5],
                   icon: Symbols.auto_fix_high_rounded,
                   title: EnhancementsLocale.text(
                     context,
@@ -336,7 +371,7 @@ class ToolsSettingsContentState extends State<ToolsSettingsContent> {
                   subtitleMaxLines: 4,
                   selected:
                       widget.isContentFocused &&
-                      widget.selectedContentIndex == 4,
+                      widget.selectedContentIndex == 5,
                   onTap: _openEnhancements,
                   trailing: const Icon(Icons.chevron_right),
                 ),

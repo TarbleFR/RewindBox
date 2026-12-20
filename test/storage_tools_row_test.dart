@@ -8,6 +8,7 @@ import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:neostation/l10n/app_locale.dart';
+import 'package:neostation/l10n/duplicate_games_locale.dart';
 import 'package:neostation/l10n/storage_locale.dart';
 import 'package:neostation/screens/libretro/libretro_bios_checker_screen.dart';
 import 'package:neostation/screens/settings_screen/new_settings_options/tools_settings_content.dart';
@@ -30,6 +31,7 @@ void main() {
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   final english = StorageLocale.values['en']!;
+  final duplicateEnglish = DuplicateGamesLocale.values['en']!;
   late Directory root;
 
   setUpAll(() async {
@@ -98,11 +100,12 @@ void main() {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final key = await pumpTools(tester);
-    // The Cheats & Enhancements catalogue follows it (docs/ENHANCEMENTS.md).
-    expect(key.currentState!.getItemCount(), 5);
+    // Remove duplicate games follows it (index 4), then the Cheats &
+    // Enhancements catalogue (index 5, docs/ENHANCEMENTS.md).
+    expect(key.currentState!.getItemCount(), 6);
 
     final all = rows(tester);
-    expect(all, hasLength(5));
+    expect(all, hasLength(6));
     final storage = all[3];
     expect(storage.icon, Symbols.storage_rounded);
     expect(storage.title, english[StorageLocale.toolTitle]);
@@ -114,12 +117,20 @@ void main() {
     expect(storage.key, isA<GlobalKey>(), reason: 'its own row key');
     expect(
       {for (final row in all) row.key}.length,
-      5,
-      reason: 'five distinct row keys',
+      6,
+      reason: 'six distinct row keys',
     );
     // The BIOS checker stays just before it and is no longer selected.
     expect(all[2].icon, Symbols.fact_check_rounded);
     expect(all[2].selected, isFalse);
+    // The duplicate games cleaner sits immediately after storage analysis.
+    expect(all[4].icon, Symbols.delete_sweep_rounded);
+    expect(all[4].title, duplicateEnglish[DuplicateGamesLocale.settingTitle]);
+    expect(
+      all[4].subtitle,
+      duplicateEnglish[DuplicateGamesLocale.settingSubtitle],
+    );
+    expect(all[4].selected, isFalse);
     expect(find.text(english[StorageLocale.toolTitle]!), findsOneWidget);
     expect(find.text(english[StorageLocale.toolSubtitle]!), findsOneWidget);
 
@@ -177,14 +188,15 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 
-  testWidgets('other platforms keep two tools and no storage row', (
+  testWidgets('other platforms keep three tools and no storage row', (
     tester,
   ) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final key = await pumpTools(tester);
-    expect(key.currentState!.getItemCount(), 2);
-    expect(rows(tester), hasLength(2));
+    expect(key.currentState!.getItemCount(), 3);
+    expect(rows(tester), hasLength(3));
+    expect(rows(tester)[2].icon, Symbols.delete_sweep_rounded);
     expect(find.text(english[StorageLocale.toolTitle]!), findsNothing);
     expect(find.byIcon(Symbols.storage_rounded), findsNothing);
 

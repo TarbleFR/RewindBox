@@ -13,7 +13,7 @@ import '../../services/duplicate_game_cleaner.dart';
 import '../../widgets/confirm_action_dialog.dart';
 import '../libretro/libretro_skin_manager_screen.dart';
 
-/// Settings › General › "Remove Duplicate Games".
+/// Settings › Tools › "Remove Duplicate Games".
 ///
 /// Scans the user's SQLite game library for duplicate ROMs within each system,
 /// marks the best copy per game as kept, pre-selects redundant copies so the

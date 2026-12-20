@@ -1,6 +1,6 @@
 import 'package:flutter/widgets.dart';
 
-/// Texts for Settings › General › "Remove Duplicate Games" in RewindBox's
+/// Texts for Settings › Tools › "Remove Duplicate Games" in RewindBox's
 /// twelve supported languages.
 abstract final class DuplicateGamesLocale {
   static const settingTitle = 'settingTitle';

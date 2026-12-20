@@ -403,10 +403,10 @@ void main() {
       // Contract replaced (docs/storage-audit-cleanup.md § 3.10, chantier 5):
       // the storage analysis follows this checker
       // (test/storage_tools_row_test.dart). With the StikDebug fallback row
-      // removed, iOS lists four tools and the BIOS checker is the third row,
-      // index 2, checked below. The Cheats & Enhancements catalogue is the
-      // fifth (docs/ENHANCEMENTS.md).
-      expect(key.currentState!.getItemCount(), 5);
+      // removed, the BIOS checker is the third row, index 2, checked below.
+      // Remove duplicate games is fifth (index 4) and the Cheats &
+      // Enhancements catalogue is sixth (index 5, docs/ENHANCEMENTS.md).
+      expect(key.currentState!.getItemCount(), 6);
       expect(find.text(english['biosCheckerTitle']!), findsOneWidget);
       expect(find.text(english['biosCheckerSubtitle']!), findsOneWidget);
 
@@ -417,11 +417,11 @@ void main() {
       debugDefaultTargetPlatformOverride = null;
     });
 
-    testWidgets('other platforms keep two tools', (tester) async {
+    testWidgets('other platforms keep three tools and no BIOS checker', (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
       final key = await pumpTools(tester);
-      expect(key.currentState!.getItemCount(), 2);
+      expect(key.currentState!.getItemCount(), 3);
       expect(find.text(english['biosCheckerTitle']!), findsNothing);
       key.currentState!.selectItem(2);
       await tester.pump();
