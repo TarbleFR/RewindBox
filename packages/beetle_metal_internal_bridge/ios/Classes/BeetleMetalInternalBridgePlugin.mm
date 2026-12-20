@@ -1008,6 +1008,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     UILabel* _toastLabel;
     NSTimer* _hudTimer;
     CADisplayLink* _proMotionLink;
+    double _observedDisplayHz;
     UINavigationController* _menuNav;
     __weak RBBeetleMetalMenuViewController* _menuVC;
     BOOL _menuOpen;
@@ -1663,7 +1664,10 @@ static const int kBeetleMetalStateSlots = 5;
 }
 
 - (void)onProMotionTick:(CADisplayLink*)link {
-    (void)link;
+    const CFTimeInterval dt = link.targetTimestamp - link.timestamp;
+    if (dt > 0.002 && dt < 0.1) {
+        _observedDisplayHz = 1.0 / dt;
+    }
 }
 
 - (void)updateDisplayRefreshRateForConfig:(NeoBeetleMetalGraphicsConfig)cfg {
@@ -1690,6 +1694,7 @@ static const int kBeetleMetalStateSlots = 5;
     } else if (_proMotionLink) {
         [_proMotionLink invalidate];
         _proMotionLink = nil;
+        _observedDisplayHz = 0.0;
     }
 }
 
@@ -2230,20 +2235,31 @@ static const int kBeetleMetalStateSlots = 5;
 
     RBPerformanceHudSnapshot* snap = [[RBPerformanceHudSnapshot alloc] init];
     snap.engineName = @"Beetle Metal";
-    // Display console video refresh rate (50 Hz PAL / 60 Hz NTSC at 100% speed)
-    // rather than half-rate internal draws (25/30 FPS); LiveDebug keeps raw native_fps.
-    const double videoFps =
-        (std::isfinite(m.target_fps) && m.target_fps > 1.0f &&
-         std::isfinite(m.emulation_speed_pct) && m.emulation_speed_pct > 0.0f)
-            ? ((double)m.target_fps * ((double)m.emulation_speed_pct / 100.0))
-            : (double)std::max(0.0f, m.native_fps + m.duplicated_fps);
-    snap.fps = (videoFps > 0.0) ? videoFps : (double)std::max(0.0f, m.native_fps);
+    // When Frame Interpolation is actively doubling native frames, show true
+    // native → presented FPS (e.g. 25.0→50, 30.0→60, 50.0→100, 60.0→120 FPS).
+    // Otherwise display console video rate (50 Hz PAL / 60 Hz NTSC at 100%).
+    const BOOL fiDoubling =
+        (m.fi_active != 0 && std::isfinite(m.presented_fps) &&
+         std::isfinite(m.native_fps) && m.native_fps > 1.0f &&
+         m.presented_fps > m.native_fps + 1.0f);
+    if (fiDoubling) {
+        snap.fps = (double)m.native_fps;
+        snap.presentedFps = (double)m.presented_fps;
+    } else {
+        const double videoFps =
+            (std::isfinite(m.target_fps) && m.target_fps > 1.0f &&
+             std::isfinite(m.emulation_speed_pct) && m.emulation_speed_pct > 0.0f)
+                ? ((double)m.target_fps * ((double)m.emulation_speed_pct / 100.0))
+                : (double)std::max(0.0f, m.native_fps + m.duplicated_fps);
+        snap.fps = (videoFps > 0.0) ? videoFps : (double)std::max(0.0f, m.native_fps);
+    }
     if (std::isfinite(m.target_fps) && m.target_fps > 1.0f) {
         snap.targetFps = (double)m.target_fps;
     }
-    if (m.fi_active != 0 && m.presented_fps > snap.fps + 1.0) {
-        snap.presentedFps = m.presented_fps;
-    }
+    snap.displayRefreshHz =
+        (_proMotionLink != nil && !_proMotionLink.paused && _observedDisplayHz > 1.0)
+            ? _observedDisplayHz
+            : 60.0;
     snap.speedPercent = std::max(0.0f, m.emulation_speed_pct);
     snap.resolutionText = resLabel;
     snap.cpuModeText = m.jit_active ? @"JIT" : @"INT";

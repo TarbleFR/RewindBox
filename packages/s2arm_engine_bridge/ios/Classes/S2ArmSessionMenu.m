@@ -474,7 +474,21 @@ static BOOL S2ArmJsonBool(NSDictionary<NSString *, id> *dict, NSString *key, BOO
     snap.targetFps = (targetFps > 0.0) ? targetFps : -1.0;
     snap.presentedFps = fgActive ? S2ArmJsonDouble(stats, @"presented_fps", 0.0) : 0.0;
     snap.speedPercent = (targetFps > 0.0 && nativeFps >= 0.0) ? (nativeFps / targetFps) * 100.0 : -1.0;
-    snap.resolutionText = scale > 0.0 ? [NSString stringWithFormat:@"%g×", round(scale * 100.0) / 100.0] : nil;
+    NSString *scaleText = scale > 0.0 ? [NSString stringWithFormat:@"%g×", round(scale * 100.0) / 100.0] : nil;
+    if (fgActive) {
+      snap.resolutionText = scaleText.length > 0 ? [scaleText stringByAppendingString:@" FI"] : @"FI";
+    } else {
+      snap.resolutionText = scaleText;
+    }
+    NSDictionary<NSString *, id> *fgSt = self.frameGenerationStatus ? self.frameGenerationStatus() : nil;
+    if ([fgSt isKindOfClass:NSDictionary.class]) {
+      const double gridHz = S2ArmJsonDouble(fgSt, @"grid_hz", 0.0);
+      const double screenHz = S2ArmJsonDouble(fgSt, @"screen_hz", 0.0);
+      const double activeHz = (gridHz > 1.0) ? gridHz : screenHz;
+      if (activeHz > 1.0) {
+        snap.displayRefreshHz = activeHz;
+      }
+    }
     id cpuMode = stats[@"cpu_mode"];
     snap.cpuModeText = [cpuMode isKindOfClass:NSString.class] && [cpuMode length] ? cpuMode : @"JIT";
     snap.graphicsApiText = S2ArmJsonBool(stats, @"metal4", YES) ? @"M4" : @"M3";

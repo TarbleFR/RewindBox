@@ -790,6 +790,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   NSUInteger _gpuSampleNext;
   uint64_t _gpuGeneration;
   _Atomic double _lastGpuMs;
+  _Atomic uint64_t _presentedDrawableCount;
 
   // Immutable after init.
   NSArray<LibretroPresenterScreen *> *_defaultScreens;
@@ -929,6 +930,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
                                                        touchScreen:NO] ];
   atomic_init(&_shutDown, false);
   atomic_init(&_lastGpuMs, 0.0);
+  atomic_init(&_presentedDrawableCount, 0u);
   _metalFXSupported = [LibretroMetal4Runtime supportsMetalFXSpatialOnDevice:_device];
   if (_metalFXSupported) _metalFX = [[LibretroMetalFXUpscaler alloc] initWithRuntime:_runtime];
   _metalFXFrameInterpSupported = [LibretroMetal4Runtime supportsMetalFXFrameInterpolationOnDevice:_device];
@@ -940,6 +942,10 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
 
 - (void)dealloc {
   [self shutdown];
+}
+
+- (uint64_t)presentedDrawableCount {
+  return atomic_load(&_presentedDrawableCount);
 }
 
 - (void)shutdown {
@@ -2321,6 +2327,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
                                    edrHeadroom:edrHeadroom
                                       retained:retained];
         [_runtime queueDrawable:drawable presentAtTime:0.0];
+        atomic_fetch_add(&_presentedDrawableCount, 1u);
       }
     }
   } else {
@@ -2381,6 +2388,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
                                edrHeadroom:edrHeadroom
                                   retained:retained];
     [_runtime queueDrawable:drawable presentAtTime:0.0];
+    atomic_fetch_add(&_presentedDrawableCount, 1u);
   }
 
   // If CB 1/CB 2 were already flushed offscreen/mid but CB 3 was not opened (e.g.
@@ -3002,6 +3010,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
                                   }];
   }
   [_runtime queueDrawable:firstDrawable presentAtTime:0.0];
+  atomic_fetch_add(&_presentedDrawableCount, 1u);
   [_runtime flushIntermediateCommandBufferWithRetainedObjects:cb2Retained];
 
   // === CB 3: Acquire nativeDrawable and present with relative VSYNC pacing ===
@@ -3132,6 +3141,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   //   skips the redundant following duplicate present.
   const CFTimeInterval minDuration = (settings.frameInterpTargetHz >= 100) ? 0.005 : 0.010;
   [_runtime queueDrawable:nativeDrawable presentAfterMinimumDuration:minDuration];
+  atomic_fetch_add(&_presentedDrawableCount, 1u);
   if (settings.frameInterpTargetHz < 100) {
     _fiSkipNextDupPresent = YES;
   }

@@ -122,4 +122,63 @@
     XCTAssertNotNil(img.CGImage);
 }
 
+- (void)testSeparatesInterpolatedFpsFromDisplayRefreshHzAndRenders120FpsGraph {
+    RBPerformanceHudView *hud = [[RBPerformanceHudView alloc] initWithFrame:CGRectMake(0, 0, 258, 102)];
+    [hud layoutIfNeeded];
+
+    // 60 -> 120 FPS interpolated on a 120 Hz ProMotion display.
+    RBPerformanceHudSnapshot *snap = [[RBPerformanceHudSnapshot alloc] init];
+    snap.engineName = @"mGBA";
+    snap.fps = 59.7;
+    snap.presentedFps = 119.6;
+    snap.targetFps = 59.73;
+    snap.displayRefreshHz = 120.0;
+    snap.speedPercent = 100.0;
+    snap.resolutionText = @"240×160 MFX FI";
+    snap.cpuModeText = @"INT";
+    snap.graphicsApiText = @"SW·M4";
+    snap.gpuMs = 1.9;
+    snap.p99Ms = 16.8;
+    snap.ramMb = 420.0;
+    snap.thermalState = 0;
+    snap.localeIdentifier = @"fr";
+    [hud updateWithSnapshot:snap];
+    [hud updateWithSnapshot:snap];
+    XCTAssertTrue([hud.accessibilityValue containsString:@"59.7→120 FPS · 100% · 240×160 MFX FI · INT · SW·M4"]);
+    XCTAssertTrue([hud.accessibilityValue containsString:@"GPU 1.9 ms · p99 16.8 ms · 120 Hz"]);
+
+    // Render 120 FPS graph with both native (green) and presented (cyan) curves.
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:hud.bounds.size];
+    UIImage *img120 = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        [hud.layer renderInContext:ctx.CGContext];
+    }];
+    XCTAssertNotNil(img120.CGImage);
+
+    // Intermittent FI drop + PAL 50 -> 100 FPS at 120 Hz renders cleanly without crashing.
+    RBPerformanceHudSnapshot *palNoFi = [[RBPerformanceHudSnapshot alloc] init];
+    palNoFi.fps = 50.0;
+    palNoFi.targetFps = 50.0;
+    palNoFi.displayRefreshHz = 60.0;
+    palNoFi.speedPercent = 100.0;
+    palNoFi.gpuMs = 2.0;
+    palNoFi.p99Ms = 20.0;
+    [hud updateWithSnapshot:palNoFi];
+    XCTAssertTrue([hud.accessibilityValue containsString:@"50.0 FPS · 100%"]);
+    XCTAssertTrue([hud.accessibilityValue containsString:@"GPU 2.0 ms · p99 20.0 ms · 60 Hz"]);
+
+    RBPerformanceHudSnapshot *palFi = [[RBPerformanceHudSnapshot alloc] init];
+    palFi.fps = 50.0;
+    palFi.presentedFps = 100.0;
+    palFi.targetFps = 50.0;
+    palFi.displayRefreshHz = 120.0;
+    palFi.speedPercent = 100.0;
+    [hud updateWithSnapshot:palFi];
+    [hud updateWithSnapshot:palFi];
+    XCTAssertTrue([hud.accessibilityValue containsString:@"50.0→100 FPS · 100%"]);
+    UIImage *imgPal = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        [hud.layer renderInContext:ctx.CGContext];
+    }];
+    XCTAssertNotNil(imgPal.CGImage);
+}
+
 @end

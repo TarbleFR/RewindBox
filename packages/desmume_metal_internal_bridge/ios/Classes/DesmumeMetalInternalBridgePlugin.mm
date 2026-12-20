@@ -676,6 +676,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     UILabel* _toastLabel;
     NSTimer* _hudTimer;
     CADisplayLink* _proMotionLink;
+    double _observedDisplayHz;
     RBTranslationSessionHandle* _translationSession;
 
     std::atomic<uint32_t> _touchButtons;
@@ -915,7 +916,10 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 }
 
 - (void)onProMotionTick:(CADisplayLink*)link {
-    (void)link;
+    const CFTimeInterval dt = link.targetTimestamp - link.timestamp;
+    if (dt > 0.002 && dt < 0.1) {
+        _observedDisplayHz = 1.0 / dt;
+    }
 }
 
 - (void)updateDisplayRefreshRateForConfig:(NeoDesmumeMetalGraphicsConfig)cfg {
@@ -949,6 +953,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     } else if (_proMotionLink) {
         [_proMotionLink invalidate];
         _proMotionLink = nil;
+        _observedDisplayHz = 0.0;
     }
 }
 
@@ -1128,7 +1133,12 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     _api->get_stats(&st);
 
     if (wantOverlay) {
-        [_perfOverlay updateWithSnapshot:DesmumeMetalMakeHudSnapshot(&st)];
+        RBPerformanceHudSnapshot* hudSnap = DesmumeMetalMakeHudSnapshot(&st);
+        hudSnap.displayRefreshHz =
+            (_proMotionLink != nil && !_proMotionLink.paused && _observedDisplayHz > 1.0)
+                ? _observedDisplayHz
+                : 60.0;
+        [_perfOverlay updateWithSnapshot:hudSnap];
     }
     if (wantTelemetry && st.totalFrames > 0) {
         const double fps = round(st.nativeFps * 100.0) / 100.0;

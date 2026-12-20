@@ -85,6 +85,8 @@ typedef NSDictionary<NSString *, NSDictionary *> * (^LibretroControlsOverridesPr
 @property(nonatomic, readonly, nullable) UIScreen *activeRenderScreen;
 /// YES when opt-in 120 Hz Frame Interpolation requests ProMotion refresh cadence.
 @property(nonatomic, assign) BOOL highRefreshRatePreferred;
+/// Latest observed display refresh rate in Hz measured from CADisplayLink (0 when unknown).
+@property(atomic, readonly) double observedDisplayRefreshHz;
 /// NeoStation language of the session (LibretroSessionConfiguration
 /// .uiLocale): selects the native external-display status line
 /// (NeoExternalDisplayLabels). Set by the session before the view appears.

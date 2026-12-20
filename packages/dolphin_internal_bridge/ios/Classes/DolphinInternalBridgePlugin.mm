@@ -3449,6 +3449,9 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
                 @"frameTimeP50Ms", @"frameTimeP95Ms", @"frameTimeP99Ms", @"memoryFootprintMB"]) {
               if (pacingSummary[metricKey]) enriched[metricKey] = pacingSummary[metricKey];
             }
+            if (pacingSummary[@"displayLinkCallbackHz"]) {
+              enriched[@"displayLinkHz"] = pacingSummary[@"displayLinkCallbackHz"];
+            }
             enriched[@"thermalState"] = @(NSProcessInfo.processInfo.thermalState);
             [owner.performanceOverlay appendSnapshot:enriched];
           }

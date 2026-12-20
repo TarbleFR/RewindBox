@@ -287,6 +287,7 @@ static NSString *LibretroThreadPlace(mach_port_t thread) {
   uint64_t _perfLastTime;
   uint64_t _perfLastFrames;
   uint64_t _perfLastBusyTicks;
+  uint64_t _perfLastPresentedDrawables;
   NSArray<NSString *> *_perfLines;
   os_unfair_lock _perfRingLock;
   double _perfDeltaSamples[120];
@@ -482,6 +483,7 @@ static NSString *LibretroThreadPlace(mach_port_t thread) {
   // The battery level is read only while the overlay shows it.
   if (on) UIDevice.currentDevice.batteryMonitoringEnabled = YES;
   _perfLastTime = 0;
+  _perfLastPresentedDrawables = 0;
   _perfLines = nil;
   if (on) {
     os_unfair_lock_lock(&_perfRingLock);
@@ -677,26 +679,39 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
   const uint64_t now = mach_absolute_time();
   const uint64_t frames = atomic_load(&_perfFrames);
   const uint64_t busy = atomic_load(&_perfBusyTicks);
+  const uint64_t presented = _presenter.presentedDrawableCount;
   const double seconds = (double)(now - _perfLastTime) * timebase.numer / timebase.denom / 1e9;
   const BOOL first = (_perfLastTime == 0);
   const uint64_t ranFrames = frames - _perfLastFrames;
+  const uint64_t ranPresented = (presented >= _perfLastPresentedDrawables)
+                                    ? (presented - _perfLastPresentedDrawables)
+                                    : 0u;
   const double busyMs = (double)(busy - _perfLastBusyTicks) * timebase.numer / timebase.denom / 1e6;
   _perfLastTime = now;
   _perfLastFrames = frames;
   _perfLastBusyTicks = busy;
+  _perfLastPresentedDrawables = presented;
 
   RBPerformanceHudSnapshot *snap = [[RBPerformanceHudSnapshot alloc] init];
   snap.engineName = _host.libraryName.length > 0 ? _host.libraryName : (_configuration.coreId ?: @"Libretro");
   snap.localeIdentifier = [self uiLocale];
   if (!first) {
     const double fps = ranFrames / MAX(seconds, 0.001);
+    const double presentedFps = (double)ranPresented / MAX(seconds, 0.001);
     const double target = _presenter.coreFPS > 1.0f ? _presenter.coreFPS : 60.0;
     snap.fps = fps;
     snap.targetFps = target;
+    if (_presenter.frameInterpActive && presentedFps > fps + 1.0) {
+      snap.presentedFps = presentedFps;
+    }
     snap.speedPercent = (fps / target) * 100.0;
     if (ranFrames > 0) {
       snap.frameMs = busyMs / (double)ranFrames;
     }
+  }
+  const double displayHz = _controller.observedDisplayRefreshHz;
+  if (displayHz > 1.0) {
+    snap.displayRefreshHz = displayHz;
   }
   const uint32_t fw = atomic_load(&_frameWidth);
   const uint32_t fh = atomic_load(&_frameHeight);

@@ -85,6 +85,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property(atomic, assign) BOOL frameInterpBypassed;
 /// YES when the last presented frame emitted an interpolated midpoint frame.
 @property(atomic, readonly) BOOL frameInterpActive;
+/// Monotonic count of game drawables submitted for presentation (1 per frame
+/// normally, 2 per frame while Frame Interpolation emits an intermediate frame).
+@property(atomic, readonly) uint64_t presentedDrawableCount;
 /// Diagnostic status of the last frame's interpolation path ("off",
 /// "active:metalfx_ios26", "active:videotoolbox_ios26", "bypass:thermal", ...).
 @property(atomic, copy, readonly) NSString *frameInterpStatus;

@@ -37,6 +37,10 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   return LibretroRectMake(rect.origin.x, rect.origin.y, rect.size.width, rect.size.height);
 }
 
+@interface LibretroGameViewController ()
+@property(atomic, readwrite) double observedDisplayRefreshHz;
+@end
+
 @implementation LibretroGameViewController {
   LibretroInputState *_input;
   NSString *_cacheDirectory;
@@ -798,6 +802,7 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   self.netplayHandler = nil;
   [_displayLink invalidate];
   _displayLink = nil;
+  self.observedDisplayRefreshHz = 0.0;
   [_overlay releaseAllTouches];
   // Renderer/image callbacks can outlive core teardown. Invalidate all
   // generations before UIKit releases the game view.
@@ -806,6 +811,12 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
 
 - (void)tick {
   if (_inputPollingStopped) return;
+  if (_displayLink != nil) {
+    const CFTimeInterval dt = _displayLink.targetTimestamp - _displayLink.timestamp;
+    if (dt > 0.002 && dt < 0.1) {
+      self.observedDisplayRefreshHz = 1.0 / dt;
+    }
+  }
   BOOL menuRequested = [_input pollControllers];
   if (_diagnosticsView != nil) {
     uint64_t frame = 0;

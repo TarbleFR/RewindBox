@@ -91,4 +91,42 @@
       @"Before the first frame there is no measured graph sample");
   XCTAssertFalse([[self labelIn:overlay identifier:@"dolphin.performance.rates"].text containsString:@"×"]);
 }
+
+- (void)testFrameGenerationReportsNativeToPresentedFpsAndDisplayRefreshHz {
+  DolphinPerformanceOverlay* overlay = [[DolphinPerformanceOverlay alloc] initWithLabels:
+      @{@"__locale": @"fr"}];
+  overlay.frame = CGRectMake(0, 0, 268, 102);
+  [overlay layoutIfNeeded];
+
+  // 30 FPS game doubled to 60 FPS on a 60 Hz display.
+  NSMutableDictionary* fg30a = [[self snapshotAt:200000 frameTime:33.3 width:1280] mutableCopy];
+  fg30a[@"fps"] = @30.0;
+  fg30a[@"vps"] = @60.0;
+  fg30a[@"speedPercent"] = @100.0;
+  fg30a[@"metalFxFrameGenActive"] = @YES;
+  fg30a[@"presentedFps"] = @60.0;
+  fg30a[@"displayLinkHz"] = @60.0;
+  [overlay appendSnapshot:fg30a];
+  NSMutableDictionary* fg30b = [fg30a mutableCopy];
+  fg30b[@"timestampMs"] = @200500;
+  [overlay appendSnapshot:fg30b];
+  XCTAssertEqualObjects([self labelIn:overlay identifier:@"dolphin.performance.rates"].text,
+      @"30.0→60 FPS · 100% · 1280×1056 FI");
+  XCTAssertEqualObjects([self labelIn:overlay identifier:@"dolphin.performance.frameTime"].text,
+      @"Frame 16.7 ms · p99 33.3 ms · 60 Hz");
+
+  // 60 FPS game doubled to 120 FPS on a 120 Hz ProMotion display.
+  NSMutableDictionary* fg60 = [[self snapshotAt:201000 frameTime:16.7 width:1920] mutableCopy];
+  fg60[@"fps"] = @59.9;
+  fg60[@"vps"] = @59.94;
+  fg60[@"speedPercent"] = @100.0;
+  fg60[@"metalFxFrameGenActive"] = @YES;
+  fg60[@"presentedFps"] = @119.8;
+  fg60[@"displayLinkHz"] = @120.0;
+  [overlay appendSnapshot:fg60];
+  XCTAssertEqualObjects([self labelIn:overlay identifier:@"dolphin.performance.rates"].text,
+      @"59.9→120 FPS · 100% · 1920×1584 FI");
+  XCTAssertEqualObjects([self labelIn:overlay identifier:@"dolphin.performance.frameTime"].text,
+      @"Frame 16.7 ms · p99 33.3 ms · 120 Hz");
+}
 @end

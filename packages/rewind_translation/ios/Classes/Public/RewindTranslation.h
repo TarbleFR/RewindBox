@@ -192,8 +192,10 @@ FOUNDATION_EXPORT void RBLiveTelemetryC_EndSession(uint64_t generation);
 @property(nonatomic, assign) double fps;
 /// Presented/interpolated FPS when frame generation is active (<= 0 when inactive).
 @property(nonatomic, assign) double presentedFps;
-/// Console target refresh rate in Hz (e.g. 50.0 PAL, 59.94/60.0 NTSC; <= 0 when unknown).
+/// Console target frame rate in FPS (e.g. 50.0 PAL, 59.94/60.0 NTSC; <= 0 when unknown).
 @property(nonatomic, assign) double targetFps;
+/// Active display refresh rate in Hz (e.g. 60.0 or 120.0 ProMotion; <= 0 omits Hz from timing line).
+@property(nonatomic, assign) double displayRefreshHz;
 /// Emulation speed percentage (e.g. 100.0). < 0 omits percentage from the primary line.
 @property(nonatomic, assign) double speedPercent;
 /// Scale or internal resolution label (e.g. @"4×", @"4× MFX", @"1920×1584").

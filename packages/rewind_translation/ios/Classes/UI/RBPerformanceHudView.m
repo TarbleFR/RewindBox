@@ -15,6 +15,7 @@ static const NSUInteger RBPerfHudFrameTimeCapacity = 120u;
     _fps = -1.0;
     _presentedFps = -1.0;
     _targetFps = -1.0;
+    _displayRefreshHz = -1.0;
     _speedPercent = -1.0;
     _gpuMs = -1.0;
     _p99Ms = -1.0;
@@ -33,9 +34,11 @@ static const NSUInteger RBPerfHudFrameTimeCapacity = 120u;
     UILabel *_timingLabel;
     UILabel *_systemLabel;
     double _fpsSamples[RBPerfHudFpsCapacity];
+    double _presentedFpsSamples[RBPerfHudFpsCapacity];
     NSUInteger _sampleHead;
     NSUInteger _sampleCount;
     double _lastFps;
+    double _lastPresentedFps;
     double _lastSpeedPercent;
     double _lastTargetFps;
     double _frameTimeSamples[RBPerfHudFrameTimeCapacity];
@@ -104,14 +107,14 @@ static const NSUInteger RBPerfHudFrameTimeCapacity = 120u;
     lbl.font = [UIFont monospacedDigitSystemFontOfSize:size weight:weight];
     lbl.textColor = [UIColor whiteColor];
     lbl.adjustsFontSizeToFitWidth = YES;
-    lbl.minimumScaleFactor = 0.72;
+    lbl.minimumScaleFactor = 0.68;
     lbl.isAccessibilityElement = NO;
     [self addSubview:lbl];
     return lbl;
 }
 
 - (CGSize)intrinsicContentSize {
-    return CGSizeMake(246.0, 102.0);
+    return CGSizeMake(258.0, 102.0);
 }
 
 - (void)layoutSubviews {
@@ -169,8 +172,11 @@ static NSString *RBPerfHudResolveLocale(NSString * _Nullable explicitLocale,
     _sampleHead = 0;
     _sampleCount = 0;
     _lastFps = 0.0;
+    _lastPresentedFps = -1.0;
     _lastSpeedPercent = -1.0;
     _lastTargetFps = -1.0;
+    memset(_fpsSamples, 0, sizeof(_fpsSamples));
+    memset(_presentedFpsSamples, 0, sizeof(_presentedFpsSamples));
     _frameTimeHead = 0;
     _frameTimeCount = 0;
     [self updateStartupPlaceholders];
@@ -253,8 +259,13 @@ static NSString *RBPerfHudResolveLocale(NSString * _Nullable explicitLocale,
                                   ? [RBPerformanceHudView fpsColorForValue:fps speedPercent:effectiveSpeed]
                                   : [UIColor colorWithWhite:0.90 alpha:1.0];
 
+    const BOOL hasDisplayHz = isfinite(snapshot.displayRefreshHz) && snapshot.displayRefreshHz > 1.0;
     if (snapshot.timingText.length > 0) {
-        _timingLabel.text = snapshot.timingText;
+        if (hasDisplayHz && ![snapshot.timingText containsString:@"Hz"]) {
+            _timingLabel.text = [NSString stringWithFormat:@"%@ · %.0f Hz", snapshot.timingText, snapshot.displayRefreshHz];
+        } else {
+            _timingLabel.text = snapshot.timingText;
+        }
     } else {
         const BOOL hasGpuMs = isfinite(snapshot.gpuMs) && snapshot.gpuMs >= 0.0;
         const BOOL hasFrameMs = isfinite(snapshot.frameMs) && snapshot.frameMs >= 0.0;
@@ -265,7 +276,7 @@ static NSString *RBPerfHudResolveLocale(NSString * _Nullable explicitLocale,
                                   : [self computedP99Ms];
         const BOOL hasP99 = isfinite(effP99) && effP99 >= 0.0;
 
-        NSMutableArray<NSString *> *timingParts = [NSMutableArray arrayWithCapacity:3];
+        NSMutableArray<NSString *> *timingParts = [NSMutableArray arrayWithCapacity:4];
         if (hasGpuMs) {
             [timingParts addObject:[NSString stringWithFormat:@"GPU %.1f ms", snapshot.gpuMs]];
             if (hasP99) {
@@ -301,6 +312,9 @@ static NSString *RBPerfHudResolveLocale(NSString * _Nullable explicitLocale,
         } else {
             [timingParts addObject:@"GPU — ms"];
             [timingParts addObject:@"p99 — ms"];
+        }
+        if (hasDisplayHz) {
+            [timingParts addObject:[NSString stringWithFormat:@"%.0f Hz", snapshot.displayRefreshHz]];
         }
         _timingLabel.text = [timingParts componentsJoinedByString:@" · "];
     }
@@ -360,11 +374,13 @@ static NSString *RBPerfHudResolveLocale(NSString * _Nullable explicitLocale,
     }
     if (validFps && fps > 0.0) {
         _fpsSamples[_sampleHead] = fps;
+        _presentedFpsSamples[_sampleHead] = hasFrameGen ? snapshot.presentedFps : 0.0;
         _sampleHead = (_sampleHead + 1u) % RBPerfHudFpsCapacity;
         if (_sampleCount < RBPerfHudFpsCapacity) {
             _sampleCount++;
         }
         _lastFps = fps;
+        _lastPresentedFps = hasFrameGen ? snapshot.presentedFps : -1.0;
         _lastSpeedPercent = effectiveSpeed;
     }
     [self setNeedsDisplay];
@@ -375,9 +391,9 @@ static NSString *RBPerfHudResolveLocale(NSString * _Nullable explicitLocale,
     CGContextRef ctx = UIGraphicsGetCurrentContext();
     if (!ctx) return;
 
-    const CGRect graph = CGRectMake(24.0,
+    const CGRect graph = CGRectMake(26.0,
                                     52.0,
-                                    MAX(0.0, self.bounds.size.width - 32.0),
+                                    MAX(0.0, self.bounds.size.width - 34.0),
                                     MAX(0.0, self.bounds.size.height - 58.0));
     if (graph.size.width <= 4.0 || graph.size.height <= 4.0) return;
 
@@ -388,22 +404,47 @@ static NSString *RBPerfHudResolveLocale(NSString * _Nullable explicitLocale,
                    ? (_lastFps / (_lastSpeedPercent / 100.0))
                    : 60.0);
     const BOOL isPal50 = (inferredTarget >= 45.0 && inferredTarget <= 54.0);
-    double peakFps = isPal50 ? 55.0 : 65.0;
     const NSUInteger cap = RBPerfHudFpsCapacity;
     const NSUInteger start = (_sampleHead + cap - _sampleCount) % cap;
+    double maxNative = 0.0;
+    double maxPresented = 0.0;
+    BOOL hasAnyPresented = NO;
     for (NSUInteger i = 0; i < _sampleCount; ++i) {
-        const double val = _fpsSamples[(start + i) % cap];
-        if (val > peakFps) peakFps = val;
+        const NSUInteger slot = (start + i) % cap;
+        const double val = _fpsSamples[slot];
+        if (val > maxNative) maxNative = val;
+        const double pres = _presentedFpsSamples[slot];
+        if (pres > 0.0) {
+            hasAnyPresented = YES;
+            if (pres > maxPresented) maxPresented = pres;
+        }
     }
+    const double dataPeak = fmax(maxNative, maxPresented);
+    const BOOL isHighRate = (dataPeak > (isPal50 ? 55.0 : 65.0)) ||
+                            (isfinite(_lastPresentedFps) && _lastPresentedFps > (isPal50 ? 55.0 : 65.0));
+    double peakFps = isHighRate
+                         ? (isPal50 ? 105.0 : 125.0)
+                         : (isPal50 ? 55.0 : 65.0);
+    if (dataPeak > peakFps) peakFps = dataPeak;
     const double maxFps = ceil(peakFps / 5.0) * 5.0;
 
+    NSMutableParagraphStyle *axisStyle = [[NSMutableParagraphStyle alloc] init];
+    axisStyle.alignment = NSTextAlignmentRight;
     NSDictionary *axisAttrs = @{
         NSFontAttributeName : [UIFont monospacedDigitSystemFontOfSize:8.5 weight:UIFontWeightRegular],
         NSForegroundColorAttributeName : [UIColor colorWithWhite:0.65 alpha:1.0],
+        NSParagraphStyleAttributeName : axisStyle,
     };
 
     const CGFloat dashLengths[2] = {2.5, 2.5};
-    const double refs[2] = {isPal50 ? 50.0 : 60.0, isPal50 ? 25.0 : 30.0};
+    double refs[2];
+    if (isHighRate) {
+        refs[0] = isPal50 ? 100.0 : 120.0;
+        refs[1] = isPal50 ? 50.0 : 60.0;
+    } else {
+        refs[0] = isPal50 ? 50.0 : 60.0;
+        refs[1] = isPal50 ? 25.0 : 30.0;
+    }
     for (NSUInteger rIdx = 0; rIdx < 2; ++rIdx) {
         const double refFps = refs[rIdx];
         double ratio = refFps / maxFps;
@@ -418,12 +459,22 @@ static NSString *RBPerfHudResolveLocale(NSString * _Nullable explicitLocale,
         CGContextAddLineToPoint(ctx, CGRectGetMaxX(graph), y);
         CGContextStrokePath(ctx);
         CGContextRestoreGState(ctx);
-        [[NSString stringWithFormat:@"%.0f", refFps] drawAtPoint:CGPointMake(6.0, y - 5.0)
-                                                   withAttributes:axisAttrs];
+        [[NSString stringWithFormat:@"%.0f", refFps] drawInRect:CGRectMake(2.0, y - 5.5, 21.0, 11.0)
+                                                 withAttributes:axisAttrs];
     }
+
+    UIColor *presentedColor = [UIColor colorWithRed:0.32 green:0.86 blue:1.00 alpha:0.92];
 
     if (_sampleCount < 2u) {
         if (_sampleCount == 1u) {
+            if (hasAnyPresented && _presentedFpsSamples[start] > 0.0) {
+                double pRatio = _presentedFpsSamples[start] / maxFps;
+                if (pRatio < 0.0) pRatio = 0.0;
+                if (pRatio > 1.0) pRatio = 1.0;
+                const CGFloat py = CGRectGetMaxY(graph) - graph.size.height * (CGFloat)pRatio;
+                [presentedColor setFill];
+                [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(CGRectGetMaxX(graph) - 3.0, py - 2.0, 4.0, 4.0)] fill];
+            }
             double ratio = _lastFps / maxFps;
             if (ratio < 0.0) ratio = 0.0;
             if (ratio > 1.0) ratio = 1.0;
@@ -432,6 +483,56 @@ static NSString *RBPerfHudResolveLocale(NSString * _Nullable explicitLocale,
             [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(CGRectGetMaxX(graph) - 3.0, y - 2.0, 4.0, 4.0)] fill];
         }
         return;
+    }
+
+    // Draw presented/interpolated FPS curve (cyan) behind the native FPS curve
+    // across contiguous active segments when Frame Interpolation is active.
+    if (hasAnyPresented) {
+        UIBezierPath *presLine = nil;
+        UIBezierPath *presFill = nil;
+        CGFloat segLastX = 0.0;
+        NSUInteger segCount = 0;
+        for (NSUInteger i = 0; i <= _sampleCount; ++i) {
+            const double val = (i < _sampleCount) ? _presentedFpsSamples[(start + i) % cap] : 0.0;
+            if (val > 0.0) {
+                const CGFloat t = (CGFloat)i / (CGFloat)(_sampleCount - 1u);
+                const CGFloat x = CGRectGetMinX(graph) + graph.size.width * t;
+                double ratio = val / maxFps;
+                if (ratio < 0.0) ratio = 0.0;
+                if (ratio > 1.0) ratio = 1.0;
+                const CGFloat y = CGRectGetMaxY(graph) - graph.size.height * (CGFloat)ratio;
+                if (segCount == 0u) {
+                    presLine = [UIBezierPath bezierPath];
+                    presFill = [UIBezierPath bezierPath];
+                    [presLine moveToPoint:CGPointMake(x, y)];
+                    [presFill moveToPoint:CGPointMake(x, CGRectGetMaxY(graph))];
+                    [presFill addLineToPoint:CGPointMake(x, y)];
+                } else {
+                    [presLine addLineToPoint:CGPointMake(x, y)];
+                    [presFill addLineToPoint:CGPointMake(x, y)];
+                }
+                segLastX = x;
+                segCount++;
+            } else if (segCount > 0u) {
+                if (segCount >= 2u) {
+                    [presFill addLineToPoint:CGPointMake(segLastX, CGRectGetMaxY(graph))];
+                    [presFill closePath];
+                    [[presentedColor colorWithAlphaComponent:0.10] setFill];
+                    [presFill fill];
+                    [presentedColor setStroke];
+                    presLine.lineWidth = 1.35;
+                    presLine.lineJoinStyle = kCGLineJoinRound;
+                    [presLine stroke];
+                } else {
+                    const CGPoint pt = presLine.currentPoint;
+                    [presentedColor setFill];
+                    [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(pt.x - 1.5, pt.y - 1.5, 3.0, 3.0)] fill];
+                }
+                presLine = nil;
+                presFill = nil;
+                segCount = 0u;
+            }
+        }
     }
 
     UIBezierPath *line = [UIBezierPath bezierPath];
