@@ -5729,18 +5729,19 @@ static rbx_metal_status_t BindResourceArrayBatchLocked(
     uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
     if (!isSamplerOnlyBind) {
         if (ctx->useMetal4Commands) {
-            if (rec.trackedDirty) {
+            if (rec.fallbackListDirty) {
                 rec.trackedFallbackHandles.clear();
-                uint32_t scanEnd = std::min<uint32_t>(
-                    rec.maxPopulatedSlotEnd,
-                    static_cast<uint32_t>(rec.fallbackTextureHandles.size()));
-                std::unordered_set<uint64_t> seenFb;
-                for (uint32_t idx = 0u; idx < scanEnd; ++idx) {
-                    uint64_t fbh = rec.fallbackTextureHandles[idx];
-                    if (fbh != 0ull && seenFb.insert(fbh).second) {
-                        rec.trackedFallbackHandles.push_back(fbh);
+                if (!rec.fallbackHandleRefCount.empty()) {
+                    rec.trackedFallbackHandles.reserve(rec.fallbackHandleRefCount.size());
+                    for (const auto &fkv : rec.fallbackHandleRefCount) {
+                        if (fkv.first != 0ull && fkv.second > 0u) {
+                            rec.trackedFallbackHandles.push_back(fkv.first);
+                        }
                     }
                 }
+                rec.fallbackListDirty = false;
+            }
+            if (rec.trackedDirty) {
                 rec.trackedDirty = false;
                 rec.trackedResourcesM3Pending = true;
             }

@@ -2,6 +2,7 @@
 // Licensed under GPLv3 or any later version.
 
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using Ryujinx.Graphics.GAL;
 
@@ -42,21 +43,27 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
     private readonly object _sync = new();
     private ulong _nativeHandle;
     private bool _dirty;
+    private int _dirtyFlag;
     private int _dirtyTexStart = int.MaxValue;
     private int _dirtyTexEnd = -1;
     private int _dirtySampStart = int.MaxValue;
     private int _dirtySampEnd = -1;
     private bool _disposed;
-    private long _checkedTextureEpoch = -1;
+    private long _checkedTboEpoch = -1;
     private long _checkedSamplerEpoch = -1;
     private long _mutationVersion = 1;
     private int _maxPopulatedEnd;
-    private bool _hasTextureBufferElements;
-    private bool _hasNonBufferElements;
+    private readonly List<int> _tboSlotIndices = new();
+    private readonly HashSet<int> _tboSlotSet = new();
+    private int _tboSlotCount;
 
     public bool IsBuffer => _isBuffer;
     public int Length => _size;
     public long MutationVersion => Volatile.Read(ref _mutationVersion);
+    public bool NeedsFlush =>
+        Volatile.Read(ref _dirtyFlag) != 0 ||
+        (Volatile.Read(ref _tboSlotCount) > 0 && MetalResourceEpoch.TextureBufferEpoch != Volatile.Read(ref _checkedTboEpoch)) ||
+        (!_isBuffer && _samplers != null && MetalResourceEpoch.SamplerEpoch != Volatile.Read(ref _checkedSamplerEpoch));
 
     public MetalTextureArray(ulong device, int size, bool isBuffer)
     {
@@ -106,6 +113,7 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
             int count = Math.Min(elements.Length, _size - index);
             if (index < 0 || count <= 0) return;
 
+            Volatile.Write(ref _dirtyFlag, 1);
             for (int i = 0; i < count; i++)
             {
                 MetalSampler s = elements[i] as MetalSampler;
@@ -141,19 +149,38 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
             int count = Math.Min(elements.Length, _size - index);
             if (index < 0 || count <= 0) return;
 
+            Volatile.Write(ref _dirtyFlag, 1);
             for (int i = 0; i < count; i++)
             {
+                int slot = index + i;
                 ITexture tex = elements[i];
-                _textures[index + i] = tex;
-                _textureHandles[index + i] = GetTextureNativeHandle(tex);
+                _textures[slot] = tex;
+                _textureHandles[slot] = GetTextureNativeHandle(tex);
+                if (tex is MetalTextureBuffer)
+                {
+                    if (_tboSlotSet.Add(slot))
+                    {
+                        _tboSlotIndices.Add(slot);
+                        Volatile.Write(ref _tboSlotCount, _tboSlotIndices.Count);
+                    }
+                }
+                else if (_tboSlotSet.Remove(slot))
+                {
+                    int removeIdx = _tboSlotIndices.IndexOf(slot);
+                    if (removeIdx >= 0)
+                    {
+                        int last = _tboSlotIndices.Count - 1;
+                        _tboSlotIndices[removeIdx] = _tboSlotIndices[last];
+                        _tboSlotIndices.RemoveAt(last);
+                    }
+                    Volatile.Write(ref _tboSlotCount, _tboSlotIndices.Count);
+                }
                 if (tex != null)
                 {
                     if (tex is MetalTexture mt) mt.AsyncState.MarkInBindlessArray();
-                    if (tex is MetalTextureBuffer) _hasTextureBufferElements = true;
-                    else _hasNonBufferElements = true;
-                    if (index + i + 1 > _maxPopulatedEnd)
+                    if (slot + 1 > _maxPopulatedEnd)
                     {
-                        _maxPopulatedEnd = index + i + 1;
+                        _maxPopulatedEnd = slot + 1;
                     }
                 }
             }
@@ -200,62 +227,70 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
 
     public unsafe ulong FlushAndGetHandle()
     {
+        if (!NeedsFlush && !_disposed)
+        {
+            ulong fastHandle = Volatile.Read(ref _nativeHandle);
+            if (fastHandle != 0)
+            {
+                return fastHandle;
+            }
+        }
+
         lock (_sync)
         {
             if (_disposed || _nativeHandle == 0) return 0;
 
-            long curTexEpoch = (_isBuffer && !_hasNonBufferElements)
-                ? MetalResourceEpoch.TextureBufferEpoch
-                : ((!_isBuffer && !_hasTextureBufferElements)
-                    ? MetalResourceEpoch.TextureEpoch
-                    : MetalResourceEpoch.AnyTextureEpoch);
+            long curTboEpoch = MetalResourceEpoch.TextureBufferEpoch;
             long curSampEpoch = MetalResourceEpoch.SamplerEpoch;
-            bool checkTex = curTexEpoch != _checkedTextureEpoch;
+            bool checkTbo = _tboSlotIndices.Count > 0 && curTboEpoch != _checkedTboEpoch;
             bool checkSamp = !_isBuffer && _samplers != null && curSampEpoch != _checkedSamplerEpoch;
-            if (checkTex || checkSamp)
+            if (checkTbo || checkSamp)
             {
                 bool staleDetected = false;
-                int scanLimit = Math.Min(_size, _maxPopulatedEnd);
-                Span<ulong> texRun = stackalloc ulong[MaxPageEntries];
-                int texRunStart = -1;
-                int texRunLen = 0;
-                for (int i = 0; i < scanLimit; i++)
+                if (checkTbo)
                 {
-                    if (checkTex)
+                    // Native TextureDestroy already scrubs destroyed MetalTextures in O(1);
+                    // only check slots holding MetalTextureBuffer whose backing view can swap via SetStorage.
+                    int writeIdx = 0;
+                    for (int k = 0; k < _tboSlotIndices.Count; k++)
                     {
-                        ITexture tex = _textures[i];
-                        if (tex != null)
+                        int slot = _tboSlotIndices[k];
+                        if (!_tboSlotSet.Contains(slot)) continue;
+                        ITexture tex = _textures[slot];
+                        if (tex is not MetalTextureBuffer mtb)
                         {
-                            ulong cur = GetTextureNativeHandle(tex);
-                            if (cur == 0ul)
-                            {
-                                _textures[i] = null;
-                            }
-                            if (cur != _textureHandles[i])
-                            {
-                                _textureHandles[i] = cur;
-                                staleDetected = true;
-                                if (texRunStart >= 0 && (i == texRunStart + texRunLen) && texRunLen < MaxPageEntries)
-                                {
-                                    texRun[texRunLen++] = cur;
-                                }
-                                else
-                                {
-                                    if (texRunLen > 0)
-                                    {
-                                        fixed (ulong* ptr = texRun)
-                                        {
-                                            MetalRhiNative.ResourceArraySetTextures(_device, _nativeHandle, (uint)texRunStart, (uint)texRunLen, ptr);
-                                        }
-                                    }
-                                    texRunStart = i;
-                                    texRun[0] = cur;
-                                    texRunLen = 1;
-                                }
-                            }
+                            _tboSlotSet.Remove(slot);
+                            continue;
                         }
+                        mtb.EnsureNativeBufferViewSynced();
+                        ulong cur = mtb.NativeHandle;
+                        if (cur != _textureHandles[slot])
+                        {
+                            _textureHandles[slot] = cur;
+                            staleDetected = true;
+                            ulong one = cur;
+                            MetalRhiNative.ResourceArraySetTextures(_device, _nativeHandle, (uint)slot, 1u, &one);
+                        }
+                        if (cur == 0ul)
+                        {
+                            _textures[slot] = null;
+                            _tboSlotSet.Remove(slot);
+                            continue;
+                        }
+                        _tboSlotIndices[writeIdx++] = slot;
                     }
-                    if (checkSamp)
+                    if (writeIdx < _tboSlotIndices.Count)
+                    {
+                        _tboSlotIndices.RemoveRange(writeIdx, _tboSlotIndices.Count - writeIdx);
+                    }
+                    Volatile.Write(ref _tboSlotCount, _tboSlotIndices.Count);
+                    Volatile.Write(ref _checkedTboEpoch, curTboEpoch);
+                }
+
+                if (checkSamp)
+                {
+                    int scanLimit = Math.Min(_size, _maxPopulatedEnd);
+                    for (int i = 0; i < scanLimit; i++)
                     {
                         MetalSampler samp = _samplers[i];
                         if (samp != null && samp.NativeHandle != _samplerHandles[i])
@@ -270,21 +305,14 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
                             staleDetected = true;
                         }
                     }
+                    Volatile.Write(ref _checkedSamplerEpoch, curSampEpoch);
                 }
-                if (texRunLen > 0)
-                {
-                    fixed (ulong* ptr = texRun)
-                    {
-                        MetalRhiNative.ResourceArraySetTextures(_device, _nativeHandle, (uint)texRunStart, (uint)texRunLen, ptr);
-                    }
-                }
+
                 if (staleDetected)
                 {
                     Interlocked.Increment(ref _mutationVersion);
                     MetalResourceEpoch.BumpResourceArrayMutation();
                 }
-                _checkedTextureEpoch = curTexEpoch;
-                if (!_isBuffer) _checkedSamplerEpoch = curSampEpoch;
             }
 
             if (_dirty)
@@ -343,6 +371,7 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
 
                 _dirty = false;
             }
+            Volatile.Write(ref _dirtyFlag, 0);
 
             return _nativeHandle;
         }
@@ -354,6 +383,10 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
         {
             if (_disposed) return;
             _disposed = true;
+            Volatile.Write(ref _dirtyFlag, 0);
+            _tboSlotIndices.Clear();
+            _tboSlotSet.Clear();
+            Volatile.Write(ref _tboSlotCount, 0);
             Interlocked.Increment(ref _mutationVersion);
             MetalResourceEpoch.BumpResourceArrayMutation();
             if (_trackedLarge)
@@ -388,18 +421,23 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
     private readonly object _sync = new();
     private ulong _nativeHandle;
     private bool _dirty;
+    private int _dirtyFlag;
     private int _dirtyStart = int.MaxValue;
     private int _dirtyEnd = -1;
     private bool _disposed;
-    private long _checkedTextureEpoch = -1;
+    private long _checkedTboEpoch = -1;
     private long _mutationVersion = 1;
     private int _maxPopulatedEnd;
-    private bool _hasTextureBufferElements;
-    private bool _hasNonBufferElements;
+    private readonly List<int> _tboSlotIndices = new();
+    private readonly HashSet<int> _tboSlotSet = new();
+    private int _tboSlotCount;
 
     public bool IsBuffer => _isBuffer;
     public int Length => _size;
     public long MutationVersion => Volatile.Read(ref _mutationVersion);
+    public bool NeedsFlush =>
+        Volatile.Read(ref _dirtyFlag) != 0 ||
+        (Volatile.Read(ref _tboSlotCount) > 0 && MetalResourceEpoch.TextureBufferEpoch != Volatile.Read(ref _checkedTboEpoch));
 
     public MetalImageArray(ulong device, int size, bool isBuffer)
     {
@@ -444,19 +482,38 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
             int count = Math.Min(elements.Length, _size - index);
             if (index < 0 || count <= 0) return;
 
+            Volatile.Write(ref _dirtyFlag, 1);
             for (int i = 0; i < count; i++)
             {
+                int slot = index + i;
                 ITexture tex = elements[i];
-                _images[index + i] = tex;
-                _imageHandles[index + i] = GetImageNativeHandle(tex);
+                _images[slot] = tex;
+                _imageHandles[slot] = GetImageNativeHandle(tex);
+                if (tex is MetalTextureBuffer)
+                {
+                    if (_tboSlotSet.Add(slot))
+                    {
+                        _tboSlotIndices.Add(slot);
+                        Volatile.Write(ref _tboSlotCount, _tboSlotIndices.Count);
+                    }
+                }
+                else if (_tboSlotSet.Remove(slot))
+                {
+                    int removeIdx = _tboSlotIndices.IndexOf(slot);
+                    if (removeIdx >= 0)
+                    {
+                        int last = _tboSlotIndices.Count - 1;
+                        _tboSlotIndices[removeIdx] = _tboSlotIndices[last];
+                        _tboSlotIndices.RemoveAt(last);
+                    }
+                    Volatile.Write(ref _tboSlotCount, _tboSlotIndices.Count);
+                }
                 if (tex != null)
                 {
                     if (tex is MetalTexture mt) mt.AsyncState.MarkInBindlessArray();
-                    if (tex is MetalTextureBuffer) _hasTextureBufferElements = true;
-                    else _hasNonBufferElements = true;
-                    if (index + i + 1 > _maxPopulatedEnd)
+                    if (slot + 1 > _maxPopulatedEnd)
                     {
-                        _maxPopulatedEnd = index + i + 1;
+                        _maxPopulatedEnd = slot + 1;
                     }
                 }
             }
@@ -499,69 +556,62 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
 
     public unsafe ulong FlushAndGetHandle()
     {
+        if (!NeedsFlush && !_disposed)
+        {
+            ulong fastHandle = Volatile.Read(ref _nativeHandle);
+            if (fastHandle != 0)
+            {
+                return fastHandle;
+            }
+        }
+
         lock (_sync)
         {
             if (_disposed || _nativeHandle == 0) return 0;
 
-            long curTexEpoch = (_isBuffer && !_hasNonBufferElements)
-                ? MetalResourceEpoch.TextureBufferEpoch
-                : ((!_isBuffer && !_hasTextureBufferElements)
-                    ? MetalResourceEpoch.TextureEpoch
-                    : MetalResourceEpoch.AnyTextureEpoch);
-            if (curTexEpoch != _checkedTextureEpoch)
+            long curTboEpoch = MetalResourceEpoch.TextureBufferEpoch;
+            if (_tboSlotIndices.Count > 0 && curTboEpoch != _checkedTboEpoch)
             {
                 bool staleDetected = false;
-                int scanLimit = Math.Min(_size, _maxPopulatedEnd);
-                Span<ulong> imgRun = stackalloc ulong[MaxPageEntries];
-                int imgRunStart = -1;
-                int imgRunLen = 0;
-                for (int i = 0; i < scanLimit; i++)
+                int writeIdx = 0;
+                for (int k = 0; k < _tboSlotIndices.Count; k++)
                 {
-                    ITexture tex = _images[i];
-                    if (tex != null)
+                    int slot = _tboSlotIndices[k];
+                    if (!_tboSlotSet.Contains(slot)) continue;
+                    ITexture tex = _images[slot];
+                    if (tex is not MetalTextureBuffer mtb)
                     {
-                        ulong cur = GetImageNativeHandle(tex);
-                        if (cur == 0ul)
-                        {
-                            _images[i] = null;
-                        }
-                        if (cur != _imageHandles[i])
-                        {
-                            _imageHandles[i] = cur;
-                            staleDetected = true;
-                            if (imgRunStart >= 0 && (i == imgRunStart + imgRunLen) && imgRunLen < MaxPageEntries)
-                            {
-                                imgRun[imgRunLen++] = cur;
-                            }
-                            else
-                            {
-                                if (imgRunLen > 0)
-                                {
-                                    fixed (ulong* ptr = imgRun)
-                                    {
-                                        MetalRhiNative.ResourceArraySetTextures(_device, _nativeHandle, (uint)imgRunStart, (uint)imgRunLen, ptr);
-                                    }
-                                }
-                                imgRunStart = i;
-                                imgRun[0] = cur;
-                                imgRunLen = 1;
-                            }
-                        }
+                        _tboSlotSet.Remove(slot);
+                        continue;
                     }
+                    mtb.EnsureNativeBufferViewSynced();
+                    ulong cur = mtb.NativeHandle;
+                    if (cur != _imageHandles[slot])
+                    {
+                        _imageHandles[slot] = cur;
+                        staleDetected = true;
+                        ulong one = cur;
+                        MetalRhiNative.ResourceArraySetTextures(_device, _nativeHandle, (uint)slot, 1u, &one);
+                    }
+                    if (cur == 0ul)
+                    {
+                        _images[slot] = null;
+                        _tboSlotSet.Remove(slot);
+                        continue;
+                    }
+                    _tboSlotIndices[writeIdx++] = slot;
                 }
-                if (imgRunLen > 0)
+                if (writeIdx < _tboSlotIndices.Count)
                 {
-                    fixed (ulong* ptr = imgRun)
-                    {
-                        MetalRhiNative.ResourceArraySetTextures(_device, _nativeHandle, (uint)imgRunStart, (uint)imgRunLen, ptr);
-                    }
+                    _tboSlotIndices.RemoveRange(writeIdx, _tboSlotIndices.Count - writeIdx);
                 }
+                Volatile.Write(ref _tboSlotCount, _tboSlotIndices.Count);
                 if (staleDetected)
                 {
                     Interlocked.Increment(ref _mutationVersion);
                     MetalResourceEpoch.BumpResourceArrayMutation();
                 }
-                _checkedTextureEpoch = curTexEpoch;
+                Volatile.Write(ref _checkedTboEpoch, curTboEpoch);
             }
 
             if (_dirty && _dirtyEnd > _dirtyStart)
@@ -591,6 +641,7 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
                 _dirtyEnd = -1;
                 _dirty = false;
             }
+            Volatile.Write(ref _dirtyFlag, 0);
 
             return _nativeHandle;
         }
@@ -602,6 +653,10 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
         {
             if (_disposed) return;
             _disposed = true;
+            Volatile.Write(ref _dirtyFlag, 0);
+            _tboSlotIndices.Clear();
+            _tboSlotSet.Clear();
+            Volatile.Write(ref _tboSlotCount, 0);
             Interlocked.Increment(ref _mutationVersion);
             MetalResourceEpoch.BumpResourceArrayMutation();
             if (_trackedLarge)

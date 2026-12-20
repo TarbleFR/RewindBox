@@ -536,6 +536,9 @@ struct ResourceArrayRecord {
     std::vector<uint64_t> slotTextureHandles;
     std::vector<uint64_t> trackedTextureHandles;
     std::vector<uint64_t> trackedFallbackHandles;
+    std::unordered_map<uint64_t, std::vector<uint32_t>> handleToSlots;
+    std::unordered_map<uint64_t, uint32_t> fallbackHandleRefCount;
+    bool fallbackListDirty = false;
     bool trackedDirty = false;
     bool trackedResourcesM3Pending = false;
     uint32_t encUseEpoch = 0u;

@@ -643,7 +643,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
 
 internal sealed class MetalTextureBuffer : ITexture, IDisposable
 {
-    private const int StorageCacheCapacity = 4;
+    private const int StorageCacheCapacity = 16;
 
     private struct StorageCacheEntry
     {

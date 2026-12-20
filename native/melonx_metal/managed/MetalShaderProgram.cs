@@ -1123,6 +1123,7 @@ internal sealed class MetalProgram : IProgram
     private volatile ProgramLinkStatus _status = ProgramLinkStatus.Incomplete;
     private readonly ulong[] _vertexVariantHandles = new ulong[4];
     private readonly RbxMetalShaderBinding[][] _vertexVariantBindings = new RbxMetalShaderBinding[4][];
+    private readonly uint[] _vertexVariantSetsMasks = new uint[4];
     private readonly uint[] _vertexVariantFirstVbSlots = new uint[4];
     private readonly bool[] _vertexVariantNeedsSizes = new bool[4];
     private readonly int[] _vertexVariantAttempted = new int[4];
@@ -1133,6 +1134,8 @@ internal sealed class MetalProgram : IProgram
     private bool _needsFragmentBufferSizes;
     private bool _needsComputeBufferSizes;
     private bool _hasComputeStorageWrite;
+    private uint _fragmentSetsMask;
+    private uint _computeSetsMask;
     private RbxMetalShaderBinding[] _fragmentBindings = Array.Empty<RbxMetalShaderBinding>();
     private RbxMetalShaderBinding[] _computeBindings = Array.Empty<RbxMetalShaderBinding>();
     private readonly ConcurrentDictionary<GraphicsPipelineKey, ulong> _graphicsPipelines = new();
@@ -1183,6 +1186,23 @@ internal sealed class MetalProgram : IProgram
     public bool NeedsFragmentBufferSizes => _needsFragmentBufferSizes;
     public bool NeedsComputeBufferSizes => _needsComputeBufferSizes;
     public bool HasComputeStorageWrite => _hasComputeStorageWrite;
+    public uint FragmentSetsMask => _fragmentSetsMask;
+    public uint ComputeSetsMask => _computeSetsMask;
+
+    private static uint ComputeBindingSetsMask(RbxMetalShaderBinding[] bindings)
+    {
+        if (bindings == null || bindings.Length == 0) return 0u;
+        uint mask = 0u;
+        for (int i = 0; i < bindings.Length; i++)
+        {
+            uint set = bindings[i].Set;
+            if (set < 12u)
+            {
+                mask |= 1u << (int)set;
+            }
+        }
+        return mask;
+    }
 
     private static bool ComputeHasStorageWriteBindings(RbxMetalShaderBinding[] bindings)
     {
@@ -1500,6 +1520,7 @@ internal sealed class MetalProgram : IProgram
                             {
                                 int initVsIdx = GetVertexVariantIndex(enablePointSize: false, flipVertY: true);
                                 _vertexVariantBindings[initVsIdx] = vsBindings;
+                                _vertexVariantSetsMasks[initVsIdx] = ComputeBindingSetsMask(vsBindings);
                                 _vertexVariantFirstVbSlots[initVsIdx] = firstVb;
                                 _vertexVariantNeedsSizes[initVsIdx] = vsNeedsSizes;
                                 Volatile.Write(ref _initialVertexVariantIdx, initVsIdx);
@@ -1511,6 +1532,7 @@ internal sealed class MetalProgram : IProgram
                                 _vertexStageOwnedSeparately = false;
                                 _fragmentShaderHandle = fsHandle;
                                 _fragmentBindings = fsBindings;
+                                _fragmentSetsMask = ComputeBindingSetsMask(fsBindings);
                                 _needsFragmentBufferSizes = fsNeedsSizes;
                                 var key = BuildKeyFromDesc(in desc, st.Topology, flipVertY: true);
                                 _graphicsPipelines[key] = pso;
@@ -1595,6 +1617,7 @@ internal sealed class MetalProgram : IProgram
                 ulong vs = Interlocked.Exchange(ref _vertexVariantHandles[i], 0);
                 if (vs != 0) MetalRhiNative.ShaderDestroy(_device, vs);
                 _vertexVariantBindings[i] = null;
+                _vertexVariantSetsMasks[i] = 0u;
                 _vertexVariantFirstVbSlots[i] = 0;
                 _vertexVariantNeedsSizes[i] = false;
                 Volatile.Write(ref _vertexVariantAttempted[i], 0);
@@ -1604,6 +1627,7 @@ internal sealed class MetalProgram : IProgram
             ulong fs = Interlocked.Exchange(ref _fragmentShaderHandle, 0);
             if (fs != 0) MetalRhiNative.ShaderDestroy(_device, fs);
             _fragmentBindings = Array.Empty<RbxMetalShaderBinding>();
+            _fragmentSetsMask = 0u;
             _needsFragmentBufferSizes = false;
 
             ReleaseVertexStageEntryLocked();
@@ -1764,6 +1788,7 @@ internal sealed class MetalProgram : IProgram
         PrimitiveTopology topology,
         bool flipVertY,
         out RbxMetalShaderBinding[] bindings,
+        out uint setsMask,
         out uint firstVbSlot,
         out bool needsSizes)
     {
@@ -1773,11 +1798,13 @@ internal sealed class MetalProgram : IProgram
         if (fastHandle != 0)
         {
             bindings = _vertexVariantBindings[idx] ?? Array.Empty<RbxMetalShaderBinding>();
+            setsMask = _vertexVariantSetsMasks[idx];
             firstVbSlot = _vertexVariantFirstVbSlots[idx];
             needsSizes = _vertexVariantNeedsSizes[idx];
             return fastHandle;
         }
         bindings = Array.Empty<RbxMetalShaderBinding>();
+        setsMask = 0u;
         firstVbSlot = 0;
         needsSizes = false;
         return 0;
@@ -1787,6 +1814,7 @@ internal sealed class MetalProgram : IProgram
         PrimitiveTopology topology,
         bool flipVertY,
         out RbxMetalShaderBinding[] bindings,
+        out uint setsMask,
         out uint firstVbSlot,
         out bool needsSizes,
         bool allowBlocking = true,
@@ -1798,18 +1826,20 @@ internal sealed class MetalProgram : IProgram
         if (fastHandle != 0)
         {
             bindings = _vertexVariantBindings[idx] ?? Array.Empty<RbxMetalShaderBinding>();
+            setsMask = _vertexVariantSetsMasks[idx];
             firstVbSlot = _vertexVariantFirstVbSlots[idx];
             needsSizes = _vertexVariantNeedsSizes[idx];
             return fastHandle;
         }
 
-        return EnsureVertexVariant(wantPoint, flipVertY, out bindings, out firstVbSlot, out needsSizes, allowBlocking, asyncWaitMs);
+        return EnsureVertexVariant(wantPoint, flipVertY, out bindings, out setsMask, out firstVbSlot, out needsSizes, allowBlocking, asyncWaitMs);
     }
 
     private ulong EnsureVertexVariant(
         bool enablePointSize,
         bool flipVertY,
         out RbxMetalShaderBinding[] bindings,
+        out uint setsMask,
         out uint firstVbSlot,
         out bool needsSizes,
         bool allowBlocking = true,
@@ -1820,6 +1850,7 @@ internal sealed class MetalProgram : IProgram
         if (existing != 0)
         {
             bindings = _vertexVariantBindings[idx] ?? Array.Empty<RbxMetalShaderBinding>();
+            setsMask = _vertexVariantSetsMasks[idx];
             firstVbSlot = _vertexVariantFirstVbSlots[idx];
             needsSizes = _vertexVariantNeedsSizes[idx];
             return existing;
@@ -1829,7 +1860,7 @@ internal sealed class MetalProgram : IProgram
         {
             if (Interlocked.CompareExchange(ref _vertexVariantQueued[idx], 1, 0) == 0)
             {
-                _scheduler.Enqueue(() => EnsureVertexVariant(enablePointSize, flipVertY, out _, out _, out _, allowBlocking: true), demand: true, urgent: true);
+                _scheduler.Enqueue(() => EnsureVertexVariant(enablePointSize, flipVertY, out _, out _, out _, out _, allowBlocking: true), demand: true, urgent: true);
             }
             if (asyncWaitMs > 0)
             {
@@ -1851,12 +1882,14 @@ internal sealed class MetalProgram : IProgram
                 if (existing != 0)
                 {
                     bindings = _vertexVariantBindings[idx] ?? Array.Empty<RbxMetalShaderBinding>();
+                    setsMask = _vertexVariantSetsMasks[idx];
                     firstVbSlot = _vertexVariantFirstVbSlots[idx];
                     needsSizes = _vertexVariantNeedsSizes[idx];
                     return existing;
                 }
             }
             bindings = Array.Empty<RbxMetalShaderBinding>();
+            setsMask = 0u;
             firstVbSlot = 0;
             needsSizes = false;
             return 0;
@@ -1871,12 +1904,14 @@ internal sealed class MetalProgram : IProgram
                 if (baseH != 0)
                 {
                     bindings = _vertexVariantBindings[baseIdx] ?? Array.Empty<RbxMetalShaderBinding>();
+                    setsMask = _vertexVariantSetsMasks[baseIdx];
                     firstVbSlot = _vertexVariantFirstVbSlots[baseIdx];
                     needsSizes = _vertexVariantNeedsSizes[baseIdx];
                     return baseH;
                 }
             }
             bindings = Array.Empty<RbxMetalShaderBinding>();
+            setsMask = 0u;
             firstVbSlot = 0;
             needsSizes = false;
             return 0;
@@ -1888,6 +1923,7 @@ internal sealed class MetalProgram : IProgram
             if (existing != 0)
             {
                 bindings = _vertexVariantBindings[idx] ?? Array.Empty<RbxMetalShaderBinding>();
+                setsMask = _vertexVariantSetsMasks[idx];
                 firstVbSlot = _vertexVariantFirstVbSlots[idx];
                 needsSizes = _vertexVariantNeedsSizes[idx];
                 return existing;
@@ -1918,13 +1954,16 @@ internal sealed class MetalProgram : IProgram
                             out bool varNeedsSizes,
                             out status))
                     {
+                        uint varSetsMask = ComputeBindingSetsMask(varBindings);
                         _vertexVariantBindings[idx] = varBindings;
+                        _vertexVariantSetsMasks[idx] = varSetsMask;
                         _vertexVariantFirstVbSlots[idx] = varFirstVb;
                         _vertexVariantNeedsSizes[idx] = varNeedsSizes;
                         Volatile.Write(ref _vertexVariantHandles[idx], varHandle);
                         Volatile.Write(ref _vertexVariantAttempted[idx], 1);
                         SignalWaiters();
                         bindings = varBindings;
+                        setsMask = varSetsMask;
                         firstVbSlot = varFirstVb;
                         needsSizes = varNeedsSizes;
                         return varHandle;
@@ -1949,12 +1988,14 @@ internal sealed class MetalProgram : IProgram
             if (baseH != 0)
             {
                 bindings = _vertexVariantBindings[baseIdx] ?? Array.Empty<RbxMetalShaderBinding>();
+                setsMask = _vertexVariantSetsMasks[baseIdx];
                 firstVbSlot = _vertexVariantFirstVbSlots[baseIdx];
                 needsSizes = _vertexVariantNeedsSizes[baseIdx];
                 return baseH;
             }
         }
         bindings = Array.Empty<RbxMetalShaderBinding>();
+        setsMask = 0u;
         firstVbSlot = 0;
         needsSizes = false;
         return 0;
@@ -2048,7 +2089,7 @@ internal sealed class MetalProgram : IProgram
                     return existing;
                 }
 
-                ulong vs = GetVertexShaderForState(vsTopo, key.FlipVertY != 0, out _, out _, out _);
+                ulong vs = GetVertexShaderForState(vsTopo, key.FlipVertY != 0, out _, out _, out _, out _);
                 if (vs == 0 || Volatile.Read(ref _nativeReady) == 0 || Volatile.Read(ref _disposed) != 0)
                 {
                     return 0;
@@ -2138,7 +2179,7 @@ internal sealed class MetalProgram : IProgram
             PrimitiveTopology vsTopo = key.TopologyClass == RbxMetalTopologyClass.Point
                 ? PrimitiveTopology.Points
                 : PrimitiveTopology.Triangles;
-            ulong vsFast = GetVertexShaderForState(vsTopo, key.FlipVertY != 0, out _, out _, out _, allowBlocking: false);
+            ulong vsFast = GetVertexShaderForState(vsTopo, key.FlipVertY != 0, out _, out _, out _, out _, allowBlocking: false);
             if (vsFast != 0)
             {
                 RbxMetalRenderPipelineDesc archiveProbe = desc;
@@ -2318,6 +2359,7 @@ internal sealed class MetalProgram : IProgram
                         {
                             case ShaderStage.Vertex:
                                 _vertexVariantBindings[initVsIdx] = bindings;
+                                _vertexVariantSetsMasks[initVsIdx] = ComputeBindingSetsMask(bindings);
                                 _vertexVariantFirstVbSlots[initVsIdx] = firstVb;
                                 _vertexVariantNeedsSizes[initVsIdx] = needsSizes;
                                 Volatile.Write(ref _initialVertexVariantIdx, initVsIdx);
@@ -2330,11 +2372,13 @@ internal sealed class MetalProgram : IProgram
                             case ShaderStage.Fragment:
                                 _fragmentShaderHandle = shaderHandle;
                                 _fragmentBindings = bindings;
+                                _fragmentSetsMask = ComputeBindingSetsMask(bindings);
                                 _needsFragmentBufferSizes = needsSizes;
                                 break;
                             case ShaderStage.Compute:
                                 _computeShaderHandle = shaderHandle;
                                 _computeBindings = bindings;
+                                _computeSetsMask = ComputeBindingSetsMask(bindings);
                                 _needsComputeBufferSizes = needsSizes;
                                 _hasComputeStorageWrite = ComputeHasStorageWriteBindings(bindings);
                                 break;
@@ -2525,6 +2569,7 @@ internal sealed class MetalProgram : IProgram
                     {
                         case ShaderStage.Vertex:
                             _vertexVariantBindings[initVsIdx] = bindings;
+                            _vertexVariantSetsMasks[initVsIdx] = ComputeBindingSetsMask(bindings);
                             _vertexVariantFirstVbSlots[initVsIdx] = firstVb;
                             _vertexVariantNeedsSizes[initVsIdx] = needsSizes;
                             Volatile.Write(ref _initialVertexVariantIdx, initVsIdx);
@@ -2535,11 +2580,13 @@ internal sealed class MetalProgram : IProgram
                         case ShaderStage.Fragment:
                             _fragmentShaderHandle = shaderHandle;
                             _fragmentBindings = bindings;
+                            _fragmentSetsMask = ComputeBindingSetsMask(bindings);
                             _needsFragmentBufferSizes = needsSizes;
                             break;
                         case ShaderStage.Compute:
                             _computeShaderHandle = shaderHandle;
                             _computeBindings = bindings;
+                            _computeSetsMask = ComputeBindingSetsMask(bindings);
                             _needsComputeBufferSizes = needsSizes;
                             _hasComputeStorageWrite = ComputeHasStorageWriteBindings(bindings);
                             break;
