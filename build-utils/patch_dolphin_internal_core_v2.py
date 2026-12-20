@@ -3272,16 +3272,6 @@ def patch_metal_modernization(root: Path) -> None:
     #     - Opaque non-fbfetch Pixel UberShader variant (no_dual_src=0 on Metal) + full boot
     #       precompilation of BOTH opaque HSR (no_dual_src=0) and blended fbfetch (no_dual_src=1)
     #       Pixel UberShaders including depth-only (color=false, alpha=false) write-mask variant.
-    psgen_h = root / 'Source/Core/VideoCommon/PixelShaderGen.h'
-    patch(psgen_h,
-          '  u32 pad0 : 4;\n'
-          '  u32 useDstAlpha : 1;\n'
-          '  u32 no_dual_src : 1;',
-          '  u32 pad0 : 3;\n'
-          '  u32 single_src_8bit_alpha : 1;\n'
-          '  u32 useDstAlpha : 1;\n'
-          '  u32 no_dual_src : 1;',
-          'carve 1 bit from pad0 in pixel_shader_uid_data for single-source 8-bit alpha without changing UID size')
     patch(pu_cpp,
           '  if (benefits_from_ps_dual_source_off && !blend.RequiresDualSrc())\n'
           '  {\n'
@@ -3295,30 +3285,19 @@ def patch_metal_modernization(root: Path) -> None:
           '    ps->no_dual_src = true;\n'
           '    blend.use_dual_src = false;\n'
           '  }\n'
-          '  if (g_backend_info.api_type == APIType::Metal && !blend.logic_op_enable)\n'
+          '  if (g_backend_info.api_type == APIType::Metal && !blend.logic_op_enable &&\n'
+          '      ((!blend.RequiresDualSrc() && (!blend.alpha_update || ps->rgba6_format)) ||\n'
+          '       (g_backend_info.bSupportsDualSourceBlend &&\n'
+          '        !DriverDetails::HasBug(DriverDetails::BUG_BROKEN_DUAL_SOURCE_BLENDING) &&\n'
+          '        !ps->rgba6_format && blend.blend_enable && !blend.alpha_update &&\n'
+          '        !ps->useDstAlpha)))\n'
           '  {\n'
-          '    if (!blend.RequiresDualSrc())\n'
-          '    {\n'
-          '      // Drop unused dual-source ocol1 on all opaque and non-SRCALPHA blended draws\n'
-          '      // (including RGBA6_Z24 and ForceTrueColor with alpha_update=true), keeping exact\n'
-          '      // 6-bit ocol0.a framebuffer output.\n'
-          '      ps->no_dual_src = true;\n'
-          '      ps->single_src_8bit_alpha = 0;\n'
-          '      blend.use_dual_src = false;\n'
-          '    }\n'
-          '    else if (g_backend_info.bSupportsDualSourceBlend &&\n'
-          '             !DriverDetails::HasBug(DriverDetails::BUG_BROKEN_DUAL_SOURCE_BLENDING) &&\n'
-          '             blend.blend_enable && !blend.alpha_update && !ps->useDstAlpha)\n'
-          '    {\n'
-          '      // When alpha_update is false (including RGBA6_Z24 particles/shadows/overlays),\n'
-          '      // framebuffer alpha is untouched; emit 8-bit prev.a via ocol0.a for exact\n'
-          '      // single-source hardware blending and drop ocol1 completely.\n'
-          '      ps->no_dual_src = true;\n'
-          '      ps->single_src_8bit_alpha = 1;\n'
-          '      blend.use_dual_src = false;\n'
-          '    }\n'
+          '    // Drop unused dual-source ocol1 output on opaque draws and non-RGBA6 single-source\n'
+          '    // blends without alpha_update/dst-alpha (bit-exact 8-bit blend / 6-bit RGBA6 alpha).\n'
+          '    ps->no_dual_src = true;\n'
+          '    blend.use_dual_src = false;\n'
           '  }',
-          'drop unused dual-source ocol1 across RGBA6_Z24, ForceTrueColor, and alpha_update=false single-source Metal blends')
+          'drop dual-source ocol1 on Metal opaque draws and non-RGBA6 single-source blends')
     patch(sc_cpp,
           '  if (g_backend_info.bSupportsFramebufferFetch)\n'
           '  {\n'
@@ -3625,7 +3604,7 @@ def patch_metal_modernization(root: Path) -> None:
           '  else\n'
           '  {\n'
           '    if (api_type == APIType::Metal && g_backend_info.bSupportsDualSourceBlend &&\n'
-          '        uid_data->no_dual_src && uid_data->single_src_8bit_alpha && !uid_data->blend_enable &&\n'
+          '        uid_data->no_dual_src && !uid_data->rgba6_format && !uid_data->blend_enable &&\n'
           '        !uid_data->logic_op_enable && uid_data->ztest != EmulatedZ::EarlyWithFBFetch)\n'
           '    {\n'
           '      out.Write("\\tocol0.a = float(prev.a) / 255.0;\\n");\n'
@@ -3637,7 +3616,7 @@ def patch_metal_modernization(root: Path) -> None:
           '    if (use_dual_source)\n'
           '      out.Write("\\tocol1 = float4(0.0, 0.0, 0.0, float(prev.a) / 255.0);\\n");\n'
           '  }',
-          'emit exact 8-bit ocol0.a only when single_src_8bit_alpha is set and preserve 6-bit alpha on RGBA6_Z24')
+          'emit exact 8-bit ocol0.a for non-RGBA6 single-source Metal blending and preserve 6-bit RGBA6 alpha')
     patch(psgen_cpp,
           '    // This is a #define which signals whatever early-z method the driver supports.\n'
           '    out.Write("FORCE_EARLY_Z; \\n");',

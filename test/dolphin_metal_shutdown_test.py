@@ -384,8 +384,6 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('kConstKonstAlpha[16]', patch_src)
         self.assertIn('!is_efb_copy && tm0.mipmap_filter != MipMode::None', patch_src)
         self.assertIn('(state.tm1.max_lod.Value() == 0u) ? 1u : (1u << sel.AnisotropicFiltering())', patch_src)
-        self.assertIn('u32 single_src_8bit_alpha : 1;', patch_src)
-        self.assertIn('ps->single_src_8bit_alpha = 1;', patch_src)
         self.assertIn('offscreen_end_ns', modern)
         netplay = (ROOT / 'packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc').read_text(
             encoding='utf-8')
