@@ -40,6 +40,7 @@ public:
     void CommitResidencyIfNeeded() const;
     void AttachLayerResidencySet(CAMetalLayer* layer, bool secondary = false) const;
 #endif
+    void MaintainResidencySets(bool force = false) const;
 
     const std::string& GetDeviceName() const noexcept { return device_name; }
     const std::string& GetGPUFamilyName() const noexcept { return gpu_family_name; }
@@ -88,6 +89,7 @@ private:
     id<MTLLibrary> default_library{nil};
     id queue4{nil};
     id residency_set{nil};
+    id transient_residency_set{nil};
     id compiler4{nil};
     mutable std::array<id, 2> attached_layer_residency_sets{nil, nil};
 #else
@@ -96,6 +98,7 @@ private:
     void* default_library{nullptr};
     void* queue4{nullptr};
     void* residency_set{nullptr};
+    void* transient_residency_set{nullptr};
     void* compiler4{nullptr};
     std::array<void*, 2> attached_layer_residency_sets{nullptr, nullptr};
 #endif
@@ -116,9 +119,21 @@ private:
     std::array<FormatTraits, VideoCore::PIXEL_FORMAT_COUNT> format_table{};
     std::array<FormatTraits, 16> custom_format_table{};
     mutable LiveMetrics metrics{};
+    struct ResidencyEntry {
+        u32 rc{0};
+        bool in_persistent{false};
+        void* alloc{nullptr};
+    };
     mutable std::mutex residency_mutex;
-    mutable std::unordered_map<const void*, u32> residency_refcounts;
-    mutable std::atomic<bool> residency_dirty{false};
+    mutable std::unordered_map<const void*, ResidencyEntry> residency_entries;
+    mutable std::atomic<bool> transient_add_dirty{false};
+    mutable bool transient_rem_dirty{false};
+    mutable bool persistent_dirty{false};
+    mutable bool persistent_rem_dirty{false};
+    mutable u32 transient_count{0};
+    mutable u32 pending_removals{0};
+    mutable u64 pending_removed_bytes{0};
+    mutable u32 maintain_frames{0};
     mutable std::mutex diag_mutex;
     mutable DiagnosticCallback diag_callback;
 };

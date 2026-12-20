@@ -72,7 +72,7 @@ Instance::Instance(Frontend::EmuWindow&) {
                 for (NSUInteger cap : {NSUInteger{512}, NSUInteger{256}, NSUInteger{128}}) {
                     MTLResidencySetDescriptor* rdesc = [[MTLResidencySetDescriptor alloc] init];
                     rdesc.initialCapacity = cap;
-                    rdesc.label = @"AzaharMetal.ResidencySet";
+                    rdesc.label = @"AzaharMetal.PersistentResidencySet";
                     NSError* rset_err = nil;
                     rset = [device newResidencySetWithDescriptor:rdesc error:&rset_err];
                     if (rset) {
@@ -85,6 +85,21 @@ Instance::Instance(Frontend::EmuWindow&) {
                                  m4_err ? m4_err.localizedDescription.UTF8String : "nil");
                     EmitDiagnostic("rb-metal", "metal4_init_fail stage=residency_set");
                 }
+                id<MTLResidencySet> tset = nil;
+                if (rset) {
+                    MTLResidencySetDescriptor* tdesc = [[MTLResidencySetDescriptor alloc] init];
+                    tdesc.initialCapacity = 128;
+                    tdesc.label = @"AzaharMetal.TransientResidencySet";
+                    NSError* tset_err = nil;
+                    tset = [device newResidencySetWithDescriptor:tdesc error:&tset_err];
+                    if (!tset) {
+                        m4_err = tset_err;
+                        LOG_CRITICAL(Render,
+                                     "Metal 4: transient newResidencySetWithDescriptor failed: {}",
+                                     tset_err ? tset_err.localizedDescription.UTF8String : "nil");
+                        EmitDiagnostic("rb-metal", "metal4_init_fail stage=transient_residency_set");
+                    }
+                }
                 MTL4CompilerDescriptor* cdesc = [[MTL4CompilerDescriptor alloc] init];
                 cdesc.label = @"AzaharMetal.BaseCompiler4";
                 NSError* comp_err = nil;
@@ -96,11 +111,14 @@ Instance::Instance(Frontend::EmuWindow&) {
                                  comp_err ? comp_err.localizedDescription.UTF8String : "nil");
                     EmitDiagnostic("rb-metal", "metal4_init_fail stage=compiler");
                 }
-                if (q4 && rset && c4) {
+                if (q4 && rset && tset && c4) {
                     [rset commit];
+                    [tset commit];
                     [q4 addResidencySet:rset];
+                    [q4 addResidencySet:tset];
                     queue4 = q4;
                     residency_set = rset;
+                    transient_residency_set = tset;
                     compiler4 = c4;
                     metal4_active = true;
                     metrics.metal4_active.store(true, std::memory_order_relaxed);
@@ -163,6 +181,12 @@ Instance::~Instance() {
                 if (residency_set) {
                     [q4 removeResidencySet:(id<MTLResidencySet>)residency_set];
                 }
+                if (transient_residency_set) {
+                    [q4 removeResidencySet:(id<MTLResidencySet>)transient_residency_set];
+                }
+            }
+            if (transient_residency_set) {
+                [(id<MTLResidencySet>)transient_residency_set removeAllAllocations];
             }
             if (residency_set) {
                 [(id<MTLResidencySet>)residency_set removeAllAllocations];
@@ -171,11 +195,25 @@ Instance::~Instance() {
 #endif
         {
             std::scoped_lock lock{residency_mutex};
-            residency_refcounts.clear();
-            residency_dirty.store(false, std::memory_order_relaxed);
+            for (auto& [_, entry] : residency_entries) {
+                if (entry.alloc) {
+                    id owned = (__bridge_transfer id)entry.alloc;
+                    entry.alloc = nullptr;
+                    (void)owned;
+                }
+            }
+            residency_entries.clear();
+            transient_add_dirty.store(false, std::memory_order_relaxed);
+            transient_rem_dirty = false;
+            persistent_dirty = false;
+            persistent_rem_dirty = false;
+            transient_count = 0;
+            pending_removals = 0;
+            pending_removed_bytes = 0;
             attached_layer_residency_sets = {nil, nil};
         }
         compiler4 = nil;
+        transient_residency_set = nil;
         residency_set = nil;
         queue4 = nil;
         default_library = nil;
@@ -192,12 +230,23 @@ void Instance::RegisterAllocation(id allocation) const {
     if (@available(iOS 26.0, *)) {
         const void* key = (__bridge const void*)allocation;
         std::scoped_lock lock{residency_mutex};
-        u32& rc = residency_refcounts[key];
-        ++rc;
-        if (rc == 1 && residency_set) {
-            [(id<MTLResidencySet>)residency_set addAllocation:(id<MTLAllocation>)allocation];
-            residency_dirty.store(true, std::memory_order_release);
+        auto it = residency_entries.find(key);
+        if (it != residency_entries.end()) {
+            ++it->second.rc;
+            return;
         }
+        if (!transient_residency_set) {
+            return;
+        }
+        ResidencyEntry entry{};
+        entry.rc = 1;
+        entry.in_persistent = false;
+        entry.alloc = (__bridge_retained void*)allocation;
+        residency_entries.emplace(key, entry);
+        [(id<MTLResidencySet>)transient_residency_set addAllocation:(id<MTLAllocation>)allocation];
+        ++transient_count;
+        transient_add_dirty.store(true, std::memory_order_release);
+        metrics.residency_adds.fetch_add(1, std::memory_order_relaxed);
     }
 #else
     (void)allocation;
@@ -212,19 +261,36 @@ void Instance::UnregisterAllocation(id allocation) const {
     if (@available(iOS 26.0, *)) {
         const void* key = (__bridge const void*)allocation;
         std::scoped_lock lock{residency_mutex};
-        auto it = residency_refcounts.find(key);
-        if (it == residency_refcounts.end()) {
+        auto it = residency_entries.find(key);
+        if (it == residency_entries.end()) {
             return;
         }
-        if (it->second > 1) {
-            --it->second;
+        if (it->second.rc > 1) {
+            --it->second.rc;
             return;
         }
-        residency_refcounts.erase(it);
-        if (residency_set) {
-            [(id<MTLResidencySet>)residency_set removeAllocation:(id<MTLAllocation>)allocation];
-            residency_dirty.store(true, std::memory_order_release);
+        const bool in_pers = it->second.in_persistent;
+        id owned = (__bridge_transfer id)it->second.alloc;
+        residency_entries.erase(it);
+        if (!in_pers && transient_count > 0) {
+            --transient_count;
         }
+        if (owned) {
+            const u64 sz = static_cast<u64>([(id<MTLAllocation>)owned allocatedSize]);
+            if (in_pers && residency_set) {
+                [(id<MTLResidencySet>)residency_set removeAllocation:(id<MTLAllocation>)owned];
+                persistent_rem_dirty = true;
+            } else if (!in_pers && transient_residency_set) {
+                [(id<MTLResidencySet>)transient_residency_set
+                    removeAllocation:(id<MTLAllocation>)owned];
+                transient_rem_dirty = true;
+            }
+            pending_removed_bytes += sz;
+            ++pending_removals;
+            metrics.residency_removes.fetch_add(1, std::memory_order_relaxed);
+        }
+        // Removals are batched in MaintainResidencySets() so hot-path CommitSlot4 never stalls
+        // on a multi-millisecond persistent MTLResidencySet commit.
     }
 #else
     (void)allocation;
@@ -232,18 +298,85 @@ void Instance::UnregisterAllocation(id allocation) const {
 }
 
 void Instance::CommitResidencyIfNeeded() const {
-    if (!metal4_active || !residency_dirty.load(std::memory_order_acquire)) {
+    if (!metal4_active || !transient_add_dirty.load(std::memory_order_acquire)) {
         return;
     }
 #if RB_HAS_METAL4_SDK
     if (@available(iOS 26.0, *)) {
         std::scoped_lock lock{residency_mutex};
-        if (residency_dirty.load(std::memory_order_relaxed) && residency_set) {
-            [(id<MTLResidencySet>)residency_set commit];
+        if (transient_add_dirty.load(std::memory_order_relaxed) && transient_residency_set) {
+            [(id<MTLResidencySet>)transient_residency_set commit];
             metrics.flush_residency_commits.fetch_add(1, std::memory_order_relaxed);
-            residency_dirty.store(false, std::memory_order_release);
+            transient_add_dirty.store(false, std::memory_order_release);
+            transient_rem_dirty = false;
         }
     }
+#endif
+}
+
+void Instance::MaintainResidencySets(bool force) const {
+    if (!metal4_active) {
+        return;
+    }
+#if RB_HAS_METAL4_SDK
+    if (@available(iOS 26.0, *)) {
+        std::scoped_lock lock{residency_mutex};
+        ++maintain_frames;
+        constexpr u64 kRemovalByteThreshold = 16ULL * 1024ULL * 1024ULL;
+        constexpr u32 kRemovalCountThreshold = 64u;
+        constexpr u32 kTransientPromoteThreshold = 128u;
+        const bool periodic = (maintain_frames % 120u) == 0u;
+        const bool need_promote =
+            (force || transient_count >= kTransientPromoteThreshold || periodic) &&
+            transient_count > 0u;
+        const bool need_flush_rem = force || pending_removed_bytes >= kRemovalByteThreshold ||
+                                    pending_removals >= kRemovalCountThreshold || periodic;
+
+        if (!need_promote && !persistent_dirty &&
+            !transient_add_dirty.load(std::memory_order_relaxed) &&
+            !(need_flush_rem && (persistent_rem_dirty || transient_rem_dirty))) {
+            return;
+        }
+
+        if (need_promote && residency_set && transient_residency_set) {
+            id<MTLResidencySet> pset = (id<MTLResidencySet>)residency_set;
+            id<MTLResidencySet> tset = (id<MTLResidencySet>)transient_residency_set;
+            for (auto& [_, entry] : residency_entries) {
+                if (!entry.in_persistent && entry.alloc) {
+                    id<MTLAllocation> alloc = (__bridge id<MTLAllocation>)entry.alloc;
+                    [pset addAllocation:alloc];
+                    [tset removeAllocation:alloc];
+                    entry.in_persistent = true;
+                    persistent_dirty = true;
+                    transient_rem_dirty = true;
+                }
+            }
+            transient_count = 0;
+        }
+
+        // Always commit the persistent set BEFORE the transient set so promoted allocations are
+        // never absent from both sets on the GPU queue.
+        if (residency_set && (persistent_dirty || (persistent_rem_dirty && need_flush_rem))) {
+            [(id<MTLResidencySet>)residency_set commit];
+            metrics.flush_residency_commits.fetch_add(1, std::memory_order_relaxed);
+            persistent_dirty = false;
+            persistent_rem_dirty = false;
+        }
+        if (transient_residency_set &&
+            (transient_add_dirty.load(std::memory_order_relaxed) ||
+             (transient_rem_dirty && need_flush_rem))) {
+            [(id<MTLResidencySet>)transient_residency_set commit];
+            metrics.flush_residency_commits.fetch_add(1, std::memory_order_relaxed);
+            transient_add_dirty.store(false, std::memory_order_release);
+            transient_rem_dirty = false;
+        }
+        if (need_flush_rem) {
+            pending_removed_bytes = 0;
+            pending_removals = 0;
+        }
+    }
+#else
+    (void)force;
 #endif
 }
 

@@ -269,7 +269,7 @@ TextureRuntime::~TextureRuntime() {
             }
         }
         retired_textures.clear();
-        instance.CommitResidencyIfNeeded();
+        instance.MaintainResidencySets(true);
     }
 }
 
@@ -887,7 +887,7 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
             const bool trim_extra_slots =
                 is_idle || (frame_number >= s->last_slot_alloc_frame + extra_slot_frames);
             if (trim_extra_slots) {
-                const std::size_t keep_slots = is_idle ? 0u : (ram_pressure ? 1u : 3u);
+                const std::size_t keep_slots = is_idle ? 0u : 2u;
                 for (std::size_t i = s->ring_slots.size();
                      i-- > 0 && s->ring_slots.size() > keep_slots;) {
                     auto& slot = s->ring_slots[i];
@@ -943,7 +943,7 @@ void TextureRuntime::Finish() {
     ClearPipelinedD24S8Probes();
     scheduler.Finish();
     ReleaseRetired();
-    instance.CommitResidencyIfNeeded();
+    instance.MaintainResidencySets(true);
 }
 
 void TextureRuntime::RetireTexture(id<MTLTexture> tex) {
@@ -978,7 +978,6 @@ void TextureRuntime::ReleaseRetired() {
     const u64 free_tick = KnownCompletedTick();
     blit_helper.PruneRetiredViews();
     if (retired_textures.empty()) return;
-    bool released_any = false;
     @autoreleasepool {
         auto it = std::remove_if(retired_textures.begin(), retired_textures.end(),
                                  [&](const RetiredTexture& r) {
@@ -987,16 +986,13 @@ void TextureRuntime::ReleaseRetired() {
                                              r.texture.storageMode != MTLStorageModeMemoryless) {
                                              instance.UnregisterAllocation(r.texture);
                                          }
-                                         released_any = true;
                                          return true;
                                      }
                                      return false;
                                  });
         retired_textures.erase(it, retired_textures.end());
     }
-    if (released_any) {
-        instance.CommitResidencyIfNeeded();
-    }
+    // Removals are batched and committed by MaintainResidencySets() in TickFrame().
 }
 
 TextureRuntime::PinnedTexture::~PinnedTexture() {
@@ -1900,8 +1896,9 @@ void Surface::RotateSlot() {
     const u32 avail_mb = instance.Metrics().last_avail_ram_mb.load(std::memory_order_relaxed);
     const u32 ram_x10 = instance.Metrics().last_ram_mb_x10.load(std::memory_order_relaxed);
     const bool ram_pressure = (avail_mb > 0u) ? (avail_mb < 700u) : (ram_x10 >= 22000u);
-    constexpr std::size_t MaxRingSlots = 4;
-    const std::size_t SteadyRingSlots = ram_pressure ? 2u : 3u;
+    constexpr std::size_t MaxRingSlots = 3;
+    constexpr std::size_t SteadyRingSlots = 2;
+    (void)ram_pressure;
     constexpr u64 IdleRetireFrames = 600;
     last_used_frame = runtime.CurrentFrame();
 

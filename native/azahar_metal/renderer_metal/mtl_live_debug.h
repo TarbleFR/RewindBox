@@ -124,6 +124,8 @@ private:
         double avg_fl_res_ms{0.0};
         double avg_fl_com_ms{0.0};
         u64 d_res_commits{0};
+        u64 d_res_adds{0};
+        u64 d_res_rems{0};
         u64 cur_frames{0};
         u64 cur_presented{0};
         u64 cur_dup{0};
@@ -212,6 +214,8 @@ private:
     u64 prev_flush_residency_ns{0};
     u64 prev_flush_q_commit_ns{0};
     u64 prev_flush_residency_commits{0};
+    u64 prev_residency_adds{0};
+    u64 prev_residency_removes{0};
     u64 prev_gpu_time_ns{0};
     u64 prev_gpu_cmdbufs{0};
     u64 prev_pso_hits{0};

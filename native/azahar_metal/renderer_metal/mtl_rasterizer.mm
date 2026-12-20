@@ -138,7 +138,7 @@ void RasterizerMetal::HandleMemoryWarning() {
     cz_target_count = 0;
     cz_target_cursor = 0;
     runtime.ReleaseRetired();
-    instance.CommitResidencyIfNeeded();
+    instance.MaintainResidencySets(true);
     pipeline_cache.TrimTransientMemory();
 }
 
@@ -147,6 +147,7 @@ bool RasterizerMetal::TickFrame() {
     res_cache.TickFrame();
     runtime.TrimIdleResources(frame_counter);
     runtime.ReleaseRetired();
+    instance.MaintainResidencySets(false);
     pipeline_cache.TickFrame();
 
     const u64 cur_passes = instance.Metrics().render_passes.load(std::memory_order_relaxed);
@@ -180,7 +181,7 @@ bool RasterizerMetal::TickFrame() {
         cz_target_count = 0;
         cz_target_cursor = 0;
         runtime.ReleaseRetired();
-        instance.CommitResidencyIfNeeded();
+        instance.MaintainResidencySets(true);
         pipeline_cache.TrimTransientMemory();
         return true;
     }

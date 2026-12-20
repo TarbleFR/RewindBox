@@ -148,6 +148,8 @@ struct LiveMetrics {
     std::atomic<u64> flush_residency_ns{0};
     std::atomic<u64> flush_q_commit_ns{0};
     std::atomic<u64> flush_residency_commits{0};
+    std::atomic<u64> residency_adds{0};
+    std::atomic<u64> residency_removes{0};
 
     void RecordSyncWait(WaitReason reason, u64 elapsed_ns) noexcept {
         sync_waits.fetch_add(1, std::memory_order_relaxed);
