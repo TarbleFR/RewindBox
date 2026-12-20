@@ -5016,6 +5016,206 @@ int main() {
         rbx_metal_texture_destroy(dev, bTex);
     }
 
+    // 42. Segment-48 bottleneck regressions:
+    //     42a. Range-aware mid-render-pass buffer_write_ex & buffer_copy_ex keep TBDR pass open on disjoint slices
+    //          (both Shared CPU fast-path and Private preload=true path) and close pass cleanly on overlap.
+    //     42b. Metal 4 compute read-only bindless array + sampler-only array + PSO rebind avoid spurious barriers.
+    //     42c. rbx_metal_sync_wait bounded 1ms grace completes promptly while render pass is open.
+    {
+        auto readM4Barriers42 = [&]() -> uint64_t {
+            char sbuf[512]{};
+            if (rbx_metal_format_memory_summary(dev, sbuf, sizeof(sbuf)) <= 0) return 0ull;
+            const char *p = std::strstr(sbuf, "m4=");
+            if (!p) return 0ull;
+            unsigned long long c = 0, b = 0, w = 0;
+            if (std::sscanf(p, "m4=%llu/%llu/%llu", &c, &b, &w) >= 2) return static_cast<uint64_t>(b);
+            return 0ull;
+        };
+        const bool isMetal4_42 = (rbx_metal_device_get_feature_flags(dev) & RBX_METAL_FEATURE_METAL4_QUEUE) != 0u;
+
+        // 42a: Shared & Private range-aware mid-render-pass writes and copies
+        std::vector<uint32_t> spv42 = BuildSetUboFragmentSpirv(0u, false, false);
+        rbx_metal_shader_compile_desc_t fsDesc42{};
+        fsDesc42.spirv_bytes = spv42.data();
+        fsDesc42.entry_point = "main";
+        fsDesc42.spirv_byte_length = static_cast<uint32_t>(spv42.size() * 4);
+        fsDesc42.stage = RBX_METAL_STAGE_FRAGMENT;
+        fsDesc42.precise_math = 1u;
+        fsDesc42.allow_discrete_sets_0_to_3 = 0u;
+        rbx_metal_shader_t fs42 = 0;
+        CHECK(rbx_metal_shader_create_spirv(dev, &fsDesc42, &fs42, errBuf, sizeof(errBuf)) == RBX_METAL_OK && fs42 != 0, errBuf);
+        rbx_metal_shader_binding_t b42[8]{};
+        uint32_t bc42 = 0u;
+        CHECK(rbx_metal_shader_get_bindings(dev, fs42, b42, 8, &bc42, nullptr, nullptr) == RBX_METAL_OK && bc42 >= 1u,
+              "42a get_bindings failed");
+        rbx_metal_render_pipeline_desc_t pd42 = psoDesc;
+        pd42.vertex_shader = vsArg;
+        pd42.fragment_shader = fs42;
+        pd42.binary_archive = 0;
+        rbx_metal_pipeline_t pso42 = 0;
+        CHECK(rbx_metal_render_pipeline_create(dev, &pd42, &pso42, errBuf, sizeof(errBuf)) == RBX_METAL_OK && pso42 != 0, errBuf);
+
+        rbx_metal_buffer_t ringShared = 0, copySrc42 = 0, ringPriv = 0;
+        CHECK(rbx_metal_buffer_create(dev, 4096u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_UNIFORM | RBX_METAL_BUF_INDEX, 0u, &ringShared) == RBX_METAL_OK &&
+              rbx_metal_buffer_create(dev, 256u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_UNIFORM, 0u, &copySrc42) == RBX_METAL_OK &&
+              rbx_metal_buffer_create(dev, 4096u, RBX_METAL_STORAGE_PRIVATE, RBX_METAL_BUF_UNIFORM, 0u, &ringPriv) == RBX_METAL_OK,
+              "42a buffer create failed");
+
+        const float c1[4]{ 0.25f, 0.50f, 0.75f, 1.0f }; // ~(64, 128, 191, 255)
+        const float c2[4]{ 0.75f, 0.25f, 0.50f, 1.0f }; // ~(191, 64, 128, 255)
+        const float c3[4]{ 0.50f, 0.75f, 0.25f, 1.0f };
+        const float cOverwrite[4]{ 1.0f, 0.0f, 0.0f, 1.0f };
+        const uint16_t idx42[4]{ 0u, 1u, 2u, 0u };
+        CHECK(rbx_metal_buffer_write(dev, ringShared, 0u, c1, sizeof(c1)) == RBX_METAL_OK &&
+              rbx_metal_buffer_write(dev, ringShared, 1024u, idx42, sizeof(idx42)) == RBX_METAL_OK &&
+              rbx_metal_buffer_write(dev, copySrc42, 0u, c2, sizeof(c2)) == RBX_METAL_OK &&
+              rbx_metal_buffer_write(dev, ringPriv, 0u, c1, sizeof(c1)) == RBX_METAL_OK,
+              "42a initial uploads failed");
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "42a initial flush failed");
+
+        rbx_metal_render_pass_desc_t rp42 = passDesc;
+        rp42.visibility_buffer_enabled = 0u;
+        rp42.colors[0].load_action = 1u;
+        rbx_metal_scissor_t scLeft{ 0u, 0u, 32u, 64u };
+        rbx_metal_scissor_t scRight{ 32u, 0u, 32u, 64u };
+
+        // Shared buffer: draw left using [0..256), then disjoint write [256..272) + disjoint copy -> [512..528) keep pass open!
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &rp42) == RBX_METAL_OK, "42a shared begin_pass failed");
+        CHECK(rbx_metal_cmd_set_render_pipeline(dev, pso42) == RBX_METAL_OK, "42a shared set_pso failed");
+        CHECK(rbx_metal_cmd_set_viewports(dev, &vp, 1u) == RBX_METAL_OK, "42a shared set_vp failed");
+        CHECK(rbx_metal_cmd_set_scissors(dev, &scLeft, 1u) == RBX_METAL_OK, "42a shared scLeft failed");
+        rbx_metal_stage_arg_item_t uboLeft{ ringShared, 0ull, 0u, b42[0].msl_slot, 0u, 256u };
+        uint32_t rpAct = 0u;
+        CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_FRAGMENT, fs42, 0xFFFu, &uboLeft, 1u, nullptr, 0u, &rpAct) == RBX_METAL_OK && rpAct == 1u,
+              "42a bind uboLeft failed");
+        CHECK(rbx_metal_cmd_draw_indexed(dev, RBX_METAL_PRIM_TRIANGLE, 0u, ringShared, 1024u, 3u, 1u, 0, 0u) == RBX_METAL_OK,
+              "42a draw left failed");
+
+        uint8_t endedRp = 1u;
+        CHECK(rbx_metal_buffer_write_ex(dev, ringShared, 256u, c3, sizeof(c3), &endedRp) == RBX_METAL_OK &&
+              endedRp == 0u && rbx_metal_cmd_is_render_pass_active(dev) == 1u,
+              "42a disjoint mid-pass buffer_write_ex must NOT end render pass");
+        endedRp = 1u;
+        CHECK(rbx_metal_buffer_copy_ex(dev, copySrc42, 0u, ringShared, 512u, sizeof(c2), &endedRp) == RBX_METAL_OK &&
+              endedRp == 0u && rbx_metal_cmd_is_render_pass_active(dev) == 1u,
+              "42a disjoint mid-pass buffer_copy_ex must NOT end render pass");
+
+        CHECK(rbx_metal_cmd_set_scissors(dev, &scRight, 1u) == RBX_METAL_OK, "42a shared scRight failed");
+        rbx_metal_stage_arg_item_t uboRight{ ringShared, 512ull, 0u, b42[0].msl_slot, 0u, 256u };
+        CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_FRAGMENT, fs42, 1u, &uboRight, 1u, nullptr, 0u, &rpAct) == RBX_METAL_OK && rpAct == 1u,
+              "42a bind uboRight failed");
+        CHECK(rbx_metal_cmd_draw_indexed(dev, RBX_METAL_PRIM_TRIANGLE, 0u, ringShared, 1024u, 3u, 1u, 0, 0u) == RBX_METAL_OK,
+              "42a draw right failed");
+
+        // Overlapping write to [0..16) MUST close the open render pass and execute after Draw #1
+        endedRp = 0u;
+        CHECK(rbx_metal_buffer_write_ex(dev, ringShared, 0u, cOverwrite, sizeof(cOverwrite), &endedRp) == RBX_METAL_OK &&
+              endedRp == 1u && rbx_metal_cmd_is_render_pass_active(dev) == 0u,
+              "42a overlapping mid-pass buffer_write_ex MUST end render pass");
+
+        std::vector<uint8_t> px42(64u * 64u * 4u, 0u);
+        CHECK(rbx_metal_texture_readback_2d(dev, rtTex, 0u, 0u, 64u, 64u, 64u * 4u, px42.data(), px42.size()) == RBX_METAL_OK,
+              "42a shared readback failed");
+        const size_t pLeft = (32u * 64u + 8u) * 4u;
+        const size_t pRight = (32u * 64u + 48u) * 4u;
+        CHECK(std::abs(int(px42[pLeft + 0]) - 64) <= 2 && std::abs(int(px42[pLeft + 1]) - 128) <= 2 &&
+              std::abs(int(px42[pLeft + 2]) - 191) <= 2 && px42[pLeft + 3] == 255,
+              "42a shared left half color corrupted by overlapping overwrite");
+        CHECK(std::abs(int(px42[pRight + 0]) - 191) <= 2 && std::abs(int(px42[pRight + 1]) - 64) <= 2 &&
+              std::abs(int(px42[pRight + 2]) - 128) <= 2 && px42[pRight + 3] == 255,
+              "42a shared right half disjoint copy color mismatch");
+        float verifyOw[4]{}, verifyC3[4]{};
+        CHECK(rbx_metal_buffer_read(dev, ringShared, 0u, verifyOw, sizeof(verifyOw)) == RBX_METAL_OK &&
+              rbx_metal_buffer_read(dev, ringShared, 256u, verifyC3, sizeof(verifyC3)) == RBX_METAL_OK &&
+              verifyOw[0] == 1.0f && verifyOw[1] == 0.0f && verifyC3[0] == 0.50f && verifyC3[1] == 0.75f,
+              "42a shared buffer final contents mismatch");
+
+        // Private buffer: disjoint mid-pass write must route to preload=true without closing pass!
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &rp42) == RBX_METAL_OK, "42a priv begin_pass failed");
+        CHECK(rbx_metal_cmd_set_render_pipeline(dev, pso42) == RBX_METAL_OK, "42a priv set_pso failed");
+        CHECK(rbx_metal_cmd_set_viewports(dev, &vp, 1u) == RBX_METAL_OK, "42a priv set_vp failed");
+        CHECK(rbx_metal_cmd_set_scissors(dev, &scLeft, 1u) == RBX_METAL_OK, "42a priv scLeft failed");
+        rbx_metal_stage_arg_item_t pLeftItem{ ringPriv, 0ull, 0u, b42[0].msl_slot, 0u, 256u };
+        CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_FRAGMENT, fs42, 0xFFFu, &pLeftItem, 1u, nullptr, 0u, &rpAct) == RBX_METAL_OK && rpAct == 1u,
+              "42a priv bind left failed");
+        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLE, 0u, 3u, 1u, 0u) == RBX_METAL_OK, "42a priv draw left failed");
+        endedRp = 1u;
+        CHECK(rbx_metal_buffer_write_ex(dev, ringPriv, 512u, c2, sizeof(c2), &endedRp) == RBX_METAL_OK &&
+              endedRp == 0u && rbx_metal_cmd_is_render_pass_active(dev) == 1u,
+              "42a Private disjoint mid-pass write must use preload without ending render pass");
+        CHECK(rbx_metal_cmd_set_scissors(dev, &scRight, 1u) == RBX_METAL_OK, "42a priv scRight failed");
+        rbx_metal_stage_arg_item_t pRightItem{ ringPriv, 512ull, 0u, b42[0].msl_slot, 0u, 256u };
+        CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_FRAGMENT, fs42, 1u, &pRightItem, 1u, nullptr, 0u, &rpAct) == RBX_METAL_OK && rpAct == 1u,
+              "42a priv bind right failed");
+        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLE, 0u, 3u, 1u, 0u) == RBX_METAL_OK, "42a priv draw right failed");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "42a priv end_pass failed");
+        CHECK(rbx_metal_texture_readback_2d(dev, rtTex, 0u, 0u, 64u, 64u, 64u * 4u, px42.data(), px42.size()) == RBX_METAL_OK,
+              "42a priv readback failed");
+        CHECK(std::abs(int(px42[pLeft + 0]) - 64) <= 2 && std::abs(int(px42[pLeft + 1]) - 128) <= 2 &&
+              std::abs(int(px42[pLeft + 2]) - 191) <= 2 &&
+              std::abs(int(px42[pRight + 0]) - 191) <= 2 && std::abs(int(px42[pRight + 1]) - 64) <= 2 &&
+              std::abs(int(px42[pRight + 2]) - 128) <= 2,
+              "42a Private preload mid-pass rendered colors mismatch");
+
+        rbx_metal_buffer_destroy(dev, ringPriv);
+        rbx_metal_buffer_destroy(dev, copySrc42);
+        rbx_metal_buffer_destroy(dev, ringShared);
+        rbx_metal_pipeline_destroy(dev, pso42);
+        rbx_metal_shader_destroy(dev, fs42);
+
+        // 42b: Metal 4 compute read-only bindless array + sampler-only array + PSO rebind must not force opaque barriers
+        rbx_metal_buffer_t cb0 = 0, cb1 = 0;
+        CHECK(rbx_metal_buffer_create(dev, 4096u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_STORAGE, 0u, &cb0) == RBX_METAL_OK &&
+              rbx_metal_buffer_create(dev, 4096u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_STORAGE, 0u, &cb1) == RBX_METAL_OK,
+              "42b compute buffer create failed");
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "42b clean flush failed");
+        uint64_t b42Start = readM4Barriers42();
+        CHECK(rbx_metal_cmd_set_compute_pipeline(dev, lenPso) == RBX_METAL_OK, "42b set lenPso 0 failed");
+        uint32_t sz42a[8]{}; sz42a[lenBindings[0].msl_slot] = 260u; // 64
+        uint32_t sz42b[8]{}; sz42b[lenBindings[0].msl_slot] = 516u; // 128
+        rbx_metal_stage_arg_item_t compItems0[3]{
+            { cb0, 0ull, 1u, lenBindings[0].msl_slot, 0u, 260u },
+            { resArr, 0ull, 4u, 10u, 3u, 0u },
+            { sampOnlyArr, 0ull, 5u, 11u, 3u, 0u },
+        };
+        CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_COMPUTE, lenCs, 0xFFFu, compItems0, 3u, sz42a, lenBindings[0].msl_slot + 1u, nullptr) == RBX_METAL_OK,
+              "42b bind compItems0 failed");
+        CHECK(rbx_metal_cmd_dispatch_compute(dev, 1u, 1u, 1u, 1u, 1u, 1u) == RBX_METAL_OK, "42b dispatch 0 failed");
+        CHECK(rbx_metal_cmd_set_compute_pipeline(dev, lenPso) == RBX_METAL_OK, "42b set lenPso 1 failed");
+        rbx_metal_stage_arg_item_t compItems1[1]{
+            { cb1, 0ull, 1u, lenBindings[0].msl_slot, 0u, 516u },
+        };
+        CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_COMPUTE, lenCs, (1u << 1), compItems1, 1u, sz42b, lenBindings[0].msl_slot + 1u, nullptr) == RBX_METAL_OK,
+              "42b bind compItems1 failed");
+        CHECK(rbx_metal_cmd_dispatch_compute(dev, 1u, 1u, 1u, 1u, 1u, 1u) == RBX_METAL_OK, "42b dispatch 1 failed");
+        uint64_t b42Indep = readM4Barriers42();
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "42b flush failed");
+        uint32_t v42a = 0u, v42b = 0u;
+        CHECK(rbx_metal_buffer_read(dev, cb0, 0u, &v42a, sizeof(v42a)) == RBX_METAL_OK &&
+              rbx_metal_buffer_read(dev, cb1, 0u, &v42b, sizeof(v42b)) == RBX_METAL_OK &&
+              v42a == 64u && v42b == 128u,
+              "42b read-only bindless compute output mismatch");
+        if (isMetal4_42) {
+            CHECK((b42Indep - b42Start) <= 1ull,
+                  "42b read-only bindless + sampler-only arrays must not emit spurious Dispatch->Dispatch barriers");
+        }
+        rbx_metal_buffer_destroy(dev, cb0);
+        rbx_metal_buffer_destroy(dev, cb1);
+
+        // 42c: rbx_metal_sync_wait while render pass is open must commit after 1ms grace (no 250ms/5000ms starvation)
+        uint64_t curSync42 = rbx_metal_sync_current(dev);
+        uint64_t targetSync42 = curSync42 + 100ull;
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &rp42) == RBX_METAL_OK, "42c begin_pass failed");
+        CHECK(rbx_metal_sync_signal(dev, targetSync42, 0u) == RBX_METAL_OK, "42c sync_signal failed");
+        auto tSync0 = std::chrono::steady_clock::now();
+        CHECK(rbx_metal_sync_wait(dev, targetSync42) == RBX_METAL_OK, "42c sync_wait failed");
+        auto syncWaitMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                              std::chrono::steady_clock::now() - tSync0)
+                              .count();
+        CHECK(syncWaitMs < 500, "42c sync_wait stalled instead of honoring 1ms grace");
+        CHECK(rbx_metal_sync_current(dev) >= targetSync42, "42c sync_current did not advance");
+    }
+
     char summary[512]{};
     CHECK(rbx_metal_format_memory_summary(dev, summary, sizeof(summary)) > 0, "format_memory_summary failed");
     uint32_t featFlags = rbx_metal_device_get_feature_flags(dev);
