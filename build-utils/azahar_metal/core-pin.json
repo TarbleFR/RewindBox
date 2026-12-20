@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 50558705024,
-  "job": 156004025000,
+  "run": 50565891748,
+  "job": 156026623991,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17338595636,
-  "name": "AzaharMetalCore-4afe1c643ab065fabd96341da5686a4a03373c1d",
-  "bytes": 8121846,
-  "sha256": "025a6f8af6693dcfb5cfb381da4fc50d6450566ac72f73fb03bffa6345c1ccde",
-  "expiresAt": "2027-01-03T00:24:26Z",
+  "artifact": 17341820386,
+  "name": "AzaharMetalCore-34439f0361cc4c6c3e0bea0b866b030a1ca78a7d",
+  "bytes": 8125674,
+  "sha256": "007da127a0a3c150ceb397a1ba9d9e01f6d8bf54d5651a9f2f81b1cfde269d1d",
+  "expiresAt": "2027-01-03T01:41:47Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "b68856d8a200bccf3a32ea71eb8ebea265c9b14d36023f6511ad0a8294ba9685",
-      "bytes": 31600016
+      "sha256": "e3540d9dd22eb1ae561a7dcfc2c7eae62a4089ccb1e1d9afdfcf49e0a3452b90",
+      "bytes": 31600160
     }
   },
   "metallib": {
-    "sha256": "fd54092348acb0ee31e8e7f5dd0042aa399a24c342d8384c6c088e7ee9b3b0bc",
-    "bytes": 154589
+    "sha256": "a7818f2b504f61ca983de45d39f6d14d1da952fc783f86ca27eac5eeab0355d8",
+    "bytes": 159706
   },
-  "packagedFingerprint": "b9f3971a3100e7f5ad0b26eb881245ab37f9af03453d8c18ee4c808ff2e520ea",
+  "packagedFingerprint": "c6565ec1621a936eb5f2d9de1e72dabf4c35a2daa93d5230e627f5be9149f335",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -40,5 +40,12 @@
     "/usr/lib/libSystem.B.dylib",
     "/System/Library/Frameworks/AVFAudio.framework/AVFAudio",
     "/usr/lib/libobjc.A.dylib"
-  ]
+  ],
+  "replaces": {
+    "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
+    "run": 50558705024,
+    "artifact": 17338595636,
+    "packagedFingerprint": "b9f3971a3100e7f5ad0b26eb881245ab37f9af03453d8c18ee4c808ff2e520ea",
+    "reason": "Azahar-Metal-2127.0-rc44: fix RT 10x native-size activation, RGBA8Unorm normals, adaptive trace grid and TBDR framebuffer-fetch composite"
+  }
 }
