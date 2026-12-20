@@ -281,32 +281,32 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             return true;
         }
 
-        // Recurring scene RTs that already have a complete pass and were rendered last frame
-        // (including UE4 multi-subpass passes without a fresh whole-RT clear such as decals,
-        // translucency, or partial-clear shadow atlases) must use normal async compilation.
+        // Small (<=256px) or non-2D (cubemap/3D/array/1D) one-shot/persistent bakes
+        // (e.g. UE4 CombineLUTs 3D/1024x32, SkyLight/reflection cubemaps, EyeAdaptation 1x1,
+        // atmosphere/BRDF LUTs) must always compile synchronously — skipping them even once
+        // leaves lighting/exposure/tonemap permanently blown out to solid white.
+        if (hasSmallOrNon2D)
+        {
+            return true;
+        }
+
+        // Recurring large (>256x256) 2D scene RTs that already have a complete pass and were
+        // rendered last frame (including UE4 multi-subpass passes without a fresh whole-RT clear
+        // such as decals, translucency, or partial-clear shadow atlases) use normal async compilation.
         if (!incomplete && allHadPrevPass)
         {
             return false;
         }
 
-        // During active gameplay, bound ALL non-recurring offscreen RT holds by _frameCriticalHoldBudgetMs
-        // so zone streaming never freezes the render thread for multi-second PSO bursts; skipped draws
-        // leave _currentPassHadSkippedDraw=true so the RT is not marked complete until ready.
-        if (_renderer.HasEnteredGameplay)
-        {
-            isBoundedFirstFrameSceneRt = true;
-            return false;
-        }
-
-        // Pre-gameplay (boot/menu one-shot LUT/cubemap/persistent bakes): keep uncleared and
-        // small/non-2D bakes synchronous so initial scene resources are complete on first display.
-        if (!anyClearedWhole || hasSmallOrNon2D)
+        // Non-recurring uncleared persistent targets (e.g. one-shot minimap/map/shadow bakes or
+        // first-frame uncleared accumulation targets) must compile synchronously.
+        if (!anyClearedWhole)
         {
             return true;
         }
 
-        // Large (>256x256) cleared 2D scene RTs on their first frame:
-        // hold synchronously within the per-frame critical hold budget, then degrade cleanly to
+        // Large (>256x256) cleared 2D scene RTs on their first frame (e.g. UE4 level entry GBuffers/HDR RTs):
+        // hold synchronously within the per-frame critical hold budget (80 ms), then degrade cleanly to
         // parallel DemandCompile so multi-hundred-shader level transitions never trip guest heartbeat watchdogs.
         isBoundedFirstFrameSceneRt = true;
         return false;
@@ -403,7 +403,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     internal void ResetFrameCompileBudget()
     {
         _frameAsyncCompileBudgetMs = 8.0;
-        _frameCriticalHoldBudgetMs = _renderer.HasEnteredGameplay ? 24.0 : 80.0;
+        _frameCriticalHoldBudgetMs = 80.0;
     }
 
     internal MetalProgram CurrentProgram => _program;
