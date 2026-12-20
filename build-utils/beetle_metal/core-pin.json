@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
   "release": "beetle-psx-10e4b0c6-lot30",
-  "run": 50624171536,
-  "job": 156208290389,
+  "run": 50636043245,
+  "job": 156245409042,
   "attempt": 1,
   "workflow": ".github/workflows/beetle-metal-core.yml",
-  "artifact": 17365825827,
-  "name": "BeetleMetalCore-182d678fbc01f6fc19e42a3df490e67c651fa764",
-  "bytes": 1719818,
-  "sha256": "14d10581069c85425a1ed904ca5183f0d3b516072763775ad4ff695cbc69e896",
-  "expiresAt": "2027-01-03T12:22:02Z",
+  "artifact": 17370091802,
+  "name": "BeetleMetalCore-87701e5a03f58bb12400302ed41dfd5dfbf35654",
+  "bytes": 1721795,
+  "sha256": "0de63b549a46ed6ad52999dce1b758f30f0dc18f35e78014262a47db07bc10ce",
+  "expiresAt": "2027-01-03T14:18:13Z",
   "image": "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "a9c3b00b55907bdece8f04f4425fd80f4d54dd257c6d26b731902eb04b618692",
-      "bytes": 9204064
+      "sha256": "dfe7b44d15c4e3544b0ea40625fb6856ad46953e479d08d61807add138121560",
+      "bytes": 9204400
     }
   },
   "metallib": {
-    "sha256": "5aced1d5c9bc7b4225380359618528246c59c2c1ce2c2f34c9aba490a3297969",
-    "bytes": 270492
+    "sha256": "fdb57f4b88f90ed09a395fb2c1a9678fde9276ab2bb67b8d05f6673469e031e1",
+    "bytes": 268508
   },
-  "packagedFingerprint": "83a17e8a1fbde614e0cb521e5519028855013fd815c8cb7f1ef7d8acd7960abb",
+  "packagedFingerprint": "4dd55ba74bf77f90146481c7eab1587a18b857bdb67aee02f010e9fe503e41f8",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
-    "run": 50552676082,
-    "artifact": 17336365537,
-    "packagedFingerprint": "ef973251495fb29caa590b2af805c3e36c9a39e7ab9362d09af888bc7d91eb0b",
-    "reason": "Guard each Metal 4 frame slot with dedicated semaphore (fix MTL4CommandQueueErrorDomain code=1 on skipped frames) and add CPU finalize/nextDrawable breakdown + Metal 4 MTL4CounterHeap per-subpass GPU timestamps"
+    "run": 50624171536,
+    "artifact": 17365825827,
+    "packagedFingerprint": "83a17e8a1fbde614e0cb521e5519028855013fd815c8cb7f1ef7d8acd7960abb",
+    "reason": "Segment 32 optimizations: lean raw16 xBRZ/xBR/SABR kernel, Metal 4 offscreen/present CB split, direct 16x hi-res present"
   }
 }
