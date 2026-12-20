@@ -9,7 +9,6 @@
 #include "common/scope_exit.h"
 #include "video_core/renderer_metal/mtl_common.h"
 #include "video_core/renderer_metal/mtl_instance.h"
-#include "video_core/renderer_metal/mtl_raytracer.h"
 #include "video_core/renderer_metal/mtl_render_manager.h"
 #include "video_core/renderer_metal/mtl_scheduler.h"
 #include "video_core/renderer_metal/mtl_texture_runtime.h"
@@ -27,14 +26,12 @@ bool RenderManager::UsesTexture(id<MTLTexture> tex) const noexcept {
     if ((!active_encoder && !active_encoder4) || !tex) {
         return false;
     }
-    return current_color == tex || current_depth == tex || current_rt_pos == tex ||
-           current_rt_norm == tex;
+    return current_color == tex || current_depth == tex;
 }
 
 void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* color_surf_in,
                                    Surface* depth_surf_in, Common::Rectangle<u32>,
-                                   bool shadow_rendering, const StencilPlan& stencil_plan,
-                                   const RtPassAttachments* rt_att) {
+                                   bool shadow_rendering, const StencilPlan& stencil_plan) {
     if (!framebuffer) {
         return;
     }
@@ -91,22 +88,13 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
     // stencil and depth is preserved via Store/Load).
     const bool stencil_needs_upgrade = has_stencil_att && want_stencil_store && !current_stencil_stored;
 
-    id<MTLTexture> rt_pos_tex =
-        (!shadow_rendering && rt_att && rt_att->gbuf_pos && rt_att->gbuf_norm) ? rt_att->gbuf_pos
-                                                                                : nil;
-    id<MTLTexture> rt_norm_tex =
-        (!shadow_rendering && rt_att && rt_att->gbuf_pos && rt_att->gbuf_norm) ? rt_att->gbuf_norm
-                                                                                : nil;
-    const bool rt_needs_clear = (rt_pos_tex != nil && rt_att->clear_gbuf);
-
     // Fast path: merge into the already-open TBDR render pass if attachments match
     // and neither a pending clear nor a virtual-stencil upgrade requires starting a fresh pass!
     if ((active_encoder || active_encoder4) && current_shadow_pass == shadow_rendering &&
         current_color == color_tex && current_depth == depth_tex &&
-        current_rt_pos == rt_pos_tex && current_rt_norm == rt_norm_tex &&
         current_color_level == color_lvl && current_depth_level == depth_lvl &&
         (!shadow_rendering || (current_width == target_w && current_height == target_h)) &&
-        !color_needs_clear && !depth_needs_clear && !rt_needs_clear && !stencil_needs_upgrade) {
+        !color_needs_clear && !depth_needs_clear && !stencil_needs_upgrade) {
         return;
     }
 
@@ -206,23 +194,6 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                                       : MTLStoreActionStore;
                 color_fmt = color_tex.pixelFormat;
             }
-            if (rt_pos_tex && rt_norm_tex) {
-                MTLRenderPassColorAttachmentDescriptor* pos_att = desc.colorAttachments[1];
-                pos_att.texture = rt_pos_tex;
-                pos_att.level = 0;
-                pos_att.slice = 0;
-                pos_att.loadAction = rt_needs_clear ? MTLLoadActionClear : MTLLoadActionLoad;
-                pos_att.clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
-                pos_att.storeAction = MTLStoreActionStore;
-
-                MTLRenderPassColorAttachmentDescriptor* norm_att = desc.colorAttachments[2];
-                norm_att.texture = rt_norm_tex;
-                norm_att.level = 0;
-                norm_att.slice = 0;
-                norm_att.loadAction = rt_needs_clear ? MTLLoadActionClear : MTLLoadActionLoad;
-                norm_att.clearColor = MTLClearColorMake(0.5, 0.5, 1.0, 0.0);
-                norm_att.storeAction = MTLStoreActionStore;
-            }
 
             if (depth_tex) {
                 const bool is_memoryless = (depth_tex.storageMode == MTLStorageModeMemoryless);
@@ -317,9 +288,6 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         }
         current_color = color_tex;
         current_depth = depth_tex;
-        current_rt_pos = rt_pos_tex;
-        current_rt_norm = rt_norm_tex;
-        current_rt_gbuffer = (rt_pos_tex != nil && rt_norm_tex != nil);
         current_color_level = color_lvl;
         current_depth_level = depth_lvl;
         current_width = std::max<u32>(1u, target_w);
@@ -372,9 +340,6 @@ void RenderManager::EndRendering() {
         }
         current_color = nil;
         current_depth = nil;
-        current_rt_pos = nil;
-        current_rt_norm = nil;
-        current_rt_gbuffer = false;
         current_color_level = 0;
         current_depth_level = 0;
         current_width = 1;

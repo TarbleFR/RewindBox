@@ -124,7 +124,7 @@ constexpr MTLBlendFactor SanitizeDestBlendFactor(MTLBlendFactor f) noexcept {
 }
 
 constexpr u32 kManifestMagic = 0x504D4252u; // "RBMP"
-constexpr u32 kManifestVersion = 12u;
+constexpr u32 kManifestVersion = 10u;
 constexpr u32 kMaxManifestVs = 4096u;
 constexpr u32 kMaxManifestFs = 8192u;
 constexpr u32 kMaxManifestPso = 16384u;
@@ -202,8 +202,10 @@ vertex GuestStageOut guest_trivial_vs_main(
                       ? (vtx_pos.z * vs_data.depth_scale + vtx_pos.w * vs_data.depth_offset)
                       : -vtx_pos.z;
     out.position = float4(vtx_pos.x, out_y, out_z, vtx_pos.w);
+    float4 clip_pos = vs_data.flip_viewport ? float4(vtx_pos.x, -vtx_pos.y, vtx_pos.z, vtx_pos.w)
+                                            : vtx_pos;
     out.clip_distance[0] = -vtx_pos.z;
-    out.clip_distance[1] = vs_data.enable_clip1 ? dot(vs_data.clip_coef, vtx_pos) : 0.0f;
+    out.clip_distance[1] = vs_data.enable_clip1 ? dot(vs_data.clip_coef, clip_pos) : 0.0f;
     out.clip_distance[2] = vs_data.depth_map ? (vtx_pos.z + vtx_pos.w) : 1.0f;
     return out;
 }
@@ -425,7 +427,7 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         if (instance.IsMetal4Active()) {
             NSString* src = [NSString stringWithUTF8String:kTrivialVertexShaderMSL];
             NSError* err = nil;
-            trivial_vs_lib = CompileLibrary4(src, true, &err);
+            trivial_vs_lib = CompileLibrary4(src, false, &err);
             if (trivial_vs_lib) {
                 trivial_vs_archivable = true;
             } else if (err) {
@@ -436,7 +438,7 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         } else if (id<MTLDevice> dev = instance.GetDevice()) {
             MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
             opts.languageVersion = MTLLanguageVersion3_0;
-            opts.fastMathEnabled = NO;
+            opts.fastMathEnabled = YES;
             NSString* src = [NSString stringWithUTF8String:kTrivialVertexShaderMSL];
             NSError* err = nil;
             @try {
@@ -472,14 +474,11 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                 trivial_vs_fn = [lib newFunctionWithName:@"guest_trivial_vs_main"];
                 trivial_vs_archivable = false;
             }
-            trivial_vs_rt_fn = [lib newFunctionWithName:@"guest_trivial_vs_rt_main"];
             fallback_fs_fn = [lib newFunctionWithName:@"guest_fs_fallback_main"];
             fallback_fs_notex_fn = [lib newFunctionWithName:@"guest_fs_fallback_notex_main"];
             fallback_fs_opaque_fn = [lib newFunctionWithName:@"guest_fs_fallback_opaque_main"];
             fallback_fs_notex_opaque_fn =
                 [lib newFunctionWithName:@"guest_fs_fallback_notex_opaque_main"];
-            fallback_fs_rt_fn = [lib newFunctionWithName:@"guest_fs_fallback_rt_main"];
-            fallback_fs_notex_rt_fn = [lib newFunctionWithName:@"guest_fs_fallback_notex_rt_main"];
         }
     }
 }
@@ -503,13 +502,10 @@ PipelineCache::~PipelineCache() {
         session_archive_descriptors.clear();
         trivial_vs_lib = nil;
         trivial_vs_fn = nil;
-        trivial_vs_rt_fn = nil;
         fallback_fs_fn = nil;
         fallback_fs_notex_fn = nil;
         fallback_fs_opaque_fn = nil;
         fallback_fs_notex_opaque_fn = nil;
-        fallback_fs_rt_fn = nil;
-        fallback_fs_notex_rt_fn = nil;
     }
 }
 
@@ -1630,8 +1626,6 @@ void PipelineCache::ClearMemoryCaches() {
         pso_mru_cursor = 0;
         pso_cache.clear();
         fallback_pso_cache.clear();
-        vs_config_to_hash.clear();
-        fs_config_to_hash.clear();
         vs_cache.clear();
         fs_cache.clear();
         vs_msl_fn_cache.clear();
@@ -1917,7 +1911,7 @@ bool ValidateVertexAttribute(const VertexAttribute& a,
 
 bool PipelineCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
                                                 Pica::ShaderSetup& setup,
-                                                const VertexLayout& layout, bool rt_capture) {
+                                                const VertexLayout& layout) {
     setup.DoProgramCodeFixup();
     PicaVSConfig config{regs, setup};
     ExtraVSConfig extra = CalcExtraConfig(config);
@@ -1953,62 +1947,29 @@ bool PipelineCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
         extra.load_flags[loc] = f;
     }
 
-    u64 cfg_hash = config.Hash();
-    cfg_hash = HashBytes(extra.load_flags.data(), sizeof(extra.load_flags), cfg_hash);
-    cfg_hash ^= extra.sanitize_mul ? 0x9E3779B97F4A7C15ULL : 0ULL;
-    if (rt_capture) {
-        cfg_hash ^= 0xD1B54A32D192ED03ULL;
+    u64 hash = config.Hash();
+    hash = HashBytes(extra.load_flags.data(), sizeof(extra.load_flags), hash);
+    hash ^= extra.sanitize_mul ? 0x9E3779B97F4A7C15ULL : 0ULL;
+
+    if (!current_is_trivial_vs && hash == current_vs_hash && current_vs &&
+        !current_vs->failed.load(std::memory_order_acquire) &&
+        (async_shaders || current_vs->ready.load(std::memory_order_acquire))) {
+        return true;
     }
 
-    u64 hash = 0;
     std::shared_ptr<CompiledFunctionEntry> entry;
     bool inserted = false;
-    if (auto map_it = vs_config_to_hash.find(cfg_hash); map_it != vs_config_to_hash.end()) {
-        const u64 canonical_hash = map_it->second;
-        if (canonical_hash == 0) {
-            return false;
-        }
-        if (!current_is_trivial_vs && canonical_hash == current_vs_hash && current_vs &&
-            !current_vs->failed.load(std::memory_order_acquire) &&
-            (async_shaders || current_vs->ready.load(std::memory_order_acquire))) {
-            return true;
-        }
+    {
         std::scoped_lock lock{mutex};
-        if (auto it = vs_cache.find(canonical_hash); it != vs_cache.end()) {
+        if (auto it = vs_cache.find(hash); it != vs_cache.end()) {
             entry = it->second;
-            hash = canonical_hash;
-        }
-    }
-
-    if (!entry) {
-        std::string msl_source =
-            ShaderGen::GenerateVertexShaderMSL(setup, config, extra, rt_capture);
-        if (msl_source.empty()) {
-            vs_config_to_hash[cfg_hash] = 0;
-            return false;
-        }
-        u64 msl_hash = HashBytes(msl_source.data(), msl_source.size());
-        msl_hash ^= extra.sanitize_mul ? 0x9E3779B97F4A7C15ULL : 0ULL;
-        if (rt_capture) {
-            msl_hash ^= 0xD1B54A32D192ED03ULL;
-        }
-        if (msl_hash == 0) {
-            msl_hash = 1;
-        }
-        vs_config_to_hash[cfg_hash] = msl_hash;
-        hash = msl_hash;
-        {
-            std::scoped_lock lock{mutex};
-            if (auto it = vs_cache.find(msl_hash); it != vs_cache.end()) {
-                entry = it->second;
-            } else {
-                entry = std::make_shared<CompiledFunctionEntry>();
-                entry->sanitize_mul = extra.sanitize_mul;
-                entry->msl_source = std::move(msl_source);
-                entry->has_source.store(!entry->msl_source.empty(), std::memory_order_release);
-                vs_cache.emplace(msl_hash, entry);
-                inserted = true;
-            }
+        } else {
+            entry = std::make_shared<CompiledFunctionEntry>();
+            entry->sanitize_mul = extra.sanitize_mul;
+            entry->msl_source = ShaderGen::GenerateVertexShaderMSL(setup, config, extra);
+            entry->has_source.store(!entry->msl_source.empty(), std::memory_order_release);
+            vs_cache.emplace(hash, entry);
+            inserted = true;
         }
     }
 
@@ -2019,7 +1980,7 @@ bool PipelineCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
         return false;
     }
 
-    if (inserted && !rt_capture) {
+    if (inserted) {
         std::scoped_lock mlk{manifest_mutex};
         if (manifest_vs.try_emplace(hash, ManifestVsRecord{
                                               .hash = hash,
@@ -2055,7 +2016,6 @@ bool PipelineCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
     current_vs = entry;
     current_vs_hash = hash;
     current_is_trivial_vs = false;
-    current_vs_rt_capture = rt_capture;
     return true;
 }
 
@@ -2063,7 +2023,6 @@ void PipelineCache::UseTrivialVertexShader() {
     current_vs.reset();
     current_vs_hash = 0x5452495649414CULL; // "TRIVIAL"
     current_is_trivial_vs = true;
-    current_vs_rt_capture = false;
 }
 
 void PipelineCache::EnsureFragmentCompiled(const std::shared_ptr<CompiledFunctionEntry>& entry,
@@ -2129,8 +2088,7 @@ void PipelineCache::EnsureFragmentCompiled(const std::shared_ptr<CompiledFunctio
 }
 
 void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
-                                      const Pica::Shader::UserConfig& user, u8 fs_overrides,
-                                      bool rt_gbuffer) {
+                                      const Pica::Shader::UserConfig& user, u8 fs_overrides) {
     u8 cfg_tex_mask = Pica::Shader::FSResource::AllTex;
     FSConfig config{regs, fs_overrides, &cfg_tex_mask};
     config.ApplyProfile(profile);
@@ -2139,54 +2097,10 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
     if (config.framebuffer.scissor_test_mode == Pica::RasterizerRegs::ScissorMode::Include) {
         config.framebuffer.scissor_test_mode.Assign(Pica::RasterizerRegs::ScissorMode::Disabled);
     }
-    if (profile.vk_depth_map_in_vs) {
-        config.framebuffer.custom_depth_map.Assign(0);
-    }
-    config.texture.lod_single_level.Assign(0);
-    u64 cfg_hash = config.Hash();
-    cfg_hash = HashBytes(&user, sizeof(user), cfg_hash);
-    if (rt_gbuffer) {
-        cfg_hash ^= 0xA24BAED4963EE407ULL;
-    }
+    u64 hash = config.Hash();
+    hash = HashBytes(&user, sizeof(user), hash);
 
-    if (auto map_it = fs_config_to_hash.find(cfg_hash); map_it != fs_config_to_hash.end()) {
-        const u64 canonical_hash = map_it->second;
-        if (canonical_hash == current_fs_hash && current_fs) {
-            return;
-        }
-        std::shared_ptr<CompiledFunctionEntry> cached_entry;
-        {
-            std::scoped_lock lock{mutex};
-            if (auto it = fs_cache.find(canonical_hash); it != fs_cache.end()) {
-                cached_entry = it->second;
-            }
-        }
-        if (cached_entry) {
-            current_fs = cached_entry;
-            current_fs_hash = canonical_hash;
-            current_fs_writes_depth = cached_entry->writes_depth;
-            current_fs_uses_fb_fetch = cached_entry->uses_fb_fetch;
-            current_fs_used_tex_mask = cached_entry->used_tex_mask;
-            current_fs_alpha_test_never = cached_entry->alpha_test_never;
-            return;
-        }
-    }
-
-    auto generated = ShaderGen::GenerateFragmentShaderMSL(config, user, profile, rt_gbuffer);
-    const u8 meta_bits = (generated.writes_depth ? 0x01u : 0u) |
-                         (generated.uses_framebuffer_fetch ? 0x02u : 0u) |
-                         (generated.is_shadow_rendering ? 0x04u : 0u) |
-                         (generated.alpha_test_never ? 0x08u : 0u) |
-                         (generated.depth_only_noop ? 0x10u : 0u) |
-                         (generated.gas_mode ? 0x20u : 0u) | (rt_gbuffer ? 0x40u : 0u);
-    u64 msl_hash = HashBytes(generated.source.data(), generated.source.size());
-    msl_hash = HashBytes(&meta_bits, sizeof(meta_bits), msl_hash);
-    msl_hash = HashBytes(&generated.used_tex_mask, sizeof(generated.used_tex_mask), msl_hash);
-    if (msl_hash == 0) {
-        msl_hash = 1;
-    }
-    fs_config_to_hash[cfg_hash] = msl_hash;
-    if (msl_hash == current_fs_hash && current_fs) {
+    if (hash == current_fs_hash && current_fs) {
         return;
     }
 
@@ -2194,10 +2108,11 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
     bool inserted_fs = false;
     {
         std::scoped_lock lock{mutex};
-        if (auto it = fs_cache.find(msl_hash); it != fs_cache.end()) {
+        if (auto it = fs_cache.find(hash); it != fs_cache.end()) {
             entry = it->second;
         } else {
             entry = std::make_shared<CompiledFunctionEntry>();
+            auto generated = ShaderGen::GenerateFragmentShaderMSL(config, user, profile);
             entry->writes_depth = generated.writes_depth;
             entry->uses_fb_fetch = generated.uses_framebuffer_fetch;
             entry->is_shadow = generated.is_shadow_rendering;
@@ -2207,23 +2122,23 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
             entry->used_tex_mask = generated.used_tex_mask;
             entry->msl_source = std::move(generated.source);
             entry->has_source.store(!entry->msl_source.empty(), std::memory_order_release);
-            fs_cache.emplace(msl_hash, entry);
+            fs_cache.emplace(hash, entry);
             inserted_fs = true;
         }
     }
-    if (inserted_fs && !rt_gbuffer && !entry->msl_source.empty()) {
+    if (inserted_fs && !entry->msl_source.empty()) {
         std::scoped_lock mlk{manifest_mutex};
-        if (manifest_fs.try_emplace(msl_hash, ManifestFsRecord{
-                                                  .hash = msl_hash,
-                                                  .writes_depth = entry->writes_depth,
-                                                  .uses_fb_fetch = entry->uses_fb_fetch,
-                                                  .is_shadow = entry->is_shadow,
-                                                  .alpha_test_never = entry->alpha_test_never,
-                                                  .depth_only_noop = entry->depth_only_noop,
-                                                  .gas_mode = entry->gas_mode,
-                                                  .used_tex_mask = entry->used_tex_mask,
-                                                  .msl_source = entry->msl_source,
-                                              })
+        if (manifest_fs.try_emplace(hash, ManifestFsRecord{
+                                              .hash = hash,
+                                              .writes_depth = entry->writes_depth,
+                                              .uses_fb_fetch = entry->uses_fb_fetch,
+                                              .is_shadow = entry->is_shadow,
+                                              .alpha_test_never = entry->alpha_test_never,
+                                              .depth_only_noop = entry->depth_only_noop,
+                                              .gas_mode = entry->gas_mode,
+                                              .used_tex_mask = entry->used_tex_mask,
+                                              .msl_source = entry->msl_source,
+                                          })
                 .second) {
             manifest_dirty.store(true, std::memory_order_release);
         }
@@ -2233,7 +2148,7 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
     // inside a single atomic worker task via EnsureFragmentCompiled(), eliminating any
     // possibility of worker-pool starvation deadlock!
     current_fs = entry;
-    current_fs_hash = msl_hash;
+    current_fs_hash = hash;
     current_fs_writes_depth = entry->writes_depth;
     current_fs_uses_fb_fetch = entry->uses_fb_fetch;
     current_fs_used_tex_mask = entry->used_tex_mask;
@@ -2274,9 +2189,6 @@ u64 PipelineCache::HashPipelineKey(const StaticPipelineInfo& st) const noexcept 
     }
     h ^= st.is_trivial_vs ? 1ULL : 0ULL;
     h ^= st.is_shadow_rendering ? 2ULL : 0ULL;
-    if (st.rt_gbuffer_mode != 0) {
-        h ^= static_cast<u64>(st.rt_gbuffer_mode) * 0x517CC1B727220A95ULL;
-    }
     return h;
 }
 
@@ -2457,39 +2369,6 @@ MTLRenderPipelineDescriptor* PipelineCache::MakeRenderPipelineDescriptor(
             desc.stencilAttachmentPixelFormat = stencil_fmt;
         }
     }
-    if (!st.is_shadow_rendering && st.rt_gbuffer_mode != 0) {
-        MTLRenderPipelineColorAttachmentDescriptor* pos_ca = desc.colorAttachments[1];
-        MTLRenderPipelineColorAttachmentDescriptor* norm_ca = desc.colorAttachments[2];
-        pos_ca.pixelFormat = MTLPixelFormatRGBA16Float;
-        norm_ca.pixelFormat = MTLPixelFormatRGBA8Unorm;
-        if (st.rt_gbuffer_mode == 1u) {
-            pos_ca.writeMask = MTLColorWriteMaskAll;
-            pos_ca.blendingEnabled = NO;
-            norm_ca.writeMask = MTLColorWriteMaskAll;
-            norm_ca.blendingEnabled = NO;
-        } else if (st.rt_gbuffer_mode == 2u) {
-            pos_ca.writeMask = MTLColorWriteMaskAlpha;
-            pos_ca.blendingEnabled = NO;
-            norm_ca.writeMask = MTLColorWriteMaskNone;
-            norm_ca.blendingEnabled = NO;
-        } else if (st.rt_gbuffer_mode == 3u) {
-            pos_ca.writeMask = MTLColorWriteMaskAlpha;
-            pos_ca.blendingEnabled = YES;
-            pos_ca.rgbBlendOperation = MTLBlendOperationAdd;
-            pos_ca.sourceRGBBlendFactor = MTLBlendFactorZero;
-            pos_ca.destinationRGBBlendFactor = MTLBlendFactorOne;
-            pos_ca.alphaBlendOperation = MTLBlendOperationAdd;
-            pos_ca.sourceAlphaBlendFactor = MTLBlendFactorZero;
-            pos_ca.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-            norm_ca.writeMask = MTLColorWriteMaskNone;
-            norm_ca.blendingEnabled = NO;
-        } else {
-            pos_ca.writeMask = MTLColorWriteMaskNone;
-            pos_ca.blendingEnabled = NO;
-            norm_ca.writeMask = MTLColorWriteMaskNone;
-            norm_ca.blendingEnabled = NO;
-        }
-    }
     return desc;
 }
 
@@ -2499,8 +2378,7 @@ bool PipelineCache::CanArchivePipeline(const StaticPipelineInfo& st, MTLPixelFor
     // (attachmentless shadow, no color target, zero color write mask, alpha_test_never, or
     // depth_only_noop), which otherwise causes gpuarchiver serializeToURL: to fail with
     // "expecting 'fragment' stage in pipeline no. 'N'".
-    if (st.is_shadow_rendering || st.rt_gbuffer_mode != 0 ||
-        (st.is_trivial_vs && !trivial_vs_archivable)) {
+    if (st.is_shadow_rendering || (st.is_trivial_vs && !trivial_vs_archivable)) {
         return false;
     }
     if (color_fmt == MTLPixelFormatInvalid) {
@@ -2772,42 +2650,8 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
                 ca.pixelFormat = MTLPixelFormatInvalid;
                 ca.blendingState = MTL4BlendStateDisabled;
             }
-            if (!st.is_shadow_rendering && st.rt_gbuffer_mode != 0) {
-                MTL4RenderPipelineColorAttachmentDescriptor* pos_ca = desc4.colorAttachments[1];
-                MTL4RenderPipelineColorAttachmentDescriptor* norm_ca = desc4.colorAttachments[2];
-                pos_ca.pixelFormat = MTLPixelFormatRGBA16Float;
-                norm_ca.pixelFormat = MTLPixelFormatRGBA8Unorm;
-                if (st.rt_gbuffer_mode == 1u) {
-                    pos_ca.writeMask = MTLColorWriteMaskAll;
-                    pos_ca.blendingState = MTL4BlendStateDisabled;
-                    norm_ca.writeMask = MTLColorWriteMaskAll;
-                    norm_ca.blendingState = MTL4BlendStateDisabled;
-                } else if (st.rt_gbuffer_mode == 2u) {
-                    pos_ca.writeMask = MTLColorWriteMaskAlpha;
-                    pos_ca.blendingState = MTL4BlendStateDisabled;
-                    norm_ca.writeMask = MTLColorWriteMaskNone;
-                    norm_ca.blendingState = MTL4BlendStateDisabled;
-                } else if (st.rt_gbuffer_mode == 3u) {
-                    pos_ca.writeMask = MTLColorWriteMaskAlpha;
-                    pos_ca.blendingState = MTL4BlendStateEnabled;
-                    pos_ca.rgbBlendOperation = MTLBlendOperationAdd;
-                    pos_ca.sourceRGBBlendFactor = MTLBlendFactorZero;
-                    pos_ca.destinationRGBBlendFactor = MTLBlendFactorOne;
-                    pos_ca.alphaBlendOperation = MTLBlendOperationAdd;
-                    pos_ca.sourceAlphaBlendFactor = MTLBlendFactorZero;
-                    pos_ca.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-                    norm_ca.writeMask = MTLColorWriteMaskNone;
-                    norm_ca.blendingState = MTL4BlendStateDisabled;
-                } else {
-                    pos_ca.writeMask = MTLColorWriteMaskNone;
-                    pos_ca.blendingState = MTL4BlendStateDisabled;
-                    norm_ca.writeMask = MTLColorWriteMaskNone;
-                    norm_ca.blendingState = MTL4BlendStateDisabled;
-                }
-            }
 
-            const bool use_archive = add_to_archive && !st.is_shadow_rendering &&
-                                     !uses_fb_fetch && st.rt_gbuffer_mode == 0;
+            const bool use_archive = add_to_archive && !st.is_shadow_rendering && !uses_fb_fetch;
             bool already_archived = false;
             NSMutableArray<id<MTL4Archive>>* arch_list = nil;
             if (use_archive) {
@@ -3076,39 +2920,6 @@ id<MTLRenderPipelineState> PipelineCache::BuildFallbackPipeline4(
                 ca.destinationAlphaBlendFactor = SanitizeDestBlendFactor(
                     PicaToMTL::BlendFunc(st.blending.dst_alpha_blend_factor));
             }
-            if (st.rt_gbuffer_mode != 0) {
-                MTL4RenderPipelineColorAttachmentDescriptor* pos_ca = desc4.colorAttachments[1];
-                MTL4RenderPipelineColorAttachmentDescriptor* norm_ca = desc4.colorAttachments[2];
-                pos_ca.pixelFormat = MTLPixelFormatRGBA16Float;
-                norm_ca.pixelFormat = MTLPixelFormatRGBA8Unorm;
-                if (st.rt_gbuffer_mode == 1u) {
-                    pos_ca.writeMask = MTLColorWriteMaskAll;
-                    pos_ca.blendingState = MTL4BlendStateDisabled;
-                    norm_ca.writeMask = MTLColorWriteMaskAll;
-                    norm_ca.blendingState = MTL4BlendStateDisabled;
-                } else if (st.rt_gbuffer_mode == 2u) {
-                    pos_ca.writeMask = MTLColorWriteMaskAlpha;
-                    pos_ca.blendingState = MTL4BlendStateDisabled;
-                    norm_ca.writeMask = MTLColorWriteMaskNone;
-                    norm_ca.blendingState = MTL4BlendStateDisabled;
-                } else if (st.rt_gbuffer_mode == 3u) {
-                    pos_ca.writeMask = MTLColorWriteMaskAlpha;
-                    pos_ca.blendingState = MTL4BlendStateEnabled;
-                    pos_ca.rgbBlendOperation = MTLBlendOperationAdd;
-                    pos_ca.sourceRGBBlendFactor = MTLBlendFactorZero;
-                    pos_ca.destinationRGBBlendFactor = MTLBlendFactorOne;
-                    pos_ca.alphaBlendOperation = MTLBlendOperationAdd;
-                    pos_ca.sourceAlphaBlendFactor = MTLBlendFactorZero;
-                    pos_ca.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-                    norm_ca.writeMask = MTLColorWriteMaskNone;
-                    norm_ca.blendingState = MTL4BlendStateDisabled;
-                } else {
-                    pos_ca.writeMask = MTLColorWriteMaskNone;
-                    pos_ca.blendingState = MTL4BlendStateDisabled;
-                    norm_ca.writeMask = MTLColorWriteMaskNone;
-                    norm_ca.blendingState = MTL4BlendStateDisabled;
-                }
-            }
 
             NSError* err = nil;
             id<MTLRenderPipelineState> pso = nil;
@@ -3163,14 +2974,10 @@ id<MTLRenderPipelineState> PipelineCache::GetOrCreateFallbackPipeline(
     }
 
     if (instance.IsMetal4Active()) {
-        id<MTLLibrary> def_lib = instance.GetDefaultLibrary();
         id<MTLLibrary> vs_lib = nil;
-        const bool rt_fb = (st.rt_gbuffer_mode != 0);
-        NSString* vs_name = current_is_trivial_vs
-                                ? (rt_fb ? @"guest_trivial_vs_rt_main" : @"guest_trivial_vs_main")
-                                : @"guest_vs_main";
+        NSString* vs_name = current_is_trivial_vs ? @"guest_trivial_vs_main" : @"guest_vs_main";
         if (current_is_trivial_vs) {
-            vs_lib = rt_fb ? def_lib : trivial_vs_lib;
+            vs_lib = trivial_vs_lib;
         } else if (current_vs) {
             if (current_vs->ready.load(std::memory_order_acquire)) {
                 vs_lib = current_vs->library;
@@ -3179,19 +2986,18 @@ id<MTLRenderPipelineState> PipelineCache::GetOrCreateFallbackPipeline(
                 vs_lib = current_vs->library;
             }
         }
+        id<MTLLibrary> def_lib = instance.GetDefaultLibrary();
         NSString* fb_name =
-            rt_fb ? (uses_tex0 ? @"guest_fs_fallback_rt_main" : @"guest_fs_fallback_notex_rt_main")
-                  : (uses_tex0 ? (alpha_test ? @"guest_fs_fallback_main"
-                                             : @"guest_fs_fallback_opaque_main")
-                               : (alpha_test ? @"guest_fs_fallback_notex_main"
-                                             : @"guest_fs_fallback_notex_opaque_main"));
+            uses_tex0 ? (alpha_test ? @"guest_fs_fallback_main" : @"guest_fs_fallback_opaque_main")
+                      : (alpha_test ? @"guest_fs_fallback_notex_main"
+                                    : @"guest_fs_fallback_notex_opaque_main");
         if (!vs_lib || !def_lib) {
             return nil;
         }
         id<MTLRenderPipelineState> pso = nil;
         if (allow_sync_compile) {
             pso = BuildFallbackPipeline4(fb_st, vs_lib, vs_name, def_lib, fb_name, color_fmt, true);
-        } else if (fallback_builds_this_frame < 8u) {
+        } else if (fallback_builds_this_frame < 2u) {
             pso =
                 BuildFallbackPipeline4(fb_st, vs_lib, vs_name, def_lib, fb_name, color_fmt, false);
             if (pso) {
@@ -3208,10 +3014,9 @@ id<MTLRenderPipelineState> PipelineCache::GetOrCreateFallbackPipeline(
         return pso;
     }
 
-    const bool rt_fb = (st.rt_gbuffer_mode != 0);
     id<MTLFunction> vs_fn = nil;
     if (current_is_trivial_vs) {
-        vs_fn = (rt_fb && trivial_vs_rt_fn) ? trivial_vs_rt_fn : trivial_vs_fn;
+        vs_fn = trivial_vs_fn;
     } else if (current_vs) {
         if (current_vs->ready.load(std::memory_order_acquire)) {
             vs_fn = current_vs->function;
@@ -3225,9 +3030,7 @@ id<MTLRenderPipelineState> PipelineCache::GetOrCreateFallbackPipeline(
     }
 
     id<MTLFunction> fb_fs = nil;
-    if (rt_fb) {
-        fb_fs = uses_tex0 ? fallback_fs_rt_fn : fallback_fs_notex_rt_fn;
-    } else if (uses_tex0) {
+    if (uses_tex0) {
         fb_fs = alpha_test ? fallback_fs_fn
                            : (fallback_fs_opaque_fn ? fallback_fs_opaque_fn : fallback_fs_fn);
     } else {
@@ -3244,7 +3047,7 @@ id<MTLRenderPipelineState> PipelineCache::GetOrCreateFallbackPipeline(
     // Keep disposable fallback PSOs (backed by offline default.metallib fragment shaders) in memory
     // only so they never enter or poison MTLBinaryArchive serialization on iOS.
     id<MTLRenderPipelineState> pso = nil;
-    if (allow_sync_compile || fallback_builds_this_frame < 8u) {
+    if (allow_sync_compile || fallback_builds_this_frame < 2u) {
         pso = BuildRenderPipelineSync(fb_st, vs_fn, fb_fs, color_fmt, depth_fmt, stencil_fmt, false,
                                       false);
         if (!allow_sync_compile && pso) {
@@ -3262,7 +3065,7 @@ id<MTLRenderPipelineState> PipelineCache::GetOrCreateFallbackPipeline(
 }
 
 bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built, bool fallback_tex0_is_2d,
-                                 bool fallback_alpha_test, u8 rt_gbuffer_mode) {
+                                 bool fallback_alpha_test) {
     const bool is_m4 = instance.IsMetal4Active();
     id<MTLRenderCommandEncoder> enc = is_m4 ? nil : renderpass_cache.ActiveEncoder();
     id enc4_obj = is_m4 ? renderpass_cache.ActiveEncoder4() : nil;
@@ -3280,7 +3083,6 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built, bool
     st.fs_hash = current_fs_hash;
     st.is_trivial_vs = current_is_trivial_vs;
     st.is_shadow_rendering = renderpass_cache.IsShadowPass();
-    st.rt_gbuffer_mode = renderpass_cache.ActiveRtGbufferActive() ? rt_gbuffer_mode : 0u;
     if (is_m4) {
         // Metal 4 render pipelines omit depth/stencil pixel formats, unlocking cross-depth reuse.
         st.attachments.depth = VideoCore::PixelFormat::Invalid;
@@ -3339,21 +3141,16 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built, bool
                 EnsureFragmentCompiled(fs_ref, is_async);
             }
             id<MTLRenderPipelineState> built = nil;
-            const bool rt_triv = is_trivial && (st.rt_gbuffer_mode != 0);
             if (is_m4) {
                 id<MTLLibrary> vs_lib =
-                    rt_triv ? instance.GetDefaultLibrary()
-                            : (is_trivial ? trivial_vs_lib : (vs_ref ? vs_ref->library : nil));
-                NSString* vs_name =
-                    rt_triv ? @"guest_trivial_vs_rt_main"
-                            : (is_trivial ? @"guest_trivial_vs_main" : @"guest_vs_main");
+                    is_trivial ? trivial_vs_lib : (vs_ref ? vs_ref->library : nil);
+                NSString* vs_name = is_trivial ? @"guest_trivial_vs_main" : @"guest_vs_main";
                 id<MTLLibrary> fs_lib = fs_ref ? fs_ref->library : nil;
                 built = BuildRenderPipeline4(st, vs_lib, vs_name, fs_lib, @"guest_fs_main",
                                              color_fmt, archivable, is_async, uses_fb_fetch, key);
             } else {
                 id<MTLFunction> vs_fn =
-                    rt_triv ? (trivial_vs_rt_fn ? trivial_vs_rt_fn : trivial_vs_fn)
-                            : (is_trivial ? trivial_vs_fn : (vs_ref ? vs_ref->function : nil));
+                    is_trivial ? trivial_vs_fn : (vs_ref ? vs_ref->function : nil);
                 id<MTLFunction> fs_fn = fs_ref ? fs_ref->function : nil;
                 built = BuildRenderPipelineSync(st, vs_fn, fs_fn, color_fmt, depth_fmt,
                                                 stencil_fmt, archivable, is_async, uses_fb_fetch);
@@ -3403,7 +3200,7 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built, bool
         };
 
         if (need_build) {
-            if (st.rt_gbuffer_mode == 0) {
+            {
                 std::scoped_lock mlk{manifest_mutex};
                 if (manifest_psos.try_emplace(key, ManifestPsoRecord{
                                                        .key = key,
@@ -3498,7 +3295,7 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built, bool
             }
             const bool allow_async_fallback =
                 !st.blending.blend_enable && !fallback_alpha_test && !uses_fb_fetch &&
-                (current_fs_used_tex_mask == 0 || fallback_uses_tex0);
+                ((current_fs_used_tex_mask & ~0x01u) == 0);
             if (!active_pso && allow_async_fallback) {
                 active_pso = GetOrCreateFallbackPipeline(st, color_fmt, depth_fmt, stencil_fmt,
                                                          fallback_uses_tex0, fallback_alpha_test,

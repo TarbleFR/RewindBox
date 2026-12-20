@@ -128,10 +128,6 @@ void RendererMetal::SetMemorylessDepthEnabled(bool enabled) {
     rasterizer.SetMemorylessDepthEnabled(enabled);
 }
 
-void RendererMetal::SetRayTracingMode(u32 mode) {
-    rasterizer.SetRayTracingMode(mode);
-}
-
 void RendererMetal::SavePipelineCache() {
     rasterizer.SavePipelineCache();
 }
@@ -589,7 +585,6 @@ void RendererMetal::LoadFBToScreenInfo(const Pica::FramebufferConfig& framebuffe
 }
 
 void RendererMetal::PrepareRendertarget() {
-    rasterizer.FlushPendingRayTracing();
     // Parity with RewindBox Vulkan renderer: skip unused stereoscopic eye in 2D mono mode
     // only when both global and layout stereo modes are Off and no secondary window requires it.
     const auto global_stereo = Settings::values.render_3d.GetValue();
@@ -1029,28 +1024,7 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
         if (is_m4) {
             const u64 prev_ptick = scheduler.LastPresentTick4();
             scheduler.PresentWithoutEndingPass(drawable, encode_present, pace_period_s);
-            bool any_unpinned_gpu_tex = false;
-            for (u32 i = 0; i < 3; ++i) {
-                id<MTLTexture> ptex = present_tex[i];
-                if (!ptex || ptex == blank_screen_texture || screen_infos[i].active_pin ||
-                    ptex == screen_infos[i].texture.CurrentTexture()) {
-                    continue;
-                }
-                bool is_solid = false;
-                for (u32 s = 0; s < TextureInfo::RING_SIZE; ++s) {
-                    if (ptex == screen_infos[i].solid_textures[s]) {
-                        is_solid = true;
-                        break;
-                    }
-                }
-                if (!is_solid && screen_infos[i].display_texture != nil) {
-                    any_unpinned_gpu_tex = true;
-                    break;
-                }
-            }
-            if (any_unpinned_gpu_tex) {
-                scheduler.MarkRenderWrite4();
-            }
+            scheduler.MarkRenderWrite4();
             const u64 committed_ptick = scheduler.LastPresentTick4();
             if (committed_ptick > prev_ptick) {
                 for (u32 i = 0; i < 3; ++i) {

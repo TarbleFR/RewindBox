@@ -17,7 +17,6 @@ namespace Metal::ShaderGen {
 /// Returns an empty string if decompilation fails (triggers software VS fallback).
 std::string GenerateVertexShaderMSL(const Pica::ShaderSetup& setup,
                                     const Pica::Shader::Generator::PicaVSConfig& config,
-                                    const Pica::Shader::Generator::ExtraVSConfig& extra,
-                                    bool rt_capture = false);
+                                    const Pica::Shader::Generator::ExtraVSConfig& extra);
 
 } // namespace Metal::ShaderGen

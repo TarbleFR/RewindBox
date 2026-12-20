@@ -131,8 +131,11 @@ public:
                             bool shaders_accurate_mul);
     void SetShaderCacheDirectory(const std::string& dir);
     void SetMemorylessDepthEnabled(bool enabled);
-    void SetRayTracingMode(u32 mode);
     void SetBicubicPresentation(bool enabled) noexcept { use_bicubic_present = enabled; }
+    void SetRayTracingMode(u32 mode) noexcept {
+        rt_mode_requested = std::min<u32>(mode, 3u);
+    }
+    [[nodiscard]] u32 GetRayTracingMode() const noexcept { return rt_mode_requested; }
     void SavePipelineCache();
     void OnEnterPause();
     void OnLeavePause();
@@ -180,6 +183,7 @@ private:
     std::vector<u8> fb_upload_scratch;
     PresentUniformData draw_info{};
     bool use_bicubic_present{false};
+    u32 rt_mode_requested{0};
     double drawable_wait_ms{0.0};
     double render_flush_ms{0.0};
     u32 fb_cpu_uploads_frame{0};

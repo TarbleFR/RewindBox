@@ -173,7 +173,6 @@ struct StaticPipelineInfo {
     u64 fs_hash{0};
     bool is_trivial_vs{true};
     bool is_shadow_rendering{false};
-    u8 rt_gbuffer_mode{0};
 };
 
 struct PipelineInfo {
@@ -258,11 +257,10 @@ public:
         const Pica::Shader::Generator::PicaVSConfig& config) const;
 
     bool UseProgrammableVertexShader(const Pica::RegsInternal& regs, Pica::ShaderSetup& setup,
-                                     const VertexLayout& layout, bool rt_capture = false);
+                                     const VertexLayout& layout);
     void UseTrivialVertexShader();
     void UseFragmentShader(const Pica::RegsInternal& regs, const Pica::Shader::UserConfig& user,
-                           u8 fs_overrides = Pica::Shader::FSOverride::None,
-                           bool rt_gbuffer = false);
+                           u8 fs_overrides = Pica::Shader::FSOverride::None);
     void QueryBlendEmulation(const Pica::RegsInternal& regs, bool& rgb_emulation,
                              bool& alpha_emulation) const;
 
@@ -270,14 +268,11 @@ public:
     bool CurrentFSUsesFramebufferFetch() const noexcept { return current_fs_uses_fb_fetch; }
     u8 CurrentFSUsedTexMask() const noexcept { return current_fs_used_tex_mask; }
     bool CurrentFSAlphaTestNever() const noexcept { return current_fs_alpha_test_never; }
-    [[nodiscard]] bool CurrentVSRtCapture() const noexcept {
-        return !current_is_trivial_vs && current_vs_rt_capture;
-    }
 
     /// Binds pipeline, depth-stencil, viewport, scissor, cull, and blend state onto active encoder.
     /// Returns true if a valid pipeline (specialized or fallback) was bound.
     bool BindPipeline(const PipelineInfo& info, bool wait_built, bool fallback_tex0_is_2d = true,
-                      bool fallback_alpha_test = false, u8 rt_gbuffer_mode = 0);
+                      bool fallback_alpha_test = false);
 
     /// Resets per-render-pass state tracking cache when starting a new encoder.
     void ResetBoundState() noexcept;
@@ -416,8 +411,6 @@ private:
     mutable std::mutex compile_lib4_mutex;
     mutable std::shared_mutex serializer4_mutex;
     mutable std::mutex manifest_mutex;
-    std::unordered_map<u64, u64> vs_config_to_hash;
-    std::unordered_map<u64, u64> fs_config_to_hash;
     tsl::robin_map<u64, std::shared_ptr<CompiledFunctionEntry>> vs_cache;
     tsl::robin_map<u64, std::shared_ptr<CompiledFunctionEntry>> fs_cache;
     tsl::robin_map<u64, std::shared_ptr<CompiledPipelineEntry>> pso_cache;
@@ -431,7 +424,6 @@ private:
     u64 current_vs_hash{0};
     u64 current_fs_hash{0};
     bool current_is_trivial_vs{true};
-    bool current_vs_rt_capture{false};
     bool current_fs_writes_depth{false};
     bool current_fs_uses_fb_fetch{false};
     u8 current_fs_used_tex_mask{0x0Fu};
@@ -447,14 +439,11 @@ private:
     std::size_t pso_mru_cursor{0};
 
     id<MTLFunction> trivial_vs_fn{nil};
-    id<MTLFunction> trivial_vs_rt_fn{nil};
     id<MTLLibrary> trivial_vs_lib{nil};
     id<MTLFunction> fallback_fs_fn{nil};
     id<MTLFunction> fallback_fs_notex_fn{nil};
     id<MTLFunction> fallback_fs_opaque_fn{nil};
     id<MTLFunction> fallback_fs_notex_opaque_fn{nil};
-    id<MTLFunction> fallback_fs_rt_fn{nil};
-    id<MTLFunction> fallback_fs_notex_rt_fn{nil};
     bool trivial_vs_archivable{false};
     id serializer4{nil};
     id compiler4_capturing{nil};

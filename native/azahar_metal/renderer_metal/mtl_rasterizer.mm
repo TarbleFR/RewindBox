@@ -5,9 +5,7 @@
 #import <Metal/Metal.h>
 
 #include <algorithm>
-#include <atomic>
 #include <cmath>
-#include <cstdio>
 #include <cstring>
 #include <span>
 
@@ -49,13 +47,6 @@ bool BlendFactorReadsSourceAlpha(Pica::FramebufferRegs::BlendFactor f) noexcept 
     return f == BF::SourceAlpha || f == BF::OneMinusSourceAlpha || f == BF::SourceAlphaSaturate;
 }
 
-constexpr bool IsTopScreenNativeSize(u32 w, u32 h) noexcept {
-    const u32 lo = (w < h) ? w : h;
-    const u32 hi = (w < h) ? h : w;
-    return lo >= 232u && lo <= 256u &&
-           ((hi >= 384u && hi <= 512u) || (hi >= 768u && hi <= 832u));
-}
-
 } // namespace
 
 RasterizerMetal::RasterizerMetal(Memory::MemorySystem& memory_, Pica::PicaCore& pica_,
@@ -68,7 +59,6 @@ RasterizerMetal::RasterizerMetal(Memory::MemorySystem& memory_, Pica::PicaCore& 
       pipeline_cache{instance_, scheduler_, renderpass_cache_},
       runtime{instance_, scheduler_, renderpass_cache_},
       res_cache{memory_, custom_tex_manager, runtime, regs, renderer},
-      raytracer{instance_, scheduler_},
       stream_buffer{instance_, scheduler_, STREAM_BUFFER_SIZE, BufferType::Stream,
                     StreamBufId::Vertex},
       index_buffer{instance_, scheduler_, INDEX_BUFFER_SIZE, BufferType::Stream,
@@ -118,9 +108,7 @@ RasterizerMetal::RasterizerMetal(Memory::MemorySystem& memory_, Pica::PicaCore& 
     bound_samplers.fill(null_smp.Handle());
 }
 
-RasterizerMetal::~RasterizerMetal() {
-    raytracer.ReleaseResources();
-}
+RasterizerMetal::~RasterizerMetal() = default;
 
 void RasterizerMetal::SetShaderCacheDirectory(const std::string& dir) {
     pipeline_cache.SetCacheDirectory(dir);
@@ -130,20 +118,6 @@ void RasterizerMetal::SetMemorylessDepthEnabled(bool enabled) {
     runtime.SetMemorylessDepthEnabled(enabled);
 }
 
-void RasterizerMetal::SetRayTracingMode(u32 mode) {
-    raytracer.SetMode(mode);
-}
-
-void RasterizerMetal::FlushPendingRayTracing(void* target_tex_ptr) {
-    if (!raytracer.HasPendingFrame()) {
-        return;
-    }
-    renderpass_cache.EndRendering();
-    id<MTLTexture> target = target_tex_ptr ? (__bridge id<MTLTexture>)target_tex_ptr
-                                           : raytracer.PendingTarget();
-    raytracer.ExecuteAndComposite(target);
-}
-
 void RasterizerMetal::SavePipelineCache() {
     pipeline_cache.SaveBinaryArchiveAsync();
 }
@@ -151,7 +125,6 @@ void RasterizerMetal::SavePipelineCache() {
 void RasterizerMetal::HandleMemoryWarning() {
     LOG_WARNING(Render, "Metal: memory warning received, trimming caches");
     instance.Metrics().memory_warning_trims.fetch_add(1, std::memory_order_relaxed);
-    raytracer.ReleaseResources();
     // ClearAll(true) flushes dirty surfaces, unregisters/destroys every cached Surface,
     // drains the GPU, and releases all retired textures back to iOS.
     // Never trigger binary archive serialization during a memory emergency.
@@ -664,18 +637,8 @@ u32 RasterizerMetal::SetupFixedAttribs(u8* fixed_ptr, u32 fixed_offset) {
 }
 
 bool RasterizerMetal::SetupVertexShader() {
-    const bool rt_on = raytracer.PreparePipelines();
-    bool rt_capture = false;
-    if (rt_on && regs.framebuffer.output_merger.fragment_operation_mode !=
-                     Pica::FramebufferRegs::FragmentOperationMode::Shadow &&
-        regs.framebuffer.framebuffer.GetDepthBufferPhysicalAddress() != 0) {
-        const u32 fbw = regs.framebuffer.framebuffer.GetWidth();
-        const u32 fbh = regs.framebuffer.framebuffer.GetHeight();
-        rt_capture = IsTopScreenNativeSize(fbw, fbh);
-    }
     return pipeline_cache.UseProgrammableVertexShader(regs, pica.vs_setup,
-                                                      pipeline_info.state.vertex_layout,
-                                                      rt_capture);
+                                                      pipeline_info.state.vertex_layout);
 }
 
 void RasterizerMetal::SyncAndUploadLUTsLF() {
@@ -766,9 +729,7 @@ void RasterizerMetal::SyncAndUploadLUTs() {
 }
 
 void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool shadow_rendering,
-                                       u8 used_tex_mask, bool& used_feedback_copy,
-                                       bool& tex0_is_2d) {
-    used_feedback_copy = false;
+                                       u8 used_tex_mask, bool& tex0_is_2d) {
     tex0_is_2d = false;
     using TexType = Pica::TexturingRegs::TextureConfig::TextureType;
     // Snapshot ARC Metal handles up front instead of keeping Surface&/Sampler& references across
@@ -867,9 +828,6 @@ void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool sh
         Sampler& smp = res_cache.GetSampler(tex.config);
         const bool is_feedback =
             fb_color_id && (&res_cache.GetSurface(fb_color_id) == &surf);
-        if (is_feedback) {
-            used_feedback_copy = true;
-        }
         id<MTLTexture> view = is_feedback ? surf.CopyImageView() : surf.SampleView();
         bound_textures[i] = view ? view : null_2d_view;
         bound_samplers[i] = smp.Handle();
@@ -1271,21 +1229,6 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
 
     // Series 16: compute exact FSOverride flags (tautological alpha test, unused color/alpha)
     // so pica_fs_config.cpp prunes dead TEV stages, dead lighting, and dead textures!
-    const bool rt_on = raytracer.PreparePipelines();
-    const bool rt_top_screen = rt_on && !shadow_rendering && framebuffer->color_id &&
-                               framebuffer->depth_id &&
-                               IsTopScreenNativeSize(cur_targets.fb_w, cur_targets.fb_h);
-    if (rt_on && !shadow_rendering && framebuffer->color_id && framebuffer->depth_id &&
-        !rt_top_screen) {
-        static std::atomic<u32> unmatched_rt_draws{0};
-        if (unmatched_rt_draws.fetch_add(1, std::memory_order_relaxed) == 29u) {
-            char msg[96];
-            std::snprintf(msg, sizeof(msg), "status=fb_skip fb=%ux%u", cur_targets.fb_w,
-                          cur_targets.fb_h);
-            instance.EmitDiagnostic("rb-metal-rt", msg);
-        }
-    }
-
     u8 fs_overrides = Pica::Shader::FSOverride::None;
     {
         using CF = Pica::FramebufferRegs::CompareFunc;
@@ -1320,19 +1263,18 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
 
     // Select fragment shader first so SyncTextureUnits skips any texture unit unused by MSL!
     user_config.use_custom_normal.Assign(0);
-    pipeline_cache.UseFragmentShader(regs, user_config, fs_overrides, rt_top_screen);
+    pipeline_cache.UseFragmentShader(regs, user_config, fs_overrides);
     if (pipeline_cache.CurrentFSAlphaTestNever()) {
         vertex_batch.clear();
         return true;
     }
-    bool used_feedback_copy = false;
     bool tex0_is_2d = false;
     SyncTextureUnits(framebuffer->color_id, shadow_rendering,
-                     pipeline_cache.CurrentFSUsedTexMask(), used_feedback_copy, tex0_is_2d);
+                     pipeline_cache.CurrentFSUsedTexMask(), tex0_is_2d);
     const bool fallback_alpha_test =
         (fs_overrides & Pica::Shader::FSOverride::AlphaTestAlways) == 0;
     if (user_config.use_custom_normal != 0) {
-        pipeline_cache.UseFragmentShader(regs, user_config, fs_overrides, rt_top_screen);
+        pipeline_cache.UseFragmentShader(regs, user_config, fs_overrides);
     }
     // Resolve live Surface* strictly AFTER SyncTextureUnits() so SlotVector::Reserve() during
     // texture cache insertions can never leave dangling color_surf / depth_surf pointers!
@@ -1472,10 +1414,6 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
 
             const u32 out_count = static_cast<u32>(out_count_u64);
             const u32 idx_bytes = static_cast<u32>(idx_bytes_u64);
-            const bool copy_rt_idx = rt_top_screen;
-            if (copy_rt_idx) {
-                rt_idx_scratch.resize(out_count);
-            }
             auto [ptr, idx_offset, _] = index_buffer.Map(idx_bytes, 4);
             if (!ptr) {
                 vertex_batch.clear();
@@ -1485,24 +1423,13 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
             if (is_fan) {
                 const u16 v0 = read_idx(0);
                 for (u32 i = 1; i + 1 < num_vertices; ++i) {
-                    const u16 i1 = read_idx(i);
-                    const u16 i2 = read_idx(i + 1);
                     dst[(i - 1) * 3 + 0] = v0;
-                    dst[(i - 1) * 3 + 1] = i1;
-                    dst[(i - 1) * 3 + 2] = i2;
-                    if (copy_rt_idx) {
-                        rt_idx_scratch[(i - 1) * 3 + 0] = v0;
-                        rt_idx_scratch[(i - 1) * 3 + 1] = i1;
-                        rt_idx_scratch[(i - 1) * 3 + 2] = i2;
-                    }
+                    dst[(i - 1) * 3 + 1] = read_idx(i);
+                    dst[(i - 1) * 3 + 2] = read_idx(i + 1);
                 }
             } else {
                 for (u32 i = 0; i < num_vertices; ++i) {
-                    const u16 iv = read_idx(i);
-                    dst[i] = iv;
-                    if (copy_rt_idx) {
-                        rt_idx_scratch[i] = iv;
-                    }
+                    dst[i] = read_idx(i);
                 }
             }
             index_buffer.Commit(idx_bytes);
@@ -1594,30 +1521,8 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         }
     }
 
-    RtPassAttachments rt_att{};
-    if (rt_top_screen && color_surf && depth_surf) {
-        color_surf->EnsureCurrentHandle();
-        if (id<MTLTexture> ctex = color_surf->Texture()) {
-            rt_att = raytracer.BeginTopScreenPass(
-                ctex, static_cast<u32>(ctex.width), static_cast<u32>(ctex.height),
-                color_surf->HasPendingClear());
-        }
-    }
-    const bool rt_pass_active = (rt_att.gbuf_pos != nil && rt_att.gbuf_norm != nil);
-    const RtPassAttachments* rt_att_ptr = rt_pass_active ? &rt_att : nullptr;
-    if (!rt_pass_active) {
-        if (rt_top_screen) {
-            pipeline_cache.UseFragmentShader(regs, user_config, fs_overrides, false);
-        }
-        if (accelerate && pipeline_cache.CurrentVSRtCapture()) {
-            (void)pipeline_cache.UseProgrammableVertexShader(
-                regs, pica.vs_setup, pipeline_info.state.vertex_layout, false);
-        }
-    }
-
     renderpass_cache.BeginRendering(framebuffer, color_surf, depth_surf,
-                                    fb_helper.FramebufferRect(), shadow_rendering, stencil_plan,
-                                    rt_att_ptr);
+                                    fb_helper.FramebufferRect(), shadow_rendering, stencil_plan);
     const bool is_m4 = instance.IsMetal4Active();
     id<MTLRenderCommandEncoder> enc = is_m4 ? nil : renderpass_cache.ActiveEncoder();
     id enc4_obj = is_m4 ? renderpass_cache.ActiveEncoder4() : nil;
@@ -1670,6 +1575,14 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     pipeline_info.dynamic_info.depth_clamp =
         !shadow_rendering && Pica::Shader::FramebufferConfig::IsCustomDepthMap(regs);
 
+    bool is_display_fb = false;
+    if (!shadow_rendering && color_surf) {
+        const u32 cw = color_surf->width;
+        const u32 ch = color_surf->height;
+        is_display_fb = (cw == 240u && (ch == 320u || ch == 400u || ch == 480u || ch == 800u)) ||
+                        (ch == 240u && (cw == 320u || cw == 400u || cw == 480u || cw == 800u));
+    }
+
     const auto& ds_state = pipeline_info.state.depth_stencil;
     const auto& bl = pipeline_info.state.blending;
     const bool is_depth_only_clear =
@@ -1677,90 +1590,15 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         ds_state.depth_write_enable &&
         ds_state.depth_compare_op == Pica::FramebufferRegs::CompareFunc::Always &&
         bl.color_write_mask == 0u;
-    const bool is_unconditional_depth_clear =
-        !shadow_rendering && depth_surf != nullptr && ds_state.depth_write_enable &&
-        (!ds_state.depth_test_enable ||
-         ds_state.depth_compare_op == Pica::FramebufferRegs::CompareFunc::Always);
-    const bool is_2d_overlay_or_ui =
-        !shadow_rendering && write_color_fb &&
-        (!ds_state.depth_test_enable ||
-         ds_state.depth_compare_op == Pica::FramebufferRegs::CompareFunc::Always);
 
     bool succeeded = true;
-    u8 rt_gbuf_mode = 0u;
-    MetalRtVertexCapture rt_cap{};
-    id<MTLBuffer> rt_vtx_pool = nil;
-    if (rt_pass_active && renderpass_cache.ActiveRtGbufferActive()) {
-        if (write_color_fb && write_depth_fb && bl.blend_enable == 0 && !is_depth_only_clear) {
-            rt_gbuf_mode = 1u; // 3D opaque
-        } else if (write_color_fb && !write_depth_fb && bl.blend_enable == 0) {
-            rt_gbuf_mode = 2u; // HUD opaque mask
-        } else if (write_color_fb && !write_depth_fb && bl.blend_enable != 0) {
-            rt_gbuf_mode = 3u; // HUD alpha-blended mask
-        } else {
-            rt_gbuf_mode = 4u; // 3D transparent / depth-only preserve
-        }
-    }
-
-    auto bind_rt_vs_slots = [&](bool use_m4) {
-        if (rt_gbuf_mode == 0u && !(accelerate && pipeline_cache.CurrentVSRtCapture())) {
-            return;
-        }
-        id<MTLBuffer> vpool = rt_vtx_pool;
-        if (!vpool) {
-            // Mode 2/3/4 or fallback rt_capture VS: pass capture_enable=0 with a valid buffer
-            // binding for MSL slots 17-18 so Metal 4 never reads an unbound address.
-            (void)raytracer.RecordDrawBatch(0u, 0u, false, false, nullptr, vpool);
-            if (!vpool) {
-                vpool = stream_buffer.Handle();
-            }
-        }
-        if (use_m4) {
-#if RB_HAS_METAL4_SDK
-            if (@available(iOS 26.0, *)) {
-                id<MTL4ArgumentTable> vs_tbl = (id<MTL4ArgumentTable>)scheduler.VsArgTable();
-                if (vpool) {
-                    [vs_tbl setAddress:vpool.gpuAddress atIndex:BUFFER_SLOT_RT_VTX_OUT];
-                }
-                auto [cap_addr, cap_ptr] = scheduler.AllocateInline4(sizeof(rt_cap));
-                if (cap_ptr) {
-                    std::memcpy(cap_ptr, &rt_cap, sizeof(rt_cap));
-                    [vs_tbl setAddress:cap_addr atIndex:BUFFER_SLOT_RT_CAP_INFO];
-                }
-            }
-#endif
-        } else if (enc) {
-            if (vpool) {
-                [enc setVertexBuffer:vpool offset:0 atIndex:BUFFER_SLOT_RT_VTX_OUT];
-            }
-            [enc setVertexBytes:&rt_cap length:sizeof(rt_cap) atIndex:BUFFER_SLOT_RT_CAP_INFO];
-        }
-    };
-
     if (accelerate) {
         const u32 num_vertices = regs.pipeline.num_vertices;
-        const bool wait_built = !async_shaders || is_unconditional_depth_clear ||
-                                used_feedback_copy || is_2d_overlay_or_ui || (num_vertices <= 6u);
+        const bool wait_built =
+            !async_shaders || (num_vertices <= 6u && (!is_display_fb || is_depth_only_clear));
         if (pipeline_cache.BindPipeline(pipeline_info, wait_built, tex0_is_2d,
-                                        fallback_alpha_test, rt_gbuf_mode)) {
-            if (rt_gbuf_mode == 1u) {
-                const auto topo_rt = regs.pipeline.triangle_topology.Value();
-                const bool is_strip_rt = (topo_rt == TriangleTopology::Strip);
-                const u32 vtx_cnt_rt = hw_use_indices
-                                           ? (vertex_info.vs_input_index_max >=
-                                                      vertex_info.vs_input_index_min
-                                                  ? (vertex_info.vs_input_index_max -
-                                                     vertex_info.vs_input_index_min + 1u)
-                                                  : num_vertices)
-                                           : num_vertices;
-                rt_cap = raytracer.RecordDrawBatch(
-                    vtx_cnt_rt, hw_use_indices ? hw_index_count : 0u, is_strip_rt,
-                    hw_use_indices, hw_use_indices ? rt_idx_scratch.data() : nullptr,
-                    rt_vtx_pool);
-                raytracer.RecordLightInfo(regs, &fs_data);
-            }
+                                        fallback_alpha_test)) {
             BindDrawResources(true);
-            bind_rt_vs_slots(is_m4);
             const u32 binding_count = pipeline_info.state.vertex_layout.binding_count;
             const MTLPrimitiveType mtl_topo =
                 PicaToMTL::PrimitiveTopology(regs.pipeline.triangle_topology.Value());
@@ -1812,18 +1650,11 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
             instance.Metrics().draw_calls.fetch_add(1, std::memory_order_relaxed);
         }
     } else {
-        const bool wait_built = !async_shaders || is_unconditional_depth_clear ||
-                                used_feedback_copy || is_2d_overlay_or_ui ||
-                                (sw_vertex_count <= 6u);
+        const bool wait_built =
+            !async_shaders || (sw_vertex_count <= 6u && (!is_display_fb || is_depth_only_clear));
         if (pipeline_cache.BindPipeline(pipeline_info, wait_built, tex0_is_2d,
-                                        fallback_alpha_test, rt_gbuf_mode)) {
-            if (rt_gbuf_mode == 1u) {
-                rt_cap = raytracer.RecordDrawBatch(sw_vertex_count, 0u, false, false, nullptr,
-                                                   rt_vtx_pool);
-                raytracer.RecordLightInfo(regs, &fs_data);
-            }
+                                        fallback_alpha_test)) {
             BindDrawResources(false);
-            bind_rt_vs_slots(is_m4);
             id<MTLBuffer> sbuf = stream_buffer.Handle();
             if (is_m4) {
 #if RB_HAS_METAL4_SDK
@@ -1941,11 +1772,6 @@ void RasterizerMetal::ClearAll(bool flush) {
 }
 
 bool RasterizerMetal::AccelerateDisplayTransfer(const Pica::DisplayTransferConfig& config) {
-    if (raytracer.HasPendingFrame() &&
-        (IsTopScreenNativeSize(config.input_width.Value(), config.input_height.Value()) ||
-         IsTopScreenNativeSize(config.output_width.Value(), config.output_height.Value()))) {
-        FlushPendingRayTracing();
-    }
     return res_cache.AccelerateDisplayTransfer(config);
 }
 
