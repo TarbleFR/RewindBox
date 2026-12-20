@@ -5214,6 +5214,30 @@ int main() {
                               .count();
         CHECK(syncWaitMs < 500, "42c sync_wait stalled instead of honoring 1ms grace");
         CHECK(rbx_metal_sync_current(dev) >= targetSync42, "42c sync_current did not advance");
+
+        // 42d: Mid-pass preload CB must still wait on N-1 committed stages even after activeCmd render pass opens
+        rbx_metal_buffer_t src42d = 0, dst42d = 0;
+        CHECK(rbx_metal_buffer_create(dev, 4096u, RBX_METAL_STORAGE_PRIVATE, RBX_METAL_BUF_STORAGE, 0u, &src42d) == RBX_METAL_OK &&
+              rbx_metal_buffer_create(dev, 4096u, RBX_METAL_STORAGE_PRIVATE, RBX_METAL_BUF_STORAGE, 0u, &dst42d) == RBX_METAL_OK,
+              "42d buffer create failed");
+        CHECK(rbx_metal_buffer_fill(dev, src42d, 0u, 256u, 0x11223344u) == RBX_METAL_OK &&
+              rbx_metal_buffer_fill(dev, dst42d, 0u, 256u, 0x00000000u) == RBX_METAL_OK,
+              "42d prefill failed");
+        CHECK(rbx_metal_cmd_flush(dev, 0u) == RBX_METAL_OK, "42d async N-1 flush failed");
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &rp42) == RBX_METAL_OK, "42d begin_pass on activeCmd failed");
+        uint8_t ended42d = 1u;
+        CHECK(rbx_metal_buffer_copy_ex(dev, src42d, 0u, dst42d, 0u, 256u, &ended42d) == RBX_METAL_OK &&
+              ended42d == 0u && rbx_metal_cmd_is_render_pass_active(dev) == 1u,
+              "42d mid-pass copy_ex must use preload without ending render pass");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "42d end_pass failed");
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "42d final flush failed");
+        uint32_t out42d[64]{};
+        CHECK(rbx_metal_buffer_read(dev, dst42d, 0u, out42d, sizeof(out42d)) == RBX_METAL_OK, "42d readback failed");
+        for (uint32_t i = 0u; i < 64u; ++i) {
+            CHECK(out42d[i] == 0x11223344u, "42d preload copy raced N-1 buffer_fill");
+        }
+        rbx_metal_buffer_destroy(dev, dst42d);
+        rbx_metal_buffer_destroy(dev, src42d);
     }
 
     char summary[512]{};
