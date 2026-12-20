@@ -137,12 +137,15 @@ enum class Metal4GpuPassStage : u8
 int Metal4BeginPassTimestamp(int slot_idx, id cb4);
 void Metal4EndPassTimestamp(int slot_idx, id cb4, int token, Metal4GpuPassStage stage);
 void Metal4RecordComputePass(Metal4ComputeKind kind = Metal4ComputeKind::ComputeDispatch);
-void Metal4RecordBarrier();
+void Metal4RecordBarrier(bool device_vis = true);
 void Metal4RecordDrawCall();
 void Metal4RecordDrawCalls(u32 count);
 void Metal4RecordRenderPassDetails(Metal4RenderPassKind kind, u32 fbfetch_draws,
                                    u32 alpha_discard_draws);
 void Metal4RecordAlphaDiscardKind(u32 tex_draws, u32 ras_draws, u32 other_draws);
+void Metal4RecordUberDraws(u32 uber_draws);
+void Metal4RecordEfbTextureInfo(bool is_depth, int compression_type, int gpu_opt, u64 usage,
+                                u64 storage_mode, u64 tex_type);
 bool Metal4MenuTraceActive();
 void Metal4MenuTraceLog(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 void Metal4MenuTraceOnFrameEnd(u32 rp_efb_3d, u32 rp_efb_copy, u32 dc_fbfetch,
@@ -1165,6 +1168,7 @@ struct Metal4ContextState
   std::atomic<u64> stats_compute_passes{0};
   std::atomic<u64> stats_commits{0};
   std::atomic<u64> stats_barriers{0};
+  std::atomic<u64> stats_barriers_dev_vis{0};
   std::atomic<u64> stats_slot_waits{0};
   std::atomic<u64> stats_residency_commits{0};
   std::atomic<u64> stats_draw_calls{0};
@@ -1206,6 +1210,12 @@ struct Metal4ContextState
   std::atomic<u64> stats_ad_tex{0};
   std::atomic<u64> stats_ad_ras{0};
   std::atomic<u64> stats_ad_other{0};
+  std::atomic<u64> stats_dc_uber{0};
+  std::atomic<int> efb_tex_comp[2] = {{-1}, {-1}};
+  std::atomic<int> efb_tex_opt[2] = {{-1}, {-1}};
+  std::atomic<u64> efb_tex_usage[2] = {{0}, {0}};
+  std::atomic<u64> efb_tex_storage[2] = {{0}, {0}};
+  std::atomic<u64> efb_tex_type[2] = {{0}, {0}};
   std::atomic<int> menu_trace_state{0};
   u32 menu_trace_consec = 0;
   std::mutex menu_trace_mtx;
@@ -1407,7 +1417,8 @@ extern "C" void neostation_dolphin_log_diagnostic(const char* stage, const char*
 extern "C" __attribute__((visibility("default")))
 void neostation_dolphin_metal4_prof_snapshot(
     bool* gpu_ts_avail, uint64_t* gpu_ts_frames, uint64_t* gpu_stage_us_out6,
-    uint64_t* gpu_wall_us, uint64_t* ad_tex, uint64_t* ad_ras, uint64_t* ad_other)
+    uint64_t* gpu_wall_us, uint64_t* ad_tex, uint64_t* ad_ras, uint64_t* ad_other,
+    uint64_t* dc_uber, uint64_t* barriers_dev_vis)
 {
   const auto& ctx = GetMetal4();
   if (gpu_ts_avail)
@@ -1427,6 +1438,29 @@ void neostation_dolphin_metal4_prof_snapshot(
     *ad_ras = ctx.stats_ad_ras.load(std::memory_order_relaxed);
   if (ad_other)
     *ad_other = ctx.stats_ad_other.load(std::memory_order_relaxed);
+  if (dc_uber)
+    *dc_uber = ctx.stats_dc_uber.load(std::memory_order_relaxed);
+  if (barriers_dev_vis)
+    *barriers_dev_vis = ctx.stats_barriers_dev_vis.load(std::memory_order_relaxed);
+}
+
+extern "C" __attribute__((visibility("default")))
+void neostation_dolphin_efb_tex_info(int is_depth, int* out_comp, int* out_opt,
+                                     uint64_t* out_usage, uint64_t* out_storage,
+                                     uint64_t* out_type)
+{
+  const size_t idx = is_depth ? 1u : 0u;
+  const auto& ctx = GetMetal4();
+  if (out_comp)
+    *out_comp = ctx.efb_tex_comp[idx].load(std::memory_order_relaxed);
+  if (out_opt)
+    *out_opt = ctx.efb_tex_opt[idx].load(std::memory_order_relaxed);
+  if (out_usage)
+    *out_usage = ctx.efb_tex_usage[idx].load(std::memory_order_relaxed);
+  if (out_storage)
+    *out_storage = ctx.efb_tex_storage[idx].load(std::memory_order_relaxed);
+  if (out_type)
+    *out_type = ctx.efb_tex_type[idx].load(std::memory_order_relaxed);
 }
 
 extern "C" __attribute__((visibility("default")))
@@ -1586,6 +1620,24 @@ void Metal::Metal4RecordAlphaDiscardKind(u32 tex_draws, u32 ras_draws, u32 other
     ctx.stats_ad_other.fetch_add(other_draws, std::memory_order_relaxed);
 }
 
+void Metal::Metal4RecordUberDraws(u32 uber_draws)
+{
+  if (uber_draws != 0)
+    GetMetal4().stats_dc_uber.fetch_add(uber_draws, std::memory_order_relaxed);
+}
+
+void Metal::Metal4RecordEfbTextureInfo(bool is_depth, int compression_type, int gpu_opt, u64 usage,
+                                       u64 storage_mode, u64 tex_type)
+{
+  const size_t idx = is_depth ? 1u : 0u;
+  auto& ctx = GetMetal4();
+  ctx.efb_tex_comp[idx].store(compression_type, std::memory_order_relaxed);
+  ctx.efb_tex_opt[idx].store(gpu_opt, std::memory_order_relaxed);
+  ctx.efb_tex_usage[idx].store(usage, std::memory_order_relaxed);
+  ctx.efb_tex_storage[idx].store(storage_mode, std::memory_order_relaxed);
+  ctx.efb_tex_type[idx].store(tex_type, std::memory_order_relaxed);
+}
+
 bool Metal::Metal4MenuTraceActive()
 {
   return GetMetal4().menu_trace_state.load(std::memory_order_relaxed) == 1;
@@ -1671,9 +1723,12 @@ u64 Metal::Metal4ThreadSyncWaitNs()
   return t_m4_thread_sync_wait_ns;
 }
 
-void Metal::Metal4RecordBarrier()
+void Metal::Metal4RecordBarrier(bool device_vis)
 {
-  GetMetal4().stats_barriers.fetch_add(1, std::memory_order_relaxed);
+  auto& ctx = GetMetal4();
+  ctx.stats_barriers.fetch_add(1, std::memory_order_relaxed);
+  if (device_vis)
+    ctx.stats_barriers_dev_vis.fetch_add(1, std::memory_order_relaxed);
 }
 
 void Metal::Metal4RecordDrawCall()
@@ -1807,6 +1862,7 @@ bool Metal::Metal4Init(id<MTLDevice> device)
       ctx.stats_compute_passes.store(0, std::memory_order_relaxed);
       ctx.stats_commits.store(0, std::memory_order_relaxed);
       ctx.stats_barriers.store(0, std::memory_order_relaxed);
+      ctx.stats_barriers_dev_vis.store(0, std::memory_order_relaxed);
       ctx.stats_slot_waits.store(0, std::memory_order_relaxed);
       ctx.stats_residency_commits.store(0, std::memory_order_relaxed);
       ctx.stats_draw_calls.store(0, std::memory_order_relaxed);
@@ -1850,6 +1906,7 @@ bool Metal::Metal4Init(id<MTLDevice> device)
       ctx.stats_ad_tex.store(0, std::memory_order_relaxed);
       ctx.stats_ad_ras.store(0, std::memory_order_relaxed);
       ctx.stats_ad_other.store(0, std::memory_order_relaxed);
+      ctx.stats_dc_uber.store(0, std::memory_order_relaxed);
       ctx.menu_trace_state.store(0, std::memory_order_relaxed);
       ctx.menu_trace_consec = 0;
       {
@@ -2578,6 +2635,7 @@ MRCOwned<id> Metal::Metal4CreateRenderEncoder(id cb4, MTLRenderPassDescriptor* m
                          beforeStages:(MTLStageVertex | MTLStageFragment)
                     visibilityOptions:MTL4VisibilityOptionDevice];
         ctx.stats_barriers.fetch_add(1, std::memory_order_relaxed);
+        ctx.stats_barriers_dev_vis.fetch_add(1, std::memory_order_relaxed);
       }
       else
       {
@@ -2587,6 +2645,7 @@ MRCOwned<id> Metal::Metal4CreateRenderEncoder(id cb4, MTLRenderPassDescriptor* m
                            beforeStages:MTLStageVertex
                       visibilityOptions:MTL4VisibilityOptionDevice];
           ctx.stats_barriers.fetch_add(1, std::memory_order_relaxed);
+          ctx.stats_barriers_dev_vis.fetch_add(1, std::memory_order_relaxed);
         }
         if (fs_after != 0)
         {
@@ -2595,6 +2654,8 @@ MRCOwned<id> Metal::Metal4CreateRenderEncoder(id cb4, MTLRenderPassDescriptor* m
                       visibilityOptions:fs_device_visibility ? MTL4VisibilityOptionDevice :
                                                                MTL4VisibilityOptionNone];
           ctx.stats_barriers.fetch_add(1, std::memory_order_relaxed);
+          if (fs_device_visibility)
+            ctx.stats_barriers_dev_vis.fetch_add(1, std::memory_order_relaxed);
         }
       }
       return MRCRetain(static_cast<id>(enc4));
@@ -2660,6 +2721,7 @@ MRCOwned<id> Metal::Metal4CreateRenderEncoderDirect(id cb4, id d4_raw,
                        beforeStages:(MTLStageVertex | MTLStageFragment)
                   visibilityOptions:MTL4VisibilityOptionDevice];
       ctx.stats_barriers.fetch_add(1, std::memory_order_relaxed);
+      ctx.stats_barriers_dev_vis.fetch_add(1, std::memory_order_relaxed);
     }
     else
     {
@@ -2669,6 +2731,7 @@ MRCOwned<id> Metal::Metal4CreateRenderEncoderDirect(id cb4, id d4_raw,
                          beforeStages:MTLStageVertex
                     visibilityOptions:MTL4VisibilityOptionDevice];
         ctx.stats_barriers.fetch_add(1, std::memory_order_relaxed);
+        ctx.stats_barriers_dev_vis.fetch_add(1, std::memory_order_relaxed);
       }
       if (fs_after != 0)
       {
@@ -2677,6 +2740,8 @@ MRCOwned<id> Metal::Metal4CreateRenderEncoderDirect(id cb4, id d4_raw,
                     visibilityOptions:fs_device_visibility ? MTL4VisibilityOptionDevice :
                                                              MTL4VisibilityOptionNone];
         ctx.stats_barriers.fetch_add(1, std::memory_order_relaxed);
+        if (fs_device_visibility)
+          ctx.stats_barriers_dev_vis.fetch_add(1, std::memory_order_relaxed);
       }
     }
     return MRCRetain(static_cast<id>(enc4));

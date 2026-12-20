@@ -26,7 +26,8 @@ extern "C" void neostation_dolphin_metal4_breakdown_snapshot(
     uint64_t* cpu_gpu_sync_wait_us, uint64_t* cpu_gpu_sync_count, bool reset_window_max);
 extern "C" void neostation_dolphin_metal4_prof_snapshot(
     bool* gpu_ts_avail, uint64_t* gpu_ts_frames, uint64_t* gpu_stage_us_out6,
-    uint64_t* gpu_wall_us, uint64_t* ad_tex, uint64_t* ad_ras, uint64_t* ad_other);
+    uint64_t* gpu_wall_us, uint64_t* ad_tex, uint64_t* ad_ras, uint64_t* ad_other,
+    uint64_t* dc_uber, uint64_t* barriers_dev_vis);
 #pragma GCC visibility pop
 
 namespace
@@ -126,6 +127,8 @@ struct DOLMetal4LastCounters
   uint64_t ad_tex = 0;
   uint64_t ad_ras = 0;
   uint64_t ad_other = 0;
+  uint64_t dc_uber = 0;
+  uint64_t barriers_dev_vis = 0;
   uint64_t cpu_stage_us[3] = {};
   uint64_t latched_gpu_ts_frames = 0;
   uint64_t latched_gpu_stage_us[6] = {};
@@ -133,6 +136,8 @@ struct DOLMetal4LastCounters
   uint64_t latched_ad_tex = 0;
   uint64_t latched_ad_ras = 0;
   uint64_t latched_ad_other = 0;
+  uint64_t latched_dc_uber = 0;
+  uint64_t latched_barriers_dev_vis = 0;
   uint64_t latched_cpu_stage_us[3] = {};
   uint64_t gc_tot[4] = {};
   uint64_t gc_act[4] = {};
@@ -245,9 +250,9 @@ char* neostation_dolphin_performance_snapshot(void)
         needs_reset || should_latch);
     bool gpu_ts_avail = false;
     uint64_t gpu_ts_fr = 0, gpu_stage_now[6] = {}, gpu_wall = 0;
-    uint64_t ad_tex = 0, ad_ras = 0, ad_other = 0;
+    uint64_t ad_tex = 0, ad_ras = 0, ad_other = 0, dc_uber = 0, br_dev_vis = 0;
     neostation_dolphin_metal4_prof_snapshot(&gpu_ts_avail, &gpu_ts_fr, gpu_stage_now, &gpu_wall,
-                                            &ad_tex, &ad_ras, &ad_other);
+                                            &ad_tex, &ad_ras, &ad_other, &dc_uber, &br_dev_vis);
     uint64_t cpu_st_now[3] = {};
     bool prof_counter_reset = false;
     for (int i = 0; i < 3; ++i)
@@ -257,7 +262,8 @@ char* neostation_dolphin_performance_snapshot(void)
         prof_counter_reset = true;
     }
     if (gpu_ts_fr < m4.gpu_ts_frames || gpu_wall < m4.gpu_wall_us || ad_tex < m4.ad_tex ||
-        ad_ras < m4.ad_ras || ad_other < m4.ad_other)
+        ad_ras < m4.ad_ras || ad_other < m4.ad_other || dc_uber < m4.dc_uber ||
+        br_dev_vis < m4.barriers_dev_vis)
     {
       prof_counter_reset = true;
     }
@@ -310,9 +316,12 @@ char* neostation_dolphin_performance_snapshot(void)
       m4.ad_tex = ad_tex;
       m4.ad_ras = ad_ras;
       m4.ad_other = ad_other;
+      m4.dc_uber = dc_uber;
+      m4.barriers_dev_vis = br_dev_vis;
       m4.latched_gpu_ts_frames = 0;
       m4.latched_gpu_wall_us = 0;
       m4.latched_ad_tex = m4.latched_ad_ras = m4.latched_ad_other = 0;
+      m4.latched_dc_uber = m4.latched_barriers_dev_vis = 0;
       for (int i = 0; i < 6; ++i)
       {
         m4.gpu_stage_us[i] = gpu_stage_now[i];
@@ -406,11 +415,15 @@ char* neostation_dolphin_performance_snapshot(void)
       m4.latched_ad_tex = ad_tex - m4.ad_tex;
       m4.latched_ad_ras = ad_ras - m4.ad_ras;
       m4.latched_ad_other = ad_other - m4.ad_other;
+      m4.latched_dc_uber = dc_uber - m4.dc_uber;
+      m4.latched_barriers_dev_vis = br_dev_vis - m4.barriers_dev_vis;
       m4.gpu_ts_frames = gpu_ts_fr;
       m4.gpu_wall_us = gpu_wall;
       m4.ad_tex = ad_tex;
       m4.ad_ras = ad_ras;
       m4.ad_other = ad_other;
+      m4.dc_uber = dc_uber;
+      m4.barriers_dev_vis = br_dev_vis;
       for (int i = 0; i < 6; ++i)
       {
         m4.latched_gpu_stage_us[i] =
@@ -547,6 +560,7 @@ char* neostation_dolphin_performance_snapshot(void)
       @"m4ComputePasses": @(d_cp),
       @"m4Commits": @(d_cm),
       @"m4Barriers": @(d_br),
+      @"m4BarriersDeviceVis": @(m4.latched_barriers_dev_vis),
       @"m4SlotWaits": @(d_sw),
       @"m4ResidencyCommits": @(d_rc),
       @"m4DrawCalls": @(d_dc),
@@ -582,6 +596,7 @@ char* neostation_dolphin_performance_snapshot(void)
       @"dcAlphaDiscardTex": @(m4.latched_ad_tex),
       @"dcAlphaDiscardRas": @(m4.latched_ad_ras),
       @"dcAlphaDiscardOther": @(m4.latched_ad_other),
+      @"dcUberShader": @(m4.latched_dc_uber),
       @"m4DepthFreePasses": @(d_df),
       @"m4SubRectPasses": @(d_sr),
       @"m4SubRectSavedPct": DOLPerformanceNumber(sr_saved_pct),
