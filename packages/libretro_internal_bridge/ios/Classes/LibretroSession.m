@@ -875,6 +875,10 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
     return;
   }
   _presenter.smooth = _smooth;
+  // Unlock full screen-resolution MetalFX Spatial strictly for GBA (mGBA); every
+  // other 2D and 3D core keeps the standard LIBRETRO_METALFX_MAX_FACTOR (3x) cap.
+  _presenter.metalFXFullScreenResolution =
+      [_configuration.coreId isEqualToString:@"mgba"] && [_console isEqualToString:@"gba"];
   _presenter.diagnosticHandler = ^(NSString *event) { [diagnosticJournal note:event]; };
   _translationSession = [RBTranslationSessionHandle
       attachWithEngineId:@"libretro"
@@ -915,8 +919,9 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
   [self syncPresenterDisplayMetrics];
   [self applyVideoSettings];
   [self updateMetalFXSuspension];
-  [_journal note:[NSString stringWithFormat:@"[rb-metalfx] supported=%d enabled=%d suspended=%d core=%@",
-    _presenter.metalFXSupported, _metalFX, _metalFXSuspended, _configuration.coreId ?: @""]];
+  [_journal note:[NSString stringWithFormat:@"[rb-metalfx] supported=%d enabled=%d suspended=%d full_res=%d core=%@",
+    _presenter.metalFXSupported, _metalFX, _metalFXSuspended, _presenter.metalFXFullScreenResolution,
+    _configuration.coreId ?: @""]];
   [_journal note:[NSString stringWithFormat:@"[rb-metal4] active=%d hdr=%d fi_mfx=%d fi_vt=%d core=%@ console=%@",
     _presenter.metal4Active, _presenter.hdrActive, _presenter.metalFXFrameInterpSupported,
     _presenter.videoToolboxFrameInterpSupported, _configuration.coreId ?: @"", _console ?: @""]];

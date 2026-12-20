@@ -1433,7 +1433,11 @@ static void LibretroEnsureMetalFXLoaded(void) {
   }
   if (_activeCb3 != nil) {
     if (minDuration > 0.0) {
+#if !TARGET_OS_SIMULATOR
       [_activeCb3 presentDrawable:drawable afterMinimumDuration:minDuration];
+#else
+      [_activeCb3 presentDrawable:drawable];
+#endif
     } else {
       [_activeCb3 presentDrawable:drawable];
     }

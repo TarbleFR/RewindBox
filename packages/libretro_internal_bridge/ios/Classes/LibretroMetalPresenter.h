@@ -195,6 +195,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// Any thread. While YES (device hot, Low Power Mode) the standard picture is
 /// drawn and the MetalFX textures are released; the choice is kept.
 @property(atomic, assign) BOOL metalFXSuspended;
+/// Any thread. When YES (enabled strictly for GBA / mGBA), unlocks MetalFX
+/// Spatial output up to the actual screen viewport resolution (with automatic
+/// step-down fallback if MTLFXSpatialScaler rejects a high scale ratio).
+/// Default NO keeps the standard LIBRETRO_METALFX_MAX_FACTOR (3x) cap.
+@property(atomic, assign) BOOL metalFXFullScreenResolution;
 /// YES when the last frame drew at least one screen through MetalFX.
 @property(atomic, readonly) BOOL metalFXActive;
 /// Why the last frame with MetalFX enabled drew a screen without it

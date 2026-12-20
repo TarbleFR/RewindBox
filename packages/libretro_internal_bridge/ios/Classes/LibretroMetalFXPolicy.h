@@ -48,13 +48,16 @@ static inline BOOL LibretroMetalFXSizeIsEmpty(LibretroMetalFXSize size) {
 
 /// Output of the scaler for a screen whose content is `content` texels and whose
 /// place on the drawable is `placeWidth` x `placeHeight` pixels along the
-/// picture's axes: the place, capped at LIBRETRO_METALFX_MAX_FACTOR x the content
-/// on each axis. {0, 0} when MetalFX does not apply: no content, a place that is
-/// not finite, under one pixel, smaller than the content on an axis, enlarged
-/// less than LIBRETRO_METALFX_MIN_FACTOR on both axes, or wider or taller than
-/// LIBRETRO_METALFX_MAX_SIDE once capped.
-static inline LibretroMetalFXSize LibretroMetalFXOutputSize(LibretroMetalFXSize content, double placeWidth,
-                                                            double placeHeight) {
+/// picture's axes: the place, optionally capped at `maxFactor` x the content on
+/// each axis (`maxFactor <= 0.0` removes the factor cap up to the screen place,
+/// bounded only by LIBRETRO_METALFX_MAX_SIDE). {0, 0} when MetalFX does not
+/// apply: no content, a place that is not finite, under one pixel, smaller than
+/// the content on an axis, enlarged less than LIBRETRO_METALFX_MIN_FACTOR on
+/// both axes, or wider or taller than LIBRETRO_METALFX_MAX_SIDE once capped.
+static inline LibretroMetalFXSize LibretroMetalFXOutputSizeWithMaxFactor(LibretroMetalFXSize content,
+                                                                         double placeWidth,
+                                                                         double placeHeight,
+                                                                         double maxFactor) {
   const LibretroMetalFXSize none = LibretroMetalFXSizeMake(0, 0);
   if (LibretroMetalFXSizeIsEmpty(content) || !isfinite(placeWidth) || !isfinite(placeHeight)) return none;
   const double width = round(placeWidth);
@@ -65,10 +68,21 @@ static inline LibretroMetalFXSize LibretroMetalFXOutputSize(LibretroMetalFXSize 
       height < (double)content.height * LIBRETRO_METALFX_MIN_FACTOR) {
     return none;
   }
-  const double cappedWidth = fmin(width, floor((double)content.width * LIBRETRO_METALFX_MAX_FACTOR));
-  const double cappedHeight = fmin(height, floor((double)content.height * LIBRETRO_METALFX_MAX_FACTOR));
+  double cappedWidth = width;
+  double cappedHeight = height;
+  if (maxFactor > 0.0 && isfinite(maxFactor)) {
+    cappedWidth = fmin(width, floor((double)content.width * maxFactor));
+    cappedHeight = fmin(height, floor((double)content.height * maxFactor));
+  }
+  if (cappedWidth < (double)content.width || cappedHeight < (double)content.height) return none;
   if (cappedWidth > LIBRETRO_METALFX_MAX_SIDE || cappedHeight > LIBRETRO_METALFX_MAX_SIDE) return none;
   return LibretroMetalFXSizeMake((NSUInteger)cappedWidth, (NSUInteger)cappedHeight);
+}
+
+/// Output of the scaler using the standard LIBRETRO_METALFX_MAX_FACTOR cap.
+static inline LibretroMetalFXSize LibretroMetalFXOutputSize(LibretroMetalFXSize content, double placeWidth,
+                                                            double placeHeight) {
+  return LibretroMetalFXOutputSizeWithMaxFactor(content, placeWidth, placeHeight, LIBRETRO_METALFX_MAX_FACTOR);
 }
 
 static inline NSUInteger LibretroMetalFXRoundUp(NSUInteger value, NSUInteger limit) {

@@ -284,6 +284,7 @@ static NSArray *SlangValues(NeoSlangProgram *program, NSDictionary<NSString *, N
 @property(nonatomic, strong) id<MTLTexture> output;
 @property(nonatomic, assign) LibretroMetalFXSize inputSize;
 @property(nonatomic, assign) LibretroMetalFXSize outputSize;
+@property(nonatomic, assign) LibretroMetalFXSize requestedOutputSize;
 @property(nonatomic, assign) MTLPixelFormat pixelFormat;
 @property(nonatomic, assign) BOOL hdr;
 @property(nonatomic, assign) BOOL metal4;
@@ -292,61 +293,90 @@ static NSArray *SlangValues(NeoSlangProgram *program, NSDictionary<NSString *, N
 @implementation LibretroMetalFXScreen
 @end
 
-static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *runtime, LibretroMetalFXSize input,
-                                                         LibretroMetalFXSize output, MTLPixelFormat pixelFormat,
-                                                         BOOL hdr, NSString **failure) {
+static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *runtime, LibretroMetalFXSize content,
+                                                         LibretroMetalFXSize input, LibretroMetalFXSize requestedOutput,
+                                                         MTLPixelFormat pixelFormat, BOOL hdr, NSString **failure) {
   if (runtime == nil || runtime.device == nil) {
     *failure = @"METALFX_UNSUPPORTED";
     return nil;
   }
   const BOOL isMetal4 = runtime.metal4Active;
-  MTLTextureUsage colorUsage = MTLTextureUsageShaderRead;
-  MTLTextureUsage outputUsage = MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
-  id scaler = [runtime createMetalFXSpatialScalerWithInputWidth:input.width
-                                                    inputHeight:input.height
-                                                    outputWidth:output.width
-                                                   outputHeight:output.height
-                                                    pixelFormat:pixelFormat
-                                                            hdr:hdr
-                                                  outColorUsage:&colorUsage
-                                                 outOutputUsage:&outputUsage];
-  if (scaler == nil) {
-    *failure = @"METALFX_CREATE";
-    return nil;
-  }
-  MTLTextureDescriptor *inputDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pixelFormat
-                                                                                       width:input.width
-                                                                                      height:input.height
-                                                                                   mipmapped:NO];
-  inputDesc.usage = colorUsage | MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-  inputDesc.storageMode = MTLStorageModePrivate;
-  MTLTextureDescriptor *outputDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pixelFormat
-                                                                                        width:output.width
-                                                                                       height:output.height
-                                                                                    mipmapped:NO];
-  outputDesc.usage = outputUsage | MTLTextureUsageShaderRead;
-  outputDesc.storageMode = MTLStorageModePrivate;
-  id<MTLTexture> inputTexture = [runtime.device newTextureWithDescriptor:inputDesc];
-  id<MTLTexture> outputTexture = [runtime.device newTextureWithDescriptor:outputDesc];
-  if (inputTexture == nil || outputTexture == nil) {
-    *failure = @"METALFX_MEMORY";
-    return nil;
-  }
-  inputTexture.label = @"Libretro MetalFX input";
-  outputTexture.label = @"Libretro MetalFX output";
-  [runtime trackAllocation:inputTexture];
-  [runtime trackAllocation:outputTexture];
+  const BOOL aboveDefaultCap =
+      (double)requestedOutput.width > floor((double)content.width * LIBRETRO_METALFX_MAX_FACTOR) ||
+      (double)requestedOutput.height > floor((double)content.height * LIBRETRO_METALFX_MAX_FACTOR);
 
-  LibretroMetalFXScreen *screen = [LibretroMetalFXScreen new];
-  screen.scaler = scaler;
-  screen.input = inputTexture;
-  screen.output = outputTexture;
-  screen.inputSize = input;
-  screen.outputSize = output;
-  screen.pixelFormat = pixelFormat;
-  screen.hdr = hdr;
-  screen.metal4 = isMetal4;
-  return screen;
+  // Try the requested output first (full screen resolution when unlocked for
+  // GBA / mGBA). If MTLFXSpatialScaler rejects a high ratio or VRAM is tight,
+  // step down cleanly through descending caps down to the proven 3x / 2x ratios.
+  LibretroMetalFXSize candidates[6];
+  NSUInteger candidateCount = 0;
+  candidates[candidateCount++] = requestedOutput;
+  if (aboveDefaultCap) {
+    static const double kFallbackCaps[] = {6.0, 4.0, LIBRETRO_METALFX_MAX_FACTOR, 2.0};
+    for (NSUInteger c = 0; c < sizeof(kFallbackCaps) / sizeof(kFallbackCaps[0]); c++) {
+      const LibretroMetalFXSize cand = LibretroMetalFXOutputSizeWithMaxFactor(
+          content, (double)requestedOutput.width, (double)requestedOutput.height, kFallbackCaps[c]);
+      if (LibretroMetalFXSizeIsEmpty(cand) || cand.width < input.width || cand.height < input.height) continue;
+      const LibretroMetalFXSize prev = candidates[candidateCount - 1];
+      if (cand.width >= prev.width && cand.height >= prev.height) continue;
+      candidates[candidateCount++] = cand;
+    }
+  }
+
+  NSString *lastFailure = @"METALFX_CREATE";
+  for (NSUInteger attempt = 0; attempt < candidateCount; attempt++) {
+    const LibretroMetalFXSize outSize = candidates[attempt];
+    MTLTextureUsage colorUsage = MTLTextureUsageShaderRead;
+    MTLTextureUsage outputUsage = MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
+    id scaler = [runtime createMetalFXSpatialScalerWithInputWidth:input.width
+                                                      inputHeight:input.height
+                                                      outputWidth:outSize.width
+                                                     outputHeight:outSize.height
+                                                      pixelFormat:pixelFormat
+                                                              hdr:hdr
+                                                    outColorUsage:&colorUsage
+                                                   outOutputUsage:&outputUsage];
+    if (scaler == nil) {
+      lastFailure = @"METALFX_CREATE";
+      continue;
+    }
+    MTLTextureDescriptor *inputDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pixelFormat
+                                                                                         width:input.width
+                                                                                        height:input.height
+                                                                                     mipmapped:NO];
+    inputDesc.usage = colorUsage | MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    inputDesc.storageMode = MTLStorageModePrivate;
+    MTLTextureDescriptor *outputDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pixelFormat
+                                                                                          width:outSize.width
+                                                                                         height:outSize.height
+                                                                                      mipmapped:NO];
+    outputDesc.usage = outputUsage | MTLTextureUsageShaderRead;
+    outputDesc.storageMode = MTLStorageModePrivate;
+    id<MTLTexture> inputTexture = [runtime.device newTextureWithDescriptor:inputDesc];
+    id<MTLTexture> outputTexture = [runtime.device newTextureWithDescriptor:outputDesc];
+    if (inputTexture == nil || outputTexture == nil) {
+      lastFailure = @"METALFX_MEMORY";
+      continue;
+    }
+    inputTexture.label = @"Libretro MetalFX input";
+    outputTexture.label = @"Libretro MetalFX output";
+    [runtime trackAllocation:inputTexture];
+    [runtime trackAllocation:outputTexture];
+
+    LibretroMetalFXScreen *screen = [LibretroMetalFXScreen new];
+    screen.scaler = scaler;
+    screen.input = inputTexture;
+    screen.output = outputTexture;
+    screen.inputSize = input;
+    screen.outputSize = outSize;
+    screen.requestedOutputSize = requestedOutput;
+    screen.pixelFormat = pixelFormat;
+    screen.hdr = hdr;
+    screen.metal4 = isMetal4;
+    return screen;
+  }
+  *failure = lastFailure;
+  return nil;
 }
 
 @interface LibretroMetalFXUpscaler : NSObject
@@ -463,7 +493,8 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
     return nil;
   }
   if (current != nil && current.metal4 == curM4 && current.pixelFormat == pixelFormat && current.hdr == hdr &&
-      LibretroMetalFXSizeEqual(current.inputSize, allocation) && LibretroMetalFXSizeEqual(current.outputSize, output)) {
+      LibretroMetalFXSizeEqual(current.inputSize, allocation) &&
+      LibretroMetalFXSizeEqual(current.requestedOutputSize, output)) {
     return current;
   }
   if (failedCode != nil && failedMetal4 == curM4 && failedFormat == pixelFormat &&
@@ -483,6 +514,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   if (synchronous) {
     NSString *code = nil;
     LibretroMetalFXScreen *screen = [self buildScreenAtIndex:index
+                                                     content:content
                                                        input:allocation
                                                       output:output
                                                  pixelFormat:pixelFormat
@@ -503,6 +535,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
       dispatch_async(_queue, ^{
         NSString *code = nil;
         [weakSelf buildScreenAtIndex:index
+                             content:content
                                input:allocation
                               output:output
                          pixelFormat:pixelFormat
@@ -518,6 +551,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
 }
 
 - (nullable LibretroMetalFXScreen *)buildScreenAtIndex:(NSUInteger)index
+                                               content:(LibretroMetalFXSize)content
                                                  input:(LibretroMetalFXSize)input
                                                 output:(LibretroMetalFXSize)output
                                            pixelFormat:(MTLPixelFormat)pixelFormat
@@ -535,7 +569,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   }
   const CFTimeInterval start = CACurrentMediaTime();
   NSString *code = nil;
-  LibretroMetalFXScreen *screen = LibretroMetalFXBuildScreen(_runtime, input, output, pixelFormat, hdr, &code);
+  LibretroMetalFXScreen *screen = LibretroMetalFXBuildScreen(_runtime, content, input, output, pixelFormat, hdr, &code);
   const double milliseconds = (CACurrentMediaTime() - start) * 1000.0;
   BOOL installed = NO;
   NSUInteger bytes = 0;
@@ -564,11 +598,17 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   if (discarded && screen != nil) [self retireScreen:screen];
   void (^diagnostic)(NSString *) = self.diagnosticHandler;
   if (diagnostic != nil) {
-    diagnostic([NSString stringWithFormat:@"[rb-metalfx] screen=%lu m4=%d hdr=%d in=%lux%lu out=%lux%lu %@ "
+    const LibretroMetalFXSize builtOut = screen != nil ? screen.outputSize : output;
+    NSString *fallbackNote =
+        (screen != nil && !LibretroMetalFXSizeEqual(builtOut, output))
+            ? [NSString stringWithFormat:@" (fallback_from=%lux%lu)", (unsigned long)output.width,
+                                         (unsigned long)output.height]
+            : @"";
+    diagnostic([NSString stringWithFormat:@"[rb-metalfx] screen=%lu m4=%d hdr=%d in=%lux%lu out=%lux%lu%@ %@ "
                                           @"create_ms=%.1f texture_bytes=%lu%@",
                                           (unsigned long)index, _runtime.metal4Active ? 1 : 0, hdr ? 1 : 0,
                                           (unsigned long)input.width, (unsigned long)input.height,
-                                          (unsigned long)output.width, (unsigned long)output.height,
+                                          (unsigned long)builtOut.width, (unsigned long)builtOut.height, fallbackNote,
                                           screen != nil ? @"built" : [@"failed " stringByAppendingString:code ?: @""],
                                           milliseconds, (unsigned long)bytes, discarded ? @" discarded" : @""]);
   }
@@ -2783,7 +2823,9 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
     if (lastGpuMs > (nativePeriodMs - 4.5)) {
       mfxFailure = @"METALFX_BUDGET";
     } else {
-      const LibretroMetalFXSize natScaled = LibretroMetalFXOutputSize(natContent, estAlongX, estAlongY);
+      const double mfxMaxFactor = self.metalFXFullScreenResolution ? 0.0 : LIBRETRO_METALFX_MAX_FACTOR;
+      const LibretroMetalFXSize natScaled =
+          LibretroMetalFXOutputSizeWithMaxFactor(natContent, estAlongX, estAlongY, mfxMaxFactor);
       if (LibretroMetalFXSizeIsEmpty(natScaled)) {
         mfxFailure = @"METALFX_RATIO";
       } else {
@@ -3480,7 +3522,9 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
                                                                   (NSUInteger)MAX(1L, lround(source.h * frameHeight)));
       const double alongWidth = quarterTurn ? output.h : output.w;
       const double alongHeight = quarterTurn ? output.w : output.h;
-      const LibretroMetalFXSize scaled = LibretroMetalFXOutputSize(content, alongWidth, alongHeight);
+      const double mfxMaxFactor = self.metalFXFullScreenResolution ? 0.0 : LIBRETRO_METALFX_MAX_FACTOR;
+      const LibretroMetalFXSize scaled =
+          LibretroMetalFXOutputSizeWithMaxFactor(content, alongWidth, alongHeight, mfxMaxFactor);
       NSString *screenFailure = nil;
       LibretroMetalFXScreen *state = nil;
       if (LibretroMetalFXSizeIsEmpty(scaled)) {
