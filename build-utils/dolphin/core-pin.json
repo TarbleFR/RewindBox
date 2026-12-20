@@ -12,26 +12,26 @@
   "upstreamRevision": "7cac54161659421ed95c2cd1c0b0746539a4cd38",
   "dolphinEngineRepository": "https://github.com/dolphin-emu/dolphin.git",
   "dolphinEngineRevision": "0678b22da67efe193456c79b27a3922a826d7047",
-  "payloadFingerprint": "d72918e95a238a6e68cd4e48e2fc2b7faa92e53d3329e5d51c780bcbff09050e",
+  "payloadFingerprint": "3c0a395e3d8c0349cc50bcd364e880da3be061ec5edef37881b1240a38b7426e",
   "origin": {
-    "run": 50657610526,
+    "run": 50682808531,
     "attempt": 1,
-    "artifact": 17378433205,
-    "name": "DolphinCore-AchievementTranslation-4975b8d0274a1b665f01504ed1b997d20f94dee1",
-    "bytes": 10308299,
-    "sha256": "13f56d8edf40c6011a2a38462756827f3d49131ec4f52dc4f50005b85db1f2ce",
-    "expiresAt": "2027-01-03T17:41:55Z",
+    "artifact": 17390401252,
+    "name": "DolphinCore-AchievementTranslation-6882f475657e2f3e786a11c158dc89f4627fe44e",
+    "bytes": 10309964,
+    "sha256": "dfcb1cd12fd4a3085a86ced2fa81ab65adb1fccd7a563d141eaf81bd4c344cbf",
+    "expiresAt": "2027-01-03T22:03:02Z",
     "workflow": ".github/workflows/achievement-translation-dolphin.yml",
-    "job": 156312972621,
+    "job": 156392008960,
     "jobName": "Build Dolphin Core arm64",
-    "source": "4975b8d0274a1b665f01504ed1b997d20f94dee1",
-    "tree": "067bbf297936f47c188470cef350648d97ae308b"
+    "source": "6882f475657e2f3e786a11c158dc89f4627fe44e",
+    "tree": "3ddf61bac0d1e4166715c9c1f00d0a30c9ef7d98"
   },
   "binary": {
     "architecture": "arm64",
     "minimumOS": "17.4.0",
-    "bytes": 17697104,
-    "sha256": "5f945fd4f281245aa6019fe129012ddbdecc29ac1e9002b87b7fe5c7ff608a8f",
+    "bytes": 17699144,
+    "sha256": "02d5548447d84efc804d6be3d163b5019449381a9769b01bdf7eec853306fbd1",
     "weakFrameworks": [
       "/System/Library/Frameworks/MetalFX.framework/MetalFX"
     ],
@@ -40,7 +40,7 @@
     "useRetroAchievements": true
   },
   "sourceInputs": {
-    "build-utils/patch_dolphin_internal_core_v2.py": "b4d9ab035022c93d34040172c76043f8495e2e01fd41957cda52bad45fd4d5d9",
+    "build-utils/patch_dolphin_internal_core_v2.py": "39e0593a6ac84b64fa532926c70b00df8d7ca72ac80690b7faf38f5640124ade",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementPresentation.inc": "8402b3b8600a6b95ac71582023257eca506f223933ff4ca8994ace7560228980",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc": "d64962606b9205b38d3a00ba06626cd3b5140581b00128812d6b2f3a4dccb9e0",
     "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "d0aaed941ff74558cb2eba9e43df0a20ecc501ef2ae8b527e950866f55c996a5",
@@ -59,10 +59,10 @@
     "packages/dolphin_internal_bridge/core/iCubeInterpreter_Paired.cpp.inc": "e41979f837495d1f2a0a052be2fc155f299778f95681e233f0a7600ce50a6aa9"
   },
   "replaces": {
-    "source": "516ca2f4686d3f5e15bf272c126b739e9ebc75b1",
-    "run": 50640879525,
-    "artifact": 17372696882,
-    "payloadFingerprint": "3db9d233b3403b8c8a2785f9f5d884f4fcf95ab852e1e76ce063bf6a69367ac6"
+    "source": "4975b8d0274a1b665f01504ed1b997d20f94dee1",
+    "run": 50657610526,
+    "artifact": 17378433205,
+    "payloadFingerprint": "d72918e95a238a6e68cd4e48e2fc2b7faa92e53d3329e5d51c780bcbff09050e"
   },
-  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 with hidden visibility, Release OBJC/OBJCXX -O3 -mcpu=apple-a12, videometal -fno-exceptions, and ThinLTO (run 50657610526, job 156312972621, source 4975b8d0274a1b665f01504ed1b997d20f94dee1, upstream Dolphin 2609.0 0678b22da67efe193456c79b27a3922a826d7047 + DolphiniOS 7cac54161659421ed95c2cd1c0b0746539a4cd38 + Provenance-Emu/iCube CIR & PsNeon 13cb37e214e45c55b57bff1a7c40be30e5218716 GPL-2.0-or-later; binary 17697104 bytes / 16.88 MB, 0 Wiimmfi, netplayAbi=1, achievementPresenter=1, useRetroAchievements=true). Stays on Metal 4 with 4x 3D and 4x XFB intact, keeps f9dda6a47 gpuPresentMs accounting, 31d343ccd immediate Hybrid UberShader exit, 4da09f2bf boot g_ActiveConfig/EFB compressionType log + dcUberShader + m4BarriersDeviceVis, and zero-cost async gpuWallMs. Addresses Segment 40/41 (IPA 955) physical iPhone findings via 4 isolated commits: (1) 3f83cb739 restores 98afd340d Metal 4 write-coalescing barriers (fixes +1.2 extra mid-pass barriers/f); (2) 17f4db770 removes >2x IR half-scale/intensity EFB copy cap (all 11 rpEfbCopy totaled 0.86ms, restores pure 4x); (3) e26302196 strips always-on MTL4CounterHeap pass timestamps, hot-path Fifo/Vtx/RA CPU timers, and 1-frame menu trace (root cause of 2.2x enc/100dc doubling, +2-3ms GPU bubbles, and CPU saturation/CLPC regression); (4) 4975b8d02 detaches PipelineBinaryArchive::Shutdown() serialization onto a process-lifetime serial queue via shared_ptr<ArchiveState> (fixes 8,946ms cleanup.core_join / 9.08s Quit UI freeze). Physical runtime on iPhone NOT YET MEASURED."
+  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 with hidden visibility, Release OBJC/OBJCXX -O3 -mcpu=apple-a12, videometal -fno-exceptions, and ThinLTO (run 50682808531, job 156392008960, source 6882f475657e2f3e786a11c158dc89f4627fe44e, upstream Dolphin 2609.0 0678b22da67efe193456c79b27a3922a826d7047 + DolphiniOS 7cac54161659421ed95c2cd1c0b0746539a4cd38 + Provenance-Emu/iCube CIR & PsNeon 13cb37e214e45c55b57bff1a7c40be30e5218716 GPL-2.0-or-later; binary 17699144 bytes / 16.88 MB, 0 Wiimmfi, netplayAbi=1, achievementPresenter=1, useRetroAchievements=true). Stays on Metal 4 with 4x 3D and 4x XFB intact, all LiveDebug JSON telemetry keys preserved, and all 4975b8d02 fixes retained. Addresses Segment 42 (IPA 956) physical iPhone CPU P-core saturation (99.7-100.6% 1-core in 3D menus & heavy race pack) and GPU fullscreen FBFetch reinterpret load (8-10.4 fullscreen 2560x2112 passes/frame) via 3 bit-exact isolated commits: (1) 752fe3354 switches ShaderCache GX/Uber pipeline maps from O(log N) std::map to O(1) std::unordered_map with ARMv8 hardware CRC32 (Common::GetHash64) and adds exact BP/XF dirty tracking for VS/PS/GS UIDs in VertexManagerBase::UpdatePipelineConfig; (2) b0b37659b defers and coalesces inverse non-MSAA RGB8<->RGBA6 EFB reinterpretations in FramebufferManager (canceling back-to-back no-op pairs and full-EFB clear overwrites before materializing at draws/copies/peeks/pokes/partial clears); (3) 6882f4756 hoists MEM1/MEM2 pointers & bounds once per AchievementManager::DoFrame and fast-rejects physical addresses outside MEM1/MEM2/FakeVMEM/L1Cache in MemoryPeeker without CPUThreadGuard. Physical runtime on iPhone NOT YET MEASURED."
 }
