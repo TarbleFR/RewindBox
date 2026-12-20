@@ -1166,21 +1166,36 @@ kernel void psx_scanout_compose_comp(
     bool has_hi_res     = ((p.flags.x & (1u << 5)) != 0u);
 
     float2 norm = (float2(gid) + 0.5f) / float2(float(out_w), float(out_h));
-    float vram_x = float(p.src_rect.x) + norm.x * float(p.src_rect.z);
-    float vram_y = float(p.src_rect.y) + norm.y * float(p.src_rect.w);
+    float disp_x = norm.x * float(p.src_rect.z);
+    float disp_y = norm.y * float(p.src_rect.w);
+
+    uint act_x = p.dst_rect.x;
+    uint act_y = p.dst_rect.y;
+    uint act_w = (p.dst_rect.z > 0u) ? p.dst_rect.z : p.src_rect.z;
+    uint act_h = (p.dst_rect.w > 0u) ? p.dst_rect.w : p.src_rect.w;
+    if (disp_x < float(act_x) || disp_x >= float(act_x + act_w) ||
+        disp_y < float(act_y) || disp_y >= float(act_y + act_h)) {
+        out_img.write(half4(0.0h, 0.0h, 0.0h, 1.0h), gid);
+        return;
+    }
+
+    float local_x = disp_x - float(act_x);
+    float local_y = disp_y - float(act_y);
+    float vram_x = float(p.src_rect.x) + local_x;
+    float vram_y = float(p.src_rect.y) + local_y;
 
     if (bob_deint) {
         // Bob deinterlacing: linearly interpolate active field parity lines
         float field_y = floor(vram_y * 0.5f) * 2.0f + (field_odd ? 1.0f : 0.0f) + 0.5f;
-        vram_y = clamp(field_y, float(p.src_rect.y) + 0.5f, float(p.src_rect.y + p.src_rect.w) - 0.5f);
+        vram_y = clamp(field_y, float(p.src_rect.y) + 0.5f, float(p.src_rect.y + act_h) - 0.5f);
     }
 
     half3 rgb;
     if (is_24bpp) {
-        uint px = uint(clamp(norm.x * float(p.src_rect.z), 0.0f, float(p.src_rect.z - 1u)));
+        uint px = uint(clamp(local_x, 0.0f, float(act_w - 1u)));
         uint py = uint(vram_y) & 511u;
         rgb = read_vram_24bpp(vram16, p.src_rect.x, py, px);
-        if (mdec_yuv && px > 0u && px + 1u < p.src_rect.z) {
+        if (mdec_yuv && px > 0u && px + 1u < act_w) {
             half3 l = read_vram_24bpp(vram16, p.src_rect.x, py, px - 1u);
             half3 r = read_vram_24bpp(vram16, p.src_rect.x, py, px + 1u);
             half y_c = dot(rgb, half3(0.299h, 0.587h, 0.114h));
