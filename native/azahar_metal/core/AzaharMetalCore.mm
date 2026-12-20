@@ -955,6 +955,7 @@ struct CoreSession {
     mutable std::mutex log_file_mutex;
     std::string log_path;
 
+    mutable std::mutex event_mutex;
     uint64_t transaction{0};
     NeoAzaharMetalEventFn event_cb{nullptr};
     void* event_ctx{nullptr};
@@ -992,8 +993,17 @@ struct CoreSession {
     }
 
     void EmitEvent(const char* name, const char* detail = "") const {
-        if (event_cb) {
-            event_cb(event_ctx, transaction, name, detail ? detail : "");
+        NeoAzaharMetalEventFn cb = nullptr;
+        void* ctx = nullptr;
+        uint64_t tx = 0;
+        {
+            std::scoped_lock lk{event_mutex};
+            cb = event_cb;
+            ctx = event_ctx;
+            tx = transaction;
+        }
+        if (cb) {
+            cb(ctx, tx, name, detail ? detail : "");
         }
     }
 
@@ -1797,9 +1807,12 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
         return -3;
     }
 
-    g_session.transaction = cfg->transaction;
-    g_session.event_cb = cfg->event;
-    g_session.event_ctx = cfg->context;
+    {
+        std::scoped_lock elk{g_session.event_mutex};
+        g_session.transaction = cfg->transaction;
+        g_session.event_cb = cfg->event;
+        g_session.event_ctx = cfg->context;
+    }
     g_session.states_dir = cfg->states_dir ? cfg->states_dir : "";
     g_session.rom_stem = std::filesystem::path(rom_path).stem().string();
     g_session.cache_dir = cfg->cache_dir ? cfg->cache_dir : "";
@@ -2130,7 +2143,9 @@ void Core_SetPaused(int paused) {
             });
         }
     }
-    g_session.EmitEvent(p ? "paused" : "resumed", "");
+    if (!g_session.stop_requested.load(std::memory_order_acquire)) {
+        g_session.EmitEvent(p ? "paused" : "resumed", "");
+    }
 }
 
 void Core_RequestStop(void) {
@@ -2171,6 +2186,11 @@ int Core_Shutdown(uint32_t, char*, size_t) {
     // release the 2-region allocator cleanly so the host can unmap & re-prepare the arena.
     MetalJitAllocator::Shutdown();
     g_session.AppendSessionLog("rb-metal-emu", "lifecycle=shutdown_done");
+    {
+        std::scoped_lock elk{g_session.event_mutex};
+        g_session.event_cb = nullptr;
+        g_session.event_ctx = nullptr;
+    }
     CloseCrashLogFd();
     return 0;
 }
@@ -2465,7 +2485,7 @@ const NeoAzaharMetalAPI g_api = {
     sizeof(NeoAzaharMetalAPI),
     NEO_AZAHAR_METAL_ABI_VERSION,
     NEO_AZAHAR_METAL_SOURCE_REVISION,
-    "Azahar-Metal-2127.0-rc44",
+    "Azahar-Metal-2127.0-rc45",
     &Core_CreateRenderView,
     &Core_ReleaseRenderView,
     &Core_SetExternalLayer,

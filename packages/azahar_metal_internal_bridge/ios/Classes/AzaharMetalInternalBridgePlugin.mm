@@ -26,7 +26,21 @@
 #include <cstdlib>
 #include <dlfcn.h>
 #include <mach/mach.h>
+#include <mutex>
 #include <CommonCrypto/CommonDigest.h>
+
+static std::mutex gCoreEventMutex;
+static __weak AzaharMetalInternalBridgePlugin* gCoreEventPlugin = nil;
+static std::atomic<bool> gCoreEventsMuted{false};
+
+static void AzaharMetalNeutralizeCoreEvents(
+    AzaharMetalInternalBridgePlugin* _Nullable onlyIfPlugin) {
+    std::lock_guard<std::mutex> lk{gCoreEventMutex};
+    if (!onlyIfPlugin || gCoreEventPlugin == onlyIfPlugin) {
+        gCoreEventsMuted.store(true, std::memory_order_release);
+        gCoreEventPlugin = nil;
+    }
+}
 
 // Runtime-resolved C telemetry bridge (zero podspec dependency change on Azahar).
 typedef bool (*RBLiveTelActiveFn)(const char*);
@@ -1647,6 +1661,8 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
 
 - (void)onAppWillTerminate:(NSNotification*)note {
     (void)note;
+    AzaharMetalNeutralizeCoreEvents(nil);
+    [NSNotificationCenter.defaultCenter removeObserver:self];
     if (_closed.exchange(true, std::memory_order_acq_rel) || !_api) return;
     if (_liveTelemetryGen != 0) {
         const auto& fns = AzaharLiveTelemetryFns();
@@ -2303,11 +2319,22 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
 }
 
 static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, const char* detail) {
-    if (!context || !name) return;
-    AzaharMetalInternalBridgePlugin* plugin = (__bridge AzaharMetalInternalBridgePlugin*)context;
+    (void)context;
+    if (!name || gCoreEventsMuted.load(std::memory_order_acquire)) return;
+    __strong AzaharMetalInternalBridgePlugin* plugin = nil;
+    {
+        std::lock_guard<std::mutex> lk{gCoreEventMutex};
+        if (gCoreEventsMuted.load(std::memory_order_acquire)) return;
+        plugin = gCoreEventPlugin;
+    }
+    if (!plugin) return;
     NSString* nsName = [NSString stringWithUTF8String:name] ?: @"";
     NSString* nsDetail = detail ? ([NSString stringWithUTF8String:detail] ?: @"") : @"";
     [plugin handleCoreEvent:nsName detail:nsDetail transaction:tx];
+}
+
+- (void)dealloc {
+    AzaharMetalNeutralizeCoreEvents(self);
 }
 
 + (void)registerWithRegistrar:(NSObject<FlutterPluginRegistrar>*)registrar {
@@ -2525,7 +2552,12 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
             static_cast<uint32_t>(args[@"frameLimitPct"] ? [args[@"frameLimitPct"] intValue] : 100);
         cfg.language = args[@"language"] ? [args[@"language"] intValue] : -1;
         cfg.event = &CoreEventTrampoline;
-        cfg.context = (__bridge void*)self;
+        cfg.context = nullptr;
+        {
+            std::lock_guard<std::mutex> lk{gCoreEventMutex};
+            gCoreEventPlugin = self;
+            gCoreEventsMuted.store(false, std::memory_order_release);
+        }
         cfg.region_value = args[@"regionValue"] ? [args[@"regionValue"] intValue] : -1;
         cfg.cpu_clock_pct = static_cast<uint32_t>(
             args[@"cpuClockPct"] ? std::clamp<int>([args[@"cpuClockPct"] intValue], 5, 400) : 100);
@@ -2566,6 +2598,7 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
 
         UIViewController* presenter = [self topPresentingViewController];
         if (!presenter) {
+            AzaharMetalNeutralizeCoreEvents(self);
             gCoreAPI->install_jit(nullptr);
             gCoreAPI->release_render_view();
             result(@{
@@ -2631,6 +2664,7 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
                                                             : (realFastInterp ? @"fastinterp"
                                                                               : @"interpreter");
                                           if (rc != 0) {
+                                              AzaharMetalNeutralizeCoreEvents(self);
                                               char shutErr[128] = {0};
                                               gCoreAPI->shutdown(2000, shutErr, sizeof(shutErr));
                                           }
