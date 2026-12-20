@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 50572625157,
-  "job": 156047832939,
+  "run": 50616926248,
+  "job": 156185696431,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17343928853,
-  "name": "AzaharMetalCore-7402815c7c7524bcbc3055318c4187aeec0f086d",
-  "bytes": 8127040,
-  "sha256": "c78c6185fe9dd325c750f0b69289e01e81cbd00fb9d4a9e774b6c07a6d4007f8",
-  "expiresAt": "2027-01-03T02:56:24Z",
+  "artifact": 17362705758,
+  "name": "AzaharMetalCore-077aaed597adbb4b86c8201ed1e5594f7e6d25dc",
+  "bytes": 8128787,
+  "sha256": "bcf52c6b980b0743bb47e33b4ad238f6a6a6faae1fcf9bba923f09920fbf472e",
+  "expiresAt": "2027-01-03T11:09:07Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "ffa8bdf8dd1b495066a49dfe221482c32a46828d7d1a85dc84921d5659ff41f5",
-      "bytes": 31600704
+      "sha256": "02e80fdfb16f2e0e01c54093b28f58e0d1d893c330870af7981ed8eed32b89c5",
+      "bytes": 31617464
     }
   },
   "metallib": {
     "sha256": "a7818f2b504f61ca983de45d39f6d14d1da952fc783f86ca27eac5eeab0355d8",
     "bytes": 159706
   },
-  "packagedFingerprint": "52886b44e88371afa99a3f7ddd323e2439a9f4d291e156db2a3e5de90045e968",
+  "packagedFingerprint": "f5e2b66fc3957cd56548da1eff3493f99c44a0f493ce43642b6bd470ae869314",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 50565891748,
-    "artifact": 17341820386,
-    "packagedFingerprint": "c6565ec1621a936eb5f2d9de1e72dabf4c35a2daa93d5230e627f5be9149f335",
-    "reason": "Azahar-Metal-2127.0-rc45: fix CoreEventTrampoline SIGSEGV on app termination and pipeline 8x8 D24S8 probes"
+    "run": 50572625157,
+    "artifact": 17343928853,
+    "packagedFingerprint": "52886b44e88371afa99a3f7ddd323e2439a9f4d291e156db2a3e5de90045e968",
+    "reason": "rc46: fix D24S8 probe pre-copy invalidation and RT padded top-screen activation"
   }
 }
