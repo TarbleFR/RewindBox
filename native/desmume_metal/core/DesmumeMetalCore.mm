@@ -32,6 +32,7 @@
 #include <dlfcn.h>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <pthread.h>
 #include <pthread/qos.h>
 #include <string>
@@ -227,7 +228,6 @@ struct NeoDesmumeMetalInstance {
     std::atomic<uint32_t> totalFrames{0};
     std::vector<double> frameMsWindow;
 
-    bool ndsInited = false;
     bool romLoaded = false;
     uint32_t jitMode = 0; // 0=interpreter, 1=cached, 2=jit_arm64
     std::string cpuEngineTag = "interpreter";
@@ -236,6 +236,7 @@ struct NeoDesmumeMetalInstance {
 
 static std::mutex gLifecycleMutex;
 static NeoDesmumeMetalInstance* gActive = nullptr;
+static bool gNdsEngineInited = false;
 static NeoDesmumeMetalJitV1 gHostJit{};
 static std::atomic<bool> gJitInstalled{false};
 
@@ -1537,20 +1538,35 @@ static int Core_Create(const NeoDesmumeMetalCreateParams* params, char* errBuf, 
         return -5;
     }
 
-    // 4. Initialize DeSmuME engine, SPU, and native Metal 4 3D renderer
-    // Ensure clean 3D globals in case of any prior teardown before NDS_Init().
-    if (BaseRenderer == nullptr) {
-        CurrentRenderer = nullptr;
-        gpu3D = &gpu3DNull;
-        cur3DCore = RENDERID_NULL;
+    // 4. Initialize DeSmuME engine ONCE per process.
+    //    slot1_Init() and slot2_Init() guard initialization with function-local
+    //    `static bool initialized` flags, whereas slot1_Shutdown()/slot2_Shutdown()
+    //    delete slot1_List/slot2_List without resetting those flags. Calling NDS_DeInit()
+    //    and NDS_Init() again in the same iOS process therefore leaves dangling/NULL
+    //    slot1_device/slot2_device pointers and crashes with SIGSEGV inside NDS_LoadROM().
+    if (!gNdsEngineInited) {
+        if (BaseRenderer == nullptr) {
+            CurrentRenderer = nullptr;
+            gpu3D = &gpu3DNull;
+            cur3DCore = RENDERID_NULL;
+        }
+        if (NDS_Init() != 0) {
+            WriteSessionLog(inst, "nds_init_failed");
+            CopyErr(errBuf, errCap, "DeSmuME NDS_Init() failed.");
+            CoreDestroyUnlocked();
+            return -4;
+        }
+        gNdsEngineInited = true;
+    } else {
+        // Re-initialize SPU (torn down in CoreDestroyUnlocked) for the new session.
+        SPU_DeInit();
+        if (SPU_Init(0, 740) != 0) {
+            WriteSessionLog(inst, "spu_reinit_failed");
+            CopyErr(errBuf, errCap, "DeSmuME SPU_Init() failed on relaunch.");
+            CoreDestroyUnlocked();
+            return -4;
+        }
     }
-    if (NDS_Init() != 0) {
-        WriteSessionLog(inst, "nds_init_failed");
-        CopyErr(errBuf, errCap, "DeSmuME NDS_Init() failed.");
-        CoreDestroyUnlocked();
-        return -4;
-    }
-    inst->ndsInited = true;
 
     SPU_ChangeSoundCore(0, 0);
     SPU_SetSynchMode(ESynchMode_Synchronous, ESynchMethod_N);
@@ -1689,25 +1705,33 @@ static void CoreDestroyUnlocked(void) {
         std::lock_guard<std::mutex> lk(inst->coreMutex);
         if (inst->romLoaded) {
             NDS_FreeROM();
+            // Flush & close the active .dsv file descriptor cleanly now that
+            // gameInfo.romsize == 0, so BackupDevice resets fpMC to NULL until
+            // the next NDS_LoadROM().
+            MMU_new.backupDevice.~BackupDevice();
+            new (&MMU_new.backupDevice) BackupDevice();
             inst->romLoaded = false;
         }
-        if (inst->ndsInited) {
-            // Tear down MetalRender3D cleanly while MetalRuntime is still live, then
-            // shut down DeSmuME and clear Render3D_DeInit()'s dangling globals so
-            // subsequent sessions in the same process never dereference freed BaseRenderer.
+        if (gNdsEngineInited) {
+            if (cheats) {
+                cheats->clear();
+            }
+            // Tear down MetalRender3D while MetalRuntime is still live, release high-res
+            // custom framebuffers back to native 256x192, and stop SPU — while preserving
+            // the one-time NDS_Init() subsystems (MMU/slot1/slot2/GPU/wifi/cheats) so
+            // subsequent launches in the same iOS process never crash in slot1/slot2.
             if (GPU) {
                 GPU->Change3DRendererByID(GPU3D_NULL);
+                GPU->SetCustomFramebufferSize(GPU_FRAMEBUFFER_NATIVE_WIDTH, GPU_FRAMEBUFFER_NATIVE_HEIGHT);
             }
-            NDS_DeInit();
-            CurrentRenderer = nullptr;
-            BaseRenderer = nullptr;
-            gpu3D = &gpu3DNull;
-            cur3DCore = RENDERID_NULL;
-            inst->ndsInited = false;
+            SPU_DeInit();
         }
     }
 
 #if defined(HAVE_JIT) && defined(REWINDBOX_LIBRETRO_JIT)
+    if (CommonSettings.use_jit) {
+        arm_jit_reset(true, true);
+    }
     arm_jit_set_code_arena(nullptr);
 #endif
     gJitInstalled.store(false, std::memory_order_release);
