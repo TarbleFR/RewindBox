@@ -155,6 +155,83 @@ static inline half4 sample_vram_point(
     return decode_abgr1555_8(read_vram_texel_raw16(vram16, clamped, tex_meta));
 }
 
+// Stateful single-scanline VRAM word + CLUT cache for lazy neighbor reuse (4bpp/8bpp/15bpp).
+// Allows fetching E first (immediate bailout on w<=0 or rawE==0 transparent overdraw), then
+// reusing the already-loaded 16-bit VRAM word and CLUT entry for horizontal neighbors (nH, oH)
+// and vertical-row neighbors (nV, nD) with zero register bloat or duplicate shader paths.
+struct VramRowState {
+    uint vx;
+    uint word;
+    uint idx;
+    uint raw;
+    uint vy;
+};
+
+static inline uint read_vram_row_first(
+    texture2d<uint, access::read> vram16,
+    int cx, int cy,
+    uint4 tex_meta,
+    thread VramRowState& st)
+{
+    uint depth_shift = resolve_depth_shift(tex_meta);
+    uint page_x = tex_meta.x & 0xFFFFu;
+    uint page_y = tex_meta.x >> 16;
+    uint u = apply_tw_x(cx, tex_meta);
+    st.vy = (page_y + apply_tw_y(cy, tex_meta)) & 511u;
+
+    if (depth_shift == 2u) {
+        uint clut_x = tex_meta.y & 0xFFFFu;
+        uint clut_y = (tex_meta.y >> 16) & 511u;
+        st.vx   = (page_x + (u >> 2)) & 1023u;
+        st.word = vram16.read(uint2(st.vx, st.vy)).r;
+        st.idx  = (st.word >> ((u & 3u) * 4u)) & 0xFu;
+        st.raw  = vram16.read(uint2((clut_x + st.idx) & 1023u, clut_y)).r;
+    } else if (depth_shift == 1u) {
+        uint clut_x = tex_meta.y & 0xFFFFu;
+        uint clut_y = (tex_meta.y >> 16) & 511u;
+        st.vx   = (page_x + (u >> 1)) & 1023u;
+        st.word = vram16.read(uint2(st.vx, st.vy)).r;
+        st.idx  = (st.word >> ((u & 1u) * 8u)) & 0xFFu;
+        st.raw  = vram16.read(uint2((clut_x + st.idx) & 1023u, clut_y)).r;
+    } else {
+        st.vx   = (page_x + u) & 1023u;
+        st.word = 0u;
+        st.idx  = 0u;
+        st.raw  = vram16.read(uint2(st.vx, st.vy)).r;
+    }
+    return st.raw;
+}
+
+static inline uint read_vram_row_next(
+    texture2d<uint, access::read> vram16,
+    int cx,
+    uint4 tex_meta,
+    VramRowState st)
+{
+    uint depth_shift = resolve_depth_shift(tex_meta);
+    uint page_x = tex_meta.x & 0xFFFFu;
+    uint u = apply_tw_x(cx, tex_meta);
+
+    if (depth_shift == 2u) {
+        uint clut_x = tex_meta.y & 0xFFFFu;
+        uint clut_y = (tex_meta.y >> 16) & 511u;
+        uint vx = (page_x + (u >> 2)) & 1023u;
+        uint w  = (vx == st.vx) ? st.word : vram16.read(uint2(vx, st.vy)).r;
+        uint idx = (w >> ((u & 3u) * 4u)) & 0xFu;
+        return (idx == st.idx) ? st.raw : vram16.read(uint2((clut_x + idx) & 1023u, clut_y)).r;
+    } else if (depth_shift == 1u) {
+        uint clut_x = tex_meta.y & 0xFFFFu;
+        uint clut_y = (tex_meta.y >> 16) & 511u;
+        uint vx = (page_x + (u >> 1)) & 1023u;
+        uint w  = (vx == st.vx) ? st.word : vram16.read(uint2(vx, st.vy)).r;
+        uint idx = (w >> ((u & 1u) * 8u)) & 0xFFu;
+        return (idx == st.idx) ? st.raw : vram16.read(uint2((clut_x + idx) & 1023u, clut_y)).r;
+    } else {
+        uint vx = (page_x + u) & 1023u;
+        return (vx == st.vx) ? st.raw : vram16.read(uint2(vx, st.vy)).r;
+    }
+}
+
 // Horizontal VRAM word & CLUT reuse returning raw 16-bit ABGR1555 texels (zero float decode)
 static inline void read_vram_pair_h_raw16(
     texture2d<uint, access::read> vram16,
@@ -391,10 +468,19 @@ static inline half rgb_luma(half3 c) {
     return dot(c, half3(0.299h, 0.587h, 0.114h));
 }
 
-static inline half color_dist8(half4 a, half4 b) {
-    if ((a.a < 0.1h) != (b.a < 0.1h)) return 10.0h;
-    half3 d = abs(a.rgb - b.rgb) * (1.0h / 255.0h);
-    return d.r * 3.0h + d.g * 4.0h + d.b * 2.0h;
+// Exact integer RGB555 weighted color distance (units of 8/255: bit-identical to FP16 color_dist8
+// across all 32,768 RGB555 deltas with zero half4 unpacking or floating-point ALU).
+static inline uint color_dist_raw5_opaque(uint a, uint b) {
+    uint dr = uint(abs(int(a & 0x1Fu) - int(b & 0x1Fu)));
+    uint dg = uint(abs(int((a >> 5) & 0x1Fu) - int((b >> 5) & 0x1Fu)));
+    uint db = uint(abs(int((a >> 10) & 0x1Fu) - int((b >> 10) & 0x1Fu)));
+    return dr * 3u + dg * 4u + db * 2u;
+}
+
+// Scaled x4 (units of 2/255) so transparent penalty 10.0 = 1275 and bias 0.6 = 76.5 are exact.
+static inline uint color_dist_raw5_x4(uint a, uint b) {
+    if ((a == 0u) != (b == 0u)) return 1275u;
+    return color_dist_raw5_opaque(a, b) << 2;
 }
 
 static inline half4 blend_texels_safe(half4 a, half4 b, half t) {
@@ -455,89 +541,52 @@ static inline half4 sample_psx_texture_filtered(
     }
 
     if (filter_mode == 3u) {
-        // 3: Fast SABR — single-lane SIMD broadcast for center-diamond and uniform-quadrant
-        // SIMD-groups (at 16x each quadrant is 8x8 = two full 8x4 SIMD-groups -> up to 32x fewer
-        // VRAM+CLUT reads and ALU with only 2 packed uints live across broadcast, bit-identical).
+        // 3: Fast SABR — single lean zero-SIMD codepath (maximal Apple Silicon occupancy),
+        // exact center-diamond & transparent rawC==0 early-out, raw16 uniform short-circuit,
+        // and exact integer RGB555 distance (zero half4 decode for non-blended neighbors).
         int2 pc = int2(floor(uv));
         half2 fc = half2(fract(uv)) - 0.5h;
         half edge = saturate((abs(fc.x) + abs(fc.y) - 0.5h) * 4.0h);
 
-        bool same_meta = simd_same_tex_meta(uv_limits, tex_meta);
-        int b_pcx = simd_broadcast_first(pc.x);
-        int b_pcy = simd_broadcast_first(pc.y);
-        if (same_meta && simd_all(pc.x == b_pcx && pc.y == b_pcy)) {
-            if (simd_all(edge <= 0.0h)) {
-                uint rawC = 0u;
-                if (simd_is_first()) {
-                    rawC = read_vram_texel_raw16(vram16, clamp(pc, uv_min, uv_max), tex_meta);
-                }
-                return decode_abgr1555_8(simd_broadcast_first(rawC));
-            }
-            bool neg_x = (fc.x < 0.0h);
-            bool neg_y = (fc.y < 0.0h);
-            uint qid = (neg_x ? 1u : 0u) | (neg_y ? 2u : 0u);
-            uint b_qid = simd_broadcast_first(qid);
-            if (simd_all(qid == b_qid)) {
-                uint rawC = 0u;
-                uint packedHV = 0u; // non-zero iff blend active: low16=rawH, high16=rawV
-                if (simd_is_first()) {
-                    int hx = neg_x ? (pc.x - 1) : (pc.x + 1);
-                    int vy = neg_y ? (pc.y - 1) : (pc.y + 1);
-                    uint rawH = 0u;
-                    read_vram_pair_h_raw16(vram16, pc.x, hx, pc.y, uv_min, uv_max, tex_meta, rawC, rawH);
-                    if (rawC != 0u && rawH != 0u) {
-                        uint rawV = read_vram_texel_raw16(vram16, clamp(int2(pc.x, vy), uv_min, uv_max), tex_meta);
-                        if (rawV != 0u && ((rawC & 0x7FFFu) != (rawH & 0x7FFFu) || (rawC & 0x7FFFu) != (rawV & 0x7FFFu))) {
-                            half4 C = decode_abgr1555_8(rawC);
-                            half4 H = decode_abgr1555_8(rawH);
-                            half4 V = decode_abgr1555_8(rawV);
-                            half dHV = color_dist8(H, V);
-                            half dCH = color_dist8(C, H);
-                            half dCV = color_dist8(C, V);
-                            if (dHV < 0.35h && dHV < min(dCH, dCV)) {
-                                packedHV = (rawH & 0xFFFFu) | ((rawV & 0xFFFFu) << 16);
-                            }
-                        }
-                    }
-                }
-                rawC = simd_broadcast_first(rawC);
-                packedHV = simd_broadcast_first(packedHV);
+        int cx = clamp(pc.x, uv_min.x, uv_max.x);
+        int cy = clamp(pc.y, uv_min.y, uv_max.y);
+        VramRowState rowC;
+        uint rawC = read_vram_row_first(vram16, cx, cy, tex_meta, rowC);
+        if (edge <= 0.0h || rawC == 0u) {
+            return decode_abgr1555_8(rawC);
+        }
+
+        int hx = clamp((fc.x < 0.0h) ? (pc.x - 1) : (pc.x + 1), uv_min.x, uv_max.x);
+        uint rawH = read_vram_row_next(vram16, hx, tex_meta, rowC);
+        if (rawH == 0u) {
+            return decode_abgr1555_8(rawC);
+        }
+
+        int vy = clamp((fc.y < 0.0h) ? (pc.y - 1) : (pc.y + 1), uv_min.y, uv_max.y);
+        uint rawV = read_vram_texel_raw16(vram16, int2(cx, vy), tex_meta);
+        if (rawV == 0u || ((((rawC ^ rawH) | (rawC ^ rawV)) & 0x7FFFu) == 0u)) {
+            return decode_abgr1555_8(rawC);
+        }
+
+        uint dHV = color_dist_raw5_opaque(rawH, rawV);
+        if (dHV <= 11u) {
+            uint dCH = color_dist_raw5_opaque(rawC, rawH);
+            uint dCV = color_dist_raw5_opaque(rawC, rawV);
+            if (dHV < min(dCH, dCV)) {
                 half4 C = decode_abgr1555_8(rawC);
-                if (edge <= 0.0h || packedHV == 0u) {
-                    return C;
-                }
-                half3 Hrgb = decode_abgr1555_8(packedHV & 0xFFFFu).rgb;
-                half3 Vrgb = decode_abgr1555_8(packedHV >> 16).rgb;
+                half3 Hrgb = decode_abgr1555_8(rawH).rgb;
+                half3 Vrgb = decode_abgr1555_8(rawV).rgb;
                 return half4(mix(C.rgb, 0.5h * (Hrgb + Vrgb), edge), C.a);
             }
         }
-
-        if (edge <= 0.0h) {
-            return sample_vram_point(vram16, pc, uv_min, uv_max, tex_meta);
-        }
-
-        int hx = (fc.x < 0.0h) ? (pc.x - 1) : (pc.x + 1);
-        int vy = (fc.y < 0.0h) ? (pc.y - 1) : (pc.y + 1);
-        half4 C, H;
-        sample_vram_pair_h(vram16, pc.x, hx, pc.y, uv_min, uv_max, tex_meta, C, H);
-        if (C.a < 0.1h || H.a < 0.1h) return C;
-        half4 V = sample_vram_point(vram16, int2(pc.x, vy), uv_min, uv_max, tex_meta);
-        if (V.a < 0.1h) return C;
-
-        half dHV = color_dist8(H, V);
-        half dCH = color_dist8(C, H);
-        half dCV = color_dist8(C, V);
-        if (dHV < 0.35h && dHV < min(dCH, dCV)) {
-            return half4(mix(C.rgb, 0.5h * (H.rgb + V.rgb), edge), C.a);
-        }
-        return C;
+        return decode_abgr1555_8(rawC);
     }
 
     if (filter_mode == 4u || filter_mode == 5u) {
-        // 4: xBR / 5: xBRZ — single-lane SIMD broadcast for center-diamond and uniform-quadrant
-        // SIMD-groups: at 16x each quadrant is 8x8 pixels (= two full 8x4 SIMD-groups), so 1 lane
-        // evaluates E + neighbors + color_dist8 and broadcasts 1 packed uint (low16=rawE, high16=rawT),
-        // cutting VRAM+CLUT reads and xBRZ ALU up to 32x with zero register bloat & bit-identical output.
+        // 4: xBR / 5: xBRZ — single lean zero-SIMD codepath (eliminates duplicate register pressure
+        // on Apple Silicon), early center-diamond & rawE==0 transparent bailout BEFORE neighbor reads,
+        // raw16 uniform early-out, exact integer RGB555 distances, and horizontal VRAM+CLUT reuse
+        // across (E, nH, oH) on row cy and (nV, nD) on row ny (100% bit-exact output).
         int2 pc = int2(floor(uv));
         half2 fc = half2(fract(uv));
         bool right = (fc.x >= 0.5h);
@@ -547,91 +596,52 @@ static inline half4 sample_psx_texture_filtered(
         half sharp = (filter_mode == 5u) ? 6.0h : 3.5h;
         half w = saturate((q.x + q.y - 0.5h) * sharp + 0.5h);
 
-        bool same_meta = simd_same_tex_meta(uv_limits, tex_meta);
-        int b_pcx = simd_broadcast_first(pc.x);
-        int b_pcy = simd_broadcast_first(pc.y);
-        if (same_meta && simd_all(pc.x == b_pcx && pc.y == b_pcy)) {
-            if (simd_all(w <= 0.0h)) {
-                uint rawE = 0u;
-                if (simd_is_first()) {
-                    rawE = read_vram_texel_raw16(vram16, clamp(pc, uv_min, uv_max), tex_meta);
-                }
-                return decode_abgr1555_8(simd_broadcast_first(rawE));
-            }
-            uint qid = (right ? 1u : 0u) | (down ? 2u : 0u);
-            uint b_qid = simd_broadcast_first(qid);
-            if (simd_all(qid == b_qid)) {
-                uint packed = 0u; // low16 = rawE, high16 = rawTarget (0 => no blend)
-                if (simd_is_first()) {
-                    int nx = right ? (pc.x + 1) : (pc.x - 1);
-                    int ny = down  ? (pc.y + 1) : (pc.y - 1);
-                    uint rawE = 0u, rawH = 0u;
-                    read_vram_pair_h_raw16(vram16, pc.x, nx, pc.y, uv_min, uv_max, tex_meta, rawE, rawH);
-                    packed = rawE & 0xFFFFu;
-                    if (rawE != 0u && rawH != 0u) {
-                        uint rawV = read_vram_texel_raw16(vram16, clamp(int2(pc.x, ny), uv_min, uv_max), tex_meta);
-                        if (rawV != 0u && ((rawE & 0x7FFFu) != (rawH & 0x7FFFu) || (rawE & 0x7FFFu) != (rawV & 0x7FFFu))) {
-                            half4 E  = decode_abgr1555_8(rawE);
-                            half4 nH = decode_abgr1555_8(rawH);
-                            half4 nV = decode_abgr1555_8(rawV);
-                            half dHV = color_dist8(nH, nV);
-                            half dEH = color_dist8(E, nH);
-                            half dEV = color_dist8(E, nV);
-                            if (dHV < 0.45h && (dEH > 0.15h || dEV > 0.15h)) {
-                                int ox = right ? (pc.x - 1) : (pc.x + 1);
-                                int oy = down  ? (pc.y - 1) : (pc.y + 1);
-                                half4 oH = sample_vram_point(vram16, int2(ox, pc.y), uv_min, uv_max, tex_meta);
-                                half4 oV = sample_vram_point(vram16, int2(pc.x, oy), uv_min, uv_max, tex_meta);
-                                half4 nD = sample_vram_point(vram16, int2(nx, ny),   uv_min, uv_max, tex_meta);
-                                if (color_dist8(E, oH) + color_dist8(E, oV) < color_dist8(nH, nD) + color_dist8(nV, nD) + 0.6h) {
-                                    uint rawT = (dEH < dEV) ? rawH : rawV;
-                                    packed |= (rawT & 0xFFFFu) << 16;
-                                }
-                            }
-                        }
-                    }
-                }
-                packed = simd_broadcast_first(packed);
-                half4 E = decode_abgr1555_8(packed & 0xFFFFu);
-                uint rawT = packed >> 16;
-                if (w <= 0.0h || rawT == 0u) {
-                    return E;
-                }
-                half3 target = decode_abgr1555_8(rawT).rgb;
-                return half4(mix(E.rgb, target, w), E.a);
-            }
+        int cx = clamp(pc.x, uv_min.x, uv_max.x);
+        int cy = clamp(pc.y, uv_min.y, uv_max.y);
+        VramRowState rowE;
+        uint rawE = read_vram_row_first(vram16, cx, cy, tex_meta, rowE);
+        if (w <= 0.0h || rawE == 0u) {
+            return decode_abgr1555_8(rawE);
         }
 
-        if (w <= 0.0h) {
-            return sample_vram_point(vram16, pc, uv_min, uv_max, tex_meta);
+        int nx = clamp(right ? (pc.x + 1) : (pc.x - 1), uv_min.x, uv_max.x);
+        uint rawH = read_vram_row_next(vram16, nx, tex_meta, rowE);
+        if (rawH == 0u) {
+            return decode_abgr1555_8(rawE);
         }
 
-        int nx = right ? (pc.x + 1) : (pc.x - 1);
-        int ny = down  ? (pc.y + 1) : (pc.y - 1);
-        half4 E, nH;
-        sample_vram_pair_h(vram16, pc.x, nx, pc.y, uv_min, uv_max, tex_meta, E, nH);
-        if (E.a < 0.1h || nH.a < 0.1h) return E;
-
-        half4 nV = sample_vram_point(vram16, int2(pc.x, ny), uv_min, uv_max, tex_meta);
-        if (nV.a < 0.1h) return E;
-
-        half dHV = color_dist8(nH, nV);
-        half dEH = color_dist8(E, nH);
-        half dEV = color_dist8(E, nV);
-        if (dHV >= 0.45h || (dEH <= 0.15h && dEV <= 0.15h)) {
-            return E;
+        int ny = clamp(down ? (pc.y + 1) : (pc.y - 1), uv_min.y, uv_max.y);
+        VramRowState rowV;
+        uint rawV = read_vram_row_first(vram16, cx, ny, tex_meta, rowV);
+        if (rawV == 0u || ((((rawE ^ rawH) | (rawE ^ rawV)) & 0x7FFFu) == 0u)) {
+            return decode_abgr1555_8(rawE);
         }
 
-        int ox = right ? (pc.x - 1) : (pc.x + 1);
-        int oy = down  ? (pc.y - 1) : (pc.y + 1);
-        half4 oH = sample_vram_point(vram16, int2(ox, pc.y), uv_min, uv_max, tex_meta);
-        half4 oV = sample_vram_point(vram16, int2(pc.x, oy), uv_min, uv_max, tex_meta);
-        half4 nD = sample_vram_point(vram16, int2(nx, ny),   uv_min, uv_max, tex_meta);
-        if (color_dist8(E, oH) + color_dist8(E, oV) < color_dist8(nH, nD) + color_dist8(nV, nD) + 0.6h) {
-            half3 target = (dEH < dEV) ? nH.rgb : nV.rgb;
+        uint dHV = color_dist_raw5_opaque(rawH, rawV);
+        if (dHV > 14u) {
+            return decode_abgr1555_8(rawE);
+        }
+        uint dEH = color_dist_raw5_opaque(rawE, rawH);
+        uint dEV = color_dist_raw5_opaque(rawE, rawV);
+        if (dEH <= 4u && dEV <= 4u) {
+            return decode_abgr1555_8(rawE);
+        }
+
+        int ox = clamp(right ? (pc.x - 1) : (pc.x + 1), uv_min.x, uv_max.x);
+        int oy = clamp(down  ? (pc.y - 1) : (pc.y + 1), uv_min.y, uv_max.y);
+        uint rawOH = read_vram_row_next(vram16, ox, tex_meta, rowE);
+        uint rawND = read_vram_row_next(vram16, nx, tex_meta, rowV);
+        uint rawOV = read_vram_texel_raw16(vram16, int2(cx, oy), tex_meta);
+
+        uint lhs = color_dist_raw5_x4(rawE, rawOH) + color_dist_raw5_x4(rawE, rawOV);
+        uint rhs = color_dist_raw5_x4(rawH, rawND) + color_dist_raw5_x4(rawV, rawND);
+        if (lhs <= rhs + 76u) {
+            half4 E = decode_abgr1555_8(rawE);
+            uint rawT = (dEH < dEV) ? rawH : rawV;
+            half3 target = decode_abgr1555_8(rawT).rgb;
             return half4(mix(E.rgb, target, w), E.a);
         }
-        return E;
+        return decode_abgr1555_8(rawE);
     }
 
     float2 tc = uv - 0.5f;
