@@ -1093,6 +1093,9 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
 @property(nonatomic, copy, nullable) NSString* verifiedTitleSource;
 @property(nonatomic, copy, nullable) NSString* statesDir;
 @property(nonatomic, assign) uint32_t resolutionScale;
+@property(nonatomic, assign) uint32_t rtMode;
+@property(nonatomic, assign) BOOL supportsRaytracing;
+@property(nonatomic, copy) NSDictionary<NSString*, NSString*>* rtLabels;
 @property(nonatomic, assign) uint32_t layoutMode;
 @property(nonatomic, assign) BOOL swapScreens;
 @property(nonatomic, assign) BOOL showHud;
@@ -1295,6 +1298,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
                   forKey:@"flutter.n3ds_metal_resolution_scale_v1"];
     [defaults setInteger:(NSInteger)self.layoutMode forKey:@"flutter.n3ds_metal_layout_mode_v1"];
     [defaults setBool:self.swapScreens forKey:@"flutter.n3ds_metal_swap_screens_v1"];
+    [defaults setInteger:(NSInteger)self.rtMode forKey:@"flutter.n3ds_metal_rt_mode_v1"];
     if (self.onSettingsChanged) {
         self.onSettingsChanged(@{
             @"event" : @"settingsChanged",
@@ -1302,6 +1306,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
             @"resolutionScale" : @(self.resolutionScale),
             @"layoutMode" : @(self.layoutMode),
             @"swapScreens" : @(self.swapScreens),
+            @"rtMode" : @(self.rtMode),
         });
     }
 }
@@ -1883,6 +1888,65 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
     });
 }
 
+- (NSString*)rtLabel:(NSString*)key fallback:(NSString*)fallback {
+    NSString* val = self.rtLabels[key];
+    return (val && val.length > 0) ? val : fallback;
+}
+
+- (NSString*)rtModeLabel:(uint32_t)mode {
+    switch (mode) {
+    case 1:
+        return [self rtLabel:@"rtModeShadowsAo" fallback:@"RTAO + Shadows"];
+    case 2:
+        return [self rtLabel:@"rtModeFull" fallback:@"Full (AO + Shadows + Reflections)"];
+    case 3:
+        return [self rtLabel:@"rtModeDebug" fallback:@"Debug RT (4 views)"];
+    default:
+        return [self rtLabel:@"rtModeOff" fallback:@"Off"];
+    }
+}
+
+- (BOOL)hasSetRtModeABI {
+    return _api != nullptr &&
+           _api->size >= offsetof(NeoAzaharMetalAPI, set_rt_mode) + sizeof(_api->set_rt_mode) &&
+           _api->set_rt_mode != nullptr;
+}
+
+- (void)pushRtModePicker {
+    if (!_menuNav || !self.supportsRaytracing || ![self hasSetRtModeABI]) return;
+    RBAzaharMetalMenuViewController* sub = [[RBAzaharMetalMenuViewController alloc] init];
+    sub.title = [self rtLabel:@"rtTitle" fallback:@"Ray Tracing (Metal 4)"];
+    NSMutableArray<RBAzaharMetalMenuRow*>* rows = [NSMutableArray array];
+    __weak __typeof__(self) weakSelf = self;
+    for (uint32_t m = 0; m <= 3; ++m) {
+        RBAzaharMetalMenuRow* r =
+            [RBAzaharMetalMenuRow rowWithTitle:[self rtModeLabel:m]
+                                       detail:nil
+                                  destructive:NO
+                                      handler:^{
+                                          __strong __typeof__(weakSelf) s = weakSelf;
+                                          if (!s || s->_closed) return;
+                                          s.rtMode = m;
+                                          if ([s hasSetRtModeABI]) {
+                                              s->_api->set_rt_mode(m);
+                                          }
+                                          [s persistDisplaySettings];
+                                          [s reloadMenuData];
+                                          [s->_menuNav popViewControllerAnimated:YES];
+                                      }];
+        r.checked = (self.rtMode == m);
+        [rows addObject:r];
+    }
+    sub.sections = @[ @{
+        @"title" : [self rtLabel:@"rtTitle" fallback:@"Ray Tracing (Metal 4)"],
+        @"rows" : rows,
+    } ];
+    sub.onResume = ^{
+        [weakSelf closeQuickMenuAndResume];
+    };
+    [_menuNav pushViewController:sub animated:YES];
+}
+
 - (NSArray<NSDictionary*>*)buildMenuSections {
     __weak __typeof__(self) weakSelf = self;
     NSString* slotLabel = [self slotTitle:_selectedSaveSlot];
@@ -1947,6 +2011,15 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
              handler:^{
                  [weakSelf pushResolutionPicker];
              }];
+    RBAzaharMetalMenuRow* rtRow = [RBAzaharMetalMenuRow
+        rowWithTitle:[self rtLabel:@"rtTitle" fallback:@"Ray Tracing (Metal 4)"]
+              detail:self.supportsRaytracing
+                         ? [self rtModeLabel:self.rtMode]
+                         : [self rtLabel:@"rtUnsupported" fallback:@"Unavailable"]
+         destructive:NO
+             handler:^{
+                 [weakSelf pushRtModePicker];
+             }];
     RBAzaharMetalMenuRow* layoutRow =
         [RBAzaharMetalMenuRow rowWithTitle:@"Disposition des écrans"
                                    detail:[self layoutModeLabel:self.layoutMode]
@@ -1994,7 +2067,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
         @{@"title" : @"États de sauvegarde", @"rows" : @[ slotRow, saveRow, loadRow ]},
         @{
             @"title" : @"Affichage 3DS",
-            @"rows" : @[ resRow, layoutRow, swapRow, hudRow, touchRow ]
+            @"rows" : @[ resRow, rtRow, layoutRow, swapRow, hudRow, touchRow ]
         },
     ];
 }
@@ -2311,10 +2384,15 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
         BOOL exists =
             (path.length > 0 && [NSFileManager.defaultManager isReadableFileAtPath:path]);
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+        BOOL supportsRt = NO;
+        if (dev != nil) {
+            supportsRt = [dev supportsRaytracing];
+        }
         result(@{
             @"available" : @(exists && dev != nil),
             @"frameworkPresent" : @(exists),
             @"metalDevice" : dev ? dev.name : @"",
+            @"supportsRaytracing" : @(supportsRt),
             @"jitHelperPresent" : @(AzaharMetalJitFindHelperBundleIdentifier() != nil),
             @"abiVersion" : @(NEO_AZAHAR_METAL_ABI_VERSION),
         });
@@ -2455,6 +2533,11 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
             (args[@"shadersAccurateMul"] == nil || [args[@"shadersAccurateMul"] boolValue]) ? 1 : 0;
         cfg.custom_textures =
             (args[@"customTextures"] == nil || [args[@"customTextures"] boolValue]) ? 1 : 0;
+        id<MTLDevice> rtDev = MTLCreateSystemDefaultDevice();
+        const BOOL supportsRt = (rtDev != nil) && [rtDev supportsRaytracing];
+        const uint32_t reqRtMode = static_cast<uint32_t>(
+            std::clamp<int>(args[@"rtMode"] ? [args[@"rtMode"] intValue] : 0, 0, 3));
+        cfg.rt_mode = supportsRt ? static_cast<uint8_t>(reqRtMode) : 0;
 
         RBAzaharMetalSessionViewController* vc =
             [[RBAzaharMetalSessionViewController alloc] initWithCoreAPI:gCoreAPI
@@ -2463,6 +2546,9 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
         vc.romTitle = [args[@"gameTitle"] isKindOfClass:NSString.class] ? args[@"gameTitle"] : nil;
         vc.statesDir = statesDir;
         vc.resolutionScale = cfg.resolution_scale;
+        vc.rtMode = cfg.rt_mode;
+        vc.supportsRaytracing = supportsRt;
+        vc.rtLabels = [args[@"rtLabels"] isKindOfClass:NSDictionary.class] ? args[@"rtLabels"] : nil;
         vc.layoutMode = cfg.layout_mode;
         vc.swapScreens = (cfg.swap_screens != 0);
         vc.showHud = [args[@"showHud"] boolValue];

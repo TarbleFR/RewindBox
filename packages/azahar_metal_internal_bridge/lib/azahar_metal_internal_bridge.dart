@@ -11,6 +11,7 @@ class AzaharMetalAvailability {
     required this.metalDevice,
     required this.jitHelperPresent,
     required this.abiVersion,
+    this.supportsRaytracing = false,
   });
 
   final bool available;
@@ -18,6 +19,7 @@ class AzaharMetalAvailability {
   final String metalDevice;
   final bool jitHelperPresent;
   final int abiVersion;
+  final bool supportsRaytracing;
 
   static const AzaharMetalAvailability unavailable = AzaharMetalAvailability(
     available: false,
@@ -25,6 +27,7 @@ class AzaharMetalAvailability {
     metalDevice: '',
     jitHelperPresent: false,
     abiVersion: 0,
+    supportsRaytracing: false,
   );
 }
 
@@ -65,6 +68,7 @@ abstract final class AzaharMetalInternalBridge {
         metalDevice: raw['metalDevice']?.toString() ?? '',
         jitHelperPresent: raw['jitHelperPresent'] == true,
         abiVersion: (raw['abiVersion'] as num?)?.toInt() ?? 0,
+        supportsRaytracing: raw['supportsRaytracing'] == true,
       );
     } on PlatformException {
       return AzaharMetalAvailability.unavailable;

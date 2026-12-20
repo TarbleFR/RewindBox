@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
+import '../../l10n/azahar_metal_rt_locale.dart';
 import '../../l10n/libretro_locale.dart';
 import '../../services/azahar_metal_internal_service.dart';
 import '../../services/libretro_3ds_language.dart';
@@ -1738,6 +1739,7 @@ class _AzaharMetalEngineCard extends StatefulWidget {
 class _AzaharMetalEngineCardState extends State<_AzaharMetalEngineCard> {
   AzaharMetalSettings _settings = AzaharMetalSettings.defaults;
   bool _frameworkAvailable = false;
+  bool _supportsRaytracing = false;
   String _metalDevice = '';
 
   @override
@@ -1753,6 +1755,7 @@ class _AzaharMetalEngineCardState extends State<_AzaharMetalEngineCard> {
     setState(() {
       _settings = settings;
       _frameworkAvailable = avail.available;
+      _supportsRaytracing = avail.supportsRaytracing;
       _metalDevice = avail.metalDevice;
     });
   }
@@ -1890,6 +1893,70 @@ class _AzaharMetalEngineCardState extends State<_AzaharMetalEngineCard> {
                 onChanged: (v) async {
                   await AzaharMetalInternalService.setShowHud(v);
                   await _load();
+                },
+              ),
+              Builder(
+                builder: (ctx) {
+                  final locale = Localizations.localeOf(ctx);
+                  final rtLabels = AzaharMetalRtLocale.toMap(locale);
+                  if (!_supportsRaytracing) {
+                    return ListTile(
+                      dense: true,
+                      enabled: false,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(rtLabels['rtTitle']!),
+                      subtitle: Text(rtLabels['rtUnsupported']!),
+                    );
+                  }
+                  return Padding(
+                    padding: const EdgeInsets.only(top: 4, bottom: 8),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    rtLabels['rtTitle']!,
+                                    style: theme.textTheme.bodyMedium,
+                                  ),
+                                  Text(
+                                    rtLabels['rtSubtitle']!,
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: scheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            DropdownButton<int>(
+                              value: _settings.rtMode.clamp(0, 3),
+                              items: const [0, 1, 2, 3]
+                                  .map(
+                                    (m) => DropdownMenuItem<int>(
+                                      value: m,
+                                      child: Text(
+                                        AzaharMetalRtLocale.modeLabel(locale, m),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  )
+                                  .toList(),
+                              onChanged: (v) async {
+                                if (v == null) return;
+                                await AzaharMetalInternalService.setRtMode(v);
+                                await _load();
+                              },
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  );
                 },
               ),
               Text(

@@ -90,7 +90,8 @@ typedef struct NeoAzaharMetalConfig {
   uint32_t cpu_clock_pct;     /* 100 = native 3DS clock (5..400, 0 -> 100) */
   uint8_t shaders_accurate_mul;/* 1 = accurate PICA mul (default), 0 = fast */
   uint8_t custom_textures;    /* 1 = load custom textures */
-  uint8_t pad_ext[2];
+  uint8_t rt_mode;            /* 0 = Off (default), 1 = RTAO+Shadows, 2 = Full, 3 = Debug */
+  uint8_t pad_ext;
 } NeoAzaharMetalConfig;
 
 /* Real measured hardware & emulation telemetry for HUD and LiveDebug comparison. */
@@ -103,6 +104,8 @@ enum NeoAzaharMetalStatFlags {
   NEO_N3DS_STAT_NEW_3DS              = 1u << 5, /* New 3DS 4-core model active */
   NEO_N3DS_STAT_SHADERS_ACCURATE_MUL = 1u << 6, /* shaders_accurate_mul enabled */
   NEO_N3DS_STAT_METAL4_ACTIVE        = 1u << 7, /* Apple Metal 4 native pipeline active (iOS 26+) */
+  NEO_N3DS_STAT_RAYTRACING_SUPPORTED = 1u << 8, /* GPU supports hardware ray tracing */
+  NEO_N3DS_STAT_RAYTRACING_ACTIVE    = 1u << 9, /* Experimental Metal 4 RT active */
 };
 
 typedef struct NeoAzaharMetalStats {
@@ -177,6 +180,9 @@ typedef struct NeoAzaharMetalAPI {
 
   /* Telemetry (any thread) */
   int (*get_stats)(NeoAzaharMetalStats* out);
+
+  /* Experimental Metal 4 Hardware Ray Tracing (appended; check api->size) */
+  void (*set_rt_mode)(uint32_t mode);
 } NeoAzaharMetalAPI;
 
 typedef const NeoAzaharMetalAPI* (*NeoAzaharMetalGetAPIFn)(uint32_t version);
