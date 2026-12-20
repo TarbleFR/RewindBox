@@ -2,7 +2,7 @@
 
 #include <stddef.h>
 
-_Static_assert(sizeof(LibretroPostUniforms) == 128, "LibretroPostUniforms must stay 128 bytes");
+_Static_assert(sizeof(LibretroPostUniforms) == 112, "LibretroPostUniforms must stay 112 bytes");
 _Static_assert(offsetof(LibretroPostUniforms, gradeA) == 64, "gradeA offset");
 _Static_assert(offsetof(LibretroPostUniforms, gradeB) == 80, "gradeB offset");
 _Static_assert(offsetof(LibretroPostUniforms, flags) == 96, "flags offset");

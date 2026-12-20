@@ -4,7 +4,7 @@
 NS_ASSUME_NONNULL_BEGIN
 
 /// Uniform block for Libretro's OLED HDR/EDR, GBA color correction, 2D sharp
-/// scaling and Frame Interpolation presentation shaders (128 bytes).
+/// scaling and Frame Interpolation presentation shaders (112 bytes).
 typedef struct {
   simd_float4 sourceSize;   // w, h, 1/w, 1/h of logical picture texels
   simd_float4 outputSize;   // w, h, 1/w, 1/h of drawn viewport along picture axes

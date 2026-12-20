@@ -148,7 +148,7 @@ static inline NSString *LibretroVideoColorProfileIdentifier(LibretroVideoColorPr
   }
 }
 
-static inline LibretroVideoColorProfile LibretroVideoColorProfileFromIdentifier(nullable NSString *identifier) {
+static inline LibretroVideoColorProfile LibretroVideoColorProfileFromIdentifier(NSString *_Nullable identifier) {
   if (![identifier isKindOfClass:[NSString class]]) return LibretroVideoColorProfileOff;
   if ([identifier isEqualToString:@"gba_lcd"]) return LibretroVideoColorProfileGBALcd;
   if ([identifier isEqualToString:@"gba_oled"]) return LibretroVideoColorProfileGBAOled;
@@ -168,7 +168,7 @@ static inline NSString *LibretroVideoUpscaleModeIdentifier(LibretroVideoUpscaleM
   }
 }
 
-static inline LibretroVideoUpscaleMode LibretroVideoUpscaleModeFromIdentifier(nullable NSString *identifier) {
+static inline LibretroVideoUpscaleMode LibretroVideoUpscaleModeFromIdentifier(NSString *_Nullable identifier) {
   if (![identifier isKindOfClass:[NSString class]]) return LibretroVideoUpscaleModeStandard;
   if ([identifier isEqualToString:@"sharp_2d"]) return LibretroVideoUpscaleModeSharp2D;
   if ([identifier isEqualToString:@"metalfx"]) return LibretroVideoUpscaleModeMetalFX;
@@ -189,7 +189,7 @@ static inline NSString *LibretroVideoFrameInterpModeIdentifier(LibretroVideoFram
   }
 }
 
-static inline LibretroVideoFrameInterpMode LibretroVideoFrameInterpModeFromIdentifier(nullable NSString *identifier) {
+static inline LibretroVideoFrameInterpMode LibretroVideoFrameInterpModeFromIdentifier(NSString *_Nullable identifier) {
   if (![identifier isKindOfClass:[NSString class]]) return LibretroVideoFrameInterpModeOff;
   if ([identifier isEqualToString:@"auto"]) return LibretroVideoFrameInterpModeAuto;
   if ([identifier isEqualToString:@"metalfx"]) return LibretroVideoFrameInterpModeMetalFX;

@@ -2621,6 +2621,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
        (wantMfxWithFi && MAX(partW, partH) <= 512u));
   simd_float4 quad[4];
   RotatedQuad(quad, output, outputWidth, outputHeight, rotation);
+  const simd_float4 *_Nonnull quadPtr = quad;
   id<MTLSamplerState> finalSampler = (useSharp2D || self.smooth) ? _linear : _nearest;
 
   // Drawable 1: synthesized midpoint (immediate; GPU scene-cut selects native on cut).
@@ -2663,7 +2664,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
                           isFinalDrawable:YES
                                     draws:^(LibretroMetalRenderEncoder *enc) {
                                       [enc setRenderPipelineState:midPassPso];
-                                      [enc drawQuad:quad
+                                      [enc drawQuad:quadPtr
                                            uniforms:&su
                                        uniformBytes:sizeof(su)
                                            texture0:upscaledMid
@@ -2694,7 +2695,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
                         isFinalDrawable:YES
                                   draws:^(LibretroMetalRenderEncoder *enc) {
                                     [enc setRenderPipelineState:directMidPso];
-                                    [enc drawQuad:quad
+                                    [enc drawQuad:quadPtr
                                          uniforms:&midU
                                      uniformBytes:sizeof(midU)
                                          texture0:midTex
@@ -2753,7 +2754,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
                           isFinalDrawable:YES
                                     draws:^(LibretroMetalRenderEncoder *enc) {
                                       [enc setRenderPipelineState:natPassPso];
-                                      [enc drawQuad:quad
+                                      [enc drawQuad:quadPtr
                                            uniforms:&su
                                        uniformBytes:sizeof(su)
                                            texture0:upscaledNat
@@ -2783,7 +2784,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
                           isFinalDrawable:YES
                                     draws:^(LibretroMetalRenderEncoder *enc) {
                                       [enc setRenderPipelineState:directNatPso];
-                                      [enc drawQuad:quad
+                                      [enc drawQuad:quadPtr
                                            uniforms:&natU
                                        uniformBytes:sizeof(natU)
                                            texture0:nativeSrcTex
@@ -3569,6 +3570,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   memcpy(parameters, _parameterValues, sizeof(parameters));
   const uint32_t distortMask = _distortMask;
   os_unfair_lock_unlock(&_lock);
+  const float *parametersPtr = parameters;
 
   id<MTLRenderPipelineState> pipeline = [self pipelineForPreset:_activePreset
                                                     pixelFormat:target.pixelFormat
@@ -3645,7 +3647,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
                                     uniforms.FrameCount = self->_frameCount;
                                     for (NSUInteger idx = 0; idx < LIBRETRO_SHADER_SLOTS; idx++) {
                                       const BOOL flatten = screen.touchScreen && (distortMask & ((uint32_t)1u << idx)) != 0;
-                                      uniforms.parameters[idx] = flatten ? 0.0f : parameters[idx];
+                                      uniforms.parameters[idx] = flatten ? 0.0f : parametersPtr[idx];
                                     }
                                     [enc drawQuad:quad
                                          uniforms:&uniforms
