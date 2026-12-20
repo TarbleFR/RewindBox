@@ -2196,7 +2196,7 @@ rbx_metal_status_t rbx_metal_archive_serialize(
         std::string reqPath(utf8_path);
         bool sameAsBase = (!basePath.empty() && reqPath == basePath);
         uint32_t newEntries = archivedCount ? archivedCount->load(std::memory_order_acquire) : 0u;
-        if (sameAsBase && !writeArchiveTargetsPrimary && newEntries == 0u) {
+        if (sameAsBase && newEntries == 0u) {
             if (stageDiskCache) FlushStageDiskCache(stageDiskCache);
             return RBX_METAL_OK;
         }
@@ -2237,6 +2237,7 @@ rbx_metal_status_t rbx_metal_archive_serialize(
             doSerialize();
         }
         if (!serialized) {
+            if (stageDiskCache) FlushStageDiskCache(stageDiskCache);
             NSLog(@"[RewindBoxMetalRHI] Archive serialize (metal4=0 ok=0 stage=write entries=%u err=%@)",
                   newEntries, m3SerErr ? m3SerErr.localizedDescription : @"none");
             [fm removeItemAtPath:tmpPath error:nil];
@@ -2255,6 +2256,7 @@ rbx_metal_status_t rbx_metal_archive_serialize(
             verified = NO;
         }
         if (!verified) {
+            if (stageDiskCache) FlushStageDiskCache(stageDiskCache);
             NSLog(@"[RewindBoxMetalRHI] Archive serialize (metal4=0 ok=0 stage=verify entries=%u err=%@)",
                   newEntries, verifyErr ? verifyErr.localizedDescription : @"none");
             [fm removeItemAtPath:tmpPath error:nil];
