@@ -116,7 +116,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
         }
     }
 
-    private readonly ConcurrentStack<Action> _urgentDemandStack = new();
+    private readonly ConcurrentQueue<Action> _urgentDemandQueue = new();
     private readonly ConcurrentQueue<Action> _normalDemandQueue = new();
     private readonly SemaphoreSlim _demandSignal = new(0);
     private readonly BlockingCollection<Action> _backgroundQueue = new();
@@ -198,7 +198,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                 Interlocked.Increment(ref _activeDemandWork);
                 if (urgent)
                 {
-                    _urgentDemandStack.Push(work);
+                    _urgentDemandQueue.Enqueue(work);
                 }
                 else
                 {
@@ -231,7 +231,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                 {
                     urgentStreak = 0;
                 }
-                else if (_urgentDemandStack.TryPop(out work))
+                else if (_urgentDemandQueue.TryDequeue(out work))
                 {
                     urgentStreak++;
                 }
