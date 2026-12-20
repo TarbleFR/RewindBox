@@ -2375,9 +2375,151 @@ def patch_metal_modernization(root: Path) -> None:
               '#endif',
               'vectorize AXWii global volume envelope ramp with bit-exact ARM64 NEON')
 
-    # 0b2e. VertexManagerBase: avoid copying ~256B PortableVertexDeclaration by value twice per draw.
+    # 0b2e. VertexManagerBase + BPStructs + XFStructs:
+    #       - Avoid copying ~256B PortableVertexDeclaration by value twice per draw.
+    #       - Exact dirty tracking for VS/PS/GS shader UIDs in UpdatePipelineConfig() so draws
+    #         that only change XF matrices, TEV colors, textures, viewport, or scissor skip
+    #         rebuilding ~280B PixelShaderUid / VertexShaderUid + memcmp on every draw call.
+    vmb_h = root / 'Source/Core/VideoCommon/VertexManagerBase.h'
     vmb_cpp = root / 'Source/Core/VideoCommon/VertexManagerBase.cpp'
+    bp_structs_cpp = root / 'Source/Core/VideoCommon/BPStructs.cpp'
+    xf_structs_cpp = root / 'Source/Core/VideoCommon/XFStructs.cpp'
+    if vmb_h.exists():
+        patch(vmb_h,
+              '  void SetRasterizationStateChanged() { m_rasterization_state_changed = true; }\n'
+              '  void SetDepthStateChanged() { m_depth_state_changed = true; }\n'
+              '  void SetBlendingStateChanged() { m_blending_state_changed = true; }\n'
+              '  void InvalidatePipelineObject()\n'
+              '  {\n'
+              '    m_current_pipeline_object = nullptr;\n'
+              '    m_pipeline_config_changed = true;\n'
+              '  }',
+              '  void SetRasterizationStateChanged() { m_rasterization_state_changed = true; }\n'
+              '  void SetDepthStateChanged() { m_depth_state_changed = true; }\n'
+              '  void SetBlendingStateChanged() { m_blending_state_changed = true; }\n'
+              '  void SetVertexShaderUidChanged() { m_vs_uid_changed = true; }\n'
+              '  void SetPixelShaderUidChanged() { m_ps_uid_changed = true; }\n'
+              '  void InvalidatePipelineObject()\n'
+              '  {\n'
+              '    m_current_pipeline_object = nullptr;\n'
+              '    m_pipeline_config_changed = true;\n'
+              '    m_vs_uid_changed = true;\n'
+              '    m_ps_uid_changed = true;\n'
+              '    m_gs_uid_changed = true;\n'
+              '  }',
+              'add VS/PS/GS UID dirty setters to VertexManagerBase.h')
+        patch(vmb_h,
+              '  bool m_pipeline_config_changed = true;\n'
+              '  bool m_rasterization_state_changed = true;\n'
+              '  bool m_depth_state_changed = true;\n'
+              '  bool m_blending_state_changed = true;',
+              '  bool m_pipeline_config_changed = true;\n'
+              '  bool m_rasterization_state_changed = true;\n'
+              '  bool m_depth_state_changed = true;\n'
+              '  bool m_blending_state_changed = true;\n'
+              '  bool m_vs_uid_changed = true;\n'
+              '  bool m_ps_uid_changed = true;\n'
+              '  bool m_gs_uid_changed = true;\n'
+              '  bool m_last_ps_bbox_enabled = false;\n'
+              '  u32 m_last_vs_components = 0;\n'
+              '  u32 m_last_gs_num_texgens = 0;\n'
+              '  PrimitiveType m_last_gs_primitive = PrimitiveType::Points;',
+              'add VS/PS/GS UID dirty flags and cached inputs to VertexManagerBase.h')
     if vmb_cpp.exists():
+        patch(vmb_cpp,
+              'void VertexManagerBase::DoState(PointerWrap& p)\n'
+              '{\n'
+              '  if (p.IsReadMode())\n'
+              '  {\n'
+              '    // Flush old vertex data before loading state.\n'
+              '    Flush();\n'
+              '  }',
+              'void VertexManagerBase::DoState(PointerWrap& p)\n'
+              '{\n'
+              '  if (p.IsReadMode())\n'
+              '  {\n'
+              '    // Flush old vertex data before loading state.\n'
+              '    Flush();\n'
+              '    InvalidatePipelineObject();\n'
+              '  }',
+              'invalidate cached shader UIDs on savestate load in VertexManagerBase::DoState')
+        patch(vmb_cpp,
+              '  VertexShaderUid vs_uid = GetVertexShaderUid();\n'
+              '  if (vs_uid != m_current_pipeline_config.vs_uid)\n'
+              '  {\n'
+              '    m_current_pipeline_config.vs_uid = vs_uid;\n'
+              '    m_current_uber_pipeline_config.vs_uid = UberShader::GetVertexShaderUid();\n'
+              '    m_pipeline_config_changed = true;\n'
+              '  }\n\n'
+              '  PixelShaderUid ps_uid = GetPixelShaderUid();\n'
+              '  if (ps_uid != m_current_pipeline_config.ps_uid)\n'
+              '  {\n'
+              '    m_current_pipeline_config.ps_uid = ps_uid;\n'
+              '    m_current_uber_pipeline_config.ps_uid = UberShader::GetPixelShaderUid();\n'
+              '    m_pipeline_config_changed = true;\n'
+              '  }\n\n'
+              '  GeometryShaderUid gs_uid = GetGeometryShaderUid(GetCurrentPrimitiveType());\n'
+              '  if (gs_uid != m_current_pipeline_config.gs_uid)\n'
+              '  {\n'
+              '    m_current_pipeline_config.gs_uid = gs_uid;\n'
+              '    m_current_uber_pipeline_config.gs_uid = gs_uid;\n'
+              '    m_pipeline_config_changed = true;\n'
+              '  }',
+              '  if (m_vs_uid_changed || m_last_vs_components != VertexLoaderManager::g_current_components)\n'
+              '  {\n'
+              '    m_vs_uid_changed = false;\n'
+              '    m_last_vs_components = VertexLoaderManager::g_current_components;\n'
+              '    VertexShaderUid vs_uid = GetVertexShaderUid();\n'
+              '    if (vs_uid != m_current_pipeline_config.vs_uid)\n'
+              '    {\n'
+              '      m_current_pipeline_config.vs_uid = vs_uid;\n'
+              '      m_current_uber_pipeline_config.vs_uid = UberShader::GetVertexShaderUid();\n'
+              '      m_pipeline_config_changed = true;\n'
+              '    }\n'
+              '  }\n\n'
+              '  const bool ps_bbox_enabled = g_ActiveConfig.bBBoxEnable && g_bounding_box->IsEnabled();\n'
+              '  if (m_ps_uid_changed || m_last_ps_bbox_enabled != ps_bbox_enabled)\n'
+              '  {\n'
+              '    m_ps_uid_changed = false;\n'
+              '    m_last_ps_bbox_enabled = ps_bbox_enabled;\n'
+              '    PixelShaderUid ps_uid = GetPixelShaderUid();\n'
+              '    if (ps_uid != m_current_pipeline_config.ps_uid)\n'
+              '    {\n'
+              '      m_current_pipeline_config.ps_uid = ps_uid;\n'
+              '      m_current_uber_pipeline_config.ps_uid = UberShader::GetPixelShaderUid();\n'
+              '      m_pipeline_config_changed = true;\n'
+              '    }\n'
+              '  }\n\n'
+              '  const PrimitiveType cur_prim_type = GetCurrentPrimitiveType();\n'
+              '  const u32 cur_num_texgens = xfmem.numTexGen.numTexGens;\n'
+              '  if (m_gs_uid_changed || m_last_gs_primitive != cur_prim_type ||\n'
+              '      m_last_gs_num_texgens != cur_num_texgens)\n'
+              '  {\n'
+              '    m_gs_uid_changed = false;\n'
+              '    m_last_gs_primitive = cur_prim_type;\n'
+              '    m_last_gs_num_texgens = cur_num_texgens;\n'
+              '    GeometryShaderUid gs_uid = GetGeometryShaderUid(cur_prim_type);\n'
+              '    if (gs_uid != m_current_pipeline_config.gs_uid)\n'
+              '    {\n'
+              '      m_current_pipeline_config.gs_uid = gs_uid;\n'
+              '      m_current_uber_pipeline_config.gs_uid = gs_uid;\n'
+              '      m_pipeline_config_changed = true;\n'
+              '    }\n'
+              '  }',
+              'guard VS/PS/GS UID recomputation with exact dirty flags in VertexManagerBase::UpdatePipelineConfig')
+        patch(vmb_cpp,
+              'void VertexManagerBase::OnConfigChange()\n'
+              '{\n'
+              '  // Reload index generator function tables in case VS expand config changed\n'
+              '  m_index_generator.Init();\n'
+              '}',
+              'void VertexManagerBase::OnConfigChange()\n'
+              '{\n'
+              '  // Reload index generator function tables in case VS expand config changed\n'
+              '  m_index_generator.Init();\n'
+              '  InvalidatePipelineObject();\n'
+              '}',
+              'invalidate cached shader UIDs on VideoConfig change in VertexManagerBase::OnConfigChange')
         patch(vmb_cpp,
               '  // Global matrix ID.\n'
               '  u32 mtxIdx = g_main_cp_state.matrix_index_a.PosNormalMtxIdx;\n'
@@ -2475,6 +2617,302 @@ def patch_metal_modernization(root: Path) -> None:
               '          g_shader_cache->GetUberPipelineForUid(m_current_uber_pipeline_config);\n'
               '    }',
               'harvest ready async specialized pipelines and force immediate exit from Hybrid UberShaders')
+    if bp_structs_cpp.exists():
+        patch(bp_structs_cpp,
+              '#include "VideoCommon/TextureDecoder.h"\n'
+              '#include "VideoCommon/VideoBackendBase.h"',
+              '#include "VideoCommon/TextureDecoder.h"\n'
+              '#include "VideoCommon/VertexManagerBase.h"\n'
+              '#include "VideoCommon/VideoBackendBase.h"',
+              'include VertexManagerBase.h in BPStructs.cpp for exact PS UID dirty notifications')
+        patch(bp_structs_cpp,
+              '    if (bp.changes)\n'
+              '      pixel_shader_manager.SetGenModeChanged();',
+              '    if (bp.changes)\n'
+              '    {\n'
+              '      pixel_shader_manager.SetGenModeChanged();\n'
+              '      g_vertex_manager->SetPixelShaderUidChanged();\n'
+              '    }',
+              'dirty PS UID on BPMEM_GENMODE change')
+        patch(bp_structs_cpp,
+              '    SetDepthMode();\n'
+              '    pixel_shader_manager.SetZModeControl();\n'
+              '    return;',
+              '    SetDepthMode();\n'
+              '    pixel_shader_manager.SetZModeControl();\n'
+              '    g_vertex_manager->SetPixelShaderUidChanged();\n'
+              '    return;',
+              'dirty PS UID on BPMEM_ZMODE change')
+        patch(bp_structs_cpp,
+              '      SetBlendMode();\n\n'
+              '      pixel_shader_manager.SetBlendModeChanged();\n'
+              '    }\n'
+              '    return;',
+              '      SetBlendMode();\n\n'
+              '      pixel_shader_manager.SetBlendModeChanged();\n'
+              '      g_vertex_manager->SetPixelShaderUidChanged();\n'
+              '    }\n'
+              '    return;',
+              'dirty PS UID on BPMEM_BLENDMODE change')
+        patch(bp_structs_cpp,
+              '    if (bp.changes & 0x100)\n'
+              '      SetBlendMode();\n'
+              '    return;',
+              '    if (bp.changes & 0x100)\n'
+              '    {\n'
+              '      SetBlendMode();\n'
+              '      g_vertex_manager->SetPixelShaderUidChanged();\n'
+              '    }\n'
+              '    return;',
+              'dirty PS UID on BPMEM_CONSTANTALPHA enable bit change')
+        patch(bp_structs_cpp,
+              '    if (bp.changes)\n'
+              '      pixel_shader_manager.SetFogRangeAdjustChanged();\n'
+              '    return;\n'
+              '  case BPMEM_FOGPARAM0:\n'
+              '  case BPMEM_FOGBMAGNITUDE:\n'
+              '  case BPMEM_FOGBEXPONENT:\n'
+              '  case BPMEM_FOGPARAM3:\n'
+              '    if (bp.changes)\n'
+              '      pixel_shader_manager.SetFogParamChanged();\n'
+              '    return;',
+              '    if (bp.changes)\n'
+              '    {\n'
+              '      pixel_shader_manager.SetFogRangeAdjustChanged();\n'
+              '      if (bp.address == BPMEM_FOGRANGE)\n'
+              '        g_vertex_manager->SetPixelShaderUidChanged();\n'
+              '    }\n'
+              '    return;\n'
+              '  case BPMEM_FOGPARAM0:\n'
+              '  case BPMEM_FOGBMAGNITUDE:\n'
+              '  case BPMEM_FOGBEXPONENT:\n'
+              '  case BPMEM_FOGPARAM3:\n'
+              '    if (bp.changes)\n'
+              '    {\n'
+              '      pixel_shader_manager.SetFogParamChanged();\n'
+              '      if (bp.address == BPMEM_FOGPARAM3)\n'
+              '        g_vertex_manager->SetPixelShaderUidChanged();\n'
+              '    }\n'
+              '    return;',
+              'dirty PS UID on BPMEM_FOGRANGE Base and BPMEM_FOGPARAM3 change')
+        patch(bp_structs_cpp,
+              '    if (bp.changes)\n'
+              '    {\n'
+              '      pixel_shader_manager.SetAlphaTestChanged();\n'
+              '      SetBlendMode();\n'
+              '    }\n'
+              '    return;',
+              '    if (bp.changes)\n'
+              '    {\n'
+              '      pixel_shader_manager.SetAlphaTestChanged();\n'
+              '      SetBlendMode();\n'
+              '      g_vertex_manager->SetPixelShaderUidChanged();\n'
+              '    }\n'
+              '    return;',
+              'dirty PS UID on BPMEM_ALPHACOMPARE change')
+        patch(bp_structs_cpp,
+              '    if (bp.changes & 12)\n'
+              '      pixel_shader_manager.SetZTextureOpChanged();',
+              '    if (bp.changes & 12)\n'
+              '    {\n'
+              '      pixel_shader_manager.SetZTextureOpChanged();\n'
+              '      g_vertex_manager->SetPixelShaderUidChanged();\n'
+              '    }',
+              'dirty PS UID on BPMEM_ZTEX2 op change')
+        patch(bp_structs_cpp,
+              '    if (bp.changes & 7)\n'
+              '      SetBlendMode();  // dual source could be activated by changing to PIXELFMT_RGBA6_Z24\n'
+              '    pixel_shader_manager.SetZModeControl();\n'
+              '    return;',
+              '    if (bp.changes & 7)\n'
+              '      SetBlendMode();  // dual source could be activated by changing to PIXELFMT_RGBA6_Z24\n'
+              '    pixel_shader_manager.SetZModeControl();\n'
+              '    g_vertex_manager->SetPixelShaderUidChanged();\n'
+              '    return;',
+              'dirty PS UID on BPMEM_ZCOMPARE change')
+        patch(bp_structs_cpp,
+              '  case BPMEM_IREF:\n'
+              '  {\n'
+              '    if (bp.changes)\n'
+              '      pixel_shader_manager.SetTevIndirectChanged();\n'
+              '    return;\n'
+              '  }',
+              '  case BPMEM_IREF:\n'
+              '  {\n'
+              '    if (bp.changes)\n'
+              '    {\n'
+              '      pixel_shader_manager.SetTevIndirectChanged();\n'
+              '      g_vertex_manager->SetPixelShaderUidChanged();\n'
+              '    }\n'
+              '    return;\n'
+              '  }',
+              'dirty PS UID on BPMEM_IREF change')
+        patch(bp_structs_cpp,
+              '    pixel_shader_manager.SetTevKSel(bp.address - BPMEM_TEV_KSEL, bp.newvalue);\n'
+              '    return;',
+              '    pixel_shader_manager.SetTevKSel(bp.address - BPMEM_TEV_KSEL, bp.newvalue);\n'
+              '    g_vertex_manager->SetPixelShaderUidChanged();\n'
+              '    return;',
+              'dirty PS UID on BPMEM_TEV_KSEL change')
+        patch(bp_structs_cpp,
+              '    pixel_shader_manager.SetTevOrder(bp.address - BPMEM_TREF, bp.newvalue);\n'
+              '    return;',
+              '    pixel_shader_manager.SetTevOrder(bp.address - BPMEM_TREF, bp.newvalue);\n'
+              '    g_vertex_manager->SetPixelShaderUidChanged();\n'
+              '    return;',
+              'dirty PS UID on BPMEM_TREF change')
+        patch(bp_structs_cpp,
+              '  case BPMEM_IND_CMD:\n'
+              '    pixel_shader_manager.SetTevIndirectChanged();\n'
+              '    return;',
+              '  case BPMEM_IND_CMD:\n'
+              '    pixel_shader_manager.SetTevIndirectChanged();\n'
+              '    g_vertex_manager->SetPixelShaderUidChanged();\n'
+              '    return;',
+              'dirty PS UID on BPMEM_IND_CMD change')
+        patch(bp_structs_cpp,
+              '    pixel_shader_manager.SetTevCombiner((bp.address - BPMEM_TEV_COLOR_ENV) >> 1,\n'
+              '                                        (bp.address - BPMEM_TEV_COLOR_ENV) & 1, bp.newvalue);\n'
+              '    return;',
+              '    pixel_shader_manager.SetTevCombiner((bp.address - BPMEM_TEV_COLOR_ENV) >> 1,\n'
+              '                                        (bp.address - BPMEM_TEV_COLOR_ENV) & 1, bp.newvalue);\n'
+              '    g_vertex_manager->SetPixelShaderUidChanged();\n'
+              '    return;',
+              'dirty PS UID on BPMEM_TEV_COLOR_ENV / ALPHA_ENV change')
+        patch(bp_structs_cpp,
+              '  OnPixelFormatChange(g_framebuffer_manager.get(), bpmem.zcontrol.pixel_format,\n'
+              '                      bpmem.zcontrol.zformat);\n'
+              '}',
+              '  OnPixelFormatChange(g_framebuffer_manager.get(), bpmem.zcontrol.pixel_format,\n'
+              '                      bpmem.zcontrol.zformat);\n'
+              '  if (g_vertex_manager)\n'
+              '  {\n'
+              '    g_vertex_manager->SetVertexShaderUidChanged();\n'
+              '    g_vertex_manager->SetPixelShaderUidChanged();\n'
+              '  }\n'
+              '}',
+              'dirty VS/PS UIDs on BPReload savestate restore')
+    if xf_structs_cpp.exists():
+        patch(xf_structs_cpp,
+              '    case XFMEM_SETNUMCHAN:\n'
+              '      if (xfmem.numChan.numColorChans != (value & 3))\n'
+              '        g_vertex_manager->Flush();\n'
+              '      xf_state_manager.SetLightingConfigChanged();\n'
+              '      break;',
+              '    case XFMEM_SETNUMCHAN:\n'
+              '      if (xfmem.numChan.numColorChans != (value & 3))\n'
+              '      {\n'
+              '        g_vertex_manager->Flush();\n'
+              '        g_vertex_manager->SetVertexShaderUidChanged();\n'
+              '        g_vertex_manager->SetPixelShaderUidChanged();\n'
+              '      }\n'
+              '      xf_state_manager.SetLightingConfigChanged();\n'
+              '      break;',
+              'dirty VS/PS UID on XFMEM_SETNUMCHAN change')
+        patch(xf_structs_cpp,
+              '    case XFMEM_SETCHAN0_COLOR:  // Channel Color\n'
+              '    case XFMEM_SETCHAN1_COLOR:\n'
+              '    case XFMEM_SETCHAN0_ALPHA:  // Channel Alpha\n'
+              '    case XFMEM_SETCHAN1_ALPHA:\n'
+              '      if (((u32*)&xfmem)[address] != (value & 0x7fff))\n'
+              '        g_vertex_manager->Flush();\n'
+              '      xf_state_manager.SetLightingConfigChanged();\n'
+              '      break;\n\n'
+              '    case XFMEM_DUALTEX:\n'
+              '      if (xfmem.dualTexTrans.enabled != bool(value & 1))\n'
+              '        g_vertex_manager->Flush();\n'
+              '      xf_state_manager.SetTexMatrixInfoChanged(-1);\n'
+              '      break;',
+              '    case XFMEM_SETCHAN0_COLOR:  // Channel Color\n'
+              '    case XFMEM_SETCHAN1_COLOR:\n'
+              '    case XFMEM_SETCHAN0_ALPHA:  // Channel Alpha\n'
+              '    case XFMEM_SETCHAN1_ALPHA:\n'
+              '      if (((u32*)&xfmem)[address] != (value & 0x7fff))\n'
+              '      {\n'
+              '        g_vertex_manager->Flush();\n'
+              '        g_vertex_manager->SetVertexShaderUidChanged();\n'
+              '        g_vertex_manager->SetPixelShaderUidChanged();\n'
+              '      }\n'
+              '      xf_state_manager.SetLightingConfigChanged();\n'
+              '      break;\n\n'
+              '    case XFMEM_DUALTEX:\n'
+              '      if (xfmem.dualTexTrans.enabled != bool(value & 1))\n'
+              '      {\n'
+              '        g_vertex_manager->Flush();\n'
+              '        g_vertex_manager->SetVertexShaderUidChanged();\n'
+              '      }\n'
+              '      xf_state_manager.SetTexMatrixInfoChanged(-1);\n'
+              '      break;',
+              'dirty VS/PS UID on XFMEM_SETCHAN* and XFMEM_DUALTEX change')
+        patch(xf_structs_cpp,
+              '    case XFMEM_SETNUMTEXGENS:  // GXSetNumTexGens\n'
+              '      if (xfmem.numTexGen.numTexGens != (value & 15))\n'
+              '        g_vertex_manager->Flush();\n'
+              '      break;\n\n'
+              '    case XFMEM_SETTEXMTXINFO:\n'
+              '    case XFMEM_SETTEXMTXINFO + 1:\n'
+              '    case XFMEM_SETTEXMTXINFO + 2:\n'
+              '    case XFMEM_SETTEXMTXINFO + 3:\n'
+              '    case XFMEM_SETTEXMTXINFO + 4:\n'
+              '    case XFMEM_SETTEXMTXINFO + 5:\n'
+              '    case XFMEM_SETTEXMTXINFO + 6:\n'
+              '    case XFMEM_SETTEXMTXINFO + 7:\n'
+              '      g_vertex_manager->Flush();\n'
+              '      xf_state_manager.SetTexMatrixInfoChanged(address - XFMEM_SETTEXMTXINFO);\n'
+              '      break;\n\n'
+              '    case XFMEM_SETPOSTMTXINFO:\n'
+              '    case XFMEM_SETPOSTMTXINFO + 1:\n'
+              '    case XFMEM_SETPOSTMTXINFO + 2:\n'
+              '    case XFMEM_SETPOSTMTXINFO + 3:\n'
+              '    case XFMEM_SETPOSTMTXINFO + 4:\n'
+              '    case XFMEM_SETPOSTMTXINFO + 5:\n'
+              '    case XFMEM_SETPOSTMTXINFO + 6:\n'
+              '    case XFMEM_SETPOSTMTXINFO + 7:\n'
+              '      g_vertex_manager->Flush();\n'
+              '      xf_state_manager.SetTexMatrixInfoChanged(address - XFMEM_SETPOSTMTXINFO);\n'
+              '      break;',
+              '    case XFMEM_SETNUMTEXGENS:  // GXSetNumTexGens\n'
+              '      if (xfmem.numTexGen.numTexGens != (value & 15))\n'
+              '      {\n'
+              '        g_vertex_manager->Flush();\n'
+              '        g_vertex_manager->SetVertexShaderUidChanged();\n'
+              '        g_vertex_manager->SetPixelShaderUidChanged();\n'
+              '      }\n'
+              '      break;\n\n'
+              '    case XFMEM_SETTEXMTXINFO:\n'
+              '    case XFMEM_SETTEXMTXINFO + 1:\n'
+              '    case XFMEM_SETTEXMTXINFO + 2:\n'
+              '    case XFMEM_SETTEXMTXINFO + 3:\n'
+              '    case XFMEM_SETTEXMTXINFO + 4:\n'
+              '    case XFMEM_SETTEXMTXINFO + 5:\n'
+              '    case XFMEM_SETTEXMTXINFO + 6:\n'
+              '    case XFMEM_SETTEXMTXINFO + 7:\n'
+              '      g_vertex_manager->Flush();\n'
+              '      if (((u32*)&xfmem)[address] != value)\n'
+              '      {\n'
+              '        g_vertex_manager->SetVertexShaderUidChanged();\n'
+              '        if (xfmem.texMtxInfo[address - XFMEM_SETTEXMTXINFO].projection !=\n'
+              '            TexMtxInfo{.hex = value}.projection)\n'
+              '        {\n'
+              '          g_vertex_manager->SetPixelShaderUidChanged();\n'
+              '        }\n'
+              '      }\n'
+              '      xf_state_manager.SetTexMatrixInfoChanged(address - XFMEM_SETTEXMTXINFO);\n'
+              '      break;\n\n'
+              '    case XFMEM_SETPOSTMTXINFO:\n'
+              '    case XFMEM_SETPOSTMTXINFO + 1:\n'
+              '    case XFMEM_SETPOSTMTXINFO + 2:\n'
+              '    case XFMEM_SETPOSTMTXINFO + 3:\n'
+              '    case XFMEM_SETPOSTMTXINFO + 4:\n'
+              '    case XFMEM_SETPOSTMTXINFO + 5:\n'
+              '    case XFMEM_SETPOSTMTXINFO + 6:\n'
+              '    case XFMEM_SETPOSTMTXINFO + 7:\n'
+              '      g_vertex_manager->Flush();\n'
+              '      if (((u32*)&xfmem)[address] != value)\n'
+              '        g_vertex_manager->SetVertexShaderUidChanged();\n'
+              '      xf_state_manager.SetTexMatrixInfoChanged(address - XFMEM_SETPOSTMTXINFO);\n'
+              '      break;',
+              'dirty VS/PS UID on XFMEM_SETNUMTEXGENS, XFMEM_SETTEXMTXINFO, and XFMEM_SETPOSTMTXINFO change')
 
     # 0b2f. AudioCommon/Mixer.{h,cpp}: bit-exact skip of never-enqueued idle MixerFifos
     #       (10-11 of 12 mixers stay silent during Wii/GC play, cutting ~90% of Mixer::Mix CPU/heat).
@@ -3318,7 +3756,51 @@ def patch_metal_modernization(root: Path) -> None:
           '#endif',
           'bound Apple BUG_BROKEN_DISCARD_WITH_EARLY_Z to iOS <17 / macOS <14 (upstream 98ca653774)')
     pu_cpp = root / 'Source/Core/VideoCommon/PipelineUtils.cpp'
+    sc_h = root / 'Source/Core/VideoCommon/ShaderCache.h'
     sc_cpp = root / 'Source/Core/VideoCommon/ShaderCache.cpp'
+    if sc_h.exists():
+        patch(sc_h,
+              '#include "Common/CommonTypes.h"\n'
+              '#include "Common/IOFile.h"',
+              '#include "Common/CommonTypes.h"\n'
+              '#include "Common/Hash.h"\n'
+              '#include "Common/IOFile.h"',
+              'include Common/Hash.h in ShaderCache.h for O(1) CRC32 pipeline cache lookup')
+        patch(sc_h,
+              '  // GX Pipeline Caches - .first - pipeline, .second - pending\n'
+              '  std::map<GXPipelineUid, std::pair<std::unique_ptr<AbstractPipeline>, bool>> m_gx_pipeline_cache;\n'
+              '  std::map<GXUberPipelineUid, std::pair<std::unique_ptr<AbstractPipeline>, bool>>\n'
+              '      m_gx_uber_pipeline_cache;',
+              '  // GX Pipeline Caches - .first - pipeline, .second - pending\n'
+              '  // GXPipelineUid / GXUberPipelineUid are zero-initialized with memset and compared via memcmp.\n'
+              '  // Using ARMv8 hardware CRC32 (Common::GetHash64) turns O(log N) 336B tree walks into O(1).\n'
+              '  template <typename T>\n'
+              '  struct GXPipelineUidHash\n'
+              '  {\n'
+              '    size_t operator()(const T& key) const noexcept\n'
+              '    {\n'
+              '      return static_cast<size_t>(\n'
+              '          Common::GetHash64(reinterpret_cast<const u8*>(&key), static_cast<u32>(sizeof(T)), 0));\n'
+              '    }\n'
+              '  };\n'
+              '  std::unordered_map<GXPipelineUid, std::pair<std::unique_ptr<AbstractPipeline>, bool>,\n'
+              '                     GXPipelineUidHash<GXPipelineUid>>\n'
+              '      m_gx_pipeline_cache;\n'
+              '  std::unordered_map<GXUberPipelineUid, std::pair<std::unique_ptr<AbstractPipeline>, bool>,\n'
+              '                     GXPipelineUidHash<GXUberPipelineUid>>\n'
+              '      m_gx_uber_pipeline_cache;',
+              'use O(1) ARMv8 CRC32 unordered_map for GX pipeline caches in ShaderCache.h')
+    if sc_cpp.exists():
+        patch(sc_cpp,
+              'ShaderCache::ShaderCache() : m_api_type{APIType::Nothing}\n'
+              '{\n'
+              '}',
+              'ShaderCache::ShaderCache() : m_api_type{APIType::Nothing}\n'
+              '{\n'
+              '  m_gx_pipeline_cache.reserve(1024);\n'
+              '  m_gx_uber_pipeline_cache.reserve(128);\n'
+              '}',
+              'reserve initial buckets for GX pipeline unordered_maps in ShaderCache ctor')
     patch(pu_cpp,
           '    if ((DriverDetails::HasBug(DriverDetails::BUG_BROKEN_DISCARD_WITH_EARLY_Z) ||\n'
           '         !g_backend_info.bSupportsEarlyZ) &&\n'

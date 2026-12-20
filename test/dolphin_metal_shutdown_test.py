@@ -443,6 +443,11 @@ class DolphinMetalShutdownTests(unittest.TestCase):
             'if ((m_m4_tex_writes[i].fs_after & read_stages) != 0)',
             'Metal::Metal4RecordBarrier(blit_device_vis);',
             'g_shader_cache->RetrieveAsyncShaders();',
+            'GXPipelineUidHash',
+            'SetVertexShaderUidChanged',
+            'SetPixelShaderUidChanged',
+            'm_last_vs_components',
+            'm_last_ps_bbox_enabled',
         ):
             self.assertIn(token, patch_src)
         netplay = (ROOT / 'packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc').read_text(
