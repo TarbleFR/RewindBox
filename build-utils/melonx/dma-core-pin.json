@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "c313dcc4f7c5e6bf18e56ac38be9b00e483a93b3",
-  "run": 50676284017,
-  "job": 156371456290,
+  "source": "71157bd09537547944027d630c773fa7085ee00e",
+  "run": 50679966279,
+  "job": 156383052351,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 17387240681,
-  "name": "MeloNX-engine-c313dcc4f7c5e6bf18e56ac38be9b00e483a93b3",
-  "bytes": 105292277,
-  "sha256": "1bf9e7ceba955d45171ba4e09d174a35213db6701c9109ef62093c27beca59ab",
-  "expiresAt": "2027-03-20T20:31:21Z",
+  "artifact": 17388765372,
+  "name": "MeloNX-engine-71157bd09537547944027d630c773fa7085ee00e",
+  "bytes": 105298823,
+  "sha256": "265547f636a44126fc11735efeaba6ed7b9cc852cf793663f53752757040b32f",
+  "expiresAt": "2027-03-20T21:06:33Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "9638bd026505e63a6c98abbde282e82fc860c1c8214d90ffee7659a049482ecf",
-      "bytes": 42728216
+      "sha256": "472d748f2c0345f0f898a5571fb202de1a383fa925550fbba89dfa2ebd18f29b",
+      "bytes": 42744920
     },
     "iossimulator-arm64": {
-      "sha256": "1d0283f698ad5d63059260e1bdd4fc42a225a3efa13ece228221bf9e9f2b8630",
-      "bytes": 43027832
+      "sha256": "61e6e28133aab140f4b0f9dddb4c430bd4d9889e3eb1d00407fee2c6f28fff37",
+      "bytes": 43027848
     }
   },
   "identities": {
-    "ios-arm64": "00a86631898e00e4f1384fba94dff24508c727a228df566819e8367dfb63de72",
-    "iossimulator-arm64": "103c0799405c33a4b76e0045823316ecd0084bb2da31b04da5d1c89de048d788"
+    "ios-arm64": "7ba1d9584139c8c9b957edc747b075d4822595ead35046e20dff05237f790c11",
+    "iossimulator-arm64": "204010055df015c4e246431277ee8dddaa5e7479c3c6146b622fa4f02e966590"
   },
-  "contractSha256": "955e66fe025370181c3aaf364aad3391569c6dd5af13331d763a6baa7d38be08",
-  "resultSha256": "74f91083bc116c7d44e3faa6f3080769145de9ce061fabf0057ff898349d5c04",
-  "packagedFingerprint": "5c0d7e012196ee73c2c9ee0a44edd2e8dbd93ae961de86b3e83cff66820f8e68",
+  "contractSha256": "8c45ed4f12421c9091958de52e9898d7d6395d12d2da22c71b977f9521235858",
+  "resultSha256": "5f0611ca1366b76391e23119eb5ea7ac9ae62bbbfe15ddf3e7c60aa225e13f45",
+  "packagedFingerprint": "75c5a03c3c09023d57626e15326e5d5530e6655f27649be763cd0ddd8de79afd",
   "replaces": {
-    "source": "fb3bb9d84fd85458685b5c61b6301ee485a725a0",
-    "run": 50656234524,
-    "artifact": 17378689128,
-    "packagedFingerprint": "fbcac2ceb8cba447eef886a53194ab664f79699921475001e5ab6005da57c849",
-    "reason": "Direct Segment 50 Metal 4 regression fixes + attribution telemetry on IPA 956 / core fb3bb9d84fd8 (Hogwarts Legacy 0100F7E00C70E000 PID 18101, 245s, 5 MP4 clips watched; note iOS Adaptive Power Mode banner appeared on Clip 4 at 00:42): physical gains from 29a6c88c5/050c96f3b/24a0c4c67 confirmed and kept (0 crashes, metal4=1/1 m4Fb=0, thermal 0 across 110/110 samples, RAM within target at peak 4.35 GiB footprint / 4.89 GiB compressedLedger with 1 memory warning, Metal 4 barriers -42% to ~310/present, NoteGuestFlushWaits -50% to -65% to 426-848 ms/5s, 100% clean visuals once shaders finished compiling at 21:05:04+); HOWEVER 505,723 skipped draws (skip.progWait=264,784 + skip.noPso=240,939, held=81->98) caused 95s of flat-white missing walls/floors/arches, giant white ground circle, and a 7s black lighting snap without preventing the 4,195 ms level-entry spike or lifting FPS (14.8-16.3 FPS), while dominant DrawIndexed (1,830-2,853 ms/5s), DispatchCompute spikes (1,028-2,268 ms/5s), and 0 post-boot MTL4Archive hits across 695+ misses lacked pass/caller attribution. Fixed in isolated commits on Claude (zero speculative perf patch, MoltenVK default & fallback intact, 91 C-ABI functions): (1) a2ba6d2de (MetalPipeline.cs): revert 86635bfeb ordering regression in ClassifyOffscreenFramebuffer by placing (!anyAttachment || !anyClearedWhole || hasSmallOrNon2D) ahead of (!incomplete && allHadPrevPass); (2) 4829dbf48 (MetalShaderProgram.cs): replace LIFO _urgentDemandStack with FIFO _urgentDemandQueue in MetalCompileScheduler to stop starving earlier visible-scene shaders/PSOs for 60+ s; (3) b7b6b8da1 + c313dcc4f (MetalPipeline.cs, rbx_metal_internal.h, rbx_metal_command.mm, rbx_metal_shader.mm, rbx_metal_telemetry.mm): targeted attribution telemetry (10s window deltas dMs/gB/cMs/cB, AcquireMetal4SlotLocked m4SlotW count+ms, archive open/serialize logs and first-4 M4 render archive lookup miss NSError/exception logs, and render vs compute archive hit/miss counters arch/r/c); (4) 1518d0381 + c313dcc4f (rbx_metal_rhi_probe.mm, dma-core-contract.json): verify new summary fields in macOS GPU probe and sync DMA contract (609/609). Verified locally & CI: melonx_metal_rhi_contract_test (91 C-ABI), melonx_dma_core_contract_test (609/609), check_official_guard, MeloNX Metal RHI checks (run 50676283978 on c313dcc4f: macOS GPU probe PASS + Xcode 26 iOS/sim archives + .NET 10), MeloNX embedded engine (run 50676284017 on c313dcc4f: NativeAOT ios-arm64/iossimulator-arm64 + ABI + 2 ARM64 simulator sessions). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
+    "source": "c313dcc4f7c5e6bf18e56ac38be9b00e483a93b3",
+    "run": 50676284017,
+    "artifact": 17387240681,
+    "packagedFingerprint": "5c0d7e012196ee73c2c9ee0a44edd2e8dbd93ae961de86b3e83cff66820f8e68",
+    "reason": "Direct Metal 4 disk archive repair on top of c313dcc4f7c5 (Segment 50 / IPA 956 showed 321 compute hits at boot then 0 hits across 695+ post-boot render/compute misses; MoltenVK default & fallback intact, 91 C-ABI functions): (1) 31ad68ac2 (rbx_metal_internal.h, rbx_metal_device.mm, rbx_metal_shader.mm, rbx_metal_telemetry.mm): switch Metal 4 archive lookups from direct [MTL4Archive new*PipelineStateWithDescriptor:] + compilerTaskOptions:nil to Apple's official MTL4CompilerTaskOptions.lookupArchives (matching Azahar Metal AGXMetalG17P fixes); split each worker slot into a serializer-free libCompiler (for MSL->MTLLibrary and warm lookupArchives hits without contention or duplicate capture) and a lazily created captureCompiler + MTL4PipelineDataSetSerializer; detach and reset serializers lock-free (<0.5 ms under captureMutex) during rbx_metal_archive_serialize to reclaim captured binary RAM and avoid blocking workers; track shard paths with eviction before file replacement, expand cap to 32 shards (smallest-shard selection), persist OS/GPU-versioned archive_v4.keys manifest for O(1) fast lookup probes, and log/count any silent Metal 4 PSO compile fallback to Metal 3 (m4PFb=); (2) 65954b227 (MetalShaderProgram.cs, MetalRenderer.cs): schedule quiet QOS_CLASS_BACKGROUND Metal 4 archive checkpoints every 20 s when >= 64 dirty PSOs exist and compiles have been quiet for 3 s (Metal 4 only; Metal 3 remains pause/dispose only) so compiled pipelines persist even if a session ends without pausing; (3) 71157bd09 (rbx_metal_rhi_probe.mm, dma-core-contract.json): verify m4PFb=0 in GPU probe and sync DMA contract (609/609). Verified locally & CI: melonx_metal_rhi_contract_test (91 C-ABI), melonx_dma_core_contract_test (609/609), check_official_guard, MeloNX Metal RHI checks (run 50679966303 on 71157bd09: macOS GPU probe PASS + Xcode 26 iOS/sim archives + .NET 10), MeloNX embedded engine (run 50679966279 on 71157bd09: NativeAOT ios-arm64/iossimulator-arm64 + ABI + 2 ARM64 simulator sessions). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
   }
 }
