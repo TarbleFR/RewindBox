@@ -379,20 +379,34 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('const bool allow_frame_extent = !m_suppress_valid_bounds || req_r < fb_w || req_b < fb_h;', patch_src)
         self.assertIn('u32 rec_r = std::max(req_r, old_rt_w);', patch_src)
         self.assertIn('offscreen_end_ns', modern)
-        # 6) Segment 39 reverts (no unproven/regressive IPA 954 patches) & targeted profiling instrumentation.
+        # 6) Segment 39/41 reverts & zero-overhead telemetry (no always-on counter heap or hot-path timers).
         self.assertNotIn('single_src_8bit_alpha', patch_src)
         self.assertNotIn('split_depth_then_color_pending', patch_src)
-        for token in (
+        for forbidden in (
             'MTL4CounterHeapTypeTimestamp',
             'MTL4TimestampHeapEntry',
             'Metal4BeginPassTimestamp',
             'Metal4EndPassTimestamp',
+            'efb.menu3d_frame_trace',
+        ):
+            self.assertNotIn(forbidden, modern)
+        for forbidden in (
+            'ScopedFifoCpuTimer',
+            'ScopedVtxFlushTimer',
+            'ScopedRaDoFrameTimer',
+            'neostation_dolphin_menu_trace_active',
+            'Metal4BeginPassTimestamp',
+            'Metal4EndPassTimestamp',
+            'copy_data.half_scale || copy_data.is_intensity_format',
+        ):
+            self.assertNotIn(forbidden, patch_src)
+        for token in (
             'neostation_dolphin_metal4_prof_snapshot',
             'neostation_dolphin_efb_tex_info',
             'Metal4RecordUberDraws',
             'Metal4RecordEfbTextureInfo',
             'stats_barriers_dev_vis',
-            'efb.menu3d_frame_trace',
+            'last_gpu_wall_end_ns',
         ):
             self.assertIn(token, modern)
         for token in (
@@ -419,16 +433,11 @@ class DolphinMetalShutdownTests(unittest.TestCase):
             'neostation_dolphin_log_diagnostic',
             'metal.active_config',
             'AlphaDiscardKind()',
-            'ScopedFifoCpuTimer',
-            'ScopedVtxFlushTimer',
-            'ScopedRaDoFrameTimer',
-            'neostation_dolphin_menu_trace_active',
             'if ((m_m4_tex_writes[i].fs_after & read_stages) != 0)',
             'Metal::Metal4RecordBarrier(blit_device_vis);',
             'g_shader_cache->RetrieveAsyncShaders();',
         ):
             self.assertIn(token, patch_src)
-        self.assertNotIn('copy_data.half_scale || copy_data.is_intensity_format', patch_src)
         netplay = (ROOT / 'packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc').read_text(
             encoding='utf-8')
         self.assertIn('neostation_dolphin_netplay_is_active', netplay)
