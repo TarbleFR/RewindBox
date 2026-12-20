@@ -26,8 +26,8 @@ NS_ASSUME_NONNULL_BEGIN
 /// Shared Apple Metal 4 runtime (iOS 26+ / MTLGPUFamilyMetal4) with clean
 /// automatic Metal 3 fallback (iOS 18-25, Simulator, or persistent MTL4 fault).
 ///
-/// Mirrors the proven Metal 4 lifecycle of native/beetle_metal/rhi_metal/mtl4_context.h:
-/// - MTL4CommandQueue + high-QoS feedbackQueue + MTLResidencySet
+/// Mirrors the proven Metal 4 lifecycle of native/azahar_metal & native/desmume_metal:
+/// - Default MTL4CommandQueue (no custom feedbackQueue) + MTLResidencySet
 /// - Triple-buffered MTL4CommandAllocator / MTL4CommandBuffer (+ continuation CB)
 /// - Triple-buffered 256B-aligned Uniform Ring Buffer
 /// - Persistent MTL4ArgumentTable (vertex, fragment, compute)
@@ -178,8 +178,14 @@ NS_ASSUME_NONNULL_BEGIN
 /// Commits the open command buffer synchronously (for GPU benchmark measurements).
 - (BOOL)commitSyncWithGpuMs:(double *_Nullable)outGpuMs;
 
-/// Drains any open work and waits for in-flight FIFO Metal 4 commits to finish.
+/// Drains any open work and waits for in-flight FIFO Metal 4 commits and
+/// completion/feedback handlers to finish.
 - (void)waitIdleSync;
+
+/// Idempotent teardown: drains GPU work and feedback handlers, detaches all
+/// residency sets (layer + internal) from the Metal 4 queue, and releases all
+/// Metal 4/Metal 3 command objects before CAMetalLayer dismissal or dealloc.
+- (void)shutdown;
 
 @end
 

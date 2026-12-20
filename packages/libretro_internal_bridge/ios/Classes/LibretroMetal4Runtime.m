@@ -175,6 +175,7 @@ static void LibretroEnsureMetalFXLoaded(void) {
 @implementation LibretroMetal4Runtime {
   id<MTLDevice> _device;
   _Atomic bool _metal4Active;
+  _Atomic bool _shutDown;
 
   os_unfair_lock _queue3Lock;
   id<MTLCommandQueue> _queue3;
@@ -196,8 +197,7 @@ static void LibretroEnsureMetalFXLoaded(void) {
   id<MTLBuffer> _uniformRing[LIBRETRO_M4_IN_FLIGHT];
   uint32_t _uniformCursor;
 
-  dispatch_queue_t _feedbackQueue;
-  dispatch_semaphore_t _syncSem;
+  dispatch_group_t _feedbackGroup;
   id<MTLSharedEvent> _bridgeEvent;
   _Atomic uint64_t _bridgeEventVal;
 
@@ -273,10 +273,12 @@ static void LibretroEnsureMetalFXLoaded(void) {
   _externalResidentSet = [NSHashTable hashTableWithOptions:NSPointerFunctionsOpaqueMemory |
                                                            NSPointerFunctionsObjectPointerPersonality];
   atomic_init(&_metal4Active, false);
+  atomic_init(&_shutDown, false);
   atomic_init(&_bridgeEventVal, 0);
   atomic_init(&_consecutiveCommitErrors, 0);
   atomic_init(&_loggedCommitErrors, 0);
   atomic_init(&_needResidencyRefresh, false);
+  _feedbackGroup = dispatch_group_create();
 
 #if LIBRETRO_HAVE_MTL4_SDK
   if ([LibretroMetal4Runtime supportsMetal4OnDevice:device]) {
@@ -296,7 +298,66 @@ static void LibretroEnsureMetalFXLoaded(void) {
 }
 
 - (void)dealloc {
-  [self detachLayerResidency];
+  [self shutdown];
+}
+
+- (void)shutdown {
+  if (atomic_exchange(&_shutDown, true)) return;
+  self.diagnosticHandler = nil;
+  [self waitIdleSync];
+  atomic_store(&_metal4Active, false);
+#if LIBRETRO_HAVE_MTL4_SDK
+  if (@available(iOS 26.0, *)) {
+    os_unfair_lock_lock(&_commitLock);
+    id<MTL4CommandQueue> q = (id<MTL4CommandQueue>)_q4;
+    id<MTLResidencySet> layerRs = (id<MTLResidencySet>)_attachedLayerResSet;
+    id<MTLResidencySet> rs = (id<MTLResidencySet>)_resSet;
+    _attachedLayerResSet = nil;
+    if (q != nil) {
+      if (layerRs != nil) [q removeResidencySet:layerRs];
+      if (rs != nil && rs != layerRs) [q removeResidencySet:rs];
+    }
+    _q4 = nil;
+    os_unfair_lock_unlock(&_commitLock);
+  }
+#endif
+  os_unfair_lock_lock(&_resLock);
+  [_pendingRetire removeAllObjects];
+  [_externalResident removeAllObjects];
+  [_externalResidentSet removeAllObjects];
+  _resDirty = NO;
+  _resSet = nil;
+  os_unfair_lock_unlock(&_resLock);
+
+  _activeCb4 = nil;
+  _activeCb3 = nil;
+  _frameCmdOpen = NO;
+  _frameCbIndex = 0;
+  _needConsumerBarrier = NO;
+  for (uint32_t i = 0; i < LIBRETRO_M4_MAX_PENDING_DRAWABLES; ++i) {
+    _pendingDrawables[i] = nil;
+    _pendingDrawableTimes[i] = 0.0;
+  }
+  _pendingDrawableCount = 0;
+  _ephemeralAlloc = nil;
+  _ephemeralCb = nil;
+  _syncAlloc = nil;
+  _syncCb = nil;
+  for (uint32_t i = 0; i < LIBRETRO_M4_IN_FLIGHT; ++i) {
+    for (uint32_t k = 0; k < LIBRETRO_M4_MAX_CBS; ++k) {
+      _slotCb[i][k] = nil;
+      _slotAlloc[i][k] = nil;
+    }
+    _uniformRing[i] = nil;
+  }
+  _vertArgTable = nil;
+  _fragArgTable = nil;
+  _compArgTable = nil;
+  _compiler4 = nil;
+  _bridgeEvent = nil;
+  os_unfair_lock_lock(&_queue3Lock);
+  _queue3 = nil;
+  os_unfair_lock_unlock(&_queue3Lock);
 }
 
 - (BOOL)metal4Active {
@@ -305,7 +366,7 @@ static void LibretroEnsureMetalFXLoaded(void) {
 
 - (nullable id<MTLCommandQueue>)queue3 {
   os_unfair_lock_lock(&_queue3Lock);
-  if (_queue3 == nil && _device != nil) {
+  if (_queue3 == nil && _device != nil && !atomic_load(&_shutDown)) {
     _queue3 = [_device newCommandQueue];
   }
   id<MTLCommandQueue> q = _queue3;
@@ -320,13 +381,9 @@ static void LibretroEnsureMetalFXLoaded(void) {
 #if LIBRETRO_HAVE_MTL4_SDK
 - (BOOL)initMetal4Resources API_AVAILABLE(ios(26.0)) {
   NSError *err = nil;
-  dispatch_queue_attr_t qAttr =
-      dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
-  _feedbackQueue = dispatch_queue_create("com.rewindbox.libretro.mtl4fb", qAttr);
-
-  MTL4CommandQueueDescriptor *q4d = [MTL4CommandQueueDescriptor new];
-  q4d.feedbackQueue = _feedbackQueue;
-  id<MTL4CommandQueue> q = [_device newMTL4CommandQueueWithDescriptor:q4d error:&err];
+  // Use the default Metal 4 command queue (no custom MTL4CommandQueueDescriptor.feedbackQueue)
+  // to avoid iOS 26/27 libdispatch SIGTRAP during per-session command queue lifecycle/teardown.
+  id<MTL4CommandQueue> q = [_device newMTL4CommandQueue];
   if (q == nil) return NO;
   _q4 = q;
 
@@ -379,7 +436,6 @@ static void LibretroEnsureMetalFXLoaded(void) {
 
   if (_vertArgTable == nil || _fragArgTable == nil || _compArgTable == nil) return NO;
 
-  _syncSem = dispatch_semaphore_create(0);
   _bridgeEvent = [_device newSharedEvent];
   [rs commit];
   _resDirty = NO;
@@ -387,6 +443,11 @@ static void LibretroEnsureMetalFXLoaded(void) {
 }
 
 - (void)cleanupMetal4Partial {
+  if (_q4 != nil && _resSet != nil) {
+    if (@available(iOS 26.0, *)) {
+      [(id<MTL4CommandQueue>)_q4 removeResidencySet:(id<MTLResidencySet>)_resSet];
+    }
+  }
   _q4 = nil;
   _compiler4 = nil;
   _resSet = nil;
@@ -411,7 +472,7 @@ static void LibretroEnsureMetalFXLoaded(void) {
 #pragma mark - Residency & Lifetime
 
 - (void)trackAllocation:(nullable id)allocation {
-  if (!atomic_load(&_metal4Active) || allocation == nil || _resSet == nil) return;
+  if (atomic_load(&_shutDown) || !atomic_load(&_metal4Active) || allocation == nil) return;
 #if LIBRETRO_HAVE_MTL4_SDK
   if (@available(iOS 26.0, *)) {
     if ([allocation conformsToProtocol:@protocol(MTLTexture)]) {
@@ -419,8 +480,10 @@ static void LibretroEnsureMetalFXLoaded(void) {
     }
     if ([allocation conformsToProtocol:@protocol(MTLAllocation)]) {
       os_unfair_lock_lock(&_resLock);
-      [(id<MTLResidencySet>)_resSet addAllocation:(id<MTLAllocation>)allocation];
-      _resDirty = YES;
+      if (_resSet != nil) {
+        [(id<MTLResidencySet>)_resSet addAllocation:(id<MTLAllocation>)allocation];
+        _resDirty = YES;
+      }
       os_unfair_lock_unlock(&_resLock);
     }
   }
@@ -428,17 +491,19 @@ static void LibretroEnsureMetalFXLoaded(void) {
 }
 
 - (void)retireAllocation:(nullable id)allocation {
-  if (!atomic_load(&_metal4Active) || allocation == nil) return;
+  if (atomic_load(&_shutDown) || !atomic_load(&_metal4Active) || allocation == nil) return;
   if ([allocation conformsToProtocol:@protocol(MTLTexture)]) {
     if ([(id<MTLTexture>)allocation storageMode] == MTLStorageModeMemoryless) return;
   }
   os_unfair_lock_lock(&_resLock);
-  [_pendingRetire addObject:allocation];
+  if (_resSet != nil) {
+    [_pendingRetire addObject:allocation];
+  }
   os_unfair_lock_unlock(&_resLock);
 }
 
 - (void)ensureExternalAllocationResident:(nullable id)allocation {
-  if (!atomic_load(&_metal4Active) || allocation == nil || _resSet == nil) return;
+  if (atomic_load(&_shutDown) || !atomic_load(&_metal4Active) || allocation == nil) return;
 #if LIBRETRO_HAVE_MTL4_SDK
   if (@available(iOS 26.0, *)) {
     if ([allocation conformsToProtocol:@protocol(MTLTexture)]) {
@@ -446,7 +511,7 @@ static void LibretroEnsureMetalFXLoaded(void) {
     }
     if (![allocation conformsToProtocol:@protocol(MTLAllocation)]) return;
     os_unfair_lock_lock(&_resLock);
-    if (![_externalResidentSet containsObject:allocation]) {
+    if (_resSet != nil && ![_externalResidentSet containsObject:allocation]) {
       if (_externalResident.count >= LIBRETRO_M4_MAX_EXTERNAL_RESIDENT) {
         id oldest = _externalResident.firstObject;
         if (oldest != nil) {
@@ -466,7 +531,7 @@ static void LibretroEnsureMetalFXLoaded(void) {
 }
 
 - (void)retireExternalAllocations {
-  if (!atomic_load(&_metal4Active)) return;
+  if (atomic_load(&_shutDown) || !atomic_load(&_metal4Active)) return;
   os_unfair_lock_lock(&_resLock);
   if (_externalResident.count > 0) {
     [_pendingRetire addObjectsFromArray:_externalResident];
@@ -477,14 +542,14 @@ static void LibretroEnsureMetalFXLoaded(void) {
 }
 
 - (void)attachLayerResidency:(nullable CAMetalLayer *)layer {
-  if (!atomic_load(&_metal4Active) || _q4 == nil) return;
+  if (atomic_load(&_shutDown) || !atomic_load(&_metal4Active)) return;
 #if LIBRETRO_HAVE_MTL4_SDK
   if (@available(iOS 26.0, *)) {
     id<MTLResidencySet> newSet =
         (layer != nil && [layer respondsToSelector:@selector(residencySet)]) ? layer.residencySet : nil;
     os_unfair_lock_lock(&_commitLock);
-    if (newSet != _attachedLayerResSet) {
-      id<MTL4CommandQueue> q = (id<MTL4CommandQueue>)_q4;
+    id<MTL4CommandQueue> q = (id<MTL4CommandQueue>)_q4;
+    if (q != nil && newSet != _attachedLayerResSet) {
       if (_attachedLayerResSet != nil) {
         [q removeResidencySet:(id<MTLResidencySet>)_attachedLayerResSet];
       }
@@ -499,14 +564,13 @@ static void LibretroEnsureMetalFXLoaded(void) {
 }
 
 - (void)detachLayerResidency {
-  if (_q4 == nil || _attachedLayerResSet == nil) return;
 #if LIBRETRO_HAVE_MTL4_SDK
   if (@available(iOS 26.0, *)) {
     os_unfair_lock_lock(&_commitLock);
-    if (_attachedLayerResSet != nil) {
+    if (_q4 != nil && _attachedLayerResSet != nil) {
       [(id<MTL4CommandQueue>)_q4 removeResidencySet:(id<MTLResidencySet>)_attachedLayerResSet];
-      _attachedLayerResSet = nil;
     }
+    _attachedLayerResSet = nil;
     os_unfair_lock_unlock(&_commitLock);
   }
 #endif
@@ -534,15 +598,17 @@ static void LibretroEnsureMetalFXLoaded(void) {
 }
 
 - (void)removeRetiredAllocations:(NSArray *)batch {
-  if (!atomic_load(&_metal4Active) || batch.count == 0 || _resSet == nil) return;
+  if (!atomic_load(&_metal4Active) || batch.count == 0) return;
 #if LIBRETRO_HAVE_MTL4_SDK
   if (@available(iOS 26.0, *)) {
     os_unfair_lock_lock(&_resLock);
     id<MTLResidencySet> rs = (id<MTLResidencySet>)_resSet;
-    for (id obj in batch) {
-      if ([obj conformsToProtocol:@protocol(MTLAllocation)]) {
-        [rs removeAllocation:(id<MTLAllocation>)obj];
-        _resDirty = YES;
+    if (rs != nil) {
+      for (id obj in batch) {
+        if ([obj conformsToProtocol:@protocol(MTLAllocation)]) {
+          [rs removeAllocation:(id<MTLAllocation>)obj];
+          _resDirty = YES;
+        }
       }
     }
     os_unfair_lock_unlock(&_resLock);
@@ -602,6 +668,7 @@ static void LibretroEnsureMetalFXLoaded(void) {
 }
 
 - (void)beginFrameSlot:(uint32_t)slotIndex {
+  if (atomic_load(&_shutDown)) return;
   if (atomic_load(&_metal4Active)) {
     if (atomic_exchange(&_needResidencyRefresh, false)) {
       os_unfair_lock_lock(&_resLock);
@@ -620,6 +687,7 @@ static void LibretroEnsureMetalFXLoaded(void) {
 }
 
 - (BOOL)ensureFrameCommandBuffer {
+  if (atomic_load(&_shutDown)) return NO;
   if (_frameCmdOpen) return YES;
   if (atomic_load(&_metal4Active)) {
 #if LIBRETRO_HAVE_MTL4_SDK
@@ -1026,6 +1094,7 @@ static void LibretroEnsureMetalFXLoaded(void) {
     const uint64_t v1 = atomic_fetch_add(&_bridgeEventVal, 2u) + 1u;
     const uint64_t v2 = v1 + 1u;
     NSArray *retireBatch = [self takePendingRetireBatch];
+    dispatch_group_t fbGroup = _feedbackGroup;
     MTL4CommitOptions *opts = nil;
     if (retireBatch.count > 0 || keepAlloc != nil || keepCb != nil) {
       opts = [MTL4CommitOptions new];
@@ -1034,12 +1103,18 @@ static void LibretroEnsureMetalFXLoaded(void) {
         (void)keepAlloc;
         (void)keepCb;
         if (retireBatch.count > 0) [weakSelf removeRetiredAllocations:retireBatch];
+        if (fbGroup != nil) dispatch_group_leave(fbGroup);
       }];
     }
 
     os_unfair_lock_lock(&_commitLock);
-    [self commitResidencyIfDirtyLocked];
     id<MTL4CommandQueue> q = (id<MTL4CommandQueue>)_q4;
+    if (q == nil) {
+      os_unfair_lock_unlock(&_commitLock);
+      return NO;
+    }
+    if (opts != nil && fbGroup != nil) dispatch_group_enter(fbGroup);
+    [self commitResidencyIfDirtyLocked];
     id<MTL4CommandBuffer> cbs[1] = {primaryCb};
     [q commit:cbs count:1 options:opts];
     [q signalEvent:_bridgeEvent value:v1];
@@ -1050,10 +1125,18 @@ static void LibretroEnsureMetalFXLoaded(void) {
     [cb3 encodeWaitForEvent:_bridgeEvent value:v1];
     const BOOL handled = block(cb3);
     [cb3 encodeSignalEvent:_bridgeEvent value:v2];
+    if (fbGroup != nil) {
+      dispatch_group_enter(fbGroup);
+      [cb3 addCompletedHandler:^(__unused id<MTLCommandBuffer> completed) {
+        dispatch_group_leave(fbGroup);
+      }];
+    }
     [cb3 commit];
 
     os_unfair_lock_lock(&_commitLock);
-    [(id<MTL4CommandQueue>)_q4 waitForEvent:_bridgeEvent value:v2];
+    if (_q4 != nil) {
+      [(id<MTL4CommandQueue>)_q4 waitForEvent:_bridgeEvent value:v2];
+    }
     os_unfair_lock_unlock(&_commitLock);
 
     _frameCbIndex++;
@@ -1140,6 +1223,8 @@ static void LibretroEnsureMetalFXLoaded(void) {
       sc4.inputContentHeight = clampedH;
       sc4.outputTexture = output;
       [sc4 encodeToCommandBuffer:(id<MTL4CommandBuffer>)_activeCb4];
+      sc4.colorTexture = nil;
+      sc4.outputTexture = nil;
       _needConsumerBarrier = YES;
       return YES;
     }
@@ -1154,6 +1239,8 @@ static void LibretroEnsureMetalFXLoaded(void) {
     sc3.inputContentHeight = clampedH;
     sc3.outputTexture = output;
     [sc3 encodeToCommandBuffer:_activeCb3];
+    sc3.colorTexture = nil;
+    sc3.outputTexture = nil;
     return YES;
   }
 #endif
@@ -1349,6 +1436,7 @@ static void LibretroEnsureMetalFXLoaded(void) {
 
       NSArray *retireBatch = [self takePendingRetireBatch];
       NSArray *keepAlive = [retainedObjects copy];
+      dispatch_group_t fbGroup = _feedbackGroup;
       __weak LibretroMetal4Runtime *weakSelf = self;
       MTL4CommitOptions *opts = [MTL4CommitOptions new];
       [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
@@ -1370,11 +1458,19 @@ static void LibretroEnsureMetalFXLoaded(void) {
           [owner removeRetiredAllocations:retireBatch];
         }
         if (completion != nil) completion(fbErr == nil, gpuMs, fbErr);
+        if (fbGroup != nil) dispatch_group_leave(fbGroup);
       }];
 
       os_unfair_lock_lock(&_commitLock);
-      [self commitResidencyIfDirtyLocked];
       id<MTL4CommandQueue> q = (id<MTL4CommandQueue>)_q4;
+      if (q == nil || atomic_load(&_shutDown)) {
+        os_unfair_lock_unlock(&_commitLock);
+        for (uint32_t i = 0; i < count; ++i) drawables[i] = nil;
+        if (completion != nil) completion(NO, 0.0, nil);
+        return;
+      }
+      if (fbGroup != nil) dispatch_group_enter(fbGroup);
+      [self commitResidencyIfDirtyLocked];
       for (uint32_t i = 0; i < count; ++i) {
         [q waitForDrawable:drawables[i]];
       }
@@ -1396,13 +1492,20 @@ static void LibretroEnsureMetalFXLoaded(void) {
       return;
     }
 #endif
+    if (completion != nil) completion(NO, 0.0, nil);
     return;
   }
 
   id<MTLCommandBuffer> cb = _activeCb3;
   _activeCb3 = nil;
   _frameCmdOpen = NO;
+  if (cb == nil) {
+    if (completion != nil) completion(NO, 0.0, nil);
+    return;
+  }
   NSArray *keepAlive = [retainedObjects copy];
+  dispatch_group_t fbGroup = _feedbackGroup;
+  if (fbGroup != nil) dispatch_group_enter(fbGroup);
   [cb addCompletedHandler:^(id<MTLCommandBuffer> completed) {
     (void)keepAlive;
     const BOOL ok = completed.status == MTLCommandBufferStatusCompleted;
@@ -1411,6 +1514,7 @@ static void LibretroEnsureMetalFXLoaded(void) {
       gpuMs = (completed.GPUEndTime - completed.GPUStartTime) * 1000.0;
     }
     if (completion != nil) completion(ok, gpuMs, completed.error);
+    if (fbGroup != nil) dispatch_group_leave(fbGroup);
   }];
   [cb commit];
 }
@@ -1437,11 +1541,13 @@ static void LibretroEnsureMetalFXLoaded(void) {
       _pendingDrawableCount = 0;
       [cb endCommandBuffer];
 
-      NSArray *retireBatch = [self takePendingRetireBatch];
-      dispatch_semaphore_t doneSem = _syncSem;
+      const BOOL shuttingDown = atomic_load(&_shutDown);
+      NSArray *retireBatch = shuttingDown ? @[] : [self takePendingRetireBatch];
+      dispatch_semaphore_t doneSem = dispatch_semaphore_create(0);
+      dispatch_group_t fbGroup = _feedbackGroup;
       __block double gpuMs = 0.0;
       __block BOOL ok = NO;
-      __weak LibretroMetal4Runtime *weakSelf = self;
+      __weak LibretroMetal4Runtime *weakSelf = shuttingDown ? nil : self;
       MTL4CommitOptions *opts = [MTL4CommitOptions new];
       [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
         (void)keepAlloc;
@@ -1461,15 +1567,22 @@ static void LibretroEnsureMetalFXLoaded(void) {
           [owner removeRetiredAllocations:retireBatch];
         }
         dispatch_semaphore_signal(doneSem);
+        if (fbGroup != nil) dispatch_group_leave(fbGroup);
       }];
 
       os_unfair_lock_lock(&_commitLock);
+      id<MTL4CommandQueue> q = (id<MTL4CommandQueue>)_q4;
+      if (q == nil) {
+        os_unfair_lock_unlock(&_commitLock);
+        return NO;
+      }
+      if (fbGroup != nil) dispatch_group_enter(fbGroup);
       [self commitResidencyIfDirtyLocked];
       id<MTL4CommandBuffer> cbs[1] = {cb};
-      [(id<MTL4CommandQueue>)_q4 commit:cbs count:1 options:opts];
+      [q commit:cbs count:1 options:opts];
       os_unfair_lock_unlock(&_commitLock);
 
-      dispatch_semaphore_wait(doneSem, DISPATCH_TIME_FOREVER);
+      dispatch_semaphore_wait(doneSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)));
       _uniformCursor = 0;
       if (outGpuMs != NULL) *outGpuMs = gpuMs;
       return ok;
@@ -1481,6 +1594,7 @@ static void LibretroEnsureMetalFXLoaded(void) {
   id<MTLCommandBuffer> cb = _activeCb3;
   _activeCb3 = nil;
   _frameCmdOpen = NO;
+  if (cb == nil) return NO;
   [cb commit];
   [cb waitUntilCompleted];
   const BOOL ok = cb.status == MTLCommandBufferStatusCompleted;
@@ -1494,34 +1608,51 @@ static void LibretroEnsureMetalFXLoaded(void) {
   if (_frameCmdOpen) {
     [self commitSyncWithGpuMs:NULL];
   }
-  if (!atomic_load(&_metal4Active)) return;
+  if (atomic_load(&_metal4Active)) {
 #if LIBRETRO_HAVE_MTL4_SDK
-  if (@available(iOS 26.0, *)) {
-    if (_syncAlloc == nil || _syncCb == nil || _q4 == nil) return;
-    id<MTL4CommandAllocator> alloc = (id<MTL4CommandAllocator>)_syncAlloc;
-    id<MTL4CommandBuffer> cb = (id<MTL4CommandBuffer>)_syncCb;
-    [alloc reset];
-    [cb beginCommandBufferWithAllocator:alloc];
-    [cb endCommandBuffer];
-
-    NSArray *retireBatch = [self takePendingRetireBatch];
-    dispatch_semaphore_t doneSem = _syncSem;
-    __weak LibretroMetal4Runtime *weakSelf = self;
-    MTL4CommitOptions *opts = [MTL4CommitOptions new];
-    [opts addFeedbackHandler:^(__unused id<MTL4CommitFeedback> fb) {
-      if (retireBatch.count > 0) {
-        [weakSelf removeRetiredAllocations:retireBatch];
+    if (@available(iOS 26.0, *)) {
+      if (_syncAlloc != nil && _syncCb != nil) {
+        const BOOL shuttingDown = atomic_load(&_shutDown);
+        NSArray *retireBatch = shuttingDown ? @[] : [self takePendingRetireBatch];
+        dispatch_semaphore_t doneSem = dispatch_semaphore_create(0);
+        dispatch_group_t fbGroup = _feedbackGroup;
+        __weak LibretroMetal4Runtime *weakSelf = shuttingDown ? nil : self;
+        MTL4CommitOptions *opts = [MTL4CommitOptions new];
+        [opts addFeedbackHandler:^(__unused id<MTL4CommitFeedback> fb) {
+          if (retireBatch.count > 0) {
+            [weakSelf removeRetiredAllocations:retireBatch];
+          }
+          dispatch_semaphore_signal(doneSem);
+          if (fbGroup != nil) dispatch_group_leave(fbGroup);
+        }];
+        BOOL committed = NO;
+        os_unfair_lock_lock(&_commitLock);
+        id<MTL4CommandQueue> q = (id<MTL4CommandQueue>)_q4;
+        if (q != nil) {
+          id<MTL4CommandAllocator> alloc = (id<MTL4CommandAllocator>)_syncAlloc;
+          id<MTL4CommandBuffer> cb = (id<MTL4CommandBuffer>)_syncCb;
+          [alloc reset];
+          [cb beginCommandBufferWithAllocator:alloc];
+          [cb endCommandBuffer];
+          if (fbGroup != nil) dispatch_group_enter(fbGroup);
+          [self commitResidencyIfDirtyLocked];
+          id<MTL4CommandBuffer> cbs[1] = {cb};
+          [q commit:cbs count:1 options:opts];
+          committed = YES;
+        }
+        os_unfair_lock_unlock(&_commitLock);
+        if (committed) {
+          dispatch_semaphore_wait(doneSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)));
+        }
       }
-      dispatch_semaphore_signal(doneSem);
-    }];
-    os_unfair_lock_lock(&_commitLock);
-    [self commitResidencyIfDirtyLocked];
-    id<MTL4CommandBuffer> cbs[1] = {cb};
-    [(id<MTL4CommandQueue>)_q4 commit:cbs count:1 options:opts];
-    os_unfair_lock_unlock(&_commitLock);
-    dispatch_semaphore_wait(doneSem, DISPATCH_TIME_FOREVER);
-  }
+    }
 #endif
+  }
+  // Ensure every in-flight Metal 4 feedback handler and Metal 3 completion
+  // handler has completely returned before teardown releases queues/semaphores.
+  if (_feedbackGroup != nil) {
+    dispatch_group_wait(_feedbackGroup, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)));
+  }
 }
 
 @end

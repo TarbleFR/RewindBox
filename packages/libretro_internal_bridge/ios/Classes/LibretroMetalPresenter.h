@@ -291,6 +291,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// Clears the layer, for instance while content is loading.
 - (void)presentBlack;
 
+/// Idempotent teardown: drains async MetalFX builds, waits for in-flight
+/// Metal 4/Metal 3 frames and feedback handlers, restores dispatch semaphores
+/// and releases residency sets & GPU objects before CAMetalLayer dismissal.
+- (void)shutdown;
+
 @end
 
 NS_ASSUME_NONNULL_END

@@ -364,6 +364,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
                                 runtime:(LibretroMetal4Runtime *)runtime;
 - (void)keepScreens:(NSUInteger)count;
 - (void)reset;
+- (void)shutdown;
 @property(atomic, readonly) NSUInteger textureBytes;
 @end
 
@@ -372,6 +373,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   dispatch_queue_t _queue;
   os_unfair_lock _lock;
   // Under _lock.
+  BOOL _shutDown;
   LibretroMetalFXScreen *_built[LIBRETRO_METALFX_SCREENS];
   BOOL _building[LIBRETRO_METALFX_SCREENS];
   LibretroMetalFXSize _failedInput[LIBRETRO_METALFX_SCREENS];
@@ -438,6 +440,11 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   }
   const BOOL curM4 = _runtime.metal4Active;
   os_unfair_lock_lock(&_lock);
+  if (_shutDown) {
+    os_unfair_lock_unlock(&_lock);
+    *failure = @"METALFX_UNSUPPORTED";
+    return nil;
+  }
   LibretroMetalFXScreen *current = _built[index];
   const BOOL building = _building[index];
   const uint64_t generation = _generation;
@@ -488,7 +495,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   }
   if (!building && _askedFrames[index] >= LIBRETRO_METALFX_STABLE_FRAMES) {
     os_unfair_lock_lock(&_lock);
-    const BOOL start = !_building[index] && generation == _generation;
+    const BOOL start = !_shutDown && !_building[index] && generation == _generation;
     if (start) _building[index] = YES;
     os_unfair_lock_unlock(&_lock);
     if (start) {
@@ -518,6 +525,14 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
                                             generation:(uint64_t)generation
                                           asynchronous:(BOOL)asynchronous
                                                failure:(NSString *_Nullable *_Nonnull)failure {
+  os_unfair_lock_lock(&_lock);
+  const BOOL staleBeforeBuild = _shutDown || generation != _generation;
+  if (staleBeforeBuild && asynchronous) _building[index] = NO;
+  os_unfair_lock_unlock(&_lock);
+  if (staleBeforeBuild) {
+    *failure = nil;
+    return nil;
+  }
   const CFTimeInterval start = CACurrentMediaTime();
   NSString *code = nil;
   LibretroMetalFXScreen *screen = LibretroMetalFXBuildScreen(_runtime, input, output, pixelFormat, hdr, &code);
@@ -527,7 +542,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   LibretroMetalFXScreen *replaced = nil;
   os_unfair_lock_lock(&_lock);
   if (asynchronous) _building[index] = NO;
-  const BOOL discarded = generation != _generation;
+  const BOOL discarded = _shutDown || generation != _generation;
   if (!discarded) {
     if (screen != nil) {
       replaced = _built[index];
@@ -602,6 +617,27 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   for (NSUInteger index = 0; index < LIBRETRO_METALFX_SCREENS; index++) _askedFrames[index] = 0;
 }
 
+- (void)shutdown {
+  NSMutableArray<LibretroMetalFXScreen *> *retired = [NSMutableArray array];
+  os_unfair_lock_lock(&_lock);
+  _shutDown = YES;
+  _generation++;
+  for (NSUInteger index = 0; index < LIBRETRO_METALFX_SCREENS; index++) {
+    if (_built[index] != nil) [retired addObject:_built[index]];
+    _built[index] = nil;
+    _failedCode[index] = nil;
+  }
+  _bytes = 0;
+  os_unfair_lock_unlock(&_lock);
+  self.diagnosticHandler = nil;
+  for (LibretroMetalFXScreen *old in retired) [self retireScreen:old];
+  for (NSUInteger index = 0; index < LIBRETRO_METALFX_SCREENS; index++) _askedFrames[index] = 0;
+  // Drain any in-flight asynchronous scaler creation before _runtime tears down.
+  if (_queue != nil) {
+    dispatch_sync(_queue, ^{});
+  }
+}
+
 @end
 
 @interface LibretroMetalPresenter ()
@@ -634,6 +670,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
 @end
 
 @implementation LibretroMetalPresenter {
+  _Atomic bool _shutDown;
   CAMetalLayer *_layer;
   LibretroMetal4Runtime *_runtime;
   id<MTLLibrary> _postLibrary;
@@ -849,6 +886,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
                                                          container:LibretroRectUnit
                                                             format:LibretroScreenFormatOriginal
                                                        touchScreen:NO] ];
+  atomic_init(&_shutDown, false);
   atomic_init(&_lastGpuMs, 0.0);
   _metalFXSupported = [LibretroMetal4Runtime supportsMetalFXSpatialOnDevice:_device];
   if (_metalFXSupported) _metalFX = [[LibretroMetalFXUpscaler alloc] initWithRuntime:_runtime];
@@ -860,9 +898,66 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
 }
 
 - (void)dealloc {
-  [_runtime waitIdleSync];
-  [_runtime detachLayerResidency];
-  [_vtFi invalidate];
+  [self shutdown];
+}
+
+- (void)shutdown {
+  if (atomic_exchange(&_shutDown, true)) return;
+  self.diagnosticHandler = nil;
+  self.rawFrameTap = nil;
+  [self cancelSlangActivation];
+
+  // 1. Drain background MetalFX scaler build queue while _runtime is still alive.
+  [_metalFX shutdown];
+  _metalFX = nil;
+
+  // 2. Drain GPU work, feedback/completion handlers, and detach all residency sets
+  //    while CAMetalLayer is still valid.
+  [_runtime shutdown];
+
+  // 3. Ensure every upload/frame-buffer reader group is drained and _inFlight is
+  //    restored to its initial count before ARC releases them (prevents libdispatch
+  //    DISPATCH_CLIENT_CRASH / SIGTRAP if any callback was delayed or timed out).
+  const dispatch_time_t drainTimeout = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC));
+  for (NSUInteger slot = 0; slot < LIBRETRO_UPLOAD_SLOTS; slot++) {
+    if (_uploadReaders[slot] != nil) dispatch_group_wait(_uploadReaders[slot], drainTimeout);
+  }
+  for (NSUInteger index = 0; index < LIBRETRO_FRAME_BUFFERS; index++) {
+    if (_frameBufferReaders[index] != nil) dispatch_group_wait(_frameBufferReaders[index], drainTimeout);
+  }
+  if (_inFlight != nil) {
+    NSInteger acquired = 0;
+    while (acquired < LIBRETRO_FRAMES_IN_FLIGHT && dispatch_semaphore_wait(_inFlight, DISPATCH_TIME_NOW) == 0) {
+      acquired++;
+    }
+    for (NSInteger i = 0; i < LIBRETRO_FRAMES_IN_FLIGHT; i++) {
+      dispatch_semaphore_signal(_inFlight);
+    }
+  }
+
+  // 4. Release Frame Interpolator, VideoToolbox session, shaders and textures.
+  [self releaseFrameInterpolator];
+  _lastTexture = nil;
+  _lastWidth = 0;
+  _lastHeight = 0;
+  _lastSlot = -1;
+  for (NSUInteger slot = 0; slot < LIBRETRO_UPLOAD_SLOTS; slot++) _uploads[slot] = nil;
+  for (NSUInteger index = 0; index < LIBRETRO_FRAME_BUFFERS; index++) _frameBuffers[index] = nil;
+  _presetHdrIntermediate = nil;
+  _activePreset = nil;
+  _slangProgram = nil;
+  os_unfair_lock_lock(&_lock);
+  _slangChains = nil;
+  _slangParameters = nil;
+  _slangPreviousState = nil;
+  _lastShared = NO;
+  os_unfair_lock_unlock(&_lock);
+  [_formatPipelines removeAllObjects];
+  _postLibrary = nil;
+  _nearest = nil;
+  _linear = nil;
+  _runtime = nil;
+  _layer = nil;
 }
 
 - (BOOL)metal4Active {
@@ -886,6 +981,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
 }
 
 - (void)setVideoSettings:(LibretroVideoSettings)videoSettings {
+  if (atomic_load(&_shutDown)) return;
   LibretroVideoSettings clamped = LibretroVideoSettingsClamp(videoSettings);
   BOOL wantHdr = NO;
   BOOL changed = NO;
@@ -907,6 +1003,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
                        currentEDRHeadroom:(float)currentHeadroom
                            maxRefreshRate:(NSInteger)maxRefreshRate
                         onExternalDisplay:(BOOL)onExternalDisplay {
+  if (atomic_load(&_shutDown)) return;
   BOOL wantHdr = NO;
   os_unfair_lock_lock(&_lock);
   _potentialEDRHeadroom = fmaxf(1.0f, isfinite(potentialHeadroom) ? potentialHeadroom : 1.0f);
@@ -930,7 +1027,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
 }
 
 - (void)applyLayerPixelFormatOnCurrentThreadWantHdr:(BOOL)wantHdr force:(BOOL)force {
-  if (_layer == nil) return;
+  if (atomic_load(&_shutDown) || _layer == nil) return;
   if (!force && _layerHdrConfigured == wantHdr) {
     self.hdrActive = wantHdr;
     return;
@@ -1331,7 +1428,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
 #pragma mark - Layout (main thread)
 
 - (void)setDrawableSize:(CGSize)size {
-  if (!(size.width >= 1.0) || !(size.height >= 1.0)) return;
+  if (atomic_load(&_shutDown) || !(size.width >= 1.0) || !(size.height >= 1.0)) return;
   os_unfair_lock_lock(&_lock);
   if (size.width != _screensSize.width || size.height != _screensSize.height) {
     _previousScreens = _screens;
@@ -1350,6 +1447,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
 }
 
 - (void)setDrawableSize:(CGSize)size screens:(NSArray<LibretroPresenterScreen *> *)screens {
+  if (atomic_load(&_shutDown)) return;
   NSArray<LibretroPresenterScreen *> *copies = CopyScreens(screens);
   const BOOL validSize = size.width >= 1.0 && size.height >= 1.0;
   os_unfair_lock_lock(&_lock);
@@ -1463,8 +1561,8 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
                                          format:(enum retro_pixel_format)format
                                           pitch:(size_t *)pitch {
   _frameBufferGiven = -1;
-  if (format != RETRO_PIXEL_FORMAT_RGB565 || !_packed565 || pitch == NULL || width == 0 || height == 0 ||
-      width > LIBRETRO_MAX_TEXTURE_SIZE || height > LIBRETRO_MAX_TEXTURE_SIZE) {
+  if (atomic_load(&_shutDown) || format != RETRO_PIXEL_FORMAT_RGB565 || !_packed565 || pitch == NULL || width == 0 ||
+      height == 0 || width > LIBRETRO_MAX_TEXTURE_SIZE || height > LIBRETRO_MAX_TEXTURE_SIZE) {
     return NULL;
   }
   const size_t rowBytes = ((size_t)width * 2u + 63u) & ~(size_t)63u;
@@ -1494,7 +1592,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
                       format:(enum retro_pixel_format)format {
   const NSInteger given = _frameBufferGiven;
   _frameBufferGiven = -1;
-  if (data == NULL || width == 0 || height == 0) return;
+  if (atomic_load(&_shutDown) || data == NULL || width == 0 || height == 0) return;
   const size_t bytesPerPixel = format == RETRO_PIXEL_FORMAT_XRGB8888
                                    ? 4u
                                    : (format == RETRO_PIXEL_FORMAT_RGB565 || format == RETRO_PIXEL_FORMAT_0RGB1555 ? 2u : 0u);
@@ -1606,6 +1704,10 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
                 height:(unsigned)height
                flipped:(BOOL)flipped
             completion:(nullable dispatch_block_t)completion {
+  if (atomic_load(&_shutDown)) {
+    if (completion != nil) completion();
+    return;
+  }
   dispatch_semaphore_wait(_inFlight, DISPATCH_TIME_FOREVER);
   _frameCount++;
   if (texture != nil && width > 0 && height > 0) {
@@ -1630,7 +1732,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
                height:(unsigned)height
           bytesPerRow:(size_t)bytesPerRow
           pixelFormat:(MTLPixelFormat)pixelFormat {
-  if (pixels == NULL || width == 0 || height == 0) return;
+  if (atomic_load(&_shutDown) || pixels == NULL || width == 0 || height == 0) return;
   if (UploadFormatIndex(pixelFormat) < 0 || pixelFormat == MTLPixelFormatB5G6R5Unorm) {
     if (!_loggedUnsupportedFormat) {
       _loggedUnsupportedFormat = YES;
@@ -1671,7 +1773,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
           bytesPerRow:(size_t)bytesPerRow
           pixelFormat:(MTLPixelFormat)pixelFormat
            completion:(dispatch_block_t)completion {
-  if (source == nil || width == 0 || height == 0 || UploadFormatIndex(pixelFormat) < 0 ||
+  if (atomic_load(&_shutDown) || source == nil || width == 0 || height == 0 || UploadFormatIndex(pixelFormat) < 0 ||
       pixelFormat == MTLPixelFormatB5G6R5Unorm || bytesPerRow < (size_t)width * UploadBytesPerPixel(pixelFormat) ||
       (NSUInteger)bytesPerRow * height > source.length) {
     completion();
@@ -1702,6 +1804,10 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
 }
 
 - (BOOL)representLastFrameWithCompletion:(nullable dispatch_block_t)completion {
+  if (atomic_load(&_shutDown)) {
+    if (completion != nil) completion();
+    return NO;
+  }
   id<MTLTexture> texture = _lastTexture;
   if (texture == nil || _lastWidth == 0 || _lastHeight == 0) {
     if (completion != nil) completion();
@@ -1756,6 +1862,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
 }
 
 - (void)presentBlack {
+  if (atomic_load(&_shutDown)) return;
   dispatch_semaphore_wait(_inFlight, DISPATCH_TIME_FOREVER);
   [_runtime attachLayerResidency:_layer];
   id<CAMetalDrawable> drawable = [_layer nextDrawable];
@@ -3364,7 +3471,8 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
 }
 
 - (nullable NSDictionary<NSString *, NSNumber *> *)measureMetalFXGPUTime:(NSUInteger)iterations {
-  if (_metalFX == nil || _slangProgram != nil || _activePreset != nil || _lastTexture == nil || iterations == 0) {
+  if (atomic_load(&_shutDown) || _metalFX == nil || _slangProgram != nil || _activePreset != nil ||
+      _lastTexture == nil || iterations == 0) {
     return nil;
   }
   _metalFXOverride = 1;
@@ -3685,6 +3793,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
 }
 
 - (double)measureLastFrameGPUTime:(NSUInteger)iterations {
+  if (atomic_load(&_shutDown)) return 0.0;
   id<MTLTexture> texture = _lastTexture;
   if (texture == nil || _lastWidth == 0 || _lastHeight == 0 || iterations == 0) return 0.0;
   const NSUInteger count = MIN(iterations, (NSUInteger)LIBRETRO_GPU_SAMPLES);

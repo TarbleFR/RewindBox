@@ -382,6 +382,8 @@ static NSString *LibretroThreadPlace(mach_port_t thread) {
   NSUInteger _frameSizeNotes;
   BOOL _launchAccepted; // Main thread: a session object is single-use.
   BOOL _closing;        // Main thread: reject deferred layout/activation.
+  BOOL _edrRampCheckPending; // Main thread: coalesced EDR ramp re-read.
+  BOOL _lastHdrEnabled;      // Main thread: tracks HDR OFF -> ON transition.
   BOOL _legacyLandscapeOnly; // Main thread: legacy Vulkan picture keeps the game in landscape.
   NSUInteger _videoDiagnosticFrames; // Emulation thread only.
 }
@@ -989,7 +991,9 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
 }
 
 - (void)finishStop {
+  [self endLiveTelemetrySession];
   [self endAchievementSession];
+  [NSNotificationCenter.defaultCenter removeObserver:self];
   _presenter.rawFrameTap = nil;
   [_translationSession invalidate];
   _translationSession = nil;
@@ -1009,6 +1013,11 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
   // view still returns to the game view before it is dismissed.
   [self detachExternalDisplayFrom:controller];
   [controller stopInputPolling];
+  // Drain Metal 4/Metal 3 command buffers, residency sets, MetalFX queues and
+  // dispatch semaphores while CAMetalLayer is still alive, before dismissal.
+  [_presenter shutdown];
+  _presenter = nil;
+  _metalLayer = nil;
   NSArray<dispatch_block_t> *completions = [_stopCompletions copy];
   [_stopCompletions removeAllObjects];
   BOOL notify = _started;
@@ -1037,7 +1046,9 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
 }
 
 - (void)failStartWithResult:(NSDictionary<NSString *, id> *)result {
+  [self endLiveTelemetrySession];
   [self endAchievementSession];
+  [NSNotificationCenter.defaultCenter removeObserver:self];
   _presenter.rawFrameTap = nil;
   [_translationSession invalidate];
   _translationSession = nil;
@@ -1054,6 +1065,9 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
   _input.actionHandler = nil;
   [self detachExternalDisplayFrom:controller];
   [controller stopInputPolling];
+  [_presenter shutdown];
+  _presenter = nil;
+  _metalLayer = nil;
   // A stop asked while the launch was failing is answered too.
   NSArray<dispatch_block_t> *completions = [_stopCompletions copy];
   [_stopCompletions removeAllObjects];
@@ -1108,12 +1122,15 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
   return [NSString stringWithFormat:@"%@/Libretro/livedebug-telemetry.jsonl", sys];
 }
 
-- (void)beginLiveTelemetrySession {
+- (NSString *)liveTelemetryBackendName {
   const BOOL m4 = _presenter.metal4Active;
-  NSString *backend = _vulkan != nil
-      ? (m4 ? @"vulkan_moltenvk_m4" : @"vulkan_moltenvk")
-      : (_gl != nil ? (m4 ? @"gles_metal4" : @"gles_metal")
-                    : (m4 ? @"metal4_sw" : @"metal_sw"));
+  if (_vulkan != nil) return m4 ? @"vulkan_moltenvk_m4" : @"vulkan_moltenvk";
+  if (_gl != nil) return m4 ? @"gles_metal4" : @"gles_metal";
+  return m4 ? @"metal4_sw" : @"metal_sw";
+}
+
+- (void)beginLiveTelemetrySession {
+  NSString *backend = [self liveTelemetryBackendName];
   NSString *titleId = _configuration.gameKey.length > 0 ? _configuration.gameKey
       : (_configuration.contentPath.lastPathComponent ?: @"unknown");
   NSString *caps = _vulkan != nil
@@ -1978,7 +1995,7 @@ static BOOL LibretroExtendedControllerConnected(void) {
   _contentCRC = LibretroNetplayComputeFileCRC32(crcPath.fileSystemRepresentation, 64u * 1024u * 1024u);
   const uint64_t tGen = atomic_load(&_liveTelemetryGeneration);
   if (tGen != 0) {
-    NSString *updatedBackend = _vulkan != nil ? @"vulkan_moltenvk" : (_gl != nil ? @"gles_metal" : @"metal_sw");
+    NSString *updatedBackend = [self liveTelemetryBackendName];
     NSString *resolvedId = _configuration.gameKey.length > 0
         ? _configuration.gameKey
         : (_contentCRC != 0 ? [NSString stringWithFormat:@"%@:%08x", _configuration.coreId ?: @"libretro", _contentCRC]
@@ -3318,7 +3335,7 @@ static BOOL LibretroExtendedControllerConnected(void) {
 }
 
 - (void)syncPresenterDisplayMetrics {
-  if (_presenter == nil) return;
+  if (_closing || _presenter == nil) return;
   UIScreen *screen = _controller.activeRenderScreen ?: UIScreen.mainScreen;
   float potential = 1.0f;
   float current = 1.0f;
@@ -3336,7 +3353,7 @@ static BOOL LibretroExtendedControllerConnected(void) {
 }
 
 - (void)applyVideoSettings {
-  if (_presenter == nil) return;
+  if (_closing || _presenter == nil) return;
   LibretroVideoSettings s = [self resolveVideoSettings];
   _metalFX = _presenter.metalFXSupported && (s.upscaleMode == LibretroVideoUpscaleModeMetalFX);
   _presenter.videoSettings = s;
@@ -3344,14 +3361,26 @@ static BOOL LibretroExtendedControllerConnected(void) {
   _controller.highRefreshRatePreferred =
       (s.frameInterpMode != LibretroVideoFrameInterpModeOff && s.frameInterpTargetHz >= 100);
   [self syncPresenterDisplayMetrics];
-  if (s.hdrEnabled) {
+  const BOOL hdrTransitionedOn = s.hdrEnabled && !_lastHdrEnabled;
+  _lastHdrEnabled = s.hdrEnabled;
+  if (hdrTransitionedOn && !_edrRampCheckPending) {
     // Re-read currentEDRHeadroom shortly after wantsExtendedDynamicRangeContent
     // engages so iOS OLED EDR ramp takes effect without waiting for the 1s timer.
+    _edrRampCheckPending = YES;
     __weak LibretroSession *weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-      [weakSelf syncPresenterDisplayMetrics];
+      LibretroSession *session = weakSelf;
+      if (session == nil) return;
+      session->_edrRampCheckPending = NO;
+      [session syncPresenterDisplayMetrics];
     });
   }
+}
+
+- (void)videoSettingsDidChange {
+  if (_closing) return;
+  [self applyVideoSettings];
+  [self requestRedraw];
 }
 
 - (void)frontendSettingsDidChange {

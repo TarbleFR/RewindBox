@@ -87,6 +87,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly, copy, nullable) NSString *frameInterpStatus;
 @property(nonatomic, readonly, copy, nullable) NSString *activeShaderIdentifier;
 @property(nonatomic, readonly) BOOL legacyMetalFXDefault;
+/// Lightweight update when only `video.*` presentation settings changed (HDR/EDR,
+/// GBA color profile, grading sliders, upscaling, Frame Interpolation): updates
+/// the presenter and redraws without triggering a full skin relayout.
+- (void)videoSettingsDidChange;
 @end
 
 /// Builds the "Skins", "Format d'écran", "Disposition des écrans" (DS / 3DS),

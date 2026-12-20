@@ -398,6 +398,24 @@ static CGSize PreviewSize(LibretroSize reference, LibretroSkinOrientation orient
   [_host frontendSettingsDidChange];
 }
 
+/// Notifies the host that only `video.*` presentation settings changed, avoiding
+/// an unnecessary full skin relayout on slider drags and video toggles.
+- (void)notifyVideoSettingsChanged {
+  id<LibretroFrontendMenuHost> host = _host;
+  if (host == nil) return;
+  if ([host respondsToSelector:@selector(videoSettingsDidChange)]) {
+    [host videoSettingsDidChange];
+  } else {
+    [host frontendSettingsDidChange];
+  }
+}
+
+/// Writes one `video.*` key, then updates presenter video settings directly.
+- (void)applyVideoValue:(id)value forKey:(NSString *)key state:(LibretroFrontendPageState *)state {
+  [self storeValue:value forKey:key state:state];
+  [self notifyVideoSettingsChanged];
+}
+
 /// Dictionary a change starts from: at game scope what is in effect (the
 /// game's, else the console's, so the console's other entries are kept);
 /// at console scope the console's own value.
@@ -422,7 +440,11 @@ static CGSize PreviewSize(LibretroSize reference, LibretroSkinOrientation orient
   id<LibretroFrontendMenuHost> host = _host;
   if (host == nil) return;
   [host.frontendStore resetConsole:host.console game:[self gameKeyForState:state] prefixes:prefixes];
-  [host frontendSettingsDidChange];
+  if (prefixes.count == 1 && [prefixes.firstObject isEqualToString:@"video."]) {
+    [self notifyVideoSettingsChanged];
+  } else {
+    [host frontendSettingsDidChange];
+  }
 }
 
 - (LibretroScreenFormat)currentFormatWithScope:(LibretroSettingScope *)scope {
@@ -2912,7 +2934,7 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
       [LibretroMenuRow toggleWithTitle:[self text:@"videoHdrToggle"]
                                     on:s.hdrEnabled
                                 toggle:^(LibretroMenuPage *page, BOOL on) {
-                                  [weakSelf applyValue:@(on) forKey:LibretroSettingVideoHDR state:state];
+                                  [weakSelf applyVideoValue:@(on) forKey:LibretroSettingVideoHDR state:state];
                                   [weakSelf rebuildSoon:page];
                                 }];
   hdrToggle.identifier = @"libretro-video-hdr-toggle";
@@ -2932,7 +2954,7 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
               }
                 changed:^(LibretroMenuPage *page, float value, BOOL finished) {
                   state.dragging = !finished;
-                  [weakSelf applyValue:@(roundf(value)) forKey:LibretroSettingVideoHdrPaperWhite state:state];
+                  [weakSelf applyVideoValue:@(roundf(value)) forKey:LibretroSettingVideoHdrPaperWhite state:state];
                   if (finished) [weakSelf rebuildSoon:page];
                 }];
     paperRow.identifier = @"libretro-video-hdr-paper-white";
@@ -2949,7 +2971,7 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
               }
                 changed:^(LibretroMenuPage *page, float value, BOOL finished) {
                   state.dragging = !finished;
-                  [weakSelf applyValue:@(roundf(value)) forKey:LibretroSettingVideoHdrPeakNits state:state];
+                  [weakSelf applyVideoValue:@(roundf(value)) forKey:LibretroSettingVideoHdrPeakNits state:state];
                   if (finished) [weakSelf rebuildSoon:page];
                 }];
     peakRow.identifier = @"libretro-video-hdr-peak-nits";
@@ -2972,9 +2994,9 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
     NSString *ident = entry[0];
     LibretroMenuRow *row = [LibretroMenuRow rowWithTitle:[self text:entry[1]]
                                                   action:^(LibretroMenuPage *page) {
-                                                    [weakSelf applyValue:ident
-                                                                  forKey:LibretroSettingVideoColorProfile
-                                                                   state:state];
+                                                    [weakSelf applyVideoValue:ident
+                                                                       forKey:LibretroSettingVideoColorProfile
+                                                                        state:state];
                                                     [page rebuild];
                                                   }];
     row.checked = [currentProfile isEqualToString:ident];
@@ -2995,7 +3017,7 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
             }
               changed:^(LibretroMenuPage *page, float value, BOOL finished) {
                 state.dragging = !finished;
-                [weakSelf applyValue:@(round(value * 100.0) / 100.0) forKey:LibretroSettingVideoGamma state:state];
+                [weakSelf applyVideoValue:@(round(value * 100.0) / 100.0) forKey:LibretroSettingVideoGamma state:state];
                 if (finished) [weakSelf rebuildSoon:page];
               }];
   gammaRow.identifier = @"libretro-video-gamma";
@@ -3012,7 +3034,7 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
             }
               changed:^(LibretroMenuPage *page, float value, BOOL finished) {
                 state.dragging = !finished;
-                [weakSelf applyValue:@(round(value * 100.0) / 100.0) forKey:LibretroSettingVideoContrast state:state];
+                [weakSelf applyVideoValue:@(round(value * 100.0) / 100.0) forKey:LibretroSettingVideoContrast state:state];
                 if (finished) [weakSelf rebuildSoon:page];
               }];
   contrastRow.identifier = @"libretro-video-contrast";
@@ -3029,7 +3051,7 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
             }
               changed:^(LibretroMenuPage *page, float value, BOOL finished) {
                 state.dragging = !finished;
-                [weakSelf applyValue:@(round(value * 100.0) / 100.0) forKey:LibretroSettingVideoSaturation state:state];
+                [weakSelf applyVideoValue:@(round(value * 100.0) / 100.0) forKey:LibretroSettingVideoSaturation state:state];
                 if (finished) [weakSelf rebuildSoon:page];
               }];
   satRow.identifier = @"libretro-video-saturation";
@@ -3053,9 +3075,9 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
     const BOOL isMfx = [ident isEqualToString:@"metalfx"];
     LibretroMenuRow *row = [LibretroMenuRow rowWithTitle:[self text:entry[1]]
                                                   action:^(LibretroMenuPage *page) {
-                                                    [weakSelf applyValue:ident
-                                                                  forKey:LibretroSettingVideoUpscaleMode
-                                                                   state:state];
+                                                    [weakSelf applyVideoValue:ident
+                                                                       forKey:LibretroSettingVideoUpscaleMode
+                                                                        state:state];
                                                     [page rebuild];
                                                   }];
     row.checked = [currentUp isEqualToString:ident];
@@ -3090,9 +3112,9 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
     NSString *ident = entry[0];
     LibretroMenuRow *row = [LibretroMenuRow rowWithTitle:[self text:entry[1]]
                                                   action:^(LibretroMenuPage *page) {
-                                                    [weakSelf applyValue:ident
-                                                                  forKey:LibretroSettingVideoFrameInterp
-                                                                   state:state];
+                                                    [weakSelf applyVideoValue:ident
+                                                                       forKey:LibretroSettingVideoFrameInterp
+                                                                        state:state];
                                                     [page rebuild];
                                                   }];
     row.checked = [currentFi isEqualToString:ident];
@@ -3115,9 +3137,9 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
   if (s.frameInterpMode != LibretroVideoFrameInterpModeOff) {
     LibretroMenuRow *hz120 = [LibretroMenuRow rowWithTitle:[self text:@"videoFrameInterp120Hz"]
                                                     action:^(LibretroMenuPage *page) {
-                                                      [weakSelf applyValue:@(120)
-                                                                    forKey:LibretroSettingVideoFrameInterpTargetHz
-                                                                     state:state];
+                                                      [weakSelf applyVideoValue:@(120)
+                                                                         forKey:LibretroSettingVideoFrameInterpTargetHz
+                                                                          state:state];
                                                       [page rebuild];
                                                     }];
     hz120.checked = (s.frameInterpTargetHz >= 100);
@@ -3126,9 +3148,9 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
 
     LibretroMenuRow *hz60 = [LibretroMenuRow rowWithTitle:[self text:@"videoFrameInterp60Hz"]
                                                    action:^(LibretroMenuPage *page) {
-                                                     [weakSelf applyValue:@(60)
-                                                                   forKey:LibretroSettingVideoFrameInterpTargetHz
-                                                                    state:state];
+                                                     [weakSelf applyVideoValue:@(60)
+                                                                        forKey:LibretroSettingVideoFrameInterpTargetHz
+                                                                         state:state];
                                                      [page rebuild];
                                                    }];
     hz60.checked = (s.frameInterpTargetHz < 100);
@@ -3139,9 +3161,9 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
         [LibretroMenuRow toggleWithTitle:[self text:@"videoFrameInterpFlickerGuard"]
                                       on:s.frameInterpFlickerGuard
                                   toggle:^(LibretroMenuPage *page, BOOL on) {
-                                    [weakSelf applyValue:@(on)
-                                                  forKey:LibretroSettingVideoFrameInterpFlickerGuard
-                                                   state:state];
+                                    [weakSelf applyVideoValue:@(on)
+                                                       forKey:LibretroSettingVideoFrameInterpFlickerGuard
+                                                        state:state];
                                     [weakSelf rebuildSoon:page];
                                   }];
     guardRow.identifier = @"libretro-video-fi-flicker-guard";
