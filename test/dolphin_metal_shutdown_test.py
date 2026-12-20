@@ -423,7 +423,7 @@ class DolphinMetalShutdownTests(unittest.TestCase):
             'ScopedVtxFlushTimer',
             'ScopedRaDoFrameTimer',
             'neostation_dolphin_menu_trace_active',
-            'const bool cs_dev_vis = (write_after != 0);',
+            'if ((m_m4_tex_writes[i].fs_after & read_stages) != 0)',
             'Metal::Metal4RecordBarrier(blit_device_vis);',
             'g_shader_cache->RetrieveAsyncShaders();',
             'copy_data.half_scale || copy_data.is_intensity_format',
