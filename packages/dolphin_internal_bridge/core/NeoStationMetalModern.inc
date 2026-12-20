@@ -930,6 +930,7 @@ struct Metal4GpuFrameBucket
 {
   std::atomic<u64> frame_id{0};
   std::atomic<u64> total_us{0};
+  std::atomic<u64> offscreen_end_ns{0};
 };
 
 struct Metal4CommitFeedbackState
@@ -966,22 +967,48 @@ static void AttachMetal4CommitFeedback(MTL4CommitOptions* opts,
     const double g_end = fb ? [fb GPUEndTime] : 0.0;
     if (g_end > g_start)
     {
-      const double gpu_ms = (g_end - g_start) * 1000.0;
-      if (std::isfinite(gpu_ms) && gpu_ms > 0.0 && gpu_ms < 500.0)
+      const double raw_ms = (g_end - g_start) * 1000.0;
+      if (std::isfinite(raw_ms) && raw_ms > 0.0 && raw_ms < 500.0)
       {
-        const u64 gpu_us = static_cast<u64>(gpu_ms * 1000.0);
+        const bool has_bucket =
+            state->frame_bucket && state->frame_id > 0 &&
+            state->frame_bucket->frame_id.load(std::memory_order_acquire) == state->frame_id;
+        u64 gpu_us = static_cast<u64>(raw_ms * 1000.0);
         if (state->is_present)
         {
-          if (state->gpu_present_us)
+          // Exclude Apple Silicon TA/3D pipeline overlap with the same frame's offscreen commit
+          // so gpuPresentMs and m4GpuMs measure marginal non-overlapping Present GPU cost.
+          double eff_start = g_start;
+          if (has_bucket)
+          {
+            const u64 off_end_ns =
+                state->frame_bucket->offscreen_end_ns.load(std::memory_order_acquire);
+            if (off_end_ns > 0)
+              eff_start = std::max(eff_start, static_cast<double>(off_end_ns) * 1e-9);
+          }
+          const double marginal_ms = (g_end > eff_start) ? ((g_end - eff_start) * 1000.0) : 0.0;
+          gpu_us = (std::isfinite(marginal_ms) && marginal_ms > 0.0 && marginal_ms < 500.0)
+                       ? static_cast<u64>(marginal_ms * 1000.0)
+                       : 0ULL;
+          if (state->gpu_present_us && gpu_us > 0)
             state->gpu_present_us->fetch_add(gpu_us, std::memory_order_relaxed);
         }
         else
         {
+          if (has_bucket && std::isfinite(g_end) && g_end > 0.0)
+          {
+            const u64 end_ns = static_cast<u64>(g_end * 1e9);
+            u64 cur_end = state->frame_bucket->offscreen_end_ns.load(std::memory_order_relaxed);
+            while (cur_end < end_ns &&
+                   !state->frame_bucket->offscreen_end_ns.compare_exchange_weak(
+                       cur_end, end_ns, std::memory_order_release, std::memory_order_relaxed))
+            {
+            }
+          }
           if (state->gpu_offscreen_us)
             state->gpu_offscreen_us->fetch_add(gpu_us, std::memory_order_relaxed);
         }
-        if (state->frame_bucket && state->frame_id > 0 &&
-            state->frame_bucket->frame_id.load(std::memory_order_acquire) == state->frame_id)
+        if (has_bucket)
         {
           const u64 frame_total =
               state->frame_bucket->total_us.fetch_add(gpu_us, std::memory_order_acq_rel) + gpu_us;
@@ -2570,6 +2597,7 @@ u64 Metal::Metal4CommitBatch(
       if (bucket->frame_id.load(std::memory_order_relaxed) != frame_id)
       {
         bucket->total_us.store(0, std::memory_order_relaxed);
+        bucket->offscreen_end_ns.store(0, std::memory_order_relaxed);
         bucket->frame_id.store(frame_id, std::memory_order_release);
       }
       if (is_present)
