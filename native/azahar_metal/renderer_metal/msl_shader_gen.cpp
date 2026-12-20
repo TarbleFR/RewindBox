@@ -57,14 +57,23 @@ static inline float4 SanitizePicaVertex(float4 vtx_pos) {
 } // namespace
 
 std::string GenerateVertexShaderMSL(const Pica::ShaderSetup& setup, const PicaVSConfig& config,
-                                    const ExtraVSConfig& extra) {
+                                    const ExtraVSConfig& extra, bool rt_capture) {
     std::string out;
     out.reserve(32 * 1024);
     out += MSLVertexHeader;
 
+    if (rt_capture) {
+        out += "struct MetalRtVertexCapture {\n"
+               "    uint capture_enable;\n"
+               "    uint vtx_base;\n"
+               "    uint vtx_limit;\n"
+               "    uint pad0;\n"
+               "};\n\n";
+    }
+
     // Series 16: omit normquat (16 B) + view (12 B) from TBDR parameter buffer when lighting is
     // disabled; matches GuestStageIn in msl_fs_shader_gen.cpp!
-    const bool emit_lighting_outputs = (config.state.lighting_disable == 0);
+    const bool emit_lighting_outputs = rt_capture || (config.state.lighting_disable == 0);
     out += "struct GuestStageOut {\n"
            "    float4 position [[position]];\n"
            "    float clip_distance [[clip_distance]][3];\n"
@@ -110,12 +119,24 @@ std::string GenerateVertexShaderMSL(const Pica::ShaderSetup& setup, const PicaVS
     }
     out += "};\n\n";
 
-    out += R"(vertex GuestStageOut guest_vs_main(
+    if (rt_capture) {
+        out += R"(vertex GuestStageOut guest_vs_main(
+    GuestVertexIn in [[stage_in]],
+    constant VSPicaUniformData& uniforms [[buffer(0)]],
+    constant MetalVSUniformData& vs_data [[buffer(1)]],
+    uint vid [[vertex_id]],
+    device float4* rt_vtx_out [[buffer(17)]],
+    constant MetalRtVertexCapture& rt_cap [[buffer(18)]]) {
+    float4 v_in[16];
+)";
+    } else {
+        out += R"(vertex GuestStageOut guest_vs_main(
     GuestVertexIn in [[stage_in]],
     constant VSPicaUniformData& uniforms [[buffer(0)]],
     constant MetalVSUniformData& vs_data [[buffer(1)]]) {
     float4 v_in[16];
 )";
+    }
 
     for (u32 i = 0; i < 16; ++i) {
         const auto flags = extra.load_flags[i];
@@ -203,15 +224,58 @@ std::string GenerateVertexShaderMSL(const Pica::ShaderSetup& setup, const PicaVS
                        semantic(VSOutputAttributes::TEXCOORD2_V));
     out += fmt::format("    out.texcoord0_w = {};\n", semantic(VSOutputAttributes::TEXCOORD0_W));
     if (emit_lighting_outputs) {
-        out += fmt::format("    out.normquat = float4({}, {}, {}, {});\n",
-                           semantic(VSOutputAttributes::QUATERNION_X),
-                           semantic(VSOutputAttributes::QUATERNION_Y),
-                           semantic(VSOutputAttributes::QUATERNION_Z),
-                           semantic(VSOutputAttributes::QUATERNION_W));
-        out += fmt::format("    out.view = float3({}, {}, {});\n",
-                           semantic(VSOutputAttributes::VIEW_X),
-                           semantic(VSOutputAttributes::VIEW_Y),
-                           semantic(VSOutputAttributes::VIEW_Z));
+        const auto has_sem = [&](VSOutputAttributes::Semantic sem) -> bool {
+            return semantic_maps[static_cast<std::size_t>(sem)].attribute_index < active_out_count;
+        };
+        const bool has_quat_sem =
+            has_sem(VSOutputAttributes::QUATERNION_X) ||
+            has_sem(VSOutputAttributes::QUATERNION_Y) ||
+            has_sem(VSOutputAttributes::QUATERNION_Z) ||
+            has_sem(VSOutputAttributes::QUATERNION_W);
+        const bool has_view_sem =
+            has_sem(VSOutputAttributes::VIEW_X) ||
+            has_sem(VSOutputAttributes::VIEW_Y) ||
+            has_sem(VSOutputAttributes::VIEW_Z);
+        if (rt_capture && !has_quat_sem) {
+            out += "    out.normquat = float4(0.0f);\n";
+        } else {
+            out += fmt::format("    out.normquat = float4({}, {}, {}, {});\n",
+                               semantic(VSOutputAttributes::QUATERNION_X),
+                               semantic(VSOutputAttributes::QUATERNION_Y),
+                               semantic(VSOutputAttributes::QUATERNION_Z),
+                               semantic(VSOutputAttributes::QUATERNION_W));
+        }
+        if (rt_capture) {
+            if (has_view_sem) {
+                out += fmt::format("    out.view = float3({}, {}, {});\n",
+                                   semantic(VSOutputAttributes::VIEW_X),
+                                   semantic(VSOutputAttributes::VIEW_Y),
+                                   semantic(VSOutputAttributes::VIEW_Z));
+                out += "    float rt_valid = (isfinite(out.view.x) && isfinite(out.view.y) && "
+                       "isfinite(out.view.z) && dot(out.view, out.view) > 1e-6f && "
+                       "dot(out.view, out.view) < 1e10f) ? 1.0f : 0.0f;\n";
+            } else {
+                out += "    float rt_valid = 0.0f;\n"
+                       "    if (abs(vtx_pos.w - 1.0f) > 0.01f && vtx_pos.w > 0.05f && "
+                       "vtx_pos.w < 1e5f) {\n"
+                       "        float2 rt_ndc = vtx_pos.xy / vtx_pos.w;\n"
+                       "        float3 rt_vp = float3(-rt_ndc.y * vtx_pos.w * 0.70f, "
+                       "rt_ndc.x * vtx_pos.w * 0.42f, -vtx_pos.w);\n"
+                       "        out.view = -rt_vp;\n"
+                       "        rt_valid = 0.5f;\n"
+                       "    } else {\n"
+                       "        out.view = float3(0.0f);\n"
+                       "    }\n";
+            }
+            out += "    if (rt_cap.capture_enable != 0u && vid < rt_cap.vtx_limit) {\n"
+                   "        rt_vtx_out[rt_cap.vtx_base + vid] = float4(-out.view, rt_valid);\n"
+                   "    }\n";
+        } else {
+            out += fmt::format("    out.view = float3({}, {}, {});\n",
+                               semantic(VSOutputAttributes::VIEW_X),
+                               semantic(VSOutputAttributes::VIEW_Y),
+                               semantic(VSOutputAttributes::VIEW_Z));
+        }
     }
     out += "    return out;\n}\n";
 

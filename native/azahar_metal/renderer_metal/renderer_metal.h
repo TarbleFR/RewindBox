@@ -131,6 +131,7 @@ public:
                             bool shaders_accurate_mul);
     void SetShaderCacheDirectory(const std::string& dir);
     void SetMemorylessDepthEnabled(bool enabled);
+    void SetRayTracingMode(u32 mode);
     void SetBicubicPresentation(bool enabled) noexcept { use_bicubic_present = enabled; }
     void SavePipelineCache();
     void OnEnterPause();

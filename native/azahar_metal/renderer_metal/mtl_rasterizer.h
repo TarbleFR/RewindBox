@@ -7,11 +7,13 @@
 
 #include <array>
 #include <string>
+#include <vector>
 
 #include "video_core/rasterizer_accelerated.h"
 #include "video_core/shader/generator/shader_uniforms.h"
 #include "video_core/renderer_metal/mtl_common.h"
 #include "video_core/renderer_metal/mtl_pipeline_cache.h"
+#include "video_core/renderer_metal/mtl_raytracer.h"
 #include "video_core/renderer_metal/mtl_stream_buffer.h"
 #include "video_core/renderer_metal/mtl_texture_runtime.h"
 
@@ -49,6 +51,8 @@ public:
     bool TickFrame();
     void SetShaderCacheDirectory(const std::string& dir);
     void SetMemorylessDepthEnabled(bool enabled);
+    void SetRayTracingMode(u32 mode);
+    void FlushPendingRayTracing(void* target_tex_ptr = nullptr);
     void SavePipelineCache();
     void HandleMemoryWarning();
 
@@ -95,6 +99,7 @@ private:
     PipelineCache pipeline_cache;
     TextureRuntime runtime;
     RasterizerCache res_cache;
+    RayTracer raytracer;
 
     VertexLayout software_layout{};
     std::array<u32, 16> binding_offsets{};
@@ -165,6 +170,7 @@ private:
     u32 bound_vs_pica_off{0xFFFFFFFFu};
     u32 bound_vs_data_off{0xFFFFFFFFu};
     u32 bound_fs_data_off{0xFFFFFFFFu};
+    std::vector<u16> rt_idx_scratch;
     u32 bound_lut_lf_off{0xFFFFFFFFu};
     u32 bound_lut_rg_off{0xFFFFFFFFu};
     u32 bound_lut_rgba_off{0xFFFFFFFFu};

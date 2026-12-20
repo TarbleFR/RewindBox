@@ -241,6 +241,7 @@ def wire_metal_and_coreaudio(src_dir: Path) -> None:
         renderer_metal/mtl_pipeline_cache.mm
         renderer_metal/mtl_rasterizer.mm
         renderer_metal/mtl_rasterizer_cache.mm
+        renderer_metal/mtl_raytracer.mm
         renderer_metal/mtl_render_manager.mm
         renderer_metal/mtl_scheduler.mm
         renderer_metal/mtl_stream_buffer.mm
@@ -262,6 +263,7 @@ def wire_metal_and_coreaudio(src_dir: Path) -> None:
         renderer_metal/mtl_master_semaphore.h
         renderer_metal/mtl_pipeline_cache.h
         renderer_metal/mtl_rasterizer.h
+        renderer_metal/mtl_raytracer.h
         renderer_metal/mtl_render_manager.h
         renderer_metal/mtl_scheduler.h
         renderer_metal/mtl_stream_buffer.h

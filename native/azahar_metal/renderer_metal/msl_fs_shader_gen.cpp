@@ -174,8 +174,9 @@ static inline float3 quaternion_rotate_unnorm(float4 q, float3 v) {
 
 class MSLFragmentModule {
 public:
-    MSLFragmentModule(const FSConfig& cfg_, const UserConfig& usr_, const Profile& prof_)
-        : config(cfg_), user(usr_), profile(prof_) {
+    MSLFragmentModule(const FSConfig& cfg_, const UserConfig& usr_, const Profile& prof_,
+                      bool rt_gbuffer_)
+        : config(cfg_), user(usr_), profile(prof_), rt_gbuffer(rt_gbuffer_) {
         config.ApplyProfile(profile);
         out.reserve(32 * 1024);
     }
@@ -225,6 +226,9 @@ public:
         result.used_tex_mask = used_tex_mask;
 
         out += MSLFragmentPreamble;
+        const bool emit_rt_gbuf = rt_gbuffer && !is_shadow;
+        const bool emit_mrt_out = write_frag_depth || emit_rt_gbuf;
+
         // Series 16: omit normquat (16 B) + view (12 B) from GuestStageIn when lighting is unused,
         // matching GuestStageOut in msl_shader_gen.cpp and saving 28 B/vertex in TBDR parameter RAM!
         out += "struct GuestStageIn {\n"
@@ -234,7 +238,7 @@ public:
                "    float2 texcoord1 [[user(locn2)]];\n"
                "    float2 texcoord2 [[user(locn3)]];\n"
                "    float texcoord0_w [[user(locn4)]];\n";
-        if (emit_lighting) {
+        if (emit_lighting || emit_rt_gbuf) {
             out += "    float4 normquat [[user(locn5)]];\n"
                    "    float3 view [[user(locn6)]];\n";
         }
@@ -250,17 +254,23 @@ public:
             }
         }
 
-        if (write_frag_depth) {
+        if (emit_mrt_out) {
             out += "struct GuestFragOut {\n"
-                   "    half4 color [[color(0)]];\n"
-                   "    float depth [[depth(any)]];\n"
-                   "};\n\n";
+                   "    half4 color [[color(0)]];\n";
+            if (emit_rt_gbuf) {
+                out += "    half4 gbuf_pos [[color(1)]];\n"
+                       "    half4 gbuf_norm [[color(2)]];\n";
+            }
+            if (write_frag_depth) {
+                out += "    float depth [[depth(any)]];\n";
+            }
+            out += "};\n\n";
         }
 
         // Function signature (only bind textures/buffers/samplers actually referenced)
         if (is_shadow) {
             out += "fragment void guest_fs_main(\n";
-        } else if (write_frag_depth) {
+        } else if (emit_mrt_out) {
             out += "fragment GuestFragOut guest_fs_main(\n";
         } else {
             out += "fragment half4 guest_fs_main(\n";
@@ -332,8 +342,17 @@ public:
         // Early exit if alpha test is Never
         if (alpha_never) {
             out += "    discard_fragment();\n";
-            if (write_frag_depth) {
-                out += "    return GuestFragOut{half4(0.0h), 0.0f};\n}\n";
+            if (emit_mrt_out) {
+                out += "    GuestFragOut frag_out{};\n"
+                       "    frag_out.color = half4(0.0h);\n";
+                if (emit_rt_gbuf) {
+                    out += "    frag_out.gbuf_pos = half4(0.0h);\n"
+                           "    frag_out.gbuf_norm = half4(0.0h);\n";
+                }
+                if (write_frag_depth) {
+                    out += "    frag_out.depth = 0.0f;\n";
+                }
+                out += "    return frag_out;\n}\n";
             } else if (!is_shadow) {
                 out += "    return half4(0.0h);\n}\n";
             } else {
@@ -345,14 +364,22 @@ public:
 
         // Fast exit for depth/stencil-only draws whose color output is completely unobserved.
         if (depth_only_noop) {
-            if (write_frag_depth) {
-                if (is_wbuf) {
-                    out += "    float z_over_w = -in.position.z;\n"
-                           "    float depth = (z_over_w * fs.depth_scale + fs.depth_offset) / in.position.w;\n";
-                } else {
-                    out += "    float depth = (-in.position.z) * fs.depth_scale + fs.depth_offset;\n";
+            if (emit_mrt_out) {
+                out += "    GuestFragOut frag_out{};\n"
+                       "    frag_out.color = half4(0.0h);\n";
+                if (emit_rt_gbuf) {
+                    out += "    frag_out.gbuf_pos = half4(0.0h);\n"
+                           "    frag_out.gbuf_norm = half4(0.0h);\n";
                 }
-                out += "    return GuestFragOut{half4(0.0h), depth};\n}\n";
+                if (write_frag_depth) {
+                    if (is_wbuf) {
+                        out += "    float z_over_w = -in.position.z;\n"
+                               "    frag_out.depth = (z_over_w * fs.depth_scale + fs.depth_offset) / in.position.w;\n";
+                    } else {
+                        out += "    frag_out.depth = (-in.position.z) * fs.depth_scale + fs.depth_offset;\n";
+                    }
+                }
+                out += "    return frag_out;\n}\n";
             } else {
                 out += "    return half4(0.0h);\n}\n";
             }
@@ -443,8 +470,17 @@ public:
         if (config.texture.fog_mode == TexturingRegs::FogMode::Fog) {
             WriteFog();
         } else if (config.texture.fog_mode == TexturingRegs::FogMode::Gas) {
-            if (write_frag_depth) {
-                out += "    return GuestFragOut{half4(0.0h), depth};\n}\n";
+            if (emit_mrt_out) {
+                out += "    GuestFragOut frag_out{};\n"
+                       "    frag_out.color = half4(0.0h);\n";
+                if (emit_rt_gbuf) {
+                    out += "    frag_out.gbuf_pos = half4(0.0h);\n"
+                           "    frag_out.gbuf_norm = half4(0.0h);\n";
+                }
+                if (write_frag_depth) {
+                    out += "    frag_out.depth = depth;\n";
+                }
+                out += "    return frag_out;\n}\n";
             } else if (!is_shadow) {
                 out += "    return half4(0.0h);\n}\n";
             } else {
@@ -474,11 +510,45 @@ public:
             }
             WriteLogicOp(use_fb_fetch);
 
-            if (write_frag_depth) {
-                out += "    GuestFragOut frag_out;\n"
-                       "    frag_out.color = final_color;\n"
-                       "    frag_out.depth = depth;\n"
-                       "    return frag_out;\n}\n";
+            if (emit_mrt_out) {
+                out += "    GuestFragOut frag_out{};\n"
+                       "    frag_out.color = final_color;\n";
+                if (emit_rt_gbuf) {
+                    out += "    float3 rt_vpos = -in.view;\n"
+                           "    float rt_len2 = dot(rt_vpos, rt_vpos);\n"
+                           "    float rt_valid = (isfinite(rt_len2) && rt_len2 > 1e-6f && rt_len2 < 1e10f) ? 1.0f : 0.0f;\n";
+                    if (emit_lighting && config.lighting.src_num > 0) {
+                        out += "    float3 rt_n = (dot(normal, normal) > 1e-12f) ? normalize(normal) : float3(0.0f, 0.0f, 1.0f);\n";
+                    } else {
+                        out += "    float3 rt_dpx = dfdx(rt_vpos);\n"
+                               "    float3 rt_dpy = dfdy(rt_vpos);\n"
+                               "    float3 rt_gn = cross(rt_dpx, rt_dpy);\n"
+                               "    float3 rt_n;\n"
+                               "    if (dot(in.normquat, in.normquat) > 1e-6f) {\n"
+                               "        rt_n = quaternion_rotate_unnorm(in.normquat, float3(0.0f, 0.0f, 1.0f));\n"
+                               "        rt_n = (dot(rt_n, rt_n) > 1e-12f) ? normalize(rt_n) : float3(0.0f, 0.0f, 1.0f);\n"
+                               "    } else {\n"
+                               "        rt_n = (dot(rt_gn, rt_gn) > 1e-12f) ? normalize(rt_gn) : float3(0.0f, 0.0f, 1.0f);\n"
+                               "    }\n"
+                               "    if (rt_valid > 0.5f && dot(rt_n, -rt_vpos) < 0.0f) { rt_n = -rt_n; }\n";
+                    }
+                    if (emit_lighting && uses_secondary_frag) {
+                        out += "    float rt_spec = saturate(max(float(secondary_fragment_color.r), "
+                               "max(float(secondary_fragment_color.g), float(secondary_fragment_color.b))) * 1.35f);\n";
+                    } else {
+                        out += "    float rt_spec = 0.0f;\n";
+                    }
+                    if (config.framebuffer.alphablend_enable != 0) {
+                        out += "    frag_out.gbuf_pos = half4(0.0h, 0.0h, 0.0h, final_color.a);\n";
+                    } else {
+                        out += "    frag_out.gbuf_pos = half4(half3(rt_vpos), half(rt_valid));\n";
+                    }
+                    out += "    frag_out.gbuf_norm = half4(half3(rt_n), half(rt_spec));\n";
+                }
+                if (write_frag_depth) {
+                    out += "    frag_out.depth = depth;\n";
+                }
+                out += "    return frag_out;\n}\n";
             } else {
                 out += "    return final_color;\n}\n";
             }
@@ -1902,6 +1972,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
     FSConfig config;
     const UserConfig& user;
     const Profile& profile;
+    bool rt_gbuffer{false};
     std::string out;
 
     u8 used_tex_mask{0};
@@ -1920,8 +1991,8 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
 } // namespace
 
 GeneratedFragmentMSL GenerateFragmentShaderMSL(const FSConfig& config, const UserConfig& user,
-                                               const Profile& profile) {
-    MSLFragmentModule mod(config, user, profile);
+                                               const Profile& profile, bool rt_gbuffer) {
+    MSLFragmentModule mod(config, user, profile, rt_gbuffer);
     return mod.Generate();
 }
 

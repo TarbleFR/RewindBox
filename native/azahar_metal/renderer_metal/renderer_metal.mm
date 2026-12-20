@@ -128,6 +128,10 @@ void RendererMetal::SetMemorylessDepthEnabled(bool enabled) {
     rasterizer.SetMemorylessDepthEnabled(enabled);
 }
 
+void RendererMetal::SetRayTracingMode(u32 mode) {
+    rasterizer.SetRayTracingMode(mode);
+}
+
 void RendererMetal::SavePipelineCache() {
     rasterizer.SavePipelineCache();
 }
@@ -576,6 +580,7 @@ void RendererMetal::LoadFBToScreenInfo(const Pica::FramebufferConfig& framebuffe
 }
 
 void RendererMetal::PrepareRendertarget() {
+    rasterizer.FlushPendingRayTracing();
     // Parity with RewindBox Vulkan renderer: skip unused stereoscopic eye in 2D mono mode
     // only when both global and layout stereo modes are Off and no secondary window requires it.
     const auto global_stereo = Settings::values.render_3d.GetValue();

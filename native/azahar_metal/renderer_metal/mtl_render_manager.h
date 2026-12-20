@@ -25,6 +25,8 @@ class Scheduler;
 class Framebuffer;
 class Surface;
 
+struct RtPassAttachments;
+
 struct StencilPlan {
     bool virtual_plane{false};
     bool store{true};
@@ -44,7 +46,8 @@ public:
     /// slot_surfaces insertions for this draw (never cached across SlotVector::Reserve()).
     void BeginRendering(const Framebuffer* framebuffer, Surface* color_surf, Surface* depth_surf,
                         Common::Rectangle<u32> render_rect, bool shadow_rendering = false,
-                        const StencilPlan& stencil_plan = {});
+                        const StencilPlan& stencil_plan = {},
+                        const RtPassAttachments* rt_att = nullptr);
 
     /// Ends the active render command encoder, if any.
     void EndRendering();
@@ -71,6 +74,7 @@ public:
     u32 CurrentWidth() const noexcept { return current_width; }
     u32 CurrentHeight() const noexcept { return current_height; }
     bool IsShadowPass() const noexcept { return current_shadow_pass; }
+    bool ActiveRtGbufferActive() const noexcept { return current_rt_gbuffer; }
     u64 PassGeneration() const noexcept { return pass_generation; }
 
 #ifdef __OBJC__
@@ -100,6 +104,8 @@ private:
     id active_encoder4{nil};
     id<MTLTexture> current_color{nil};
     id<MTLTexture> current_depth{nil};
+    id<MTLTexture> current_rt_pos{nil};
+    id<MTLTexture> current_rt_norm{nil};
     id<MTLTexture> last_closed_depth_tex{nil};
     MTLPixelFormat current_color_format{MTLPixelFormatInvalid};
     MTLPixelFormat current_depth_format{MTLPixelFormatInvalid};
@@ -117,6 +123,7 @@ private:
     u32 current_width{1};
     u32 current_height{1};
     bool current_shadow_pass{false};
+    bool current_rt_gbuffer{false};
     bool current_stencil_stored{true};
     u32 pass_draws{0};
     u32 kept_open_frames{0};

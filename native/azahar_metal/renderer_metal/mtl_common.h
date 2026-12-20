@@ -41,6 +41,8 @@ constexpr u32 BUFFER_SLOT_FS_DATA = 2; // FSUniformData
 constexpr u32 BUFFER_SLOT_LUT_LF = 3;  // Lighting + Fog float2 LUT buffer
 constexpr u32 BUFFER_SLOT_LUT_RG = 4;  // ProcTex noise/map float2 LUT buffer
 constexpr u32 BUFFER_SLOT_LUT_RGBA = 5; // ProcTex color/diff float4 LUT buffer
+constexpr u32 BUFFER_SLOT_RT_VTX_OUT = 17;  // device float4* view-space vertex capture pool
+constexpr u32 BUFFER_SLOT_RT_CAP_INFO = 18; // constant MetalRtVertexCapture
 
 // Texture binding slots in fragment shaders
 constexpr u32 TEXTURE_SLOT_TEX0 = 0;
@@ -67,6 +69,15 @@ struct alignas(16) MetalVSUniformData {
     u32 pad2{0};
 };
 static_assert(sizeof(MetalVSUniformData) == 48, "MetalVSUniformData must match MSL struct");
+
+struct alignas(16) MetalRtVertexCapture {
+    u32 capture_enable{0};
+    u32 vtx_base{0};
+    u32 vtx_limit{0};
+    u32 pad0{0};
+};
+static_assert(sizeof(MetalRtVertexCapture) == 16,
+              "MetalRtVertexCapture must match MSL struct");
 
 struct FormatTraits {
     bool transfer_support{false};
@@ -104,6 +115,16 @@ struct LiveMetrics {
     std::atomic<bool> metal4_active{false};
     std::atomic<u32> last_ram_mb_x10{0};
     std::atomic<u32> last_avail_ram_mb{0};
+    std::atomic<int> last_thermal_state{0};
+    std::atomic<bool> rt_supported{false};
+    std::atomic<u32> rt_mode{0};
+    std::atomic<u32> rt_bvh_triangles{0};
+    std::atomic<u32> rt_bvh_draws{0};
+    std::atomic<u32> rt_bvh_build_us{0};
+    std::atomic<u32> rt_trace_us{0};
+    std::atomic<u64> rt_ram_bytes{0};
+    std::atomic<u32> rt_cap_hits{0};
+    std::atomic<u32> rt_thermal_level{0}; // 0=full, 1=reduced, 2=paused
 
     /// Records a command buffer [GPUStartTime, GPUEndTime] interval without double-counting
     /// overlapping command buffers executing concurrently on the GPU timeline.

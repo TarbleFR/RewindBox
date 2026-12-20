@@ -173,6 +173,7 @@ struct StaticPipelineInfo {
     u64 fs_hash{0};
     bool is_trivial_vs{true};
     bool is_shadow_rendering{false};
+    u8 rt_gbuffer_mode{0};
 };
 
 struct PipelineInfo {
@@ -257,10 +258,11 @@ public:
         const Pica::Shader::Generator::PicaVSConfig& config) const;
 
     bool UseProgrammableVertexShader(const Pica::RegsInternal& regs, Pica::ShaderSetup& setup,
-                                     const VertexLayout& layout);
+                                     const VertexLayout& layout, bool rt_capture = false);
     void UseTrivialVertexShader();
     void UseFragmentShader(const Pica::RegsInternal& regs, const Pica::Shader::UserConfig& user,
-                           u8 fs_overrides = Pica::Shader::FSOverride::None);
+                           u8 fs_overrides = Pica::Shader::FSOverride::None,
+                           bool rt_gbuffer = false);
     void QueryBlendEmulation(const Pica::RegsInternal& regs, bool& rgb_emulation,
                              bool& alpha_emulation) const;
 
@@ -272,7 +274,7 @@ public:
     /// Binds pipeline, depth-stencil, viewport, scissor, cull, and blend state onto active encoder.
     /// Returns true if a valid pipeline (specialized or fallback) was bound.
     bool BindPipeline(const PipelineInfo& info, bool wait_built, bool fallback_tex0_is_2d = true,
-                      bool fallback_alpha_test = false);
+                      bool fallback_alpha_test = false, u8 rt_gbuffer_mode = 0);
 
     /// Resets per-render-pass state tracking cache when starting a new encoder.
     void ResetBoundState() noexcept;
@@ -439,11 +441,14 @@ private:
     std::size_t pso_mru_cursor{0};
 
     id<MTLFunction> trivial_vs_fn{nil};
+    id<MTLFunction> trivial_vs_rt_fn{nil};
     id<MTLLibrary> trivial_vs_lib{nil};
     id<MTLFunction> fallback_fs_fn{nil};
     id<MTLFunction> fallback_fs_notex_fn{nil};
     id<MTLFunction> fallback_fs_opaque_fn{nil};
     id<MTLFunction> fallback_fs_notex_opaque_fn{nil};
+    id<MTLFunction> fallback_fs_rt_fn{nil};
+    id<MTLFunction> fallback_fs_notex_rt_fn{nil};
     bool trivial_vs_archivable{false};
     id serializer4{nil};
     id compiler4_capturing{nil};

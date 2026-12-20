@@ -28,6 +28,7 @@ struct GeneratedFragmentMSL {
 
 GeneratedFragmentMSL GenerateFragmentShaderMSL(const Pica::Shader::FSConfig& config,
                                                const Pica::Shader::UserConfig& user,
-                                               const Pica::Shader::Profile& profile);
+                                               const Pica::Shader::Profile& profile,
+                                               bool rt_gbuffer = false);
 
 } // namespace Metal::ShaderGen
