@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 50639431590,
-  "job": 156256028958,
+  "run": 50656161800,
+  "job": 156308438815,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17371189822,
-  "name": "AzaharMetalCore-79127890204b2c5510c88a606d4d053b6d9330fd",
-  "bytes": 8135478,
-  "sha256": "a598aaa69fff2b8f5d6c4a2b92e453f6c5b6dc1d87e29f13c841748e754c4f29",
-  "expiresAt": "2027-01-03T14:52:34Z",
+  "artifact": 17378681007,
+  "name": "AzaharMetalCore-5b97e12e4e19bf67620020ed14bfbf1d84210365",
+  "bytes": 8115482,
+  "sha256": "a49383a6b291a28197f8dc69e3ffa1b2fcc72a65073b7545962348f68e2f8b2f",
+  "expiresAt": "2027-01-03T17:26:07Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "9c8f61f021ccc0fef629b4d1f7e4c56a73827004a258024c372972ba665ed58f",
-      "bytes": 31618184
+      "sha256": "f3acc50c990d8d24c730141d48d1ce5ae4846b03db54ee544e391631f934067b",
+      "bytes": 31580880
     }
   },
   "metallib": {
-    "sha256": "f0a5063644ec99c72f32d7e1a1da2c907b92c22ceed13ac8d6522079b9d14654",
-    "bytes": 159626
+    "sha256": "ec042c1746934ed37140190e5a17058d93ee467ace28513409d2b2deeaab29fe",
+    "bytes": 159834
   },
-  "packagedFingerprint": "a2792982dff9799ddcbed8a3a9bb410f7ec829d3f35fba6f70e61a7f2facb1e4",
+  "packagedFingerprint": "52e406284d5ed7c07a11c826e78f0bf7706302ff0322a65c3a2e72728144d6f2",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 50635428338,
-    "artifact": 17370007049,
-    "packagedFingerprint": "105af9c5b5ea6d789c5fb09d3295b2a88dc6ff10de81111681169541509cae8f",
-    "reason": ""
+    "run": 50639431590,
+    "artifact": 17371189822,
+    "packagedFingerprint": "a2792982dff9799ddcbed8a3a9bb410f7ec829d3f35fba6f70e61a7f2facb1e4",
+    "reason": "Phase 1 clean rc42 base (RT inert), 8 MiB incremental sb_lut_lf, split MTLResidencySet + ring-slot fix, VS invariance + clip1 + non-blocking UI fallback & MSL dedup"
   }
 }
