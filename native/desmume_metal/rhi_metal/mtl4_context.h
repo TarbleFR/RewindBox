@@ -286,15 +286,14 @@ public:
 
     void UntrackAndDeferRelease(id<MTLAllocation> alloc) {
         if (!alloc) return;
-        if ([alloc conformsToProtocol:@protocol(MTLTexture)] &&
-            [(id<MTLTexture>)alloc storageMode] == MTLStorageModeMemoryless) {
-            return;
-        }
+        const bool isMemoryless =
+            [alloc conformsToProtocol:@protocol(MTLTexture)] &&
+            [(id<MTLTexture>)alloc storageMode] == MTLStorageModeMemoryless;
         std::lock_guard<std::mutex> lk(resMutex_);
 #if DM_HAS_METAL4_SDK
         if (@available(iOS 26.0, *)) {
             id<MTLResidencySet> rs = residencySet_;
-            if (rs && useMetal4_) {
+            if (rs && useMetal4_ && !isMemoryless) {
                 [rs removeAllocation:alloc];
                 residencyDirty_ = true;
             }

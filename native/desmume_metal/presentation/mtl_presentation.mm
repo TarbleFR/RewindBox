@@ -804,6 +804,15 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
         bool spatialRanTop = false;
         bool spatialRanBot = false;
 
+        auto releaseSpatialSlot = [&](int slot) {
+            if (mfxOutTex_[slot]) {
+                rt_->UntrackAndDeferRelease(mfxOutTex_[slot]);
+                mfxOutTex_[slot] = nil;
+            }
+            mfxSpatial_[slot] = nil;
+            mfxInW_[slot] = mfxInH_[slot] = mfxOutW_[slot] = mfxOutH_[slot] = 0;
+        };
+
         if (cfg.metalfxSpatial) {
             if (topRect.visible && topTex_) {
                 id<MTLTexture> upscaled = EnsureMetalFXSpatial(
@@ -812,7 +821,11 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                 if (upscaled) {
                     topSrc = upscaled;
                     spatialRanTop = true;
+                } else if (mfxOutTex_[0] || mfxSpatial_[0]) {
+                    releaseSpatialSlot(0);
                 }
+            } else if (mfxOutTex_[0] || mfxSpatial_[0]) {
+                releaseSpatialSlot(0);
             }
             if (botRect.visible && botTex_) {
                 id<MTLTexture> upscaled = EnsureMetalFXSpatial(
@@ -821,8 +834,15 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                 if (upscaled) {
                     botSrc = upscaled;
                     spatialRanBot = true;
+                } else if (mfxOutTex_[1] || mfxSpatial_[1]) {
+                    releaseSpatialSlot(1);
                 }
+            } else if (mfxOutTex_[1] || mfxSpatial_[1]) {
+                releaseSpatialSlot(1);
             }
+        } else {
+            if (mfxOutTex_[0] || mfxSpatial_[0]) releaseSpatialSlot(0);
+            if (mfxOutTex_[1] || mfxSpatial_[1]) releaseSpatialSlot(1);
         }
 
         // 4. Decide whether Apple MetalFX Frame Interpolation runs this frame

@@ -450,7 +450,7 @@ public:
 
         // Keep DeSmuME's CPU TextureCache bounded and evict stale GPU textures
         texCache.Evict();
-        if ((frameCounter_ & 127u) == 0u && texMap_.size() > 512u) {
+        if ((frameCounter_ & 127u) == 0u && texMap_.size() > 256u) {
             EvictOldTextures();
         }
         return RENDER3DERROR_NOERR;
@@ -1071,7 +1071,20 @@ private:
         colorTex_    = makeTex(MTLPixelFormatRGBA8Unorm, rtRead, @"DesmumeMetal.3D.Color");
         polyInfoTex_ = makeTex(MTLPixelFormatRGBA8Unorm, rtRead, @"DesmumeMetal.3D.PolyInfo");
         depthTex_    = makeTex(MTLPixelFormatDepth32Float, rtRead, @"DesmumeMetal.3D.Depth");
-        stencilTex_  = makeTex(MTLPixelFormatStencil8, MTLTextureUsageRenderTarget, @"DesmumeMetal.3D.Stencil");
+        {
+            // Transient stencil attachment lives purely in Apple Silicon TBDR tile SRAM (0 bytes DRAM).
+            MTLTextureDescriptor* sd =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatStencil8
+                                                                   width:w
+                                                                  height:h
+                                                               mipmapped:NO];
+            sd.storageMode = MTLStorageModeMemoryless;
+            sd.usage = MTLTextureUsageRenderTarget;
+            stencilTex_ = [dev newTextureWithDescriptor:sd];
+            if (stencilTex_) {
+                stencilTex_.label = @"DesmumeMetal.3D.Stencil";
+            }
+        }
 
         outColor8888Buf_ = [dev newBufferWithLength:(w * h * 4u) options:MTLResourceStorageModeShared];
         outColor5551Buf_ = [dev newBufferWithLength:(w * h * 2u) options:MTLResourceStorageModeShared];
