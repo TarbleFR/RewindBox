@@ -766,7 +766,9 @@ void RasterizerMetal::SyncAndUploadLUTs() {
 }
 
 void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool shadow_rendering,
-                                       u8 used_tex_mask, bool& tex0_is_2d) {
+                                       u8 used_tex_mask, bool& used_feedback_copy,
+                                       bool& tex0_is_2d) {
+    used_feedback_copy = false;
     tex0_is_2d = false;
     using TexType = Pica::TexturingRegs::TextureConfig::TextureType;
     // Snapshot ARC Metal handles up front instead of keeping Surface&/Sampler& references across
@@ -865,6 +867,9 @@ void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool sh
         Sampler& smp = res_cache.GetSampler(tex.config);
         const bool is_feedback =
             fb_color_id && (&res_cache.GetSurface(fb_color_id) == &surf);
+        if (is_feedback) {
+            used_feedback_copy = true;
+        }
         id<MTLTexture> view = is_feedback ? surf.CopyImageView() : surf.SampleView();
         bound_textures[i] = view ? view : null_2d_view;
         bound_samplers[i] = smp.Handle();
@@ -1320,9 +1325,10 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         vertex_batch.clear();
         return true;
     }
+    bool used_feedback_copy = false;
     bool tex0_is_2d = false;
     SyncTextureUnits(framebuffer->color_id, shadow_rendering,
-                     pipeline_cache.CurrentFSUsedTexMask(), tex0_is_2d);
+                     pipeline_cache.CurrentFSUsedTexMask(), used_feedback_copy, tex0_is_2d);
     const bool fallback_alpha_test =
         (fs_overrides & Pica::Shader::FSOverride::AlphaTestAlways) == 0;
     if (user_config.use_custom_normal != 0) {
@@ -1664,14 +1670,6 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     pipeline_info.dynamic_info.depth_clamp =
         !shadow_rendering && Pica::Shader::FramebufferConfig::IsCustomDepthMap(regs);
 
-    bool is_display_fb = false;
-    if (!shadow_rendering && color_surf) {
-        const u32 cw = color_surf->width;
-        const u32 ch = color_surf->height;
-        is_display_fb = (cw == 240u && (ch == 320u || ch == 400u || ch == 480u || ch == 800u)) ||
-                        (ch == 240u && (cw == 320u || cw == 400u || cw == 480u || cw == 800u));
-    }
-
     const auto& ds_state = pipeline_info.state.depth_stencil;
     const auto& bl = pipeline_info.state.blending;
     const bool is_depth_only_clear =
@@ -1679,6 +1677,14 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         ds_state.depth_write_enable &&
         ds_state.depth_compare_op == Pica::FramebufferRegs::CompareFunc::Always &&
         bl.color_write_mask == 0u;
+    const bool is_unconditional_depth_clear =
+        !shadow_rendering && depth_surf != nullptr && ds_state.depth_write_enable &&
+        (!ds_state.depth_test_enable ||
+         ds_state.depth_compare_op == Pica::FramebufferRegs::CompareFunc::Always);
+    const bool is_2d_overlay_or_ui =
+        !shadow_rendering && write_color_fb &&
+        (!ds_state.depth_test_enable ||
+         ds_state.depth_compare_op == Pica::FramebufferRegs::CompareFunc::Always);
 
     bool succeeded = true;
     u8 rt_gbuf_mode = 0u;
@@ -1733,8 +1739,8 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
 
     if (accelerate) {
         const u32 num_vertices = regs.pipeline.num_vertices;
-        const bool wait_built =
-            !async_shaders || (num_vertices <= 6u && (!is_display_fb || is_depth_only_clear));
+        const bool wait_built = !async_shaders || is_unconditional_depth_clear ||
+                                used_feedback_copy || is_2d_overlay_or_ui || (num_vertices <= 6u);
         if (pipeline_cache.BindPipeline(pipeline_info, wait_built, tex0_is_2d,
                                         fallback_alpha_test, rt_gbuf_mode)) {
             if (rt_gbuf_mode == 1u) {
@@ -1806,8 +1812,9 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
             instance.Metrics().draw_calls.fetch_add(1, std::memory_order_relaxed);
         }
     } else {
-        const bool wait_built =
-            !async_shaders || (sw_vertex_count <= 6u && (!is_display_fb || is_depth_only_clear));
+        const bool wait_built = !async_shaders || is_unconditional_depth_clear ||
+                                used_feedback_copy || is_2d_overlay_or_ui ||
+                                (sw_vertex_count <= 6u);
         if (pipeline_cache.BindPipeline(pipeline_info, wait_built, tex0_is_2d,
                                         fallback_alpha_test, rt_gbuf_mode)) {
             if (rt_gbuf_mode == 1u) {

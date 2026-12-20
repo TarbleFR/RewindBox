@@ -3121,7 +3121,7 @@ id<MTLRenderPipelineState> PipelineCache::GetOrCreateFallbackPipeline(
         id<MTLRenderPipelineState> pso = nil;
         if (allow_sync_compile) {
             pso = BuildFallbackPipeline4(fb_st, vs_lib, vs_name, def_lib, fb_name, color_fmt, true);
-        } else if (fallback_builds_this_frame < 2u) {
+        } else if (fallback_builds_this_frame < 8u) {
             pso =
                 BuildFallbackPipeline4(fb_st, vs_lib, vs_name, def_lib, fb_name, color_fmt, false);
             if (pso) {
@@ -3174,7 +3174,7 @@ id<MTLRenderPipelineState> PipelineCache::GetOrCreateFallbackPipeline(
     // Keep disposable fallback PSOs (backed by offline default.metallib fragment shaders) in memory
     // only so they never enter or poison MTLBinaryArchive serialization on iOS.
     id<MTLRenderPipelineState> pso = nil;
-    if (allow_sync_compile || fallback_builds_this_frame < 2u) {
+    if (allow_sync_compile || fallback_builds_this_frame < 8u) {
         pso = BuildRenderPipelineSync(fb_st, vs_fn, fb_fs, color_fmt, depth_fmt, stencil_fmt, false,
                                       false);
         if (!allow_sync_compile && pso) {
@@ -3428,7 +3428,7 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built, bool
             }
             const bool allow_async_fallback =
                 !st.blending.blend_enable && !fallback_alpha_test && !uses_fb_fetch &&
-                ((current_fs_used_tex_mask & ~0x01u) == 0);
+                (current_fs_used_tex_mask == 0 || fallback_uses_tex0);
             if (!active_pso && allow_async_fallback) {
                 active_pso = GetOrCreateFallbackPipeline(st, color_fmt, depth_fmt, stencil_fmt,
                                                          fallback_uses_tex0, fallback_alpha_test,
