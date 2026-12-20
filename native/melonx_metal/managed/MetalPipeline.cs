@@ -275,37 +275,24 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             }
         }
 
-        // Attachmentless (UAV/SSBO-only) passes must never skip draws.
-        if (!anyAttachment)
+        // Attachmentless (UAV/SSBO-only), uncleared/partial-scissor (e.g. UE4 DRS BasePass,
+        // deferred lighting, Runtime Virtual Texture pages, partial-clear shadow atlases),
+        // small (<=256px), or non-2D (cubemap/3D/array/1D LUT/SkyLight/EyeAdaptation) offscreen
+        // passes must always compile synchronously — skipping them leaves missing flat-white
+        // geometry, ground holes, or black lighting snaps (segment 50 / IPA 956 regression).
+        if (!anyAttachment || !anyClearedWhole || hasSmallOrNon2D)
         {
             return true;
         }
 
-        // Small (<=256px) or non-2D (cubemap/3D/array/1D) one-shot/persistent bakes
-        // (e.g. UE4 CombineLUTs 3D/1024x32, SkyLight/reflection cubemaps, EyeAdaptation 1x1,
-        // atmosphere/BRDF LUTs) must always compile synchronously — skipping them even once
-        // leaves lighting/exposure/tonemap permanently blown out to solid white.
-        if (hasSmallOrNon2D)
-        {
-            return true;
-        }
-
-        // Recurring large (>256x256) 2D scene RTs that already have a complete pass and were
-        // rendered last frame (including UE4 multi-subpass passes without a fresh whole-RT clear
-        // such as decals, translucency, or partial-clear shadow atlases) use normal async compilation.
+        // Recurring whole-cleared large (>256x256) 2D scene RTs that already have a complete pass
+        // and were rendered last frame can use normal async compilation.
         if (!incomplete && allHadPrevPass)
         {
             return false;
         }
 
-        // Non-recurring uncleared persistent targets (e.g. one-shot minimap/map/shadow bakes or
-        // first-frame uncleared accumulation targets) must compile synchronously.
-        if (!anyClearedWhole)
-        {
-            return true;
-        }
-
-        // Large (>256x256) cleared 2D scene RTs on their first frame (e.g. UE4 level entry GBuffers/HDR RTs):
+        // Large (>256x256) whole-cleared 2D scene RTs on their first frame (e.g. UE4 level entry GBuffers/HDR RTs):
         // hold synchronously within the per-frame critical hold budget (80 ms), then degrade cleanly to
         // parallel DemandCompile so multi-hundred-shader level transitions never trip guest heartbeat watchdogs.
         isBoundedFirstFrameSceneRt = true;
