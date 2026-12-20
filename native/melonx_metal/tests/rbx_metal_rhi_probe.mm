@@ -5240,6 +5240,179 @@ int main() {
         rbx_metal_buffer_destroy(dev, src42d);
     }
 
+    // 43. Coalesced rbx_metal_cmd_submit_graphics_draw (direct Tier-2 args + indexed draw),
+    //     O(1) bindless texture scrub, and direct-SSD AOT stage cache warm reload hit.
+    {
+        // 43a: Single-call coalesced graphics draw submit with UBO + indexed draw
+        auto fs43Spv = BuildSetUboFragmentSpirv(0u, false, false);
+        rbx_metal_shader_compile_desc_t fs43Desc{};
+        fs43Desc.spirv_bytes = fs43Spv.data();
+        fs43Desc.spirv_byte_length = static_cast<uint32_t>(fs43Spv.size() * sizeof(uint32_t));
+        fs43Desc.stage = RBX_METAL_STAGE_FRAGMENT;
+        fs43Desc.entry_point = "main";
+        rbx_metal_shader_t fs43 = 0;
+        CHECK(rbx_metal_shader_create_spirv(dev, &fs43Desc, &fs43, errBuf, sizeof(errBuf)) == RBX_METAL_OK && fs43 != 0,
+              "43a fs43 create failed");
+        rbx_metal_shader_binding_t fs43Binds[16]{};
+        uint32_t fs43BindCount = 0u, fs43Vb = 0u;
+        uint8_t fs43NeedsSizes = 0u;
+        CHECK(rbx_metal_shader_get_bindings(dev, fs43, fs43Binds, 16u, &fs43BindCount, &fs43Vb, &fs43NeedsSizes) == RBX_METAL_OK &&
+              fs43BindCount >= 1u,
+              "43a fs43 get_bindings failed");
+
+        rbx_metal_render_pipeline_desc_t pso43Desc{};
+        pso43Desc.vertex_shader = vs;
+        pso43Desc.fragment_shader = fs43;
+        pso43Desc.binary_archive = archive;
+        pso43Desc.color_formats[0] = RBX_METAL_FMT_RGBA8_UNORM;
+        pso43Desc.color_count = 1u;
+        pso43Desc.sample_count = 1u;
+        pso43Desc.topology_class = RBX_METAL_TOPO_TRIANGLE;
+        pso43Desc.rasterization_enabled = 1u;
+        pso43Desc.blends[0].write_mask = 0xFu;
+        rbx_metal_pipeline_t pso43 = 0;
+        CHECK(rbx_metal_pipeline_create_render(dev, &pso43Desc, &pso43, errBuf, sizeof(errBuf)) == RBX_METAL_OK && pso43 != 0,
+              "43a pso43 create failed");
+
+        rbx_metal_buffer_t ubo43 = 0, ib43 = 0;
+        CHECK(rbx_metal_buffer_create(dev, 256u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_UNIFORM, 0u, &ubo43) == RBX_METAL_OK &&
+              rbx_metal_buffer_create(dev, 64u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_INDEX, 0u, &ib43) == RBX_METAL_OK,
+              "43a ubo/ib create failed");
+        const float col43[4] = { 0.25f, 0.75f, 0.50f, 1.0f };
+        const uint16_t idx43[3] = { 0u, 1u, 2u };
+        CHECK(rbx_metal_buffer_write(dev, ubo43, 0u, col43, sizeof(col43)) == RBX_METAL_OK &&
+              rbx_metal_buffer_write(dev, ib43, 0u, idx43, sizeof(idx43)) == RBX_METAL_OK,
+              "43a ubo/ib write failed");
+
+        rbx_metal_render_pass_desc_t rp43{};
+        rp43.color_count = 1u;
+        rp43.colors[0].texture = rtTex;
+        rp43.colors[0].load_action = 1u;
+        rp43.colors[0].store_action = 0u;
+        rp43.render_width = 64u;
+        rp43.render_height = 64u;
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &rp43) == RBX_METAL_OK, "43a begin_pass failed");
+
+        rbx_metal_viewport_t vp43{ 0.0f, 0.0f, 64.0f, 64.0f, 0.0f, 1.0f };
+        rbx_metal_scissor_t sc43{ 0u, 0u, 64u, 64u };
+        rbx_metal_stage_arg_item_t fsItem43{ ubo43, 0ull, fs43Binds[0].set, fs43Binds[0].msl_slot, 0u, 16u };
+        rbx_metal_draw_submit_t sub43{};
+        sub43.pipeline = pso43;
+        sub43.viewports = &vp43;
+        sub43.scissors = &sc43;
+        sub43.fs_shader = fs43;
+        sub43.fs_items = &fsItem43;
+        sub43.index_buffer = ib43;
+        sub43.index_offset = 0ull;
+        sub43.depth_stencil.depth_test_enable = 0u;
+        sub43.depth_stencil.depth_write_enable = 0u;
+        sub43.depth_stencil.depth_compare = 7u;
+        sub43.flags = RBX_METAL_DRAW_FLAG_SET_PSO |
+                      RBX_METAL_DRAW_FLAG_SET_DS |
+                      RBX_METAL_DRAW_FLAG_SET_RASTER |
+                      RBX_METAL_DRAW_FLAG_SET_BLEND_COL |
+                      RBX_METAL_DRAW_FLAG_SET_VIEWPORTS |
+                      RBX_METAL_DRAW_FLAG_SET_SCISSORS |
+                      RBX_METAL_DRAW_FLAG_BIND_FS |
+                      RBX_METAL_DRAW_FLAG_INDEXED |
+                      RBX_METAL_DRAW_FLAG_DO_DRAW;
+        sub43.viewport_count = 1u;
+        sub43.scissor_count = 1u;
+        sub43.fs_dirty_mask = 0xFFFu;
+        sub43.fs_item_count = 1u;
+        sub43.primitive_type = RBX_METAL_PRIM_TRIANGLE;
+        sub43.index_type = 0u;
+        sub43.count = 3u;
+        sub43.instance_count = 1u;
+        uint32_t stFlags43 = 0u;
+        CHECK(rbx_metal_cmd_submit_graphics_draw(dev, &sub43, &stFlags43) == RBX_METAL_OK &&
+              (stFlags43 & 1u) != 0u && (stFlags43 & 8u) != 0u,
+              "43a coalesced submit_graphics_draw failed");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "43a end_pass failed");
+
+        std::vector<uint8_t> px43(64u * 64u * 4u, 0u);
+        CHECK(rbx_metal_texture_readback_2d(dev, rtTex, 0u, 0u, 64u, 64u, 64u * 4u, px43.data(), px43.size()) == RBX_METAL_OK,
+              "43a readback failed");
+        size_t mid43 = (32u * 64u + 32u) * 4u;
+        CHECK(std::abs(int(px43[mid43 + 0]) - 64) <= 2 &&
+              std::abs(int(px43[mid43 + 1]) - 191) <= 2 &&
+              std::abs(int(px43[mid43 + 2]) - 128) <= 2 &&
+              std::abs(int(px43[mid43 + 3]) - 255) <= 2,
+              "43a coalesced submit_graphics_draw pixel mismatch");
+
+        rbx_metal_buffer_destroy(dev, ib43);
+        rbx_metal_buffer_destroy(dev, ubo43);
+        rbx_metal_pipeline_destroy(dev, pso43);
+        rbx_metal_shader_destroy(dev, fs43);
+
+        // 43b: O(1) bindless texture destroy scrub on 2048-slot array
+        rbx_metal_resource_array_t arr43 = 0;
+        CHECK(rbx_metal_resource_array_create(dev, 2048u, 0u, 0u, &arr43) == RBX_METAL_OK && arr43 != 0,
+              "43b resource_array create failed");
+        rbx_metal_texture_desc_t t43Desc{};
+        t43Desc.width = 4u; t43Desc.height = 4u; t43Desc.depth_or_layers = 1u;
+        t43Desc.mip_levels = 1u; t43Desc.samples = 1u;
+        t43Desc.texture_type = RBX_METAL_TEX_2D;
+        t43Desc.pixel_format = RBX_METAL_FMT_RGBA8_UNORM;
+        t43Desc.usage = RBX_METAL_TEX_USAGE_SHADER_READ;
+        t43Desc.storage = RBX_METAL_STORAGE_PRIVATE;
+        rbx_metal_texture_t tmpTex43 = 0;
+        CHECK(rbx_metal_texture_create(dev, &t43Desc, &tmpTex43, nullptr) == RBX_METAL_OK && tmpTex43 != 0,
+              "43b tmpTex43 create failed");
+        CHECK(rbx_metal_resource_array_set_textures(dev, arr43, 1500u, 1u, &tmpTex43) == RBX_METAL_OK,
+              "43b set_textures failed");
+        rbx_metal_texture_destroy(dev, tmpTex43);
+        rbx_metal_resource_array_destroy(dev, arr43);
+
+        // 43c: Direct-SSD AOT stage cache persist + cold-device warm reload hit (stg=1/0)
+        std::string stageArchivePath = (std::filesystem::temp_directory_path() / "rbx_metal_stage_aot_probe.mtlarchive").string();
+        std::error_code ec43;
+        std::filesystem::remove(stageArchivePath, ec43);
+        std::filesystem::remove(stageArchivePath + ".stages", ec43);
+        std::filesystem::remove(stageArchivePath + ".sidx", ec43);
+        std::filesystem::remove(stageArchivePath + ".keys", ec43);
+        for (uint32_t s = 1u; s <= 4u; ++s) {
+            std::filesystem::remove(stageArchivePath + ".s" + std::to_string(s), ec43);
+        }
+        {
+            rbx_metal_device_t devA = 0;
+            CHECK(rbx_metal_device_create(nullptr, &devA, nullptr) == RBX_METAL_OK && devA != 0, "43c devA create failed");
+            rbx_metal_archive_t archA = 0;
+            CHECK(rbx_metal_archive_open(devA, stageArchivePath.c_str(), &archA) == RBX_METAL_OK && archA != 0, "43c archA open failed");
+            rbx_metal_shader_t shA = 0;
+            CHECK(rbx_metal_shader_create_spirv(devA, &fs43Desc, &shA, errBuf, sizeof(errBuf)) == RBX_METAL_OK && shA != 0,
+                  "43c cold stage compile failed");
+            CHECK(rbx_metal_archive_serialize(devA, archA, stageArchivePath.c_str()) == RBX_METAL_OK,
+                  "43c archA serialize failed");
+            rbx_metal_shader_destroy(devA, shA);
+            rbx_metal_archive_destroy(devA, archA);
+            rbx_metal_device_destroy(devA);
+        }
+        {
+            rbx_metal_device_t devB = 0;
+            CHECK(rbx_metal_device_create(nullptr, &devB, nullptr) == RBX_METAL_OK && devB != 0, "43c devB create failed");
+            rbx_metal_archive_t archB = 0;
+            CHECK(rbx_metal_archive_open(devB, stageArchivePath.c_str(), &archB) == RBX_METAL_OK && archB != 0, "43c archB open failed");
+            rbx_metal_shader_t shB = 0;
+            CHECK(rbx_metal_shader_create_spirv(devB, &fs43Desc, &shB, errBuf, sizeof(errBuf)) == RBX_METAL_OK && shB != 0,
+                  "43c warm stage SSD reload failed");
+            char sumB[1024]{};
+            CHECK(rbx_metal_format_memory_summary(devB, sumB, sizeof(sumB)) > 0 &&
+                  std::strstr(sumB, "stg=1/0") != nullptr,
+                  "43c warm reload did not hit direct-SSD AOT stage cache (expected stg=1/0)");
+            rbx_metal_shader_destroy(devB, shB);
+            rbx_metal_archive_destroy(devB, archB);
+            rbx_metal_device_destroy(devB);
+        }
+        std::filesystem::remove(stageArchivePath, ec43);
+        std::filesystem::remove(stageArchivePath + ".stages", ec43);
+        std::filesystem::remove(stageArchivePath + ".sidx", ec43);
+        std::filesystem::remove(stageArchivePath + ".keys", ec43);
+        for (uint32_t s = 1u; s <= 4u; ++s) {
+            std::filesystem::remove(stageArchivePath + ".s" + std::to_string(s), ec43);
+        }
+    }
+
     char summary[1024]{};
     CHECK(rbx_metal_format_memory_summary(dev, summary, sizeof(summary)) > 0, "format_memory_summary failed");
     uint32_t featFlags = rbx_metal_device_get_feature_flags(dev);
@@ -5253,8 +5426,9 @@ int main() {
           std::strstr(summary, "arch=") != nullptr &&
           std::strstr(summary, " r=") != nullptr &&
           std::strstr(summary, " c=") != nullptr &&
+          std::strstr(summary, " stg=") != nullptr &&
           std::strstr(summary, "dropDraw=0") != nullptr,
-          "34/36/37/38/50 summary missing metal4/m4/m4Fb=0/m4PFb=0/m4SlotW/hz/archiveMiss/arch/r/c/dropDraw=0 fields");
+          "34/36/37/38/50/43 summary missing metal4/m4/m4Fb=0/m4PFb=0/m4SlotW/hz/archiveMiss/arch/r/c/stg/dropDraw=0 fields");
     if ((featFlags & RBX_METAL_FEATURE_METAL4_QUEUE) != 0u) {
         CHECK(std::strstr(summary, "metal4=1/1") != nullptr,
               "37 Metal 4 queue feature flag set but summary does not report metal4=1/1");
