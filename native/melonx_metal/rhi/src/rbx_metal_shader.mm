@@ -954,6 +954,7 @@ rbx_metal_status_t rbx_metal_archive_open(
                 }
 
                 std::lock_guard<std::mutex> lock(ctx->mutex);
+                size_t loadedShards = readArchives4.size();
                 rbx_metal::ArchiveRecord rec;
                 rec.readArchives4 = std::move(readArchives4);
                 rec.basePath = (utf8_path && utf8_path[0] != '\0') ? std::string(utf8_path) : std::string();
@@ -962,6 +963,9 @@ rbx_metal_status_t rbx_metal_archive_open(
                 rec.writeArchiveTargetsPrimary = !hasWrittenPrimary;
                 rec.useMetal4Archive = true;
                 rec.lastSerializedCount = 0u;
+                ctx->archiveShardsLoaded = static_cast<uint32_t>(loadedShards);
+                NSLog(@"[RewindBoxMetalRHI] Archive open (metal4=1 shards=%zu primary=%u nextShard=%u)",
+                      loadedShards, hasWrittenPrimary ? 1u : 0u, nextShardIndex);
                 uint64_t handle = ctx->archives.insert(std::move(rec));
                 *out_archive = handle;
                 return RBX_METAL_OK;
@@ -1037,6 +1041,7 @@ rbx_metal_status_t rbx_metal_archive_open(
         // In-session PSOs are already deduplicated in O(1) via ctx->sharedRenderPsos.
 
         std::lock_guard<std::mutex> lock(ctx->mutex);
+        size_t loadedShards = readArchives.size();
         rbx_metal::ArchiveRecord rec;
         rec.archive = writeArchive;
         rec.writeArchive = writeArchive;
@@ -1046,6 +1051,9 @@ rbx_metal_status_t rbx_metal_archive_open(
         rec.hasWrittenPrimary = hasWrittenPrimary;
         rec.writeArchiveTargetsPrimary = !hasWrittenPrimary;
         rec.lastSerializedCount = 0u;
+        ctx->archiveShardsLoaded = static_cast<uint32_t>(loadedShards);
+        NSLog(@"[RewindBoxMetalRHI] Archive open (metal4=0 shards=%zu primary=%u nextShard=%u)",
+              loadedShards, hasWrittenPrimary ? 1u : 0u, nextShardIndex);
         dispatch_queue_attr_t archiveQueueAttr = dispatch_queue_attr_make_with_qos_class(
             DISPATCH_QUEUE_SERIAL, QOS_CLASS_BACKGROUND, 0);
         rec.writeQueue = dispatch_queue_create("com.rewindbox.metal.archive", archiveQueueAttr);
@@ -1114,6 +1122,10 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                 uint32_t localShardIdx = (sameAsBase && shardIdx >= 1u && shardIdx <= 15u) ? shardIdx : 1u;
                 bool anyDirty = false;
                 bool anySucceeded = false;
+                uint32_t dirtySlots = 0u;
+                uint32_t okSlots = 0u;
+                uint32_t failSlots = 0u;
+                NSError *lastFailErr = nil;
 
                 for (auto &slot : slots) {
                     if (!slot) continue;
@@ -1122,6 +1134,7 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                         continue;
                     }
                     anyDirty = true;
+                    dirtySlots++;
 
                     bool writingPrimary = !localPrimaryWritten;
                     uint32_t targetShard = localShardIdx;
@@ -1145,20 +1158,24 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                         serialized = NO;
                     }
                     if (!serialized) {
+                        failSlots++;
+                        if (serErr) lastFailErr = serErr;
                         [fm removeItemAtPath:tmpPath error:nil];
                         continue;
                     }
 
                     // Verify written Metal 4 archive before atomic replace.
                     BOOL verified = NO;
+                    NSError *verifyErr = nil;
                     @try {
-                        NSError *verifyErr = nil;
                         id<MTL4Archive> probe = [mtlDev newArchiveWithURL:tmpUrl error:&verifyErr];
                         verified = (probe != nil);
                     } @catch (NSException *) {
                         verified = NO;
                     }
                     if (!verified) {
+                        failSlots++;
+                        if (verifyErr) lastFailErr = verifyErr;
                         [fm removeItemAtPath:tmpPath error:nil];
                         continue;
                     }
@@ -1173,6 +1190,8 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                                         error:&repErr]) {
                         [fm removeItemAtPath:dstPath error:nil];
                         if (![fm moveItemAtURL:tmpUrl toURL:dstUrl error:nil]) {
+                            failSlots++;
+                            if (repErr) lastFailErr = repErr;
                             [fm removeItemAtPath:tmpPath error:nil];
                             continue;
                         }
@@ -1180,6 +1199,7 @@ rbx_metal_status_t rbx_metal_archive_serialize(
 
                     slot->harvestedCount.store(0u, std::memory_order_release);
                     anySucceeded = true;
+                    okSlots++;
                     if (writingPrimary) {
                         localPrimaryWritten = true;
                     } else {
@@ -1205,11 +1225,15 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                                     it->second.readArchives4.erase(it->second.readArchives4.begin() + 1);
                                 }
                                 it->second.readArchives4.push_back(reloaded);
+                                ctx->archiveShardsLoaded = static_cast<uint32_t>(it->second.readArchives4.size());
                             }
                         }
                     }
                 }
 
+                NSLog(@"[RewindBoxMetalRHI] Archive serialize (metal4=1 slots=%zu dirty=%u ok=%u fail=%u err=%@)",
+                      slots.size(), dirtySlots, okSlots, failSlots,
+                      lastFailErr ? lastFailErr.localizedDescription : @"none");
                 return (!anyDirty || anySucceeded) ? RBX_METAL_OK : RBX_METAL_ERR_ARCHIVE;
             }
         }
@@ -1244,6 +1268,7 @@ rbx_metal_status_t rbx_metal_archive_serialize(
         NSString *tmpPath = [dstPath stringByAppendingString:@".tmp"];
         NSURL *tmpUrl = [NSURL fileURLWithPath:tmpPath];
         __block BOOL serialized = NO;
+        __block NSError *m3SerErr = nil;
         void (^doSerialize)(void) = ^{
             std::unique_ptr<std::lock_guard<std::mutex>> archLk;
             if (archiveMutex) archLk = std::make_unique<std::lock_guard<std::mutex>>(*archiveMutex);
@@ -1253,6 +1278,7 @@ rbx_metal_status_t rbx_metal_archive_serialize(
             } @catch (NSException *) {
                 serialized = NO;
             }
+            m3SerErr = serErr;
         };
         if (writeQueue) {
             dispatch_sync(writeQueue, doSerialize);
@@ -1260,22 +1286,26 @@ rbx_metal_status_t rbx_metal_archive_serialize(
             doSerialize();
         }
         if (!serialized) {
+            NSLog(@"[RewindBoxMetalRHI] Archive serialize (metal4=0 ok=0 stage=write entries=%u err=%@)",
+                  newEntries, m3SerErr ? m3SerErr.localizedDescription : @"none");
             [fm removeItemAtPath:tmpPath error:nil];
             return RBX_METAL_ERR_ARCHIVE;
         }
 
         // Verify written temp archive before replacing the durable file.
         BOOL verified = NO;
+        NSError *verifyErr = nil;
         @try {
             MTLBinaryArchiveDescriptor *verifyDesc = [[MTLBinaryArchiveDescriptor alloc] init];
             verifyDesc.url = tmpUrl;
-            NSError *verifyErr = nil;
             id<MTLBinaryArchive> probe = [mtlDev newBinaryArchiveWithDescriptor:verifyDesc error:&verifyErr];
             verified = (probe != nil);
         } @catch (NSException *) {
             verified = NO;
         }
         if (!verified) {
+            NSLog(@"[RewindBoxMetalRHI] Archive serialize (metal4=0 ok=0 stage=verify entries=%u err=%@)",
+                  newEntries, verifyErr ? verifyErr.localizedDescription : @"none");
             [fm removeItemAtPath:tmpPath error:nil];
             return RBX_METAL_ERR_ARCHIVE;
         }
@@ -1290,6 +1320,8 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                             error:&repErr]) {
             [fm removeItemAtPath:dstPath error:nil];
             if (![fm moveItemAtURL:tmpUrl toURL:dstUrl error:nil]) {
+                NSLog(@"[RewindBoxMetalRHI] Archive serialize (metal4=0 ok=0 stage=replace entries=%u err=%@)",
+                      newEntries, repErr ? repErr.localizedDescription : @"none");
                 [fm removeItemAtPath:tmpPath error:nil];
                 return RBX_METAL_ERR_ARCHIVE;
             }
@@ -1302,6 +1334,7 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                 it->second.lastSerializedCount = newEntries;
             }
         }
+        NSLog(@"[RewindBoxMetalRHI] Archive serialize (metal4=0 ok=1 entries=%u err=none)", newEntries);
         return RBX_METAL_OK;
     }
 }
@@ -2825,6 +2858,8 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                 }
 
                 auto lookupArchive4 = [&]() -> id<MTLRenderPipelineState> {
+                    NSError *lastMissErr = nil;
+                    NSString *lastMissEx = nil;
                     for (id aObj : readArchives4) {
                         if (!aObj) continue;
                         id<MTL4Archive> arch4 = (id<MTL4Archive>)aObj;
@@ -2832,10 +2867,22 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                         id<MTLRenderPipelineState> hit = nil;
                         @try {
                             hit = [arch4 newRenderPipelineStateWithDescriptor:rp4 error:&aErr];
-                        } @catch (NSException *) {
+                        } @catch (NSException *ex) {
+                            lastMissEx = ex.reason ?: ex.name;
                             hit = nil;
                         }
                         if (hit) return hit;
+                        if (aErr) lastMissErr = aErr;
+                    }
+                    uint32_t logIdx = ctx->archiveRenderLookupErrLogged.fetch_add(1u, std::memory_order_relaxed);
+                    if (logIdx < 4u) {
+                        NSLog(@"[RewindBoxMetalRHI] M4 render archive lookup miss #%u (shards=%zu domain=%@ code=%ld err=%@ ex=%@)",
+                              logIdx + 1u,
+                              readArchives4.size(),
+                              lastMissErr ? lastMissErr.domain : @"none",
+                              lastMissErr ? static_cast<long>(lastMissErr.code) : 0L,
+                              lastMissErr ? lastMissErr.localizedDescription : @"nil",
+                              lastMissEx ?: @"none");
                     }
                     return nil;
                 };
@@ -2846,9 +2893,11 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                     }
                     if (pso) {
                         ctx->binaryArchiveHits.fetch_add(1u, std::memory_order_relaxed);
+                        ctx->renderArchiveHits.fetch_add(1u, std::memory_order_relaxed);
                         handledByMetal4 = true;
                     } else {
                         ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
+                        ctx->renderArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
                         {
                             std::lock_guard<std::mutex> missLk(ctx->mutex);
                             if (ctx->archiveMissedPsoHashes.size() < 4096u) {
@@ -2864,11 +2913,14 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                         if (pso) {
                             loadedFromArchive4 = true;
                             ctx->binaryArchiveHits.fetch_add(1u, std::memory_order_relaxed);
+                            ctx->renderArchiveHits.fetch_add(1u, std::memory_order_relaxed);
                         } else {
                             ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
+                            ctx->renderArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
                         }
                     } else if (desc->binary_archive != 0 && !skipRedundantArchiveProbe) {
                         ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
+                        ctx->renderArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
                     }
 
                     if (!pso) {
@@ -2929,8 +2981,10 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                 }
                 if (pso) {
                     ctx->binaryArchiveHits.fetch_add(1u, std::memory_order_relaxed);
+                    ctx->renderArchiveHits.fetch_add(1u, std::memory_order_relaxed);
                 } else {
                     ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
+                    ctx->renderArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
                     {
                         std::lock_guard<std::mutex> missLk(ctx->mutex);
                         if (ctx->archiveMissedPsoHashes.size() < 4096u) {
@@ -2953,11 +3007,14 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                     if (pso) {
                         loadedFromArchive = true;
                         ctx->binaryArchiveHits.fetch_add(1u, std::memory_order_relaxed);
+                        ctx->renderArchiveHits.fetch_add(1u, std::memory_order_relaxed);
                     } else {
                         ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
+                        ctx->renderArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
                     }
                 } else if (!useM4Pipelines && desc->binary_archive != 0 && !skipRedundantArchiveProbe) {
                     ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
+                    ctx->renderArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
                 }
                 NSException *psoEx = nil;
                 if (!pso) {
@@ -3155,14 +3212,17 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
                         }
                         if (pso) {
                             ctx->binaryArchiveHits.fetch_add(1u, std::memory_order_relaxed);
+                            ctx->computeArchiveHits.fetch_add(1u, std::memory_order_relaxed);
                             break;
                         }
                     }
                     if (!pso) {
                         ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
+                        ctx->computeArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
                     }
                 } else if (archive_handle != 0) {
                     ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
+                    ctx->computeArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
                 }
 
                 if (!pso) {
@@ -3224,11 +3284,14 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
                 if (pso) {
                     loadedFromArchive = true;
                     ctx->binaryArchiveHits.fetch_add(1u, std::memory_order_relaxed);
+                    ctx->computeArchiveHits.fetch_add(1u, std::memory_order_relaxed);
                 } else {
                     ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
+                    ctx->computeArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
                 }
             } else if (!useM4Pipelines && archive_handle != 0) {
                 ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
+                ctx->computeArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
             }
             if (!pso) {
                 ActiveCompileGuard compileGuard(ctx->asyncState);

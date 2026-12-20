@@ -742,6 +742,7 @@ struct DeviceContext {
     std::atomic<uint64_t> m4Commits{0};
     std::atomic<uint64_t> m4Barriers{0};
     std::atomic<uint64_t> m4SlotWaits{0};
+    std::atomic<uint64_t> m4SlotWaitUs{0};
     uint32_t featureFlags = 0u;
 
     // MetalFX Spatial Scaler & ProMotion presentation state
@@ -893,6 +894,12 @@ struct DeviceContext {
     std::atomic<uint32_t> pipelinesShared{0};
     std::atomic<uint32_t> binaryArchiveHits{0};
     std::atomic<uint32_t> binaryArchiveMisses{0};
+    std::atomic<uint32_t> renderArchiveHits{0};
+    std::atomic<uint32_t> renderArchiveMisses{0};
+    std::atomic<uint32_t> computeArchiveHits{0};
+    std::atomic<uint32_t> computeArchiveMisses{0};
+    std::atomic<uint32_t> archiveRenderLookupErrLogged{0};
+    uint32_t archiveShardsLoaded = 0u;
     std::atomic<uint32_t> drawCalls{0};
     std::atomic<uint32_t> droppedDrawCalls{0};
     std::atomic<uint32_t> computeDispatches{0};

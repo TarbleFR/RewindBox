@@ -1334,11 +1334,16 @@ static bool AcquireMetal4SlotLocked(DeviceContext *ctx, int *outSlot, id *outCb4
                 ctx->m4SlotWaits.fetch_add(1u, std::memory_order_relaxed);
                 id<MTLSharedEvent> ev4 = (id<MTLSharedEvent>)ctx->timelineEvent4;
                 if (ev4 && Metal4CompletedTickLocked(ctx) < oldestTick) {
-                    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(3000);
+                    auto waitStart = std::chrono::steady_clock::now();
+                    auto deadline = waitStart + std::chrono::milliseconds(3000);
                     while (Metal4CompletedTickLocked(ctx) < oldestTick &&
                            std::chrono::steady_clock::now() < deadline) {
                         [ev4 waitUntilSignaledValue:oldestTick timeoutMS:100];
                     }
+                    uint64_t waitUs = static_cast<uint64_t>(
+                        std::chrono::duration_cast<std::chrono::microseconds>(
+                            std::chrono::steady_clock::now() - waitStart).count());
+                    ctx->m4SlotWaitUs.fetch_add(waitUs, std::memory_order_relaxed);
                 }
                 if (Metal4CompletedTickLocked(ctx) < oldestTick) {
                     // NEVER call [alloc reset] while the GPU may still be reading that allocator!
