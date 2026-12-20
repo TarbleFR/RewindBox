@@ -145,7 +145,15 @@ class _InterfaceStyleScreenState extends State<InterfaceStyleScreen> {
   @override
   void initState() {
     super.initState();
-    _applied = context.read<ThemeProvider>().interfaceStyle;
+    final current = context.read<ThemeProvider>().interfaceStyle;
+    _applied = current.style == InterfaceStyle.glacier
+        ? InterfaceStyleSettings.presetFor(
+            InterfaceStyle.neoStation,
+            keep: current,
+          )
+        : current.tabIndicator == TabIndicatorStyle.glacier
+        ? current.copyWith(tabIndicator: TabIndicatorStyle.solid)
+        : current;
     _draft = _applied;
     _gamepadNav = GamepadNavigation(
       onNavigateUp: () => _moveFocus(-1),
@@ -312,10 +320,9 @@ class _InterfaceStyleScreenState extends State<InterfaceStyleScreen> {
           ),
           InterfaceStyle.classic => _t(InterfaceStyleLocale.styleClassicHint),
           InterfaceStyle.minimal => _t(InterfaceStyleLocale.styleMinimalHint),
-          InterfaceStyle.neoStation => _t(
+          InterfaceStyle.neoStation | InterfaceStyle.glacier => _t(
             InterfaceStyleLocale.styleNeoStationHint,
           ),
-          InterfaceStyle.glacier => _t(InterfaceStyleLocale.styleGlacierHint),
         },
         segments: [
           GlassSegment(
@@ -337,11 +344,6 @@ class _InterfaceStyleScreenState extends State<InterfaceStyleScreen> {
             value: InterfaceStyle.neoStation,
             label: _t(InterfaceStyleLocale.styleNeoStation),
             icon: Symbols.sports_esports_rounded,
-          ),
-          GlassSegment(
-            value: InterfaceStyle.glacier,
-            label: _t(InterfaceStyleLocale.styleGlacier),
-            icon: Symbols.ac_unit_rounded,
           ),
         ],
         value: d.style,
@@ -391,10 +393,6 @@ class _InterfaceStyleScreenState extends State<InterfaceStyleScreen> {
           GlassSegment(
             value: TabIndicatorStyle.solid,
             label: _t(InterfaceStyleLocale.indicatorSolid),
-          ),
-          GlassSegment(
-            value: TabIndicatorStyle.glacier,
-            label: _t(InterfaceStyleLocale.indicatorGlacier),
           ),
         ],
         value: d.tabIndicator,

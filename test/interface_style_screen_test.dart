@@ -193,14 +193,23 @@ void main() {
       ),
       findsOneWidget,
     );
+    // Retired Glacier options are no longer offered in User interface settings.
+    expect(
+      segment('style', en(InterfaceStyleLocale.styleGlacier)),
+      findsNothing,
+    );
+    expect(
+      segment('tabIndicator', en(InterfaceStyleLocale.indicatorGlacier)),
+      findsNothing,
+    );
     // The value chip shows the draft style and switches it when touched.
     await tester.tap(chip);
     await tester.pumpAndSettle();
-    expect(previewGlass(tester).style, InterfaceStyle.glacier);
+    expect(previewGlass(tester).style, InterfaceStyle.liquidGlass);
     expect(
       find.descendant(
         of: chip,
-        matching: find.text(en(InterfaceStyleLocale.styleGlacier)),
+        matching: find.text(en(InterfaceStyleLocale.styleLiquidGlass)),
       ),
       findsOneWidget,
     );
@@ -221,11 +230,18 @@ void main() {
       findsNWidgets(2),
     );
 
-    // The menu offers every style, Liquid Glass included.
+    // The menu offers every active style (Liquid Glass included), not Glacier.
     await tester.tap(
       find.byKey(const ValueKey('interface-style-preview-menu')),
     );
     await tester.pumpAndSettle();
+    expect(
+      find.widgetWithText(
+        CheckedPopupMenuItem<InterfaceStyle>,
+        en(InterfaceStyleLocale.styleGlacier),
+      ),
+      findsNothing,
+    );
     await tester.tap(
       find.widgetWithText(
         CheckedPopupMenuItem<InterfaceStyle>,

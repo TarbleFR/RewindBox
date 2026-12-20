@@ -1,7 +1,6 @@
 import 'dart:io';
 import 'package:neostation/widgets/liquid_progress.dart';
 import 'package:flutter/material.dart';
-import 'package:neostation/l10n/glacier_locale.dart';
 import 'package:neostation/l10n/system_art_update_locale.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:flutter_localization/flutter_localization.dart';
@@ -204,7 +203,6 @@ class SystemArtSettingsContentState extends State<SystemArtSettingsContent> {
           isAi: t.isAi,
           previewAsset: t.previewAsset,
           previewFile: t.previewFile,
-          bundled: t.isBundled,
         ),
       ),
     ];
@@ -341,12 +339,9 @@ class _ThemeItem {
   final String previewUrl;
   final bool isAi;
 
-  /// Local previews (embedded pack, installed pack): shown without network.
+  /// Local previews (installed pack): shown without network.
   final String? previewAsset;
   final String? previewFile;
-
-  /// The pack embedded in the app (RewindBox Glacier).
-  final bool bundled;
 
   const _ThemeItem({
     required this.label,
@@ -356,7 +351,6 @@ class _ThemeItem {
     required this.isAi,
     this.previewAsset,
     this.previewFile,
-    this.bundled = false,
   });
 }
 
@@ -538,38 +532,6 @@ class _NeoThemeCard extends StatelessWidget {
                                 ),
                               ),
                             ],
-                          ),
-                        ),
-                      ),
-
-                    // Embedded pack: available offline, no download.
-                    if (item.bundled)
-                      Positioned(
-                        right: 8.r,
-                        bottom: 8.r,
-                        child: Tooltip(
-                          message: GlacierLocale.text(
-                            context,
-                            GlacierLocale.bundledPack,
-                          ),
-                          child: Semantics(
-                            label: GlacierLocale.text(
-                              context,
-                              GlacierLocale.bundledPack,
-                            ),
-                            child: Container(
-                              key: const ValueKey('system-art-bundled-badge'),
-                              padding: EdgeInsets.all(3.r),
-                              decoration: BoxDecoration(
-                                color: Colors.black.withValues(alpha: 0.62),
-                                shape: BoxShape.circle,
-                              ),
-                              child: Icon(
-                                Symbols.offline_pin_rounded,
-                                color: Colors.white,
-                                size: 12.r,
-                              ),
-                            ),
                           ),
                         ),
                       ),

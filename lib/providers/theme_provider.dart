@@ -131,7 +131,6 @@ class ThemeProvider extends ChangeNotifier with WidgetsBindingObserver {
     'aqua': AppThemes.aquaTheme,
     'palenight': AppThemes.palenightTheme,
     'horizon': AppThemes.horizonTheme,
-    'glacier': AppThemes.glacierTheme,
   };
 
   static const Map<String, String> themeDisplayNames = {
@@ -150,7 +149,6 @@ class ThemeProvider extends ChangeNotifier with WidgetsBindingObserver {
     'aqua': 'Aqua',
     'palenight': 'Palenight',
     'horizon': 'Horizon',
-    'glacier': 'Glacier',
   };
 
   ThemeProvider._() {
@@ -195,9 +193,14 @@ class ThemeProvider extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _loadInterfaceStyle() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      _interfaceStyle = InterfaceStyleSettings.decode(
-        prefs.getString(interfaceStylePreferenceKey),
-      );
+      final raw = prefs.getString(interfaceStylePreferenceKey);
+      final decoded = InterfaceStyleSettings.decode(raw);
+      _interfaceStyle = decoded;
+      // Rewrite retired Glacier preferences once migrated so subsequent
+      // launches read the standard NeoStation settings directly.
+      if (raw != null && raw.contains('"glacier"')) {
+        await prefs.setString(interfaceStylePreferenceKey, decoded.encode());
+      }
     } catch (e) {
       _log.e('Error loading interface style: $e');
       _interfaceStyle = InterfaceStyleSettings.defaults;

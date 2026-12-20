@@ -342,16 +342,15 @@ class NeoAssetsService {
   static Future<List<NeoAssetsTheme>> fetchThemes() async {
     _catalogIsLive = false;
     if (_cachedThemes != null) return _cachedThemes!;
-    // The embedded pack is always listed first, online or not.
-    final bundled = await _bundledThemes();
 
     final remote = await _fetchRemoteThemes();
     _catalogIsLive = remote != null;
     if (remote != null) {
       _registerNeoAssets(remote);
       final merged = await _mergeWithLocalThemes(
-        [...bundled, ..._withCuratedExternalThemes(remote)
-            .where((t) => !BundledSystemArt.isBundled(t.folder))],
+        _withCuratedExternalThemes(remote)
+            .where((t) => !BundledSystemArt.isBundled(t.folder))
+            .toList(),
       );
       _cachedThemes = merged;
       return merged;
@@ -361,8 +360,9 @@ class NeoAssetsService {
     final cached = await _readCachedManifest();
     _registerNeoAssets(cached);
     final fallback = await _mergeWithLocalThemes(
-      [...bundled, ..._withCuratedExternalThemes(cached)
-          .where((t) => !BundledSystemArt.isBundled(t.folder))],
+      _withCuratedExternalThemes(cached)
+          .where((t) => !BundledSystemArt.isBundled(t.folder))
+          .toList(),
     );
     if (fallback.isNotEmpty) {
       _log.i('Themes: offline fallback served ${fallback.length} theme(s)');
@@ -370,28 +370,6 @@ class NeoAssetsService {
       return fallback;
     }
     return [];
-  }
-
-  /// The pack embedded in the application (RewindBox Glacier).
-  static Future<List<NeoAssetsTheme>> _bundledThemes() async {
-    try {
-      final meta = await BundledSystemArt.metadata();
-      return [
-        NeoAssetsTheme(
-          name: meta['name']?.toString() ?? 'RewindBox Glacier',
-          folder: BundledSystemArt.folder,
-          author: meta['author']?.toString().trim() ?? '',
-          previewUrl: '',
-          previewSource: '',
-          isAi: NeoAssetsTheme._parseAi(meta['ai']),
-          source: 'bundled',
-          previewAsset: BundledSystemArt.previewAsset,
-        ),
-      ];
-    } catch (e) {
-      _log.w('Bundled System Art metadata unavailable: $e');
-      return const [];
-    }
   }
 
   /// Fetches and enriches the remote theme manifest, persisting it to disk for
@@ -535,6 +513,7 @@ class NeoAssetsService {
     final seen = base.map((t) => t.folder).toSet();
     final merged = [...base];
     for (final t in local) {
+      if (BundledSystemArt.isBundled(t.folder)) continue;
       if (seen.add(t.folder)) merged.add(t);
     }
     return merged;

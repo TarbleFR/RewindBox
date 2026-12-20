@@ -136,6 +136,53 @@ void main() {
       expect(migrated.accent, AccentColor.violet);
       expect(migrated.showSystemBubbles, isFalse);
       expect(migrated.showSystemTitles, isFalse);
+
+      // Retired RewindBox Glacier preferences migrate cleanly back to the
+      // default NeoStation look while keeping unrelated personal toggles.
+      final migratedGlacier = InterfaceStyleSettings.fromJson({
+        'v': 3,
+        'style': 'glacier',
+        'tabBarStyle': 'floating',
+        'tabIndicator': 'glacier',
+        'tabLabels': 'selectedOnly',
+        'blur': 0.25,
+        'showClock': false,
+        'accent': 'cyan',
+        'showSystemBubbles': false,
+        'showSystemTitles': false,
+        'density': 'comfortable',
+      });
+      expect(migratedGlacier.style, InterfaceStyle.neoStation);
+      expect(migratedGlacier.tabBarStyle, TabBarStyle.classic);
+      expect(migratedGlacier.tabIndicator, TabIndicatorStyle.solid);
+      expect(migratedGlacier.tabLabels, TabLabelMode.hidden);
+      expect(migratedGlacier.blur, 0.0);
+      expect(migratedGlacier.showTabBumpers, isTrue);
+      expect(migratedGlacier.showClock, isFalse);
+      expect(migratedGlacier.accent, AccentColor.cyan);
+      expect(migratedGlacier.showSystemBubbles, isFalse);
+      expect(migratedGlacier.showSystemTitles, isFalse);
+      expect(migratedGlacier.density, InterfaceDensity.comfortable);
+
+      // Another style that only selected the retired Glacier indicator keeps
+      // its style and falls back to the solid NeoStation indicator.
+      final migratedIndicatorOnly = InterfaceStyleSettings.fromJson({
+        'v': 3,
+        'style': 'liquidGlass',
+        'tabBarStyle': 'floating',
+        'tabIndicator': 'glacier',
+      });
+      expect(migratedIndicatorOnly.style, InterfaceStyle.liquidGlass);
+      expect(migratedIndicatorOnly.tabBarStyle, TabBarStyle.floating);
+      expect(migratedIndicatorOnly.tabIndicator, TabIndicatorStyle.solid);
+      expect(
+        InterfaceStyleSettings.selectableStyles,
+        isNot(contains(InterfaceStyle.glacier)),
+      );
+      expect(
+        InterfaceStyleSettings.selectableTabIndicators,
+        isNot(contains(TabIndicatorStyle.glacier)),
+      );
     },
   );
 

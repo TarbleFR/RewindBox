@@ -65,21 +65,24 @@ class NeoAssetsProvider extends ChangeNotifier {
 
   /// Initializes the theme cache directory and loads the active theme from the database.
   ///
-  /// The System Art pack embedded in the app (RewindBox Glacier) is
-  /// installed or confirmed here, without network. When it is the active
-  /// pack, the selection is published only once its files are in place, so
-  /// no card resolves its art against a missing folder; otherwise it is
-  /// installed in the background, ready for the picker and offline use.
+  /// Any installation still pointing at the retired bundled pack
+  /// (`rewindbox-glacier`) is migrated back to the basic NeoStation mode
+  /// (`""`) so updates never leave users on a removed theme. The embedded
+  /// assets remain extracted quietly in the background only as a per-system
+  /// fallback when a third-party downloaded pack omits a console.
   Future<void> init() async {
     if (_initialized) return;
     _initialized = true;
     await NeoAssetsService.ensureCacheDirInitialized();
-    final saved = await ConfigRepository.getActiveTheme();
+    var saved = await ConfigRepository.getActiveTheme();
     if (BundledSystemArt.isBundled(saved)) {
-      await _ensureBundledPack();
-    } else {
-      unawaited(_ensureBundledPack());
+      _log.i(
+        'Retired bundled System Art "$saved" migrated back to basic mode.',
+      );
+      saved = '';
+      await ConfigRepository.updateActiveTheme('');
     }
+    unawaited(_ensureBundledPack());
     _activeThemeFolder = saved;
     notifyListeners();
     await loadThemes();
@@ -164,10 +167,8 @@ class NeoAssetsProvider extends ChangeNotifier {
     String themeFolder,
     List<String> systemFolderNames,
   ) async {
-    // The embedded pack never touches the network: it is installed from the
-    // application, and the previous selection stays if that fails.
     if (BundledSystemArt.isBundled(themeFolder)) {
-      await applyBundledTheme();
+      await clearTheme();
       return;
     }
     try {

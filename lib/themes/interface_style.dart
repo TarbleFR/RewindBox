@@ -88,6 +88,22 @@ class InterfaceStyleSettings {
   static const int schemaVersion = 3;
   static const InterfaceStyleSettings defaults = InterfaceStyleSettings();
 
+  /// Styles offered in Settings › Themes › User interface.
+  static const List<InterfaceStyle> selectableStyles = [
+    InterfaceStyle.liquidGlass,
+    InterfaceStyle.classic,
+    InterfaceStyle.minimal,
+    InterfaceStyle.neoStation,
+  ];
+
+  /// Tab selection indicators offered in Settings › Themes › User interface.
+  static const List<TabIndicatorStyle> selectableTabIndicators = [
+    TabIndicatorStyle.lens,
+    TabIndicatorStyle.pill,
+    TabIndicatorStyle.underline,
+    TabIndicatorStyle.solid,
+  ];
+
   final InterfaceStyle style;
   final TabBarStyle tabBarStyle;
   final TabIndicatorStyle tabIndicator;
@@ -359,42 +375,48 @@ class InterfaceStyleSettings {
       d.tabIndicator,
     );
     final parsedBumpers = flag('showTabBumpers', d.showTabBumpers);
-    // Migrate untouched pre-v3 default Liquid Glass HUD preferences to the
-    // restored classic RewindBox HUD while preserving every user toggle
-    // (clock, batteries, accent, labels, density, bubbles, side panel…).
+    // Migrate untouched pre-v3 default Liquid Glass HUD preferences and
+    // retired RewindBox Glacier preferences to the standard NeoStation look
+    // while preserving every personal toggle (clock, batteries, accent,
+    // density, bubbles, titles, side panel…).
     final migrateLegacyDefaultHud =
         version < schemaVersion &&
         parsedStyle == InterfaceStyle.liquidGlass &&
         parsedTabBarStyle == TabBarStyle.floating &&
         parsedTabIndicator == TabIndicatorStyle.lens &&
         !parsedBumpers;
+    final migrateRetiredGlacier = parsedStyle == InterfaceStyle.glacier;
+    final resetHudToDefaults =
+        migrateLegacyDefaultHud || migrateRetiredGlacier;
+    final effectiveTabIndicator =
+        (resetHudToDefaults || parsedTabIndicator == TabIndicatorStyle.glacier)
+        ? d.tabIndicator
+        : parsedTabIndicator;
     return InterfaceStyleSettings(
-      style: migrateLegacyDefaultHud ? d.style : parsedStyle,
-      tabBarStyle: migrateLegacyDefaultHud ? d.tabBarStyle : parsedTabBarStyle,
-      tabIndicator: migrateLegacyDefaultHud
-          ? d.tabIndicator
-          : parsedTabIndicator,
+      style: resetHudToDefaults ? d.style : parsedStyle,
+      tabBarStyle: resetHudToDefaults ? d.tabBarStyle : parsedTabBarStyle,
+      tabIndicator: effectiveTabIndicator,
       tabIconSize: pick('tabIconSize', TabIconSize.values, d.tabIconSize),
-      tabLabels: pick('tabLabels', TabLabelMode.values, d.tabLabels),
+      tabLabels: migrateRetiredGlacier
+          ? d.tabLabels
+          : pick('tabLabels', TabLabelMode.values, d.tabLabels),
       tabEffectIntensity: fraction('tabEffectIntensity', d.tabEffectIntensity),
-      glassIntensity: migrateLegacyDefaultHud
+      glassIntensity: resetHudToDefaults
           ? d.glassIntensity
           : fraction('glassIntensity', d.glassIntensity),
-      transparency: migrateLegacyDefaultHud
+      transparency: resetHudToDefaults
           ? d.transparency
           : fraction('transparency', d.transparency),
-      blur: migrateLegacyDefaultHud ? d.blur : fraction('blur', d.blur),
+      blur: resetHudToDefaults ? d.blur : fraction('blur', d.blur),
       tint: pick('tint', GlassTint.values, d.tint),
-      contrast: migrateLegacyDefaultHud
+      contrast: resetHudToDefaults
           ? d.contrast
           : fraction('contrast', d.contrast),
       cornerRadius: fraction('cornerRadius', d.cornerRadius),
       density: pick('density', InterfaceDensity.values, d.density),
-      depth: migrateLegacyDefaultHud ? d.depth : fraction('depth', d.depth),
+      depth: resetHudToDefaults ? d.depth : fraction('depth', d.depth),
       motion: pick('motion', MotionLevel.values, d.motion),
-      showTabBumpers: migrateLegacyDefaultHud
-          ? d.showTabBumpers
-          : parsedBumpers,
+      showTabBumpers: resetHudToDefaults ? d.showTabBumpers : parsedBumpers,
       showClock: flag('showClock', d.showClock),
       showNotifications: flag('showNotifications', d.showNotifications),
       showDeviceBattery: flag('showDeviceBattery', d.showDeviceBattery),
