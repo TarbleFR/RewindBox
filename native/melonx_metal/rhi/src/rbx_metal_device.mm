@@ -1103,6 +1103,7 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         ctx->sharedRenderPsos.clear();
         ctx->shaders.clear();
         ctx->compiledShaderCache.clear();
+        ctx->stageDiskCache.reset();
         ctx->archives.clear();
         ctx->samplers.clear();
         ctx->textures.clear();

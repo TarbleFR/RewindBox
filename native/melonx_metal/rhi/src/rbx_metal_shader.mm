@@ -6,12 +6,529 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <chrono>
 #include <cstring>
 #include <exception>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <thread>
+#include <unistd.h>
+
+namespace rbx_metal {
+
+StageDiskCache::~StageDiskCache() {
+    if (readFd >= 0) {
+        ::close(readFd);
+        readFd = -1;
+    }
+}
+
+} // namespace rbx_metal
 
 namespace {
+
+constexpr uint64_t kStageCacheMagic        = 0x3143534D58425255ull; // "URBXMSC1"
+constexpr uint32_t kStageCacheVersion      = 1u;
+constexpr uint32_t kStageBlobMagic         = 0x3142534Du;           // "MSB1"
+constexpr size_t   kMaxStageCacheEntries   = 32768u;
+constexpr size_t   kMaxStagePendingBytes   = 6u * 1024u * 1024u;
+constexpr uint64_t kMaxStageDataFileBytes  = 96ull * 1024ull * 1024ull;
+
+struct StageDiskIndexHeader {
+    uint64_t magic;
+    uint32_t version;
+    uint32_t count;
+    uint64_t envHash;
+    uint64_t dataFileSize;
+};
+
+struct StageBlobPayload {
+    std::string mslSource;
+    std::string entryName;
+    std::vector<rbx_metal_shader_binding_t> bindings;
+    uint32_t setArgBufSlot[8]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
+    uint32_t setBufferSizesArgId[4]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
+    uint8_t extraSetKind[4]{ 0u, 0u, 0u, 0u };
+    uint32_t extraSetSamplerOffset[4]{ 0u, 0u, 0u, 0u };
+    std::vector<rbx_metal::ArgSlotDefault> setDefaults[4];
+    std::vector<rbx_metal::ArgDescriptorItem> setArgDescs[4];
+    uint32_t firstVbSlot = 0u;
+    uint32_t tgSizeX = 1u;
+    uint32_t tgSizeY = 1u;
+    uint32_t tgSizeZ = 1u;
+    uint8_t needsBufferSizes = 0u;
+    uint8_t hasDualSourceOutput = 0u;
+    uint64_t mslHash = 0ull;
+};
+
+uint32_t ComputeBlobChecksum32(const uint8_t *data, size_t len) {
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < len; ++i) {
+        h ^= data[i];
+        h *= 16777619u;
+    }
+    return h;
+}
+
+uint64_t ComputeStageCacheEnvHash(id<MTLDevice> mtlDev) {
+    uint64_t h = 0x5354474356313031ull;
+    NSString *devName = mtlDev ? [mtlDev name] : nil;
+    if (devName) {
+        const char *u = [devName UTF8String];
+        if (u) {
+            for (size_t i = 0; u[i] != '\0'; ++i) {
+                h ^= static_cast<uint8_t>(u[i]);
+                h *= 1099511628211ull;
+            }
+        }
+    }
+    const char *tag =
+#if TARGET_OS_OSX
+        "macos_msl32_spvc_6c09849fe88c_v1";
+#else
+        "ios_msl32_spvc_6c09849fe88c_v1";
+#endif
+    for (size_t i = 0; tag[i] != '\0'; ++i) {
+        h ^= static_cast<uint8_t>(tag[i]);
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+bool SerializeStageBlob(const StageBlobPayload &in, std::vector<uint8_t> &out) {
+    out.clear();
+    if (in.mslSource.empty() || in.mslSource.size() > (2u * 1024u * 1024u) ||
+        in.entryName.empty() || in.entryName.size() > 256u ||
+        in.bindings.size() > 512u) {
+        return false;
+    }
+    out.reserve(256u + in.mslSource.size() + in.bindings.size() * sizeof(rbx_metal_shader_binding_t));
+    auto pushPod = [&](const auto &v) {
+        const uint8_t *p = reinterpret_cast<const uint8_t *>(&v);
+        out.insert(out.end(), p, p + sizeof(v));
+    };
+    pushPod(kStageBlobMagic);
+    pushPod(in.firstVbSlot);
+    pushPod(in.tgSizeX);
+    pushPod(in.tgSizeY);
+    pushPod(in.tgSizeZ);
+    pushPod(in.needsBufferSizes);
+    pushPod(in.hasDualSourceOutput);
+    uint16_t pad16 = 0u;
+    pushPod(pad16);
+    pushPod(in.mslHash);
+    for (uint32_t s = 0u; s < 8u; ++s) pushPod(in.setArgBufSlot[s]);
+    for (uint32_t s = 0u; s < 4u; ++s) pushPod(in.setBufferSizesArgId[s]);
+    for (uint32_t s = 0u; s < 4u; ++s) pushPod(in.extraSetKind[s]);
+    for (uint32_t s = 0u; s < 4u; ++s) pushPod(in.extraSetSamplerOffset[s]);
+
+    uint32_t epLen = static_cast<uint32_t>(in.entryName.size());
+    pushPod(epLen);
+    out.insert(out.end(),
+               reinterpret_cast<const uint8_t *>(in.entryName.data()),
+               reinterpret_cast<const uint8_t *>(in.entryName.data()) + epLen);
+
+    uint32_t mslLen = static_cast<uint32_t>(in.mslSource.size());
+    pushPod(mslLen);
+    out.insert(out.end(),
+               reinterpret_cast<const uint8_t *>(in.mslSource.data()),
+               reinterpret_cast<const uint8_t *>(in.mslSource.data()) + mslLen);
+
+    uint32_t bindCount = static_cast<uint32_t>(in.bindings.size());
+    pushPod(bindCount);
+    if (bindCount > 0u) {
+        const uint8_t *bp = reinterpret_cast<const uint8_t *>(in.bindings.data());
+        out.insert(out.end(), bp, bp + bindCount * sizeof(rbx_metal_shader_binding_t));
+    }
+
+    for (uint32_t s = 0u; s < 4u; ++s) {
+        uint32_t dCount = static_cast<uint32_t>(in.setDefaults[s].size());
+        if (dCount > 4096u) return false;
+        pushPod(dCount);
+        for (const auto &d : in.setDefaults[s]) {
+            pushPod(d.argId);
+            pushPod(d.kind);
+            pushPod(d.texType);
+            pushPod(d.isWritable);
+            uint8_t z = 0u;
+            pushPod(z);
+        }
+        uint32_t aCount = static_cast<uint32_t>(in.setArgDescs[s].size());
+        if (aCount > 4096u) return false;
+        pushPod(aCount);
+        for (const auto &a : in.setArgDescs[s]) {
+            pushPod(a.baseId);
+            pushPod(a.count);
+            pushPod(a.kind);
+            pushPod(a.texType);
+            pushPod(a.isWritable);
+            uint8_t z = 0u;
+            pushPod(z);
+        }
+    }
+    return true;
+}
+
+bool DeserializeStageBlob(const uint8_t *buf, size_t len, StageBlobPayload &out) {
+    size_t pos = 0u;
+    auto readPod = [&](auto &v) -> bool {
+        if (pos + sizeof(v) > len) return false;
+        std::memcpy(&v, buf + pos, sizeof(v));
+        pos += sizeof(v);
+        return true;
+    };
+    uint32_t magic = 0u;
+    uint16_t pad16 = 0u;
+    if (!readPod(magic) || magic != kStageBlobMagic) return false;
+    if (!readPod(out.firstVbSlot) || !readPod(out.tgSizeX) || !readPod(out.tgSizeY) || !readPod(out.tgSizeZ) ||
+        !readPod(out.needsBufferSizes) || !readPod(out.hasDualSourceOutput) || !readPod(pad16) ||
+        !readPod(out.mslHash)) {
+        return false;
+    }
+    for (uint32_t s = 0u; s < 8u; ++s) { if (!readPod(out.setArgBufSlot[s])) return false; }
+    for (uint32_t s = 0u; s < 4u; ++s) { if (!readPod(out.setBufferSizesArgId[s])) return false; }
+    for (uint32_t s = 0u; s < 4u; ++s) { if (!readPod(out.extraSetKind[s])) return false; }
+    for (uint32_t s = 0u; s < 4u; ++s) { if (!readPod(out.extraSetSamplerOffset[s])) return false; }
+
+    uint32_t epLen = 0u;
+    if (!readPod(epLen) || epLen == 0u || epLen > 256u || pos + epLen > len) return false;
+    out.entryName.assign(reinterpret_cast<const char *>(buf + pos), epLen);
+    pos += epLen;
+
+    uint32_t mslLen = 0u;
+    if (!readPod(mslLen) || mslLen == 0u || mslLen > (2u * 1024u * 1024u) || pos + mslLen > len) return false;
+    out.mslSource.assign(reinterpret_cast<const char *>(buf + pos), mslLen);
+    pos += mslLen;
+
+    uint32_t bindCount = 0u;
+    if (!readPod(bindCount) || bindCount > 512u ||
+        pos + static_cast<size_t>(bindCount) * sizeof(rbx_metal_shader_binding_t) > len) {
+        return false;
+    }
+    out.bindings.resize(bindCount);
+    if (bindCount > 0u) {
+        std::memcpy(out.bindings.data(), buf + pos, static_cast<size_t>(bindCount) * sizeof(rbx_metal_shader_binding_t));
+        pos += static_cast<size_t>(bindCount) * sizeof(rbx_metal_shader_binding_t);
+    }
+
+    for (uint32_t s = 0u; s < 4u; ++s) {
+        uint32_t dCount = 0u;
+        if (!readPod(dCount) || dCount > 4096u) return false;
+        out.setDefaults[s].resize(dCount);
+        for (uint32_t i = 0u; i < dCount; ++i) {
+            uint8_t z = 0u;
+            if (!readPod(out.setDefaults[s][i].argId) ||
+                !readPod(out.setDefaults[s][i].kind) ||
+                !readPod(out.setDefaults[s][i].texType) ||
+                !readPod(out.setDefaults[s][i].isWritable) ||
+                !readPod(z)) {
+                return false;
+            }
+        }
+        uint32_t aCount = 0u;
+        if (!readPod(aCount) || aCount > 4096u) return false;
+        out.setArgDescs[s].resize(aCount);
+        for (uint32_t i = 0u; i < aCount; ++i) {
+            uint8_t z = 0u;
+            if (!readPod(out.setArgDescs[s][i].baseId) ||
+                !readPod(out.setArgDescs[s][i].count) ||
+                !readPod(out.setArgDescs[s][i].kind) ||
+                !readPod(out.setArgDescs[s][i].texType) ||
+                !readPod(out.setArgDescs[s][i].isWritable) ||
+                !readPod(z)) {
+                return false;
+            }
+        }
+    }
+    return pos == len;
+}
+
+std::shared_ptr<rbx_metal::StageDiskCache> OpenStageDiskCache(
+    NSString *baseArchivePath,
+    id<MTLDevice> mtlDev,
+    bool forceReset) {
+    if (!baseArchivePath || baseArchivePath.length == 0 || !mtlDev) {
+        return nullptr;
+    }
+    NSString *dataPathNs = [baseArchivePath stringByAppendingString:@".stages"];
+    NSString *indexPathNs = [baseArchivePath stringByAppendingString:@".sidx"];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *dirPath = [dataPathNs stringByDeletingLastPathComponent];
+    if (dirPath.length > 0 && ![fm fileExistsAtPath:dirPath]) {
+        [fm createDirectoryAtPath:dirPath withIntermediateDirectories:YES attributes:nil error:nil];
+    }
+
+    auto cache = std::make_shared<rbx_metal::StageDiskCache>();
+    cache->dataPath = std::string([dataPathNs UTF8String]);
+    cache->indexPath = std::string([indexPathNs UTF8String]);
+    cache->envHash = ComputeStageCacheEnvHash(mtlDev);
+
+    if (forceReset) {
+        [fm removeItemAtPath:dataPathNs error:nil];
+        [fm removeItemAtPath:indexPathNs error:nil];
+    }
+
+    bool validExisting = false;
+    uint64_t existingFileSize = 0ull;
+    struct stat st{};
+    if (!forceReset && ::stat(cache->dataPath.c_str(), &st) == 0 && st.st_size > 0 &&
+        static_cast<uint64_t>(st.st_size) <= kMaxStageDataFileBytes) {
+        existingFileSize = static_cast<uint64_t>(st.st_size);
+        NSData *idxData = [NSData dataWithContentsOfFile:indexPathNs];
+        if (idxData && idxData.length >= sizeof(StageDiskIndexHeader)) {
+            StageDiskIndexHeader hdr{};
+            std::memcpy(&hdr, idxData.bytes, sizeof(hdr));
+            if (hdr.magic == kStageCacheMagic &&
+                hdr.version == kStageCacheVersion &&
+                hdr.envHash == cache->envHash &&
+                hdr.dataFileSize <= existingFileSize) {
+                size_t maxEntries = (idxData.length - sizeof(StageDiskIndexHeader)) / sizeof(rbx_metal::StageDiskIndexEntry);
+                size_t count = std::min({static_cast<size_t>(hdr.count), maxEntries, kMaxStageCacheEntries});
+                const uint8_t *raw = static_cast<const uint8_t *>(idxData.bytes) + sizeof(StageDiskIndexHeader);
+                cache->index.reserve(count);
+                for (size_t i = 0; i < count; ++i) {
+                    rbx_metal::StageDiskIndexEntry e{};
+                    std::memcpy(&e, raw + i * sizeof(e), sizeof(e));
+                    if (e.blobLength > 0u && e.blobLength <= (2u * 1024u * 1024u) &&
+                        e.fileOffset <= existingFileSize &&
+                        static_cast<uint64_t>(e.blobLength) <= (existingFileSize - e.fileOffset)) {
+                        cache->index[e.spirvHashHi].push_back(e);
+                    }
+                }
+                cache->fileEndOffset = existingFileSize;
+                validExisting = true;
+            }
+        }
+    }
+
+    if (!validExisting) {
+        [fm removeItemAtPath:dataPathNs error:nil];
+        [fm removeItemAtPath:indexPathNs error:nil];
+        cache->index.clear();
+        cache->fileEndOffset = 0ull;
+    }
+
+    int fd = ::open(cache->dataPath.c_str(), O_RDWR | O_CREAT, 0644);
+    if (fd < 0) {
+        return nullptr;
+    }
+#ifdef F_NOCACHE
+    ::fcntl(fd, F_NOCACHE, 1);
+#endif
+    cache->readFd = fd;
+    size_t loadedCount = 0u;
+    for (const auto &kv : cache->index) loadedCount += kv.second.size();
+    NSLog(@"[RewindBoxMetalRHI] Stage AOT SSD cache open (entries=%zu bytes=%llu reset=%u)",
+          loadedCount,
+          static_cast<unsigned long long>(cache->fileEndOffset),
+          validExisting ? 0u : 1u);
+    return cache;
+}
+
+bool TryReadStageDiskCache(
+    const std::shared_ptr<rbx_metal::StageDiskCache> &cache,
+    uint64_t hashHi,
+    uint64_t hashLo,
+    uint32_t spirvSize,
+    uint32_t compileFlags,
+    StageBlobPayload &outPayload) {
+    if (!cache) return false;
+    rbx_metal::StageDiskIndexEntry found{};
+    int fd = -1;
+    bool haveDiskEntry = false;
+    {
+        std::lock_guard<std::mutex> lk(cache->mutex);
+        // Check pending in-memory writes first (not yet flushed to SSD).
+        for (const auto &pw : cache->pendingWrites) {
+            if (pw.meta.spirvHashHi == hashHi &&
+                pw.meta.spirvHashLo == hashLo &&
+                pw.meta.spirvSize == spirvSize &&
+                pw.meta.compileFlags == compileFlags) {
+                return DeserializeStageBlob(pw.blob.data(), pw.blob.size(), outPayload);
+            }
+        }
+        auto it = cache->index.find(hashHi);
+        if (it != cache->index.end()) {
+            for (const auto &e : it->second) {
+                if (e.spirvHashHi == hashHi &&
+                    e.spirvHashLo == hashLo &&
+                    e.spirvSize == spirvSize &&
+                    e.compileFlags == compileFlags &&
+                    e.blobLength > 0u) {
+                    found = e;
+                    fd = cache->readFd;
+                    haveDiskEntry = (fd >= 0);
+                    break;
+                }
+            }
+        }
+    }
+    if (!haveDiskEntry || fd < 0) return false;
+
+    std::vector<uint8_t> raw(found.blobLength);
+    size_t got = 0u;
+    while (got < found.blobLength) {
+        ssize_t n = ::pread(fd, raw.data() + got, found.blobLength - got, static_cast<off_t>(found.fileOffset + got));
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        got += static_cast<size_t>(n);
+    }
+    if (ComputeBlobChecksum32(raw.data(), raw.size()) != found.blobChecksum) {
+        return false;
+    }
+    return DeserializeStageBlob(raw.data(), raw.size(), outPayload);
+}
+
+void QueueStageDiskCacheWrite(
+    const std::shared_ptr<rbx_metal::StageDiskCache> &cache,
+    uint64_t hashHi,
+    uint64_t hashLo,
+    uint32_t spirvSize,
+    uint32_t compileFlags,
+    const StageBlobPayload &payload) {
+    if (!cache) return;
+    std::vector<uint8_t> blob;
+    if (!SerializeStageBlob(payload, blob) || blob.empty()) return;
+    uint32_t csum = ComputeBlobChecksum32(blob.data(), blob.size());
+
+    std::lock_guard<std::mutex> lk(cache->mutex);
+    if (cache->fileEndOffset + cache->pendingBytes + blob.size() > kMaxStageDataFileBytes) {
+        return;
+    }
+    if (cache->pendingBytes + blob.size() > kMaxStagePendingBytes) {
+        return;
+    }
+    size_t totalIndexed = 0u;
+    for (const auto &kv : cache->index) totalIndexed += kv.second.size();
+    if (totalIndexed + cache->pendingWrites.size() >= kMaxStageCacheEntries) {
+        return;
+    }
+    auto it = cache->index.find(hashHi);
+    if (it != cache->index.end()) {
+        for (const auto &e : it->second) {
+            if (e.spirvHashHi == hashHi && e.spirvHashLo == hashLo &&
+                e.spirvSize == spirvSize && e.compileFlags == compileFlags) {
+                return;
+            }
+        }
+    }
+    for (const auto &pw : cache->pendingWrites) {
+        if (pw.meta.spirvHashHi == hashHi && pw.meta.spirvHashLo == hashLo &&
+            pw.meta.spirvSize == spirvSize && pw.meta.compileFlags == compileFlags) {
+            return;
+        }
+    }
+    rbx_metal::PendingStageDiskRecord rec;
+    rec.meta.spirvHashHi = hashHi;
+    rec.meta.spirvHashLo = hashLo;
+    rec.meta.spirvSize = spirvSize;
+    rec.meta.compileFlags = compileFlags;
+    rec.meta.fileOffset = 0ull;
+    rec.meta.blobLength = static_cast<uint32_t>(blob.size());
+    rec.meta.blobChecksum = csum;
+    cache->pendingBytes += blob.size();
+    rec.blob = std::move(blob);
+    cache->pendingWrites.push_back(std::move(rec));
+    cache->pendingCount.store(static_cast<uint32_t>(cache->pendingWrites.size()), std::memory_order_release);
+}
+
+void FlushStageDiskCache(const std::shared_ptr<rbx_metal::StageDiskCache> &cache) {
+    if (!cache) return;
+    std::lock_guard<std::mutex> flushLk(cache->flushMutex);
+    std::vector<rbx_metal::PendingStageDiskRecord> batch;
+    int fd = -1;
+    uint64_t writeOffset = 0ull;
+    std::string indexPath;
+    uint64_t envHash = 0ull;
+    {
+        std::lock_guard<std::mutex> lk(cache->mutex);
+        if (cache->pendingWrites.empty() || cache->readFd < 0) return;
+        batch.swap(cache->pendingWrites);
+        cache->pendingBytes = 0u;
+        cache->pendingCount.store(0u, std::memory_order_release);
+        fd = cache->readFd;
+        writeOffset = cache->fileEndOffset;
+        indexPath = cache->indexPath;
+        envHash = cache->envHash;
+    }
+
+    std::vector<rbx_metal::StageDiskIndexEntry> committed;
+    committed.reserve(batch.size());
+    for (auto &rec : batch) {
+        if (writeOffset + rec.blob.size() > kMaxStageDataFileBytes) break;
+        size_t written = 0u;
+        bool ok = true;
+        while (written < rec.blob.size()) {
+            ssize_t n = ::pwrite(fd, rec.blob.data() + written, rec.blob.size() - written,
+                                 static_cast<off_t>(writeOffset + written));
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) {
+                ok = false;
+                break;
+            }
+            written += static_cast<size_t>(n);
+        }
+        if (!ok) break;
+        rec.meta.fileOffset = writeOffset;
+        writeOffset += rec.blob.size();
+        committed.push_back(rec.meta);
+    }
+    if (committed.empty()) return;
+    (void)::fsync(fd);
+
+    std::vector<rbx_metal::StageDiskIndexEntry> allEntries;
+    {
+        std::lock_guard<std::mutex> lk(cache->mutex);
+        cache->fileEndOffset = std::max(cache->fileEndOffset, writeOffset);
+        for (const auto &e : committed) {
+            cache->index[e.spirvHashHi].push_back(e);
+        }
+        size_t total = 0u;
+        for (const auto &kv : cache->index) total += kv.second.size();
+        allEntries.reserve(total);
+        for (const auto &kv : cache->index) {
+            for (const auto &e : kv.second) allEntries.push_back(e);
+        }
+        writeOffset = cache->fileEndOffset;
+    }
+
+    @autoreleasepool {
+        NSString *idxNs = [NSString stringWithUTF8String:indexPath.c_str()];
+        if (!idxNs || allEntries.empty()) return;
+        NSFileManager *fm = [NSFileManager defaultManager];
+        StageDiskIndexHeader hdr{};
+        hdr.magic = kStageCacheMagic;
+        hdr.version = kStageCacheVersion;
+        hdr.count = static_cast<uint32_t>(allEntries.size());
+        hdr.envHash = envHash;
+        hdr.dataFileSize = writeOffset;
+        NSMutableData *buf = [NSMutableData dataWithCapacity:sizeof(hdr) + allEntries.size() * sizeof(rbx_metal::StageDiskIndexEntry)];
+        [buf appendBytes:&hdr length:sizeof(hdr)];
+        [buf appendBytes:allEntries.data() length:allEntries.size() * sizeof(rbx_metal::StageDiskIndexEntry)];
+        NSString *tmpPath = [idxNs stringByAppendingString:@".tmp"];
+        if (![buf writeToFile:tmpPath atomically:NO]) {
+            [fm removeItemAtPath:tmpPath error:nil];
+            return;
+        }
+        NSURL *tmpUrl = [NSURL fileURLWithPath:tmpPath isDirectory:NO];
+        NSURL *dstUrl = [NSURL fileURLWithPath:idxNs isDirectory:NO];
+        NSError *repErr = nil;
+        if (![fm replaceItemAtURL:dstUrl
+                    withItemAtURL:tmpUrl
+                   backupItemName:nil
+                          options:NSFileManagerItemReplacementUsingNewMetadataOnly
+                 resultingItemURL:nil
+                            error:&repErr]) {
+            [fm removeItemAtPath:idxNs error:nil];
+            if (![fm moveItemAtURL:tmpUrl toURL:dstUrl error:nil]) {
+                [fm removeItemAtPath:tmpPath error:nil];
+            }
+        }
+        NSLog(@"[RewindBoxMetalRHI] Stage AOT SSD cache flushed (added=%zu total=%zu bytes=%llu)",
+              committed.size(), allEntries.size(), static_cast<unsigned long long>(writeOffset));
+    }
+}
 
 struct ActiveCompileGuard {
     std::shared_ptr<rbx_metal::AsyncDeviceState> state;
@@ -1172,7 +1689,13 @@ rbx_metal_status_t rbx_metal_archive_open(
                     }
                 }
 
+                std::shared_ptr<rbx_metal::StageDiskCache> stageCache =
+                    OpenStageDiskCache(basePathStr, mtlDev, envMismatch);
+
                 std::lock_guard<std::mutex> lock(ctx->mutex);
+                if (stageCache) {
+                    ctx->stageDiskCache = std::move(stageCache);
+                }
                 size_t loadedShards = readArchives4.size();
                 size_t loadedKeys = archivedPsoHashes.size();
                 rbx_metal::ArchiveRecord rec;
@@ -1263,7 +1786,13 @@ rbx_metal_status_t rbx_metal_archive_open(
         // probing it concurrently from RenderThread triggers libCoreFSCache lock contention.
         // In-session PSOs are already deduplicated in O(1) via ctx->sharedRenderPsos.
 
+        std::shared_ptr<rbx_metal::StageDiskCache> stageCacheM3 =
+            OpenStageDiskCache(basePathStr, mtlDev, false);
+
         std::lock_guard<std::mutex> lock(ctx->mutex);
+        if (stageCacheM3) {
+            ctx->stageDiskCache = std::move(stageCacheM3);
+        }
         size_t loadedShards = readArchives.size();
         rbx_metal::ArchiveRecord rec;
         rec.archive = writeArchive;
@@ -1308,9 +1837,11 @@ rbx_metal_status_t rbx_metal_archive_serialize(
         bool useMetal4Archive = false;
         uint32_t lastSerializedCount = 0u;
         uint32_t shardIdx = 1u;
+        std::shared_ptr<rbx_metal::StageDiskCache> stageDiskCache;
         {
             std::lock_guard<std::mutex> lock(ctx->mutex);
             mtlDev = ctx->device;
+            stageDiskCache = ctx->stageDiskCache;
             auto it = ctx->archives.find(archive);
             if (it == ctx->archives.end()) return RBX_METAL_ERR_INVALID_ARG;
             mtlArchive = it->second.writeArchive ? it->second.writeArchive : it->second.archive;
@@ -1564,6 +2095,10 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                     }
                 }
 
+                if (stageDiskCache) {
+                    FlushStageDiskCache(stageDiskCache);
+                }
+
                 NSLog(@"[RewindBoxMetalRHI] Archive serialize (metal4=1 slots=%zu dirty=%zu harvested=%u ok=%u fail=%u shards=%u keys=%zu err=%@)",
                       slots.size(), batches.size(), totalHarvested, okSlots, failSlots, totalShards, totalKeys,
                       lastFailErr ? lastFailErr.localizedDescription : @"none");
@@ -1581,6 +2116,7 @@ rbx_metal_status_t rbx_metal_archive_serialize(
         bool sameAsBase = (!basePath.empty() && reqPath == basePath);
         uint32_t newEntries = archivedCount ? archivedCount->load(std::memory_order_acquire) : 0u;
         if (sameAsBase && !writeArchiveTargetsPrimary && newEntries == 0u) {
+            if (stageDiskCache) FlushStageDiskCache(stageDiskCache);
             return RBX_METAL_OK;
         }
 
@@ -1592,6 +2128,7 @@ rbx_metal_status_t rbx_metal_archive_serialize(
         }
         NSFileManager *fm = [NSFileManager defaultManager];
         if (sameAsBase && hasWrittenPrimary && lastSerializedCount == newEntries && [fm fileExistsAtPath:dstPath]) {
+            if (stageDiskCache) FlushStageDiskCache(stageDiskCache);
             return RBX_METAL_OK;
         }
         NSString *dirPath = [dstPath stringByDeletingLastPathComponent];
@@ -1667,6 +2204,9 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                 it->second.lastSerializedCount = newEntries;
             }
         }
+        if (stageDiskCache) {
+            FlushStageDiskCache(stageDiskCache);
+        }
         NSLog(@"[RewindBoxMetalRHI] Archive serialize (metal4=0 ok=1 entries=%u err=none)", newEntries);
         return RBX_METAL_OK;
     }
@@ -1723,9 +2263,11 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
         cacheHash = HashBytesFnv1a(cacheKey.data(), cacheKey.size());
         cacheHashLo = HashBytesAlt64(cacheKey.data(), cacheKey.size());
     }
+    std::shared_ptr<rbx_metal::StageDiskCache> stageDiskCache;
     {
         std::lock_guard<std::mutex> lock(ctx->mutex);
         mtlDev = ctx->device;
+        stageDiskCache = ctx->stageDiskCache;
         auto cit = ctx->compiledShaderCache.find(cacheHash);
         if (cit != ctx->compiledShaderCache.end()) {
             for (auto &entry : cit->second) {
@@ -1788,8 +2330,39 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
     uint32_t firstVbSlot = 0u;
     uint32_t tgX = 1u, tgY = 1u, tgZ = 1u;
     uint8_t needsBufSizes = 0u;
+    uint8_t cachedDualSrc = 0u;
+    uint64_t cachedMslHash = 0ull;
+    bool loadedFromStageDiskCache = false;
 
-    try {
+    if (stageDiskCache) {
+        StageBlobPayload cachedStage;
+        if (TryReadStageDiskCache(stageDiskCache, cacheHash, cacheHashLo, desc->spirv_byte_length, compileFlags, cachedStage)) {
+            mslSource = std::move(cachedStage.mslSource);
+            entryName = std::move(cachedStage.entryName);
+            bindings = std::move(cachedStage.bindings);
+            for (uint32_t s = 0u; s < 8u; ++s) setArgBufSlot[s] = cachedStage.setArgBufSlot[s];
+            for (uint32_t s = 0u; s < 4u; ++s) {
+                setBufferSizesArgId[s] = cachedStage.setBufferSizesArgId[s];
+                extraSetKind[s] = cachedStage.extraSetKind[s];
+                extraSetSamplerOffset[s] = cachedStage.extraSetSamplerOffset[s];
+                setDefaults[s] = std::move(cachedStage.setDefaults[s]);
+                setArgDescs[s] = std::move(cachedStage.setArgDescs[s]);
+            }
+            firstVbSlot = cachedStage.firstVbSlot;
+            tgX = cachedStage.tgSizeX;
+            tgY = cachedStage.tgSizeY;
+            tgZ = cachedStage.tgSizeZ;
+            needsBufSizes = cachedStage.needsBufferSizes;
+            cachedDualSrc = cachedStage.hasDualSourceOutput;
+            cachedMslHash = cachedStage.mslHash;
+            loadedFromStageDiskCache = true;
+            ctx->stageCacheHits.fetch_add(1u, std::memory_order_relaxed);
+        } else {
+            ctx->stageCacheMisses.fetch_add(1u, std::memory_order_relaxed);
+        }
+    }
+
+    if (!loadedFromStageDiskCache) try {
         class RbxCompilerMSL final : public SPIRV_CROSS_NAMESPACE::CompilerMSL {
         public:
             using SPIRV_CROSS_NAMESPACE::CompilerMSL::CompilerMSL;
@@ -2549,9 +3122,35 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
             }
         }
         nsSource = nil;
-        uint64_t mslHashVal = HashBytesFnv1a(mslSource.data(), mslSource.size());
-        uint8_t hasDualSrc = (desc->stage == RBX_METAL_STAGE_FRAGMENT &&
-                              mslSource.find("index(1)") != std::string::npos) ? 1u : 0u;
+        uint64_t mslHashVal = loadedFromStageDiskCache
+            ? cachedMslHash
+            : HashBytesFnv1a(mslSource.data(), mslSource.size());
+        uint8_t hasDualSrc = loadedFromStageDiskCache
+            ? cachedDualSrc
+            : ((desc->stage == RBX_METAL_STAGE_FRAGMENT &&
+                mslSource.find("index(1)") != std::string::npos) ? 1u : 0u);
+        if (library && !loadedFromStageDiskCache && stageDiskCache) {
+            StageBlobPayload savePayload;
+            savePayload.mslSource = mslSource;
+            savePayload.entryName = entryName;
+            savePayload.bindings = bindings;
+            for (uint32_t s = 0u; s < 8u; ++s) savePayload.setArgBufSlot[s] = setArgBufSlot[s];
+            for (uint32_t s = 0u; s < 4u; ++s) {
+                savePayload.setBufferSizesArgId[s] = setBufferSizesArgId[s];
+                savePayload.extraSetKind[s] = extraSetKind[s];
+                savePayload.extraSetSamplerOffset[s] = extraSetSamplerOffset[s];
+                savePayload.setDefaults[s] = setDefaults[s];
+                savePayload.setArgDescs[s] = setArgDescs[s];
+            }
+            savePayload.firstVbSlot = firstVbSlot;
+            savePayload.tgSizeX = tgX;
+            savePayload.tgSizeY = tgY;
+            savePayload.tgSizeZ = tgZ;
+            savePayload.needsBufferSizes = needsBufSizes;
+            savePayload.hasDualSourceOutput = hasDualSrc;
+            savePayload.mslHash = mslHashVal;
+            QueueStageDiskCacheWrite(stageDiskCache, cacheHash, cacheHashLo, desc->spirv_byte_length, compileFlags, savePayload);
+        }
         mslSource.clear();
         mslSource.shrink_to_fit();
         if (!library) {

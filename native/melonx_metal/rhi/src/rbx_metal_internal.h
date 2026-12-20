@@ -260,6 +260,38 @@ struct ReadArchive4Entry {
     uint64_t bytes = 0ull;
 };
 
+struct StageDiskIndexEntry {
+    uint64_t spirvHashHi = 0ull;
+    uint64_t spirvHashLo = 0ull;
+    uint32_t spirvSize = 0u;
+    uint32_t compileFlags = 0u;
+    uint64_t fileOffset = 0ull;
+    uint32_t blobLength = 0u;
+    uint32_t blobChecksum = 0u;
+};
+
+struct PendingStageDiskRecord {
+    StageDiskIndexEntry meta{};
+    std::vector<uint8_t> blob;
+};
+
+struct StageDiskCache {
+    std::mutex flushMutex;
+    std::mutex mutex;
+    int readFd = -1;
+    std::string dataPath;
+    std::string indexPath;
+    uint64_t envHash = 0ull;
+    uint64_t fileEndOffset = 0ull;
+    std::unordered_map<uint64_t, std::vector<StageDiskIndexEntry>> index;
+    std::vector<PendingStageDiskRecord> pendingWrites;
+    size_t pendingBytes = 0u;
+    std::atomic<uint32_t> pendingCount{0u};
+    bool dirtyIndex = false;
+
+    ~StageDiskCache();
+};
+
 struct M4BlitRange {
     const void *resource = nullptr;
     uint64_t start = 0ull; // buffer: byte offset; texture: (absLevel << 32) | absSlice
@@ -779,6 +811,7 @@ struct DeviceContext {
     SlotMap<SamplerRecord> samplers;
     SlotMap<ShaderRecord> shaders;
     std::unordered_map<uint64_t, std::vector<CompiledShaderCacheEntry>> compiledShaderCache;
+    std::shared_ptr<StageDiskCache> stageDiskCache;
     SlotMap<ArchiveRecord> archives;
     SlotMap<PipelineRecord> pipelines;
     std::unordered_map<uint64_t, SharedPsoEntry> sharedRenderPsos;
@@ -901,6 +934,8 @@ struct DeviceContext {
     uint32_t trimPasses = 0;
     uint64_t trimReclaimedBytes = 0;
     std::atomic<uint32_t> shadersCompiled{0};
+    std::atomic<uint32_t> stageCacheHits{0};
+    std::atomic<uint32_t> stageCacheMisses{0};
     std::atomic<uint32_t> pipelinesCompiled{0};
     std::atomic<uint32_t> pipelinesShared{0};
     std::atomic<uint32_t> binaryArchiveHits{0};

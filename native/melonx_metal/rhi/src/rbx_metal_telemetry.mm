@@ -85,6 +85,8 @@ int32_t rbx_metal_format_memory_summary(
     uint32_t rArchMiss = 0u;
     uint32_t cArchHit = 0u;
     uint32_t cArchMiss = 0u;
+    uint32_t stgHit = 0u;
+    uint32_t stgMiss = 0u;
     uint32_t mfx = 0u;
     uint32_t mfxLive = 0u;
     uint32_t hz = 60u;
@@ -111,6 +113,8 @@ int32_t rbx_metal_format_memory_summary(
         rArchMiss = ctx->renderArchiveMisses.load(std::memory_order_relaxed);
         cArchHit = ctx->computeArchiveHits.load(std::memory_order_relaxed);
         cArchMiss = ctx->computeArchiveMisses.load(std::memory_order_relaxed);
+        stgHit = ctx->stageCacheHits.load(std::memory_order_relaxed);
+        stgMiss = ctx->stageCacheMisses.load(std::memory_order_relaxed);
         mfx = ctx->supportsMetalFxSpatial ? 1u : 0u;
         mfxLive = (ctx->metalFxScaler != nil && ctx->metalFxOutTex != nil) ? 1u : 0u;
         hz = ctx->cachedDisplayHz > 0u ? ctx->cachedDisplayHz : 60u;
@@ -132,7 +136,7 @@ int32_t rbx_metal_format_memory_summary(
         "textures p=%u/%.1f memoryless=%u (%.1f MiB saved); argBuf=%.1f MiB; "
         "shaders=%u pso=%u (shared=%u archiveHit=%u archiveMiss=%u); draws=%u dropDraw=%u compute=%u present=%u; "
         "trims=%u (%.1f MiB); metal4=%u/%u m4=%llu/%llu m4Fb=%u m4PFb=%u m4SlotW=%llu/%.1f mfx=%u/%u hz=%u; "
-        "tboFb=%u/%.1f defRet=%u defRes=%u rset=%u arch=%u/%u r=%u/%u c=%u/%u",
+        "tboFb=%u/%.1f defRet=%u defRes=%u rset=%u arch=%u/%u r=%u/%u c=%u/%u stg=%u/%u",
         toMiB(s.device_current_allocated_bytes),
         toMiB(s.peak_allocated_bytes),
         s.heaps_count, toMiB(s.heaps_used_bytes), toMiB(s.heaps_bytes),
@@ -155,7 +159,7 @@ int32_t rbx_metal_format_memory_summary(
         static_cast<double>(m4SlotWaitUs) / 1000.0,
         mfx, mfxLive, hz,
         tboFbCount, toMiB(tboFbBytes), defRet, defRes, rsetCnt,
-        archShards, archKeys, rArchHit, rArchMiss, cArchHit, cArchMiss);
+        archShards, archKeys, rArchHit, rArchMiss, cArchHit, cArchMiss, stgHit, stgMiss);
 
     if (written < 0) return -1;
     if (output && capacity > 0) {
