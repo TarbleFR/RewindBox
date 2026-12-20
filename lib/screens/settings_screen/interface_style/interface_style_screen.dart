@@ -320,7 +320,7 @@ class _InterfaceStyleScreenState extends State<InterfaceStyleScreen> {
           ),
           InterfaceStyle.classic => _t(InterfaceStyleLocale.styleClassicHint),
           InterfaceStyle.minimal => _t(InterfaceStyleLocale.styleMinimalHint),
-          InterfaceStyle.neoStation | InterfaceStyle.glacier => _t(
+          InterfaceStyle.neoStation || InterfaceStyle.glacier => _t(
             InterfaceStyleLocale.styleNeoStationHint,
           ),
         },
