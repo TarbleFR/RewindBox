@@ -155,7 +155,8 @@ fragment Nds3DFragOut nds3d_geometry_fragment(Nds3DVOut in [[stage_in]],
     if (outCol.a < 0.001f) {
         discard_fragment();
     }
-    if (u.enableAlphaTest != 0u && outCol.a <= u.alphaTestRef + 1e-4f) {
+    // DS hardware alpha test discards strictly below ALPHA_TEST_REF (shaderOutput.a < alphaTestRef).
+    if (u.enableAlphaTest != 0u && (outCol.a + 1e-3f) < u.alphaTestRef) {
         discard_fragment();
     }
 
@@ -169,10 +170,31 @@ fragment Nds3DFragOut nds3d_geometry_fragment(Nds3DVOut in [[stage_in]],
 
     Nds3DFragOut out;
     out.color = clamp(outCol, 0.0f, 1.0f);
+    // alpha = 1.0 for opaque fragments, 0.0 for translucent fragments so colorAttachments[1]
+    // SrcAlpha/OneMinusSrcAlpha blending preserves underlying opaque polyID (no edge-mark rings on shadows).
     out.polyInfo = float4(float(polyID) / 63.0f,
                           isWireframe ? 1.0f : 0.0f,
                           polyEnableFog ? 1.0f : 0.0f,
-                          (outCol.a > 0.999f) ? 1.0f : 0.5f);
+                          (outCol.a > 0.999f) ? 1.0f : 0.0f);
+    out.depthOut = d;
+    return out;
+}
+
+// Stencil-only shadow volume fragment pass (passes 1..4 of DS POLYGON_MODE_SHADOW):
+// skips texturing and alpha discard so shadow mask polygons (polyID == 0, any alpha)
+// update stencil bit 0x80 with exact DS depth calculation, while color writes are masked off.
+fragment Nds3DFragOut nds3d_shadow_stencil_fragment(Nds3DVOut in [[stage_in]],
+                                                    constant Nds3DFrameUniforms& u [[buffer(0)]]) {
+    float d;
+    if (u.useWBuffer != 0u) {
+        d = clamp((4096.0f * max(in.clipW, 0.0f)) / 16777215.0f, 0.0f, 1.0f);
+    } else {
+        d = clamp((floor(clamp(in.position.z, 0.0f, 1.0f) * 4194303.0f) * 4.0f) / 16777215.0f, 0.0f, 1.0f);
+    }
+
+    Nds3DFragOut out;
+    out.color = float4(0.0f);
+    out.polyInfo = float4(0.0f);
     out.depthOut = d;
     return out;
 }
