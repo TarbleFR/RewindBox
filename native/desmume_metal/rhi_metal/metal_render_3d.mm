@@ -174,9 +174,10 @@ public:
     }
 
     Render3DError VramReconfigureSignal() override {
-        Render3DError err = Render3D::VramReconfigureSignal();
-        ReleaseTextureCache();
-        return err;
+        // Let DeSmuME's TextureCache mark cached entries suspected-invalid so
+        // GetTexture() compares VRAM/palette bytes and sets IsLoadNeeded() only
+        // for textures that actually changed (avoiding full GPU cache rebuilds).
+        return Render3D::VramReconfigureSignal();
     }
 
     Render3DError ApplyRenderingSettings(const GFX3D_State& renderState) override {
@@ -185,6 +186,7 @@ public:
             std::lock_guard<std::mutex> lk(gSettingsMutex);
             s = gSettings;
         }
+        CommonSettings.GFX3D_Texture = true;
         CommonSettings.GFX3D_EdgeMark = s.edgeMarking;
         CommonSettings.GFX3D_Fog = s.fogEnabled;
         CommonSettings.GFX3D_Renderer_TextureSmoothing = s.textureSmoothing;
@@ -195,6 +197,11 @@ public:
     Render3DError BeginRender(const GFX3D& engine) override {
         if (!gRuntime || !gRuntime->Device() || !EnsurePipelines()) {
             return RENDER3DERROR_NOERR;
+        }
+        // Ensure any in-flight 3D GPU submission has completed before we overwrite
+        // shared vertex buffers, clear-image textures, or updated cached textures.
+        if (pendingFinish_) {
+            RenderFinish();
         }
         if (gPressureFlush.exchange(false, std::memory_order_acq_rel)) {
             ReleaseTextureCache();
@@ -430,7 +437,8 @@ public:
             batches_.push_back(b);
         }
 
-        // Periodically evict stale GPU textures so memory stays bounded
+        // Keep DeSmuME's CPU TextureCache bounded and evict stale GPU textures
+        texCache.Evict();
         if ((frameCounter_ & 127u) == 0u && texMap_.size() > 512u) {
             EvictOldTextures();
         }
@@ -935,7 +943,14 @@ private:
 
     id<MTLTexture> ResolveMetalTexture(const POLY& poly) {
         TextureStore* item = texCache.GetTexture(poly.texParam, poly.texPalette);
-        if (!item) return whiteTex_;
+        if (!item) {
+            // TextureCache::GetTexture() is lookup-only and returns NULL on cache miss;
+            // allocate and register the TextureStore (mirroring OGLRender / SoftRasterizer).
+            item = new TextureStore(poly.texParam, poly.texPalette);
+            texCache.Add(item);
+        }
+        item->ResetCacheAge();
+        item->IncreaseCacheUsageCount(1);
 
         const uint32_t w = item->GetWidth();
         const uint32_t h = item->GetHeight();
@@ -957,6 +972,9 @@ private:
 
         id<MTLTexture> mtlTex = nil;
         if (it != texMap_.end() && it->second.texture && it->second.width == w && it->second.height == h) {
+            if (pendingFinish_) {
+                RenderFinish();
+            }
             mtlTex = it->second.texture;
         } else {
             if (it != texMap_.end() && it->second.texture && gRuntime) {
