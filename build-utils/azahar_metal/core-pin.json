@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 50616926248,
-  "job": 156185696431,
+  "run": 50622131932,
+  "job": 156201968864,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17362705758,
-  "name": "AzaharMetalCore-077aaed597adbb4b86c8201ed1e5594f7e6d25dc",
-  "bytes": 8128787,
-  "sha256": "bcf52c6b980b0743bb47e33b4ad238f6a6a6faae1fcf9bba923f09920fbf472e",
-  "expiresAt": "2027-01-03T11:09:07Z",
+  "artifact": 17364826932,
+  "name": "AzaharMetalCore-94828f5e5a15c44e7fedc4a0623432eab719d005",
+  "bytes": 8129742,
+  "sha256": "5f158842a54db9e3dd94464b58ddfc083254f87ed286bbd2ee354b9d30ec5623",
+  "expiresAt": "2027-01-03T12:03:27Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "02e80fdfb16f2e0e01c54093b28f58e0d1d893c330870af7981ed8eed32b89c5",
-      "bytes": 31617464
+      "sha256": "d085d14ecf487642fb2eaaf1676789bc48b90e71b078891d10a37a48f7e29ef3",
+      "bytes": 31617552
     }
   },
   "metallib": {
-    "sha256": "a7818f2b504f61ca983de45d39f6d14d1da952fc783f86ca27eac5eeab0355d8",
-    "bytes": 159706
+    "sha256": "f0a5063644ec99c72f32d7e1a1da2c907b92c22ceed13ac8d6522079b9d14654",
+    "bytes": 159626
   },
-  "packagedFingerprint": "f5e2b66fc3957cd56548da1eff3493f99c44a0f493ce43642b6bd470ae869314",
+  "packagedFingerprint": "e006cbcd6f4caa6cede521ebe4dbafeb803d50c9405139d4cabfe3832760880d",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -40,12 +40,5 @@
     "/usr/lib/libSystem.B.dylib",
     "/System/Library/Frameworks/AVFAudio.framework/AVFAudio",
     "/usr/lib/libobjc.A.dylib"
-  ],
-  "replaces": {
-    "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 50572625157,
-    "artifact": 17343928853,
-    "packagedFingerprint": "52886b44e88371afa99a3f7ddd323e2439a9f4d291e156db2a3e5de90045e968",
-    "reason": "rc46: fix D24S8 probe pre-copy invalidation and RT padded top-screen activation"
-  }
+  ]
 }
