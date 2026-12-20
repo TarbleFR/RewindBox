@@ -259,4 +259,84 @@ FOUNDATION_EXPORT void RBLiveTelemetryC_EndSession(uint64_t generation);
 
 @end
 
+// =============================================================================
+// RewindBox Shared In-Game Menu Gamepad Navigator & Trigger
+// =============================================================================
+
+/// Discrete navigation actions handled by `RBMenuGamepadNavigator`.
+typedef NS_ENUM(NSInteger, RBMenuGamepadAction) {
+    RBMenuGamepadActionUp = 0,
+    RBMenuGamepadActionDown,
+    RBMenuGamepadActionLeft,
+    RBMenuGamepadActionRight,
+    RBMenuGamepadActionConfirm,
+    RBMenuGamepadActionBack,
+    RBMenuGamepadActionSecondary,
+    RBMenuGamepadActionPagePrevious,
+    RBMenuGamepadActionPageNext,
+};
+
+/// Polls connected physical `GCController` instances while a native in-game pause
+/// menu is presented and translates D-Pad, left stick, face buttons, right stick,
+/// and shoulders into deterministic UIKit navigation across `UITableView`,
+/// `UISwitch`, `UISlider`, `UISegmentedControl`, `UIButton`, `UIAlertController`
+/// (alerts & action sheets), and pushed `UINavigationController` hierarchies.
+///
+/// Read-only polling ensures the active emulator's own `GCController` handlers
+/// are never overwritten or lost.
+@interface RBMenuGamepadNavigator : NSObject
+
+/// Attaches a gamepad navigation session to `menuRoot` (e.g. a presented
+/// `UINavigationController` or `UIAlertController`). Automatically detaches any
+/// previously attached navigator and auto-detaches when `menuRoot` is dismissed
+/// or deallocated. `onRequestClose` is invoked when Back is pressed on the root
+/// screen (pass nil to fall back to dismissing `menuRoot`).
++ (instancetype)attachToMenuRoot:(UIViewController *)menuRoot
+                  onRequestClose:(nullable dispatch_block_t)onRequestClose;
+
+/// Detaches the active navigator if it is bound to `menuRoot` (or unconditionally
+/// when `menuRoot` is nil).
++ (void)detachFromMenuRoot:(nullable UIViewController *)menuRoot;
+
+/// Temporarily suspends gamepad menu navigation (for example while a controller
+/// button-remapping prompt is listening for raw presses). Nestable.
++ (void)beginInputCaptureSuspension;
+
+/// Resumes gamepad menu navigation after a matching `beginInputCaptureSuspension`.
++ (void)endInputCaptureSuspension;
+
+/// Ensures `UIAlertAction` handler capture is installed (idempotent; also
+/// installed automatically on framework load).
++ (void)installAlertActionSupport;
+
+/// Detaches this navigator and removes its focus highlight overlay.
+- (void)detach;
+
+/// Dispatches a single navigation action immediately (used internally and by tests).
+- (BOOL)performAction:(RBMenuGamepadAction)action;
+
+/// Currently focused row on the active `UITableView`, if any.
+@property(nonatomic, strong, readonly, nullable) NSIndexPath *focusedIndexPath;
+
+/// Currently focused index in visual order on an active `UIAlertController`,
+/// or `NSNotFound` when no alert is active.
+@property(nonatomic, assign, readonly) NSInteger focusedAlertActionIndex;
+
+@end
+
+/// Lightweight read-only controller watcher that invokes `onOpenMenu` when the
+/// player presses `Home` or `Options + Menu` (Select + Start) on any connected
+/// `GCController`, without overwriting the engine's own `GCController` handlers.
+@interface RBMenuGamepadTrigger : NSObject
+
+/// Starts watching connected controllers while a game session is active.
+/// `isMenuOpen` (optional) suppresses triggers while a menu is already open.
++ (instancetype)watchWithIsMenuOpen:(nullable BOOL (^)(void))isMenuOpen
+                         onOpenMenu:(dispatch_block_t)onOpenMenu;
+
+/// Stops watching and releases internal timers and notification observers.
+- (void)invalidate;
+
+@end
+
 NS_ASSUME_NONNULL_END

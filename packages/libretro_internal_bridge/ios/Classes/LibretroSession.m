@@ -4673,6 +4673,9 @@ static BOOL LibretroMetalFXMustPause(NSProcessInfo *info) {
   navigation.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
   _menu = navigation;
   [_controller presentViewController:navigation animated:YES completion:nil];
+  [RBMenuGamepadNavigator attachToMenuRoot:navigation onRequestClose:^{
+    [weakSelf closeMenu];
+  }];
 }
 
 - (void)openMenu {
@@ -4732,11 +4735,15 @@ static BOOL LibretroMetalFXMustPause(NSProcessInfo *info) {
   navigation.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
   _menu = navigation;
   [_controller presentViewController:navigation animated:YES completion:nil];
+  [RBMenuGamepadNavigator attachToMenuRoot:navigation onRequestClose:^{
+    [weakSelf closeMenu];
+  }];
 }
 
 - (void)closeMenu {
   UINavigationController *menu = _menu;
   if (menu == nil) return;
+  [RBMenuGamepadNavigator detachFromMenuRoot:menu];
   [menu dismissViewControllerAnimated:YES
                            completion:^{
                              self->_menu = nil;

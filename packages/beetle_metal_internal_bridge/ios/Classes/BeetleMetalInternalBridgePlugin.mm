@@ -1018,10 +1018,6 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     BOOL _applyingOverlayLayout;
     BOOL _hasEnabledCheats;
     BOOL _menuChordHeld;
-    BOOL _menuNavUpHeld;
-    BOOL _menuNavDownHeld;
-    BOOL _menuNavConfirmHeld;
-    BOOL _menuNavBackHeld;
     uint32_t _lastSurfacePxW;
     uint32_t _lastSurfacePxH;
     uint32_t _autoRightStickProfile;
@@ -1980,40 +1976,6 @@ static const int kBeetleMetalStateSlots = 5;
             }
 
             if (s->_menuOpen) {
-                if (port != 0) return;
-                const BOOL up = g.dpad.up.pressed || g.leftThumbstick.yAxis.value > 0.65f;
-                const BOOL down = g.dpad.down.pressed || g.leftThumbstick.yAxis.value < -0.65f;
-                const BOOL confirm = g.buttonA.pressed;
-                const BOOL back = g.buttonB.pressed;
-                const BOOL upEdge = up && !s->_menuNavUpHeld;
-                const BOOL downEdge = down && !s->_menuNavDownHeld;
-                const BOOL confirmEdge = confirm && !s->_menuNavConfirmHeld;
-                const BOOL backEdge = back && !s->_menuNavBackHeld;
-                s->_menuNavUpHeld = up;
-                s->_menuNavDownHeld = down;
-                s->_menuNavConfirmHeld = confirm;
-                s->_menuNavBackHeld = back;
-                if (upEdge || downEdge || confirmEdge || backEdge) {
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        RBBeetleMetalMenuViewController* activeMenu =
-                            [s->_menuNav.topViewController isKindOfClass:RBBeetleMetalMenuViewController.class]
-                                ? (RBBeetleMetalMenuViewController*)s->_menuNav.topViewController
-                                : nil;
-                        if (backEdge) {
-                            if (s->_menuNav.viewControllers.count > 1) {
-                                [s->_menuNav popViewControllerAnimated:YES];
-                            } else {
-                                [s closeQuickMenuAndResume];
-                            }
-                        } else if (confirmEdge) {
-                            [activeMenu activateSelection];
-                        } else if (upEdge) {
-                            [activeMenu moveSelectionBy:-1];
-                        } else if (downEdge) {
-                            [activeMenu moveSelectionBy:1];
-                        }
-                    });
-                }
                 return;
             }
 
@@ -3103,7 +3065,6 @@ static NSString* AspectModeLabel(uint32_t m) {
 - (void)openQuickMenu {
     if (_closing || _menuOpen || self.presentedViewController != nil) return;
     _menuOpen = YES;
-    _menuNavUpHeld = _menuNavDownHeld = _menuNavConfirmHeld = _menuNavBackHeld = NO;
     [_overlay releaseAllTouches];
     [_skinOverlay releaseAllInputs];
     _touchButtons = 0;
@@ -3134,6 +3095,9 @@ static NSString* AspectModeLabel(uint32_t m) {
     _menuNav = nav;
 
     [self presentViewController:nav animated:YES completion:nil];
+    [RBMenuGamepadNavigator attachToMenuRoot:nav onRequestClose:^{
+        [weakSelf closeQuickMenuAndResume];
+    }];
 }
 
 - (void)armPostMenuReleaseGuard {
@@ -3167,6 +3131,7 @@ static NSString* AspectModeLabel(uint32_t m) {
     _menuOpen = NO;
     [self armPostMenuReleaseGuard];
     UINavigationController* nav = _menuNav;
+    [RBMenuGamepadNavigator detachFromMenuRoot:nav];
     _menuNav = nil;
     _menuVC = nil;
     __weak __typeof__(self) weakSelf = self;

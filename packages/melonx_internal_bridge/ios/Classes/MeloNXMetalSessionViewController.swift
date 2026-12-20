@@ -499,6 +499,13 @@ final class MeloNXMetalSessionViewController: UIViewController {
         }
         if changed || generation != nil { host.setPaused(!pauseReasons.isEmpty) }
     }
+    private func presentGamepadMenu(_ controller: UIViewController, onClose: (() -> Void)? = nil) {
+        present(controller, animated: true)
+        #if canImport(rewind_translation)
+        _ = RBMenuGamepadNavigator.attach(toMenuRoot: controller, onRequestClose: onClose)
+        #endif
+    }
+
     // The computer that receives the performance journal while the game runs (tools/melonx/live_capture.py prints the
     // address to enter). Private IPv4 addresses only; empty turns the copy off. The journal files stay complete either way.
     private func showLiveCapture() {
@@ -517,13 +524,13 @@ final class MeloNXMetalSessionViewController: UIViewController {
             if !text.trimmingCharacters(in:.whitespaces).isEmpty && MeloNXLiveCapture.preferred.isEmpty {
                 let refused = UIAlertController(title:MeloNXText("Not a private IPv4 address."),message:nil,preferredStyle:.alert)
                 refused.addAction(UIAlertAction(title:MeloNXText("Done"),style:.default) { [weak self] _ in self?.setPause("menu",enabled:false) })
-                self?.present(refused,animated:true)
+                self?.presentGamepadMenu(refused)
                 return
             }
             MeloNXLiveCapture.shared.restart()
             self?.setPause("menu",enabled:false)
         })
-        present(alert,animated:true)
+        presentGamepadMenu(alert)
     }
 
     @objc private func showMenu() {
@@ -552,6 +559,13 @@ final class MeloNXMetalSessionViewController: UIViewController {
                         self?.setPause("menu", enabled: false)
                     }
                 })
+                if let presented = self.presentedViewController {
+                    _ = RBMenuGamepadNavigator.attach(toMenuRoot: presented, onRequestClose: { [weak self] in
+                        self?.dismiss(animated: true) { [weak self] in
+                            self?.setPause("menu", enabled: false)
+                        }
+                    })
+                }
             })
         }
         #endif
@@ -574,7 +588,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
         menu.addAction(UIAlertAction(title:MeloNXText("Close game"),style:.destructive) { [weak self] _ in self?.requestClose() })
         menu.popoverPresentationController?.sourceView = menuButton
         menu.popoverPresentationController?.sourceRect = menuButton.bounds
-        present(menu,animated:true)
+        presentGamepadMenu(menu)
     }
     private func updateMemoryGraph() {
         let enabled = settings["showRamGraph"] as? Bool ?? true
@@ -683,7 +697,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
         menu.addAction(UIAlertAction(title:MeloNXText("Cancel"),style:.cancel) { [weak self] _ in self?.setPause("menu",enabled:false) })
         menu.popoverPresentationController?.sourceView = menuButton
         menu.popoverPresentationController?.sourceRect = menuButton.bounds
-        present(menu,animated:true)
+        presentGamepadMenu(menu)
     }
     private func saveOption(_ key:String, value:Any) {
         guard !closing, !saving else { return }
@@ -708,7 +722,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
     private func settingsFailed() {
         let alert = UIAlertController(title:MeloNXText("Settings could not be saved."),message:nil,preferredStyle:.alert)
         alert.addAction(UIAlertAction(title:MeloNXText("Done"),style:.default) { [weak self] _ in self?.setPause("menu",enabled:false) })
-        present(alert,animated:true)
+        presentGamepadMenu(alert)
     }
     private static let priorityNames = ["High (RewindBox)","Default (MeloNX app)"] // by choice
     // The engine's threads already run; a choice applies when the next game starts.
@@ -724,13 +738,13 @@ final class MeloNXMetalSessionViewController: UIViewController {
                 guard choice != applied else { self.setPause("menu",enabled:false); return }
                 let alert = UIAlertController(title:MeloNXText("Applies when the next game starts."),message:nil,preferredStyle:.alert)
                 alert.addAction(UIAlertAction(title:MeloNXText("Done"),style:.default) { [weak self] _ in self?.setPause("menu",enabled:false) })
-                self.present(alert,animated:true)
+                self.presentGamepadMenu(alert)
             })
         }
         menu.addAction(UIAlertAction(title:MeloNXText("Cancel"),style:.cancel) { [weak self] _ in self?.setPause("menu",enabled:false) })
         menu.popoverPresentationController?.sourceView = menuButton
         menu.popoverPresentationController?.sourceRect = menuButton.bounds
-        present(menu,animated:true)
+        presentGamepadMenu(menu)
     }
     private func showMemoryStatus() {
         let access = MeloNXMemoryEntitlements()
@@ -739,10 +753,13 @@ final class MeloNXMetalSessionViewController: UIViewController {
         let message = MeloNXText("Extended memory") + ": " + state + "\nRamDonor: " + MeloNXText("Donor " + donorState) + "\n\n" + MeloNXText("RamDonor lends memory through the bundled extension. If unavailable, RSwitch uses normal memory.")
         let alert = UIAlertController(title:MeloNXText("Memory status"),message:message,preferredStyle:.alert)
         alert.addAction(UIAlertAction(title:MeloNXText("Done"),style:.default) { [weak self] _ in self?.setPause("menu",enabled:false) })
-        present(alert,animated:true)
+        presentGamepadMenu(alert)
     }
     private func editLayout() {
         guard let router else { setPause("menu",enabled:false); return }
+        #if canImport(rewind_translation)
+        RBMenuGamepadNavigator.detach(fromMenuRoot: nil)
+        #endif
         let editor = MeloNXEditorHost(rootView:AnyView(ControllerView(controller:router,isEditing:true,gameId:router.gameID,gameName:router.gameName)))
         editor.modalPresentationStyle = .overFullScreen; editor.isModalInPresentation = true
         editor.view.backgroundColor = UIColor.black.withAlphaComponent(0.45)
@@ -751,6 +768,9 @@ final class MeloNXMetalSessionViewController: UIViewController {
     }
     private func editMapping() {
         guard let router else { setPause("menu",enabled:false); return }
+        #if canImport(rewind_translation)
+        RBMenuGamepadNavigator.detach(fromMenuRoot: nil)
+        #endif
         let editor = MeloNXEditorHost(rootView:AnyView(MeloNXMappingView(router:router)))
         editor.modalPresentationStyle = .fullScreen
         editor.closed = { [weak self] in self?.setPause("menu",enabled:false) }
@@ -830,6 +850,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
         stopDirectSsdSweeper()
         endBackgroundDrainTask()
         #if canImport(rewind_translation)
+        RBMenuGamepadNavigator.detach(fromMenuRoot: nil)
         surface.metalLayer.translationWantsFrame = nil
         surface.metalLayer.translationFrameTap = nil
         translationSession?.invalidate()

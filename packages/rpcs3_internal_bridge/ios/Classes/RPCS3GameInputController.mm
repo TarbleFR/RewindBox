@@ -329,14 +329,24 @@ static inline void RPCS3SetBit(uint64_t* bits, uint64_t bit, BOOL pressed) {
   return !self.touchOverlay.hidden && self.touchOverlay.userInteractionEnabled && !self.editingTouchLayout;
 }
 
+- (void)setHostMenuOpen:(BOOL)hostMenuOpen {
+  if (_hostMenuOpen == hostMenuOpen) return;
+  _hostMenuOpen = hostMenuOpen;
+  if (hostMenuOpen) {
+    _menuInput.reset();
+    [self releaseTouchInput];
+  }
+  [self sendMergedState];
+}
+
 /// Touch and physical controller feed one pad (RPCS3PadMerge.h). While the
-/// editor is open the pad stays connected with nothing pressed.
+/// editor or in-game menu is open the pad stays connected with nothing pressed.
 - (void)sendMergedState {
   if (!self.started) return;
   rpcs3_ios_pad_state gameplay = {};
   gameplay.size = sizeof(gameplay);
   gameplay.connected = 1;
-  if (!self.editingTouchLayout) {
+  if (!self.editingTouchLayout && !self.hostMenuOpen) {
     gameplay = RPCS3MergePadStates(&_touchState, [self touchActive] ? 1 : 0,
                                    &_physicalState, self.physicalController != nil ? 1 : 0);
   }
@@ -346,9 +356,9 @@ static inline void RPCS3SetBit(uint64_t* bits, uint64_t bit, BOOL pressed) {
 - (void)sendState:(const rpcs3_ios_pad_state*)state {
   if (!state || !_api || !_api->set_pad_state) return;
   rpcs3_ios_pad_state gameplayState = *state;
-  const bool openMenu = _menuInput.consume(gameplayState);
+  const bool openMenu = self.hostMenuOpen ? false : _menuInput.consume(gameplayState);
   _api->set_pad_state(0, &gameplayState);
-  if (openMenu && self.started && self.menuRequested) self.menuRequested();
+  if (openMenu && self.started && !self.hostMenuOpen && self.menuRequested) self.menuRequested();
 }
 
 - (void)clearCorePadState {

@@ -426,6 +426,7 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
 // game) has a GameCube or Wii skin chosen in Consoles › Skins.
 @property(nonatomic, strong, nullable) DOLSkinOverlay* skinOverlay;
 @property(nonatomic, strong, nullable) RBTranslationSessionHandle* translationSession;
+@property(nonatomic, strong, nullable) RBMenuGamepadTrigger* menuGamepadTrigger;
 @property(nonatomic, assign) BOOL renderSurfaceLocked;
 @property(nonatomic, assign) CGSize lockedRenderSize;
 // The floating menu and performance buttons, and their two placements: beside
@@ -520,6 +521,13 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
   self.touchLayout.orientationChanged = ^{ [weakController releaseTouchInput]; };
   self.controllerMonitor = [[NeoTouchControllerMonitor alloc] initWithChangeHandler:^(__unused BOOL connected) {
     [weakController applyTouchVisibility];
+  }];
+  self.menuGamepadTrigger = [RBMenuGamepadTrigger watchWithIsMenuOpen:^BOOL {
+    DOLDolphinViewController* strongController = weakController;
+    return strongController == nil || strongController.presentedViewController != nil || strongController.touchEditing;
+  } onOpenMenu:^{
+    DOLDolphinViewController* strongController = weakController;
+    if (strongController != nil) [strongController menuPressed:nil];
   }];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(touchPreferenceChanged:)
       name:NeoTouchControllerPreferenceDidChangeNotification object:nil];
@@ -1043,6 +1051,7 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
 }
 
 - (void)dealloc {
+  [self.menuGamepadTrigger invalidate];
   [self.externalDisplay stop];
   [self.framePacing stop];
   [self.controllerMonitor invalidate];
@@ -2636,6 +2645,7 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
         DolphinInternalBridgePlugin* b = weakSelf;
         if (!b || !b.netplaySheet) return;
         UINavigationController* nav = b.netplaySheet;
+        [RBMenuGamepadNavigator detachFromMenuRoot:nav];
         b.netplaySheet = nil;
         [nav dismissViewControllerAnimated:YES completion:^{
           if (b.stopInProgress || b.dolphinController != owner) return;
@@ -2652,6 +2662,11 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       nav.modalInPresentation = YES;
       strongSelf.netplaySheet = nav;
       [owner presentViewController:nav animated:YES completion:nil];
+      __weak DolphinNetPlaySheet* weakSheet = sheet;
+      [RBMenuGamepadNavigator attachToMenuRoot:nav onRequestClose:^{
+        DolphinNetPlaySheet* s = weakSheet;
+        if (s.closeRequested) s.closeRequested();
+      }];
     });
   });
 }
@@ -3200,6 +3215,7 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
         DolphinInternalBridgePlugin* bridge = weakSelf;
         if (!bridge || bridge.stopInProgress || bridge.menuOpening || !bridge.sessionMenu) return;
         bridge.menuOpening = YES;
+        [RBMenuGamepadNavigator detachFromMenuRoot:bridge.sessionMenu];
         [bridge.sessionMenu dismissViewControllerAnimated:YES completion:^{
           bridge.sessionMenu = nil;
           bridge.menuOpening = NO;
@@ -3270,6 +3286,10 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       strongSelf.sessionMenu = navigation;
       [owner presentViewController:navigation animated:YES completion:^{
         DOLAppendJSONLog(strongSelf.activeLogPath ?: @"", @"menu.open.complete", @"In-game menu presented.", nil);
+      }];
+      [RBMenuGamepadNavigator attachToMenuRoot:navigation onRequestClose:^{
+        DolphinSessionMenu* m = weakMenu;
+        if (m.resumeGame) m.resumeGame();
       }];
       } @catch (NSException* exception) {
         strongSelf.sessionMenu = nil;
@@ -3684,6 +3704,9 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
     }
     [self stopFrameSampler];
     DOLDolphinViewController* controller = self.dolphinController;
+    [RBMenuGamepadNavigator detachFromMenuRoot:nil];
+    [controller.menuGamepadTrigger invalidate];
+    controller.menuGamepadTrigger = nil;
     [controller.translationSession invalidate];
     controller.translationSession = nil;
     [controller.externalDisplay stop];

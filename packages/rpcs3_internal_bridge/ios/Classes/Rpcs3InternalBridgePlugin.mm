@@ -2435,6 +2435,8 @@ static UIView* RPCS3AchievementSurface(UIViewController* owner) {
     // the same dismissal asks nothing.
     const BOOL wasOpen = bridge.hostMenuOpen;
     bridge.hostMenuOpen = NO;
+    weakController.inputController.hostMenuOpen = NO;
+    [RBMenuGamepadNavigator detachFromMenuRoot:nil];
     [weakController.translationSession setPaused:NO];
     [bridge publishHostState];
     if (wasOpen) [bridge requestEnabledCaptures];
@@ -2493,6 +2495,7 @@ static UIView* RPCS3AchievementSurface(UIViewController* owner) {
     };
   }
   self.hostMenuOpen = YES;
+  controller.inputController.hostMenuOpen = YES;
   [self publishHostState];
 
   UINavigationController* navigation =
@@ -2500,6 +2503,11 @@ static UIView* RPCS3AchievementSurface(UIViewController* owner) {
   navigation.modalPresentationStyle = UIModalPresentationOverFullScreen;
   navigation.modalInPresentation = YES;
   [controller presentViewController:navigation animated:YES completion:nil];
+  __weak Rpcs3SessionMenu* weakNavMenu = menu;
+  [RBMenuGamepadNavigator attachToMenuRoot:navigation onRequestClose:^{
+    Rpcs3SessionMenu* m = weakNavMenu;
+    if (m.resumeGame) m.resumeGame();
+  }];
 }
 
 - (void)handleMethodCall:(FlutterMethodCall*)call result:(FlutterResult)result {

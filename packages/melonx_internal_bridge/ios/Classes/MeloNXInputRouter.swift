@@ -21,6 +21,7 @@ final class MeloNXInputRouter: ObservableObject, Controller {
     private let generation: Int64
     private var closed = false
     private var suspended = false
+    private var menuChordHeld = false
     private var epoch = 0
     private var observers: [NSObjectProtocol] = []
     private var restoreHandlers: [() -> Void] = []
@@ -225,9 +226,21 @@ final class MeloNXInputRouter: ObservableObject, Controller {
             restoreHandlers.append { element.valueChangedHandler = previous }
             element.valueChangedHandler = { [weak self] _, value, pressed in
                 guard let self, !self.closed, self.epoch == token else { return }
+                if input == .options || input == .menu {
+                    let chord = (profile.buttonOptions?.isPressed == true) && (profile.buttonMenu?.isPressed == true)
+                    let chordEdge = chord && !self.menuChordHeld
+                    self.menuChordHeld = chord
+                    if chordEdge && !self.suspended {
+                        self.onMenu?()
+                        return
+                    }
+                }
                 let down = input.isTrigger ? value >= mapping.triggerThreshold : pressed
                 for target in mapping.emulatedButtons(for: input) {
-                    if target.id == VirtualControllerButton.guide.id { if down { self.onMenu?() }; continue }
+                    if target.id == VirtualControllerButton.guide.id {
+                        if down && !self.suspended { self.onMenu?() }
+                        continue
+                    }
                     self.setButton(pad: pad, source: "physical", index: Int32(target.rawValue), pressed: down)
                 }
             }

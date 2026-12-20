@@ -1185,6 +1185,7 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
   NSTimer* _liveHighlightTimer;
   __weak UIAlertController* _listenAlert;
   NSMutableSet<NSString*>* _baselinePressed;
+  BOOL _inputCaptureSuspended;
 }
 
 - (instancetype)init {
@@ -2386,6 +2387,10 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
   _listenTimer = nil;
   _baselinePressed = nil;
   _listenAlert = nil;
+  if (_inputCaptureSuspended) {
+    _inputCaptureSuspended = NO;
+    [RBMenuGamepadNavigator endInputCaptureSuspension];
+  }
 }
 
 - (void)applyAndRefresh:(NSDictionary*)request {
@@ -2457,6 +2462,10 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
 
   _listenAlert = alert;
   if (hasLiveController) {
+    if (!_inputCaptureSuspended) {
+      _inputCaptureSuspended = YES;
+      [RBMenuGamepadNavigator beginInputCaptureSuspension];
+    }
     _baselinePressed = [[self currentPressedPhysicalInputs] mutableCopy];
     _listenTimer = [NSTimer scheduledTimerWithTimeInterval:(1.0 / 60.0) repeats:YES block:^(__unused NSTimer* t) {
       DOLVisualControllerMapperController* strong = weakSelf;

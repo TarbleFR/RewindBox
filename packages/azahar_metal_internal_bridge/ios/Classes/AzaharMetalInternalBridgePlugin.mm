@@ -1217,10 +1217,6 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
     BOOL _stateOpInFlight;
     uint32_t _selectedSaveSlot;
     BOOL _menuChordHeld;
-    BOOL _menuNavUpHeld;
-    BOOL _menuNavDownHeld;
-    BOOL _menuNavConfirmHeld;
-    BOOL _menuNavBackHeld;
     UINavigationController* _menuNav;
     RBAzaharMetalMenuViewController* _menuVC;
     NSMapTable<GCController*, id>* _savedExtendedHandlers;
@@ -1659,41 +1655,6 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
             }
 
             if (s->_menuOpen.load(std::memory_order_acquire)) {
-                const BOOL up = gp.dpad.up.isPressed || gp.leftThumbstick.yAxis.value > 0.65f;
-                const BOOL down = gp.dpad.down.isPressed || gp.leftThumbstick.yAxis.value < -0.65f;
-                const BOOL confirm = gp.buttonA.isPressed;
-                const BOOL back = gp.buttonB.isPressed;
-                const BOOL upEdge = up && !s->_menuNavUpHeld;
-                const BOOL downEdge = down && !s->_menuNavDownHeld;
-                const BOOL confirmEdge = confirm && !s->_menuNavConfirmHeld;
-                const BOOL backEdge = back && !s->_menuNavBackHeld;
-                s->_menuNavUpHeld = up;
-                s->_menuNavDownHeld = down;
-                s->_menuNavConfirmHeld = confirm;
-                s->_menuNavBackHeld = back;
-                if (upEdge || downEdge || confirmEdge || backEdge) {
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        if (!s->_menuOpen.load(std::memory_order_acquire) || !s->_menuNav) return;
-                        RBAzaharMetalMenuViewController* activeMenu =
-                            [s->_menuNav.topViewController
-                                isKindOfClass:RBAzaharMetalMenuViewController.class]
-                                ? (RBAzaharMetalMenuViewController*)s->_menuNav.topViewController
-                                : s->_menuVC;
-                        if (backEdge) {
-                            if (s->_menuNav.viewControllers.count > 1) {
-                                [s->_menuNav popViewControllerAnimated:YES];
-                            } else {
-                                [s closeQuickMenuAndResume];
-                            }
-                        } else if (confirmEdge) {
-                            [activeMenu activateSelection];
-                        } else if (upEdge) {
-                            [activeMenu moveSelectionBy:-1];
-                        } else if (downEdge) {
-                            [activeMenu moveSelectionBy:1];
-                        }
-                    });
-                }
                 return;
             }
 
@@ -2269,10 +2230,6 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
         return;
     _menuOpen.store(true, std::memory_order_release);
     _appBackgroundPaused = NO;
-    _menuNavUpHeld = NO;
-    _menuNavDownHeld = NO;
-    _menuNavConfirmHeld = NO;
-    _menuNavBackHeld = NO;
     // Clear live input when pausing via touch or gamepad so no held button sticks during menu
     [_overlayView releaseAllTouches];
     _touchButtons.store(0, std::memory_order_relaxed);
@@ -2308,11 +2265,15 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
     _menuNav = nav;
 
     [self presentViewController:nav animated:YES completion:nil];
+    [RBMenuGamepadNavigator attachToMenuRoot:nav onRequestClose:^{
+        [weakSelf closeQuickMenuAndResume];
+    }];
 }
 
 - (void)closeQuickMenuAndResume {
     if (!_menuOpen.exchange(false, std::memory_order_acq_rel)) return;
     UINavigationController* nav = _menuNav;
+    [RBMenuGamepadNavigator detachFromMenuRoot:nav];
     _menuNav = nil;
     _menuVC = nil;
     __weak __typeof__(self) weakSelf = self;
@@ -2332,6 +2293,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
 
 - (void)presentationControllerDidDismiss:(UIPresentationController*)presentationController {
     (void)presentationController;
+    [RBMenuGamepadNavigator detachFromMenuRoot:_menuNav];
     _menuOpen.store(false, std::memory_order_release);
     _menuNav = nil;
     _menuVC = nil;

@@ -282,6 +282,7 @@ static XeniaPadState XeniaMergePads(const XeniaPadState& a, const XeniaPadState&
   uint64_t _lastTelemetrySampleNs;
   BOOL _telemetryFramesInit;
   NSTimer* _liveTelemetryTimer;
+  BOOL _menuChordHeld;
 }
 
 - (BOOL)prefersStatusBarHidden { return YES; }
@@ -669,14 +670,20 @@ static XeniaPadState XeniaMergePads(const XeniaPadState& a, const XeniaPadState&
   XeniaPadState controller;
   // Every connected controller, merged (GCController.current can be nil or
   // another pad than the one in the player's hands).
+  BOOL menuChord = NO;
   for (GCController* connected in GCController.controllers) {
     GCExtendedGamepad* pad = connected.extendedGamepad;
     if (!pad) continue;
-    if (pad.buttonHome.pressed) {
-      [self openMenu];
-      return;
+    if (pad.buttonHome.pressed || (pad.buttonOptions.pressed && pad.buttonMenu.pressed)) {
+      menuChord = YES;
     }
     controller = XeniaMergePads(controller, XeniaReadPad(pad));
+  }
+  const BOOL menuEdge = menuChord && !_menuChordHeld;
+  _menuChordHeld = menuChord;
+  if (menuEdge) {
+    [self openMenu];
+    return;
   }
   XeniaPadState state = controller;
   if (!_touch.hidden) {
@@ -714,9 +721,24 @@ static XeniaPadState XeniaMergePads(const XeniaPadState& a, const XeniaPadState&
   navigation.modalPresentationStyle = UIModalPresentationFormSheet;
   navigation.presentationController.delegate = menu;
   [self presentViewController:navigation animated:YES completion:nil];
+  __weak RBXeniaSessionController* weakSelf = self;
+  __weak UINavigationController* weakNav = navigation;
+  [RBMenuGamepadNavigator attachToMenuRoot:navigation onRequestClose:^{
+    RBXeniaSessionController* strongSelf = weakSelf;
+    UINavigationController* nav = weakNav;
+    if (!strongSelf) return;
+    if (nav && nav.presentingViewController) {
+      [nav dismissViewControllerAnimated:YES completion:^{
+        [strongSelf sessionMenuResume];
+      }];
+    } else {
+      [strongSelf sessionMenuResume];
+    }
+  }];
 }
 
 - (void)sessionMenuResume {
+  [RBMenuGamepadNavigator detachFromMenuRoot:nil];
   self.menuOpen = NO;
   [_overlay resetSamples];
   [self updateTouchVisibility];

@@ -367,6 +367,9 @@ static UIView *_Nullable S2ArmFindMetalSubview(UIView *view) {
   self.thermalBadge = nil;
   [self.button removeFromSuperview];
   self.button = nil;
+#if RB_S2ARM_HAS_TRANSLATION
+  [RBMenuGamepadNavigator detachFromMenuRoot:self.presented];
+#endif
   if (self.presented && self.presented.presentingViewController) [self.presented dismissViewControllerAnimated:NO completion:nil];
   self.presented = nil;
 }
@@ -374,7 +377,7 @@ static UIView *_Nullable S2ArmFindMetalSubview(UIView *view) {
 - (void)watchControllerCombo {
   if (!self.button || self.timer) return;
   for (GCController *controller in GCController.controllers) {
-    if (!controller.extendedGamepad.buttonOptions) continue;
+    if (!controller.extendedGamepad) continue;
     __weak S2ArmSessionMenu *weakSelf = self;
     self.timer = [NSTimer timerWithTimeInterval:kTick repeats:YES block:^(NSTimer *timer) { [weakSelf tick]; }];
     [NSRunLoop.mainRunLoop addTimer:self.timer forMode:NSRunLoopCommonModes];
@@ -383,19 +386,19 @@ static UIView *_Nullable S2ArmFindMetalSubview(UIView *view) {
 }
 
 - (void)tick {
-  // − and + together on any controller opens the menu (read-only polling: the engine's own input handlers are untouched).
+  // Home or − and + together on any controller opens the menu (read-only polling: the engine's own input handlers are untouched).
   BOOL held = NO, canOpenMenu = NO;
   for (GCController *controller in GCController.controllers) {
     GCExtendedGamepad *pad = controller.extendedGamepad;
-    if (!pad.buttonOptions) continue;
+    if (!pad) continue;
     canOpenMenu = YES;
-    if (pad.buttonOptions.isPressed && pad.buttonMenu.isPressed) held = YES;
+    if (pad.buttonHome.isPressed || (pad.buttonOptions.isPressed && pad.buttonMenu.isPressed)) held = YES;
   }
   if (!canOpenMenu) {
     [self.timer invalidate];
     self.timer = nil;
   }
-  if (held && !self.comboHeld) [self showMenu];
+  if (held && !self.comboHeld && self.viewController.presentedViewController == nil) [self showMenu];
   self.comboHeld = held;
 }
 
@@ -576,6 +579,9 @@ static BOOL S2ArmJsonBool(NSDictionary<NSString *, id> *dict, NSString *key, BOO
   }
   self.presented = controller;
   [host presentViewController:controller animated:YES completion:nil];
+#if RB_S2ARM_HAS_TRANSLATION
+  [RBMenuGamepadNavigator attachToMenuRoot:controller onRequestClose:nil];
+#endif
   return YES;
 }
 

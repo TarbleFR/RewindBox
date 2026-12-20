@@ -177,6 +177,7 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
 @property(nonatomic, assign) BOOL closing;
 @property(nonatomic, copy) NSString* uiLocale;
 @property(nonatomic, strong, nullable) RBTranslationSessionHandle* translationSession;
+@property(nonatomic, strong, nullable) RBMenuGamepadTrigger* menuGamepadTrigger;
 - (void)updateRuntimeMenuWithUpscale:(float)upscale
                               aspect:(uint32_t)aspect
                               cheats:(BOOL)cheats
@@ -204,6 +205,7 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
 }
 
 - (void)dealloc {
+  [self.menuGamepadTrigger invalidate];
   [self stopPerformanceHudTimer];
   [self.controllerMonitor invalidate];
   [NSNotificationCenter.defaultCenter removeObserver:self];
@@ -268,6 +270,13 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
       name:UIApplicationWillResignActiveNotification object:nil];
   self.controllerMonitor = [[NeoTouchControllerMonitor alloc] initWithChangeHandler:^(__unused BOOL connected) {
     [weakSelf applyTouchVisibility];
+  }];
+  self.menuGamepadTrigger = [RBMenuGamepadTrigger watchWithIsMenuOpen:^BOOL {
+    Armsx2GameViewController* strongSelf = weakSelf;
+    return strongSelf == nil || strongSelf.closing || strongSelf.presentedViewController != nil || strongSelf.touchEditing;
+  } onOpenMenu:^{
+    Armsx2GameViewController* strongSelf = weakSelf;
+    if (strongSelf != nil) [strongSelf menuPressed];
   }];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(touchPreferenceChanged:)
       name:NeoTouchControllerPreferenceDidChangeNotification object:nil];
@@ -888,6 +897,9 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
   // before the presentation is dismissed and before the Core releases it.
   [self detachExternalDisplayFromController:controller];
   if (controller) {
+    [RBMenuGamepadNavigator detachFromMenuRoot:nil];
+    [controller.menuGamepadTrigger invalidate];
+    controller.menuGamepadTrigger = nil;
     [controller.translationSession invalidate];
     controller.translationSession = nil;
     controller.menuHandler = nil;
@@ -1705,6 +1717,7 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
         if (!bridge || !owner || bridge.stopInProgress || bridge.menuOpening || !bridge.sessionMenu) return;
         bridge.menuOpening = YES;
         UINavigationController* navigation = bridge.sessionMenu;
+        [RBMenuGamepadNavigator detachFromMenuRoot:navigation];
         [navigation dismissViewControllerAnimated:YES completion:^{
           bridge.sessionMenu = nil;
           bridge.menuOpening = NO;
@@ -1737,6 +1750,11 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
       controller.title = controller.title.length ? controller.title : @"ARMSX2";
       [controller presentViewController:navigation animated:YES completion:^{
         self.menuOpening = NO;
+      }];
+      __weak Armsx2SessionMenu* weakNavMenu = menu;
+      [RBMenuGamepadNavigator attachToMenuRoot:navigation onRequestClose:^{
+        Armsx2SessionMenu* m = weakNavMenu;
+        if (m.resumeGame) m.resumeGame();
       }];
     });
   });

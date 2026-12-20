@@ -1,0 +1,1524 @@
+#import "../Public/RewindTranslation.h"
+
+#import <objc/message.h>
+#import <objc/runtime.h>
+#include <math.h>
+
+// =============================================================================
+// Runtime-Safe GameController Protocols (Zero Link Dependency on GameController)
+// =============================================================================
+
+@protocol RBGCButtonLike <NSObject>
+@property(nonatomic, readonly, getter=isPressed) BOOL pressed;
+@end
+
+@protocol RBGCAxisLike <NSObject>
+@property(nonatomic, readonly) float value;
+@end
+
+@protocol RBGCDirectionPadLike <NSObject>
+@property(nonatomic, readonly) id<RBGCButtonLike> up;
+@property(nonatomic, readonly) id<RBGCButtonLike> down;
+@property(nonatomic, readonly) id<RBGCButtonLike> left;
+@property(nonatomic, readonly) id<RBGCButtonLike> right;
+@property(nonatomic, readonly) id<RBGCAxisLike> xAxis;
+@property(nonatomic, readonly) id<RBGCAxisLike> yAxis;
+@end
+
+@protocol RBGCExtendedGamepadLike <NSObject>
+@property(nonatomic, readonly) id<RBGCDirectionPadLike> dpad;
+@property(nonatomic, readonly) id<RBGCDirectionPadLike> leftThumbstick;
+@property(nonatomic, readonly) id<RBGCDirectionPadLike> rightThumbstick;
+@property(nonatomic, readonly) id<RBGCButtonLike> buttonA;
+@property(nonatomic, readonly) id<RBGCButtonLike> buttonB;
+@property(nonatomic, readonly) id<RBGCButtonLike> buttonX;
+@property(nonatomic, readonly) id<RBGCButtonLike> buttonY;
+@property(nonatomic, readonly) id<RBGCButtonLike> leftShoulder;
+@property(nonatomic, readonly) id<RBGCButtonLike> rightShoulder;
+@optional
+@property(nonatomic, readonly, nullable) id<RBGCButtonLike> leftThumbstickButton;
+@property(nonatomic, readonly, nullable) id<RBGCButtonLike> rightThumbstickButton;
+@property(nonatomic, readonly, nullable) id<RBGCButtonLike> buttonMenu;
+@property(nonatomic, readonly, nullable) id<RBGCButtonLike> buttonOptions;
+@property(nonatomic, readonly, nullable) id<RBGCButtonLike> buttonHome;
+@end
+
+@protocol RBGCMicroGamepadLike <NSObject>
+@property(nonatomic, readonly) id<RBGCDirectionPadLike> dpad;
+@property(nonatomic, readonly) id<RBGCButtonLike> buttonA;
+@property(nonatomic, readonly) id<RBGCButtonLike> buttonX;
+@optional
+@property(nonatomic, readonly, nullable) id<RBGCButtonLike> buttonMenu;
+@end
+
+@protocol RBGCControllerLike <NSObject>
++ (NSArray<id<RBGCControllerLike>> *)controllers;
+@property(nonatomic, readonly, nullable) id<RBGCExtendedGamepadLike> extendedGamepad;
+@property(nonatomic, readonly, nullable) id<RBGCMicroGamepadLike> microGamepad;
+@end
+
+typedef void (^RBAlertActionHandlerBlock)(UIAlertAction *action);
+
+typedef struct {
+    BOOL hasController;
+    BOOL up;
+    BOOL down;
+    BOOL left;
+    BOOL right;
+    BOOL confirm;
+    BOOL back;
+    BOOL secondary;
+    BOOL pagePrev;
+    BOOL pageNext;
+    BOOL menuTrigger;
+    float rightStickY;
+} RBGamepadInputSnapshot;
+
+static const void *kRBAlertActionHandlerKey = &kRBAlertActionHandlerKey;
+
+static const float kRBStickNavThreshold = 0.55f;
+static const float kRBRightStickDeadzone = 0.25f;
+static const CFTimeInterval kRBRepeatInitialDelay = 0.34;
+static const CFTimeInterval kRBRepeatInterval = 0.11;
+static const CFTimeInterval kRBWindowGraceSeconds = 3.0;
+static const NSInteger kRBPageJumpRows = 5;
+
+static NSInteger gRBInputCaptureSuspensionCount = 0;
+static __strong RBMenuGamepadNavigator *gRBActiveNavigator = nil;
+
+// =============================================================================
+// Public-API UIAlertAction Handler Capture (Zero Private APIs)
+// =============================================================================
+
+@interface UIAlertAction (RBMenuGamepadNavigatorCapture)
++ (instancetype)rb_gamepadActionWithTitle:(nullable NSString *)title
+                                    style:(UIAlertActionStyle)style
+                                  handler:(void (^ _Nullable)(UIAlertAction *action))handler;
+@end
+
+@implementation UIAlertAction (RBMenuGamepadNavigatorCapture)
+
++ (instancetype)rb_gamepadActionWithTitle:(nullable NSString *)title
+                                    style:(UIAlertActionStyle)style
+                                  handler:(void (^ _Nullable)(UIAlertAction *action))handler {
+    UIAlertAction *action = [self rb_gamepadActionWithTitle:title style:style handler:handler];
+    if (action != nil && handler != nil) {
+        objc_setAssociatedObject(action,
+                                 kRBAlertActionHandlerKey,
+                                 [handler copy],
+                                 OBJC_ASSOCIATION_COPY_NONATOMIC);
+    }
+    return action;
+}
+
+@end
+
+static NSArray<id<RBGCControllerLike>> *RBConnectedControllers(void) {
+    Class gcClass = NSClassFromString(@"GCController");
+    SEL sel = @selector(controllers);
+    if (gcClass == Nil || ![gcClass respondsToSelector:sel]) {
+        return @[];
+    }
+    id (*getter)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+    id result = getter(gcClass, sel);
+    return [result isKindOfClass:[NSArray class]] ? (NSArray<id<RBGCControllerLike>> *)result : @[];
+}
+
+static BOOL RBOptionalButtonPressed(id object, SEL selector) {
+    if (object == nil || ![object respondsToSelector:selector]) return NO;
+    id<RBGCButtonLike> (*getter)(id, SEL) = (id<RBGCButtonLike> (*)(id, SEL))objc_msgSend;
+    id<RBGCButtonLike> button = getter(object, selector);
+    return button != nil && button.isPressed;
+}
+
+static RBGamepadInputSnapshot RBPollAllControllers(void) {
+    RBGamepadInputSnapshot snap;
+    memset(&snap, 0, sizeof(snap));
+
+    NSArray<id<RBGCControllerLike>> *controllers = RBConnectedControllers();
+    for (id<RBGCControllerLike> controller in controllers) {
+        id<RBGCExtendedGamepadLike> pad = controller.extendedGamepad;
+        if (pad != nil) {
+            snap.hasController = YES;
+            id<RBGCDirectionPadLike> dpad = pad.dpad;
+            id<RBGCDirectionPadLike> lstick = pad.leftThumbstick;
+            id<RBGCDirectionPadLike> rstick = pad.rightThumbstick;
+            const float lx = lstick.xAxis.value;
+            const float ly = lstick.yAxis.value;
+            const float ry = rstick.yAxis.value;
+
+            if (dpad.up.isPressed || ly > kRBStickNavThreshold) snap.up = YES;
+            if (dpad.down.isPressed || ly < -kRBStickNavThreshold) snap.down = YES;
+            if (dpad.left.isPressed || lx < -kRBStickNavThreshold) snap.left = YES;
+            if (dpad.right.isPressed || lx > kRBStickNavThreshold) snap.right = YES;
+
+            if (pad.buttonA.isPressed) snap.confirm = YES;
+            if (pad.buttonB.isPressed) snap.back = YES;
+            if (pad.buttonX.isPressed) snap.secondary = YES;
+            if (pad.leftShoulder.isPressed) snap.pagePrev = YES;
+            if (pad.rightShoulder.isPressed) snap.pageNext = YES;
+
+            if (fabsf(ry) > fabsf(snap.rightStickY)) {
+                snap.rightStickY = ry;
+            }
+
+            const BOOL home = RBOptionalButtonPressed(pad, @selector(buttonHome));
+            const BOOL options = RBOptionalButtonPressed(pad, @selector(buttonOptions));
+            const BOOL menu = RBOptionalButtonPressed(pad, @selector(buttonMenu));
+            if (home || (options && menu)) {
+                snap.menuTrigger = YES;
+            }
+            continue;
+        }
+
+        id<RBGCMicroGamepadLike> micro = controller.microGamepad;
+        if (micro != nil) {
+            snap.hasController = YES;
+            id<RBGCDirectionPadLike> dpad = micro.dpad;
+            if (dpad.up.isPressed || dpad.yAxis.value > kRBStickNavThreshold) snap.up = YES;
+            if (dpad.down.isPressed || dpad.yAxis.value < -kRBStickNavThreshold) snap.down = YES;
+            if (dpad.left.isPressed || dpad.xAxis.value < -kRBStickNavThreshold) snap.left = YES;
+            if (dpad.right.isPressed || dpad.xAxis.value > kRBStickNavThreshold) snap.right = YES;
+            if (micro.buttonA.isPressed) snap.confirm = YES;
+            if (RBOptionalButtonPressed(micro, @selector(buttonMenu))) snap.back = YES;
+            if (micro.buttonX.isPressed) snap.secondary = YES;
+        }
+    }
+    return snap;
+}
+
+// =============================================================================
+// View Hierarchy Helpers
+// =============================================================================
+
+static BOOL RBViewIsVisible(UIView * _Nullable view) {
+    return view != nil && !view.hidden && view.alpha > 0.01;
+}
+
+static UITableView * _Nullable RBFindTableViewInViewController(UIViewController * _Nullable vc) {
+    if (vc == nil || !vc.isViewLoaded) return nil;
+    if ([vc isKindOfClass:[UITableViewController class]]) {
+        UITableView *tv = ((UITableViewController *)vc).tableView;
+        return RBViewIsVisible(tv) ? tv : nil;
+    }
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:vc.view];
+    while (queue.count > 0) {
+        UIView *cur = queue.firstObject;
+        [queue removeObjectAtIndex:0];
+        if (!RBViewIsVisible(cur)) continue;
+        if ([cur isKindOfClass:[UITableView class]]) {
+            return (UITableView *)cur;
+        }
+        [queue addObjectsFromArray:cur.subviews];
+    }
+    return nil;
+}
+
+static UIScrollView * _Nullable RBFindScrollViewInView(UIView * _Nullable root) {
+    if (!RBViewIsVisible(root)) return nil;
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:root];
+    while (queue.count > 0) {
+        UIView *cur = queue.firstObject;
+        [queue removeObjectAtIndex:0];
+        if (!RBViewIsVisible(cur)) continue;
+        if ([cur isKindOfClass:[UIScrollView class]]) {
+            UIScrollView *sv = (UIScrollView *)cur;
+            if (sv.isScrollEnabled) return sv;
+        }
+        [queue addObjectsFromArray:cur.subviews];
+    }
+    return nil;
+}
+
+static __kindof UIControl * _Nullable RBFindControlOfClass(Class cls, UIView * _Nullable root) {
+    if (!RBViewIsVisible(root)) return nil;
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:root];
+    while (queue.count > 0) {
+        UIView *cur = queue.firstObject;
+        [queue removeObjectAtIndex:0];
+        if (!RBViewIsVisible(cur)) continue;
+        if ([cur isKindOfClass:cls]) {
+            UIControl *ctrl = (UIControl *)cur;
+            if (ctrl.enabled && ctrl.userInteractionEnabled) {
+                return ctrl;
+            }
+        }
+        [queue addObjectsFromArray:cur.subviews];
+    }
+    return nil;
+}
+
+static UISegmentedControl * _Nullable RBFindHeaderSegmentedControl(UIViewController * _Nullable vc,
+                                                                   UITableView * _Nullable tableView) {
+    if (vc == nil) return nil;
+    UIView *titleView = vc.navigationItem.titleView;
+    if (titleView != nil) {
+        UISegmentedControl *seg = RBFindControlOfClass([UISegmentedControl class], titleView);
+        if (seg != nil && seg.numberOfSegments > 1) return seg;
+    }
+    if (tableView.tableHeaderView != nil) {
+        UISegmentedControl *seg = RBFindControlOfClass([UISegmentedControl class], tableView.tableHeaderView);
+        if (seg != nil && seg.numberOfSegments > 1) return seg;
+    }
+    if (vc.isViewLoaded) {
+        // Look for a segmented control outside table cells (e.g. top filter bar).
+        NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:vc.view];
+        while (queue.count > 0) {
+            UIView *cur = queue.firstObject;
+            [queue removeObjectAtIndex:0];
+            if (!RBViewIsVisible(cur)) continue;
+            if ([cur isKindOfClass:[UITableViewCell class]]) continue;
+            if ([cur isKindOfClass:[UISegmentedControl class]]) {
+                UISegmentedControl *seg = (UISegmentedControl *)cur;
+                if (seg.enabled && seg.userInteractionEnabled && seg.numberOfSegments > 1) {
+                    return seg;
+                }
+            }
+            [queue addObjectsFromArray:cur.subviews];
+        }
+    }
+    return nil;
+}
+
+static NSArray<UIControl *> *RBCollectFocusableControlsInView(UIView * _Nullable root) {
+    if (!RBViewIsVisible(root)) return @[];
+    NSMutableArray<UIControl *> *controls = [NSMutableArray array];
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:root];
+    while (queue.count > 0) {
+        UIView *cur = queue.firstObject;
+        [queue removeObjectAtIndex:0];
+        if (!RBViewIsVisible(cur)) continue;
+        if ([cur isKindOfClass:[UIButton class]] ||
+            [cur isKindOfClass:[UISwitch class]] ||
+            [cur isKindOfClass:[UISlider class]] ||
+            [cur isKindOfClass:[UISegmentedControl class]]) {
+            UIControl *ctrl = (UIControl *)cur;
+            if (ctrl.enabled && ctrl.userInteractionEnabled &&
+                ctrl.bounds.size.width >= 10.0 && ctrl.bounds.size.height >= 10.0) {
+                [controls addObject:ctrl];
+                continue;
+            }
+        }
+        [queue addObjectsFromArray:cur.subviews];
+    }
+    [controls sortUsingComparator:^NSComparisonResult(UIControl *a, UIControl *b) {
+        CGRect ra = [a convertRect:a.bounds toView:root];
+        CGRect rb = [b convertRect:b.bounds toView:root];
+        if (fabs(CGRectGetMidY(ra) - CGRectGetMidY(rb)) > 14.0) {
+            return CGRectGetMidY(ra) < CGRectGetMidY(rb) ? NSOrderedAscending : NSOrderedDescending;
+        }
+        return CGRectGetMidX(ra) < CGRectGetMidX(rb) ? NSOrderedAscending : NSOrderedDescending;
+    }];
+    return controls;
+}
+
+static NSArray<NSIndexPath *> *RBAllIndexPathsInTableView(UITableView *tableView) {
+    if (tableView == nil) return @[];
+    const NSInteger sections = tableView.numberOfSections;
+    if (sections <= 0) return @[];
+    NSMutableArray<NSIndexPath *> *paths = [NSMutableArray array];
+    for (NSInteger s = 0; s < sections; ++s) {
+        const NSInteger rows = [tableView numberOfRowsInSection:s];
+        for (NSInteger r = 0; r < rows; ++r) {
+            [paths addObject:[NSIndexPath indexPathForRow:r inSection:s]];
+        }
+    }
+    return paths;
+}
+
+static NSArray<UIAlertAction *> *RBOrderedEnabledAlertActions(UIAlertController *alert) {
+    if (alert == nil) return @[];
+    NSMutableArray<UIAlertAction *> *regular = [NSMutableArray array];
+    NSMutableArray<UIAlertAction *> *cancels = [NSMutableArray array];
+    for (UIAlertAction *action in alert.actions) {
+        if (!action.enabled) continue;
+        if (alert.preferredStyle == UIAlertControllerStyleActionSheet &&
+            action.style == UIAlertActionStyleCancel) {
+            [cancels addObject:action];
+        } else {
+            [regular addObject:action];
+        }
+    }
+    [regular addObjectsFromArray:cancels];
+    return regular;
+}
+
+static BOOL RBAdjustSlider(UISlider *slider, NSInteger direction) {
+    if (slider == nil || !slider.enabled || direction == 0) return NO;
+    IMP baseInc = [UISlider instanceMethodForSelector:@selector(accessibilityIncrement)];
+    IMP currInc = [slider methodForSelector:@selector(accessibilityIncrement)];
+    if (currInc != baseInc) {
+        if (direction > 0) [slider accessibilityIncrement];
+        else [slider accessibilityDecrement];
+        return YES;
+    }
+    const float minV = slider.minimumValue;
+    const float maxV = slider.maximumValue;
+    const float range = maxV - minV;
+    if (!(range > 0.0f) || !isfinite(range)) return NO;
+
+    float step = (range <= 20.0f && fabsf(range - roundf(range)) < 1e-4f) ? 1.0f : (range / 20.0f);
+    const float before = slider.value;
+    float target = fminf(maxV, fmaxf(minV, before + (float)direction * step));
+    if (fabsf(target - before) < 1e-6f) return NO;
+
+    slider.value = target;
+    [slider sendActionsForControlEvents:UIControlEventValueChanged];
+    [slider sendActionsForControlEvents:UIControlEventTouchUpInside];
+
+    // If a custom cell snapped the value back to `before` due to a coarser step, retry with range/10.
+    if (fabsf(slider.value - before) < 1e-6f && step < (range / 10.0f)) {
+        const float larger = fminf(maxV, fmaxf(minV, before + (float)direction * (range / 10.0f)));
+        if (fabsf(larger - before) >= 1e-6f) {
+            slider.value = larger;
+            [slider sendActionsForControlEvents:UIControlEventValueChanged];
+            [slider sendActionsForControlEvents:UIControlEventTouchUpInside];
+        }
+    }
+    return YES;
+}
+
+static BOOL RBAdjustSegmentedControl(UISegmentedControl *seg, NSInteger direction, BOOL wrap) {
+    if (seg == nil || !seg.enabled || seg.numberOfSegments <= 1 || direction == 0) return NO;
+    const NSInteger count = (NSInteger)seg.numberOfSegments;
+    NSInteger current = seg.selectedSegmentIndex;
+    if (current < 0 || current >= count) current = 0;
+
+    for (NSInteger step = 1; step <= count; ++step) {
+        NSInteger candidate = current + direction * step;
+        if (wrap) {
+            candidate = ((candidate % count) + count) % count;
+        } else if (candidate < 0 || candidate >= count) {
+            return NO;
+        }
+        if ([seg isEnabledForSegmentAtIndex:(NSUInteger)candidate]) {
+            if (candidate == current) return NO;
+            seg.selectedSegmentIndex = candidate;
+            [seg sendActionsForControlEvents:UIControlEventValueChanged];
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static BOOL RBTriggerBarButtonItem(UIBarButtonItem * _Nullable item) {
+    if (item == nil || !item.enabled) return NO;
+    if (item.target != nil && item.action != NULL) {
+        return [UIApplication.sharedApplication sendAction:item.action
+                                                        to:item.target
+                                                      from:item
+                                                  forEvent:nil];
+    }
+    if ([item.customView isKindOfClass:[UIControl class]]) {
+        UIControl *ctrl = (UIControl *)item.customView;
+        if (ctrl.enabled) {
+            [ctrl sendActionsForControlEvents:UIControlEventTouchUpInside];
+            return YES;
+        }
+    }
+    return NO;
+}
+
+// =============================================================================
+// RBMenuGamepadNavigator Implementation
+// =============================================================================
+
+@interface RBMenuGamepadNavigator ()
+@property(nonatomic, weak, nullable) UIViewController *menuRoot;
+@property(nonatomic, copy, nullable) dispatch_block_t onRequestClose;
+@property(nonatomic, strong, nullable) CADisplayLink *displayLink;
+@property(nonatomic, strong) UIView *focusView;
+@property(nonatomic, strong) NSMapTable<UIViewController *, NSIndexPath *> *tableFocusMap;
+@property(nonatomic, strong) NSMapTable<UIViewController *, NSNumber *> *alertFocusMap;
+@property(nonatomic, strong) NSMapTable<UIViewController *, NSNumber *> *controlFocusMap;
+@property(nonatomic, weak, nullable) UIViewController *lastTargetVC;
+@property(nonatomic, strong, readwrite, nullable) NSIndexPath *focusedIndexPath;
+@property(nonatomic, assign, readwrite) NSInteger focusedAlertActionIndex;
+@property(nonatomic, assign) BOOL attached;
+@property(nonatomic, assign) BOOL hasSeenWindow;
+@property(nonatomic, assign) BOOL activatingAlert;
+@property(nonatomic, assign) BOOL controllerWasConnected;
+@property(nonatomic, assign) CFTimeInterval attachTimestamp;
+@property(nonatomic, assign) CFTimeInterval lastTickTimestamp;
+
+// Edge & key-repeat tracking
+@property(nonatomic, assign) BOOL prevUp;
+@property(nonatomic, assign) BOOL prevDown;
+@property(nonatomic, assign) BOOL prevLeft;
+@property(nonatomic, assign) BOOL prevRight;
+@property(nonatomic, assign) BOOL prevConfirm;
+@property(nonatomic, assign) BOOL prevBack;
+@property(nonatomic, assign) BOOL prevSecondary;
+@property(nonatomic, assign) BOOL prevPagePrev;
+@property(nonatomic, assign) BOOL prevPageNext;
+@property(nonatomic, assign) RBMenuGamepadAction repeatingAction;
+@property(nonatomic, assign) BOOL hasRepeatingAction;
+@property(nonatomic, assign) CFTimeInterval nextRepeatTimestamp;
+@end
+
+@implementation RBMenuGamepadNavigator
+
++ (void)load {
+    [self installAlertActionSupport];
+}
+
++ (void)installAlertActionSupport {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        Class cls = [UIAlertAction class];
+        Method original = class_getClassMethod(cls, @selector(actionWithTitle:style:handler:));
+        Method replacement = class_getClassMethod(cls, @selector(rb_gamepadActionWithTitle:style:handler:));
+        if (original != NULL && replacement != NULL) {
+            method_exchangeImplementations(original, replacement);
+        }
+    });
+}
+
++ (void)beginInputCaptureSuspension {
+    void (^work)(void) = ^{
+        gRBInputCaptureSuspensionCount += 1;
+        if (gRBActiveNavigator != nil) {
+            gRBActiveNavigator.focusView.hidden = YES;
+            gRBActiveNavigator.hasRepeatingAction = NO;
+        }
+    };
+    if (NSThread.isMainThread) work();
+    else dispatch_async(dispatch_get_main_queue(), work);
+}
+
++ (void)endInputCaptureSuspension {
+    void (^work)(void) = ^{
+        if (gRBInputCaptureSuspensionCount > 0) {
+            gRBInputCaptureSuspensionCount -= 1;
+        }
+        if (gRBInputCaptureSuspensionCount == 0 && gRBActiveNavigator != nil) {
+            [gRBActiveNavigator captureInitialControllerState];
+        }
+    };
+    if (NSThread.isMainThread) work();
+    else dispatch_async(dispatch_get_main_queue(), work);
+}
+
++ (instancetype)attachToMenuRoot:(UIViewController *)menuRoot
+                  onRequestClose:(nullable dispatch_block_t)onRequestClose {
+    [self installAlertActionSupport];
+    if (gRBActiveNavigator != nil) {
+        [gRBActiveNavigator detach];
+    }
+    RBMenuGamepadNavigator *navigator = [[RBMenuGamepadNavigator alloc] initWithMenuRoot:menuRoot
+                                                                          onRequestClose:onRequestClose];
+    gRBActiveNavigator = navigator;
+    [navigator start];
+    return navigator;
+}
+
++ (void)detachFromMenuRoot:(nullable UIViewController *)menuRoot {
+    if (gRBActiveNavigator == nil) return;
+    if (menuRoot == nil || gRBActiveNavigator.menuRoot == menuRoot || gRBActiveNavigator.menuRoot == nil) {
+        [gRBActiveNavigator detach];
+    }
+}
+
+- (instancetype)initWithMenuRoot:(UIViewController *)menuRoot
+                  onRequestClose:(nullable dispatch_block_t)onRequestClose {
+    self = [super init];
+    if (!self) return nil;
+    _menuRoot = menuRoot;
+    _onRequestClose = [onRequestClose copy];
+    _tableFocusMap = [NSMapTable weakToStrongObjectsMapTable];
+    _alertFocusMap = [NSMapTable weakToStrongObjectsMapTable];
+    _controlFocusMap = [NSMapTable weakToStrongObjectsMapTable];
+    _focusedAlertActionIndex = NSNotFound;
+
+    UIView *ring = [[UIView alloc] initWithFrame:CGRectZero];
+    ring.userInteractionEnabled = NO;
+    ring.isAccessibilityElement = NO;
+    ring.accessibilityIdentifier = @"rewindbox.menu.gamepad.focus";
+    UIColor *accent = [UIColor colorWithRed:0.55 green:0.43 blue:1.0 alpha:1.0];
+    ring.backgroundColor = [accent colorWithAlphaComponent:0.16];
+    ring.layer.borderColor = [accent colorWithAlphaComponent:0.96].CGColor;
+    ring.layer.borderWidth = 2.5;
+    ring.layer.cornerRadius = 11.0;
+    ring.layer.zPosition = 9999.0;
+    ring.hidden = YES;
+    _focusView = ring;
+    return self;
+}
+
+- (void)dealloc {
+    [_displayLink invalidate];
+    _displayLink = nil;
+    [_focusView removeFromSuperview];
+}
+
+- (void)captureInitialControllerState {
+    RBGamepadInputSnapshot snap = RBPollAllControllers();
+    self.controllerWasConnected = snap.hasController;
+    self.prevUp = snap.up;
+    self.prevDown = snap.down;
+    self.prevLeft = snap.left;
+    self.prevRight = snap.right;
+    self.prevConfirm = snap.confirm;
+    self.prevBack = snap.back;
+    self.prevSecondary = snap.secondary;
+    self.prevPagePrev = snap.pagePrev;
+    self.prevPageNext = snap.pageNext;
+    self.hasRepeatingAction = NO;
+}
+
+- (void)start {
+    self.attached = YES;
+    self.attachTimestamp = CACurrentMediaTime();
+    self.lastTickTimestamp = self.attachTimestamp;
+    self.hasSeenWindow = (self.menuRoot.viewIfLoaded.window != nil);
+    [self captureInitialControllerState];
+
+    CADisplayLink *link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
+    [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    self.displayLink = link;
+
+    [self syncFocusForActiveTargetShowingRing:self.controllerWasConnected];
+}
+
+- (void)detach {
+    if (!self.attached) return;
+    self.attached = NO;
+    [self.displayLink invalidate];
+    self.displayLink = nil;
+    [self.focusView removeFromSuperview];
+    self.focusView.hidden = YES;
+    self.focusedIndexPath = nil;
+    self.focusedAlertActionIndex = NSNotFound;
+    if (gRBActiveNavigator == self) {
+        gRBActiveNavigator = nil;
+    }
+}
+
+// =============================================================================
+// Active Target Resolution
+// =============================================================================
+
+- (nullable UIViewController *)activeTargetViewController {
+    UIViewController *root = self.menuRoot;
+    if (root == nil) return nil;
+
+    UIViewController *cur = root;
+    NSUInteger guard = 0;
+    while (cur.presentedViewController != nil && !cur.presentedViewController.isBeingDismissed && guard < 16) {
+        cur = cur.presentedViewController;
+        ++guard;
+    }
+    guard = 0;
+    while (guard < 8) {
+        if ([cur isKindOfClass:[UINavigationController class]]) {
+            UIViewController *top = ((UINavigationController *)cur).topViewController;
+            if (top == nil || top == cur) break;
+            cur = top;
+        } else if ([cur isKindOfClass:[UITabBarController class]]) {
+            UIViewController *sel = ((UITabBarController *)cur).selectedViewController;
+            if (sel == nil || sel == cur) break;
+            cur = sel;
+        } else {
+            break;
+        }
+        ++guard;
+    }
+    return cur;
+}
+
+// =============================================================================
+// 60 Hz Polling Loop
+// =============================================================================
+
+- (void)tick:(CADisplayLink *)link {
+    if (!self.attached) return;
+
+    UIViewController *root = self.menuRoot;
+    if (root == nil) {
+        [self detach];
+        return;
+    }
+
+    const CFTimeInterval now = CACurrentMediaTime();
+    const CFTimeInterval dt = MIN(MAX(now - self.lastTickTimestamp, 0.0), 0.1);
+    self.lastTickTimestamp = now;
+
+    const BOOL inWindow = (root.viewIfLoaded.window != nil);
+    if (inWindow) {
+        self.hasSeenWindow = YES;
+    } else if (self.hasSeenWindow && !root.isBeingPresented) {
+        [self detach];
+        return;
+    } else if (!self.hasSeenWindow && !root.isBeingPresented &&
+               root.presentingViewController == nil &&
+               (now - self.attachTimestamp) > kRBWindowGraceSeconds) {
+        [self detach];
+        return;
+    }
+
+    if (gRBInputCaptureSuspensionCount > 0) {
+        self.focusView.hidden = YES;
+        self.hasRepeatingAction = NO;
+        return;
+    }
+
+    RBGamepadInputSnapshot snap = RBPollAllControllers();
+    self.controllerWasConnected = snap.hasController;
+
+    if (!snap.hasController) {
+        self.focusView.hidden = YES;
+        self.prevUp = self.prevDown = self.prevLeft = self.prevRight = NO;
+        self.prevConfirm = self.prevBack = self.prevSecondary = NO;
+        self.prevPagePrev = self.prevPageNext = NO;
+        self.hasRepeatingAction = NO;
+        return;
+    }
+
+    // Detect fresh button edges.
+    const BOOL upEdge = snap.up && !self.prevUp;
+    const BOOL downEdge = snap.down && !self.prevDown;
+    const BOOL leftEdge = snap.left && !self.prevLeft;
+    const BOOL rightEdge = snap.right && !self.prevRight;
+    const BOOL confirmEdge = snap.confirm && !self.prevConfirm;
+    const BOOL backEdge = snap.back && !self.prevBack;
+    const BOOL secondaryEdge = snap.secondary && !self.prevSecondary;
+    const BOOL pagePrevEdge = snap.pagePrev && !self.prevPagePrev;
+    const BOOL pageNextEdge = snap.pageNext && !self.prevPageNext;
+
+    self.prevUp = snap.up;
+    self.prevDown = snap.down;
+    self.prevLeft = snap.left;
+    self.prevRight = snap.right;
+    self.prevConfirm = snap.confirm;
+    self.prevBack = snap.back;
+    self.prevSecondary = snap.secondary;
+    self.prevPagePrev = snap.pagePrev;
+    self.prevPageNext = snap.pageNext;
+
+    // Directional key-repeat state machine.
+    BOOL repeatFired = NO;
+    RBMenuGamepadAction repeatAction = RBMenuGamepadActionDown;
+    if (upEdge) {
+        self.hasRepeatingAction = YES;
+        self.repeatingAction = RBMenuGamepadActionUp;
+        self.nextRepeatTimestamp = now + kRBRepeatInitialDelay;
+    } else if (downEdge) {
+        self.hasRepeatingAction = YES;
+        self.repeatingAction = RBMenuGamepadActionDown;
+        self.nextRepeatTimestamp = now + kRBRepeatInitialDelay;
+    } else if (leftEdge) {
+        self.hasRepeatingAction = YES;
+        self.repeatingAction = RBMenuGamepadActionLeft;
+        self.nextRepeatTimestamp = now + kRBRepeatInitialDelay;
+    } else if (rightEdge) {
+        self.hasRepeatingAction = YES;
+        self.repeatingAction = RBMenuGamepadActionRight;
+        self.nextRepeatTimestamp = now + kRBRepeatInitialDelay;
+    } else if (self.hasRepeatingAction) {
+        const BOOL stillHeld =
+            (self.repeatingAction == RBMenuGamepadActionUp && snap.up) ||
+            (self.repeatingAction == RBMenuGamepadActionDown && snap.down) ||
+            (self.repeatingAction == RBMenuGamepadActionLeft && snap.left) ||
+            (self.repeatingAction == RBMenuGamepadActionRight && snap.right);
+        if (!stillHeld) {
+            self.hasRepeatingAction = NO;
+        } else if (now >= self.nextRepeatTimestamp) {
+            repeatFired = YES;
+            repeatAction = self.repeatingAction;
+            self.nextRepeatTimestamp = now + kRBRepeatInterval;
+        }
+    }
+
+    if (backEdge) {
+        [self performAction:RBMenuGamepadActionBack];
+    } else if (confirmEdge) {
+        [self performAction:RBMenuGamepadActionConfirm];
+    } else if (secondaryEdge) {
+        [self performAction:RBMenuGamepadActionSecondary];
+    } else if (pagePrevEdge) {
+        [self performAction:RBMenuGamepadActionPagePrevious];
+    } else if (pageNextEdge) {
+        [self performAction:RBMenuGamepadActionPageNext];
+    } else if (upEdge) {
+        [self performAction:RBMenuGamepadActionUp];
+    } else if (downEdge) {
+        [self performAction:RBMenuGamepadActionDown];
+    } else if (leftEdge) {
+        [self performAction:RBMenuGamepadActionLeft];
+    } else if (rightEdge) {
+        [self performAction:RBMenuGamepadActionRight];
+    } else if (repeatFired) {
+        [self performAction:repeatAction];
+    }
+
+    // Smooth right-stick vertical scrolling on tables / scroll views.
+    if (fabsf(snap.rightStickY) > kRBRightStickDeadzone && dt > 0.0) {
+        [self applyRightStickScroll:snap.rightStickY deltaTime:dt];
+    }
+
+    if (self.attached) {
+        [self syncFocusForActiveTargetShowingRing:YES];
+    }
+}
+
+- (void)applyRightStickScroll:(float)rightStickY deltaTime:(CFTimeInterval)dt {
+    UIViewController *target = [self activeTargetViewController];
+    if (target == nil || [target isKindOfClass:[UIAlertController class]]) return;
+    UIScrollView *scrollView = RBFindTableViewInViewController(target) ?: RBFindScrollViewInView(target.viewIfLoaded);
+    if (scrollView == nil) return;
+
+    const CGFloat minOffsetY = -scrollView.adjustedContentInset.top;
+    const CGFloat maxOffsetY = MAX(minOffsetY,
+                                   scrollView.contentSize.height - scrollView.bounds.size.height +
+                                   scrollView.adjustedContentInset.bottom);
+    if (maxOffsetY <= minOffsetY + 1.0) return;
+
+    // Positive stick Y is upward -> scroll content up (decrease contentOffset.y).
+    const CGFloat delta = (CGFloat)(-rightStickY) * 560.0 * (CGFloat)dt;
+    CGPoint offset = scrollView.contentOffset;
+    offset.y = MIN(maxOffsetY, MAX(minOffsetY, offset.y + delta));
+    [scrollView setContentOffset:offset animated:NO];
+}
+
+// =============================================================================
+// Focus Synchronization & Highlight Rendering
+// =============================================================================
+
+- (void)syncFocusForActiveTargetShowingRing:(BOOL)showRing {
+    UIViewController *target = [self activeTargetViewController];
+    if (target == nil || !target.isViewLoaded) {
+        self.focusView.hidden = YES;
+        self.focusedIndexPath = nil;
+        self.focusedAlertActionIndex = NSNotFound;
+        return;
+    }
+
+    if (self.lastTargetVC != target) {
+        self.lastTargetVC = target;
+        self.activatingAlert = NO;
+    }
+
+    if ([target isKindOfClass:[UIAlertController class]]) {
+        self.focusedIndexPath = nil;
+        [self syncFocusForAlert:(UIAlertController *)target showRing:showRing];
+        return;
+    }
+
+    self.focusedAlertActionIndex = NSNotFound;
+
+    UITableView *tableView = RBFindTableViewInViewController(target);
+    if (tableView != nil) {
+        [self syncFocusForTableView:tableView inViewController:target showRing:showRing];
+        return;
+    }
+
+    self.focusedIndexPath = nil;
+    [self syncFocusForGenericViewController:target showRing:showRing];
+}
+
+- (void)syncFocusForTableView:(UITableView *)tableView
+             inViewController:(UIViewController *)vc
+                     showRing:(BOOL)showRing {
+    NSArray<NSIndexPath *> *paths = RBAllIndexPathsInTableView(tableView);
+    if (paths.count == 0) {
+        self.focusedIndexPath = nil;
+        self.focusView.hidden = YES;
+        return;
+    }
+
+    NSIndexPath *focused = [self.tableFocusMap objectForKey:vc];
+    if (focused == nil || ![paths containsObject:focused]) {
+        // Clamp near previous section/row if table reloaded with fewer rows.
+        if (focused != nil) {
+            NSIndexPath *fallback = paths.lastObject;
+            for (NSIndexPath *candidate in paths) {
+                if (candidate.section > focused.section ||
+                    (candidate.section == focused.section && candidate.row >= focused.row)) {
+                    fallback = candidate;
+                    break;
+                }
+            }
+            focused = fallback;
+        } else {
+            focused = paths.firstObject;
+        }
+        [self.tableFocusMap setObject:focused forKey:vc];
+    }
+    self.focusedIndexPath = focused;
+
+    if (!showRing) {
+        self.focusView.hidden = YES;
+        return;
+    }
+
+    UITableViewCell *cell = [tableView cellForRowAtIndexPath:focused];
+    CGRect targetFrame = CGRectZero;
+    CGFloat radius = 11.0;
+    if (cell != nil) {
+        targetFrame = CGRectInset(cell.frame, 0.5, 0.5);
+        if (cell.layer.cornerRadius > 0.0) {
+            radius = cell.layer.cornerRadius;
+        }
+    } else {
+        targetFrame = CGRectInset([tableView rectForRowAtIndexPath:focused], 8.0, 1.0);
+    }
+
+    if (CGRectIsEmpty(targetFrame) || targetFrame.size.width < 10.0 || targetFrame.size.height < 10.0) {
+        self.focusView.hidden = YES;
+        return;
+    }
+
+    if (self.focusView.superview != tableView) {
+        [self.focusView removeFromSuperview];
+        [tableView addSubview:self.focusView];
+    }
+    self.focusView.frame = targetFrame;
+    self.focusView.layer.cornerRadius = radius;
+    self.focusView.hidden = NO;
+    [tableView bringSubviewToFront:self.focusView];
+}
+
+- (nullable UIView *)findActionContainerViewInAlert:(UIAlertController *)alert
+                                          forAction:(UIAlertAction *)action
+                                      outScrollView:(UIScrollView * _Nullable * _Nullable)outScrollView {
+    if (alert == nil || !alert.isViewLoaded || action.title.length == 0) return nil;
+    UIView *root = alert.view;
+    NSMutableArray<UILabel *> *matches = [NSMutableArray array];
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:root];
+    while (queue.count > 0) {
+        UIView *cur = queue.firstObject;
+        [queue removeObjectAtIndex:0];
+        if (!RBViewIsVisible(cur) || cur == self.focusView) continue;
+        if ([cur isKindOfClass:[UILabel class]]) {
+            UILabel *label = (UILabel *)cur;
+            if ([label.text isEqualToString:action.title]) {
+                [matches addObject:label];
+            }
+        }
+        [queue addObjectsFromArray:cur.subviews];
+    }
+    if (matches.count == 0) return nil;
+
+    // Sort top-to-bottom in alert.view coordinates; if title/message matches action text,
+    // the action button label always sits below the header label.
+    [matches sortUsingComparator:^NSComparisonResult(UILabel *a, UILabel *b) {
+        const CGFloat ya = CGRectGetMidY([a convertRect:a.bounds toView:root]);
+        const CGFloat yb = CGRectGetMidY([b convertRect:b.bounds toView:root]);
+        if (ya < yb) return NSOrderedAscending;
+        if (ya > yb) return NSOrderedDescending;
+        return NSOrderedSame;
+    }];
+
+    UILabel *chosenLabel = matches.lastObject;
+    // Walk upward from the label to find the button row container inside alert.view.
+    UIView *best = chosenLabel;
+    UIView *cursor = chosenLabel.superview;
+    UIScrollView *enclosingScroll = nil;
+    while (cursor != nil && cursor != root) {
+        if ([cursor isKindOfClass:[UIScrollView class]] && enclosingScroll == nil) {
+            enclosingScroll = (UIScrollView *)cursor;
+        }
+        const CGSize sz = cursor.bounds.size;
+        if (sz.height >= 34.0 && sz.height <= 82.0 && sz.width >= 60.0 &&
+            sz.width <= root.bounds.size.width + 2.0 &&
+            ![cursor isKindOfClass:[UIScrollView class]]) {
+            best = cursor;
+        }
+        cursor = cursor.superview;
+    }
+    if (outScrollView != NULL) {
+        *outScrollView = enclosingScroll;
+    }
+    return best;
+}
+
+- (void)syncFocusForAlert:(UIAlertController *)alert showRing:(BOOL)showRing {
+    NSArray<UIAlertAction *> *actions = RBOrderedEnabledAlertActions(alert);
+    if (actions.count == 0) {
+        self.focusedAlertActionIndex = NSNotFound;
+        self.focusView.hidden = YES;
+        return;
+    }
+
+    NSNumber *stored = [self.alertFocusMap objectForKey:alert];
+    NSInteger idx = stored != nil ? stored.integerValue : NSNotFound;
+    if (idx == NSNotFound || idx < 0 || idx >= (NSInteger)actions.count) {
+        idx = 0;
+        if (alert.preferredAction != nil) {
+            NSUInteger prefIdx = [actions indexOfObject:alert.preferredAction];
+            if (prefIdx != NSNotFound) idx = (NSInteger)prefIdx;
+        }
+        [self.alertFocusMap setObject:@(idx) forKey:alert];
+    }
+    self.focusedAlertActionIndex = idx;
+
+    UIAlertAction *focusedAction = actions[(NSUInteger)idx];
+    if (alert.preferredStyle == UIAlertControllerStyleAlert && alert.preferredAction != focusedAction) {
+        alert.preferredAction = focusedAction;
+    }
+
+    if (!showRing) {
+        self.focusView.hidden = YES;
+        return;
+    }
+
+    UIScrollView *scrollView = nil;
+    UIView *container = [self findActionContainerViewInAlert:alert
+                                                   forAction:focusedAction
+                                               outScrollView:&scrollView];
+    if (container == nil) {
+        self.focusView.hidden = YES;
+        return;
+    }
+
+    UIView *host = (scrollView != nil) ? scrollView : alert.view;
+    CGRect rect = [container convertRect:container.bounds toView:host];
+    rect = CGRectInset(rect, 2.0, 2.0);
+    if (CGRectIsEmpty(rect) || rect.size.width < 10.0 || rect.size.height < 10.0) {
+        self.focusView.hidden = YES;
+        return;
+    }
+
+    if (self.focusView.superview != host) {
+        [self.focusView removeFromSuperview];
+        [host addSubview:self.focusView];
+    }
+    self.focusView.frame = rect;
+    self.focusView.layer.cornerRadius = 11.0;
+    self.focusView.hidden = NO;
+    [host bringSubviewToFront:self.focusView];
+}
+
+- (void)syncFocusForGenericViewController:(UIViewController *)vc showRing:(BOOL)showRing {
+    NSArray<UIControl *> *controls = RBCollectFocusableControlsInView(vc.viewIfLoaded);
+    if (controls.count == 0) {
+        self.focusView.hidden = YES;
+        return;
+    }
+    NSNumber *stored = [self.controlFocusMap objectForKey:vc];
+    NSInteger idx = stored != nil ? stored.integerValue : 0;
+    if (idx < 0 || idx >= (NSInteger)controls.count) {
+        idx = 0;
+        [self.controlFocusMap setObject:@(idx) forKey:vc];
+    }
+    if (!showRing) {
+        self.focusView.hidden = YES;
+        return;
+    }
+    UIControl *ctrl = controls[(NSUInteger)idx];
+    CGRect frame = CGRectInset([ctrl convertRect:ctrl.bounds toView:vc.view], -3.0, -3.0);
+    if (self.focusView.superview != vc.view) {
+        [self.focusView removeFromSuperview];
+        [vc.view addSubview:self.focusView];
+    }
+    self.focusView.frame = frame;
+    self.focusView.layer.cornerRadius = MAX(8.0, ctrl.layer.cornerRadius + 2.0);
+    self.focusView.hidden = NO;
+    [vc.view bringSubviewToFront:self.focusView];
+}
+
+// =============================================================================
+// Discrete Action Dispatch
+// =============================================================================
+
+- (BOOL)performAction:(RBMenuGamepadAction)action {
+    if (gRBInputCaptureSuspensionCount > 0) return NO;
+    UIViewController *target = [self activeTargetViewController];
+    if (target == nil) return NO;
+
+    if ([target isKindOfClass:[UIAlertController class]]) {
+        return [self handleAction:action onAlert:(UIAlertController *)target];
+    }
+
+    UITableView *tableView = RBFindTableViewInViewController(target);
+    if (tableView != nil) {
+        return [self handleAction:action onTableView:tableView inViewController:target];
+    }
+
+    return [self handleAction:action onGenericViewController:target];
+}
+
+#pragma mark - UIAlertController Navigation
+
+- (BOOL)handleAction:(RBMenuGamepadAction)action onAlert:(UIAlertController *)alert {
+    if (self.activatingAlert) return NO;
+    NSArray<UIAlertAction *> *actions = RBOrderedEnabledAlertActions(alert);
+
+    if (action == RBMenuGamepadActionBack) {
+        UIAlertAction *cancel = nil;
+        for (UIAlertAction *candidate in alert.actions) {
+            if (candidate.enabled && candidate.style == UIAlertActionStyleCancel) {
+                cancel = candidate;
+                break;
+            }
+        }
+        if (cancel == nil && actions.count == 1) {
+            cancel = actions.firstObject;
+        }
+        [self invokeAlertAction:cancel onAlert:alert];
+        return YES;
+    }
+
+    if (actions.count == 0) return NO;
+
+    [self syncFocusForAlert:alert showRing:self.controllerWasConnected];
+    NSInteger idx = self.focusedAlertActionIndex;
+    if (idx == NSNotFound || idx < 0 || idx >= (NSInteger)actions.count) idx = 0;
+
+    if (action == RBMenuGamepadActionUp || action == RBMenuGamepadActionLeft ||
+        action == RBMenuGamepadActionPagePrevious) {
+        idx = (idx - 1 + (NSInteger)actions.count) % (NSInteger)actions.count;
+        [self.alertFocusMap setObject:@(idx) forKey:alert];
+        self.focusedAlertActionIndex = idx;
+        [self syncFocusForAlert:alert showRing:self.controllerWasConnected];
+        [self scrollFocusedAlertActionVisible:alert action:actions[(NSUInteger)idx]];
+        return YES;
+    }
+
+    if (action == RBMenuGamepadActionDown || action == RBMenuGamepadActionRight ||
+        action == RBMenuGamepadActionPageNext) {
+        idx = (idx + 1) % (NSInteger)actions.count;
+        [self.alertFocusMap setObject:@(idx) forKey:alert];
+        self.focusedAlertActionIndex = idx;
+        [self syncFocusForAlert:alert showRing:self.controllerWasConnected];
+        [self scrollFocusedAlertActionVisible:alert action:actions[(NSUInteger)idx]];
+        return YES;
+    }
+
+    if (action == RBMenuGamepadActionConfirm) {
+        UIAlertAction *chosen = actions[(NSUInteger)idx];
+        [self invokeAlertAction:chosen onAlert:alert];
+        return YES;
+    }
+
+    return NO;
+}
+
+- (void)scrollFocusedAlertActionVisible:(UIAlertController *)alert action:(UIAlertAction *)action {
+    UIScrollView *scrollView = nil;
+    UIView *container = [self findActionContainerViewInAlert:alert
+                                                   forAction:action
+                                               outScrollView:&scrollView];
+    if (scrollView != nil && container != nil) {
+        CGRect rect = [container convertRect:container.bounds toView:scrollView];
+        [scrollView scrollRectToVisible:CGRectInset(rect, 0.0, -8.0) animated:YES];
+    }
+}
+
+- (void)invokeAlertAction:(nullable UIAlertAction *)action onAlert:(UIAlertController *)alert {
+    if (self.activatingAlert) return;
+    self.activatingAlert = YES;
+    self.focusView.hidden = YES;
+
+    RBAlertActionHandlerBlock handler =
+        action != nil ? (RBAlertActionHandlerBlock)objc_getAssociatedObject(action, kRBAlertActionHandlerKey) : nil;
+    __weak RBMenuGamepadNavigator *weakSelf = self;
+    dispatch_block_t runHandler = ^{
+        RBMenuGamepadNavigator *strongSelf = weakSelf;
+        if (strongSelf != nil) {
+            strongSelf.activatingAlert = NO;
+            [strongSelf captureInitialControllerState];
+        }
+        if (handler != nil && action != nil) {
+            handler(action);
+        }
+    };
+
+    if (alert.presentingViewController != nil) {
+        [alert dismissViewControllerAnimated:YES completion:runHandler];
+    } else {
+        runHandler();
+    }
+}
+
+#pragma mark - UITableView Navigation
+
+- (BOOL)handleAction:(RBMenuGamepadAction)action
+         onTableView:(UITableView *)tableView
+    inViewController:(UIViewController *)vc {
+    if (action == RBMenuGamepadActionBack) {
+        return [self navigateBackFromViewController:vc];
+    }
+
+    if (action == RBMenuGamepadActionSecondary) {
+        if (RBTriggerBarButtonItem(vc.navigationItem.rightBarButtonItem)) {
+            return YES;
+        }
+        return NO;
+    }
+
+    NSArray<NSIndexPath *> *paths = RBAllIndexPathsInTableView(tableView);
+
+    if (action == RBMenuGamepadActionPagePrevious || action == RBMenuGamepadActionPageNext) {
+        const NSInteger dir = (action == RBMenuGamepadActionPageNext) ? 1 : -1;
+        UISegmentedControl *headerSeg = RBFindHeaderSegmentedControl(vc, tableView);
+        if (headerSeg != nil && RBAdjustSegmentedControl(headerSeg, dir, YES)) {
+            [self syncFocusForTableView:tableView inViewController:vc showRing:self.controllerWasConnected];
+            return YES;
+        }
+        if (paths.count == 0) return NO;
+        return [self moveTableFocusInTableView:tableView
+                              inViewController:vc
+                                         paths:paths
+                                         delta:dir * kRBPageJumpRows
+                                          wrap:NO];
+    }
+
+    if (paths.count == 0) {
+        if (action == RBMenuGamepadActionLeft || action == RBMenuGamepadActionRight) {
+            UISegmentedControl *headerSeg = RBFindHeaderSegmentedControl(vc, tableView);
+            if (headerSeg != nil) {
+                return RBAdjustSegmentedControl(headerSeg, action == RBMenuGamepadActionRight ? 1 : -1, NO);
+            }
+        }
+        return NO;
+    }
+
+    [self syncFocusForTableView:tableView inViewController:vc showRing:self.controllerWasConnected];
+    NSIndexPath *focused = self.focusedIndexPath;
+    if (focused == nil) return NO;
+
+    if (action == RBMenuGamepadActionUp) {
+        return [self moveTableFocusInTableView:tableView inViewController:vc paths:paths delta:-1 wrap:YES];
+    }
+    if (action == RBMenuGamepadActionDown) {
+        return [self moveTableFocusInTableView:tableView inViewController:vc paths:paths delta:1 wrap:YES];
+    }
+
+    // Ensure the focused cell is realized before inspecting embedded controls.
+    UITableViewCell *cell = [tableView cellForRowAtIndexPath:focused];
+    if (cell == nil) {
+        [tableView scrollToRowAtIndexPath:focused atScrollPosition:UITableViewScrollPositionNone animated:NO];
+        [tableView layoutIfNeeded];
+        cell = [tableView cellForRowAtIndexPath:focused];
+    }
+
+    if (action == RBMenuGamepadActionLeft || action == RBMenuGamepadActionRight) {
+        const NSInteger dir = (action == RBMenuGamepadActionRight) ? 1 : -1;
+        UISlider *slider = RBFindControlOfClass([UISlider class], cell);
+        if (slider != nil) {
+            return RBAdjustSlider(slider, dir);
+        }
+        UISegmentedControl *cellSeg = RBFindControlOfClass([UISegmentedControl class], cell);
+        if (cellSeg != nil) {
+            return RBAdjustSegmentedControl(cellSeg, dir, NO);
+        }
+        UISwitch *toggle = RBFindControlOfClass([UISwitch class], cell);
+        if (toggle != nil) {
+            const BOOL targetOn = (dir > 0);
+            if (toggle.isOn != targetOn) {
+                [toggle setOn:targetOn animated:YES];
+                [toggle sendActionsForControlEvents:UIControlEventValueChanged];
+                return YES;
+            }
+            return NO;
+        }
+        UISegmentedControl *headerSeg = RBFindHeaderSegmentedControl(vc, tableView);
+        if (headerSeg != nil) {
+            const BOOL changed = RBAdjustSegmentedControl(headerSeg, dir, NO);
+            if (changed) {
+                [self syncFocusForTableView:tableView inViewController:vc showRing:self.controllerWasConnected];
+            }
+            return changed;
+        }
+        return NO;
+    }
+
+    if (action == RBMenuGamepadActionConfirm) {
+        // 1. Toggle embedded UISwitch (contentView or accessoryView).
+        UISwitch *toggle = RBFindControlOfClass([UISwitch class], cell);
+        if (toggle != nil) {
+            [toggle setOn:!toggle.isOn animated:YES];
+            [toggle sendActionsForControlEvents:UIControlEventValueChanged];
+            return YES;
+        }
+        // 2. Cycle embedded UISegmentedControl.
+        UISegmentedControl *cellSeg = RBFindControlOfClass([UISegmentedControl class], cell);
+        if (cellSeg != nil) {
+            return RBAdjustSegmentedControl(cellSeg, 1, YES);
+        }
+        // 3. Respect UITableViewDelegate selection if allowed.
+        id<UITableViewDelegate> delegate = tableView.delegate;
+        BOOL canSelect = tableView.allowsSelection;
+        if (canSelect && [delegate respondsToSelector:@selector(tableView:shouldHighlightRowAtIndexPath:)]) {
+            canSelect = [delegate tableView:tableView shouldHighlightRowAtIndexPath:focused];
+        }
+        NSIndexPath *selectedPath = focused;
+        if (canSelect && [delegate respondsToSelector:@selector(tableView:willSelectRowAtIndexPath:)]) {
+            selectedPath = [delegate tableView:tableView willSelectRowAtIndexPath:focused];
+            if (selectedPath == nil) canSelect = NO;
+        }
+        if (canSelect && [delegate respondsToSelector:@selector(tableView:didSelectRowAtIndexPath:)]) {
+            [tableView selectRowAtIndexPath:selectedPath animated:NO scrollPosition:UITableViewScrollPositionNone];
+            [delegate tableView:tableView didSelectRowAtIndexPath:selectedPath];
+            return YES;
+        }
+        // 4. Fallback: trigger embedded UIButton inside non-selectable custom cell.
+        UIButton *button = RBFindControlOfClass([UIButton class], cell);
+        if (button != nil) {
+            [button sendActionsForControlEvents:UIControlEventTouchUpInside];
+            return YES;
+        }
+        return NO;
+    }
+
+    return NO;
+}
+
+- (BOOL)moveTableFocusInTableView:(UITableView *)tableView
+                 inViewController:(UIViewController *)vc
+                            paths:(NSArray<NSIndexPath *> *)paths
+                            delta:(NSInteger)delta
+                             wrap:(BOOL)wrap {
+    if (paths.count == 0) return NO;
+    NSIndexPath *current = [self.tableFocusMap objectForKey:vc];
+    NSUInteger curIdx = current != nil ? [paths indexOfObject:current] : NSNotFound;
+    NSInteger nextIdx = 0;
+    if (curIdx == NSNotFound) {
+        nextIdx = (delta >= 0) ? 0 : (NSInteger)paths.count - 1;
+    } else {
+        nextIdx = (NSInteger)curIdx + delta;
+        if (wrap) {
+            nextIdx = ((nextIdx % (NSInteger)paths.count) + (NSInteger)paths.count) % (NSInteger)paths.count;
+        } else {
+            nextIdx = MAX(0, MIN((NSInteger)paths.count - 1, nextIdx));
+        }
+    }
+
+    NSIndexPath *nextPath = paths[(NSUInteger)nextIdx];
+    [self.tableFocusMap setObject:nextPath forKey:vc];
+    self.focusedIndexPath = nextPath;
+
+    // Only scroll when the target row is outside the comfortably visible viewport.
+    CGRect rowRect = [tableView rectForRowAtIndexPath:nextPath];
+    UIEdgeInsets insets = tableView.adjustedContentInset;
+    CGRect visible = CGRectMake(tableView.contentOffset.x,
+                                tableView.contentOffset.y + insets.top + 8.0,
+                                tableView.bounds.size.width,
+                                MAX(1.0, tableView.bounds.size.height - insets.top - insets.bottom - 16.0));
+    if (!CGRectContainsRect(visible, rowRect)) {
+        [tableView scrollToRowAtIndexPath:nextPath
+                         atScrollPosition:UITableViewScrollPositionNone
+                                 animated:YES];
+    }
+
+    [self syncFocusForTableView:tableView inViewController:vc showRing:self.controllerWasConnected];
+    return YES;
+}
+
+#pragma mark - Generic UIViewController Navigation
+
+- (BOOL)handleAction:(RBMenuGamepadAction)action onGenericViewController:(UIViewController *)vc {
+    if (action == RBMenuGamepadActionBack) {
+        return [self navigateBackFromViewController:vc];
+    }
+    if (action == RBMenuGamepadActionSecondary) {
+        return RBTriggerBarButtonItem(vc.navigationItem.rightBarButtonItem);
+    }
+
+    NSArray<UIControl *> *controls = RBCollectFocusableControlsInView(vc.viewIfLoaded);
+    if (controls.count == 0) return NO;
+
+    NSNumber *stored = [self.controlFocusMap objectForKey:vc];
+    NSInteger idx = stored != nil ? stored.integerValue : 0;
+    if (idx < 0 || idx >= (NSInteger)controls.count) idx = 0;
+
+    UIControl *focused = controls[(NSUInteger)idx];
+
+    if (action == RBMenuGamepadActionLeft || action == RBMenuGamepadActionRight) {
+        const NSInteger dir = (action == RBMenuGamepadActionRight) ? 1 : -1;
+        if ([focused isKindOfClass:[UISlider class]]) {
+            return RBAdjustSlider((UISlider *)focused, dir);
+        }
+        if ([focused isKindOfClass:[UISegmentedControl class]]) {
+            return RBAdjustSegmentedControl((UISegmentedControl *)focused, dir, NO);
+        }
+        if ([focused isKindOfClass:[UISwitch class]]) {
+            UISwitch *sw = (UISwitch *)focused;
+            const BOOL targetOn = (dir > 0);
+            if (sw.isOn != targetOn) {
+                [sw setOn:targetOn animated:YES];
+                [sw sendActionsForControlEvents:UIControlEventValueChanged];
+                return YES;
+            }
+            return NO;
+        }
+        idx = (idx + dir + (NSInteger)controls.count) % (NSInteger)controls.count;
+        [self.controlFocusMap setObject:@(idx) forKey:vc];
+        [self syncFocusForGenericViewController:vc showRing:self.controllerWasConnected];
+        return YES;
+    }
+
+    if (action == RBMenuGamepadActionUp || action == RBMenuGamepadActionPagePrevious) {
+        idx = (idx - 1 + (NSInteger)controls.count) % (NSInteger)controls.count;
+        [self.controlFocusMap setObject:@(idx) forKey:vc];
+        [self syncFocusForGenericViewController:vc showRing:self.controllerWasConnected];
+        return YES;
+    }
+    if (action == RBMenuGamepadActionDown || action == RBMenuGamepadActionPageNext) {
+        idx = (idx + 1) % (NSInteger)controls.count;
+        [self.controlFocusMap setObject:@(idx) forKey:vc];
+        [self syncFocusForGenericViewController:vc showRing:self.controllerWasConnected];
+        return YES;
+    }
+
+    if (action == RBMenuGamepadActionConfirm) {
+        if ([focused isKindOfClass:[UISwitch class]]) {
+            UISwitch *sw = (UISwitch *)focused;
+            [sw setOn:!sw.isOn animated:YES];
+            [sw sendActionsForControlEvents:UIControlEventValueChanged];
+            return YES;
+        }
+        if ([focused isKindOfClass:[UISegmentedControl class]]) {
+            return RBAdjustSegmentedControl((UISegmentedControl *)focused, 1, YES);
+        }
+        if ([focused isKindOfClass:[UIButton class]]) {
+            [focused sendActionsForControlEvents:UIControlEventTouchUpInside];
+            return YES;
+        }
+    }
+    return NO;
+}
+
+#pragma mark - Back / Pop / Dismiss
+
+- (BOOL)navigateBackFromViewController:(UIViewController *)vc {
+    UIViewController *root = self.menuRoot;
+    if (root == nil) return NO;
+
+    // 1. Pop inside a UINavigationController if deeper than root.
+    UINavigationController *nav = vc.navigationController;
+    if (nav != nil && nav.viewControllers.count > 1) {
+        [nav popViewControllerAnimated:YES];
+        return YES;
+    }
+
+    // 2. Dismiss a modal presented on top of `menuRoot` (e.g. a sub-sheet).
+    UIViewController *owner = nav ?: vc;
+    if (owner != root && owner.presentingViewController != nil) {
+        [owner dismissViewControllerAnimated:YES completion:nil];
+        return YES;
+    }
+
+    // 3. On root page: invoke the engine's close-and-resume callback, or dismiss directly.
+    dispatch_block_t onClose = self.onRequestClose;
+    if (onClose != nil) {
+        onClose();
+        return YES;
+    }
+    if (root.presentingViewController != nil) {
+        [root dismissViewControllerAnimated:YES completion:nil];
+        return YES;
+    }
+    return NO;
+}
+
+@end
+
+// =============================================================================
+// RBMenuGamepadTrigger Implementation (Read-Only Menu Open Watcher)
+// =============================================================================
+
+@interface RBMenuGamepadTrigger ()
+@property(nonatomic, copy, nullable) BOOL (^isMenuOpen)(void);
+@property(nonatomic, copy) dispatch_block_t onOpenMenu;
+@property(nonatomic, strong, nullable) NSTimer *timer;
+@property(nonatomic, strong, nullable) id connectObserver;
+@property(nonatomic, strong, nullable) id disconnectObserver;
+@property(nonatomic, assign) BOOL comboHeld;
+@property(nonatomic, assign) BOOL invalidated;
+@end
+
+@implementation RBMenuGamepadTrigger
+
++ (instancetype)watchWithIsMenuOpen:(nullable BOOL (^)(void))isMenuOpen
+                         onOpenMenu:(dispatch_block_t)onOpenMenu {
+    return [[self alloc] initWithIsMenuOpen:isMenuOpen onOpenMenu:onOpenMenu];
+}
+
+- (instancetype)initWithIsMenuOpen:(nullable BOOL (^)(void))isMenuOpen
+                        onOpenMenu:(dispatch_block_t)onOpenMenu {
+    self = [super init];
+    if (!self) return nil;
+    _isMenuOpen = [isMenuOpen copy];
+    _onOpenMenu = [onOpenMenu copy];
+    _comboHeld = RBPollAllControllers().menuTrigger;
+
+    __weak RBMenuGamepadTrigger *weakSelf = self;
+    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+    // Standard public GameController notification names (avoids link dependency).
+    _connectObserver = [nc addObserverForName:@"GCControllerDidConnectNotification"
+                                       object:nil
+                                        queue:NSOperationQueue.mainQueue
+                                   usingBlock:^(__unused NSNotification *note) {
+                                       [weakSelf syncTimer];
+                                   }];
+    _disconnectObserver = [nc addObserverForName:@"GCControllerDidDisconnectNotification"
+                                          object:nil
+                                           queue:NSOperationQueue.mainQueue
+                                      usingBlock:^(__unused NSNotification *note) {
+                                          [weakSelf syncTimer];
+                                      }];
+    [self syncTimer];
+    return self;
+}
+
+- (void)dealloc {
+    [self invalidate];
+}
+
+- (void)invalidate {
+    if (self.invalidated) return;
+    self.invalidated = YES;
+    [self.timer invalidate];
+    self.timer = nil;
+    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+    if (self.connectObserver != nil) {
+        [nc removeObserver:self.connectObserver];
+        self.connectObserver = nil;
+    }
+    if (self.disconnectObserver != nil) {
+        [nc removeObserver:self.disconnectObserver];
+        self.disconnectObserver = nil;
+    }
+}
+
+- (void)syncTimer {
+    if (self.invalidated) return;
+    const BOOL hasPad = RBConnectedControllers().count > 0;
+    if (!hasPad) {
+        [self.timer invalidate];
+        self.timer = nil;
+        self.comboHeld = NO;
+        return;
+    }
+    if (self.timer != nil) return;
+    __weak RBMenuGamepadTrigger *weakSelf = self;
+    NSTimer *timer = [NSTimer timerWithTimeInterval:(1.0 / 30.0)
+                                            repeats:YES
+                                              block:^(__unused NSTimer *t) {
+                                                  [weakSelf tick];
+                                              }];
+    [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
+    self.timer = timer;
+}
+
+- (void)tick {
+    if (self.invalidated) return;
+    RBGamepadInputSnapshot snap = RBPollAllControllers();
+    if (!snap.hasController) {
+        [self syncTimer];
+        return;
+    }
+    const BOOL pressed = snap.menuTrigger;
+    const BOOL edge = pressed && !self.comboHeld;
+    self.comboHeld = pressed;
+    if (!edge) return;
+    if (gRBInputCaptureSuspensionCount > 0) return;
+    if (self.isMenuOpen != nil && self.isMenuOpen()) return;
+    if (self.onOpenMenu != nil) {
+        self.onOpenMenu();
+    }
+}
+
+@end

@@ -699,10 +699,6 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     BOOL _micHeld;
 
     BOOL _menuChordHeld;
-    BOOL _menuNavUpHeld;
-    BOOL _menuNavDownHeld;
-    BOOL _menuNavConfirmHeld;
-    BOOL _menuNavBackHeld;
     uint32_t _selectedSaveSlot;
     BOOL _stateOpInFlight;
 
@@ -1112,33 +1108,6 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
             }
 
             if (s->_menuOpen.load(std::memory_order_acquire)) {
-                const BOOL up = gp.dpad.up.isPressed || gp.leftThumbstick.yAxis.value > 0.65f;
-                const BOOL down = gp.dpad.down.isPressed || gp.leftThumbstick.yAxis.value < -0.65f;
-                const BOOL confirm = gp.buttonA.isPressed;
-                const BOOL back = gp.buttonB.isPressed;
-                const BOOL upEdge = up && !s->_menuNavUpHeld;
-                const BOOL downEdge = down && !s->_menuNavDownHeld;
-                const BOOL confirmEdge = confirm && !s->_menuNavConfirmHeld;
-                const BOOL backEdge = back && !s->_menuNavBackHeld;
-                s->_menuNavUpHeld = up;
-                s->_menuNavDownHeld = down;
-                s->_menuNavConfirmHeld = confirm;
-                s->_menuNavBackHeld = back;
-                if (upEdge || downEdge || confirmEdge || backEdge) {
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        if (!s->_menuOpen.load(std::memory_order_acquire) || !s->_menuNav) return;
-                        RBDesmumeMetalMenuViewController* top =
-                            [s->_menuNav.topViewController isKindOfClass:RBDesmumeMetalMenuViewController.class]
-                                ? (RBDesmumeMetalMenuViewController*)s->_menuNav.topViewController
-                                : s->_menuVC;
-                        if (backEdge) {
-                            if (s->_menuNav.viewControllers.count > 1) [s->_menuNav popViewControllerAnimated:YES];
-                            else [s closeQuickMenuAndResume];
-                        } else if (confirmEdge) [top activateSelection];
-                        else if (upEdge) [top moveSelectionBy:-1];
-                        else if (downEdge) [top moveSelectionBy:1];
-                    });
-                }
                 return;
             }
 
@@ -1780,10 +1749,14 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     _menuNav.modalPresentationStyle = UIModalPresentationPageSheet;
     _menuNav.presentationController.delegate = self;
     [self presentViewController:_menuNav animated:YES completion:nil];
+    [RBMenuGamepadNavigator attachToMenuRoot:_menuNav onRequestClose:^{
+        [weakSelf closeQuickMenuAndResume];
+    }];
 }
 
 - (void)presentationControllerDidDismiss:(UIPresentationController*)presentationController {
     (void)presentationController;
+    [RBMenuGamepadNavigator detachFromMenuRoot:_menuNav];
     _menuNav = nil;
     _menuVC = nil;
     _menuOpen.store(false, std::memory_order_release);
@@ -1797,6 +1770,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 - (void)closeQuickMenuAndResume {
     if (!_menuOpen.exchange(false, std::memory_order_acq_rel)) return;
     UINavigationController* nav = _menuNav;
+    [RBMenuGamepadNavigator detachFromMenuRoot:nav];
     _menuNav = nil;
     _menuVC = nil;
     __weak __typeof__(self) weakSelf = self;
