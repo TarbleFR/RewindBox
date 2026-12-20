@@ -244,11 +244,20 @@ struct Metal4CommandSlot {
 };
 
 struct Metal4WorkerCompilerSlot {
-    std::mutex mutex;
-    id compiler = nil;   // id<MTL4Compiler>
-    id serializer = nil; // id<MTL4PipelineDataSetSerializer>
+    std::mutex libMutex;
+    id libCompiler = nil;      // serializer-free id<MTL4Compiler> (MSL->MTLLibrary & warm lookupArchives hits)
+    std::mutex captureMutex;
+    id captureCompiler = nil;  // capturing id<MTL4Compiler> (created lazily on cold PSO compile)
+    id serializer = nil;       // id<MTL4PipelineDataSetSerializer> (detached & reset on archive serialize)
+    std::vector<uint64_t> capturedPsoHashes;
     uint64_t deviceInstanceId = 0ull;
     std::atomic<uint32_t> harvestedCount{0u};
+};
+
+struct ReadArchive4Entry {
+    std::string path;
+    id archive = nil;          // immutable id<MTL4Archive>
+    uint64_t bytes = 0ull;
 };
 
 struct M4BlitRange {
@@ -421,9 +430,11 @@ struct CompiledShaderCacheEntry {
 struct ArchiveRecord {
     id<MTLBinaryArchive> archive = nil;
     std::vector<id<MTLBinaryArchive>> readArchives;
-    std::vector<id> readArchives4; // immutable id<MTL4Archive> handles loaded from disk / flushed shards
+    std::vector<ReadArchive4Entry> readArchives4; // immutable id<MTL4Archive> handles + paths loaded from disk / flushed shards
+    std::unordered_set<uint64_t> archivedPsoHashes; // Metal 4 archive keys known to be persisted in readArchives4
     id<MTLBinaryArchive> writeArchive = nil;
     std::string basePath;
+    uint64_t envHash = 0ull;
     uint32_t nextShardIndex = 1u;
     bool hasWrittenPrimary = false;
     bool writeArchiveTargetsPrimary = true;
@@ -898,8 +909,11 @@ struct DeviceContext {
     std::atomic<uint32_t> renderArchiveMisses{0};
     std::atomic<uint32_t> computeArchiveHits{0};
     std::atomic<uint32_t> computeArchiveMisses{0};
-    std::atomic<uint32_t> archiveRenderLookupErrLogged{0};
+    std::atomic<uint32_t> m4PipelineCompileFallbacks{0};
+    std::atomic<uint32_t> m4RenderCompileErrLogged{0};
+    std::atomic<uint32_t> m4ComputeCompileErrLogged{0};
     uint32_t archiveShardsLoaded = 0u;
+    uint32_t archiveKeysLoaded = 0u;
     std::atomic<uint32_t> drawCalls{0};
     std::atomic<uint32_t> droppedDrawCalls{0};
     std::atomic<uint32_t> computeDispatches{0};

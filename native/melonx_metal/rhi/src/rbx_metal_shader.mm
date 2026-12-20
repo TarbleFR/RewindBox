@@ -56,6 +56,18 @@ struct PendingArchiveAddGuard {
 };
 
 #if RBX_HAS_METAL4_SDK
+constexpr uint32_t kMaxMetal4ArchiveShards = 31u; // primary + .s1..s31 = 32 shards max
+constexpr size_t   kMaxMetal4ArchiveKeys   = 65536u;
+constexpr uint64_t kMetal4KeysMagic        = 0x314B344D58425255ull; // "URBX M4K1"
+constexpr uint32_t kMetal4KeysVersion      = 1u;
+
+struct Metal4KeysHeader {
+    uint64_t magic;
+    uint32_t version;
+    uint32_t count;
+    uint64_t envHash;
+};
+
 std::shared_ptr<rbx_metal::Metal4WorkerCompilerSlot> GetOrCreateWorkerCompilerSlot(
     rbx_metal::DeviceContext *ctx,
     id<MTLDevice> mtlDev) {
@@ -77,7 +89,7 @@ std::shared_ptr<rbx_metal::Metal4WorkerCompilerSlot> GetOrCreateWorkerCompilerSl
         auto it = tlsSlots.find(devInst);
         if (it != tlsSlots.end()) {
             if (auto existing = it->second.lock()) {
-                if (existing->compiler != nil) {
+                if (existing->libCompiler != nil) {
                     return existing;
                 }
             }
@@ -86,12 +98,51 @@ std::shared_ptr<rbx_metal::Metal4WorkerCompilerSlot> GetOrCreateWorkerCompilerSl
         auto slot = std::make_shared<rbx_metal::Metal4WorkerCompilerSlot>();
         slot->deviceInstanceId = devInst;
         @try {
+            // Serializer-free per-worker compiler for MSL->MTLLibrary and warm lookupArchives hits.
+            // Capturing compiler + MTL4PipelineDataSetSerializer are created lazily only on cold PSO misses.
+            MTL4CompilerDescriptor *cdesc = [[MTL4CompilerDescriptor alloc] init];
+            cdesc.label = @"RewindBoxMetal4WorkerLibCompiler";
+            NSError *err = nil;
+            id<MTL4Compiler> libComp = [mtlDev newCompilerWithDescriptor:cdesc error:&err];
+            if (!libComp) {
+                return nullptr;
+            }
+            slot->libCompiler = libComp;
+        } @catch (NSException *) {
+            return nullptr;
+        }
+
+        {
+            std::lock_guard<std::mutex> regLk(ctx->m4CompilerRegistryMutex);
+            if (ctx->asyncState && ctx->asyncState->destroyed.load(std::memory_order_acquire)) {
+                slot->libCompiler = nil;
+                return nullptr;
+            }
+            ctx->m4WorkerCompilers.push_back(slot);
+        }
+        tlsSlots[devInst] = slot;
+        return slot;
+    }
+    return nullptr;
+}
+
+id EnsureWorkerCaptureCompilerLocked(
+    rbx_metal::Metal4WorkerCompilerSlot *slot,
+    id<MTLDevice> mtlDev) {
+    if (!slot || !mtlDev) {
+        return nil;
+    }
+    if (@available(iOS 26.0, macOS 26.0, *)) {
+        if (slot->captureCompiler != nil) {
+            return slot->captureCompiler;
+        }
+        @try {
             MTL4PipelineDataSetSerializerDescriptor *sdesc = [[MTL4PipelineDataSetSerializerDescriptor alloc] init];
             sdesc.configuration = MTL4PipelineDataSetSerializerConfigurationCaptureBinaries;
             id<MTL4PipelineDataSetSerializer> serializer = [mtlDev newPipelineDataSetSerializerWithDescriptor:sdesc];
 
             MTL4CompilerDescriptor *cdesc = [[MTL4CompilerDescriptor alloc] init];
-            cdesc.label = @"RewindBoxMetal4WorkerCompiler";
+            cdesc.label = @"RewindBoxMetal4WorkerCaptureCompiler";
             if (serializer) {
                 cdesc.pipelineDataSetSerializer = serializer;
             }
@@ -104,27 +155,16 @@ std::shared_ptr<rbx_metal::Metal4WorkerCompilerSlot> GetOrCreateWorkerCompilerSl
                 comp = [mtlDev newCompilerWithDescriptor:cdesc error:&err];
             }
             if (!comp) {
-                return nullptr;
+                return nil;
             }
-            slot->compiler = comp;
+            slot->captureCompiler = comp;
             slot->serializer = serializer;
+            return comp;
         } @catch (NSException *) {
-            return nullptr;
+            return nil;
         }
-
-        {
-            std::lock_guard<std::mutex> regLk(ctx->m4CompilerRegistryMutex);
-            if (ctx->asyncState && ctx->asyncState->destroyed.load(std::memory_order_acquire)) {
-                slot->compiler = nil;
-                slot->serializer = nil;
-                return nullptr;
-            }
-            ctx->m4WorkerCompilers.push_back(slot);
-        }
-        tlsSlots[devInst] = slot;
-        return slot;
     }
-    return nullptr;
+    return nil;
 }
 #endif
 
@@ -429,6 +469,151 @@ uint64_t ComputeRenderPsoHash(
     }
     return h;
 }
+
+#if RBX_HAS_METAL4_SDK
+uint64_t ComputeMetal4EnvHash(id<MTLDevice> mtlDev) {
+    uint64_t h = 0x454E564D34563130ull;
+    NSString *osVer = [[NSProcessInfo processInfo] operatingSystemVersionString];
+    if (osVer) {
+        const char *u = [osVer UTF8String];
+        if (u) h = HashBytesFnv1a(u, std::strlen(u), h);
+    }
+    NSString *devName = mtlDev ? [mtlDev name] : nil;
+    if (devName) {
+        const char *u = [devName UTF8String];
+        if (u) h = HashBytesFnv1a(u, std::strlen(u), h);
+    }
+    const char *tag = "msl32_m4_v1";
+    h = HashBytesFnv1a(tag, std::strlen(tag), h);
+    return h;
+}
+
+uint64_t ComputeMetal4RenderArchiveKey(
+    const rbx_metal_render_pipeline_desc_t &d,
+    const rbx_metal::ShaderRecord &vs,
+    const rbx_metal::ShaderRecord *fs) {
+    // Metal 4 render pipelines are depth/stencil format agnostic, so omit depth_format/stencil_format.
+    uint64_t h = 0x52454E444D344B31ull;
+    h = HashBytesFnv1a(&vs.mslHash, sizeof(vs.mslHash), h);
+    h = HashBytesFnv1a(vs.entryName.data(), vs.entryName.size(), h);
+    h = HashBytesFnv1a(&vs.preciseMath, sizeof(vs.preciseMath), h);
+    if (fs) {
+        h = HashBytesFnv1a(&fs->mslHash, sizeof(fs->mslHash), h);
+        h = HashBytesFnv1a(fs->entryName.data(), fs->entryName.size(), h);
+        h = HashBytesFnv1a(&fs->preciseMath, sizeof(fs->preciseMath), h);
+    }
+    const uint32_t colorCount = std::min(d.color_count, 8u);
+    const uint32_t attribCount = std::min(d.attrib_count, 32u);
+    const uint32_t vbCount = std::min(d.vb_layout_count, 32u);
+    h = HashBytesFnv1a(&d.sample_count, sizeof(d.sample_count), h);
+    h = HashBytesFnv1a(&colorCount, sizeof(colorCount), h);
+    h = HashBytesFnv1a(&d.topology_class, sizeof(d.topology_class), h);
+    h = HashBytesFnv1a(&attribCount, sizeof(attribCount), h);
+    h = HashBytesFnv1a(&vbCount, sizeof(vbCount), h);
+    h = HashBytesFnv1a(&d.alpha_to_coverage, sizeof(d.alpha_to_coverage), h);
+    h = HashBytesFnv1a(&d.alpha_to_one, sizeof(d.alpha_to_one), h);
+    h = HashBytesFnv1a(&d.rasterization_enabled, sizeof(d.rasterization_enabled), h);
+    for (uint32_t i = 0u; i < colorCount; ++i) {
+        h = HashBytesFnv1a(&d.color_formats[i], sizeof(d.color_formats[i]), h);
+        const auto &b = d.blends[i];
+        const uint8_t blendBytes[8] = {
+            b.enable, b.write_mask, b.rgb_op, b.alpha_op,
+            b.src_rgb, b.dst_rgb, b.src_alpha, b.dst_alpha
+        };
+        h = HashBytesFnv1a(blendBytes, sizeof(blendBytes), h);
+    }
+    for (uint32_t i = 0u; i < attribCount; ++i) {
+        const auto &a = d.attribs[i];
+        const uint32_t attribWords[4] = { a.location, a.buffer_slot, a.offset, a.vertex_format };
+        h = HashBytesFnv1a(attribWords, sizeof(attribWords), h);
+    }
+    for (uint32_t i = 0u; i < vbCount; ++i) {
+        const auto &v = d.vb_layouts[i];
+        const uint32_t vbWords[4] = { v.slot, v.stride, v.step_function, v.step_rate };
+        h = HashBytesFnv1a(vbWords, sizeof(vbWords), h);
+    }
+    return h;
+}
+
+uint64_t ComputeMetal4ComputeArchiveKey(
+    const rbx_metal::ShaderRecord &cs,
+    uint64_t maxTgThreads) {
+    uint64_t h = 0x434F4D504D344B31ull;
+    h = HashBytesFnv1a(&cs.mslHash, sizeof(cs.mslHash), h);
+    h = HashBytesFnv1a(cs.entryName.data(), cs.entryName.size(), h);
+    h = HashBytesFnv1a(&cs.preciseMath, sizeof(cs.preciseMath), h);
+    h = HashBytesFnv1a(&maxTgThreads, sizeof(maxTgThreads), h);
+    return h;
+}
+
+bool LoadMetal4ArchiveKeys(
+    NSString *keysPath,
+    uint64_t expectedEnvHash,
+    std::unordered_set<uint64_t> &outKeys,
+    bool *outEnvMismatch) {
+    if (outEnvMismatch) *outEnvMismatch = false;
+    if (!keysPath) return false;
+    NSData *data = [NSData dataWithContentsOfFile:keysPath];
+    if (!data || data.length < sizeof(Metal4KeysHeader)) return false;
+    Metal4KeysHeader hdr{};
+    std::memcpy(&hdr, data.bytes, sizeof(hdr));
+    if (hdr.magic != kMetal4KeysMagic || hdr.version != kMetal4KeysVersion) return false;
+    if (hdr.envHash != expectedEnvHash) {
+        if (outEnvMismatch) *outEnvMismatch = true;
+        return false;
+    }
+    size_t maxCount = (data.length - sizeof(Metal4KeysHeader)) / sizeof(uint64_t);
+    size_t count = std::min({static_cast<size_t>(hdr.count), maxCount, kMaxMetal4ArchiveKeys});
+    const uint8_t *raw = static_cast<const uint8_t *>(data.bytes) + sizeof(Metal4KeysHeader);
+    outKeys.reserve(count);
+    for (size_t i = 0; i < count; ++i) {
+        uint64_t key = 0ull;
+        std::memcpy(&key, raw + i * sizeof(uint64_t), sizeof(uint64_t));
+        outKeys.insert(key);
+    }
+    return true;
+}
+
+void SaveMetal4ArchiveKeys(
+    NSString *keysPath,
+    uint64_t envHash,
+    const std::vector<uint64_t> &keys) {
+    if (!keysPath || keys.empty()) return;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *dirPath = [keysPath stringByDeletingLastPathComponent];
+    if (dirPath.length > 0 && ![fm fileExistsAtPath:dirPath]) {
+        [fm createDirectoryAtPath:dirPath withIntermediateDirectories:YES attributes:nil error:nil];
+    }
+    size_t count = std::min(keys.size(), kMaxMetal4ArchiveKeys);
+    Metal4KeysHeader hdr{};
+    hdr.magic = kMetal4KeysMagic;
+    hdr.version = kMetal4KeysVersion;
+    hdr.count = static_cast<uint32_t>(count);
+    hdr.envHash = envHash;
+    NSMutableData *buf = [NSMutableData dataWithCapacity:sizeof(hdr) + count * sizeof(uint64_t)];
+    [buf appendBytes:&hdr length:sizeof(hdr)];
+    [buf appendBytes:keys.data() length:count * sizeof(uint64_t)];
+    NSString *tmpPath = [keysPath stringByAppendingString:@".tmp"];
+    if (![buf writeToFile:tmpPath atomically:NO]) {
+        [fm removeItemAtPath:tmpPath error:nil];
+        return;
+    }
+    NSURL *tmpUrl = [NSURL fileURLWithPath:tmpPath isDirectory:NO];
+    NSURL *dstUrl = [NSURL fileURLWithPath:keysPath isDirectory:NO];
+    NSError *repErr = nil;
+    if (![fm replaceItemAtURL:dstUrl
+                withItemAtURL:tmpUrl
+               backupItemName:nil
+                      options:NSFileManagerItemReplacementUsingNewMetadataOnly
+             resultingItemURL:nil
+                        error:&repErr]) {
+        [fm removeItemAtPath:keysPath error:nil];
+        if (![fm moveItemAtURL:tmpUrl toURL:dstUrl error:nil]) {
+            [fm removeItemAtPath:tmpPath error:nil];
+        }
+    }
+}
+#endif
 
 uint32_t ComputeArrayLength(const SPIRV_CROSS_NAMESPACE::SPIRType &t) {
     if (t.array.empty()) return 1u;
@@ -904,13 +1089,32 @@ rbx_metal_status_t rbx_metal_archive_open(
 #if RBX_HAS_METAL4_SDK
         if (useM4Archive) {
             if (@available(iOS 26.0, macOS 26.0, *)) {
-                std::vector<id> readArchives4;
+                const uint64_t envHash = ComputeMetal4EnvHash(mtlDev);
+                std::vector<rbx_metal::ReadArchive4Entry> readArchives4;
+                std::unordered_set<uint64_t> archivedPsoHashes;
                 bool hasWrittenPrimary = false;
                 uint32_t nextShardIndex = 1u;
 
-                auto openArchive4AtPath = [&](NSString *path, bool removeIfCorrupt) -> id {
+                NSString *keysPath = basePathStr ? [basePathStr stringByAppendingString:@".keys"] : nil;
+                bool envMismatch = false;
+                if (keysPath && [fm fileExistsAtPath:keysPath]) {
+                    LoadMetal4ArchiveKeys(keysPath, envHash, archivedPsoHashes, &envMismatch);
+                    if (envMismatch) {
+                        NSLog(@"[RewindBoxMetalRHI] Archive env changed (OS/GPU update); clearing stale Metal 4 archive shards");
+                        [fm removeItemAtPath:basePathStr error:nil];
+                        [fm removeItemAtPath:keysPath error:nil];
+                        for (uint32_t s = 1u; s <= kMaxMetal4ArchiveShards; ++s) {
+                            NSString *sp = [NSString stringWithFormat:@"%@.s%u", basePathStr, s];
+                            [fm removeItemAtPath:sp error:nil];
+                        }
+                        archivedPsoHashes.clear();
+                    }
+                }
+
+                auto openArchive4AtPath = [&](NSString *path, bool removeIfCorrupt, uint64_t *outBytes) -> id {
+                    if (outBytes) *outBytes = 0ull;
                     if (!path || ![fm fileExistsAtPath:path]) return nil;
-                    NSURL *url = [NSURL fileURLWithPath:path];
+                    NSURL *url = [NSURL fileURLWithPath:path isDirectory:NO];
                     NSError *err = nil;
                     id<MTL4Archive> loaded = nil;
                     @try {
@@ -920,52 +1124,71 @@ rbx_metal_status_t rbx_metal_archive_open(
                     }
                     if (!loaded && removeIfCorrupt) {
                         [fm removeItemAtPath:path error:nil];
+                    } else if (loaded && outBytes) {
+                        NSDictionary<NSFileAttributeKey, id> *attrs = [fm attributesOfItemAtPath:path error:nil];
+                        NSNumber *sz = attrs[NSFileSize];
+                        if (sz) *outBytes = [sz unsignedLongLongValue];
                     }
                     return loaded;
                 };
 
                 if (basePathStr) {
-                    if (id primary = openArchive4AtPath(basePathStr, true)) {
-                        readArchives4.push_back(primary);
+                    uint64_t primaryBytes = 0ull;
+                    if (id primary = openArchive4AtPath(basePathStr, true, &primaryBytes)) {
+                        readArchives4.push_back(rbx_metal::ReadArchive4Entry{
+                            std::string([basePathStr UTF8String]),
+                            primary,
+                            primaryBytes
+                        });
                         hasWrittenPrimary = true;
                     }
                     uint32_t freeShard = 0u;
-                    NSDate *oldestDate = nil;
-                    uint32_t oldestShard = 1u;
-                    for (uint32_t s = 1u; s <= 15u; ++s) {
+                    uint64_t smallestBytes = UINT64_MAX;
+                    uint32_t smallestShard = 1u;
+                    for (uint32_t s = 1u; s <= kMaxMetal4ArchiveShards; ++s) {
                         NSString *shardPath = [NSString stringWithFormat:@"%@.s%u", basePathStr, s];
                         if (![fm fileExistsAtPath:shardPath]) {
                             if (freeShard == 0u) freeShard = s;
                             continue;
                         }
-                        if (id shard = openArchive4AtPath(shardPath, true)) {
-                            readArchives4.push_back(shard);
-                            NSDictionary<NSFileAttributeKey, id> *attrs = [fm attributesOfItemAtPath:shardPath error:nil];
-                            NSDate *modDate = attrs[NSFileModificationDate];
-                            if (modDate && (!oldestDate || [modDate compare:oldestDate] == NSOrderedAscending)) {
-                                oldestDate = modDate;
-                                oldestShard = s;
+                        uint64_t shardBytes = 0ull;
+                        if (id shard = openArchive4AtPath(shardPath, true, &shardBytes)) {
+                            readArchives4.push_back(rbx_metal::ReadArchive4Entry{
+                                std::string([shardPath UTF8String]),
+                                shard,
+                                shardBytes
+                            });
+                            if (shardBytes < smallestBytes) {
+                                smallestBytes = shardBytes;
+                                smallestShard = s;
                             }
                         } else if (freeShard == 0u) {
                             freeShard = s;
                         }
                     }
-                    nextShardIndex = (freeShard != 0u) ? freeShard : oldestShard;
+                    nextShardIndex = (freeShard != 0u) ? freeShard : smallestShard;
+                    if (readArchives4.empty() && !archivedPsoHashes.empty()) {
+                        archivedPsoHashes.clear();
+                    }
                 }
 
                 std::lock_guard<std::mutex> lock(ctx->mutex);
                 size_t loadedShards = readArchives4.size();
+                size_t loadedKeys = archivedPsoHashes.size();
                 rbx_metal::ArchiveRecord rec;
                 rec.readArchives4 = std::move(readArchives4);
+                rec.archivedPsoHashes = std::move(archivedPsoHashes);
                 rec.basePath = (utf8_path && utf8_path[0] != '\0') ? std::string(utf8_path) : std::string();
+                rec.envHash = envHash;
                 rec.nextShardIndex = nextShardIndex;
                 rec.hasWrittenPrimary = hasWrittenPrimary;
                 rec.writeArchiveTargetsPrimary = !hasWrittenPrimary;
                 rec.useMetal4Archive = true;
                 rec.lastSerializedCount = 0u;
                 ctx->archiveShardsLoaded = static_cast<uint32_t>(loadedShards);
-                NSLog(@"[RewindBoxMetalRHI] Archive open (metal4=1 shards=%zu primary=%u nextShard=%u)",
-                      loadedShards, hasWrittenPrimary ? 1u : 0u, nextShardIndex);
+                ctx->archiveKeysLoaded = static_cast<uint32_t>(loadedKeys);
+                NSLog(@"[RewindBoxMetalRHI] Archive open (metal4=1 shards=%zu keys=%zu primary=%u nextShard=%u)",
+                      loadedShards, loadedKeys, hasWrittenPrimary ? 1u : 0u, nextShardIndex);
                 uint64_t handle = ctx->archives.insert(std::move(rec));
                 *out_archive = handle;
                 return RBX_METAL_OK;
@@ -1108,36 +1331,98 @@ rbx_metal_status_t rbx_metal_archive_serialize(
 #if RBX_HAS_METAL4_SDK
         if (useMetal4Archive) {
             if (@available(iOS 26.0, macOS 26.0, *)) {
+                // Serialize concurrent calls on this archive handle without holding ctx->mutex or worker locks.
+                std::unique_ptr<std::lock_guard<std::mutex>> serFileLk;
+                if (archiveMutex) {
+                    serFileLk = std::make_unique<std::lock_guard<std::mutex>>(*archiveMutex);
+                }
+
                 std::vector<std::shared_ptr<rbx_metal::Metal4WorkerCompilerSlot>> slots;
                 {
                     std::lock_guard<std::mutex> regLk(ctx->m4CompilerRegistryMutex);
                     slots = ctx->m4WorkerCompilers;
                 }
+
+                // Detach dirty serializers under a brief (<0.5 ms) per-slot lock and reset each slot so
+                // workers never stall behind disk I/O and captured binary RAM is reclaimed immediately.
+                struct DetachedSerializerBatch {
+                    id serializer = nil;
+                    std::vector<uint64_t> capturedHashes;
+                    uint32_t harvestedCount = 0u;
+                };
+                std::vector<DetachedSerializerBatch> batches;
+                batches.reserve(slots.size());
+                for (auto &slot : slots) {
+                    if (!slot) continue;
+                    std::lock_guard<std::mutex> capLk(slot->captureMutex);
+                    uint32_t count = slot->harvestedCount.load(std::memory_order_acquire);
+                    if (!slot->serializer || count == 0u) {
+                        continue;
+                    }
+                    DetachedSerializerBatch b;
+                    b.serializer = slot->serializer;
+                    b.capturedHashes = std::move(slot->capturedPsoHashes);
+                    b.harvestedCount = count;
+                    slot->serializer = nil;
+                    slot->captureCompiler = nil;
+                    slot->capturedPsoHashes.clear();
+                    slot->harvestedCount.store(0u, std::memory_order_release);
+                    batches.push_back(std::move(b));
+                }
+
                 NSString *reqBasePath = [NSString stringWithUTF8String:utf8_path];
                 if (!reqBasePath) return RBX_METAL_ERR_INVALID_ARG;
                 NSFileManager *fm = [NSFileManager defaultManager];
                 std::string reqPath(utf8_path);
                 bool sameAsBase = (!basePath.empty() && reqPath == basePath);
+                uint64_t envHash = 0ull;
+                {
+                    std::lock_guard<std::mutex> lock(ctx->mutex);
+                    auto it = ctx->archives.find(archive);
+                    if (it != ctx->archives.end()) {
+                        hasWrittenPrimary = it->second.hasWrittenPrimary;
+                        shardIdx = it->second.nextShardIndex;
+                        envHash = it->second.envHash;
+                    }
+                }
+                if (envHash == 0ull) {
+                    envHash = ComputeMetal4EnvHash(mtlDev);
+                }
+
                 bool localPrimaryWritten = sameAsBase ? hasWrittenPrimary : false;
-                uint32_t localShardIdx = (sameAsBase && shardIdx >= 1u && shardIdx <= 15u) ? shardIdx : 1u;
-                bool anyDirty = false;
+                uint32_t localShardIdx = (sameAsBase && shardIdx >= 1u && shardIdx <= kMaxMetal4ArchiveShards) ? shardIdx : 1u;
+                const bool anyDirty = !batches.empty();
                 bool anySucceeded = false;
-                uint32_t dirtySlots = 0u;
                 uint32_t okSlots = 0u;
                 uint32_t failSlots = 0u;
+                uint32_t totalHarvested = 0u;
+                for (const auto &b : batches) totalHarvested += b.harvestedCount;
                 NSError *lastFailErr = nil;
 
-                for (auto &slot : slots) {
-                    if (!slot) continue;
-                    std::lock_guard<std::mutex> slotLk(slot->mutex);
-                    if (!slot->serializer || slot->harvestedCount.load(std::memory_order_acquire) == 0u) {
-                        continue;
+                auto pickNextShardIndex = [&]() -> uint32_t {
+                    uint32_t freeShard = 0u;
+                    uint64_t smallestBytes = UINT64_MAX;
+                    uint32_t smallestShard = localShardIdx;
+                    for (uint32_t s = 1u; s <= kMaxMetal4ArchiveShards; ++s) {
+                        NSString *cand = [NSString stringWithFormat:@"%@.s%u", reqBasePath, s];
+                        if (![fm fileExistsAtPath:cand]) {
+                            freeShard = s;
+                            break;
+                        }
+                        NSDictionary<NSFileAttributeKey, id> *attrs = [fm attributesOfItemAtPath:cand error:nil];
+                        NSNumber *sz = attrs[NSFileSize];
+                        uint64_t b = sz ? [sz unsignedLongLongValue] : 0ull;
+                        if (b < smallestBytes) {
+                            smallestBytes = b;
+                            smallestShard = s;
+                        }
                     }
-                    anyDirty = true;
-                    dirtySlots++;
+                    return (freeShard != 0u) ? freeShard : smallestShard;
+                };
 
+                for (auto &batch : batches) {
                     bool writingPrimary = !localPrimaryWritten;
-                    uint32_t targetShard = localShardIdx;
+                    uint32_t targetShard = writingPrimary ? 0u : pickNextShardIndex();
                     NSString *dstPath = writingPrimary
                         ? reqBasePath
                         : [NSString stringWithFormat:@"%@.s%u", reqBasePath, targetShard];
@@ -1146,17 +1431,18 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                         [fm createDirectoryAtPath:dirPath withIntermediateDirectories:YES attributes:nil error:nil];
                     }
                     NSString *tmpPath = [dstPath stringByAppendingString:@".tmp"];
-                    NSURL *tmpUrl = [NSURL fileURLWithPath:tmpPath];
+                    NSURL *tmpUrl = [NSURL fileURLWithPath:tmpPath isDirectory:NO];
                     [fm removeItemAtPath:tmpPath error:nil];
 
                     BOOL serialized = NO;
                     NSError *serErr = nil;
-                    id<MTL4PipelineDataSetSerializer> ser = (id<MTL4PipelineDataSetSerializer>)slot->serializer;
+                    id<MTL4PipelineDataSetSerializer> ser = (id<MTL4PipelineDataSetSerializer>)batch.serializer;
                     @try {
                         serialized = [ser serializeAsArchiveAndFlushToURL:tmpUrl error:&serErr];
                     } @catch (NSException *) {
                         serialized = NO;
                     }
+                    batch.serializer = nil;
                     if (!serialized) {
                         failSlots++;
                         if (serErr) lastFailErr = serErr;
@@ -1164,12 +1450,13 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                         continue;
                     }
 
-                    // Verify written Metal 4 archive before atomic replace.
+                    // Verify written Metal 4 archive before atomic replace, then drop probe before overwrite.
                     BOOL verified = NO;
                     NSError *verifyErr = nil;
                     @try {
                         id<MTL4Archive> probe = [mtlDev newArchiveWithURL:tmpUrl error:&verifyErr];
                         verified = (probe != nil);
+                        probe = nil;
                     } @catch (NSException *) {
                         verified = NO;
                     }
@@ -1180,7 +1467,23 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                         continue;
                     }
 
-                    NSURL *dstUrl = [NSURL fileURLWithPath:dstPath];
+                    std::string dstPathStr([dstPath UTF8String]);
+                    if (sameAsBase) {
+                        // Evict any open MTL4Archive mapping of dstPath before replacing its backing file.
+                        std::lock_guard<std::mutex> lock(ctx->mutex);
+                        auto it = ctx->archives.find(archive);
+                        if (it != ctx->archives.end()) {
+                            auto &ra = it->second.readArchives4;
+                            ra.erase(
+                                std::remove_if(ra.begin(), ra.end(), [&](const rbx_metal::ReadArchive4Entry &e) {
+                                    return e.path == dstPathStr;
+                                }),
+                                ra.end());
+                            ctx->archiveShardsLoaded = static_cast<uint32_t>(ra.size());
+                        }
+                    }
+
+                    NSURL *dstUrl = [NSURL fileURLWithPath:dstPath isDirectory:NO];
                     NSError *repErr = nil;
                     if (![fm replaceItemAtURL:dstUrl
                                 withItemAtURL:tmpUrl
@@ -1197,19 +1500,24 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                         }
                     }
 
-                    slot->harvestedCount.store(0u, std::memory_order_release);
                     anySucceeded = true;
                     okSlots++;
                     if (writingPrimary) {
                         localPrimaryWritten = true;
                     } else {
-                        localShardIdx = (targetShard % 15u) + 1u;
+                        localShardIdx = (targetShard % kMaxMetal4ArchiveShards) + 1u;
                     }
 
                     id<MTL4Archive> reloaded = nil;
+                    uint64_t dstBytes = 0ull;
                     @try {
                         NSError *reopenErr = nil;
                         reloaded = [mtlDev newArchiveWithURL:dstUrl error:&reopenErr];
+                        if (reloaded) {
+                            NSDictionary<NSFileAttributeKey, id> *attrs = [fm attributesOfItemAtPath:dstPath error:nil];
+                            NSNumber *sz = attrs[NSFileSize];
+                            if (sz) dstBytes = [sz unsignedLongLongValue];
+                        }
                     } @catch (NSException *) {
                         reloaded = nil;
                     }
@@ -1221,18 +1529,43 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                             it->second.writeArchiveTargetsPrimary = !localPrimaryWritten;
                             it->second.nextShardIndex = localShardIdx;
                             if (reloaded) {
-                                if (it->second.readArchives4.size() >= 16u) {
-                                    it->second.readArchives4.erase(it->second.readArchives4.begin() + 1);
-                                }
-                                it->second.readArchives4.push_back(reloaded);
+                                it->second.readArchives4.push_back(rbx_metal::ReadArchive4Entry{
+                                    dstPathStr,
+                                    reloaded,
+                                    dstBytes
+                                });
                                 ctx->archiveShardsLoaded = static_cast<uint32_t>(it->second.readArchives4.size());
                             }
+                            for (uint64_t hk : batch.capturedHashes) {
+                                if (it->second.archivedPsoHashes.size() < kMaxMetal4ArchiveKeys) {
+                                    it->second.archivedPsoHashes.insert(hk);
+                                }
+                            }
+                            ctx->archiveKeysLoaded = static_cast<uint32_t>(it->second.archivedPsoHashes.size());
                         }
                     }
                 }
 
-                NSLog(@"[RewindBoxMetalRHI] Archive serialize (metal4=1 slots=%zu dirty=%u ok=%u fail=%u err=%@)",
-                      slots.size(), dirtySlots, okSlots, failSlots,
+                size_t totalKeys = 0u;
+                uint32_t totalShards = 0u;
+                if (anySucceeded && sameAsBase) {
+                    std::vector<uint64_t> keysSnap;
+                    {
+                        std::lock_guard<std::mutex> lock(ctx->mutex);
+                        auto it = ctx->archives.find(archive);
+                        if (it != ctx->archives.end()) {
+                            keysSnap.assign(it->second.archivedPsoHashes.begin(), it->second.archivedPsoHashes.end());
+                            totalKeys = keysSnap.size();
+                            totalShards = static_cast<uint32_t>(it->second.readArchives4.size());
+                        }
+                    }
+                    if (!keysSnap.empty()) {
+                        SaveMetal4ArchiveKeys([reqBasePath stringByAppendingString:@".keys"], envHash, keysSnap);
+                    }
+                }
+
+                NSLog(@"[RewindBoxMetalRHI] Archive serialize (metal4=1 slots=%zu dirty=%zu harvested=%u ok=%u fail=%u shards=%u keys=%zu err=%@)",
+                      slots.size(), batches.size(), totalHarvested, okSlots, failSlots, totalShards, totalKeys,
                       lastFailErr ? lastFailErr.localizedDescription : @"none");
                 return (!anyDirty || anySucceeded) ? RBX_METAL_OK : RBX_METAL_ERR_ARCHIVE;
             }
@@ -2187,14 +2520,14 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                 if (ctx->hasMetal4Compiler) {
                     auto slot = GetOrCreateWorkerCompilerSlot(ctx, mtlDev);
                     if (slot) {
-                        std::lock_guard<std::mutex> slotLk(slot->mutex);
-                        id<MTL4Compiler> comp4 = (id<MTL4Compiler>)slot->compiler;
-                        if (comp4) {
+                        std::lock_guard<std::mutex> libLk(slot->libMutex);
+                        id<MTL4Compiler> libComp4 = (id<MTL4Compiler>)slot->libCompiler;
+                        if (libComp4) {
                             MTL4LibraryDescriptor *ldesc = [[MTL4LibraryDescriptor alloc] init];
                             ldesc.source = nsSource;
                             ldesc.options = opts;
                             @try {
-                                library = [comp4 newLibraryWithDescriptor:ldesc error:&err];
+                                library = [libComp4 newLibraryWithDescriptor:ldesc error:&err];
                             } @catch (NSException *ex) {
                                 libEx = ex;
                                 library = nil;
@@ -2450,6 +2783,8 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
     std::shared_ptr<std::atomic<bool>> serializingFlag;
     dispatch_queue_t archiveWriteQueue = nil;
     bool useM4Pipelines = false;
+    bool knownInArchive4 = false;
+    uint64_t m4ArchiveKey = 0ull;
     uint32_t vsFirstVbSlot = 16u;
     uint32_t vsSetArgBufSlot[8]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
     uint32_t fsSetArgBufSlot[8]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
@@ -2494,12 +2829,23 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
             }
         }
         useM4Pipelines = ctx->useMetal4Commands && ctx->hasMetal4Compiler;
+#if RBX_HAS_METAL4_SDK
+        if (useM4Pipelines) {
+            m4ArchiveKey = ComputeMetal4RenderArchiveKey(*desc, vit->second, fsRec);
+        }
+#endif
         if (desc->binary_archive != 0) {
             auto ait = ctx->archives.find(desc->binary_archive);
             if (ait != ctx->archives.end()) {
                 writeArchive = ait->second.writeArchive ? ait->second.writeArchive : ait->second.archive;
                 readArchives = ait->second.readArchives;
-                readArchives4 = ait->second.readArchives4;
+                readArchives4.reserve(ait->second.readArchives4.size());
+                for (const auto &entry : ait->second.readArchives4) {
+                    if (entry.archive) readArchives4.push_back(entry.archive);
+                }
+                if (useM4Pipelines && m4ArchiveKey != 0ull && !readArchives4.empty()) {
+                    knownInArchive4 = (ait->second.archivedPsoHashes.count(m4ArchiveKey) != 0u);
+                }
                 archiveMutex = ait->second.archiveMutex;
                 archivedCount = ait->second.archivedCount;
                 pendingArchiveAdds = ait->second.pendingArchiveAdds;
@@ -2800,6 +3146,8 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
         id<MTLRenderPipelineState> pso = nil;
         NSError *err = nil;
         bool handledByMetal4 = false;
+        (void)knownInArchive4;
+        (void)m4ArchiveKey;
 
 #if RBX_HAS_METAL4_SDK
         if (useM4Pipelines && vsLib && (!desc->rasterization_enabled || !fsFn || fsLib)) {
@@ -2857,45 +3205,64 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                     }
                 }
 
-                auto lookupArchive4 = [&]() -> id<MTLRenderPipelineState> {
-                    NSError *lastMissErr = nil;
-                    NSString *lastMissEx = nil;
+                // Use Apple's official Metal 4 lookupArchives path via MTL4CompilerTaskOptions
+                // instead of direct [MTL4Archive newRenderPipelineStateWithDescriptor:error:]
+                // (which misses stage binaries and can abort on AGXMetalG17P).
+                NSMutableArray<id<MTL4Archive>> *archList4 = nil;
+                if (!readArchives4.empty()) {
+                    archList4 = [NSMutableArray arrayWithCapacity:readArchives4.size()];
                     for (id aObj : readArchives4) {
-                        if (!aObj) continue;
-                        id<MTL4Archive> arch4 = (id<MTL4Archive>)aObj;
-                        NSError *aErr = nil;
-                        id<MTLRenderPipelineState> hit = nil;
-                        @try {
-                            hit = [arch4 newRenderPipelineStateWithDescriptor:rp4 error:&aErr];
-                        } @catch (NSException *ex) {
-                            lastMissEx = ex.reason ?: ex.name;
-                            hit = nil;
-                        }
-                        if (hit) return hit;
-                        if (aErr) lastMissErr = aErr;
+                        if (aObj) [archList4 addObject:(id<MTL4Archive>)aObj];
                     }
-                    uint32_t logIdx = ctx->archiveRenderLookupErrLogged.fetch_add(1u, std::memory_order_relaxed);
-                    if (logIdx < 4u) {
-                        NSLog(@"[RewindBoxMetalRHI] M4 render archive lookup miss #%u (shards=%zu domain=%@ code=%ld err=%@ ex=%@)",
-                              logIdx + 1u,
-                              readArchives4.size(),
-                              lastMissErr ? lastMissErr.domain : @"none",
-                              lastMissErr ? static_cast<long>(lastMissErr.code) : 0L,
-                              lastMissErr ? lastMissErr.localizedDescription : @"nil",
-                              lastMissEx ?: @"none");
+                }
+                MTL4CompilerTaskOptions *topts4 = nil;
+                if (archList4 && archList4.count > 0) {
+                    topts4 = [[MTL4CompilerTaskOptions alloc] init];
+                    topts4.lookupArchives = archList4;
+                }
+
+                auto evictStaleArchiveKey4 = [&]() {
+                    if (desc->binary_archive == 0 || m4ArchiveKey == 0ull) return;
+                    std::lock_guard<std::mutex> lk(ctx->mutex);
+                    auto ait = ctx->archives.find(desc->binary_archive);
+                    if (ait != ctx->archives.end()) {
+                        ait->second.archivedPsoHashes.erase(m4ArchiveKey);
+                        ctx->archiveKeysLoaded = static_cast<uint32_t>(ait->second.archivedPsoHashes.size());
                     }
-                    return nil;
                 };
 
                 if (desc->archive_only_fast_lookup) {
-                    if (!readArchives4.empty()) {
-                        pso = lookupArchive4();
+                    if (knownInArchive4 && topts4 != nil) {
+                        auto slot = GetOrCreateWorkerCompilerSlot(ctx, mtlDev);
+                        if (slot) {
+                            std::lock_guard<std::mutex> libLk(slot->libMutex);
+                            id<MTL4Compiler> libComp4 = (id<MTL4Compiler>)slot->libCompiler;
+                            if (libComp4) {
+                                err = nil;
+                                auto t0 = std::chrono::steady_clock::now();
+                                @try {
+                                    pso = [libComp4 newRenderPipelineStateWithDescriptor:rp4
+                                                                     compilerTaskOptions:topts4
+                                                                                   error:&err];
+                                } @catch (NSException *) {
+                                    pso = nil;
+                                }
+                                auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                                    std::chrono::steady_clock::now() - t0).count();
+                                if (pso && elapsedUs >= 12000) {
+                                    evictStaleArchiveKey4();
+                                }
+                            }
+                        }
                     }
                     if (pso) {
                         ctx->binaryArchiveHits.fetch_add(1u, std::memory_order_relaxed);
                         ctx->renderArchiveHits.fetch_add(1u, std::memory_order_relaxed);
                         handledByMetal4 = true;
                     } else {
+                        if (knownInArchive4) {
+                            evictStaleArchiveKey4();
+                        }
                         ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
                         ctx->renderArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
                         {
@@ -2907,51 +3274,100 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                         return RBX_METAL_ERR_PIPELINE;
                     }
                 } else {
-                    bool loadedFromArchive4 = false;
-                    if (!readArchives4.empty() && !skipRedundantArchiveProbe) {
-                        pso = lookupArchive4();
-                        if (pso) {
-                            loadedFromArchive4 = true;
-                            ctx->binaryArchiveHits.fetch_add(1u, std::memory_order_relaxed);
-                            ctx->renderArchiveHits.fetch_add(1u, std::memory_order_relaxed);
-                        } else {
-                            ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
-                            ctx->renderArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
-                        }
-                    } else if (desc->binary_archive != 0 && !skipRedundantArchiveProbe) {
-                        ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
-                        ctx->renderArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
-                    }
-
-                    if (!pso) {
-                        auto slot = GetOrCreateWorkerCompilerSlot(ctx, mtlDev);
-                        if (slot) {
-                            ActiveCompileGuard compileGuard(ctx->asyncState);
-                            std::lock_guard<std::mutex> slotLk(slot->mutex);
-                            id<MTL4Compiler> comp4 = (id<MTL4Compiler>)slot->compiler;
-                            if (comp4) {
+                    auto slot = GetOrCreateWorkerCompilerSlot(ctx, mtlDev);
+                    NSString *m4CompileEx = nil;
+                    int64_t compileElapsedUs = 0;
+                    if (slot) {
+                        if (knownInArchive4 && topts4 != nil) {
+                            // Fast warm hit via serializer-free compiler + lookupArchives (zero capture lock / zero dup).
+                            std::lock_guard<std::mutex> libLk(slot->libMutex);
+                            id<MTL4Compiler> libComp4 = (id<MTL4Compiler>)slot->libCompiler;
+                            if (libComp4) {
                                 err = nil;
+                                auto t0 = std::chrono::steady_clock::now();
                                 @try {
-                                    // Single-pass compile + automatic binary harvest into slot->serializer
-                                    // (zero 2nd XPC addRenderPipelineFunctionsWithDescriptor pass).
-                                    pso = [comp4 newRenderPipelineStateWithDescriptor:rp4
-                                                                  compilerTaskOptions:nil
-                                                                                error:&err];
-                                } @catch (NSException *) {
+                                    pso = [libComp4 newRenderPipelineStateWithDescriptor:rp4
+                                                                     compilerTaskOptions:topts4
+                                                                                   error:&err];
+                                } @catch (NSException *ex) {
+                                    m4CompileEx = ex.reason ?: ex.name;
                                     pso = nil;
                                 }
+                                compileElapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                                    std::chrono::steady_clock::now() - t0).count();
+                            }
+                            if (pso) {
+                                if (compileElapsedUs < 10000) {
+                                    ctx->binaryArchiveHits.fetch_add(1u, std::memory_order_relaxed);
+                                    ctx->renderArchiveHits.fetch_add(1u, std::memory_order_relaxed);
+                                } else {
+                                    evictStaleArchiveKey4();
+                                    if (!skipRedundantArchiveProbe) {
+                                        ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
+                                        ctx->renderArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
+                                    }
+                                }
+                            } else {
+                                evictStaleArchiveKey4();
+                            }
+                        } else {
+                            // Cold PSO (or pre-keys legacy shard): compile on capturing compiler WITH lookupArchives
+                            // so cached shader stages/legacy shards are reused and new binaries are harvested once.
+                            ActiveCompileGuard compileGuard(ctx->asyncState);
+                            std::lock_guard<std::mutex> capLk(slot->captureMutex);
+                            id<MTL4Compiler> capComp4 = (id<MTL4Compiler>)EnsureWorkerCaptureCompilerLocked(slot.get(), mtlDev);
+                            if (capComp4) {
+                                err = nil;
+                                auto t0 = std::chrono::steady_clock::now();
+                                @try {
+                                    pso = [capComp4 newRenderPipelineStateWithDescriptor:rp4
+                                                                     compilerTaskOptions:topts4
+                                                                                   error:&err];
+                                } @catch (NSException *ex) {
+                                    m4CompileEx = ex.reason ?: ex.name;
+                                    pso = nil;
+                                }
+                                compileElapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                                    std::chrono::steady_clock::now() - t0).count();
                                 if (pso && desc->binary_archive != 0 && slot->serializer) {
                                     slot->harvestedCount.fetch_add(1u, std::memory_order_relaxed);
+                                    if (m4ArchiveKey != 0ull) {
+                                        slot->capturedPsoHashes.push_back(m4ArchiveKey);
+                                    }
                                     if (archivedCount) {
                                         archivedCount->fetch_add(1u, std::memory_order_relaxed);
                                     }
                                 }
                             }
+                            if (pso) {
+                                if (topts4 != nil && compileElapsedUs < 2500) {
+                                    ctx->binaryArchiveHits.fetch_add(1u, std::memory_order_relaxed);
+                                    ctx->renderArchiveHits.fetch_add(1u, std::memory_order_relaxed);
+                                } else if (desc->binary_archive != 0 && !skipRedundantArchiveProbe) {
+                                    ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
+                                    ctx->renderArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
+                                }
+                            }
                         }
                     }
+
                     if (pso) {
-                        (void)loadedFromArchive4;
                         handledByMetal4 = true;
+                    } else {
+                        ctx->m4PipelineCompileFallbacks.fetch_add(1u, std::memory_order_relaxed);
+                        uint32_t logIdx = ctx->m4RenderCompileErrLogged.fetch_add(1u, std::memory_order_relaxed);
+                        if (logIdx < 8u) {
+                            NSLog(@"[RewindBoxMetalRHI] M4 render compile fallback #%u (colors=%u depth=%u raster=%u fs=%u domain=%@ code=%ld err=%@ ex=%@)",
+                                  logIdx + 1u,
+                                  colorCount,
+                                  desc->depth_format,
+                                  desc->rasterization_enabled,
+                                  fsLib ? 1u : 0u,
+                                  err ? err.domain : @"none",
+                                  err ? static_cast<long>(err.code) : 0L,
+                                  err ? err.localizedDescription : @"nil",
+                                  m4CompileEx ?: @"none");
+                        }
                     }
                 }
             }
@@ -3134,6 +3550,9 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
     std::shared_ptr<std::atomic<bool>> serializingFlag;
     dispatch_queue_t archiveWriteQueue = nil;
     bool useM4Pipelines = false;
+    bool knownInArchive4 = false;
+    uint64_t csMslHash = 0ull;
+    uint8_t csPreciseMath = 0u;
     uint32_t tgX = 1u, tgY = 1u, tgZ = 1u;
     uint32_t reqCompMask = 0u;
     {
@@ -3143,6 +3562,8 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
         csLib = sit->second.library;
         csEntryName = sit->second.entryName;
         csFn = sit->second.function;
+        csMslHash = sit->second.mslHash;
+        csPreciseMath = sit->second.preciseMath;
         tgX = sit->second.tgSizeX;
         tgY = sit->second.tgSizeY;
         tgZ = sit->second.tgSizeZ;
@@ -3164,7 +3585,10 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
             if (ait != ctx->archives.end()) {
                 writeArchive = ait->second.writeArchive ? ait->second.writeArchive : ait->second.archive;
                 readArchives = ait->second.readArchives;
-                readArchives4 = ait->second.readArchives4;
+                readArchives4.reserve(ait->second.readArchives4.size());
+                for (const auto &entry : ait->second.readArchives4) {
+                    if (entry.archive) readArchives4.push_back(entry.archive);
+                }
                 archiveMutex = ait->second.archiveMutex;
                 archivedCount = ait->second.archivedCount;
                 pendingArchiveAdds = ait->second.pendingArchiveAdds;
@@ -3189,10 +3613,26 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
         NSError *err = nil;
         id<MTLComputePipelineState> pso = nil;
         bool handledByMetal4 = false;
+        (void)csMslHash;
+        (void)csPreciseMath;
+        (void)knownInArchive4;
 
 #if RBX_HAS_METAL4_SDK
         if (useM4Pipelines && csLib) {
             if (@available(iOS 26.0, macOS 26.0, *)) {
+                rbx_metal::ShaderRecord keyStub;
+                keyStub.mslHash = csMslHash;
+                keyStub.entryName = csEntryName;
+                keyStub.preciseMath = csPreciseMath;
+                const uint64_t m4ComputeKey = ComputeMetal4ComputeArchiveKey(keyStub, static_cast<uint64_t>(maxTgThreads));
+                if (archive_handle != 0 && !readArchives4.empty()) {
+                    std::lock_guard<std::mutex> lk(ctx->mutex);
+                    auto ait = ctx->archives.find(archive_handle);
+                    if (ait != ctx->archives.end()) {
+                        knownInArchive4 = (ait->second.archivedPsoHashes.count(m4ComputeKey) != 0u);
+                    }
+                }
+
                 MTL4ComputePipelineDescriptor *cp4 = [[MTL4ComputePipelineDescriptor alloc] init];
                 MTL4LibraryFunctionDescriptor *csDesc4 = [[MTL4LibraryFunctionDescriptor alloc] init];
                 csDesc4.library = csLib;
@@ -3200,57 +3640,114 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
                 cp4.computeFunctionDescriptor = csDesc4;
                 cp4.maxTotalThreadsPerThreadgroup = maxTgThreads;
 
+                NSMutableArray<id<MTL4Archive>> *archList4 = nil;
                 if (!readArchives4.empty()) {
+                    archList4 = [NSMutableArray arrayWithCapacity:readArchives4.size()];
                     for (id aObj : readArchives4) {
-                        if (!aObj) continue;
-                        id<MTL4Archive> arch4 = (id<MTL4Archive>)aObj;
-                        NSError *aErr = nil;
-                        @try {
-                            pso = [arch4 newComputePipelineStateWithDescriptor:cp4 error:&aErr];
-                        } @catch (NSException *) {
-                            pso = nil;
-                        }
-                        if (pso) {
-                            ctx->binaryArchiveHits.fetch_add(1u, std::memory_order_relaxed);
-                            ctx->computeArchiveHits.fetch_add(1u, std::memory_order_relaxed);
-                            break;
-                        }
+                        if (aObj) [archList4 addObject:(id<MTL4Archive>)aObj];
                     }
-                    if (!pso) {
-                        ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
-                        ctx->computeArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
-                    }
-                } else if (archive_handle != 0) {
-                    ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
-                    ctx->computeArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
+                }
+                MTL4CompilerTaskOptions *topts4 = nil;
+                if (archList4 && archList4.count > 0) {
+                    topts4 = [[MTL4CompilerTaskOptions alloc] init];
+                    topts4.lookupArchives = archList4;
                 }
 
-                if (!pso) {
-                    auto slot = GetOrCreateWorkerCompilerSlot(ctx, mtlDev);
-                    if (slot) {
-                        ActiveCompileGuard compileGuard(ctx->asyncState);
-                        std::lock_guard<std::mutex> slotLk(slot->mutex);
-                        id<MTL4Compiler> comp4 = (id<MTL4Compiler>)slot->compiler;
-                        if (comp4) {
+                auto evictStaleComputeKey4 = [&]() {
+                    if (archive_handle == 0 || m4ComputeKey == 0ull) return;
+                    std::lock_guard<std::mutex> lk(ctx->mutex);
+                    auto ait = ctx->archives.find(archive_handle);
+                    if (ait != ctx->archives.end()) {
+                        ait->second.archivedPsoHashes.erase(m4ComputeKey);
+                        ctx->archiveKeysLoaded = static_cast<uint32_t>(ait->second.archivedPsoHashes.size());
+                    }
+                };
+
+                auto slot = GetOrCreateWorkerCompilerSlot(ctx, mtlDev);
+                NSString *m4CompileEx = nil;
+                int64_t compileElapsedUs = 0;
+                if (slot) {
+                    if (knownInArchive4 && topts4 != nil) {
+                        std::lock_guard<std::mutex> libLk(slot->libMutex);
+                        id<MTL4Compiler> libComp4 = (id<MTL4Compiler>)slot->libCompiler;
+                        if (libComp4) {
                             err = nil;
+                            auto t0 = std::chrono::steady_clock::now();
                             @try {
-                                pso = [comp4 newComputePipelineStateWithDescriptor:cp4
-                                                               compilerTaskOptions:nil
-                                                                             error:&err];
-                            } @catch (NSException *) {
+                                pso = [libComp4 newComputePipelineStateWithDescriptor:cp4
+                                                                  compilerTaskOptions:topts4
+                                                                                error:&err];
+                            } @catch (NSException *ex) {
+                                m4CompileEx = ex.reason ?: ex.name;
                                 pso = nil;
                             }
+                            compileElapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                                std::chrono::steady_clock::now() - t0).count();
+                        }
+                        if (pso) {
+                            if (compileElapsedUs < 10000) {
+                                ctx->binaryArchiveHits.fetch_add(1u, std::memory_order_relaxed);
+                                ctx->computeArchiveHits.fetch_add(1u, std::memory_order_relaxed);
+                            } else {
+                                evictStaleComputeKey4();
+                                ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
+                                ctx->computeArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
+                            }
+                        } else {
+                            evictStaleComputeKey4();
+                        }
+                    } else {
+                        ActiveCompileGuard compileGuard(ctx->asyncState);
+                        std::lock_guard<std::mutex> capLk(slot->captureMutex);
+                        id<MTL4Compiler> capComp4 = (id<MTL4Compiler>)EnsureWorkerCaptureCompilerLocked(slot.get(), mtlDev);
+                        if (capComp4) {
+                            err = nil;
+                            auto t0 = std::chrono::steady_clock::now();
+                            @try {
+                                pso = [capComp4 newComputePipelineStateWithDescriptor:cp4
+                                                                  compilerTaskOptions:topts4
+                                                                                error:&err];
+                            } @catch (NSException *ex) {
+                                m4CompileEx = ex.reason ?: ex.name;
+                                pso = nil;
+                            }
+                            compileElapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                                std::chrono::steady_clock::now() - t0).count();
                             if (pso && archive_handle != 0 && slot->serializer) {
                                 slot->harvestedCount.fetch_add(1u, std::memory_order_relaxed);
+                                if (m4ComputeKey != 0ull) {
+                                    slot->capturedPsoHashes.push_back(m4ComputeKey);
+                                }
                                 if (archivedCount) {
                                     archivedCount->fetch_add(1u, std::memory_order_relaxed);
                                 }
+                            }
+                        }
+                        if (pso) {
+                            if (topts4 != nil && compileElapsedUs < 2500) {
+                                ctx->binaryArchiveHits.fetch_add(1u, std::memory_order_relaxed);
+                                ctx->computeArchiveHits.fetch_add(1u, std::memory_order_relaxed);
+                            } else if (archive_handle != 0) {
+                                ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
+                                ctx->computeArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
                             }
                         }
                     }
                 }
                 if (pso) {
                     handledByMetal4 = true;
+                } else {
+                    ctx->m4PipelineCompileFallbacks.fetch_add(1u, std::memory_order_relaxed);
+                    uint32_t logIdx = ctx->m4ComputeCompileErrLogged.fetch_add(1u, std::memory_order_relaxed);
+                    if (logIdx < 8u) {
+                        NSLog(@"[RewindBoxMetalRHI] M4 compute compile fallback #%u (tg=%lu domain=%@ code=%ld err=%@ ex=%@)",
+                              logIdx + 1u,
+                              static_cast<unsigned long>(maxTgThreads),
+                              err ? err.domain : @"none",
+                              err ? static_cast<long>(err.code) : 0L,
+                              err ? err.localizedDescription : @"nil",
+                              m4CompileEx ?: @"none");
+                    }
                 }
             }
         }

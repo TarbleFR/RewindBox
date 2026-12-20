@@ -1137,9 +1137,17 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
             }
             for (auto &slot : slots) {
                 if (!slot) continue;
-                std::lock_guard<std::mutex> slotLk(slot->mutex);
-                slot->compiler = nil;
-                slot->serializer = nil;
+                {
+                    std::lock_guard<std::mutex> libLk(slot->libMutex);
+                    slot->libCompiler = nil;
+                }
+                {
+                    std::lock_guard<std::mutex> capLk(slot->captureMutex);
+                    slot->captureCompiler = nil;
+                    slot->serializer = nil;
+                    slot->capturedPsoHashes.clear();
+                    slot->harvestedCount.store(0u, std::memory_order_release);
+                }
             }
         }
 

@@ -79,6 +79,8 @@ int32_t rbx_metal_format_memory_summary(
     uint64_t m4SlotWaits = 0ull;
     uint64_t m4SlotWaitUs = 0ull;
     uint32_t archShards = 0u;
+    uint32_t archKeys = 0u;
+    uint32_t m4PFb = 0u;
     uint32_t rArchHit = 0u;
     uint32_t rArchMiss = 0u;
     uint32_t cArchHit = 0u;
@@ -103,6 +105,8 @@ int32_t rbx_metal_format_memory_summary(
         m4SlotWaits = ctx->m4SlotWaits.load(std::memory_order_relaxed);
         m4SlotWaitUs = ctx->m4SlotWaitUs.load(std::memory_order_relaxed);
         archShards = ctx->archiveShardsLoaded;
+        archKeys = ctx->archiveKeysLoaded;
+        m4PFb = ctx->m4PipelineCompileFallbacks.load(std::memory_order_relaxed);
         rArchHit = ctx->renderArchiveHits.load(std::memory_order_relaxed);
         rArchMiss = ctx->renderArchiveMisses.load(std::memory_order_relaxed);
         cArchHit = ctx->computeArchiveHits.load(std::memory_order_relaxed);
@@ -127,8 +131,8 @@ int32_t rbx_metal_format_memory_summary(
         "buffers s=%u/%.1f p=%u/%.1f MiB; "
         "textures p=%u/%.1f memoryless=%u (%.1f MiB saved); argBuf=%.1f MiB; "
         "shaders=%u pso=%u (shared=%u archiveHit=%u archiveMiss=%u); draws=%u dropDraw=%u compute=%u present=%u; "
-        "trims=%u (%.1f MiB); metal4=%u/%u m4=%llu/%llu m4Fb=%u m4SlotW=%llu/%.1f mfx=%u/%u hz=%u; "
-        "tboFb=%u/%.1f defRet=%u defRes=%u rset=%u arch=%u r=%u/%u c=%u/%u",
+        "trims=%u (%.1f MiB); metal4=%u/%u m4=%llu/%llu m4Fb=%u m4PFb=%u m4SlotW=%llu/%.1f mfx=%u/%u hz=%u; "
+        "tboFb=%u/%.1f defRet=%u defRes=%u rset=%u arch=%u/%u r=%u/%u c=%u/%u",
         toMiB(s.device_current_allocated_bytes),
         toMiB(s.peak_allocated_bytes),
         s.heaps_count, toMiB(s.heaps_used_bytes), toMiB(s.heaps_bytes),
@@ -146,11 +150,12 @@ int32_t rbx_metal_format_memory_summary(
         static_cast<unsigned long long>(m4Commits),
         static_cast<unsigned long long>(m4Barriers),
         m4Fb,
+        m4PFb,
         static_cast<unsigned long long>(m4SlotWaits),
         static_cast<double>(m4SlotWaitUs) / 1000.0,
         mfx, mfxLive, hz,
         tboFbCount, toMiB(tboFbBytes), defRet, defRes, rsetCnt,
-        archShards, rArchHit, rArchMiss, cArchHit, cArchMiss);
+        archShards, archKeys, rArchHit, rArchMiss, cArchHit, cArchMiss);
 
     if (written < 0) return -1;
     if (output && capacity > 0) {
