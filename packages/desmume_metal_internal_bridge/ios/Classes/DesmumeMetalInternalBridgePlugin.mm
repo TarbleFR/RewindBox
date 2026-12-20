@@ -1090,14 +1090,16 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         NSString* cpuTag = [NSString stringWithUTF8String:st.cpuEngineTag] ?: @"unknown";
         NSString* rendererTag = [NSString stringWithUTF8String:st.rendererTag] ?: @"unknown";
         NSString* fiStatus = [NSString stringWithUTF8String:st.fiStatus] ?: @"off";
+        const double speedPct = round((st.nativeFps / 59.8261) * 1000.0) / 10.0;
         NSDictionary* payload = @{
-            @"core_id": @"desmume_metal",
+            @"core_id": @"desmume",
             @"core_name": @"DeSmuME Metal 4",
-            @"console": @"NintendoDS",
+            @"console": @"nds",
             @"metric_source": @"desmume_metal",
             @"target_fps": @(59.8261),
             @"fps": @(fps),
             @"native_fps": @(fps),
+            @"speedPercent": @(speedPct),
             @"presented_fps": @(round(st.presentedFps * 100.0) / 100.0),
             @"interpolated_fps": @(round(st.interpolatedFps * 100.0) / 100.0),
             @"emu_busy_ms": @(cpuMs),
