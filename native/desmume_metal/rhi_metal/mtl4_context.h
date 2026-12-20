@@ -82,6 +82,13 @@ struct FramePacket {
     id<MTLCommandBuffer> m3CmdBuf = nil;
 };
 
+struct PresentSubPacket {
+    bool useMetal4 = false;
+    id m4CmdBuf = nil;      // id<MTL4CommandBuffer>
+    id m4ArgTableF = nil;   // id<MTL4ArgumentTable>
+    id<MTLCommandBuffer> m3CmdBuf = nil;
+};
+
 class MetalRuntime {
 public:
     MetalRuntime() = default;
@@ -197,7 +204,28 @@ public:
                         id<MTL4ArgumentTable> tf = makeTable(@"DesmumeMetal.ArgF");
                         id<MTL4ArgumentTable> tc = makeTable(@"DesmumeMetal.ArgC");
 
-                        if (!alloc || !cb || !tv || !tf || !tc) {
+                        // Dedicated split-CB present allocators/command buffers so MetalFX FI
+                        // offscreen work runs immediately while CB 2 (mid) and CB 3 (native)
+                        // acquire and present their drawables independently without stalling.
+                        MTL4CommandAllocatorDescriptor* midDesc = [MTL4CommandAllocatorDescriptor new];
+                        midDesc.label = [NSString stringWithFormat:@"DesmumeMetal.MidAlloc.%u", i];
+                        id<MTL4CommandAllocator> midAlloc =
+                            [device_ newCommandAllocatorWithDescriptor:midDesc error:&err];
+                        id<MTL4CommandBuffer> midCb = [device_ newCommandBuffer];
+                        if (midCb) midCb.label = [NSString stringWithFormat:@"DesmumeMetal.MidCB4.%u", i];
+                        id<MTL4ArgumentTable> midTf = makeTable(@"DesmumeMetal.MidArgF");
+
+                        MTL4CommandAllocatorDescriptor* natDesc = [MTL4CommandAllocatorDescriptor new];
+                        natDesc.label = [NSString stringWithFormat:@"DesmumeMetal.NatAlloc.%u", i];
+                        id<MTL4CommandAllocator> natAlloc =
+                            [device_ newCommandAllocatorWithDescriptor:natDesc error:&err];
+                        id<MTL4CommandBuffer> natCb = [device_ newCommandBuffer];
+                        if (natCb) natCb.label = [NSString stringWithFormat:@"DesmumeMetal.NatCB4.%u", i];
+                        id<MTL4ArgumentTable> natTf = makeTable(@"DesmumeMetal.NatArgF");
+
+                        if (!alloc || !cb || !tv || !tf || !tc ||
+                            !midAlloc || !midCb || !midTf ||
+                            !natAlloc || !natCb || !natTf) {
                             slotsOk = false;
                             break;
                         }
@@ -206,6 +234,12 @@ public:
                         m4ArgV_[i] = tv;
                         m4ArgF_[i] = tf;
                         m4ArgC_[i] = tc;
+                        m4MidAlloc_[i] = midAlloc;
+                        m4MidCb_[i] = midCb;
+                        m4MidArgF_[i] = midTf;
+                        m4NatAlloc_[i] = natAlloc;
+                        m4NatCb_[i] = natCb;
+                        m4NatArgF_[i] = natTf;
                     }
                 }
 
@@ -224,6 +258,12 @@ public:
                         m4ArgV_[i] = nil;
                         m4ArgF_[i] = nil;
                         m4ArgC_[i] = nil;
+                        m4MidAlloc_[i] = nil;
+                        m4MidCb_[i] = nil;
+                        m4MidArgF_[i] = nil;
+                        m4NatAlloc_[i] = nil;
+                        m4NatCb_[i] = nil;
+                        m4NatArgF_[i] = nil;
                     }
                 }
             }
@@ -242,6 +282,12 @@ public:
             m4ArgV_[i] = nil;
             m4ArgF_[i] = nil;
             m4ArgC_[i] = nil;
+            m4MidAlloc_[i] = nil;
+            m4MidCb_[i] = nil;
+            m4MidArgF_[i] = nil;
+            m4NatAlloc_[i] = nil;
+            m4NatCb_[i] = nil;
+            m4NatArgF_[i] = nil;
         }
         residencySet_ = nil;
         attachedLayers_.clear();
@@ -382,6 +428,7 @@ public:
 
         uniformCursor_[slot] = 0;
         pkt.timelineValue = timelineSeq_.fetch_add(1, std::memory_order_acq_rel) + 1u;
+        frameGpuNs_[pkt.timelineValue & 15u].store(0, std::memory_order_relaxed);
 
 #if DM_HAS_METAL4_SDK
         if (IsMetal4Active()) {
@@ -423,6 +470,203 @@ public:
         out.gpuAddress = uniformBaseGpu_ + totalOff;
         out.cpuPtr = uniformBasePtr_ + totalOff;
         return out;
+    }
+
+    // Split-CB Step 1: submit offscreen passes (Spatial + Compose + Optical Flow + MetalFX FI)
+    // BEFORE [CAMetalLayer nextDrawable] so the GPU runs them immediately without waiting on
+    // any display drawable. Caller must finalize the slot via CommitPresentSubPacket(..., true)
+    // or FinalizeSplitPacketNoDrawable(pkt).
+    void CommitOffscreenSplit(FramePacket& pkt) {
+        auto* gpuMsPtr = &lastGpuMs_;
+        auto* accumNsPtr = &frameGpuNs_[pkt.timelineValue & 15u];
+#if DM_HAS_METAL4_SDK
+        auto* faultPtr = &faultedToMetal3_;
+        if (pkt.useMetal4 && pkt.m4CmdBuf) {
+            if (@available(iOS 26.0, *)) {
+                CommitResidencyIfNeeded();
+                id<MTL4CommandBuffer> cb = pkt.m4CmdBuf;
+                id<MTL4CommandQueue> q4 = queue4_;
+                pkt.m4CmdBuf = nil;
+                [cb endCommandBuffer];
+
+                MTL4CommitOptions* opts = [MTL4CommitOptions new];
+                [opts addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
+                    if (feedback.error != nil) {
+                        faultPtr->store(true, std::memory_order_release);
+                    }
+                    const CFTimeInterval dt = feedback.GPUEndTime - feedback.GPUStartTime;
+                    if (dt > 0.0 && dt < 1.0) {
+                        const uint64_t ns = uint64_t(dt * 1e9);
+                        const uint64_t totalNs = accumNsPtr->fetch_add(ns, std::memory_order_relaxed) + ns;
+                        gpuMsPtr->store(double(totalNs) * 1e-6, std::memory_order_relaxed);
+                    }
+                }];
+
+                id<MTL4CommandBuffer> cbs[1] = { cb };
+                [q4 commit:cbs count:1 options:opts];
+                return;
+            }
+        }
+#endif
+        if (pkt.m3CmdBuf) {
+            id<MTLCommandBuffer> cb = pkt.m3CmdBuf;
+            pkt.m3CmdBuf = nil;
+            [cb addCompletedHandler:^(id<MTLCommandBuffer> doneCb) {
+                const CFTimeInterval dt = doneCb.GPUEndTime - doneCb.GPUStartTime;
+                if (dt > 0.0 && dt < 1.0) {
+                    const uint64_t ns = uint64_t(dt * 1e9);
+                    const uint64_t totalNs = accumNsPtr->fetch_add(ns, std::memory_order_relaxed) + ns;
+                    gpuMsPtr->store(double(totalNs) * 1e-6, std::memory_order_relaxed);
+                }
+            }];
+            [cb commit];
+        }
+    }
+
+    // Split-CB Step 2/3: open lightweight presentation sub-CB for Mid (drawable 1) or Native (drawable 2).
+    PresentSubPacket BeginPresentSubPacket(const FramePacket& pkt,
+                                           bool isSecondDrawable,
+                                           NSString* label = @"DesmumeMetal.PresentSub") {
+        PresentSubPacket sub{};
+        const uint32_t slot = pkt.slotIndex;
+#if DM_HAS_METAL4_SDK
+        if (pkt.useMetal4 && slot < kFrameSlots) {
+            if (@available(iOS 26.0, *)) {
+                id<MTL4CommandAllocator> alloc = isSecondDrawable ? m4NatAlloc_[slot] : m4MidAlloc_[slot];
+                id<MTL4CommandBuffer> cb = isSecondDrawable ? m4NatCb_[slot] : m4MidCb_[slot];
+                id<MTL4ArgumentTable> tf = isSecondDrawable ? m4NatArgF_[slot] : m4MidArgF_[slot];
+                if (alloc && cb && tf) {
+                    [alloc reset];
+                    [cb beginCommandBufferWithAllocator:alloc];
+                    if (label) cb.label = label;
+                    if (residencySet_) {
+                        [cb useResidencySet:residencySet_];
+                    }
+                    sub.useMetal4 = true;
+                    sub.m4CmdBuf = cb;
+                    sub.m4ArgTableF = tf;
+                    return sub;
+                }
+            }
+        }
+#endif
+        (void)isSecondDrawable;
+        sub.useMetal4 = false;
+        sub.m3CmdBuf = [queue3_ commandBuffer];
+        if (sub.m3CmdBuf && label) sub.m3CmdBuf.label = label;
+        return sub;
+    }
+
+    // Split-CB Step 2/3 commit: waits ONLY on this single drawable, presents immediately or with
+    // hardware-relative pacing (presentAfterMinimumDuration:), and signals timelineEvent_ on the
+    // final sub-CB of the frame.
+    void CommitPresentSubPacket(const FramePacket& pkt,
+                                PresentSubPacket& sub,
+                                id<CAMetalDrawable> drawable,
+                                double presentAfterMinDuration,
+                                bool isFinalForPacket) {
+        (void)presentAfterMinDuration;
+        if (isFinalForPacket) {
+            slotFence_[pkt.slotIndex] = pkt.timelineValue;
+        }
+        auto* gpuMsPtr = &lastGpuMs_;
+        auto* accumNsPtr = &frameGpuNs_[pkt.timelineValue & 15u];
+#if DM_HAS_METAL4_SDK
+        auto* faultPtr = &faultedToMetal3_;
+        if (sub.useMetal4 && sub.m4CmdBuf) {
+            if (@available(iOS 26.0, *)) {
+                CommitResidencyIfNeeded();
+                id<MTL4CommandBuffer> cb = sub.m4CmdBuf;
+                id<MTL4CommandQueue> q4 = queue4_;
+                sub.m4CmdBuf = nil;
+                [cb endCommandBuffer];
+
+                if (drawable) {
+                    [q4 waitForDrawable:drawable];
+                }
+
+                MTL4CommitOptions* opts = [MTL4CommitOptions new];
+                [opts addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
+                    if (feedback.error != nil) {
+                        faultPtr->store(true, std::memory_order_release);
+                    }
+                    const CFTimeInterval dt = feedback.GPUEndTime - feedback.GPUStartTime;
+                    if (dt > 0.0 && dt < 1.0) {
+                        const uint64_t ns = uint64_t(dt * 1e9);
+                        const uint64_t totalNs = accumNsPtr->fetch_add(ns, std::memory_order_relaxed) + ns;
+                        gpuMsPtr->store(double(totalNs) * 1e-6, std::memory_order_relaxed);
+                    }
+                }];
+
+                id<MTL4CommandBuffer> cbs[1] = { cb };
+                [q4 commit:cbs count:1 options:opts];
+                if (drawable) {
+                    [q4 signalDrawable:drawable];
+#if !TARGET_OS_SIMULATOR
+                    if (presentAfterMinDuration > 0.0) {
+                        [drawable presentAfterMinimumDuration:presentAfterMinDuration];
+                    } else
+#endif
+                    {
+                        [drawable present];
+                    }
+                }
+                if (isFinalForPacket && timelineEvent_) {
+                    [q4 signalEvent:timelineEvent_ value:pkt.timelineValue];
+                }
+                return;
+            }
+        }
+#endif
+        if (sub.m3CmdBuf) {
+            id<MTLCommandBuffer> cb = sub.m3CmdBuf;
+            sub.m3CmdBuf = nil;
+            [cb addCompletedHandler:^(id<MTLCommandBuffer> doneCb) {
+                const CFTimeInterval dt = doneCb.GPUEndTime - doneCb.GPUStartTime;
+                if (dt > 0.0 && dt < 1.0) {
+                    const uint64_t ns = uint64_t(dt * 1e9);
+                    const uint64_t totalNs = accumNsPtr->fetch_add(ns, std::memory_order_relaxed) + ns;
+                    gpuMsPtr->store(double(totalNs) * 1e-6, std::memory_order_relaxed);
+                }
+            }];
+            if (drawable) {
+#if !TARGET_OS_SIMULATOR
+                if (presentAfterMinDuration > 0.0) {
+                    [cb presentDrawable:drawable afterMinimumDuration:presentAfterMinDuration];
+                } else
+#endif
+                {
+                    [cb presentDrawable:drawable];
+                }
+            }
+            if (isFinalForPacket && timelineEvent_) {
+                [cb encodeSignalEvent:timelineEvent_ value:pkt.timelineValue];
+            }
+            [cb commit];
+        } else if (isFinalForPacket) {
+            FinalizeSplitPacketNoDrawable(pkt);
+        }
+    }
+
+    // Signals timelineEvent_ when a split-CB packet had no drawable to present in its final step.
+    void FinalizeSplitPacketNoDrawable(const FramePacket& pkt) {
+        slotFence_[pkt.slotIndex] = pkt.timelineValue;
+        if (!timelineEvent_) return;
+#if DM_HAS_METAL4_SDK
+        if (pkt.useMetal4 && queue4_) {
+            if (@available(iOS 26.0, *)) {
+                [static_cast<id<MTL4CommandQueue>>(queue4_) signalEvent:timelineEvent_ value:pkt.timelineValue];
+                return;
+            }
+        }
+#endif
+        if (queue3_) {
+            id<MTLCommandBuffer> cb = [queue3_ commandBuffer];
+            if (cb) {
+                [cb encodeSignalEvent:timelineEvent_ value:pkt.timelineValue];
+                [cb commit];
+            }
+        }
     }
 
     void CommitFrame(FramePacket& pkt,
@@ -556,6 +800,12 @@ private:
     id m4ArgV_[kFrameSlots] = {nil, nil, nil, nil};
     id m4ArgF_[kFrameSlots] = {nil, nil, nil, nil};
     id m4ArgC_[kFrameSlots] = {nil, nil, nil, nil};
+    id m4MidAlloc_[kFrameSlots] = {nil, nil, nil, nil};
+    id m4MidCb_[kFrameSlots] = {nil, nil, nil, nil};
+    id m4MidArgF_[kFrameSlots] = {nil, nil, nil, nil};
+    id m4NatAlloc_[kFrameSlots] = {nil, nil, nil, nil};
+    id m4NatCb_[kFrameSlots] = {nil, nil, nil, nil};
+    id m4NatArgF_[kFrameSlots] = {nil, nil, nil, nil};
 
     id<MTLBuffer> uniformRing_ = nil;
     uint8_t* uniformBasePtr_ = nullptr;
@@ -566,6 +816,7 @@ private:
     std::atomic<uint64_t> timelineSeq_{0};
     uint64_t slotFence_[kFrameSlots] = {0, 0, 0, 0};
     uint32_t nextSlot_ = 0;
+    std::atomic<uint64_t> frameGpuNs_[16]{};
 
     std::mutex resMutex_;
     bool residencyDirty_ = false;

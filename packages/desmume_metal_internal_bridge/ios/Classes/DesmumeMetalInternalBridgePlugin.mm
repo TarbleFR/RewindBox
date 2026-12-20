@@ -807,6 +807,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         [self.view.window.rootViewController setNeedsUpdateOfSupportedInterfaceOrientations];
     }
     [self.view setNeedsLayout];
+    [self updateDisplayRefreshRateForConfig:self.graphicsConfig];
 }
 
 - (void)viewSafeAreaInsetsDidChange {
@@ -924,20 +925,27 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         });
         return;
     }
+    UIScreen* screen = (self.isViewLoaded && self.view.window.screen)
+                           ? self.view.window.screen
+                           : UIScreen.mainScreen;
+    const NSInteger maxFps = screen ? screen.maximumFramesPerSecond : 60;
     const BOOL wantHighHz =
         !_closed.load(std::memory_order_acquire) &&
         !_appBackgroundPaused &&
         (cfg.frameInterpMode != NEO_NDS_FI_OFF) &&
         (cfg.frameInterpTargetHz >= 100) &&
-        (UIScreen.mainScreen.maximumFramesPerSecond >= 100);
+        (maxFps >= 100);
     if (wantHighHz) {
         if (!_proMotionLink) {
             _proMotionLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(onProMotionTick:)];
             if (@available(iOS 15.0, *)) {
-                _proMotionLink.preferredFrameRateRange = CAFrameRateRangeMake(80.0f, 120.0f, 120.0f);
+                // Lock minimum = maximum = preferred = 120 Hz so iOS ProMotion never
+                // steps down to 80/60 Hz and stalls paired 120 Hz interpolated presents.
+                _proMotionLink.preferredFrameRateRange = CAFrameRateRangeMake(120.0f, 120.0f, 120.0f);
             }
             [_proMotionLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
         }
+        _proMotionLink.paused = NO;
     } else if (_proMotionLink) {
         [_proMotionLink invalidate];
         _proMotionLink = nil;
@@ -1083,6 +1091,9 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     if (!_menuOpen.load(std::memory_order_acquire)) {
         _appBackgroundPaused = YES;
         _api->set_paused(1);
+    }
+    if (_proMotionLink) {
+        _proMotionLink.paused = YES;
     }
 }
 

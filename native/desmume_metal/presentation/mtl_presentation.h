@@ -144,6 +144,7 @@ private:
 
     // MetalFX Spatial Scalers (one per DS screen: 0=Top, 1=Bottom)
     id mfxSpatial_[2] = {nil, nil};
+    id<MTLFence> mfxSpatialFence_[2] = {nil, nil};
     id<MTLTexture> mfxOutTex_[2] = {nil, nil};
     uint32_t mfxInW_[2] = {0, 0}, mfxInH_[2] = {0, 0};
     uint32_t mfxOutW_[2] = {0, 0}, mfxOutH_[2] = {0, 0};
