@@ -45,6 +45,7 @@ int desmume_metal_jit_arena_prepare(uint64_t bytes, int universal);
 uint64_t desmume_metal_jit_arena_probe(uint64_t nonce);
 int desmume_metal_jit_arena_detach(void);
 int desmume_metal_jit_arena_ready(void);
+int desmume_metal_jit_arena_reset_for_reuse(uint64_t minBytes);
 const NeoDesmumeMetalJitV1* desmume_metal_jit_arena_interface(void);
 void desmume_metal_jit_arena_note_installed(void);
 void desmume_metal_jit_arena_release(void);

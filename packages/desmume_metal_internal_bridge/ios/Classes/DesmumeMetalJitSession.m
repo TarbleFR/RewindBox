@@ -395,6 +395,27 @@ static NSError *DmJitError(NSInteger code, NSString *msg) {
         return;
     }
     if (bytes == 0 || bytes > DESMUME_METAL_JIT_MAX_CAPACITY) { refuse(@"DM_JIT_CAPACITY", @"Unsupported JIT arena size."); return; }
+
+    // Fast path: if a 64 MiB W^X JIT arena is already prepared and ready in this process,
+    // rewind its bump allocator and reuse it immediately without re-attaching StikJIT.
+    if (desmume_metal_jit_arena_reset_for_reuse(bytes)) {
+        DesmumeMetalJitArenaStats st;
+        desmume_metal_jit_arena_stats(&st);
+        facts[@"success"] = @YES;
+        facts[@"prepared"] = @YES;
+        facts[@"executableProbe"] = @(st.executableProbe != 0);
+        facts[@"nonceProbe"] = @(st.nonceProbe != 0);
+        facts[@"detached"] = @(st.detached != 0);
+        facts[@"helperCompleted"] = @YES;
+        facts[@"debugged"] = @(DesmumeMetalJitHostIsDebugged());
+        facts[@"debuggerReleased"] = @(!DesmumeMetalJitHostHasLiveDebugger());
+        facts[@"capacity"] = @(st.capacity);
+        facts[@"elapsedMs"] = @0.0;
+        facts[@"message"] = @"Reused ready DeSmuME AArch64 64 MiB W^X JIT arena";
+        dispatch_async(dispatch_get_main_queue(), ^{ done(facts); });
+        return;
+    }
+
     if (DesmumeMetalJitHostHasLiveDebugger()) { refuse(@"DM_JIT_BUSY_DBG", @"Another debugger is already attached."); return; }
 
     @synchronized(self) {

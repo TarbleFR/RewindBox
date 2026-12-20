@@ -1519,7 +1519,18 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 @implementation DesmumeMetalInternalBridgePlugin {
     FlutterEventSink _eventSink;
     RBDesmumeMetalSessionViewController* _activeVC;
+    dispatch_queue_t _lifecycleQueue;
     BOOL _sessionActive;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _lifecycleQueue = dispatch_queue_create(
+            "com.neogamelab.neostation.desmume_metal.lifecycle",
+            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
+    }
+    return self;
 }
 
 + (void)registerWithRegistrar:(NSObject<FlutterPluginRegistrar>*)registrar {
@@ -1669,8 +1680,17 @@ static UIViewController* TopPresenterViewController(void) {
     }
 
     if ([method isEqualToString:@"releaseJit"]) {
-        desmume_metal_jit_arena_release();
-        result(nil);
+        if (!_sessionActive) {
+            dispatch_async(_lifecycleQueue, ^{
+                if (gDmCoreAPI && gDmCoreAPI->install_jit) {
+                    gDmCoreAPI->install_jit(nullptr);
+                }
+                desmume_metal_jit_arena_release();
+                dispatch_async(dispatch_get_main_queue(), ^{ result(nil); });
+            });
+        } else {
+            result(nil);
+        }
         return;
     }
 
@@ -1711,13 +1731,6 @@ static UIViewController* TopPresenterViewController(void) {
             return;
         }
 
-        // Install 64 MiB W^X JIT arena if prepared by host
-        if (desmume_metal_jit_arena_ready() && gDmCoreAPI->install_jit) {
-            if (gDmCoreAPI->install_jit(desmume_metal_jit_arena_interface()) == 0) {
-                desmume_metal_jit_arena_note_installed();
-            }
-        }
-
         NSString* systemDir = [args[@"systemDir"] isKindOfClass:NSString.class] ? args[@"systemDir"] : @"";
         NSString* savesDir  = [args[@"savesDir"] isKindOfClass:NSString.class] ? args[@"savesDir"] : @"";
         NSString* statesDir = [args[@"statesDir"] isKindOfClass:NSString.class] ? args[@"statesDir"] : @"";
@@ -1729,90 +1742,140 @@ static UIViewController* TopPresenterViewController(void) {
         NSDictionary* gfxDict = [args[@"graphics"] isKindOfClass:NSDictionary.class] ? args[@"graphics"] : @{};
         NeoDesmumeMetalGraphicsConfig gfxCfg = ParseGraphicsConfig(gfxDict);
 
-        NeoDesmumeMetalCreateParams params{};
-        params.structSize = sizeof(params);
-        params.romPath = romPath.UTF8String;
-        params.systemDir = systemDir.UTF8String;
-        params.savesDir = savesDir.UTF8String;
-        params.statesDir = statesDir.UTF8String;
-        params.cacheDir = cacheDir.UTF8String;
-        params.logPath = logPath.UTF8String;
-        params.sessionId = sessionId.UTF8String;
-        params.nickname = "RewindBox";
-        params.graphics = gfxCfg;
-
-        char errBuf[512] = {0};
-        if (gDmCoreAPI->create(&params, errBuf, sizeof(errBuf)) != 0) {
-            NSString* msg = errBuf[0] ? [NSString stringWithUTF8String:errBuf] : @"DesmumeMetalCore create failed.";
-            result(@{@"success": @NO, @"code": @"CREATE_FAILED", @"message": msg});
-            return;
-        }
-
-        UIView* renderView = (__bridge UIView*)gDmCoreAPI->get_render_view();
-        if (!renderView) {
-            gDmCoreAPI->destroy();
-            result(@{@"success": @NO, @"code": @"NO_RENDER_VIEW", @"message": @"Core did not provide a Metal render view."});
-            return;
-        }
-
-        NeoDesmumeMetalCapabilities caps{};
-        caps.structSize = sizeof(caps);
-        if (gDmCoreAPI->probe_capabilities) gDmCoreAPI->probe_capabilities(&caps);
-
-        RBDesmumeMetalSessionViewController* vc =
-            [[RBDesmumeMetalSessionViewController alloc] initWithCoreAPI:gDmCoreAPI renderView:renderView];
-        vc.romPath = romPath;
-        vc.romTitle = romTitle;
-        vc.statesDir = statesDir;
-        vc.localeTag = localeTag;
-        vc.graphicsConfig = gfxCfg;
-        vc.showHud = (gfxCfg.showHud != 0);
-        vc.metalfxSpatialSupported = (caps.metalfxSpatialSupported != 0);
-        vc.metalfxFiSupported = (caps.metalfxFiSupported != 0);
-
-        __weak __typeof__(self) weakSelf = self;
-        vc.onSettingsChanged = ^(NSDictionary<NSString*, id>* payload) {
-            [weakSelf emitEvent:payload];
-        };
-        vc.onSessionEnded = ^(NSString* reason) {
-            __strong __typeof__(weakSelf) s = weakSelf;
-            if (!s) return;
-            s->_activeVC = nil;
-            s->_sessionActive = NO;
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-                if (gDmCoreAPI) gDmCoreAPI->destroy();
-                [s emitEvent:@{@"event": @"sessionEnded", @"reason": reason ?: @"stopped"}];
-            });
-        };
-
-        UIViewController* presenter = TopPresenterViewController();
-        if (!presenter) {
-            gDmCoreAPI->destroy();
-            result(@{@"success": @NO, @"code": @"NO_PRESENTER", @"message": @"No active iOS view controller to present session."});
-            return;
-        }
-
-        _activeVC = vc;
+        // Hold session lock immediately so rapid double-taps cannot race Core_Create / Core_Destroy.
         _sessionActive = YES;
-        DesmumeMetalSetGameOrientationMask(UIInterfaceOrientationMaskAllButUpsideDown);
+        __weak __typeof__(self) weakSelf = self;
 
-        [presenter presentViewController:vc animated:YES completion:^{
-            char bootErr[256] = {0};
-            if (gDmCoreAPI->boot(bootErr, sizeof(bootErr)) != 0) {
-                NSString* msg = bootErr[0] ? [NSString stringWithUTF8String:bootErr] : @"DesmumeMetalCore boot failed.";
-                [vc closeSessionWithReason:@"boot_failed"];
-                result(@{@"success": @NO, @"code": @"BOOT_FAILED", @"message": msg});
-                return;
+        // Run ZIP extraction, Metal 4 runtime init, and NDS_LoadROM off the UI thread on the
+        // serial lifecycle queue so large DS archives never hitch the main thread.
+        dispatch_async(_lifecycleQueue, ^{
+            // Rewind & install prepared 64 MiB W^X JIT arena if available
+            if (desmume_metal_jit_arena_ready() && gDmCoreAPI->install_jit) {
+                desmume_metal_jit_arena_reset_for_reuse(0);
+                if (gDmCoreAPI->install_jit(desmume_metal_jit_arena_interface()) == 0) {
+                    desmume_metal_jit_arena_note_installed();
+                }
             }
-            [vc activateSessionInput];
-            result(@{
-                @"success": @YES,
-                @"metal4Supported": @(caps.metal4Supported != 0),
-                @"metalfxSpatialSupported": @(caps.metalfxSpatialSupported != 0),
-                @"metalfxFiSupported": @(caps.metalfxFiSupported != 0),
-                @"jitReady": @(desmume_metal_jit_arena_ready() != 0),
+
+            auto safePath = [](NSString* pathStr) -> const char* {
+                return pathStr.length > 0 ? pathStr.fileSystemRepresentation : "";
+            };
+            NeoDesmumeMetalCreateParams params{};
+            params.structSize = sizeof(params);
+            params.romPath = safePath(romPath);
+            params.systemDir = safePath(systemDir);
+            params.savesDir = safePath(savesDir);
+            params.statesDir = safePath(statesDir);
+            params.cacheDir = safePath(cacheDir);
+            params.logPath = safePath(logPath);
+            params.sessionId = sessionId.UTF8String;
+            params.nickname = "RewindBox";
+            params.graphics = gfxCfg;
+
+            char errBuf[512] = {0};
+            const int createRc = gDmCoreAPI->create(&params, errBuf, sizeof(errBuf));
+            NSString* createErrMsg =
+                errBuf[0] ? [NSString stringWithUTF8String:errBuf] : @"DesmumeMetalCore create failed.";
+
+            NeoDesmumeMetalCapabilities caps{};
+            caps.structSize = sizeof(caps);
+            if (createRc == 0 && gDmCoreAPI->probe_capabilities) {
+                gDmCoreAPI->probe_capabilities(&caps);
+            }
+
+            dispatch_async(dispatch_get_main_queue(), ^{
+                __strong __typeof__(weakSelf) s = weakSelf;
+                if (!s) {
+                    if (createRc == 0) {
+                        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                            if (gDmCoreAPI) gDmCoreAPI->destroy();
+                        });
+                    }
+                    result(@{@"success": @NO, @"code": @"PLUGIN_RELEASED", @"message": @"Bridge plugin released."});
+                    return;
+                }
+
+                if (createRc != 0) {
+                    s->_sessionActive = NO;
+                    result(@{@"success": @NO, @"code": @"CREATE_FAILED", @"message": createErrMsg});
+                    return;
+                }
+
+                UIView* renderView = (__bridge UIView*)gDmCoreAPI->get_render_view();
+                if (!renderView) {
+                    dispatch_async(s->_lifecycleQueue, ^{
+                        if (gDmCoreAPI) gDmCoreAPI->destroy();
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            s->_sessionActive = NO;
+                            result(@{@"success": @NO, @"code": @"NO_RENDER_VIEW", @"message": @"Core did not provide a Metal render view."});
+                        });
+                    });
+                    return;
+                }
+
+                UIViewController* presenter = TopPresenterViewController();
+                if (!presenter) {
+                    dispatch_async(s->_lifecycleQueue, ^{
+                        if (gDmCoreAPI) gDmCoreAPI->destroy();
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            s->_sessionActive = NO;
+                            result(@{@"success": @NO, @"code": @"NO_PRESENTER", @"message": @"No active iOS view controller to present session."});
+                        });
+                    });
+                    return;
+                }
+
+                RBDesmumeMetalSessionViewController* vc =
+                    [[RBDesmumeMetalSessionViewController alloc] initWithCoreAPI:gDmCoreAPI renderView:renderView];
+                vc.romPath = romPath;
+                vc.romTitle = romTitle;
+                vc.statesDir = statesDir;
+                vc.localeTag = localeTag;
+                vc.graphicsConfig = gfxCfg;
+                vc.showHud = (gfxCfg.showHud != 0);
+                vc.metalfxSpatialSupported = (caps.metalfxSpatialSupported != 0);
+                vc.metalfxFiSupported = (caps.metalfxFiSupported != 0);
+
+                vc.onSettingsChanged = ^(NSDictionary<NSString*, id>* payload) {
+                    [weakSelf emitEvent:payload];
+                };
+                vc.onSessionEnded = ^(NSString* reason) {
+                    __strong __typeof__(weakSelf) strongPlugin = weakSelf;
+                    if (!strongPlugin) return;
+                    strongPlugin->_activeVC = nil;
+                    // Keep _sessionActive = YES until destroy() completes on _lifecycleQueue so
+                    // a subsequent launch can never race DeSmuME teardown.
+                    dispatch_async(strongPlugin->_lifecycleQueue, ^{
+                        if (gDmCoreAPI) gDmCoreAPI->destroy();
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            strongPlugin->_sessionActive = NO;
+                            [strongPlugin emitEvent:@{@"event": @"sessionEnded", @"reason": reason ?: @"stopped"}];
+                        });
+                    });
+                };
+
+                s->_activeVC = vc;
+                DesmumeMetalSetGameOrientationMask(UIInterfaceOrientationMaskAllButUpsideDown);
+
+                [presenter presentViewController:vc animated:YES completion:^{
+                    char bootErr[256] = {0};
+                    if (gDmCoreAPI->boot(bootErr, sizeof(bootErr)) != 0) {
+                        NSString* msg = bootErr[0] ? [NSString stringWithUTF8String:bootErr] : @"DesmumeMetalCore boot failed.";
+                        [vc closeSessionWithReason:@"boot_failed"];
+                        result(@{@"success": @NO, @"code": @"BOOT_FAILED", @"message": msg});
+                        return;
+                    }
+                    [vc activateSessionInput];
+                    result(@{
+                        @"success": @YES,
+                        @"metal4Supported": @(caps.metal4Supported != 0),
+                        @"metalfxSpatialSupported": @(caps.metalfxSpatialSupported != 0),
+                        @"metalfxFiSupported": @(caps.metalfxFiSupported != 0),
+                        @"jitReady": @(desmume_metal_jit_arena_ready() != 0),
+                    });
+                }];
             });
-        }];
+        });
         return;
     }
 

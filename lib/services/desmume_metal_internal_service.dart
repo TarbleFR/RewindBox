@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/game_model.dart';
 import '../models/system_model.dart';
+import 'archive_service.dart';
 import 'diagnostics_directory.dart';
 import 'libretro_internal_service.dart';
 import 'local_dev_vpn_route_service.dart';
@@ -430,13 +431,34 @@ abstract final class DesmumeMetalInternalService {
     required GameModel game,
     required Locale locale,
   }) async {
-    final romPath = (game.romPath ?? '').trim();
-    if (romPath.isEmpty || !await File(romPath).exists()) {
+    final originalRomPath = (game.romPath ?? '').trim();
+    if (originalRomPath.isEmpty || !await File(originalRomPath).exists()) {
       return DesmumeMetalLaunchOutcome.failure(
         errorCode: 'ROM_MISSING',
         errorMessage: 'Fichier de jeu Nintendo DS introuvable.',
-        technicalDetails: romPath,
+        technicalDetails: originalRomPath,
       );
+    }
+
+    // Native DesmumeMetalCore extracts .zip archives directly in streaming C++ zlib
+    // (~150 ms, <512 KiB RAM, single-ROM reuse cache). Extract .7z archives here via
+    // ArchiveService so both .zip and .7z Nintendo DS ROMs launch seamlessly.
+    String effectiveRomPath = originalRomPath;
+    bool extracted7z = false;
+    if (p.extension(originalRomPath).toLowerCase() == '.7z') {
+      final extracted = await ArchiveService.extractRom(
+        originalRomPath,
+        system.folderName,
+      );
+      if (extracted == null || !await File(extracted).exists()) {
+        return DesmumeMetalLaunchOutcome.failure(
+          errorCode: 'ARCHIVE_EXTRACT_FAILED',
+          errorMessage: 'Impossible d\'extraire l\'archive 7z Nintendo DS.',
+          technicalDetails: originalRomPath,
+        );
+      }
+      effectiveRomPath = extracted;
+      extracted7z = true;
     }
 
     _ensureLiveConfigPersistence();
@@ -461,21 +483,21 @@ abstract final class DesmumeMetalInternalService {
           'renderer=${settings.rendererMode == 0 ? 'metal' : 'software'} '
           'run=${identity['run'] ?? 'unknown'} artifact=${identity['artifact'] ?? 'unknown'} '
           'fingerprint=${identity['packagedFingerprint'] ?? 'unknown'} '
-          'source=${identity['source'] ?? 'unknown'} '
+          'source=${identity['source'] ?? identity['sourceRevision'] ?? 'unknown'} '
           'scale=${settings.resolutionScale}x metalfx=${settings.metalfxSpatial} '
           'fi=${settings.frameInterpMode} target_hz=${settings.frameInterpTargetHz} '
-          'jit_prepared=$jitPrepared rom=${p.basename(romPath)}\n';
+          'jit_prepared=$jitPrepared rom=${p.basename(originalRomPath)}\n';
       await logFile.writeAsString(header, mode: FileMode.append, flush: true);
     } catch (_) {}
 
     final sessionId = 'dm-${DateTime.now().millisecondsSinceEpoch}';
     final title = game.name.trim().isNotEmpty
         ? game.name.trim()
-        : p.basenameWithoutExtension(romPath);
+        : p.basenameWithoutExtension(originalRomPath);
 
     try {
       final res = await DesmumeMetalInternalBridge.launch(<String, Object?>{
-        'romPath': p.normalize(romPath),
+        'romPath': p.normalize(effectiveRomPath),
         'systemDir': sysDir.path,
         'savesDir': savesDir.path,
         'statesDir': statesDir.path,
@@ -488,7 +510,16 @@ abstract final class DesmumeMetalInternalService {
       });
 
       if (res['success'] == true) {
-        final jitActive = res['jitActive'] == true || jitPrepared;
+        if (extracted7z) {
+          StreamSubscription<Map<String, dynamic>>? cleanupSub;
+          cleanupSub = DesmumeMetalInternalBridge.sessionEvents.listen((event) {
+            if (event['event'] == 'sessionEnded') {
+              unawaited(ArchiveService.cleanupTempFolder(system.folderName, originalRomPath));
+              unawaited(cleanupSub?.cancel());
+            }
+          });
+        }
+        final jitActive = res['jitReady'] == true || res['jitActive'] == true || jitPrepared;
         final ver = res['coreVersion']?.toString() ?? 'DesmumeMetalCore';
         _log.i(
           '[DesmumeMetal] Session running: $ver engine=DesmumeMetalCore '
@@ -503,9 +534,10 @@ abstract final class DesmumeMetalInternalService {
         );
       }
 
-      if (jitPrepared) {
-        await DesmumeMetalInternalBridge.releaseJit();
+      if (extracted7z) {
+        unawaited(ArchiveService.cleanupTempFolder(system.folderName, originalRomPath));
       }
+      // Keep any ready 64 MiB W^X JIT arena mapped for instant reuse on subsequent launches.
       final code = res['code']?.toString() ?? 'LAUNCH_FAILED';
       final msg = res['message']?.toString() ?? 'Échec du démarrage DeSmuME Metal 4.';
       _log.e('[DesmumeMetal] Launch failed ($code): $msg');
@@ -515,8 +547,8 @@ abstract final class DesmumeMetalInternalService {
         technicalDetails: 'DesmumeMetal ($code): $msg',
       );
     } catch (e) {
-      if (jitPrepared) {
-        await DesmumeMetalInternalBridge.releaseJit();
+      if (extracted7z) {
+        unawaited(ArchiveService.cleanupTempFolder(system.folderName, originalRomPath));
       }
       _log.e('[DesmumeMetal] Launch exception: $e');
       return DesmumeMetalLaunchOutcome.failure(

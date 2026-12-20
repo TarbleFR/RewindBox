@@ -237,6 +237,26 @@ int desmume_metal_jit_arena_ready(void) {
     return ready;
 }
 
+int desmume_metal_jit_arena_reset_for_reuse(uint64_t minBytes) {
+    pthread_mutex_lock(&gDmLock);
+    int reusable = 0;
+    if (gDmStats.state == DESMUME_METAL_JIT_ARENA_READY && gDmRX != NULL && gDmRW != NULL &&
+        gDmStats.capacity >= minBytes && gDmStats.capacity >= (4ull << 20)) {
+        gDmStats.used = 0;
+        gDmStats.installed = 0;
+        gDmStats.blocks = 0;
+        gDmStats.refusedBlocks = 0;
+#if defined(__APPLE__)
+        // Clear reserved stub header so the next core session installs fresh stubs cleanly.
+        memset(gDmRW, 0, 256);
+        sys_icache_invalidate(gDmRX, 256);
+#endif
+        reusable = 1;
+    }
+    pthread_mutex_unlock(&gDmLock);
+    return reusable;
+}
+
 static uint64_t dm_arena_available(void) {
     pthread_mutex_lock(&gDmLock);
     const uint64_t avail = (gDmStats.state == DESMUME_METAL_JIT_ARENA_READY)
