@@ -2024,6 +2024,7 @@ bool PipelineCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
     current_vs = entry;
     current_vs_hash = hash;
     current_is_trivial_vs = false;
+    current_vs_rt_capture = rt_capture;
     return true;
 }
 
@@ -2031,6 +2032,7 @@ void PipelineCache::UseTrivialVertexShader() {
     current_vs.reset();
     current_vs_hash = 0x5452495649414CULL; // "TRIVIAL"
     current_is_trivial_vs = true;
+    current_vs_rt_capture = false;
 }
 
 void PipelineCache::EnsureFragmentCompiled(const std::shared_ptr<CompiledFunctionEntry>& entry,

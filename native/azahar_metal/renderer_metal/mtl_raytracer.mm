@@ -146,6 +146,7 @@ void RayTracer::SyncMode() {
     }
     if (effective == 0u) {
         ReleaseResources();
+        pipelines_failed = false;
         active_mode = 0u;
         instance.Metrics().rt_mode.store(0u, std::memory_order_relaxed);
         instance.Metrics().rt_bvh_triangles.store(0u, std::memory_order_relaxed);
@@ -156,6 +157,7 @@ void RayTracer::SyncMode() {
         instance.Metrics().rt_thermal_level.store(0u, std::memory_order_relaxed);
         return;
     }
+    pipelines_failed = false;
     active_mode = effective;
     instance.Metrics().rt_mode.store(effective, std::memory_order_relaxed);
     if (effective != 2u && rt_refl_tex) {
@@ -207,6 +209,7 @@ void RayTracer::ReleaseResources() {
         instance.CommitResidencyIfNeeded();
     }
     pipelines_ready = false;
+    pipelines_failed = false;
     resources_ready = false;
     logged_active = false;
     logged_failure = false;
@@ -250,7 +253,7 @@ bool RayTracer::EnsurePipelines() {
     if (pipelines_ready) {
         return true;
     }
-    if (!instance.SupportsRaytracing()) {
+    if (pipelines_failed || !instance.SupportsRaytracing()) {
         return false;
     }
     @autoreleasepool {
@@ -284,6 +287,7 @@ bool RayTracer::EnsurePipelines() {
                                            : "unknown";
                     LOG_WARNING(Render, "Metal RT: failed creating argument table: {}", emsg);
                     LogFailureOnce("cs_arg_table4", emsg);
+                    pipelines_failed = true;
                     return false;
                 }
                 MTL4ArgumentTableDescriptor* fdesc = [[MTL4ArgumentTableDescriptor alloc] init];
@@ -298,12 +302,16 @@ bool RayTracer::EnsurePipelines() {
                                            : "unknown";
                     LOG_WARNING(Render, "Metal RT: failed creating FS argument table: {}", emsg);
                     LogFailureOnce("fs_arg_table4", emsg);
+                    pipelines_failed = true;
                     return false;
                 }
             }
 #endif
         }
         pipelines_ready = (pso_assemble && pso_trace && pso_denoise);
+        if (!pipelines_ready) {
+            pipelines_failed = true;
+        }
     }
     return pipelines_ready;
 }

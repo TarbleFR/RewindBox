@@ -270,6 +270,9 @@ public:
     bool CurrentFSUsesFramebufferFetch() const noexcept { return current_fs_uses_fb_fetch; }
     u8 CurrentFSUsedTexMask() const noexcept { return current_fs_used_tex_mask; }
     bool CurrentFSAlphaTestNever() const noexcept { return current_fs_alpha_test_never; }
+    [[nodiscard]] bool CurrentVSRtCapture() const noexcept {
+        return !current_is_trivial_vs && current_vs_rt_capture;
+    }
 
     /// Binds pipeline, depth-stencil, viewport, scissor, cull, and blend state onto active encoder.
     /// Returns true if a valid pipeline (specialized or fallback) was bound.
@@ -426,6 +429,7 @@ private:
     u64 current_vs_hash{0};
     u64 current_fs_hash{0};
     bool current_is_trivial_vs{true};
+    bool current_vs_rt_capture{false};
     bool current_fs_writes_depth{false};
     bool current_fs_uses_fb_fetch{false};
     u8 current_fs_used_tex_mask{0x0Fu};

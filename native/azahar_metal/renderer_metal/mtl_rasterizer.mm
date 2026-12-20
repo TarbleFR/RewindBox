@@ -661,7 +661,8 @@ bool RasterizerMetal::SetupVertexShader() {
     const bool rt_on = raytracer.PreparePipelines();
     bool rt_capture = false;
     if (rt_on && regs.framebuffer.output_merger.fragment_operation_mode !=
-                     Pica::FramebufferRegs::FragmentOperationMode::Shadow) {
+                     Pica::FramebufferRegs::FragmentOperationMode::Shadow &&
+        regs.framebuffer.framebuffer.GetDepthBufferPhysicalAddress() != 0) {
         const u32 fbw = regs.framebuffer.framebuffer.GetWidth();
         const u32 fbh = regs.framebuffer.framebuffer.GetHeight();
         rt_capture = IsTopScreenNativeSize(fbw, fbh);
@@ -1592,8 +1593,14 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     }
     const bool rt_pass_active = (rt_att.gbuf_pos != nil && rt_att.gbuf_norm != nil);
     const RtPassAttachments* rt_att_ptr = rt_pass_active ? &rt_att : nullptr;
-    if (rt_top_screen && !rt_pass_active) {
-        pipeline_cache.UseFragmentShader(regs, user_config, fs_overrides, false);
+    if (!rt_pass_active) {
+        if (rt_top_screen) {
+            pipeline_cache.UseFragmentShader(regs, user_config, fs_overrides, false);
+        }
+        if (accelerate && pipeline_cache.CurrentVSRtCapture()) {
+            (void)pipeline_cache.UseProgrammableVertexShader(
+                regs, pica.vs_setup, pipeline_info.state.vertex_layout, false);
+        }
     }
 
     renderpass_cache.BeginRendering(framebuffer, color_surf, depth_surf,
@@ -1684,12 +1691,13 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     }
 
     auto bind_rt_vs_slots = [&](bool use_m4) {
-        if (rt_gbuf_mode == 0u) {
+        if (rt_gbuf_mode == 0u && !(accelerate && pipeline_cache.CurrentVSRtCapture())) {
             return;
         }
         id<MTLBuffer> vpool = rt_vtx_pool;
         if (!vpool) {
-            // Mode 2/3/4: pass capture_enable=0 with a valid buffer binding for MSL slot 17.
+            // Mode 2/3/4 or fallback rt_capture VS: pass capture_enable=0 with a valid buffer
+            // binding for MSL slots 17-18 so Metal 4 never reads an unbound address.
             (void)raytracer.RecordDrawBatch(0u, 0u, false, false, nullptr, vpool);
             if (!vpool) {
                 vpool = stream_buffer.Handle();

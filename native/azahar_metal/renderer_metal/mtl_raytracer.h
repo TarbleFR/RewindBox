@@ -126,6 +126,7 @@ private:
     std::atomic<u32> desired_mode{0};
     u32 active_mode{0};
     bool pipelines_ready{false};
+    bool pipelines_failed{false};
     bool resources_ready{false};
     bool logged_active{false};
     bool logged_failure{false};
