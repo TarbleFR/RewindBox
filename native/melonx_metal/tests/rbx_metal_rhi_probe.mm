@@ -5246,6 +5246,7 @@ int main() {
     CHECK(std::strstr(summary, "metal4=") != nullptr &&
           std::strstr(summary, "m4=") != nullptr &&
           std::strstr(summary, "m4Fb=0") != nullptr &&
+          std::strstr(summary, "m4PFb=0") != nullptr &&
           std::strstr(summary, "m4SlotW=") != nullptr &&
           std::strstr(summary, "hz=") != nullptr &&
           std::strstr(summary, "archiveMiss=") != nullptr &&
@@ -5253,7 +5254,7 @@ int main() {
           std::strstr(summary, " r=") != nullptr &&
           std::strstr(summary, " c=") != nullptr &&
           std::strstr(summary, "dropDraw=0") != nullptr,
-          "34/36/37/38/50 summary missing metal4/m4/m4Fb=0/m4SlotW/hz/archiveMiss/arch/r/c/dropDraw=0 fields");
+          "34/36/37/38/50 summary missing metal4/m4/m4Fb=0/m4PFb=0/m4SlotW/hz/archiveMiss/arch/r/c/dropDraw=0 fields");
     if ((featFlags & RBX_METAL_FEATURE_METAL4_QUEUE) != 0u) {
         CHECK(std::strstr(summary, "metal4=1/1") != nullptr,
               "37 Metal 4 queue feature flag set but summary does not report metal4=1/1");
