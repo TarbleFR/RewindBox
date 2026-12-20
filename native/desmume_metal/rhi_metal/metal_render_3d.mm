@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <mutex>
 #include <unordered_map>
@@ -26,17 +27,24 @@ namespace DesmumeMetal {
 
 namespace {
 
-struct Nds3DVertex {
-    float position[4];
-    float texCoord[2];
-    float color[4];
-    uint32_t polyFlags;
-    float texInvSize[2];
-    uint32_t pad0;
+// Exact 64-byte 16-byte-aligned vertex layout matching MSL Nds3DVertex with zero implicit padding.
+struct alignas(16) Nds3DVertex {
+    float position[4];   // offset  0 (MSL float4)
+    float color[4];      // offset 16 (MSL float4)
+    float texCoord[2];   // offset 32 (MSL float2)
+    float texInvSize[2]; // offset 40 (MSL float2)
+    uint32_t polyFlags;  // offset 48 (MSL uint)
+    uint32_t pad0;       // offset 52
+    uint32_t pad1;       // offset 56
+    uint32_t pad2;       // offset 60
 };
-static_assert(sizeof(Nds3DVertex) == 56, "Nds3DVertex layout check");
+static_assert(sizeof(Nds3DVertex) == 64, "Nds3DVertex must match MSL 64-byte stride");
+static_assert(offsetof(Nds3DVertex, color) == 16, "Nds3DVertex.color offset");
+static_assert(offsetof(Nds3DVertex, texCoord) == 32, "Nds3DVertex.texCoord offset");
+static_assert(offsetof(Nds3DVertex, texInvSize) == 40, "Nds3DVertex.texInvSize offset");
+static_assert(offsetof(Nds3DVertex, polyFlags) == 48, "Nds3DVertex.polyFlags offset");
 
-struct Nds3DFrameUniforms {
+struct alignas(16) Nds3DFrameUniforms {
     uint32_t enableTexturing;
     uint32_t enableAlphaTest;
     uint32_t enableFog;
@@ -58,6 +66,7 @@ struct Nds3DFrameUniforms {
     float edgeColor[8][4];
     float fogDensity[32];
 };
+static_assert(sizeof(Nds3DFrameUniforms) == 848, "Nds3DFrameUniforms must match MSL layout");
 
 struct DrawBatch {
     uint32_t firstVertex = 0;
@@ -362,15 +371,17 @@ public:
                 mv.position[1] = v.coord[1];
                 mv.position[2] = v.coord[2];
                 mv.position[3] = v.coord[3];
+                // ClipperMode_FullColorInterpolate writes interpolated colors to fcolor[0..2] (0..63),
+                // leaving integer color[0..2] uninitialized on newly clipped edge vertices.
+                mv.color[0] = std::clamp(v.fcolor[0] / 63.0f, 0.0f, 1.0f);
+                mv.color[1] = std::clamp(v.fcolor[1] / 63.0f, 0.0f, 1.0f);
+                mv.color[2] = std::clamp(v.fcolor[2] / 63.0f, 0.0f, 1.0f);
+                mv.color[3] = polyAlpha;
                 mv.texCoord[0] = v.texcoord[0];
                 mv.texCoord[1] = v.texcoord[1];
-                mv.color[0] = std::clamp(float(v.color[0]) / 63.0f, 0.0f, 1.0f);
-                mv.color[1] = std::clamp(float(v.color[1]) / 63.0f, 0.0f, 1.0f);
-                mv.color[2] = std::clamp(float(v.color[2]) / 63.0f, 0.0f, 1.0f);
-                mv.color[3] = polyAlpha;
-                mv.polyFlags = polyFlags;
                 mv.texInvSize[0] = invW;
                 mv.texInvSize[1] = invH;
+                mv.polyFlags = polyFlags;
                 vertices_.push_back(mv);
             };
 
@@ -568,8 +579,10 @@ public:
                             bool lastBlend = false;
                             bool psoBound = false;
                             for (const DrawBatch& b : batches_) {
+                                id<MTLRenderPipelineState> pso = b.translucent ? geomBlendPso_ : geomOpaquePso_;
+                                if (!pso) continue;
                                 if (!psoBound || b.translucent != lastBlend) {
-                                    [enc setRenderPipelineState:(b.translucent ? geomBlendPso_ : geomOpaquePso_)];
+                                    [enc setRenderPipelineState:pso];
                                     lastBlend = b.translucent;
                                     psoBound = true;
                                 }
@@ -664,8 +677,10 @@ public:
                         bool lastBlend = false;
                         bool psoBound = false;
                         for (const DrawBatch& b : batches_) {
+                            id<MTLRenderPipelineState> pso = b.translucent ? geomBlendPso_ : geomOpaquePso_;
+                            if (!pso) continue;
                             if (!psoBound || b.translucent != lastBlend) {
-                                [enc setRenderPipelineState:(b.translucent ? geomBlendPso_ : geomOpaquePso_)];
+                                [enc setRenderPipelineState:pso];
                                 lastBlend = b.translucent;
                                 psoBound = true;
                             }

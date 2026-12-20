@@ -15,10 +15,11 @@
 using namespace metal;
 
 struct Nds3DVertex {
-    float4 position;    // Clip space (x, y, z, w) from DeSmuME GE
-    float2 texCoord;    // Unnormalized texels (u, v)
-    float4 color;       // Vertex color RGB [0..1], poly alpha [0..1]
-    uint   polyFlags;   // Bit-packed per-polygon flags:
+    float4 position;    // offset  0: Clip space (x, y, z, w) from DeSmuME GE
+    float4 color;       // offset 16: Vertex color RGB [0..1], poly alpha [0..1]
+    float2 texCoord;    // offset 32: Unnormalized texels (u, v)
+    float2 texInvSize;  // offset 40: (1/texW, 1/texH)
+    uint   polyFlags;   // offset 48: Bit-packed per-polygon flags:
                         //   0..5  : polyID (6 bits)
                         //   6..7  : polyMode (0=Modulate, 1=Decal, 2=Toon/Highlight, 3=Shadow)
                         //   8     : enableTexture
@@ -30,8 +31,9 @@ struct Nds3DVertex {
                         //   14    : drawAllPass (bypass opaque/translucent split)
                         //   15..16: wrapMode S (0=clamp, 1=repeat, 2=mirror)
                         //   17..18: wrapMode T (0=clamp, 1=repeat, 2=mirror)
-    float2 texInvSize;  // (1/texW, 1/texH)
-    uint   pad0;
+    uint   pad0;        // offset 52
+    uint   pad1;        // offset 56
+    uint   pad2;        // offset 60 -> exact 64-byte stride matching C++ Nds3DVertex
 };
 
 struct Nds3DFrameUniforms {
