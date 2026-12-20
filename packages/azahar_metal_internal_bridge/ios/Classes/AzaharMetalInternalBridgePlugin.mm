@@ -1072,21 +1072,80 @@ static void AzaharMetalRestoreAppOrientations(UIViewController* _Nullable presen
 // Live Metal Performance Graph HUD (shared RBPerformanceHudView adapter)
 // ============================================================================
 
-static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetalStats* stats) {
+static void AzaharMetalEnsureMetalFXLoaded() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        dlopen("/System/Library/Frameworks/MetalFX.framework/MetalFX", RTLD_LAZY | RTLD_LOCAL);
+    });
+}
+
+static BOOL AzaharMetalDeviceSupportsMetal4(id<MTLDevice> dev) {
+    if (!dev) return NO;
+#if defined(__IPHONE_26_0) && (__IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_26_0)
+    if (@available(iOS 26.0, *)) {
+        return [dev supportsFamily:MTLGPUFamilyMetal4] &&
+               [dev respondsToSelector:@selector(newMTL4CommandQueue)];
+    }
+#endif
+    return NO;
+}
+
+static BOOL AzaharMetalDeviceSupportsSpatial(id<MTLDevice> dev) {
+    if (!dev) return NO;
+    AzaharMetalEnsureMetalFXLoaded();
+    Class cls = NSClassFromString(@"MTLFXSpatialScalerDescriptor");
+    if (cls && [cls respondsToSelector:@selector(supportsDevice:)]) {
+        return [cls supportsDevice:dev] != NO;
+    }
+    return NO;
+}
+
+static BOOL AzaharMetalDeviceSupportsFI(id<MTLDevice> dev) {
+    if (!dev) return NO;
+    AzaharMetalEnsureMetalFXLoaded();
+    if (@available(iOS 26.0, *)) {
+        Class cls = NSClassFromString(@"MTLFXFrameInterpolatorDescriptor");
+        if (cls && [cls respondsToSelector:@selector(supportsDevice:)]) {
+            return [cls supportsDevice:dev] != NO;
+        }
+    }
+    return NO;
+}
+
+static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetalStats* stats,
+                                                            double displayRefreshHz) {
     RBPerformanceHudSnapshot* snap = [[RBPerformanceHudSnapshot alloc] init];
     snap.engineName = @"Azahar Metal";
-    // Prefer 3DS LCD VBlank rate (60 Hz at 100% speed) over half-rate game
-    // submissions (30 FPS) for the user-facing HUD; LiveDebug keeps both.
-    const double displayFps =
-        (stats->size >= sizeof(NeoAzaharMetalStats) &&
-         std::isfinite(stats->system_fps) && stats->system_fps > 0.0)
+    const BOOL fiActive = (stats->flags & NEO_N3DS_STAT_FI_ACTIVE) != 0;
+    const BOOL mfxActive = (stats->flags & NEO_N3DS_STAT_METALFX_SPATIAL_ACTIVE) != 0;
+    const BOOL hasExtStats =
+        stats->size >= offsetof(NeoAzaharMetalStats, jit_shader_blocks) +
+                           sizeof(stats->jit_shader_blocks);
+    const double baseFps =
+        (hasExtStats && std::isfinite(stats->system_fps) && stats->system_fps > 0.0)
             ? stats->system_fps
             : std::max(0.0, stats->native_fps);
-    snap.fps = displayFps;
+    const double presFps =
+        (hasExtStats && std::isfinite(stats->presented_fps) && stats->presented_fps > 0.0)
+            ? stats->presented_fps
+            : 0.0;
+    if (fiActive && std::isfinite(stats->native_fps) && stats->native_fps > 1.0 &&
+        presFps > stats->native_fps + 1.0) {
+        snap.fps = stats->native_fps;
+        snap.presentedFps = presFps;
+    } else {
+        snap.fps = baseFps;
+        if (fiActive && presFps > baseFps + 1.0) {
+            snap.presentedFps = presFps;
+        }
+    }
     snap.targetFps = 60.0;
+    snap.displayRefreshHz = (displayRefreshHz > 1.0) ? displayRefreshHz : 60.0;
     snap.speedPercent = std::max(0.0, stats->emu_speed_pct);
-    snap.resolutionText =
-        [NSString stringWithFormat:@"%u×", stats->resolution_scale ?: 1u];
+    NSMutableString* res = [NSMutableString stringWithFormat:@"%u×", stats->resolution_scale ?: 1u];
+    if (mfxActive) [res appendString:@" MFX"];
+    if (fiActive) [res appendString:@" FI"];
+    snap.resolutionText = res;
     snap.cpuModeText = (stats->flags & NEO_N3DS_STAT_DYNARMIC_ACTIVE)
                            ? @"JIT"
                            : ((stats->flags & NEO_N3DS_STAT_FASTINTERP_ACTIVE) ? @"FI" : @"INT");
@@ -1118,6 +1177,11 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
 @property(nonatomic, assign) uint32_t layoutMode;
 @property(nonatomic, assign) BOOL swapScreens;
 @property(nonatomic, assign) BOOL showHud;
+@property(nonatomic, assign) BOOL metalfxSpatial;
+@property(nonatomic, assign) BOOL metalfxSpatialSupported;
+@property(nonatomic, assign) uint32_t frameInterpMode;
+@property(nonatomic, assign) uint32_t frameInterpTargetHz;
+@property(nonatomic, assign) BOOL metalfxFiSupported;
 - (instancetype)initWithCoreAPI:(const NeoAzaharMetalAPI*)api renderView:(UIView*)renderView;
 - (void)activateSessionInput;
 - (void)restoreGameControllersAndCleanup;
@@ -1133,6 +1197,8 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
     RBPerformanceHudView* _perfOverlay;
     UILabel* _toastLabel;
     NSTimer* _hudTimer;
+    CADisplayLink* _proMotionLink;
+    double _observedDisplayHz;
     std::atomic<uint32_t> _touchButtons;
     std::atomic<uint32_t> _gamepadButtons;
     std::atomic<float> _touchCircleX;
@@ -1317,6 +1383,10 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
                   forKey:@"flutter.n3ds_metal_resolution_scale_v1"];
     [defaults setInteger:(NSInteger)self.layoutMode forKey:@"flutter.n3ds_metal_layout_mode_v1"];
     [defaults setBool:self.swapScreens forKey:@"flutter.n3ds_metal_swap_screens_v1"];
+    [defaults setBool:self.metalfxSpatial forKey:@"flutter.n3ds_metal_metalfx_spatial_v1"];
+    [defaults setInteger:(NSInteger)self.frameInterpMode forKey:@"flutter.n3ds_metal_fi_mode_v1"];
+    [defaults setInteger:(NSInteger)self.frameInterpTargetHz
+                  forKey:@"flutter.n3ds_metal_fi_target_hz_v1"];
     if (self.onSettingsChanged) {
         self.onSettingsChanged(@{
             @"event" : @"settingsChanged",
@@ -1324,6 +1394,9 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
             @"resolutionScale" : @(self.resolutionScale),
             @"layoutMode" : @(self.layoutMode),
             @"swapScreens" : @(self.swapScreens),
+            @"metalfxSpatial" : @(self.metalfxSpatial),
+            @"frameInterpMode" : @(self.frameInterpMode),
+            @"frameInterpTargetHz" : @(self.frameInterpTargetHz),
         });
     }
 }
@@ -1392,11 +1465,58 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
                                                selector:@selector(refreshHud)
                                                userInfo:nil
                                                 repeats:YES];
+    [self updateDisplayRefreshRate];
+}
+
+- (void)onProMotionTick:(CADisplayLink*)link {
+    const CFTimeInterval dt = link.targetTimestamp - link.timestamp;
+    if (dt > 0.002 && dt < 0.1) {
+        _observedDisplayHz = 1.0 / dt;
+    }
+}
+
+- (void)updateDisplayRefreshRate {
+    if (!NSThread.isMainThread) {
+        __weak __typeof__(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf updateDisplayRefreshRate];
+        });
+        return;
+    }
+    UIScreen* screen = (self.isViewLoaded && self.view.window.screen)
+                           ? self.view.window.screen
+                           : UIScreen.mainScreen;
+    const NSInteger maxFps = screen ? screen.maximumFramesPerSecond : 60;
+    const BOOL wantHighHz =
+        !_closed.load(std::memory_order_acquire) &&
+        !_appBackgroundPaused &&
+        !_menuOpen.load(std::memory_order_acquire) &&
+        (self.frameInterpMode != NEO_N3DS_FI_OFF) &&
+        (self.frameInterpTargetHz >= 100u) &&
+        (maxFps >= 100);
+    if (wantHighHz) {
+        if (!_proMotionLink) {
+            _proMotionLink = [CADisplayLink displayLinkWithTarget:self
+                                                         selector:@selector(onProMotionTick:)];
+            if (@available(iOS 15.0, *)) {
+                _proMotionLink.preferredFrameRateRange = CAFrameRateRangeMake(120.0f, 120.0f, 120.0f);
+            }
+            [_proMotionLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+        }
+        _proMotionLink.paused = NO;
+    } else if (_proMotionLink) {
+        [_proMotionLink invalidate];
+        _proMotionLink = nil;
+        _observedDisplayHz = 0.0;
+    }
 }
 
 - (void)restoreGameControllersAndCleanup {
     [_hudTimer invalidate];
     _hudTimer = nil;
+    [_proMotionLink invalidate];
+    _proMotionLink = nil;
+    _observedDisplayHz = 0.0;
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     _inputActivated = NO;
     if (_savedExtendedHandlers) {
@@ -1620,6 +1740,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
     }
     if (!_menuOpen.load(std::memory_order_acquire)) {
         _appBackgroundPaused = YES;
+        [self updateDisplayRefreshRate];
         // Core_SetPaused(1) also flushes MTLBinaryArchive to disk so force-quit never loses PSOs.
         _api->set_paused(1);
     }
@@ -1631,6 +1752,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
     if (_appBackgroundPaused && !_menuOpen.load(std::memory_order_acquire)) {
         _appBackgroundPaused = NO;
         _api->set_paused(0);
+        [self updateDisplayRefreshRate];
     }
 }
 
@@ -1644,6 +1766,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
     if (!_menuOpen.load(std::memory_order_acquire)) {
         _appBackgroundPaused = YES;
     }
+    [self updateDisplayRefreshRate];
     // Acquire a short UIBackgroundTask while Core_SetPaused(1) drains in-flight Metal command
     // buffers and persists MTLBinaryArchive so iOS never suspends the process mid-GPU-drain.
     UIApplication* app = [UIApplication sharedApplication];
@@ -1665,6 +1788,11 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
 - (void)onAppWillTerminate:(NSNotification*)note {
     (void)note;
     AzaharMetalNeutralizeCoreEvents(nil);
+    [_hudTimer invalidate];
+    _hudTimer = nil;
+    [_proMotionLink invalidate];
+    _proMotionLink = nil;
+    _observedDisplayHz = 0.0;
     [NSNotificationCenter.defaultCenter removeObserver:self];
     if (_closed.exchange(true, std::memory_order_acq_rel) || !_api) return;
     if (_liveTelemetryGen != 0) {
@@ -1734,11 +1862,19 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
     if (!_api->get_stats(&st)) return;
 
     if (wantOverlay) {
-        [_perfOverlay updateWithSnapshot:AzaharMetalMakeHudSnapshot(&st)];
+        const double refreshHz =
+            (_proMotionLink != nil && !_proMotionLink.paused && _observedDisplayHz > 1.0)
+                ? _observedDisplayHz
+                : 60.0;
+        [_perfOverlay updateWithSnapshot:AzaharMetalMakeHudSnapshot(&st, refreshHz)];
     }
     if (wantTelemetry && fns.emitEvent && st.guest_frames > 0) {
         NSString* cpuMode = (st.flags & NEO_N3DS_STAT_DYNARMIC_ACTIVE) ? @"dynarmic"
             : ((st.flags & NEO_N3DS_STAT_FASTINTERP_ACTIVE) ? @"fastinterp" : @"interpreter");
+        const BOOL hasInterpStats =
+            st.size >= offsetof(NeoAzaharMetalStats, interpolated_fps) +
+                           sizeof(st.interpolated_fps);
+        const double interpFps = hasInterpStats ? st.interpolated_fps : 0.0;
         NSDictionary* payload = @{
             @"title_id": self.verifiedTitleId ?: @"",
             @"product_code": self.verifiedProductCode ?: @"",
@@ -1746,6 +1882,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
             @"native_fps": @(round(st.native_fps * 100.0) / 100.0),
             @"system_fps": @(round(st.system_fps * 100.0) / 100.0),
             @"presented_fps": @(round(st.presented_fps * 100.0) / 100.0),
+            @"interpolated_fps": @(round(interpFps * 100.0) / 100.0),
             @"emu_speed_pct": @(round(st.emu_speed_pct * 10.0) / 10.0),
             @"frametime_p50_ms": @(round(st.frame_p50_ms * 1000.0) / 1000.0),
             @"frametime_p95_ms": @(round(st.frame_p95_ms * 1000.0) / 1000.0),
@@ -1757,6 +1894,8 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
             @"cpu_mode": cpuMode,
             @"resolution_scale": @(st.resolution_scale),
             @"metal4": @((st.flags & NEO_N3DS_STAT_METAL4_ACTIVE) != 0),
+            @"metalfx_spatial": @((st.flags & NEO_N3DS_STAT_METALFX_SPATIAL_ACTIVE) != 0),
+            @"fi_active": @((st.flags & NEO_N3DS_STAT_FI_ACTIVE) != 0),
             @"render_passes": @(st.render_passes),
             @"draw_calls": @(st.draw_calls),
             @"sync_waits": @(st.sync_waits),
@@ -1907,6 +2046,75 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
     });
 }
 
+- (BOOL)hasSetMetalFXSpatialABI {
+    return _api != nullptr &&
+           _api->size >= offsetof(NeoAzaharMetalAPI, set_metalfx_spatial) +
+                             sizeof(_api->set_metalfx_spatial) &&
+           _api->set_metalfx_spatial != nullptr;
+}
+
+- (BOOL)hasSetFrameInterpABI {
+    return _api != nullptr &&
+           _api->size >= offsetof(NeoAzaharMetalAPI, set_frame_interp) +
+                             sizeof(_api->set_frame_interp) &&
+           _api->set_frame_interp != nullptr;
+}
+
+- (NSString*)frameInterpDetail {
+    if (!self.metalfxFiSupported) return @"Indisponible";
+    if (self.frameInterpMode == NEO_N3DS_FI_OFF) return @"Désactivée";
+    return (self.frameInterpTargetHz >= 100u) ? @"120 Hz (ProMotion)" : @"60 Hz (jeux 30 i/s)";
+}
+
+- (void)pushFrameInterpPicker {
+    if (!_menuNav || ![self hasSetFrameInterpABI]) return;
+    RBAzaharMetalMenuViewController* sub = [[RBAzaharMetalMenuViewController alloc] init];
+    sub.title = @"Interpolation d’images";
+    NSMutableArray<RBAzaharMetalMenuRow*>* rows = [NSMutableArray array];
+    __weak __typeof__(self) weakSelf = self;
+    UIScreen* screen = (self.isViewLoaded && self.view.window.screen)
+                           ? self.view.window.screen
+                           : UIScreen.mainScreen;
+    const uint32_t maxHz = static_cast<uint32_t>(std::max<NSInteger>(60, screen ? screen.maximumFramesPerSecond : 60));
+
+    auto addChoice = ^(NSString* title, NSString* detail, uint32_t mode, uint32_t hz, BOOL checked) {
+        RBAzaharMetalMenuRow* r =
+            [RBAzaharMetalMenuRow rowWithTitle:title
+                                       detail:detail
+                                  destructive:NO
+                                      handler:^{
+                                          __strong __typeof__(weakSelf) s = weakSelf;
+                                          if (!s || s->_closed) return;
+                                          s.frameInterpMode = mode;
+                                          s.frameInterpTargetHz = hz;
+                                          if ([s hasSetFrameInterpABI]) {
+                                              s->_api->set_frame_interp(mode, hz, maxHz);
+                                          }
+                                          [s updateDisplayRefreshRate];
+                                          [s persistDisplaySettings];
+                                          [s reloadMenuData];
+                                          [s->_menuNav popViewControllerAnimated:YES];
+                                      }];
+        r.checked = checked;
+        [rows addObject:r];
+    };
+
+    addChoice(@"Désactivée", @"Natif 60 Hz", NEO_N3DS_FI_OFF, self.frameInterpTargetHz,
+              self.frameInterpMode == NEO_N3DS_FI_OFF);
+    if (self.metalfxFiSupported) {
+        addChoice(@"MetalFX 120 Hz (ProMotion)", @"60 → 120 i/s", NEO_N3DS_FI_METALFX, 120u,
+                  self.frameInterpMode == NEO_N3DS_FI_METALFX && self.frameInterpTargetHz >= 100u);
+        addChoice(@"MetalFX 60 Hz", @"Jeux 30 → 60 i/s", NEO_N3DS_FI_METALFX, 60u,
+                  self.frameInterpMode == NEO_N3DS_FI_METALFX && self.frameInterpTargetHz < 100u);
+    }
+
+    sub.sections = @[ @{@"title" : @"Interpolation d’images (MetalFX)", @"rows" : rows} ];
+    sub.onResume = ^{
+        [weakSelf closeQuickMenuAndResume];
+    };
+    [_menuNav pushViewController:sub animated:YES];
+}
+
 - (NSArray<NSDictionary*>*)buildMenuSections {
     __weak __typeof__(self) weakSelf = self;
     NSString* slotLabel = [self slotTitle:_selectedSaveSlot];
@@ -1971,6 +2179,29 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
              handler:^{
                  [weakSelf pushResolutionPicker];
              }];
+    RBAzaharMetalMenuRow* mfxRow = [RBAzaharMetalMenuRow
+        rowWithTitle:@"MetalFX Spatial"
+              detail:self.metalfxSpatialSupported
+                         ? (self.metalfxSpatial ? @"Activé" : @"Désactivé")
+                         : @"Indisponible"
+         destructive:NO
+             handler:^{
+                 __strong __typeof__(weakSelf) s = weakSelf;
+                 if (!s || s->_closed || !s.metalfxSpatialSupported) return;
+                 s.metalfxSpatial = !s.metalfxSpatial;
+                 if ([s hasSetMetalFXSpatialABI]) {
+                     s->_api->set_metalfx_spatial(s.metalfxSpatial ? 1 : 0);
+                 }
+                 [s persistDisplaySettings];
+                 [s reloadMenuData];
+             }];
+    RBAzaharMetalMenuRow* fiRow = [RBAzaharMetalMenuRow
+        rowWithTitle:@"Interpolation d’images"
+              detail:[self frameInterpDetail]
+         destructive:NO
+             handler:^{
+                 [weakSelf pushFrameInterpPicker];
+             }];
     RBAzaharMetalMenuRow* layoutRow =
         [RBAzaharMetalMenuRow rowWithTitle:@"Disposition des écrans"
                                    detail:[self layoutModeLabel:self.layoutMode]
@@ -2018,7 +2249,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
         @{@"title" : @"États de sauvegarde", @"rows" : @[ slotRow, saveRow, loadRow ]},
         @{
             @"title" : @"Affichage 3DS",
-            @"rows" : @[ resRow, layoutRow, swapRow, hudRow, touchRow ]
+            @"rows" : @[ resRow, mfxRow, fiRow, layoutRow, swapRow, hudRow, touchRow ]
         },
     ];
 }
@@ -2052,6 +2283,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
     _api->set_c_stick(0.0f, 0.0f);
     _api->set_touch_view_point(0, 0, 1, 1, 0);
     _api->set_paused(1);
+    [self updateDisplayRefreshRate];
 
     RBAzaharMetalMenuViewController* vc = [[RBAzaharMetalMenuViewController alloc] init];
     vc.title = [NSString stringWithFormat:@"Azahar Metal • %u×", self.resolutionScale];
@@ -2085,6 +2317,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
         __strong __typeof__(weakSelf) s = weakSelf;
         if (s && !s->_closed.load(std::memory_order_acquire)) {
             s->_api->set_paused(0);
+            [s updateDisplayRefreshRate];
         }
     };
     if (nav && nav.presentingViewController) {
@@ -2101,6 +2334,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
     _menuVC = nil;
     if (!_closed.load(std::memory_order_acquire)) {
         _api->set_paused(0);
+        [self updateDisplayRefreshRate];
     }
 }
 
@@ -2350,6 +2584,9 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
             @"available" : @(exists && dev != nil),
             @"frameworkPresent" : @(exists),
             @"metalDevice" : dev ? dev.name : @"",
+            @"metal4Supported" : @(AzaharMetalDeviceSupportsMetal4(dev)),
+            @"metalfxSpatialSupported" : @(AzaharMetalDeviceSupportsSpatial(dev)),
+            @"metalfxFiSupported" : @(AzaharMetalDeviceSupportsFI(dev)),
             @"jitHelperPresent" : @(AzaharMetalJitFindHelperBundleIdentifier() != nil),
             @"abiVersion" : @(NEO_AZAHAR_METAL_ABI_VERSION),
         });
@@ -2495,6 +2732,24 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
             (args[@"shadersAccurateMul"] == nil || [args[@"shadersAccurateMul"] boolValue]) ? 1 : 0;
         cfg.custom_textures =
             (args[@"customTextures"] == nil || [args[@"customTextures"] boolValue]) ? 1 : 0;
+        id<MTLDevice> capDev = MTLCreateSystemDefaultDevice();
+        const BOOL supportsSpatial = AzaharMetalDeviceSupportsSpatial(capDev);
+        const BOOL supportsFi = AzaharMetalDeviceSupportsFI(capDev);
+        const uint32_t maxHz = static_cast<uint32_t>(
+            std::max<NSInteger>(60, UIScreen.mainScreen ? UIScreen.mainScreen.maximumFramesPerSecond : 60));
+        const BOOL reqSpatial =
+            (args[@"metalfxSpatial"] == nil || [args[@"metalfxSpatial"] boolValue]);
+        const uint32_t reqFiMode =
+            (args[@"frameInterpMode"] != nil && [args[@"frameInterpMode"] intValue] != 0) ? 1u : 0u;
+        const uint32_t reqFiHz =
+            (args[@"frameInterpTargetHz"] != nil && [args[@"frameInterpTargetHz"] intValue] < 100)
+                ? 60u
+                : 120u;
+        cfg.metalfx_spatial = reqSpatial ? 1 : 0;
+        cfg.frame_interp_mode = static_cast<uint8_t>(reqFiMode);
+        cfg.pad_fi = 0;
+        cfg.frame_interp_target_hz = reqFiHz;
+        cfg.max_display_hz = maxHz;
 
         RBAzaharMetalSessionViewController* vc =
             [[RBAzaharMetalSessionViewController alloc] initWithCoreAPI:gCoreAPI
@@ -2503,6 +2758,11 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
         vc.romTitle = [args[@"gameTitle"] isKindOfClass:NSString.class] ? args[@"gameTitle"] : nil;
         vc.statesDir = statesDir;
         vc.resolutionScale = cfg.resolution_scale;
+        vc.metalfxSpatial = (cfg.metalfx_spatial != 0);
+        vc.metalfxSpatialSupported = supportsSpatial;
+        vc.frameInterpMode = cfg.frame_interp_mode;
+        vc.frameInterpTargetHz = cfg.frame_interp_target_hz;
+        vc.metalfxFiSupported = supportsFi;
         vc.layoutMode = cfg.layout_mode;
         vc.swapScreens = (cfg.swap_screens != 0);
         vc.showHud = [args[@"showHud"] boolValue];

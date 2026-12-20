@@ -48,6 +48,9 @@ class AzaharMetalSettings {
     this.regionValue = -1,
     this.languageValue,
     this.cpuClockPct = 100,
+    this.metalfxSpatial = true,
+    this.frameInterpMode = 0,
+    this.frameInterpTargetHz = 120,
   });
 
   final N3dsEngineBackend backend;
@@ -67,6 +70,9 @@ class AzaharMetalSettings {
   final int regionValue;
   final String? languageValue;
   final int cpuClockPct;
+  final bool metalfxSpatial;
+  final int frameInterpMode;
+  final int frameInterpTargetHz;
 
   static const AzaharMetalSettings defaults = AzaharMetalSettings(
     backend: N3dsEngineBackend.metalNative,
@@ -86,6 +92,9 @@ class AzaharMetalSettings {
     regionValue: -1,
     languageValue: null,
     cpuClockPct: 100,
+    metalfxSpatial: true,
+    frameInterpMode: 0,
+    frameInterpTargetHz: 120,
   );
 }
 
@@ -139,6 +148,9 @@ abstract final class AzaharMetalInternalService {
   static const String _prefSwap = 'n3ds_metal_swap_screens_v1';
   static const String _prefHud = 'n3ds_metal_show_hud_v1';
   static const String _prefAccurateMul = 'n3ds_metal_shaders_accurate_mul_v1';
+  static const String _prefMetalFxSpatial = 'n3ds_metal_metalfx_spatial_v1';
+  static const String _prefFiMode = 'n3ds_metal_fi_mode_v1';
+  static const String _prefFiTargetHz = 'n3ds_metal_fi_target_hz_v1';
 
   static const int _jitArenaBytes = 128 * 1024 * 1024;
   static final _log = LoggerService.instance;
@@ -173,6 +185,18 @@ abstract final class AzaharMetalInternalService {
       final swapScreens = event['swapScreens'];
       if (swapScreens is bool) {
         await prefs.setBool(_prefSwap, swapScreens);
+      }
+      final metalfxSpatial = event['metalfxSpatial'];
+      if (metalfxSpatial is bool) {
+        await prefs.setBool(_prefMetalFxSpatial, metalfxSpatial);
+      }
+      final fiMode = event['frameInterpMode'];
+      if (fiMode is num) {
+        await prefs.setInt(_prefFiMode, fiMode.toInt() != 0 ? 1 : 0);
+      }
+      final fiTargetHz = event['frameInterpTargetHz'];
+      if (fiTargetHz is num) {
+        await prefs.setInt(_prefFiTargetHz, fiTargetHz.toInt() >= 100 ? 120 : 60);
       }
     } catch (e) {
       _log.w('[AzaharMetal] Failed to persist live in-game settings update: $e');
@@ -320,6 +344,9 @@ abstract final class AzaharMetalInternalService {
         regionValue: regionValue,
         languageValue: languageValue,
         cpuClockPct: cpuClockPct,
+        metalfxSpatial: prefs.getBool(_prefMetalFxSpatial) ?? true,
+        frameInterpMode: (prefs.getInt(_prefFiMode) ?? 0) != 0 ? 1 : 0,
+        frameInterpTargetHz: (prefs.getInt(_prefFiTargetHz) ?? 120) >= 100 ? 120 : 60,
       );
     } catch (_) {
       return AzaharMetalSettings.defaults;
@@ -372,6 +399,21 @@ abstract final class AzaharMetalInternalService {
   static Future<void> setShadersAccurateMul(bool value) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_prefAccurateMul, value);
+  }
+
+  static Future<void> setMetalFxSpatial(bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefMetalFxSpatial, value);
+  }
+
+  static Future<void> setFrameInterpMode(int mode) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_prefFiMode, mode != 0 ? 1 : 0);
+  }
+
+  static Future<void> setFrameInterpTargetHz(int hz) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_prefFiTargetHz, hz >= 100 ? 120 : 60);
   }
 
   /// True when the native Metal 3DS engine is selected by the user AND
@@ -572,6 +614,9 @@ abstract final class AzaharMetalInternalService {
           hasNandConfig: hasNandConfig,
         ),
         'showHud': settings.showHud,
+        'metalfxSpatial': settings.metalfxSpatial,
+        'frameInterpMode': settings.frameInterpMode,
+        'frameInterpTargetHz': settings.frameInterpTargetHz,
       });
 
       if (res['success'] == true) {

@@ -13,6 +13,7 @@ void main() {
     'ps1Fi60Hz',
     'ps1Fi120Hz',
     'dsFi120Hz',
+    'n3dsFi120Hz',
   };
 
   test('covers exactly the twelve RewindBox languages', () {
@@ -66,6 +67,7 @@ void main() {
     final screenPaths = <String>[
       'lib/screens/libretro/libretro_ps1_metal_settings_screen.dart',
       'lib/screens/libretro/libretro_ds_metal_settings_screen.dart',
+      'lib/screens/libretro/libretro_3ds_system_screen.dart',
       'lib/screens/libretro/libretro_resolution_screen.dart',
       'lib/screens/armsx2/armsx2_metal_settings_screen.dart',
     ];

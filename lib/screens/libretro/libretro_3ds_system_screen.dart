@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import '../../l10n/libretro_locale.dart';
+import '../../l10n/metal_fx_interpolation_locale.dart';
 import '../../services/azahar_metal_internal_service.dart';
 import '../../services/libretro_3ds_language.dart';
 import '../../services/libretro_3ds_system_data_service.dart';
@@ -1738,6 +1739,9 @@ class _AzaharMetalEngineCard extends StatefulWidget {
 class _AzaharMetalEngineCardState extends State<_AzaharMetalEngineCard> {
   AzaharMetalSettings _settings = AzaharMetalSettings.defaults;
   bool _frameworkAvailable = false;
+  bool _metal4Supported = false;
+  bool _metalfxSpatialSupported = false;
+  bool _metalfxFiSupported = false;
   String _metalDevice = '';
 
   @override
@@ -1753,6 +1757,9 @@ class _AzaharMetalEngineCardState extends State<_AzaharMetalEngineCard> {
     setState(() {
       _settings = settings;
       _frameworkAvailable = avail.available;
+      _metal4Supported = avail.metal4Supported;
+      _metalfxSpatialSupported = avail.metalfxSpatialSupported;
+      _metalfxFiSupported = avail.metalfxFiSupported;
       _metalDevice = avail.metalDevice;
     });
   }
@@ -1794,7 +1801,7 @@ class _AzaharMetalEngineCardState extends State<_AzaharMetalEngineCard> {
                     ),
                     child: Text(
                       _frameworkAvailable
-                          ? 'Metal natif prêt${_metalDevice.isNotEmpty ? ' · $_metalDevice' : ''}'
+                          ? '${_metal4Supported ? 'Metal 4' : 'Metal'} natif prêt${_metalDevice.isNotEmpty ? ' · $_metalDevice' : ''}'
                           : 'Core Metal non embarqué (fallback Libretro)',
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.labelSmall?.copyWith(
@@ -1892,6 +1899,82 @@ class _AzaharMetalEngineCardState extends State<_AzaharMetalEngineCard> {
                   await _load();
                 },
               ),
+              const Divider(),
+              SwitchListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text(MetalFxInterpolationLocale.text(context, 'n3dsMetalFxTitle')),
+                subtitle: Text(
+                  (!_frameworkAvailable || _metalfxSpatialSupported)
+                      ? MetalFxInterpolationLocale.text(context, 'n3dsMetalFxSubtitle')
+                      : MetalFxInterpolationLocale.text(context, 'n3dsMetalFxUnavailable'),
+                ),
+                value: _settings.metalfxSpatial,
+                onChanged: (!_frameworkAvailable || _metalfxSpatialSupported)
+                    ? (v) async {
+                        await AzaharMetalInternalService.setMetalFxSpatial(v);
+                        await _load();
+                      }
+                    : null,
+              ),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<int>(
+                key: ValueKey('n3ds_fi_${_settings.frameInterpMode}'),
+                initialValue: _settings.frameInterpMode != 0 ? 1 : 0,
+                decoration: InputDecoration(
+                  labelText: MetalFxInterpolationLocale.text(context, 'n3dsFiLabel'),
+                ),
+                items: [
+                  DropdownMenuItem(
+                    value: 0,
+                    child: Text(MetalFxInterpolationLocale.text(context, 'n3dsFiOff')),
+                  ),
+                  DropdownMenuItem(
+                    value: 1,
+                    child: Text(
+                      (!_frameworkAvailable || _metalfxFiSupported)
+                          ? MetalFxInterpolationLocale.text(context, 'n3dsFiOn')
+                          : MetalFxInterpolationLocale.text(context, 'n3dsFiUnavailable'),
+                    ),
+                  ),
+                ],
+                onChanged: (v) async {
+                  if (v == null) return;
+                  await AzaharMetalInternalService.setFrameInterpMode(v);
+                  await _load();
+                },
+              ),
+              if (_settings.frameInterpMode != 0) ...[
+                const SizedBox(height: 8),
+                DropdownButtonFormField<int>(
+                  key: ValueKey('n3ds_fi_hz_${_settings.frameInterpTargetHz}'),
+                  initialValue: _settings.frameInterpTargetHz >= 100 ? 120 : 60,
+                  decoration: InputDecoration(
+                    labelText: MetalFxInterpolationLocale.text(context, 'n3dsFiTargetHzLabel'),
+                  ),
+                  items: [
+                    DropdownMenuItem(
+                      value: 120,
+                      child: Text(MetalFxInterpolationLocale.text(context, 'n3dsFi120Hz')),
+                    ),
+                    DropdownMenuItem(
+                      value: 60,
+                      child: Text(MetalFxInterpolationLocale.text(context, 'n3dsFi60Hz')),
+                    ),
+                  ],
+                  onChanged: (v) async {
+                    if (v == null) return;
+                    await AzaharMetalInternalService.setFrameInterpTargetHz(v);
+                    await _load();
+                  },
+                ),
+              ],
+              const SizedBox(height: 6),
+              Text(
+                MetalFxInterpolationLocale.text(context, 'n3dsFiFooter'),
+                style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+              const SizedBox(height: 8),
               Text(
                 'Modèle (${_settings.isNew3ds ? 'New 3DS' : 'Old 3DS'}), région, langue et Fast Interpreter sont repris automatiquement depuis la section Système 3DS (Config/Azahar.json).',
                 style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),

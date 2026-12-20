@@ -58,6 +58,22 @@ abstract final class MetalFxInterpolationLocale {
       'ps2UpscalerSubtitleVulkan':
           'On Vulkan (MoltenVK), AMD FSR 1 and Snapdragon SGSR enlarge and sharpen the rendered PS2 image to fit the screen.',
       'ps2UpscalerOff': 'Off (Bilinear)',
+
+      // Nintendo 3DS (Azahar Metal)
+      'n3dsMetalFxTitle': 'MetalFX Spatial Upscaling',
+      'n3dsMetalFxSubtitle':
+          'Apple hardware spatial upscaling enabled by default; enlarges and sharpens the 3DS image with crisp edges when internal resolution is lower than the display, with zero overhead at 10×.',
+      'n3dsMetalFxUnavailable':
+          'MetalFX Spatial is not available on this device or build.',
+      'n3dsFiLabel': 'Frame Interpolation (MetalFX)',
+      'n3dsFiOff': 'Off (Native 60 Hz)',
+      'n3dsFiOn': 'MetalFX Frame Interpolation (iOS 26+ · 120 Hz)',
+      'n3dsFiUnavailable': 'MetalFX Frame Interpolation (iOS 26+ — unavailable)',
+      'n3dsFiTargetHzLabel': 'Target Refresh Rate',
+      'n3dsFi120Hz': '120 Hz (ProMotion · 60 → 120 FPS)',
+      'n3dsFi60Hz': '60 Hz (30 → 60 FPS games)',
+      'n3dsFiFooter':
+          'Generates an intermediate frame via GPU optical flow between native frames for smoother motion (30→60 or 60→120 FPS on ProMotion) without changing native game speed. Off by default; pauses automatically on scene cuts, high heat, or Low Power Mode.',
     },
     'fr': <String, String>{
       // PlayStation 1 (Beetle Metal 4)
@@ -107,6 +123,22 @@ abstract final class MetalFxInterpolationLocale {
       'ps2UpscalerSubtitleVulkan':
           'Sur Vulkan (MoltenVK), AMD FSR 1 et Snapdragon SGSR agrandissent et affinent l’image PS2 pour s’adapter à l’écran.',
       'ps2UpscalerOff': 'Désactivé (Bilinéaire)',
+
+      // Nintendo 3DS (Azahar Metal)
+      'n3dsMetalFxTitle': 'Mise à l’échelle MetalFX Spatial',
+      'n3dsMetalFxSubtitle':
+          'Mise à l’échelle matérielle Apple activée par défaut ; agrandit et affine proprement l’image 3DS en préservant les contours lorsque la résolution interne est inférieure à l’écran, sans coût à 10×.',
+      'n3dsMetalFxUnavailable':
+          'MetalFX Spatial n’est pas disponible sur cet appareil ou ce build.',
+      'n3dsFiLabel': 'Interpolation d’images (MetalFX)',
+      'n3dsFiOff': 'Désactivée (60 Hz natif)',
+      'n3dsFiOn': 'Interpolation MetalFX (iOS 26+ · 120 Hz)',
+      'n3dsFiUnavailable': 'Interpolation MetalFX (iOS 26+ — indisponible)',
+      'n3dsFiTargetHzLabel': 'Fréquence cible',
+      'n3dsFi120Hz': '120 Hz (ProMotion · 60 → 120 i/s)',
+      'n3dsFi60Hz': '60 Hz (jeux 30 → 60 i/s)',
+      'n3dsFiFooter':
+          'Génère une image intermédiaire par flux optique GPU entre deux images natives pour rendre le mouvement plus fluide (30→60 ou 60→120 i/s sur ProMotion) sans changer la vitesse du jeu. Désactivée par défaut ; se met en pause automatiquement sur changements de scène, chauffe élevée ou mode économie d’énergie.',
     },
     'de': <String, String>{
       // PlayStation 1 (Beetle Metal 4)
@@ -155,6 +187,22 @@ abstract final class MetalFxInterpolationLocale {
       'ps2UpscalerSubtitleVulkan':
           'Unter Vulkan (MoltenVK) vergrößern und schärfen AMD FSR 1 und Snapdragon SGSR das gerenderte PS2-Bild für den Bildschirm.',
       'ps2UpscalerOff': 'Aus (Bilinear)',
+
+      // Nintendo 3DS (Azahar Metal)
+      'n3dsMetalFxTitle': 'MetalFX Spatial-Skalierung',
+      'n3dsMetalFxSubtitle':
+          'Standardmäßig aktive Hardware-Skalierung von Apple; vergrößert und schärft das 3DS-Bild mit klaren Kanten, wenn die interne Auflösung unter der Bildschirmauflösung liegt, ohne Mehraufwand bei 10×.',
+      'n3dsMetalFxUnavailable':
+          'MetalFX Spatial ist auf diesem Gerät oder Build nicht verfügbar.',
+      'n3dsFiLabel': 'Bildinterpolation (MetalFX)',
+      'n3dsFiOff': 'Aus (Nativ 60 Hz)',
+      'n3dsFiOn': 'MetalFX-Bildinterpolation (iOS 26+ · 120 Hz)',
+      'n3dsFiUnavailable': 'MetalFX-Bildinterpolation (iOS 26+ — nicht verfügbar)',
+      'n3dsFiTargetHzLabel': 'Ziel-Bildwiederholrate',
+      'n3dsFi120Hz': '120 Hz (ProMotion · 60 → 120 FPS)',
+      'n3dsFi60Hz': '60 Hz (Spiele 30 → 60 FPS)',
+      'n3dsFiFooter':
+          'Erzeugt per GPU-Optical-Flow ein Zwischenbild zwischen nativen Bildern für flüssigere Bewegungen (30→60 oder 60→120 FPS auf ProMotion), ohne die Spielgeschwindigkeit zu verändern. Standardmäßig aus; pausiert automatisch bei Szenenwechseln, starker Erwärmung oder Stromsparmodus.',
     },
     'es': <String, String>{
       // PlayStation 1 (Beetle Metal 4)
@@ -204,6 +252,22 @@ abstract final class MetalFxInterpolationLocale {
       'ps2UpscalerSubtitleVulkan':
           'En Vulkan (MoltenVK), AMD FSR 1 y Snapdragon SGSR amplían y definen la imagen de PS2 para ajustarla a la pantalla.',
       'ps2UpscalerOff': 'Desactivado (Bilineal)',
+
+      // Nintendo 3DS (Azahar Metal)
+      'n3dsMetalFxTitle': 'Escalado MetalFX Spatial',
+      'n3dsMetalFxSubtitle':
+          'Escalado espacial por hardware de Apple activado por defecto; amplía y define la imagen de 3DS con bordes nítidos cuando la resolución interna es inferior a la pantalla, sin coste adicional a 10×.',
+      'n3dsMetalFxUnavailable':
+          'MetalFX Spatial no está disponible en este dispositivo o compilación.',
+      'n3dsFiLabel': 'Interpolación de fotogramas (MetalFX)',
+      'n3dsFiOff': 'Desactivada (60 Hz nativo)',
+      'n3dsFiOn': 'Interpolación MetalFX (iOS 26+ · 120 Hz)',
+      'n3dsFiUnavailable': 'Interpolación MetalFX (iOS 26+ — no disponible)',
+      'n3dsFiTargetHzLabel': 'Frecuencia de actualización objetivo',
+      'n3dsFi120Hz': '120 Hz (ProMotion · 60 → 120 FPS)',
+      'n3dsFi60Hz': '60 Hz (juegos 30 → 60 FPS)',
+      'n3dsFiFooter':
+          'Genera un fotograma intermedio mediante flujo óptico GPU entre fotogramas nativos para lograr un movimiento más fluido (30→60 o 60→120 FPS en ProMotion) sin cambiar la velocidad del juego. Desactivada por defecto; se pausa automáticamente en cambios de escena, calor elevado o modo de bajo consumo.',
     },
     'it': <String, String>{
       // PlayStation 1 (Beetle Metal 4)
@@ -253,6 +317,22 @@ abstract final class MetalFxInterpolationLocale {
       'ps2UpscalerSubtitleVulkan':
           'Su Vulkan (MoltenVK), AMD FSR 1 e Snapdragon SGSR ingrandiscono e rendono più nitida l’immagine PS2 sullo schermo.',
       'ps2UpscalerOff': 'Disattivato (Bilineare)',
+
+      // Nintendo 3DS (Azahar Metal)
+      'n3dsMetalFxTitle': 'Upscaling MetalFX Spatial',
+      'n3dsMetalFxSubtitle':
+          'Upscaling spaziale hardware Apple attivo per impostazione predefinita; ingrandisce e rende più nitida l’immagine 3DS quando la risoluzione interna è inferiore allo schermo, senza costi aggiuntivi a 10×.',
+      'n3dsMetalFxUnavailable':
+          'MetalFX Spatial non è disponibile su questo dispositivo o build.',
+      'n3dsFiLabel': 'Interpolazione fotogrammi (MetalFX)',
+      'n3dsFiOff': 'Disattivata (60 Hz nativo)',
+      'n3dsFiOn': 'Interpolazione MetalFX (iOS 26+ · 120 Hz)',
+      'n3dsFiUnavailable': 'Interpolazione MetalFX (iOS 26+ — non disponibile)',
+      'n3dsFiTargetHzLabel': 'Frequenza di aggiornamento target',
+      'n3dsFi120Hz': '120 Hz (ProMotion · 60 → 120 FPS)',
+      'n3dsFi60Hz': '60 Hz (giochi 30 → 60 FPS)',
+      'n3dsFiFooter':
+          'Genera un fotogramma intermedio tramite flusso ottico GPU tra i fotogrammi nativi per un movimento più fluido (30→60 o 60→120 FPS su ProMotion) senza cambiare la velocità del gioco. Disattivata di default; si mette in pausa automaticamente su cambi di scena, calore elevato o Risparmio energetico.',
     },
     'pt': <String, String>{
       // PlayStation 1 (Beetle Metal 4)
@@ -302,6 +382,22 @@ abstract final class MetalFxInterpolationLocale {
       'ps2UpscalerSubtitleVulkan':
           'No Vulkan (MoltenVK), AMD FSR 1 e Snapdragon SGSR ampliam e dão nitidez à imagem PS2 para preencher o ecrã.',
       'ps2UpscalerOff': 'Desativado (Bilinear)',
+
+      // Nintendo 3DS (Azahar Metal)
+      'n3dsMetalFxTitle': 'Escala MetalFX Spatial',
+      'n3dsMetalFxSubtitle':
+          'Escala espacial por hardware da Apple ativada por padrão; amplia e deixa a imagem 3DS mais nítida quando a resolução interna é inferior ao ecrã, sem custo adicional a 10×.',
+      'n3dsMetalFxUnavailable':
+          'MetalFX Spatial não está disponível neste dispositivo ou versão.',
+      'n3dsFiLabel': 'Interpolação de quadros (MetalFX)',
+      'n3dsFiOff': 'Desativada (60 Hz nativo)',
+      'n3dsFiOn': 'Interpolação MetalFX (iOS 26+ · 120 Hz)',
+      'n3dsFiUnavailable': 'Interpolação MetalFX (iOS 26+ — indisponível)',
+      'n3dsFiTargetHzLabel': 'Frequência de atualização alvo',
+      'n3dsFi120Hz': '120 Hz (ProMotion · 60 → 120 FPS)',
+      'n3dsFi60Hz': '60 Hz (jogos 30 → 60 FPS)',
+      'n3dsFiFooter':
+          'Gera um quadro intermédio por fluxo ótico GPU entre quadros nativos para movimentos mais fluidos (30→60 ou 60→120 FPS no ProMotion) sem alterar a velocidade do jogo. Desativada por padrão; pausa automaticamente em cortes de cena, aquecimento elevado ou modo de poupança de energia.',
     },
     'ru': <String, String>{
       // PlayStation 1 (Beetle Metal 4)
@@ -351,6 +447,22 @@ abstract final class MetalFxInterpolationLocale {
       'ps2UpscalerSubtitleVulkan':
           'В режиме Vulkan (MoltenVK) AMD FSR 1 и Snapdragon SGSR увеличивают и повышают чёткость изображения PS2 под размер экрана.',
       'ps2UpscalerOff': 'Выключено (билинейное)',
+
+      // Nintendo 3DS (Azahar Metal)
+      'n3dsMetalFxTitle': 'Масштабирование MetalFX Spatial',
+      'n3dsMetalFxSubtitle':
+          'Аппаратное масштабирование Apple, включённое по умолчанию; увеличивает и повышает чёткость изображения 3DS, если внутреннее разрешение ниже экрана, без накладных расходов при 10×.',
+      'n3dsMetalFxUnavailable':
+          'MetalFX Spatial недоступен на этом устройстве или в этой сборке.',
+      'n3dsFiLabel': 'Интерполяция кадров (MetalFX)',
+      'n3dsFiOff': 'Выключена (нативные 60 Гц)',
+      'n3dsFiOn': 'Интерполяция MetalFX (iOS 26+ · 120 Гц)',
+      'n3dsFiUnavailable': 'Интерполяция MetalFX (iOS 26+ — недоступна)',
+      'n3dsFiTargetHzLabel': 'Целевая частота обновления',
+      'n3dsFi120Hz': '120 Гц (ProMotion · 60 → 120 к/с)',
+      'n3dsFi60Hz': '60 Гц (игры 30 → 60 к/с)',
+      'n3dsFiFooter':
+          'Создаёт промежуточный кадр с помощью оптического потока GPU между нативными кадрами для более плавного движения (30→60 или 60→120 к/с на ProMotion) без изменения скорости игры. Выключена по умолчанию; автоматически приостанавливается при смене сцен, сильном нагреве или в режиме энергосбережения.',
     },
     'id': <String, String>{
       // PlayStation 1 (Beetle Metal 4)
@@ -400,6 +512,22 @@ abstract final class MetalFxInterpolationLocale {
       'ps2UpscalerSubtitleVulkan':
           'Di Vulkan (MoltenVK), AMD FSR 1 dan Snapdragon SGSR memperbesar dan menajamkan gambar PS2 agar pas di layar.',
       'ps2UpscalerOff': 'Nonaktif (Bilinear)',
+
+      // Nintendo 3DS (Azahar Metal)
+      'n3dsMetalFxTitle': 'Peningkatan Skala MetalFX Spatial',
+      'n3dsMetalFxSubtitle':
+          'Peningkatan skala spasial perangkat keras Apple yang aktif secara bawaan; memperbesar dan menajamkan gambar 3DS saat resolusi internal lebih rendah dari layar, tanpa beban tambahan di 10×.',
+      'n3dsMetalFxUnavailable':
+          'MetalFX Spatial tidak tersedia di perangkat atau build ini.',
+      'n3dsFiLabel': 'Interpolasi Bingkai (MetalFX)',
+      'n3dsFiOff': 'Nonaktif (60 Hz asli)',
+      'n3dsFiOn': 'Interpolasi MetalFX (iOS 26+ · 120 Hz)',
+      'n3dsFiUnavailable': 'Interpolasi MetalFX (iOS 26+ — tidak tersedia)',
+      'n3dsFiTargetHzLabel': 'Frekuensi target',
+      'n3dsFi120Hz': '120 Hz (ProMotion · 60 → 120 FPS)',
+      'n3dsFi60Hz': '60 Hz (game 30 → 60 FPS)',
+      'n3dsFiFooter':
+          'Menghasilkan bingkai perantara melalui aliran optik GPU di antara bingkai asli agar gerakan lebih mulus (30→60 atau 60→120 FPS di ProMotion) tanpa mengubah kecepatan game. Nonaktif secara bawaan; dijeda otomatis saat pergantian adegan, panas tinggi, atau Mode Daya Rendah.',
     },
     'ja': <String, String>{
       // PlayStation 1 (Beetle Metal 4)
@@ -447,6 +575,22 @@ abstract final class MetalFxInterpolationLocale {
       'ps2UpscalerSubtitleVulkan':
           'Vulkan（MoltenVK）では AMD FSR 1 と Snapdragon SGSR が PS2 映像を画面に合わせて鮮明に拡大します。',
       'ps2UpscalerOff': 'オフ（バイリニア）',
+
+      // Nintendo 3DS (Azahar Metal)
+      'n3dsMetalFxTitle': 'MetalFX Spatial アップスケール',
+      'n3dsMetalFxSubtitle':
+          '既定で有効な Apple のハードウェア空間アップスケーリングです。内部解像度が画面より低い場合に 3DS 映像を輪郭くっきり拡大・鮮鋭化し、10× ではオーバーヘッドゼロになります。',
+      'n3dsMetalFxUnavailable':
+          'この端末またはビルドでは MetalFX Spatial を利用できません。',
+      'n3dsFiLabel': 'フレーム補間 (MetalFX)',
+      'n3dsFiOff': 'オフ（ネイティブ 60 Hz）',
+      'n3dsFiOn': 'MetalFX フレーム補間（iOS 26+・120 Hz）',
+      'n3dsFiUnavailable': 'MetalFX フレーム補間（iOS 26+・利用不可）',
+      'n3dsFiTargetHzLabel': '目標リフレッシュレート',
+      'n3dsFi120Hz': '120 Hz（ProMotion・60 → 120 FPS）',
+      'n3dsFi60Hz': '60 Hz（30 → 60 FPS ゲーム向け）',
+      'n3dsFiFooter':
+          'GPU オプティカルフローでネイティブフレームの間に中間フレームを生成し、ゲーム本来の速度を変えずに動きを滑らかにします（ProMotion で 30→60 または 60→120 FPS）。既定ではオフ。シーン切替、高温、低電力モード時は自動で一時停止します。',
     },
     'ko': <String, String>{
       // PlayStation 1 (Beetle Metal 4)
@@ -494,6 +638,22 @@ abstract final class MetalFxInterpolationLocale {
       'ps2UpscalerSubtitleVulkan':
           'Vulkan(MoltenVK)에서는 AMD FSR 1과 Snapdragon SGSR이 PS2 화면을 디스플레이에 맞게 선명하게 확대합니다.',
       'ps2UpscalerOff': '끄기(이중 선형)',
+
+      // Nintendo 3DS (Azahar Metal)
+      'n3dsMetalFxTitle': 'MetalFX Spatial 업스케일링',
+      'n3dsMetalFxSubtitle':
+          '기본적으로 켜져 있는 Apple 하드웨어 공간 업스케일링으로, 내부 해상도가 화면보다 낮을 때 3DS 화면을 또렷하게 확대·선명화하며 10×에서는 추가 부하가 없습니다.',
+      'n3dsMetalFxUnavailable':
+          '이 기기 또는 빌드에서는 MetalFX Spatial을 사용할 수 없습니다.',
+      'n3dsFiLabel': '프레임 보간 (MetalFX)',
+      'n3dsFiOff': '끄기(네이티브 60 Hz)',
+      'n3dsFiOn': 'MetalFX 프레임 보간(iOS 26+ · 120 Hz)',
+      'n3dsFiUnavailable': 'MetalFX 프레임 보간(iOS 26+ — 사용 불가)',
+      'n3dsFiTargetHzLabel': '목표 주사율',
+      'n3dsFi120Hz': '120 Hz(ProMotion · 60 → 120 FPS)',
+      'n3dsFi60Hz': '60 Hz(30 → 60 FPS 게임)',
+      'n3dsFiFooter':
+          'GPU 광학 흐름으로 원본 프레임 사이에 중간 프레임을 생성해 게임 속도를 바꾸지 않고 움직임을 더 부드럽게 만듭니다(ProMotion에서 30→60 또는 60→120 FPS). 기본값은 꺼짐이며 장면 전환, 고온, 저전력 모드에서 자동 일시 중지됩니다.',
     },
     'zh': <String, String>{
       // PlayStation 1 (Beetle Metal 4)
@@ -538,6 +698,21 @@ abstract final class MetalFxInterpolationLocale {
       'ps2UpscalerSubtitleVulkan':
           '在 Vulkan（MoltenVK）模式下，AMD FSR 1 与 Snapdragon SGSR 可放大并锐化 PS2 画面以适配屏幕。',
       'ps2UpscalerOff': '关闭（双线性）',
+
+      // Nintendo 3DS (Azahar Metal)
+      'n3dsMetalFxTitle': 'MetalFX Spatial 空间缩放',
+      'n3dsMetalFxSubtitle':
+          '默认开启的 Apple 硬件空间缩放；当内部分辨率低于屏幕时清晰放大并锐化 3DS 画面，10× 下零额外开销。',
+      'n3dsMetalFxUnavailable': '此设备或当前版本不支持 MetalFX Spatial。',
+      'n3dsFiLabel': '帧插值（MetalFX）',
+      'n3dsFiOff': '关闭（原生 60 Hz）',
+      'n3dsFiOn': 'MetalFX 帧插值（iOS 26+ · 120 Hz）',
+      'n3dsFiUnavailable': 'MetalFX 帧插值（iOS 26+ — 不可用）',
+      'n3dsFiTargetHzLabel': '目标刷新率',
+      'n3dsFi120Hz': '120 Hz（ProMotion · 60 → 120 FPS）',
+      'n3dsFi60Hz': '60 Hz（30 → 60 FPS 游戏）',
+      'n3dsFiFooter':
+          '通过 GPU 光流在原生帧之间生成中间帧，在不改变游戏原生速度的前提下让动态更顺滑（ProMotion 支持 30→60 或 60→120 FPS）。默认关闭；遇到场景切换、高温或低电量模式时自动暂停。',
     },
     'zh_Hant': <String, String>{
       // PlayStation 1 (Beetle Metal 4)
@@ -582,6 +757,21 @@ abstract final class MetalFxInterpolationLocale {
       'ps2UpscalerSubtitleVulkan':
           '在 Vulkan（MoltenVK）模式下，AMD FSR 1 與 Snapdragon SGSR 可放大並銳化 PS2 畫面以符合螢幕。',
       'ps2UpscalerOff': '關閉（雙線性）',
+
+      // Nintendo 3DS (Azahar Metal)
+      'n3dsMetalFxTitle': 'MetalFX Spatial 空間縮放',
+      'n3dsMetalFxSubtitle':
+          '預設開啟的 Apple 硬體空間縮放；當內部解析度低於螢幕時清晰放大並銳化 3DS 畫面，10× 下零額外開銷。',
+      'n3dsMetalFxUnavailable': '此裝置或目前版本不支援 MetalFX Spatial。',
+      'n3dsFiLabel': '影格插補（MetalFX）',
+      'n3dsFiOff': '關閉（原生 60 Hz）',
+      'n3dsFiOn': 'MetalFX 影格插補（iOS 26+ · 120 Hz）',
+      'n3dsFiUnavailable': 'MetalFX 影格插補（iOS 26+ — 無法使用）',
+      'n3dsFiTargetHzLabel': '目標更新率',
+      'n3dsFi120Hz': '120 Hz（ProMotion · 60 → 120 FPS）',
+      'n3dsFi60Hz': '60 Hz（30 → 60 FPS 遊戲）',
+      'n3dsFiFooter':
+          '透過 GPU 光流在原生影格之間生成中間影格，在不改變遊戲原生速度的前提下讓動態更順暢（ProMotion 支援 30→60 或 60→120 FPS）。預設關閉；遇到場景切換、高溫或低耗電模式時會自動暫停。',
     },
   };
 
