@@ -2521,6 +2521,19 @@ def patch_metal_modernization(root: Path) -> None:
               '}',
               'invalidate cached shader UIDs on VideoConfig change in VertexManagerBase::OnConfigChange')
         patch(vmb_cpp,
+              '      if (m_current_pipeline_object)\n'
+              '      {\n'
+              '        ProcessEmulatedMesh(pixel_shader_manager, geometry_shader_manager,\n'
+              '                            m_current_pipeline_object, sampled_textures);\n'
+              '      }',
+              '      if (m_current_pipeline_object)\n'
+              '      {\n'
+              '        g_framebuffer_manager->FlushPendingReinterpret();\n'
+              '        ProcessEmulatedMesh(pixel_shader_manager, geometry_shader_manager,\n'
+              '                            m_current_pipeline_object, sampled_textures);\n'
+              '      }',
+              'materialize any deferred EFB pixel-format reinterpretation immediately before GX draws')
+        patch(vmb_cpp,
               '  // Global matrix ID.\n'
               '  u32 mtxIdx = g_main_cp_state.matrix_index_a.PosNormalMtxIdx;\n'
               '  const PortableVertexDeclaration vert_decl = format->GetVertexDeclaration();',
@@ -4800,13 +4813,36 @@ def patch_metal_modernization(root: Path) -> None:
           '                 "  ocol0 = float4(dst8) / 255.f;\\n");',
           'use bit-exact 16-bit integer ALU and reciprocal multiply for Metal RGB8<->RGBA6 reinterpret')
     patch(fb_h,
+          '  bool ReinterpretPixelData(EFBReinterpretType convtype);\n'
+          '  PixelFormat GetPrevPixelFormat() const { return m_prev_efb_format; }',
+          '  bool ReinterpretPixelData(EFBReinterpretType convtype);\n'
+          '  void FlushPendingReinterpret()\n'
+          '  {\n'
+          '    if (!m_pending_reinterpret.has_value()) [[likely]]\n'
+          '      return;\n'
+          '    ExecuteReinterpretPixelData(*m_pending_reinterpret);\n'
+          '  }\n'
+          '  PixelFormat GetPrevPixelFormat() const { return m_prev_efb_format; }',
+          'declare FlushPendingReinterpret inline fast-path in FramebufferManager.h')
+    patch(fb_h,
           '  std::unique_ptr<AbstractFramebuffer> m_efb_framebuffer;\n'
           '  std::unique_ptr<AbstractFramebuffer> m_efb_convert_framebuffer;',
+          '  bool ExecuteReinterpretPixelData(EFBReinterpretType convtype);\n'
+          '  std::optional<EFBReinterpretType> m_pending_reinterpret;\n\n'
           '  std::unique_ptr<AbstractFramebuffer> m_efb_framebuffer;\n'
           '  std::unique_ptr<AbstractFramebuffer> m_efb_convert_framebuffer;\n'
           '  std::unique_ptr<AbstractFramebuffer> m_efb_color_only_framebuffer;\n'
           '  std::unique_ptr<AbstractFramebuffer> m_efb_convert_color_only_framebuffer;',
-          'add color-only EFB framebuffers for depth-free format reinterpretation')
+          'add deferred reinterpret state and color-only EFB framebuffers to FramebufferManager.h')
+    patch(fb_cpp,
+          'void FramebufferManager::RecompileShaders()\n'
+          '{\n'
+          '  DestroyPokePipelines();',
+          'void FramebufferManager::RecompileShaders()\n'
+          '{\n'
+          '  FlushPendingReinterpret();\n'
+          '  DestroyPokePipelines();',
+          'flush deferred EFB reinterpret before recompiling EFB pipelines')
     patch(fb_cpp,
           '  // We need a second texture to swap with for changing pixel formats\n'
           '  m_efb_color_texture = g_gfx->CreateTexture(efb_color_texture_config, "EFB color texture");\n'
@@ -4821,6 +4857,7 @@ def patch_metal_modernization(root: Path) -> None:
           '      g_gfx->CreateFramebuffer(m_efb_convert_color_texture.get(), m_efb_depth_texture.get());\n'
           '  if (!m_efb_framebuffer || !m_efb_convert_framebuffer)\n'
           '    return false;',
+          '  m_pending_reinterpret.reset();\n'
           '  m_efb_color_texture = g_gfx->CreateTexture(efb_color_texture_config, "EFB color texture");\n'
           '  m_efb_depth_texture = g_gfx->CreateTexture(efb_depth_texture_config, "EFB depth texture");\n'
           '  if (!m_efb_color_texture || !m_efb_depth_texture)\n'
@@ -4842,12 +4879,30 @@ def patch_metal_modernization(root: Path) -> None:
     patch(fb_cpp,
           '  m_efb_framebuffer.reset();\n'
           '  m_efb_convert_framebuffer.reset();',
+          '  m_pending_reinterpret.reset();\n'
           '  m_efb_framebuffer.reset();\n'
           '  m_efb_convert_framebuffer.reset();\n'
           '  m_efb_color_only_framebuffer.reset();\n'
           '  m_efb_convert_color_only_framebuffer.reset();',
-          'destroy color-only EFB framebuffers')
+          'destroy color-only EFB framebuffers and reset deferred reinterpret state')
     patch(fb_cpp,
+          'AbstractTexture* FramebufferManager::ResolveEFBColorTexture(const MathUtil::Rectangle<int>& region)\n'
+          '{\n'
+          '  // Return the normal EFB texture if multisampling is off.',
+          'AbstractTexture* FramebufferManager::ResolveEFBColorTexture(const MathUtil::Rectangle<int>& region)\n'
+          '{\n'
+          '  FlushPendingReinterpret();\n'
+          '  // Return the normal EFB texture if multisampling is off.',
+          'flush deferred EFB reinterpret before resolving EFB color texture for copies, peeks, or savestates')
+    patch(fb_cpp,
+          'bool FramebufferManager::ReinterpretPixelData(EFBReinterpretType convtype)\n'
+          '{\n'
+          '  if (!m_format_conversion_pipelines[static_cast<u32>(convtype)])\n'
+          '    return false;\n\n'
+          '  // Draw to the secondary framebuffer.\n'
+          '  // We don\'t discard here because discarding the framebuffer also throws away the depth\n'
+          '  // buffer, which we want to preserve. If we find this to be hindering performance in the\n'
+          '  // future (e.g. on mobile/tilers), it may be worth discarding only the color buffer.\n'
           '  g_gfx->BeginUtilityDrawing();\n'
           '  m_efb_color_texture->FinishedRendering();\n'
           '  g_gfx->SetFramebuffer(m_efb_convert_framebuffer.get());\n'
@@ -4857,7 +4912,50 @@ def patch_metal_modernization(root: Path) -> None:
           '  g_gfx->Draw(0, 3);\n\n'
           '  // And swap the framebuffers around, so we do new drawing to the converted framebuffer.\n'
           '  std::swap(m_efb_color_texture, m_efb_convert_color_texture);\n'
-          '  std::swap(m_efb_framebuffer, m_efb_convert_framebuffer);',
+          '  std::swap(m_efb_framebuffer, m_efb_convert_framebuffer);\n'
+          '  g_gfx->EndUtilityDrawing();\n'
+          '  InvalidatePeekCache(true);\n'
+          '  return true;\n'
+          '}',
+          'bool FramebufferManager::ReinterpretPixelData(EFBReinterpretType convtype)\n'
+          '{\n'
+          '  if (!m_format_conversion_pipelines[static_cast<u32>(convtype)])\n'
+          '    return false;\n\n'
+          '  // Non-MSAA RGB8 <-> RGBA6 is a lossless 24-bit bijection (RGB8 ignores EFB alpha everywhere\n'
+          '  // in Dolphin: RenderState, TextureConverterShaderGen, and EFBInterface). Defer materialization\n'
+          '  // until the next EFB color draw/copy/peek/poke/partial-clear so inverse pairs cancel in O(1)\n'
+          '  // and full-EFB clears eliminate dead conversions with zero fullscreen FBFetch passes.\n'
+          '  if (!IsEFBMultisampled() &&\n'
+          '      (convtype == EFBReinterpretType::RGB8ToRGBA6 ||\n'
+          '       convtype == EFBReinterpretType::RGBA6ToRGB8))\n'
+          '  {\n'
+          '    if (m_pending_reinterpret.has_value())\n'
+          '    {\n'
+          '      const bool is_inverse =\n'
+          '          (*m_pending_reinterpret == EFBReinterpretType::RGB8ToRGBA6 &&\n'
+          '           convtype == EFBReinterpretType::RGBA6ToRGB8) ||\n'
+          '          (*m_pending_reinterpret == EFBReinterpretType::RGBA6ToRGB8 &&\n'
+          '           convtype == EFBReinterpretType::RGB8ToRGBA6);\n'
+          '      if (is_inverse)\n'
+          '      {\n'
+          '        m_pending_reinterpret.reset();\n'
+          '        InvalidatePeekCache(true);\n'
+          '        return true;\n'
+          '      }\n'
+          '      FlushPendingReinterpret();\n'
+          '    }\n'
+          '    m_pending_reinterpret = convtype;\n'
+          '    InvalidatePeekCache(true);\n'
+          '    return true;\n'
+          '  }\n\n'
+          '  FlushPendingReinterpret();\n'
+          '  return ExecuteReinterpretPixelData(convtype);\n'
+          '}\n\n'
+          'bool FramebufferManager::ExecuteReinterpretPixelData(EFBReinterpretType convtype)\n'
+          '{\n'
+          '  m_pending_reinterpret.reset();\n'
+          '  if (!m_format_conversion_pipelines[static_cast<u32>(convtype)])\n'
+          '    return false;\n\n'
           '  // Non-MSAA *RGB565* reinterprets are exact identity copies in FramebufferShaderGen.\n'
           '  if (!IsEFBMultisampled() && convtype != EFBReinterpretType::RGB8ToRGBA6 &&\n'
           '      convtype != EFBReinterpretType::RGBA6ToRGB8)\n'
@@ -4950,8 +5048,52 @@ def patch_metal_modernization(root: Path) -> None:
           '  // And swap the framebuffers around, so we do new drawing to the converted framebuffer.\n'
           '  std::swap(m_efb_color_texture, m_efb_convert_color_texture);\n'
           '  std::swap(m_efb_framebuffer, m_efb_convert_framebuffer);\n'
-          '  std::swap(m_efb_color_only_framebuffer, m_efb_convert_color_only_framebuffer);',
-          'optimize ReinterpretPixelData with identity skip, pending-clear CPU repack, and valid-bounds scissor')
+          '  std::swap(m_efb_color_only_framebuffer, m_efb_convert_color_only_framebuffer);\n'
+          '  g_gfx->EndUtilityDrawing();\n'
+          '  InvalidatePeekCache(true);\n'
+          '  return true;\n'
+          '}',
+          'defer and coalesce inverse RGB8<->RGBA6 EFB reinterpretations in FramebufferManager')
+    patch(fb_cpp,
+          '  g_gfx->ClearRegion(target_rc, color_enable, alpha_enable, z_enable, color, z);\n'
+          '}',
+          '  if (m_pending_reinterpret.has_value())\n'
+          '  {\n'
+          '    if (color_enable && alpha_enable && target_rc == m_efb_framebuffer->GetRect())\n'
+          '      m_pending_reinterpret.reset();\n'
+          '    else if (color_enable || alpha_enable)\n'
+          '      FlushPendingReinterpret();\n'
+          '  }\n\n'
+          '  g_gfx->ClearRegion(target_rc, color_enable, alpha_enable, z_enable, color, z);\n'
+          '}',
+          'cancel deferred EFB reinterpret on full-EFB color+alpha clear or flush before partial clear')
+    patch(fb_cpp,
+          'void FramebufferManager::FlushEFBPokes()\n'
+          '{\n'
+          '  if (!m_color_poke_vertices.empty())\n'
+          '  {\n'
+          '    DrawPokeVertices(m_color_poke_vertices.data(),',
+          'void FramebufferManager::FlushEFBPokes()\n'
+          '{\n'
+          '  if (!m_color_poke_vertices.empty())\n'
+          '  {\n'
+          '    FlushPendingReinterpret();\n'
+          '    DrawPokeVertices(m_color_poke_vertices.data(),',
+          'flush deferred EFB reinterpret before color EFB pokes')
+    patch(fb_cpp,
+          'void FramebufferManager::DoState(PointerWrap& p)\n'
+          '{\n'
+          '  FlushEFBPokes();\n'
+          '  p.Do(m_prev_efb_format);',
+          'void FramebufferManager::DoState(PointerWrap& p)\n'
+          '{\n'
+          '  FlushEFBPokes();\n'
+          '  if (p.IsReadMode())\n'
+          '    m_pending_reinterpret.reset();\n'
+          '  else\n'
+          '    FlushPendingReinterpret();\n'
+          '  p.Do(m_prev_efb_format);',
+          'sync deferred EFB reinterpret on savestate load/save')
     patch(fb_cpp,
           '    config.framebuffer_state = GetEFBFramebufferState();\n'
           '    config.usage = AbstractPipelineUsage::Utility;\n'

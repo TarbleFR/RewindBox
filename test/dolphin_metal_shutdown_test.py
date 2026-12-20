@@ -448,6 +448,9 @@ class DolphinMetalShutdownTests(unittest.TestCase):
             'SetPixelShaderUidChanged',
             'm_last_vs_components',
             'm_last_ps_bbox_enabled',
+            'FlushPendingReinterpret',
+            'ExecuteReinterpretPixelData',
+            'm_pending_reinterpret',
         ):
             self.assertIn(token, patch_src)
         netplay = (ROOT / 'packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc').read_text(
