@@ -181,7 +181,7 @@ void LiveDebugLogger::WriterLoop() {
                                 static_cast<unsigned long long>(w.d_arch_hits), ram_mb, thermal,
                                 res_scale, w.memoryless_depth ? 1 : 0, cpu_label, sh_jit ? 1 : 0,
                                 m4 ? "metal4" : "metal3");
-                            if (w.d_waits > 0) {
+                            if (w.d_waits > 0 || w.avg_cpu_ms >= 1.5) {
                                 static constexpr std::array<const char*,
                                                             LiveMetrics::kWaitReasonCount>
                                     kWaitNames = {
@@ -190,13 +190,16 @@ void LiveDebugLogger::WriterLoop() {
                                         "limit_inflight","present_slot4", "cmd_slot4",
                                         "other",
                                     };
-                                char diag_buf[512];
-                                int pos = std::snprintf(diag_buf, sizeof(diag_buf), "[rb-metal-diag]");
-                                bool any_reason = false;
+                                char diag_buf[640];
+                                int pos = std::snprintf(
+                                    diag_buf, sizeof(diag_buf),
+                                    "[rb-metal-diag] swap=%.2f/%.2f/%.2f/%.2f/%.2fms fb_cpu=%llu",
+                                    w.avg_prep_ms, w.avg_flush_ms, w.avg_pres_ms, w.avg_tick_ms,
+                                    w.avg_dw_ms,
+                                    static_cast<unsigned long long>(w.d_fb_cpu_uploads));
                                 for (std::size_t r = 0; r < LiveMetrics::kWaitReasonCount; ++r) {
                                     if (w.d_wait_reasons[r] > 0 &&
                                         pos < static_cast<int>(sizeof(diag_buf)) - 2) {
-                                        any_reason = true;
                                         pos += std::snprintf(
                                             diag_buf + pos, sizeof(diag_buf) - pos,
                                             " w_%s=%llu(%.2fms)", kWaitNames[r],
@@ -204,9 +207,7 @@ void LiveDebugLogger::WriterLoop() {
                                             static_cast<double>(w.d_wait_reason_ns[r]) / 1.0e6);
                                     }
                                 }
-                                if (any_reason) {
-                                    std::fprintf(file, "%s\n", diag_buf);
-                                }
+                                std::fprintf(file, "%s\n", diag_buf);
                             }
                             if (w.rt_mode > 0 && w.rt_bvh_build_us != 0xFFFFFFFFu) {
                                 std::fprintf(
@@ -258,6 +259,12 @@ void LiveDebugLogger::Open(const std::string& log_path, u32 scale, bool jit, boo
     window_start = std::chrono::steady_clock::now();
     frame_ms_count = 0;
     cpu_ms_accum = 0.0;
+    prep_ms_accum = 0.0;
+    flush_ms_accum = 0.0;
+    pres_ms_accum = 0.0;
+    tick_ms_accum = 0.0;
+    dw_ms_accum = 0.0;
+    fb_cpu_uploads_accum = 0;
     prev_guest_frames = 0;
     prev_presented_frames = 0;
     prev_duplicate_frames = 0;
@@ -334,6 +341,12 @@ void LiveDebugLogger::ResetWindow(LiveMetrics& metrics, Core::System& system) {
     window_start = std::chrono::steady_clock::now();
     frame_ms_count = 0;
     cpu_ms_accum = 0.0;
+    prep_ms_accum = 0.0;
+    flush_ms_accum = 0.0;
+    pres_ms_accum = 0.0;
+    tick_ms_accum = 0.0;
+    dw_ms_accum = 0.0;
+    fb_cpu_uploads_accum = 0;
     prev_guest_frames = metrics.guest_frames.load(std::memory_order_relaxed);
     prev_presented_frames = metrics.presented_frames.load(std::memory_order_relaxed);
     prev_duplicate_frames = metrics.duplicate_frames.load(std::memory_order_relaxed);
@@ -354,7 +367,7 @@ void LiveDebugLogger::ResetWindow(LiveMetrics& metrics, Core::System& system) {
 }
 
 void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetrics& metrics,
-                                       Core::System& system) {
+                                       Core::System& system, const SwapStageSample* swap_sample) {
     // Fast per-frame path: zero mutex locks, zero I/O, zero Mach syscalls on AzaharMetal.Emu.
     if (frame_ms_count < frame_ms_ring.size()) {
         frame_ms_ring[frame_ms_count++] = frame_ms;
@@ -362,6 +375,14 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
         frame_ms_ring[frame_ms_count % frame_ms_ring.size()] = frame_ms;
     }
     cpu_ms_accum += cpu_ms;
+    if (swap_sample != nullptr) {
+        prep_ms_accum += swap_sample->prep_ms;
+        flush_ms_accum += swap_sample->flush_ms;
+        pres_ms_accum += swap_sample->pres_ms;
+        tick_ms_accum += swap_sample->tick_ms;
+        dw_ms_accum += swap_sample->drawable_wait_ms;
+        fb_cpu_uploads_accum += swap_sample->fb_cpu_uploads;
+    }
 
     const auto now = std::chrono::steady_clock::now();
     const double elapsed_s = std::chrono::duration<double>(now - window_start).count();
@@ -442,6 +463,17 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
     item.window.p99 = p99;
     item.window.avg_cpu_ms =
         (d_frames > 0) ? (cpu_ms_accum / static_cast<double>(d_frames)) : 0.0;
+    item.window.avg_prep_ms =
+        (d_frames > 0) ? (prep_ms_accum / static_cast<double>(d_frames)) : 0.0;
+    item.window.avg_flush_ms =
+        (d_frames > 0) ? (flush_ms_accum / static_cast<double>(d_frames)) : 0.0;
+    item.window.avg_pres_ms =
+        (d_frames > 0) ? (pres_ms_accum / static_cast<double>(d_frames)) : 0.0;
+    item.window.avg_tick_ms =
+        (d_frames > 0) ? (tick_ms_accum / static_cast<double>(d_frames)) : 0.0;
+    item.window.avg_dw_ms =
+        (d_frames > 0) ? (dw_ms_accum / static_cast<double>(d_frames)) : 0.0;
+    item.window.d_fb_cpu_uploads = fb_cpu_uploads_accum;
     item.window.avg_gpu_ms =
         (d_frames > 0) ? (static_cast<double>(d_gpu_ns) / 1.0e6 / static_cast<double>(d_frames))
                        : 0.0;
@@ -505,6 +537,12 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
     window_start = now;
     frame_ms_count = 0;
     cpu_ms_accum = 0.0;
+    prep_ms_accum = 0.0;
+    flush_ms_accum = 0.0;
+    pres_ms_accum = 0.0;
+    tick_ms_accum = 0.0;
+    dw_ms_accum = 0.0;
+    fb_cpu_uploads_accum = 0;
     prev_guest_frames = cur_frames;
     prev_presented_frames = cur_presented;
     prev_duplicate_frames = cur_dup;

@@ -59,6 +59,15 @@ struct PerfSnapshot {
     bool metal4_active{false};
 };
 
+struct SwapStageSample {
+    double prep_ms{0.0};
+    double flush_ms{0.0};
+    double pres_ms{0.0};
+    double tick_ms{0.0};
+    double drawable_wait_ms{0.0};
+    u32 fb_cpu_uploads{0};
+};
+
 class LiveDebugLogger {
 public:
     LiveDebugLogger() = default;
@@ -71,7 +80,7 @@ public:
     void Close();
 
     void RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetrics& metrics,
-                          Core::System& system);
+                          Core::System& system, const SwapStageSample* swap_sample = nullptr);
     void ResetWindow(LiveMetrics& metrics, Core::System& system);
     void LogEvent(const char* tag, const std::string& message);
 
@@ -91,6 +100,12 @@ private:
         double avg_passes{0.0};
         double avg_draws{0.0};
         double wait_ms{0.0};
+        double avg_prep_ms{0.0};
+        double avg_flush_ms{0.0};
+        double avg_pres_ms{0.0};
+        double avg_tick_ms{0.0};
+        double avg_dw_ms{0.0};
+        u64 d_fb_cpu_uploads{0};
         u64 d_dup{0};
         u64 d_waits{0};
         u64 d_pso_hits{0};
@@ -160,6 +175,12 @@ private:
     std::array<double, 128> frame_ms_ring{};
     u32 frame_ms_count{0};
     double cpu_ms_accum{0.0};
+    double prep_ms_accum{0.0};
+    double flush_ms_accum{0.0};
+    double pres_ms_accum{0.0};
+    double tick_ms_accum{0.0};
+    double dw_ms_accum{0.0};
+    u64 fb_cpu_uploads_accum{0};
     u64 prev_guest_frames{0};
     u64 prev_presented_frames{0};
     u64 prev_duplicate_frames{0};

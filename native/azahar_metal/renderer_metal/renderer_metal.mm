@@ -574,6 +574,7 @@ void RendererMetal::LoadFBToScreenInfo(const Pica::FramebufferConfig& framebuffe
                    mipmapLevel:0
                      withBytes:rgba
                    bytesPerRow:w * 4u];
+        ++fb_cpu_uploads_frame;
     }
     screen_info.display_texture = dst_tex;
     screen_info.texcoords = Common::Rectangle<f32>{0.0f, 0.0f, 1.0f, 1.0f};
@@ -866,10 +867,14 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
         // CAMetalDrawable so waitForDrawable never delays offscreen GPU work or MasterSemaphore
         // signaling; Present runs in its own dedicated present_slots4 command buffer.
         const bool is_m4 = instance.IsMetal4Active();
+        const auto flush_start = std::chrono::steady_clock::now();
         renderpass_cache.EndRendering();
         if (is_m4) {
             scheduler.Flush();
         }
+        render_flush_ms += std::chrono::duration<double, std::milli>(
+                               std::chrono::steady_clock::now() - flush_start)
+                               .count();
 
         const u64 read_tick = is_m4 ? scheduler.LastSubmittedTick() : scheduler.CurrentTick();
         for (u32 i = 0; i < 3; ++i) {
@@ -1016,7 +1021,28 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
         if (is_m4) {
             const u64 prev_ptick = scheduler.LastPresentTick4();
             scheduler.PresentWithoutEndingPass(drawable, encode_present, pace_period_s);
-            scheduler.MarkRenderWrite4();
+            bool any_unpinned_gpu_tex = false;
+            for (u32 i = 0; i < 3; ++i) {
+                id<MTLTexture> ptex = present_tex[i];
+                if (!ptex || ptex == blank_screen_texture || screen_infos[i].active_pin ||
+                    ptex == screen_infos[i].texture.CurrentTexture()) {
+                    continue;
+                }
+                bool is_solid = false;
+                for (u32 s = 0; s < TextureInfo::RING_SIZE; ++s) {
+                    if (ptex == screen_infos[i].solid_textures[s]) {
+                        is_solid = true;
+                        break;
+                    }
+                }
+                if (!is_solid && screen_infos[i].display_texture != nil) {
+                    any_unpinned_gpu_tex = true;
+                    break;
+                }
+            }
+            if (any_unpinned_gpu_tex) {
+                scheduler.MarkRenderWrite4();
+            }
             const u64 committed_ptick = scheduler.LastPresentTick4();
             if (committed_ptick > prev_ptick) {
                 for (u32 i = 0; i < 3; ++i) {
@@ -1078,8 +1104,13 @@ void RendererMetal::SwapBuffers() {
         std::chrono::duration<double, std::milli>(swap_start - last_swap_time).count();
     last_swap_time = swap_start;
     drawable_wait_ms = 0.0;
+    render_flush_ms = 0.0;
+    fb_cpu_uploads_frame = 0;
+    (void)scheduler.ConsumePresentSlotWaitMs();
 
     PrepareRendertarget();
+    const auto after_prep = std::chrono::steady_clock::now();
+    const double prep_ms = std::chrono::duration<double, std::milli>(after_prep - swap_start).count();
 
     const bool updated = Core::PerfStats::game_frames_updated;
     if (!Settings::values.use_skip_duplicate_frames.GetValue() || updated) {
@@ -1091,27 +1122,48 @@ void RendererMetal::SwapBuffers() {
         Core::PerfStats::game_frames_updated = false;
     } else {
         instance.Metrics().duplicate_frames.fetch_add(1, std::memory_order_relaxed);
+        const auto flush_start = std::chrono::steady_clock::now();
         scheduler.Flush();
+        render_flush_ms += std::chrono::duration<double, std::milli>(
+                               std::chrono::steady_clock::now() - flush_start)
+                               .count();
     }
+    const auto after_pres = std::chrono::steady_clock::now();
+    const double present_slot_wait_ms = scheduler.ConsumePresentSlotWaitMs();
+    const double raw_pres_ms =
+        std::chrono::duration<double, std::milli>(after_pres - after_prep).count();
+    const double pres_ms =
+        std::max(0.0, raw_pres_ms - render_flush_ms - drawable_wait_ms - present_slot_wait_ms);
 
     if (rasterizer.TickFrame()) {
         ClearDisplayPins();
         rasterizer.Runtime().ReleaseRetired();
         instance.CommitResidencyIfNeeded();
     }
+    const auto swap_work_end = std::chrono::steady_clock::now();
+    const double tick_ms =
+        std::chrono::duration<double, std::milli>(swap_work_end - after_pres).count();
 
     // Measure actual CPU render/present submission work BEFORE EndFrame() sleeps inside
-    // frame_limiter.DoFrameLimiting(), excluding CAMetalLayer nextDrawable VSync pacing wait,
-    // while preserving wall-clock frame_ms for p50/p95/p99.
-    const auto swap_work_end = std::chrono::steady_clock::now();
+    // frame_limiter.DoFrameLimiting(), excluding CAMetalLayer nextDrawable VSync pacing wait
+    // and AcquirePresentSlot4 GPU event waits, while preserving wall-clock frame_ms for p50/p95/p99.
     const double raw_swap_ms =
         std::chrono::duration<double, std::milli>(swap_work_end - swap_start).count();
-    const double cpu_ms = std::max(0.0, raw_swap_ms - drawable_wait_ms);
+    const double cpu_ms =
+        std::max(0.0, raw_swap_ms - drawable_wait_ms - present_slot_wait_ms);
 
     EndFrame();
 
+    const SwapStageSample swap_sample{
+        .prep_ms = prep_ms,
+        .flush_ms = render_flush_ms,
+        .pres_ms = pres_ms,
+        .tick_ms = tick_ms,
+        .drawable_wait_ms = drawable_wait_ms,
+        .fb_cpu_uploads = fb_cpu_uploads_frame,
+    };
     instance.Metrics().guest_frames.fetch_add(1, std::memory_order_relaxed);
-    live_debug.RecordGuestFrame(frame_ms, cpu_ms, instance.Metrics(), system);
+    live_debug.RecordGuestFrame(frame_ms, cpu_ms, instance.Metrics(), system, &swap_sample);
 }
 
 static_assert(sizeof(RendererMetal) < 65536, "Metal::RendererMetal size unexpectedly large");

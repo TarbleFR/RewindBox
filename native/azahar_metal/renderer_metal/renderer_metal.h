@@ -181,6 +181,8 @@ private:
     PresentUniformData draw_info{};
     bool use_bicubic_present{false};
     double drawable_wait_ms{0.0};
+    double render_flush_ms{0.0};
+    u32 fb_cpu_uploads_frame{0};
     std::chrono::steady_clock::time_point last_swap_time{};
 
 #ifdef __OBJC__
