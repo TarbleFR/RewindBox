@@ -7,6 +7,7 @@
 #if defined(__APPLE__) && TARGET_OS_IPHONE
 #include <os/proc.h>
 #endif
+#include <cstdarg>
 #include <pthread.h>
 
 #include "common/settings.h"
@@ -190,23 +191,69 @@ void LiveDebugLogger::WriterLoop() {
                                         "limit_inflight","present_slot4", "cmd_slot4",
                                         "other",
                                     };
-                                char diag_buf[640];
-                                int pos = std::snprintf(
-                                    diag_buf, sizeof(diag_buf),
+                                static constexpr std::array<const char*,
+                                                            LiveMetrics::kStreamBufCount>
+                                    kStreamBufNames = {
+                                        "vtx", "idx", "ubo", "lut_lf", "lut_rg", "lut_rgba",
+                                        "up",  "dl",
+                                    };
+                                char diag_buf[1024];
+                                int pos = 0;
+                                auto append_fmt = [&](const char* fmt, ...) {
+                                    if (pos >= static_cast<int>(sizeof(diag_buf)) - 1) {
+                                        return;
+                                    }
+                                    const std::size_t rem =
+                                        sizeof(diag_buf) - static_cast<std::size_t>(pos);
+                                    va_list args;
+                                    va_start(args, fmt);
+                                    const int written =
+                                        std::vsnprintf(diag_buf + pos, rem, fmt, args);
+                                    va_end(args);
+                                    if (written > 0) {
+                                        if (static_cast<std::size_t>(written) >= rem) {
+                                            pos = static_cast<int>(sizeof(diag_buf)) - 1;
+                                        } else {
+                                            pos += written;
+                                        }
+                                    }
+                                };
+                                append_fmt(
                                     "[rb-metal-diag] swap=%.2f/%.2f/%.2f/%.2f/%.2fms fb_cpu=%llu",
                                     w.avg_prep_ms, w.avg_flush_ms, w.avg_pres_ms, w.avg_tick_ms,
                                     w.avg_dw_ms,
                                     static_cast<unsigned long long>(w.d_fb_cpu_uploads));
                                 for (std::size_t r = 0; r < LiveMetrics::kWaitReasonCount; ++r) {
-                                    if (w.d_wait_reasons[r] > 0 &&
-                                        pos < static_cast<int>(sizeof(diag_buf)) - 2) {
-                                        pos += std::snprintf(
-                                            diag_buf + pos, sizeof(diag_buf) - pos,
+                                    if (w.d_wait_reasons[r] > 0) {
+                                        append_fmt(
                                             " w_%s=%llu(%.2fms)", kWaitNames[r],
                                             static_cast<unsigned long long>(w.d_wait_reasons[r]),
                                             static_cast<double>(w.d_wait_reason_ns[r]) / 1.0e6);
                                     }
                                 }
+                                append_fmt(
+                                    " fl=%.2f/%.2f/%.2f/%.2f/%.2fms res_n=%llu",
+                                    w.avg_fl_enc_ms, w.avg_fl_cbk_ms, w.avg_fl_end_ms,
+                                    w.avg_fl_res_ms, w.avg_fl_com_ms,
+                                    static_cast<unsigned long long>(w.d_res_commits));
+                                for (std::size_t b = 0; b < LiveMetrics::kStreamBufCount; ++b) {
+                                    if (w.d_stream_buf_waits[b] > 0 ||
+                                        w.d_stream_buf_wraps[b] > 0) {
+                                        append_fmt(
+                                            " sb_%s=%llu(%.1fms,%lluw,%.1fMB,%llusf)",
+                                            kStreamBufNames[b],
+                                            static_cast<unsigned long long>(
+                                                w.d_stream_buf_waits[b]),
+                                            static_cast<double>(w.d_stream_buf_wait_ns[b]) / 1.0e6,
+                                            static_cast<unsigned long long>(
+                                                w.d_stream_buf_wraps[b]),
+                                            static_cast<double>(w.d_stream_buf_bytes[b]) /
+                                                (1024.0 * 1024.0),
+                                            static_cast<unsigned long long>(
+                                                w.d_stream_buf_self_flushes[b]));
+                                    }
+                                }
+                                diag_buf[pos] = '\0';
                                 std::fprintf(file, "%s\n", diag_buf);
                             }
                             if (w.rt_mode > 0 && w.rt_bvh_build_us != 0xFFFFFFFFu) {
@@ -274,6 +321,17 @@ void LiveDebugLogger::Open(const std::string& log_path, u32 scale, bool jit, boo
     prev_sync_wait_ns = 0;
     prev_wait_reasons.fill(0);
     prev_wait_reason_ns.fill(0);
+    prev_stream_buf_waits.fill(0);
+    prev_stream_buf_wait_ns.fill(0);
+    prev_stream_buf_wraps.fill(0);
+    prev_stream_buf_bytes.fill(0);
+    prev_stream_buf_self_flushes.fill(0);
+    prev_flush_end_enc_ns = 0;
+    prev_flush_on_end_ns = 0;
+    prev_flush_cb_end_ns = 0;
+    prev_flush_residency_ns = 0;
+    prev_flush_q_commit_ns = 0;
+    prev_flush_residency_commits = 0;
     prev_gpu_time_ns = 0;
     prev_gpu_cmdbufs = 0;
     prev_pso_hits = 0;
@@ -358,6 +416,21 @@ void LiveDebugLogger::ResetWindow(LiveMetrics& metrics, Core::System& system) {
         prev_wait_reasons[r] = metrics.sync_wait_reasons[r].load(std::memory_order_relaxed);
         prev_wait_reason_ns[r] = metrics.sync_wait_reason_ns[r].load(std::memory_order_relaxed);
     }
+    for (std::size_t b = 0; b < LiveMetrics::kStreamBufCount; ++b) {
+        prev_stream_buf_waits[b] = metrics.stream_buf_waits[b].load(std::memory_order_relaxed);
+        prev_stream_buf_wait_ns[b] = metrics.stream_buf_wait_ns[b].load(std::memory_order_relaxed);
+        prev_stream_buf_wraps[b] = metrics.stream_buf_wraps[b].load(std::memory_order_relaxed);
+        prev_stream_buf_bytes[b] = metrics.stream_buf_bytes[b].load(std::memory_order_relaxed);
+        prev_stream_buf_self_flushes[b] =
+            metrics.stream_buf_self_flushes[b].load(std::memory_order_relaxed);
+    }
+    prev_flush_end_enc_ns = metrics.flush_end_enc_ns.load(std::memory_order_relaxed);
+    prev_flush_on_end_ns = metrics.flush_on_end_ns.load(std::memory_order_relaxed);
+    prev_flush_cb_end_ns = metrics.flush_cb_end_ns.load(std::memory_order_relaxed);
+    prev_flush_residency_ns = metrics.flush_residency_ns.load(std::memory_order_relaxed);
+    prev_flush_q_commit_ns = metrics.flush_q_commit_ns.load(std::memory_order_relaxed);
+    prev_flush_residency_commits =
+        metrics.flush_residency_commits.load(std::memory_order_relaxed);
     prev_gpu_time_ns = metrics.gpu_time_ns.load(std::memory_order_relaxed);
     prev_gpu_cmdbufs = metrics.gpu_cmdbuf_count.load(std::memory_order_relaxed);
     prev_pso_hits = metrics.pso_cache_hits.load(std::memory_order_relaxed);
@@ -416,6 +489,25 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
         cur_wait_reasons = prev_wait_reasons;
         cur_wait_reason_ns = prev_wait_reason_ns;
     }
+    std::array<u64, LiveMetrics::kStreamBufCount> cur_sb_waits{};
+    std::array<u64, LiveMetrics::kStreamBufCount> cur_sb_wait_ns{};
+    std::array<u64, LiveMetrics::kStreamBufCount> cur_sb_wraps{};
+    std::array<u64, LiveMetrics::kStreamBufCount> cur_sb_bytes{};
+    std::array<u64, LiveMetrics::kStreamBufCount> cur_sb_self_flushes{};
+    for (std::size_t b = 0; b < LiveMetrics::kStreamBufCount; ++b) {
+        cur_sb_waits[b] = metrics.stream_buf_waits[b].load(std::memory_order_relaxed);
+        cur_sb_wait_ns[b] = metrics.stream_buf_wait_ns[b].load(std::memory_order_relaxed);
+        cur_sb_wraps[b] = metrics.stream_buf_wraps[b].load(std::memory_order_relaxed);
+        cur_sb_bytes[b] = metrics.stream_buf_bytes[b].load(std::memory_order_relaxed);
+        cur_sb_self_flushes[b] =
+            metrics.stream_buf_self_flushes[b].load(std::memory_order_relaxed);
+    }
+    const u64 cur_fl_enc_ns = metrics.flush_end_enc_ns.load(std::memory_order_relaxed);
+    const u64 cur_fl_cbk_ns = metrics.flush_on_end_ns.load(std::memory_order_relaxed);
+    const u64 cur_fl_end_ns = metrics.flush_cb_end_ns.load(std::memory_order_relaxed);
+    const u64 cur_fl_res_ns = metrics.flush_residency_ns.load(std::memory_order_relaxed);
+    const u64 cur_fl_com_ns = metrics.flush_q_commit_ns.load(std::memory_order_relaxed);
+    const u64 cur_res_commits = metrics.flush_residency_commits.load(std::memory_order_relaxed);
     const u64 cur_gpu_ns = metrics.gpu_time_ns.load(std::memory_order_relaxed);
     const u64 cur_cmdbufs = metrics.gpu_cmdbuf_count.load(std::memory_order_relaxed);
     const u64 cur_pso_hits = metrics.pso_cache_hits.load(std::memory_order_relaxed);
@@ -488,6 +580,25 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
         item.window.d_wait_reasons[r] = cur_wait_reasons[r] - prev_wait_reasons[r];
         item.window.d_wait_reason_ns[r] = cur_wait_reason_ns[r] - prev_wait_reason_ns[r];
     }
+    for (std::size_t b = 0; b < LiveMetrics::kStreamBufCount; ++b) {
+        item.window.d_stream_buf_waits[b] = cur_sb_waits[b] - prev_stream_buf_waits[b];
+        item.window.d_stream_buf_wait_ns[b] = cur_sb_wait_ns[b] - prev_stream_buf_wait_ns[b];
+        item.window.d_stream_buf_wraps[b] = cur_sb_wraps[b] - prev_stream_buf_wraps[b];
+        item.window.d_stream_buf_bytes[b] = cur_sb_bytes[b] - prev_stream_buf_bytes[b];
+        item.window.d_stream_buf_self_flushes[b] =
+            cur_sb_self_flushes[b] - prev_stream_buf_self_flushes[b];
+    }
+    if (d_frames > 0) {
+        const double inv = 1.0 / (1.0e6 * static_cast<double>(d_frames));
+        item.window.avg_fl_enc_ms = static_cast<double>(cur_fl_enc_ns - prev_flush_end_enc_ns) * inv;
+        item.window.avg_fl_cbk_ms = static_cast<double>(cur_fl_cbk_ns - prev_flush_on_end_ns) * inv;
+        item.window.avg_fl_end_ms = static_cast<double>(cur_fl_end_ns - prev_flush_cb_end_ns) * inv;
+        item.window.avg_fl_res_ms =
+            static_cast<double>(cur_fl_res_ns - prev_flush_residency_ns) * inv;
+        item.window.avg_fl_com_ms =
+            static_cast<double>(cur_fl_com_ns - prev_flush_q_commit_ns) * inv;
+    }
+    item.window.d_res_commits = cur_res_commits - prev_flush_residency_commits;
     item.window.d_pso_hits = d_pso_hits;
     item.window.d_pso_comp = d_pso_comp;
     item.window.d_arch_hits = d_arch_hits;
@@ -552,6 +663,17 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
     prev_sync_wait_ns = cur_wait_ns;
     prev_wait_reasons = cur_wait_reasons;
     prev_wait_reason_ns = cur_wait_reason_ns;
+    prev_stream_buf_waits = cur_sb_waits;
+    prev_stream_buf_wait_ns = cur_sb_wait_ns;
+    prev_stream_buf_wraps = cur_sb_wraps;
+    prev_stream_buf_bytes = cur_sb_bytes;
+    prev_stream_buf_self_flushes = cur_sb_self_flushes;
+    prev_flush_end_enc_ns = cur_fl_enc_ns;
+    prev_flush_on_end_ns = cur_fl_cbk_ns;
+    prev_flush_cb_end_ns = cur_fl_end_ns;
+    prev_flush_residency_ns = cur_fl_res_ns;
+    prev_flush_q_commit_ns = cur_fl_com_ns;
+    prev_flush_residency_commits = cur_res_commits;
     prev_gpu_time_ns = cur_gpu_ns;
     prev_gpu_cmdbufs = cur_cmdbufs;
     prev_pso_hits = cur_pso_hits;

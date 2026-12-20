@@ -109,10 +109,24 @@ enum class WaitReason : u32 {
     Count,
 };
 
+// Per-instance StreamBuffer categories surfaced compactly in `[rb-metal-diag]`.
+enum class StreamBufId : u32 {
+    Vertex = 0,
+    Index,
+    Uniform,
+    LutLF,
+    LutRG,
+    LutRGBA,
+    Upload,
+    Download,
+    Count,
+};
+
 // Runtime diagnostics counters exposed directly to LiveDebug & the iOS HUD
 // (strictly native GPU/CPU metrics, zero fabricated/interpolated FPS).
 struct LiveMetrics {
     static constexpr std::size_t kWaitReasonCount = static_cast<std::size_t>(WaitReason::Count);
+    static constexpr std::size_t kStreamBufCount = static_cast<std::size_t>(StreamBufId::Count);
 
     std::atomic<u64> guest_frames{0};
     std::atomic<u64> presented_frames{0};
@@ -123,6 +137,17 @@ struct LiveMetrics {
     std::atomic<u64> sync_wait_ns{0};
     std::array<std::atomic<u64>, kWaitReasonCount> sync_wait_reasons{};
     std::array<std::atomic<u64>, kWaitReasonCount> sync_wait_reason_ns{};
+    std::array<std::atomic<u64>, kStreamBufCount> stream_buf_waits{};
+    std::array<std::atomic<u64>, kStreamBufCount> stream_buf_wait_ns{};
+    std::array<std::atomic<u64>, kStreamBufCount> stream_buf_wraps{};
+    std::array<std::atomic<u64>, kStreamBufCount> stream_buf_bytes{};
+    std::array<std::atomic<u64>, kStreamBufCount> stream_buf_self_flushes{};
+    std::atomic<u64> flush_end_enc_ns{0};
+    std::atomic<u64> flush_on_end_ns{0};
+    std::atomic<u64> flush_cb_end_ns{0};
+    std::atomic<u64> flush_residency_ns{0};
+    std::atomic<u64> flush_q_commit_ns{0};
+    std::atomic<u64> flush_residency_commits{0};
 
     void RecordSyncWait(WaitReason reason, u64 elapsed_ns) noexcept {
         sync_waits.fetch_add(1, std::memory_order_relaxed);

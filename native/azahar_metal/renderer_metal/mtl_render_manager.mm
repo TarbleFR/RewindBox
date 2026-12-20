@@ -4,6 +4,8 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 
+#include <chrono>
+
 #include "common/scope_exit.h"
 #include "video_core/renderer_metal/mtl_common.h"
 #include "video_core/renderer_metal/mtl_instance.h"
@@ -346,14 +348,26 @@ void RenderManager::EndRendering() {
         if (active_encoder4) {
 #if RB_HAS_METAL4_SDK
             if (@available(iOS 26.0, *)) {
+                const auto t0 = std::chrono::steady_clock::now();
                 [(id<MTL4RenderCommandEncoder>)active_encoder4 endEncoding];
+                const auto dt_ns = static_cast<u64>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now() - t0)
+                        .count());
+                instance.Metrics().flush_end_enc_ns.fetch_add(dt_ns, std::memory_order_relaxed);
             }
 #endif
             active_encoder4 = nil;
             scheduler.MarkRenderWrite4();
         }
         if (active_encoder) {
+            const auto t0 = std::chrono::steady_clock::now();
             [active_encoder endEncoding];
+            const auto dt_ns = static_cast<u64>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - t0)
+                    .count());
+            instance.Metrics().flush_end_enc_ns.fetch_add(dt_ns, std::memory_order_relaxed);
             active_encoder = nil;
         }
         current_color = nil;
@@ -384,7 +398,13 @@ void RenderManager::EndRendering() {
             last_closed_depth_tex = nil;
             in_end_rendering_callback = false;
         });
+        const auto t_cb0 = std::chrono::steady_clock::now();
         on_end_rendering();
+        const auto cb_ns = static_cast<u64>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - t_cb0)
+                .count());
+        instance.Metrics().flush_on_end_ns.fetch_add(cb_ns, std::memory_order_relaxed);
     }
     last_closed_depth_tex = nil;
 }

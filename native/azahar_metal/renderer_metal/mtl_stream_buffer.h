@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "common/common_types.h"
+#include "video_core/renderer_metal/mtl_common.h"
 
 #ifdef __OBJC__
 #import <Metal/Metal.h>
@@ -29,7 +30,8 @@ class Scheduler;
 class StreamBuffer final {
 public:
     explicit StreamBuffer(const Instance& instance, Scheduler& scheduler, u64 size,
-                          BufferType type = BufferType::Stream);
+                          BufferType type = BufferType::Stream,
+                          StreamBufId buf_id = StreamBufId::Vertex);
     ~StreamBuffer();
 
     StreamBuffer(const StreamBuffer&) = delete;
@@ -71,6 +73,7 @@ private:
     u8* mapped{nullptr};
     u64 stream_buffer_size{0};
     BufferType type{BufferType::Stream};
+    StreamBufId buf_id{StreamBufId::Vertex};
 
     u32 offset{0};
     u32 mapped_size{0};

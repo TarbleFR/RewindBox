@@ -240,6 +240,7 @@ void Instance::CommitResidencyIfNeeded() const {
         std::scoped_lock lock{residency_mutex};
         if (residency_dirty.load(std::memory_order_relaxed) && residency_set) {
             [(id<MTLResidencySet>)residency_set commit];
+            metrics.flush_residency_commits.fetch_add(1, std::memory_order_relaxed);
             residency_dirty.store(false, std::memory_order_release);
         }
     }

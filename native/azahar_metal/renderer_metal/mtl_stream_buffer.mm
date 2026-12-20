@@ -22,8 +22,8 @@ constexpr u64 WATCH_GRANULARITY = 0x1000;
 } // namespace
 
 StreamBuffer::StreamBuffer(const Instance& instance_, Scheduler& scheduler_, u64 size,
-                           BufferType type_)
-    : instance{instance_}, scheduler{scheduler_}, type{type_} {
+                           BufferType type_, StreamBufId buf_id_)
+    : instance{instance_}, scheduler{scheduler_}, type{type_}, buf_id{buf_id_} {
     CreateBuffers(size);
     ReserveWatches(current_watches, WATCHES_INITIAL_RESERVE);
     ReserveWatches(previous_watches, WATCHES_INITIAL_RESERVE);
@@ -105,6 +105,10 @@ std::tuple<u8*, u32, bool> StreamBuffer::Map(u32 size, u64 alignment) {
     bool invalidate = false;
     if (static_cast<u64>(offset) + size > stream_buffer_size) {
         // Wrap around to start of ring buffer
+        const auto idx = static_cast<std::size_t>(buf_id);
+        if (idx < LiveMetrics::kStreamBufCount) {
+            instance.Metrics().stream_buf_wraps[idx].fetch_add(1, std::memory_order_relaxed);
+        }
         invalidate = true;
         invalidation_mark = current_watch_cursor;
         std::swap(current_watches, previous_watches);
@@ -135,6 +139,10 @@ void StreamBuffer::Commit(u32 size) {
 
     offset += size;
     mapped_size = 0;
+    const auto idx = static_cast<std::size_t>(buf_id);
+    if (idx < LiveMetrics::kStreamBufCount) {
+        instance.Metrics().stream_buf_bytes[idx].fetch_add(size, std::memory_order_relaxed);
+    }
     if (current_watch_cursor + 1 >= current_watches.size()) {
         ReserveWatches(current_watches, WATCHES_RESERVE_CHUNK);
     }
@@ -157,10 +165,25 @@ void StreamBuffer::WaitPendingOperations(u64 requested_upper_bound) {
         }
     }
     if (max_tick != 0) {
+        const auto idx = static_cast<std::size_t>(buf_id);
+        auto& metrics = instance.Metrics();
         if (max_tick >= scheduler.CurrentTick()) {
+            if (idx < LiveMetrics::kStreamBufCount) {
+                metrics.stream_buf_self_flushes[idx].fetch_add(1, std::memory_order_relaxed);
+            }
             scheduler.Flush();
         }
+        constexpr auto sb_reason = static_cast<std::size_t>(WaitReason::StreamBuf);
+        const u64 w0 = metrics.sync_wait_reasons[sb_reason].load(std::memory_order_relaxed);
+        const u64 ns0 = metrics.sync_wait_reason_ns[sb_reason].load(std::memory_order_relaxed);
         scheduler.Wait(max_tick, WaitReason::StreamBuf);
+        const u64 dw = metrics.sync_wait_reasons[sb_reason].load(std::memory_order_relaxed) - w0;
+        const u64 dns =
+            metrics.sync_wait_reason_ns[sb_reason].load(std::memory_order_relaxed) - ns0;
+        if (dw > 0 && idx < LiveMetrics::kStreamBufCount) {
+            metrics.stream_buf_waits[idx].fetch_add(dw, std::memory_order_relaxed);
+            metrics.stream_buf_wait_ns[idx].fetch_add(dns, std::memory_order_relaxed);
+        }
     }
 }
 

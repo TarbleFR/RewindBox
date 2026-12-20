@@ -223,8 +223,10 @@ TextureRuntime::TextureRuntime(const Instance& instance_, Scheduler& scheduler_,
                                RenderManager& renderpass_cache_)
     : instance{instance_}, scheduler{scheduler_}, renderpass_cache{renderpass_cache_},
       blit_helper{instance_, scheduler_, renderpass_cache_},
-      upload_buffer{instance_, scheduler_, UPLOAD_BUFFER_SIZE, BufferType::Upload},
-      download_buffer{instance_, scheduler_, DOWNLOAD_BUFFER_SIZE, BufferType::Download} {
+      upload_buffer{instance_, scheduler_, UPLOAD_BUFFER_SIZE, BufferType::Upload,
+                    StreamBufId::Upload},
+      download_buffer{instance_, scheduler_, DOWNLOAD_BUFFER_SIZE, BufferType::Download,
+                      StreamBufId::Download} {
     renderpass_cache.RegisterOnEndRendering([this]() {
         id<MTLTexture> closed_depth = renderpass_cache.ConsumeLastClosedDepthTexture();
         ExecutePendingDeferredDepthCopies();

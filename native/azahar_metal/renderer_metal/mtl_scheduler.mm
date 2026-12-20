@@ -197,31 +197,68 @@ void Scheduler::CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable
         id cb = (tick > 0) ? slots4[slot_idx].cmdbuf : present_slots4[slot_idx].cmdbuf;
         id<MTL4CommandQueue> q4 = (id<MTL4CommandQueue>)instance.GetCommandQueue4();
         if (!cb || !q4) return;
-        [(id<MTL4CommandBuffer>)cb endCommandBuffer];
-        instance.CommitResidencyIfNeeded();
-        MTL4CommitOptions* opts =
-            static_cast<MTL4CommitOptions*>(master_semaphore->MakeCommitOptions4(tick));
-        if (drawable) {
-            [q4 waitForDrawable:drawable];
-        }
-        id<MTL4CommandBuffer> cbs[1] = {(id<MTL4CommandBuffer>)cb};
-        [q4 commit:cbs count:1 options:opts];
-        if (drawable) {
-            [q4 signalDrawable:drawable];
-            const double target_time = ComputePacedPresentTime(pace_period_s);
-            if (target_time > 0.0) {
-                [drawable presentAtTime:target_time];
-            } else {
-                [drawable present];
-            }
-        }
         if (tick > 0) {
+            const auto t0 = std::chrono::steady_clock::now();
+            [(id<MTL4CommandBuffer>)cb endCommandBuffer];
+            const auto t1 = std::chrono::steady_clock::now();
+            instance.CommitResidencyIfNeeded();
+            const auto t2 = std::chrono::steady_clock::now();
+            MTL4CommitOptions* opts =
+                static_cast<MTL4CommitOptions*>(master_semaphore->MakeCommitOptions4(tick));
+            if (drawable) {
+                [q4 waitForDrawable:drawable];
+            }
+            id<MTL4CommandBuffer> cbs[1] = {(id<MTL4CommandBuffer>)cb};
+            [q4 commit:cbs count:1 options:opts];
+            if (drawable) {
+                [q4 signalDrawable:drawable];
+                const double target_time = ComputePacedPresentTime(pace_period_s);
+                if (target_time > 0.0) {
+                    [drawable presentAtTime:target_time];
+                } else {
+                    [drawable present];
+                }
+            }
             master_semaphore->SignalOnQueue4(q4, tick);
             slots4[slot_idx].tick = tick;
-        } else if (present_event4) {
-            const u64 ptick = ++present_seq4;
-            [q4 signalEvent:present_event4 value:ptick];
-            present_slots4[slot_idx].tick = ptick;
+            const auto t3 = std::chrono::steady_clock::now();
+            auto& metrics = instance.Metrics();
+            metrics.flush_cb_end_ns.fetch_add(
+                static_cast<u64>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count()),
+                std::memory_order_relaxed);
+            metrics.flush_residency_ns.fetch_add(
+                static_cast<u64>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(t2 - t1).count()),
+                std::memory_order_relaxed);
+            metrics.flush_q_commit_ns.fetch_add(
+                static_cast<u64>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(t3 - t2).count()),
+                std::memory_order_relaxed);
+        } else {
+            [(id<MTL4CommandBuffer>)cb endCommandBuffer];
+            instance.CommitResidencyIfNeeded();
+            MTL4CommitOptions* opts =
+                static_cast<MTL4CommitOptions*>(master_semaphore->MakeCommitOptions4(tick));
+            if (drawable) {
+                [q4 waitForDrawable:drawable];
+            }
+            id<MTL4CommandBuffer> cbs[1] = {(id<MTL4CommandBuffer>)cb};
+            [q4 commit:cbs count:1 options:opts];
+            if (drawable) {
+                [q4 signalDrawable:drawable];
+                const double target_time = ComputePacedPresentTime(pace_period_s);
+                if (target_time > 0.0) {
+                    [drawable presentAtTime:target_time];
+                } else {
+                    [drawable present];
+                }
+            }
+            if (present_event4) {
+                const u64 ptick = ++present_seq4;
+                [q4 signalEvent:present_event4 value:ptick];
+                present_slots4[slot_idx].tick = ptick;
+            }
         }
     }
 #else
