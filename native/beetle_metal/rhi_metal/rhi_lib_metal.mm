@@ -473,7 +473,7 @@ struct MetalRHIState {
     id<MTLLibrary> library = nil;
     id<MTLBinaryArchive> binaryArchive = nil;
     NSString* archivePath = nil;
-    dispatch_semaphore_t inflightSem = nil;
+    dispatch_semaphore_t slotSem[kMaxInFlight] = {nil, nil, nil};
     uint32_t ringIndex = 0;
 
     // Hardware-tiled MTLStorageModePrivate 1024x512 R16Uint VRAM + CPU shadow + per-frame staging ring
@@ -1534,16 +1534,19 @@ static inline void RecordSyncWait(MetalSyncReason reason, double waitMs) {
 }
 
 static void EnsureFrameSlotAcquired() {
-    if (gMtl.frameSlotAcquired || !gMtl.inflightSem) return;
+    if (gMtl.frameSlotAcquired) return;
+    const uint32_t slot = gMtl.ringIndex % kMaxInFlight;
+    dispatch_semaphore_t sem = gMtl.slotSem[slot];
+    if (!sem) return;
     const double t0 = NowMs();
-    dispatch_semaphore_wait(gMtl.inflightSem, DISPATCH_TIME_FOREVER);
+    dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
     const double waitMs = NowMs() - t0;
     RecordSyncWait(MetalSyncReason::FrameSlotWait, waitMs);
     gMtl.frameSlotAcquired = true;
-    gMtl.ringIndex = (gMtl.ringIndex + 1u) % kMaxInFlight;
+    gMtl.ringIndex = slot;
     gMtl.vertexRingCursor = 0;
     gMtl.vramUploadCursor = 0;
-    gMtl.rt.BeginSlot(gMtl.ringIndex);
+    gMtl.rt.BeginSlot(slot);
 }
 
 static void FlushPendingVramBlitsToCmd() {
@@ -4049,7 +4052,10 @@ static bool EnsureMetalInitialized() {
 
     OpenBinaryArchive();
 
-    gMtl.inflightSem = dispatch_semaphore_create(kMaxInFlight);
+    for (uint32_t i = 0; i < kMaxInFlight; ++i) {
+        gMtl.slotSem[i] = dispatch_semaphore_create(1);
+    }
+    gMtl.ringIndex = 0;
     gMtl.renderPsos = [NSMutableDictionary dictionary];
     gMtl.blitPsos = [NSMutableDictionary dictionary];
 
@@ -4248,21 +4254,25 @@ void rhi_metal_close(void) {
     gMtl.pendingVramBlits.clear();
     gMtl.rt.WaitIdleSync();
 
-    if (gMtl.frameSlotAcquired && gMtl.inflightSem) {
-        dispatch_semaphore_signal(gMtl.inflightSem);
+    if (gMtl.frameSlotAcquired) {
+        const uint32_t heldSlot = gMtl.ringIndex % kMaxInFlight;
+        if (gMtl.slotSem[heldSlot]) {
+            dispatch_semaphore_signal(gMtl.slotSem[heldSlot]);
+        }
         gMtl.frameSlotAcquired = false;
     }
 
-    // Wait for all in-flight command buffers before tearing down surfaces/tracker
-    if (gMtl.inflightSem) {
-        uint32_t acquired = 0;
-        for (uint32_t i = 0; i < kMaxInFlight; ++i) {
-            if (dispatch_semaphore_wait(gMtl.inflightSem, dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC)) == 0) {
-                acquired++;
-            }
+    // Wait for all in-flight command buffers across every ring slot before tearing down surfaces/tracker
+    bool acquired[kMaxInFlight] = {};
+    for (uint32_t i = 0; i < kMaxInFlight; ++i) {
+        if (gMtl.slotSem[i] &&
+            dispatch_semaphore_wait(gMtl.slotSem[i], dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC)) == 0) {
+            acquired[i] = true;
         }
-        for (uint32_t i = 0; i < acquired; ++i) {
-            dispatch_semaphore_signal(gMtl.inflightSem);
+    }
+    for (uint32_t i = 0; i < kMaxInFlight; ++i) {
+        if (acquired[i] && gMtl.slotSem[i]) {
+            dispatch_semaphore_signal(gMtl.slotSem[i]);
         }
     }
 
@@ -5394,10 +5404,15 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
     // 3. Safe asynchronous reclamation of idle surfaces (resolves dirty VRAM before drop!)
     ReclaimIdleResources(dispSurfIdx);
 
+    const uint32_t commitSlot = gMtl.ringIndex % kMaxInFlight;
     const bool releaseSlot = gMtl.frameSlotAcquired;
     gMtl.frameSlotAcquired = false;
     const double midGpuMs = gMtl.frameMidGpuMs;
-    gMtl.rt.CommitFrameAsync(gMtl.inflightSem, releaseSlot, midGpuMs, &gMtl.lastGpuMs);
+    const bool submitted = gMtl.rt.CommitFrameAsync(
+        gMtl.slotSem[commitSlot], releaseSlot, midGpuMs, &gMtl.lastGpuMs);
+    if (submitted) {
+        gMtl.ringIndex = (commitSlot + 1u) % kMaxInFlight;
+    }
 
 #ifdef TEXTURE_DUMPING_ENABLED
     if (ShouldRunTextureTracker()) {
@@ -5521,11 +5536,11 @@ void rhi_metal_host_notify_memory_pressure(uint32_t level) {
 
 void rhi_metal_host_present_software_frame(const void* fb, unsigned width, unsigned height, unsigned pitch) {
     if (!EnsureMetalInitialized() || !fb || width == 0 || height == 0 || !gMtl.presenter) return;
-    const double t0 = NowMs();
-    dispatch_semaphore_wait(gMtl.inflightSem, DISPATCH_TIME_FOREVER);
-    gMtl.lastGpuWaitMs = NowMs() - t0;
-    gMtl.ringIndex = (gMtl.ringIndex + 1u) % kMaxInFlight;
-    gMtl.rt.BeginSlot(gMtl.ringIndex);
+    gMtl.lastGpuWaitMs = 0.0;
+    if (!gMtl.frameSlotAcquired) {
+        EnsureFrameSlotAcquired();
+    }
+    const uint32_t swSlot = gMtl.ringIndex % kMaxInFlight;
 
     if (!gMtl.swUploadTex || gMtl.swW != width || gMtl.swH != height) {
         if (gMtl.swUploadTex) gMtl.rt.RetireAllocation(gMtl.swUploadTex);
@@ -5553,7 +5568,13 @@ void rhi_metal_host_present_software_frame(const void* fb, unsigned width, unsig
 
     BeetleMetal::PresentStats pStats{};
     gMtl.presenter->Present(pIn, gMtl.lastGpuMs.load(std::memory_order_relaxed), pStats);
-    gMtl.rt.CommitFrameAsync(gMtl.inflightSem, true, 0.0, &gMtl.lastGpuMs);
+    const bool releaseSwSlot = gMtl.frameSlotAcquired;
+    gMtl.frameSlotAcquired = false;
+    const bool submitted = gMtl.rt.CommitFrameAsync(
+        gMtl.slotSem[swSlot], releaseSwSlot, 0.0, &gMtl.lastGpuMs);
+    if (submitted) {
+        gMtl.ringIndex = (swSlot + 1u) % kMaxInFlight;
+    }
 
     UpdateMetricsAndLog(pStats, width, height, true, true);
 }

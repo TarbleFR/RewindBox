@@ -369,16 +369,17 @@ public:
         }
     }
 
-    // Commit current frame command buffer asynchronously & present any queued drawables
-    void CommitFrameAsync(dispatch_semaphore_t inflightSem,
+    // Commit current frame command buffer asynchronously & present any queued drawables.
+    // Returns true iff a GPU command buffer was submitted (and will signal slotSem on completion).
+    bool CommitFrameAsync(dispatch_semaphore_t slotSem,
                           bool releaseSlot,
                           double midGpuMs,
                           std::atomic<double>* lastGpuMsOut) {
         if (!frameCmdOpen_) {
-            if (releaseSlot && inflightSem) {
-                dispatch_semaphore_signal(inflightSem);
+            if (releaseSlot && slotSem) {
+                dispatch_semaphore_signal(slotSem);
             }
-            return;
+            return false;
         }
 
         if (useMetal4_) {
@@ -421,8 +422,8 @@ public:
                     if (retireBatch.count > 0) {
                         RemoveRetiredAllocations(retireBatch);
                     }
-                    if (releaseSlot && inflightSem) {
-                        dispatch_semaphore_signal(inflightSem);
+                    if (releaseSlot && slotSem) {
+                        dispatch_semaphore_signal(slotSem);
                     }
                 }];
 
@@ -447,15 +448,24 @@ public:
                     }
                     drawables[i] = nil;
                 }
-                return;
+                return true;
             }
 #endif
-            return;
+            if (releaseSlot && slotSem) {
+                dispatch_semaphore_signal(slotSem);
+            }
+            return false;
         }
 
         id<MTLCommandBuffer> cb = activeCb3_;
         activeCb3_ = nil;
         frameCmdOpen_ = false;
+        if (!cb) {
+            if (releaseSlot && slotSem) {
+                dispatch_semaphore_signal(slotSem);
+            }
+            return false;
+        }
         [cb addCompletedHandler:^(id<MTLCommandBuffer> doneCb) {
             double totalGpu = midGpuMs;
             if (doneCb.GPUEndTime > doneCb.GPUStartTime) {
@@ -464,11 +474,12 @@ public:
             if (totalGpu > 0.0 && lastGpuMsOut) {
                 lastGpuMsOut->store(totalGpu, std::memory_order_relaxed);
             }
-            if (releaseSlot && inflightSem) {
-                dispatch_semaphore_signal(inflightSem);
+            if (releaseSlot && slotSem) {
+                dispatch_semaphore_signal(slotSem);
             }
         }];
         [cb commit];
+        return true;
     }
 
     // Drain any open work & wait for all in-flight FIFO Metal 4 commits before teardown
