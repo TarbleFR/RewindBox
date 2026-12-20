@@ -257,9 +257,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         _prevProfCompBindMisses = cMiss;
 
         return FormattableString.Invariant(
-            $"skip={c}/{p}/{w}/{v}/{r}/{o}/{s}/{b} held={h} " +
-            $"dMs={dwMs:F1}/{dsMs:F1}/{dbMs:F1}({dnMs:F1})/{dcMs:F1} gB={dgHit}/{dgMiss} " +
-            $"cMs={cwMs:F1}({dcComp})/{ceMs:F1}/{cbMs:F1}({cnMs:F1})/{ccMs:F1} cB={dcHit}/{dcMiss}");
+            $"skip={c}/{p}/{w}/{v}/{r}/{o}/{s}/{b} held={h} dMs={dwMs:F1}/{dsMs:F1}/{dbMs:F1}({dnMs:F1})/{dcMs:F1} gB={dgHit}/{dgMiss} cMs={cwMs:F1}({dcComp})/{ceMs:F1}/{cbMs:F1}({cnMs:F1})/{ccMs:F1} cB={dcHit}/{dcMiss}");
     }
 
     private void CompleteCurrentPassAsyncState()
