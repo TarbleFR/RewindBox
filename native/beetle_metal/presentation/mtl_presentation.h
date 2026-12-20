@@ -47,6 +47,9 @@ struct PresentStats {
     uint32_t presentedCount = 0;
     bool emittedInterpolatedFrame = false;
     char fiStatus[64] = {0};
+    double nextDrawableMs = 0.0;
+    double presentEncodeMs = 0.0;
+    uint32_t nextDrawableCount = 0;
 };
 
 class MetalPresenter {

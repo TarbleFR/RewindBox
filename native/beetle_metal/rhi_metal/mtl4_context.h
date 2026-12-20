@@ -46,6 +46,32 @@ static constexpr size_t   kUniformRingBytes    = 2u * 1024u * 1024u; // 2 MiB pe
 static constexpr size_t   kSyncUniformBytes    = 256u * 1024u;
 static constexpr size_t   kUniformAlign        = 256u;
 static constexpr uint32_t kMaxPendingDrawables = 4u;
+static constexpr uint32_t kMaxGpuSpansPerSlot  = 96u;
+static constexpr uint32_t kMaxTsEntriesPerSlot = kMaxGpuSpansPerSlot * 2u;
+
+enum class GpuPassStage : uint8_t {
+    Vram        = 0, // VRAM buffer->tex blits, masked uploads, resolve-to-VRAM16, VRAM copies
+    Raster      = 1, // PS1 GP0 draw batches & surface clears
+    Scanout     = 2, // scanoutComposePso compute pass
+    PreResolve  = 3, // Step-0 psx_preresolve_frag
+    MetalFx     = 4, // Pass A MetalFX Spatial / FSR1 EASU+RCAS
+    Post        = 5, // Pass B CAS / FXAA / Anime4K / CRT
+    SmaaEdge    = 6, // Pass C1 psx_smaa_edge_frag
+    SmaaWeight  = 7, // Pass C2 psx_smaa_weight_frag
+    SmaaBlend   = 8, // Pass C3 psx_smaa_blend_frag (unfused)
+    Bloom       = 9, // Pass E Bloom extract + H/V blur
+    FrameInterp = 10, // Pass F Optical Flow + MetalFX Frame Interpolation
+    Present     = 11, // Pass G psx_present_* / blank clear to drawable
+    Count       = 12,
+};
+
+struct GpuPassWindowSnapshot {
+    uint32_t sampleCount = 0;
+    uint32_t overflowFrames = 0;
+    bool timestampAvailable = false;
+    double totalGpuMs = 0.0;
+    double stageMs[(size_t)GpuPassStage::Count] = {};
+};
 
 struct BufferToTexCopyItem {
     id<MTLBuffer> srcBuf = nil;
@@ -243,6 +269,78 @@ public:
         pendingDrawableCount_ = 0;
         frameUsingCont_ = false;
         needConsumerBarrier_ = false;
+        slotTsCursor_[activeSlot_] = 0;
+        slotSpanCount_[activeSlot_] = 0;
+        slotSpanOverflow_[activeSlot_] = false;
+        std::memset(slotSyncStageMs_[activeSlot_], 0, sizeof(slotSyncStageMs_[activeSlot_]));
+        activeGpuSpanOpen_ = false;
+#if BEETLE_HAVE_MTL4_SDK
+        if (useMetal4_ && tsHeap_) {
+            if (@available(iOS 26.0, *)) {
+                [(id<MTL4CounterHeap>)tsHeap_ invalidateCounterRange:
+                    NSMakeRange(NSUInteger(activeSlot_) * kMaxTsEntriesPerSlot, kMaxTsEntriesPerSlot)];
+            }
+        }
+#endif
+    }
+
+    int BeginGpuPass(GpuPassStage stage) {
+        if (!useMetal4_ || !tsHeap_ || timestampFreq_ == 0 || activeGpuSpanOpen_) return -1;
+#if BEETLE_HAVE_MTL4_SDK
+        if (@available(iOS 26.0, *)) {
+            if (!EnsureFrameCommandBuffer() || !activeCb4_) return -1;
+            const uint32_t s = activeSlot_;
+            if (slotSpanCount_[s] >= kMaxGpuSpansPerSlot ||
+                slotTsCursor_[s] + 2u > kMaxTsEntriesPerSlot) {
+                slotSpanOverflow_[s] = true;
+                return -1;
+            }
+            const uint16_t startIdx = uint16_t(slotTsCursor_[s]);
+            slotTsCursor_[s] += 2u;
+            const NSUInteger heapIdx = NSUInteger(s) * kMaxTsEntriesPerSlot + startIdx;
+            [(id<MTL4CommandBuffer>)activeCb4_ writeTimestampIntoHeap:(id<MTL4CounterHeap>)tsHeap_
+                                                              atIndex:heapIdx];
+            activeGpuSpanOpen_ = true;
+            activeGpuSpanStage_ = static_cast<uint8_t>(stage);
+            return int(startIdx);
+        }
+#else
+        (void)stage;
+#endif
+        return -1;
+    }
+
+    void EndGpuPass(int token) {
+        if (token < 0 || !activeGpuSpanOpen_) return;
+        activeGpuSpanOpen_ = false;
+#if BEETLE_HAVE_MTL4_SDK
+        if (useMetal4_ && tsHeap_ && frameCmdOpen_ && activeCb4_) {
+            if (@available(iOS 26.0, *)) {
+                const uint32_t s = activeSlot_;
+                const uint16_t startIdx = uint16_t(token);
+                const uint16_t endIdx = uint16_t(startIdx + 1u);
+                if (endIdx < kMaxTsEntriesPerSlot && slotSpanCount_[s] < kMaxGpuSpansPerSlot) {
+                    const NSUInteger heapIdx = NSUInteger(s) * kMaxTsEntriesPerSlot + endIdx;
+                    [(id<MTL4CommandBuffer>)activeCb4_ writeTimestampIntoHeap:(id<MTL4CounterHeap>)tsHeap_
+                                                                      atIndex:heapIdx];
+                    slotSpans_[s][slotSpanCount_[s]++] = GpuPassSpan{ activeGpuSpanStage_, startIdx, endIdx };
+                }
+            }
+        }
+#endif
+    }
+
+    GpuPassWindowSnapshot TakeGpuPassWindow() {
+        std::lock_guard<std::mutex> lk(gpuPassMutex_);
+        GpuPassWindowSnapshot out = gpuPassWin_;
+        out.timestampAvailable = (useMetal4_ && tsHeap_ != nil && timestampFreq_ > 0);
+        gpuPassWin_ = GpuPassWindowSnapshot{};
+        return out;
+    }
+
+    void ResetGpuPassWindow() {
+        std::lock_guard<std::mutex> lk(gpuPassMutex_);
+        gpuPassWin_ = GpuPassWindowSnapshot{};
     }
 
     bool HasUniformSpace(size_t bytes) const {
@@ -327,10 +425,12 @@ public:
                 NSArray* retireBatch = TakePendingRetireBatch();
                 dispatch_semaphore_t doneSem = syncSem_;
                 __block double gpuMs = 0.0;
+                __block bool hadSyncErr = false;
                 MTL4CommitOptions* opts = [MTL4CommitOptions new];
                 [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
                     NSError* fbErr = fb.error;
                     if (fbErr) {
+                        hadSyncErr = true;
                         NoteMetal4FeedbackError("sync", fbErr);
                     } else {
                         consecutiveCommitErrors_.store(0u, std::memory_order_relaxed);
@@ -351,6 +451,7 @@ public:
                     [(id<MTL4CommandQueue>)q4_ commit:cbs count:1 options:opts];
                 }
                 dispatch_semaphore_wait(doneSem, DISPATCH_TIME_FOREVER);
+                ResolveSlotTimestampsIntoSyncAccumLocked(activeSlot_, !hadSyncErr);
                 outGpuMs = gpuMs;
                 uniformCursor_ = 0;
                 return;
@@ -403,6 +504,24 @@ public:
                 }
                 pendingDrawableCount_ = 0;
 
+                GpuPassCommitSnapshot tsSnap{};
+                const uint32_t tsSlot = activeSlot_;
+                tsSnap.slotIndex = tsSlot;
+                tsSnap.tsUsed = slotTsCursor_[tsSlot];
+                tsSnap.spanCount = slotSpanCount_[tsSlot];
+                tsSnap.overflowed = slotSpanOverflow_[tsSlot];
+                if (tsSnap.spanCount > 0) {
+                    std::memcpy(tsSnap.spans, slotSpans_[tsSlot], tsSnap.spanCount * sizeof(GpuPassSpan));
+                }
+                std::memcpy(tsSnap.syncStageMs, slotSyncStageMs_[tsSlot], sizeof(tsSnap.syncStageMs));
+                slotTsCursor_[tsSlot] = 0;
+                slotSpanCount_[tsSlot] = 0;
+                slotSpanOverflow_[tsSlot] = false;
+                std::memset(slotSyncStageMs_[tsSlot], 0, sizeof(slotSyncStageMs_[tsSlot]));
+                activeGpuSpanOpen_ = false;
+                id<MTL4CounterHeap> capturedTsHeap = (id<MTL4CounterHeap>)tsHeap_;
+                const uint64_t capturedTsFreq = timestampFreq_;
+
                 NSArray* retireBatch = TakePendingRetireBatch();
                 MTL4CommitOptions* opts = [MTL4CommitOptions new];
                 [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
@@ -417,6 +536,40 @@ public:
                         }
                         if (totalGpu > 0.0 && lastGpuMsOut) {
                             lastGpuMsOut->store(totalGpu, std::memory_order_relaxed);
+                        }
+                        if (capturedTsHeap && capturedTsFreq > 0) {
+                            double stageMs[(size_t)GpuPassStage::Count];
+                            std::memcpy(stageMs, tsSnap.syncStageMs, sizeof(stageMs));
+                            bool hadAny = false;
+                            for (size_t st = 0; st < (size_t)GpuPassStage::Count; ++st) {
+                                if (stageMs[st] > 0.0) hadAny = true;
+                            }
+                            if (tsSnap.tsUsed > 0 && tsSnap.spanCount > 0) {
+                                @autoreleasepool {
+                                    const NSUInteger base = NSUInteger(tsSnap.slotIndex) * kMaxTsEntriesPerSlot;
+                                    NSData* data = [capturedTsHeap resolveCounterRange:NSMakeRange(base, tsSnap.tsUsed)];
+                                    if (data && data.length >= size_t(tsSnap.tsUsed) * sizeof(MTL4TimestampHeapEntry)) {
+                                        const auto* entries =
+                                            reinterpret_cast<const MTL4TimestampHeapEntry*>(data.bytes);
+                                        const double ticksToMs = 1000.0 / double(capturedTsFreq);
+                                        for (uint32_t i = 0; i < tsSnap.spanCount; ++i) {
+                                            const auto& sp = tsSnap.spans[i];
+                                            if (sp.startIdx < tsSnap.tsUsed && sp.endIdx < tsSnap.tsUsed &&
+                                                sp.stage < (uint8_t)GpuPassStage::Count) {
+                                                const uint64_t t0 = entries[sp.startIdx].timestamp;
+                                                const uint64_t t1 = entries[sp.endIdx].timestamp;
+                                                if (t0 != 0 && t1 > t0) {
+                                                    stageMs[sp.stage] += double(t1 - t0) * ticksToMs;
+                                                    hadAny = true;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (hadAny || totalGpu > 0.0) {
+                                RecordGpuPassSample(totalGpu, stageMs, tsSnap.overflowed);
+                            }
                         }
                     }
                     if (retireBatch.count > 0) {
@@ -1716,6 +1869,28 @@ private:
         syncSem_ = dispatch_semaphore_create(0);
         syncOpSem_ = dispatch_semaphore_create(0);
         bridgeEvent_ = [dev newSharedEvent];
+
+        // Optional hardware GPU timestamp counter heap for per-subpass profiling (zero stall, never fails init)
+        tsHeap_ = nil;
+        timestampFreq_ = 0;
+        if ([dev respondsToSelector:@selector(queryTimestampFrequency)]) {
+            const uint64_t freq = [dev queryTimestampFrequency];
+            if (freq > 0) {
+                MTL4CounterHeapDescriptor* chd = [MTL4CounterHeapDescriptor new];
+                chd.type = MTL4CounterHeapTypeTimestamp;
+                chd.count = kRuntimeInFlight * kMaxTsEntriesPerSlot;
+                NSError* che = nil;
+                id<MTL4CounterHeap> heap = [dev newCounterHeapWithDescriptor:chd error:&che];
+                if (heap) {
+                    tsHeap_ = heap;
+                    timestampFreq_ = freq;
+                    if ([heap conformsToProtocol:@protocol(MTLAllocation)]) {
+                        [rs addAllocation:(id<MTLAllocation>)heap];
+                    }
+                }
+            }
+        }
+
         [rs commit];
         resDirty_ = false;
         return true;
@@ -1725,6 +1900,8 @@ private:
         q4_ = nil;
         compiler4_ = nil;
         resSet_ = nil;
+        tsHeap_ = nil;
+        timestampFreq_ = 0;
         for (uint32_t i = 0; i < kRuntimeInFlight; ++i) {
             slotAlloc_[i] = nil;
             slotContAlloc_[i] = nil;
@@ -1742,7 +1919,57 @@ private:
         syncFragArgTable_ = nil;
         bridgeEvent_ = nil;
     }
+
+    API_AVAILABLE(ios(26.0))
+    void ResolveSlotTimestampsIntoSyncAccumLocked(uint32_t s, bool valid) {
+        if (!tsHeap_ || timestampFreq_ == 0 || s >= kRuntimeInFlight) {
+            if (s < kRuntimeInFlight) {
+                slotTsCursor_[s] = 0;
+                slotSpanCount_[s] = 0;
+            }
+            activeGpuSpanOpen_ = false;
+            return;
+        }
+        const uint32_t used = slotTsCursor_[s];
+        const uint32_t nSpans = slotSpanCount_[s];
+        if (used > 0) {
+            const NSUInteger base = NSUInteger(s) * kMaxTsEntriesPerSlot;
+            if (valid && nSpans > 0) {
+                @autoreleasepool {
+                    NSData* data = [(id<MTL4CounterHeap>)tsHeap_ resolveCounterRange:NSMakeRange(base, used)];
+                    if (data && data.length >= size_t(used) * sizeof(MTL4TimestampHeapEntry)) {
+                        const auto* entries = reinterpret_cast<const MTL4TimestampHeapEntry*>(data.bytes);
+                        const double ticksToMs = 1000.0 / double(timestampFreq_);
+                        for (uint32_t i = 0; i < nSpans; ++i) {
+                            const auto& sp = slotSpans_[s][i];
+                            if (sp.startIdx < used && sp.endIdx < used && sp.stage < (uint8_t)GpuPassStage::Count) {
+                                const uint64_t t0 = entries[sp.startIdx].timestamp;
+                                const uint64_t t1 = entries[sp.endIdx].timestamp;
+                                if (t0 != 0 && t1 > t0) {
+                                    slotSyncStageMs_[s][sp.stage] += double(t1 - t0) * ticksToMs;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            [(id<MTL4CounterHeap>)tsHeap_ invalidateCounterRange:NSMakeRange(base, used)];
+        }
+        slotTsCursor_[s] = 0;
+        slotSpanCount_[s] = 0;
+        activeGpuSpanOpen_ = false;
+    }
 #endif
+
+    void RecordGpuPassSample(double totalGpuMs, const double stageMs[(size_t)GpuPassStage::Count], bool overflowed) {
+        std::lock_guard<std::mutex> lk(gpuPassMutex_);
+        gpuPassWin_.sampleCount++;
+        if (overflowed) gpuPassWin_.overflowFrames++;
+        gpuPassWin_.totalGpuMs += totalGpuMs;
+        for (size_t i = 0; i < (size_t)GpuPassStage::Count; ++i) {
+            gpuPassWin_.stageMs[i] += stageMs[i];
+        }
+    }
 
     void CommitResidencyIfDirtyLocked() {
 #if BEETLE_HAVE_MTL4_SDK
@@ -1823,6 +2050,21 @@ private:
     std::atomic<uint32_t> loggedCommitErrors_{0};
     std::atomic<bool> needResidencyRefresh_{false};
 
+    struct GpuPassSpan {
+        uint8_t stage = 0;
+        uint16_t startIdx = 0;
+        uint16_t endIdx = 0;
+    };
+
+    struct GpuPassCommitSnapshot {
+        uint32_t slotIndex = 0;
+        uint32_t tsUsed = 0;
+        uint32_t spanCount = 0;
+        bool overflowed = false;
+        GpuPassSpan spans[kMaxGpuSpansPerSlot];
+        double syncStageMs[(size_t)GpuPassStage::Count];
+    };
+
     // Active frame recording state (emulation thread only)
     uint32_t activeSlot_ = 0;
     bool frameCmdOpen_ = false;
@@ -1833,6 +2075,35 @@ private:
     id<CAMetalDrawable> pendingDrawables_[kMaxPendingDrawables] = {};
     double pendingDrawableTimes_[kMaxPendingDrawables] = {};
     uint32_t pendingDrawableCount_ = 0;
+
+    // Metal 4 GPU timestamp heap & per-subpass window accumulators
+    id tsHeap_ = nil;
+    uint64_t timestampFreq_ = 0;
+    uint32_t slotTsCursor_[kRuntimeInFlight] = {};
+    uint32_t slotSpanCount_[kRuntimeInFlight] = {};
+    bool slotSpanOverflow_[kRuntimeInFlight] = {};
+    GpuPassSpan slotSpans_[kRuntimeInFlight][kMaxGpuSpansPerSlot] = {};
+    double slotSyncStageMs_[kRuntimeInFlight][(size_t)GpuPassStage::Count] = {};
+    bool activeGpuSpanOpen_ = false;
+    uint8_t activeGpuSpanStage_ = 0;
+    std::mutex gpuPassMutex_;
+    GpuPassWindowSnapshot gpuPassWin_{};
+};
+
+class ScopedGpuPass {
+public:
+    ScopedGpuPass(MetalRuntime* rt, GpuPassStage stage)
+        : rt_(rt), token_(rt ? rt->BeginGpuPass(stage) : -1) {}
+    ~ScopedGpuPass() {
+        if (rt_ && token_ >= 0) {
+            rt_->EndGpuPass(token_);
+        }
+    }
+    ScopedGpuPass(const ScopedGpuPass&) = delete;
+    ScopedGpuPass& operator=(const ScopedGpuPass&) = delete;
+private:
+    MetalRuntime* rt_ = nullptr;
+    int token_ = -1;
 };
 
 } // namespace BeetleMetal

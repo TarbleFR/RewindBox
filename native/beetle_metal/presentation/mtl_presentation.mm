@@ -24,12 +24,17 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <time.h>
 
 #include "psx_shader_common.h"
 #include "third_party/smaa/AreaTex.h"
 #include "third_party/smaa/SearchTex.h"
 
 namespace BeetleMetal {
+
+static inline uint64_t PresNowUptimeNs() {
+    return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+}
 
 static id<MTLTexture> CreateTargetTex(MetalRuntime* rt, id<MTLDevice> dev, uint32_t w, uint32_t h,
                                       MTLPixelFormat fmt, MTLTextureUsage usage,
@@ -754,6 +759,7 @@ void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> curTex,
         return;
     }
 
+    ScopedGpuPass gpFi(rt_, GpuPassStage::FrameInterp);
     if (!fiDepthCleared_) {
         rt_->EncodeClearTexture(fiDepthTex_, MTLClearColorMake(1.0, 0.0, 0.0, 0.0), false);
         fiDepthCleared_ = true;
@@ -812,6 +818,30 @@ void MetalPresenter::Present(const PresentFrameInput& input,
     outStats = PresentStats{};
     if (!rt_) return;
 
+    const uint64_t presStartNs = PresNowUptimeNs();
+    uint64_t nextDrawTotalNs = 0;
+    uint32_t nextDrawCount = 0;
+    struct ScopedPresentCpuTimer {
+        uint64_t t0;
+        uint64_t& nextDrawNs;
+        uint32_t& nextDrawCnt;
+        PresentStats& stats;
+        ~ScopedPresentCpuTimer() {
+            const uint64_t tot = PresNowUptimeNs() - t0;
+            const uint64_t enc = (tot > nextDrawNs) ? (tot - nextDrawNs) : 0ull;
+            stats.nextDrawableMs = double(nextDrawNs) * 1e-6;
+            stats.presentEncodeMs = double(enc) * 1e-6;
+            stats.nextDrawableCount = nextDrawCnt;
+        }
+    } presCpuTimer{ presStartNs, nextDrawTotalNs, nextDrawCount, outStats };
+    auto acquireDrawable = [&](CAMetalLayer* layer) -> id<CAMetalDrawable> {
+        const uint64_t nd0 = PresNowUptimeNs();
+        id<CAMetalDrawable> d = [layer nextDrawable];
+        nextDrawTotalNs += (PresNowUptimeNs() - nd0);
+        nextDrawCount++;
+        return d;
+    };
+
     CAMetalLayer* mainL = nil;
     CAMetalLayer* extL = nil;
     uint32_t sw = 1, sh = 1;
@@ -859,9 +889,12 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         std::strncpy(outStats.fiStatus, "off", sizeof(outStats.fiStatus) - 1);
         auto clearLayer = [&](CAMetalLayer* layer, bool countPrimary) {
             if (!layer) return;
-            id<CAMetalDrawable> drawable = [layer nextDrawable];
+            id<CAMetalDrawable> drawable = acquireDrawable(layer);
             if (!drawable || !drawable.texture) return;
-            rt_->EncodeClearTexture(drawable.texture, MTLClearColorMake(0.0, 0.0, 0.0, 1.0), true);
+            {
+                ScopedGpuPass gp(rt_, GpuPassStage::Present);
+                rt_->EncodeClearTexture(drawable.texture, MTLClearColorMake(0.0, 0.0, 0.0, 1.0), true);
+            }
             rt_->QueuePendingDrawable(drawable);
             if (countPrimary) outStats.presentedCount++;
         };
@@ -1073,12 +1106,15 @@ void MetalPresenter::Present(const PresentFrameInput& input,
                     resolveFlagsY |= (1u << 7);
                 }
                 ru.flags = { 0u, resolveFlagsY, input.frameIndex, cfg_.hdr_enabled ? 1u : 0u };
-                rt_->EncodeFullscreenPass(
-                    resPso, resDst,
-                    fullActiveSubRect ? MTLLoadActionDontCare : MTLLoadActionClear,
-                    MTLClearColorMake(0.0, 0.0, 0.0, 1.0),
-                    cur, nil, nil, &ru, sizeof(ru), true,
-                    MTLPrimitiveTypeTriangleStrip, 4u, false);
+                {
+                    ScopedGpuPass gp(rt_, GpuPassStage::PreResolve);
+                    rt_->EncodeFullscreenPass(
+                        resPso, resDst,
+                        fullActiveSubRect ? MTLLoadActionDontCare : MTLLoadActionClear,
+                        MTLClearColorMake(0.0, 0.0, 0.0, 1.0),
+                        cur, nil, nil, &ru, sizeof(ru), true,
+                        MTLPrimitiveTypeTriangleStrip, 4u, false);
+                }
                 cur = resDst;
                 u.src_size = { float(workW), float(workH),
                                1.0f / std::max(float(workW), 1.0f),
@@ -1092,7 +1128,12 @@ void MetalPresenter::Present(const PresentFrameInput& input,
             EnsureMetalFXSpatial(input.srcWidth, input.srcHeight, workW, workH, workFmt);
             if (metalfxSpatial_) {
                 id<MTLTexture> dst = nextDst();
-                if (rt_->EncodeMetalFXSpatial(metalfxSpatial_, cur, dst)) {
+                bool encodedMfx = false;
+                if (dst) {
+                    ScopedGpuPass gp(rt_, GpuPassStage::MetalFx);
+                    encodedMfx = rt_->EncodeMetalFXSpatial(metalfxSpatial_, cur, dst);
+                }
+                if (encodedMfx) {
                     cur = dst;
                     outStats.metalfxSpatialActive = true;
                     u.src_size = u.dst_size;
@@ -1101,15 +1142,20 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         } else if (wantFsr1) {
             id<MTLRenderPipelineState> easuPso = BuildPostPSO(@"psx_quad_vert", @"psx_fsr1_easu_frag", workFmt);
             id<MTLTexture> easuDst = nextDst();
-            EncodeFullscreenPass(rt_, easuPso, easuDst, cur, nil, nil, u);
-            cur = easuDst;
-            u.src_size = u.dst_size;
+            if (easuPso && easuDst) {
+                ScopedGpuPass gp(rt_, GpuPassStage::MetalFx);
+                EncodeFullscreenPass(rt_, easuPso, easuDst, cur, nil, nil, u);
+                cur = easuDst;
+                u.src_size = u.dst_size;
 
-            if (cfg_.sharpness > 0.01f) {
-                id<MTLRenderPipelineState> rcasPso = BuildPostPSO(@"psx_quad_vert", @"psx_rcas_cas_frag", workFmt);
-                id<MTLTexture> rcasDst = nextDst();
-                EncodeFullscreenPass(rt_, rcasPso, rcasDst, cur, nil, nil, u);
-                cur = rcasDst;
+                if (cfg_.sharpness > 0.01f) {
+                    id<MTLRenderPipelineState> rcasPso = BuildPostPSO(@"psx_quad_vert", @"psx_rcas_cas_frag", workFmt);
+                    id<MTLTexture> rcasDst = nextDst();
+                    if (rcasPso && rcasDst) {
+                        EncodeFullscreenPass(rt_, rcasPso, rcasDst, cur, nil, nil, u);
+                        cur = rcasDst;
+                    }
+                }
             }
         }
 
@@ -1121,7 +1167,10 @@ void MetalPresenter::Present(const PresentFrameInput& input,
             if (cfg_.post_filter == NEO_PS1_POST_CRT)     frag = @"psx_crt_frag";
             id<MTLRenderPipelineState> pso = BuildPostPSO(@"psx_quad_vert", frag, workFmt);
             id<MTLTexture> dst = nextDst();
-            EncodeFullscreenPass(rt_, pso, dst, cur, nil, nil, u);
+            if (pso && dst) {
+                ScopedGpuPass gp(rt_, GpuPassStage::Post);
+                EncodeFullscreenPass(rt_, pso, dst, cur, nil, nil, u);
+            }
             cur = dst;
         }
 
@@ -1130,14 +1179,23 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         if (wantSmaa && smaaEdgeTex_ && smaaWeightTex_ && smaaAreaTex_ && smaaSearchTex_) {
             id<MTLRenderPipelineState> edgePso   = BuildPostPSO(@"psx_quad_vert", @"psx_smaa_edge_frag", MTLPixelFormatRG8Unorm);
             id<MTLRenderPipelineState> weightPso = BuildPostPSO(@"psx_quad_vert", @"psx_smaa_weight_frag", MTLPixelFormatRGBA8Unorm);
-            EncodeFullscreenPass(rt_, edgePso, smaaEdgeTex_, cur, nil, nil, u);
-            EncodeFullscreenPass(rt_, weightPso, smaaWeightTex_, smaaEdgeTex_, smaaAreaTex_, smaaSearchTex_, u);
+            if (edgePso) {
+                ScopedGpuPass gp(rt_, GpuPassStage::SmaaEdge);
+                EncodeFullscreenPass(rt_, edgePso, smaaEdgeTex_, cur, nil, nil, u);
+            }
+            if (weightPso) {
+                ScopedGpuPass gp(rt_, GpuPassStage::SmaaWeight);
+                EncodeFullscreenPass(rt_, weightPso, smaaWeightTex_, smaaEdgeTex_, smaaAreaTex_, smaaSearchTex_, u);
+            }
             if (fuseSmaaIntoPresent) {
                 smaaFusedInPresent = true;
             } else {
                 id<MTLRenderPipelineState> blendPso = BuildPostPSO(@"psx_quad_vert", @"psx_smaa_blend_frag", workFmt);
                 id<MTLTexture> smaaDst = nextDst();
-                EncodeFullscreenPass(rt_, blendPso, smaaDst, cur, smaaWeightTex_, nil, u);
+                if (blendPso && smaaDst) {
+                    ScopedGpuPass gp(rt_, GpuPassStage::SmaaBlend);
+                    EncodeFullscreenPass(rt_, blendPso, smaaDst, cur, smaaWeightTex_, nil, u);
+                }
                 cur = smaaDst;
             }
         }
@@ -1155,16 +1213,19 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         if (wantBloom && bloomA_ && bloomB_) {
             id<MTLRenderPipelineState> extPso  = BuildPostPSO(@"psx_quad_vert", @"psx_bloom_extract_frag", workFmt);
             id<MTLRenderPipelineState> blurPso = BuildPostPSO(@"psx_quad_vert", @"psx_bloom_blur_frag", workFmt);
-            EncodeFullscreenPass(rt_, extPso, bloomA_, cur, nil, nil, u);
+            if (extPso && blurPso) {
+                ScopedGpuPass gp(rt_, GpuPassStage::Bloom);
+                EncodeFullscreenPass(rt_, extPso, bloomA_, cur, nil, nil, u);
 
-            PSXPostUniforms bu = u;
-            bu.src_size = { float(bloomA_.width), float(bloomA_.height),
-                            1.0f / float(bloomA_.width), 1.0f / float(bloomA_.height) };
-            bu.flags.x = 0u; // Horizontal blur
-            EncodeFullscreenPass(rt_, blurPso, bloomB_, bloomA_, nil, nil, bu);
-            bu.flags.x = 1u; // Vertical blur
-            EncodeFullscreenPass(rt_, blurPso, bloomA_, bloomB_, nil, nil, bu);
-            bloomSrc = bloomA_;
+                PSXPostUniforms bu = u;
+                bu.src_size = { float(bloomA_.width), float(bloomA_.height),
+                                1.0f / float(bloomA_.width), 1.0f / float(bloomA_.height) };
+                bu.flags.x = 0u; // Horizontal blur
+                EncodeFullscreenPass(rt_, blurPso, bloomB_, bloomA_, nil, nil, bu);
+                bu.flags.x = 1u; // Vertical blur
+                EncodeFullscreenPass(rt_, blurPso, bloomA_, bloomB_, nil, nil, bu);
+                bloomSrc = bloomA_;
+            }
         }
 
         // Pass F: Opt-in iOS 26 MetalFX Frame Interpolation (optical flow + half-res synthesis)
@@ -1209,7 +1270,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         if (!layer) return;
         const bool wantDualFi = countPrimary && outStats.emittedInterpolatedFrame &&
                                 fiMidTex_ != nil && fiSceneCutBuf_ != nil && fiHalfDtSec > 0.0;
-        id<CAMetalDrawable> drawable = [layer nextDrawable];
+        id<CAMetalDrawable> drawable = acquireDrawable(layer);
         if (!drawable || !drawable.texture) {
             if (wantDualFi) {
                 outStats.emittedInterpolatedFrame = false;
@@ -1225,7 +1286,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
                 outStats.emittedInterpolatedFrame = false;
                 std::strncpy(outStats.fiStatus, "bypass:mid_pso_missing", sizeof(outStats.fiStatus) - 1);
             } else {
-                nativeDrawable = [layer nextDrawable];
+                nativeDrawable = acquireDrawable(layer);
                 if (!nativeDrawable || !nativeDrawable.texture) {
                     // Only 1 drawable free right now: present native frame immediately without stalling
                     outStats.emittedInterpolatedFrame = false;
@@ -1305,30 +1366,36 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         const MTLLoadAction loadAct = fullDrawableVp ? MTLLoadActionDontCare : MTLLoadActionClear;
 
         if (wantDualFi && fiMidPso && nativeDrawable && nativeDrawable.texture) {
-            // Drawable 1: synthesized midpoint frame (immediate; GPU scene-cut auto-selects native cur)
-            rt_->EncodeFullscreenPass(fiMidPso, drawable.texture,
-                                      loadAct, MTLClearColorMake(0.0, 0.0, 0.0, 1.0),
-                                      fiMidTex_, cur, wantBloom ? bloomSrc : cur,
-                                      &pu, sizeof(pu), true,
-                                      MTLPrimitiveTypeTriangleStrip, 4u, true,
-                                      fiSceneCutBuf_);
-            rt_->QueuePendingDrawable(drawable, 0.0);
+            {
+                ScopedGpuPass gp(rt_, GpuPassStage::Present);
+                // Drawable 1: synthesized midpoint frame (immediate; GPU scene-cut auto-selects native cur)
+                rt_->EncodeFullscreenPass(fiMidPso, drawable.texture,
+                                          loadAct, MTLClearColorMake(0.0, 0.0, 0.0, 1.0),
+                                          fiMidTex_, cur, wantBloom ? bloomSrc : cur,
+                                          &pu, sizeof(pu), true,
+                                          MTLPrimitiveTypeTriangleStrip, 4u, true,
+                                          fiSceneCutBuf_);
+                rt_->QueuePendingDrawable(drawable, 0.0);
 
-            // Drawable 2: crisp native frame timed at +halfDt (e.g. +10 ms PAL / +8.3 ms NTSC)
-            rt_->EncodeFullscreenPass(presentPso, nativeDrawable.texture,
-                                      loadAct, MTLClearColorMake(0.0, 0.0, 0.0, 1.0),
-                                      cur, auxTex, nil, &pu, sizeof(pu), true,
-                                      MTLPrimitiveTypeTriangleStrip, 4u, true);
-            rt_->QueuePendingDrawable(nativeDrawable, CACurrentMediaTime() + fiHalfDtSec);
+                // Drawable 2: crisp native frame timed at +halfDt (e.g. +10 ms PAL / +8.3 ms NTSC)
+                rt_->EncodeFullscreenPass(presentPso, nativeDrawable.texture,
+                                          loadAct, MTLClearColorMake(0.0, 0.0, 0.0, 1.0),
+                                          cur, auxTex, nil, &pu, sizeof(pu), true,
+                                          MTLPrimitiveTypeTriangleStrip, 4u, true);
+                rt_->QueuePendingDrawable(nativeDrawable, CACurrentMediaTime() + fiHalfDtSec);
+            }
             if (countPrimary) outStats.presentedCount++;
             return;
         }
 
-        rt_->EncodeFullscreenPass(presentPso, drawable.texture,
-                                  loadAct,
-                                  MTLClearColorMake(0.0, 0.0, 0.0, 1.0),
-                                  cur, auxTex, nil, &pu, sizeof(pu), true,
-                                  MTLPrimitiveTypeTriangleStrip, 4u, true);
+        {
+            ScopedGpuPass gp(rt_, GpuPassStage::Present);
+            rt_->EncodeFullscreenPass(presentPso, drawable.texture,
+                                      loadAct,
+                                      MTLClearColorMake(0.0, 0.0, 0.0, 1.0),
+                                      cur, auxTex, nil, &pu, sizeof(pu), true,
+                                      MTLPrimitiveTypeTriangleStrip, 4u, true);
+        }
         rt_->QueuePendingDrawable(drawable, 0.0);
         if (countPrimary) outStats.presentedCount++;
     };

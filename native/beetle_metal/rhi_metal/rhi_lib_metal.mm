@@ -609,6 +609,7 @@ struct MetalRHIState {
     bool lastVis24bpp = false, lastVisPal = false, lastVis480i = false, lastVisBobDeint = false;
     uint64_t frameCounter = 0;
     uint32_t frameDrawCalls = 0;
+    uint32_t frameVertices = 0;
     uint32_t frameRenderPasses = 0;
     uint32_t frameVramUploads = 0;
     uint32_t frameVramCopies = 0;
@@ -661,6 +662,16 @@ struct MetalRHIState {
     uint64_t winTexClassNs = 0;
     uint64_t winEncodeNs = 0;
     uint64_t winSyncWaitNs = 0;
+    uint64_t winNextDrawNs = 0;
+    double winNextDrawMaxMs = 0.0;
+    uint32_t winNextDrawCount = 0;
+    uint64_t winPresEncNs = 0;
+    uint64_t winCommitNs = 0;
+    uint64_t winFinOtherNs = 0;
+    uint64_t winFinTotalNs = 0;
+    uint64_t winVerticesSum = 0;
+    uint32_t winDirectPresentFrames = 0;
+    uint32_t winScanoutComposeFrames = 0;
 };
 
 static MetalRHIState gMtl;
@@ -1567,6 +1578,7 @@ static void FlushPendingVramBlitsToCmd() {
         items.push_back(ci);
     }
     if (!items.empty()) {
+        BeetleMetal::ScopedGpuPass gp(&gMtl.rt, BeetleMetal::GpuPassStage::Vram);
         gMtl.rt.EncodeCopyBuffersToTexture(items.data(), items.size(), gMtl.vram16Tex);
     }
     gMtl.pendingVramBlits.clear();
@@ -1645,10 +1657,13 @@ static bool StageMaskedUploadAsyncToVram16(uint16_t x, uint16_t y, uint16_t w, u
     cp.dst_rect = { x, y, w, h };
     cp.flags = { (1u << 6) | (set_mask ? (1u << 7) : 0u), 0u, 0u, 0u };
     // Metal 4 fuses Buffer->ScratchTex copy + intra-encoder barrier + vramCopy compute into ONE encoder!
-    gMtl.rt.EncodeFusedBufferCopyAndCompute(
-        copies, size_t(nSub), gMtl.vramCopyScratchTex,
-        gMtl.vramCopyPso, gMtl.vramCopyScratchTex, gMtl.vram16Tex,
-        &cp, sizeof(cp), w, h);
+    {
+        BeetleMetal::ScopedGpuPass gp(&gMtl.rt, BeetleMetal::GpuPassStage::Vram);
+        gMtl.rt.EncodeFusedBufferCopyAndCompute(
+            copies, size_t(nSub), gMtl.vramCopyScratchTex,
+            gMtl.vramCopyPso, gMtl.vramCopyScratchTex, gMtl.vram16Tex,
+            &cp, sizeof(cp), w, h);
+    }
     return true;
 }
 
@@ -2000,6 +2015,7 @@ static bool AllocateSurfaceTextures(MetalVramSurface& s, bool preserveOnFormatCh
 
     if (hadPixels && gMtl.initialized) {
         const float full[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+        BeetleMetal::ScopedGpuPass gp(&gMtl.rt, BeetleMetal::GpuPassStage::Vram);
         EncodeCrossFormatBlit(oldTex, full, s.colorTex, full, true);
         s.pendingClear = false;
     } else {
@@ -2158,6 +2174,7 @@ static int AcquireSurfaceForRect(uint32_t x0, uint32_t y0, uint32_t w, uint32_t 
                 const uint32_t cw = std::min(oldTexW, s.texW - std::min(s.texW, dstOx));
                 const uint32_t ch = std::min(oldTexH, s.texH - std::min(s.texH, dstOy));
                 if (cw > 0 && ch > 0) {
+                    BeetleMetal::ScopedGpuPass gp(&gMtl.rt, BeetleMetal::GpuPassStage::Vram);
                     gMtl.rt.EncodeClearTexture(s.colorTex, MTLClearColorMake(0, 0, 0, 0), false);
                     BeetleMetal::TexToTexCopyItem ci{};
                     ci.dstX = dstOx;
@@ -2174,6 +2191,7 @@ static int AcquireSurfaceForRect(uint32_t x0, uint32_t y0, uint32_t w, uint32_t 
                     float(oldW) / float(s.vramW),
                     float(oldH) / float(s.vramH),
                 };
+                BeetleMetal::ScopedGpuPass gp(&gMtl.rt, BeetleMetal::GpuPassStage::Vram);
                 EncodeCrossFormatBlit(oldTex, full, s.colorTex, vp, true);
             }
             s.pendingClear = false;
@@ -2597,6 +2615,7 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
         return;
     }
 
+    const int rasterTsToken = gMtl.rt.BeginGpuPass(BeetleMetal::GpuPassStage::Raster);
     id<MTLBuffer> vbuf = gMtl.vertexRing[gMtl.ringIndex];
     const bool useM4 = gMtl.rt.IsMetal4Active();
     int activeSurface = -1;
@@ -2892,9 +2911,11 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
             [enc3 drawPrimitives:pt vertexStart:b.firstVertex vertexCount:b.vertexCount];
         }
         gMtl.frameDrawCalls++;
+        gMtl.frameVertices += b.vertexCount;
     }
 
     closeEncoder();
+    gMtl.rt.EndGpuPass(rasterTsToken);
     ReleaseBatchResources();
     gMtl.winEncodeNs += (NowUptimeNs() - encT0);
 }
@@ -2963,8 +2984,11 @@ static void ResolveDirtyBlocksOfSurface(int surfIdx, const BlockMask& reqMask) {
 
     auto flushBatch = [&]() {
         if (nItems == 0u) return;
-        gMtl.rt.EncodeComputeDispatchBatch(
-            gMtl.resolveToVram16Pso, s.colorTex, gMtl.vram16Tex, nil, items, nItems);
+        {
+            BeetleMetal::ScopedGpuPass gp(&gMtl.rt, BeetleMetal::GpuPassStage::Vram);
+            gMtl.rt.EncodeComputeDispatchBatch(
+                gMtl.resolveToVram16Pso, s.colorTex, gMtl.vram16Tex, nil, items, nItems);
+        }
         nItems = 0u;
     };
 
@@ -3979,17 +4003,26 @@ static void UpdateMetricsAndLog(const BeetleMetal::PresentStats& pStats,
             const auto& sbOvcp = gMtl.syncBuckets[(size_t)MetalSyncReason::OverlapCopy];
             const auto& sbSrg  = gMtl.syncBuckets[(size_t)MetalSyncReason::StagingRingFull];
             const auto& sbVrg  = gMtl.syncBuckets[(size_t)MetalSyncReason::VertexRingFull];
+            const double cpuAvgMs    = gMtl.winCpuMsSum * invFrames;
+            const double lrAvgMs     = gMtl.winLightrecMsSum * invFrames;
+            const double interpAvgMs = gMtl.winInterpMsSum * invFrames;
+            const double cdAvgMs     = gMtl.winCdReadMsSum * invFrames;
+            const double finTotAvgMs = (double(gMtl.winFinTotalNs) * 1e-6) * invFrames;
+            const double nextDrwMs   = (double(gMtl.winNextDrawNs) * 1e-6) * invFrames;
+            const double presEncMs   = (double(gMtl.winPresEncNs) * 1e-6) * invFrames;
+            const double commitAvgMs = (double(gMtl.winCommitNs) * 1e-6) * invFrames;
+            const double finOthAvgMs = (double(gMtl.winFinOtherNs) * 1e-6) * invFrames;
+            const double emuRemMs    = std::max(0.0, cpuAvgMs - finTotAvgMs - lrAvgMs - interpAvgMs - cdAvgMs);
             std::fprintf(gMtl.logFile,
                 "%s [session=%s] [rb-phases] frames=%u cpu_avg=%.2f lightrec=%.2f interp=%.2f fb=%u "
                 "cd=%.2f(%u) rhi=%.2f texcls=%.2f enc=%.2f wait=%.2f "
                 "sync=%u(%.2fms,max=%.2f,p50=%.2f,p95=%.2f,p99=%.2f) "
-                "by_reason=[rb=%u/%.2f slot=%u/%.2f mup=%u/%.2f ovcp=%u/%.2f sring=%u/%.2f vring=%u/%.2f]\n",
+                "by_reason=[rb=%u/%.2f slot=%u/%.2f mup=%u/%.2f ovcp=%u/%.2f sring=%u/%.2f vring=%u/%.2f] "
+                "fin_tot=%.2f nextdraw=%.2f(n=%u,max=%.2f) pres_enc=%.2f commit=%.2f fin=%.2f emu_rem=%.2f\n",
                 isoBuf, gMtl.sessionId.c_str(), coreFrames,
-                gMtl.winCpuMsSum * invFrames,
-                gMtl.winLightrecMsSum * invFrames,
-                gMtl.winInterpMsSum * invFrames,
+                cpuAvgMs, lrAvgMs, interpAvgMs,
                 gMtl.winInterpFallbacks,
-                gMtl.winCdReadMsSum * invFrames, gMtl.winCdSectors,
+                cdAvgMs, gMtl.winCdSectors,
                 (double(gMtl.winRhiCmdNs) * 1e-6) * invFrames,
                 (double(gMtl.winTexClassNs) * 1e-6) * invFrames,
                 (double(gMtl.winEncodeNs) * 1e-6) * invFrames,
@@ -4000,8 +4033,77 @@ static void UpdateMetricsAndLog(const BeetleMetal::PresentStats& pStats,
                 sbMup.count, sbMup.totalMs,
                 sbOvcp.count, sbOvcp.totalMs,
                 sbSrg.count, sbSrg.totalMs,
-                sbVrg.count, sbVrg.totalMs);
+                sbVrg.count, sbVrg.totalMs,
+                finTotAvgMs, nextDrwMs, gMtl.winNextDrawCount, gMtl.winNextDrawMaxMs,
+                presEncMs, commitAvgMs, finOthAvgMs, emuRemMs);
+
+            const BeetleMetal::GpuPassWindowSnapshot gp = gMtl.rt.TakeGpuPassWindow();
+            const double invGp = (gp.sampleCount > 0u) ? (1.0 / double(gp.sampleCount)) : 0.0;
+            auto texFilterName = [](uint32_t v) -> const char* {
+                switch (v) {
+                    case NEO_PS1_TEXFILTER_NEAREST:  return "nearest";
+                    case NEO_PS1_TEXFILTER_BILINEAR: return "bilinear";
+                    case NEO_PS1_TEXFILTER_3POINT:   return "3point";
+                    case NEO_PS1_TEXFILTER_SABR:     return "sabr";
+                    case NEO_PS1_TEXFILTER_XBR:      return "xbr";
+                    case NEO_PS1_TEXFILTER_XBRZ:     return "xbrz";
+                    case NEO_PS1_TEXFILTER_JINC2:    return "jinc2";
+                    default:                         return "other";
+                }
+            };
+            auto postFilterName = [](uint32_t v) -> const char* {
+                switch (v) {
+                    case NEO_PS1_POST_NONE:    return "none";
+                    case NEO_PS1_POST_FSR1:    return "fsr1";
+                    case NEO_PS1_POST_CAS:     return "cas";
+                    case NEO_PS1_POST_FXAA:    return "fxaa";
+                    case NEO_PS1_POST_ANIME4K: return "anime4k";
+                    case NEO_PS1_POST_CRT:     return "crt";
+                    default:                   return "other";
+                }
+            };
+            auto smaaName = [](uint32_t v) -> const char* {
+                switch (v) {
+                    case NEO_PS1_SMAA_OFF:    return "off";
+                    case NEO_PS1_SMAA_LOW:    return "low";
+                    case NEO_PS1_SMAA_MEDIUM: return "med";
+                    case NEO_PS1_SMAA_HIGH:   return "high";
+                    case NEO_PS1_SMAA_ULTRA:  return "ultra";
+                    default:                  return "other";
+                }
+            };
+            const uint32_t avgVerts = uint32_t(double(gMtl.winVerticesSum) * invFrames + 0.5);
+            std::fprintf(gMtl.logFile,
+                "%s [session=%s] [rb-gpu-passes] cfg=texf:%s,post:%s,smaa:%s,mfx_cfg:%u,hdr:%u,adapt:%u,depth:%u "
+                "direct=%u/%u scan=%u verts=%u ts=%u samples=%u ovf=%u "
+                "gpu_tot=%.2f vram=%.2f raster=%.2f scanout=%.2f pre=%.2f mfx=%.2f post=%.2f "
+                "smaa_e=%.2f smaa_w=%.2f smaa_b=%.2f bloom=%.2f fi=%.2f pres=%.2f\n",
+                isoBuf, gMtl.sessionId.c_str(),
+                texFilterName(gMtl.cfg.texture_filter),
+                postFilterName(gMtl.cfg.post_filter),
+                smaaName(gMtl.cfg.smaa_preset),
+                gMtl.cfg.metalfx_spatial ? 1u : 0u,
+                gMtl.cfg.hdr_enabled ? 1u : 0u,
+                gMtl.cfg.adaptive_smoothing ? 1u : 0u,
+                gMtl.cfg.pgxp_depth_buffer ? 1u : 0u,
+                gMtl.winDirectPresentFrames, coreFrames, gMtl.winScanoutComposeFrames, avgVerts,
+                gp.timestampAvailable ? 1u : 0u, gp.sampleCount, gp.overflowFrames,
+                gp.totalGpuMs * invGp,
+                gp.stageMs[(size_t)BeetleMetal::GpuPassStage::Vram] * invGp,
+                gp.stageMs[(size_t)BeetleMetal::GpuPassStage::Raster] * invGp,
+                gp.stageMs[(size_t)BeetleMetal::GpuPassStage::Scanout] * invGp,
+                gp.stageMs[(size_t)BeetleMetal::GpuPassStage::PreResolve] * invGp,
+                gp.stageMs[(size_t)BeetleMetal::GpuPassStage::MetalFx] * invGp,
+                gp.stageMs[(size_t)BeetleMetal::GpuPassStage::Post] * invGp,
+                gp.stageMs[(size_t)BeetleMetal::GpuPassStage::SmaaEdge] * invGp,
+                gp.stageMs[(size_t)BeetleMetal::GpuPassStage::SmaaWeight] * invGp,
+                gp.stageMs[(size_t)BeetleMetal::GpuPassStage::SmaaBlend] * invGp,
+                gp.stageMs[(size_t)BeetleMetal::GpuPassStage::Bloom] * invGp,
+                gp.stageMs[(size_t)BeetleMetal::GpuPassStage::FrameInterp] * invGp,
+                gp.stageMs[(size_t)BeetleMetal::GpuPassStage::Present] * invGp);
             std::fflush(gMtl.logFile);
+        } else {
+            gMtl.rt.ResetGpuPassWindow();
         }
 
         gMtl.winStartMs = (uint64_t)now;
@@ -4020,6 +4122,16 @@ static void UpdateMetricsAndLog(const BeetleMetal::PresentStats& pStats,
         gMtl.winTexClassNs = 0;
         gMtl.winEncodeNs = 0;
         gMtl.winSyncWaitNs = 0;
+        gMtl.winNextDrawNs = 0;
+        gMtl.winNextDrawMaxMs = 0.0;
+        gMtl.winNextDrawCount = 0;
+        gMtl.winPresEncNs = 0;
+        gMtl.winCommitNs = 0;
+        gMtl.winFinOtherNs = 0;
+        gMtl.winFinTotalNs = 0;
+        gMtl.winVerticesSum = 0;
+        gMtl.winDirectPresentFrames = 0;
+        gMtl.winScanoutComposeFrames = 0;
         for (size_t i = 0; i < (size_t)MetalSyncReason::Count; ++i) {
             gMtl.syncBuckets[i].Reset();
         }
@@ -4227,6 +4339,17 @@ bool rhi_metal_open(bool is_pal) {
         gMtl.lastGpuWaitMs = 0.0;
         gMtl.lastGpuMs.store(0.0, std::memory_order_relaxed);
         gMtl.latestMetrics = NeoBeetleMetalMetrics{};
+        gMtl.winNextDrawNs = 0;
+        gMtl.winNextDrawMaxMs = 0.0;
+        gMtl.winNextDrawCount = 0;
+        gMtl.winPresEncNs = 0;
+        gMtl.winCommitNs = 0;
+        gMtl.winFinOtherNs = 0;
+        gMtl.winFinTotalNs = 0;
+        gMtl.winVerticesSum = 0;
+        gMtl.winDirectPresentFrames = 0;
+        gMtl.winScanoutComposeFrames = 0;
+        gMtl.rt.ResetGpuPassWindow();
     }
     std::memset(gMtl.clutRowValid, 0, sizeof(gMtl.clutRowValid));
     ResetBatchVramReadBounds();
@@ -4340,6 +4463,17 @@ void rhi_metal_close(void) {
     gMtl.winTexClassNs = 0;
     gMtl.winEncodeNs = 0;
     gMtl.winSyncWaitNs = 0;
+    gMtl.winNextDrawNs = 0;
+    gMtl.winNextDrawMaxMs = 0.0;
+    gMtl.winNextDrawCount = 0;
+    gMtl.winPresEncNs = 0;
+    gMtl.winCommitNs = 0;
+    gMtl.winFinOtherNs = 0;
+    gMtl.winFinTotalNs = 0;
+    gMtl.winVerticesSum = 0;
+    gMtl.winDirectPresentFrames = 0;
+    gMtl.winScanoutComposeFrames = 0;
+    gMtl.rt.ResetGpuPassWindow();
     for (size_t i = 0; i < (size_t)MetalSyncReason::Count; ++i) {
         gMtl.syncBuckets[i].Reset();
     }
@@ -4416,6 +4550,7 @@ void rhi_metal_prepare_frame(void) {
 
     gMtl.frameMutated = false;
     gMtl.frameDrawCalls = 0;
+    gMtl.frameVertices = 0;
     gMtl.frameRenderPasses = 0;
     gMtl.frameVramUploads = 0;
     gMtl.frameVramCopies = 0;
@@ -4923,42 +5058,48 @@ void rhi_metal_copy_rect(uint16_t src_x, uint16_t src_y, uint16_t dst_x, uint16_
                 const uint32_t ch = std::min(uint32_t(h * sy), std::min(ss.texH - oy, ds.texH - ty));
                 if (cw > 0 && ch > 0) {
                     EncodeBatchesToCommandBuffer(false);
-                    if (ss.pendingClear) {
-                        gMtl.rt.EncodeClearTexture(ss.colorTex, ss.clearColor, false);
-                        ss.pendingClear = false;
+                    {
+                        BeetleMetal::ScopedGpuPass gp(&gMtl.rt, BeetleMetal::GpuPassStage::Vram);
+                        if (ss.pendingClear) {
+                            gMtl.rt.EncodeClearTexture(ss.colorTex, ss.clearColor, false);
+                            ss.pendingClear = false;
+                        }
+                        if (ds.pendingClear) {
+                            gMtl.rt.EncodeClearTexture(ds.colorTex, ds.clearColor, false);
+                            ds.pendingClear = false;
+                        }
+                        BeetleMetal::TexToTexCopyItem ci{};
+                        ci.srcX = ox; ci.srcY = oy;
+                        ci.dstX = tx; ci.dstY = ty;
+                        ci.w = cw; ci.h = ch;
+                        gMtl.rt.EncodeCopyTextureToTexture(ss.colorTex, ds.colorTex, &ci, 1u);
                     }
-                    if (ds.pendingClear) {
-                        gMtl.rt.EncodeClearTexture(ds.colorTex, ds.clearColor, false);
-                        ds.pendingClear = false;
-                    }
-                    BeetleMetal::TexToTexCopyItem ci{};
-                    ci.srcX = ox; ci.srcY = oy;
-                    ci.dstX = tx; ci.dstY = ty;
-                    ci.w = cw; ci.h = ch;
-                    gMtl.rt.EncodeCopyTextureToTexture(ss.colorTex, ds.colorTex, &ci, 1u);
                     didHiResBlit = true;
                     dIdxUsed = dIdx;
                 }
             } else if (sIdx != dIdx) {
                 // Cross-format (e.g. A1BGR5Unorm <-> RGBA8Unorm) GPU blit without CPU stall!
                 EncodeBatchesToCommandBuffer(false);
-                if (ss.pendingClear) {
-                    gMtl.rt.EncodeClearTexture(ss.colorTex, ss.clearColor, false);
-                    ss.pendingClear = false;
+                {
+                    BeetleMetal::ScopedGpuPass gp(&gMtl.rt, BeetleMetal::GpuPassStage::Vram);
+                    if (ss.pendingClear) {
+                        gMtl.rt.EncodeClearTexture(ss.colorTex, ss.clearColor, false);
+                        ss.pendingClear = false;
+                    }
+                    const float srcUv[4] = {
+                        float(src_x - ss.vramX) / float(ss.vramW),
+                        float(src_y - ss.vramY) / float(ss.vramH),
+                        float(w) / float(ss.vramW),
+                        float(h) / float(ss.vramH),
+                    };
+                    const float dstVp[4] = {
+                        float(dst_x - ds.vramX) / float(ds.vramW),
+                        float(dst_y - ds.vramY) / float(ds.vramH),
+                        float(w) / float(ds.vramW),
+                        float(h) / float(ds.vramH),
+                    };
+                    EncodeCrossFormatBlit(ss.colorTex, srcUv, ds.colorTex, dstVp, ds.pendingClear);
                 }
-                const float srcUv[4] = {
-                    float(src_x - ss.vramX) / float(ss.vramW),
-                    float(src_y - ss.vramY) / float(ss.vramH),
-                    float(w) / float(ss.vramW),
-                    float(h) / float(ss.vramH),
-                };
-                const float dstVp[4] = {
-                    float(dst_x - ds.vramX) / float(ds.vramW),
-                    float(dst_y - ds.vramY) / float(ds.vramH),
-                    float(w) / float(ds.vramW),
-                    float(h) / float(ds.vramH),
-                };
-                EncodeCrossFormatBlit(ss.colorTex, srcUv, ds.colorTex, dstVp, ds.pendingClear);
                 ds.pendingClear = false;
                 didHiResBlit = true;
                 dIdxUsed = dIdx;
@@ -5006,31 +5147,37 @@ void rhi_metal_copy_rect(uint16_t src_x, uint16_t src_y, uint16_t dst_x, uint16_
             ci.srcX = src_x; ci.srcY = src_y;
             ci.dstX = dst_x; ci.dstY = dst_y;
             ci.w = w; ci.h = h;
-            gMtl.rt.EncodeCopyTextureToTexture(gMtl.vram16Tex, gMtl.vram16Tex, &ci, 1u);
+            {
+                BeetleMetal::ScopedGpuPass gp(&gMtl.rt, BeetleMetal::GpuPassStage::Vram);
+                gMtl.rt.EncodeCopyTextureToTexture(gMtl.vram16Tex, gMtl.vram16Tex, &ci, 1u);
+            }
             didAsyncGpuVramCopy = true;
         } else if (gMtl.vramCopyPso) {
             PSXVramOpParams cp{};
             cp.src_rect = { src_x, src_y, w, h };
             cp.dst_rect = { dst_x, dst_y, w, h };
             cp.flags = { (mask_test ? (1u << 6) : 0u) | (set_mask ? (1u << 7) : 0u), 0u, 0u, 0u };
-            if (!rectsDisjoint) {
-                VramRect srcSubs[4];
-                const int nSrc = SplitVramRect(src_x, src_y, w, h, srcSubs);
-                BeetleMetal::TexToTexCopyItem copies[4] = {};
-                for (int r = 0; r < nSrc; ++r) {
-                    copies[r].srcX = srcSubs[r].x; copies[r].srcY = srcSubs[r].y;
-                    copies[r].dstX = srcSubs[r].x; copies[r].dstY = srcSubs[r].y;
-                    copies[r].w = srcSubs[r].w;    copies[r].h = srcSubs[r].h;
+            {
+                BeetleMetal::ScopedGpuPass gp(&gMtl.rt, BeetleMetal::GpuPassStage::Vram);
+                if (!rectsDisjoint) {
+                    VramRect srcSubs[4];
+                    const int nSrc = SplitVramRect(src_x, src_y, w, h, srcSubs);
+                    BeetleMetal::TexToTexCopyItem copies[4] = {};
+                    for (int r = 0; r < nSrc; ++r) {
+                        copies[r].srcX = srcSubs[r].x; copies[r].srcY = srcSubs[r].y;
+                        copies[r].dstX = srcSubs[r].x; copies[r].dstY = srcSubs[r].y;
+                        copies[r].w = srcSubs[r].w;    copies[r].h = srcSubs[r].h;
+                    }
+                    // Metal 4 fuses Tex->ScratchTex copy + intra-encoder barrier + vramCopy compute into ONE encoder!
+                    gMtl.rt.EncodeFusedTexCopyAndCompute(
+                        gMtl.vram16Tex, gMtl.vramCopyScratchTex, copies, size_t(nSrc),
+                        gMtl.vramCopyPso, gMtl.vramCopyScratchTex, gMtl.vram16Tex,
+                        &cp, sizeof(cp), w, h);
+                } else {
+                    gMtl.rt.EncodeComputeDispatch(
+                        gMtl.vramCopyPso, gMtl.vram16Tex, gMtl.vram16Tex, nil,
+                        &cp, sizeof(cp), nil, w, h);
                 }
-                // Metal 4 fuses Tex->ScratchTex copy + intra-encoder barrier + vramCopy compute into ONE encoder!
-                gMtl.rt.EncodeFusedTexCopyAndCompute(
-                    gMtl.vram16Tex, gMtl.vramCopyScratchTex, copies, size_t(nSrc),
-                    gMtl.vramCopyPso, gMtl.vramCopyScratchTex, gMtl.vram16Tex,
-                    &cp, sizeof(cp), w, h);
-            } else {
-                gMtl.rt.EncodeComputeDispatch(
-                    gMtl.vramCopyPso, gMtl.vram16Tex, gMtl.vram16Tex, nil,
-                    &cp, sizeof(cp), nil, w, h);
             }
             didAsyncGpuVramCopy = true;
         }
@@ -5120,6 +5267,8 @@ void rhi_metal_copy_rect(uint16_t src_x, uint16_t src_y, uint16_t dst_x, uint16_
 void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, unsigned pitch) {
     (void)fb; (void)height; (void)pitch;
     if (!gMtl.open || !gMtl.initialized) return;
+    const uint64_t finT0 = NowUptimeNs();
+    bool scanoutRan = false;
 
     // Determine active PS1 display rectangle
     uint32_t dispW = 320, dispH = 240;
@@ -5178,12 +5327,17 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
         !bobDeint && !needsScanoutForPost;
 
     // 1. Flush pending VRAM upload blits & encode all coalesced PS1 GPU render batches (isEndOfFrame=true!)
+    const uint64_t encEndT0 = NowUptimeNs();
     EncodeBatchesToCommandBuffer(true);
+    const uint64_t encEndNs = NowUptimeNs() - encEndT0;
 
     // Ensure a full-surface GP0(02h) clear is applied even on frames with zero polygons on top
     if (dispSurfIdx >= 0 && gMtl.surfaces[dispSurfIdx].pendingClear && gMtl.surfaces[dispSurfIdx].colorTex) {
         auto& ds = gMtl.surfaces[dispSurfIdx];
-        gMtl.rt.EncodeClearTexture(ds.colorTex, ds.clearColor, false);
+        {
+            BeetleMetal::ScopedGpuPass gp(&gMtl.rt, BeetleMetal::GpuPassStage::Raster);
+            gMtl.rt.EncodeClearTexture(ds.colorTex, ds.clearColor, false);
+        }
         ds.pendingClear = false;
         gMtl.frameRenderPasses++;
     }
@@ -5335,12 +5489,16 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
             }
             sp.flags = { sflags, outW, outH, gMtl.cfg.resolution_scale_x100 };
 
-            gMtl.rt.EncodeComputeDispatch(
-                gMtl.scanoutComposePso,
-                hasHiRes ? gMtl.surfaces[dispSurfIdx].colorTex : gMtl.dummyTex,
-                gMtl.vram16Tex,
-                gMtl.scanoutTex,
-                &sp, sizeof(sp), nil, outW, outH);
+            {
+                BeetleMetal::ScopedGpuPass gp(&gMtl.rt, BeetleMetal::GpuPassStage::Scanout);
+                gMtl.rt.EncodeComputeDispatch(
+                    gMtl.scanoutComposePso,
+                    hasHiRes ? gMtl.surfaces[dispSurfIdx].colorTex : gMtl.dummyTex,
+                    gMtl.vram16Tex,
+                    gMtl.scanoutTex,
+                    &sp, sizeof(sp), nil, outW, outH);
+            }
+            scanoutRan = true;
 
             gMtl.scanoutValid = true;
             gMtl.scanoutDispX = gMtl.dispVramX; gMtl.scanoutDispY = gMtl.dispVramY;
@@ -5359,9 +5517,11 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
     pIn.isDuplicateFrame = !visibleFrameChanged;
 
     BeetleMetal::PresentStats pStats{};
+    const uint64_t presT0 = NowUptimeNs();
     if (gMtl.presenter) {
         gMtl.presenter->Present(pIn, gMtl.lastGpuMs.load(std::memory_order_relaxed), pStats);
     }
+    const uint64_t presTotalNs = NowUptimeNs() - presT0;
 
     if (visibleFrameChanged && pStats.presentedCount > 0) {
         gMtl.lastVisValid = true;
@@ -5404,6 +5564,7 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
     // 3. Safe asynchronous reclamation of idle surfaces (resolves dirty VRAM before drop!)
     ReclaimIdleResources(dispSurfIdx);
 
+    const uint64_t comT0 = NowUptimeNs();
     const uint32_t commitSlot = gMtl.ringIndex % kMaxInFlight;
     const bool releaseSlot = gMtl.frameSlotAcquired;
     gMtl.frameSlotAcquired = false;
@@ -5413,12 +5574,32 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
     if (submitted) {
         gMtl.ringIndex = (commitSlot + 1u) % kMaxInFlight;
     }
+    const uint64_t comNs = NowUptimeNs() - comT0;
 
 #ifdef TEXTURE_DUMPING_ENABLED
     if (ShouldRunTextureTracker()) {
         texture_tracker_endFrame(gMtl.texTracker);
     }
 #endif
+
+    const uint64_t finTotalNs = NowUptimeNs() - finT0;
+    const uint64_t subFinNs = encEndNs + presTotalNs + comNs;
+    const uint64_t finOtherNs = (finTotalNs > subFinNs) ? (finTotalNs - subFinNs) : 0ull;
+    {
+        std::lock_guard<std::mutex> lock(gMtl.metricsMutex);
+        gMtl.winNextDrawNs += uint64_t(std::max(0.0, pStats.nextDrawableMs) * 1e6);
+        if (pStats.nextDrawableMs > gMtl.winNextDrawMaxMs) {
+            gMtl.winNextDrawMaxMs = pStats.nextDrawableMs;
+        }
+        gMtl.winNextDrawCount += pStats.nextDrawableCount;
+        gMtl.winPresEncNs += uint64_t(std::max(0.0, pStats.presentEncodeMs) * 1e6);
+        gMtl.winCommitNs += comNs;
+        gMtl.winFinOtherNs += finOtherNs;
+        gMtl.winFinTotalNs += finTotalNs;
+        gMtl.winVerticesSum += gMtl.frameVertices;
+        if (directHiResPresent) gMtl.winDirectPresentFrames++;
+        if (scanoutRan) gMtl.winScanoutComposeFrames++;
+    }
 
     const bool coreMutatedVisible = gMtl.displayEnabled && visibleFrameChanged;
     UpdateMetricsAndLog(pStats, intW, intH, coreMutatedVisible, true);
@@ -5626,6 +5807,17 @@ void rhi_metal_host_reset_metrics_window(void) {
     gMtl.winTexClassNs = 0;
     gMtl.winEncodeNs = 0;
     gMtl.winSyncWaitNs = 0;
+    gMtl.winNextDrawNs = 0;
+    gMtl.winNextDrawMaxMs = 0.0;
+    gMtl.winNextDrawCount = 0;
+    gMtl.winPresEncNs = 0;
+    gMtl.winCommitNs = 0;
+    gMtl.winFinOtherNs = 0;
+    gMtl.winFinTotalNs = 0;
+    gMtl.winVerticesSum = 0;
+    gMtl.winDirectPresentFrames = 0;
+    gMtl.winScanoutComposeFrames = 0;
+    gMtl.rt.ResetGpuPassWindow();
     for (size_t i = 0; i < (size_t)MetalSyncReason::Count; ++i) {
         gMtl.syncBuckets[i].Reset();
     }
