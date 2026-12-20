@@ -124,7 +124,7 @@ constexpr MTLBlendFactor SanitizeDestBlendFactor(MTLBlendFactor f) noexcept {
 }
 
 constexpr u32 kManifestMagic = 0x504D4252u; // "RBMP"
-constexpr u32 kManifestVersion = 11u;
+constexpr u32 kManifestVersion = 12u;
 constexpr u32 kMaxManifestVs = 4096u;
 constexpr u32 kMaxManifestFs = 8192u;
 constexpr u32 kMaxManifestPso = 16384u;
@@ -1630,6 +1630,8 @@ void PipelineCache::ClearMemoryCaches() {
         pso_mru_cursor = 0;
         pso_cache.clear();
         fallback_pso_cache.clear();
+        vs_config_to_hash.clear();
+        fs_config_to_hash.clear();
         vs_cache.clear();
         fs_cache.clear();
         vs_msl_fn_cache.clear();
@@ -1951,33 +1953,62 @@ bool PipelineCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
         extra.load_flags[loc] = f;
     }
 
-    u64 hash = config.Hash();
-    hash = HashBytes(extra.load_flags.data(), sizeof(extra.load_flags), hash);
-    hash ^= extra.sanitize_mul ? 0x9E3779B97F4A7C15ULL : 0ULL;
+    u64 cfg_hash = config.Hash();
+    cfg_hash = HashBytes(extra.load_flags.data(), sizeof(extra.load_flags), cfg_hash);
+    cfg_hash ^= extra.sanitize_mul ? 0x9E3779B97F4A7C15ULL : 0ULL;
     if (rt_capture) {
-        hash ^= 0xD1B54A32D192ED03ULL;
+        cfg_hash ^= 0xD1B54A32D192ED03ULL;
     }
 
-    if (!current_is_trivial_vs && hash == current_vs_hash && current_vs &&
-        !current_vs->failed.load(std::memory_order_acquire) &&
-        (async_shaders || current_vs->ready.load(std::memory_order_acquire))) {
-        return true;
-    }
-
+    u64 hash = 0;
     std::shared_ptr<CompiledFunctionEntry> entry;
     bool inserted = false;
-    {
+    if (auto map_it = vs_config_to_hash.find(cfg_hash); map_it != vs_config_to_hash.end()) {
+        const u64 canonical_hash = map_it->second;
+        if (canonical_hash == 0) {
+            return false;
+        }
+        if (!current_is_trivial_vs && canonical_hash == current_vs_hash && current_vs &&
+            !current_vs->failed.load(std::memory_order_acquire) &&
+            (async_shaders || current_vs->ready.load(std::memory_order_acquire))) {
+            return true;
+        }
         std::scoped_lock lock{mutex};
-        if (auto it = vs_cache.find(hash); it != vs_cache.end()) {
+        if (auto it = vs_cache.find(canonical_hash); it != vs_cache.end()) {
             entry = it->second;
-        } else {
-            entry = std::make_shared<CompiledFunctionEntry>();
-            entry->sanitize_mul = extra.sanitize_mul;
-            entry->msl_source =
-                ShaderGen::GenerateVertexShaderMSL(setup, config, extra, rt_capture);
-            entry->has_source.store(!entry->msl_source.empty(), std::memory_order_release);
-            vs_cache.emplace(hash, entry);
-            inserted = true;
+            hash = canonical_hash;
+        }
+    }
+
+    if (!entry) {
+        std::string msl_source =
+            ShaderGen::GenerateVertexShaderMSL(setup, config, extra, rt_capture);
+        if (msl_source.empty()) {
+            vs_config_to_hash[cfg_hash] = 0;
+            return false;
+        }
+        u64 msl_hash = HashBytes(msl_source.data(), msl_source.size());
+        msl_hash ^= extra.sanitize_mul ? 0x9E3779B97F4A7C15ULL : 0ULL;
+        if (rt_capture) {
+            msl_hash ^= 0xD1B54A32D192ED03ULL;
+        }
+        if (msl_hash == 0) {
+            msl_hash = 1;
+        }
+        vs_config_to_hash[cfg_hash] = msl_hash;
+        hash = msl_hash;
+        {
+            std::scoped_lock lock{mutex};
+            if (auto it = vs_cache.find(msl_hash); it != vs_cache.end()) {
+                entry = it->second;
+            } else {
+                entry = std::make_shared<CompiledFunctionEntry>();
+                entry->sanitize_mul = extra.sanitize_mul;
+                entry->msl_source = std::move(msl_source);
+                entry->has_source.store(!entry->msl_source.empty(), std::memory_order_release);
+                vs_cache.emplace(msl_hash, entry);
+                inserted = true;
+            }
         }
     }
 
@@ -2108,13 +2139,54 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
     if (config.framebuffer.scissor_test_mode == Pica::RasterizerRegs::ScissorMode::Include) {
         config.framebuffer.scissor_test_mode.Assign(Pica::RasterizerRegs::ScissorMode::Disabled);
     }
-    u64 hash = config.Hash();
-    hash = HashBytes(&user, sizeof(user), hash);
+    if (profile.vk_depth_map_in_vs) {
+        config.framebuffer.custom_depth_map.Assign(0);
+    }
+    config.texture.lod_single_level.Assign(0);
+    u64 cfg_hash = config.Hash();
+    cfg_hash = HashBytes(&user, sizeof(user), cfg_hash);
     if (rt_gbuffer) {
-        hash ^= 0xA24BAED4963EE407ULL;
+        cfg_hash ^= 0xA24BAED4963EE407ULL;
     }
 
-    if (hash == current_fs_hash && current_fs) {
+    if (auto map_it = fs_config_to_hash.find(cfg_hash); map_it != fs_config_to_hash.end()) {
+        const u64 canonical_hash = map_it->second;
+        if (canonical_hash == current_fs_hash && current_fs) {
+            return;
+        }
+        std::shared_ptr<CompiledFunctionEntry> cached_entry;
+        {
+            std::scoped_lock lock{mutex};
+            if (auto it = fs_cache.find(canonical_hash); it != fs_cache.end()) {
+                cached_entry = it->second;
+            }
+        }
+        if (cached_entry) {
+            current_fs = cached_entry;
+            current_fs_hash = canonical_hash;
+            current_fs_writes_depth = cached_entry->writes_depth;
+            current_fs_uses_fb_fetch = cached_entry->uses_fb_fetch;
+            current_fs_used_tex_mask = cached_entry->used_tex_mask;
+            current_fs_alpha_test_never = cached_entry->alpha_test_never;
+            return;
+        }
+    }
+
+    auto generated = ShaderGen::GenerateFragmentShaderMSL(config, user, profile, rt_gbuffer);
+    const u8 meta_bits = (generated.writes_depth ? 0x01u : 0u) |
+                         (generated.uses_framebuffer_fetch ? 0x02u : 0u) |
+                         (generated.is_shadow_rendering ? 0x04u : 0u) |
+                         (generated.alpha_test_never ? 0x08u : 0u) |
+                         (generated.depth_only_noop ? 0x10u : 0u) |
+                         (generated.gas_mode ? 0x20u : 0u) | (rt_gbuffer ? 0x40u : 0u);
+    u64 msl_hash = HashBytes(generated.source.data(), generated.source.size());
+    msl_hash = HashBytes(&meta_bits, sizeof(meta_bits), msl_hash);
+    msl_hash = HashBytes(&generated.used_tex_mask, sizeof(generated.used_tex_mask), msl_hash);
+    if (msl_hash == 0) {
+        msl_hash = 1;
+    }
+    fs_config_to_hash[cfg_hash] = msl_hash;
+    if (msl_hash == current_fs_hash && current_fs) {
         return;
     }
 
@@ -2122,12 +2194,10 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
     bool inserted_fs = false;
     {
         std::scoped_lock lock{mutex};
-        if (auto it = fs_cache.find(hash); it != fs_cache.end()) {
+        if (auto it = fs_cache.find(msl_hash); it != fs_cache.end()) {
             entry = it->second;
         } else {
             entry = std::make_shared<CompiledFunctionEntry>();
-            auto generated =
-                ShaderGen::GenerateFragmentShaderMSL(config, user, profile, rt_gbuffer);
             entry->writes_depth = generated.writes_depth;
             entry->uses_fb_fetch = generated.uses_framebuffer_fetch;
             entry->is_shadow = generated.is_shadow_rendering;
@@ -2137,23 +2207,23 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
             entry->used_tex_mask = generated.used_tex_mask;
             entry->msl_source = std::move(generated.source);
             entry->has_source.store(!entry->msl_source.empty(), std::memory_order_release);
-            fs_cache.emplace(hash, entry);
+            fs_cache.emplace(msl_hash, entry);
             inserted_fs = true;
         }
     }
     if (inserted_fs && !rt_gbuffer && !entry->msl_source.empty()) {
         std::scoped_lock mlk{manifest_mutex};
-        if (manifest_fs.try_emplace(hash, ManifestFsRecord{
-                                              .hash = hash,
-                                              .writes_depth = entry->writes_depth,
-                                              .uses_fb_fetch = entry->uses_fb_fetch,
-                                              .is_shadow = entry->is_shadow,
-                                              .alpha_test_never = entry->alpha_test_never,
-                                              .depth_only_noop = entry->depth_only_noop,
-                                              .gas_mode = entry->gas_mode,
-                                              .used_tex_mask = entry->used_tex_mask,
-                                              .msl_source = entry->msl_source,
-                                          })
+        if (manifest_fs.try_emplace(msl_hash, ManifestFsRecord{
+                                                  .hash = msl_hash,
+                                                  .writes_depth = entry->writes_depth,
+                                                  .uses_fb_fetch = entry->uses_fb_fetch,
+                                                  .is_shadow = entry->is_shadow,
+                                                  .alpha_test_never = entry->alpha_test_never,
+                                                  .depth_only_noop = entry->depth_only_noop,
+                                                  .gas_mode = entry->gas_mode,
+                                                  .used_tex_mask = entry->used_tex_mask,
+                                                  .msl_source = entry->msl_source,
+                                              })
                 .second) {
             manifest_dirty.store(true, std::memory_order_release);
         }
@@ -2163,7 +2233,7 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
     // inside a single atomic worker task via EnsureFragmentCompiled(), eliminating any
     // possibility of worker-pool starvation deadlock!
     current_fs = entry;
-    current_fs_hash = hash;
+    current_fs_hash = msl_hash;
     current_fs_writes_depth = entry->writes_depth;
     current_fs_uses_fb_fetch = entry->uses_fb_fetch;
     current_fs_used_tex_mask = entry->used_tex_mask;
