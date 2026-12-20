@@ -1425,7 +1425,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     const UIEdgeInsets safe = self.view.safeAreaInsets;
     const BOOL portrait = (self.view.bounds.size.height > self.view.bounds.size.width);
     const CGFloat hudAvailW = std::max<CGFloat>(164.0, self.view.bounds.size.width - safe.left - safe.right - 76.0);
-    const CGFloat hudW = std::min<CGFloat>(246.0, hudAvailW);
+    const CGFloat hudW = std::min<CGFloat>(268.0, hudAvailW);
     const CGFloat hudH = portrait ? 96.0 : 102.0;
     _perfOverlay.frame = CGRectMake(safe.left + 64.0, safe.top + 8.0, hudW, hudH);
     _toastLabel.frame = CGRectMake((self.view.bounds.size.width - 260) * 0.5,
@@ -2162,6 +2162,13 @@ static const int kBeetleMetalStateSlots = 5;
     }
     const BOOL hasMetricsWindow =
         (m.frametime_p50_ms > 0.0f || m.emulation_speed_pct > 0.0f || m.resident_memory_mb > 0.0f);
+    const BOOL fiWindowActive =
+        (m.fi_active != 0) ||
+        (std::isfinite(m.interpolated_fps) && m.interpolated_fps > 1.5f);
+    const double displayHz =
+        (_proMotionLink != nil && !_proMotionLink.paused && _observedDisplayHz > 1.0)
+            ? _observedDisplayHz
+            : 60.0;
     if (wantTelemetry && hasMetricsWindow) {
         NeoBeetleMetalPortInfo p0{};
         p0.struct_size = sizeof(p0);
@@ -2169,6 +2176,12 @@ static const int kBeetleMetalStateSlots = 5;
         if ([self queryPortInfo:0 outInfo:&p0]) {
             padErr = p0.sio_unhandled_cmds;
         }
+        const size_t fiStatusLen = strnlen(m.fi_status, sizeof(m.fi_status));
+        NSString* fiStatusStr = (fiStatusLen > 0)
+                                    ? [[NSString alloc] initWithBytes:m.fi_status
+                                                               length:fiStatusLen
+                                                             encoding:NSUTF8StringEncoding]
+                                    : @"off";
         NSDictionary* payload = @{
             @"disc_serial": _discSerial ?: @"",
             @"disc_title": _discTitle ?: @"",
@@ -2182,6 +2195,9 @@ static const int kBeetleMetalStateSlots = 5;
             @"presented_fps": @(round(m.presented_fps * 100.0) / 100.0),
             @"duplicated_fps": @(round(m.duplicated_fps * 100.0) / 100.0),
             @"interpolated_fps": @(round(m.interpolated_fps * 100.0) / 100.0),
+            @"display_hz": @(round(displayHz * 100.0) / 100.0),
+            @"fi_active": @(fiWindowActive),
+            @"fi_status": fiStatusStr ?: @"off",
             @"target_fps": @(round(m.target_fps * 100.0) / 100.0),
             @"emulation_speed_pct": @(round(m.emulation_speed_pct * 10.0) / 10.0),
             @"frametime_p50_ms": @(round(m.frametime_p50_ms * 1000.0) / 1000.0),
@@ -2229,17 +2245,17 @@ static const int kBeetleMetalStateSlots = 5;
                     m.metalfx_spatial_active ? " MFX" : ""];
     }
 
-    if (m.fi_active != 0) {
+    if (fiWindowActive) {
         resLabel = resLabel.length > 0 ? [resLabel stringByAppendingString:@" FI"] : @"FI";
     }
 
     RBPerformanceHudSnapshot* snap = [[RBPerformanceHudSnapshot alloc] init];
     snap.engineName = @"Beetle Metal";
-    // When Frame Interpolation is actively doubling native frames, show true
-    // native → presented FPS (e.g. 25.0→50, 30.0→60, 50.0→100, 60.0→120 FPS).
+    // When Frame Interpolation is actively synthesizing frames in the window, show true
+    // native → presented FPS (e.g. 24.9→100, 30.0→120, 50.0→100, 60.0→120 FPS).
     // Otherwise display console video rate (50 Hz PAL / 60 Hz NTSC at 100%).
     const BOOL fiDoubling =
-        (m.fi_active != 0 && std::isfinite(m.presented_fps) &&
+        (fiWindowActive && std::isfinite(m.presented_fps) &&
          std::isfinite(m.native_fps) && m.native_fps > 1.0f &&
          m.presented_fps > m.native_fps + 1.0f);
     if (fiDoubling) {
@@ -2256,10 +2272,7 @@ static const int kBeetleMetalStateSlots = 5;
     if (std::isfinite(m.target_fps) && m.target_fps > 1.0f) {
         snap.targetFps = (double)m.target_fps;
     }
-    snap.displayRefreshHz =
-        (_proMotionLink != nil && !_proMotionLink.paused && _observedDisplayHz > 1.0)
-            ? _observedDisplayHz
-            : 60.0;
+    snap.displayRefreshHz = displayHz;
     snap.speedPercent = std::max(0.0f, m.emulation_speed_pct);
     snap.resolutionText = resLabel;
     snap.cpuModeText = m.jit_active ? @"JIT" : @"INT";
