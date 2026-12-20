@@ -3,6 +3,7 @@
 #import <Availability.h>
 #import <TargetConditionals.h>
 #import <dlfcn.h>
+#import <math.h>
 #import <os/lock.h>
 #import <stdatomic.h>
 #import <string.h>
@@ -29,7 +30,7 @@
 
 #define LIBRETRO_M4_IN_FLIGHT 3u
 #define LIBRETRO_M4_MAX_CBS 4u
-#define LIBRETRO_M4_UNIFORM_RING_BYTES (512u * 1024u)
+#define LIBRETRO_M4_UNIFORM_RING_BYTES (128u * 1024u)
 #define LIBRETRO_M4_UNIFORM_ALIGN 256u
 #define LIBRETRO_M4_MAX_PENDING_DRAWABLES 4u
 #define LIBRETRO_M4_MAX_EXTERNAL_RESIDENT 24u
@@ -221,7 +222,9 @@ static void LibretroEnsureMetalFXLoaded(void) {
   id<MTLCommandBuffer> _activeCb3;
   id<CAMetalDrawable> _pendingDrawables[LIBRETRO_M4_MAX_PENDING_DRAWABLES];
   CFTimeInterval _pendingDrawableTimes[LIBRETRO_M4_MAX_PENDING_DRAWABLES];
+  CFTimeInterval _pendingDrawableMinDurations[LIBRETRO_M4_MAX_PENDING_DRAWABLES];
   uint32_t _pendingDrawableCount;
+  _Atomic uint64_t _slotAccumGpuUs[LIBRETRO_M4_IN_FLIGHT];
 }
 
 + (BOOL)supportsMetal4OnDevice:(nullable id<MTLDevice>)device {
@@ -278,6 +281,9 @@ static void LibretroEnsureMetalFXLoaded(void) {
   atomic_init(&_consecutiveCommitErrors, 0);
   atomic_init(&_loggedCommitErrors, 0);
   atomic_init(&_needResidencyRefresh, false);
+  for (uint32_t i = 0; i < LIBRETRO_M4_IN_FLIGHT; ++i) {
+    atomic_init(&_slotAccumGpuUs[i], 0ull);
+  }
   _feedbackGroup = dispatch_group_create();
 
 #if LIBRETRO_HAVE_MTL4_SDK
@@ -337,6 +343,7 @@ static void LibretroEnsureMetalFXLoaded(void) {
   for (uint32_t i = 0; i < LIBRETRO_M4_MAX_PENDING_DRAWABLES; ++i) {
     _pendingDrawables[i] = nil;
     _pendingDrawableTimes[i] = 0.0;
+    _pendingDrawableMinDurations[i] = 0.0;
   }
   _pendingDrawableCount = 0;
   _ephemeralAlloc = nil;
@@ -399,11 +406,11 @@ static void LibretroEnsureMetalFXLoaded(void) {
 
   for (uint32_t i = 0; i < LIBRETRO_M4_IN_FLIGHT; ++i) {
     NSError *ae = nil;
-    for (uint32_t k = 0; k < LIBRETRO_M4_MAX_CBS; ++k) {
-      _slotAlloc[i][k] = [_device newCommandAllocatorWithDescriptor:[MTL4CommandAllocatorDescriptor new] error:&ae];
-      _slotCb[i][k] = [_device newCommandBuffer];
-      if (_slotAlloc[i][k] == nil || _slotCb[i][k] == nil) return NO;
-    }
+    // Only pre-allocate primary CB (k=0) per in-flight slot to minimize GPU/driver
+    // RAM; extra CBs (k=1..3, used by split-CB FI and Slang bridges) allocate lazily.
+    _slotAlloc[i][0] = [_device newCommandAllocatorWithDescriptor:[MTL4CommandAllocatorDescriptor new] error:&ae];
+    _slotCb[i][0] = [_device newCommandBuffer];
+    if (_slotAlloc[i][0] == nil || _slotCb[i][0] == nil) return NO;
     _uniformRing[i] = [_device newBufferWithLength:LIBRETRO_M4_UNIFORM_RING_BYTES options:MTLResourceStorageModeShared];
     if (_uniformRing[i] == nil) return NO;
     [rs addAllocation:_uniformRing[i]];
@@ -680,6 +687,7 @@ static void LibretroEnsureMetalFXLoaded(void) {
     }
   }
   _activeSlot = slotIndex % LIBRETRO_M4_IN_FLIGHT;
+  atomic_store(&_slotAccumGpuUs[_activeSlot], 0ull);
   _frameCbIndex = 0;
   _uniformCursor = 0;
   _pendingDrawableCount = 0;
@@ -695,6 +703,14 @@ static void LibretroEnsureMetalFXLoaded(void) {
       id<MTL4CommandAllocator> alloc = nil;
       id<MTL4CommandBuffer> cb = nil;
       if (_frameCbIndex < LIBRETRO_M4_MAX_CBS) {
+        if (_slotAlloc[_activeSlot][_frameCbIndex] == nil) {
+          NSError *ae = nil;
+          _slotAlloc[_activeSlot][_frameCbIndex] =
+              [_device newCommandAllocatorWithDescriptor:[MTL4CommandAllocatorDescriptor new] error:&ae];
+        }
+        if (_slotCb[_activeSlot][_frameCbIndex] == nil) {
+          _slotCb[_activeSlot][_frameCbIndex] = [_device newCommandBuffer];
+        }
         alloc = (id<MTL4CommandAllocator>)_slotAlloc[_activeSlot][_frameCbIndex];
         cb = (id<MTL4CommandBuffer>)_slotCb[_activeSlot][_frameCbIndex];
         _ephemeralAlloc = nil;
@@ -1390,6 +1406,7 @@ static void LibretroEnsureMetalFXLoaded(void) {
     if (_pendingDrawableCount < LIBRETRO_M4_MAX_PENDING_DRAWABLES) {
       _pendingDrawables[_pendingDrawableCount] = drawable;
       _pendingDrawableTimes[_pendingDrawableCount] = presentAtTime;
+      _pendingDrawableMinDurations[_pendingDrawableCount] = 0.0;
       _pendingDrawableCount++;
     }
     return;
@@ -1403,12 +1420,150 @@ static void LibretroEnsureMetalFXLoaded(void) {
   }
 }
 
+- (void)queueDrawable:(id<CAMetalDrawable>)drawable presentAfterMinimumDuration:(CFTimeInterval)minDuration {
+  if (drawable == nil) return;
+  if (atomic_load(&_metal4Active)) {
+    if (_pendingDrawableCount < LIBRETRO_M4_MAX_PENDING_DRAWABLES) {
+      _pendingDrawables[_pendingDrawableCount] = drawable;
+      _pendingDrawableTimes[_pendingDrawableCount] = 0.0;
+      _pendingDrawableMinDurations[_pendingDrawableCount] = minDuration;
+      _pendingDrawableCount++;
+    }
+    return;
+  }
+  if (_activeCb3 != nil) {
+    if (minDuration > 0.0) {
+      [_activeCb3 presentDrawable:drawable afterMinimumDuration:minDuration];
+    } else {
+      [_activeCb3 presentDrawable:drawable];
+    }
+  }
+}
+
+- (void)flushIntermediateCommandBufferWithRetainedObjects:(nullable NSArray *)retainedObjects {
+  if (!_frameCmdOpen) return;
+  const uint32_t slot = _activeSlot;
+  if (atomic_load(&_metal4Active)) {
+#if LIBRETRO_HAVE_MTL4_SDK
+    if (@available(iOS 26.0, *)) {
+      id<MTL4CommandBuffer> cb = (id<MTL4CommandBuffer>)_activeCb4;
+      id keepAlloc = _ephemeralAlloc;
+      id keepCb = _ephemeralCb;
+      _activeCb4 = nil;
+      _ephemeralAlloc = nil;
+      _ephemeralCb = nil;
+      _frameCmdOpen = NO;
+      _frameCbIndex++;
+      _needConsumerBarrier = YES;
+      [cb endCommandBuffer];
+
+      id<CAMetalDrawable> drawables[LIBRETRO_M4_MAX_PENDING_DRAWABLES] = {nil, nil, nil, nil};
+      CFTimeInterval times[LIBRETRO_M4_MAX_PENDING_DRAWABLES] = {0, 0, 0, 0};
+      CFTimeInterval minDurs[LIBRETRO_M4_MAX_PENDING_DRAWABLES] = {0, 0, 0, 0};
+      const uint32_t count = _pendingDrawableCount;
+      for (uint32_t i = 0; i < count; ++i) {
+        drawables[i] = _pendingDrawables[i];
+        times[i] = _pendingDrawableTimes[i];
+        minDurs[i] = _pendingDrawableMinDurations[i];
+        _pendingDrawables[i] = nil;
+        _pendingDrawableTimes[i] = 0.0;
+        _pendingDrawableMinDurations[i] = 0.0;
+      }
+      _pendingDrawableCount = 0;
+
+      NSArray *retireBatch = [self takePendingRetireBatch];
+      NSArray *keepAlive = [retainedObjects copy];
+      dispatch_group_t fbGroup = _feedbackGroup;
+      __weak LibretroMetal4Runtime *weakSelf = self;
+      MTL4CommitOptions *opts = [MTL4CommitOptions new];
+      [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
+        (void)keepAlive;
+        (void)keepAlloc;
+        (void)keepCb;
+        LibretroMetal4Runtime *owner = weakSelf;
+        NSError *fbErr = fb.error;
+        if (fbErr != nil) {
+          [owner noteMetal4FeedbackError:@"intermediate" error:fbErr];
+        } else if (owner != nil) {
+          atomic_store(&owner->_consecutiveCommitErrors, 0u);
+          if (fb.GPUEndTime > fb.GPUStartTime) {
+            const double ms = (fb.GPUEndTime - fb.GPUStartTime) * 1000.0;
+            if (ms > 0.0 && isfinite(ms)) {
+              atomic_fetch_add(&owner->_slotAccumGpuUs[slot], (uint64_t)llround(ms * 1000.0));
+            }
+          }
+        }
+        if (retireBatch.count > 0) {
+          [owner removeRetiredAllocations:retireBatch];
+        }
+        if (fbGroup != nil) dispatch_group_leave(fbGroup);
+      }];
+
+      os_unfair_lock_lock(&_commitLock);
+      id<MTL4CommandQueue> q = (id<MTL4CommandQueue>)_q4;
+      if (q == nil || atomic_load(&_shutDown)) {
+        os_unfair_lock_unlock(&_commitLock);
+        for (uint32_t i = 0; i < count; ++i) drawables[i] = nil;
+        return;
+      }
+      if (fbGroup != nil) dispatch_group_enter(fbGroup);
+      [self commitResidencyIfDirtyLocked];
+      for (uint32_t i = 0; i < count; ++i) {
+        [q waitForDrawable:drawables[i]];
+      }
+      id<MTL4CommandBuffer> cbs[1] = {cb};
+      [q commit:cbs count:1 options:opts];
+      for (uint32_t i = 0; i < count; ++i) {
+        [q signalDrawable:drawables[i]];
+      }
+      os_unfair_lock_unlock(&_commitLock);
+
+      for (uint32_t i = 0; i < count; ++i) {
+        if (minDurs[i] > 0.0) {
+          [drawables[i] presentAfterMinimumDuration:minDurs[i]];
+        } else if (times[i] > 0.0) {
+          [drawables[i] presentAtTime:times[i]];
+        } else {
+          [drawables[i] present];
+        }
+        drawables[i] = nil;
+      }
+      return;
+    }
+#endif
+    return;
+  }
+
+  id<MTLCommandBuffer> cb = _activeCb3;
+  _activeCb3 = nil;
+  _frameCmdOpen = NO;
+  if (cb == nil) return;
+  NSArray *keepAlive = [retainedObjects copy];
+  dispatch_group_t fbGroup = _feedbackGroup;
+  __weak LibretroMetal4Runtime *weakSelf = self;
+  if (fbGroup != nil) dispatch_group_enter(fbGroup);
+  [cb addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+    (void)keepAlive;
+    LibretroMetal4Runtime *owner = weakSelf;
+    if (owner != nil && completed.status == MTLCommandBufferStatusCompleted &&
+        completed.GPUEndTime > completed.GPUStartTime) {
+      const double ms = (completed.GPUEndTime - completed.GPUStartTime) * 1000.0;
+      if (ms > 0.0 && isfinite(ms)) {
+        atomic_fetch_add(&owner->_slotAccumGpuUs[slot], (uint64_t)llround(ms * 1000.0));
+      }
+    }
+    if (fbGroup != nil) dispatch_group_leave(fbGroup);
+  }];
+  [cb commit];
+}
+
 - (void)commitAsyncWithRetainedObjects:(nullable NSArray *)retainedObjects
                             completion:(nullable void (^)(BOOL ok, double gpuMs, NSError *_Nullable error))completion {
   if (!_frameCmdOpen) {
     if (completion != nil) completion(NO, 0.0, nil);
     return;
   }
+  const uint32_t slot = _activeSlot;
   if (atomic_load(&_metal4Active)) {
 #if LIBRETRO_HAVE_MTL4_SDK
     if (@available(iOS 26.0, *)) {
@@ -1425,12 +1580,15 @@ static void LibretroEnsureMetalFXLoaded(void) {
 
       id<CAMetalDrawable> drawables[LIBRETRO_M4_MAX_PENDING_DRAWABLES] = {nil, nil, nil, nil};
       CFTimeInterval times[LIBRETRO_M4_MAX_PENDING_DRAWABLES] = {0, 0, 0, 0};
+      CFTimeInterval minDurs[LIBRETRO_M4_MAX_PENDING_DRAWABLES] = {0, 0, 0, 0};
       const uint32_t count = _pendingDrawableCount;
       for (uint32_t i = 0; i < count; ++i) {
         drawables[i] = _pendingDrawables[i];
         times[i] = _pendingDrawableTimes[i];
+        minDurs[i] = _pendingDrawableMinDurations[i];
         _pendingDrawables[i] = nil;
         _pendingDrawableTimes[i] = 0.0;
+        _pendingDrawableMinDurations[i] = 0.0;
       }
       _pendingDrawableCount = 0;
 
@@ -1453,6 +1611,10 @@ static void LibretroEnsureMetalFXLoaded(void) {
           if (fb.GPUEndTime > fb.GPUStartTime) {
             gpuMs = (fb.GPUEndTime - fb.GPUStartTime) * 1000.0;
           }
+        }
+        if (owner != nil) {
+          const uint64_t priorUs = atomic_exchange(&owner->_slotAccumGpuUs[slot], 0ull);
+          gpuMs += (double)priorUs / 1000.0;
         }
         if (retireBatch.count > 0) {
           [owner removeRetiredAllocations:retireBatch];
@@ -1482,7 +1644,9 @@ static void LibretroEnsureMetalFXLoaded(void) {
       os_unfair_lock_unlock(&_commitLock);
 
       for (uint32_t i = 0; i < count; ++i) {
-        if (times[i] > 0.0) {
+        if (minDurs[i] > 0.0) {
+          [drawables[i] presentAfterMinimumDuration:minDurs[i]];
+        } else if (times[i] > 0.0) {
           [drawables[i] presentAtTime:times[i]];
         } else {
           [drawables[i] present];
@@ -1505,13 +1669,19 @@ static void LibretroEnsureMetalFXLoaded(void) {
   }
   NSArray *keepAlive = [retainedObjects copy];
   dispatch_group_t fbGroup = _feedbackGroup;
+  __weak LibretroMetal4Runtime *weakSelf = self;
   if (fbGroup != nil) dispatch_group_enter(fbGroup);
   [cb addCompletedHandler:^(id<MTLCommandBuffer> completed) {
     (void)keepAlive;
+    LibretroMetal4Runtime *owner = weakSelf;
     const BOOL ok = completed.status == MTLCommandBufferStatusCompleted;
     double gpuMs = 0.0;
     if (ok && completed.GPUEndTime > completed.GPUStartTime) {
       gpuMs = (completed.GPUEndTime - completed.GPUStartTime) * 1000.0;
+    }
+    if (owner != nil) {
+      const uint64_t priorUs = atomic_exchange(&owner->_slotAccumGpuUs[slot], 0ull);
+      gpuMs += (double)priorUs / 1000.0;
     }
     if (completion != nil) completion(ok, gpuMs, completed.error);
     if (fbGroup != nil) dispatch_group_leave(fbGroup);
@@ -1537,6 +1707,7 @@ static void LibretroEnsureMetalFXLoaded(void) {
       for (uint32_t i = 0; i < _pendingDrawableCount; ++i) {
         _pendingDrawables[i] = nil;
         _pendingDrawableTimes[i] = 0.0;
+        _pendingDrawableMinDurations[i] = 0.0;
       }
       _pendingDrawableCount = 0;
       [cb endCommandBuffer];

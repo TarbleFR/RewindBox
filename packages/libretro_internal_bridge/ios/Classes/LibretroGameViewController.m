@@ -142,7 +142,10 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
     UIScreen *screen = [self activeRenderScreen];
     const NSInteger maxFps = screen != nil ? MAX((NSInteger)60, screen.maximumFramesPerSecond) : 60;
     if (_highRefreshRatePreferred && maxFps >= 120) {
-      _displayLink.preferredFrameRateRange = CAFrameRateRangeMake(60.0f, 120.0f, 120.0f);
+      // Lock minimum = maximum = preferred = 120 Hz so iOS ProMotion does not
+      // step down to 60 Hz during low-motion frames (menus, dialogue) and stall
+      // paired 120 Hz interpolated presents on 16.67 ms VSYNC intervals.
+      _displayLink.preferredFrameRateRange = CAFrameRateRangeMake(120.0f, 120.0f, 120.0f);
     } else {
       _displayLink.preferredFrameRateRange = CAFrameRateRangeDefault;
     }
@@ -377,7 +380,9 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   [super viewDidAppear:animated];
   if (_inputPollingStopped) return;
   if (_displayLink == nil) {
-    _displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick)];
+    UIScreen *screen = [self activeRenderScreen];
+    _displayLink = screen != nil ? [screen displayLinkWithTarget:self selector:@selector(tick)]
+                                 : [CADisplayLink displayLinkWithTarget:self selector:@selector(tick)];
     [self applyDisplayLinkFrameRate];
     [_displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
   }

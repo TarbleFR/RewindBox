@@ -170,6 +170,16 @@ NS_ASSUME_NONNULL_BEGIN
 /// `presentAtTime` <= 0 presents immediately; > 0 schedules via presentAtTime:.
 - (void)queueDrawable:(id<CAMetalDrawable>)drawable presentAtTime:(CFTimeInterval)presentAtTime;
 
+/// Queues a drawable using CoreAnimation's relative pacing
+/// (`presentAfterMinimumDuration:` / `presentDrawable:afterMinimumDuration:`).
+/// `minDuration` <= 0 presents immediately.
+- (void)queueDrawable:(id<CAMetalDrawable>)drawable presentAfterMinimumDuration:(CFTimeInterval)minDuration;
+
+/// Flushes the currently open command buffer asynchronously (along with any
+/// queued drawables for that CB) while keeping the current frame slot active
+/// for subsequent CBs (split-CB offscreen flush and dual-drawable FI).
+- (void)flushIntermediateCommandBufferWithRetainedObjects:(nullable NSArray *)retainedObjects;
+
 /// Commits the open command buffer asynchronously and presents queued drawables.
 /// `retainedObjects` (if any) stay alive until the GPU finishes executing.
 - (void)commitAsyncWithRetainedObjects:(nullable NSArray *)retainedObjects
