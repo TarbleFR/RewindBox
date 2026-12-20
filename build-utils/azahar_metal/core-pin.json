@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 50656161800,
-  "job": 156308438815,
+  "run": 50660045793,
+  "job": 156320588233,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17378681007,
-  "name": "AzaharMetalCore-5b97e12e4e19bf67620020ed14bfbf1d84210365",
-  "bytes": 8115482,
-  "sha256": "a49383a6b291a28197f8dc69e3ffa1b2fcc72a65073b7545962348f68e2f8b2f",
-  "expiresAt": "2027-01-03T17:26:07Z",
+  "artifact": 17380106582,
+  "name": "AzaharMetalCore-cec17a0c8b699f2293572bf228c4dc1104c2a3f1",
+  "bytes": 8124910,
+  "sha256": "be532171d1014f4f06ed2c515ba022a12cfd091ea77824557ae0c9e6fff63128",
+  "expiresAt": "2027-01-03T18:03:12Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "f3acc50c990d8d24c730141d48d1ce5ae4846b03db54ee544e391631f934067b",
-      "bytes": 31580880
+      "sha256": "234d6062916b642e3efdb5cd6380fa9b2193b5be95806954c3edefe2ff42455f",
+      "bytes": 31655872
     }
   },
   "metallib": {
-    "sha256": "ec042c1746934ed37140190e5a17058d93ee467ace28513409d2b2deeaab29fe",
-    "bytes": 159834
+    "sha256": "a9ad0753c9db5e904c199f4dbf0a1365683e477a16bf717d291e76446ab87ebc",
+    "bytes": 143894
   },
-  "packagedFingerprint": "52e406284d5ed7c07a11c826e78f0bf7706302ff0322a65c3a2e72728144d6f2",
+  "packagedFingerprint": "a7bf1bee2af6b1d833e6eb6c2f085158b76b85f579d35e2a2ff40dae515d4946",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 50639431590,
-    "artifact": 17371189822,
-    "packagedFingerprint": "a2792982dff9799ddcbed8a3a9bb410f7ec829d3f35fba6f70e61a7f2facb1e4",
-    "reason": "Phase 1 clean rc42 base (RT inert), 8 MiB incremental sb_lut_lf, split MTLResidencySet + ring-slot fix, VS invariance + clip1 + non-blocking UI fallback & MSL dedup"
+    "run": 50656161800,
+    "artifact": 17378681007,
+    "packagedFingerprint": "52e406284d5ed7c07a11c826e78f0bf7706302ff0322a65c3a2e72728144d6f2",
+    "reason": "rc52: remove experimental RT, add default-on MetalFX Spatial and opt-in MetalFX Frame Interpolation"
   }
 }
