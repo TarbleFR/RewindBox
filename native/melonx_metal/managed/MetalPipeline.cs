@@ -31,6 +31,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private bool _renderPassActive;
     private bool _hasPendingReadbackCopy;
     private bool _hasPendingComputeWrite;
+    private bool _hasPendingBufferCopy;
 
     private readonly uint[] _colorWriteMasks = new uint[MaxColorTargets];
     private readonly BlendDescriptor[] _blends = new BlendDescriptor[MaxColorTargets];
@@ -409,6 +410,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     internal bool IsRenderPassActive => Volatile.Read(ref _renderPassActive);
     internal bool HasPendingReadbackCopy => Volatile.Read(ref _hasPendingReadbackCopy);
     internal bool HasPendingComputeWrite => Volatile.Read(ref _hasPendingComputeWrite);
+    internal bool HasPendingBufferCopy => Volatile.Read(ref _hasPendingBufferCopy);
     internal long LastCommitTicks => Volatile.Read(ref _lastCommitTicks);
 
     internal void MarkPendingReadbackCopy(ulong srcTex, ulong dstBuf)
@@ -427,6 +429,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         Volatile.Write(ref _renderPassActive, false);
         Volatile.Write(ref _hasPendingReadbackCopy, false);
         Volatile.Write(ref _hasPendingComputeWrite, false);
+        Volatile.Write(ref _hasPendingBufferCopy, false);
         Volatile.Write(ref _lastCommitTicks, Stopwatch.GetTimestamp());
         Interlocked.Increment(ref _renderPassEpoch);
         Interlocked.Increment(ref _computePassEpoch);
@@ -597,6 +600,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         {
             TrackActiveBuffer(src);
             TrackActiveBuffer(dst);
+            Volatile.Write(ref _hasPendingBufferCopy, true);
         }
     }
 

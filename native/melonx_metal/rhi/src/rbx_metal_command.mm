@@ -7372,11 +7372,9 @@ rbx_metal_status_t rbx_metal_sync_wait(
                 if (submittedSync < sync_id && ctx->pendingSignalSync >= sync_id) {
                     auto now = std::chrono::steady_clock::now();
                     bool hasRenderEnc = rbx_metal::HasActiveRenderEncLocked(ctx);
-                    auto graceRef = (hasRenderEnc && ctx->renderPassStartedAt > waitStart)
-                        ? ctx->renderPassStartedAt
-                        : waitStart;
-                    bool graceElapsed =
-                        (now - graceRef) >= std::chrono::milliseconds(2);
+                    // Measure grace strictly from waitStart (never reset by new renderPassStartedAt)
+                    // so back-to-back render passes cannot starve WaitSync / NoteGuestFlushWaits.
+                    bool graceElapsed = (now - waitStart) >= std::chrono::milliseconds(1);
                     if (!hasRenderEnc) {
                         if (!rbx_metal::HasActiveCmdLocked(ctx)) {
                             rbx_metal::EnsureActiveCommandBufferLocked(ctx);
@@ -7390,8 +7388,7 @@ rbx_metal_status_t rbx_metal_sync_wait(
                         }
                     } else {
                         ctx->urgentFlushRequested.store(true, std::memory_order_release);
-                        bool safetyFallback = (now - waitStart) >= std::chrono::milliseconds(250);
-                        if ((graceElapsed || safetyFallback) && rbx_metal::HasActiveCmdLocked(ctx)) {
+                        if (graceElapsed && rbx_metal::HasActiveCmdLocked(ctx)) {
                             rbx_metal_status_t st = rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
                             if (st != RBX_METAL_OK) {
                                 clearWaitTarget();
@@ -7427,7 +7424,7 @@ rbx_metal_status_t rbx_metal_sync_wait(
             uint64_t remMs = static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
             uint64_t sliceMs = (pendingRenderPassGrace || !syncSubmitted)
-                ? std::clamp<uint64_t>(remMs, 1ull, 2ull)
+                ? 1ull
                 : std::clamp<uint64_t>(remMs, 1ull, 10ull);
             if (!state || !state->backgrounded.load(std::memory_order_acquire)) {
                 [ev waitUntilSignaledValue:sync_id timeoutMS:sliceMs];
