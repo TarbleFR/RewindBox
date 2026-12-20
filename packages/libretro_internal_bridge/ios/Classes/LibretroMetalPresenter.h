@@ -88,6 +88,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// Monotonic count of game drawables submitted for presentation (1 per frame
 /// normally, 2 per frame while Frame Interpolation emits an intermediate frame).
 @property(atomic, readonly) uint64_t presentedDrawableCount;
+/// Monotonic count of native frames for which Frame Interpolation emitted a
+/// paired 2-drawable presentation (real interpolated midpoint or 120 Hz hold).
+@property(atomic, readonly) uint64_t fiEmittedFrameCount;
 /// Diagnostic status of the last frame's interpolation path ("off",
 /// "active:metalfx_ios26", "active:videotoolbox_ios26", "bypass:thermal", ...).
 @property(atomic, copy, readonly) NSString *frameInterpStatus;

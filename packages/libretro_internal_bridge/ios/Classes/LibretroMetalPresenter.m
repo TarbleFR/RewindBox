@@ -277,15 +277,20 @@ static NSArray *SlangValues(NeoSlangProgram *program, NSDictionary<NSString *, N
 #pragma mark - MetalFX spatial upscaling (Metal 4 & Metal 3)
 
 /// One screen's scaler (MTL4FXSpatialScaler on Metal 4 / MTLFXSpatialScaler on
-/// Metal 3) with its two private textures, built off the emulation thread.
+/// Metal 3) with its private textures (plus optional lazy aux pair for FI),
+/// built off the emulation thread.
 @interface LibretroMetalFXScreen : NSObject
 @property(nonatomic, strong) id scaler;
 @property(nonatomic, strong) id<MTLTexture> input;
 @property(nonatomic, strong) id<MTLTexture> output;
+@property(nonatomic, strong, nullable) id<MTLTexture> auxInput;
+@property(nonatomic, strong, nullable) id<MTLTexture> auxOutput;
 @property(nonatomic, assign) LibretroMetalFXSize inputSize;
 @property(nonatomic, assign) LibretroMetalFXSize outputSize;
 @property(nonatomic, assign) LibretroMetalFXSize requestedOutputSize;
 @property(nonatomic, assign) MTLPixelFormat pixelFormat;
+@property(nonatomic, assign) MTLTextureUsage inputUsage;
+@property(nonatomic, assign) MTLTextureUsage outputUsage;
 @property(nonatomic, assign) BOOL hdr;
 @property(nonatomic, assign) BOOL metal4;
 @end
@@ -371,6 +376,8 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
     screen.outputSize = outSize;
     screen.requestedOutputSize = requestedOutput;
     screen.pixelFormat = pixelFormat;
+    screen.inputUsage = inputDesc.usage;
+    screen.outputUsage = outputDesc.usage;
     screen.hdr = hdr;
     screen.metal4 = isMetal4;
     return screen;
@@ -392,6 +399,13 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
 - (nullable id<MTLTexture>)encodeScreen:(LibretroMetalFXScreen *)screen
                                 content:(LibretroMetalFXSize)content
                                 runtime:(LibretroMetal4Runtime *)runtime;
+- (nullable id<MTLTexture>)encodeScreen:(LibretroMetalFXScreen *)screen
+                                  input:(id<MTLTexture>)input
+                                 output:(id<MTLTexture>)output
+                                content:(LibretroMetalFXSize)content
+                                runtime:(LibretroMetal4Runtime *)runtime;
+- (BOOL)ensureAuxTexturesForScreen:(LibretroMetalFXScreen *)screen;
+- (void)releaseAuxTextures;
 - (void)keepScreens:(NSUInteger)count;
 - (void)reset;
 - (void)shutdown;
@@ -442,6 +456,8 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   if (screen == nil) return;
   [_runtime retireAllocation:screen.input];
   [_runtime retireAllocation:screen.output];
+  if (screen.auxInput != nil) [_runtime retireAllocation:screen.auxInput];
+  if (screen.auxOutput != nil) [_runtime retireAllocation:screen.auxOutput];
 }
 
 - (void)recountLocked {
@@ -452,8 +468,66 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
     const NSUInteger bpp = (screen.pixelFormat == MTLPixelFormatRGBA16Float) ? 8u : 4u;
     bytes += (screen.inputSize.width * screen.inputSize.height + screen.outputSize.width * screen.outputSize.height) *
              bpp;
+    if (screen.auxInput != nil) {
+      bytes += screen.inputSize.width * screen.inputSize.height * bpp;
+    }
+    if (screen.auxOutput != nil) {
+      bytes += screen.outputSize.width * screen.outputSize.height * bpp;
+    }
   }
   _bytes = bytes;
+}
+
+- (BOOL)ensureAuxTexturesForScreen:(LibretroMetalFXScreen *)screen {
+  if (screen == nil || _runtime == nil || _runtime.device == nil) return NO;
+  if (screen.auxInput != nil && screen.auxOutput != nil) return YES;
+  MTLTextureDescriptor *inDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:screen.pixelFormat
+                                                                                    width:screen.inputSize.width
+                                                                                   height:screen.inputSize.height
+                                                                                mipmapped:NO];
+  inDesc.usage = screen.inputUsage;
+  inDesc.storageMode = MTLStorageModePrivate;
+  MTLTextureDescriptor *outDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:screen.pixelFormat
+                                                                                     width:screen.outputSize.width
+                                                                                    height:screen.outputSize.height
+                                                                                 mipmapped:NO];
+  outDesc.usage = screen.outputUsage;
+  outDesc.storageMode = MTLStorageModePrivate;
+  id<MTLTexture> auxIn = [_runtime.device newTextureWithDescriptor:inDesc];
+  id<MTLTexture> auxOut = [_runtime.device newTextureWithDescriptor:outDesc];
+  if (auxIn == nil || auxOut == nil) return NO;
+  auxIn.label = @"Libretro MetalFX aux input";
+  auxOut.label = @"Libretro MetalFX aux output";
+  [_runtime trackAllocation:auxIn];
+  [_runtime trackAllocation:auxOut];
+  os_unfair_lock_lock(&_lock);
+  screen.auxInput = auxIn;
+  screen.auxOutput = auxOut;
+  [self recountLocked];
+  os_unfair_lock_unlock(&_lock);
+  return YES;
+}
+
+- (void)releaseAuxTextures {
+  NSMutableArray<id<MTLTexture>> *toRetire = [NSMutableArray array];
+  os_unfair_lock_lock(&_lock);
+  for (NSUInteger index = 0; index < LIBRETRO_METALFX_SCREENS; index++) {
+    LibretroMetalFXScreen *screen = _built[index];
+    if (screen == nil) continue;
+    if (screen.auxInput != nil) {
+      [toRetire addObject:screen.auxInput];
+      screen.auxInput = nil;
+    }
+    if (screen.auxOutput != nil) {
+      [toRetire addObject:screen.auxOutput];
+      screen.auxOutput = nil;
+    }
+  }
+  [self recountLocked];
+  os_unfair_lock_unlock(&_lock);
+  for (id<MTLTexture> tex in toRetire) {
+    [_runtime retireAllocation:tex];
+  }
 }
 
 - (nullable LibretroMetalFXScreen *)screenAtIndex:(NSUInteger)index
@@ -617,15 +691,24 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
 }
 
 - (nullable id<MTLTexture>)encodeScreen:(LibretroMetalFXScreen *)screen
+                                  input:(id<MTLTexture>)input
+                                 output:(id<MTLTexture>)output
                                 content:(LibretroMetalFXSize)content
                                 runtime:(LibretroMetal4Runtime *)runtime {
-  if (screen == nil || runtime == nil) return nil;
+  if (screen == nil || input == nil || output == nil || runtime == nil) return nil;
   const BOOL ok = [runtime encodeMetalFXSpatialScaler:screen.scaler
-                                                input:screen.input
+                                                input:input
                                          contentWidth:content.width
                                         contentHeight:content.height
-                                               output:screen.output];
-  return ok ? screen.output : nil;
+                                               output:output];
+  return ok ? output : nil;
+}
+
+- (nullable id<MTLTexture>)encodeScreen:(LibretroMetalFXScreen *)screen
+                                content:(LibretroMetalFXSize)content
+                                runtime:(LibretroMetal4Runtime *)runtime {
+  if (screen == nil) return nil;
+  return [self encodeScreen:screen input:screen.input output:screen.output content:content runtime:runtime];
 }
 
 - (void)keepScreens:(NSUInteger)count {
@@ -789,8 +872,9 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   NSUInteger _gpuSampleCount;
   NSUInteger _gpuSampleNext;
   uint64_t _gpuGeneration;
-  _Atomic double _lastGpuMs;
+  _Atomic double _emaGpuMs;
   _Atomic uint64_t _presentedDrawableCount;
+  _Atomic uint64_t _fiEmittedFrameCount;
 
   // Immutable after init.
   NSArray<LibretroPresenterScreen *> *_defaultScreens;
@@ -841,6 +925,16 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   BOOL _fiResetNext;
   uint32_t _fiDupCountSinceUnique;
   BOOL _fiSkipNextDupPresent;
+  uint32_t _fiOverBudgetFrames;
+  uint32_t _fiBudgetHoldoffFrames;
+  uint32_t _mfxOverBudgetFrames;
+  uint32_t _mfxBudgetHoldoffFrames;
+  __weak LibretroMetalFXScreen *_fiMfxCacheScreen;
+  LibretroVideoSettings _fiMfxCacheSettings;
+  float _fiMfxCacheEdrHeadroom;
+  uint32_t _fiMfxCachePartW;
+  uint32_t _fiMfxCachePartH;
+  BOOL _fiMfxCacheValid;
 
   // VideoToolbox Low-Latency FI (emulation thread).
   LibretroVTFrameInterpolator *_vtFi;
@@ -929,8 +1023,9 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
                                                             format:LibretroScreenFormatOriginal
                                                        touchScreen:NO] ];
   atomic_init(&_shutDown, false);
-  atomic_init(&_lastGpuMs, 0.0);
+  atomic_init(&_emaGpuMs, 0.0);
   atomic_init(&_presentedDrawableCount, 0u);
+  atomic_init(&_fiEmittedFrameCount, 0u);
   _metalFXSupported = [LibretroMetal4Runtime supportsMetalFXSpatialOnDevice:_device];
   if (_metalFXSupported) _metalFX = [[LibretroMetalFXUpscaler alloc] initWithRuntime:_runtime];
   _metalFXFrameInterpSupported = [LibretroMetal4Runtime supportsMetalFXFrameInterpolationOnDevice:_device];
@@ -946,6 +1041,10 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
 
 - (uint64_t)presentedDrawableCount {
   return atomic_load(&_presentedDrawableCount);
+}
+
+- (uint64_t)fiEmittedFrameCount {
+  return atomic_load(&_fiEmittedFrameCount);
 }
 
 - (void)shutdown {
@@ -1938,6 +2037,8 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   _fiResetNext = YES;
   _fiDupCountSinceUnique = 0;
   _fiSkipNextDupPresent = NO;
+  _fiMfxCacheValid = NO;
+  _fiMfxCacheScreen = nil;
   [_vtFi resetHistory];
 }
 
@@ -1981,6 +2082,13 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   _fiResetNext = YES;
   _fiDupCountSinceUnique = 0;
   _fiSkipNextDupPresent = NO;
+  _fiOverBudgetFrames = 0;
+  _fiBudgetHoldoffFrames = 0;
+  _mfxOverBudgetFrames = 0;
+  _mfxBudgetHoldoffFrames = 0;
+  _fiMfxCacheValid = NO;
+  _fiMfxCacheScreen = nil;
+  [_metalFX releaseAuxTextures];
   if (_vtFi != nil) {
     [_vtFi invalidate];
     _vtFi = nil;
@@ -2454,7 +2562,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
                                   if (copied != nil) dispatch_group_leave(copied);
                                   dispatch_semaphore_signal(semaphore);
                                   LibretroMetalPresenter *owner = weakSelf;
-                                  if (ok && gpuMs > 0.0) {
+                                  if (ok && !isRepresent && gpuMs > 0.0) {
                                     [owner recordGPUTimeMs:gpuMs generation:generation];
                                   }
                                   [owner completeSlangActivation:slangCompletion
@@ -2473,11 +2581,19 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
 }
 
 /// Split-CB opt-in Frame Interpolation for single-screen cores:
-/// - CB 1 (offscreen, BEFORE nextDrawable): copy + optical flow + MetalFX/VT FI +
-///   optional MetalFX Spatial (reusing screen 0 only, zero screen 1 allocation/thrashing).
-/// - CB 2 (lightweight): presents midpoint drawable immediately (`[firstDrawable present]`).
-/// - CB 3 (lightweight): runs optional MetalFX Spatial (screen 0) on native + presents
-///   native drawable with relative hardware pacing (`presentAfterMinimumDuration:`).
+/// - Unique motion frames:
+///   - CB 1 (offscreen, BEFORE nextDrawable #1): copy + optical flow + MetalFX/VT FI +
+///     optional MetalFX Spatial #1 (mid -> mfxScreen.output).
+///   - CB 2 (lightweight): blits midpoint to firstDrawable (`[firstDrawable present]`).
+///   - CB 3 (offscreen, BEFORE nextDrawable #2): optional MetalFX Spatial #2
+///     (native -> mfxScreen.auxOutput, cached for subsequent 120 Hz hold frames) so GPU
+///     upscaling overlaps with waiting for scanout to return nativeDrawable.
+///   - CB 4 (lightweight): blits native to nativeDrawable with relative hardware pacing
+///     (`presentAfterMinimumDuration:`).
+/// - 120 Hz ProMotion duplicate hold frames (`targetHz >= 100`):
+///   - Skips optical flow and FI completely (the exact midpoint of A and A is A) and
+///     reuses cached `mfxScreen.auxOutput` with zero MetalFX passes (~0.6-0.8 ms GPU)
+///     to keep continuous 60 -> 120 Hz ProMotion cadence without drops or motion artifacts.
 - (nullable NSArray<NSValue *> *)tryEncodeFrameInterpolatedSplitWithEstimatedWidth:(NSUInteger)estW
                                                                    estimatedHeight:(NSUInteger)estH
                                                                            texture:(id<MTLTexture>)texture
@@ -2542,26 +2658,6 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
     return nil;
   }
 
-  if (isDuplicate) {
-    _fiDupCountSinceUnique++;
-    self.frameInterpActive = NO;
-    self.frameInterpStatus = @"bypass:duplicate";
-    return nil;
-  }
-
-  const uint32_t dupsBeforeUnique = _fiDupCountSinceUnique;
-  _fiDupCountSinceUnique = 0;
-  _fiSkipNextDupPresent = NO;
-
-  // In 60 Hz (30 -> 60) mode, a 50/60 Hz core emitting consecutive unique frames
-  // (no duplicate slot between them) is already running at native 60 FPS: never
-  // emit 2 drawables per 60 Hz frame on a 60 Hz cadence (which would throttle to 20-30 FPS).
-  if (settings.frameInterpTargetHz < 100 && self.coreFPS >= 45.0f && dupsBeforeUnique == 0u) {
-    self.frameInterpActive = NO;
-    self.frameInterpStatus = @"bypass:native_at_60hz";
-    return nil;
-  }
-
   const BOOL wantVT = (settings.frameInterpMode == LibretroVideoFrameInterpModeVideoToolbox) ||
                       (settings.frameInterpMode == LibretroVideoFrameInterpModeAuto && !_metalFXFrameInterpSupported &&
                        _videoToolboxFrameInterpSupported);
@@ -2573,18 +2669,61 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
     return nil;
   }
 
+  // In 60 Hz (30 -> 60) mode, duplicate slots are consumed by the previous unique
+  // frame's paired present; keep the exact bypass path untouched.
+  if (isDuplicate && settings.frameInterpTargetHz < 100) {
+    _fiDupCountSinceUnique++;
+    self.frameInterpActive = NO;
+    self.frameInterpStatus = @"bypass:duplicate";
+    return nil;
+  }
+
+  // In 120 Hz ProMotion mode, an identical consecutive frame (common on GBA RPGs/menus)
+  // has exact midpoint A = A: maintain paired 120 Hz presentation with zero optical flow
+  // and cached MetalFX output so the 120 Hz cadence stays continuous and artifact-free.
+  const BOOL canHold120 = isDuplicate && settings.frameInterpTargetHz >= 100;
+  uint32_t dupsBeforeUnique = 0u;
+  if (!canHold120) {
+    dupsBeforeUnique = _fiDupCountSinceUnique;
+    _fiDupCountSinceUnique = 0u;
+    _fiSkipNextDupPresent = NO;
+
+    // In 60 Hz (30 -> 60) mode, a 50/60 Hz core emitting consecutive unique frames
+    // (no duplicate slot between them) is already running at native 60 FPS: never
+    // emit 2 drawables per 60 Hz frame on a 60 Hz cadence (which would throttle to 20-30 FPS).
+    if (settings.frameInterpTargetHz < 100 && self.coreFPS >= 45.0f && dupsBeforeUnique == 0u) {
+      self.frameInterpActive = NO;
+      self.frameInterpStatus = @"bypass:native_at_60hz";
+      return nil;
+    }
+  }
+
   // Anchor optical-flow deltaTime and GPU budget strictly to the core's native
-  // period (or 2x period for 30 -> 60 Hz), never to a stalled measured wall-clock
-  // interval (prevents positive-feedback pacing spirals).
+  // period (or 2x period for 30 -> 60 Hz), using EMA-smoothed GPU time with
+  // consecutive-frame hysteresis so transient spikes never cause bang-bang resets.
   const double nomDt = (self.coreFPS > 1.0f) ? (1.0 / (double)self.coreFPS) : (1.0 / 60.0);
   const double fiDt = (settings.frameInterpTargetHz < 100 && dupsBeforeUnique >= 1u) ? (nomDt * 2.0) : nomDt;
   const double nativePeriodMs = fmax(16.0, fmin(34.0, fiDt * 1000.0));
-  const double lastGpuMs = atomic_load(&_lastGpuMs);
-  if (lastGpuMs > (nativePeriodMs - 3.5)) {
-    [self resetFrameInterpolatorHistory];
+  const double emaGpuMs = atomic_load(&_emaGpuMs);
+  if (_fiBudgetHoldoffFrames > 0u) {
+    _fiBudgetHoldoffFrames--;
+    _fiMfxCacheValid = NO;
     self.frameInterpActive = NO;
     self.frameInterpStatus = @"bypass:gpu_budget";
     return nil;
+  }
+  if (emaGpuMs > (nativePeriodMs - 1.5)) {
+    _fiOverBudgetFrames++;
+    if (_fiOverBudgetFrames >= 15u) {
+      _fiOverBudgetFrames = 0u;
+      _fiBudgetHoldoffFrames = 30u;
+      [self resetFrameInterpolatorHistory];
+      self.frameInterpActive = NO;
+      self.frameInterpStatus = @"bypass:gpu_budget";
+      return nil;
+    }
+  } else if (_fiOverBudgetFrames > 0u && emaGpuMs <= (nativePeriodMs - 2.5)) {
+    _fiOverBudgetFrames = 0u;
   }
 
   LibretroPresenterScreen *screen = estScreens[0];
@@ -2623,15 +2762,20 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   id<MTLBuffer> cutBuf = nil;
   NSString *activeTag = nil;
   NSMutableArray *cb1Retained = [NSMutableArray array];
+  BOOL didOffscreenCb1Work = NO;
 
-  id<MTLRenderPipelineState> copyPso = [self pipelineForPreset:nil pixelFormat:MTLPixelFormatBGRA8Unorm error:nil];
-  if (copyPso == nil) return nil;
-
-  // Ensure Metal 4 waits for any previous in-flight frame's read of persistent
-  // FI/MetalFX textures before CB 1 overwrites them.
+  // Ensure Metal 4 waits for any previous in-flight frame's read/write of persistent
+  // FI/MetalFX textures before CB 1 (or CB 2 on cache-hit hold) accesses them.
   [_runtime markConsumerBarrierNeeded];
 
-  if (wantMfxFI) {
+  if (canHold120) {
+    midTex = texture;
+    nativeSrcTex = texture;
+    cutBuf = nil;
+    activeTag = wantMfxFI ? @"active:metalfx_ios26_hold" : @"active:videotoolbox_ios26_hold";
+  } else if (wantMfxFI) {
+    id<MTLRenderPipelineState> copyPso = [self pipelineForPreset:nil pixelFormat:MTLPixelFormatBGRA8Unorm error:nil];
+    if (copyPso == nil) return nil;
     if (![self ensureMetalFXFrameInterpolatorForWidth:partW height:partH]) {
       self.frameInterpActive = NO;
       self.frameInterpStatus = @"unavailable:metalfx_fi_init";
@@ -2760,8 +2904,11 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
     nativeSrcTex = _fiSourceTex;
     cutBuf = _fiSceneCutBuf;
     activeTag = @"active:metalfx_ios26";
+    didOffscreenCb1Work = YES;
   } else {
     // VideoToolbox Low-Latency Frame Interpolation (iOS 26+).
+    id<MTLRenderPipelineState> copyPso = [self pipelineForPreset:nil pixelFormat:MTLPixelFormatBGRA8Unorm error:nil];
+    if (copyPso == nil) return nil;
     if (_vtFi == nil || _vtFiW != partW || _vtFiH != partH) {
       [_vtFi invalidate];
       _vtFi = [[LibretroVTFrameInterpolator alloc] initWithDevice:_device width:partW height:partH];
@@ -2808,11 +2955,12 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
     midTex = _vtFi.outputMidTexture;
     nativeSrcTex = texture;
     activeTag = @"active:videotoolbox_ios26";
+    didOffscreenCb1Work = YES;
   }
 
-  // Optional MetalFX Spatial + FI: reuse ONLY scaler slot 0 across CB 1 (mid)
-  // and CB 3 (native) via explicit Metal 4 queue barriers. Zero screen=1 allocation,
-  // zero duplicate-frame scaler destruction/rebuild thrashing, and half the MetalFX VRAM.
+  // Optional MetalFX Spatial + FI: reuse ONLY scaler slot 0 across CB 1 (mid) and
+  // CB 3 (native -> auxOutput) with EMA hysteresis budget control and zero-cost
+  // auxOutput reuse on 120 Hz hold frames.
   const BOOL estIsHdr = self.hdrActive;
   const MTLPixelFormat estFmt = estIsHdr ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm;
   const double estAlongX = fmax(quarterTurn ? estOutput.h : estOutput.w, 1.0);
@@ -2820,15 +2968,33 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   const LibretroSize texels = {source.w * frameWidth, source.h * frameHeight};
   const LibretroSize logicalSize = LibretroShaderSourceSize(texels, screen.nominalSize);
   const LibretroMetalFXSize natContent = LibretroMetalFXSizeMake(partW, partH);
-  const LibretroMetalFXSize midContent = LibretroMetalFXSizeMake(midTex.width, midTex.height);
+  const LibretroMetalFXSize midContent =
+      canHold120 ? natContent : LibretroMetalFXSizeMake(midTex.width, midTex.height);
   const BOOL sameContentSize = (midContent.width == natContent.width && midContent.height == natContent.height);
 
   LibretroMetalFXScreen *mfxScreen = nil;
   id<MTLTexture> upscaledMid = nil;
+  id<MTLTexture> upscaledNat = nil;
   NSString *mfxFailure = nil;
   const BOOL wantMfxWithFi = [self wantsMetalFX];
   if (wantMfxWithFi) {
-    if (lastGpuMs > (nativePeriodMs - 4.5)) {
+    BOOL mfxBudgetBypass = NO;
+    if (_mfxBudgetHoldoffFrames > 0u) {
+      _mfxBudgetHoldoffFrames--;
+      mfxBudgetBypass = YES;
+    } else if (emaGpuMs > (nativePeriodMs - 2.0)) {
+      _mfxOverBudgetFrames++;
+      if (_mfxOverBudgetFrames >= 15u) {
+        _mfxOverBudgetFrames = 0u;
+        _mfxBudgetHoldoffFrames = 45u;
+        _fiMfxCacheValid = NO;
+        mfxBudgetBypass = YES;
+      }
+    } else if (_mfxOverBudgetFrames > 0u && emaGpuMs <= (nativePeriodMs - 3.0)) {
+      _mfxOverBudgetFrames = 0u;
+    }
+
+    if (mfxBudgetBypass) {
       mfxFailure = @"METALFX_BUDGET";
     } else {
       const double mfxMaxFactor = self.metalFXFullScreenResolution ? 0.0 : LIBRETRO_METALFX_MAX_FACTOR;
@@ -2853,9 +3019,74 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
     }
   }
 
-  // If MetalFX slot 0 is ready and matches midTex dimensions (all 2D consoles <= 512px),
-  // run mid -> MetalFX Spatial right inside CB 1 (offscreen, before nextDrawable!).
-  if (mfxScreen != nil && sameContentSize) {
+  if (canHold120) {
+    // 120 Hz hold frame: reuse cached upscaled native auxOutput with zero MetalFX
+    // passes; on cache miss, upscale once into auxOutput and cache for subsequent holds.
+    if (mfxScreen != nil) {
+      const BOOL cacheHit =
+          _fiMfxCacheValid && _fiMfxCacheScreen == mfxScreen && mfxScreen.auxOutput != nil &&
+          _fiMfxCachePartW == partW && _fiMfxCachePartH == partH &&
+          fabsf(_fiMfxCacheEdrHeadroom - edrHeadroom) < 0.05f &&
+          LibretroVideoSettingsEqual(_fiMfxCacheSettings, settings);
+      if (cacheHit) {
+        upscaledMid = mfxScreen.auxOutput;
+        upscaledNat = mfxScreen.auxOutput;
+      } else {
+        id<MTLRenderPipelineState> holdInPso =
+            [self postPipelineNamed:@"libretro_post_present_frag" pixelFormat:mfxScreen.pixelFormat];
+        if (holdInPso != nil) {
+          const BOOL hasAux = [_metalFX ensureAuxTexturesForScreen:mfxScreen];
+          id<MTLTexture> holdIn = hasAux ? mfxScreen.auxInput : mfxScreen.input;
+          id<MTLTexture> holdOut = hasAux ? mfxScreen.auxOutput : mfxScreen.output;
+          LibretroPostUniforms holdInU;
+          FillPostUniforms(&holdInU, source, frameWidth, frameHeight, textureWidth, textureHeight, flipped, logicalSize,
+                           (double)natContent.width, (double)natContent.height, settings, estIsHdr, NO, NO,
+                           edrHeadroom, _frameCount);
+          [_runtime encodeRenderPassToTexture:holdIn
+                                   loadAction:MTLLoadActionDontCare
+                                   clearColor:MTLClearColorMake(0, 0, 0, 1)
+                              isFinalDrawable:NO
+                                        draws:^(LibretroMetalRenderEncoder *enc) {
+                                          [enc setViewport:(MTLViewport){0.0, 0.0, (double)natContent.width,
+                                                                         (double)natContent.height, 0.0, 1.0}];
+                                          [enc setRenderPipelineState:holdInPso];
+                                          [enc drawQuad:kFullUnitQuad
+                                               uniforms:&holdInU
+                                           uniformBytes:sizeof(holdInU)
+                                               texture0:texture
+                                               texture1:nil
+                                               sampler0:self->_nearest
+                                            fragBuffer1:nil];
+                                        }];
+          id<MTLTexture> upscaledHold = [_metalFX encodeScreen:mfxScreen
+                                                         input:holdIn
+                                                        output:holdOut
+                                                       content:natContent
+                                                       runtime:_runtime];
+          if (upscaledHold != nil) {
+            upscaledMid = upscaledHold;
+            upscaledNat = upscaledHold;
+            [cb1Retained addObject:mfxScreen];
+            if (hasAux) {
+              _fiMfxCacheScreen = mfxScreen;
+              _fiMfxCacheSettings = settings;
+              _fiMfxCacheEdrHeadroom = edrHeadroom;
+              _fiMfxCachePartW = partW;
+              _fiMfxCachePartH = partH;
+              _fiMfxCacheValid = YES;
+            } else {
+              _fiMfxCacheValid = NO;
+            }
+            didOffscreenCb1Work = YES;
+          } else {
+            _fiMfxCacheValid = NO;
+          }
+        }
+      }
+    }
+  } else if (mfxScreen != nil && sameContentSize) {
+    // Unique motion frame: run MetalFX Spatial #1 (mid -> mfxScreen.output) inside CB 1
+    // (offscreen, before nextDrawable #1) so CB 2 can present firstDrawable immediately.
     id<MTLRenderPipelineState> midInPso =
         (cutBuf != nil) ? [self postPipelineNamed:@"libretro_fi_present_cut_frag" pixelFormat:mfxScreen.pixelFormat]
                         : [self postPipelineNamed:@"libretro_post_present_frag" pixelFormat:mfxScreen.pixelFormat];
@@ -2880,17 +3111,24 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
                                            sampler0:self->_nearest
                                         fragBuffer1:cutBuf];
                                     }];
-      upscaledMid = [_metalFX encodeScreen:mfxScreen content:midContent runtime:_runtime];
+      upscaledMid = [_metalFX encodeScreen:mfxScreen
+                                     input:mfxScreen.input
+                                    output:mfxScreen.output
+                                   content:midContent
+                                   runtime:_runtime];
       if (upscaledMid != nil) {
         [cb1Retained addObject:mfxScreen];
       }
     }
   }
 
-  // === FLUSH CB 1 OFFSCREEN NOW (before calling nextDrawable!) ===
-  // The GPU immediately begins optical flow + FI + MetalFX #1 while CPU awaits scanout.
-  [_runtime flushIntermediateCommandBufferWithRetainedObjects:cb1Retained];
-  *flushedOut = YES;
+  // === FLUSH CB 1 OFFSCREEN NOW (only when CB 1 recorded FI / MetalFX work) ===
+  // On cache-hit 120 Hz hold frames, skip this flush so CB 2 encodes straight into
+  // the open command buffer with zero wasted commit overhead.
+  if (didOffscreenCb1Work) {
+    [_runtime flushIntermediateCommandBufferWithRetainedObjects:cb1Retained];
+    *flushedOut = YES;
+  }
 
   // === CB 2: Acquire firstDrawable and present midpoint IMMEDIATELY ===
   *acqStartOut = mach_absolute_time();
@@ -2931,6 +3169,10 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   }
   const double outputAlongX = fmax(quarterTurn ? output.h : output.w, 1.0);
   const double outputAlongY = fmax(quarterTurn ? output.w : output.h, 1.0);
+  const BOOL fullDrawableCover =
+      (output.x <= 0.5 && output.y <= 0.5 && (output.x + output.w) >= (outputWidth - 0.5) &&
+       (output.y + output.h) >= (outputHeight - 0.5));
+  const MTLLoadAction drawableLoadAction = fullDrawableCover ? MTLLoadActionDontCare : MTLLoadActionClear;
   simd_float4 quad[4];
   RotatedQuad(quad, output, outputWidth, outputHeight, rotation);
   const simd_float4 *_Nonnull quadPtr = quad;
@@ -2960,10 +3202,10 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
       memset(&su, 0, sizeof(su));
       SetPartUniforms(&su, LibretroRectUnit, (double)upscaledMid.width, (double)upscaledMid.height,
                       (double)upscaledMid.width, (double)upscaledMid.height, NO);
-      // isFinalDrawable:NO emits a post-fragment queue barrier so CB 3 safely waits
-      // for CB 2's read of mfxScreen.output before rewriting mfxScreen.input/output.
+      // isFinalDrawable:NO emits a post-fragment queue barrier so subsequent CBs wait
+      // cleanly before reusing scaler or persistent textures.
       [_runtime encodeRenderPassToTexture:target
-                               loadAction:MTLLoadActionClear
+                               loadAction:drawableLoadAction
                                clearColor:MTLClearColorMake(0, 0, 0, 1)
                           isFinalDrawable:NO
                                     draws:^(LibretroMetalRenderEncoder *enc) {
@@ -2989,13 +3231,18 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
       return nil;
     }
     LibretroPostUniforms midU;
-    FillPostUniforms(&midU, LibretroRectUnit, (double)midTex.width, (double)midTex.height, (double)midTex.width,
-                     (double)midTex.height, NO, logicalSize, outputAlongX, outputAlongY, settings, targetIsHdr,
-                     useSharp2DMid, settings.frameInterpFlickerGuard, edrHeadroom, _frameCount);
+    if (midTex == texture) {
+      FillPostUniforms(&midU, source, frameWidth, frameHeight, textureWidth, textureHeight, flipped, logicalSize,
+                       outputAlongX, outputAlongY, settings, targetIsHdr, useSharp2DMid, NO, edrHeadroom, _frameCount);
+    } else {
+      FillPostUniforms(&midU, LibretroRectUnit, (double)midTex.width, (double)midTex.height, (double)midTex.width,
+                       (double)midTex.height, NO, logicalSize, outputAlongX, outputAlongY, settings, targetIsHdr,
+                       useSharp2DMid, settings.frameInterpFlickerGuard, edrHeadroom, _frameCount);
+    }
     // isFinalDrawable:NO emits a post-fragment queue barrier so Frame N+1 CB 1
     // cannot overwrite _fiMidTex/_fiSourceTex while CB 2 is still sampling them.
     [_runtime encodeRenderPassToTexture:target
-                             loadAction:MTLLoadActionClear
+                             loadAction:drawableLoadAction
                              clearColor:MTLClearColorMake(0, 0, 0, 1)
                         isFinalDrawable:NO
                                   draws:^(LibretroMetalRenderEncoder *enc) {
@@ -3012,8 +3259,70 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   [_runtime queueDrawable:firstDrawable presentAtTime:0.0];
   atomic_fetch_add(&_presentedDrawableCount, 1u);
   [_runtime flushIntermediateCommandBufferWithRetainedObjects:cb2Retained];
+  *flushedOut = YES;
 
-  // === CB 3: Acquire nativeDrawable and present with relative VSYNC pacing ===
+  // === CB 3 (offscreen, BEFORE nextDrawable #2): MetalFX Spatial #2 (native -> auxOutput) ===
+  // Running MetalFX #2 offscreen right after submitting firstDrawable lets the GPU
+  // finish upscaling the native frame while CPU awaits scanout to free nativeDrawable,
+  // and caches auxOutput for zero-cost 120 Hz hold frames.
+  if (!canHold120) {
+    if (mfxScreen != nil && mfxMatchesActual && [_metalFX ensureAuxTexturesForScreen:mfxScreen]) {
+      id<MTLRenderPipelineState> natInPso =
+          [self postPipelineNamed:@"libretro_post_present_frag" pixelFormat:mfxScreen.pixelFormat];
+      if (natInPso != nil && [_runtime ensureFrameCommandBuffer]) {
+        LibretroPostUniforms natInU;
+        if (nativeSrcTex == texture) {
+          FillPostUniforms(&natInU, source, frameWidth, frameHeight, textureWidth, textureHeight, flipped, logicalSize,
+                           (double)natContent.width, (double)natContent.height, settings, targetIsHdr, NO, NO,
+                           edrHeadroom, _frameCount);
+        } else {
+          FillPostUniforms(&natInU, LibretroRectUnit, (double)nativeSrcTex.width, (double)nativeSrcTex.height,
+                           (double)nativeSrcTex.width, (double)nativeSrcTex.height, NO, logicalSize,
+                           (double)natContent.width, (double)natContent.height, settings, targetIsHdr, NO, NO,
+                           edrHeadroom, _frameCount);
+        }
+        [_runtime encodeRenderPassToTexture:mfxScreen.auxInput
+                                 loadAction:MTLLoadActionDontCare
+                                 clearColor:MTLClearColorMake(0, 0, 0, 1)
+                            isFinalDrawable:NO
+                                      draws:^(LibretroMetalRenderEncoder *enc) {
+                                        [enc setViewport:(MTLViewport){0.0, 0.0, (double)natContent.width,
+                                                                       (double)natContent.height, 0.0, 1.0}];
+                                        [enc setRenderPipelineState:natInPso];
+                                        [enc drawQuad:kFullUnitQuad
+                                             uniforms:&natInU
+                                         uniformBytes:sizeof(natInU)
+                                             texture0:nativeSrcTex
+                                             texture1:nil
+                                             sampler0:self->_nearest
+                                          fragBuffer1:nil];
+                                      }];
+        upscaledNat = [_metalFX encodeScreen:mfxScreen
+                                       input:mfxScreen.auxInput
+                                      output:mfxScreen.auxOutput
+                                     content:natContent
+                                     runtime:_runtime];
+        if (upscaledNat != nil) {
+          _fiMfxCacheScreen = mfxScreen;
+          _fiMfxCacheSettings = settings;
+          _fiMfxCacheEdrHeadroom = edrHeadroom;
+          _fiMfxCachePartW = partW;
+          _fiMfxCachePartH = partH;
+          _fiMfxCacheValid = YES;
+          [_runtime flushIntermediateCommandBufferWithRetainedObjects:@[ mfxScreen ]];
+        } else {
+          _fiMfxCacheValid = NO;
+          [_runtime flushIntermediateCommandBufferWithRetainedObjects:@[ mfxScreen ]];
+        }
+      } else {
+        _fiMfxCacheValid = NO;
+      }
+    } else {
+      _fiMfxCacheValid = NO;
+    }
+  }
+
+  // === CB 4 (final): Acquire nativeDrawable and present with relative VSYNC pacing ===
   id<CAMetalDrawable> nativeDrawable = [_layer nextDrawable];
   LibretroScreenMapping mapping;
   memset(&mapping, 0, sizeof(mapping));
@@ -3042,7 +3351,35 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   const BOOL canUseMfxNat = (mfxScreen != nil && natDstFmt == mfxScreen.pixelFormat && dstW == estW && dstH == estH);
   BOOL mfxNatDrawn = NO;
 
-  if (canUseMfxNat) {
+  if (canUseMfxNat && upscaledNat != nil) {
+    // Fast path: native frame was already upscaled offscreen in CB 3 (or cached on hold).
+    // Pure lightweight 1:1 blit into nativeDrawable (~0.3 ms GPU).
+    id<MTLRenderPipelineState> natPassPso = [self pipelineForPreset:nil pixelFormat:natDstFmt error:nil];
+    if (natPassPso != nil) {
+      [retained addObject:mfxScreen];
+      const BOOL oneToOne = (double)upscaledNat.width == outputAlongX && (double)upscaledNat.height == outputAlongY;
+      LibretroShaderUniforms su;
+      memset(&su, 0, sizeof(su));
+      SetPartUniforms(&su, LibretroRectUnit, (double)upscaledNat.width, (double)upscaledNat.height,
+                      (double)upscaledNat.width, (double)upscaledNat.height, NO);
+      [_runtime encodeRenderPassToTexture:nativeDrawable.texture
+                               loadAction:drawableLoadAction
+                               clearColor:MTLClearColorMake(0, 0, 0, 1)
+                          isFinalDrawable:NO
+                                    draws:^(LibretroMetalRenderEncoder *enc) {
+                                      [enc setRenderPipelineState:natPassPso];
+                                      [enc drawQuad:quadPtr
+                                           uniforms:&su
+                                       uniformBytes:sizeof(su)
+                                           texture0:upscaledNat
+                                           texture1:nil
+                                           sampler0:(oneToOne ? self->_nearest : self->_linear)
+                                        fragBuffer1:nil];
+                                    }];
+      mfxNatDrawn = YES;
+    }
+  } else if (canUseMfxNat) {
+    // Fallback if aux textures were unavailable (low VRAM): upscale native inline.
     id<MTLRenderPipelineState> natInPso =
         [self postPipelineNamed:@"libretro_post_present_frag" pixelFormat:mfxScreen.pixelFormat];
     id<MTLRenderPipelineState> natPassPso = [self pipelineForPreset:nil pixelFormat:natDstFmt error:nil];
@@ -3075,16 +3412,17 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
                                            sampler0:self->_nearest
                                         fragBuffer1:nil];
                                     }];
-      id<MTLTexture> upscaledNat = [_metalFX encodeScreen:mfxScreen content:natContent runtime:_runtime];
-      if (upscaledNat != nil) {
+      id<MTLTexture> inlineUpscaledNat = [_metalFX encodeScreen:mfxScreen content:natContent runtime:_runtime];
+      if (inlineUpscaledNat != nil) {
         [retained addObject:mfxScreen];
-        const BOOL oneToOne = (double)upscaledNat.width == outputAlongX && (double)upscaledNat.height == outputAlongY;
+        const BOOL oneToOne =
+            (double)inlineUpscaledNat.width == outputAlongX && (double)inlineUpscaledNat.height == outputAlongY;
         LibretroShaderUniforms su;
         memset(&su, 0, sizeof(su));
-        SetPartUniforms(&su, LibretroRectUnit, (double)upscaledNat.width, (double)upscaledNat.height,
-                        (double)upscaledNat.width, (double)upscaledNat.height, NO);
+        SetPartUniforms(&su, LibretroRectUnit, (double)inlineUpscaledNat.width, (double)inlineUpscaledNat.height,
+                        (double)inlineUpscaledNat.width, (double)inlineUpscaledNat.height, NO);
         [_runtime encodeRenderPassToTexture:nativeDrawable.texture
-                                 loadAction:MTLLoadActionClear
+                                 loadAction:drawableLoadAction
                                  clearColor:MTLClearColorMake(0, 0, 0, 1)
                             isFinalDrawable:NO
                                       draws:^(LibretroMetalRenderEncoder *enc) {
@@ -3092,7 +3430,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
                                         [enc drawQuad:quadPtr
                                              uniforms:&su
                                          uniformBytes:sizeof(su)
-                                             texture0:upscaledNat
+                                             texture0:inlineUpscaledNat
                                              texture1:nil
                                              sampler0:(oneToOne ? self->_nearest : self->_linear)
                                           fragBuffer1:nil];
@@ -3118,7 +3456,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
                          outputAlongY, settings, natIsHdr, useSharp2DNat, NO, edrHeadroom, _frameCount);
       }
       [_runtime encodeRenderPassToTexture:nativeDrawable.texture
-                               loadAction:MTLLoadActionClear
+                               loadAction:drawableLoadAction
                                clearColor:MTLClearColorMake(0, 0, 0, 1)
                           isFinalDrawable:NO
                                     draws:^(LibretroMetalRenderEncoder *enc) {
@@ -3142,6 +3480,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   const CFTimeInterval minDuration = (settings.frameInterpTargetHz >= 100) ? 0.005 : 0.010;
   [_runtime queueDrawable:nativeDrawable presentAfterMinimumDuration:minDuration];
   atomic_fetch_add(&_presentedDrawableCount, 1u);
+  atomic_fetch_add(&_fiEmittedFrameCount, 1u);
   if (settings.frameInterpTargetHz < 100) {
     _fiSkipNextDupPresent = YES;
   }
@@ -3165,6 +3504,8 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
                                      settings:(LibretroVideoSettings)settings
                                   edrHeadroom:(float)edrHeadroom
                                      retained:(NSMutableArray *)retained {
+  _fiMfxCacheValid = NO;
+  _fiMfxCacheScreen = nil;
   if (_slangProgram != nil) {
     [self noteMetalFXDrawn:NO failure:nil];
     return [self encodeSlangScreens:screens
@@ -4007,7 +4348,9 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
 
 - (void)recordGPUTimeMs:(double)milliseconds generation:(uint64_t)generation {
   if (!(milliseconds > 0.0) || !isfinite(milliseconds)) return;
-  atomic_store(&_lastGpuMs, milliseconds);
+  const double prevEma = atomic_load(&_emaGpuMs);
+  const double nextEma = (prevEma > 0.0) ? (prevEma * 0.85 + milliseconds * 0.15) : milliseconds;
+  atomic_store(&_emaGpuMs, nextEma);
   os_unfair_lock_lock(&_lock);
   if (generation == _gpuGeneration) {
     _gpuSamples[_gpuSampleNext] = milliseconds;

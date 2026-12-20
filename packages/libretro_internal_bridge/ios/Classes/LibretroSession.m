@@ -288,6 +288,7 @@ static NSString *LibretroThreadPlace(mach_port_t thread) {
   uint64_t _perfLastFrames;
   uint64_t _perfLastBusyTicks;
   uint64_t _perfLastPresentedDrawables;
+  uint64_t _perfLastFiFrames;
   NSArray<NSString *> *_perfLines;
   os_unfair_lock _perfRingLock;
   double _perfDeltaSamples[120];
@@ -321,6 +322,8 @@ static NSString *LibretroThreadPlace(mach_port_t thread) {
   uint64_t _liveTelemetryLastTicks;
   uint64_t _liveTelemetryLastFrames;
   uint64_t _liveTelemetryLastBusyTicks;
+  uint64_t _liveTelemetryLastPresentedDrawables;
+  uint64_t _liveTelemetryLastFiFrames;
   NSUInteger _mvkPollCounter;
   NSDictionary<NSString *, id> *_lastMoltenVKStats;
 
@@ -680,18 +683,22 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
   const uint64_t frames = atomic_load(&_perfFrames);
   const uint64_t busy = atomic_load(&_perfBusyTicks);
   const uint64_t presented = _presenter.presentedDrawableCount;
+  const uint64_t fiFrames = _presenter.fiEmittedFrameCount;
   const double seconds = (double)(now - _perfLastTime) * timebase.numer / timebase.denom / 1e9;
   const BOOL first = (_perfLastTime == 0);
   const uint64_t ranFrames = frames - _perfLastFrames;
   const uint64_t ranPresented = (presented >= _perfLastPresentedDrawables)
                                     ? (presented - _perfLastPresentedDrawables)
                                     : 0u;
+  const uint64_t ranFi = (fiFrames >= _perfLastFiFrames) ? (fiFrames - _perfLastFiFrames) : 0u;
   const double busyMs = (double)(busy - _perfLastBusyTicks) * timebase.numer / timebase.denom / 1e6;
   _perfLastTime = now;
   _perfLastFrames = frames;
   _perfLastBusyTicks = busy;
   _perfLastPresentedDrawables = presented;
+  _perfLastFiFrames = fiFrames;
 
+  const BOOL fiActiveInWindow = (ranFi > 0u) || _presenter.frameInterpActive;
   RBPerformanceHudSnapshot *snap = [[RBPerformanceHudSnapshot alloc] init];
   snap.engineName = _host.libraryName.length > 0 ? _host.libraryName : (_configuration.coreId ?: @"Libretro");
   snap.localeIdentifier = [self uiLocale];
@@ -701,7 +708,7 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
     const double target = _presenter.coreFPS > 1.0f ? _presenter.coreFPS : 60.0;
     snap.fps = fps;
     snap.targetFps = target;
-    if (_presenter.frameInterpActive && presentedFps > fps + 1.0) {
+    if (fiActiveInWindow && presentedFps > fps + 1.0) {
       snap.presentedFps = presentedFps;
     }
     snap.speedPercent = (fps / target) * 100.0;
@@ -718,7 +725,7 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
   NSMutableArray<NSString *> *badges = [NSMutableArray arrayWithCapacity:3];
   if (_presenter.hdrActive) [badges addObject:@"HDR"];
   if (_presenter.metalFXActive) [badges addObject:@"MFX"];
-  if (_presenter.frameInterpActive) [badges addObject:@"FI"];
+  if (fiActiveInWindow) [badges addObject:@"FI"];
   NSString *badgeSuffix = badges.count > 0 ? [@" " stringByAppendingString:[badges componentsJoinedByString:@" "]] : @"";
   if (fw > 0 && fh > 0) {
     snap.resolutionText = [NSString stringWithFormat:@"%u×%u%@", fw, fh, badgeSuffix];
@@ -1168,6 +1175,8 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
   _liveTelemetryLastTicks = 0;
   _liveTelemetryLastFrames = 0;
   _liveTelemetryLastBusyTicks = 0;
+  _liveTelemetryLastPresentedDrawables = 0;
+  _liveTelemetryLastFiFrames = 0;
   _mvkPollCounter = 0;
 }
 
@@ -1203,12 +1212,19 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
   const uint64_t now = mach_absolute_time();
   const uint64_t frames = atomic_load(&_perfFrames);
   const uint64_t busy = atomic_load(&_perfBusyTicks);
+  const uint64_t presented = _presenter.presentedDrawableCount;
+  const uint64_t fiFrames = _presenter.fiEmittedFrameCount;
   const uint64_t previousTicks = _liveTelemetryLastTicks;
   const uint64_t dFrames = frames >= _liveTelemetryLastFrames ? (frames - _liveTelemetryLastFrames) : frames;
   const uint64_t dBusy = busy >= _liveTelemetryLastBusyTicks ? (busy - _liveTelemetryLastBusyTicks) : busy;
+  const uint64_t dPresented =
+      presented >= _liveTelemetryLastPresentedDrawables ? (presented - _liveTelemetryLastPresentedDrawables) : 0u;
+  const uint64_t dFi = fiFrames >= _liveTelemetryLastFiFrames ? (fiFrames - _liveTelemetryLastFiFrames) : 0u;
   _liveTelemetryLastTicks = now;
   _liveTelemetryLastFrames = frames;
   _liveTelemetryLastBusyTicks = busy;
+  _liveTelemetryLastPresentedDrawables = presented;
+  _liveTelemetryLastFiFrames = fiFrames;
 
   NSDictionary<NSString *, id> *hostSnap = nil;
   NSDictionary<NSString *, id> *mvkSnap = nil;
@@ -1233,7 +1249,9 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
 
   const double sec = (double)(now - previousTicks) * tb.numer / tb.denom / 1e9;
   const double fps = sec > 0.05 ? ((double)dFrames / sec) : 0.0;
+  const double presentedFps = sec > 0.05 ? ((double)dPresented / sec) : 0.0;
   const double busyMs = dFrames > 0 ? ((double)dBusy * tb.numer / tb.denom / 1e6 / (double)dFrames) : 0.0;
+  const double displayHz = _controller.observedDisplayRefreshHz;
   const LibretroVideoSettings videoSettings = _presenter.videoSettings;
   NSMutableDictionary<NSString *, id> *payload = [NSMutableDictionary dictionaryWithDictionary:@{
     @"core_id": _configuration.coreId ?: @"",
@@ -1243,6 +1261,8 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
     @"content_crc32": _contentCRC != 0 ? [NSString stringWithFormat:@"%08x", _contentCRC] : @"",
     @"target_fps": @(_presenter.coreFPS > 1.0f ? _presenter.coreFPS : 60.0),
     @"fps": @(round(fps * 100.0) / 100.0),
+    @"presented_fps": @(round(presentedFps * 100.0) / 100.0),
+    @"display_hz": @(round(displayHz * 100.0) / 100.0),
     @"emu_busy_ms": @(round(busyMs * 1000.0) / 1000.0),
     @"gpu_ms": @(round(_presenter.gpuMilliseconds * 1000.0) / 1000.0),
     @"metal4_active": @(_presenter.metal4Active),
@@ -1252,7 +1272,8 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
     @"metalfx_active": @(_presenter.metalFXActive),
     @"color_profile": LibretroVideoColorProfileIdentifier(videoSettings.colorProfile),
     @"fi_mode": LibretroVideoFrameInterpModeIdentifier(videoSettings.frameInterpMode),
-    @"fi_active": @(_presenter.frameInterpActive),
+    @"fi_active": @((dFi > 0u) || _presenter.frameInterpActive),
+    @"fi_emitted_frames": @(dFi),
     @"fi_status": _presenter.frameInterpStatus ?: @"off",
     @"thermal_state": @(NSProcessInfo.processInfo.thermalState),
     @"jit_engine": _host.jitReportedEngine ?: (_host.jitCapable ? @"granted" : @"off"),

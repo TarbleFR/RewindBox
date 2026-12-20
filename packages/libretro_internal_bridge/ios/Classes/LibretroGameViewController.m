@@ -739,7 +739,7 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   const CGSize viewSize = self.view.bounds.size;
   const BOOL portrait = (viewSize.height > viewSize.width);
   const CGFloat maxW = MAX(164.0, viewSize.width - insets.left - insets.right - 16.0);
-  const CGFloat cardW = MIN(246.0, maxW);
+  const CGFloat cardW = MIN(268.0, maxW);
   const CGFloat cardH = portrait ? 96.0 : 102.0;
   CGRect frame = CGRectMake(insets.left + 8.0, insets.top + 8.0, cardW, cardH);
   UIButton *buttons[] = {_menuButton, _netplayButton, _performanceButton};
