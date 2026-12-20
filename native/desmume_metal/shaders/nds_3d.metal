@@ -52,7 +52,7 @@ struct Nds3DFrameUniforms {
     uint   fbWidth;
     uint   fbHeight;
     uint   texSmoothing;     // 0=nearest, 1=linear
-    uint   depthOffsetMode;  // 0=none, 1=-tol, 2=+tol
+    uint   write5551;        // 0=skip RGBA5551 copy, 1=write RGBA5551 for DISPCAPCNT
     float4 fogColor;
     float4 toonTable[32];
     float4 edgeColor[8];
@@ -69,8 +69,15 @@ struct Nds3DVOut {
 
 struct Nds3DFragOut {
     float4 color    [[color(0)]];
-    float4 polyInfo [[color(1)]]; // r=polyID/63, g=isWireframe, b=enableFog, a=isOpaque?1:0.5
+    float4 polyInfo [[color(1)]]; // r=polyID/63, g=isWireframe, b=enableFog, a=isOpaque?1:0
     float  depthOut [[depth(any)]];
+};
+
+// Early-Z / HSR-preserving output for standard Z-buffer rendering (useWBuffer == 0):
+// omitting [[depth(any)]] allows Apple Silicon TBDR to reject occluded fragments in hardware.
+struct Nds3DFragOutZBuf {
+    float4 color    [[color(0)]];
+    float4 polyInfo [[color(1)]];
 };
 
 vertex Nds3DVOut nds3d_geometry_vertex(uint vid [[vertex_id]],
@@ -180,6 +187,77 @@ fragment Nds3DFragOut nds3d_geometry_fragment(Nds3DVOut in [[stage_in]],
     return out;
 }
 
+// Hardware Z-buffer variant (useWBuffer == 0): uses rasterizer clip depth directly so Apple
+// Silicon TBDR keeps hardware Early-Z and HSR active at 10x (2560x1920).
+fragment Nds3DFragOutZBuf nds3d_geometry_fragment_zbuf(Nds3DVOut in [[stage_in]],
+                                                       texture2d<float, access::sample> tex [[texture(0)]],
+                                                       constant Nds3DFrameUniforms& u [[buffer(0)]]) {
+    const uint polyID         = (in.polyFlags >> 0u) & 0x3Fu;
+    const uint polyMode       = (in.polyFlags >> 6u) & 0x03u;
+    const bool polyEnableTex  = ((in.polyFlags >> 8u) & 1u) != 0u;
+    const bool polyEnableFog  = ((in.polyFlags >> 9u) & 1u) != 0u;
+    const bool isWireframe    = ((in.polyFlags >> 10u) & 1u) != 0u;
+    const bool singleBitAlpha = ((in.polyFlags >> 12u) & 1u) != 0u;
+    const uint wrapS          = (in.polyFlags >> 15u) & 0x03u;
+    const uint wrapT          = (in.polyFlags >> 17u) & 0x03u;
+
+    float4 texColor = float4(1.0f);
+    if (u.enableTexturing != 0u && polyEnableTex) {
+        const float2 uv = float2(wrap_coord(in.texCoord.x, wrapS),
+                                 wrap_coord(in.texCoord.y, wrapT));
+        if (u.texSmoothing != 0u) {
+            constexpr sampler sLin(coord::normalized, address::clamp_to_edge, filter::linear);
+            texColor = tex.sample(sLin, uv);
+            if (singleBitAlpha) {
+                if (texColor.a < 0.5f) {
+                    texColor.a = 0.0f;
+                } else {
+                    texColor.rgb = texColor.rgb / max(texColor.a, 1e-4f);
+                    texColor.a = 1.0f;
+                }
+            }
+        } else {
+            constexpr sampler sNear(coord::normalized, address::clamp_to_edge, filter::nearest);
+            texColor = tex.sample(sNear, uv);
+        }
+    }
+
+    float4 outCol = texColor * in.color;
+    if (polyMode == 1u) {
+        if (u.enableTexturing != 0u && polyEnableTex) {
+            outCol.rgb = mix(in.color.rgb, texColor.rgb, texColor.a);
+        } else {
+            outCol.rgb = in.color.rgb;
+        }
+        outCol.a = in.color.a;
+    } else if (polyMode == 2u) {
+        const uint toonIdx = clamp(uint(in.color.r * 31.0f + 0.5f), 0u, 31u);
+        const float3 toonCol = u.toonTable[toonIdx].rgb;
+        if (u.shadingMode != 0u) {
+            outCol.rgb = min(texColor.rgb * in.color.r + toonCol, float3(1.0f));
+        } else {
+            outCol.rgb = texColor.rgb * toonCol;
+        }
+    } else if (polyMode == 3u) {
+        outCol = in.color;
+    }
+
+    if (outCol.a < 0.001f) {
+        discard_fragment();
+    }
+    if (u.enableAlphaTest != 0u && (outCol.a + 1e-3f) < u.alphaTestRef) {
+        discard_fragment();
+    }
+
+    Nds3DFragOutZBuf out;
+    out.color = clamp(outCol, 0.0f, 1.0f);
+    out.polyInfo = float4(float(polyID) / 63.0f,
+                          isWireframe ? 1.0f : 0.0f,
+                          polyEnableFog ? 1.0f : 0.0f,
+                          (outCol.a > 0.999f) ? 1.0f : 0.0f);
+    return out;
+}
+
 // Stencil-only shadow volume fragment pass (passes 1..4 of DS POLYGON_MODE_SHADOW):
 // skips texturing and alpha discard so shadow mask polygons (polyID == 0, any alpha)
 // update stencil bit 0x80 with exact DS depth calculation, while color writes are masked off.
@@ -196,6 +274,13 @@ fragment Nds3DFragOut nds3d_shadow_stencil_fragment(Nds3DVOut in [[stage_in]],
     out.color = float4(0.0f);
     out.polyInfo = float4(0.0f);
     out.depthOut = d;
+    return out;
+}
+
+fragment Nds3DFragOutZBuf nds3d_shadow_stencil_fragment_zbuf() {
+    Nds3DFragOutZBuf out;
+    out.color = float4(0.0f);
+    out.polyInfo = float4(0.0f);
     return out;
 }
 
@@ -247,8 +332,9 @@ kernel void nds3d_post_edgemark_fog(
     if (gid.x >= u.fbWidth || gid.y >= u.fbHeight) return;
 
     float4 col = inColor.read(gid);
-    const float4 info0 = inPolyInfo.read(gid);
-    const float d0 = inDepth.read(gid).r;
+    const bool needAux = (u.enableEdgeMark != 0u) || (u.enableFog != 0u);
+    const float4 info0 = needAux ? inPolyInfo.read(gid) : float4(0.0f);
+    const float d0 = needAux ? inDepth.read(gid).r : 0.0f;
 
     // 1. Hardware Edge Marking (Nintendo DS 4-neighbor PolyID & depth check)
     if (u.enableEdgeMark != 0u && info0.g < 0.5f) {
@@ -318,11 +404,41 @@ kernel void nds3d_post_edgemark_fog(
     outColor8888[idx] = uchar4(q);
 
     // Optional RGBA5551 output (bit 15 = alpha != 0) for direct 3D Display Capture
-    if (outColor5551 != nullptr) {
+    if (u.write5551 != 0u && outColor5551 != nullptr) {
         const ushort r5 = ushort(q.r >> 3u);
         const ushort g5 = ushort(q.g >> 3u);
         const ushort b5 = ushort(q.b >> 3u);
         const ushort a1 = (q.a > 0u) ? 0x8000u : 0x0000u;
         outColor5551[idx] = a1 | (b5 << 10u) | (g5 << 5u) | r5;
+    }
+}
+
+// Ultra-fast 4-pixels-per-thread copy when Edge Marking & Fog are both disabled:
+// avoids reading polyInfoTex_ & depthTex_ (-39.3 MiB DRAM reads at 10x) and coalesces
+// 4x uchar4 writes into 128-bit stores.
+kernel void nds3d_post_copy_fast(
+    texture2d<half, access::read> inColor      [[texture(0)]],
+    device uchar4*                outColor8888 [[buffer(0)]],
+    device ushort*                outColor5551 [[buffer(1)]],
+    constant Nds3DFrameUniforms&  u            [[buffer(2)]],
+    uint2 gid [[thread_position_in_grid]]) {
+    const uint x0 = gid.x * 4u;
+    const uint y = gid.y;
+    if (y >= u.fbHeight || x0 >= u.fbWidth) return;
+
+    const uint baseIdx = y * u.fbWidth + x0;
+    const bool write16 = (u.write5551 != 0u && outColor5551 != nullptr);
+    const uint count = min(4u, u.fbWidth - x0);
+    for (uint k = 0u; k < count; ++k) {
+        const half4 c = inColor.read(uint2(x0 + k, y));
+        const uint4 q = uint4(clamp(c, half4(0.0h), half4(1.0h)) * 255.0h + 0.5h);
+        outColor8888[baseIdx + k] = uchar4(q);
+        if (write16) {
+            const ushort r5 = ushort(q.r >> 3u);
+            const ushort g5 = ushort(q.g >> 3u);
+            const ushort b5 = ushort(q.b >> 3u);
+            const ushort a1 = (q.a > 0u) ? 0x8000u : 0x0000u;
+            outColor5551[baseIdx + k] = a1 | (b5 << 10u) | (g5 << 5u) | r5;
+        }
     }
 }

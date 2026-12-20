@@ -116,11 +116,15 @@ MetalPresenter::~MetalPresenter() {
         mfxOutTex_[i] = nil;
         mfxSpatial_[i] = nil;
         mfxSpatialFence_[i] = nil;
+        ReleaseScreenSlot(i);
     }
-    if (topTex_ && rt_) rt_->UntrackAndDeferRelease(topTex_);
-    if (botTex_ && rt_) rt_->UntrackAndDeferRelease(botTex_);
-    topTex_ = nil;
-    botTex_ = nil;
+    {
+        std::lock_guard<std::mutex> clk(captureMutex_);
+        lastScreenTex_[0] = nil;
+        lastScreenTex_[1] = nil;
+        lastScreenW_[0] = lastScreenH_[0] = 0;
+        lastScreenW_[1] = lastScreenH_[1] = 0;
+    }
 }
 
 void MetalPresenter::SetMaxDisplayHz(uint32_t hz) {
@@ -343,13 +347,131 @@ bool MetalPresenter::EnsurePipelines() {
     return presentPso_ != nil;
 }
 
-void MetalPresenter::EnsureScreenTextures(uint32_t topW, uint32_t topH, uint32_t botW, uint32_t botH) {
-    auto ensureOne = [&](id<MTLTexture> __strong& tex, uint32_t& curW, uint32_t& curH,
-                         uint32_t reqW, uint32_t reqH, NSString* label) {
-        reqW = std::clamp(reqW, 1u, 4096u);
-        reqH = std::clamp(reqH, 1u, 4096u);
-        if (tex && curW == reqW && curH == reqH) return;
-        if (tex && rt_) rt_->UntrackAndDeferRelease(tex);
+void MetalPresenter::ReleaseScreenSlot(int slot) {
+    if (slot < 0 || slot > 1) return;
+    if (screenTiledTex_[slot]) {
+        if (rt_) rt_->UntrackAndDeferRelease(screenTiledTex_[slot]);
+        screenTiledTex_[slot] = nil;
+    }
+    for (int r = 0; r < 2; ++r) {
+        if (screenLinTex_[slot][r]) {
+            if (rt_) rt_->UntrackAndDeferRelease(screenLinTex_[slot][r]);
+            screenLinTex_[slot][r] = nil;
+        }
+        if (screenLinBuf_[slot][r]) {
+            if (rt_) rt_->UntrackAndDeferRelease(screenLinBuf_[slot][r]);
+            screenLinBuf_[slot][r] = nil;
+        }
+    }
+    screenLinRowBytes_[slot] = 0;
+    screenW_[slot] = 0;
+    screenH_[slot] = 0;
+    screenIsLinear_[slot] = false;
+    screenRingIdx_[slot] = 0;
+}
+
+id<MTLTexture> MetalPresenter::UploadScreenTexture(int slot,
+                                                   const void* rgba,
+                                                   uint32_t reqW,
+                                                   uint32_t reqH,
+                                                   bool needTiledForSpatial) {
+    if (slot < 0 || slot > 1 || !device_) return nil;
+    reqW = std::clamp(reqW, 1u, 4096u);
+    reqH = std::clamp(reqH, 1u, 4096u);
+
+    // High-res (>= 256K px, e.g. 4x..10x) screens that do NOT feed MetalFX Spatial use a 2-slot
+    // linear MTLBuffer-backed MTLTexture ring so CPU upload is a pure linear NEON memcpy (~0.4 ms
+    // at 2560x1920 instead of ~5-6 ms single-threaded Morton swizzle inside replaceRegion:).
+    const bool wantLinear = !needTiledForSpatial && (size_t(reqW) * reqH >= 256u * 1024u);
+    NSString* label = (slot == 0) ? @"DesmumeMetal.TopScreen" : @"DesmumeMetal.BottomScreen";
+
+    if (wantLinear) {
+        const bool match = screenIsLinear_[slot] &&
+                           screenW_[slot] == reqW && screenH_[slot] == reqH &&
+                           screenLinBuf_[slot][0] && screenLinBuf_[slot][1] &&
+                           screenLinTex_[slot][0] && screenLinTex_[slot][1];
+        if (!match) {
+            ReleaseScreenSlot(slot);
+            const size_t align = std::max<size_t>(
+                16u, [device_ minimumLinearTextureAlignmentForPixelFormat:MTLPixelFormatRGBA8Unorm]);
+            const size_t srcRow = size_t(reqW) * 4u;
+            const size_t rowBytes = (srcRow + align - 1u) & ~(align - 1u);
+            const size_t bufBytes = rowBytes * size_t(reqH);
+
+            MTLTextureDescriptor* td =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                   width:reqW
+                                                                  height:reqH
+                                                               mipmapped:NO];
+            td.storageMode = MTLStorageModeShared;
+            td.usage = MTLTextureUsageShaderRead;
+
+            bool ok = true;
+            for (int r = 0; r < 2; ++r) {
+                id<MTLBuffer> buf = [device_ newBufferWithLength:bufBytes options:MTLResourceStorageModeShared];
+                if (!buf) {
+                    ok = false;
+                    break;
+                }
+                td.resourceOptions = buf.resourceOptions;
+                id<MTLTexture> tex = [buf newTextureWithDescriptor:td offset:0 bytesPerRow:rowBytes];
+                if (!tex) {
+                    ok = false;
+                    break;
+                }
+                buf.label = label;
+                tex.label = label;
+                if (rt_) {
+                    // Track only the backing MTLBuffer in MTLResidencySet (buffer-backed textures
+                    // inherit residency from their backing buffer in Metal 4).
+                    rt_->TrackResource(buf);
+                }
+                screenLinBuf_[slot][r] = buf;
+                screenLinTex_[slot][r] = tex;
+            }
+            if (ok) {
+                screenLinRowBytes_[slot] = rowBytes;
+                screenW_[slot] = reqW;
+                screenH_[slot] = reqH;
+                screenIsLinear_[slot] = true;
+                screenRingIdx_[slot] = 0;
+            } else {
+                ReleaseScreenSlot(slot);
+            }
+        }
+
+        if (screenIsLinear_[slot]) {
+            const uint32_t r = screenRingIdx_[slot];
+            screenRingIdx_[slot] ^= 1u;
+            id<MTLBuffer> dstBuf = screenLinBuf_[slot][r];
+            id<MTLTexture> dstTex = screenLinTex_[slot][r];
+            if (rgba && dstBuf) {
+                const size_t srcRow = size_t(reqW) * 4u;
+                const size_t dstRow = screenLinRowBytes_[slot];
+                uint8_t* dst = static_cast<uint8_t*>(dstBuf.contents);
+                if (dstRow == srcRow) {
+                    std::memcpy(dst, rgba, srcRow * size_t(reqH));
+                } else {
+                    const uint8_t* src = static_cast<const uint8_t*>(rgba);
+                    for (uint32_t y = 0; y < reqH; ++y) {
+                        std::memcpy(dst + size_t(y) * dstRow, src + size_t(y) * srcRow, srcRow);
+                    }
+                }
+            }
+            {
+                std::lock_guard<std::mutex> clk(captureMutex_);
+                lastScreenTex_[slot] = dstTex;
+                lastScreenW_[slot] = reqW;
+                lastScreenH_[slot] = reqH;
+            }
+            return dstTex;
+        }
+    }
+
+    // Compact 256x192 or MetalFX Spatial input path (tiled MTLStorageModeShared texture)
+    if (screenIsLinear_[slot] || !screenTiledTex_[slot] ||
+        screenW_[slot] != reqW || screenH_[slot] != reqH) {
+        ReleaseScreenSlot(slot);
         MTLTextureDescriptor* td =
             [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
                                                                width:reqW
@@ -357,16 +479,31 @@ void MetalPresenter::EnsureScreenTextures(uint32_t topW, uint32_t topH, uint32_t
                                                            mipmapped:NO];
         td.storageMode = MTLStorageModeShared;
         td.usage = MTLTextureUsageShaderRead;
-        tex = [device_ newTextureWithDescriptor:td];
+        id<MTLTexture> tex = [device_ newTextureWithDescriptor:td];
         if (tex) {
             tex.label = label;
             if (rt_) rt_->TrackResource(tex);
-            curW = reqW;
-            curH = reqH;
+            screenTiledTex_[slot] = tex;
+            screenW_[slot] = reqW;
+            screenH_[slot] = reqH;
+            screenIsLinear_[slot] = false;
         }
-    };
-    ensureOne(topTex_, topTexW_, topTexH_, topW, topH, @"DesmumeMetal.TopScreen");
-    ensureOne(botTex_, botTexW_, botTexH_, botW, botH, @"DesmumeMetal.BottomScreen");
+    }
+
+    id<MTLTexture> tex = screenTiledTex_[slot];
+    if (rgba && tex) {
+        [tex replaceRegion:MTLRegionMake2D(0, 0, reqW, reqH)
+               mipmapLevel:0
+                 withBytes:rgba
+               bytesPerRow:reqW * 4u];
+    }
+    {
+        std::lock_guard<std::mutex> clk(captureMutex_);
+        lastScreenTex_[slot] = tex;
+        lastScreenW_[slot] = reqW;
+        lastScreenH_[slot] = reqH;
+    }
+    return tex;
 }
 
 id<MTLTexture> MetalPresenter::EnsureMetalFXSpatial(int slot, uint32_t inW, uint32_t inH,
@@ -781,22 +918,8 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
     }
 
     @autoreleasepool {
-        // 1. Upload DS top & bottom screens into shared UMA textures
-        EnsureScreenTextures(frame.topWidth, frame.topHeight, frame.bottomWidth, frame.bottomHeight);
-        if (frame.topRgba && topTex_) {
-            [topTex_ replaceRegion:MTLRegionMake2D(0, 0, frame.topWidth, frame.topHeight)
-                       mipmapLevel:0
-                         withBytes:frame.topRgba
-                       bytesPerRow:frame.topWidth * 4u];
-        }
-        if (frame.bottomRgba && botTex_) {
-            [botTex_ replaceRegion:MTLRegionMake2D(0, 0, frame.bottomWidth, frame.bottomHeight)
-                       mipmapLevel:0
-                         withBytes:frame.bottomRgba
-                       bytesPerRow:frame.bottomWidth * 4u];
-        }
-
-        // 2. Compute dual-screen layout & cache rects for touch mapping
+        // 1. Compute dual-screen layout FIRST so we know whether each screen needs MetalFX Spatial
+        //    (tiled input) vs high-res direct sampling (fast linear UMA memcpy ring).
         ScreenRectPx topRect{}, botRect{};
         ComputeLayout(surfW, surfH, portrait, cfg, topRect, botRect);
         {
@@ -805,9 +928,28 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
             lastBottomRect_ = botRect;
         }
 
+        const uint32_t topOutW = uint32_t(std::lround(topRect.w));
+        const uint32_t topOutH = uint32_t(std::lround(topRect.h));
+        const uint32_t botOutW = uint32_t(std::lround(botRect.w));
+        const uint32_t botOutH = uint32_t(std::lround(botRect.h));
+        const bool willSpatialTop = cfg.metalfxSpatial && topRect.visible &&
+                                    frame.topWidth >= 32 && frame.topHeight >= 32 &&
+                                    topOutW > frame.topWidth && topOutH > frame.topHeight;
+        const bool willSpatialBot = cfg.metalfxSpatial && botRect.visible &&
+                                    frame.bottomWidth >= 32 && frame.bottomHeight >= 32 &&
+                                    botOutW > frame.bottomWidth && botOutH > frame.bottomHeight;
+
+        // 2. Upload DS top & bottom screens into UMA textures
+        const double upT0 = CACurrentMediaTime();
+        id<MTLTexture> topUploaded = UploadScreenTexture(
+            0, frame.topRgba, frame.topWidth, frame.topHeight, willSpatialTop);
+        id<MTLTexture> botUploaded = UploadScreenTexture(
+            1, frame.bottomRgba, frame.bottomWidth, frame.bottomHeight, willSpatialBot);
+        outMetrics.uploadMs = (CACurrentMediaTime() - upT0) * 1000.0;
+
         // 3. Optional genuine Apple MetalFX Spatial Upscaling per screen
-        id<MTLTexture> topSrc = topTex_;
-        id<MTLTexture> botSrc = botTex_;
+        id<MTLTexture> topSrc = topUploaded;
+        id<MTLTexture> botSrc = botUploaded;
         bool spatialRanTop = false;
         bool spatialRanBot = false;
 
@@ -822,10 +964,9 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
         };
 
         if (cfg.metalfxSpatial) {
-            if (topRect.visible && topTex_) {
+            if (willSpatialTop && topUploaded) {
                 id<MTLTexture> upscaled = EnsureMetalFXSpatial(
-                    0, frame.topWidth, frame.topHeight,
-                    uint32_t(std::lround(topRect.w)), uint32_t(std::lround(topRect.h)));
+                    0, frame.topWidth, frame.topHeight, topOutW, topOutH);
                 if (upscaled) {
                     topSrc = upscaled;
                     spatialRanTop = true;
@@ -835,10 +976,9 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
             } else if (mfxOutTex_[0] || mfxSpatial_[0]) {
                 releaseSpatialSlot(0);
             }
-            if (botRect.visible && botTex_) {
+            if (willSpatialBot && botUploaded) {
                 id<MTLTexture> upscaled = EnsureMetalFXSpatial(
-                    1, frame.bottomWidth, frame.bottomHeight,
-                    uint32_t(std::lround(botRect.w)), uint32_t(std::lround(botRect.h)));
+                    1, frame.bottomWidth, frame.bottomHeight, botOutW, botOutH);
                 if (upscaled) {
                     botSrc = upscaled;
                     spatialRanBot = true;
@@ -896,7 +1036,8 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
             for (int s = 0; s < 2; ++s) {
                 const bool active = (s == 0) ? spatialRanTop : spatialRanBot;
                 if (!active || !mfxSpatial_[s] || !mfxOutTex_[s]) continue;
-                id<MTLTexture> inTex = (s == 0) ? topTex_ : botTex_;
+                id<MTLTexture> inTex = (s == 0) ? topUploaded : botUploaded;
+                if (!inTex) continue;
 #if DM_HAS_METAL4_SDK
                 if (pkt.useMetal4 && mfxSpatialIsM4_[s]) {
                     if (@available(iOS 26.0, *)) {
@@ -1254,7 +1395,9 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
             };
 
             // CB 2: Acquire drawable 1 and present IMMEDIATELY (never stalled behind drawable 2)
+            const double nd1T0 = CACurrentMediaTime();
             id<CAMetalDrawable> drawable1 = [layer nextDrawable];
+            outMetrics.nextDrawable1Ms = (CACurrentMediaTime() - nd1T0) * 1000.0;
             if (!drawable1) {
                 rt_->FinalizeSplitPacketNoDrawable(pkt);
                 if (doInterp) {
@@ -1267,7 +1410,9 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
 
                 // CB 3: Acquire drawable 2 AFTER CB 2 is already in flight and pace with
                 // hardware-relative minimum duration (5.0 ms @ 120 Hz -> exact VSync k+1).
+                const double nd2T0 = CACurrentMediaTime();
                 id<CAMetalDrawable> drawable2 = [layer nextDrawable];
+                outMetrics.nextDrawable2Ms = (CACurrentMediaTime() - nd2T0) * 1000.0;
                 if (drawable2) {
                     PresentSubPacket sub2 = rt_->BeginPresentSubPacket(pkt, true, @"DesmumeMetal.FG.Native");
                     encodeSubCopy(sub2, drawable2.texture, false);
@@ -1290,7 +1435,9 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
             fgSlot_ ^= 1u;
         } else {
             // 6. Path B: Standard direct Metal 4 / Metal 3 presentation (zero FI overhead)
+            const double nd1T0 = CACurrentMediaTime();
             id<CAMetalDrawable> drawable = [layer nextDrawable];
+            outMetrics.nextDrawable1Ms = (CACurrentMediaTime() - nd1T0) * 1000.0;
             if (drawable) {
                 EncodeComposePass(pkt, drawable.texture, surfW, surfH, topRect, botRect, topSrc, botSrc, cfg);
             }
@@ -1328,13 +1475,22 @@ int MetalPresenter::CaptureLastRGBA(uint8_t** outRgba, uint32_t* outW, uint32_t*
     *outRgba = nullptr;
     *outW = 0;
     *outH = 0;
-    if (!topTex_) return -1;
+
+    id<MTLTexture> topTex = nil;
+    id<MTLTexture> botTex = nil;
+    uint32_t tw = 0, th = 0, bw = 0, bh = 0;
+    {
+        std::lock_guard<std::mutex> clk(captureMutex_);
+        topTex = lastScreenTex_[0];
+        botTex = lastScreenTex_[1];
+        tw = lastScreenW_[0];
+        th = lastScreenH_[0];
+        bw = botTex ? lastScreenW_[1] : 0;
+        bh = botTex ? lastScreenH_[1] : 0;
+    }
+    if (!topTex || tw == 0 || th == 0) return -1;
 
     // Capture stacked Top + Bottom directly from shared UMA textures (safe for OCR & screenshots!)
-    const uint32_t tw = topTexW_;
-    const uint32_t th = topTexH_;
-    const uint32_t bw = botTex_ ? botTexW_ : 0;
-    const uint32_t bh = botTex_ ? botTexH_ : 0;
     const uint32_t outWidth = std::max(tw, bw);
     const uint32_t outHeight = th + bh;
     if (outWidth == 0 || outHeight == 0) return -1;
@@ -1342,15 +1498,15 @@ int MetalPresenter::CaptureLastRGBA(uint8_t** outRgba, uint32_t* outW, uint32_t*
     uint8_t* buf = static_cast<uint8_t*>(std::calloc(size_t(outWidth) * outHeight, 4u));
     if (!buf) return -1;
 
-    [topTex_ getBytes:buf
-          bytesPerRow:outWidth * 4u
-           fromRegion:MTLRegionMake2D(0, 0, tw, th)
-          mipmapLevel:0];
-    if (botTex_ && bw > 0 && bh > 0) {
-        [botTex_ getBytes:(buf + size_t(th) * outWidth * 4u)
-              bytesPerRow:outWidth * 4u
-               fromRegion:MTLRegionMake2D(0, 0, bw, bh)
-              mipmapLevel:0];
+    [topTex getBytes:buf
+         bytesPerRow:outWidth * 4u
+          fromRegion:MTLRegionMake2D(0, 0, tw, th)
+         mipmapLevel:0];
+    if (botTex && bw > 0 && bh > 0) {
+        [botTex getBytes:(buf + size_t(th) * outWidth * 4u)
+             bytesPerRow:outWidth * 4u
+              fromRegion:MTLRegionMake2D(0, 0, bw, bh)
+             mipmapLevel:0];
     }
 
     *outRgba = buf;

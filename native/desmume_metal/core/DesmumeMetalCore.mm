@@ -1162,6 +1162,8 @@ static void EmulationLoop(NeoDesmumeMetalInstance* inst) {
     auto fpsWindowStart = Clock::now();
     uint32_t windowFrames = 0;
     uint32_t frameIdx = 0;
+    uint32_t perfLogFrames = 0;
+    double sumEmuMs = 0.0, sumPresMs = 0.0, sumUpMs = 0.0, sumNd1Ms = 0.0, sumNd2Ms = 0.0;
 
     while (!inst->stopRequested.load(std::memory_order_acquire)) {
         if (inst->paused.load(std::memory_order_acquire)) {
@@ -1228,6 +1230,7 @@ static void EmulationLoop(NeoDesmumeMetalInstance* inst) {
 
             FlushCoreAudioBatch();
             SPU_Emulate_user();
+            const auto afterEmu = Clock::now();
 
             // Grab display pointers (custom high-res buffer if 3D/custom ran, else compact 256x192 native)
             const NDSDisplayInfo& di = GPU->GetDisplayInfo();
@@ -1261,16 +1264,42 @@ static void EmulationLoop(NeoDesmumeMetalInstance* inst) {
                 inst->presenter->Present(dsf, pm);
             }
 
-            const double cpuMs = std::chrono::duration<double, std::milli>(Clock::now() - frameStart).count();
+            const auto now = Clock::now();
+            const double emuMs = std::chrono::duration<double, std::milli>(afterEmu - frameStart).count();
+            const double presMs = std::chrono::duration<double, std::milli>(now - afterEmu).count();
+            const double cpuMs = emuMs + presMs;
+            const bool ran3D = di.didPerformCustomRender[NDSDisplayID_Main] ||
+                               di.didPerformCustomRender[NDSDisplayID_Touch];
+            const double gpu3dMs = ran3D ? inst->runtime.Last3DGpuMs() : 0.0;
+            const double gpuPresMs = inst->runtime.LastGpuMs();
+            const double totalGpuMs = gpuPresMs + gpu3dMs;
+
             inst->totalFrames.fetch_add(1, std::memory_order_relaxed);
             windowFrames++;
 
-            const auto now = Clock::now();
+            sumEmuMs += emuMs;
+            sumPresMs += presMs;
+            sumUpMs += pm.uploadMs;
+            sumNd1Ms += pm.nextDrawable1Ms;
+            sumNd2Ms += pm.nextDrawable2Ms;
+            perfLogFrames++;
+            if (perfLogFrames >= 120u) {
+                const double inv = 1.0 / double(perfLogFrames);
+                WriteSessionLog(inst,
+                                "[perf] fps=%.1f pres=%.1f emu=%.2f pres_cpu=%.2f up=%.2f nd1=%.2f nd2=%.2f gpu3d=%.2f gpupres=%.2f poly=%u top=%ux%u bot=%ux%u fi=%s",
+                                inst->nativeFps, pm.presentedFps,
+                                sumEmuMs * inv, sumPresMs * inv, sumUpMs * inv, sumNd1Ms * inv, sumNd2Ms * inv,
+                                gpu3dMs, gpuPresMs, DesmumeMetal::GetMetal3DLastPolyCount(),
+                                dsf.topWidth, dsf.topHeight, dsf.bottomWidth, dsf.bottomHeight, pm.fiStatus);
+                sumEmuMs = sumPresMs = sumUpMs = sumNd1Ms = sumNd2Ms = 0.0;
+                perfLogFrames = 0;
+            }
+
             const double winSec = std::chrono::duration<double>(now - fpsWindowStart).count();
             {
                 std::lock_guard<std::mutex> slk(inst->statsMutex);
                 inst->cpuFrameMs = (inst->cpuFrameMs <= 0.0) ? cpuMs : (inst->cpuFrameMs * 0.90 + cpuMs * 0.10);
-                inst->gpuFrameMs = inst->runtime.LastGpuMs();
+                inst->gpuFrameMs = totalGpuMs;
                 inst->presentedFps = pm.presentedFps;
                 inst->interpolatedFps = pm.interpolatedFps;
                 inst->outputW = pm.outputWidth;
@@ -1294,13 +1323,15 @@ static void EmulationLoop(NeoDesmumeMetalInstance* inst) {
             }
         }
 
-        // Frame pacing (59.8261 Hz native DS cadence unless Fast Forward is active)
+        // Frame pacing (59.8261 Hz native DS cadence unless Fast Forward is active).
+        // Clamp catch-up to 1 framePeriod so a brief hitch never fires 3 back-to-back catch-up
+        // bursts into the 3-drawable 120 Hz ProMotion swapchain.
         if (!fastForward) {
             nextDeadline += framePeriod;
             const auto now = Clock::now();
             if (nextDeadline > now) {
                 std::this_thread::sleep_until(nextDeadline);
-            } else if ((now - nextDeadline) > std::chrono::milliseconds(50)) {
+            } else if ((now - nextDeadline) > framePeriod) {
                 nextDeadline = now;
             }
         } else {

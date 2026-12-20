@@ -48,9 +48,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <dlfcn.h>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -86,6 +89,16 @@ struct PresentSubPacket {
     bool useMetal4 = false;
     id m4CmdBuf = nil;      // id<MTL4CommandBuffer>
     id m4ArgTableF = nil;   // id<MTL4ArgumentTable>
+    id<MTLCommandBuffer> m3CmdBuf = nil;
+};
+
+struct Frame3DPacket {
+    uint64_t seq = 0;
+    bool useMetal4 = false;
+    id m4CmdBuf = nil;      // id<MTL4CommandBuffer>
+    id m4ArgTableV = nil;   // id<MTL4ArgumentTable>
+    id m4ArgTableF = nil;   // id<MTL4ArgumentTable>
+    id m4ArgTableC = nil;   // id<MTL4ArgumentTable>
     id<MTLCommandBuffer> m3CmdBuf = nil;
 };
 
@@ -144,18 +157,23 @@ public:
     bool Init(id<MTLDevice> dev) {
         if (!dev) return false;
         device_ = dev;
+        state3D_ = std::make_shared<State3D>();
 
-        // Always create a Metal 3 queue so Metal 3 fallback and helper blits work seamlessly.
+        // Always create Metal 3 queues (Present + dedicated 3D offscreen) so Metal 3 fallback works seamlessly.
         queue3_ = [device_ newCommandQueue];
         if (!queue3_) return false;
         queue3_.label = @"DesmumeMetal.Queue3";
+
+        queue3D3_ = [device_ newCommandQueue];
+        if (!queue3D3_) return false;
+        queue3D3_.label = @"DesmumeMetal.3D.Queue3";
 
         timelineEvent_ = [device_ newSharedEvent];
         if (timelineEvent_) {
             timelineEvent_.label = @"DesmumeMetal.Timeline";
         }
 
-        // Uniform ring buffer (triple-buffered shared memory)
+        // Uniform ring buffer (shared memory)
         uniformRing_ = [device_ newBufferWithLength:kUniformRingSlotBytes * kFrameSlots
                                             options:MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined];
         if (!uniformRing_) return false;
@@ -163,27 +181,58 @@ public:
         uniformBasePtr_ = static_cast<uint8_t*>(uniformRing_.contents);
         uniformBaseGpu_ = uniformRing_.gpuAddress;
 
+        uniform3D_ = [device_ newBufferWithLength:16u * 1024u
+                                          options:MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined];
+        if (!uniform3D_) return false;
+        uniform3D_.label = @"DesmumeMetal.3D.Uniform";
+        uniform3DPtr_ = static_cast<uint8_t*>(uniform3D_.contents);
+        uniform3DGpu_ = uniform3D_.gpuAddress;
+
         useMetal4_ = false;
 #if DM_HAS_METAL4_SDK
         if (@available(iOS 26.0, *)) {
             if (DeviceSupportsMetal4(device_)) {
                 NSError* err = nil;
                 id<MTL4CommandQueue> q4 = [device_ newMTL4CommandQueue];
+                id<MTL4CommandQueue> q3d4 = [device_ newMTL4CommandQueue];
                 id<MTL4Compiler> comp4 = nil;
-                if (q4) {
+                if (q4 && q3d4) {
                     MTL4CompilerDescriptor* cdesc = [MTL4CompilerDescriptor new];
                     cdesc.label = @"DesmumeMetal.Compiler4";
                     comp4 = [device_ newCompilerWithDescriptor:cdesc error:&err];
                 }
                 id<MTLResidencySet> resSet = nil;
-                if (q4 && comp4) {
+                if (q4 && q3d4 && comp4) {
                     MTLResidencySetDescriptor* rdesc = [MTLResidencySetDescriptor new];
                     rdesc.label = @"DesmumeMetal.Residency";
                     rdesc.initialCapacity = 512;
                     resSet = [device_ newResidencySetWithDescriptor:rdesc error:&err];
                 }
 
-                bool slotsOk = (q4 != nil && comp4 != nil && resSet != nil);
+                auto makeTable = [&](NSString* lbl) -> id<MTL4ArgumentTable> {
+                    MTL4ArgumentTableDescriptor* tdesc = [MTL4ArgumentTableDescriptor new];
+                    tdesc.label = lbl;
+                    tdesc.maxBufferBindCount = 16;
+                    tdesc.maxTextureBindCount = 16;
+                    tdesc.maxSamplerStateBindCount = 8;
+                    return [device_ newArgumentTableWithDescriptor:tdesc error:&err];
+                };
+
+                bool slotsOk = (q4 != nil && q3d4 != nil && comp4 != nil && resSet != nil);
+                if (slotsOk) {
+                    // Dedicated offscreen 3D command allocator / CB / argument tables (independent of Present waitForDrawable:)
+                    MTL4CommandAllocatorDescriptor* d3d = [MTL4CommandAllocatorDescriptor new];
+                    d3d.label = @"DesmumeMetal.3D.Alloc";
+                    m4Alloc3D_ = [device_ newCommandAllocatorWithDescriptor:d3d error:&err];
+                    m4CmdBuf3D_ = [device_ newCommandBuffer];
+                    if (m4CmdBuf3D_) static_cast<id<MTL4CommandBuffer>>(m4CmdBuf3D_).label = @"DesmumeMetal.3D.CB4";
+                    m4ArgV3D_ = makeTable(@"DesmumeMetal.3D.ArgV");
+                    m4ArgF3D_ = makeTable(@"DesmumeMetal.3D.ArgF");
+                    m4ArgC3D_ = makeTable(@"DesmumeMetal.3D.ArgC");
+                    if (!m4Alloc3D_ || !m4CmdBuf3D_ || !m4ArgV3D_ || !m4ArgF3D_ || !m4ArgC3D_) {
+                        slotsOk = false;
+                    }
+                }
                 if (slotsOk) {
                     for (uint32_t i = 0; i < kFrameSlots; ++i) {
                         MTL4CommandAllocatorDescriptor* adesc = [MTL4CommandAllocatorDescriptor new];
@@ -192,14 +241,6 @@ public:
                         id<MTL4CommandBuffer> cb = [device_ newCommandBuffer];
                         if (cb) cb.label = [NSString stringWithFormat:@"DesmumeMetal.CB4.%u", i];
 
-                        auto makeTable = [&](NSString* lbl) -> id<MTL4ArgumentTable> {
-                            MTL4ArgumentTableDescriptor* tdesc = [MTL4ArgumentTableDescriptor new];
-                            tdesc.label = lbl;
-                            tdesc.maxBufferBindCount = 16;
-                            tdesc.maxTextureBindCount = 16;
-                            tdesc.maxSamplerStateBindCount = 8;
-                            return [device_ newArgumentTableWithDescriptor:tdesc error:&err];
-                        };
                         id<MTL4ArgumentTable> tv = makeTable(@"DesmumeMetal.ArgV");
                         id<MTL4ArgumentTable> tf = makeTable(@"DesmumeMetal.ArgF");
                         id<MTL4ArgumentTable> tc = makeTable(@"DesmumeMetal.ArgC");
@@ -245,13 +286,21 @@ public:
 
                 if (slotsOk) {
                     queue4_ = q4;
+                    queue3D4_ = q3d4;
                     compiler4_ = comp4;
                     residencySet_ = resSet;
                     [resSet addAllocation:uniformRing_];
+                    [resSet addAllocation:uniform3D_];
                     [resSet commit];
                     [q4 addResidencySet:resSet];
+                    [q3d4 addResidencySet:resSet];
                     useMetal4_ = true;
                 } else {
+                    m4Alloc3D_ = nil;
+                    m4CmdBuf3D_ = nil;
+                    m4ArgV3D_ = nil;
+                    m4ArgF3D_ = nil;
+                    m4ArgC3D_ = nil;
                     for (uint32_t i = 0; i < kFrameSlots; ++i) {
                         m4Alloc_[i] = nil;
                         m4CmdBuf_[i] = nil;
@@ -276,6 +325,11 @@ public:
         WaitIdle();
         std::lock_guard<std::mutex> lk(resMutex_);
         retired_.clear();
+        m4Alloc3D_ = nil;
+        m4CmdBuf3D_ = nil;
+        m4ArgV3D_ = nil;
+        m4ArgF3D_ = nil;
+        m4ArgC3D_ = nil;
         for (uint32_t i = 0; i < kFrameSlots; ++i) {
             m4Alloc_[i] = nil;
             m4CmdBuf_[i] = nil;
@@ -293,10 +347,15 @@ public:
         attachedLayers_.clear();
         compiler4_ = nil;
         queue4_ = nil;
+        queue3D4_ = nil;
         queue3_ = nil;
+        queue3D3_ = nil;
         uniformRing_ = nil;
         uniformBasePtr_ = nullptr;
         uniformBaseGpu_ = 0;
+        uniform3D_ = nil;
+        uniform3DPtr_ = nullptr;
+        uniform3DGpu_ = 0;
         timelineEvent_ = nil;
         device_ = nil;
         useMetal4_ = false;
@@ -308,15 +367,23 @@ public:
     id Compiler4() const { return compiler4_; }
     id ResidencySet() const { return residencySet_; }
     id<MTLSharedEvent> TimelineEvent() const { return timelineEvent_; }
-    bool IsMetal4Active() const { return useMetal4_ && !faultedToMetal3_.load(std::memory_order_acquire); }
+    bool IsMetal4Active() const {
+        return useMetal4_ && !faultedToMetal3_.load(std::memory_order_acquire) &&
+               (!state3D_ || !state3D_->faulted.load(std::memory_order_acquire));
+    }
 
     double LastGpuMs() const { return lastGpuMs_.load(std::memory_order_relaxed); }
+    double Last3DGpuMs() const {
+        return state3D_ ? state3D_->lastGpuMs.load(std::memory_order_relaxed) : 0.0;
+    }
 
     void TrackResource(id<MTLAllocation> alloc) {
         if (!alloc || !IsMetal4Active()) return;
-        if ([alloc conformsToProtocol:@protocol(MTLTexture)] &&
-            [(id<MTLTexture>)alloc storageMode] == MTLStorageModeMemoryless) {
-            return;
+        if ([alloc conformsToProtocol:@protocol(MTLTexture)]) {
+            id<MTLTexture> tex = static_cast<id<MTLTexture>>(alloc);
+            if (tex.storageMode == MTLStorageModeMemoryless || tex.buffer != nil || tex.parentTexture != nil) {
+                return;
+            }
         }
 #if DM_HAS_METAL4_SDK
         if (@available(iOS 26.0, *)) {
@@ -332,14 +399,17 @@ public:
 
     void UntrackAndDeferRelease(id<MTLAllocation> alloc) {
         if (!alloc) return;
-        const bool isMemoryless =
-            [alloc conformsToProtocol:@protocol(MTLTexture)] &&
-            [(id<MTLTexture>)alloc storageMode] == MTLStorageModeMemoryless;
+        bool skipResidency = false;
+        if ([alloc conformsToProtocol:@protocol(MTLTexture)]) {
+            id<MTLTexture> tex = static_cast<id<MTLTexture>>(alloc);
+            skipResidency = (tex.storageMode == MTLStorageModeMemoryless ||
+                             tex.buffer != nil || tex.parentTexture != nil);
+        }
         std::lock_guard<std::mutex> lk(resMutex_);
 #if DM_HAS_METAL4_SDK
         if (@available(iOS 26.0, *)) {
             id<MTLResidencySet> rs = residencySet_;
-            if (rs && useMetal4_ && !isMemoryless) {
+            if (rs && useMetal4_ && !skipResidency) {
                 [rs removeAllocation:alloc];
                 residencyDirty_ = true;
             }
@@ -390,10 +460,20 @@ public:
             retired_.end());
     }
 
+    void Wait3D(uint64_t targetSeq, uint32_t timeoutMs = 250u) {
+        if (targetSeq == 0 || !state3D_) return;
+        std::unique_lock<std::mutex> lk(state3D_->mtx);
+        state3D_->cv.wait_for(lk, std::chrono::milliseconds(timeoutMs), [&] {
+            return state3D_->doneSeq >= targetSeq;
+        });
+    }
+
     void WaitIdle() {
+        if (nextSeq3D_ > 0) {
+            Wait3D(nextSeq3D_, 500u);
+        }
         const uint64_t target = timelineSeq_.load(std::memory_order_acquire);
-        if (target == 0) return;
-        if (timelineEvent_) {
+        if (target > 0 && timelineEvent_) {
             const uint64_t startNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
             while (timelineEvent_.signaledValue < target) {
                 if ((clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - startNs) > 500000000ull) {
@@ -404,6 +484,118 @@ public:
             }
         }
         DrainRetired();
+    }
+
+    // Dedicated independent offscreen 3D frame lifecycle: executes immediately on queue3D4_
+    // in parallel with Present's waitForDrawable: on queue4_, eliminating 8..20 ms FIFO stalls.
+    Frame3DPacket Begin3DFrame(NSString* label = @"DesmumeMetal.3D") {
+        if (nextSeq3D_ > 0) {
+            Wait3D(nextSeq3D_, 250u);
+        }
+        Frame3DPacket pkt{};
+        pkt.seq = ++nextSeq3D_;
+        uniform3DCursor_ = 0;
+
+#if DM_HAS_METAL4_SDK
+        if (IsMetal4Active() && queue3D4_ && m4Alloc3D_ && m4CmdBuf3D_) {
+            if (@available(iOS 26.0, *)) {
+                id<MTL4CommandAllocator> alloc = m4Alloc3D_;
+                id<MTL4CommandBuffer> cb = m4CmdBuf3D_;
+                [alloc reset];
+                [cb beginCommandBufferWithAllocator:alloc];
+                if (label) cb.label = label;
+                if (residencySet_) {
+                    [cb useResidencySet:residencySet_];
+                }
+                pkt.useMetal4 = true;
+                pkt.m4CmdBuf = cb;
+                pkt.m4ArgTableV = m4ArgV3D_;
+                pkt.m4ArgTableF = m4ArgF3D_;
+                pkt.m4ArgTableC = m4ArgC3D_;
+                return pkt;
+            }
+        }
+#endif
+        pkt.useMetal4 = false;
+        pkt.m3CmdBuf = [queue3D3_ commandBuffer];
+        if (pkt.m3CmdBuf && label) pkt.m3CmdBuf.label = label;
+        return pkt;
+    }
+
+    UniformSlice Alloc3DUniform(size_t bytes, size_t align = 256) {
+        UniformSlice out{};
+        if (!uniform3D_ || bytes == 0) return out;
+        const size_t mask = align - 1u;
+        const size_t cur = (uniform3DCursor_ + mask) & ~mask;
+        if (cur + bytes > uniform3D_.length) return out;
+        uniform3DCursor_ = cur + bytes;
+        out.buffer = uniform3D_;
+        out.offset = cur;
+        out.gpuAddress = uniform3DGpu_ + cur;
+        out.cpuPtr = uniform3DPtr_ + cur;
+        return out;
+    }
+
+    void Commit3DFrame(Frame3DPacket& pkt) {
+        std::shared_ptr<State3D> st = state3D_;
+        const uint64_t seq = pkt.seq;
+#if DM_HAS_METAL4_SDK
+        if (pkt.useMetal4 && pkt.m4CmdBuf && queue3D4_) {
+            if (@available(iOS 26.0, *)) {
+                CommitResidencyIfNeeded();
+                id<MTL4CommandBuffer> cb = pkt.m4CmdBuf;
+                id<MTL4CommandQueue> q3d = queue3D4_;
+                pkt.m4CmdBuf = nil;
+                [cb endCommandBuffer];
+
+                MTL4CommitOptions* opts = [MTL4CommitOptions new];
+                [opts addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
+                    if (st) {
+                        if (feedback.error != nil) {
+                            st->faulted.store(true, std::memory_order_release);
+                        }
+                        const CFTimeInterval dt = feedback.GPUEndTime - feedback.GPUStartTime;
+                        if (dt > 0.0 && dt < 1.0) {
+                            st->lastGpuMs.store(dt * 1000.0, std::memory_order_relaxed);
+                        }
+                        {
+                            std::lock_guard<std::mutex> lk(st->mtx);
+                            if (seq > st->doneSeq) st->doneSeq = seq;
+                        }
+                        st->cv.notify_all();
+                    }
+                }];
+
+                id<MTL4CommandBuffer> cbs[1] = { cb };
+                [q3d commit:cbs count:1 options:opts];
+                return;
+            }
+        }
+#endif
+        if (pkt.m3CmdBuf) {
+            id<MTLCommandBuffer> cb = pkt.m3CmdBuf;
+            pkt.m3CmdBuf = nil;
+            [cb addCompletedHandler:^(id<MTLCommandBuffer> doneCb) {
+                if (st) {
+                    const CFTimeInterval dt = doneCb.GPUEndTime - doneCb.GPUStartTime;
+                    if (dt > 0.0 && dt < 1.0) {
+                        st->lastGpuMs.store(dt * 1000.0, std::memory_order_relaxed);
+                    }
+                    {
+                        std::lock_guard<std::mutex> lk(st->mtx);
+                        if (seq > st->doneSeq) st->doneSeq = seq;
+                    }
+                    st->cv.notify_all();
+                }
+            }];
+            [cb commit];
+        } else if (st) {
+            {
+                std::lock_guard<std::mutex> lk(st->mtx);
+                if (seq > st->doneSeq) st->doneSeq = seq;
+            }
+            st->cv.notify_all();
+        }
     }
 
     FramePacket BeginFrame(NSString* label = @"DesmumeMetal.Frame") {
@@ -789,11 +981,33 @@ private:
         id object = nil;
     };
 
+    struct State3D {
+        std::mutex mtx;
+        std::condition_variable cv;
+        uint64_t doneSeq = 0;
+        std::atomic<double> lastGpuMs{0.0};
+        std::atomic<bool> faulted{false};
+    };
+
     id<MTLDevice> device_ = nil;
     id<MTLCommandQueue> queue3_ = nil;
-    id queue4_ = nil;        // id<MTL4CommandQueue>
+    id<MTLCommandQueue> queue3D3_ = nil;
+    id queue4_ = nil;        // id<MTL4CommandQueue> (Present)
+    id queue3D4_ = nil;      // id<MTL4CommandQueue> (Dedicated offscreen 3D)
     id compiler4_ = nil;     // id<MTL4Compiler>
     id residencySet_ = nil;  // id<MTLResidencySet>
+
+    id m4Alloc3D_ = nil;
+    id m4CmdBuf3D_ = nil;
+    id m4ArgV3D_ = nil;
+    id m4ArgF3D_ = nil;
+    id m4ArgC3D_ = nil;
+    id<MTLBuffer> uniform3D_ = nil;
+    uint8_t* uniform3DPtr_ = nullptr;
+    uint64_t uniform3DGpu_ = 0;
+    size_t uniform3DCursor_ = 0;
+    uint64_t nextSeq3D_ = 0;
+    std::shared_ptr<State3D> state3D_;
 
     id m4Alloc_[kFrameSlots] = {nil, nil, nil, nil};
     id m4CmdBuf_[kFrameSlots] = {nil, nil, nil, nil};

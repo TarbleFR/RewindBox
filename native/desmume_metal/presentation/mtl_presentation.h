@@ -56,6 +56,9 @@ struct PresentMetrics {
     uint32_t outputHeight = 0;
     double presentedFps = 0.0;
     double interpolatedFps = 0.0;
+    double uploadMs = 0.0;
+    double nextDrawable1Ms = 0.0;
+    double nextDrawable2Ms = 0.0;
     char fiStatus[64] = {0};
 };
 
@@ -91,7 +94,9 @@ private:
                        ScreenRectPx& outTop, ScreenRectPx& outBottom) const;
 
     bool EnsurePipelines();
-    void EnsureScreenTextures(uint32_t topW, uint32_t topH, uint32_t botW, uint32_t botH);
+    id<MTLTexture> UploadScreenTexture(int slot, const void* rgba, uint32_t reqW, uint32_t reqH,
+                                       bool needTiledForSpatial);
+    void ReleaseScreenSlot(int slot);
     id<MTLTexture> EnsureMetalFXSpatial(int slot, uint32_t inW, uint32_t inH,
                                         uint32_t outW, uint32_t outH);
     bool EnsureFrameInterpResources(uint32_t surfW, uint32_t surfH);
@@ -136,11 +141,23 @@ private:
     id<MTLComputePipelineState> fgUpsamplePso_ = nil;
     bool pipelinesInit_ = false;
 
-    // Source screen textures (UMA shared)
-    id<MTLTexture> topTex_ = nil;
-    uint32_t topTexW_ = 0, topTexH_ = 0;
-    id<MTLTexture> botTex_ = nil;
-    uint32_t botTexW_ = 0, botTexH_ = 0;
+    // Source screen textures (0=Top, 1=Bottom):
+    // - Compact 256x192 / MetalFX Spatial inputs use tiled MTLStorageModeShared textures
+    // - High-res (>= 256K px) non-Spatial screens use 2-slot linear MTLBuffer-backed textures
+    //   for ~10x faster UMA linear memcpy (eliminates single-thread CPU Morton swizzle)
+    id<MTLTexture> screenTiledTex_[2] = {nil, nil};
+    id<MTLBuffer> screenLinBuf_[2][2] = {{nil, nil}, {nil, nil}};
+    id<MTLTexture> screenLinTex_[2][2] = {{nil, nil}, {nil, nil}};
+    size_t screenLinRowBytes_[2] = {0, 0};
+    uint32_t screenW_[2] = {0, 0};
+    uint32_t screenH_[2] = {0, 0};
+    bool screenIsLinear_[2] = {false, false};
+    uint32_t screenRingIdx_[2] = {0, 0};
+
+    mutable std::mutex captureMutex_;
+    id<MTLTexture> lastScreenTex_[2] = {nil, nil};
+    uint32_t lastScreenW_[2] = {0, 0};
+    uint32_t lastScreenH_[2] = {0, 0};
 
     // MetalFX Spatial Scalers (one per DS screen: 0=Top, 1=Bottom)
     id mfxSpatial_[2] = {nil, nil};
