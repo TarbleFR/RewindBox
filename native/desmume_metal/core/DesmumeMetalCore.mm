@@ -108,6 +108,7 @@
         ml.contentsScale = self.contentScaleFactor;
         ml.pixelFormat = MTLPixelFormatBGRA8Unorm;
         ml.framebufferOnly = YES;
+        ml.maximumDrawableCount = 3;
     }
     return self;
 }
@@ -1611,6 +1612,8 @@ static void* Core_GetRenderView(void) {
             gActive->renderView = v;
             if (gActive->presenter) {
                 const CGFloat sc = UIScreen.mainScreen.nativeScale;
+                const uint32_t maxHz = uint32_t(std::max<NSInteger>(60, UIScreen.mainScreen.maximumFramesPerSecond));
+                gActive->presenter->SetMaxDisplayHz(maxHz);
                 gActive->presenter->SetMainLayer(ml, uint32_t(320 * sc), uint32_t(480 * sc), true);
             }
         };

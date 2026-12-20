@@ -93,11 +93,7 @@ MetalPresenter::MetalPresenter(MetalRuntime* runtime,
     : rt_(runtime),
       device_(runtime ? runtime->Device() : nil),
       library_(library),
-      archive_(archive),
-      fgState_(std::make_shared<SharedFGState>()) {
-    fgPresentQueue_ = dispatch_queue_create(
-        "com.neogamelab.neostation.desmume_metal.fg_present",
-        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+      archive_(archive) {
     cfg_.structSize = sizeof(cfg_);
     cfg_.resolutionScale = 4;
     cfg_.layoutMode = NEO_NDS_LAYOUT_AUTO;
@@ -111,13 +107,6 @@ MetalPresenter::MetalPresenter(MetalRuntime* runtime,
 }
 
 MetalPresenter::~MetalPresenter() {
-    if (fgState_) {
-        fgState_->shutdown.store(true, std::memory_order_release);
-        fgState_->followupGen.fetch_add(1, std::memory_order_acq_rel);
-    }
-    if (fgPresentQueue_) {
-        dispatch_sync(fgPresentQueue_, ^{});
-    }
     if (rt_) {
         rt_->WaitIdle();
     }
@@ -129,10 +118,12 @@ MetalPresenter::~MetalPresenter() {
     }
     if (topTex_ && rt_) rt_->UntrackAndDeferRelease(topTex_);
     if (botTex_ && rt_) rt_->UntrackAndDeferRelease(botTex_);
-    if (lastComposedTex_ && rt_) rt_->UntrackAndDeferRelease(lastComposedTex_);
     topTex_ = nil;
     botTex_ = nil;
-    lastComposedTex_ = nil;
+}
+
+void MetalPresenter::SetMaxDisplayHz(uint32_t hz) {
+    maxDisplayHz_.store(std::max<uint32_t>(60u, hz), std::memory_order_release);
 }
 
 void MetalPresenter::SetMainLayer(CAMetalLayer* layer, uint32_t pixelW, uint32_t pixelH, bool isPortrait) {
@@ -145,11 +136,9 @@ void MetalPresenter::SetMainLayer(CAMetalLayer* layer, uint32_t pixelW, uint32_t
         mainLayer_.device = device_;
         mainLayer_.pixelFormat = MTLPixelFormatBGRA8Unorm;
         mainLayer_.framebufferOnly = YES;
+        mainLayer_.maximumDrawableCount = 3;
         mainLayer_.drawableSize = CGSizeMake(surfaceW_, surfaceH_);
         if (rt_) rt_->AttachLayerResidency(mainLayer_);
-    }
-    if (fgState_) {
-        fgState_->followupGen.fetch_add(1, std::memory_order_acq_rel);
     }
     fgResetNext_ = true;
 }
@@ -161,6 +150,7 @@ void MetalPresenter::SetExternalLayer(CAMetalLayer* layer) {
         externalLayer_.device = device_;
         externalLayer_.pixelFormat = MTLPixelFormatBGRA8Unorm;
         externalLayer_.framebufferOnly = YES;
+        externalLayer_.maximumDrawableCount = 3;
         if (rt_) rt_->AttachLayerResidency(externalLayer_);
     }
 }
@@ -171,24 +161,17 @@ void MetalPresenter::ApplyConfig(const NeoDesmumeMetalGraphicsConfig& cfg) {
     cfg_ = cfg;
     if (fiChanged) {
         fgResetNext_ = true;
-        if (fgState_) fgState_->followupGen.fetch_add(1, std::memory_order_acq_rel);
     }
 }
 
 void MetalPresenter::SetPaused(bool paused) {
-    if (fgState_) {
-        fgState_->paused.store(paused, std::memory_order_release);
-        if (paused) {
-            fgState_->followupGen.fetch_add(1, std::memory_order_acq_rel);
-            fgResetNext_ = true;
-        }
+    paused_.store(paused, std::memory_order_release);
+    if (paused) {
+        fgResetNext_ = true;
     }
 }
 
 void MetalPresenter::EvictTransientTargets() {
-    if (fgState_) {
-        fgState_->followupGen.fetch_add(1, std::memory_order_acq_rel);
-    }
     ReleaseFrameInterpResources();
     for (int i = 0; i < 2; ++i) {
         if (mfxOutTex_[i] && rt_) rt_->UntrackAndDeferRelease(mfxOutTex_[i]);
@@ -554,9 +537,10 @@ bool MetalPresenter::EnsureFrameInterpResources(uint32_t surfW, uint32_t surfH) 
         const MTLTextureUsage motionFinalU =
             motionU | MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
 
+        // Single composed surface saves ~15 MiB VRAM (previous frames live in half-res fgHalfColor_[2]).
+        fgComposedTex_ = MakePrivateTex(device_, rt_, MTLPixelFormatBGRA8Unorm, surfW, surfH,
+                                        nativeU, @"NDS.FG.Composed");
         for (int i = 0; i < 2; ++i) {
-            fgHistory_[i] = MakePrivateTex(device_, rt_, MTLPixelFormatBGRA8Unorm, surfW, surfH,
-                                           nativeU, i == 0 ? @"NDS.FG.Hist0" : @"NDS.FG.Hist1");
             fgHalfColor_[i] = MakePrivateTex(device_, rt_, MTLPixelFormatBGRA8Unorm, interpW, interpH,
                                              halfU, i == 0 ? @"NDS.FG.Half0" : @"NDS.FG.Half1");
             fgLuma4_[i] = MakePrivateTex(device_, rt_, MTLPixelFormatR8Unorm, mvW, mvH,
@@ -580,13 +564,12 @@ bool MetalPresenter::EnsureFrameInterpResources(uint32_t surfW, uint32_t surfH) 
         fgFineMv_ = [device_ newBufferWithLength:std::max<size_t>(size_t(fgFineBx_) * fgFineBy_ * 8u, 16u)
                                          options:MTLResourceStorageModePrivate];
         fgCutCounter_ = [device_ newBufferWithLength:16 options:MTLResourceStorageModePrivate];
-        fgSceneCutFlag_[0] = [device_ newBufferWithLength:16 options:MTLResourceStorageModeShared];
-        fgSceneCutFlag_[1] = [device_ newBufferWithLength:16 options:MTLResourceStorageModeShared];
+        fgSceneCutFlag_ = [device_ newBufferWithLength:16 options:MTLResourceStorageModePrivate];
 
-        if (!fgHistory_[0] || !fgHistory_[1] || !fgHalfColor_[0] || !fgHalfColor_[1] ||
+        if (!fgComposedTex_ || !fgHalfColor_[0] || !fgHalfColor_[1] ||
             !fgLuma4_[0] || !fgLuma4_[1] || !fgLuma16_[0] || !fgLuma16_[1] ||
             !fgMidTex_ || !fgDepthTex_ || !fgMotionTex_ ||
-            !fgCoarseMv_ || !fgFineMv_ || !fgCutCounter_ || !fgSceneCutFlag_[0] || !fgSceneCutFlag_[1]) {
+            !fgCoarseMv_ || !fgFineMv_ || !fgCutCounter_ || !fgSceneCutFlag_) {
             ReleaseFrameInterpResources();
             return false;
         }
@@ -595,8 +578,7 @@ bool MetalPresenter::EnsureFrameInterpResources(uint32_t surfW, uint32_t surfH) 
             rt_->TrackResource(fgCoarseMv_);
             rt_->TrackResource(fgFineMv_);
             rt_->TrackResource(fgCutCounter_);
-            rt_->TrackResource(fgSceneCutFlag_[0]);
-            rt_->TrackResource(fgSceneCutFlag_[1]);
+            rt_->TrackResource(fgSceneCutFlag_);
         }
 
         fgInterpolator_ = fiObj;
@@ -610,7 +592,6 @@ bool MetalPresenter::EnsureFrameInterpResources(uint32_t surfW, uint32_t surfH) 
         fgInterpH_ = interpH;
         fgDepthCleared_ = false;
         fgHasPrev_ = false;
-        fgLumaValid_[0] = fgLumaValid_[1] = false;
         fgResetNext_ = true;
         fgSlot_ = 0;
         return true;
@@ -630,12 +611,11 @@ void MetalPresenter::ReleaseFrameInterpResources() {
     };
     fgInterpolator_ = nil;
     fgFence_ = nil;
+    releaseObj(fgComposedTex_);
     for (int i = 0; i < 2; ++i) {
-        releaseObj(fgHistory_[i]);
         releaseObj(fgHalfColor_[i]);
         releaseObj(fgLuma4_[i]);
         releaseObj(fgLuma16_[i]);
-        releaseObj(fgSceneCutFlag_[i]);
     }
     releaseObj(fgMidTex_);
     releaseObj(fgDepthTex_);
@@ -643,29 +623,28 @@ void MetalPresenter::ReleaseFrameInterpResources() {
     releaseObj(fgCoarseMv_);
     releaseObj(fgFineMv_);
     releaseObj(fgCutCounter_);
+    releaseObj(fgSceneCutFlag_);
     fgW_ = fgH_ = 0;
     fgHasPrev_ = false;
     fgDepthCleared_ = false;
 }
 
-void MetalPresenter::RecordPresented(bool interpolated) {
-    if (!fgState_) return;
+void MetalPresenter::RecordPresented(uint32_t presentedCount, uint32_t interpolatedCount) {
     const double now = CACurrentMediaTime();
-    std::lock_guard<std::mutex> lk(fgState_->metricsMutex);
-    if (fgState_->windowStartS <= 0.0) {
-        fgState_->windowStartS = now;
-        fgState_->windowPresented = 0;
-        fgState_->windowInterpolated = 0;
+    if (metricsWindowStartS_ <= 0.0) {
+        metricsWindowStartS_ = now;
+        metricsWindowPresented_ = 0;
+        metricsWindowInterpolated_ = 0;
     }
-    fgState_->windowPresented += 1;
-    if (interpolated) fgState_->windowInterpolated += 1;
-    const double elapsed = now - fgState_->windowStartS;
+    metricsWindowPresented_ += presentedCount;
+    metricsWindowInterpolated_ += interpolatedCount;
+    const double elapsed = now - metricsWindowStartS_;
     if (elapsed >= 0.5) {
-        fgState_->presentedFps.store(double(fgState_->windowPresented) / elapsed, std::memory_order_relaxed);
-        fgState_->interpolatedFps.store(double(fgState_->windowInterpolated) / elapsed, std::memory_order_relaxed);
-        fgState_->windowStartS = now;
-        fgState_->windowPresented = 0;
-        fgState_->windowInterpolated = 0;
+        lastPresentedFps_ = double(metricsWindowPresented_) / elapsed;
+        lastInterpolatedFps_ = double(metricsWindowInterpolated_) / elapsed;
+        metricsWindowStartS_ = now;
+        metricsWindowPresented_ = 0;
+        metricsWindowInterpolated_ = 0;
     }
 }
 
@@ -847,12 +826,23 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
         }
 
         // 4. Decide whether Apple MetalFX Frame Interpolation runs this frame
+        //    (DS native is already 59.83 Hz, so FI requires ProMotion >= 100 Hz and 120 Hz target).
         const bool wantFI = (cfg.frameInterpMode == NEO_NDS_FI_METALFX) && !cfg.fastForward;
         bool fiReady = false;
         const char* fiStatus = "off";
         if (wantFI) {
             if (IsThermalOrPowerConstrained()) {
                 fiStatus = "paused_thermal";
+                if (fgInterpolator_) ReleaseFrameInterpResources();
+            } else if (cfg.frameInterpTargetHz < 100) {
+                fiStatus = "bypass:native_at_60hz";
+                if (fgInterpolator_) ReleaseFrameInterpResources();
+            } else if (extLayer != nil) {
+                fiStatus = "bypass:airplay";
+                if (fgInterpolator_) ReleaseFrameInterpResources();
+            } else if (maxDisplayHz_.load(std::memory_order_acquire) < 100u) {
+                fiStatus = "unsupported_60hz";
+                if (fgInterpolator_) ReleaseFrameInterpResources();
             } else if (!MetalRuntime::DeviceSupportsMetalFXFrameInterp(device_)) {
                 fiStatus = "unsupported_ios";
             } else if (EnsureFrameInterpResources(surfW, surfH)) {
@@ -861,6 +851,9 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
             } else {
                 fiStatus = "init_failed";
             }
+        } else if (fgInterpolator_ || fgComposedTex_) {
+            // Free FI GPU buffers immediately when user disables FI
+            ReleaseFrameInterpResources();
         }
 
         const double nowS = CACurrentMediaTime();
@@ -899,16 +892,18 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
 
         encodeSpatial();
 
-        // 5. Path A: Genuine Apple MetalFX Frame Interpolation (iOS 26+)
-        if (fiReady && fgInterpolator_) {
+        // 5. Path A: Genuine Apple MetalFX Frame Interpolation (iOS 26+, 120 Hz ProMotion)
+        //    Single-commit dual-drawable timed presentation:
+        //      - drawable1: midpoint interpolated frame (GPU scene-cut auto-falls back to crisp native)
+        //      - drawable2: crisp native frame presented at now + halfDt (~8.33 ms) via presentAtTime:
+        if (fiReady && fgInterpolator_ && fgComposedTex_) {
             const uint32_t curr = fgSlot_;
             const uint32_t prev = curr ^ 1u;
-            const uint64_t myGen = fgState_->followupGen.fetch_add(1, std::memory_order_acq_rel) + 1u;
 
-            // Compose native DS dual-screen frame into full-res history[curr]
-            EncodeComposePass(pkt, fgHistory_[curr], surfW, surfH, topRect, botRect, topSrc, botSrc, cfg);
+            // Compose native DS dual-screen frame into full-res fgComposedTex_
+            EncodeComposePass(pkt, fgComposedTex_, surfW, surfH, topRect, botRect, topSrc, botSrc, cfg);
 
-            // Clear flat depth texture once (0.5)
+            // Clear flat depth texture once (1.0)
             if (!fgDepthCleared_) {
 #if DM_HAS_METAL4_SDK
                 if (pkt.useMetal4 && pkt.m4CmdBuf) {
@@ -917,7 +912,7 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                         drp.colorAttachments[0].texture = fgDepthTex_;
                         drp.colorAttachments[0].loadAction = MTLLoadActionClear;
                         drp.colorAttachments[0].storeAction = MTLStoreActionStore;
-                        drp.colorAttachments[0].clearColor = MTLClearColorMake(0.5, 0.0, 0.0, 1.0);
+                        drp.colorAttachments[0].clearColor = MTLClearColorMake(1.0, 0.0, 0.0, 1.0);
                         id<MTL4RenderCommandEncoder> denc =
                             [static_cast<id<MTL4CommandBuffer>>(pkt.m4CmdBuf) renderCommandEncoderWithDescriptor:drp];
                         [denc endEncoding];
@@ -929,18 +924,20 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                     drp.colorAttachments[0].texture = fgDepthTex_;
                     drp.colorAttachments[0].loadAction = MTLLoadActionClear;
                     drp.colorAttachments[0].storeAction = MTLStoreActionStore;
-                    drp.colorAttachments[0].clearColor = MTLClearColorMake(0.5, 0.0, 0.0, 1.0);
+                    drp.colorAttachments[0].clearColor = MTLClearColorMake(1.0, 0.0, 0.0, 1.0);
                     id<MTLRenderCommandEncoder> denc = [pkt.m3CmdBuf renderCommandEncoderWithDescriptor:drp];
                     [denc endEncoding];
                 }
                 fgDepthCleared_ = true;
             }
 
-            const bool steadyDt = (dtS >= 0.010 && dtS <= 0.045);
-            const bool doInterp = fgHasPrev_ && steadyDt && !fgState_->paused.load(std::memory_order_acquire);
+            constexpr double kNomDt = 1.0 / 59.8261;
+            const double effDt = (dtS >= 0.008 && dtS <= 0.045) ? dtS : kNomDt;
+            const bool steadyDt = (dtS >= 0.008 && dtS <= 0.045);
+            const bool doInterp = fgHasPrev_ && steadyDt && !paused_.load(std::memory_order_acquire);
 
             // Encode luma pyramid + optional optical flow motion search
-            auto encodeFlow4 = [&](bool buildPrev, bool doMotion) {
+            auto encodeFlow4 = [&](bool doMotion) {
 #if DM_HAS_METAL4_SDK
                 if (@available(iOS 26.0, *)) {
                     id<MTL4CommandBuffer> m4cb = pkt.m4CmdBuf;
@@ -953,18 +950,13 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                     id<MTL4ArgumentTable> tc = pkt.m4ArgTableC;
                     [enc setArgumentTable:tc];
 
-                    auto lumaPass = [&](uint32_t s) {
-                        [enc setComputePipelineState:fgLumaPso_];
-                        [tc setTexture:fgHistory_[s].gpuResourceID atIndex:0];
-                        [tc setTexture:fgLuma4_[s].gpuResourceID atIndex:1];
-                        [tc setTexture:fgLuma16_[s].gpuResourceID atIndex:2];
-                        [tc setTexture:fgHalfColor_[s].gpuResourceID atIndex:3];
-                        [enc dispatchThreadgroups:MTLSizeMake((fgMvW_ + 15u) / 16u, (fgMvH_ + 15u) / 16u, 1)
-                            threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
-                        fgLumaValid_[s] = true;
-                    };
-                    if (buildPrev) lumaPass(prev);
-                    lumaPass(curr);
+                    [enc setComputePipelineState:fgLumaPso_];
+                    [tc setTexture:fgComposedTex_.gpuResourceID atIndex:0];
+                    [tc setTexture:fgLuma4_[curr].gpuResourceID atIndex:1];
+                    [tc setTexture:fgLuma16_[curr].gpuResourceID atIndex:2];
+                    [tc setTexture:fgHalfColor_[curr].gpuResourceID atIndex:3];
+                    [enc dispatchThreadgroups:MTLSizeMake((fgMvW_ + 15u) / 16u, (fgMvH_ + 15u) / 16u, 1)
+                        threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
 
                     if (doMotion) {
                         UniformSlice uSlice = rt_->AllocUniform(pkt.slotIndex, 256);
@@ -1014,7 +1006,7 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                             [enc setComputePipelineState:fgUpsamplePso_];
                             [tc setAddress:fgFineMv_.gpuAddress atIndex:0];
                             [tc setAddress:fgCutCounter_.gpuAddress atIndex:1];
-                            [tc setAddress:fgSceneCutFlag_[curr].gpuAddress atIndex:2];
+                            [tc setAddress:fgSceneCutFlag_.gpuAddress atIndex:2];
                             [tc setAddress:(uSlice.gpuAddress + 128) atIndex:3];
                             [tc setTexture:fgMotionTex_.gpuResourceID atIndex:0];
                             [tc setTexture:fgLuma4_[curr].gpuResourceID atIndex:1];
@@ -1031,23 +1023,20 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
 #endif
             };
 
-            auto encodeFlow3 = [&](bool buildPrev, bool doMotion) {
+            auto encodeFlow3 = [&](bool doMotion) {
                 id<MTLCommandBuffer> cb = pkt.m3CmdBuf;
                 if (!cb) return;
-                auto lumaPass = [&](uint32_t s) {
+                {
                     id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
                     [enc setComputePipelineState:fgLumaPso_];
-                    [enc setTexture:fgHistory_[s] atIndex:0];
-                    [enc setTexture:fgLuma4_[s] atIndex:1];
-                    [enc setTexture:fgLuma16_[s] atIndex:2];
-                    [enc setTexture:fgHalfColor_[s] atIndex:3];
+                    [enc setTexture:fgComposedTex_ atIndex:0];
+                    [enc setTexture:fgLuma4_[curr] atIndex:1];
+                    [enc setTexture:fgLuma16_[curr] atIndex:2];
+                    [enc setTexture:fgHalfColor_[curr] atIndex:3];
                     [enc dispatchThreadgroups:MTLSizeMake((fgMvW_ + 15u) / 16u, (fgMvH_ + 15u) / 16u, 1)
                         threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
                     [enc endEncoding];
-                    fgLumaValid_[s] = true;
-                };
-                if (buildPrev) lumaPass(prev);
-                lumaPass(curr);
+                }
 
                 if (doMotion) {
                     id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
@@ -1084,7 +1073,7 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                     [enc setComputePipelineState:fgUpsamplePso_];
                     [enc setBuffer:fgFineMv_ offset:0 atIndex:0];
                     [enc setBuffer:fgCutCounter_ offset:0 atIndex:1];
-                    [enc setBuffer:fgSceneCutFlag_[curr] offset:0 atIndex:2];
+                    [enc setBuffer:fgSceneCutFlag_ offset:0 atIndex:2];
                     [enc setBytes:dims length:sizeof(dims) atIndex:3];
                     [enc setTexture:fgMotionTex_ atIndex:0];
                     [enc setTexture:fgLuma4_[curr] atIndex:1];
@@ -1096,15 +1085,15 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
             };
 
             if (pkt.useMetal4) {
-                encodeFlow4(doInterp && !fgLumaValid_[prev], doInterp);
+                encodeFlow4(doInterp);
             } else {
-                encodeFlow3(doInterp && !fgLumaValid_[prev], doInterp);
+                encodeFlow3(doInterp);
             }
 
             if (doInterp) {
 #if DM_HAS_METALFX_SDK
                 if (@available(iOS 26.0, *)) {
-                    const bool reset = fgResetNext_ || fgState_->lastSceneCut.exchange(false, std::memory_order_acq_rel);
+                    const bool reset = fgResetNext_;
 #if DM_HAS_METAL4_SDK
                     if (pkt.useMetal4 && fgUsesMetal4_) {
                         id<MTL4FXFrameInterpolator> fi4 = fgInterpolator_;
@@ -1115,7 +1104,7 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                         fi4.outputTexture = fgMidTex_;
                         fi4.motionVectorScaleX = 1.0f;
                         fi4.motionVectorScaleY = 1.0f;
-                        fi4.deltaTime = float(dtS);
+                        fi4.deltaTime = float(effDt);
                         fi4.nearPlane = 0.1f;
                         fi4.farPlane = 1000.0f;
                         fi4.fieldOfView = 60.0f;
@@ -1125,6 +1114,11 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                         fi4.depthReversed = NO;
                         fi4.shouldResetHistory = reset;
                         [fi4 encodeToCommandBuffer:pkt.m4CmdBuf];
+                        fi4.colorTexture = nil;
+                        fi4.prevColorTexture = nil;
+                        fi4.depthTexture = nil;
+                        fi4.motionTexture = nil;
+                        fi4.outputTexture = nil;
                     } else
 #endif
                     if (!pkt.useMetal4 && !fgUsesMetal4_) {
@@ -1136,7 +1130,7 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                         fi3.outputTexture = fgMidTex_;
                         fi3.motionVectorScaleX = 1.0f;
                         fi3.motionVectorScaleY = 1.0f;
-                        fi3.deltaTime = float(dtS);
+                        fi3.deltaTime = float(effDt);
                         fi3.nearPlane = 0.1f;
                         fi3.farPlane = 1000.0f;
                         fi3.fieldOfView = 60.0f;
@@ -1146,20 +1140,24 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                         fi3.depthReversed = NO;
                         fi3.shouldResetHistory = reset;
                         [fi3 encodeToCommandBuffer:pkt.m3CmdBuf];
+                        fi3.colorTexture = nil;
+                        fi3.prevColorTexture = nil;
+                        fi3.depthTexture = nil;
+                        fi3.motionTexture = nil;
+                        fi3.outputTexture = nil;
                     }
                 }
 #endif
                 fgResetNext_ = false;
             }
 
-            // Acquire drawable for immediate midpoint (or native if warming up)
-            id<CAMetalDrawable> drawable = nil;
-            {
-                std::lock_guard<std::mutex> dlk(fgState_->drawableMutex);
-                drawable = [layer nextDrawable];
-            }
-            if (drawable) {
-                id<MTLTexture> dstTex = drawable.texture;
+            // Acquire primary drawable, plus second drawable for timed native frame when interpolating
+            id<CAMetalDrawable> drawable1 = [layer nextDrawable];
+            id<CAMetalDrawable> drawable2 = (doInterp && drawable1) ? [layer nextDrawable] : nil;
+            const bool emitDual = (doInterp && drawable1 != nil && drawable2 != nil);
+
+            auto encodeCopyPass = [&](id<MTLTexture> dstTex, bool useCutMid, bool needBarrier) {
+                if (!dstTex) return;
 #if DM_HAS_METAL4_SDK
                 if (pkt.useMetal4 && pkt.m4CmdBuf) {
                     if (@available(iOS 26.0, *)) {
@@ -1170,25 +1168,28 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                         id<MTL4RenderCommandEncoder> enc =
                             [static_cast<id<MTL4CommandBuffer>>(pkt.m4CmdBuf) renderCommandEncoderWithDescriptor:crp];
                         if (enc) {
-                            [enc barrierAfterQueueStages:MTLStageAll
-                                            beforeStages:(MTLStageVertex | MTLStageFragment)
-                                       visibilityOptions:MTL4VisibilityOptionDevice];
+                            if (needBarrier) {
+                                [enc barrierAfterQueueStages:MTLStageAll
+                                                beforeStages:(MTLStageVertex | MTLStageFragment)
+                                           visibilityOptions:MTL4VisibilityOptionDevice];
+                            }
                             id<MTL4ArgumentTable> tf = pkt.m4ArgTableF;
                             [enc setArgumentTable:tf atStages:MTLRenderStageFragment];
-                            if (doInterp) {
+                            if (useCutMid) {
                                 [enc setRenderPipelineState:fgCopyCutPso_];
                                 [tf setTexture:fgMidTex_.gpuResourceID atIndex:0];
-                                [tf setTexture:fgHistory_[curr].gpuResourceID atIndex:1];
-                                [tf setAddress:fgSceneCutFlag_[curr].gpuAddress atIndex:0];
+                                [tf setTexture:fgComposedTex_.gpuResourceID atIndex:1];
+                                [tf setAddress:fgSceneCutFlag_.gpuAddress atIndex:0];
                             } else {
                                 [enc setRenderPipelineState:fgCopyPso_];
-                                [tf setTexture:fgHistory_[curr].gpuResourceID atIndex:0];
+                                [tf setTexture:fgComposedTex_.gpuResourceID atIndex:0];
                             }
                             [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
                             [enc endEncoding];
                         }
+                        return;
                     }
-                } else
+                }
 #endif
                 if (pkt.m3CmdBuf) {
                     MTLRenderPassDescriptor* crp = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -1197,99 +1198,42 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                     crp.colorAttachments[0].storeAction = MTLStoreActionStore;
                     id<MTLRenderCommandEncoder> enc = [pkt.m3CmdBuf renderCommandEncoderWithDescriptor:crp];
                     if (enc) {
-                        if (doInterp) {
+                        if (useCutMid) {
                             [enc setRenderPipelineState:fgCopyCutPso_];
                             [enc setFragmentTexture:fgMidTex_ atIndex:0];
-                            [enc setFragmentTexture:fgHistory_[curr] atIndex:1];
-                            [enc setFragmentBuffer:fgSceneCutFlag_[curr] offset:0 atIndex:0];
+                            [enc setFragmentTexture:fgComposedTex_ atIndex:1];
+                            [enc setFragmentBuffer:fgSceneCutFlag_ offset:0 atIndex:0];
                         } else {
                             [enc setRenderPipelineState:fgCopyPso_];
-                            [enc setFragmentTexture:fgHistory_[curr] atIndex:0];
+                            [enc setFragmentTexture:fgComposedTex_ atIndex:0];
                         }
                         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
                         [enc endEncoding];
                     }
                 }
-            }
+            };
 
-            rt_->CommitFrame(pkt, drawable, false);
-            if (drawable) {
-                const bool wasCut = doInterp && fgSceneCutFlag_[curr] &&
-                                    (*static_cast<const uint32_t*>(fgSceneCutFlag_[curr].contents) != 0u);
-                if (wasCut) fgState_->lastSceneCut.store(true, std::memory_order_release);
-                const bool emittedMid = doInterp && !wasCut;
-                RecordPresented(emittedMid);
-                outMetrics.emittedInterpolated = emittedMid;
-
-                // Schedule crisp native frame halfway through the interval (120 Hz ProMotion!)
-                if (doInterp && fgPresentQueue_) {
-                    auto st = fgState_;
-                    id<MTLTexture> nativeSnap = fgHistory_[curr];
-                    id<MTLRenderPipelineState> copyPso = fgCopyPso_;
-                    id<MTLCommandQueue> q3 = rt_->Queue3();
-                    id<MTLSharedEvent> tlEv = rt_->TimelineEvent();
-                    const uint64_t waitVal = pkt.timelineValue;
-                    CAMetalLayer* targetLayer = layer;
-                    const double halfDt = std::clamp(dtS * 0.45, 0.004, 0.012);
-                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, int64_t(halfDt * 1e9)),
-                                   fgPresentQueue_, ^{
-                        if (st->shutdown.load(std::memory_order_acquire) ||
-                            st->paused.load(std::memory_order_acquire) ||
-                            st->followupGen.load(std::memory_order_acquire) != myGen) {
-                            return;
-                        }
-                        @autoreleasepool {
-                            id<CAMetalDrawable> natDrawable = nil;
-                            {
-                                std::unique_lock<std::mutex> dlk(st->drawableMutex, std::try_to_lock);
-                                if (!dlk.owns_lock()) return;
-                                if (st->followupGen.load(std::memory_order_acquire) != myGen) return;
-                                natDrawable = [targetLayer nextDrawable];
-                            }
-                            if (!natDrawable) return;
-                            id<MTLCommandBuffer> cb = [q3 commandBuffer];
-                            if (!cb) return;
-                            cb.label = @"DesmumeMetal.FG.PresentNative";
-                            if (tlEv && waitVal > 0) {
-                                [cb encodeWaitForEvent:tlEv value:waitVal];
-                            }
-                            MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
-                            rp.colorAttachments[0].texture = natDrawable.texture;
-                            rp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
-                            rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-                            id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
-                            if (enc) {
-                                [enc setRenderPipelineState:copyPso];
-                                [enc setFragmentTexture:nativeSnap atIndex:0];
-                                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-                                [enc endEncoding];
-                            }
-                            [cb presentDrawable:natDrawable];
-                            [cb commit];
-
-                            const double now2 = CACurrentMediaTime();
-                            std::lock_guard<std::mutex> mlk(st->metricsMutex);
-                            if (st->windowStartS <= 0.0) st->windowStartS = now2;
-                            st->windowPresented += 1;
-                            const double el = now2 - st->windowStartS;
-                            if (el >= 0.5) {
-                                st->presentedFps.store(double(st->windowPresented) / el, std::memory_order_relaxed);
-                                st->interpolatedFps.store(double(st->windowInterpolated) / el, std::memory_order_relaxed);
-                                st->windowStartS = now2;
-                                st->windowPresented = 0;
-                                st->windowInterpolated = 0;
-                            }
-                        }
-                    });
+            if (emitDual) {
+                encodeCopyPass(drawable1.texture, true, true);
+                encodeCopyPass(drawable2.texture, false, false);
+                const double halfDt = std::clamp(effDt * 0.5, 0.006, 0.012);
+                const double nativeAtTime = CACurrentMediaTime() + halfDt;
+                rt_->CommitFrame(pkt, drawable1, false, drawable2, nativeAtTime);
+                RecordPresented(2u, 1u);
+                outMetrics.emittedInterpolated = true;
+            } else {
+                if (drawable1) {
+                    encodeCopyPass(drawable1.texture, false, true);
+                }
+                rt_->CommitFrame(pkt, drawable1, false);
+                if (drawable1) {
+                    RecordPresented(1u, 0u);
+                }
+                if (doInterp && !drawable2) {
+                    fiStatus = "bypass:drawable_busy";
                 }
             }
 
-            {
-                std::lock_guard<std::mutex> clk(captureMutex_);
-                lastComposedTex_ = fgHistory_[curr];
-                lastComposedW_ = surfW;
-                lastComposedH_ = surfH;
-            }
             fgHasPrev_ = true;
             fgSlot_ ^= 1u;
         } else {
@@ -1312,7 +1256,7 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                 [extDrawable present];
             }
             if (drawable) {
-                RecordPresented(false);
+                RecordPresented(1u, 0u);
             }
         }
 
@@ -1321,8 +1265,8 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
         outMetrics.fiActive = fiReady;
         outMetrics.outputWidth = surfW;
         outMetrics.outputHeight = surfH;
-        outMetrics.presentedFps = fgState_->presentedFps.load(std::memory_order_relaxed);
-        outMetrics.interpolatedFps = fgState_->interpolatedFps.load(std::memory_order_relaxed);
+        outMetrics.presentedFps = lastPresentedFps_;
+        outMetrics.interpolatedFps = lastInterpolatedFps_;
         std::snprintf(outMetrics.fiStatus, sizeof(outMetrics.fiStatus), "%s", fiStatus);
     }
 }

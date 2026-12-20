@@ -68,6 +68,7 @@ public:
     MetalPresenter& operator=(const MetalPresenter&) = delete;
 
     void SetMainLayer(CAMetalLayer* layer, uint32_t pixelW, uint32_t pixelH, bool isPortrait);
+    void SetMaxDisplayHz(uint32_t hz);
     void SetExternalLayer(CAMetalLayer* layer);
     void ApplyConfig(const NeoDesmumeMetalGraphicsConfig& cfg);
     void SetPaused(bool paused);
@@ -106,7 +107,7 @@ private:
                            id<MTLTexture> botSrc,
                            const NeoDesmumeMetalGraphicsConfig& cfg);
 
-    void RecordPresented(bool interpolated);
+    void RecordPresented(uint32_t presentedCount, uint32_t interpolatedCount);
 
     MetalRuntime* rt_ = nullptr;
     id<MTLDevice> device_ = nil;
@@ -149,21 +150,13 @@ private:
     bool mfxSpatialIsM4_[2] = {false, false};
 
     // MetalFX Frame Interpolation (iOS 26+ MTL4FXFrameInterpolator / MTLFXFrameInterpolator)
-    struct SharedFGState {
-        std::atomic<uint64_t> followupGen{0};
-        std::atomic<bool> shutdown{false};
-        std::atomic<bool> paused{false};
-        std::mutex drawableMutex;
-        std::mutex metricsMutex;
-        double windowStartS = 0.0;
-        uint32_t windowPresented = 0;
-        uint32_t windowInterpolated = 0;
-        std::atomic<double> presentedFps{0.0};
-        std::atomic<double> interpolatedFps{0.0};
-        std::atomic<bool> lastSceneCut{false};
-    };
-    std::shared_ptr<SharedFGState> fgState_;
-    dispatch_queue_t fgPresentQueue_ = nil;
+    std::atomic<uint32_t> maxDisplayHz_{60};
+    std::atomic<bool> paused_{false};
+    double metricsWindowStartS_ = 0.0;
+    uint32_t metricsWindowPresented_ = 0;
+    uint32_t metricsWindowInterpolated_ = 0;
+    double lastPresentedFps_ = 0.0;
+    double lastInterpolatedFps_ = 0.0;
 
     id fgInterpolator_ = nil;
     id<MTLFence> fgFence_ = nil;
@@ -174,7 +167,7 @@ private:
     uint32_t fgCoarseBx_ = 0, fgCoarseBy_ = 0;
     uint32_t fgFineBx_ = 0, fgFineBy_ = 0;
 
-    id<MTLTexture> fgHistory_[2] = {nil, nil};
+    id<MTLTexture> fgComposedTex_ = nil;
     id<MTLTexture> fgHalfColor_[2] = {nil, nil};
     id<MTLTexture> fgLuma4_[2] = {nil, nil};
     id<MTLTexture> fgLuma16_[2] = {nil, nil};
@@ -184,20 +177,13 @@ private:
     id<MTLBuffer> fgCoarseMv_ = nil;
     id<MTLBuffer> fgFineMv_ = nil;
     id<MTLBuffer> fgCutCounter_ = nil;
-    id<MTLBuffer> fgSceneCutFlag_[2] = {nil, nil};
+    id<MTLBuffer> fgSceneCutFlag_ = nil;
 
     bool fgDepthCleared_ = false;
     bool fgHasPrev_ = false;
-    bool fgLumaValid_[2] = {false, false};
     bool fgResetNext_ = true;
     uint32_t fgSlot_ = 0;
     double fgLastNativeTimeS_ = 0.0;
-
-    // Screenshot / OCR capture staging
-    std::mutex captureMutex_;
-    id<MTLTexture> lastComposedTex_ = nil;
-    uint32_t lastComposedW_ = 0;
-    uint32_t lastComposedH_ = 0;
 };
 
 } // namespace DesmumeMetal

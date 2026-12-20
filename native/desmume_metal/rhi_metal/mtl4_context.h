@@ -56,8 +56,8 @@
 
 namespace DesmumeMetal {
 
-static constexpr uint32_t kFrameSlots = 3;
-static constexpr size_t kUniformRingSlotBytes = 2u * 1024u * 1024u; // 2 MiB per frame slot
+static constexpr uint32_t kFrameSlots = 4;
+static constexpr size_t kUniformRingSlotBytes = 256u * 1024u; // 256 KiB per frame slot (1 MiB total)
 
 struct UniformSlice {
     id<MTLBuffer> buffer = nil;
@@ -268,6 +268,10 @@ public:
 
     void TrackResource(id<MTLAllocation> alloc) {
         if (!alloc || !IsMetal4Active()) return;
+        if ([alloc conformsToProtocol:@protocol(MTLTexture)] &&
+            [(id<MTLTexture>)alloc storageMode] == MTLStorageModeMemoryless) {
+            return;
+        }
 #if DM_HAS_METAL4_SDK
         if (@available(iOS 26.0, *)) {
             std::lock_guard<std::mutex> lk(resMutex_);
@@ -282,6 +286,10 @@ public:
 
     void UntrackAndDeferRelease(id<MTLAllocation> alloc) {
         if (!alloc) return;
+        if ([alloc conformsToProtocol:@protocol(MTLTexture)] &&
+            [(id<MTLTexture>)alloc storageMode] == MTLStorageModeMemoryless) {
+            return;
+        }
         std::lock_guard<std::mutex> lk(resMutex_);
 #if DM_HAS_METAL4_SDK
         if (@available(iOS 26.0, *)) {
@@ -420,7 +428,9 @@ public:
 
     void CommitFrame(FramePacket& pkt,
                      id<CAMetalDrawable> drawable = nil,
-                     bool waitForCompletion = false) {
+                     bool waitForCompletion = false,
+                     id<CAMetalDrawable> secondDrawable = nil,
+                     double secondPresentAtTime = 0.0) {
         slotFence_[pkt.slotIndex] = pkt.timelineValue;
 
 #if DM_HAS_METAL4_SDK
@@ -433,6 +443,9 @@ public:
 
                 if (drawable) {
                     [q4 waitForDrawable:drawable];
+                }
+                if (secondDrawable) {
+                    [q4 waitForDrawable:secondDrawable];
                 }
 
                 MTL4CommitOptions* opts = [MTL4CommitOptions new];
@@ -452,7 +465,19 @@ public:
                 [q4 commit:cbs count:1 options:opts];
                 if (drawable) {
                     [q4 signalDrawable:drawable];
+                }
+                if (secondDrawable) {
+                    [q4 signalDrawable:secondDrawable];
+                }
+                if (drawable) {
                     [drawable present];
+                }
+                if (secondDrawable) {
+                    if (secondPresentAtTime > 0.0) {
+                        [secondDrawable presentAtTime:secondPresentAtTime];
+                    } else {
+                        [secondDrawable present];
+                    }
                 }
                 if (timelineEvent_) {
                     [q4 signalEvent:timelineEvent_ value:pkt.timelineValue];
@@ -481,6 +506,13 @@ public:
             }];
             if (drawable) {
                 [pkt.m3CmdBuf presentDrawable:drawable];
+            }
+            if (secondDrawable) {
+                if (secondPresentAtTime > 0.0) {
+                    [pkt.m3CmdBuf presentDrawable:secondDrawable atTime:secondPresentAtTime];
+                } else {
+                    [pkt.m3CmdBuf presentDrawable:secondDrawable];
+                }
             }
             if (timelineEvent_) {
                 [pkt.m3CmdBuf encodeSignalEvent:timelineEvent_ value:pkt.timelineValue];
@@ -520,20 +552,20 @@ private:
     id compiler4_ = nil;     // id<MTL4Compiler>
     id residencySet_ = nil;  // id<MTLResidencySet>
 
-    id m4Alloc_[kFrameSlots] = {nil, nil, nil};
-    id m4CmdBuf_[kFrameSlots] = {nil, nil, nil};
-    id m4ArgV_[kFrameSlots] = {nil, nil, nil};
-    id m4ArgF_[kFrameSlots] = {nil, nil, nil};
-    id m4ArgC_[kFrameSlots] = {nil, nil, nil};
+    id m4Alloc_[kFrameSlots] = {nil, nil, nil, nil};
+    id m4CmdBuf_[kFrameSlots] = {nil, nil, nil, nil};
+    id m4ArgV_[kFrameSlots] = {nil, nil, nil, nil};
+    id m4ArgF_[kFrameSlots] = {nil, nil, nil, nil};
+    id m4ArgC_[kFrameSlots] = {nil, nil, nil, nil};
 
     id<MTLBuffer> uniformRing_ = nil;
     uint8_t* uniformBasePtr_ = nullptr;
     uint64_t uniformBaseGpu_ = 0;
-    size_t uniformCursor_[kFrameSlots] = {0, 0, 0};
+    size_t uniformCursor_[kFrameSlots] = {0, 0, 0, 0};
 
     id<MTLSharedEvent> timelineEvent_ = nil;
     std::atomic<uint64_t> timelineSeq_{0};
-    uint64_t slotFence_[kFrameSlots] = {0, 0, 0};
+    uint64_t slotFence_[kFrameSlots] = {0, 0, 0, 0};
     uint32_t nextSlot_ = 0;
 
     std::mutex resMutex_;

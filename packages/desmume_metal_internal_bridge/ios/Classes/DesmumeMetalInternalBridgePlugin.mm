@@ -624,7 +624,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     snap.engineName = @"DeSmuME Metal 4";
     snap.fps = std::max(0.0, st->nativeFps);
     snap.targetFps = 59.8261;
-    snap.presentedFps = (st->fiActive && st->presentedFps > 0.5) ? st->presentedFps : -1.0;
+    snap.presentedFps = (st->fiActive && st->presentedFps > snap.fps + 1.0) ? st->presentedFps : -1.0;
     snap.speedPercent = (st->nativeFps > 0.0) ? (st->nativeFps / 59.8261 * 100.0) : 0.0;
 
     const uint32_t scale = std::max(1u, st->internalWidth / 256u);
@@ -675,6 +675,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     RBPerformanceHudView* _perfOverlay;
     UILabel* _toastLabel;
     NSTimer* _hudTimer;
+    CADisplayLink* _proMotionLink;
     RBTranslationSessionHandle* _translationSession;
 
     std::atomic<uint32_t> _touchButtons;
@@ -909,11 +910,45 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
                                                selector:@selector(refreshHud)
                                                userInfo:nil
                                                 repeats:YES];
+    [self updateDisplayRefreshRateForConfig:self.graphicsConfig];
+}
+
+- (void)onProMotionTick:(CADisplayLink*)link {
+    (void)link;
+}
+
+- (void)updateDisplayRefreshRateForConfig:(NeoDesmumeMetalGraphicsConfig)cfg {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self updateDisplayRefreshRateForConfig:cfg];
+        });
+        return;
+    }
+    const BOOL wantHighHz =
+        !_closed.load(std::memory_order_acquire) &&
+        !_appBackgroundPaused &&
+        (cfg.frameInterpMode != NEO_NDS_FI_OFF) &&
+        (cfg.frameInterpTargetHz >= 100) &&
+        (UIScreen.mainScreen.maximumFramesPerSecond >= 100);
+    if (wantHighHz) {
+        if (!_proMotionLink) {
+            _proMotionLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(onProMotionTick:)];
+            if (@available(iOS 15.0, *)) {
+                _proMotionLink.preferredFrameRateRange = CAFrameRateRangeMake(80.0f, 120.0f, 120.0f);
+            }
+            [_proMotionLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+        }
+    } else if (_proMotionLink) {
+        [_proMotionLink invalidate];
+        _proMotionLink = nil;
+    }
 }
 
 - (void)restoreGameControllersAndCleanup {
     [_hudTimer invalidate];
     _hudTimer = nil;
+    [_proMotionLink invalidate];
+    _proMotionLink = nil;
     [NSNotificationCenter.defaultCenter removeObserver:self];
     _inputActivated = NO;
     [_translationSession invalidate];
@@ -1058,6 +1093,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         _appBackgroundPaused = NO;
         _api->set_paused(0);
     }
+    [self updateDisplayRefreshRateForConfig:self.graphicsConfig];
 }
 
 - (void)onAppDidEnterBackground:(NSNotification*)note {
@@ -1066,6 +1102,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     if (_api->flush_saves) _api->flush_saves();
     _appBackgroundPaused = YES;
     _api->set_paused(1);
+    [self updateDisplayRefreshRateForConfig:self.graphicsConfig];
 }
 
 - (void)refreshHud {
@@ -1143,6 +1180,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     if (_api && _api->apply_graphics_config) {
         _api->apply_graphics_config(&cfg);
     }
+    [self updateDisplayRefreshRateForConfig:cfg];
     if (_liveTelemetryGen != 0) {
         NSString* backend =
             (cfg.rendererMode == NEO_NDS_RENDERER_SOFTWARE_REF) ? @"desmume_metal_sw" : @"metal4_hw";
@@ -1155,6 +1193,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     if (_api && _api->apply_graphics_config) {
         _api->apply_graphics_config(&cfg);
     }
+    [self updateDisplayRefreshRateForConfig:cfg];
     if (_liveTelemetryGen != 0) {
         NSString* backend =
             (cfg.rendererMode == NEO_NDS_RENDERER_SOFTWARE_REF) ? @"desmume_metal_sw" : @"metal4_hw";
@@ -1622,6 +1661,15 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 
 - (void)markClosed {
     _closed.store(true, std::memory_order_release);
+    if (_proMotionLink) {
+        CADisplayLink* link = _proMotionLink;
+        _proMotionLink = nil;
+        if (NSThread.isMainThread) {
+            [link invalidate];
+        } else {
+            dispatch_async(dispatch_get_main_queue(), ^{ [link invalidate]; });
+        }
+    }
 }
 
 - (void)closeSessionWithReason:(NSString*)reason {
