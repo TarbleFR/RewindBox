@@ -28,7 +28,9 @@
 #endif
 
 #include <atomic>
+#include <cstdarg>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -121,12 +123,30 @@ enum class Metal4RenderPassKind : u8
   Present = 3,
 };
 
+enum class Metal4GpuPassStage : u8
+{
+  Efb3DDiscard = 0,
+  Efb3DOpaque = 1,
+  EfbCopy = 2,
+  UtilityOther = 3,
+  BlitCompute = 4,
+  Present = 5,
+  Count = 6,
+};
+
+int Metal4BeginPassTimestamp(int slot_idx, id cb4);
+void Metal4EndPassTimestamp(int slot_idx, id cb4, int token, Metal4GpuPassStage stage);
 void Metal4RecordComputePass(Metal4ComputeKind kind = Metal4ComputeKind::ComputeDispatch);
 void Metal4RecordBarrier();
 void Metal4RecordDrawCall();
 void Metal4RecordDrawCalls(u32 count);
 void Metal4RecordRenderPassDetails(Metal4RenderPassKind kind, u32 fbfetch_draws,
                                    u32 alpha_discard_draws);
+void Metal4RecordAlphaDiscardKind(u32 tex_draws, u32 ras_draws, u32 other_draws);
+bool Metal4MenuTraceActive();
+void Metal4MenuTraceLog(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+void Metal4MenuTraceOnFrameEnd(u32 rp_efb_3d, u32 rp_efb_copy, u32 dc_fbfetch,
+                               u32 dc_alpha_discard);
 void Metal4RecordCpuEncodeUs(u64 encode_us);
 void Metal4RecordCpuGpuSyncWaitNs(u64 wait_ns);
 u64 Metal4ThreadSyncWaitNs();
@@ -943,6 +963,8 @@ struct Metal4CommitFeedbackState
   std::atomic<u64>* gpu_present_us = nullptr;
   std::atomic<u64>* gpu_frames = nullptr;
   std::atomic<u64>* gpu_frame_max_us = nullptr;
+  std::atomic<u64>* gpu_wall_us = nullptr;
+  std::atomic<u64>* last_gpu_wall_end_ns = nullptr;
   Metal4GpuFrameBucket* frame_bucket = nullptr;
   std::mutex* wait_mtx = nullptr;
   std::condition_variable* wait_cv = nullptr;
@@ -1008,6 +1030,28 @@ static void AttachMetal4CommitFeedback(MTL4CommitOptions* opts,
           if (state->gpu_offscreen_us)
             state->gpu_offscreen_us->fetch_add(gpu_us, std::memory_order_relaxed);
         }
+        if (state->gpu_wall_us && state->last_gpu_wall_end_ns && std::isfinite(g_start) &&
+            std::isfinite(g_end) && g_start > 0.0 && g_end > g_start)
+        {
+          const u64 s_ns = static_cast<u64>(g_start * 1e9);
+          const u64 e_ns = static_cast<u64>(g_end * 1e9);
+          u64 prev_end = state->last_gpu_wall_end_ns->load(std::memory_order_acquire);
+          while (e_ns > prev_end)
+          {
+            if (state->last_gpu_wall_end_ns->compare_exchange_weak(
+                    prev_end, e_ns, std::memory_order_acq_rel, std::memory_order_acquire))
+            {
+              const u64 eff_s = (prev_end > s_ns) ? prev_end : s_ns;
+              if (e_ns > eff_s)
+              {
+                const u64 wall_delta_us = (e_ns - eff_s) / 1000u;
+                if (wall_delta_us < 500000u)
+                  state->gpu_wall_us->fetch_add(wall_delta_us, std::memory_order_relaxed);
+              }
+              break;
+            }
+          }
+        }
         if (has_bucket)
         {
           const u64 frame_total =
@@ -1062,10 +1106,19 @@ struct Metal4ContextState
   // across triple-buffered CAMetalLayer frames with texture uploads without slot waits.
   static constexpr int kSlotCount = 12;
   static constexpr size_t kGpuFrameRingSize = 32;
+  static constexpr u32 kMaxTsEntriesPerSlot = 256u;
+  static constexpr u32 kMaxGpuSpansPerSlot = 128u;
   static constexpr u32 kInlineRingSize = 4u * 1024u * 1024u;
   static constexpr size_t kRemovalCommitBytesThreshold = 8u * 1024u * 1024u;
   static constexpr u32 kRemovalCommitCountThreshold = 256u;
   static constexpr u32 kRemovalCommitCadence = 360u;
+
+  struct GpuPassSpan
+  {
+    u8 stage = 0;
+    u16 start_idx = 0;
+    u16 end_idx = 0;
+  };
 
   struct Slot
   {
@@ -1073,6 +1126,11 @@ struct Metal4ContextState
     MRCOwned<id> cmdbuf;
     u64 tick = 0;
     bool in_use = false;
+    bool has_pending_ts = false;
+    bool ts_is_present = false;
+    u32 ts_cursor = 0;
+    u32 span_count = 0;
+    GpuPassSpan spans[kMaxGpuSpansPerSlot];
   };
 
   struct DeferredRemoval
@@ -1096,6 +1154,8 @@ struct Metal4ContextState
   MRCOwned<id> cs_arg_table;
   MRCOwned<id> tex_cs_arg_table;
   MRCOwned<id> cached_rp_desc;
+  MRCOwned<id> ts_heap;
+  u64 ts_freq = 0;
 
   Slot slots[kSlotCount];
   int slot_cursor = 0;
@@ -1139,6 +1199,17 @@ struct Metal4ContextState
   std::atomic<u64> stats_cpu_encode_us{0};
   std::atomic<u64> stats_cpu_gpu_sync_wait_us{0};
   std::atomic<u64> stats_cpu_gpu_sync_count{0};
+  std::atomic<u64> stats_gpu_stage_us[static_cast<size_t>(Metal::Metal4GpuPassStage::Count)]{};
+  std::atomic<u64> stats_gpu_ts_frames{0};
+  std::atomic<u64> stats_gpu_wall_us{0};
+  std::atomic<u64> last_gpu_wall_end_ns{0};
+  std::atomic<u64> stats_ad_tex{0};
+  std::atomic<u64> stats_ad_ras{0};
+  std::atomic<u64> stats_ad_other{0};
+  std::atomic<int> menu_trace_state{0};
+  u32 menu_trace_consec = 0;
+  std::mutex menu_trace_mtx;
+  std::string menu_trace_buf;
 
   // 4 MiB shared write-combined resident inline uniform ring (replaces set*Bytes).
   MRCOwned<id<MTLBuffer>> inline_ring_buf;
@@ -1331,6 +1402,55 @@ void neostation_dolphin_metal4_breakdown_snapshot(
     *cpu_gpu_sync_count = ctx.stats_cpu_gpu_sync_count.load(std::memory_order_relaxed);
 }
 
+extern "C" void neostation_dolphin_log_diagnostic(const char* stage, const char* message);
+
+extern "C" __attribute__((visibility("default")))
+void neostation_dolphin_metal4_prof_snapshot(
+    bool* gpu_ts_avail, uint64_t* gpu_ts_frames, uint64_t* gpu_stage_us_out6,
+    uint64_t* gpu_wall_us, uint64_t* ad_tex, uint64_t* ad_ras, uint64_t* ad_other)
+{
+  const auto& ctx = GetMetal4();
+  if (gpu_ts_avail)
+    *gpu_ts_avail = (ctx.ts_heap && ctx.ts_freq > 0);
+  if (gpu_ts_frames)
+    *gpu_ts_frames = ctx.stats_gpu_ts_frames.load(std::memory_order_relaxed);
+  if (gpu_stage_us_out6)
+  {
+    for (size_t i = 0; i < static_cast<size_t>(Metal::Metal4GpuPassStage::Count); ++i)
+      gpu_stage_us_out6[i] = ctx.stats_gpu_stage_us[i].load(std::memory_order_relaxed);
+  }
+  if (gpu_wall_us)
+    *gpu_wall_us = ctx.stats_gpu_wall_us.load(std::memory_order_relaxed);
+  if (ad_tex)
+    *ad_tex = ctx.stats_ad_tex.load(std::memory_order_relaxed);
+  if (ad_ras)
+    *ad_ras = ctx.stats_ad_ras.load(std::memory_order_relaxed);
+  if (ad_other)
+    *ad_other = ctx.stats_ad_other.load(std::memory_order_relaxed);
+}
+
+extern "C" __attribute__((visibility("default")))
+bool neostation_dolphin_menu_trace_active(void)
+{
+  return GetMetal4().menu_trace_state.load(std::memory_order_relaxed) == 1;
+}
+
+extern "C" __attribute__((visibility("default")))
+void neostation_dolphin_menu_trace_append(const char* line)
+{
+  if (!line)
+    return;
+  auto& ctx = GetMetal4();
+  if (ctx.menu_trace_state.load(std::memory_order_relaxed) != 1)
+    return;
+  std::lock_guard<std::mutex> lk(ctx.menu_trace_mtx);
+  if (ctx.menu_trace_buf.size() < 16000u)
+  {
+    ctx.menu_trace_buf.append(line);
+    ctx.menu_trace_buf.push_back('\n');
+  }
+}
+
 namespace
 {
 thread_local u64 t_m4_thread_sync_wait_ns = 0;
@@ -1382,6 +1502,154 @@ void Metal::Metal4RecordRenderPassDetails(Metal4RenderPassKind kind, u32 fbfetch
     ctx.stats_dc_fbfetch.fetch_add(fbfetch_draws, std::memory_order_relaxed);
   if (alpha_discard_draws != 0)
     ctx.stats_dc_alpha_discard.fetch_add(alpha_discard_draws, std::memory_order_relaxed);
+}
+
+int Metal::Metal4BeginPassTimestamp(int slot_idx, id cb4)
+{
+#if DOL_HAS_METAL4_SDK
+  auto& ctx = GetMetal4();
+  if (!ctx.ts_heap || ctx.ts_freq == 0 || !cb4 || slot_idx < 0 ||
+      slot_idx >= Metal4ContextState::kSlotCount)
+  {
+    return -1;
+  }
+  if (@available(iOS 26.0, macOS 26.0, *))
+  {
+    auto& slot = ctx.slots[slot_idx];
+    if (!slot.in_use || slot.span_count >= Metal4ContextState::kMaxGpuSpansPerSlot ||
+        slot.ts_cursor + 2u > Metal4ContextState::kMaxTsEntriesPerSlot)
+    {
+      return -1;
+    }
+    const u16 start_idx = static_cast<u16>(slot.ts_cursor);
+    slot.ts_cursor += 2u;
+    const NSUInteger heap_idx =
+        static_cast<NSUInteger>(slot_idx) * Metal4ContextState::kMaxTsEntriesPerSlot + start_idx;
+    [static_cast<id<MTL4CommandBuffer>>(cb4)
+        writeTimestampIntoHeap:static_cast<id<MTL4CounterHeap>>(ctx.ts_heap.Get())
+                       atIndex:heap_idx];
+    return static_cast<int>(start_idx);
+  }
+#else
+  (void)slot_idx;
+  (void)cb4;
+#endif
+  return -1;
+}
+
+void Metal::Metal4EndPassTimestamp(int slot_idx, id cb4, int token, Metal4GpuPassStage stage)
+{
+#if DOL_HAS_METAL4_SDK
+  if (token < 0)
+    return;
+  auto& ctx = GetMetal4();
+  if (!ctx.ts_heap || ctx.ts_freq == 0 || !cb4 || slot_idx < 0 ||
+      slot_idx >= Metal4ContextState::kSlotCount)
+  {
+    return;
+  }
+  if (@available(iOS 26.0, macOS 26.0, *))
+  {
+    auto& slot = ctx.slots[slot_idx];
+    const u16 start_idx = static_cast<u16>(token);
+    const u16 end_idx = static_cast<u16>(start_idx + 1u);
+    if (!slot.in_use || end_idx >= Metal4ContextState::kMaxTsEntriesPerSlot ||
+        slot.span_count >= Metal4ContextState::kMaxGpuSpansPerSlot)
+    {
+      return;
+    }
+    const NSUInteger heap_idx =
+        static_cast<NSUInteger>(slot_idx) * Metal4ContextState::kMaxTsEntriesPerSlot + end_idx;
+    [static_cast<id<MTL4CommandBuffer>>(cb4)
+        writeTimestampIntoHeap:static_cast<id<MTL4CounterHeap>>(ctx.ts_heap.Get())
+                       atIndex:heap_idx];
+    const u8 st_idx = static_cast<u8>(stage);
+    if (st_idx < static_cast<u8>(Metal4GpuPassStage::Count))
+      slot.spans[slot.span_count++] = Metal4ContextState::GpuPassSpan{st_idx, start_idx, end_idx};
+  }
+#else
+  (void)slot_idx;
+  (void)cb4;
+  (void)token;
+  (void)stage;
+#endif
+}
+
+void Metal::Metal4RecordAlphaDiscardKind(u32 tex_draws, u32 ras_draws, u32 other_draws)
+{
+  auto& ctx = GetMetal4();
+  if (tex_draws != 0)
+    ctx.stats_ad_tex.fetch_add(tex_draws, std::memory_order_relaxed);
+  if (ras_draws != 0)
+    ctx.stats_ad_ras.fetch_add(ras_draws, std::memory_order_relaxed);
+  if (other_draws != 0)
+    ctx.stats_ad_other.fetch_add(other_draws, std::memory_order_relaxed);
+}
+
+bool Metal::Metal4MenuTraceActive()
+{
+  return GetMetal4().menu_trace_state.load(std::memory_order_relaxed) == 1;
+}
+
+void Metal::Metal4MenuTraceLog(const char* fmt, ...)
+{
+  auto& ctx = GetMetal4();
+  if (ctx.menu_trace_state.load(std::memory_order_relaxed) != 1 || !fmt)
+    return;
+  char buf[384];
+  va_list ap;
+  va_start(ap, fmt);
+  const int n = std::vsnprintf(buf, sizeof(buf), fmt, ap);
+  va_end(ap);
+  if (n <= 0)
+    return;
+  std::lock_guard<std::mutex> lk(ctx.menu_trace_mtx);
+  if (ctx.menu_trace_buf.size() < 16000u)
+  {
+    ctx.menu_trace_buf.append(
+        buf, static_cast<size_t>(std::min<int>(n, static_cast<int>(sizeof(buf) - 1))));
+    ctx.menu_trace_buf.push_back('\n');
+  }
+}
+
+void Metal::Metal4MenuTraceOnFrameEnd(u32 rp_efb_3d, u32 rp_efb_copy, u32 dc_fbfetch,
+                                      u32 dc_alpha_discard)
+{
+  auto& ctx = GetMetal4();
+  const int st = ctx.menu_trace_state.load(std::memory_order_relaxed);
+  if (st == 2)
+    return;
+  if (st == 1)
+  {
+    ctx.menu_trace_state.store(2, std::memory_order_release);
+    std::string payload;
+    {
+      std::lock_guard<std::mutex> lk(ctx.menu_trace_mtx);
+      payload = std::move(ctx.menu_trace_buf);
+      ctx.menu_trace_buf.clear();
+    }
+    if (!payload.empty())
+      neostation_dolphin_log_diagnostic("efb.menu3d_frame_trace", payload.c_str());
+    return;
+  }
+  const bool is_menu3d =
+      (rp_efb_3d >= 6u && rp_efb_copy >= 6u && dc_fbfetch >= 4u && dc_alpha_discard <= 35u);
+  if (is_menu3d)
+  {
+    if (++ctx.menu_trace_consec >= 15u)
+    {
+      {
+        std::lock_guard<std::mutex> lk(ctx.menu_trace_mtx);
+        ctx.menu_trace_buf.clear();
+        ctx.menu_trace_buf.reserve(8192u);
+      }
+      ctx.menu_trace_state.store(1, std::memory_order_release);
+    }
+  }
+  else
+  {
+    ctx.menu_trace_consec = 0;
+  }
 }
 
 void Metal::Metal4RecordCpuEncodeUs(u64 encode_us)
@@ -1574,6 +1842,43 @@ bool Metal::Metal4Init(id<MTLDevice> device)
       ctx.stats_cpu_encode_us.store(0, std::memory_order_relaxed);
       ctx.stats_cpu_gpu_sync_wait_us.store(0, std::memory_order_relaxed);
       ctx.stats_cpu_gpu_sync_count.store(0, std::memory_order_relaxed);
+      for (size_t i = 0; i < static_cast<size_t>(Metal::Metal4GpuPassStage::Count); ++i)
+        ctx.stats_gpu_stage_us[i].store(0, std::memory_order_relaxed);
+      ctx.stats_gpu_ts_frames.store(0, std::memory_order_relaxed);
+      ctx.stats_gpu_wall_us.store(0, std::memory_order_relaxed);
+      ctx.last_gpu_wall_end_ns.store(0, std::memory_order_relaxed);
+      ctx.stats_ad_tex.store(0, std::memory_order_relaxed);
+      ctx.stats_ad_ras.store(0, std::memory_order_relaxed);
+      ctx.stats_ad_other.store(0, std::memory_order_relaxed);
+      ctx.menu_trace_state.store(0, std::memory_order_relaxed);
+      ctx.menu_trace_consec = 0;
+      {
+        std::lock_guard<std::mutex> lk(ctx.menu_trace_mtx);
+        ctx.menu_trace_buf.clear();
+      }
+      ctx.ts_heap = nullptr;
+      ctx.ts_freq = 0;
+      if ([device respondsToSelector:@selector(queryTimestampFrequency)])
+      {
+        const u64 freq = [device queryTimestampFrequency];
+        if (freq > 0)
+        {
+          auto chd = MRCTransfer([MTL4CounterHeapDescriptor new]);
+          [chd setType:MTL4CounterHeapTypeTimestamp];
+          const NSUInteger total_ts =
+              static_cast<NSUInteger>(Metal4ContextState::kSlotCount) *
+              Metal4ContextState::kMaxTsEntriesPerSlot;
+          [chd setCount:total_ts];
+          NSError* ch_err = nil;
+          id<MTL4CounterHeap> heap = [device newCounterHeapWithDescriptor:chd error:&ch_err];
+          if (heap)
+          {
+            [heap invalidateCounterRange:NSMakeRange(0, total_ts)];
+            ctx.ts_heap = MRCTransfer(static_cast<id>(heap));
+            ctx.ts_freq = freq;
+          }
+        }
+      }
 
       bool slots_ok = true;
       for (int i = 0; i < Metal4ContextState::kSlotCount; ++i)
@@ -1591,6 +1896,10 @@ bool Metal::Metal4Init(id<MTLDevice> device)
         ctx.slots[i].cmdbuf = MRCTransfer(static_cast<id>(cb));
         ctx.slots[i].tick = 0;
         ctx.slots[i].in_use = false;
+        ctx.slots[i].has_pending_ts = false;
+        ctx.slots[i].ts_is_present = false;
+        ctx.slots[i].ts_cursor = 0;
+        ctx.slots[i].span_count = 0;
       }
 
       const MTLResourceOptions ring_opts = MTLResourceStorageModeShared |
@@ -1624,6 +1933,8 @@ bool Metal::Metal4Init(id<MTLDevice> device)
       ctx.active.store(true, std::memory_order_release);
 
       Metal4RegisterResource(ctx.inline_ring_buf.Get());
+      if (ctx.ts_heap && [ctx.ts_heap.Get() conformsToProtocol:@protocol(MTLAllocation)])
+        Metal4RegisterResource(ctx.ts_heap.Get());
       Metal4CommitResidencyIfNeeded();
       return true;
     }
@@ -1675,6 +1986,18 @@ void Metal::Metal4Shutdown()
       ctx.slots[i].allocator = nullptr;
       ctx.slots[i].tick = 0;
       ctx.slots[i].in_use = false;
+      ctx.slots[i].has_pending_ts = false;
+      ctx.slots[i].ts_is_present = false;
+      ctx.slots[i].ts_cursor = 0;
+      ctx.slots[i].span_count = 0;
+    }
+    ctx.ts_heap = nullptr;
+    ctx.ts_freq = 0;
+    ctx.menu_trace_state.store(0, std::memory_order_relaxed);
+    ctx.menu_trace_consec = 0;
+    {
+      std::lock_guard<std::mutex> lk(ctx.menu_trace_mtx);
+      ctx.menu_trace_buf.clear();
     }
     ctx.inline_ring_buf = nullptr;
     ctx.inline_ring_ptr = nullptr;
@@ -1996,6 +2319,50 @@ int Metal::Metal4AcquireSlot(id* out_cb4, NSString* label)
     }
 
     auto& slot = ctx.slots[chosen];
+    if (slot.has_pending_ts && ctx.ts_heap && ctx.ts_freq > 0 && slot.ts_cursor > 0)
+    {
+      @autoreleasepool
+      {
+        const NSUInteger base =
+            static_cast<NSUInteger>(chosen) * Metal4ContextState::kMaxTsEntriesPerSlot;
+        id<MTL4CounterHeap> heap = static_cast<id<MTL4CounterHeap>>(ctx.ts_heap.Get());
+        if (slot.span_count > 0)
+        {
+          NSData* data = [heap resolveCounterRange:NSMakeRange(base, slot.ts_cursor)];
+          if (data && [data length] >= static_cast<size_t>(slot.ts_cursor) * sizeof(MTL4TimestampHeapEntry))
+          {
+            const auto* entries = static_cast<const MTL4TimestampHeapEntry*>([data bytes]);
+            const double ticks_to_us = 1000000.0 / static_cast<double>(ctx.ts_freq);
+            for (u32 si = 0; si < slot.span_count; ++si)
+            {
+              const auto& sp = slot.spans[si];
+              if (sp.start_idx < slot.ts_cursor && sp.end_idx < slot.ts_cursor &&
+                  sp.stage < static_cast<u8>(Metal::Metal4GpuPassStage::Count))
+              {
+                const u64 t0 = entries[sp.start_idx].timestamp;
+                const u64 t1 = entries[sp.end_idx].timestamp;
+                if (t0 != 0 && t1 > t0)
+                {
+                  const double dt_us = static_cast<double>(t1 - t0) * ticks_to_us;
+                  if (std::isfinite(dt_us) && dt_us > 0.0 && dt_us < 500000.0)
+                  {
+                    ctx.stats_gpu_stage_us[sp.stage].fetch_add(static_cast<u64>(dt_us),
+                                                               std::memory_order_relaxed);
+                  }
+                }
+              }
+            }
+            if (slot.ts_is_present)
+              ctx.stats_gpu_ts_frames.fetch_add(1, std::memory_order_relaxed);
+          }
+        }
+        [heap invalidateCounterRange:NSMakeRange(base, slot.ts_cursor)];
+      }
+    }
+    slot.has_pending_ts = false;
+    slot.ts_is_present = false;
+    slot.ts_cursor = 0;
+    slot.span_count = 0;
     slot.in_use = true;
     ctx.slot_cursor = (chosen + 1) % Metal4ContextState::kSlotCount;
     id<MTL4CommandAllocator> alloc = static_cast<id<MTL4CommandAllocator>>(slot.allocator.Get());
@@ -2027,9 +2394,20 @@ void Metal::Metal4DiscardSlot(int slot_idx)
   {
     if (slot.cmdbuf)
       [static_cast<id<MTL4CommandBuffer>>(slot.cmdbuf.Get()) endCommandBuffer];
+    if (slot.ts_cursor > 0 && ctx.ts_heap)
+    {
+      const NSUInteger base =
+          static_cast<NSUInteger>(slot_idx) * Metal4ContextState::kMaxTsEntriesPerSlot;
+      [static_cast<id<MTL4CounterHeap>>(ctx.ts_heap.Get())
+          invalidateCounterRange:NSMakeRange(base, slot.ts_cursor)];
+    }
   }
   slot.tick = 0;
   slot.in_use = false;
+  slot.has_pending_ts = false;
+  slot.ts_is_present = false;
+  slot.ts_cursor = 0;
+  slot.span_count = 0;
 #else
   (void)slot_idx;
 #endif
@@ -2615,6 +2993,8 @@ u64 Metal::Metal4CommitBatch(
         fb_state->gpu_present_us = &ctx.stats_gpu_present_us;
         fb_state->gpu_frames = &ctx.stats_gpu_frames;
         fb_state->gpu_frame_max_us = &ctx.stats_gpu_frame_max_us;
+        fb_state->gpu_wall_us = &ctx.stats_gpu_wall_us;
+        fb_state->last_gpu_wall_end_ns = &ctx.last_gpu_wall_end_ns;
         fb_state->frame_bucket = bucket;
         fb_state->wait_mtx = &ctx.wait_mtx;
         fb_state->wait_cv = &ctx.wait_cv;
@@ -2667,6 +3047,8 @@ u64 Metal::Metal4CommitBatch(
         if (idx >= 0 && idx < Metal4ContextState::kSlotCount)
         {
           ctx.slots[idx].tick = tick;
+          ctx.slots[idx].has_pending_ts = (ctx.slots[idx].ts_cursor > 0);
+          ctx.slots[idx].ts_is_present = is_present && (i + 1 == count);
           ctx.slots[idx].in_use = false;
         }
       }

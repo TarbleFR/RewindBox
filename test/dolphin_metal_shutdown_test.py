@@ -379,6 +379,45 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('const bool allow_frame_extent = !m_suppress_valid_bounds || req_r < fb_w || req_b < fb_h;', patch_src)
         self.assertIn('u32 rec_r = std::max(req_r, old_rt_w);', patch_src)
         self.assertIn('offscreen_end_ns', modern)
+        # 6) Segment 39 reverts (no unproven/regressive IPA 954 patches) & targeted profiling instrumentation.
+        self.assertNotIn('single_src_8bit_alpha', patch_src)
+        self.assertNotIn('split_depth_then_color_pending', patch_src)
+        for token in (
+            'MTL4CounterHeapTypeTimestamp',
+            'MTL4TimestampHeapEntry',
+            'Metal4BeginPassTimestamp',
+            'Metal4EndPassTimestamp',
+            'neostation_dolphin_metal4_prof_snapshot',
+            'efb.menu3d_frame_trace',
+        ):
+            self.assertIn(token, modern)
+        for token in (
+            'gpuWallMs',
+            'gpuPassTsAvail',
+            'gpuEfb3DDiscardMs',
+            'gpuEfb3DOpaqueMs',
+            'gpuEfbCopyMs',
+            'gpuUtilityMs',
+            'gpuBlitMs',
+            'gpuPresentPassMs',
+            'cpuFifoMs',
+            'cpuVtxMs',
+            'cpuRaMs',
+            'dcAlphaDiscardTex',
+            'dcAlphaDiscardRas',
+            'dcAlphaDiscardOther',
+            'neostation_dolphin_record_cpu_stage_us',
+        ):
+            self.assertIn(token, perf)
+        for token in (
+            'neostation_dolphin_log_diagnostic',
+            'AlphaDiscardKind()',
+            'ScopedFifoCpuTimer',
+            'ScopedVtxFlushTimer',
+            'ScopedRaDoFrameTimer',
+            'neostation_dolphin_menu_trace_active',
+        ):
+            self.assertIn(token, patch_src)
         netplay = (ROOT / 'packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc').read_text(
             encoding='utf-8')
         self.assertIn('neostation_dolphin_netplay_is_active', netplay)
