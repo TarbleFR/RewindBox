@@ -130,6 +130,12 @@ void MetalPresenter::SetMainLayer(CAMetalLayer* layer, uint32_t width, uint32_t 
         consecutiveDupSkips_ = 0;
     }
     if (mainLayer_) {
+        if ([NSThread isMainThread]) {
+            const NSInteger maxHz = [UIScreen mainScreen].maximumFramesPerSecond;
+            if (maxHz > 0) {
+                maxDisplayHz_.store((uint32_t)maxHz, std::memory_order_relaxed);
+            }
+        }
         if (layerChanged) {
             mainLayer_.device = device_;
             mainLayer_.maximumDrawableCount = 3;
@@ -564,7 +570,11 @@ void MetalPresenter::ReleaseFrameInterpolator() {
     fiSlot_ = 0;
     fiHasPrev_ = false;
     fiResetNext_ = true;
-    fiLastTime_ = 0.0;
+    fiDupsSinceUnique_ = 0;
+    fiGpuEmaMs_ = 0.0;
+    fiOverBudgetStreak_ = 0;
+    fiBudgetCooldown_ = 0;
+    fiBudgetBypassed_ = false;
 }
 
 bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFormat fmt) {
@@ -675,21 +685,21 @@ bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFor
     return true;
 }
 
-void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> curTex,
-                                              const PresentFrameInput& input,
-                                              double lastGpuMs,
-                                              PresentStats& stats,
-                                              double& outHalfDtSec) {
+bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
+                                         bool hasExternalDisplay,
+                                         uint32_t dupsBeforeUnique,
+                                         PresentStats& stats,
+                                         double& outFiDtSec) {
     stats.fiActive = false;
     stats.emittedInterpolatedFrame = false;
-    outHalfDtSec = 0.0;
+    outFiDtSec = 0.0;
 
     if (cfg_.frame_interp_mode == NEO_PS1_FI_OFF) {
         if (mfxInterpolator_ || fiMidTex_) {
             ReleaseFrameInterpolator();
         }
         std::strncpy(stats.fiStatus, "off", sizeof(stats.fiStatus) - 1);
-        return;
+        return false;
     }
     if (!fiProbed_) {
         fiProbed_ = true;
@@ -699,27 +709,108 @@ void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> curTex,
     }
     if (!fiMetalFXAvailable_) {
         std::strncpy(stats.fiStatus, "unavailable:requires_ios26_metalfx_fi", sizeof(stats.fiStatus) - 1);
-        return;
+        return false;
     }
 
     // Strict runtime safety guards: never corrupt image, never overheat, never stall!
-    const NSProcessInfoThermalState thermal = [NSProcessInfo processInfo].thermalState;
-    if (thermal >= NSProcessInfoThermalStateSerious) {
+    NSProcessInfo* procInfo = [NSProcessInfo processInfo];
+    if (procInfo.thermalState >= NSProcessInfoThermalStateSerious) {
         fiHasPrev_ = false;
         fiResetNext_ = true;
         std::strncpy(stats.fiStatus, "bypass:thermal", sizeof(stats.fiStatus) - 1);
-        return;
+        return false;
+    }
+    if (procInfo.lowPowerModeEnabled) {
+        fiHasPrev_ = false;
+        fiResetNext_ = true;
+        std::strncpy(stats.fiStatus, "bypass:low_power", sizeof(stats.fiStatus) - 1);
+        return false;
+    }
+    if (hasExternalDisplay) {
+        fiHasPrev_ = false;
+        fiResetNext_ = true;
+        std::strncpy(stats.fiStatus, "bypass:airplay", sizeof(stats.fiStatus) - 1);
+        return false;
+    }
+    if (cfg_.frame_interp_target_hz >= 100 && maxDisplayHz_.load(std::memory_order_relaxed) < 100u) {
+        fiHasPrev_ = false;
+        fiResetNext_ = true;
+        std::strncpy(stats.fiStatus, "bypass:low_refresh", sizeof(stats.fiStatus) - 1);
+        return false;
     }
     if (input.isDuplicateFrame) {
         std::strncpy(stats.fiStatus, "bypass:duplicate", sizeof(stats.fiStatus) - 1);
-        return;
+        return false;
     }
     if (input.is24bppFmv) {
         fiHasPrev_ = false;
         fiResetNext_ = true;
         std::strncpy(stats.fiStatus, "bypass:fmv24bpp", sizeof(stats.fiStatus) - 1);
-        return;
+        return false;
     }
+    if (cfg_.hdr_enabled != 0) {
+        fiHasPrev_ = false;
+        fiResetNext_ = true;
+        std::strncpy(stats.fiStatus, "bypass:hdr_format", sizeof(stats.fiStatus) - 1);
+        return false;
+    }
+
+    // 60 Hz target only doubles true 25/30 FPS games (which emit duplicate frame slots
+    // between unique frames inside the 50/60 Hz PS1 container). Never trigger on consecutive
+    // unique 50/60 Hz frames — using wall-clock measuredDt would cause a 20 FPS death spiral!
+    if (cfg_.frame_interp_target_hz < 100 && dupsBeforeUnique == 0u) {
+        fiHasPrev_ = false;
+        fiResetNext_ = true;
+        std::strncpy(stats.fiStatus, "bypass:native_at_60hz", sizeof(stats.fiStatus) - 1);
+        return false;
+    }
+
+    // Anchor optical-flow deltaTime & GPU budget strictly to nominal PS1 frame period
+    // (never to stalled wall-clock intervals, eliminating positive-feedback pacing spirals).
+    const double nomDt = input.isPal ? (1.0 / 49.76) : (1.0 / 59.826);
+    const double fiDt = (cfg_.frame_interp_target_hz < 100 && dupsBeforeUnique >= 1u) ? (nomDt * 2.0) : nomDt;
+    const double nativePeriodMs = std::clamp(fiDt * 1000.0, 16.0, 40.0);
+
+    // Smoothed EMA + hysteresis GPU budget guard (prevents 2-frame flapping between active/bypass/warming_up)
+    if (fiBudgetBypassed_) {
+        if (fiBudgetCooldown_ > 0u) {
+            fiBudgetCooldown_--;
+        }
+        if (fiBudgetCooldown_ == 0u && fiGpuEmaMs_ < (nativePeriodMs - 3.5)) {
+            fiBudgetBypassed_ = false;
+            fiOverBudgetStreak_ = 0u;
+        } else {
+            fiHasPrev_ = false;
+            fiResetNext_ = true;
+            std::strncpy(stats.fiStatus, "bypass:gpu_budget", sizeof(stats.fiStatus) - 1);
+            return false;
+        }
+    } else if (fiGpuEmaMs_ > (nativePeriodMs - 1.5)) {
+        if (++fiOverBudgetStreak_ >= 6u) {
+            fiBudgetBypassed_ = true;
+            fiBudgetCooldown_ = 30u;
+            fiOverBudgetStreak_ = 0u;
+            fiHasPrev_ = false;
+            fiResetNext_ = true;
+            std::strncpy(stats.fiStatus, "bypass:gpu_budget", sizeof(stats.fiStatus) - 1);
+            return false;
+        }
+    } else {
+        fiOverBudgetStreak_ = 0u;
+    }
+
+    outFiDtSec = fiDt;
+    return true;
+}
+
+void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> curTex,
+                                              double fiDtSec,
+                                              PresentStats& stats,
+                                              double& outMinDurationSec) {
+    stats.fiActive = false;
+    stats.emittedInterpolatedFrame = false;
+    outMinDurationSec = 0.0;
+
     if (!curTex) {
         std::strncpy(stats.fiStatus, "warming_up", sizeof(stats.fiStatus) - 1);
         return;
@@ -728,29 +819,6 @@ void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> curTex,
         fiHasPrev_ = false;
         fiResetNext_ = true;
         std::strncpy(stats.fiStatus, "bypass:hdr_format", sizeof(stats.fiStatus) - 1);
-        return;
-    }
-
-    const double now = CACurrentMediaTime();
-    const double measuredDt = (fiLastTime_ > 0.0) ? (now - fiLastTime_) : 0.0;
-    fiLastTime_ = now;
-    const double nomDt = input.isPal ? (1.0 / 50.0) : (1.0 / 59.94);
-    const double effDt = (measuredDt >= 0.008 && measuredDt <= 0.055) ? measuredDt : nomDt;
-
-    // 60 Hz target only doubles sub-45 FPS games (e.g. 25->50 / 30->60); 50/60 FPS native needs 120 Hz
-    if (cfg_.frame_interp_target_hz < 100 && measuredDt > 0.005 && measuredDt < 0.022) {
-        fiHasPrev_ = false;
-        fiResetNext_ = true;
-        std::strncpy(stats.fiStatus, "bypass:native_at_60hz", sizeof(stats.fiStatus) - 1);
-        return;
-    }
-
-    // Native frame GPU headroom guard (leave >= 3.5 ms margin for half-res MetalFX synthesis)
-    const double nativePeriodMs = std::clamp(effDt * 1000.0, 16.0, 40.0);
-    if (lastGpuMs > (nativePeriodMs - 3.5)) {
-        fiHasPrev_ = false;
-        fiResetNext_ = true;
-        std::strncpy(stats.fiStatus, "bypass:gpu_budget", sizeof(stats.fiStatus) - 1);
         return;
     }
 
@@ -797,7 +865,7 @@ void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> curTex,
         mfxInterpolator_,
         fiHalfColor_[curr], fiHalfColor_[prev],
         fiDepthTex_, fiMotionTex_, fiMidTex_,
-        float(effDt), aspect, fiResetNext_);
+        float(fiDtSec), aspect, fiResetNext_);
     fiResetNext_ = false;
     fiSlot_ ^= 1u;
 
@@ -806,7 +874,10 @@ void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> curTex,
         return;
     }
 
-    outHalfDtSec = std::clamp(effDt * 0.5, 0.006, 0.020);
+    // Relative VSYNC pacing (immune to encode/GPU jitter):
+    // - 120 Hz ProMotion (8.33 ms refresh): 5.0 ms lands Drawable 2 on exact VSYNC k+1
+    // - 60 Hz (16.67 ms refresh, 25/30 -> 50/60 FPS): 10.0 ms lands Drawable 2 on exact VSYNC k+1
+    outMinDurationSec = (cfg_.frame_interp_target_hz >= 100) ? 0.005 : 0.010;
     stats.fiActive = true;
     stats.emittedInterpolatedFrame = true;
     std::strncpy(stats.fiStatus, "active:metalfx_ios26", sizeof(stats.fiStatus) - 1);
@@ -878,15 +949,30 @@ void MetalPresenter::Present(const PresentFrameInput& input,
     outStats.outputHeight = drawH;
     outStats.hdrActive = (cfg_.hdr_enabled != 0);
 
+    if (cfg_.frame_interp_mode != fiLastMode_ || cfg_.frame_interp_target_hz != fiLastTargetHz_) {
+        fiLastMode_ = cfg_.frame_interp_mode;
+        fiLastTargetHz_ = cfg_.frame_interp_target_hz;
+        fiBudgetBypassed_ = false;
+        fiOverBudgetStreak_ = 0u;
+        fiBudgetCooldown_ = 0u;
+        fiGpuEmaMs_ = 0.0;
+        fiResetNext_ = true;
+    }
+
     if (input.blankDisplay) {
+        fiHasPrev_ = false;
+        fiResetNext_ = true;
+        fiDupsSinceUnique_ = 0u;
         if (input.isDuplicateFrame && input.allowDuplicateSkip && lastPresentedBlank_ &&
             lastDrawW_ == drawW && lastDrawH_ == drawH && lastPresentedConfigGen_ == curConfigGen &&
             consecutiveDupSkips_ < 9u) {
             consecutiveDupSkips_++;
-            std::strncpy(outStats.fiStatus, "off", sizeof(outStats.fiStatus) - 1);
+            std::strncpy(outStats.fiStatus, (cfg_.frame_interp_mode == NEO_PS1_FI_OFF) ? "off" : "bypass:duplicate",
+                         sizeof(outStats.fiStatus) - 1);
             return;
         }
-        std::strncpy(outStats.fiStatus, "off", sizeof(outStats.fiStatus) - 1);
+        std::strncpy(outStats.fiStatus, (cfg_.frame_interp_mode == NEO_PS1_FI_OFF) ? "off" : "bypass:duplicate",
+                     sizeof(outStats.fiStatus) - 1);
         auto clearLayer = [&](CAMetalLayer* layer, bool countPrimary) {
             if (!layer) return;
             id<CAMetalDrawable> drawable = acquireDrawable(layer);
@@ -899,7 +985,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
             if (countPrimary) outStats.presentedCount++;
         };
         // Flush any pending offscreen work (e.g., VRAM uploads/eviction) before nextDrawable stall
-        rt_->FlushOffscreenBeforePresent();
+        rt_->FlushOffscreenBeforePresent(false);
         clearLayer(mainL, true);
         if (extL) clearLayer(extL, false);
         lastPresentedBlank_ = true;
@@ -908,6 +994,20 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         lastPresentedConfigGen_ = curConfigGen;
         consecutiveDupSkips_ = 0;
         return;
+    }
+
+    // Track consecutive duplicate frames BEFORE the unchanged-frame skip so 60 Hz FI
+    // accurately detects true 25/30 FPS PS1 games inside a 50/60 Hz container.
+    uint32_t dupsBeforeUnique = 0u;
+    if (input.isDuplicateFrame) {
+        fiDupsSinceUnique_ = std::min(fiDupsSinceUnique_ + 1u, 1000u);
+    } else {
+        dupsBeforeUnique = fiDupsSinceUnique_;
+        fiDupsSinceUnique_ = 0u;
+        if (lastGpuMs > 0.0 && std::isfinite(lastGpuMs)) {
+            const double clampedGpu = std::clamp(lastGpuMs, 0.5, 60.0);
+            fiGpuEmaMs_ = (fiGpuEmaMs_ <= 0.0) ? clampedGpu : (fiGpuEmaMs_ * 0.80 + clampedGpu * 0.20);
+        }
     }
 
     // Lot 1 / Lot 26 L7: Unchanged-frame presentation skip (capped at 9 consecutive skips
@@ -925,6 +1025,9 @@ void MetalPresenter::Present(const PresentFrameInput& input,
                      sizeof(outStats.fiStatus) - 1);
         return;
     }
+
+    double fiDtSec = 0.0;
+    const bool willAttemptFi = EvaluateFiPreGuards(input, extL != nil, dupsBeforeUnique, outStats, fiDtSec);
 
     uint32_t targetVpW = std::min(drawW, 3840u);
     uint32_t targetVpH = std::min(drawH, 2160u);
@@ -962,10 +1065,8 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         : std::max(1u, std::min(input.srcHeight, targetVpH));
 
     const bool needWorkTargets = wantMetalFx || wantFsr1 || wantSmaa || wantOtherPost ||
-                                 wantBloom || (activeSlangHook != nullptr) ||
-                                 (cfg_.frame_interp_mode != NEO_PS1_FI_OFF);
-    const bool fuseSmaaIntoPresent = wantSmaa && !wantBloom && (activeSlangHook == nullptr) &&
-                                     (cfg_.frame_interp_mode == NEO_PS1_FI_OFF);
+                                 wantBloom || (activeSlangHook != nullptr) || willAttemptFi;
+    const bool fuseSmaaIntoPresent = wantSmaa && !wantBloom && (activeSlangHook == nullptr) && !willAttemptFi;
     const bool needPong = (wantFsr1 && cfg_.sharpness > 0.01f) || wantOtherPost ||
                           (activeSlangHook != nullptr) || (wantSmaa && !fuseSmaaIntoPresent);
     const bool needShaderWrite = wantMetalFx || (activeSlangHook != nullptr);
@@ -1050,13 +1151,13 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         std::memcmp(lastInputActiveSubRect_, input.activeDisplaySubRect, sizeof(lastInputActiveSubRect_)) == 0 &&
         (!lastPresentedSmaaFused_ || smaaWeightTex_ != nil) &&
         (!wantBloom || bloomA_ != nil) &&
-        (cfg_.frame_interp_mode == NEO_PS1_FI_OFF) &&
+        !willAttemptFi &&
         (activeSlangHook == nullptr);
 
     id<MTLTexture> cur = input.sourceTexture;
     id<MTLTexture> bloomSrc = cur;
     bool smaaFusedInPresent = false;
-    double fiHalfDtSec = 0.0;
+    double fiMinDurationSec = 0.0;
     bool usePingNext = true;
     auto nextDst = [&]() -> id<MTLTexture> {
         id<MTLTexture> dst = usePingNext ? pingTex_ : pongTex_;
@@ -1068,8 +1169,12 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         cur = lastPresentedTex_;
         smaaFusedInPresent = lastPresentedSmaaFused_;
         bloomSrc = wantBloom ? bloomA_ : cur;
-        std::strncpy(outStats.fiStatus, "off", sizeof(outStats.fiStatus) - 1);
     } else {
+        if (needWorkTargets) {
+            // Ensure previous frame's Present fragment reads of persistent post/SMAA/FI textures
+            // complete on Metal 4 before overwriting ping/pong/SMAA/FI targets in CB 1.
+            rt_->MarkConsumerBarrierNeeded();
+        }
         // Step 0: Lean 4-tap rotated-grid supersampled resolve directly from true hi-res surface
         // into viewport-sized LCC pingTex_ before running SMAA / CAS / FXAA / Anime4K / CRT / Bloom / Slang.
         const bool fullSrcUv =
@@ -1240,13 +1345,8 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         }
 
         // Pass F: Opt-in iOS 26 MetalFX Frame Interpolation (optical flow + half-res synthesis)
-        if (cfg_.frame_interp_mode != NEO_PS1_FI_OFF) {
-            TryEmitInterpolatedFrame(cur, input, lastGpuMs, outStats, fiHalfDtSec);
-        } else {
-            if (mfxInterpolator_ || fiMidTex_) {
-                ReleaseFrameInterpolator();
-            }
-            std::strncpy(outStats.fiStatus, "off", sizeof(outStats.fiStatus) - 1);
+        if (willAttemptFi) {
+            TryEmitInterpolatedFrame(cur, fiDtSec, outStats, fiMinDurationSec);
         }
     }
 
@@ -1276,127 +1376,164 @@ void MetalPresenter::Present(const PresentFrameInput& input,
     std::memcpy(lastInputUvRect_, input.srcUvRect, sizeof(lastInputUvRect_));
     std::memcpy(lastInputActiveSubRect_, input.activeDisplaySubRect, sizeof(lastInputActiveSubRect_));
 
-    // Pass G: Final Color Grading + Fused SMAA Blend / Direct 16x Supersampling + Timed FI Mid/Native + HDR/EDR Present
+    // Pass G: Final Color Grading + Fused SMAA Blend / Direct 16x Supersampling + Split-CB Timed FI Mid/Native + HDR/EDR Present
+    const bool willEmitDualFi = outStats.emittedInterpolatedFrame &&
+                                fiMidTex_ != nil && fiSceneCutBuf_ != nil &&
+                                fiMinDurationSec > 0.0 && (extL == nil);
+
     auto presentToLayer = [&](CAMetalLayer* layer, bool countPrimary) {
         if (!layer) return;
-        const bool wantDualFi = countPrimary && outStats.emittedInterpolatedFrame &&
-                                fiMidTex_ != nil && fiSceneCutBuf_ != nil && fiHalfDtSec > 0.0;
+        const bool wantDualFi = countPrimary && willEmitDualFi;
         id<CAMetalDrawable> drawable = acquireDrawable(layer);
         if (!drawable || !drawable.texture) {
             if (wantDualFi) {
+                outStats.fiActive = false;
                 outStats.emittedInterpolatedFrame = false;
                 std::strncpy(outStats.fiStatus, "bypass:drawable_busy", sizeof(outStats.fiStatus) - 1);
             }
             return;
         }
-        id<MTLRenderPipelineState> fiMidPso = nil;
-        id<CAMetalDrawable> nativeDrawable = nil;
-        if (wantDualFi) {
-            fiMidPso = BuildPostPSO(@"psx_present_vert", @"psx_fi_present_cut_frag", drawable.texture.pixelFormat);
-            if (!fiMidPso) {
-                outStats.emittedInterpolatedFrame = false;
-                std::strncpy(outStats.fiStatus, "bypass:mid_pso_missing", sizeof(outStats.fiStatus) - 1);
+
+        auto buildPresentParams = [&](uint32_t dw, uint32_t dh, PSXPostUniforms& puOut,
+                                      MTLLoadAction& loadActOut, id<MTLTexture>& auxOut,
+                                      bool& leanSmaaOut) {
+            float vp[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+            ComputeViewportRect(dw, dh, input.contentAspect, cfg_, vp);
+            if (!usedIntermediate) {
+                // Direct PAL black-border letterboxing: position active surface inside display viewport
+                // while MTLLoadActionClear {0,0,0,1} paints borders for free on TBDR!
+                vp[0] += vp[2] * lastActiveSubRect_[0];
+                vp[1] += vp[3] * lastActiveSubRect_[1];
+                vp[2] *= lastActiveSubRect_[2];
+                vp[3] *= lastActiveSubRect_[3];
+            }
+            puOut = u;
+            puOut.viewport_rect = { vp[0], vp[1], vp[2], vp[3] };
+            puOut.src_uv_rect = { lastPresentedUvRect_[0], lastPresentedUvRect_[1],
+                                  lastPresentedUvRect_[2], lastPresentedUvRect_[3] };
+            puOut.adaptive_params = { input.psxTexelStep[0], input.psxTexelStep[1], 0.0f, 0.0f };
+            puOut.src_size = { float(cur.width), float(cur.height),
+                               1.0f / std::max(float(cur.width), 1.0f),
+                               1.0f / std::max(float(cur.height), 1.0f) };
+            const float dstRegionW = std::max(1.0f, float(dw) * vp[2]);
+            const float dstRegionH = std::max(1.0f, float(dh) * vp[3]);
+            puOut.dst_size = { dstRegionW, dstRegionH, 1.0f / dstRegionW, 1.0f / dstRegionH };
+
+            auxOut = bloomSrc;
+            leanSmaaOut = false;
+            if (smaaFusedInPresent && smaaWeightTex_) {
+                puOut.flags.y |= (1u << 5);
+                auxOut = smaaWeightTex_;
+                const bool hasGrading =
+                    (cfg_.hdr_enabled != 0) ||
+                    (std::fabs(cfg_.exposure) > 0.001f) ||
+                    (std::fabs(cfg_.brightness) > 0.001f) ||
+                    (std::fabs(cfg_.contrast - 1.0f) > 0.001f) ||
+                    (std::fabs(cfg_.gamma - 1.0f) > 0.002f) ||
+                    (std::fabs(cfg_.saturation - 1.0f) > 0.001f) ||
+                    (std::fabs(cfg_.vibrance) > 0.001f) ||
+                    (std::fabs(cfg_.color_temperature) > 0.001f) ||
+                    (std::fabs(cfg_.shadow_lift) > 0.001f) ||
+                    (std::fabs(cfg_.highlight_rolloff) > 0.001f) ||
+                    (std::fabs(cfg_.vignette_intensity) > 0.001f);
+                const bool hasPresentUnsharp = (cfg_.sharpness > 0.01f && cfg_.post_filter == NEO_PS1_POST_NONE);
+                leanSmaaOut = (!wantBloom && !hasGrading && !hasPresentUnsharp);
             } else {
-                nativeDrawable = acquireDrawable(layer);
-                if (!nativeDrawable || !nativeDrawable.texture) {
-                    // Only 1 drawable free right now: present native frame immediately without stalling
-                    outStats.emittedInterpolatedFrame = false;
-                    std::strncpy(outStats.fiStatus, "bypass:drawable_busy", sizeof(outStats.fiStatus) - 1);
+                const float srcRegionW = float(cur.width) * lastPresentedUvRect_[2];
+                const float srcRegionH = float(cur.height) * lastPresentedUvRect_[3];
+                if (!usedIntermediate && input.directAdaptiveSmoothing && srcRegionW >= 640.0f) {
+                    puOut.flags.y |= (1u << 3);
+                }
+                const bool ssX = (srcRegionW > dstRegionW * 1.75f);
+                const bool ssY = (srcRegionH > dstRegionH * 1.75f);
+                if (ssX && ssY) {
+                    puOut.flags.y |= (1u << 4);
+                } else if (ssX) {
+                    puOut.flags.y |= (1u << 6);
+                } else if (ssY) {
+                    puOut.flags.y |= (1u << 7);
                 }
             }
-        }
 
+            const bool fullDrawableVp =
+                (vp[0] <= 1e-5f && vp[1] <= 1e-5f &&
+                 vp[2] >= 1.0f - 1e-5f && vp[3] >= 1.0f - 1e-5f);
+            loadActOut = fullDrawableVp ? MTLLoadActionDontCare : MTLLoadActionClear;
+        };
+
+        PSXPostUniforms pu{};
+        MTLLoadAction loadAct = MTLLoadActionClear;
+        id<MTLTexture> auxTex = nil;
+        bool useLeanSmaaPresent = false;
         const uint32_t dw = (uint32_t)drawable.texture.width;
         const uint32_t dh = (uint32_t)drawable.texture.height;
-        float vp[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
-        ComputeViewportRect(dw, dh, input.contentAspect, cfg_, vp);
-        if (!usedIntermediate) {
-            // Direct PAL black-border letterboxing: position active surface inside display viewport
-            // while MTLLoadActionClear {0,0,0,1} paints borders for free on TBDR!
-            vp[0] += vp[2] * lastActiveSubRect_[0];
-            vp[1] += vp[3] * lastActiveSubRect_[1];
-            vp[2] *= lastActiveSubRect_[2];
-            vp[3] *= lastActiveSubRect_[3];
-        }
-        PSXPostUniforms pu = u;
-        pu.viewport_rect = { vp[0], vp[1], vp[2], vp[3] };
-        pu.src_uv_rect = { lastPresentedUvRect_[0], lastPresentedUvRect_[1],
-                           lastPresentedUvRect_[2], lastPresentedUvRect_[3] };
-        pu.adaptive_params = { input.psxTexelStep[0], input.psxTexelStep[1], 0.0f, 0.0f };
-        pu.src_size = { float(cur.width), float(cur.height),
-                        1.0f / std::max(float(cur.width), 1.0f),
-                        1.0f / std::max(float(cur.height), 1.0f) };
-        const float dstRegionW = std::max(1.0f, float(dw) * vp[2]);
-        const float dstRegionH = std::max(1.0f, float(dh) * vp[3]);
-        pu.dst_size = { dstRegionW, dstRegionH, 1.0f / dstRegionW, 1.0f / dstRegionH };
-
-        id<MTLTexture> auxTex = bloomSrc;
-        bool useLeanSmaaPresent = false;
-        if (smaaFusedInPresent && smaaWeightTex_) {
-            pu.flags.y |= (1u << 5);
-            auxTex = smaaWeightTex_;
-            const bool hasGrading =
-                (cfg_.hdr_enabled != 0) ||
-                (std::fabs(cfg_.exposure) > 0.001f) ||
-                (std::fabs(cfg_.brightness) > 0.001f) ||
-                (std::fabs(cfg_.contrast - 1.0f) > 0.001f) ||
-                (std::fabs(cfg_.gamma - 1.0f) > 0.002f) ||
-                (std::fabs(cfg_.saturation - 1.0f) > 0.001f) ||
-                (std::fabs(cfg_.vibrance) > 0.001f) ||
-                (std::fabs(cfg_.color_temperature) > 0.001f) ||
-                (std::fabs(cfg_.shadow_lift) > 0.001f) ||
-                (std::fabs(cfg_.highlight_rolloff) > 0.001f) ||
-                (std::fabs(cfg_.vignette_intensity) > 0.001f);
-            const bool hasPresentUnsharp = (cfg_.sharpness > 0.01f && cfg_.post_filter == NEO_PS1_POST_NONE);
-            useLeanSmaaPresent = (!wantBloom && !hasGrading && !hasPresentUnsharp);
-        } else {
-            const float srcRegionW = float(cur.width) * lastPresentedUvRect_[2];
-            const float srcRegionH = float(cur.height) * lastPresentedUvRect_[3];
-            if (!usedIntermediate && input.directAdaptiveSmoothing && srcRegionW >= 640.0f) {
-                pu.flags.y |= (1u << 3);
-            }
-            const bool ssX = (srcRegionW > dstRegionW * 1.75f);
-            const bool ssY = (srcRegionH > dstRegionH * 1.75f);
-            if (ssX && ssY) {
-                pu.flags.y |= (1u << 4);
-            } else if (ssX) {
-                pu.flags.y |= (1u << 6);
-            } else if (ssY) {
-                pu.flags.y |= (1u << 7);
-            }
-        }
+        buildPresentParams(dw, dh, pu, loadAct, auxTex, useLeanSmaaPresent);
 
         NSString* presentFrag = useLeanSmaaPresent ? @"psx_present_smaa_fast_frag" : @"psx_present_grade_frag";
         id<MTLRenderPipelineState> presentPso =
             BuildPostPSO(@"psx_present_vert", presentFrag, drawable.texture.pixelFormat);
         if (!presentPso) return;
 
-        const bool fullDrawableVp =
-            (vp[0] <= 1e-5f && vp[1] <= 1e-5f &&
-             vp[2] >= 1.0f - 1e-5f && vp[3] >= 1.0f - 1e-5f);
-        const MTLLoadAction loadAct = fullDrawableVp ? MTLLoadActionDontCare : MTLLoadActionClear;
-
-        if (wantDualFi && fiMidPso && nativeDrawable && nativeDrawable.texture) {
-            {
-                ScopedGpuPass gp(rt_, GpuPassStage::Present);
-                // Drawable 1: synthesized midpoint frame (immediate; GPU scene-cut auto-selects native cur)
-                rt_->EncodeFullscreenPass(fiMidPso, drawable.texture,
-                                          loadAct, MTLClearColorMake(0.0, 0.0, 0.0, 1.0),
-                                          fiMidTex_, cur, wantBloom ? bloomSrc : cur,
-                                          &pu, sizeof(pu), true,
-                                          MTLPrimitiveTypeTriangleStrip, 4u, true,
-                                          fiSceneCutBuf_);
+        if (wantDualFi) {
+            id<MTLRenderPipelineState> fiMidPso =
+                BuildPostPSO(@"psx_present_vert", @"psx_fi_present_cut_frag", drawable.texture.pixelFormat);
+            if (fiMidPso) {
+                // CB 2: Drawable 1 = synthesized midpoint frame, committed & presented IMMEDIATELY
+                // (never held behind Drawable 2 waitForDrawable:!). isFinalDrawable=false emits
+                // the Metal 4 post-fragment read-hazard barrier protecting fiMidTex_/cur.
+                {
+                    ScopedGpuPass gp(rt_, GpuPassStage::Present);
+                    rt_->EncodeFullscreenPass(fiMidPso, drawable.texture,
+                                              loadAct, MTLClearColorMake(0.0, 0.0, 0.0, 1.0),
+                                              fiMidTex_, cur, wantBloom ? bloomSrc : cur,
+                                              &pu, sizeof(pu), true,
+                                              MTLPrimitiveTypeTriangleStrip, 4u, false,
+                                              fiSceneCutBuf_);
+                }
                 rt_->QueuePendingDrawable(drawable, 0.0);
+                rt_->FlushPresentMidDrawable();
 
-                // Drawable 2: crisp native frame timed at +halfDt (e.g. +10 ms PAL / +8.3 ms NTSC)
-                rt_->EncodeFullscreenPass(presentPso, nativeDrawable.texture,
-                                          loadAct, MTLClearColorMake(0.0, 0.0, 0.0, 1.0),
-                                          cur, auxTex, nil, &pu, sizeof(pu), true,
-                                          MTLPrimitiveTypeTriangleStrip, 4u, true);
-                rt_->QueuePendingDrawable(nativeDrawable, CACurrentMediaTime() + fiHalfDtSec);
+                // CB 3: Acquire Drawable 2 AFTER CB 2 is already in flight and present with
+                // hardware-relative pacing (presentAfterMinimumDuration: 5 ms @ 120 Hz / 10 ms @ 60 Hz).
+                id<CAMetalDrawable> nativeDrawable = acquireDrawable(layer);
+                if (!nativeDrawable || !nativeDrawable.texture) {
+                    outStats.fiActive = false;
+                    outStats.emittedInterpolatedFrame = false;
+                    std::strncpy(outStats.fiStatus, "bypass:drawable_busy", sizeof(outStats.fiStatus) - 1);
+                    if (countPrimary) outStats.presentedCount++;
+                    return;
+                }
+
+                const uint32_t ndw = (uint32_t)nativeDrawable.texture.width;
+                const uint32_t ndh = (uint32_t)nativeDrawable.texture.height;
+                if (ndw != dw || ndh != dh) {
+                    buildPresentParams(ndw, ndh, pu, loadAct, auxTex, useLeanSmaaPresent);
+                    presentFrag = useLeanSmaaPresent ? @"psx_present_smaa_fast_frag" : @"psx_present_grade_frag";
+                    presentPso = BuildPostPSO(@"psx_present_vert", presentFrag, nativeDrawable.texture.pixelFormat);
+                    if (!presentPso) {
+                        outStats.fiActive = false;
+                        outStats.emittedInterpolatedFrame = false;
+                        if (countPrimary) outStats.presentedCount++;
+                        return;
+                    }
+                }
+                {
+                    ScopedGpuPass gp(rt_, GpuPassStage::Present);
+                    rt_->EncodeFullscreenPass(presentPso, nativeDrawable.texture,
+                                              loadAct, MTLClearColorMake(0.0, 0.0, 0.0, 1.0),
+                                              cur, auxTex, nil, &pu, sizeof(pu), true,
+                                              MTLPrimitiveTypeTriangleStrip, 4u, false);
+                }
+                rt_->QueuePendingDrawableAfterMinDuration(nativeDrawable, fiMinDurationSec);
+                if (!usedIntermediate) {
+                    rt_->SetNextSlotNeedsConsumerBarrier();
+                }
+                if (countPrimary) outStats.presentedCount++;
+                return;
             }
-            if (countPrimary) outStats.presentedCount++;
-            return;
+            outStats.fiActive = false;
+            outStats.emittedInterpolatedFrame = false;
+            std::strncpy(outStats.fiStatus, "bypass:mid_pso_missing", sizeof(outStats.fiStatus) - 1);
         }
 
         {
@@ -1405,16 +1542,19 @@ void MetalPresenter::Present(const PresentFrameInput& input,
                                       loadAct,
                                       MTLClearColorMake(0.0, 0.0, 0.0, 1.0),
                                       cur, auxTex, nil, &pu, sizeof(pu), true,
-                                      MTLPrimitiveTypeTriangleStrip, 4u, true);
+                                      MTLPrimitiveTypeTriangleStrip, 4u, false);
         }
         rt_->QueuePendingDrawable(drawable, 0.0);
+        if (!usedIntermediate) {
+            rt_->SetNextSlotNeedsConsumerBarrier();
+        }
         if (countPrimary) outStats.presentedCount++;
     };
 
     // Submit all offscreen passes (VRAM, raster, scanout/pre-resolve, post, SMAA, bloom, FI)
     // to Metal 4 q4_ BEFORE [CAMetalLayer nextDrawable] so the GPU executes them immediately
     // while the CPU waits for display scanout and only Pass G waits behind waitForDrawable:.
-    rt_->FlushOffscreenBeforePresent();
+    rt_->FlushOffscreenBeforePresent(willEmitDualFi);
 
     presentToLayer(mainL, true);
     if (extL) {

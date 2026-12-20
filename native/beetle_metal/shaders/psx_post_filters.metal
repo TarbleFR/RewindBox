@@ -1105,9 +1105,30 @@ fragment half4 psx_fi_present_cut_frag(
     constant uint* scene_cut    [[buffer(1)]])
 {
     constexpr sampler s(coord::normalized, filter::linear, address::clamp_to_edge);
-    half3 rgb = (scene_cut[0] != 0u)
+    const bool is_cut = (scene_cut[0] != 0u);
+    half3 rgb = is_cut
                     ? native_tex.sample(s, in.uv_unit).rgb
                     : mid_tex.sample(s, in.uv_unit).rgb;
+    // Match psx_present_grade_frag unsharp mask when post_filter == NONE so mid & native
+    // frames never alternate sharpness at 120 Hz.
+    half sharp = half(u.grade_b.w);
+    if (sharp > 0.01h && u.flags.x == 0u) {
+        float2 step = is_cut
+                          ? float2(1.0f / max(float(native_tex.get_width()), 1.0f),
+                                   1.0f / max(float(native_tex.get_height()), 1.0f))
+                          : float2(1.0f / max(float(mid_tex.get_width()), 1.0f),
+                                   1.0f / max(float(mid_tex.get_height()), 1.0f));
+        half3 blur = is_cut
+                         ? 0.25h * (native_tex.sample(s, in.uv_unit + float2(-step.x, 0.0f)).rgb +
+                                    native_tex.sample(s, in.uv_unit + float2( step.x, 0.0f)).rgb +
+                                    native_tex.sample(s, in.uv_unit + float2(0.0f, -step.y)).rgb +
+                                    native_tex.sample(s, in.uv_unit + float2(0.0f,  step.y)).rgb)
+                         : 0.25h * (mid_tex.sample(s, in.uv_unit + float2(-step.x, 0.0f)).rgb +
+                                    mid_tex.sample(s, in.uv_unit + float2( step.x, 0.0f)).rgb +
+                                    mid_tex.sample(s, in.uv_unit + float2(0.0f, -step.y)).rgb +
+                                    mid_tex.sample(s, in.uv_unit + float2(0.0f,  step.y)).rgb);
+        rgb = max(rgb + (rgb - blur) * (sharp * 0.85h), half3(0.0h));
+    }
     half bloom_int = half(u.grade_d.x);
     if (bloom_int > 0.001h) {
         rgb += bloom_tex.sample(s, in.uv_unit).rgb * bloom_int;
@@ -1130,11 +1151,13 @@ kernel void psx_fi_luma_pyramid_comp(
     uint qw = dst4.get_width();
     uint qh = dst4.get_height();
     uint2 cg = min(gid, uint2(max(qw, 1u) - 1u, max(qh, 1u) - 1u));
-    float2 base = float2(cg * 4u);
-    half4 s00 = src.sample(lin, base + float2(1.0f, 1.0f));
-    half4 s10 = src.sample(lin, base + float2(3.0f, 1.0f));
-    half4 s01 = src.sample(lin, base + float2(1.0f, 3.0f));
-    half4 s11 = src.sample(lin, base + float2(3.0f, 3.0f));
+    float2 cell = float2(float(src.get_width()) / max(float(qw) * 4.0f, 1.0f),
+                         float(src.get_height()) / max(float(qh) * 4.0f, 1.0f));
+    float2 base = float2(cg * 4u) * cell;
+    half4 s00 = src.sample(lin, base + float2(1.0f, 1.0f) * cell);
+    half4 s10 = src.sample(lin, base + float2(3.0f, 1.0f) * cell);
+    half4 s01 = src.sample(lin, base + float2(1.0f, 3.0f) * cell);
+    half4 s11 = src.sample(lin, base + float2(3.0f, 3.0f) * cell);
 
     uint hw = dst_half.get_width();
     uint hh = dst_half.get_height();

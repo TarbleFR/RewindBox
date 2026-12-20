@@ -1295,6 +1295,10 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
                                              selector:@selector(onAppWillResignActive)
                                                  name:UIApplicationWillResignActiveNotification
                                                object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(onAppDidBecomeActive)
+                                                 name:UIApplicationDidBecomeActiveNotification
+                                               object:nil];
 
     _hudTimer = [NSTimer scheduledTimerWithTimeInterval:0.5
                                                  target:self
@@ -1315,11 +1319,13 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
         }
     }
     [self.view setNeedsLayout];
+    [self updateDisplayRefreshRateForConfig:self.graphicsConfig];
 }
 
 - (void)viewSafeAreaInsetsDidChange {
     [super viewSafeAreaInsetsDidChange];
     [self.view setNeedsLayout];
+    [self updateDisplayRefreshRateForConfig:self.graphicsConfig];
 }
 
 - (void)viewWillTransitionToSize:(CGSize)size
@@ -1344,6 +1350,16 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     _touchButtons = 0;
     _touchLx = _touchLy = _touchRx = _touchRy = 0.0f;
     [self pushInput];
+    if (_proMotionLink) {
+        _proMotionLink.paused = YES;
+    }
+}
+
+- (void)onAppDidBecomeActive {
+    [self updateDisplayRefreshRateForConfig:self.graphicsConfig];
+    if (_proMotionLink) {
+        _proMotionLink.paused = NO;
+    }
 }
 
 - (void)applyOverlayLayout {
@@ -1651,19 +1667,26 @@ static const int kBeetleMetalStateSlots = 5;
 }
 
 - (void)updateDisplayRefreshRateForConfig:(NeoBeetleMetalGraphicsConfig)cfg {
+    UIScreen* screen = (self.isViewLoaded && self.view.window.screen)
+                           ? self.view.window.screen
+                           : UIScreen.mainScreen;
+    const NSInteger maxFps = screen ? screen.maximumFramesPerSecond : 60;
     const BOOL wantHighHz =
         !_closing &&
         (cfg.frame_interp_mode != NEO_PS1_FI_OFF) &&
         (cfg.frame_interp_target_hz >= 100) &&
-        (UIScreen.mainScreen.maximumFramesPerSecond >= 100);
+        (maxFps >= 100);
     if (wantHighHz) {
         if (!_proMotionLink) {
             _proMotionLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(onProMotionTick:)];
             if (@available(iOS 15.0, *)) {
-                _proMotionLink.preferredFrameRateRange = CAFrameRateRangeMake(80.0f, 120.0f, 120.0f);
+                // Lock minimum = maximum = preferred = 120 Hz so iOS ProMotion never
+                // steps down to 80/60 Hz and stalls paired 120 Hz interpolated presents.
+                _proMotionLink.preferredFrameRateRange = CAFrameRateRangeMake(120.0f, 120.0f, 120.0f);
             }
             [_proMotionLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
         }
+        _proMotionLink.paused = NO;
     } else if (_proMotionLink) {
         [_proMotionLink invalidate];
         _proMotionLink = nil;
@@ -2576,7 +2599,11 @@ static NSString* AspectModeLabel(uint32_t m) {
             if ([raw hasPrefix:@"active:"]) liveStatus = @"Active (MetalFX iOS 26)";
             else if ([raw isEqualToString:@"warming_up"]) liveStatus = @"Préparation…";
             else if ([raw isEqualToString:@"bypass:thermal"]) liveStatus = @"En pause (thermique)";
+            else if ([raw isEqualToString:@"bypass:low_power"]) liveStatus = @"En pause (économie d'énergie)";
+            else if ([raw isEqualToString:@"bypass:airplay"]) liveStatus = @"En pause (écran externe)";
+            else if ([raw isEqualToString:@"bypass:low_refresh"]) liveStatus = @"Écran 60 Hz détecté (choisir 60 Hz)";
             else if ([raw isEqualToString:@"bypass:gpu_budget"]) liveStatus = @"En pause (charge GPU)";
+            else if ([raw isEqualToString:@"bypass:drawable_busy"]) liveStatus = @"En pause (affichage saturé)";
             else if ([raw isEqualToString:@"bypass:fmv24bpp"]) liveStatus = @"En pause (cinématique FMV)";
             else if ([raw isEqualToString:@"bypass:hdr_format"]) liveStatus = @"Indisponible en mode HDR";
             else if ([raw isEqualToString:@"bypass:native_at_60hz"]) liveStatus = @"Jeu déjà à 50/60 FPS (choisir 120 Hz)";

@@ -91,6 +91,7 @@ int  beetle_metal_get_disc_info(
         CAMetalLayer* ml = (CAMetalLayer*)self.layer;
         ml.contentsScale = self.contentScaleFactor;
         ml.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        ml.maximumDrawableCount = 3;
         ml.framebufferOnly = YES;
     }
     return self;

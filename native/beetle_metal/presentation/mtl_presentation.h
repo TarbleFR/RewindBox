@@ -90,11 +90,15 @@ private:
     void ConfigureLayerPixelFormat(CAMetalLayer* layer, bool wantHdr);
     void ComputeViewportRect(uint32_t drawW, uint32_t drawH, float contentAspect,
                              const NeoBeetleMetalGraphicsConfig& cfg, float outRect[4]) const;
+    bool EvaluateFiPreGuards(const PresentFrameInput& input,
+                             bool hasExternalDisplay,
+                             uint32_t dupsBeforeUnique,
+                             PresentStats& stats,
+                             double& outFiDtSec);
     void TryEmitInterpolatedFrame(id<MTLTexture> curTex,
-                                  const PresentFrameInput& input,
-                                  double lastGpuMs,
+                                  double fiDtSec,
                                   PresentStats& stats,
-                                  double& outHalfDtSec);
+                                  double& outMinDurationSec);
 
     MetalRuntime* rt_ = nullptr;
     id<MTLDevice> device_ = nil;
@@ -191,7 +195,14 @@ private:
     uint32_t fiSlot_ = 0;
     bool fiHasPrev_ = false;
     bool fiResetNext_ = true;
-    double fiLastTime_ = 0.0;
+    uint32_t fiDupsSinceUnique_ = 0;
+    double fiGpuEmaMs_ = 0.0;
+    uint32_t fiOverBudgetStreak_ = 0;
+    uint32_t fiBudgetCooldown_ = 0;
+    bool fiBudgetBypassed_ = false;
+    uint8_t fiLastMode_ = 0;
+    uint8_t fiLastTargetHz_ = 0;
+    std::atomic<uint32_t> maxDisplayHz_{120u};
     bool fiProbed_ = false;
     bool fiMetalFXAvailable_ = false;
     bool fiVideoToolboxAvailable_ = false;

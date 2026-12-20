@@ -5588,11 +5588,11 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
     }
     // MetalPresenter Step 0 resolves true hi-res surfaces directly into viewport-sized LCC
     // targets with 4-tap supersampling + PAL letterbox + adaptive smoothing, so SMAA/CAS/FXAA/
-    // Anime4K/CRT/Bloom/Slang no longer require allocating scanoutTex or running scanout compute.
+    // Anime4K/CRT/Bloom/Slang/Frame Interpolation no longer require allocating scanoutTex or
+    // running scanout compute.
     const bool needsScanoutForPost =
         willUseMetalFx ||
-        (gMtl.cfg.post_filter == NEO_PS1_POST_FSR1) ||
-        (gMtl.cfg.frame_interp_mode != NEO_PS1_FI_OFF);
+        (gMtl.cfg.post_filter == NEO_PS1_POST_FSR1);
     const bool directHiResPresent =
         gMtl.displayEnabled && hasHiRes && (dispFullyInsideSurf || palBlackBordersDirect) &&
         !bobDeint && !needsScanoutForPost;

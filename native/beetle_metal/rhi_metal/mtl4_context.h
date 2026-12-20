@@ -271,10 +271,11 @@ public:
         activeSlot_ = slotIndex % kRuntimeInFlight;
         uniformCursor_ = 0;
         pendingDrawableCount_ = 0;
-        frameUsingCont_ = false;
-        frameUsingPresent_ = false;
+        frameCbPhase_ = FrameCbPhase::Offscreen;
         frameHadAsyncCommit_ = false;
-        needConsumerBarrier_ = false;
+        m3MidCommitted_ = false;
+        needConsumerBarrier_ = nextSlotNeedsConsumerBarrier_;
+        nextSlotNeedsConsumerBarrier_ = false;
         slotTsCursor_[activeSlot_] = 0;
         slotSpanCount_[activeSlot_] = 0;
         slotSpanOverflow_[activeSlot_] = false;
@@ -399,17 +400,45 @@ public:
         return buf.gpuAddress + uint64_t(off);
     }
 
+    void MarkConsumerBarrierNeeded() {
+        if (useMetal4_) {
+            needConsumerBarrier_ = true;
+        }
+    }
+
+    void SetNextSlotNeedsConsumerBarrier() {
+        if (useMetal4_) {
+            nextSlotNeedsConsumerBarrier_ = true;
+        }
+    }
+
     bool EnsureFrameCommandBuffer() {
         if (frameCmdOpen_) return true;
         if (useMetal4_) {
 #if BEETLE_HAVE_MTL4_SDK
             if (@available(iOS 26.0, *)) {
-                id<MTL4CommandAllocator> alloc = (id<MTL4CommandAllocator>)(
-                    frameUsingPresent_ ? presentAlloc_[activeSlot_]
-                                       : (frameUsingCont_ ? slotContAlloc_[activeSlot_] : slotAlloc_[activeSlot_]));
-                id<MTL4CommandBuffer> cb = (id<MTL4CommandBuffer>)(
-                    frameUsingPresent_ ? presentCb_[activeSlot_]
-                                       : (frameUsingCont_ ? slotContCb_[activeSlot_] : slotCb_[activeSlot_]));
+                id allocObj = nil;
+                id cbObj = nil;
+                switch (frameCbPhase_) {
+                    case FrameCbPhase::Offscreen:
+                        allocObj = slotAlloc_[activeSlot_];
+                        cbObj = slotCb_[activeSlot_];
+                        break;
+                    case FrameCbPhase::OffscreenCont:
+                        allocObj = slotContAlloc_[activeSlot_];
+                        cbObj = slotContCb_[activeSlot_];
+                        break;
+                    case FrameCbPhase::PresentMid:
+                        allocObj = presentMidAlloc_[activeSlot_];
+                        cbObj = presentMidCb_[activeSlot_];
+                        break;
+                    case FrameCbPhase::PresentFinal:
+                        allocObj = presentAlloc_[activeSlot_];
+                        cbObj = presentCb_[activeSlot_];
+                        break;
+                }
+                id<MTL4CommandAllocator> alloc = (id<MTL4CommandAllocator>)allocObj;
+                id<MTL4CommandBuffer> cb = (id<MTL4CommandBuffer>)cbObj;
                 if (!alloc || !cb) return false;
                 [alloc reset];
                 [cb beginCommandBufferWithAllocator:alloc];
@@ -430,10 +459,13 @@ public:
     // Metal 4 split-CB flush: submit all offscreen work (VRAM + raster + scanout/pre-resolve +
     // MetalFX/post + SMAA + Bloom + FI) to q4_ WITHOUT waitForDrawable: BEFORE [CAMetalLayer nextDrawable]
     // so the GPU executes offscreen passes immediately while the CPU waits for display scanout,
-    // and only the lightweight Present pass runs behind waitForDrawable: in presentCb_[s].
-    void FlushOffscreenBeforePresent() {
-        if (!useMetal4_ || frameUsingPresent_) return;
-        frameUsingPresent_ = true;
+    // and only the lightweight Present pass runs behind waitForDrawable:.
+    void FlushOffscreenBeforePresent(bool willEmitMid = false) {
+        if (!useMetal4_) return;
+        if (frameCbPhase_ == FrameCbPhase::PresentMid || frameCbPhase_ == FrameCbPhase::PresentFinal) {
+            return;
+        }
+        frameCbPhase_ = willEmitMid ? FrameCbPhase::PresentMid : FrameCbPhase::PresentFinal;
         if (!frameCmdOpen_) return;
 #if BEETLE_HAVE_MTL4_SDK
         if (@available(iOS 26.0, *)) {
@@ -503,18 +535,174 @@ public:
 #endif
     }
 
+    // Metal 4 / Metal 3 CB 2 flush for Frame Interpolation midpoint drawable:
+    // submits & presents Drawable 1 IMMEDIATELY so the GPU + display start scanning
+    // the midpoint frame BEFORE acquiring Drawable 2 (native frame in CB 3).
+    void FlushPresentMidDrawable() {
+        if (useMetal4_) {
+            frameCbPhase_ = FrameCbPhase::PresentFinal;
+            if (!frameCmdOpen_ || !activeCb4_) {
+                for (uint32_t i = 0; i < pendingDrawableCount_; ++i) {
+                    pendingDrawables_[i] = nil;
+                    pendingDrawableTimes_[i] = 0.0;
+                    pendingDrawableMinDurations_[i] = 0.0;
+                }
+                pendingDrawableCount_ = 0;
+                return;
+            }
+#if BEETLE_HAVE_MTL4_SDK
+            if (@available(iOS 26.0, *)) {
+                const uint32_t s = activeSlot_;
+                id<MTL4CommandBuffer> cb = (id<MTL4CommandBuffer>)activeCb4_;
+                activeCb4_ = nil;
+                frameCmdOpen_ = false;
+                needConsumerBarrier_ = true;
+                frameHadAsyncCommit_ = true;
+                [cb endCommandBuffer];
+
+                id<CAMetalDrawable> drawables[kMaxPendingDrawables] = {};
+                double drawableTimes[kMaxPendingDrawables] = {};
+                double drawableMinDurs[kMaxPendingDrawables] = {};
+                const uint32_t nDrawables = pendingDrawableCount_;
+                for (uint32_t i = 0; i < nDrawables; ++i) {
+                    drawables[i] = pendingDrawables_[i];
+                    drawableTimes[i] = pendingDrawableTimes_[i];
+                    drawableMinDurs[i] = pendingDrawableMinDurations_[i];
+                    pendingDrawables_[i] = nil;
+                    pendingDrawableTimes_[i] = 0.0;
+                    pendingDrawableMinDurations_[i] = 0.0;
+                }
+                pendingDrawableCount_ = 0;
+
+                const bool trackFlight = slotFlightActive_;
+                if (trackFlight) {
+                    auto& st = slotFlight_[s];
+                    {
+                        std::lock_guard<std::mutex> lk(st.cbMutex);
+                        st.hadGpuWork = true;
+                    }
+                    st.pending.fetch_add(1u, std::memory_order_acq_rel);
+                }
+
+                NSArray* retireBatch = TakePendingRetireBatch();
+                MTL4CommitOptions* opts = [MTL4CommitOptions new];
+                [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
+                    NSError* fbErr = fb.error;
+                    if (trackFlight) {
+                        auto& st = slotFlight_[s];
+                        std::lock_guard<std::mutex> lk(st.cbMutex);
+                        if (fbErr) {
+                            st.hadError = true;
+                            NoteMetal4FeedbackError("present_mid", fbErr);
+                        } else {
+                            consecutiveCommitErrors_.store(0u, std::memory_order_relaxed);
+                            const double t0 = fb.GPUStartTime;
+                            const double t1 = fb.GPUEndTime;
+                            if (t1 > t0) {
+                                st.presentGpuMs += (t1 - t0) * 1000.0;
+                                if (!st.hasPresTiming) {
+                                    st.presStartSec = t0;
+                                    st.presEndSec = t1;
+                                    st.hasPresTiming = true;
+                                } else {
+                                    if (t0 < st.presStartSec) st.presStartSec = t0;
+                                    if (t1 > st.presEndSec) st.presEndSec = t1;
+                                }
+                            }
+                        }
+                    } else if (fbErr) {
+                        NoteMetal4FeedbackError("present_mid", fbErr);
+                    } else {
+                        consecutiveCommitErrors_.store(0u, std::memory_order_relaxed);
+                    }
+                    if (retireBatch.count > 0) {
+                        RemoveRetiredAllocations(retireBatch);
+                    }
+                    if (trackFlight) {
+                        ReleaseSlotFlightRef(s);
+                    }
+                }];
+
+                {
+                    std::lock_guard<std::mutex> lk(commitMutex_);
+                    CommitResidencyIfDirtyLocked();
+                    id<MTL4CommandQueue> q = (id<MTL4CommandQueue>)q4_;
+                    for (uint32_t i = 0; i < nDrawables; ++i) {
+                        [q waitForDrawable:drawables[i]];
+                    }
+                    id<MTL4CommandBuffer> cbs[1] = { cb };
+                    [q commit:cbs count:1 options:opts];
+                    for (uint32_t i = 0; i < nDrawables; ++i) {
+                        [q signalDrawable:drawables[i]];
+                    }
+                }
+                for (uint32_t i = 0; i < nDrawables; ++i) {
+#if !TARGET_OS_SIMULATOR
+                    if (drawableMinDurs[i] > 0.0) {
+                        [drawables[i] presentAfterMinimumDuration:drawableMinDurs[i]];
+                    } else
+#endif
+                    if (drawableTimes[i] > 0.0) {
+                        [drawables[i] presentAtTime:drawableTimes[i]];
+                    } else {
+                        [drawables[i] present];
+                    }
+                    drawables[i] = nil;
+                }
+            }
+#endif
+            return;
+        }
+
+        if (frameCmdOpen_ && activeCb3_) {
+            id<MTLCommandBuffer> cb = activeCb3_;
+            activeCb3_ = nil;
+            frameCmdOpen_ = false;
+            m3MidCommitted_ = true;
+            std::atomic<double>* m3Accum = &m3MidGpuMs_;
+            [cb addCompletedHandler:^(id<MTLCommandBuffer> doneCb) {
+                if (doneCb.GPUEndTime > doneCb.GPUStartTime) {
+                    m3Accum->store((doneCb.GPUEndTime - doneCb.GPUStartTime) * 1000.0, std::memory_order_relaxed);
+                }
+            }];
+            [cb commit];
+        }
+    }
+
     void QueuePendingDrawable(id<CAMetalDrawable> drawable, double presentAtTime = 0.0) {
         if (!drawable) return;
         if (useMetal4_) {
             if (pendingDrawableCount_ < kMaxPendingDrawables) {
                 pendingDrawables_[pendingDrawableCount_] = drawable;
                 pendingDrawableTimes_[pendingDrawableCount_] = presentAtTime;
+                pendingDrawableMinDurations_[pendingDrawableCount_] = 0.0;
                 pendingDrawableCount_++;
             }
         } else if (activeCb3_) {
             if (presentAtTime > 0.0) {
                 [activeCb3_ presentDrawable:drawable atTime:presentAtTime];
             } else {
+                [activeCb3_ presentDrawable:drawable];
+            }
+        }
+    }
+
+    void QueuePendingDrawableAfterMinDuration(id<CAMetalDrawable> drawable, double minDuration) {
+        if (!drawable) return;
+        if (useMetal4_) {
+            if (pendingDrawableCount_ < kMaxPendingDrawables) {
+                pendingDrawables_[pendingDrawableCount_] = drawable;
+                pendingDrawableTimes_[pendingDrawableCount_] = 0.0;
+                pendingDrawableMinDurations_[pendingDrawableCount_] = minDuration;
+                pendingDrawableCount_++;
+            }
+        } else if (activeCb3_) {
+#if !TARGET_OS_SIMULATOR
+            if (minDuration > 0.0) {
+                [activeCb3_ presentDrawable:drawable afterMinimumDuration:minDuration];
+            } else
+#endif
+            {
                 [activeCb3_ presentDrawable:drawable];
             }
         }
@@ -531,8 +719,7 @@ public:
                 id<MTL4CommandBuffer> cb = (id<MTL4CommandBuffer>)activeCb4_;
                 activeCb4_ = nil;
                 frameCmdOpen_ = false;
-                frameUsingCont_ = false;
-                frameUsingPresent_ = false;
+                frameCbPhase_ = FrameCbPhase::Offscreen;
                 needConsumerBarrier_ = false;
                 [cb endCommandBuffer];
 
@@ -595,7 +782,8 @@ public:
 #if BEETLE_HAVE_MTL4_SDK
             if (@available(iOS 26.0, *)) {
                 const uint32_t s = activeSlot_;
-                const bool wasPresentCb = frameUsingPresent_;
+                const bool wasPresentCb = (frameCbPhase_ == FrameCbPhase::PresentMid ||
+                                           frameCbPhase_ == FrameCbPhase::PresentFinal);
                 const bool hasOpenCb = frameCmdOpen_ && (activeCb4_ != nil);
 
                 // Snapshot hardware timestamp spans for this slot before dropping CPU ref
@@ -634,20 +822,22 @@ public:
                     id<MTL4CommandBuffer> cb = (id<MTL4CommandBuffer>)activeCb4_;
                     activeCb4_ = nil;
                     frameCmdOpen_ = false;
-                    frameUsingCont_ = false;
-                    frameUsingPresent_ = false;
+                    frameCbPhase_ = FrameCbPhase::Offscreen;
                     needConsumerBarrier_ = false;
                     frameHadAsyncCommit_ = true;
                     [cb endCommandBuffer];
 
                     id<CAMetalDrawable> drawables[kMaxPendingDrawables] = {};
                     double drawableTimes[kMaxPendingDrawables] = {};
+                    double drawableMinDurs[kMaxPendingDrawables] = {};
                     const uint32_t nDrawables = pendingDrawableCount_;
                     for (uint32_t i = 0; i < nDrawables; ++i) {
                         drawables[i] = pendingDrawables_[i];
                         drawableTimes[i] = pendingDrawableTimes_[i];
+                        drawableMinDurs[i] = pendingDrawableMinDurations_[i];
                         pendingDrawables_[i] = nil;
                         pendingDrawableTimes_[i] = 0.0;
+                        pendingDrawableMinDurations_[i] = 0.0;
                     }
                     pendingDrawableCount_ = 0;
 
@@ -730,6 +920,11 @@ public:
                         }
                     }
                     for (uint32_t i = 0; i < nDrawables; ++i) {
+#if !TARGET_OS_SIMULATOR
+                        if (drawableMinDurs[i] > 0.0) {
+                            [drawables[i] presentAfterMinimumDuration:drawableMinDurs[i]];
+                        } else
+#endif
                         if (drawableTimes[i] > 0.0) {
                             [drawables[i] presentAtTime:drawableTimes[i]];
                         } else {
@@ -742,10 +937,10 @@ public:
                     for (uint32_t i = 0; i < pendingDrawableCount_; ++i) {
                         pendingDrawables_[i] = nil;
                         pendingDrawableTimes_[i] = 0.0;
+                        pendingDrawableMinDurations_[i] = 0.0;
                     }
                     pendingDrawableCount_ = 0;
-                    frameUsingCont_ = false;
-                    frameUsingPresent_ = false;
+                    frameCbPhase_ = FrameCbPhase::Offscreen;
                     needConsumerBarrier_ = false;
                 }
 
@@ -766,6 +961,12 @@ public:
             return false;
         }
 
+        const bool hadM3Mid = m3MidCommitted_;
+        m3MidCommitted_ = false;
+        if (!frameCmdOpen_ && hadM3Mid) {
+            // Ensure a trailing CB3 runs on serial queue3_ so slotSem never signals before CB 2 finishes
+            EnsureFrameCommandBuffer();
+        }
         if (!frameCmdOpen_) {
             if (releaseSlot && slotSem) {
                 dispatch_semaphore_signal(slotSem);
@@ -782,8 +983,9 @@ public:
             }
             return false;
         }
+        std::atomic<double>* m3MidPtr = hadM3Mid ? &m3MidGpuMs_ : nullptr;
         [cb addCompletedHandler:^(id<MTLCommandBuffer> doneCb) {
-            double totalGpu = midGpuMs;
+            double totalGpu = midGpuMs + (m3MidPtr ? m3MidPtr->exchange(0.0, std::memory_order_relaxed) : 0.0);
             if (doneCb.GPUEndTime > doneCb.GPUStartTime) {
                 totalGpu += (doneCb.GPUEndTime - doneCb.GPUStartTime) * 1000.0;
             }
@@ -839,9 +1041,9 @@ public:
             slotFlightActive_ = false;
             ReleaseSlotFlightRef(s);
         }
-        frameUsingCont_ = false;
-        frameUsingPresent_ = false;
+        frameCbPhase_ = FrameCbPhase::Offscreen;
         frameHadAsyncCommit_ = false;
+        nextSlotNeedsConsumerBarrier_ = false;
     }
 
     // ------------------------------------------------------------------------
@@ -871,7 +1073,7 @@ public:
             id<MTL4CommandBuffer> primaryCb = (id<MTL4CommandBuffer>)activeCb4_;
             activeCb4_ = nil;
             frameCmdOpen_ = false;
-            frameUsingCont_ = true; // Never reset primary slotAlloc_[s] while primaryCb is in flight
+            frameCbPhase_ = FrameCbPhase::OffscreenCont; // Never reset primary slotAlloc_[s] while primaryCb is in flight
             frameHadAsyncCommit_ = true;
             [primaryCb endCommandBuffer];
 
@@ -1994,11 +2196,11 @@ private:
         useMetal4_ = false;
         activeCb4_ = nil;
         frameCmdOpen_ = false;
-        frameUsingCont_ = false;
-        frameUsingPresent_ = false;
+        frameCbPhase_ = FrameCbPhase::Offscreen;
         frameHadAsyncCommit_ = false;
         slotFlightActive_ = false;
         needConsumerBarrier_ = false;
+        nextSlotNeedsConsumerBarrier_ = false;
         consecutiveCommitErrors_.store(0u, std::memory_order_relaxed);
         EmitErrorLog("[beetle-metal][mtl4-recovery] switched to metal3 fallback after repeated MTL4CommitFeedback errors");
     }
@@ -2065,7 +2267,7 @@ private:
                 if (presEnd <= offEnd) {
                     marginalPresMs = 0.0;
                 } else if (presStart < offEnd) {
-                    marginalPresMs = (presEnd - offEnd) * 1000.0;
+                    marginalPresMs = std::min(presMs, (presEnd - offEnd) * 1000.0);
                 }
                 if (presStart > offEnd) {
                     dwGapMs = (presStart - offEnd) * 1000.0;
@@ -2182,13 +2384,15 @@ private:
         for (uint32_t i = 0; i < kRuntimeInFlight; ++i) {
             slotAlloc_[i] = makeAlloc();
             slotContAlloc_[i] = makeAlloc();
+            presentMidAlloc_[i] = makeAlloc();
             presentAlloc_[i] = makeAlloc();
             slotCb_[i] = [dev newCommandBuffer];
             slotContCb_[i] = [dev newCommandBuffer];
+            presentMidCb_[i] = [dev newCommandBuffer];
             presentCb_[i] = [dev newCommandBuffer];
             uniformRing_[i] = [dev newBufferWithLength:kUniformRingBytes options:MTLResourceStorageModeShared];
-            if (!slotAlloc_[i] || !slotContAlloc_[i] || !presentAlloc_[i] ||
-                !slotCb_[i] || !slotContCb_[i] || !presentCb_[i] || !uniformRing_[i]) {
+            if (!slotAlloc_[i] || !slotContAlloc_[i] || !presentMidAlloc_[i] || !presentAlloc_[i] ||
+                !slotCb_[i] || !slotContCb_[i] || !presentMidCb_[i] || !presentCb_[i] || !uniformRing_[i]) {
                 return false;
             }
             [rs addAllocation:uniformRing_[i]];
@@ -2258,9 +2462,11 @@ private:
         for (uint32_t i = 0; i < kRuntimeInFlight; ++i) {
             slotAlloc_[i] = nil;
             slotContAlloc_[i] = nil;
+            presentMidAlloc_[i] = nil;
             presentAlloc_[i] = nil;
             slotCb_[i] = nil;
             slotContCb_[i] = nil;
+            presentMidCb_[i] = nil;
             presentCb_[i] = nil;
             uniformRing_[i] = nil;
         }
@@ -2384,9 +2590,11 @@ private:
     id resSet_ = nil;
     id slotAlloc_[kRuntimeInFlight] = {nil, nil, nil};
     id slotContAlloc_[kRuntimeInFlight] = {nil, nil, nil};
+    id presentMidAlloc_[kRuntimeInFlight] = {nil, nil, nil};
     id presentAlloc_[kRuntimeInFlight] = {nil, nil, nil};
     id slotCb_[kRuntimeInFlight] = {nil, nil, nil};
     id slotContCb_[kRuntimeInFlight] = {nil, nil, nil};
+    id presentMidCb_[kRuntimeInFlight] = {nil, nil, nil};
     id presentCb_[kRuntimeInFlight] = {nil, nil, nil};
     id syncAlloc_ = nil;
     id syncCb_ = nil;
@@ -2456,18 +2664,28 @@ private:
     };
     SlotFlightState slotFlight_[kRuntimeInFlight];
 
+    enum class FrameCbPhase : uint8_t {
+        Offscreen     = 0,
+        OffscreenCont = 1,
+        PresentMid    = 2,
+        PresentFinal  = 3,
+    };
+
     // Active frame recording state (emulation thread only)
     uint32_t activeSlot_ = 0;
     bool frameCmdOpen_ = false;
-    bool frameUsingCont_ = false;
-    bool frameUsingPresent_ = false;
+    FrameCbPhase frameCbPhase_ = FrameCbPhase::Offscreen;
     bool frameHadAsyncCommit_ = false;
+    bool m3MidCommitted_ = false;
+    std::atomic<double> m3MidGpuMs_{0.0};
     bool slotFlightActive_ = false;
     bool needConsumerBarrier_ = false;
+    bool nextSlotNeedsConsumerBarrier_ = false;
     id activeCb4_ = nil;
     id<MTLCommandBuffer> activeCb3_ = nil;
     id<CAMetalDrawable> pendingDrawables_[kMaxPendingDrawables] = {};
     double pendingDrawableTimes_[kMaxPendingDrawables] = {};
+    double pendingDrawableMinDurations_[kMaxPendingDrawables] = {};
     uint32_t pendingDrawableCount_ = 0;
 
     // Metal 4 GPU timestamp heap & per-subpass window accumulators
