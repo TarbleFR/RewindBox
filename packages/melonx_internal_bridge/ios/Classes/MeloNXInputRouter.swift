@@ -227,7 +227,7 @@ final class MeloNXInputRouter: ObservableObject, Controller {
             element.valueChangedHandler = { [weak self] _, value, pressed in
                 guard let self, !self.closed, self.epoch == token else { return }
                 if input == .options || input == .menu {
-                    let chord = (profile.buttonOptions?.isPressed == true) && (profile.buttonMenu?.isPressed == true)
+                    let chord = (profile.buttonOptions?.isPressed == true) && profile.buttonMenu.isPressed
                     let chordEdge = chord && !self.menuChordHeld
                     self.menuChordHeld = chord
                     if chordEdge && !self.suspended {
