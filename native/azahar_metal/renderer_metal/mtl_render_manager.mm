@@ -218,7 +218,7 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                 norm_att.level = 0;
                 norm_att.slice = 0;
                 norm_att.loadAction = rt_needs_clear ? MTLLoadActionClear : MTLLoadActionLoad;
-                norm_att.clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
+                norm_att.clearColor = MTLClearColorMake(0.5, 0.5, 1.0, 0.0);
                 norm_att.storeAction = MTLStoreActionStore;
             }
 

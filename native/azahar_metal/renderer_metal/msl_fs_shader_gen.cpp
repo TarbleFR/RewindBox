@@ -347,7 +347,7 @@ public:
                        "    frag_out.color = half4(0.0h);\n";
                 if (emit_rt_gbuf) {
                     out += "    frag_out.gbuf_pos = half4(0.0h);\n"
-                           "    frag_out.gbuf_norm = half4(0.0h);\n";
+                           "    frag_out.gbuf_norm = half4(0.5h, 0.5h, 1.0h, 0.0h);\n";
                 }
                 if (write_frag_depth) {
                     out += "    frag_out.depth = 0.0f;\n";
@@ -369,7 +369,7 @@ public:
                        "    frag_out.color = half4(0.0h);\n";
                 if (emit_rt_gbuf) {
                     out += "    frag_out.gbuf_pos = half4(0.0h);\n"
-                           "    frag_out.gbuf_norm = half4(0.0h);\n";
+                           "    frag_out.gbuf_norm = half4(0.5h, 0.5h, 1.0h, 0.0h);\n";
                 }
                 if (write_frag_depth) {
                     if (is_wbuf) {
@@ -475,7 +475,7 @@ public:
                        "    frag_out.color = half4(0.0h);\n";
                 if (emit_rt_gbuf) {
                     out += "    frag_out.gbuf_pos = half4(0.0h);\n"
-                           "    frag_out.gbuf_norm = half4(0.0h);\n";
+                           "    frag_out.gbuf_norm = half4(0.5h, 0.5h, 1.0h, 0.0h);\n";
                 }
                 if (write_frag_depth) {
                     out += "    frag_out.depth = depth;\n";
@@ -543,7 +543,7 @@ public:
                     } else {
                         out += "    frag_out.gbuf_pos = half4(half3(rt_vpos), half(rt_valid));\n";
                     }
-                    out += "    frag_out.gbuf_norm = half4(half3(rt_n), half(rt_spec));\n";
+                    out += "    frag_out.gbuf_norm = half4(half3(rt_n * 0.5f + 0.5f), half(rt_spec));\n";
                 }
                 if (write_frag_depth) {
                     out += "    frag_out.depth = depth;\n";

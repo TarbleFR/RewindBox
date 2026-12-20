@@ -2391,7 +2391,7 @@ MTLRenderPipelineDescriptor* PipelineCache::MakeRenderPipelineDescriptor(
         MTLRenderPipelineColorAttachmentDescriptor* pos_ca = desc.colorAttachments[1];
         MTLRenderPipelineColorAttachmentDescriptor* norm_ca = desc.colorAttachments[2];
         pos_ca.pixelFormat = MTLPixelFormatRGBA16Float;
-        norm_ca.pixelFormat = MTLPixelFormatRGBA16Float;
+        norm_ca.pixelFormat = MTLPixelFormatRGBA8Unorm;
         if (st.rt_gbuffer_mode == 1u) {
             pos_ca.writeMask = MTLColorWriteMaskAll;
             pos_ca.blendingEnabled = NO;
@@ -2706,7 +2706,7 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
                 MTL4RenderPipelineColorAttachmentDescriptor* pos_ca = desc4.colorAttachments[1];
                 MTL4RenderPipelineColorAttachmentDescriptor* norm_ca = desc4.colorAttachments[2];
                 pos_ca.pixelFormat = MTLPixelFormatRGBA16Float;
-                norm_ca.pixelFormat = MTLPixelFormatRGBA16Float;
+                norm_ca.pixelFormat = MTLPixelFormatRGBA8Unorm;
                 if (st.rt_gbuffer_mode == 1u) {
                     pos_ca.writeMask = MTLColorWriteMaskAll;
                     pos_ca.blendingState = MTL4BlendStateDisabled;
@@ -3010,7 +3010,7 @@ id<MTLRenderPipelineState> PipelineCache::BuildFallbackPipeline4(
                 MTL4RenderPipelineColorAttachmentDescriptor* pos_ca = desc4.colorAttachments[1];
                 MTL4RenderPipelineColorAttachmentDescriptor* norm_ca = desc4.colorAttachments[2];
                 pos_ca.pixelFormat = MTLPixelFormatRGBA16Float;
-                norm_ca.pixelFormat = MTLPixelFormatRGBA16Float;
+                norm_ca.pixelFormat = MTLPixelFormatRGBA8Unorm;
                 if (st.rt_gbuffer_mode == 1u) {
                     pos_ca.writeMask = MTLColorWriteMaskAll;
                     pos_ca.blendingState = MTL4BlendStateDisabled;

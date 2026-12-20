@@ -654,7 +654,7 @@ fragment GuestFragRtOut guest_fs_fallback_rt_main(
     GuestFragRtOut out;
     out.color = half4(col);
     out.gbuf_pos = half4(0.0h);
-    out.gbuf_norm = half4(0.0h, 0.0h, 1.0h, 0.0h);
+    out.gbuf_norm = half4(0.5h, 0.5h, 1.0h, 0.0h);
     return out;
 }
 
@@ -668,7 +668,7 @@ fragment GuestFragRtOut guest_fs_fallback_notex_rt_main(
     GuestFragRtOut out;
     out.color = half4(col);
     out.gbuf_pos = half4(0.0h);
-    out.gbuf_norm = half4(0.0h, 0.0h, 1.0h, 0.0h);
+    out.gbuf_norm = half4(0.5h, 0.5h, 1.0h, 0.0h);
     return out;
 }
 
@@ -708,7 +708,7 @@ struct RtTraceParams {
     float4 light0_color;    // rgb = diffuse weight, a = intensity
     float4 light1_color;    // rgb = diffuse weight, a = intensity
     float scene_radius;
-    float pad0;
+    uint32_t trace_div;
     float pad1;
     float pad2;
 };
@@ -717,14 +717,14 @@ struct RtDenoiseParams {
     uint32_t width;
     uint32_t height;
     uint32_t step;
-    uint32_t pad0;
+    uint32_t trace_div;
 };
 
 struct RtCompositeParams {
     uint32_t full_w;
     uint32_t full_h;
     uint32_t rt_mode;
-    uint32_t pad0;
+    uint32_t trace_div;
     float strength;
     float ambient_floor;
     float refl_strength;
@@ -854,7 +854,8 @@ kernel void rt_trace_halfres_comp(
     if (gid.x >= params.half_w || gid.y >= params.half_h) {
         return;
     }
-    uint2 full_coord = min(gid * 2u, uint2(params.full_w - 1u, params.full_h - 1u));
+    uint32_t tdiv = max(params.trace_div, 1u);
+    uint2 full_coord = min(gid * tdiv + (tdiv >> 1u), uint2(params.full_w - 1u, params.full_h - 1u));
     half4 pos_h = gbuf_pos.read(full_coord);
     if (pos_h.w < 0.25h) {
         rt_out.write(half4(1.0h, 1.0h, 0.0h, 0.0h), gid);
@@ -865,7 +866,7 @@ kernel void rt_trace_halfres_comp(
     }
     half4 norm_h = gbuf_norm.read(full_coord);
     float3 pos = float3(pos_h.xyz);
-    float3 n = float3(norm_h.xyz);
+    float3 n = float3(norm_h.xyz) * 2.0f - 1.0f;
     float n_len2 = dot(n, n);
     n = (n_len2 > 1e-8f) ? (n * rsqrt(n_len2)) : float3(0.0f, 0.0f, 1.0f);
     if (dot(n, -pos) < 0.0f) {
@@ -1037,9 +1038,10 @@ kernel void rt_atrous_denoise_comp(
         return;
     }
     uint2 fdims = uint2(gbuf_pos.get_width(), gbuf_pos.get_height());
-    uint2 c_full = min(gid * 2u, fdims - 1u);
+    uint32_t tdiv = max(params.trace_div, 1u);
+    uint2 c_full = min(gid * tdiv + (tdiv >> 1u), fdims - 1u);
     float3 c_pos = float3(gbuf_pos.read(c_full).xyz);
-    float3 c_norm = float3(gbuf_norm.read(c_full).xyz);
+    float3 c_norm = float3(gbuf_norm.read(c_full).xyz) * 2.0f - 1.0f;
     float c_dist = max(length(c_pos), 0.1f);
     float inv_sigma_p = 1.0f / max(c_dist * 0.08f, 0.05f);
 
@@ -1055,9 +1057,9 @@ kernel void rt_atrous_denoise_comp(
             uint2 ncoord = uint2(uint32_t(nx), uint32_t(ny));
             half4 n_rt = rt_in.read(ncoord);
             if (n_rt.w < 0.25h) continue;
-            uint2 n_full = min(ncoord * 2u, fdims - 1u);
+            uint2 n_full = min(ncoord * tdiv + (tdiv >> 1u), fdims - 1u);
             float3 n_pos = float3(gbuf_pos.read(n_full).xyz);
-            float3 n_norm = float3(gbuf_norm.read(n_full).xyz);
+            float3 n_norm = float3(gbuf_norm.read(n_full).xyz) * 2.0f - 1.0f;
             float nw = pow(max(dot(c_norm, n_norm), 0.0f), 16.0f);
             float pw = exp(-length(n_pos - c_pos) * inv_sigma_p);
             float kw = k_w[abs(dx)] * k_w[abs(dy)];
@@ -1070,54 +1072,98 @@ kernel void rt_atrous_denoise_comp(
     rt_out.write(half4(half2(filtered), center_rt.z, center_rt.w), gid);
 }
 
-kernel void rt_composite_comp(
+struct RtFullscreenOut {
+    float4 position [[position]];
+};
+
+vertex RtFullscreenOut rt_composite_vs_main(uint vid [[vertex_id]]) {
+    RtFullscreenOut out;
+    float2 p = float2((vid == 1u) ? 3.0f : -1.0f, (vid == 2u) ? 3.0f : -1.0f);
+    out.position = float4(p, 0.0f, 1.0f);
+    return out;
+}
+
+// TBDR fullscreen composite via framebuffer fetch ([[color(0)]]):
+// zero MTLTextureUsageShaderWrite required, preserves Apple Silicon lossless compression!
+fragment half4 rt_composite_fs_main(
+    RtFullscreenOut in [[stage_in]],
+    half4 dst_col [[color(0)]],
     constant RtCompositeParams& params [[buffer(0)]],
-    texture2d<half, access::read_write> color_tex [[texture(0)]],
-    texture2d<half, access::read> gbuf_pos [[texture(1)]],
-    texture2d<half, access::read> gbuf_norm [[texture(2)]],
-    texture2d<half, access::read> rt_denoised [[texture(3)]],
-    texture2d<half, access::read> rt_refl [[texture(4)]],
-    uint2 gid [[thread_position_in_grid]]) {
+    texture2d<half, access::read> gbuf_pos [[texture(0)]],
+    texture2d<half, access::read> gbuf_norm [[texture(1)]],
+    texture2d<half, access::read> rt_denoised [[texture(2)]],
+    texture2d<half, access::read> rt_refl [[texture(3)]]) {
+    uint2 gid = uint2(in.position.xy);
     if (gid.x >= params.full_w || gid.y >= params.full_h) {
-        return;
+        return dst_col;
     }
     half4 pos_h = gbuf_pos.read(gid);
     if (pos_h.w < 0.25h) {
-        return;
+        return dst_col;
     }
-    half4 col = color_tex.read(gid);
+    uint32_t tdiv = max(params.trace_div, 1u);
     uint2 hdims = uint2(rt_denoised.get_width(), rt_denoised.get_height());
-    uint2 hcoord = min(gid / 2u, hdims - 1u);
-    half4 rt_v = rt_denoised.read(hcoord);
+    uint2 hcoord_near = min(gid / tdiv, hdims - 1u);
+    half4 norm_h = gbuf_norm.read(gid);
 
     if (params.rt_mode == 3u) {
         bool right = (gid.x * 2u >= params.full_w);
         bool bottom = (gid.y * 2u >= params.full_h);
         if (!right && !bottom) {
-            return; // Top-left: original raster
+            return dst_col; // Top-left: original raster
         } else if (right && !bottom) {
-            half3 nrm = gbuf_norm.read(gid).xyz;
-            color_tex.write(half4(saturate(nrm * 0.5h + 0.5h), col.a), gid);
+            return half4(norm_h.xyz, dst_col.a); // Already encoded in [0, 1]
         } else if (!right && bottom) {
             float d = saturate(length(float3(pos_h.xyz)) / max(params.scene_radius, 1.0f));
-            color_tex.write(half4(half(d), half(pos_h.w), half(1.0f - d), col.a), gid);
+            return half4(half(d), half(pos_h.w), half(1.0f - d), dst_col.a);
         } else {
-            // Bottom-right: G = BVH hit, R = shadow occlusion, B = AO
-            color_tex.write(half4(rt_v.y, rt_v.x, rt_v.z, col.a), gid);
+            half4 rt_v = rt_denoised.read(hcoord_near);
+            return half4(rt_v.y, rt_v.x, rt_v.z, dst_col.a);
         }
-        return;
     }
 
-    float ao = float(rt_v.x);
-    float sh = float(rt_v.y);
+    // 4-tap joint bilateral upsample guided by view-space pos + normal
+    float3 c_pos = float3(pos_h.xyz);
+    float3 c_norm = float3(norm_h.xyz) * 2.0f - 1.0f;
+    float c_dist = max(length(c_pos), 0.1f);
+    float inv_sigma_p = 1.0f / max(c_dist * 0.08f, 0.05f);
+    uint2 fdims = uint2(params.full_w, params.full_h);
+
+    float2 fcoord = (float2(gid) + 0.5f) / float(tdiv) - 0.5f;
+    int2 base = int2(floor(fcoord));
+    float2 frac = clamp(fcoord - float2(base), 0.0f, 1.0f);
+
+    float2 acc = float2(0.0f);
+    float w_sum = 0.0f;
+    for (int dy = 0; dy <= 1; ++dy) {
+        for (int dx = 0; dx <= 1; ++dx) {
+            int2 tc = clamp(base + int2(dx, dy), int2(0), int2(hdims) - 1);
+            uint2 uc = uint2(tc);
+            half4 s_rt = rt_denoised.read(uc);
+            if (s_rt.w < 0.25h) continue;
+            uint2 s_full = min(uc * tdiv + (tdiv >> 1u), fdims - 1u);
+            float3 s_pos = float3(gbuf_pos.read(s_full).xyz);
+            float3 s_norm = float3(gbuf_norm.read(s_full).xyz) * 2.0f - 1.0f;
+            float bw = ((dx == 0) ? (1.0f - frac.x) : frac.x) *
+                       ((dy == 0) ? (1.0f - frac.y) : frac.y);
+            float nw = pow(max(dot(c_norm, s_norm), 0.0f), 12.0f);
+            float pw = exp(-length(s_pos - c_pos) * inv_sigma_p);
+            float w = max(bw * nw * pw, 1e-4f);
+            acc += float2(s_rt.xy) * w;
+            w_sum += w;
+        }
+    }
+    float2 rt_xy = (w_sum > 1e-4f) ? (acc / w_sum) : float2(rt_denoised.read(hcoord_near).xy);
+    float ao = rt_xy.x;
+    float sh = rt_xy.y;
     float mod_v = max(ao * sh, params.ambient_floor);
     float final_mul = mix(1.0f, mod_v, params.strength);
-    half3 rgb = col.rgb * half(final_mul);
+    half3 rgb = dst_col.rgb * half(final_mul);
     if (params.rt_mode == 2u) {
-        half4 refl = rt_refl.read(hcoord);
+        half4 refl = rt_refl.read(hcoord_near);
         if (refl.a > 0.01h) {
             rgb = mix(rgb, refl.rgb, clamp(refl.a * half(params.refl_strength), 0.0h, 0.35h));
         }
     }
-    color_tex.write(half4(saturate(rgb), col.a), gid);
+    return half4(saturate(rgb), dst_col.a);
 }

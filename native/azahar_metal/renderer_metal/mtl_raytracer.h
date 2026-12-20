@@ -129,6 +129,9 @@ private:
     u32 frame_index{0};
     u32 tex_w{0};
     u32 tex_h{0};
+    u32 trace_div{2};
+    u32 trace_w{0};
+    u32 trace_h{0};
     bool has_refl_tex{false};
 
     u32 cap_vtx_cursor{0};
@@ -160,8 +163,11 @@ private:
     id<MTLComputePipelineState> pso_assemble{nil};
     id<MTLComputePipelineState> pso_trace{nil};
     id<MTLComputePipelineState> pso_denoise{nil};
-    id<MTLComputePipelineState> pso_composite{nil};
+    id<MTLRenderPipelineState> pso_composite_render{nil};
+    MTLPixelFormat composite_render_fmt{MTLPixelFormatInvalid};
     id cs_arg_table4{nil};
+    id fs_arg_table4{nil};
+    bool EnsureCompositeRenderPipeline(MTLPixelFormat color_fmt);
 #endif
 };
 

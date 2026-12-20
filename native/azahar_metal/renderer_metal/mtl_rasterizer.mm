@@ -47,6 +47,10 @@ bool BlendFactorReadsSourceAlpha(Pica::FramebufferRegs::BlendFactor f) noexcept 
     return f == BF::SourceAlpha || f == BF::OneMinusSourceAlpha || f == BF::SourceAlphaSaturate;
 }
 
+constexpr bool IsTopScreenNativeSize(u32 w, u32 h) noexcept {
+    return (w == 240u && (h == 400u || h == 800u)) || (h == 240u && (w == 400u || w == 800u));
+}
+
 } // namespace
 
 RasterizerMetal::RasterizerMetal(Memory::MemorySystem& memory_, Pica::PicaCore& pica_,
@@ -656,7 +660,7 @@ bool RasterizerMetal::SetupVertexShader() {
                      Pica::FramebufferRegs::FragmentOperationMode::Shadow) {
         const u32 fbw = regs.framebuffer.framebuffer.GetWidth();
         const u32 fbh = regs.framebuffer.framebuffer.GetHeight();
-        rt_capture = (fbw == 240u && fbh == 400u) || (fbw == 400u && fbh == 240u);
+        rt_capture = IsTopScreenNativeSize(fbw, fbh);
     }
     return pipeline_cache.UseProgrammableVertexShader(regs, pica.vs_setup,
                                                       pipeline_info.state.vertex_layout,
@@ -1253,11 +1257,9 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     // so pica_fs_config.cpp prunes dead TEV stages, dead lighting, and dead textures!
     raytracer.SyncMode();
     const bool rt_on = raytracer.ActiveMode() > 0 && instance.SupportsRaytracing();
-    const u32 fb_w_rt = framebuffer->Width();
-    const u32 fb_h_rt = framebuffer->Height();
-    const bool rt_top_screen =
-        rt_on && !shadow_rendering && framebuffer->color_id && framebuffer->depth_id &&
-        ((fb_w_rt == 240u && fb_h_rt == 400u) || (fb_w_rt == 400u && fb_h_rt == 240u));
+    const bool rt_top_screen = rt_on && !shadow_rendering && framebuffer->color_id &&
+                               framebuffer->depth_id &&
+                               IsTopScreenNativeSize(cur_targets.fb_w, cur_targets.fb_h);
 
     u8 fs_overrides = Pica::Shader::FSOverride::None;
     {
@@ -1567,14 +1569,13 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     }
 
     RtPassAttachments rt_att{};
-    const bool rt_can_target = rt_top_screen && color_surf && depth_surf &&
-                               color_surf->Texture() != nil &&
-                               (color_surf->Texture().usage & MTLTextureUsageShaderWrite) != 0;
-    if (rt_can_target) {
-        id<MTLTexture> ctex = color_surf->Texture();
-        rt_att = raytracer.BeginTopScreenPass(
-            ctex, static_cast<u32>(ctex.width), static_cast<u32>(ctex.height),
-            color_surf->HasPendingClear());
+    if (rt_top_screen && color_surf && depth_surf) {
+        color_surf->EnsureCurrentHandle();
+        if (id<MTLTexture> ctex = color_surf->Texture()) {
+            rt_att = raytracer.BeginTopScreenPass(
+                ctex, static_cast<u32>(ctex.width), static_cast<u32>(ctex.height),
+                color_surf->HasPendingClear());
+        }
     }
     const bool rt_pass_active = (rt_att.gbuf_pos != nil && rt_att.gbuf_norm != nil);
     const RtPassAttachments* rt_att_ptr = rt_pass_active ? &rt_att : nullptr;

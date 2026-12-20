@@ -45,7 +45,7 @@ struct RtTraceParams {
     f32 light0_color[4];
     f32 light1_color[4];
     f32 scene_radius;
-    f32 pad0;
+    u32 trace_div;
     f32 pad1;
     f32 pad2;
 };
@@ -54,14 +54,14 @@ struct RtDenoiseParams {
     u32 width;
     u32 height;
     u32 step;
-    u32 pad0;
+    u32 trace_div;
 };
 
 struct RtCompositeParams {
     u32 full_w;
     u32 full_h;
     u32 rt_mode;
-    u32 pad0;
+    u32 trace_div;
     f32 strength;
     f32 ambient_floor;
     f32 refl_strength;
@@ -109,8 +109,8 @@ id<MTLComputePipelineState> BuildComputePso(const Instance& instance, const char
 
 u64 EstimateTextureBytes(id<MTLTexture> tex) {
     if (!tex) return 0;
-    // RGBA16Float = 8 bytes/pixel
-    return static_cast<u64>(tex.width) * static_cast<u64>(tex.height) * 8ULL;
+    const u64 bpp = (tex.pixelFormat == MTLPixelFormatRGBA8Unorm) ? 4ULL : 8ULL;
+    return static_cast<u64>(tex.width) * static_cast<u64>(tex.height) * bpp;
 }
 
 } // namespace
@@ -186,10 +186,12 @@ void RayTracer::ReleaseResources() {
         drop_alloc(rt_refl_tex);
         pending_color_tex = nil;
         cs_arg_table4 = nil;
+        fs_arg_table4 = nil;
         pso_assemble = nil;
         pso_trace = nil;
         pso_denoise = nil;
-        pso_composite = nil;
+        pso_composite_render = nil;
+        composite_render_fmt = MTLPixelFormatInvalid;
         instance.CommitResidencyIfNeeded();
     }
     pipelines_ready = false;
@@ -198,6 +200,9 @@ void RayTracer::ReleaseResources() {
     gbuf_cleared_this_frame = false;
     tex_w = 0;
     tex_h = 0;
+    trace_div = 2;
+    trace_w = 0;
+    trace_h = 0;
     has_refl_tex = false;
     cap_vtx_cursor = 0;
     cap_idx_cursor = 0;
@@ -219,7 +224,6 @@ bool RayTracer::EnsurePipelines() {
         pso_assemble = BuildComputePso(instance, "rt_assemble_triangles_comp");
         pso_trace = BuildComputePso(instance, "rt_trace_halfres_comp");
         pso_denoise = BuildComputePso(instance, "rt_atrous_denoise_comp");
-        pso_composite = BuildComputePso(instance, "rt_composite_comp");
         if (instance.IsMetal4Active()) {
 #if RB_HAS_METAL4_SDK
             if (@available(iOS 26.0, *)) {
@@ -234,12 +238,88 @@ bool RayTracer::EnsurePipelines() {
                                 err ? err.localizedDescription.UTF8String : "unknown");
                     return false;
                 }
+                MTL4ArgumentTableDescriptor* fdesc = [[MTL4ArgumentTableDescriptor alloc] init];
+                fdesc.maxBufferBindCount = 2;
+                fdesc.maxTextureBindCount = 4;
+                fdesc.maxSamplerStateBindCount = 0;
+                fs_arg_table4 =
+                    [instance.GetDevice() newArgumentTableWithDescriptor:fdesc error:&err];
+                if (!fs_arg_table4) {
+                    LOG_WARNING(Render, "Metal RT: failed creating FS argument table: {}",
+                                err ? err.localizedDescription.UTF8String : "unknown");
+                    return false;
+                }
             }
 #endif
         }
-        pipelines_ready = (pso_assemble && pso_trace && pso_denoise && pso_composite);
+        pipelines_ready = (pso_assemble && pso_trace && pso_denoise);
     }
     return pipelines_ready;
+}
+
+bool RayTracer::EnsureCompositeRenderPipeline(MTLPixelFormat color_fmt) {
+    if (color_fmt == MTLPixelFormatInvalid) {
+        return false;
+    }
+    if (pso_composite_render && composite_render_fmt == color_fmt) {
+        return true;
+    }
+    id<MTLDevice> dev = instance.GetDevice();
+    id<MTLLibrary> lib = instance.GetDefaultLibrary();
+    if (!dev || !lib) {
+        return false;
+    }
+    NSError* err = nil;
+    id<MTLRenderPipelineState> pso = nil;
+    @autoreleasepool {
+        if (instance.IsMetal4Active()) {
+#if RB_HAS_METAL4_SDK
+            if (@available(iOS 26.0, *)) {
+                id<MTL4Compiler> comp4 = (id<MTL4Compiler>)instance.GetCompiler4();
+                if (comp4) {
+                    MTL4LibraryFunctionDescriptor* vfd =
+                        [[MTL4LibraryFunctionDescriptor alloc] init];
+                    vfd.library = lib;
+                    vfd.name = @"rt_composite_vs_main";
+                    MTL4LibraryFunctionDescriptor* ffd =
+                        [[MTL4LibraryFunctionDescriptor alloc] init];
+                    ffd.library = lib;
+                    ffd.name = @"rt_composite_fs_main";
+                    MTL4RenderPipelineDescriptor* rdesc4 =
+                        [[MTL4RenderPipelineDescriptor alloc] init];
+                    rdesc4.vertexFunctionDescriptor = vfd;
+                    rdesc4.fragmentFunctionDescriptor = ffd;
+                    rdesc4.colorAttachments[0].pixelFormat = color_fmt;
+                    rdesc4.colorAttachments[0].writeMask = MTLColorWriteMaskAll;
+                    rdesc4.colorAttachments[0].blendingState = MTL4BlendStateDisabled;
+                    pso = [comp4 newRenderPipelineStateWithDescriptor:rdesc4
+                                                  compilerTaskOptions:nil
+                                                                error:&err];
+                }
+            }
+#endif
+        } else {
+            id<MTLFunction> vfn = [lib newFunctionWithName:@"rt_composite_vs_main"];
+            id<MTLFunction> ffn = [lib newFunctionWithName:@"rt_composite_fs_main"];
+            if (vfn && ffn) {
+                MTLRenderPipelineDescriptor* rdesc = [[MTLRenderPipelineDescriptor alloc] init];
+                rdesc.vertexFunction = vfn;
+                rdesc.fragmentFunction = ffn;
+                rdesc.colorAttachments[0].pixelFormat = color_fmt;
+                rdesc.colorAttachments[0].writeMask = MTLColorWriteMaskAll;
+                rdesc.colorAttachments[0].blendingEnabled = NO;
+                pso = [dev newRenderPipelineStateWithDescriptor:rdesc error:&err];
+            }
+        }
+    }
+    if (!pso) {
+        LOG_WARNING(Render, "Metal RT: failed building composite render PSO: {}",
+                    err ? err.localizedDescription.UTF8String : "unknown");
+        return false;
+    }
+    pso_composite_render = pso;
+    composite_render_fmt = color_fmt;
+    return true;
 }
 
 bool RayTracer::EnsureRingSlots() {
@@ -350,9 +430,10 @@ bool RayTracer::EnsureSharedTextures(u32 width, u32 height, bool need_refl) {
             drop(rt_refl_tex);
             has_refl_tex = false;
 
-            auto make_tex = [&](u32 w, u32 h, MTLTextureUsage usage, NSString* label) {
+            auto make_tex = [&](u32 w, u32 h, MTLPixelFormat fmt, MTLTextureUsage usage,
+                                NSString* label) {
                 MTLTextureDescriptor* d =
-                    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
+                    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt
                                                                        width:w
                                                                       height:h
                                                                    mipmapped:NO];
@@ -365,29 +446,42 @@ bool RayTracer::EnsureSharedTextures(u32 width, u32 height, bool need_refl) {
                 }
                 return t;
             };
-            const u32 hw = std::max<u32>(1u, (width + 1u) / 2u);
-            const u32 hh = std::max<u32>(1u, (height + 1u) / 2u);
-            gbuf_pos = make_tex(width, height,
+            // Adaptive trace grid capped at <= 420 kpx (e.g. 2400x4000 -> div=5, 480x800 = 384 kpx)
+            u32 tdiv = 2u;
+            while (tdiv < 8u &&
+                   static_cast<u64>((width + tdiv - 1u) / tdiv) *
+                           static_cast<u64>((height + tdiv - 1u) / tdiv) >
+                       420000ULL) {
+                ++tdiv;
+            }
+            const u32 hw = std::max<u32>(1u, (width + tdiv - 1u) / tdiv);
+            const u32 hh = std::max<u32>(1u, (height + tdiv - 1u) / tdiv);
+            gbuf_pos = make_tex(width, height, MTLPixelFormatRGBA16Float,
                                 MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead,
                                 @"AzaharMetal.RT.GbufPos");
-            gbuf_norm = make_tex(width, height,
+            gbuf_norm = make_tex(width, height, MTLPixelFormatRGBA8Unorm,
                                  MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead,
                                  @"AzaharMetal.RT.GbufNorm");
-            rt_raw_tex = make_tex(hw, hh, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite,
+            rt_raw_tex = make_tex(hw, hh, MTLPixelFormatRGBA16Float,
+                                  MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite,
                                   @"AzaharMetal.RT.Raw");
-            rt_tmp_tex = make_tex(hw, hh, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite,
+            rt_tmp_tex = make_tex(hw, hh, MTLPixelFormatRGBA16Float,
+                                  MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite,
                                   @"AzaharMetal.RT.Tmp");
             if (!gbuf_pos || !gbuf_norm || !rt_raw_tex || !rt_tmp_tex) {
                 return false;
             }
             tex_w = width;
             tex_h = height;
+            trace_div = tdiv;
+            trace_w = hw;
+            trace_h = hh;
         }
     }
     if (need_refl && !rt_refl_tex) {
         @autoreleasepool {
-            const u32 hw = std::max<u32>(1u, (width + 1u) / 2u);
-            const u32 hh = std::max<u32>(1u, (height + 1u) / 2u);
+            const u32 hw = std::max<u32>(1u, trace_w);
+            const u32 hh = std::max<u32>(1u, trace_h);
             MTLTextureDescriptor* d =
                 [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
                                                                    width:hw
@@ -614,7 +708,7 @@ void RayTracer::ExecuteAndComposite(id<MTLTexture> target_color_tex) {
     }
     const bool ok_target =
         target_color_tex != nil && target_color_tex == pending_color_tex &&
-        (target_color_tex.usage & MTLTextureUsageShaderWrite) != 0 && IsActive();
+        (target_color_tex.usage & MTLTextureUsageRenderTarget) != 0 && IsActive();
     const u32 tris = cap_tri_cursor;
     const u32 batches = cap_batch_count;
     pending_work = false;
@@ -629,17 +723,19 @@ void RayTracer::ExecuteAndComposite(id<MTLTexture> target_color_tex) {
         thermal_level = 1u; // Serious: reduced rays, reflections paused
     }
 
-    if (!ok_target || tris == 0 || batches == 0 || thermal_level == 2u) {
+    if (!ok_target || tris == 0 || batches == 0 || thermal_level == 2u ||
+        !EnsureCompositeRenderPipeline(target_color_tex.pixelFormat)) {
         PublishMetrics(tris, batches, 0u, 0u, thermal_level);
         return;
     }
 
     auto& s = slots[cur_slot_idx];
-    const u32 hw = std::max<u32>(1u, (tex_w + 1u) / 2u);
-    const u32 hh = std::max<u32>(1u, (tex_h + 1u) / 2u);
+    const u32 hw = std::max<u32>(1u, trace_w);
+    const u32 hh = std::max<u32>(1u, trace_h);
+    const u32 tdiv = std::max<u32>(1u, trace_div);
     const u32 eff_mode = (active_mode == 2u && thermal_level == 1u) ? 1u : active_mode;
-    const u32 ao_rays = (thermal_level == 1u) ? 2u : 3u;
-    const u32 shadow_rays = (thermal_level == 1u) ? 1u : 2u;
+    const u32 ao_rays = (thermal_level == 1u) ? 1u : 2u;
+    const u32 shadow_rays = 1u;
 
     RtAssembleParams asm_p{batches, tris, 0u, 0u};
     RtTraceParams tr_p{};
@@ -662,10 +758,11 @@ void RayTracer::ExecuteAndComposite(id<MTLTexture> target_color_tex) {
         tr_p.light1_color[k] = light_state.light1_color[k];
     }
     tr_p.scene_radius = 120.0f;
+    tr_p.trace_div = tdiv;
 
-    RtDenoiseParams dn1{hw, hh, 1u, 0u};
-    RtDenoiseParams dn2{hw, hh, 2u, 0u};
-    RtCompositeParams cp{tex_w, tex_h, eff_mode, 0u, 0.72f, 0.38f, 0.22f, 120.0f};
+    RtDenoiseParams dn1{hw, hh, 1u, tdiv};
+    RtDenoiseParams dn2{hw, hh, 2u, tdiv};
+    RtCompositeParams cp{tex_w, tex_h, eff_mode, tdiv, 0.72f, 0.38f, 0.22f, 120.0f};
 
     id<MTLTexture> refl_tex = rt_refl_tex ? rt_refl_tex : rt_tmp_tex;
     u32 build_us = 0;
@@ -776,26 +873,48 @@ void RayTracer::ExecuteAndComposite(id<MTLTexture> target_color_tex) {
                              threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
                         final_rt_tex = rt_raw_tex;
                     }
+                    scheduler.EndComputeOrBlit4(enc4);
 
-                    // 5. Full-res gentle composite onto Top Screen
-                    [enc4 barrierAfterEncoderStages:MTLStageDispatch
-                                beforeEncoderStages:MTLStageDispatch
-                                  visibilityOptions:MTL4VisibilityOptionDevice];
-                    [tbl setAddress:cp_addr atIndex:0];
-                    [tbl setTexture:target_color_tex.gpuResourceID atIndex:0];
-                    [tbl setTexture:gbuf_pos.gpuResourceID atIndex:1];
-                    [tbl setTexture:gbuf_norm.gpuResourceID atIndex:2];
-                    [tbl setTexture:final_rt_tex.gpuResourceID atIndex:3];
-                    [tbl setTexture:refl_tex.gpuResourceID atIndex:4];
-                    [enc4 setComputePipelineState:pso_composite];
-                    [enc4 dispatchThreadgroups:MTLSizeMake((tex_w + 7u) / 8u, (tex_h + 7u) / 8u, 1)
-                         threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+                    // 5. Full-res TBDR framebuffer-fetch composite (no ShaderWrite required)
+                    id cb4 = scheduler.CommandBuffer4();
+                    id<MTL4ArgumentTable> ftbl = (id<MTL4ArgumentTable>)fs_arg_table4;
+                    if (cb4 && ftbl && pso_composite_render) {
+                        MTL4RenderPassDescriptor* rdesc4 = [[MTL4RenderPassDescriptor alloc] init];
+                        rdesc4.colorAttachments[0].texture = target_color_tex;
+                        rdesc4.colorAttachments[0].level = 0;
+                        rdesc4.colorAttachments[0].slice = 0;
+                        rdesc4.colorAttachments[0].loadAction = MTLLoadActionLoad;
+                        rdesc4.colorAttachments[0].storeAction = MTLStoreActionStore;
+                        id<MTL4RenderCommandEncoder> renc4 =
+                            [(id<MTL4CommandBuffer>)cb4 renderCommandEncoderWithDescriptor:rdesc4];
+                        if (renc4) {
+                            renc4.label = @"AzaharMetal.RT.Composite4";
+                            [renc4 barrierAfterQueueStages:(MTLStageDispatch |
+                                                            MTLStageAccelerationStructure)
+                                              beforeStages:MTLStageFragment
+                                         visibilityOptions:MTL4VisibilityOptionDevice];
+                            [ftbl setAddress:cp_addr atIndex:0];
+                            [ftbl setTexture:gbuf_pos.gpuResourceID atIndex:0];
+                            [ftbl setTexture:gbuf_norm.gpuResourceID atIndex:1];
+                            [ftbl setTexture:final_rt_tex.gpuResourceID atIndex:2];
+                            [ftbl setTexture:refl_tex.gpuResourceID atIndex:3];
+                            [renc4 setArgumentTable:ftbl atStages:MTLRenderStageFragment];
+                            [renc4 setRenderPipelineState:pso_composite_render];
+                            [renc4 drawPrimitives:MTLPrimitiveTypeTriangle
+                                      vertexStart:0
+                                      vertexCount:3
+                                    instanceCount:1];
+                            [renc4 endEncoding];
+                            scheduler.MarkRenderWrite4();
+                        }
+                    }
                     const auto t2 = std::chrono::steady_clock::now();
                     trace_us = static_cast<u32>(
                         std::chrono::duration_cast<std::chrono::microseconds>(t2 - t1).count());
+                    s.gpu_tick = scheduler.CurrentTick();
+                } else {
+                    scheduler.EndComputeOrBlit4(enc4);
                 }
-                scheduler.EndComputeOrBlit4(enc4);
-                s.gpu_tick = scheduler.CurrentTick();
             }
 #endif
         } else {
@@ -871,17 +990,29 @@ void RayTracer::ExecuteAndComposite(id<MTLTexture> target_color_tex) {
                      threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
                 final_rt_tex = rt_raw_tex;
             }
-
-            [tenc setComputePipelineState:pso_composite];
-            [tenc setBytes:&cp length:sizeof(cp) atIndex:0];
-            [tenc setTexture:target_color_tex atIndex:0];
-            [tenc setTexture:gbuf_pos atIndex:1];
-            [tenc setTexture:gbuf_norm atIndex:2];
-            [tenc setTexture:final_rt_tex atIndex:3];
-            [tenc setTexture:refl_tex atIndex:4];
-            [tenc dispatchThreadgroups:MTLSizeMake((tex_w + 7u) / 8u, (tex_h + 7u) / 8u, 1)
-                 threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
             [tenc endEncoding];
+
+            // 4. Full-res TBDR framebuffer-fetch composite (no ShaderWrite required)
+            if (pso_composite_render) {
+                MTLRenderPassDescriptor* rdesc = [MTLRenderPassDescriptor renderPassDescriptor];
+                rdesc.colorAttachments[0].texture = target_color_tex;
+                rdesc.colorAttachments[0].level = 0;
+                rdesc.colorAttachments[0].slice = 0;
+                rdesc.colorAttachments[0].loadAction = MTLLoadActionLoad;
+                rdesc.colorAttachments[0].storeAction = MTLStoreActionStore;
+                id<MTLRenderCommandEncoder> renc = [cmd renderCommandEncoderWithDescriptor:rdesc];
+                if (renc) {
+                    renc.label = @"AzaharMetal.RT.Composite";
+                    [renc setRenderPipelineState:pso_composite_render];
+                    [renc setFragmentBytes:&cp length:sizeof(cp) atIndex:0];
+                    [renc setFragmentTexture:gbuf_pos atIndex:0];
+                    [renc setFragmentTexture:gbuf_norm atIndex:1];
+                    [renc setFragmentTexture:final_rt_tex atIndex:2];
+                    [renc setFragmentTexture:refl_tex atIndex:3];
+                    [renc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                    [renc endEncoding];
+                }
+            }
             const auto t2 = std::chrono::steady_clock::now();
             trace_us = static_cast<u32>(
                 std::chrono::duration_cast<std::chrono::microseconds>(t2 - t1).count());
