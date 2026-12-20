@@ -388,6 +388,10 @@ class DolphinMetalShutdownTests(unittest.TestCase):
             'Metal4BeginPassTimestamp',
             'Metal4EndPassTimestamp',
             'neostation_dolphin_metal4_prof_snapshot',
+            'neostation_dolphin_efb_tex_info',
+            'Metal4RecordUberDraws',
+            'Metal4RecordEfbTextureInfo',
+            'stats_barriers_dev_vis',
             'efb.menu3d_frame_trace',
         ):
             self.assertIn(token, modern)
@@ -406,16 +410,23 @@ class DolphinMetalShutdownTests(unittest.TestCase):
             'dcAlphaDiscardTex',
             'dcAlphaDiscardRas',
             'dcAlphaDiscardOther',
+            'dcUberShader',
+            'm4BarriersDeviceVis',
             'neostation_dolphin_record_cpu_stage_us',
         ):
             self.assertIn(token, perf)
         for token in (
             'neostation_dolphin_log_diagnostic',
+            'metal.active_config',
             'AlphaDiscardKind()',
             'ScopedFifoCpuTimer',
             'ScopedVtxFlushTimer',
             'ScopedRaDoFrameTimer',
             'neostation_dolphin_menu_trace_active',
+            'const bool cs_dev_vis = (write_after != 0);',
+            'Metal::Metal4RecordBarrier(blit_device_vis);',
+            'g_shader_cache->RetrieveAsyncShaders();',
+            'copy_data.half_scale || copy_data.is_intensity_format',
         ):
             self.assertIn(token, patch_src)
         netplay = (ROOT / 'packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc').read_text(
