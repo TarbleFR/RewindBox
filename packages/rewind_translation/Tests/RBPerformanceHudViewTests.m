@@ -77,4 +77,28 @@
     XCTAssertLessThan([hud computedP99Ms], 0.0);
 }
 
+- (void)testSpeedPercentColorKeepsPal50AndNative30GreenAtFullSpeed {
+    UIColor *green = [RBPerformanceHudView fpsColorForValue:60.0];
+    UIColor *yellow = [RBPerformanceHudView fpsColorForValue:50.0];
+    UIColor *red = [RBPerformanceHudView fpsColorForValue:30.0];
+
+    // Native 50 Hz PAL, 30 FPS and 25 FPS running at 100% speed must be green.
+    XCTAssertEqualObjects([RBPerformanceHudView fpsColorForValue:50.0 speedPercent:100.0], green);
+    XCTAssertEqualObjects([RBPerformanceHudView fpsColorForValue:49.8 speedPercent:99.6], green);
+    XCTAssertEqualObjects([RBPerformanceHudView fpsColorForValue:30.0 speedPercent:100.0], green);
+    XCTAssertEqualObjects([RBPerformanceHudView fpsColorForValue:25.0 speedPercent:100.0], green);
+    XCTAssertEqualObjects([RBPerformanceHudView fpsColorForValue:47.5 speedPercent:95.0], green);
+
+    // Slowdown on 60 Hz NTSC (50 FPS = 83.3%) or PAL (42 FPS = 84%) stays yellow; <75% turns red.
+    XCTAssertEqualObjects([RBPerformanceHudView fpsColorForValue:50.0 speedPercent:83.3], yellow);
+    XCTAssertEqualObjects([RBPerformanceHudView fpsColorForValue:42.0 speedPercent:84.0], yellow);
+    XCTAssertEqualObjects([RBPerformanceHudView fpsColorForValue:35.0 speedPercent:70.0], red);
+    XCTAssertEqualObjects([RBPerformanceHudView fpsColorForValue:30.0 speedPercent:60.0], red);
+
+    // Missing or zero speedPercent falls back to raw FPS thresholds.
+    XCTAssertEqualObjects([RBPerformanceHudView fpsColorForValue:60.0 speedPercent:-1.0], green);
+    XCTAssertEqualObjects([RBPerformanceHudView fpsColorForValue:50.0 speedPercent:-1.0], yellow);
+    XCTAssertEqualObjects([RBPerformanceHudView fpsColorForValue:30.0 speedPercent:0.0], red);
+}
+
 @end

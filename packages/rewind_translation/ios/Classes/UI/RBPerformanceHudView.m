@@ -35,6 +35,7 @@ static const NSUInteger RBPerfHudFrameTimeCapacity = 120u;
     NSUInteger _sampleHead;
     NSUInteger _sampleCount;
     double _lastFps;
+    double _lastSpeedPercent;
     double _frameTimeSamples[RBPerfHudFrameTimeCapacity];
     NSUInteger _frameTimeHead;
     NSUInteger _frameTimeCount;
@@ -166,6 +167,7 @@ static NSString *RBPerfHudResolveLocale(NSString * _Nullable explicitLocale,
     _sampleHead = 0;
     _sampleCount = 0;
     _lastFps = 0.0;
+    _lastSpeedPercent = -1.0;
     _frameTimeHead = 0;
     _frameTimeCount = 0;
     [self updateStartupPlaceholders];
@@ -242,9 +244,10 @@ static NSString *RBPerfHudResolveLocale(NSString * _Nullable explicitLocale,
         [primaryParts addObject:snapshot.graphicsApiText];
     }
 
+    const double effectiveSpeed = (hasSpeed && snapshot.speedPercent > 0.0) ? snapshot.speedPercent : -1.0;
     _primaryLabel.text = [primaryParts componentsJoinedByString:@" · "];
     _primaryLabel.textColor = (validFps && fps > 0.0)
-                                  ? [RBPerformanceHudView fpsColorForValue:fps]
+                                  ? [RBPerformanceHudView fpsColorForValue:fps speedPercent:effectiveSpeed]
                                   : [UIColor colorWithWhite:0.90 alpha:1.0];
 
     if (snapshot.timingText.length > 0) {
@@ -356,6 +359,7 @@ static NSString *RBPerfHudResolveLocale(NSString * _Nullable explicitLocale,
             _sampleCount++;
         }
         _lastFps = fps;
+        _lastSpeedPercent = effectiveSpeed;
     }
     [self setNeedsDisplay];
 }
@@ -411,7 +415,7 @@ static NSString *RBPerfHudResolveLocale(NSString * _Nullable explicitLocale,
             if (ratio < 0.0) ratio = 0.0;
             if (ratio > 1.0) ratio = 1.0;
             const CGFloat y = CGRectGetMaxY(graph) - graph.size.height * (CGFloat)ratio;
-            [[RBPerformanceHudView fpsColorForValue:_lastFps] setFill];
+            [[RBPerformanceHudView fpsColorForValue:_lastFps speedPercent:_lastSpeedPercent] setFill];
             [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(CGRectGetMaxX(graph) - 3.0, y - 2.0, 4.0, 4.0)] fill];
         }
         return;
@@ -439,7 +443,7 @@ static NSString *RBPerfHudResolveLocale(NSString * _Nullable explicitLocale,
     [fill addLineToPoint:CGPointMake(CGRectGetMaxX(graph), CGRectGetMaxY(graph))];
     [fill closePath];
 
-    UIColor *curveColor = [RBPerformanceHudView fpsColorForValue:_lastFps];
+    UIColor *curveColor = [RBPerformanceHudView fpsColorForValue:_lastFps speedPercent:_lastSpeedPercent];
     [[curveColor colorWithAlphaComponent:0.18] setFill];
     [fill fill];
     [curveColor setStroke];
@@ -504,6 +508,19 @@ static NSString *RBPerfHudResolveLocale(NSString * _Nullable explicitLocale,
         return [UIColor colorWithRed:1.00 green:0.78 blue:0.26 alpha:1.0];
     }
     return [UIColor colorWithRed:1.00 green:0.34 blue:0.34 alpha:1.0];
+}
+
++ (UIColor *)fpsColorForValue:(double)fps speedPercent:(double)speedPercent {
+    if (isfinite(speedPercent) && speedPercent > 0.0) {
+        if (speedPercent >= 95.0) {
+            return [UIColor colorWithRed:0.35 green:0.94 blue:0.54 alpha:1.0];
+        }
+        if (speedPercent >= 75.0) {
+            return [UIColor colorWithRed:1.00 green:0.78 blue:0.26 alpha:1.0];
+        }
+        return [UIColor colorWithRed:1.00 green:0.34 blue:0.34 alpha:1.0];
+    }
+    return [self fpsColorForValue:fps];
 }
 
 @end

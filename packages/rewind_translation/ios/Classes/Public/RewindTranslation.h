@@ -247,6 +247,11 @@ FOUNDATION_EXPORT void RBLiveTelemetryC_EndSession(uint64_t generation);
 + (NSString *)thermalDisplayNameForState:(NSInteger)state localeIdentifier:(nullable NSString *)localeIdentifier;
 + (UIColor *)thermalColorForState:(NSInteger)state;
 + (UIColor *)fpsColorForValue:(double)fps;
+/// Colors the FPS badge and graph curve from emulation speed percentage when
+/// available (>= 95% green, >= 75% yellow, < 75% red) so native 50 Hz PAL and
+/// 25/30 FPS games running at 100% speed stay green; falls back to raw FPS
+/// thresholds when speedPercent <= 0 or unavailable.
++ (UIColor *)fpsColorForValue:(double)fps speedPercent:(double)speedPercent;
 
 @end
 
