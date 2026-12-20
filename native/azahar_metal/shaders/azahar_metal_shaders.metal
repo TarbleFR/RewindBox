@@ -498,11 +498,10 @@ static inline GuestStageOut ComputeTrivialVS(
                       ? (vtx_pos.z * vs_data.depth_scale + vtx_pos.w * vs_data.depth_offset)
                       : -vtx_pos.z;
     out.position = float4(vtx_pos.x, out_y, out_z, vtx_pos.w);
-    // PICA fixed clipping plane z <= 0 (-z >= 0), optional clip plane 1, and z >= -w when depth_map
-    float4 clip_pos = vs_data.flip_viewport ? float4(vtx_pos.x, -vtx_pos.y, vtx_pos.z, vtx_pos.w)
-                                            : vtx_pos;
+    // PICA fixed clipping plane z <= 0 (-z >= 0), optional clip plane 1 (unflipped PICA clip
+    // space), and z >= -w when depth_map
     out.clip_distance[0] = -vtx_pos.z;
-    out.clip_distance[1] = vs_data.enable_clip1 ? dot(vs_data.clip_coef, clip_pos) : 0.0f;
+    out.clip_distance[1] = vs_data.enable_clip1 ? dot(vs_data.clip_coef, vtx_pos) : 0.0f;
     out.clip_distance[2] = vs_data.depth_map ? (vtx_pos.z + vtx_pos.w) : 1.0f;
     return out;
 }

@@ -124,7 +124,7 @@ constexpr MTLBlendFactor SanitizeDestBlendFactor(MTLBlendFactor f) noexcept {
 }
 
 constexpr u32 kManifestMagic = 0x504D4252u; // "RBMP"
-constexpr u32 kManifestVersion = 10u;
+constexpr u32 kManifestVersion = 11u;
 constexpr u32 kMaxManifestVs = 4096u;
 constexpr u32 kMaxManifestFs = 8192u;
 constexpr u32 kMaxManifestPso = 16384u;
@@ -202,10 +202,8 @@ vertex GuestStageOut guest_trivial_vs_main(
                       ? (vtx_pos.z * vs_data.depth_scale + vtx_pos.w * vs_data.depth_offset)
                       : -vtx_pos.z;
     out.position = float4(vtx_pos.x, out_y, out_z, vtx_pos.w);
-    float4 clip_pos = vs_data.flip_viewport ? float4(vtx_pos.x, -vtx_pos.y, vtx_pos.z, vtx_pos.w)
-                                            : vtx_pos;
     out.clip_distance[0] = -vtx_pos.z;
-    out.clip_distance[1] = vs_data.enable_clip1 ? dot(vs_data.clip_coef, clip_pos) : 0.0f;
+    out.clip_distance[1] = vs_data.enable_clip1 ? dot(vs_data.clip_coef, vtx_pos) : 0.0f;
     out.clip_distance[2] = vs_data.depth_map ? (vtx_pos.z + vtx_pos.w) : 1.0f;
     return out;
 }
@@ -427,7 +425,7 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         if (instance.IsMetal4Active()) {
             NSString* src = [NSString stringWithUTF8String:kTrivialVertexShaderMSL];
             NSError* err = nil;
-            trivial_vs_lib = CompileLibrary4(src, false, &err);
+            trivial_vs_lib = CompileLibrary4(src, true, &err);
             if (trivial_vs_lib) {
                 trivial_vs_archivable = true;
             } else if (err) {
@@ -438,7 +436,7 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         } else if (id<MTLDevice> dev = instance.GetDevice()) {
             MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
             opts.languageVersion = MTLLanguageVersion3_0;
-            opts.fastMathEnabled = YES;
+            opts.fastMathEnabled = NO;
             NSString* src = [NSString stringWithUTF8String:kTrivialVertexShaderMSL];
             NSError* err = nil;
             @try {
