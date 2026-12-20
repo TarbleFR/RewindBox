@@ -4,6 +4,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <mutex>
@@ -93,9 +94,26 @@ struct FormatTraits {
 #endif
 };
 
+// Per-origin synchronous GPU wait categories surfaced compactly in `[rb-metal-diag]`.
+enum class WaitReason : u32 {
+    D24S8Fast = 0,
+    D24S8QFull,
+    DlSyncOther,
+    SlotReuse,
+    StreamBuf,
+    PresentRing,
+    LimitInFlight,
+    PresentSlot4,
+    CmdSlot4,
+    Other,
+    Count,
+};
+
 // Runtime diagnostics counters exposed directly to LiveDebug & the iOS HUD
 // (strictly native GPU/CPU metrics, zero fabricated/interpolated FPS).
 struct LiveMetrics {
+    static constexpr std::size_t kWaitReasonCount = static_cast<std::size_t>(WaitReason::Count);
+
     std::atomic<u64> guest_frames{0};
     std::atomic<u64> presented_frames{0};
     std::atomic<u64> duplicate_frames{0};
@@ -103,6 +121,18 @@ struct LiveMetrics {
     std::atomic<u64> draw_calls{0};
     std::atomic<u64> sync_waits{0};
     std::atomic<u64> sync_wait_ns{0};
+    std::array<std::atomic<u64>, kWaitReasonCount> sync_wait_reasons{};
+    std::array<std::atomic<u64>, kWaitReasonCount> sync_wait_reason_ns{};
+
+    void RecordSyncWait(WaitReason reason, u64 elapsed_ns) noexcept {
+        sync_waits.fetch_add(1, std::memory_order_relaxed);
+        sync_wait_ns.fetch_add(elapsed_ns, std::memory_order_relaxed);
+        const auto idx = static_cast<std::size_t>(reason);
+        if (idx < kWaitReasonCount) {
+            sync_wait_reasons[idx].fetch_add(1, std::memory_order_relaxed);
+            sync_wait_reason_ns[idx].fetch_add(elapsed_ns, std::memory_order_relaxed);
+        }
+    }
     std::atomic<u64> gpu_time_ns{0};
     std::atomic<u64> gpu_cmdbuf_count{0};
     std::atomic<u64> pso_cache_hits{0};

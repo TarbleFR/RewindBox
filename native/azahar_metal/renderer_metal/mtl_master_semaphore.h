@@ -12,6 +12,7 @@
 #include <mutex>
 
 #include "common/common_types.h"
+#include "video_core/renderer_metal/mtl_common.h"
 
 #ifdef __OBJC__
 #import <Metal/Metal.h>
@@ -59,7 +60,7 @@ public:
     };
 
     void Refresh();
-    void Wait(u64 tick);
+    void Wait(u64 tick, WaitReason reason = WaitReason::Other);
     void DrainHandlers();
     [[nodiscard]] std::shared_ptr<HandlerDrainState> AcquireHandlerToken() noexcept {
         drain_state->in_flight.fetch_add(1, std::memory_order_acq_rel);

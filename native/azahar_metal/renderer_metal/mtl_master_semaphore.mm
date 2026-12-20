@@ -138,7 +138,7 @@ void MasterSemaphore::SignalOnQueue4(id queue4, u64 tick) {
 #endif
 }
 
-void MasterSemaphore::Wait(u64 tick) {
+void MasterSemaphore::Wait(u64 tick, WaitReason reason) {
     if (IsFree(tick)) {
         return;
     }
@@ -168,8 +168,7 @@ void MasterSemaphore::Wait(u64 tick) {
     const auto end = std::chrono::steady_clock::now();
     const u64 wait_ns =
         static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count());
-    instance.Metrics().sync_waits.fetch_add(1, std::memory_order_relaxed);
-    instance.Metrics().sync_wait_ns.fetch_add(wait_ns, std::memory_order_relaxed);
+    instance.Metrics().RecordSyncWait(reason, wait_ns);
 }
 
 } // namespace Metal

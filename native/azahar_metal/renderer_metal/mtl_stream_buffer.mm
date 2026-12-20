@@ -160,7 +160,7 @@ void StreamBuffer::WaitPendingOperations(u64 requested_upper_bound) {
         if (max_tick >= scheduler.CurrentTick()) {
             scheduler.Flush();
         }
-        scheduler.Wait(max_tick);
+        scheduler.Wait(max_tick, WaitReason::StreamBuf);
     }
 }
 

@@ -2013,11 +2013,11 @@ bool RasterizerMetal::AccelerateDisplay(const Pica::FramebufferConfig& config,
         if (solid) {
             const u64 prev_gpu_tick = screen_info.solid_gpu_ticks[idx];
             if (prev_gpu_tick != 0 && !scheduler.IsFree(prev_gpu_tick)) {
-                scheduler.Wait(prev_gpu_tick);
+                scheduler.Wait(prev_gpu_tick, WaitReason::PresentRing);
             }
             const u64 prev_present_tick = screen_info.solid_present_ticks[idx];
             if (prev_present_tick != 0 && !scheduler.IsPresentFree(prev_present_tick)) {
-                scheduler.WaitPresent4(prev_present_tick);
+                scheduler.WaitPresent4(prev_present_tick, WaitReason::PresentRing);
             }
             const auto& c = src.PendingClearValue().color;
             const auto to_u8 = [](f32 v) -> u8 {

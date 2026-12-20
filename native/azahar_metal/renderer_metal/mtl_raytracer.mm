@@ -606,7 +606,7 @@ RtPassAttachments RayTracer::BeginTopScreenPass(id<MTLTexture> color_tex, u32 wi
         cur_slot_idx = (cur_slot_idx + 1u) % kRingSlots;
         auto& s = slots[cur_slot_idx];
         if (s.gpu_tick != 0 && !scheduler.IsFree(s.gpu_tick)) {
-            scheduler.Wait(s.gpu_tick);
+            scheduler.Wait(s.gpu_tick, WaitReason::Other);
         }
         cap_vtx_cursor = 0;
         cap_idx_cursor = 0;

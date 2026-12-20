@@ -96,6 +96,8 @@ private:
         u64 d_pso_hits{0};
         u64 d_pso_comp{0};
         u64 d_arch_hits{0};
+        std::array<u64, LiveMetrics::kWaitReasonCount> d_wait_reasons{};
+        std::array<u64, LiveMetrics::kWaitReasonCount> d_wait_reason_ns{};
         u64 cur_frames{0};
         u64 cur_presented{0};
         u64 cur_dup{0};
@@ -165,6 +167,8 @@ private:
     u64 prev_draw_calls{0};
     u64 prev_sync_waits{0};
     u64 prev_sync_wait_ns{0};
+    std::array<u64, LiveMetrics::kWaitReasonCount> prev_wait_reasons{};
+    std::array<u64, LiveMetrics::kWaitReasonCount> prev_wait_reason_ns{};
     u64 prev_gpu_time_ns{0};
     u64 prev_gpu_cmdbufs{0};
     u64 prev_pso_hits{0};

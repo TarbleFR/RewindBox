@@ -181,6 +181,33 @@ void LiveDebugLogger::WriterLoop() {
                                 static_cast<unsigned long long>(w.d_arch_hits), ram_mb, thermal,
                                 res_scale, w.memoryless_depth ? 1 : 0, cpu_label, sh_jit ? 1 : 0,
                                 m4 ? "metal4" : "metal3");
+                            if (w.d_waits > 0) {
+                                static constexpr std::array<const char*,
+                                                            LiveMetrics::kWaitReasonCount>
+                                    kWaitNames = {
+                                        "d24s8_fast",    "d24s8_qfull",   "dl_sync_other",
+                                        "slot_reuse",    "stream_buf",    "present_ring",
+                                        "limit_inflight","present_slot4", "cmd_slot4",
+                                        "other",
+                                    };
+                                char diag_buf[512];
+                                int pos = std::snprintf(diag_buf, sizeof(diag_buf), "[rb-metal-diag]");
+                                bool any_reason = false;
+                                for (std::size_t r = 0; r < LiveMetrics::kWaitReasonCount; ++r) {
+                                    if (w.d_wait_reasons[r] > 0 &&
+                                        pos < static_cast<int>(sizeof(diag_buf)) - 2) {
+                                        any_reason = true;
+                                        pos += std::snprintf(
+                                            diag_buf + pos, sizeof(diag_buf) - pos,
+                                            " w_%s=%llu(%.2fms)", kWaitNames[r],
+                                            static_cast<unsigned long long>(w.d_wait_reasons[r]),
+                                            static_cast<double>(w.d_wait_reason_ns[r]) / 1.0e6);
+                                    }
+                                }
+                                if (any_reason) {
+                                    std::fprintf(file, "%s\n", diag_buf);
+                                }
+                            }
                             if (w.rt_mode > 0 && w.rt_bvh_build_us != 0xFFFFFFFFu) {
                                 std::fprintf(
                                     file,
@@ -238,6 +265,8 @@ void LiveDebugLogger::Open(const std::string& log_path, u32 scale, bool jit, boo
     prev_draw_calls = 0;
     prev_sync_waits = 0;
     prev_sync_wait_ns = 0;
+    prev_wait_reasons.fill(0);
+    prev_wait_reason_ns.fill(0);
     prev_gpu_time_ns = 0;
     prev_gpu_cmdbufs = 0;
     prev_pso_hits = 0;
@@ -312,6 +341,10 @@ void LiveDebugLogger::ResetWindow(LiveMetrics& metrics, Core::System& system) {
     prev_draw_calls = metrics.draw_calls.load(std::memory_order_relaxed);
     prev_sync_waits = metrics.sync_waits.load(std::memory_order_relaxed);
     prev_sync_wait_ns = metrics.sync_wait_ns.load(std::memory_order_relaxed);
+    for (std::size_t r = 0; r < LiveMetrics::kWaitReasonCount; ++r) {
+        prev_wait_reasons[r] = metrics.sync_wait_reasons[r].load(std::memory_order_relaxed);
+        prev_wait_reason_ns[r] = metrics.sync_wait_reason_ns[r].load(std::memory_order_relaxed);
+    }
     prev_gpu_time_ns = metrics.gpu_time_ns.load(std::memory_order_relaxed);
     prev_gpu_cmdbufs = metrics.gpu_cmdbuf_count.load(std::memory_order_relaxed);
     prev_pso_hits = metrics.pso_cache_hits.load(std::memory_order_relaxed);
@@ -351,6 +384,17 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
     const u64 cur_draws = metrics.draw_calls.load(std::memory_order_relaxed);
     const u64 cur_waits = metrics.sync_waits.load(std::memory_order_relaxed);
     const u64 cur_wait_ns = metrics.sync_wait_ns.load(std::memory_order_relaxed);
+    std::array<u64, LiveMetrics::kWaitReasonCount> cur_wait_reasons{};
+    std::array<u64, LiveMetrics::kWaitReasonCount> cur_wait_reason_ns{};
+    if (cur_waits != prev_sync_waits) {
+        for (std::size_t r = 0; r < LiveMetrics::kWaitReasonCount; ++r) {
+            cur_wait_reasons[r] = metrics.sync_wait_reasons[r].load(std::memory_order_relaxed);
+            cur_wait_reason_ns[r] = metrics.sync_wait_reason_ns[r].load(std::memory_order_relaxed);
+        }
+    } else {
+        cur_wait_reasons = prev_wait_reasons;
+        cur_wait_reason_ns = prev_wait_reason_ns;
+    }
     const u64 cur_gpu_ns = metrics.gpu_time_ns.load(std::memory_order_relaxed);
     const u64 cur_cmdbufs = metrics.gpu_cmdbuf_count.load(std::memory_order_relaxed);
     const u64 cur_pso_hits = metrics.pso_cache_hits.load(std::memory_order_relaxed);
@@ -408,6 +452,10 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
     item.window.wait_ms = static_cast<double>(d_wait_ns) / 1.0e6;
     item.window.d_dup = d_dup;
     item.window.d_waits = d_waits;
+    for (std::size_t r = 0; r < LiveMetrics::kWaitReasonCount; ++r) {
+        item.window.d_wait_reasons[r] = cur_wait_reasons[r] - prev_wait_reasons[r];
+        item.window.d_wait_reason_ns[r] = cur_wait_reason_ns[r] - prev_wait_reason_ns[r];
+    }
     item.window.d_pso_hits = d_pso_hits;
     item.window.d_pso_comp = d_pso_comp;
     item.window.d_arch_hits = d_arch_hits;
@@ -464,6 +512,8 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
     prev_draw_calls = cur_draws;
     prev_sync_waits = cur_waits;
     prev_sync_wait_ns = cur_wait_ns;
+    prev_wait_reasons = cur_wait_reasons;
+    prev_wait_reason_ns = cur_wait_reason_ns;
     prev_gpu_time_ns = cur_gpu_ns;
     prev_gpu_cmdbufs = cur_cmdbufs;
     prev_pso_hits = cur_pso_hits;

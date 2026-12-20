@@ -388,11 +388,11 @@ void RendererMetal::FillScreen(Common::Vec3<u8> color, ScreenInfo& screen_info) 
         if (!solid) return;
         const u64 prev_gpu_tick = screen_info.solid_gpu_ticks[idx];
         if (prev_gpu_tick != 0 && !scheduler.IsFree(prev_gpu_tick)) {
-            scheduler.Wait(prev_gpu_tick);
+            scheduler.Wait(prev_gpu_tick, WaitReason::PresentRing);
         }
         const u64 prev_present_tick = screen_info.solid_present_ticks[idx];
         if (prev_present_tick != 0 && !scheduler.IsPresentFree(prev_present_tick)) {
-            scheduler.WaitPresent4(prev_present_tick);
+            scheduler.WaitPresent4(prev_present_tick, WaitReason::PresentRing);
         }
         const std::array<u8, 4> px{color.r(), color.g(), color.b(), 255u};
         [solid replaceRegion:MTLRegionMake2D(0, 0, 1, 1)
@@ -564,11 +564,11 @@ void RendererMetal::LoadFBToScreenInfo(const Pica::FramebufferConfig& framebuffe
         const u32 slot_idx = screen_info.texture.ring_index;
         const u64 prev_gpu_tick = screen_info.texture.slot_gpu_ticks[slot_idx];
         if (prev_gpu_tick != 0 && !scheduler.IsFree(prev_gpu_tick)) {
-            scheduler.Wait(prev_gpu_tick);
+            scheduler.Wait(prev_gpu_tick, WaitReason::PresentRing);
         }
         const u64 prev_present_tick = screen_info.texture.slot_present_ticks[slot_idx];
         if (prev_present_tick != 0 && !scheduler.IsPresentFree(prev_present_tick)) {
-            scheduler.WaitPresent4(prev_present_tick);
+            scheduler.WaitPresent4(prev_present_tick, WaitReason::PresentRing);
         }
         [dst_tex replaceRegion:MTLRegionMake2D(0, 0, w, h)
                    mipmapLevel:0

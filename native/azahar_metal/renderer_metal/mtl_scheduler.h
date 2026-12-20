@@ -46,7 +46,7 @@ public:
 
     /// Commits the current command buffer and waits for GPU completion (lightweight: skips
     /// present/handler drain so mid-frame readbacks pay minimal latency).
-    void FlushAndWait();
+    void FlushAndWait(WaitReason reason = WaitReason::Other);
 
     /// Commits the current command buffer and waits for full GPU & completion-handler drain
     /// (used at teardown, pause/background suspension, surface reset, and memory warnings).
@@ -56,13 +56,16 @@ public:
     void WaitWorker() {}
 
     /// Waits until the GPU passes the specified timeline tick.
-    void Wait(u64 tick);
+    void Wait(u64 tick, WaitReason reason = WaitReason::Other);
 
     /// Checks if a Metal 4 present-queue event tick has completed on GPU.
     [[nodiscard]] bool IsPresentFree(u64 ptick) const noexcept;
-    void WaitPresent4(u64 ptick);
+    void WaitPresent4(u64 ptick, WaitReason reason = WaitReason::Other);
     [[nodiscard]] u64 NextPresentTick4() const noexcept { return present_seq4 + 1u; }
     [[nodiscard]] u64 LastPresentTick4() const noexcept { return present_seq4; }
+    [[nodiscard]] double ConsumePresentSlotWaitMs() noexcept {
+        return std::exchange(last_present_slot_wait_ms, 0.0);
+    }
 
     /// Limits frames in flight to prevent GPU queue bloat and high input latency.
     void LimitFramesInFlight(u32 max_in_flight = 2);
@@ -188,6 +191,7 @@ private:
     bool has_pre_pass_commands{false};
     bool is_submitting{false};
     double next_present_time{0.0};
+    double last_present_slot_wait_ms{0.0};
     std::atomic<bool> backgrounded{false};
     std::atomic<u32> present_error_log_count{0};
 

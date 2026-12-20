@@ -460,7 +460,9 @@ void TextureRuntime::HarvestCompletedProbe(PipelinedD24S8Probe& probe) noexcept 
             u32 out = 0u;
             for (u32 k = keep_start; k < probe.pending_count; ++k) {
                 auto& entry = probe.pending_states[k];
-                if (entry && entry->valid && !entry->consumed) {
+                if (entry && !entry->consumed &&
+                    ((entry->valid && entry->byte_size == probe.byte_size) ||
+                     (!entry->valid && HasPendingDeferredDepthCopy()))) {
                     probe.pending_states[out++] = std::move(entry);
                 } else {
                     entry.reset();
@@ -2013,10 +2015,11 @@ void Surface::RotateSlot() {
         if (best_idx < ring_slots.size()) {
             if (ring_slots[best_idx].pin) {
                 if (ring_slots[best_idx].pin->last_read_tick != 0) {
-                    scheduler.Wait(ring_slots[best_idx].pin->last_read_tick);
+                    scheduler.Wait(ring_slots[best_idx].pin->last_read_tick, WaitReason::SlotReuse);
                 }
                 if (ring_slots[best_idx].pin->last_present_tick != 0) {
-                    scheduler.WaitPresent4(ring_slots[best_idx].pin->last_present_tick);
+                    scheduler.WaitPresent4(ring_slots[best_idx].pin->last_present_tick,
+                                           WaitReason::SlotReuse);
                 }
             }
             free_tick = runtime.KnownCompletedTick();
@@ -2881,7 +2884,7 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
                                     static_cast<unsigned long long>(scheduler.CurrentTick()));
                                 instance.EmitDiagnostic("rb-metal", msg);
                             }
-                            scheduler.Wait(oldest->tick);
+                            scheduler.Wait(oldest->tick, WaitReason::D24S8QFull);
                             (void)runtime.HarvestPreStagedToBytes(
                                 *oldest, probe->last_bytes.data(),
                                 static_cast<u32>(probe->last_bytes.size()));
@@ -3003,7 +3006,7 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
                 static_cast<unsigned long long>(scheduler.CurrentTick()));
             instance.EmitDiagnostic("rb-metal", msg);
         }
-        scheduler.Wait(state->tick);
+        scheduler.Wait(state->tick, WaitReason::D24S8Fast);
         runtime.download_buffer.Commit(staging.size);
         const u8* base_src =
             runtime.pre_stage_mapped +
@@ -3054,7 +3057,7 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
     bool encoded = false;
     SCOPE_EXIT({
         if (encoded) {
-            scheduler.FlushAndWait();
+            scheduler.FlushAndWait(WaitReason::DlSyncOther);
         }
         runtime.download_buffer.Commit(staging.size);
         if (encoded && patch_virtual_stencil) {

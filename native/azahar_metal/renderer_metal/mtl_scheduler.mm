@@ -102,7 +102,7 @@ int Scheduler::AcquireSlot4() {
         const int idx = static_cast<int>(slot4_cursor++ % kCmdSlotCount4);
         auto& slot = slots4[idx];
         if (slot.tick > 0 && !master_semaphore->IsFree(slot.tick)) {
-            master_semaphore->Wait(slot.tick);
+            master_semaphore->Wait(slot.tick, WaitReason::CmdSlot4);
         }
         if (slot.allocator && slot.cmdbuf) {
             [(id<MTL4CommandAllocator>)slot.allocator reset];
@@ -121,7 +121,14 @@ int Scheduler::AcquirePresentSlot4() {
         const int idx = static_cast<int>(present_slot4_cursor++ % kPresentSlotCount4);
         auto& slot = present_slots4[idx];
         if (slot.tick > 0 && present_event4 && present_event4.signaledValue < slot.tick) {
+            const auto t0 = std::chrono::steady_clock::now();
             [present_event4 waitUntilSignaledValue:slot.tick timeoutMS:5000];
+            const auto dt_ns = static_cast<u64>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - t0)
+                    .count());
+            instance.Metrics().RecordSyncWait(WaitReason::PresentSlot4, dt_ns);
+            last_present_slot_wait_ms += static_cast<double>(dt_ns) / 1.0e6;
         }
         if (slot.allocator && slot.cmdbuf) {
             [(id<MTL4CommandAllocator>)slot.allocator reset];
@@ -263,7 +270,7 @@ std::pair<u64, void*> Scheduler::AllocateInline4(u32 size, u32 align) {
     for (u32 q = q_check_begin; q <= q_end; ++q) {
         const u64 protect_tick = inline_quarter_ticks4[q];
         if (protect_tick > 0 && protect_tick < cur_tick && !master_semaphore->IsFree(protect_tick)) {
-            master_semaphore->Wait(protect_tick);
+            master_semaphore->Wait(protect_tick, WaitReason::CmdSlot4);
         } else if (protect_tick >= cur_tick && wrapped) {
             LOG_WARNING(Render, "Metal 4: inline ring wrapped within uncommitted tick {}", cur_tick);
         }
@@ -543,7 +550,7 @@ void Scheduler::PresentWithoutEndingPass(id<CAMetalDrawable> drawable,
     }
 }
 
-void Scheduler::FlushAndWait() {
+void Scheduler::FlushAndWait(WaitReason reason) {
     u64 wait_tick = 0;
     {
         std::scoped_lock lock{submit_mutex};
@@ -590,7 +597,7 @@ void Scheduler::FlushAndWait() {
         }
     }
     if (wait_tick > 0) {
-        master_semaphore->Wait(wait_tick);
+        master_semaphore->Wait(wait_tick, reason);
     }
 }
 
@@ -660,17 +667,17 @@ void Scheduler::Finish() {
     master_semaphore->DrainHandlers();
 }
 
-void Scheduler::Wait(u64 tick) {
+void Scheduler::Wait(u64 tick, WaitReason reason) {
     if (tick == 0) {
         return;
     }
     if (tick >= master_semaphore->CurrentTick()) {
         Flush();
     }
-    master_semaphore->Wait(tick);
+    master_semaphore->Wait(tick, reason);
 }
 
-void Scheduler::WaitPresent4(u64 ptick) {
+void Scheduler::WaitPresent4(u64 ptick, WaitReason reason) {
     if (ptick == 0 || ptick > present_seq4 || !present_event4) {
         return;
     }
@@ -685,8 +692,7 @@ void Scheduler::WaitPresent4(u64 ptick) {
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - t0)
                 .count());
-        instance.Metrics().sync_waits.fetch_add(1, std::memory_order_relaxed);
-        instance.Metrics().sync_wait_ns.fetch_add(dt_ns, std::memory_order_relaxed);
+        instance.Metrics().RecordSyncWait(reason, dt_ns);
     }
 #endif
 }
@@ -707,7 +713,7 @@ void Scheduler::LimitFramesInFlight(u32 max_in_flight) {
         const u32 target_slot = (frame_tick_count - 1u - clamped) % frame_ticks.size();
         const u64 target = frame_ticks[target_slot];
         if (target > 0 && !master_semaphore->IsFree(target)) {
-            master_semaphore->Wait(target);
+            master_semaphore->Wait(target, WaitReason::LimitInFlight);
         }
         if (instance.IsMetal4Active() && target == last_submitted_tick) {
             const u32 present_clamped =
@@ -717,7 +723,7 @@ void Scheduler::LimitFramesInFlight(u32 max_in_flight) {
                     (frame_tick_count - 1u - present_clamped) % present_frame_ticks.size();
                 const u64 ptarget = present_frame_ticks[pslot];
                 if (ptarget > 0 && !IsPresentFree(ptarget)) {
-                    WaitPresent4(ptarget);
+                    WaitPresent4(ptarget, WaitReason::LimitInFlight);
                 }
             }
         }
