@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 50660045793,
-  "job": 156320588233,
+  "run": 50674286580,
+  "job": 156365170977,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17380106582,
-  "name": "AzaharMetalCore-cec17a0c8b699f2293572bf228c4dc1104c2a3f1",
-  "bytes": 8124910,
-  "sha256": "be532171d1014f4f06ed2c515ba022a12cfd091ea77824557ae0c9e6fff63128",
-  "expiresAt": "2027-01-03T18:03:12Z",
+  "artifact": 17384529725,
+  "name": "AzaharMetalCore-f720fea62547aea90f50eafe22c6aab3a11c0a08",
+  "bytes": 8127119,
+  "sha256": "985d14b6310566c9958a967287914bbd3b6d194b2dc0a46c3afa923700ce104f",
+  "expiresAt": "2027-01-03T20:15:47Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "234d6062916b642e3efdb5cd6380fa9b2193b5be95806954c3edefe2ff42455f",
-      "bytes": 31655872
+      "sha256": "2727a1ccf535bf769e9d646d2606ab96aea0b8dc12b3a4ed454d48397dd2457f",
+      "bytes": 31656200
     }
   },
   "metallib": {
     "sha256": "a9ad0753c9db5e904c199f4dbf0a1365683e477a16bf717d291e76446ab87ebc",
     "bytes": 143894
   },
-  "packagedFingerprint": "a7bf1bee2af6b1d833e6eb6c2f085158b76b85f579d35e2a2ff40dae515d4946",
+  "packagedFingerprint": "e5fae12aa0c8e993926b69f4302e5c9ab74332b471977a158cf874daf0f57907",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 50656161800,
-    "artifact": 17378681007,
-    "packagedFingerprint": "52e406284d5ed7c07a11c826e78f0bf7706302ff0322a65c3a2e72728144d6f2",
-    "reason": "rc52: remove experimental RT, add default-on MetalFX Spatial and opt-in MetalFX Frame Interpolation"
+    "run": 50660045793,
+    "artifact": 17380106582,
+    "packagedFingerprint": "a7bf1bee2af6b1d833e6eb6c2f085158b76b85f579d35e2a2ff40dae515d4946",
+    "reason": "rc53: track FI CB1 source-read tick, prevent <4ms warmup resets, restore 4-slot RT ring, unpoison Metal 4 GPU timing, measure FI drawable waits, and attribute texture allocs"
   }
 }
