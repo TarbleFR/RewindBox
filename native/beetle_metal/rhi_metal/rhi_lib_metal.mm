@@ -409,7 +409,8 @@ struct MetalVramSurface {
     BlockMask dirtyBlocks{};        // Exact 16x16 blocks where this surface is newer than 1x VRAM
     std::vector<uint64_t> exactDirtyBits; // Pixel-exact dirty bitmap (stride=(vramW+63)>>6, rows=vramH)
     uint32_t exactDirtyStride = 0;
-    uint64_t lastWriteGen = 0;      // Monotonic recency counter for multi-surface resolve ordering
+    uint64_t lastWriteGen = 0;      // Monotonic recency counter for VRAM coherence / duplicate detection
+    uint64_t lastDrawGen = 0;       // Monotonic recency counter for real draws / copy dst (never bumped by coherence fills)
     uint64_t texGen = 0;            // Monotonic counter bumped whenever colorTex is reallocated
     uint64_t lastUsedFrame = 0;
     uint64_t lastDepthSplitFrame = 0;
@@ -1596,6 +1597,35 @@ static void ClearOtherSurfacesDirtyRect(int skipIdx, bool onlyOlderThan, uint64_
     }
 }
 
+static void TransferSurfaceDirtySubRect(MetalVramSurface& src, MetalVramSurface& dst,
+                                        uint32_t ix0, uint32_t iy0, uint32_t ix1, uint32_t iy1) {
+    if (ix1 <= ix0 || iy1 <= iy0 || src.dirtyBlocks.nonZeroRows == 0u) return;
+    if (src.exactDirtyStride == 0u || src.exactDirtyBits.empty() ||
+        dst.exactDirtyStride == 0u || dst.exactDirtyBits.empty()) {
+        return;
+    }
+    const BlockMask subMask = MakeBlockMask(ix0, iy0, ix1 - ix0, iy1 - iy0);
+    if (!BlockMaskOverlaps(src.dirtyBlocks, subMask)) return;
+    for (uint32_t y = iy0; y < iy1; ++y) {
+        const uint32_t by = y >> 4;
+        if (!(src.dirtyBlocks.nonZeroRows & (1u << by))) continue;
+        const uint64_t* srcRow = src.exactDirtyBits.data() + size_t(y - src.vramY) * src.exactDirtyStride;
+        uint64_t* dstRow = dst.exactDirtyBits.data() + size_t(y - dst.vramY) * dst.exactDirtyStride;
+        for (uint32_t x = ix0; x < ix1; ++x) {
+            const uint32_t slx = x - src.vramX;
+            if ((srcRow[slx >> 6] >> (slx & 63u)) & 1ull) {
+                const uint32_t dlx = x - dst.vramX;
+                dstRow[dlx >> 6] |= (1ull << (dlx & 63u));
+                const uint32_t bx = x >> 4;
+                dst.dirtyBlocks.row[by] |= (1ull << bx);
+                dst.dirtyBlocks.nonZeroRows |= (1u << by);
+            }
+        }
+    }
+    ClearSurfaceExactDirtySubRect(src, ix0, iy0, ix1 - ix0, iy1 - iy0);
+    PruneEmptyDirtyBlocksInSubRect(src, ix0, iy0, ix1 - ix0, iy1 - iy0);
+}
+
 struct ScopedRhiCmdTimer {
     static inline thread_local int depth = 0;
     uint64_t t0 = 0;
@@ -2361,7 +2391,157 @@ static int AcquireSurfaceForRect(uint32_t x0, uint32_t y0, uint32_t w, uint32_t 
         return i;
     }
 
-    // 3. Pick a free slot, or safely evict the least-recently-used non-displayed, non-pending slot
+    // 3. Allocate a new surface; when creating a display-sized surface that heavily overlaps
+    //    (>= 75%) one or more existing surfaces (e.g. FFIV 256x240 Load Menu <-> 256x224 Red Wings
+    //    at y=240 vs y=224, or multiple sub-surfaces inside one framebuffer), absorb their hi-res
+    //    pixels & dirty provenance in chronological order and evict them immediately so overlapping
+    //    full-frame surfaces never coexist, split background/UI draws, or leak +30-60 MiB RAM.
+    uint32_t nw = w, nh = h;
+    SnapSurfaceRectNonColliding(x0, y0, nw, nh);
+
+    const bool isDisplaySized = (nw <= dispW + 64u && nh <= dispH + 64u);
+    struct AbsorbItem { int idx; uint64_t writeGen; };
+    AbsorbItem absorbed[kMaxSurfaces];
+    int nAbsorb = 0;
+    bool mergedHighPrec = false;
+    if (isDisplaySized) {
+        for (int i = 0; i < (int)kMaxSurfaces; ++i) {
+            const auto& other = gMtl.surfaces[i];
+            if (!other.active) continue;
+            const uint32_t ix0 = std::max(x0, other.vramX);
+            const uint32_t iy0 = std::max(y0, other.vramY);
+            const uint32_t ix1 = std::min(x0 + nw, other.vramX + other.vramW);
+            const uint32_t iy1 = std::min(y0 + nh, other.vramY + other.vramH);
+            if (ix1 <= ix0 || iy1 <= iy0) continue;
+            const uint64_t overlapArea = uint64_t(ix1 - ix0) * uint64_t(iy1 - iy0);
+            const uint64_t otherArea = uint64_t(other.vramW) * uint64_t(other.vramH);
+            if (otherArea > 0ull && overlapArea * 4ull >= otherArea * 3ull) {
+                absorbed[nAbsorb++] = { i, other.lastWriteGen };
+                if (other.needsHighPrecision) mergedHighPrec = true;
+            }
+        }
+    }
+
+    if (nAbsorb > 0) {
+        std::sort(absorbed, absorbed + nAbsorb, [](const AbsorbItem& a, const AbsorbItem& b) {
+            return a.writeGen < b.writeGen;
+        });
+        if (!gMtl.batches.empty() && gMtl.initialized) {
+            for (int k = 0; k < nAbsorb; ++k) {
+                if (SurfaceReferencedByPendingBatches(absorbed[k].idx)) {
+                    EncodeBatchesToCommandBuffer(false);
+                    break;
+                }
+            }
+        }
+
+        uint32_t tw = 0, th = 0;
+        CalcScaledSize(nw, nh, tw, th);
+        const MTLPixelFormat fmt = ActiveSurfaceFormat(mergedHighPrec);
+        id<MTLTexture> newTex = BorrowOrAllocSurfaceTex(tw, th, fmt);
+        if (newTex) {
+            MetalVramSurface newSurf{};
+            newSurf.active = true;
+            newSurf.vramX = x0;
+            newSurf.vramY = y0;
+            newSurf.vramW = nw;
+            newSurf.vramH = nh;
+            newSurf.texW = tw;
+            newSurf.texH = th;
+            newSurf.format = fmt;
+            newSurf.needsHighPrecision = mergedHighPrec;
+            newSurf.colorTex = newTex;
+            newSurf.texGen = ++gMtl.surfaceTexGen;
+            newSurf.pendingClear = true;
+            newSurf.clearColor = MTLClearColorMake(0, 0, 0, 0);
+            newSurf.maskKnownZero = true;
+            newSurf.pendingDepthClear = true;
+            newSurf.lastWriteGen = ++gMtl.vramWriteGen;
+            newSurf.lastUsedFrame = gMtl.frameCounter;
+            InitSurfaceExactDirtyBits(newSurf);
+
+            bool dstCleared = false;
+            const double nsx = double(newSurf.texW) / double(newSurf.vramW);
+            const double nsy = double(newSurf.texH) / double(newSurf.vramH);
+            for (int k = 0; k < nAbsorb; ++k) {
+                MetalVramSurface& other = gMtl.surfaces[absorbed[k].idx];
+                const uint32_t ix0 = std::max(newSurf.vramX, other.vramX);
+                const uint32_t iy0 = std::max(newSurf.vramY, other.vramY);
+                const uint32_t ix1 = std::min(newSurf.vramX + newSurf.vramW, other.vramX + other.vramW);
+                const uint32_t iy1 = std::min(newSurf.vramY + newSurf.vramH, other.vramY + other.vramH);
+                if (ix1 <= ix0 || iy1 <= iy0) continue;
+                const bool coversAllNew =
+                    (ix0 == newSurf.vramX && iy0 == newSurf.vramY &&
+                     ix1 == (newSurf.vramX + newSurf.vramW) && iy1 == (newSurf.vramY + newSurf.vramH));
+                if (other.colorTex && !other.pendingClear && gMtl.initialized) {
+                    const double osx = double(other.texW) / double(other.vramW);
+                    const double osy = double(other.texH) / double(other.vramH);
+                    if (std::fabs(osx - nsx) < 0.01 && std::fabs(osy - nsy) < 0.01 &&
+                        other.format == newSurf.format) {
+                        const uint32_t srcOx = std::min(other.texW, uint32_t(std::round(double(ix0 - other.vramX) * osx)));
+                        const uint32_t srcOy = std::min(other.texH, uint32_t(std::round(double(iy0 - other.vramY) * osy)));
+                        const uint32_t dstOx = std::min(newSurf.texW, uint32_t(std::round(double(ix0 - newSurf.vramX) * nsx)));
+                        const uint32_t dstOy = std::min(newSurf.texH, uint32_t(std::round(double(iy0 - newSurf.vramY) * nsy)));
+                        const uint32_t wantW = uint32_t(std::round(double(ix1 - ix0) * nsx));
+                        const uint32_t wantH = uint32_t(std::round(double(iy1 - iy0) * nsy));
+                        const uint32_t cw = std::min(wantW, std::min(other.texW - srcOx, newSurf.texW - dstOx));
+                        const uint32_t ch = std::min(wantH, std::min(other.texH - srcOy, newSurf.texH - dstOy));
+                        if (cw > 0u && ch > 0u) {
+                            BeetleMetal::ScopedGpuPass gp(&gMtl.rt, BeetleMetal::GpuPassStage::Vram);
+                            if (!dstCleared && !coversAllNew) {
+                                gMtl.rt.EncodeClearTexture(newSurf.colorTex, MTLClearColorMake(0, 0, 0, 0), false);
+                            }
+                            BeetleMetal::TexToTexCopyItem ci{};
+                            ci.srcX = srcOx; ci.srcY = srcOy;
+                            ci.dstX = dstOx; ci.dstY = dstOy;
+                            ci.w = cw;       ci.h = ch;
+                            gMtl.rt.EncodeCopyTextureToTexture(other.colorTex, newSurf.colorTex, &ci, 1u);
+                            dstCleared = true;
+                            newSurf.pendingClear = false;
+                        }
+                    } else {
+                        const float srcUv[4] = {
+                            float(ix0 - other.vramX) / float(other.vramW),
+                            float(iy0 - other.vramY) / float(other.vramH),
+                            float(ix1 - ix0) / float(other.vramW),
+                            float(iy1 - iy0) / float(other.vramH),
+                        };
+                        const float dstVp[4] = {
+                            float(ix0 - newSurf.vramX) / float(newSurf.vramW),
+                            float(iy0 - newSurf.vramY) / float(newSurf.vramH),
+                            float(ix1 - ix0) / float(newSurf.vramW),
+                            float(iy1 - iy0) / float(newSurf.vramH),
+                        };
+                        BeetleMetal::ScopedGpuPass gp(&gMtl.rt, BeetleMetal::GpuPassStage::Vram);
+                        EncodeCrossFormatBlit(other.colorTex, srcUv, newSurf.colorTex, dstVp, !dstCleared);
+                        dstCleared = true;
+                        newSurf.pendingClear = false;
+                    }
+                    newSurf.maskKnownZero = newSurf.maskKnownZero && other.maskKnownZero;
+                    newSurf.lastDrawGen = std::max(newSurf.lastDrawGen, other.lastDrawGen);
+                    TransferSurfaceDirtySubRect(other, newSurf, ix0, iy0, ix1, iy1);
+                } else if (!dstCleared && other.pendingClear && coversAllNew) {
+                    newSurf.clearColor = other.clearColor;
+                }
+            }
+
+            // Evict absorbed surfaces in ascending lastWriteGen order (preserves any <25% outside
+            // dirty strip back to vram16Tex and immediately frees their 30+ MiB textures).
+            for (int k = 0; k < nAbsorb; ++k) {
+                EvictSurfaceSafe(absorbed[k].idx, true);
+            }
+            const int pick = absorbed[0].idx;
+            gMtl.surfaces[pick] = std::move(newSurf);
+            EnsureDepthTexture(gMtl.surfaces[pick], false);
+            return pick;
+        }
+        // Allocation fallback under memory pressure: evict absorbed surfaces first to reclaim RAM
+        for (int k = 0; k < nAbsorb; ++k) {
+            EvictSurfaceSafe(absorbed[k].idx, true);
+        }
+    }
+
+    // Pick a free slot, or safely evict the least-recently-used non-displayed, non-pending slot
     int pick = -1;
     uint64_t oldest = UINT64_MAX;
     for (int i = 0; i < (int)kMaxSurfaces; ++i) {
@@ -2387,8 +2567,6 @@ static int AcquireSurfaceForRect(uint32_t x0, uint32_t y0, uint32_t w, uint32_t 
         EvictSurfaceSafe(pick, false);
     }
 
-    uint32_t nw = w, nh = h;
-    SnapSurfaceRectNonColliding(x0, y0, nw, nh);
     auto& s = gMtl.surfaces[pick];
     s.active = true;
     s.vramX = x0;
@@ -2404,15 +2582,25 @@ static int AcquireSurfaceForRect(uint32_t x0, uint32_t y0, uint32_t w, uint32_t 
 
 static int FindSurfaceContainingRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
     int best = -1;
-    uint64_t bestGen = 0;
+    uint64_t bestDrawGen = 0;
+    uint64_t bestArea = UINT64_MAX;
+    uint64_t bestWriteGen = 0;
     for (int i = 0; i < (int)kMaxSurfaces; ++i) {
         const auto& s = gMtl.surfaces[i];
         if (!s.active || !s.colorTex) continue;
         if (s.vramX <= x && s.vramY <= y &&
             (s.vramX + s.vramW) >= (x + w) && (s.vramY + s.vramH) >= (y + h)) {
-            if (best < 0 || s.lastWriteGen >= bestGen) {
+            const uint64_t area = uint64_t(s.vramW) * uint64_t(s.vramH);
+            const bool better =
+                (best < 0) ||
+                (s.lastDrawGen > bestDrawGen) ||
+                (s.lastDrawGen == bestDrawGen && area < bestArea) ||
+                (s.lastDrawGen == bestDrawGen && area == bestArea && s.lastWriteGen >= bestWriteGen);
+            if (better) {
                 best = i;
-                bestGen = s.lastWriteGen;
+                bestDrawGen = s.lastDrawGen;
+                bestArea = area;
+                bestWriteGen = s.lastWriteGen;
             }
         }
     }
@@ -2422,7 +2610,8 @@ static int FindSurfaceContainingRect(uint32_t x, uint32_t y, uint32_t w, uint32_
 static int FindSurfaceOverlappingRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
     int best = -1;
     uint64_t bestArea = 0;
-    uint64_t bestGen = 0;
+    uint64_t bestDrawGen = 0;
+    uint64_t bestWriteGen = 0;
     for (int i = 0; i < (int)kMaxSurfaces; ++i) {
         const auto& s = gMtl.surfaces[i];
         if (!s.active || !s.colorTex) continue;
@@ -2432,10 +2621,16 @@ static int FindSurfaceOverlappingRect(uint32_t x, uint32_t y, uint32_t w, uint32
         const uint32_t iy1 = std::min(y + h, s.vramY + s.vramH);
         if (ix1 > ix0 && iy1 > iy0) {
             const uint64_t area = uint64_t(ix1 - ix0) * uint64_t(iy1 - iy0);
-            if (best < 0 || area > bestArea || (area == bestArea && s.lastWriteGen >= bestGen)) {
+            const bool better =
+                (best < 0) ||
+                (area > bestArea) ||
+                (area == bestArea && s.lastDrawGen > bestDrawGen) ||
+                (area == bestArea && s.lastDrawGen == bestDrawGen && s.lastWriteGen >= bestWriteGen);
+            if (better) {
                 best = i;
                 bestArea = area;
-                bestGen = s.lastWriteGen;
+                bestDrawGen = s.lastDrawGen;
+                bestWriteGen = s.lastWriteGen;
             }
         }
     }
@@ -3458,7 +3653,8 @@ static void AppendPrimitive(
     bool isSprite,
     bool isVramUpload = false,
     int forcedSurfIdx = -1,
-    bool skipDirtyMark = false)
+    bool skipDirtyMark = false,
+    bool coherenceOnly = false)
 {
     if (!gMtl.open) return;
     if (gMtl.clipX1 < gMtl.clipX0 || gMtl.clipY1 < gMtl.clipY0) return;
@@ -3490,7 +3686,9 @@ static void AppendPrimitive(
     if (forcedSurfIdx >= 0 && forcedSurfIdx < (int)kMaxSurfaces &&
         gMtl.surfaces[forcedSurfIdx].active && gMtl.surfaces[forcedSurfIdx].colorTex) {
         surfIdx = forcedSurfIdx;
-        gMtl.surfaces[surfIdx].lastUsedFrame = gMtl.frameCounter;
+        if (!coherenceOnly) {
+            gMtl.surfaces[surfIdx].lastUsedFrame = gMtl.frameCounter;
+        }
     } else {
         surfIdx = gMtl.lastClipSurfIdx;
         if (surfIdx < 0 || surfIdx >= (int)kMaxSurfaces ||
@@ -3800,7 +3998,15 @@ static void AppendPrimitive(
 
     // Mark exact scissored written pixels & 16x16 blocks dirty in FBAtlas provenance
     if (skipDirtyMark) {
-        surf.lastWriteGen = ++gMtl.vramWriteGen;
+        // Coherence partial clear (GP0 02h): never keep dormant surfaces alive or steal
+        // lastWriteGen/lastDrawGen ownership; still refresh lastWriteGen on the active displayed
+        // surface so direct-present duplicate detection observes in-place clears.
+        if (!coherenceOnly || surfIdx == gMtl.lastDispSurfIdx) {
+            surf.lastWriteGen = ++gMtl.vramWriteGen;
+        }
+        if (!coherenceOnly) {
+            surf.lastDrawGen = surf.lastWriteGen;
+        }
     } else if (!isVramUpload || effMaskTest) {
         const float epsX = (pMaxX > pMinX + 1e-3f) ? 1e-4f : 0.0f;
         const float epsY = (pMaxY > pMinY + 1e-3f) ? 1e-4f : 0.0f;
@@ -3816,6 +4022,9 @@ static void AppendPrimitive(
             MarkSurfaceDirtyRect(surf, uint32_t(sx0), uint32_t(sy0),
                                  uint32_t(sx1 - sx0), uint32_t(sy1 - sy0));
             surf.lastWriteGen = ++gMtl.vramWriteGen;
+            if (!coherenceOnly) {
+                surf.lastDrawGen = surf.lastWriteGen;
+            }
             // An opaque non-discard axis-aligned quad strictly overwrites any older overlapping
             // surface inside its scissored interior (e.g. full-VRAM black clear quad before FMV).
             if (!isVramUpload && primType == 0u && vcount == 6u &&
@@ -3841,6 +4050,13 @@ static void AppendPrimitive(
                     }
                 }
             }
+        }
+    } else if (isVramUpload) {
+        // Non-masked CPU->VRAM upload blitted onto the displayed surface: refresh lastWriteGen
+        // so direct-present duplicate detection observes 15-bpp CPU uploads without keeping
+        // dormant overlapping surfaces alive or stealing draw ownership.
+        if (!coherenceOnly || surfIdx == gMtl.lastDispSurfIdx) {
+            surf.lastWriteGen = ++gMtl.vramWriteGen;
         }
     }
 
@@ -3985,7 +4201,8 @@ static void BlitVram16RectToOverlappingSurfaces(uint16_t x, uint16_t y, uint16_t
                     AppendPrimitive(v, 6, 0, 0, 0, (uint16_t)(tw - 1u), (uint16_t)(th - 1u),
                                     (uint16_t)tx, (uint16_t)ty, 0, 0,
                                     1 /* raw */, 0 /* 15bpp */, false, -1 /* opaque */,
-                                    maskTest, setMask, true, true /* isVramUpload */);
+                                    maskTest, setMask, true, true /* isVramUpload */,
+                                    i /* forcedSurfIdx */, false /* skipDirtyMark */, true /* coherenceOnly */);
                 }
             }
         }
@@ -5232,6 +5449,9 @@ void rhi_metal_fill_rect(uint32_t color, uint16_t x, uint16_t y, uint16_t w, uin
                 s.maskKnownZero = true; // GP0(02h) clears bit 15 to 0
                 s.drawOrderCounter = 0;
                 s.lastWriteGen = ++gMtl.vramWriteGen;
+                if (i == gMtl.lastDispSurfIdx) {
+                    s.lastDrawGen = s.lastWriteGen;
+                }
                 ClearSurfaceAllDirty(s);
                 continue;
             }
@@ -5263,7 +5483,7 @@ void rhi_metal_fill_rect(uint32_t color, uint16_t x, uint16_t y, uint16_t w, uin
             v[3] = q1; v[4] = q2; v[5] = q3;
             AppendPrimitive(v, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                             0, 0, false, -1, false, false, true, false,
-                            i /* forcedSurfIdx */, true /* skipDirtyMark */);
+                            i /* forcedSurfIdx */, true /* skipDirtyMark */, true /* coherenceOnly */);
         }
     }
 
@@ -5366,6 +5586,7 @@ void rhi_metal_copy_rect(uint16_t src_x, uint16_t src_y, uint16_t dst_x, uint16_
                 ds.maskKnownZero = ds.maskKnownZero && ss.maskKnownZero;
                 ds.lastUsedFrame = gMtl.frameCounter;
                 ds.lastWriteGen = ++gMtl.vramWriteGen;
+                ds.lastDrawGen = ds.lastWriteGen;
                 MarkSurfaceDirtyRect(ds, dst_x, dst_y, w, h);
                 // Clear dirty bits on any OTHER surface strictly overwritten by dst
                 const BlockMask dstContained = MakeContainedBlockMask(dst_x, dst_y, w, h);
@@ -5541,6 +5762,40 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
     }
     int dispSurfIdx = gMtl.disp24bpp ? -1 : FindSurfaceContainingRect(gMtl.dispVramX, gMtl.dispVramY, win.fbW, win.fbH);
     bool dispFullyInsideSurf = (dispSurfIdx >= 0);
+    if (!gMtl.disp24bpp && dispSurfIdx >= 0) {
+        // Defensive guard: never let an empty/unwritten containing surface mask a newer
+        // overlapping surface (>= 75% of display area) with live drawn pixels inside display rect.
+        const auto& ds = gMtl.surfaces[dispSurfIdx];
+        if (!SurfaceExactDirtyOverlapsRect(ds, gMtl.dispVramX, gMtl.dispVramY, win.fbW, win.fbH)) {
+            const uint64_t dispArea = uint64_t(win.fbW) * uint64_t(win.fbH);
+            int betterIdx = -1;
+            uint64_t bestDrawGen = ds.lastDrawGen;
+            for (int i = 0; i < (int)kMaxSurfaces; ++i) {
+                if (i == dispSurfIdx) continue;
+                const auto& os = gMtl.surfaces[i];
+                if (!os.active || !os.colorTex || os.lastDrawGen <= bestDrawGen) continue;
+                const uint32_t ix0 = std::max(gMtl.dispVramX, os.vramX);
+                const uint32_t iy0 = std::max(gMtl.dispVramY, os.vramY);
+                const uint32_t ix1 = std::min(gMtl.dispVramX + win.fbW, os.vramX + os.vramW);
+                const uint32_t iy1 = std::min(gMtl.dispVramY + win.fbH, os.vramY + os.vramH);
+                if (ix1 <= ix0 || iy1 <= iy0) continue;
+                const uint64_t overlapArea = uint64_t(ix1 - ix0) * uint64_t(iy1 - iy0);
+                if (overlapArea * 4ull >= dispArea * 3ull &&
+                    SurfaceExactDirtyOverlapsRect(os, gMtl.dispVramX, gMtl.dispVramY, win.fbW, win.fbH)) {
+                    betterIdx = i;
+                    bestDrawGen = os.lastDrawGen;
+                }
+            }
+            if (betterIdx >= 0) {
+                dispSurfIdx = betterIdx;
+                const auto& bs = gMtl.surfaces[dispSurfIdx];
+                dispFullyInsideSurf =
+                    (bs.vramX <= gMtl.dispVramX && bs.vramY <= gMtl.dispVramY &&
+                     (bs.vramX + bs.vramW) >= (gMtl.dispVramX + win.fbW) &&
+                     (bs.vramY + bs.vramH) >= (gMtl.dispVramY + win.fbH));
+            }
+        }
+    }
     if (!gMtl.disp24bpp && dispSurfIdx < 0) {
         dispSurfIdx = FindSurfaceOverlappingRect(gMtl.dispVramX, gMtl.dispVramY, win.fbW, win.fbH);
     }
