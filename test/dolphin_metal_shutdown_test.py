@@ -451,6 +451,8 @@ class DolphinMetalShutdownTests(unittest.TestCase):
             'FlushPendingReinterpret',
             'ExecuteReinterpretPixelData',
             'm_pending_reinterpret',
+            'RaFrameFastPeekContext',
+            's_ra_fast_peek',
         ):
             self.assertIn(token, patch_src)
         netplay = (ROOT / 'packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc').read_text(

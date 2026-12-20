@@ -12883,26 +12883,131 @@ def patch_achievement_diagnostics(root: Path) -> None:
             calc_hash_new,
             'guard AchievementManager::CalculateHash null volume, filereader lock, and cleanup',
         )
-    # Single-core CPU fast-path for AchievementManager::MemoryPeeker:
-    # rcheevos evaluates hundreds of memory reads every frame (e.g. 252 achievements on RMCP01).
-    # When on the CPU thread with dcache emulation disabled (standard JIT), read contiguous MEM1/MEM2
-    # ranges directly via memcpy instead of acquiring CPUThreadGuard + byte-by-byte HostTryRead<u8>.
-    ppc_inc = '#include "Core/PowerPC/PowerPC.h"\n'
+    # Single-core CPU fast-path for AchievementManager::DoFrame + MemoryPeeker:
+    # rcheevos evaluates thousands of memory reads every frame (e.g. 252 achievements on RMCP01).
+    # Hoist MEM1/MEM2 base pointers & bounds once per DoFrame() in a thread_local context, inline
+    # 1/2/4-byte loads, and fast-reject physical addresses outside MEM1/MEM2/FakeVMEM/L1Cache
+    # without acquiring CPUThreadGuard or looping byte-by-byte through MMU::HostTryRead<u8>.
+    ppc_inc = '#include <cstring>\n#include "Core/PowerPC/PowerPC.h"\n'
     cur_text = path.read_text(encoding='utf-8')
     if ppc_inc not in cur_text:
         replace_once(
             path,
             '#include "Core/PowerPC/MMU.h"\n',
             '#include "Core/PowerPC/MMU.h"\n' + ppc_inc,
-            'include PowerPC.h for MemoryPeeker dcache check',
+            'include cstring and PowerPC.h for MemoryPeeker hoisted fast-path',
+        )
+    fast_ctx_decl = (
+        'namespace\n'
+        '{\n'
+        'struct RaFrameFastPeekContext\n'
+        '{\n'
+        '  const u8* ram = nullptr;\n'
+        '  u32 ram_size = 0;\n'
+        '  const u8* exram = nullptr;\n'
+        '  u32 exram_size = 0;\n'
+        '  bool active = false;\n'
+        '  bool has_fake_vmem = false;\n'
+        '  bool has_l1_cache = false;\n'
+        '};\n'
+        'thread_local RaFrameFastPeekContext s_ra_fast_peek;\n'
+        '}  // namespace\n\n'
+        'void AchievementManager::DoFrame()\n'
+        '{\n'
+        '  if (!(IsGameLoaded() || m_dll_found) || !Core::IsCPUThread())\n'
+        '    return;\n'
+        '  {\n'
+        '    std::lock_guard lg{m_lock};\n'
+        '    auto& system = Core::System::GetInstance();\n'
+        '    const bool enable_fast_peek = !system.GetPPCState().m_enable_dcache;\n'
+        '    const RaFrameFastPeekContext prev_ctx = s_ra_fast_peek;\n'
+        '    if (enable_fast_peek)\n'
+        '    {\n'
+        '      auto& mem = system.GetMemory();\n'
+        '      s_ra_fast_peek.ram = mem.GetRAM();\n'
+        '      s_ra_fast_peek.ram_size = s_ra_fast_peek.ram ? mem.GetRamSizeReal() : 0u;\n'
+        '      s_ra_fast_peek.exram = mem.GetEXRAM();\n'
+        '      s_ra_fast_peek.exram_size = s_ra_fast_peek.exram ? mem.GetExRamSizeReal() : 0u;\n'
+        '      s_ra_fast_peek.has_fake_vmem = mem.GetFakeVMEM() != nullptr;\n'
+        '      s_ra_fast_peek.has_l1_cache = mem.GetL1Cache() != nullptr;\n'
+        '      s_ra_fast_peek.active = true;\n'
+        '    }\n'
+        '    Common::ScopeGuard restore_fast_peek([&] { s_ra_fast_peek = prev_ctx; });\n'
+        '    rc_client_do_frame(m_client);\n'
+        '  }'
+    )
+    if fast_ctx_decl not in path.read_text(encoding='utf-8'):
+        replace_once(
+            path,
+            'void AchievementManager::DoFrame()\n'
+            '{\n'
+            '  if (!(IsGameLoaded() || m_dll_found) || !Core::IsCPUThread())\n'
+            '    return;\n'
+            '  {\n'
+            '    std::lock_guard lg{m_lock};\n'
+            '    rc_client_do_frame(m_client);\n'
+            '  }',
+            fast_ctx_decl,
+            'hoist MEM1/MEM2 pointers and bounds once per AchievementManager::DoFrame',
         )
     peeker_new = (
         'u32 AchievementManager::MemoryPeeker(u32 address, u8* buffer, u32 num_bytes, rc_client_t* client)\n'
         '{\n'
-        '  if (buffer == nullptr)\n'
+        '  if (buffer == nullptr || num_bytes == 0u) [[unlikely]]\n'
         '    return 0u;\n'
+        '  const auto& ctx = s_ra_fast_peek;\n'
+        '  if (ctx.active) [[likely]]\n'
+        '  {\n'
+        '    const u32 seg = address >> 28;\n'
+        '    const u32 off = address & 0x0FFFFFFFu;\n'
+        '    if (seg == 0u) [[likely]]\n'
+        '    {\n'
+        '      if (off < ctx.ram_size) [[likely]]\n'
+        '      {\n'
+        '        const u32 avail = ctx.ram_size - off;\n'
+        '        const u32 to_copy = num_bytes <= avail ? num_bytes : avail;\n'
+        '        const u8* src = ctx.ram + off;\n'
+        '        if (to_copy == 4u)\n'
+        '          std::memcpy(buffer, src, 4u);\n'
+        '        else if (to_copy == 1u)\n'
+        '          buffer[0] = src[0];\n'
+        '        else if (to_copy == 2u)\n'
+        '          std::memcpy(buffer, src, 2u);\n'
+        '        else\n'
+        '          std::memcpy(buffer, src, to_copy);\n'
+        '        return to_copy;\n'
+        '      }\n'
+        '      return 0u;\n'
+        '    }\n'
+        '    if (seg == 1u)\n'
+        '    {\n'
+        '      if (off < ctx.exram_size) [[likely]]\n'
+        '      {\n'
+        '        const u32 avail = ctx.exram_size - off;\n'
+        '        const u32 to_copy = num_bytes <= avail ? num_bytes : avail;\n'
+        '        const u8* src = ctx.exram + off;\n'
+        '        if (to_copy == 4u)\n'
+        '          std::memcpy(buffer, src, 4u);\n'
+        '        else if (to_copy == 1u)\n'
+        '          buffer[0] = src[0];\n'
+        '        else if (to_copy == 2u)\n'
+        '          std::memcpy(buffer, src, 2u);\n'
+        '        else\n'
+        '          std::memcpy(buffer, src, to_copy);\n'
+        '        return to_copy;\n'
+        '      }\n'
+        '      return 0u;\n'
+        '    }\n'
+        '    // Outside MEM1/MEM2: MMU::HostTryRead(Physical) only ever maps FakeVMEM (0x7E000000..0x7FFFFFFF)\n'
+        '    // and L1Cache (0xE0000000..). Fast-reject all other physical addresses without CPUThreadGuard.\n'
+        '    if ((!ctx.has_fake_vmem || (address & 0xFE000000u) != 0x7E000000u) &&\n'
+        '        (!ctx.has_l1_cache || seg != 0xEu)) [[likely]]\n'
+        '    {\n'
+        '      return 0u;\n'
+        '    }\n'
+        '  }\n'
         '  auto& system = Core::System::GetInstance();\n'
-        '  if (num_bytes > 0 && Core::IsCPUThread() && !system.GetPPCState().m_enable_dcache)\n'
+        '  if (Core::IsCPUThread() && !system.GetPPCState().m_enable_dcache)\n'
         '  {\n'
         '    auto& mem = system.GetMemory();\n'
         '    const u32 seg = address >> 28;\n'
@@ -12932,7 +13037,7 @@ def patch_achievement_diagnostics(root: Path) -> None:
             '  auto& system = Core::System::GetInstance();\n'
             '  Core::CPUThreadGuard thread_guard(system);',
             peeker_new,
-            'add direct MEM1/MEM2 memcpy fast-path to AchievementManager::MemoryPeeker',
+            'add hoisted MEM1/MEM2 fast-path and non-RAM fast-reject to AchievementManager::MemoryPeeker',
         )
 
 
