@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
   "release": "beetle-psx-10e4b0c6-lot30",
-  "run": 50643279008,
-  "job": 156268095402,
+  "run": 50654463675,
+  "job": 156303113226,
   "attempt": 1,
   "workflow": ".github/workflows/beetle-metal-core.yml",
-  "artifact": 17372628425,
-  "name": "BeetleMetalCore-85781444023a422d6f6b0c55baa7ca911b785a0f",
-  "bytes": 1731768,
-  "sha256": "01beefa2e797cf1d8e8ca8f6bef898f88ef809e9cd07685cef1094cfe8bb2432",
-  "expiresAt": "2027-01-03T15:30:47Z",
+  "artifact": 17377682280,
+  "name": "BeetleMetalCore-b176b3d700b7af74fb379c0f6fe3fb5ab1f1f78a",
+  "bytes": 1736966,
+  "sha256": "1372c9c74f998bd4661ad580055f8aa2c783c6be54d31af4a779ebd303f03d19",
+  "expiresAt": "2027-01-03T17:10:24Z",
   "image": "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "303f6c7508a66abc5f3f957f446aa67ef393568417d11df06706288b6c9b5682",
-      "bytes": 9223808
+      "sha256": "69af9a280231b30803376f2c1aef32b5c6c6165b9d3b73855aec038582faa491",
+      "bytes": 9241064
     }
   },
   "metallib": {
     "sha256": "5ff452764a20967461e2f5bef5ace02414bd2c6700b2b46c239a0700950ce8f6",
     "bytes": 270668
   },
-  "packagedFingerprint": "d77f05c41bd097124187a55c6059dd8de965b271a00de9f79e484e3a54e3b27b",
+  "packagedFingerprint": "b13e329c8924790f100ab47d42977c02b1dec6f1eacf5e78493894b9ae659fce",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
-    "run": 50640170775,
-    "artifact": 17372325415,
-    "packagedFingerprint": "e7b8185d6d58d6c77fbb8026927a6b163da945420b0878ce467c722a6fb2d626",
-    "reason": "Segment 33 FI fixes: split CB2/CB3 relative pacing (presentAfterMinimumDuration), duplicate-based 60Hz guard, EMA+hysteresis GPU budget, Metal 4 hazard barriers, direct 16x hi-res pre-resolve, unsharp parity & 120Hz ProMotion lock (83de19a14, 857814440)"
+    "run": 50643279008,
+    "artifact": 17372628425,
+    "packagedFingerprint": "d77f05c41bd097124187a55c6059dd8de965b271a00de9f79e484e3a54e3b27b",
+    "reason": "Segment 34 fixes: FF IV overlapping-surface absorption & coherence ownership (7ca4b2567), plus 120 Hz FI unpoisoned cycle GPU budget, nextDrawable starvation guard, 25/30 FPS pacing & stable fi_status (b176b3d70)"
   }
 }
