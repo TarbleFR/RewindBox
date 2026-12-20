@@ -164,26 +164,26 @@ void RayTracer::ReleaseResources() {
     }
     scheduler.Finish();
     @autoreleasepool {
-        auto drop_alloc = [&](id& obj) {
+        auto drop_alloc = [&](auto& obj) {
             if (obj) {
                 instance.UnregisterAllocation(obj);
                 obj = nil;
             }
         };
         for (auto& s : slots) {
-            drop_alloc(reinterpret_cast<id&>(s.vtx_pool));
-            drop_alloc(reinterpret_cast<id&>(s.idx_buf));
-            drop_alloc(reinterpret_cast<id&>(s.batch_buf));
-            drop_alloc(reinterpret_cast<id&>(s.tri_buf));
-            drop_alloc(reinterpret_cast<id&>(s.blas));
-            drop_alloc(reinterpret_cast<id&>(s.scratch_buf));
+            drop_alloc(s.vtx_pool);
+            drop_alloc(s.idx_buf);
+            drop_alloc(s.batch_buf);
+            drop_alloc(s.tri_buf);
+            drop_alloc(s.blas);
+            drop_alloc(s.scratch_buf);
             s.gpu_tick = 0;
         }
-        drop_alloc(reinterpret_cast<id&>(gbuf_pos));
-        drop_alloc(reinterpret_cast<id&>(gbuf_norm));
-        drop_alloc(reinterpret_cast<id&>(rt_raw_tex));
-        drop_alloc(reinterpret_cast<id&>(rt_tmp_tex));
-        drop_alloc(reinterpret_cast<id&>(rt_refl_tex));
+        drop_alloc(gbuf_pos);
+        drop_alloc(gbuf_norm);
+        drop_alloc(rt_raw_tex);
+        drop_alloc(rt_tmp_tex);
+        drop_alloc(rt_refl_tex);
         pending_color_tex = nil;
         cs_arg_table4 = nil;
         pso_assemble = nil;
@@ -337,7 +337,7 @@ bool RayTracer::EnsureSharedTextures(u32 width, u32 height, bool need_refl) {
     if (size_changed) {
         scheduler.Finish();
         @autoreleasepool {
-            auto drop = [&](id<MTLTexture>& t) {
+            auto drop = [&](__strong id<MTLTexture>& t) {
                 if (t) {
                     instance.UnregisterAllocation(t);
                     t = nil;
@@ -469,7 +469,7 @@ RtPassAttachments RayTracer::BeginTopScreenPass(id<MTLTexture> color_tex, u32 wi
 
 MetalRtVertexCapture RayTracer::RecordDrawBatch(u32 vertex_count, u32 index_count, bool is_strip,
                                                 bool is_indexed, const u16* cpu_indices,
-                                                id<MTLBuffer>& out_vtx_pool) {
+                                                __strong id<MTLBuffer>& out_vtx_pool) {
     MetalRtVertexCapture cap{};
     out_vtx_pool = nil;
     if (!IsActive() || !pending_work) {
@@ -712,7 +712,7 @@ void RayTracer::ExecuteAndComposite(id<MTLTexture> target_color_tex) {
 
                     // 2. Build BLAS on GPU
                     [enc4 barrierAfterEncoderStages:MTLStageDispatch
-                                       beforeStages:MTLStageAccelerationStructure
+                                beforeEncoderStages:MTLStageAccelerationStructure
                                   visibilityOptions:MTL4VisibilityOptionDevice];
                     MTL4AccelerationStructureTriangleGeometryDescriptor* gdesc =
                         [[MTL4AccelerationStructureTriangleGeometryDescriptor alloc] init];
@@ -737,7 +737,7 @@ void RayTracer::ExecuteAndComposite(id<MTLTexture> target_color_tex) {
 
                     // 3. Half-res hardware ray trace
                     [enc4 barrierAfterEncoderStages:MTLStageAccelerationStructure
-                                       beforeStages:MTLStageDispatch
+                                beforeEncoderStages:MTLStageDispatch
                                   visibilityOptions:MTL4VisibilityOptionDevice];
                     [tbl setAddress:tr_addr atIndex:0];
                     [tbl setResource:s.blas.gpuResourceID atBufferIndex:1];
@@ -755,7 +755,7 @@ void RayTracer::ExecuteAndComposite(id<MTLTexture> target_color_tex) {
                     id<MTLTexture> final_rt_tex = rt_raw_tex;
                     if (eff_mode != 3u) {
                         [enc4 barrierAfterEncoderStages:MTLStageDispatch
-                                           beforeStages:MTLStageDispatch
+                                    beforeEncoderStages:MTLStageDispatch
                                       visibilityOptions:MTL4VisibilityOptionDevice];
                         [tbl setAddress:dn1_addr atIndex:0];
                         [tbl setTexture:rt_raw_tex.gpuResourceID atIndex:0];
@@ -767,7 +767,7 @@ void RayTracer::ExecuteAndComposite(id<MTLTexture> target_color_tex) {
                              threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
 
                         [enc4 barrierAfterEncoderStages:MTLStageDispatch
-                                           beforeStages:MTLStageDispatch
+                                    beforeEncoderStages:MTLStageDispatch
                                       visibilityOptions:MTL4VisibilityOptionDevice];
                         [tbl setAddress:dn2_addr atIndex:0];
                         [tbl setTexture:rt_tmp_tex.gpuResourceID atIndex:0];
@@ -779,7 +779,7 @@ void RayTracer::ExecuteAndComposite(id<MTLTexture> target_color_tex) {
 
                     // 5. Full-res gentle composite onto Top Screen
                     [enc4 barrierAfterEncoderStages:MTLStageDispatch
-                                       beforeStages:MTLStageDispatch
+                                beforeEncoderStages:MTLStageDispatch
                                   visibilityOptions:MTL4VisibilityOptionDevice];
                     [tbl setAddress:cp_addr atIndex:0];
                     [tbl setTexture:target_color_tex.gpuResourceID atIndex:0];

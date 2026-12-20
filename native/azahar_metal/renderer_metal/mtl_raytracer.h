@@ -82,7 +82,7 @@ public:
     /// `cpu_indices` is optional (only when `is_indexed == true`, copied from CPU staging u16).
     MetalRtVertexCapture RecordDrawBatch(u32 vertex_count, u32 index_count, bool is_strip,
                                          bool is_indexed, const u16* cpu_indices,
-                                         id<MTLBuffer>& out_vtx_pool);
+                                         __strong id<MTLBuffer>& out_vtx_pool);
 
     /// Updates dominant active lights (view-space) from PICA lighting registers & FS uniforms.
     void RecordLightInfo(const Pica::RegsInternal& regs, const void* fs_uniform_data_ptr);
