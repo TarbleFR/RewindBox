@@ -111,11 +111,27 @@ enum class StreamBufId : u32 {
     Count,
 };
 
+// Per-caller texture allocation categories surfaced compactly in `[rb-metal-diag]` to attribute
+// Metal 4 residency commits (`fl_res`) and RAM churn to the exact allocator site.
+enum class TexAllocSite : u32 {
+    Rotate = 0,
+    EnsureScaled,
+    BaseInit,
+    EnsureBase,
+    CopyView,
+    ScaleUp,
+    ShaderStorage,
+    Materialize,
+    Other,
+    Count,
+};
+
 // Runtime diagnostics counters exposed directly to LiveDebug & the iOS HUD
 // (strictly native GPU/CPU metrics, zero fabricated/interpolated FPS).
 struct LiveMetrics {
     static constexpr std::size_t kWaitReasonCount = static_cast<std::size_t>(WaitReason::Count);
     static constexpr std::size_t kStreamBufCount = static_cast<std::size_t>(StreamBufId::Count);
+    static constexpr std::size_t kTexAllocSiteCount = static_cast<std::size_t>(TexAllocSite::Count);
 
     std::atomic<u64> guest_frames{0};
     std::atomic<u64> presented_frames{0};
@@ -139,6 +155,33 @@ struct LiveMetrics {
     std::atomic<u64> flush_residency_commits{0};
     std::atomic<u64> residency_adds{0};
     std::atomic<u64> residency_removes{0};
+    std::array<std::atomic<u64>, kTexAllocSiteCount> tex_alloc_count{};
+    std::array<std::atomic<u64>, kTexAllocSiteCount> tex_alloc_bytes{};
+    std::atomic<u64> win_max_alloc_bytes{0};
+    std::atomic<u32> win_max_alloc_w{0};
+    std::atomic<u32> win_max_alloc_h{0};
+    std::atomic<u32> win_max_alloc_site{static_cast<u32>(TexAllocSite::Other)};
+
+    void RecordTexAlloc(TexAllocSite site, u64 bytes, u32 w, u32 h) noexcept {
+        const auto idx = static_cast<std::size_t>(site);
+        if (idx < kTexAllocSiteCount) {
+            tex_alloc_count[idx].fetch_add(1, std::memory_order_relaxed);
+            tex_alloc_bytes[idx].fetch_add(bytes, std::memory_order_relaxed);
+        }
+        if (bytes == 0) {
+            return;
+        }
+        u64 cur_max = win_max_alloc_bytes.load(std::memory_order_relaxed);
+        while (bytes > cur_max) {
+            if (win_max_alloc_bytes.compare_exchange_weak(cur_max, bytes,
+                                                          std::memory_order_relaxed)) {
+                win_max_alloc_w.store(w, std::memory_order_relaxed);
+                win_max_alloc_h.store(h, std::memory_order_relaxed);
+                win_max_alloc_site.store(static_cast<u32>(site), std::memory_order_relaxed);
+                break;
+            }
+        }
+    }
 
     void RecordSyncWait(WaitReason reason, u64 elapsed_ns) noexcept {
         sync_waits.fetch_add(1, std::memory_order_relaxed);

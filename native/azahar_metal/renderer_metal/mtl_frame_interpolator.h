@@ -100,7 +100,8 @@ public:
                                u32 surf_w,
                                u32 surf_h,
                                LiveDebugLogger& live_debug,
-                               u64& out_source_read_ptick);
+                               u64& out_source_read_ptick,
+                               double& drawable_wait_ms);
 
     void ReleaseFiResources(Scheduler& scheduler);
 #endif

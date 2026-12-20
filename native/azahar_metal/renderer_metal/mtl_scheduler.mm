@@ -205,8 +205,8 @@ void Scheduler::CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable
             const auto t1 = std::chrono::steady_clock::now();
             instance.CommitResidencyIfNeeded();
             const auto t2 = std::chrono::steady_clock::now();
-            MTL4CommitOptions* opts =
-                static_cast<MTL4CommitOptions*>(master_semaphore->MakeCommitOptions4(tick));
+            MTL4CommitOptions* opts = static_cast<MTL4CommitOptions*>(
+                master_semaphore->MakeCommitOptions4(tick, drawable == nil));
             if (drawable) {
                 [q4 waitForDrawable:drawable];
             }
@@ -240,8 +240,10 @@ void Scheduler::CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable
         } else {
             [(id<MTL4CommandBuffer>)cb endCommandBuffer];
             instance.CommitResidencyIfNeeded();
-            MTL4CommitOptions* opts =
-                static_cast<MTL4CommitOptions*>(master_semaphore->MakeCommitOptions4(tick));
+            // Exclude drawable-waited commits from RecordGpuInterval so [q4 waitForDrawable:]
+            // VSync pacing never poisons reported GPU busy time.
+            MTL4CommitOptions* opts = static_cast<MTL4CommitOptions*>(
+                master_semaphore->MakeCommitOptions4(tick, drawable == nil));
             if (drawable) {
                 [q4 waitForDrawable:drawable];
             }
@@ -612,8 +614,11 @@ void Scheduler::PresentSubBuffer(id<CAMetalDrawable> drawable,
                 }
                 [p_cb endCommandBuffer];
                 instance.CommitResidencyIfNeeded();
-                MTL4CommitOptions* opts =
-                    static_cast<MTL4CommitOptions*>(master_semaphore->MakeCommitOptions4(0));
+                // Offscreen CB1 (drawable == nil) performs Spatial + Compose + OpticalFlow + FI
+                // without waitForDrawable and IS measured; CB2/CB3 wait for drawables and are
+                // excluded from gpu_ms while keeping GPU error reporting active.
+                MTL4CommitOptions* opts = static_cast<MTL4CommitOptions*>(
+                    master_semaphore->MakeCommitOptions4(0, drawable == nil));
                 if (drawable) {
                     [q4 waitForDrawable:drawable];
                 }

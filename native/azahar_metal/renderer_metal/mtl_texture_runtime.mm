@@ -107,7 +107,7 @@ Handle& Handle::operator=(Handle&& other) noexcept {
 
 void Handle::Create(u32 w, u32 h, u32 lvls, TextureType type, MTLPixelFormat format, u32 samples,
                     MTLTextureUsage usage, MTLStorageMode storage_mode,
-                    std::string_view debug_name) {
+                    std::string_view debug_name, TexAllocSite alloc_site) {
     Destroy();
     @autoreleasepool {
         id<MTLDevice> dev = instance.GetDevice();
@@ -164,6 +164,8 @@ void Handle::Create(u32 w, u32 h, u32 lvls, TextureType type, MTLPixelFormat for
         layers = is_cube ? 6u : 1u;
         if (storage_mode != MTLStorageModeMemoryless) {
             instance.RegisterAllocation(texture);
+            instance.Metrics().RecordTexAlloc(alloc_site, static_cast<u64>(texture.allocatedSize),
+                                              width, height);
         }
     }
 }
@@ -1726,7 +1728,7 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& param
         current = Type::Scaled;
     } else {
         handles[Type::Base].Create(width, height, levels, texture_type, format, 1, usage,
-                                   MTLStorageModePrivate);
+                                   MTLStorageModePrivate, {}, TexAllocSite::BaseInit);
         current = Type::Base;
     }
 }
@@ -1746,10 +1748,10 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface
     const MTLPixelFormat format = traits.native;
     const MTLTextureUsage usage = MTLTextureUsageShaderRead;
     handles[Type::Base].Create(mat->width, mat->height, levels, texture_type, format, 1, usage,
-                               MTLStorageModePrivate);
+                               MTLStorageModePrivate, {}, TexAllocSite::BaseInit);
     if (mat->Map(MapType::Normal)) {
         handles[Type::Custom].Create(mat->width, mat->height, levels, texture_type, format, 1,
-                                     usage, MTLStorageModePrivate);
+                                     usage, MTLStorageModePrivate, {}, TexAllocSite::BaseInit);
     }
     current = Type::Base;
 }
@@ -1849,7 +1851,8 @@ void Surface::EnsureCurrentHandle() {
             usage |= MTLTextureUsagePixelFormatView;
         }
         handles[Type::Scaled].Create(GetScaledWidth(), GetScaledHeight(), levels, texture_type,
-                                     format, 1, usage, MTLStorageModePrivate);
+                                     format, 1, usage, MTLStorageModePrivate, {},
+                                     TexAllocSite::EnsureScaled);
         is_memoryless = false;
     }
 }
@@ -1997,7 +2000,7 @@ void Surface::RotateSlot() {
     }
     Handle fresh{instance};
     fresh.Create(handles[current].width, handles[current].height, handles[current].levels,
-                 texture_type, format, 1, usage, MTLStorageModePrivate);
+                 texture_type, format, 1, usage, MTLStorageModePrivate, {}, TexAllocSite::Rotate);
     if (!fresh.Texture()) {
         return;
     }
@@ -2135,7 +2138,8 @@ void Surface::EnsureMaterialized() {
         }
         runtime.RetireHandle(handles[Type::Scaled]);
         handles[Type::Scaled].Create(GetScaledWidth(), GetScaledHeight(), levels, texture_type,
-                                     format, 1, usage, MTLStorageModePrivate);
+                                     format, 1, usage, MTLStorageModePrivate, {},
+                                     TexAllocSite::Materialize);
         is_memoryless = false;
         view_generation = ++next_ring_gen;
         if (!has_pending_clear) {
@@ -2238,7 +2242,8 @@ bool Surface::EnsureShaderStorage(bool preserve_contents) {
             instance.RegisterAllocation(old_tex);
         }
         runtime.RetireHandle(h, copy_old ? old_tex : nil);
-        h.Create(w, hh, lvls, texture_type, traits.native, 1, usage, MTLStorageModePrivate);
+        h.Create(w, hh, lvls, texture_type, traits.native, 1, usage, MTLStorageModePrivate, {},
+                 TexAllocSite::ShaderStorage);
         id<MTLTexture> new_tex = h.Texture();
         if (copy_old && new_tex) {
             @autoreleasepool {
@@ -2312,7 +2317,7 @@ void Surface::EnsureBaseHandle() {
         usage |= MTLTextureUsagePixelFormatView;
     }
     handles[Type::Base].Create(width, height, levels, texture_type, format, 1, usage,
-                               MTLStorageModePrivate);
+                               MTLStorageModePrivate, {}, TexAllocSite::EnsureBase);
 }
 
 id<MTLTexture> Surface::SampleView(Type view_type) noexcept {
@@ -2367,7 +2372,7 @@ id<MTLTexture> Surface::CopyImageView() noexcept {
                                    static_cast<u32>(src.mipmapLevelCount), texture_type,
                                    src.pixelFormat, 1,
                                    MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget,
-                                   MTLStorageModePrivate);
+                                   MTLStorageModePrivate, {}, TexAllocSite::CopyView);
     }
 
     id<MTLTexture> dst = handles[Type::Copy].Texture();
@@ -3146,7 +3151,7 @@ void Surface::ScaleUp(u32 new_scale, u8) {
 
     runtime.RetireHandle(handles[Type::Scaled]);
     handles[Type::Scaled].Create(GetScaledWidth(), GetScaledHeight(), levels, texture_type, format,
-                                 1, usage, MTLStorageModePrivate);
+                                 1, usage, MTLStorageModePrivate, {}, TexAllocSite::ScaleUp);
     is_memoryless = false;
     view_generation = ++next_ring_gen;
 

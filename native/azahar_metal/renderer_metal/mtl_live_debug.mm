@@ -188,7 +188,8 @@ void LiveDebugLogger::WriterLoop() {
                                 w.metalfx_spatial_active ? 1 : 0,
                                 w.fi_active ? 1 : 0,
                                 w.interp_fps);
-                            if (w.d_waits > 0 || w.avg_cpu_ms >= 1.5) {
+                            if (w.d_waits > 0 || w.avg_cpu_ms >= 1.5 || w.avg_fl_res_ms >= 0.5 ||
+                                w.d_res_adds >= 8) {
                                 static constexpr std::array<const char*,
                                                             LiveMetrics::kWaitReasonCount>
                                     kWaitNames = {
@@ -202,6 +203,12 @@ void LiveDebugLogger::WriterLoop() {
                                     kStreamBufNames = {
                                         "vtx", "idx", "ubo", "lut_lf", "lut_rg", "lut_rgba",
                                         "up",  "dl",
+                                    };
+                                static constexpr std::array<const char*,
+                                                            LiveMetrics::kTexAllocSiteCount>
+                                    kTexAllocSiteNames = {
+                                        "rot", "cur", "binit", "base", "copy",
+                                        "sc",  "sh",  "mat",   "oth",
                                     };
                                 char diag_buf[1024];
                                 int pos = 0;
@@ -244,6 +251,40 @@ void LiveDebugLogger::WriterLoop() {
                                     static_cast<unsigned long long>(w.d_res_commits),
                                     static_cast<unsigned long long>(w.d_res_adds),
                                     static_cast<unsigned long long>(w.d_res_rems));
+                                u64 total_tex_allocs = 0;
+                                u64 total_tex_bytes = 0;
+                                for (std::size_t s = 0; s < LiveMetrics::kTexAllocSiteCount; ++s) {
+                                    total_tex_allocs += w.d_tex_alloc_count[s];
+                                    total_tex_bytes += w.d_tex_alloc_bytes[s];
+                                }
+                                if (total_tex_allocs > 0) {
+                                    append_fmt(" alloc=");
+                                    bool first_site = true;
+                                    for (std::size_t s = 0; s < LiveMetrics::kTexAllocSiteCount;
+                                         ++s) {
+                                        if (w.d_tex_alloc_count[s] == 0) continue;
+                                        append_fmt("%s%s:%llu(%.1fMB)", first_site ? "" : ",",
+                                                   kTexAllocSiteNames[s],
+                                                   static_cast<unsigned long long>(
+                                                       w.d_tex_alloc_count[s]),
+                                                   static_cast<double>(w.d_tex_alloc_bytes[s]) /
+                                                       (1024.0 * 1024.0));
+                                        first_site = false;
+                                    }
+                                    if (w.max_alloc_bytes > 0) {
+                                        const std::size_t ms =
+                                            (w.max_alloc_site < LiveMetrics::kTexAllocSiteCount)
+                                                ? static_cast<std::size_t>(w.max_alloc_site)
+                                                : static_cast<std::size_t>(TexAllocSite::Other);
+                                        append_fmt(" max_alloc=%ux%u(%.1fMB@%s,tot=%.1fMB)",
+                                                   w.max_alloc_w, w.max_alloc_h,
+                                                   static_cast<double>(w.max_alloc_bytes) /
+                                                       (1024.0 * 1024.0),
+                                                   kTexAllocSiteNames[ms],
+                                                   static_cast<double>(total_tex_bytes) /
+                                                       (1024.0 * 1024.0));
+                                    }
+                                }
                                 for (std::size_t b = 0; b < LiveMetrics::kStreamBufCount; ++b) {
                                     if (w.d_stream_buf_waits[b] > 0 ||
                                         w.d_stream_buf_wraps[b] > 0) {
@@ -330,6 +371,8 @@ void LiveDebugLogger::Open(const std::string& log_path, u32 scale, bool jit, boo
     prev_flush_residency_commits = 0;
     prev_residency_adds = 0;
     prev_residency_removes = 0;
+    prev_tex_alloc_count.fill(0);
+    prev_tex_alloc_bytes.fill(0);
     prev_gpu_time_ns = 0;
     prev_gpu_cmdbufs = 0;
     prev_pso_hits = 0;
@@ -432,6 +475,11 @@ void LiveDebugLogger::ResetWindow(LiveMetrics& metrics, Core::System& system) {
         metrics.flush_residency_commits.load(std::memory_order_relaxed);
     prev_residency_adds = metrics.residency_adds.load(std::memory_order_relaxed);
     prev_residency_removes = metrics.residency_removes.load(std::memory_order_relaxed);
+    for (std::size_t s = 0; s < LiveMetrics::kTexAllocSiteCount; ++s) {
+        prev_tex_alloc_count[s] = metrics.tex_alloc_count[s].load(std::memory_order_relaxed);
+        prev_tex_alloc_bytes[s] = metrics.tex_alloc_bytes[s].load(std::memory_order_relaxed);
+    }
+    metrics.win_max_alloc_bytes.store(0, std::memory_order_relaxed);
     prev_gpu_time_ns = metrics.gpu_time_ns.load(std::memory_order_relaxed);
     prev_gpu_cmdbufs = metrics.gpu_cmdbuf_count.load(std::memory_order_relaxed);
     prev_pso_hits = metrics.pso_cache_hits.load(std::memory_order_relaxed);
@@ -512,6 +560,16 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
     const u64 cur_res_commits = metrics.flush_residency_commits.load(std::memory_order_relaxed);
     const u64 cur_res_adds = metrics.residency_adds.load(std::memory_order_relaxed);
     const u64 cur_res_rems = metrics.residency_removes.load(std::memory_order_relaxed);
+    std::array<u64, LiveMetrics::kTexAllocSiteCount> cur_tex_alloc_count{};
+    std::array<u64, LiveMetrics::kTexAllocSiteCount> cur_tex_alloc_bytes{};
+    for (std::size_t s = 0; s < LiveMetrics::kTexAllocSiteCount; ++s) {
+        cur_tex_alloc_count[s] = metrics.tex_alloc_count[s].load(std::memory_order_relaxed);
+        cur_tex_alloc_bytes[s] = metrics.tex_alloc_bytes[s].load(std::memory_order_relaxed);
+    }
+    const u64 win_max_bytes = metrics.win_max_alloc_bytes.exchange(0, std::memory_order_relaxed);
+    const u32 win_max_w = metrics.win_max_alloc_w.load(std::memory_order_relaxed);
+    const u32 win_max_h = metrics.win_max_alloc_h.load(std::memory_order_relaxed);
+    const u32 win_max_site = metrics.win_max_alloc_site.load(std::memory_order_relaxed);
     const u64 cur_gpu_ns = metrics.gpu_time_ns.load(std::memory_order_relaxed);
     const u64 cur_cmdbufs = metrics.gpu_cmdbuf_count.load(std::memory_order_relaxed);
     const u64 cur_pso_hits = metrics.pso_cache_hits.load(std::memory_order_relaxed);
@@ -607,6 +665,14 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
     item.window.d_res_commits = cur_res_commits - prev_flush_residency_commits;
     item.window.d_res_adds = cur_res_adds - prev_residency_adds;
     item.window.d_res_rems = cur_res_rems - prev_residency_removes;
+    for (std::size_t s = 0; s < LiveMetrics::kTexAllocSiteCount; ++s) {
+        item.window.d_tex_alloc_count[s] = cur_tex_alloc_count[s] - prev_tex_alloc_count[s];
+        item.window.d_tex_alloc_bytes[s] = cur_tex_alloc_bytes[s] - prev_tex_alloc_bytes[s];
+    }
+    item.window.max_alloc_bytes = win_max_bytes;
+    item.window.max_alloc_w = win_max_w;
+    item.window.max_alloc_h = win_max_h;
+    item.window.max_alloc_site = win_max_site;
     item.window.d_pso_hits = d_pso_hits;
     item.window.d_pso_comp = d_pso_comp;
     item.window.d_arch_hits = d_arch_hits;
@@ -669,6 +735,8 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
     prev_flush_residency_commits = cur_res_commits;
     prev_residency_adds = cur_res_adds;
     prev_residency_removes = cur_res_rems;
+    prev_tex_alloc_count = cur_tex_alloc_count;
+    prev_tex_alloc_bytes = cur_tex_alloc_bytes;
     prev_gpu_time_ns = cur_gpu_ns;
     prev_gpu_cmdbufs = cur_cmdbufs;
     prev_pso_hits = cur_pso_hits;

@@ -1127,7 +1127,8 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
                 u64 fi_source_ptick = 0u;
                 const bool handled = present_enhancer->ExecuteSplitFiPresent(
                     scheduler, layer, fi_plan, any_spatial_active, spatial_active_slots,
-                    encode_compose_to, layout.width, layout.height, live_debug, fi_source_ptick);
+                    encode_compose_to, layout.width, layout.height, live_debug, fi_source_ptick,
+                    drawable_wait_ms);
                 if (handled) {
                     mark_present_ticks(fi_source_ptick);
                     return;

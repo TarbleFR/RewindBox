@@ -69,7 +69,7 @@ public:
 
 #ifdef __OBJC__
     void EncodeSignal(id<MTLCommandBuffer> cmdbuf, u64 tick);
-    id MakeCommitOptions4(u64 tick);
+    id MakeCommitOptions4(u64 tick, bool record_gpu_time = true);
     void SignalOnQueue4(id queue4, u64 tick);
     id<MTLSharedEvent> Event() const noexcept { return shared_event; }
 #endif

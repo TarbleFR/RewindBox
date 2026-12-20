@@ -60,7 +60,8 @@ struct Handle {
 #ifdef __OBJC__
     void Create(u32 width, u32 height, u32 levels, VideoCore::TextureType type,
                 MTLPixelFormat format, u32 samples, MTLTextureUsage usage,
-                MTLStorageMode storage_mode, std::string_view debug_name = {});
+                MTLStorageMode storage_mode, std::string_view debug_name = {},
+                TexAllocSite alloc_site = TexAllocSite::Other);
     id<MTLTexture> Texture() const noexcept { return texture; }
     id<MTLTexture> StencilView() noexcept;
     id<MTLTexture> StorageView() noexcept;

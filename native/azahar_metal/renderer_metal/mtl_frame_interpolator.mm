@@ -14,6 +14,7 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -1134,7 +1135,8 @@ bool PresentEnhancer::ExecuteSplitFiPresent(
     u32 surf_w,
     u32 surf_h,
     LiveDebugLogger& live_debug,
-    u64& out_source_read_ptick) {
+    u64& out_source_read_ptick,
+    double& drawable_wait_ms) {
     out_source_read_ptick = 0u;
     if (!plan.run_fi || !layer || !fg_composed_tex || !fg_interpolator) {
         return false;
@@ -1169,7 +1171,11 @@ bool PresentEnhancer::ExecuteSplitFiPresent(
     };
 
     // CB 2: Acquire drawable 1 and present IMMEDIATELY (never stalled behind drawable 2).
+    const auto d1_start = std::chrono::steady_clock::now();
     id<CAMetalDrawable> drawable1 = [layer nextDrawable];
+    drawable_wait_ms +=
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - d1_start)
+            .count();
     if (!drawable1 || !drawable1.texture) {
         UpdateStatus(live_debug, "bypass:drawable_busy");
         instance.Metrics().fi_active.store(false, std::memory_order_relaxed);
@@ -1182,7 +1188,11 @@ bool PresentEnhancer::ExecuteSplitFiPresent(
 
         // CB 3: Acquire drawable 2 AFTER CB 2 is in flight; pace relatively via
         // presentAfterMinimumDuration: (5 ms @ 120 Hz, 12 ms @ 60 Hz for 30->60 FPS).
+        const auto d2_start = std::chrono::steady_clock::now();
         id<CAMetalDrawable> drawable2 = [layer nextDrawable];
+        drawable_wait_ms +=
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - d2_start)
+                .count();
         if (drawable2 && drawable2.texture) {
             scheduler.PresentSubBuffer(
                 drawable2,

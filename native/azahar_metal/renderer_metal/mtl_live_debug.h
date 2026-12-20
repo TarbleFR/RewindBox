@@ -130,6 +130,12 @@ private:
         u64 d_res_commits{0};
         u64 d_res_adds{0};
         u64 d_res_rems{0};
+        std::array<u64, LiveMetrics::kTexAllocSiteCount> d_tex_alloc_count{};
+        std::array<u64, LiveMetrics::kTexAllocSiteCount> d_tex_alloc_bytes{};
+        u64 max_alloc_bytes{0};
+        u32 max_alloc_w{0};
+        u32 max_alloc_h{0};
+        u32 max_alloc_site{static_cast<u32>(TexAllocSite::Other)};
         u64 cur_frames{0};
         u64 cur_presented{0};
         u64 cur_dup{0};
@@ -214,6 +220,8 @@ private:
     u64 prev_flush_residency_commits{0};
     u64 prev_residency_adds{0};
     u64 prev_residency_removes{0};
+    std::array<u64, LiveMetrics::kTexAllocSiteCount> prev_tex_alloc_count{};
+    std::array<u64, LiveMetrics::kTexAllocSiteCount> prev_tex_alloc_bytes{};
     u64 prev_gpu_time_ns{0};
     u64 prev_gpu_cmdbufs{0};
     u64 prev_pso_hits{0};
