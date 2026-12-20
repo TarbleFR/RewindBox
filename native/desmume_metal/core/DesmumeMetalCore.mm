@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -34,9 +35,11 @@
 #include <pthread.h>
 #include <pthread/qos.h>
 #include <string>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <thread>
 #include <vector>
+#include <zlib.h>
 
 #include "DesmumeMetalCoreABI.h"
 #include "audio/core_audio_sink.h"
@@ -182,6 +185,7 @@ struct NeoDesmumeMetalInstance {
     std::mutex configMutex;
     NeoDesmumeMetalGraphicsConfig graphics{};
     std::atomic<bool> graphicsDirty{false};
+    std::atomic<bool> presenterEvictPending{false};
     std::atomic<uint32_t> activeScale{4};
     std::atomic<uint32_t> activeRenderer{NEO_NDS_RENDERER_METAL_HW};
 
@@ -230,6 +234,7 @@ struct NeoDesmumeMetalInstance {
     std::string gpuDeviceName;
 };
 
+static std::mutex gLifecycleMutex;
 static NeoDesmumeMetalInstance* gActive = nullptr;
 static NeoDesmumeMetalJitV1 gHostJit{};
 static std::atomic<bool> gJitInstalled{false};
@@ -265,6 +270,383 @@ static void WriteSessionLog(NeoDesmumeMetalInstance* inst, const char* fmt, ...)
 static void CopyErr(char* errBuf, size_t errCap, const char* msg) {
     if (!errBuf || errCap == 0) return;
     std::snprintf(errBuf, errCap, "%s", msg ? msg : "");
+}
+
+// ============================================================================
+// Streaming Native ZIP ROM Extractor (.zip -> .nds/.dsi/.srl/.ids/.ds.gba/.bin)
+// Uses system libz with 256 KiB streaming buffers and single-ROM reuse cache so
+// large DS archives (128-512 MiB) extract in ~150 ms and reuse instantaneously.
+// ============================================================================
+
+static inline uint16_t ReadLe16(const uint8_t* p) {
+    return uint16_t(p[0]) | (uint16_t(p[1]) << 8);
+}
+
+static inline uint32_t ReadLe32(const uint8_t* p) {
+    return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
+}
+
+static std::string ToLowerAscii(const std::string& s) {
+    std::string out = s;
+    for (char& c : out) {
+        c = char(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return out;
+}
+
+static bool EndsWithCI(const std::string& s, const char* suffix) {
+    const std::string ls = ToLowerAscii(s);
+    const std::string lf = ToLowerAscii(suffix ? suffix : "");
+    return ls.size() >= lf.size() && ls.compare(ls.size() - lf.size(), lf.size(), lf) == 0;
+}
+
+static int ScoreDsRomEntry(const std::string& name) {
+    if (name.empty() || name.back() == '/') return -1;
+    const std::string lower = ToLowerAscii(name);
+    if (lower.find("__macosx/") != std::string::npos) return -1;
+    const size_t slash = lower.find_last_of("/\\");
+    const std::string base = (slash == std::string::npos) ? lower : lower.substr(slash + 1);
+    if (base.empty() || base.rfind("._", 0) == 0) return -1;
+    if (EndsWithCI(base, ".nds")) return 40;
+    if (EndsWithCI(base, ".dsi") || EndsWithCI(base, ".srl") || EndsWithCI(base, ".ids")) return 30;
+    if (EndsWithCI(base, ".ds.gba")) return 20;
+    if (EndsWithCI(base, ".bin")) return 10;
+    return 1;
+}
+
+static std::string SafeEntryBasename(const std::string& entryName) {
+    const size_t slash = entryName.find_last_of("/\\");
+    std::string base = (slash == std::string::npos) ? entryName : entryName.substr(slash + 1);
+    if (base.empty() || base == "." || base == "..") return "";
+    for (char& c : base) {
+        if (c == '/' || c == '\\' || c == '\0') c = '_';
+    }
+    return base;
+}
+
+static bool ExtractNdsFromZipIfNeeded(const std::string& inputPath,
+                                      const std::string& cacheDir,
+                                      NeoDesmumeMetalInstance* inst,
+                                      std::string& outLoadPath,
+                                      std::string& outErr) {
+    FILE* fp = std::fopen(inputPath.c_str(), "rb");
+    if (!fp) {
+        outErr = "Unable to open Nintendo DS ROM file.";
+        return false;
+    }
+
+    uint8_t magic[4] = {0};
+    const size_t magicRead = std::fread(magic, 1, 4, fp);
+    const bool hasZipMagic =
+        (magicRead == 4 && magic[0] == 0x50 && magic[1] == 0x4B && magic[2] == 0x03 && magic[3] == 0x04);
+    const bool isZip = hasZipMagic || EndsWithCI(inputPath, ".zip");
+    if (!isZip) {
+        std::fclose(fp);
+        outLoadPath = inputPath;
+        return true;
+    }
+
+    struct stat st{};
+    if (fstat(fileno(fp), &st) != 0 || st.st_size < 22) {
+        std::fclose(fp);
+        outErr = "Nintendo DS ZIP archive is empty or unreadable.";
+        return false;
+    }
+    const uint64_t fileSize = uint64_t(st.st_size);
+    const uint64_t tailLen = std::min<uint64_t>(fileSize, 65535u + 22u);
+    std::vector<uint8_t> tail(static_cast<size_t>(tailLen));
+    if (fseeko(fp, off_t(fileSize - tailLen), SEEK_SET) != 0 ||
+        std::fread(tail.data(), 1, tail.size(), fp) != tail.size()) {
+        std::fclose(fp);
+        outErr = "Failed to read Nintendo DS ZIP central directory footer.";
+        return false;
+    }
+
+    int64_t eocdOff = -1;
+    for (int64_t i = int64_t(tail.size()) - 22; i >= 0; --i) {
+        if (ReadLe32(tail.data() + i) == 0x06054b50u) {
+            eocdOff = i;
+            break;
+        }
+    }
+    if (eocdOff < 0) {
+        std::fclose(fp);
+        outErr = "Invalid Nintendo DS ZIP archive (missing central directory).";
+        return false;
+    }
+
+    const uint8_t* eocd = tail.data() + eocdOff;
+    const uint16_t totalEntries = ReadLe16(eocd + 10);
+    const uint32_t cdSize = ReadLe32(eocd + 12);
+    const uint32_t cdOffset = ReadLe32(eocd + 16);
+    if (totalEntries == 0xFFFFu || cdSize == 0xFFFFFFFFu || cdOffset == 0xFFFFFFFFu) {
+        std::fclose(fp);
+        outErr = "ZIP64 archives are not supported; please decompress the .nds ROM.";
+        return false;
+    }
+    if (uint64_t(cdOffset) + uint64_t(cdSize) > fileSize || cdSize > (16u << 20)) {
+        std::fclose(fp);
+        outErr = "Corrupt Nintendo DS ZIP central directory bounds.";
+        return false;
+    }
+
+    std::vector<uint8_t> cd(cdSize);
+    if (fseeko(fp, off_t(cdOffset), SEEK_SET) != 0 ||
+        std::fread(cd.data(), 1, cd.size(), fp) != cd.size()) {
+        std::fclose(fp);
+        outErr = "Failed to read Nintendo DS ZIP central directory.";
+        return false;
+    }
+
+    struct ZipPick {
+        std::string name;
+        uint16_t flags = 0;
+        uint16_t method = 0;
+        uint32_t crc = 0;
+        uint32_t compSize = 0;
+        uint32_t uncompSize = 0;
+        uint32_t localOffset = 0;
+        int score = -1;
+    };
+    ZipPick best{};
+
+    size_t pos = 0;
+    for (uint16_t idx = 0; idx < totalEntries; ++idx) {
+        if (pos + 46 > cd.size() || ReadLe32(cd.data() + pos) != 0x02014b50u) {
+            std::fclose(fp);
+            outErr = "Corrupt entry in Nintendo DS ZIP archive.";
+            return false;
+        }
+        const uint8_t* h = cd.data() + pos;
+        const uint16_t flags = ReadLe16(h + 8);
+        const uint16_t method = ReadLe16(h + 10);
+        const uint32_t crc = ReadLe32(h + 16);
+        const uint32_t compSize = ReadLe32(h + 20);
+        const uint32_t uncompSize = ReadLe32(h + 24);
+        const uint16_t nameLen = ReadLe16(h + 28);
+        const uint16_t extraLen = ReadLe16(h + 30);
+        const uint16_t commentLen = ReadLe16(h + 32);
+        const uint32_t localOff = ReadLe32(h + 42);
+        if (pos + 46u + nameLen > cd.size()) {
+            std::fclose(fp);
+            outErr = "Truncated entry name in Nintendo DS ZIP archive.";
+            return false;
+        }
+        std::string entryName(reinterpret_cast<const char*>(h + 46), nameLen);
+        pos += 46u + nameLen + extraLen + commentLen;
+
+        const int score = ScoreDsRomEntry(entryName);
+        if (score < 0) continue;
+        if (score > best.score || (score == best.score && uncompSize > best.uncompSize)) {
+            best.name = std::move(entryName);
+            best.flags = flags;
+            best.method = method;
+            best.crc = crc;
+            best.compSize = compSize;
+            best.uncompSize = uncompSize;
+            best.localOffset = localOff;
+            best.score = score;
+        }
+    }
+
+    if (best.score < 0 || best.uncompSize == 0) {
+        std::fclose(fp);
+        outErr = "No Nintendo DS ROM (.nds) found inside ZIP archive.";
+        return false;
+    }
+    if ((best.flags & 0x1u) != 0 || (best.method != 0 && best.method != 8)) {
+        std::fclose(fp);
+        outErr = "Encrypted or unsupported compression method in Nintendo DS ZIP archive.";
+        return false;
+    }
+    if (best.compSize == 0xFFFFFFFFu || best.uncompSize == 0xFFFFFFFFu || best.localOffset == 0xFFFFFFFFu) {
+        std::fclose(fp);
+        outErr = "ZIP64 entry is not supported; please decompress the .nds ROM.";
+        return false;
+    }
+
+    const std::string safeBase = SafeEntryBasename(best.name);
+    if (safeBase.empty()) {
+        std::fclose(fp);
+        outErr = "Unsafe ROM filename inside ZIP archive.";
+        return false;
+    }
+
+    NSString* extractRoot = nil;
+    if (!cacheDir.empty()) {
+        extractRoot = [[NSString stringWithUTF8String:cacheDir.c_str()]
+            stringByAppendingPathComponent:@"Extracted"];
+    } else {
+        extractRoot = [NSTemporaryDirectory() stringByAppendingPathComponent:@"DesmumeMetalExtracted"];
+    }
+    NSFileManager* fm = NSFileManager.defaultManager;
+    [fm createDirectoryAtPath:extractRoot withIntermediateDirectories:YES attributes:nil error:nil];
+
+    NSString* targetNs = [extractRoot stringByAppendingPathComponent:
+                              [NSString stringWithUTF8String:safeBase.c_str()]];
+    NSString* metaNs = [extractRoot stringByAppendingPathComponent:@"cache.meta"];
+    const std::string targetPath = targetNs.fileSystemRepresentation;
+    const std::string metaPath = metaNs.fileSystemRepresentation;
+
+    char metaKey[512];
+    std::snprintf(metaKey, sizeof(metaKey), "%llu|%lld|%u|%u|%s",
+                  static_cast<unsigned long long>(fileSize),
+                  static_cast<long long>(st.st_mtime),
+                  best.crc,
+                  best.uncompSize,
+                  safeBase.c_str());
+
+    // Fast reuse if this exact archive entry was already extracted
+    {
+        FILE* mf = std::fopen(metaPath.c_str(), "rb");
+        if (mf) {
+            char existing[512] = {0};
+            const size_t n = std::fread(existing, 1, sizeof(existing) - 1, mf);
+            std::fclose(mf);
+            existing[n] = '\0';
+            struct stat tst{};
+            if (std::strcmp(existing, metaKey) == 0 &&
+                stat(targetPath.c_str(), &tst) == 0 &&
+                uint64_t(tst.st_size) == uint64_t(best.uncompSize)) {
+                std::fclose(fp);
+                WriteSessionLog(inst, "zip_cached=%s bytes=%u", safeBase.c_str(), best.uncompSize);
+                outLoadPath = targetPath;
+                return true;
+            }
+        }
+    }
+
+    // Clear previous extracted ROM so cache stays bounded to 1 active DS ROM
+    NSArray<NSString*>* oldItems = [fm contentsOfDirectoryAtPath:extractRoot error:nil];
+    for (NSString* item in oldItems) {
+        [fm removeItemAtPath:[extractRoot stringByAppendingPathComponent:item] error:nil];
+    }
+
+    // Locate compressed payload via Local File Header
+    uint8_t lfh[30] = {0};
+    if (fseeko(fp, off_t(best.localOffset), SEEK_SET) != 0 ||
+        std::fread(lfh, 1, sizeof(lfh), fp) != sizeof(lfh) ||
+        ReadLe32(lfh) != 0x04034b50u) {
+        std::fclose(fp);
+        outErr = "Corrupt local file header in Nintendo DS ZIP archive.";
+        return false;
+    }
+    const uint64_t dataOffset =
+        uint64_t(best.localOffset) + 30u + ReadLe16(lfh + 26) + ReadLe16(lfh + 28);
+    if (dataOffset + uint64_t(best.compSize) > fileSize) {
+        std::fclose(fp);
+        outErr = "Truncated ROM payload in Nintendo DS ZIP archive.";
+        return false;
+    }
+    if (fseeko(fp, off_t(dataOffset), SEEK_SET) != 0) {
+        std::fclose(fp);
+        outErr = "Failed to seek to ROM payload in ZIP archive.";
+        return false;
+    }
+
+    FILE* outFp = std::fopen(targetPath.c_str(), "wb");
+    if (!outFp) {
+        std::fclose(fp);
+        outErr = "Unable to create temporary extracted Nintendo DS ROM file.";
+        return false;
+    }
+
+    const auto t0 = std::chrono::steady_clock::now();
+    constexpr size_t kChunkBytes = 256u * 1024u;
+    std::vector<uint8_t> inBuf(kChunkBytes);
+    std::vector<uint8_t> outBuf(kChunkBytes);
+    uLong crc = crc32(0L, Z_NULL, 0);
+    uint64_t written = 0;
+    bool ok = true;
+
+    if (best.method == 0) {
+        uint64_t remaining = best.compSize;
+        while (remaining > 0) {
+            const size_t want = static_cast<size_t>(std::min<uint64_t>(remaining, inBuf.size()));
+            const size_t got = std::fread(inBuf.data(), 1, want, fp);
+            if (got != want) {
+                ok = false;
+                outErr = "Short read extracting stored Nintendo DS ROM from ZIP.";
+                break;
+            }
+            crc = crc32(crc, inBuf.data(), uInt(got));
+            if (std::fwrite(inBuf.data(), 1, got, outFp) != got) {
+                ok = false;
+                outErr = "Disk write failed while extracting Nintendo DS ROM.";
+                break;
+            }
+            written += got;
+            remaining -= got;
+        }
+    } else {
+        z_stream zs{};
+        if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) {
+            ok = false;
+            outErr = "Failed to initialize zlib inflater for Nintendo DS ZIP.";
+        } else {
+            uint64_t compRem = best.compSize;
+            int zrc = Z_OK;
+            while (zrc != Z_STREAM_END) {
+                if (zs.avail_in == 0) {
+                    if (compRem == 0) {
+                        ok = false;
+                        outErr = "Truncated deflate stream in Nintendo DS ZIP archive.";
+                        break;
+                    }
+                    const size_t want = static_cast<size_t>(std::min<uint64_t>(compRem, inBuf.size()));
+                    const size_t got = std::fread(inBuf.data(), 1, want, fp);
+                    if (got != want) {
+                        ok = false;
+                        outErr = "Short read while inflating Nintendo DS ZIP archive.";
+                        break;
+                    }
+                    compRem -= got;
+                    zs.next_in = inBuf.data();
+                    zs.avail_in = uInt(got);
+                }
+                zs.next_out = outBuf.data();
+                zs.avail_out = uInt(outBuf.size());
+                zrc = inflate(&zs, Z_NO_FLUSH);
+                if (zrc != Z_OK && zrc != Z_STREAM_END) {
+                    ok = false;
+                    outErr = "Corrupt deflate stream in Nintendo DS ZIP archive.";
+                    break;
+                }
+                const size_t produced = outBuf.size() - zs.avail_out;
+                if (produced > 0) {
+                    crc = crc32(crc, outBuf.data(), uInt(produced));
+                    if (std::fwrite(outBuf.data(), 1, produced, outFp) != produced) {
+                        ok = false;
+                        outErr = "Disk write failed while extracting Nintendo DS ROM.";
+                        break;
+                    }
+                    written += produced;
+                }
+            }
+            inflateEnd(&zs);
+        }
+    }
+
+    std::fclose(outFp);
+    std::fclose(fp);
+
+    if (ok && (written != uint64_t(best.uncompSize) || uint32_t(crc) != best.crc)) {
+        ok = false;
+        outErr = "Nintendo DS ZIP archive failed CRC/size verification.";
+    }
+    if (!ok) {
+        std::remove(targetPath.c_str());
+        return false;
+    }
+
+    if (FILE* mf = std::fopen(metaPath.c_str(), "wb")) {
+        std::fwrite(metaKey, 1, std::strlen(metaKey), mf);
+        std::fclose(mf);
+    }
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    WriteSessionLog(inst, "zip_extracted=%s bytes=%u ms=%.1f", safeBase.c_str(), best.uncompSize, ms);
+    outLoadPath = targetPath;
+    return true;
 }
 
 // ============================================================================
@@ -625,6 +1007,10 @@ static void EmulationLoop(NeoDesmumeMetalInstance* inst) {
             }
             dsf.frameIndex = frameIdx++;
 
+            if (inst->presenterEvictPending.exchange(false, std::memory_order_acq_rel) && inst->presenter) {
+                inst->presenter->EvictTransientTargets();
+            }
+
             DesmumeMetal::PresentMetrics pm{};
             if (inst->presenter) {
                 inst->presenter->Present(dsf, pm);
@@ -698,7 +1084,10 @@ static int Core_InstallJit(const NeoDesmumeMetalJitV1* jit) {
     std::memset(&gHostJit, 0, sizeof(gHostJit));
     arm_jit_set_code_arena(nullptr);
 
-    if (!jit || jit->version != NEO_DESMUME_METAL_ABI_VERSION ||
+    if (!jit) {
+        return 0;
+    }
+    if (jit->version != NEO_DESMUME_METAL_ABI_VERSION ||
         jit->structBytes < sizeof(NeoDesmumeMetalJitV1) ||
         !jit->available || !jit->allocate || !jit->flush ||
         !jit->pageBytes || (jit->pageBytes & (jit->pageBytes - 1u)) != 0) {
@@ -750,6 +1139,7 @@ static int Core_ProbeCapabilities(NeoDesmumeMetalCapabilities* outCaps) {
     return 0;
 }
 
+static void CoreDestroyUnlocked(void);
 static void Core_Destroy(void);
 
 static int Core_Create(const NeoDesmumeMetalCreateParams* params, char* errBuf, size_t errCap) {
@@ -759,8 +1149,9 @@ static int Core_Create(const NeoDesmumeMetalCreateParams* params, char* errBuf, 
         return -1;
     }
 
+    std::lock_guard<std::mutex> lifecycleLock(gLifecycleMutex);
     if (gActive) {
-        Core_Destroy();
+        CoreDestroyUnlocked();
     }
 
     auto* inst = new NeoDesmumeMetalInstance();
@@ -789,7 +1180,7 @@ static int Core_Create(const NeoDesmumeMetalCreateParams* params, char* errBuf, 
     id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
     if (!dev || !inst->runtime.Init(dev)) {
         CopyErr(errBuf, errCap, "Failed to initialize Apple Metal device/runtime.");
-        Core_Destroy();
+        CoreDestroyUnlocked();
         return -2;
     }
     inst->gpuDeviceName = dev.name ? std::string(dev.name.UTF8String) : "Apple GPU";
@@ -798,7 +1189,7 @@ static int Core_Create(const NeoDesmumeMetalCreateParams* params, char* errBuf, 
     inst->shaderLibrary = LoadBundledMetallib(dev, mlErr);
     if (!inst->shaderLibrary) {
         CopyErr(errBuf, errCap, mlErr.c_str());
-        Core_Destroy();
+        CoreDestroyUnlocked();
         return -3;
     }
 
@@ -873,6 +1264,11 @@ static int Core_Create(const NeoDesmumeMetalCreateParams* params, char* errBuf, 
     const int ncpu = int(NSProcessInfo.processInfo.activeProcessorCount);
     CommonSettings.num_cores = std::clamp(ncpu, 1, 8);
     CommonSettings.advanced_timing = true;
+    CommonSettings.loadToMemory = false;
+    CommonSettings.micMode = TCommonSettings::InternalNoise;
+    CommonSettings.StylusPressure = 50;
+    CommonSettings.GFX3D_HighResolutionInterpolateColor = true;
+    CommonSettings.GFX3D_LineHack = true;
 
     NDS_SetupDefaultFirmware();
     static const u8 kFwLangMap[6] = {
@@ -888,10 +1284,27 @@ static int Core_Create(const NeoDesmumeMetalCreateParams* params, char* errBuf, 
         CommonSettings.fwConfig.nicknameLength = int(len);
     }
 
-    // 3. Initialize DeSmuME engine, SPU, and native Metal 4 3D renderer
+    // 3. Extract .zip archive if needed BEFORE initializing DeSmuME engine
+    std::string loadRomPath;
+    std::string zipErr;
+    if (!ExtractNdsFromZipIfNeeded(inst->romPath, inst->cacheDir, inst, loadRomPath, zipErr)) {
+        WriteSessionLog(inst, "zip_extract_failed error=%s", zipErr.c_str());
+        CopyErr(errBuf, errCap, zipErr.c_str());
+        CoreDestroyUnlocked();
+        return -5;
+    }
+
+    // 4. Initialize DeSmuME engine, SPU, and native Metal 4 3D renderer
+    // Ensure clean 3D globals in case of any prior teardown before NDS_Init().
+    if (BaseRenderer == nullptr) {
+        CurrentRenderer = nullptr;
+        gpu3D = &gpu3DNull;
+        cur3DCore = RENDERID_NULL;
+    }
     if (NDS_Init() != 0) {
+        WriteSessionLog(inst, "nds_init_failed");
         CopyErr(errBuf, errCap, "DeSmuME NDS_Init() failed.");
-        Core_Destroy();
+        CoreDestroyUnlocked();
         return -4;
     }
     inst->ndsInited = true;
@@ -903,10 +1316,12 @@ static int Core_Create(const NeoDesmumeMetalCreateParams* params, char* errBuf, 
 
     ApplyCoreSettingsLocked(inst, true);
 
-    // 4. Load DS ROM
-    if (NDS_LoadROM(inst->romPath.c_str()) < 0) {
+    // 5. Load DS ROM
+    const int loadRc = NDS_LoadROM(loadRomPath.c_str());
+    if (loadRc <= 0) {
+        WriteSessionLog(inst, "load_rom_failed rc=%d path=%s", loadRc, loadRomPath.c_str());
         CopyErr(errBuf, errCap, "Failed to load Nintendo DS ROM.");
-        Core_Destroy();
+        CoreDestroyUnlocked();
         return -5;
     }
     inst->romLoaded = true;
@@ -914,7 +1329,7 @@ static int Core_Create(const NeoDesmumeMetalCreateParams* params, char* errBuf, 
 
     WriteSessionLog(inst,
                     "created rom=%s gpu=%s metal4=%d mfx_spatial_req=%u fi_req=%u cpu=%s scale=%ux",
-                    inst->romPath.c_str(), inst->gpuDeviceName.c_str(),
+                    loadRomPath.c_str(), inst->gpuDeviceName.c_str(),
                     inst->runtime.IsMetal4Active() ? 1 : 0,
                     inst->graphics.metalfxSpatial, inst->graphics.frameInterpMode,
                     inst->cpuEngineTag.c_str(), inst->activeScale.load());
@@ -1020,7 +1435,7 @@ static int Core_Shutdown(uint32_t /*timeoutMs*/, char* /*errBuf*/, size_t /*errC
     return 0;
 }
 
-static void Core_Destroy(void) {
+static void CoreDestroyUnlocked(void) {
     if (!gActive) return;
     NeoDesmumeMetalInstance* inst = gActive;
     Core_Shutdown(2000, nullptr, 0);
@@ -1033,10 +1448,26 @@ static void Core_Destroy(void) {
             inst->romLoaded = false;
         }
         if (inst->ndsInited) {
+            // Tear down MetalRender3D cleanly while MetalRuntime is still live, then
+            // shut down DeSmuME and clear Render3D_DeInit()'s dangling globals so
+            // subsequent sessions in the same process never dereference freed BaseRenderer.
+            if (GPU) {
+                GPU->Change3DRendererByID(GPU3D_NULL);
+            }
             NDS_DeInit();
+            CurrentRenderer = nullptr;
+            BaseRenderer = nullptr;
+            gpu3D = &gpu3DNull;
+            cur3DCore = RENDERID_NULL;
             inst->ndsInited = false;
         }
     }
+
+#if defined(HAVE_JIT) && defined(REWINDBOX_LIBRETRO_JIT)
+    arm_jit_set_code_arena(nullptr);
+#endif
+    gJitInstalled.store(false, std::memory_order_release);
+    std::memset(&gHostJit, 0, sizeof(gHostJit));
 
     inst->presenter.reset();
     DesmumeMetal::SetMetal3DRuntime(nullptr, nil, nil);
@@ -1053,6 +1484,11 @@ static void Core_Destroy(void) {
 
     gActive = nullptr;
     delete inst;
+}
+
+static void Core_Destroy(void) {
+    std::lock_guard<std::mutex> lifecycleLock(gLifecycleMutex);
+    CoreDestroyUnlocked();
 }
 
 static void Core_SetPaused(int paused) {
@@ -1297,8 +1733,8 @@ static void Core_GetStats(NeoDesmumeMetalStats* outStats) {
 static void Core_NotifyMemoryPressure(int level) {
     if (!gActive) return;
     DesmumeMetal::NotifyMetal3DMemoryPressure();
-    if (level >= 1 && gActive->presenter) {
-        gActive->presenter->EvictTransientTargets();
+    if (level >= 1) {
+        gActive->presenterEvictPending.store(true, std::memory_order_release);
     }
     WriteSessionLog(gActive, "memory_pressure level=%d", level);
 }

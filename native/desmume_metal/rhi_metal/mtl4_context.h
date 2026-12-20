@@ -244,6 +244,7 @@ public:
             m4ArgC_[i] = nil;
         }
         residencySet_ = nil;
+        attachedLayers_.clear();
         compiler4_ = nil;
         queue4_ = nil;
         queue3_ = nil;
@@ -302,7 +303,13 @@ public:
             if (q4 && [layer respondsToSelector:@selector(residencySet)]) {
                 id<MTLResidencySet> layerSet = layer.residencySet;
                 if (layerSet) {
-                    [q4 addResidencySet:layerSet];
+                    std::lock_guard<std::mutex> lk(resMutex_);
+                    const uintptr_t key = reinterpret_cast<uintptr_t>((__bridge void*)layerSet);
+                    if (std::find(attachedLayers_.begin(), attachedLayers_.end(), key) ==
+                        attachedLayers_.end()) {
+                        [q4 addResidencySet:layerSet];
+                        attachedLayers_.push_back(key);
+                    }
                 }
             }
         }
@@ -532,6 +539,7 @@ private:
     std::mutex resMutex_;
     bool residencyDirty_ = false;
     std::vector<RetiredItem> retired_;
+    std::vector<uintptr_t> attachedLayers_;
 
     bool useMetal4_ = false;
     std::atomic<bool> faultedToMetal3_{false};
