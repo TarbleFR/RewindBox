@@ -682,6 +682,48 @@ uint64_t ResourceIdToU64(MTLResourceID rid) {
     return val;
 }
 
+void PopulateTextureRecordMetaLocked(rbx_metal::TextureRecord &rec) {
+    if (rec.texture) {
+        rec.textureType = [rec.texture textureType];
+        rec.textureUsage = [rec.texture usage];
+    }
+    id<MTLTexture> st = rec.sampledTexture ? rec.sampledTexture : rec.texture;
+    if (st) {
+        rec.sampledTextureType = (st == rec.texture) ? rec.textureType : [st textureType];
+        rec.sampledTextureUsage = (st == rec.texture) ? rec.textureUsage : [st usage];
+    }
+    id<MTLTexture> sw = rec.texture;
+    uint64_t swRid = rec.gpuResourceId;
+    MTLTextureType swType = rec.textureType;
+    MTLTextureUsage swUsage = rec.textureUsage;
+    if (sw && rec.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS) {
+        MTLPixelFormat pf = [sw pixelFormat];
+        if (pf == MTLPixelFormatRGBA8Unorm_sRGB || pf == MTLPixelFormatBGRA8Unorm_sRGB) {
+            MTLPixelFormat expectedLin = (pf == MTLPixelFormatRGBA8Unorm_sRGB)
+                ? MTLPixelFormatRGBA8Unorm
+                : MTLPixelFormatBGRA8Unorm;
+            id<MTLTexture> parent = [sw parentTexture];
+            if (parent &&
+                [parent pixelFormat] == expectedLin &&
+                ([parent usage] & MTLTextureUsageShaderWrite) != 0 &&
+                [parent textureType] == swType &&
+                [parent width] == [sw width] &&
+                [parent height] == [sw height] &&
+                [parent mipmapLevelCount] == [sw mipmapLevelCount] &&
+                [parent arrayLength] == [sw arrayLength]) {
+                sw = parent;
+                swRid = ResourceIdToU64([parent gpuResourceID]);
+                swType = [parent textureType];
+                swUsage = [parent usage];
+            }
+        }
+    }
+    rec.storageWriteTexture = sw;
+    rec.storageWriteGpuResourceId = swRid;
+    rec.storageWriteTexType = swType;
+    rec.storageWriteTexUsage = swUsage;
+}
+
 MTLTextureSwizzle ToMetalSwizzle(uint8_t s, MTLTextureSwizzle fallback) {
     switch (s) {
         case 0: return MTLTextureSwizzleZero;
@@ -2220,6 +2262,7 @@ rbx_metal_status_t rbx_metal_texture_create(
         rec.heapId = heapId;
         rec.residencyTracked = trackedResidency;
         rec.isAlias = 0;
+        PopulateTextureRecordMetaLocked(rec);
         uint64_t handle = ctx->textures.insert(std::move(rec));
 
         if (effectiveStorage == RBX_METAL_STORAGE_MEMORYLESS) {
@@ -2397,6 +2440,7 @@ rbx_metal_status_t rbx_metal_texture_create_view(
         rec.parentTexHandle = desc->source_texture;
         rec.residencyTracked = trackedViewRes;
         rec.isAlias = 1;
+        PopulateTextureRecordMetaLocked(rec);
         uint64_t handle = ctx->textures.insert(std::move(rec));
         *out_texture = handle;
         return RBX_METAL_OK;
@@ -2709,6 +2753,7 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
             }
         }
         uint64_t estBytes = rec.estimatedBytes;
+        PopulateTextureRecordMetaLocked(rec);
         uint64_t handle = ctx->textures.insert(std::move(rec));
         if (!isAlias) {
             ctx->texturesPrivateBytes += estBytes;

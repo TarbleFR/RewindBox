@@ -344,11 +344,19 @@ struct BufferRecord {
 struct TextureRecord {
     id<MTLTexture> texture = nil;
     id<MTLTexture> sampledTexture = nil;
+    id<MTLTexture> storageWriteTexture = nil; // Pre-resolved linear parent for sRGB storage writes, else texture
     id<MTLBuffer> backingBuffer = nil; // Owned fallback buffer for TextureBuffer alignment
     uint64_t fallbackBackingSize = 0u;
     uint64_t estimatedBytes = 0;
     uint64_t gpuResourceId = 0;
     uint64_t sampledGpuResourceId = 0;
+    uint64_t storageWriteGpuResourceId = 0;
+    MTLTextureType textureType = MTLTextureType2D;
+    MTLTextureUsage textureUsage = MTLTextureUsageUnknown;
+    MTLTextureType sampledTextureType = MTLTextureType2D;
+    MTLTextureUsage sampledTextureUsage = MTLTextureUsageUnknown;
+    MTLTextureType storageWriteTexType = MTLTextureType2D;
+    MTLTextureUsage storageWriteTexUsage = MTLTextureUsageUnknown;
     uint32_t effectiveStorage = RBX_METAL_STORAGE_PRIVATE;
     uint32_t width = 0;
     uint32_t height = 0;
@@ -372,6 +380,10 @@ struct TextureRecord {
     uint8_t encUseMask = 0u;
     id<MTLTexture> retypedViews[10]{};
     id<MTLTexture> sampledRetypedViews[10]{};
+    uint64_t retypedViewGpuIds[10]{};
+    uint64_t sampledRetypedViewGpuIds[10]{};
+    MTLTextureUsage retypedViewUsages[10]{};
+    MTLTextureUsage sampledRetypedViewUsages[10]{};
 };
 
 struct SamplerRecord {
@@ -422,6 +434,8 @@ struct ShaderRecord {
     std::vector<uint8_t> setSlotWritable[4]; // 0 = read-only at runtime, 1 = may write at runtime
     std::vector<uint8_t> setDefaultBytes[4];
     uint16_t setDefaultDummyBitmask[4]{};
+    std::vector<uint32_t> setSlotByteOffset[4];
+    bool setDirectArgWriteOk[4]{ false, false, false, false };
 };
 
 struct CompiledShaderCacheEntry {
@@ -452,6 +466,8 @@ struct CompiledShaderCacheEntry {
     std::vector<uint8_t> setSlotWritable[4];
     std::vector<uint8_t> setDefaultBytes[4];
     uint16_t setDefaultDummyBitmask[4]{};
+    std::vector<uint32_t> setSlotByteOffset[4];
+    bool setDirectArgWriteOk[4]{ false, false, false, false };
     uint64_t spirvHashHi = 0;
     uint64_t spirvHashLo = 0;
     uint64_t spirvSize = 0;
@@ -878,10 +894,23 @@ struct DeviceContext {
     float lastBiasUnits = 0.0f;
     float lastBiasSlope = 0.0f;
     float lastBiasClamp = 0.0f;
+    float lastBlendColor[4]{ 0.0f, 0.0f, 0.0f, 0.0f };
     MTLViewport lastViewports[16]{};
     uint32_t lastViewportCount = 0u;
     MTLScissorRect lastScissors[16]{};
     uint32_t lastScissorCount = 0u;
+    bool encDsStateValid = false;
+    bool encRasterStateValid = false;
+    bool encBlendColorValid = false;
+    bool encViewportsValid = false;
+    bool encScissorsValid = false;
+    bool directTier2ArgEncodingVerified = false;
+    uint32_t m4BoundVsAddrMask = 0u;
+    uint32_t m4BoundFsAddrMask = 0u;
+    uint32_t m4BoundCsAddrMask = 0u;
+    uint64_t m4BoundVsAddr[31]{};
+    uint64_t m4BoundFsAddr[31]{};
+    uint64_t m4BoundCsAddr[31]{};
     uint32_t boundRenderReqVertMask = 0u;
     uint32_t boundRenderReqFragMask = 0u;
     uint32_t boundVertexBufMask = 0u;

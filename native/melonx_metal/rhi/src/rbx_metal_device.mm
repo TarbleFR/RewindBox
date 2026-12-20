@@ -622,6 +622,87 @@ bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
     if (ctx->zeroBuffer) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->zeroBuffer);
     if (ctx->visibilityBuffer) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->visibilityBuffer);
 
+    // Runtime self-verification of Tier-2 direct 64-bit argument buffer layout
+    // (buffer gpuAddress + offset, texture gpuResourceID, sampler gpuResourceID).
+    // If anything differs on future hardware/OS, directTier2ArgEncodingVerified stays false
+    // and draw binding falls back cleanly to MTLArgumentEncoder.
+    ctx->directTier2ArgEncodingVerified = false;
+    if (ctx->device && ctx->zeroBuffer && ctx->dummyTexture && ctx->dummySampler &&
+        [ctx->device argumentBuffersSupport] == MTLArgumentBuffersTier2 &&
+        [ctx->zeroBuffer length] >= 1024u) {
+        @try {
+            MTLArgumentDescriptor *d0 = [MTLArgumentDescriptor argumentDescriptor];
+            d0.index = 0;
+            d0.dataType = MTLDataTypePointer;
+            d0.access = MTLBindingAccessReadOnly;
+
+            MTLArgumentDescriptor *d1 = [MTLArgumentDescriptor argumentDescriptor];
+            d1.index = 1;
+            d1.dataType = MTLDataTypeTexture;
+            d1.textureType = MTLTextureType2D;
+            d1.access = MTLBindingAccessReadOnly;
+
+            MTLArgumentDescriptor *d2 = [MTLArgumentDescriptor argumentDescriptor];
+            d2.index = 2;
+            d2.dataType = MTLDataTypeSampler;
+            d2.access = MTLBindingAccessReadOnly;
+
+            id<MTLArgumentEncoder> probeEnc = [ctx->device newArgumentEncoderWithArguments:@[d0, d1, d2]];
+            NSUInteger encLen = probeEnc ? [probeEnc encodedLength] : 0u;
+            if (probeEnc && encLen >= 24u && (encLen % 8u) == 0u && encLen <= 256u) {
+                id<MTLBuffer> probeBuf = [ctx->device newBufferWithLength:encLen options:MTLResourceStorageModeShared];
+                if (probeBuf && [probeBuf contents]) {
+                    uint8_t *raw = static_cast<uint8_t *>([probeBuf contents]);
+                    std::memset(raw, 0, encLen);
+                    [probeEnc setArgumentBuffer:probeBuf offset:0];
+                    [probeEnc setBuffer:ctx->zeroBuffer offset:256 atIndex:0];
+                    [probeEnc setTexture:ctx->dummyTexture atIndex:1];
+                    [probeEnc setSamplerState:ctx->dummySampler atIndex:2];
+
+                    uint64_t wantBuf = static_cast<uint64_t>([ctx->zeroBuffer gpuAddress]) + 256ull;
+                    uint64_t wantTex = 0ull;
+                    uint64_t wantSamp = 0ull;
+                    MTLResourceID texRid = [ctx->dummyTexture gpuResourceID];
+                    MTLResourceID sampRid = [ctx->dummySampler gpuResourceID];
+                    std::memcpy(&wantTex, &texRid, sizeof(wantTex));
+                    std::memcpy(&wantSamp, &sampRid, sizeof(wantSamp));
+
+                    if (wantBuf != 0ull && wantTex != 0ull && wantSamp != 0ull &&
+                        wantBuf != wantTex && wantBuf != wantSamp && wantTex != wantSamp) {
+                        const uint64_t *w = reinterpret_cast<const uint64_t *>(raw);
+                        size_t nWords = encLen / 8u;
+                        size_t bufIdx = SIZE_MAX, texIdx = SIZE_MAX, sampIdx = SIZE_MAX;
+                        uint32_t bufCnt = 0u, texCnt = 0u, sampCnt = 0u;
+                        for (size_t i = 0u; i < nWords; ++i) {
+                            if (w[i] == wantBuf) { bufIdx = i; bufCnt++; }
+                            if (w[i] == wantTex) { texIdx = i; texCnt++; }
+                            if (w[i] == wantSamp) { sampIdx = i; sampCnt++; }
+                        }
+                        if (bufCnt == 1u && texCnt == 1u && sampCnt == 1u) {
+                            std::vector<uint64_t> snap(w, w + nWords);
+                            [probeEnc setBuffer:ctx->zeroBuffer offset:512 atIndex:0];
+                            [probeEnc setTexture:nil atIndex:1];
+                            [probeEnc setSamplerState:nil atIndex:2];
+                            bool exact = (w[bufIdx] == wantBuf + 256ull) &&
+                                         (w[texIdx] == 0ull) &&
+                                         (w[sampIdx] == 0ull);
+                            for (size_t i = 0u; exact && i < nWords; ++i) {
+                                if (i != bufIdx && i != texIdx && i != sampIdx && w[i] != snap[i]) {
+                                    exact = false;
+                                }
+                            }
+                            ctx->directTier2ArgEncodingVerified = exact;
+                        }
+                    }
+                }
+            }
+        } @catch (NSException *) {
+            ctx->directTier2ArgEncodingVerified = false;
+        }
+    }
+    NSLog(@"[RewindBoxMetalRHI] Direct Tier-2 arg encoding verified=%u",
+          ctx->directTier2ArgEncodingVerified ? 1u : 0u);
+
     // Probe Metal 4 runtime capabilities (iOS 26+ / macOS 26+, safe Metal 3 fallback).
     // Shader compilation creates 1 dedicated MTL4Compiler + MTL4PipelineDataSetSerializer per worker
     // thread lazily (never a single global shared compiler across threads).

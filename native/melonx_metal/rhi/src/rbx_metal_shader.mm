@@ -1335,12 +1335,17 @@ void BuildDefaultTemplatesLocked(
     rbx_metal::DeviceContext *ctx,
     const id<MTLArgumentEncoder> encs[4],
     const uint64_t encLens[4],
+    const uint32_t setBufferSizesArgId[4],
     const std::vector<rbx_metal::ArgSlotDefault> setDefaults[4],
     std::vector<uint8_t> outBytes[4],
-    uint16_t outDummyBitmask[4]) {
+    uint16_t outDummyBitmask[4],
+    std::vector<uint32_t> outSlotByteOffset[4],
+    bool outDirectOk[4]) {
     for (uint32_t s = 0u; s < 4u; ++s) {
         outBytes[s].clear();
         outDummyBitmask[s] = 0u;
+        outSlotByteOffset[s].clear();
+        outDirectOk[s] = false;
     }
     if (!ctx || !ctx->device) return;
     uint64_t maxLen = 0u;
@@ -1360,6 +1365,12 @@ void BuildDefaultTemplatesLocked(
     void *contents = [ctx->argTemplateScratchBuf contents];
     if (!contents) return;
 
+    uint64_t dummySamplerWord = 0ull;
+    if (ctx->dummySampler) {
+        MTLResourceID rid = [ctx->dummySampler gpuResourceID];
+        std::memcpy(&dummySamplerWord, &rid, sizeof(dummySamplerWord));
+    }
+
     for (uint32_t s = 0u; s < 4u; ++s) {
         id<MTLArgumentEncoder> enc = encs[s];
         uint64_t len = encLens[s];
@@ -1367,7 +1378,9 @@ void BuildDefaultTemplatesLocked(
         std::memset(contents, 0, static_cast<size_t>(len));
         [enc setArgumentBuffer:ctx->argTemplateScratchBuf offset:0];
         uint16_t dmask = 0u;
+        uint32_t maxArgId = 0u;
         for (const auto &def : setDefaults[s]) {
+            maxArgId = std::max(maxArgId, def.argId + 1u);
             if (def.kind == 0u) {
                 if (ctx->zeroBuffer) {
                     [enc setBuffer:ctx->zeroBuffer offset:0 atIndex:def.argId];
@@ -1389,6 +1402,74 @@ void BuildDefaultTemplatesLocked(
         outBytes[s].resize(static_cast<size_t>(len));
         std::memcpy(outBytes[s].data(), contents, static_cast<size_t>(len));
         outDummyBitmask[s] = dmask;
+
+        // Per-slot verified 64-bit byte offset discovery for direct Tier-2 writes.
+        if (ctx->directTier2ArgEncodingVerified &&
+            maxArgId > 0u &&
+            maxArgId <= 4096u &&
+            len >= 8u &&
+            (len % 8u) == 0u &&
+            len <= 65536u &&
+            ctx->zeroBufferGpuAddr != 0ull) {
+            const size_t nWords = static_cast<size_t>(len / 8u);
+            uint64_t *curW = static_cast<uint64_t *>(contents);
+            const uint64_t *baseW = reinterpret_cast<const uint64_t *>(outBytes[s].data());
+            std::vector<uint32_t> slotOff(maxArgId, UINT32_MAX);
+            std::vector<uint8_t> wordUsed(nWords, 0u);
+            bool allOk = true;
+            for (const auto &def : setDefaults[s]) {
+                uint64_t expectedWord = 0ull;
+                if (def.kind == 0u) {
+                    expectedWord = ctx->zeroBufferGpuAddr;
+                    [enc setBuffer:nil offset:0 atIndex:def.argId];
+                } else if (def.kind == 1u) {
+                    id<MTLTexture> dt = rbx_metal::GetDummyTextureForType(ctx, def.texType);
+                    if (dt) {
+                        MTLResourceID rid = [dt gpuResourceID];
+                        std::memcpy(&expectedWord, &rid, sizeof(expectedWord));
+                    }
+                    [enc setTexture:nil atIndex:def.argId];
+                } else {
+                    expectedWord = dummySamplerWord;
+                    [enc setSamplerState:nil atIndex:def.argId];
+                }
+                if (expectedWord == 0ull) {
+                    allOk = false;
+                    break;
+                }
+                size_t diffWord = SIZE_MAX;
+                uint32_t diffCount = 0u;
+                for (size_t w = 0u; w < nWords; ++w) {
+                    if (curW[w] != baseW[w]) {
+                        diffWord = w;
+                        diffCount++;
+                        if (diffCount > 1u) break;
+                    }
+                }
+                if (diffCount != 1u ||
+                    curW[diffWord] != 0ull ||
+                    baseW[diffWord] != expectedWord ||
+                    wordUsed[diffWord] != 0u) {
+                    // Restore scratch buffer before aborting.
+                    std::memcpy(contents, outBytes[s].data(), static_cast<size_t>(len));
+                    allOk = false;
+                    break;
+                }
+                curW[diffWord] = baseW[diffWord];
+                wordUsed[diffWord] = 1u;
+                slotOff[def.argId] = static_cast<uint32_t>(diffWord * 8u);
+            }
+            if (allOk && setBufferSizesArgId[s] != UINT32_MAX) {
+                uint32_t szId = setBufferSizesArgId[s];
+                if (szId >= slotOff.size() || slotOff[szId] == UINT32_MAX) {
+                    allOk = false;
+                }
+            }
+            if (allOk) {
+                outSlotByteOffset[s] = std::move(slotOff);
+                outDirectOk[s] = true;
+            }
+        }
     }
 }
 
@@ -2307,6 +2388,8 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                         rec.setSlotWritable[s] = entry.setSlotWritable[s];
                         rec.setDefaultBytes[s] = entry.setDefaultBytes[s];
                         rec.setDefaultDummyBitmask[s] = entry.setDefaultDummyBitmask[s];
+                        rec.setSlotByteOffset[s] = entry.setSlotByteOffset[s];
+                        rec.setDirectArgWriteOk[s] = entry.setDirectArgWriteOk[s];
                     }
                     uint64_t handle = ctx->shaders.insert(std::move(rec));
                     *out_shader = handle;
@@ -3189,8 +3272,19 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
         std::lock_guard<std::mutex> lock(ctx->mutex);
         std::vector<uint8_t> defaultBytes[4];
         uint16_t defaultDummyMask[4]{};
+        std::vector<uint32_t> slotByteOffset[4];
+        bool directArgWriteOk[4]{ false, false, false, false };
         if (!desc->allow_discrete_sets_0_to_3) {
-            BuildDefaultTemplatesLocked(ctx, encs.data(), encLens, setDefaults, defaultBytes, defaultDummyMask);
+            BuildDefaultTemplatesLocked(
+                ctx,
+                encs.data(),
+                encLens,
+                setBufferSizesArgId,
+                setDefaults,
+                defaultBytes,
+                defaultDummyMask,
+                slotByteOffset,
+                directArgWriteOk);
         }
 
         rbx_metal::ShaderRecord rec;
@@ -3239,6 +3333,8 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
             rec.setSlotWritable[s] = slotWritable[s];
             rec.setDefaultBytes[s] = defaultBytes[s];
             rec.setDefaultDummyBitmask[s] = defaultDummyMask[s];
+            rec.setSlotByteOffset[s] = slotByteOffset[s];
+            rec.setDirectArgWriteOk[s] = directArgWriteOk[s];
         }
 
         size_t totalCachedShaders = 0u;
@@ -3300,6 +3396,8 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                 ce.setSlotWritable[s] = std::move(slotWritable[s]);
                 ce.setDefaultBytes[s] = std::move(defaultBytes[s]);
                 ce.setDefaultDummyBitmask[s] = defaultDummyMask[s];
+                ce.setSlotByteOffset[s] = std::move(slotByteOffset[s]);
+                ce.setDirectArgWriteOk[s] = directArgWriteOk[s];
             }
             ce.spirvHashHi = cacheHash;
             ce.spirvHashLo = cacheHashLo;
