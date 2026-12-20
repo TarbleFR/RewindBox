@@ -257,7 +257,7 @@ id<MTLTexture> PresentEnhancer::PrepareSpatialSlot(Scheduler& scheduler,
     }
 
     const u32 out_w = std::min<u32>(std::min<u32>(dst_w, in_w * 4u), 3840u);
-    const u32 out_h = std::min<u32>(std::min<u32>(dst_h, in_h * 4u), 2880u);
+    const u32 out_h = std::min<u32>(std::min<u32>(dst_h, in_h * 4u), 3840u);
     if (out_w <= in_w || out_h <= in_h) {
         ReleaseSpatialSlot(scheduler, slot);
         return in_tex;

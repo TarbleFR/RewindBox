@@ -17,6 +17,7 @@
 #import <QuartzCore/CAMetalLayer.h>
 #import <UIKit/UIKit.h>
 #import <rewind_translation/RewindTranslation.h>
+#import <objc/message.h>
 #import <objc/runtime.h>
 
 #include <algorithm>
@@ -1095,7 +1096,8 @@ static BOOL AzaharMetalDeviceSupportsSpatial(id<MTLDevice> dev) {
     AzaharMetalEnsureMetalFXLoaded();
     Class cls = NSClassFromString(@"MTLFXSpatialScalerDescriptor");
     if (cls && [cls respondsToSelector:@selector(supportsDevice:)]) {
-        return [cls supportsDevice:dev] != NO;
+        return reinterpret_cast<BOOL (*)(id, SEL, id)>(objc_msgSend)(
+                   cls, @selector(supportsDevice:), dev) != NO;
     }
     return NO;
 }
@@ -1106,7 +1108,8 @@ static BOOL AzaharMetalDeviceSupportsFI(id<MTLDevice> dev) {
     if (@available(iOS 26.0, *)) {
         Class cls = NSClassFromString(@"MTLFXFrameInterpolatorDescriptor");
         if (cls && [cls respondsToSelector:@selector(supportsDevice:)]) {
-            return [cls supportsDevice:dev] != NO;
+            return reinterpret_cast<BOOL (*)(id, SEL, id)>(objc_msgSend)(
+                       cls, @selector(supportsDevice:), dev) != NO;
         }
     }
     return NO;
