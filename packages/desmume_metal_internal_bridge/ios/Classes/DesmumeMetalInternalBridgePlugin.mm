@@ -14,6 +14,7 @@
 //     Post-Filter, MetalFX Spatial Upscaling, and Metal Frame Interpolation (iOS 26+)
 
 #import "DesmumeMetalInternalBridgePlugin.h"
+#import "DesmumeMetalAchievements.h"
 #import "DesmumeMetalCoreABI.h"
 #import "DesmumeMetalJitArena.h"
 #import "DesmumeMetalJitSession.h"
@@ -24,7 +25,9 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <UIKit/UIKit.h>
+#import <achievement_translation/RBAchievementTranslation.h>
 #import <objc/runtime.h>
+#import <retro_achievements_session/RBRASession.h>
 #import <rewind_translation/RewindTranslation.h>
 
 #include <algorithm>
@@ -656,13 +659,17 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 @property(nonatomic, copy, nullable) NSString* contentName;
 @property(nonatomic, copy, nullable) NSString* romTitle;
 @property(nonatomic, copy, nullable) NSString* statesDir;
+@property(nonatomic, copy, nullable) NSString* cacheDir;
 @property(nonatomic, copy, nullable) NSString* localeTag;
+@property(nonatomic, copy, nullable) NSString* raGameHash;
+@property(nonatomic, strong, nullable) NSDictionary* achievementConfiguration;
 @property(nonatomic, assign) NeoDesmumeMetalGraphicsConfig graphicsConfig;
 @property(nonatomic, assign) BOOL metalfxSpatialSupported;
 @property(nonatomic, assign) BOOL metalfxFiSupported;
 @property(nonatomic, assign) BOOL showHud;
 - (instancetype)initWithCoreAPI:(const NeoDesmumeMetalAPI*)api renderView:(UIView*)renderView;
 - (void)activateSessionInput;
+- (void)startAchievementsIfConfigured;
 - (void)restoreGameControllersAndCleanup;
 - (void)applyExternalGraphicsConfig:(NeoDesmumeMetalGraphicsConfig)cfg;
 - (void)markClosed;
@@ -678,6 +685,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     CADisplayLink* _proMotionLink;
     double _observedDisplayHz;
     RBTranslationSessionHandle* _translationSession;
+    DesmumeMetalAchievements* _achievements;
 
     std::atomic<uint32_t> _touchButtons;
     std::atomic<uint32_t> _gamepadButtons;
@@ -722,11 +730,90 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 }
 
 - (void)dealloc {
+    [self teardownAchievements];
     [self restoreGameControllersAndCleanup];
     if (!_orientationRestored) {
         _orientationRestored = YES;
         DesmumeMetalSetGameOrientationMask(0);
     }
+}
+
+- (void)startAchievementsIfConfigured {
+    NSDictionary* cfg = self.achievementConfiguration;
+    if (!cfg || !_api || _closed.load(std::memory_order_acquire)) return;
+
+    __weak __typeof__(self) weakSelf = self;
+    RBRASetStatusPresenter(cfg, ^(NSString* key, NSString* title, NSString* message, NSTimeInterval duration) {
+        (void)key;
+        __strong __typeof__(weakSelf) owner = weakSelf;
+        if (!owner || owner->_closed.load(std::memory_order_acquire) || owner.achievementConfiguration != cfg) return;
+        RBAchievementPresent(owner, 0, title, message, @"", duration, 3, ^UIView* {
+            __strong __typeof__(weakSelf) s = weakSelf;
+            return s ? s.view : nil;
+        }, ^BOOL {
+            __strong __typeof__(weakSelf) s = weakSelf;
+            return s != nil && !s->_closed.load(std::memory_order_acquire) && s.achievementConfiguration == cfg;
+        });
+    });
+
+    _achievements = [[DesmumeMetalAchievements alloc] initWithConfiguration:cfg
+                                                                        api:_api
+                                                                    romPath:(self.romPath ?: @"")
+                                                                   cacheDir:(self.cacheDir ?: @"")
+                                                                preHashHint:self.raGameHash];
+    _achievements.unlocked = ^(NSUInteger achievementID, NSString* title, NSString* description, NSUInteger points) {
+        __strong __typeof__(weakSelf) owner = weakSelf;
+        if (!owner || owner->_closed.load(std::memory_order_acquire) || owner.achievementConfiguration != cfg ||
+            ![cfg[@"notifications"] boolValue]) return;
+        RBAchievementPresent(owner, (NSInteger)achievementID, title, description,
+                             RBRAPointsText(cfg, points), 4.0, 1, ^UIView* {
+            __strong __typeof__(weakSelf) s = weakSelf;
+            return s ? s.view : nil;
+        }, ^BOOL {
+            __strong __typeof__(weakSelf) s = weakSelf;
+            return s != nil && !s->_closed.load(std::memory_order_acquire) &&
+                   s.achievementConfiguration == cfg && [cfg[@"notifications"] boolValue];
+        });
+    };
+    _achievements.progress = ^(NSUInteger achievementID, NSString* title, NSString* description,
+                               NSString* measuredProgress) {
+        __strong __typeof__(weakSelf) owner = weakSelf;
+        if (!owner || owner->_closed.load(std::memory_order_acquire) || owner.achievementConfiguration != cfg ||
+            ![cfg[@"notifications"] boolValue]) return;
+        RBAchievementPresent(owner, (NSInteger)achievementID, title, description,
+                             measuredProgress ?: @"", 2.2, 2, ^UIView* {
+            __strong __typeof__(weakSelf) s = weakSelf;
+            return s ? s.view : nil;
+        }, ^BOOL {
+            __strong __typeof__(weakSelf) s = weakSelf;
+            return s != nil && !s->_closed.load(std::memory_order_acquire) &&
+                   s.achievementConfiguration == cfg && [cfg[@"notifications"] boolValue];
+        });
+    };
+    _achievements.challenge = ^(NSUInteger achievementID, BOOL active, NSString* title, NSString* description) {
+        __strong __typeof__(weakSelf) owner = weakSelf;
+        if (!owner || owner->_closed.load(std::memory_order_acquire) || owner.achievementConfiguration != cfg) return;
+        if (active && ![cfg[@"notifications"] boolValue]) return;
+        RBAchievementChallenge(owner, (NSInteger)achievementID, active, title, description, ^UIView* {
+            __strong __typeof__(weakSelf) s = weakSelf;
+            return s ? s.view : nil;
+        }, ^BOOL {
+            __strong __typeof__(weakSelf) s = weakSelf;
+            return s != nil && !s->_closed.load(std::memory_order_acquire) &&
+                   s.achievementConfiguration == cfg && [cfg[@"notifications"] boolValue];
+        });
+    };
+    [_achievements startWithCheatsEnabled:NO];
+}
+
+- (void)teardownAchievements {
+    NSDictionary* raConfig = self.achievementConfiguration;
+    self.achievementConfiguration = nil;
+    if (raConfig) RBRASetStatusPresenter(raConfig, nil);
+    RBAchievementClearChallenges(self);
+    [_achievements shutdown];
+    _achievements = nil;
+    if (raConfig) RBRAEndSession(raConfig);
 }
 
 - (BOOL)prefersStatusBarHidden { return YES; }
@@ -1095,6 +1182,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     if (_api->flush_saves) _api->flush_saves();
     if (!_menuOpen.load(std::memory_order_acquire)) {
         _appBackgroundPaused = YES;
+        [_achievements setPaused:YES];
         _api->set_paused(1);
     }
     if (_proMotionLink) {
@@ -1108,6 +1196,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     if (_appBackgroundPaused && !_menuOpen.load(std::memory_order_acquire)) {
         _appBackgroundPaused = NO;
         _api->set_paused(0);
+        [_achievements setPaused:NO];
     }
     [self updateDisplayRefreshRateForConfig:self.graphicsConfig];
 }
@@ -1117,6 +1206,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     if (_closed.load(std::memory_order_acquire) || !_api) return;
     if (_api->flush_saves) _api->flush_saves();
     _appBackgroundPaused = YES;
+    [_achievements setPaused:YES];
     _api->set_paused(1);
     [self updateDisplayRefreshRateForConfig:self.graphicsConfig];
 }
@@ -1311,6 +1401,19 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 
 - (void)performStateOp:(BOOL)saving slot:(uint32_t)slot {
     if (_closed.load(std::memory_order_acquire) || _stateOpInFlight || !_api) return;
+    if (!saving && _achievements && _achievements.hardcoreRestrictionsActive) {
+        NSString* msg = RBRALocalizedText(@"hardcoreBlocked", self.localeTag ?: @"fr");
+        if (_menuNav) {
+            UIAlertController* alert = [UIAlertController alertControllerWithTitle:RBAchievementMenuTitle(self.localeTag)
+                                                                           message:msg
+                                                                    preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+            [_menuNav presentViewController:alert animated:YES completion:nil];
+        } else {
+            [self showToast:msg isError:YES];
+        }
+        return;
+    }
     NSString* path = saving ? [self statePathForSlot:slot] : [self existingStatePathForSlot:slot];
     if (!saving && path.length == 0) {
         if (_menuNav) {
@@ -1434,15 +1537,26 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
                                                 destructive:NO handler:^{
         [weakSelf presentStateSlotPicker:YES];
     }]];
+    const BOOL hardcoreBlocked = (_achievements != nil && _achievements.hardcoreRestrictionsActive);
     [gameRows addObject:[RBDesmumeMetalMenuRow rowWithTitle:@"Charger l'état"
-                                                     detail:loadSummary
+                                                     detail:(hardcoreBlocked
+                                                                 ? RBRALocalizedText(@"hardcoreBlocked", self.localeTag ?: @"fr")
+                                                                 : loadSummary)
                                                 destructive:NO handler:^{
-        [weakSelf presentStateSlotPicker:NO];
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s) return;
+        if (s->_achievements && s->_achievements.hardcoreRestrictionsActive) {
+            [s performStateOp:NO slot:s->_selectedSaveSlot];
+            return;
+        }
+        [s presentStateSlotPicker:NO];
     }]];
     [gameRows addObject:[RBDesmumeMetalMenuRow rowWithTitle:@"Redémarrer le jeu" detail:nil destructive:NO handler:^{
         __strong __typeof__(weakSelf) s = weakSelf;
         if (!s) return;
         if (s->_api && s->_api->reset) s->_api->reset();
+        RBAchievementClearChallenges(s);
+        [s->_achievements notifyReset];
         [s closeQuickMenuAndResume];
     }]];
 
@@ -1568,6 +1682,23 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
                                                         onDismiss:^{ [s reloadMenuData]; }
                                                  onCloseAndResume:^{ [s closeQuickMenuAndResume]; }];
     }]];
+    NSString* raDetail = _achievements
+        ? [(_achievements.statusSummary ?: @"") stringByAppendingString:@" ›"]
+        : @"Désactivé";
+    [toolRows addObject:[RBDesmumeMetalMenuRow
+        rowWithTitle:RBAchievementMenuTitle(self.localeTag)
+              detail:raDetail
+         destructive:NO handler:^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s || !s->_achievements || !s->_menuNav) return;
+        NSArray<NSDictionary*>* items = [s->_achievements snapshotAchievementItems];
+        UIViewController* raVC = RBAchievementCreateListController(
+            s.romTitle ?: @"", s->_achievements.statusSummary, items, s.localeTag, ^{
+                __strong __typeof__(weakSelf) inner = weakSelf;
+                if (inner) [inner closeQuickMenuAndResume];
+            });
+        [s->_menuNav pushViewController:raVC animated:YES];
+    }]];
     [toolRows addObject:[RBDesmumeMetalMenuRow
         rowWithTitle:@"Graphique performances (HUD)"
               detail:(self.showHud ? @"Activé" : @"Désactivé")
@@ -1634,6 +1765,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     if (_closed.load(std::memory_order_acquire) || _menuOpen.exchange(true, std::memory_order_acq_rel)) return;
     [_overlayView releaseAllTouches];
     [_translationSession setPaused:YES];
+    [_achievements setPaused:YES];
     if (_api && _api->set_paused) _api->set_paused(1);
 
     __weak __typeof__(self) weakSelf = self;
@@ -1656,6 +1788,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     _menuVC = nil;
     _menuOpen.store(false, std::memory_order_release);
     [_translationSession setPaused:NO];
+    [_achievements setPaused:NO];
     if (!_closed.load(std::memory_order_acquire) && _api && _api->set_paused) {
         _api->set_paused(0);
     }
@@ -1671,6 +1804,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         __strong __typeof__(weakSelf) s = weakSelf;
         if (!s || s->_closed.load(std::memory_order_acquire)) return;
         [s->_translationSession setPaused:NO];
+        [s->_achievements setPaused:NO];
         if (s->_api && s->_api->set_paused) s->_api->set_paused(0);
     };
     if (nav) {
@@ -1696,6 +1830,9 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 - (void)closeSessionWithReason:(NSString*)reason {
     if (_closed.exchange(true, std::memory_order_acq_rel)) return;
     _menuOpen.store(false, std::memory_order_release);
+    // Stop RetroAchievements synchronously BEFORE onSessionEnded triggers api->destroy()
+    // so rcheevos never reads freed DS Main RAM.
+    [self teardownAchievements];
     [self restoreGameControllersAndCleanup];
     if (!_orientationRestored) {
         _orientationRestored = YES;
@@ -1953,6 +2090,8 @@ static UIViewController* TopPresenterViewController(void) {
                 : (romPath.lastPathComponent.stringByDeletingPathExtension ?: @"game");
         NSString* romTitle  = [args[@"title"] isKindOfClass:NSString.class] ? args[@"title"] : romPath.lastPathComponent;
         NSString* localeTag = [args[@"locale"] isKindOfClass:NSString.class] ? args[@"locale"] : @"fr";
+        NSDictionary* raConfig = RBRATakeLaunchConfiguration(args, @"desmume_metal");
+        NSString* raGameHash = [args[@"raGameHash"] isKindOfClass:NSString.class] ? args[@"raGameHash"] : nil;
         NSDictionary* gfxDict = [args[@"graphics"] isKindOfClass:NSDictionary.class] ? args[@"graphics"] : @{};
         NeoDesmumeMetalGraphicsConfig gfxCfg = ParseGraphicsConfig(gfxDict);
 
@@ -2000,6 +2139,7 @@ static UIViewController* TopPresenterViewController(void) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 __strong __typeof__(weakSelf) s = weakSelf;
                 if (!s) {
+                    if (raConfig) RBRAEndSession(raConfig);
                     if (createRc == 0) {
                         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
                             if (gDmCoreAPI) gDmCoreAPI->destroy();
@@ -2010,6 +2150,7 @@ static UIViewController* TopPresenterViewController(void) {
                 }
 
                 if (createRc != 0) {
+                    if (raConfig) RBRAEndSession(raConfig);
                     s->_sessionActive = NO;
                     result(@{@"success": @NO, @"code": @"CREATE_FAILED", @"message": createErrMsg});
                     return;
@@ -2017,6 +2158,7 @@ static UIViewController* TopPresenterViewController(void) {
 
                 UIView* renderView = (__bridge UIView*)gDmCoreAPI->get_render_view();
                 if (!renderView) {
+                    if (raConfig) RBRAEndSession(raConfig);
                     dispatch_async(s->_lifecycleQueue, ^{
                         if (gDmCoreAPI) gDmCoreAPI->destroy();
                         dispatch_async(dispatch_get_main_queue(), ^{
@@ -2029,6 +2171,7 @@ static UIViewController* TopPresenterViewController(void) {
 
                 UIViewController* presenter = TopPresenterViewController();
                 if (!presenter) {
+                    if (raConfig) RBRAEndSession(raConfig);
                     dispatch_async(s->_lifecycleQueue, ^{
                         if (gDmCoreAPI) gDmCoreAPI->destroy();
                         dispatch_async(dispatch_get_main_queue(), ^{
@@ -2045,7 +2188,10 @@ static UIViewController* TopPresenterViewController(void) {
                 vc.contentName = contentName;
                 vc.romTitle = romTitle;
                 vc.statesDir = statesDir;
+                vc.cacheDir = cacheDir;
                 vc.localeTag = localeTag;
+                vc.raGameHash = raGameHash;
+                vc.achievementConfiguration = raConfig;
                 vc.graphicsConfig = gfxCfg;
                 vc.showHud = (gfxCfg.showHud != 0);
                 vc.metalfxSpatialSupported = (caps.metalfxSpatialSupported != 0);
@@ -2081,6 +2227,7 @@ static UIViewController* TopPresenterViewController(void) {
                         return;
                     }
                     [vc activateSessionInput];
+                    [vc startAchievementsIfConfigured];
                     result(@{
                         @"success": @YES,
                         @"metal4Supported": @(caps.metal4Supported != 0),

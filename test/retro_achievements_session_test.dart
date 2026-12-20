@@ -58,13 +58,13 @@ void main() {
     expect(service.preferences.enabled, isFalse);
   });
 
-  for (final engine in ['dolphin', 'armsx2', 'libretro', 'rpcs3', 'beetle_metal']) {
+  for (final engine in ['dolphin', 'armsx2', 'libretro', 'rpcs3', 'beetle_metal', 'desmume_metal']) {
     test('$engine consumes one central policy, never a web key or a password', () async {
       await service.setEnabled(true);
       await service.setHardcore(true);
       final launch = await service.prepareLaunch(engine: engine,
-        system: engine == 'dolphin' ? 'gc' : engine == 'armsx2' ? 'ps2' : engine == 'rpcs3' ? 'ps3' : engine == 'beetle_metal' ? 'ps1' : 'gba',
-        core: engine == 'libretro' ? 'mgba' : engine == 'beetle_metal' ? 'beetle_metal' : null, language: 'zh_Hant');
+        system: engine == 'dolphin' ? 'gc' : engine == 'armsx2' ? 'ps2' : engine == 'rpcs3' ? 'ps3' : engine == 'beetle_metal' ? 'ps1' : engine == 'desmume_metal' ? 'ds' : 'gba',
+        core: engine == 'libretro' ? 'mgba' : engine == 'beetle_metal' ? 'beetle_metal' : engine == 'desmume_metal' ? 'desmume_metal' : null, language: 'zh_Hant');
       expect(launch['enabled'], isTrue);
       expect(prepared.single['hardcore'], isTrue);
       expect(prepared.single['language'], 'zh_Hant');

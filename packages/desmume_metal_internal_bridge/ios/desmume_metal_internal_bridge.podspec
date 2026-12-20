@@ -12,9 +12,14 @@ MetalFX Frame Interpolation, and CoreAudio sink behind a versioned C ABI
   s.license          = { :type => 'GPL-3.0-or-later' }
   s.author           = { 'RewindBox' => 'TarbleFR' }
   s.source           = { :path => '.' }
-  s.source_files     = 'Classes/**/*'
+  s.source_files     = 'Classes/**/*',
+                       'ThirdParty/rcheevos/include/*.h',
+                       'ThirdParty/rcheevos/src/**/*.{h,c}'
   s.public_header_files = 'Classes/DesmumeMetalInternalBridgePlugin.h'
+  s.preserve_paths   = 'ThirdParty/**/*'
   s.dependency 'Flutter'
+  s.dependency 'achievement_translation'
+  s.dependency 'retro_achievements_session'
   s.dependency 'rewind_translation'
   s.platform = :ios, '18.0'
   s.ios.deployment_target = '18.0'
@@ -24,6 +29,10 @@ MetalFX Frame Interpolation, and CoreAudio sink behind a versioned C ABI
   s.pod_target_xcconfig = {
     'DEFINES_MODULE' => 'YES',
     'CLANG_CXX_LANGUAGE_STANDARD' => 'c++20',
-    'CLANG_ENABLE_OBJC_ARC' => 'YES'
+    'CLANG_ENABLE_OBJC_ARC' => 'YES',
+    'HEADER_SEARCH_PATHS' => '$(inherited) "${PODS_TARGET_SRCROOT}/ThirdParty/rcheevos/include" ' \
+                             '"${PODS_TARGET_SRCROOT}/ThirdParty/rcheevos/src"',
+    'GCC_PREPROCESSOR_DEFINITIONS' => '$(inherited) RC_CLIENT_SUPPORTS_HASH=1',
+    'OTHER_LDFLAGS' => '$(inherited) -ObjC'
   }
 end

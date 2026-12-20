@@ -16,6 +16,9 @@ import 'libretro_internal_service.dart';
 import 'local_dev_vpn_route_service.dart';
 import 'logger_service.dart';
 import 'pairing_file_service.dart';
+import 'retro_achievements_identity.dart';
+import 'retro_achievements_session_service.dart';
+import 'retroachievements_hash_service.dart';
 
 /// Nintendo DS emulation engine selection.
 ///
@@ -469,6 +472,51 @@ abstract final class DesmumeMetalInternalService {
     final cacheDir = await cacheDirectory();
     final logFile = await liveDebugLogFile();
     final identity = await _readBundledIdentity();
+
+    final raLaunch = await RetroAchievementsSessionService.shared.prepareLaunch(
+      engine: 'desmume_metal',
+      system: 'ds',
+      core: 'desmume_metal',
+      language: locale.toLanguageTag(),
+      contentPath: originalRomPath,
+    );
+    String? raGameHash;
+    if (raLaunch['enabled'] == true) {
+      const int kRaConsoleNintendoDs = 18;
+      try {
+        final rec = await RetroAchievementsHashService.identityStore.rom(originalRomPath);
+        if (rec != null &&
+            rec.hash != null &&
+            rec.hash!.isNotEmpty &&
+            rec.algorithm >= RetroAchievementsNativeHash.algorithm) {
+          raGameHash = rec.hash;
+        }
+      } catch (_) {}
+      final isZip = effectiveRomPath.toLowerCase().endsWith('.zip');
+      if ((raGameHash == null || raGameHash.isEmpty) &&
+          !isZip &&
+          RetroAchievementsNativeHash.available) {
+        try {
+          raGameHash = await RetroAchievementsNativeHash.hash(
+            p.normalize(effectiveRomPath),
+            kRaConsoleNintendoDs,
+          ).timeout(const Duration(seconds: 6), onTimeout: () => null);
+          if (raGameHash != null && raGameHash.isNotEmpty) {
+            try {
+              await RetroAchievementsHashService.identityStore.saveHash(
+                originalRomPath,
+                raGameHash,
+                consoleId: kRaConsoleNintendoDs,
+                algorithm: RetroAchievementsNativeHash.algorithm,
+              );
+            } catch (_) {}
+          }
+        } catch (e) {
+          _log.w('[DesmumeMetal] RA native hash failed ($e); native rcheevos will identify file.');
+        }
+      }
+    }
+
     final jitPrepared = await _tryPrepareJit(settings);
 
     final graphicsPayload = <String, Object?>{
@@ -497,6 +545,8 @@ abstract final class DesmumeMetalInternalService {
 
     try {
       final res = await DesmumeMetalInternalBridge.launch(<String, Object?>{
+        ...raLaunch,
+        if (raGameHash != null && raGameHash.isNotEmpty) 'raGameHash': raGameHash,
         'romPath': p.normalize(effectiveRomPath),
         'contentName': p.basenameWithoutExtension(originalRomPath),
         'systemDir': sysDir.path,
@@ -535,6 +585,7 @@ abstract final class DesmumeMetalInternalService {
         );
       }
 
+      await RetroAchievementsSessionService.shared.finishLaunch(raLaunch);
       if (extracted7z) {
         unawaited(ArchiveService.cleanupTempFolder(system.folderName, originalRomPath));
       }
@@ -548,6 +599,7 @@ abstract final class DesmumeMetalInternalService {
         technicalDetails: 'DesmumeMetal ($code): $msg',
       );
     } catch (e) {
+      await RetroAchievementsSessionService.shared.finishLaunch(raLaunch);
       if (extracted7z) {
         unawaited(ArchiveService.cleanupTempFolder(system.folderName, originalRomPath));
       }
