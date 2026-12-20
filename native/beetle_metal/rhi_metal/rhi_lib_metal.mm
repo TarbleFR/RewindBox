@@ -4289,10 +4289,7 @@ static void UpdateMetricsAndLog(const BeetleMetal::PresentStats& pStats,
         else gMtl.winDuplicatedFrames++;
     }
     gMtl.winPresentedFrames += pStats.presentedCount;
-    if (pStats.emittedInterpolatedFrame) {
-        gMtl.winInterpolatedFrames++;
-        gMtl.winPresentedFrames++;
-    }
+    gMtl.winInterpolatedFrames += pStats.interpolatedCount;
 
     auto& m = gMtl.latestMetrics;
     m.struct_size = sizeof(m);

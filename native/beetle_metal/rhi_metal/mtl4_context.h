@@ -1644,7 +1644,8 @@ public:
                               MTLPrimitiveType primType,
                               uint32_t vertCount,
                               bool isFinalDrawable,
-                              id<MTLBuffer> extraFragBuf1 = nil) {
+                              id<MTLBuffer> extraFragBuf1 = nil,
+                              id<MTLTexture> t3 = nil) {
         if (!pso || !dst || !EnsureFrameCommandBuffer()) return;
 
         if (useMetal4_) {
@@ -1680,6 +1681,7 @@ public:
                 if (t0) [ft setTexture:t0.gpuResourceID atIndex:0];
                 if (t1) [ft setTexture:t1.gpuResourceID atIndex:1];
                 if (t2) [ft setTexture:t2.gpuResourceID atIndex:2];
+                if (t3) [ft setTexture:t3.gpuResourceID atIndex:3];
                 [enc setArgumentTable:ft atStages:MTLRenderStageFragment];
 
                 [enc drawPrimitives:primType vertexStart:0 vertexCount:vertCount];
@@ -1713,6 +1715,7 @@ public:
         if (t0) [enc setFragmentTexture:t0 atIndex:0];
         if (t1) [enc setFragmentTexture:t1 atIndex:1];
         if (t2) [enc setFragmentTexture:t2 atIndex:2];
+        if (t3) [enc setFragmentTexture:t3 atIndex:3];
         [enc drawPrimitives:primType vertexStart:0 vertexCount:vertCount];
         [enc endEncoding];
     }

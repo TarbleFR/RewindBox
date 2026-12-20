@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <mutex>
 #include "BeetleMetalCoreABI.h"
+#include "psx_shader_common.h"
 #include "rhi_metal/mtl4_context.h"
 
 namespace BeetleMetal {
@@ -47,7 +48,7 @@ struct PresentStats {
     uint32_t outputWidth = 0;
     uint32_t outputHeight = 0;
     uint32_t presentedCount = 0;
-    bool emittedInterpolatedFrame = false;
+    uint32_t interpolatedCount = 0;
     char fiStatus[64] = {0};
     double nextDrawableMs = 0.0;
     double presentEncodeMs = 0.0;
@@ -103,7 +104,9 @@ private:
                                   uint32_t frameStep,
                                   bool isPal,
                                   PresentStats& stats,
-                                  double& outMinDurationSec);
+                                  double& outMinDurationSec,
+                                  bool& outQuadFi);
+    void ClearPendingQuadFi();
 
     MetalRuntime* rt_ = nullptr;
     id<MTLDevice> device_ = nil;
@@ -198,8 +201,20 @@ private:
     bool fiWasMetal4_ = false;
     bool fiDepthCleared_ = false;
     uint32_t fiSlot_ = 0;
+    uint32_t fiLastPrevSlot_ = 0;
     bool fiHasPrev_ = false;
     bool fiResetNext_ = true;
+    bool fiPendingSecondHalf_ = false;
+    id<MTLTexture> fiPendingCurTex_ = nil;
+    id<MTLTexture> fiPendingBloomTex_ = nil;
+    id<MTLTexture> fiPendingAuxTex_ = nil;
+    PSXPostUniforms fiPendingPu_{};
+    MTLLoadAction fiPendingLoadAct_ = MTLLoadActionClear;
+    bool fiPendingUsedIntermediate_ = false;
+    uint64_t fiPendingConfigGen_ = 0;
+    uint32_t fiPendingDrawW_ = 0;
+    uint32_t fiPendingDrawH_ = 0;
+    double fiPendingMinDurSec_ = 0.005;
     uint32_t fiDupsSinceUnique_ = 0;
     double fiGpuLoadEma_ = 0.0;
     double fiNextDrawEmaMs_ = 0.0;

@@ -1137,6 +1137,95 @@ fragment half4 psx_fi_present_cut_frag(
     return half4(saturate(rgb), 1.0h);
 }
 
+// Quarter-step optical-flow synthesis (t=0.25 between prev & mid, or t=0.75 between mid & cur)
+// for 4x ProMotion 120 Hz on 25/30 FPS games (25->100 PAL / 30->120 NTSC) without 3-drawable stall.
+// u.adaptive_params = { step_scale (0.25), cur_lead (0.75 for M25, 0.25 for M75), cut_use_b (0 or 1), 0 }
+fragment half4 psx_fi_present_quarter_frag(
+    QuadOut in                  [[stage_in]],
+    texture2d<half> texA        [[texture(0)]],
+    texture2d<half> texB        [[texture(1)]],
+    texture2d<half> mv_tex      [[texture(2)]],
+    texture2d<half> bloom_tex   [[texture(3)]],
+    constant PSXPostUniforms& u [[buffer(0)]],
+    constant uint* scene_cut    [[buffer(1)]])
+{
+    constexpr sampler s(coord::normalized, filter::linear, address::clamp_to_edge);
+    const float2 uv = in.uv_unit;
+    const bool is_cut = (scene_cut[0] != 0u);
+    const bool cut_use_b = (u.adaptive_params.z > 0.5f);
+    half3 rgb;
+    half3 sharp_ref = half3(0.0h);
+    float2 sharp_uv = uv;
+    if (is_cut) {
+        rgb = cut_use_b ? texB.sample(s, uv).rgb : texA.sample(s, uv).rgb;
+        sharp_ref = rgb;
+    } else {
+        const float step_scale = u.adaptive_params.x;
+        const float cur_lead   = u.adaptive_params.y;
+        const float2 mv_inv = float2(1.0f / max(float(mv_tex.get_width()), 1.0f),
+                                     1.0f / max(float(mv_tex.get_height()), 1.0f));
+        const float2 mv0 = float2(mv_tex.sample(s, uv).rg) * mv_inv;
+        const float2 uv_cur = clamp(uv - cur_lead * mv0, float2(0.0f), float2(1.0f));
+        const float2 mv1 = float2(mv_tex.sample(s, uv_cur).rg) * mv_inv;
+
+        const float2 d0 = clamp(mv0 * step_scale, float2(-0.08f), float2(0.08f));
+        const half3 a0 = texA.sample(s, clamp(uv + d0, float2(0.0f), float2(1.0f))).rgb;
+        const half3 b0 = texB.sample(s, clamp(uv - d0, float2(0.0f), float2(1.0f))).rgb;
+        const half err0 = dot(abs(a0 - b0), half3(0.299h, 0.587h, 0.114h));
+
+        half3 bestA = a0;
+        half3 bestB = b0;
+        half bestErr = err0;
+        float2 bestD = d0;
+
+        const float2 mv_diff = mv1 - mv0;
+        if (dot(mv_diff, mv_diff) > 1e-7f) {
+            const float2 d1 = clamp(mv1 * step_scale, float2(-0.08f), float2(0.08f));
+            const half3 a1 = texA.sample(s, clamp(uv + d1, float2(0.0f), float2(1.0f))).rgb;
+            const half3 b1 = texB.sample(s, clamp(uv - d1, float2(0.0f), float2(1.0f))).rgb;
+            const half err1 = dot(abs(a1 - b1), half3(0.299h, 0.587h, 0.114h));
+            if (err1 < err0) {
+                bestA = a1;
+                bestB = b1;
+                bestErr = err1;
+                bestD = d1;
+            }
+        }
+        // Blend 50/50 on well-matched motion; smoothly bias toward bestB (MetalFX mid on M25,
+        // crisp native cur on M75) on disocclusions so fast sprites/UI never double-ghost.
+        const half disocc = saturate((bestErr - 0.06h) * 6.0h);
+        rgb = mix(half(0.5h) * (bestA + bestB), bestB, disocc);
+        sharp_ref = bestB;
+        sharp_uv = clamp(uv - bestD, float2(0.0f), float2(1.0f));
+    }
+
+    half sharp = half(u.grade_b.w);
+    if (sharp > 0.01h && u.flags.x == 0u) {
+        const bool sample_a = is_cut && !cut_use_b;
+        const float2 step = sample_a
+                                ? float2(1.0f / max(float(texA.get_width()), 1.0f),
+                                         1.0f / max(float(texA.get_height()), 1.0f))
+                                : float2(1.0f / max(float(texB.get_width()), 1.0f),
+                                         1.0f / max(float(texB.get_height()), 1.0f));
+        const half3 blur = sample_a
+                               ? 0.25h * (texA.sample(s, sharp_uv + float2(-step.x, 0.0f)).rgb +
+                                          texA.sample(s, sharp_uv + float2( step.x, 0.0f)).rgb +
+                                          texA.sample(s, sharp_uv + float2(0.0f, -step.y)).rgb +
+                                          texA.sample(s, sharp_uv + float2(0.0f,  step.y)).rgb)
+                               : 0.25h * (texB.sample(s, sharp_uv + float2(-step.x, 0.0f)).rgb +
+                                          texB.sample(s, sharp_uv + float2( step.x, 0.0f)).rgb +
+                                          texB.sample(s, sharp_uv + float2(0.0f, -step.y)).rgb +
+                                          texB.sample(s, sharp_uv + float2(0.0f,  step.y)).rgb);
+        rgb = max(rgb + (sharp_ref - blur) * (sharp * 0.85h), half3(0.0h));
+    }
+    half bloom_int = half(u.grade_d.x);
+    if (bloom_int > 0.001h) {
+        rgb += bloom_tex.sample(s, uv).rgb * bloom_int;
+    }
+    rgb = apply_psx_color_grade(rgb, uv, u);
+    return half4(saturate(rgb), 1.0h);
+}
+
 // Single-pass 1/2 color + 1/4 & 1/16 luminance pyramid using hardware bilinear 2x2 taps
 kernel void psx_fi_luma_pyramid_comp(
     texture2d<half, access::sample> src      [[texture(0)]],
