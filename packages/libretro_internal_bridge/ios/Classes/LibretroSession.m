@@ -4906,6 +4906,27 @@ static BOOL LibretroMetalFXMustPause(NSProcessInfo *info) {
   translationRow.identifier = @"libretro-menu-auto-translation";
   translationRow.detail = RBTranslationMenuSummary(translationGameId, [self uiLocale]);
   [extras addObject:translationRow];
+  if (_achievements != nil && [_achievementSession[@"enabled"] boolValue]) {
+    LibretroMenuRow *achievementsRow = [LibretroMenuRow
+        rowWithTitle:RBAchievementMenuTitle([self uiLocale])
+              action:^(LibretroMenuPage *page) {
+                LibretroSession *session = weakSelf;
+                if (session == nil || session->_achievements == nil) return;
+                NSArray<NSDictionary *> *items = [session->_achievements snapshotAchievementItems];
+                UIViewController *vc = RBAchievementCreateListController(
+                    session->_configuration.gameTitle ?: @"", nil, items, [session uiLocale], ^{
+                      [weakSelf closeMenu];
+                    });
+                [page.navigationController pushViewController:vc animated:YES];
+              }];
+    achievementsRow.disclosure = YES;
+    achievementsRow.identifier = @"libretro-menu-achievements";
+    if (_achievements.gameLoaded && _achievements.totalCount > 0) {
+      achievementsRow.detail =
+          [NSString stringWithFormat:@"%u/%u", _achievements.unlockedCount, _achievements.totalCount];
+    }
+    [extras addObject:achievementsRow];
+  }
   [sections addObject:[LibretroMenuSection sectionWithTitle:nil rows:extras]];
 
   LibretroMenuRow *performance = [LibretroMenuRow toggleWithTitle:[self text:@"performanceOverlay"]

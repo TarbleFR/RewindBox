@@ -176,6 +176,7 @@ static UINavigationBarAppearance* ARMSX2MenuNavigationAppearance(void) {
     @"graphics", @"cheats", @"controls", @"touchControls",
   ]];
   if (self.makeTranslationSettings) [keys addObject:@"translation"];
+  if (self.makeAchievementsList) [keys addObject:@"achievements"];
   [keys addObjectsFromArray:@[@"save", @"load", @"resume", @"quit"]];
   return keys;
 }
@@ -464,6 +465,9 @@ static UINavigationBarAppearance* ARMSX2MenuNavigationAppearance(void) {
   child.textureHost = self.textureHost;
   child.makeTranslationSettings = self.makeTranslationSettings;
   child.readTranslationSummary = self.readTranslationSummary;
+  child.achievementsTitle = self.achievementsTitle;
+  child.makeAchievementsList = self.makeAchievementsList;
+  child.readAchievementsSummary = self.readAchievementsSummary;
   child.resumeGame = self.resumeGame;
   child.quitGame = self.quitGame;
   return child;
@@ -1116,6 +1120,7 @@ static UINavigationBarAppearance* ARMSX2MenuNavigationAppearance(void) {
       @"controls": ARMSX2MenuText(@"Controls", @"Commandes"),
       @"touchControls": [self touchText:@"touchControls"],
       @"translation": RBTranslationMenuTitle(self.localeIdentifier),
+      @"achievements": self.achievementsTitle.length ? self.achievementsTitle : ARMSX2MenuText(@"Achievements", @"Succès"),
       @"save": ARMSX2MenuText(@"Save State", @"Sauvegarder un état"),
       @"load": ARMSX2MenuText(@"Load State", @"Charger un état"),
       @"resume": ARMSX2MenuText(@"Resume Game", @"Reprendre le jeu"),
@@ -1127,6 +1132,7 @@ static UINavigationBarAppearance* ARMSX2MenuNavigationAppearance(void) {
       @"controls": @"gamecontroller",
       @"touchControls": @"hand.tap",
       @"translation": @"translate",
+      @"achievements": @"trophy",
       @"save": @"square.and.arrow.down",
       @"load": @"square.and.arrow.up",
       @"resume": @"play.fill",
@@ -1143,6 +1149,10 @@ static UINavigationBarAppearance* ARMSX2MenuNavigationAppearance(void) {
     if ([key isEqual:@"translation"]) {
       cell.detailTextLabel.text = self.readTranslationSummary ? self.readTranslationSummary() : nil;
       cell.accessibilityIdentifier = @"armsx2.menu.autoTranslation";
+    }
+    if ([key isEqual:@"achievements"]) {
+      cell.detailTextLabel.text = self.readAchievementsSummary ? self.readAchievementsSummary() : nil;
+      cell.accessibilityIdentifier = @"armsx2.menu.achievements";
     }
   } else if (self.page == ARMSX2MenuTouchControls) {
     if (row == 0) {
@@ -1433,6 +1443,9 @@ static UINavigationBarAppearance* ARMSX2MenuNavigationAppearance(void) {
           title:[self touchText:@"touchControls"]] animated:YES];
     } else if ([key isEqual:@"translation"]) {
       UIViewController* vc = self.makeTranslationSettings ? self.makeTranslationSettings() : nil;
+      if (vc) [self.navigationController pushViewController:vc animated:YES];
+    } else if ([key isEqual:@"achievements"]) {
+      UIViewController* vc = self.makeAchievementsList ? self.makeAchievementsList() : nil;
       if (vc) [self.navigationController pushViewController:vc animated:YES];
     } else if ([key isEqual:@"save"]) {
       [self.navigationController pushViewController:[self child:ARMSX2MenuSaveStates

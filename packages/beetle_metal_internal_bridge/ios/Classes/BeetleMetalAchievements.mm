@@ -607,6 +607,47 @@ static void BMRATokenLogin(int result, const char* message, rc_client_t* client,
     });
 }
 
+- (NSArray<NSDictionary*>*)snapshotAchievementItems {
+    if (_shutdown.load() || !_gameReady.load()) return @[];
+    std::lock_guard<std::mutex> lock(_clientMutex);
+    if (_client == NULL || _shutdown.load() || !_gameReady.load()) return @[];
+    rc_client_achievement_list_t* list = rc_client_create_achievement_list(
+        _client, RC_CLIENT_ACHIEVEMENT_CATEGORY_CORE_AND_UNOFFICIAL,
+        RC_CLIENT_ACHIEVEMENT_LIST_GROUPING_PROGRESS);
+    NSMutableArray<NSDictionary*>* items = [NSMutableArray array];
+    if (list != NULL) {
+        for (uint32_t b = 0; b < list->num_buckets; ++b) {
+            const rc_client_achievement_bucket_t* bucket = &list->buckets[b];
+            const BOOL bucketActiveChallenge =
+                (bucket->bucket_type == RC_CLIENT_ACHIEVEMENT_BUCKET_ACTIVE_CHALLENGE);
+            for (uint32_t i = 0; i < bucket->num_achievements; ++i) {
+                const rc_client_achievement_t* item = bucket->achievements[i];
+                if (item == NULL) continue;
+                NSString* progress = item->measured_progress[0] != '\0'
+                    ? BMRAString(item->measured_progress) : @"";
+                const BOOL unlocked =
+                    (item->unlocked != RC_CLIENT_ACHIEVEMENT_UNLOCKED_NONE ||
+                     item->state == RC_CLIENT_ACHIEVEMENT_STATE_UNLOCKED);
+                const BOOL activeChallenge = !unlocked &&
+                    (bucketActiveChallenge || item->bucket == RC_CLIENT_ACHIEVEMENT_BUCKET_ACTIVE_CHALLENGE);
+                [items addObject:@{
+                    @"id": @(item->id),
+                    @"title": BMRAString(item->title),
+                    @"description": BMRAString(item->description),
+                    @"points": @(item->points),
+                    @"unlocked": @(unlocked),
+                    @"activeChallenge": @(activeChallenge),
+                    @"progress": progress,
+                    @"progressPercent": @(item->measured_percent),
+                    @"unofficial": @(item->category == RC_CLIENT_ACHIEVEMENT_CATEGORY_UNOFFICIAL),
+                }];
+            }
+        }
+        rc_client_destroy_achievement_list(list);
+    }
+    return items;
+}
+
 - (void)shutdown {
     if (_shutdown.exchange(true)) return;
     _generation.fetch_add(1);

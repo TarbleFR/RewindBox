@@ -511,6 +511,55 @@ static void TokenLogin(int result, const char *message, rc_client_t *client, voi
   if (_client != NULL && !_failed && atomic_load(&_gameReady)) rc_client_reset(_client);
 }
 
+- (NSArray<NSDictionary *> *)snapshotAchievementItems {
+  if (atomic_load(&_shutdown) || atomic_load(&_identifying) || !atomic_load(&_gameReady)) return @[];
+  [_lifecycleLock lock];
+  rc_client_t *client = _client;
+  if (client == NULL || atomic_load(&_shutdown) || !atomic_load(&_gameReady)) {
+    [_lifecycleLock unlock];
+    return @[];
+  }
+  rc_client_achievement_list_t *list = rc_client_create_achievement_list(
+      client, RC_CLIENT_ACHIEVEMENT_CATEGORY_CORE_AND_UNOFFICIAL,
+      RC_CLIENT_ACHIEVEMENT_LIST_GROUPING_PROGRESS);
+  NSMutableArray<NSDictionary *> *items = [NSMutableArray array];
+  if (list != NULL) {
+    for (uint32_t b = 0; b < list->num_buckets; ++b) {
+      const rc_client_achievement_bucket_t *bucket = &list->buckets[b];
+      const BOOL bucketActiveChallenge =
+          (bucket->bucket_type == RC_CLIENT_ACHIEVEMENT_BUCKET_ACTIVE_CHALLENGE);
+      for (uint32_t i = 0; i < bucket->num_achievements; ++i) {
+        const rc_client_achievement_t *item = bucket->achievements[i];
+        if (item == NULL) continue;
+        NSString *title = item->title != NULL ? ([NSString stringWithUTF8String:item->title] ?: @"") : @"";
+        NSString *description =
+            item->description != NULL ? ([NSString stringWithUTF8String:item->description] ?: @"") : @"";
+        NSString *progress = item->measured_progress[0] != '\0'
+            ? ([NSString stringWithUTF8String:item->measured_progress] ?: @"") : @"";
+        const BOOL unlocked =
+            (item->unlocked != RC_CLIENT_ACHIEVEMENT_UNLOCKED_NONE ||
+             item->state == RC_CLIENT_ACHIEVEMENT_STATE_UNLOCKED);
+        const BOOL activeChallenge = !unlocked &&
+            (bucketActiveChallenge || item->bucket == RC_CLIENT_ACHIEVEMENT_BUCKET_ACTIVE_CHALLENGE);
+        [items addObject:@{
+          @"id": @(item->id),
+          @"title": title,
+          @"description": description,
+          @"points": @(item->points),
+          @"unlocked": @(unlocked),
+          @"activeChallenge": @(activeChallenge),
+          @"progress": progress,
+          @"progressPercent": @(item->measured_percent),
+          @"unofficial": @(item->category == RC_CLIENT_ACHIEVEMENT_CATEGORY_UNOFFICIAL),
+        }];
+      }
+    }
+    rc_client_destroy_achievement_list(list);
+  }
+  [_lifecycleLock unlock];
+  return items;
+}
+
 - (void)shutdown {
   if (atomic_exchange(&_shutdown, true)) return;
   atomic_fetch_add(&_callbackGeneration, 1);

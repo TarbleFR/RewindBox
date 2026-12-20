@@ -52,6 +52,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) NSUInteger gameId;
 @property(nonatomic, readonly, copy) NSString *statusSummary;
 
+/// Thread-safe display snapshot of every achievement in the loaded game.
+- (NSArray<NSDictionary *> *)snapshotAchievementItems;
+
 /// Begins token login, PS1 game identification, and 60 Hz RAM evaluation.
 - (void)startWithCheatsEnabled:(BOOL)cheatsEnabled;
 

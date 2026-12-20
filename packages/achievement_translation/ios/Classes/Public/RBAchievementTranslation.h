@@ -13,4 +13,11 @@ FOUNDATION_EXPORT void RBAchievementChallenge(UIViewController *owner, NSInteger
     BOOL active, NSString *title, NSString *description,
     UIView *_Nullable (^ _Nullable surface)(void), BOOL (^ _Nullable valid)(void));
 FOUNDATION_EXPORT void RBAchievementClearChallenges(UIViewController *owner);
+FOUNDATION_EXPORT NSString *RBAchievementMenuTitle(NSString *_Nullable locale);
+FOUNDATION_EXPORT UIViewController *RBAchievementCreateListController(
+    NSString *gameTitle,
+    NSString *_Nullable summary,
+    NSArray<NSDictionary *> *items,
+    NSString *_Nullable locale,
+    dispatch_block_t _Nullable onCloseAndResume);
 NS_ASSUME_NONNULL_END

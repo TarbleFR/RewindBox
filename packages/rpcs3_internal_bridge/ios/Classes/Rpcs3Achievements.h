@@ -44,6 +44,12 @@ NS_ASSUME_NONNULL_BEGIN
 /// YES while Hardcore is applied, or still pending sign-in/identification, for
 /// this session: loading a savestate and enabling cheats must be refused.
 @property(readonly) BOOL hardcoreRestrictionsActive;
+@property(readonly) BOOL gameLoaded;
+@property(readonly) unsigned totalCount;
+@property(readonly) unsigned unlockedCount;
+
+/// Thread-safe display snapshot of every achievement in the loaded game.
+- (NSArray<NSDictionary *> *)snapshotAchievementItems;
 
 /// After the Core accepted the boot of the launched title. Idempotent.
 - (void)startWithSavestateBoot:(BOOL)savestateBoot cheatsEnabled:(BOOL)cheatsEnabled;

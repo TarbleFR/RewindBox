@@ -1449,6 +1449,9 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
 @property(atomic, assign) uint64_t achievementPresentationSession;
 @property(atomic, copy, nullable) NSDictionary* achievementConfiguration;
 @property(nonatomic, copy, nullable) NSDictionary* lastAchievementState;
+@property(nonatomic, strong) NSMutableDictionary<NSNumber*, NSMutableDictionary*>* achievementCatalog;
+@property(nonatomic, strong) NSMutableArray<NSNumber*>* achievementOrder;
+@property(nonatomic, assign) uint64_t achievementCatalogSession;
 // Consecutive runtime polls with a recognized game but nothing to process.
 @property(nonatomic, assign) NSUInteger achievementIdlePolls;
 @property(atomic, strong, nullable) DOLDolphinViewController* dolphinController;
@@ -1540,6 +1543,11 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
   self.achievementConfiguration = nil;
   self.lastAchievementState = nil;
   self.achievementIdlePolls = 0;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [self.achievementCatalog removeAllObjects];
+    [self.achievementOrder removeAllObjects];
+    self.achievementCatalogSession = 0;
+  });
   if (configuration) RBRAEndSession(configuration);
 }
 
@@ -1584,7 +1592,48 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
   NSDictionary* configuration = self.achievementConfiguration;
   if (![configuration[@"enabled"] boolValue] || ![configuration[@"supported"] boolValue] ||
       self.systemMenuSession) return;
-  if ([event[@"kind"] intValue] == 0) { RBAchievementPrefetch(@[event]); return; }
+  if (self.achievementCatalogSession != session) {
+    [self.achievementCatalog removeAllObjects];
+    [self.achievementOrder removeAllObjects];
+    self.achievementCatalogSession = session;
+  }
+  const int kind = [event[@"kind"] intValue];
+  NSNumber* achId = [event[@"id"] isKindOfClass:NSNumber.class] ? event[@"id"] : nil;
+  if (achId && achId.integerValue > 0) {
+    NSMutableDictionary* entry = self.achievementCatalog[achId];
+    if (!entry) {
+      entry = [NSMutableDictionary dictionaryWithDictionary:@{
+        @"id": achId,
+        @"title": [event[@"title"] isKindOfClass:NSString.class] ? event[@"title"] : @"",
+        @"description": [event[@"description"] isKindOfClass:NSString.class] ? event[@"description"] : @"",
+        @"points": [event[@"points"] isKindOfClass:NSNumber.class] ? event[@"points"] : @0,
+        @"unlocked": @NO,
+        @"activeChallenge": @NO,
+        @"progress": @"",
+        @"progressPercent": @0,
+        @"unofficial": @NO,
+      }];
+      self.achievementCatalog[achId] = entry;
+      [self.achievementOrder addObject:achId];
+    } else {
+      if ([event[@"title"] isKindOfClass:NSString.class] && [event[@"title"] length] > 0) {
+        entry[@"title"] = event[@"title"];
+      }
+      if ([event[@"description"] isKindOfClass:NSString.class] && [event[@"description"] length] > 0) {
+        entry[@"description"] = event[@"description"];
+      }
+      if ([event[@"points"] isKindOfClass:NSNumber.class] && [event[@"points"] integerValue] > 0) {
+        entry[@"points"] = event[@"points"];
+      }
+    }
+    if (kind == 1) {
+      entry[@"unlocked"] = @YES;
+      entry[@"progress"] = @"";
+    } else if (kind == 2 && [event[@"progress"] isKindOfClass:NSString.class]) {
+      entry[@"progress"] = event[@"progress"];
+    }
+  }
+  if (kind == 0) { RBAchievementPrefetch(@[event]); return; }
   if (![configuration[@"notifications"] boolValue]) return;
   // Unlocks show their points in the app language; progress keeps the core's
   // measured "x/y" text verbatim.
@@ -1622,6 +1671,8 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
 - (instancetype)init {
   self = [super init];
   if (self) {
+    _achievementCatalog = [NSMutableDictionary dictionary];
+    _achievementOrder = [NSMutableArray array];
     _runtimeQueue = dispatch_queue_create(
         "com.neogamelab.neostation.dolphin.runtime",
         dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
@@ -2657,6 +2708,40 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
         };
         menu.readTranslationSummary = ^NSString* {
           return RBTranslationMenuSummary(trGameId, trLocale);
+        };
+      }
+      NSDictionary* raConfig = strongSelf.achievementConfiguration;
+      if (!strongSelf.systemMenuSession && raConfig && [raConfig[@"enabled"] boolValue] &&
+          [raConfig[@"supported"] boolValue]) {
+        NSString* raLocale = strongSelf.menuLabels[@"__locale"];
+        NSString* raGameTitle = strongSelf.activeGameTitle;
+        __weak DolphinSessionMenu* weakRaMenu = menu;
+        menu.achievementsTitle = RBAchievementMenuTitle(raLocale);
+        menu.readAchievementsSummary = ^NSString* {
+          NSDictionary* state = weakSelf.lastAchievementState;
+          NSInteger total = [state[@"totalCount"] integerValue];
+          if (total <= 0) return nil;
+          NSInteger unlocked = [state[@"unlockedCount"] integerValue];
+          return [NSString stringWithFormat:@"%ld/%ld", (long)unlocked, (long)total];
+        };
+        menu.makeAchievementsList = ^UIViewController* {
+          DolphinInternalBridgePlugin* bridge = weakSelf;
+          NSMutableArray<NSDictionary*>* items = [NSMutableArray array];
+          if (bridge) {
+            for (NSNumber* achId in bridge.achievementOrder) {
+              NSDictionary* entry = bridge.achievementCatalog[achId];
+              if (entry) [items addObject:[entry copy]];
+            }
+          }
+          NSDictionary* state = bridge.lastAchievementState;
+          NSInteger total = [state[@"totalCount"] integerValue];
+          NSInteger unlocked = [state[@"unlockedCount"] integerValue];
+          NSString* summary = total > 0
+              ? [NSString stringWithFormat:@"%ld/%ld", (long)unlocked, (long)total] : nil;
+          return RBAchievementCreateListController(raGameTitle ?: @"", summary, items, raLocale, ^{
+            DolphinSessionMenu* m = weakRaMenu;
+            if (m.resumeGame) m.resumeGame();
+          });
         };
       }
       if (DOLNetPlayABI() > 0) {

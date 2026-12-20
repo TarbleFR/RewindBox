@@ -2974,10 +2974,24 @@ static NSString* AspectModeLabel(uint32_t m) {
             [s->_menuNav pushViewController:trVC animated:YES];
         }
     }]];
-    [sysRows addObject:[RBBeetleMetalMenuRow rowWithTitle:@"RetroAchievements"
-                                                   detail:(_achievements ? _achievements.statusSummary : @"Désactivé")
+    NSString* raTitle = RBAchievementMenuTitle(trLocale);
+    NSString* raDetail = _achievements
+        ? [(_achievements.statusSummary ?: @"") stringByAppendingString:@" ›"]
+        : @"Désactivé";
+    [sysRows addObject:[RBBeetleMetalMenuRow rowWithTitle:raTitle
+                                                   detail:raDetail
                                               destructive:NO
-                                                  handler:^{}]];
+                                                  handler:^{
+        __typeof__(self) s = weakSelf;
+        if (!s || !s->_achievements || !s->_menuNav) return;
+        NSArray<NSDictionary*>* items = [s->_achievements snapshotAchievementItems];
+        UIViewController* raVC = RBAchievementCreateListController(
+            s.gameTitle ?: @"", s->_achievements.statusSummary, items, [s translationLocale], ^{
+                __typeof__(self) inner = weakSelf;
+                if (inner) [inner closeQuickMenuAndResume];
+            });
+        [s->_menuNav pushViewController:raVC animated:YES];
+    }]];
     [sysRows addObject:[RBBeetleMetalMenuRow rowWithTitle:@"Skin manette"
                                                    detail:(_skinOverlay.activeSkinName ?: @"Par défaut")
                                               destructive:NO

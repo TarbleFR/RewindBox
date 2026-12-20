@@ -38,3 +38,20 @@ void RBAchievementClearChallenges(UIViewController *owner) {
         [RBAchievementToast clearChallengesOn:owner];
     });
 }
+
+NSString *RBAchievementMenuTitle(NSString *_Nullable locale) {
+    return [RBAchievementListViewController menuTitleForLocale:locale];
+}
+
+UIViewController *RBAchievementCreateListController(
+    NSString *gameTitle,
+    NSString *_Nullable summary,
+    NSArray<NSDictionary *> *items,
+    NSString *_Nullable locale,
+    dispatch_block_t _Nullable onCloseAndResume) {
+    return [[RBAchievementListViewController alloc] initWithGameTitle:gameTitle
+                                                              summary:summary
+                                                                items:items
+                                                               locale:locale
+                                                     onCloseAndResume:onCloseAndResume];
+}

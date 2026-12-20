@@ -210,6 +210,7 @@ static void RPCS3MenuOnMain(dispatch_block_t block) {
     @"graphicsMenu", @"systemMenu", @"controlsMenu", @"touchControls", @"cheatsMenu",
   ]];
   if (self.makeTranslationSettings) [keys addObject:@"translationMenu"];
+  if (self.makeAchievementsList) [keys addObject:@"achievementsMenu"];
   [keys addObjectsFromArray:@[@"createState", @"loadState"]];
   // REWINDBOX_INCIDENT_REPORT_621: "Report a problem" before resume and quit.
   if (self.shareReport) [keys addObject:@"reportProblem"];
@@ -244,6 +245,9 @@ static void RPCS3MenuOnMain(dispatch_block_t block) {
   child.menuDismissed = self.menuDismissed;
   child.makeTranslationSettings = self.makeTranslationSettings;
   child.readTranslationSummary = self.readTranslationSummary;
+  child.achievementsTitle = self.achievementsTitle;
+  child.makeAchievementsList = self.makeAchievementsList;
+  child.readAchievementsSummary = self.readAchievementsSummary;
   child.returnPage = self;
   return child;
 }
@@ -479,6 +483,10 @@ static void RPCS3MenuOnMain(dispatch_block_t block) {
       cell.textLabel.text = RBTranslationMenuTitle(self.localeIdentifier);
       cell.detailTextLabel.text = self.readTranslationSummary ? self.readTranslationSummary() : nil;
       cell.accessibilityIdentifier = @"rpcs3.menu.autoTranslation";
+    } else if ([key isEqual:@"achievementsMenu"]) {
+      cell.textLabel.text = self.achievementsTitle.length ? self.achievementsTitle : @"Achievements";
+      cell.detailTextLabel.text = self.readAchievementsSummary ? self.readAchievementsSummary() : nil;
+      cell.accessibilityIdentifier = @"rpcs3.menu.achievements";
     } else {
       cell.textLabel.text = [self text:key];
     }
@@ -493,6 +501,7 @@ static void RPCS3MenuOnMain(dispatch_block_t block) {
       @"touchControls": @"hand.tap",
       @"cheatsMenu": @"bolt.shield",
       @"translationMenu": @"translate",
+      @"achievementsMenu": @"trophy",
       @"createState": @"square.and.arrow.down",
       @"loadState": @"square.and.arrow.up",
       @"reportProblem": @"exclamationmark.bubble",
@@ -724,6 +733,9 @@ static void RPCS3MenuOnMain(dispatch_block_t block) {
       [self.navigationController pushViewController:[self directCheats] animated:YES];
     } else if ([key isEqual:@"translationMenu"]) {
       UIViewController* vc = self.makeTranslationSettings ? self.makeTranslationSettings() : nil;
+      if (vc) [self.navigationController pushViewController:vc animated:YES];
+    } else if ([key isEqual:@"achievementsMenu"]) {
+      UIViewController* vc = self.makeAchievementsList ? self.makeAchievementsList() : nil;
       if (vc) [self.navigationController pushViewController:vc animated:YES];
     } else if ([key isEqual:@"createState"]) {
       Rpcs3SessionMenu* child = [self child:RPCS3MenuSaveStates title:[self text:key]];

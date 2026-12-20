@@ -241,4 +241,88 @@ final class AchievementToastPresentationTests: XCTestCase {
         }
         XCTAssertTrue(dismissed, "Challenge overlay must vanish when session validity ends")
     }
+
+    func testAchievementListGroupsActiveChallengesFiltersAndTranslatesLive() async throws {
+        let provider = AchievementTextProvider.shared
+        provider.configure(translator: SlowTranslator())
+        provider.setLanguage("en")
+        let (window, _) = makeSurface()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            provider.setLanguage("en")
+        }
+
+        XCTAssertEqual(AchievementListViewController.menuTitle(forLocale: "fr"), "Succès")
+        XCTAssertEqual(AchievementListViewController.menuTitle(forLocale: "en"), "Achievements")
+        XCTAssertEqual(AchievementListViewController.menuTitle(forLocale: "ja"), "実績")
+        XCTAssertEqual(AchievementListViewController.menuTitle(forLocale: "zh-Hant"), "成就")
+
+        let idChallenge = Int.random(in: 1_000_000_000...1_249_999_999)
+        let idProgress = Int.random(in: 1_250_000_000...1_499_999_999)
+        let idLocked = Int.random(in: 1_500_000_000...1_749_999_999)
+        let idUnlocked = Int.random(in: 1_750_000_000...1_999_999_999)
+
+        let items: [NSDictionary] = [
+            ["id": idLocked, "title": "Secret Room", "description": "Find the hidden warp", "points": 10, "unlocked": false],
+            ["id": idUnlocked, "title": "First Step", "description": "Clear Stage 1", "points": 5, "unlocked": true],
+            ["id": idProgress, "title": "Coin Collector", "description": "Collect 10 coins", "points": 15, "unlocked": false, "progress": "3/10", "progressPercent": 30.0],
+            ["id": idChallenge, "title": "Untouchable", "description": "Beat boss without taking damage", "points": 25, "unlocked": false, "activeChallenge": true]
+        ]
+
+        var resumed = false
+        let listVC = AchievementListViewController(
+            gameTitle: "Super Test World",
+            summary: nil,
+            items: items,
+            locale: "fr",
+            onCloseAndResume: { resumed = true }
+        )
+        let nav = UINavigationController(rootViewController: listVC)
+        window.rootViewController = nav
+        nav.loadViewIfNeeded()
+        listVC.loadViewIfNeeded()
+        listVC.view.layoutIfNeeded()
+
+        XCTAssertEqual(listVC.title, "Succès")
+        XCTAssertEqual(listVC.numberOfSections(in: listVC.tableView), 4)
+        XCTAssertEqual(listVC.tableView(listVC.tableView, titleForHeaderInSection: 0), "Défis actifs (1)")
+        XCTAssertEqual(listVC.tableView(listVC.tableView, titleForHeaderInSection: 1), "En cours (1)")
+        XCTAssertEqual(listVC.tableView(listVC.tableView, titleForHeaderInSection: 2), "À débloquer (1)")
+        XCTAssertEqual(listVC.tableView(listVC.tableView, titleForHeaderInSection: 3), "Débloqués (1)")
+
+        // Trigger filter switch to "Débloqués" (index 2) and "À faire" (index 1).
+        func findSegmented(in view: UIView) -> UISegmentedControl? {
+            if let s = view as? UISegmentedControl { return s }
+            for sub in view.subviews { if let found = findSegmented(in: sub) { return found } }
+            return nil
+        }
+        let filter = try XCTUnwrap(findSegmented(in: listVC.tableView))
+        filter.selectedSegmentIndex = 2
+        filter.sendActions(for: .valueChanged)
+        XCTAssertEqual(listVC.numberOfSections(in: listVC.tableView), 1)
+        XCTAssertEqual(listVC.tableView(listVC.tableView, titleForHeaderInSection: 0), "Débloqués (1)")
+
+        filter.selectedSegmentIndex = 1
+        filter.sendActions(for: .valueChanged)
+        XCTAssertEqual(listVC.numberOfSections(in: listVC.tableView), 3)
+        XCTAssertEqual(listVC.tableView(listVC.tableView, titleForHeaderInSection: 0), "Défis actifs (1)")
+
+        // Live translation update refreshes visible rows.
+        provider.setLanguage("ja")
+        let translated = try await waitFor {
+            let cell = listVC.tableView(listVC.tableView, cellForRowAt: IndexPath(row: 0, section: 0))
+            return self.labels(in: cell).contains("[ja-JP] Untouchable")
+        }
+        XCTAssertTrue(translated)
+
+        // Empty list renders cleanly with fallback background view.
+        let emptyVC = AchievementListViewController(
+            gameTitle: "No Set Game", summary: nil, items: [], locale: "en", onCloseAndResume: nil
+        )
+        emptyVC.loadViewIfNeeded()
+        XCTAssertEqual(emptyVC.numberOfSections(in: emptyVC.tableView), 0)
+        XCTAssertNotNil(emptyVC.tableView.backgroundView)
+        XCTAssertFalse(resumed)
+    }
 }

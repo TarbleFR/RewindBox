@@ -2466,6 +2466,32 @@ static UIView* RPCS3AchievementSurface(UIViewController* owner) {
       return RBTranslationMenuSummary(trGameId, trLocale);
     };
   }
+  if (self.achievements != nil && [self.achievementConfiguration[@"enabled"] boolValue]) {
+    NSString* raLocale = menu.localeIdentifier;
+    NSString* raGameTitle = menu.gameTitle;
+    __weak Rpcs3SessionMenu* weakRaMenu = menu;
+    menu.achievementsTitle = RBAchievementMenuTitle(raLocale);
+    menu.readAchievementsSummary = ^NSString* {
+      Rpcs3Achievements* ra = weakSelf.achievements;
+      if (!ra || !ra.gameLoaded || ra.totalCount == 0) return nil;
+      return [NSString stringWithFormat:@"%u/%u", ra.unlockedCount, ra.totalCount];
+    };
+    menu.makeAchievementsList = ^UIViewController* {
+      Rpcs3Achievements* ra = weakSelf.achievements;
+      NSArray<NSDictionary*>* items = ra ? [ra snapshotAchievementItems] : @[];
+      return RBAchievementCreateListController(raGameTitle ?: @"", nil, items, raLocale, ^{
+        RPCS3GameViewController* owner = weakController;
+        Rpcs3SessionMenu* m = weakRaMenu;
+        if (owner.presentedViewController) {
+          [owner dismissViewControllerAnimated:YES completion:^{
+            if (m.menuDismissed) m.menuDismissed();
+          }];
+        } else if (m.menuDismissed) {
+          m.menuDismissed();
+        }
+      });
+    };
+  }
   self.hostMenuOpen = YES;
   [self publishHostState];
 

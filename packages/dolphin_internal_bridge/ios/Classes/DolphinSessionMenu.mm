@@ -2525,6 +2525,7 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
   if (self.openTouchEditor) [keys insertObject:@"touchControls" atIndex:[keys indexOfObject:@"controls"] + 1];
   if (self.openNetPlay) [keys insertObject:@"netplay" atIndex:[keys indexOfObject:@"console"] + 1];
   if (self.makeTranslationSettings) [keys insertObject:@"translation" atIndex:[keys indexOfObject:@"console"] + 1];
+  if (self.makeAchievementsList) [keys insertObject:@"achievements" atIndex:[keys indexOfObject:@"console"] + 1];
   if (self.stateActionsAvailable) [keys addObjectsFromArray:@[@"saveState", @"loadState"]];
   if (self.readRecording) [keys addObject:@"recording"];
   [keys addObjectsFromArray:@[@"resume", @"quit"]];
@@ -2537,6 +2538,7 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
   if ([key isEqual:@"touchControls"]) return self.labels[@"touch.touchControls"] ?: @"Touch controls";
   if ([key isEqual:@"netplay"]) return self.labels[@"netplay.title"] ?: @"Netplay";
   if ([key isEqual:@"translation"]) return RBTranslationMenuTitle(self.labels[@"__locale"]);
+  if ([key isEqual:@"achievements"]) return self.achievementsTitle.length ? self.achievementsTitle : @"Achievements";
   return self.labels[key] ?: key;
 }
 
@@ -3106,6 +3108,9 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
   child.setNetPlayButtonHidden = self.setNetPlayButtonHidden;
   child.makeTranslationSettings = self.makeTranslationSettings;
   child.readTranslationSummary = self.readTranslationSummary;
+  child.achievementsTitle = self.achievementsTitle;
+  child.makeAchievementsList = self.makeAchievementsList;
+  child.readAchievementsSummary = self.readAchievementsSummary;
   child.metalFXSpatialAvailable = self.metalFXSpatialAvailable;
   child.metalFXFrameGenAvailable = self.metalFXFrameGenAvailable;
   child.proMotion120HzAvailable = self.proMotion120HzAvailable;
@@ -3264,6 +3269,7 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
       @"translation": @"translate",
       @"saveState": @"square.and.arrow.down",
       @"loadState": @"square.and.arrow.up",
+      @"achievements": @"trophy",
       @"recording": @"record.circle",
       @"resume": @"play.fill",
       @"quit": @"xmark.circle",
@@ -3284,6 +3290,10 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
     if ([key isEqual:@"translation"]) {
       cell.detailTextLabel.text = self.readTranslationSummary ? self.readTranslationSummary() : nil;
       cell.accessibilityIdentifier = @"dolphin.menu.autoTranslation";
+    }
+    if ([key isEqual:@"achievements"]) {
+      cell.detailTextLabel.text = self.readAchievementsSummary ? self.readAchievementsSummary() : nil;
+      cell.accessibilityIdentifier = @"dolphin.menu.achievements";
     }
   } else if (self.page == DOLMenuNetPlay) {
     if (row == 0) {
@@ -3624,6 +3634,11 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
     }
     if ([key isEqual:@"translation"]) {
       UIViewController* vc = self.makeTranslationSettings ? self.makeTranslationSettings() : nil;
+      if (vc) [self.navigationController pushViewController:vc animated:YES];
+      return;
+    }
+    if ([key isEqual:@"achievements"]) {
+      UIViewController* vc = self.makeAchievementsList ? self.makeAchievementsList() : nil;
       if (vc) [self.navigationController pushViewController:vc animated:YES];
       return;
     }

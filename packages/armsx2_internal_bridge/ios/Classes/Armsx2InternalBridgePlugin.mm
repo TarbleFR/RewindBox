@@ -1532,6 +1532,50 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
           return RBTranslationMenuSummary(trGameId, trLocale);
         };
       }
+      NSDictionary* raConfig = self.achievementConfiguration;
+      if (raConfig && [raConfig[@"enabled"] boolValue] && [raConfig[@"supported"] boolValue]) {
+        NSString* raLocale = controller.uiLocale;
+        NSString* raGameTitle = menu.gameTitle;
+        __weak Armsx2InternalBridgePlugin* weakRaBridge = self;
+        __weak Armsx2SessionMenu* weakRaMenu = menu;
+        menu.achievementsTitle = RBAchievementMenuTitle(raLocale);
+        menu.readAchievementsSummary = ^NSString* {
+          Armsx2InternalBridgePlugin* bridge = weakRaBridge;
+          NSDictionary* state = [bridge decodeRetroAchievementsState];
+          if (!state || ![state[@"hasActiveGame"] boolValue]) return nil;
+          NSInteger total = [state[@"totalAchievements"] integerValue];
+          if (total <= 0) return nil;
+          NSInteger unlocked = [state[@"unlockedAchievements"] integerValue];
+          return [NSString stringWithFormat:@"%ld/%ld", (long)unlocked, (long)total];
+        };
+        menu.makeAchievementsList = ^UIViewController* {
+          Armsx2InternalBridgePlugin* bridge = weakRaBridge;
+          NSArray<NSDictionary*>* raw = bridge ? [bridge achievementSources] : @[];
+          NSMutableArray<NSDictionary*>* normalized = [NSMutableArray arrayWithCapacity:raw.count];
+          for (id entry in raw) {
+            if (![entry isKindOfClass:NSDictionary.class]) continue;
+            NSDictionary* row = entry;
+            BOOL unlocked = [row[@"unlocked"] boolValue] || [row[@"isUnlocked"] boolValue];
+            NSString* progress = [row[@"measuredProgress"] isKindOfClass:NSString.class] ? row[@"measuredProgress"]
+                : ([row[@"progress"] isKindOfClass:NSString.class] ? row[@"progress"] : @"");
+            [normalized addObject:@{
+              @"id": row[@"id"] ?: @0,
+              @"title": [row[@"title"] isKindOfClass:NSString.class] ? row[@"title"] : @"",
+              @"description": [row[@"description"] isKindOfClass:NSString.class] ? row[@"description"] : @"",
+              @"points": row[@"points"] ?: @0,
+              @"unlocked": @(unlocked),
+              @"activeChallenge": @([row[@"activeChallenge"] boolValue] || [row[@"primed"] boolValue]),
+              @"progress": progress ?: @"",
+              @"progressPercent": row[@"measuredPercent"] ?: row[@"progressPercent"] ?: @0,
+              @"unofficial": @([row[@"category"] integerValue] == 2),
+            }];
+          }
+          return RBAchievementCreateListController(raGameTitle ?: @"", nil, normalized, raLocale, ^{
+            Armsx2SessionMenu* m = weakRaMenu;
+            if (m.resumeGame) m.resumeGame();
+          });
+        };
+      }
       if (self.activeBootKind == NEO_ARMSX2_BOOT_DISC && self.activeGamePath.length && self.activeDataDirectory.length) {
         __weak Armsx2InternalBridgePlugin* weakBridge = self;
         __weak Armsx2GameViewController* weakOwner = controller;

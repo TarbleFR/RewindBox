@@ -44,6 +44,10 @@ typedef NSDictionary<NSString*, NSString*>* _Nullable (^Rpcs3SessionReadAccuracy
 // Universal real-time game translation (RewindTranslation).
 @property(nonatomic, copy, nullable) UIViewController* _Nullable (^makeTranslationSettings)(void);
 @property(nonatomic, copy, nullable) NSString* _Nullable (^readTranslationSummary)(void);
+// In-game RetroAchievements list (display-only).
+@property(nonatomic, copy, nullable) NSString* achievementsTitle;
+@property(nonatomic, copy, nullable) UIViewController* _Nullable (^makeAchievementsList)(void);
+@property(nonatomic, copy, nullable) NSString* _Nullable (^readAchievementsSummary)(void);
 @end
 
 NS_ASSUME_NONNULL_END

@@ -30,6 +30,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) unsigned totalCount;
 @property(nonatomic, readonly) unsigned unlockedCount;
 
+/// Thread-safe display snapshot of every achievement in the loaded game.
+- (NSArray<NSDictionary *> *)snapshotAchievementItems;
+
 /// Emulation thread, after the content is loaded. Idempotent for this launch.
 - (void)startWithContentPath:(NSString *)path;
 - (void)doFrame;

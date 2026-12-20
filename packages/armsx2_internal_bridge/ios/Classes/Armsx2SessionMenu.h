@@ -49,6 +49,10 @@ typedef void (^Armsx2SessionGraphicsSettingCommand)(
 // Universal real-time game translation (RewindTranslation).
 @property(nonatomic, copy, nullable) UIViewController* _Nullable (^makeTranslationSettings)(void);
 @property(nonatomic, copy, nullable) NSString* _Nullable (^readTranslationSummary)(void);
+// In-game RetroAchievements list (display-only).
+@property(nonatomic, copy, nullable) NSString* achievementsTitle;
+@property(nonatomic, copy, nullable) UIViewController* _Nullable (^makeAchievementsList)(void);
+@property(nonatomic, copy, nullable) NSString* _Nullable (^readAchievementsSummary)(void);
 @property(nonatomic, copy) dispatch_block_t resumeGame;
 @property(nonatomic, copy) dispatch_block_t quitGame;
 @end
