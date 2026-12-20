@@ -887,7 +887,7 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
             const bool trim_extra_slots =
                 is_idle || (frame_number >= s->last_slot_alloc_frame + extra_slot_frames);
             if (trim_extra_slots) {
-                const std::size_t keep_slots = is_idle ? 0u : 2u;
+                const std::size_t keep_slots = is_idle ? 0u : (ram_pressure ? 1u : 3u);
                 for (std::size_t i = s->ring_slots.size();
                      i-- > 0 && s->ring_slots.size() > keep_slots;) {
                     auto& slot = s->ring_slots[i];
@@ -1896,9 +1896,8 @@ void Surface::RotateSlot() {
     const u32 avail_mb = instance.Metrics().last_avail_ram_mb.load(std::memory_order_relaxed);
     const u32 ram_x10 = instance.Metrics().last_ram_mb_x10.load(std::memory_order_relaxed);
     const bool ram_pressure = (avail_mb > 0u) ? (avail_mb < 700u) : (ram_x10 >= 22000u);
-    constexpr std::size_t MaxRingSlots = 3;
-    constexpr std::size_t SteadyRingSlots = 2;
-    (void)ram_pressure;
+    constexpr std::size_t MaxRingSlots = 4;
+    const std::size_t SteadyRingSlots = ram_pressure ? 2u : 3u;
     constexpr u64 IdleRetireFrames = 600;
     last_used_frame = runtime.CurrentFrame();
 

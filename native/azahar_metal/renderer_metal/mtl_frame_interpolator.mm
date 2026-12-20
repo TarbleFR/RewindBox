@@ -785,7 +785,7 @@ FiFramePlan PresentEnhancer::EvaluateFiFrame(Scheduler& scheduler,
     const double dt_s = (fg_last_native_time_s > 0.0) ? (now_s - fg_last_native_time_s) : 0.0;
     fg_last_native_time_s = now_s;
 
-    const bool steady_dt = (dt_s >= 0.004 && dt_s <= 0.140);
+    const bool steady_dt = (dt_s >= 0.001 && dt_s <= 0.140);
     if (!steady_dt) {
         fg_reset_next = true;
     }
@@ -1133,7 +1133,9 @@ bool PresentEnhancer::ExecuteSplitFiPresent(
     const std::function<void(id, id<MTLTexture>, u32, u32)>& encode_compose,
     u32 surf_w,
     u32 surf_h,
-    LiveDebugLogger& live_debug) {
+    LiveDebugLogger& live_debug,
+    u64& out_source_read_ptick) {
+    out_source_read_ptick = 0u;
     if (!plan.run_fi || !layer || !fg_composed_tex || !fg_interpolator) {
         return false;
     }
@@ -1144,6 +1146,7 @@ bool PresentEnhancer::ExecuteSplitFiPresent(
 
     // CB 1 (Offscreen): Spatial + Compose into fg_composed_tex + Luma/OpticalFlow + MetalFX FI.
     // Submitted BEFORE [CAMetalLayer nextDrawable] so GPU runs immediately without swapchain stall!
+    // This is the ONLY command buffer reading the 3DS source textures (`present_tex[0..2]`).
     scheduler.PresentSubBuffer(
         nil,
         [&](id cmd_obj) {
@@ -1157,6 +1160,9 @@ bool PresentEnhancer::ExecuteSplitFiPresent(
             EncodeFlowAndInterpolate(scheduler, cmd_obj, is_m4, curr, prev, plan);
         },
         0.0, @"AzaharMetal.FG.Offscreen");
+    if (is_m4) {
+        out_source_read_ptick = scheduler.LastPresentTick4();
+    }
 
     auto encode_copy = [&](id cmd_obj, id<MTLTexture> dst_tex, bool use_cut_mid) {
         EncodeCopyPass(scheduler, cmd_obj, is_m4, dst_tex, use_cut_mid);

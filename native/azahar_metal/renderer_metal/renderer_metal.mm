@@ -1065,10 +1065,11 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
 
         const double fl = Settings::values.frame_limit.GetValue();
         const u64 prev_ptick = is_m4 ? scheduler.LastPresentTick4() : 0u;
-        auto mark_present_ticks = [&]() {
+        auto mark_present_ticks = [&](u64 override_ptick = 0u) {
             if (is_m4) {
                 scheduler.MarkRenderWrite4();
-                const u64 committed_ptick = scheduler.LastPresentTick4();
+                const u64 committed_ptick =
+                    (override_ptick > prev_ptick) ? override_ptick : scheduler.LastPresentTick4();
                 if (committed_ptick > prev_ptick) {
                     for (u32 i = 0; i < 3; ++i) {
                         if (screen_infos[i].active_pin) {
@@ -1123,11 +1124,12 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
                 scheduler, layout.width, layout.height, secondary_layer != nil, fl,
                 dups_before_unique, live_debug);
             if (fi_plan.run_fi) {
+                u64 fi_source_ptick = 0u;
                 const bool handled = present_enhancer->ExecuteSplitFiPresent(
                     scheduler, layer, fi_plan, any_spatial_active, spatial_active_slots,
-                    encode_compose_to, layout.width, layout.height, live_debug);
+                    encode_compose_to, layout.width, layout.height, live_debug, fi_source_ptick);
                 if (handled) {
-                    mark_present_ticks();
+                    mark_present_ticks(fi_source_ptick);
                     return;
                 }
             }

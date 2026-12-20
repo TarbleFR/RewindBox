@@ -89,7 +89,8 @@ public:
     // Runs CB1 (offscreen: Spatial + Compose + Luma/OpticalFlow + MetalFX FI)
     // and CB2/CB3 (Mid drawable + Native drawable via presentAfterMinimumDuration:).
     // `encode_compose` encodes the 3DS dual-screen compose pass into `target_tex`.
-    // Returns true if FI handled presentation, false if caller should fall back to Path B.
+    // Writes the Metal 4 present tick of CB1 (the only CB reading 3DS source textures) to
+    // `out_source_read_ptick`. Returns true if FI handled presentation.
     bool ExecuteSplitFiPresent(Scheduler& scheduler,
                                CAMetalLayer* layer,
                                const FiFramePlan& plan,
@@ -98,7 +99,8 @@ public:
                                const std::function<void(id, id<MTLTexture>, u32, u32)>& encode_compose,
                                u32 surf_w,
                                u32 surf_h,
-                               LiveDebugLogger& live_debug);
+                               LiveDebugLogger& live_debug,
+                               u64& out_source_read_ptick);
 
     void ReleaseFiResources(Scheduler& scheduler);
 #endif
