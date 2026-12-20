@@ -33,6 +33,7 @@ static_assert(sizeof(rbx_metal_render_pass_desc_t) == 384, "rbx_metal_render_pas
 static_assert(sizeof(rbx_metal_present_desc_t) == 56, "rbx_metal_present_desc_t ABI layout mismatch");
 static_assert(sizeof(rbx_metal_stage_arg_item_t) == 32, "rbx_metal_stage_arg_item_t ABI layout mismatch");
 static_assert(sizeof(rbx_metal_vb_bind_t) == 24, "rbx_metal_vb_bind_t ABI layout mismatch");
+static_assert(sizeof(rbx_metal_draw_submit_t) == 248, "rbx_metal_draw_submit_t ABI layout mismatch");
 
 extern "C" __attribute__((used)) const char kRewindBoxMetalRhiMarker[] =
     "RewindBoxMetalRhi 1: native Metal RHI static library";

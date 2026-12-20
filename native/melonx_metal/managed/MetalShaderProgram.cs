@@ -1139,6 +1139,8 @@ internal sealed class MetalProgram : IProgram
     private RbxMetalShaderBinding[] _fragmentBindings = Array.Empty<RbxMetalShaderBinding>();
     private RbxMetalShaderBinding[] _computeBindings = Array.Empty<RbxMetalShaderBinding>();
     private readonly ConcurrentDictionary<GraphicsPipelineKey, ulong> _graphicsPipelines = new();
+    private GraphicsPipelineKey _lastPsoKey;
+    private ulong _lastPsoHandle;
     private readonly ConcurrentDictionary<GraphicsPipelineKey, byte> _failedGraphicsPipelines = new();
     private readonly ConcurrentDictionary<GraphicsPipelineKey, byte> _pendingGraphicsPipelines = new();
     private readonly ConcurrentDictionary<GraphicsPipelineKey, byte> _archiveMissedPipelines = new();
@@ -1604,6 +1606,7 @@ internal sealed class MetalProgram : IProgram
             }
 
             Volatile.Write(ref _nativeReady, 0);
+            Volatile.Write(ref _lastPsoHandle, 0);
             _failedGraphicsPipelines.Clear();
             _archiveMissedPipelines.Clear();
             foreach (ulong pso in _graphicsPipelines.Values)
@@ -2042,7 +2045,20 @@ internal sealed class MetalProgram : IProgram
             pso = 0;
             return false;
         }
-        return _graphicsPipelines.TryGetValue(key, out pso) && pso != 0;
+        ulong mru = Volatile.Read(ref _lastPsoHandle);
+        if (mru != 0 && _lastPsoKey.Equals(key))
+        {
+            pso = mru;
+            return true;
+        }
+        if (_graphicsPipelines.TryGetValue(key, out pso) && pso != 0)
+        {
+            _lastPsoKey = key;
+            Volatile.Write(ref _lastPsoHandle, pso);
+            return true;
+        }
+        pso = 0;
+        return false;
     }
 
     internal ulong GetOrCreateGraphicsPipeline(in RbxMetalRenderPipelineDesc desc, in GraphicsPipelineKey key, bool trackSync = true)
@@ -2268,6 +2284,10 @@ internal sealed class MetalProgram : IProgram
     {
         lock (_compileSync)
         {
+            if (Volatile.Read(ref _lastPsoHandle) == badHandle)
+            {
+                Volatile.Write(ref _lastPsoHandle, 0);
+            }
             if (_graphicsPipelines.TryGetValue(key, out ulong existing) && existing == badHandle)
             {
                 _graphicsPipelines.TryRemove(key, out _);
@@ -2929,6 +2949,7 @@ internal sealed class MetalProgram : IProgram
         SignalWaiters();
         lock (_compileSync)
         {
+            Volatile.Write(ref _lastPsoHandle, 0);
             if (Interlocked.Exchange(ref _aotRetainedSlotHeld, 0) != 0)
             {
                 _shaderCache?.ReleaseAotRetainedSlot();

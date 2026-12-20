@@ -562,6 +562,64 @@ typedef struct rbx_metal_vb_bind_t {
     uint32_t reserved; /* byte range size for vertex buffer (0 = whole buffer / unknown) */
 } rbx_metal_vb_bind_t;
 
+#define RBX_METAL_DRAW_FLAG_SET_PSO       (1u << 0)
+#define RBX_METAL_DRAW_FLAG_SET_VBS       (1u << 1)
+#define RBX_METAL_DRAW_FLAG_SET_DS        (1u << 2)
+#define RBX_METAL_DRAW_FLAG_SET_RASTER    (1u << 3)
+#define RBX_METAL_DRAW_FLAG_SET_BLEND_COL (1u << 4)
+#define RBX_METAL_DRAW_FLAG_SET_VIEWPORTS (1u << 5)
+#define RBX_METAL_DRAW_FLAG_SET_SCISSORS  (1u << 6)
+#define RBX_METAL_DRAW_FLAG_BIND_VS       (1u << 7)
+#define RBX_METAL_DRAW_FLAG_BIND_FS       (1u << 8)
+#define RBX_METAL_DRAW_FLAG_INDEXED       (1u << 9)
+#define RBX_METAL_DRAW_FLAG_DO_DRAW       (1u << 10)
+
+typedef struct rbx_metal_draw_submit_t {
+    uint64_t                          pipeline;
+    const rbx_metal_vb_bind_t        *vb_binds;
+    const rbx_metal_viewport_t       *viewports;
+    const rbx_metal_scissor_t        *scissors;
+    uint64_t                          vs_shader;
+    const rbx_metal_stage_arg_item_t *vs_items;
+    const uint32_t                   *vs_buffer_sizes;
+    uint64_t                          fs_shader;
+    const rbx_metal_stage_arg_item_t *fs_items;
+    const uint32_t                   *fs_buffer_sizes;
+    uint64_t                          index_buffer;
+    uint64_t                          index_offset;
+    rbx_metal_depth_stencil_desc_t    depth_stencil;
+    uint32_t                          flags;
+    uint32_t                          vb_count;
+    uint32_t                          front_stencil_ref;
+    uint32_t                          back_stencil_ref;
+    uint32_t                          cull_mode;
+    uint32_t                          front_face;
+    uint32_t                          depth_clip_mode;
+    uint32_t                          fill_mode;
+    float                             bias_slope;
+    float                             bias_units;
+    float                             bias_clamp;
+    float                             blend_r;
+    float                             blend_g;
+    float                             blend_b;
+    float                             blend_a;
+    uint32_t                          viewport_count;
+    uint32_t                          scissor_count;
+    uint32_t                          vs_dirty_mask;
+    uint32_t                          vs_item_count;
+    uint32_t                          vs_buffer_size_count;
+    uint32_t                          fs_dirty_mask;
+    uint32_t                          fs_item_count;
+    uint32_t                          fs_buffer_size_count;
+    uint32_t                          primitive_type;
+    uint32_t                          index_type;
+    uint32_t                          vertex_or_index_start;
+    uint32_t                          count;
+    uint32_t                          instance_count;
+    int32_t                           base_vertex;
+    uint32_t                          base_instance;
+} rbx_metal_draw_submit_t;
+
 typedef void (*rbx_metal_release_cb_t)(void *user_ctx, void *host_ptr, uint64_t size);
 
 /* Phase 0: ABI, device, capabilities, CAMetalLayer presentation probe */
@@ -1160,6 +1218,11 @@ rbx_metal_status_t rbx_metal_cmd_bind_vertex_buffers_batch(
     rbx_metal_device_t device,
     const rbx_metal_vb_bind_t *binds,
     uint32_t count);
+
+rbx_metal_status_t rbx_metal_cmd_submit_graphics_draw(
+    rbx_metal_device_t device,
+    const rbx_metal_draw_submit_t *submit,
+    uint32_t *out_stage_flags);
 
 #ifdef __cplusplus
 }

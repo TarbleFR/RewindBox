@@ -590,6 +590,69 @@ internal struct RbxMetalVbBind
     public uint Reserved;
 }
 
+internal static class RbxMetalDrawFlags
+{
+    internal const uint SetPso       = 1u << 0;
+    internal const uint SetVbs       = 1u << 1;
+    internal const uint SetDs        = 1u << 2;
+    internal const uint SetRaster    = 1u << 3;
+    internal const uint SetBlendCol  = 1u << 4;
+    internal const uint SetViewports = 1u << 5;
+    internal const uint SetScissors  = 1u << 6;
+    internal const uint BindVs       = 1u << 7;
+    internal const uint BindFs       = 1u << 8;
+    internal const uint Indexed      = 1u << 9;
+    internal const uint DoDraw       = 1u << 10;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct RbxMetalDrawSubmit
+{
+    public ulong Pipeline;
+    public RbxMetalVbBind* VbBinds;
+    public RbxMetalViewport* Viewports;
+    public RbxMetalScissor* Scissors;
+    public ulong VsShader;
+    public RbxMetalStageArgItem* VsItems;
+    public uint* VsBufferSizes;
+    public ulong FsShader;
+    public RbxMetalStageArgItem* FsItems;
+    public uint* FsBufferSizes;
+    public ulong IndexBuffer;
+    public ulong IndexOffset;
+    public RbxMetalDepthStencilDesc DepthStencil;
+    public uint Flags;
+    public uint VbCount;
+    public uint FrontStencilRef;
+    public uint BackStencilRef;
+    public uint CullMode;
+    public uint FrontFace;
+    public uint DepthClipMode;
+    public uint FillMode;
+    public float BiasSlope;
+    public float BiasUnits;
+    public float BiasClamp;
+    public float BlendR;
+    public float BlendG;
+    public float BlendB;
+    public float BlendA;
+    public uint ViewportCount;
+    public uint ScissorCount;
+    public uint VsDirtyMask;
+    public uint VsItemCount;
+    public uint VsBufferSizeCount;
+    public uint FsDirtyMask;
+    public uint FsItemCount;
+    public uint FsBufferSizeCount;
+    public uint PrimitiveType;
+    public uint IndexType;
+    public uint VertexOrIndexStart;
+    public uint Count;
+    public uint InstanceCount;
+    public int BaseVertex;
+    public uint BaseInstance;
+}
+
 internal static class RbxMetalFeatureFlags
 {
     internal const uint Metal4 = 1u << 0;
@@ -1054,4 +1117,7 @@ internal static unsafe class MetalRhiNative
 
     [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_bind_vertex_buffers_batch", CallingConvention = CallingConvention.Cdecl)]
     internal static extern int CmdBindVertexBuffersBatch(ulong device, RbxMetalVbBind* binds, uint count);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_submit_graphics_draw", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int CmdSubmitGraphicsDraw(ulong device, ref RbxMetalDrawSubmit submit, out uint outStageFlags);
 }
