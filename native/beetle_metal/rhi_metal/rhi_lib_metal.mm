@@ -5320,11 +5320,25 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
     }
 
     const bool bobDeint = (gMtl.disp480i && gMtl.cfg.deinterlace_mode == 1);
+    const float contentAspect = (gMtl.cfg.widescreen_hack != 0) ? (16.0f / 9.0f) : (4.0f / 3.0f);
+    // MetalFX Spatial only upscales when the physical display viewport strictly exceeds the
+    // internal hi-res surface (matching MetalPresenter::Present). When rendering at 16x
+    // (e.g. 4096x3584 > 1760x1320 viewport), MetalFX is inactive so we can take the direct
+    // hi-res -> TBDR pre-resolve path instead of allocating scanoutTex and running scanout compute.
+    bool willUseMetalFx = false;
+    if (gMtl.cfg.metalfx_spatial != 0) {
+        uint32_t vpW = 0u, vpH = 0u;
+        if (gMtl.presenter && gMtl.presenter->GetTargetViewportSize(contentAspect, vpW, vpH)) {
+            willUseMetalFx = (vpW >= intW && vpH >= intH && (vpW > intW || vpH > intH));
+        } else {
+            willUseMetalFx = true;
+        }
+    }
     // MetalPresenter Step 0 resolves true hi-res surfaces directly into viewport-sized LCC
     // targets with 4-tap supersampling + PAL letterbox + adaptive smoothing, so SMAA/CAS/FXAA/
     // Anime4K/CRT/Bloom/Slang no longer require allocating scanoutTex or running scanout compute.
     const bool needsScanoutForPost =
-        (gMtl.cfg.metalfx_spatial != 0) ||
+        willUseMetalFx ||
         (gMtl.cfg.post_filter == NEO_PS1_POST_FSR1) ||
         (gMtl.cfg.frame_interp_mode != NEO_PS1_FI_OFF);
     const bool directHiResPresent =
@@ -5365,7 +5379,7 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
 
     BeetleMetal::PresentFrameInput pIn{};
     pIn.blankDisplay = !gMtl.displayEnabled;
-    pIn.contentAspect = (gMtl.cfg.widescreen_hack != 0) ? (16.0f / 9.0f) : (4.0f / 3.0f);
+    pIn.contentAspect = contentAspect;
     pIn.allowDuplicateSkip = !bobDeint;
     pIn.is24bppFmv = gMtl.disp24bpp;
     pIn.isPal = gMtl.dispPal;

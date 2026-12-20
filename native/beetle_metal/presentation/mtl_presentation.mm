@@ -931,7 +931,16 @@ void MetalPresenter::Present(const PresentFrameInput& input,
     GetTargetViewportSize(input.contentAspect, targetVpW, targetVpH);
 
     const MTLPixelFormat workFmt = (cfg_.hdr_enabled != 0) ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm;
-    const bool wantMetalFx = (cfg_.metalfx_spatial != 0 &&
+    const bool mfxSrcCompatible =
+        (input.sourceTexture != nil) &&
+        (input.sourceTexture.pixelFormat == workFmt) &&
+        (input.sourceTexture.width == input.srcWidth) &&
+        (input.sourceTexture.height == input.srcHeight) &&
+        (std::fabs(input.srcUvRect[0]) < 1e-5f && std::fabs(input.srcUvRect[1]) < 1e-5f &&
+         std::fabs(input.srcUvRect[2] - 1.0f) < 1e-5f && std::fabs(input.srcUvRect[3] - 1.0f) < 1e-5f) &&
+        (std::fabs(input.activeDisplaySubRect[0]) < 1e-5f && std::fabs(input.activeDisplaySubRect[1]) < 1e-5f &&
+         std::fabs(input.activeDisplaySubRect[2] - 1.0f) < 1e-5f && std::fabs(input.activeDisplaySubRect[3] - 1.0f) < 1e-5f);
+    const bool wantMetalFx = (cfg_.metalfx_spatial != 0 && mfxSrcCompatible &&
                               targetVpW >= input.srcWidth && targetVpH >= input.srcHeight &&
                               (targetVpW > input.srcWidth || targetVpH > input.srcHeight));
     const bool wantFsr1    = (cfg_.post_filter == NEO_PS1_POST_FSR1);

@@ -1195,24 +1195,43 @@ kernel void psx_scanout_compose_comp(
         constexpr sampler s(coord::normalized, filter::linear, address::clamp_to_edge);
         float2 span_ratio = float2(p.src_rect.zw) / max(p.surface_rect.zw, float2(1.0f));
         float2 hi_span = float2(hi_res.get_width(), hi_res.get_height()) * span_ratio;
-        if (hi_span.x > float(out_w) * 1.75f || hi_span.y > float(out_h) * 1.75f) {
+        bool ss_x = (hi_span.x > float(out_w) * 1.75f);
+        bool ss_y = (hi_span.y > float(out_h) * 1.75f);
+        bool ss_4tap = (ss_x && ss_y);
+        half ss_detail = 0.0h;
+        if (ss_4tap) {
             float2 surf_step = span_ratio / float2(float(out_w), float(out_h));
             float2 o1 = float2( 0.1875f * surf_step.x,  0.3750f * surf_step.y);
             float2 o2 = float2( 0.3750f * surf_step.x, -0.1875f * surf_step.y);
-            rgb = 0.25h * (hi_res.sample(s, uv + o1).rgb + hi_res.sample(s, uv - o1).rgb +
-                           hi_res.sample(s, uv + o2).rgb + hi_res.sample(s, uv - o2).rgb);
+            half3 s0 = hi_res.sample(s, uv + o1).rgb;
+            half3 s1 = hi_res.sample(s, uv - o1).rgb;
+            half3 s2 = hi_res.sample(s, uv + o2).rgb;
+            half3 s3 = hi_res.sample(s, uv - o2).rgb;
+            rgb = 0.25h * (s0 + s1 + s2 + s3);
+            if (adaptive_sm && out_w >= 640u) {
+                half l0 = rgb_luma(s0), l1 = rgb_luma(s1), l2 = rgb_luma(s2), l3 = rgb_luma(s3);
+                ss_detail = max(max(l0, l1), max(l2, l3)) - min(min(l0, l1), min(l2, l3));
+            }
+        } else if (ss_x || ss_y) {
+            float2 surf_step = span_ratio / float2(float(out_w), float(out_h));
+            float2 o = ss_y ? float2(0.0f, 0.25f * surf_step.y) : float2(0.25f * surf_step.x, 0.0f);
+            rgb = 0.5h * (hi_res.sample(s, uv + o).rgb + hi_res.sample(s, uv - o).rgb);
         } else {
             rgb = hi_res.sample(s, uv).rgb;
         }
 
         if (adaptive_sm && out_w >= 640u) {
-            // PS1-texel-scale 4-tap bilinear tent adaptive smoothing (preserves 16x 3D edges, smooths 1x 2D blocks)
+            // PS1-texel-scale 4-tap bilinear tent adaptive smoothing (preserves 16x 3D edges, smooths 1x 2D blocks).
+            // Reuses ss_detail when 4-tap supersampling already sampled the sub-pixel footprint (saves 2 texture taps).
             float2 psx_half = 0.5f / max(p.surface_rect.zw, float2(1.0f));
-            float2 sub_step = 1.0f / float2(hi_res.get_width(), hi_res.get_height());
-            half3 hi_a = hi_res.sample(s, uv + float2(sub_step.x, 0.0f)).rgb;
-            half3 hi_b = hi_res.sample(s, uv + float2(0.0f, sub_step.y)).rgb;
             half lC = rgb_luma(rgb);
-            half inner_detail = max(abs(rgb_luma(hi_a) - lC), abs(rgb_luma(hi_b) - lC));
+            half inner_detail = ss_detail;
+            if (!ss_4tap) {
+                float2 sub_step = 1.0f / float2(hi_res.get_width(), hi_res.get_height());
+                half3 hi_a = hi_res.sample(s, uv + float2(sub_step.x, 0.0f)).rgb;
+                half3 hi_b = hi_res.sample(s, uv + float2(0.0f, sub_step.y)).rgb;
+                inner_detail = max(abs(rgb_luma(hi_a) - lC), abs(rgb_luma(hi_b) - lC));
+            }
             if (inner_detail < 0.03h) {
                 half3 t0 = hi_res.sample(s, uv + float2(-psx_half.x, -psx_half.y)).rgb;
                 half3 t1 = hi_res.sample(s, uv + float2( psx_half.x, -psx_half.y)).rgb;
