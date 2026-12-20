@@ -123,9 +123,12 @@ private:
     bool vs_data_uploaded{false};
     bool fs_data_uploaded{false};
     bool vs_pica_uploaded{false};
-    std::array<std::array<Common::Vec2f, 256>, Pica::LightingRegs::NumLightingSampler>
-        cached_lighting_luts{};
-    std::array<Common::Vec2f, 128> cached_fog_lut{};
+    struct CachedLutsLF {
+        std::array<std::array<Common::Vec2f, 256>, Pica::LightingRegs::NumLightingSampler>
+            lighting{};
+        std::array<Common::Vec2f, 128> fog{};
+    };
+    std::unique_ptr<CachedLutsLF> cached_luts_lf;
     bool luts_lf_initialized{false};
     bool async_shaders{true};
     u64 frame_counter{1};
