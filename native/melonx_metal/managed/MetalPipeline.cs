@@ -274,26 +274,38 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             }
         }
 
-        // Attachmentless (UAV/SSBO-only) passes and uncleared persistent targets must never skip draws.
-        if (!anyAttachment || !anyClearedWhole)
+        // Attachmentless (UAV/SSBO-only) passes must never skip draws.
+        if (!anyAttachment)
         {
             return true;
         }
 
-        // Recurring cleared scene RTs that already have a complete pass can use normal async skipping.
+        // Recurring scene RTs that already have a complete pass and were rendered last frame
+        // (including UE4 multi-subpass passes without a fresh whole-RT clear such as decals,
+        // translucency, or partial-clear shadow atlases) must use normal async compilation.
         if (!incomplete && allHadPrevPass)
         {
             return false;
         }
 
-        // Small (<=256px) or non-2D (cubemap/3D/array/1D) one-shot bakes always compile synchronously.
-        if (hasSmallOrNon2D)
+        // During active gameplay, bound ALL non-recurring offscreen RT holds by _frameCriticalHoldBudgetMs
+        // so zone streaming never freezes the render thread for multi-second PSO bursts; skipped draws
+        // leave _currentPassHadSkippedDraw=true so the RT is not marked complete until ready.
+        if (_renderer.HasEnteredGameplay)
+        {
+            isBoundedFirstFrameSceneRt = true;
+            return false;
+        }
+
+        // Pre-gameplay (boot/menu one-shot LUT/cubemap/persistent bakes): keep uncleared and
+        // small/non-2D bakes synchronous so initial scene resources are complete on first display.
+        if (!anyClearedWhole || hasSmallOrNon2D)
         {
             return true;
         }
 
-        // Large (>256x256) cleared 2D scene RTs on their first frame (e.g. UE4 level entry GBuffers/HDR RTs):
-        // hold synchronously within the per-frame critical hold budget (80 ms), then degrade cleanly to
+        // Large (>256x256) cleared 2D scene RTs on their first frame:
+        // hold synchronously within the per-frame critical hold budget, then degrade cleanly to
         // parallel DemandCompile so multi-hundred-shader level transitions never trip guest heartbeat watchdogs.
         isBoundedFirstFrameSceneRt = true;
         return false;
@@ -390,7 +402,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     internal void ResetFrameCompileBudget()
     {
         _frameAsyncCompileBudgetMs = 8.0;
-        _frameCriticalHoldBudgetMs = 80.0;
+        _frameCriticalHoldBudgetMs = _renderer.HasEnteredGameplay ? 24.0 : 80.0;
     }
 
     internal MetalProgram CurrentProgram => _program;
@@ -1327,21 +1339,22 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         _program.MarkUsed(_renderer.CurrentFrame);
         bool classified = false;
         bool strictHold = false;
-        bool useBoundedHold = false;
-        bool canSkipAsync = false;
-        void EnsureFramebufferClassified()
+        bool boundedHoldCandidate = false;
+        void EnsureFramebufferClassified(out bool useBoundedHold, out bool canSkipAsync)
         {
-            if (classified) return;
-            classified = true;
-            strictHold = ClassifyOffscreenFramebuffer(out bool isBoundedFirstFrameSceneRt);
-            useBoundedHold = !strictHold && isBoundedFirstFrameSceneRt && _frameCriticalHoldBudgetMs > 0.5;
+            if (!classified)
+            {
+                classified = true;
+                strictHold = ClassifyOffscreenFramebuffer(out boundedHoldCandidate);
+            }
+            useBoundedHold = !strictHold && boundedHoldCandidate && _frameCriticalHoldBudgetMs > 0.5;
             bool requiresCompletePipeline = strictHold || useBoundedHold;
             canSkipAsync = _program.IsAsyncCompileEnabled && !requiresCompletePipeline;
         }
 
         if (!_program.IsNativeReady)
         {
-            EnsureFramebufferClassified();
+            EnsureFramebufferClassified(out bool useBoundedHold, out bool canSkipAsync);
             if (canSkipAsync)
             {
                 int waitMs = _frameAsyncCompileBudgetMs > 0.5
@@ -1388,7 +1401,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             out bool vsNeedsSizes);
         if (vsHandle == 0)
         {
-            EnsureFramebufferClassified();
+            EnsureFramebufferClassified(out bool useBoundedHold, out bool canSkipAsync);
             int vsWaitMs = canSkipAsync && _frameAsyncCompileBudgetMs > 0.5
                 ? (int)Math.Min(4.0, Math.Ceiling(_frameAsyncCompileBudgetMs))
                 : 0;
@@ -1452,7 +1465,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 var key = MetalProgram.BuildKeyFromDesc(in desc, _topology, flipVertY);
                 if (!_program.TryGetCachedGraphicsPipeline(in key, out ulong pso))
                 {
-                    EnsureFramebufferClassified();
+                    EnsureFramebufferClassified(out bool useBoundedHold, out bool canSkipAsync);
                     if (canSkipAsync)
                     {
                         int psoWaitMs = _frameAsyncCompileBudgetMs > 0.5

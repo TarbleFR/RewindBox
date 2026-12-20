@@ -362,8 +362,11 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                         if (_shutdownCts.Token.WaitHandle.WaitOne(50)) return;
                         continue;
                     }
+                    // Allow disk-cached compute shader precompilation when device available RAM >= 12%
+                    // (on 8 GiB iOS with 4 GiB donor, boot/menu sits at ~15-23% where >= 30% starved
+                    // all cached compute shaders until DispatchCompute stalled synchronously).
                     int avail = HostMemoryBudget.DeviceAvailablePercent;
-                    if (avail < 0 || avail >= 30) break;
+                    if (avail < 0 || avail >= 12) break;
                     if (_shutdownCts.Token.WaitHandle.WaitOne(250)) return;
                 }
                 if (_disposed || _shutdownCts.IsCancellationRequested) return;
@@ -375,6 +378,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                 {
                     Logger.Warning?.Print(LogClass.Gpu, $"[{laneName}] Metal compile task error: {ex.Message}");
                 }
+                if (_isGameplayActive?.Invoke() == true && _shutdownCts.Token.WaitHandle.WaitOne(20)) return;
             }
         }
         catch (OperationCanceledException)
@@ -2232,7 +2236,7 @@ internal sealed class MetalProgram : IProgram
                     if (!_isCompute && Volatile.Read(ref _everBound) == 0 && _info.State.HasValue &&
                         Volatile.Read(ref _vertexVariantHandles[initVsIdx]) != 0 &&
                         _isGameplayActive?.Invoke() != true &&
-                        (availPrewarm < 0 || availPrewarm >= 30))
+                        (availPrewarm < 0 || availPrewarm >= 18))
                     {
                         ProgramPipelineState st = _info.State.Value;
                         var prewarmDesc = BuildPipelineDescFromProgramState(in st, _vertexVariantFirstVbSlots[initVsIdx]);
@@ -2455,7 +2459,7 @@ internal sealed class MetalProgram : IProgram
                 if (allOk && !_isCompute && Volatile.Read(ref _everBound) == 0 && _info.State.HasValue &&
                     Volatile.Read(ref _vertexVariantHandles[initVsIdx]) != 0 &&
                     _isGameplayActive?.Invoke() != true &&
-                    (availSyncPrewarm < 0 || availSyncPrewarm >= 30))
+                    (availSyncPrewarm < 0 || availSyncPrewarm >= 18))
                 {
                     ProgramPipelineState st = _info.State.Value;
                     var prewarmDesc = BuildPipelineDescFromProgramState(in st, _vertexVariantFirstVbSlots[initVsIdx]);
