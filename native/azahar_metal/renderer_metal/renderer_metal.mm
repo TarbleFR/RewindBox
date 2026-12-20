@@ -203,10 +203,18 @@ void RendererMetal::ConfigureLayer(bool secondary) {
             layer.maximumDrawableCount = 3;
             layer.allowsNextDrawableTimeout = YES;
         };
-        if ([NSThread isMainThread]) {
-            apply_layer_props();
-        } else {
-            dispatch_sync(dispatch_get_main_queue(), apply_layer_props);
+        const bool already_configured =
+            (!dev || layer.device == dev) &&
+            layer.pixelFormat == MTLPixelFormatBGRA8Unorm &&
+            layer.framebufferOnly &&
+            layer.maximumDrawableCount == 3 &&
+            layer.allowsNextDrawableTimeout;
+        if (!already_configured) {
+            if ([NSThread isMainThread]) {
+                apply_layer_props();
+            } else {
+                dispatch_sync(dispatch_get_main_queue(), apply_layer_props);
+            }
         }
         instance.AttachLayerResidencySet(layer, secondary);
 
