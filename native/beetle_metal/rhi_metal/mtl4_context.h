@@ -400,12 +400,6 @@ public:
         return buf.gpuAddress + uint64_t(off);
     }
 
-    void MarkConsumerBarrierNeeded() {
-        if (useMetal4_) {
-            needConsumerBarrier_ = true;
-        }
-    }
-
     void SetNextSlotNeedsConsumerBarrier() {
         if (useMetal4_) {
             nextSlotNeedsConsumerBarrier_ = true;

@@ -1395,7 +1395,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         }
 
         auto buildPresentParams = [&](uint32_t dw, uint32_t dh, PSXPostUniforms& puOut,
-                                      MTLLoadAction& loadActOut, id<MTLTexture>& auxOut,
+                                      MTLLoadAction& loadActOut, id<MTLTexture> __strong& auxOut,
                                       bool& leanSmaaOut) {
             float vp[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
             ComputeViewportRect(dw, dh, input.contentAspect, cfg_, vp);
