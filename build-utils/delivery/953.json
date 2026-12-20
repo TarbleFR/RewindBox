@@ -2,7 +2,7 @@
   "schema": 1,
   "build": 953,
   "status": "draft",
-  "note": "Private test IPA 953 on Claude: ships updated pinned engines AzaharMetalCore 2127.0-rc45 (fp 7458b05c: RT 10x activation, RGBA8Unorm normals, adaptive trace grid, TBDR composite, CoreEventTrampoline termination SIGSEGV fix, 4-deep D24S8 8x8 probe queue) and DesmumeMetalCore (fp 872ed521: native .zip extraction, 2nd-launch Render3D teardown SIGSEGV fix, 64B Nds3DVertex alignment, bridge JIT arena reuse/.7z), plus Libretro Metal 4 presenter & settings UI (OLED HDR/EDR, GBA colors, Sharp 2D, MetalFX+FI, LiveDebug), unified perf HUD speed-based color / 50-60 Hz targetFps / FI badge updates, and batch duplicate games cleaner; retains S2ArmEngine 0465, RPCS3 Core 976, MeloNXCore 2c2baa97b, DolphinCore f2c3b9d60, BeetleMetalCore 10ff5493, XeniaCore 2.4.1, ARMSX2Core ABI 11, all 35 libretro cores, MeloNX dependencies, NS2Pro, StikJIT, and donor 527 unchanged from 952; physical runtime on iPhone not yet measured.",
+  "note": "Private test IPA 953 on Claude: ships updated pinned engines AzaharMetalCore 2127.0-rc45 (run 50572625157, fp 52886b44: RT 10x activation, RGBA8Unorm normals, adaptive trace grid, TBDR composite, CoreEventTrampoline termination SIGSEGV fix, 4-deep D24S8 8x8 probe queue) and DesmumeMetalCore (run 50568185417, fp 872ed521: native .zip extraction, 2nd-launch Render3D teardown SIGSEGV fix, 64B Nds3DVertex alignment, bridge JIT arena reuse/.7z), plus Libretro Metal 4 presenter & settings UI (OLED HDR/EDR, GBA colors, Sharp 2D, MetalFX+FI, LiveDebug), unified perf HUD speed-based color / 50-60 Hz targetFps / FI badge updates, and batch duplicate games cleaner; retains S2ArmEngine 0465, RPCS3 Core 976, MeloNXCore 2c2baa97b, DolphinCore f2c3b9d60, BeetleMetalCore 10ff5493, XeniaCore 2.4.1, ARMSX2Core ABI 11, all 35 libretro cores, MeloNX dependencies, NS2Pro, StikJIT, and donor 527 unchanged from 952; physical runtime on iPhone not yet measured.",
   "base": {
     "build": 952,
     "source": "439d9f673fb320ec5cc1f2a1fa4caf57fb169784",
@@ -299,7 +299,7 @@
           "branch": "Claude"
         }
       },
-      "pinSha256": "e1b12bc44431700f7c32b56877f85a54de8fe841ea580780b52fe79f1ccea09b"
+      "pinSha256": "7ca90044eb812e01185db9d1a501b99db9a6564a058c950434e68c9fd6f0a1c1"
     },
     "beetle_metal": {
       "mode": "pinned-engine",
@@ -431,6 +431,14 @@
       {
         "commit": "7d6c3aa2be81a3e7ec5cd4f2b7bae81fecf9bdd7",
         "reason": "fix(delivery): align rewind952 receipt hash for LF download952-verification.json [skip ci]"
+      },
+      {
+        "commit": "7402815c7c7524bcbc3055318c4187aeec0f086d",
+        "reason": "chore(delivery): draft private IPA 953 manifest [skip ci]"
+      },
+      {
+        "commit": "1b23e37b31a583735f08f769110e349bd8068bfe",
+        "reason": "Azahar Metal: re-pin rc45 from green run 50572625157 [skip ci]"
       }
     ],
     "sourceOnly": []
