@@ -965,8 +965,6 @@ struct CoreSession {
     bool memoryless_depth{true};
     bool bicubic_present{false};
     std::atomic<uint32_t> active_scale{1};
-    std::atomic<uint32_t> rt_mode{0};
-    std::atomic<bool> rt_mode_dirty{false};
     std::atomic<bool> dynarmic_active{false};
     std::atomic<bool> fastinterp_active{false};
     std::atomic<bool> shader_jit_active{false};
@@ -1393,8 +1391,6 @@ void ReconfigureMetalRendererLocked(Core::System& system, uint64_t program_id) {
         }
         renderer->SetMemorylessDepthEnabled(g_session.memoryless_depth);
         renderer->SetBicubicPresentation(g_session.bicubic_present);
-        g_session.rt_mode_dirty.store(false, std::memory_order_release);
-        renderer->SetRayTracingMode(g_session.rt_mode.load(std::memory_order_acquire));
         renderer->ConfigureLiveDebug(log_str,
                                      g_session.active_scale.load(std::memory_order_acquire),
                                      dyn_ok, fi_ok, sh_ok, n3ds_now, acc_mul);
@@ -1702,14 +1698,6 @@ void* AzaharMetalEmuThreadEntry(void* arg) {
                         }
                     }
                 }
-                if (g_session.rt_mode_dirty.load(std::memory_order_acquire)) [[unlikely]] {
-                    if (g_session.rt_mode_dirty.exchange(false, std::memory_order_acq_rel)) {
-                        if (auto* renderer = g_session.ActiveMetalRenderer()) {
-                            renderer->SetRayTracingMode(
-                                g_session.rt_mode.load(std::memory_order_acquire));
-                        }
-                    }
-                }
 
                 Core::System::ResultStatus status = Core::System::ResultStatus::Success;
                 @autoreleasepool {
@@ -1828,12 +1816,6 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
     g_session.cache_dir = cfg->cache_dir ? cfg->cache_dir : "";
     g_session.memoryless_depth = (cfg->memoryless_depth != 0);
     g_session.bicubic_present = (cfg->bicubic_present != 0);
-    const bool has_rt_cfg =
-        cfg->size >= offsetof(NeoAzaharMetalConfig, rt_mode) + sizeof(cfg->rt_mode);
-    const uint32_t boot_rt_mode =
-        has_rt_cfg ? std::min<uint32_t>(static_cast<uint32_t>(cfg->rt_mode), 3u) : 0u;
-    g_session.rt_mode.store(boot_rt_mode, std::memory_order_release);
-    g_session.rt_mode_dirty.store(false, std::memory_order_release);
     {
         std::scoped_lock slk{g_session.state_op_mutex};
         g_session.pending_state_op = CoreSession::StateOpKind::None;
@@ -2095,8 +2077,6 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
         }
         renderer->SetMemorylessDepthEnabled(memless);
         renderer->SetBicubicPresentation(bicubic);
-        g_session.rt_mode_dirty.store(false, std::memory_order_release);
-        renderer->SetRayTracingMode(g_session.rt_mode.load(std::memory_order_acquire));
         renderer->ConfigureLiveDebug(log_str,
                                      g_session.active_scale.load(std::memory_order_acquire),
                                      dynarmic_verified, fastinterp_verified, shader_jit_verified,
@@ -2359,12 +2339,6 @@ void Core_SetFrameLimit(uint32_t pct) {
     Settings::values.frame_limit.SetValue(pct > 0 ? static_cast<double>(pct) : 0.0);
 }
 
-void Core_SetRtMode(uint32_t mode) {
-    const uint32_t clamped = std::min<uint32_t>(mode, 3u);
-    g_session.rt_mode.store(clamped, std::memory_order_release);
-    g_session.rt_mode_dirty.store(true, std::memory_order_release);
-}
-
 void Core_HandleMemoryWarning(void) {
     // UIApplicationDidReceiveMemoryWarningNotification runs on the UIKit main thread.
     // NEVER call res_cache.ClearAll() or scheduler.Finish() directly here while AzaharMetal.Emu
@@ -2450,12 +2424,6 @@ int Core_GetStats(NeoAzaharMetalStats* out) {
     if (snap.metal4_active || renderer->GetInstance().IsMetal4Active()) {
         flags |= NEO_N3DS_STAT_METAL4_ACTIVE;
     }
-    if (renderer->GetInstance().SupportsRaytracing()) {
-        flags |= NEO_N3DS_STAT_RAYTRACING_SUPPORTED;
-        if (g_session.rt_mode.load(std::memory_order_acquire) > 0u) {
-            flags |= NEO_N3DS_STAT_RAYTRACING_ACTIVE;
-        }
-    }
     out->resolution_scale =
         snap.resolution_scale ? snap.resolution_scale
                               : g_session.active_scale.load(std::memory_order_acquire);
@@ -2516,7 +2484,6 @@ const NeoAzaharMetalAPI g_api = {
     &Core_SetFrameLimit,
     &Core_HandleMemoryWarning,
     &Core_GetStats,
-    &Core_SetRtMode,
 };
 
 } // namespace

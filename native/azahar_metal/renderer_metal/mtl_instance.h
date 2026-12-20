@@ -50,7 +50,6 @@ public:
     bool SupportsMemorylessTargets() const noexcept { return supports_memoryless; }
     bool SupportsBinaryArchives() const noexcept { return supports_binary_archives; }
     bool SupportsMetalFXSpatial() const noexcept { return supports_metalfx_spatial; }
-    bool SupportsRaytracing() const noexcept { return supports_raytracing; }
     bool SupportsNative16BitFormats() const noexcept { return supports_native_16bit; }
     bool SupportsDepth16() const noexcept { return supports_depth16; }
 
@@ -110,7 +109,6 @@ private:
     bool supports_memoryless{true};
     bool supports_binary_archives{true};
     bool supports_metalfx_spatial{false};
-    bool supports_raytracing{false};
     bool supports_native_16bit{true};
     bool supports_depth16{true};
     u32 uniform_alignment{256};

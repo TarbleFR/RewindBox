@@ -258,19 +258,6 @@ void LiveDebugLogger::WriterLoop() {
                                 diag_buf[pos] = '\0';
                                 std::fprintf(file, "%s\n", diag_buf);
                             }
-                            if (w.rt_mode > 0 && w.rt_bvh_build_us != 0xFFFFFFFFu) {
-                                std::fprintf(
-                                    file,
-                                    "[rb-metal-rt] supportsRaytracing=%d rt_mode=%u "
-                                    "bvh_triangles=%u bvh_draws=%u rt_bvh_build_ms=%.2f "
-                                    "rt_trace_ms=%.2f rt_ram_mb=%.1f cap_hits=%u "
-                                    "thermal_throttle=%u\n",
-                                    w.rt_supported, w.rt_mode, w.rt_bvh_triangles, w.rt_bvh_draws,
-                                    static_cast<double>(w.rt_bvh_build_us) / 1000.0,
-                                    static_cast<double>(w.rt_trace_us) / 1000.0,
-                                    static_cast<double>(w.rt_ram_bytes) / (1024.0 * 1024.0),
-                                    w.rt_cap_hits, w.rt_thermal_level);
-                            }
                             std::fflush(file);
                         }
                     }
@@ -627,25 +614,6 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
     item.window.ram_mb_x10_out = &metrics.last_ram_mb_x10;
     item.window.avail_ram_mb_out = &metrics.last_avail_ram_mb;
     item.window.thermal_state_out = &metrics.last_thermal_state;
-    const u32 rt_mode_now = metrics.rt_mode.load(std::memory_order_relaxed);
-    if (rt_mode_now > 0) {
-        ++rt_log_window_counter;
-        item.window.rt_mode = rt_mode_now;
-        if ((rt_log_window_counter & 1u) == 0u) {
-            item.window.rt_supported = metrics.rt_supported.load(std::memory_order_relaxed) ? 1 : 0;
-            item.window.rt_bvh_triangles = metrics.rt_bvh_triangles.load(std::memory_order_relaxed);
-            item.window.rt_bvh_draws = metrics.rt_bvh_draws.load(std::memory_order_relaxed);
-            item.window.rt_bvh_build_us = metrics.rt_bvh_build_us.load(std::memory_order_relaxed);
-            item.window.rt_trace_us = metrics.rt_trace_us.load(std::memory_order_relaxed);
-            item.window.rt_ram_bytes = metrics.rt_ram_bytes.load(std::memory_order_relaxed);
-            item.window.rt_cap_hits = metrics.rt_cap_hits.load(std::memory_order_relaxed);
-            item.window.rt_thermal_level = metrics.rt_thermal_level.load(std::memory_order_relaxed);
-        } else {
-            item.window.rt_bvh_build_us = 0xFFFFFFFFu;
-        }
-    } else {
-        rt_log_window_counter = 0;
-    }
 
     {
         std::scoped_lock lock{io_mutex};

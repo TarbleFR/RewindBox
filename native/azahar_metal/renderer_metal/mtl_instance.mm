@@ -144,9 +144,6 @@ Instance::Instance(Frontend::EmuWindow&) {
         }
 #endif
 
-        supports_raytracing = [device supportsRaytracing] ? true : false;
-        metrics.rt_supported.store(supports_raytracing, std::memory_order_relaxed);
-
         // Apple Silicon uniform buffer offset alignment is 16 bytes for iOS Apple GPUs,
         // but 256 bytes is universally safe across all Metal GPU families & macOS simulators.
         uniform_alignment = [device supportsFamily:MTLGPUFamilyApple4] ? 16 : 256;
@@ -157,10 +154,10 @@ Instance::Instance(Frontend::EmuWindow&) {
 
         LOG_INFO(Render,
                  "Metal native backend initialized: api={} gpu='{}' family={} fb_fetch={} "
-                 "memoryless={} binary_archive={} metalfx={} rt={} align={}",
+                 "memoryless={} binary_archive={} metalfx={} align={}",
                  metal4_active ? "Metal4" : "Metal3", device_name, gpu_family_name,
                  supports_fb_fetch, supports_memoryless, supports_binary_archives,
-                 supports_metalfx_spatial, supports_raytracing, uniform_alignment);
+                 supports_metalfx_spatial, uniform_alignment);
     }
 }
 

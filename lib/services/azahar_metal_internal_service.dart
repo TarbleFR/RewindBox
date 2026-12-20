@@ -7,7 +7,6 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../l10n/azahar_metal_rt_locale.dart';
 import '../models/game_model.dart';
 import '../models/system_model.dart';
 import 'libretro_3ds_language.dart';
@@ -49,7 +48,6 @@ class AzaharMetalSettings {
     this.regionValue = -1,
     this.languageValue,
     this.cpuClockPct = 100,
-    this.rtMode = 0,
   });
 
   final N3dsEngineBackend backend;
@@ -69,7 +67,6 @@ class AzaharMetalSettings {
   final int regionValue;
   final String? languageValue;
   final int cpuClockPct;
-  final int rtMode;
 
   static const AzaharMetalSettings defaults = AzaharMetalSettings(
     backend: N3dsEngineBackend.metalNative,
@@ -89,7 +86,6 @@ class AzaharMetalSettings {
     regionValue: -1,
     languageValue: null,
     cpuClockPct: 100,
-    rtMode: 0,
   );
 }
 
@@ -143,7 +139,6 @@ abstract final class AzaharMetalInternalService {
   static const String _prefSwap = 'n3ds_metal_swap_screens_v1';
   static const String _prefHud = 'n3ds_metal_show_hud_v1';
   static const String _prefAccurateMul = 'n3ds_metal_shaders_accurate_mul_v1';
-  static const String _prefRtMode = 'n3ds_metal_rt_mode_v1';
 
   static const int _jitArenaBytes = 128 * 1024 * 1024;
   static final _log = LoggerService.instance;
@@ -178,10 +173,6 @@ abstract final class AzaharMetalInternalService {
       final swapScreens = event['swapScreens'];
       if (swapScreens is bool) {
         await prefs.setBool(_prefSwap, swapScreens);
-      }
-      final rtMode = event['rtMode'];
-      if (rtMode is num) {
-        await prefs.setInt(_prefRtMode, rtMode.toInt().clamp(0, 3));
       }
     } catch (e) {
       _log.w('[AzaharMetal] Failed to persist live in-game settings update: $e');
@@ -329,7 +320,6 @@ abstract final class AzaharMetalInternalService {
         regionValue: regionValue,
         languageValue: languageValue,
         cpuClockPct: cpuClockPct,
-        rtMode: (prefs.getInt(_prefRtMode) ?? 0).clamp(0, 3),
       );
     } catch (_) {
       return AzaharMetalSettings.defaults;
@@ -382,11 +372,6 @@ abstract final class AzaharMetalInternalService {
   static Future<void> setShadersAccurateMul(bool value) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_prefAccurateMul, value);
-  }
-
-  static Future<void> setRtMode(int mode) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt(_prefRtMode, mode.clamp(0, 3));
   }
 
   /// True when the native Metal 3DS engine is selected by the user AND
@@ -587,8 +572,6 @@ abstract final class AzaharMetalInternalService {
           hasNandConfig: hasNandConfig,
         ),
         'showHud': settings.showHud,
-        'rtMode': settings.rtMode,
-        'rtLabels': AzaharMetalRtLocale.toMap(locale),
       });
 
       if (res['success'] == true) {

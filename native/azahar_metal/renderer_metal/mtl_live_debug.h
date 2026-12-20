@@ -140,15 +140,6 @@ private:
         std::atomic<u32>* ram_mb_x10_out{nullptr};
         std::atomic<u32>* avail_ram_mb_out{nullptr};
         std::atomic<int>* thermal_state_out{nullptr};
-        int rt_supported{0};
-        u32 rt_mode{0};
-        u32 rt_bvh_triangles{0};
-        u32 rt_bvh_draws{0};
-        u32 rt_bvh_build_us{0};
-        u32 rt_trace_us{0};
-        u64 rt_ram_bytes{0};
-        u32 rt_cap_hits{0};
-        u32 rt_thermal_level{0};
     };
 
     struct PendingLogItem {
@@ -221,7 +212,6 @@ private:
     u64 prev_pso_hits{0};
     u64 prev_pso_compiles{0};
     u64 prev_archive_hits{0};
-    u32 rt_log_window_counter{0};
     PerfSnapshot snapshot{};
 };
 
