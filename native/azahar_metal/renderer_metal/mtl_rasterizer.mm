@@ -41,6 +41,7 @@ constexpr u64 STREAM_BUFFER_SIZE = 8_MiB;
 constexpr u64 INDEX_BUFFER_SIZE = 2_MiB;
 constexpr u64 UNIFORM_BUFFER_SIZE = 4_MiB;
 constexpr u64 LUT_BUFFER_SIZE = 1_MiB;
+constexpr u64 LUT_LF_BUFFER_SIZE = 8_MiB;
 
 bool BlendFactorReadsSourceAlpha(Pica::FramebufferRegs::BlendFactor f) noexcept {
     using BF = Pica::FramebufferRegs::BlendFactor;
@@ -65,7 +66,7 @@ RasterizerMetal::RasterizerMetal(Memory::MemorySystem& memory_, Pica::PicaCore& 
                    StreamBufId::Index},
       uniform_buffer{instance_, scheduler_, UNIFORM_BUFFER_SIZE, BufferType::Stream,
                      StreamBufId::Uniform},
-      texture_lf_buffer{instance_, scheduler_, LUT_BUFFER_SIZE, BufferType::Stream,
+      texture_lf_buffer{instance_, scheduler_, LUT_LF_BUFFER_SIZE, BufferType::Stream,
                         StreamBufId::LutLF},
       texture_rg_buffer{instance_, scheduler_, LUT_BUFFER_SIZE, BufferType::Stream,
                         StreamBufId::LutRG},
@@ -642,37 +643,138 @@ bool RasterizerMetal::SetupVertexShader() {
 }
 
 void RasterizerMetal::SyncAndUploadLUTsLF() {
-    if (!pica.lighting.lut_dirty && !pica.fog.lut_dirty) {
+    if (luts_lf_initialized && !pica.lighting.lut_dirty && !pica.fog.lut_dirty) {
         return;
     }
 
-    constexpr u32 lighting_count = 256 * Pica::LightingRegs::NumLightingSampler;
-    constexpr u32 fog_count = 128;
-    constexpr u32 total_bytes = (lighting_count + fog_count) * sizeof(Common::Vec2f);
+    static_assert(sizeof(Common::Vec2f) == 8, "LUT float2 entry size mismatch");
+    constexpr u32 kLightEntries = 256u;
+    constexpr u32 kFogEntries = 128u;
+    constexpr u32 kNumLights = Pica::LightingRegs::NumLightingSampler;
+    constexpr u32 kLightBytes = kLightEntries * sizeof(Common::Vec2f);
+    constexpr u32 kFogBytes = kFogEntries * sizeof(Common::Vec2f);
+    constexpr u32 kTotalBytes = kNumLights * kLightBytes + kFogBytes;
 
-    auto [ptr, offset, _] = texture_lf_buffer.Map(total_bytes, 16);
-    if (!ptr) {
-        return;
-    }
-    auto* dst = reinterpret_cast<Common::Vec2f*>(ptr);
-
-    for (u32 idx = 0; idx < Pica::LightingRegs::NumLightingSampler; ++idx) {
-        const auto& lut = pica.lighting.luts[idx];
-        for (u32 i = 0; i < 256; ++i) {
-            dst[idx * 256 + i] = Common::Vec2f{lut[i].ToFloat(), lut[i].DiffToFloat()};
+    // Bind texture_lf_buffer at offset 0 and store absolute float2 indices in fs_data so
+    // incremental updates never invalidate untouched LUTs; refresh all 25 entries before wrap.
+    auto upload_full = [&]() {
+        auto [ptr, offset, _] = texture_lf_buffer.Map(kTotalBytes, 16);
+        if (!ptr) {
+            return;
         }
-        fs_data.lighting_lut_offset[idx >> 2][idx & 3] = static_cast<s32>(idx * 256);
+        auto* dst = reinterpret_cast<Common::Vec2f*>(ptr);
+        const u32 base_elem = static_cast<u32>(offset / sizeof(Common::Vec2f));
+
+        for (u32 idx = 0; idx < kNumLights; ++idx) {
+            const auto& lut = pica.lighting.luts[idx];
+            auto& cached = cached_lighting_luts[idx];
+            for (u32 i = 0; i < kLightEntries; ++i) {
+                const Common::Vec2f entry{lut[i].ToFloat(), lut[i].DiffToFloat()};
+                cached[i] = entry;
+                dst[idx * kLightEntries + i] = entry;
+            }
+            fs_data.lighting_lut_offset[idx >> 2][idx & 3] =
+                static_cast<s32>(base_elem + idx * kLightEntries);
+        }
+
+        const u32 fog_local = kNumLights * kLightEntries;
+        for (u32 i = 0; i < kFogEntries; ++i) {
+            const Common::Vec2f entry{pica.fog.lut[i].ToFloat(), pica.fog.lut[i].DiffToFloat()};
+            cached_fog_lut[i] = entry;
+            dst[fog_local + i] = entry;
+        }
+        fs_data.fog_lut_offset = static_cast<s32>(base_elem + fog_local);
+
+        texture_lf_buffer.Commit(kTotalBytes);
+        lut_lf_offset = 0;
+        luts_lf_initialized = true;
+        pica.lighting.lut_dirty = false;
+        pica.fog.lut_dirty = false;
+        fs_data_dirty = true;
+    };
+
+    if (!luts_lf_initialized) {
+        upload_full();
+        return;
     }
 
-    const u32 fog_base = lighting_count;
-    for (u32 i = 0; i < 128; ++i) {
-        dst[fog_base + i] =
-            Common::Vec2f{pica.fog.lut[i].ToFloat(), pica.fog.lut[i].DiffToFloat()};
+    u32 dirty_light_mask = 0;
+    u32 changed_lights = 0;
+    if (pica.lighting.lut_dirty) {
+        for (u32 idx = 0; idx < kNumLights; ++idx) {
+            const auto& lut = pica.lighting.luts[idx];
+            auto& cached = cached_lighting_luts[idx];
+            bool diff = false;
+            for (u32 i = 0; i < kLightEntries; ++i) {
+                const Common::Vec2f entry{lut[i].ToFloat(), lut[i].DiffToFloat()};
+                if (entry[0] != cached[i][0] || entry[1] != cached[i][1]) {
+                    cached[i] = entry;
+                    diff = true;
+                }
+            }
+            if (diff) {
+                dirty_light_mask |= (1u << idx);
+                ++changed_lights;
+            }
+        }
     }
-    fs_data.fog_lut_offset = static_cast<s32>(fog_base);
 
-    texture_lf_buffer.Commit(total_bytes);
-    lut_lf_offset = offset;
+    bool fog_changed = false;
+    if (pica.fog.lut_dirty) {
+        for (u32 i = 0; i < kFogEntries; ++i) {
+            const Common::Vec2f entry{pica.fog.lut[i].ToFloat(), pica.fog.lut[i].DiffToFloat()};
+            if (entry[0] != cached_fog_lut[i][0] || entry[1] != cached_fog_lut[i][1]) {
+                cached_fog_lut[i] = entry;
+                fog_changed = true;
+            }
+        }
+    }
+
+    if (changed_lights == 0 && !fog_changed) {
+        pica.lighting.lut_dirty = false;
+        pica.fog.lut_dirty = false;
+        return;
+    }
+
+    const u32 needed_bytes = changed_lights * kLightBytes + (fog_changed ? kFogBytes : 0u);
+    if (texture_lf_buffer.WillWrap(needed_bytes, 16)) {
+        upload_full();
+        return;
+    }
+
+    auto [ptr, offset, invalidated] = texture_lf_buffer.Map(needed_bytes, 16);
+    if (!ptr) {
+        luts_lf_initialized = false;
+        return;
+    }
+    if (invalidated) {
+        texture_lf_buffer.Commit(0);
+        upload_full();
+        return;
+    }
+
+    auto* dst = reinterpret_cast<Common::Vec2f*>(ptr);
+    const u32 base_elem = static_cast<u32>(offset / sizeof(Common::Vec2f));
+    u32 cur_elem = 0;
+
+    u32 mask = dirty_light_mask;
+    while (mask != 0) {
+        const u32 idx = static_cast<u32>(__builtin_ctz(mask));
+        mask &= (mask - 1u);
+        std::memcpy(dst + cur_elem, cached_lighting_luts[idx].data(), kLightBytes);
+        fs_data.lighting_lut_offset[idx >> 2][idx & 3] =
+            static_cast<s32>(base_elem + cur_elem);
+        cur_elem += kLightEntries;
+    }
+
+    if (fog_changed) {
+        std::memcpy(dst + cur_elem, cached_fog_lut.data(), kFogBytes);
+        fs_data.fog_lut_offset = static_cast<s32>(base_elem + cur_elem);
+        cur_elem += kFogEntries;
+    }
+
+    texture_lf_buffer.Commit(needed_bytes);
+    lut_lf_offset = 0;
     pica.lighting.lut_dirty = false;
     pica.fog.lut_dirty = false;
     fs_data_dirty = true;
