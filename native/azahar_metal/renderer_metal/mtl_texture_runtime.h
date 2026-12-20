@@ -144,7 +144,7 @@ public:
     static constexpr u32 PIPELINED_PROBE_MAX_BYTES =
         PIPELINED_PROBE_MAX_DIM * PIPELINED_PROBE_MAX_DIM * 4u;
     static constexpr u32 PIPELINED_PROBE_QUEUE_DEPTH = 4;
-    static constexpr u64 PIPELINED_PROBE_MAX_FRAME_GAP = 3;
+    static constexpr u64 PIPELINED_PROBE_MAX_FRAME_GAP = 12;
 
     [[nodiscard]] bool CanPreStageD24S8(const Surface& dest) const noexcept;
     [[nodiscard]] bool CanPreStageD24S8Rect(const Surface& surf,

@@ -473,11 +473,14 @@ void TextureRuntime::HarvestCompletedProbe(PipelinedD24S8Probe& probe) noexcept 
             return;
         }
     }
-    // Drop any entries that were invalidated or consumed externally.
+    // Drop any entries that were invalidated or consumed externally; keep deferred
+    // entries alive while their depth copy is still queued.
     u32 out = 0u;
     for (u32 k = 0; k < probe.pending_count; ++k) {
         auto& entry = probe.pending_states[k];
-        if (entry && entry->valid && !entry->consumed && entry->byte_size == probe.byte_size) {
+        if (entry && !entry->consumed &&
+            ((entry->valid && entry->byte_size == probe.byte_size) ||
+             (!entry->valid && HasPendingDeferredDepthCopy()))) {
             if (out != k) {
                 probe.pending_states[out] = std::move(entry);
             }
@@ -1168,7 +1171,6 @@ bool TextureRuntime::NeedsConversion(const Surface& surface) const {
 
 bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClear& clear) {
     surface.last_used_frame = current_frame;
-    InvalidatePipelinedD24S8Probe(surface.addr);
     surface.ClearPreStagedDepth();
     surface.populated_by_copy = false;
 
@@ -2516,7 +2518,6 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
     }
 
     runtime.FlushDeferredDepthCopiesForTexture(Texture());
-    runtime.InvalidatePipelinedD24S8Probe(addr);
     ClearPreStagedDepth();
     populated_by_copy = false;
     stencil_virtual = false;
@@ -2864,6 +2865,22 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
                         auto oldest = probe->pending_states[0];
                         if (oldest && oldest->valid && oldest->tick < scheduler.CurrentTick() &&
                             oldest->byte_size == probe->byte_size) {
+                            static std::atomic<u32> qfull_wait_logs{0};
+                            if (qfull_wait_logs.fetch_add(1, std::memory_order_relaxed) < 6u) {
+                                char msg[192];
+                                std::snprintf(
+                                    msg, sizeof(msg),
+                                    "d24s8_qfull_wait surf=%ux%u addr=0x%x pop=%u probe=1 "
+                                    "bytes=%u gap=%llu pcnt=%u tick=%llu cur=%llu",
+                                    width, height, addr, populated_by_copy ? 1u : 0u,
+                                    probe->byte_size,
+                                    static_cast<unsigned long long>(runtime.current_frame -
+                                                                    probe->last_download_frame),
+                                    probe->pending_count,
+                                    static_cast<unsigned long long>(oldest->tick),
+                                    static_cast<unsigned long long>(scheduler.CurrentTick()));
+                                instance.EmitDiagnostic("rb-metal", msg);
+                            }
                             scheduler.Wait(oldest->tick);
                             (void)runtime.HarvestPreStagedToBytes(
                                 *oldest, probe->last_bytes.data(),
@@ -2965,6 +2982,26 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
             } else {
                 runtime.LearnDirectD24S8Readback(addr, p_rect, true);
             }
+        }
+        static std::atomic<u32> fast_wait_logs{0};
+        if (fast_wait_logs.fetch_add(1, std::memory_order_relaxed) < 6u) {
+            const auto* existing_probe = runtime.FindPipelinedD24S8Probe(addr, width, height);
+            const u64 gap = (existing_probe && runtime.current_frame >= existing_probe->last_download_frame)
+                                ? (runtime.current_frame - existing_probe->last_download_frame)
+                                : 0ULL;
+            char msg[192];
+            std::snprintf(
+                msg, sizeof(msg),
+                "d24s8_fast_wait surf=%ux%u addr=0x%x pop=%u probe=%u bytes=%u gap=%llu "
+                "pcnt=%u tick=%llu cur=%llu",
+                width, height, addr, populated_by_copy ? 1u : 0u,
+                (existing_probe && existing_probe->has_last_bytes) ? 1u : 0u,
+                existing_probe ? existing_probe->byte_size : copy_bytes,
+                static_cast<unsigned long long>(gap),
+                existing_probe ? existing_probe->pending_count : 0u,
+                static_cast<unsigned long long>(state->tick),
+                static_cast<unsigned long long>(scheduler.CurrentTick()));
+            instance.EmitDiagnostic("rb-metal", msg);
         }
         scheduler.Wait(state->tick);
         runtime.download_buffer.Commit(staging.size);
