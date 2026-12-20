@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:desmume_metal_internal_bridge/desmume_metal_internal_bridge.dart';
 import 'package:flutter/material.dart';
 
+import '../../l10n/metal_fx_interpolation_locale.dart';
 import '../../services/desmume_metal_internal_service.dart';
 
 /// Nintendo DS Native Metal 4 Graphics, MetalFX, Frame Interpolation & Engine
@@ -25,6 +26,7 @@ class _LibretroDsMetalSettingsScreenState
   bool get _fr =>
       Localizations.localeOf(context).languageCode.toLowerCase().startsWith('fr');
   String _tr(String fr, String en) => _fr ? fr : en;
+  String _mfx(String key) => MetalFxInterpolationLocale.text(context, key);
 
   @override
   void initState() {
@@ -155,21 +157,15 @@ class _LibretroDsMetalSettingsScreenState
           // 2. MetalFX & Metal Frame Interpolation (requested graphics options)
           _sectionCard(
             theme,
-            _tr('MetalFX & Metal Frame Interpolation', 'MetalFX & Metal Frame Interpolation'),
+            _mfx('dsSectionTitle'),
             [
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('MetalFX Spatial Upscaling'),
+                title: Text(_mfx('dsMetalFxTitle')),
                 subtitle: Text(
                   _avail.metalfxSpatialSupported
-                      ? _tr(
-                          'Mise à l’échelle matérielle Apple MetalFX Spatial (MTL4FX / MTLFX) sur la sortie DS.',
-                          'Hardware Apple MetalFX Spatial upscaling (MTL4FX / MTLFX) on DS output.',
-                        )
-                      : _tr(
-                          'MetalFX Spatial non détecté sur cet appareil ou build.',
-                          'MetalFX Spatial not detected on this device or build.',
-                        ),
+                      ? _mfx('dsMetalFxSubtitle')
+                      : _mfx('dsMetalFxUnavailable'),
                 ),
                 value: _s.metalfxSpatial,
                 onChanged: _avail.metalfxSpatialSupported
@@ -181,19 +177,19 @@ class _LibretroDsMetalSettingsScreenState
                 key: ValueKey('fi_${_s.frameInterpMode}'),
                 initialValue: _s.frameInterpMode,
                 decoration: InputDecoration(
-                  labelText: _tr('Metal Frame Interpolation', 'Metal Frame Interpolation'),
+                  labelText: _mfx('dsFiLabel'),
                 ),
                 items: [
                   DropdownMenuItem(
                     value: 0,
-                    child: Text(_tr('Désactivée (60 Hz natif)', 'Off (Native 60 Hz)')),
+                    child: Text(_mfx('dsFiOff')),
                   ),
                   DropdownMenuItem(
                     value: 1,
                     child: Text(
                       _avail.metalfxFiSupported
-                          ? _tr('MetalFX Frame Interpolation (iOS 26+ · 120 Hz)', 'MetalFX Frame Interpolation (iOS 26+ · 120 Hz)')
-                          : _tr('MetalFX Frame Interpolation (iOS 26+ — indisponible)', 'MetalFX Frame Interpolation (iOS 26+ — unavailable)'),
+                          ? _mfx('dsFiOn')
+                          : _mfx('dsFiUnavailable'),
                     ),
                   ),
                 ],
@@ -207,16 +203,16 @@ class _LibretroDsMetalSettingsScreenState
                   key: ValueKey('fi_hz_${_s.frameInterpTargetHz}'),
                   initialValue: _s.frameInterpTargetHz >= 100 ? 120 : 60,
                   decoration: InputDecoration(
-                    labelText: _tr('Fréquence cible', 'Target Refresh Rate'),
+                    labelText: _mfx('dsFiTargetHzLabel'),
                   ),
                   items: [
                     DropdownMenuItem(
                       value: 120,
-                      child: Text(_tr('120 Hz (ProMotion · 60 → 120 FPS)', '120 Hz (ProMotion · 60 → 120 FPS)')),
+                      child: Text(_mfx('dsFi120Hz')),
                     ),
                     DropdownMenuItem(
                       value: 60,
-                      child: Text(_tr('60 Hz (jeux 30 → 60 FPS)', '60 Hz (30 → 60 FPS games)')),
+                      child: Text(_mfx('dsFi60Hz')),
                     ),
                   ],
                   onChanged: (v) {
@@ -226,10 +222,7 @@ class _LibretroDsMetalSettingsScreenState
               ],
               const SizedBox(height: 6),
               Text(
-                _tr(
-                  'Utilise MTL4FXFrameInterpolator / MTLFXFrameInterpolator avec flux optique GPU, protection sur changements de scène et mise en pause automatique en cas de chauffe élevée ou mode économie d’énergie.',
-                  'Uses MTL4FXFrameInterpolator / MTLFXFrameInterpolator with GPU optical flow, scene-cut guard, and automatic pause under high thermal pressure or Low Power Mode.',
-                ),
+                _mfx('dsFiFooter'),
                 style: theme.textTheme.bodySmall,
               ),
             ],

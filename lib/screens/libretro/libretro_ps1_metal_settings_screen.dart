@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../../l10n/metal_fx_interpolation_locale.dart';
 import '../../services/beetle_metal_internal_service.dart';
 import '../../services/libretro_internal_service.dart';
 
@@ -38,6 +39,7 @@ class _LibretroPs1MetalSettingsScreenState
 
   bool get _fr => Localizations.localeOf(context).languageCode.toLowerCase().startsWith('fr');
   String _tr(String fr, String en) => _fr ? fr : en;
+  String _mfx(String key) => MetalFxInterpolationLocale.text(context, key);
 
   @override
   void initState() {
@@ -429,7 +431,7 @@ class _LibretroPs1MetalSettingsScreenState
           // 3. Texture Filters, Post-Processing, SMAA, MetalFX & Frame Interpolation
           _sectionCard(
             theme,
-            _tr('Filtres, SMAA, MetalFX & Interpolation', 'Filters, SMAA, MetalFX & Frame Interpolation'),
+            _mfx('ps1SectionTitle'),
             [
               DropdownButtonFormField<int>(
                 initialValue: _s.textureFilter,
@@ -474,25 +476,18 @@ class _LibretroPs1MetalSettingsScreenState
               ],
               const Divider(),
               SwitchListTile(
-                title: const Text('MetalFX Spatial'),
-                subtitle: Text(_tr(
-                  'MetalFX Temporal n’est pas simulé : la PS1 ne produit ni vecteurs de mouvement ni Z-buffer caméra.',
-                  'MetalFX Temporal is intentionally omitted: PS1 lacks camera depth & true motion vectors.',
-                )),
+                title: Text(_mfx('ps1MetalFxTitle')),
+                subtitle: Text(_avail.metalfxSpatialSupported
+                    ? _mfx('ps1MetalFxSubtitle')
+                    : _mfx('ps1MetalFxUnavailable')),
                 value: _s.metalfxSpatial,
                 onChanged: _avail.metalfxSpatialSupported ? (v) => _update(_s.copyWith(metalfxSpatial: v)) : null,
               ),
               SwitchListTile(
-                title: Text(_tr('Frame Interpolation (MetalFX)', 'Frame Interpolation (MetalFX)')),
+                title: Text(_mfx('ps1FiTitle')),
                 subtitle: Text(_avail.metalfxFiSupported
-                    ? _tr(
-                        'Génère une image intermédiaire par flux optique GPU (30→60, 50→100, 60→120 FPS sur iOS 26+). Désactivée par défaut, avec coupure auto sur cinématiques, changements de scène et chauffe.',
-                        'Synthesizes an intermediate frame via GPU optical flow (30→60, 50→100, 60→120 FPS on iOS 26+). Off by default, with automatic bypass on FMV, scene cuts, and thermal load.',
-                      )
-                    : _tr(
-                        'Indisponible sur cet appareil (nécessite iOS 26+ et MetalFX Frame Interpolation).',
-                        'Unavailable on this device (requires iOS 26+ with MetalFX Frame Interpolation).',
-                      )),
+                    ? _mfx('ps1FiSubtitle')
+                    : _mfx('ps1FiUnavailable')),
                 value: _s.frameInterpMode != 0,
                 onChanged: _avail.metalfxFiSupported
                     ? (v) => _update(_s.copyWith(frameInterpMode: v ? 1 : 0))
@@ -502,14 +497,14 @@ class _LibretroPs1MetalSettingsScreenState
                 Padding(
                   padding: const EdgeInsets.only(top: 6, bottom: 4),
                   child: Text(
-                    _tr('Fréquence cible Frame Interpolation', 'Frame Interpolation Target Rate'),
+                    _mfx('ps1FiTargetHzLabel'),
                     style: theme.textTheme.labelMedium,
                   ),
                 ),
                 SegmentedButton<int>(
                   segments: [
-                    ButtonSegment(value: 60, label: Text(_tr('60 Hz (30→60)', '60 Hz (30→60)'))),
-                    ButtonSegment(value: 120, label: Text(_tr('120 Hz (ProMotion)', '120 Hz (ProMotion)'))),
+                    ButtonSegment(value: 60, label: Text(_mfx('ps1Fi60Hz'))),
+                    ButtonSegment(value: 120, label: Text(_mfx('ps1Fi120Hz'))),
                   ],
                   selected: {_s.frameInterpTargetHz >= 100 ? 120 : 60},
                   onSelectionChanged: (v) => _update(_s.copyWith(frameInterpTargetHz: v.first)),

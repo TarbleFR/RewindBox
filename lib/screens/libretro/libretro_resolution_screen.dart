@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../l10n/libretro_locale.dart';
+import '../../l10n/metal_fx_interpolation_locale.dart';
 import '../../services/libretro_core_catalog.dart';
 import '../../services/libretro_core_option_store.dart';
 import '../../services/libretro_resolution.dart';
@@ -240,14 +241,10 @@ class _LibretroResolutionScreenState extends State<LibretroResolutionScreen>
                         child: ListTile(
                           leading: Icon(Icons.auto_awesome_outlined, color: theme.colorScheme.primary),
                           title: Text(
-                            (Localizations.maybeLocaleOf(context)?.languageCode.toLowerCase().startsWith('fr') ?? false)
-                                ? 'DeSmuME Metal 4 (Moteur principal) — MetalFX & Frame Interpolation'
-                                : 'DeSmuME Metal 4 (Default Engine) — MetalFX & Frame Interpolation',
+                            MetalFxInterpolationLocale.text(context, 'dsCardTitle'),
                           ),
                           subtitle: Text(
-                            (Localizations.maybeLocaleOf(context)?.languageCode.toLowerCase().startsWith('fr') ?? false)
-                                ? 'Choisir Metal 4 ou DeSmuME Libretro (backup), activer MetalFX Spatial et Metal Frame Interpolation.'
-                                : 'Switch between Metal 4 and DeSmuME Libretro (backup), toggle MetalFX Spatial and Metal Frame Interpolation.',
+                            MetalFxInterpolationLocale.text(context, 'dsCardSubtitle'),
                           ),
                           trailing: const Icon(Icons.chevron_right_rounded),
                           onTap: () => Navigator.of(context).push<void>(

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import '../../l10n/metal_fx_interpolation_locale.dart';
 import '../../services/armsx2_settings_service.dart';
 
 /// Complete PlayStation 2 (ARMSX2) Metal & Vulkan Graphics Settings screen.
@@ -46,6 +47,7 @@ class _Armsx2MetalSettingsScreenState extends State<Armsx2MetalSettingsScreen> {
       .startsWith('fr');
 
   String _tr(String fr, String en) => _fr ? fr : en;
+  String _mfx(String key) => MetalFxInterpolationLocale.text(context, key);
 
   @override
   void initState() {
@@ -356,10 +358,7 @@ class _Armsx2MetalSettingsScreenState extends State<Armsx2MetalSettingsScreen> {
             const SizedBox(height: 10),
             Text(
               isMetal
-                  ? _tr(
-                      'Mode Metal : accès direct au GPU Apple, support MetalFX Spatial et shaders natifs.',
-                      'Metal mode: direct Apple GPU path, MetalFX Spatial upscaling and native shaders.',
-                    )
+                  ? _mfx('ps2MetalModeNote')
                   : isVulkan
                   ? (_avail.moltenVKAvailable
                         ? _tr(
@@ -543,24 +542,15 @@ class _Armsx2MetalSettingsScreenState extends State<Armsx2MetalSettingsScreen> {
                     ),
                   ),
                   _dropdownRow<int>(
-                    title: _tr(
-                      'Upscaler écran (MetalFX / FSR / SGSR)',
-                      'Display Upscaler (MetalFX / FSR / SGSR)',
-                    ),
+                    title: _mfx('ps2UpscalerTitle'),
                     subtitle: isMetal
-                        ? _tr(
-                            'MetalFX Spatial est natif sur Metal',
-                            'MetalFX Spatial runs natively on Metal',
-                          )
+                        ? _mfx('ps2UpscalerSubtitleMetal')
                         : isVulkan
-                        ? _tr(
-                            'FSR 1 et SGSR fonctionnent sur Vulkan (MoltenVK)',
-                            'FSR 1 and SGSR run on Vulkan (MoltenVK)',
-                          )
+                        ? _mfx('ps2UpscalerSubtitleVulkan')
                         : null,
                     value: _s.upscaler,
                     items: [
-                      (0, _tr('Désactivé (Bilinéaire)', 'Off (Bilinear)')),
+                      (0, _mfx('ps2UpscalerOff')),
                       (1, 'MetalFX Spatial (Metal)'),
                       (2, 'AMD FSR 1 (Vulkan)'),
                       (3, 'Snapdragon SGSR (Vulkan)'),
