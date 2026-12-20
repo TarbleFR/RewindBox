@@ -1,0 +1,109 @@
+diff --git a/runtime/src/thread.c b/runtime/src/thread.c
+index a57fd5c..bcebda3 100644
+--- a/runtime/src/thread.c
++++ b/runtime/src/thread.c
+@@ -2267,7 +2267,17 @@ static void sleep_hist(int64_t ns) { atomic_fetch_add_explicit(&g_sl_hist[ns < 1
+ //   their share of the power the game's own work and the GPU need. While ProcessInfo's state is serious or critical (dm_thermal_now >= 2, read twice a second at
+ //   most), a round past 50 µs sleeps run / 8 (10 µs at first, as before past 250 µs): a worker sees its next task at most that much later. S2A_RB_YIELD_THERMAL=0: as before
+ __attribute__((weak)) int dm_thermal_now(void) { return -1; }   // strong in ios/app.m and runtime/src/host_main.c; the same weak default as fps.c and qladder_host.c (-1 without them)
+-static _Atomic int g_yb_hot; static _Atomic uint64_t g_yb_hot_at, g_yb_hot_sleeps;
++static _Atomic int g_yb_hot, g_yb_th_state = -1, g_yb_fair;
++static _Atomic uint64_t g_yb_hot_at, g_yb_hot_sleeps, g_yb_fair_sleeps;
++static int rb_yield_thermal_state(uint64_t now) {
++    uint64_t at = atomic_load_explicit(&g_yb_hot_at, memory_order_relaxed);
++    if ((at && (now <= at || now - at < 500000000ull)) ||
++        !atomic_compare_exchange_strong_explicit(&g_yb_hot_at, &at, now, memory_order_relaxed, memory_order_relaxed))
++        return atomic_load_explicit(&g_yb_th_state, memory_order_relaxed);
++    int st = dm_thermal_now();
++    atomic_store_explicit(&g_yb_th_state, st, memory_order_relaxed);
++    return st;
++}
+ static int rb_yield_hot(uint64_t now) {
+     static _Atomic int setting = -1;
+     int on = atomic_load_explicit(&setting, memory_order_relaxed);
+@@ -2279,14 +2289,41 @@ static int rb_yield_hot(uint64_t now) {
+             LOG("RewindBox: thermal yield backoff %s", on ? "enabled" : "disabled");
+     }
+     if (!on) return 0;
+-    uint64_t at = atomic_load(&g_yb_hot_at);
+-    if ((at && (now <= at || now - at < 500000000ull)) || !atomic_compare_exchange_strong(&g_yb_hot_at, &at, now)) return atomic_load(&g_yb_hot);
+-    int st = dm_thermal_now(), hot = st >= 2;
+-    if (atomic_exchange(&g_yb_hot, hot) != hot)
++    int st = rb_yield_thermal_state(now), hot = st >= 2;
++    if (atomic_load_explicit(&g_yb_hot, memory_order_relaxed) != hot && atomic_exchange(&g_yb_hot, hot) != hot)
+         LOG("RewindBox (patch 0087): thermal state %d: the yields' backoff starts after %lld µs of a round (%llu backoff sleeps while hot so far)", st,
+             hot ? 50LL : (long long)(g_yb_ystart / 1000), (unsigned long long)atomic_load(&g_yb_hot_sleeps));
+     return hot;
+ }
++// RewindBox (patch 0468): in Segment 49 (IPA 954, Mario Kart World), the device spent 80% of the
++// session in Fair thermal (state 1) while prio-44 workers (including main thread nx-81 and nx-97..101)
++// still spun through 88k yields/300f and 3.6k-4.4k wakeups/s, keeping CLPC P-cores throttled to 1.26 GHz.
++// In Fair+ thermal (dm_thermal_now >= 1; weak default -1 keeps host unit tests untouched), start the
++// existing 50 us backoff for tight same-call-site polling rounds on prio >= 44 threads (including main),
++// while leaving prio < 44 threads, fresh/advancing rounds, Nominal thermal, and explicit S2A_YIELD_BACKOFF
++// settings unchanged. S2A_RB_YIELD_FAIR=0 disables.
++static int rb_yield_fair_on(void) {
++    static _Atomic int enabled = -1;
++    int value = atomic_load_explicit(&enabled, memory_order_relaxed);
++    if (value < 0) {
++        const char *setting = getenv("S2A_RB_YIELD_FAIR");
++        const char *backoff = getenv("S2A_YIELD_BACKOFF");
++        value = !(setting && !strcmp(setting, "0")) && (!backoff || !*backoff || !strcmp(backoff, "1"));
++        int unset = -1;
++        if (atomic_compare_exchange_strong_explicit(&enabled, &unset, value, memory_order_relaxed, memory_order_relaxed))
++            LOG("RewindBox (patch 0468): Fair-thermal prio>=44 yield backoff (50 us): %s (S2A_RB_YIELD_FAIR%s)",
++                value ? "on" : "off", value ? "=0 disables" : "=0");
++    }
++    return value;
++}
++static int rb_yield_fair(uint64_t now) {
++    if (!rb_yield_fair_on()) return 0;
++    int st = rb_yield_thermal_state(now), fair = st >= 1;
++    if (atomic_load_explicit(&g_yb_fair, memory_order_relaxed) != fair && atomic_exchange(&g_yb_fair, fair) != fair)
++        LOG("RewindBox (patch 0468): thermal state %d: prio>=44 tight-poll yield backoff %s (%llu sleeps so far)",
++            st, fair ? "50 us" : "default", (unsigned long long)atomic_load_explicit(&g_yb_fair_sleeps, memory_order_relaxed));
++    return fair;
++}
+ // RewindBox (patch 0095): IPA 783 Mario Kart World made 2,481,225 yields: 619,602 fresh
+ // returns, 178,992 sleeps and 1,682,631 host scheduler yields. The five non-main top yielders
+ // (all priority 44) spent 2,980 ms of sampled thread CPU in scheduler yields. For an unchanged
+@@ -2316,14 +2353,19 @@ static void yield_bo(thr_t *me, const uint64_t *regs) {
+     //   寄存器不变的照旧同一轮（夹不阻塞的系统调用也算，10-25 哈迪斯）
+     static int yr = -1; if (yr < 0) { const char *e = getenv("S2A_YIELD_ROUND"); yr = !(e && !strcmp(e, "0")); if (!yr) LOG("让步判轮：S2A_YIELD_ROUND=0，寄存器一变就算新一轮（11-04 前旧判据，A/B 用）"); }
+     int fresh = me->yrun_blk != me->nblk || (me->yrun_sig != sig && (!yr || me->y_lr != regs[30] || now - me->y_ret > SPIN_GAP_NS));
+-    int same_poll = !fresh && me->yrun_sig == sig && me->y_lr == regs[30] && now - me->y_ret <= SPIN_GAP_NS;
++    int tight_poll = !fresh && me->y_lr == regs[30] && now - me->y_ret <= SPIN_GAP_NS;
++    int same_poll = tight_poll && me->yrun_sig == sig;
+     if (fresh) me->yrun_t0 = now;
+     me->yrun_blk = me->nblk; me->yrun_sig = sig; me->y_lr = regs[30];
+     atomic_fetch_add_explicit(&g_yb_yields, 1, memory_order_relaxed);
+     uint64_t run = now - me->yrun_t0;
+     if (fresh && yf_on()) { atomic_fetch_add_explicit(&g_yf_n, 1, memory_order_relaxed); me->y_ret = (uint64_t)now_mono_ns(); return; }
+     uint64_t ystart = (uint64_t)g_yb_ystart; int hot = ystart > 50000 && rb_yield_hot(now); if (hot) ystart = 50000;   // RewindBox (patch 0087)
+-    if (ystart == 250000 && run >= 125000 && run < ystart && same_poll &&
++    int fair_early = 0;
++    if (ystart > 50000 && !hot && tight_poll && me->prio >= 44 && rb_yield_fair(now)) {
++        ystart = 50000;
++        fair_early = 1;
++    } else if (ystart == 250000 && run >= 125000 && run < ystart && same_poll &&
+         !me->is_main && me->prio >= 44 && rb_yield_worker_idle()) {
+         ystart = 125000;
+         atomic_fetch_add_explicit(&g_yb_worker_early, 1, memory_order_relaxed);
+@@ -2344,6 +2386,7 @@ static void yield_bo(thr_t *me, const uint64_t *regs) {
+     }
+ #endif
+     if (hot) atomic_fetch_add_explicit(&g_yb_hot_sleeps, 1, memory_order_relaxed);   // RewindBox (patch 0087)
++    else if (fair_early && run < (uint64_t)g_yb_ystart) atomic_fetch_add_explicit(&g_yb_fair_sleeps, 1, memory_order_relaxed);   // RewindBox (patch 0468)
+     struct timespec ts = {0, (long)sl}; nanosleep(&ts, NULL);
+     atomic_fetch_add_explicit(&g_yb_sleeps, 1, memory_order_relaxed); atomic_fetch_add_explicit(&g_yb_sleep_ns, sl, memory_order_relaxed);
+     __atomic_store_n(&me->ny_sl, me->ny_sl + sl, __ATOMIC_RELAXED);   // RewindBox (patch 0074)
+@@ -2530,6 +2573,9 @@ void s2a_yield_stat_log(const char *when) {
+     if (g_yb_cap <= 0) return;
+     LOG("让步退避 [%s]：让步 %llu 次，其中退避睡 %llu 次、共 %.1f ms；有进展直接返回 %llu 次", when, (unsigned long long)atomic_load(&g_yb_yields), (unsigned long long)atomic_load(&g_yb_sleeps), atomic_load(&g_yb_sleep_ns) / 1e6, (unsigned long long)atomic_load(&g_yf_n));
+     LOG("RewindBox (patch 0087): yields [%s]: %llu backoff sleeps while the thermal state was serious or critical (S2A_RB_YIELD_THERMAL)", when, (unsigned long long)atomic_load(&g_yb_hot_sleeps));
++    if (rb_yield_fair_on())
++        LOG("RewindBox (patch 0468): yields [%s]: %llu prio>=44 tight-poll sleeps before %lld us in Fair+ thermal (S2A_RB_YIELD_FAIR)",
++            when, (unsigned long long)atomic_load_explicit(&g_yb_fair_sleeps, memory_order_relaxed), (long long)(g_yb_ystart / 1000));
+     if (rb_yield_worker_idle())
+         LOG("RewindBox (patch 0095): yields [%s]: %llu repeated worker polls backed off before 250 µs",
+             when, (unsigned long long)atomic_load_explicit(&g_yb_worker_early, memory_order_relaxed));
