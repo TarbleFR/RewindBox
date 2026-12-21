@@ -293,11 +293,6 @@ fragment half4 psx_anime4k_frag(
     int2 max_p = int2(int(src.get_width()) - 1, int(src.get_height()) - 1);
     int2 p = clamp(int2(in.position.xy), int2(0), max_p);
 
-    half4 c4 = src.read(uint2(p));
-    half3 qx = quad_shuffle_xor(c4, ushort(1)).rgb;
-    half3 qy = quad_shuffle_xor(c4, ushort(2)).rgb;
-    half3 c  = c4.rgb;
-
     bool odd_x = ((uint(in.position.x) & 1u) != 0u);
     bool odd_y = ((uint(in.position.y) & 1u) != 0u);
     uint xm = uint(max(p.x - 1, 0));
@@ -305,8 +300,14 @@ fragment half4 psx_anime4k_frag(
     uint ym = uint(max(p.y - 1, 0));
     uint yp = uint(min(p.y + 1, max_p.y));
 
+    // Issue all 3 texture reads back-to-back before quad_shuffle_xor to maximize memory-level parallelism
+    half4 c4    = src.read(uint2(p));
     half3 ext_h = src.read(uint2(odd_x ? xp : xm, uint(p.y))).rgb;
     half3 ext_v = src.read(uint2(uint(p.x), odd_y ? yp : ym)).rgb;
+
+    half3 qx = quad_shuffle_xor(c4, ushort(1)).rgb;
+    half3 qy = quad_shuffle_xor(c4, ushort(2)).rgb;
+    half3 c  = c4.rgb;
     half3 l = odd_x ? qx    : ext_h;
     half3 r = odd_x ? ext_h : qx;
     half3 t = odd_y ? qy    : ext_v;
@@ -410,70 +411,73 @@ fragment half4 psx_crt_frag(
 // Linear space, and adjustable edge threshold.
 // ============================================================================
 
-fragment half4 psx_smaa_edge_frag(
-    QuadOut in                  [[stage_in]],
-    texture2d<half> src         [[texture(0)]],
-    constant PSXPostUniforms& u [[buffer(0)]])
+// Quad-packed lockstep SMAA edge detection:
+// Each 2x2 quad needs 4 external L/T pixels (L00, L01, T10, T00), 4 external R/B pixels
+// (B11, B01, R10, R11), and only 4 external LL/TT pixels (LL00, LL01, TT10, TT00 — the other 4
+// are ALREADY in registers from ext4 L00/L01/T00/T10!). Packing each 4-pixel boundary into ONE
+// 100%-utilized 32-lane read() eliminates all 4 half-masked (16/32) divergent texture ops and
+// cuts total texture issue ops from 3->2 on flat tiles and 7->4 on dense edge tiles, while
+// specializing kLinearSpace=false strips all 6 runtime sRGB->linear branches in the default path.
+static inline half4 smaa_edge_impl(
+    QuadOut in,
+    texture2d<half> src,
+    constant PSXPostUniforms& u,
+    bool kLinearSpace)
 {
-    // Exact 1:1 integer read() + 2x2 quad_shuffle_xor shares C across neighbors (2.0 reads/px
-    // instead of 3.0 on the 90%+ non-edge fast path, and -50% R/B reads + sRGB->linear pows).
     int2 max_p = int2(int(src.get_width()) - 1, int(src.get_height()) - 1);
     int2 p = clamp(int2(in.position.xy), int2(0), max_p);
-    bool pixel_art = ((u.flags.y & 1u) != 0u);
-    bool adaptive  = ((u.flags.y & 2u) != 0u);
-    bool linear_sp = ((u.flags.y & 4u) != 0u);
+    bool odd_x = ((uint(in.position.x) & 1u) != 0u);
+    bool odd_y = ((uint(in.position.y) & 1u) != 0u);
+    int x0 = p.x & ~1;
+    int y0 = p.y & ~1;
+    int x1 = min(x0 + 1, max_p.x);
+    int y1 = min(y0 + 1, max_p.y);
 
-    half3 cC = src.read(uint2(p)).rgb;
-    if (linear_sp) {
-        cC = srgb_to_linear_01(cC);
+    // Wave 1 (2 lockstep 32-lane reads): center cC + quad-packed L00/L01/T10/T00
+    uint2 ext_lt_pos = odd_x
+        ? uint2(uint(odd_y ? x0 : x1), uint(max(y0 - 1, 0)))
+        : uint2(uint(max(x0 - 1, 0)),  uint(odd_y ? y1 : y0));
+    half3 cC   = src.read(uint2(p)).rgb;
+    half3 ext4 = src.read(ext_lt_pos).rgb;
+    if (kLinearSpace) {
+        cC   = srgb_to_linear_01(cC);
+        ext4 = srgb_to_linear_01(ext4);
     }
-    half4 cC4 = half4(cC, 0.0h);
+
+    half4 cC4   = half4(cC, 0.0h);
+    half4 ext4_4 = half4(ext4, 0.0h);
     half3 qx = quad_shuffle_xor(cC4, ushort(1)).rgb;
     half3 qy = quad_shuffle_xor(cC4, ushort(2)).rgb;
+    half3 ext4_qxy = quad_shuffle_xor(ext4_4, ushort(3)).rgb;
 
-    bool odd_x = ((uint(p.x) & 1u) != 0u);
-    bool odd_y = ((uint(p.y) & 1u) != 0u);
-    half3 cL;
-    if (odd_x) {
-        cL = qx;
-    } else {
-        cL = src.read(uint2(uint(max(p.x - 1, 0)), uint(p.y))).rgb;
-        if (linear_sp) cL = srgb_to_linear_01(cL);
-    }
-    half3 cT;
-    if (odd_y) {
-        cT = qy;
-    } else {
-        cT = src.read(uint2(uint(p.x), uint(max(p.y - 1, 0)))).rgb;
-        if (linear_sp) cT = srgb_to_linear_01(cT);
-    }
+    half3 cL = odd_x ? qx : ext4;
+    half3 cT = odd_y ? qy : (odd_x ? ext4 : ext4_qxy);
 
     half dL = max(max(abs(cC.r - cL.r), abs(cC.g - cL.g)), abs(cC.b - cL.b));
     half dT = max(max(abs(cC.r - cT.r), abs(cC.g - cT.g)), abs(cC.b - cT.b));
-    half thresh = half(u.smaa_params.x);
 
-    // Exact 3-tap early-out for ALL modes (including adaptive threshold & pixel-art preserve):
-    // adaptive clamps thresh >= base * 0.75h and pixel-art only suppresses edges, so when both
-    // dL and dT are below min_thresh it is mathematically impossible for an edge to exist.
+    bool pixel_art = ((u.flags.y & 1u) != 0u);
+    bool adaptive  = ((u.flags.y & 2u) != 0u);
+    half thresh = half(u.smaa_params.x);
     half min_thresh = adaptive ? (thresh * 0.75h) : thresh;
-    if (dL < min_thresh && dT < min_thresh) {
+
+    // Exact whole-SIMD 2-op early-out on flat/non-edge tiles (all modes, including adaptive & pixel-art)
+    bool cand = (dL >= min_thresh || dT >= min_thresh);
+    if (simd_all(!cand)) {
         return half4(0.0h);
     }
 
-    half3 cR;
-    if (!odd_x) {
-        cR = qx;
-    } else {
-        cR = src.read(uint2(uint(min(p.x + 1, max_p.x)), uint(p.y))).rgb;
-        if (linear_sp) cR = srgb_to_linear_01(cR);
+    // Wave 2 (1 lockstep 32-lane read): quad-packed B11/B01/R10/R11
+    uint2 ext_rb_pos = odd_x
+        ? uint2(uint(min(x0 + 2, max_p.x)), uint(odd_y ? y1 : y0))
+        : uint2(uint(odd_y ? x0 : x1),      uint(min(y0 + 2, max_p.y)));
+    half3 ext4_rb = src.read(ext_rb_pos).rgb;
+    if (kLinearSpace) {
+        ext4_rb = srgb_to_linear_01(ext4_rb);
     }
-    half3 cB;
-    if (!odd_y) {
-        cB = qy;
-    } else {
-        cB = src.read(uint2(uint(p.x), uint(min(p.y + 1, max_p.y)))).rgb;
-        if (linear_sp) cB = srgb_to_linear_01(cB);
-    }
+    half3 ext4_rb_qxy = quad_shuffle_xor(half4(ext4_rb, 0.0h), ushort(3)).rgb;
+    half3 cR = odd_x ? ext4_rb : qx;
+    half3 cB = odd_y ? (odd_x ? ext4_rb_qxy : ext4_rb) : qy;
 
     half dR = max(max(abs(cC.r - cR.r), abs(cC.g - cR.g)), abs(cC.b - cR.b));
     half dB = max(max(abs(cC.r - cB.r), abs(cC.g - cB.g)), abs(cC.b - cB.b));
@@ -483,26 +487,55 @@ fragment half4 psx_smaa_edge_frag(
         thresh = max(thresh * 0.75h, min(thresh * 1.5h, local_avg * 0.55h + thresh * 0.5h));
     }
 
-    // Pixel-art preserve: skip 1-pixel isolated high-contrast glyphs/UI text
+    half2 edges = cand ? step(half2(thresh), half2(dL, dT)) : half2(0.0h);
     if (pixel_art && dL > 0.35h && dR > 0.35h && dT > 0.35h && dB > 0.35h) {
+        edges = half2(0.0h);
+    }
+    bool has_edge = (edges.x != 0.0h || edges.y != 0.0h);
+    if (simd_all(!has_edge)) {
         return half4(0.0h);
     }
 
-    half2 edges = step(half2(thresh), half2(dL, dT));
-    if (dot(edges, half2(1.0h)) == 0.0h) {
+    // Wave 3 (1 lockstep 32-lane read): quad-packed LL00/LL01/TT10/TT00 + quad_shuffle reuse of ext4
+    uint2 ext_lltt_pos = odd_x
+        ? uint2(uint(odd_y ? x0 : x1), uint(max(y0 - 2, 0)))
+        : uint2(uint(max(x0 - 2, 0)),  uint(odd_y ? y1 : y0));
+    half3 ext4_lltt = src.read(ext_lltt_pos).rgb;
+    if (kLinearSpace) {
+        ext4_lltt = srgb_to_linear_01(ext4_lltt);
+    }
+    half3 ext4_qx       = quad_shuffle_xor(ext4_4, ushort(1)).rgb;
+    half3 ext4_qy       = quad_shuffle_xor(ext4_4, ushort(2)).rgb;
+    half3 ext4_lltt_qxy = quad_shuffle_xor(half4(ext4_lltt, 0.0h), ushort(3)).rgb;
+
+    if (!has_edge) {
         return half4(0.0h);
     }
 
-    // Local contrast adaptation (SMAA §3.2)
-    half3 cLL = src.read(uint2(uint(max(p.x - 2, 0)), uint(p.y))).rgb;
-    half3 cTT = src.read(uint2(uint(p.x), uint(max(p.y - 2, 0)))).rgb;
-    if (linear_sp) { cLL = srgb_to_linear_01(cLL); cTT = srgb_to_linear_01(cTT); }
+    half3 cLL = odd_x ? ext4_qx : ext4_lltt;
+    half3 cTT = odd_y ? (odd_x ? ext4_qy : ext4_qx) : (odd_x ? ext4_lltt : ext4_lltt_qxy);
     half dLL = max(max(abs(cL.r - cLL.r), abs(cL.g - cLL.g)), abs(cL.b - cLL.b));
     half dTT = max(max(abs(cT.r - cTT.r), abs(cT.g - cTT.g)), abs(cT.b - cTT.b));
     half maxDelta = max(max(dL, dT), max(max(dR, dB), max(dLL, dTT)));
     edges *= step(maxDelta, 2.0h * half2(dL, dT));
 
     return half4(edges, 0.0h, 1.0h);
+}
+
+fragment half4 psx_smaa_edge_srgb_frag(
+    QuadOut in                  [[stage_in]],
+    texture2d<half> src         [[texture(0)]],
+    constant PSXPostUniforms& u [[buffer(0)]])
+{
+    return smaa_edge_impl(in, src, u, false);
+}
+
+fragment half4 psx_smaa_edge_frag(
+    QuadOut in                  [[stage_in]],
+    texture2d<half> src         [[texture(0)]],
+    constant PSXPostUniforms& u [[buffer(0)]])
+{
+    return smaa_edge_impl(in, src, u, ((u.flags.y & 4u) != 0u));
 }
 
 // Canonical MIT SMAA SearchTex lookup (Jorge Jimenez et al., 2013; 66x33 packed into 64x16 R8Unorm).
@@ -688,13 +721,26 @@ fragment half4 psx_smaa_blend_frag(
 {
     int2 max_p = int2(int(weights_tex.get_width()) - 1, int(weights_tex.get_height()) - 1);
     int2 p = clamp(int2(in.position.xy), int2(0), max_p);
-    half4 wC = weights_tex.read(uint2(p));
-    half4 wQx = quad_shuffle_xor(wC, ushort(1));
-    half4 wQy = quad_shuffle_xor(wC, ushort(2));
+    bool odd_x = ((uint(in.position.x) & 1u) != 0u);
+    bool odd_y = ((uint(in.position.y) & 1u) != 0u);
+    int x0 = p.x & ~1;
+    int y0 = p.y & ~1;
+    int x1 = min(x0 + 1, max_p.x);
+    int y1 = min(y0 + 1, max_p.y);
+
+    // Quad-packed lockstep read: 2 full-SIMD reads (wC + B11/B01/R10/R11) replace 3 divergent ops
+    uint2 ext_pos = odd_x
+        ? uint2(uint(min(x0 + 2, max_p.x)), uint(odd_y ? y1 : y0))
+        : uint2(uint(odd_y ? x0 : x1),      uint(min(y0 + 2, max_p.y)));
+    half4 wC   = weights_tex.read(uint2(p));
+    half4 wExt = weights_tex.read(ext_pos);
+    half4 wQx  = quad_shuffle_xor(wC, ushort(1));
+    half4 wQy  = quad_shuffle_xor(wC, ushort(2));
+    half  wExt_g_qxy = quad_shuffle_xor(wExt.g, ushort(3));
 
     half4 a;
-    a.x  = ((uint(p.x) & 1u) == 0u) ? wQx.a : weights_tex.read(uint2(uint(min(p.x + 1, max_p.x)), uint(p.y))).a;
-    a.y  = ((uint(p.y) & 1u) == 0u) ? wQy.g : weights_tex.read(uint2(uint(p.x), uint(min(p.y + 1, max_p.y)))).g;
+    a.x  = odd_x ? wExt.a : wQx.a;
+    a.y  = odd_y ? (odd_x ? wExt_g_qxy : wExt.g) : wQy.g;
     a.zw = wC.rb;
 
     if (dot(a, half4(1.0h)) < 1e-4h) {

@@ -2199,7 +2199,8 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         // Pass C: 3-Pass SMAA (MIT AreaTex + SearchTex); when fuseSmaaIntoPresent is true,
         // Pass C3 is fused straight into Pass G (eliminates pongTex_ and 1 full 2868x1320 render pass).
         if (wantSmaa && smaaEdgeTex_ && smaaWeightTex_ && smaaAreaTex_ && smaaSearchTex_) {
-            id<MTLRenderPipelineState> edgePso   = BuildPostPSO(@"psx_quad_vert", @"psx_smaa_edge_frag", MTLPixelFormatRG8Unorm);
+            NSString* edgeFrag = (cfg_.smaa_linear_space != 0) ? @"psx_smaa_edge_frag" : @"psx_smaa_edge_srgb_frag";
+            id<MTLRenderPipelineState> edgePso   = BuildPostPSO(@"psx_quad_vert", edgeFrag, MTLPixelFormatRG8Unorm);
             id<MTLRenderPipelineState> weightPso = BuildPostPSO(@"psx_quad_vert", @"psx_smaa_weight_frag", MTLPixelFormatRGBA8Unorm);
             if (edgePso) {
                 ScopedGpuPass gp(rt_, GpuPassStage::SmaaEdge);
