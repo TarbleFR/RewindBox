@@ -266,14 +266,24 @@ MetalPresenter::~MetalPresenter() {
         mfxOutTex_[i] = nil;
         mfxSpatial_[i] = nil;
         mfxSpatialFence_[i] = nil;
+        if (directUnderTex_[i] && rt_) rt_->UntrackAndDeferRelease(directUnderTex_[i]);
+        if (directOverTex_[i] && rt_) rt_->UntrackAndDeferRelease(directOverTex_[i]);
+        if (directLineBuf_[i] && rt_) rt_->UntrackAndDeferRelease(directLineBuf_[i]);
+        directUnderTex_[i] = nil;
+        directOverTex_[i] = nil;
+        directLineBuf_[i] = nil;
         ReleaseScreenSlot(i);
     }
+    ReleaseDirectPrecompTex();
     {
         std::lock_guard<std::mutex> clk(captureMutex_);
         lastScreenTex_[0] = nil;
         lastScreenTex_[1] = nil;
         lastScreenW_[0] = lastScreenH_[0] = 0;
         lastScreenW_[1] = lastScreenH_[1] = 0;
+        lastScreenIsDirect_[0] = lastScreenIsDirect_[1] = false;
+        lastDirectBind_[0] = DirectScreenBinding{};
+        lastDirectBind_[1] = DirectScreenBinding{};
     }
 }
 
@@ -363,6 +373,7 @@ void MetalPresenter::SetPaused(bool paused) {
 
 void MetalPresenter::EvictTransientTargets() {
     ReleaseFrameInterpResources();
+    ReleaseDirectPrecompTex();
     for (int i = 0; i < 2; ++i) {
         if (mfxOutTex_[i] && rt_) rt_->UntrackAndDeferRelease(mfxOutTex_[i]);
         mfxOutTex_[i] = nil;
@@ -506,14 +517,14 @@ bool MetalPresenter::EnsurePipelines() {
     if (!device_ || !library_ || !rt_) return false;
 
     NSError* err = nil;
-    auto makeRender = [&](NSString* vName, NSString* fName) -> id<MTLRenderPipelineState> {
+    auto makeRenderFmt = [&](NSString* vName, NSString* fName, MTLPixelFormat fmt) -> id<MTLRenderPipelineState> {
         id<MTLFunction> vf = [library_ newFunctionWithName:vName];
         id<MTLFunction> ff = [library_ newFunctionWithName:fName];
         if (!vf || !ff) return nil;
         MTLRenderPipelineDescriptor* desc = [MTLRenderPipelineDescriptor new];
         desc.vertexFunction = vf;
         desc.fragmentFunction = ff;
-        desc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+        desc.colorAttachments[0].pixelFormat = fmt;
         return rt_->NewRenderPSO(desc, archive_, &err);
     };
 
@@ -523,14 +534,194 @@ bool MetalPresenter::EnsurePipelines() {
         return rt_->NewComputePSO(fn, &err);
     };
 
-    presentPso_   = makeRender(@"nds_present_vertex", @"nds_present_fragment");
-    fgCopyPso_    = makeRender(@"nds_fg_copy_vertex", @"nds_fg_copy_fragment");
-    fgCopyCutPso_ = makeRender(@"nds_fg_copy_vertex", @"nds_fg_copy_cut_fragment");
-    fgLumaPso_    = makeCompute(@"nds_fg_luma_pyramid");
-    fgCoarsePso_  = makeCompute(@"nds_fg_block_match_coarse");
-    fgFinePso_    = makeCompute(@"nds_fg_block_match_fine");
-    fgUpsamplePso_= makeCompute(@"nds_fg_upsample_mv");
+    presentPso_       = makeRenderFmt(@"nds_present_vertex", @"nds_present_fragment", MTLPixelFormatBGRA8Unorm);
+    directPresentPso_ = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_fragment", MTLPixelFormatBGRA8Unorm);
+    directPrecompPso_ = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_fragment", MTLPixelFormatRGBA8Unorm);
+    fgCopyPso_        = makeRenderFmt(@"nds_fg_copy_vertex", @"nds_fg_copy_fragment", MTLPixelFormatBGRA8Unorm);
+    fgCopyCutPso_     = makeRenderFmt(@"nds_fg_copy_vertex", @"nds_fg_copy_cut_fragment", MTLPixelFormatBGRA8Unorm);
+    fgLumaPso_        = makeCompute(@"nds_fg_luma_pyramid");
+    fgCoarsePso_      = makeCompute(@"nds_fg_block_match_coarse");
+    fgFinePso_        = makeCompute(@"nds_fg_block_match_fine");
+    fgUpsamplePso_    = makeCompute(@"nds_fg_upsample_mv");
     return presentPso_ != nil;
+}
+
+bool MetalPresenter::EnsureDirectUploadRing() {
+    if (directUnderTex_[0] && directUnderTex_[1] &&
+        directOverTex_[0] && directOverTex_[1] &&
+        directLineBuf_[0] && directLineBuf_[1]) {
+        return true;
+    }
+    if (!device_) return false;
+    MTLTextureDescriptor* td =
+        [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                           width:256
+                                                          height:192
+                                                       mipmapped:NO];
+    td.storageMode = MTLStorageModeShared;
+    td.usage = MTLTextureUsageShaderRead;
+    for (int r = 0; r < 2; ++r) {
+        if (!directUnderTex_[r]) {
+            directUnderTex_[r] = [device_ newTextureWithDescriptor:td];
+            if (directUnderTex_[r]) {
+                directUnderTex_[r].label = (r == 0) ? @"DesmumeMetal.DirectUnder.0" : @"DesmumeMetal.DirectUnder.1";
+                if (rt_) rt_->TrackResource(directUnderTex_[r]);
+            }
+        }
+        if (!directOverTex_[r]) {
+            directOverTex_[r] = [device_ newTextureWithDescriptor:td];
+            if (directOverTex_[r]) {
+                directOverTex_[r].label = (r == 0) ? @"DesmumeMetal.DirectOver.0" : @"DesmumeMetal.DirectOver.1";
+                if (rt_) rt_->TrackResource(directOverTex_[r]);
+            }
+        }
+        if (!directLineBuf_[r]) {
+            directLineBuf_[r] = [device_
+                newBufferWithLength:(192u * 8u)
+                            options:MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined];
+            if (directLineBuf_[r]) {
+                directLineBuf_[r].label = (r == 0) ? @"DesmumeMetal.DirectLines.0" : @"DesmumeMetal.DirectLines.1";
+                if (rt_) rt_->TrackResource(directLineBuf_[r]);
+            }
+        }
+        if (!directUnderTex_[r] || !directOverTex_[r] || !directLineBuf_[r]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+MetalPresenter::DirectScreenBinding MetalPresenter::UploadDirectPlanes(const Direct3DScreenInfo& info) {
+    DirectScreenBinding bind{};
+    if (!info.active || !info.tex3D || !info.underRgba || !info.overRgba || !info.line3D ||
+        !EnsureDirectUploadRing()) {
+        return bind;
+    }
+    const uint32_t r = directRingIdx_;
+    directRingIdx_ ^= 1u;
+
+    [directUnderTex_[r] replaceRegion:MTLRegionMake2D(0, 0, 256, 192)
+                          mipmapLevel:0
+                            withBytes:info.underRgba
+                          bytesPerRow:256u * 4u];
+    [directOverTex_[r] replaceRegion:MTLRegionMake2D(0, 0, 256, 192)
+                         mipmapLevel:0
+                           withBytes:info.overRgba
+                         bytesPerRow:256u * 4u];
+    std::memcpy(directLineBuf_[r].contents, info.line3D, 192u * 8u);
+
+    bind.active = true;
+    bind.tex3D = info.tex3D;
+    bind.underTex = directUnderTex_[r];
+    bind.overTex = directOverTex_[r];
+    bind.lineBuf = directLineBuf_[r];
+    bind.width3D = info.width3D;
+    bind.height3D = info.height3D;
+    return bind;
+}
+
+id<MTLTexture> MetalPresenter::EnsureDirectPrecompTex(uint32_t w, uint32_t h) {
+    if (!device_ || w == 0 || h == 0) return nil;
+    if (directPrecompTex_ && directPrecompW_ == w && directPrecompH_ == h) {
+        return directPrecompTex_;
+    }
+    ReleaseDirectPrecompTex();
+    directPrecompTex_ = MakePrivateTex(
+        device_, rt_, MTLPixelFormatRGBA8Unorm, w, h,
+        MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead,
+        @"DesmumeMetal.DirectPrecomp");
+    if (directPrecompTex_) {
+        directPrecompW_ = w;
+        directPrecompH_ = h;
+    }
+    return directPrecompTex_;
+}
+
+void MetalPresenter::ReleaseDirectPrecompTex() {
+    if (directPrecompTex_ && rt_) {
+        rt_->UntrackAndDeferRelease(directPrecompTex_);
+    }
+    directPrecompTex_ = nil;
+    directPrecompW_ = 0;
+    directPrecompH_ = 0;
+}
+
+void MetalPresenter::EncodeDirectPrecompPass(FramePacket& pkt,
+                                             id<MTLTexture> dstTex,
+                                             const DirectScreenBinding& bind) {
+    if (!dstTex || !bind.active || !bind.tex3D || !bind.underTex || !bind.overTex || !bind.lineBuf ||
+        !directPrecompPso_) {
+        return;
+    }
+    NdsPresentUniforms u{};
+    u.screenRect[0] = -1.0f;
+    u.screenRect[1] = -1.0f;
+    u.screenRect[2] = 2.0f;
+    u.screenRect[3] = 2.0f;
+    u.srcTexSize[0] = float(bind.width3D);
+    u.srcTexSize[1] = float(bind.height3D);
+    u.dstPixelSize[0] = float(dstTex.width);
+    u.dstPixelSize[1] = float(dstTex.height);
+    u.postFilter = 0u;
+    u.sharpness = 0.0f;
+    u.saturation = 1.0f;
+    u.brightness = 0.0f;
+    u.contrast = 1.0f;
+    u.gamma = 1.0f;
+
+#if DM_HAS_METAL4_SDK
+    if (pkt.useMetal4 && pkt.m4CmdBuf) {
+        if (@available(iOS 26.0, *)) {
+            MTL4RenderPassDescriptor* rp = [MTL4RenderPassDescriptor new];
+            rp.colorAttachments[0].texture = dstTex;
+            rp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+            rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+            id<MTL4RenderCommandEncoder> enc =
+                [static_cast<id<MTL4CommandBuffer>>(pkt.m4CmdBuf) renderCommandEncoderWithDescriptor:rp];
+            if (!enc) return;
+            enc.label = @"DesmumeMetal.DirectPrecomp4";
+            UniformSlice sl = rt_->AllocUniform(pkt.slotIndex, sizeof(u));
+            if (sl.cpuPtr) {
+                std::memcpy(sl.cpuPtr, &u, sizeof(u));
+                [enc setRenderPipelineState:directPrecompPso_];
+                id<MTL4ArgumentTable> tv = pkt.m4ArgTableV;
+                id<MTL4ArgumentTable> tf = pkt.m4ArgTableF;
+                [enc setArgumentTable:tv atStages:MTLRenderStageVertex];
+                [enc setArgumentTable:tf atStages:MTLRenderStageFragment];
+                [tv setAddress:sl.gpuAddress atIndex:0];
+                [tf setAddress:sl.gpuAddress atIndex:0];
+                [tf setAddress:bind.lineBuf.gpuAddress atIndex:1];
+                [tf setTexture:bind.tex3D.gpuResourceID atIndex:0];
+                [tf setTexture:bind.underTex.gpuResourceID atIndex:1];
+                [tf setTexture:bind.overTex.gpuResourceID atIndex:2];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+            }
+            [enc barrierAfterStages:MTLStageFragment
+                  beforeQueueStages:MTLStageAll
+                  visibilityOptions:MTL4VisibilityOptionDevice];
+            [enc endEncoding];
+            return;
+        }
+    }
+#endif
+    if (pkt.m3CmdBuf) {
+        MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.colorAttachments[0].texture = dstTex;
+        rp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLRenderCommandEncoder> enc = [pkt.m3CmdBuf renderCommandEncoderWithDescriptor:rp];
+        if (!enc) return;
+        enc.label = @"DesmumeMetal.DirectPrecomp3";
+        [enc setRenderPipelineState:directPrecompPso_];
+        [enc setVertexBytes:&u length:sizeof(u) atIndex:0];
+        [enc setFragmentBytes:&u length:sizeof(u) atIndex:0];
+        [enc setFragmentBuffer:bind.lineBuf offset:0 atIndex:1];
+        [enc setFragmentTexture:bind.tex3D atIndex:0];
+        [enc setFragmentTexture:bind.underTex atIndex:1];
+        [enc setFragmentTexture:bind.overTex atIndex:2];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+        [enc endEncoding];
+    }
 }
 
 void MetalPresenter::ReleaseScreenSlot(int slot) {
@@ -658,6 +849,8 @@ id<MTLTexture> MetalPresenter::UploadScreenTexture(int slot,
                 lastScreenTex_[slot] = dstTex;
                 lastScreenW_[slot] = reqW;
                 lastScreenH_[slot] = reqH;
+                lastScreenIsDirect_[slot] = false;
+                lastDirectBind_[slot] = DirectScreenBinding{};
             }
             return dstTex;
         }
@@ -733,6 +926,8 @@ id<MTLTexture> MetalPresenter::UploadScreenTexture(int slot,
         lastScreenTex_[slot] = tex;
         lastScreenW_[slot] = reqW;
         lastScreenH_[slot] = reqH;
+        lastScreenIsDirect_[slot] = false;
+        lastDirectBind_[slot] = DirectScreenBinding{};
     }
     return tex;
 }
@@ -1214,10 +1409,12 @@ void MetalPresenter::EncodeComposePass(FramePacket& pkt,
                                        id<MTLTexture> topSrc,
                                        id<MTLTexture> botSrc,
                                        const NeoDesmumeMetalGraphicsConfig& cfg,
-                                       bool needSpatialBarrier) {
+                                       bool needSpatialBarrier,
+                                       const DirectScreenBinding* topDirect,
+                                       const DirectScreenBinding* botDirect) {
     if (!targetTex || !presentPso_) return;
 
-    auto makeUniform = [&](const ScreenRectPx& r, id<MTLTexture> src) -> NdsPresentUniforms {
+    auto makeUniform = [&](const ScreenRectPx& r, uint32_t srcW, uint32_t srcH) -> NdsPresentUniforms {
         NdsPresentUniforms u{};
         const float W = float(std::max(1u, surfW));
         const float H = float(std::max(1u, surfH));
@@ -1230,8 +1427,8 @@ void MetalPresenter::EncodeComposePass(FramePacket& pkt,
         u.screenRect[1] = ndcBottomY;
         u.screenRect[2] = ndcW;
         u.screenRect[3] = ndcH;
-        u.srcTexSize[0] = float(src ? src.width : 256);
-        u.srcTexSize[1] = float(src ? src.height : 192);
+        u.srcTexSize[0] = float(std::max(1u, srcW));
+        u.srcTexSize[1] = float(std::max(1u, srcH));
         u.dstPixelSize[0] = r.w;
         u.dstPixelSize[1] = r.h;
         u.postFilter = cfg.postFilter;
@@ -1260,15 +1457,41 @@ void MetalPresenter::EncodeComposePass(FramePacket& pkt,
                                 beforeStages:(MTLStageVertex | MTLStageFragment)
                            visibilityOptions:MTL4VisibilityOptionDevice];
             }
-            [enc setRenderPipelineState:presentPso_];
             id<MTL4ArgumentTable> tv = pkt.m4ArgTableV;
             id<MTL4ArgumentTable> tf = pkt.m4ArgTableF;
             [enc setArgumentTable:tv atStages:MTLRenderStageVertex];
             [enc setArgumentTable:tf atStages:MTLRenderStageFragment];
+            id<MTLRenderPipelineState> boundPso = nil;
 
-            auto drawOne = [&](const ScreenRectPx& r, id<MTLTexture> src) {
-                if (!r.visible || !src) return;
-                NdsPresentUniforms u = makeUniform(r, src);
+            auto drawOne = [&](const ScreenRectPx& r, id<MTLTexture> src, const DirectScreenBinding* direct) {
+                if (!r.visible) return;
+                const bool useDirect = direct && direct->active && direct->tex3D &&
+                                       direct->underTex && direct->overTex && direct->lineBuf &&
+                                       directPresentPso_;
+                if (useDirect) {
+                    if (boundPso != directPresentPso_) {
+                        [enc setRenderPipelineState:directPresentPso_];
+                        boundPso = directPresentPso_;
+                    }
+                    NdsPresentUniforms u = makeUniform(r, direct->width3D, direct->height3D);
+                    UniformSlice sl = rt_->AllocUniform(pkt.slotIndex, sizeof(u));
+                    if (!sl.cpuPtr) return;
+                    std::memcpy(sl.cpuPtr, &u, sizeof(u));
+                    [tv setAddress:sl.gpuAddress atIndex:0];
+                    [tf setAddress:sl.gpuAddress atIndex:0];
+                    [tf setAddress:direct->lineBuf.gpuAddress atIndex:1];
+                    [tf setTexture:direct->tex3D.gpuResourceID atIndex:0];
+                    [tf setTexture:direct->underTex.gpuResourceID atIndex:1];
+                    [tf setTexture:direct->overTex.gpuResourceID atIndex:2];
+                    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+                    return;
+                }
+                if (!src) return;
+                if (boundPso != presentPso_) {
+                    [enc setRenderPipelineState:presentPso_];
+                    boundPso = presentPso_;
+                }
+                NdsPresentUniforms u = makeUniform(r, uint32_t(src.width), uint32_t(src.height));
                 UniformSlice sl = rt_->AllocUniform(pkt.slotIndex, sizeof(u));
                 if (!sl.cpuPtr) return;
                 std::memcpy(sl.cpuPtr, &u, sizeof(u));
@@ -1277,8 +1500,8 @@ void MetalPresenter::EncodeComposePass(FramePacket& pkt,
                 [tf setTexture:src.gpuResourceID atIndex:0];
                 [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
             };
-            drawOne(topRect, topSrc);
-            drawOne(botRect, botSrc);
+            drawOne(topRect, topSrc, topDirect);
+            drawOne(botRect, botSrc, botDirect);
             [enc endEncoding];
             return;
         }
@@ -1293,17 +1516,40 @@ void MetalPresenter::EncodeComposePass(FramePacket& pkt,
         id<MTLRenderCommandEncoder> enc = [pkt.m3CmdBuf renderCommandEncoderWithDescriptor:rp];
         if (!enc) return;
         enc.label = @"DesmumeMetal.Compose3";
-        [enc setRenderPipelineState:presentPso_];
-        auto drawOne = [&](const ScreenRectPx& r, id<MTLTexture> src) {
-            if (!r.visible || !src) return;
-            NdsPresentUniforms u = makeUniform(r, src);
+        id<MTLRenderPipelineState> boundPso = nil;
+        auto drawOne = [&](const ScreenRectPx& r, id<MTLTexture> src, const DirectScreenBinding* direct) {
+            if (!r.visible) return;
+            const bool useDirect = direct && direct->active && direct->tex3D &&
+                                   direct->underTex && direct->overTex && direct->lineBuf &&
+                                   directPresentPso_;
+            if (useDirect) {
+                if (boundPso != directPresentPso_) {
+                    [enc setRenderPipelineState:directPresentPso_];
+                    boundPso = directPresentPso_;
+                }
+                NdsPresentUniforms u = makeUniform(r, direct->width3D, direct->height3D);
+                [enc setVertexBytes:&u length:sizeof(u) atIndex:0];
+                [enc setFragmentBytes:&u length:sizeof(u) atIndex:0];
+                [enc setFragmentBuffer:direct->lineBuf offset:0 atIndex:1];
+                [enc setFragmentTexture:direct->tex3D atIndex:0];
+                [enc setFragmentTexture:direct->underTex atIndex:1];
+                [enc setFragmentTexture:direct->overTex atIndex:2];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+                return;
+            }
+            if (!src) return;
+            if (boundPso != presentPso_) {
+                [enc setRenderPipelineState:presentPso_];
+                boundPso = presentPso_;
+            }
+            NdsPresentUniforms u = makeUniform(r, uint32_t(src.width), uint32_t(src.height));
             [enc setVertexBytes:&u length:sizeof(u) atIndex:0];
             [enc setFragmentBytes:&u length:sizeof(u) atIndex:0];
             [enc setFragmentTexture:src atIndex:0];
             [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
         };
-        drawOne(topRect, topSrc);
-        drawOne(botRect, botSrc);
+        drawOne(topRect, topSrc, topDirect);
+        drawOne(botRect, botSrc, botDirect);
         [enc endEncoding];
     }
 }
@@ -1358,15 +1604,72 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                                     botOutW > frame.bottomWidth && botOutH > frame.bottomHeight;
 
         // 2. Ensure the 2-slot screen upload rings cannot overwrite a frame still being read on queue4_,
-        //    then upload DS top & bottom screens into UMA textures (skipping static 256x192 screens).
+        //    then upload DS top & bottom screens (or tiny 256x192 under/over planes for GPU-Direct 3D).
         rt_->WaitTimelineLag(2u);
         const double upT0 = CACurrentMediaTime();
         bool topChanged = true;
         bool botChanged = true;
-        id<MTLTexture> topUploaded = UploadScreenTexture(
-            0, frame.topRgba, frame.topWidth, frame.topHeight, willSpatialTop, &topChanged);
-        id<MTLTexture> botUploaded = UploadScreenTexture(
-            1, frame.bottomRgba, frame.bottomWidth, frame.bottomHeight, willSpatialBot, &botChanged);
+        DirectScreenBinding directBind[2]{};
+        DirectScreenBinding composeDirect[2]{};
+        int directPrecompSlot = -1;
+        int32_t wait3dSlot = -1;
+        uint64_t wait3dReadyVal = 0;
+
+        id<MTLTexture> topUploaded = nil;
+        id<MTLTexture> botUploaded = nil;
+        for (int s = 0; s < 2; ++s) {
+            const bool wantSpatial = (s == 0) ? willSpatialTop : willSpatialBot;
+            const Direct3DScreenInfo& d3d = frame.direct3D[s];
+            const bool canDirect = d3d.active && d3d.tex3D && d3d.underRgba && d3d.overRgba && d3d.line3D &&
+                                   directPresentPso_ && (!wantSpatial || directPrecompPso_);
+            if (canDirect) {
+                // Free any stale 19.66 MiB linear CPU upload buffers once this slot runs GPU-direct
+                if (screenIsLinear_[s] || screenLinBuf_[s][0] || screenTiledTex_[s][0]) {
+                    ReleaseScreenSlot(s);
+                }
+                directBind[s] = UploadDirectPlanes(d3d);
+            }
+            if (directBind[s].active) {
+                wait3dSlot = d3d.slot3D;
+                wait3dReadyVal = d3d.readyEventVal3D;
+                {
+                    std::lock_guard<std::mutex> clk(captureMutex_);
+                    lastScreenTex_[s] = nil;
+                    lastScreenW_[s] = directBind[s].width3D;
+                    lastScreenH_[s] = directBind[s].height3D;
+                    lastScreenIsDirect_[s] = true;
+                    lastDirectBind_[s] = directBind[s];
+                }
+                if (wantSpatial) {
+                    id<MTLTexture> preTex = EnsureDirectPrecompTex(directBind[s].width3D, directBind[s].height3D);
+                    if (preTex) {
+                        directPrecompSlot = s;
+                        if (s == 0) {
+                            topUploaded = preTex;
+                            topChanged = true;
+                        } else {
+                            botUploaded = preTex;
+                            botChanged = true;
+                        }
+                    } else {
+                        composeDirect[s] = directBind[s];
+                    }
+                } else {
+                    composeDirect[s] = directBind[s];
+                }
+            } else {
+                const void* rgba = (s == 0) ? frame.topRgba : frame.bottomRgba;
+                const uint32_t rw = (s == 0) ? frame.topWidth : frame.bottomWidth;
+                const uint32_t rh = (s == 0) ? frame.topHeight : frame.bottomHeight;
+                bool* chg = (s == 0) ? &topChanged : &botChanged;
+                id<MTLTexture> up = UploadScreenTexture(s, rgba, rw, rh, wantSpatial, chg);
+                if (s == 0) topUploaded = up;
+                else botUploaded = up;
+            }
+        }
+        if (directPrecompSlot < 0 && directPrecompTex_) {
+            ReleaseDirectPrecompTex();
+        }
         outMetrics.uploadMs = (CACurrentMediaTime() - upT0) * 1000.0;
 
         // 3. Optional genuine Apple MetalFX Spatial Upscaling per screen (reuses cached output on static screens)
@@ -1503,6 +1806,12 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
         fgLastNativeTimeS_ = nowS;
 
         FramePacket pkt = rt_->BeginFrame(@"DesmumeMetal.Present");
+        if (wait3dReadyVal > 0 && wait3dSlot >= 0) {
+            rt_->EncodeWaitFor3D(pkt, wait3dReadyVal, wait3dSlot);
+        }
+        if (directPrecompSlot >= 0 && directPrecompTex_) {
+            EncodeDirectPrecompPass(pkt, directPrecompTex_, directBind[directPrecompSlot]);
+        }
 
         // Helper: encode MetalFX Spatial scalers into this command buffer
         auto encodeSpatial = [&]() {
@@ -1582,7 +1891,8 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
             id<MTLBuffer> cutBuf = fgSceneCutFlag_[snapIdx];
 
             // Compose native DS dual-screen frame into tight active-box composedTex (fiBoxW x fiBoxH)
-            EncodeComposePass(pkt, composedTex, fiBoxW, fiBoxH, fiTopRect, fiBotRect, topSrc, botSrc, cfg, anySpatialRan);
+            EncodeComposePass(pkt, composedTex, fiBoxW, fiBoxH, fiTopRect, fiBotRect, topSrc, botSrc, cfg,
+                              anySpatialRan, &composeDirect[0], &composeDirect[1]);
 
             // Clear flat depth texture once (1.0)
             if (!fgDepthCleared_) {
@@ -1975,7 +2285,8 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
             id<CAMetalDrawable> drawable = [layer nextDrawable];
             outMetrics.nextDrawable1Ms = (CACurrentMediaTime() - nd1T0) * 1000.0;
             if (drawable) {
-                EncodeComposePass(pkt, drawable.texture, surfW, surfH, topRect, botRect, topSrc, botSrc, cfg, anySpatialRan);
+                EncodeComposePass(pkt, drawable.texture, surfW, surfH, topRect, botRect, topSrc, botSrc, cfg,
+                                  anySpatialRan, &composeDirect[0], &composeDirect[1]);
             }
             // Optional AirPlay external display mirror
             id<CAMetalDrawable> extDrawable = extLayer ? [extLayer nextDrawable] : nil;
@@ -1984,7 +2295,8 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                 const uint32_t eh = uint32_t(extDrawable.texture.height);
                 ScreenRectPx et{}, eb{};
                 ComputeLayout(ew, eh, false, cfg, et, eb);
-                EncodeComposePass(pkt, extDrawable.texture, ew, eh, et, eb, topSrc, botSrc, cfg, anySpatialRan);
+                EncodeComposePass(pkt, extDrawable.texture, ew, eh, et, eb, topSrc, botSrc, cfg,
+                                  anySpatialRan, &composeDirect[0], &composeDirect[1]);
             }
             rt_->CommitFrame(pkt, drawable, false);
             if (extDrawable) {
@@ -2016,21 +2328,28 @@ int MetalPresenter::CaptureLastRGBA(uint8_t** outRgba, uint32_t* outW, uint32_t*
     *outW = 0;
     *outH = 0;
 
-    id<MTLTexture> topTex = nil;
-    id<MTLTexture> botTex = nil;
-    uint32_t tw = 0, th = 0, bw = 0, bh = 0;
+    id<MTLTexture> texs[2] = {nil, nil};
+    bool isDirect[2] = {false, false};
+    DirectScreenBinding binds[2]{};
+    uint32_t w[2] = {0, 0};
+    uint32_t h[2] = {0, 0};
     {
         std::lock_guard<std::mutex> clk(captureMutex_);
-        topTex = lastScreenTex_[0];
-        botTex = lastScreenTex_[1];
-        tw = lastScreenW_[0];
-        th = lastScreenH_[0];
-        bw = botTex ? lastScreenW_[1] : 0;
-        bh = botTex ? lastScreenH_[1] : 0;
+        for (int s = 0; s < 2; ++s) {
+            texs[s] = lastScreenTex_[s];
+            isDirect[s] = lastScreenIsDirect_[s];
+            binds[s] = lastDirectBind_[s];
+            w[s] = lastScreenW_[s];
+            h[s] = lastScreenH_[s];
+        }
     }
-    if (!topTex || tw == 0 || th == 0) return -1;
+    const bool hasTop = (isDirect[0] ? (binds[0].tex3D != nil) : (texs[0] != nil)) && w[0] > 0 && h[0] > 0;
+    const bool hasBot = (isDirect[1] ? (binds[1].tex3D != nil) : (texs[1] != nil)) && w[1] > 0 && h[1] > 0;
+    if (!hasTop) return -1;
 
-    // Capture stacked Top + Bottom directly from shared UMA textures (safe for OCR & screenshots!)
+    const uint32_t tw = w[0], th = h[0];
+    const uint32_t bw = hasBot ? w[1] : 0u;
+    const uint32_t bh = hasBot ? h[1] : 0u;
     const uint32_t outWidth = std::max(tw, bw);
     const uint32_t outHeight = th + bh;
     if (outWidth == 0 || outHeight == 0) return -1;
@@ -2038,15 +2357,77 @@ int MetalPresenter::CaptureLastRGBA(uint8_t** outRgba, uint32_t* outW, uint32_t*
     uint8_t* buf = static_cast<uint8_t*>(std::calloc(size_t(outWidth) * outHeight, 4u));
     if (!buf) return -1;
 
-    [topTex getBytes:buf
-         bytesPerRow:outWidth * 4u
-          fromRegion:MTLRegionMake2D(0, 0, tw, th)
-         mipmapLevel:0];
-    if (botTex && bw > 0 && bh > 0) {
-        [botTex getBytes:(buf + size_t(th) * outWidth * 4u)
-             bytesPerRow:outWidth * 4u
-              fromRegion:MTLRegionMake2D(0, 0, bw, bh)
-             mipmapLevel:0];
+    auto readScreenInto = [&](int s, uint8_t* dst, uint32_t sw, uint32_t sh) {
+        if (!isDirect[s]) {
+            if (texs[s]) {
+                [texs[s] getBytes:dst
+                      bytesPerRow:outWidth * 4u
+                       fromRegion:MTLRegionMake2D(0, 0, sw, sh)
+                      mipmapLevel:0];
+            }
+            return;
+        }
+        // Private GPU-Direct 3D render target: compose 1-shot onto a temporary shared RGBA8 texture.
+        if (!device_ || !rt_ || !rt_->Queue3() || !directPrecompPso_ ||
+            !binds[s].tex3D || !binds[s].underTex || !binds[s].overTex || !binds[s].lineBuf) {
+            return;
+        }
+        rt_->WaitIdle();
+        @autoreleasepool {
+            MTLTextureDescriptor* td =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                   width:sw
+                                                                  height:sh
+                                                               mipmapped:NO];
+            td.storageMode = MTLStorageModeShared;
+            td.usage = MTLTextureUsageRenderTarget;
+            id<MTLTexture> tmpTex = [device_ newTextureWithDescriptor:td];
+            if (!tmpTex) return;
+            id<MTLCommandBuffer> cb = [rt_->Queue3() commandBuffer];
+            if (!cb) return;
+            cb.label = @"DesmumeMetal.CaptureDirect";
+            MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+            rp.colorAttachments[0].texture = tmpTex;
+            rp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+            rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+            id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+            if (enc) {
+                NdsPresentUniforms u{};
+                u.screenRect[0] = -1.0f;
+                u.screenRect[1] = -1.0f;
+                u.screenRect[2] = 2.0f;
+                u.screenRect[3] = 2.0f;
+                u.srcTexSize[0] = float(binds[s].width3D);
+                u.srcTexSize[1] = float(binds[s].height3D);
+                u.dstPixelSize[0] = float(sw);
+                u.dstPixelSize[1] = float(sh);
+                u.postFilter = 0u;
+                u.saturation = 1.0f;
+                u.brightness = 0.0f;
+                u.contrast = 1.0f;
+                u.gamma = 1.0f;
+                [enc setRenderPipelineState:directPrecompPso_];
+                [enc setVertexBytes:&u length:sizeof(u) atIndex:0];
+                [enc setFragmentBytes:&u length:sizeof(u) atIndex:0];
+                [enc setFragmentBuffer:binds[s].lineBuf offset:0 atIndex:1];
+                [enc setFragmentTexture:binds[s].tex3D atIndex:0];
+                [enc setFragmentTexture:binds[s].underTex atIndex:1];
+                [enc setFragmentTexture:binds[s].overTex atIndex:2];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+                [enc endEncoding];
+            }
+            [cb commit];
+            [cb waitUntilCompleted];
+            [tmpTex getBytes:dst
+                 bytesPerRow:outWidth * 4u
+                  fromRegion:MTLRegionMake2D(0, 0, sw, sh)
+                 mipmapLevel:0];
+        }
+    };
+
+    readScreenInto(0, buf, tw, th);
+    if (hasBot && bw > 0 && bh > 0) {
+        readScreenInto(1, buf + size_t(th) * outWidth * 4u, bw, bh);
     }
 
     *outRgba = buf;

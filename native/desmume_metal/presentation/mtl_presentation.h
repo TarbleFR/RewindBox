@@ -37,6 +37,18 @@ struct ScreenRectPx {
     bool visible = false;
 };
 
+struct Direct3DScreenInfo {
+    bool active = false;
+    id<MTLTexture> tex3D = nil;         // Private compressed 3D color texture (2x..10x)
+    uint32_t width3D = 0;
+    uint32_t height3D = 0;
+    int32_t slot3D = -1;                // 0 or 1 (for gpu3dConsumedEvent_ signaling)
+    uint64_t readyEventVal3D = 0;       // Value on gpu3dReadyEvent_ to wait for on GPU
+    const uint32_t* underRgba = nullptr; // 256x192 RGBA8 (alpha packs dstBlend/win masks)
+    const uint32_t* overRgba = nullptr;  // 256x192 RGBA8 (alpha = 0 / 1..16 / 255)
+    const void* line3D = nullptr;        // 192 * 8 bytes (RbMetalDirectLine3D)
+};
+
 struct DualScreenFrame {
     const void* topRgba = nullptr;
     uint32_t topWidth = 256;
@@ -46,6 +58,7 @@ struct DualScreenFrame {
     uint32_t bottomHeight = 192;
     bool isDuplicate = false;
     uint32_t frameIndex = 0;
+    Direct3DScreenInfo direct3D[2];     // 0=Top (NDSDisplayID_Main), 1=Bottom (NDSDisplayID_Touch)
 };
 
 struct PresentMetrics {
@@ -118,7 +131,24 @@ private:
                        const NeoDesmumeMetalGraphicsConfig& cfg,
                        ScreenRectPx& outTop, ScreenRectPx& outBottom) const;
 
+    struct DirectScreenBinding {
+        bool active = false;
+        id<MTLTexture> tex3D = nil;
+        id<MTLTexture> underTex = nil;
+        id<MTLTexture> overTex = nil;
+        id<MTLBuffer> lineBuf = nil;
+        uint32_t width3D = 0;
+        uint32_t height3D = 0;
+    };
+
     bool EnsurePipelines();
+    bool EnsureDirectUploadRing();
+    DirectScreenBinding UploadDirectPlanes(const Direct3DScreenInfo& info);
+    id<MTLTexture> EnsureDirectPrecompTex(uint32_t w, uint32_t h);
+    void ReleaseDirectPrecompTex();
+    void EncodeDirectPrecompPass(FramePacket& pkt,
+                                 id<MTLTexture> dstTex,
+                                 const DirectScreenBinding& bind);
     id<MTLTexture> UploadScreenTexture(int slot, const void* rgba, uint32_t reqW, uint32_t reqH,
                                        bool needTiledForSpatial, bool* outChanged = nullptr);
     void ReleaseScreenSlot(int slot);
@@ -139,7 +169,9 @@ private:
                            id<MTLTexture> topSrc,
                            id<MTLTexture> botSrc,
                            const NeoDesmumeMetalGraphicsConfig& cfg,
-                           bool needSpatialBarrier);
+                           bool needSpatialBarrier,
+                           const DirectScreenBinding* topDirect = nullptr,
+                           const DirectScreenBinding* botDirect = nullptr);
 
     void RecordPresented(uint32_t presentedCount, uint32_t interpolatedCount);
 
@@ -163,6 +195,8 @@ private:
 
     // Core rendering PSOs
     id<MTLRenderPipelineState> presentPso_ = nil;
+    id<MTLRenderPipelineState> directPresentPso_ = nil;
+    id<MTLRenderPipelineState> directPrecompPso_ = nil;
     id<MTLRenderPipelineState> fgCopyPso_ = nil;
     id<MTLRenderPipelineState> fgCopyCutPso_ = nil;
     id<MTLComputePipelineState> fgLumaPso_ = nil;
@@ -190,10 +224,21 @@ private:
     uint32_t compactCacheH_[2] = {0, 0};
     id<MTLTexture> lastTiledTex_[2] = {nil, nil};
 
+    // GPU-Direct 2D+3D native 256x192 upload ring (384 KiB/slot, protected by WaitTimelineLag(2u))
+    id<MTLTexture> directUnderTex_[2] = {nil, nil};
+    id<MTLTexture> directOverTex_[2] = {nil, nil};
+    id<MTLBuffer> directLineBuf_[2] = {nil, nil};
+    uint32_t directRingIdx_ = 0;
+    id<MTLTexture> directPrecompTex_ = nil;
+    uint32_t directPrecompW_ = 0;
+    uint32_t directPrecompH_ = 0;
+
     mutable std::mutex captureMutex_;
     id<MTLTexture> lastScreenTex_[2] = {nil, nil};
     uint32_t lastScreenW_[2] = {0, 0};
     uint32_t lastScreenH_[2] = {0, 0};
+    bool lastScreenIsDirect_[2] = {false, false};
+    DirectScreenBinding lastDirectBind_[2]{};
 
     // MetalFX Spatial Scalers (one per DS screen: 0=Top, 1=Bottom)
     id mfxSpatial_[2] = {nil, nil};

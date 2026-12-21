@@ -466,6 +466,85 @@ kernel void nds3d_post_edgemark_fog(
     }
 }
 
+// GPU-Direct Edge Marking + Distance Fog variant: writes directly to a private compressed
+// MTLTexture so GPU-Direct 2D+3D composition never touches the 19.66 MiB UMA CPU readback buffer.
+kernel void nds3d_post_edgemark_fog_tex(
+    texture2d<float, access::read>  inColor    [[texture(0)]],
+    texture2d<float, access::read>  inPolyInfo [[texture(1)]],
+    texture2d<float, access::read>  inDepth    [[texture(2)]],
+    texture2d<half,  access::write> outColor   [[texture(3)]],
+    constant Nds3DFrameUniforms&    u          [[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= u.fbWidth || gid.y >= u.fbHeight) return;
+
+    float4 col = inColor.read(gid);
+    const bool needAux = (u.enableEdgeMark != 0u) || (u.enableFog != 0u);
+    const float4 info0 = needAux ? inPolyInfo.read(gid) : float4(0.0f);
+    const float d0 = needAux ? inDepth.read(gid).r : 0.0f;
+
+    if (u.enableEdgeMark != 0u && info0.g < 0.5f) {
+        const uint id0 = uint(info0.r * 63.0f + 0.5f);
+        const bool clearEdge = (id0 != u.clearPolyID) && (d0 < u.clearDepth);
+
+        bool mark = false;
+        uint markId = id0;
+
+        constexpr int2 kOffsets[4] = { int2(1, 0), int2(0, 1), int2(-1, 0), int2(0, -1) };
+        for (int k = 0; k < 4 && !mark; ++k) {
+            const int nx = int(gid.x) + kOffsets[k].x;
+            const int ny = int(gid.y) + kOffsets[k].y;
+            if (nx < 0 || ny < 0 || nx >= int(u.fbWidth) || ny >= int(u.fbHeight)) {
+                if (clearEdge) {
+                    mark = true;
+                    markId = id0;
+                }
+                continue;
+            }
+            const float4 ni = inPolyInfo.read(uint2(nx, ny));
+            if (ni.g >= 0.5f) continue;
+            const uint nid = uint(ni.r * 63.0f + 0.5f);
+            const float nd = inDepth.read(uint2(nx, ny)).r;
+            if (id0 != nid && d0 >= nd) {
+                mark = true;
+                markId = nid;
+            }
+        }
+
+        if (mark) {
+            const float4 ec = u.edgeColor[(markId >> 3u) & 7u];
+            col.rgb = mix(col.rgb, ec.rgb, 0.5f);
+        }
+    }
+
+    if (u.enableFog != 0u && info0.b > 0.5f) {
+        float fogWeight = 0.0f;
+        if (d0 <= u.fogOffset) {
+            fogWeight = u.fogDensity[0];
+        } else if (u.fogStep <= 1e-7f) {
+            fogWeight = u.fogDensity[31];
+        } else {
+            const float fidx = (d0 - u.fogOffset) / u.fogStep;
+            if (fidx >= 31.0f) {
+                fogWeight = u.fogDensity[31];
+            } else if (fidx <= 0.0f) {
+                fogWeight = u.fogDensity[0];
+            } else {
+                const uint i0 = uint(floor(fidx));
+                const uint i1 = min(i0 + 1u, 31u);
+                fogWeight = mix(u.fogDensity[i0], u.fogDensity[i1], fract(fidx));
+            }
+        }
+        fogWeight = clamp(fogWeight, 0.0f, 1.0f);
+        if (u.enableFogAlphaOnly != 0u) {
+            col.a = mix(col.a, u.fogColor.a, fogWeight);
+        } else {
+            col = mix(col, u.fogColor, fogWeight);
+        }
+    }
+
+    outColor.write(half4(clamp(col, 0.0f, 1.0f)), gid);
+}
+
 // Ultra-fast 4-pixels-per-thread copy when Edge Marking & Fog are both disabled:
 // avoids reading polyInfoTex_ & depthTex_ (-39.3 MiB DRAM reads at 10x) and coalesces
 // 4x uchar4 writes into 128-bit stores.

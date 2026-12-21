@@ -30,6 +30,16 @@ void ApplyMetal3DSettings(const Metal3DSettings& settings);
 uint32_t GetMetal3DLastPolyCount();
 void NotifyMetal3DMemoryPressure();
 
+// Exposes the latest private GPU 3D render target for GPU-Direct 2D+3D composition.
+struct Metal3DDirectOutput {
+    id<MTLTexture> colorTex = nil;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    int32_t slot = -1;
+    uint64_t readyEventVal = 0;
+};
+Metal3DDirectOutput GetMetal3DDirectOutput();
+
 // Temporary targeted diagnostic counters (to be removed after IPA measurement)
 struct Metal3DDiagSnapshot {
     uint64_t beginNs = 0;

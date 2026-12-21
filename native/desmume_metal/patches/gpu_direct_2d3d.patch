@@ -1,0 +1,603 @@
+diff --git a/desmume/src/GPU.cpp b/desmume/src/GPU.cpp
+index b7cc99d..7ac328a 100644
+--- a/desmume/src/GPU.cpp
++++ b/desmume/src/GPU.cpp
+@@ -41,6 +41,10 @@
+ #ifdef REWINDBOX_PERF
+ #include "utils/rb_perf.h"
+ #endif
++#include "../../desmume_metal/rhi_metal/metal_direct_2d3d.h"
++
++RbMetalDirect2D3DState gRbMetalDirect2D3D = {};
++void (*gRbMetalEnsureCpuReadbackFn)(void) = NULL;
+ 
+ 
+ #ifdef FASTBUILD
+@@ -5844,6 +5848,23 @@ void GPUEngineBase::_RenderLine_Layers(GPUEngineCompositorInfo &compInfo)
+ {
+ 	const NDSDisplayInfo &dispInfo = GPU->GetDisplayInfo();
+ 	itemsForPriority_t *item;
++	const size_t rbDirectLine = compInfo.line.indexNative;
++	bool rbDirectDidSetup = false;
++
++rb_direct_retry_cpu:
++	const bool rbDirectMode = (this->_engineID == GPUEngineID_Main) &&
++	                          (OUTPUTFORMAT == NDSColorFormat_BGR888_Rev) &&
++	                          (gRbMetalDirect2D3D.frameEligible != 0) &&
++	                          (gRbMetalDirect2D3D.frameAborted == 0);
++	if (rbDirectMode && (compInfo.renderState.displayOutputMode != GPUDisplayMode_Normal))
++	{
++		GPU->GetEngineMain()->RbAbortDirect2D3DAndMaterialize(rbDirectLine);
++		goto rb_direct_retry_cpu;
++	}
++	bool rbDirectCaptured3D = false;
++	bool rbDirectTrackOverBlend = false;
++	u8 rbDirectOverEvb[GPU_FRAMEBUFFER_NATIVE_WIDTH];
++	u8 rbDirectPrevLayerID[GPU_FRAMEBUFFER_NATIVE_WIDTH];
+ 	
+ 	// Optimization: For normal display mode, render straight to the output buffer when that is what we are going to end
+ 	// up displaying anyway. Otherwise, we need to use the working buffer.
+@@ -5873,15 +5894,19 @@ void GPUEngineBase::_RenderLine_Layers(GPUEngineCompositorInfo &compInfo)
+ 	this->_RenderLine_Clear<OUTPUTFORMAT>(compInfo);
+ 	
+ 	// for all the pixels in the line
+-	if (this->_isBGLayerShown[GPULayerID_OBJ])
++	if (!rbDirectDidSetup)
+ 	{
+-		this->vramBlockOBJAddress = 0;
+-		this->_RenderLine_SetupSprites(compInfo);
+-	}
+-	
+-	if (WILLPERFORMWINDOWTEST)
+-	{
+-		this->_PerformWindowTesting(compInfo);
++		rbDirectDidSetup = true;
++		if (this->_isBGLayerShown[GPULayerID_OBJ])
++		{
++			this->vramBlockOBJAddress = 0;
++			this->_RenderLine_SetupSprites(compInfo);
++		}
++		
++		if (WILLPERFORMWINDOWTEST)
++		{
++			this->_PerformWindowTesting(compInfo);
++		}
+ 	}
+ 	
+ 	// paint lower priorities first
+@@ -5906,6 +5931,62 @@ void GPUEngineBase::_RenderLine_Layers(GPUEngineCompositorInfo &compInfo)
+ 					{
+ 						if ( (layerID == GPULayerID_BG0) && GPU->GetEngineMain()->WillRender3DLayer() )
+ 						{
++							if (rbDirectMode)
++							{
++								if (!this->isLineRenderNative[rbDirectLine])
++								{
++									GPU->GetEngineMain()->RbAbortDirect2D3DAndMaterialize(rbDirectLine);
++									goto rb_direct_retry_cpu;
++								}
++								// Snapshot native 2D layers strictly UNDER 3D into underRgba[l], packing
++								// per-pixel dstBlendEnable[underLayerID] + BG0 window masks into alpha.
++								const u32 *__restrict srcUnder = (const u32 *)compInfo.target.lineColorHeadNative;
++								const u8 *__restrict srcUnderID = compInfo.target.lineLayerIDHeadNative;
++								u32 *__restrict dstUnder = gRbMetalDirect2D3D.underRgba[rbDirectLine];
++								const u8 *__restrict winPassBG0 = WILLPERFORMWINDOWTEST ? this->_didPassWindowTestNative[GPULayerID_BG0] : NULL;
++								const u8 *__restrict winEffBG0  = WILLPERFORMWINDOWTEST ? this->_enableColorEffectNative[GPULayerID_BG0] : NULL;
++								for (size_t x = 0; x < GPU_FRAMEBUFFER_NATIVE_WIDTH; x++)
++								{
++									const u8 uid = srcUnderID[x];
++									u32 flags = 0;
++									if ((uid != GPULayerID_BG0) && compInfo.renderState.dstBlendEnable[uid])
++										flags |= RB_METAL_DIRECT_UNDER_DST_BLEND;
++									if (!WILLPERFORMWINDOWTEST || (winPassBG0[x] != 0))
++										flags |= RB_METAL_DIRECT_UNDER_WIN_PASS;
++									if (!WILLPERFORMWINDOWTEST || (winEffBG0[x] != 0))
++										flags |= RB_METAL_DIRECT_UNDER_WIN_EFF;
++									dstUnder[x] = (srcUnder[x] & 0x00FFFFFFu) | (flags << 24u);
++								}
++
++								RbMetalDirectLine3D &ln = gRbMetalDirect2D3D.line3D[rbDirectLine];
++								ln.hofs = (int16_t)(compInfo.renderState.selectedBGLayer->xOffset & 0x1FFu);
++								ln.evy = (uint8_t)compInfo.renderState.blendEVY;
++								uint8_t lflags = RB_METAL_DIRECT_LINE_HAS_3D;
++								if (compInfo.renderState.srcEffectEnable[GPULayerID_BG0] && (ln.evy != 0))
++								{
++									if (compInfo.renderState.colorEffect == ColorEffect_IncreaseBrightness)
++										lflags |= RB_METAL_DIRECT_LINE_BRIGHT_UP;
++									else if (compInfo.renderState.colorEffect == ColorEffect_DecreaseBrightness)
++										lflags |= RB_METAL_DIRECT_LINE_BRIGHT_DOWN;
++								}
++								ln.flags = lflags;
++								ln.masterFactor = 0;
++								ln.pad0 = ln.pad1 = ln.pad2 = 0;
++
++								// Clear native line to transparent (alpha=0, layerID=BG0) so higher-priority
++								// 2D BGs and OBJs render strictly at 256px native width into overRgba[l].
++								memset(compInfo.target.lineColorHeadNative, 0, GPU_FRAMEBUFFER_NATIVE_WIDTH * sizeof(u32));
++								memset(compInfo.target.lineLayerIDHeadNative, GPULayerID_BG0, GPU_FRAMEBUFFER_NATIVE_WIDTH);
++								rbDirectCaptured3D = true;
++								rbDirectTrackOverBlend = compInfo.renderState.dstBlendEnable[GPULayerID_BG0];
++								if (rbDirectTrackOverBlend)
++								{
++									memset(rbDirectOverEvb, 0, sizeof(rbDirectOverEvb));
++								}
++								gRbMetalDirect2D3D.frameUsed3D = 1;
++								compInfo.renderState.previouslyRenderedLayerID = GPULayerID_BG0;
++								continue;
++							}
+ #ifdef REWINDBOX_PERF
+ 							const u64 rbPerfLayer3D = rb_perf_now();
+ #endif
+@@ -5959,6 +6040,11 @@ void GPUEngineBase::_RenderLine_Layers(GPUEngineCompositorInfo &compInfo)
+ #ifdef REWINDBOX_PERF
+ 					const u64 rbPerfLayerBG = rb_perf_now();
+ #endif
++					const bool rbCheckOverBGBlend = rbDirectCaptured3D && rbDirectTrackOverBlend;
++					if (rbCheckOverBGBlend)
++					{
++						memcpy(rbDirectPrevLayerID, compInfo.target.lineLayerIDHeadNative, GPU_FRAMEBUFFER_NATIVE_WIDTH);
++					}
+ #ifndef DISABLE_COMPOSITOR_FAST_PATHS
+ 					if ( (compInfo.renderState.colorEffect == ColorEffect_Disable) ||
+ 						 !compInfo.renderState.srcEffectEnable[compInfo.renderState.selectedLayerID] ||
+@@ -5986,6 +6072,52 @@ void GPUEngineBase::_RenderLine_Layers(GPUEngineCompositorInfo &compInfo)
+ 						rb_perf.gpuLayerBG += rb_perf_now() - rbPerfLayerBG;
+ 					}
+ #endif
++					if (rbDirectMode && !this->isLineRenderNative[rbDirectLine])
++					{
++						GPU->GetEngineMain()->RbAbortDirect2D3DAndMaterialize(rbDirectLine);
++						goto rb_direct_retry_cpu;
++					}
++					if (rbCheckOverBGBlend)
++					{
++						const u8 *__restrict curID = compInfo.target.lineLayerIDHeadNative;
++						const bool bgCanBlend = (compInfo.renderState.colorEffect == ColorEffect_Blend) &&
++						                        compInfo.renderState.srcEffectEnable[layerID];
++						const u8 *__restrict winEffBG = WILLPERFORMWINDOWTEST ? this->_enableColorEffectNative[layerID] : NULL;
++						const u8 bgEvb = (compInfo.renderState.blendEVB == 0) ? 0xFFu : compInfo.renderState.blendEVB;
++						for (size_t x = 0; x < GPU_FRAMEBUFFER_NATIVE_WIDTH; x++)
++						{
++							if (curID[x] != layerID) continue;
++							const u8 prevID = rbDirectPrevLayerID[x];
++							const bool effOn = !WILLPERFORMWINDOWTEST || (winEffBG[x] != 0);
++							const bool didBlend = bgCanBlend && effOn && (prevID != layerID) && compInfo.renderState.dstBlendEnable[prevID];
++							if (prevID == GPULayerID_BG0)
++							{
++								if (didBlend)
++								{
++									// Ensure under2D pixel has matching 2nd-target bit so transparent 3D pixels match CPU exactly.
++									if ((gRbMetalDirect2D3D.underRgba[rbDirectLine][x] & (RB_METAL_DIRECT_UNDER_DST_BLEND << 24u)) == 0)
++									{
++										GPU->GetEngineMain()->RbAbortDirect2D3DAndMaterialize(rbDirectLine);
++										goto rb_direct_retry_cpu;
++									}
++									rbDirectOverEvb[x] = bgEvb;
++								}
++								else
++								{
++									rbDirectOverEvb[x] = 0xFFu;
++								}
++							}
++							else if ((rbDirectOverEvb[x] >= 1u) && (rbDirectOverEvb[x] <= 16u))
++							{
++								if (didBlend)
++								{
++									GPU->GetEngineMain()->RbAbortDirect2D3DAndMaterialize(rbDirectLine);
++									goto rb_direct_retry_cpu;
++								}
++								rbDirectOverEvb[x] = 0xFFu;
++							}
++						}
++					}
+ 					
+ 					compInfo.renderState.previouslyRenderedLayerID = layerID;
+ 				} //layer enabled
+@@ -5995,6 +6127,21 @@ void GPUEngineBase::_RenderLine_Layers(GPUEngineCompositorInfo &compInfo)
+ 		// render sprite Pixels
+ 		if ( this->_isBGLayerShown[GPULayerID_OBJ] && (item->nbPixelsX > 0) && !rbLineSkipAfter3D )
+ 		{
++			if (rbDirectMode && (this->vramBlockOBJAddress != 0))
++			{
++				GPU->GetEngineMain()->RbAbortDirect2D3DAndMaterialize(rbDirectLine);
++				goto rb_direct_retry_cpu;
++			}
++			const bool rbCheckOverOBJBlend = rbDirectCaptured3D && rbDirectTrackOverBlend;
++			if (rbCheckOverOBJBlend)
++			{
++				const u8 *__restrict curID = compInfo.target.lineLayerIDHeadNative;
++				for (size_t i = 0; i < item->nbPixelsX; i++)
++				{
++					const size_t x = item->PixelsX[i];
++					rbDirectPrevLayerID[x] = curID[x];
++				}
++			}
+ 			compInfo.renderState.selectedLayerID = GPULayerID_OBJ;
+ 			compInfo.renderState.selectedBGLayer = NULL;
+ #ifdef REWINDBOX_PERF
+@@ -6027,10 +6174,91 @@ void GPUEngineBase::_RenderLine_Layers(GPUEngineCompositorInfo &compInfo)
+ 				rb_perf.gpuLayerOBJ += rb_perf_now() - rbPerfLayerOBJ;
+ 			}
+ #endif
++			if (rbCheckOverOBJBlend)
++			{
++				const bool objEffBlend = (compInfo.renderState.colorEffect == ColorEffect_Blend) &&
++				                         compInfo.renderState.srcEffectEnable[GPULayerID_OBJ];
++				const u8 *__restrict winPassOBJ = WILLPERFORMWINDOWTEST ? this->_didPassWindowTestNative[GPULayerID_OBJ] : NULL;
++				const u8 *__restrict winEffOBJ  = WILLPERFORMWINDOWTEST ? this->_enableColorEffectNative[GPULayerID_OBJ] : NULL;
++				for (size_t i = 0; i < item->nbPixelsX; i++)
++				{
++					const size_t x = item->PixelsX[i];
++					if (WILLPERFORMWINDOWTEST && (winPassOBJ[x] == 0)) continue;
++					const u8 prevID = rbDirectPrevLayerID[x];
++					const u8 sType = this->_sprType[rbDirectLine][x];
++					const u8 sAlpha = this->_sprAlpha[rbDirectLine][x];
++					const bool forceBlend = (sType == OBJMode_Bitmap) || (sType == OBJMode_Transparent);
++					const bool effOn = !WILLPERFORMWINDOWTEST || (winEffOBJ[x] != 0);
++					const bool didBlend = (forceBlend || (objEffBlend && effOn)) &&
++					                      (prevID != GPULayerID_OBJ) && compInfo.renderState.dstBlendEnable[prevID];
++					if (prevID == GPULayerID_BG0)
++					{
++						if (didBlend)
++						{
++							if ((gRbMetalDirect2D3D.underRgba[rbDirectLine][x] & (RB_METAL_DIRECT_UNDER_DST_BLEND << 24u)) == 0)
++							{
++								GPU->GetEngineMain()->RbAbortDirect2D3DAndMaterialize(rbDirectLine);
++								goto rb_direct_retry_cpu;
++							}
++							const u8 evb = (sAlpha != 0xFFu && sAlpha <= 16u) ? (u8)(16u - sAlpha) : compInfo.renderState.blendEVB;
++							rbDirectOverEvb[x] = (evb == 0) ? 0xFFu : evb;
++						}
++						else
++						{
++							rbDirectOverEvb[x] = 0xFFu;
++						}
++					}
++					else if ((rbDirectOverEvb[x] >= 1u) && (rbDirectOverEvb[x] <= 16u))
++					{
++						if (didBlend)
++						{
++							GPU->GetEngineMain()->RbAbortDirect2D3DAndMaterialize(rbDirectLine);
++							goto rb_direct_retry_cpu;
++						}
++						rbDirectOverEvb[x] = 0xFFu;
++					}
++				}
++			}
+ 			
+ 			compInfo.renderState.previouslyRenderedLayerID = GPULayerID_OBJ;
+ 		}
+ 	}
++
++	if (rbDirectMode)
++	{
++		if (!this->isLineRenderNative[rbDirectLine])
++		{
++			GPU->GetEngineMain()->RbAbortDirect2D3DAndMaterialize(rbDirectLine);
++			goto rb_direct_retry_cpu;
++		}
++		if (rbDirectCaptured3D)
++		{
++			const u32 *__restrict srcOver = (const u32 *)compInfo.target.lineColorHeadNative;
++			const u8 *__restrict srcOverID = compInfo.target.lineLayerIDHeadNative;
++			u32 *__restrict dstOver = gRbMetalDirect2D3D.overRgba[rbDirectLine];
++			for (size_t x = 0; x < GPU_FRAMEBUFFER_NATIVE_WIDTH; x++)
++			{
++				if (srcOverID[x] == GPULayerID_BG0)
++				{
++					dstOver[x] = 0u;
++				}
++				else if (rbDirectTrackOverBlend && (rbDirectOverEvb[x] >= 1u) && (rbDirectOverEvb[x] <= 16u))
++				{
++					dstOver[x] = (srcOver[x] & 0x00FFFFFFu) | ((u32)rbDirectOverEvb[x] << 24u);
++				}
++				else
++				{
++					dstOver[x] = srcOver[x] | 0xFF000000u;
++				}
++			}
++		}
++		else
++		{
++			memcpy(gRbMetalDirect2D3D.underRgba[rbDirectLine], compInfo.target.lineColorHeadNative, GPU_FRAMEBUFFER_NATIVE_WIDTH * sizeof(u32));
++			memset(gRbMetalDirect2D3D.overRgba[rbDirectLine], 0, GPU_FRAMEBUFFER_NATIVE_WIDTH * sizeof(u32));
++			memset(&gRbMetalDirect2D3D.line3D[rbDirectLine], 0, sizeof(RbMetalDirectLine3D));
++		}
++	}
+ }
+ 
+ void GPUEngineBase::_RenderLine_SetupSprites(GPUEngineCompositorInfo &compInfo)
+@@ -10414,6 +10642,158 @@ void GPUEngineA::_LineLarge8bpp(GPUEngineCompositorInfo &compInfo)
+ 	}
+ }
+ 
++void GPUEngineA::RbAbortDirect2D3DAndMaterialize(const size_t completedLines)
++{
++	gRbMetalDirect2D3D.frameEligible = 0;
++	gRbMetalDirect2D3D.frameAborted = 1;
++	gRbMetalDirect2D3D.fallbackCooldown = 8;
++	RbLine3DInvalidateAll();
++
++	if ((completedLines < GPU_FRAMEBUFFER_NATIVE_HEIGHT) && !this->isLineRenderNative[completedLines])
++	{
++		this->isLineRenderNative[completedLines] = true;
++		this->nativeLineRenderCount++;
++	}
++
++	if (gRbMetalEnsureCpuReadbackFn != NULL)
++	{
++		gRbMetalEnsureCpuReadbackFn();
++	}
++	if (CurrentRenderer != NULL)
++	{
++		if (CurrentRenderer->GetRenderNeedsFinish())
++		{
++			CurrentRenderer->RenderFinish();
++			CurrentRenderer->SetRenderNeedsFinish(false);
++		}
++		CurrentRenderer->RenderFlush(true, false);
++	}
++
++	if ((completedLines == 0) || (gRbMetalDirect2D3D.frameUsed3D == 0))
++	{
++		return;
++	}
++
++	this->RenderLineClearAsyncFinish();
++	const FragmentColor *__restrict fb3D = (CurrentRenderer != NULL) ? CurrentRenderer->GetFramebuffer() : NULL;
++	const size_t limit = (completedLines < GPU_FRAMEBUFFER_NATIVE_HEIGHT) ? completedLines : GPU_FRAMEBUFFER_NATIVE_HEIGHT;
++	for (size_t y = 0; y < limit; y++)
++	{
++		const RbMetalDirectLine3D &ln = gRbMetalDirect2D3D.line3D[y];
++		const GPUEngineLineInfo &li = this->_currentCompositorInfo[y].line;
++		if ((ln.flags & RB_METAL_DIRECT_LINE_HAS_3D) == 0)
++		{
++			u32 *__restrict natDst = (u32 *)this->_nativeBuffer + (y * GPU_FRAMEBUFFER_NATIVE_WIDTH);
++			const u32 *__restrict underSrc = gRbMetalDirect2D3D.underRgba[y];
++			for (size_t x = 0; x < GPU_FRAMEBUFFER_NATIVE_WIDTH; x++)
++			{
++				natDst[x] = underSrc[x] | 0xFF000000u;
++			}
++			continue;
++		}
++
++		const size_t w = li.widthCustom;
++		u32 *__restrict dstBase = (u32 *)this->_customBuffer + li.blockOffsetCustom;
++		const u32 *__restrict src3DBase = fb3D ? ((const u32 *)fb3D + li.blockOffsetCustom) : NULL;
++		const int hofsCustom = (ln.hofs < 256)
++		                           ? (int)(((float)ln.hofs * (float)w / 256.0f) + 0.5f)
++		                           : -(int)(((float)(512 - ln.hofs) * (float)w / 256.0f) + 0.5f);
++
++		for (size_t sy = 0; sy < li.renderCount; sy++)
++		{
++			u32 *__restrict dst = dstBase + (sy * w);
++			const u32 *__restrict src3D = src3DBase ? (src3DBase + (sy * w)) : NULL;
++			for (size_t sx = 0; sx < w; sx++)
++			{
++				const size_t nx = _gpuDstToSrcIndex ? (size_t)_gpuDstToSrcIndex[sx] : ((sx * GPU_FRAMEBUFFER_NATIVE_WIDTH) / w);
++				const u32 overPx = gRbMetalDirect2D3D.overRgba[y][nx];
++				const u8 overA = (u8)(overPx >> 24);
++				if (overA >= 250u)
++				{
++					dst[sx] = overPx | 0xFF000000u;
++					continue;
++				}
++				const u32 underPx = gRbMetalDirect2D3D.underRgba[y][nx];
++				const u8 uFlags = (u8)(underPx >> 24);
++				u32 r = underPx & 0xFFu;
++				u32 g = (underPx >> 8) & 0xFFu;
++				u32 b = (underPx >> 16) & 0xFFu;
++				const int x3d = (int)sx + hofsCustom;
++				if (src3D && ((uFlags & RB_METAL_DIRECT_UNDER_WIN_PASS) != 0) && (x3d >= 0) && (x3d < (int)w))
++				{
++					const u32 p3 = src3D[x3d];
++					const u8 a3 = (u8)(p3 >> 24);
++					if (a3 != 0)
++					{
++						u32 r3 = p3 & 0xFFu;
++						u32 g3 = (p3 >> 8) & 0xFFu;
++						u32 b3 = (p3 >> 16) & 0xFFu;
++						if ((uFlags & RB_METAL_DIRECT_UNDER_DST_BLEND) != 0)
++						{
++							if (a3 < 255u)
++							{
++								const u32 a1 = (u32)a3 + 1u;
++								const u32 ia = 256u - a1;
++								r = (r3 * a1 + r * ia) >> 8;
++								g = (g3 * a1 + g * ia) >> 8;
++								b = (b3 * a1 + b * ia) >> 8;
++							}
++							else
++							{
++								r = r3;
++								g = g3;
++								b = b3;
++							}
++						}
++						else
++						{
++							if (((uFlags & RB_METAL_DIRECT_UNDER_WIN_EFF) != 0) && (ln.evy != 0))
++							{
++								if ((ln.flags & RB_METAL_DIRECT_LINE_BRIGHT_UP) != 0)
++								{
++									r3 = r3 + (((255u - r3) * ln.evy) >> 4);
++									g3 = g3 + (((255u - g3) * ln.evy) >> 4);
++									b3 = b3 + (((255u - b3) * ln.evy) >> 4);
++								}
++								else if ((ln.flags & RB_METAL_DIRECT_LINE_BRIGHT_DOWN) != 0)
++								{
++									r3 = r3 - ((r3 * ln.evy) >> 4);
++									g3 = g3 - ((g3 * ln.evy) >> 4);
++									b3 = b3 - ((b3 * ln.evy) >> 4);
++								}
++							}
++							r = r3;
++							g = g3;
++							b = b3;
++						}
++					}
++				}
++				if ((overA >= 1u) && (overA <= 16u))
++				{
++					const u32 or_ = overPx & 0xFFu;
++					const u32 og  = (overPx >> 8) & 0xFFu;
++					const u32 ob  = (overPx >> 16) & 0xFFu;
++					r = or_ + ((r * overA) >> 4); if (r > 255u) r = 255u;
++					g = og  + ((g * overA) >> 4); if (g > 255u) g = 255u;
++					b = ob  + ((b * overA) >> 4); if (b > 255u) b = 255u;
++				}
++				dst[sx] = (r & 0xFFu) | ((g & 0xFFu) << 8) | ((b & 0xFFu) << 16) | 0xFF000000u;
++			}
++		}
++
++		if (this->isLineRenderNative[y])
++		{
++			this->isLineRenderNative[y] = false;
++			this->nativeLineRenderCount--;
++		}
++		if (this->isLineOutputNative[y])
++		{
++			this->isLineOutputNative[y] = false;
++			this->nativeLineOutputCount--;
++		}
++	}
++}
++
+ void GPUEngineA::LastLineProcess()
+ {
+ 	this->GPUEngineBase::LastLineProcess();
+@@ -10687,6 +11067,10 @@ GPUEventHandler* GPUSubsystem::GetEventHandler()
+ void GPUSubsystem::Reset()
+ {
+ 	RbLine3DInvalidateAll(); // RewindBox: buffers cleared (RbLine3DRecord)
++	gRbMetalDirect2D3D.frameEligible = 0;
++	gRbMetalDirect2D3D.frameUsed3D = 0;
++	gRbMetalDirect2D3D.frameAborted = 0;
++	gRbMetalDirect2D3D.fallbackCooldown = 0;
+ 	this->_engineMain->RenderLineClearAsyncFinish();
+ 	this->_engineSub->RenderLineClearAsyncFinish();
+ 	this->AsyncSetupEngineBuffersFinish();
+@@ -11430,17 +11814,41 @@ void GPUSubsystem::RenderLine(const size_t l)
+ 		this->_engineSub->UpdateRenderStates<OUTPUTFORMAT>(l);
+ 	}
+ 	
+-	// RewindBox: asynchronous 3D. At the first line the renderer finishes the render in flight if it is done,
+-	// or may show its last finished render for the whole frame while its threads draw the new one (nothing below
+-	// waits for them then). A display capture reads the 3D of its own frame: from its line on, the frame shows
+-	// the render in flight.
++	// RewindBox: asynchronous 3D and Metal 4 GPU-Direct 2D+3D composition.
+ 	if (l == 0)
+ 	{
++		if (gRbMetalDirect2D3D.fallbackCooldown > 0)
++		{
++			gRbMetalDirect2D3D.fallbackCooldown--;
++		}
++		const bool directOk = (gRbMetalDirect2D3D.enabled != 0) &&
++		                      (gRbMetalDirect2D3D.fallbackCooldown == 0) &&
++		                      (OUTPUTFORMAT == NDSColorFormat_BGR888_Rev) &&
++		                      (CurrentRenderer != NULL) &&
++		                      (CurrentRenderer->GetRenderID() == RENDERID_METAL) &&
++		                      !CurrentRenderer->IsFramebufferNativeSize() &&
++		                      !this->_willFrameSkip &&
++		                      !isDisplayCaptureNeeded &&
++		                      isFramebufferRenderNeeded[GPUEngineID_Main] &&
++		                      (this->_engineMain->GetDisplayOutputModeAtLine(0) == GPUDisplayMode_Normal);
++		gRbMetalDirect2D3D.frameEligible = directOk ? 1 : 0;
++		gRbMetalDirect2D3D.frameUsed3D = 0;
++		gRbMetalDirect2D3D.frameAborted = 0;
++		gRbMetalDirect2D3D.targetDisplayID = (uint8_t)this->_engineMain->GetTargetDisplayByID();
++
+ 		if (CurrentRenderer->BeginFrame3D(isDisplayCaptureNeeded))
+ 		{
+ 			CurrentRenderer->SetRenderNeedsFinish(false);
+ 			this->_event->DidRender3DEnd();
+ 		}
++		if (gRbMetalDirect2D3D.frameEligible && (gRbMetalDirect2D3D.rendererReady == 0))
++		{
++			gRbMetalDirect2D3D.frameEligible = 0;
++		}
++	}
++	else if (gRbMetalDirect2D3D.frameEligible && (isDisplayCaptureNeeded || !isFramebufferRenderNeeded[GPUEngineID_Main] || (this->_engineMain->GetDisplayOutputModeAtLine(l) != GPUDisplayMode_Normal)))
++	{
++		this->_engineMain->RbAbortDirect2D3DAndMaterialize(l);
+ 	}
+ 	else if (isDisplayCaptureNeeded && CurrentRenderer->IsDisplayDeferred())
+ 	{
+@@ -11469,8 +11877,12 @@ void GPUSubsystem::RenderLine(const size_t l)
+ 		}
+ #endif
+ 		
+-		if ( (need3DCaptureFramebuffer || need3DDisplayFramebuffer) && !CurrentRenderer->IsDisplayDeferred() )
++		if ( (need3DCaptureFramebuffer || need3DDisplayFramebuffer) && !CurrentRenderer->IsDisplayDeferred() && (gRbMetalDirect2D3D.frameEligible == 0) )
+ 		{
++			if (gRbMetalEnsureCpuReadbackFn != NULL)
++			{
++				gRbMetalEnsureCpuReadbackFn();
++			}
+ 			if (CurrentRenderer->GetRenderNeedsFinish())
+ 			{
+ 				// RewindBox: with a 15- or 18-bit output this line waits for its own 3D lines only, and the
+@@ -11574,6 +11986,38 @@ void GPUSubsystem::RenderLine(const size_t l)
+ 			
+ 			this->_engineMain->UpdateMasterBrightnessDisplayInfo(this->_displayInfo);
+ 			this->_engineSub->UpdateMasterBrightnessDisplayInfo(this->_displayInfo);
++
++			if ((gRbMetalDirect2D3D.frameEligible != 0) && (gRbMetalDirect2D3D.frameUsed3D != 0) && (gRbMetalDirect2D3D.frameAborted == 0))
++			{
++				const NDSDisplayID dID = (NDSDisplayID)gRbMetalDirect2D3D.targetDisplayID;
++				for (size_t y = 0; y < GPU_FRAMEBUFFER_NATIVE_HEIGHT; y++)
++				{
++					const u8 mbMode = this->_displayInfo.masterBrightnessMode[dID][y];
++					const u8 mbInt = this->_displayInfo.masterBrightnessIntensity[dID][y];
++					RbMetalDirectLine3D &ln = gRbMetalDirect2D3D.line3D[y];
++					ln.flags &= (uint8_t)~(RB_METAL_DIRECT_LINE_MASTER_UP | RB_METAL_DIRECT_LINE_MASTER_DOWN);
++					ln.masterFactor = 0;
++					if (mbInt != 0)
++					{
++						if (mbMode == GPUMasterBrightMode_Up)
++						{
++							ln.flags |= RB_METAL_DIRECT_LINE_MASTER_UP;
++							ln.masterFactor = (mbInt >= 16u) ? 16u : mbInt;
++						}
++						else if (mbMode == GPUMasterBrightMode_Down)
++						{
++							ln.flags |= RB_METAL_DIRECT_LINE_MASTER_DOWN;
++							ln.masterFactor = (mbInt >= 16u) ? 16u : mbInt;
++						}
++					}
++				}
++				this->_displayInfo.needApplyMasterBrightness[dID] = false;
++				gRbMetalDirect2D3D.directFrames++;
++			}
++			else if (this->_displayInfo.didPerformCustomRender[NDSDisplayID_Main] || this->_displayInfo.didPerformCustomRender[NDSDisplayID_Touch])
++			{
++				gRbMetalDirect2D3D.fallbackFrames++;
++			}
+ 			
+ 			if (this->_willPostprocessDisplays)
+ 			{
+@@ -11815,6 +12259,10 @@ void GPUSubsystem::SaveState(EMUFILE &os)
+ bool GPUSubsystem::LoadState(EMUFILE &is, int size)
+ {
+ 	RbLine3DInvalidateAll(); // RewindBox: buffers loaded (RbLine3DRecord)
++	gRbMetalDirect2D3D.frameEligible = 0;
++	gRbMetalDirect2D3D.frameUsed3D = 0;
++	gRbMetalDirect2D3D.frameAborted = 0;
++	gRbMetalDirect2D3D.fallbackCooldown = 0;
+ 	u32 version;
+ 	
+ 	//sigh.. shouldve used a new version number
+diff --git a/desmume/src/GPU.h b/desmume/src/GPU.h
+index 20e97a1..ba5edb4 100644
+--- a/desmume/src/GPU.h
++++ b/desmume/src/GPU.h
+@@ -1759,6 +1759,9 @@ public:
+ 	
+ 	void LastLineProcess();
+ 	
++	GPUDisplayMode GetDisplayOutputModeAtLine(const size_t l) const { return this->_currentCompositorInfo[l].renderState.displayOutputMode; }
++	void RbAbortDirect2D3DAndMaterialize(const size_t completedLines);
++	
+ 	virtual void Reset();
+ 	void ResetCaptureLineStates(const size_t blockID);
+ 	

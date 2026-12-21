@@ -53,6 +53,7 @@
 #ifndef OBJ_C
 #define OBJ_C
 #endif
+#include "rhi_metal/metal_direct_2d3d.h"
 #include "rhi_metal/metal_render_3d.h"
 #define BOOL desmume_BOOL
 #include "GPU.h"
@@ -1165,6 +1166,10 @@ static void ApplyCoreSettingsLocked(NeoDesmumeMetalInstance* inst, bool forceIni
             WriteSessionLog(inst, "internal_resolution=%zux%zu (scale=%ux)", wantedW, wantedH, scale);
         }
     }
+
+    gRbMetalDirect2D3D.enabled =
+        (rendererMode == NEO_NDS_RENDERER_METAL_HW && scale >= 2u) ? 1u : 0u;
+    gRbMetalDirect2D3D.fallbackCooldown = 0u;
 }
 
 // ============================================================================
@@ -1195,6 +1200,8 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
     auto diagRtStart = inst->runtime.GetDiagSnapshot();
     DesmumeMetal::PresenterDiagSnapshot diagPresStart =
         inst->presenter ? inst->presenter->GetDiagSnapshot() : DesmumeMetal::PresenterDiagSnapshot{};
+    uint64_t diagDirectStart = gRbMetalDirect2D3D.directFrames;
+    uint64_t diagFallbackStart = gRbMetalDirect2D3D.fallbackFrames;
 #if defined(HAVE_JIT) && defined(REWINDBOX_LIBRETRO_JIT)
     arm_jit_stats jitStatsStart{};
     jit_cached_stats cachedStatsStart{};
@@ -1303,6 +1310,38 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
             }
             dsf.frameIndex = frameIdx++;
 
+            bool usedDirect3D = false;
+            if (gRbMetalDirect2D3D.frameEligible && gRbMetalDirect2D3D.frameUsed3D &&
+                !gRbMetalDirect2D3D.frameAborted) {
+                const NDSDisplayID dID = (gRbMetalDirect2D3D.targetDisplayID == NDSDisplayID_Touch)
+                                             ? NDSDisplayID_Touch
+                                             : NDSDisplayID_Main;
+                if (di.isDisplayEnabled[dID]) {
+                    const DesmumeMetal::Metal3DDirectOutput d3d = DesmumeMetal::GetMetal3DDirectOutput();
+                    const int targetIdx = (dID == NDSDisplayID_Touch) ? 1 : 0;
+                    if (d3d.colorTex && d3d.width > 0 && d3d.height > 0 && d3d.slot >= 0) {
+                        auto& dst = dsf.direct3D[targetIdx];
+                        dst.active = true;
+                        dst.tex3D = d3d.colorTex;
+                        dst.width3D = d3d.width;
+                        dst.height3D = d3d.height;
+                        dst.slot3D = d3d.slot;
+                        dst.readyEventVal3D = d3d.readyEventVal;
+                        dst.underRgba = &gRbMetalDirect2D3D.underRgba[0][0];
+                        dst.overRgba = &gRbMetalDirect2D3D.overRgba[0][0];
+                        dst.line3D = gRbMetalDirect2D3D.line3D;
+                        if (targetIdx == 0) {
+                            dsf.topWidth = d3d.width;
+                            dsf.topHeight = d3d.height;
+                        } else {
+                            dsf.bottomWidth = d3d.width;
+                            dsf.bottomHeight = d3d.height;
+                        }
+                        usedDirect3D = true;
+                    }
+                }
+            }
+
             if (inst->presenterEvictPending.exchange(false, std::memory_order_acq_rel) && inst->presenter) {
                 inst->presenter->EvictTransientTargets();
             }
@@ -1316,7 +1355,8 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
             const double emuMs = std::chrono::duration<double, std::milli>(afterEmu - frameStart).count();
             const double presMs = std::chrono::duration<double, std::milli>(now - afterEmu).count();
             const double cpuMs = emuMs + presMs;
-            const bool ran3D = di.didPerformCustomRender[NDSDisplayID_Main] ||
+            const bool ran3D = usedDirect3D ||
+                               di.didPerformCustomRender[NDSDisplayID_Main] ||
                                di.didPerformCustomRender[NDSDisplayID_Touch];
             const double gpu3dMs = ran3D ? inst->runtime.Last3DGpuMs() : 0.0;
             const double gpuPresMs = inst->runtime.LastGpuMs();
@@ -1358,9 +1398,13 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
                 const double apNdMs = dApNdCnt ? double(diagPresEnd.asyncNdSumNs - diagPresStart.asyncNdSumNs) * 1e-6 / double(dApNdCnt) : 0.0;
                 const uint64_t dApSkip = diagPresEnd.asyncSkipNotReady - diagPresStart.asyncSkipNotReady;
                 const uint64_t dApBehind = diagPresEnd.asyncFellBehind - diagPresStart.asyncFellBehind;
+                const uint64_t dDirect = gRbMetalDirect2D3D.directFrames - diagDirectStart;
+                const uint64_t dFallback = gRbMetalDirect2D3D.fallbackFrames - diagFallbackStart;
                 diag3DStart = diag3DEnd;
                 diagRtStart = diagRtEnd;
                 diagPresStart = diagPresEnd;
+                diagDirectStart = gRbMetalDirect2D3D.directFrames;
+                diagFallbackStart = gRbMetalDirect2D3D.fallbackFrames;
 
                 uint64_t jitBlk = 0, jitFl = 0, jitInt = 0;
 #if defined(HAVE_JIT) && defined(REWINDBOX_LIBRETRO_JIT)
@@ -1419,7 +1463,7 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
                                 DesmumeMetal::GetMetal3DLastPolyCount(),
                                 dsf.topWidth, dsf.topHeight, dsf.bottomWidth, dsf.bottomHeight, pm.fiStatus);
                 WriteSessionLog(inst,
-                                "[diag] cpu=%.2f ecpu=%.2f gline=%.2f gsub=%.2f spu=%.2f r3d=%.2f(b=%.2f g=%.2f e=%.2f wb=%.2f tex=%llu) cores=%llu/%llu/%llu/%llu/%llu/%llu l3dm=%llu/%llu/%llu/%llu/%llu/%llu jit=%s(%llu/%llu/%llu) g3d_avg=%.2f q4_avg=%.2f q4w=%llu tlw=%.2f ap_gpu=%.2f ap_nd=%.2f ap_skip=%llu ap_lag=%llu sp=%u/%u fibox=%ux%u",
+                                "[diag] cpu=%.2f ecpu=%.2f gline=%.2f gsub=%.2f spu=%.2f r3d=%.2f(b=%.2f g=%.2f e=%.2f wb=%.2f tex=%llu) cores=%llu/%llu/%llu/%llu/%llu/%llu l3dm=%llu/%llu/%llu/%llu/%llu/%llu jit=%s(%llu/%llu/%llu) g3d_avg=%.2f q4_avg=%.2f q4w=%llu tlw=%.2f ap_gpu=%.2f ap_nd=%.2f ap_skip=%llu ap_lag=%llu sp=%u/%u fibox=%ux%u dir=%llu/%llu",
                                 pureCpuMs, eCpuMs, gLineMs, gSubMs, spuAvgMs,
                                 r3dMs, r3dBegMs, r3dGeoMs, r3dEndMs, w3dBegMs,
                                 static_cast<unsigned long long>(r3dTexReloads),
@@ -1438,7 +1482,9 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
                                 apGpuMs, apNdMs,
                                 static_cast<unsigned long long>(dApSkip),
                                 static_cast<unsigned long long>(dApBehind),
-                                sumSpatialTop, sumSpatialBot, pm.fiBoxW, pm.fiBoxH);
+                                sumSpatialTop, sumSpatialBot, pm.fiBoxW, pm.fiBoxH,
+                                static_cast<unsigned long long>(dDirect),
+                                static_cast<unsigned long long>(dFallback));
 #else
                 WriteSessionLog(inst,
                                 "[perf] fps=%.1f pres=%.1f emu=%.2f pres_cpu=%.2f up=%.2f nd1=%.2f nd2=%.2f gpu3d=%.2f gpupres=%.2f poly=%u top=%ux%u bot=%ux%u fi=%s",
@@ -1941,6 +1987,12 @@ static void CoreDestroyUnlocked(void) {
                 GPU->Change3DRendererByID(GPU3D_NULL);
                 GPU->SetCustomFramebufferSize(GPU_FRAMEBUFFER_NATIVE_WIDTH, GPU_FRAMEBUFFER_NATIVE_HEIGHT);
             }
+            gRbMetalDirect2D3D.enabled = 0u;
+            gRbMetalDirect2D3D.rendererReady = 0u;
+            gRbMetalDirect2D3D.frameEligible = 0u;
+            gRbMetalDirect2D3D.frameUsed3D = 0u;
+            gRbMetalDirect2D3D.frameAborted = 0u;
+            gRbMetalDirect2D3D.fallbackCooldown = 0u;
             SPU_DeInit();
         }
     }
@@ -2000,6 +2052,10 @@ static void Core_Reset(void) {
     std::lock_guard<std::mutex> lk(inst->coreMutex);
     inst->audioBatchFrames = 0;
     inst->audioSink.ClearBuffer();
+    gRbMetalDirect2D3D.frameEligible = 0u;
+    gRbMetalDirect2D3D.frameUsed3D = 0u;
+    gRbMetalDirect2D3D.frameAborted = 0u;
+    gRbMetalDirect2D3D.fallbackCooldown = 0u;
     NDS_Reset();
     WriteSessionLog(inst.get(), "reset");
 }
@@ -2157,6 +2213,10 @@ static int Core_LoadState(const char* pathStr, char* errBuf, size_t errCap) {
     if (CurrentRenderer) {
         CurrentRenderer->VramReconfigureSignal();
     }
+    gRbMetalDirect2D3D.frameEligible = 0u;
+    gRbMetalDirect2D3D.frameUsed3D = 0u;
+    gRbMetalDirect2D3D.frameAborted = 0u;
+    gRbMetalDirect2D3D.fallbackCooldown = 0u;
     execute = true;
     WriteSessionLog(inst.get(), "load_state path=%s file_bytes=%zu state_bytes=%zu",
                     pathStr, fileData.size(), decoded.size());

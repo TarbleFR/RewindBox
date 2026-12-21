@@ -112,6 +112,150 @@ fragment half4 nds_present_fragment(NdsPresentOut in [[stage_in]],
 }
 
 // ============================================================================
+// GPU-Direct 2D+3D Composition Fragment Shader
+// Fuses compressed private 3D render target (2x..10x) + native 256x192 under/over
+// 2D layers + per-scanline hofs, BG0 brightness, BLDCNT 3D/over-2D blending,
+// window masks, MasterBrightness, post-filter, and color grading in 1 single pass.
+// ============================================================================
+
+struct NdsDirectLine3D {
+    short  hofs;          // DS native horizontal 3D scroll (0..511)
+    uchar  evy;           // BG0 brightness effect EVY (0..16)
+    uchar  flags;         // bit0: has3D, bit1: brightUp, bit2: brightDown,
+                          // bit3: masterBrightUp, bit4: masterBrightDown
+    uchar  masterFactor;  // Clamped MasterBrightness intensity (0..16)
+    uchar  pad0;
+    uchar  pad1;
+    uchar  pad2;
+};
+
+static inline half4 sample_direct_3d(texture2d<half, access::sample> tex3d,
+                                     float2 uv3d,
+                                     uint postFilter,
+                                     float2 srcTexSize,
+                                     float sharpness) {
+    constexpr sampler sNear(coord::normalized, address::clamp_to_edge, filter::nearest);
+    constexpr sampler sLin(coord::normalized, address::clamp_to_edge, filter::linear);
+    if (postFilter == 0u) {
+        return tex3d.sample(sNear, uv3d);
+    }
+    half4 c3d = tex3d.sample(sLin, uv3d);
+    // Avoid dark fringes at opaque-3D / transparent-sky silhouettes and preserve exact alpha on translucent 3D.
+    if (c3d.a > 0.002h && c3d.a < 0.996h) {
+        return tex3d.sample(sNear, uv3d);
+    }
+    if (postFilter == 3u && c3d.a >= 0.996h) {
+        const float2 inv = 1.0f / max(srcTexSize, float2(1.0f));
+        const half4 n = tex3d.sample(sLin, uv3d + float2(0.0f, -inv.y));
+        const half4 s = tex3d.sample(sLin, uv3d + float2(0.0f,  inv.y));
+        const half4 w = tex3d.sample(sLin, uv3d + float2(-inv.x, 0.0f));
+        const half4 e = tex3d.sample(sLin, uv3d + float2( inv.x, 0.0f));
+        if (min(min(n.a, s.a), min(w.a, e.a)) >= 0.996h) {
+            const half3 mn = min(c3d.rgb, min(min(n.rgb, s.rgb), min(w.rgb, e.rgb)));
+            const half3 mx = max(c3d.rgb, max(max(n.rgb, s.rgb), max(w.rgb, e.rgb)));
+            const half3 amp = sqrt(clamp(min(mn, half3(1.0h) - mx) / max(mx, half3(1e-4h)), half3(0.0h), half3(1.0h)));
+            const half peak = mix(-0.125h, -0.22h, half(clamp(sharpness, 0.0f, 1.0f)));
+            const half3 wgt = amp * peak;
+            c3d.rgb = clamp((c3d.rgb + (n.rgb + s.rgb + w.rgb + e.rgb) * wgt) / (half3(1.0h) + 4.0h * wgt),
+                            half3(0.0h), half3(1.0h));
+        }
+    }
+    return c3d;
+}
+
+fragment half4 nds_present_direct3d_fragment(
+    NdsPresentOut in [[stage_in]],
+    texture2d<half, access::sample> tex3d    [[texture(0)]],
+    texture2d<half, access::sample> underTex [[texture(1)]],
+    texture2d<half, access::sample> overTex  [[texture(2)]],
+    constant NdsPresentUniforms& u           [[buffer(0)]],
+    constant NdsDirectLine3D* lines          [[buffer(1)]]) {
+    constexpr sampler sNear(coord::normalized, address::clamp_to_edge, filter::nearest);
+
+    const uint dsY = min(uint(in.uv.y * 192.0f), 191u);
+    const NdsDirectLine3D ln = lines[dsY];
+
+    const half4 over = overTex.sample(sNear, in.uv);
+    const uint overA = uint(over.a * 255.0h + 0.5h);
+
+    half3 rgb;
+    if (overA >= 250u) {
+        // Opaque 2D layer strictly over 3D: skip 10x 3D texture fetch completely.
+        rgb = over.rgb;
+    } else {
+        const half4 under = underTex.sample(sNear, in.uv);
+        rgb = under.rgb;
+
+        if ((ln.flags & 1u) != 0u) {
+            const uint uFlags = uint(under.a * 255.0h + 0.5h);
+            const bool dstBlend3D = (uFlags & 1u) != 0u;
+            const bool winPassBG0 = (uFlags & 2u) != 0u;
+            const bool winEffBG0  = (uFlags & 4u) != 0u;
+
+            const float hofsShift = (ln.hofs < 256)
+                                        ? (float(ln.hofs) * (1.0f / 256.0f))
+                                        : (float(int(ln.hofs) - 512) * (1.0f / 256.0f));
+            const float u3d = in.uv.x + hofsShift;
+            if (winPassBG0 && u3d >= 0.0f && u3d < 1.0f) {
+                const half4 c3d = sample_direct_3d(
+                    tex3d, float2(u3d, in.uv.y), u.postFilter, u.srcTexSize, u.sharpness);
+                const uint a3 = uint(c3d.a * 255.0h + 0.5h);
+                if (a3 != 0u) {
+                    half3 r3 = c3d.rgb;
+                    if (dstBlend3D) {
+                        if (a3 < 255u) {
+                            const half wSrc = half(a3 + 1u) * (1.0h / 256.0h);
+                            const half wDst = half(255u - a3) * (1.0h / 256.0h);
+                            rgb = clamp(r3 * wSrc + rgb * wDst, half3(0.0h), half3(1.0h));
+                        } else {
+                            rgb = r3;
+                        }
+                    } else {
+                        if (winEffBG0 && ln.evy != 0u) {
+                            const half evy = half(min(uint(ln.evy), 16u)) * (1.0h / 16.0h);
+                            if ((ln.flags & 2u) != 0u) {
+                                r3 = r3 + (half3(1.0h) - r3) * evy;
+                            } else if ((ln.flags & 4u) != 0u) {
+                                r3 = r3 - r3 * evy;
+                            }
+                        }
+                        rgb = r3;
+                    }
+                }
+            }
+        }
+
+        if (overA >= 1u && overA <= 16u) {
+            const half evb = half(overA) * (1.0h / 16.0h);
+            rgb = clamp(over.rgb + rgb * evb, half3(0.0h), half3(1.0h));
+        }
+    }
+
+    // Per-scanline DS MasterBrightness (exact fade-to-white / fade-to-black)
+    if (ln.masterFactor != 0u) {
+        const half mf = half(min(uint(ln.masterFactor), 16u)) * (1.0h / 16.0h);
+        if ((ln.flags & 8u) != 0u) {
+            rgb = rgb + (half3(1.0h) - rgb) * mf;
+        } else if ((ln.flags & 16u) != 0u) {
+            rgb = rgb - rgb * mf;
+        }
+    }
+
+    if (u.postFilter == 2u) {
+        const float2 dsPx = in.uv * float2(256.0f, 192.0f);
+        const float2 f = fract(dsPx);
+        const float gridX = smoothstep(0.0f, 0.08f, f.x) * smoothstep(1.0f, 0.92f, f.x);
+        const float gridY = smoothstep(0.0f, 0.08f, f.y) * smoothstep(1.0f, 0.92f, f.y);
+        const float strength = clamp(u.sharpness, 0.0f, 1.0f) * 0.28f;
+        const float mask = mix(1.0f, 0.65f + 0.35f * (gridX * gridY), strength);
+        rgb *= half(mask);
+    }
+
+    rgb = apply_color_grade(rgb, u);
+    return half4(rgb, 1.0h);
+}
+
+// ============================================================================
 // MetalFX Frame Interpolation — Optical Flow + Copy / Scene-Cut Fallback
 // (Proven Apple Silicon 1/4-res hierarchical block matcher feeding
 //  MTL4FXFrameInterpolator / MTLFXFrameInterpolator on iOS 26+)

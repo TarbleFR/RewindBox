@@ -61,6 +61,7 @@ namespace DesmumeMetal {
 
 static constexpr uint32_t kFrameSlots = 4;
 static constexpr uint32_t kFiSnapSlots = 4;
+static constexpr uint32_t k3DSlots = 2;
 static constexpr size_t kUniformRingSlotBytes = 256u * 1024u; // 256 KiB per frame slot (1 MiB total)
 
 struct UniformSlice {
@@ -84,6 +85,10 @@ struct FramePacket {
 
     // Metal 3 path
     id<MTLCommandBuffer> m3CmdBuf = nil;
+
+    // Optional GPU-to-GPU sync with MetalRender3D (GPU-Direct 2D+3D composition)
+    uint64_t wait3dReadyVal = 0;
+    int32_t signal3dSlot = -1;
 };
 
 struct PresentSubPacket {
@@ -96,6 +101,7 @@ struct PresentSubPacket {
 
 struct Frame3DPacket {
     uint64_t seq = 0;
+    uint32_t slot = 0;
     bool useMetal4 = false;
     id m4CmdBuf = nil;      // id<MTL4CommandBuffer>
     id m4ArgTableV = nil;   // id<MTL4ArgumentTable>
@@ -195,6 +201,21 @@ public:
         asyncPresSlotCursor_ = 0;
         asyncPresentHasInFlight_.store(false, std::memory_order_relaxed);
 
+        gpu3dReadyEvent_ = [device_ newSharedEvent];
+        if (gpu3dReadyEvent_) {
+            gpu3dReadyEvent_.label = @"DesmumeMetal.3DReady";
+        }
+        gpu3dReadySeq_.store(0, std::memory_order_relaxed);
+        for (uint32_t i = 0; i < k3DSlots; ++i) {
+            gpu3dConsumedEvent_[i] = [device_ newSharedEvent];
+            if (gpu3dConsumedEvent_[i]) {
+                gpu3dConsumedEvent_[i].label = [NSString stringWithFormat:@"DesmumeMetal.3DConsumed.%u", i];
+            }
+            gpu3dConsumedSeq_[i].store(0, std::memory_order_relaxed);
+            slot3DSeq_[i] = 0;
+            uniform3DCursor_[i] = 0;
+        }
+
         // Uniform ring buffer (shared memory)
         uniformRing_ = [device_ newBufferWithLength:kUniformRingSlotBytes * kFrameSlots
                                             options:MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined];
@@ -203,12 +224,14 @@ public:
         uniformBasePtr_ = static_cast<uint8_t*>(uniformRing_.contents);
         uniformBaseGpu_ = uniformRing_.gpuAddress;
 
-        uniform3D_ = [device_ newBufferWithLength:16u * 1024u
-                                          options:MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined];
-        if (!uniform3D_) return false;
-        uniform3D_.label = @"DesmumeMetal.3D.Uniform";
-        uniform3DPtr_ = static_cast<uint8_t*>(uniform3D_.contents);
-        uniform3DGpu_ = uniform3D_.gpuAddress;
+        for (uint32_t i = 0; i < k3DSlots; ++i) {
+            uniform3D_[i] = [device_ newBufferWithLength:16u * 1024u
+                                                 options:MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined];
+            if (!uniform3D_[i]) return false;
+            uniform3D_[i].label = [NSString stringWithFormat:@"DesmumeMetal.3D.Uniform.%u", i];
+            uniform3DPtr_[i] = static_cast<uint8_t*>(uniform3D_[i].contents);
+            uniform3DGpu_[i] = uniform3D_[i].gpuAddress;
+        }
 
         useMetal4_ = false;
 #if DM_HAS_METAL4_SDK
@@ -242,17 +265,24 @@ public:
 
                 bool slotsOk = (q4 != nil && q3d4 != nil && comp4 != nil && resSet != nil);
                 if (slotsOk) {
-                    // Dedicated offscreen 3D command allocator / CB / argument tables (independent of Present waitForDrawable:)
-                    MTL4CommandAllocatorDescriptor* d3d = [MTL4CommandAllocatorDescriptor new];
-                    d3d.label = @"DesmumeMetal.3D.Alloc";
-                    m4Alloc3D_ = [device_ newCommandAllocatorWithDescriptor:d3d error:&err];
-                    m4CmdBuf3D_ = [device_ newCommandBuffer];
-                    if (m4CmdBuf3D_) static_cast<id<MTL4CommandBuffer>>(m4CmdBuf3D_).label = @"DesmumeMetal.3D.CB4";
-                    m4ArgV3D_ = makeTable(@"DesmumeMetal.3D.ArgV");
-                    m4ArgF3D_ = makeTable(@"DesmumeMetal.3D.ArgF");
-                    m4ArgC3D_ = makeTable(@"DesmumeMetal.3D.ArgC");
-                    if (!m4Alloc3D_ || !m4CmdBuf3D_ || !m4ArgV3D_ || !m4ArgF3D_ || !m4ArgC3D_) {
-                        slotsOk = false;
+                    // Double-buffered dedicated offscreen 3D command allocators / CBs / argument tables
+                    // (independent of Present waitForDrawable:, zero CPU stall between 2 in-flight 3D slots)
+                    for (uint32_t i = 0; i < k3DSlots; ++i) {
+                        MTL4CommandAllocatorDescriptor* d3d = [MTL4CommandAllocatorDescriptor new];
+                        d3d.label = [NSString stringWithFormat:@"DesmumeMetal.3D.Alloc.%u", i];
+                        m4Alloc3D_[i] = [device_ newCommandAllocatorWithDescriptor:d3d error:&err];
+                        m4CmdBuf3D_[i] = [device_ newCommandBuffer];
+                        if (m4CmdBuf3D_[i]) {
+                            static_cast<id<MTL4CommandBuffer>>(m4CmdBuf3D_[i]).label =
+                                [NSString stringWithFormat:@"DesmumeMetal.3D.CB4.%u", i];
+                        }
+                        m4ArgV3D_[i] = makeTable(@"DesmumeMetal.3D.ArgV");
+                        m4ArgF3D_[i] = makeTable(@"DesmumeMetal.3D.ArgF");
+                        m4ArgC3D_[i] = makeTable(@"DesmumeMetal.3D.ArgC");
+                        if (!m4Alloc3D_[i] || !m4CmdBuf3D_[i] || !m4ArgV3D_[i] || !m4ArgF3D_[i] || !m4ArgC3D_[i]) {
+                            slotsOk = false;
+                            break;
+                        }
                     }
                 }
                 if (slotsOk) {
@@ -316,7 +346,9 @@ public:
                     compiler4_ = comp4;
                     residencySet_ = resSet;
                     [resSet addAllocation:uniformRing_];
-                    [resSet addAllocation:uniform3D_];
+                    for (uint32_t i = 0; i < k3DSlots; ++i) {
+                        if (uniform3D_[i]) [resSet addAllocation:uniform3D_[i]];
+                    }
                     [resSet commit];
                     [q4 addResidencySet:resSet];
                     [q3d4 addResidencySet:resSet];
@@ -388,11 +420,13 @@ public:
                         }
                     }
                 } else {
-                    m4Alloc3D_ = nil;
-                    m4CmdBuf3D_ = nil;
-                    m4ArgV3D_ = nil;
-                    m4ArgF3D_ = nil;
-                    m4ArgC3D_ = nil;
+                    for (uint32_t i = 0; i < k3DSlots; ++i) {
+                        m4Alloc3D_[i] = nil;
+                        m4CmdBuf3D_[i] = nil;
+                        m4ArgV3D_[i] = nil;
+                        m4ArgF3D_[i] = nil;
+                        m4ArgC3D_[i] = nil;
+                    }
                     for (uint32_t i = 0; i < kFrameSlots; ++i) {
                         m4Alloc_[i] = nil;
                         m4CmdBuf_[i] = nil;
@@ -451,11 +485,15 @@ public:
         }
 #endif
         retired_.clear();
-        m4Alloc3D_ = nil;
-        m4CmdBuf3D_ = nil;
-        m4ArgV3D_ = nil;
-        m4ArgF3D_ = nil;
-        m4ArgC3D_ = nil;
+        for (uint32_t i = 0; i < k3DSlots; ++i) {
+            m4Alloc3D_[i] = nil;
+            m4CmdBuf3D_[i] = nil;
+            m4ArgV3D_[i] = nil;
+            m4ArgF3D_[i] = nil;
+            m4ArgC3D_[i] = nil;
+            gpu3dConsumedEvent_[i] = nil;
+        }
+        gpu3dReadyEvent_ = nil;
         asyncPresIdleAlloc_ = nil;
         asyncPresIdleCb_ = nil;
         asyncPresIdleSem_ = nil;
@@ -496,9 +534,13 @@ public:
         uniformRing_ = nil;
         uniformBasePtr_ = nullptr;
         uniformBaseGpu_ = 0;
-        uniform3D_ = nil;
-        uniform3DPtr_ = nullptr;
-        uniform3DGpu_ = 0;
+        for (uint32_t i = 0; i < k3DSlots; ++i) {
+            uniform3D_[i] = nil;
+            uniform3DPtr_[i] = nullptr;
+            uniform3DGpu_[i] = 0;
+            uniform3DCursor_[i] = 0;
+            slot3DSeq_[i] = 0;
+        }
         timelineEvent_ = nil;
         device_ = nil;
         useMetal4_ = false;
@@ -770,27 +812,34 @@ public:
         DrainRetired();
     }
 
-    // Dedicated independent offscreen 3D frame lifecycle: executes immediately on queue3D4_
-    // in parallel with Present's waitForDrawable: on queue4_, eliminating 8..20 ms FIFO stalls.
-    Frame3DPacket Begin3DFrame(NSString* label = @"DesmumeMetal.3D") {
+    void Wait3DSlot(uint32_t slot, uint32_t timeoutMs = 250u) {
+        slot %= k3DSlots;
+        const uint64_t targetSeq = slot3DSeq_[slot];
+        if (targetSeq == 0 || Is3DComplete(targetSeq)) return;
+        const uint64_t w0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        Wait3D(targetSeq, timeoutMs);
+        if (presentState_) {
+            presentState_->begin3dWaitNs.fetch_add(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - w0,
+                                                   std::memory_order_relaxed);
+        }
+    }
+
+    // Dedicated independent offscreen 3D frame lifecycle: double-buffered by slot (0/1) so
+    // queue3D4_ overlaps seamlessly with Present on queue4_ with zero CPU stall.
+    Frame3DPacket Begin3DFrame(uint32_t slot = 0, NSString* label = @"DesmumeMetal.3D") {
         Frame3DPacket pkt{};
         if (shutDown_.load(std::memory_order_acquire)) return pkt;
-        if (nextSeq3D_ > 0) {
-            const uint64_t w0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-            Wait3D(nextSeq3D_, 250u);
-            if (presentState_) {
-                presentState_->begin3dWaitNs.fetch_add(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - w0,
-                                                       std::memory_order_relaxed);
-            }
-        }
+        slot %= k3DSlots;
+        Wait3DSlot(slot, 250u);
+        pkt.slot = slot;
         pkt.seq = ++nextSeq3D_;
-        uniform3DCursor_ = 0;
+        uniform3DCursor_[slot] = 0;
 
 #if DM_HAS_METAL4_SDK
-        if (IsMetal4Active() && queue3D4_ && m4Alloc3D_ && m4CmdBuf3D_) {
+        if (IsMetal4Active() && queue3D4_ && m4Alloc3D_[slot] && m4CmdBuf3D_[slot]) {
             if (@available(iOS 26.0, *)) {
-                id<MTL4CommandAllocator> alloc = m4Alloc3D_;
-                id<MTL4CommandBuffer> cb = m4CmdBuf3D_;
+                id<MTL4CommandAllocator> alloc = m4Alloc3D_[slot];
+                id<MTL4CommandBuffer> cb = m4CmdBuf3D_[slot];
                 [alloc reset];
                 [cb beginCommandBufferWithAllocator:alloc];
                 if (label) cb.label = label;
@@ -799,9 +848,9 @@ public:
                 }
                 pkt.useMetal4 = true;
                 pkt.m4CmdBuf = cb;
-                pkt.m4ArgTableV = m4ArgV3D_;
-                pkt.m4ArgTableF = m4ArgF3D_;
-                pkt.m4ArgTableC = m4ArgC3D_;
+                pkt.m4ArgTableV = m4ArgV3D_[slot];
+                pkt.m4ArgTableF = m4ArgF3D_[slot];
+                pkt.m4ArgTableC = m4ArgC3D_[slot];
                 return pkt;
             }
         }
@@ -809,27 +858,38 @@ public:
         pkt.useMetal4 = false;
         pkt.m3CmdBuf = [queue3D3_ commandBuffer];
         if (pkt.m3CmdBuf && label) pkt.m3CmdBuf.label = label;
+        if (pkt.m3CmdBuf && gpu3dConsumedEvent_[slot]) {
+            const uint64_t needConsumed = gpu3dConsumedSeq_[slot].load(std::memory_order_acquire);
+            if (needConsumed > 0 && gpu3dConsumedEvent_[slot].signaledValue < needConsumed) {
+                [pkt.m3CmdBuf encodeWaitForEvent:gpu3dConsumedEvent_[slot] value:needConsumed];
+            }
+        }
         return pkt;
     }
 
-    UniformSlice Alloc3DUniform(size_t bytes, size_t align = 256) {
+    UniformSlice Alloc3DUniform(uint32_t slot, size_t bytes, size_t align = 256) {
         UniformSlice out{};
-        if (!uniform3D_ || bytes == 0) return out;
+        slot %= k3DSlots;
+        if (!uniform3D_[slot] || bytes == 0) return out;
         const size_t mask = align - 1u;
-        const size_t cur = (uniform3DCursor_ + mask) & ~mask;
-        if (cur + bytes > uniform3D_.length) return out;
-        uniform3DCursor_ = cur + bytes;
-        out.buffer = uniform3D_;
+        const size_t cur = (uniform3DCursor_[slot] + mask) & ~mask;
+        if (cur + bytes > uniform3D_[slot].length) return out;
+        uniform3DCursor_[slot] = cur + bytes;
+        out.buffer = uniform3D_[slot];
         out.offset = cur;
-        out.gpuAddress = uniform3DGpu_ + cur;
-        out.cpuPtr = uniform3DPtr_ + cur;
+        out.gpuAddress = uniform3DGpu_[slot] + cur;
+        out.cpuPtr = uniform3DPtr_[slot] + cur;
         return out;
     }
 
-    void Commit3DFrame(Frame3DPacket& pkt) {
+    void Commit3DFrame(Frame3DPacket& pkt, uint64_t* outReadyVal = nullptr) {
         std::shared_ptr<State3D> st = state3D_;
         dispatch_group_t fbGroup = feedbackGroup_;
         const uint64_t seq = pkt.seq;
+        const uint32_t slot = pkt.slot % k3DSlots;
+        slot3DSeq_[slot] = seq;
+        const uint64_t readyVal = gpu3dReadySeq_.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+        if (outReadyVal) *outReadyVal = readyVal;
 #if DM_HAS_METAL4_SDK
         if (pkt.useMetal4 && pkt.m4CmdBuf && queue3D4_) {
             if (@available(iOS 26.0, *)) {
@@ -866,8 +926,17 @@ public:
                 {
                     std::lock_guard<std::mutex> clk(commitMutex_);
                     CommitResidencyIfNeeded();
+                    if (gpu3dConsumedEvent_[slot]) {
+                        const uint64_t needConsumed = gpu3dConsumedSeq_[slot].load(std::memory_order_acquire);
+                        if (needConsumed > 0 && gpu3dConsumedEvent_[slot].signaledValue < needConsumed) {
+                            [q3d waitForEvent:gpu3dConsumedEvent_[slot] value:needConsumed];
+                        }
+                    }
                     id<MTL4CommandBuffer> cbs[1] = { cb };
                     [q3d commit:cbs count:1 options:opts];
+                    if (gpu3dReadyEvent_) {
+                        [q3d signalEvent:gpu3dReadyEvent_ value:readyVal];
+                    }
                 }
                 return;
             }
@@ -896,6 +965,9 @@ public:
                 }
                 if (fbGroup) dispatch_group_leave(fbGroup);
             }];
+            if (gpu3dReadyEvent_) {
+                [cb encodeSignalEvent:gpu3dReadyEvent_ value:readyVal];
+            }
             [cb commit];
         } else if (st) {
             {
@@ -906,6 +978,19 @@ public:
                 }
             }
             st->cv.notify_all();
+        }
+    }
+
+    // Registers a GPU-to-GPU dependency so Present waits for queue3D4_ to finish slot3D
+    // before sampling it, and signals gpu3dConsumedEvent_[slot3D] once Present finishes reading it.
+    void EncodeWaitFor3D(FramePacket& pkt, uint64_t readyVal, int32_t slot3D) {
+        if (readyVal == 0 || slot3D < 0 || uint32_t(slot3D) >= k3DSlots) return;
+        pkt.wait3dReadyVal = readyVal;
+        pkt.signal3dSlot = slot3D;
+        if (!pkt.useMetal4 && pkt.m3CmdBuf && gpu3dReadyEvent_) {
+            if (gpu3dReadyEvent_.signaledValue < readyVal) {
+                [pkt.m3CmdBuf encodeWaitForEvent:gpu3dReadyEvent_ value:readyVal];
+            }
         }
     }
 
@@ -1020,9 +1105,16 @@ public:
                 }];
 
                 const uint64_t readyVal = fiReadySeq_.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+                const uint64_t wait3dVal = pkt.wait3dReadyVal;
+                const int32_t sig3dSlot = pkt.signal3dSlot;
+                pkt.wait3dReadyVal = 0;
+                pkt.signal3dSlot = -1;
                 {
                     std::lock_guard<std::mutex> clk(commitMutex_);
                     CommitResidencyIfNeeded();
+                    if (wait3dVal > 0 && gpu3dReadyEvent_ && gpu3dReadyEvent_.signaledValue < wait3dVal) {
+                        [q4 waitForEvent:gpu3dReadyEvent_ value:wait3dVal];
+                    }
                     if (fiConsumedEvent_[snapIdx]) {
                         const uint64_t latestQueued = fiConsumedSeq_[snapIdx].load(std::memory_order_acquire);
                         const uint64_t needVal = std::max(waitConsumedVal, latestQueued);
@@ -1033,6 +1125,10 @@ public:
                     }
                     id<MTL4CommandBuffer> cbs[1] = { cb };
                     [q4 commit:cbs count:1 options:opts];
+                    if (sig3dSlot >= 0 && uint32_t(sig3dSlot) < k3DSlots && gpu3dConsumedEvent_[sig3dSlot]) {
+                        const uint64_t cv = gpu3dConsumedSeq_[sig3dSlot].fetch_add(1u, std::memory_order_acq_rel) + 1u;
+                        [q4 signalEvent:gpu3dConsumedEvent_[sig3dSlot] value:cv];
+                    }
                     [q4 signalEvent:fiReadyEvent_ value:readyVal];
                     if (timelineEvent_) {
                         [q4 signalEvent:timelineEvent_ value:pkt.timelineValue];
@@ -1217,11 +1313,22 @@ public:
                     if (fbGroup) dispatch_group_leave(fbGroup);
                 }];
 
+                const uint64_t wait3dVal = pkt.wait3dReadyVal;
+                const int32_t sig3dSlot = pkt.signal3dSlot;
+                pkt.wait3dReadyVal = 0;
+                pkt.signal3dSlot = -1;
                 {
                     std::lock_guard<std::mutex> clk(commitMutex_);
                     CommitResidencyIfNeeded();
+                    if (wait3dVal > 0 && gpu3dReadyEvent_ && gpu3dReadyEvent_.signaledValue < wait3dVal) {
+                        [q4 waitForEvent:gpu3dReadyEvent_ value:wait3dVal];
+                    }
                     id<MTL4CommandBuffer> cbs[1] = { cb };
                     [q4 commit:cbs count:1 options:opts];
+                    if (sig3dSlot >= 0 && uint32_t(sig3dSlot) < k3DSlots && gpu3dConsumedEvent_[sig3dSlot]) {
+                        const uint64_t cv = gpu3dConsumedSeq_[sig3dSlot].fetch_add(1u, std::memory_order_acq_rel) + 1u;
+                        [q4 signalEvent:gpu3dConsumedEvent_[sig3dSlot] value:cv];
+                    }
                 }
                 return;
             }
@@ -1230,6 +1337,9 @@ public:
         if (pkt.m3CmdBuf) {
             id<MTLCommandBuffer> cb = pkt.m3CmdBuf;
             pkt.m3CmdBuf = nil;
+            const int32_t sig3dSlot = pkt.signal3dSlot;
+            pkt.wait3dReadyVal = 0;
+            pkt.signal3dSlot = -1;
             if (fbGroup) dispatch_group_enter(fbGroup);
             [cb addCompletedHandler:^(id<MTLCommandBuffer> doneCb) {
                 if (ps) {
@@ -1245,6 +1355,10 @@ public:
                 }
                 if (fbGroup) dispatch_group_leave(fbGroup);
             }];
+            if (sig3dSlot >= 0 && uint32_t(sig3dSlot) < k3DSlots && gpu3dConsumedEvent_[sig3dSlot]) {
+                const uint64_t cv = gpu3dConsumedSeq_[sig3dSlot].fetch_add(1u, std::memory_order_acq_rel) + 1u;
+                [cb encodeSignalEvent:gpu3dConsumedEvent_[sig3dSlot] value:cv];
+            }
             [cb commit];
         }
     }
@@ -1450,9 +1564,16 @@ public:
                     if (fbGroup) dispatch_group_leave(fbGroup);
                 }];
 
+                const uint64_t wait3dVal = pkt.wait3dReadyVal;
+                const int32_t sig3dSlot = pkt.signal3dSlot;
+                pkt.wait3dReadyVal = 0;
+                pkt.signal3dSlot = -1;
                 {
                     std::lock_guard<std::mutex> clk(commitMutex_);
                     CommitResidencyIfNeeded();
+                    if (wait3dVal > 0 && gpu3dReadyEvent_ && gpu3dReadyEvent_.signaledValue < wait3dVal) {
+                        [q4 waitForEvent:gpu3dReadyEvent_ value:wait3dVal];
+                    }
                     if (drawable) {
                         [q4 waitForDrawable:drawable];
                     }
@@ -1461,6 +1582,10 @@ public:
                     }
                     id<MTL4CommandBuffer> cbs[1] = { cb };
                     [q4 commit:cbs count:1 options:opts];
+                    if (sig3dSlot >= 0 && uint32_t(sig3dSlot) < k3DSlots && gpu3dConsumedEvent_[sig3dSlot]) {
+                        const uint64_t cv = gpu3dConsumedSeq_[sig3dSlot].fetch_add(1u, std::memory_order_acq_rel) + 1u;
+                        [q4 signalEvent:gpu3dConsumedEvent_[sig3dSlot] value:cv];
+                    }
                     if (drawable) {
                         [q4 signalDrawable:drawable];
                     }
@@ -1520,6 +1645,13 @@ public:
                     [cb presentDrawable:secondDrawable];
                 }
             }
+            if (pkt.signal3dSlot >= 0 && uint32_t(pkt.signal3dSlot) < k3DSlots &&
+                gpu3dConsumedEvent_[pkt.signal3dSlot]) {
+                const uint64_t cv = gpu3dConsumedSeq_[pkt.signal3dSlot].fetch_add(1u, std::memory_order_acq_rel) + 1u;
+                [cb encodeSignalEvent:gpu3dConsumedEvent_[pkt.signal3dSlot] value:cv];
+            }
+            pkt.wait3dReadyVal = 0;
+            pkt.signal3dSlot = -1;
             if (timelineEvent_) {
                 [cb encodeSignalEvent:timelineEvent_ value:pkt.timelineValue];
             }
@@ -1604,15 +1736,21 @@ private:
     std::atomic<uint64_t> fiConsumedSeq_[kFiSnapSlots]{};
     std::mutex commitMutex_;
 
-    id m4Alloc3D_ = nil;
-    id m4CmdBuf3D_ = nil;
-    id m4ArgV3D_ = nil;
-    id m4ArgF3D_ = nil;
-    id m4ArgC3D_ = nil;
-    id<MTLBuffer> uniform3D_ = nil;
-    uint8_t* uniform3DPtr_ = nullptr;
-    uint64_t uniform3DGpu_ = 0;
-    size_t uniform3DCursor_ = 0;
+    id<MTLSharedEvent> gpu3dReadyEvent_ = nil;
+    std::atomic<uint64_t> gpu3dReadySeq_{0};
+    id<MTLSharedEvent> gpu3dConsumedEvent_[k3DSlots] = {nil, nil};
+    std::atomic<uint64_t> gpu3dConsumedSeq_[k3DSlots]{};
+
+    id m4Alloc3D_[k3DSlots] = {nil, nil};
+    id m4CmdBuf3D_[k3DSlots] = {nil, nil};
+    id m4ArgV3D_[k3DSlots] = {nil, nil};
+    id m4ArgF3D_[k3DSlots] = {nil, nil};
+    id m4ArgC3D_[k3DSlots] = {nil, nil};
+    id<MTLBuffer> uniform3D_[k3DSlots] = {nil, nil};
+    uint8_t* uniform3DPtr_[k3DSlots] = {nullptr, nullptr};
+    uint64_t uniform3DGpu_[k3DSlots] = {0, 0};
+    size_t uniform3DCursor_[k3DSlots] = {0, 0};
+    uint64_t slot3DSeq_[k3DSlots] = {0, 0};
     uint64_t nextSeq3D_ = 0;
     std::shared_ptr<State3D> state3D_;
 
