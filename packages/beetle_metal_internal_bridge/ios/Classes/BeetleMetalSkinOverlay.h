@@ -43,6 +43,32 @@ NS_ASSUME_NONNULL_BEGIN
 /// Display name of the currently active skin (or nil when default).
 @property(nonatomic, readonly, copy, nullable) NSString *activeSkinName;
 
+/// Current configured opacity (0.15..1.0) applied to the active skin overlay.
+@property(nonatomic, readonly) CGFloat configuredOpacity;
+
+/// Enumerates all valid PlayStation 1 custom skins installed in `skinsDir`
+/// (shared with RewindBox's unified Skin Manager & Catalog).
+/// Each entry has keys: `id`, `name`, `author`, `portrait` (NSNumber BOOL), `landscape` (NSNumber BOOL).
++ (NSArray<NSDictionary<NSString *, id> *> *)installedPlayStationSkinsInDirectory:(nullable NSString *)skinsDir;
+
+/// Returns the stored skin identifier ("default" when none) for `orientation` ("portrait"/"landscape").
+- (NSString *)selectedSkinIdForOrientation:(NSString *)orientation gameScope:(BOOL)gameScope;
+
+/// YES when the current game has its own skin/opacity override in `psx.json`.
+- (BOOL)hasGameSpecificSkinSelection;
+
+/// Persists `skinId` (nil or @"default" restores default controls) into `Config/Frontend/psx.json`
+/// and hot-reloads the skin overlay immediately.
+- (BOOL)setSkinId:(nullable NSString *)skinId
+    forOrientation:(NSString *)orientation
+         gameScope:(BOOL)gameScope;
+
+/// Persists `controls.opacity` (0.15..1.0) into `Config/Frontend/psx.json` and updates alpha immediately.
+- (BOOL)setOpacity:(CGFloat)opacity gameScope:(BOOL)gameScope;
+
+/// Re-reads `Config/Frontend/psx.json` and refreshes portrait/landscape representations live.
+- (void)reloadSelection;
+
 /// Game viewport rectangle in overlay coordinates (CGRectNull if no skin active).
 @property(nonatomic, readonly) CGRect screenFrame;
 
