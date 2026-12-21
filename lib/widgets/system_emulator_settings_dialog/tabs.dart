@@ -661,6 +661,39 @@ extension _Tabs on _SystemEmulatorSettingsDialogState {
           // for the GameCube, Wii, PS2 and PS3 embedded engines.
           if (EmbeddedTouchControlsPanel.supports(console))
             EmbeddedTouchControlsPanel(console: console),
+          if (console == 'gc' || console == 'wii') ...[
+            ListTile(
+              key: ValueKey('dolphin-settings-skins-$console'),
+              leading: const Icon(Icons.palette_outlined),
+              title: Text(LibretroLocale.text(context, 'skins')),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => LibretroSkinManagerScreen(console: console),
+                  ),
+                );
+              },
+            ),
+            if (TextureCatalogService.supports(console))
+              ListTile(
+                key: ValueKey('dolphin-settings-textures-$console'),
+                leading: const Icon(Icons.high_quality_outlined),
+                title: Text(
+                  TextureCatalogLocale.text(
+                    Localizations.localeOf(context),
+                    'menuTitle',
+                  ),
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () {
+                  TextureCatalogService.openConsole(
+                    _system.folderName,
+                    consoleKey: console,
+                  );
+                },
+              ),
+          ],
           if (console == 'switch2') const Switch2EngineSettingsPanel(),
         ],
       );

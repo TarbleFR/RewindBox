@@ -8,7 +8,6 @@ import '../../l10n/console_manager_locale.dart';
 import '../../l10n/libretro_locale.dart';
 import '../../l10n/texture_catalog_locale.dart';
 import '../../services/texture_catalog_service.dart';
-import '../../l10n/texture_catalog_locale.dart';
 import '../../models/system_model.dart';
 import '../../providers/sqlite_config_provider.dart';
 import '../../repositories/system_repository.dart';
@@ -20,7 +19,6 @@ import '../../services/libretro_internal_service.dart';
 import '../../services/libretro_main_menu.dart';
 import '../../services/logger_service.dart';
 import '../../services/melonx_internal_service.dart';
-import '../../services/texture_catalog_service.dart';
 import '../../services/xenia_internal_service.dart';
 import '../../l10n/xenia_locale.dart';
 import '../../l10n/s2arm_engine_locale.dart';
@@ -699,18 +697,6 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
     }
   }
 
-  Future<void> _openTextures(String console) async {
-    final opened = await TextureCatalogService.openConsole(console);
-    if (!opened && mounted) {
-      _notice(
-        TextureCatalogLocale.text(
-          Localizations.localeOf(context),
-          'openFailed',
-        ),
-      );
-    }
-  }
-
   Future<void> _open3dsSystem() => LibretroEngineSettingsPanel.pushPage(
     context,
     LibretroEnginePage.systemData3ds,
@@ -1139,21 +1125,6 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
             onPressed: busy ? null : () => _openTextures(entry),
             icon: const Icon(Icons.hd_outlined),
             label: Text(TextureCatalogLocale.text(_locale, 'menuTitle')),
-          ),
-        ),
-      if (entry.engine == ConsoleEngine.dolphin &&
-          TextureCatalogService.supports(entry.id))
-        LibretroFocusRing(
-          child: OutlinedButton.icon(
-            key: ValueKey('dolphin-console-textures-${entry.id}'),
-            onPressed: () => _openTextures(entry.id),
-            icon: const Icon(Icons.high_quality_outlined),
-            label: Text(
-              TextureCatalogLocale.text(
-                Localizations.localeOf(context),
-                'menuTitle',
-              ),
-            ),
           ),
         ),
       if (entry.engine == ConsoleEngine.armsx2)
