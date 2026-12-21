@@ -2106,6 +2106,7 @@ void Surface::RotateSlot() {
     const u32 ram_x10 = instance.Metrics().last_ram_mb_x10.load(std::memory_order_relaxed);
     const bool ram_pressure = (avail_mb > 0u) ? (avail_mb < 700u) : (ram_x10 >= 22000u);
     constexpr std::size_t MaxRingSlots = 4;
+    const std::size_t MaxPinnedRingSlots = ram_pressure ? 4u : 6u;
     const std::size_t SteadyRingSlots = ram_pressure ? 2u : 3u;
     constexpr u64 IdleRetireFrames = 600;
     last_used_frame = runtime.CurrentFrame();
@@ -2211,7 +2212,7 @@ void Surface::RotateSlot() {
     if (!fresh.Texture()) {
         return;
     }
-    if (ring_slots.size() < MaxRingSlots) {
+    if (ring_slots.size() < MaxPinnedRingSlots) {
         ring_slots.push_back(RingSlot{
             .handle = std::move(handles[current]),
             .pin = std::move(current_pin),
