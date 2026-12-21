@@ -1312,13 +1312,9 @@ void MetalPresenter::OnAsyncDisplayTick(double /*observedDisplayHz*/) {
     const bool fellBehind = (activeAsyncSnap_.seq != 0u) && (backlog >= 3u);
 
     if (snapFinished || fellBehind) {
-        if (fellBehind) {
-            diagAsyncFellBehind_.fetch_add(1u, std::memory_order_relaxed);
-        }
         if (newestReady.seq == 0u || newestReady.seq <= activeAsyncSnap_.seq) {
             // No newer GPU-completed snapshot yet: skip this VSync without consuming a drawable
             // (zero fake duplicate frames, zero nextDrawable stall, zero swapchain starvation).
-            diagAsyncSkipNotReady_.fetch_add(1u, std::memory_order_relaxed);
             return;
         }
         // On startup/reset or real >= 3-frame backlog jump to newestReady to bound latency;
@@ -1339,10 +1335,7 @@ void MetalPresenter::OnAsyncDisplayTick(double /*observedDisplayHz*/) {
     }
 
     @autoreleasepool {
-        const uint64_t ndT0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         id<CAMetalDrawable> drawable = [mainL nextDrawable];
-        diagAsyncNdSumNs_.fetch_add(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - ndT0, std::memory_order_relaxed);
-        diagAsyncNdCount_.fetch_add(1u, std::memory_order_relaxed);
         if (!drawable || !drawable.texture) return;
         if (uint32_t(drawable.texture.width) != activeAsyncSnap_.drawW ||
             uint32_t(drawable.texture.height) != activeAsyncSnap_.drawH ||
@@ -2351,10 +2344,6 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
         outMetrics.metal4Active = rt_->IsMetal4Active();
         outMetrics.metalfxSpatialActive = (spatialActiveTop || spatialActiveBot);
         outMetrics.fiActive = fiReady;
-        outMetrics.spatialRanTop = spatialRanTop;
-        outMetrics.spatialRanBot = spatialRanBot;
-        outMetrics.fiBoxW = fiBoxW;
-        outMetrics.fiBoxH = fiBoxH;
         outMetrics.outputWidth = surfW;
         outMetrics.outputHeight = surfH;
         outMetrics.presentedFps = lastPresentedFps_;

@@ -73,19 +73,7 @@ struct PresentMetrics {
     double uploadMs = 0.0;
     double nextDrawable1Ms = 0.0;
     double nextDrawable2Ms = 0.0;
-    bool spatialRanTop = false;
-    bool spatialRanBot = false;
-    uint32_t fiBoxW = 0;
-    uint32_t fiBoxH = 0;
     char fiStatus[64] = {0};
-};
-
-// Temporary targeted diagnostic snapshot for async pacer (to be removed after IPA measurement)
-struct PresenterDiagSnapshot {
-    uint64_t asyncNdSumNs = 0;
-    uint64_t asyncNdCount = 0;
-    uint64_t asyncSkipNotReady = 0;
-    uint64_t asyncFellBehind = 0;
 };
 
 class MetalPresenter {
@@ -116,15 +104,6 @@ public:
 
     // Captures last composed dual-screen image as RGBA8888 for screenshots & RewindTranslation OCR.
     int CaptureLastRGBA(uint8_t** outRgba, uint32_t* outW, uint32_t* outH);
-
-    PresenterDiagSnapshot GetDiagSnapshot() const {
-        PresenterDiagSnapshot out{};
-        out.asyncNdSumNs = diagAsyncNdSumNs_.load(std::memory_order_relaxed);
-        out.asyncNdCount = diagAsyncNdCount_.load(std::memory_order_relaxed);
-        out.asyncSkipNotReady = diagAsyncSkipNotReady_.load(std::memory_order_relaxed);
-        out.asyncFellBehind = diagAsyncFellBehind_.load(std::memory_order_relaxed);
-        return out;
-    }
 
 private:
     void ComputeLayout(uint32_t surfW, uint32_t surfH, bool isPortrait,
@@ -318,10 +297,6 @@ private:
     std::atomic<uint64_t> fgSnapConsumedVal_[kFiSnapCount]{};
     std::atomic<uint32_t> asyncPresentedDelta_{0};
     std::atomic<uint32_t> asyncInterpolatedDelta_{0};
-    std::atomic<uint64_t> diagAsyncNdSumNs_{0};
-    std::atomic<uint64_t> diagAsyncNdCount_{0};
-    std::atomic<uint64_t> diagAsyncSkipNotReady_{0};
-    std::atomic<uint64_t> diagAsyncFellBehind_{0};
 };
 
 } // namespace DesmumeMetal

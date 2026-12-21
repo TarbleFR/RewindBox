@@ -571,36 +571,6 @@ public:
         return state3D_ ? state3D_->lastGpuMs.load(std::memory_order_relaxed) : 0.0;
     }
 
-    // Temporary targeted diagnostic snapshot (to be removed after IPA measurement)
-    struct RuntimeDiagSnapshot {
-        uint64_t gpu3dSumNs = 0;
-        uint64_t gpu3dCount = 0;
-        uint64_t q4SumNs = 0;
-        uint64_t q4Count = 0;
-        uint64_t asyncPresSumNs = 0;
-        uint64_t asyncPresCount = 0;
-        uint64_t fiConsumedWaits = 0;
-        uint64_t tlWaitNs = 0;
-        uint64_t begin3dWaitNs = 0;
-    };
-    RuntimeDiagSnapshot GetDiagSnapshot() const {
-        RuntimeDiagSnapshot out{};
-        if (state3D_) {
-            out.gpu3dSumNs = state3D_->gpuSumNs.load(std::memory_order_relaxed);
-            out.gpu3dCount = state3D_->gpuCount.load(std::memory_order_relaxed);
-        }
-        if (presentState_) {
-            out.q4SumNs = presentState_->offGpuSumNs.load(std::memory_order_relaxed);
-            out.q4Count = presentState_->offGpuCount.load(std::memory_order_relaxed);
-            out.asyncPresSumNs = presentState_->asyncGpuSumNs.load(std::memory_order_relaxed);
-            out.asyncPresCount = presentState_->asyncGpuCount.load(std::memory_order_relaxed);
-            out.fiConsumedWaits = presentState_->fiConsumedWaits.load(std::memory_order_relaxed);
-            out.tlWaitNs = presentState_->tlWaitNs.load(std::memory_order_relaxed);
-            out.begin3dWaitNs = presentState_->begin3dWaitNs.load(std::memory_order_relaxed);
-        }
-        return out;
-    }
-
     void TrackResource(id<MTLAllocation> alloc) {
         if (!alloc || shutDown_.load(std::memory_order_acquire) || !IsMetal4Active()) return;
         if ([alloc conformsToProtocol:@protocol(MTLTexture)]) {
@@ -749,10 +719,6 @@ public:
             struct timespec ts{0, 200000};
             nanosleep(&ts, nullptr);
         }
-        if (presentState_) {
-            presentState_->tlWaitNs.fetch_add(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - startNs,
-                                              std::memory_order_relaxed);
-        }
     }
 
     void WaitAsyncPresentIdle() {
@@ -816,12 +782,7 @@ public:
         slot %= k3DSlots;
         const uint64_t targetSeq = slot3DSeq_[slot];
         if (targetSeq == 0 || Is3DComplete(targetSeq)) return;
-        const uint64_t w0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         Wait3D(targetSeq, timeoutMs);
-        if (presentState_) {
-            presentState_->begin3dWaitNs.fetch_add(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - w0,
-                                                   std::memory_order_relaxed);
-        }
     }
 
     // Dedicated independent offscreen 3D frame lifecycle: double-buffered by slot (0/1) so
@@ -908,8 +869,6 @@ public:
                         const CFTimeInterval dt = feedback.GPUEndTime - feedback.GPUStartTime;
                         if (dt > 0.0 && dt < 1.0) {
                             st->lastGpuMs.store(dt * 1000.0, std::memory_order_relaxed);
-                            st->gpuSumNs.fetch_add(uint64_t(dt * 1e9), std::memory_order_relaxed);
-                            st->gpuCount.fetch_add(1u, std::memory_order_relaxed);
                         }
                         {
                             std::lock_guard<std::mutex> lk(st->mtx);
@@ -951,8 +910,6 @@ public:
                     const CFTimeInterval dt = doneCb.GPUEndTime - doneCb.GPUStartTime;
                     if (dt > 0.0 && dt < 1.0) {
                         st->lastGpuMs.store(dt * 1000.0, std::memory_order_relaxed);
-                        st->gpuSumNs.fetch_add(uint64_t(dt * 1e9), std::memory_order_relaxed);
-                        st->gpuCount.fetch_add(1u, std::memory_order_relaxed);
                     }
                     {
                         std::lock_guard<std::mutex> lk(st->mtx);
@@ -1097,8 +1054,6 @@ public:
                             const uint64_t totalNs =
                                 ps->frameGpuNs[bucket].fetch_add(ns, std::memory_order_relaxed) + ns;
                             ps->lastGpuMs.store(double(totalNs) * 1e-6, std::memory_order_relaxed);
-                            ps->offGpuSumNs.fetch_add(ns, std::memory_order_relaxed);
-                            ps->offGpuCount.fetch_add(1u, std::memory_order_relaxed);
                         }
                     }
                     if (fbGroup) dispatch_group_leave(fbGroup);
@@ -1120,7 +1075,6 @@ public:
                         const uint64_t needVal = std::max(waitConsumedVal, latestQueued);
                         if (needVal > 0 && fiConsumedEvent_[snapIdx].signaledValue < needVal) {
                             [q4 waitForEvent:fiConsumedEvent_[snapIdx] value:needVal];
-                            if (ps) ps->fiConsumedWaits.fetch_add(1u, std::memory_order_relaxed);
                         }
                     }
                     id<MTL4CommandBuffer> cbs[1] = { cb };
@@ -1224,15 +1178,8 @@ public:
             if (fbGroup) dispatch_group_enter(fbGroup);
             MTL4CommitOptions* opts = [MTL4CommitOptions new];
             [opts addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
-                if (ps) {
-                    if (feedback.error != nil) {
-                        ps->faulted.store(true, std::memory_order_release);
-                    }
-                    const CFTimeInterval dt = feedback.GPUEndTime - feedback.GPUStartTime;
-                    if (dt > 0.0 && dt < 1.0) {
-                        ps->asyncGpuSumNs.fetch_add(uint64_t(dt * 1e9), std::memory_order_relaxed);
-                        ps->asyncGpuCount.fetch_add(1u, std::memory_order_relaxed);
-                    }
+                if (ps && feedback.error != nil) {
+                    ps->faulted.store(true, std::memory_order_release);
                 }
                 dispatch_semaphore_signal(sem);
                 if (fbGroup) dispatch_group_leave(fbGroup);
@@ -1306,8 +1253,6 @@ public:
                             const uint64_t totalNs =
                                 ps->frameGpuNs[bucket].fetch_add(ns, std::memory_order_relaxed) + ns;
                             ps->lastGpuMs.store(double(totalNs) * 1e-6, std::memory_order_relaxed);
-                            ps->offGpuSumNs.fetch_add(ns, std::memory_order_relaxed);
-                            ps->offGpuCount.fetch_add(1u, std::memory_order_relaxed);
                         }
                     }
                     if (fbGroup) dispatch_group_leave(fbGroup);
@@ -1349,8 +1294,6 @@ public:
                         const uint64_t totalNs =
                             ps->frameGpuNs[bucket].fetch_add(ns, std::memory_order_relaxed) + ns;
                         ps->lastGpuMs.store(double(totalNs) * 1e-6, std::memory_order_relaxed);
-                        ps->offGpuSumNs.fetch_add(ns, std::memory_order_relaxed);
-                        ps->offGpuCount.fetch_add(1u, std::memory_order_relaxed);
                     }
                 }
                 if (fbGroup) dispatch_group_leave(fbGroup);
@@ -1557,8 +1500,6 @@ public:
                         const CFTimeInterval dt = feedback.GPUEndTime - feedback.GPUStartTime;
                         if (dt > 0.0 && dt < 1.0) {
                             ps->lastGpuMs.store(dt * 1000.0, std::memory_order_relaxed);
-                            ps->offGpuSumNs.fetch_add(uint64_t(dt * 1e9), std::memory_order_relaxed);
-                            ps->offGpuCount.fetch_add(1u, std::memory_order_relaxed);
                         }
                     }
                     if (fbGroup) dispatch_group_leave(fbGroup);
@@ -1629,8 +1570,6 @@ public:
                     const CFTimeInterval dt = doneCb.GPUEndTime - doneCb.GPUStartTime;
                     if (dt > 0.0 && dt < 1.0) {
                         ps->lastGpuMs.store(dt * 1000.0, std::memory_order_relaxed);
-                        ps->offGpuSumNs.fetch_add(uint64_t(dt * 1e9), std::memory_order_relaxed);
-                        ps->offGpuCount.fetch_add(1u, std::memory_order_relaxed);
                     }
                 }
                 if (fbGroup) dispatch_group_leave(fbGroup);
@@ -1691,21 +1630,12 @@ private:
         std::atomic<uint64_t> doneSeqAtomic{0};
         std::atomic<double> lastGpuMs{0.0};
         std::atomic<bool> faulted{false};
-        std::atomic<uint64_t> gpuSumNs{0};
-        std::atomic<uint64_t> gpuCount{0};
     };
 
     struct PresentState {
         std::atomic<uint64_t> frameGpuNs[16]{};
         std::atomic<bool> faulted{false};
         std::atomic<double> lastGpuMs{0.0};
-        std::atomic<uint64_t> offGpuSumNs{0};
-        std::atomic<uint64_t> offGpuCount{0};
-        std::atomic<uint64_t> asyncGpuSumNs{0};
-        std::atomic<uint64_t> asyncGpuCount{0};
-        std::atomic<uint64_t> fiConsumedWaits{0};
-        std::atomic<uint64_t> tlWaitNs{0};
-        std::atomic<uint64_t> begin3dWaitNs{0};
     };
 
     id<MTLDevice> device_ = nil;

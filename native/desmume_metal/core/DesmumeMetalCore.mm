@@ -1191,26 +1191,8 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
     uint32_t frameIdx = 0;
     uint32_t perfLogFrames = 0;
     double sumEmuMs = 0.0, sumPresMs = 0.0, sumUpMs = 0.0, sumNd1Ms = 0.0, sumNd2Ms = 0.0;
-    double sumSpuMs = 0.0;
-    uint32_t sumSpatialTop = 0, sumSpatialBot = 0;
 #ifdef REWINDBOX_PERF
     RbPerf perfSnapStart = rb_perf_snapshot();
-    uint64_t diagThreadCpuStart = rb_perf_thread_cpu();
-    auto diag3DStart = DesmumeMetal::GetMetal3DDiagSnapshot();
-    auto diagRtStart = inst->runtime.GetDiagSnapshot();
-    DesmumeMetal::PresenterDiagSnapshot diagPresStart =
-        inst->presenter ? inst->presenter->GetDiagSnapshot() : DesmumeMetal::PresenterDiagSnapshot{};
-    uint64_t diagDirectStart = gRbMetalDirect2D3D.directFrames;
-    uint64_t diagFallbackStart = gRbMetalDirect2D3D.fallbackFrames;
-#if defined(HAVE_JIT) && defined(REWINDBOX_LIBRETRO_JIT)
-    arm_jit_stats jitStatsStart{};
-    jit_cached_stats cachedStatsStart{};
-    if (CommonSettings.use_jit) {
-        arm_jit_get_stats(&jitStatsStart);
-    } else if (jit_cached_interpreter) {
-        jit_cached_get_stats(&cachedStatsStart);
-    }
-#endif
 #endif
 
     while (!inst->stopRequested.load(std::memory_order_acquire)) {
@@ -1276,7 +1258,6 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
             GPU->SetWillAutoResolveToCustomBuffer(false);
             NDS_exec<false>();
 
-            const auto beforeSpu = Clock::now();
             FlushCoreAudioBatch();
             SPU_Emulate_user();
             const auto afterEmu = Clock::now();
@@ -1370,121 +1351,31 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
             sumUpMs += pm.uploadMs;
             sumNd1Ms += pm.nextDrawable1Ms;
             sumNd2Ms += pm.nextDrawable2Ms;
-            sumSpuMs += std::chrono::duration<double, std::milli>(afterEmu - beforeSpu).count();
-            if (pm.spatialRanTop) sumSpatialTop++;
-            if (pm.spatialRanBot) sumSpatialBot++;
             perfLogFrames++;
             if (perfLogFrames >= 120u) {
                 const double inv = 1.0 / double(perfLogFrames);
 #ifdef REWINDBOX_PERF
-                const auto diag3DEnd = DesmumeMetal::GetMetal3DDiagSnapshot();
-                const auto diagRtEnd = inst->runtime.GetDiagSnapshot();
-                const DesmumeMetal::PresenterDiagSnapshot diagPresEnd =
-                    inst->presenter ? inst->presenter->GetDiagSnapshot() : DesmumeMetal::PresenterDiagSnapshot{};
-                const double r3dBegMs = double(diag3DEnd.beginNs - diag3DStart.beginNs) * 1e-6 * inv;
-                const double r3dGeoMs = double(diag3DEnd.geomNs - diag3DStart.geomNs) * 1e-6 * inv;
-                const double r3dEndMs = double(diag3DEnd.endNs - diag3DStart.endNs) * 1e-6 * inv;
-                const uint64_t r3dTexReloads = diag3DEnd.texReloads - diag3DStart.texReloads;
-                const uint64_t dG3dCnt = diagRtEnd.gpu3dCount - diagRtStart.gpu3dCount;
-                const double g3dAvgMs = dG3dCnt ? double(diagRtEnd.gpu3dSumNs - diagRtStart.gpu3dSumNs) * 1e-6 / double(dG3dCnt) : 0.0;
-                const uint64_t dQ4Cnt = diagRtEnd.q4Count - diagRtStart.q4Count;
-                const double q4AvgMs = dQ4Cnt ? double(diagRtEnd.q4SumNs - diagRtStart.q4SumNs) * 1e-6 / double(dQ4Cnt) : 0.0;
-                const uint64_t dApCnt = diagRtEnd.asyncPresCount - diagRtStart.asyncPresCount;
-                const double apGpuMs = dApCnt ? double(diagRtEnd.asyncPresSumNs - diagRtStart.asyncPresSumNs) * 1e-6 / double(dApCnt) : 0.0;
-                const uint64_t dQ4Waits = diagRtEnd.fiConsumedWaits - diagRtStart.fiConsumedWaits;
-                const double tlWaitMs = double(diagRtEnd.tlWaitNs - diagRtStart.tlWaitNs) * 1e-6 * inv;
-                const double w3dBegMs = double(diagRtEnd.begin3dWaitNs - diagRtStart.begin3dWaitNs) * 1e-6 * inv;
-                const uint64_t dApNdCnt = diagPresEnd.asyncNdCount - diagPresStart.asyncNdCount;
-                const double apNdMs = dApNdCnt ? double(diagPresEnd.asyncNdSumNs - diagPresStart.asyncNdSumNs) * 1e-6 / double(dApNdCnt) : 0.0;
-                const uint64_t dApSkip = diagPresEnd.asyncSkipNotReady - diagPresStart.asyncSkipNotReady;
-                const uint64_t dApBehind = diagPresEnd.asyncFellBehind - diagPresStart.asyncFellBehind;
-                const uint64_t dDirect = gRbMetalDirect2D3D.directFrames - diagDirectStart;
-                const uint64_t dFallback = gRbMetalDirect2D3D.fallbackFrames - diagFallbackStart;
-                diag3DStart = diag3DEnd;
-                diagRtStart = diagRtEnd;
-                diagPresStart = diagPresEnd;
-                diagDirectStart = gRbMetalDirect2D3D.directFrames;
-                diagFallbackStart = gRbMetalDirect2D3D.fallbackFrames;
-
-                uint64_t jitBlk = 0, jitFl = 0, jitInt = 0;
-#if defined(HAVE_JIT) && defined(REWINDBOX_LIBRETRO_JIT)
-                if (CommonSettings.use_jit) {
-                    arm_jit_stats cur{};
-                    arm_jit_get_stats(&cur);
-                    jitBlk = cur.blocks - jitStatsStart.blocks;
-                    jitFl = cur.flushes - jitStatsStart.flushes;
-                    jitInt = cur.interpreted - jitStatsStart.interpreted;
-                    jitStatsStart = cur;
-                } else if (jit_cached_interpreter) {
-                    jit_cached_stats cur{};
-                    jit_cached_get_stats(&cur);
-                    jitBlk = cur.blocks - cachedStatsStart.blocks;
-                    jitFl = cur.flushes - cachedStatsStart.flushes;
-                    jitInt = cur.interpreted - cachedStatsStart.interpreted;
-                    cachedStatsStart = cur;
-                }
-#endif
                 const RbPerf perfSnapEnd = rb_perf_snapshot();
-                const uint64_t diagThreadCpuEnd = rb_perf_thread_cpu();
                 const double nsToMs = 1e-6 * inv;
-                const double eCpuMs = double(diagThreadCpuEnd - diagThreadCpuStart) * nsToMs;
                 const double w3dMs = double(perfSnapEnd.wait3d - perfSnapStart.wait3d) * nsToMs;
-                const double gLineMs = double(perfSnapEnd.gpuLine - perfSnapStart.gpuLine) * nsToMs;
                 const double gMainMs = double(perfSnapEnd.gpuMain - perfSnapStart.gpuMain) * nsToMs;
-                const double gSubMs = double(perfSnapEnd.gpuSub - perfSnapStart.gpuSub) * nsToMs;
                 const double gL3dMs = double(perfSnapEnd.gpuLayer3D - perfSnapStart.gpuLayer3D) * nsToMs;
                 const double gBgMs = double(perfSnapEnd.gpuLayerBG - perfSnapStart.gpuLayerBG) * nsToMs;
                 const double gObjMs = double(perfSnapEnd.gpuLayerOBJ - perfSnapStart.gpuLayerOBJ) * nsToMs;
                 const double gEndMs = double(perfSnapEnd.gpuEnd - perfSnapStart.gpuEnd) * nsToMs;
-                const double r3dMs = double(perfSnapEnd.render3d - perfSnapStart.render3d) * nsToMs;
                 const uint64_t defFrames = perfSnapEnd.deferredFrames - perfSnapStart.deferredFrames;
                 const uint64_t reusedLines = perfSnapEnd.layer3DReusedLines - perfSnapStart.layer3DReusedLines;
-                const double spuAvgMs = sumSpuMs * inv;
-                const double emuAvgMs = sumEmuMs * inv;
-                const double pureCpuMs = std::max(0.0, emuAvgMs - gLineMs - r3dMs - spuAvgMs);
-                uint64_t c[6] = {0, 0, 0, 0, 0, 0};
-                for (size_t i = 0; i < 6; ++i) {
-                    c[i] = perfSnapEnd.emuOnCpu[i] - perfSnapStart.emuOnCpu[i];
-                }
-                uint64_t m[6] = {0, 0, 0, 0, 0, 0};
-                for (size_t i = 0; i < 6; ++i) {
-                    m[i] = perfSnapEnd.layer3DModeLines[i] - perfSnapStart.layer3DModeLines[i];
-                }
                 perfSnapStart = perfSnapEnd;
-                diagThreadCpuStart = diagThreadCpuEnd;
                 WriteSessionLog(inst,
                                 "[perf] fps=%.1f pres=%.1f emu=%.2f pres_cpu=%.2f up=%.2f nd1=%.2f nd2=%.2f gpu3d=%.2f gpupres=%.2f w3d=%.2f gmain=%.2f gl3d=%.2f gbg=%.2f gobj=%.2f gend=%.2f def=%llu reuse=%llu poly=%u top=%ux%u bot=%ux%u fi=%s",
                                 inst->nativeFps, pm.presentedFps,
-                                emuAvgMs, sumPresMs * inv, sumUpMs * inv, sumNd1Ms * inv, sumNd2Ms * inv,
+                                sumEmuMs * inv, sumPresMs * inv, sumUpMs * inv, sumNd1Ms * inv, sumNd2Ms * inv,
                                 gpu3dMs, gpuPresMs,
                                 w3dMs, gMainMs, gL3dMs, gBgMs, gObjMs, gEndMs,
                                 static_cast<unsigned long long>(defFrames),
                                 static_cast<unsigned long long>(reusedLines),
                                 DesmumeMetal::GetMetal3DLastPolyCount(),
                                 dsf.topWidth, dsf.topHeight, dsf.bottomWidth, dsf.bottomHeight, pm.fiStatus);
-                WriteSessionLog(inst,
-                                "[diag] cpu=%.2f ecpu=%.2f gline=%.2f gsub=%.2f spu=%.2f r3d=%.2f(b=%.2f g=%.2f e=%.2f wb=%.2f tex=%llu) cores=%llu/%llu/%llu/%llu/%llu/%llu l3dm=%llu/%llu/%llu/%llu/%llu/%llu jit=%s(%llu/%llu/%llu) g3d_avg=%.2f q4_avg=%.2f q4w=%llu tlw=%.2f ap_gpu=%.2f ap_nd=%.2f ap_skip=%llu ap_lag=%llu sp=%u/%u fibox=%ux%u dir=%llu/%llu",
-                                pureCpuMs, eCpuMs, gLineMs, gSubMs, spuAvgMs,
-                                r3dMs, r3dBegMs, r3dGeoMs, r3dEndMs, w3dBegMs,
-                                static_cast<unsigned long long>(r3dTexReloads),
-                                static_cast<unsigned long long>(c[0]), static_cast<unsigned long long>(c[1]),
-                                static_cast<unsigned long long>(c[2]), static_cast<unsigned long long>(c[3]),
-                                static_cast<unsigned long long>(c[4]), static_cast<unsigned long long>(c[5]),
-                                static_cast<unsigned long long>(m[0]), static_cast<unsigned long long>(m[1]),
-                                static_cast<unsigned long long>(m[2]), static_cast<unsigned long long>(m[3]),
-                                static_cast<unsigned long long>(m[4]), static_cast<unsigned long long>(m[5]),
-                                inst->cpuEngineTag.c_str(),
-                                static_cast<unsigned long long>(jitBlk),
-                                static_cast<unsigned long long>(jitFl),
-                                static_cast<unsigned long long>(jitInt),
-                                g3dAvgMs, q4AvgMs,
-                                static_cast<unsigned long long>(dQ4Waits), tlWaitMs,
-                                apGpuMs, apNdMs,
-                                static_cast<unsigned long long>(dApSkip),
-                                static_cast<unsigned long long>(dApBehind),
-                                sumSpatialTop, sumSpatialBot, pm.fiBoxW, pm.fiBoxH,
-                                static_cast<unsigned long long>(dDirect),
-                                static_cast<unsigned long long>(dFallback));
 #else
                 WriteSessionLog(inst,
                                 "[perf] fps=%.1f pres=%.1f emu=%.2f pres_cpu=%.2f up=%.2f nd1=%.2f nd2=%.2f gpu3d=%.2f gpupres=%.2f poly=%u top=%ux%u bot=%ux%u fi=%s",
@@ -1493,8 +1384,7 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
                                 gpu3dMs, gpuPresMs, DesmumeMetal::GetMetal3DLastPolyCount(),
                                 dsf.topWidth, dsf.topHeight, dsf.bottomWidth, dsf.bottomHeight, pm.fiStatus);
 #endif
-                sumEmuMs = sumPresMs = sumUpMs = sumNd1Ms = sumNd2Ms = sumSpuMs = 0.0;
-                sumSpatialTop = sumSpatialBot = 0;
+                sumEmuMs = sumPresMs = sumUpMs = sumNd1Ms = sumNd2Ms = 0.0;
                 perfLogFrames = 0;
             }
 
