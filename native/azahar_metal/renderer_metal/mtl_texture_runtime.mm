@@ -1304,8 +1304,12 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
          clear.texture_rect.left == 0 && clear.texture_rect.bottom == 0 &&
          clear.texture_rect.right >= w && clear.texture_rect.top >= h);
     const u32 pad_limit = 16u * surface.res_scale;
-    const bool padded_depth_viewport_clear =
-        !exact_full_surface && IsDepthFormat(surface.traits.native) &&
+    const bool is_padded_screen_target =
+        IsDepthFormat(surface.traits.native) ||
+        (surface.type == SurfaceType::Color && !surface.IsCustom() &&
+         surface.width <= 256u && surface.height <= 416u);
+    const bool padded_viewport_clear =
+        !exact_full_surface && is_padded_screen_target &&
         surface.texture_type == TextureType::Texture2D && surface.levels == 1 &&
         clear.texture_level == 0 && clear.texture_layer == 0 &&
         clear.texture_rect.left == 0 && clear.texture_rect.bottom == 0 &&
@@ -1315,7 +1319,7 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
         (clear.texture_rect.top >= h ||
          (clear.texture_rect.top >= 320u * surface.res_scale &&
           clear.texture_rect.top + pad_limit >= h));
-    const bool full_surface = exact_full_surface || padded_depth_viewport_clear;
+    const bool full_surface = exact_full_surface || padded_viewport_clear;
 
     if (id<MTLTexture> tex = surface.Texture()) {
         if (full_surface && surface.texture_type == TextureType::Texture2D) {
