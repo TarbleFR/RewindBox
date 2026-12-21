@@ -56,7 +56,7 @@ std::vector<std::string> stages;
 std::mutex g_state_mutex;
 std::atomic<bool> g_initialized{false}, g_running{false}, g_cleanup_started{false};
 std::atomic<bool> g_jit_handshake{false}, g_executable_probe{false}, g_devices_changed{false};
-std::atomic<int> g_boot_language{-1};
+std::atomic<int> g_boot_language{-1}, g_boot_dual_core{-1}, g_boot_sync_gpu{-1}, g_boot_mmu{-1}, g_boot_dsp_hle{-1};
 std::string g_user_directory, g_system_directory, g_log_path, g_validated_game, g_validated_system;
 std::string g_game_id, g_gametdb_id;
 uint16_t g_game_revision=0;
@@ -139,7 +139,7 @@ int main() {
    assert(!g_running && !g_jit_handshake && !g_executable_probe);
    assert(g_validated_game.empty() && g_validated_system.empty() && !g_validated_wii_menu);
    assert(g_game_id.empty() && g_gametdb_id.empty() && g_game_revision==0);
-   assert(g_metal_surface==nullptr && g_boot_language==-1);
+   assert(g_metal_surface==nullptr && g_boot_language==-1 && g_boot_dual_core==-1 && g_boot_sync_gpu==-1 && g_boot_mmu==-1 && g_boot_dsp_hle==-1);
    assert(neostation_dolphin_initialize("anotherUser","Sys","bad")==0);
    assert(g_log_path==logfile && g_user_directory=="User");
    g_validated_system=cycle%2 ? "gc" : "wii";
@@ -148,7 +148,7 @@ int main() {
    achievement_configuration_active=true;
    g_jit_handshake=true; g_executable_probe=true;
    g_metal_surface=reinterpret_cast<void*>(uintptr_t{42});
-   g_boot_language=3;
+   g_boot_language=3; g_boot_dual_core=1; g_boot_sync_gpu=1; g_boot_mmu=1; g_boot_dsp_hle=0;
    g_capture_previous_scale=4; current_scale=2;
    assert(neostation_dolphin_initialize("User","Sys","overlap")==0);
    assert(g_log_path==logfile);
