@@ -126,25 +126,12 @@ enum class TexAllocSite : u32 {
     Count,
 };
 
-// Temporary targeted Metal 4 hardware timestamp stages (remove after iPhone measurement).
-enum class GpuStage4 : u32 {
-    PicaHighRes = 0,
-    PicaOther,
-    BlitCompute,
-    FiSpatial,
-    FiCompose,
-    FiFlow,
-    FiInterp,
-    Count,
-};
-
 // Runtime diagnostics counters exposed directly to LiveDebug & the iOS HUD
 // (strictly native GPU/CPU metrics, zero fabricated/interpolated FPS).
 struct LiveMetrics {
     static constexpr std::size_t kWaitReasonCount = static_cast<std::size_t>(WaitReason::Count);
     static constexpr std::size_t kStreamBufCount = static_cast<std::size_t>(StreamBufId::Count);
     static constexpr std::size_t kTexAllocSiteCount = static_cast<std::size_t>(TexAllocSite::Count);
-    static constexpr std::size_t kGpuStage4Count = static_cast<std::size_t>(GpuStage4::Count);
 
     std::atomic<u64> guest_frames{0};
     std::atomic<u64> presented_frames{0};
@@ -207,8 +194,6 @@ struct LiveMetrics {
     }
     std::atomic<u64> gpu_time_ns{0};
     std::atomic<u64> gpu_3ds_time_ns{0};
-    std::array<std::atomic<u64>, kGpuStage4Count> gpu_stage_ns{};
-    std::array<std::atomic<u64>, kGpuStage4Count> gpu_stage_count{};
     std::atomic<u64> async_nd_ns{0};
     std::atomic<u64> async_nd_count{0};
     std::atomic<u64> gpu_cmdbuf_count{0};

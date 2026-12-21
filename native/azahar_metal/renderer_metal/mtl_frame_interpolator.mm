@@ -1230,7 +1230,6 @@ void PresentEnhancer::EncodeFlowAndInterpolate(Scheduler& scheduler,
     if (is_m4) {
         if (@available(iOS 26.0, *)) {
             id<MTL4CommandBuffer> cb4 = (id<MTL4CommandBuffer>)cmd_obj;
-            const int flow_tok = scheduler.BeginPresentGpuStage4(GpuStage4::FiFlow);
             id<MTL4ComputeCommandEncoder> enc = [cb4 computeCommandEncoder];
             if (enc) {
                 enc.label = @"AzaharMetal.FG.LumaFlow4";
@@ -1312,12 +1311,10 @@ void PresentEnhancer::EncodeFlowAndInterpolate(Scheduler& scheduler,
                 }
                 [enc endEncoding];
             }
-            scheduler.EndPresentGpuStage4(flow_tok, enc != nil);
 
             if (plan.do_interp) {
 #if AZAHAR_HAS_METALFX_SDK
                 if (fg_uses_metal4 && fg_interpolator) {
-                    const int mfx_tok = scheduler.BeginPresentGpuStage4(GpuStage4::FiInterp);
                     id<MTL4FXFrameInterpolator> fi4 = fg_interpolator;
                     fi4.colorTexture = fg_half_color[curr];
                     fi4.prevColorTexture = fg_half_color[prev];
@@ -1342,7 +1339,6 @@ void PresentEnhancer::EncodeFlowAndInterpolate(Scheduler& scheduler,
                     fi4.depthTexture = nil;
                     fi4.motionTexture = nil;
                     fi4.outputTexture = nil;
-                    scheduler.EndPresentGpuStage4(mfx_tok, true);
                 }
 #endif
                 fg_reset_next = false;
@@ -1819,14 +1815,10 @@ bool PresentEnhancer::ExecuteSplitFiPresent(
         out_source_read_ptick = scheduler.SubmitFiOffscreen4(
             [&](id cmd_obj) {
                 if (any_spatial_active) {
-                    const int sp_tok = scheduler.BeginPresentGpuStage4(GpuStage4::FiSpatial);
                     EncodeSpatial(cmd_obj, true, spatial_active_slots);
-                    scheduler.EndPresentGpuStage4(sp_tok, true);
                 }
                 if (encode_compose) {
-                    const int comp_tok = scheduler.BeginPresentGpuStage4(GpuStage4::FiCompose);
                     encode_compose(cmd_obj, target_comp, surf_w, surf_h);
-                    scheduler.EndPresentGpuStage4(comp_tok, true);
                 }
                 ClearDepthOnce(cmd_obj, true);
                 EncodeFlowAndInterpolate(scheduler, cmd_obj, true, curr, prev, snap_idx, plan);

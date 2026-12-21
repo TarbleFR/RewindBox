@@ -121,7 +121,6 @@ private:
     u32 current_height{1};
     bool current_shadow_pass{false};
     bool current_stencil_stored{true};
-    int active_ts_token4{-1};
     u32 pass_draws{0};
     u32 kept_open_frames{0};
     u64 pass_generation{0};

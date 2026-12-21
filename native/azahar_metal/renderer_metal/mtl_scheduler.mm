@@ -19,31 +19,6 @@
 
 namespace Metal {
 
-// Temporary targeted Metal 4 hardware GPU pass attribution state (EmuThread-only, zero cross-thread
-// sharing; remove after iPhone measurement).
-struct Scheduler::TsDiagState4 {
-    static constexpr u32 kTotalSlots = kCmdSlotCount4 + kPresentSlotCount4;
-    static constexpr u32 kMaxSpans = 64;
-    static constexpr u32 kEntriesPerSlot = kMaxSpans * 2;
-    static_assert(kEntriesPerSlot <= 254, "ts_cursor/indices fit in u8 without wrap");
-    struct Span {
-        u8 stage{0};
-        u8 start_idx{0};
-        u8 end_idx{0};
-    };
-    struct Slot {
-        std::array<Span, kMaxSpans> spans{};
-        u8 span_count{0};
-        u8 ts_cursor{0};
-        u8 open_stage{0};
-        bool open{false};
-        bool pending_resolve{false};
-    };
-    id heap{nil};
-    u64 freq{0};
-    std::array<Slot, kTotalSlots> slots{};
-};
-
 Scheduler::Scheduler(const Instance& instance_)
     : instance{instance_}, master_semaphore{std::make_unique<MasterSemaphore>(instance_)} {
 #if RB_HAS_METAL4_SDK
@@ -96,30 +71,6 @@ Scheduler::Scheduler(const Instance& instance_)
                         inline_mapped4 = static_cast<u8*>(inline_ring_buf4.contents);
                         instance.RegisterAllocation(inline_ring_buf4);
                     }
-
-                    // Temporary targeted hardware GPU timestamp counter heap (zero stall, never
-                    // fails init; remove after iPhone pass attribution measurement).
-                    if ([dev respondsToSelector:@selector(queryTimestampFrequency)]) {
-                        const u64 freq = static_cast<u64>([dev queryTimestampFrequency]);
-                        if (freq > 0u) {
-                            MTL4CounterHeapDescriptor* chd =
-                                [[MTL4CounterHeapDescriptor alloc] init];
-                            chd.type = MTL4CounterHeapTypeTimestamp;
-                            chd.count =
-                                TsDiagState4::kTotalSlots * TsDiagState4::kEntriesPerSlot;
-                            NSError* ch_err = nil;
-                            id<MTL4CounterHeap> heap =
-                                [dev newCounterHeapWithDescriptor:chd error:&ch_err];
-                            if (heap) {
-                                if ([heap conformsToProtocol:@protocol(MTLAllocation)]) {
-                                    instance.RegisterAllocation(heap);
-                                }
-                                ts_diag4 = std::make_unique<TsDiagState4>();
-                                ts_diag4->heap = heap;
-                                ts_diag4->freq = freq;
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -130,16 +81,6 @@ Scheduler::Scheduler(const Instance& instance_)
 Scheduler::~Scheduler() {
     Finish();
     @autoreleasepool {
-        if (ts_diag4) {
-            if (ts_diag4->heap) {
-                if ([ts_diag4->heap conformsToProtocol:@protocol(MTLAllocation)]) {
-                    instance.UnregisterAllocation(ts_diag4->heap);
-                    instance.CommitResidencyIfNeeded();
-                }
-                ts_diag4->heap = nil;
-            }
-            ts_diag4.reset();
-        }
         if (inline_ring_buf4) {
             instance.UnregisterAllocation(inline_ring_buf4);
             instance.CommitResidencyIfNeeded();
@@ -179,7 +120,6 @@ int Scheduler::AcquireSlot4() {
         }
         if (slot.allocator && slot.cmdbuf) {
             ResetTouchedTextures4();
-            PrepareSlotTimestamps4(static_cast<u32>(idx));
             [(id<MTL4CommandAllocator>)slot.allocator reset];
             [(id<MTL4CommandBuffer>)slot.cmdbuf
                 beginCommandBufferWithAllocator:(id<MTL4CommandAllocator>)slot.allocator];
@@ -206,7 +146,6 @@ int Scheduler::AcquirePresentSlot4() {
             last_present_slot_wait_ms += static_cast<double>(dt_ns) / 1.0e6;
         }
         if (slot.allocator && slot.cmdbuf) {
-            PrepareSlotTimestamps4(kCmdSlotCount4 + static_cast<u32>(idx));
             [(id<MTL4CommandAllocator>)slot.allocator reset];
             [(id<MTL4CommandBuffer>)slot.cmdbuf
                 beginCommandBufferWithAllocator:(id<MTL4CommandAllocator>)slot.allocator];
@@ -334,194 +273,6 @@ bool Scheduler::SubmitPrePassUpload4(const std::function<void(id)>& encode_cb) {
     return false;
 }
 
-void Scheduler::ResolveSlotTimestamps4(u32 flat_slot) {
-#if RB_HAS_METAL4_SDK
-    if (!ts_diag4 || !ts_diag4->heap || ts_diag4->freq == 0 ||
-        flat_slot >= TsDiagState4::kTotalSlots) {
-        return;
-    }
-    auto& st = ts_diag4->slots[flat_slot];
-    if (!st.pending_resolve) {
-        return;
-    }
-    st.pending_resolve = false;
-    st.open = false;
-    if (@available(iOS 26.0, *)) {
-        if (st.ts_cursor > 0 && st.span_count > 0) {
-            @autoreleasepool {
-                const NSUInteger base =
-                    static_cast<NSUInteger>(flat_slot) * TsDiagState4::kEntriesPerSlot;
-                NSData* data = [(id<MTL4CounterHeap>)ts_diag4->heap
-                    resolveCounterRange:NSMakeRange(base, st.ts_cursor)];
-                if (data &&
-                    data.length >=
-                        static_cast<NSUInteger>(st.ts_cursor) * sizeof(MTL4TimestampHeapEntry)) {
-                    const auto* entries =
-                        reinterpret_cast<const MTL4TimestampHeapEntry*>(data.bytes);
-                    const double ticks_to_ns = 1.0e9 / static_cast<double>(ts_diag4->freq);
-                    auto& metrics = instance.Metrics();
-                    for (u32 i = 0; i < st.span_count; ++i) {
-                        const auto& sp = st.spans[i];
-                        if (sp.start_idx < st.ts_cursor && sp.end_idx < st.ts_cursor &&
-                            sp.stage < LiveMetrics::kGpuStage4Count) {
-                            const u64 t0 = entries[sp.start_idx].timestamp;
-                            const u64 t1 = entries[sp.end_idx].timestamp;
-                            if (t0 != 0 && t1 > t0) {
-                                const u64 dt_ns =
-                                    static_cast<u64>(static_cast<double>(t1 - t0) * ticks_to_ns);
-                                metrics.gpu_stage_ns[sp.stage].fetch_add(
-                                    dt_ns, std::memory_order_relaxed);
-                                metrics.gpu_stage_count[sp.stage].fetch_add(
-                                    1, std::memory_order_relaxed);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    st.span_count = 0;
-    st.ts_cursor = 0;
-#else
-    (void)flat_slot;
-#endif
-}
-
-void Scheduler::PrepareSlotTimestamps4(u32 flat_slot) {
-#if RB_HAS_METAL4_SDK
-    if (!ts_diag4 || !ts_diag4->heap || flat_slot >= TsDiagState4::kTotalSlots) {
-        return;
-    }
-    ResolveSlotTimestamps4(flat_slot);
-    ts_diag4->slots[flat_slot] = TsDiagState4::Slot{};
-    if (@available(iOS 26.0, *)) {
-        const NSUInteger base =
-            static_cast<NSUInteger>(flat_slot) * TsDiagState4::kEntriesPerSlot;
-        [(id<MTL4CounterHeap>)ts_diag4->heap
-            invalidateCounterRange:NSMakeRange(base, TsDiagState4::kEntriesPerSlot)];
-    }
-#else
-    (void)flat_slot;
-#endif
-}
-
-void Scheduler::ResolveReadyTimestamps4(bool force_all) {
-#if RB_HAS_METAL4_SDK
-    if (!ts_diag4 || !ts_diag4->heap || ts_diag4->freq == 0) {
-        return;
-    }
-    master_semaphore->Refresh();
-    for (u32 s = 0; s < kCmdSlotCount4; ++s) {
-        if (ts_diag4->slots[s].pending_resolve &&
-            (force_all || (slots4[s].tick > 0 && master_semaphore->IsFree(slots4[s].tick)))) {
-            ResolveSlotTimestamps4(s);
-        }
-    }
-    for (u32 p = 0; p < kPresentSlotCount4; ++p) {
-        const u32 flat = kCmdSlotCount4 + p;
-        if (ts_diag4->slots[flat].pending_resolve &&
-            (force_all || (present_slots4[p].tick > 0 && IsPresentFree(present_slots4[p].tick)))) {
-            ResolveSlotTimestamps4(flat);
-        }
-    }
-#else
-    (void)force_all;
-#endif
-}
-
-int Scheduler::BeginStageOnSlot4(u32 flat_slot, id cb4, GpuStage4 stage) {
-#if RB_HAS_METAL4_SDK
-    if (!ts_diag4 || !ts_diag4->heap || !cb4 || flat_slot >= TsDiagState4::kTotalSlots) {
-        return -1;
-    }
-    auto& st = ts_diag4->slots[flat_slot];
-    if (st.open || st.span_count >= TsDiagState4::kMaxSpans ||
-        static_cast<u32>(st.ts_cursor) + 2u > TsDiagState4::kEntriesPerSlot) {
-        return -1;
-    }
-    if (@available(iOS 26.0, *)) {
-        const u8 start_idx = st.ts_cursor;
-        st.ts_cursor = static_cast<u8>(st.ts_cursor + 2u);
-        const NSUInteger heap_idx =
-            static_cast<NSUInteger>(flat_slot) * TsDiagState4::kEntriesPerSlot + start_idx;
-        [(id<MTL4CommandBuffer>)cb4 writeTimestampIntoHeap:(id<MTL4CounterHeap>)ts_diag4->heap
-                                                   atIndex:heap_idx];
-        st.open = true;
-        st.open_stage = static_cast<u8>(stage);
-        return static_cast<int>(start_idx);
-    }
-#else
-    (void)flat_slot;
-    (void)cb4;
-    (void)stage;
-#endif
-    return -1;
-}
-
-void Scheduler::EndStageOnSlot4(u32 flat_slot, id cb4, int token, bool record) {
-#if RB_HAS_METAL4_SDK
-    if (token < 0 || !ts_diag4 || !ts_diag4->heap || flat_slot >= TsDiagState4::kTotalSlots) {
-        return;
-    }
-    auto& st = ts_diag4->slots[flat_slot];
-    if (!st.open) {
-        return;
-    }
-    st.open = false;
-    if (!record || !cb4) {
-        return;
-    }
-    if (@available(iOS 26.0, *)) {
-        const u8 start_idx = static_cast<u8>(token);
-        const u8 end_idx = static_cast<u8>(start_idx + 1u);
-        if (end_idx < TsDiagState4::kEntriesPerSlot && st.span_count < TsDiagState4::kMaxSpans) {
-            const NSUInteger heap_idx =
-                static_cast<NSUInteger>(flat_slot) * TsDiagState4::kEntriesPerSlot + end_idx;
-            [(id<MTL4CommandBuffer>)cb4 writeTimestampIntoHeap:(id<MTL4CounterHeap>)ts_diag4->heap
-                                                       atIndex:heap_idx];
-            st.spans[st.span_count++] = TsDiagState4::Span{st.open_stage, start_idx, end_idx};
-        }
-    }
-#else
-    (void)flat_slot;
-    (void)cb4;
-    (void)token;
-    (void)record;
-#endif
-}
-
-int Scheduler::BeginGpuStage4(GpuStage4 stage) {
-    if (active_slot4_idx < 0) {
-        return -1;
-    }
-    return BeginStageOnSlot4(static_cast<u32>(active_slot4_idx),
-                             slots4[active_slot4_idx].cmdbuf, stage);
-}
-
-void Scheduler::EndGpuStage4(int token, bool record) {
-    if (token < 0 || active_slot4_idx < 0) {
-        return;
-    }
-    EndStageOnSlot4(static_cast<u32>(active_slot4_idx), slots4[active_slot4_idx].cmdbuf, token,
-                    record);
-}
-
-int Scheduler::BeginPresentGpuStage4(GpuStage4 stage) {
-    if (active_present_slot4_idx < 0) {
-        return -1;
-    }
-    return BeginStageOnSlot4(kCmdSlotCount4 + static_cast<u32>(active_present_slot4_idx),
-                             present_slots4[active_present_slot4_idx].cmdbuf, stage);
-}
-
-void Scheduler::EndPresentGpuStage4(int token, bool record) {
-    if (token < 0 || active_present_slot4_idx < 0) {
-        return;
-    }
-    EndStageOnSlot4(kCmdSlotCount4 + static_cast<u32>(active_present_slot4_idx),
-                    present_slots4[active_present_slot4_idx].cmdbuf, token, record);
-}
-
 bool Scheduler::IsPresentFree(u64 ptick) const noexcept {
     if (ptick == 0 || !present_event4) {
         return true;
@@ -533,10 +284,6 @@ void Scheduler::DiscardActiveSlot4() {
 #if RB_HAS_METAL4_SDK
     if (@available(iOS 26.0, *)) {
         if (active_slot4_idx >= 0) {
-            if (ts_diag4 && static_cast<u32>(active_slot4_idx) < kCmdSlotCount4) {
-                ts_diag4->slots[active_slot4_idx] = TsDiagState4::Slot{};
-            }
-            active_blit_ts_token4 = -1;
             id cb = slots4[active_slot4_idx].cmdbuf;
             if (cb) {
                 [(id<MTL4CommandBuffer>)cb endCommandBuffer];
@@ -608,11 +355,6 @@ void Scheduler::CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable
             master_semaphore->SignalOnQueue4(q4, tick);
             slots4[slot_idx].tick = tick;
             ResetTouchedTextures4();
-            if (ts_diag4 && static_cast<u32>(slot_idx) < kCmdSlotCount4) {
-                auto& tst = ts_diag4->slots[slot_idx];
-                tst.open = false;
-                tst.pending_resolve = (tst.span_count > 0);
-            }
             const auto t3 = std::chrono::steady_clock::now();
             auto& metrics = instance.Metrics();
             metrics.flush_cb_end_ns.fetch_add(
@@ -718,13 +460,8 @@ id Scheduler::BeginComputeOrBlit4(NSString* label) {
     if (@available(iOS 26.0, *)) {
         id cb = CommandBuffer4();
         if (!cb) return nil;
-        const int ts_tok = BeginGpuStage4(GpuStage4::BlitCompute);
         id<MTL4ComputeCommandEncoder> enc = [(id<MTL4CommandBuffer>)cb computeCommandEncoder];
-        if (!enc) {
-            EndGpuStage4(ts_tok, false);
-            return nil;
-        }
-        active_blit_ts_token4 = ts_tok;
+        if (!enc) return nil;
         if (label) {
             enc.label = label;
         }
@@ -756,8 +493,6 @@ void Scheduler::EndComputeOrBlit4(id encoder) {
     if (@available(iOS 26.0, *)) {
         if (encoder) {
             [(id<MTL4ComputeCommandEncoder>)encoder endEncoding];
-            EndGpuStage4(active_blit_ts_token4, true);
-            active_blit_ts_token4 = -1;
             MarkComputeOrBlitWrite4();
             NoteNonPassCommand();
         }
@@ -1115,12 +850,8 @@ u64 Scheduler::SubmitFiOffscreen4(const std::function<void(id)>& encode_cb,
                 return 0u;
             }
             p_cb.label = label ?: @"AzaharMetal.FG.Offscreen4";
-            active_present_slot4_idx = p_idx;
-            {
-                SCOPE_EXIT({ active_present_slot4_idx = -1; });
-                if (encode_cb) {
-                    encode_cb(p_cb);
-                }
+            if (encode_cb) {
+                encode_cb(p_cb);
             }
             [p_cb endCommandBuffer];
             instance.CommitResidencyIfNeeded();
@@ -1141,11 +872,6 @@ u64 Scheduler::SubmitFiOffscreen4(const std::function<void(id)>& encode_cb,
                 [q4 signalEvent:present_event4 value:ptick];
                 present_slots4[p_idx].tick = ptick;
                 last_fi_offscreen_ptick4 = ptick;
-            }
-            if (ts_diag4 && static_cast<u32>(p_idx) < kPresentSlotCount4) {
-                auto& tst = ts_diag4->slots[kCmdSlotCount4 + static_cast<u32>(p_idx)];
-                tst.open = false;
-                tst.pending_resolve = (tst.span_count > 0);
             }
             return ptick;
         }
@@ -1283,7 +1009,6 @@ void Scheduler::Finish() {
         [pending_present waitUntilCompleted];
     }
     master_semaphore->DrainHandlers();
-    ResolveReadyTimestamps4(true);
 }
 
 void Scheduler::Wait(u64 tick, WaitReason reason) {
@@ -1358,7 +1083,6 @@ void Scheduler::LimitFramesInFlight(u32 max_in_flight) {
             }
         }
     }
-    ResolveReadyTimestamps4();
 }
 
 } // namespace Metal
