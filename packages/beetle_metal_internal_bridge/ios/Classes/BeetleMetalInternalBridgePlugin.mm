@@ -16,6 +16,7 @@
 
 #import "BeetleMetalInternalBridgePlugin.h"
 #import "BeetleMetalAchievements.h"
+#import "BeetleMetalCheats.h"
 #import "BeetleMetalCoreABI.h"
 #import "BeetleMetalJitArena.h"
 #import "BeetleMetalJitSession.h"
@@ -1025,6 +1026,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     RBBeetleMetalOverlayView* _overlay;
     BeetleMetalSkinOverlay* _skinOverlay;
     BeetleMetalAchievements* _achievements;
+    BeetleMetalCheats* _cheatManager;
     RBTranslationSessionHandle* _translationSession;
     UIButton* _menuButton;
     RBPerformanceHudView* _perfOverlay;
@@ -1042,6 +1044,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     BOOL _orientationRestored;
     BOOL _applyingOverlayLayout;
     BOOL _hasEnabledCheats;
+    std::atomic<bool> _hdTexturesEnabledAtomic;
     BOOL _menuChordHeld;
     uint32_t _lastSurfacePxW;
     uint32_t _lastSurfacePxH;
@@ -1054,7 +1057,6 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     NSMutableArray<id>* _assignedPads; // NSNull for free slot, GCController for assigned port 0..7
     NSMapTable<GCController*, id>* _savedHandlers;
     CHHapticEngine* _hapticEngine;
-    NSMutableArray<NSMutableDictionary<NSString*, id>*>* _cheats;
     uint64_t _liveTelemetryGen;
     NSUInteger _liveTelemetryTick;
     NSString* _discSerial;
@@ -1134,7 +1136,10 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
             }
         }
     }
-    if (discSerial.length > 0) _discSerial = [discSerial copy];
+    if (discSerial.length > 0) {
+        _discSerial = [discSerial copy];
+        [_cheatManager updateDiscSerial:_discSerial];
+    }
     if (discTitle.length > 0) _discTitle = [discTitle copy];
     _autoRightStickProfile = RBBMResolveAutoRightStickProfile(
         self.gameTitle, self.gameStem, self.romPath.lastPathComponent, discSerial, discTitle);
@@ -1693,6 +1698,7 @@ static const int kBeetleMetalStateSlots = 5;
 
 - (void)applyLiveGraphicsConfig:(NeoBeetleMetalGraphicsConfig)cfg persist:(BOOL)persist resolutionExplicit:(BOOL)resExplicit {
     self.graphicsConfig = cfg;
+    _hdTexturesEnabledAtomic.store(cfg.hd_textures_enabled != 0, std::memory_order_release);
     [self updateDisplayRefreshRateForConfig:cfg];
     _perfOverlay.hidden = (cfg.show_hud == 0);
     if (cfg.show_hud != 0) {
@@ -1758,61 +1764,31 @@ static const int kBeetleMetalStateSlots = 5;
     }
 }
 
-- (nullable NSString*)cheatsFilePath {
-    if (self.cheatsDir.length == 0 || self.gameStem.length == 0) return nil;
-    return [[self.cheatsDir stringByAppendingPathComponent:@"Beetle PSX HW"]
-        stringByAppendingPathComponent:[self.gameStem stringByAppendingPathExtension:@"json"]];
-}
-
-- (void)applyCheatsToCore {
-    if (!self.api || !self.instance) return;
-    self.api->cheat_reset(self.instance);
-    uint32_t idx = 0;
-    for (NSDictionary<NSString*, id>* item in _cheats) {
-        if (![item[@"enabled"] boolValue]) continue;
-        NSString* code = [item[@"code"] isKindOfClass:NSString.class] ? item[@"code"] : @"";
-        if (code.length == 0) continue;
-        self.api->cheat_set(self.instance, idx++, 1, code.UTF8String);
-    }
-}
-
 - (void)loadAndApplyCheats {
-    _cheats = [NSMutableArray array];
-    _hasEnabledCheats = NO;
-    NSString* path = [self cheatsFilePath];
-    if (path.length == 0) return;
-    NSData* data = [NSData dataWithContentsOfFile:path];
-    id stored = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-    if ([stored isKindOfClass:NSArray.class]) {
-        for (id item in (NSArray*)stored) {
-            if (![item isKindOfClass:NSDictionary.class]) continue;
-            NSString* code = [item[@"code"] isKindOfClass:NSString.class] ? item[@"code"] : @"";
-            if (code.length == 0) continue;
-            NSString* name = [item[@"name"] isKindOfClass:NSString.class] ? item[@"name"] : code;
-            const BOOL enabled = [item[@"enabled"] boolValue];
-            if (enabled) _hasEnabledCheats = YES;
-            [_cheats addObject:[@{
-                @"name" : name,
-                @"code" : code,
-                @"enabled" : @(enabled),
-            } mutableCopy]];
-        }
-    }
-    [self applyCheatsToCore];
-}
-
-- (void)saveAndApplyCheats {
-    [self applyCheatsToCore];
-    NSString* path = [self cheatsFilePath];
-    if (path.length == 0 || !_cheats) return;
-    [[NSFileManager defaultManager] createDirectoryAtPath:path.stringByDeletingLastPathComponent
-                              withIntermediateDirectories:YES
-                                               attributes:nil
-                                                    error:nil];
-    NSData* json = [NSJSONSerialization dataWithJSONObject:_cheats options:NSJSONWritingPrettyPrinted error:nil];
-    if (json) {
-        [json writeToFile:path atomically:YES];
-    }
+    _hdTexturesEnabledAtomic.store(self.graphicsConfig.hd_textures_enabled != 0, std::memory_order_release);
+    if (!self.api || !self.instance) return;
+    _cheatManager = [[BeetleMetalCheats alloc] initWithCoreAPI:self.api
+                                                      instance:self.instance
+                                                       romPath:(self.romPath ?: @"")
+                                                   contentName:(self.gameStem ?: @"ps1_game")
+                                                      romTitle:[self translationGameTitle]
+                                                    discSerial:_discSerial
+                                                     cheatsDir:self.cheatsDir
+                                                     localeTag:[self translationLocale]];
+    __weak __typeof__(self) weakSelf = self;
+    _cheatManager.hardcoreBlockedProvider = ^BOOL {
+        __typeof__(self) s = weakSelf;
+        return s != nil && s->_achievements != nil && s->_achievements.hardcoreRestrictionsActive;
+    };
+    _cheatManager.onStateChanged = ^{
+        __typeof__(self) s = weakSelf;
+        if (s) [s reloadMenuData];
+    };
+    const BOOL hardcoreConfigured =
+        self.achievementConfiguration != nil &&
+        [self.achievementConfiguration[@"enabled"] boolValue] &&
+        [self.achievementConfiguration[@"hardcore"] boolValue];
+    _hasEnabledCheats = [_cheatManager prepareOnBootAllowAutoEnable:!hardcoreConfigured];
 }
 
 - (void)setupHaptics {
@@ -2882,7 +2858,7 @@ static NSString* AspectModeLabel(uint32_t m) {
         if (stored.length > 0) return stored;
         if ([key isEqualToString:@"beetle_psx_hw_replace_textures"] ||
             [key isEqualToString:@"beetle_psx_hw_track_textures"]) {
-            return (s.graphicsConfig.hd_textures_enabled != 0) ? @"enabled" : @"disabled";
+            return s->_hdTexturesEnabledAtomic.load(std::memory_order_acquire) ? @"enabled" : @"disabled";
         }
         return nil;
     };
@@ -3346,10 +3322,30 @@ static NSString* AspectModeLabel(uint32_t m) {
         [s closeQuickMenuAndResume];
         [s showToast:@"Textures HD rechargées"];
     }]];
+    NSString* cheatsDetail = hardcoreBlocked
+        ? @"Bloqué (Hardcore) ›"
+        : (_cheatManager.enabledCount > 0
+               ? [NSString stringWithFormat:@"%lu actif(s) ›", (unsigned long)_cheatManager.enabledCount]
+               : @"Catalogue PS1 ›");
+    [sysRows addObject:[RBBeetleMetalMenuRow rowWithTitle:@"Codes de triche"
+                                                   detail:cheatsDetail
+                                              destructive:NO
+                                                  handler:^{
+        __typeof__(self) s = weakSelf;
+        if (!s || !s->_cheatManager || !s->_menuNav) return;
+        UIViewController* vc = [s->_cheatManager makeCheatListViewControllerWithResumeHandler:^{
+            __typeof__(self) inner = weakSelf;
+            if (inner) [inner closeQuickMenuAndResume];
+        }];
+        if (vc) {
+            [s->_menuNav pushViewController:vc animated:YES];
+        }
+    }]];
     [sysRows addObject:[RBBeetleMetalMenuRow rowWithTitle:@"Réinitialiser la console" detail:nil destructive:NO handler:^{
         __typeof__(self) s = weakSelf;
         if (!s || !s.api || !s.instance) return;
         s.api->reset(s.instance);
+        [s->_cheatManager reapplyEnabledCheats];
         [s->_achievements notifyReset];
         [s closeQuickMenuAndResume];
     }]];
@@ -3403,35 +3399,6 @@ static NSString* AspectModeLabel(uint32_t m) {
         @{ @"title" : (isM4Menu ? @"Rendu Metal 4" : @"Rendu Metal 3.0"), @"rows" : gfxRows },
         @{ @"title" : @"Système", @"rows" : sysRows },
     ] mutableCopy];
-
-    if (_cheats.count > 0) {
-        NSMutableArray* cheatRows = [NSMutableArray array];
-        const NSUInteger cap = std::min<NSUInteger>(_cheats.count, 32u);
-        for (NSUInteger i = 0; i < cap; ++i) {
-            NSMutableDictionary<NSString*, id>* entry = _cheats[i];
-            NSString* title = entry[@"name"] ?: @"Cheat";
-            BOOL enabled = [entry[@"enabled"] boolValue];
-            [cheatRows addObject:[RBBeetleMetalMenuRow
-                rowWithTitle:title
-                      detail:(enabled ? @"Activé" : (hardcoreBlocked ? @"Bloqué (Hardcore)" : @"Désactivé"))
-                 destructive:NO
-                     handler:^{
-                __typeof__(self) s = weakSelf;
-                if (!s || i >= s->_cheats.count) return;
-                NSMutableDictionary<NSString*, id>* item = s->_cheats[i];
-                const BOOL nextEnabled = ![item[@"enabled"] boolValue];
-                if (nextEnabled && s->_achievements && s->_achievements.hardcoreRestrictionsActive) {
-                    [s closeQuickMenuAndResume];
-                    [s showToast:@"Codes bloqués (Mode Hardcore RA)"];
-                    return;
-                }
-                item[@"enabled"] = @(nextEnabled);
-                [s saveAndApplyCheats];
-                [s reloadMenuData];
-            }]];
-        }
-        [sections addObject:@{ @"title" : @"Codes de triche", @"rows" : cheatRows }];
-    }
 
     return sections;
 }
@@ -3574,6 +3541,8 @@ static NSString* AspectModeLabel(uint32_t m) {
     [BeetleMetalSkinOverlay clearImageCache];
     [_translationSession invalidate];
     _translationSession = nil;
+    [_cheatManager invalidate];
+    _cheatManager = nil;
 
     // Stop RetroAchievements synchronously BEFORE unload_game() so rcheevos never reads freed RAM.
     NSDictionary* raConfig = self.achievementConfiguration;
@@ -3628,6 +3597,8 @@ static NSString* AspectModeLabel(uint32_t m) {
     }
     [_translationSession invalidate];
     _translationSession = nil;
+    [_cheatManager invalidate];
+    _cheatManager = nil;
     if (!_orientationRestored) {
         _orientationRestored = YES;
         BeetleMetalOrientationSetGameMask(0);

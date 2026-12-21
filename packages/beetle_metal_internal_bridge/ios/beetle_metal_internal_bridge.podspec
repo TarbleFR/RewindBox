@@ -19,14 +19,15 @@ CoreAudio sink, and Upscale Studio (MetalFX + Core ML) behind a versioned MIT C 
   s.preserve_paths   = 'ThirdParty/**/*'
   s.dependency 'Flutter'
   s.dependency 'achievement_translation'
+  s.dependency 'neo_cheat_catalog'
   s.dependency 'neo_shader_kit'
   s.dependency 'retro_achievements_session'
   s.dependency 'rewind_translation'
   s.platform = :ios, '18.0'
   s.ios.deployment_target = '18.0'
-  s.frameworks = 'UIKit', 'Foundation', 'GameController', 'QuartzCore', 'Security', 'CoreHaptics', 'AVFoundation', 'Metal', 'CoreML', 'CoreImage', 'ImageIO', 'CoreGraphics'
+  s.frameworks = 'UIKit', 'Foundation', 'GameController', 'QuartzCore', 'Security', 'CoreHaptics', 'AVFoundation', 'Metal', 'CoreML', 'CoreImage', 'ImageIO', 'CoreGraphics', 'UniformTypeIdentifiers'
   s.weak_frameworks = 'MetalFX', 'Vision'
-  s.libraries = 'c++'
+  s.libraries = 'c++', 'z'
   s.pod_target_xcconfig = {
     'DEFINES_MODULE' => 'YES',
     'CLANG_CXX_LANGUAGE_STANDARD' => 'c++20',
