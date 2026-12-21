@@ -12,26 +12,26 @@
   "upstreamRevision": "7cac54161659421ed95c2cd1c0b0746539a4cd38",
   "dolphinEngineRepository": "https://github.com/dolphin-emu/dolphin.git",
   "dolphinEngineRevision": "0678b22da67efe193456c79b27a3922a826d7047",
-  "payloadFingerprint": "52e82e4f6024dfbd17a4f9e61dbaece73d35333f49c1c3aac1df66b03fa5fa0c",
+  "payloadFingerprint": "a7282d24277ba1b9494175ec20c0349a268f7f0c9d1bf7025b1867345f29ee74",
   "origin": {
-    "run": 50792496908,
+    "run": 50800698844,
     "attempt": 1,
-    "artifact": 17434326665,
-    "name": "DolphinCore-AchievementTranslation-e695e07b0724a3dc8c3e533bea0046f9d6e226e1",
-    "bytes": 10322825,
-    "sha256": "e02994d584c054efc4b8b164a948e17096ba65d301ce9d68c254bbbf4a966e65",
-    "expiresAt": "2027-01-04T11:46:45Z",
+    "artifact": 17436159833,
+    "name": "DolphinCore-AchievementTranslation-9e1215563a0bc335804decbb529eff338ce050a1",
+    "bytes": 10322896,
+    "sha256": "42beaaf55f83d81133e59015f47146d75b999c19458de53d8b98603d9d13e160",
+    "expiresAt": "2027-01-04T12:35:33Z",
     "workflow": ".github/workflows/achievement-translation-dolphin.yml",
-    "job": 156746000557,
+    "job": 156773791537,
     "jobName": "Build Dolphin Core arm64",
-    "source": "e695e07b0724a3dc8c3e533bea0046f9d6e226e1",
-    "tree": "d2f647fb28fe68721fe5e7c1470810d731222de2"
+    "source": "9e1215563a0bc335804decbb529eff338ce050a1",
+    "tree": "c08667d40749d97a4dbeb51314366c839495a104"
   },
   "binary": {
     "architecture": "arm64",
     "minimumOS": "17.4.0",
-    "bytes": 17716080,
-    "sha256": "4c11d009dac8067ab7c17c245ed7d5dec15486712e5c07cd3df585d6a71d4427",
+    "bytes": 17716264,
+    "sha256": "0c60c1b3b9168e8481772134298b37cdb970d49130922254b6b18ed2a66d3088",
     "weakFrameworks": [
       "/System/Library/Frameworks/MetalFX.framework/MetalFX"
     ],
@@ -40,7 +40,7 @@
     "useRetroAchievements": true
   },
   "sourceInputs": {
-    "build-utils/patch_dolphin_internal_core_v2.py": "29552260a8732f3cd24d30d42aa70ce6b66166a30a60351569dd8b5d4e73a684",
+    "build-utils/patch_dolphin_internal_core_v2.py": "f7e268fbafe4023eba4e45adc7568539b8309f2d5264ddbb43896e62ddbd8c74",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementPresentation.inc": "8402b3b8600a6b95ac71582023257eca506f223933ff4ca8994ace7560228980",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc": "5ac165e4bd027155b708bfba3a715f06be7fdd59570c6fa805d873a700b9a730",
     "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "d0aaed941ff74558cb2eba9e43df0a20ecc501ef2ae8b527e950866f55c996a5",
@@ -49,7 +49,7 @@
     "packages/dolphin_internal_bridge/core/NeoStationSavestates.inc": "b65ffe87f347d579314316d09980a7d9ee6a3a016045c839f71eb8cd7637df20",
     "packages/dolphin_internal_bridge/core/NeoStationSession.inc": "feb21a86b0b75db6017ef78e9ae2d0aeac61b166217162fda5228852e769c388",
     "packages/dolphin_internal_bridge/core/NeoStationStateCompression.inc": "99810629d90591bbd0dd614e77b283a75c2f3332e29ab0d1a938e34305d61780",
-    "packages/dolphin_internal_bridge/core/iCubeCachedInterpreter.cpp.inc": "5edce518026a342266aa281408f03f1d9c56ccd6dda66e137be32a9b4a8efcd7",
+    "packages/dolphin_internal_bridge/core/iCubeCachedInterpreter.cpp.inc": "f23b45e3bbbf18f7644adc26b92dbcb4ea1a85c0f439cf0f6af6a796df0df2fa",
     "packages/dolphin_internal_bridge/core/iCubeCachedInterpreter.h.inc": "cca06a58561002a53181fc72627f17b5147a02a039995c33a8864613ea901e85",
     "packages/dolphin_internal_bridge/core/iCubeCachedInterpreterBlockCache.cpp.inc": "f0c6bb867604f3823b2c2fd5bd246fc684bc2a7623ee19ba756915f4894d8bad",
     "packages/dolphin_internal_bridge/core/iCubeCachedInterpreterBlockCache.h.inc": "cdbb584d294501d3f4984b9327644a92356d300059b5c6d8945e9172c6846a38",
@@ -59,10 +59,10 @@
     "packages/dolphin_internal_bridge/core/iCubeInterpreter_Paired.cpp.inc": "e41979f837495d1f2a0a052be2fc155f299778f95681e233f0a7600ce50a6aa9"
   },
   "replaces": {
-    "source": "9525d535a734241ba370ec5019217320ba73f5cb",
-    "run": 50763877355,
-    "artifact": 17422086653,
-    "payloadFingerprint": "2c7b1c6416411f879be5e8304c887a63b581f5005170289bee782216722191b7"
+    "source": "e695e07b0724a3dc8c3e533bea0046f9d6e226e1",
+    "run": 50792496908,
+    "artifact": 17434326665,
+    "payloadFingerprint": "52e82e4f6024dfbd17a4f9e61dbaece73d35333f49c1c3aac1df66b03fa5fa0c"
   },
-  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 with hidden visibility, Release OBJC/OBJCXX -O3 -mcpu=apple-a12, videometal -fno-exceptions, and ThinLTO (run 50792496908, job 156746000557, source e695e07b0724a3dc8c3e533bea0046f9d6e226e1 carrying Dolphin commits 079598e1c + 93e8b2031, upstream Dolphin 2609.0 0678b22da67efe193456c79b27a3922a826d7047 + DolphiniOS 7cac54161659421ed95c2cd1c0b0746539a4cd38 + Provenance-Emu/iCube CIR & PsNeon 13cb37e214e45c55b57bff1a7c40be30e5218716 GPL-2.0-or-later; binary 17716080 bytes / 16.90 MB, 780 exports, 60/60 neostation_dolphin_*, 0 Wiimmfi, netplayAbi=1, achievementPresenter=1, useRetroAchievements=true). Stays on Metal 4 with 4x 3D and 4x XFB intact, 16x AF intact, JITARM64 priority + CIR+ fallback intact, all LiveDebug JSON telemetry keys preserved, and all proven Segment 47 wins retained (739489ab4 HUD CIR+ & 12-locale internal settings menu, 7aedac8ea/a92e7924a Dual Core default, 7257bcc4a safe CIR+ opts reaching 59.15-59.95 FPS at 4x in 12-kart race bursts, 9525d535a bulk contiguous Dual-Core FIFO drain). Fixes the proven Segment 47 (IPA 959, 9525d535a) Dual-Core regression (BlockingLoop 4096-isb P-core spin burning +38% user CPU + 3,500-5,173/s GatherPipe condvar wakeups / 9.9% sys + 2x USER_INTERACTIVE triggering 1.5s A18 Pro CLPC throttling 59.95 -> 22.03-36 FPS, enc 0.60 -> 4.09 ms at Th=1) via 2 isolated commits on Claude: (1) 079598e1c reduces BlockingLoop spin 4096 -> 32 isb (<0.4 us) and coalesces Dual-Core GatherPipeBursted wakeups (up to 8 KiB clamped to HiWatermark/2 and FIFO/4) with immediate drains on FlushGpu, CoreTiming::Idle, AsyncRequests, CP register writes, and 1000 Hz GPUSleepCallback; (2) 93e8b2031 schedules Dual-Core Video thread at QOS_CLASS_USER_INITIATED while keeping CPU thread at QOS_CLASS_USER_INTERACTIVE. Physical runtime on iPhone NOT YET MEASURED."
+  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 with hidden visibility, Release OBJC/OBJCXX -O3 -mcpu=apple-a12, videometal -fno-exceptions, and ThinLTO (run 50800698844, job 156773791537, source 9e1215563a0bc335804decbb529eff338ce050a1 carrying Dolphin commits bec8fd113 + 78c031b56 on top of Dual-Core fixes 079598e1c + 93e8b2031, upstream Dolphin 2609.0 0678b22da67efe193456c79b27a3922a826d7047 + DolphiniOS 7cac54161659421ed95c2cd1c0b0746539a4cd38 + Provenance-Emu/iCube CIR & PsNeon 13cb37e214e45c55b57bff1a7c40be30e5218716 GPL-2.0-or-later; binary 17716264 bytes / 16.90 MB, 780 exports, 60/60 neostation_dolphin_*, 0 Wiimmfi, netplayAbi=1, achievementPresenter=1, useRetroAchievements=true). Stays on Metal 4 with 4x 3D and 4x XFB intact, 16x AF intact, JITARM64 priority + CIR+ fallback intact, all LiveDebug JSON telemetry keys preserved, and all proven Segment 47 wins + Dual-Core CLPC fixes (079598e1c + 93e8b2031) retained. Adds 2 isolated proven code-level fixes without requiring an IPA first: (1) bec8fd113 hardens CIR+ StoreLoopFill and CacheLoopFlush against s32 downcount overflow (bulk_count > 0x3FFFFFFFu / per_iter_cycles) and skipped prefix ops (!loop_prefix_has_skip), upgrades canonical 32-byte stride non-wrapping CacheLoopFlush from O(N) per-line calls to O(1) JitInterface::InvalidateICacheLines(base, bulk_count), and enables MAIN_CIR_STORE_LOOP_FF and MAIN_CIR_CACHE_LOOP_FF by default; (2) 78c031b56 fixes FramebufferManager::ClearEFB deferred EFB reinterpret cancellation to accept clamped sub-EFB color+alpha clears covering all valid_bounds of m_efb_color_texture (e.g. MKW 2432x1824 inside 2560x2112), eliminating dead fullscreen FBFetch passes before clear while safely flushing partial clears that leave live pixels outside target_rc. Physical runtime on iPhone NOT YET MEASURED."
 }
