@@ -1152,7 +1152,7 @@ static BOOL S2ArmStageNxnativeCatalog(NSString *_Nullable catalogPath, NSString 
   const char *allTitles = "1";
   int vertexProfile = setenv("S2A_RB_NVN2_VATTR_PREFIX", fastFusion ? "1" : "0", 0);
   int stagingProfile = setenv("S2A_RB_UP_PRESSURE_TRIM", allTitles, 0);
-  int workgroupProfile = setenv("S2A_RB_WG_CADENCE_IDLE", allTitles, 0);
+  int workgroupProfile = setenv("S2A_RB_WG_CADENCE_IDLE", (workgroup && strcmp(workgroup, "0") != 0) ? allTitles : "0", 0);
   int archiveProfile = setenv("S2A_RB_PSO_ARCHIVE_COALESCE", allTitles, 0);
   int workerProfile = setenv("S2A_RB_YIELD_WORKER_IDLE", allTitles, 0);
   int readAheadProfile = setenv("S2A_RB_POOL_QUEUE_BUDGET", allTitles, 0);
