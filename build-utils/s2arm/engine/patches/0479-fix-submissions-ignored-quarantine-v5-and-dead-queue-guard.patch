@@ -1,7 +1,7 @@
 # RewindBox (patch 0479): fix Segment 54 PASS 1 (IPA 958, Mario Kart World) GPU error
 # quarantine poisoning and dead-queue re-upload storm on Metal 4 SubmissionsIgnored:
 # - Treat pure SubmissionsIgnored / InnocentVictim rejections (MTL4CommandQueueErrorDomain
-#   Code=5 / IOGPUCommandQueueErrorDomain Code=4,5 / MTLCommandBufferErrorIgnored) as
+#   Code=5 / IOGPUCommandQueueErrorDomain Code=4,5 / MTLCommandBufferErrorAccessRevoked) as
 #   blameless in quar_blameless() so collateral rejections never quarantine innocent pairs.
 # - Bump QUAR_HEAD from v4 to v5 so poisoned v4 gpu_quarantine.tsv files (91 innocent MKW
 #   pairs skipped from frame 0 in Segment 54 PASS 2) are automatically purged and relearned.
@@ -27,8 +27,8 @@ index a820e0e39..4876c30ed 100644
 +        return e.code == 4 || (include_victim && e.code == 5);
 +    if ([e.domain isEqualToString:@"MTL4CommandQueueErrorDomain"])
 +        return e.code == 5;
-+    if ([e.domain isEqualToString:MTLCommandBufferErrorDomain])
-+        return e.code == MTLCommandBufferErrorIgnored;
++    if ([e.domain isEqualToString:MTLCommandBufferErrorDomain] && e.code == MTLCommandBufferErrorAccessRevoked)
++        return 1;
 +    NSString *d = e.localizedDescription;
 +    if (!d) return 0;
 +    if ([d containsString:@"SubmissionsIgnored"]) return 1;
