@@ -416,6 +416,12 @@ static inline float compute_nds3d_fog_weight(float d0, constant Nds3DFrameUnifor
     return clamp(fogWeight, 0.0f, 1.0f);
 }
 
+static inline uchar2 pack_poly_info_tile(half4 info) {
+    const uchar id = uchar(uint(float(info.r) * 63.0f + 0.5f));
+    const uchar flags = ((info.g >= 0.5h) ? 1u : 0u) | ((info.b > 0.5h) ? 2u : 0u);
+    return uchar2(id, flags);
+}
+
 kernel void nds3d_post_edgemark_fog(
     texture2d<half,  access::read>  inColor      [[texture(0)]],
     texture2d<half,  access::read>  inPolyInfo   [[texture(1)]],
@@ -423,19 +429,48 @@ kernel void nds3d_post_edgemark_fog(
     device uchar4*                  outColor8888 [[buffer(0)]],
     device ushort*                  outColor5551 [[buffer(1)]],
     constant Nds3DFrameUniforms&    u            [[buffer(2)]],
-    uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= u.fbWidth || gid.y >= u.fbHeight) return;
+    uint2 gid [[thread_position_in_grid]],
+    uint2 lid [[thread_position_in_threadgroup]]) {
+    // 18x18 threadgroup SRAM tile (648 B) caches polyID + wireframe/fog flags once per pixel
+    // so 4-neighbor Edge Marking avoids 4x redundant DRAM polyInfo reads and skips 100% of
+    // depth DRAM reads on the ~98-99% interior/sky pixels where id0 == nid.
+    threadgroup uchar2 sPoly[18][18];
+    const uint tx = lid.x + 1u;
+    const uint ty = lid.y + 1u;
+    const bool inBounds = (gid.x < u.fbWidth) && (gid.y < u.fbHeight);
+    const bool needAux = (u.enableEdgeMark != 0u) || (u.enableFog != 0u);
+
+    if (needAux) {
+        if (inBounds) {
+            sPoly[ty][tx] = pack_poly_info_tile(inPolyInfo.read(gid));
+            if (u.enableEdgeMark != 0u) {
+                if (lid.x == 0u && gid.x > 0u) {
+                    sPoly[ty][0] = pack_poly_info_tile(inPolyInfo.read(uint2(gid.x - 1u, gid.y)));
+                }
+                if (lid.x == 15u && gid.x + 1u < u.fbWidth) {
+                    sPoly[ty][17] = pack_poly_info_tile(inPolyInfo.read(uint2(gid.x + 1u, gid.y)));
+                }
+                if (lid.y == 0u && gid.y > 0u) {
+                    sPoly[0][tx] = pack_poly_info_tile(inPolyInfo.read(uint2(gid.x, gid.y - 1u)));
+                }
+                if (lid.y == 15u && gid.y + 1u < u.fbHeight) {
+                    sPoly[17][tx] = pack_poly_info_tile(inPolyInfo.read(uint2(gid.x, gid.y + 1u)));
+                }
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    if (!inBounds) return;
 
     half4 col = inColor.read(gid);
-    const bool needAux = (u.enableEdgeMark != 0u) || (u.enableFog != 0u);
-    const half4 info0 = needAux ? inPolyInfo.read(gid) : half4(0.0h);
-    const float d0 = needAux ? inDepth.read(gid).r : 0.0f;
+    const uchar2 selfInfo = needAux ? sPoly[ty][tx] : uchar2(0u, 0u);
+    bool hasD0 = false;
+    float d0 = 0.0f;
 
-    // 1. Hardware Edge Marking (Nintendo DS 4-neighbor PolyID & depth check)
-    if (u.enableEdgeMark != 0u && info0.g < 0.5h) {
-        const uint id0 = uint(float(info0.r) * 63.0f + 0.5f);
-        const bool clearEdge = (id0 != u.clearPolyID) && (d0 < u.clearDepth);
-
+    // 1. Hardware Edge Marking (Nintendo DS 4-neighbor PolyID & lazy depth check)
+    if (u.enableEdgeMark != 0u && (selfInfo.y & 1u) == 0u) {
+        const uint id0 = uint(selfInfo.x);
         bool mark = false;
         uint markId = id0;
 
@@ -444,17 +479,28 @@ kernel void nds3d_post_edgemark_fog(
             const int nx = int(gid.x) + kOffsets[k].x;
             const int ny = int(gid.y) + kOffsets[k].y;
             if (nx < 0 || ny < 0 || nx >= int(u.fbWidth) || ny >= int(u.fbHeight)) {
-                if (clearEdge) {
-                    mark = true;
-                    markId = id0;
+                if (id0 != u.clearPolyID) {
+                    if (!hasD0) {
+                        d0 = inDepth.read(gid).r;
+                        hasD0 = true;
+                    }
+                    if (d0 < u.clearDepth) {
+                        mark = true;
+                        markId = id0;
+                    }
                 }
                 continue;
             }
-            const half4 ni = inPolyInfo.read(uint2(nx, ny));
-            if (ni.g >= 0.5h) continue; // wireframe neighbor
-            const uint nid = uint(float(ni.r) * 63.0f + 0.5f);
+            const uchar2 nb = sPoly[int(ty) + kOffsets[k].y][int(tx) + kOffsets[k].x];
+            if ((nb.y & 1u) != 0u) continue; // wireframe neighbor
+            const uint nid = uint(nb.x);
+            if (id0 == nid) continue;
+            if (!hasD0) {
+                d0 = inDepth.read(gid).r;
+                hasD0 = true;
+            }
             const float nd = inDepth.read(uint2(nx, ny)).r;
-            if (id0 != nid && d0 >= nd) {
+            if (d0 >= nd) {
                 mark = true;
                 markId = nid;
             }
@@ -467,7 +513,11 @@ kernel void nds3d_post_edgemark_fog(
     }
 
     // 2. Hardware Distance Fog
-    if (u.enableFog != 0u && info0.b > 0.5h) {
+    if (u.enableFog != 0u && (selfInfo.y & 2u) != 0u) {
+        if (!hasD0) {
+            d0 = inDepth.read(gid).r;
+            hasD0 = true;
+        }
         const half fogWeight = half(compute_nds3d_fog_weight(d0, u));
         if (u.enableFogAlphaOnly != 0u) {
             col.a = mix(col.a, half(u.fogColor.a), fogWeight);
@@ -499,18 +549,44 @@ kernel void nds3d_post_edgemark_fog_tex(
     texture2d<float, access::read>  inDepth    [[texture(2)]],
     texture2d<half,  access::write> outColor   [[texture(3)]],
     constant Nds3DFrameUniforms&    u          [[buffer(0)]],
-    uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= u.fbWidth || gid.y >= u.fbHeight) return;
+    uint2 gid [[thread_position_in_grid]],
+    uint2 lid [[thread_position_in_threadgroup]]) {
+    threadgroup uchar2 sPoly[18][18];
+    const uint tx = lid.x + 1u;
+    const uint ty = lid.y + 1u;
+    const bool inBounds = (gid.x < u.fbWidth) && (gid.y < u.fbHeight);
+    const bool needAux = (u.enableEdgeMark != 0u) || (u.enableFog != 0u);
+
+    if (needAux) {
+        if (inBounds) {
+            sPoly[ty][tx] = pack_poly_info_tile(inPolyInfo.read(gid));
+            if (u.enableEdgeMark != 0u) {
+                if (lid.x == 0u && gid.x > 0u) {
+                    sPoly[ty][0] = pack_poly_info_tile(inPolyInfo.read(uint2(gid.x - 1u, gid.y)));
+                }
+                if (lid.x == 15u && gid.x + 1u < u.fbWidth) {
+                    sPoly[ty][17] = pack_poly_info_tile(inPolyInfo.read(uint2(gid.x + 1u, gid.y)));
+                }
+                if (lid.y == 0u && gid.y > 0u) {
+                    sPoly[0][tx] = pack_poly_info_tile(inPolyInfo.read(uint2(gid.x, gid.y - 1u)));
+                }
+                if (lid.y == 15u && gid.y + 1u < u.fbHeight) {
+                    sPoly[17][tx] = pack_poly_info_tile(inPolyInfo.read(uint2(gid.x, gid.y + 1u)));
+                }
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    if (!inBounds) return;
 
     half4 col = inColor.read(gid);
-    const bool needAux = (u.enableEdgeMark != 0u) || (u.enableFog != 0u);
-    const half4 info0 = needAux ? inPolyInfo.read(gid) : half4(0.0h);
-    const float d0 = needAux ? inDepth.read(gid).r : 0.0f;
+    const uchar2 selfInfo = needAux ? sPoly[ty][tx] : uchar2(0u, 0u);
+    bool hasD0 = false;
+    float d0 = 0.0f;
 
-    if (u.enableEdgeMark != 0u && info0.g < 0.5h) {
-        const uint id0 = uint(float(info0.r) * 63.0f + 0.5f);
-        const bool clearEdge = (id0 != u.clearPolyID) && (d0 < u.clearDepth);
-
+    if (u.enableEdgeMark != 0u && (selfInfo.y & 1u) == 0u) {
+        const uint id0 = uint(selfInfo.x);
         bool mark = false;
         uint markId = id0;
 
@@ -519,17 +595,28 @@ kernel void nds3d_post_edgemark_fog_tex(
             const int nx = int(gid.x) + kOffsets[k].x;
             const int ny = int(gid.y) + kOffsets[k].y;
             if (nx < 0 || ny < 0 || nx >= int(u.fbWidth) || ny >= int(u.fbHeight)) {
-                if (clearEdge) {
-                    mark = true;
-                    markId = id0;
+                if (id0 != u.clearPolyID) {
+                    if (!hasD0) {
+                        d0 = inDepth.read(gid).r;
+                        hasD0 = true;
+                    }
+                    if (d0 < u.clearDepth) {
+                        mark = true;
+                        markId = id0;
+                    }
                 }
                 continue;
             }
-            const half4 ni = inPolyInfo.read(uint2(nx, ny));
-            if (ni.g >= 0.5h) continue;
-            const uint nid = uint(float(ni.r) * 63.0f + 0.5f);
+            const uchar2 nb = sPoly[int(ty) + kOffsets[k].y][int(tx) + kOffsets[k].x];
+            if ((nb.y & 1u) != 0u) continue;
+            const uint nid = uint(nb.x);
+            if (id0 == nid) continue;
+            if (!hasD0) {
+                d0 = inDepth.read(gid).r;
+                hasD0 = true;
+            }
             const float nd = inDepth.read(uint2(nx, ny)).r;
-            if (id0 != nid && d0 >= nd) {
+            if (d0 >= nd) {
                 mark = true;
                 markId = nid;
             }
@@ -541,7 +628,11 @@ kernel void nds3d_post_edgemark_fog_tex(
         }
     }
 
-    if (u.enableFog != 0u && info0.b > 0.5h) {
+    if (u.enableFog != 0u && (selfInfo.y & 2u) != 0u) {
+        if (!hasD0) {
+            d0 = inDepth.read(gid).r;
+            hasD0 = true;
+        }
         const half fogWeight = half(compute_nds3d_fog_weight(d0, u));
         if (u.enableFogAlphaOnly != 0u) {
             col.a = mix(col.a, half(u.fogColor.a), fogWeight);
