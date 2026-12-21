@@ -30,6 +30,15 @@ void ApplyMetal3DSettings(const Metal3DSettings& settings);
 uint32_t GetMetal3DLastPolyCount();
 void NotifyMetal3DMemoryPressure();
 
+// Temporary targeted diagnostic counters (to be removed after IPA measurement)
+struct Metal3DDiagSnapshot {
+    uint64_t beginNs = 0;
+    uint64_t geomNs = 0;
+    uint64_t endNs = 0;
+    uint64_t texReloads = 0;
+};
+Metal3DDiagSnapshot GetMetal3DDiagSnapshot();
+
 } // namespace DesmumeMetal
 
 extern GPU3DInterface gpu3DMetal;
