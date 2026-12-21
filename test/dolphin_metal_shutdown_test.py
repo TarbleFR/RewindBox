@@ -452,6 +452,8 @@ class DolphinMetalShutdownTests(unittest.TestCase):
             'FlushPendingReinterpret',
             'ExecuteReinterpretPixelData',
             'm_pending_reinterpret',
+            'covers_all_valid_color',
+            'GetTextureValidBounds(m_efb_color_texture.get(), &valid_bounds)',
             'RaFrameFastPeekContext',
             's_ra_fast_peek',
         ):
