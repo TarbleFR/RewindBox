@@ -5288,8 +5288,10 @@ s32 CachedInterpreter::StoreLoopFill(PowerPC::PowerPCState& ppc_state,
     return normal_distance;
 
   const u32 bulk_count = count - 1;  // iterations we bulk-fill; the records run the last one.
-  // Overflow guard on total = bulk_count * stride (32-bit guest space). stride is small (M <= 60).
+  // Overflow guard on total = bulk_count * stride (32-bit guest space) and downcount delta (s32).
   if (stride != 0 && bulk_count > (0xFFFFFFFFu / stride))
+    return normal_distance;
+  if (per_iter_cycles != 0 && bulk_count > (0x3FFFFFFFu / per_iter_cycles))
     return normal_distance;
   const u32 total = bulk_count * stride;
   if (total == 0)
@@ -5404,13 +5406,27 @@ s32 CachedInterpreter::CacheLoopFlush(PowerPC::PowerPCState& ppc_state,
     return normal_distance;
 
   const u32 bulk_count = count - 1;  // iterations we fast-forward; the records run the last one.
-  // Overflow guard on the byte span we step across (32-bit guest space). stride is a positive forward
-  // step; the addresses wrap mod 2^32 exactly as the guest addi would, so we only guard the multiply.
+  // Overflow guard on the byte span (32-bit guest space) and downcount delta (s32).
   if (stride != 0 && bulk_count > (0xFFFFFFFFu / stride))
+    return normal_distance;
+  if (per_iter_cycles != 0 && bulk_count > (0x3FFFFFFFu / per_iter_cycles))
     return normal_distance;
 
   // rA==0 form guaranteed by the recognizer => EA == gpr[reg_b], and line i is gpr[reg_b] + i*stride.
   const u32 base = ppc_state.gpr[reg_b];
+  // O(1) range invalidation for canonical 32-byte stride non-wrapping loops (DCFlushRange /
+  // DCInvalidateRange); falls back to per-line calls for non-32-byte strides or 32-bit wrap.
+  const auto invalidate_bulk_lines = [&]() {
+    if (stride == 32u && (base & ~0x1Fu) <= (0xFFFFFFFFu - (bulk_count * 32u)))
+    {
+      jit->InvalidateICacheLines(base, bulk_count);
+    }
+    else
+    {
+      for (u32 i = 0; i < bulk_count; ++i)
+        jit->InvalidateICacheLine(base + i * stride);
+    }
+  };
 
   // --- Validate twin (MAIN_CIR_CACHE_LOOP_FF_VALIDATE): run a REAL per-line reference loop (invalidate
   // each line + advance the base) as the authoritative reference, capture (base, CTR, Exceptions),
@@ -5438,8 +5454,7 @@ s32 CachedInterpreter::CacheLoopFlush(PowerPC::PowerPCState& ppc_state,
     (void)saved_exceptions;
 
     // Fast path (the SHIPPING path, committed last).
-    for (u32 i = 0; i < bulk_count; ++i)
-      jit->InvalidateICacheLine(base + i * stride);
+    invalidate_bulk_lines();
 
     ASSERT_MSG(DYNA_REC, ref_b == (base + bulk_count * stride),
                "CIR cache-loop validate: base mismatch at pc {:#010x} (ref {:#010x} vs fast {:#010x})",
@@ -5457,10 +5472,7 @@ s32 CachedInterpreter::CacheLoopFlush(PowerPC::PowerPCState& ppc_state,
   }
   else
   {
-    // Fast-forward: invalidate the icache line for each of the first count-1 iterations in a tight C++
-    // loop (no per-op interpreter dispatch). EA_i == base + i*stride (rA==0 form).
-    for (u32 i = 0; i < bulk_count; ++i)
-      jit->InvalidateICacheLine(base + i * stride);
+    invalidate_bulk_lines();
   }
 
   // --- Exact post-state: rB advanced by the fast-forwarded strides; leave CTR=1 so the real bdnz
@@ -5733,8 +5745,11 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
   // records in place and let them run the final iteration, whose not-taken bdnz then simply carries
   // on into the rest of the block.
   u32 loop_prefix_len = code_block.m_num_instructions;
+  bool loop_prefix_has_skip = false;
   for (u32 k = 0; k < code_block.m_num_instructions; ++k)
   {
+    if (m_code_buffer[k].skip)
+      loop_prefix_has_skip = true;
     if (m_code_buffer[k].canEndBlock)
     {
       loop_prefix_len = k + 1;
@@ -5743,7 +5758,8 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
   }
   StoreLoopMatch store_loop;
   u32 store_loop_per_iter = 0;
-  if (s_store_loop_ff && !IsDebuggingEnabled() && !jo.memcheck && !m_ppc_state.m_enable_dcache)
+  if (s_store_loop_ff && !loop_prefix_has_skip && !IsDebuggingEnabled() && !jo.memcheck &&
+      !m_ppc_state.m_enable_dcache)
   {
     store_loop = RecognizeStoreLoop(m_code_buffer.data(), loop_prefix_len, js.blockStart);
     if (store_loop.matched)
@@ -5776,7 +5792,7 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
   // store-loop and cache-loop shapes are mutually exclusive (stb vs dcbX), so at most one matches.
   CacheLoopMatch cache_loop;
   u32 cache_loop_per_iter = 0;
-  if (s_cache_loop_ff && !IsDebuggingEnabled())
+  if (s_cache_loop_ff && !loop_prefix_has_skip && !IsDebuggingEnabled())
   {
     cache_loop = RecognizeCacheLoop(m_code_buffer.data(), loop_prefix_len, js.blockStart);
     if (cache_loop.matched)

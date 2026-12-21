@@ -465,6 +465,9 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertEqual(cir.count('ppc_state.SetCarry(carry != 0 || a != 0);'), 2)
         self.assertEqual(cir.count('while (rt == rs && jj < code_block.m_num_instructions &&'), 4)
         self.assertIn('if (!load_store_fast && !s_specialized_fp_arith && !s_dead_fprf_elim)', cir)
+        self.assertEqual(cir.count('bulk_count > (0x3FFFFFFFu / per_iter_cycles)'), 2)
+        self.assertIn('jit->InvalidateICacheLines(base, bulk_count);', cir)
+        self.assertEqual(cir.count('!loop_prefix_has_skip'), 2)
         for cir_flag in (
             'MAIN_CIR_SPECIALIZED_FP_LS{{System::Main, "Core", "CIRSpecializedFpLs"}, true}',
             'MAIN_CIR_SPECIALIZED_PSQ{{System::Main, "Core", "CIRSpecializedPsq"}, true}',
@@ -474,6 +477,8 @@ class DolphinMetalShutdownTests(unittest.TestCase):
             'MAIN_CIR_DEAD_FLAG_ELIM{{System::Main, "Core", "CIRDeadFlagElim"}, true}',
             'MAIN_CIR_DEAD_FPRF_ELIM{{System::Main, "Core", "CIRDeadFprfElim"}, true}',
             'MAIN_CIR_PSQ_FASTPATH{{System::Main, "Core", "CIRPsqFastPath"}, true}',
+            'MAIN_CIR_CACHE_LOOP_FF{{System::Main, "Core", "CIRCacheLoopFF"}, true}',
+            'MAIN_CIR_STORE_LOOP_FF{{System::Main, "Core", "CIRStoreLoopFF"}, true}',
         ):
             self.assertIn(cir_flag, patch_src)
         # Dual Core default (Softcore RA preserved, Hardcore single-core) + internal settings + CIR+ HUD badge.
