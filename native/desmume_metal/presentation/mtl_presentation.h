@@ -85,6 +85,9 @@ public:
     // Frame Interpolation, and presents to main (and optional AirPlay) CAMetalLayer.
     void Present(const DualScreenFrame& frame, PresentMetrics& outMetrics);
 
+    // Invoked on the dedicated 120 Hz CADisplayLink thread (1 single drawable per 8.33 ms VSync).
+    void OnAsyncDisplayTick(double observedDisplayHz);
+
     // Captures last composed dual-screen image as RGBA8888 for screenshots & RewindTranslation OCR.
     int CaptureLastRGBA(uint8_t** outRgba, uint32_t* outW, uint32_t* outH);
 
@@ -101,6 +104,9 @@ private:
                                         uint32_t outW, uint32_t outH);
     bool EnsureFrameInterpResources(uint32_t surfW, uint32_t surfH);
     void ReleaseFrameInterpResources();
+    void EnsureAsyncPacerStarted(uint32_t targetHz);
+    void PauseAsyncPacerAndDrain();
+    void StopAsyncPacer();
 
     void EncodeComposePass(FramePacket& pkt,
                            id<MTLTexture> targetTex,
@@ -126,6 +132,7 @@ private:
     uint32_t surfaceW_ = 1;
     uint32_t surfaceH_ = 1;
     bool isPortrait_ = false;
+    uint64_t layerConfigGen_ = 1;
     ScreenRectPx lastTopRect_{};
     ScreenRectPx lastBottomRect_{};
 
@@ -143,10 +150,11 @@ private:
     bool pipelinesInit_ = false;
 
     // Source screen textures (0=Top, 1=Bottom):
-    // - Compact 256x192 / MetalFX Spatial inputs use tiled MTLStorageModeShared textures
+    // - Compact 256x192 / MetalFX Spatial inputs use 2-slot tiled MTLStorageModeShared rings
     // - High-res (>= 256K px) non-Spatial screens use 2-slot linear MTLBuffer-backed textures
     //   for ~10x faster UMA linear memcpy (eliminates single-thread CPU Morton swizzle)
-    id<MTLTexture> screenTiledTex_[2] = {nil, nil};
+    // Both 2-slot rings are protected by WaitTimelineLag(2u) so CPU uploads never race queue4_.
+    id<MTLTexture> screenTiledTex_[2][2] = {{nil, nil}, {nil, nil}};
     id<MTLBuffer> screenLinBuf_[2][2] = {{nil, nil}, {nil, nil}};
     id<MTLTexture> screenLinTex_[2][2] = {{nil, nil}, {nil, nil}};
     size_t screenLinRowBytes_[2] = {0, 0};
@@ -186,23 +194,54 @@ private:
     uint32_t fgCoarseBx_ = 0, fgCoarseBy_ = 0;
     uint32_t fgFineBx_ = 0, fgFineBy_ = 0;
 
-    id<MTLTexture> fgComposedTex_ = nil;
+    static constexpr uint32_t kFiSnapCount = kFiSnapSlots;
+
+    id<MTLTexture> fgComposedTex_[kFiSnapCount] = {nil, nil, nil, nil};
     id<MTLTexture> fgHalfColor_[2] = {nil, nil};
     id<MTLTexture> fgLuma4_[2] = {nil, nil};
     id<MTLTexture> fgLuma16_[2] = {nil, nil};
-    id<MTLTexture> fgMidTex_ = nil;
+    id<MTLTexture> fgMidTex_[kFiSnapCount] = {nil, nil, nil, nil};
     id<MTLTexture> fgDepthTex_ = nil;
     id<MTLTexture> fgMotionTex_ = nil;
     id<MTLBuffer> fgCoarseMv_ = nil;
     id<MTLBuffer> fgFineMv_ = nil;
     id<MTLBuffer> fgCutCounter_ = nil;
-    id<MTLBuffer> fgSceneCutFlag_ = nil;
+    id<MTLBuffer> fgSceneCutFlag_[kFiSnapCount] = {nil, nil, nil, nil};
 
     bool fgDepthCleared_ = false;
     bool fgHasPrev_ = false;
     bool fgResetNext_ = true;
     uint32_t fgSlot_ = 0;
+    uint32_t fgSnapCursor_ = 0;
     double fgLastNativeTimeS_ = 0.0;
+
+    // Dedicated CADisplayLink 120 Hz async presenter state (0 EmuThread nextDrawable blocking)
+    struct AsyncFiSnapshot {
+        uint64_t seq = 0;
+        uint64_t readyEventVal = 0;
+        uint64_t configGen = 0;
+        uint32_t snapIdx = 0;
+        uint32_t drawW = 0;
+        uint32_t drawH = 0;
+        id<MTLTexture> composedTex = nil;
+        id<MTLTexture> midTex = nil;
+        id<MTLBuffer> sceneCutBuf = nil;
+        id<MTLRenderPipelineState> copyPso = nil;
+        id<MTLRenderPipelineState> copyCutPso = nil;
+    };
+    id asyncPacerObj_ = nil; // RBDesmumeMetalDisplayPacer*
+    std::atomic<bool> asyncPacerEnabled_{false};
+    std::mutex asyncTickMutex_;
+    std::mutex asyncSnapMutex_;
+    AsyncFiSnapshot asyncSnaps_[kFiSnapCount]{};
+    AsyncFiSnapshot activeAsyncSnap_{};
+    int activeAsyncTickIdx_ = 0;
+    uint64_t fgSnapSeq_ = 0;
+    std::atomic<uint64_t> asyncLatestSeq_{0};
+    std::atomic<uint64_t> asyncSlotLiveSeq_[kFiSnapCount]{};
+    std::atomic<uint64_t> fgSnapConsumedVal_[kFiSnapCount]{};
+    std::atomic<uint32_t> asyncPresentedDelta_{0};
+    std::atomic<uint32_t> asyncInterpolatedDelta_{0};
 };
 
 } // namespace DesmumeMetal
