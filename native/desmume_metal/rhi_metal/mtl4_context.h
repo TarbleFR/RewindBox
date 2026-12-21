@@ -89,6 +89,7 @@ struct FramePacket {
 struct PresentSubPacket {
     bool useMetal4 = false;
     id m4CmdBuf = nil;      // id<MTL4CommandBuffer>
+    id m4ArgTableV = nil;   // id<MTL4ArgumentTable>
     id m4ArgTableF = nil;   // id<MTL4ArgumentTable>
     id<MTLCommandBuffer> m3CmdBuf = nil;
 };
@@ -275,6 +276,7 @@ public:
                             [device_ newCommandAllocatorWithDescriptor:midDesc error:&err];
                         id<MTL4CommandBuffer> midCb = [device_ newCommandBuffer];
                         if (midCb) midCb.label = [NSString stringWithFormat:@"DesmumeMetal.MidCB4.%u", i];
+                        id<MTL4ArgumentTable> midTv = makeTable(@"DesmumeMetal.MidArgV");
                         id<MTL4ArgumentTable> midTf = makeTable(@"DesmumeMetal.MidArgF");
 
                         MTL4CommandAllocatorDescriptor* natDesc = [MTL4CommandAllocatorDescriptor new];
@@ -283,11 +285,12 @@ public:
                             [device_ newCommandAllocatorWithDescriptor:natDesc error:&err];
                         id<MTL4CommandBuffer> natCb = [device_ newCommandBuffer];
                         if (natCb) natCb.label = [NSString stringWithFormat:@"DesmumeMetal.NatCB4.%u", i];
+                        id<MTL4ArgumentTable> natTv = makeTable(@"DesmumeMetal.NatArgV");
                         id<MTL4ArgumentTable> natTf = makeTable(@"DesmumeMetal.NatArgF");
 
                         if (!alloc || !cb || !tv || !tf || !tc ||
-                            !midAlloc || !midCb || !midTf ||
-                            !natAlloc || !natCb || !natTf) {
+                            !midAlloc || !midCb || !midTv || !midTf ||
+                            !natAlloc || !natCb || !natTv || !natTf) {
                             slotsOk = false;
                             break;
                         }
@@ -298,9 +301,11 @@ public:
                         m4ArgC_[i] = tc;
                         m4MidAlloc_[i] = midAlloc;
                         m4MidCb_[i] = midCb;
+                        m4MidArgV_[i] = midTv;
                         m4MidArgF_[i] = midTf;
                         m4NatAlloc_[i] = natAlloc;
                         m4NatCb_[i] = natCb;
+                        m4NatArgV_[i] = natTv;
                         m4NatArgF_[i] = natTf;
                     }
                 }
@@ -332,9 +337,16 @@ public:
                             id<MTL4CommandBuffer> pcb = [device_ newCommandBuffer];
                             if (pcb) pcb.label = [NSString stringWithFormat:@"DesmumeMetal.AsyncPresCB4.%u", i];
                             asyncPresCb_[i] = pcb;
+                            asyncPresArgV_[i] = makeTable(@"DesmumeMetal.AsyncPresArgV");
                             asyncPresArgF_[i] = makeTable(@"DesmumeMetal.AsyncPresArgF");
+                            asyncPresRectBuf_[i] = [device_ newBufferWithLength:64 options:MTLResourceStorageModeShared];
+                            if (asyncPresRectBuf_[i]) {
+                                asyncPresRectBuf_[i].label =
+                                    [NSString stringWithFormat:@"DesmumeMetal.AsyncPresRect.%u", i];
+                            }
                             asyncPresSem_[i] = dispatch_semaphore_create(1);
-                            if (!asyncPresAlloc_[i] || !asyncPresCb_[i] || !asyncPresArgF_[i] || !asyncPresSem_[i]) {
+                            if (!asyncPresAlloc_[i] || !asyncPresCb_[i] || !asyncPresArgV_[i] ||
+                                !asyncPresArgF_[i] || !asyncPresRectBuf_[i] || !asyncPresSem_[i]) {
                                 asyncOk = false;
                                 break;
                             }
@@ -353,6 +365,12 @@ public:
                         }
                     }
                     if (asyncOk) {
+                        for (uint32_t i = 0; i < kFrameSlots; ++i) {
+                            if (asyncPresRectBuf_[i]) {
+                                [resSet addAllocation:asyncPresRectBuf_[i]];
+                            }
+                        }
+                        [resSet commit];
                         [pq4 addResidencySet:resSet];
                         presentQueue4_ = pq4;
                     } else {
@@ -363,7 +381,9 @@ public:
                         for (uint32_t i = 0; i < kFrameSlots; ++i) {
                             asyncPresAlloc_[i] = nil;
                             asyncPresCb_[i] = nil;
+                            asyncPresArgV_[i] = nil;
                             asyncPresArgF_[i] = nil;
+                            asyncPresRectBuf_[i] = nil;
                             asyncPresSem_[i] = nil;
                         }
                     }
@@ -447,13 +467,17 @@ public:
             m4ArgC_[i] = nil;
             m4MidAlloc_[i] = nil;
             m4MidCb_[i] = nil;
+            m4MidArgV_[i] = nil;
             m4MidArgF_[i] = nil;
             m4NatAlloc_[i] = nil;
             m4NatCb_[i] = nil;
+            m4NatArgV_[i] = nil;
             m4NatArgF_[i] = nil;
             asyncPresAlloc_[i] = nil;
             asyncPresCb_[i] = nil;
+            asyncPresArgV_[i] = nil;
             asyncPresArgF_[i] = nil;
+            asyncPresRectBuf_[i] = nil;
             asyncPresSem_[i] = nil;
         }
         for (uint32_t i = 0; i < kFiSnapSlots; ++i) {
@@ -987,6 +1011,7 @@ public:
                                 id<MTLTexture> tex0,
                                 id<MTLTexture> tex1,
                                 id<MTLBuffer> cutBuf,
+                                const float rectNdc[4],
                                 uint64_t waitReadyVal,
                                 uint32_t snapIdx,
                                 uint64_t& outConsumedVal,
@@ -994,7 +1019,7 @@ public:
                                 uint64_t expectedSeq = 0) {
         outConsumedVal = 0;
         if (shutDown_.load(std::memory_order_acquire) || !IsAsyncPresentReady() ||
-            !drawable || !drawable.texture || !pso || !tex0 || snapIdx >= kFiSnapSlots) {
+            !drawable || !drawable.texture || !pso || !tex0 || !rectNdc || snapIdx >= kFiSnapSlots) {
             return false;
         }
         if (liveSeqPtr && liveSeqPtr->load(std::memory_order_acquire) != expectedSeq) {
@@ -1007,8 +1032,10 @@ public:
             dispatch_semaphore_t sem = asyncPresSem_[psSlot];
             id<MTL4CommandAllocator> alloc = asyncPresAlloc_[psSlot];
             id<MTL4CommandBuffer> cb = asyncPresCb_[psSlot];
+            id<MTL4ArgumentTable> tv = asyncPresArgV_[psSlot];
             id<MTL4ArgumentTable> tf = asyncPresArgF_[psSlot];
-            if (!sem || !alloc || !cb || !tf) return false;
+            id<MTLBuffer> rectBuf = asyncPresRectBuf_[psSlot];
+            if (!sem || !alloc || !cb || !tv || !tf || !rectBuf) return false;
 
             if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 250LL * NSEC_PER_MSEC)) != 0) {
                 return false;
@@ -1018,6 +1045,8 @@ public:
                 return false;
             }
 
+            std::memcpy(rectBuf.contents, rectNdc, sizeof(float) * 4u);
+
             [alloc reset];
             [cb beginCommandBufferWithAllocator:alloc];
             if (residencySet_) {
@@ -1026,13 +1055,16 @@ public:
 
             MTL4RenderPassDescriptor* rp = [MTL4RenderPassDescriptor new];
             rp.colorAttachments[0].texture = drawable.texture;
-            rp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+            rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+            rp.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
             rp.colorAttachments[0].storeAction = MTLStoreActionStore;
             id<MTL4RenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
             if (enc) {
                 enc.label = cutBuf ? @"DesmumeMetal.AsyncFG.Mid4" : @"DesmumeMetal.AsyncFG.Nat4";
                 [enc setRenderPipelineState:pso];
+                [enc setArgumentTable:tv atStages:MTLRenderStageVertex];
                 [enc setArgumentTable:tf atStages:MTLRenderStageFragment];
+                [tv setAddress:rectBuf.gpuAddress atIndex:0];
                 [tf setTexture:tex0.gpuResourceID atIndex:0];
                 if (tex1) {
                     [tf setTexture:tex1.gpuResourceID atIndex:1];
@@ -1040,7 +1072,7 @@ public:
                 if (cutBuf) {
                     [tf setAddress:cutBuf.gpuAddress atIndex:0];
                 }
-                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
                 [enc endEncoding];
             }
             [cb endCommandBuffer];
@@ -1171,8 +1203,9 @@ public:
             if (@available(iOS 26.0, *)) {
                 id<MTL4CommandAllocator> alloc = isSecondDrawable ? m4NatAlloc_[slot] : m4MidAlloc_[slot];
                 id<MTL4CommandBuffer> cb = isSecondDrawable ? m4NatCb_[slot] : m4MidCb_[slot];
+                id<MTL4ArgumentTable> tv = isSecondDrawable ? m4NatArgV_[slot] : m4MidArgV_[slot];
                 id<MTL4ArgumentTable> tf = isSecondDrawable ? m4NatArgF_[slot] : m4MidArgF_[slot];
-                if (alloc && cb && tf) {
+                if (alloc && cb && tv && tf) {
                     [alloc reset];
                     [cb beginCommandBufferWithAllocator:alloc];
                     if (label) cb.label = label;
@@ -1181,6 +1214,7 @@ public:
                     }
                     sub.useMetal4 = true;
                     sub.m4CmdBuf = cb;
+                    sub.m4ArgTableV = tv;
                     sub.m4ArgTableF = tf;
                     return sub;
                 }
@@ -1483,7 +1517,9 @@ private:
 
     id asyncPresAlloc_[kFrameSlots] = {nil, nil, nil, nil};
     id asyncPresCb_[kFrameSlots] = {nil, nil, nil, nil};
+    id asyncPresArgV_[kFrameSlots] = {nil, nil, nil, nil};
     id asyncPresArgF_[kFrameSlots] = {nil, nil, nil, nil};
+    id<MTLBuffer> asyncPresRectBuf_[kFrameSlots] = {nil, nil, nil, nil};
     dispatch_semaphore_t asyncPresSem_[kFrameSlots] = {nil, nil, nil, nil};
     id asyncPresIdleAlloc_ = nil;
     id asyncPresIdleCb_ = nil;
@@ -1517,9 +1553,11 @@ private:
     id m4ArgC_[kFrameSlots] = {nil, nil, nil, nil};
     id m4MidAlloc_[kFrameSlots] = {nil, nil, nil, nil};
     id m4MidCb_[kFrameSlots] = {nil, nil, nil, nil};
+    id m4MidArgV_[kFrameSlots] = {nil, nil, nil, nil};
     id m4MidArgF_[kFrameSlots] = {nil, nil, nil, nil};
     id m4NatAlloc_[kFrameSlots] = {nil, nil, nil, nil};
     id m4NatCb_[kFrameSlots] = {nil, nil, nil, nil};
+    id m4NatArgV_[kFrameSlots] = {nil, nil, nil, nil};
     id m4NatArgF_[kFrameSlots] = {nil, nil, nil, nil};
 
     id<MTLBuffer> uniformRing_ = nil;

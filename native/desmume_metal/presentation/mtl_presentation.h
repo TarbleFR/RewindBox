@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <vector>
 
 #include "DesmumeMetalCoreABI.h"
 #include "rhi_metal/mtl4_context.h"
@@ -98,7 +99,7 @@ private:
 
     bool EnsurePipelines();
     id<MTLTexture> UploadScreenTexture(int slot, const void* rgba, uint32_t reqW, uint32_t reqH,
-                                       bool needTiledForSpatial);
+                                       bool needTiledForSpatial, bool* outChanged = nullptr);
     void ReleaseScreenSlot(int slot);
     id<MTLTexture> EnsureMetalFXSpatial(int slot, uint32_t inW, uint32_t inH,
                                         uint32_t outW, uint32_t outH);
@@ -162,6 +163,11 @@ private:
     uint32_t screenH_[2] = {0, 0};
     bool screenIsLinear_[2] = {false, false};
     uint32_t screenRingIdx_[2] = {0, 0};
+    // Compact 256x192 (<= 64K px) CPU shadow cache for bit-exact static-screen upload/Spatial skip
+    std::vector<uint32_t> compactCache_[2];
+    uint32_t compactCacheW_[2] = {0, 0};
+    uint32_t compactCacheH_[2] = {0, 0};
+    id<MTLTexture> lastTiledTex_[2] = {nil, nil};
 
     mutable std::mutex captureMutex_;
     id<MTLTexture> lastScreenTex_[2] = {nil, nil};
@@ -175,6 +181,7 @@ private:
     uint32_t mfxInW_[2] = {0, 0}, mfxInH_[2] = {0, 0};
     uint32_t mfxOutW_[2] = {0, 0}, mfxOutH_[2] = {0, 0};
     bool mfxSpatialIsM4_[2] = {false, false};
+    bool mfxOutValid_[2] = {false, false};
 
     // MetalFX Frame Interpolation (iOS 26+ MTL4FXFrameInterpolator / MTLFXFrameInterpolator)
     std::atomic<uint32_t> maxDisplayHz_{60};
@@ -223,6 +230,7 @@ private:
         uint32_t snapIdx = 0;
         uint32_t drawW = 0;
         uint32_t drawH = 0;
+        float rectNdc[4] = {-1.0f, -1.0f, 2.0f, 2.0f};
         id<MTLTexture> composedTex = nil;
         id<MTLTexture> midTex = nil;
         id<MTLBuffer> sceneCutBuf = nil;

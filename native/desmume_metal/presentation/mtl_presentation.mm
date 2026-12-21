@@ -369,6 +369,7 @@ void MetalPresenter::EvictTransientTargets() {
         mfxSpatial_[i] = nil;
         mfxSpatialFence_[i] = nil;
         mfxInW_[i] = mfxInH_[i] = mfxOutW_[i] = mfxOutH_[i] = 0;
+        mfxOutValid_[i] = false;
     }
 }
 
@@ -553,13 +554,20 @@ void MetalPresenter::ReleaseScreenSlot(int slot) {
     screenH_[slot] = 0;
     screenIsLinear_[slot] = false;
     screenRingIdx_[slot] = 0;
+    compactCache_[slot].clear();
+    compactCacheW_[slot] = 0;
+    compactCacheH_[slot] = 0;
+    lastTiledTex_[slot] = nil;
+    mfxOutValid_[slot] = false;
 }
 
 id<MTLTexture> MetalPresenter::UploadScreenTexture(int slot,
                                                    const void* rgba,
                                                    uint32_t reqW,
                                                    uint32_t reqH,
-                                                   bool needTiledForSpatial) {
+                                                   bool needTiledForSpatial,
+                                                   bool* outChanged) {
+    if (outChanged) *outChanged = true;
     if (slot < 0 || slot > 1 || !device_) return nil;
     reqW = std::clamp(reqW, 1u, 4096u);
     reqH = std::clamp(reqH, 1u, 4096u);
@@ -688,6 +696,18 @@ id<MTLTexture> MetalPresenter::UploadScreenTexture(int slot,
         }
     }
 
+    // Bit-exact static-screen check for compact screens (<= 64K px, e.g. 256x192 = 192 KiB):
+    // memcmp takes ~15 us on A18 Pro and lets us skip BOTH replaceRegion: AND MetalFX Spatial!
+    const size_t pixCount = size_t(reqW) * size_t(reqH);
+    const size_t byteCount = pixCount * 4u;
+    if (rgba && pixCount <= 65536u && lastTiledTex_[slot] &&
+        compactCacheW_[slot] == reqW && compactCacheH_[slot] == reqH &&
+        compactCache_[slot].size() == pixCount &&
+        std::memcmp(compactCache_[slot].data(), rgba, byteCount) == 0) {
+        if (outChanged) *outChanged = false;
+        return lastTiledTex_[slot];
+    }
+
     const uint32_t tr = screenRingIdx_[slot];
     screenRingIdx_[slot] ^= 1u;
     id<MTLTexture> tex = screenTiledTex_[slot][tr];
@@ -696,6 +716,17 @@ id<MTLTexture> MetalPresenter::UploadScreenTexture(int slot,
                mipmapLevel:0
                  withBytes:rgba
                bytesPerRow:reqW * 4u];
+        if (pixCount <= 65536u) {
+            compactCache_[slot].resize(pixCount);
+            std::memcpy(compactCache_[slot].data(), rgba, byteCount);
+            compactCacheW_[slot] = reqW;
+            compactCacheH_[slot] = reqH;
+            lastTiledTex_[slot] = tex;
+        } else {
+            compactCache_[slot].clear();
+            compactCacheW_[slot] = compactCacheH_[slot] = 0;
+            lastTiledTex_[slot] = nil;
+        }
     }
     {
         std::lock_guard<std::mutex> clk(captureMutex_);
@@ -790,6 +821,7 @@ id<MTLTexture> MetalPresenter::EnsureMetalFXSpatial(int slot, uint32_t inW, uint
     mfxOutW_[slot] = outW;
     mfxOutH_[slot] = outH;
     mfxSpatialIsM4_[slot] = builtM4;
+    mfxOutValid_[slot] = false;
     return outTex;
 #else
     return nil;
@@ -1095,6 +1127,7 @@ void MetalPresenter::OnAsyncDisplayTick(double /*observedDisplayHz*/) {
         uint64_t consumedVal = 0;
         if (rt_->SubmitAsyncPresentPass(
                 drawable, pso, tex0, tex1, cutBuf,
+                activeAsyncSnap_.rectNdc,
                 activeAsyncSnap_.readyEventVal,
                 activeAsyncSnap_.snapIdx,
                 consumedVal,
@@ -1317,21 +1350,25 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                                     frame.bottomWidth >= 32 && frame.bottomHeight >= 32 &&
                                     botOutW > frame.bottomWidth && botOutH > frame.bottomHeight;
 
-        // 2. Ensure the 2-slot linear screen upload ring cannot overwrite a frame still being read on queue4_,
-        //    then upload DS top & bottom screens into UMA textures.
+        // 2. Ensure the 2-slot screen upload rings cannot overwrite a frame still being read on queue4_,
+        //    then upload DS top & bottom screens into UMA textures (skipping static 256x192 screens).
         rt_->WaitTimelineLag(2u);
         const double upT0 = CACurrentMediaTime();
+        bool topChanged = true;
+        bool botChanged = true;
         id<MTLTexture> topUploaded = UploadScreenTexture(
-            0, frame.topRgba, frame.topWidth, frame.topHeight, willSpatialTop);
+            0, frame.topRgba, frame.topWidth, frame.topHeight, willSpatialTop, &topChanged);
         id<MTLTexture> botUploaded = UploadScreenTexture(
-            1, frame.bottomRgba, frame.bottomWidth, frame.bottomHeight, willSpatialBot);
+            1, frame.bottomRgba, frame.bottomWidth, frame.bottomHeight, willSpatialBot, &botChanged);
         outMetrics.uploadMs = (CACurrentMediaTime() - upT0) * 1000.0;
 
-        // 3. Optional genuine Apple MetalFX Spatial Upscaling per screen
+        // 3. Optional genuine Apple MetalFX Spatial Upscaling per screen (reuses cached output on static screens)
         id<MTLTexture> topSrc = topUploaded;
         id<MTLTexture> botSrc = botUploaded;
         bool spatialRanTop = false;
         bool spatialRanBot = false;
+        bool spatialActiveTop = false;
+        bool spatialActiveBot = false;
 
         auto releaseSpatialSlot = [&](int slot) {
             if (mfxOutTex_[slot]) {
@@ -1341,6 +1378,7 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
             mfxSpatial_[slot] = nil;
             mfxSpatialFence_[slot] = nil;
             mfxInW_[slot] = mfxInH_[slot] = mfxOutW_[slot] = mfxOutH_[slot] = 0;
+            mfxOutValid_[slot] = false;
         };
 
         if (cfg.metalfxSpatial) {
@@ -1349,7 +1387,8 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                     0, frame.topWidth, frame.topHeight, topOutW, topOutH);
                 if (upscaled) {
                     topSrc = upscaled;
-                    spatialRanTop = true;
+                    spatialActiveTop = true;
+                    spatialRanTop = topChanged || !mfxOutValid_[0];
                 } else if (mfxOutTex_[0] || mfxSpatial_[0]) {
                     releaseSpatialSlot(0);
                 }
@@ -1361,7 +1400,8 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                     1, frame.bottomWidth, frame.bottomHeight, botOutW, botOutH);
                 if (upscaled) {
                     botSrc = upscaled;
-                    spatialRanBot = true;
+                    spatialActiveBot = true;
+                    spatialRanBot = botChanged || !mfxOutValid_[1];
                 } else if (mfxOutTex_[1] || mfxSpatial_[1]) {
                     releaseSpatialSlot(1);
                 }
@@ -1372,6 +1412,53 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
             if (mfxOutTex_[0] || mfxSpatial_[0]) releaseSpatialSlot(0);
             if (mfxOutTex_[1] || mfxSpatial_[1]) releaseSpatialSlot(1);
         }
+
+        // Compute tight 16-px aligned active bounding box enclosing all visible DS screens so
+        // MetalFX FI optical-flow & interpolation never waste 20-40% GPU/VRAM on black borders.
+        uint32_t fiBoxX = 0, fiBoxY = 0, fiBoxW = surfW, fiBoxH = surfH;
+        {
+            float minX = float(surfW), minY = float(surfH), maxX = 0.0f, maxY = 0.0f;
+            if (topRect.visible && topRect.w > 0.0f && topRect.h > 0.0f) {
+                minX = std::min(minX, topRect.x);
+                minY = std::min(minY, topRect.y);
+                maxX = std::max(maxX, topRect.x + topRect.w);
+                maxY = std::max(maxY, topRect.y + topRect.h);
+            }
+            if (botRect.visible && botRect.w > 0.0f && botRect.h > 0.0f) {
+                minX = std::min(minX, botRect.x);
+                minY = std::min(minY, botRect.y);
+                maxX = std::max(maxX, botRect.x + botRect.w);
+                maxY = std::max(maxY, botRect.y + botRect.h);
+            }
+            if (maxX > minX + 1.0f && maxY > minY + 1.0f) {
+                const uint32_t x0 = uint32_t(std::clamp(int(std::floor(minX)), 0, int(surfW))) & ~15u;
+                const uint32_t y0 = uint32_t(std::clamp(int(std::floor(minY)), 0, int(surfH))) & ~15u;
+                const uint32_t x1 = std::min(
+                    surfW, (uint32_t(std::clamp(int(std::ceil(maxX)), 0, int(surfW))) + 15u) & ~15u);
+                const uint32_t y1 = std::min(
+                    surfH, (uint32_t(std::clamp(int(std::ceil(maxY)), 0, int(surfH))) + 15u) & ~15u);
+                if (x1 >= x0 + 128u && y1 >= y0 + 128u) {
+                    fiBoxX = x0;
+                    fiBoxY = y0;
+                    fiBoxW = x1 - x0;
+                    fiBoxH = y1 - y0;
+                }
+            }
+        }
+        ScreenRectPx fiTopRect = topRect;
+        ScreenRectPx fiBotRect = botRect;
+        fiTopRect.x -= float(fiBoxX);
+        fiTopRect.y -= float(fiBoxY);
+        fiBotRect.x -= float(fiBoxX);
+        fiBotRect.y -= float(fiBoxY);
+        const float Wf = float(std::max(1u, surfW));
+        const float Hf = float(std::max(1u, surfH));
+        const float fiRectNdc[4] = {
+            (float(fiBoxX) / Wf) * 2.0f - 1.0f,
+            1.0f - (float(fiBoxY + fiBoxH) / Hf) * 2.0f,
+            (float(fiBoxW) / Wf) * 2.0f,
+            (float(fiBoxH) / Hf) * 2.0f,
+        };
 
         // 4. Decide whether Apple MetalFX Frame Interpolation runs this frame
         //    (DS native is already 59.83 Hz, so FI requires ProMotion >= 100 Hz and 120 Hz target).
@@ -1393,7 +1480,7 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                 if (fgInterpolator_) ReleaseFrameInterpResources();
             } else if (!MetalRuntime::DeviceSupportsMetalFXFrameInterp(device_)) {
                 fiStatus = "unsupported_ios";
-            } else if (EnsureFrameInterpResources(surfW, surfH)) {
+            } else if (EnsureFrameInterpResources(fiBoxW, fiBoxH)) {
                 fiReady = true;
                 fiStatus = fgUsesMetal4_ ? "active_metal4" : "active_metal3";
             } else {
@@ -1427,6 +1514,7 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                         [s4 encodeToCommandBuffer:pkt.m4CmdBuf];
                         s4.colorTexture = nil;
                         s4.outputTexture = nil;
+                        mfxOutValid_[s] = true;
                         continue;
                     }
                 }
@@ -1438,6 +1526,7 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                     [s3 encodeToCommandBuffer:pkt.m3CmdBuf];
                     s3.colorTexture = nil;
                     s3.outputTexture = nil;
+                    mfxOutValid_[s] = true;
                 }
             }
 #endif
@@ -1485,8 +1574,8 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
             id<MTLTexture> midTex = fgMidTex_[snapIdx];
             id<MTLBuffer> cutBuf = fgSceneCutFlag_[snapIdx];
 
-            // Compose native DS dual-screen frame into full-res composedTex
-            EncodeComposePass(pkt, composedTex, surfW, surfH, topRect, botRect, topSrc, botSrc, cfg, anySpatialRan);
+            // Compose native DS dual-screen frame into tight active-box composedTex (fiBoxW x fiBoxH)
+            EncodeComposePass(pkt, composedTex, fiBoxW, fiBoxH, fiTopRect, fiBotRect, topSrc, botSrc, cfg, anySpatialRan);
 
             // Clear flat depth texture once (1.0)
             if (!fgDepthCleared_) {
@@ -1742,6 +1831,7 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                 snap.snapIdx = snapIdx;
                 snap.drawW = surfW;
                 snap.drawH = surfH;
+                std::memcpy(snap.rectNdc, fiRectNdc, sizeof(fiRectNdc));
                 snap.composedTex = composedTex;
                 snap.midTex = midTex;
                 snap.sceneCutBuf = cutBuf;
@@ -1771,9 +1861,14 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
 #if DM_HAS_METAL4_SDK
                     if (sub.useMetal4 && sub.m4CmdBuf) {
                         if (@available(iOS 26.0, *)) {
+                            UniformSlice rSlice = rt_->AllocUniform(pkt.slotIndex, sizeof(fiRectNdc));
+                            if (!rSlice.cpuPtr) return;
+                            std::memcpy(rSlice.cpuPtr, fiRectNdc, sizeof(fiRectNdc));
+
                             MTL4RenderPassDescriptor* crp = [MTL4RenderPassDescriptor new];
                             crp.colorAttachments[0].texture = dstTex;
-                            crp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+                            crp.colorAttachments[0].loadAction = MTLLoadActionClear;
+                            crp.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
                             crp.colorAttachments[0].storeAction = MTLStoreActionStore;
                             id<MTL4RenderCommandEncoder> enc =
                                 [static_cast<id<MTL4CommandBuffer>>(sub.m4CmdBuf) renderCommandEncoderWithDescriptor:crp];
@@ -1781,8 +1876,11 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                                 [enc barrierAfterQueueStages:MTLStageAll
                                                 beforeStages:(MTLStageVertex | MTLStageFragment)
                                            visibilityOptions:MTL4VisibilityOptionDevice];
+                                id<MTL4ArgumentTable> tv = sub.m4ArgTableV;
                                 id<MTL4ArgumentTable> tf = sub.m4ArgTableF;
+                                [enc setArgumentTable:tv atStages:MTLRenderStageVertex];
                                 [enc setArgumentTable:tf atStages:MTLRenderStageFragment];
+                                [tv setAddress:rSlice.gpuAddress atIndex:0];
                                 if (useCutMid) {
                                     [enc setRenderPipelineState:fgCopyCutPso_];
                                     [tf setTexture:midTex.gpuResourceID atIndex:0];
@@ -1792,7 +1890,7 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                                     [enc setRenderPipelineState:fgCopyPso_];
                                     [tf setTexture:composedTex.gpuResourceID atIndex:0];
                                 }
-                                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
                                 [enc endEncoding];
                             }
                             return;
@@ -1802,10 +1900,12 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                     if (sub.m3CmdBuf) {
                         MTLRenderPassDescriptor* crp = [MTLRenderPassDescriptor renderPassDescriptor];
                         crp.colorAttachments[0].texture = dstTex;
-                        crp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+                        crp.colorAttachments[0].loadAction = MTLLoadActionClear;
+                        crp.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
                         crp.colorAttachments[0].storeAction = MTLStoreActionStore;
                         id<MTLRenderCommandEncoder> enc = [sub.m3CmdBuf renderCommandEncoderWithDescriptor:crp];
                         if (enc) {
+                            [enc setVertexBytes:fiRectNdc length:sizeof(fiRectNdc) atIndex:0];
                             if (useCutMid) {
                                 [enc setRenderPipelineState:fgCopyCutPso_];
                                 [enc setFragmentTexture:midTex atIndex:0];
@@ -1815,7 +1915,7 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                                 [enc setRenderPipelineState:fgCopyPso_];
                                 [enc setFragmentTexture:composedTex atIndex:0];
                             }
-                            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
                             [enc endEncoding];
                         }
                     }
@@ -1889,7 +1989,7 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
         }
 
         outMetrics.metal4Active = rt_->IsMetal4Active();
-        outMetrics.metalfxSpatialActive = (spatialRanTop || spatialRanBot);
+        outMetrics.metalfxSpatialActive = (spatialActiveTop || spatialActiveBot);
         outMetrics.fiActive = fiReady;
         outMetrics.outputWidth = surfW;
         outMetrics.outputHeight = surfH;
