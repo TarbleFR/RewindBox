@@ -1,0 +1,383 @@
+# RewindBox (patch 0476): fix the Segment 52 (IPA 957) live-play PSO archive regression
+# (13.5x per-PSO archive-hit slowdown 2.47 -> 33.4 ms/pso, 67 first-use waits >= 4 ms vs 0
+# in Segment 51, and 16+ aborted 512-key MTLCompilerService play-batch retries) while keeping
+# patch 0475 offline AOT ~20 mega-batch packing (rb_nxnative_aot_bake) 100% intact:
+# - rb_archive_preopen.inc: advise and preopen startup-archives.plist keys FIRST (before
+#   frame 0), then preopen only genuine dense mega-batches (>=64 keys) not already open;
+#   use non-blocking cached low-VA admission + async refresh + QoS flight boost + skip
+#   synchronous F_RDADVISE on RB_PAR_URGENT_THREAD() (s2arm.nvn2.required-pso) as on submit.
+# - pso_archive.h: restrict live compaction strictly to micro-batches (<8 keys, cap 64) on
+#   background prewarm (par_write_in_place, never submit/urgent, checking membership before
+#   low-VA walk); restrict legacy-hit promotion to par_write_in_place; cap live par_writer
+#   batches to 64 (S2A_RB_ARCHIVE_PLAY_BATCH, macOS stays PAR_BATCH=32); restore minFlush=8,
+#   remove the 6 s first-use-wait bypass in par_writer, and back off 1 s after a mid-batch abort.
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 6e5e8b1..9bd9d55 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -14125,17 +14125,7 @@ static int rb_par_compact_idle_ok(void) {
+ #endif
+     return 1;
+ }
+-static int rb_par_highmem_compact_room(void) {
+-#if TARGET_OS_IPHONE
+-    uint64_t r = rb_ios_headroom();
+-    return NSProcessInfo.processInfo.physicalMemory >= (6ull << 30) &&
+-           (r == UINT64_MAX || r >= (1536ull << 20));
+-#else
+-    return 0;
+-#endif
+-}
+ #define RB_PAR_COMPACT_IDLE_OK() rb_par_compact_idle_ok()
+-#define RB_PAR_HIGHMEM_COMPACT_ROOM() rb_par_highmem_compact_room()
+ #define RB_PAR_SCOPED() rb_async_pso()
+ #define RB_PAR_MEASURE() (rb_pso_mode() != 0)
+ // Both orders are optional. Never reorder a reference run or raise an admission limit.
+diff --git a/graphics/nvn/gfx/nvn/pso_archive.h b/graphics/nvn/gfx/nvn/pso_archive.h
+index ab65f1f..8ee79ce 100644
+--- a/graphics/nvn/gfx/nvn/pso_archive.h
++++ b/graphics/nvn/gfx/nvn/pso_archive.h
+@@ -70,9 +70,6 @@
+ #ifndef RB_PAR_COMPACT_IDLE_OK
+ #define RB_PAR_COMPACT_IDLE_OK() 1
+ #endif
+-#ifndef RB_PAR_HIGHMEM_COMPACT_ROOM
+-#define RB_PAR_HIGHMEM_COMPACT_ROOM() 0
+-#endif
+ #ifndef RB_ECORE_SHADERS_DEFINED
+ #define RB_ECORE_SHADERS_DEFINED 1
+ static inline int rb_ecore_shaders_on(void) { return 0; }
+@@ -404,14 +401,27 @@ static NSUInteger par_effective_batch_size(void) {
+     if (base < (NSUInteger)PAR_BATCH) base = (NSUInteger)PAR_BATCH;
+     return base;
+ }
++// RewindBox (patch 0476): keep 256-512 mega-batches strictly for offline AOT (rb_nxnative_aot_bake);
++// cap live par_writer batches to 64 (32 on macOS / non-big-batch) so mid-session archival never
++// locks MTLCompilerService on 512-key compiles during gameplay.
++static NSUInteger par_play_batch_size(void) {
++    NSUInteger base = par_effective_batch_size();
++    if (rb_archive_big_batch_on()) {
++        const char *e = getenv("S2A_RB_ARCHIVE_PLAY_BATCH");
++        long lim = (e && *e) ? atol(e) : 64L;
++        if (lim < 32L) lim = 32L;
++        if (lim > 512L) lim = 512L;
++        if (base > (NSUInteger)lim) base = (NSUInteger)lim;
++    }
++    return base;
++}
+ static uint64_t rb_archive_compact_cap(void) {
+     const char *e = getenv("S2A_RB_ARCHIVE_COMPACT_CAP");
+     if (e && *e) {
+         long n = atol(e);
+         return n > 0 ? (uint64_t)n : 0;
+     }
+-    if (rb_archive_big_batch_on() && RB_PAR_HIGHMEM_COMPACT_ROOM()) return 2048u;
+-    return 256u;
++    return 64u;
+ }
+ static int par_read_zero_hit_runs(NSString *dir) {
+     NSString *s = [NSString stringWithContentsOfFile:[dir stringByAppendingPathComponent:@"legacy-zero-hits.txt"]
+@@ -640,23 +650,17 @@ static void par_init_dir(void) {
+         atomic_store_explicit(&g_par_target_batch, targetBatch, memory_order_relaxed);
+         atomic_store_explicit(&g_par_runtime_batch_cap, 0, memory_order_relaxed);
+         if (rb_archive_compact_on()) {
++            // RewindBox (patch 0476): restrict live-session compaction strictly to genuine
++            // micro-batches (<8 keys); ~20 mega-batch repacking runs offline in 1 pass via
++            // rb_nxnative_aot_bake without fighting live gameplay on MTLCompilerService.
+             g_par_compact_files = [NSMutableSet set];
+-            BOOL bigMode = rb_archive_big_batch_on();
+-            NSUInteger targetFiles = rb_archive_target_files();
+-            NSUInteger smallCut = bigMode ? (targetBatch / 2u) : 8u;
+-            if (smallCut < 8u) smallCut = 8u;
+-            BOOL wantCompact = !bigMode || v2Counts.count > targetFiles + 4u;
+-            if (wantCompact) {
+-                for (NSString *f in v2Counts) {
+-                    NSUInteger c = [v2Counts[f] unsignedIntegerValue];
+-                    if (c > 0 && c < smallCut && ![v2PinnedFiles containsObject:f]) [g_par_compact_files addObject:f];
+-                }
++            for (NSString *f in v2Counts) {
++                NSUInteger c = [v2Counts[f] unsignedIntegerValue];
++                if (c > 0 && c < 8u && ![v2PinnedFiles containsObject:f]) [g_par_compact_files addObject:f];
+             }
+             if (g_par_compact_files.count)
+-                MLOG("pipeline archive: %lu fragmented batch files (<%lu keys; %lu v2 batches vs target ~%lu of %lu) eligible for %s compaction",
+-                     (unsigned long)g_par_compact_files.count, (unsigned long)smallCut,
+-                     (unsigned long)v2Counts.count, (unsigned long)targetFiles, (unsigned long)targetBatch,
+-                     bigMode ? "mega-batch" : "gentle");
++                MLOG("pipeline archive: %lu fragmented micro-batch files (<8 keys) eligible for gentle compaction",
++                     (unsigned long)g_par_compact_files.count);
+         }
+     }
+     g_par_on = 1;
+@@ -966,10 +970,10 @@ static NSUInteger par_write_batch_try(NSArray<NSArray *> *items, RBArchiveSerial
+             if (mode == RB_ARCHIVE_PAUSE || par_close_expired(deadline, mode)) break;
+ #ifdef RB_PAR_FU_WAITING
+             if (!deadline && consumed && RB_PAR_FU_WAITING()) {
+-                // RewindBox (patch 0464 / 0475): do not flush a tiny fragmented batch
+-                // when interrupted by a brief first-use wait; requeue for a dense batch.
+-                NSUInteger minFlush = (g_rb_archive_batch32 && rb_archive_big_batch_on() && par_effective_batch_size() >= 256u) ? 64u : 8u;
+-                if (g_rb_archive_batch32 && keys.count < minFlush) {
++                // RewindBox (patch 0464 / 0476): yield promptly on first-use wait without
++                // discarding large partial progress (keep minFlush=8 so live batches never
++                // enter a 512-key discard-and-retry storm on MTLCompilerService).
++                if (g_rb_archive_batch32 && keys.count < 8u) {
+                     [keys removeAllObjects];
+                     consumed = 0;
+                 }
+@@ -1064,7 +1068,7 @@ static void par_warm_front_ended(int to_bg) {
+     int wake = 0;
+     pthread_mutex_lock(&g_par_mu);
+     retired = rb_archive_limit(RB_OPEN_ARCHIVES);
+-    if (to_bg && g_rb_archive_coalesce && g_par_todo.count && g_par_todo.count < par_effective_batch_size())
++    if (to_bg && g_rb_archive_coalesce && g_par_todo.count && g_par_todo.count < par_play_batch_size())
+         g_rb_archive_first = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+     if (g_par_todo.count && g_par_timer) {
+         g_par_timer = 0;
+@@ -1155,7 +1159,7 @@ static void par_writer(void) { @autoreleasepool {
+         }
+         BOOL single = mode == RB_ARCHIVE_LEGACY &&
+             ((!g_rb_archive_batch32 && deadline) || (!deadline && atomic_load(&g_spec_gate.level) == RB_SPEC_ONE));
+-        NSUInteger batchMax = par_effective_batch_size();
++        NSUInteger batchMax = par_play_batch_size();
+         NSUInteger n = MIN(g_par_todo.count, single ? (NSUInteger)1 : batchMax);
+         uint64_t serial = 0, delays = 0, priority_delays = 0;
+         if (n && (mode == RB_ARCHIVE_PAUSE || (mode == RB_ARCHIVE_LEGACY && !deadline && !rb_spec_may(0)))) {
+@@ -1165,15 +1169,18 @@ static void par_writer(void) { @autoreleasepool {
+         if (n && !deadline && g_rb_archive_coalesce && (g_rb_archive_batch32 || !g_rb_archive_has_warm)) {
+             uint64_t age = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - g_rb_archive_first;
+             uint64_t delay = 0;
+-            // RewindBox (patch 0464 / 0475): coalesce play batches so sporadic mid-session compiles
+-            // pack into dense mega-batches instead of recreating hundreds of tiny micro-files.
++            // RewindBox (patch 0464 / 0476): coalesce live play batches cleanly and never launch
++            // a live archival compile while a first-use wait is active (no 6 s expiry bypass).
+             uint64_t window = !g_rb_archive_batch32 ? 250000000ull
+-                            : (rb_archive_big_batch_on() && n < 64u) ? 90000000000ull
+                             : rb_archive_big_batch_on() ? 60000000000ull
+                             : 45000000000ull;
+-            uint64_t fu_cap = g_rb_archive_batch32 ? 6000000000ull : 2000000000ull;
+-            if (age < fu_cap && atomic_load_explicit(&g_fu_waiting, memory_order_relaxed)) {
+-                delay = MIN(100000000ull, fu_cap - age);
++#ifdef RB_PAR_FU_WAITING
++            BOOL fu_busy = RB_PAR_FU_WAITING() != 0;
++#else
++            BOOL fu_busy = atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) != 0;
++#endif
++            if (fu_busy) {
++                delay = 250000000ull;
+                 g_rb_archive_priority_delays++;
+             } else if (g_rb_archive_batch32 && n < batchMax && RB_PAR_WARM_FRONT_ACTIVE()) {
+                 delay = 1000000000ull;
+@@ -1222,7 +1229,8 @@ static void par_writer(void) { @autoreleasepool {
+         if (consumed < n) g_rb_archive_has_warm |= had_warm;
+         if (retry || !consumed) {
+             deadline = atomic_load(&g_par_close_until);
+-            uint64_t now = bp_now(), delay = retry ? 100000000ull : 250000000ull;
++            uint64_t now = bp_now();
++            uint64_t delay = retry ? 100000000ull : (!deadline ? 1000000000ull : 250000000ull);
+             if (!par_close_expired(deadline, RB_PAR_WRITE_MODE())) {
+                 if (deadline && now < deadline && deadline - now < delay) delay = deadline - now;
+                 par_schedule_locked(delay);
+@@ -1269,7 +1277,7 @@ static void par_note_ex(NSString *key, id desc, BOOL compact) {
+     int start = !g_par_writer;
+     // Take the timer's ownership only on the threshold crossing. An immediate
+     // recheck still observes a thermal hold or the foreground compile priority.
+-    if (g_rb_archive_batch32 && g_par_todo.count == par_effective_batch_size() && g_par_timer) {
++    if (g_rb_archive_batch32 && g_par_todo.count == par_play_batch_size() && g_par_timer) {
+         g_par_timer = 0;
+         start = 1;
+     }
+@@ -1281,11 +1289,12 @@ static void par_note_ex(NSString *key, id desc, BOOL compact) {
+ static void par_note(NSString *key, id desc) {
+     par_note_ex(key, desc, NO);
+ }
+-// RewindBox (patch 0464 / 0475): off-submit mega-batch compaction helper (up to 2048 keys/session
+-// on high-RAM iOS outside heavy gameplay/hot thermal, never touching pinned reference keys).
++// RewindBox (patch 0464 / 0476): gentle micro-batch (<8 keys) compaction helper during
++// background prewarm only (never on submit or required-pso urgent threads; check membership
++// before touching low-VA so normal archive hits do zero vm_region_64 walks).
+ static BOOL par_try_claim_compact(NSString *key) {
+-    if (!key || !g_par_on || g_par_harvest || RB_PAR_SUBMIT_THREAD() || !rb_archive_compact_on()) return NO;
+-    if (!RB_PAR_COMPACT_IDLE_OK() || !RB_PAR_ARCHIVE_LOWVA_OK(0)) return NO;
++    if (!key || !g_par_on || g_par_harvest || !par_write_in_place ||
++        RB_PAR_SUBMIT_THREAD() || RB_PAR_URGENT_THREAD() || !rb_archive_compact_on()) return NO;
+     uint64_t cap = rb_archive_compact_cap();
+     if (!cap || atomic_load_explicit(&g_par_compact_noted, memory_order_relaxed) >= cap) return NO;
+     pthread_mutex_lock(&g_par_mu);
+@@ -1295,6 +1304,7 @@ static BOOL par_try_claim_compact(NSString *key) {
+               g_par_bmap[key] && [g_par_compact_files containsObject:g_par_bmap[key]];
+     pthread_mutex_unlock(&g_par_mu);
+     if (!ok) return NO;
++    if (!RB_PAR_COMPACT_IDLE_OK() || !RB_PAR_ARCHIVE_LOWVA_OK(0)) return NO;
+     return atomic_fetch_add_explicit(&g_par_compact_noted, 1, memory_order_relaxed) < cap;
+ }
+ // After the prewarm: how far the writer is (it goes on until what the prewarm noted is written)
+@@ -1583,7 +1593,8 @@ static id<MTLRenderPipelineState> par_render_(MTLRenderPipelineDescriptor *d, NS
+             atomic_fetch_add_explicit(&g_par_legacy_hits, 1, memory_order_relaxed);
+             rb_pso_track(ps, RB_RENDER, key, YES);
+             par_count(1); par_scope_result(0, 1); rb_par_last_way = 1;
+-            if (rb_promote_legacy_batch_on() || !rb_par_is_legacy_batch(key)) par_note(key, d);
++            if (par_write_in_place && !RB_PAR_SUBMIT_THREAD() && !RB_PAR_URGENT_THREAD() &&
++                (rb_promote_legacy_batch_on() || !rb_par_is_legacy_batch(key))) par_note(key, d);
+             return ps;
+         }
+         pthread_mutex_lock(&g_par_mu);
+@@ -1631,7 +1642,8 @@ static id<MTLComputePipelineState> par_compute_(id<MTLFunction> fn, NSString *ke
+             atomic_fetch_add_explicit(&g_par_legacy_hits, 1, memory_order_relaxed);
+             rb_pso_track(ps, RB_COMPUTE, key, YES);
+             par_count(1); par_scope_result(1, 1);
+-            if (rb_promote_legacy_batch_on() || !rb_par_is_legacy_batch(key)) par_note(key, d);
++            if (par_write_in_place && !RB_PAR_SUBMIT_THREAD() && !RB_PAR_URGENT_THREAD() &&
++                (rb_promote_legacy_batch_on() || !rb_par_is_legacy_batch(key))) par_note(key, d);
+             return ps;
+         }
+         pthread_mutex_lock(&g_par_mu);
+@@ -1678,7 +1690,8 @@ static id<MTLRenderPipelineState> par_mesh_(MTLMeshRenderPipelineDescriptor *m,
+                 atomic_fetch_add_explicit(&g_par_legacy_hits, 1, memory_order_relaxed);
+                 rb_pso_track(ps, RB_PAR_MESH_KIND, key, YES);
+                 par_count(1); par_scope_result(0, 1);
+-                if (rb_promote_legacy_batch_on() || !rb_par_is_legacy_batch(key)) par_note(key, m);
++                if (par_write_in_place && !RB_PAR_SUBMIT_THREAD() && !RB_PAR_URGENT_THREAD() &&
++                    (rb_promote_legacy_batch_on() || !rb_par_is_legacy_batch(key))) par_note(key, m);
+                 return ps;
+             }
+             pthread_mutex_lock(&g_par_mu);
+diff --git a/graphics/nvn/gfx/nvn/rb_archive_preopen.inc b/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
+index c64aff4..a974c18 100644
+--- a/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
++++ b/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
+@@ -124,11 +124,12 @@ static id<MTLBinaryArchive> rb_archive_fetch(NSString *key, enum rb_archive_sour
+         return archive;
+     }
+     const int async_sf = rb_archive_async_lowva_on();
++    BOOL fast = submit || RB_PAR_URGENT_THREAD();
+     if (async_sf) {
+         RBArchiveOpenFlight *inflight = g_rb_arch_opening[cache];
+         if (inflight) {
+             if (submit) atomic_fetch_add_explicit(&rb_cold_submit, 1, memory_order_relaxed);
+-            return rb_archive_wait_flight_locked(inflight, submit);
++            return rb_archive_wait_flight_locked(inflight, fast);
+         }
+     }
+     // RewindBox (patch 0388): when the submit thread hits a known on-disk archive
+@@ -136,11 +137,12 @@ static id<MTLBinaryArchive> rb_archive_fetch(NSString *key, enum rb_archive_sour
+     // and forcing a cold 30-200 ms MTLCompilerService compile + duplicate batch write.
+     if (submit) atomic_fetch_add_explicit(&rb_cold_submit, 1, memory_order_relaxed);
+     pthread_mutex_unlock(&g_par_mu);
+-    // RewindBox (patch 0392 / 0437): refuse new MTLBinaryArchive mappings when iOS low-VA
+-    // headroom is tight, using non-blocking cached admission on submit + async refresh on rb_archive_io().
+-    int lowva_ok = (async_sf && submit)
++    // RewindBox (patch 0392 / 0437 / 0476): refuse new MTLBinaryArchive mappings when iOS low-VA
++    // headroom is tight, using non-blocking cached admission + async refresh on both submit and
++    // urgent required-pso threads (so ppq_build never stalls on vm_region_64 or F_RDADVISE).
++    int lowva_ok = (async_sf && fast)
+         ? RB_PAR_ARCHIVE_LOWVA_SUBMIT_CACHED_OK()
+-        : RB_PAR_ARCHIVE_LOWVA_OK(submit);
++        : RB_PAR_ARCHIVE_LOWVA_OK(fast);
+     if (!lowva_ok) return nil;
+     RBArchiveOpenFlight *mine = nil;
+     if (async_sf) {
+@@ -155,7 +157,7 @@ static id<MTLBinaryArchive> rb_archive_fetch(NSString *key, enum rb_archive_sour
+             return archive;
+         }
+         RBArchiveOpenFlight *inflight = g_rb_arch_opening[cache];
+-        if (inflight) return rb_archive_wait_flight_locked(inflight, submit);
++        if (inflight) return rb_archive_wait_flight_locked(inflight, fast);
+         mine = [RBArchiveOpenFlight new];
+         mine->done = dispatch_group_create();
+         dispatch_group_enter(mine->done);
+@@ -164,11 +166,11 @@ static id<MTLBinaryArchive> rb_archive_fetch(NSString *key, enum rb_archive_sour
+         g_rb_arch_opening[cache] = mine;
+         pthread_mutex_unlock(&g_par_mu);
+     }
+-    if (!submit) rb_apfs_advise_file(path);
++    if (!fast) rb_apfs_advise_file(path);
+     MTLBinaryArchiveDescriptor *desc = [MTLBinaryArchiveDescriptor new];
+     desc.url = [NSURL fileURLWithPath:path];
+     id<MTLBinaryArchive> opened = [g_dev newBinaryArchiveWithDescriptor:desc error:nil];
+-    if (opened && async_sf && submit &&
++    if (opened && async_sf && fast &&
+         !atomic_exchange_explicit(&g_rb_arch_lowva_pending, 1, memory_order_acq_rel)) {
+         dispatch_group_async(rb_archive_jobs(), rb_archive_io(), ^{
+             if (!nvn_be_stopping()) RB_PAR_ARCHIVE_LOWVA_REFRESH_ASYNC();
+@@ -230,9 +232,22 @@ static void rb_archive_preopen_start(void) {
+ #endif
+         NSMutableOrderedSet<NSString *> *advPaths = [NSMutableOrderedSet orderedSet];
+         NSMutableArray<NSString *> *denseRepKeys = [NSMutableArray array];
++        NSMutableArray<NSString *> *denseBatches = [NSMutableArray array];
+         pthread_mutex_lock(&g_par_mu);
+-        // RewindBox (patch 0475): prioritize the top ~24 densest batch files (our ~20 mega-batches)
+-        // for APFS F_RDADVISE and startup preopen so 20 opens cover ~100% of archived PSOs.
++        // RewindBox (patch 0476): always advise and open startup-archives.plist keys FIRST so
++        // frame 0/boot archives are ready before the first draw; then preopen only genuine dense
++        // mega-batches (>=64 keys, from offline AOT compaction) that are not already open.
++        for (NSUInteger i = 0; i < keys.count && i < limit && advPaths.count < 64; ++i) {
++            id key = keys[i];
++            if (!rb_archive_key(key)) continue;
++            for (enum rb_archive_source src = RB_BUNDLE; src <= RB_LEGACY; ++src) {
++                NSString *apath = nil;
++                if (rb_archive_mapping(key, src, &apath) && apath.length) {
++                    [advPaths addObject:apath];
++                    break;
++                }
++            }
++        }
+         if (g_par_bmap.count) {
+             NSMutableDictionary<NSString *, NSNumber *> *bfCounts = [NSMutableDictionary dictionary];
+             NSMutableDictionary<NSString *, NSString *> *bfRep = [NSMutableDictionary dictionary];
+@@ -249,24 +264,15 @@ static void rb_archive_preopen_start(void) {
+             NSUInteger denseCap = limit < 24u ? limit : 24u;
+             for (NSString *bf in sortedBatches) {
+                 if (denseRepKeys.count >= denseCap) break;
++                if ([bfCounts[bf] unsignedIntegerValue] < 64u) break;
+                 NSString *rep = bfRep[bf];
+                 if (!rep) continue;
+                 [denseRepKeys addObject:rep];
++                [denseBatches addObject:bf];
+                 if (g_par_dir.length && advPaths.count < 64)
+                     [advPaths addObject:[g_par_dir stringByAppendingPathComponent:bf]];
+             }
+         }
+-        for (NSUInteger i = 0; i < keys.count && i < limit && advPaths.count < 64; ++i) {
+-            id key = keys[i];
+-            if (!rb_archive_key(key)) continue;
+-            for (enum rb_archive_source src = RB_BUNDLE; src <= RB_LEGACY; ++src) {
+-                NSString *apath = nil;
+-                if (rb_archive_mapping(key, src, &apath) && apath.length) {
+-                    [advPaths addObject:apath];
+-                    break;
+-                }
+-            }
+-        }
+         if (advPaths.count < 64 && RB_PAR_PREOPEN_ROOM()) {
+             for (NSString *bf in g_par_bmap.objectEnumerator) {
+                 if (advPaths.count >= 64) break;
+@@ -284,11 +290,6 @@ static void rb_archive_preopen_start(void) {
+             rb_apfs_advise_file(apath);
+             advised++;
+         }
+-        unsigned denseOpened = 0;
+-        for (NSString *repKey in denseRepKeys) {
+-            if (!RB_PAR_PREOPEN_ROOM() || !RB_PAR_PREOPEN_LOWVA_OK() || nvn_be_stopping()) break;
+-            if (rb_archive_fetch(repKey, RB_LOCAL, NO)) { atomic_fetch_add(&rb_preopened, 1); denseOpened++; }
+-        }
+         NSUInteger count = 0;
+         for (id key in keys) {
+             if (++count > limit || !RB_PAR_PREOPEN_ROOM() || !RB_PAR_PREOPEN_LOWVA_OK() || nvn_be_stopping()) break;
+@@ -296,6 +297,17 @@ static void rb_archive_preopen_start(void) {
+             for (enum rb_archive_source src = RB_BUNDLE; src <= RB_LEGACY; ++src)
+                 if (rb_archive_fetch(key, src, NO)) { atomic_fetch_add(&rb_preopened, 1); break; }
+         }
++        unsigned denseOpened = 0;
++        for (NSUInteger di = 0; di < denseRepKeys.count; ++di) {
++            if (nvn_be_stopping()) break;
++            NSString *fk = [@"f/" stringByAppendingString:denseBatches[di]];
++            pthread_mutex_lock(&g_par_mu);
++            BOOL alreadyOpen = g_par_open[fk] != nil;
++            pthread_mutex_unlock(&g_par_mu);
++            if (alreadyOpen) { denseOpened++; continue; }
++            if (!RB_PAR_PREOPEN_ROOM() || !RB_PAR_PREOPEN_LOWVA_OK()) break;
++            if (rb_archive_fetch(denseRepKeys[di], RB_LOCAL, NO)) { atomic_fetch_add(&rb_preopened, 1); denseOpened++; }
++        }
+         MLOG("[rb-archive-open] startup keys=%lu dense_batches=%u/%lu advised=%u ready=%u",
+              (unsigned long)keys.count, denseOpened, (unsigned long)denseRepKeys.count, advised, atomic_load(&rb_preopened));
+     }});
