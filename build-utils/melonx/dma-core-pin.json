@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "7dda49698ada02942cbfe9dd33f28e1b178ac9b7",
-  "run": 50688158903,
-  "job": 156409009366,
+  "source": "5ee014aeb4d60d027213d9e3f8aae7ad57d72170",
+  "run": 50744827146,
+  "job": 156588111055,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 17391344938,
-  "name": "MeloNX-engine-7dda49698ada02942cbfe9dd33f28e1b178ac9b7",
-  "bytes": 105381744,
-  "sha256": "89d635d287468591a94caf39b41d2facd53e3fe7d9434abe4e5c30fcfa74cea1",
-  "expiresAt": "2027-03-20T22:23:48Z",
+  "artifact": 17415170903,
+  "name": "MeloNX-engine-5ee014aeb4d60d027213d9e3f8aae7ad57d72170",
+  "bytes": 105385216,
+  "sha256": "446f883c6d5b55615bad33e5df7af2eea3e51e019e01c31c2c4a67b1c1539179",
+  "expiresAt": "2027-03-21T06:40:33Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "d3d2163e59a011083be0b77b3ed843faff4ea3ec4a8d085db6a0d4bbf5f8a9f0",
+      "sha256": "3a9e536e8643f1b606aa5ab4550ebc2df618432e2f0598078ce3fd379c20e39c",
       "bytes": 42794480
     },
     "iossimulator-arm64": {
-      "sha256": "fe5bc48bf14d171e9e3453dd1c1ed5360841002d7d4feeb867841cc9758d352c",
-      "bytes": 43077912
+      "sha256": "c3f2da55a2880467e2131fb258c06fad56afbfabac379273f5bf2be3b72859de",
+      "bytes": 43077928
     }
   },
   "identities": {
-    "ios-arm64": "3be687c45fb66871d50dad23df92dd05b19ba52228acf531aef76d8320accf80",
-    "iossimulator-arm64": "940b62f5fbcd11c6926bb5e6692e4a3a9213c9f005c228980a56f8f62bd1082d"
+    "ios-arm64": "d78170965b8cc4685750895e07f7351047ba57a50305283c9af788ac9b8c9b9b",
+    "iossimulator-arm64": "2321dc8f960432c3f121a5d968df94d2a6dd5fd767d172408721c832131aae06"
   },
-  "contractSha256": "2143f1d90c61ed27a429ceec8c35fa437aa89c7af0b69160121741a8855b3715",
-  "resultSha256": "b1870ae128020f2e48bd626db0ae62e74a0ccff3befff738bf15992148cc09b1",
-  "packagedFingerprint": "3936e5eed3fe26a877c47c081d31d891f851399daba92b5c8496acccda099c11",
+  "contractSha256": "6dedf871f770134feb5207fb77fe38d32ba05a175fd5fb30603bf5b80e2f40bf",
+  "resultSha256": "940ae14701255c8f70d9c575e5c0a8a46ca9fbb08ba38c5f80cdc57fd6cb1f80",
+  "packagedFingerprint": "7d39d02dc16b5a410bb26c9d244018b7d1e466cd493dcbfe33b9fe9bf2626bb9",
   "replaces": {
-    "source": "71157bd09537547944027d630c773fa7085ee00e",
-    "run": 50679966279,
-    "artifact": 17388765372,
-    "packagedFingerprint": "75c5a03c3c09023d57626e15326e5d5530e6655f27649be763cd0ddd8de79afd",
-    "reason": "Direct-SSD AOT shader stage cache + Metal 4 CPU hot-path optimization wave on top of 71157bd09537 (MoltenVK default & fallback intact, 92 C-ABI functions): (1) 721bd0712 + 7dda49698 (rbx_metal_internal.h, rbx_metal_shader.mm, rbx_metal_device.mm, rbx_metal_telemetry.mm, MetalShaderProgram.cs): persistent F_NOCACHE/pread/fsync direct-SSD AOT stage cache (archive_v4.mtlarchive.stages + .sidx, env-versioned, FNV-32 checked, 96 MiB / 32768 cap, 6 MiB pending RAM cap, flushed at quiet checkpoints/dispose on Metal 4 and Metal 3 even with 0 new PSOs) bypassing 100% of SPIRV-Cross translation/reflection on warm launches, stg=hit/miss telemetry, and RunAotArchivePreload retaining up to 192 warm archive-hit PSOs/shaders (memory floor 14%, 20 ms pacing); (2) 9d2360038 (rbx_metal_bindless.mm, rbx_metal_command.mm, MetalTexture.cs, MetalResourceArrays.cs, MetalShaderProgram.cs, MetalPipeline.cs): O(1) bindless texture destroy scrub via handleToSlots + fallbackHandleRefCount, in-place combinedStridedBuffers updates, MetalTextureBuffer storage cache 4->16, lock-free NeedsFlush + _tboSlotIndices swap-remove, per-stage SetsMask dirty filtering, split TextureEpoch/TextureBufferEpoch, and direct set handle digest; (3) 5915468c4 (rbx_metal_device.mm, rbx_metal_shader.mm, rbx_metal_memory.mm, rbx_metal_bindless.mm, rbx_metal_command.mm): runtime bit-for-bit verified direct 64-bit Tier-2 argument buffer encoding (Direct Tier-2 arg encoding verified=1, zero MTLArgumentEncoder ObjC calls per draw with safe automatic fallback), cached immutable MTLTexture metadata/views, Metal 4 MTL4ArgumentTable address dedup, and encoder-level state dedup; (4) 78ac5d8b6 + 5959063fd (melonx_metal_rhi.h, rbx_metal_device.mm, rbx_metal_command.mm, MetalRhiNative.cs, MetalShaderProgram.cs, MetalPipeline.cs): 92nd C-ABI rbx_metal_cmd_submit_graphics_draw coalescing PSO+VBs+DS+Raster+Blend+Viewports+Scissors+VS/FS bindings+Draw/DrawIndexed into a single P/Invoke and mutex lock, O(1) fallbackHandleRefCount check eliminating a hidden 7000-zero scan on every bindless draw, 1-slot MRU PSO cache, and incremental PSO key hashing; (5) 927957be8 (MetalRenderer.cs, rbx_metal_internal.h, rbx_metal_command.mm, rbx_metal_memory.mm): lock-free active-RP BufferSetData fast path, hardware Metal4CompletedTickLocked instant idle check (m4PendingSeqTicks), 4 ms async CreateSync pacing, pendingEndedQueries skip, and exact dstMayAliasTexture blit barriers; (6) 8f20beb04 + a68e25106 (rbx_metal_rhi_probe.mm, dma-core-contract.json): Test 43 GPU probe covering coalesced draw + direct Tier-2 arg encoding + O(1) bindless scrub + direct-SSD AOT warm reload (stg=1/0) and synced DMA contract (609/609). Verified locally & CI: melonx_metal_rhi_contract_test (92 C-ABI), melonx_dma_core_contract_test (609/609), check_official_guard, MeloNX Metal RHI checks (run 50688158920 on 7dda49698: macOS GPU probe PASS Direct Tier-2 arg encoding verified=1 + stg=1/0 warm reload + m4Fb=0 m4PFb=0 dropDraw=0 + Xcode 26 iOS/sim archives + .NET 10), MeloNX embedded engine (run 50688158903 on 7dda49698: NativeAOT ios-arm64/iossimulator-arm64 + ABI + 2 ARM64 simulator sessions). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
+    "source": "7dda49698ada02942cbfe9dd33f28e1b178ac9b7",
+    "run": 50688158903,
+    "artifact": 17391344938,
+    "packagedFingerprint": "3936e5eed3fe26a877c47c081d31d891f851399daba92b5c8496acccda099c11",
+    "reason": "Four targeted Segment 51 (IPA 957 / Hogwarts Legacy) Metal 4 fixes on top of 7dda49698ada (MoltenVK default & fallback intact, 92 C-ABI functions): (1) 697c160dd (MetalShaderProgram.cs, MetalPipeline.cs): eliminate async Monitor.Wait sleeps on the render thread (waitMs=0 with synchronous <0.1 ms ArchiveOnlyFastLookup preserved) and skip 1176-byte RbxMetalRenderPipelineDesc rebuilds on pending/failed PSO draws via IsGraphicsPipelinePendingOrFailed while keeping synchronous offscreen strictHold/boundedHold visual safety intact; (2) f6f5686c6 (MetalShaderProgram.cs, MetalRenderer.cs): unblock lock-free Metal 4 background archive + SSD stage checkpoints during continuous exploration (DirtyStages tracking, 20 s quiet 500 ms threshold >=32 PSOs / >=64 stages, 25 s forced detach >=128 PSOs / >=192 stages; Metal 3 unchanged pause/dispose-only); (3) 2b63c3dcb (MetalPipeline.cs, MetalRenderer.cs, MetalTexture.cs): per-slot binding version tracking (UBO/SSBO/gfxTex/cmpTex/gfxImg/cmpImg) + HasUsedSlotChanged eliminating 90% gB / 100% cB cross-stage/unused-slot bind cache misses, inline Set 2/3 digest hashing in PrepareStageBatchForSubmit with stageSetsMask skip, and InvalidateComputeStageCacheIfBlitClosesEncoder preserving Metal 4 unified computeEnc4 binding cache across blits/barriers/non-evicting TBO SetStorage; (4) 5ee014aeb (MetalRenderer.cs, dma-core-contract.json): restore 2 ms CreateSync async write pacing (reverting 927957be8 4 ms regression on NoteGuestFlushWaits) and sync DMA contract (609/609). Verified locally & CI: melonx_metal_rhi_contract_test (92 C-ABI), melonx_dma_core_contract_test (609/609), check_official_guard, MeloNX Metal RHI checks (run 50744827216 on 5ee014aeb: macOS GPU probe PASS m4Fb=0 m4PFb=0 dropDraw=0 + Xcode 26 iOS/sim archives + .NET 10), MeloNX embedded engine (run 50744827146 on 5ee014aeb: NativeAOT ios-arm64/iossimulator-arm64 + ABI + 2 ARM64 simulator sessions). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
   }
 }
