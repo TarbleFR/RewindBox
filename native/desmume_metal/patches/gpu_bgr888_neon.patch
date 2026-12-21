@@ -1,0 +1,570 @@
+diff --git a/desmume/src/GPU.cpp b/desmume/src/GPU.cpp
+index e378d4c..b7cc99d 100644
+--- a/desmume/src/GPU.cpp
++++ b/desmume/src/GPU.cpp
+@@ -111,12 +111,14 @@ struct RbLine3DRecord
+ 	u8 valid;
+ 	u8 pure;                   // only the sprites of objData were composed after the 3D layer on this line
+ 	u16 backdrop;
++	u32 backdrop32;
+ 	u16 hofs;                  // horizontal 3D offset in custom pixels
+ 	u16 objLength;             // bytes of objData (RbObjSignature)
+ 	u8 winBG0Mode;             // 0: all pass (& effect all on/unused), 1: none pass, 2: winPassBG0, 3: winPassBG0 + winEffBG0
+ 	u8 winObjTest;             // 1 when objData includes per-pixel OBJ window flags
+ 	u8 objState[RB_OBJ_STATE_SIZE]; // RbObjStateKey
+ 	u16 nativeColor[GPU_FRAMEBUFFER_NATIVE_WIDTH];
++	u32 nativeColor32[GPU_FRAMEBUFFER_NATIVE_WIDTH];
+ 	u8 nativeLayerID[GPU_FRAMEBUFFER_NATIVE_WIDTH];
+ 	u8 winPassBG0[GPU_FRAMEBUFFER_NATIVE_WIDTH];
+ 	u8 winEffBG0[GPU_FRAMEBUFFER_NATIVE_WIDTH];
+@@ -8162,10 +8164,367 @@ static FORCEINLINE size_t RbDispatchCompose3DLineNEON(const bool writeLayerID,
+ 	return RbCompose3DLineNEON<COMPOSITORMODE, WILLPERFORMWINDOWTEST, UNDER, false>(src8, dstColor16, dstLayerID, widthCustom, lineCount, dstBegin, dstEnd, srcBegin, passWindow, effectWindow, fuseColor, fuseLayerID, backdrop, p);
+ }
+ 
++// f + ((255 - f) * evy >> 4) for 16 8-bit channels
++static FORCEINLINE uint8x16_t RbBrightUp8(const uint8x16_t f, const uint8x8_t evy)
++{
++	const uint8x16_t inv = vsubq_u8(vdupq_n_u8(255), f);
++	const uint8x8_t lo = vshrn_n_u16(vmull_u8(vget_low_u8(inv), evy), 4);
++	const uint8x8_t hi = vshrn_n_u16(vmull_u8(vget_high_u8(inv), evy), 4);
++	return vaddq_u8(f, vcombine_u8(lo, hi));
++}
++
++// f - ((f * evy) >> 4) for 16 8-bit channels
++static FORCEINLINE uint8x16_t RbBrightDown8(const uint8x16_t f, const uint8x8_t evy)
++{
++	const uint8x8_t lo = vshrn_n_u16(vmull_u8(vget_low_u8(f), evy), 4);
++	const uint8x8_t hi = vshrn_n_u16(vmull_u8(vget_high_u8(f), evy), 4);
++	return vsubq_u8(f, vcombine_u8(lo, hi));
++}
++
++// (src8 * (a + 1) + dst8 * (255 - a)) >> 8 for 16 8-bit channels (valid for a in 0..254;
++// a == 255 lanes are excluded by blendLane mask and keep src8 unmodified)
++static FORCEINLINE uint8x16_t RbBlend3DField8(const uint8x16_t src8, const uint8x16_t dst8, const uint8x16_t a1, const uint8x16_t ia)
++{
++	uint16x8_t lo = vmull_u8(vget_low_u8(src8), vget_low_u8(a1));
++	uint16x8_t hi = vmull_u8(vget_high_u8(src8), vget_high_u8(a1));
++	lo = vmlal_u8(lo, vget_low_u8(dst8), vget_low_u8(ia));
++	hi = vmlal_u8(hi, vget_high_u8(dst8), vget_high_u8(ia));
++	return vcombine_u8(vshrn_n_u16(lo, 8), vshrn_n_u16(hi, 8));
++}
++
++// Fill a horizontal range [begin, end) in 32-bit BGR888_Rev where no 3D pixel passes
++template <int UNDER, bool WRITE_LAYER_ID>
++static FORCEINLINE void RbFill3DUnderSpan32(u32 *__restrict dstColor32, u8 *__restrict dstLayerID,
++                                            const u32 *__restrict fuseColor32, const u8 *__restrict fuseLayerID,
++                                            const u32 backdrop32, const size_t begin, const size_t end)
++{
++	if (begin >= end || UNDER == RB_UNDER_MEMORY)
++	{
++		return;
++	}
++	const size_t count = end - begin;
++	if (UNDER == RB_UNDER_WIDENED)
++	{
++		memcpy(dstColor32 + begin, fuseColor32 + begin, count * sizeof(u32));
++		if (WRITE_LAYER_ID)
++		{
++			memcpy(dstLayerID + begin, fuseLayerID + begin, count * sizeof(u8));
++		}
++	}
++	else if (UNDER == RB_UNDER_BACKDROP)
++	{
++		const uint32x4_t backdropVec = vdupq_n_u32(backdrop32);
++		size_t x = begin;
++		for (; x + 16 <= end; x += 16)
++		{
++			vst1q_u32(dstColor32 + x + 0, backdropVec);
++			vst1q_u32(dstColor32 + x + 4, backdropVec);
++			vst1q_u32(dstColor32 + x + 8, backdropVec);
++			vst1q_u32(dstColor32 + x + 12, backdropVec);
++		}
++		for (; x < end; x++)
++		{
++			dstColor32[x] = backdrop32;
++		}
++		if (WRITE_LAYER_ID)
++		{
++			memset(dstLayerID + begin, GPULayerID_Backdrop, count * sizeof(u8));
++		}
++	}
++}
++
++// Native ARM64 NEON 32-bit BGR888_Rev 3D layer compositor: single-pass fusion with
++// RB_UNDER_BACKDROP / RB_UNDER_WIDENED, optional dstLayerID elision, and exact 8-bit
++// _ColorEffectBlend3D / _ColorEffectIncreaseBrightness / _ColorEffectDecreaseBrightness.
++template <GPUCompositorMode COMPOSITORMODE, bool WILLPERFORMWINDOWTEST, int UNDER, bool WRITE_LAYER_ID>
++static size_t RbCompose3DLineNEON32(const u8 *__restrict src8, u32 *__restrict dstColor32, u8 *__restrict dstLayerID,
++                                    const size_t widthCustom, const size_t lineCount,
++                                    const size_t dstBegin, const size_t dstEnd, const size_t srcBegin,
++                                    const u8 *__restrict passWindow, const u8 *__restrict effectWindow,
++                                    const u32 *__restrict fuseColor32, const u8 *__restrict fuseLayerID,
++                                    const u32 backdrop32, const RbLayer3DParams &p)
++{
++	const uint8x16_t layerID = vdupq_n_u8(p.layerID);
++	const uint8x16_t one = vdupq_n_u8(1);
++	const uint8x16_t opaque = vdupq_n_u8(255);
++	const uint8x8_t evy = vdup_n_u8(p.evy);
++	const uint32x4_t backdropVec = vdupq_n_u32(backdrop32);
++	const uint8x16_t bdR = vdupq_n_u8((u8)(backdrop32 & 0xFFu));
++	const uint8x16_t bdG = vdupq_n_u8((u8)((backdrop32 >> 8) & 0xFFu));
++	const uint8x16_t bdB = vdupq_n_u8((u8)((backdrop32 >> 16) & 0xFFu));
++	const uint8x16_t bdA = vdupq_n_u8((u8)((backdrop32 >> 24) & 0xFFu));
++	const uint8x16_t backdropID = vdupq_n_u8(GPULayerID_Backdrop);
++	const bool anyBright = (COMPOSITORMODE == GPUCompositorMode_Unknown) && (p.brightUp || p.brightDown) && (p.evy != 0);
++	size_t blendBlocks = 0;
++
++	for (size_t line = 0; line < lineCount; line++, src8 += widthCustom * 4, dstColor32 += widthCustom, dstLayerID += widthCustom)
++	{
++		if (dstBegin > 0)
++		{
++			RbFill3DUnderSpan32<UNDER, WRITE_LAYER_ID>(dstColor32, dstLayerID, fuseColor32, fuseLayerID, backdrop32, 0, dstBegin);
++		}
++
++		size_t x = dstBegin;
++		const u8 *__restrict srcCur = src8 + (srcBegin * 4);
++		for (; x + 16 <= dstEnd; x += 16, srcCur += 64)
++		{
++			const uint8x16x4_t px = vld4q_u8(srcCur); // FragmentColor: r, g, b, a (8-bit each)
++			uint8x16_t pass = vtstq_u8(px.val[3], px.val[3]);
++			uint8x16_t effectLane = vdupq_n_u8(0xFF);
++			if (WILLPERFORMWINDOWTEST)
++			{
++				pass = vandq_u8(pass, vceqq_u8(vld1q_u8(passWindow + x), one));
++				if (COMPOSITORMODE == GPUCompositorMode_Unknown)
++				{
++					effectLane = vceqq_u8(vld1q_u8(effectWindow + x), one);
++				}
++			}
++
++			const u32 *__restrict under32 = (UNDER == RB_UNDER_WIDENED) ? (fuseColor32 + x) : (dstColor32 + x);
++			const u8 *__restrict underID = (UNDER == RB_UNDER_WIDENED) ? (fuseLayerID + x) : (dstLayerID + x);
++
++			if (vmaxvq_u8(pass) == 0)
++			{
++				if (UNDER == RB_UNDER_WIDENED)
++				{
++					vst1q_u32(dstColor32 + x + 0, vld1q_u32(under32 + 0));
++					vst1q_u32(dstColor32 + x + 4, vld1q_u32(under32 + 4));
++					vst1q_u32(dstColor32 + x + 8, vld1q_u32(under32 + 8));
++					vst1q_u32(dstColor32 + x + 12, vld1q_u32(under32 + 12));
++					if (WRITE_LAYER_ID)
++					{
++						vst1q_u8(dstLayerID + x, vld1q_u8(underID));
++					}
++				}
++				else if (UNDER == RB_UNDER_BACKDROP)
++				{
++					vst1q_u32(dstColor32 + x + 0, backdropVec);
++					vst1q_u32(dstColor32 + x + 4, backdropVec);
++					vst1q_u32(dstColor32 + x + 8, backdropVec);
++					vst1q_u32(dstColor32 + x + 12, backdropVec);
++					if (WRITE_LAYER_ID)
++					{
++						vst1q_u8(dstLayerID + x, backdropID);
++					}
++				}
++				continue;
++			}
++
++			uint8x16_t r8 = px.val[0];
++			uint8x16_t g8 = px.val[1];
++			uint8x16_t b8 = px.val[2];
++
++			if ( (COMPOSITORMODE == GPUCompositorMode_BrightUp) && (p.evy != 0) )
++			{
++				r8 = RbBrightUp8(r8, evy);
++				g8 = RbBrightUp8(g8, evy);
++				b8 = RbBrightUp8(b8, evy);
++			}
++			else if ( (COMPOSITORMODE == GPUCompositorMode_BrightDown) && (p.evy != 0) )
++			{
++				r8 = RbBrightDown8(r8, evy);
++				g8 = RbBrightDown8(g8, evy);
++				b8 = RbBrightDown8(b8, evy);
++			}
++			else if (COMPOSITORMODE == GPUCompositorMode_Unknown)
++			{
++				const uint8x16_t dstID = (UNDER == RB_UNDER_BACKDROP) ? backdropID : vld1q_u8(underID);
++				const uint8x16_t isTarget = vqtbl1q_u8(p.targetTable, dstID);
++
++				if (anyBright)
++				{
++					const uint8x16_t brightLane = vbicq_u8(effectLane, isTarget);
++					if (vmaxvq_u8(vandq_u8(brightLane, pass)) != 0)
++					{
++						const uint8x16_t rb = (p.brightUp) ? RbBrightUp8(r8, evy) : RbBrightDown8(r8, evy);
++						const uint8x16_t gb = (p.brightUp) ? RbBrightUp8(g8, evy) : RbBrightDown8(g8, evy);
++						const uint8x16_t bb = (p.brightUp) ? RbBrightUp8(b8, evy) : RbBrightDown8(b8, evy);
++						r8 = vbslq_u8(brightLane, rb, r8);
++						g8 = vbslq_u8(brightLane, gb, g8);
++						b8 = vbslq_u8(brightLane, bb, b8);
++					}
++				}
++
++				const uint8x16_t blendLane = vandq_u8(vandq_u8(isTarget, pass), vcltq_u8(px.val[3], opaque));
++				if (vmaxvq_u8(blendLane) != 0)
++				{
++					blendBlocks++;
++					uint8x16_t dr, dg, db;
++					if (UNDER == RB_UNDER_BACKDROP)
++					{
++						dr = bdR;
++						dg = bdG;
++						db = bdB;
++					}
++					else
++					{
++						const uint8x16x4_t du = vld4q_u8((const u8 *)under32);
++						dr = du.val[0];
++						dg = du.val[1];
++						db = du.val[2];
++					}
++					const uint8x16_t a1 = vaddq_u8(px.val[3], one);
++					const uint8x16_t ia = vsubq_u8(opaque, px.val[3]);
++					r8 = vbslq_u8(blendLane, RbBlend3DField8(px.val[0], dr, a1, ia), r8);
++					g8 = vbslq_u8(blendLane, RbBlend3DField8(px.val[1], dg, a1, ia), g8);
++					b8 = vbslq_u8(blendLane, RbBlend3DField8(px.val[2], db, a1, ia), b8);
++				}
++			}
++
++			if (vminvq_u8(pass) == 0xFF)
++			{
++				uint8x16x4_t out;
++				out.val[0] = r8;
++				out.val[1] = g8;
++				out.val[2] = b8;
++				out.val[3] = opaque;
++				vst4q_u8((u8 *)(dstColor32 + x), out);
++				if (WRITE_LAYER_ID)
++				{
++					vst1q_u8(dstLayerID + x, layerID);
++				}
++			}
++			else
++			{
++				uint8x16x4_t out;
++				if (UNDER == RB_UNDER_BACKDROP)
++				{
++					out.val[0] = vbslq_u8(pass, r8, bdR);
++					out.val[1] = vbslq_u8(pass, g8, bdG);
++					out.val[2] = vbslq_u8(pass, b8, bdB);
++					out.val[3] = vbslq_u8(pass, opaque, bdA);
++				}
++				else
++				{
++					const uint8x16x4_t u = vld4q_u8((const u8 *)under32);
++					out.val[0] = vbslq_u8(pass, r8, u.val[0]);
++					out.val[1] = vbslq_u8(pass, g8, u.val[1]);
++					out.val[2] = vbslq_u8(pass, b8, u.val[2]);
++					out.val[3] = vbslq_u8(pass, opaque, u.val[3]);
++				}
++				vst4q_u8((u8 *)(dstColor32 + x), out);
++				if (WRITE_LAYER_ID)
++				{
++					const uint8x16_t uID = (UNDER == RB_UNDER_BACKDROP) ? backdropID : vld1q_u8(underID);
++					vst1q_u8(dstLayerID + x, vbslq_u8(pass, layerID, uID));
++				}
++			}
++		}
++
++		// Scalar tail (< 16 pixels) when hofs is not a multiple of 16
++		for (; x < dstEnd; x++, srcCur += 4)
++		{
++			const u8 sa = srcCur[3];
++			const bool pass = (sa != 0) && (!WILLPERFORMWINDOWTEST || (passWindow[x] == 1));
++			if (!pass)
++			{
++				if (UNDER == RB_UNDER_WIDENED)
++				{
++					dstColor32[x] = fuseColor32[x];
++					if (WRITE_LAYER_ID)
++					{
++						dstLayerID[x] = fuseLayerID[x];
++					}
++				}
++				else if (UNDER == RB_UNDER_BACKDROP)
++				{
++					dstColor32[x] = backdrop32;
++					if (WRITE_LAYER_ID)
++					{
++						dstLayerID[x] = GPULayerID_Backdrop;
++					}
++				}
++				continue;
++			}
++
++			u32 r8 = srcCur[0];
++			u32 g8 = srcCur[1];
++			u32 b8 = srcCur[2];
++			if ( (COMPOSITORMODE == GPUCompositorMode_BrightUp) && (p.evy != 0) )
++			{
++				r8 = r8 + (((255u - r8) * p.evy) >> 4);
++				g8 = g8 + (((255u - g8) * p.evy) >> 4);
++				b8 = b8 + (((255u - b8) * p.evy) >> 4);
++			}
++			else if ( (COMPOSITORMODE == GPUCompositorMode_BrightDown) && (p.evy != 0) )
++			{
++				r8 = r8 - ((r8 * p.evy) >> 4);
++				g8 = g8 - ((g8 * p.evy) >> 4);
++				b8 = b8 - ((b8 * p.evy) >> 4);
++			}
++			else if (COMPOSITORMODE == GPUCompositorMode_Unknown)
++			{
++				const u8 dID = (UNDER == RB_UNDER_BACKDROP) ? (u8)GPULayerID_Backdrop :
++				               (UNDER == RB_UNDER_WIDENED) ? fuseLayerID[x] : dstLayerID[x];
++				if (p.targetBytes[dID] != 0)
++				{
++					if (sa < 255)
++					{
++						const u32 d32 = (UNDER == RB_UNDER_BACKDROP) ? backdrop32 :
++						                (UNDER == RB_UNDER_WIDENED) ? fuseColor32[x] : dstColor32[x];
++						const u32 dr = (d32 >> 0) & 0xFFu;
++						const u32 dg = (d32 >> 8) & 0xFFu;
++						const u32 db = (d32 >> 16) & 0xFFu;
++						const u32 a1 = (u32)sa + 1u;
++						const u32 ia = 256u - a1;
++						r8 = (r8 * a1 + dr * ia) >> 8;
++						g8 = (g8 * a1 + dg * ia) >> 8;
++						b8 = (b8 * a1 + db * ia) >> 8;
++					}
++				}
++				else if (anyBright && (!WILLPERFORMWINDOWTEST || (effectWindow[x] == 1)))
++				{
++					if (p.brightUp)
++					{
++						r8 = r8 + (((255u - r8) * p.evy) >> 4);
++						g8 = g8 + (((255u - g8) * p.evy) >> 4);
++						b8 = b8 + (((255u - b8) * p.evy) >> 4);
++					}
++					else
++					{
++						r8 = r8 - ((r8 * p.evy) >> 4);
++						g8 = g8 - ((g8 * p.evy) >> 4);
++						b8 = b8 - ((b8 * p.evy) >> 4);
++					}
++				}
++			}
++			dstColor32[x] = (r8 & 0xFFu) | ((g8 & 0xFFu) << 8) | ((b8 & 0xFFu) << 16) | 0xFF000000u;
++			if (WRITE_LAYER_ID)
++			{
++				dstLayerID[x] = p.layerID;
++			}
++		}
++
++		if (dstEnd < widthCustom)
++		{
++			RbFill3DUnderSpan32<UNDER, WRITE_LAYER_ID>(dstColor32, dstLayerID, fuseColor32, fuseLayerID, backdrop32, dstEnd, widthCustom);
++		}
++	}
++
++	return blendBlocks;
++}
++
++template <GPUCompositorMode COMPOSITORMODE, bool WILLPERFORMWINDOWTEST, int UNDER>
++static FORCEINLINE size_t RbDispatchCompose3DLineNEON32(const bool writeLayerID,
++                                                        const u8 *__restrict src8, u32 *__restrict dstColor32, u8 *__restrict dstLayerID,
++                                                        const size_t widthCustom, const size_t lineCount,
++                                                        const size_t dstBegin, const size_t dstEnd, const size_t srcBegin,
++                                                        const u8 *__restrict passWindow, const u8 *__restrict effectWindow,
++                                                        const u32 *__restrict fuseColor32, const u8 *__restrict fuseLayerID,
++                                                        const u32 backdrop32, const RbLayer3DParams &p)
++{
++	if (writeLayerID)
++	{
++		return RbCompose3DLineNEON32<COMPOSITORMODE, WILLPERFORMWINDOWTEST, UNDER, true>(src8, dstColor32, dstLayerID, widthCustom, lineCount, dstBegin, dstEnd, srcBegin, passWindow, effectWindow, fuseColor32, fuseLayerID, backdrop32, p);
++	}
++	return RbCompose3DLineNEON32<COMPOSITORMODE, WILLPERFORMWINDOWTEST, UNDER, false>(src8, dstColor32, dstLayerID, widthCustom, lineCount, dstBegin, dstEnd, srcBegin, passWindow, effectWindow, fuseColor32, fuseLayerID, backdrop32, p);
++}
++
+ // The widened native line of RB_UNDER_WIDENED, built once per native line: each native element repeated
+ // widthCustom / 256 times, through the tables CopyLineExpand reads (the same values as its widening).
+ #define RB_FUSE_MAX_WIDTH (GPU_FRAMEBUFFER_NATIVE_WIDTH * 16)
+ static CACHE_ALIGN u16 rbFuseColor[RB_FUSE_MAX_WIDTH];
++static CACHE_ALIGN u32 rbFuseColor32[RB_FUSE_MAX_WIDTH];
+ static CACHE_ALIGN u8 rbFuseLayerID[RB_FUSE_MAX_WIDTH];
+ 
+ static FORCEINLINE void RbWidenNativeLine(const u16 *__restrict srcColor, const u8 *__restrict srcLayerID, const size_t widthCustom)
+@@ -8191,6 +8550,30 @@ static FORCEINLINE void RbWidenNativeLine(const u16 *__restrict srcColor, const
+ 		}
+ 	}
+ }
++
++static FORCEINLINE void RbWidenNativeLine32(const u32 *__restrict srcColor32, const u8 *__restrict srcLayerID, const size_t widthCustom)
++{
++	const size_t scale = widthCustom / GPU_FRAMEBUFFER_NATIVE_WIDTH;
++	
++	for (size_t srcX = 0, dstX = 0; srcX < GPU_FRAMEBUFFER_NATIVE_WIDTH; srcX += 4, dstX += (4 * scale))
++	{
++		const uint8x16_t srcVec = vld1q_u8((const u8 *)(srcColor32 + srcX));
++		u8 *__restrict dstBytes = (u8 *)(rbFuseColor32 + dstX);
++		for (size_t s = 0; s < scale; s++)
++		{
++			vst1q_u8(dstBytes + (s * 16), vqtbl1q_u8(srcVec, vld1q_u8(_gpuDstToSrcSSSE3_u32_4e + (s * 16))));
++		}
++	}
++	
++	for (size_t srcX = 0, dstX = 0; srcX < GPU_FRAMEBUFFER_NATIVE_WIDTH; srcX += 16, dstX += (16 * scale))
++	{
++		const uint8x16_t srcVec = vld1q_u8(srcLayerID + srcX);
++		for (size_t s = 0; s < scale; s++)
++		{
++			vst1q_u8(rbFuseLayerID + dstX + (s * 16), vqtbl1q_u8(srcVec, vld1q_u8(_gpuDstToSrcSSSE3_u8_16e + (s * 16))));
++		}
++	}
++}
+ #endif
+ 
+ template <GPUCompositorMode COMPOSITORMODE, NDSColorFormat OUTPUTFORMAT, bool WILLPERFORMWINDOWTEST>
+@@ -8216,7 +8599,8 @@ void GPUEngineA::RenderLine_Layer3D(GPUEngineCompositorInfo &compInfo)
+ 	// of the block once. Such a line is recorded (RbLine3DRecord, including window state and hofs), and on the
+ 	// next frame left as it is if nothing it depends on changed.
+ 	const size_t rbLine = compInfo.line.indexNative;
+-	const bool rbNeon = (OUTPUTFORMAT == NDSColorFormat_BGR555_Rev) && (COMPOSITORMODE != GPUCompositorMode_Debug) &&
++	const bool rbNeon = ((OUTPUTFORMAT == NDSColorFormat_BGR555_Rev) || (OUTPUTFORMAT == NDSColorFormat_BGR888_Rev)) &&
++	                    (COMPOSITORMODE != GPUCompositorMode_Debug) &&
+ 	                    (hofs < (compInfo.line.widthCustom * 2)) &&
+ 	                    ((compInfo.line.widthCustom % 16) == 0) &&
+ 	                    (compInfo.line.pixelCount == (compInfo.line.widthCustom * compInfo.line.renderCount));
+@@ -8363,10 +8747,20 @@ void GPUEngineA::RenderLine_Layer3D(GPUEngineCompositorInfo &compInfo)
+ 		}
+ 		if (same)
+ 		{
+-			same = (rbUnder == RB_UNDER_BACKDROP) ?
+-			       (prev.backdrop == compInfo.renderState.workingBackdropColor16) :
+-			       ( (memcmp(prev.nativeColor, compInfo.target.lineColorHeadNative, sizeof(prev.nativeColor)) == 0) &&
+-			         (memcmp(prev.nativeLayerID, compInfo.target.lineLayerIDHeadNative, sizeof(prev.nativeLayerID)) == 0) );
++			if (OUTPUTFORMAT == NDSColorFormat_BGR888_Rev)
++			{
++				same = (rbUnder == RB_UNDER_BACKDROP) ?
++				       (prev.backdrop32 == compInfo.renderState.workingBackdropColor32.color) :
++				       ( (memcmp(prev.nativeColor32, compInfo.target.lineColorHeadNative, sizeof(prev.nativeColor32)) == 0) &&
++				         (memcmp(prev.nativeLayerID, compInfo.target.lineLayerIDHeadNative, sizeof(prev.nativeLayerID)) == 0) );
++			}
++			else
++			{
++				same = (rbUnder == RB_UNDER_BACKDROP) ?
++				       (prev.backdrop == compInfo.renderState.workingBackdropColor16) :
++				       ( (memcmp(prev.nativeColor, compInfo.target.lineColorHeadNative, sizeof(prev.nativeColor)) == 0) &&
++				         (memcmp(prev.nativeLayerID, compInfo.target.lineLayerIDHeadNative, sizeof(prev.nativeLayerID)) == 0) );
++			}
+ 		}
+ 		
+ 		if (same)
+@@ -8413,7 +8807,14 @@ void GPUEngineA::RenderLine_Layer3D(GPUEngineCompositorInfo &compInfo)
+ 		else
+ 		{
+ 			this->RenderLineClearAsyncFinish();
+-			RbWidenNativeLine((const u16 *)compInfo.target.lineColorHeadNative, compInfo.target.lineLayerIDHeadNative, compInfo.line.widthCustom);
++			if (OUTPUTFORMAT == NDSColorFormat_BGR888_Rev)
++			{
++				RbWidenNativeLine32((const u32 *)compInfo.target.lineColorHeadNative, compInfo.target.lineLayerIDHeadNative, compInfo.line.widthCustom);
++			}
++			else
++			{
++				RbWidenNativeLine((const u16 *)compInfo.target.lineColorHeadNative, compInfo.target.lineLayerIDHeadNative, compInfo.line.widthCustom);
++			}
+ 		}
+ 		compInfo.target.lineColorHead = compInfo.target.lineColorHeadCustom;
+ 		compInfo.target.lineLayerIDHead = compInfo.target.lineLayerIDHeadCustom;
+@@ -8445,12 +8846,14 @@ void GPUEngineA::RenderLine_Layer3D(GPUEngineCompositorInfo &compInfo)
+ 	{
+ 		const u8 *src8 = (const u8 *)srcLinePtr;
+ 		u16 *dstColor16 = compInfo.target.lineColor16;
++		u32 *dstColor32 = (u32 *)compInfo.target.lineColor32;
+ 		u8 *dstLayerID = compInfo.target.lineLayerID;
+ 		const size_t w = compInfo.line.widthCustom;
+ 		const size_t lines = compInfo.line.renderCount;
+ 		const u8 *passWindow = this->_didPassWindowTestCustom[GPULayerID_BG0];
+ 		const u8 *effectWindow = this->_enableColorEffectCustom[GPULayerID_BG0];
+ 		const u16 backdrop = compInfo.renderState.workingBackdropColor16;
++		const u32 backdrop32 = compInfo.renderState.workingBackdropColor32.color;
+ 		
+ 		size_t dstBegin = 0, dstEnd = w, srcBegin = 0;
+ 		if (rbWinBG0Mode == 1)
+@@ -8475,7 +8878,60 @@ void GPUEngineA::RenderLine_Layer3D(GPUEngineCompositorInfo &compInfo)
+ 		}
+ 		
+ 		size_t blendBlocks = 0;
+-		if (dstBegin >= dstEnd)
++		if (OUTPUTFORMAT == NDSColorFormat_BGR888_Rev)
++		{
++			if (dstBegin >= dstEnd)
++			{
++				for (size_t line = 0; line < lines; line++)
++				{
++					if (rbUnder == RB_UNDER_BACKDROP)
++					{
++						if (rbWriteLayerID)
++							RbFill3DUnderSpan32<RB_UNDER_BACKDROP, true>(dstColor32 + line * w, dstLayerID + line * w, NULL, NULL, backdrop32, 0, w);
++						else
++							RbFill3DUnderSpan32<RB_UNDER_BACKDROP, false>(dstColor32 + line * w, dstLayerID + line * w, NULL, NULL, backdrop32, 0, w);
++					}
++					else if (rbUnder == RB_UNDER_WIDENED)
++					{
++						if (rbWriteLayerID)
++							RbFill3DUnderSpan32<RB_UNDER_WIDENED, true>(dstColor32 + line * w, dstLayerID + line * w, rbFuseColor32, rbFuseLayerID, backdrop32, 0, w);
++						else
++							RbFill3DUnderSpan32<RB_UNDER_WIDENED, false>(dstColor32 + line * w, dstLayerID + line * w, rbFuseColor32, rbFuseLayerID, backdrop32, 0, w);
++					}
++				}
++			}
++			else if (!rbEffectiveWinTest)
++			{
++				if (rbUnder == RB_UNDER_BACKDROP)
++				{
++					blendBlocks = RbDispatchCompose3DLineNEON32<COMPOSITORMODE, false, RB_UNDER_BACKDROP>(rbWriteLayerID, src8, dstColor32, dstLayerID, w, lines, dstBegin, dstEnd, srcBegin, passWindow, effectWindow, NULL, NULL, backdrop32, rbParams);
++				}
++				else if (rbUnder == RB_UNDER_WIDENED)
++				{
++					blendBlocks = RbDispatchCompose3DLineNEON32<COMPOSITORMODE, false, RB_UNDER_WIDENED>(rbWriteLayerID, src8, dstColor32, dstLayerID, w, lines, dstBegin, dstEnd, srcBegin, passWindow, effectWindow, rbFuseColor32, rbFuseLayerID, backdrop32, rbParams);
++				}
++				else
++				{
++					blendBlocks = RbDispatchCompose3DLineNEON32<COMPOSITORMODE, false, RB_UNDER_MEMORY>(rbWriteLayerID, src8, dstColor32, dstLayerID, w, lines, dstBegin, dstEnd, srcBegin, passWindow, effectWindow, NULL, NULL, backdrop32, rbParams);
++				}
++			}
++			else
++			{
++				if (rbUnder == RB_UNDER_BACKDROP)
++				{
++					blendBlocks = RbDispatchCompose3DLineNEON32<COMPOSITORMODE, true, RB_UNDER_BACKDROP>(rbWriteLayerID, src8, dstColor32, dstLayerID, w, lines, dstBegin, dstEnd, srcBegin, passWindow, effectWindow, NULL, NULL, backdrop32, rbParams);
++				}
++				else if (rbUnder == RB_UNDER_WIDENED)
++				{
++					blendBlocks = RbDispatchCompose3DLineNEON32<COMPOSITORMODE, true, RB_UNDER_WIDENED>(rbWriteLayerID, src8, dstColor32, dstLayerID, w, lines, dstBegin, dstEnd, srcBegin, passWindow, effectWindow, rbFuseColor32, rbFuseLayerID, backdrop32, rbParams);
++				}
++				else
++				{
++					blendBlocks = RbDispatchCompose3DLineNEON32<COMPOSITORMODE, true, RB_UNDER_MEMORY>(rbWriteLayerID, src8, dstColor32, dstLayerID, w, lines, dstBegin, dstEnd, srcBegin, passWindow, effectWindow, NULL, NULL, backdrop32, rbParams);
++				}
++			}
++		}
++		else if (dstBegin >= dstEnd)
+ 		{
+ 			for (size_t line = 0; line < lines; line++)
+ 			{
+@@ -8551,6 +9007,7 @@ void GPUEngineA::RenderLine_Layer3D(GPUEngineCompositorInfo &compInfo)
+ 			record.under = (u8)rbUnder;
+ 			record.pure = 1;
+ 			record.backdrop = backdrop;
++			record.backdrop32 = backdrop32;
+ 			record.hofs = hofs;
+ 			record.winBG0Mode = rbWinBG0Mode;
+ 			record.winObjTest = (u8)WILLPERFORMWINDOWTEST;
+@@ -8564,7 +9021,14 @@ void GPUEngineA::RenderLine_Layer3D(GPUEngineCompositorInfo &compInfo)
+ 			}
+ 			if (rbUnder == RB_UNDER_WIDENED)
+ 			{
+-				memcpy(record.nativeColor, compInfo.target.lineColorHeadNative, sizeof(record.nativeColor));
++				if (OUTPUTFORMAT == NDSColorFormat_BGR888_Rev)
++				{
++					memcpy(record.nativeColor32, compInfo.target.lineColorHeadNative, sizeof(record.nativeColor32));
++				}
++				else
++				{
++					memcpy(record.nativeColor, compInfo.target.lineColorHeadNative, sizeof(record.nativeColor));
++				}
+ 				memcpy(record.nativeLayerID, compInfo.target.lineLayerIDHeadNative, sizeof(record.nativeLayerID));
+ 			}
+ 			record.objLength = (u16)rbObjLength;

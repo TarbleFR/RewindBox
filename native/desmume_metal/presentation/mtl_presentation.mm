@@ -426,7 +426,9 @@ id<MTLTexture> MetalPresenter::UploadScreenTexture(int slot,
 
             bool ok = true;
             for (int r = 0; r < 2; ++r) {
-                id<MTLBuffer> buf = [device_ newBufferWithLength:bufBytes options:MTLResourceStorageModeShared];
+                id<MTLBuffer> buf = [device_
+                    newBufferWithLength:bufBytes
+                                options:MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined];
                 if (!buf) {
                     ok = false;
                     break;
@@ -818,7 +820,8 @@ void MetalPresenter::EncodeComposePass(FramePacket& pkt,
                                        const ScreenRectPx& botRect,
                                        id<MTLTexture> topSrc,
                                        id<MTLTexture> botSrc,
-                                       const NeoDesmumeMetalGraphicsConfig& cfg) {
+                                       const NeoDesmumeMetalGraphicsConfig& cfg,
+                                       bool needSpatialBarrier) {
     if (!targetTex || !presentPso_) return;
 
     auto makeUniform = [&](const ScreenRectPx& r, id<MTLTexture> src) -> NdsPresentUniforms {
@@ -859,9 +862,11 @@ void MetalPresenter::EncodeComposePass(FramePacket& pkt,
                 [static_cast<id<MTL4CommandBuffer>>(pkt.m4CmdBuf) renderCommandEncoderWithDescriptor:rp];
             if (!enc) return;
             enc.label = @"DesmumeMetal.Compose4";
-            [enc barrierAfterQueueStages:MTLStageAll
-                            beforeStages:(MTLStageVertex | MTLStageFragment)
-                       visibilityOptions:MTL4VisibilityOptionDevice];
+            if (needSpatialBarrier) {
+                [enc barrierAfterQueueStages:MTLStageAll
+                                beforeStages:(MTLStageVertex | MTLStageFragment)
+                           visibilityOptions:MTL4VisibilityOptionDevice];
+            }
             [enc setRenderPipelineState:presentPso_];
             id<MTL4ArgumentTable> tv = pkt.m4ArgTableV;
             id<MTL4ArgumentTable> tf = pkt.m4ArgTableF;
@@ -1082,6 +1087,7 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
         };
 
         encodeSpatial();
+        const bool anySpatialRan = spatialRanTop || spatialRanBot;
 
         // 5. Path A: Genuine Apple MetalFX Frame Interpolation (iOS 26+, 120 Hz ProMotion)
         //    3-CB split timed presentation (matches BeetleMetal's proven 120 Hz ProMotion pipeline):
@@ -1097,7 +1103,7 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
             const uint32_t prev = curr ^ 1u;
 
             // Compose native DS dual-screen frame into full-res fgComposedTex_
-            EncodeComposePass(pkt, fgComposedTex_, surfW, surfH, topRect, botRect, topSrc, botSrc, cfg);
+            EncodeComposePass(pkt, fgComposedTex_, surfW, surfH, topRect, botRect, topSrc, botSrc, cfg, anySpatialRan);
 
             // Clear flat depth texture once (1.0)
             if (!fgDepthCleared_) {
@@ -1381,9 +1387,6 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                                 [tf setTexture:fgComposedTex_.gpuResourceID atIndex:0];
                             }
                             [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-                            [enc barrierAfterStages:MTLStageFragment
-                                  beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
-                                  visibilityOptions:MTL4VisibilityOptionDevice];
                             [enc endEncoding];
                         }
                         return;
@@ -1457,7 +1460,7 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
             id<CAMetalDrawable> drawable = [layer nextDrawable];
             outMetrics.nextDrawable1Ms = (CACurrentMediaTime() - nd1T0) * 1000.0;
             if (drawable) {
-                EncodeComposePass(pkt, drawable.texture, surfW, surfH, topRect, botRect, topSrc, botSrc, cfg);
+                EncodeComposePass(pkt, drawable.texture, surfW, surfH, topRect, botRect, topSrc, botSrc, cfg, anySpatialRan);
             }
             // Optional AirPlay external display mirror
             id<CAMetalDrawable> extDrawable = extLayer ? [extLayer nextDrawable] : nil;
@@ -1466,7 +1469,7 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                 const uint32_t eh = uint32_t(extDrawable.texture.height);
                 ScreenRectPx et{}, eb{};
                 ComputeLayout(ew, eh, false, cfg, et, eb);
-                EncodeComposePass(pkt, extDrawable.texture, ew, eh, et, eb, topSrc, botSrc, cfg);
+                EncodeComposePass(pkt, extDrawable.texture, ew, eh, et, eb, topSrc, botSrc, cfg, anySpatialRan);
             }
             rt_->CommitFrame(pkt, drawable, false);
             if (extDrawable) {

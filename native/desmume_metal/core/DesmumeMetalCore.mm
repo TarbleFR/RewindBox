@@ -1186,6 +1186,9 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
     uint32_t frameIdx = 0;
     uint32_t perfLogFrames = 0;
     double sumEmuMs = 0.0, sumPresMs = 0.0, sumUpMs = 0.0, sumNd1Ms = 0.0, sumNd2Ms = 0.0;
+#ifdef REWINDBOX_PERF
+    RbPerf perfSnapStart = rb_perf_snapshot();
+#endif
 
     while (!inst->stopRequested.load(std::memory_order_acquire)) {
         if (inst->paused.load(std::memory_order_acquire)) {
@@ -1313,12 +1316,36 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
             perfLogFrames++;
             if (perfLogFrames >= 120u) {
                 const double inv = 1.0 / double(perfLogFrames);
+#ifdef REWINDBOX_PERF
+                const RbPerf perfSnapEnd = rb_perf_snapshot();
+                const double nsToMs = 1e-6 * inv;
+                const double w3dMs = double(perfSnapEnd.wait3d - perfSnapStart.wait3d) * nsToMs;
+                const double gMainMs = double(perfSnapEnd.gpuMain - perfSnapStart.gpuMain) * nsToMs;
+                const double gL3dMs = double(perfSnapEnd.gpuLayer3D - perfSnapStart.gpuLayer3D) * nsToMs;
+                const double gBgMs = double(perfSnapEnd.gpuLayerBG - perfSnapStart.gpuLayerBG) * nsToMs;
+                const double gObjMs = double(perfSnapEnd.gpuLayerOBJ - perfSnapStart.gpuLayerOBJ) * nsToMs;
+                const double gEndMs = double(perfSnapEnd.gpuEnd - perfSnapStart.gpuEnd) * nsToMs;
+                const uint64_t defFrames = perfSnapEnd.deferredFrames - perfSnapStart.deferredFrames;
+                const uint64_t reusedLines = perfSnapEnd.layer3DReusedLines - perfSnapStart.layer3DReusedLines;
+                perfSnapStart = perfSnapEnd;
+                WriteSessionLog(inst,
+                                "[perf] fps=%.1f pres=%.1f emu=%.2f pres_cpu=%.2f up=%.2f nd1=%.2f nd2=%.2f gpu3d=%.2f gpupres=%.2f w3d=%.2f gmain=%.2f gl3d=%.2f gbg=%.2f gobj=%.2f gend=%.2f def=%llu reuse=%llu poly=%u top=%ux%u bot=%ux%u fi=%s",
+                                inst->nativeFps, pm.presentedFps,
+                                sumEmuMs * inv, sumPresMs * inv, sumUpMs * inv, sumNd1Ms * inv, sumNd2Ms * inv,
+                                gpu3dMs, gpuPresMs,
+                                w3dMs, gMainMs, gL3dMs, gBgMs, gObjMs, gEndMs,
+                                static_cast<unsigned long long>(defFrames),
+                                static_cast<unsigned long long>(reusedLines),
+                                DesmumeMetal::GetMetal3DLastPolyCount(),
+                                dsf.topWidth, dsf.topHeight, dsf.bottomWidth, dsf.bottomHeight, pm.fiStatus);
+#else
                 WriteSessionLog(inst,
                                 "[perf] fps=%.1f pres=%.1f emu=%.2f pres_cpu=%.2f up=%.2f nd1=%.2f nd2=%.2f gpu3d=%.2f gpupres=%.2f poly=%u top=%ux%u bot=%ux%u fi=%s",
                                 inst->nativeFps, pm.presentedFps,
                                 sumEmuMs * inv, sumPresMs * inv, sumUpMs * inv, sumNd1Ms * inv, sumNd2Ms * inv,
                                 gpu3dMs, gpuPresMs, DesmumeMetal::GetMetal3DLastPolyCount(),
                                 dsf.topWidth, dsf.topHeight, dsf.bottomWidth, dsf.bottomHeight, pm.fiStatus);
+#endif
                 sumEmuMs = sumPresMs = sumUpMs = sumNd1Ms = sumNd2Ms = 0.0;
                 perfLogFrames = 0;
             }

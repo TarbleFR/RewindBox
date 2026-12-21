@@ -523,8 +523,14 @@ public:
             retired_.end());
     }
 
+    bool Is3DComplete(uint64_t targetSeq) const {
+        if (targetSeq == 0 || !state3D_) return true;
+        return state3D_->doneSeqAtomic.load(std::memory_order_acquire) >= targetSeq;
+    }
+
     void Wait3D(uint64_t targetSeq, uint32_t timeoutMs = 250u) {
         if (targetSeq == 0 || !state3D_) return;
+        if (state3D_->doneSeqAtomic.load(std::memory_order_acquire) >= targetSeq) return;
         std::unique_lock<std::mutex> lk(state3D_->mtx);
         state3D_->cv.wait_for(lk, std::chrono::milliseconds(timeoutMs), [&] {
             return state3D_->doneSeq >= targetSeq;
@@ -631,7 +637,10 @@ public:
                         }
                         {
                             std::lock_guard<std::mutex> lk(st->mtx);
-                            if (seq > st->doneSeq) st->doneSeq = seq;
+                            if (seq > st->doneSeq) {
+                                st->doneSeq = seq;
+                                st->doneSeqAtomic.store(seq, std::memory_order_release);
+                            }
                         }
                         st->cv.notify_all();
                     }
@@ -656,7 +665,10 @@ public:
                     }
                     {
                         std::lock_guard<std::mutex> lk(st->mtx);
-                        if (seq > st->doneSeq) st->doneSeq = seq;
+                        if (seq > st->doneSeq) {
+                            st->doneSeq = seq;
+                            st->doneSeqAtomic.store(seq, std::memory_order_release);
+                        }
                     }
                     st->cv.notify_all();
                 }
@@ -666,7 +678,10 @@ public:
         } else if (st) {
             {
                 std::lock_guard<std::mutex> lk(st->mtx);
-                if (seq > st->doneSeq) st->doneSeq = seq;
+                if (seq > st->doneSeq) {
+                    st->doneSeq = seq;
+                    st->doneSeqAtomic.store(seq, std::memory_order_release);
+                }
             }
             st->cv.notify_all();
         }
@@ -1096,6 +1111,7 @@ private:
         std::mutex mtx;
         std::condition_variable cv;
         uint64_t doneSeq = 0;
+        std::atomic<uint64_t> doneSeqAtomic{0};
         std::atomic<double> lastGpuMs{0.0};
         std::atomic<bool> faulted{false};
     };

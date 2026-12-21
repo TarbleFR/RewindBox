@@ -110,7 +110,8 @@ private:
                            const ScreenRectPx& botRect,
                            id<MTLTexture> topSrc,
                            id<MTLTexture> botSrc,
-                           const NeoDesmumeMetalGraphicsConfig& cfg);
+                           const NeoDesmumeMetalGraphicsConfig& cfg,
+                           bool needSpatialBarrier);
 
     void RecordPresented(uint32_t presentedCount, uint32_t interpolatedCount);
 

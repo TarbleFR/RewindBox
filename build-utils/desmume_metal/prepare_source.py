@@ -105,6 +105,13 @@ def prepare_sources(spec: dict, cache_dir: Path, out_dir: Path) -> None:
     dst_hdr.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(jit_hdr, dst_hdr)
 
+    # Apply DesmumeMetal-only 32-bit BGR888 NEON Layer3D compositor patch (leaves Libretro backup untouched)
+    metal_patch = NATIVE_DIR / 'patches' / 'gpu_bgr888_neon.patch'
+    if metal_patch.is_file():
+        run(['git', 'apply', '--check', str(metal_patch)], cwd=out_dir)
+        run(['git', 'apply', str(metal_patch)], cwd=out_dir)
+        print(f'[desmume-metal] Applied {metal_patch.name} ({sha256_file(metal_patch)[:12]}).')
+
 
 def wire_native_metal(src_dir: Path) -> None:
     # 1. Copy native/desmume_metal tree + MIT DesmumeMetalCoreABI.h into src_dir/desmume_metal/

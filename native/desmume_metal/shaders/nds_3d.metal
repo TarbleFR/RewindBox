@@ -258,6 +258,59 @@ fragment Nds3DFragOutZBuf nds3d_geometry_fragment_zbuf(Nds3DVOut in [[stage_in]]
     return out;
 }
 
+// Solid opaque Z-buffer variant (no discard_fragment(), no [[depth(any)]]):
+// unlocks true Apple Silicon TBDR Hidden Surface Removal (HSR) and hardware Early-Z
+// for solid opaque polygons (untextured, Decal, or verified alpha==255 textures).
+fragment Nds3DFragOutZBuf nds3d_geometry_fragment_zbuf_opaque(Nds3DVOut in [[stage_in]],
+                                                              texture2d<float, access::sample> tex [[texture(0)]],
+                                                              constant Nds3DFrameUniforms& u [[buffer(0)]]) {
+    const uint polyID         = (in.polyFlags >> 0u) & 0x3Fu;
+    const uint polyMode       = (in.polyFlags >> 6u) & 0x03u;
+    const bool polyEnableTex  = ((in.polyFlags >> 8u) & 1u) != 0u;
+    const bool polyEnableFog  = ((in.polyFlags >> 9u) & 1u) != 0u;
+    const bool isWireframe    = ((in.polyFlags >> 10u) & 1u) != 0u;
+    const uint wrapS          = (in.polyFlags >> 15u) & 0x03u;
+    const uint wrapT          = (in.polyFlags >> 17u) & 0x03u;
+
+    float4 texColor = float4(1.0f);
+    if (u.enableTexturing != 0u && polyEnableTex) {
+        const float2 uv = float2(wrap_coord(in.texCoord.x, wrapS),
+                                 wrap_coord(in.texCoord.y, wrapT));
+        if (u.texSmoothing != 0u) {
+            constexpr sampler sLin(coord::normalized, address::clamp_to_edge, filter::linear);
+            texColor = tex.sample(sLin, uv);
+        } else {
+            constexpr sampler sNear(coord::normalized, address::clamp_to_edge, filter::nearest);
+            texColor = tex.sample(sNear, uv);
+        }
+    }
+
+    float3 outRgb = texColor.rgb * in.color.rgb;
+    if (polyMode == 1u) {
+        if (u.enableTexturing != 0u && polyEnableTex) {
+            outRgb = mix(in.color.rgb, texColor.rgb, texColor.a);
+        } else {
+            outRgb = in.color.rgb;
+        }
+    } else if (polyMode == 2u) {
+        const uint toonIdx = clamp(uint(in.color.r * 31.0f + 0.5f), 0u, 31u);
+        const float3 toonCol = u.toonTable[toonIdx].rgb;
+        if (u.shadingMode != 0u) {
+            outRgb = min(texColor.rgb * in.color.r + toonCol, float3(1.0f));
+        } else {
+            outRgb = texColor.rgb * toonCol;
+        }
+    }
+
+    Nds3DFragOutZBuf out;
+    out.color = float4(clamp(outRgb, 0.0f, 1.0f), 1.0f);
+    out.polyInfo = float4(float(polyID) / 63.0f,
+                          isWireframe ? 1.0f : 0.0f,
+                          polyEnableFog ? 1.0f : 0.0f,
+                          1.0f);
+    return out;
+}
+
 // Stencil-only shadow volume fragment pass (passes 1..4 of DS POLYGON_MODE_SHADOW):
 // skips texturing and alpha discard so shadow mask polygons (polyID == 0, any alpha)
 // update stencil bit 0x80 with exact DS depth calculation, while color writes are masked off.
