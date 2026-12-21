@@ -210,8 +210,18 @@ id<MTLTexture> Handle::StorageView() noexcept {
     }
     if (!storage_view && texture.pixelFormat == MTLPixelFormatRGBA8Unorm &&
         (texture.usage & MTLTextureUsagePixelFormatView) != 0) {
-        storage_view = [texture newTextureViewWithPixelFormat:MTLPixelFormatR32Uint];
-        instance.RegisterAllocation(storage_view);
+        if (texture.textureType == MTLTextureTypeCube) {
+            storage_view =
+                [texture newTextureViewWithPixelFormat:MTLPixelFormatR32Uint
+                                           textureType:MTLTextureType2DArray
+                                                levels:NSMakeRange(0, texture.mipmapLevelCount)
+                                                slices:NSMakeRange(0, 6)];
+        } else {
+            storage_view = [texture newTextureViewWithPixelFormat:MTLPixelFormatR32Uint];
+        }
+        if (storage_view) {
+            instance.RegisterAllocation(storage_view);
+        }
     }
     return storage_view ? storage_view : texture;
 }

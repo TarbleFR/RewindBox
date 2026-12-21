@@ -297,6 +297,9 @@ public:
                 case TextureType::Shadow2D:
                     out += ",\n    texture2d<uint> shadow_tex_2d [[texture(4)]]";
                     break;
+                case TextureType::ShadowCube:
+                    out += ",\n    texture2d_array<uint> shadow_tex_cube [[texture(5)]]";
+                    break;
                 default:
                     break;
                 }
@@ -706,37 +709,127 @@ static inline float LookupLightingLUTSigned(device const float2* lut_lf, constan
         const bool uses_shadow_2d =
             (used_tex_mask & 0x01u) != 0 &&
             config.texture.texture0_type.Value() == TextureType::Shadow2D;
-        if (!is_shadow && !uses_shadow_2d) {
+        const bool uses_shadow_cube =
+            (used_tex_mask & 0x01u) != 0 &&
+            config.texture.texture0_type.Value() == TextureType::ShadowCube;
+        if (!is_shadow && !uses_shadow_2d && !uses_shadow_cube) {
             return;
         }
         if (is_shadow) {
             out += R"(
-static inline uint UpdateShadow(uint old_val, uint d, uint s) {
-    uint old_d = old_val >> 8u;
-    if (d < old_d) {
-        return (d << 8u) | s;
+static inline uint UpdateShadow(uint old_val, uint d, uint s, float bias_const, float bias_lin) {
+    uint ref_d = old_val >> 8u;
+    uint ref_s = old_val & 0xFFu;
+    if (d < ref_d) {
+        if (s == 0u) {
+            ref_d = d;
+        } else {
+            float denom = bias_const + bias_lin * (float(d) / float(ref_d));
+            uint atten_s = (denom > 0.0f) ? uint(float(s) / denom) : 0u;
+            ref_s = min(atten_s, ref_s);
+        }
     }
-    return old_val;
+    return (ref_d << 8u) | (ref_s & 0xFFu);
+}
+)";
+        }
+        if (uses_shadow_2d || uses_shadow_cube) {
+            out += R"(
+static inline float CompareShadow(uint pixel, uint z) {
+    uint d = pixel >> 8u;
+    uint s = pixel & 0xFFu;
+    return (d <= z) ? 0.0f : (float(s) * (1.0f / 255.0f));
+}
+
+static inline float MixShadow2(float4 s, float2 a) {
+    float2 t = mix(s.xy, s.zw, a.yy);
+    return mix(t.x, t.y, a.x);
 }
 )";
         }
         if (uses_shadow_2d) {
             out += R"(
-static inline float CompareShadow(uint pixel, uint z) {
-    uint d = pixel >> 8u;
-    uint s = pixel & 0xFFu;
-    if (d == 0u || d >= z) return 1.0f;
-    return float(s) * (1.0f / 255.0f);
+static inline float SampleShadow2DTexel(texture2d<uint> shadow_tex, int2 uv, int2 dims, uint z) {
+    if (uv.x < 0 || uv.y < 0 || uv.x >= dims.x || uv.y >= dims.y) {
+        return 1.0f;
+    }
+    return CompareShadow(shadow_tex.read(uint2(uv)).x, z);
 }
 
-static inline float SampleShadow2D(texture2d<uint> shadow_tex, float2 uv, float z_ref,
-                                   float bias_const, float bias_lin) {
-    float2 dims = float2(shadow_tex.get_width(), shadow_tex.get_height());
-    float2 coord = clamp(uv, 0.0f, 0.999999f) * dims;
-    uint2 ic = uint2(coord);
-    uint z = uint(saturate(z_ref - bias_const) * float(0xFFFFFF));
-    uint p = shadow_tex.read(ic).x;
-    return CompareShadow(p, z);
+static inline float SampleShadow2D(texture2d<uint> shadow_tex, float2 uv, float w,
+                                   int shadow_texture_bias) {
+)";
+            if (!config.texture.shadow_texture_orthographic) {
+                out += "    uv /= w;\n";
+                out += "    if (!isfinite(uv.x) || !isfinite(uv.y)) return 1.0f;\n";
+            }
+            out += R"(    int2 dims = int2(int(shadow_tex.get_width()), int(shadow_tex.get_height()));
+    uint z = uint(max(0, int(min(abs(w), 1.0f) * float(0xFFFFFF)) - shadow_texture_bias));
+    float2 coord = float2(dims) * uv - float2(0.5f);
+    float2 coord_floor = floor(coord);
+    float2 f = coord - coord_floor;
+    int2 i = int2(coord_floor);
+    float4 s = float4(
+        SampleShadow2DTexel(shadow_tex, i, dims, z),
+        SampleShadow2DTexel(shadow_tex, i + int2(1, 0), dims, z),
+        SampleShadow2DTexel(shadow_tex, i + int2(0, 1), dims, z),
+        SampleShadow2DTexel(shadow_tex, i + int2(1, 1), dims, z));
+    return MixShadow2(s, f);
+}
+)";
+        }
+        if (uses_shadow_cube) {
+            out += R"(
+static inline float SampleShadowCube(texture2d_array<uint> shadow_cube, float2 uv, float w,
+                                     int shadow_texture_bias) {
+    int2 size = int2(int(shadow_cube.get_width()), int(shadow_cube.get_height()));
+    float3 c = float3(uv, w);
+    float3 a = abs(c);
+    uint face = 0u;
+    if (a.x > a.y && a.x > a.z) {
+        w = a.x;
+        uv = -c.zy;
+        if (c.x < 0.0f) {
+            uv.x = -uv.x;
+            face = 1u;
+        } else {
+            face = 0u;
+        }
+    } else if (a.y > a.z) {
+        w = a.y;
+        uv = c.xz;
+        if (c.y < 0.0f) {
+            uv.y = -uv.y;
+            face = 3u;
+        } else {
+            face = 2u;
+        }
+    } else {
+        w = a.z;
+        uv = -c.xy;
+        if (c.z > 0.0f) {
+            uv.x = -uv.x;
+            face = 4u;
+        } else {
+            face = 5u;
+        }
+    }
+    uint z = uint(max(0, int(min(w, 1.0f) * float(0xFFFFFF)) - shadow_texture_bias));
+    float2 coord = float2(size) * (uv / max(w, 1e-12f) * float2(0.5f) + float2(0.5f)) - float2(0.5f);
+    float2 coord_floor = floor(coord);
+    float2 f = coord - coord_floor;
+    int2 cmin = int2(0);
+    int2 cmax = max(size - int2(1, 1), int2(0));
+    int2 i00 = clamp(int2(coord_floor), cmin, cmax);
+    int2 i10 = clamp(int2(coord_floor) + int2(1, 0), cmin, cmax);
+    int2 i01 = clamp(int2(coord_floor) + int2(0, 1), cmin, cmax);
+    int2 i11 = clamp(int2(coord_floor) + int2(1, 1), cmin, cmax);
+    float4 s = float4(
+        CompareShadow(shadow_cube.read(uint2(i00), face).x, z),
+        CompareShadow(shadow_cube.read(uint2(i10), face).x, z),
+        CompareShadow(shadow_cube.read(uint2(i01), face).x, z),
+        CompareShadow(shadow_cube.read(uint2(i11), face).x, z));
+    return MixShadow2(s, f);
 }
 )";
         }
@@ -969,10 +1062,11 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                 break;
             case TextureType::Shadow2D:
                 out += "    half4 tex_val0 = half4(half(SampleShadow2D(shadow_tex_2d, in.texcoord0, "
-                       "in.texcoord0_w, fs.shadow_bias_constant, fs.shadow_bias_linear)));\n";
+                       "in.texcoord0_w, fs.shadow_texture_bias)));\n";
                 break;
             case TextureType::ShadowCube:
-                out += "    half4 tex_val0 = half4(1.0h);\n";
+                out += "    half4 tex_val0 = half4(half(SampleShadowCube(shadow_tex_cube, "
+                       "in.texcoord0, in.texcoord0_w, fs.shadow_texture_bias)));\n";
                 break;
             default:
                 out += "    half4 tex_val0 = half4(0.0h);\n";
@@ -1124,7 +1218,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                        : fmt::format("    half4 shadow = {};\n", stex);
         }
 
-        auto get_lut_val = [&](LightingRegs::LightingSampler smp, u32 light_num,
+        auto get_lut_val = [&](LightingRegs::LightingSampler smp, bool two_sided_diffuse,
                                LightingRegs::LightingLutInput input, bool abs_in) -> std::string {
             std::string idx;
             switch (input) {
@@ -1156,7 +1250,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
             }
             const u32 smp_idx = static_cast<u32>(smp);
             if (abs_in) {
-                idx = lighting.lights[light_num].two_sided_diffuse
+                idx = two_sided_diffuse
                           ? fmt::format("abs({})", idx)
                           : fmt::format("max({}, 0.0f)", idx);
                 return fmt::format("LookupLightingLUTUnsigned(lut_lf, fs, {}, {})", smp_idx, idx);
@@ -1262,8 +1356,9 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
             if (use_spot) {
                 const std::string sp_expr = fmt::format(
                     "({:.6f}f * {})", lighting.lut_sp.GetScale(),
-                    get_lut_val(LightingRegs::SpotlightAttenuationSampler(lc.num), lc.num,
-                                lighting.lut_sp.type, lighting.lut_sp.abs_input));
+                    get_lut_val(LightingRegs::SpotlightAttenuationSampler(lc.num),
+                                lc.two_sided_diffuse != 0, lighting.lut_sp.type,
+                                lighting.lut_sp.abs_input));
                 atten_expr = atten_expr.empty() ? sp_expr
                                                 : fmt::format("({} * {})", atten_expr, sp_expr);
             }
@@ -1301,7 +1396,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                 if (use_d0) {
                     d0 = fmt::format("({:.6f}f * {})", lighting.lut_d0.GetScale(),
                                      get_lut_val(LightingRegs::LightingSampler::Distribution0,
-                                                 lc.num, lighting.lut_d0.type,
+                                                 lc.two_sided_diffuse != 0, lighting.lut_d0.type,
                                                  lighting.lut_d0.abs_input));
                 }
                 if (lc.geometric_factor_0) {
@@ -1312,7 +1407,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                 if (use_d1) {
                     d1 = fmt::format("({:.6f}f * {})", lighting.lut_d1.GetScale(),
                                      get_lut_val(LightingRegs::LightingSampler::Distribution1,
-                                                 lc.num, lighting.lut_d1.type,
+                                                 lc.two_sided_diffuse != 0, lighting.lut_d1.type,
                                                  lighting.lut_d1.abs_input));
                 }
                 if (lc.geometric_factor_1) {
@@ -1325,7 +1420,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                     if (use_rr) {
                         rr = fmt::format("({:.6f}f * {})", lighting.lut_rr.GetScale(),
                                          get_lut_val(LightingRegs::LightingSampler::ReflectRed,
-                                                     lc.num, lighting.lut_rr.type,
+                                                     lc.two_sided_diffuse != 0, lighting.lut_rr.type,
                                                      lighting.lut_rr.abs_input));
                     }
                     out += fmt::format("        half _rr = half({});\n", rr);
@@ -1333,16 +1428,18 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                     if (use_rg) {
                         out += fmt::format(
                             "        half _rg = half({:.6f}f * {});\n", lighting.lut_rg.GetScale(),
-                            get_lut_val(LightingRegs::LightingSampler::ReflectGreen, lc.num,
-                                        lighting.lut_rg.type, lighting.lut_rg.abs_input));
+                            get_lut_val(LightingRegs::LightingSampler::ReflectGreen,
+                                        lc.two_sided_diffuse != 0, lighting.lut_rg.type,
+                                        lighting.lut_rg.abs_input));
                         rg = "_rg";
                     }
                     std::string rb = "_rr";
                     if (use_rb) {
                         out += fmt::format(
                             "        half _rb = half({:.6f}f * {});\n", lighting.lut_rb.GetScale(),
-                            get_lut_val(LightingRegs::LightingSampler::ReflectBlue, lc.num,
-                                        lighting.lut_rb.type, lighting.lut_rb.abs_input));
+                            get_lut_val(LightingRegs::LightingSampler::ReflectBlue,
+                                        lc.two_sided_diffuse != 0, lighting.lut_rb.type,
+                                        lighting.lut_rb.abs_input));
                         rb = "_rb";
                     }
                     refl_expr = fmt::format("half3(_rr, {}, {})", rg, rb);
@@ -1381,7 +1478,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
             if (use_fr) {
                 out += fmt::format(
                     "        half _fr = half({:.6f}f * {});\n", lighting.lut_fr.GetScale(),
-                    get_lut_val(LightingRegs::LightingSampler::Fresnel, lc.num,
+                    get_lut_val(LightingRegs::LightingSampler::Fresnel, lc.two_sided_diffuse != 0,
                                 lighting.lut_fr.type, lighting.lut_fr.abs_input));
                 if (uses_primary_frag && lighting.enable_primary_alpha) {
                     out += "        diffuse_sum.a = _fr;\n";
@@ -1645,6 +1742,9 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
         const char* br = fp32 ? "byteround_f" : "byteround_h";
 
         if (!skip_color || do_alpha) {
+            const bool is_dot3_rgba =
+                !skip_color &&
+                (stage.color_op == TexturingRegs::TevStageConfig::Operation::Dot3_RGBA);
             out += "    {\n";
             if (!skip_color) {
                 const u32 cn = TevOpOperandCount(stage.color_op);
@@ -1675,29 +1775,15 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                 }
                 const f32 cmul = static_cast<f32>(stage.GetColorMultiplier());
                 if (cmul == 1.0f) {
-                    out += "        combiner_output.rgb = saturate(_co);\n";
+                    out += "        half3 _new_rgb = saturate(_co);\n";
                 } else {
-                    out += fmt::format(
-                        "        combiner_output.rgb = saturate(_co * {:.1f}h);\n", cmul);
-                }
-
-                if (!skip_alpha &&
-                    stage.color_op == TexturingRegs::TevStageConfig::Operation::Dot3_RGBA) {
-                    const f32 amul = static_cast<f32>(stage.GetAlphaMultiplier());
-                    if (amul == 1.0f) {
-                        out += "        combiner_output.a = saturate(_co.r);\n";
-                    } else {
-                        out += fmt::format(
-                            "        combiner_output.a = saturate(_co.r * {:.1f}h);\n", amul);
-                    }
-                    if (fp32) {
-                        out += "        combiner_output_a_f = float(combiner_output.a);\n";
-                    }
+                    out += fmt::format("        half3 _new_rgb = saturate(_co * {:.1f}h);\n", cmul);
                 }
             }
 
-            if (do_alpha &&
-                stage.color_op != TexturingRegs::TevStageConfig::Operation::Dot3_RGBA) {
+            // Evaluate alpha BEFORE committing _new_rgb to combiner_output.rgb so alpha modifiers
+            // reading Previous.{r,g,b} observe stage (index - 1), matching PICA200 hardware.
+            if (do_alpha && !is_dot3_rgba) {
                 const u32 an = TevOpOperandCount(stage.alpha_op);
                 out += fmt::format("        {} _a1 = ", ty);
                 AppendAlphaModifier(stage.alpha_modifier1, stage.alpha_source1, index, false, fp32);
@@ -1727,15 +1813,35 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                     out += ");\n";
                 }
                 const f32 amul = static_cast<f32>(stage.GetAlphaMultiplier());
-                const char* dst_a = fp32 ? "combiner_output_a_f" : "combiner_output.a";
                 if (amul == 1.0f) {
-                    out += fmt::format("        {} = saturate(_ao);\n", dst_a);
+                    out += fmt::format("        {} _new_a = saturate(_ao);\n", ty);
                 } else {
-                    out += fmt::format("        {} = saturate(_ao * {:.1f}{});\n", dst_a, amul,
+                    out += fmt::format("        {} _new_a = saturate(_ao * {:.1f}{});\n", ty, amul,
                                        sfx);
                 }
+            }
+
+            if (!skip_color) {
+                out += "        combiner_output.rgb = _new_rgb;\n";
+                if (!skip_alpha && is_dot3_rgba) {
+                    const f32 amul = static_cast<f32>(stage.GetAlphaMultiplier());
+                    if (amul == 1.0f) {
+                        out += "        combiner_output.a = saturate(_co.r);\n";
+                    } else {
+                        out += fmt::format(
+                            "        combiner_output.a = saturate(_co.r * {:.1f}h);\n", amul);
+                    }
+                    if (fp32) {
+                        out += "        combiner_output_a_f = float(combiner_output.a);\n";
+                    }
+                }
+            }
+            if (do_alpha && !is_dot3_rgba) {
                 if (fp32) {
-                    out += "        combiner_output.a = half(combiner_output_a_f);\n";
+                    out += "        combiner_output_a_f = _new_a;\n"
+                           "        combiner_output.a = half(_new_a);\n";
+                } else {
+                    out += "        combiner_output.a = _new_a;\n";
                 }
             }
             out += "    }\n";
@@ -1789,10 +1895,11 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
 
     void WriteShadowStore() {
         out += "    uint sh_d = uint(saturate(depth) * float(0xFFFFFF));\n"
-               "    uint sh_s = uint(rint(float(saturate(combiner_output.g)) * 255.0f));\n"
+               "    uint sh_s = uint(float(saturate(combiner_output.g)) * 255.0f);\n"
                "    uint2 sh_coord = uint2(in.position.xy);\n"
                "    uint old_sh = shadow_buffer.read(sh_coord).x;\n"
-               "    shadow_buffer.write(uint4(UpdateShadow(old_sh, sh_d, sh_s), 0u, 0u, 0u), sh_coord);\n";
+               "    shadow_buffer.write(uint4(UpdateShadow(old_sh, sh_d, sh_s, "
+               "fs.shadow_bias_constant, fs.shadow_bias_linear), 0u, 0u, 0u), sh_coord);\n";
     }
 
     std::string BlendFactorExpr(FramebufferRegs::BlendFactor f, bool is_alpha) {

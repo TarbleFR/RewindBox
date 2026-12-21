@@ -847,8 +847,10 @@ void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool sh
     using TexType = Pica::TexturingRegs::TextureConfig::TextureType;
     // Snapshot ARC Metal handles up front instead of keeping Surface&/Sampler& references across
     // GetTextureSurface()/GetTextureCube()/GetSampler(), which can trigger SlotVector::Reserve()!
-    id<MTLTexture> null_2d_view = res_cache.GetSurface(VideoCore::NULL_SURFACE_ID).SampleView();
     id<MTLTexture> null_2d_storage = res_cache.GetSurface(VideoCore::NULL_SURFACE_ID).StorageView();
+    id<MTLTexture> null_2d_view = res_cache.GetSurface(VideoCore::NULL_SURFACE_ID).SampleView();
+    id<MTLTexture> null_cube_storage =
+        res_cache.GetSurface(VideoCore::NULL_SURFACE_CUBE_ID).StorageView();
     id<MTLTexture> null_cube_view =
         res_cache.GetSurface(VideoCore::NULL_SURFACE_CUBE_ID).SampleView();
     id<MTLSamplerState> null_smp_handle = res_cache.GetSampler(VideoCore::NULL_SAMPLER_ID).Handle();
@@ -874,6 +876,7 @@ void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool sh
             if (i == 0) {
                 bound_textures[TEXTURE_SLOT_TEX_CUBE] = null_cube_view;
                 bound_textures[TEXTURE_SLOT_SHADOW_2D] = null_2d_storage;
+                bound_textures[TEXTURE_SLOT_SHADOW_CUBE] = null_cube_storage;
             }
             continue;
         }
@@ -883,6 +886,7 @@ void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool sh
             if (tex.config.width == 0) {
                 bound_textures[TEXTURE_SLOT_TEX_CUBE] = null_cube_view;
                 bound_textures[TEXTURE_SLOT_SHADOW_2D] = null_2d_storage;
+                bound_textures[TEXTURE_SLOT_SHADOW_CUBE] = null_cube_storage;
                 bound_textures[TEXTURE_SLOT_TEX0] = null_2d_view;
                 bound_samplers[0] = null_smp_handle;
                 continue;
@@ -906,6 +910,7 @@ void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool sh
             id<MTLTexture> cview = cube.SampleView();
             bound_textures[TEXTURE_SLOT_TEX_CUBE] = cview ? cview : null_cube_view;
             bound_textures[TEXTURE_SLOT_SHADOW_2D] = null_2d_storage;
+            bound_textures[TEXTURE_SLOT_SHADOW_CUBE] = null_cube_storage;
             bound_textures[TEXTURE_SLOT_TEX0] = null_2d_view;
             bound_samplers[0] = smp.Handle();
             continue;
@@ -917,6 +922,7 @@ void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool sh
             Sampler& smp = res_cache.GetSampler(tex.config);
             id<MTLTexture> sview = surf.StorageView();
             bound_textures[TEXTURE_SLOT_SHADOW_2D] = sview ? sview : null_2d_storage;
+            bound_textures[TEXTURE_SLOT_SHADOW_CUBE] = null_cube_storage;
             bound_textures[TEXTURE_SLOT_TEX_CUBE] = null_cube_view;
             bound_textures[TEXTURE_SLOT_TEX0] = null_2d_view;
             bound_samplers[0] = smp.Handle();
@@ -924,6 +930,30 @@ void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool sh
         }
 
         if (i == 0 && tex.config.type.Value() == TexType::ShadowCube) {
+            using CubeFace = Pica::TexturingRegs::CubeFace;
+            if (tex.config.width == 0) {
+                bound_textures[TEXTURE_SLOT_SHADOW_CUBE] = null_cube_storage;
+                bound_textures[TEXTURE_SLOT_TEX_CUBE] = null_cube_view;
+                bound_textures[TEXTURE_SLOT_SHADOW_2D] = null_2d_storage;
+                bound_textures[TEXTURE_SLOT_TEX0] = null_2d_view;
+                bound_samplers[0] = null_smp_handle;
+                continue;
+            }
+            const VideoCore::TextureCubeConfig cube_cfg{
+                .px = regs.texturing.GetCubePhysicalAddress(CubeFace::PositiveX),
+                .nx = regs.texturing.GetCubePhysicalAddress(CubeFace::NegativeX),
+                .py = regs.texturing.GetCubePhysicalAddress(CubeFace::PositiveY),
+                .ny = regs.texturing.GetCubePhysicalAddress(CubeFace::NegativeY),
+                .pz = regs.texturing.GetCubePhysicalAddress(CubeFace::PositiveZ),
+                .nz = regs.texturing.GetCubePhysicalAddress(CubeFace::NegativeZ),
+                .width = tex.config.width,
+                .levels = 1,
+                .format = tex.format,
+            };
+            Surface& cube = res_cache.GetTextureCube(cube_cfg);
+            cube.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
+            id<MTLTexture> scview = cube.StorageView();
+            bound_textures[TEXTURE_SLOT_SHADOW_CUBE] = scview ? scview : null_cube_storage;
             bound_textures[TEXTURE_SLOT_TEX_CUBE] = null_cube_view;
             bound_textures[TEXTURE_SLOT_SHADOW_2D] = null_2d_storage;
             bound_textures[TEXTURE_SLOT_TEX0] = null_2d_view;
@@ -935,6 +965,7 @@ void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool sh
             tex0_is_2d = true;
             bound_textures[TEXTURE_SLOT_TEX_CUBE] = null_cube_view;
             bound_textures[TEXTURE_SLOT_SHADOW_2D] = null_2d_storage;
+            bound_textures[TEXTURE_SLOT_SHADOW_CUBE] = null_cube_storage;
         }
 
         Surface& surf = res_cache.GetTextureSurface(tex);
@@ -1110,7 +1141,8 @@ void RasterizerMetal::BindDrawResources(bool accelerate_draw) {
                 }
             }
             if ((used_mask & 0x01u) != 0) {
-                for (u32 slot : {TEXTURE_SLOT_TEX_CUBE, TEXTURE_SLOT_SHADOW_2D}) {
+                for (u32 slot :
+                     {TEXTURE_SLOT_TEX_CUBE, TEXTURE_SLOT_SHADOW_2D, TEXTURE_SLOT_SHADOW_CUBE}) {
                     if (bound_textures[slot] && bound_enc_textures[slot] != bound_textures[slot]) {
                         [fs_tbl setTexture:bound_textures[slot].gpuResourceID atIndex:slot];
                         bound_enc_textures[slot] = bound_textures[slot];
@@ -1182,7 +1214,8 @@ void RasterizerMetal::BindDrawResources(bool accelerate_draw) {
         }
     }
     if ((used_mask & 0x01u) != 0) {
-        for (u32 slot : {TEXTURE_SLOT_TEX_CUBE, TEXTURE_SLOT_SHADOW_2D}) {
+        for (u32 slot :
+             {TEXTURE_SLOT_TEX_CUBE, TEXTURE_SLOT_SHADOW_2D, TEXTURE_SLOT_SHADOW_CUBE}) {
             if (bound_textures[slot] && bound_enc_textures[slot] != bound_textures[slot]) {
                 [enc setFragmentTexture:bound_textures[slot] atIndex:slot];
                 bound_enc_textures[slot] = bound_textures[slot];
