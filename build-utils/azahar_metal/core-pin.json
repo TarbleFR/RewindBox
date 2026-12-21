@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 50674286580,
-  "job": 156365170977,
+  "run": 50743135818,
+  "job": 156582758890,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17384529725,
-  "name": "AzaharMetalCore-f720fea62547aea90f50eafe22c6aab3a11c0a08",
-  "bytes": 8127119,
-  "sha256": "985d14b6310566c9958a967287914bbd3b6d194b2dc0a46c3afa923700ce104f",
-  "expiresAt": "2027-01-03T20:15:47Z",
+  "artifact": 17412464411,
+  "name": "AzaharMetalCore-2309187233db7f9ade26c14b263c307d2fa6d919",
+  "bytes": 8128862,
+  "sha256": "4af15e4aa87e9d8abae33542f886445270ed871493f9ac9847b027170ead975f",
+  "expiresAt": "2027-01-04T06:35:00Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "2727a1ccf535bf769e9d646d2606ab96aea0b8dc12b3a4ed454d48397dd2457f",
-      "bytes": 31656200
+      "sha256": "843d031c1cf6a33a9b879db9090ba6b491a40c96e53e78cec1648925bd792c90",
+      "bytes": 31657112
     }
   },
   "metallib": {
     "sha256": "a9ad0753c9db5e904c199f4dbf0a1365683e477a16bf717d291e76446ab87ebc",
     "bytes": 143894
   },
-  "packagedFingerprint": "e5fae12aa0c8e993926b69f4302e5c9ab74332b471977a158cf874daf0f57907",
+  "packagedFingerprint": "e6e57b27caa0182a0844e3d35b256737f9447c8f055b504545ca9d7ae872ec61",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 50660045793,
-    "artifact": 17380106582,
-    "packagedFingerprint": "a7bf1bee2af6b1d833e6eb6c2f085158b76b85f579d35e2a2ff40dae515d4946",
-    "reason": "rc53: track FI CB1 source-read tick, prevent <4ms warmup resets, restore 4-slot RT ring, unpoison Metal 4 GPU timing, measure FI drawable waits, and attribute texture allocs"
+    "run": 50674286580,
+    "artifact": 17384529725,
+    "packagedFingerprint": "e5fae12aa0c8e993926b69f4302e5c9ab74332b471977a158cf874daf0f57907",
+    "reason": "rc54: LRU eviction in Surface::RotateSlot, exact GPU+present retirement ticks, and bounded resident Private texture recycle pool to eliminate 1.9-4.16 GB/s RotateSlot alloc churn"
   }
 }
