@@ -36,6 +36,7 @@ namespace Metal {
 class RenderManager;
 class Scheduler;
 class Surface;
+class TextureRuntime;
 
 enum Type : s32 {
     Current = -1,
@@ -61,7 +62,8 @@ struct Handle {
     void Create(u32 width, u32 height, u32 levels, VideoCore::TextureType type,
                 MTLPixelFormat format, u32 samples, MTLTextureUsage usage,
                 MTLStorageMode storage_mode, std::string_view debug_name = {},
-                TexAllocSite alloc_site = TexAllocSite::Other);
+                TexAllocSite alloc_site = TexAllocSite::Other,
+                TextureRuntime* recycle_pool = nullptr);
     id<MTLTexture> Texture() const noexcept { return texture; }
     id<MTLTexture> StencilView() noexcept;
     id<MTLTexture> StorageView() noexcept;
@@ -201,6 +203,7 @@ public:
 #endif
         u32 width{0};
         u32 height{0};
+        u64 create_tick{0};
         u64 last_read_tick{0};
         u64 last_present_tick{0};
         bool detached{false};
@@ -215,7 +218,12 @@ public:
 
 #ifdef __OBJC__
     void RetireTexture(id<MTLTexture> tex);
+    void RetireTextureWithTicks(id<MTLTexture> tex, u64 gpu_tick, u64 present_tick);
     void RetireHandle(Handle& handle, id<MTLTexture> skip_tex = nil);
+    id<MTLTexture> AcquireRecycledTexture(u32 width, u32 height, u32 levels,
+                                          MTLTextureType mtl_type, MTLPixelFormat format,
+                                          u32 samples, MTLTextureUsage usage);
+    void PurgeRecycledTextures(bool force);
 #endif
 
 private:
@@ -316,10 +324,19 @@ private:
     std::vector<DeferredDepthCopy> pending_depth_copies;
 
     struct RetiredTexture {
-        u64 tick;
-        id<MTLTexture> texture;
+        u64 tick{0};
+        u64 present_tick{0};
+        id<MTLTexture> texture{nil};
     };
     std::vector<RetiredTexture> retired_textures;
+
+    struct RecycledTexture {
+        id<MTLTexture> texture{nil};
+        u64 bytes{0};
+        u64 last_used_frame{0};
+    };
+    std::vector<RecycledTexture> recycled_textures;
+    u64 recycled_bytes{0};
 #endif
 };
 

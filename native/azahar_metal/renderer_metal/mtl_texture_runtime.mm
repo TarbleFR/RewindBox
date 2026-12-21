@@ -107,7 +107,8 @@ Handle& Handle::operator=(Handle&& other) noexcept {
 
 void Handle::Create(u32 w, u32 h, u32 lvls, TextureType type, MTLPixelFormat format, u32 samples,
                     MTLTextureUsage usage, MTLStorageMode storage_mode,
-                    std::string_view debug_name, TexAllocSite alloc_site) {
+                    std::string_view debug_name, TexAllocSite alloc_site,
+                    TextureRuntime* recycle_pool) {
     Destroy();
     @autoreleasepool {
         id<MTLDevice> dev = instance.GetDevice();
@@ -127,6 +128,31 @@ void Handle::Create(u32 w, u32 h, u32 lvls, TextureType type, MTLPixelFormat for
         for (u32 m = std::max(cw, ch); m > 1u; m >>= 1u) {
             ++max_mips;
         }
+        const u32 mip_count = (samples > 1) ? 1u : std::clamp<u32>(lvls, 1u, max_mips);
+        const MTLTextureUsage final_usage =
+            (storage_mode == MTLStorageModeMemoryless) ? MTLTextureUsageRenderTarget : usage;
+
+        // Fast path: reuse an already-resident, GPU-completed MTLStorageModePrivate 2D texture
+        // from TextureRuntime's bounded recycle pool with zero Metal allocation and zero
+        // MTLResidencySet commit (`fl_res = 0`). Ownership of the residency refcount transfers.
+        if (recycle_pool != nullptr && storage_mode == MTLStorageModePrivate && samples == 1 &&
+            !is_cube) {
+            if (id<MTLTexture> recycled = recycle_pool->AcquireRecycledTexture(
+                    cw, ch, mip_count, MTLTextureType2D, format, samples, final_usage)) {
+                texture = recycled;
+                if (!debug_name.empty()) {
+                    texture.label = [[NSString alloc] initWithBytes:debug_name.data()
+                                                             length:debug_name.size()
+                                                           encoding:NSUTF8StringEncoding];
+                }
+                width = static_cast<u32>(texture.width);
+                height = static_cast<u32>(texture.height);
+                levels = static_cast<u32>(texture.mipmapLevelCount);
+                layers = 1u;
+                return;
+            }
+        }
+
         MTLTextureDescriptor* desc = [[MTLTextureDescriptor alloc] init];
         if (samples > 1) {
             desc.textureType = MTLTextureType2DMultisample;
@@ -134,18 +160,14 @@ void Handle::Create(u32 w, u32 h, u32 lvls, TextureType type, MTLPixelFormat for
             desc.mipmapLevelCount = 1;
         } else {
             desc.textureType = is_cube ? MTLTextureTypeCube : MTLTextureType2D;
-            desc.mipmapLevelCount = std::clamp<u32>(lvls, 1u, max_mips);
+            desc.mipmapLevelCount = mip_count;
         }
         desc.pixelFormat = format;
         desc.width = cw;
         desc.height = ch;
         desc.storageMode = storage_mode;
         // Memoryless textures on iOS only allow RenderTarget usage.
-        if (storage_mode == MTLStorageModeMemoryless) {
-            desc.usage = MTLTextureUsageRenderTarget;
-        } else {
-            desc.usage = usage;
-        }
+        desc.usage = final_usage;
 
         texture = [dev newTextureWithDescriptor:desc];
         if (!texture) {
@@ -271,6 +293,7 @@ TextureRuntime::~TextureRuntime() {
             }
         }
         retired_textures.clear();
+        PurgeRecycledTextures(true);
         instance.MaintainResidencySets(true);
     }
 }
@@ -882,6 +905,7 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
     const u64 base_idle_frames = ram_pressure ? 30u : 300u;
 
     const u64 free_tick = KnownCompletedTick();
+    PurgeRecycledTextures(ram_pressure);
     @autoreleasepool {
         for (Surface* s : live_surfaces) {
             if (!s) continue;
@@ -945,23 +969,32 @@ void TextureRuntime::Finish() {
     ClearPipelinedD24S8Probes();
     scheduler.Finish();
     ReleaseRetired();
+    PurgeRecycledTextures(true);
     instance.MaintainResidencySets(true);
+}
+
+void TextureRuntime::RetireTextureWithTicks(id<MTLTexture> tex, u64 gpu_tick, u64 present_tick) {
+    if (!tex) return;
+    // Retain residency across retirement until both `gpu_tick <= free_tick` and `present_tick`
+    // have completed on the GPU. Memoryless attachments are never placed in MTLResidencySet.
+    if (tex.storageMode != MTLStorageModeMemoryless) {
+        instance.RegisterAllocation(tex);
+    }
+    if (gpu_tick == 0 && scheduler.HasActiveCommandBuffer()) {
+        gpu_tick = scheduler.CurrentTick();
+    }
+    retired_textures.push_back(RetiredTexture{gpu_tick, present_tick, tex});
 }
 
 void TextureRuntime::RetireTexture(id<MTLTexture> tex) {
     if (!tex) return;
-    // Retain residency across retirement until `retire_tick <= free_tick`.
-    // Memoryless attachments are never placed in MTLResidencySet.
-    if (tex.storageMode != MTLStorageModeMemoryless) {
-        instance.RegisterAllocation(tex);
-    }
     // Tag with CurrentTick() only when an uncommitted command buffer is open (it may reference
     // `tex`, or a kept-open PresentWithoutEndingPass may precede it on the serial queue). When
     // idle, only ticks <= LastSubmittedTick() can reference `tex`, so ClearAll/HandleMemoryWarning
     // reclaims retired textures immediately instead of stranding them on an unsubmitted tick!
     const u64 retire_tick = scheduler.HasActiveCommandBuffer() ? scheduler.CurrentTick()
                                                                : scheduler.LastSubmittedTick();
-    retired_textures.push_back(RetiredTexture{retire_tick, tex});
+    RetireTextureWithTicks(tex, retire_tick, 0u);
 }
 
 void TextureRuntime::RetireHandle(Handle& handle, id<MTLTexture> skip_tex) {
@@ -976,22 +1009,105 @@ void TextureRuntime::RetireHandle(Handle& handle, id<MTLTexture> skip_tex) {
     }
 }
 
+void TextureRuntime::PurgeRecycledTextures(bool force) {
+    if (recycled_textures.empty()) return;
+    constexpr u64 kRecycleIdleFrames = 180u;
+    @autoreleasepool {
+        auto it = std::remove_if(
+            recycled_textures.begin(), recycled_textures.end(), [&](const RecycledTexture& e) {
+                if (!force && current_frame < e.last_used_frame + kRecycleIdleFrames) {
+                    return false;
+                }
+                if (e.texture && e.texture.storageMode != MTLStorageModeMemoryless) {
+                    instance.UnregisterAllocation(e.texture);
+                }
+                recycled_bytes = (recycled_bytes >= e.bytes) ? (recycled_bytes - e.bytes) : 0u;
+                return true;
+            });
+        recycled_textures.erase(it, recycled_textures.end());
+    }
+}
+
+id<MTLTexture> TextureRuntime::AcquireRecycledTexture(u32 w, u32 h, u32 lvls,
+                                                      MTLTextureType mtl_type,
+                                                      MTLPixelFormat format, u32 samples,
+                                                      MTLTextureUsage usage) {
+    auto try_pop = [&]() -> id<MTLTexture> {
+        for (std::size_t i = recycled_textures.size(); i-- > 0;) {
+            id<MTLTexture> t = recycled_textures[i].texture;
+            if (!t) {
+                const u64 b = recycled_textures[i].bytes;
+                recycled_bytes = (recycled_bytes >= b) ? (recycled_bytes - b) : 0u;
+                recycled_textures.erase(recycled_textures.begin() + static_cast<std::ptrdiff_t>(i));
+                continue;
+            }
+            if (t.width == w && t.height == h && t.mipmapLevelCount == lvls &&
+                t.textureType == mtl_type && t.pixelFormat == format && t.sampleCount == samples &&
+                t.usage == usage && t.storageMode == MTLStorageModePrivate &&
+                !renderpass_cache.UsesTexture(t)) {
+                const u64 b = recycled_textures[i].bytes;
+                recycled_bytes = (recycled_bytes >= b) ? (recycled_bytes - b) : 0u;
+                recycled_textures.erase(recycled_textures.begin() + static_cast<std::ptrdiff_t>(i));
+                return t;
+            }
+        }
+        return nil;
+    };
+
+    if (id<MTLTexture> hit = try_pop()) {
+        return hit;
+    }
+    if (!retired_textures.empty()) {
+        ReleaseRetired();
+        return try_pop();
+    }
+    return nil;
+}
+
 void TextureRuntime::ReleaseRetired() {
     const u64 free_tick = KnownCompletedTick();
     blit_helper.PruneRetiredViews();
     if (retired_textures.empty()) return;
+    const u32 avail_mb = instance.Metrics().last_avail_ram_mb.load(std::memory_order_relaxed);
+    const u32 ram_x10 = instance.Metrics().last_ram_mb_x10.load(std::memory_order_relaxed);
+    const bool ram_pressure = (avail_mb > 0u) ? (avail_mb < 700u) : (ram_x10 >= 22000u);
+    constexpr std::size_t kMaxRecycledTextures = 4u;
+    constexpr u64 kMinRecycleBytes = 1024ULL * 1024ULL;
+    constexpr u64 kMaxRecycledBytes = 192ULL * 1024ULL * 1024ULL;
     @autoreleasepool {
-        auto it = std::remove_if(retired_textures.begin(), retired_textures.end(),
-                                 [&](const RetiredTexture& r) {
-                                     if (r.tick <= free_tick) {
-                                         if (r.texture &&
-                                             r.texture.storageMode != MTLStorageModeMemoryless) {
-                                             instance.UnregisterAllocation(r.texture);
-                                         }
-                                         return true;
-                                     }
-                                     return false;
-                                 });
+        auto it = std::remove_if(
+            retired_textures.begin(), retired_textures.end(), [&](const RetiredTexture& r) {
+                const bool gpu_done =
+                    (r.tick <= free_tick) &&
+                    (r.present_tick == 0u || scheduler.IsPresentFree(r.present_tick));
+                if (!gpu_done) {
+                    return false;
+                }
+                if (r.texture && r.texture.storageMode != MTLStorageModeMemoryless) {
+                    const u64 sz = static_cast<u64>(r.texture.allocatedSize);
+                    const bool can_recycle =
+                        !ram_pressure && r.texture.storageMode == MTLStorageModePrivate &&
+                        r.texture.textureType == MTLTextureType2D && r.texture.sampleCount == 1 &&
+                        r.texture.parentTexture == nil && r.texture.buffer == nil &&
+                        sz >= kMinRecycleBytes &&
+                        recycled_textures.size() < kMaxRecycledTextures &&
+                        recycled_bytes + sz <= kMaxRecycledBytes &&
+                        !renderpass_cache.UsesTexture(r.texture) &&
+                        std::none_of(recycled_textures.begin(), recycled_textures.end(),
+                                     [&](const RecycledTexture& e) {
+                                         return e.texture == r.texture;
+                                     });
+                    if (can_recycle) {
+                        // Keep the texture resident in MTLResidencySet (refcount ownership
+                        // transfers from retired_textures to recycled_textures).
+                        recycled_textures.push_back(RecycledTexture{r.texture, sz, current_frame});
+                        recycled_bytes += sz;
+                        return true;
+                    }
+                    instance.UnregisterAllocation(r.texture);
+                }
+                return true;
+            });
         retired_textures.erase(it, retired_textures.end());
     }
     // Removals are batched and committed by MaintainResidencySets() in TickFrame().
@@ -1000,7 +1116,8 @@ void TextureRuntime::ReleaseRetired() {
 TextureRuntime::PinnedTexture::~PinnedTexture() {
     if (texture && runtime) {
         if (detached) {
-            runtime->RetireTexture(texture);
+            const u64 gpu_tick = std::max(create_tick, last_read_tick);
+            runtime->RetireTextureWithTicks(texture, gpu_tick, last_present_tick);
         }
         runtime->GetInstance().UnregisterAllocation(texture);
         texture = nil;
@@ -1557,6 +1674,7 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
                 source.current_pin->texture = src_tex;
                 source.current_pin->width = source.GetScaledWidth();
                 source.current_pin->height = source.GetScaledHeight();
+                source.current_pin->create_tick = GetResourceTick();
                 instance.RegisterAllocation(src_tex);
             }
             dest.deferred_blit = Surface::DeferredBlit{
@@ -1852,7 +1970,7 @@ void Surface::EnsureCurrentHandle() {
         }
         handles[Type::Scaled].Create(GetScaledWidth(), GetScaledHeight(), levels, texture_type,
                                      format, 1, usage, MTLStorageModePrivate, {},
-                                     TexAllocSite::EnsureScaled);
+                                     TexAllocSite::EnsureScaled, &runtime);
         is_memoryless = false;
     }
 }
@@ -2000,7 +2118,8 @@ void Surface::RotateSlot() {
     }
     Handle fresh{instance};
     fresh.Create(handles[current].width, handles[current].height, handles[current].levels,
-                 texture_type, format, 1, usage, MTLStorageModePrivate, {}, TexAllocSite::Rotate);
+                 texture_type, format, 1, usage, MTLStorageModePrivate, {}, TexAllocSite::Rotate,
+                 &runtime);
     if (!fresh.Texture()) {
         return;
     }
@@ -2012,7 +2131,35 @@ void Surface::RotateSlot() {
             .last_used_frame = last_used_frame,
         });
     } else {
-        if (current_pin && current_pin.use_count() > 1) {
+        // Evict the oldest pinned slot instead of discarding the freshly rendered `current` slot
+        // so stale/orphaned deferred-blit pins never permanently zombie-lock `ring_slots`.
+        std::size_t evict_idx = 0;
+        u64 oldest_frame = ~u64{0};
+        bool found_victim = false;
+        for (std::size_t i = 0; i < ring_slots.size(); ++i) {
+            id<MTLTexture> tex = ring_slots[i].handle.Texture();
+            if (tex && runtime.GetRenderpassCache().UsesTexture(tex)) {
+                continue;
+            }
+            if (!found_victim || ring_slots[i].last_used_frame < oldest_frame) {
+                oldest_frame = ring_slots[i].last_used_frame;
+                evict_idx = i;
+                found_victim = true;
+            }
+        }
+        if (found_victim) {
+            RingSlot& victim = ring_slots[evict_idx];
+            if (victim.pin && victim.pin.use_count() > 1) {
+                victim.pin->detached = true;
+                runtime.RetireHandle(victim.handle, victim.pin->texture);
+            } else {
+                runtime.RetireHandle(victim.handle);
+            }
+            victim.handle = std::move(handles[current]);
+            victim.pin = std::move(current_pin);
+            victim.gen = view_generation;
+            victim.last_used_frame = last_used_frame;
+        } else if (current_pin && current_pin.use_count() > 1) {
             current_pin->detached = true;
             runtime.RetireHandle(handles[current], current_pin->texture);
         } else {
@@ -2139,7 +2286,7 @@ void Surface::EnsureMaterialized() {
         runtime.RetireHandle(handles[Type::Scaled]);
         handles[Type::Scaled].Create(GetScaledWidth(), GetScaledHeight(), levels, texture_type,
                                      format, 1, usage, MTLStorageModePrivate, {},
-                                     TexAllocSite::Materialize);
+                                     TexAllocSite::Materialize, &runtime);
         is_memoryless = false;
         view_generation = ++next_ring_gen;
         if (!has_pending_clear) {
@@ -2243,7 +2390,7 @@ bool Surface::EnsureShaderStorage(bool preserve_contents) {
         }
         runtime.RetireHandle(h, copy_old ? old_tex : nil);
         h.Create(w, hh, lvls, texture_type, traits.native, 1, usage, MTLStorageModePrivate, {},
-                 TexAllocSite::ShaderStorage);
+                 TexAllocSite::ShaderStorage, &runtime);
         id<MTLTexture> new_tex = h.Texture();
         if (copy_old && new_tex) {
             @autoreleasepool {
@@ -2372,7 +2519,7 @@ id<MTLTexture> Surface::CopyImageView() noexcept {
                                    static_cast<u32>(src.mipmapLevelCount), texture_type,
                                    src.pixelFormat, 1,
                                    MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget,
-                                   MTLStorageModePrivate, {}, TexAllocSite::CopyView);
+                                   MTLStorageModePrivate, {}, TexAllocSite::CopyView, &runtime);
     }
 
     id<MTLTexture> dst = handles[Type::Copy].Texture();
@@ -3151,7 +3298,8 @@ void Surface::ScaleUp(u32 new_scale, u8) {
 
     runtime.RetireHandle(handles[Type::Scaled]);
     handles[Type::Scaled].Create(GetScaledWidth(), GetScaledHeight(), levels, texture_type, format,
-                                 1, usage, MTLStorageModePrivate, {}, TexAllocSite::ScaleUp);
+                                 1, usage, MTLStorageModePrivate, {}, TexAllocSite::ScaleUp,
+                                 &runtime);
     is_memoryless = false;
     view_generation = ++next_ring_gen;
 
