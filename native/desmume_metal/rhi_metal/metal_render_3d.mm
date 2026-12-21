@@ -31,22 +31,17 @@ namespace DesmumeMetal {
 
 namespace {
 
-// Exact 64-byte 16-byte-aligned vertex layout matching MSL Nds3DVertex with zero implicit padding.
+// Exact 32-byte 16-byte-aligned vertex layout matching MSL Nds3DVertex with zero implicit padding.
 struct alignas(16) Nds3DVertex {
     float position[4];   // offset  0 (MSL float4)
-    float color[4];      // offset 16 (MSL float4)
-    float texCoord[2];   // offset 32 (MSL float2)
-    float texInvSize[2]; // offset 40 (MSL float2)
-    uint32_t polyFlags;  // offset 48 (MSL uint)
-    uint32_t pad0;       // offset 52
-    uint32_t pad1;       // offset 56
-    uint32_t pad2;       // offset 60
+    float texCoord[2];   // offset 16 (MSL float2, pre-normalized)
+    uint32_t colorRgba8; // offset 24 (MSL uchar4: R=bits 0..7, G=8..15, B=16..23, A=24..31)
+    uint32_t polyFlags;  // offset 28 (MSL uint)
 };
-static_assert(sizeof(Nds3DVertex) == 64, "Nds3DVertex must match MSL 64-byte stride");
-static_assert(offsetof(Nds3DVertex, color) == 16, "Nds3DVertex.color offset");
-static_assert(offsetof(Nds3DVertex, texCoord) == 32, "Nds3DVertex.texCoord offset");
-static_assert(offsetof(Nds3DVertex, texInvSize) == 40, "Nds3DVertex.texInvSize offset");
-static_assert(offsetof(Nds3DVertex, polyFlags) == 48, "Nds3DVertex.polyFlags offset");
+static_assert(sizeof(Nds3DVertex) == 32, "Nds3DVertex must match MSL 32-byte stride");
+static_assert(offsetof(Nds3DVertex, texCoord) == 16, "Nds3DVertex.texCoord offset");
+static_assert(offsetof(Nds3DVertex, colorRgba8) == 24, "Nds3DVertex.colorRgba8 offset");
+static_assert(offsetof(Nds3DVertex, polyFlags) == 28, "Nds3DVertex.polyFlags offset");
 
 struct alignas(16) Nds3DFrameUniforms {
     uint32_t enableTexturing;
@@ -669,8 +664,8 @@ public:
         Nds3DVertex* __restrict dstVerts = static_cast<Nds3DVertex*>(vBuf.contents);
         size_t vtxWrite = 0;
 
-        static constexpr float kInv63 = 1.0f / 63.0f;
-        static constexpr float kInv31 = 1.0f / 31.0f;
+        static constexpr float k63To255 = 255.0f / 63.0f;
+        static constexpr float k31To255 = 255.0f / 31.0f;
 
         const bool alphaBlendGlobal = renderState.enableAlphaBlending != 0;
         batches_.reserve(std::min<size_t>(_clippedPolyCount, 1024u));
@@ -747,7 +742,9 @@ public:
                 (wrapS << 15u) |
                 (wrapT << 17u);
 
-            const float polyAlpha = isWireframe ? 1.0f : (float(poly.attribute.Alpha) * kInv31);
+            const uint32_t polyAlpha8 =
+                isWireframe ? 255u : std::min<uint32_t>(255u, uint32_t(float(poly.attribute.Alpha) * k31To255 + 0.5f));
+            const uint32_t alphaShift = polyAlpha8 << 24u;
             const bool depthWrite = !isTranslucent || (poly.attribute.TranslucentDepthWrite_Enable != 0);
             const bool depthEqual = (poly.attribute.DepthEqualTest_Enable != 0);
             const bool blend = isTranslucent && alphaBlendGlobal;
@@ -765,20 +762,15 @@ public:
                 mv.position[1] = v.coord[1];
                 mv.position[2] = v.coord[2];
                 mv.position[3] = v.coord[3];
+                mv.texCoord[0] = v.texcoord[0] * invW;
+                mv.texCoord[1] = v.texcoord[1] * invH;
                 // ClipperMode_FullColorInterpolate writes interpolated colors to fcolor[0..2] (0..63),
                 // leaving integer color[0..2] uninitialized on newly clipped edge vertices.
-                mv.color[0] = std::clamp(v.fcolor[0] * kInv63, 0.0f, 1.0f);
-                mv.color[1] = std::clamp(v.fcolor[1] * kInv63, 0.0f, 1.0f);
-                mv.color[2] = std::clamp(v.fcolor[2] * kInv63, 0.0f, 1.0f);
-                mv.color[3] = polyAlpha;
-                mv.texCoord[0] = v.texcoord[0];
-                mv.texCoord[1] = v.texcoord[1];
-                mv.texInvSize[0] = invW;
-                mv.texInvSize[1] = invH;
+                const uint32_t r8 = uint32_t(std::clamp(v.fcolor[0] * k63To255 + 0.5f, 0.0f, 255.0f));
+                const uint32_t g8 = uint32_t(std::clamp(v.fcolor[1] * k63To255 + 0.5f, 0.0f, 255.0f));
+                const uint32_t b8 = uint32_t(std::clamp(v.fcolor[2] * k63To255 + 0.5f, 0.0f, 255.0f));
+                mv.colorRgba8 = r8 | (g8 << 8u) | (b8 << 16u) | alphaShift;
                 mv.polyFlags = polyFlags;
-                mv.pad0 = 0u;
-                mv.pad1 = 0u;
-                mv.pad2 = 0u;
             };
 
             if (isWireframe) {
@@ -907,7 +899,13 @@ public:
                 if (!polyInfoTex_ || !depthTex_) return RENDER3DERROR_NOERR;
             }
 
-            bool useDirectPostTex = (!wantCpuCopy && needPostAux && (postComputeTexPso_ != nil));
+            const bool fogOnlyPost = (uniforms_.enableFog != 0u) && (uniforms_.enableEdgeMark == 0u);
+            id<MTLComputePipelineState> activePostTexPso =
+                (fogOnlyPost && postFogOnlyTexPso_) ? postFogOnlyTexPso_ : postComputeTexPso_;
+            id<MTLComputePipelineState> activePostCpuPso =
+                (fogOnlyPost && postFogOnlyPso_) ? postFogOnlyPso_ : postComputePso_;
+
+            bool useDirectPostTex = (!wantCpuCopy && needPostAux && (activePostTexPso != nil));
             id<MTLTexture> postTex = nil;
             if (useDirectPostTex) {
                 EnsurePostColorTex(slot);
@@ -950,13 +948,27 @@ public:
                 std::memcpy(uSlice.cpuPtr, &uniforms_, sizeof(uniforms_));
             }
 
+            const bool use1Mrt = !needPostAux &&
+                                 geomOpaque1MrtPso_ && geomBlend1MrtPso_ && geomShadowStencil1MrtPso_ &&
+                                 geomOpaqueZBuf1MrtPso_ && geomBlendZBuf1MrtPso_ && geomShadowStencilZBuf1MrtPso_ &&
+                                 clearImage1MrtPso_;
             const bool useZBufFast = (uniforms_.useWBuffer == 0u) &&
-                                     geomOpaqueZBufPso_ && geomBlendZBufPso_ && geomShadowStencilZBufPso_;
-            id<MTLRenderPipelineState> activeOpaquePso = useZBufFast ? geomOpaqueZBufPso_ : geomOpaquePso_;
+                                     (use1Mrt
+                                          ? (geomOpaqueZBuf1MrtPso_ && geomBlendZBuf1MrtPso_ && geomShadowStencilZBuf1MrtPso_)
+                                          : (geomOpaqueZBufPso_ && geomBlendZBufPso_ && geomShadowStencilZBufPso_));
+            id<MTLRenderPipelineState> activeOpaquePso =
+                use1Mrt ? (useZBufFast ? geomOpaqueZBuf1MrtPso_ : geomOpaque1MrtPso_)
+                        : (useZBufFast ? geomOpaqueZBufPso_ : geomOpaquePso_);
             id<MTLRenderPipelineState> activeOpaqueNoDiscardPso =
-                (useZBufFast && geomOpaqueZBufNoDiscardPso_) ? geomOpaqueZBufNoDiscardPso_ : activeOpaquePso;
-            id<MTLRenderPipelineState> activeBlendPso = useZBufFast ? geomBlendZBufPso_ : geomBlendPso_;
-            id<MTLRenderPipelineState> activeShadowPso = useZBufFast ? geomShadowStencilZBufPso_ : geomShadowStencilPso_;
+                use1Mrt ? ((useZBufFast && geomOpaqueZBufNoDiscard1MrtPso_) ? geomOpaqueZBufNoDiscard1MrtPso_ : activeOpaquePso)
+                        : ((useZBufFast && geomOpaqueZBufNoDiscardPso_) ? geomOpaqueZBufNoDiscardPso_ : activeOpaquePso);
+            id<MTLRenderPipelineState> activeBlendPso =
+                use1Mrt ? (useZBufFast ? geomBlendZBuf1MrtPso_ : geomBlend1MrtPso_)
+                        : (useZBufFast ? geomBlendZBufPso_ : geomBlendPso_);
+            id<MTLRenderPipelineState> activeShadowPso =
+                use1Mrt ? (useZBufFast ? geomShadowStencilZBuf1MrtPso_ : geomShadowStencil1MrtPso_)
+                        : (useZBufFast ? geomShadowStencilZBufPso_ : geomShadowStencilPso_);
+            id<MTLRenderPipelineState> activeClearImagePso = use1Mrt ? clearImage1MrtPso_ : clearImagePso_;
 
             auto makeViewport = [&](uint32_t vpVal) -> MTLViewport {
                 VIEWPORT vp{};
@@ -1012,11 +1024,13 @@ public:
                     rp.colorAttachments[0].clearColor =
                         MTLClearColorMake(clearColor_[0], clearColor_[1], clearColor_[2], clearColor_[3]);
 
-                    rp.colorAttachments[1].texture = polyInfoTex_;
-                    rp.colorAttachments[1].loadAction = MTLLoadActionClear;
-                    rp.colorAttachments[1].storeAction = needPostAux ? MTLStoreActionStore : MTLStoreActionDontCare;
-                    rp.colorAttachments[1].clearColor = MTLClearColorMake(
-                        double(uniforms_.clearPolyID) / 63.0, 0.0, clearFogBit_, 1.0);
+                    if (!use1Mrt) {
+                        rp.colorAttachments[1].texture = polyInfoTex_;
+                        rp.colorAttachments[1].loadAction = MTLLoadActionClear;
+                        rp.colorAttachments[1].storeAction = needPostAux ? MTLStoreActionStore : MTLStoreActionDontCare;
+                        rp.colorAttachments[1].clearColor = MTLClearColorMake(
+                            double(uniforms_.clearPolyID) / 63.0, 0.0, clearFogBit_, 1.0);
+                    }
 
                     rp.depthAttachment.texture = depthTex_;
                     rp.depthAttachment.loadAction = MTLLoadActionClear;
@@ -1037,15 +1051,17 @@ public:
                         [enc setArgumentTable:tv atStages:MTLRenderStageVertex];
                         [enc setArgumentTable:tf atStages:MTLRenderStageFragment];
 
-                        if (useClearImage_ && clearImagePso_ && cClr && cDep && cFog) {
-                            [enc setRenderPipelineState:clearImagePso_];
+                        if (useClearImage_ && activeClearImagePso && cClr && cDep && cFog) {
+                            [enc setRenderPipelineState:activeClearImagePso];
                             [enc setDepthStencilState:dssAlwaysWrite_];
                             [enc setStencilReferenceValue:(uniforms_.clearPolyID & 0x3Fu)];
                             [enc setCullMode:MTLCullModeNone];
                             [tf setTexture:cClr.gpuResourceID atIndex:0];
                             [tf setTexture:cDep.gpuResourceID atIndex:1];
-                            [tf setTexture:cFog.gpuResourceID atIndex:2];
-                            [tf setAddress:uSlice.gpuAddress atIndex:0];
+                            if (!use1Mrt) {
+                                [tf setTexture:cFog.gpuResourceID atIndex:2];
+                                [tf setAddress:uSlice.gpuAddress atIndex:0];
+                            }
                             [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
                         }
 
@@ -1054,11 +1070,33 @@ public:
                             [tf setAddress:uSlice.gpuAddress atIndex:0];
 
                             uint32_t lastVp = UINT32_MAX;
+                            uint8_t lastCullDs = 0xFFu;
                             id<MTLRenderPipelineState> lastPso = nil;
+                            id<MTLDepthStencilState> lastDss = nil;
+                            uint32_t lastStencilRef = UINT32_MAX;
+                            id<MTLTexture> lastTex = nil;
                             auto bindPso = [&](id<MTLRenderPipelineState> pso) {
                                 if (pso && pso != lastPso) {
                                     [enc setRenderPipelineState:pso];
                                     lastPso = pso;
+                                }
+                            };
+                            auto bindDss = [&](id<MTLDepthStencilState> dss) {
+                                if (dss && dss != lastDss) {
+                                    [enc setDepthStencilState:dss];
+                                    lastDss = dss;
+                                }
+                            };
+                            auto bindStencil = [&](uint32_t ref) {
+                                if (ref != lastStencilRef) {
+                                    [enc setStencilReferenceValue:ref];
+                                    lastStencilRef = ref;
+                                }
+                            };
+                            auto bindTex = [&](id<MTLTexture> tex) {
+                                if (tex && tex != lastTex) {
+                                    [tf setTexture:tex.gpuResourceID atIndex:0];
+                                    lastTex = tex;
                                 }
                             };
 
@@ -1067,7 +1105,10 @@ public:
                                     [enc setViewport:makeViewport(b.viewportVal)];
                                     lastVp = b.viewportVal;
                                 }
-                                [enc setCullMode:selectCull(b.cullMode)];
+                                if (b.cullMode != lastCullDs) {
+                                    [enc setCullMode:selectCull(b.cullMode)];
+                                    lastCullDs = b.cullMode;
+                                }
                                 const MTLPrimitiveType prim =
                                     b.wireframe ? MTLPrimitiveTypeLine : MTLPrimitiveTypeTriangle;
 
@@ -1077,35 +1118,35 @@ public:
                                     if (b.polyID == 0u) {
                                         // Pass 1: Shadow volume mask — set stencil bit 0x80 on depth-fail only (no color)
                                         bindPso(activeShadowPso);
-                                        [enc setDepthStencilState:dssShadowMask_[de]];
-                                        [enc setStencilReferenceValue:0x80u];
+                                        bindDss(dssShadowMask_[de]);
+                                        bindStencil(0x80u);
                                         [enc drawPrimitives:prim vertexStart:b.firstVertex vertexCount:b.vertexCount];
                                     } else {
                                         // Pass 2: Reject self-shadowing (dstPolyID == polyID -> clear bit 0x80)
                                         bindPso(activeShadowPso);
-                                        [enc setDepthStencilState:dssShadowPass2_[de]];
-                                        [enc setStencilReferenceValue:b.polyID];
+                                        bindDss(dssShadowPass2_[de]);
+                                        bindStencil(b.polyID);
                                         [enc drawPrimitives:prim vertexStart:b.firstVertex vertexCount:b.vertexCount];
 
                                         // Pass 3: Reject translucent same-polyID overlap
                                         if (b.isTranslucent) {
-                                            [enc setDepthStencilState:dssShadowPass3_[de]];
-                                            [enc setStencilReferenceValue:(0xC0u | b.polyID)];
+                                            bindDss(dssShadowPass3_[de]);
+                                            bindStencil(0xC0u | b.polyID);
                                             [enc drawPrimitives:prim vertexStart:b.firstVertex vertexCount:b.vertexCount];
                                         }
 
                                         // Pass 4: Update stencil polyID + translucent flag inside shadow volume mask
-                                        [enc setDepthStencilState:dssShadowPass4_[de]];
-                                        [enc setStencilReferenceValue:((b.isTranslucent ? 0xC0u : 0x80u) | b.polyID)];
+                                        bindDss(dssShadowPass4_[de]);
+                                        bindStencil((b.isTranslucent ? 0xC0u : 0x80u) | b.polyID);
                                         [enc drawPrimitives:prim vertexStart:b.firstVertex vertexCount:b.vertexCount];
 
                                         // Pass 5: Draw shadow color only where bit 0x80 is set, then clear bit 0x80
                                         id<MTLRenderPipelineState> colorPso = b.blend ? activeBlendPso : activeOpaquePso;
                                         if (!colorPso) continue;
                                         bindPso(colorPso);
-                                        [enc setDepthStencilState:selectShadowPass5Dss(b.depthEqual, b.depthWrite)];
-                                        [enc setStencilReferenceValue:0x80u];
-                                        [tf setTexture:whiteTex_.gpuResourceID atIndex:0];
+                                        bindDss(selectShadowPass5Dss(b.depthEqual, b.depthWrite));
+                                        bindStencil(0x80u);
+                                        bindTex(whiteTex_);
                                         [enc drawPrimitives:prim vertexStart:b.firstVertex vertexCount:b.vertexCount];
                                     }
                                 } else {
@@ -1115,13 +1156,13 @@ public:
                                     if (!pso) continue;
                                     bindPso(pso);
                                     if (b.isTranslucent) {
-                                        [enc setDepthStencilState:selectTranslucentDss(b.depthEqual, b.depthWrite)];
-                                        [enc setStencilReferenceValue:(0x40u | b.polyID)];
+                                        bindDss(selectTranslucentDss(b.depthEqual, b.depthWrite));
+                                        bindStencil(0x40u | b.polyID);
                                     } else {
-                                        [enc setDepthStencilState:selectOpaqueDss(b.depthEqual, b.depthWrite)];
-                                        [enc setStencilReferenceValue:b.polyID];
+                                        bindDss(selectOpaqueDss(b.depthEqual, b.depthWrite));
+                                        bindStencil(b.polyID);
                                     }
-                                    [tf setTexture:(b.texture ?: whiteTex_).gpuResourceID atIndex:0];
+                                    bindTex(b.texture ?: whiteTex_);
                                     [enc drawPrimitives:prim vertexStart:b.firstVertex vertexCount:b.vertexCount];
                                 }
                             }
@@ -1131,18 +1172,18 @@ public:
 
                     // Post-3D compute:
                     //   - GPU-Direct & !needPostAux: ZERO compute pass (-39.3 MiB/frame DRAM!)
-                    //   - GPU-Direct & needPostAux: EdgeMark+Fog directly into private postTex
-                    //   - CPU fallback: fast copy or EdgeMark+Fog into shared UMA outBuf
-                    if (useDirectPostTex && postTex) {
+                    //   - GPU-Direct & needPostAux: Fog-only or EdgeMark+Fog directly into private postTex
+                    //   - CPU fallback: fast copy, Fog-only, or EdgeMark+Fog into shared UMA outBuf
+                    if (useDirectPostTex && postTex && activePostTexPso) {
                         id<MTL4ComputeCommandEncoder> cenc = [cb4 computeCommandEncoder];
                         if (cenc) {
-                            cenc.label = @"DesmumeMetal.3D.PostTex4";
-                            [cenc barrierAfterQueueStages:MTLStageAll
+                            cenc.label = fogOnlyPost ? @"DesmumeMetal.3D.PostFogTex4" : @"DesmumeMetal.3D.PostTex4";
+                            [cenc barrierAfterQueueStages:MTLStageFragment
                                              beforeStages:MTLStageDispatch
                                         visibilityOptions:MTL4VisibilityOptionDevice];
                             id<MTL4ArgumentTable> tc = pkt.m4ArgTableC;
                             [cenc setArgumentTable:tc];
-                            [cenc setComputePipelineState:postComputeTexPso_];
+                            [cenc setComputePipelineState:activePostTexPso];
                             [tc setTexture:cTex.gpuResourceID atIndex:0];
                             [tc setTexture:polyInfoTex_.gpuResourceID atIndex:1];
                             [tc setTexture:depthTex_.gpuResourceID atIndex:2];
@@ -1153,11 +1194,12 @@ public:
                                  threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
                             [cenc endEncoding];
                         }
-                    } else if (wantCpuCopy && outBuf && (postCopyFastPso_ || postComputePso_)) {
+                    } else if (wantCpuCopy && outBuf && (postCopyFastPso_ || activePostCpuPso)) {
                         id<MTL4ComputeCommandEncoder> cenc = [cb4 computeCommandEncoder];
                         if (cenc) {
-                            cenc.label = needPostAux ? @"DesmumeMetal.3D.Post4" : @"DesmumeMetal.3D.Copy4";
-                            [cenc barrierAfterQueueStages:MTLStageAll
+                            cenc.label = needPostAux ? (fogOnlyPost ? @"DesmumeMetal.3D.PostFog4" : @"DesmumeMetal.3D.Post4")
+                                                     : @"DesmumeMetal.3D.Copy4";
+                            [cenc barrierAfterQueueStages:MTLStageFragment
                                              beforeStages:MTLStageDispatch
                                         visibilityOptions:MTL4VisibilityOptionDevice];
                             id<MTL4ArgumentTable> tc = pkt.m4ArgTableC;
@@ -1171,8 +1213,8 @@ public:
                                 const size_t xGroups = ((_framebufferWidth + 3u) / 4u + 15u) / 16u;
                                 [cenc dispatchThreadgroups:MTLSizeMake(xGroups, (_framebufferHeight + 15u) / 16u, 1)
                                      threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
-                            } else if (postComputePso_) {
-                                [cenc setComputePipelineState:postComputePso_];
+                            } else if (activePostCpuPso) {
+                                [cenc setComputePipelineState:activePostCpuPso];
                                 [tc setTexture:cTex.gpuResourceID atIndex:0];
                                 [tc setTexture:polyInfoTex_.gpuResourceID atIndex:1];
                                 [tc setTexture:depthTex_.gpuResourceID atIndex:2];
@@ -1211,11 +1253,13 @@ public:
                 rp.colorAttachments[0].clearColor =
                     MTLClearColorMake(clearColor_[0], clearColor_[1], clearColor_[2], clearColor_[3]);
 
-                rp.colorAttachments[1].texture = polyInfoTex_;
-                rp.colorAttachments[1].loadAction = MTLLoadActionClear;
-                rp.colorAttachments[1].storeAction = needPostAux ? MTLStoreActionStore : MTLStoreActionDontCare;
-                rp.colorAttachments[1].clearColor = MTLClearColorMake(
-                    double(uniforms_.clearPolyID) / 63.0, 0.0, clearFogBit_, 1.0);
+                if (!use1Mrt) {
+                    rp.colorAttachments[1].texture = polyInfoTex_;
+                    rp.colorAttachments[1].loadAction = MTLLoadActionClear;
+                    rp.colorAttachments[1].storeAction = needPostAux ? MTLStoreActionStore : MTLStoreActionDontCare;
+                    rp.colorAttachments[1].clearColor = MTLClearColorMake(
+                        double(uniforms_.clearPolyID) / 63.0, 0.0, clearFogBit_, 1.0);
+                }
 
                 rp.depthAttachment.texture = depthTex_;
                 rp.depthAttachment.loadAction = MTLLoadActionClear;
@@ -1232,15 +1276,17 @@ public:
                     enc.label = @"DesmumeMetal.3D.Geom3";
                     [enc setFrontFacingWinding:MTLWindingCounterClockwise];
 
-                    if (useClearImage_ && clearImagePso_ && cClr && cDep && cFog) {
-                        [enc setRenderPipelineState:clearImagePso_];
+                    if (useClearImage_ && activeClearImagePso && cClr && cDep && cFog) {
+                        [enc setRenderPipelineState:activeClearImagePso];
                         [enc setDepthStencilState:dssAlwaysWrite_];
                         [enc setStencilReferenceValue:(uniforms_.clearPolyID & 0x3Fu)];
                         [enc setCullMode:MTLCullModeNone];
                         [enc setFragmentTexture:cClr atIndex:0];
                         [enc setFragmentTexture:cDep atIndex:1];
-                        [enc setFragmentTexture:cFog atIndex:2];
-                        [enc setFragmentBytes:&uniforms_ length:sizeof(uniforms_) atIndex:0];
+                        if (!use1Mrt) {
+                            [enc setFragmentTexture:cFog atIndex:2];
+                            [enc setFragmentBytes:&uniforms_ length:sizeof(uniforms_) atIndex:0];
+                        }
                         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
                     }
 
@@ -1249,11 +1295,33 @@ public:
                         [enc setFragmentBytes:&uniforms_ length:sizeof(uniforms_) atIndex:0];
 
                         uint32_t lastVp = UINT32_MAX;
+                        uint8_t lastCullDs = 0xFFu;
                         id<MTLRenderPipelineState> lastPso = nil;
+                        id<MTLDepthStencilState> lastDss = nil;
+                        uint32_t lastStencilRef = UINT32_MAX;
+                        id<MTLTexture> lastTex = nil;
                         auto bindPso = [&](id<MTLRenderPipelineState> pso) {
                             if (pso && pso != lastPso) {
                                 [enc setRenderPipelineState:pso];
                                 lastPso = pso;
+                            }
+                        };
+                        auto bindDss = [&](id<MTLDepthStencilState> dss) {
+                            if (dss && dss != lastDss) {
+                                [enc setDepthStencilState:dss];
+                                lastDss = dss;
+                            }
+                        };
+                        auto bindStencil = [&](uint32_t ref) {
+                            if (ref != lastStencilRef) {
+                                [enc setStencilReferenceValue:ref];
+                                lastStencilRef = ref;
+                            }
+                        };
+                        auto bindTex = [&](id<MTLTexture> tex) {
+                            if (tex && tex != lastTex) {
+                                [enc setFragmentTexture:tex atIndex:0];
+                                lastTex = tex;
                             }
                         };
 
@@ -1262,7 +1330,10 @@ public:
                                 [enc setViewport:makeViewport(b.viewportVal)];
                                 lastVp = b.viewportVal;
                             }
-                            [enc setCullMode:selectCull(b.cullMode)];
+                            if (b.cullMode != lastCullDs) {
+                                [enc setCullMode:selectCull(b.cullMode)];
+                                lastCullDs = b.cullMode;
+                            }
                             const MTLPrimitiveType prim =
                                 b.wireframe ? MTLPrimitiveTypeLine : MTLPrimitiveTypeTriangle;
 
@@ -1271,31 +1342,31 @@ public:
                                 if (!activeShadowPso) continue;
                                 if (b.polyID == 0u) {
                                     bindPso(activeShadowPso);
-                                    [enc setDepthStencilState:dssShadowMask_[de]];
-                                    [enc setStencilReferenceValue:0x80u];
+                                    bindDss(dssShadowMask_[de]);
+                                    bindStencil(0x80u);
                                     [enc drawPrimitives:prim vertexStart:b.firstVertex vertexCount:b.vertexCount];
                                 } else {
                                     bindPso(activeShadowPso);
-                                    [enc setDepthStencilState:dssShadowPass2_[de]];
-                                    [enc setStencilReferenceValue:b.polyID];
+                                    bindDss(dssShadowPass2_[de]);
+                                    bindStencil(b.polyID);
                                     [enc drawPrimitives:prim vertexStart:b.firstVertex vertexCount:b.vertexCount];
 
                                     if (b.isTranslucent) {
-                                        [enc setDepthStencilState:dssShadowPass3_[de]];
-                                        [enc setStencilReferenceValue:(0xC0u | b.polyID)];
+                                        bindDss(dssShadowPass3_[de]);
+                                        bindStencil(0xC0u | b.polyID);
                                         [enc drawPrimitives:prim vertexStart:b.firstVertex vertexCount:b.vertexCount];
                                     }
 
-                                    [enc setDepthStencilState:dssShadowPass4_[de]];
-                                    [enc setStencilReferenceValue:((b.isTranslucent ? 0xC0u : 0x80u) | b.polyID)];
+                                    bindDss(dssShadowPass4_[de]);
+                                    bindStencil((b.isTranslucent ? 0xC0u : 0x80u) | b.polyID);
                                     [enc drawPrimitives:prim vertexStart:b.firstVertex vertexCount:b.vertexCount];
 
                                     id<MTLRenderPipelineState> colorPso = b.blend ? activeBlendPso : activeOpaquePso;
                                     if (!colorPso) continue;
                                     bindPso(colorPso);
-                                    [enc setDepthStencilState:selectShadowPass5Dss(b.depthEqual, b.depthWrite)];
-                                    [enc setStencilReferenceValue:0x80u];
-                                    [enc setFragmentTexture:whiteTex_ atIndex:0];
+                                    bindDss(selectShadowPass5Dss(b.depthEqual, b.depthWrite));
+                                    bindStencil(0x80u);
+                                    bindTex(whiteTex_);
                                     [enc drawPrimitives:prim vertexStart:b.firstVertex vertexCount:b.vertexCount];
                                 }
                             } else {
@@ -1305,13 +1376,13 @@ public:
                                 if (!pso) continue;
                                 bindPso(pso);
                                 if (b.isTranslucent) {
-                                    [enc setDepthStencilState:selectTranslucentDss(b.depthEqual, b.depthWrite)];
-                                    [enc setStencilReferenceValue:(0x40u | b.polyID)];
+                                    bindDss(selectTranslucentDss(b.depthEqual, b.depthWrite));
+                                    bindStencil(0x40u | b.polyID);
                                 } else {
-                                    [enc setDepthStencilState:selectOpaqueDss(b.depthEqual, b.depthWrite)];
-                                    [enc setStencilReferenceValue:b.polyID];
+                                    bindDss(selectOpaqueDss(b.depthEqual, b.depthWrite));
+                                    bindStencil(b.polyID);
                                 }
-                                [enc setFragmentTexture:(b.texture ?: whiteTex_) atIndex:0];
+                                bindTex(b.texture ?: whiteTex_);
                                 [enc drawPrimitives:prim vertexStart:b.firstVertex vertexCount:b.vertexCount];
                             }
                         }
@@ -1319,11 +1390,11 @@ public:
                     [enc endEncoding];
                 }
 
-                if (useDirectPostTex && postTex) {
+                if (useDirectPostTex && postTex && activePostTexPso) {
                     id<MTLComputeCommandEncoder> cenc = [pkt.m3CmdBuf computeCommandEncoder];
                     if (cenc) {
-                        cenc.label = @"DesmumeMetal.3D.PostTex3";
-                        [cenc setComputePipelineState:postComputeTexPso_];
+                        cenc.label = fogOnlyPost ? @"DesmumeMetal.3D.PostFogTex3" : @"DesmumeMetal.3D.PostTex3";
+                        [cenc setComputePipelineState:activePostTexPso];
                         [cenc setTexture:cTex atIndex:0];
                         [cenc setTexture:polyInfoTex_ atIndex:1];
                         [cenc setTexture:depthTex_ atIndex:2];
@@ -1334,10 +1405,11 @@ public:
                              threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
                         [cenc endEncoding];
                     }
-                } else if (wantCpuCopy && outBuf && (postCopyFastPso_ || postComputePso_)) {
+                } else if (wantCpuCopy && outBuf && (postCopyFastPso_ || activePostCpuPso)) {
                     id<MTLComputeCommandEncoder> cenc = [pkt.m3CmdBuf computeCommandEncoder];
                     if (cenc) {
-                        cenc.label = needPostAux ? @"DesmumeMetal.3D.Post3" : @"DesmumeMetal.3D.Copy3";
+                        cenc.label = needPostAux ? (fogOnlyPost ? @"DesmumeMetal.3D.PostFog3" : @"DesmumeMetal.3D.Post3")
+                                                 : @"DesmumeMetal.3D.Copy3";
                         if (!needPostAux && postCopyFastPso_) {
                             [cenc setComputePipelineState:postCopyFastPso_];
                             [cenc setTexture:cTex atIndex:0];
@@ -1347,8 +1419,8 @@ public:
                             const size_t xGroups = ((_framebufferWidth + 3u) / 4u + 15u) / 16u;
                             [cenc dispatchThreadgroups:MTLSizeMake(xGroups, (_framebufferHeight + 15u) / 16u, 1)
                                  threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
-                        } else if (postComputePso_) {
-                            [cenc setComputePipelineState:postComputePso_];
+                        } else if (activePostCpuPso) {
+                            [cenc setComputePipelineState:activePostCpuPso];
                             [cenc setTexture:cTex atIndex:0];
                             [cenc setTexture:polyInfoTex_ atIndex:1];
                             [cenc setTexture:depthTex_ atIndex:2];
@@ -1464,14 +1536,23 @@ private:
         id<MTLFunction> fGeomZOpq = [gLibrary newFunctionWithName:@"nds3d_geometry_fragment_zbuf_opaque"];
         id<MTLFunction> fShdw = [gLibrary newFunctionWithName:@"nds3d_shadow_stencil_fragment"];
         id<MTLFunction> fShdwZ = [gLibrary newFunctionWithName:@"nds3d_shadow_stencil_fragment_zbuf"];
+        id<MTLFunction> fGeom1 = [gLibrary newFunctionWithName:@"nds3d_geometry_fragment_1mrt"];
+        id<MTLFunction> fGeomZ1 = [gLibrary newFunctionWithName:@"nds3d_geometry_fragment_zbuf_1mrt"];
+        id<MTLFunction> fGeomZOpq1 = [gLibrary newFunctionWithName:@"nds3d_geometry_fragment_zbuf_opaque_1mrt"];
+        id<MTLFunction> fShdw1 = [gLibrary newFunctionWithName:@"nds3d_shadow_stencil_fragment_1mrt"];
+        id<MTLFunction> fShdwZ1 = [gLibrary newFunctionWithName:@"nds3d_shadow_stencil_fragment_zbuf_1mrt"];
         id<MTLFunction> vFull = [gLibrary newFunctionWithName:@"nds3d_fullscreen_vertex"];
         id<MTLFunction> fClr  = [gLibrary newFunctionWithName:@"nds3d_clear_image_fragment"];
+        id<MTLFunction> fClr1 = [gLibrary newFunctionWithName:@"nds3d_clear_image_fragment_1mrt"];
         id<MTLFunction> cPost = [gLibrary newFunctionWithName:@"nds3d_post_edgemark_fog"];
         id<MTLFunction> cPostTex = [gLibrary newFunctionWithName:@"nds3d_post_edgemark_fog_tex"];
+        id<MTLFunction> cFogOnly = [gLibrary newFunctionWithName:@"nds3d_post_fog_only"];
+        id<MTLFunction> cFogOnlyTex = [gLibrary newFunctionWithName:@"nds3d_post_fog_only_tex"];
         id<MTLFunction> cFast = [gLibrary newFunctionWithName:@"nds3d_post_copy_fast"];
         if (!vGeom || !fGeom || !fShdw || !vFull || !fClr || !cPost) return false;
 
         auto makeGeomPair = [&](id<MTLFunction> fragFn,
+                                bool twoMrt,
                                 id<MTLRenderPipelineState> __strong& outOpaque,
                                 id<MTLRenderPipelineState> __strong& outBlend) {
             if (!fragFn) return;
@@ -1479,7 +1560,9 @@ private:
             desc.vertexFunction = vGeom;
             desc.fragmentFunction = fragFn;
             desc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
-            desc.colorAttachments[1].pixelFormat = MTLPixelFormatRGBA8Unorm;
+            if (twoMrt) {
+                desc.colorAttachments[1].pixelFormat = MTLPixelFormatRGBA8Unorm;
+            }
             desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
             desc.stencilAttachmentPixelFormat = MTLPixelFormatStencil8;
             outOpaque = gRuntime->NewRenderPSO(desc, gArchive, &err);
@@ -1491,57 +1574,83 @@ private:
             desc.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
             desc.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
             desc.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOne;
-            // Preserve underlying opaque polyID/fog when blending translucent fragments (out.polyInfo.a == 0)
-            desc.colorAttachments[1].blendingEnabled = YES;
-            desc.colorAttachments[1].rgbBlendOperation = MTLBlendOperationAdd;
-            desc.colorAttachments[1].alphaBlendOperation = MTLBlendOperationMax;
-            desc.colorAttachments[1].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
-            desc.colorAttachments[1].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-            desc.colorAttachments[1].sourceAlphaBlendFactor = MTLBlendFactorOne;
-            desc.colorAttachments[1].destinationAlphaBlendFactor = MTLBlendFactorOne;
+            if (twoMrt) {
+                // Preserve underlying opaque polyID/fog when blending translucent fragments (out.polyInfo.a == 0)
+                desc.colorAttachments[1].blendingEnabled = YES;
+                desc.colorAttachments[1].rgbBlendOperation = MTLBlendOperationAdd;
+                desc.colorAttachments[1].alphaBlendOperation = MTLBlendOperationMax;
+                desc.colorAttachments[1].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+                desc.colorAttachments[1].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+                desc.colorAttachments[1].sourceAlphaBlendFactor = MTLBlendFactorOne;
+                desc.colorAttachments[1].destinationAlphaBlendFactor = MTLBlendFactorOne;
+            }
             outBlend = gRuntime->NewRenderPSO(desc, gArchive, &err);
         };
 
-        makeGeomPair(fGeom, geomOpaquePso_, geomBlendPso_);
-        makeGeomPair(fGeomZ, geomOpaqueZBufPso_, geomBlendZBufPso_);
-        if (fGeomZOpq) {
+        auto makeOpaqueOnlyPso = [&](id<MTLFunction> fragFn, bool twoMrt) -> id<MTLRenderPipelineState> {
+            if (!fragFn) return nil;
             MTLRenderPipelineDescriptor* opqDesc = [MTLRenderPipelineDescriptor new];
             opqDesc.vertexFunction = vGeom;
-            opqDesc.fragmentFunction = fGeomZOpq;
+            opqDesc.fragmentFunction = fragFn;
             opqDesc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
-            opqDesc.colorAttachments[1].pixelFormat = MTLPixelFormatRGBA8Unorm;
+            if (twoMrt) {
+                opqDesc.colorAttachments[1].pixelFormat = MTLPixelFormatRGBA8Unorm;
+            }
             opqDesc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
             opqDesc.stencilAttachmentPixelFormat = MTLPixelFormatStencil8;
-            geomOpaqueZBufNoDiscardPso_ = gRuntime->NewRenderPSO(opqDesc, gArchive, &err);
-        }
+            return gRuntime->NewRenderPSO(opqDesc, gArchive, &err);
+        };
 
-        auto makeShadowPso = [&](id<MTLFunction> fragFn) -> id<MTLRenderPipelineState> {
+        auto makeShadowPso = [&](id<MTLFunction> fragFn, bool twoMrt) -> id<MTLRenderPipelineState> {
             if (!fragFn) return nil;
             MTLRenderPipelineDescriptor* shdwDesc = [MTLRenderPipelineDescriptor new];
             shdwDesc.vertexFunction = vGeom;
             shdwDesc.fragmentFunction = fragFn;
             shdwDesc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
             shdwDesc.colorAttachments[0].writeMask = MTLColorWriteMaskNone;
-            shdwDesc.colorAttachments[1].pixelFormat = MTLPixelFormatRGBA8Unorm;
-            shdwDesc.colorAttachments[1].writeMask = MTLColorWriteMaskNone;
+            if (twoMrt) {
+                shdwDesc.colorAttachments[1].pixelFormat = MTLPixelFormatRGBA8Unorm;
+                shdwDesc.colorAttachments[1].writeMask = MTLColorWriteMaskNone;
+            }
             shdwDesc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
             shdwDesc.stencilAttachmentPixelFormat = MTLPixelFormatStencil8;
             return gRuntime->NewRenderPSO(shdwDesc, gArchive, &err);
         };
-        geomShadowStencilPso_ = makeShadowPso(fShdw);
-        geomShadowStencilZBufPso_ = makeShadowPso(fShdwZ);
 
-        MTLRenderPipelineDescriptor* clrDesc = [MTLRenderPipelineDescriptor new];
-        clrDesc.vertexFunction = vFull;
-        clrDesc.fragmentFunction = fClr;
-        clrDesc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
-        clrDesc.colorAttachments[1].pixelFormat = MTLPixelFormatRGBA8Unorm;
-        clrDesc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
-        clrDesc.stencilAttachmentPixelFormat = MTLPixelFormatStencil8;
-        clearImagePso_ = gRuntime->NewRenderPSO(clrDesc, gArchive, &err);
+        auto makeClearPso = [&](id<MTLFunction> fragFn, bool twoMrt) -> id<MTLRenderPipelineState> {
+            if (!fragFn) return nil;
+            MTLRenderPipelineDescriptor* clrDesc = [MTLRenderPipelineDescriptor new];
+            clrDesc.vertexFunction = vFull;
+            clrDesc.fragmentFunction = fragFn;
+            clrDesc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+            if (twoMrt) {
+                clrDesc.colorAttachments[1].pixelFormat = MTLPixelFormatRGBA8Unorm;
+            }
+            clrDesc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+            clrDesc.stencilAttachmentPixelFormat = MTLPixelFormatStencil8;
+            return gRuntime->NewRenderPSO(clrDesc, gArchive, &err);
+        };
+
+        // 2-MRT pipelines (when Edge Marking or Distance Fog needs polyInfoTex_)
+        makeGeomPair(fGeom, true, geomOpaquePso_, geomBlendPso_);
+        makeGeomPair(fGeomZ, true, geomOpaqueZBufPso_, geomBlendZBufPso_);
+        geomOpaqueZBufNoDiscardPso_ = makeOpaqueOnlyPso(fGeomZOpq, true);
+        geomShadowStencilPso_ = makeShadowPso(fShdw, true);
+        geomShadowStencilZBufPso_ = makeShadowPso(fShdwZ, true);
+        clearImagePso_ = makeClearPso(fClr, true);
+
+        // 1-MRT pipelines (when Edge Marking and Fog are inactive: omits color(1) to halve TBDR tile color SRAM)
+        makeGeomPair(fGeom1, false, geomOpaque1MrtPso_, geomBlend1MrtPso_);
+        makeGeomPair(fGeomZ1, false, geomOpaqueZBuf1MrtPso_, geomBlendZBuf1MrtPso_);
+        geomOpaqueZBufNoDiscard1MrtPso_ = makeOpaqueOnlyPso(fGeomZOpq1, false);
+        geomShadowStencil1MrtPso_ = makeShadowPso(fShdw1, false);
+        geomShadowStencilZBuf1MrtPso_ = makeShadowPso(fShdwZ1, false);
+        clearImage1MrtPso_ = makeClearPso(fClr1, false);
 
         postComputePso_ = gRuntime->NewComputePSO(cPost, &err);
         postComputeTexPso_ = cPostTex ? gRuntime->NewComputePSO(cPostTex, &err) : nil;
+        postFogOnlyPso_ = cFogOnly ? gRuntime->NewComputePSO(cFogOnly, &err) : nil;
+        postFogOnlyTexPso_ = cFogOnlyTex ? gRuntime->NewComputePSO(cFogOnlyTex, &err) : nil;
         postCopyFastPso_ = cFast ? gRuntime->NewComputePSO(cFast, &err) : nil;
 
         auto makeDss = [&](MTLCompareFunction depthCmp, bool depthWrite,
@@ -1954,8 +2063,18 @@ private:
     id<MTLRenderPipelineState> geomBlendZBufPso_ = nil;
     id<MTLRenderPipelineState> geomShadowStencilZBufPso_ = nil;
     id<MTLRenderPipelineState> clearImagePso_ = nil;
+    id<MTLRenderPipelineState> geomOpaque1MrtPso_ = nil;
+    id<MTLRenderPipelineState> geomBlend1MrtPso_ = nil;
+    id<MTLRenderPipelineState> geomShadowStencil1MrtPso_ = nil;
+    id<MTLRenderPipelineState> geomOpaqueZBuf1MrtPso_ = nil;
+    id<MTLRenderPipelineState> geomOpaqueZBufNoDiscard1MrtPso_ = nil;
+    id<MTLRenderPipelineState> geomBlendZBuf1MrtPso_ = nil;
+    id<MTLRenderPipelineState> geomShadowStencilZBuf1MrtPso_ = nil;
+    id<MTLRenderPipelineState> clearImage1MrtPso_ = nil;
     id<MTLComputePipelineState> postComputePso_ = nil;
     id<MTLComputePipelineState> postComputeTexPso_ = nil;
+    id<MTLComputePipelineState> postFogOnlyPso_ = nil;
+    id<MTLComputePipelineState> postFogOnlyTexPso_ = nil;
     id<MTLComputePipelineState> postCopyFastPso_ = nil;
     id<MTLDepthStencilState> dssOpaque_[4] = {nil, nil, nil, nil};
     id<MTLDepthStencilState> dssTranslucent_[4] = {nil, nil, nil, nil};
