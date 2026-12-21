@@ -1508,7 +1508,7 @@ index 810a610..871e5b4 100644
  		{
  			m4_count(get_m4_counters().typeless_conversions);
 diff --git a/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp b/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp
-index 5829456..0463991 100644
+index 5829456..b58e583 100644
 --- a/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp
 +++ b/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp
 @@ -19,6 +19,7 @@
@@ -1602,8 +1602,8 @@ index 5829456..0463991 100644
 +		check(cs.queue_after == 0 && cs.intra_after == barrier_blit && cs.intra_before == barrier_dispatch,
 +			"dispatch on scratch still waits for prior blit ops on scratch");
 +		cs = tr.access_compute(scratch, nullptr, tex_c, &box0, barrier_blit);
-+		check(cs.queue_after == 0 && cs.intra_after == (barrier_blit | barrier_dispatch) && cs.intra_before == barrier_blit,
-+			"blit reading scratch and writing C waits for prior dispatch on scratch and blit on C");
++		check(cs.queue_after == 0 && cs.intra_after == barrier_dispatch && cs.intra_before == barrier_blit,
++			"blit reading scratch and writing C waits for prior dispatch on scratch (earlier C blit already synced by blit->blit)");
 +		tr.end_compute(1);
 +
 +		// 9. Pass 4 clears A (in-flight V/F/C history at fence 1) and reads C (written by compute at fence 1):

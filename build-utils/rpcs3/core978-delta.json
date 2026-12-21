@@ -5,7 +5,7 @@
   "upstream_commit": "22f1152783cef1f7e04af7b1c895173e28fd5b03",
   "base_canonical_patch_sha256": "a63b964354acb157f99fa9ba4787e18e19faf2473eb90b5710134bf9a88cdaaf",
   "patch": "build-utils/rpcs3/core978-delta.patch",
-  "patch_sha256": "2f76e03c3a0dcc115fe293b9a0278b566244de887b317b02a6ad76e990119fa3",
+  "patch_sha256": "6c8514a5aab1a6a5e452d00e041c1a94a5f23014f2ba24104333755b9ceaa2be",
   "abi_version": 30,
   "abi_version_changed": false,
   "exports_added": [
@@ -248,7 +248,7 @@
     "rpcs3/Emu/RSX/Metal/MTLVertexBuffers.cpp": "1931dc794d6c6b3fe4f6e15b42e44296935ca6850f116c03aa03aaeecc0f7675",
     "rpcs3/Emu/RSX/Metal/MTLVertexProgram.cpp": "feba57d88247dba4d3ca27f0cd930e872098e3a219666aeb655cf3c9b8d7126a",
     "rpcs3/Emu/RSX/Metal/MTLVertexProgram.h": "974de74f52b0d2691262b452182afd52eb15031ab6283377b81504673879b828",
-    "rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp": "2d997ff79ce67bb9a0e0d2d9b1af8630d09c28c2173b0a843aa139691e2ec07e",
+    "rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp": "e4c091ce8978289cbfc1c4bbf7ada08314eab68d5673113a4855a60756c848da",
     "rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp": "c2e39eb7072d701983e154b0271d3eadc5c05d3bc9b8a8f591a035d4c8339efd",
     "rpcs3/Emu/RSX/Metal/tests/mtl_texture_formats_test.cpp": "f5a462e8cab28723a416f67328ed124af4157cd18728b1960503ffe8c20eebdb",
     "rpcs3/Emu/RSX/NV47/FW/draw_call.cpp": "c663f5c87b83df5dc205d4b0bd79925dad94acca6ba807fdb0db9a158a50b2d5",
@@ -1048,7 +1048,7 @@
   "iphone_validation_run": false,
   "increment_from_core977": {
     "patch": "build-utils/rpcs3/core978-from-977.patch",
-    "patch_sha256": "5fda3f862804319e2fb9127bdf0dcb7c3a9cbe308e2a71cf77f7986d6a18d7ac",
+    "patch_sha256": "82631b908f99810a51e2d26c8c99a2d976b4d2cb445375be0dc7faa9dde72897",
     "review": "Core 978 across 20 already-carried LF Metal files (0 new files, ABI 30/92 and PPU/SPU codegen unchanged): (1) Relaxed+Fast FP for RSX shaders (preserving Safe+Precise internal passes & NaN/Inf sanitization, archive v4); (2) boolean occlusion queries when !precise_zpass_count with non-zero 64->32 guard; (3) per-encoder fence-aware barrier_tracker + compute encoder coalescing + host unit tests; (4) remove global m_memo_context_dirty wipe on fault readbacks; nothing measured on device.",
     "files_modified": [
       "rpcs3/Emu/RSX/Metal/MTLAPIApple.mm",
@@ -1091,7 +1091,7 @@
       "rpcs3/Emu/RSX/Metal/MTLTransferPass.cpp": "cf0f7ef18d56e504fe1ad8833ae5f802fd554987bfe9e72d55f723b634ba707f",
       "rpcs3/Emu/RSX/Metal/MTLTransferPass.h": "beadaa5b77ad87db8b0044157ad9d364b5cd74fbdc6f4092cf7f11b2eccd9795",
       "rpcs3/Emu/RSX/Metal/MTLTypelessCopy.cpp": "a2e8bc2ae6f9e6f3c1b79df9647a24d970496588d26dedf473dae7af985b4a45",
-      "rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp": "2d997ff79ce67bb9a0e0d2d9b1af8630d09c28c2173b0a843aa139691e2ec07e",
+      "rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp": "e4c091ce8978289cbfc1c4bbf7ada08314eab68d5673113a4855a60756c848da",
       "rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp": "c2e39eb7072d701983e154b0271d3eadc5c05d3bc9b8a8f591a035d4c8339efd"
     },
     "new_files": []
