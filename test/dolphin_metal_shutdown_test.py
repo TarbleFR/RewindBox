@@ -487,6 +487,8 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('Config::MAIN_AUDIO_FILL_GAPS', session_inc)
         self.assertIn('Config::GFX_SHADER_COMPILATION_MODE', session_inc)
         self.assertIn('ApplyCorePreferences();', patch_src)
+        self.assertIn('__asm__ volatile("isb" ::: "memory");', patch_src)
+        self.assertIn('bulk contiguous FIFO copy for multi-chunk GX commands in Dual-Core RunGpuLoop', patch_src)
         self.assertIn('@"internal": internal_info,', patch_src)
         self.assertIn('const bool restarted = ((flags & 0x6) == 0x6) && ((flags & 0x9) != 0);', patch_src)
         overlay = (ROOT / 'packages/dolphin_internal_bridge/ios/Classes/DolphinPerformanceOverlay.mm').read_text(
