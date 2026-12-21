@@ -671,6 +671,8 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 - (instancetype)initWithCoreAPI:(const NeoDesmumeMetalAPI*)api renderView:(UIView*)renderView;
 - (void)activateSessionInput;
 - (void)startAchievementsIfConfigured;
+- (void)teardownAchievements;
+- (void)teardownAchievementsIncludingChallengeUI:(BOOL)clearChallengeUI;
 - (void)restoreGameControllersAndCleanup;
 - (void)applyExternalGraphicsConfig:(NeoDesmumeMetalGraphicsConfig)cfg;
 - (void)markClosed;
@@ -731,10 +733,16 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 }
 
 - (void)dealloc {
-    [RBMenuGamepadNavigator detachFromMenuRoot:_menuNav];
-    _menuNav = nil;
+    if (_menuNav) {
+        [RBMenuGamepadNavigator detachFromMenuRoot:_menuNav];
+        _menuNav = nil;
+    }
     _menuVC = nil;
-    [self teardownAchievements];
+    // Never pass `self` into RBAchievementClearChallenges(self) during -dealloc:
+    // that helper dispatches an async block capturing `owner` strongly, which
+    // resurrects a deallocating UIViewController under ARC and triggers a
+    // guaranteed SIGSEGV (EXC_BAD_ACCESS) on the next main runloop turn.
+    [self teardownAchievementsIncludingChallengeUI:NO];
     [self restoreGameControllersAndCleanup];
     if (!_orientationRestored) {
         _orientationRestored = YES;
@@ -811,12 +819,20 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 }
 
 - (void)teardownAchievements {
-    NSDictionary* raConfig = self.achievementConfiguration;
-    self.achievementConfiguration = nil;
+    [self teardownAchievementsIncludingChallengeUI:YES];
+}
+
+- (void)teardownAchievementsIncludingChallengeUI:(BOOL)clearChallengeUI {
+    NSDictionary* raConfig = _achievementConfiguration;
+    _achievementConfiguration = nil;
     if (raConfig) RBRASetStatusPresenter(raConfig, nil);
-    RBAchievementClearChallenges(self);
-    [_achievements shutdown];
-    _achievements = nil;
+    if (clearChallengeUI) {
+        RBAchievementClearChallenges(self);
+    }
+    if (_achievements) {
+        [_achievements shutdown];
+        _achievements = nil;
+    }
     if (raConfig) RBRAEndSession(raConfig);
 }
 
@@ -1123,15 +1139,17 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     _hudTimer = nil;
     [_proMotionLink invalidate];
     _proMotionLink = nil;
-    [NSNotificationCenter.defaultCenter removeObserver:self];
-    _inputActivated = NO;
+    if (_inputActivated) {
+        [NSNotificationCenter.defaultCenter removeObserver:self];
+        _inputActivated = NO;
+    }
     [_translationSession invalidate];
     _translationSession = nil;
     if (_liveTelemetryGen != 0) {
         RBLiveTelemetryEndSession(_liveTelemetryGen);
         _liveTelemetryGen = 0;
     }
-    if (_savedExtendedHandlers) {
+    if (_savedExtendedHandlers && _savedExtendedHandlers.count > 0) {
         for (GCController* ctrl in [_savedExtendedHandlers.keyEnumerator allObjects]) {
             id saved = [_savedExtendedHandlers objectForKey:ctrl];
             if (ctrl.extendedGamepad) {
@@ -1894,7 +1912,11 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 
     NSString* finalReason = reason ?: @"stopped";
     void (^notifyEnded)(void) = ^{
-        if (self.onSessionEnded) self.onSessionEnded(finalReason);
+        void (^ended)(NSString*) = self.onSessionEnded;
+        self.onSessionEnded = nil;
+        self.onPrepareShutdown = nil;
+        self.onSettingsChanged = nil;
+        if (ended) ended(finalReason);
     };
     void (^dismissAndNotify)(void) = ^{
         if (!self->_orientationRestored) {

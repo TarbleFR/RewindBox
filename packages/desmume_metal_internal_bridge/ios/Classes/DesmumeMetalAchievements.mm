@@ -691,22 +691,25 @@ static void DMRATokenLogin(int result, const char* message, rc_client_t* client,
     [_responseLock unlock];
 
     // Drain _queue synchronously so no timer tick can read Main RAM after api->destroy().
+    // Use __unsafe_unretained because this block executes synchronously and shutdown
+    // can be invoked as a fallback from -dealloc, where retaining `self` is illegal under ARC.
+    __unsafe_unretained DesmumeMetalAchievements* rawSelf = self;
     dispatch_block_t teardown = ^{
-        if (self->_tickTimer != nil) {
-            dispatch_source_cancel(self->_tickTimer);
-            self->_tickTimer = nil;
+        if (rawSelf->_tickTimer != nil) {
+            dispatch_source_cancel(rawSelf->_tickTimer);
+            rawSelf->_tickTimer = nil;
         }
         {
-            std::lock_guard<std::mutex> lock(self->_clientMutex);
-            if (self->_client != NULL) {
-                rc_client_destroy(self->_client);
-                self->_client = NULL;
+            std::lock_guard<std::mutex> lock(rawSelf->_clientMutex);
+            if (rawSelf->_client != NULL) {
+                rc_client_destroy(rawSelf->_client);
+                rawSelf->_client = NULL;
             }
         }
-        [self->_responseLock lock];
-        [self->_urlSession invalidateAndCancel];
-        self->_urlSession = nil;
-        [self->_responseLock unlock];
+        [rawSelf->_responseLock lock];
+        [rawSelf->_urlSession invalidateAndCancel];
+        rawSelf->_urlSession = nil;
+        [rawSelf->_responseLock unlock];
     };
 
     if (dispatch_get_specific(kDesmumeMetalRAQueueKey) == kDesmumeMetalRAQueueKey) {
