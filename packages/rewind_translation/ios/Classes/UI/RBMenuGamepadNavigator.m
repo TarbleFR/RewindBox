@@ -745,7 +745,7 @@ static BOOL RBTriggerBarButtonItem(UIBarButtonItem * _Nullable item) {
     ring.layer.borderColor = [accent colorWithAlphaComponent:0.96].CGColor;
     ring.layer.borderWidth = 2.5;
     ring.layer.cornerRadius = 11.0;
-    ring.layer.zPosition = 9999.0;
+    ring.layer.zPosition = 0.0;
     ring.hidden = YES;
     _focusView = ring;
     return self;
@@ -1058,15 +1058,29 @@ static BOOL RBTriggerBarButtonItem(UIBarButtonItem * _Nullable item) {
     }
 
     UITableViewCell *cell = [tableView cellForRowAtIndexPath:focused];
-    CGRect targetFrame = CGRectZero;
-    CGFloat radius = 11.0;
-    if (cell != nil) {
-        targetFrame = CGRectInset(cell.frame, 0.5, 0.5);
-        if (cell.layer.cornerRadius > 0.0) {
-            radius = cell.layer.cornerRadius;
-        }
-    } else {
-        targetFrame = CGRectInset([tableView rectForRowAtIndexPath:focused], 8.0, 1.0);
+    if (cell == nil) {
+        self.focusView.hidden = YES;
+        return;
+    }
+
+    // Convert from the cell's own coordinate space into tableView's coordinate space:
+    // on iOS 18/26 InsetGrouped tables (especially in landscape with Dynamic Island /
+    // safe-area margins), cell.superview is an internal inset wrapper view whose origin.x
+    // is shifted, so raw cell.frame.origin.x reads as 0 instead of the card's real X.
+    CGRect targetFrame = [cell convertRect:cell.bounds toView:tableView];
+    if (cell.backgroundView != nil &&
+        cell.backgroundView.bounds.size.width > 20.0 &&
+        cell.backgroundView.bounds.size.height > 20.0 &&
+        cell.backgroundView.bounds.size.width < cell.bounds.size.width - 2.0) {
+        targetFrame = [cell.backgroundView convertRect:cell.backgroundView.bounds toView:tableView];
+    }
+    targetFrame = CGRectInset(targetFrame, 0.5, 0.5);
+
+    CGFloat radius = 12.0;
+    if (cell.layer.cornerRadius > 0.0) {
+        radius = cell.layer.cornerRadius;
+    } else if (cell.backgroundView != nil && cell.backgroundView.layer.cornerRadius > 0.0) {
+        radius = cell.backgroundView.layer.cornerRadius;
     }
 
     if (CGRectIsEmpty(targetFrame) || targetFrame.size.width < 10.0 || targetFrame.size.height < 10.0) {
@@ -1495,17 +1509,24 @@ static BOOL RBTriggerBarButtonItem(UIBarButtonItem * _Nullable item) {
     [self.tableFocusMap setObject:nextPath forKey:vc];
     self.focusedIndexPath = nextPath;
 
-    // Only scroll when the target row is outside the comfortably visible viewport.
+    // Keep the focused row comfortably inside the safe visible band (below the
+    // floating/translucent navigation bar and above the bottom safe-area edge).
     CGRect rowRect = [tableView rectForRowAtIndexPath:nextPath];
     UIEdgeInsets insets = tableView.adjustedContentInset;
-    CGRect visible = CGRectMake(tableView.contentOffset.x,
-                                tableView.contentOffset.y + insets.top + 8.0,
-                                tableView.bounds.size.width,
-                                MAX(1.0, tableView.bounds.size.height - insets.top - insets.bottom - 16.0));
-    if (!CGRectContainsRect(visible, rowRect)) {
-        [tableView scrollToRowAtIndexPath:nextPath
-                         atScrollPosition:UITableViewScrollPositionNone
-                                 animated:YES];
+    const CGFloat topPadding = 16.0;
+    const CGFloat bottomPadding = 20.0;
+    const CGFloat minOffsetY = -insets.top;
+    const CGFloat maxOffsetY = MAX(minOffsetY,
+                                   tableView.contentSize.height - tableView.bounds.size.height + insets.bottom);
+    const CGFloat visibleTop = tableView.contentOffset.y + insets.top + topPadding;
+    const CGFloat visibleBottom = tableView.contentOffset.y + tableView.bounds.size.height - insets.bottom - bottomPadding;
+
+    if (CGRectGetMinY(rowRect) < visibleTop) {
+        const CGFloat targetY = MIN(maxOffsetY, MAX(minOffsetY, CGRectGetMinY(rowRect) - insets.top - topPadding));
+        [tableView setContentOffset:CGPointMake(tableView.contentOffset.x, targetY) animated:YES];
+    } else if (CGRectGetMaxY(rowRect) > visibleBottom) {
+        const CGFloat targetY = MIN(maxOffsetY, MAX(minOffsetY, CGRectGetMaxY(rowRect) - tableView.bounds.size.height + insets.bottom + bottomPadding));
+        [tableView setContentOffset:CGPointMake(tableView.contentOffset.x, targetY) animated:YES];
     }
 
     [self syncFocusForTableView:tableView inViewController:vc showRing:self.controllerWasConnected];

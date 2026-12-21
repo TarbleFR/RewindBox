@@ -176,6 +176,36 @@
     [navigator detach];
 }
 
+- (void)testFocusRingUsesTableConvertedCoordinatesAndZeroZPosition {
+    RBTestMenuTableController *root = [[RBTestMenuTableController alloc] init];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:root];
+    nav.view.frame = CGRectMake(0, 0, 844, 390);
+    [nav.view layoutIfNeeded];
+    [root.tableView reloadData];
+    [root.tableView layoutIfNeeded];
+
+    RBMenuGamepadNavigator *navigator = [RBMenuGamepadNavigator attachToMenuRoot:nav onRequestClose:nil];
+    XCTAssertTrue([navigator performAction:RBMenuGamepadActionDown]);
+
+    UIView *focusView = nil;
+    for (UIView *sub in root.tableView.subviews) {
+        if ([sub.accessibilityIdentifier isEqualToString:@"rewindbox.menu.gamepad.focus"]) {
+            focusView = sub;
+            break;
+        }
+    }
+    if (focusView != nil) {
+        XCTAssertEqualWithAccuracy(focusView.layer.zPosition, 0.0, 0.001);
+        UITableViewCell *cell = [root.tableView cellForRowAtIndexPath:navigator.focusedIndexPath];
+        if (cell != nil) {
+            CGRect expected = CGRectInset([cell convertRect:cell.bounds toView:root.tableView], 0.5, 0.5);
+            XCTAssertEqualWithAccuracy(focusView.frame.origin.x, expected.origin.x, 1.0);
+            XCTAssertEqualWithAccuracy(focusView.frame.size.width, expected.size.width, 1.0);
+        }
+    }
+    [navigator detach];
+}
+
 - (void)testActionSheetVisualOrderingAndHandlerInvocation {
     [RBMenuGamepadNavigator installAlertActionSupport];
     UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"Menu"
