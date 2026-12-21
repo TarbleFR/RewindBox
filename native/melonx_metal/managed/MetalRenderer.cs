@@ -695,7 +695,7 @@ internal sealed class MetalRenderer : IRenderer
                     if (!string.IsNullOrEmpty(summary))
                     {
                         string skipSummary = _pipeline.FormatDrawSkipSummary();
-                        Logger.Info?.Print(LogClass.Gpu, $"[MetalMemSummary] avail={availPct}% {summary} {skipSummary}");
+                        Logger.Warning?.Print(LogClass.Gpu, $"[MetalMemSummary] avail={availPct}% {summary} {skipSummary}");
                     }
                 }
             }
