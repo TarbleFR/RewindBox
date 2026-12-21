@@ -686,6 +686,19 @@ void PopulateTextureRecordMetaLocked(rbx_metal::TextureRecord &rec) {
     if (rec.texture) {
         rec.textureType = [rec.texture textureType];
         rec.textureUsage = [rec.texture usage];
+        rec.texKey = (__bridge const void *)rec.texture;
+        id<MTLTexture> directParent = [rec.texture parentTexture];
+        rec.parentTexKey = directParent ? (__bridge const void *)directParent : nullptr;
+        id<MTLTexture> root = rec.texture;
+        while (id<MTLTexture> p = [root parentTexture]) {
+            root = p;
+        }
+        id<MTLBuffer> backing = [root buffer];
+        rec.rootKey = backing ? (__bridge const void *)backing : (__bridge const void *)root;
+    } else {
+        rec.texKey = nullptr;
+        rec.parentTexKey = nullptr;
+        rec.rootKey = nullptr;
     }
     id<MTLTexture> st = rec.sampledTexture ? rec.sampledTexture : rec.texture;
     if (st) {
@@ -849,15 +862,26 @@ void ReclaimRetiredEmptyHeapsLocked(DeviceContext *ctx) {
 }
 
 void SyncTextureBufferIfStaleLocked(DeviceContext *ctx, TextureRecord &rec) {
+    auto clearStale = [&]() {
+        if (rec.markedStale != 0u) {
+            rec.markedStale = 0u;
+            if (rec.selfHandle != 0ull && ctx) {
+                ctx->staleSourceBufTextures.erase(rec.selfHandle);
+            }
+        }
+    };
     if (!ctx || rec.sourceBufferHandle == 0u || rec.isAlias != 0u) {
+        clearStale();
         return;
     }
     auto bit = ctx->buffers.find(rec.sourceBufferHandle);
     if (bit == ctx->buffers.end() || !bit->second.buffer) {
         rec.sourceBufferHandle = 0u;
+        clearStale();
         return;
     }
     if (bit->second.writeGeneration == rec.sourceWriteGeneration) {
+        clearStale();
         return;
     }
     uint64_t avail = (bit->second.sizeBytes > rec.sourceBufferOffset)
@@ -866,6 +890,7 @@ void SyncTextureBufferIfStaleLocked(DeviceContext *ctx, TextureRecord &rec) {
     uint64_t span = std::min(rec.sourceBufferSize, avail);
     if (span == 0ull) {
         rec.sourceWriteGeneration = bit->second.writeGeneration;
+        clearStale();
         return;
     }
     bool backgrounded = ctx->asyncState && ctx->asyncState->backgrounded.load(std::memory_order_acquire);
@@ -894,6 +919,7 @@ void SyncTextureBufferIfStaleLocked(DeviceContext *ctx, TextureRecord &rec) {
         if (encoded) {
             uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
             rec.sourceWriteGeneration = bit->second.writeGeneration;
+            clearStale();
             bit->second.lastPreloadTag = ctx->pendingPreloadTag;
             rec.lastPreloadTag = ctx->pendingPreloadTag;
             bit->second.lastUsedCmdSeq = std::max(bit->second.lastUsedCmdSeq, nextSeq);
@@ -936,6 +962,7 @@ void SyncTextureBufferIfStaleLocked(DeviceContext *ctx, TextureRecord &rec) {
         return;
     }
     rec.sourceWriteGeneration = bit->second.writeGeneration;
+    clearStale();
     uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
     TouchBufferInActiveCmdLocked(
         ctx, bit->second, nextSeq, rec.sourceBufferOffset, rec.sourceBufferSize, /*isWrite=*/false);
@@ -985,10 +1012,14 @@ static void FlushSingleFallbackTextureLocked(
             /*dstMayAliasTexture=*/(bit->second.textureAliasCount > 0u))) {
         return;
     }
-    bit->second.writeGeneration++;
+    rbx_metal::BumpBufferWriteGenerationLocked(ctx, bit->second, texHandle);
     TouchBufferInActiveCmdLocked(
         ctx, bit->second, nextSeq, 0ull, 0ull, /*isWrite=*/true, /*forceAllDirty=*/true);
     tit->second.sourceWriteGeneration = bit->second.writeGeneration;
+    if (tit->second.markedStale != 0u) {
+        tit->second.markedStale = 0u;
+        ctx->staleSourceBufTextures.erase(texHandle);
+    }
     tit->second.lastActiveCmdTag = ctx->activeCmdTag;
     tit->second.lastUsedCmdSeq = nextSeq;
 }
@@ -1330,6 +1361,16 @@ void rbx_metal_buffer_destroy(rbx_metal_device_t device, rbx_metal_buffer_t buff
                 }
             }
         }
+        if (!rec.nonAliasSourceBufTexHandles.empty()) {
+            for (uint64_t th : rec.nonAliasSourceBufTexHandles) {
+                ctx->staleSourceBufTextures.erase(th);
+                auto tit = ctx->textures.find(th);
+                if (tit != ctx->textures.end()) {
+                    tit->second.markedStale = 0u;
+                    tit->second.sourceBufferHandle = 0u;
+                }
+            }
+        }
         ctx->buffers.erase(it);
     }
 }
@@ -1366,7 +1407,7 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
             return RBX_METAL_ERR_INVALID_ARG;
         }
         bool hadRenderEnc = rbx_metal::HasActiveRenderEncLocked(ctx);
-        it->second.writeGeneration++;
+        rbx_metal::BumpBufferWriteGenerationLocked(ctx, it->second);
         uint64_t completedSeq = rbx_metal::RefreshCompletedCmdSeqLocked(ctx);
         bool conflictsActiveCmd = rbx_metal::DoesBufferRangeConflictActiveCmdLocked(ctx, it->second, offset, size);
         uint64_t inFlightSeq = rbx_metal::GetBufferInFlightCmdSeqLocked(ctx, it->second);
@@ -1682,7 +1723,7 @@ rbx_metal_status_t rbx_metal_buffer_copy_ex(
                 static_cast<uint8_t *>(dit->second.hostPtr) + dst_offset,
                 static_cast<const uint8_t *>(sit->second.hostPtr) + src_offset,
                 static_cast<size_t>(size));
-            dit->second.writeGeneration++;
+            rbx_metal::BumpBufferWriteGenerationLocked(ctx, dit->second);
             return RBX_METAL_OK;
         }
         @autoreleasepool {
@@ -1705,7 +1746,7 @@ rbx_metal_status_t rbx_metal_buffer_copy_ex(
                     sit->second.lastPreloadTag = ctx->pendingPreloadTag;
                     dit->second.lastUsedCmdSeq = std::max(dit->second.lastUsedCmdSeq, boundSeq);
                     dit->second.lastPreloadTag = ctx->pendingPreloadTag;
-                    dit->second.writeGeneration++;
+                    rbx_metal::BumpBufferWriteGenerationLocked(ctx, dit->second);
                     return RBX_METAL_OK;
                 }
             }
@@ -1749,7 +1790,7 @@ rbx_metal_status_t rbx_metal_buffer_copy_ex(
                 uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
                 rbx_metal::TouchBufferInActiveCmdLocked(ctx, sit->second, nextSeq, src_offset, size, /*isWrite=*/false);
                 rbx_metal::TouchBufferInActiveCmdLocked(ctx, dit->second, nextSeq, dst_offset, size, /*isWrite=*/true);
-                dit->second.writeGeneration++;
+                rbx_metal::BumpBufferWriteGenerationLocked(ctx, dit->second);
                 if (out_ended_render_pass && hadRenderEnc && !rbx_metal::HasActiveRenderEncLocked(ctx)) {
                     *out_ended_render_pass = 1u;
                 }
@@ -1765,7 +1806,7 @@ rbx_metal_status_t rbx_metal_buffer_copy_ex(
             uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
             rbx_metal::TouchBufferInActiveCmdLocked(ctx, sit->second, nextSeq, src_offset, size, /*isWrite=*/false);
             rbx_metal::TouchBufferInActiveCmdLocked(ctx, dit->second, nextSeq, dst_offset, size, /*isWrite=*/true);
-            dit->second.writeGeneration++;
+            rbx_metal::BumpBufferWriteGenerationLocked(ctx, dit->second);
             if (out_ended_render_pass && hadRenderEnc && !rbx_metal::HasActiveRenderEncLocked(ctx)) {
                 *out_ended_render_pass = 1u;
             }
@@ -1809,7 +1850,7 @@ rbx_metal_status_t rbx_metal_buffer_fill(
                                                    /*dstMayAliasTexture=*/(it->second.textureAliasCount > 0u))) {
                 return RBX_METAL_ERR_INTERNAL;
             }
-            it->second.writeGeneration++;
+            rbx_metal::BumpBufferWriteGenerationLocked(ctx, it->second);
             uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
             rbx_metal::TouchBufferInActiveCmdLocked(ctx, it->second, nextSeq, offset, size, /*isWrite=*/true);
             return RBX_METAL_OK;
@@ -1848,7 +1889,7 @@ rbx_metal_status_t rbx_metal_buffer_fill(
                 /*dstMayAliasTexture=*/(it->second.textureAliasCount > 0u))) {
             return RBX_METAL_ERR_INTERNAL;
         }
-        it->second.writeGeneration++;
+        rbx_metal::BumpBufferWriteGenerationLocked(ctx, it->second);
         uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
         rbx_metal::TouchBufferInActiveCmdLocked(ctx, it->second, nextSeq, offset, size, /*isWrite=*/true);
         return RBX_METAL_OK;
@@ -1957,7 +1998,7 @@ rbx_metal_status_t rbx_metal_buffer_convert_indices(
         rbx_metal::TouchBufferInActiveCmdLocked(ctx, sit->second, nextSeq, src_offset, srcSpan, /*isWrite=*/false);
         rbx_metal::TouchBufferInActiveCmdLocked(
             ctx, dit->second, nextSeq, dst_offset, dstSpan, /*isWrite=*/true, /*forceAllDirty=*/true);
-        dit->second.writeGeneration++;
+        rbx_metal::BumpBufferWriteGenerationLocked(ctx, dit->second);
         return RBX_METAL_OK;
     }
 }
@@ -2759,8 +2800,16 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
             }
         }
         uint64_t estBytes = rec.estimatedBytes;
+        bool registerSourceBufDep = (!isAlias && trackedSourceSize > 0ull);
         PopulateTextureRecordMetaLocked(rec);
         uint64_t handle = ctx->textures.insert(std::move(rec));
+        if (registerSourceBufDep) {
+            auto inserted = ctx->textures.find(handle);
+            if (inserted != ctx->textures.end()) {
+                inserted->second.selfHandle = handle;
+            }
+            it->second.nonAliasSourceBufTexHandles.push_back(handle);
+        }
         if (!isAlias) {
             ctx->texturesPrivateBytes += estBytes;
             ctx->texturesPrivateCount++;
@@ -2891,8 +2940,26 @@ void rbx_metal_texture_destroy(rbx_metal_device_t device, rbx_metal_texture_t te
             ctx->texturesPrivateBytes -= std::min(ctx->texturesPrivateBytes, rec.estimatedBytes);
             if (ctx->texturesPrivateCount > 0) ctx->texturesPrivateCount--;
         }
-        if (rec.countedAsSourceBufTexture != 0u && ctx->liveNonAliasSourceBufTextures > 0u) {
-            ctx->liveNonAliasSourceBufTextures--;
+        if (rec.countedAsSourceBufTexture != 0u) {
+            if (ctx->liveNonAliasSourceBufTextures > 0u) {
+                ctx->liveNonAliasSourceBufTextures--;
+            }
+            if (rec.markedStale != 0u) {
+                ctx->staleSourceBufTextures.erase(texture);
+            }
+            if (rec.sourceBufferHandle != 0u) {
+                auto sbit = ctx->buffers.find(rec.sourceBufferHandle);
+                if (sbit != ctx->buffers.end()) {
+                    auto &deps = sbit->second.nonAliasSourceBufTexHandles;
+                    for (size_t di = 0u; di < deps.size(); ++di) {
+                        if (deps[di] == texture) {
+                            deps[di] = deps.back();
+                            deps.pop_back();
+                            break;
+                        }
+                    }
+                }
+            }
         }
         if (rec.heapId != 0) {
             auto hit = ctx->heaps.find(rec.heapId);
@@ -2981,7 +3048,7 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
                 if (it->second.isAlias != 0u) {
                     auto bit = ctx->buffers.find(it->second.sourceBufferHandle);
                     if (bit != ctx->buffers.end()) {
-                        bit->second.writeGeneration++;
+                        rbx_metal::BumpBufferWriteGenerationLocked(ctx, bit->second);
                     }
                 } else if (it->second.isTextureBufferFallback != 0u && it->second.fallbackDirtyWrite == 0u) {
                     it->second.fallbackDirtyWrite = 1u;
@@ -4105,7 +4172,7 @@ rbx_metal_status_t rbx_metal_texture_copy_to_buffer(
                     rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, sTex);
                     rbx_metal::TouchBufferInActiveCmdLocked(
                         ctx, dit->second, nextSeq, 0ull, 0ull, /*isWrite=*/true, /*forceAllDirty=*/true);
-                    dit->second.writeGeneration++;
+                    rbx_metal::BumpBufferWriteGenerationLocked(ctx, dit->second);
                     return RBX_METAL_OK;
                 }
             }
@@ -4154,7 +4221,7 @@ rbx_metal_status_t rbx_metal_texture_copy_to_buffer(
             rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, sTex);
             rbx_metal::TouchBufferInActiveCmdLocked(
                 ctx, dit->second, nextSeq, 0ull, 0ull, /*isWrite=*/true, /*forceAllDirty=*/true);
-            dit->second.writeGeneration++;
+            rbx_metal::BumpBufferWriteGenerationLocked(ctx, dit->second);
             return RBX_METAL_OK;
         }
 
@@ -4199,7 +4266,7 @@ rbx_metal_status_t rbx_metal_texture_copy_to_buffer(
         rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, sTex);
         rbx_metal::TouchBufferInActiveCmdLocked(
             ctx, dit->second, nextSeq, 0ull, 0ull, /*isWrite=*/true, /*forceAllDirty=*/true);
-        dit->second.writeGeneration++;
+        rbx_metal::BumpBufferWriteGenerationLocked(ctx, dit->second);
         return RBX_METAL_OK;
     }
 }

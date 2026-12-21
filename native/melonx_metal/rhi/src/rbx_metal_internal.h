@@ -339,6 +339,7 @@ struct BufferRecord {
     uint8_t activeCmdAllDirty = 0u;
     uint8_t activeCmdHasWrite = 0u;
     std::vector<BufferActiveRange> activeCmdRanges;
+    std::vector<uint64_t> nonAliasSourceBufTexHandles;
 };
 
 struct TextureRecord {
@@ -346,6 +347,10 @@ struct TextureRecord {
     id<MTLTexture> sampledTexture = nil;
     id<MTLTexture> storageWriteTexture = nil; // Pre-resolved linear parent for sRGB storage writes, else texture
     id<MTLBuffer> backingBuffer = nil; // Owned fallback buffer for TextureBuffer alignment
+    const void *texKey = nullptr;
+    const void *parentTexKey = nullptr;
+    const void *rootKey = nullptr;
+    uint64_t selfHandle = 0ull;
     uint64_t fallbackBackingSize = 0u;
     uint64_t estimatedBytes = 0;
     uint64_t gpuResourceId = 0;
@@ -375,6 +380,7 @@ struct TextureRecord {
     uint8_t isTextureBufferFallback = 0;
     uint8_t fallbackDirtyWrite = 0;
     uint8_t countedAsSourceBufTexture = 0;
+    uint8_t markedStale = 0;
     uint8_t inBindlessArray = 0;
     uint32_t encUseEpoch = 0u;
     uint8_t encUseMask = 0u;
@@ -528,12 +534,16 @@ struct StridedCombinedBuffer {
     uint32_t stride = 0u;
     uint64_t version = 0u;
     id<MTLBuffer> buffer = nil;
+    uint64_t gpuAddr = 0ull;
 };
 
 struct ResourceArrayRecord {
     id<MTLBuffer> texArgBuffer = nil;
+    uint64_t texArgBufferGpuAddr = 0ull;
     id<MTLBuffer> sampArgBuffer = nil;
+    uint64_t sampArgBufferGpuAddr = 0ull;
     id<MTLBuffer> combinedArgBuffer = nil;
+    uint64_t combinedArgBufferGpuAddr = 0ull;
     std::vector<StridedCombinedBuffer> combinedStridedBuffers;
     uint32_t count = 0;
     uint32_t maxPopulatedSlotEnd = 0;
@@ -931,6 +941,7 @@ struct DeviceContext {
     std::deque<RingRetiredChunk> argRingRetired;
     std::vector<id<MTLBuffer>> argRingFree;
     uint32_t liveNonAliasSourceBufTextures = 0u;
+    std::unordered_set<uint64_t> staleSourceBufTextures;
     id<MTLBuffer> uploadRingActive = nil;
     uint64_t uploadRingActiveLen = 0;
     uint8_t *uploadRingActivePtr = nullptr;
@@ -1028,6 +1039,39 @@ inline void ClearActiveCmdTexturesLocked(DeviceContext *ctx) {
     if (!ctx) return;
     ctx->activeCmdTextures.clear();
     ctx->activeCmdHasBindlessTextures = false;
+}
+
+inline void MarkTextureRecordUsedInActiveCmdLocked(
+    DeviceContext *ctx,
+    const TextureRecord &rec,
+    id<MTLTexture> boundTex) {
+    if (!ctx) return;
+    const void *bk = (__bridge const void *)boundTex;
+    if (bk) {
+        ctx->activeCmdTextures.insert(bk);
+    }
+    if (rec.texKey && rec.texKey != bk) {
+        ctx->activeCmdTextures.insert(rec.texKey);
+    }
+    if (rec.parentTexKey) {
+        ctx->activeCmdTextures.insert(rec.parentTexKey);
+    }
+}
+
+inline void BumpBufferWriteGenerationLocked(
+    DeviceContext *ctx,
+    BufferRecord &bufRec,
+    uint64_t skipTexHandle = 0ull) {
+    bufRec.writeGeneration++;
+    if (!ctx || bufRec.nonAliasSourceBufTexHandles.empty()) return;
+    for (uint64_t th : bufRec.nonAliasSourceBufTexHandles) {
+        if (th == skipTexHandle) continue;
+        auto tit = ctx->textures.find(th);
+        if (tit != ctx->textures.end() && tit->second.markedStale == 0u) {
+            tit->second.markedStale = 1u;
+            ctx->staleSourceBufTextures.insert(th);
+        }
+    }
 }
 
 inline void TouchBufferInActiveCmdLocked(

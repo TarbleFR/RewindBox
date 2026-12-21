@@ -3510,13 +3510,20 @@ uint64_t HashDepthStencil(const rbx_metal_depth_stencil_desc_t &d) {
     return h;
 }
 
-id<MTLBuffer> EnsureSampArgBufferLocked(rbx_metal::DeviceContext *ctx, rbx_metal::ResourceArrayRecord &rec) {
-    if (rec.sampArgBuffer) return rec.sampArgBuffer;
+id<MTLBuffer> EnsureSampArgBufferLocked(
+    rbx_metal::DeviceContext *ctx,
+    rbx_metal::ResourceArrayRecord &rec,
+    uint64_t *outGpuAddr = nullptr) {
+    if (rec.sampArgBuffer) {
+        if (outGpuAddr) *outGpuAddr = rec.sampArgBufferGpuAddr;
+        return rec.sampArgBuffer;
+    }
     uint64_t sBytes = static_cast<uint64_t>(rec.count) * sizeof(uint64_t);
     if (sBytes == 0ull || sBytes > static_cast<uint64_t>([ctx->device maxBufferLength])) return nil;
     rec.sampArgBuffer = [ctx->device newBufferWithLength:static_cast<NSUInteger>(sBytes)
                                                 options:MTLResourceStorageModeShared];
     if (!rec.sampArgBuffer) return nil;
+    rec.sampArgBufferGpuAddr = static_cast<uint64_t>([rec.sampArgBuffer gpuAddress]);
     uint64_t dummyId = 0ull;
     if (ctx->dummySampler) {
         MTLResourceID rid = [ctx->dummySampler gpuResourceID];
@@ -3530,16 +3537,21 @@ id<MTLBuffer> EnsureSampArgBufferLocked(rbx_metal::DeviceContext *ctx, rbx_metal
     rec.bufferBytes += sBytes;
     ctx->argumentBuffersBytes += sBytes;
     rbx_metal::UpdatePeakAllocated(ctx);
+    if (outGpuAddr) *outGpuAddr = rec.sampArgBufferGpuAddr;
     return rec.sampArgBuffer;
 }
 
-id<MTLBuffer> EnsureCombinedArgBufferLocked(rbx_metal::DeviceContext *ctx, rbx_metal::ResourceArrayRecord &rec) {
+id<MTLBuffer> EnsureCombinedArgBufferLocked(
+    rbx_metal::DeviceContext *ctx,
+    rbx_metal::ResourceArrayRecord &rec,
+    uint64_t *outGpuAddr = nullptr) {
     uint64_t cBytes = static_cast<uint64_t>(rec.count) * 2ull * sizeof(uint64_t);
     if (cBytes == 0ull || cBytes > static_cast<uint64_t>([ctx->device maxBufferLength])) return nil;
     if (!rec.combinedArgBuffer) {
         rec.combinedArgBuffer = [ctx->device newBufferWithLength:static_cast<NSUInteger>(cBytes)
                                                         options:MTLResourceStorageModeShared];
         if (!rec.combinedArgBuffer) return nil;
+        rec.combinedArgBufferGpuAddr = static_cast<uint64_t>([rec.combinedArgBuffer gpuAddress]);
         rbx_metal::TrackResidencyResourceLocked(ctx, rec.combinedArgBuffer);
         rec.bufferBytes += cBytes;
         ctx->argumentBuffersBytes += cBytes;
@@ -3567,12 +3579,17 @@ id<MTLBuffer> EnsureCombinedArgBufferLocked(rbx_metal::DeviceContext *ctx, rbx_m
         }
         rec.combinedVersion = rec.dataVersion;
     }
+    if (outGpuAddr) *outGpuAddr = rec.combinedArgBufferGpuAddr;
     return rec.combinedArgBuffer;
 }
 
-id<MTLBuffer> EnsureStridedCombinedBufferLocked(rbx_metal::DeviceContext *ctx, rbx_metal::ResourceArrayRecord &rec, uint32_t stride) {
+id<MTLBuffer> EnsureStridedCombinedBufferLocked(
+    rbx_metal::DeviceContext *ctx,
+    rbx_metal::ResourceArrayRecord &rec,
+    uint32_t stride,
+    uint64_t *outGpuAddr = nullptr) {
     if (stride == 0u || stride == rec.count) {
-        return EnsureCombinedArgBufferLocked(ctx, rec);
+        return EnsureCombinedArgBufferLocked(ctx, rec, outGpuAddr);
     }
     uint64_t sBytes = static_cast<uint64_t>(stride) * 2ull * sizeof(uint64_t);
     if (sBytes == 0ull || sBytes > static_cast<uint64_t>([ctx->device maxBufferLength])) return nil;
@@ -3599,11 +3616,12 @@ id<MTLBuffer> EnsureStridedCombinedBufferLocked(rbx_metal::DeviceContext *ctx, r
         id<MTLBuffer> buf = [ctx->device newBufferWithLength:static_cast<NSUInteger>(sBytes)
                                                     options:MTLResourceStorageModeShared];
         if (!buf) return nil;
+        uint64_t bufGpuAddr = static_cast<uint64_t>([buf gpuAddress]);
         rbx_metal::TrackResidencyResourceLocked(ctx, buf);
         rec.bufferBytes += sBytes;
         ctx->argumentBuffersBytes += sBytes;
         rbx_metal::UpdatePeakAllocated(ctx);
-        rec.combinedStridedBuffers.push_back({stride, 0u, buf});
+        rec.combinedStridedBuffers.push_back({stride, 0u, buf, bufGpuAddr});
         entry = &rec.combinedStridedBuffers.back();
     }
     if (entry->version != rec.dataVersion) {
@@ -3628,6 +3646,7 @@ id<MTLBuffer> EnsureStridedCombinedBufferLocked(rbx_metal::DeviceContext *ctx, r
         }
         entry->version = rec.dataVersion;
     }
+    if (outGpuAddr) *outGpuAddr = entry->gpuAddr;
     return entry->buffer;
 }
 
@@ -5816,7 +5835,7 @@ static void CommitActiveRenderWritesLocked(rbx_metal::DeviceContext *ctx) {
         for (uint64_t bufHandle : ctx->activeRenderWriteBuffers[st]) {
             auto bit = ctx->buffers.find(bufHandle);
             if (bit != ctx->buffers.end()) {
-                bit->second.writeGeneration++;
+                rbx_metal::BumpBufferWriteGenerationLocked(ctx, bit->second);
             }
         }
         for (uint64_t texHandle : ctx->activeRenderDirtyFallbacks[st]) {
@@ -5833,7 +5852,7 @@ static void CommitActiveComputeWritesLocked(rbx_metal::DeviceContext *ctx) {
     for (uint64_t bufHandle : ctx->activeComputeWriteBuffers) {
         auto bit = ctx->buffers.find(bufHandle);
         if (bit != ctx->buffers.end()) {
-            bit->second.writeGeneration++;
+            rbx_metal::BumpBufferWriteGenerationLocked(ctx, bit->second);
         }
     }
     for (uint64_t texHandle : ctx->activeComputeDirtyFallbacks) {
@@ -5889,25 +5908,28 @@ static rbx_metal_status_t BindResourceArrayBatchLocked(
     }
 
     id<MTLBuffer> chosenBuf = nil;
+    uint64_t chosenGpuAddr = 0ull;
     bool isSamplerOnlyBind = false;
     if (wantKind == 2u) {
-        chosenBuf = EnsureSampArgBufferLocked(ctx, rec);
+        chosenBuf = EnsureSampArgBufferLocked(ctx, rec, &chosenGpuAddr);
         isSamplerOnlyBind = true;
     } else if (wantKind == 1u || wantKind == 4u) {
         chosenBuf = rec.texArgBuffer;
+        chosenGpuAddr = rec.texArgBufferGpuAddr;
     } else if (wantKind == 3u) {
         uint32_t stride = (wantSampOff > 0u) ? wantSampOff : rec.count;
         chosenBuf = (stride == rec.count)
-            ? EnsureCombinedArgBufferLocked(ctx, rec)
-            : EnsureStridedCombinedBufferLocked(ctx, rec, stride);
+            ? EnsureCombinedArgBufferLocked(ctx, rec, &chosenGpuAddr)
+            : EnsureStridedCombinedBufferLocked(ctx, rec, stride, &chosenGpuAddr);
     } else {
         if (rec.hasSamplers && !rec.hasTextures) {
-            chosenBuf = EnsureSampArgBufferLocked(ctx, rec);
+            chosenBuf = EnsureSampArgBufferLocked(ctx, rec, &chosenGpuAddr);
             isSamplerOnlyBind = true;
         } else if (rec.hasTextures && rec.hasSamplers) {
-            chosenBuf = EnsureCombinedArgBufferLocked(ctx, rec);
+            chosenBuf = EnsureCombinedArgBufferLocked(ctx, rec, &chosenGpuAddr);
         } else {
             chosenBuf = rec.texArgBuffer;
+            chosenGpuAddr = rec.texArgBufferGpuAddr;
         }
     }
     if (!chosenBuf) {
@@ -6084,10 +6106,10 @@ static rbx_metal_status_t BindResourceArrayBatchLocked(
                 ctx->m4ComputeBoundSetReadTexOpaque[boundSet] = true;
             }
         }
-        BindStageBufferActiveLocked(ctx, stage, chosenBuf, 0ull, 0ull, buffer_slot);
+        BindStageBufferActiveLocked(ctx, stage, chosenBuf, chosenGpuAddr, 0ull, buffer_slot);
         flushBindlessUse(true, 0);
     } else if (rbx_metal::HasActiveRenderEncLocked(ctx)) {
-        BindStageBufferActiveLocked(ctx, stage, chosenBuf, 0ull, 0ull, buffer_slot);
+        BindStageBufferActiveLocked(ctx, stage, chosenBuf, chosenGpuAddr, 0ull, buffer_slot);
         MTLRenderStages stages = (stage == RBX_METAL_STAGE_VERTEX) ? MTLRenderStageVertex : MTLRenderStageFragment;
         flushBindlessUse(false, stages);
     }
@@ -6710,14 +6732,15 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                     }
                 }
             }
-            if (ctx->liveNonAliasSourceBufTextures > 0u) {
-                for (uint32_t i = 0u; i < item_count; ++i) {
+            if (!ctx->staleSourceBufTextures.empty()) {
+                for (uint32_t i = 0u; i < item_count && !ctx->staleSourceBufTextures.empty(); ++i) {
                     if (items[i].handle == 0u || items[i].set >= 12u || (dirty_set_mask & (1u << items[i].set)) == 0u) {
                         continue;
                     }
                     if (items[i].kind == 1u) {
                         auto tit = ctx->textures.find(items[i].handle);
                         if (tit != ctx->textures.end() &&
+                            tit->second.markedStale != 0u &&
                             tit->second.countedAsSourceBufTexture != 0u &&
                             tit->second.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS) {
                             @autoreleasepool {
@@ -6733,9 +6756,11 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                                     if (fbHandle == 0u || fkv.second == 0u) continue;
                                     auto ft = ctx->textures.find(fbHandle);
                                     if (ft != ctx->textures.end() &&
+                                        ft->second.markedStale != 0u &&
                                         ft->second.countedAsSourceBufTexture != 0u &&
                                         ft->second.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS) {
                                         rbx_metal::SyncTextureBufferIfStaleLocked(ctx, ft->second);
+                                        if (ctx->staleSourceBufTextures.empty()) break;
                                     }
                                 }
                             }
@@ -7031,8 +7056,11 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                             }
                         }
                         if (isCompute) {
+                            const void *rKey = tit->second.rootKey
+                                ? tit->second.rootKey
+                                : rbx_metal::TextureRootKeyLocked(mtlTex);
                             rbx_metal::TrackM4ComputeSetResLocked(
-                                ctx, it.set, rbx_metal::TextureRootKeyLocked(mtlTex), canWrite, /*isTexture=*/true);
+                                ctx, it.set, rKey, canWrite, /*isTexture=*/true);
                         }
                         if (trackM3UseRes) {
                             MarkEpochResUsed(
@@ -7049,7 +7077,7 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                         if (tit->second.lastActiveCmdTag != ctx->activeCmdTag) {
                             tit->second.lastActiveCmdTag = ctx->activeCmdTag;
                             tit->second.lastUsedCmdSeq = nextSeq;
-                            rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, mtlTex);
+                            rbx_metal::MarkTextureRecordUsedInActiveCmdLocked(ctx, tit->second, mtlTex);
                         }
                         if (tit->second.sourceBufferHandle != 0u) {
                             auto sbt = ctx->buffers.find(tit->second.sourceBufferHandle);

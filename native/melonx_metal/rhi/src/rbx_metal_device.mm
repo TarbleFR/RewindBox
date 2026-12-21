@@ -1178,6 +1178,7 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         }
         rbx_metal::ReleaseRingPoolsLocked(ctx, 0u, /*includeActive=*/true, /*markRemainingVolatile=*/false);
         ctx->liveNonAliasSourceBufTextures = 0u;
+        ctx->staleSourceBufTextures.clear();
 
         ctx->queries.clear();
         ctx->resourceArrays.clear();

@@ -282,6 +282,7 @@ rbx_metal_status_t rbx_metal_resource_array_create(
 
         rbx_metal::ResourceArrayRecord rec;
         rec.texArgBuffer = texArgBuf;
+        rec.texArgBufferGpuAddr = static_cast<uint64_t>([texArgBuf gpuAddress]);
         rec.count = count;
         rec.isImage = is_image;
         rec.isBuffer = is_buffer;
@@ -481,6 +482,7 @@ rbx_metal_status_t rbx_metal_resource_array_set_samplers(
             rec.sampArgBuffer = [ctx->device newBufferWithLength:static_cast<NSUInteger>(sBytes)
                                                         options:MTLResourceStorageModeShared];
             if (!rec.sampArgBuffer) return RBX_METAL_ERR_OOM;
+            rec.sampArgBufferGpuAddr = static_cast<uint64_t>([rec.sampArgBuffer gpuAddress]);
             uint64_t *sw = static_cast<uint64_t *>([rec.sampArgBuffer contents]);
             for (uint32_t k = 0; k < rec.count; ++k) sw[k] = rec.samplerResourceIds[k];
             rbx_metal::TrackResidencyResourceLocked(ctx, rec.sampArgBuffer);

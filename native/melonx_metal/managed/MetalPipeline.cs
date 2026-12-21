@@ -90,6 +90,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     private bool _stateDirty = true;
     private bool _vertexBuffersDirty = true;
+    private uint _boundVbFirstSlot = uint.MaxValue;
     private bool _depthStencilDirty = true;
     private bool _rasterizerDirty = true;
     private bool _viewportsDirty = true;
@@ -125,7 +126,9 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private readonly HashSet<ulong> _rtActiveBuffers = new();
     private readonly HashSet<ulong> _rtActiveTextures = new();
     private ulong _lastTrackedBufHandle;
+    private ulong _lastTrackedBufHandle2;
     private ulong _lastTrackedTexHandle;
+    private ulong _lastTrackedTexHandle2;
     private bool _rtActiveBindless;
     private bool _rtFmtKeyDirty = true;
     private long _rtFmtCheckedTexEpoch = -1;
@@ -139,6 +142,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private bool _vtxKeyDirty = true;
     private uint _cachedFirstVbSlot = uint.MaxValue;
     private bool _cachedUsesZeroSlot;
+    private int _cachedMaxVbSlot = -1;
     private ulong _cachedVtxHash;
     private readonly int[] _cachedSlotMap = new int[32];
     private readonly uint[] _cachedAttribSlots = new uint[32];
@@ -164,6 +168,9 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private RbxMetalStageArgItem[] _stageBatchItems = new RbxMetalStageArgItem[256];
     private RbxMetalStageArgItem[] _vsStageBatchItems = new RbxMetalStageArgItem[256];
     private RbxMetalStageArgItem[] _fsStageBatchItems = new RbxMetalStageArgItem[256];
+    private readonly uint[] _vsSsboSizesScratch = new uint[128];
+    private readonly uint[] _fsSsboSizesScratch = new uint[128];
+    private readonly uint[] _csSsboSizesScratch = new uint[128];
     private RbxMetalVbBind[] _vbBatchScratch = new RbxMetalVbBind[32];
     private long _renderPassEpoch = 1;
     private long _computePassEpoch = 1;
@@ -189,36 +196,6 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private long _skipDrawSetPso;
     private long _skipDrawRpRetry;
     private long _asyncHeldDraws;
-    private long _profDrawWaitTicks;
-    private long _profDrawStateTicks;
-    private long _profDrawBindTicks;
-    private long _profDrawBatchTicks;
-    private long _profDrawCallTicks;
-    private long _profGfxBindHits;
-    private long _profGfxBindMisses;
-    private long _profCompWaitTicks;
-    private long _profCompCompileCount;
-    private long _profCompEndRpTicks;
-    private long _profCompBindTicks;
-    private long _profCompBatchTicks;
-    private long _profCompCallTicks;
-    private long _profCompBindHits;
-    private long _profCompBindMisses;
-    private long _prevProfDrawWaitTicks;
-    private long _prevProfDrawStateTicks;
-    private long _prevProfDrawBindTicks;
-    private long _prevProfDrawBatchTicks;
-    private long _prevProfDrawCallTicks;
-    private long _prevProfGfxBindHits;
-    private long _prevProfGfxBindMisses;
-    private long _prevProfCompWaitTicks;
-    private long _prevProfCompCompileCount;
-    private long _prevProfCompEndRpTicks;
-    private long _prevProfCompBindTicks;
-    private long _prevProfCompBatchTicks;
-    private long _prevProfCompCallTicks;
-    private long _prevProfCompBindHits;
-    private long _prevProfCompBindMisses;
     private bool _currentPassHadDraw;
     private bool _currentPassHadSkippedDraw;
 
@@ -233,58 +210,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         long s = Volatile.Read(ref _skipDrawSetPso);
         long b = Volatile.Read(ref _skipDrawRpRetry);
         long h = Volatile.Read(ref _asyncHeldDraws);
-
-        double toMs = 1000.0 / Stopwatch.Frequency;
-        long dWait = Volatile.Read(ref _profDrawWaitTicks);
-        long dState = Volatile.Read(ref _profDrawStateTicks);
-        long dBind = Volatile.Read(ref _profDrawBindTicks);
-        long dBatch = Volatile.Read(ref _profDrawBatchTicks);
-        long dCall = Volatile.Read(ref _profDrawCallTicks);
-        long gHit = Volatile.Read(ref _profGfxBindHits);
-        long gMiss = Volatile.Read(ref _profGfxBindMisses);
-        long cWait = Volatile.Read(ref _profCompWaitTicks);
-        long cComp = Volatile.Read(ref _profCompCompileCount);
-        long cEndRp = Volatile.Read(ref _profCompEndRpTicks);
-        long cBind = Volatile.Read(ref _profCompBindTicks);
-        long cBatch = Volatile.Read(ref _profCompBatchTicks);
-        long cCall = Volatile.Read(ref _profCompCallTicks);
-        long cHit = Volatile.Read(ref _profCompBindHits);
-        long cMiss = Volatile.Read(ref _profCompBindMisses);
-
-        double dwMs = Math.Max(0L, dWait - _prevProfDrawWaitTicks) * toMs;
-        double dsMs = Math.Max(0L, dState - _prevProfDrawStateTicks) * toMs;
-        double dbMs = Math.Max(0L, dBind - _prevProfDrawBindTicks) * toMs;
-        double dnMs = Math.Max(0L, dBatch - _prevProfDrawBatchTicks) * toMs;
-        double dcMs = Math.Max(0L, dCall - _prevProfDrawCallTicks) * toMs;
-        long dgHit = Math.Max(0L, gHit - _prevProfGfxBindHits);
-        long dgMiss = Math.Max(0L, gMiss - _prevProfGfxBindMisses);
-        double cwMs = Math.Max(0L, cWait - _prevProfCompWaitTicks) * toMs;
-        long dcComp = Math.Max(0L, cComp - _prevProfCompCompileCount);
-        double ceMs = Math.Max(0L, cEndRp - _prevProfCompEndRpTicks) * toMs;
-        double cbMs = Math.Max(0L, cBind - _prevProfCompBindTicks) * toMs;
-        double cnMs = Math.Max(0L, cBatch - _prevProfCompBatchTicks) * toMs;
-        double ccMs = Math.Max(0L, cCall - _prevProfCompCallTicks) * toMs;
-        long dcHit = Math.Max(0L, cHit - _prevProfCompBindHits);
-        long dcMiss = Math.Max(0L, cMiss - _prevProfCompBindMisses);
-
-        _prevProfDrawWaitTicks = dWait;
-        _prevProfDrawStateTicks = dState;
-        _prevProfDrawBindTicks = dBind;
-        _prevProfDrawBatchTicks = dBatch;
-        _prevProfDrawCallTicks = dCall;
-        _prevProfGfxBindHits = gHit;
-        _prevProfGfxBindMisses = gMiss;
-        _prevProfCompWaitTicks = cWait;
-        _prevProfCompCompileCount = cComp;
-        _prevProfCompEndRpTicks = cEndRp;
-        _prevProfCompBindTicks = cBind;
-        _prevProfCompBatchTicks = cBatch;
-        _prevProfCompCallTicks = cCall;
-        _prevProfCompBindHits = cHit;
-        _prevProfCompBindMisses = cMiss;
-
-        return FormattableString.Invariant(
-            $"skip={c}/{p}/{w}/{v}/{r}/{o}/{s}/{b} held={h} dMs={dwMs:F1}/{dsMs:F1}/{dbMs:F1}({dnMs:F1})/{dcMs:F1} gB={dgHit}/{dgMiss} cMs={cwMs:F1}({dcComp})/{ceMs:F1}/{cbMs:F1}({cnMs:F1})/{ccMs:F1} cB={dcHit}/{dcMiss}");
+        return FormattableString.Invariant($"skip={c}/{p}/{w}/{v}/{r}/{o}/{s}/{b} held={h}");
     }
 
     private void CompleteCurrentPassAsyncState()
@@ -446,7 +372,9 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             _rtActiveBuffers.Clear();
             _rtActiveTextures.Clear();
             _lastTrackedBufHandle = 0;
+            _lastTrackedBufHandle2 = 0;
             _lastTrackedTexHandle = 0;
+            _lastTrackedTexHandle2 = 0;
             _rtActiveBindless = false;
             _rtActiveEpoch = epoch;
         }
@@ -454,7 +382,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     private void TrackActiveBufferOnRt(ulong handle)
     {
-        if (handle == 0 || handle == _lastTrackedBufHandle) return;
+        if (handle == 0 || handle == _lastTrackedBufHandle || handle == _lastTrackedBufHandle2) return;
+        _lastTrackedBufHandle2 = _lastTrackedBufHandle;
         _lastTrackedBufHandle = handle;
         if (!_rtActiveBuffers.Add(handle)) return;
         lock (_activeCmdLock)
@@ -466,7 +395,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     private void TrackActiveTextureOnRt(ulong handle)
     {
-        if (handle == 0 || handle == _lastTrackedTexHandle) return;
+        if (handle == 0 || handle == _lastTrackedTexHandle || handle == _lastTrackedTexHandle2) return;
+        _lastTrackedTexHandle2 = _lastTrackedTexHandle;
         _lastTrackedTexHandle = handle;
         if (!_rtActiveTextures.Add(handle)) return;
         lock (_activeCmdLock)
@@ -630,6 +560,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             CompleteCurrentPassAsyncState();
             MetalRhiNative.CmdEndRenderPass(_device);
             _renderPassActive = false;
+            _boundVbFirstSlot = uint.MaxValue;
             InvalidateComputeStageCache();
             return;
         }
@@ -659,6 +590,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         }
         MetalRhiNative.CmdMemoryBarrier(_device, 3u);
         _renderPassActive = false;
+        _boundVbFirstSlot = uint.MaxValue;
     }
 
     public void CommandBufferBarrier()
@@ -779,14 +711,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             }
             if (keepPassOpen && MetalRhiNative.CmdIsRenderPassActive(_device) == 0u)
             {
-                _renderPassActive = false;
-                _stateDirty = true;
-                _vertexBuffersDirty = true;
-                _depthStencilDirty = true;
-                _rasterizerDirty = true;
-                _viewportsDirty = true;
-                _scissorsDirty = true;
-                _blendColorDirty = true;
+                MarkRenderPassClosedForRecovery();
             }
             // UE4 Dynamic Resolution Scaling (DRS) clears large 2D scene/GBuffer RTs at origin (0,0)
             // over the active DRS viewport (>=50% on widescreen or >50% on square targets), leaving
@@ -893,14 +818,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             }
             if (keepPassOpen && MetalRhiNative.CmdIsRenderPassActive(_device) == 0u)
             {
-                _renderPassActive = false;
-                _stateDirty = true;
-                _vertexBuffersDirty = true;
-                _depthStencilDirty = true;
-                _rasterizerDirty = true;
-                _viewportsDirty = true;
-                _scissorsDirty = true;
-                _blendColorDirty = true;
+                MarkRenderPassClosedForRecovery();
             }
             bool drsDepthClear = depthMask &&
                                  !partialStencilMask &&
@@ -1078,6 +996,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             InvalidateComputeStageCache();
             _stateDirty = true;
             _vertexBuffersDirty = true;
+            _boundVbFirstSlot = uint.MaxValue;
             _depthStencilDirty = true;
             _rasterizerDirty = true;
             _viewportsDirty = true;
@@ -1105,48 +1024,25 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     {
         if (groupsX <= 0 || groupsY <= 0 || groupsZ <= 0 || _program == null || !_program.IsCompute) return;
         _program.MarkUsed(_renderer.CurrentFrame);
-        bool neededCompile = !_program.IsNativeReady;
-        long t0 = Stopwatch.GetTimestamp();
-        if (neededCompile)
-        {
-            _profCompCompileCount++;
-            if (!_program.EnsureNativeReady(blocking: true))
-            {
-                _profCompWaitTicks += Stopwatch.GetTimestamp() - t0;
-                return;
-            }
-        }
-        else if (!_program.EnsureNativeReady(blocking: true))
+        if (!_program.EnsureNativeReady(blocking: true))
         {
             return;
-        }
-        long t1 = Stopwatch.GetTimestamp();
-        if (neededCompile)
-        {
-            _profCompWaitTicks += t1 - t0;
         }
 
         ulong pso = _program.ComputePipelineHandle;
         if (pso == 0) return;
 
         EndActiveRenderPass();
-        long t2 = Stopwatch.GetTimestamp();
-        _profCompEndRpTicks += t2 - t1;
         for (int attempt = 0; attempt < 2; attempt++)
         {
-            long tBind0 = attempt == 0 ? t2 : Stopwatch.GetTimestamp();
             if (MetalRhiNative.CmdSetComputePipeline(_device, pso) != (int)RbxMetalStatus.Ok)
             {
-                _profCompBindTicks += Stopwatch.GetTimestamp() - tBind0;
                 return;
             }
             BindStageResources(ShaderStage.Compute, _program.ComputeShaderHandle, _program.ComputeBindings, _program.ComputeSetsMask, _program.NeedsComputeBufferSizes, out bool computeEncActive);
-            long tBind1 = Stopwatch.GetTimestamp();
-            _profCompBindTicks += tBind1 - tBind0;
             if (computeEncActive)
             {
                 MetalRhiNative.CmdDispatchCompute(_device, (uint)groupsX, (uint)groupsY, (uint)groupsZ, 0u, 0u, 0u);
-                _profCompCallTicks += Stopwatch.GetTimestamp() - tBind1;
                 if (_program.HasComputeStorageWrite)
                 {
                     Volatile.Write(ref _hasPendingComputeWrite, true);
@@ -1287,18 +1183,14 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         uint prim = (uint)ToMetalPrimitive(_topology);
         ulong indOff = (ulong)Math.Max(0, indirectBuffer.Offset);
         TrackActiveBuffer(ind);
-        long tInd0 = Stopwatch.GetTimestamp();
         int indStatus = MetalRhiNative.CmdDrawIndirect(_device, prim, ind, indOff);
-        _profDrawCallTicks += Stopwatch.GetTimestamp() - tInd0;
         if (indStatus == (int)RbxMetalStatus.ErrPipeline)
         {
             MarkRenderPassClosedForRecovery();
             if (PrepareGraphicsDraw(out _))
             {
                 TrackActiveBuffer(ind);
-                long tInd1 = Stopwatch.GetTimestamp();
                 MetalRhiNative.CmdDrawIndirect(_device, prim, ind, indOff);
-                _profDrawCallTicks += Stopwatch.GetTimestamp() - tInd1;
             }
         }
     }
@@ -1334,17 +1226,13 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         for (int i = 0; i < count; i++)
         {
             ulong curOff = baseOff + (ulong)i * step;
-            long tInd0 = Stopwatch.GetTimestamp();
             int indStatus = MetalRhiNative.CmdDrawIndirect(_device, prim, ind, curOff);
-            _profDrawCallTicks += Stopwatch.GetTimestamp() - tInd0;
             if (indStatus == (int)RbxMetalStatus.ErrPipeline)
             {
                 MarkRenderPassClosedForRecovery();
                 if (!PrepareGraphicsDraw(out _)) return;
                 TrackActiveBuffer(ind);
-                long tInd1 = Stopwatch.GetTimestamp();
                 MetalRhiNative.CmdDrawIndirect(_device, prim, ind, curOff);
-                _profDrawCallTicks += Stopwatch.GetTimestamp() - tInd1;
             }
         }
     }
@@ -1361,9 +1249,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         ulong indOff = (ulong)Math.Max(0, indirectBuffer.Offset);
         TrackActiveBuffer(ind);
         TrackActiveBuffer(ib);
-        long tIdxInd0 = Stopwatch.GetTimestamp();
         int idxIndStatus = MetalRhiNative.CmdDrawIndexedIndirect(_device, prim, idxType, ib, ibOff, ind, indOff);
-        _profDrawCallTicks += Stopwatch.GetTimestamp() - tIdxInd0;
         if (idxIndStatus == (int)RbxMetalStatus.ErrPipeline)
         {
             MarkRenderPassClosedForRecovery();
@@ -1371,9 +1257,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             {
                 TrackActiveBuffer(ind);
                 TrackActiveBuffer(ib);
-                long tIdxInd1 = Stopwatch.GetTimestamp();
                 MetalRhiNative.CmdDrawIndexedIndirect(_device, prim, idxType, ib, ibOff, ind, indOff);
-                _profDrawCallTicks += Stopwatch.GetTimestamp() - tIdxInd1;
             }
         }
     }
@@ -1395,18 +1279,14 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         for (int i = 0; i < count; i++)
         {
             ulong curOff = baseOff + (ulong)i * step;
-            long tIdxInd0 = Stopwatch.GetTimestamp();
             int idxIndStatus = MetalRhiNative.CmdDrawIndexedIndirect(_device, prim, idxType, ib, ibOff, ind, curOff);
-            _profDrawCallTicks += Stopwatch.GetTimestamp() - tIdxInd0;
             if (idxIndStatus == (int)RbxMetalStatus.ErrPipeline)
             {
                 MarkRenderPassClosedForRecovery();
                 if (!PrepareGraphicsDraw(out _)) return;
                 TrackActiveBuffer(ind);
                 TrackActiveBuffer(ib);
-                long tIdxInd1 = Stopwatch.GetTimestamp();
                 MetalRhiNative.CmdDrawIndexedIndirect(_device, prim, idxType, ib, ibOff, ind, curOff);
-                _profDrawCallTicks += Stopwatch.GetTimestamp() - tIdxInd1;
             }
         }
     }
@@ -1512,7 +1392,6 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                   _boundStageTboEpoch[stageId] == tboEpoch &&
                   _boundStageSampEpoch[stageId] == sampEpoch)))
             {
-                _profGfxBindHits++;
                 return;
             }
 
@@ -1535,7 +1414,6 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     !arrDigestChanged)
                 {
                     _boundStageArrMutEpoch[stageId] = arrMutEpoch;
-                    _profGfxBindHits++;
                     return;
                 }
             }
@@ -1616,7 +1494,6 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 {
                     _boundStageSetVersion[stageSetBase + s] = GetSetVersion(isCompute: false, s);
                 }
-                _profGfxBindHits++;
                 return;
             }
         }
@@ -1626,6 +1503,12 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (pushBufferSizes)
         {
             new Span<uint>(ssboSizes, 128).Clear();
+        }
+        bool trackArrayDigestInline = !arrayDigestComputed && dirtyMask == 0xFFFu && (stageSetsMask & 0xFFCu) != 0u;
+        if (trackArrayDigestInline)
+        {
+            arrayDigest = 0x9E3779B97F4A7C15ul;
+            arrayDigestComputed = true;
         }
         bool trackSet2DigestInline = (stageSetsMask & (1u << 2)) != 0u && (dirtyMask & (1u << 2)) != 0u && !set2DigestComputed;
         bool trackSet3DigestInline = (stageSetsMask & (1u << 3)) != 0u && (dirtyMask & (1u << 3)) != 0u && !set3DigestComputed;
@@ -1653,6 +1536,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 ulong arrHandle = 0;
                 if (b.Set >= 4u)
                 {
+                    long mv = 0;
                     int extraIdx = (int)(b.Set - 4u);
                     if ((uint)extraIdx < 8u)
                     {
@@ -1660,14 +1544,20 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                         MetalImageArray sepImg = _separateImageArrays[extraIdx];
                         if (b.Binding == 4u)
                         {
-                            if (sepImg != null) { arrHandle = sepImg.FlushAndGetHandle(); MarkActiveBindlessOnRt(); }
-                            else if (sepTex != null) { arrHandle = sepTex.FlushAndGetHandle(); MarkActiveBindlessOnRt(); }
+                            if (sepImg != null) { arrHandle = sepImg.FlushAndGetHandle(); mv = sepImg.MutationVersion; MarkActiveBindlessOnRt(); }
+                            else if (sepTex != null) { arrHandle = sepTex.FlushAndGetHandle(); mv = sepTex.MutationVersion; MarkActiveBindlessOnRt(); }
+                            else mv = -1;
                         }
                         else
                         {
-                            if (sepTex != null) { arrHandle = sepTex.FlushAndGetHandle(); MarkActiveBindlessOnRt(); }
-                            else if (sepImg != null) { arrHandle = sepImg.FlushAndGetHandle(); MarkActiveBindlessOnRt(); }
+                            if (sepTex != null) { arrHandle = sepTex.FlushAndGetHandle(); mv = sepTex.MutationVersion; MarkActiveBindlessOnRt(); }
+                            else if (sepImg != null) { arrHandle = sepImg.FlushAndGetHandle(); mv = sepImg.MutationVersion; MarkActiveBindlessOnRt(); }
+                            else mv = -1;
                         }
+                    }
+                    if (trackArrayDigestInline)
+                    {
+                        arrayDigest ^= unchecked((ulong)mv) + 0x9E3779B97F4A7C15ul + (arrayDigest << 6) + (arrayDigest >> 2);
                     }
                 }
                 EnsureBatchArrayCapacity(ref itemBuffer, itemCount + 1);
@@ -1727,7 +1617,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                             Kind = 0u,
                             Reserved = (uint)Math.Max(0, r.Size),
                         };
-                        if (argId < 128u)
+                        if (pushBufferSizes && argId < 128u)
                         {
                             ssboSizes[argId] = (uint)Math.Max(0, r.Size);
                             maxSsboIndex = Math.Max(maxSsboIndex, argId + 1u);
@@ -1743,6 +1633,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     {
                         MetalImageArray imgArr = b.Binding < MaxImageSlots ? _imageArrays[b.Binding] : null;
                         if (imgArr != null) MarkActiveBindlessOnRt();
+                        if (trackArrayDigestInline)
+                        {
+                            long mv = imgArr != null ? imgArr.MutationVersion : -1;
+                            arrayDigest ^= unchecked((ulong)mv) + 0x9E3779B97F4A7C15ul + (arrayDigest << 6) + (arrayDigest >> 2);
+                        }
                         for (uint k = 0; k < count; k++)
                         {
                             ulong th = imgArr != null
@@ -1768,6 +1663,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     {
                         MetalTextureArray texArr = b.Binding < MaxTextureSlots ? _textureArrays[b.Binding] : null;
                         if (texArr != null) MarkActiveBindlessOnRt();
+                        if (trackArrayDigestInline)
+                        {
+                            long mv = texArr != null ? texArr.MutationVersion : -1;
+                            arrayDigest ^= unchecked((ulong)mv) + 0x9E3779B97F4A7C15ul + (arrayDigest << 6) + (arrayDigest >> 2);
+                        }
                         bool hashSet2 = trackSet2DigestInline && b.Set == 2u;
                         for (uint k = 0; k < count; k++)
                         {
@@ -1796,6 +1696,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 {
                     EnsureBatchArrayCapacity(ref itemBuffer, itemCount + (int)count);
                     MetalTextureArray texArr = b.Binding < MaxTextureSlots ? _textureArrays[b.Binding] : null;
+                    if (trackArrayDigestInline)
+                    {
+                        long mv = texArr != null ? texArr.MutationVersion : -1;
+                        arrayDigest ^= unchecked((ulong)mv) + 0x9E3779B97F4A7C15ul + (arrayDigest << 6) + (arrayDigest >> 2);
+                    }
                     bool hashSet2 = trackSet2DigestInline && b.Set == 2u;
                     for (uint k = 0; k < count; k++)
                     {
@@ -1824,6 +1729,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     EnsureBatchArrayCapacity(ref itemBuffer, itemCount + (int)count * factor);
                     MetalTextureArray texArr = b.Binding < MaxTextureSlots ? _textureArrays[b.Binding] : null;
                     if (texArr != null) MarkActiveBindlessOnRt();
+                    if (trackArrayDigestInline)
+                    {
+                        long mv = texArr != null ? texArr.MutationVersion : -1;
+                        arrayDigest ^= unchecked((ulong)mv) + 0x9E3779B97F4A7C15ul + (arrayDigest << 6) + (arrayDigest >> 2);
+                    }
                     bool hashSet2 = trackSet2DigestInline && b.Set == 2u;
                     for (uint k = 0; k < count; k++)
                     {
@@ -1883,6 +1793,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     EnsureBatchArrayCapacity(ref itemBuffer, itemCount + (int)count);
                     MetalImageArray imgArr = b.Binding < MaxImageSlots ? _imageArrays[b.Binding] : null;
                     if (imgArr != null) MarkActiveBindlessOnRt();
+                    if (trackArrayDigestInline)
+                    {
+                        long mv = imgArr != null ? imgArr.MutationVersion : -1;
+                        arrayDigest ^= unchecked((ulong)mv) + 0x9E3779B97F4A7C15ul + (arrayDigest << 6) + (arrayDigest >> 2);
+                    }
                     bool hashSet3 = trackSet3DigestInline && b.Set == 3u;
                     for (uint k = 0; k < count; k++)
                     {
@@ -1909,7 +1824,6 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             }
         }
 
-        _profGfxBindMisses++;
         plan.NeedsNativeBind = true;
         plan.DirtyMask = dirtyMask;
         plan.ItemCount = itemCount;
@@ -2010,10 +1924,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             {
                 // Non-blocking urgent escalation: never sleep the render thread in Monitor.Wait
                 // while a 50-300 ms shader compile is running on the UserInitiated demand workers.
-                long t0 = Stopwatch.GetTimestamp();
-                bool ready = _program.TryWaitNativeReady(0);
-                _profDrawWaitTicks += Stopwatch.GetTimestamp() - t0;
-                if (!ready)
+                if (!_program.TryWaitNativeReady(0))
                 {
                     _currentPassHadSkippedDraw = true;
                     _skipDrawProgWait++;
@@ -2026,13 +1937,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 {
                     _asyncHeldDraws++;
                 }
-                long ht0 = Stopwatch.GetTimestamp();
+                long ht0 = useBoundedHold ? Stopwatch.GetTimestamp() : 0L;
                 bool ok = _program.EnsureNativeReady(blocking: true);
-                long holdTicks = Stopwatch.GetTimestamp() - ht0;
-                _profDrawWaitTicks += holdTicks;
                 if (useBoundedHold)
                 {
-                    double hElapsed = holdTicks * 1000.0 / Stopwatch.Frequency;
+                    double hElapsed = (Stopwatch.GetTimestamp() - ht0) * 1000.0 / Stopwatch.Frequency;
                     _frameCriticalHoldBudgetMs = Math.Max(0.0, _frameCriticalHoldBudgetMs - hElapsed);
                 }
                 if (!ok)
@@ -2054,7 +1963,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (vsHandle == 0)
         {
             EnsureFramebufferClassified(out bool useBoundedHold, out bool canSkipAsync);
-            long vst0 = Stopwatch.GetTimestamp();
+            long vst0 = (!canSkipAsync && useBoundedHold) ? Stopwatch.GetTimestamp() : 0L;
             vsHandle = _program.GetVertexShaderForState(
                 _topology,
                 flipVertY,
@@ -2064,11 +1973,9 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 out vsNeedsSizes,
                 allowBlocking: !canSkipAsync,
                 asyncWaitMs: 0);
-            long vsTicks = Stopwatch.GetTimestamp() - vst0;
-            _profDrawWaitTicks += vsTicks;
             if (!canSkipAsync && useBoundedHold)
             {
-                double vsElapsed = vsTicks * 1000.0 / Stopwatch.Frequency;
+                double vsElapsed = (Stopwatch.GetTimestamp() - vst0) * 1000.0 / Stopwatch.Frequency;
                 if (vsElapsed > 0.1)
                 {
                     _frameCriticalHoldBudgetMs = Math.Max(0.0, _frameCriticalHoldBudgetMs - vsElapsed);
@@ -2082,17 +1989,15 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             }
         }
 
-        uint* vsSsboSizes = stackalloc uint[128];
-        uint* fsSsboSizes = stackalloc uint[128];
         ulong fsHandle = _program.FragmentShaderHandle;
         RbxMetalShaderBinding[] fsBindings = _program.FragmentBindings;
         uint fsSetsMask = _program.FragmentSetsMask;
         bool fsNeedsSizes = _program.NeedsFragmentBufferSizes;
 
+        fixed (uint* vsSsboSizes = vsNeedsSizes ? _vsSsboSizesScratch : null)
+        fixed (uint* fsSsboSizes = fsNeedsSizes ? _fsSsboSizesScratch : null)
         for (int attempt = 0; attempt < 4; attempt++)
         {
-            long tIter0 = Stopwatch.GetTimestamp();
-            long iterWaitTicks = 0L;
             if (_renderPassActive)
             {
                 long upEpoch = Volatile.Read(ref _externalUploadEpoch);
@@ -2110,7 +2015,6 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 BeginRenderPassInternal(allowAttachmentless: true);
                 if (!_renderPassActive)
                 {
-                    _profDrawStateTicks += Stopwatch.GetTimestamp() - tIter0;
                     _currentPassHadSkippedDraw = true;
                     _skipDrawRpOpen++;
                     return;
@@ -2138,7 +2042,6 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     EnsureFramebufferClassified(out bool useBoundedHold, out bool canSkipAsync);
                     if (canSkipAsync && _program.IsGraphicsPipelinePendingOrFailed(in psoKey))
                     {
-                        _profDrawStateTicks += Math.Max(0L, (Stopwatch.GetTimestamp() - tIter0) - iterWaitTicks);
                         _currentPassHadSkippedDraw = true;
                         _skipDrawNoPso++;
                         return;
@@ -2148,11 +2051,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     {
                         // Synchronous archive_only_fast_lookup (<0.1 ms) runs inside TryGetOrEnqueueGraphicsPipeline
                         // even with timeoutMs=0; on miss, enqueue urgently without sleeping the render thread.
-                        long pt0 = Stopwatch.GetTimestamp();
                         pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in psoKey, 0);
-                        long pTicks = Stopwatch.GetTimestamp() - pt0;
-                        iterWaitTicks += pTicks;
-                        _profDrawWaitTicks += pTicks;
                     }
                     else
                     {
@@ -2160,14 +2059,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                         {
                             _asyncHeldDraws++;
                         }
-                        long pt0 = Stopwatch.GetTimestamp();
+                        long pt0 = useBoundedHold ? Stopwatch.GetTimestamp() : 0L;
                         pso = _program.GetOrCreateGraphicsPipeline(in desc, in psoKey);
-                        long pTicks = Stopwatch.GetTimestamp() - pt0;
-                        iterWaitTicks += pTicks;
-                        _profDrawWaitTicks += pTicks;
                         if (useBoundedHold)
                         {
-                            double pElapsedMs = pTicks * 1000.0 / Stopwatch.Frequency;
+                            double pElapsedMs = (Stopwatch.GetTimestamp() - pt0) * 1000.0 / Stopwatch.Frequency;
                             if (pElapsedMs > 0.1)
                             {
                                 _frameCriticalHoldBudgetMs = Math.Max(0.0, _frameCriticalHoldBudgetMs - pElapsedMs);
@@ -2177,7 +2073,6 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 }
                 if (pso == 0)
                 {
-                    _profDrawStateTicks += Math.Max(0L, (Stopwatch.GetTimestamp() - tIter0) - iterWaitTicks);
                     _currentPassHadSkippedDraw = true;
                     _skipDrawNoPso++;
                     return;
@@ -2185,15 +2080,18 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 submit.Pipeline = pso;
                 submitFlags |= RbxMetalDrawFlags.SetPso;
                 submittedPso = true;
-                vbBindCount = PackCompactedVertexBuffers(firstVbSlot);
-                if (vbBindCount > 0)
+                if (_vertexBuffersDirty || _boundVbFirstSlot != firstVbSlot)
                 {
-                    submit.VbCount = (uint)vbBindCount;
-                    submitFlags |= RbxMetalDrawFlags.SetVbs;
+                    vbBindCount = PackCompactedVertexBuffers(firstVbSlot);
+                    if (vbBindCount > 0)
+                    {
+                        submit.VbCount = (uint)vbBindCount;
+                        submitFlags |= RbxMetalDrawFlags.SetVbs;
+                    }
+                    submittedVbs = true;
                 }
-                submittedVbs = true;
             }
-            else if (_vertexBuffersDirty)
+            else if (_vertexBuffersDirty || _boundVbFirstSlot != firstVbSlot)
             {
                 vbBindCount = PackCompactedVertexBuffers(firstVbSlot);
                 if (vbBindCount > 0)
@@ -2255,9 +2153,6 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 submittedScissors = true;
             }
 
-            long tBind0 = Stopwatch.GetTimestamp();
-            _profDrawStateTicks += Math.Max(0L, (tBind0 - tIter0) - iterWaitTicks);
-
             PrepareStageBatchForSubmit(
                 ShaderStage.Vertex,
                 vsHandle,
@@ -2310,8 +2205,6 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             submit.BaseVertex = baseVertex;
             submit.BaseInstance = baseInstance;
 
-            long tSubmit0 = Stopwatch.GetTimestamp();
-            _profDrawBindTicks += tSubmit0 - tBind0;
             int status;
             uint stageFlags;
             fixed (RbxMetalVbBind* vbPtr = _vbBatchScratch)
@@ -2335,23 +2228,17 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 }
                 status = MetalRhiNative.CmdSubmitGraphicsDraw(_device, ref submit, out stageFlags);
             }
-            long tSubmitEnd = Stopwatch.GetTimestamp();
-            long submitTicks = tSubmitEnd - tSubmit0;
-            if (vsPlan.NeedsNativeBind || fsPlan.NeedsNativeBind)
-            {
-                _profDrawBatchTicks += submitTicks;
-            }
-            else
-            {
-                _profDrawCallTicks += submitTicks;
-            }
 
             bool rpActiveAfter = (stageFlags & 1u) != 0u;
             bool psoFailed = (stageFlags & 2u) != 0u;
             if (status == (int)RbxMetalStatus.Ok && rpActiveAfter)
             {
                 if (submittedPso) _stateDirty = false;
-                if (submittedVbs) _vertexBuffersDirty = false;
+                if (submittedVbs)
+                {
+                    _vertexBuffersDirty = false;
+                    _boundVbFirstSlot = firstVbSlot;
+                }
                 if (submittedDs) _depthStencilDirty = false;
                 if (submittedRaster) _rasterizerDirty = false;
                 if (submittedBlendCol) _blendColorDirty = false;
@@ -2407,6 +2294,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         _renderPassActive = false;
         _stateDirty = true;
         _vertexBuffersDirty = true;
+        _boundVbFirstSlot = uint.MaxValue;
         _depthStencilDirty = true;
         _rasterizerDirty = true;
         _viewportsDirty = true;
@@ -2446,10 +2334,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             EnsureFramebufferClassified(out bool useBoundedHold, out bool canSkipAsync);
             if (canSkipAsync)
             {
-                long t0 = Stopwatch.GetTimestamp();
-                bool ready = _program.TryWaitNativeReady(0);
-                _profDrawWaitTicks += Stopwatch.GetTimestamp() - t0;
-                if (!ready)
+                if (!_program.TryWaitNativeReady(0))
                 {
                     _currentPassHadSkippedDraw = true;
                     _skipDrawProgWait++;
@@ -2462,13 +2347,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 {
                     _asyncHeldDraws++;
                 }
-                long ht0 = Stopwatch.GetTimestamp();
+                long ht0 = useBoundedHold ? Stopwatch.GetTimestamp() : 0L;
                 bool ok = _program.EnsureNativeReady(blocking: true);
-                long holdTicks = Stopwatch.GetTimestamp() - ht0;
-                _profDrawWaitTicks += holdTicks;
                 if (useBoundedHold)
                 {
-                    double hElapsed = holdTicks * 1000.0 / Stopwatch.Frequency;
+                    double hElapsed = (Stopwatch.GetTimestamp() - ht0) * 1000.0 / Stopwatch.Frequency;
                     _frameCriticalHoldBudgetMs = Math.Max(0.0, _frameCriticalHoldBudgetMs - hElapsed);
                 }
                 if (!ok)
@@ -2490,7 +2373,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (vsHandle == 0)
         {
             EnsureFramebufferClassified(out bool useBoundedHold, out bool canSkipAsync);
-            long vst0 = Stopwatch.GetTimestamp();
+            long vst0 = (!canSkipAsync && useBoundedHold) ? Stopwatch.GetTimestamp() : 0L;
             vsHandle = _program.GetVertexShaderForState(
                 _topology,
                 flipVertY,
@@ -2500,11 +2383,9 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 out vsNeedsSizes,
                 allowBlocking: !canSkipAsync,
                 asyncWaitMs: 0);
-            long vsTicks = Stopwatch.GetTimestamp() - vst0;
-            _profDrawWaitTicks += vsTicks;
             if (!canSkipAsync && useBoundedHold)
             {
-                double vsElapsed = vsTicks * 1000.0 / Stopwatch.Frequency;
+                double vsElapsed = (Stopwatch.GetTimestamp() - vst0) * 1000.0 / Stopwatch.Frequency;
                 if (vsElapsed > 0.1)
                 {
                     _frameCriticalHoldBudgetMs = Math.Max(0.0, _frameCriticalHoldBudgetMs - vsElapsed);
@@ -2520,8 +2401,6 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
         for (int attempt = 0; attempt < 4; attempt++)
         {
-            long tIter0 = Stopwatch.GetTimestamp();
-            long iterWaitTicks = 0L;
             if (_renderPassActive)
             {
                 long upEpoch = Volatile.Read(ref _externalUploadEpoch);
@@ -2539,7 +2418,6 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 BeginRenderPassInternal(allowAttachmentless: true);
                 if (!_renderPassActive)
                 {
-                    _profDrawStateTicks += Stopwatch.GetTimestamp() - tIter0;
                     _currentPassHadSkippedDraw = true;
                     _skipDrawRpOpen++;
                     return false;
@@ -2554,7 +2432,6 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     EnsureFramebufferClassified(out bool useBoundedHold, out bool canSkipAsync);
                     if (canSkipAsync && _program.IsGraphicsPipelinePendingOrFailed(in key))
                     {
-                        _profDrawStateTicks += Math.Max(0L, (Stopwatch.GetTimestamp() - tIter0) - iterWaitTicks);
                         _currentPassHadSkippedDraw = true;
                         _skipDrawNoPso++;
                         return false;
@@ -2562,11 +2439,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     var desc = BuildCurrentRenderPipelineDesc(firstVbSlot, out _);
                     if (canSkipAsync)
                     {
-                        long pt0 = Stopwatch.GetTimestamp();
                         pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in key, 0);
-                        long pTicks = Stopwatch.GetTimestamp() - pt0;
-                        iterWaitTicks += pTicks;
-                        _profDrawWaitTicks += pTicks;
                     }
                     else
                     {
@@ -2574,14 +2447,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                         {
                             _asyncHeldDraws++;
                         }
-                        long pt0 = Stopwatch.GetTimestamp();
+                        long pt0 = useBoundedHold ? Stopwatch.GetTimestamp() : 0L;
                         pso = _program.GetOrCreateGraphicsPipeline(in desc, in key);
-                        long pTicks = Stopwatch.GetTimestamp() - pt0;
-                        iterWaitTicks += pTicks;
-                        _profDrawWaitTicks += pTicks;
                         if (useBoundedHold)
                         {
-                            double pElapsedMs = pTicks * 1000.0 / Stopwatch.Frequency;
+                            double pElapsedMs = (Stopwatch.GetTimestamp() - pt0) * 1000.0 / Stopwatch.Frequency;
                             if (pElapsedMs > 0.1)
                             {
                                 _frameCriticalHoldBudgetMs = Math.Max(0.0, _frameCriticalHoldBudgetMs - pElapsedMs);
@@ -2591,7 +2461,6 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 }
                 if (pso == 0)
                 {
-                    _profDrawStateTicks += Math.Max(0L, (Stopwatch.GetTimestamp() - tIter0) - iterWaitTicks);
                     _currentPassHadSkippedDraw = true;
                     _skipDrawNoPso++;
                     return false;
@@ -2600,7 +2469,6 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 int setSt = MetalRhiNative.CmdSetRenderPipeline(_device, pso);
                 if (setSt != (int)RbxMetalStatus.Ok)
                 {
-                    _profDrawStateTicks += Math.Max(0L, (Stopwatch.GetTimestamp() - tIter0) - iterWaitTicks);
                     if (_program.IsDisposed)
                     {
                         _skipDrawSetPso++;
@@ -2627,36 +2495,39 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     _skipDrawSetPso++;
                     return false;
                 }
-                int vbBindCount = PackCompactedVertexBuffers(firstVbSlot);
-                if (vbBindCount > 0)
+                if (_vertexBuffersDirty || _boundVbFirstSlot != firstVbSlot)
                 {
-                    int vbStatus;
-                    unsafe
+                    int vbBindCount = PackCompactedVertexBuffers(firstVbSlot);
+                    if (vbBindCount > 0)
                     {
-                        fixed (RbxMetalVbBind* vbPtr = _vbBatchScratch)
+                        int vbStatus;
+                        unsafe
                         {
-                            vbStatus = MetalRhiNative.CmdBindVertexBuffersBatch(_device, vbPtr, (uint)vbBindCount);
+                            fixed (RbxMetalVbBind* vbPtr = _vbBatchScratch)
+                            {
+                                vbStatus = MetalRhiNative.CmdBindVertexBuffersBatch(_device, vbPtr, (uint)vbBindCount);
+                            }
+                        }
+                        if (vbStatus == (int)RbxMetalStatus.ErrPipeline)
+                        {
+                            MarkRenderPassClosedForRecovery();
+                            continue;
                         }
                     }
-                    if (vbStatus == (int)RbxMetalStatus.ErrPipeline)
-                    {
-                        _profDrawStateTicks += Math.Max(0L, (Stopwatch.GetTimestamp() - tIter0) - iterWaitTicks);
-                        MarkRenderPassClosedForRecovery();
-                        continue;
-                    }
+                    _vertexBuffersDirty = false;
+                    _boundVbFirstSlot = firstVbSlot;
                 }
                 _stateDirty = false;
-                _vertexBuffersDirty = false;
             }
-            else if (_vertexBuffersDirty)
+            else if (_vertexBuffersDirty || _boundVbFirstSlot != firstVbSlot)
             {
                 if (BindCompactedVertexBuffers(firstVbSlot) == (int)RbxMetalStatus.ErrPipeline)
                 {
-                    _profDrawStateTicks += Math.Max(0L, (Stopwatch.GetTimestamp() - tIter0) - iterWaitTicks);
                     MarkRenderPassClosedForRecovery();
                     continue;
                 }
                 _vertexBuffersDirty = false;
+                _boundVbFirstSlot = firstVbSlot;
             }
 
             if (_depthStencilDirty)
@@ -2718,15 +2589,12 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 _scissorsDirty = false;
             }
 
-            long tBind0 = Stopwatch.GetTimestamp();
-            _profDrawStateTicks += Math.Max(0L, (tBind0 - tIter0) - iterWaitTicks);
             BindStageResources(ShaderStage.Vertex, vsHandle, vsBindings, vsSetsMask, vsNeedsSizes, out bool vsRpActive);
             bool fsRpActive = false;
             if (vsRpActive)
             {
                 BindStageResources(ShaderStage.Fragment, _program.FragmentShaderHandle, _program.FragmentBindings, _program.FragmentSetsMask, _program.NeedsFragmentBufferSizes, out fsRpActive);
             }
-            _profDrawBindTicks += Stopwatch.GetTimestamp() - tBind0;
 
             if (vsRpActive && fsRpActive)
             {
@@ -3035,7 +2903,6 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                       _boundStageTboEpoch[stageId] == tboEpoch &&
                       _boundStageSampEpoch[stageId] == sampEpoch)))
                 {
-                    if (isCompute) _profCompBindHits++; else _profGfxBindHits++;
                     renderPassActive = isCompute || _renderPassActive;
                     return;
                 }
@@ -3059,7 +2926,6 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                         !arrDigestChanged)
                     {
                         _boundStageArrMutEpoch[stageId] = arrMutEpoch;
-                        if (isCompute) _profCompBindHits++; else _profGfxBindHits++;
                         renderPassActive = isCompute || _renderPassActive;
                         return;
                     }
@@ -3146,23 +3012,39 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     {
                         _boundStageSetVersion[stageSetBase + s] = GetSetVersion(isCompute, s);
                     }
-                    if (isCompute) _profCompBindHits++; else _profGfxBindHits++;
                     renderPassActive = isCompute || _renderPassActive;
                     return;
                 }
             }
         }
 
-        uint* ssboSizes = stackalloc uint[128];
-        Span<uint> ssboSizesSpan = new Span<uint>(ssboSizes, 128);
+        fixed (uint* ssboSizes = pushBufferSizes ? _csSsboSizesScratch : null)
         for (int attempt = 0; attempt < 2; attempt++)
         {
             int itemCount = 0;
             if (pushBufferSizes)
             {
-                ssboSizesSpan.Clear();
+                new Span<uint>(ssboSizes, 128).Clear();
             }
             uint maxSsboIndex = 0;
+            bool trackArrayDigestInline = !arrayDigestComputed && dirtyMask == 0xFFFu && (stageSetsMask & 0xFFCu) != 0u;
+            if (trackArrayDigestInline)
+            {
+                arrayDigest = 0x9E3779B97F4A7C15ul;
+                arrayDigestComputed = true;
+            }
+            bool trackSet2DigestInline = (stageSetsMask & (1u << 2)) != 0u && (dirtyMask & (1u << 2)) != 0u && !set2DigestComputed;
+            bool trackSet3DigestInline = (stageSetsMask & (1u << 3)) != 0u && (dirtyMask & (1u << 3)) != 0u && !set3DigestComputed;
+            if (trackSet2DigestInline)
+            {
+                set2Digest = 0x517CC1B727220A95ul ^ 2u;
+                set2DigestComputed = true;
+            }
+            if (trackSet3DigestInline)
+            {
+                set3Digest = 0x517CC1B727220A95ul ^ 3u;
+                set3DigestComputed = true;
+            }
 
             for (int i = 0; i < bindings.Length; i++)
         {
@@ -3177,6 +3059,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 ulong arrHandle = 0;
                 if (b.Set >= 4u)
                 {
+                    long mv = 0;
                     int extraIdx = (int)(b.Set - 4u);
                     if ((uint)extraIdx < 8u)
                     {
@@ -3187,12 +3070,18 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                             if (sepImg != null)
                             {
                                 arrHandle = sepImg.FlushAndGetHandle();
-                                MarkActiveBindless();
+                                mv = sepImg.MutationVersion;
+                                MarkActiveBindlessOnRt();
                             }
                             else if (sepTex != null)
                             {
                                 arrHandle = sepTex.FlushAndGetHandle();
-                                MarkActiveBindless();
+                                mv = sepTex.MutationVersion;
+                                MarkActiveBindlessOnRt();
+                            }
+                            else
+                            {
+                                mv = -1;
                             }
                         }
                         else
@@ -3200,14 +3089,24 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                             if (sepTex != null)
                             {
                                 arrHandle = sepTex.FlushAndGetHandle();
-                                MarkActiveBindless();
+                                mv = sepTex.MutationVersion;
+                                MarkActiveBindlessOnRt();
                             }
                             else if (sepImg != null)
                             {
                                 arrHandle = sepImg.FlushAndGetHandle();
-                                MarkActiveBindless();
+                                mv = sepImg.MutationVersion;
+                                MarkActiveBindlessOnRt();
+                            }
+                            else
+                            {
+                                mv = -1;
                             }
                         }
+                    }
+                    if (trackArrayDigestInline)
+                    {
+                        arrayDigest ^= unchecked((ulong)mv) + 0x9E3779B97F4A7C15ul + (arrayDigest << 6) + (arrayDigest >> 2);
                     }
                 }
                 EnsureStageBatchCapacity(itemCount + 1);
@@ -3236,7 +3135,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                         uint slot = b.Binding + k;
                         BufferRange r = slot < MaxUniformSlots ? _uniformBuffers[slot] : default;
                         ulong h = MetalBuffer.FromGalHandle(r.Handle);
-                        if (h != 0) TrackActiveBuffer(h);
+                        if (h != 0) TrackActiveBufferOnRt(h);
                         _stageBatchItems[itemCount++] = new RbxMetalStageArgItem
                         {
                             Handle = h,
@@ -3257,7 +3156,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                         uint slot = b.Binding + k;
                         BufferRange r = slot < MaxStorageSlots ? _storageBuffers[slot] : default;
                         ulong h = MetalBuffer.FromGalHandle(r.Handle);
-                        if (h != 0) TrackActiveBuffer(h);
+                        if (h != 0) TrackActiveBufferOnRt(h);
                         uint argId = b.MslSlot + k;
                         _stageBatchItems[itemCount++] = new RbxMetalStageArgItem
                         {
@@ -3268,7 +3167,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                             Kind = 0u,
                             Reserved = (uint)Math.Max(0, r.Size),
                         };
-                        if (argId < 128u)
+                        if (pushBufferSizes && argId < 128u)
                         {
                             ssboSizes[argId] = (uint)Math.Max(0, r.Size);
                             maxSsboIndex = Math.Max(maxSsboIndex, argId + 1u);
@@ -3285,13 +3184,22 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                         var imgArrSlots = isCompute ? _computeImageArrays : _imageArrays;
                         var imgSlots = isCompute ? _computeImages : _images;
                         MetalImageArray imgArr = b.Binding < MaxImageSlots ? imgArrSlots[b.Binding] : null;
-                        if (imgArr != null) MarkActiveBindless();
+                        if (imgArr != null) MarkActiveBindlessOnRt();
+                        if (trackArrayDigestInline)
+                        {
+                            long mv = imgArr != null ? imgArr.MutationVersion : -1;
+                            arrayDigest ^= unchecked((ulong)mv) + 0x9E3779B97F4A7C15ul + (arrayDigest << 6) + (arrayDigest >> 2);
+                        }
                         for (uint k = 0; k < count; k++)
                         {
                             ulong th = imgArr != null
                                 ? imgArr.GetTextureHandle((int)k)
                                 : ((b.Binding + k) < MaxImageSlots ? GetTextureHandle(imgSlots[b.Binding + k]) : 0ul);
-                            if (th != 0) TrackActiveTexture(th);
+                            if (trackSet3DigestInline)
+                            {
+                                set3Digest ^= th + 0x9E3779B97F4A7C15ul + (set3Digest << 6) + (set3Digest >> 2);
+                            }
+                            if (th != 0) TrackActiveTextureOnRt(th);
                             _stageBatchItems[itemCount++] = new RbxMetalStageArgItem
                             {
                                 Handle = th,
@@ -3308,13 +3216,23 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                         var texArrSlots = isCompute ? _computeTextureArrays : _textureArrays;
                         var texSlots = isCompute ? _computeTextures : _textures;
                         MetalTextureArray texArr = b.Binding < MaxTextureSlots ? texArrSlots[b.Binding] : null;
-                        if (texArr != null) MarkActiveBindless();
+                        if (texArr != null) MarkActiveBindlessOnRt();
+                        if (trackArrayDigestInline)
+                        {
+                            long mv = texArr != null ? texArr.MutationVersion : -1;
+                            arrayDigest ^= unchecked((ulong)mv) + 0x9E3779B97F4A7C15ul + (arrayDigest << 6) + (arrayDigest >> 2);
+                        }
+                        bool hashSet2 = trackSet2DigestInline && b.Set == 2u;
                         for (uint k = 0; k < count; k++)
                         {
                             ulong th = texArr != null
                                 ? texArr.GetTextureHandle((int)k)
                                 : ((b.Binding + k) < MaxTextureSlots ? GetTextureHandle(texSlots[b.Binding + k].Texture) : 0ul);
-                            if (th != 0) TrackActiveTexture(th);
+                            if (hashSet2)
+                            {
+                                set2Digest ^= th + 0x9E3779B97F4A7C15ul + (set2Digest << 6) + (set2Digest >> 2);
+                            }
+                            if (th != 0) TrackActiveTextureOnRt(th);
                             _stageBatchItems[itemCount++] = new RbxMetalStageArgItem
                             {
                                 Handle = th,
@@ -3334,11 +3252,21 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     var texArrSlots = isCompute ? _computeTextureArrays : _textureArrays;
                     var texSlots = isCompute ? _computeTextures : _textures;
                     MetalTextureArray texArr = b.Binding < MaxTextureSlots ? texArrSlots[b.Binding] : null;
+                    if (trackArrayDigestInline)
+                    {
+                        long mv = texArr != null ? texArr.MutationVersion : -1;
+                        arrayDigest ^= unchecked((ulong)mv) + 0x9E3779B97F4A7C15ul + (arrayDigest << 6) + (arrayDigest >> 2);
+                    }
+                    bool hashSet2 = trackSet2DigestInline && b.Set == 2u;
                     for (uint k = 0; k < count; k++)
                     {
                         ulong sh = texArr != null
                             ? texArr.GetSamplerHandle((int)k)
                             : ((b.Binding + k) < MaxTextureSlots ? texSlots[b.Binding + k].Sampler?.NativeHandle ?? 0ul : 0ul);
+                        if (hashSet2)
+                        {
+                            set2Digest ^= sh + 0x9E3779B97F4A7C15ul + (set2Digest << 6) + (set2Digest >> 2);
+                        }
                         _stageBatchItems[itemCount++] = new RbxMetalStageArgItem
                         {
                             Handle = sh,
@@ -3358,7 +3286,13 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     var texArrSlots = isCompute ? _computeTextureArrays : _textureArrays;
                     var texSlots = isCompute ? _computeTextures : _textures;
                     MetalTextureArray texArr = b.Binding < MaxTextureSlots ? texArrSlots[b.Binding] : null;
-                    if (texArr != null) MarkActiveBindless();
+                    if (texArr != null) MarkActiveBindlessOnRt();
+                    if (trackArrayDigestInline)
+                    {
+                        long mv = texArr != null ? texArr.MutationVersion : -1;
+                        arrayDigest ^= unchecked((ulong)mv) + 0x9E3779B97F4A7C15ul + (arrayDigest << 6) + (arrayDigest >> 2);
+                    }
+                    bool hashSet2 = trackSet2DigestInline && b.Set == 2u;
                     for (uint k = 0; k < count; k++)
                     {
                         ulong th;
@@ -3379,7 +3313,15 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                             th = 0ul;
                             sh = 0ul;
                         }
-                        if (th != 0) TrackActiveTexture(th);
+                        if (hashSet2)
+                        {
+                            set2Digest ^= th + 0x9E3779B97F4A7C15ul + (set2Digest << 6) + (set2Digest >> 2);
+                            if (b.MslSecondarySlot != uint.MaxValue)
+                            {
+                                set2Digest ^= sh + 0x9E3779B97F4A7C15ul + (set2Digest << 6) + (set2Digest >> 2);
+                            }
+                        }
+                        if (th != 0) TrackActiveTextureOnRt(th);
                         _stageBatchItems[itemCount++] = new RbxMetalStageArgItem
                         {
                             Handle = th,
@@ -3410,13 +3352,23 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     var imgArrSlots = isCompute ? _computeImageArrays : _imageArrays;
                     var imgSlots = isCompute ? _computeImages : _images;
                     MetalImageArray imgArr = b.Binding < MaxImageSlots ? imgArrSlots[b.Binding] : null;
-                    if (imgArr != null) MarkActiveBindless();
+                    if (imgArr != null) MarkActiveBindlessOnRt();
+                    if (trackArrayDigestInline)
+                    {
+                        long mv = imgArr != null ? imgArr.MutationVersion : -1;
+                        arrayDigest ^= unchecked((ulong)mv) + 0x9E3779B97F4A7C15ul + (arrayDigest << 6) + (arrayDigest >> 2);
+                    }
+                    bool hashSet3 = trackSet3DigestInline && b.Set == 3u;
                     for (uint k = 0; k < count; k++)
                     {
                         ulong ih = imgArr != null
                             ? imgArr.GetTextureHandle((int)k)
                             : ((b.Binding + k) < MaxImageSlots ? GetTextureHandle(imgSlots[b.Binding + k]) : 0ul);
-                        if (ih != 0) TrackActiveTexture(ih);
+                        if (hashSet3)
+                        {
+                            set3Digest ^= ih + 0x9E3779B97F4A7C15ul + (set3Digest << 6) + (set3Digest >> 2);
+                        }
+                        if (ih != 0) TrackActiveTextureOnRt(ih);
                         _stageBatchItems[itemCount++] = new RbxMetalStageArgItem
                         {
                             Handle = ih,
@@ -3434,8 +3386,6 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
             uint rpActive;
             int bindStatus;
-            if (isCompute) _profCompBindMisses++; else _profGfxBindMisses++;
-            long tBatch0 = Stopwatch.GetTimestamp();
             fixed (RbxMetalStageArgItem* itemsPtr = _stageBatchItems)
             {
                 bindStatus = MetalRhiNative.CmdBindStageBatch(
@@ -3449,12 +3399,13 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     (pushBufferSizes && maxSsboIndex > 0) ? maxSsboIndex : 0u,
                     out rpActive);
             }
-            long batchTicks = Stopwatch.GetTimestamp() - tBatch0;
-            if (isCompute) _profCompBatchTicks += batchTicks; else _profDrawBatchTicks += batchTicks;
             if (bindStatus == (int)RbxMetalStatus.ErrPipeline && isCompute && dirtyMask != 0xFFFu && attempt == 0)
             {
                 _boundStageShader[stageId] = 0;
                 dirtyMask = 0xFFFu;
+                arrayDigestComputed = false;
+                set2DigestComputed = false;
+                set3DigestComputed = false;
                 continue;
             }
             bool encoderActive = rpActive != 0u;
@@ -3565,6 +3516,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         Array.Fill(_cachedSlotMap, -1);
         uint nextCompactSlot = firstVbSlot + 1u;
         bool usesZeroSlot = false;
+        int maxVbSlot = -1;
         int attribCount = Math.Min(_vertexAttribCount, 32);
         for (int i = 0; i < attribCount; i++)
         {
@@ -3577,6 +3529,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             else
             {
                 int idx = Math.Clamp(va.BufferIndex, 0, 31);
+                if (idx > maxVbSlot) maxVbSlot = idx;
                 if (_cachedSlotMap[idx] < 0)
                 {
                     _cachedSlotMap[idx] = (int)Math.Min(28u, nextCompactSlot++);
@@ -3586,7 +3539,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         }
 
         uint layoutCount = usesZeroSlot ? 1u : 0u;
-        for (int i = 0; i < 32 && layoutCount < 32u; i++)
+        for (int i = 0; i <= maxVbSlot && layoutCount < 32u; i++)
         {
             if (_cachedSlotMap[i] >= 0) layoutCount++;
         }
@@ -3611,7 +3564,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             emitted++;
         }
         int vbLimit = Math.Min(_vertexBufferCount, 32);
-        for (int i = 0; i < 32 && emitted < 32u; i++)
+        for (int i = 0; i <= maxVbSlot && emitted < 32u; i++)
         {
             if (_cachedSlotMap[i] < 0) continue;
             VertexBufferDescriptor vb = i < vbLimit ? _vertexBuffers[i] : default;
@@ -3628,6 +3581,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
         _cachedFirstVbSlot = firstVbSlot;
         _cachedUsesZeroSlot = usesZeroSlot;
+        _cachedMaxVbSlot = maxVbSlot;
         _cachedVtxHash = vtxHash;
         _vtxKeyDirty = false;
     }
@@ -3742,7 +3696,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         }
 
         int vbLimit = Math.Min(_vertexBufferCount, 32);
-        for (int i = 0; i < 32 && bindCount < 32; i++)
+        int maxSlot = _cachedMaxVbSlot;
+        for (int i = 0; i <= maxSlot && bindCount < 32; i++)
         {
             int mslSlot = _cachedSlotMap[i];
             if (mslSlot < 0) continue;
@@ -4603,7 +4558,6 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             _program.EnsureNativeReady(blocking: false);
         }
         _stateDirty = true;
-        _vertexBuffersDirty = true;
     }
 
     public void SetRasterizerDiscard(bool discard)
@@ -4872,16 +4826,22 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     {
         int n = Math.Min(vertexAttribs.Length, _vertexAttribs.Length);
         bool changed = n != _vertexAttribCount;
+        bool slotsChanged = changed;
         if (!changed)
         {
             for (int i = 0; i < n; i++)
             {
                 ref readonly VertexAttribDescriptor a = ref vertexAttribs[i];
                 ref readonly VertexAttribDescriptor b = ref _vertexAttribs[i];
-                if (a.BufferIndex != b.BufferIndex || a.Offset != b.Offset || a.IsZero != b.IsZero || a.Format != b.Format)
+                if (a.BufferIndex != b.BufferIndex || a.IsZero != b.IsZero)
                 {
                     changed = true;
+                    slotsChanged = true;
                     break;
+                }
+                if (a.Offset != b.Offset || a.Format != b.Format)
+                {
+                    changed = true;
                 }
             }
         }
@@ -4894,6 +4854,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         _vertexAttribCount = n;
         _stateDirty = true;
         _vtxKeyDirty = true;
+        if (slotsChanged) _vertexBuffersDirty = true;
     }
 
     public void SetVertexBuffers(ReadOnlySpan<VertexBufferDescriptor> vertexBuffers)
