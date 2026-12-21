@@ -126,12 +126,25 @@ enum class TexAllocSite : u32 {
     Count,
 };
 
+// Temporary targeted Metal 4 hardware timestamp stages (remove after iPhone measurement).
+enum class GpuStage4 : u32 {
+    PicaHighRes = 0,
+    PicaOther,
+    BlitCompute,
+    FiSpatial,
+    FiCompose,
+    FiFlow,
+    FiInterp,
+    Count,
+};
+
 // Runtime diagnostics counters exposed directly to LiveDebug & the iOS HUD
 // (strictly native GPU/CPU metrics, zero fabricated/interpolated FPS).
 struct LiveMetrics {
     static constexpr std::size_t kWaitReasonCount = static_cast<std::size_t>(WaitReason::Count);
     static constexpr std::size_t kStreamBufCount = static_cast<std::size_t>(StreamBufId::Count);
     static constexpr std::size_t kTexAllocSiteCount = static_cast<std::size_t>(TexAllocSite::Count);
+    static constexpr std::size_t kGpuStage4Count = static_cast<std::size_t>(GpuStage4::Count);
 
     std::atomic<u64> guest_frames{0};
     std::atomic<u64> presented_frames{0};
@@ -193,7 +206,9 @@ struct LiveMetrics {
         }
     }
     std::atomic<u64> gpu_time_ns{0};
-    std::atomic<u64> fi_gpu_time_ns{0};
+    std::atomic<u64> gpu_3ds_time_ns{0};
+    std::array<std::atomic<u64>, kGpuStage4Count> gpu_stage_ns{};
+    std::array<std::atomic<u64>, kGpuStage4Count> gpu_stage_count{};
     std::atomic<u64> async_nd_ns{0};
     std::atomic<u64> async_nd_count{0};
     std::atomic<u64> gpu_cmdbuf_count{0};
@@ -214,60 +229,73 @@ struct LiveMetrics {
 
     /// Records a command buffer [GPUStartTime, GPUEndTime] interval without double-counting
     /// overlapping command buffers executing concurrently on the GPU timeline.
-    void RecordGpuInterval(double start_s, double end_s) {
+    /// When `is_3ds_commit` is true, also records into the dedicated 3DS-only timeline so
+    /// `gpu_3ds` vs `gpu_fi_net = max(0, gpu_total - gpu_3ds)` is never distorted by queue overlap.
+    void RecordGpuInterval(double start_s, double end_s, bool is_3ds_commit = false) {
         gpu_cmdbuf_count.fetch_add(1, std::memory_order_relaxed);
         if (end_s <= start_s || start_s <= 0.0) {
             return;
         }
         u64 newly_covered_ns = 0;
+        u64 newly_covered_3ds_ns = 0;
         {
             std::scoped_lock lock{gpu_span_mutex};
-            const double cutoff = start_s - 2.0;
-            std::erase_if(gpu_spans, [cutoff](const auto& span) { return span.second < cutoff; });
-            double uncovered = 0.0;
-            double cur = start_s;
-            for (const auto& span : gpu_spans) {
-                if (span.second <= cur) continue;
-                if (span.first >= end_s) break;
-                if (span.first > cur) {
-                    uncovered += (span.first - cur);
-                }
-                cur = std::max(cur, span.second);
-                if (cur >= end_s) break;
-            }
-            if (cur < end_s) {
-                uncovered += (end_s - cur);
-            }
-            newly_covered_ns = static_cast<u64>(uncovered * 1.0e9);
-
-            auto it = std::lower_bound(
-                gpu_spans.begin(), gpu_spans.end(), std::make_pair(start_s, end_s),
-                [](const auto& a, const auto& b) { return a.first < b.first; });
-            it = gpu_spans.insert(it, {start_s, end_s});
-            (void)it;
-            std::vector<std::pair<double, double>> merged;
-            merged.reserve(gpu_spans.size());
-            for (const auto& s : gpu_spans) {
-                if (merged.empty() || merged.back().second < s.first) {
-                    merged.push_back(s);
-                } else {
-                    merged.back().second = std::max(merged.back().second, s.second);
-                }
-            }
-            gpu_spans.swap(merged);
-            if (gpu_spans.size() > 64) {
-                gpu_spans.erase(gpu_spans.begin(),
-                                gpu_spans.begin() + static_cast<std::ptrdiff_t>(gpu_spans.size() - 64));
+            newly_covered_ns = RecordSpanLocked(gpu_spans, start_s, end_s);
+            if (is_3ds_commit) {
+                newly_covered_3ds_ns = RecordSpanLocked(gpu_3ds_spans, start_s, end_s);
             }
         }
         if (newly_covered_ns > 0) {
             gpu_time_ns.fetch_add(newly_covered_ns, std::memory_order_relaxed);
         }
+        if (newly_covered_3ds_ns > 0) {
+            gpu_3ds_time_ns.fetch_add(newly_covered_3ds_ns, std::memory_order_relaxed);
+        }
     }
 
 private:
+    static u64 RecordSpanLocked(std::vector<std::pair<double, double>>& spans, double start_s,
+                                double end_s) {
+        const double cutoff = start_s - 2.0;
+        std::erase_if(spans, [cutoff](const auto& span) { return span.second < cutoff; });
+        double uncovered = 0.0;
+        double cur = start_s;
+        for (const auto& span : spans) {
+            if (span.second <= cur) continue;
+            if (span.first >= end_s) break;
+            if (span.first > cur) {
+                uncovered += (span.first - cur);
+            }
+            cur = std::max(cur, span.second);
+            if (cur >= end_s) break;
+        }
+        if (cur < end_s) {
+            uncovered += (end_s - cur);
+        }
+        auto it = std::lower_bound(
+            spans.begin(), spans.end(), std::make_pair(start_s, end_s),
+            [](const auto& a, const auto& b) { return a.first < b.first; });
+        spans.insert(it, {start_s, end_s});
+        std::vector<std::pair<double, double>> merged;
+        merged.reserve(spans.size());
+        for (const auto& s : spans) {
+            if (merged.empty() || merged.back().second < s.first) {
+                merged.push_back(s);
+            } else {
+                merged.back().second = std::max(merged.back().second, s.second);
+            }
+        }
+        spans.swap(merged);
+        if (spans.size() > 64) {
+            spans.erase(spans.begin(),
+                        spans.begin() + static_cast<std::ptrdiff_t>(spans.size() - 64));
+        }
+        return static_cast<u64>(uncovered * 1.0e9);
+    }
+
     std::mutex gpu_span_mutex;
     std::vector<std::pair<double, double>> gpu_spans;
+    std::vector<std::pair<double, double>> gpu_3ds_spans;
 };
 
 /// Records a concise async-signal-safe breadcrumb appended to `[rb-metal-crash]` logs.

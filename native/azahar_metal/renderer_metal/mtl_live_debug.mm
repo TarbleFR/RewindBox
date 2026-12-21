@@ -192,8 +192,8 @@ void LiveDebugLogger::WriterLoop() {
                                 w.d_waits > 0 || w.avg_cpu_ms >= 1.5 || w.avg_fl_res_ms >= 0.5 ||
                                 w.d_res_adds >= 8;
                             const bool diag_gpu_periodic =
-                                !diag_urgent && (w.avg_gpu_ms >= 14.5 || w.avg_fi_gpu_ms > 0.0) &&
-                                ((++gpu_diag_window_counter % 4u) == 1u);
+                                !diag_urgent && (w.avg_gpu_ms >= 8.0 || w.avg_fi_gpu_ms > 0.0) &&
+                                ((++gpu_diag_window_counter % 2u) == 1u);
                             if (diag_urgent || diag_gpu_periodic) {
                                 static constexpr std::array<const char*,
                                                             LiveMetrics::kWaitReasonCount>
@@ -215,7 +215,7 @@ void LiveDebugLogger::WriterLoop() {
                                         "rot", "cur", "binit", "base", "copy",
                                         "sc",  "sh",  "mat",   "oth",
                                     };
-                                char diag_buf[1024];
+                                char diag_buf[1280];
                                 int pos = 0;
                                 auto append_fmt = [&](const char* fmt, ...) {
                                     if (pos >= static_cast<int>(sizeof(diag_buf)) - 1) {
@@ -241,11 +241,28 @@ void LiveDebugLogger::WriterLoop() {
                                     w.avg_prep_ms, w.avg_flush_ms, w.avg_pres_ms, w.avg_tick_ms,
                                     w.avg_dw_ms,
                                     static_cast<unsigned long long>(w.d_fb_cpu_uploads));
-                                if (w.avg_fi_gpu_ms > 0.0 || w.d_async_nd_cnt > 0) {
+                                if (w.avg_gpu_3ds_ms > 0.0 || w.avg_fi_gpu_ms > 0.0 ||
+                                    w.d_async_nd_cnt > 0) {
                                     append_fmt(
-                                        " gpu_fi=%.2fms fi_nd=%.2fms(%llu)", w.avg_fi_gpu_ms,
-                                        w.avg_async_nd_ms,
+                                        " gpu_3ds=%.2fms gpu_fi=%.2fms fi_nd=%.2fms(%llu)",
+                                        w.avg_gpu_3ds_ms, w.avg_fi_gpu_ms, w.avg_async_nd_ms,
                                         static_cast<unsigned long long>(w.d_async_nd_cnt));
+                                }
+                                u64 total_ts_spans = 0;
+                                for (std::size_t g = 0; g < LiveMetrics::kGpuStage4Count; ++g) {
+                                    total_ts_spans += w.d_gpu_stage_count[g];
+                                }
+                                if (total_ts_spans > 0) {
+                                    append_fmt(
+                                        " ts=%.2f/%.2f/%.2f|%.2f/%.2f/%.2f/%.2fms"
+                                        "(hi=%llu,oth=%llu,blt=%llu)",
+                                        w.avg_gpu_stage_ms[0], w.avg_gpu_stage_ms[1],
+                                        w.avg_gpu_stage_ms[2], w.avg_gpu_stage_ms[3],
+                                        w.avg_gpu_stage_ms[4], w.avg_gpu_stage_ms[5],
+                                        w.avg_gpu_stage_ms[6],
+                                        static_cast<unsigned long long>(w.d_gpu_stage_count[0]),
+                                        static_cast<unsigned long long>(w.d_gpu_stage_count[1]),
+                                        static_cast<unsigned long long>(w.d_gpu_stage_count[2]));
                                 }
                                 for (std::size_t r = 0; r < LiveMetrics::kWaitReasonCount; ++r) {
                                     if (w.d_wait_reasons[r] > 0) {
@@ -385,7 +402,9 @@ void LiveDebugLogger::Open(const std::string& log_path, u32 scale, bool jit, boo
     prev_tex_alloc_count.fill(0);
     prev_tex_alloc_bytes.fill(0);
     prev_gpu_time_ns = 0;
-    prev_fi_gpu_time_ns = 0;
+    prev_gpu_3ds_time_ns = 0;
+    prev_gpu_stage_ns.fill(0);
+    prev_gpu_stage_count.fill(0);
     prev_async_nd_ns = 0;
     prev_async_nd_count = 0;
     prev_gpu_cmdbufs = 0;
@@ -496,7 +515,11 @@ void LiveDebugLogger::ResetWindow(LiveMetrics& metrics, Core::System& system) {
     }
     metrics.win_max_alloc_bytes.store(0, std::memory_order_relaxed);
     prev_gpu_time_ns = metrics.gpu_time_ns.load(std::memory_order_relaxed);
-    prev_fi_gpu_time_ns = metrics.fi_gpu_time_ns.load(std::memory_order_relaxed);
+    prev_gpu_3ds_time_ns = metrics.gpu_3ds_time_ns.load(std::memory_order_relaxed);
+    for (std::size_t g = 0; g < LiveMetrics::kGpuStage4Count; ++g) {
+        prev_gpu_stage_ns[g] = metrics.gpu_stage_ns[g].load(std::memory_order_relaxed);
+        prev_gpu_stage_count[g] = metrics.gpu_stage_count[g].load(std::memory_order_relaxed);
+    }
     prev_async_nd_ns = metrics.async_nd_ns.load(std::memory_order_relaxed);
     prev_async_nd_count = metrics.async_nd_count.load(std::memory_order_relaxed);
     prev_gpu_cmdbufs = metrics.gpu_cmdbuf_count.load(std::memory_order_relaxed);
@@ -589,7 +612,13 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
     const u32 win_max_h = metrics.win_max_alloc_h.load(std::memory_order_relaxed);
     const u32 win_max_site = metrics.win_max_alloc_site.load(std::memory_order_relaxed);
     const u64 cur_gpu_ns = metrics.gpu_time_ns.load(std::memory_order_relaxed);
-    const u64 cur_fi_gpu_ns = metrics.fi_gpu_time_ns.load(std::memory_order_relaxed);
+    const u64 cur_gpu_3ds_ns = metrics.gpu_3ds_time_ns.load(std::memory_order_relaxed);
+    std::array<u64, LiveMetrics::kGpuStage4Count> cur_gpu_stage_ns{};
+    std::array<u64, LiveMetrics::kGpuStage4Count> cur_gpu_stage_count{};
+    for (std::size_t g = 0; g < LiveMetrics::kGpuStage4Count; ++g) {
+        cur_gpu_stage_ns[g] = metrics.gpu_stage_ns[g].load(std::memory_order_relaxed);
+        cur_gpu_stage_count[g] = metrics.gpu_stage_count[g].load(std::memory_order_relaxed);
+    }
     const u64 cur_async_nd_ns = metrics.async_nd_ns.load(std::memory_order_relaxed);
     const u64 cur_async_nd_cnt = metrics.async_nd_count.load(std::memory_order_relaxed);
     const u64 cur_cmdbufs = metrics.gpu_cmdbuf_count.load(std::memory_order_relaxed);
@@ -607,7 +636,7 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
     const u64 d_waits = cur_waits - prev_sync_waits;
     const u64 d_wait_ns = cur_wait_ns - prev_sync_wait_ns;
     const u64 d_gpu_ns = cur_gpu_ns - prev_gpu_time_ns;
-    const u64 d_fi_gpu_ns = cur_fi_gpu_ns - prev_fi_gpu_time_ns;
+    const u64 d_gpu_3ds_ns = cur_gpu_3ds_ns - prev_gpu_3ds_time_ns;
     const u64 d_async_nd_ns = cur_async_nd_ns - prev_async_nd_ns;
     const u64 d_async_nd_cnt = cur_async_nd_cnt - prev_async_nd_count;
     const u64 d_pso_hits = cur_pso_hits - prev_pso_hits;
@@ -657,9 +686,18 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
     item.window.avg_gpu_ms =
         (d_frames > 0) ? (static_cast<double>(d_gpu_ns) / 1.0e6 / static_cast<double>(d_frames))
                        : 0.0;
-    item.window.avg_fi_gpu_ms =
-        (d_frames > 0) ? (static_cast<double>(d_fi_gpu_ns) / 1.0e6 / static_cast<double>(d_frames))
+    item.window.avg_gpu_3ds_ms =
+        (d_frames > 0) ? (static_cast<double>(d_gpu_3ds_ns) / 1.0e6 / static_cast<double>(d_frames))
                        : 0.0;
+    item.window.avg_fi_gpu_ms =
+        std::max(0.0, item.window.avg_gpu_ms - item.window.avg_gpu_3ds_ms);
+    for (std::size_t g = 0; g < LiveMetrics::kGpuStage4Count; ++g) {
+        const u64 dns = cur_gpu_stage_ns[g] - prev_gpu_stage_ns[g];
+        item.window.avg_gpu_stage_ms[g] =
+            (d_frames > 0) ? (static_cast<double>(dns) / 1.0e6 / static_cast<double>(d_frames))
+                           : 0.0;
+        item.window.d_gpu_stage_count[g] = cur_gpu_stage_count[g] - prev_gpu_stage_count[g];
+    }
     item.window.avg_async_nd_ms =
         (d_async_nd_cnt > 0)
             ? (static_cast<double>(d_async_nd_ns) / 1.0e6 / static_cast<double>(d_async_nd_cnt))
@@ -770,7 +808,9 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
     prev_tex_alloc_count = cur_tex_alloc_count;
     prev_tex_alloc_bytes = cur_tex_alloc_bytes;
     prev_gpu_time_ns = cur_gpu_ns;
-    prev_fi_gpu_time_ns = cur_fi_gpu_ns;
+    prev_gpu_3ds_time_ns = cur_gpu_3ds_ns;
+    prev_gpu_stage_ns = cur_gpu_stage_ns;
+    prev_gpu_stage_count = cur_gpu_stage_count;
     prev_async_nd_ns = cur_async_nd_ns;
     prev_async_nd_count = cur_async_nd_cnt;
     prev_gpu_cmdbufs = cur_cmdbufs;

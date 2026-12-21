@@ -158,6 +158,13 @@ public:
     }
     void EmitRenderPassEntryBarrier4(id render_encoder);
 
+    // Temporary targeted Metal 4 hardware GPU pass attribution (remove after iPhone measurement).
+    int BeginGpuStage4(GpuStage4 stage);
+    void EndGpuStage4(int token, bool record = true);
+    int BeginPresentGpuStage4(GpuStage4 stage);
+    void EndPresentGpuStage4(int token, bool record = true);
+    void ResolveReadyTimestamps4(bool force_all = false);
+
     /// Commits the current command buffer after scheduling drawable presentation.
     void FlushAndPresent(id<CAMetalDrawable> drawable, double pace_period_s = 0.0);
 
@@ -223,6 +230,8 @@ private:
     static constexpr u32 kWriteStageFragment4 = 1u << 0;
     static constexpr u32 kWriteStageComputeBlit4 = 1u << 1;
     int active_slot4_idx{-1};
+    int active_present_slot4_idx{-1};
+    int active_blit_ts_token4{-1};
     u32 slot4_cursor{0};
     u32 present_slot4_cursor{0};
     u64 present_seq4{0};
@@ -230,6 +239,8 @@ private:
     std::array<u64, 4> inline_quarter_ticks4{0, 0, 0, 0};
     u8* inline_mapped4{nullptr};
     u32 pending_write_stages4{0};
+    struct TsDiagState4;
+    std::unique_ptr<TsDiagState4> ts_diag4;
 
 #ifdef __OBJC__
     struct CmdSlot4 {
@@ -239,6 +250,10 @@ private:
     };
     int AcquireSlot4();
     int AcquirePresentSlot4();
+    void PrepareSlotTimestamps4(u32 flat_slot);
+    void ResolveSlotTimestamps4(u32 flat_slot);
+    int BeginStageOnSlot4(u32 flat_slot, id cb4, GpuStage4 stage);
+    void EndStageOnSlot4(u32 flat_slot, id cb4, int token, bool record);
     double ComputePacedPresentTime(double pace_period_s) noexcept;
     void CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable,
                      double pace_period_s = 0.0);
