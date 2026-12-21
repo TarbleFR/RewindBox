@@ -48,6 +48,7 @@ import gzip
 import hashlib
 import json
 import re
+import shutil
 import subprocess
 import sys
 import urllib.request
@@ -95,14 +96,27 @@ SOURCES = {
                    'revision. Titles whose authors restrict distribution are left out.',
         'engines': ['melonx'],
     },
+    'sthetix-nx-cheats-db': {
+        'name': 'sthetix/nx-cheats-db (Switch cheats mirror: GBAtemp, ChanseyIsTheBest, CheatSlips)',
+        'url': 'https://github.com/sthetix/nx-cheats-db',
+        'git': 'https://github.com/sthetix/nx-cheats-db.git',
+        'revision': 'f8d4f3ed018971388bddda8f816166816703af4f',
+        'origin': 'https://raw.githubusercontent.com/sthetix/nx-cheats-db/'
+                  'f8d4f3ed018971388bddda8f816166816703af4f/',
+        'license': 'No licence; the codes belong to the authors credited in each title. Not hosted by '
+                   'RewindBox: the app downloads the original file of each title from this repository and '
+                   'revision. Titles whose authors restrict distribution are left out; only titles, builds '
+                   'and entries not already in switch-cheats-db are added.',
+        'engines': ['melonx'],
+    },
     # No licence either: exefs patches (IPSwitch .pchtxt), read by reference like the cheats above.
     'fl4sh-zip': {
         'name': 'Fl4sh9174/Switch-Emulator-Ultrawide-FPS-Mods',
         'url': 'https://github.com/Fl4sh9174/Switch-Emulator-Ultrawide-FPS-Mods',
         'git': 'https://github.com/Fl4sh9174/Switch-Emulator-Ultrawide-FPS-Mods.git',
-        'revision': '5eed21701e8091389e2e746f073f694ea2ad4ec6',
+        'revision': 'b406f44cf2dcbd0bea1d763eb8737295496666d8',
         'origin': 'https://raw.githubusercontent.com/Fl4sh9174/Switch-Emulator-Ultrawide-FPS-Mods/'
-                  '5eed21701e8091389e2e746f073f694ea2ad4ec6/',
+                  'b406f44cf2dcbd0bea1d763eb8737295496666d8/',
         'license': "Original authors retain their rights. The app reads selected patches from the publisher's ZIP.",
         'engines': ['melonx'],
         'author': 'Fl4sh9174',
@@ -124,9 +138,9 @@ SOURCES = {
         'name': 'StevensND/switch-port-mods (exefs patches: frame rate, resolution, aspect ratio)',
         'url': 'https://github.com/StevensND/switch-port-mods',
         'git': 'https://github.com/StevensND/switch-port-mods.git',
-        'revision': '774e7f7c85561ddd865c1cab555f2a335054d522',
+        'revision': 'd2e3f0e2499b2d21f336cc9cf5e2969ca4eecda1',
         'origin': 'https://raw.githubusercontent.com/StevensND/switch-port-mods/'
-                  '774e7f7c85561ddd865c1cab555f2a335054d522/',
+                  'd2e3f0e2499b2d21f336cc9cf5e2969ca4eecda1/',
         'license': 'No licence; the patches belong to StevensND and to the authors each readme credits. Not hosted by '
                    'RewindBox: the app downloads each patch file from this repository and revision.',
         'engines': ['melonx'],
@@ -216,8 +230,8 @@ SOURCES = {
         'name': 'PCSX2/pcsx2_patches (official PCSX2 patch repository, newer than the engine\'s patches.zip)',
         'url': 'https://github.com/PCSX2/pcsx2_patches',
         'git': 'https://github.com/PCSX2/pcsx2_patches.git',
-        'revision': 'b919d7fb5849feeb30b2da07d02f6dc662f28ba5',
-        'origin': 'https://raw.githubusercontent.com/PCSX2/pcsx2_patches/b919d7fb5849feeb30b2da07d02f6dc662f28ba5/',
+        'revision': '1b2f9080d45ea626df84b818bcedf23c6edd635b',
+        'origin': 'https://raw.githubusercontent.com/PCSX2/pcsx2_patches/1b2f9080d45ea626df84b818bcedf23c6edd635b/',
         'license': 'No licence; each patch belongs to the author its file names. Not hosted by RewindBox: the '
                    'app downloads the game\'s original file from this repository and revision. Only the groups '
                    'the embedded engine does not already ship are listed.',
@@ -227,8 +241,8 @@ SOURCES = {
         'name': 'PeterDelta/PCSX2 (50/60 FPS, widescreen and quality-of-life patches)',
         'url': 'https://github.com/PeterDelta/PCSX2',
         'git': 'https://github.com/PeterDelta/PCSX2.git',
-        'revision': '8ee633941cfdfb233a772e2d28b1a6006624d392',
-        'origin': 'https://raw.githubusercontent.com/PeterDelta/PCSX2/8ee633941cfdfb233a772e2d28b1a6006624d392/',
+        'revision': 'a70812a89913827fded98bb4d0df50e472bebdb1',
+        'origin': 'https://raw.githubusercontent.com/PeterDelta/PCSX2/a70812a89913827fded98bb4d0df50e472bebdb1/',
         'license': 'No licence; the patches belong to PeterDelta and the authors each group names. Not hosted '
                    'by RewindBox: the app downloads the game\'s original file from this repository and revision.',
         'engines': ['armsx2'],
@@ -237,8 +251,8 @@ SOURCES = {
         'name': 'Gabominated/PCSX2 (FPS, widescreen and visual patches)',
         'url': 'https://github.com/Gabominated/PCSX2',
         'git': 'https://github.com/Gabominated/PCSX2.git',
-        'revision': '24eaa108d39a63aec5d53e19b4962bb239f145ef',
-        'origin': 'https://raw.githubusercontent.com/Gabominated/PCSX2/24eaa108d39a63aec5d53e19b4962bb239f145ef/',
+        'revision': 'ada144fcee70ee0f5d6a0ae02f8cc39005b55400',
+        'origin': 'https://raw.githubusercontent.com/Gabominated/PCSX2/ada144fcee70ee0f5d6a0ae02f8cc39005b55400/',
         'license': 'No licence; the patches belong to Gabominated and the authors each group names. Not hosted '
                    'by RewindBox: the app downloads the game\'s original file from this repository and revision.',
         'engines': ['armsx2'],
@@ -254,6 +268,77 @@ SOURCES = {
                    'Only the groups no earlier source has are listed.',
         'engines': ['armsx2'],
     },
+    'xs1l3n7x-pcsx2': {
+        'name': 'xs1l3n7x/pcsx2_cheats_collection (PS2 pnach cheat & enhancement collection)',
+        'url': 'https://github.com/xs1l3n7x/pcsx2_cheats_collection',
+        'git': 'https://github.com/xs1l3n7x/pcsx2_cheats_collection.git',
+        'revision': '6cb57b55939f47dd91a157bfb6cdc7fd157a780c',
+        'origin': 'https://raw.githubusercontent.com/xs1l3n7x/pcsx2_cheats_collection/6cb57b55939f47dd91a157bfb6cdc7fd157a780c/',
+        'license': 'No licence; each group belongs to the original authors credited in its file. Not hosted by '
+                   'RewindBox: the app downloads the game\'s original file from this repository and revision.',
+        'engines': ['armsx2'],
+    },
+    'shadowninja826-pcsx2': {
+        'name': 'shadowninja826/pcsx2_pnach_cheats (PS2 pnach cheat & enhancement collection)',
+        'url': 'https://github.com/shadowninja826/pcsx2_pnach_cheats',
+        'git': 'https://github.com/shadowninja826/pcsx2_pnach_cheats.git',
+        'revision': '56d328be4c4f048896788f8203703b822656b768',
+        'origin': 'https://raw.githubusercontent.com/shadowninja826/pcsx2_pnach_cheats/56d328be4c4f048896788f8203703b822656b768/',
+        'license': 'No licence; each group belongs to the original authors credited in its file. Not hosted by '
+                   'RewindBox: the app downloads the game\'s original file from this repository and revision.',
+        'engines': ['armsx2'],
+    },
+    'complicatiion-pcsx2': {
+        'name': 'complicatiion/pcsx2_europe_cheats_collection (PAL PS2 pnach collection)',
+        'url': 'https://github.com/complicatiion/pcsx2_europe_cheats_collection',
+        'git': 'https://github.com/complicatiion/pcsx2_europe_cheats_collection.git',
+        'revision': '9886a7a771e38d7ba65cf5826544ddc846d78b55',
+        'origin': 'https://raw.githubusercontent.com/complicatiion/pcsx2_europe_cheats_collection/9886a7a771e38d7ba65cf5826544ddc846d78b55/',
+        'license': 'No licence; each group belongs to the original authors credited in its file. Not hosted by '
+                   'RewindBox: the app downloads the game\'s original file from this repository and revision.',
+        'engines': ['armsx2'],
+    },
+    'yukixxl-ps2': {
+        'name': 'YukiXXL/PS2-modding (PS2 pnach cheat & enhancement collection)',
+        'url': 'https://github.com/YukiXXL/PS2-modding',
+        'git': 'https://github.com/YukiXXL/PS2-modding.git',
+        'revision': '942820d901bfeb0180ae6a9efd9692290b04df31',
+        'sparse': 'Cheat_Codes/',
+        'origin': 'https://raw.githubusercontent.com/YukiXXL/PS2-modding/942820d901bfeb0180ae6a9efd9692290b04df31/',
+        'license': 'No licence; each group belongs to YukiXXL and the authors credited in its file. Not hosted '
+                   'by RewindBox: the app downloads the game\'s original file from this repository and revision.',
+        'engines': ['armsx2'],
+    },
+    'theadmiester-pcsx2': {
+        'name': 'TheAdmiester/PCSX2-Cheats (reverse-engineered PS2 camera, FOV and quality-of-life patches)',
+        'url': 'https://github.com/TheAdmiester/PCSX2-Cheats',
+        'git': 'https://github.com/TheAdmiester/PCSX2-Cheats.git',
+        'revision': '7a013d76be1906fb1a2dd9ca39d4e295861ac0fb',
+        'origin': 'https://raw.githubusercontent.com/TheAdmiester/PCSX2-Cheats/7a013d76be1906fb1a2dd9ca39d4e295861ac0fb/',
+        'license': 'No licence; the patches belong to TheAdmiester. Not hosted by RewindBox: the app downloads '
+                   'the game\'s original file from this repository and revision.',
+        'engines': ['armsx2'],
+    },
+    'e75-pcsx2': {
+        'name': 'E75/PCSX2-patches (PS2 enhancement patches)',
+        'url': 'https://github.com/E75/PCSX2-patches',
+        'git': 'https://github.com/E75/PCSX2-patches.git',
+        'revision': 'ce391aa1d5d5cac4467f7865d233cbb076462fe2',
+        'origin': 'https://raw.githubusercontent.com/E75/PCSX2-patches/ce391aa1d5d5cac4467f7865d233cbb076462fe2/',
+        'license': 'No licence; the patches belong to E75. Not hosted by RewindBox: the app downloads the '
+                   'game\'s original file from this repository and revision.',
+        'engines': ['armsx2'],
+    },
+    'scottadkin-gt3': {
+        'name': 'scottadkin/Gran-Turismo-3-NTSC-Patches (Gran Turismo 3 NTSC pnach patches)',
+        'url': 'https://github.com/scottadkin/Gran-Turismo-3-NTSC-Patches',
+        'git': 'https://github.com/scottadkin/Gran-Turismo-3-NTSC-Patches.git',
+        'revision': '0752541972b506eadb0e427da1b176e73eff0624',
+        'origin': 'https://raw.githubusercontent.com/scottadkin/Gran-Turismo-3-NTSC-Patches/0752541972b506eadb0e427da1b176e73eff0624/',
+        'license': 'No licence; the patches belong to scottadkin and the authors each file credits. Not hosted '
+                   'by RewindBox: the app downloads the game\'s original file from this repository and revision.',
+        'engines': ['armsx2'],
+    },
     # ------------------------------------------------------------ Dolphin
     'dolphin-gamesettings': {
         'name': 'Dolphin Sys/GameSettings (dolphin-ios engine revision)',
@@ -267,9 +352,9 @@ SOURCES = {
     },
     'dolphin-upstream': {
         'name': 'Dolphin Sys/GameSettings (dolphin-emu master)',
-        'url': 'https://github.com/dolphin-emu/dolphin/tree/c5069249b473da2427c89a698f1338aeb4011034/Data/Sys/GameSettings',
+        'url': 'https://github.com/dolphin-emu/dolphin/tree/413bd3dad0c594edfba8c06d38d3836d4536f0ff/Data/Sys/GameSettings',
         'git': 'https://github.com/dolphin-emu/dolphin.git',
-        'revision': 'c5069249b473da2427c89a698f1338aeb4011034',
+        'revision': '413bd3dad0c594edfba8c06d38d3836d4536f0ff',
         'sparse': 'Data/Sys/GameSettings/',
         'license': 'GPL-2.0-or-later (Dolphin); code credits kept in each name.',
         'engines': ['dolphin'],
@@ -285,20 +370,29 @@ SOURCES = {
     },
     'slippi-gamesettings': {
         'name': 'Slippi Ishiiruka Sys/GameSettings',
-        'url': 'https://github.com/project-slippi/Ishiiruka/tree/07b2d287a1f074942811d13b3c990fa29401ba7c/Data/Sys/GameSettings',
+        'url': 'https://github.com/project-slippi/Ishiiruka/tree/e0e798cb6c8dfa6e8a5565805b6709974284468e/Data/Sys/GameSettings',
         'git': 'https://github.com/project-slippi/Ishiiruka.git',
-        'revision': '07b2d287a1f074942811d13b3c990fa29401ba7c',
+        'revision': 'e0e798cb6c8dfa6e8a5565805b6709974284468e',
         'sparse': 'Data/Sys/GameSettings/',
         'license': 'GPL-2.0-or-later (Dolphin/Ishiiruka).',
         'engines': ['dolphin'],
     },
     'mpn-gamesettings': {
         'name': 'Dolphin-MPN (Mario Party Netplay) Sys/GameSettings',
-        'url': 'https://github.com/MarioPartyNetplay/Dolphin-MPN/tree/cb414b1d65213869928ccb2b6fd0d2406d04bfe0/Data/Sys/GameSettings',
+        'url': 'https://github.com/MarioPartyNetplay/Dolphin-MPN/tree/54d89595b3b947fa9f2c310b1e515cbc993483b7/Data/Sys/GameSettings',
         'git': 'https://github.com/MarioPartyNetplay/Dolphin-MPN.git',
-        'revision': 'cb414b1d65213869928ccb2b6fd0d2406d04bfe0',
+        'revision': '54d89595b3b947fa9f2c310b1e515cbc993483b7',
         'sparse': 'Data/Sys/GameSettings/',
         'license': 'GPL-2.0-or-later (Dolphin).',
+        'engines': ['dolphin'],
+    },
+    'primehack-gamesettings': {
+        'name': 'PrimeHack (Dolphin fork) Sys/GameSettings',
+        'url': 'https://github.com/shiiion/dolphin/tree/53f53e0f5bad27ad62a807cb93b136d84f68777f/Data/Sys/GameSettings',
+        'git': 'https://github.com/shiiion/dolphin.git',
+        'revision': '53f53e0f5bad27ad62a807cb93b136d84f68777f',
+        'sparse': 'Data/Sys/GameSettings/',
+        'license': 'GPL-2.0-or-later (Dolphin/PrimeHack).',
         'engines': ['dolphin'],
     },
     'admentus-enhancement-codes': {
@@ -332,7 +426,7 @@ SWITCH_LINE = re.compile(r'^[0-9A-Fa-f]{8}( [0-9A-Fa-f]{8}){0,3}$')
 RESTRICTION_INPUTS = {
     'gbatemp-matias3ds': {
         'git': 'https://github.com/exefer/gbatemp-matias3ds-cheats.git',
-        'revision': 'ca85a7c9a30983a9084ba49866369a67f3d152a5',
+        'revision': '2ad8e90766a2819bb9420552a9ac261b531f980c',
     },
 }
 RPCS3_HASH = re.compile(r'^PPU-[0-9a-fA-F]{40}$')
@@ -512,7 +606,7 @@ def fetch_git(cache, source_id, offline):
             raise SystemExit(f'{source_id}: cached revision {head} is not the pinned one')
     if offline:
         raise SystemExit(f'{source_id}: missing from the cache')
-    subprocess.run(['rm', '-rf', str(target)], check=True)
+    shutil.rmtree(target, ignore_errors=True)
     subprocess.run(['git', 'init', '-q', str(target)], check=True)
     subprocess.run(['git', '-C', str(target), 'remote', 'add', 'origin', source['git']], check=True)
     fetch = ['git', '-C', str(target), 'fetch', '-q', '--depth', '1']
@@ -531,7 +625,8 @@ def fetch_rpcs3(cache, offline):
     if not target.exists():
         if offline:
             raise SystemExit('rpcs3-patches: missing from the cache')
-        with urllib.request.urlopen(source['download'], timeout=120) as response:
+        req = urllib.request.Request(source['download'], headers={'User-Agent': 'RewindBox-Enhancements/1'})
+        with urllib.request.urlopen(req, timeout=120) as response:
             payload = json.loads(response.read())
         target.write_text(payload['patch'], encoding='utf-8')
     text = target.read_text(encoding='utf-8')
@@ -775,15 +870,19 @@ def repair_mojibake(name):
     return None if MOJIBAKE.search(fixed) else fixed
 
 
-def switch_restricted_titles(scdb, matias):
-    """Title IDs whose authors limit distribution, in either collection."""
+def switch_restricted_titles(scdbs, matias):
+    """Title IDs whose authors limit distribution, in any collection."""
     restricted = set()
-    for folder in ('cheats', 'cheats_gfx', 'cheats_gbatemp'):
-        for path in sorted((scdb / folder).glob('*.json')):
-            data = json.loads(path.read_text(encoding='utf-8'))
-            for file_name, credit in (data.get('attribution') or {}).items():
-                if RESTRICTED.search(file_name) or RESTRICTED.search(str(credit)):
-                    restricted.add(path.stem.upper())
+    roots = scdbs if isinstance(scdbs, (list, tuple)) else (scdbs,)
+    for scdb in roots:
+        for folder in ('cheats', 'cheats_gfx', 'cheats_gbatemp'):
+            if not (scdb / folder).exists():
+                continue
+            for path in sorted((scdb / folder).glob('*.json')):
+                data = json.loads(path.read_text(encoding='utf-8'))
+                for file_name, credit in (data.get('attribution') or {}).items():
+                    if RESTRICTED.search(file_name) or RESTRICTED.search(str(credit)):
+                        restricted.add(path.stem.upper())
     for path in sorted((matias / 'titles').glob('*/cheats/*.txt')):
         if RESTRICTED.search(path.read_text(encoding='utf-8', errors='replace')):
             restricted.add(path.parts[-3].upper())
@@ -1087,95 +1186,103 @@ def build_melonx_zip(root, titles, restricted, stats):
                 stats['fl4sh_' + key[0] + '_entries'] += 1
 
 
-def build_melonx(scdb, matias, stats, exefs=(), archives=None):
-    """switch-cheats-db by reference: per title, the origin files (path, size,
-    SHA-256 at the pinned revision) and, per program and Build ID, the key of
-    the code in that file. The app downloads the file and reads the lines.
-    `exefs` adds the patch files of (checkout, source id) repositories the same way."""
-    restricted = switch_restricted_titles(scdb, matias)
+def build_melonx(scdb, matias, stats, exefs=(), archives=None, extra_scdbs=()):
+    """switch-cheats-db (and compatible JSON cheat repositories) by reference: per title, the origin files
+    (path, size, SHA-256 at the pinned revision) and, per program and Build ID, the key of the code in that
+    file. The app downloads the file and reads the lines. `exefs` adds the patch files of (checkout, source id)
+    repositories the same way."""
+    json_sources = [(scdb, 'switch-cheats-db'), *extra_scdbs]
+    restricted = switch_restricted_titles([root for root, _ in json_sources], matias)
     stats['melonx_restricted_titles'] = sorted(restricted)
     titles = {}
-    for folder, default in (('cheats', 'cheat'), ('cheats_gfx', 'graphics')):
-        for path in sorted((scdb / folder).glob('*.json')):
-            tid = path.stem.upper()
-            if not SWITCH_TITLE.match(tid):
-                stats['melonx_rejected_titles'] += 1
+    for repo_root, source_id in json_sources:
+        for folder, default in (('cheats', 'cheat'), ('cheats_gfx', 'graphics')):
+            if not (repo_root / folder).exists():
                 continue
-            if tid in restricted:
-                stats['melonx_restricted_skipped'] += 1
-                continue
-            raw = path.read_bytes()
-            data = json.loads(raw)
-            record = titles.setdefault(tid, {'title': '', 'credits': [], 'origin': [], 'master': {},
-                                             'entries': {}, 'seen': {}})
-            origin = len(record['origin'])
-            used = False
-            for file_name, credit in sorted((data.get('attribution') or {}).items()):
-                if not record['title']:
-                    record['title'] = clean_label(re.sub(r'\.txt$', '', file_name, flags=re.I), 120)
-                # Attribution files sometimes repeat the codes: keep every other line.
-                prose = ' '.join(l.strip() for l in str(credit).splitlines()
-                                 if l.strip() and not SWITCH_LINE.match(l.strip())
-                                 and not (l.strip().startswith('[') and l.strip().endswith(']')))
-                prose = re.sub(r'\s+', ' ', prose).strip()[:2000]
-                if prose and prose not in record['credits'] and len(record['credits']) < 64:
-                    record['credits'].append(prose)
-            for build, cheats in data.items():
-                if build == 'attribution':
+            for path in sorted((repo_root / folder).glob('*.json')):
+                tid = path.stem.upper()
+                if not SWITCH_TITLE.match(tid):
+                    stats['melonx_rejected_titles'] += 1
                     continue
-                if not SWITCH_BUILD.match(build) or not isinstance(cheats, dict):
-                    stats['melonx_rejected_builds'] += 1
+                if tid in restricted:
+                    stats['melonx_restricted_skipped'] += 1
                     continue
-                for raw_name, code in cheats.items():
-                    lines = switch_lines(str(code).split('\n')[1:])
-                    if lines is None:
-                        stats['melonx_rejected_cheats'] += 1
+                raw = path.read_bytes()
+                if len(raw) > 16 << 20:
+                    stats['melonx_rejected_titles'] += 1
+                    continue
+                data = json.loads(raw)
+                record = titles.setdefault(tid, {'title': '', 'credits': [], 'origin': [], 'master': {},
+                                                 'entries': {}, 'seen': {}})
+                origin = len(record['origin'])
+                used = False
+                for file_name, credit in sorted((data.get('attribution') or {}).items()):
+                    if not record['title']:
+                        record['title'] = clean_label(re.sub(r'\.txt$', '', file_name, flags=re.I), 120)
+                    # Attribution files sometimes repeat the codes: keep every other line.
+                    prose = ' '.join(l.strip() for l in str(credit).splitlines()
+                                     if l.strip() and not SWITCH_LINE.match(l.strip())
+                                     and not (l.strip().startswith('[') and l.strip().endswith(']')))
+                    prose = re.sub(r'\s+', ' ', prose).strip()[:2000]
+                    if prose and prose not in record['credits'] and len(record['credits']) < 64:
+                        record['credits'].append(prose)
+                for build, cheats in data.items():
+                    if build == 'attribution':
                         continue
-                    pointer = {'o': origin, 'k': raw_name}
-                    if raw_name.strip().startswith('{'):
-                        record['master'].setdefault(build, pointer)  # on with any cheat of its build
-                        used = True
+                    if not SWITCH_BUILD.match(build) or not isinstance(cheats, dict):
+                        stats['melonx_rejected_builds'] += 1
                         continue
-                    name = repair_mojibake(switch_name(raw_name))
-                    if not name:
-                        stats['melonx_rejected_cheats'] += 1
-                        continue
-                    seen = record['seen'].setdefault(build, set())
-                    body = tuple(lines)
-                    entry = record['entries'].get(name.casefold())
-                    category = classify(name, default)
-                    if entry is None:
-                        if body in seen:
+                    for raw_name, code in cheats.items():
+                        lines = switch_lines(str(code).split('\n')[1:])
+                        if lines is None:
+                            stats['melonx_rejected_cheats'] += 1
+                            continue
+                        pointer = {'o': origin, 'k': raw_name}
+                        if raw_name.strip().startswith('{'):
+                            if build not in record['master']:
+                                record['master'][build] = pointer  # on with any cheat of its build
+                                used = True
+                            continue
+                        name = repair_mojibake(switch_name(raw_name))
+                        if not name:
+                            stats['melonx_rejected_cheats'] += 1
+                            continue
+                        seen = record['seen'].setdefault(build, set())
+                        body = tuple(lines)
+                        entry = record['entries'].get(name.casefold())
+                        category = classify(name, default)
+                        if entry is None:
+                            if body in seen:
+                                stats['melonx_duplicate_cheats'] += 1
+                                continue
+                            entry = record['entries'][name.casefold()] = {
+                                'id': stable_id('melonx', tid, name.casefold()), 'cat': category, 'name': name,
+                                'source': source_id, 'builds': {}}
+                        if category != 'cheat' and entry['cat'] == 'cheat':
+                            entry['cat'] = category
+                        if build in entry['builds'] or body in seen:
                             stats['melonx_duplicate_cheats'] += 1
                             continue
-                        entry = record['entries'][name.casefold()] = {
-                            'id': stable_id('melonx', tid, name.casefold()), 'cat': category, 'name': name,
-                            'source': 'switch-cheats-db', 'builds': {}}
-                    if category != 'cheat' and entry['cat'] == 'cheat':
-                        entry['cat'] = category
-                    if build in entry['builds'] or body in seen:
-                        stats['melonx_duplicate_cheats'] += 1
-                        continue
-                    entry['builds'][build] = pointer
-                    # What the code stores to, for the alternatives' groups; never published.
-                    writes = atmosphere_writes(lines)
-                    if writes is not None:
-                        entry.setdefault('_writes', {})[build] = writes
-                    else:
-                        stats['melonx_alt_codes_not_compared'] += 1
-                    seen.add(body)
-                    used = True
-            if used:
-                record['origin'].append({'source': 'switch-cheats-db', 'path': f'{folder}/{path.name}',
-                                         'size': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()})
-            else:
-                # Pointers into an unused file are never written; keep indexes dense.
-                assert not any(p['o'] == origin for e in record['entries'].values() for p in e['builds'].values())
+                        entry['builds'][build] = pointer
+                        # What the code stores to, for the alternatives' groups; never published.
+                        writes = atmosphere_writes(lines)
+                        if writes is not None:
+                            entry.setdefault('_writes', {})[build] = writes
+                        else:
+                            stats['melonx_alt_codes_not_compared'] += 1
+                        seen.add(body)
+                        used = True
+                if used:
+                    record['origin'].append({'source': source_id, 'path': f'{folder}/{path.name}',
+                                             'size': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()})
+                else:
+                    # Pointers into an unused file are never written; keep indexes dense.
+                    assert not any(p['o'] == origin for e in record['entries'].values() for p in e['builds'].values())
     for root, source_id in exefs:
         build_melonx_exefs(root, source_id, titles, restricted, stats)
     if archives is not None:
         build_melonx_zip(archives, titles, restricted, stats)
-    versions = switch_versions(scdb)
+    versions = switch_versions_merged([root for root, _ in json_sources])
     out = {}
     for tid, record in sorted(titles.items()):
         entries = sorted(record['entries'].values(), key=lambda e: (e['cat'], e['name'].casefold()))
@@ -1195,6 +1302,30 @@ def switch_versions(scdb):
         return {}
     data = json.loads(path.read_bytes())
     return data if isinstance(data, dict) else {}
+
+
+def switch_versions_merged(roots):
+    """Merge versions.json across Switch cheat repositories; the first repository keeps its existing
+    values while later repositories supply missing titles, newer updates and extra build numbers."""
+    merged = {}
+    for root in roots:
+        for tid, value in switch_versions(root).items():
+            key = tid.lower()
+            if not isinstance(value, dict):
+                continue
+            existing = merged.get(key)
+            if existing is None:
+                merged[key] = dict(value)
+                continue
+            for field, item in value.items():
+                if field == 'latest':
+                    if isinstance(item, int) and not isinstance(item, bool):
+                        prev = existing.get('latest')
+                        if not isinstance(prev, int) or isinstance(prev, bool) or item > prev:
+                            existing['latest'] = item
+                elif field not in existing or not existing[field]:
+                    existing[field] = item
+    return merged
 
 
 def switch_title(versions, tid):
@@ -1701,6 +1832,13 @@ PS2_ORIGIN = (
     ('peterdelta-pcsx2', 'patches/*.pnach', 'PeterDelta'),
     ('gabominated-pcsx2', 'PCSX2 Patches/*.pnach', 'Gabominated'),
     ('nethersx2-cheats', 'cheats_*/*.pnach', 'NetherSX2'),
+    ('xs1l3n7x-pcsx2', 'cheats/*.pnach', 'xs1l3n7x'),
+    ('shadowninja826-pcsx2', '*.pnach', 'shadowninja826'),
+    ('complicatiion-pcsx2', 'cheats/*.pnach', 'complicatiion'),
+    ('yukixxl-ps2', 'Cheat_Codes/**/*.pnach', 'YukiXXL'),
+    ('theadmiester-pcsx2', '**/*.pnach', 'TheAdmiester'),
+    ('e75-pcsx2', '**/*.pnach', 'E75'),
+    ('scottadkin-gt3', '**/*.pnach', 'scottadkin'),
 )
 PS2_CRC_FILE = re.compile(r'^([0-9A-Fa-f]{8})\.pnach$')
 ORIGIN_NOTICE = ('// No licence is stated by this source. RewindBox does not host these lines: the app read them '
@@ -2006,6 +2144,7 @@ DOLPHIN_EXTRA = (
     ('ishiiruka-gamesettings', 'Data/Sys/GameSettings/*.ini'),
     ('slippi-gamesettings', 'Data/Sys/GameSettings/*.ini'),
     ('mpn-gamesettings', 'Data/Sys/GameSettings/*.ini'),
+    ('primehack-gamesettings', 'Data/Sys/GameSettings/*.ini'),
     # GameCube discs only: the VC files target WADs modified by Patcher64+.
     ('admentus-enhancement-codes', "Paper Mario, TTYD (GC)/G8ME01.ini"),
     ('admentus-enhancement-codes', "Zelda, Collector's Edition (GC)/PZLE01.ini"),
@@ -2388,8 +2527,10 @@ def main():
         raise SystemExit('--reuse-engines needs a published catalogue')
     stats = collections.defaultdict(int)
     # A reused engine's sources are not fetched: its records come from the published shards.
+    prev_source_revs = {s['id']: s.get('revision') for s in (previous or {}).get('sources', [])}
+    artemis_changed = any(prev_source_revs.get(sid) != SOURCES[sid]['revision'] for sid in ARTEMIS_SOURCES)
     needed = {source_id for source_id, source in SOURCES.items()
-              if 'git' in source and (set(source['engines']) - reuse or source.get('merge'))}
+              if 'git' in source and (set(source['engines']) - reuse or (source.get('merge') and artemis_changed))}
     git = {source_id: fetch_git(args.cache, source_id, args.offline) for source_id in sorted(needed)}
     engines = {}
     for engine in ENGINES:
@@ -2405,7 +2546,9 @@ def main():
             engines[engine] = build_melonx(git['switch-cheats-db'],
                                            fetch_git(args.cache, 'gbatemp-matias3ds', args.offline), stats,
                                            exefs=[(git[source_id], source_id) for source_id in
-                                                  ('keatonthebot-pchtxt', 'stevensnd-port-mods', 'stevensnd-ue4-mods')], archives=git['fl4sh-zip'])
+                                                  ('keatonthebot-pchtxt', 'stevensnd-port-mods', 'stevensnd-ue4-mods')],
+                                           archives=git['fl4sh-zip'],
+                                           extra_scdbs=[(git['sthetix-nx-cheats-db'], 'sthetix-nx-cheats-db')])
         elif engine == 'rpcs3':
             engines[engine] = build_rpcs3(fetch_rpcs3(args.cache, args.offline), stats)
         elif engine == 'armsx2':
@@ -2414,7 +2557,7 @@ def main():
             engines[engine] = build_azahar(git['sharkive-3ds'], stats)
         else:
             engines[engine] = build_dolphin(git, stats)
-        if engine == 'rpcs3':
+        if engine == 'rpcs3' and (engine not in reuse or artemis_changed):
             merge_rpcs3_artemis(engines[engine], [(git[s], s) for s in ARTEMIS_SOURCES], stats)
     flags = {engine: finish_flags(engine, records) for engine, records in engines.items()}
     for record in engines['melonx'].values():
