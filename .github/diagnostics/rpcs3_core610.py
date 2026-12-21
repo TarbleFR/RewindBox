@@ -121,6 +121,13 @@ def load_spec(path=SPEC_PATH):
                 "core build spec: replaced MoltenVK dependency")
         _hex(replaced["source"], HEX40, "replaced MoltenVK dependency source")
         _hex(replaced["library_sha256"], HEX64, "replaced MoltenVK library")
+    if "static_deps" in spec and spec["static_deps"] is not None:
+        sd = spec["static_deps"]
+        require(isinstance(sd, dict) and set(sd) == {"run", "source", "artifact_sha256", "receipt_sha256"}
+                and type(sd["run"]) is int, "core build spec: static_deps")
+        _hex(sd["source"], HEX40, "static_deps source")
+        _hex(sd["artifact_sha256"], HEX64, "static_deps artifact digest")
+        _hex(sd["receipt_sha256"], HEX64, "static_deps receipt digest")
     modes = spec["native_modes"]
     require(modes["reused"] == sorted(set(modes["reused"])) and type(modes["reused_count"]) is int
             and modes["reused_count"] == 2 * len(modes["reused"]) and modes["affected"]
@@ -175,13 +182,20 @@ INPUTS = [
     GATE_PATH,
     ".github/diagnostics/rpcs3_mvk_cache_core.py",
     ".github/diagnostics/rpcs3_mvk_dependency_artifact.py",
+    ".github/diagnostics/rpcs3_static_deps_artifact.py",
     ".github/diagnostics/rpcs3_core_apple_host.py",
     WORKFLOW,
+    ".github/workflows/rpcs3-static-deps.yml",
     "build-utils/rpcs3/core-build.json",
     SPEC["delta"]["manifest"],
     SPEC["delta"]["patch"],
     SPEC["route"]["driver"],
     SPEC["route"]["recipe_patch"],
+    "build-utils/rpcs3/build_rpcs3_static_deps.py",
+    "build-utils/rpcs3/fetch_ios_submodules.py",
+    "build-utils/rpcs3/run_syntax_gate_parallel.py",
+    "build-utils/rpcs3/verify_prebuilt_build_graph.py",
+    "build-utils/rpcs3/rpcs3_objcache_seed.py",
     "build-utils/rpcs3/build_moltenvk_deferred_cache.py",
     "build-utils/rpcs3/patch_moltenvk_deferred_cache.py",
     "build-utils/rpcs3/patches/moltenvk-1.4.2-deferred-cache.patch",
@@ -388,17 +402,28 @@ def prepare(source, dependency_run, dependency_source):
                 f"MoltenVK dependency differs from the one Core {REFERENCE_BUILD} linked")
     recipe = module("core_recipe", ROOT / SPEC["route"]["driver"])
     require(sha(recipe.recipe_bytes()) == recipe.AFTER, "candidate recipe identity changed")
-    require({"original_recipe_sha256": recipe.BEFORE, "recipe_patch_sha256": recipe.PATCH_SHA,
-             "candidate_recipe_sha256": recipe.AFTER} == {key: reference_identity["build_recipe"][key] for key in
-                                                          ("original_recipe_sha256", "recipe_patch_sha256", "candidate_recipe_sha256")},
-            f"the recipe differs from the one Core {REFERENCE_BUILD} executed")
+    require(recipe.BEFORE == reference_identity["build_recipe"]["original_recipe_sha256"],
+            "frozen original Core recipe changed")
     core_compiler = compiler()
+    static_deps_bound = None
+    declared_static = SPEC.get("static_deps")
+    if declared_static:
+        import rpcs3_static_deps_artifact as static_deps_mod
+        static_deps_bound = static_deps_mod.authenticate(
+            declared_static["run"],
+            declared_static["source"],
+            OUT / "static-deps",
+            expected_compiler=core_compiler,
+            expected_receipt_sha256=declared_static["receipt_sha256"],
+            expected_artifact_sha256=declared_static["artifact_sha256"],
+        )
     proof = {"schema": 1, "type": CORE_TYPE, "build": BUILD, "source": command("git", "rev-parse", "HEAD"),
              "source_root": str(source), "input_sha256": input_hashes(), "build_spec_sha256": file_sha(SPEC_PATH),
              "source_closure": closure,
              "delivered_identity_sha256": DELIVERED_IDENTITY_SHA, "delivered_proof_sha256": DELIVERED_PROOF_SHA,
              "delivered_reference_build": REFERENCE_BUILD,
-             "dependency": dep, "reused_native_modes": reused_modes(reference_identity, source),
+             "dependency": dep, "static_deps": static_deps_bound,
+             "reused_native_modes": reused_modes(reference_identity, source),
              "affected_native_modes": AFFECTED_MODES, "native_modes_executed_in_core_job": 0,
              "apple_host_tests": apple_host_test_plan(),
              "core_compiler": core_compiler, "delivered_core_compiler": original["core_compiler"],
@@ -445,6 +470,34 @@ def verify_package(path):
     if "staged_package_root" in proof:
         staged = dependency.verify_package(Path(proof["staged_package_root"]), dep["source"])
         require(staged["library_sha256"] == dep["library_sha256"], "staged dependency bytes changed")
+    static_deps = proof.get("static_deps")
+    declared_static = SPEC.get("static_deps")
+    require(bool(static_deps) == bool(declared_static), "static_deps declaration/proof mismatch")
+    if static_deps:
+        import rpcs3_static_deps_artifact as static_deps_mod
+        require(set(static_deps["metadata_paths"]) == set(static_deps["metadata_sha256"]), "static_deps metadata scope changed")
+        for name, metadata in static_deps["metadata_paths"].items():
+            require(file_sha(metadata) == static_deps["metadata_sha256"][name], "static_deps metadata changed")
+        static_deps_mod.validate_run(
+            load(static_deps["metadata_paths"]["run.json"]),
+            load(static_deps["metadata_paths"]["jobs.json"]),
+            static_deps["run"],
+            static_deps["source"],
+        )
+        sd_root = Path(static_deps["metadata_paths"]["run.json"]).parent
+        sd_zip = sd_root / "static-deps.zip"
+        require(
+            sd_zip.stat().st_size == static_deps["artifact"]["bytes"]
+            and file_sha(sd_zip) == static_deps["artifact"]["sha256"] == declared_static["artifact_sha256"],
+            "authenticated static_deps archive changed",
+        )
+        checked_sd = static_deps_mod.verify_package(
+            Path(static_deps["package_root"]),
+            static_deps["source"],
+            expected_compiler=proof["core_compiler"],
+        )
+        require(checked_sd["receipt_sha256"] == static_deps["receipt_sha256"] == declared_static["receipt_sha256"],
+                "authenticated static_deps receipt changed")
     require(platform.system() == "Darwin" and platform.machine() == "arm64", "candidate Core build needs Apple ARM64")
     require(compiler() == proof["core_compiler"], "Core compiler changed during the run")
     return proof
@@ -504,6 +557,7 @@ def identity(directory):
             "core_input_sha256": closure["current_core_input_sha256"], "candidate_input_sha256": proof["input_sha256"],
             "build_spec_sha256": proof["build_spec_sha256"],
             "codegen": CODEGEN, "build_recipe": proof["build_recipe"], "moltenvk_dependency": proof["dependency"],
+            "static_deps": proof.get("static_deps"),
             "actual_link": link, "actual_ios_syntax_compile_link_passed": True,
             "generated_build_inputs": proof["generated_build_inputs"],
             "delivered_reference": {"build": REFERENCE_BUILD, "source": DELIVERED_SOURCE,
@@ -527,8 +581,13 @@ def identity(directory):
 def github_outputs():
     """Values the workflow needs before the gate runs (run-name and job names cannot read a file)."""
     baseline = SPEC["apple_host_tests"]["baseline"]
+    recipe = module("core_recipe_outputs", ROOT / SPEC["route"]["driver"])
+    sd = SPEC.get("static_deps") or {}
     return {"build": BUILD, "reference_build": REFERENCE_BUILD, "reference_source": DELIVERED_SOURCE,
             "dependency_run": SPEC["moltenvk_dependency"]["run"], "dependency_source": SPEC["moltenvk_dependency"]["source"],
+            "static_deps_run": sd.get("run", ""), "static_deps_source": sd.get("source", ""),
+            "static_deps_receipt_sha256": sd.get("receipt_sha256", "none"),
+            "recipe_sha256": recipe.AFTER,
             "apple_baseline_source": baseline["source"], "apple_baseline_short": baseline["source"][:8],
             "apple_baseline_patch_sha256": baseline["canonical_patch_sha256"]}
 

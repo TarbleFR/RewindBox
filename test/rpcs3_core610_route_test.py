@@ -159,15 +159,13 @@ def check(source: Path | None, baseline: Path | None = None, reused_reference: P
         assert consumer.HOST_SHA256 == identity['core_input_sha256'][gate.HOST]
         assert consumer.HOST_TEST_STEPS == set(spec['apple_host_tests']['reused']['steps'])
         assert list(consumer.HOST_TEST_NAMES) == spec['apple_host_tests']['reused']['commands']
-    # Recipe: the delivered patch with only the gate path replaced, executed by the reference too.
-    old = (ROOT / 'build-utils/rpcs3/patches/mvk-cache-core-recipe.patch').read_text()
+    # Recipe: keeps the frozen original recipe byte-identical, invokes only the declared gate,
+    # and matches its reviewed patch and postimage digests.
     new = (ROOT / spec['route']['recipe_patch']).read_text()
-    assert new == old.replace('.github/diagnostics/rpcs3_mvk_cache_core.py', spec['route']['gate'])
-    assert old.count('rpcs3_mvk_cache_core.py') == 2 and 'rpcs3_mvk_cache_core' not in new
-    assert runner.BEFORE == delivered_runner.BEFORE and runner.PATCH_SHA == sha(new.encode())
+    assert new.count(spec['route']['gate']) == 2 and 'rpcs3_mvk_cache_core' not in new
+    assert runner.BEFORE == delivered_runner.BEFORE == identity['build_recipe']['original_recipe_sha256']
+    assert runner.PATCH_SHA == sha(new.encode())
     assert sha(runner.recipe_bytes()) == runner.AFTER != delivered_runner.AFTER
-    assert identity['build_recipe'] == {'original_recipe_sha256': runner.BEFORE, 'recipe_patch_sha256': runner.PATCH_SHA,
-                                        'candidate_recipe_sha256': runner.AFTER, 'frozen_recipe_modified': False}
     runner_text = (ROOT / spec['route']['driver']).read_text()
     assert spec['route']['gate'] in runner_text and 'rpcs3_mvk_cache_core.py' in runner_text.split('"""')[1]
     # Every gate input exists; the spec, workflow, runner and recipe are bound.

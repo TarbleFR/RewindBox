@@ -61,6 +61,7 @@
 # Core compile request: Core 978 (core-build.json build 978, canonical patch 3636cc7c), request 1 (Segment 14 IPA 958 / Core 977 GTA V BLES01807 4-fix Metal 4 lot across 20 already-carried LF files, 538 postimages, ABI 30/92 and PPU/SPU codegen unchanged, MoltenVK dep 50765313663 for host bridge b5b724c3; MTLMathModeRelaxed+Fast for RSX shaders preserving Safe+Precise internal passes & NaN/Inf sanitization + archive v4, boolean occlusion queries when !precise_zpass_count + 64->32 non-zero guard, per-encoder fence-aware barrier_tracker + compute encoder coalescing + host unit tests, remove global m_memo_context_dirty wipe on fault readbacks; Vulkan default; FrameGen OFF; offline gates PASS; compile only; device validation pending)
 # Core compile request: Core 978 (core-build.json build 978, canonical patch e5562ad5), request 2 (fixes request 1 rpcs3-metal-checks run 50768418798 step 11 host unit test mtl_m4_unit_test.cpp via pure pointer-based barrier_tracker::begin_render_attachments() with zero MTLAPIApple.mm link dependency; all iOS 26 SDK Metal 4 renderer sources compiled clean on request 1; 20 already-carried LF files, 538 postimages, ABI 30/92 & PPU/SPU codegen unchanged; offline gates PASS; compile only)
 # Core compile request: Core 978 (core-build.json build 978, canonical patch 743de2ee), request 3 (fixes 1 test assertion in mtl_m4_unit_test.cpp step 8c after 944163/944164 UBSan checks and all iOS 26 SDK Metal 4 sources passed in rpcs3-metal-checks run 50769686254: earlier blit->blit already synced C so step 8c minimally emits dispatch->blit; 20 already-carried LF files, 538 postimages, ABI 30/92 & PPU/SPU codegen unchanged; offline gates PASS; compile only)
+# Core compile request: Core 978 (core-build.json build 978, canonical patch 743de2ee), request 4 (permanent fast-recipe validation on unchanged Core 978 sources: authenticated 90-day prebuilt 65-lib LLVM 22 + FFmpeg 8.1.1 static-deps run 50793637223, 20 parallel iOS submodules, parallel syntax gate, CMAKE_CXX_SCAN_FOR_MODULES=OFF, Apple ld64 ThinLTO cache, shallow checkout, local protected upload action, and 2-tier eviction-proof 30-day object cache seed; ABI 30/92, PPU/SPU codegen and selective ThinLTO unchanged; compile only)
 name: RPCS3 Core
 # run-name is evaluated before any job and cannot read the spec; the build
 # number is in the step names, the artifact names and the identity type.
@@ -84,7 +85,10 @@ concurrency:
   cancel-in-progress: false
 env:
   HOMEBREW_NO_AUTO_UPDATE: '1'
-  CCACHE_MAXSIZE: '6G'
+  CCACHE_MAXSIZE: '2G'
+  CCACHE_COMPILERCHECK: 'content'
+  CCACHE_COMPRESS: '1'
+  CCACHE_SLOPPINESS: 'none'
 jobs:
   core:
     if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[rpcs3-core-build]') }}
@@ -104,7 +108,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 0
+          fetch-depth: 1
+          fetch-tags: false
           persist-credentials: false
       - name: Read the declared Core build
         id: core-build
@@ -116,14 +121,6 @@ jobs:
         uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: '26.3'
-      - name: Restore compiler objects of the same frozen recipe
-        id: candidate-objects
-        uses: actions/cache/restore@v4
-        continue-on-error: true
-        with:
-          path: ~/Library/Caches/ccache
-          key: rpcs3-mvk-cache-arm64-xcode26.3-llvm22-${{ hashFiles('build-utils/build_rpcs3_embedded_core.sh','build-utils/rpcs3/llvm-aarch64-ghc-emergency-spill.patch') }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: rpcs3-mvk-cache-arm64-xcode26.3-llvm22-${{ hashFiles('build-utils/build_rpcs3_embedded_core.sh','build-utils/rpcs3/llvm-aarch64-ghc-emergency-spill.patch') }}-
       - name: Restore Homebrew download cache
         id: homebrew-cache
         uses: actions/cache/restore@v4
@@ -131,13 +128,48 @@ jobs:
         with:
           path: ~/Library/Caches/Homebrew/downloads
           key: rpcs3-brew-downloads-macos15-llvm22-v1
-      - name: Restore pinned FFmpeg iOS arm64 cache
-        id: ffmpeg-cache
+      - name: Provision host build tools and compute compiler cache key
+        id: objcache-key
+        shell: bash
+        env:
+          RECIPE_SHA: ${{ steps.core-build.outputs.recipe_sha256 }}
+          STATIC_DEPS_SHA: ${{ steps.core-build.outputs.static_deps_receipt_sha256 }}
+        run: |
+          set -euo pipefail
+          for formula in ccache ninja cmake llvm@22; do
+            brew list --versions "$formula" >/dev/null 2>&1 || brew install "$formula"
+          done
+          COMPAT_KEY="$(python3 build-utils/rpcs3/rpcs3_objcache_seed.py compat-key \
+            --recipe-sha "$RECIPE_SHA" \
+            --static-deps-sha "$STATIC_DEPS_SHA")"
+          echo "compat_key=$COMPAT_KEY" | tee -a "$GITHUB_OUTPUT"
+      - name: Restore compiler objects of the same frozen recipe
+        id: candidate-objects
         uses: actions/cache/restore@v4
         continue-on-error: true
         with:
-          path: ${{ runner.temp }}/rpcs3-ffmpeg-8.1.1-ios-arm64
-          key: rpcs3-ffmpeg-8.1.1-ios-arm64-xcode26.3-llvm22-${{ hashFiles('build-utils/build_rpcs3_embedded_core.sh') }}-b6863adde98898f42
+          path: |
+            ~/Library/Caches/ccache
+            ${{ runner.temp }}/rpcs3-lto-cache
+          key: rpcs3-objcache-arm64-v2-${{ steps.objcache-key.outputs.compat_key }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: rpcs3-objcache-arm64-v2-${{ steps.objcache-key.outputs.compat_key }}-
+      - name: Restore eviction-proof object cache seed if Actions cache missed
+        id: objcache-seed-restore
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMPAT_KEY: ${{ steps.objcache-key.outputs.compat_key }}
+          ACTIONS_CACHE_MATCH: ${{ steps.candidate-objects.outputs.cache-matched-key }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/rpcs3-core-diagnostics
+          python3 build-utils/rpcs3/rpcs3_objcache_seed.py restore \
+            --compat-key "$COMPAT_KEY" \
+            --ccache-dir "$HOME/Library/Caches/ccache" \
+            --lto-dir "$RUNNER_TEMP/rpcs3-lto-cache" \
+            --actions-cache-hit "$ACTIONS_CACHE_MATCH" \
+            | tee build/rpcs3-core-diagnostics/objcache-restore.json
       - name: Authenticate the Core ${{ steps.core-build.outputs.build }} source closure and the native dependency
         shell: bash
         env:
@@ -148,14 +180,16 @@ jobs:
           set -euo pipefail
           mkdir -p build/rpcs3-core-diagnostics
           git diff --check
-          for formula in ccache ninja cmake llvm@22; do
-            brew list --versions "$formula" >/dev/null 2>&1 || brew install "$formula"
-          done
+          if ! git cat-file -e "${RPCS3_MVK_DEPENDENCY_SOURCE}^{commit}" 2>/dev/null; then
+            AUTH_B64="$(python3 -c 'import base64, os; print(base64.b64encode(("x-access-token:" + os.environ["GH_TOKEN"]).encode()).decode())')"
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_B64}" \
+              fetch --depth 1 --no-tags origin "$RPCS3_MVK_DEPENDENCY_SOURCE"
+          fi
           SOURCE="$RUNNER_TEMP/rpcs3-core-source-preflight"
           git init -q "$SOURCE"
           git -C "$SOURCE" remote add origin https://github.com/XITRIX/rpcs3.git
           UPSTREAM=$(python3 -c 'import json; print(json.load(open("build-utils/rpcs3/canonical-source.json"))["upstream_commit"])')
-          git -C "$SOURCE" fetch --depth 1 origin "$UPSTREAM"
+          git -C "$SOURCE" fetch --depth 1 --no-tags origin "$UPSTREAM"
           git -C "$SOURCE" checkout -q --detach FETCH_HEAD
           python3 build-utils/materialize_rpcs3_core.py "$SOURCE"
           CXX="$(brew --prefix llvm@22)/bin/clang++" \
@@ -168,7 +202,7 @@ jobs:
               --dependency-run "$RPCS3_MVK_DEPENDENCY_RUN" --dependency-source "$RPCS3_MVK_DEPENDENCY_SOURCE" \
               2>&1 | tee build/rpcs3-core-diagnostics/core610-preflight.log
       - name: Preserve the authenticated preflight
-        uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
+        uses: ./.github/actions/upload-protected-artifact
         with:
           name: RPCS3Core-${{ steps.core-build.outputs.build }}-preflight-${{ github.sha }}
           path: |
@@ -183,12 +217,14 @@ jobs:
           ccache --show-stats > build/rpcs3-core-diagnostics/ccache-before.txt
           ccache --print-stats > build/rpcs3-core-diagnostics/ccache-before-counters.txt
           date +%s > build/rpcs3-core-diagnostics/core-compile-start-epoch.txt
-          env -u GITHUB_ENV BUILD_JOBS=3 \
+          BUILD_JOBS="$(sysctl -n hw.ncpu)"
+          env -u GITHUB_ENV BUILD_JOBS="$BUILD_JOBS" \
             python3 build-utils/rpcs3/build_rpcs3_core610.py \
               --proof "$PWD/build/rpcs3-core-diagnostics/core610-proof.json" \
               --output "$PWD/dist/rpcs3" \
               --work-root "$RUNNER_TEMP/neostation-rpcs3-embedded" \
               --ffmpeg-cache "$RUNNER_TEMP/rpcs3-ffmpeg-8.1.1-ios-arm64" \
+              --lto-cache "$RUNNER_TEMP/rpcs3-lto-cache" \
               2>&1 | tee build/rpcs3-core-diagnostics/core-driver.log
       - name: Verify the actual binary and write its Core ${{ steps.core-build.outputs.build }} identity
         shell: bash
@@ -266,8 +302,11 @@ jobs:
           before = counters('ccache-before-counters.txt')
           after = counters('ccache-after-counters.txt')
           start = out / 'core-compile-start-epoch.txt'
+          seed_path = out / 'objcache-restore.json'
+          seed_restore = json.loads(seed_path.read_text()) if seed_path.is_file() else None
           receipt = {'schema': 1, 'source': os.environ['GITHUB_SHA'],
                      'candidate_cache_match': os.environ['CANDIDATE_CACHE_MATCH'],
+                     'seed_artifact_restore': seed_restore,
                      'ccache_before': before, 'ccache_after': after,
                      'ccache_counter_deltas': {key: after[key] - value for key, value in before.items()
                                                if key in after} if before is not None and after is not None else None,
@@ -278,19 +317,44 @@ jobs:
           (out / 'compiler-cache-observed.json').write_text(json.dumps(receipt, indent=2) + '\n')
           PYCODE
       - name: Upload the verified Core ${{ steps.core-build.outputs.build }} without an application delivery
-        uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
+        uses: ./.github/actions/upload-protected-artifact
         with:
           name: RPCS3Core-${{ steps.core-build.outputs.build }}-${{ github.sha }}
           path: dist/rpcs3/
           if-no-files-found: error
           retention-days: 30
       - name: Preserve compiler objects for the same recipe
-        if: always()
+        if: success()
         uses: actions/cache/save@v4
         continue-on-error: true
         with:
-          path: ~/Library/Caches/ccache
-          key: rpcs3-mvk-cache-arm64-xcode26.3-llvm22-${{ hashFiles('build-utils/build_rpcs3_embedded_core.sh','build-utils/rpcs3/llvm-aarch64-ghc-emergency-spill.patch') }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ~/Library/Caches/ccache
+            ${{ runner.temp }}/rpcs3-lto-cache
+          key: rpcs3-objcache-arm64-v2-${{ steps.objcache-key.outputs.compat_key }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Pack eviction-proof object cache seed
+        if: success()
+        continue-on-error: true
+        shell: bash
+        env:
+          COMPAT_KEY: ${{ steps.objcache-key.outputs.compat_key }}
+        run: |
+          set -euo pipefail
+          python3 build-utils/rpcs3/rpcs3_objcache_seed.py pack \
+            --compat-key "$COMPAT_KEY" \
+            --ccache-dir "$HOME/Library/Caches/ccache" \
+            --lto-dir "$RUNNER_TEMP/rpcs3-lto-cache" \
+            --output "$RUNNER_TEMP/rpcs3-objcache-seed"
+      - name: Upload eviction-proof object cache seed
+        if: success()
+        continue-on-error: true
+        uses: ./.github/actions/upload-protected-artifact
+        with:
+          name: RPCS3-objcache-seed-${{ steps.objcache-key.outputs.compat_key }}
+          path: ${{ runner.temp }}/rpcs3-objcache-seed/
+          if-no-files-found: ignore
+          retention-days: 30
+          compression-level: '1'
       - name: Preserve Homebrew download cache
         if: always() && steps.homebrew-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -298,16 +362,9 @@ jobs:
         with:
           path: ~/Library/Caches/Homebrew/downloads
           key: rpcs3-brew-downloads-macos15-llvm22-v1
-      - name: Preserve pinned FFmpeg iOS arm64 cache
-        if: success() && steps.ffmpeg-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        continue-on-error: true
-        with:
-          path: ${{ runner.temp }}/rpcs3-ffmpeg-8.1.1-ios-arm64
-          key: rpcs3-ffmpeg-8.1.1-ios-arm64-xcode26.3-llvm22-${{ hashFiles('build-utils/build_rpcs3_embedded_core.sh') }}-b6863adde98898f42
       - name: Preserve real diagnostics including partial failures
         if: always()
-        uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
+        uses: ./.github/actions/upload-protected-artifact
         with:
           name: RPCS3Core-${{ steps.core-build.outputs.build }}-diagnostics-${{ github.sha }}
           path: |

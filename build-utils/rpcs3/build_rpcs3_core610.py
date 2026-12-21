@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Emit and run the exact reviewed Core 610 recipe without editing the frozen a4 recipe.
+"""Emit and run the reviewed RPCS3 Core recipe without editing the frozen a4 recipe.
 
-Identical to build_rpcs3_mvk_cache_core.py except for the recipe patch, whose only
-difference is the gate it calls (.github/diagnostics/rpcs3_core610.py).
+Identical in structure to build_rpcs3_mvk_cache_core.py, calling the Core 610+ gate
+(.github/diagnostics/rpcs3_core610.py) while keeping build_rpcs3_embedded_core.sh
+byte-identical. Supports authenticated 90-day prebuilt static dependencies
+(LLVM 22 + FFmpeg 8.1.1) and Apple ld64 incremental ThinLTO caching.
 """
 import argparse
 import hashlib
@@ -18,8 +20,8 @@ ROOT = Path(__file__).resolve().parents[2]
 ORIGINAL = ROOT / "build-utils/build_rpcs3_embedded_core.sh"
 PATCH = Path(__file__).with_name("patches") / "core610-recipe.patch"
 BEFORE = "ec79fb073908151d8413a201ef61d242078d363eb317395b6c98f01421eb9a5d"
-AFTER = "84c69a95a16e82a18e3e75ddcf9608bd87587f867c5ac86324a0d4328a962567"
-PATCH_SHA = "7ad2bcf20680d948f22ac89e474b2a600f8bd4c910d82646a84bb5886019525a"
+AFTER = "bab8745c835c8e143f331c5ce6744168f8dd3cac04c2d6a2c2b10099335046bb"
+PATCH_SHA = "1bd79f20f8019fe46e769d5b06b375b8021c1c9dbd154303303b0cb30144ac11"
 
 
 def digest(path):
@@ -69,7 +71,7 @@ def _ffmpeg_tree_ready(root: Path) -> bool:
 
 
 def stage_ffmpeg_cache(cache_dir: Path, work: Path) -> bool:
-    """Copy a previously built pinned FFmpeg iOS arm64 tree into WORK_ROOT/deps if complete."""
+    """Copy a verified pinned FFmpeg iOS arm64 tree into WORK_ROOT/deps if complete."""
     if not _ffmpeg_tree_ready(cache_dir):
         return False
     target = work / "deps" / f"ffmpeg-{FFMPEG_VERSION}-ios-arm64"
@@ -101,6 +103,8 @@ def main():
     parser.add_argument("--work-root", type=Path)
     parser.add_argument("--ffmpeg-cache", type=Path,
                         help="Optional external cache directory for the pinned FFmpeg iOS arm64 static prefix")
+    parser.add_argument("--lto-cache", type=Path,
+                        help="Optional external directory for Apple ld64 incremental ThinLTO cache")
     parser.add_argument("--recipe-output", type=Path,
                         default=ROOT / "build/rpcs3-core-diagnostics/core610-recipe.sh")
     parser.add_argument("--materialize-only", action="store_true")
@@ -117,6 +121,9 @@ def main():
     ffmpeg_cache = args.ffmpeg_cache.resolve() if args.ffmpeg_cache else None
     if ffmpeg_cache and (ffmpeg_cache in (work, output) or work in ffmpeg_cache.parents or output in ffmpeg_cache.parents):
         raise ValueError("FFmpeg cache directory must be outside Core work and output directories")
+    lto_cache = args.lto_cache.resolve() if args.lto_cache else None
+    if lto_cache and (lto_cache in (work, output) or work in lto_cache.parents or output in lto_cache.parents):
+        raise ValueError("ThinLTO cache directory must be outside Core work and output directories")
     gate = ROOT / ".github/diagnostics/rpcs3_core610.py"
     subprocess.run([sys.executable, str(gate), "--verify-package", str(proof)], cwd=ROOT, check=True)
     data = json.loads(proof.read_text())
@@ -126,12 +133,26 @@ def main():
     work.mkdir(parents=True)
     staged = work / "moltenvk-1.4.2-compile-qos"
     shutil.copytree(data["dependency"]["package_root"], staged, symlinks=False)
-    if ffmpeg_cache and stage_ffmpeg_cache(ffmpeg_cache, work):
-        print(f"INFO: staged cached FFmpeg {FFMPEG_VERSION} iOS arm64 prefix from {ffmpeg_cache}")
+
+    static_deps = data.get("static_deps")
+    llvm_prebuilt_root = None
+    if static_deps:
+        if not stage_ffmpeg_cache(Path(static_deps["ffmpeg_root"]), work):
+            raise RuntimeError("authenticated static_deps FFmpeg prefix is incomplete")
+        print(f"INFO: staged authenticated static-deps FFmpeg {FFMPEG_VERSION} from {static_deps['ffmpeg_root']}", flush=True)
+        llvm_prebuilt_root = Path(static_deps["llvm_root"]).resolve()
+        if not (llvm_prebuilt_root / "lib/cmake/llvm/LLVMConfig.cmake").is_file():
+            raise RuntimeError(f"authenticated static_deps LLVMConfig.cmake missing under {llvm_prebuilt_root}")
+        print(f"INFO: using authenticated prebuilt static LLVM 22 iOS SDK at {llvm_prebuilt_root}", flush=True)
+    elif ffmpeg_cache and stage_ffmpeg_cache(ffmpeg_cache, work):
+        print(f"INFO: staged cached FFmpeg {FFMPEG_VERSION} iOS arm64 prefix from {ffmpeg_cache}", flush=True)
+
     data["staged_package_root"] = str(staged)
     proof.write_text(json.dumps(data, indent=2) + "\n")
     subprocess.run([sys.executable, str(gate), "--verify-package", str(proof)], cwd=ROOT, check=True)
-    env = dict(os.environ, WORK_ROOT=str(work), OUTPUT_DIR=str(output), BUILD_JOBS="3",
+
+    build_jobs = str(max(1, int(os.environ.get("BUILD_JOBS") or os.cpu_count() or 3)))
+    env = dict(os.environ, WORK_ROOT=str(work), OUTPUT_DIR=str(output), BUILD_JOBS=build_jobs,
                RPCS3_REPOSITORY="https://github.com/XITRIX/rpcs3.git",
                RPCS3_COMMIT="22f1152783cef1f7e04af7b1c895173e28fd5b03", RPCS3_IOS_ABI="30",
                IOS_DEPLOYMENT_TARGET="16.3", MOLTENVK_VERSION="1.4.2",
@@ -139,6 +160,16 @@ def main():
                FFMPEG_SHA256=FFMPEG_SHA256,
                RPCS3_MVK_CANDIDATE_PROOF=str(proof),
                RPCS3_MVK_CANDIDATE_PACKAGE=str(staged))
+    if llvm_prebuilt_root is not None:
+        env["RPCS3_LLVM_PREBUILT_ROOT"] = str(llvm_prebuilt_root)
+    else:
+        env.pop("RPCS3_LLVM_PREBUILT_ROOT", None)
+    if lto_cache is not None:
+        lto_cache.mkdir(parents=True, exist_ok=True)
+        env["RPCS3_LTO_CACHE_DIR"] = str(lto_cache)
+    else:
+        env.pop("RPCS3_LTO_CACHE_DIR", None)
+
     proof.parent.mkdir(parents=True, exist_ok=True)
     (proof.parent / "core610-recipe.json").write_text(json.dumps(receipt, indent=2) + "\n")
     with (proof.parent / "build.log").open("wb") as log:
@@ -153,8 +184,8 @@ def main():
         code = process.wait()
     if code:
         raise RuntimeError(f"candidate Core build failed with exit code {code}; original recipe remains unchanged")
-    if ffmpeg_cache and populate_ffmpeg_cache(work, ffmpeg_cache):
-        print(f"INFO: saved built FFmpeg {FFMPEG_VERSION} iOS arm64 prefix into {ffmpeg_cache}")
+    if not static_deps and ffmpeg_cache and populate_ffmpeg_cache(work, ffmpeg_cache):
+        print(f"INFO: saved built FFmpeg {FFMPEG_VERSION} iOS arm64 prefix into {ffmpeg_cache}", flush=True)
     data["compiled_source_root"] = str(work / "rpcs3")
     data["build_root"] = str(work / "build")
     data["build_recipe"] = receipt
