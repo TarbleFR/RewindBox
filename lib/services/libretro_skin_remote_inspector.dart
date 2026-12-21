@@ -142,7 +142,14 @@ class LibretroRemoteSkinInspector {
       final response = await _client.send(http.Request('HEAD', uri)).timeout(timeout);
       await response.stream.listen(null).cancel();
       if (response.statusCode != 200) return null;
-      return response.contentLength ?? int.tryParse(response.headers['content-length'] ?? '');
+      for (final entry in response.headers.entries) {
+        if (entry.key.toLowerCase() == 'content-length') {
+          final parsed = int.tryParse(entry.value.trim());
+          if (parsed != null && parsed > 0) return parsed;
+        }
+      }
+      final declared = response.contentLength;
+      return declared != null && declared > 0 ? declared : null;
     } on TimeoutException catch (error) {
       throw LibretroRemoteSkinInspectionException('$error', network: true);
     } on IOException catch (error) {
