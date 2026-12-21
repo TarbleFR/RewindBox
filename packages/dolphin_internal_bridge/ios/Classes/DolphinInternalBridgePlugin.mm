@@ -733,10 +733,10 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
   [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
   [self.skinOverlay releaseAllInputs];
   neostation_dolphin_release_touches();
-  __weak typeof(self) weakSelf = self;
+  __weak __typeof__(self) weakSelf = self;
   [coordinator animateAlongsideTransition:nil
                                completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> ctx) {
-                                 typeof(self) s = weakSelf;
+                                 __strong __typeof__(weakSelf) s = weakSelf;
                                  if (s == nil) return;
                                  [s.view setNeedsLayout];
                                  [s.view layoutIfNeeded];

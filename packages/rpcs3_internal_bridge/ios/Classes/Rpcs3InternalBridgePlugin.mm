@@ -409,10 +409,10 @@ static CGRect RPCS3ToCG(const rpcs3_overlay::Rect& r) { return CGRectMake(r.x, r
 - (void)viewWillTransitionToSize:(CGSize)size
        withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
   [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
-  __weak typeof(self) weakSelf = self;
+  __weak __typeof__(self) weakSelf = self;
   [coordinator animateAlongsideTransition:nil
                                completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> ctx) {
-                                 typeof(self) s = weakSelf;
+                                 __strong __typeof__(weakSelf) s = weakSelf;
                                  if (s == nil) return;
                                  [s.view setNeedsLayout];
                                  [s.view layoutIfNeeded];

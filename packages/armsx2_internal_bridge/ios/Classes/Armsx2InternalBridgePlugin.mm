@@ -343,10 +343,10 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
   [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
   [self.controlsView releaseAllInput];
   [self.skinOverlay releaseAllInputs];
-  __weak typeof(self) weakSelf = self;
+  __weak __typeof__(self) weakSelf = self;
   [coordinator animateAlongsideTransition:nil
                                completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> ctx) {
-                                 typeof(self) s = weakSelf;
+                                 __strong __typeof__(weakSelf) s = weakSelf;
                                  if (s == nil) return;
                                  [s.view setNeedsLayout];
                                  [s.view layoutIfNeeded];
