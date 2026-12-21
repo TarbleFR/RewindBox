@@ -4372,9 +4372,11 @@ def patch_metal_modernization(root: Path) -> None:
               '  }',
               'expose BlockingLoop::IsSleeping for Dual-Core GatherPipe wakeup coalescing')
 
-    # 0b. Core.cpp: promote Dolphin's emulation/CPU/GPU threads to QOS_CLASS_USER_INTERACTIVE on
-    #     Apple Silicon iOS/macOS so XNU always schedules JITARM64 + Metal encoding on Performance
-    #     Cores instead of throttling or migrating untagged std::thread workers to E-cores.
+    # 0b. Core.cpp: promote Dolphin's primary emulation/CPU thread to QOS_CLASS_USER_INTERACTIVE
+    #     on Apple Silicon iOS/macOS so XNU keeps CIR+/JITARM64 on a Performance Core, while
+    #     keeping the Dual-Core Video thread at QOS_CLASS_USER_INITIATED (~1.3 ms/frame actual
+    #     work) so two simultaneous USER_INTERACTIVE threads + 4x GPU do not trip A18 Pro CLPC
+    #     P-core cluster throttling under Th=1 (Segment 47).
     core_cpp = root / 'Source/Core/Core/Core.cpp'
     if core_cpp.is_file():
         patch(core_cpp,
@@ -4411,9 +4413,9 @@ def patch_metal_modernization(root: Path) -> None:
               'Common::SetCurrentThreadName("Video thread");',
               'Common::SetCurrentThreadName("Video thread");\n'
               '#ifdef __APPLE__\n'
-              '      pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);\n'
+              '      pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);\n'
               '#endif',
-              'set QOS_CLASS_USER_INTERACTIVE on Dual-Core Video thread in Core.cpp')
+              'set QOS_CLASS_USER_INITIATED on Dual-Core Video thread in Core.cpp')
 
     # 0c. DriverDetails + ShaderCache: backport upstream Dolphin 98ca653774 Apple HSR fix.
     #     Apple fixed BUG_BROKEN_DISCARD_WITH_EARLY_Z in macOS 14.0 / iOS 17.0 (version 1400 / 1700).

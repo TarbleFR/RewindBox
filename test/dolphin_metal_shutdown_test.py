@@ -493,6 +493,7 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('void FifoManager::RunGpuFromGatherPipe(', patch_src)
         self.assertIn('void FifoManager::WakeGpuIfPending()', patch_src)
         self.assertIn('bool IsSleeping() const', patch_src)
+        self.assertIn('pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);', patch_src)
         self.assertIn('bulk contiguous FIFO copy for multi-chunk GX commands in Dual-Core RunGpuLoop', patch_src)
         self.assertIn('@"internal": internal_info,', patch_src)
         self.assertIn('const bool restarted = ((flags & 0x6) == 0x6) && ((flags & 0x9) != 0);', patch_src)
