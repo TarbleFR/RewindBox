@@ -185,6 +185,14 @@ struct NdsFGMatchParams {
     uint32_t pad0;
 };
 
+static inline bool IsNeutralPresentFast(const NeoDesmumeMetalGraphicsConfig& cfg) {
+    return (cfg.postFilter <= NEO_NDS_POST_BILINEAR) &&
+           (std::fabs(cfg.saturation - 1.0f) <= 0.002f) &&
+           (std::fabs(cfg.brightness) <= 0.002f) &&
+           (std::fabs(cfg.contrast - 1.0f) <= 0.002f) &&
+           (std::fabs(cfg.gamma - 1.0f) <= 0.002f);
+}
+
 static bool IsThermalOrPowerConstrained() {
     NSProcessInfo* info = [NSProcessInfo processInfo];
     if ([info isLowPowerModeEnabled]) return true;
@@ -534,9 +542,14 @@ bool MetalPresenter::EnsurePipelines() {
         return rt_->NewComputePSO(fn, &err);
     };
 
-    presentPso_       = makeRenderFmt(@"nds_present_vertex", @"nds_present_fragment", MTLPixelFormatBGRA8Unorm);
-    directPresentPso_ = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_fragment", MTLPixelFormatBGRA8Unorm);
-    directPrecompPso_ = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_fragment", MTLPixelFormatRGBA8Unorm);
+    presentPso_           = makeRenderFmt(@"nds_present_vertex", @"nds_present_fragment", MTLPixelFormatBGRA8Unorm);
+    presentFastPso_       = makeRenderFmt(@"nds_present_vertex", @"nds_present_copy_fast_fragment", MTLPixelFormatBGRA8Unorm);
+    directPresentPso_     = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_fragment", MTLPixelFormatBGRA8Unorm);
+    directPresentFastPso_ = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_fast_fragment", MTLPixelFormatBGRA8Unorm);
+    directPrecompPso_     = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_fast_fragment", MTLPixelFormatRGBA8Unorm);
+    if (!directPrecompPso_) {
+        directPrecompPso_ = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_fragment", MTLPixelFormatRGBA8Unorm);
+    }
     fgCopyPso_        = makeRenderFmt(@"nds_fg_copy_vertex", @"nds_fg_copy_fragment", MTLPixelFormatBGRA8Unorm);
     fgCopyCutPso_     = makeRenderFmt(@"nds_fg_copy_vertex", @"nds_fg_copy_cut_fragment", MTLPixelFormatBGRA8Unorm);
     fgLumaPso_        = makeCompute(@"nds_fg_luma_pyramid");
@@ -697,7 +710,7 @@ void MetalPresenter::EncodeDirectPrecompPass(FramePacket& pkt,
                 [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
             }
             [enc barrierAfterStages:MTLStageFragment
-                  beforeQueueStages:MTLStageAll
+                  beforeQueueStages:(MTLStageDispatch | MTLStageFragment)
                   visibilityOptions:MTL4VisibilityOptionDevice];
             [enc endEncoding];
             return;
@@ -1440,6 +1453,12 @@ void MetalPresenter::EncodeComposePass(FramePacket& pkt,
         return u;
     };
 
+    const bool useFastNeutral = IsNeutralPresentFast(cfg);
+    id<MTLRenderPipelineState> activePresentPso =
+        (useFastNeutral && presentFastPso_) ? presentFastPso_ : presentPso_;
+    id<MTLRenderPipelineState> activeDirectPso =
+        (useFastNeutral && directPresentFastPso_) ? directPresentFastPso_ : directPresentPso_;
+
 #if DM_HAS_METAL4_SDK
     if (pkt.useMetal4 && pkt.m4CmdBuf) {
         if (@available(iOS 26.0, *)) {
@@ -1453,8 +1472,9 @@ void MetalPresenter::EncodeComposePass(FramePacket& pkt,
             if (!enc) return;
             enc.label = @"DesmumeMetal.Compose4";
             if (needSpatialBarrier) {
-                [enc barrierAfterQueueStages:MTLStageAll
-                                beforeStages:(MTLStageVertex | MTLStageFragment)
+                // Vertex shader only reads CPU uniform buffer; defer barrier to Fragment stage so TBDR overlaps vertex/tiler.
+                [enc barrierAfterQueueStages:(MTLStageDispatch | MTLStageFragment)
+                                beforeStages:MTLStageFragment
                            visibilityOptions:MTL4VisibilityOptionDevice];
             }
             id<MTL4ArgumentTable> tv = pkt.m4ArgTableV;
@@ -1467,11 +1487,11 @@ void MetalPresenter::EncodeComposePass(FramePacket& pkt,
                 if (!r.visible) return;
                 const bool useDirect = direct && direct->active && direct->tex3D &&
                                        direct->underTex && direct->overTex && direct->lineBuf &&
-                                       directPresentPso_;
+                                       activeDirectPso;
                 if (useDirect) {
-                    if (boundPso != directPresentPso_) {
-                        [enc setRenderPipelineState:directPresentPso_];
-                        boundPso = directPresentPso_;
+                    if (boundPso != activeDirectPso) {
+                        [enc setRenderPipelineState:activeDirectPso];
+                        boundPso = activeDirectPso;
                     }
                     NdsPresentUniforms u = makeUniform(r, direct->width3D, direct->height3D);
                     UniformSlice sl = rt_->AllocUniform(pkt.slotIndex, sizeof(u));
@@ -1487,9 +1507,9 @@ void MetalPresenter::EncodeComposePass(FramePacket& pkt,
                     return;
                 }
                 if (!src) return;
-                if (boundPso != presentPso_) {
-                    [enc setRenderPipelineState:presentPso_];
-                    boundPso = presentPso_;
+                if (boundPso != activePresentPso) {
+                    [enc setRenderPipelineState:activePresentPso];
+                    boundPso = activePresentPso;
                 }
                 NdsPresentUniforms u = makeUniform(r, uint32_t(src.width), uint32_t(src.height));
                 UniformSlice sl = rt_->AllocUniform(pkt.slotIndex, sizeof(u));
@@ -1521,11 +1541,11 @@ void MetalPresenter::EncodeComposePass(FramePacket& pkt,
             if (!r.visible) return;
             const bool useDirect = direct && direct->active && direct->tex3D &&
                                    direct->underTex && direct->overTex && direct->lineBuf &&
-                                   directPresentPso_;
+                                   activeDirectPso;
             if (useDirect) {
-                if (boundPso != directPresentPso_) {
-                    [enc setRenderPipelineState:directPresentPso_];
-                    boundPso = directPresentPso_;
+                if (boundPso != activeDirectPso) {
+                    [enc setRenderPipelineState:activeDirectPso];
+                    boundPso = activeDirectPso;
                 }
                 NdsPresentUniforms u = makeUniform(r, direct->width3D, direct->height3D);
                 [enc setVertexBytes:&u length:sizeof(u) atIndex:0];
@@ -1538,9 +1558,9 @@ void MetalPresenter::EncodeComposePass(FramePacket& pkt,
                 return;
             }
             if (!src) return;
-            if (boundPso != presentPso_) {
-                [enc setRenderPipelineState:presentPso_];
-                boundPso = presentPso_;
+            if (boundPso != activePresentPso) {
+                [enc setRenderPipelineState:activePresentPso];
+                boundPso = activePresentPso;
             }
             NdsPresentUniforms u = makeUniform(r, uint32_t(src.width), uint32_t(src.height));
             [enc setVertexBytes:&u length:sizeof(u) atIndex:0];
@@ -1930,8 +1950,12 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                     id<MTL4ComputeCommandEncoder> enc = [m4cb computeCommandEncoder];
                     if (!enc) return;
                     enc.label = @"DesmumeMetal.FG.LumaFlow4";
-                    [enc barrierAfterQueueStages:MTLStageAll
-                                    beforeStages:(MTLStageDispatch | MTLStageBlit)
+                    // Zero fgCutCounter_ up front (independent of composedTex) so blit overlaps with luma + coarse.
+                    if (doMotion) {
+                        [enc fillBuffer:fgCutCounter_ range:NSMakeRange(0, 16) value:0];
+                    }
+                    [enc barrierAfterQueueStages:MTLStageFragment
+                                    beforeStages:MTLStageDispatch
                                visibilityOptions:MTL4VisibilityOptionDevice];
                     id<MTL4ArgumentTable> tc = pkt.m4ArgTableC;
                     [enc setArgumentTable:tc];
@@ -1960,8 +1984,7 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                             std::memcpy(pbase + 64, &fineP, sizeof(fineP));
                             std::memcpy(pbase + 128, dims, sizeof(dims));
 
-                            [enc fillBuffer:fgCutCounter_ range:NSMakeRange(0, 16) value:0];
-                            [enc barrierAfterEncoderStages:(MTLStageDispatch | MTLStageBlit)
+                            [enc barrierAfterEncoderStages:MTLStageDispatch
                                        beforeEncoderStages:MTLStageDispatch
                                          visibilityOptions:MTL4VisibilityOptionDevice];
 
@@ -1972,7 +1995,7 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                             [tc setAddress:fgCoarseMv_.gpuAddress atIndex:1];
                             [enc dispatchThreadgroups:MTLSizeMake(fgCoarseBx_, fgCoarseBy_, 1)
                                 threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
-                            [enc barrierAfterEncoderStages:MTLStageDispatch
+                            [enc barrierAfterEncoderStages:(MTLStageDispatch | MTLStageBlit)
                                        beforeEncoderStages:MTLStageDispatch
                                          visibilityOptions:MTL4VisibilityOptionDevice];
 
@@ -2001,7 +2024,7 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                                 threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
                         }
                     }
-                    [enc barrierAfterStages:(MTLStageDispatch | MTLStageBlit)
+                    [enc barrierAfterStages:MTLStageDispatch
                           beforeQueueStages:MTLStageAll
                           visibilityOptions:MTL4VisibilityOptionDevice];
                     [enc endEncoding];
@@ -2191,7 +2214,7 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                                 [static_cast<id<MTL4CommandBuffer>>(sub.m4CmdBuf) renderCommandEncoderWithDescriptor:crp];
                             if (enc) {
                                 [enc barrierAfterQueueStages:MTLStageAll
-                                                beforeStages:(MTLStageVertex | MTLStageFragment)
+                                                beforeStages:MTLStageFragment
                                            visibilityOptions:MTL4VisibilityOptionDevice];
                                 id<MTL4ArgumentTable> tv = sub.m4ArgTableV;
                                 id<MTL4ArgumentTable> tf = sub.m4ArgTableF;

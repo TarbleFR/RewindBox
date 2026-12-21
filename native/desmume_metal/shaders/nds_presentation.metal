@@ -111,6 +111,18 @@ fragment half4 nds_present_fragment(NdsPresentOut in [[stage_in]],
     return half4(rgb, 1.0h);
 }
 
+// Fast neutral presentation path (Nearest/Bilinear with default color grade):
+// avoids color-grade branches/pow() and CAS/LCD grid overhead across all output pixels.
+fragment half4 nds_present_copy_fast_fragment(NdsPresentOut in [[stage_in]],
+                                              texture2d<half, access::sample> tex [[texture(0)]],
+                                              constant NdsPresentUniforms& u [[buffer(0)]]) {
+    constexpr sampler sNearest(coord::normalized, address::clamp_to_edge, filter::nearest);
+    constexpr sampler sLinear(coord::normalized, address::clamp_to_edge, filter::linear);
+    const half3 rgb = (u.postFilter == 0u) ? tex.sample(sNearest, in.uv).rgb
+                                           : tex.sample(sLinear, in.uv).rgb;
+    return half4(rgb, 1.0h);
+}
+
 // ============================================================================
 // GPU-Direct 2D+3D Composition Fragment Shader
 // Fuses compressed private 3D render target (2x..10x) + native 256x192 under/over
@@ -163,19 +175,20 @@ static inline half4 sample_direct_3d(texture2d<half, access::sample> tex3d,
     return c3d;
 }
 
-fragment half4 nds_present_direct3d_fragment(
-    NdsPresentOut in [[stage_in]],
-    texture2d<half, access::sample> tex3d    [[texture(0)]],
-    texture2d<half, access::sample> underTex [[texture(1)]],
-    texture2d<half, access::sample> overTex  [[texture(2)]],
-    constant NdsPresentUniforms& u           [[buffer(0)]],
-    constant NdsDirectLine3D* lines          [[buffer(1)]]) {
+static inline half3 compose_direct_3d_rgb(
+    float2 uv,
+    texture2d<half, access::sample> tex3d,
+    texture2d<half, access::sample> underTex,
+    texture2d<half, access::sample> overTex,
+    constant NdsPresentUniforms& u,
+    constant NdsDirectLine3D* lines,
+    bool allowCas) {
     constexpr sampler sNear(coord::normalized, address::clamp_to_edge, filter::nearest);
 
-    const uint dsY = min(uint(in.uv.y * 192.0f), 191u);
+    const uint dsY = min(uint(uv.y * 192.0f), 191u);
     const NdsDirectLine3D ln = lines[dsY];
 
-    const half4 over = overTex.sample(sNear, in.uv);
+    const half4 over = overTex.sample(sNear, uv);
     const uint overA = uint(over.a * 255.0h + 0.5h);
 
     half3 rgb;
@@ -183,7 +196,7 @@ fragment half4 nds_present_direct3d_fragment(
         // Opaque 2D layer strictly over 3D: skip 10x 3D texture fetch completely.
         rgb = over.rgb;
     } else {
-        const half4 under = underTex.sample(sNear, in.uv);
+        const half4 under = underTex.sample(sNear, uv);
         rgb = under.rgb;
 
         if ((ln.flags & 1u) != 0u) {
@@ -195,10 +208,11 @@ fragment half4 nds_present_direct3d_fragment(
             const float hofsShift = (ln.hofs < 256)
                                         ? (float(ln.hofs) * (1.0f / 256.0f))
                                         : (float(int(ln.hofs) - 512) * (1.0f / 256.0f));
-            const float u3d = in.uv.x + hofsShift;
+            const float u3d = uv.x + hofsShift;
             if (winPassBG0 && u3d >= 0.0f && u3d < 1.0f) {
+                const uint effFilter = allowCas ? u.postFilter : min(u.postFilter, 1u);
                 const half4 c3d = sample_direct_3d(
-                    tex3d, float2(u3d, in.uv.y), u.postFilter, u.srcTexSize, u.sharpness);
+                    tex3d, float2(u3d, uv.y), effFilter, u.srcTexSize, u.sharpness);
                 const uint a3 = uint(c3d.a * 255.0h + 0.5h);
                 if (a3 != 0u) {
                     half3 r3 = c3d.rgb;
@@ -240,6 +254,17 @@ fragment half4 nds_present_direct3d_fragment(
             rgb = rgb - rgb * mf;
         }
     }
+    return rgb;
+}
+
+fragment half4 nds_present_direct3d_fragment(
+    NdsPresentOut in [[stage_in]],
+    texture2d<half, access::sample> tex3d    [[texture(0)]],
+    texture2d<half, access::sample> underTex [[texture(1)]],
+    texture2d<half, access::sample> overTex  [[texture(2)]],
+    constant NdsPresentUniforms& u           [[buffer(0)]],
+    constant NdsDirectLine3D* lines          [[buffer(1)]]) {
+    half3 rgb = compose_direct_3d_rgb(in.uv, tex3d, underTex, overTex, u, lines, true);
 
     if (u.postFilter == 2u) {
         const float2 dsPx = in.uv * float2(256.0f, 192.0f);
@@ -252,6 +277,19 @@ fragment half4 nds_present_direct3d_fragment(
     }
 
     rgb = apply_color_grade(rgb, u);
+    return half4(rgb, 1.0h);
+}
+
+// Fast neutral GPU-Direct 2D+3D path (Nearest/Bilinear with neutral color grade):
+// omits CAS, LCD Grid, and color-grade pow() for lower fragment register pressure.
+fragment half4 nds_present_direct3d_fast_fragment(
+    NdsPresentOut in [[stage_in]],
+    texture2d<half, access::sample> tex3d    [[texture(0)]],
+    texture2d<half, access::sample> underTex [[texture(1)]],
+    texture2d<half, access::sample> overTex  [[texture(2)]],
+    constant NdsPresentUniforms& u           [[buffer(0)]],
+    constant NdsDirectLine3D* lines          [[buffer(1)]]) {
+    const half3 rgb = compose_direct_3d_rgb(in.uv, tex3d, underTex, overTex, u, lines, false);
     return half4(rgb, 1.0h);
 }
 
@@ -389,6 +427,20 @@ kernel void nds_fg_block_match_coarse(
     }
     const float z_sg = simd_sum(zdiff);
     if (sl == 0u) sg_zsad[sg] = z_sg;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // Exact uniform zero-motion early-out: since best >= 0, zsad <= 0.08f mathematically
+    // guarantees zsad <= best * 1.04f + 0.08f (vec == (0,0)), skipping 576 reads & 16k SAD ops.
+    float zsad = 0.0f;
+    for (uint i = 0u; i < sg_count; ++i) {
+        zsad += sg_zsad[i];
+    }
+    if (zsad <= 0.08f) {
+        if (li == 0u) {
+            out_mv[b.y * p.block_grid.x + b.x] = float2(0.0f);
+        }
+        return;
+    }
 
     for (uint k = li; k < 576u; k += 256u) {
         const int wy = int(k / 24u);
@@ -418,7 +470,6 @@ kernel void nds_fg_block_match_coarse(
 
     if (sg == 0u) {
         const uint k2 = simd_min(sl < sg_count ? sg_best[sl] : 0xFFFFFFFFu);
-        const float zsad = simd_sum(sl < sg_count ? sg_zsad[sl] : 0.0f);
         if (sl == 0u) {
             const int dx = int(k2 & 31u) - 8;
             const int dy = int((k2 >> 5u) & 31u) - 8;
@@ -456,17 +507,33 @@ kernel void nds_fg_block_match_fine(
     const int W = int(p.cur_size.x);
     const int H = int(p.cur_size.y);
     const int2 orig = int2(b) * 8;
-    int2 pred_off = int2(0);
-    if (p.pred_grid.x > 0u && p.pred_grid.y > 0u) {
-        const uint2 pb = min(b / max(p.pred_stride, 1u), p.pred_grid - 1u);
-        pred_off = int2(round(pred[pb.y * p.pred_grid.x + pb.x] * 4.0f));
-    }
 
     const int2 cpos = clamp(orig + int2(int(li & 7u), int(li >> 3u)), int2(0), int2(W - 1, H - 1));
     const half cval = cur.read(uint2(cpos)).r;
     blk[li] = cval;
     const float z_sg = simd_sum(float(abs(cval - prev.read(uint2(cpos)).r)));
     if (sl == 0u) sg_zsad[sg] = z_sg;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // Exact uniform zero-motion early-out: zsad <= 0.08f guarantees vec == (0,0) and
+    // (best / 64) <= 0.00125f <= 0.16f (never increments cut_blocks), skipping pred[] load,
+    // 256 prev.read() calls, and 4,096 SAD ops on every static 8x8 block (menus/HUD/bottom DS screen).
+    float zsad = 0.0f;
+    for (uint i = 0u; i < sg_count; ++i) {
+        zsad += sg_zsad[i];
+    }
+    if (zsad <= 0.08f) {
+        if (li == 0u) {
+            out_mv[b.y * p.block_grid.x + b.x] = float2(0.0f);
+        }
+        return;
+    }
+
+    int2 pred_off = int2(0);
+    if (p.pred_grid.x > 0u && p.pred_grid.y > 0u) {
+        const uint2 pb = min(b / max(p.pred_stride, 1u), p.pred_grid - 1u);
+        pred_off = int2(round(pred[pb.y * p.pred_grid.x + pb.x] * 4.0f));
+    }
 
     for (uint k = li; k < 256u; k += 64u) {
         const int wx = int(k & 15u);
@@ -496,7 +563,6 @@ kernel void nds_fg_block_match_fine(
 
     if (sg == 0u) {
         const uint k2 = simd_min(sl < sg_count ? sg_best[sl] : 0xFFFFFFFFu);
-        const float zsad = simd_sum(sl < sg_count ? sg_zsad[sl] : 0.0f);
         if (sl == 0u) {
             const int dx = int(k2 & 31u) - 4;
             const int dy = int((k2 >> 5u) & 31u) - 4;
@@ -530,6 +596,11 @@ kernel void nds_fg_upsample_mv(
         scene_cut[0] = (cut_blocks[0] * 100u >= total * 45u) ? 1u : 0u;
     }
     if (gid.x >= mw || gid.y >= mh) return;
+    // Zero motion on static texels (HUD/menus/static bottom DS screen) before fetching 4 fine_mv entries.
+    if (abs(cur_luma4.read(gid).r - prev_luma4.read(gid).r) < 0.006h) {
+        mv_tex.write(half4(0.0h), gid);
+        return;
+    }
     const float2 fpos = (float2(gid) + 0.5f) * 0.125f - 0.5f;
     const int2 p0 = clamp(int2(floor(fpos)), int2(0), int2(int(bx) - 1, int(by) - 1));
     const int2 p1 = min(p0 + 1, int2(int(bx) - 1, int(by) - 1));
@@ -538,9 +609,6 @@ kernel void nds_fg_upsample_mv(
     const float2 v10 = fine_mv[p0.y * int(bx) + p1.x];
     const float2 v01 = fine_mv[p1.y * int(bx) + p0.x];
     const float2 v11 = fine_mv[p1.y * int(bx) + p1.x];
-    float2 mv = mix(mix(v00, v10, frac.x), mix(v01, v11, frac.x), frac.y);
-    if (abs(cur_luma4.read(gid).r - prev_luma4.read(gid).r) < 0.006h) {
-        mv = float2(0.0f);
-    }
+    const float2 mv = mix(mix(v00, v10, frac.x), mix(v01, v11, frac.x), frac.y);
     mv_tex.write(half4(half(mv.x), half(mv.y), 0.0h, 0.0h), gid);
 }

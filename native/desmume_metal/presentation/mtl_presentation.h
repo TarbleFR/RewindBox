@@ -195,7 +195,9 @@ private:
 
     // Core rendering PSOs
     id<MTLRenderPipelineState> presentPso_ = nil;
+    id<MTLRenderPipelineState> presentFastPso_ = nil;
     id<MTLRenderPipelineState> directPresentPso_ = nil;
+    id<MTLRenderPipelineState> directPresentFastPso_ = nil;
     id<MTLRenderPipelineState> directPrecompPso_ = nil;
     id<MTLRenderPipelineState> fgCopyPso_ = nil;
     id<MTLRenderPipelineState> fgCopyCutPso_ = nil;
