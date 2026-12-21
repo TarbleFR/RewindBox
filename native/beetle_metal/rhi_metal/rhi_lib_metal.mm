@@ -634,6 +634,7 @@ struct MetalRHIState {
     std::atomic<double> lastPresentedGpuMs{0.0};
     std::atomic<double> lastUnpresentedGpuMs{0.0};
     double lastGpuWaitMs = 0.0;
+    double cycleGpuWaitMs = 0.0;
     double lastCpuMs = 0.0;
     double hostTargetFps = 59.94;
     double frametimes[120] = {0};
@@ -1654,6 +1655,7 @@ struct ScopedRhiCmdTimer {
 
 static inline void RecordSyncWait(MetalSyncReason reason, double waitMs) {
     gMtl.lastGpuWaitMs += waitMs;
+    gMtl.cycleGpuWaitMs += waitMs;
     gMtl.winSyncWaitNs += uint64_t(std::max(0.0, waitMs) * 1e6);
     const size_t idx = (size_t)reason;
     if (idx < (size_t)MetalSyncReason::Count) {
@@ -4795,6 +4797,7 @@ bool rhi_metal_open(bool is_pal) {
         gMtl.ftCount = 0;
         gMtl.lastCpuMs = 0.0;
         gMtl.lastGpuWaitMs = 0.0;
+        gMtl.cycleGpuWaitMs = 0.0;
         gMtl.lastGpuMs.store(0.0, std::memory_order_relaxed);
         gMtl.lastPresentedGpuMs.store(0.0, std::memory_order_relaxed);
         gMtl.lastUnpresentedGpuMs.store(0.0, std::memory_order_relaxed);
@@ -4962,6 +4965,7 @@ void rhi_metal_close(void) {
         gMtl.lastUnpresentedGpuMs.store(0.0, std::memory_order_relaxed);
         gMtl.lastCpuMs = 0.0;
         gMtl.lastGpuWaitMs = 0.0;
+        gMtl.cycleGpuWaitMs = 0.0;
         gMtl.ftCursor = 0;
         gMtl.ftCount = 0;
         gMtl.latestMetrics = NeoBeetleMetalMetrics{};
@@ -6153,12 +6157,15 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
     const uint64_t presT0 = NowUptimeNs();
     const double presGpuMs = gMtl.lastPresentedGpuMs.load(std::memory_order_relaxed);
     pIn.lastUnpresentedGpuMs = gMtl.lastUnpresentedGpuMs.load(std::memory_order_relaxed);
-    pIn.lastGpuWaitMs = gMtl.lastGpuWaitMs;
+    pIn.lastGpuWaitMs = (!pIn.isDuplicateFrame) ? gMtl.cycleGpuWaitMs : gMtl.lastGpuWaitMs;
     if (gMtl.presenter) {
         gMtl.presenter->Present(
             pIn,
             (presGpuMs > 0.0) ? presGpuMs : gMtl.lastGpuMs.load(std::memory_order_relaxed),
             pStats);
+    }
+    if (!pIn.isDuplicateFrame) {
+        gMtl.cycleGpuWaitMs = 0.0;
     }
     const uint64_t presTotalNs = NowUptimeNs() - presT0;
 
@@ -6422,10 +6429,12 @@ void rhi_metal_host_present_software_frame(const void* fb, unsigned width, unsig
 
     BeetleMetal::PresentStats pStats{};
     const double swPresGpuMs = gMtl.lastPresentedGpuMs.load(std::memory_order_relaxed);
+    pIn.lastGpuWaitMs = gMtl.cycleGpuWaitMs;
     gMtl.presenter->Present(
         pIn,
         (swPresGpuMs > 0.0) ? swPresGpuMs : gMtl.lastGpuMs.load(std::memory_order_relaxed),
         pStats);
+    gMtl.cycleGpuWaitMs = 0.0;
     const bool releaseSwSlot = gMtl.frameSlotAcquired;
     gMtl.frameSlotAcquired = false;
     gMtl.lastUnpresentedGpuMs.store(0.0, std::memory_order_relaxed);
@@ -6474,6 +6483,7 @@ void rhi_metal_host_reset_metrics_window(void) {
         gMtl.presenter->TakeAsyncPresentStats(dp, di, dnd, dmax, dn, dgpu);
     }
     std::lock_guard<std::mutex> lock(gMtl.metricsMutex);
+    gMtl.cycleGpuWaitMs = 0.0;
     gMtl.winStartMs = 0;
     gMtl.winCoreFrames = 0;
     gMtl.winNativeFrames = 0;

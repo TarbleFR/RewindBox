@@ -900,6 +900,8 @@ void MetalPresenter::ReleaseFrameInterpolator() {
     fiLastUniqueStatus_[sizeof(fiLastUniqueStatus_) - 1] = '\0';
     fiOverBudgetStreak_ = 0;
     fiBudgetCooldown_ = 0;
+    fiBudgetBackoff_ = 0;
+    fiHealthyStreak_ = 0;
     fiBudgetBypassed_ = false;
     if (cfg_.frame_interp_mode == NEO_PS1_FI_OFF) {
         StopAsyncPacer();
@@ -1162,6 +1164,7 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
         if (fiBudgetCooldown_ == 0u && underBudgetNow) {
             fiBudgetBypassed_ = false;
             fiOverBudgetStreak_ = 0u;
+            fiHealthyStreak_ = 0u;
         } else {
             fiHasPrev_ = false;
             fiResetNext_ = true;
@@ -1169,9 +1172,11 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
             return false;
         }
     } else if (overBudgetNow) {
+        fiHealthyStreak_ = 0u;
         if (++fiOverBudgetStreak_ >= 6u) {
             fiBudgetBypassed_ = true;
-            fiBudgetCooldown_ = 20u;
+            fiBudgetCooldown_ = 25u << std::min(fiBudgetBackoff_, 3u); // 25, 50, 100, 200 unique frames
+            fiBudgetBackoff_ = std::min(fiBudgetBackoff_ + 1u, 3u);
             fiOverBudgetStreak_ = 0u;
             fiHasPrev_ = false;
             fiResetNext_ = true;
@@ -1180,6 +1185,12 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
         }
     } else {
         fiOverBudgetStreak_ = 0u;
+        if (underBudgetNow && fiBudgetBackoff_ > 0u) {
+            if (++fiHealthyStreak_ >= 75u) {
+                fiBudgetBackoff_ = 0u;
+                fiHealthyStreak_ = 0u;
+            }
+        }
     }
 
     outFiDtSec = fiDt;
@@ -1633,6 +1644,8 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         fiBudgetBypassed_ = false;
         fiOverBudgetStreak_ = 0u;
         fiBudgetCooldown_ = 0u;
+        fiBudgetBackoff_ = 0u;
+        fiHealthyStreak_ = 0u;
         fiGpuLoadEma_ = 0.0;
         fiNextDrawEmaMs_ = 0.0;
         fiSlotWaitEmaMs_ = 0.0;
@@ -1704,10 +1717,14 @@ void MetalPresenter::Present(const PresentFrameInput& input,
             const double loadRatio = std::clamp((lastGpuMs + unpresGpu) / cycleBudgetMs, 0.02, 4.0);
             fiGpuLoadEma_ = (fiGpuLoadEma_ <= 0.0) ? loadRatio : (fiGpuLoadEma_ * 0.80 + loadRatio * 0.20);
         }
-        const double waitMs = std::clamp(
-            (std::isfinite(input.lastGpuWaitMs) && input.lastGpuWaitMs > 0.0) ? input.lastGpuWaitMs : 0.0,
-            0.0, 60.0);
-        fiSlotWaitEmaMs_ = (fiSlotWaitEmaMs_ <= 0.0) ? waitMs : (fiSlotWaitEmaMs_ * 0.75 + waitMs * 0.25);
+        if (dupsBeforeUnique < 6u) {
+            const double waitMs = std::clamp(
+                (std::isfinite(input.lastGpuWaitMs) && input.lastGpuWaitMs > 0.0) ? input.lastGpuWaitMs : 0.0,
+                0.0, 60.0);
+            fiSlotWaitEmaMs_ = (fiSlotWaitEmaMs_ <= 0.0) ? waitMs : (fiSlotWaitEmaMs_ * 0.75 + waitMs * 0.25);
+        } else {
+            fiSlotWaitEmaMs_ = 0.0;
+        }
     }
 
     // 4x ProMotion 120 Hz second half (Vblank A after a 25/30 FPS unique frame):
