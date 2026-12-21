@@ -374,15 +374,14 @@ def produce(args) -> dict[str, object]:
             "-DLLVM_ENABLE_ZLIB=OFF",
             "-DLLVM_ENABLE_ZSTD=OFF",
             "-DLLVM_ENABLE_LIBXML2=OFF",
-            "-DLLVM_ENABLE_TERMINFO=OFF",
-            "-DLLVM_ENABLE_CURSES=OFF",
             "-DLLVM_ENABLE_FFI=OFF",
             "-DLLVM_INSTALL_TOOLCHAIN_ONLY=OFF",
             "-DLLVM_BUILD_LLVM_DYLIB=OFF",
             "-DLLVM_LINK_LLVM_DYLIB=OFF",
+            "-DLLVM_DISTRIBUTION_COMPONENTS=llvm-libraries;llvm-headers;cmake-exports",
         ], env=clean_env, stream_stdout=True)
-        run.run(["cmake", "--build", llvm_build, "--parallel", jobs], env=clean_env, stream_stdout=True)
-        run.run(["cmake", "--install", llvm_build, "--prefix", llvm_prefix], env=clean_env)
+        run.run(["cmake", "--build", llvm_build, "--target", "distribution", "--parallel", jobs], env=clean_env, stream_stdout=True)
+        run.run(["cmake", "--build", llvm_build, "--target", "install-distribution", "--parallel", jobs], env=clean_env)
 
         if sha256_file(llvm_patched_file) != llvm_expected["postimage_sha256"]:
             raise ValueError("LLVM source changed during build")
@@ -431,8 +430,7 @@ def produce(args) -> dict[str, object]:
             f"-DCMAKE_CXX_COMPILER={cxx}",
             f"-DCMAKE_C_COMPILER_TARGET={target}",
             f"-DCMAKE_CXX_COMPILER_TARGET={target}",
-            f"-DCMAKE_FIND_ROOT_PATH={relocated_llvm}",
-            "-DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH",
+            f"-DCMAKE_FIND_ROOT_PATH={relocated_llvm};{sdkroot}",
             f"-DLLVM_DIR={relocated_llvm / 'lib/cmake/llvm'}",
         ], env=clean_env, stream_stdout=True)
         run.run(["cmake", "--build", smoke_build, "--parallel", jobs], env=clean_env, stream_stdout=True)
