@@ -1,5 +1,6 @@
 #import "../Public/RewindTranslation.h"
 
+#import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 #include <math.h>
@@ -401,6 +402,93 @@ static BOOL RBViewIsVisible(UIView * _Nullable view) {
     return view != nil && !view.hidden && view.alpha > 0.01;
 }
 
+static BOOL RBIndexPathIsValidInTableView(UITableView * _Nullable tableView, NSIndexPath * _Nullable ip) {
+    if (tableView == nil || ip == nil) return NO;
+    if (ip.section < 0 || ip.section >= tableView.numberOfSections) return NO;
+    return (ip.row >= 0 && ip.row < [tableView numberOfRowsInSection:ip.section]);
+}
+
+static const CACornerMask kRBAllCornersMask =
+    (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner);
+
+static CGFloat RBDetectCornerRadiusInView(UIView * _Nullable view, CGRect targetRect) {
+    if (view == nil) return 0.0;
+    const CGFloat maxR = MIN(targetRect.size.width, targetRect.size.height) * 0.5;
+    if (maxR <= 1.0) return 0.0;
+    if (view.layer.cornerRadius > 0.5 && view.layer.maskedCorners != 0) {
+        return MIN(view.layer.cornerRadius, maxR);
+    }
+    const CGSize refSize = view.bounds.size;
+    if (refSize.width < 10.0 || refSize.height < 10.0) return 0.0;
+    for (UIView *sub in view.subviews) {
+        if (!RBViewIsVisible(sub)) continue;
+        const CGSize sz = sub.bounds.size;
+        if (fabs(sz.width - refSize.width) <= 8.0 && fabs(sz.height - refSize.height) <= 8.0) {
+            if (sub.layer.cornerRadius > 0.5 && sub.layer.maskedCorners != 0) {
+                return MIN(sub.layer.cornerRadius, maxR);
+            }
+            for (UIView *sub2 in sub.subviews) {
+                if (!RBViewIsVisible(sub2)) continue;
+                const CGSize sz2 = sub2.bounds.size;
+                if (fabs(sz2.width - refSize.width) <= 8.0 &&
+                    fabs(sz2.height - refSize.height) <= 8.0 &&
+                    sub2.layer.cornerRadius > 0.5 &&
+                    sub2.layer.maskedCorners != 0) {
+                    return MIN(sub2.layer.cornerRadius, maxR);
+                }
+            }
+        }
+    }
+    return 0.0;
+}
+
+static void RBSafeVerticalInsetsForTableView(UITableView *tableView,
+                                             UIViewController * _Nullable vc,
+                                             CGFloat *outTopInset,
+                                             CGFloat *outBottomInset) {
+    UIEdgeInsets adjusted = tableView.adjustedContentInset;
+    CGFloat topInset = MAX(0.0, adjusted.top);
+    CGFloat bottomInset = MAX(0.0, adjusted.bottom);
+
+    // On iOS 26 (Liquid Glass) in landscape, the translucent navigation bar and
+    // floating pill buttons (e.g. "Reprendre") can extend slightly below
+    // tableView.adjustedContentInset.top. Measure the real navigation bar and its
+    // visible controls inside tableView's superview so focused rows never tuck
+    // behind the blurred bar.
+    UINavigationBar *navBar = vc.navigationController.navigationBar;
+    if (navBar != nil && !navBar.hidden && navBar.alpha > 0.01 &&
+        !vc.navigationController.navigationBarHidden &&
+        navBar.window != nil && tableView.superview != nil &&
+        navBar.window == tableView.window) {
+        const CGFloat tableMinY = CGRectGetMinY(tableView.frame);
+        const CGFloat maxReasonableTop = tableView.bounds.size.height * 0.45;
+        CGRect barInSuper = [navBar convertRect:navBar.bounds toView:tableView.superview];
+        CGFloat barBottomInTable = CGRectGetMaxY(barInSuper) - tableMinY;
+
+        NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithArray:navBar.subviews];
+        while (queue.count > 0) {
+            UIView *cur = queue.firstObject;
+            [queue removeObjectAtIndex:0];
+            if (!RBViewIsVisible(cur)) continue;
+            if ([cur isKindOfClass:[UIControl class]] && cur.bounds.size.height >= 20.0) {
+                CGRect ctrlInSuper = [cur convertRect:cur.bounds toView:tableView.superview];
+                const CGFloat ctrlBottom = CGRectGetMaxY(ctrlInSuper) - tableMinY;
+                if (ctrlBottom > barBottomInTable && ctrlBottom < maxReasonableTop) {
+                    barBottomInTable = ctrlBottom;
+                }
+            }
+            [queue addObjectsFromArray:cur.subviews];
+        }
+
+        if (barBottomInTable > topInset && barBottomInTable < maxReasonableTop) {
+            topInset = barBottomInTable;
+        }
+    }
+
+    if (outTopInset != NULL) *outTopInset = topInset;
+    if (outBottomInset != NULL) *outBottomInset = bottomInset;
+}
+
 static UITableView * _Nullable RBFindTableViewInViewController(UIViewController * _Nullable vc) {
     if (vc == nil || !vc.isViewLoaded) return nil;
     if ([vc isKindOfClass:[UITableViewController class]]) {
@@ -639,6 +727,13 @@ static BOOL RBTriggerBarButtonItem(UIBarButtonItem * _Nullable item) {
 @property(nonatomic, strong) NSMapTable<UIViewController *, NSNumber *> *controlFocusMap;
 @property(nonatomic, weak, nullable) UIViewController *lastTargetVC;
 @property(nonatomic, assign) CGSize lastTableViewportSize;
+@property(nonatomic, strong, nullable) NSIndexPath *pendingScrollIndexPath;
+@property(nonatomic, weak, nullable) UITableView *pendingScrollTableView;
+@property(nonatomic, assign) CFTimeInterval pendingScrollCheckAfterTimestamp;
+@property(nonatomic, assign) CFTimeInterval pendingScrollUntilTimestamp;
+@property(nonatomic, assign) BOOL pendingScrollPinTop;
+@property(nonatomic, assign) BOOL pendingScrollPinBottom;
+@property(nonatomic, assign) BOOL currentActionIsRepeat;
 @property(nonatomic, strong, readwrite, nullable) NSIndexPath *focusedIndexPath;
 @property(nonatomic, assign, readwrite) NSInteger focusedAlertActionIndex;
 @property(nonatomic, assign) BOOL attached;
@@ -746,6 +841,8 @@ static BOOL RBTriggerBarButtonItem(UIBarButtonItem * _Nullable item) {
     ring.layer.borderColor = [accent colorWithAlphaComponent:0.96].CGColor;
     ring.layer.borderWidth = 2.5;
     ring.layer.cornerRadius = 11.0;
+    ring.layer.cornerCurve = kCACornerCurveContinuous;
+    ring.layer.maskedCorners = kRBAllCornersMask;
     ring.layer.zPosition = 0.0;
     ring.hidden = YES;
     _focusView = ring;
@@ -796,6 +893,11 @@ static BOOL RBTriggerBarButtonItem(UIBarButtonItem * _Nullable item) {
     self.focusView.hidden = YES;
     self.focusedIndexPath = nil;
     self.focusedAlertActionIndex = NSNotFound;
+    self.pendingScrollIndexPath = nil;
+    self.pendingScrollTableView = nil;
+    self.pendingScrollCheckAfterTimestamp = 0.0;
+    self.pendingScrollUntilTimestamp = 0.0;
+    self.currentActionIsRepeat = NO;
     if (gRBActiveNavigator == self) {
         gRBActiveNavigator = nil;
     }
@@ -936,6 +1038,7 @@ static BOOL RBTriggerBarButtonItem(UIBarButtonItem * _Nullable item) {
         }
     }
 
+    self.currentActionIsRepeat = NO;
     if (backEdge) {
         [self performAction:RBMenuGamepadActionBack];
     } else if (confirmEdge) {
@@ -955,7 +1058,9 @@ static BOOL RBTriggerBarButtonItem(UIBarButtonItem * _Nullable item) {
     } else if (rightEdge) {
         [self performAction:RBMenuGamepadActionRight];
     } else if (repeatFired) {
+        self.currentActionIsRepeat = YES;
         [self performAction:repeatAction];
+        self.currentActionIsRepeat = NO;
     }
 
     // Smooth right-stick vertical scrolling on tables / scroll views.
@@ -981,6 +1086,9 @@ static BOOL RBTriggerBarButtonItem(UIBarButtonItem * _Nullable item) {
     if (maxOffsetY <= minOffsetY + 1.0) return;
 
     // Positive stick Y is upward -> scroll content up (decrease contentOffset.y).
+    self.pendingScrollIndexPath = nil;
+    self.pendingScrollTableView = nil;
+    self.pendingScrollUntilTimestamp = 0.0;
     const CGFloat delta = (CGFloat)(-rightStickY) * 560.0 * (CGFloat)dt;
     CGPoint offset = scrollView.contentOffset;
     offset.y = MIN(maxOffsetY, MAX(minOffsetY, offset.y + delta));
@@ -1003,6 +1111,9 @@ static BOOL RBTriggerBarButtonItem(UIBarButtonItem * _Nullable item) {
     if (self.lastTargetVC != target) {
         self.lastTargetVC = target;
         self.activatingAlert = NO;
+        self.pendingScrollIndexPath = nil;
+        self.pendingScrollTableView = nil;
+        self.pendingScrollUntilTimestamp = 0.0;
     }
 
     if ([target isKindOfClass:[UIAlertController class]]) {
@@ -1068,6 +1179,45 @@ static BOOL RBTriggerBarButtonItem(UIBarButtonItem * _Nullable item) {
                              atScrollPosition:UITableViewScrollPositionNone
                                      animated:NO];
             [tableView layoutIfNeeded];
+            [self adjustTableOffsetToRevealIndexPath:focused
+                                         inTableView:tableView
+                                    inViewController:vc
+                                              pinTop:[focused isEqual:paths.firstObject]
+                                           pinBottom:[focused isEqual:paths.lastObject]
+                                            animated:NO];
+        }
+    }
+
+    // Settle self-sizing table drift after a gamepad jump/scroll (e.g. wrapping
+    // from row 0 directly to the last row "Quitter le jeu" where multi-line
+    // footers expand contentSize after the initial jump). Never fight a manual
+    // finger drag or deceleration flick.
+    if (tableView.isTracking || tableView.isDragging || tableView.isDecelerating) {
+        self.pendingScrollIndexPath = nil;
+        self.pendingScrollTableView = nil;
+        self.pendingScrollUntilTimestamp = 0.0;
+    } else if (self.pendingScrollTableView == tableView &&
+               self.pendingScrollIndexPath != nil &&
+               [self.pendingScrollIndexPath isEqual:focused]) {
+        const CFTimeInterval now = CACurrentMediaTime();
+        if (now > self.pendingScrollUntilTimestamp) {
+            self.pendingScrollIndexPath = nil;
+            self.pendingScrollTableView = nil;
+            self.pendingScrollUntilTimestamp = 0.0;
+        } else if (now >= self.pendingScrollCheckAfterTimestamp && RBIndexPathIsValidInTableView(tableView, focused)) {
+            if ([tableView cellForRowAtIndexPath:focused] == nil) {
+                UITableViewScrollPosition pos = UITableViewScrollPositionMiddle;
+                if (self.pendingScrollPinBottom) pos = UITableViewScrollPositionBottom;
+                else if (self.pendingScrollPinTop) pos = UITableViewScrollPositionTop;
+                [tableView scrollToRowAtIndexPath:focused atScrollPosition:pos animated:NO];
+                [tableView layoutIfNeeded];
+            }
+            [self adjustTableOffsetToRevealIndexPath:focused
+                                         inTableView:tableView
+                                    inViewController:vc
+                                              pinTop:self.pendingScrollPinTop
+                                           pinBottom:self.pendingScrollPinBottom
+                                            animated:NO];
         }
     }
 
@@ -1095,17 +1245,61 @@ static BOOL RBTriggerBarButtonItem(UIBarButtonItem * _Nullable item) {
     }
     targetFrame = CGRectInset(targetFrame, 0.5, 0.5);
 
-    CGFloat radius = 12.0;
-    if (cell.layer.cornerRadius > 0.0) {
-        radius = cell.layer.cornerRadius;
-    } else if (cell.backgroundView != nil && cell.backgroundView.layer.cornerRadius > 0.0) {
-        radius = cell.backgroundView.layer.cornerRadius;
-    }
-
     if (CGRectIsEmpty(targetFrame) || targetFrame.size.width < 10.0 || targetFrame.size.height < 10.0) {
         self.focusView.hidden = YES;
         return;
     }
+
+    // Hide the focus ring if the cell is mostly occluded behind the translucent
+    // navigation bar or off-screen below the safe viewport (e.g. after manual scroll).
+    CGFloat topInset = 0.0;
+    CGFloat bottomInset = 0.0;
+    RBSafeVerticalInsetsForTableView(tableView, vc, &topInset, &bottomInset);
+    const CGFloat cellTopInViewport = CGRectGetMinY(targetFrame) - tableView.contentOffset.y;
+    const CGFloat cellBottomInViewport = CGRectGetMaxY(targetFrame) - tableView.contentOffset.y;
+    const CGFloat visibleOverlap =
+        MIN(cellBottomInViewport, tableView.bounds.size.height - bottomInset) -
+        MAX(cellTopInViewport, topInset);
+    const CGFloat minVisibleRequired = MIN(targetFrame.size.height * 0.45, 36.0);
+    if (visibleOverlap < minVisibleRequired) {
+        self.focusView.hidden = YES;
+        return;
+    }
+
+    CGFloat detectedRadius = RBDetectCornerRadiusInView(cell.backgroundView, targetFrame);
+    if (detectedRadius <= 0.5) {
+        detectedRadius = RBDetectCornerRadiusInView(cell, targetFrame);
+    }
+
+    CACornerMask maskedCorners = kRBAllCornersMask;
+    CGFloat radius = (detectedRadius > 0.5) ? detectedRadius : 10.0;
+    if (tableView.style == UITableViewStyleInsetGrouped) {
+        const NSInteger rowsInSection = [tableView numberOfRowsInSection:focused.section];
+        const BOOL isFirstInSection = (focused.row == 0);
+        const BOOL isLastInSection = (focused.row >= rowsInSection - 1);
+        CGFloat cardRadius = detectedRadius;
+        if (cardRadius <= 0.5) {
+            if (@available(iOS 26.0, *)) {
+                cardRadius = MIN(26.0, targetFrame.size.height * 0.5);
+            } else {
+                cardRadius = 10.0;
+            }
+        }
+        if (isFirstInSection && isLastInSection) {
+            maskedCorners = kRBAllCornersMask;
+            radius = cardRadius;
+        } else if (isFirstInSection) {
+            maskedCorners = (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner);
+            radius = cardRadius;
+        } else if (isLastInSection) {
+            maskedCorners = (kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner);
+            radius = cardRadius;
+        } else {
+            maskedCorners = kRBAllCornersMask;
+            radius = 0.0;
+        }
+    }
+    radius = MIN(radius, MIN(targetFrame.size.width, targetFrame.size.height) * 0.5);
 
     if (self.focusView.superview != tableView) {
         [self.focusView removeFromSuperview];
@@ -1113,14 +1307,15 @@ static BOOL RBTriggerBarButtonItem(UIBarButtonItem * _Nullable item) {
     }
     self.focusView.frame = targetFrame;
     self.focusView.layer.cornerRadius = radius;
+    self.focusView.layer.cornerCurve = kCACornerCurveContinuous;
+    self.focusView.layer.maskedCorners = maskedCorners;
     self.focusView.hidden = NO;
     [tableView bringSubviewToFront:self.focusView];
 }
 
-- (nullable UIView *)findActionContainerViewInAlert:(UIAlertController *)alert
-                                          forAction:(UIAlertAction *)action
-                                      outScrollView:(UIScrollView * _Nullable * _Nullable)outScrollView {
-    if (alert == nil || !alert.isViewLoaded || action.title.length == 0) return nil;
+- (nullable UILabel *)findPrimaryLabelInAlert:(UIAlertController *)alert
+                                     forTitle:(NSString *)title {
+    if (alert == nil || !alert.isViewLoaded || title.length == 0) return nil;
     UIView *root = alert.view;
     NSMutableArray<UILabel *> *matches = [NSMutableArray array];
     NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:root];
@@ -1130,7 +1325,7 @@ static BOOL RBTriggerBarButtonItem(UIBarButtonItem * _Nullable item) {
         if (!RBViewIsVisible(cur) || cur == self.focusView) continue;
         if ([cur isKindOfClass:[UILabel class]]) {
             UILabel *label = (UILabel *)cur;
-            if ([label.text isEqualToString:action.title]) {
+            if ([label.text isEqualToString:title]) {
                 [matches addObject:label];
             }
         }
@@ -1147,21 +1342,70 @@ static BOOL RBTriggerBarButtonItem(UIBarButtonItem * _Nullable item) {
         if (ya > yb) return NSOrderedDescending;
         return NSOrderedSame;
     }];
+    return matches.lastObject;
+}
 
-    UILabel *chosenLabel = matches.lastObject;
-    // Walk upward from the label to find the button row container inside alert.view.
+- (nullable UIView *)findActionContainerViewInAlert:(UIAlertController *)alert
+                                          forAction:(UIAlertAction *)action
+                                      outScrollView:(UIScrollView * _Nullable * _Nullable)outScrollView {
+    if (alert == nil || !alert.isViewLoaded || action.title.length == 0) return nil;
+    UIView *root = alert.view;
+    UILabel *chosenLabel = [self findPrimaryLabelInAlert:alert forTitle:action.title];
+    if (chosenLabel == nil) return nil;
+
+    // Collect every label belonging to OTHER actions or the alert header/message so
+    // the upward walk NEVER climbs into a shared horizontal button row container
+    // (e.g. the 2-button "Annuler | Quitter le jeu" row on iOS 26 alerts).
+    // Ignore duplicate vibrancy/shadow labels with identical text at the same spot.
+    const CGRect chosenInRoot = [chosenLabel convertRect:chosenLabel.bounds toView:root];
+    NSMutableArray<UILabel *> *forbiddenLabels = [NSMutableArray array];
+    NSMutableArray<UIView *> *scan = [NSMutableArray arrayWithObject:root];
+    while (scan.count > 0) {
+        UIView *cur = scan.firstObject;
+        [scan removeObjectAtIndex:0];
+        if (!RBViewIsVisible(cur) || cur == self.focusView) continue;
+        if ([cur isKindOfClass:[UILabel class]]) {
+            UILabel *lbl = (UILabel *)cur;
+            if (lbl != chosenLabel && lbl.text.length > 0) {
+                if (![lbl.text isEqualToString:action.title]) {
+                    [forbiddenLabels addObject:lbl];
+                } else {
+                    const CGRect lblInRoot = [lbl convertRect:lbl.bounds toView:root];
+                    const CGFloat dx = fabs(CGRectGetMidX(lblInRoot) - CGRectGetMidX(chosenInRoot));
+                    const CGFloat dy = fabs(CGRectGetMidY(lblInRoot) - CGRectGetMidY(chosenInRoot));
+                    if (dx > 20.0 || dy > 20.0) {
+                        [forbiddenLabels addObject:lbl];
+                    }
+                }
+            }
+        }
+        [scan addObjectsFromArray:cur.subviews];
+    }
+
+    // Walk upward from the label to find the exclusive button container for this action.
     UIView *best = chosenLabel;
     UIView *cursor = chosenLabel.superview;
     UIScrollView *enclosingScroll = nil;
+    BOOL hitSharedContainer = NO;
     while (cursor != nil && cursor != root) {
         if ([cursor isKindOfClass:[UIScrollView class]] && enclosingScroll == nil) {
             enclosingScroll = (UIScrollView *)cursor;
         }
-        const CGSize sz = cursor.bounds.size;
-        if (sz.height >= 34.0 && sz.height <= 82.0 && sz.width >= 60.0 &&
-            sz.width <= root.bounds.size.width + 2.0 &&
-            ![cursor isKindOfClass:[UIScrollView class]]) {
-            best = cursor;
+        if (!hitSharedContainer) {
+            for (UILabel *other in forbiddenLabels) {
+                if ([other isDescendantOfView:cursor]) {
+                    hitSharedContainer = YES;
+                    break;
+                }
+            }
+        }
+        if (!hitSharedContainer) {
+            const CGSize sz = cursor.bounds.size;
+            if (sz.height >= 28.0 && sz.height <= 90.0 && sz.width >= 44.0 &&
+                sz.width <= root.bounds.size.width + 2.0 &&
+                ![cursor isKindOfClass:[UIScrollView class]]) {
+                best = cursor;
+            }
         }
         cursor = cursor.superview;
     }
@@ -1212,18 +1456,34 @@ static BOOL RBTriggerBarButtonItem(UIBarButtonItem * _Nullable item) {
 
     UIView *host = (scrollView != nil) ? scrollView : alert.view;
     CGRect rect = [container convertRect:container.bounds toView:host];
-    rect = CGRectInset(rect, 2.0, 2.0);
+    if ([container isKindOfClass:[UILabel class]]) {
+        rect = CGRectInset(rect, -14.0, -8.0);
+    } else {
+        rect = CGRectInset(rect, 0.5, 0.5);
+    }
     if (CGRectIsEmpty(rect) || rect.size.width < 10.0 || rect.size.height < 10.0) {
         self.focusView.hidden = YES;
         return;
     }
+
+    CGFloat radius = RBDetectCornerRadiusInView(container, rect);
+    if (radius <= 0.5) {
+        if (@available(iOS 26.0, *)) {
+            radius = (rect.size.height <= 64.0) ? (rect.size.height * 0.5) : 14.0;
+        } else {
+            radius = 11.0;
+        }
+    }
+    radius = MIN(radius, MIN(rect.size.width, rect.size.height) * 0.5);
 
     if (self.focusView.superview != host) {
         [self.focusView removeFromSuperview];
         [host addSubview:self.focusView];
     }
     self.focusView.frame = rect;
-    self.focusView.layer.cornerRadius = 11.0;
+    self.focusView.layer.cornerRadius = radius;
+    self.focusView.layer.cornerCurve = kCACornerCurveContinuous;
+    self.focusView.layer.maskedCorners = kRBAllCornersMask;
     self.focusView.hidden = NO;
     [host bringSubviewToFront:self.focusView];
 }
@@ -1252,6 +1512,8 @@ static BOOL RBTriggerBarButtonItem(UIBarButtonItem * _Nullable item) {
     }
     self.focusView.frame = frame;
     self.focusView.layer.cornerRadius = MAX(8.0, ctrl.layer.cornerRadius + 2.0);
+    self.focusView.layer.cornerCurve = kCACornerCurveContinuous;
+    self.focusView.layer.maskedCorners = kRBAllCornersMask;
     self.focusView.hidden = NO;
     [vc.view bringSubviewToFront:self.focusView];
 }
@@ -1504,6 +1766,72 @@ static BOOL RBTriggerBarButtonItem(UIBarButtonItem * _Nullable item) {
     return NO;
 }
 
+- (BOOL)adjustTableOffsetToRevealIndexPath:(NSIndexPath *)indexPath
+                               inTableView:(UITableView *)tableView
+                          inViewController:(UIViewController *)vc
+                                    pinTop:(BOOL)pinTop
+                                 pinBottom:(BOOL)pinBottom
+                                  animated:(BOOL)animated {
+    if (!RBIndexPathIsValidInTableView(tableView, indexPath)) return NO;
+    UIEdgeInsets adjusted = tableView.adjustedContentInset;
+    CGFloat topInset = 0.0;
+    CGFloat bottomInset = 0.0;
+    RBSafeVerticalInsetsForTableView(tableView, vc, &topInset, &bottomInset);
+
+    const CGFloat topPadding = 24.0;
+    const CGFloat bottomPadding = 24.0;
+    const CGFloat minOffsetY = -adjusted.top;
+    const CGFloat maxOffsetY = MAX(minOffsetY,
+                                   tableView.contentSize.height - tableView.bounds.size.height + adjusted.bottom);
+    const CGFloat curY = tableView.contentOffset.y;
+    CGRect rowRect = [tableView rectForRowAtIndexPath:indexPath];
+
+    CGFloat targetY = curY;
+    BOOL needsScroll = NO;
+
+    if (pinTop) {
+        CGFloat desired = minOffsetY;
+        if (!CGRectIsEmpty(rowRect)) {
+            const CGFloat visibleBottomAtTop = minOffsetY + tableView.bounds.size.height - bottomInset - bottomPadding;
+            if (CGRectGetMaxY(rowRect) > visibleBottomAtTop) {
+                desired = CGRectGetMinY(rowRect) - topInset - topPadding;
+            }
+        }
+        targetY = MIN(maxOffsetY, MAX(minOffsetY, desired));
+        needsScroll = (fabs(curY - targetY) > 1.0);
+    } else if (pinBottom) {
+        CGFloat desired = maxOffsetY;
+        if (!CGRectIsEmpty(rowRect)) {
+            const CGFloat rowBottomTarget = CGRectGetMaxY(rowRect) - tableView.bounds.size.height + bottomInset + bottomPadding;
+            const CGFloat rowTopLimit = CGRectGetMinY(rowRect) - topInset - topPadding;
+            desired = MAX(rowBottomTarget, maxOffsetY);
+            if (desired > rowTopLimit) {
+                desired = MAX(rowBottomTarget, rowTopLimit);
+            }
+        }
+        targetY = MIN(maxOffsetY, MAX(minOffsetY, desired));
+        needsScroll = (fabs(curY - targetY) > 1.0);
+    } else if (!CGRectIsEmpty(rowRect)) {
+        const CGFloat visibleTop = curY + topInset + topPadding;
+        const CGFloat visibleBottom = curY + tableView.bounds.size.height - bottomInset - bottomPadding;
+        if (CGRectGetMinY(rowRect) < visibleTop - 0.5) {
+            targetY = MIN(maxOffsetY, MAX(minOffsetY, CGRectGetMinY(rowRect) - topInset - topPadding));
+            needsScroll = (fabs(curY - targetY) > 1.0);
+        } else if (CGRectGetMaxY(rowRect) > visibleBottom + 0.5) {
+            targetY = MIN(maxOffsetY, MAX(minOffsetY, CGRectGetMaxY(rowRect) - tableView.bounds.size.height + bottomInset + bottomPadding));
+            needsScroll = (fabs(curY - targetY) > 1.0);
+        }
+    }
+
+    if (needsScroll) {
+        [tableView setContentOffset:CGPointMake(tableView.contentOffset.x, targetY) animated:animated];
+        if (!animated) {
+            [tableView layoutIfNeeded];
+        }
+    }
+    return needsScroll;
+}
+
 - (BOOL)moveTableFocusInTableView:(UITableView *)tableView
                  inViewController:(UIViewController *)vc
                             paths:(NSArray<NSIndexPath *> *)paths
@@ -1528,25 +1856,65 @@ static BOOL RBTriggerBarButtonItem(UIBarButtonItem * _Nullable item) {
     [self.tableFocusMap setObject:nextPath forKey:vc];
     self.focusedIndexPath = nextPath;
 
-    // Keep the focused row comfortably inside the safe visible band (below the
-    // floating/translucent navigation bar and above the bottom safe-area edge).
-    CGRect rowRect = [tableView rectForRowAtIndexPath:nextPath];
-    UIEdgeInsets insets = tableView.adjustedContentInset;
-    const CGFloat topPadding = 16.0;
-    const CGFloat bottomPadding = 20.0;
-    const CGFloat minOffsetY = -insets.top;
-    const CGFloat maxOffsetY = MAX(minOffsetY,
-                                   tableView.contentSize.height - tableView.bounds.size.height + insets.bottom);
-    const CGFloat visibleTop = tableView.contentOffset.y + insets.top + topPadding;
-    const CGFloat visibleBottom = tableView.contentOffset.y + tableView.bounds.size.height - insets.bottom - bottomPadding;
+    const BOOL isFirst = [nextPath isEqual:paths.firstObject];
+    const BOOL isLast = [nextPath isEqual:paths.lastObject];
+    const NSInteger jumpDistance = (curIdx == NSNotFound)
+        ? (NSInteger)paths.count
+        : labs(nextIdx - (NSInteger)curIdx);
+    const BOOL wrapped = wrap && curIdx != NSNotFound &&
+        ((delta < 0 && nextIdx > (NSInteger)curIdx) || (delta > 0 && nextIdx < (NSInteger)curIdx));
+    const BOOL cellNotRealized = ([tableView cellForRowAtIndexPath:nextPath] == nil);
+    const BOOL largeJump = (jumpDistance > 2 || wrapped || cellNotRealized);
+    const CFTimeInterval now = CACurrentMediaTime();
 
-    if (CGRectGetMinY(rowRect) < visibleTop) {
-        const CGFloat targetY = MIN(maxOffsetY, MAX(minOffsetY, CGRectGetMinY(rowRect) - insets.top - topPadding));
-        [tableView setContentOffset:CGPointMake(tableView.contentOffset.x, targetY) animated:YES];
-    } else if (CGRectGetMaxY(rowRect) > visibleBottom) {
-        const CGFloat targetY = MIN(maxOffsetY, MAX(minOffsetY, CGRectGetMaxY(rowRect) - tableView.bounds.size.height + insets.bottom + bottomPadding));
-        [tableView setContentOffset:CGPointMake(tableView.contentOffset.x, targetY) animated:YES];
+    if (largeJump) {
+        UITableViewScrollPosition pos = UITableViewScrollPositionMiddle;
+        if (isLast) pos = UITableViewScrollPositionBottom;
+        else if (isFirst) pos = UITableViewScrollPositionTop;
+        else if (delta > 0) pos = UITableViewScrollPositionBottom;
+        else if (delta < 0) pos = UITableViewScrollPositionTop;
+
+        // Up to 2 synchronous realization passes so UIKit resolves self-sizing rows
+        // and multi-line section footers before computing the final offset (prevents
+        // jumping from row 0 directly to "Quitter le jeu" from landing above it).
+        for (int pass = 0; pass < 2; ++pass) {
+            [tableView scrollToRowAtIndexPath:nextPath atScrollPosition:pos animated:NO];
+            [tableView layoutIfNeeded];
+            if ([tableView cellForRowAtIndexPath:nextPath] != nil && pass == 0) {
+                if (![self adjustTableOffsetToRevealIndexPath:nextPath
+                                                  inTableView:tableView
+                                             inViewController:vc
+                                                       pinTop:isFirst
+                                                    pinBottom:isLast
+                                                     animated:NO]) {
+                    break;
+                }
+            }
+        }
+        [self adjustTableOffsetToRevealIndexPath:nextPath
+                                     inTableView:tableView
+                                inViewController:vc
+                                          pinTop:isFirst
+                                       pinBottom:isLast
+                                        animated:NO];
+        self.pendingScrollCheckAfterTimestamp = now;
+        self.pendingScrollUntilTimestamp = now + 0.45;
+    } else {
+        const BOOL useAnimated = !self.currentActionIsRepeat;
+        [self adjustTableOffsetToRevealIndexPath:nextPath
+                                     inTableView:tableView
+                                inViewController:vc
+                                          pinTop:isFirst
+                                       pinBottom:isLast
+                                        animated:useAnimated];
+        self.pendingScrollCheckAfterTimestamp = useAnimated ? (now + 0.32) : now;
+        self.pendingScrollUntilTimestamp = now + (useAnimated ? 0.55 : 0.35);
     }
+
+    self.pendingScrollIndexPath = nextPath;
+    self.pendingScrollTableView = tableView;
+    self.pendingScrollPinTop = isFirst;
+    self.pendingScrollPinBottom = isLast;
 
     [self syncFocusForTableView:tableView inViewController:vc showRing:self.controllerWasConnected];
     return YES;

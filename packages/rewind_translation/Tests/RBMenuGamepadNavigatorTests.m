@@ -110,6 +110,48 @@
 
 @end
 
+@interface RBTestTallSelfSizingMenuController : UITableViewController
+@end
+
+@implementation RBTestTallSelfSizingMenuController
+
+- (instancetype)init {
+    return [super initWithStyle:UITableViewStyleInsetGrouped];
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.tableView.rowHeight = UITableViewAutomaticDimension;
+    self.tableView.estimatedRowHeight = 44.0;
+    self.tableView.estimatedSectionFooterHeight = 20.0;
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return 6;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return section == 5 ? 1 : 2;
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    if (section == 3 || section == 4) {
+        return @"Explication multi-lignes volontairement plus haute que la hauteur estimée afin de reproduire le décalage UIKit lors d'un saut direct vers Quitter le jeu.";
+    }
+    return nil;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+    cell.textLabel.text = (indexPath.section == 5)
+        ? @"Quitter le jeu"
+        : [NSString stringWithFormat:@"Option %ld-%ld", (long)indexPath.section, (long)indexPath.row];
+    cell.detailTextLabel.text = (indexPath.section < 5) ? @"Sous-titre descriptif" : nil;
+    return cell;
+}
+
+@end
+
 @interface RBMenuGamepadNavigatorTests : XCTestCase
 @end
 
@@ -254,6 +296,77 @@
     [RBMenuGamepadNavigator endInputCaptureSuspension];
     XCTAssertTrue([navigator performAction:RBMenuGamepadActionConfirm]);
     XCTAssertEqualObjects(root.lastSelectedPath, [NSIndexPath indexPathForRow:0 inSection:0]);
+    [navigator detach];
+}
+
+- (void)testWrapUpToLastRowInTallSelfSizingTableRevealsLastRow {
+    RBTestTallSelfSizingMenuController *tall = [[RBTestTallSelfSizingMenuController alloc] init];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:tall];
+    nav.view.frame = CGRectMake(0, 0, 844, 390);
+    [nav.view layoutIfNeeded];
+    [tall.tableView reloadData];
+    [tall.tableView layoutIfNeeded];
+
+    RBMenuGamepadNavigator *navigator = [RBMenuGamepadNavigator attachToMenuRoot:nav onRequestClose:nil];
+    // Pressing Up from row (0, 0) wraps directly to the final "Quitter le jeu" row.
+    XCTAssertTrue([navigator performAction:RBMenuGamepadActionUp]);
+    NSIndexPath *expectedLast = [NSIndexPath indexPathForRow:0 inSection:5];
+    XCTAssertEqualObjects(navigator.focusedIndexPath, expectedLast);
+
+    UITableViewCell *lastCell = [tall.tableView cellForRowAtIndexPath:expectedLast];
+    XCTAssertNotNil(lastCell);
+    CGRect rowRect = [tall.tableView rectForRowAtIndexPath:expectedLast];
+    const CGFloat visibleBottom =
+        tall.tableView.contentOffset.y + tall.tableView.bounds.size.height - tall.tableView.adjustedContentInset.bottom;
+    XCTAssertLessThanOrEqual(CGRectGetMaxY(rowRect), visibleBottom + 1.0);
+
+    // Wrapping Down from the last row returns to (0, 0) at the top.
+    XCTAssertTrue([navigator performAction:RBMenuGamepadActionDown]);
+    XCTAssertEqualObjects(navigator.focusedIndexPath, [NSIndexPath indexPathForRow:0 inSection:0]);
+    [navigator detach];
+}
+
+- (void)testHorizontalTwoButtonAlertHighlightsOnlySingleButton {
+    [RBMenuGamepadNavigator installAlertActionSupport];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Quitter le jeu"
+                                                                   message:@"Revenir à RewindBox ?"
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Annuler" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Quitter le jeu" style:UIAlertActionStyleDestructive handler:nil]];
+
+    // Build a deterministic 2-button side-by-side layout inside alert.view mirroring iOS 26.
+    alert.view.frame = CGRectMake(0, 0, 300, 180);
+    UIView *rowContainer = [[UIView alloc] initWithFrame:CGRectMake(12, 110, 276, 54)];
+    UIView *leftButton = [[UIView alloc] initWithFrame:CGRectMake(0, 4, 132, 46)];
+    UILabel *leftLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 12, 116, 22)];
+    leftLabel.text = @"Annuler";
+    [leftButton addSubview:leftLabel];
+
+    UIView *rightButton = [[UIView alloc] initWithFrame:CGRectMake(144, 4, 132, 46)];
+    UILabel *rightLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 12, 116, 22)];
+    rightLabel.text = @"Quitter le jeu";
+    [rightButton addSubview:rightLabel];
+
+    [rowContainer addSubview:leftButton];
+    [rowContainer addSubview:rightButton];
+    [alert.view addSubview:rowContainer];
+
+    RBMenuGamepadNavigator *navigator = [RBMenuGamepadNavigator attachToMenuRoot:alert onRequestClose:nil];
+    XCTAssertTrue([navigator performAction:RBMenuGamepadActionRight]);
+    XCTAssertEqual(navigator.focusedAlertActionIndex, 1);
+
+    UIView *focusView = nil;
+    for (UIView *sub in alert.view.subviews) {
+        if ([sub.accessibilityIdentifier isEqualToString:@"rewindbox.menu.gamepad.focus"]) {
+            focusView = sub;
+            break;
+        }
+    }
+    if (focusView != nil) {
+        // Must frame ONLY the right button (~132 pt wide), never the 276 pt shared row container.
+        XCTAssertLessThan(focusView.frame.size.width, 160.0);
+        XCTAssertGreaterThan(focusView.frame.origin.x, 120.0);
+    }
     [navigator detach];
 }
 
