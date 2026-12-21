@@ -45,6 +45,8 @@
 #include "common/logging/log.h"
 #include "common/param_package.h"
 #include "common/settings.h"
+#include "core/cheats/cheats.h"
+#include "core/cheats/gateway_cheat.h"
 #include "core/core.h"
 #include "core/frontend/applets/default_applets.h"
 #include "core/frontend/emu_window.h"
@@ -56,6 +58,7 @@
 #include "core/hle/service/service.h"
 #include "core/loader/loader.h"
 #include "core/savestate.h"
+#include "video_core/custom_textures/custom_tex_manager.h"
 #include "video_core/gpu.h"
 #include "video_core/renderer_metal/renderer_metal.h"
 
@@ -854,6 +857,19 @@ public:
         layout_dirty.store(true, std::memory_order_release);
     }
 
+    void SetCustomScreenLayout(uint32_t top_x, uint32_t top_y, uint32_t top_w, uint32_t top_h,
+                               uint32_t bot_x, uint32_t bot_y, uint32_t bot_w, uint32_t bot_h,
+                               bool enabled) {
+        {
+            std::scoped_lock lock{layout_mutex};
+            custom_layout_enabled = enabled;
+            custom_top = {top_x, top_y, top_w, top_h};
+            custom_bot = {bot_x, bot_y, bot_w, bot_h};
+            RebuildLayoutLocked();
+        }
+        layout_dirty.store(true, std::memory_order_release);
+    }
+
     void ApplyPendingLayout() {
         if (!layout_dirty.exchange(false, std::memory_order_acq_rel)) {
             return;
@@ -872,8 +888,47 @@ public:
     }
 
 private:
+    struct CustomRect {
+        uint32_t x{0};
+        uint32_t y{0};
+        uint32_t w{0};
+        uint32_t h{0};
+    };
+
     void RebuildLayoutLocked() {
         Layout::FramebufferLayout layout{};
+        if (custom_layout_enabled &&
+            ((custom_top.w > 0u && custom_top.h > 0u) ||
+             (custom_bot.w > 0u && custom_bot.h > 0u))) {
+            layout.width = win_width;
+            layout.height = win_height;
+            layout.is_rotated = true;
+            auto make_rect = [&](const CustomRect& r) -> Common::Rectangle<u32> {
+                Common::Rectangle<u32> out{};
+                const u32 x0 = std::min<u32>(r.x, win_width);
+                const u32 y0 = std::min<u32>(r.y, win_height);
+                const u32 x1 = std::min<u32>(x0 + r.w, win_width);
+                const u32 y1 = std::min<u32>(y0 + r.h, win_height);
+                out.left = x0;
+                out.top = y0;
+                out.right = x1;
+                out.bottom = y1;
+                return out;
+            };
+            Common::Rectangle<u32> top_r = make_rect(custom_top);
+            Common::Rectangle<u32> bot_r = make_rect(custom_bot);
+            const bool has_top = (top_r.right > top_r.left && top_r.bottom > top_r.top);
+            const bool has_bot = (bot_r.right > bot_r.left && bot_r.bottom > bot_r.top);
+            if (swap_screens && has_top && has_bot) {
+                std::swap(top_r, bot_r);
+            }
+            layout.top_screen_enabled = has_top;
+            layout.bottom_screen_enabled = has_bot;
+            layout.top_screen = top_r;
+            layout.bottom_screen = bot_r;
+            cached_layout = layout;
+            return;
+        }
         switch (layout_mode) {
         case NEO_N3DS_LAYOUT_LARGE_TOP:
             layout = Layout::LargeFrameLayout(win_width, win_height, swap_screens, false, 4.0f,
@@ -911,6 +966,9 @@ private:
     bool is_portrait{false};
     bool swap_screens{false};
     bool secondary{false};
+    bool custom_layout_enabled{false};
+    CustomRect custom_top{};
+    CustomRect custom_bot{};
     Layout::FramebufferLayout cached_layout{};
 };
 
@@ -976,6 +1034,8 @@ struct CoreSession {
     std::atomic<bool> shader_jit_active{false};
     std::atomic<bool> is_new_3ds{false};
     std::atomic<bool> shaders_accurate_mul{true};
+    std::atomic<bool> custom_textures{true};
+    std::atomic<bool> custom_textures_dirty{false};
 
     enum class StateOpKind : uint8_t { None = 0, Save = 1, Load = 2 };
     std::mutex state_op_mutex;
@@ -986,6 +1046,14 @@ struct CoreSession {
     bool state_op_done{false};
     bool state_op_ok{false};
     std::string state_op_error;
+
+    std::mutex cheats_reload_mutex;
+    std::condition_variable cheats_reload_cv;
+    std::atomic<bool> cheats_reload_pending{false};
+    uint64_t cheats_reload_requested_seq{0};
+    uint64_t cheats_reload_completed_seq{0};
+    bool cheats_reload_ok{true};
+    std::string cheats_reload_error;
 
     void AppendSessionLog(const char* tag, const std::string& line) const {
         std::scoped_lock lk{log_file_mutex};
@@ -1580,6 +1648,98 @@ void ExecutePendingStateOp(Core::System& system) {
     g_session.state_op_cv.notify_all();
 }
 
+bool ReloadActiveCheatsLocked(Core::System& system, const char* reason, std::string& err) {
+    try {
+        u64 title_id = g_session.active_program_id;
+        if (title_id == 0 && system.IsPoweredOn()) {
+            system.GetAppLoader().ReadProgramId(title_id);
+            g_session.active_program_id = title_id;
+        }
+        auto& ce = system.CheatEngine();
+        while (!ce.GetCheats().empty()) {
+            ce.RemoveCheat(ce.GetCheats().size() - 1);
+        }
+        if (title_id == 0) {
+            g_session.AppendSessionLog(
+                "rb-metal-cheats",
+                std::string("reload reason=") + (reason ? reason : "unknown") +
+                    " title=0000000000000000 total=0 enabled=0");
+            return true;
+        }
+        std::string cheat_dir = FileUtil::GetUserPath(FileUtil::UserPath::CheatsDir);
+        if (!cheat_dir.empty() && cheat_dir.back() != '/') {
+            cheat_dir.push_back('/');
+        }
+        char raw_name[32] = {0};
+        std::snprintf(raw_name, sizeof(raw_name), "%016llX.txt",
+                      static_cast<unsigned long long>(title_id));
+        std::string filepath = cheat_dir + raw_name;
+        const u32 cat = static_cast<u32>(title_id >> 32);
+        if (!FileUtil::Exists(filepath) && (cat == 0x0004000Eu || cat == 0x0004008Cu)) {
+            const u64 app_tid = (0x00040000ULL << 32) | (title_id & 0xFFFFFFFFULL);
+            char app_name[32] = {0};
+            std::snprintf(app_name, sizeof(app_name), "%016llX.txt",
+                          static_cast<unsigned long long>(app_tid));
+            const std::string app_path = cheat_dir + app_name;
+            if (FileUtil::Exists(app_path)) {
+                filepath = app_path;
+            }
+        }
+        auto loaded = Cheats::GatewayCheat::LoadFile(filepath);
+        size_t enabled_count = 0;
+        for (auto& cheat : loaded) {
+            if (!cheat) continue;
+            if (cheat->IsEnabled()) {
+                ++enabled_count;
+            }
+            ce.AddCheat(std::move(cheat));
+        }
+        const size_t total_count = ce.GetCheats().size();
+        char buf[160] = {0};
+        std::snprintf(buf, sizeof(buf),
+                      "reload reason=%s title=%016llX total=%zu enabled=%zu",
+                      reason ? reason : "unknown",
+                      static_cast<unsigned long long>(title_id), total_count, enabled_count);
+        g_session.AppendSessionLog("rb-metal-cheats", buf);
+        return true;
+    } catch (const std::exception& e) {
+        err = std::string("Erreur rechargement cheats : ") + e.what();
+        g_session.AppendSessionLog("rb-metal-cheats", "reload error: " + err);
+        return false;
+    } catch (...) {
+        err = "Erreur inconnue pendant le rechargement des cheats";
+        g_session.AppendSessionLog("rb-metal-cheats", "reload unknown error");
+        return false;
+    }
+}
+
+void ExecutePendingCheatsReload(Core::System& system) {
+    uint64_t target_seq = 0;
+    {
+        std::scoped_lock lk{g_session.cheats_reload_mutex};
+        if (g_session.cheats_reload_completed_seq >= g_session.cheats_reload_requested_seq) {
+            g_session.cheats_reload_pending.store(false, std::memory_order_release);
+            return;
+        }
+        target_seq = g_session.cheats_reload_requested_seq;
+        g_session.cheats_reload_pending.store(false, std::memory_order_release);
+    }
+
+    std::string err;
+    const bool ok = ReloadActiveCheatsLocked(system, "live", err);
+
+    {
+        std::scoped_lock lk{g_session.cheats_reload_mutex};
+        g_session.cheats_reload_completed_seq = target_seq;
+        g_session.cheats_reload_ok = ok;
+        g_session.cheats_reload_error = std::move(err);
+        if (g_session.cheats_reload_requested_seq > target_seq) {
+            g_session.cheats_reload_pending.store(true, std::memory_order_release);
+        }
+    }
+    g_session.cheats_reload_cv.notify_all();
+}
+
 bool ExecutePendingReset(Core::System& system) {
     if (!g_session.reset_pending.exchange(false, std::memory_order_acq_rel)) {
         return true;
@@ -1601,6 +1761,8 @@ bool ExecutePendingReset(Core::System& system) {
                 g_session.active_program_id = pid;
                 system.GPU().ApplyPerProgramSettings(pid);
                 ApplySystemLanguageLocked(system, "reset");
+                std::string cheat_err;
+                ReloadActiveCheatsLocked(system, "reset", cheat_err);
                 ReconfigureMetalRendererLocked(system, pid);
                 g_session.renderer_ready.store(g_session.ActiveMetalRenderer() != nullptr,
                                                std::memory_order_release);
@@ -1650,20 +1812,44 @@ void* AzaharMetalEmuThreadEntry(void* arg) {
                     if (auto* renderer = g_session.ActiveMetalRenderer()) {
                         renderer->OnEnterPause();
                     }
-                    std::unique_lock plock{g_session.pause_mutex};
-                    g_session.emu_paused_ack.store(true, std::memory_order_release);
-                    g_session.pause_cv.notify_all();
-                    g_session.pause_cv.wait(plock, [] {
-                        return !g_session.paused.load(std::memory_order_acquire) ||
-                               g_session.stop_requested.load(std::memory_order_acquire) ||
-                               g_session.state_op_pending.load(std::memory_order_acquire) ||
-                               g_session.reset_pending.load(std::memory_order_acquire);
-                    });
-                    g_session.emu_paused_ack.store(false, std::memory_order_release);
-                    plock.unlock();
+                    while (g_session.paused.load(std::memory_order_acquire) &&
+                           !g_session.stop_requested.load(std::memory_order_acquire)) {
+                        std::unique_lock plock{g_session.pause_mutex};
+                        g_session.emu_paused_ack.store(true, std::memory_order_release);
+                        g_session.pause_cv.notify_all();
+                        g_session.pause_cv.wait(plock, [] {
+                            return !g_session.paused.load(std::memory_order_acquire) ||
+                                   g_session.stop_requested.load(std::memory_order_acquire) ||
+                                   g_session.state_op_pending.load(std::memory_order_acquire) ||
+                                   g_session.reset_pending.load(std::memory_order_acquire) ||
+                                   g_session.cheats_reload_pending.load(std::memory_order_acquire) ||
+                                   g_session.custom_textures_dirty.load(std::memory_order_acquire);
+                        });
+                        g_session.emu_paused_ack.store(false, std::memory_order_release);
+                        plock.unlock();
+                        if (g_session.stop_requested.load(std::memory_order_acquire)) {
+                            break;
+                        }
+                        if (g_session.cheats_reload_pending.load(std::memory_order_acquire)) {
+                            ExecutePendingCheatsReload(system);
+                            continue;
+                        }
+                        if (g_session.custom_textures_dirty.exchange(false, std::memory_order_acq_rel)) {
+                            const bool en = g_session.custom_textures.load(std::memory_order_acquire);
+                            Settings::values.custom_textures.SetValue(en);
+                            if (en && system.IsPoweredOn()) {
+                                system.CustomTexManager().FindCustomTextures();
+                            }
+                            continue;
+                        }
+                        break;
+                    }
                     if (!g_session.stop_requested.load(std::memory_order_acquire)) {
                         if (auto* renderer = g_session.ActiveMetalRenderer()) {
                             renderer->OnLeavePause();
+                        }
+                        if (g_session.cheats_reload_pending.load(std::memory_order_acquire)) {
+                            ExecutePendingCheatsReload(system);
                         }
                         if (g_session.state_op_pending.load(std::memory_order_acquire)) {
                             ExecutePendingStateOp(system);
@@ -1678,6 +1864,9 @@ void* AzaharMetalEmuThreadEntry(void* arg) {
                     continue;
                 }
 
+                if (g_session.cheats_reload_pending.load(std::memory_order_acquire)) {
+                    ExecutePendingCheatsReload(system);
+                }
                 if (g_session.state_op_pending.load(std::memory_order_acquire)) {
                     ExecutePendingStateOp(system);
                 }
@@ -1728,6 +1917,15 @@ void* AzaharMetalEmuThreadEntry(void* arg) {
                         }
                     }
                 }
+                if (g_session.custom_textures_dirty.load(std::memory_order_acquire)) [[unlikely]] {
+                    if (g_session.custom_textures_dirty.exchange(false, std::memory_order_acq_rel)) {
+                        const bool en = g_session.custom_textures.load(std::memory_order_acquire);
+                        Settings::values.custom_textures.SetValue(en);
+                        if (en && system.IsPoweredOn()) {
+                            system.CustomTexManager().FindCustomTextures();
+                        }
+                    }
+                }
 
                 Core::System::ResultStatus status = Core::System::ResultStatus::Success;
                 @autoreleasepool {
@@ -1756,6 +1954,7 @@ void* AzaharMetalEmuThreadEntry(void* arg) {
                             g_session.paused.load(std::memory_order_acquire) ||
                             g_session.state_op_pending.load(std::memory_order_acquire) ||
                             g_session.reset_pending.load(std::memory_order_acquire) ||
+                            g_session.cheats_reload_pending.load(std::memory_order_acquire) ||
                             g_session.layout_update_pending.load(std::memory_order_acquire) ||
                             g_session.memory_warning_pending.load(std::memory_order_acquire) ||
                             g_session.external_surface_dirty.load(std::memory_order_acquire)) {
@@ -1811,6 +2010,7 @@ void* AzaharMetalEmuThreadEntry(void* arg) {
         g_session.emu_thread_id = std::thread::id{};
     }
     g_session.pause_cv.notify_all();
+    g_session.cheats_reload_cv.notify_all();
     log_emu("lifecycle=stopped clean=1");
     g_session.EmitEvent("stopped", "clean");
     return nullptr;
@@ -1870,6 +2070,14 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
         g_session.state_op_ok = false;
         g_session.state_op_error.clear();
         g_session.state_op_pending.store(false, std::memory_order_release);
+    }
+    {
+        std::scoped_lock clk{g_session.cheats_reload_mutex};
+        g_session.cheats_reload_requested_seq = 0;
+        g_session.cheats_reload_completed_seq = 0;
+        g_session.cheats_reload_ok = true;
+        g_session.cheats_reload_error.clear();
+        g_session.cheats_reload_pending.store(false, std::memory_order_release);
     }
     g_session.stop_requested.store(false, std::memory_order_release);
     g_session.paused.store(false, std::memory_order_release);
@@ -1931,6 +2139,8 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
                                                                           : 100u;
     const bool shaders_accurate_mul = has_ext ? (cfg->shaders_accurate_mul != 0) : true;
     const bool custom_textures = has_ext ? (cfg->custom_textures != 0) : true;
+    g_session.custom_textures.store(custom_textures, std::memory_order_release);
+    g_session.custom_textures_dirty.store(false, std::memory_order_release);
 
     const bool is_new_3ds = (cfg->is_new_3ds != 0);
     const uint32_t num_cores = is_new_3ds ? 4u : 2u;
@@ -2114,6 +2324,14 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
     g_session.active_program_id = program_id;
     system.GPU().ApplyPerProgramSettings(program_id);
 
+    // Always reload cheats fresh from <CheatsDir>/<TITLEID>.txt: upstream Azahar's
+    // CheatEngine::LoadCheatFile() caches loaded_title_id on the process-wide System singleton
+    // and would silently skip updated cheat files on a second launch of the same game.
+    {
+        std::string cheat_err;
+        ReloadActiveCheatsLocked(system, "boot", cheat_err);
+    }
+
     // Preserve imported 3DS NAND language (lang < 0) or persist chosen language across resets.
     ApplySystemLanguageLocked(system, "boot");
 
@@ -2201,6 +2419,7 @@ void Core_RequestStop(void) {
         g_session.pause_cv.notify_all();
     }
     g_session.state_op_cv.notify_all();
+    g_session.cheats_reload_cv.notify_all();
     // Do NOT call Core::System::GetInstance().RequestShutdown(): Core::System is a process-wide
     // singleton whose `current_signal` is neither cleared by Shutdown() nor Load(). Calling
     // RequestShutdown() after AzaharMetal.Emu exits on `stop_requested` leaves a stale
@@ -2320,6 +2539,58 @@ int Core_LoadStateSlot(uint32_t slot, char* error, size_t capacity) {
     return SubmitStateOp(CoreSession::StateOpKind::Load, slot, error, capacity);
 }
 
+int Core_ReloadCheats(char* error, size_t capacity) {
+    auto& sys = Core::System::GetInstance();
+    if (!sys.IsPoweredOn() || !g_session.running.load(std::memory_order_acquire) ||
+        g_session.stop_requested.load(std::memory_order_acquire)) {
+        WriteError(error, capacity, "Session 3DS inactive");
+        return -1;
+    }
+    if (std::this_thread::get_id() == g_session.emu_thread_id) {
+        std::string err;
+        if (!ReloadActiveCheatsLocked(sys, "live_direct", err)) {
+            WriteError(error, capacity, err);
+            return -2;
+        }
+        return 0;
+    }
+
+    uint64_t target_seq = 0;
+    {
+        std::scoped_lock lk{g_session.cheats_reload_mutex};
+        target_seq = ++g_session.cheats_reload_requested_seq;
+        g_session.cheats_reload_pending.store(true, std::memory_order_release);
+    }
+    {
+        std::scoped_lock plk{g_session.pause_mutex};
+        g_session.pause_cv.notify_all();
+    }
+
+    std::unique_lock lk{g_session.cheats_reload_mutex};
+    const bool finished = g_session.cheats_reload_cv.wait_for(
+        lk, std::chrono::seconds(5), [target_seq] {
+            return g_session.cheats_reload_completed_seq >= target_seq ||
+                   g_session.stop_requested.load(std::memory_order_acquire) ||
+                   !g_session.running.load(std::memory_order_acquire);
+        });
+    if (!finished) {
+        WriteError(error, capacity, "Délai dépassé pour le rechargement des cheats");
+        return -2;
+    }
+    if (g_session.cheats_reload_completed_seq < target_seq) {
+        WriteError(error, capacity, "Session arrêtée pendant le rechargement des cheats");
+        return -2;
+    }
+    const bool ok = g_session.cheats_reload_ok;
+    const std::string err = g_session.cheats_reload_error;
+    lk.unlock();
+    if (!ok) {
+        WriteError(error, capacity, err.empty() ? "Échec du rechargement des cheats" : err);
+        return -2;
+    }
+    return 0;
+}
+
 void Core_SetButtons(uint32_t mask) {
     g_input.buttons.store(mask, std::memory_order_relaxed);
 }
@@ -2402,6 +2673,23 @@ void Core_SetFrameInterp(uint32_t mode, uint32_t target_hz, uint32_t max_display
     g_session.max_display_hz.store(std::max<uint32_t>(60u, max_display_hz),
                                    std::memory_order_release);
     g_session.fi_dirty.store(true, std::memory_order_release);
+}
+
+void Core_SetCustomTextures(uint8_t enabled) {
+    g_session.custom_textures.store(enabled != 0, std::memory_order_release);
+    g_session.custom_textures_dirty.store(true, std::memory_order_release);
+    std::scoped_lock plk{g_session.pause_mutex};
+    g_session.pause_cv.notify_all();
+}
+
+void Core_SetCustomLayout(uint32_t top_x, uint32_t top_y, uint32_t top_w, uint32_t top_h,
+                          uint32_t bot_x, uint32_t bot_y, uint32_t bot_w, uint32_t bot_h,
+                          uint8_t enabled) {
+    if (auto win = g_session.MainWindowSnapshot()) {
+        win->SetCustomScreenLayout(top_x, top_y, top_w, top_h, bot_x, bot_y, bot_w, bot_h,
+                                   enabled != 0);
+        g_session.layout_update_pending.store(true, std::memory_order_release);
+    }
 }
 
 void Core_HandleMemoryWarning(void) {
@@ -2550,7 +2838,7 @@ const NeoAzaharMetalAPI g_api = {
     sizeof(NeoAzaharMetalAPI),
     NEO_AZAHAR_METAL_ABI_VERSION,
     NEO_AZAHAR_METAL_SOURCE_REVISION,
-    "Azahar-Metal-2127.0-rc57",
+    "Azahar-Metal-2127.0-rc59",
     &Core_CreateRenderView,
     &Core_ReleaseRenderView,
     &Core_SetExternalLayer,
@@ -2576,6 +2864,9 @@ const NeoAzaharMetalAPI g_api = {
     &Core_GetStats,
     &Core_SetMetalFXSpatial,
     &Core_SetFrameInterp,
+    &Core_ReloadCheats,
+    &Core_SetCustomTextures,
+    &Core_SetCustomLayout,
 };
 
 } // namespace

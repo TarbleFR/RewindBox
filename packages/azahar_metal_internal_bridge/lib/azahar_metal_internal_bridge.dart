@@ -37,6 +37,12 @@ class AzaharMetalAvailability {
   );
 }
 
+/// Callback for native-to-Dart method channel requests (e.g. unified 3DS cheats catalog).
+typedef AzaharMetalNativeCallHandler = Future<dynamic> Function(
+  String method,
+  Map<String, dynamic> arguments,
+);
+
 /// Typed Dart bridge to [AzaharMetalInternalBridgePlugin] (iOS arm64 native Metal).
 abstract final class AzaharMetalInternalBridge {
   static const MethodChannel _channel = MethodChannel(
@@ -47,6 +53,21 @@ abstract final class AzaharMetalInternalBridge {
   );
 
   static Stream<Map<String, dynamic>>? _sessionEvents;
+
+  static void setNativeCallHandler(AzaharMetalNativeCallHandler? handler) {
+    if (!Platform.isIOS) return;
+    if (handler == null) {
+      _channel.setMethodCallHandler(null);
+      return;
+    }
+    _channel.setMethodCallHandler((MethodCall call) async {
+      final raw = call.arguments;
+      final args = raw is Map
+          ? Map<String, dynamic>.from(raw)
+          : <String, dynamic>{};
+      return handler(call.method, args);
+    });
+  }
 
   static Stream<Map<String, dynamic>> get sessionEvents {
     if (!Platform.isIOS) {

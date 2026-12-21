@@ -153,6 +153,7 @@ jobs:
           @end
           @interface FlutterMethodChannel : NSObject
           + (instancetype)methodChannelWithName:(NSString *)name binaryMessenger:(NSObject<FlutterBinaryMessenger> *)messenger;
+          - (void)invokeMethod:(NSString *)method arguments:(id _Nullable)arguments result:(FlutterResult _Nullable)callback;
           @end
           @interface FlutterEventChannel : NSObject
           + (instancetype)eventChannelWithName:(NSString *)name binaryMessenger:(NSObject<FlutterBinaryMessenger> *)messenger;
@@ -170,7 +171,7 @@ jobs:
             "$CLASSES/AzaharMetalJitArena.m" "$CLASSES/AzaharMetalJitSession.m"
           xcrun clang++ -std=c++20 -fobjc-arc -fblocks -fsyntax-only -x objective-c++ \
             -isysroot "$SDK" -target arm64-apple-ios18.0 -I "$STUB" -I "$CLASSES" \
-            "$CLASSES/AzaharMetalInternalBridgePlugin.mm"
+            "$CLASSES/AzaharMetalSkinOverlay.mm" "$CLASSES/AzaharMetalInternalBridgePlugin.mm"
       - uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
         with:
           name: AzaharMetalCore-${{ github.sha }}
@@ -387,6 +388,7 @@ jobs:
           @end
           @interface FlutterMethodChannel : NSObject
           + (instancetype)methodChannelWithName:(NSString *)name binaryMessenger:(NSObject<FlutterBinaryMessenger> *)messenger;
+          - (void)invokeMethod:(NSString *)method arguments:(id _Nullable)arguments result:(FlutterResult _Nullable)callback;
           @end
           @interface FlutterEventChannel : NSObject
           + (instancetype)eventChannelWithName:(NSString *)name binaryMessenger:(NSObject<FlutterBinaryMessenger> *)messenger;
@@ -404,4 +406,4 @@ jobs:
             "$CLASSES/AzaharMetalJitArena.m" "$CLASSES/AzaharMetalJitSession.m"
           xcrun clang++ -std=c++20 -fobjc-arc -fblocks -fsyntax-only -x objective-c++ \
             -isysroot "$SDK" -target arm64-apple-ios18.0 -I "$STUB" -I "$CLASSES" \
-            "$CLASSES/AzaharMetalInternalBridgePlugin.mm"
+            "$CLASSES/AzaharMetalSkinOverlay.mm" "$CLASSES/AzaharMetalInternalBridgePlugin.mm"
