@@ -1337,6 +1337,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
                                      if (!s) return;
                                      [s.view setNeedsLayout];
                                      [s.view layoutIfNeeded];
+                                     [s updateDisplayRefreshRateForConfig:s.graphicsConfig];
                                      [s->_translationSession setNeedsLayoutUpdate];
                                  }];
 }
@@ -1373,14 +1374,20 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     _overlay.controlsHidden = (padsConnected || skinActive);
     _menuButton.hidden = (skinActive && _skinOverlay.hasMenuControl);
     if (_renderView) {
+        const RBFoldableDisplayLayout fold = RBFoldableLayoutForView(self.view);
         const CGRect bounds = self.view.bounds;
-        const UIEdgeInsets safe = self.view.safeAreaInsets;
+        const UIEdgeInsets safe = fold.safeInsets;
         const BOOL portrait = (bounds.size.height > bounds.size.width);
         CGRect targetFrame = bounds;
         if (skinActive && !CGRectIsNull(_skinOverlay.screenFrame) &&
             _skinOverlay.screenFrame.size.width >= 16.0 &&
             _skinOverlay.screenFrame.size.height >= 16.0) {
             targetFrame = _skinOverlay.screenFrame;
+        } else if (fold.divisionAxis == RBFoldableDivisionAxisHorizontal &&
+                   fold.primarySegmentRect.size.width >= 64.0 &&
+                   fold.primarySegmentRect.size.height >= 64.0) {
+            // Clamshell / tabletop fold (e.g. iPhone Duo): render PS1 above the hinge.
+            targetFrame = fold.primarySegmentRect;
         } else if (portrait && bounds.size.width >= 16.0 && bounds.size.height >= 16.0) {
             const CGFloat top = safe.top + 56.0;
             const CGFloat bottom = (!_overlay.controlsHidden)
@@ -1391,8 +1398,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
                                      std::max<CGFloat>(1.0, bottom - top));
         }
 
-        const CGFloat scale =
-            self.view.window.screen.nativeScale ?: UIScreen.mainScreen.nativeScale;
+        const CGFloat scale = fold.displayScale;
         const uint32_t pxW =
             (uint32_t)std::max<CGFloat>(1.0, std::round(targetFrame.size.width * scale));
         const uint32_t pxH =
@@ -1418,14 +1424,22 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     [self applyOverlayLayout];
-    const UIEdgeInsets safe = self.view.safeAreaInsets;
-    const BOOL portrait = (self.view.bounds.size.height > self.view.bounds.size.width);
-    const CGFloat hudAvailW = std::max<CGFloat>(164.0, self.view.bounds.size.width - safe.left - safe.right - 76.0);
+    const RBFoldableDisplayLayout fold = RBFoldableLayoutForView(self.view);
+    const UIEdgeInsets safe = fold.safeInsets;
+    const BOOL portrait = (fold.viewSize.height > fold.viewSize.width);
+    const CGRect safeBounds = CGRectMake(safe.left, safe.top,
+                                         std::max<CGFloat>(1.0, fold.viewSize.width - safe.left - safe.right),
+                                         std::max<CGFloat>(1.0, fold.viewSize.height - safe.top - safe.bottom));
+    const CGFloat hudAvailW = std::max<CGFloat>(164.0, fold.viewSize.width - safe.left - safe.right - 76.0);
     const CGFloat hudW = std::min<CGFloat>(268.0, hudAvailW);
     const CGFloat hudH = portrait ? 96.0 : 102.0;
-    _perfOverlay.frame = CGRectMake(safe.left + 64.0, safe.top + 8.0, hudW, hudH);
-    _toastLabel.frame = CGRectMake((self.view.bounds.size.width - 260) * 0.5,
-                                   safe.top + 56, 260, 32);
+    CGRect hudFrame = CGRectMake(safe.left + 64.0, safe.top + 8.0, hudW, hudH);
+    hudFrame = RBFoldableAvoidRect(hudFrame, fold.divisionRect, safeBounds);
+    hudFrame = RBFoldableAvoidRect(hudFrame, fold.occlusionRect, safeBounds);
+    _perfOverlay.frame = hudFrame;
+    CGRect toastFrame = CGRectMake((fold.viewSize.width - 260) * 0.5, safe.top + 56, 260, 32);
+    toastFrame = RBFoldableAvoidRect(toastFrame, fold.divisionRect, safeBounds);
+    _toastLabel.frame = toastFrame;
     [_translationSession setNeedsLayoutUpdate];
 }
 
@@ -1695,10 +1709,7 @@ static const int kBeetleMetalStateSlots = 5;
 }
 
 - (void)updateDisplayRefreshRateForConfig:(NeoBeetleMetalGraphicsConfig)cfg {
-    UIScreen* screen = (self.isViewLoaded && self.view.window.screen)
-                           ? self.view.window.screen
-                           : UIScreen.mainScreen;
-    const NSInteger maxFps = screen ? screen.maximumFramesPerSecond : 60;
+    const NSInteger maxFps = RBFoldableMaxRefreshRateForView(self.isViewLoaded ? self.view : nil);
     const BOOL wantHighHz =
         !_closing &&
         (cfg.frame_interp_mode != NEO_PS1_FI_OFF) &&
@@ -2604,7 +2615,7 @@ static NSString* AspectModeLabel(uint32_t m) {
     const NeoBeetleMetalGraphicsConfig g = self.graphicsConfig;
     const BOOL fiOn = (g.frame_interp_mode != NEO_PS1_FI_OFF);
     const BOOL hz120 = (g.frame_interp_target_hz >= 100);
-    const BOOL screen120 = (UIScreen.mainScreen.maximumFramesPerSecond >= 100);
+    const BOOL screen120 = (RBFoldableMaxRefreshRateForView(self.isViewLoaded ? self.view : nil) >= 100);
 
     NSString* liveStatus = @"Désactivée";
     if (self.api && self.instance) {

@@ -289,7 +289,7 @@ static UIViewController* RPCS3RootViewController(void) {
   // container never leaves the iPhone (host of the virtual pad, action rail
   // and performance overlay); only the Metal view may move to the TV, with a
   // transform and no change of its drawable (fixedDrawable).
-  UIView* view = [[UIView alloc] initWithFrame:UIScreen.mainScreen.bounds];
+  UIView* view = [[UIView alloc] initWithFrame:RBFoldableInitialBoundsForView(nil)];
   view.backgroundColor = UIColor.blackColor;
   view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
   RPCS3MetalView* metal = [[RPCS3MetalView alloc] initWithFrame:view.bounds];
@@ -299,7 +299,7 @@ static UIViewController* RPCS3RootViewController(void) {
   layer.device = MTLCreateSystemDefaultDevice();
   layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
   layer.framebufferOnly = NO;
-  layer.contentsScale = UIScreen.mainScreen.scale;
+  layer.contentsScale = RBFoldableNativeScaleForView(nil);
   [view insertSubview:metal atIndex:0];
   self.metalView = metal;
   self.view = view;
@@ -393,11 +393,30 @@ static CGRect RPCS3ToCG(const rpcs3_overlay::Rect& r) { return CGRectMake(r.x, r
   const CGFloat hudX = MAX(safe.left + 10.0, CGRectGetMaxX(panelRect) - hudW);
   const CGFloat maxHudY = MAX(safe.top + 10.0, self.view.bounds.size.height - safe.bottom - 10.0 - hudH);
   const CGFloat hudY = MIN(panelRect.origin.y, maxHudY);
-  self.unifiedPerformanceHud.frame = CGRectMake(hudX, hudY, hudW, hudH);
+  const RBFoldableDisplayLayout fold = RBFoldableLayoutForView(root);
+  const CGRect safeBounds = CGRectMake(safe.left, safe.top,
+                                       MAX(1.0, root.bounds.size.width - safe.left - safe.right),
+                                       MAX(1.0, root.bounds.size.height - safe.top - safe.bottom));
+  CGRect hudFrame = CGRectMake(hudX, hudY, hudW, hudH);
+  hudFrame = RBFoldableAvoidRect(hudFrame, fold.divisionRect, safeBounds);
+  hudFrame = RBFoldableAvoidRect(hudFrame, fold.occlusionRect, safeBounds);
+  self.unifiedPerformanceHud.frame = hudFrame;
 }
 - (void)viewSafeAreaInsetsDidChange {
   [super viewSafeAreaInsetsDidChange];
   [self.view setNeedsLayout];
+}
+- (void)viewWillTransitionToSize:(CGSize)size
+       withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
+  [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
+  __weak typeof(self) weakSelf = self;
+  [coordinator animateAlongsideTransition:nil
+                               completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> ctx) {
+                                 typeof(self) s = weakSelf;
+                                 if (s == nil) return;
+                                 [s.view setNeedsLayout];
+                                 [s.view layoutIfNeeded];
+                               }];
 }
 - (void)viewDidAppear:(BOOL)animated {
   [super viewDidAppear:animated];

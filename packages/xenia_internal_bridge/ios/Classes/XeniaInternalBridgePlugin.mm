@@ -823,8 +823,15 @@ static XeniaPadState XeniaMergePads(const XeniaPadState& a, const XeniaPadState&
        withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
   [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
   // The controls release on their own orientation change; the editor follows it.
-  [coordinator animateAlongsideTransition:nil completion:^(id) {
-    [self updateTouchVisibility];
+  // Also relayout dynamically on foldable transitions (e.g. iPhone Duo 5.4" <-> 7.6").
+  __weak typeof(self) weakSelf = self;
+  [coordinator animateAlongsideTransition:nil completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> ctx) {
+    typeof(self) s = weakSelf;
+    if (s == nil) return;
+    [s.view setNeedsLayout];
+    [s.view layoutIfNeeded];
+    [s updateTouchVisibility];
+    [s.translationSession setNeedsLayoutUpdate];
   }];
 }
 

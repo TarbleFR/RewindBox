@@ -356,4 +356,97 @@ FOUNDATION_EXPORT NSString *RBMenuGamepadShortcutSpec(void);
 /// Forces an immediate reload of the cached shortcut from `NSUserDefaults`.
 FOUNDATION_EXPORT void RBMenuGamepadShortcutReload(void);
 
+// =============================================================================
+// RewindBox Shared Foldable / iPhone Duo Display Metrics (Xcode 26.3+ Safe)
+// =============================================================================
+
+/// Orientation of an active physical fold/hinge crease dividing a view.
+typedef NS_ENUM(NSInteger, RBFoldableDivisionAxis) {
+    RBFoldableDivisionAxisNone = 0,
+    /// Horizontal crease across the view (clamshell / tabletop: top vs bottom panes).
+    RBFoldableDivisionAxisHorizontal = 1,
+    /// Vertical crease down the view (book / dual-pane: left vs right panes).
+    RBFoldableDivisionAxisVertical = 2,
+};
+
+/// Runtime display & physical crease metrics for dynamic foldable windows
+/// (including iPhone Duo 5.4" outer <-> 7.6" inner transitions and iOS 27.1+
+/// `UIView.reservedRegions` queried dynamically with zero compile-time iOS 27 symbols).
+typedef struct RBFoldableDisplayLayout {
+    CGSize viewSize;
+    UIEdgeInsets safeInsets;
+    /// Physical fold/hinge division rect in the view's coordinate space (`CGRectZero` if none).
+    CGRect divisionRect;
+    /// Union of reserved occlusion rects (Dynamic Island / camera cutout) in view coordinates.
+    CGRect occlusionRect;
+    RBFoldableDivisionAxis divisionAxis;
+    /// Safe primary half (top when horizontal crease, left when vertical crease, else full safe rect).
+    CGRect primarySegmentRect;
+    /// Safe secondary half (bottom when horizontal crease, right when vertical crease, else `CGRectZero`).
+    CGRect secondarySegmentRect;
+    /// Resolved `windowScene.screen.nativeScale` (falls back cleanly when detached).
+    CGFloat displayScale;
+    /// Resolved `windowScene.screen.maximumFramesPerSecond` (60 / 120 Hz ProMotion).
+    NSInteger maxRefreshRateHz;
+    /// YES on phone idiom when expanded onto an unfolded large canvas (e.g. iPhone Duo 7.6" ~626x890 pt)
+    /// or when a physical division crease is active.
+    BOOL isUnfoldedLargePhoneCanvas;
+} RBFoldableDisplayLayout;
+
+/// Aspect-fitted dual-screen placement computed around an active physical hinge.
+typedef struct RBFoldableDualScreenPlacement {
+    CGRect topScreenRect;
+    CGRect bottomScreenRect;
+    CGRect unionRect;
+    BOOL splitAcrossHinge;
+    RBFoldableDivisionAxis divisionAxis;
+} RBFoldableDualScreenPlacement;
+
+/// Resolves the `UIScreen` backing `view` (`window.windowScene.screen` -> `window.screen`
+/// -> active foreground application `UIWindowScene` -> `UIScreen.mainScreen`).
+FOUNDATION_EXPORT UIScreen * _Nullable RBFoldableScreenForView(UIView * _Nullable view);
+
+/// Resolves the active `nativeScale` for `view` without pinning to a stale `UIScreen.mainScreen`.
+FOUNDATION_EXPORT CGFloat RBFoldableNativeScaleForView(UIView * _Nullable view);
+
+/// Resolves the active `maximumFramesPerSecond` for `view` (ProMotion-aware across fold transitions).
+FOUNDATION_EXPORT NSInteger RBFoldableMaxRefreshRateForView(UIView * _Nullable view);
+
+/// Resolves safe initial root bounds for `loadView` from the active foreground `UIWindowScene`.
+FOUNDATION_EXPORT CGRect RBFoldableInitialBoundsForView(UIView * _Nullable view);
+
+/// Pure deterministic geometry computation (unit-testable without iOS 27 hardware).
+FOUNDATION_EXPORT RBFoldableDisplayLayout RBFoldableLayoutCompute(CGSize viewSize,
+                                                                  UIEdgeInsets safeInsets,
+                                                                  CGRect divisionRect,
+                                                                  CGRect occlusionRect,
+                                                                  CGFloat displayScale,
+                                                                  NSInteger maxRefreshRateHz,
+                                                                  BOOL isPhoneIdiom);
+
+/// Queries `view` at runtime for bounds, safeAreaInsets, windowScene screen scale/Hz, and
+/// iOS 27.1+ `reservedRegions` (`.division` / `.occlusion`) via safe dynamic selectors.
+FOUNDATION_EXPORT RBFoldableDisplayLayout RBFoldableLayoutForView(UIView * _Nullable view);
+
+/// Computes aspect-fitted top and bottom dual-screen frames on opposite sides of an active
+/// hinge crease (DS / 3DS clamshell or book mode). Returns `splitAcrossHinge = NO` when no
+/// physical hinge division is active.
+FOUNDATION_EXPORT RBFoldableDualScreenPlacement RBFoldableDualScreenPlace(RBFoldableDisplayLayout layout,
+                                                                          CGSize topAspectSize,
+                                                                          CGSize bottomAspectSize,
+                                                                          CGFloat hingeMargin);
+
+/// Computes the largest symmetric render container inside the safe area centered on the active
+/// hinge midpoint, for native dual-screen engines whose renderer splits screens symmetrically.
+/// Returns `fallbackFrame` when no physical division is active.
+FOUNDATION_EXPORT CGRect RBFoldableHingeCenteredFrame(RBFoldableDisplayLayout layout,
+                                                      CGFloat topChromeInset,
+                                                      CGRect fallbackFrame);
+
+/// Shifts a floating HUD or toast rectangle clear of `forbidden` (hinge crease or occlusion)
+/// while remaining inside `containerSafeRect`.
+FOUNDATION_EXPORT CGRect RBFoldableAvoidRect(CGRect candidate,
+                                             CGRect forbidden,
+                                             CGRect containerSafeRect);
+
 NS_ASSUME_NONNULL_END

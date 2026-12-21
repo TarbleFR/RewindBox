@@ -1224,6 +1224,8 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
     CAMetalLayer* _externalLayer;
     uint64_t _liveTelemetryGen;
     NSUInteger _liveTelemetryTick;
+    BOOL _hingeLayoutActive;
+    uint32_t _hingeAppliedLayoutMode;
 }
 
 - (instancetype)initWithCoreAPI:(const NeoAzaharMetalAPI*)api renderView:(UIView*)renderView {
@@ -1371,7 +1373,11 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
     __weak __typeof__(self) weakSelf = self;
     [coordinator animateAlongsideTransition:nil
                                  completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> ctx) {
-                                     [weakSelf.view setNeedsLayout];
+                                     __strong __typeof__(weakSelf) s = weakSelf;
+                                     if (!s) return;
+                                     [s.view setNeedsLayout];
+                                     [s.view layoutIfNeeded];
+                                     [s updateDisplayRefreshRate];
                                  }];
 }
 
@@ -1482,10 +1488,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
         });
         return;
     }
-    UIScreen* screen = (self.isViewLoaded && self.view.window.screen)
-                           ? self.view.window.screen
-                           : UIScreen.mainScreen;
-    const NSInteger maxFps = screen ? screen.maximumFramesPerSecond : 60;
+    const NSInteger maxFps = RBFoldableMaxRefreshRateForView(self.isViewLoaded ? self.view : nil);
     const BOOL wantHighHz =
         !_closed.load(std::memory_order_acquire) &&
         !_appBackgroundPaused &&
@@ -1537,21 +1540,55 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    const UIEdgeInsets safe = self.view.safeAreaInsets;
-    const CGFloat w = self.view.bounds.size.width;
-    const CGFloat h = self.view.bounds.size.height;
+    const RBFoldableDisplayLayout fold = RBFoldableLayoutForView(self.view);
+    const UIEdgeInsets safe = fold.safeInsets;
+    const CGFloat w = fold.viewSize.width;
+    const CGFloat h = fold.viewSize.height;
     const BOOL portrait = (h > w);
 
     // In portrait, Azahar's PortraitTopFullFrameLayout starts top_screen flush at y=0 of the
     // render view. Offset _renderView below the Dynamic Island + 44pt floating buttons bar so
     // neither the notch nor the Menu/Graph buttons clip or cover the top 3DS screen.
     const CGFloat renderTop = portrait ? (safe.top + 54.0) : 0.0;
-    const CGRect renderFrame = CGRectMake(0.0, renderTop, std::max<CGFloat>(1.0, w),
-                                          std::max<CGFloat>(1.0, h - renderTop));
+    const CGRect defaultRenderFrame = CGRectMake(0.0, renderTop, std::max<CGFloat>(1.0, w),
+                                                 std::max<CGFloat>(1.0, h - renderTop));
+    CGRect renderFrame = defaultRenderFrame;
+
+    // Hinge-aware 3DS dual-screen split on foldable displays (e.g. iPhone Duo):
+    // when user layout is DEFAULT and a physical crease is present, center the
+    // render view across the crease and switch to side-by-side on a vertical fold
+    // (or stacked on a horizontal fold) without overwriting saved user preferences.
+    const BOOL canAutoHinge =
+        (fold.divisionAxis != RBFoldableDivisionAxisNone) &&
+        (self.layoutMode == NEO_N3DS_LAYOUT_DEFAULT);
+    if (canAutoHinge) {
+        renderFrame = RBFoldableHingeCenteredFrame(fold, portrait ? 54.0 : 0.0, defaultRenderFrame);
+        const uint32_t targetLayout =
+            (fold.divisionAxis == RBFoldableDivisionAxisVertical)
+                ? NEO_N3DS_LAYOUT_SIDE_BY_SIDE
+                : NEO_N3DS_LAYOUT_DEFAULT;
+        if (!_hingeLayoutActive || _hingeAppliedLayoutMode != targetLayout) {
+            _hingeLayoutActive = YES;
+            _hingeAppliedLayoutMode = targetLayout;
+            if (!_closed.load(std::memory_order_acquire) && _api && _api->set_layout_mode) {
+                _api->set_layout_mode(targetLayout, self.swapScreens ? 1 : 0);
+            }
+        }
+    } else if (_hingeLayoutActive) {
+        _hingeLayoutActive = NO;
+        _hingeAppliedLayoutMode = self.layoutMode;
+        if (!_closed.load(std::memory_order_acquire) && _api && _api->set_layout_mode) {
+            _api->set_layout_mode(self.layoutMode, self.swapScreens ? 1 : 0);
+        }
+    }
+
     if (!CGRectEqualToRect(_renderView.frame, renderFrame)) {
         _renderView.frame = renderFrame;
     }
 
+    const CGRect safeBounds = CGRectMake(safe.left, safe.top,
+                                         std::max<CGFloat>(1.0, w - safe.left - safe.right),
+                                         std::max<CGFloat>(1.0, h - safe.top - safe.bottom));
     // Position the performance graph HUD card in the top-right safe area clear of _menuBtn & _perfBtn.
     const CGFloat topBtnY = portrait ? (safe.top + 6.0) : (safe.top + 8.0);
     const CGFloat minHudX = safe.left + 116.0;
@@ -1559,19 +1596,27 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
     const CGFloat availW = std::max<CGFloat>(164.0, maxHudRight - minHudX);
     const CGFloat cardW = std::min<CGFloat>(246.0, availW);
     const CGFloat cardH = portrait ? 96.0 : 102.0;
-    _perfOverlay.frame = CGRectMake(maxHudRight - cardW, topBtnY, cardW, cardH);
+    CGRect hudFrame = CGRectMake(maxHudRight - cardW, topBtnY, cardW, cardH);
+    hudFrame = RBFoldableAvoidRect(hudFrame, fold.divisionRect, safeBounds);
+    hudFrame = RBFoldableAvoidRect(hudFrame, fold.occlusionRect, safeBounds);
+    _perfOverlay.frame = hudFrame;
 
     const CGFloat toastW = std::min<CGFloat>(300.0, std::max<CGFloat>(180.0, w - 40.0));
-    _toastLabel.frame =
-        CGRectMake((w - toastW) * 0.5, h - safe.bottom - 52.0, toastW, 34.0);
+    CGRect toastFrame = CGRectMake((w - toastW) * 0.5, h - safe.bottom - 52.0, toastW, 34.0);
+    toastFrame = RBFoldableAvoidRect(toastFrame, fold.divisionRect, safeBounds);
+    _toastLabel.frame = toastFrame;
 
-    const CGFloat scale = self.view.window.screen.nativeScale ?: [UIScreen mainScreen].nativeScale;
+    const CGFloat scale = fold.displayScale;
     const uint32_t pw =
         static_cast<uint32_t>(std::max(1.0, _renderView.bounds.size.width * scale));
     const uint32_t ph =
         static_cast<uint32_t>(std::max(1.0, _renderView.bounds.size.height * scale));
+    const uint8_t effectivePortrait =
+        (fold.divisionAxis == RBFoldableDivisionAxisHorizontal)
+            ? 1
+            : ((fold.divisionAxis == RBFoldableDivisionAxisVertical) ? 0 : (portrait ? 1 : 0));
     if (!_closed.load(std::memory_order_acquire) && _api && _api->resize) {
-        _api->resize(pw, ph, portrait ? 1 : 0);
+        _api->resize(pw, ph, effectivePortrait);
     }
 }
 
@@ -2032,10 +2077,8 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
     sub.title = @"Interpolation d’images";
     NSMutableArray<RBAzaharMetalMenuRow*>* rows = [NSMutableArray array];
     __weak __typeof__(self) weakSelf = self;
-    UIScreen* screen = (self.isViewLoaded && self.view.window.screen)
-                           ? self.view.window.screen
-                           : UIScreen.mainScreen;
-    const uint32_t maxHz = static_cast<uint32_t>(std::max<NSInteger>(60, screen ? screen.maximumFramesPerSecond : 60));
+    const uint32_t maxHz = static_cast<uint32_t>(
+        std::max<NSInteger>(60, RBFoldableMaxRefreshRateForView(self.isViewLoaded ? self.view : nil)));
 
     auto addChoice = ^(NSString* title, NSString* detail, uint32_t mode, uint32_t hz, BOOL checked) {
         RBAzaharMetalMenuRow* r =
@@ -2697,7 +2740,7 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
         const BOOL supportsSpatial = AzaharMetalDeviceSupportsSpatial(capDev);
         const BOOL supportsFi = AzaharMetalDeviceSupportsFI(capDev);
         const uint32_t maxHz = static_cast<uint32_t>(
-            std::max<NSInteger>(60, UIScreen.mainScreen ? UIScreen.mainScreen.maximumFramesPerSecond : 60));
+            std::max<NSInteger>(60, RBFoldableMaxRefreshRateForView(nil)));
         const BOOL reqSpatial =
             (args[@"metalfxSpatial"] == nil || [args[@"metalfxSpatial"] boolValue]);
         const uint32_t reqFiMode =

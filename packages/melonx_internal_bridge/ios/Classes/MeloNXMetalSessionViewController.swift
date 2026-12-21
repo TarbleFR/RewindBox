@@ -455,6 +455,20 @@ final class MeloNXMetalSessionViewController: UIViewController {
         }
     }
 
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+            guard let self else { return }
+            self.view.setNeedsLayout()
+            self.view.layoutIfNeeded()
+            self.skinSession?.layout()
+            self.applyPresentTarget()
+            #if canImport(rewind_translation)
+            self.translationSession?.setNeedsLayoutUpdate()
+            #endif
+        }
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         skinSession?.layout()

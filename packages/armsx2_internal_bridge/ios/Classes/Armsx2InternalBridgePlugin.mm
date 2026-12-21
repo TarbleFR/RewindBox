@@ -216,7 +216,7 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
 }
 
 - (void)loadView {
-  UIView* root = [[UIView alloc] initWithFrame:UIScreen.mainScreen.bounds];
+  UIView* root = [[UIView alloc] initWithFrame:RBFoldableInitialBoundsForView(nil)];
   root.backgroundColor = UIColor.blackColor;
   self.view = root;
   char error[512] = {};
@@ -338,6 +338,21 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
   [self applyTouchVisibility];
 }
 
+- (void)viewWillTransitionToSize:(CGSize)size
+       withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
+  [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
+  [self.controlsView releaseAllInput];
+  [self.skinOverlay releaseAllInputs];
+  __weak typeof(self) weakSelf = self;
+  [coordinator animateAlongsideTransition:nil
+                               completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> ctx) {
+                                 typeof(self) s = weakSelf;
+                                 if (s == nil) return;
+                                 [s.view setNeedsLayout];
+                                 [s.view layoutIfNeeded];
+                               }];
+}
+
 - (void)viewDidLayoutSubviews {
   [super viewDidLayoutSubviews];
   [self.translationSession setNeedsLayoutUpdate];
@@ -358,7 +373,15 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
   ARMSX2SkinOverlay* skin = self.skinOverlay;
   const BOOL inScreen = skin != nil && !skin.hidden && skin.layoutActive && !CGRectIsNull(skin.screenFrame) &&
       skin.screenFrame.size.width >= 1 && skin.screenFrame.size.height >= 1;
-  self.coreView.frame = inScreen ? CGRectIntegral([skin convertRect:skin.screenFrame toView:self.view]) : self.view.bounds;
+  CGRect targetFrame = inScreen ? CGRectIntegral([skin convertRect:skin.screenFrame toView:self.view]) : self.view.bounds;
+  if (!inScreen) {
+    const RBFoldableDisplayLayout fold = RBFoldableLayoutForView(self.view);
+    if (fold.divisionAxis == RBFoldableDivisionAxisHorizontal &&
+        fold.primarySegmentRect.size.width >= 64.0 && fold.primarySegmentRect.size.height >= 64.0) {
+      targetFrame = CGRectIntegral(fold.primarySegmentRect);
+    }
+  }
+  self.coreView.frame = targetFrame;
 }
 
 // The skin's art and input follow the same policy as the stock controls (the

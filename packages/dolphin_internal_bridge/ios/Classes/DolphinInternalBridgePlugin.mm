@@ -466,7 +466,7 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
 - (void)loadView {
   // Build 442: a plain container owns the Metal view (index 0) and the
   // controls above it, so the Metal view alone can move to an external screen.
-  UIView* container = [[UIView alloc] initWithFrame:UIScreen.mainScreen.bounds];
+  UIView* container = [[UIView alloc] initWithFrame:RBFoldableInitialBoundsForView(nil)];
   container.backgroundColor = UIColor.blackColor;
   container.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
   self.view = container;
@@ -728,6 +728,21 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
 
 #pragma mark Controller skins (docs/dolphin-skins.md)
 
+- (void)viewWillTransitionToSize:(CGSize)size
+       withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
+  [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
+  [self.skinOverlay releaseAllInputs];
+  neostation_dolphin_release_touches();
+  __weak typeof(self) weakSelf = self;
+  [coordinator animateAlongsideTransition:nil
+                               completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> ctx) {
+                                 typeof(self) s = weakSelf;
+                                 if (s == nil) return;
+                                 [s.view setNeedsLayout];
+                                 [s.view layoutIfNeeded];
+                               }];
+}
+
 - (void)viewDidLayoutSubviews {
   [super viewDidLayoutSubviews];
   [self.translationSession setNeedsLayoutUpdate];
@@ -860,8 +875,14 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
       skin.screenFrame.size.width >= 1 && skin.screenFrame.size.height >= 1;
   const BOOL portraitWithTouchOverlay =
       !inScreen && bounds.size.height > bounds.size.width && self.touchOverlay != nil && !self.touchOverlay.hidden;
+  const RBFoldableDisplayLayout fold = RBFoldableLayoutForView(self.view);
   CGRect target = inScreen ? [skin convertRect:skin.screenFrame toView:self.view] : bounds;
-  if (portraitWithTouchOverlay) {
+  if (!inScreen && fold.divisionAxis == RBFoldableDivisionAxisHorizontal &&
+      fold.primarySegmentRect.size.width >= 64.0 && fold.primarySegmentRect.size.height >= 64.0) {
+    // Clamshell / tabletop fold (e.g. iPhone Duo): keep the game picture on the
+    // upper half above the physical crease so it never straddles the fold.
+    target = fold.primarySegmentRect;
+  } else if (portraitWithTouchOverlay) {
     const CGFloat topChrome =
         (self.floatingMenuButton != nil && !self.floatingMenuButton.hidden) ? 56.0 : 8.0;
     const CGFloat topInset = self.view.safeAreaInsets.top + topChrome;

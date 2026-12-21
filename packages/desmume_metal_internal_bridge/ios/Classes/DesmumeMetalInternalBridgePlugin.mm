@@ -708,6 +708,10 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 
     uint64_t _liveTelemetryGen;
     uint32_t _liveTelemetryTick;
+
+    BOOL _hingeLayoutActive;
+    uint32_t _hingeAppliedLayoutMode;
+    uint32_t _hingeAppliedScreenGap;
 }
 
 - (instancetype)initWithCoreAPI:(const NeoDesmumeMetalAPI*)api renderView:(UIView*)renderView {
@@ -899,31 +903,104 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     [self.view setNeedsLayout];
 }
 
+- (void)viewWillTransitionToSize:(CGSize)size
+       withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
+    [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
+    [_overlayView releaseAllTouches];
+    [self forwardTouch:nil pressed:NO];
+    __weak __typeof__(self) weakSelf = self;
+    [coordinator animateAlongsideTransition:nil
+                                 completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> ctx) {
+                                     __strong __typeof__(weakSelf) s = weakSelf;
+                                     if (!s) return;
+                                     [s.view setNeedsLayout];
+                                     [s.view layoutIfNeeded];
+                                     [s updateDisplayRefreshRateForConfig:s.graphicsConfig];
+                                 }];
+}
+
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    const UIEdgeInsets safe = self.view.safeAreaInsets;
-    const CGFloat w = self.view.bounds.size.width;
-    const CGFloat h = self.view.bounds.size.height;
+    const RBFoldableDisplayLayout fold = RBFoldableLayoutForView(self.view);
+    const UIEdgeInsets safe = fold.safeInsets;
+    const CGFloat w = fold.viewSize.width;
+    const CGFloat h = fold.viewSize.height;
     const BOOL portrait = (h > w);
 
     const CGFloat renderTop = portrait ? (safe.top + 54.0) : 0.0;
-    const CGRect renderFrame = CGRectMake(0.0, renderTop, std::max<CGFloat>(1.0, w),
-                                          std::max<CGFloat>(1.0, h - renderTop));
+    const CGRect defaultRenderFrame =
+        CGRectMake(0.0, renderTop, std::max<CGFloat>(1.0, w), std::max<CGFloat>(1.0, h - renderTop));
+    CGRect renderFrame = defaultRenderFrame;
+
+    // Hinge-aware DS dual-screen split on foldable displays (e.g. iPhone Duo):
+    // when user layout is AUTO and a physical crease is present, center the
+    // render view across the crease and match screenGap to the crease width
+    // without overwriting the user's saved graphicsConfig.
+    const BOOL canAutoHinge =
+        (fold.divisionAxis != RBFoldableDivisionAxisNone) &&
+        (self.graphicsConfig.layoutMode == NEO_NDS_LAYOUT_AUTO);
+    if (canAutoHinge) {
+        renderFrame = RBFoldableHingeCenteredFrame(fold, portrait ? 54.0 : 0.0, defaultRenderFrame);
+        const uint32_t targetLayout =
+            (fold.divisionAxis == RBFoldableDivisionAxisHorizontal)
+                ? NEO_NDS_LAYOUT_STACKED
+                : NEO_NDS_LAYOUT_SIDE_BY_SIDE;
+        const CGFloat creasePt =
+            (fold.divisionAxis == RBFoldableDivisionAxisHorizontal)
+                ? fold.divisionRect.size.height
+                : fold.divisionRect.size.width;
+        const CGFloat spanPt =
+            (fold.divisionAxis == RBFoldableDivisionAxisHorizontal)
+                ? std::max<CGFloat>(1.0, renderFrame.size.height)
+                : std::max<CGFloat>(1.0, renderFrame.size.width);
+        const CGFloat virtualSpan =
+            (fold.divisionAxis == RBFoldableDivisionAxisHorizontal) ? 384.0 : 512.0;
+        const uint32_t hingeGap =
+            static_cast<uint32_t>(std::clamp<double>(std::round((creasePt / spanPt) * virtualSpan), 0.0, 96.0));
+        if (!_hingeLayoutActive || _hingeAppliedLayoutMode != targetLayout || _hingeAppliedScreenGap != hingeGap) {
+            _hingeLayoutActive = YES;
+            _hingeAppliedLayoutMode = targetLayout;
+            _hingeAppliedScreenGap = hingeGap;
+            if (!_closed.load(std::memory_order_acquire) && _api && _api->apply_graphics_config) {
+                NeoDesmumeMetalGraphicsConfig effectiveCfg = self.graphicsConfig;
+                effectiveCfg.layoutMode = targetLayout;
+                effectiveCfg.screenGap = std::max<uint32_t>(effectiveCfg.screenGap, hingeGap);
+                _api->apply_graphics_config(&effectiveCfg);
+            }
+        }
+    } else if (_hingeLayoutActive) {
+        _hingeLayoutActive = NO;
+        _hingeAppliedLayoutMode = self.graphicsConfig.layoutMode;
+        _hingeAppliedScreenGap = self.graphicsConfig.screenGap;
+        if (!_closed.load(std::memory_order_acquire) && _api && _api->apply_graphics_config) {
+            NeoDesmumeMetalGraphicsConfig restoredCfg = self.graphicsConfig;
+            _api->apply_graphics_config(&restoredCfg);
+        }
+    }
+
     if (!CGRectEqualToRect(_renderView.frame, renderFrame)) {
         _renderView.frame = renderFrame;
     }
 
+    const CGRect safeBounds = CGRectMake(safe.left, safe.top,
+                                         std::max<CGFloat>(1.0, w - safe.left - safe.right),
+                                         std::max<CGFloat>(1.0, h - safe.top - safe.bottom));
     const CGFloat topBtnY = portrait ? (safe.top + 6.0) : (safe.top + 8.0);
     const CGFloat minHudX = safe.left + 116.0;
     const CGFloat maxHudRight = w - safe.right - 12.0;
     const CGFloat cardW = std::min<CGFloat>(252.0, std::max<CGFloat>(164.0, maxHudRight - minHudX));
     const CGFloat cardH = portrait ? 96.0 : 102.0;
-    _perfOverlay.frame = CGRectMake(maxHudRight - cardW, topBtnY, cardW, cardH);
+    CGRect hudFrame = CGRectMake(maxHudRight - cardW, topBtnY, cardW, cardH);
+    hudFrame = RBFoldableAvoidRect(hudFrame, fold.divisionRect, safeBounds);
+    hudFrame = RBFoldableAvoidRect(hudFrame, fold.occlusionRect, safeBounds);
+    _perfOverlay.frame = hudFrame;
 
     const CGFloat toastW = std::min<CGFloat>(300.0, std::max<CGFloat>(180.0, w - 40.0));
-    _toastLabel.frame = CGRectMake((w - toastW) * 0.5, h - safe.bottom - 52.0, toastW, 34.0);
+    CGRect toastFrame = CGRectMake((w - toastW) * 0.5, h - safe.bottom - 52.0, toastW, 34.0);
+    toastFrame = RBFoldableAvoidRect(toastFrame, fold.divisionRect, safeBounds);
+    _toastLabel.frame = toastFrame;
 
-    const CGFloat scale = self.view.window.screen.nativeScale ?: UIScreen.mainScreen.nativeScale;
+    const CGFloat scale = fold.displayScale;
     const uint32_t pw = uint32_t(std::max(1.0, _renderView.bounds.size.width * scale));
     const uint32_t ph = uint32_t(std::max(1.0, _renderView.bounds.size.height * scale));
     if (!_closed.load(std::memory_order_acquire) && _api && _api->resize) {
@@ -1012,10 +1089,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         });
         return;
     }
-    UIScreen* screen = (self.isViewLoaded && self.view.window.screen)
-                           ? self.view.window.screen
-                           : UIScreen.mainScreen;
-    const NSInteger maxFps = screen ? screen.maximumFramesPerSecond : 60;
+    const NSInteger maxFps = RBFoldableMaxRefreshRateForView(self.isViewLoaded ? self.view : nil);
     const BOOL wantHighHz =
         !_closed.load(std::memory_order_acquire) &&
         !_appBackgroundPaused &&

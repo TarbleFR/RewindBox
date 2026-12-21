@@ -67,6 +67,7 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   BOOL _relayoutScheduled;
   CGSize _laidOutSize;
   UIEdgeInsets _laidOutInsets;
+  CGRect _laidOutDivisionRect;
   NSArray<NSValue *> *_lastNormalizedMappings;
   CGSize _lastMappingSize;
 
@@ -130,8 +131,8 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
 }
 
 - (nullable UIScreen *)activeRenderScreen {
-  if (!self.isViewLoaded) return UIScreen.mainScreen;
-  return _metalView.window.screen ?: self.view.window.screen ?: UIScreen.mainScreen;
+  if (!self.isViewLoaded) return RBFoldableScreenForView(nil);
+  return _metalView.window.windowScene.screen ?: _metalView.window.screen ?: RBFoldableScreenForView(self.view);
 }
 
 - (void)setHighRefreshRatePreferred:(BOOL)highRefreshRatePreferred {
@@ -159,7 +160,7 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
 #pragma mark - View
 
 - (void)loadView {
-  UIView *root = [[UIView alloc] initWithFrame:UIScreen.mainScreen.bounds];
+  UIView *root = [[UIView alloc] initWithFrame:RBFoldableInitialBoundsForView(nil)];
   root.backgroundColor = UIColor.blackColor;
   self.view = root;
   UIViewAutoresizing flexible = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -168,7 +169,7 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   // performance overlay, status, spinner.
   _metalView = [[LibretroMetalView alloc] initWithFrame:root.bounds];
   _metalView.autoresizingMask = flexible;
-  _metalView.contentScaleFactor = UIScreen.mainScreen.nativeScale;
+  _metalView.contentScaleFactor = RBFoldableNativeScaleForView(root);
   _metalView.backgroundColor = UIColor.blackColor;
   _metalView.userInteractionEnabled = NO;
   [root addSubview:_metalView];
@@ -376,7 +377,10 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   __weak LibretroGameViewController *weakSelf = self;
   [coordinator animateAlongsideTransition:nil
                                completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> context) {
-                                 [weakSelf setNeedsSkinLayout];
+                                 LibretroGameViewController *controller = weakSelf;
+                                 if (controller == nil) return;
+                                 [controller applyDisplayLinkFrameRate];
+                                 [controller setNeedsSkinLayout];
                                }];
 }
 
@@ -437,7 +441,7 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
 }
 
 - (CGFloat)layoutScale {
-  CGFloat scale = self.view.window.screen.nativeScale;
+  CGFloat scale = RBFoldableNativeScaleForView(self.isViewLoaded ? self.view : nil);
   if (scale <= 0) scale = _metalView.contentScaleFactor;
   return scale > 0 ? scale : 1;
 }
@@ -455,13 +459,16 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   CGRect bounds = self.view.bounds;
   if (bounds.size.width < 1 || bounds.size.height < 1) return;
   UIEdgeInsets insets = self.view.safeAreaInsets;
+  const RBFoldableDisplayLayout fold = RBFoldableLayoutForView(self.view);
   if (!_skinLayoutDirty && CGSizeEqualToSize(bounds.size, _laidOutSize) &&
-      UIEdgeInsetsEqualToEdgeInsets(insets, _laidOutInsets)) {
+      UIEdgeInsetsEqualToEdgeInsets(insets, _laidOutInsets) &&
+      CGRectEqualToRect(fold.divisionRect, _laidOutDivisionRect)) {
     return;
   }
   _skinLayoutDirty = NO;
   _laidOutSize = bounds.size;
   _laidOutInsets = insets;
+  _laidOutDivisionRect = fold.divisionRect;
   _inLayoutPass = YES;
 
   LibretroRenderSurface surface =
@@ -521,6 +528,46 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   // the controls' room on the phone) left out. The session normalizes the
   // screens by the surface's points (LibretroGameViewLayoutSource); the
   // skin, the overlay and the chrome keep the iPhone layout.
+  // On foldable displays with an active physical hinge crease (e.g. iPhone Duo
+  // tabletop/book mode), split generated dual-screen DS/3DS layouts cleanly
+  // across the hinge and keep the bottom touch-screen item 1:1 with its screen.
+  if (!surface.external && representation != nil && representation.generated &&
+      layout != nil && layout.screens.count == 2 &&
+      fold.divisionAxis != RBFoldableDivisionAxisNone &&
+      ([self controlsShouldHide] || _currentOrientation == LibretroSkinOrientationLandscape)) {
+    LibretroLaidOutScreen *firstScreen = layout.screens[0];
+    LibretroLaidOutScreen *secondScreen = layout.screens[1];
+    const BOOL is3DSRatio = fabs(firstScreen.source.w - secondScreen.source.w) > 0.05;
+    const CGSize nominal = is3DSRatio ? CGSizeMake(400.0, 480.0) : CGSizeMake(256.0, 384.0);
+    const CGSize firstAspect = CGSizeMake(MAX(1.0, firstScreen.source.w * nominal.width),
+                                          MAX(1.0, firstScreen.source.h * nominal.height));
+    const CGSize secondAspect = CGSizeMake(MAX(1.0, secondScreen.source.w * nominal.width),
+                                           MAX(1.0, secondScreen.source.h * nominal.height));
+    const RBFoldableDualScreenPlacement placement =
+        RBFoldableDualScreenPlace(fold, firstAspect, secondAspect, 4.0);
+    if (placement.splitAcrossHinge) {
+      firstScreen.container = LibretroRectMake(placement.topScreenRect.origin.x,
+                                               placement.topScreenRect.origin.y,
+                                               placement.topScreenRect.size.width,
+                                               placement.topScreenRect.size.height);
+      secondScreen.container = LibretroRectMake(placement.bottomScreenRect.origin.x,
+                                                placement.bottomScreenRect.origin.y,
+                                                placement.bottomScreenRect.size.width,
+                                                placement.bottomScreenRect.size.height);
+      LibretroLaidOutScreen *touchTarget =
+          firstScreen.touchScreen ? firstScreen : (secondScreen.touchScreen ? secondScreen : nil);
+      if (touchTarget != nil) {
+        for (LibretroLaidOutItem *laidOutItem in layout.items) {
+          if (laidOutItem.item.kind == LibretroSkinItemKindTouchScreen) {
+            laidOutItem.frame = touchTarget.container;
+            laidOutItem.hitFrame = touchTarget.container;
+            laidOutItem.assetFrame = touchTarget.container;
+          }
+        }
+      }
+    }
+  }
+
   CGSize drawableSize = LibretroRenderSurfaceDrawableSize(surface);
   NSArray<LibretroLaidOutScreen *> *pictureScreens = layout.screens ?: @[];
   _externalPlacement = LibretroRenderSurfacePlacementIdentity();
@@ -739,7 +786,7 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   const CGSize viewSize = self.view.bounds.size;
   const BOOL portrait = (viewSize.height > viewSize.width);
   const CGFloat maxW = MAX(164.0, viewSize.width - insets.left - insets.right - 16.0);
-  const CGFloat cardW = MIN(268.0, maxW);
+  const CGFloat cardW = MIN(portrait ? 296.0 : 312.0, maxW);
   const CGFloat cardH = portrait ? 96.0 : 102.0;
   CGRect frame = CGRectMake(insets.left + 8.0, insets.top + 8.0, cardW, cardH);
   UIButton *buttons[] = {_menuButton, _netplayButton, _performanceButton};

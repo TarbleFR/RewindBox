@@ -1058,6 +1058,7 @@ class _MyAppState extends State<MyApp> {
             designSize: const Size(640, 480),
             minTextAdapt: true,
             splitScreenMode: true,
+            rebuildFactor: RebuildFactors.change,
             builder: (_, child) {
               return FocusTraversalGroup(
                 policy: NoFocusTraversalPolicy(),

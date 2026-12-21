@@ -638,6 +638,7 @@ static BOOL RBTriggerBarButtonItem(UIBarButtonItem * _Nullable item) {
 @property(nonatomic, strong) NSMapTable<UIViewController *, NSNumber *> *alertFocusMap;
 @property(nonatomic, strong) NSMapTable<UIViewController *, NSNumber *> *controlFocusMap;
 @property(nonatomic, weak, nullable) UIViewController *lastTargetVC;
+@property(nonatomic, assign) CGSize lastTableViewportSize;
 @property(nonatomic, strong, readwrite, nullable) NSIndexPath *focusedIndexPath;
 @property(nonatomic, assign, readwrite) NSInteger focusedAlertActionIndex;
 @property(nonatomic, assign) BOOL attached;
@@ -1051,6 +1052,24 @@ static BOOL RBTriggerBarButtonItem(UIBarButtonItem * _Nullable item) {
         [self.tableFocusMap setObject:focused forKey:vc];
     }
     self.focusedIndexPath = focused;
+
+    // On foldable devices (e.g. iPhone Duo), folding or unfolding while an
+    // in-game menu is open changes tableView.bounds dynamically. Force a layout
+    // pass and re-scroll so the focused cell and highlight ring snap cleanly.
+    const CGSize viewportSize = tableView.bounds.size;
+    if (viewportSize.width > 1.0 && viewportSize.height > 1.0 &&
+        !CGSizeEqualToSize(viewportSize, self.lastTableViewportSize)) {
+        const BOOL hadPreviousSize =
+            (self.lastTableViewportSize.width > 1.0 && self.lastTableViewportSize.height > 1.0);
+        self.lastTableViewportSize = viewportSize;
+        if (hadPreviousSize) {
+            [tableView layoutIfNeeded];
+            [tableView scrollToRowAtIndexPath:focused
+                             atScrollPosition:UITableViewScrollPositionNone
+                                     animated:NO];
+            [tableView layoutIfNeeded];
+        }
+    }
 
     if (!showRing) {
         self.focusView.hidden = YES;
