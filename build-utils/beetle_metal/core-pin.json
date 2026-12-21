@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
   "release": "beetle-psx-10e4b0c6-lot30",
-  "run": 50791200655,
-  "job": 156741591844,
+  "run": 50799149286,
+  "job": 156768516456,
   "attempt": 1,
   "workflow": ".github/workflows/beetle-metal-core.yml",
-  "artifact": 17434266097,
-  "name": "BeetleMetalCore-dc21dc6c347f497c13782a430a7db79a47c7174c",
-  "bytes": 1865688,
-  "sha256": "ba39314c92d2ac09b907b60d2438b230578ca2db19bee78887698e2b328dcc7f",
-  "expiresAt": "2027-01-04T11:35:53Z",
+  "artifact": 17437811338,
+  "name": "BeetleMetalCore-afeb2ffad7c8dc3f8d10de8aaf7cf01b4f2b626e",
+  "bytes": 1868340,
+  "sha256": "c24d03dd3bc2b4d152decfaf210f9bfa6abd012bad82800254dc4f79f18c9d04",
+  "expiresAt": "2027-01-04T12:23:48Z",
   "image": "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "c8b3f5d23f3b00343c33f7508a1a6f47b0240a2fd1a30d6bb7780849eb5f708d",
-      "bytes": 10231456
+      "sha256": "f6ed2c0f9c7ff1e82229e2011d60d40f167cc9ba0e9586de6058be0c99454809",
+      "bytes": 10247976
     }
   },
   "metallib": {
-    "sha256": "27fdb5a52a1c247269d602eeafdfeb40def3c55e920d008fdc94be8b4c37d368",
-    "bytes": 307621
+    "sha256": "9c8513491f012b242011077bd82874b2574284a089c284ae9963c16632bc67a9",
+    "bytes": 316466
   },
-  "packagedFingerprint": "90595e533ee6ecd63a9f7f8b6418e8a3dc303a5291e3d20aa1a007ab4868163d",
+  "packagedFingerprint": "88b3bde0d19f2da2616f72731c4bcbb59554721660d3b27c04910245bf805ccb",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -40,12 +40,5 @@
     "/usr/lib/libSystem.B.dylib",
     "/System/Library/Frameworks/AVFAudio.framework/AVFAudio",
     "/usr/lib/libobjc.A.dylib"
-  ],
-  "replaces": {
-    "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
-    "run": 50765139180,
-    "artifact": 17422077359,
-    "packagedFingerprint": "ec539267a8e0a5418e9a4ceeb0b9d3585fd1dc8c1dfd3183c99630bc9fe56f51",
-    "reason": "Segment 38 GPU headroom: single-lane SIMD broadcast for xBRZ/xBR/SABR at 16x, lean neutral async 120Hz present shaders + quarter-step early-out, optical-flow zero-motion early-out + cubic SMAA linear + Metal 4 vertex-overlap barriers"
-  }
+  ]
 }
