@@ -138,6 +138,7 @@ void RasterizerMetal::HandleMemoryWarning() {
     cz_target_count = 0;
     cz_target_cursor = 0;
     runtime.ReleaseRetired();
+    runtime.PurgeRecycledTextures(true);
     instance.MaintainResidencySets(true);
     pipeline_cache.TrimTransientMemory();
 }
@@ -181,6 +182,7 @@ bool RasterizerMetal::TickFrame() {
         cz_target_count = 0;
         cz_target_cursor = 0;
         runtime.ReleaseRetired();
+        runtime.PurgeRecycledTextures(true);
         instance.MaintainResidencySets(true);
         pipeline_cache.TrimTransientMemory();
         return true;
@@ -953,7 +955,8 @@ void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool sh
             Surface& cube = res_cache.GetTextureCube(cube_cfg);
             cube.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
             id<MTLTexture> scview = cube.StorageView();
-            bound_textures[TEXTURE_SLOT_SHADOW_CUBE] = scview ? scview : null_cube_storage;
+            bound_textures[TEXTURE_SLOT_SHADOW_CUBE] =
+                (scview && scview.textureType == MTLTextureType2DArray) ? scview : null_cube_storage;
             bound_textures[TEXTURE_SLOT_TEX_CUBE] = null_cube_view;
             bound_textures[TEXTURE_SLOT_SHADOW_2D] = null_2d_storage;
             bound_textures[TEXTURE_SLOT_TEX0] = null_2d_view;

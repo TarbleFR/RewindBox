@@ -987,7 +987,7 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
     const u64 base_idle_frames = ram_pressure ? 30u : 300u;
 
     const u64 free_tick = KnownCompletedTick();
-    PurgeRecycledTextures(ram_pressure);
+    PurgeRecycledTextures(false, ram_pressure ? 30u : 180u);
     @autoreleasepool {
         for (Surface* s : live_surfaces) {
             if (!s) continue;
@@ -995,7 +995,7 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
             const bool trim_extra_slots =
                 is_idle || (frame_number >= s->last_slot_alloc_frame + extra_slot_frames);
             if (trim_extra_slots) {
-                const std::size_t keep_slots = is_idle ? 0u : (ram_pressure ? 1u : 3u);
+                const std::size_t keep_slots = is_idle ? 0u : (ram_pressure ? 2u : 3u);
                 for (std::size_t i = s->ring_slots.size();
                      i-- > 0 && s->ring_slots.size() > keep_slots;) {
                     auto& slot = s->ring_slots[i];
@@ -1091,13 +1091,12 @@ void TextureRuntime::RetireHandle(Handle& handle, id<MTLTexture> skip_tex) {
     }
 }
 
-void TextureRuntime::PurgeRecycledTextures(bool force) {
+void TextureRuntime::PurgeRecycledTextures(bool force, u64 idle_frames) {
     if (recycled_textures.empty()) return;
-    constexpr u64 kRecycleIdleFrames = 180u;
     @autoreleasepool {
         auto it = std::remove_if(
             recycled_textures.begin(), recycled_textures.end(), [&](const RecycledTexture& e) {
-                if (!force && current_frame < e.last_used_frame + kRecycleIdleFrames) {
+                if (!force && current_frame < e.last_used_frame + idle_frames) {
                     return false;
                 }
                 if (e.texture && e.texture.storageMode != MTLStorageModeMemoryless) {
@@ -1153,9 +1152,13 @@ void TextureRuntime::ReleaseRetired() {
     const u32 avail_mb = instance.Metrics().last_avail_ram_mb.load(std::memory_order_relaxed);
     const u32 ram_x10 = instance.Metrics().last_ram_mb_x10.load(std::memory_order_relaxed);
     const bool ram_pressure = (avail_mb > 0u) ? (avail_mb < 700u) : (ram_x10 >= 22000u);
-    constexpr std::size_t kMaxRecycledTextures = 4u;
+    // Keep a small, fast-expiring recycle pool even under RAM pressure so active 51 MiB
+    // RotateSlot() targets recycle in-place (zero Metal alloc churn, zero residency commits)
+    // while unused textures still purge within 30 frames or immediately on memory warnings.
+    const std::size_t max_recycled_textures = ram_pressure ? 2u : 4u;
     constexpr u64 kMinRecycleBytes = 1024ULL * 1024ULL;
-    constexpr u64 kMaxRecycledBytes = 192ULL * 1024ULL * 1024ULL;
+    const u64 max_recycled_bytes =
+        ram_pressure ? (112ULL * 1024ULL * 1024ULL) : (192ULL * 1024ULL * 1024ULL);
     @autoreleasepool {
         auto it = std::remove_if(
             retired_textures.begin(), retired_textures.end(), [&](const RetiredTexture& r) {
@@ -1168,12 +1171,12 @@ void TextureRuntime::ReleaseRetired() {
                 if (r.texture && r.texture.storageMode != MTLStorageModeMemoryless) {
                     const u64 sz = static_cast<u64>(r.texture.allocatedSize);
                     const bool can_recycle =
-                        !ram_pressure && r.texture.storageMode == MTLStorageModePrivate &&
+                        r.texture.storageMode == MTLStorageModePrivate &&
                         r.texture.textureType == MTLTextureType2D && r.texture.sampleCount == 1 &&
                         r.texture.parentTexture == nil && r.texture.buffer == nil &&
                         sz >= kMinRecycleBytes &&
-                        recycled_textures.size() < kMaxRecycledTextures &&
-                        recycled_bytes + sz <= kMaxRecycledBytes &&
+                        recycled_textures.size() < max_recycled_textures &&
+                        recycled_bytes + sz <= max_recycled_bytes &&
                         !renderpass_cache.UsesTexture(r.texture) &&
                         std::none_of(recycled_textures.begin(), recycled_textures.end(),
                                      [&](const RecycledTexture& e) {
@@ -2116,7 +2119,7 @@ void Surface::RotateSlot() {
     const u32 ram_x10 = instance.Metrics().last_ram_mb_x10.load(std::memory_order_relaxed);
     const bool ram_pressure = (avail_mb > 0u) ? (avail_mb < 700u) : (ram_x10 >= 22000u);
     constexpr std::size_t MaxRingSlots = 4;
-    const std::size_t MaxPinnedRingSlots = ram_pressure ? 4u : 6u;
+    const std::size_t MaxPinnedRingSlots = ram_pressure ? 5u : 6u;
     const std::size_t SteadyRingSlots = ram_pressure ? 2u : 3u;
     constexpr u64 IdleRetireFrames = 600;
     last_used_frame = runtime.CurrentFrame();

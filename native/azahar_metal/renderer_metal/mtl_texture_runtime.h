@@ -224,7 +224,7 @@ public:
     id<MTLTexture> AcquireRecycledTexture(u32 width, u32 height, u32 levels,
                                           MTLTextureType mtl_type, MTLPixelFormat format,
                                           u32 samples, MTLTextureUsage usage);
-    void PurgeRecycledTextures(bool force);
+    void PurgeRecycledTextures(bool force, u64 idle_frames = 180u);
 #endif
 
 private:
