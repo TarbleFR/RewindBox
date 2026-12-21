@@ -208,6 +208,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property(atomic, assign) BOOL metalFXFullScreenResolution;
 /// YES when the last frame drew at least one screen through MetalFX.
 @property(atomic, readonly) BOOL metalFXActive;
+/// Actual GPU output dimensions of the active MetalFX Spatial scaler for screen 0
+/// (0 when MetalFX Spatial did not draw on the last frame).
+@property(atomic, readonly) uint32_t metalFXOutputWidth;
+@property(atomic, readonly) uint32_t metalFXOutputHeight;
 /// Why the last frame with MetalFX enabled drew a screen without it
 /// (METALFX_PENDING, METALFX_RATIO, METALFX_CREATE, METALFX_MEMORY,
 /// METALFX_SCREENS); nil when every screen used it. Log and status only.

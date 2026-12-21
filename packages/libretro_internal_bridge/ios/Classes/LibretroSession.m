@@ -722,13 +722,19 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
   }
   const uint32_t fw = atomic_load(&_frameWidth);
   const uint32_t fh = atomic_load(&_frameHeight);
+  const uint32_t mfxW = _presenter.metalFXOutputWidth;
+  const uint32_t mfxH = _presenter.metalFXOutputHeight;
   NSMutableArray<NSString *> *badges = [NSMutableArray arrayWithCapacity:3];
   if (_presenter.hdrActive) [badges addObject:@"HDR"];
   if (_presenter.metalFXActive) [badges addObject:@"MFX"];
   if (fiActiveInWindow) [badges addObject:@"FI"];
   NSString *badgeSuffix = badges.count > 0 ? [@" " stringByAppendingString:[badges componentsJoinedByString:@" "]] : @"";
   if (fw > 0 && fh > 0) {
-    snap.resolutionText = [NSString stringWithFormat:@"%u×%u%@", fw, fh, badgeSuffix];
+    if ([self isGbaMgbaSession] && mfxW > 0u && mfxH > 0u && (mfxW != fw || mfxH != fh)) {
+      snap.resolutionText = [NSString stringWithFormat:@"%u×%u→%u×%u%@", fw, fh, mfxW, mfxH, badgeSuffix];
+    } else {
+      snap.resolutionText = [NSString stringWithFormat:@"%u×%u%@", fw, fh, badgeSuffix];
+    }
   } else if (badges.count > 0) {
     snap.resolutionText = [badges componentsJoinedByString:@" "];
   }
@@ -897,10 +903,9 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
     return;
   }
   _presenter.smooth = _smooth;
-  // Unlock full screen-resolution MetalFX Spatial strictly for GBA (mGBA); every
-  // other 2D and 3D core keeps the standard LIBRETRO_METALFX_MAX_FACTOR (3x) cap.
-  _presenter.metalFXFullScreenResolution =
-      [_configuration.coreId isEqualToString:@"mgba"] && [_console isEqualToString:@"gba"];
+  // Unlock configurable MetalFX Spatial resolution up to full screen strictly
+  // for GBA (mGBA); every other 2D and 3D core keeps LIBRETRO_METALFX_MAX_FACTOR (3x).
+  _presenter.metalFXFullScreenResolution = [self isGbaMgbaSession];
   _presenter.diagnosticHandler = ^(NSString *event) { [diagnosticJournal note:event]; };
   _translationSession = [RBTranslationSessionHandle
       attachWithEngineId:@"libretro"
@@ -1270,6 +1275,9 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
     @"edr_headroom": @(round((double)_presenter.currentEDRHeadroom * 1000.0) / 1000.0),
     @"upscale_mode": LibretroVideoUpscaleModeIdentifier(videoSettings.upscaleMode),
     @"metalfx_active": @(_presenter.metalFXActive),
+    @"metalfx_out_width": @(_presenter.metalFXOutputWidth),
+    @"metalfx_out_height": @(_presenter.metalFXOutputHeight),
+    @"gba_render_scale": LibretroVideoGbaRenderScaleIdentifier(videoSettings.gbaRenderScale),
     @"color_profile": LibretroVideoColorProfileIdentifier(videoSettings.colorProfile),
     @"fi_mode": LibretroVideoFrameInterpModeIdentifier(videoSettings.frameInterpMode),
     @"fi_active": @((dFi > 0u) || _presenter.frameInterpActive),
@@ -3372,6 +3380,10 @@ static BOOL LibretroExtendedControllerConnected(void) {
   return _presenter.metalFXSupported && [NSUserDefaults.standardUserDefaults boolForKey:[self metalFXDefaultsKey]];
 }
 
+- (BOOL)isGbaMgbaSession {
+  return [_configuration.coreId isEqualToString:@"mgba"] && [_console isEqualToString:@"gba"];
+}
+
 - (LibretroVideoSettings)resolveVideoSettings {
   LibretroVideoSettings s = LibretroVideoSettingsDefault();
   id hdr = [self settingValue:LibretroSettingVideoHDR];
@@ -3411,6 +3423,9 @@ static BOOL LibretroExtendedControllerConnected(void) {
   id fiGuard = [self settingValue:LibretroSettingVideoFrameInterpFlickerGuard];
   if ([fiGuard isKindOfClass:NSNumber.class]) s.frameInterpFlickerGuard = ((NSNumber *)fiGuard).boolValue;
 
+  NSString *gbaScale = SettingString([self settingValue:LibretroSettingVideoGbaRenderScale]);
+  if (gbaScale != nil) s.gbaRenderScale = LibretroVideoGbaRenderScaleFromIdentifier(gbaScale);
+
   return LibretroVideoSettingsClamp(s);
 }
 
@@ -3447,7 +3462,8 @@ static BOOL LibretroExtendedControllerConnected(void) {
 - (void)applyVideoSettings {
   if (_closing || _presenter == nil) return;
   LibretroVideoSettings s = [self resolveVideoSettings];
-  _metalFX = _presenter.metalFXSupported && (s.upscaleMode == LibretroVideoUpscaleModeMetalFX);
+  const BOOL gbaNative1x = [self isGbaMgbaSession] && s.gbaRenderScale == 1;
+  _metalFX = _presenter.metalFXSupported && !gbaNative1x && (s.upscaleMode == LibretroVideoUpscaleModeMetalFX);
   _presenter.videoSettings = s;
   _presenter.frameInterpBypassed = atomic_load(&_fastForward) || [_netplay isActive];
   _controller.highRefreshRatePreferred =
@@ -4295,12 +4311,107 @@ static BOOL LibretroExtendedControllerConnected(void) {
   return name.length > 0 ? name : (_configuration.coreId ?: @"");
 }
 
+- (NSString *)gbaRenderScaleLabelForValue:(NSString *)value {
+  if ([value isEqualToString:@"1"]) return [self text:@"resolutionNative"];
+  if ([value isEqualToString:@"screen"]) return [self text:@"resolutionScreenNative"];
+  const NSInteger factor = LibretroVideoGbaRenderScaleFromIdentifier(value);
+  if (factor >= 2) return [@"×" stringByAppendingString:[self factorText:(double)factor]];
+  return value ?: @"";
+}
+
+- (NSString *)selectedGbaRenderScaleForGame:(BOOL)forGame {
+  NSString *game = forGame ? [self gameScopeKey] : nil;
+  NSString *upscaleStr = nil;
+  NSString *scaleStr = nil;
+  if (forGame && game != nil) {
+    upscaleStr = SettingString([_store valueForKey:LibretroSettingVideoUpscaleMode console:_console game:game scope:NULL]);
+    scaleStr = SettingString([_store valueForKey:LibretroSettingVideoGbaRenderScale console:_console game:game scope:NULL]);
+  } else {
+    upscaleStr = SettingString([_store storedValueForKey:LibretroSettingVideoUpscaleMode console:_console game:nil]);
+    scaleStr = SettingString([_store storedValueForKey:LibretroSettingVideoGbaRenderScale console:_console game:nil]);
+  }
+  LibretroVideoUpscaleMode mode = LibretroVideoUpscaleModeStandard;
+  if (upscaleStr != nil) {
+    mode = LibretroVideoUpscaleModeFromIdentifier(upscaleStr);
+  } else if ([self legacyMetalFXDefault]) {
+    mode = LibretroVideoUpscaleModeMetalFX;
+  }
+  if (mode != LibretroVideoUpscaleModeMetalFX) return @"1";
+  return LibretroVideoGbaRenderScaleIdentifier(LibretroVideoGbaRenderScaleFromIdentifier(scaleStr));
+}
+
+- (void)selectGbaRenderScale:(NSString *)value forGame:(BOOL)forGame page:(LibretroMenuPage *)page {
+  if (_closing || _presenter == nil) return;
+  NSString *game = forGame ? [self gameScopeKey] : nil;
+  const BOOL isNative = [value isEqualToString:@"1"];
+  if (!isNative && !_presenter.metalFXSupported) return;
+  [_store setValue:value forKey:LibretroSettingVideoGbaRenderScale console:_console game:game];
+  [_store setValue:(isNative ? @"standard" : @"metalfx")
+            forKey:LibretroSettingVideoUpscaleMode
+           console:_console
+              game:game];
+  if (game == nil) {
+    [NSUserDefaults.standardUserDefaults setBool:!isNative forKey:[self metalFXDefaultsKey]];
+  }
+  [self applyVideoSettings];
+  [_journal note:[NSString stringWithFormat:@"[rb-metalfx] gba render scale=%@ scope=%@",
+                                            value, game != nil ? @"game" : @"console"]];
+  [page rebuild];
+  __weak LibretroMenuPage *weakPage = page;
+  if (!isNative) {
+    [self measureMetalFXWithCompletion:^{
+      [weakPage rebuild];
+    }];
+  } else {
+    __weak LibretroSession *weakSelf = self;
+    [self enqueue:^{
+      [weakSelf redrawLastFrameIfPaused];
+      dispatch_async(dispatch_get_main_queue(), ^{
+        [weakPage rebuild];
+      });
+    }];
+  }
+}
+
+- (void)clearGbaRenderScaleForGame:(BOOL)forGame page:(LibretroMenuPage *)page {
+  if (_closing || _presenter == nil) return;
+  NSString *game = forGame ? [self gameScopeKey] : nil;
+  if (forGame && game != nil) {
+    [_store setValue:nil forKey:LibretroSettingVideoGbaRenderScale console:_console game:game];
+    [_store setValue:nil forKey:LibretroSettingVideoUpscaleMode console:_console game:game];
+  } else {
+    [_store setValue:@"1" forKey:LibretroSettingVideoGbaRenderScale console:_console game:nil];
+    [_store setValue:@"standard" forKey:LibretroSettingVideoUpscaleMode console:_console game:nil];
+    [NSUserDefaults.standardUserDefaults setBool:NO forKey:[self metalFXDefaultsKey]];
+  }
+  [self applyVideoSettings];
+  [page rebuild];
+  __weak LibretroMenuPage *weakPage = page;
+  if (_metalFX) {
+    [self measureMetalFXWithCompletion:^{
+      [weakPage rebuild];
+    }];
+  } else {
+    __weak LibretroSession *weakSelf = self;
+    [self enqueue:^{
+      [weakSelf redrawLastFrameIfPaused];
+      dispatch_async(dispatch_get_main_queue(), ^{
+        [weakPage rebuild];
+      });
+    }];
+  }
+}
+
 - (LibretroMenuPage *)resolutionPage {
   __weak LibretroSession *weakSelf = self;
   LibretroResolutionPageState *state = [LibretroResolutionPageState new];
   LibretroResolutionCapability *capability = [self resolutionCapability];
   // Opens on this game when it has its own resolution.
-  state.gameScope = capability != nil && [_host.options gameValueForKey:capability.key] != nil;
+  NSString *gameKey = [self gameScopeKey];
+  const BOOL gbaGameOverride = [self isGbaMgbaSession] && gameKey != nil &&
+                               ([_store storedValueForKey:LibretroSettingVideoGbaRenderScale console:_console game:gameKey] != nil ||
+                                [_store storedValueForKey:LibretroSettingVideoUpscaleMode console:_console game:gameKey] != nil);
+  state.gameScope = (capability != nil && [_host.options gameValueForKey:capability.key] != nil) || gbaGameOverride;
   return [[LibretroMenuPage alloc] initWithTitle:[self text:@"resolutionPage"]
                                          builder:^NSArray<LibretroMenuSection *> * {
                                            LibretroSession *session = weakSelf;
@@ -4315,8 +4426,20 @@ static BOOL LibretroExtendedControllerConnected(void) {
   LibretroResolutionCapability *capability = [self resolutionCapabilityWithOptions:options];
   NSString *coreName = [self resolutionCoreName];
   CGSize produced = self.producedFrameSize;
+  const uint32_t mfxOutW = _presenter.metalFXOutputWidth;
+  const uint32_t mfxOutH = _presenter.metalFXOutputHeight;
   LibretroMenuRow *image = [LibretroMenuRow rowWithTitle:[self text:@"resolutionCurrentImage"] action:nil];
-  image.detail = produced.width > 0 ? [self sizeTextWidth:produced.width height:produced.height] : @"—";
+  if (produced.width > 0) {
+    NSString *baseSize = [self sizeTextWidth:produced.width height:produced.height];
+    if ([self isGbaMgbaSession] && mfxOutW > 0u && mfxOutH > 0u &&
+        (mfxOutW != (uint32_t)llround(produced.width) || mfxOutH != (uint32_t)llround(produced.height))) {
+      image.detail = [NSString stringWithFormat:@"%@ → %@", baseSize, [self sizeTextWidth:mfxOutW height:mfxOutH]];
+    } else {
+      image.detail = baseSize;
+    }
+  } else {
+    image.detail = @"—";
+  }
   image.enabled = NO;
   image.identifier = @"libretro-resolution-current-image";
 
@@ -4408,6 +4531,105 @@ static BOOL LibretroExtendedControllerConnected(void) {
                                                        action:^(LibretroMenuPage *page) {
                                                          [weakSelf clearInternalResolutionForGame:NO];
                                                          [page rebuild];
+                                                       }];
+      native.identifier = @"libretro-resolution-restore-native";
+      [status addObject:native];
+    }
+    [sections addObject:[LibretroMenuSection sectionWithTitle:nil rows:status]];
+  } else if ([self isGbaMgbaSession]) {
+    NSString *gameKey = [self gameScopeKey];
+    const BOOL hasGame = gameKey != nil;
+    if (!hasGame) state.gameScope = NO;
+    if (hasGame) {
+      LibretroMenuRow *everyGame =
+          [LibretroMenuRow rowWithTitle:[self text:@"resolutionScopeCore" replacing:@"{core}" with:coreName]
+                                 action:^(LibretroMenuPage *page) {
+                                   state.gameScope = NO;
+                                   [page rebuild];
+                                 }];
+      everyGame.checked = !state.gameScope;
+      everyGame.identifier = @"libretro-resolution-scope-core";
+      LibretroMenuRow *thisGame = [LibretroMenuRow rowWithTitle:[self text:@"scopeGame"]
+                                                         action:^(LibretroMenuPage *page) {
+                                                           state.gameScope = YES;
+                                                           [page rebuild];
+                                                         }];
+      thisGame.checked = state.gameScope;
+      thisGame.identifier = @"libretro-resolution-scope-game";
+      LibretroMenuSection *scope = [LibretroMenuSection sectionWithTitle:[self text:@"scopeSection"]
+                                                                    rows:@[ everyGame, thisGame ]];
+      scope.footer = [self text:@"resolutionScopeFooter"];
+      [sections addObject:scope];
+    }
+
+    const BOOL gameScope = state.gameScope;
+    const BOOL mfxSupported = _screensAndShadersAvailable && _presenter.metalFXSupported;
+    NSString *selected = [self selectedGbaRenderScaleForGame:gameScope];
+    const BOOL hasGameOverride =
+        hasGame &&
+        ([_store storedValueForKey:LibretroSettingVideoGbaRenderScale console:_console game:gameKey] != nil ||
+         [_store storedValueForKey:LibretroSettingVideoUpscaleMode console:_console game:gameKey] != nil);
+    const double baseW = produced.width > 0 ? produced.width : 240.0;
+    const double baseH = produced.height > 0 ? produced.height : 160.0;
+    NSArray<NSString *> *scaleChoices = @[ @"1", @"2", @"3", @"4", @"6", @"8", @"screen" ];
+    NSMutableArray<LibretroMenuRow *> *rows = [NSMutableArray arrayWithCapacity:scaleChoices.count];
+    for (NSString *value in scaleChoices) {
+      const BOOL isNative = [value isEqualToString:@"1"];
+      const BOOL isScreen = [value isEqualToString:@"screen"];
+      LibretroMenuRow *row = [LibretroMenuRow rowWithTitle:[self gbaRenderScaleLabelForValue:value]
+                                                    action:^(LibretroMenuPage *page) {
+                                                      [weakSelf selectGbaRenderScale:value forGame:gameScope page:page];
+                                                    }];
+      row.checked = [value isEqualToString:selected];
+      row.enabled = isNative || mfxSupported;
+      row.identifier = [@"libretro-resolution-choice-" stringByAppendingString:value];
+      if (!isNative && !mfxSupported) {
+        row.detail = [self text:@"metalFXUnavailable"];
+      } else if (isScreen) {
+        if (row.checked && mfxOutW > 0u && mfxOutH > 0u) {
+          row.detail = [self sizeTextWidth:mfxOutW height:mfxOutH];
+        }
+      } else {
+        const NSInteger factor = MAX((NSInteger)1, LibretroVideoGbaRenderScaleFromIdentifier(value));
+        row.detail = [self sizeTextWidth:baseW * (double)factor height:baseH * (double)factor];
+      }
+      [rows addObject:row];
+    }
+
+    NSMutableArray<NSString *> *footer = [NSMutableArray array];
+    if (gameScope && hasGameOverride) {
+      [footer addObject:[self text:@"valueFromGame"]];
+    } else if (![selected isEqualToString:@"1"]) {
+      [footer addObject:[self text:@"resolutionFromCore" replacing:@"{core}" with:coreName]];
+    } else {
+      [footer addObject:[self text:@"resolutionDefaultNative"]];
+    }
+    if (!gameScope && hasGameOverride) {
+      NSString *gameSel = [self selectedGbaRenderScaleForGame:YES];
+      [footer addObject:[self text:@"resolutionGameKeepsOwn"
+                         replacing:@"{value}"
+                              with:[self gbaRenderScaleLabelForValue:gameSel]]];
+    }
+    [footer addObject:[self text:@"resolutionGbaRenderFooter"]];
+    [footer addObject:[self text:@"resolutionAppliesNow"]];
+    LibretroMenuSection *choices = [LibretroMenuSection sectionWithTitle:[self text:@"settingResolution"] rows:rows];
+    choices.footer = [footer componentsJoinedByString:@" "];
+    [sections addObject:choices];
+
+    NSMutableArray<LibretroMenuRow *> *status = [NSMutableArray arrayWithObject:image];
+    if (gameScope && hasGameOverride) {
+      LibretroMenuRow *follow = [LibretroMenuRow rowWithTitle:[self text:@"resolutionUseCore"
+                                                             replacing:@"{core}"
+                                                                  with:coreName]
+                                                       action:^(LibretroMenuPage *page) {
+                                                         [weakSelf clearGbaRenderScaleForGame:YES page:page];
+                                                       }];
+      follow.identifier = @"libretro-resolution-use-core";
+      [status addObject:follow];
+    } else if (!gameScope && ![selected isEqualToString:@"1"]) {
+      LibretroMenuRow *native = [LibretroMenuRow rowWithTitle:[self text:@"resolutionRestoreNative"]
+                                                       action:^(LibretroMenuPage *page) {
+                                                         [weakSelf clearGbaRenderScaleForGame:NO page:page];
                                                        }];
       native.identifier = @"libretro-resolution-restore-native";
       [status addObject:native];
@@ -4527,6 +4749,14 @@ static BOOL LibretroExtendedControllerConnected(void) {
             forKey:LibretroSettingVideoUpscaleMode
            console:_console
               game:nil];
+  if (on && [self isGbaMgbaSession]) {
+    NSString *storedScale = SettingString([_store storedValueForKey:LibretroSettingVideoGbaRenderScale
+                                                            console:_console
+                                                               game:nil]);
+    if ([storedScale isEqualToString:@"1"]) {
+      [_store setValue:@"screen" forKey:LibretroSettingVideoGbaRenderScale console:_console game:nil];
+    }
+  }
   [self applyVideoSettings];
   [_journal note:[NSString stringWithFormat:@"[rb-metalfx] %@ for %@ (menu) suspended=%d shader=%@",
     on ? @"enabled" : @"disabled", _configuration.coreId ?: @"", _metalFXSuspended,
@@ -4584,7 +4814,14 @@ static BOOL LibretroMetalFXMustPause(NSProcessInfo *info) {
 /// After MetalFX is switched on in the menu: the last frame's GPU time with
 /// MetalFX and with the standard picture, in the session journal.
 - (void)measureMetalFX {
-  if (!_loaded || !_screensAndShadersAvailable) return;
+  [self measureMetalFXWithCompletion:nil];
+}
+
+- (void)measureMetalFXWithCompletion:(nullable dispatch_block_t)completion {
+  if (!_loaded || !_screensAndShadersAvailable) {
+    if (completion != nil) completion();
+    return;
+  }
   __weak LibretroSession *weakSelf = self;
   [self enqueue:^{
     LibretroSession *session = weakSelf;
@@ -4606,9 +4843,11 @@ static BOOL LibretroMetalFXMustPause(NSProcessInfo *info) {
       [session->_journal note:[NSString stringWithFormat:@"[rb-metalfx] gpu_ms not measured reason=%@",
         session->_presenter.metalFXFailureCode ?: @"no-frame-or-shader"]];
     }
-    // The scalers now exist: the paused picture behind the menu shows them.
+    // The scalers now exist: redraw immediately so the paused picture behind
+    // the menu and the live output dimensions reflect the new scaler at once.
+    [session redrawLastFrameIfPaused];
     dispatch_async(dispatch_get_main_queue(), ^{
-      [weakSelf requestRedraw];
+      if (completion != nil) completion();
     });
   }];
 }

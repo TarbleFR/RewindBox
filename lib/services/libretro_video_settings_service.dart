@@ -21,6 +21,7 @@ class LibretroVideoSettings {
     this.frameInterp = 'off',
     this.frameInterpTargetHz = 120,
     this.frameInterpFlickerGuard = true,
+    this.gbaRenderScale = 'screen',
   });
 
   static const LibretroVideoSettings defaults = LibretroVideoSettings();
@@ -36,6 +37,7 @@ class LibretroVideoSettings {
   static const String keyFrameInterp = 'video.frameInterp';
   static const String keyFrameInterpTargetHz = 'video.frameInterpTargetHz';
   static const String keyFrameInterpFlickerGuard = 'video.frameInterpFlickerGuard';
+  static const String keyGbaRenderScale = 'video.gbaRenderScale';
 
   static const List<String> allKeys = <String>[
     keyHdrEnabled,
@@ -49,6 +51,7 @@ class LibretroVideoSettings {
     keyFrameInterp,
     keyFrameInterpTargetHz,
     keyFrameInterpFlickerGuard,
+    keyGbaRenderScale,
   ];
 
   static const Set<String> validColorProfiles = <String>{
@@ -71,6 +74,26 @@ class LibretroVideoSettings {
     'videotoolbox',
   };
 
+  static const List<String> gbaRenderScaleOrder = <String>[
+    '1',
+    '2',
+    '3',
+    '4',
+    '6',
+    '8',
+    'screen',
+  ];
+
+  static const Set<String> validGbaRenderScales = <String>{
+    '1',
+    '2',
+    '3',
+    '4',
+    '6',
+    '8',
+    'screen',
+  };
+
   final bool hdrEnabled;
   final String colorProfile;
   final double gamma;
@@ -82,6 +105,7 @@ class LibretroVideoSettings {
   final String frameInterp;
   final int frameInterpTargetHz;
   final bool frameInterpFlickerGuard;
+  final String gbaRenderScale;
 
   factory LibretroVideoSettings.fromMap(Map<Object?, Object?>? map) {
     if (map == null) return defaults;
@@ -115,6 +139,7 @@ class LibretroVideoSettings {
       frameInterpTargetHz: hz,
       frameInterpFlickerGuard:
           map[keyFrameInterpFlickerGuard] is bool ? map[keyFrameInterpFlickerGuard]! as bool : true,
+      gbaRenderScale: readEnum(keyGbaRenderScale, validGbaRenderScales, 'screen'),
     );
   }
 
@@ -130,6 +155,7 @@ class LibretroVideoSettings {
     String? frameInterp,
     int? frameInterpTargetHz,
     bool? frameInterpFlickerGuard,
+    String? gbaRenderScale,
   }) {
     final nextPaper = (hdrPaperWhite ?? this.hdrPaperWhite).clamp(100.0, 400.0).toDouble();
     final nextPeak = (hdrPeakNits ?? this.hdrPeakNits).clamp(nextPaper, 1600.0).toDouble();
@@ -145,6 +171,7 @@ class LibretroVideoSettings {
       frameInterp: frameInterp ?? this.frameInterp,
       frameInterpTargetHz: (frameInterpTargetHz ?? this.frameInterpTargetHz) < 100 ? 60 : 120,
       frameInterpFlickerGuard: frameInterpFlickerGuard ?? this.frameInterpFlickerGuard,
+      gbaRenderScale: gbaRenderScale ?? this.gbaRenderScale,
     );
   }
 }

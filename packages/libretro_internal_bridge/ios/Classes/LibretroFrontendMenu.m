@@ -413,6 +413,16 @@ static CGSize PreviewSize(LibretroSize reference, LibretroSkinOrientation orient
 /// Writes one `video.*` key, then updates presenter video settings directly.
 - (void)applyVideoValue:(id)value forKey:(NSString *)key state:(LibretroFrontendPageState *)state {
   [self storeValue:value forKey:key state:state];
+  if ([key isEqualToString:LibretroSettingVideoUpscaleMode] && [value isKindOfClass:NSString.class] &&
+      [(NSString *)value isEqualToString:@"metalfx"]) {
+    id<LibretroFrontendMenuHost> host = _host;
+    if (host != nil && [host.console isEqualToString:@"gba"]) {
+      NSString *scale = [self settingForKey:LibretroSettingVideoGbaRenderScale ofClass:NSString.class scope:NULL];
+      if ([scale isEqualToString:@"1"]) {
+        [self storeValue:@"screen" forKey:LibretroSettingVideoGbaRenderScale state:state];
+      }
+    }
+  }
   [self notifyVideoSettingsChanged];
 }
 
@@ -2865,6 +2875,12 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
 
   NSNumber *fiGuard = [self settingForKey:LibretroSettingVideoFrameInterpFlickerGuard ofClass:NSNumber.class scope:&sc];
   if (fiGuard != nil) { s.frameInterpFlickerGuard = fiGuard.boolValue; highest = MaxScope(highest, sc); }
+
+  NSString *gbaScale = [self settingForKey:LibretroSettingVideoGbaRenderScale ofClass:NSString.class scope:&sc];
+  if (gbaScale != nil) {
+    s.gbaRenderScale = LibretroVideoGbaRenderScaleFromIdentifier(gbaScale);
+    highest = MaxScope(highest, sc);
+  }
 
   if (outScope != NULL) *outScope = highest;
   return LibretroVideoSettingsClamp(s);

@@ -33,6 +33,7 @@ typedef NS_ENUM(NSInteger, LibretroSettingScope) {
 ///   video.frameInterp                        NSString ("off", "auto", "metalfx", "videotoolbox")
 ///   video.frameInterpTargetHz                NSNumber 60 or 120 (default 120)
 ///   video.frameInterpFlickerGuard            NSNumber BOOL (2D flicker/cut guard, default YES)
+///   video.gbaRenderScale                     NSString ("screen", "1", "2", "3", "4", "6", "8", default "screen")
 FOUNDATION_EXPORT NSString *const LibretroSettingSkinPortrait;
 FOUNDATION_EXPORT NSString *const LibretroSettingSkinLandscape;
 FOUNDATION_EXPORT NSString *const LibretroSettingScreenFormat;
@@ -56,6 +57,7 @@ FOUNDATION_EXPORT NSString *const LibretroSettingVideoUpscaleMode;
 FOUNDATION_EXPORT NSString *const LibretroSettingVideoFrameInterp;
 FOUNDATION_EXPORT NSString *const LibretroSettingVideoFrameInterpTargetHz;
 FOUNDATION_EXPORT NSString *const LibretroSettingVideoFrameInterpFlickerGuard;
+FOUNDATION_EXPORT NSString *const LibretroSettingVideoGbaRenderScale;
 FOUNDATION_EXPORT NSString *LibretroSettingTouchRemapKey(NSString *skinId);
 FOUNDATION_EXPORT NSString *LibretroSettingLayoutKey(NSString *skinId, NSString *orientation);
 

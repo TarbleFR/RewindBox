@@ -23,6 +23,7 @@ NSString *const LibretroSettingVideoUpscaleMode = @"video.upscaleMode";
 NSString *const LibretroSettingVideoFrameInterp = @"video.frameInterp";
 NSString *const LibretroSettingVideoFrameInterpTargetHz = @"video.frameInterpTargetHz";
 NSString *const LibretroSettingVideoFrameInterpFlickerGuard = @"video.frameInterpFlickerGuard";
+NSString *const LibretroSettingVideoGbaRenderScale = @"video.gbaRenderScale";
 
 static NSString *const kTouchRemapPrefix = @"controls.touch.";
 static NSString *const kLayoutPrefix = @"controls.layout.";

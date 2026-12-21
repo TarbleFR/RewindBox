@@ -8,6 +8,7 @@ import '../../services/libretro_core_catalog.dart';
 import '../../services/libretro_core_option_store.dart';
 import '../../services/libretro_resolution.dart';
 import '../../services/libretro_resolution_service.dart';
+import '../../services/libretro_video_settings_service.dart';
 import '../../services/logger_service.dart';
 import 'libretro_ds_metal_settings_screen.dart';
 import 'libretro_skin_manager_screen.dart';
@@ -20,13 +21,21 @@ import 'libretro_video_metal_settings_screen.dart';
 /// enlargement and filtering stay in the in-game menu, which also sets a
 /// resolution for one game only.
 class LibretroResolutionScreen extends StatefulWidget {
-  const LibretroResolutionScreen({super.key, required this.console, this.service});
+  const LibretroResolutionScreen({
+    super.key,
+    required this.console,
+    this.service,
+    this.videoService,
+  });
 
   /// Key of [LibretroCoreCatalog.consoles].
   final String console;
 
   /// Service to use (tests); the app's own by default.
   final LibretroResolutionService? service;
+
+  /// Video presentation service used for GBA (mGBA) Metal 4 / MetalFX target scale.
+  final LibretroVideoSettingsService? videoService;
 
   @override
   State<LibretroResolutionScreen> createState() => _LibretroResolutionScreenState();
@@ -37,7 +46,9 @@ class _LibretroResolutionScreenState extends State<LibretroResolutionScreen>
   static final _log = LoggerService.instance;
 
   late final LibretroResolutionService _service = widget.service ?? LibretroResolutionService();
+  late final LibretroVideoSettingsService _videoService = widget.videoService ?? LibretroVideoSettingsService();
   List<LibretroCoreResolution>? _cores;
+  LibretroVideoSettingsSnapshot? _gbaVideo;
   Object? _error;
   String? _saving;
 
@@ -55,9 +66,18 @@ class _LibretroResolutionScreenState extends State<LibretroResolutionScreen>
   Future<void> _load() async {
     try {
       final cores = await _service.forConsole(widget.console);
+      LibretroVideoSettingsSnapshot? gbaVideo;
+      if (widget.console == 'gba') {
+        try {
+          gbaVideo = await _videoService.loadForConsole('gba');
+        } catch (error, stackTrace) {
+          _log.w('Libretro GBA video resolution load failed: $error', error: error, stackTrace: stackTrace);
+        }
+      }
       if (!mounted) return;
       setState(() {
         _cores = cores;
+        _gbaVideo = gbaVideo;
         _error = null;
       });
     } catch (error, stackTrace) {
@@ -92,6 +112,72 @@ class _LibretroResolutionScreenState extends State<LibretroResolutionScreen>
     if (choice.isNative) return _t('resolutionNative');
     final locale = Localizations.maybeLocaleOf(context) ?? const Locale('en');
     return '×${LibretroResolution.factorText(choice.factor, LibretroLocale.localeKey(locale))}';
+  }
+
+  String _selectedGbaScale() {
+    final settings = _gbaVideo?.settings ?? LibretroVideoSettings.defaults;
+    if (settings.upscaleMode != 'metalfx' || settings.gbaRenderScale == '1') {
+      return '1';
+    }
+    return settings.gbaRenderScale;
+  }
+
+  String _gbaScaleLabel(String scale) {
+    if (scale == '1') {
+      return '${_t('resolutionNative')} · 240 × 160';
+    }
+    if (scale == 'screen') {
+      return _t('resolutionScreenNative');
+    }
+    final factor = int.tryParse(scale);
+    if (factor != null && factor >= 2) {
+      return '×$factor · ${240 * factor} × ${160 * factor}';
+    }
+    return scale;
+  }
+
+  String _gbaOutputSummary(String scale) {
+    if (scale == '1') {
+      return '240 × 160';
+    }
+    if (scale == 'screen') {
+      return '240 × 160 → ${_t('resolutionScreenNative')}';
+    }
+    final factor = int.tryParse(scale);
+    if (factor != null && factor >= 2) {
+      return '240 × 160 → ${240 * factor} × ${160 * factor}';
+    }
+    return '240 × 160';
+  }
+
+  Future<void> _selectGbaScale(String scale) async {
+    if (_saving != null || scale == _selectedGbaScale()) {
+      return;
+    }
+    setState(() => _saving = 'mgba');
+    try {
+      final isNative = scale == '1';
+      await _videoService.setValue(
+        console: 'gba',
+        key: LibretroVideoSettings.keyGbaRenderScale,
+        value: scale,
+      );
+      await _videoService.setValue(
+        console: 'gba',
+        key: LibretroVideoSettings.keyUpscaleMode,
+        value: isNative ? 'standard' : 'metalfx',
+      );
+      await _load();
+    } on LibretroVideoSessionActiveException {
+      _notice(_t('resolutionSessionActive'));
+    } catch (error) {
+      _log.w('Libretro GBA render scale not saved: $error');
+      _notice(_f('resolutionSaveFailed', {'error': error}));
+    } finally {
+      if (mounted) {
+        setState(() => _saving = null);
+      }
+    }
   }
 
   Widget _buildCore(BuildContext context, LibretroCoreResolution resolution) {
@@ -155,6 +241,45 @@ class _LibretroResolutionScreenState extends State<LibretroResolutionScreen>
           _f(resolution.detected ? 'resolutionValuesDetected' : 'resolutionValuesCatalog', {'core': name}),
           style: muted,
         ),
+      ]);
+    } else if (widget.console == 'gba' && resolution.core.id == 'mgba') {
+      final selectedScale = _selectedGbaScale();
+      final gameOverrides = _gbaVideo?.gamesWithOverrides ?? 0;
+      children.addAll(<Widget>[
+        Text(_t('settingResolution'), style: theme.textTheme.labelLarge),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (final scale in LibretroVideoSettings.gbaRenderScaleOrder)
+              LibretroFocusRing(
+                radius: 12,
+                child: ChoiceChip(
+                  key: ValueKey('libretro-resolution-mgba-$scale'),
+                  selected: scale == selectedScale,
+                  onSelected: _saving != null ? null : (_) => unawaited(_selectGbaScale(scale)),
+                  label: Text(_gbaScaleLabel(scale)),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Text(
+          '${_t('resolutionCurrentImage')} : ${_gbaOutputSummary(selectedScale)}',
+          key: const ValueKey('libretro-resolution-mgba-output'),
+          style: theme.textTheme.bodySmall?.copyWith(fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 4),
+        Text(_t('resolutionGbaRenderFooter'), style: theme.textTheme.bodySmall),
+        if (gameOverrides > 0) ...[
+          const SizedBox(height: 4),
+          Text(
+            _f('resolutionGamesOwn', {'count': gameOverrides}),
+            key: const ValueKey('libretro-resolution-games-mgba'),
+            style: muted,
+          ),
+        ],
       ]);
     } else {
       children.addAll(<Widget>[

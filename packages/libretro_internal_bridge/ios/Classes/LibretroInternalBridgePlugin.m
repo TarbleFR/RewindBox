@@ -121,6 +121,7 @@ static NSArray<NSString *> *LibretroRequiredUIText(void) {
     @"videoUpscaleFooter", @"videoFrameInterpSection", @"videoFrameInterpOff", @"videoFrameInterpAuto",
     @"videoFrameInterpMetalFx", @"videoFrameInterpVideoToolbox", @"videoFrameInterpTargetHz", @"videoFrameInterp120Hz",
     @"videoFrameInterp60Hz", @"videoFrameInterpFlickerGuard", @"videoFrameInterpFooter", @"videoFrameInterpUnavailable",
+    @"resolutionScreenNative", @"resolutionGbaRenderFooter",
   ];
 }
 

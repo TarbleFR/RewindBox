@@ -103,6 +103,52 @@ class _LibretroVideoMetalSettingsScreenState
     }
   }
 
+  Future<void> _selectUpscaleMode(String mode) async {
+    if (_saving) {
+      return;
+    }
+    final promoteGbaScale =
+        widget.console == 'gba' && mode == 'metalfx' && _settings.gbaRenderScale == '1';
+    final previous = _settings;
+    final next = _settings.copyWith(
+      upscaleMode: mode,
+      gbaRenderScale: promoteGbaScale ? 'screen' : _settings.gbaRenderScale,
+    );
+    setState(() {
+      _settings = next;
+      _saving = true;
+    });
+    try {
+      await _service.setValue(
+        console: widget.console,
+        key: LibretroVideoSettings.keyUpscaleMode,
+        value: mode,
+      );
+      if (promoteGbaScale) {
+        await _service.setValue(
+          console: widget.console,
+          key: LibretroVideoSettings.keyGbaRenderScale,
+          value: 'screen',
+        );
+      }
+    } on LibretroVideoSessionActiveException {
+      if (mounted) {
+        setState(() => _settings = previous);
+      }
+      _notice(_t('videoMetalActiveSessionNotice'));
+    } catch (error) {
+      _log.w('Libretro video setting not saved: $error');
+      if (mounted) {
+        setState(() => _settings = previous);
+      }
+      _notice(_f('resolutionSaveFailed', {'error': error}));
+    } finally {
+      if (mounted) {
+        setState(() => _saving = false);
+      }
+    }
+  }
+
   Future<void> _resetDefaults() async {
     if (_saving) return;
     setState(() => _saving = true);
@@ -480,12 +526,7 @@ class _LibretroVideoMetalSettingsScreenState
                                       ? null
                                       : (v) {
                                           if (v == null) return;
-                                          unawaited(_save(
-                                            LibretroVideoSettings
-                                                .keyUpscaleMode,
-                                            v,
-                                            _settings.copyWith(upscaleMode: v),
-                                          ));
+                                          unawaited(_selectUpscaleMode(v));
                                         },
                                 ),
                                 if (!_caps.metalFXSupported)

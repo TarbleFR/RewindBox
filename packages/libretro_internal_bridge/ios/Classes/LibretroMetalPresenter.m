@@ -875,6 +875,8 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   _Atomic double _emaGpuMs;
   _Atomic uint64_t _presentedDrawableCount;
   _Atomic uint64_t _fiEmittedFrameCount;
+  _Atomic uint32_t _metalFXOutputWidth;
+  _Atomic uint32_t _metalFXOutputHeight;
 
   // Immutable after init.
   NSArray<LibretroPresenterScreen *> *_defaultScreens;
@@ -1026,6 +1028,8 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   atomic_init(&_emaGpuMs, 0.0);
   atomic_init(&_presentedDrawableCount, 0u);
   atomic_init(&_fiEmittedFrameCount, 0u);
+  atomic_init(&_metalFXOutputWidth, 0u);
+  atomic_init(&_metalFXOutputHeight, 0u);
   _metalFXSupported = [LibretroMetal4Runtime supportsMetalFXSpatialOnDevice:_device];
   if (_metalFXSupported) _metalFX = [[LibretroMetalFXUpscaler alloc] initWithRuntime:_runtime];
   _metalFXFrameInterpSupported = [LibretroMetal4Runtime supportsMetalFXFrameInterpolationOnDevice:_device];
@@ -1045,6 +1049,14 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
 
 - (uint64_t)fiEmittedFrameCount {
   return atomic_load(&_fiEmittedFrameCount);
+}
+
+- (uint32_t)metalFXOutputWidth {
+  return atomic_load(&_metalFXOutputWidth);
+}
+
+- (uint32_t)metalFXOutputHeight {
+  return atomic_load(&_metalFXOutputHeight);
 }
 
 - (void)shutdown {
@@ -2997,7 +3009,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
     if (mfxBudgetBypass) {
       mfxFailure = @"METALFX_BUDGET";
     } else {
-      const double mfxMaxFactor = self.metalFXFullScreenResolution ? 0.0 : LIBRETRO_METALFX_MAX_FACTOR;
+      const double mfxMaxFactor = [self metalFXMaxScaleFactorForSettings:settings];
       const LibretroMetalFXSize natScaled =
           LibretroMetalFXOutputSizeWithMaxFactor(natContent, estAlongX, estAlongY, mfxMaxFactor);
       if (LibretroMetalFXSizeIsEmpty(natScaled)) {
@@ -3490,6 +3502,10 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   self.frameInterpActive = YES;
   self.frameInterpStatus = activeTag;
   const BOOL mfxCombinedActive = mfxNatDrawn && (mfxMidDrawn || !sameContentSize);
+  if (mfxCombinedActive && mfxScreen != nil) {
+    atomic_store(&_metalFXOutputWidth, (uint32_t)mfxScreen.outputSize.width);
+    atomic_store(&_metalFXOutputHeight, (uint32_t)mfxScreen.outputSize.height);
+  }
   [self noteMetalFXDrawn:mfxCombinedActive
                  failure:(mfxCombinedActive ? nil : (wantMfxWithFi ? (mfxFailure ?: @"METALFX_UNSUPPORTED") : nil))];
   return @[ MappingValue(mapping) ];
@@ -3776,14 +3792,27 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   return _metalFX.textureBytes;
 }
 
+- (double)metalFXMaxScaleFactorForSettings:(LibretroVideoSettings)settings {
+  if (!self.metalFXFullScreenResolution) return LIBRETRO_METALFX_MAX_FACTOR;
+  const NSInteger scale = LibretroVideoGbaRenderScaleClamp(settings.gbaRenderScale);
+  if (scale == 1) return 1.0;
+  if (scale >= 2) return (double)scale;
+  return 0.0;
+}
+
 - (BOOL)wantsMetalFX {
   if (_metalFX == nil || _activePreset != nil || _metalFXOverride < 0) return NO;
   if (_metalFXOverride > 0) return YES;
+  if (self.metalFXFullScreenResolution && self.videoSettings.gbaRenderScale == 1) return NO;
   return self.metalFXEnabled && !self.metalFXSuspended;
 }
 
 - (void)noteMetalFXDrawn:(BOOL)drawn failure:(nullable NSString *)failure {
   if (_metalFX == nil) return;
+  if (!drawn) {
+    atomic_store(&_metalFXOutputWidth, 0u);
+    atomic_store(&_metalFXOutputHeight, 0u);
+  }
   if (drawn != _metalFXDrewLastFrame) {
     _metalFXDrewLastFrame = drawn;
     self.metalFXActive = drawn;
@@ -3846,6 +3875,8 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   NSMutableArray<NSNumber *> *nearestFlags = [NSMutableArray arrayWithCapacity:count];
   NSString *failure = nil;
   BOOL upscaledScreen = NO;
+  uint32_t primaryUpscaledW = 0u;
+  uint32_t primaryUpscaledH = 0u;
 
   for (NSUInteger index = 0; index < count; index++) {
     LibretroPresenterScreen *screen = screens[index];
@@ -3873,7 +3904,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
                                                                   (NSUInteger)MAX(1L, lround(source.h * frameHeight)));
       const double alongWidth = quarterTurn ? output.h : output.w;
       const double alongHeight = quarterTurn ? output.w : output.h;
-      const double mfxMaxFactor = self.metalFXFullScreenResolution ? 0.0 : LIBRETRO_METALFX_MAX_FACTOR;
+      const double mfxMaxFactor = [self metalFXMaxScaleFactorForSettings:settings];
       const LibretroMetalFXSize scaled =
           LibretroMetalFXOutputSizeWithMaxFactor(content, alongWidth, alongHeight, mfxMaxFactor);
       NSString *screenFailure = nil;
@@ -3939,6 +3970,10 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
           result = upscaled;
           oneToOne = (double)upscaled.width == alongWidth && (double)upscaled.height == alongHeight;
           upscaledScreen = YES;
+          if (index == 0) {
+            primaryUpscaledW = (uint32_t)upscaled.width;
+            primaryUpscaledH = (uint32_t)upscaled.height;
+          }
         } else {
           screenFailure = @"METALFX_UNSUPPORTED";
         }
@@ -3952,6 +3987,8 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   }
   *failureOut = failure;
   if (!upscaledScreen) return nil;
+  atomic_store(&_metalFXOutputWidth, primaryUpscaledW);
+  atomic_store(&_metalFXOutputHeight, primaryUpscaledH);
 
   id<MTLRenderPipelineState> passPso = [self pipelineForPreset:nil pixelFormat:dstFmt error:nil];
   id<MTLRenderPipelineState> postPso = [self postPipelineNamed:@"libretro_post_present_frag" pixelFormat:dstFmt];

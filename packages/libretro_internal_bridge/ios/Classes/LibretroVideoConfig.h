@@ -57,7 +57,25 @@ typedef struct {
   LibretroVideoFrameInterpMode frameInterpMode;
   NSInteger frameInterpTargetHz;
   BOOL frameInterpFlickerGuard;
+  /// GBA (mGBA) target MetalFX Spatial scale factor: 0 = full screen resolution,
+  /// 1 = native 1x (no MetalFX scaling), or integer factor {2, 3, 4, 6, 8}.
+  NSInteger gbaRenderScale;
 } LibretroVideoSettings;
+
+static inline NSInteger LibretroVideoGbaRenderScaleClamp(NSInteger value) {
+  switch (value) {
+    case 0:
+    case 1:
+    case 2:
+    case 3:
+    case 4:
+    case 6:
+    case 8:
+      return value;
+    default:
+      return 0;
+  }
+}
 
 static inline float LibretroVideoClampFloat(float value, float minimum, float maximum, float fallback) {
   if (!isfinite(value)) return fallback;
@@ -79,6 +97,7 @@ static inline LibretroVideoSettings LibretroVideoSettingsDefault(void) {
   settings.frameInterpMode = LibretroVideoFrameInterpModeOff;
   settings.frameInterpTargetHz = 120;
   settings.frameInterpFlickerGuard = YES;
+  settings.gbaRenderScale = 0;
   return settings;
 }
 
@@ -100,6 +119,7 @@ static inline LibretroVideoSettings LibretroVideoSettingsClamp(LibretroVideoSett
     s.frameInterpMode = LibretroVideoFrameInterpModeOff;
   }
   s.frameInterpTargetHz = (s.frameInterpTargetHz < 100) ? 60 : 120;
+  s.gbaRenderScale = LibretroVideoGbaRenderScaleClamp(s.gbaRenderScale);
   return s;
 }
 
@@ -114,7 +134,8 @@ static inline BOOL LibretroVideoSettingsEqual(LibretroVideoSettings a, LibretroV
          a.upscaleMode == b.upscaleMode &&
          a.frameInterpMode == b.frameInterpMode &&
          a.frameInterpTargetHz == b.frameInterpTargetHz &&
-         a.frameInterpFlickerGuard == b.frameInterpFlickerGuard;
+         a.frameInterpFlickerGuard == b.frameInterpFlickerGuard &&
+         a.gbaRenderScale == b.gbaRenderScale;
 }
 
 /// YES when color correction, user grading, or HDR/EDR output transfer is active
@@ -195,6 +216,37 @@ static inline LibretroVideoFrameInterpMode LibretroVideoFrameInterpModeFromIdent
   if ([identifier isEqualToString:@"metalfx"]) return LibretroVideoFrameInterpModeMetalFX;
   if ([identifier isEqualToString:@"videotoolbox"]) return LibretroVideoFrameInterpModeVideoToolbox;
   return LibretroVideoFrameInterpModeOff;
+}
+
+static inline NSString *LibretroVideoGbaRenderScaleIdentifier(NSInteger scale) {
+  switch (LibretroVideoGbaRenderScaleClamp(scale)) {
+    case 1:
+      return @"1";
+    case 2:
+      return @"2";
+    case 3:
+      return @"3";
+    case 4:
+      return @"4";
+    case 6:
+      return @"6";
+    case 8:
+      return @"8";
+    case 0:
+    default:
+      return @"screen";
+  }
+}
+
+static inline NSInteger LibretroVideoGbaRenderScaleFromIdentifier(NSString *_Nullable identifier) {
+  if (![identifier isKindOfClass:[NSString class]]) return 0;
+  if ([identifier isEqualToString:@"1"]) return 1;
+  if ([identifier isEqualToString:@"2"]) return 2;
+  if ([identifier isEqualToString:@"3"]) return 3;
+  if ([identifier isEqualToString:@"4"]) return 4;
+  if ([identifier isEqualToString:@"6"]) return 6;
+  if ([identifier isEqualToString:@"8"]) return 8;
+  return 0;
 }
 
 NS_ASSUME_NONNULL_END
