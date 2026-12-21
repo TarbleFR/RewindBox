@@ -8,7 +8,12 @@ ROOT = Path(__file__).resolve().parents[2]
 PIN = '3bd75a37a4056eb9324987c76f32b002a89d58cb'
 GUARD = 'TarbleFR/RewindBox/.github/actions/upload-protected-artifact@' + PIN
 LOCAL_GUARD = './.github/actions/upload-protected-artifact'
-LOCAL_GUARD_WORKFLOWS = {'private-ipa-policy.yml', 'standard-delivery.yml'}
+LOCAL_GUARD_WORKFLOWS = {
+    'private-ipa-policy.yml',
+    'rpcs3-core610.yml',
+    'rpcs3-static-deps.yml',
+    'standard-delivery.yml',
+}
 LOCAL_GUARD_SHA256 = {
     '.github/actions/upload-protected-artifact/action.yml':
         'd8a053ac367523e362a01dfc01372ddad1693a1d9d74e5f2694d6eb239c125c5',
