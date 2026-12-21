@@ -145,7 +145,7 @@ bool ReadMetric(NSDictionary* snapshot, NSString* key, double* value) {
   if ([snapshot[@"jitActive"] boolValue]) {
     hud.cpuModeText = @"JIT";
   } else if ([snapshot[@"cirActive"] boolValue]) {
-    hud.cpuModeText = @"CIR";
+    hud.cpuModeText = @"CIR+";
   } else if ([snapshot[@"cpuCore"] isKindOfClass:NSString.class]) {
     hud.cpuModeText = @"INT";
   }

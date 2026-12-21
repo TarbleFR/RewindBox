@@ -20,8 +20,644 @@
 
 typedef NS_ENUM(NSInteger, DOLMenuPage) {
   DOLMenuRoot, DOLMenuGraphics, DOLMenuHacks, DOLMenuCheats, DOLMenuControls = 5, DOLMenuChoices, DOLMenuDevices, DOLMenuInputs, DOLMenuConsole, DOLMenuSaveStates, DOLMenuLoadStates, DOLMenuRecording,
-  DOLMenuTouchControls, DOLMenuNetPlay
+  DOLMenuTouchControls, DOLMenuNetPlay, DOLMenuInternalSettings
 };
+
+static NSString* DOLInternalSettingsText(NSString* key, NSString* _Nullable locale) {
+  static NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* table;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    table = @{
+      @"en": @{
+        @"menuTitle": @"Dolphin internal settings",
+        @"menuSubtitle": @"CPU · Dual Core · Shaders · Audio",
+        @"secStatus": @"Active engine status",
+        @"secCore": @"Core & CPU",
+        @"secGraphics": @"Internal graphics & shaders",
+        @"secAudio": @"Internal audio",
+        @"secRestart": @"Apply changes",
+        @"statusCpu": @"CPU core",
+        @"statusGfx": @"Graphics backend",
+        @"statusVersion": @"Dolphin version & game",
+        @"dualCoreActive": @"Dual Core",
+        @"singleCoreActive": @"Single Core",
+        @"dualCore": @"Dual Core (parallel CPU/GPU)",
+        @"syncGpu": @"Synchronize GPU thread",
+        @"syncOnSkipIdle": @"Sync on Skip Idle",
+        @"cpuClock": @"CPU clock override",
+        @"emulationSpeed": @"Speed limit",
+        @"fastDiscSpeed": @"Fast disc speed",
+        @"mmu": @"MMU (Full memory emulation)",
+        @"shaderMode": @"Shader compilation",
+        @"shaderSync": @"Synchronous",
+        @"shaderUberExcl": @"Exclusive Ubershaders",
+        @"shaderUberHybrid": @"Hybrid Ubershaders",
+        @"shaderSkip": @"Async (Skip drawing)",
+        @"msaa": @"Anti-aliasing (MSAA)",
+        @"ssaa": @"SSAA (Supersampling)",
+        @"gpuTexDecode": @"GPU texture decoding",
+        @"backendMT": @"Backend multithreading",
+        @"forceTrueColor": @"Force 24-bit color",
+        @"pixelLighting": @"Per-pixel lighting",
+        @"copyEfbScaled": @"Scaled EFB copy",
+        @"immediateXfb": @"Immediate XFB",
+        @"skipDupXfbs": @"Skip duplicate XFBs",
+        @"fastTexSampling": @"Fast texture sampling",
+        @"disableCopyFilter": @"Disable copy filter",
+        @"disableFog": @"Disable fog",
+        @"widescreenHack": @"Widescreen hack (16:9)",
+        @"dspHle": @"DSP audio engine",
+        @"dspHleVal": @"DSP HLE (Fast)",
+        @"dspLleVal": @"DSP LLE (Accurate)",
+        @"audioFillGaps": @"Audio stretching (Fill Gaps)",
+        @"audioVolume": @"Internal volume",
+        @"audioMuted": @"Mute audio",
+        @"default100": @"100% (Default)",
+        @"unlimited": @"Unlimited",
+        @"hardcoreLocked": @"Locked (RA Hardcore)",
+        @"restartHint": @"Restart required",
+        @"footerCore": @"Dual Core is enabled by default (except in RetroAchievements Hardcore mode). Changes to Dual Core, SyncGPU, MMU, or DSP apply after restarting the game.",
+        @"footerGraphics": @"Internal graphics and shader settings apply immediately and are saved for future sessions.",
+        @"footerAudio": @"Volume and audio stretching apply live; switching between DSP HLE and DSP LLE requires a restart.",
+      },
+      @"fr": @{
+        @"menuTitle": @"Paramètres internes Dolphin",
+        @"menuSubtitle": @"CPU · Dual Core · Shaders · Audio",
+        @"secStatus": @"État actif du moteur",
+        @"secCore": @"Cœur & CPU",
+        @"secGraphics": @"Graphismes & Shaders internes",
+        @"secAudio": @"Audio interne",
+        @"secRestart": @"Appliquer les changements",
+        @"statusCpu": @"Processeur (CPU)",
+        @"statusGfx": @"Backend graphique",
+        @"statusVersion": @"Version Dolphin & Jeu",
+        @"dualCoreActive": @"Dual Core",
+        @"singleCoreActive": @"Mono-cœur",
+        @"dualCore": @"Dual Core (CPU/GPU parallèles)",
+        @"syncGpu": @"Synchroniser le thread GPU",
+        @"syncOnSkipIdle": @"Sync sur Skip Idle",
+        @"cpuClock": @"Horloge CPU (Overclock)",
+        @"emulationSpeed": @"Limite de vitesse",
+        @"fastDiscSpeed": @"Lecture disque rapide",
+        @"mmu": @"MMU (Émulation mémoire complète)",
+        @"shaderMode": @"Compilation des shaders",
+        @"shaderSync": @"Synchrone",
+        @"shaderUberExcl": @"Ubershaders exclusifs",
+        @"shaderUberHybrid": @"Ubershaders hybrides",
+        @"shaderSkip": @"Asynchrone (Ignorer le dessin)",
+        @"msaa": @"Anti-crénelage (MSAA)",
+        @"ssaa": @"SSAA (Super-échantillonnage)",
+        @"gpuTexDecode": @"Décodage GPU des textures",
+        @"backendMT": @"Multithreading backend",
+        @"forceTrueColor": @"Forcer les vraies couleurs (24 bits)",
+        @"pixelLighting": @"Éclairage par pixel",
+        @"copyEfbScaled": @"Copie EFB mise à l’échelle",
+        @"immediateXfb": @"Affichage XFB immédiat",
+        @"skipDupXfbs": @"Ignorer les XFB dupliqués",
+        @"fastTexSampling": @"Échantillonnage textures rapide",
+        @"disableCopyFilter": @"Désactiver le filtre de copie",
+        @"disableFog": @"Désactiver le brouillard",
+        @"widescreenHack": @"Hack grand écran (16:9)",
+        @"dspHle": @"Moteur audio DSP",
+        @"dspHleVal": @"DSP HLE (Rapide)",
+        @"dspLleVal": @"DSP LLE (Précis)",
+        @"audioFillGaps": @"Étirement audio (Fill Gaps)",
+        @"audioVolume": @"Volume interne",
+        @"audioMuted": @"Couper le son (Muet)",
+        @"default100": @"100 % (Défaut)",
+        @"unlimited": @"Illimitée",
+        @"hardcoreLocked": @"Verrouillé (Hardcore RA)",
+        @"restartHint": @"Redémarrage requis",
+        @"footerCore": @"Dual Core est activé par défaut (hors mode Hardcore RetroAchievements). Les changements de Dual Core, SyncGPU, MMU ou DSP prennent effet après redémarrage du jeu.",
+        @"footerGraphics": @"Les réglages graphiques et shaders internes s’appliquent immédiatement et sont conservés pour les sessions suivantes.",
+        @"footerAudio": @"Le volume et l’étirement audio s’appliquent en direct ; le passage entre DSP HLE et DSP LLE nécessite un redémarrage.",
+      },
+      @"de": @{
+        @"menuTitle": @"Interne Dolphin-Einstellungen",
+        @"menuSubtitle": @"CPU · Dual Core · Shader · Audio",
+        @"secStatus": @"Aktiver Engine-Status",
+        @"secCore": @"Kern & CPU",
+        @"secGraphics": @"Interne Grafik & Shader",
+        @"secAudio": @"Internes Audio",
+        @"secRestart": @"Änderungen anwenden",
+        @"statusCpu": @"CPU-Kern",
+        @"statusGfx": @"Grafik-Backend",
+        @"statusVersion": @"Dolphin-Version & Spiel",
+        @"dualCoreActive": @"Dual Core",
+        @"singleCoreActive": @"Single Core",
+        @"dualCore": @"Dual Core (CPU/GPU parallel)",
+        @"syncGpu": @"GPU-Thread synchronisieren",
+        @"syncOnSkipIdle": @"Sync bei Skip Idle",
+        @"cpuClock": @"CPU-Takt (Übertaktung)",
+        @"emulationSpeed": @"Geschwindigkeitslimit",
+        @"fastDiscSpeed": @"Schnelle Disc-Geschwindigkeit",
+        @"mmu": @"MMU (Vollständige Speicheremulation)",
+        @"shaderMode": @"Shader-Kompilierung",
+        @"shaderSync": @"Synchron",
+        @"shaderUberExcl": @"Exklusive Ubershader",
+        @"shaderUberHybrid": @"Hybride Ubershader",
+        @"shaderSkip": @"Asynchron (Zeichnen überspringen)",
+        @"msaa": @"Kantenglättung (MSAA)",
+        @"ssaa": @"SSAA (Supersampling)",
+        @"gpuTexDecode": @"GPU-Texturdekodierung",
+        @"backendMT": @"Backend-Multithreading",
+        @"forceTrueColor": @"24-Bit-Farben erzwingen",
+        @"pixelLighting": @"Per-Pixel-Beleuchtung",
+        @"copyEfbScaled": @"Skalierte EFB-Kopie",
+        @"immediateXfb": @"Sofortiges XFB",
+        @"skipDupXfbs": @"Doppelte XFBs überspringen",
+        @"fastTexSampling": @"Schnelles Textur-Sampling",
+        @"disableCopyFilter": @"Kopierfilter deaktivieren",
+        @"disableFog": @"Nebel deaktivieren",
+        @"widescreenHack": @"Breitbild-Hack (16:9)",
+        @"dspHle": @"DSP-Audio-Engine",
+        @"dspHleVal": @"DSP HLE (Schnell)",
+        @"dspLleVal": @"DSP LLE (Genau)",
+        @"audioFillGaps": @"Audio-Dehnung (Fill Gaps)",
+        @"audioVolume": @"Interne Lautstärke",
+        @"audioMuted": @"Ton stummschalten",
+        @"default100": @"100 % (Standard)",
+        @"unlimited": @"Unbegrenzt",
+        @"hardcoreLocked": @"Gesperrt (RA Hardcore)",
+        @"restartHint": @"Neustart erforderlich",
+        @"footerCore": @"Dual Core ist standardmäßig aktiv (außer im RetroAchievements-Hardcore-Modus). Änderungen an Dual Core, SyncGPU, MMU oder DSP erfordern einen Neustart.",
+        @"footerGraphics": @"Interne Grafik- und Shader-Einstellungen werden sofort angewendet und gespeichert.",
+        @"footerAudio": @"Lautstärke und Audio-Dehnung wirken sofort; ein Wechsel zwischen DSP HLE und LLE erfordert einen Neustart.",
+      },
+      @"es": @{
+        @"menuTitle": @"Ajustes internos de Dolphin",
+        @"menuSubtitle": @"CPU · Dual Core · Shaders · Audio",
+        @"secStatus": @"Estado activo del motor",
+        @"secCore": @"Núcleo y CPU",
+        @"secGraphics": @"Gráficos y shaders internos",
+        @"secAudio": @"Audio interno",
+        @"secRestart": @"Aplicar cambios",
+        @"statusCpu": @"Núcleo CPU",
+        @"statusGfx": @"Backend gráfico",
+        @"statusVersion": @"Versión de Dolphin y juego",
+        @"dualCoreActive": @"Dual Core",
+        @"singleCoreActive": @"Un núcleo",
+        @"dualCore": @"Dual Core (CPU/GPU paralelos)",
+        @"syncGpu": @"Sincronizar hilo GPU",
+        @"syncOnSkipIdle": @"Sincronizar en Skip Idle",
+        @"cpuClock": @"Reloj CPU (Overclock)",
+        @"emulationSpeed": @"Límite de velocidad",
+        @"fastDiscSpeed": @"Lectura rápida de disco",
+        @"mmu": @"MMU (Emulación completa de memoria)",
+        @"shaderMode": @"Compilación de shaders",
+        @"shaderSync": @"Síncrona",
+        @"shaderUberExcl": @"Ubershaders exclusivos",
+        @"shaderUberHybrid": @"Ubershaders híbridos",
+        @"shaderSkip": @"Asíncrona (Omitir dibujo)",
+        @"msaa": @"Antialiasing (MSAA)",
+        @"ssaa": @"SSAA (Supermuestreo)",
+        @"gpuTexDecode": @"Decodificación GPU de texturas",
+        @"backendMT": @"Multihilo del backend",
+        @"forceTrueColor": @"Forzar color de 24 bits",
+        @"pixelLighting": @"Iluminación por píxel",
+        @"copyEfbScaled": @"Copia EFB escalada",
+        @"immediateXfb": @"XFB inmediato",
+        @"skipDupXfbs": @"Omitir XFB duplicados",
+        @"fastTexSampling": @"Muestreo rápido de texturas",
+        @"disableCopyFilter": @"Desactivar filtro de copia",
+        @"disableFog": @"Desactivar niebla",
+        @"widescreenHack": @"Hack panorámico (16:9)",
+        @"dspHle": @"Motor de audio DSP",
+        @"dspHleVal": @"DSP HLE (Rápido)",
+        @"dspLleVal": @"DSP LLE (Preciso)",
+        @"audioFillGaps": @"Estiramiento de audio (Fill Gaps)",
+        @"audioVolume": @"Volumen interno",
+        @"audioMuted": @"Silenciar audio",
+        @"default100": @"100 % (Predeterminado)",
+        @"unlimited": @"Ilimitada",
+        @"hardcoreLocked": @"Bloqueado (Hardcore RA)",
+        @"restartHint": @"Requiere reinicio",
+        @"footerCore": @"Dual Core está activado por defecto (salvo en modo Hardcore de RetroAchievements). Los cambios en Dual Core, SyncGPU, MMU o DSP requieren reiniciar el juego.",
+        @"footerGraphics": @"Los ajustes internos de gráficos y shaders se aplican al instante y se guardan para próximas sesiones.",
+        @"footerAudio": @"El volumen y el estiramiento de audio se aplican en directo; cambiar entre DSP HLE y LLE requiere reiniciar.",
+      },
+      @"it": @{
+        @"menuTitle": @"Impostazioni interne Dolphin",
+        @"menuSubtitle": @"CPU · Dual Core · Shader · Audio",
+        @"secStatus": @"Stato attivo del motore",
+        @"secCore": @"Core e CPU",
+        @"secGraphics": @"Grafica e shader interni",
+        @"secAudio": @"Audio interno",
+        @"secRestart": @"Applica modifiche",
+        @"statusCpu": @"Core CPU",
+        @"statusGfx": @"Backend grafico",
+        @"statusVersion": @"Versione Dolphin e gioco",
+        @"dualCoreActive": @"Dual Core",
+        @"singleCoreActive": @"Single Core",
+        @"dualCore": @"Dual Core (CPU/GPU paralleli)",
+        @"syncGpu": @"Sincronizza thread GPU",
+        @"syncOnSkipIdle": @"Sync su Skip Idle",
+        @"cpuClock": @"Clock CPU (Overclock)",
+        @"emulationSpeed": @"Limite velocità",
+        @"fastDiscSpeed": @"Lettura disco veloce",
+        @"mmu": @"MMU (Emulazione memoria completa)",
+        @"shaderMode": @"Compilazione shader",
+        @"shaderSync": @"Sincrona",
+        @"shaderUberExcl": @"Ubershader esclusivi",
+        @"shaderUberHybrid": @"Ubershader ibridi",
+        @"shaderSkip": @"Asincrona (Salta disegno)",
+        @"msaa": @"Anti-aliasing (MSAA)",
+        @"ssaa": @"SSAA (Supersampling)",
+        @"gpuTexDecode": @"Decodifica GPU texture",
+        @"backendMT": @"Multithreading backend",
+        @"forceTrueColor": @"Forza colori a 24 bit",
+        @"pixelLighting": @"Illuminazione per pixel",
+        @"copyEfbScaled": @"Copia EFB scalata",
+        @"immediateXfb": @"XFB immediato",
+        @"skipDupXfbs": @"Salta XFB duplicati",
+        @"fastTexSampling": @"Campionamento texture veloce",
+        @"disableCopyFilter": @"Disattiva filtro copia",
+        @"disableFog": @"Disattiva nebbia",
+        @"widescreenHack": @"Hack widescreen (16:9)",
+        @"dspHle": @"Motore audio DSP",
+        @"dspHleVal": @"DSP HLE (Veloce)",
+        @"dspLleVal": @"DSP LLE (Accurato)",
+        @"audioFillGaps": @"Estensione audio (Fill Gaps)",
+        @"audioVolume": @"Volume interno",
+        @"audioMuted": @"Disattiva audio",
+        @"default100": @"100% (Predefinito)",
+        @"unlimited": @"Illimitata",
+        @"hardcoreLocked": @"Bloccato (RA Hardcore)",
+        @"restartHint": @"Riavvio richiesto",
+        @"footerCore": @"Dual Core è attivo per impostazione predefinita (tranne in modalità Hardcore RetroAchievements). Le modifiche a Dual Core, SyncGPU, MMU o DSP richiedono il riavvio.",
+        @"footerGraphics": @"Le impostazioni interne di grafica e shader si applicano subito e vengono salvate.",
+        @"footerAudio": @"Volume ed estensione audio si applicano subito; il cambio tra DSP HLE e LLE richiede il riavvio.",
+      },
+      @"pt": @{
+        @"menuTitle": @"Definições internas do Dolphin",
+        @"menuSubtitle": @"CPU · Dual Core · Shaders · Áudio",
+        @"secStatus": @"Estado ativo do motor",
+        @"secCore": @"Núcleo e CPU",
+        @"secGraphics": @"Gráficos e shaders internos",
+        @"secAudio": @"Áudio interno",
+        @"secRestart": @"Aplicar alterações",
+        @"statusCpu": @"Núcleo CPU",
+        @"statusGfx": @"Backend gráfico",
+        @"statusVersion": @"Versão do Dolphin e jogo",
+        @"dualCoreActive": @"Dual Core",
+        @"singleCoreActive": @"Núcleo único",
+        @"dualCore": @"Dual Core (CPU/GPU paralelos)",
+        @"syncGpu": @"Sincronizar thread GPU",
+        @"syncOnSkipIdle": @"Sincronizar em Skip Idle",
+        @"cpuClock": @"Clock da CPU (Overclock)",
+        @"emulationSpeed": @"Limite de velocidade",
+        @"fastDiscSpeed": @"Leitura rápida do disco",
+        @"mmu": @"MMU (Emulação completa de memória)",
+        @"shaderMode": @"Compilação de shaders",
+        @"shaderSync": @"Síncrona",
+        @"shaderUberExcl": @"Ubershaders exclusivos",
+        @"shaderUberHybrid": @"Ubershaders híbridos",
+        @"shaderSkip": @"Assíncrona (Ignorar desenho)",
+        @"msaa": @"Antisserrilhamento (MSAA)",
+        @"ssaa": @"SSAA (Superamostragem)",
+        @"gpuTexDecode": @"Decodificação GPU de texturas",
+        @"backendMT": @"Multithreading do backend",
+        @"forceTrueColor": @"Forçar cor de 24 bits",
+        @"pixelLighting": @"Iluminação por pixel",
+        @"copyEfbScaled": @"Cópia EFB escalada",
+        @"immediateXfb": @"XFB imediato",
+        @"skipDupXfbs": @"Ignorar XFBs duplicados",
+        @"fastTexSampling": @"Amostragem rápida de texturas",
+        @"disableCopyFilter": @"Desativar filtro de cópia",
+        @"disableFog": @"Desativar neblina",
+        @"widescreenHack": @"Hack widescreen (16:9)",
+        @"dspHle": @"Motor de áudio DSP",
+        @"dspHleVal": @"DSP HLE (Rápido)",
+        @"dspLleVal": @"DSP LLE (Preciso)",
+        @"audioFillGaps": @"Alongamento de áudio (Fill Gaps)",
+        @"audioVolume": @"Volume interno",
+        @"audioMuted": @"Silenciar áudio",
+        @"default100": @"100% (Padrão)",
+        @"unlimited": @"Ilimitada",
+        @"hardcoreLocked": @"Bloqueado (RA Hardcore)",
+        @"restartHint": @"Reinício necessário",
+        @"footerCore": @"Dual Core fica ativado por padrão (exceto no modo Hardcore RetroAchievements). Alterações em Dual Core, SyncGPU, MMU ou DSP exigem reiniciar o jogo.",
+        @"footerGraphics": @"Os ajustes internos de gráficos e shaders são aplicados imediatamente e salvos.",
+        @"footerAudio": @"Volume e alongamento de áudio são aplicados ao vivo; alternar entre DSP HLE e LLE exige reinício.",
+      },
+      @"ru": @{
+        @"menuTitle": @"Внутренние настройки Dolphin",
+        @"menuSubtitle": @"CPU · Dual Core · Шейдеры · Звук",
+        @"secStatus": @"Текущее состояние движка",
+        @"secCore": @"Ядро и CPU",
+        @"secGraphics": @"Внутренняя графика и шейдеры",
+        @"secAudio": @"Внутренний звук",
+        @"secRestart": @"Применить изменения",
+        @"statusCpu": @"Ядро CPU",
+        @"statusGfx": @"Графический бэкенд",
+        @"statusVersion": @"Версия Dolphin и игра",
+        @"dualCoreActive": @"Dual Core",
+        @"singleCoreActive": @"Одно ядро",
+        @"dualCore": @"Dual Core (параллельно CPU/GPU)",
+        @"syncGpu": @"Синхронизация потока GPU",
+        @"syncOnSkipIdle": @"Синхронизация Skip Idle",
+        @"cpuClock": @"Частота CPU (Разгон)",
+        @"emulationSpeed": @"Лимит скорости",
+        @"fastDiscSpeed": @"Быстрое чтение диска",
+        @"mmu": @"MMU (Полная эмуляция памяти)",
+        @"shaderMode": @"Компиляция шейдеров",
+        @"shaderSync": @"Синхронная",
+        @"shaderUberExcl": @"Только убершейдеры",
+        @"shaderUberHybrid": @"Гибридные убершейдеры",
+        @"shaderSkip": @"Асинхронная (Пропуск отрисовки)",
+        @"msaa": @"Сглаживание (MSAA)",
+        @"ssaa": @"SSAA (Суперсэмплинг)",
+        @"gpuTexDecode": @"GPU-декодирование текстур",
+        @"backendMT": @"Многопоточность бэкенда",
+        @"forceTrueColor": @"Принудительный 24-бит цвет",
+        @"pixelLighting": @"Попиксельное освещение",
+        @"copyEfbScaled": @"Масштабируемая копия EFB",
+        @"immediateXfb": @"Мгновенный XFB",
+        @"skipDupXfbs": @"Пропуск дубликатов XFB",
+        @"fastTexSampling": @"Быстрая выборка текстур",
+        @"disableCopyFilter": @"Отключить фильтр копирования",
+        @"disableFog": @"Отключить туман",
+        @"widescreenHack": @"Широкоэкранный хак (16:9)",
+        @"dspHle": @"Аудиодвижок DSP",
+        @"dspHleVal": @"DSP HLE (Быстро)",
+        @"dspLleVal": @"DSP LLE (Точно)",
+        @"audioFillGaps": @"Растяжение звука (Fill Gaps)",
+        @"audioVolume": @"Внутренняя громкость",
+        @"audioMuted": @"Отключить звук",
+        @"default100": @"100% (По умолчанию)",
+        @"unlimited": @"Без ограничения",
+        @"hardcoreLocked": @"Заблокировано (RA Hardcore)",
+        @"restartHint": @"Требуется перезапуск",
+        @"footerCore": @"Dual Core включён по умолчанию (кроме режима RetroAchievements Hardcore). Изменения Dual Core, SyncGPU, MMU и DSP требуют перезапуска игры.",
+        @"footerGraphics": @"Внутренние настройки графики и шейдеров применяются сразу и сохраняются.",
+        @"footerAudio": @"Громкость и растяжение звука применяются сразу; смена DSP HLE/LLE требует перезапуска.",
+      },
+      @"id": @{
+        @"menuTitle": @"Pengaturan internal Dolphin",
+        @"menuSubtitle": @"CPU · Dual Core · Shader · Audio",
+        @"secStatus": @"Status mesin aktif",
+        @"secCore": @"Inti & CPU",
+        @"secGraphics": @"Grafis & shader internal",
+        @"secAudio": @"Audio internal",
+        @"secRestart": @"Terapkan perubahan",
+        @"statusCpu": @"Inti CPU",
+        @"statusGfx": @"Backend grafis",
+        @"statusVersion": @"Versi Dolphin & game",
+        @"dualCoreActive": @"Dual Core",
+        @"singleCoreActive": @"Single Core",
+        @"dualCore": @"Dual Core (CPU/GPU paralel)",
+        @"syncGpu": @"Sinkronkan thread GPU",
+        @"syncOnSkipIdle": @"Sinkronkan Skip Idle",
+        @"cpuClock": @"Kecepatan clock CPU",
+        @"emulationSpeed": @"Batas kecepatan",
+        @"fastDiscSpeed": @"Kecepatan disc cepat",
+        @"mmu": @"MMU (Emulasi memori penuh)",
+        @"shaderMode": @"Kompilasi shader",
+        @"shaderSync": @"Sinkron",
+        @"shaderUberExcl": @"Ubershader eksklusif",
+        @"shaderUberHybrid": @"Ubershader hibrida",
+        @"shaderSkip": @"Asinkron (Lewati gambar)",
+        @"msaa": @"Anti-aliasing (MSAA)",
+        @"ssaa": @"SSAA (Supersampling)",
+        @"gpuTexDecode": @"Dekode tekstur GPU",
+        @"backendMT": @"Multithreading backend",
+        @"forceTrueColor": @"Paksa warna 24-bit",
+        @"pixelLighting": @"Pencahayaan per-piksel",
+        @"copyEfbScaled": @"Salinan EFB terskala",
+        @"immediateXfb": @"XFB langsung",
+        @"skipDupXfbs": @"Lewati XFB duplikat",
+        @"fastTexSampling": @"Sampling tekstur cepat",
+        @"disableCopyFilter": @"Nonaktifkan filter salin",
+        @"disableFog": @"Nonaktifkan kabut",
+        @"widescreenHack": @"Hack layar lebar (16:9)",
+        @"dspHle": @"Mesin audio DSP",
+        @"dspHleVal": @"DSP HLE (Cepat)",
+        @"dspLleVal": @"DSP LLE (Akurat)",
+        @"audioFillGaps": @"Peregangan audio (Fill Gaps)",
+        @"audioVolume": @"Volume internal",
+        @"audioMuted": @"Bisukan audio",
+        @"default100": @"100% (Default)",
+        @"unlimited": @"Tanpa batas",
+        @"hardcoreLocked": @"Terkunci (RA Hardcore)",
+        @"restartHint": @"Perlu mulai ulang",
+        @"footerCore": @"Dual Core aktif secara default (kecuali mode RetroAchievements Hardcore). Perubahan Dual Core, SyncGPU, MMU, atau DSP berlaku setelah mulai ulang.",
+        @"footerGraphics": @"Pengaturan grafis dan shader internal langsung berlaku dan disimpan.",
+        @"footerAudio": @"Volume dan peregangan audio langsung berlaku; perubahan DSP HLE/LLE perlu mulai ulang.",
+      },
+      @"ja": @{
+        @"menuTitle": @"Dolphin 内部設定",
+        @"menuSubtitle": @"CPU · デュアルコア · シェーダー · 音声",
+        @"secStatus": @"稼働中のエンジン状態",
+        @"secCore": @"コアと CPU",
+        @"secGraphics": @"内部グラフィックスとシェーダー",
+        @"secAudio": @"内部オーディオ",
+        @"secRestart": @"変更を適用",
+        @"statusCpu": @"CPU コア",
+        @"statusGfx": @"グラフィックスバックエンド",
+        @"statusVersion": @"Dolphin バージョンとゲーム",
+        @"dualCoreActive": @"デュアルコア",
+        @"singleCoreActive": @"シングルコア",
+        @"dualCore": @"デュアルコア (CPU/GPU 並列)",
+        @"syncGpu": @"GPU スレッド同期",
+        @"syncOnSkipIdle": @"Skip Idle 時に同期",
+        @"cpuClock": @"CPU クロック倍率",
+        @"emulationSpeed": @"速度制限",
+        @"fastDiscSpeed": @"高速ディスク読み込み",
+        @"mmu": @"MMU (完全メモリエミュレーション)",
+        @"shaderMode": @"シェーダーコンパイル",
+        @"shaderSync": @"同期",
+        @"shaderUberExcl": @"専用ウーバーシェーダー",
+        @"shaderUberHybrid": @"ハイブリッドウーバーシェーダー",
+        @"shaderSkip": @"非同期 (描画スキップ)",
+        @"msaa": @"アンチエイリアス (MSAA)",
+        @"ssaa": @"SSAA (スーパーサンプリング)",
+        @"gpuTexDecode": @"GPU テクスチャデコード",
+        @"backendMT": @"バックエンドマルチスレッド",
+        @"forceTrueColor": @"24ビットカラー強制",
+        @"pixelLighting": @"ピクセル単位ライティング",
+        @"copyEfbScaled": @"EFB コピーのスケーリング",
+        @"immediateXfb": @"即時 XFB 出力",
+        @"skipDupXfbs": @"重複 XFB をスキップ",
+        @"fastTexSampling": @"高速テクスチャサンプリング",
+        @"disableCopyFilter": @"コピーフィルター無効化",
+        @"disableFog": @"フォグ無効化",
+        @"widescreenHack": @"ワイドスクリーンハック (16:9)",
+        @"dspHle": @"DSP 音声エンジン",
+        @"dspHleVal": @"DSP HLE (高速)",
+        @"dspLleVal": @"DSP LLE (高精度)",
+        @"audioFillGaps": @"音声ストレッチ (Fill Gaps)",
+        @"audioVolume": @"内部音量",
+        @"audioMuted": @"ミュート",
+        @"default100": @"100% (標準)",
+        @"unlimited": @"無制限",
+        @"hardcoreLocked": @"ロック中 (RA ハードコア)",
+        @"restartHint": @"再起動が必要",
+        @"footerCore": @"デュアルコアは既定で有効です（RetroAchievements ハードコア時は無効）。デュアルコア、SyncGPU、MMU、DSP の変更はゲーム再起動後に反映されます。",
+        @"footerGraphics": @"内部グラフィックスとシェーダーの設定は即時に反映され、次回以降も保持されます。",
+        @"footerAudio": @"音量と音声ストレッチは即時反映されます。DSP HLE/LLE の切り替えは再起動が必要です。",
+      },
+      @"ko": @{
+        @"menuTitle": @"Dolphin 내부 설정",
+        @"menuSubtitle": @"CPU · 듀얼 코어 · 셰이더 · 오디오",
+        @"secStatus": @"활성 엔진 상태",
+        @"secCore": @"코어 및 CPU",
+        @"secGraphics": @"내부 그래픽 및 셰이더",
+        @"secAudio": @"내부 오디오",
+        @"secRestart": @"변경 사항 적용",
+        @"statusCpu": @"CPU 코어",
+        @"statusGfx": @"그래픽 백엔드",
+        @"statusVersion": @"Dolphin 버전 및 게임",
+        @"dualCoreActive": @"듀얼 코어",
+        @"singleCoreActive": @"싱글 코어",
+        @"dualCore": @"듀얼 코어 (CPU/GPU 병렬)",
+        @"syncGpu": @"GPU 스레드 동기화",
+        @"syncOnSkipIdle": @"Skip Idle 동기화",
+        @"cpuClock": @"CPU 클럭 오버라이드",
+        @"emulationSpeed": @"속도 제한",
+        @"fastDiscSpeed": @"빠른 디스크 속도",
+        @"mmu": @"MMU (전체 메모리 에뮬레이션)",
+        @"shaderMode": @"셰이더 컴파일",
+        @"shaderSync": @"동기",
+        @"shaderUberExcl": @"전용 우버셰이더",
+        @"shaderUberHybrid": @"하이브리드 우버셰이더",
+        @"shaderSkip": @"비동기 (그리기 건너뛰기)",
+        @"msaa": @"안티앨리어싱 (MSAA)",
+        @"ssaa": @"SSAA (슈퍼샘플링)",
+        @"gpuTexDecode": @"GPU 텍스처 디코딩",
+        @"backendMT": @"백엔드 멀티스레딩",
+        @"forceTrueColor": @"24비트 컬러 강제",
+        @"pixelLighting": @"픽셀 단위 조명",
+        @"copyEfbScaled": @"스케일된 EFB 복사",
+        @"immediateXfb": @"즉시 XFB",
+        @"skipDupXfbs": @"중복 XFB 건너뛰기",
+        @"fastTexSampling": @"빠른 텍스처 샘플링",
+        @"disableCopyFilter": @"복사 필터 비활성화",
+        @"disableFog": @"안개 비활성화",
+        @"widescreenHack": @"와이드스크린 핵 (16:9)",
+        @"dspHle": @"DSP 오디오 엔진",
+        @"dspHleVal": @"DSP HLE (빠름)",
+        @"dspLleVal": @"DSP LLE (정확함)",
+        @"audioFillGaps": @"오디오 스트레칭 (Fill Gaps)",
+        @"audioVolume": @"내부 볼륨",
+        @"audioMuted": @"음소거",
+        @"default100": @"100% (기본값)",
+        @"unlimited": @"무제한",
+        @"hardcoreLocked": @"잠김 (RA 하드코어)",
+        @"restartHint": @"재시작 필요",
+        @"footerCore": @"듀얼 코어는 기본으로 활성화됩니다(RetroAchievements 하드코어 모드 제외). 듀얼 코어, SyncGPU, MMU, DSP 변경은 게임 재시작 후 적용됩니다.",
+        @"footerGraphics": @"내부 그래픽 및 셰이더 설정은 즉시 적용되며 저장됩니다.",
+        @"footerAudio": @"볼륨과 오디오 스트레칭은 즉시 적용되며 DSP HLE/LLE 전환은 재시작이 필요합니다.",
+      },
+      @"zh": @{
+        @"menuTitle": @"Dolphin 内部设置",
+        @"menuSubtitle": @"CPU · 双核 · 着色器 · 音频",
+        @"secStatus": @"当前引擎状态",
+        @"secCore": @"核心与 CPU",
+        @"secGraphics": @"内部图形与着色器",
+        @"secAudio": @"内部音频",
+        @"secRestart": @"应用更改",
+        @"statusCpu": @"CPU 核心",
+        @"statusGfx": @"图形后端",
+        @"statusVersion": @"Dolphin 版本与游戏",
+        @"dualCoreActive": @"双核模式",
+        @"singleCoreActive": @"单核模式",
+        @"dualCore": @"双核模式 (CPU/GPU 并行)",
+        @"syncGpu": @"同步 GPU 线程",
+        @"syncOnSkipIdle": @"跳过空闲时同步",
+        @"cpuClock": @"CPU 时钟倍率",
+        @"emulationSpeed": @"速度限制",
+        @"fastDiscSpeed": @"快速光盘读取",
+        @"mmu": @"MMU (完整内存模拟)",
+        @"shaderMode": @"着色器编译模式",
+        @"shaderSync": @"同步编译",
+        @"shaderUberExcl": @"独占超级着色器",
+        @"shaderUberHybrid": @"混合超级着色器",
+        @"shaderSkip": @"异步编译 (跳过绘制)",
+        @"msaa": @"抗锯齿 (MSAA)",
+        @"ssaa": @"SSAA (超采样)",
+        @"gpuTexDecode": @"GPU 纹理硬件解码",
+        @"backendMT": @"后端多线程",
+        @"forceTrueColor": @"强制 24 位真彩色",
+        @"pixelLighting": @"逐像素光照",
+        @"copyEfbScaled": @"按比例缩放 EFB 复制",
+        @"immediateXfb": @"即时 XFB 输出",
+        @"skipDupXfbs": @"跳过重复 XFB",
+        @"fastTexSampling": @"快速纹理采样",
+        @"disableCopyFilter": @"禁用复制滤镜",
+        @"disableFog": @"禁用雾效",
+        @"widescreenHack": @"宽屏补丁 (16:9)",
+        @"dspHle": @"DSP 音频引擎",
+        @"dspHleVal": @"DSP HLE (快速)",
+        @"dspLleVal": @"DSP LLE (精确)",
+        @"audioFillGaps": @"音频拉伸 (Fill Gaps)",
+        @"audioVolume": @"内部音量",
+        @"audioMuted": @"静音",
+        @"default100": @"100% (默认)",
+        @"unlimited": @"无限制",
+        @"hardcoreLocked": @"已锁定 (RA 硬核模式)",
+        @"restartHint": @"需要重启游戏",
+        @"footerCore": @"双核模式默认开启（RetroAchievements 硬核模式除外）。修改双核、SyncGPU、MMU 或 DSP 需重启游戏生效。",
+        @"footerGraphics": @"内部图形与着色器设置会立即生效并保存。",
+        @"footerAudio": @"音量与音频拉伸立即生效；切换 DSP HLE/LLE 需要重启游戏。",
+      },
+      @"zh_Hant": @{
+        @"menuTitle": @"Dolphin 內部設定",
+        @"menuSubtitle": @"CPU · 雙核心 · 著色器 · 音訊",
+        @"secStatus": @"目前引擎狀態",
+        @"secCore": @"核心與 CPU",
+        @"secGraphics": @"內部圖形與著色器",
+        @"secAudio": @"內部音訊",
+        @"secRestart": @"套用變更",
+        @"statusCpu": @"CPU 核心",
+        @"statusGfx": @"圖形後端",
+        @"statusVersion": @"Dolphin 版本與遊戲",
+        @"dualCoreActive": @"雙核心模式",
+        @"singleCoreActive": @"單核心模式",
+        @"dualCore": @"雙核心模式 (CPU/GPU 並行)",
+        @"syncGpu": @"同步 GPU 執行緒",
+        @"syncOnSkipIdle": @"跳過閒置時同步",
+        @"cpuClock": @"CPU 時脈倍率",
+        @"emulationSpeed": @"速度限制",
+        @"fastDiscSpeed": @"快速光碟讀取",
+        @"mmu": @"MMU (完整記憶體模擬)",
+        @"shaderMode": @"著色器編譯模式",
+        @"shaderSync": @"同步編譯",
+        @"shaderUberExcl": @"獨佔超級著色器",
+        @"shaderUberHybrid": @"混合超級著色器",
+        @"shaderSkip": @"非同步編譯 (跳過繪製)",
+        @"msaa": @"反鋸齒 (MSAA)",
+        @"ssaa": @"SSAA (超取樣)",
+        @"gpuTexDecode": @"GPU 材質硬體解碼",
+        @"backendMT": @"後端多執行緒",
+        @"forceTrueColor": @"強制 24 位元全彩",
+        @"pixelLighting": @"逐像素光照",
+        @"copyEfbScaled": @"按比例縮放 EFB 複製",
+        @"immediateXfb": @"即時 XFB 輸出",
+        @"skipDupXfbs": @"跳過重複 XFB",
+        @"fastTexSampling": @"快速材質取樣",
+        @"disableCopyFilter": @"停用複製濾鏡",
+        @"disableFog": @"停用霧效",
+        @"widescreenHack": @"寬螢幕修補 (16:9)",
+        @"dspHle": @"DSP 音訊引擎",
+        @"dspHleVal": @"DSP HLE (快速)",
+        @"dspLleVal": @"DSP LLE (精確)",
+        @"audioFillGaps": @"音訊拉伸 (Fill Gaps)",
+        @"audioVolume": @"內部音量",
+        @"audioMuted": @"靜音",
+        @"default100": @"100% (預設)",
+        @"unlimited": @"無限制",
+        @"hardcoreLocked": @"已鎖定 (RA 硬核模式)",
+        @"restartHint": @"需要重啟遊戲",
+        @"footerCore": @"雙核心模式預設開啟（RetroAchievements 硬核模式除外）。變更雙核心、SyncGPU、MMU 或 DSP 需重啟遊戲後生效。",
+        @"footerGraphics": @"內部圖形與著色器設定會立即套用並儲存。",
+        @"footerAudio": @"音量與音訊拉伸會即時生效；切換 DSP HLE/LLE 需要重啟遊戲。",
+      },
+    };
+  });
+  NSString* lang = locale.length ? [locale stringByReplacingOccurrencesOfString:@"-" withString:@"_"] : @"en";
+  NSDictionary* dict = table[lang] ?: table[[lang componentsSeparatedByString:@"_"].firstObject ?: @"en"] ?: table[@"en"];
+  return dict[key] ?: table[@"en"][key] ?: key;
+}
 
 static void DOLMenuOnMain(dispatch_block_t block) {
   if (NSThread.isMainThread) block();
@@ -2529,7 +3165,7 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
 }
 
 - (NSArray<NSString*>*)rootKeys {
-  NSMutableArray* keys = [NSMutableArray arrayWithArray:@[@"graphics", @"hacks", @"cheats", @"controls", @"console"]];
+  NSMutableArray* keys = [NSMutableArray arrayWithArray:@[@"graphics", @"hacks", @"internalSettings", @"cheats", @"controls", @"console"]];
   // Build 484: the touch controls page follows Controls when the session offers the editor.
   if (self.openTouchEditor) [keys insertObject:@"touchControls" atIndex:[keys indexOfObject:@"controls"] + 1];
   if (self.openNetPlay) [keys insertObject:@"netplay" atIndex:[keys indexOfObject:@"console"] + 1];
@@ -2543,6 +3179,7 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
 
 - (NSString*)text:(NSString*)key {
   if ([key isEqual:@"downloadGecko"]) return NeoCheatText(@"downloadCatalogs",self.labels[@"__locale"]);
+  if ([key isEqual:@"internalSettings"]) return DOLInternalSettingsText(@"menuTitle", self.labels[@"__locale"]);
   // Build 484 texts come from TouchLayoutLocale (Dart), prefixed "touch.".
   if ([key isEqual:@"touchControls"]) return self.labels[@"touch.touchControls"] ?: @"Touch controls";
   if ([key isEqual:@"netplay"]) return self.labels[@"netplay.title"] ?: @"Netplay";
@@ -2888,7 +3525,7 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
 
 - (void)viewWillAppear:(BOOL)animated {
   [super viewWillAppear:animated];
-  if (self.page == DOLMenuConsole || self.page == DOLMenuGraphics || self.page == DOLMenuHacks || self.page == DOLMenuControls)
+  if (self.page == DOLMenuConsole || self.page == DOLMenuGraphics || self.page == DOLMenuHacks || self.page == DOLMenuControls || self.page == DOLMenuInternalSettings)
     [self reloadSettings];
   if (self.page == DOLMenuCheats) [self reloadCheats];
   if (self.page == DOLMenuSaveStates || self.page == DOLMenuLoadStates) [self reloadStates];
@@ -3153,6 +3790,11 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView*)tableView {
   if (self.page == DOLMenuGraphics) return self.snapshot ? 2 : 1;
+  if (self.page == DOLMenuInternalSettings) {
+    NSDictionary* internal = [self.snapshot[@"internal"] isKindOfClass:NSDictionary.class] ? self.snapshot[@"internal"] : nil;
+    if (!internal) return 1;
+    return [internal[@"restartNeeded"] boolValue] ? 5 : 4;
+  }
   if (self.page != DOLMenuControls) return 1;
   return [self bindingsSection] + 1;
 }
@@ -3171,6 +3813,15 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
       if (section == 1) return 2;
       return 4 + (self.openDisplaySettings?1:0) + (self.openShaderSettings?1:0) + (self.openTextureSettings?1:0);
     case DOLMenuHacks: return self.snapshot ? 8 : 0;
+    case DOLMenuInternalSettings: {
+      NSDictionary* internal = [self.snapshot[@"internal"] isKindOfClass:NSDictionary.class] ? self.snapshot[@"internal"] : nil;
+      if (!internal) return 0;
+      if (section == 0) return 3;
+      if (section == 1) return 7;
+      if (section == 2) return 14;
+      if (section == 3) return 4;
+      return 1;
+    }
     case DOLMenuCheats:
       return self.cheatsSnapshot ? 5 +
           [self.cheatsSnapshot[@"gecko"] count] +
@@ -3189,6 +3840,14 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
 
 - (NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
   if (self.page == DOLMenuGraphics && section == 1) return DOLMetalFXText(@"section", self.labels[@"__locale"]);
+  if (self.page == DOLMenuInternalSettings && [self.snapshot[@"internal"] isKindOfClass:NSDictionary.class]) {
+    NSString* locale = self.labels[@"__locale"];
+    if (section == 0) return DOLInternalSettingsText(@"secStatus", locale);
+    if (section == 1) return DOLInternalSettingsText(@"secCore", locale);
+    if (section == 2) return DOLInternalSettingsText(@"secGraphics", locale);
+    if (section == 3) return DOLInternalSettingsText(@"secAudio", locale);
+    if (section == 4) return DOLInternalSettingsText(@"secRestart", locale);
+  }
   if (self.page == DOLMenuControls && section == [self bindingsSection]) return [self text:@"bindings"];
   return nil;
 }
@@ -3198,6 +3857,13 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
     return section == 1 ? DOLMetalFXText(@"help", self.labels[@"__locale"]) : [self text:@"graphicsHelp"];
   }
   if (self.page == DOLMenuHacks) return [self text:@"hacksHelp"];
+  if (self.page == DOLMenuInternalSettings && [self.snapshot[@"internal"] isKindOfClass:NSDictionary.class]) {
+    NSString* locale = self.labels[@"__locale"];
+    if (section == 1) return DOLInternalSettingsText(@"footerCore", locale);
+    if (section == 2) return DOLInternalSettingsText(@"footerGraphics", locale);
+    if (section == 3) return DOLInternalSettingsText(@"footerAudio", locale);
+    return nil;
+  }
   if (self.page == DOLMenuCheats) {
     NSString* help=[NSString stringWithFormat:@"%@\n%@",NeoCheatText(@"helpExact",self.labels[@"__locale"]),NeoCheatText(@"helpDelete",self.labels[@"__locale"])];
     if(self.stateMessage.length) help=[NSString stringWithFormat:@"%@\n\n%@",self.stateMessage,help];
@@ -3271,6 +3937,7 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
     NSDictionary<NSString*, NSString*>* symbols = @{
       @"graphics": @"display",
       @"hacks": @"wrench.and.screwdriver",
+      @"internalSettings": @"cpu",
       @"cheats": @"bolt.shield",
       @"controls": @"gamecontroller",
       @"touchControls": @"hand.tap",
@@ -3289,6 +3956,10 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
     cell.imageView.tintColor = [key isEqual:@"quit"] ? UIColor.systemRedColor
         : ([key isEqual:@"netplay"] ? UIColor.systemTealColor : UIColor.systemIndigoColor);
     if ([key isEqual:@"quit"]) cell.textLabel.textColor = UIColor.systemRedColor;
+    if ([key isEqual:@"internalSettings"]) {
+      cell.detailTextLabel.text = DOLInternalSettingsText(@"menuSubtitle", self.labels[@"__locale"]);
+      cell.accessibilityIdentifier = @"dolphin.menu.internalSettings";
+    }
     if ([key isEqual:@"netplay"] && self.readNetPlayButtonHidden && self.readNetPlayButtonHidden()) {
       cell.detailTextLabel.text = self.labels[@"netplay.hudButtonHiddenShort"] ?: @"Button hidden";
     }
@@ -3485,6 +4156,138 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
         @"disableBoundingBox", @"vertexRounding"][row];
     cell.textLabel.text = [self text:key];
     cell.detailTextLabel.text = [self text:[self.snapshot[@"hacks"][key] boolValue] ? @"on" : @"off"];
+  } else if (self.page == DOLMenuInternalSettings) {
+    NSString* locale = self.labels[@"__locale"] ?: @"en";
+    NSDictionary* internal = [self.snapshot[@"internal"] isKindOfClass:NSDictionary.class] ? self.snapshot[@"internal"] : @{};
+    NSString* onLabel = self.labels[@"on"] ?: DOLPacingText(@"on", locale);
+    NSString* offLabel = self.labels[@"off"] ?: DOLPacingText(@"off", locale);
+    const BOOL hardcore = [internal[@"hardcoreEnforced"] boolValue];
+    if (indexPath.section == 0) {
+      cell.accessoryType = UITableViewCellAccessoryNone;
+      cell.selectionStyle = UITableViewCellSelectionStyleNone;
+      if (row == 0) {
+        NSString* cpu = [internal[@"cpuCore"] isKindOfClass:NSString.class] ? internal[@"cpuCore"] : @"—";
+        const BOOL dcActive = [internal[@"dualCoreActive"] boolValue];
+        NSString* mode = DOLInternalSettingsText(dcActive ? @"dualCoreActive" : @"singleCoreActive", locale);
+        cell.textLabel.text = DOLInternalSettingsText(@"statusCpu", locale);
+        cell.detailTextLabel.text = hardcore && !dcActive
+            ? [NSString stringWithFormat:@"%@ · %@ · %@", cpu, mode, DOLInternalSettingsText(@"hardcoreLocked", locale)]
+            : [NSString stringWithFormat:@"%@ · %@", cpu, mode];
+        cell.accessibilityIdentifier = @"dolphin.internal.statusCpu";
+      } else if (row == 1) {
+        NSString* api = [internal[@"metalApi"] isKindOfClass:NSString.class] ? internal[@"metalApi"] : @"Metal";
+        const NSInteger rw = [internal[@"renderWidth"] integerValue];
+        const NSInteger rh = [internal[@"renderHeight"] integerValue];
+        const NSInteger scale = [internal[@"efbScale"] integerValue];
+        cell.textLabel.text = DOLInternalSettingsText(@"statusGfx", locale);
+        if (rw > 0 && rh > 0) {
+          cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %ld×%ld (%ld×)", api, (long)rw, (long)rh, (long)scale];
+        } else {
+          cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %ld×", api, (long)scale];
+        }
+        cell.accessibilityIdentifier = @"dolphin.internal.statusGfx";
+      } else {
+        NSString* ver = [internal[@"dolphinVersion"] isKindOfClass:NSString.class] ? internal[@"dolphinVersion"] : @"Dolphin";
+        NSString* gid = [internal[@"gameId"] isKindOfClass:NSString.class] ? internal[@"gameId"] : @"";
+        cell.textLabel.text = DOLInternalSettingsText(@"statusVersion", locale);
+        cell.detailTextLabel.text = gid.length ? [NSString stringWithFormat:@"%@ · %@", ver, gid] : ver;
+        cell.accessibilityIdentifier = @"dolphin.internal.statusVersion";
+      }
+    } else if (indexPath.section == 1) {
+      if (row == 0) {
+        const BOOL dc = [internal[@"dualCore"] boolValue];
+        const BOOL dcActive = [internal[@"dualCoreActive"] boolValue];
+        cell.textLabel.text = DOLInternalSettingsText(@"dualCore", locale);
+        if (hardcore) {
+          cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %@", offLabel, DOLInternalSettingsText(@"hardcoreLocked", locale)];
+          cell.textLabel.textColor = UIColor.secondaryLabelColor;
+          cell.selectionStyle = UITableViewCellSelectionStyleNone;
+          cell.accessoryType = UITableViewCellAccessoryNone;
+          cell.accessibilityTraits |= UIAccessibilityTraitNotEnabled;
+        } else if (dc != dcActive) {
+          cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %@", dc ? onLabel : offLabel, DOLInternalSettingsText(@"restartHint", locale)];
+        } else {
+          cell.detailTextLabel.text = dc ? onLabel : offLabel;
+        }
+        cell.accessibilityIdentifier = @"dolphin.internal.dualCore";
+      } else if (row == 1) {
+        cell.textLabel.text = DOLInternalSettingsText(@"syncGpu", locale);
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %@",
+            [internal[@"syncGpu"] boolValue] ? onLabel : offLabel, DOLInternalSettingsText(@"restartHint", locale)];
+      } else if (row == 2) {
+        cell.textLabel.text = DOLInternalSettingsText(@"syncOnSkipIdle", locale);
+        cell.detailTextLabel.text = [internal[@"syncOnSkipIdle"] boolValue] ? onLabel : offLabel;
+      } else if (row == 3) {
+        const NSInteger pct = [internal[@"cpuClockPercent"] integerValue];
+        cell.textLabel.text = DOLInternalSettingsText(@"cpuClock", locale);
+        cell.detailTextLabel.text = (pct == 0 || pct == 100)
+            ? DOLInternalSettingsText(@"default100", locale)
+            : [NSString stringWithFormat:@"%ld %%", (long)pct];
+      } else if (row == 4) {
+        const NSInteger pct = [internal[@"emulationSpeedPercent"] integerValue];
+        cell.textLabel.text = DOLInternalSettingsText(@"emulationSpeed", locale);
+        cell.detailTextLabel.text = pct <= 0
+            ? DOLInternalSettingsText(@"unlimited", locale)
+            : [NSString stringWithFormat:@"%ld %%", (long)pct];
+      } else if (row == 5) {
+        cell.textLabel.text = DOLInternalSettingsText(@"fastDiscSpeed", locale);
+        cell.detailTextLabel.text = [internal[@"fastDiscSpeed"] boolValue] ? onLabel : offLabel;
+      } else {
+        cell.textLabel.text = DOLInternalSettingsText(@"mmu", locale);
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %@",
+            [internal[@"mmu"] boolValue] ? onLabel : offLabel, DOLInternalSettingsText(@"restartHint", locale)];
+      }
+    } else if (indexPath.section == 2) {
+      if (row == 0) {
+        const NSInteger sm = [internal[@"shaderCompilationMode"] integerValue];
+        NSArray<NSString*>* modeKeys = @[@"shaderSync", @"shaderUberExcl", @"shaderUberHybrid", @"shaderSkip"];
+        NSString* mKey = (sm >= 0 && sm < (NSInteger)modeKeys.count) ? modeKeys[sm] : @"shaderSync";
+        cell.textLabel.text = DOLInternalSettingsText(@"shaderMode", locale);
+        cell.detailTextLabel.text = DOLInternalSettingsText(mKey, locale);
+      } else if (row == 1) {
+        const NSInteger msaa = [internal[@"msaa"] integerValue];
+        cell.textLabel.text = DOLInternalSettingsText(@"msaa", locale);
+        cell.detailTextLabel.text = msaa > 1 ? [NSString stringWithFormat:@"%ld× MSAA", (long)msaa] : [NSString stringWithFormat:@"%@ (1×)", offLabel];
+      } else {
+        NSArray<NSString*>* gfxTitleKeys = @[
+          @"ssaa", @"gpuTexDecode", @"backendMT", @"forceTrueColor", @"pixelLighting",
+          @"copyEfbScaled", @"immediateXfb", @"skipDupXfbs", @"fastTexSampling",
+          @"disableCopyFilter", @"disableFog", @"widescreenHack",
+        ];
+        NSArray<NSString*>* gfxSnapKeys = @[
+          @"ssaa", @"gpuTextureDecoding", @"backendMultithreading", @"forceTrueColor", @"pixelLighting",
+          @"copyEfbScaled", @"immediateXfb", @"skipDuplicateXfbs", @"fastTextureSampling",
+          @"disableCopyFilter", @"disableFog", @"widescreenHack",
+        ];
+        const NSInteger idx = row - 2;
+        cell.textLabel.text = DOLInternalSettingsText(gfxTitleKeys[idx], locale);
+        cell.detailTextLabel.text = [internal[gfxSnapKeys[idx]] boolValue] ? onLabel : offLabel;
+      }
+    } else if (indexPath.section == 3) {
+      if (row == 0) {
+        const BOOL hle = [internal[@"dspHle"] boolValue];
+        cell.textLabel.text = DOLInternalSettingsText(@"dspHle", locale);
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %@",
+            DOLInternalSettingsText(hle ? @"dspHleVal" : @"dspLleVal", locale),
+            DOLInternalSettingsText(@"restartHint", locale)];
+      } else if (row == 1) {
+        cell.textLabel.text = DOLInternalSettingsText(@"audioFillGaps", locale);
+        cell.detailTextLabel.text = [internal[@"audioFillGaps"] boolValue] ? onLabel : offLabel;
+      } else if (row == 2) {
+        const NSInteger vol = [internal[@"audioVolume"] integerValue];
+        cell.textLabel.text = DOLInternalSettingsText(@"audioVolume", locale);
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"%ld %%", (long)vol];
+      } else {
+        cell.textLabel.text = DOLInternalSettingsText(@"audioMuted", locale);
+        cell.detailTextLabel.text = [internal[@"audioMuted"] boolValue] ? onLabel : offLabel;
+      }
+    } else {
+      cell.textLabel.text = [self text:@"restart"];
+      cell.detailTextLabel.text = DOLInternalSettingsText(@"restartHint", locale);
+      cell.textLabel.textColor = UIColor.systemOrangeColor;
+      cell.imageView.image = [UIImage systemImageNamed:@"arrow.clockwise"];
+      cell.imageView.tintColor = UIColor.systemOrangeColor;
+    }
   } else if (self.page == DOLMenuControls) {
     if (indexPath.section == 0 && self.wii && row == 4) {
       cell.textLabel.text=DOLPhoneShakeText(@"title",self.labels[@"__locale"]);
@@ -3653,6 +4456,7 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
     }
     DOLMenuPage page = [key isEqual:@"graphics"] ? DOLMenuGraphics :
         [key isEqual:@"hacks"] ? DOLMenuHacks :
+        [key isEqual:@"internalSettings"] ? DOLMenuInternalSettings :
         [key isEqual:@"cheats"] ? DOLMenuCheats :
         [key isEqual:@"controls"] ? DOLMenuControls :
         [key isEqual:@"console"] ? DOLMenuConsole :
@@ -3813,6 +4617,149 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
       @{@"title": [self text:@"on"], @"selected": @(enabled),
         @"request": @{@"kind": @"hack", @"key": key, @"value": @YES}},
     ];
+    [self.navigationController pushViewController:child animated:YES];
+  } else if (self.page == DOLMenuInternalSettings) {
+    NSDictionary* internal = [self.snapshot[@"internal"] isKindOfClass:NSDictionary.class] ? self.snapshot[@"internal"] : nil;
+    if (!internal) return;
+    if (indexPath.section == 0) return;
+    if (indexPath.section == 4) { [self confirmRestart]; return; }
+    NSString* locale = self.labels[@"__locale"] ?: @"en";
+    NSString* onLabel = self.labels[@"on"] ?: DOLPacingText(@"on", locale);
+    NSString* offLabel = self.labels[@"off"] ?: DOLPacingText(@"off", locale);
+    const BOOL hardcore = [internal[@"hardcoreEnforced"] boolValue];
+    NSString* title = @"";
+    NSMutableArray* choices = [NSMutableArray array];
+    auto addBoolChoices = ^(NSString* kind, NSString* key, BOOL current, BOOL boolPayload) {
+      [choices addObject:@{@"title": offLabel, @"selected": @(!current),
+        @"request": @{@"kind": kind, @"key": key, @"value": boolPayload ? @NO : @0}}];
+      [choices addObject:@{@"title": onLabel, @"selected": @(current),
+        @"request": @{@"kind": kind, @"key": key, @"value": boolPayload ? @YES : @1}}];
+    };
+    if (indexPath.section == 1) {
+      if (row == 0) {
+        if (hardcore) return;
+        title = DOLInternalSettingsText(@"dualCore", locale);
+        addBoolChoices(@"core", @"dualCore", [internal[@"dualCore"] boolValue], NO);
+      } else if (row == 1) {
+        title = DOLInternalSettingsText(@"syncGpu", locale);
+        addBoolChoices(@"core", @"syncGpu", [internal[@"syncGpu"] boolValue], NO);
+      } else if (row == 2) {
+        title = DOLInternalSettingsText(@"syncOnSkipIdle", locale);
+        addBoolChoices(@"core", @"syncOnSkipIdle", [internal[@"syncOnSkipIdle"] boolValue], NO);
+      } else if (row == 3) {
+        title = DOLInternalSettingsText(@"cpuClock", locale);
+        const NSInteger cur = [internal[@"cpuClockPercent"] integerValue];
+        NSArray<NSNumber*>* vals = @[@0, @50, @60, @75, @125, @150, @200, @300];
+        for (NSNumber* v in vals) {
+          const NSInteger iv = v.integerValue;
+          const BOOL blocked = hardcore && iv > 0 && iv < 100;
+          const BOOL sel = (iv == 0) ? (cur == 0 || cur == 100) : (cur == iv);
+          NSMutableDictionary* entry = [@{
+            @"title": iv == 0 ? DOLInternalSettingsText(@"default100", locale) : [NSString stringWithFormat:@"%ld %%", (long)iv],
+            @"selected": @(sel),
+            @"disabled": @(blocked),
+            @"request": @{@"kind": @"core", @"key": @"cpuClockPercent", @"value": v},
+          } mutableCopy];
+          if (blocked) entry[@"subtitle"] = DOLInternalSettingsText(@"hardcoreLocked", locale);
+          [choices addObject:entry];
+        }
+      } else if (row == 4) {
+        title = DOLInternalSettingsText(@"emulationSpeed", locale);
+        const NSInteger cur = [internal[@"emulationSpeedPercent"] integerValue];
+        NSArray<NSNumber*>* vals = @[@100, @50, @75, @125, @150, @200, @0];
+        for (NSNumber* v in vals) {
+          const NSInteger iv = v.integerValue;
+          const BOOL blocked = hardcore && iv > 0 && iv < 100;
+          NSMutableDictionary* entry = [@{
+            @"title": iv == 0 ? DOLInternalSettingsText(@"unlimited", locale) : [NSString stringWithFormat:@"%ld %%", (long)iv],
+            @"selected": @(cur == iv),
+            @"disabled": @(blocked),
+            @"request": @{@"kind": @"core", @"key": @"emulationSpeedPercent", @"value": v},
+          } mutableCopy];
+          if (blocked) entry[@"subtitle"] = DOLInternalSettingsText(@"hardcoreLocked", locale);
+          [choices addObject:entry];
+        }
+      } else if (row == 5) {
+        title = DOLInternalSettingsText(@"fastDiscSpeed", locale);
+        addBoolChoices(@"core", @"fastDiscSpeed", [internal[@"fastDiscSpeed"] boolValue], NO);
+      } else {
+        title = DOLInternalSettingsText(@"mmu", locale);
+        addBoolChoices(@"core", @"mmu", [internal[@"mmu"] boolValue], NO);
+      }
+    } else if (indexPath.section == 2) {
+      if (row == 0) {
+        title = DOLInternalSettingsText(@"shaderMode", locale);
+        const NSInteger cur = [internal[@"shaderCompilationMode"] integerValue];
+        NSArray<NSString*>* modeKeys = @[@"shaderSync", @"shaderUberExcl", @"shaderUberHybrid", @"shaderSkip"];
+        for (NSInteger i = 0; i < (NSInteger)modeKeys.count; ++i) {
+          [choices addObject:@{
+            @"title": DOLInternalSettingsText(modeKeys[i], locale),
+            @"selected": @(cur == i),
+            @"request": @{@"kind": @"graphics", @"key": @"shaderCompilationMode", @"value": @(i)},
+          }];
+        }
+      } else if (row == 1) {
+        title = DOLInternalSettingsText(@"msaa", locale);
+        const NSInteger cur = [internal[@"msaa"] integerValue];
+        NSArray<NSNumber*>* vals = @[@1, @2, @4];
+        NSArray<NSString*>* titles = @[[NSString stringWithFormat:@"%@ (1×)", offLabel], @"2× MSAA", @"4× MSAA"];
+        for (NSUInteger i = 0; i < vals.count; ++i) {
+          [choices addObject:@{
+            @"title": titles[i],
+            @"selected": @(cur == vals[i].integerValue),
+            @"request": @{@"kind": @"graphics", @"key": @"msaa", @"value": vals[i]},
+          }];
+        }
+      } else {
+        NSArray<NSString*>* gfxTitleKeys = @[
+          @"ssaa", @"gpuTexDecode", @"backendMT", @"forceTrueColor", @"pixelLighting",
+          @"copyEfbScaled", @"immediateXfb", @"skipDupXfbs", @"fastTexSampling",
+          @"disableCopyFilter", @"disableFog", @"widescreenHack",
+        ];
+        NSArray<NSString*>* gfxSnapKeys = @[
+          @"ssaa", @"gpuTextureDecoding", @"backendMultithreading", @"forceTrueColor", @"pixelLighting",
+          @"copyEfbScaled", @"immediateXfb", @"skipDuplicateXfbs", @"fastTextureSampling",
+          @"disableCopyFilter", @"disableFog", @"widescreenHack",
+        ];
+        NSArray<NSNumber*>* isHackFlags = @[
+          @NO, @NO, @NO, @NO, @NO,
+          @YES, @YES, @YES, @YES,
+          @NO, @NO, @NO,
+        ];
+        const NSInteger idx = row - 2;
+        title = DOLInternalSettingsText(gfxTitleKeys[idx], locale);
+        const BOOL isHack = [isHackFlags[idx] boolValue];
+        addBoolChoices(isHack ? @"hack" : @"graphics", gfxSnapKeys[idx], [internal[gfxSnapKeys[idx]] boolValue], isHack);
+      }
+    } else if (indexPath.section == 3) {
+      if (row == 0) {
+        title = DOLInternalSettingsText(@"dspHle", locale);
+        const BOOL hle = [internal[@"dspHle"] boolValue];
+        [choices addObject:@{@"title": DOLInternalSettingsText(@"dspHleVal", locale), @"selected": @(hle),
+          @"request": @{@"kind": @"audio", @"key": @"dspHle", @"value": @1}}];
+        [choices addObject:@{@"title": DOLInternalSettingsText(@"dspLleVal", locale), @"selected": @(!hle),
+          @"request": @{@"kind": @"audio", @"key": @"dspHle", @"value": @0}}];
+      } else if (row == 1) {
+        title = DOLInternalSettingsText(@"audioFillGaps", locale);
+        addBoolChoices(@"audio", @"audioFillGaps", [internal[@"audioFillGaps"] boolValue], NO);
+      } else if (row == 2) {
+        title = DOLInternalSettingsText(@"audioVolume", locale);
+        const NSInteger cur = [internal[@"audioVolume"] integerValue];
+        for (NSNumber* v in @[@0, @25, @50, @75, @100]) {
+          [choices addObject:@{
+            @"title": [NSString stringWithFormat:@"%ld %%", (long)v.integerValue],
+            @"selected": @(cur == v.integerValue),
+            @"request": @{@"kind": @"audio", @"key": @"audioVolume", @"value": v},
+          }];
+        }
+      } else {
+        title = DOLInternalSettingsText(@"audioMuted", locale);
+        addBoolChoices(@"audio", @"audioMuted", [internal[@"audioMuted"] boolValue], NO);
+      }
+    }
+    if (!choices.count) return;
+    DolphinSessionMenu* child = [self child:DOLMenuChoices title:title];
+    child.choices = choices;
     [self.navigationController pushViewController:child animated:YES];
   } else if (self.page == DOLMenuControls) {
   if (self.wii && indexPath.section == 0 && row == 4) {
