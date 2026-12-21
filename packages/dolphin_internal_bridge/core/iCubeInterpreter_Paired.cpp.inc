@@ -7,6 +7,7 @@
 
 #include <bit>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <iterator>
@@ -152,7 +153,7 @@ inline void PsNeonCountBail(PsNeonOp op, PsNeonBail why)
 // excluded per-RESULT-lane by ResultNiIndependent below. Lane-level finite/normal checks are done per-op.
 inline bool PsNeonModeOk(const PowerPC::PowerPCState& ppc_state, PsNeonOp op)
 {
-  if (!PsNeonEnabled())
+  if (!PsNeonEnabled()) [[unlikely]]
     return false;
   if (ppc_state.fpscr.RN == Common::FPU::ROUND_NEAR) [[likely]]
     return true;
@@ -224,25 +225,39 @@ std::string Interpreter::BuildPsNeonReport()
 
 namespace
 {
-// True iff BOTH lanes are an exact +/-0 or finite with magnitude >= `lo` (sign stripped). The range
+// Per-lane mask (all-1s if lane is exact +/-0 or finite with magnitude >= `lo`, else 0). The range
 // test is (magnitude - lo) < (DOUBLE_EXP - lo) unsigned, i.e. lo <= magnitude < inf; a zero lane
 // wraps below lo and is admitted by the separate zero compare.
 template <u64 lo>
-inline bool BothZeroOrFiniteAtLeast(float64x2_t v)
+inline uint64x2_t ZeroOrFiniteAtLeastMask(float64x2_t v)
 {
   const uint64x2_t magnitude =
       vandq_u64(vreinterpretq_u64_f64(v), vdupq_n_u64(Common::DOUBLE_EXP | Common::DOUBLE_FRAC));
   const uint64x2_t in_range =
       vcltq_u64(vsubq_u64(magnitude, vdupq_n_u64(lo)), vdupq_n_u64(Common::DOUBLE_EXP - lo));
-  const uint64x2_t ok = vorrq_u64(in_range, vceqzq_u64(magnitude));
-  return (vgetq_lane_u64(ok, 0) & vgetq_lane_u64(ok, 1)) != 0;
+  return vorrq_u64(in_range, vceqzq_u64(magnitude));
+}
+
+inline bool AllLanesTrue(uint64x2_t mask)
+{
+  return vminvq_u32(vreinterpretq_u32_u64(mask)) != 0;
 }
 
 // Input guard: every lane is +/-0 or a finite NORMAL double (>= the smallest normal double), so no
 // subnormal, inf or NaN reaches the fast path. See the correctness contract above.
-inline bool BothInputsOk(float64x2_t v)
+inline uint64x2_t InputOkMask(float64x2_t v)
 {
-  return BothZeroOrFiniteAtLeast<0x0010000000000000ULL>(v);
+  return ZeroOrFiniteAtLeastMask<0x0010000000000000ULL>(v);
+}
+
+inline bool TwoInputsOk(float64x2_t va, float64x2_t vb)
+{
+  return AllLanesTrue(vandq_u64(InputOkMask(va), InputOkMask(vb)));
+}
+
+inline bool ThreeInputsOk(float64x2_t va, float64x2_t vc, float64x2_t vb)
+{
+  return AllLanesTrue(vandq_u64(vandq_u64(InputOkMask(va), InputOkMask(vc)), InputOkMask(vb)));
 }
 
 // Result guard: every lane is +/-0 or finite and >= the smallest normal single represented as a
@@ -250,14 +265,19 @@ inline bool BothInputsOk(float64x2_t v)
 // (Interpreter_FPUtils.h): at or above it the flush never fires and the converted single is normal,
 // so the secondary FlushToZero(x) is a no-op too; below it (nonzero) NI=1 flushes while NI=0 does
 // not, so we bail.
+inline uint64x2_t ResultOkMask(float64x2_t v)
+{
+  return ZeroOrFiniteAtLeastMask<0x3810000000000000ULL>(v);
+}
+
 inline bool BothResultsOk(float64x2_t v)
 {
-  return BothZeroOrFiniteAtLeast<0x3810000000000000ULL>(v);
+  return AllLanesTrue(ResultOkMask(v));
 }
 
 // SIMD Force25Bit for finite normal or +/-0 lanes (subnormal lanes are excluded by the predicate,
 // so we only need the `else` branch of the scalar Force25Bit: integral = (integral & 0x...F8000000)
-// + (integral & 0x8000000), which maps +/-0 to itself). Caller guarantees BothInputsOk.
+// + (integral & 0x8000000), which maps +/-0 to itself). Caller guarantees inputs passed InputOkMask.
 inline float64x2_t Force25BitNormal(float64x2_t v)
 {
   const uint64x2_t bits = vreinterpretq_u64_f64(v);
@@ -266,14 +286,18 @@ inline float64x2_t Force25BitNormal(float64x2_t v)
   return vreinterpretq_f64_u64(vaddq_u64(kept, round));
 }
 
-// True if EITHER result lane lands exactly on the FMA even-tie (the only case where NI_madd_msub's
-// single-precision once-rounding correction could differ by +/-1 ULP from a plain fma). Bail to scalar.
-inline bool EitherEvenTie(float64x2_t v)
+// Per-lane mask of FMA even-ties (all-1s if lane sits on the even tie that NI_madd_msub's
+// single-precision once-rounding correction can nudge by +/-1 ULP vs a plain fma).
+inline uint64x2_t EvenTieMask(float64x2_t v)
 {
   const uint64x2_t bits = vreinterpretq_u64_f64(v);
   const uint64x2_t masked = vandq_u64(bits, vdupq_n_u64(0x000000001FFFFFFFULL));
-  const uint64x2_t is_tie = vceqq_u64(masked, vdupq_n_u64(0x0000000010000000ULL));
-  return (vgetq_lane_u64(is_tie, 0) | vgetq_lane_u64(is_tie, 1)) != 0;
+  return vceqq_u64(masked, vdupq_n_u64(0x0000000010000000ULL));
+}
+
+inline bool ResultOkNoTie(float64x2_t v)
+{
+  return AllLanesTrue(vbicq_u64(ResultOkMask(v), EvenTieMask(v)));
 }
 
 // Bail classifiers for the profiler (see PsNeonBail). Only ever called on a bail with the profiler
@@ -329,13 +353,13 @@ inline void PsNeonCountResultBail(PsNeonOp op, float64x2_t vr)
     PsNeonCountBail(op, ClassifyResultLanes(vr));
 }
 
-// Load a PairedSingle's two f64 lanes (PS0 in lane 0, PS1 in lane 1) from their u64 bit-patterns.
+// Load a PairedSingle's two contiguous f64 lanes (PS0 in lane 0, PS1 in lane 1) in one 128-bit load.
 inline float64x2_t LoadPS(const PowerPC::PairedSingle& p)
 {
-  uint64x2_t bits = vdupq_n_u64(0);
-  bits = vsetq_lane_u64(p.PS0AsU64(), bits, 0);
-  bits = vsetq_lane_u64(p.PS1AsU64(), bits, 1);
-  return vreinterpretq_f64_u64(bits);
+  static_assert(sizeof(PowerPC::PairedSingle) == 16 &&
+                offsetof(PowerPC::PairedSingle, ps0) == 0 &&
+                offsetof(PowerPC::PairedSingle, ps1) == 8);
+  return vreinterpretq_f64_u64(vld1q_u64(&p.ps0));
 }
 
 // Broadcast a single PairedSingle lane (already a double) into both float64x2 lanes.
@@ -345,7 +369,7 @@ inline float64x2_t Splat(double d)
 }
 
 // Compute the single-precision FMA family result (a*c +/- b) into a float64x2, returning false
-// (bail to scalar) if any input lane fails BothInputsOk, a result lane fails BothResultsOk, or
+// (bail to scalar) if any input lane fails InputOkMask, a result lane fails ResultOkMask, or
 // lands on an even tie that the scalar single-round correction could nudge. On success `out` holds
 // the pre-ForceSingle f64 result, bit-identical to NI_madd_msub<sub,true>(...).value for these
 // inputs (vfmaq_f64 == std::fma, c is rounded via Force25Bit first, no tie correction needed
@@ -353,7 +377,7 @@ inline float64x2_t Splat(double d)
 inline bool FmaSingle(PsNeonOp op, float64x2_t va, float64x2_t vc, float64x2_t vb, bool sub,
                       float64x2_t* out)
 {
-  if (!BothInputsOk(va) || !BothInputsOk(vc) || !BothInputsOk(vb))
+  if (!ThreeInputsOk(va, vc, vb)) [[unlikely]]
   {
     if (s_ps_neon_profile) [[unlikely]]
     {
@@ -367,7 +391,7 @@ inline bool FmaSingle(PsNeonOp op, float64x2_t va, float64x2_t vc, float64x2_t v
   const float64x2_t b_signed = sub ? vnegq_f64(vb) : vb;
   // vfmaq_f64(acc, x, y) == x*y + acc, single-rounded — matches std::fma(a, c_round, b_sign).
   const float64x2_t vr = vfmaq_f64(b_signed, va, vc25);
-  if (!BothResultsOk(vr) || EitherEvenTie(vr))
+  if (!ResultOkNoTie(vr)) [[unlikely]]
   {
     PsNeonCountResultBail(op, vr);
     return false;
@@ -377,16 +401,16 @@ inline bool FmaSingle(PsNeonOp op, float64x2_t va, float64x2_t vc, float64x2_t v
   return true;
 }
 
-// Convert a result that passed BothResultsOk to the two single-precision floats the scalar
-// ForceSingle path would produce. For such a value (+/-0 or finite >= the smallest normal single)
-// ForceSingle reduces to static_cast<float> (round-to-nearest) under both NI modes, which is
-// exactly vcvt_f32_f64 under the default FPCR — so this matches scalar bit for bit. We keep both
-// lanes as floats so the stored FPR bits equal scalar's (double)(float)result.
-inline void StoreLanes(float64x2_t result, float* ps0, float* ps1)
+// Widen two single-precision results back to f64x2 and store both lanes in one 128-bit store.
+// Caller guarantees every input lane passed BothResultsOk / ResultOkNoTie so vcvt_f32_f64 matches
+// ForceSingle under both NI modes bit-for-bit, and runs any validation check before mutating dst.
+inline void StoreSinglesToPS(PowerPC::PairedSingle& dst, float32x2_t singles)
 {
-  const float32x2_t singles = vcvt_f32_f64(result);
-  *ps0 = vget_lane_f32(singles, 0);
-  *ps1 = vget_lane_f32(singles, 1);
+  static_assert(sizeof(PowerPC::PairedSingle) == 16 &&
+                offsetof(PowerPC::PairedSingle, ps0) == 0 &&
+                offsetof(PowerPC::PairedSingle, ps1) == 8);
+  const float64x2_t widened = vcvt_f64_f32(singles);
+  vst1q_u64(&dst.ps0, vreinterpretq_u64_f64(widened));
 }
 }  // namespace
 #endif  // ARM64
@@ -451,14 +475,14 @@ void Interpreter::ps_abs(Interpreter& interpreter, UGeckoInstruction inst)
     ppc_state.UpdateCR1();
 }
 
-// These are just moves, double is OK.
+// These are just moves, raw u64 copies avoid FP register round-trips.
 void Interpreter::ps_merge00(Interpreter& interpreter, UGeckoInstruction inst)
 {
   auto& ppc_state = interpreter.m_ppc_state;
   const auto& a = ppc_state.ps[inst.FA];
   const auto& b = ppc_state.ps[inst.FB];
 
-  ppc_state.ps[inst.FD].SetBoth(a.PS0AsDouble(), b.PS0AsDouble());
+  ppc_state.ps[inst.FD].SetBoth(a.PS0AsU64(), b.PS0AsU64());
 
   if (inst.Rc)
     ppc_state.UpdateCR1();
@@ -470,7 +494,7 @@ void Interpreter::ps_merge01(Interpreter& interpreter, UGeckoInstruction inst)
   const auto& a = ppc_state.ps[inst.FA];
   const auto& b = ppc_state.ps[inst.FB];
 
-  ppc_state.ps[inst.FD].SetBoth(a.PS0AsDouble(), b.PS1AsDouble());
+  ppc_state.ps[inst.FD].SetBoth(a.PS0AsU64(), b.PS1AsU64());
 
   if (inst.Rc)
     ppc_state.UpdateCR1();
@@ -482,7 +506,7 @@ void Interpreter::ps_merge10(Interpreter& interpreter, UGeckoInstruction inst)
   const auto& a = ppc_state.ps[inst.FA];
   const auto& b = ppc_state.ps[inst.FB];
 
-  ppc_state.ps[inst.FD].SetBoth(a.PS1AsDouble(), b.PS0AsDouble());
+  ppc_state.ps[inst.FD].SetBoth(a.PS1AsU64(), b.PS0AsU64());
 
   if (inst.Rc)
     ppc_state.UpdateCR1();
@@ -494,7 +518,7 @@ void Interpreter::ps_merge11(Interpreter& interpreter, UGeckoInstruction inst)
   const auto& a = ppc_state.ps[inst.FA];
   const auto& b = ppc_state.ps[inst.FB];
 
-  ppc_state.ps[inst.FD].SetBoth(a.PS1AsDouble(), b.PS1AsDouble());
+  ppc_state.ps[inst.FD].SetBoth(a.PS1AsU64(), b.PS1AsU64());
 
   if (inst.Rc)
     ppc_state.UpdateCR1();
@@ -589,20 +613,21 @@ void Interpreter::ps_sub(Interpreter& interpreter, UGeckoInstruction inst)
   const auto& b = ppc_state.ps[inst.FB];
 
 #if defined(_M_ARM_64) || defined(__aarch64__)
-  if (PsNeonModeOk(ppc_state, PsNeonOp::Sub)) [[unlikely]]
+  if (PsNeonModeOk(ppc_state, PsNeonOp::Sub)) [[likely]]
   {
     const float64x2_t va = LoadPS(a);
     const float64x2_t vb = LoadPS(b);
-    if (BothInputsOk(va) && BothInputsOk(vb))
+    if (TwoInputsOk(va, vb)) [[likely]]
     {
       const float64x2_t vr = vsubq_f64(va, vb);
-      if (BothResultsOk(vr))
+      if (BothResultsOk(vr)) [[likely]]
       {
-        float ps0, ps1;
-        StoreLanes(vr, &ps0, &ps1);
+        const float32x2_t singles = vcvt_f32_f64(vr);
 
         if (PsNeonValidate()) [[unlikely]]
         {
+          const float ps0 = vget_lane_f32(singles, 0);
+          const float ps1 = vget_lane_f32(singles, 1);
           const float r0 =
               ForceSingle(ppc_state.fpscr, NI_sub(ppc_state, a.PS0AsDouble(), b.PS0AsDouble()).value);
           const float r1 =
@@ -613,9 +638,9 @@ void Interpreter::ps_sub(Interpreter& interpreter, UGeckoInstruction inst)
                      "ps_sub NEON diverged from scalar");
         }
 
-        ppc_state.ps[inst.FD].SetBoth(ps0, ps1);
-        ppc_state.UpdateFPRFSingle(ps0);
-        if (inst.Rc)
+        StoreSinglesToPS(ppc_state.ps[inst.FD], singles);
+        ppc_state.UpdateFPRFSingle(vget_lane_f32(singles, 0));
+        if (inst.Rc) [[unlikely]]
           ppc_state.UpdateCR1();
         PsNeonCountHit(PsNeonOp::Sub);
         return;
@@ -648,20 +673,21 @@ void Interpreter::ps_add(Interpreter& interpreter, UGeckoInstruction inst)
   const auto& b = ppc_state.ps[inst.FB];
 
 #if defined(_M_ARM_64) || defined(__aarch64__)
-  if (PsNeonModeOk(ppc_state, PsNeonOp::Add)) [[unlikely]]
+  if (PsNeonModeOk(ppc_state, PsNeonOp::Add)) [[likely]]
   {
     const float64x2_t va = LoadPS(a);
     const float64x2_t vb = LoadPS(b);
-    if (BothInputsOk(va) && BothInputsOk(vb))
+    if (TwoInputsOk(va, vb)) [[likely]]
     {
       const float64x2_t vr = vaddq_f64(va, vb);
-      if (BothResultsOk(vr))
+      if (BothResultsOk(vr)) [[likely]]
       {
-        float ps0, ps1;
-        StoreLanes(vr, &ps0, &ps1);
+        const float32x2_t singles = vcvt_f32_f64(vr);
 
         if (PsNeonValidate()) [[unlikely]]
         {
+          const float ps0 = vget_lane_f32(singles, 0);
+          const float ps1 = vget_lane_f32(singles, 1);
           const float r0 =
               ForceSingle(ppc_state.fpscr, NI_add(ppc_state, a.PS0AsDouble(), b.PS0AsDouble()).value);
           const float r1 =
@@ -672,9 +698,9 @@ void Interpreter::ps_add(Interpreter& interpreter, UGeckoInstruction inst)
                      "ps_add NEON diverged from scalar");
         }
 
-        ppc_state.ps[inst.FD].SetBoth(ps0, ps1);
-        ppc_state.UpdateFPRFSingle(ps0);
-        if (inst.Rc)
+        StoreSinglesToPS(ppc_state.ps[inst.FD], singles);
+        ppc_state.UpdateFPRFSingle(vget_lane_f32(singles, 0));
+        if (inst.Rc) [[unlikely]]
           ppc_state.UpdateCR1();
         PsNeonCountHit(PsNeonOp::Add);
         return;
@@ -707,21 +733,22 @@ void Interpreter::ps_mul(Interpreter& interpreter, UGeckoInstruction inst)
   const auto& c = ppc_state.ps[inst.FC];
 
 #if defined(_M_ARM_64) || defined(__aarch64__)
-  if (PsNeonModeOk(ppc_state, PsNeonOp::Mul)) [[unlikely]]
+  if (PsNeonModeOk(ppc_state, PsNeonOp::Mul)) [[likely]]
   {
     const float64x2_t va = LoadPS(a);
     const float64x2_t vc = LoadPS(c);
-    if (BothInputsOk(va) && BothInputsOk(vc))
+    if (TwoInputsOk(va, vc)) [[likely]]
     {
       const float64x2_t vc25 = Force25BitNormal(vc);
       const float64x2_t vr = vmulq_f64(va, vc25);
-      if (BothResultsOk(vr))
+      if (BothResultsOk(vr)) [[likely]]
       {
-        float ps0, ps1;
-        StoreLanes(vr, &ps0, &ps1);
+        const float32x2_t singles = vcvt_f32_f64(vr);
 
         if (PsNeonValidate()) [[unlikely]]
         {
+          const float ps0 = vget_lane_f32(singles, 0);
+          const float ps1 = vget_lane_f32(singles, 1);
           const double rc0 = Force25Bit(c.PS0AsDouble());
           const double rc1 = Force25Bit(c.PS1AsDouble());
           const float r0 = ForceSingle(ppc_state.fpscr, NI_mul(ppc_state, a.PS0AsDouble(), rc0).value);
@@ -732,9 +759,9 @@ void Interpreter::ps_mul(Interpreter& interpreter, UGeckoInstruction inst)
                      "ps_mul NEON diverged from scalar");
         }
 
-        ppc_state.ps[inst.FD].SetBoth(ps0, ps1);
-        ppc_state.UpdateFPRFSingle(ps0);
-        if (inst.Rc)
+        StoreSinglesToPS(ppc_state.ps[inst.FD], singles);
+        ppc_state.UpdateFPRFSingle(vget_lane_f32(singles, 0));
+        if (inst.Rc) [[unlikely]]
           ppc_state.UpdateCR1();
         PsNeonCountHit(PsNeonOp::Mul);
         return;
@@ -769,16 +796,17 @@ void Interpreter::ps_msub(Interpreter& interpreter, UGeckoInstruction inst)
   const auto& c = ppc_state.ps[inst.FC];
 
 #if defined(_M_ARM_64) || defined(__aarch64__)
-  if (PsNeonModeOk(ppc_state, PsNeonOp::Msub)) [[unlikely]]
+  if (PsNeonModeOk(ppc_state, PsNeonOp::Msub)) [[likely]]
   {
     float64x2_t vr;
-    if (FmaSingle(PsNeonOp::Msub, LoadPS(a), LoadPS(c), LoadPS(b), true, &vr))
+    if (FmaSingle(PsNeonOp::Msub, LoadPS(a), LoadPS(c), LoadPS(b), true, &vr)) [[likely]]
     {
-      float ps0, ps1;
-      StoreLanes(vr, &ps0, &ps1);
+      const float32x2_t singles = vcvt_f32_f64(vr);
 
       if (PsNeonValidate()) [[unlikely]]
       {
+        const float ps0 = vget_lane_f32(singles, 0);
+        const float ps1 = vget_lane_f32(singles, 1);
         const float r0 = ForceSingle(
             ppc_state.fpscr,
             NI_msub<true>(ppc_state, a.PS0AsDouble(), c.PS0AsDouble(), b.PS0AsDouble()).value);
@@ -791,9 +819,9 @@ void Interpreter::ps_msub(Interpreter& interpreter, UGeckoInstruction inst)
                    "ps_msub NEON diverged from scalar");
       }
 
-      ppc_state.ps[inst.FD].SetBoth(ps0, ps1);
-      ppc_state.UpdateFPRFSingle(ps0);
-      if (inst.Rc)
+      StoreSinglesToPS(ppc_state.ps[inst.FD], singles);
+      ppc_state.UpdateFPRFSingle(vget_lane_f32(singles, 0));
+      if (inst.Rc) [[unlikely]]
         ppc_state.UpdateCR1();
       return;
     }
@@ -822,16 +850,17 @@ void Interpreter::ps_madd(Interpreter& interpreter, UGeckoInstruction inst)
   const auto& c = ppc_state.ps[inst.FC];
 
 #if defined(_M_ARM_64) || defined(__aarch64__)
-  if (PsNeonModeOk(ppc_state, PsNeonOp::Madd)) [[unlikely]]
+  if (PsNeonModeOk(ppc_state, PsNeonOp::Madd)) [[likely]]
   {
     float64x2_t vr;
-    if (FmaSingle(PsNeonOp::Madd, LoadPS(a), LoadPS(c), LoadPS(b), false, &vr))
+    if (FmaSingle(PsNeonOp::Madd, LoadPS(a), LoadPS(c), LoadPS(b), false, &vr)) [[likely]]
     {
-      float ps0, ps1;
-      StoreLanes(vr, &ps0, &ps1);
+      const float32x2_t singles = vcvt_f32_f64(vr);
 
       if (PsNeonValidate()) [[unlikely]]
       {
+        const float ps0 = vget_lane_f32(singles, 0);
+        const float ps1 = vget_lane_f32(singles, 1);
         const float r0 = ForceSingle(
             ppc_state.fpscr,
             NI_madd<true>(ppc_state, a.PS0AsDouble(), c.PS0AsDouble(), b.PS0AsDouble()).value);
@@ -844,9 +873,9 @@ void Interpreter::ps_madd(Interpreter& interpreter, UGeckoInstruction inst)
                    "ps_madd NEON diverged from scalar");
       }
 
-      ppc_state.ps[inst.FD].SetBoth(ps0, ps1);
-      ppc_state.UpdateFPRFSingle(ps0);
-      if (inst.Rc)
+      StoreSinglesToPS(ppc_state.ps[inst.FD], singles);
+      ppc_state.UpdateFPRFSingle(vget_lane_f32(singles, 0));
+      if (inst.Rc) [[unlikely]]
         ppc_state.UpdateCR1();
       return;
     }
@@ -875,20 +904,19 @@ void Interpreter::ps_nmsub(Interpreter& interpreter, UGeckoInstruction inst)
   const auto& c = ppc_state.ps[inst.FC];
 
 #if defined(_M_ARM_64) || defined(__aarch64__)
-  if (PsNeonModeOk(ppc_state, PsNeonOp::Nmsub)) [[unlikely]]
+  if (PsNeonModeOk(ppc_state, PsNeonOp::Nmsub)) [[likely]]
   {
     float64x2_t vr;
-    if (FmaSingle(PsNeonOp::Nmsub, LoadPS(a), LoadPS(c), LoadPS(b), true, &vr))
+    if (FmaSingle(PsNeonOp::Nmsub, LoadPS(a), LoadPS(c), LoadPS(b), true, &vr)) [[likely]]
     {
       // Result is finite (never NaN), so the scalar `isnan(tmp) ? tmp : -tmp` is always the negate;
       // a +/-0 result negates to -/+0 on both paths.
-      float tmp0, tmp1;
-      StoreLanes(vr, &tmp0, &tmp1);
-      const float ps0 = -tmp0;
-      const float ps1 = -tmp1;
+      const float32x2_t singles = vneg_f32(vcvt_f32_f64(vr));
 
       if (PsNeonValidate()) [[unlikely]]
       {
+        const float ps0 = vget_lane_f32(singles, 0);
+        const float ps1 = vget_lane_f32(singles, 1);
         const float st0 = ForceSingle(
             ppc_state.fpscr,
             NI_msub<true>(ppc_state, a.PS0AsDouble(), c.PS0AsDouble(), b.PS0AsDouble()).value);
@@ -903,9 +931,9 @@ void Interpreter::ps_nmsub(Interpreter& interpreter, UGeckoInstruction inst)
                    "ps_nmsub NEON diverged from scalar");
       }
 
-      ppc_state.ps[inst.FD].SetBoth(ps0, ps1);
-      ppc_state.UpdateFPRFSingle(ps0);
-      if (inst.Rc)
+      StoreSinglesToPS(ppc_state.ps[inst.FD], singles);
+      ppc_state.UpdateFPRFSingle(vget_lane_f32(singles, 0));
+      if (inst.Rc) [[unlikely]]
         ppc_state.UpdateCR1();
       return;
     }
@@ -937,20 +965,19 @@ void Interpreter::ps_nmadd(Interpreter& interpreter, UGeckoInstruction inst)
   const auto& c = ppc_state.ps[inst.FC];
 
 #if defined(_M_ARM_64) || defined(__aarch64__)
-  if (PsNeonModeOk(ppc_state, PsNeonOp::Nmadd)) [[unlikely]]
+  if (PsNeonModeOk(ppc_state, PsNeonOp::Nmadd)) [[likely]]
   {
     float64x2_t vr;
-    if (FmaSingle(PsNeonOp::Nmadd, LoadPS(a), LoadPS(c), LoadPS(b), false, &vr))
+    if (FmaSingle(PsNeonOp::Nmadd, LoadPS(a), LoadPS(c), LoadPS(b), false, &vr)) [[likely]]
     {
       // Result is finite (never NaN), so the scalar `isnan(tmp) ? tmp : -tmp` is always the negate;
       // a +/-0 result negates to -/+0 on both paths.
-      float tmp0, tmp1;
-      StoreLanes(vr, &tmp0, &tmp1);
-      const float ps0 = -tmp0;
-      const float ps1 = -tmp1;
+      const float32x2_t singles = vneg_f32(vcvt_f32_f64(vr));
 
       if (PsNeonValidate()) [[unlikely]]
       {
+        const float ps0 = vget_lane_f32(singles, 0);
+        const float ps1 = vget_lane_f32(singles, 1);
         const float st0 = ForceSingle(
             ppc_state.fpscr,
             NI_madd<true>(ppc_state, a.PS0AsDouble(), c.PS0AsDouble(), b.PS0AsDouble()).value);
@@ -965,9 +992,9 @@ void Interpreter::ps_nmadd(Interpreter& interpreter, UGeckoInstruction inst)
                    "ps_nmadd NEON diverged from scalar");
       }
 
-      ppc_state.ps[inst.FD].SetBoth(ps0, ps1);
-      ppc_state.UpdateFPRFSingle(ps0);
-      if (inst.Rc)
+      StoreSinglesToPS(ppc_state.ps[inst.FD], singles);
+      ppc_state.UpdateFPRFSingle(vget_lane_f32(singles, 0));
+      if (inst.Rc) [[unlikely]]
         ppc_state.UpdateCR1();
       return;
     }
@@ -1034,21 +1061,22 @@ void Interpreter::ps_muls0(Interpreter& interpreter, UGeckoInstruction inst)
   const auto& c = ppc_state.ps[inst.FC];
 
 #if defined(_M_ARM_64) || defined(__aarch64__)
-  if (PsNeonModeOk(ppc_state, PsNeonOp::Muls0)) [[unlikely]]
+  if (PsNeonModeOk(ppc_state, PsNeonOp::Muls0)) [[likely]]
   {
     const float64x2_t va = LoadPS(a);
     const float64x2_t vc = Splat(c.PS0AsDouble());  // broadcast the PS0 multiplier into both lanes
-    if (BothInputsOk(va) && BothInputsOk(vc))
+    if (TwoInputsOk(va, vc)) [[likely]]
     {
       const float64x2_t vc25 = Force25BitNormal(vc);
       const float64x2_t vr = vmulq_f64(va, vc25);
-      if (BothResultsOk(vr))
+      if (BothResultsOk(vr)) [[likely]]
       {
-        float ps0, ps1;
-        StoreLanes(vr, &ps0, &ps1);
+        const float32x2_t singles = vcvt_f32_f64(vr);
 
         if (PsNeonValidate()) [[unlikely]]
         {
+          const float ps0 = vget_lane_f32(singles, 0);
+          const float ps1 = vget_lane_f32(singles, 1);
           const double rc0 = Force25Bit(c.PS0AsDouble());
           const float r0 = ForceSingle(ppc_state.fpscr, NI_mul(ppc_state, a.PS0AsDouble(), rc0).value);
           const float r1 = ForceSingle(ppc_state.fpscr, NI_mul(ppc_state, a.PS1AsDouble(), rc0).value);
@@ -1058,9 +1086,9 @@ void Interpreter::ps_muls0(Interpreter& interpreter, UGeckoInstruction inst)
                      "ps_muls0 NEON diverged from scalar");
         }
 
-        ppc_state.ps[inst.FD].SetBoth(ps0, ps1);
-        ppc_state.UpdateFPRFSingle(ps0);
-        if (inst.Rc)
+        StoreSinglesToPS(ppc_state.ps[inst.FD], singles);
+        ppc_state.UpdateFPRFSingle(vget_lane_f32(singles, 0));
+        if (inst.Rc) [[unlikely]]
           ppc_state.UpdateCR1();
         PsNeonCountHit(PsNeonOp::Muls0);
         return;
@@ -1092,21 +1120,22 @@ void Interpreter::ps_muls1(Interpreter& interpreter, UGeckoInstruction inst)
   const auto& c = ppc_state.ps[inst.FC];
 
 #if defined(_M_ARM_64) || defined(__aarch64__)
-  if (PsNeonModeOk(ppc_state, PsNeonOp::Muls1)) [[unlikely]]
+  if (PsNeonModeOk(ppc_state, PsNeonOp::Muls1)) [[likely]]
   {
     const float64x2_t va = LoadPS(a);
     const float64x2_t vc = Splat(c.PS1AsDouble());  // broadcast the PS1 multiplier into both lanes
-    if (BothInputsOk(va) && BothInputsOk(vc))
+    if (TwoInputsOk(va, vc)) [[likely]]
     {
       const float64x2_t vc25 = Force25BitNormal(vc);
       const float64x2_t vr = vmulq_f64(va, vc25);
-      if (BothResultsOk(vr))
+      if (BothResultsOk(vr)) [[likely]]
       {
-        float ps0, ps1;
-        StoreLanes(vr, &ps0, &ps1);
+        const float32x2_t singles = vcvt_f32_f64(vr);
 
         if (PsNeonValidate()) [[unlikely]]
         {
+          const float ps0 = vget_lane_f32(singles, 0);
+          const float ps1 = vget_lane_f32(singles, 1);
           const double rc1 = Force25Bit(c.PS1AsDouble());
           const float r0 = ForceSingle(ppc_state.fpscr, NI_mul(ppc_state, a.PS0AsDouble(), rc1).value);
           const float r1 = ForceSingle(ppc_state.fpscr, NI_mul(ppc_state, a.PS1AsDouble(), rc1).value);
@@ -1116,9 +1145,9 @@ void Interpreter::ps_muls1(Interpreter& interpreter, UGeckoInstruction inst)
                      "ps_muls1 NEON diverged from scalar");
         }
 
-        ppc_state.ps[inst.FD].SetBoth(ps0, ps1);
-        ppc_state.UpdateFPRFSingle(ps0);
-        if (inst.Rc)
+        StoreSinglesToPS(ppc_state.ps[inst.FD], singles);
+        ppc_state.UpdateFPRFSingle(vget_lane_f32(singles, 0));
+        if (inst.Rc) [[unlikely]]
           ppc_state.UpdateCR1();
         PsNeonCountHit(PsNeonOp::Muls1);
         return;
@@ -1151,17 +1180,18 @@ void Interpreter::ps_madds0(Interpreter& interpreter, UGeckoInstruction inst)
   const auto& c = ppc_state.ps[inst.FC];
 
 #if defined(_M_ARM_64) || defined(__aarch64__)
-  if (PsNeonModeOk(ppc_state, PsNeonOp::Madds0)) [[unlikely]]
+  if (PsNeonModeOk(ppc_state, PsNeonOp::Madds0)) [[likely]]
   {
     float64x2_t vr;
     if (FmaSingle(PsNeonOp::Madds0, LoadPS(a), Splat(c.PS0AsDouble()), LoadPS(b), false,
-                  &vr))  // C broadcast from PS0
+                  &vr)) [[likely]]  // C broadcast from PS0
     {
-      float ps0, ps1;
-      StoreLanes(vr, &ps0, &ps1);
+      const float32x2_t singles = vcvt_f32_f64(vr);
 
       if (PsNeonValidate()) [[unlikely]]
       {
+        const float ps0 = vget_lane_f32(singles, 0);
+        const float ps1 = vget_lane_f32(singles, 1);
         const float r0 = ForceSingle(
             ppc_state.fpscr,
             NI_madd<true>(ppc_state, a.PS0AsDouble(), c.PS0AsDouble(), b.PS0AsDouble()).value);
@@ -1174,9 +1204,9 @@ void Interpreter::ps_madds0(Interpreter& interpreter, UGeckoInstruction inst)
                    "ps_madds0 NEON diverged from scalar");
       }
 
-      ppc_state.ps[inst.FD].SetBoth(ps0, ps1);
-      ppc_state.UpdateFPRFSingle(ps0);
-      if (inst.Rc)
+      StoreSinglesToPS(ppc_state.ps[inst.FD], singles);
+      ppc_state.UpdateFPRFSingle(vget_lane_f32(singles, 0));
+      if (inst.Rc) [[unlikely]]
         ppc_state.UpdateCR1();
       return;
     }
@@ -1205,17 +1235,18 @@ void Interpreter::ps_madds1(Interpreter& interpreter, UGeckoInstruction inst)
   const auto& c = ppc_state.ps[inst.FC];
 
 #if defined(_M_ARM_64) || defined(__aarch64__)
-  if (PsNeonModeOk(ppc_state, PsNeonOp::Madds1)) [[unlikely]]
+  if (PsNeonModeOk(ppc_state, PsNeonOp::Madds1)) [[likely]]
   {
     float64x2_t vr;
     if (FmaSingle(PsNeonOp::Madds1, LoadPS(a), Splat(c.PS1AsDouble()), LoadPS(b), false,
-                  &vr))  // C broadcast from PS1
+                  &vr)) [[likely]]  // C broadcast from PS1
     {
-      float ps0, ps1;
-      StoreLanes(vr, &ps0, &ps1);
+      const float32x2_t singles = vcvt_f32_f64(vr);
 
       if (PsNeonValidate()) [[unlikely]]
       {
+        const float ps0 = vget_lane_f32(singles, 0);
+        const float ps1 = vget_lane_f32(singles, 1);
         const float r0 = ForceSingle(
             ppc_state.fpscr,
             NI_madd<true>(ppc_state, a.PS0AsDouble(), c.PS1AsDouble(), b.PS0AsDouble()).value);
@@ -1228,9 +1259,9 @@ void Interpreter::ps_madds1(Interpreter& interpreter, UGeckoInstruction inst)
                    "ps_madds1 NEON diverged from scalar");
       }
 
-      ppc_state.ps[inst.FD].SetBoth(ps0, ps1);
-      ppc_state.UpdateFPRFSingle(ps0);
-      if (inst.Rc)
+      StoreSinglesToPS(ppc_state.ps[inst.FD], singles);
+      ppc_state.UpdateFPRFSingle(vget_lane_f32(singles, 0));
+      if (inst.Rc) [[unlikely]]
         ppc_state.UpdateCR1();
       return;
     }

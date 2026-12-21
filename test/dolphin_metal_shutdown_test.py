@@ -508,6 +508,14 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('inline PairedSingle double accessors in PowerPC.h', patch_src)
         self.assertIn('inline UpdateFPRFDouble and UpdateFPRFSingle with dead-FPRF early-return in PowerPC.h', patch_src)
         self.assertIn('inline ClassifyDouble and ClassifyFloat in Common/FloatUtils.h', patch_src)
+        ps_paired = (ROOT / 'packages/dolphin_internal_bridge/core/iCubeInterpreter_Paired.cpp.inc').read_text(
+            encoding='utf-8')
+        ps_mode_lines = [l for l in ps_paired.splitlines() if 'if (PsNeonModeOk(' in l]
+        self.assertEqual(len(ps_mode_lines), 11)
+        self.assertTrue(all('[[likely]]' in l and '[[unlikely]]' not in l for l in ps_mode_lines))
+        self.assertIn('vld1q_u64(&p.ps0)', ps_paired)
+        self.assertIn('StoreSinglesToPS(', ps_paired)
+        self.assertIn('vminvq_u32(', ps_paired)
         overlay = (ROOT / 'packages/dolphin_internal_bridge/ios/Classes/DolphinPerformanceOverlay.mm').read_text(
             encoding='utf-8')
         self.assertIn('hud.cpuModeText = @"CIR+";', overlay)
