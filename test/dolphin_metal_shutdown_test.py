@@ -459,6 +459,11 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         netplay = (ROOT / 'packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc').read_text(
             encoding='utf-8')
         self.assertIn('neostation_dolphin_netplay_is_active', netplay)
+        cir = (ROOT / 'packages/dolphin_internal_bridge/core/iCubeCachedInterpreter.cpp.inc').read_text(
+            encoding='utf-8')
+        self.assertNotIn('CI_Helper_Carry(a, carry - 1)', cir)
+        self.assertEqual(cir.count('ppc_state.SetCarry(carry != 0 || a != 0);'), 2)
+        self.assertEqual(cir.count('while (rt == rs && jj < code_block.m_num_instructions &&'), 4)
 
 
 if __name__ == '__main__':

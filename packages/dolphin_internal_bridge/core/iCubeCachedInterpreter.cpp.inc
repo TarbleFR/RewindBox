@@ -4036,7 +4036,9 @@ struct CachedInterpreter::MicroOpHandlers
     const u32 b = 0xFFFFFFFFu;
     const u32 result = a + b + carry;
     ppc_state.gpr[m.rd] = result;
-    ppc_state.SetCarry(CI_Helper_Carry(a, carry - 1));
+    // a + 0xFFFFFFFF + carry carries iff carry != 0 || a != 0 (when carry == 1, carry - 1 == 0
+    // caused CI_Helper_Carry(a, 0) to return false instead of true).
+    ppc_state.SetCarry(carry != 0 || a != 0);
     if ((m.imm & 1u) != 0)
       ppc_state.SetXER_OV(CI_HasAddOverflowed(a, b, result));
     if (m.rc)
@@ -4117,7 +4119,9 @@ struct CachedInterpreter::MicroOpHandlers
     const u32 carry = ppc_state.GetCarry();
     const u32 result = a + b + carry;
     ppc_state.gpr[m.rd] = result;
-    ppc_state.SetCarry(CI_Helper_Carry(a, carry - 1));
+    // a + 0xFFFFFFFF + carry carries iff carry != 0 || a != 0 (when carry == 1, carry - 1 == 0
+    // caused CI_Helper_Carry(a, 0) to return false instead of true).
+    ppc_state.SetCarry(carry != 0 || a != 0);
     if ((m.imm & 1u) != 0)
       ppc_state.SetXER_OV(CI_HasAddOverflowed(a, b, result));
     if (m.rc)
@@ -6541,14 +6545,15 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                     --mop.count;
                     goto end_pack_switch;
                   }
-                  // Fold consecutive ori RA, RA, uimm
+                  // Fold consecutive ori RA, RA, uimm (only valid when rt == rs; when rt != rs,
+                  // a second ori rt, rs, imm2 overwrites rt from unmodified rs instead of ORing).
                   const u8 rt = next.inst.RA;
                   const u8 rs = next.inst.RS;
                   u32 combined = mu.imm & 0xFFFFu;
                   u32 jj = j + 1;
                   // (jj - i) bound: keep the consumed-original span within the validate reference array.
                   // GATED on the validate flag so the lean shipping fold is byte-identical to before.
-                  while (jj < code_block.m_num_instructions &&
+                  while (rt == rs && jj < code_block.m_num_instructions &&
                          (!s_microop_fusion_validate ||
                           (jj - i) < ExecuteMicroOpsValidateOperands::kMaxOps))
                   {
@@ -6578,14 +6583,14 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                     --mop.count;
                     goto end_pack_switch;
                   }
-                  // Fold consecutive oris RA, RA, uimm
+                  // Fold consecutive oris RA, RA, uimm (only valid when rt == rs).
                   const u8 rt = next.inst.RA;
                   const u8 rs = next.inst.RS;
                   u32 combined = mu.imm & 0xFFFFu;
                   u32 jj = j + 1;
                   // (jj - i) bound: keep the consumed-original span within the validate reference array.
                   // GATED on the validate flag so the lean shipping fold is byte-identical to before.
-                  while (jj < code_block.m_num_instructions &&
+                  while (rt == rs && jj < code_block.m_num_instructions &&
                          (!s_microop_fusion_validate ||
                           (jj - i) < ExecuteMicroOpsValidateOperands::kMaxOps))
                   {
@@ -6615,14 +6620,14 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                     --mop.count;
                     goto end_pack_switch;
                   }
-                  // Fold consecutive xori RA, RA, uimm
+                  // Fold consecutive xori RA, RA, uimm (only valid when rt == rs).
                   const u8 rt = next.inst.RA;
                   const u8 rs = next.inst.RS;
                   u32 combined = mu.imm & 0xFFFFu;
                   u32 jj = j + 1;
                   // (jj - i) bound: keep the consumed-original span within the validate reference array.
                   // GATED on the validate flag so the lean shipping fold is byte-identical to before.
-                  while (jj < code_block.m_num_instructions &&
+                  while (rt == rs && jj < code_block.m_num_instructions &&
                          (!s_microop_fusion_validate ||
                           (jj - i) < ExecuteMicroOpsValidateOperands::kMaxOps))
                   {
@@ -6652,14 +6657,14 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                     --mop.count;
                     goto end_pack_switch;
                   }
-                  // Fold consecutive xoris RA, RA, uimm
+                  // Fold consecutive xoris RA, RA, uimm (only valid when rt == rs).
                   const u8 rt = next.inst.RA;
                   const u8 rs = next.inst.RS;
                   u32 combined = mu.imm & 0xFFFFu;
                   u32 jj = j + 1;
                   // (jj - i) bound: keep the consumed-original span within the validate reference array.
                   // GATED on the validate flag so the lean shipping fold is byte-identical to before.
-                  while (jj < code_block.m_num_instructions &&
+                  while (rt == rs && jj < code_block.m_num_instructions &&
                          (!s_microop_fusion_validate ||
                           (jj - i) < ExecuteMicroOpsValidateOperands::kMaxOps))
                   {
