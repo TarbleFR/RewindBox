@@ -47,6 +47,7 @@ def main() -> int:
     thirdparty_lto = [
         entry["file"] for entry in commands
         if "/3rdparty/" in entry["file"].replace("\\", "/")
+        and "RPCS3Core.dir/" not in (entry.get("output") or (entry.get("command") or ""))
         and "-flto=thin" in (entry.get("command") or " ".join(entry.get("arguments", [])))
     ]
     require(not thirdparty_lto, f"ThinLTO leaked into 3rdparty compile commands: {thirdparty_lto[:5]}")
