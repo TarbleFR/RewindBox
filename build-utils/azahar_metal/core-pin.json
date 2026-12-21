@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 50901462928,
-  "job": 157122748765,
+  "run": 50914084416,
+  "job": 157165917421,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17482066803,
-  "name": "AzaharMetalCore-1622977165fa0748466707bae059cc45556da622",
-  "bytes": 8154066,
-  "sha256": "dfbea42fbcf1c2786512efd1aaca04cbc94cdb3232e3b831f62dd6b4e7cb2b3c",
-  "expiresAt": "2027-01-04T21:22:27Z",
+  "artifact": 17486058599,
+  "name": "AzaharMetalCore-e62716f9fe1998906390fd4bf8d378ef4131e7fc",
+  "bytes": 8155753,
+  "sha256": "e604a40d42595d7a6a5d971a262c7c0cfe57b711945645c52f336b0e1a91bfb5",
+  "expiresAt": "2027-01-04T22:29:12Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "6fd8ac2511c86f993d182b0652091494e12376cf0478576d13a549f78f159c8e",
-      "bytes": 31722168
+      "sha256": "b40c5fcdcda4dc571b5884c3caf985806c104a4190766c4ca8adda316ff95fbc",
+      "bytes": 31722176
     }
   },
   "metallib": {
     "sha256": "870c8cf66b73bc98f77168033657717a38d6a5a54a831a322cb7761c2115a0be",
     "bytes": 144806
   },
-  "packagedFingerprint": "dc714027ef51eb7a674f9e708ca31668ec1ff36b34180b02e4f8af00854699af",
+  "packagedFingerprint": "21063c118cd992e8698f400a5f4270ae4740300c9b9514c4ae8d05699fe081c4",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 50890786164,
-    "artifact": 17476024166,
-    "packagedFingerprint": "a7861ef5ec1350d5bb42255373d4618bbbe3976975f014e669b8032e7cc02832",
-    "reason": "rc59: restore 3DS in-game unified catalogs (FlagBrew/Sharkive live cheats + upstream CheatEngine loaded_title_id reload fix, NeoTextureHDPage HD textures + live set_custom_textures ABI, Delta/Manic 3DS skins + set_custom_layout dual-screen ABI, and RBTranslationSessionHandle auto-translation) while preserving all rc58 Metal 4/MetalFX/FI optimizations"
+    "run": 50901462928,
+    "artifact": 17482066803,
+    "packagedFingerprint": "dc714027ef51eb7a674f9e708ca31668ec1ff36b34180b02e4f8af00854699af",
+    "reason": "rc60: fix Min/Max blend companion channel & RGB8 alpha mask, TEV intra-stage overwrite, lighting LUT index, Shadow2D/ShadowCube, and RotateSlot RAM-pressure churn"
   }
 }
