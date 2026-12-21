@@ -172,7 +172,6 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private readonly ulong[] _boundStageSet2Digest = new ulong[3];
     private readonly ulong[] _boundStageSet3Digest = new ulong[3];
     private bool _activeCmdHasBindless;
-    private double _frameAsyncCompileBudgetMs = 8.0;
     private double _frameCriticalHoldBudgetMs = 80.0;
     private int _disposed;
     private long _skipDrawCull;
@@ -513,7 +512,6 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     internal void ResetFrameCompileBudget()
     {
-        _frameAsyncCompileBudgetMs = 8.0;
         _frameCriticalHoldBudgetMs = 80.0;
     }
 
@@ -1906,15 +1904,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             EnsureFramebufferClassified(out bool useBoundedHold, out bool canSkipAsync);
             if (canSkipAsync)
             {
-                int waitMs = _frameAsyncCompileBudgetMs > 0.5
-                    ? (int)Math.Min(4.0, Math.Ceiling(_frameAsyncCompileBudgetMs))
-                    : 0;
+                // Non-blocking urgent escalation: never sleep the render thread in Monitor.Wait
+                // while a 50-300 ms shader compile is running on the UserInitiated demand workers.
                 long t0 = Stopwatch.GetTimestamp();
-                bool ready = _program.TryWaitNativeReady(waitMs);
-                long waitTicks = Stopwatch.GetTimestamp() - t0;
-                _profDrawWaitTicks += waitTicks;
-                double elapsedMs = waitTicks * 1000.0 / Stopwatch.Frequency;
-                _frameAsyncCompileBudgetMs = Math.Max(0.0, _frameAsyncCompileBudgetMs - elapsedMs);
+                bool ready = _program.TryWaitNativeReady(0);
+                _profDrawWaitTicks += Stopwatch.GetTimestamp() - t0;
                 if (!ready)
                 {
                     _currentPassHadSkippedDraw = true;
@@ -1956,9 +1950,6 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (vsHandle == 0)
         {
             EnsureFramebufferClassified(out bool useBoundedHold, out bool canSkipAsync);
-            int vsWaitMs = canSkipAsync && _frameAsyncCompileBudgetMs > 0.5
-                ? (int)Math.Min(4.0, Math.Ceiling(_frameAsyncCompileBudgetMs))
-                : 0;
             long vst0 = Stopwatch.GetTimestamp();
             vsHandle = _program.GetVertexShaderForState(
                 _topology,
@@ -1968,15 +1959,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 out firstVbSlot,
                 out vsNeedsSizes,
                 allowBlocking: !canSkipAsync,
-                asyncWaitMs: vsWaitMs);
+                asyncWaitMs: 0);
             long vsTicks = Stopwatch.GetTimestamp() - vst0;
             _profDrawWaitTicks += vsTicks;
-            if (vsWaitMs > 0)
-            {
-                double vsElapsed = vsTicks * 1000.0 / Stopwatch.Frequency;
-                _frameAsyncCompileBudgetMs = Math.Max(0.0, _frameAsyncCompileBudgetMs - vsElapsed);
-            }
-            else if (!canSkipAsync && useBoundedHold)
+            if (!canSkipAsync && useBoundedHold)
             {
                 double vsElapsed = vsTicks * 1000.0 / Stopwatch.Frequency;
                 if (vsElapsed > 0.1)
@@ -2045,23 +2031,31 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 psoKey = BuildCurrentPipelineKeyFast(firstVbSlot, flipVertY);
                 if (!_program.TryGetCachedGraphicsPipeline(in psoKey, out pso))
                 {
-                    var desc = BuildCurrentRenderPipelineDesc(firstVbSlot, out _);
                     EnsureFramebufferClassified(out bool useBoundedHold, out bool canSkipAsync);
+                    if (canSkipAsync && _program.IsGraphicsPipelinePendingOrFailed(in psoKey))
+                    {
+                        _profDrawStateTicks += Math.Max(0L, (Stopwatch.GetTimestamp() - tIter0) - iterWaitTicks);
+                        _currentPassHadSkippedDraw = true;
+                        _skipDrawNoPso++;
+                        return;
+                    }
+                    var desc = BuildCurrentRenderPipelineDesc(firstVbSlot, out _);
                     if (canSkipAsync)
                     {
-                        int psoWaitMs = _frameAsyncCompileBudgetMs > 0.5
-                            ? (int)Math.Min(4.0, Math.Ceiling(_frameAsyncCompileBudgetMs))
-                            : 0;
+                        // Synchronous archive_only_fast_lookup (<0.1 ms) runs inside TryGetOrEnqueueGraphicsPipeline
+                        // even with timeoutMs=0; on miss, enqueue urgently without sleeping the render thread.
                         long pt0 = Stopwatch.GetTimestamp();
-                        pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in psoKey, psoWaitMs);
+                        pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in psoKey, 0);
                         long pTicks = Stopwatch.GetTimestamp() - pt0;
                         iterWaitTicks += pTicks;
                         _profDrawWaitTicks += pTicks;
-                        double pElapsedMs = pTicks * 1000.0 / Stopwatch.Frequency;
-                        _frameAsyncCompileBudgetMs = Math.Max(0.0, _frameAsyncCompileBudgetMs - pElapsedMs);
                     }
                     else
                     {
+                        if (_program.IsAsyncCompileEnabled)
+                        {
+                            _asyncHeldDraws++;
+                        }
                         long pt0 = Stopwatch.GetTimestamp();
                         pso = _program.GetOrCreateGraphicsPipeline(in desc, in psoKey);
                         long pTicks = Stopwatch.GetTimestamp() - pt0;
@@ -2348,15 +2342,9 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             EnsureFramebufferClassified(out bool useBoundedHold, out bool canSkipAsync);
             if (canSkipAsync)
             {
-                int waitMs = _frameAsyncCompileBudgetMs > 0.5
-                    ? (int)Math.Min(4.0, Math.Ceiling(_frameAsyncCompileBudgetMs))
-                    : 0;
                 long t0 = Stopwatch.GetTimestamp();
-                bool ready = _program.TryWaitNativeReady(waitMs);
-                long waitTicks = Stopwatch.GetTimestamp() - t0;
-                _profDrawWaitTicks += waitTicks;
-                double elapsedMs = waitTicks * 1000.0 / Stopwatch.Frequency;
-                _frameAsyncCompileBudgetMs = Math.Max(0.0, _frameAsyncCompileBudgetMs - elapsedMs);
+                bool ready = _program.TryWaitNativeReady(0);
+                _profDrawWaitTicks += Stopwatch.GetTimestamp() - t0;
                 if (!ready)
                 {
                     _currentPassHadSkippedDraw = true;
@@ -2398,9 +2386,6 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (vsHandle == 0)
         {
             EnsureFramebufferClassified(out bool useBoundedHold, out bool canSkipAsync);
-            int vsWaitMs = canSkipAsync && _frameAsyncCompileBudgetMs > 0.5
-                ? (int)Math.Min(4.0, Math.Ceiling(_frameAsyncCompileBudgetMs))
-                : 0;
             long vst0 = Stopwatch.GetTimestamp();
             vsHandle = _program.GetVertexShaderForState(
                 _topology,
@@ -2410,15 +2395,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 out firstVbSlot,
                 out vsNeedsSizes,
                 allowBlocking: !canSkipAsync,
-                asyncWaitMs: vsWaitMs);
+                asyncWaitMs: 0);
             long vsTicks = Stopwatch.GetTimestamp() - vst0;
             _profDrawWaitTicks += vsTicks;
-            if (vsWaitMs > 0)
-            {
-                double vsElapsed = vsTicks * 1000.0 / Stopwatch.Frequency;
-                _frameAsyncCompileBudgetMs = Math.Max(0.0, _frameAsyncCompileBudgetMs - vsElapsed);
-            }
-            else if (!canSkipAsync && useBoundedHold)
+            if (!canSkipAsync && useBoundedHold)
             {
                 double vsElapsed = vsTicks * 1000.0 / Stopwatch.Frequency;
                 if (vsElapsed > 0.1)
@@ -2467,23 +2447,29 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 var key = BuildCurrentPipelineKeyFast(firstVbSlot, flipVertY);
                 if (!_program.TryGetCachedGraphicsPipeline(in key, out ulong pso))
                 {
-                    var desc = BuildCurrentRenderPipelineDesc(firstVbSlot, out _);
                     EnsureFramebufferClassified(out bool useBoundedHold, out bool canSkipAsync);
+                    if (canSkipAsync && _program.IsGraphicsPipelinePendingOrFailed(in key))
+                    {
+                        _profDrawStateTicks += Math.Max(0L, (Stopwatch.GetTimestamp() - tIter0) - iterWaitTicks);
+                        _currentPassHadSkippedDraw = true;
+                        _skipDrawNoPso++;
+                        return false;
+                    }
+                    var desc = BuildCurrentRenderPipelineDesc(firstVbSlot, out _);
                     if (canSkipAsync)
                     {
-                        int psoWaitMs = _frameAsyncCompileBudgetMs > 0.5
-                            ? (int)Math.Min(4.0, Math.Ceiling(_frameAsyncCompileBudgetMs))
-                            : 0;
                         long pt0 = Stopwatch.GetTimestamp();
-                        pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in key, psoWaitMs);
+                        pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in key, 0);
                         long pTicks = Stopwatch.GetTimestamp() - pt0;
                         iterWaitTicks += pTicks;
                         _profDrawWaitTicks += pTicks;
-                        double pElapsedMs = pTicks * 1000.0 / Stopwatch.Frequency;
-                        _frameAsyncCompileBudgetMs = Math.Max(0.0, _frameAsyncCompileBudgetMs - pElapsedMs);
                     }
                     else
                     {
+                        if (_program.IsAsyncCompileEnabled)
+                        {
+                            _asyncHeldDraws++;
+                        }
                         long pt0 = Stopwatch.GetTimestamp();
                         pso = _program.GetOrCreateGraphicsPipeline(in desc, in key);
                         long pTicks = Stopwatch.GetTimestamp() - pt0;

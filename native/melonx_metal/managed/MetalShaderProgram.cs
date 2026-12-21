@@ -2038,6 +2038,9 @@ internal sealed class MetalProgram : IProgram
 
     public byte[] GetBinary() => Array.Empty<byte>();
 
+    internal bool IsGraphicsPipelinePendingOrFailed(in GraphicsPipelineKey key)
+        => _pendingGraphicsPipelines.ContainsKey(key) || _failedGraphicsPipelines.ContainsKey(key);
+
     internal bool TryGetCachedGraphicsPipeline(in GraphicsPipelineKey key, out ulong pso)
     {
         if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _nativeReady) == 0)
