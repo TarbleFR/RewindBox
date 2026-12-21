@@ -21,6 +21,7 @@
 #import "BeetleMetalJitArena.h"
 #import "BeetleMetalJitSession.h"
 #import "BeetleMetalSkinOverlay.h"
+#import "BeetleMetalSlangHost.h"
 #import "BeetleMetalUpscaleStudio.h"
 
 #import <achievement_translation/RBAchievementTranslation.h>
@@ -1018,6 +1019,8 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 - (void)closeQuickMenuAndResume;
 - (void)pushInputForPort:(uint32_t)port;
 - (void)reloadMenuData;
+- (NSArray<NSDictionary*>*)buildSlangPageSections;
+- (void)pushSlangCategoryPage:(NSString*)category;
 - (void)stopAndDismiss;
 @end
 
@@ -1027,6 +1030,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     BeetleMetalSkinOverlay* _skinOverlay;
     BeetleMetalAchievements* _achievements;
     BeetleMetalCheats* _cheatManager;
+    BeetleMetalSlangHost* _slangHost;
     RBTranslationSessionHandle* _translationSession;
     UIButton* _menuButton;
     RBPerformanceHudView* _perfOverlay;
@@ -1040,6 +1044,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     BOOL _closing;
     BOOL _skinOverlayLoaded;
     BOOL _skinScopeGame;
+    BOOL _shaderScopeGame;
     BOOL _pendingHdReloadOnMenuReturn;
     BOOL _orientationRestored;
     BOOL _applyingOverlayLayout;
@@ -1061,9 +1066,6 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     NSUInteger _liveTelemetryTick;
     NSString* _discSerial;
     NSString* _discTitle;
-#if RB_BEETLE_METAL_HAVE_SLANG
-    NeoSlangChain* _slangChain;
-#endif
 }
 
 - (BOOL)prefersStatusBarHidden { return YES; }
@@ -1789,6 +1791,27 @@ static const int kBeetleMetalStateSlots = 5;
         [self.achievementConfiguration[@"enabled"] boolValue] &&
         [self.achievementConfiguration[@"hardcore"] boolValue];
     _hasEnabledCheats = [_cheatManager prepareOnBootAllowAutoEnable:!hardcoreConfigured];
+
+    if (!_slangHost) {
+        _slangHost = [[BeetleMetalSlangHost alloc] initWithCoreAPI:self.api
+                                                          instance:self.instance
+                                                       frontendDir:self.frontendDir
+                                                           gameKey:self.gameKey];
+        _shaderScopeGame = _slangHost.hasGameSpecificShader;
+        _slangHost.onStateChanged = ^{
+            __typeof__(self) s = weakSelf;
+            if (!s) return;
+            [s reloadMenuData];
+            UIViewController* top = s->_menuNav.topViewController;
+            if ([top isKindOfClass:RBBeetleMetalMenuViewController.class] &&
+                [top.title isEqualToString:@"Shaders Slang"]) {
+                RBBeetleMetalMenuViewController* p = (RBBeetleMetalMenuViewController*)top;
+                p.sections = [s buildSlangPageSections];
+                [p.tableView reloadData];
+            }
+        };
+        [_slangHost restoreSavedShaderOnBoot];
+    }
 }
 
 - (void)setupHaptics {
@@ -3055,6 +3078,131 @@ static NSString* AspectModeLabel(uint32_t m) {
     [_menuNav pushViewController:page animated:YES];
 }
 
+- (NSArray<NSDictionary*>*)buildSlangPageSections {
+    __weak __typeof__(self) weakSelf = self;
+    NSMutableArray* sections = [NSMutableArray array];
+    const BOOL gameScope = _shaderScopeGame && self.gameKey.length > 0;
+    NSString* activeId = _slangHost.activePresetId;
+
+    NSMutableArray* statusRows = [NSMutableArray array];
+    if (self.gameKey.length > 0) {
+        [statusRows addObject:[RBBeetleMetalMenuRow
+            rowWithTitle:@"Portée du réglage"
+                  detail:(gameScope ? @"Ce jeu uniquement" : @"Toute la console PlayStation")
+             destructive:NO
+                 handler:^{
+            __typeof__(self) s = weakSelf;
+            if (!s) return;
+            s->_shaderScopeGame = !s->_shaderScopeGame;
+            UIViewController* top = s->_menuNav.topViewController;
+            if ([top isKindOfClass:RBBeetleMetalMenuViewController.class]) {
+                RBBeetleMetalMenuViewController* p = (RBBeetleMetalMenuViewController*)top;
+                p.sections = [s buildSlangPageSections];
+                [p.tableView reloadData];
+            }
+        }]];
+    }
+    RBBeetleMetalMenuRow* offRow = [RBBeetleMetalMenuRow
+        rowWithTitle:@"Aucun (shaders Metal natifs)"
+              detail:(_slangHost.compiling ? @"Compilation Slang en cours…" : _slangHost.lastErrorMessage)
+         destructive:NO
+             handler:^{
+        __typeof__(self) s = weakSelf;
+        if (!s || !s->_slangHost) return;
+        const BOOL gScope = s->_shaderScopeGame && s.gameKey.length > 0;
+        [s->_slangHost disableShaderWithGameScope:gScope];
+    }];
+    offRow.checked = (activeId.length == 0);
+    [statusRows addObject:offRow];
+    [sections addObject:@{ @"title" : @"Shader Slang actif", @"rows" : statusRows }];
+
+    NSArray<NSDictionary<NSString*, NSString*>*>* installed = [_slangHost installedPresets];
+    if (installed.count > 0) {
+        NSMutableArray* instRows = [NSMutableArray array];
+        for (NSDictionary<NSString*, NSString*>* item in installed) {
+            NSString* pid = item[@"id"];
+            NSString* name = item[@"name"] ?: pid;
+            NSString* cat = item[@"category"];
+            RBBeetleMetalMenuRow* row = [RBBeetleMetalMenuRow
+                rowWithTitle:name
+                      detail:cat
+                 destructive:NO
+                     handler:^{
+                __typeof__(self) s = weakSelf;
+                if (!s || !s->_slangHost) return;
+                const BOOL gScope = s->_shaderScopeGame && s.gameKey.length > 0;
+                [s->_slangHost activateInstalledPreset:pid gameScope:gScope];
+            }];
+            row.checked = [activeId isEqualToString:pid];
+            [instRows addObject:row];
+        }
+        [sections addObject:@{ @"title" : @"Installés (partagés Libretro)", @"rows" : instRows }];
+    }
+
+    NSArray<NSString*>* categories = [_slangHost catalogCategories];
+    if (categories.count > 0) {
+        NSMutableArray* catRows = [NSMutableArray array];
+        for (NSString* cat in categories) {
+            [catRows addObject:[RBBeetleMetalMenuRow
+                rowWithTitle:cat.capitalizedString
+                      detail:@"Catalogue unifié ›"
+                 destructive:NO
+                     handler:^{
+                [weakSelf pushSlangCategoryPage:cat];
+            }]];
+        }
+        [sections addObject:@{ @"title" : @"Catalogue unifié (slang-shaders)", @"rows" : catRows }];
+    }
+    return sections;
+}
+
+- (void)pushSlangCategoryPage:(NSString*)category {
+    if (!_menuNav || !_slangHost) return;
+    __weak __typeof__(self) weakSelf = self;
+    NSArray<NSDictionary<NSString*, id>*>* entries = [_slangHost catalogEntriesInCategory:category];
+    NSString* activeId = _slangHost.activePresetId;
+    NSMutableArray* rows = [NSMutableArray array];
+    const NSUInteger cap = std::min<NSUInteger>(entries.count, 120u);
+    for (NSUInteger i = 0; i < cap; ++i) {
+        NSDictionary<NSString*, id>* entry = entries[i];
+        NSString* pid = entry[@"id"];
+        NSString* name = entry[@"name"] ?: pid;
+        const BOOL installed = [entry[@"installed"] boolValue];
+        const BOOL installing = [entry[@"installing"] boolValue];
+        NSString* detail = installing ? @"Téléchargement…" : (installed ? @"Installé" : @"Télécharger & activer");
+        RBBeetleMetalMenuRow* row = [RBBeetleMetalMenuRow
+            rowWithTitle:name
+                  detail:detail
+             destructive:NO
+                 handler:^{
+            __typeof__(self) s = weakSelf;
+            if (!s || !s->_slangHost) return;
+            const BOOL gScope = s->_shaderScopeGame && s.gameKey.length > 0;
+            [s->_slangHost installAndActivateCatalogId:pid gameScope:gScope];
+            [s->_menuNav popViewControllerAnimated:YES];
+        }];
+        row.checked = [activeId isEqualToString:pid];
+        [rows addObject:row];
+    }
+    RBBeetleMetalMenuViewController* page = [[RBBeetleMetalMenuViewController alloc] init];
+    page.title = category.capitalizedString;
+    page.sections = @[ @{ @"title" : @"Presets Slang vérifiés", @"rows" : rows } ];
+    page.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
+    page.onQuit = ^{ [weakSelf stopAndDismiss]; };
+    [_menuNav pushViewController:page animated:YES];
+}
+
+- (void)pushSlangShadersPage {
+    if (!_menuNav || !_slangHost) return;
+    __weak __typeof__(self) weakSelf = self;
+    RBBeetleMetalMenuViewController* page = [[RBBeetleMetalMenuViewController alloc] init];
+    page.title = @"Shaders Slang";
+    page.sections = [self buildSlangPageSections];
+    page.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
+    page.onQuit = ^{ [weakSelf stopAndDismiss]; };
+    [_menuNav pushViewController:page animated:YES];
+}
+
 - (NSArray<NSDictionary*>*)buildMenuSections {
     __weak __typeof__(self) weakSelf = self;
 
@@ -3177,6 +3325,14 @@ static NSString* AspectModeLabel(uint32_t m) {
             cfg.post_filter = (cfg.post_filter + 1u) % 6u;
             [s applyLiveGraphicsConfig:cfg persist:YES resolutionExplicit:NO];
             [s reloadMenuData];
+        }],
+        [RBBeetleMetalMenuRow rowWithTitle:@"Shaders Slang (Catalogue)"
+                                    detail:(_slangHost.compiling
+                                                ? @"Compilation… ›"
+                                                : [(_slangHost.activePresetName ?: @"Aucun") stringByAppendingString:@" ›"])
+                               destructive:NO
+                                   handler:^{
+            [weakSelf pushSlangShadersPage];
         }],
         [RBBeetleMetalMenuRow rowWithTitle:@"Anti-aliasing SMAA"
                                     detail:smaaName(g.smaa_preset)
@@ -3541,6 +3697,8 @@ static NSString* AspectModeLabel(uint32_t m) {
     [BeetleMetalSkinOverlay clearImageCache];
     [_translationSession invalidate];
     _translationSession = nil;
+    [_slangHost invalidate];
+    _slangHost = nil;
     [_cheatManager invalidate];
     _cheatManager = nil;
 
@@ -3597,6 +3755,8 @@ static NSString* AspectModeLabel(uint32_t m) {
     }
     [_translationSession invalidate];
     _translationSession = nil;
+    [_slangHost invalidate];
+    _slangHost = nil;
     [_cheatManager invalidate];
     _cheatManager = nil;
     if (!_orientationRestored) {
