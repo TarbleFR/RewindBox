@@ -1155,7 +1155,7 @@ rbx_metal_status_t rbx_metal_buffer_create(
 
     @autoreleasepool {
         std::lock_guard<std::mutex> lock(ctx->mutex);
-        uint64_t maxLen = static_cast<uint64_t>([ctx->device maxBufferLength]);
+        uint64_t maxLen = rbx_metal::DeviceMaxBufferLengthLocked(ctx);
         if (size > maxLen) {
             return RBX_METAL_ERR_OOM;
         }
@@ -1251,7 +1251,7 @@ rbx_metal_status_t rbx_metal_buffer_create_unified_nocopy(
 
     @autoreleasepool {
         std::lock_guard<std::mutex> lock(ctx->mutex);
-        uint64_t maxLen = static_cast<uint64_t>([ctx->device maxBufferLength]);
+        uint64_t maxLen = rbx_metal::DeviceMaxBufferLengthLocked(ctx);
         if (size > maxLen) {
             return RBX_METAL_ERR_OOM;
         }
@@ -1408,18 +1408,23 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
         }
         bool hadRenderEnc = rbx_metal::HasActiveRenderEncLocked(ctx);
         rbx_metal::BumpBufferWriteGenerationLocked(ctx, it->second);
-        uint64_t completedSeq = rbx_metal::RefreshCompletedCmdSeqLocked(ctx);
         bool conflictsActiveCmd = rbx_metal::DoesBufferRangeConflictActiveCmdLocked(ctx, it->second, offset, size);
-        uint64_t inFlightSeq = rbx_metal::GetBufferInFlightCmdSeqLocked(ctx, it->second);
-        bool bufSafeForCpuWrite = !conflictsActiveCmd &&
-                                  (completedSeq >= inFlightSeq) &&
-                                  !rbx_metal::IsResourcePreloadActiveLocked(ctx, it->second.lastPreloadTag);
-        if (it->second.hostPtr && it->second.textureAliasCount == 0u && bufSafeForCpuWrite) {
-            std::memcpy(static_cast<uint8_t *>(it->second.hostPtr) + offset, src, static_cast<size_t>(size));
-            return RBX_METAL_OK;
+        if (it->second.hostPtr && it->second.textureAliasCount == 0u && !conflictsActiveCmd) {
+            uint64_t inFlightSeq = rbx_metal::GetBufferInFlightCmdSeqLocked(ctx, it->second);
+            uint64_t completedSeq = ctx->asyncState
+                ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
+                : 0ull;
+            if (completedSeq < inFlightSeq) {
+                completedSeq = rbx_metal::RefreshCompletedCmdSeqLocked(ctx);
+            }
+            if (completedSeq >= inFlightSeq &&
+                !rbx_metal::IsResourcePreloadActiveLocked(ctx, it->second.lastPreloadTag)) {
+                std::memcpy(static_cast<uint8_t *>(it->second.hostPtr) + offset, src, static_cast<size_t>(size));
+                return RBX_METAL_OK;
+            }
         }
         @autoreleasepool {
-            if (size > static_cast<uint64_t>([ctx->device maxBufferLength])) {
+            if (size > rbx_metal::DeviceMaxBufferLengthLocked(ctx)) {
                 return RBX_METAL_ERR_OOM;
             }
 
@@ -1574,7 +1579,7 @@ rbx_metal_status_t rbx_metal_buffer_read(
         if (backgrounded) {
             return RBX_METAL_ERR_LAYER;
         }
-        if (size > static_cast<uint64_t>([ctx->device maxBufferLength])) {
+        if (size > rbx_metal::DeviceMaxBufferLengthLocked(ctx)) {
             return RBX_METAL_ERR_OOM;
         }
         // Only commit activeCmd if this Private buffer was touched in the open command buffer;
@@ -1705,26 +1710,31 @@ rbx_metal_status_t rbx_metal_buffer_copy_ex(
             return RBX_METAL_OK;
         }
         bool hadRenderEnc = rbx_metal::HasActiveRenderEncLocked(ctx);
-        uint64_t completedSeq = rbx_metal::RefreshCompletedCmdSeqLocked(ctx);
-        bool preloadIdleSrc = !rbx_metal::IsResourcePreloadActiveLocked(ctx, sit->second.lastPreloadTag);
-        bool preloadIdleDst = !rbx_metal::IsResourcePreloadActiveLocked(ctx, dit->second.lastPreloadTag);
         bool srcActiveWritten = rbx_metal::DoesBufferRangeHaveActiveWriteLocked(ctx, sit->second, src_offset, size);
         bool dstConflictsActive = rbx_metal::DoesBufferRangeConflictActiveCmdLocked(ctx, dit->second, dst_offset, size);
-        uint64_t srcInFlightSeq = rbx_metal::GetBufferInFlightCmdSeqLocked(ctx, sit->second);
-        uint64_t dstInFlightSeq = rbx_metal::GetBufferInFlightCmdSeqLocked(ctx, dit->second);
         if (ctx->dirtyFallbackTextures.empty() &&
             sit->second.hostPtr && dit->second.hostPtr &&
             sit->second.textureAliasCount == 0u && dit->second.textureAliasCount == 0u &&
-            !srcActiveWritten && !dstConflictsActive &&
-            completedSeq >= srcInFlightSeq &&
-            completedSeq >= dstInFlightSeq &&
-            preloadIdleSrc && preloadIdleDst) {
-            std::memmove(
-                static_cast<uint8_t *>(dit->second.hostPtr) + dst_offset,
-                static_cast<const uint8_t *>(sit->second.hostPtr) + src_offset,
-                static_cast<size_t>(size));
-            rbx_metal::BumpBufferWriteGenerationLocked(ctx, dit->second);
-            return RBX_METAL_OK;
+            !srcActiveWritten && !dstConflictsActive) {
+            uint64_t reqSeq = std::max(
+                rbx_metal::GetBufferInFlightCmdSeqLocked(ctx, sit->second),
+                rbx_metal::GetBufferInFlightCmdSeqLocked(ctx, dit->second));
+            uint64_t completedSeq = ctx->asyncState
+                ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
+                : 0ull;
+            if (completedSeq < reqSeq) {
+                completedSeq = rbx_metal::RefreshCompletedCmdSeqLocked(ctx);
+            }
+            if (completedSeq >= reqSeq &&
+                !rbx_metal::IsResourcePreloadActiveLocked(ctx, sit->second.lastPreloadTag) &&
+                !rbx_metal::IsResourcePreloadActiveLocked(ctx, dit->second.lastPreloadTag)) {
+                std::memmove(
+                    static_cast<uint8_t *>(dit->second.hostPtr) + dst_offset,
+                    static_cast<const uint8_t *>(sit->second.hostPtr) + src_offset,
+                    static_cast<size_t>(size));
+                rbx_metal::BumpBufferWriteGenerationLocked(ctx, dit->second);
+                return RBX_METAL_OK;
+            }
         }
         @autoreleasepool {
             bool sameBufOverlap = (sit->second.buffer == dit->second.buffer &&
@@ -1764,7 +1774,7 @@ rbx_metal_status_t rbx_metal_buffer_copy_ex(
                 return RBX_METAL_ERR_INVALID_ARG;
             }
             if (sameBufOverlap) {
-                if (size > static_cast<uint64_t>([ctx->device maxBufferLength])) {
+                if (size > rbx_metal::DeviceMaxBufferLengthLocked(ctx)) {
                     if (out_ended_render_pass && hadRenderEnc && !rbx_metal::HasActiveRenderEncLocked(ctx)) {
                         *out_ended_render_pass = 1u;
                     }
@@ -1857,7 +1867,7 @@ rbx_metal_status_t rbx_metal_buffer_fill(
         }
 
         // General 32-bit pattern fill staged cleanly onto upload ring / activeCmd.
-        if (size > static_cast<uint64_t>([ctx->device maxBufferLength])) {
+        if (size > rbx_metal::DeviceMaxBufferLengthLocked(ctx)) {
             return RBX_METAL_ERR_OOM;
         }
         id<MTLBuffer> staging = nil;
@@ -2548,7 +2558,7 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
             }
             NSUInteger tbAlign = std::max<NSUInteger>(16u, tbMinAlign);
             uint32_t texelCount = std::max<uint32_t>(1u, width);
-            uint64_t maxBufLen = static_cast<uint64_t>([ctx->device maxBufferLength]);
+            uint64_t maxBufLen = rbx_metal::DeviceMaxBufferLengthLocked(ctx);
             uint64_t minRowBytes = static_cast<uint64_t>(texelCount) * texelBytes;
             if (minRowBytes == 0ull || minRowBytes > maxBufLen) {
                 return RBX_METAL_ERR_UNSUPPORTED;
@@ -3102,10 +3112,11 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
             }
         }
         if (!usedInActiveCmd) {
-            if (ctx->activeCmdTextures.find((__bridge const void *)dstTex) != ctx->activeCmdTextures.end()) {
+            const void *tk = it->second.texKey ? it->second.texKey : (__bridge const void *)dstTex;
+            if (ctx->activeCmdTextures.find(tk) != ctx->activeCmdTextures.end()) {
                 usedInActiveCmd = true;
-            } else if (id<MTLTexture> parent = [dstTex parentTexture]) {
-                if (ctx->activeCmdTextures.find((__bridge const void *)parent) != ctx->activeCmdTextures.end()) {
+            } else if (it->second.parentTexKey != nullptr) {
+                if (ctx->activeCmdTextures.find(it->second.parentTexKey) != ctx->activeCmdTextures.end()) {
                     usedInActiveCmd = true;
                 }
             }
@@ -3131,7 +3142,7 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
             uint64_t sImgBytes = sBpr * effH;
             uint64_t dTotal = dImgBytes * depth;
             uint64_t sTotal = sImgBytes * depth;
-            uint64_t maxBufLen = static_cast<uint64_t>([ctx->device maxBufferLength]);
+            uint64_t maxBufLen = rbx_metal::DeviceMaxBufferLengthLocked(ctx);
             if (dTotal == 0ull || sTotal == 0ull || dTotal > maxBufLen || sTotal > maxBufLen) {
                 return RBX_METAL_ERR_OOM;
             }
@@ -3232,7 +3243,7 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
         } else {
             requiredBytes = effBpr * numRows;
         }
-        uint64_t maxBufLen = static_cast<uint64_t>([ctx->device maxBufferLength]);
+        uint64_t maxBufLen = rbx_metal::DeviceMaxBufferLengthLocked(ctx);
         if (requiredBytes == 0ull || requiredBytes > maxBufLen || effBpr > 32767ull * blockBytes) {
             return RBX_METAL_ERR_OOM;
         }
@@ -3250,7 +3261,10 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
             if (!staging) return RBX_METAL_ERR_OOM;
             rbx_metal::TrackTransientResidencyLocked(ctx, staging, requiredBytes);
         }
-        uint8_t *dstPtr = static_cast<uint8_t *>([staging contents]) + stagingOff;
+        uint8_t *dstBase = (staging == ctx->uploadRingActive && ctx->uploadRingActivePtr)
+            ? ctx->uploadRingActivePtr
+            : static_cast<uint8_t *>([staging contents]);
+        uint8_t *dstPtr = dstBase + stagingOff;
 
         if (is1D || (effBpr == bytes_per_row && (effBpi == 0ull || effBpi == bytes_per_image))) {
             uint64_t copyLen = std::min<uint64_t>(pixel_bytes, requiredBytes);
@@ -3259,21 +3273,41 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
                 std::memset(dstPtr + copyLen, 0, static_cast<size_t>(requiredBytes - copyLen));
             }
         } else {
-            std::memset(dstPtr, 0, static_cast<size_t>(requiredBytes));
             const uint8_t *srcPtr = static_cast<const uint8_t *>(pixels);
             uint64_t srcRowBytes = bytes_per_row;
             uint64_t srcSliceStride = bytes_per_image > 0u ? static_cast<uint64_t>(bytes_per_image) : (srcRowBytes * numRows);
             uint64_t copyPerRow = std::min<uint64_t>(srcRowBytes, effBpr);
             uint64_t dstSliceStride = (effBpi > 0ull) ? effBpi : (effBpr * numRows);
+            uint64_t dstRowsBytes = effBpr * numRows;
             for (uint32_t d = 0u; d < depth; ++d) {
                 uint64_t srcSliceOff = static_cast<uint64_t>(d) * srcSliceStride;
                 uint64_t dstSliceOff = static_cast<uint64_t>(d) * dstSliceStride;
-                if (srcSliceOff >= pixel_bytes) break;
+                if (srcSliceOff >= pixel_bytes) {
+                    if (dstSliceOff < requiredBytes) {
+                        std::memset(dstPtr + dstSliceOff, 0, static_cast<size_t>(requiredBytes - dstSliceOff));
+                    }
+                    break;
+                }
+                bool hitEofInSlice = false;
                 for (uint64_t r = 0ull; r < numRows; ++r) {
                     uint64_t srcOff = srcSliceOff + r * srcRowBytes;
-                    if (srcOff >= pixel_bytes) break;
+                    uint64_t dstRowOff = dstSliceOff + r * effBpr;
+                    if (srcOff >= pixel_bytes) {
+                        uint64_t sliceEnd = std::min<uint64_t>(dstSliceOff + dstSliceStride, requiredBytes);
+                        if (dstRowOff < sliceEnd) {
+                            std::memset(dstPtr + dstRowOff, 0, static_cast<size_t>(sliceEnd - dstRowOff));
+                        }
+                        hitEofInSlice = true;
+                        break;
+                    }
                     uint64_t avail = std::min<uint64_t>(copyPerRow, pixel_bytes - srcOff);
-                    std::memcpy(dstPtr + dstSliceOff + r * effBpr, srcPtr + srcOff, static_cast<size_t>(avail));
+                    std::memcpy(dstPtr + dstRowOff, srcPtr + srcOff, static_cast<size_t>(avail));
+                    if (avail < effBpr) {
+                        std::memset(dstPtr + dstRowOff + avail, 0, static_cast<size_t>(effBpr - avail));
+                    }
+                }
+                if (!hitEofInSlice && dstRowsBytes < dstSliceStride) {
+                    std::memset(dstPtr + dstSliceOff + dstRowsBytes, 0, static_cast<size_t>(dstSliceStride - dstRowsBytes));
                 }
             }
         }
@@ -3504,7 +3538,7 @@ rbx_metal_status_t rbx_metal_texture_readback_2d(
             uint64_t sBpr = AlignUpU64(static_cast<uint64_t>(width), 4ull);
             uint64_t dTotal = dBpr * effH;
             uint64_t sTotal = sBpr * effH;
-            uint64_t maxBufLen = static_cast<uint64_t>([ctx->device maxBufferLength]);
+            uint64_t maxBufLen = rbx_metal::DeviceMaxBufferLengthLocked(ctx);
             if (dTotal == 0ull || sTotal == 0ull || dTotal > maxBufLen || sTotal > maxBufLen) {
                 return RBX_METAL_ERR_OOM;
             }
@@ -3560,7 +3594,7 @@ rbx_metal_status_t rbx_metal_texture_readback_2d(
         uint64_t rowAlign = std::max<uint64_t>(blockBytes, 1ull);
         uint64_t effBpr = is1D ? 0ull : AlignUpU64(std::max<uint64_t>(bytes_per_row, minRowBytes), rowAlign);
         uint64_t requiredBytes = is1D ? minRowBytes : (effBpr * numRows);
-        uint64_t maxBufLen = static_cast<uint64_t>([ctx->device maxBufferLength]);
+        uint64_t maxBufLen = rbx_metal::DeviceMaxBufferLengthLocked(ctx);
         if (requiredBytes == 0ull || requiredBytes > maxBufLen || effBpr > 32767ull * blockBytes) {
             return RBX_METAL_ERR_OOM;
         }
@@ -3739,7 +3773,7 @@ rbx_metal_status_t rbx_metal_texture_copy(
                 uint64_t tmpBpr = AlignUpU64(static_cast<uint64_t>(width) * sBB, sBB);
                 uint64_t tmpBpi = tmpBpr * height;
                 uint64_t tmpBytes = tmpBpi * depth;
-                if (tmpBytes == 0ull || tmpBytes > static_cast<uint64_t>([ctx->device maxBufferLength])) {
+                if (tmpBytes == 0ull || tmpBytes > rbx_metal::DeviceMaxBufferLengthLocked(ctx)) {
                     return RBX_METAL_ERR_OOM;
                 }
                 id<MTLBuffer> tmp = [ctx->device newBufferWithLength:static_cast<NSUInteger>(tmpBytes)
@@ -3782,7 +3816,7 @@ rbx_metal_status_t rbx_metal_texture_copy(
                 uint64_t tmpBpr = AlignUpU64(static_cast<uint64_t>(blocksX) * sBB, sBB);
                 uint64_t tmpBpi = tmpBpr * blocksY;
                 uint64_t tmpBytes = tmpBpi * depth;
-                if (tmpBytes == 0ull || tmpBytes > static_cast<uint64_t>([ctx->device maxBufferLength])) {
+                if (tmpBytes == 0ull || tmpBytes > rbx_metal::DeviceMaxBufferLengthLocked(ctx)) {
                     return RBX_METAL_ERR_OOM;
                 }
                 id<MTLBuffer> tmp = [ctx->device newBufferWithLength:static_cast<NSUInteger>(tmpBytes)
@@ -4183,7 +4217,7 @@ rbx_metal_status_t rbx_metal_texture_copy_to_buffer(
         uint64_t rowAlign = std::max<uint64_t>(blockBytes, 1ull);
         uint64_t effBpr = is1D ? 0ull : AlignUpU64(std::max<uint64_t>(bytes_per_row, minRowBytes), rowAlign);
         uint64_t requiredBytes = is1D ? minRowBytes : (effBpr * numRows);
-        uint64_t maxBufLen = static_cast<uint64_t>([ctx->device maxBufferLength]);
+        uint64_t maxBufLen = rbx_metal::DeviceMaxBufferLengthLocked(ctx);
         if (requiredBytes == 0ull || requiredBytes > maxBufLen || effBpr > 32767ull * blockBytes) {
             return RBX_METAL_ERR_OOM;
         }

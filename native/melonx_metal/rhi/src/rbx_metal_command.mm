@@ -887,18 +887,16 @@ bool IsResourcePreloadActiveLocked(const DeviceContext *ctx, uint64_t lastPreloa
     if (HasPendingPreloadLocked(ctx) && lastPreloadTag == ctx->pendingPreloadTag) {
         return true;
     }
-    if (HasLastPreloadInFlightLocked(ctx)) {
-        uint64_t completedPreload = ctx->completedPreloadTag;
-        if (ctx->asyncState) {
-            completedPreload = std::max(
-                completedPreload,
-                ctx->asyncState->completedPreloadTag.load(std::memory_order_acquire));
-        }
-        if (lastPreloadTag > completedPreload) {
-            return true;
-        }
+    uint64_t completedPreload = ctx->completedPreloadTag;
+    if (ctx->asyncState) {
+        completedPreload = std::max(
+            completedPreload,
+            ctx->asyncState->completedPreloadTag.load(std::memory_order_acquire));
     }
-    return false;
+    if (lastPreloadTag <= completedPreload) {
+        return false;
+    }
+    return HasLastPreloadInFlightLocked(ctx);
 }
 
 bool HasLastPreloadInFlightLocked(const DeviceContext *ctx) {
@@ -3519,7 +3517,7 @@ id<MTLBuffer> EnsureSampArgBufferLocked(
         return rec.sampArgBuffer;
     }
     uint64_t sBytes = static_cast<uint64_t>(rec.count) * sizeof(uint64_t);
-    if (sBytes == 0ull || sBytes > static_cast<uint64_t>([ctx->device maxBufferLength])) return nil;
+    if (sBytes == 0ull || sBytes > rbx_metal::DeviceMaxBufferLengthLocked(ctx)) return nil;
     rec.sampArgBuffer = [ctx->device newBufferWithLength:static_cast<NSUInteger>(sBytes)
                                                 options:MTLResourceStorageModeShared];
     if (!rec.sampArgBuffer) return nil;
@@ -3546,7 +3544,7 @@ id<MTLBuffer> EnsureCombinedArgBufferLocked(
     rbx_metal::ResourceArrayRecord &rec,
     uint64_t *outGpuAddr = nullptr) {
     uint64_t cBytes = static_cast<uint64_t>(rec.count) * 2ull * sizeof(uint64_t);
-    if (cBytes == 0ull || cBytes > static_cast<uint64_t>([ctx->device maxBufferLength])) return nil;
+    if (cBytes == 0ull || cBytes > rbx_metal::DeviceMaxBufferLengthLocked(ctx)) return nil;
     if (!rec.combinedArgBuffer) {
         rec.combinedArgBuffer = [ctx->device newBufferWithLength:static_cast<NSUInteger>(cBytes)
                                                         options:MTLResourceStorageModeShared];
@@ -3592,7 +3590,7 @@ id<MTLBuffer> EnsureStridedCombinedBufferLocked(
         return EnsureCombinedArgBufferLocked(ctx, rec, outGpuAddr);
     }
     uint64_t sBytes = static_cast<uint64_t>(stride) * 2ull * sizeof(uint64_t);
-    if (sBytes == 0ull || sBytes > static_cast<uint64_t>([ctx->device maxBufferLength])) return nil;
+    if (sBytes == 0ull || sBytes > rbx_metal::DeviceMaxBufferLengthLocked(ctx)) return nil;
 
     rbx_metal::StridedCombinedBuffer *entry = nullptr;
     for (auto &sb : rec.combinedStridedBuffers) {

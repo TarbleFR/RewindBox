@@ -750,6 +750,7 @@ struct DeviceContext {
 
     // Metal 4 runtime objects (iOS 26+ / macOS 26+, stored as id for iOS 18 deployment target)
     uint64_t deviceInstanceId = 0ull;
+    uint64_t maxBufferLength = 0ull;
     bool supportsMetal4 = false;
     bool useMetal4Commands = false;
     bool hasMetal4Compiler = false;
@@ -1034,6 +1035,12 @@ inline bool HasPendingPreloadLocked(const DeviceContext *ctx) {
 }
 inline bool HasAnyQueueLocked(const DeviceContext *ctx) {
     return ctx && (ctx->queue4 != nil || ctx->queue != nil);
+}
+inline uint64_t DeviceMaxBufferLengthLocked(const DeviceContext *ctx) {
+    if (!ctx) return 0ull;
+    return ctx->maxBufferLength != 0ull
+        ? ctx->maxBufferLength
+        : static_cast<uint64_t>([ctx->device maxBufferLength]);
 }
 inline void ClearActiveCmdTexturesLocked(DeviceContext *ctx) {
     if (!ctx) return;

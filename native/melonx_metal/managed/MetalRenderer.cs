@@ -362,10 +362,10 @@ internal sealed class MetalRenderer : IRenderer
             return;
         }
 
-        // Fast path: on the render thread during an active render pass (the common case),
-        // neither MarkExternalUpload nor InvalidateComputeStageCache can run — skip both
-        // _activeCmdLock and _tboIndexSync locks completely.
-        bool checkComputeCache = ok && !_pipeline.IsRenderPassActive;
+        // Fast path: on Metal 4 on the render thread, blits run inside computeEnc4 without
+        // closing the encoder, and during an active render pass on any backend neither
+        // MarkExternalUpload nor InvalidateComputeStageCache can run — skip both locks.
+        bool checkComputeCache = ok && !_pipeline.IsRenderPassActive && !_caps.SupportsMetal4Queue;
         if (isRenderThread && !checkComputeCache)
         {
             return;

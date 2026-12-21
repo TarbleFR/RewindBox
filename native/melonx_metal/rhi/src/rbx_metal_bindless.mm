@@ -261,7 +261,7 @@ rbx_metal_status_t rbx_metal_resource_array_create(
         std::lock_guard<std::mutex> lock(ctx->mutex);
         uint64_t slots = static_cast<uint64_t>(count);
         uint64_t bufBytes = slots * sizeof(uint64_t);
-        if (bufBytes > static_cast<uint64_t>([ctx->device maxBufferLength])) {
+        if (bufBytes > rbx_metal::DeviceMaxBufferLengthLocked(ctx)) {
             return RBX_METAL_ERR_OOM;
         }
 

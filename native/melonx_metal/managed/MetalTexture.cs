@@ -147,7 +147,14 @@ internal sealed class MetalTexture : ITexture, IDisposable
         fixed (byte* ptr = pixels)
         {
             bool ok = MetalRhiNative.TextureUpload2D(_device, h, mipLevel, slice, x, y, width, height, bytesPerRow, (nint)ptr, (ulong)pixels.Length) == (int)RbxMetalStatus.Ok;
-            if (ok) _renderer?.PipelineImpl?.MarkExternalUpload();
+            if (ok && _renderer != null)
+            {
+                var pipe = _renderer.PipelineImpl;
+                if (!pipe.IsCurrentThreadRenderThread || pipe.IsRenderPassActive)
+                {
+                    pipe.MarkExternalUpload();
+                }
+            }
             return ok;
         }
     }
@@ -603,8 +610,15 @@ internal sealed class MetalTexture : ITexture, IDisposable
                 (nint)ptr,
                 (ulong)pixels.Length) == (int)RbxMetalStatus.Ok)
             {
-                _renderer?.PipelineImpl?.MarkExternalUpload();
-                _renderer?.PipelineImpl?.InvalidateComputeStageCacheIfBlitClosesEncoder();
+                if (_renderer != null)
+                {
+                    var pipe = _renderer.PipelineImpl;
+                    if (!pipe.IsCurrentThreadRenderThread || pipe.IsRenderPassActive)
+                    {
+                        pipe.MarkExternalUpload();
+                    }
+                    pipe.InvalidateComputeStageCacheIfBlitClosesEncoder();
+                }
             }
         }
     }

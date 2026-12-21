@@ -883,6 +883,7 @@ rbx_metal_status_t rbx_metal_device_create(
         rbx_metal_caps_t caps{};
         caps.abi_version = RBX_METAL_RHI_ABI_VERSION;
         uint64_t maxBufBytes = static_cast<uint64_t>([device maxBufferLength]);
+        ctx->maxBufferLength = maxBufBytes;
         caps.max_buffer_length_mb = static_cast<uint32_t>(maxBufBytes / (1024ull * 1024ull));
         uint32_t gpuFamily = DetectAppleGpuFamily(device);
         caps.gpu_family_apple = gpuFamily;
