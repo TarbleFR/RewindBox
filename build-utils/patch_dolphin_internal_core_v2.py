@@ -4138,8 +4138,182 @@ def patch_metal_modernization(root: Path) -> None:
               '          }',
               'L1D buffer reset and bulk contiguous FIFO copy for multi-chunk GX commands in Dual-Core RunGpuLoop')
 
-    # 0b4. Common/BlockingLoop.h: Apple Silicon adaptive spin-then-sleep so the Dual-Core Video
-    #      P-core never burns 100% CPU / SoC thermal budget spinning while waiting for CPU FIFO data.
+        patch(fifo_cpp,
+              'void FifoManager::FlushGpu()\n'
+              '{\n'
+              '  if (!m_system.IsDualCoreMode() || m_use_deterministic_gpu_thread)\n'
+              '    return;\n\n'
+              '  m_gpu_mainloop.Wait();\n'
+              '}',
+              'void FifoManager::FlushGpu()\n'
+              '{\n'
+              '  if (!m_system.IsDualCoreMode() || m_use_deterministic_gpu_thread)\n'
+              '    return;\n\n'
+              '  WakeGpuIfPending();\n'
+              '  m_gpu_mainloop.Wait();\n'
+              '}',
+              'wake pending Dual-Core FIFO bursts in FifoManager::FlushGpu before Wait')
+        patch(fifo_cpp,
+              'void FifoManager::RunGpu()\n'
+              '{\n'
+              '  const bool is_dual_core = m_system.IsDualCoreMode();\n\n'
+              '  // wake up GPU thread\n'
+              '  if (is_dual_core && !m_use_deterministic_gpu_thread)\n'
+              '  {\n'
+              '    m_gpu_mainloop.Wakeup();\n'
+              '  }\n\n'
+              '  // if the sync GPU callback is suspended, wake it up.\n'
+              '  if (!is_dual_core || m_use_deterministic_gpu_thread || m_config_sync_gpu)\n'
+              '  {\n'
+              '    if (m_syncing_suspended)\n'
+              '    {\n'
+              '      m_syncing_suspended = false;\n'
+              '      m_system.GetCoreTiming().ScheduleEvent(GPU_TIME_SLOT_SIZE, m_event_sync_gpu,\n'
+              '                                             GPU_TIME_SLOT_SIZE);\n'
+              '    }\n'
+              '  }\n'
+              '}',
+              'void FifoManager::RunGpu()\n'
+              '{\n'
+              '  const bool is_dual_core = m_system.IsDualCoreMode();\n\n'
+              '  // wake up GPU thread\n'
+              '  if (is_dual_core && !m_use_deterministic_gpu_thread)\n'
+              '  {\n'
+              '    m_gpu_mainloop.Wakeup();\n'
+              '  }\n\n'
+              '  // if the sync GPU callback is suspended, wake it up.\n'
+              '  if (!is_dual_core || m_use_deterministic_gpu_thread || m_config_sync_gpu)\n'
+              '  {\n'
+              '    if (m_syncing_suspended)\n'
+              '    {\n'
+              '      m_syncing_suspended = false;\n'
+              '      m_system.GetCoreTiming().ScheduleEvent(GPU_TIME_SLOT_SIZE, m_event_sync_gpu,\n'
+              '                                             GPU_TIME_SLOT_SIZE);\n'
+              '    }\n'
+              '  }\n'
+              '}\n\n'
+              'void FifoManager::RunGpuFromGatherPipe(u32 read_write_distance, bool hi_watermark, bool bp_enable,\n'
+              '                                       u32 wake_threshold)\n'
+              '{\n'
+              '  const bool is_dual_core = m_system.IsDualCoreMode();\n'
+              '  if (!is_dual_core || m_use_deterministic_gpu_thread || m_config_sync_gpu)\n'
+              '  {\n'
+              '    RunGpu();\n'
+              '    return;\n'
+              '  }\n\n'
+              '  const auto& fifo = m_system.GetCommandProcessor().GetFifo();\n'
+              '  if (fifo.bFF_GPReadEnable.load(std::memory_order_relaxed) == 0)\n'
+              '    return;\n\n'
+              '  // In Dual-Core non-deterministic mode, waking a sleeping Video thread on every 32B\n'
+              '  // GatherPipe burst triggers 3,500-5,200 pthread_cond_signal syscalls/s and trips\n'
+              '  // Apple CLPC throttling. When the Video thread is already awake, Wakeup() is a\n'
+              '  // single relaxed load; when sleeping, coalesce bursts up to wake_threshold while\n'
+              '  // still waking immediately on watermark/breakpoint/FlushGpu/Idle/AsyncRequests/1kHz.\n'
+              '  if (hi_watermark || bp_enable || read_write_distance >= wake_threshold ||\n'
+              '      !m_gpu_mainloop.IsSleeping())\n'
+              '  {\n'
+              '    m_gpu_mainloop.Wakeup();\n'
+              '  }\n'
+              '}\n\n'
+              'void FifoManager::WakeGpuIfPending()\n'
+              '{\n'
+              '  if (!m_system.IsDualCoreMode() || m_use_deterministic_gpu_thread)\n'
+              '    return;\n\n'
+              '  const auto& fifo = m_system.GetCommandProcessor().GetFifo();\n'
+              '  if (fifo.bFF_GPReadEnable.load(std::memory_order_relaxed) != 0 &&\n'
+              '      fifo.CPReadWriteDistance.load(std::memory_order_relaxed) > 0)\n'
+              '  {\n'
+              '    m_gpu_mainloop.Wakeup();\n'
+              '  }\n'
+              '}',
+              'add RunGpuFromGatherPipe wakeup coalescing and WakeGpuIfPending in Fifo.cpp')
+
+    fifo_h = root / 'Source/Core/VideoCommon/Fifo.h'
+    if fifo_h.exists():
+        patch(fifo_h,
+              '  void FlushGpu();\n'
+              '  void RunGpu();\n'
+              '  void GpuMaySleep();',
+              '  void FlushGpu();\n'
+              '  void RunGpu();\n'
+              '  void RunGpuFromGatherPipe(u32 read_write_distance, bool hi_watermark, bool bp_enable,\n'
+              '                            u32 wake_threshold);\n'
+              '  void WakeGpuIfPending();\n'
+              '  void GpuMaySleep();',
+              'declare RunGpuFromGatherPipe and WakeGpuIfPending in Fifo.h')
+
+    cp_cpp = root / 'Source/Core/VideoCommon/CommandProcessor.cpp'
+    if cp_cpp.exists():
+        patch(cp_cpp,
+              '  m_fifo.CPReadWriteDistance.fetch_add(GPFifo::GATHER_PIPE_SIZE, std::memory_order_seq_cst);\n\n'
+              '  m_system.GetFifo().RunGpu();',
+              '  const u32 new_dist =\n'
+              '      m_fifo.CPReadWriteDistance.fetch_add(GPFifo::GATHER_PIPE_SIZE, std::memory_order_seq_cst) +\n'
+              '      GPFifo::GATHER_PIPE_SIZE;\n\n'
+              '  u32 wake_threshold = 8192u;\n'
+              '  const u32 hi_wm = m_fifo.CPHiWatermark;\n'
+              '  if (hi_wm > 0 && wake_threshold > (hi_wm >> 1))\n'
+              '    wake_threshold = hi_wm >> 1;\n'
+              '  const u32 cp_base = m_fifo.CPBase.load(std::memory_order_relaxed);\n'
+              '  const u32 cp_end = m_fifo.CPEnd.load(std::memory_order_relaxed);\n'
+              '  if (cp_end > cp_base)\n'
+              '  {\n'
+              '    const u32 fifo_quarter = (cp_end - cp_base) >> 2;\n'
+              '    if (wake_threshold > fifo_quarter)\n'
+              '      wake_threshold = fifo_quarter;\n'
+              '  }\n'
+              '  if (wake_threshold < GPFifo::GATHER_PIPE_SIZE)\n'
+              '    wake_threshold = GPFifo::GATHER_PIPE_SIZE;\n\n'
+              '  m_system.GetFifo().RunGpuFromGatherPipe(\n'
+              '      new_dist, m_fifo.bFF_HiWatermark.load(std::memory_order_relaxed) != 0,\n'
+              '      m_fifo.bFF_BPEnable.load(std::memory_order_relaxed) != 0, wake_threshold);',
+              'coalesce Dual-Core GatherPipeBursted wakeups in CommandProcessor.cpp')
+
+    core_timing_cpp = root / 'Source/Core/Core/CoreTiming.cpp'
+    if core_timing_cpp.exists():
+        patch(core_timing_cpp,
+              'void CoreTimingManager::Idle()\n'
+              '{\n'
+              '  if (m_config_sync_on_skip_idle)\n'
+              '  {\n'
+              '    // When the FIFO is processing data we must not advance because in this way\n'
+              '    // the VI will be desynchronized. So, We are waiting until the FIFO finish and\n'
+              '    // while we process only the events required by the FIFO.\n'
+              '    m_system.GetFifo().FlushGpu();\n'
+              '  }',
+              'void CoreTimingManager::Idle()\n'
+              '{\n'
+              '  if (m_config_sync_on_skip_idle)\n'
+              '  {\n'
+              '    // When the FIFO is processing data we must not advance because in this way\n'
+              '    // the VI will be desynchronized. So, We are waiting until the FIFO finish and\n'
+              '    // while we process only the events required by the FIFO.\n'
+              '    m_system.GetFifo().FlushGpu();\n'
+              '  }\n'
+              '  else\n'
+              '  {\n'
+              '    // Wake any coalesced Dual-Core FIFO bursts immediately when the CPU idles.\n'
+              '    m_system.GetFifo().WakeGpuIfPending();\n'
+              '  }',
+              'wake pending Dual-Core FIFO bursts on CoreTimingManager::Idle')
+
+    sys_timers_cpp = root / 'Source/Core/Core/HW/SystemTimers.cpp'
+    if sys_timers_cpp.exists():
+        patch(sys_timers_cpp,
+              'void SystemTimersManager::GPUSleepCallback(Core::System& system, u64 userdata, s64 cycles_late)\n'
+              '{\n'
+              '  auto& core_timing = system.GetCoreTiming();\n'
+              '  system.GetFifo().GpuMaySleep();',
+              'void SystemTimersManager::GPUSleepCallback(Core::System& system, u64 userdata, s64 cycles_late)\n'
+              '{\n'
+              '  auto& core_timing = system.GetCoreTiming();\n'
+              '  system.GetFifo().WakeGpuIfPending();\n'
+              '  system.GetFifo().GpuMaySleep();',
+              'drain any coalesced Dual-Core FIFO tail at 1000 Hz in GPUSleepCallback')
+
+    # 0b4. Common/BlockingLoop.h: Apple Silicon minimal spin-then-sleep so the Dual-Core Video
+    #      thread never burns P-core power spinning (4096 isb = ~50 us/gap burned +38% user CPU
+    #      in Segment 47) while catching back-to-back GatherPipe bursts in <0.5 us.
     blocking_loop_h = root / 'Source/Core/Common/BlockingLoop.h'
     if blocking_loop_h.exists():
         patch(blocking_loop_h,
@@ -4159,15 +4333,15 @@ def patch_metal_modernization(root: Path) -> None:
               '        }\n'
               '        [[fallthrough]];',
               '      case STATE_DONE:\n'
-              '        // On Apple Silicon (fanless mobile SoC), avoid 100% busy-spinning a P-core while\n'
-              '        // the Dual-Core Video thread waits for the CPU thread to fill the FIFO (which burns\n'
-              '        // SoC power budget and triggers GPU DVFS throttling). Spin briefly with ARM64 isb\n'
-              '        // (~20 us) to catch back-to-back GX bursts without wakeup latency, then sleep cleanly\n'
+              '        // On Apple Silicon (fanless mobile SoC), avoid P-core busy-spin power burn while\n'
+              '        // the Dual-Core Video thread waits for the CPU thread to fill the FIFO (4096 isb\n'
+              '        // burned +38% user CPU and tripped CLPC at Th=1 in Segment 47). Spin briefly\n'
+              '        // (32 isb, <0.4 us) to catch immediate GatherPipe loop bursts, then sleep cleanly\n'
               '        // until Wakeup().\n'
               '        if (!m_may_sleep.TestAndClear())\n'
               '        {\n'
               '#if defined(__APPLE__) && (defined(__aarch64__) || defined(_M_ARM64))\n'
-              '          for (int spin = 0; spin < 4096; ++spin)\n'
+              '          for (int spin = 0; spin < 32; ++spin)\n'
               '          {\n'
               '            if (m_running_state.load(std::memory_order_acquire) != STATE_DONE ||\n'
               '                m_shutdown.IsSet())\n'
@@ -4186,7 +4360,17 @@ def patch_metal_modernization(root: Path) -> None:
               '        if (m_running_state-- != STATE_DONE)\n'
               '          break;\n'
               '        [[fallthrough]];',
-              'use adaptive ARM64 isb spin-then-sleep in BlockingLoop::Run to avoid P-core busy-spin power burn')
+              'use minimal 32-isb spin-then-sleep in BlockingLoop::Run to avoid P-core spin burn')
+        patch(blocking_loop_h,
+              '  bool IsRunning() const { return !m_stopped.IsSet() && !m_shutdown.IsSet(); }\n'
+              '  bool IsDone() const { return m_stopped.IsSet() || m_running_state.load() <= STATE_DONE; }',
+              '  bool IsRunning() const { return !m_stopped.IsSet() && !m_shutdown.IsSet(); }\n'
+              '  bool IsDone() const { return m_stopped.IsSet() || m_running_state.load() <= STATE_DONE; }\n'
+              '  bool IsSleeping() const\n'
+              '  {\n'
+              '    return m_running_state.load(std::memory_order_relaxed) == STATE_SLEEPING;\n'
+              '  }',
+              'expose BlockingLoop::IsSleeping for Dual-Core GatherPipe wakeup coalescing')
 
     # 0b. Core.cpp: promote Dolphin's emulation/CPU/GPU threads to QOS_CLASS_USER_INTERACTIVE on
     #     Apple Silicon iOS/macOS so XNU always schedules JITARM64 + Metal encoding on Performance
