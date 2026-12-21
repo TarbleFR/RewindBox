@@ -1691,8 +1691,13 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     if (!shadow_rendering && color_surf) {
         const u32 cw = color_surf->width;
         const u32 ch = color_surf->height;
-        is_display_fb = (cw == 240u && (ch == 320u || ch == 400u || ch == 480u || ch == 800u)) ||
-                        (ch == 240u && (cw == 320u || cw == 400u || cw == 480u || cw == 800u));
+        const auto match_fb = [](u32 short_side, u32 long_side) noexcept {
+            return (short_side == 240u || short_side == 256u) &&
+                   (long_side == 320u || long_side == 336u || long_side == 400u ||
+                    long_side == 416u || long_side == 480u || long_side == 800u ||
+                    long_side == 832u);
+        };
+        is_display_fb = match_fb(cw, ch) || match_fb(ch, cw);
     }
 
     const auto& ds_state = pipeline_info.state.depth_stencil;
