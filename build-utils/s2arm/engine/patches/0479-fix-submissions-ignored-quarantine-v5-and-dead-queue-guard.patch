@@ -1,0 +1,180 @@
+# RewindBox (patch 0479): fix Segment 54 PASS 1 (IPA 958, Mario Kart World) GPU error
+# quarantine poisoning and dead-queue re-upload storm on Metal 4 SubmissionsIgnored:
+# - Treat pure SubmissionsIgnored / InnocentVictim rejections (MTL4CommandQueueErrorDomain
+#   Code=5 / IOGPUCommandQueueErrorDomain Code=4,5 / MTLCommandBufferErrorIgnored) as
+#   blameless in quar_blameless() so collateral rejections never quarantine innocent pairs.
+# - Bump QUAR_HEAD from v4 to v5 so poisoned v4 gpu_quarantine.tsv files (91 innocent MKW
+#   pairs skipped from frame 0 in Segment 54 PASS 2) are automatically purged and relearned.
+# - Track consecutive SubmissionsIgnored rejections (reset on any clean commit or session
+#   start): stop re-queuing dropped uploads into g_up_lost once streak >= 4, and trigger
+#   mtl_gpu_halt() at streak >= 16 (opt-out S2A_RB_GPU_IGNORED_HALT=0) so a dead Metal 4
+#   queue cannot burn 1.75 W re-uploading 1 584 textures (490 MB/frame) forever.
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index a820e0e39..4876c30ed 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -513,6 +513,58 @@ static void gpu_err_bg_walk(NSError *e, int depth, unsigned *hit, unsigned *othe
+     if (!kids) { if (gpu_err_bg_leaf(e)) ++*hit; else ++*other; }
+ }
+ static int gpu_err_background(NSError *err) { if (!err) return 0; unsigned hit = 0, other = 0; gpu_err_bg_walk(err, 0, &hit, &other); return hit && !other; }
++// RewindBox (patch 0479): pure SubmissionsIgnored / InnocentVictim rejections (e.g.
++// MTL4CommandQueueErrorDomain Code=5 / IOGPUCommandQueueErrorDomain Code=4) are blameless
++// collateral rejections after an earlier fault; never blame innocent shader pairs for them,
++// and halt cleanly once a queue enters a permanent SubmissionsIgnored death loop (>= 16
++// consecutive rejections with zero successful commits, opt-out S2A_RB_GPU_IGNORED_HALT=0).
++static int gpu_err_ign_leaf(NSError *e, int include_victim) {
++    if ([e.domain isEqualToString:@"IOGPUCommandQueueErrorDomain"])
++        return e.code == 4 || (include_victim && e.code == 5);
++    if ([e.domain isEqualToString:@"MTL4CommandQueueErrorDomain"])
++        return e.code == 5;
++    if ([e.domain isEqualToString:MTLCommandBufferErrorDomain])
++        return e.code == MTLCommandBufferErrorIgnored;
++    NSString *d = e.localizedDescription;
++    if (!d) return 0;
++    if ([d containsString:@"SubmissionsIgnored"]) return 1;
++    return include_victim && [d containsString:@"InnocentVictim"];
++}
++static void gpu_err_ign_walk(NSError *e, int depth, int include_victim, unsigned *hit, unsigned *other) {
++    if (!e || depth > 6) { ++*other; return; }
++    unsigned kids = 0; id u = e.userInfo[NSUnderlyingErrorKey], m = e.userInfo[@"NSMultipleUnderlyingErrorsKey"];
++    if ([u isKindOfClass:NSError.class]) { kids++; gpu_err_ign_walk(u, depth + 1, include_victim, hit, other); }
++    if ([m isKindOfClass:NSArray.class]) for (id x in (NSArray *)m) if ([x isKindOfClass:NSError.class]) { kids++; gpu_err_ign_walk(x, depth + 1, include_victim, hit, other); }
++    if (!kids) { if (gpu_err_ign_leaf(e, include_victim)) ++*hit; else ++*other; }
++}
++static int gpu_err_ignored(NSError *err) {
++    if (!err || mtl_gpu_err_fatal(err)) return 0;
++    unsigned hit = 0, other = 0;
++    gpu_err_ign_walk(err, 0, 1, &hit, &other);
++    return hit && !other;
++}
++static int gpu_err_submissions_ignored(NSError *err) {
++    if (!err || mtl_gpu_err_fatal(err)) return 0;
++    unsigned hit = 0, other = 0;
++    gpu_err_ign_walk(err, 0, 0, &hit, &other);
++    return hit && !other;
++}
++enum { RB_GPU_IGNORED_HALT_STREAK = 16 };
++static _Atomic unsigned g_gpu_ignored_streak;
++static int rb_gpu_ignored_halt_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_GPU_IGNORED_HALT");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
++static inline void rb_gpu_commit_ok(void) {
++    if (atomic_load_explicit(&g_gpu_ignored_streak, memory_order_relaxed))
++        atomic_store_explicit(&g_gpu_ignored_streak, 0, memory_order_relaxed);
++}
+ static void res_drop_all(void);
+ // 安全停：唯一置位处。why = 第一条错误原文
+ void mtl_gpu_halt(const char *why) {
+@@ -529,7 +581,17 @@ int mtl_gpu_cb_error(NSError *e, const char *where, uint64_t seq) {
+     if (!e) return mtl_gpu_halted();
+     rb_res_top_oom(e);   // RewindBox (patch 0023): at the first GPU out-of-memory error, what the residency set holds (a log line only)
+     if (mtl_gpu_halted()) { atomic_fetch_add_explicit(&g_gpu_err_after, 1, memory_order_relaxed); return 1; }
+-    if (!mtl_gpu_err_fatal(e)) return 0;
++    if (!mtl_gpu_err_fatal(e)) {
++        if (rb_gpu_ignored_halt_on() && !gpu_err_background(e) && gpu_err_submissions_ignored(e)) {
++            unsigned streak = atomic_fetch_add_explicit(&g_gpu_ignored_streak, 1, memory_order_relaxed) + 1;
++            if (streak >= RB_GPU_IGNORED_HALT_STREAK) {
++                char w[1600]; snprintf(w, sizeof w, "%s 命令缓冲（序号 %llu）连续 %u 次被驱动拒收（SubmissionsIgnored，队列已失效）：%s", where ? where : "-", (unsigned long long)seq, streak, e.description.UTF8String);
++                mtl_gpu_halt(w);
++                return 1;
++            }
++        }
++        return 0;
++    }
+     char w[1600]; snprintf(w, sizeof w, "%s 命令缓冲（序号 %llu）报 GPU 挂死 / 超时 / 缺页：%s", where ? where : "-", (unsigned long long)seq, e.description.UTF8String);
+     mtl_gpu_halt(w);
+     return 1;
+@@ -5326,7 +5388,7 @@ uint64_t nvn_be_sub_commit(void) {
+         gpu_tag_done(gpu_f, 0, gpu_sub, cb.GPUStartTime, cb.GPUEndTime);
+         uint64_t c0 = 0, c1 = 0; if (seg_ts()) { c0 = gpu_s_guest_ns(cb.GPUStartTime); c1 = gpu_s_guest_ns(cb.GPUEndTime); }
+         if (rb_ts_busy()) tsb_piece(gpu_f, seg_ts() ? c0 : gpu_s_guest_ns(cb.GPUStartTime), seg_ts() ? c1 : gpu_s_guest_ns(cb.GPUEndTime));   // RewindBox (patch 0068): this piece, before its reports
+-        if (cb.error) { atomic_store(&g_last_commit_error, 1); atomic_fetch_add(&g_commit_error_n, 1); if (mtl_gpu_halted()) mtl_gpu_cb_error(cb.error, "main replay", fence); else { static int n, nv; int victim = [cb.error.description containsString:@"InnocentVictim"]; if (!victim) quar_fault(qsus, cb.error); if (victim ? nv++ < 1 : n++ < 8) MLOG("【红】 command buffer error details fence=%llu: %s | GPU %.3f→%.3f", (unsigned long long)fence, cb.error.description.UTF8String, cb.GPUStartTime, cb.GPUEndTime); if (!victim) MLOG("【红】 state of the failed submission fence=%llu: %s", (unsigned long long)fence, cctx.UTF8String); MLOG("【红】 command buffer execution error: %s", cb.error.localizedDescription.UTF8String); mtl_gpu_cb_error(cb.error, "main replay", fence); s2a_direct_gpu_error(cb.error.localizedDescription.UTF8String); } }
++        if (cb.error) { atomic_store(&g_last_commit_error, 1); atomic_fetch_add(&g_commit_error_n, 1); if (mtl_gpu_halted()) mtl_gpu_cb_error(cb.error, "main replay", fence); else { static int n, nv; int victim = [cb.error.description containsString:@"InnocentVictim"] || gpu_err_ignored(cb.error); if (!victim) quar_fault(qsus, cb.error); if (victim ? nv++ < 1 : n++ < 8) MLOG("【红】 command buffer error details fence=%llu: %s | GPU %.3f→%.3f", (unsigned long long)fence, cb.error.description.UTF8String, cb.GPUStartTime, cb.GPUEndTime); if (!victim) MLOG("【红】 state of the failed submission fence=%llu: %s", (unsigned long long)fence, cctx.UTF8String); MLOG("【红】 command buffer execution error: %s", cb.error.localizedDescription.UTF8String); mtl_gpu_cb_error(cb.error, "main replay", fence); s2a_direct_gpu_error(cb.error.localizedDescription.UTF8String); } } else rb_gpu_commit_ok();
+         for (int i = 0; i < n; i++) {
+             if (ops[i].kind == 1) { if (ops[i].mode == 1) *ops[i].val += ops[i].v; else *ops[i].val = ops[i].v; evs_landed(ops[i].val); }
+             else if (ops[i].kind == 3) {   // Samples passed: the sum of all slots since the reset (the folded part + the slots not yet completed at the report)
+@@ -7415,8 +7477,9 @@ static void up_flush_cause(unsigned reason) {
+     double queued_at = CACurrentMediaTime();
+     fb_add(o, ^(id<MTL4CommitFeedback> f) {
+         if (f.error && !mtl_gpu_halted()) MLOG("【红】 upload command buffer execution error: %s", f.error.description.UTF8String);
+-        if (f.error) mtl_gpu_cb_error(f.error, "upload", 0);
+-        if (f.error || fake_lost) {
++        if (f.error) mtl_gpu_cb_error(f.error, "upload", 0); else rb_gpu_commit_ok();
++        int dead_ignored = f.error && (mtl_gpu_halted() || (gpu_err_submissions_ignored(f.error) && atomic_load_explicit(&g_gpu_ignored_streak, memory_order_relaxed) >= 4));
++        if ((f.error && !dead_ignored) || fake_lost) {
+             os_unfair_lock_lock(&g_up_lost_lk); if (!g_up_lost) g_up_lost = [NSHashTable weakObjectsHashTable]; for (id d in dsts) [g_up_lost addObject:d]; int n = (int)g_up_lost.allObjects.count; atomic_store(&g_up_lost_n, n); os_unfair_lock_unlock(&g_up_lost_lk);
+             pthread_mutex_lock(&g_smu); g_ser_gen++; pthread_mutex_unlock(&g_smu);   // Make the view cache of every texture ID take the slow path once (on a cache hit tex_mtl is not passed through and this record is not seen)
+             MLOG("%supload command buffer dropped: the %lu textures of this batch are marked unwritten and re-uploaded on next use (%d awaiting re-upload)", fake_lost ? "DM_TEST_UP_LOST: " : "", (unsigned long)dsts.count, n);
+@@ -13736,7 +13799,8 @@ static NSString *quar_path(void) { NSString *u = pso_user_path(); return u ? [u.
+ // v3（11-23，D-9R4S #2077）：GPU 挂死 / 超时前约 10 秒本进程在大量写盘或缺页读入（客体内存文件后备写回、分页）时也不怪程序对——
+ //   v2 把这种挂死时那次提交新建的程序对记进文件，一局 3 GB / 10 s 写回下挂死 5 次、5 对无辜绘制以后每局开局就跳过。v2 文件分不清哪些是这样记进去的，同样整份作废重学
+ // v4 (upstream S2Arm 083d9e149): commits refused by the OS while in the background are not blamed on any program pair; v3 entries are dropped and relearned.
+-#define QUAR_HEAD "# gpu_quarantine v4: program pairs whose first commit faulted (not GPU memory exhaustion, not a hang under heavy write-back / paging, not refused in the background)"
++// v5 (RewindBox patch 0479): commits ignored after prior/excessive GPU errors (SubmissionsIgnored / InnocentVictim, MTL4 Code=5 / IOGPU Code=4) are blameless; poisoned v4 files are dropped and relearned.
++#define QUAR_HEAD "# gpu_quarantine v5: program pairs whose first commit faulted (not GPU memory exhaustion, not a hang under heavy write-back / paging, not refused in the background, not ignored after prior errors)"
+ static void quar_load(void) {   // caller holds g_quar_mu
+     if (g_quar) return;
+     g_quar = [NSMutableSet set]; g_quar_new = [NSMutableArray array];
+@@ -13773,6 +13837,7 @@ static NSArray<NSString *> *quar_take(void) {   // submit thread, at commit: thi
+ static int quar_blameless(NSError *err) {
+     if (!err) return 0;
+     if (gpu_err_background(err)) return 1;
++    if (gpu_err_ignored(err)) return 1;
+     if ([err.domain isEqualToString:MTLCommandBufferErrorDomain] && err.code == MTLCommandBufferErrorOutOfMemory) return 1;
+     return [err.description containsString:@"OutOfMemory"] || [err.description containsString:@"Insufficient Memory"];
+ }
+@@ -13809,7 +13874,7 @@ static int quar_io_heavy(uint64_t now, uint64_t w, uint64_t p, uint64_t *dw, uin
+ }
+ static void quar_fault(NSArray<NSString *> *sus, NSError *err) {   // completion: a commit faulted
+     if (!quar_on()) return;
+-    if (quar_blameless(err)) { static int n; if (n++ < 4) MLOG("GPU error quarantine: %s, no program pair blamed (%lu new in it)", gpu_err_background(err) ? "the system refused the commit in the background" : "the commit ran out of GPU memory", (unsigned long)sus.count); return; }
++    if (quar_blameless(err)) { static int n; if (n++ < 4) MLOG("GPU error quarantine: %s, no program pair blamed (%lu new in it)", gpu_err_background(err) ? "the system refused the commit in the background" : gpu_err_ignored(err) ? "the system ignored the commit after prior GPU errors" : "the commit ran out of GPU memory", (unsigned long)sus.count); return; }
+     { uint64_t r, w, p, dw = 0, dp = 0; double secs = 0; int heavy = 0;
+       if (quar_hang(err) && !quar_disk_io(&r, &w, &p)) { pthread_mutex_lock(&g_quar_mu); heavy = quar_io_heavy(now_ns(), w, p, &dw, &dp, &secs); pthread_mutex_unlock(&g_quar_mu); }
+       if (heavy) { static int n; if (n++ < 8) MLOG("GPU error quarantine: GPU hang while this process wrote %llu MB and paged in %llu times in the last %.1f s (memory write-back / paging): no program pair blamed (%lu new in it)",
+@@ -34481,7 +34546,7 @@ static void sub_cut(void) {
+         arena_seg_done(sf);
+         if (sc) { if (k < SEG_CLK_N) { atomic_store(&sc->t[k][0], gpu_s_guest_ns(cb.GPUStartTime)); atomic_store(&sc->t[k][1], gpu_s_guest_ns(cb.GPUEndTime)); } seg_clk_put(sc); }
+         if (rb_ts_busy()) tsb_piece(f, gpu_s_guest_ns(cb.GPUStartTime), gpu_s_guest_ns(cb.GPUEndTime));   // RewindBox (patch 0068): a piece of frame f
+-        if (cb.error) { atomic_store(&g_last_commit_error, 1); atomic_fetch_add(&g_commit_error_n, 1); if (mtl_gpu_halted()) mtl_gpu_cb_error(cb.error, "segment", f); else { static int k; if (![cb.error.description containsString:@"InnocentVictim"]) quar_fault(qsus, cb.error); if (k++ < 8) MLOG("【红】 segment command buffer execution error: %s", cb.error.description.UTF8String); mtl_gpu_cb_error(cb.error, "segment", f); s2a_direct_gpu_error(cb.error.localizedDescription.UTF8String); } }
++        if (cb.error) { atomic_store(&g_last_commit_error, 1); atomic_fetch_add(&g_commit_error_n, 1); if (mtl_gpu_halted()) mtl_gpu_cb_error(cb.error, "segment", f); else { static int k; int victim = [cb.error.description containsString:@"InnocentVictim"] || gpu_err_ignored(cb.error); if (!victim) quar_fault(qsus, cb.error); if (k++ < 8) MLOG("【红】 segment command buffer execution error: %s", cb.error.description.UTF8String); mtl_gpu_cb_error(cb.error, "segment", f); s2a_direct_gpu_error(cb.error.localizedDescription.UTF8String); } } else rb_gpu_commit_ok();
+     });
+     res_commit();
+     main_barrier_reset();
+@@ -34519,7 +34584,7 @@ static BOOL sub_cut_dlss(void) {
+         arena_seg_done(sf);
+         if (sc) { if (k < SEG_CLK_N) { atomic_store(&sc->t[k][0], gpu_s_guest_ns(cb.GPUStartTime)); atomic_store(&sc->t[k][1], gpu_s_guest_ns(cb.GPUEndTime)); } seg_clk_put(sc); }
+         if (rb_ts_busy()) tsb_piece(f, gpu_s_guest_ns(cb.GPUStartTime), gpu_s_guest_ns(cb.GPUEndTime));
+-        if (cb.error) { atomic_store(&g_last_commit_error, 1); atomic_fetch_add(&g_commit_error_n, 1); if (mtl_gpu_halted()) mtl_gpu_cb_error(cb.error, "segment", f); else { static int ke; if (![cb.error.description containsString:@"InnocentVictim"]) quar_fault(qsus, cb.error); if (ke++ < 8) MLOG("【红】 segment command buffer execution error: %s", cb.error.description.UTF8String); mtl_gpu_cb_error(cb.error, "segment", f); s2a_direct_gpu_error(cb.error.localizedDescription.UTF8String); } }
++        if (cb.error) { atomic_store(&g_last_commit_error, 1); atomic_fetch_add(&g_commit_error_n, 1); if (mtl_gpu_halted()) mtl_gpu_cb_error(cb.error, "segment", f); else { static int ke; int victim = [cb.error.description containsString:@"InnocentVictim"] || gpu_err_ignored(cb.error); if (!victim) quar_fault(qsus, cb.error); if (ke++ < 8) MLOG("【红】 segment command buffer execution error: %s", cb.error.description.UTF8String); mtl_gpu_cb_error(cb.error, "segment", f); s2a_direct_gpu_error(cb.error.localizedDescription.UTF8String); } } else rb_gpu_commit_ok();
+     });
+     res_commit();
+     main_barrier_reset();
+@@ -36819,7 +36884,7 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
+     NvPresentFX *fxs = g_present_fx ? g_present_fx_slots[alloc_i] : nil;   // 这一帧没用 MetalFX 时也标：槽里的图只要在途就不能被下一次重建换掉
+     const double lead_target = target_ts > 0 && rb_link_lead_on() && rb_promotion_on() ? target_ts : 0;   // RewindBox (lean 0327): only the exact-rate link's presents (Metal 4)
+     fb_add(o, ^(id<MTL4CommitFeedback> f) {
+-        if (f.error && !mtl_gpu_cb_error(f.error, "present", ticket)) MLOG("【红】 display command buffer error: %s", f.error.description.UTF8String);
++        if (f.error) { if (!mtl_gpu_cb_error(f.error, "present", ticket)) MLOG("【红】 display command buffer error: %s", f.error.description.UTF8String); } else rb_gpu_commit_ok();
+         const double gpu_end = lead_target > 0 && !f.error ? f.GPUEndTime : 0;   // RewindBox (lean 0327): CACurrentMediaTime base, as the target
+         pthread_mutex_lock(&g_pq_mu); g_present_slot_done[alloc_i] = ticket; if (aa) aa->busy = NO; if (fxs) fxs->busy = NO; rb_present_complete(ticket); g_pq_inflight--;
+         if (lead_target > 0) g_rb_lead_gpu[alloc_i] = (rb_lead_gpu){ticket, gpu_end > 0 ? (lead_target - gpu_end) * 1e3 : NAN};   // RewindBox (lean 0327): in the section already locked
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index f101cedea..9e4f03bff 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -477,6 +477,7 @@ int nvn_be_shutdown_session(void) {
+     return 0;
+ }
+ void nvn_be_begin_session(void) {
++    atomic_store_explicit(&g_gpu_ignored_streak, 0, memory_order_relaxed);
+     atomic_store(&rb_title_slot,0);
+     atomic_store(&rb_session_kart,-1);
+     atomic_store(&rb_session_link30,-1);
