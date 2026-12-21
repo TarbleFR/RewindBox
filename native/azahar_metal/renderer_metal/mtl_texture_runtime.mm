@@ -1873,12 +1873,15 @@ bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
         dest.EnsureMaterialized();
     }
     if (source.pixel_format == PixelFormat::D24S8 && dest.pixel_format == PixelFormat::RGBA8) {
+        instance.Metrics().RecordPicaStat(PicaDiagStat::ReintD24ToRgba);
         return blit_helper.ConvertDS24S8ToRGBA8(source, dest, copy);
     }
     if (source.pixel_format == PixelFormat::RGBA8 && dest.pixel_format == PixelFormat::D24S8) {
+        instance.Metrics().RecordPicaStat(PicaDiagStat::ReintRgbaToD24);
         return blit_helper.ConvertRGBA8ToD24S8(source, dest, copy);
     }
     if (IsPacked16Format(source.pixel_format) && IsPacked16Format(dest.pixel_format)) {
+        instance.Metrics().RecordPicaStat(PicaDiagStat::ReintP16);
         return blit_helper.ReinterpretPacked16(source, dest, copy);
     }
     return false;

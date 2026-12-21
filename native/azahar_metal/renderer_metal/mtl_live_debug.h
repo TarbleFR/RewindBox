@@ -140,6 +140,11 @@ private:
         u32 max_alloc_w{0};
         u32 max_alloc_h{0};
         u32 max_alloc_site{static_cast<u32>(TexAllocSite::Other)};
+        std::array<u64, LiveMetrics::kPicaDiagCount> d_pica_diag{};
+        u64 d_pso_fallback{0};
+        u32 pica_rt_fmt_mask{0};
+        u32 pica_tex_fmt_mask{0};
+        u32 pica_logic_op_mask{0};
         u64 cur_frames{0};
         u64 cur_presented{0};
         u64 cur_dup{0};
@@ -226,12 +231,16 @@ private:
     u64 prev_residency_removes{0};
     std::array<u64, LiveMetrics::kTexAllocSiteCount> prev_tex_alloc_count{};
     std::array<u64, LiveMetrics::kTexAllocSiteCount> prev_tex_alloc_bytes{};
+    std::array<u64, LiveMetrics::kPicaDiagCount> prev_pica_diag{};
+    u64 prev_pso_fallback{0};
     u64 prev_gpu_time_ns{0};
     u64 prev_gpu_3ds_time_ns{0};
     u64 prev_async_nd_ns{0};
     u64 prev_async_nd_count{0};
     u64 prev_gpu_cmdbufs{0};
     u32 gpu_diag_window_counter{0};
+    u32 pica_diag_window_counter{0};
+    u64 last_logged_pica_sig{0};
     u64 prev_pso_hits{0};
     u64 prev_pso_compiles{0};
     u64 prev_archive_hits{0};

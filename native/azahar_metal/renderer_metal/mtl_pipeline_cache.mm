@@ -58,6 +58,92 @@ void SetWorkerQoS(qos_class_t qos) noexcept {
     }
 }
 
+u16 ComputeFsDiagBits(const FSConfig& config) noexcept {
+    using TexturingRegs = Pica::TexturingRegs;
+    using RasterizerRegs = Pica::RasterizerRegs;
+    using Op = TexturingRegs::TevStageConfig::Operation;
+    using Src = TexturingRegs::TevStageConfig::Source;
+    using AMod = TexturingRegs::TevStageConfig::AlphaModifier;
+
+    u16 bits = 0u;
+    if (config.framebuffer.depthmap_enable == RasterizerRegs::DepthBuffering::WBuffering) {
+        bits |= PicaFsDiagBit::WBuf;
+    }
+    if (config.texture.fog_mode == TexturingRegs::FogMode::Gas) {
+        bits |= PicaFsDiagBit::Gas;
+    }
+    if (config.framebuffer.color_out_unused.Value() != 0) {
+        return bits;
+    }
+    if (config.proctex.enable) {
+        bits |= PicaFsDiagBit::ProcTex;
+    }
+    if (config.texture.fog_mode == TexturingRegs::FogMode::Fog) {
+        bits |= PicaFsDiagBit::Fog;
+    }
+    if (config.lighting.enable) {
+        const u32 light_count = std::min<u32>(
+            static_cast<u32>(config.lighting.src_num),
+            static_cast<u32>(std::size(config.lighting.lights)));
+        for (u32 li = 0; li < light_count; ++li) {
+            if (config.lighting.lights[li].two_sided_diffuse != 0) {
+                bits |= PicaFsDiagBit::TwoSidedLit;
+                break;
+            }
+        }
+    }
+    for (u32 i = 0; i < config.texture.tev_stages.size(); ++i) {
+        const TexturingRegs::TevStageConfig stage = config.texture.tev_stages[i];
+        if (stage.color_op == Op::Dot3_RGBA) {
+            continue;
+        }
+        if (i > 0 && stage.alpha_op == Op::Replace && stage.alpha_source1 == Src::Previous &&
+            stage.alpha_modifier1 == AMod::SourceAlpha && stage.GetAlphaMultiplier() == 1) {
+            continue;
+        }
+        u32 n = 1u;
+        const Op aop = stage.alpha_op;
+        switch (aop) {
+        case Op::Replace:
+            n = 1u;
+            break;
+        case Op::Modulate:
+        case Op::Add:
+        case Op::AddSigned:
+        case Op::Subtract:
+        case Op::Dot3_RGB:
+        case Op::Dot3_RGBA:
+            n = 2u;
+            break;
+        case Op::Lerp:
+        case Op::MultiplyThenAdd:
+        case Op::AddThenMultiply:
+            n = 3u;
+            break;
+        default:
+            n = 1u;
+            break;
+        }
+        const Src asrcs[3] = {stage.alpha_source1, stage.alpha_source2, stage.alpha_source3};
+        const AMod amods[3] = {stage.alpha_modifier1, stage.alpha_modifier2, stage.alpha_modifier3};
+        bool found = false;
+        for (u32 k = 0; k < n; ++k) {
+            const Src raw = asrcs[k];
+            const Src eff = (i == 0 && raw == Src::Previous) ? stage.alpha_source3.Value() : raw;
+            if ((eff == Src::Previous || eff == Src::PreviousBuffer) &&
+                amods[k] != AMod::SourceAlpha && amods[k] != AMod::OneMinusSourceAlpha) {
+                bits |= PicaFsDiagBit::TevPrevRgbToA;
+                found = true;
+                break;
+            }
+        }
+        if (found) {
+            break;
+        }
+    }
+    return bits;
+}
+
 void EnsureWorkerUserInitiatedQoS() noexcept {
     SetWorkerQoS(QOS_CLASS_USER_INITIATED);
 }
@@ -1646,6 +1732,7 @@ void PipelineCache::ClearMemoryCaches() {
         current_fs_uses_fb_fetch = false;
         current_fs_used_tex_mask = 0x0Fu;
         current_fs_alpha_test_never = false;
+        current_fs_diag_bits = 0;
         ResetBoundState();
     }
 }
@@ -2172,7 +2259,8 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
     cfg_hash = HashBytes(&user, sizeof(user), cfg_hash);
 
     if (auto map_it = fs_config_to_hash.find(cfg_hash); map_it != fs_config_to_hash.end()) {
-        const u64 canonical_hash = map_it->second;
+        const u64 canonical_hash = map_it->second.canonical_hash;
+        current_fs_diag_bits = map_it->second.diag_bits;
         if (canonical_hash == current_fs_hash && current_fs) {
             return;
         }
@@ -2194,6 +2282,7 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
         }
     }
 
+    const u16 diag_bits = ComputeFsDiagBits(config);
     auto generated = ShaderGen::GenerateFragmentShaderMSL(config, user, profile);
     const u8 meta_bits = (generated.writes_depth ? 0x01u : 0u) |
                          (generated.uses_framebuffer_fetch ? 0x02u : 0u) |
@@ -2207,7 +2296,8 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
     if (msl_hash == 0) {
         msl_hash = 1;
     }
-    fs_config_to_hash[cfg_hash] = msl_hash;
+    fs_config_to_hash[cfg_hash] = FsConfigCacheEntry{msl_hash, diag_bits};
+    current_fs_diag_bits = diag_bits;
     if (msl_hash == current_fs_hash && current_fs) {
         return;
     }

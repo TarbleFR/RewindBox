@@ -893,6 +893,13 @@ void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool sh
                 bound_samplers[0] = null_smp_handle;
                 continue;
             }
+            {
+                const u32 tf_idx = static_cast<u32>(tex.format);
+                if (tf_idx < 32u) {
+                    LiveMetrics::RecordPicaBit(instance.Metrics().pica_tex_fmt_mask, 1u << tf_idx);
+                }
+                instance.Metrics().RecordPicaStat(PicaDiagStat::TexCube);
+            }
             const u32 clamped_levels = std::max<u32>(
                 1u, VideoCore::MipLevels(tex.config.width, tex.config.width,
                                          tex.config.lod.max_level));
@@ -919,6 +926,13 @@ void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool sh
         }
 
         if (i == 0 && tex.config.type.Value() == TexType::Shadow2D) {
+            {
+                const u32 tf_idx = static_cast<u32>(tex.format);
+                if (tf_idx < 32u) {
+                    LiveMetrics::RecordPicaBit(instance.Metrics().pica_tex_fmt_mask, 1u << tf_idx);
+                }
+                instance.Metrics().RecordPicaStat(PicaDiagStat::Shadow2D);
+            }
             Surface& surf = res_cache.GetTextureSurface(tex);
             surf.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
             Sampler& smp = res_cache.GetSampler(tex.config);
@@ -940,6 +954,13 @@ void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool sh
                 bound_textures[TEXTURE_SLOT_TEX0] = null_2d_view;
                 bound_samplers[0] = null_smp_handle;
                 continue;
+            }
+            {
+                const u32 tf_idx = static_cast<u32>(tex.format);
+                if (tf_idx < 32u) {
+                    LiveMetrics::RecordPicaBit(instance.Metrics().pica_tex_fmt_mask, 1u << tf_idx);
+                }
+                instance.Metrics().RecordPicaStat(PicaDiagStat::ShadowCube);
             }
             const VideoCore::TextureCubeConfig cube_cfg{
                 .px = regs.texturing.GetCubePhysicalAddress(CubeFace::PositiveX),
@@ -971,10 +992,19 @@ void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool sh
             bound_textures[TEXTURE_SLOT_SHADOW_CUBE] = null_cube_storage;
         }
 
+        {
+            const u32 tf_idx = static_cast<u32>(tex.format);
+            if (tf_idx < 32u) {
+                LiveMetrics::RecordPicaBit(instance.Metrics().pica_tex_fmt_mask, 1u << tf_idx);
+            }
+        }
         Surface& surf = res_cache.GetTextureSurface(tex);
         Sampler& smp = res_cache.GetSampler(tex.config);
         const bool is_feedback =
             fb_color_id && (&res_cache.GetSurface(fb_color_id) == &surf);
+        if (is_feedback) {
+            instance.Metrics().RecordPicaStat(PicaDiagStat::FbCopy);
+        }
         id<MTLTexture> view = is_feedback ? surf.CopyImageView() : surf.SampleView();
         bound_textures[i] = view ? view : null_2d_view;
         bound_samplers[i] = smp.Handle();
@@ -1750,6 +1780,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         bl.color_write_mask == 0u;
 
     bool succeeded = true;
+    bool drew = false;
     if (accelerate) {
         const u32 num_vertices = regs.pipeline.num_vertices;
         const bool wait_built =
@@ -1805,7 +1836,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                 }
             }
             renderpass_cache.NoteDrawCall();
-            instance.Metrics().draw_calls.fetch_add(1, std::memory_order_relaxed);
+            drew = true;
         }
     } else {
         const bool wait_built =
@@ -1836,7 +1867,80 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                         vertexCount:sw_vertex_count];
             }
             renderpass_cache.NoteDrawCall();
-            instance.Metrics().draw_calls.fetch_add(1, std::memory_order_relaxed);
+            drew = true;
+        }
+    }
+
+    if (drew) {
+        auto& metrics = instance.Metrics();
+        metrics.draw_calls.fetch_add(1, std::memory_order_relaxed);
+        if (shadow_rendering) {
+            metrics.RecordPicaStat(PicaDiagStat::ShadowWr);
+        } else {
+            using CFmt = Pica::FramebufferRegs::ColorFormat;
+            if (using_color_fb && write_color_fb) {
+                const auto fb_cfmt = cur_targets.color_fmt;
+                const u32 cf_idx = static_cast<u32>(fb_cfmt);
+                if (cf_idx < 32u) {
+                    LiveMetrics::RecordPicaBit(metrics.pica_rt_fmt_mask, 1u << cf_idx);
+                }
+                if (fb_cfmt == CFmt::RGB8) {
+                    metrics.RecordPicaStat(PicaDiagStat::RtRgb8);
+                } else if (fb_cfmt == CFmt::RGB565 || fb_cfmt == CFmt::RGB5A1 ||
+                           fb_cfmt == CFmt::RGBA4) {
+                    metrics.RecordPicaStat(PicaDiagStat::Rt16b);
+                }
+            }
+            if (bl.rgb_blend_emulation != 0 || bl.alpha_blend_emulation != 0) {
+                metrics.RecordPicaStat(PicaDiagStat::MinMaxFb);
+            } else if (bl.blend_enable != 0) {
+                using Eq = Pica::FramebufferRegs::BlendEquation;
+                const u32 cm = bl.color_write_mask;
+                const auto rgb_eq = bl.color_blend_eq.Value();
+                const auto a_eq = bl.alpha_blend_eq.Value();
+                if (((cm & 0x7u) != 0u && (rgb_eq == Eq::Min || rgb_eq == Eq::Max)) ||
+                    ((cm & 0x8u) != 0u && (a_eq == Eq::Min || a_eq == Eq::Max))) {
+                    metrics.RecordPicaStat(PicaDiagStat::MinMaxHw);
+                }
+            } else if (write_color_fb &&
+                       bl.logic_op != Pica::FramebufferRegs::LogicOp::Copy) {
+                metrics.RecordPicaStat(PicaDiagStat::LogicOp);
+                const u32 lop_idx = static_cast<u32>(bl.logic_op);
+                if (lop_idx < 32u) {
+                    LiveMetrics::RecordPicaBit(metrics.pica_logic_op_mask, 1u << lop_idx);
+                }
+            }
+            const u32 full_mask =
+                (cur_targets.color_fmt == CFmt::RGB565 || cur_targets.color_fmt == CFmt::RGB8)
+                    ? 0x7u
+                    : 0xFu;
+            if (write_color_fb && bl.color_write_mask != full_mask) {
+                metrics.RecordPicaStat(PicaDiagStat::PartialMask);
+            }
+            if (pipeline_info.dynamic_info.depth_clamp) {
+                metrics.RecordPicaStat(PicaDiagStat::DepthMap);
+            }
+        }
+        const u16 fs_diag = pipeline_cache.CurrentFSDiagBits();
+        if (fs_diag != 0u) {
+            if ((fs_diag & PicaFsDiagBit::ProcTex) != 0u) {
+                metrics.RecordPicaStat(PicaDiagStat::ProcTex);
+            }
+            if ((fs_diag & PicaFsDiagBit::Fog) != 0u) {
+                metrics.RecordPicaStat(PicaDiagStat::Fog);
+            }
+            if ((fs_diag & PicaFsDiagBit::Gas) != 0u) {
+                metrics.RecordPicaStat(PicaDiagStat::Gas);
+            }
+            if ((fs_diag & PicaFsDiagBit::WBuf) != 0u) {
+                metrics.RecordPicaStat(PicaDiagStat::WBuf);
+            }
+            if ((fs_diag & PicaFsDiagBit::TevPrevRgbToA) != 0u) {
+                metrics.RecordPicaStat(PicaDiagStat::TevPrevRgbToA);
+            }
+            if ((fs_diag & PicaFsDiagBit::TwoSidedLit) != 0u) {
+                metrics.RecordPicaStat(PicaDiagStat::TwoSidedLit);
+            }
         }
     }
 
