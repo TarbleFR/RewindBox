@@ -420,6 +420,7 @@ void BlitHelper::ClearTextureRect(id<MTLTexture> tex, const VideoCore::TextureCl
 
     const bool full_mip_rect = (left == 0 && bottom == 0 && right == mip_w && top == mip_h);
     renderpass_cache.EndRendering();
+    scheduler.NoteTextureTouchedInCb4(tex);
 
     @autoreleasepool {
         const bool is_m4 = instance.IsMetal4Active();
@@ -584,6 +585,8 @@ void BlitHelper::BlitColorTexture(id<MTLTexture> src_tex, u32 src_level, u32 src
                                   const VideoCore::TextureBlit& blit, bool linear, u32 box_flags) {
     if (!src_tex || !dst_tex) return;
     renderpass_cache.EndRendering();
+    scheduler.NoteTextureTouchedInCb4(src_tex);
+    scheduler.NoteTextureTouchedInCb4(dst_tex);
 
     PruneRetiredViews();
 
@@ -817,6 +820,11 @@ bool BlitHelper::BlitDepthStencilRaw(id<MTLTexture> src_tex, id<MTLTexture> src_
     if (!src_tex || !dst_tex) return false;
 
     renderpass_cache.EndRendering();
+    scheduler.NoteTextureTouchedInCb4(src_tex);
+    if (src_stencil) {
+        scheduler.NoteTextureTouchedInCb4(src_stencil);
+    }
+    scheduler.NoteTextureTouchedInCb4(dst_tex);
 
     @autoreleasepool {
         if (blit.src_level >= src_tex.mipmapLevelCount ||
@@ -1034,6 +1042,9 @@ bool BlitHelper::ConvertDS24S8ToRGBA8(Surface& source, Surface& dest,
     if (!depth_tex || !stencil_tex || !dst_tex) return false;
 
     renderpass_cache.EndRendering();
+    scheduler.NoteTextureTouchedInCb4(depth_tex);
+    scheduler.NoteTextureTouchedInCb4(stencil_tex);
+    scheduler.NoteTextureTouchedInCb4(dst_tex);
 
     @autoreleasepool {
         ComputeCopyInfo info{};
@@ -1101,6 +1112,8 @@ bool BlitHelper::ConvertRGBA8ToD24S8(Surface& source, Surface& dest,
     if (!src_tex || !dst_tex) return false;
 
     renderpass_cache.EndRendering();
+    scheduler.NoteTextureTouchedInCb4(src_tex);
+    scheduler.NoteTextureTouchedInCb4(dst_tex);
 
     @autoreleasepool {
         const u32 dst_w = static_cast<u32>(dst_tex.width);
@@ -1282,6 +1295,8 @@ bool BlitHelper::ReinterpretPacked16(Surface& source, Surface& dest,
     if (!src_tex || !dst_tex) return false;
 
     renderpass_cache.EndRendering();
+    scheduler.NoteTextureTouchedInCb4(src_tex);
+    scheduler.NoteTextureTouchedInCb4(dst_tex);
 
     @autoreleasepool {
         id<MTLRenderPipelineState> pso = GetPacked16Pipeline(dst_tex.pixelFormat);
@@ -1409,6 +1424,10 @@ bool BlitHelper::DepthToBufferRaw(id<MTLTexture> depth_tex, id<MTLTexture> stenc
     if (!depth_to_buffer_comp || !dst_buffer || !depth_tex) return false;
 
     renderpass_cache.EndRendering();
+    scheduler.NoteTextureTouchedInCb4(depth_tex);
+    if (stencil_tex) {
+        scheduler.NoteTextureTouchedInCb4(stencil_tex);
+    }
 
     @autoreleasepool {
         const u32 w = copy.texture_rect.GetWidth();
@@ -1497,6 +1516,7 @@ bool BlitHelper::DepthToBufferRaw(id<MTLTexture> depth_tex, id<MTLTexture> stenc
 void BlitHelper::GenerateMipmaps(id<MTLTexture> texture) {
     if (!texture || texture.mipmapLevelCount <= 1) return;
     renderpass_cache.EndRendering();
+    scheduler.NoteTextureTouchedInCb4(texture);
 
     @autoreleasepool {
         if (instance.IsMetal4Active()) {

@@ -88,7 +88,7 @@ void MasterSemaphore::EncodeSignal(id<MTLCommandBuffer> cmdbuf, u64 tick) {
     }];
 }
 
-id MasterSemaphore::MakeCommitOptions4(u64 tick, bool record_gpu_time) {
+id MasterSemaphore::MakeCommitOptions4(u64 tick, bool record_gpu_time, bool is_3ds_commit) {
 #if RB_HAS_METAL4_SDK
     if (@available(iOS 26.0, *)) {
         MTL4CommitOptions* opts = [[MTL4CommitOptions alloc] init];
@@ -111,7 +111,8 @@ id MasterSemaphore::MakeCommitOptions4(u64 tick, bool record_gpu_time) {
                 const CFTimeInterval start = fb.GPUStartTime;
                 const CFTimeInterval end = fb.GPUEndTime;
                 if (end > start && start > 0.0) {
-                    self->instance.Metrics().RecordGpuInterval(start, end, tick > 0);
+                    self->instance.Metrics().RecordGpuInterval(start, end,
+                                                               (tick > 0) || is_3ds_commit);
                 }
             }
             if (tick > 0) {
@@ -124,6 +125,7 @@ id MasterSemaphore::MakeCommitOptions4(u64 tick, bool record_gpu_time) {
 #else
     (void)tick;
     (void)record_gpu_time;
+    (void)is_3ds_commit;
 #endif
     return nil;
 }

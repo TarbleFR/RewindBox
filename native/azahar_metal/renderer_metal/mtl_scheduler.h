@@ -195,6 +195,13 @@ public:
                            id<MTLSharedEvent> signal_ready_event,
                            u64 signal_ready_val,
                            NSString* label);
+
+    /// Tracks textures read or written in the currently open uncommitted Metal 4 command buffer
+    /// so unrelated `Surface::Upload()` calls can be submitted ahead of the open render pass
+    /// without closing and splitting a high-res TBDR pass.
+    void NoteTextureTouchedInCb4(id<MTLTexture> tex) noexcept;
+    [[nodiscard]] bool IsTextureTouchedInCb4(id<MTLTexture> tex) const noexcept;
+    bool SubmitPrePassUpload4(const std::function<void(id)>& encode_cb);
 #endif
 
     /// Invokes on_submit (closes open render pass) before blit/compute encoders start.
@@ -226,6 +233,8 @@ private:
 
     static constexpr u32 kCmdSlotCount4 = 16;
     static constexpr u32 kPresentSlotCount4 = 8;
+    static constexpr u32 kPrePassSlotCount4 = 8;
+    static constexpr u32 kTouchedTexCap4 = 64;
     static constexpr u32 kInlineRingSize4 = 4u * 1024u * 1024u;
     static constexpr u32 kWriteStageFragment4 = 1u << 0;
     static constexpr u32 kWriteStageComputeBlit4 = 1u << 1;
@@ -235,6 +244,11 @@ private:
     u32 slot4_cursor{0};
     u32 present_slot4_cursor{0};
     u64 present_seq4{0};
+    u32 prepass_slot4_cursor{0};
+    u64 prepass_seq4{0};
+    std::array<const void*, kTouchedTexCap4> cb_touched_tex_ptrs{};
+    u32 cb_touched_tex_count{0};
+    bool cb_touched_tex_overflow{false};
     u32 inline_cursor4{0};
     std::array<u64, 4> inline_quarter_ticks4{0, 0, 0, 0};
     u8* inline_mapped4{nullptr};
@@ -250,6 +264,11 @@ private:
     };
     int AcquireSlot4();
     int AcquirePresentSlot4();
+    int AcquirePrePassSlot4();
+    void ResetTouchedTextures4() noexcept {
+        cb_touched_tex_count = 0;
+        cb_touched_tex_overflow = false;
+    }
     void PrepareSlotTimestamps4(u32 flat_slot);
     void ResolveSlotTimestamps4(u32 flat_slot);
     int BeginStageOnSlot4(u32 flat_slot, id cb4, GpuStage4 stage);
@@ -263,7 +282,9 @@ private:
     id<MTLCommandBuffer> last_present_cmdbuf{nil};
     std::array<CmdSlot4, kCmdSlotCount4> slots4{};
     std::array<CmdSlot4, kPresentSlotCount4> present_slots4{};
+    std::array<CmdSlot4, kPrePassSlotCount4> prepass_slots4{};
     id<MTLSharedEvent> present_event4{nil};
+    id<MTLSharedEvent> prepass_event4{nil};
     id vs_arg_table{nil};
     id fs_arg_table{nil};
     id cs_arg_table{nil};

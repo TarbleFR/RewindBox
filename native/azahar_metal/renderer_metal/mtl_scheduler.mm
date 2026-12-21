@@ -60,9 +60,16 @@ Scheduler::Scheduler(const Instance& instance_)
                         present_slots4[i].allocator = [dev newCommandAllocator];
                         present_slots4[i].cmdbuf = [dev newCommandBuffer];
                     }
+                    for (u32 i = 0; i < kPrePassSlotCount4; ++i) {
+                        prepass_slots4[i].allocator = [dev newCommandAllocator];
+                        prepass_slots4[i].cmdbuf = [dev newCommandBuffer];
+                    }
                     present_event4 = [dev newSharedEvent];
                     present_event4.label = @"AzaharMetal.PresentTimeline4";
                     present_event4.signaledValue = 0;
+                    prepass_event4 = [dev newSharedEvent];
+                    prepass_event4.label = @"AzaharMetal.PrePassTimeline4";
+                    prepass_event4.signaledValue = 0;
 
                     auto make_table = [&](NSUInteger bufs, NSUInteger texs, NSUInteger smps) -> id {
                         MTL4ArgumentTableDescriptor* desc =
@@ -146,11 +153,16 @@ Scheduler::~Scheduler() {
         fs_arg_table = nil;
         vs_arg_table = nil;
         present_event4 = nil;
+        prepass_event4 = nil;
         for (auto& s : slots4) {
             s.cmdbuf = nil;
             s.allocator = nil;
         }
         for (auto& s : present_slots4) {
+            s.cmdbuf = nil;
+            s.allocator = nil;
+        }
+        for (auto& s : prepass_slots4) {
             s.cmdbuf = nil;
             s.allocator = nil;
         }
@@ -166,6 +178,7 @@ int Scheduler::AcquireSlot4() {
             master_semaphore->Wait(slot.tick, WaitReason::CmdSlot4);
         }
         if (slot.allocator && slot.cmdbuf) {
+            ResetTouchedTextures4();
             PrepareSlotTimestamps4(static_cast<u32>(idx));
             [(id<MTL4CommandAllocator>)slot.allocator reset];
             [(id<MTL4CommandBuffer>)slot.cmdbuf
@@ -202,6 +215,123 @@ int Scheduler::AcquirePresentSlot4() {
     }
 #endif
     return -1;
+}
+
+int Scheduler::AcquirePrePassSlot4() {
+#if RB_HAS_METAL4_SDK
+    if (@available(iOS 26.0, *)) {
+        const int idx = static_cast<int>(prepass_slot4_cursor++ % kPrePassSlotCount4);
+        auto& slot = prepass_slots4[idx];
+        if (slot.tick > 0 && prepass_event4 && prepass_event4.signaledValue < slot.tick) {
+            const auto t0 = std::chrono::steady_clock::now();
+            [prepass_event4 waitUntilSignaledValue:slot.tick timeoutMS:5000];
+            const auto dt_ns = static_cast<u64>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - t0)
+                    .count());
+            instance.Metrics().RecordSyncWait(WaitReason::CmdSlot4, dt_ns);
+        }
+        if (slot.allocator && slot.cmdbuf) {
+            [(id<MTL4CommandAllocator>)slot.allocator reset];
+            [(id<MTL4CommandBuffer>)slot.cmdbuf
+                beginCommandBufferWithAllocator:(id<MTL4CommandAllocator>)slot.allocator];
+            return idx;
+        }
+    }
+#endif
+    return -1;
+}
+
+void Scheduler::NoteTextureTouchedInCb4(id<MTLTexture> tex) noexcept {
+    if (!tex || cb_touched_tex_overflow || !instance.IsMetal4Active()) {
+        return;
+    }
+    auto record_ptr = [&](const void* ptr) noexcept {
+        if (!ptr || cb_touched_tex_overflow) {
+            return;
+        }
+        for (u32 i = 0; i < cb_touched_tex_count; ++i) {
+            if (cb_touched_tex_ptrs[i] == ptr) {
+                return;
+            }
+        }
+        if (cb_touched_tex_count >= kTouchedTexCap4) {
+            cb_touched_tex_overflow = true;
+            return;
+        }
+        cb_touched_tex_ptrs[cb_touched_tex_count++] = ptr;
+    };
+    record_ptr((__bridge const void*)tex);
+    if (id<MTLTexture> parent = tex.parentTexture) {
+        record_ptr((__bridge const void*)parent);
+    }
+}
+
+bool Scheduler::IsTextureTouchedInCb4(id<MTLTexture> tex) const noexcept {
+    if (!tex || cb_touched_tex_overflow) {
+        return true;
+    }
+    const void* p0 = (__bridge const void*)tex;
+    id<MTLTexture> parent = tex.parentTexture;
+    const void* p1 = parent ? (__bridge const void*)parent : nullptr;
+    for (u32 i = 0; i < cb_touched_tex_count; ++i) {
+        if (cb_touched_tex_ptrs[i] == p0 || (p1 && cb_touched_tex_ptrs[i] == p1)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Scheduler::SubmitPrePassUpload4(const std::function<void(id)>& encode_cb) {
+    if (!encode_cb || backgrounded.load(std::memory_order_acquire) || !instance.IsMetal4Active()) {
+        return false;
+    }
+    std::scoped_lock lock{submit_mutex};
+    if (backgrounded.load(std::memory_order_acquire)) {
+        return false;
+    }
+#if RB_HAS_METAL4_SDK
+    if (@available(iOS 26.0, *)) {
+        @autoreleasepool {
+            const int idx = AcquirePrePassSlot4();
+            if (idx < 0) {
+                return false;
+            }
+            id<MTL4CommandBuffer> p_cb = (id<MTL4CommandBuffer>)prepass_slots4[idx].cmdbuf;
+            id<MTL4CommandQueue> q4 = (id<MTL4CommandQueue>)instance.GetCommandQueue4();
+            if (!p_cb || !q4) {
+                return false;
+            }
+            p_cb.label = @"AzaharMetal.PrePassUpload4";
+            id<MTL4ComputeCommandEncoder> enc = [p_cb computeCommandEncoder];
+            if (!enc) {
+                [p_cb endCommandBuffer];
+                return false;
+            }
+            enc.label = @"AzaharMetal.PrePassUpload4";
+            // Wait for any prior committed frame on q4 that may have sampled `dst` before
+            // overwriting it ahead of the still-open uncommitted render pass.
+            [enc barrierAfterQueueStages:(MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                            beforeStages:(MTLStageDispatch | MTLStageBlit)
+                       visibilityOptions:MTL4VisibilityOptionDevice];
+            encode_cb(enc);
+            [enc endEncoding];
+            [p_cb endCommandBuffer];
+            instance.CommitResidencyIfNeeded();
+            MTL4CommitOptions* opts = static_cast<MTL4CommitOptions*>(
+                master_semaphore->MakeCommitOptions4(0, true, /*is_3ds_commit=*/true));
+            id<MTL4CommandBuffer> cbs[1] = {p_cb};
+            [q4 commit:cbs count:1 options:opts];
+            if (prepass_event4) {
+                const u64 ptick = ++prepass_seq4;
+                [q4 signalEvent:prepass_event4 value:ptick];
+                prepass_slots4[idx].tick = ptick;
+            }
+            return true;
+        }
+    }
+#endif
+    return false;
 }
 
 void Scheduler::ResolveSlotTimestamps4(u32 flat_slot) {
@@ -417,6 +547,7 @@ void Scheduler::DiscardActiveSlot4() {
 #endif
     has_pre_pass_commands = false;
     pending_write_stages4 = 0;
+    ResetTouchedTextures4();
     MakeDirty(StateFlags::AllDirty);
 }
 
@@ -476,6 +607,7 @@ void Scheduler::CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable
             }
             master_semaphore->SignalOnQueue4(q4, tick);
             slots4[slot_idx].tick = tick;
+            ResetTouchedTextures4();
             if (ts_diag4 && static_cast<u32>(slot_idx) < kCmdSlotCount4) {
                 auto& tst = ts_diag4->slots[slot_idx];
                 tst.open = false;
@@ -1083,6 +1215,7 @@ void Scheduler::FlushAndWait(WaitReason reason) {
 void Scheduler::Finish() {
     u64 wait_tick = 0;
     u64 wait_present4 = 0;
+    u64 wait_prepass4 = 0;
     id<MTLCommandBuffer> pending_present = nil;
     {
         std::scoped_lock lock{submit_mutex};
@@ -1107,6 +1240,7 @@ void Scheduler::Finish() {
                 }
             }
             wait_present4 = present_seq4;
+            wait_prepass4 = prepass_seq4;
             wait_tick = last_submitted_tick;
         } else {
             if (active_cmdbuf) {
@@ -1138,6 +1272,11 @@ void Scheduler::Finish() {
     if (wait_present4 > 0 && present_event4 && present_event4.signaledValue < wait_present4) {
         if (@available(iOS 15.0, *)) {
             [present_event4 waitUntilSignaledValue:wait_present4 timeoutMS:5000];
+        }
+    }
+    if (wait_prepass4 > 0 && prepass_event4 && prepass_event4.signaledValue < wait_prepass4) {
+        if (@available(iOS 15.0, *)) {
+            [prepass_event4 waitUntilSignaledValue:wait_prepass4 timeoutMS:5000];
         }
     }
     if (pending_present != nil) {

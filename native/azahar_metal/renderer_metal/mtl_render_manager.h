@@ -65,6 +65,9 @@ public:
 #ifdef __OBJC__
     /// Returns true if `tex` is bound as color or depth attachment of the open render pass.
     bool UsesTexture(id<MTLTexture> tex) const noexcept;
+    /// Emits an intra-encoder Metal 4 queue barrier after a pre-pass blit/upload committed ahead
+    /// of the currently open render command encoder.
+    void EmitMidPassBlitBarrier4();
 #endif
 
     /// Active render pass target dimensions (in pixels, at active mip level).

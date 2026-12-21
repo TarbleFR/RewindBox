@@ -777,6 +777,8 @@ void TextureRuntime::ExecutePendingDeferredDepthCopies() {
                         (id<MTL4ComputeCommandEncoder>)scheduler.BeginComputeOrBlit4(
                             @"AzaharMetal.DeferredDepthCopy4");
                     if (!enc4) continue;
+                    scheduler.NoteTextureTouchedInCb4(item.src_tex);
+                    scheduler.NoteTextureTouchedInCb4(item.dst_tex);
                     encode_deferred_copy(enc4);
                     scheduler.EndComputeOrBlit4(enc4);
                 }
@@ -1223,6 +1225,8 @@ void TextureRuntime::DetachAndCopyForPartialWrite(Surface& surface) {
         id<MTLTexture> src_tex = old_pin ? old_pin->texture : nil;
         id<MTLTexture> dst_tex = surface.Texture();
         if (src_tex && dst_tex && src_tex != dst_tex) {
+            scheduler.NoteTextureTouchedInCb4(src_tex);
+            scheduler.NoteTextureTouchedInCb4(dst_tex);
             const auto encode_partial = [&](auto enc) {
                 const u32 slices = (surface.texture_type == TextureType::CubeMap) ? 6u : 1u;
                 const u32 lvls =
@@ -1550,6 +1554,8 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
     }
 
     renderpass_cache.EndRendering();
+    scheduler.NoteTextureTouchedInCb4(src_tex);
+    scheduler.NoteTextureTouchedInCb4(dst_tex);
 
     // If pixel formats differ, fall back to shader blit.
     if (src_tex.pixelFormat != dst_tex.pixelFormat) {
@@ -2471,6 +2477,8 @@ bool Surface::EnsureShaderStorage(bool preserve_contents) {
                  TexAllocSite::ShaderStorage, &runtime);
         id<MTLTexture> new_tex = h.Texture();
         if (copy_old && new_tex) {
+            scheduler.NoteTextureTouchedInCb4(old_tex);
+            scheduler.NoteTextureTouchedInCb4(new_tex);
             @autoreleasepool {
                 const auto encode_upgrade = [&](auto enc) {
                     const u32 slices = (texture_type == TextureType::CubeMap) ? 6u : 1u;
@@ -2610,6 +2618,8 @@ id<MTLTexture> Surface::CopyImageView() noexcept {
                     if (id<MTL4ComputeCommandEncoder> enc4 =
                             (id<MTL4ComputeCommandEncoder>)scheduler.BeginComputeOrBlit4(
                                 @"AzaharMetal.FeedbackCopy4")) {
+                        scheduler.NoteTextureTouchedInCb4(src);
+                        scheduler.NoteTextureTouchedInCb4(dst);
                         [enc4 copyFromTexture:src
                                   sourceSlice:0
                                   sourceLevel:0
@@ -2762,8 +2772,6 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
     id<MTLTexture> dst = handles[Type::Base].Texture();
     if (!dst) return;
 
-    runtime.renderpass_cache.EndRendering();
-
     if (upload.texture_level >= dst.mipmapLevelCount) return;
 
     const u32 mip_w = std::max<u32>(1u, static_cast<u32>(dst.width) >> upload.texture_level);
@@ -2773,6 +2781,46 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
     const u32 rw = std::min<u32>(src_row_pixels, mip_w - rect.left);
     const u32 rh = std::min<u32>(rect.GetHeight(), mip_h - rect.bottom);
     if (rw == 0 || rh == 0) return;
+
+    // Metal 4 zero-split TBDR fast path: when uploading an ordinary 1x sampled texture that is
+    // NOT attached to the open render pass and has NOT been read or written yet in the current
+    // uncommitted command buffer, submit the copy in a tiny pre-pass CB ahead of the open pass
+    // and emit an intra-encoder queue barrier — avoiding splitting the 10x TBDR render pass
+    // (saves ~250 MB/frame DRAM spill/reload and preserves MemorylessDepth eligibility!).
+    if (instance.IsMetal4Active() && runtime.renderpass_cache.IsRendering() && res_scale == 1 &&
+        !IsCustom() && pixel_format != PixelFormat::D24S8 &&
+        !runtime.renderpass_cache.UsesTexture(dst) && !scheduler.IsTextureTouchedInCb4(dst)) {
+        const u32 bpp = GetInternalBytesPerPixel();
+        const u64 required_bytes = static_cast<u64>(src_row_pixels) * rh * bpp;
+        if (staging.size < required_bytes) {
+            return;
+        }
+        const bool submitted = scheduler.SubmitPrePassUpload4([&](id enc4_obj) {
+#if RB_HAS_METAL4_SDK
+            if (@available(iOS 26.0, *)) {
+                id<MTL4ComputeCommandEncoder> enc4 = (id<MTL4ComputeCommandEncoder>)enc4_obj;
+                [enc4 copyFromBuffer:runtime.upload_buffer.Handle()
+                        sourceOffset:upload.buffer_offset
+                   sourceBytesPerRow:src_row_pixels * bpp
+                 sourceBytesPerImage:src_row_pixels * rh * bpp
+                          sourceSize:MTLSizeMake(rw, rh, 1)
+                           toTexture:dst
+                    destinationSlice:0
+                    destinationLevel:upload.texture_level
+                   destinationOrigin:MTLOriginMake(rect.left, rect.bottom, 0)];
+            }
+#else
+            (void)enc4_obj;
+#endif
+        });
+        if (submitted) {
+            runtime.renderpass_cache.EmitMidPassBlitBarrier4();
+            return;
+        }
+    }
+
+    runtime.renderpass_cache.EndRendering();
+    scheduler.NoteTextureTouchedInCb4(dst);
 
     @autoreleasepool {
         if (pixel_format == PixelFormat::D24S8) {
@@ -2889,6 +2937,7 @@ void Surface::UploadCustom(const VideoCore::Material* material, u32 level) {
     auto do_upload = [&](Type type, const VideoCore::CustomTexture* tex) {
         id<MTLTexture> dst = handles[type].Texture();
         if (!dst || !tex || tex->data.empty()) return;
+        scheduler.NoteTextureTouchedInCb4(dst);
 
         const u32 w = std::max<u32>(1u, tex->width >> level);
         const u32 h = std::max<u32>(1u, tex->height >> level);

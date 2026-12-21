@@ -29,6 +29,19 @@ bool RenderManager::UsesTexture(id<MTLTexture> tex) const noexcept {
     return current_color == tex || current_depth == tex;
 }
 
+void RenderManager::EmitMidPassBlitBarrier4() {
+#if RB_HAS_METAL4_SDK
+    if (@available(iOS 26.0, *)) {
+        if (active_encoder4) {
+            [(id<MTL4CommandEncoder>)active_encoder4
+                barrierAfterQueueStages:(MTLStageDispatch | MTLStageBlit)
+                           beforeStages:MTLStageFragment
+                      visibilityOptions:MTL4VisibilityOptionDevice];
+        }
+    }
+#endif
+}
+
 void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* color_surf_in,
                                    Surface* depth_surf_in, Common::Rectangle<u32>,
                                    bool shadow_rendering, const StencilPlan& stencil_plan) {
@@ -273,6 +286,12 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                 [enc4 setArgumentTable:(id<MTL4ArgumentTable>)scheduler.FsArgTable()
                               atStages:MTLRenderStageFragment];
                 active_encoder4 = enc4;
+                if (color_tex) {
+                    scheduler.NoteTextureTouchedInCb4(color_tex);
+                }
+                if (depth_tex) {
+                    scheduler.NoteTextureTouchedInCb4(depth_tex);
+                }
             }
 #endif
         } else {

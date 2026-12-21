@@ -1097,6 +1097,7 @@ void RasterizerMetal::BindDrawResources(bool accelerate_draw) {
                 if (bound_textures[i] && bound_enc_textures[i] != bound_textures[i]) {
                     [fs_tbl setTexture:bound_textures[i].gpuResourceID atIndex:i];
                     bound_enc_textures[i] = bound_textures[i];
+                    scheduler.NoteTextureTouchedInCb4(bound_textures[i]);
                 }
                 if (bound_samplers[i] && bound_enc_samplers[i] != bound_samplers[i]) {
                     [fs_tbl setSamplerState:bound_samplers[i].gpuResourceID atIndex:i];
@@ -1108,6 +1109,7 @@ void RasterizerMetal::BindDrawResources(bool accelerate_draw) {
                     if (bound_textures[slot] && bound_enc_textures[slot] != bound_textures[slot]) {
                         [fs_tbl setTexture:bound_textures[slot].gpuResourceID atIndex:slot];
                         bound_enc_textures[slot] = bound_textures[slot];
+                        scheduler.NoteTextureTouchedInCb4(bound_textures[slot]);
                     }
                 }
             }
@@ -1116,10 +1118,12 @@ void RasterizerMetal::BindDrawResources(bool accelerate_draw) {
                 [fs_tbl setTexture:bound_textures[TEXTURE_SLOT_NORMAL].gpuResourceID
                            atIndex:TEXTURE_SLOT_NORMAL];
                 bound_enc_textures[TEXTURE_SLOT_NORMAL] = bound_textures[TEXTURE_SLOT_NORMAL];
+                scheduler.NoteTextureTouchedInCb4(bound_textures[TEXTURE_SLOT_NORMAL]);
             }
             if (bound_shadow_rw && bound_enc_shadow_rw != bound_shadow_rw) {
                 [fs_tbl setTexture:bound_shadow_rw.gpuResourceID atIndex:7];
                 bound_enc_shadow_rw = bound_shadow_rw;
+                scheduler.NoteTextureTouchedInCb4(bound_shadow_rw);
             }
         }
 #endif
