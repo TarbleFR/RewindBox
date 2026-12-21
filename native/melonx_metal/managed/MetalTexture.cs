@@ -53,7 +53,12 @@ internal sealed class MetalTextureAsyncState
 
     internal bool AsyncClearedWholeIn(ulong frame)
     {
-        return _asyncClearFrame == frame;
+        return frame != 0 && _asyncClearFrame == frame;
+    }
+
+    internal bool AsyncClearedRecentlyIn(ulong frame)
+    {
+        return frame != 0 && (_asyncClearFrame == frame || (_asyncClearFrame != 0 && _asyncClearFrame + 1 == frame));
     }
 }
 
