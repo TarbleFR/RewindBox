@@ -38,6 +38,9 @@
 # Run request: the dependency of RPCS3 Core 976 (same MoltenVK source and patch; the host bridge
 # carries c7871a12 from IPA 951 unified HUD + Metal 4 Graphics toggle & real M4/MVK HUD badge, so
 # run 49210882595 from 14 December 2026 no longer authenticates), 19 December 2026; no IPA or release.
+# Run request: the dependency of RPCS3 Core 978 (same MoltenVK source and patch; the host bridge
+# carries b5b724c3 after RetroAchievements/gamepad/foldable/__typeof__ commits, so
+# run 50549763749 from 19 December 2026 no longer authenticates), 21 December 2026; no IPA or release.
 name: RPCS3 MoltenVK cache candidate validation
 run-name: "RPCS3 MoltenVK cache candidate • ${{ github.sha }}"
 'on':
