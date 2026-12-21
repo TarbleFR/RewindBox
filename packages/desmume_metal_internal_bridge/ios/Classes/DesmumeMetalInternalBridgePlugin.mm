@@ -1089,10 +1089,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
             __strong __typeof__(weakSelf) s = weakSelf;
             if (!s || s->_closed.load(std::memory_order_acquire)) return;
 
-            const BOOL home = gp.buttonHome.isPressed;
-            const BOOL selStart = (gp.buttonOptions.isPressed && gp.buttonMenu.isPressed);
-            const BOOL l3r3 = (gp.leftThumbstickButton.isPressed && gp.rightThumbstickButton.isPressed);
-            const BOOL menuChord = home || selStart || l3r3;
+            const BOOL menuChord = RBMenuGamepadShortcutMatchesPad(gp);
             const BOOL menuEdge = menuChord && !s->_menuChordHeld;
             s->_menuChordHeld = menuChord;
 

@@ -1626,12 +1626,8 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
             __strong __typeof__(weakSelf) s = weakSelf;
             if (!s || s->_closed.load(std::memory_order_acquire)) return;
 
-            // Standard RewindBox menu triggers: Home, Select+Start, or L3+R3
-            const BOOL homePressed = gp.buttonHome.isPressed;
-            const BOOL selectStart = (gp.buttonOptions.isPressed && gp.buttonMenu.isPressed);
-            const BOOL l3r3 =
-                (gp.leftThumbstickButton.isPressed && gp.rightThumbstickButton.isPressed);
-            const BOOL menuChord = homePressed || selectStart || l3r3;
+            // User-configured RewindBox menu shortcut (default: Home or Select+Start)
+            const BOOL menuChord = RBMenuGamepadShortcutMatchesPad(gp);
             const BOOL menuEdge = menuChord && !s->_menuChordHeld;
             s->_menuChordHeld = menuChord;
 

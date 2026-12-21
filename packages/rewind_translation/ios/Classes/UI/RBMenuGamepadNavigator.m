@@ -3,6 +3,7 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 #include <math.h>
+#include <stdatomic.h>
 
 // =============================================================================
 // Runtime-Safe GameController Protocols (Zero Link Dependency on GameController)
@@ -10,6 +11,8 @@
 
 @protocol RBGCButtonLike <NSObject>
 @property(nonatomic, readonly, getter=isPressed) BOOL pressed;
+@optional
+@property(nonatomic, readonly) float value;
 @end
 
 @protocol RBGCAxisLike <NSObject>
@@ -35,6 +38,8 @@
 @property(nonatomic, readonly) id<RBGCButtonLike> buttonY;
 @property(nonatomic, readonly) id<RBGCButtonLike> leftShoulder;
 @property(nonatomic, readonly) id<RBGCButtonLike> rightShoulder;
+@property(nonatomic, readonly) id<RBGCButtonLike> leftTrigger;
+@property(nonatomic, readonly) id<RBGCButtonLike> rightTrigger;
 @optional
 @property(nonatomic, readonly, nullable) id<RBGCButtonLike> leftThumbstickButton;
 @property(nonatomic, readonly, nullable) id<RBGCButtonLike> rightThumbstickButton;
@@ -131,6 +136,210 @@ static BOOL RBOptionalButtonPressed(id object, SEL selector) {
     return button != nil && button.isPressed;
 }
 
+static BOOL RBTriggerButtonPressed(id<RBGCButtonLike> _Nullable button) {
+    if (button == nil) return NO;
+    if (button.isPressed) return YES;
+    if ([button respondsToSelector:@selector(value)]) {
+        return button.value > 0.50f;
+    }
+    return NO;
+}
+
+// =============================================================================
+// User-Configurable In-Game Menu Shortcut (Lock-Free Cached Bitmask)
+// =============================================================================
+
+typedef NS_OPTIONS(uint32_t, RBShortcutBit) {
+    RBShortcutBitSelect    = (1u << 0),
+    RBShortcutBitStart     = (1u << 1),
+    RBShortcutBitHome      = (1u << 2),
+    RBShortcutBitL1        = (1u << 3),
+    RBShortcutBitR1        = (1u << 4),
+    RBShortcutBitL2        = (1u << 5),
+    RBShortcutBitR2        = (1u << 6),
+    RBShortcutBitL3        = (1u << 7),
+    RBShortcutBitR3        = (1u << 8),
+    RBShortcutBitDpadUp    = (1u << 9),
+    RBShortcutBitDpadDown  = (1u << 10),
+    RBShortcutBitDpadLeft  = (1u << 11),
+    RBShortcutBitDpadRight = (1u << 12),
+    RBShortcutBitA         = (1u << 13),
+    RBShortcutBitB         = (1u << 14),
+    RBShortcutBitX         = (1u << 15),
+    RBShortcutBitY         = (1u << 16),
+
+    RBShortcutMaskButtons   = (1u << 17) - 1u,
+    RBShortcutDefaultCombo  = RBShortcutBitSelect | RBShortcutBitStart,
+    RBShortcutFlagReady     = (1u << 30),
+    RBShortcutFlagAllowHome = (1u << 31),
+};
+
+static NSString *const kRBShortcutSpecDefaultsKey = @"flutter.in_game_menu_shortcut_v1";
+static NSString *const kRBShortcutAllowHomeDefaultsKey = @"flutter.in_game_menu_shortcut_allow_home_v1";
+
+static _Atomic uint32_t gRBShortcutPacked = 0u;
+
+static uint32_t RBShortcutBitForToken(NSString *token) {
+    if ([token isEqualToString:@"select"] || [token isEqualToString:@"options"]) return RBShortcutBitSelect;
+    if ([token isEqualToString:@"start"] || [token isEqualToString:@"menu"]) return RBShortcutBitStart;
+    if ([token isEqualToString:@"home"]) return RBShortcutBitHome;
+    if ([token isEqualToString:@"l1"] || [token isEqualToString:@"lb"]) return RBShortcutBitL1;
+    if ([token isEqualToString:@"r1"] || [token isEqualToString:@"rb"]) return RBShortcutBitR1;
+    if ([token isEqualToString:@"l2"] || [token isEqualToString:@"lt"]) return RBShortcutBitL2;
+    if ([token isEqualToString:@"r2"] || [token isEqualToString:@"rt"]) return RBShortcutBitR2;
+    if ([token isEqualToString:@"l3"]) return RBShortcutBitL3;
+    if ([token isEqualToString:@"r3"]) return RBShortcutBitR3;
+    if ([token isEqualToString:@"dpad_up"] || [token isEqualToString:@"up"]) return RBShortcutBitDpadUp;
+    if ([token isEqualToString:@"dpad_down"] || [token isEqualToString:@"down"]) return RBShortcutBitDpadDown;
+    if ([token isEqualToString:@"dpad_left"] || [token isEqualToString:@"left"]) return RBShortcutBitDpadLeft;
+    if ([token isEqualToString:@"dpad_right"] || [token isEqualToString:@"right"]) return RBShortcutBitDpadRight;
+    if ([token isEqualToString:@"a"]) return RBShortcutBitA;
+    if ([token isEqualToString:@"b"]) return RBShortcutBitB;
+    if ([token isEqualToString:@"x"]) return RBShortcutBitX;
+    if ([token isEqualToString:@"y"]) return RBShortcutBitY;
+    return 0u;
+}
+
+static uint32_t RBParseShortcutMask(NSString * _Nullable rawSpec) {
+    if (![rawSpec isKindOfClass:[NSString class]] || rawSpec.length == 0) {
+        return RBShortcutDefaultCombo;
+    }
+    NSString *trimmed = [[rawSpec stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] lowercaseString];
+    if (trimmed.length == 0) return RBShortcutDefaultCombo;
+    if ([trimmed hasPrefix:@"custom:"]) {
+        trimmed = [trimmed substringFromIndex:7];
+    }
+
+    NSArray<NSString *> *parts = [trimmed componentsSeparatedByString:@"+"];
+    uint32_t mask = 0u;
+    NSUInteger count = 0;
+    for (NSString *part in parts) {
+        NSString *tok = [part stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (tok.length == 0) continue;
+        const uint32_t bit = RBShortcutBitForToken(tok);
+        if (bit == 0u) return RBShortcutDefaultCombo;
+        if ((mask & bit) == 0u) {
+            mask |= bit;
+            ++count;
+        }
+    }
+    // Single-button shortcut is only permitted for Home; all other combos require 2..4 buttons.
+    if (count == 1 && mask == RBShortcutBitHome) {
+        return RBShortcutBitHome;
+    }
+    if (count >= 2 && count <= 4) {
+        return mask;
+    }
+    return RBShortcutDefaultCombo;
+}
+
+static NSString *RBFormatShortcutMask(uint32_t mask) {
+    static const uint32_t kOrderedBits[] = {
+        RBShortcutBitHome, RBShortcutBitSelect, RBShortcutBitStart,
+        RBShortcutBitL1, RBShortcutBitR1, RBShortcutBitL2, RBShortcutBitR2,
+        RBShortcutBitL3, RBShortcutBitR3,
+        RBShortcutBitDpadUp, RBShortcutBitDpadDown, RBShortcutBitDpadLeft, RBShortcutBitDpadRight,
+        RBShortcutBitA, RBShortcutBitB, RBShortcutBitX, RBShortcutBitY,
+    };
+    static NSString *const kOrderedNames[] = {
+        @"home", @"select", @"start",
+        @"l1", @"r1", @"l2", @"r2",
+        @"l3", @"r3",
+        @"dpad_up", @"dpad_down", @"dpad_left", @"dpad_right",
+        @"a", @"b", @"x", @"y",
+    };
+    NSMutableArray<NSString *> *tokens = [NSMutableArray array];
+    const NSUInteger n = sizeof(kOrderedBits) / sizeof(kOrderedBits[0]);
+    for (NSUInteger i = 0; i < n; ++i) {
+        if ((mask & kOrderedBits[i]) != 0u) {
+            [tokens addObject:kOrderedNames[i]];
+        }
+    }
+    return tokens.count > 0 ? [tokens componentsJoinedByString:@"+"] : @"select+start";
+}
+
+void RBMenuGamepadShortcutReload(void) {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSString *rawSpec = [defaults stringForKey:kRBShortcutSpecDefaultsKey];
+    const uint32_t comboMask = RBParseShortcutMask(rawSpec);
+    id allowHomeObj = [defaults objectForKey:kRBShortcutAllowHomeDefaultsKey];
+    const BOOL allowHome = (allowHomeObj == nil) ? YES : [defaults boolForKey:kRBShortcutAllowHomeDefaultsKey];
+
+    uint32_t packed = (comboMask & RBShortcutMaskButtons) | RBShortcutFlagReady;
+    if (allowHome || comboMask == RBShortcutBitHome) {
+        packed |= RBShortcutFlagAllowHome;
+    }
+    atomic_store_explicit(&gRBShortcutPacked, packed, memory_order_release);
+}
+
+static uint32_t RBShortcutCurrentPacked(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        RBMenuGamepadShortcutReload();
+        [NSNotificationCenter.defaultCenter addObserverForName:NSUserDefaultsDidChangeNotification
+                                                        object:nil
+                                                         queue:nil
+                                                    usingBlock:^(__unused NSNotification *note) {
+                                                        RBMenuGamepadShortcutReload();
+                                                    }];
+    });
+    uint32_t packed = atomic_load_explicit(&gRBShortcutPacked, memory_order_acquire);
+    if ((packed & RBShortcutFlagReady) == 0u) {
+        RBMenuGamepadShortcutReload();
+        packed = atomic_load_explicit(&gRBShortcutPacked, memory_order_acquire);
+    }
+    return packed;
+}
+
+NSString *RBMenuGamepadShortcutSpec(void) {
+    const uint32_t packed = RBShortcutCurrentPacked();
+    return RBFormatShortcutMask(packed & RBShortcutMaskButtons);
+}
+
+BOOL RBMenuGamepadShortcutMatchesPad(id _Nullable extendedGamepad) {
+    if (extendedGamepad == nil) return NO;
+    id<RBGCExtendedGamepadLike> pad = (id<RBGCExtendedGamepadLike>)extendedGamepad;
+    const uint32_t packed = RBShortcutCurrentPacked();
+    const uint32_t comboMask = packed & RBShortcutMaskButtons;
+    const BOOL allowHome = (packed & RBShortcutFlagAllowHome) != 0u;
+
+    if (allowHome && RBOptionalButtonPressed(pad, @selector(buttonHome))) {
+        return YES;
+    }
+    if (comboMask == 0u || comboMask == RBShortcutBitHome) {
+        return (comboMask == RBShortcutBitHome) && RBOptionalButtonPressed(pad, @selector(buttonHome));
+    }
+
+    if ((comboMask & RBShortcutBitSelect) != 0u && !RBOptionalButtonPressed(pad, @selector(buttonOptions))) return NO;
+    if ((comboMask & RBShortcutBitStart) != 0u && !RBOptionalButtonPressed(pad, @selector(buttonMenu))) return NO;
+    if ((comboMask & RBShortcutBitHome) != 0u && !RBOptionalButtonPressed(pad, @selector(buttonHome))) return NO;
+    if ((comboMask & RBShortcutBitL1) != 0u && !pad.leftShoulder.isPressed) return NO;
+    if ((comboMask & RBShortcutBitR1) != 0u && !pad.rightShoulder.isPressed) return NO;
+    if ((comboMask & RBShortcutBitL2) != 0u && !RBTriggerButtonPressed(pad.leftTrigger)) return NO;
+    if ((comboMask & RBShortcutBitR2) != 0u && !RBTriggerButtonPressed(pad.rightTrigger)) return NO;
+    if ((comboMask & RBShortcutBitL3) != 0u && !RBOptionalButtonPressed(pad, @selector(leftThumbstickButton))) return NO;
+    if ((comboMask & RBShortcutBitR3) != 0u && !RBOptionalButtonPressed(pad, @selector(rightThumbstickButton))) return NO;
+    if ((comboMask & RBShortcutBitDpadUp) != 0u && !pad.dpad.up.isPressed) return NO;
+    if ((comboMask & RBShortcutBitDpadDown) != 0u && !pad.dpad.down.isPressed) return NO;
+    if ((comboMask & RBShortcutBitDpadLeft) != 0u && !pad.dpad.left.isPressed) return NO;
+    if ((comboMask & RBShortcutBitDpadRight) != 0u && !pad.dpad.right.isPressed) return NO;
+    if ((comboMask & RBShortcutBitA) != 0u && !pad.buttonA.isPressed) return NO;
+    if ((comboMask & RBShortcutBitB) != 0u && !pad.buttonB.isPressed) return NO;
+    if ((comboMask & RBShortcutBitX) != 0u && !pad.buttonX.isPressed) return NO;
+    if ((comboMask & RBShortcutBitY) != 0u && !pad.buttonY.isPressed) return NO;
+    return YES;
+}
+
+BOOL RBMenuGamepadShortcutIsPressed(void) {
+    NSArray<id<RBGCControllerLike>> *controllers = RBConnectedControllers();
+    for (id<RBGCControllerLike> controller in controllers) {
+        if (RBMenuGamepadShortcutMatchesPad(controller.extendedGamepad)) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
 static RBGamepadInputSnapshot RBPollAllControllers(void) {
     RBGamepadInputSnapshot snap;
     memset(&snap, 0, sizeof(snap));
@@ -162,10 +371,7 @@ static RBGamepadInputSnapshot RBPollAllControllers(void) {
                 snap.rightStickY = ry;
             }
 
-            const BOOL home = RBOptionalButtonPressed(pad, @selector(buttonHome));
-            const BOOL options = RBOptionalButtonPressed(pad, @selector(buttonOptions));
-            const BOOL menu = RBOptionalButtonPressed(pad, @selector(buttonMenu));
-            if (home || (options && menu)) {
+            if (RBMenuGamepadShortcutMatchesPad(pad)) {
                 snap.menuTrigger = YES;
             }
             continue;

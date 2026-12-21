@@ -228,3 +228,144 @@
 }
 
 @end
+
+@interface RBTestFakeButton : NSObject
+@property(nonatomic, assign, getter=isPressed) BOOL pressed;
+@property(nonatomic, assign) float value;
+@end
+
+@implementation RBTestFakeButton
+@end
+
+@interface RBTestFakeDpad : NSObject
+@property(nonatomic, strong) RBTestFakeButton *up;
+@property(nonatomic, strong) RBTestFakeButton *down;
+@property(nonatomic, strong) RBTestFakeButton *left;
+@property(nonatomic, strong) RBTestFakeButton *right;
+@end
+
+@implementation RBTestFakeDpad
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _up = [RBTestFakeButton new];
+        _down = [RBTestFakeButton new];
+        _left = [RBTestFakeButton new];
+        _right = [RBTestFakeButton new];
+    }
+    return self;
+}
+@end
+
+@interface RBTestFakeExtendedPad : NSObject
+@property(nonatomic, strong) RBTestFakeDpad *dpad;
+@property(nonatomic, strong) RBTestFakeButton *buttonA;
+@property(nonatomic, strong) RBTestFakeButton *buttonB;
+@property(nonatomic, strong) RBTestFakeButton *buttonX;
+@property(nonatomic, strong) RBTestFakeButton *buttonY;
+@property(nonatomic, strong) RBTestFakeButton *leftShoulder;
+@property(nonatomic, strong) RBTestFakeButton *rightShoulder;
+@property(nonatomic, strong) RBTestFakeButton *leftTrigger;
+@property(nonatomic, strong) RBTestFakeButton *rightTrigger;
+@property(nonatomic, strong) RBTestFakeButton *leftThumbstickButton;
+@property(nonatomic, strong) RBTestFakeButton *rightThumbstickButton;
+@property(nonatomic, strong) RBTestFakeButton *buttonOptions;
+@property(nonatomic, strong) RBTestFakeButton *buttonMenu;
+@property(nonatomic, strong) RBTestFakeButton *buttonHome;
+@end
+
+@implementation RBTestFakeExtendedPad
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _dpad = [RBTestFakeDpad new];
+        _buttonA = [RBTestFakeButton new];
+        _buttonB = [RBTestFakeButton new];
+        _buttonX = [RBTestFakeButton new];
+        _buttonY = [RBTestFakeButton new];
+        _leftShoulder = [RBTestFakeButton new];
+        _rightShoulder = [RBTestFakeButton new];
+        _leftTrigger = [RBTestFakeButton new];
+        _rightTrigger = [RBTestFakeButton new];
+        _leftThumbstickButton = [RBTestFakeButton new];
+        _rightThumbstickButton = [RBTestFakeButton new];
+        _buttonOptions = [RBTestFakeButton new];
+        _buttonMenu = [RBTestFakeButton new];
+        _buttonHome = [RBTestFakeButton new];
+    }
+    return self;
+}
+@end
+
+@interface RBMenuGamepadShortcutTests : XCTestCase
+@end
+
+@implementation RBMenuGamepadShortcutTests
+
+- (void)tearDown {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    [defaults removeObjectForKey:@"flutter.in_game_menu_shortcut_v1"];
+    [defaults removeObjectForKey:@"flutter.in_game_menu_shortcut_allow_home_v1"];
+    RBMenuGamepadShortcutReload();
+    [super tearDown];
+}
+
+- (void)testDefaultShortcutMatchesSelectStartAndHome {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    [defaults removeObjectForKey:@"flutter.in_game_menu_shortcut_v1"];
+    [defaults removeObjectForKey:@"flutter.in_game_menu_shortcut_allow_home_v1"];
+    RBMenuGamepadShortcutReload();
+
+    XCTAssertEqualObjects(RBMenuGamepadShortcutSpec(), @"select+start");
+    RBTestFakeExtendedPad *pad = [RBTestFakeExtendedPad new];
+    XCTAssertFalse(RBMenuGamepadShortcutMatchesPad(pad));
+
+    pad.buttonOptions.pressed = YES;
+    XCTAssertFalse(RBMenuGamepadShortcutMatchesPad(pad));
+    pad.buttonMenu.pressed = YES;
+    XCTAssertTrue(RBMenuGamepadShortcutMatchesPad(pad));
+
+    pad.buttonOptions.pressed = NO;
+    pad.buttonMenu.pressed = NO;
+    pad.buttonHome.pressed = YES;
+    XCTAssertTrue(RBMenuGamepadShortcutMatchesPad(pad));
+}
+
+- (void)testCustomShortcutAndAllowHomeToggle {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    [defaults setObject:@"l1+r1+start" forKey:@"flutter.in_game_menu_shortcut_v1"];
+    [defaults setBool:NO forKey:@"flutter.in_game_menu_shortcut_allow_home_v1"];
+    RBMenuGamepadShortcutReload();
+
+    XCTAssertEqualObjects(RBMenuGamepadShortcutSpec(), @"start+l1+r1");
+    RBTestFakeExtendedPad *pad = [RBTestFakeExtendedPad new];
+    pad.buttonHome.pressed = YES;
+    XCTAssertFalse(RBMenuGamepadShortcutMatchesPad(pad));
+
+    pad.buttonHome.pressed = NO;
+    pad.leftShoulder.pressed = YES;
+    pad.rightShoulder.pressed = YES;
+    XCTAssertFalse(RBMenuGamepadShortcutMatchesPad(pad));
+    pad.buttonMenu.pressed = YES;
+    XCTAssertTrue(RBMenuGamepadShortcutMatchesPad(pad));
+}
+
+- (void)testTriggerAnalogThresholdAndInvalidFallback {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    [defaults setObject:@"l2+r2+start" forKey:@"flutter.in_game_menu_shortcut_v1"];
+    [defaults setBool:NO forKey:@"flutter.in_game_menu_shortcut_allow_home_v1"];
+    RBMenuGamepadShortcutReload();
+
+    RBTestFakeExtendedPad *pad = [RBTestFakeExtendedPad new];
+    pad.leftTrigger.value = 0.8f;
+    pad.rightTrigger.value = 0.8f;
+    pad.buttonMenu.pressed = YES;
+    XCTAssertTrue(RBMenuGamepadShortcutMatchesPad(pad));
+
+    // Single non-home button must fall back to select+start for safety.
+    [defaults setObject:@"a" forKey:@"flutter.in_game_menu_shortcut_v1"];
+    RBMenuGamepadShortcutReload();
+    XCTAssertEqualObjects(RBMenuGamepadShortcutSpec(), @"select+start");
+}
+
+@end

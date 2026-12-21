@@ -1951,11 +1951,8 @@ static const int kBeetleMetalStateSlots = 5;
             __typeof__(self) s = weakSelf;
             if (!s || s->_closing) return;
 
-            // Standard RewindBox menu triggers: Home button, Select+Start, or L3+R3
-            const BOOL homePressed = g.buttonHome.pressed;
-            const BOOL selectStart = (g.buttonOptions.pressed && g.buttonMenu.pressed);
-            const BOOL l3r3 = (g.leftThumbstickButton.pressed && g.rightThumbstickButton.pressed);
-            const BOOL menuChord = homePressed || selectStart || l3r3;
+            // User-configured RewindBox menu shortcut (default: Home or Select+Start)
+            const BOOL menuChord = RBMenuGamepadShortcutMatchesPad(g);
             const BOOL menuEdge = menuChord && !s->_menuChordHeld;
             s->_menuChordHeld = menuChord;
 

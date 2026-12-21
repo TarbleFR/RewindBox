@@ -70,7 +70,7 @@ void main() {
 
         expect(
           state.getItemCount(),
-          platform == TargetPlatform.iOS ? 6 : 3,
+          platform == TargetPlatform.iOS ? 7 : 3,
           reason:
               'Controller navigation must match the visible tools on $platform',
         );

@@ -2,6 +2,9 @@ import Foundation
 import SwiftUI
 import GameController
 import CryptoKit
+#if canImport(rewind_translation)
+import rewind_translation
+#endif
 
 /// Routes both the original Melo-Controller and iOS controllers into the same
 /// generation-bound native Npad ABI. Slots are integers, never object pointers.
@@ -226,6 +229,15 @@ final class MeloNXInputRouter: ObservableObject, Controller {
             restoreHandlers.append { element.valueChangedHandler = previous }
             element.valueChangedHandler = { [weak self] _, value, pressed in
                 guard let self, !self.closed, self.epoch == token else { return }
+                #if canImport(rewind_translation)
+                let chord = RBMenuGamepadShortcutMatchesPad(profile)
+                let chordEdge = chord && !self.menuChordHeld
+                self.menuChordHeld = chord
+                if chordEdge && !self.suspended {
+                    self.onMenu?()
+                    return
+                }
+                #else
                 if input == .options || input == .menu {
                     let chord = (profile.buttonOptions?.isPressed == true) && profile.buttonMenu.isPressed
                     let chordEdge = chord && !self.menuChordHeld
@@ -235,10 +247,15 @@ final class MeloNXInputRouter: ObservableObject, Controller {
                         return
                     }
                 }
+                #endif
                 let down = input.isTrigger ? value >= mapping.triggerThreshold : pressed
                 for target in mapping.emulatedButtons(for: input) {
                     if target.id == VirtualControllerButton.guide.id {
+                        #if canImport(rewind_translation)
+                        if input != .home && down && !self.suspended { self.onMenu?() }
+                        #else
                         if down && !self.suspended { self.onMenu?() }
+                        #endif
                         continue
                     }
                     self.setButton(pad: pad, source: "physical", index: Int32(target.rawValue), pressed: down)

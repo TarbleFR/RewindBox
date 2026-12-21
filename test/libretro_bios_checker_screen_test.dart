@@ -404,9 +404,10 @@ void main() {
       // the storage analysis follows this checker
       // (test/storage_tools_row_test.dart). With the StikDebug fallback row
       // removed, the BIOS checker is the third row, index 2, checked below.
-      // Remove duplicate games is fifth (index 4) and the Cheats &
-      // Enhancements catalogue is sixth (index 5, docs/ENHANCEMENTS.md).
-      expect(key.currentState!.getItemCount(), 6);
+      // Remove duplicate games is fifth (index 4), the Cheats &
+      // Enhancements catalogue is sixth (index 5, docs/ENHANCEMENTS.md), and
+      // the in-game menu shortcut is seventh (index 6).
+      expect(key.currentState!.getItemCount(), 7);
       expect(find.text(english['biosCheckerTitle']!), findsOneWidget);
       expect(find.text(english['biosCheckerSubtitle']!), findsOneWidget);
 

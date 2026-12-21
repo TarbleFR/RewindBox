@@ -101,11 +101,12 @@ void main() {
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final key = await pumpTools(tester);
     // Remove duplicate games follows it (index 4), then the Cheats &
-    // Enhancements catalogue (index 5, docs/ENHANCEMENTS.md).
-    expect(key.currentState!.getItemCount(), 6);
+    // Enhancements catalogue (index 5, docs/ENHANCEMENTS.md), then the
+    // customizable in-game menu shortcut (index 6).
+    expect(key.currentState!.getItemCount(), 7);
 
     final all = rows(tester);
-    expect(all, hasLength(6));
+    expect(all, hasLength(7));
     final storage = all[3];
     expect(storage.icon, Symbols.storage_rounded);
     expect(storage.title, english[StorageLocale.toolTitle]);
@@ -117,8 +118,8 @@ void main() {
     expect(storage.key, isA<GlobalKey>(), reason: 'its own row key');
     expect(
       {for (final row in all) row.key}.length,
-      6,
-      reason: 'six distinct row keys',
+      7,
+      reason: 'seven distinct row keys',
     );
     // The BIOS checker stays just before it and is no longer selected.
     expect(all[2].icon, Symbols.fact_check_rounded);

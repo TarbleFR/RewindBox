@@ -1,6 +1,12 @@
 #import "LibretroInputState.h"
 
 #import <GameController/GameController.h>
+#if __has_include(<rewind_translation/RewindTranslation.h>)
+#import <rewind_translation/RewindTranslation.h>
+#define RB_LIBRETRO_HAS_MENU_SHORTCUT 1
+#else
+#define RB_LIBRETRO_HAS_MENU_SHORTCUT 0
+#endif
 
 #import "LibretroInputLatch.h"
 
@@ -226,10 +232,14 @@ static GCControllerButtonInput *ElementButton(GCExtendedGamepad *pad, NSString *
         if (remapped.analog[stick][axis] != 0) analog[port][stick][axis] = remapped.analog[stick][axis];
       }
     }
+#if RB_LIBRETRO_HAS_MENU_SHORTCUT
+    if (RBMenuGamepadShortcutMatchesPad(pad)) menuChord = YES;
+#else
     BOOL home = pad.buttonHome.isPressed;
     BOOL options = pad.buttonOptions.isPressed;
     BOOL menu = pad.buttonMenu.isPressed;
     if (home || (options && menu)) menuChord = YES;
+#endif
     port++;
   }
 

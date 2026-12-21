@@ -339,4 +339,21 @@ typedef NS_ENUM(NSInteger, RBMenuGamepadAction) {
 
 @end
 
+/// Returns YES when the user-configured in-game menu shortcut (configured in
+/// Settings > Tools > In-game menu shortcut and stored in NSUserDefaults under
+/// `flutter.in_game_menu_shortcut_v1` and `flutter.in_game_menu_shortcut_allow_home_v1`)
+/// is currently held on `extendedGamepad` (`GCExtendedGamepad *`).
+/// Defaults to `Home` or `Select + Start` (`buttonOptions + buttonMenu`).
+FOUNDATION_EXPORT BOOL RBMenuGamepadShortcutMatchesPad(id _Nullable extendedGamepad);
+
+/// Returns YES when the configured in-game menu shortcut is currently held on
+/// any connected physical `GCController`.
+FOUNDATION_EXPORT BOOL RBMenuGamepadShortcutIsPressed(void);
+
+/// Returns the canonical token specification currently active (e.g. @"select+start").
+FOUNDATION_EXPORT NSString *RBMenuGamepadShortcutSpec(void);
+
+/// Forces an immediate reload of the cached shortcut from `NSUserDefaults`.
+FOUNDATION_EXPORT void RBMenuGamepadShortcutReload(void);
+
 NS_ASSUME_NONNULL_END

@@ -392,7 +392,11 @@ static UIView *_Nullable S2ArmFindMetalSubview(UIView *view) {
     GCExtendedGamepad *pad = controller.extendedGamepad;
     if (!pad) continue;
     canOpenMenu = YES;
+#if RB_S2ARM_HAS_TRANSLATION
+    if (RBMenuGamepadShortcutMatchesPad(pad)) held = YES;
+#else
     if (pad.buttonHome.isPressed || (pad.buttonOptions.isPressed && pad.buttonMenu.isPressed)) held = YES;
+#endif
   }
   if (!canOpenMenu) {
     [self.timer invalidate];

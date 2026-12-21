@@ -674,7 +674,7 @@ static XeniaPadState XeniaMergePads(const XeniaPadState& a, const XeniaPadState&
   for (GCController* connected in GCController.controllers) {
     GCExtendedGamepad* pad = connected.extendedGamepad;
     if (!pad) continue;
-    if (pad.buttonHome.pressed || (pad.buttonOptions.pressed && pad.buttonMenu.pressed)) {
+    if (RBMenuGamepadShortcutMatchesPad(pad)) {
       menuChord = YES;
     }
     controller = XeniaMergePads(controller, XeniaReadPad(pad));
