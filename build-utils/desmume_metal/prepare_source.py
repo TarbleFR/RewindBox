@@ -106,7 +106,7 @@ def prepare_sources(spec: dict, cache_dir: Path, out_dir: Path) -> None:
     shutil.copy2(jit_hdr, dst_hdr)
 
     # Apply DesmumeMetal-only patches (leaves Libretro backup & arm64-jit-abi.patch untouched)
-    for patch_name in ('gpu_bgr888_neon.patch', 'gpu_direct_2d3d.patch'):
+    for patch_name in ('gpu_bgr888_neon.patch', 'gpu_direct_2d3d.patch', 'gpu_vram_capture_neon.patch'):
         metal_patch = NATIVE_DIR / 'patches' / patch_name
         if metal_patch.is_file():
             run(['git', 'apply', '--check', str(metal_patch)], cwd=out_dir)
