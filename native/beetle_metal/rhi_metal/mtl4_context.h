@@ -144,6 +144,7 @@ public:
     id ActiveCb4() const { return activeCb4_; }
     id<MTLCommandBuffer> ActiveCb3() const { return activeCb3_; }
     bool IsFrameCmdOpen() const { return frameCmdOpen_; }
+    bool FrameHadAsyncCommit() const { return frameHadAsyncCommit_; }
     id VertArgTable() const { return vertArgTable_; }
     id FragArgTable() const { return fragArgTable_; }
     id CompArgTable() const { return compArgTable_; }

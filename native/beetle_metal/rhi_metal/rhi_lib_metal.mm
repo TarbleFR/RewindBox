@@ -537,6 +537,8 @@ struct MetalRHIState {
     id<MTLTexture> swUploadTex = nil;
     uint32_t swW = 0, swH = 0;
     bool frameSlotAcquired = false;
+    bool deferredBackbufferSlot = false;
+    uint32_t deferredBackbufferVblanks = 0;
     std::vector<uint16_t> copyScratch;
 
     // Presentation engine
@@ -3001,8 +3003,11 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
 #if BEETLE_HAVE_MTL4_SDK
             if (@available(iOS 26.0, *)) {
                 id<MTL4RenderCommandEncoder> e4 = (id<MTL4RenderCommandEncoder>)enc4;
+                // No PS1/post vertex shader reads GPU-written surfaces or VRAM textures, so
+                // omitting MTLStageVertex lets Apple GPU vertex/tiling of the next pass overlap
+                // freely with fragment/writeback of this raster pass.
                 [e4 barrierAfterStages:MTLStageFragment
-                     beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                     beforeQueueStages:(MTLStageFragment | MTLStageDispatch | MTLStageBlit)
                      visibilityOptions:MTL4VisibilityOptionDevice];
                 [e4 endEncoding];
             }
@@ -4757,6 +4762,8 @@ bool rhi_metal_open(bool is_pal) {
     gMtl.lastDispSurfIdx = -1;
     std::memset(gMtl.psoFastCache, 0, sizeof(gMtl.psoFastCache));
     gMtl.frameSlotAcquired = false;
+    gMtl.deferredBackbufferSlot = false;
+    gMtl.deferredBackbufferVblanks = 0;
     gMtl.open = true;
     gMtl.frameCounter = 0;
     gMtl.totalReadbacks = 0;
@@ -4842,6 +4849,8 @@ void rhi_metal_close(void) {
         }
         gMtl.frameSlotAcquired = false;
     }
+    gMtl.deferredBackbufferSlot = false;
+    gMtl.deferredBackbufferVblanks = 0;
 
     // Wait for all in-flight command buffers across every ring slot before tearing down surfaces/tracker
     bool acquired[kMaxInFlight] = {};
@@ -5001,11 +5010,16 @@ void rhi_metal_prepare_frame(void) {
     gMtl.lastGpuWaitMs = 0.0;
     gMtl.frameMidGpuMs = 0.0;
 
-    // Acquire a fresh idle ring slot if none is held yet. If an inter-frame savestate restore
-    // (e.g., retro_unserialize -> rhi_metal_load_image) already acquired the slot and queued
-    // VRAM uploads/batches, encode them first onto activeFrameCmd without discarding them!
+    // Acquire a fresh idle ring slot if none is held yet.
+    // - If Vblank A deferred offscreen backbuffer draws (25/30 FPS games drawing across 2 vblanks),
+    //   keep the queued batches open so Vblank B's draws coalesce into ONE single 8192x4096 TBDR
+    //   render pass with full Memoryless Early-Z/HSR and zero mid-frame DRAM store+reload!
+    // - Otherwise, if an inter-frame savestate restore (retro_unserialize -> rhi_metal_load_image)
+    //   already acquired the slot and queued VRAM uploads/batches, encode them before new draws.
     if (gMtl.frameSlotAcquired) {
-        if (!gMtl.pendingVramBlits.empty() || !gMtl.batches.empty()) {
+        if (gMtl.deferredBackbufferSlot) {
+            gMtl.deferredBackbufferSlot = false;
+        } else if (!gMtl.pendingVramBlits.empty() || !gMtl.batches.empty()) {
             EncodeBatchesToCommandBuffer(false);
         }
     } else {
@@ -5024,6 +5038,11 @@ void rhi_metal_prepare_frame(void) {
 
     // Thread-safe flush of pooled/scanout/resized textures on scale, HDR, dither, or depth change
     if (gMtl.pendingPoolFlush.exchange(false, std::memory_order_acq_rel)) {
+        if (!gMtl.pendingVramBlits.empty() || !gMtl.batches.empty()) {
+            EncodeBatchesToCommandBuffer(false);
+        }
+        gMtl.deferredBackbufferSlot = false;
+        gMtl.deferredBackbufferVblanks = 0;
         for (auto& r : gMtl.recycledPool) {
             if (r.tex) gMtl.rt.RetireAllocation(r.tex);
             r = RecycledSurfaceTex{};
@@ -5231,6 +5250,12 @@ void rhi_metal_load_image(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
     if (!gMtl.open || gMtl.vramShadow.empty() || !vram || !w || !h) return;
     ScopedRhiCmdTimer rhiScope;
 
+    if (w == kVramW && h == kVramH && (!gMtl.batches.empty() || gMtl.deferredBackbufferSlot)) {
+        // Full-VRAM restore (savestate unserialize / reset): flush any deferred batches first.
+        EncodeBatchesToCommandBuffer(false);
+        gMtl.deferredBackbufferSlot = false;
+        gMtl.deferredBackbufferVblanks = 0;
+    }
     FlushPendingBatchesIfVramOverlap(x, y, w, h);
 
     // In 24-bpp FMV mode, scanout reads directly from vram16Tex. Resolve any overlapping dirty
@@ -5897,23 +5922,10 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
         gMtl.displayEnabled && hasHiRes && (dispFullyInsideSurf || palBlackBordersDirect) &&
         !bobDeint && !needsScanoutForPost;
 
-    // 1. Flush pending VRAM upload blits & encode all coalesced PS1 GPU render batches (isEndOfFrame=true!)
-    const uint64_t encEndT0 = NowUptimeNs();
-    EncodeBatchesToCommandBuffer(true);
-    const uint64_t encEndNs = NowUptimeNs() - encEndT0;
-
-    // Ensure a full-surface GP0(02h) clear is applied even on frames with zero polygons on top
-    if (dispSurfIdx >= 0 && gMtl.surfaces[dispSurfIdx].pendingClear && gMtl.surfaces[dispSurfIdx].colorTex) {
-        auto& ds = gMtl.surfaces[dispSurfIdx];
-        {
-            BeetleMetal::ScopedGpuPass gp(&gMtl.rt, BeetleMetal::GpuPassStage::Raster);
-            gMtl.rt.EncodeClearTexture(ds.colorTex, ds.clearColor, false);
-        }
-        ds.pendingClear = false;
-        gMtl.frameRenderPasses++;
-    }
-
-    // 2. Choose Direct True-16x Present (including PAL letterbox!) OR Scanout Compose
+    // Evaluate visibility identity before encoding so 25/30 FPS games (e.g., Crash PAL, GT)
+    // that split one backbuffer render across two vblanks can defer Vblank A's offscreen
+    // batches into Vblank B: turns 2 split 8192x4096 passes (+128 MiB store+reload & lost
+    // Memoryless Z) + 2 q4_ commits into 1 coalesced pass + 1 commit (doubling slotSem depth).
     const uint64_t curCfgGen = gMtl.presentConfigGen.load(std::memory_order_acquire);
     const bool dispGeomChanged =
         !gMtl.lastVisValid ||
@@ -5969,7 +5981,47 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
         pIn.psxTexelStep[0] = 0.5f / float(s.vramW);
         pIn.psxTexelStep[1] = 0.5f / float(s.vramH);
         pIn.directAdaptiveSmoothing = (gMtl.cfg.adaptive_smoothing != 0);
-    } else if (gMtl.displayEnabled) {
+        pIn.isDuplicateFrame = !visibleFrameChanged;
+    }
+
+    const bool deferBackbuffer =
+        directHiResPresent &&
+        !visibleFrameChanged &&
+        dispSurfIdx >= 0 &&
+        !gMtl.surfaces[dispSurfIdx].pendingClear &&
+        gMtl.frameSlotAcquired &&
+        !gMtl.batches.empty() &&
+        !SurfaceReferencedByPendingBatches(dispSurfIdx) &&
+        !gMtl.rt.IsFrameCmdOpen() &&
+        !gMtl.rt.FrameHadAsyncCommit() &&
+        (gMtl.frameMidGpuMs == 0.0) &&
+        (gMtl.deferredBackbufferVblanks == 0u) &&
+        (gMtl.vertexRingCursor < (kMaxVerticesPerFrame * 3u / 4u)) &&
+        (gMtl.vramUploadCursor < (kVramUploadRingBytes * 3u / 4u)) &&
+        (gMtl.presenter != nullptr) &&
+        gMtl.presenter->WillSkipDuplicatePresent(pIn);
+
+    // 1. Flush pending VRAM upload blits & encode all coalesced PS1 GPU render batches (isEndOfFrame=true!)
+    uint64_t encEndNs = 0;
+    if (!deferBackbuffer) {
+        const uint64_t encEndT0 = NowUptimeNs();
+        EncodeBatchesToCommandBuffer(true);
+        encEndNs = NowUptimeNs() - encEndT0;
+
+        // Ensure a full-surface GP0(02h) clear is applied even on frames with zero polygons on top
+        if (dispSurfIdx >= 0 && gMtl.surfaces[dispSurfIdx].pendingClear && gMtl.surfaces[dispSurfIdx].colorTex) {
+            auto& ds = gMtl.surfaces[dispSurfIdx];
+            {
+                BeetleMetal::ScopedGpuPass gp(&gMtl.rt, BeetleMetal::GpuPassStage::Raster);
+                gMtl.rt.EncodeClearTexture(ds.colorTex, ds.clearColor, false);
+            }
+            ds.pendingClear = false;
+            gMtl.frameRenderPasses++;
+        }
+    }
+
+    // 2. Non-direct Scanout Compose (directHiResPresent already populated pIn above)
+    if (!directHiResPresent && gMtl.displayEnabled) {
         uint32_t outW = intW, outH = intH;
         uint32_t vpW = 4096u, vpH = 4096u;
         if (gMtl.presenter && gMtl.presenter->GetTargetViewportSize(pIn.contentAspect, vpW, vpH)) {
@@ -6149,19 +6201,41 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
     }
 
     const uint64_t comT0 = NowUptimeNs();
-    const uint32_t commitSlot = gMtl.ringIndex % kMaxInFlight;
-    const bool releaseSlot = gMtl.frameSlotAcquired;
-    gMtl.frameSlotAcquired = false;
-    const double midGpuMs = gMtl.frameMidGpuMs;
-    std::atomic<double>* splitGpuPtr =
-        (!pIn.isDuplicateFrame) ? &gMtl.lastPresentedGpuMs : &gMtl.lastUnpresentedGpuMs;
-    const bool submitted = gMtl.rt.CommitFrameAsync(
-        gMtl.slotSem[commitSlot], releaseSlot, midGpuMs, &gMtl.lastGpuMs, splitGpuPtr);
-    if (pIn.isDuplicateFrame && !submitted) {
+    const bool keepDeferredSlot =
+        deferBackbuffer &&
+        (pStats.presentedCount == 0u) &&
+        !pStats.asyncSnapshotPublished &&
+        !gMtl.rt.IsFrameCmdOpen() &&
+        !gMtl.rt.FrameHadAsyncCommit();
+
+    if (keepDeferredSlot) {
+        gMtl.deferredBackbufferSlot = true;
+        gMtl.deferredBackbufferVblanks++;
         gMtl.lastUnpresentedGpuMs.store(0.0, std::memory_order_relaxed);
-    }
-    if (submitted) {
-        gMtl.ringIndex = (commitSlot + 1u) % kMaxInFlight;
+    } else {
+        if (deferBackbuffer && (!gMtl.batches.empty() || !gMtl.pendingVramBlits.empty())) {
+            // Rare UI-thread resize/config race or idle eviction opened a CB during Present:
+            // flush the deferred backbuffer batches before committing this slot.
+            const uint64_t encFbT0 = NowUptimeNs();
+            EncodeBatchesToCommandBuffer(true);
+            encEndNs += (NowUptimeNs() - encFbT0);
+        }
+        gMtl.deferredBackbufferSlot = false;
+        gMtl.deferredBackbufferVblanks = 0;
+        const uint32_t commitSlot = gMtl.ringIndex % kMaxInFlight;
+        const bool releaseSlot = gMtl.frameSlotAcquired;
+        gMtl.frameSlotAcquired = false;
+        const double midGpuMs = gMtl.frameMidGpuMs;
+        std::atomic<double>* splitGpuPtr =
+            (!pIn.isDuplicateFrame) ? &gMtl.lastPresentedGpuMs : &gMtl.lastUnpresentedGpuMs;
+        const bool submitted = gMtl.rt.CommitFrameAsync(
+            gMtl.slotSem[commitSlot], releaseSlot, midGpuMs, &gMtl.lastGpuMs, splitGpuPtr);
+        if (pIn.isDuplicateFrame && !submitted) {
+            gMtl.lastUnpresentedGpuMs.store(0.0, std::memory_order_relaxed);
+        }
+        if (submitted) {
+            gMtl.ringIndex = (commitSlot + 1u) % kMaxInFlight;
+        }
     }
     const uint64_t comNs = NowUptimeNs() - comT0;
 
@@ -6315,6 +6389,10 @@ void rhi_metal_host_present_software_frame(const void* fb, unsigned width, unsig
     gMtl.lastGpuWaitMs = 0.0;
     if (!gMtl.frameSlotAcquired) {
         EnsureFrameSlotAcquired();
+    } else if (gMtl.deferredBackbufferSlot) {
+        EncodeBatchesToCommandBuffer(true);
+        gMtl.deferredBackbufferSlot = false;
+        gMtl.deferredBackbufferVblanks = 0;
     }
     const uint32_t swSlot = gMtl.ringIndex % kMaxInFlight;
 

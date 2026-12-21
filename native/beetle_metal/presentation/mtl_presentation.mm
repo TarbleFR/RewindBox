@@ -1509,6 +1509,56 @@ void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
     }
 }
 
+bool MetalPresenter::WillSkipDuplicatePresent(const PresentFrameInput& input) {
+    if (!rt_ || !input.isDuplicateFrame || input.blankDisplay || !input.sourceTexture) {
+        return false;
+    }
+    CAMetalLayer* mainL = nil;
+    CAMetalLayer* extL = nil;
+    uint32_t sw = 1, sh = 1;
+    uint64_t curConfigGen = 0;
+    NeoBeetleMetalSlangHookFn activeSlangHook = nullptr;
+    uint32_t pendFiMode = 0;
+    uint32_t pendFiHz = 0;
+    {
+        std::lock_guard<std::mutex> lk(layerMutex_);
+        mainL = mainLayer_;
+        extL = externalLayer_;
+        sw = surfaceW_;
+        sh = surfaceH_;
+        curConfigGen = configGen_;
+        activeSlangHook = slangHook_;
+        pendFiMode = pendingCfg_.frame_interp_mode;
+        pendFiHz = pendingCfg_.frame_interp_target_hz;
+    }
+    if (!mainL) return true;
+    if (pendFiMode != fiLastMode_ || pendFiHz != fiLastTargetHz_) return false;
+    if (fiPendingSecondHalf_) return false;
+
+    const CGSize ds = mainL.drawableSize;
+    const uint32_t drawW = std::max(1u, static_cast<uint32_t>(ds.width > 0 ? ds.width : sw));
+    const uint32_t drawH = std::max(1u, static_cast<uint32_t>(ds.height > 0 ? ds.height : sh));
+    const bool sameTarget =
+        !lastPresentedBlank_ &&
+        (lastInputSourceTex_ == input.sourceTexture) &&
+        (lastDrawW_ == drawW) && (lastDrawH_ == drawH) &&
+        (lastPresentedConfigGen_ == curConfigGen) &&
+        (lastPresentedAdaptive_ == input.directAdaptiveSmoothing) &&
+        (std::memcmp(lastInputUvRect_, input.srcUvRect, sizeof(lastInputUvRect_)) == 0) &&
+        (std::memcmp(lastInputActiveSubRect_, input.activeDisplaySubRect, sizeof(lastInputActiveSubRect_)) == 0);
+    if (!sameTarget) return false;
+
+    if (asyncPacerEnabled_.load(std::memory_order_acquire) &&
+        extL == nil && activeSlangHook == nullptr &&
+        (fiDupsSinceUnique_ + 1u) < 10u) {
+        return true;
+    }
+    if (input.allowDuplicateSkip && consecutiveDupSkips_ < 9u) {
+        return true;
+    }
+    return false;
+}
+
 void MetalPresenter::Present(const PresentFrameInput& input,
                              double lastGpuMs,
                              PresentStats& outStats) {

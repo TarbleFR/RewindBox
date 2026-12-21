@@ -92,6 +92,10 @@ public:
     // Physical destination viewport dimensions (max across main & external layers)
     bool GetTargetViewportSize(float contentAspect, uint32_t& outW, uint32_t& outH) const;
 
+    // Fast read-only check: returns true iff Present(input) will take a zero-work duplicate-skip
+    // return (no drawable acquired, no GPU pass encoded, no command buffer opened).
+    bool WillSkipDuplicatePresent(const PresentFrameInput& input);
+
 private:
     id<MTLRenderPipelineState> BuildPostPSO(NSString* vertName,
                                             NSString* fragName,
