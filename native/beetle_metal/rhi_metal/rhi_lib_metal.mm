@@ -5416,16 +5416,27 @@ void rhi_metal_fill_rect(uint32_t color, uint16_t x, uint16_t y, uint16_t w, uin
     VramRect subs[4];
     const int nSub = SplitVramRect(x, y, w, h, subs);
 
-    // Flush any pending batches that read from this rect OR write to an overlapped surface
-    // so GPU ordering is exact and full-surface clears always take the zero-triangle path.
+    // Flush pending batches ONLY when required for exact GPU ordering:
+    //   1) WAR hazard on vram16Tex (pending batch reads from this fill rect),
+    //   2) 24-bpp mode (surfaces are marked staleFrom24bpp instead of receiving 16x fill quads), or
+    //   3) Full-surface clear (coversAll) on a surface referenced by pending batches so the clear
+    //      can still take the zero-triangle MTLLoadActionClear path.
+    // Partial 15-bpp fills with no VRAM read overlap append a solid quad onto the active surface
+    // in exact FIFO order without splitting an 8192x4096 render pass (+128 MiB DRAM store+reload).
     bool flushBatches = BatchReadBlocksOverlap(x, y, w, h);
     if (!flushBatches && !gMtl.batches.empty()) {
         for (int i = 0; i < (int)kMaxSurfaces && !flushBatches; ++i) {
             const auto& s = gMtl.surfaces[i];
             if (!s.active || !s.colorTex || !SurfaceReferencedByPendingBatches(i)) continue;
             for (int r = 0; r < nSub; ++r) {
-                if (subs[r].x < (s.vramX + s.vramW) && (subs[r].x + subs[r].w) > s.vramX &&
-                    subs[r].y < (s.vramY + s.vramH) && (subs[r].y + subs[r].h) > s.vramY) {
+                const uint32_t ix0 = std::max(subs[r].x, s.vramX);
+                const uint32_t iy0 = std::max(subs[r].y, s.vramY);
+                const uint32_t ix1 = std::min(subs[r].x + subs[r].w, s.vramX + s.vramW);
+                const uint32_t iy1 = std::min(subs[r].y + subs[r].h, s.vramY + s.vramH);
+                if (ix1 <= ix0 || iy1 <= iy0) continue;
+                const bool coversAll = (ix0 == s.vramX && iy0 == s.vramY &&
+                                        ix1 == (s.vramX + s.vramW) && iy1 == (s.vramY + s.vramH));
+                if (coversAll || gMtl.disp24bpp) {
                     flushBatches = true;
                     break;
                 }
