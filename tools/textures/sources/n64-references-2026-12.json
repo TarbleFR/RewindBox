@@ -1,0 +1,107 @@
+[
+ {
+  "id": "n64-gb-9614-lylat-reloaded",
+  "system": "n64",
+  "engine": "mupen64plus",
+  "title": "Star Fox 64 — Lylat Reloaded",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Star Fox 64",
+    "identities": [
+     {
+      "type": "rom_name",
+      "scheme": "n64-rom-name-hex",
+      "value": "53544152464F583634"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "MaddiAddi"
+  ],
+  "page_url": "https://gamebanana.com/mods/9614",
+  "source_id": "gamebanana:9614",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/9614"
+  },
+  "family": "n64-gb-9614-lylat-reloaded",
+  "notes": "GameBanana mod (lylat_reloaded_2019_legacy_and_lang.rar (279,893,599 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "n64-gb-49217-super-mario-64-reloaded",
+  "system": "n64",
+  "engine": "mupen64plus",
+  "title": "Super Mario 64 — Super Mario 64 Reloaded",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Super Mario 64",
+    "identities": [
+     {
+      "type": "rom_name",
+      "scheme": "n64-rom-name-hex",
+      "value": "5355504552204D4152494F203634"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "natko"
+  ],
+  "page_url": "https://gamebanana.com/mods/49217",
+  "source_id": "gamebanana:49217",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/49217"
+  },
+  "family": "n64-gb-49217-super-mario-64-reloaded",
+  "notes": "GameBanana mod (sm64_reloaded_beta_01.rar (20,055,914 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "n64-gh-blackhand1001-banjo-tooie-remastered",
+  "system": "n64",
+  "engine": "mupen64plus",
+  "title": "Banjo-Tooie Remastered Textures (Rice / GLideN64)",
+  "version": "Repository",
+  "games": [
+   {
+    "title": "Banjo-Tooie",
+    "identities": [
+     {
+      "type": "rom_name",
+      "scheme": "n64-rom-name-hex",
+      "value": "42414E4A4F20544F4F4945"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "blackhand1001"
+  ],
+  "page_url": "https://github.com/blackhand1001/Banjo-Tooie-Remastered-Textures",
+  "source_id": "github:blackhand1001/Banjo-Tooie-Remastered-Textures",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/blackhand1001/Banjo-Tooie-Remastered-Textures"
+  },
+  "family": "n64-gh-blackhand1001-banjo-tooie-remastered",
+  "notes": "Rice/GLideN64 HD texture pack (8,721 Rice-named PNGs, 8,950 PNGs total) for Banjo-Tooie. Reviewed 2026-12-21."
+ }
+]

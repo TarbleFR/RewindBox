@@ -1,0 +1,1010 @@
+[
+ {
+  "id": "psp-gb-608706-ps1-style-ui-textures",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Shin Megami Tensei: Persona — PS1-Style UI Textures",
+  "version": "1.4",
+  "games": [
+   {
+    "title": "Shin Megami Tensei: Persona",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10432"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES01451"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "veegsredds"
+  ],
+  "page_url": "https://gamebanana.com/mods/608706",
+  "source_id": "gamebanana:608706",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/608706"
+  },
+  "family": "psp-gb-608706-ps1-style-ui-textures",
+  "notes": "GameBanana mod (personaps1uiv14.zip (2,115,047 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "psp-gb-373811-modern-hd-button-prompts-xbox-ps4-switch",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Shin Megami Tensei: Persona — Modern HD button prompts (Xbox, PS4, Switch)",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Shin Megami Tensei: Persona",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10432"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES01451"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "WarDrimmer"
+  ],
+  "page_url": "https://gamebanana.com/mods/373811",
+  "source_id": "gamebanana:373811",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/373811"
+  },
+  "family": "psp-gb-373811-modern-hd-button-prompts-xbox-ps4-switch",
+  "notes": "GameBanana mod (persona_hd_button_mod_87273.zip (351,337 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "psp-gb-387355-original-hd-psx-main-menu",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Shin Megami Tensei: Persona — Original HD PSX Main Menu",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Shin Megami Tensei: Persona",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10432"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES01451"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Quantum_Dog"
+  ],
+  "page_url": "https://gamebanana.com/mods/387355",
+  "source_id": "gamebanana:387355",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/387355"
+  },
+  "family": "psp-gb-387355-original-hd-psx-main-menu",
+  "notes": "GameBanana mod (original_title_screen_hd_version.7z (4,199,448 bytes), original_title_screen.rar (4,171,837 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "psp-gb-308752-hd-ui-for-persona-2-innocent-sin",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Shin Megami Tensei: Persona 2: Innocent Sin — HD UI for Persona 2 - Innocent Sin",
+  "version": "1.8",
+  "games": [
+   {
+    "title": "Shin Megami Tensei: Persona 2: Innocent Sin",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10584"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES01557"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Karasu"
+  ],
+  "page_url": "https://gamebanana.com/mods/308752",
+  "source_id": "gamebanana:308752",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/308752"
+  },
+  "family": "psp-gb-308752-hd-ui-for-persona-2-innocent-sin",
+  "notes": "GameBanana mod (ulus10584.zip (185,005,952 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "psp-gb-451629-hd-ui-portrait-edits",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Shin Megami Tensei: Persona 2: Innocent Sin — HD UI Portrait Edits",
+  "version": "0.14",
+  "games": [
+   {
+    "title": "Shin Megami Tensei: Persona 2: Innocent Sin",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10584"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES01557"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "NikIkle"
+  ],
+  "page_url": "https://gamebanana.com/mods/451629",
+  "source_id": "gamebanana:451629",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/451629"
+  },
+  "family": "psp-gb-451629-hd-ui-portrait-edits",
+  "notes": "GameBanana mod (ulus10584_29d9c.7z (23,844,846 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "psp-gb-376821-modern-hd-button-prompts-xbox-ps4-switch",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Shin Megami Tensei: Persona 2: Innocent Sin — Modern HD button prompts (Xbox, PS4, Switch)",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Shin Megami Tensei: Persona 2: Innocent Sin",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10584"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES01557"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "WarDrimmer"
+  ],
+  "page_url": "https://gamebanana.com/mods/376821",
+  "source_id": "gamebanana:376821",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/376821"
+  },
+  "family": "psp-gb-376821-modern-hd-button-prompts-xbox-ps4-switch",
+  "notes": "GameBanana mod (p2_innocent_sin_modern_buttons.zip (935,784 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "psp-gb-355619-eternal-punishment-hd-textures",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Persona 2: Eternal Punishment — Eternal Punishment HD Textures",
+  "version": "1.03",
+  "games": [
+   {
+    "title": "Persona 2: Eternal Punishment",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "NPJH50581"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Rarno"
+  ],
+  "page_url": "https://gamebanana.com/mods/355619",
+  "source_id": "gamebanana:355619",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/355619"
+  },
+  "family": "psp-gb-355619-eternal-punishment-hd-textures",
+  "notes": "GameBanana mod (red_eyed_shadows.rar (6,459,935 bytes), uljm06081_eb645.rar (920,957,223 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-489695-modern-controller-button-prompts",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Persona 2: Eternal Punishment — Modern Controller Button Prompts",
+  "version": "1.2",
+  "games": [
+   {
+    "title": "Persona 2: Eternal Punishment",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "NPJH50581"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Ceyarma"
+  ],
+  "page_url": "https://gamebanana.com/mods/489695",
+  "source_id": "gamebanana:489695",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/489695"
+  },
+  "family": "psp-gb-489695-modern-controller-button-prompts",
+  "notes": "GameBanana mod (modern_button_prompts_v12.zip (341,397 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "psp-gb-333372-fixed-partypanel",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Persona 3 Portable — Fixed Partypanel",
+  "version": "1.4",
+  "games": [
+   {
+    "title": "Persona 3 Portable",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10512"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES01523"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "wxnder"
+  ],
+  "page_url": "https://gamebanana.com/mods/333372",
+  "source_id": "gamebanana:333372",
+  "licence": {
+   "summary": "Permissions &emsp;✓ Modification &emsp;✓ Distribution &emsp;✓ Private use Limitations &emsp;✖ Commercial use &emsp;✖ Liability &emsp;✖ Trade",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/333372"
+  },
+  "family": "psp-gb-333372-fixed-partypanel",
+  "notes": "GameBanana mod (fixed_partypanel_7c89b.7z (148,063 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "psp-gb-530407-battle-portraits-by-zerosshadows",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Persona 3 Portable — Battle Portraits by @zerosshadows",
+  "version": "1.3",
+  "games": [
+   {
+    "title": "Persona 3 Portable",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10512"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES01523"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "taehshix"
+  ],
+  "page_url": "https://gamebanana.com/mods/530407",
+  "source_id": "gamebanana:530407",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/530407"
+  },
+  "family": "psp-gb-530407-battle-portraits-by-zerosshadows",
+  "notes": "GameBanana mod (battle_portraits_zerosshadows.7z (414,792 bytes), high_quality_battle_portraits_zerosshadows_631a9.7z (1,160,158 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "psp-gb-335389-femc-only-aoa-result-screen-portrait",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Persona 3 Portable — (femc only) AOA Result screen portrait",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 Portable",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10512"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES01523"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "rabbitgirlkris"
+  ],
+  "page_url": "https://gamebanana.com/mods/335389",
+  "source_id": "gamebanana:335389",
+  "licence": {
+   "summary": "CC BY 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/335389"
+  },
+  "family": "psp-gb-335389-femc-only-aoa-result-screen-portrait",
+  "notes": "GameBanana mod (aoa_results_screen.zip (74,564 bytes), 00000000df12e1fdcdeccc48.zip (125,702 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "psp-gb-287069-custom-ppsspp-ui",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Persona 3 Portable — Custom PPSSPP UI",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 Portable",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10512"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES01523"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "DniweTamp"
+  ],
+  "page_url": "https://gamebanana.com/mods/287069",
+  "source_id": "gamebanana:287069",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/287069"
+  },
+  "family": "psp-gb-287069-custom-ppsspp-ui",
+  "notes": "GameBanana mod (psp_game.7z (5,447,102 bytes), psp_game_native_res.7z (3,376,284 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "psp-gb-744683-xbox-controller-texture-pack",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Monster Hunter Freedom — Xbox Controller Texture Pack",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Monster Hunter Freedom",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES00318"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10084"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "MACMOOD"
+  ],
+  "page_url": "https://gamebanana.com/mods/744683",
+  "source_id": "gamebanana:744683",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/744683"
+  },
+  "family": "psp-gb-744683-xbox-controller-texture-pack",
+  "notes": "GameBanana mod (xbox_button_pack_mhf1.7z (66,158 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "psp-gb-608547-god-of-war-chains-of-olympus-definitive",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "God of War: Chains of Olympus — God of War Chains of Olympus Definitive Edition",
+  "version": "0.5",
+  "games": [
+   {
+    "title": "God of War: Chains of Olympus",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "UCUS98653"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "UCES00842"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "GustavoPredador"
+  ],
+  "page_url": "https://gamebanana.com/mods/608547",
+  "source_id": "gamebanana:608547",
+  "licence": {
+   "summary": "Non-commercial personal use only (stated on the creator's page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/608547"
+  },
+  "family": "psp-gb-608547-god-of-war-chains-of-olympus-definitive",
+  "notes": "GameBanana mod (part_1.7z (785,474,808 bytes), part_2.7z (849,267,759 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-516330-fate-extra-ccc-hd-remaster",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Fate/Extra CCC — Fate / Extra CCC HD Remaster",
+  "version": "20240517",
+  "games": [
+   {
+    "title": "Fate/Extra CCC",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "NPJH50505"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "pdragon128"
+  ],
+  "page_url": "https://gamebanana.com/mods/516330",
+  "source_id": "gamebanana:516330",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/516330"
+  },
+  "family": "psp-gb-516330-fate-extra-ccc-hd-remaster",
+  "notes": "GameBanana mod (download_from_alternate_file_sources.json (162 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-319897-birth-by-sleep-hd-remix-project",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Kingdom Hearts: Birth by Sleep Final Mix — Birth by Sleep HD ReMix Project",
+  "version": "1.5.1",
+  "games": [
+   {
+    "title": "Kingdom Hearts: Birth by Sleep Final Mix",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULJM05775"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "AkiraJkr"
+  ],
+  "page_url": "https://gamebanana.com/mods/319897",
+  "source_id": "gamebanana:319897",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/319897"
+  },
+  "family": "psp-gb-319897-birth-by-sleep-hd-remix-project",
+  "notes": "GameBanana mod (birth_by_sleep_hd_remix_project.zip (563,929,002 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-640775-parappa-xbox-and-nintendo-buttons-ppsspp",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "PaRappa the Rapper — Parappa Xbox And Nintendo Buttons (PPSSPP)",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "PaRappa the Rapper",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "UCUS98702"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "UCES00775"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "itscamilo"
+  ],
+  "page_url": "https://gamebanana.com/mods/640775",
+  "source_id": "gamebanana:640775",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/640775"
+  },
+  "family": "psp-gb-640775-parappa-xbox-and-nintendo-buttons-ppsspp",
+  "notes": "GameBanana mod (parappa_xbox_and_nintendo_.zip (40,135 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "psp-gh-akirajkr-dissidia-012-hd",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Dissidia 012 HD Textures",
+  "version": "Repository",
+  "games": [
+   {
+    "title": "Dissidia 012 [duodecim] Final Fantasy",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10566"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES01505"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "AkiraJkr"
+  ],
+  "page_url": "https://github.com/AkiraJkr/Dissidia-012-HD-Textures",
+  "source_id": "github:AkiraJkr/Dissidia-012-HD-Textures",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/AkiraJkr/Dissidia-012-HD-Textures"
+  },
+  "family": "psp-gh-akirajkr-dissidia-012-hd",
+  "notes": "PPSSPP texture pack with textures.ini and 105 PNG textures. Disc IDs matched from title, to confirm against your game. Reviewed 2026-12-21."
+ },
+ {
+  "id": "psp-gh-danyilium-sims2-hd",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "The Sims 2 PSP Ultimate HD Texture Pack",
+  "version": "Repository",
+  "games": [
+   {
+    "title": "The Sims 2",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10031"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES00218"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Danyilium"
+  ],
+  "page_url": "https://github.com/Danyilium/The-Sims-2-PSP-the-Ultimate-HD-texture-Pack",
+  "source_id": "github:Danyilium/The-Sims-2-PSP-the-Ultimate-HD-texture-Pack",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/Danyilium/The-Sims-2-PSP-the-Ultimate-HD-texture-Pack"
+  },
+  "family": "psp-gh-danyilium-sims2-hd",
+  "notes": "PPSSPP texture pack with textures.ini and 76 PNG textures. Disc IDs matched from title, to confirm against your game. Reviewed 2026-12-21."
+ },
+ {
+  "id": "psp-gh-ernesto-mhp3rd-hd",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "MHP3rd HD Enhancement Project",
+  "version": "See releases",
+  "games": [
+   {
+    "title": "Monster Hunter Portable 3rd",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "NPJB40001"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULJM05800"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "ernesto-martinez-villegas"
+  ],
+  "page_url": "https://github.com/ernesto-martinez-villegas/MHP3rd-HD-Enhancement-Project",
+  "source_id": "github:ernesto-martinez-villegas/MHP3rd-HD-Enhancement-Project",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/ernesto-martinez-villegas/MHP3rd-HD-Enhancement-Project"
+  },
+  "family": "psp-gh-ernesto-mhp3rd-hd",
+  "notes": "PPSSPP HD enhancement texture pack for Monster Hunter Portable 3rd (NPJB40001). Reviewed 2026-12-21."
+ },
+ {
+  "id": "psp-gh-jcchikikomori-rr2-hd-repack",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Ridge Racer 2 HD HUD & UI Repack",
+  "version": "See releases",
+  "games": [
+   {
+    "title": "Ridge Racer 2",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "UCES00422"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "UCAS40119"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "jcchikikomori"
+  ],
+  "page_url": "https://github.com/jcchikikomori/rr2-hd-repack",
+  "source_id": "github:jcchikikomori/rr2-hd-repack",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/jcchikikomori/rr2-hd-repack"
+  },
+  "family": "psp-gh-jcchikikomori-rr2-hd-repack",
+  "notes": "Combined HD HUD & UI textures from Abbanon & R-Type with textures.ini (244 PNGs) for UCES00422 / UCAS40119. Reviewed 2026-12-21.",
+  "scope": "ui"
+ },
+ {
+  "id": "psp-gh-labaks-daxter-hd",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Daxter PSP HD Texture Add-on",
+  "version": "Repository",
+  "games": [
+   {
+    "title": "Daxter",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "UCUS98618"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "labaks"
+  ],
+  "page_url": "https://github.com/labaks/daxter-psp-hd-textures",
+  "source_id": "github:labaks/daxter-psp-hd-textures",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/labaks/daxter-psp-hd-textures"
+  },
+  "family": "psp-gh-labaks-daxter-hd",
+  "notes": "PPSSPP HD texture add-on (1,774 upscaled PNGs) for Daxter (UCUS98618). Reviewed 2026-12-21."
+ },
+ {
+  "id": "psp-gh-labaks-flatout-head-on-hd",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "FlatOut: Head On PSP HD Texture Pack",
+  "version": "See releases",
+  "games": [
+   {
+    "title": "FlatOut: Head On",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES00968"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "labaks"
+  ],
+  "page_url": "https://github.com/labaks/flatout-head-on-psp-hd-textures",
+  "source_id": "github:labaks/flatout-head-on-psp-hd-textures",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/labaks/flatout-head-on-psp-hd-textures"
+  },
+  "family": "psp-gh-labaks-flatout-head-on-hd",
+  "notes": "PPSSPP HD texture pack for FlatOut: Head On (ULES00968). Reviewed 2026-12-21."
+ },
+ {
+  "id": "psp-gh-meskh4h4-gow-ghost-of-sparta",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "God of War: Ghost of Sparta HD Texture Pack",
+  "version": "See releases",
+  "games": [
+   {
+    "title": "God of War: Ghost of Sparta",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "UCES01401"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "MESKH4H4"
+  ],
+  "page_url": "https://github.com/MESKH4H4/God-of-War-Ghost-of-Sparta",
+  "source_id": "github:MESKH4H4/God-of-War-Ghost-of-Sparta",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/MESKH4H4/God-of-War-Ghost-of-Sparta"
+  },
+  "family": "psp-gh-meskh4h4-gow-ghost-of-sparta",
+  "notes": "PPSSPP HD texture pack for God of War: Ghost of Sparta (UCES01401). Reviewed 2026-12-21."
+ },
+ {
+  "id": "psp-gh-niosa-d012hd",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "D012HD — Dissidia 012 HD Texture Mod",
+  "version": "Repository",
+  "games": [
+   {
+    "title": "Dissidia 012 [duodecim] Final Fantasy",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10566"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "Niosa"
+  ],
+  "page_url": "https://github.com/Niosa/D012HD",
+  "source_id": "github:Niosa/D012HD",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/Niosa/D012HD"
+  },
+  "family": "psp-gh-niosa-d012hd",
+  "notes": "PPSSPP HD texture mod with textures.ini (907 PNGs, 3 KTX) for Dissidia 012 (ULUS10566). Reviewed 2026-12-21."
+ },
+ {
+  "id": "psp-gh-wat-suzuki-gundam-next-plus-jp-ui",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Gundam vs. Gundam NEXT PLUS — 4x Japanese UI & Text HD Pack",
+  "version": "NPJH50107",
+  "games": [
+   {
+    "title": "Mobile Suit Gundam: Gundam vs. Gundam NEXT PLUS",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "NPJH50107"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULJS00250"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "wat-suzuki"
+  ],
+  "page_url": "https://github.com/wat-suzuki/PSP-Texture-Pack-JP",
+  "source_id": "github:wat-suzuki/PSP-Texture-Pack-JP",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/wat-suzuki/PSP-Texture-Pack-JP"
+  },
+  "family": "psp-gh-wat-suzuki-gundam-next-plus-jp-ui",
+  "notes": "PPSSPP 4x HD Japanese UI & system text texture pack (316 PNGs + textures.ini) for NPJH50107 / ULJS00250. Reviewed 2026-12-21.",
+  "scope": "ui"
+ }
+]

@@ -1,0 +1,2292 @@
+[
+ {
+  "id": "ps2-ref-ps2-sces-52412-ai-upscaled",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Jackie Chan Adventures (Europe) — AI Upscaled Textures",
+  "version": "2025-06-13",
+  "games": [
+   {
+    "title": "Jackie Chan Adventures (Europe)",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SCES-52412"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "Sal9im"
+  ],
+  "page_url": "https://gbatemp.net/threads/my-texture-pack-collection.660375/",
+  "source_id": "creator:Sal9im",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/my-texture-pack-collection.660375/"
+  },
+  "family": "ps2-ref-ps2-sces-52412-ai-upscaled",
+  "notes": "AI-upscaled textures. About 198 MB (RAR). Listed via simplysanatori/ps-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-ref-ps2-sles-55605-ai-upscaled",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Naruto Shippuden: Ultimate Ninja 5 (Europe) — AI Upscaled Textures",
+  "version": "2025-06-13",
+  "games": [
+   {
+    "title": "Naruto Shippuden: Ultimate Ninja 5 (Europe)",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLES-55605"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "Sal9im"
+  ],
+  "page_url": "https://gbatemp.net/threads/my-texture-pack-collection.660375/",
+  "source_id": "creator:Sal9im",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/my-texture-pack-collection.660375/"
+  },
+  "family": "ps2-ref-ps2-sles-55605-ai-upscaled",
+  "notes": "AI-upscaled textures. About 2.5 GB (RAR). Listed via simplysanatori/ps-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-ref-ps2-slus-20554-hd-font-hud",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Metal Gear Solid 2: Substance — HD Font and HUD",
+  "version": "2024-04-29",
+  "games": [
+   {
+    "title": "Metal Gear Solid 2: Substance",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-20554"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "NathanHigley"
+  ],
+  "page_url": "https://github.com/NathanHigley/MGS2-HD-UI",
+  "source_id": "creator:NathanHigley",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/NathanHigley/MGS2-HD-UI"
+  },
+  "family": "ps2-ref-ps2-slus-20554-hd-font-hud",
+  "notes": "Interface and menu textures ported from the Bluepoint HD Collection, in BC7 DDS. World, character and FX textures are not replaced, so it is partial. Drop the extracted folder into PCSX2/textures. Use Internal Resolution 2x for best results. Listed via simplysanatori/ps-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-ref-ps2-slus-20716-ai-upscaled",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Teenage Mutant Ninja Turtles (USA) — AI Upscaled Textures",
+  "version": "2025-06-13",
+  "games": [
+   {
+    "title": "Teenage Mutant Ninja Turtles (USA)",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-20716"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "Sal9im"
+  ],
+  "page_url": "https://gbatemp.net/threads/my-texture-pack-collection.660375/",
+  "source_id": "creator:Sal9im",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/my-texture-pack-collection.660375/"
+  },
+  "family": "ps2-ref-ps2-slus-20716-ai-upscaled",
+  "notes": "AI-upscaled textures. About 462 MB (RAR). Listed via simplysanatori/ps-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-ref-ps2-slus-20939-ai-upscaled",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Viewtiful Joe 2 (USA) — AI Upscaled Textures",
+  "version": "2025-06-13",
+  "games": [
+   {
+    "title": "Viewtiful Joe 2 (USA)",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-20939"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "Sal9im"
+  ],
+  "page_url": "https://gbatemp.net/threads/my-texture-pack-collection.660375/",
+  "source_id": "creator:Sal9im",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/my-texture-pack-collection.660375/"
+  },
+  "family": "ps2-ref-ps2-slus-20939-ai-upscaled",
+  "notes": "AI-upscaled textures. About 1.9 GB (RAR). Listed via simplysanatori/ps-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-ref-ps2-slus-21207-hd-remaster",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Dragon Quest VIII - Journey of the Cursed King (USA) — HD Remaster",
+  "version": "2023-10-28",
+  "games": [
+   {
+    "title": "Dragon Quest VIII - Journey of the Cursed King (USA)",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21207"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "Panda_Venom"
+  ],
+  "page_url": "https://gbatemp.net/threads/dragon-quest-viii-journey-of-the-cursed-king-usa-hd-remaster-wip-70.612500/",
+  "source_id": "creator:Panda_Venom",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/dragon-quest-viii-journey-of-the-cursed-king-usa-hd-remaster-wip-70.612500/"
+  },
+  "family": "ps2-ref-ps2-slus-21207-hd-remaster",
+  "notes": "More detailed textures, high-resolution menu and portraits. Version 0.7, about 70% done; the menu has small glitches. Size not checked yet. Listed via simplysanatori/ps-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-ref-ps2-slus-21227-ai-upscaled",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Dragon Ball Z: Budokai Tenkaichi (USA) — AI Upscaled Textures",
+  "version": "2025-06-13",
+  "games": [
+   {
+    "title": "Dragon Ball Z: Budokai Tenkaichi (USA)",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21227"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "Sal9im"
+  ],
+  "page_url": "https://gbatemp.net/threads/my-texture-pack-collection.660375/",
+  "source_id": "creator:Sal9im",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/my-texture-pack-collection.660375/"
+  },
+  "family": "ps2-ref-ps2-slus-21227-ai-upscaled",
+  "notes": "AI-upscaled textures. About 1.5 GB (RAR). Listed via simplysanatori/ps-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-ref-ps2-slus-21392-ai-upscaled",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Shrek Smash n' Crash Racing (USA) — AI Upscaled Textures",
+  "version": "2025-06-13",
+  "games": [
+   {
+    "title": "Shrek Smash n' Crash Racing (USA)",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21392"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "Sal9im"
+  ],
+  "page_url": "https://gbatemp.net/threads/my-texture-pack-collection.660375/",
+  "source_id": "creator:Sal9im",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/my-texture-pack-collection.660375/"
+  },
+  "family": "ps2-ref-ps2-slus-21392-ai-upscaled",
+  "notes": "AI-upscaled textures. About 428 MB (RAR). Listed via simplysanatori/ps-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-ref-ps2-slus-21437-ai-upscaled",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Disney's Kim Possible: What's the Switch? (USA) — AI Upscaled Textures",
+  "version": "2025-06-13",
+  "games": [
+   {
+    "title": "Disney's Kim Possible: What's the Switch? (USA)",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21437"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "Sal9im"
+  ],
+  "page_url": "https://gbatemp.net/threads/my-texture-pack-collection.660375/",
+  "source_id": "creator:Sal9im",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/my-texture-pack-collection.660375/"
+  },
+  "family": "ps2-ref-ps2-slus-21437-ai-upscaled",
+  "notes": "AI-upscaled textures. About 129 MB (RAR). Listed via simplysanatori/ps-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-ref-ps2-slus-21441-ai-upscaled",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Dragon Ball Z: Budokai Tenkaichi 2 (USA) — AI Upscaled Textures",
+  "version": "2025-06-13",
+  "games": [
+   {
+    "title": "Dragon Ball Z: Budokai Tenkaichi 2 (USA)",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21441"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "Sal9im"
+  ],
+  "page_url": "https://gbatemp.net/threads/my-texture-pack-collection.660375/",
+  "source_id": "creator:Sal9im",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/my-texture-pack-collection.660375/"
+  },
+  "family": "ps2-ref-ps2-slus-21441-ai-upscaled",
+  "notes": "AI-upscaled textures. About 1 GB (RAR). Listed via simplysanatori/ps-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-ref-ps2-slus-21594-ai-upscaled",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Naruto: Uzumaki Chronicles 2 (USA) — AI Upscaled Textures",
+  "version": "2025-06-13",
+  "games": [
+   {
+    "title": "Naruto: Uzumaki Chronicles 2 (USA)",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21594"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "Sal9im"
+  ],
+  "page_url": "https://gbatemp.net/threads/my-texture-pack-collection.660375/",
+  "source_id": "creator:Sal9im",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/my-texture-pack-collection.660375/"
+  },
+  "family": "ps2-ref-ps2-slus-21594-ai-upscaled",
+  "notes": "AI-upscaled textures. About 1.2 GB (RAR). Listed via simplysanatori/ps-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-ref-ps2-slus-21595-ai-upscaled",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "TMNT (USA) — AI Upscaled Textures",
+  "version": "2025-06-13",
+  "games": [
+   {
+    "title": "TMNT (USA)",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21595"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "Sal9im"
+  ],
+  "page_url": "https://gbatemp.net/threads/my-texture-pack-collection.660375/",
+  "source_id": "creator:Sal9im",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/my-texture-pack-collection.660375/"
+  },
+  "family": "ps2-ref-ps2-slus-21595-ai-upscaled",
+  "notes": "AI-upscaled textures. About 809 MB (RAR). Listed via simplysanatori/ps-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-ref-ps2-slus-21642-ai-upscaled",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Sonic Riders: Zero Gravity (USA) — AI Upscaled Textures",
+  "version": "2025-06-13",
+  "games": [
+   {
+    "title": "Sonic Riders: Zero Gravity (USA)",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21642"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "Sal9im"
+  ],
+  "page_url": "https://gbatemp.net/threads/my-texture-pack-collection.660375/",
+  "source_id": "creator:Sal9im",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/my-texture-pack-collection.660375/"
+  },
+  "family": "ps2-ref-ps2-slus-21642-ai-upscaled",
+  "notes": "AI-upscaled textures. About 921 MB (RAR). Listed via simplysanatori/ps-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-ref-ps2-slus-21678-ai-upscaled-textures",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Dragon Ball Z: Budokai Tenkaichi 3 — AI Upscaled Textures",
+  "version": "2026-10-14",
+  "games": [
+   {
+    "title": "Dragon Ball Z: Budokai Tenkaichi 3",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21678"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "Sal9im"
+  ],
+  "page_url": "https://gbatemp.net/threads/dragon-ball-z-budokai-tenkaichi-3-slus-21678-hd-texture-pack.659662/",
+  "source_id": "creator:Sal9im",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/dragon-ball-z-budokai-tenkaichi-3-slus-21678-hd-texture-pack.659662/"
+  },
+  "family": "ps2-ref-ps2-slus-21678-ai-upscaled-textures",
+  "notes": "AI-upscaled DDS replacements for the USA release, made with 4xHDcube and Real-ESRGAN Plus, with a replaced font. The author says every character, stage and UI texture is covered; optional Original font and Xbox Layout buttons go into replacements. Drive file \"Dragon Ball Z -Budokai Tenkaichi 3.rar\", about 2.0 GB. Tested on PCSX2 2.0.2 and 2.1.121. Listed via simplysanatori/ps-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-ref-ps2-slus-21727-ai-upscaled",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Naruto: Ultimate Ninja 3 (USA) — AI Upscaled Textures",
+  "version": "2025-06-13",
+  "games": [
+   {
+    "title": "Naruto: Ultimate Ninja 3 (USA)",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21727"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "Sal9im"
+  ],
+  "page_url": "https://gbatemp.net/threads/my-texture-pack-collection.660375/",
+  "source_id": "creator:Sal9im",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/my-texture-pack-collection.660375/"
+  },
+  "family": "ps2-ref-ps2-slus-21727-ai-upscaled",
+  "notes": "AI-upscaled textures. About 1.3 GB (RAR). Listed via simplysanatori/ps-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-ref-ps2-slus-21842-ai-upscaled",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Dragon Ball Z: Infinite World (USA) — AI Upscaled Textures",
+  "version": "2025-06-13",
+  "games": [
+   {
+    "title": "Dragon Ball Z: Infinite World (USA)",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21842"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "Sal9im"
+  ],
+  "page_url": "https://gbatemp.net/threads/my-texture-pack-collection.660375/",
+  "source_id": "creator:Sal9im",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/my-texture-pack-collection.660375/"
+  },
+  "family": "ps2-ref-ps2-slus-21842-ai-upscaled",
+  "notes": "AI-upscaled textures. About 678 MB (RAR). Listed via simplysanatori/ps-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-ref-ps2-slus-21862-ai-upscaled",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Naruto Shippuden: Ultimate Ninja 4 (USA) — AI Upscaled Textures",
+  "version": "2025-06-13",
+  "games": [
+   {
+    "title": "Naruto Shippuden: Ultimate Ninja 4 (USA)",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21862"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "Sal9im"
+  ],
+  "page_url": "https://gbatemp.net/threads/my-texture-pack-collection.660375/",
+  "source_id": "creator:Sal9im",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/my-texture-pack-collection.660375/"
+  },
+  "family": "ps2-ref-ps2-slus-21862-ai-upscaled",
+  "notes": "AI-upscaled textures. About 1.8 GB (RAR). Listed via simplysanatori/ps-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-495971-playground-of-destruction-hd-textures-v2",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Mercenaries: Playground of Destruction — Playground of Destruction HD Textures V2 (PCSX2)",
+  "version": "2b",
+  "games": [
+   {
+    "title": "Mercenaries: Playground of Destruction",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-20932"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLES-52588"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "PSXRestore"
+  ],
+  "page_url": "https://gamebanana.com/mods/495971",
+  "source_id": "gamebanana:495971",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/495971"
+  },
+  "family": "ps2-gb-495971-playground-of-destruction-hd-textures-v2",
+  "notes": "GameBanana mod (psxrestores_mercenaries_restored_hd_pack_quality.rar (334,524,854 bytes), psxrestores_mercenaries_restored_hd_pack.rar (161,937,133 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-490677-hd-upscaled-textures",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Haunting Ground — HD Upscaled textures",
+  "version": "1.3",
+  "games": [
+   {
+    "title": "Haunting Ground",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21075"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLES-52877"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Cirrus"
+  ],
+  "page_url": "https://gamebanana.com/mods/490677",
+  "source_id": "gamebanana:490677",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/490677"
+  },
+  "family": "ps2-gb-490677-hd-upscaled-textures",
+  "notes": "GameBanana mod (part_1_14cf8.rar (879,640,748 bytes), part_2.rar (856,724,035 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-707252-haunting-ground-hd-remaster",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Haunting Ground — Haunting Ground HD Remaster",
+  "version": "0.1",
+  "games": [
+   {
+    "title": "Haunting Ground",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21075"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLES-52877"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Soul Tear"
+  ],
+  "page_url": "https://gamebanana.com/mods/707252",
+  "source_id": "gamebanana:707252",
+  "licence": {
+   "summary": "Non-commercial personal use only (stated on the creator's page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/707252"
+  },
+  "family": "ps2-gb-707252-haunting-ground-hd-remaster",
+  "notes": "GameBanana mod (slus-21075.7z (300,514,784 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-599727-gta-vice-city-stories-texture-pack-ps2",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Grand Theft Auto: Vice City Stories — GTA Vice City Stories Texture Pack (PS2)",
+  "version": "1.0",
+  "games": [
+   {
+    "title": "Grand Theft Auto: Vice City Stories",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21590"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLES-54622"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Kayako"
+  ],
+  "page_url": "https://gamebanana.com/mods/599727",
+  "source_id": "gamebanana:599727",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/599727"
+  },
+  "family": "ps2-gb-599727-gta-vice-city-stories-texture-pack-ps2",
+  "notes": "GameBanana mod (slus-21590.zip (681,752,589 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-536644-reddeadrevolver-remastered",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Red Dead Revolver — RedDeadRevolver:Remastered.",
+  "version": "Better Version.",
+  "games": [
+   {
+    "title": "Red Dead Revolver",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-20500"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLES-52478"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "chicaroo"
+  ],
+  "page_url": "https://gamebanana.com/mods/536644",
+  "source_id": "gamebanana:536644",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/536644"
+  },
+  "family": "ps2-gb-536644-reddeadrevolver-remastered",
+  "notes": "GameBanana mod (remasteredandtweaked_1a61c.zip (13,043 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-599917-true-crime-streets-of-la-texture-pack-ps",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "True Crime: Streets of LA — True Crime Streets Of LA Texture Pack (PS2)",
+  "version": "1.0",
+  "games": [
+   {
+    "title": "True Crime: Streets of LA",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-20550"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLES-51753"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Kayako"
+  ],
+  "page_url": "https://gamebanana.com/mods/599917",
+  "source_id": "gamebanana:599917",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/599917"
+  },
+  "family": "ps2-gb-599917-true-crime-streets-of-la-texture-pack-ps",
+  "notes": "GameBanana mod (slus-20550_part_1.zip (1,166,664,069 bytes), slus-20550_part_2.zip (1,133,241,727 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-750253-yakuza-1-ryui",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Yakuza — Yakuza 1 RyUI",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Yakuza",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21348"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLES-54171"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Katatonic"
+  ],
+  "page_url": "https://gamebanana.com/mods/750253",
+  "source_id": "gamebanana:750253",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/750253"
+  },
+  "family": "ps2-gb-750253-yakuza-1-ryui",
+  "notes": "GameBanana mod (ryui_13.7z (195,428 bytes), ryui_hd.7z (328,297 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "ps2-gb-533763-p3p-slim-font",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Shin Megami Tensei: Persona 3 FES — P3P Slim Font",
+  "version": "1.1",
+  "games": [
+   {
+    "title": "Shin Megami Tensei: Persona 3 FES",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21621"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLES-55354"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "StavaasEVG"
+  ],
+  "page_url": "https://gamebanana.com/mods/533763",
+  "source_id": "gamebanana:533763",
+  "licence": {
+   "summary": "Permissions ✓ Commercial use ✓ Modification ✓ Distribution ✓ Patent use ✓ Private use Limitations ✖ Liability ✖ Warranty Conditions ⓘ Licens",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/533763"
+  },
+  "family": "ps2-gb-533763-p3p-slim-font",
+  "notes": "GameBanana mod (p3p_slim_font.7z (1,064,106 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "ps2-gb-438014-unstretched-textboxes",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Shin Megami Tensei: Persona 3 FES — Unstretched Textboxes",
+  "version": "1.7",
+  "games": [
+   {
+    "title": "Shin Megami Tensei: Persona 3 FES",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21621"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLES-55354"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "StavaasEVG"
+  ],
+  "page_url": "https://gamebanana.com/mods/438014",
+  "source_id": "gamebanana:438014",
+  "licence": {
+   "summary": "Permissions ✓ Commercial use ✓ Modification ✓ Distribution ✓ Patent use ✓ Private use Limitations ✖ Liability ✖ Warranty Conditions ⓘ Licens",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/438014"
+  },
+  "family": "ps2-gb-438014-unstretched-textboxes",
+  "notes": "GameBanana mod (unstretched_textboxes.7z (254,439 bytes), unstretched_textboxes_rounded_rectangle__.7z (283,502 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "ps2-gb-533764-p3p-textboxes",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Shin Megami Tensei: Persona 3 FES — P3P Textboxes",
+  "version": "1.2",
+  "games": [
+   {
+    "title": "Shin Megami Tensei: Persona 3 FES",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21621"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLES-55354"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "StavaasEVG"
+  ],
+  "page_url": "https://gamebanana.com/mods/533764",
+  "source_id": "gamebanana:533764",
+  "licence": {
+   "summary": "Permissions ✓ Commercial use ✓ Modification ✓ Distribution ✓ Patent use ✓ Private use Limitations ✖ Liability ✖ Warranty Conditions ⓘ Licens",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/533764"
+  },
+  "family": "ps2-gb-533764-p3p-textboxes",
+  "notes": "GameBanana mod (p3p_textboxes.7z (1,181,283 bytes), p3p_textboxes_fes_colors_ver__.7z (365,121 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "ps2-gb-546421-p3p-critical-cut-ins",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Shin Megami Tensei: Persona 3 FES — P3P Critical Cut-Ins",
+  "version": "1.3",
+  "games": [
+   {
+    "title": "Shin Megami Tensei: Persona 3 FES",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21621"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLES-55354"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "StavaasEVG"
+  ],
+  "page_url": "https://gamebanana.com/mods/546421",
+  "source_id": "gamebanana:546421",
+  "licence": {
+   "summary": "Permissions ✓ Commercial use ✓ Modification ✓ Distribution ✓ Patent use ✓ Private use Limitations ✖ Liability ✖ Warranty Conditions ⓘ Licens",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/546421"
+  },
+  "family": "ps2-gb-546421-p3p-critical-cut-ins",
+  "notes": "GameBanana mod (p3p_critical_cut-ins_62a07.7z (5,585,970 bytes), p3p_critical_cut-ins_jp_sfx__cc120.7z (412,388 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "ps2-gb-533788-p3p-small-party-panels",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Shin Megami Tensei: Persona 3 FES — P3P Small Party Panels",
+  "version": "1.1",
+  "games": [
+   {
+    "title": "Shin Megami Tensei: Persona 3 FES",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21621"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLES-55354"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "StavaasEVG"
+  ],
+  "page_url": "https://gamebanana.com/mods/533788",
+  "source_id": "gamebanana:533788",
+  "licence": {
+   "summary": "Permissions ✓ Commercial use ✓ Modification ✓ Distribution ✓ Patent use ✓ Private use Limitations ✖ Liability ✖ Warranty Conditions ⓘ Licens",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/533788"
+  },
+  "family": "ps2-gb-533788-p3p-small-party-panels",
+  "notes": "GameBanana mod (p3p_party_panels_28bff.7z (477,737 bytes), p3p_party_panels_grey_aigis_visor__4b8ee.7z (460,728 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "ps2-gb-533768-p3p-date-panel",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Shin Megami Tensei: Persona 3 FES — P3P Date Panel",
+  "version": "1.0",
+  "games": [
+   {
+    "title": "Shin Megami Tensei: Persona 3 FES",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21621"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLES-55354"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "StavaasEVG"
+  ],
+  "page_url": "https://gamebanana.com/mods/533768",
+  "source_id": "gamebanana:533768",
+  "licence": {
+   "summary": "Permissions ✓ Commercial use ✓ Modification ✓ Distribution ✓ Patent use ✓ Private use Limitations ✖ Liability ✖ Warranty Conditions ⓘ Licens",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/533768"
+  },
+  "family": "ps2-gb-533768-p3p-date-panel",
+  "notes": "GameBanana mod (p3p_date_corner_panel_ac981.7z (1,092,836 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "ps2-gb-533770-p3p-location-panel",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Shin Megami Tensei: Persona 3 FES — P3P Location Panel",
+  "version": "1.1",
+  "games": [
+   {
+    "title": "Shin Megami Tensei: Persona 3 FES",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21621"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLES-55354"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "StavaasEVG"
+  ],
+  "page_url": "https://gamebanana.com/mods/533770",
+  "source_id": "gamebanana:533770",
+  "licence": {
+   "summary": "Permissions ✓ Commercial use ✓ Modification ✓ Distribution ✓ Patent use ✓ Private use Limitations ✖ Liability ✖ Warranty Conditions ⓘ Licens",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/533770"
+  },
+  "family": "ps2-gb-533770-p3p-location-panel",
+  "notes": "GameBanana mod (p3p_location_name_panel_cd543.7z (77,387 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "ps2-gh-ariszou-vcs-hd",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "GTA: Vice City Stories 4x BC7 HD Textures (WIP)",
+  "version": "See releases",
+  "games": [
+   {
+    "title": "Grand Theft Auto: Vice City Stories",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21590"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "ArisZou"
+  ],
+  "page_url": "https://github.com/ArisZou/vcs-hd-textures",
+  "source_id": "github:ArisZou/vcs-hd-textures",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/ArisZou/vcs-hd-textures"
+  },
+  "family": "ps2-gh-ariszou-vcs-hd",
+  "notes": "AI-remastered 4x BC7 DDS texture pack (WIP) for PCSX2 (SLUS-21590). Reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gh-atreus171-ben10-alien-force",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Ben 10: Alien Force PS2 HD Textures (WIP)",
+  "version": "See releases",
+  "games": [
+   {
+    "title": "Ben 10: Alien Force",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21815"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLES-55440"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "Atreus171"
+  ],
+  "page_url": "https://github.com/Atreus171/Ben10-Alien-Force-PS2-HD-Textures",
+  "source_id": "github:Atreus171/Ben10-Alien-Force-PS2-HD-Textures",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/Atreus171/Ben10-Alien-Force-PS2-HD-Textures"
+  },
+  "family": "ps2-gh-atreus171-ben10-alien-force",
+  "notes": "PCSX2 HD texture pack (3,283 PNG replacements) targeting SLUS-21815 / SLES-55440. Reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gh-jefri91-fatal-frame-hd",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "JefriHD — Fatal Frame (USA) HD Gameplay Textures",
+  "version": "See releases",
+  "games": [
+   {
+    "title": "Fatal Frame",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-20388"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "jefri91-hd"
+  ],
+  "page_url": "https://github.com/jefri91-hd/JefriHD",
+  "source_id": "github:jefri91-hd/JefriHD",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/jefri91-hd/JefriHD"
+  },
+  "family": "ps2-gh-jefri91-fatal-frame-hd",
+  "notes": "HD gameplay textures for Fatal Frame (USA, SLUS-20388) on PCSX2. Reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gh-mironter-ratchet-size-matters",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Ratchet & Clank: Size Matters PS2 HD Texture Pack",
+  "version": "Repository",
+  "games": [
+   {
+    "title": "Ratchet & Clank: Size Matters",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SCUS-97614"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SCES-55090"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "MIRONTER"
+  ],
+  "page_url": "https://github.com/MIRONTER/Ratchet_and_Clank_Size_Matters_PS2_Texture_Pack",
+  "source_id": "github:MIRONTER/Ratchet_and_Clank_Size_Matters_PS2_Texture_Pack",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/MIRONTER/Ratchet_and_Clank_Size_Matters_PS2_Texture_Pack"
+  },
+  "family": "ps2-gh-mironter-ratchet-size-matters",
+  "notes": "PCSX2 replacements folder with 2,410 PNG textures. Serial matched from title, to confirm against your disc. Reviewed 2026-12-21."
+ },
+ {
+  "id": "ps2-gh-mironter-test-drive-unlimited",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Test Drive Unlimited (NTSC/PAL) PS2 HD Texture Pack",
+  "version": "Repository",
+  "games": [
+   {
+    "title": "Test Drive Unlimited",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21520"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLES-54663"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "MIRONTER"
+  ],
+  "page_url": "https://github.com/MIRONTER/Test_Drive_Unlimited_NTSC_PAL_PS2_Texture_Pack",
+  "source_id": "github:MIRONTER/Test_Drive_Unlimited_NTSC_PAL_PS2_Texture_Pack",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/MIRONTER/Test_Drive_Unlimited_NTSC_PAL_PS2_Texture_Pack"
+  },
+  "family": "ps2-gh-mironter-test-drive-unlimited",
+  "notes": "PCSX2 replacements folder with 4,646 PNG textures (NTSC/PAL). Serials matched from title, to confirm against your disc. Reviewed 2026-12-21."
+ },
+ {
+  "id": "ps2-gh-therealafsan-shinobi-hd",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Shinobi PS2 HD Texture Pack 1",
+  "version": "Repository",
+  "games": [
+   {
+    "title": "Shinobi",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-20459"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "TheRealAfsan"
+  ],
+  "page_url": "https://github.com/TheRealAfsan/Shinobi-PS2-HD-Texture-Pack-1",
+  "source_id": "github:TheRealAfsan/Shinobi-PS2-HD-Texture-Pack-1",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/TheRealAfsan/Shinobi-PS2-HD-Texture-Pack-1"
+  },
+  "family": "ps2-gh-therealafsan-shinobi-hd",
+  "notes": "PCSX2 HD texture pack for Shinobi (USA, SLUS-20459). Reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-ktx-bully-canis-canem-edit-moataz",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Bully Canis Canem Edit",
+  "version": "See the creator's page",
+  "games": [
+   {
+    "title": "Bully",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21269"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Moataz"
+  ],
+  "page_url": "https://gbatemp.net/threads/bully-canis-canem-edit-usa-ntsc-u-hd-remaster-texture-pack-2-2.645066/",
+  "source_id": "creator:Moataz",
+  "licence": {
+   "summary": "No licence stated; credits from ps2ktxpak (MIT)",
+   "redistribution": "Link only: NeoStation opens the creator's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/bully-canis-canem-edit-usa-ntsc-u-hd-remaster-texture-pack-2-2.645066/"
+  },
+  "family": "ps2-ktx-bully-canis-canem-edit-moataz",
+  "notes": "Listed in ps2ktxpak, ARMSX2's PS2 texture pack catalogue (MIT), commit f2d910ca. Serial matched against PCSX2 GameIndex / creator thread, to confirm against your disc. Reviewed 2026-12-21."
+ },
+ {
+  "id": "ps2-ktx-formula-one-06-mvp899",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Formula One 06",
+  "version": "See the creator's page",
+  "games": [
+   {
+    "title": "Formula One 06",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SCES-53953"
+     }
+    ],
+    "regions": [
+     "Europe"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "mvp899"
+  ],
+  "page_url": "https://gbatemp.net/threads/formula-one-06-europe-hd-texture-alpha.656806/",
+  "source_id": "creator:mvp899",
+  "licence": {
+   "summary": "No licence stated; credits from ps2ktxpak (MIT)",
+   "redistribution": "Link only: NeoStation opens the creator's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/formula-one-06-europe-hd-texture-alpha.656806/"
+  },
+  "family": "ps2-ktx-formula-one-06-mvp899",
+  "notes": "Listed in ps2ktxpak, ARMSX2's PS2 texture pack catalogue (MIT), commit f2d910ca. Serial matched against PCSX2 GameIndex / creator thread, to confirm against your disc. Reviewed 2026-12-21."
+ },
+ {
+  "id": "ps2-ktx-gadget-gadgetinis-napoleongaming",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Gadget & Gadgetinis",
+  "version": "See the creator's page",
+  "games": [
+   {
+    "title": "Gadget & the Gadgetinis",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLES-52599"
+     }
+    ],
+    "regions": [
+     "Europe"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "NapoleonGaming"
+  ],
+  "page_url": "https://gbatemp.net/threads/pcsx2-texture-hd-gadget-gadgetinis-by-me.676285/",
+  "source_id": "creator:NapoleonGaming",
+  "licence": {
+   "summary": "No licence stated; credits from ps2ktxpak (MIT)",
+   "redistribution": "Link only: NeoStation opens the creator's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/pcsx2-texture-hd-gadget-gadgetinis-by-me.676285/"
+  },
+  "family": "ps2-ktx-gadget-gadgetinis-napoleongaming",
+  "notes": "Listed in ps2ktxpak, ARMSX2's PS2 texture pack catalogue (MIT), commit f2d910ca. Serial matched against PCSX2 GameIndex / creator thread, to confirm against your disc. Reviewed 2026-12-21."
+ },
+ {
+  "id": "ps2-ktx-galactic-wrestling-featuring-ultimate-muscle-meskh4h4",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Galactic Wrestling: Featuring Ultimate Muscle",
+  "version": "See the creator's page",
+  "games": [
+   {
+    "title": "Galactic Wrestling: Featuring Ultimate Muscle",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-20822"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "meskh4h4"
+  ],
+  "page_url": "https://gbatemp.net/threads/ps2-galactic-wrestling-featuring-ultimate-muscle-slus-20822-usa.683404/",
+  "source_id": "creator:meskh4h4",
+  "licence": {
+   "summary": "No licence stated; credits from ps2ktxpak (MIT)",
+   "redistribution": "Link only: NeoStation opens the creator's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/ps2-galactic-wrestling-featuring-ultimate-muscle-slus-20822-usa.683404/"
+  },
+  "family": "ps2-ktx-galactic-wrestling-featuring-ultimate-muscle-meskh4h4",
+  "notes": "Listed in ps2ktxpak, ARMSX2's PS2 texture pack catalogue (MIT), commit f2d910ca. Serial matched against PCSX2 GameIndex / creator thread, to confirm against your disc. Reviewed 2026-12-21."
+ },
+ {
+  "id": "ps2-ktx-hack-infection-vol-1-mrdiggle",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": ".hack//Infection Vol.1",
+  "version": "See the creator's page",
+  "games": [
+   {
+    "title": ".hack//Infection Part 1",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-20267"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "MrDiggle"
+  ],
+  "page_url": "https://gbatemp.net/threads/hack-imoq-2k-texture-pack-ntsc-wip.677816/",
+  "source_id": "creator:MrDiggle",
+  "licence": {
+   "summary": "No licence stated; credits from ps2ktxpak (MIT)",
+   "redistribution": "Link only: NeoStation opens the creator's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/hack-imoq-2k-texture-pack-ntsc-wip.677816/"
+  },
+  "family": "ps2-ktx-hack-infection-vol-1-mrdiggle",
+  "notes": "Listed in ps2ktxpak, ARMSX2's PS2 texture pack catalogue (MIT), commit f2d910ca. Serial matched against PCSX2 GameIndex / creator thread, to confirm against your disc. Reviewed 2026-12-21."
+ },
+ {
+  "id": "ps2-ktx-hack-mutation-vol-2-mrdiggle",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": ".hack//Mutation Vol.2",
+  "version": "See the creator's page",
+  "games": [
+   {
+    "title": ".hack//Mutation Part 2",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-20562"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "MrDiggle"
+  ],
+  "page_url": "https://gbatemp.net/threads/hack-imoq-2k-texture-pack-ntsc-wip.677816/",
+  "source_id": "creator:MrDiggle",
+  "licence": {
+   "summary": "No licence stated; credits from ps2ktxpak (MIT)",
+   "redistribution": "Link only: NeoStation opens the creator's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/hack-imoq-2k-texture-pack-ntsc-wip.677816/"
+  },
+  "family": "ps2-ktx-hack-mutation-vol-2-mrdiggle",
+  "notes": "Listed in ps2ktxpak, ARMSX2's PS2 texture pack catalogue (MIT), commit f2d910ca. Serial matched against PCSX2 GameIndex / creator thread, to confirm against your disc. Reviewed 2026-12-21."
+ },
+ {
+  "id": "ps2-ktx-hack-outbreak-vol-3-mrdiggle",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": ".hack//Outbreak Vol.3",
+  "version": "See the creator's page",
+  "games": [
+   {
+    "title": ".hack//Outbreak Part 3",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-20563"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "MrDiggle"
+  ],
+  "page_url": "https://gbatemp.net/threads/hack-imoq-2k-texture-pack-ntsc-wip.677816/",
+  "source_id": "creator:MrDiggle",
+  "licence": {
+   "summary": "No licence stated; credits from ps2ktxpak (MIT)",
+   "redistribution": "Link only: NeoStation opens the creator's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/hack-imoq-2k-texture-pack-ntsc-wip.677816/"
+  },
+  "family": "ps2-ktx-hack-outbreak-vol-3-mrdiggle",
+  "notes": "Listed in ps2ktxpak, ARMSX2's PS2 texture pack catalogue (MIT), commit f2d910ca. Serial matched against PCSX2 GameIndex / creator thread, to confirm against your disc. Reviewed 2026-12-21."
+ },
+ {
+  "id": "ps2-ktx-hack-quarantine-vol-4-mrdiggle",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": ".hack//Quarantine Vol.4",
+  "version": "See the creator's page",
+  "games": [
+   {
+    "title": ".hack//Quarantine Part 4",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-20564"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "MrDiggle"
+  ],
+  "page_url": "https://gbatemp.net/threads/hack-imoq-2k-texture-pack-ntsc-wip.677816/",
+  "source_id": "creator:MrDiggle",
+  "licence": {
+   "summary": "No licence stated; credits from ps2ktxpak (MIT)",
+   "redistribution": "Link only: NeoStation opens the creator's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/hack-imoq-2k-texture-pack-ntsc-wip.677816/"
+  },
+  "family": "ps2-ktx-hack-quarantine-vol-4-mrdiggle",
+  "notes": "Listed in ps2ktxpak, ARMSX2's PS2 texture pack catalogue (MIT), commit f2d910ca. Serial matched against PCSX2 GameIndex / creator thread, to confirm against your disc. Reviewed 2026-12-21."
+ },
+ {
+  "id": "ps2-ktx-magic-gunner-kurohime-mvp899",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Magic Gunner Kurohime",
+  "version": "See the creator's page",
+  "games": [
+   {
+    "title": "Mahou Tsukai Kurohime",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLPS-25596"
+     }
+    ],
+    "regions": [
+     "Japan"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "mvp899"
+  ],
+  "page_url": "https://gbatemp.net/threads/mahou-tsukai-kurohime-pcsx2-hd-texture.679750/",
+  "source_id": "creator:mvp899",
+  "licence": {
+   "summary": "No licence stated; credits from ps2ktxpak (MIT)",
+   "redistribution": "Link only: NeoStation opens the creator's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/mahou-tsukai-kurohime-pcsx2-hd-texture.679750/"
+  },
+  "family": "ps2-ktx-magic-gunner-kurohime-mvp899",
+  "notes": "Listed in ps2ktxpak, ARMSX2's PS2 texture pack catalogue (MIT), commit f2d910ca. Serial matched against PCSX2 GameIndex / creator thread, to confirm against your disc. Reviewed 2026-12-21."
+ },
+ {
+  "id": "ps2-ktx-naruto-shippuden-ultimate-ninja-5-sal9im",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Naruto Shippuden: Ultimate Ninja 5",
+  "version": "See the creator's page",
+  "games": [
+   {
+    "title": "Naruto Shippuden: Ultimate Ninja 5",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLES-55605"
+     }
+    ],
+    "regions": [
+     "Europe"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Sal9im"
+  ],
+  "page_url": "https://gbatemp.net/threads/naruto-shippuden-ultimate-ninja-5-eur-sles-55605-upscaled-texture-pack.664569/",
+  "source_id": "creator:Sal9im",
+  "licence": {
+   "summary": "No licence stated; credits from ps2ktxpak (MIT)",
+   "redistribution": "Link only: NeoStation opens the creator's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/naruto-shippuden-ultimate-ninja-5-eur-sles-55605-upscaled-texture-pack.664569/"
+  },
+  "family": "ps2-ktx-naruto-shippuden-ultimate-ninja-5-sal9im",
+  "notes": "Listed in ps2ktxpak, ARMSX2's PS2 texture pack catalogue (MIT), commit f2d910ca. Serial matched against PCSX2 GameIndex / creator thread, to confirm against your disc. Reviewed 2026-12-21."
+ },
+ {
+  "id": "ps2-ktx-onimusha-dawn-of-dreams-teodor-max",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Onimusha: Dawn Of Dreams",
+  "version": "See the creator's page",
+  "games": [
+   {
+    "title": "Onimusha: Dawn of Dreams",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLPM-66275"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLPM-66276"
+     }
+    ],
+    "regions": [
+     "Japan"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "TEODOR_MAX"
+  ],
+  "page_url": "https://gbatemp.net/threads/onimusha-dawn-of-dreams-hd-texture-pack.653739/",
+  "source_id": "creator:TEODOR_MAX",
+  "licence": {
+   "summary": "No licence stated; credits from ps2ktxpak (MIT)",
+   "redistribution": "Link only: NeoStation opens the creator's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/onimusha-dawn-of-dreams-hd-texture-pack.653739/"
+  },
+  "family": "ps2-ktx-onimusha-dawn-of-dreams-teodor-max",
+  "notes": "Listed in ps2ktxpak, ARMSX2's PS2 texture pack catalogue (MIT), commit f2d910ca. Serial matched against PCSX2 GameIndex / creator thread, to confirm against your disc. Reviewed 2026-12-21."
+ },
+ {
+  "id": "ps2-ktx-over-the-hedge-texmaster",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Over the Hedge",
+  "version": "See the creator's page",
+  "games": [
+   {
+    "title": "Over the Hedge",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLES-53966"
+     }
+    ],
+    "regions": [
+     "Europe"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "TexMaster"
+  ],
+  "page_url": "https://gbatemp.net/threads/dreamworks-la-gang-del-bosco-in-ita-remastered-version-in-hd-ita.658532/",
+  "source_id": "creator:TexMaster",
+  "licence": {
+   "summary": "No licence stated; credits from ps2ktxpak (MIT)",
+   "redistribution": "Link only: NeoStation opens the creator's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/dreamworks-la-gang-del-bosco-in-ita-remastered-version-in-hd-ita.658532/"
+  },
+  "family": "ps2-ktx-over-the-hedge-texmaster",
+  "notes": "Listed in ps2ktxpak, ARMSX2's PS2 texture pack catalogue (MIT), commit f2d910ca. Serial matched against PCSX2 GameIndex / creator thread, to confirm against your disc. Reviewed 2026-12-21."
+ },
+ {
+  "id": "ps2-ktx-peter-jackson-s-king-kong-mvp899",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Peter Jackson's King Kong",
+  "version": "See the creator's page",
+  "games": [
+   {
+    "title": "Peter Jackson's King Kong: The Official Game of the Movie",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21303"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "mvp899"
+  ],
+  "page_url": "https://gbatemp.net/threads/king-kong-peter-jacksons-the-official-game-of-the-movie-hd-texture.659104/",
+  "source_id": "creator:mvp899",
+  "licence": {
+   "summary": "No licence stated; credits from ps2ktxpak (MIT)",
+   "redistribution": "Link only: NeoStation opens the creator's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/king-kong-peter-jacksons-the-official-game-of-the-movie-hd-texture.659104/"
+  },
+  "family": "ps2-ktx-peter-jackson-s-king-kong-mvp899",
+  "notes": "Listed in ps2ktxpak, ARMSX2's PS2 texture pack catalogue (MIT), commit f2d910ca. Serial matched against PCSX2 GameIndex / creator thread, to confirm against your disc. Reviewed 2026-12-21."
+ },
+ {
+  "id": "ps2-ktx-rumbe-racing-johnazeitona",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Rumbe Racing",
+  "version": "See the creator's page",
+  "games": [
+   {
+    "title": "Rumble Racing",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-20174"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Johnazeitona"
+  ],
+  "page_url": "https://gbatemp.net/threads/rumbe-racing-ps2-hd-texturas-slus-20174.626938/",
+  "source_id": "creator:Johnazeitona",
+  "licence": {
+   "summary": "No licence stated; credits from ps2ktxpak (MIT)",
+   "redistribution": "Link only: NeoStation opens the creator's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/rumbe-racing-ps2-hd-texturas-slus-20174.626938/"
+  },
+  "family": "ps2-ktx-rumbe-racing-johnazeitona",
+  "notes": "Listed in ps2ktxpak, ARMSX2's PS2 texture pack catalogue (MIT), commit f2d910ca. Serial matched against PCSX2 GameIndex / creator thread, to confirm against your disc. Reviewed 2026-12-21."
+ },
+ {
+  "id": "ps2-ktx-sega-ages-2500-series-vol-10-after-burner-ii-mvp899",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Sega Ages 2500 Series Vol. 10: After Burner II",
+  "version": "See the creator's page",
+  "games": [
+   {
+    "title": "Sega Ages 2500 Series Vol. 10: After Burner II",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLPM-62432"
+     }
+    ],
+    "regions": [
+     "Japan"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "mvp899"
+  ],
+  "page_url": "https://gbatemp.net/threads/sega-ages-2500-series-vol-10-afterburner-ii-pcsx2-hd-texture.682465/",
+  "source_id": "creator:mvp899",
+  "licence": {
+   "summary": "No licence stated; credits from ps2ktxpak (MIT)",
+   "redistribution": "Link only: NeoStation opens the creator's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/sega-ages-2500-series-vol-10-afterburner-ii-pcsx2-hd-texture.682465/"
+  },
+  "family": "ps2-ktx-sega-ages-2500-series-vol-10-after-burner-ii-mvp899",
+  "notes": "Listed in ps2ktxpak, ARMSX2's PS2 texture pack catalogue (MIT), commit f2d910ca. Serial matched against PCSX2 GameIndex / creator thread, to confirm against your disc. Reviewed 2026-12-21."
+ },
+ {
+  "id": "ps2-ktx-sega-mega-drive-collection-mvp899",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Sega Mega Drive Collection",
+  "version": "See the creator's page",
+  "games": [
+   {
+    "title": "Sega Classics Collection",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21009"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "mvp899"
+  ],
+  "page_url": "https://gbatemp.net/threads/sega-classics-collection-pcsx2-hd-texture.671704/",
+  "source_id": "creator:mvp899",
+  "licence": {
+   "summary": "No licence stated; credits from ps2ktxpak (MIT)",
+   "redistribution": "Link only: NeoStation opens the creator's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/sega-classics-collection-pcsx2-hd-texture.671704/"
+  },
+  "family": "ps2-ktx-sega-mega-drive-collection-mvp899",
+  "notes": "Listed in ps2ktxpak, ARMSX2's PS2 texture pack catalogue (MIT), commit f2d910ca. Serial matched against PCSX2 GameIndex / creator thread, to confirm against your disc. Reviewed 2026-12-21."
+ },
+ {
+  "id": "ps2-ktx-silent-hill-the-room-ewgeha",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Silent Hill: The Room",
+  "version": "See the creator's page",
+  "games": [
+   {
+    "title": "Silent Hill 4: The Room",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-20873"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "ewgeha"
+  ],
+  "page_url": "https://gbatemp.net/threads/silent-hill-4-the-room-remastered-project-pcsx2-4k-texture-pack.672647/",
+  "source_id": "creator:ewgeha",
+  "licence": {
+   "summary": "No licence stated; credits from ps2ktxpak (MIT)",
+   "redistribution": "Link only: NeoStation opens the creator's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/silent-hill-4-the-room-remastered-project-pcsx2-4k-texture-pack.672647/"
+  },
+  "family": "ps2-ktx-silent-hill-the-room-ewgeha",
+  "notes": "Listed in ps2ktxpak, ARMSX2's PS2 texture pack catalogue (MIT), commit f2d910ca. Serial matched against PCSX2 GameIndex / creator thread, to confirm against your disc. Reviewed 2026-12-21."
+ },
+ {
+  "id": "ps2-ktx-speed-racer-bmt619",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Speed Racer",
+  "version": "See the creator's page",
+  "games": [
+   {
+    "title": "Speed Racer: The Videogame",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21779"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLES-55188"
+     }
+    ],
+    "regions": [
+     "USA",
+     "Europe"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "BMT619"
+  ],
+  "page_url": "https://gbatemp.net/threads/speed-racer-ps2-hd-texture-pack.664665/",
+  "source_id": "creator:BMT619",
+  "licence": {
+   "summary": "No licence stated; credits from ps2ktxpak (MIT)",
+   "redistribution": "Link only: NeoStation opens the creator's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/speed-racer-ps2-hd-texture-pack.664665/"
+  },
+  "family": "ps2-ktx-speed-racer-bmt619",
+  "notes": "Listed in ps2ktxpak, ARMSX2's PS2 texture pack catalogue (MIT), commit f2d910ca. Serial matched against PCSX2 GameIndex / creator thread, to confirm against your disc. Reviewed 2026-12-21."
+ },
+ {
+  "id": "ps2-ktx-spongebob-squarepants-lights-camera-pants-bmt619",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "SpongeBob SquarePants: Lights, Camera, Pants!",
+  "version": "See the creator's page",
+  "games": [
+   {
+    "title": "SpongeBob SquarePants: Lights, Camera, Pants!",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21252"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "BMT619"
+  ],
+  "page_url": "https://gbatemp.net/threads/spongebob-squarepants-lights-camera-pants-ntsc-u-slus-21252-hd-texture-pack.671794/",
+  "source_id": "creator:BMT619",
+  "licence": {
+   "summary": "No licence stated; credits from ps2ktxpak (MIT)",
+   "redistribution": "Link only: NeoStation opens the creator's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/spongebob-squarepants-lights-camera-pants-ntsc-u-slus-21252-hd-texture-pack.671794/"
+  },
+  "family": "ps2-ktx-spongebob-squarepants-lights-camera-pants-bmt619",
+  "notes": "Listed in ps2ktxpak, ARMSX2's PS2 texture pack catalogue (MIT), commit f2d910ca. Serial matched against PCSX2 GameIndex / creator thread, to confirm against your disc. Reviewed 2026-12-21."
+ },
+ {
+  "id": "ps2-ktx-t-m-n-t-teenage-mutant-ninjas-mvp899",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "T.M.N.T. - Teenage Mutant Ninjas",
+  "version": "See the creator's page",
+  "games": [
+   {
+    "title": "TMNT",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21560"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "mvp899"
+  ],
+  "page_url": "https://gbatemp.net/threads/t-m-n-t-hd-texture.657042/",
+  "source_id": "creator:mvp899",
+  "licence": {
+   "summary": "No licence stated; credits from ps2ktxpak (MIT)",
+   "redistribution": "Link only: NeoStation opens the creator's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/t-m-n-t-hd-texture.657042/"
+  },
+  "family": "ps2-ktx-t-m-n-t-teenage-mutant-ninjas-mvp899",
+  "notes": "Listed in ps2ktxpak, ARMSX2's PS2 texture pack catalogue (MIT), commit f2d910ca. Serial matched against PCSX2 GameIndex / creator thread, to confirm against your disc. Reviewed 2026-12-21."
+ },
+ {
+  "id": "ps2-ktx-t-m-n-t-teenage-mutant-ninjas-texmaster",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "T.M.N.T. - Teenage Mutant Ninjas",
+  "version": "See the creator's page",
+  "games": [
+   {
+    "title": "TMNT",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLES-54478"
+     }
+    ],
+    "regions": [
+     "Europe"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "TexMaster"
+  ],
+  "page_url": "https://gbatemp.net/threads/tmnt-sles-54478-2k-hd-texture-pack-pcsx2.680497/",
+  "source_id": "creator:TexMaster",
+  "licence": {
+   "summary": "No licence stated; credits from ps2ktxpak (MIT)",
+   "redistribution": "Link only: NeoStation opens the creator's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/tmnt-sles-54478-2k-hd-texture-pack-pcsx2.680497/"
+  },
+  "family": "ps2-ktx-t-m-n-t-teenage-mutant-ninjas-texmaster",
+  "notes": "Listed in ps2ktxpak, ARMSX2's PS2 texture pack catalogue (MIT), commit f2d910ca. Serial matched against PCSX2 GameIndex / creator thread, to confirm against your disc. Reviewed 2026-12-21."
+ },
+ {
+  "id": "ps2-ktx-the-king-of-fighters-2002-unlimited-match-mvp899",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "The King of Fighters 2002 Unlimited Match",
+  "version": "See the creator's page",
+  "games": [
+   {
+    "title": "The King of Fighters 2002: Unlimited Match",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLPS-25915"
+     }
+    ],
+    "regions": [
+     "Japan"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "mvp899"
+  ],
+  "page_url": "https://gbatemp.net/threads/king-of-fighters-2002-the-unlimited-match-pcsx2-hd-texture.659819/",
+  "source_id": "creator:mvp899",
+  "licence": {
+   "summary": "No licence stated; credits from ps2ktxpak (MIT)",
+   "redistribution": "Link only: NeoStation opens the creator's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/king-of-fighters-2002-the-unlimited-match-pcsx2-hd-texture.659819/"
+  },
+  "family": "ps2-ktx-the-king-of-fighters-2002-unlimited-match-mvp899",
+  "notes": "Listed in ps2ktxpak, ARMSX2's PS2 texture pack catalogue (MIT), commit f2d910ca. Serial matched against PCSX2 GameIndex / creator thread, to confirm against your disc. Reviewed 2026-12-21."
+ },
+ {
+  "id": "ps2-ktx-tomb-raider-anniversary-mvp899-2",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Tomb Raider: Anniversary",
+  "version": "See the creator's page",
+  "games": [
+   {
+    "title": "Lara Croft Tomb Raider: Anniversary",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21671"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "mvp899"
+  ],
+  "page_url": "https://gbatemp.net/threads/tomb-raider-anniversary-pcsx2-hd-texture.680683/",
+  "source_id": "creator:mvp899",
+  "licence": {
+   "summary": "No licence stated; credits from ps2ktxpak (MIT)",
+   "redistribution": "Link only: NeoStation opens the creator's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/tomb-raider-anniversary-pcsx2-hd-texture.680683/"
+  },
+  "family": "ps2-ktx-tomb-raider-anniversary-mvp899-2",
+  "notes": "Listed in ps2ktxpak, ARMSX2's PS2 texture pack catalogue (MIT), commit f2d910ca. Serial matched against PCSX2 GameIndex / creator thread, to confirm against your disc. Reviewed 2026-12-21."
+ },
+ {
+  "id": "ps2-ktx-yoshitsune-eiyuden-the-story-of-hero-yoshitsune-mvp899",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Yoshitsune Eiyūden: The Story of Hero Yoshitsune",
+  "version": "See the creator's page",
+  "games": [
+   {
+    "title": "Yoshitsune Eiyuuden: The Story of Hero Yoshitsune",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLPS-25444"
+     }
+    ],
+    "regions": [
+     "Japan"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "mvp899"
+  ],
+  "page_url": "https://gbatemp.net/threads/yoshitsune-eiyuuden-hd-textures.657481/",
+  "source_id": "creator:mvp899",
+  "licence": {
+   "summary": "No licence stated; credits from ps2ktxpak (MIT)",
+   "redistribution": "Link only: NeoStation opens the creator's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gbatemp.net/threads/yoshitsune-eiyuuden-hd-textures.657481/"
+  },
+  "family": "ps2-ktx-yoshitsune-eiyuden-the-story-of-hero-yoshitsune-mvp899",
+  "notes": "Listed in ps2ktxpak, ARMSX2's PS2 texture pack catalogue (MIT), commit f2d910ca. Serial matched against PCSX2 GameIndex / creator thread, to confirm against your disc. Reviewed 2026-12-21."
+ }
+]
