@@ -374,7 +374,7 @@ internal sealed class MetalRenderer : IRenderer
         }
         if (checkComputeCache && referenced)
         {
-            _pipeline.InvalidateComputeStageCache();
+            _pipeline.InvalidateComputeStageCacheIfBlitClosesEncoder();
         }
     }
 

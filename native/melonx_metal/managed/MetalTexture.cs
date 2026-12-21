@@ -293,7 +293,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
         ulong bufH = MetalBuffer.FromGalHandle(range.Handle);
         if (srcH == 0 || bufH == 0 || IsMemoryless) return;
         _renderer?.PipelineImpl.EndActiveRenderPass();
-        _renderer?.PipelineImpl.InvalidateComputeStageCache();
+        _renderer?.PipelineImpl.InvalidateComputeStageCacheIfBlitClosesEncoder();
         _renderer?.PipelineImpl.MarkPendingReadbackCopy(srcH, bufH);
         uint w = (uint)Math.Max(1, Info.Width >> level);
         uint h = (uint)Math.Max(1, Info.Height >> level);
@@ -603,7 +603,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
                 (ulong)pixels.Length) == (int)RbxMetalStatus.Ok)
             {
                 _renderer?.PipelineImpl?.MarkExternalUpload();
-                _renderer?.PipelineImpl?.InvalidateComputeStageCache();
+                _renderer?.PipelineImpl?.InvalidateComputeStageCacheIfBlitClosesEncoder();
             }
         }
     }
@@ -836,6 +836,7 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
                 }
             }
             ulong evictedBuf = 0;
+            bool evictedAny = false;
             if (targetIdx >= 0)
             {
                 evictedBuf = _storageCache[targetIdx].BufNative;
@@ -843,6 +844,7 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
                 bool evictedDifferent = evicted != 0 && evicted != newTex;
                 if (evictedDifferent)
                 {
+                    evictedAny = true;
                     MetalRhiNative.TextureDestroy(_device, evicted);
                 }
                 _storageCache[targetIdx] = new StorageCacheEntry
@@ -859,7 +861,14 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
                 }
             }
             _renderer?.TrackTextureBufferRef(bufNative, this);
-            _renderer?.PipelineImpl?.InvalidateComputeStageCache();
+            if (evictedAny)
+            {
+                _renderer?.PipelineImpl?.InvalidateComputeStageCache();
+            }
+            else
+            {
+                _renderer?.PipelineImpl?.InvalidateComputeStageCacheIfBlitClosesEncoder();
+            }
             if (evictedBuf != 0 && evictedBuf != bufNative && !ReferencesBuffer(evictedBuf))
             {
                 _renderer?.UntrackTextureBufferRef(evictedBuf, this);

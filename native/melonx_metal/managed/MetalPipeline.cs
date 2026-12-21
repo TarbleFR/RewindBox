@@ -152,6 +152,12 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private long _cmpTexVersion = 1;
     private long _gfxImgVersion = 1;
     private long _cmpImgVersion = 1;
+    private readonly long[] _uboSlotVersion = new long[MaxUniformSlots];
+    private readonly long[] _ssboSlotVersion = new long[MaxStorageSlots];
+    private readonly long[] _gfxTexSlotVersion = new long[MaxTextureSlots];
+    private readonly long[] _cmpTexSlotVersion = new long[MaxTextureSlots];
+    private readonly long[] _gfxImgSlotVersion = new long[MaxImageSlots];
+    private readonly long[] _cmpImgSlotVersion = new long[MaxImageSlots];
     private readonly long[] _gfxExtraSetVersion = new long[8];
     private readonly long[] _cmpExtraSetVersion = new long[8];
     private readonly long[] _boundStageSetVersion = new long[36];
@@ -510,6 +516,17 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         Interlocked.Increment(ref _computePassEpoch);
     }
 
+    internal void InvalidateComputeStageCacheIfBlitClosesEncoder()
+    {
+        // In Metal 4, computeEnc4 is a unified compute+blit encoder and keeps its argument table
+        // intact across blits/copies/uploads. In Metal 3, blits open a separate MTLBlitCommandEncoder
+        // and terminate MTLComputeCommandEncoder, so compute stage bindings must be re-bound.
+        if (!_renderer.MetalCaps.SupportsMetal4Queue)
+        {
+            Interlocked.Increment(ref _computePassEpoch);
+        }
+    }
+
     internal void ResetFrameCompileBudget()
     {
         _frameCriticalHoldBudgetMs = 80.0;
@@ -647,7 +664,6 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     {
         EndActiveRenderPass();
         MetalRhiNative.CmdMemoryBarrier(_device, 3u);
-        InvalidateComputeStageCache();
     }
 
     public void TextureBarrier()
@@ -677,7 +693,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     public void ClearBuffer(BufferHandle destination, int offset, int size, uint value)
     {
         EndActiveRenderPass();
-        InvalidateComputeStageCache();
+        InvalidateComputeStageCacheIfBlitClosesEncoder();
         ulong buf = MetalBuffer.FromGalHandle(destination);
         if (buf == 0 || size <= 0) return;
         TrackActiveBuffer(buf);
@@ -703,7 +719,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         }
         else if (!_renderPassActive)
         {
-            InvalidateComputeStageCache();
+            InvalidateComputeStageCacheIfBlitClosesEncoder();
         }
         if (st == (int)RbxMetalStatus.Ok)
         {
@@ -1494,17 +1510,23 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             bool tboEpochChanged = _boundStageTboEpoch[stageId] != tboEpoch;
             bool sampEpochChanged = _boundStageSampEpoch[stageId] != sampEpoch;
             dirtyMask = 0u;
-            if ((stageSetsMask & (1u << 0)) != 0u && _boundStageSetVersion[stageSetBase + 0] != _uboVersion)
+            if ((stageSetsMask & (1u << 0)) != 0u &&
+                _boundStageSetVersion[stageSetBase + 0] != _uboVersion &&
+                HasUsedSlotChanged(bindings, 0u, _uboSlotVersion, MaxUniformSlots, _boundStageSetVersion[stageSetBase + 0]))
             {
                 dirtyMask |= 1u << 0;
             }
-            if ((stageSetsMask & (1u << 1)) != 0u && _boundStageSetVersion[stageSetBase + 1] != _ssboVersion)
+            if ((stageSetsMask & (1u << 1)) != 0u &&
+                _boundStageSetVersion[stageSetBase + 1] != _ssboVersion &&
+                HasUsedSlotChanged(bindings, 1u, _ssboSlotVersion, MaxStorageSlots, _boundStageSetVersion[stageSetBase + 1]))
             {
                 dirtyMask |= 1u << 1;
             }
             if ((stageSetsMask & (1u << 2)) != 0u)
             {
-                if (_boundStageSetVersion[stageSetBase + 2] != _gfxTexVersion || arrDigestChanged)
+                bool set2SlotDirty = _boundStageSetVersion[stageSetBase + 2] != _gfxTexVersion &&
+                                     HasUsedSlotChanged(bindings, 2u, _gfxTexSlotVersion, MaxTextureSlots, _boundStageSetVersion[stageSetBase + 2]);
+                if (set2SlotDirty || arrDigestChanged)
                 {
                     dirtyMask |= 1u << 2;
                 }
@@ -1520,7 +1542,9 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             }
             if ((stageSetsMask & (1u << 3)) != 0u)
             {
-                if (_boundStageSetVersion[stageSetBase + 3] != _gfxImgVersion || arrDigestChanged)
+                bool set3SlotDirty = _boundStageSetVersion[stageSetBase + 3] != _gfxImgVersion &&
+                                     HasUsedSlotChanged(bindings, 3u, _gfxImgSlotVersion, MaxImageSlots, _boundStageSetVersion[stageSetBase + 3]);
+                if (set3SlotDirty || arrDigestChanged)
                 {
                     dirtyMask |= 1u << 3;
                 }
@@ -1554,6 +1578,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 _boundStageTboEpoch[stageId] = tboEpoch;
                 _boundStageSampEpoch[stageId] = sampEpoch;
                 _boundStageArrMutEpoch[stageId] = arrMutEpoch;
+                for (int s = 0; s < 12; s++)
+                {
+                    _boundStageSetVersion[stageSetBase + s] = GetSetVersion(isCompute: false, s);
+                }
                 _profGfxBindHits++;
                 return;
             }
@@ -1564,6 +1592,18 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (pushBufferSizes)
         {
             new Span<uint>(ssboSizes, 128).Clear();
+        }
+        bool trackSet2DigestInline = (stageSetsMask & (1u << 2)) != 0u && (dirtyMask & (1u << 2)) != 0u && !set2DigestComputed;
+        bool trackSet3DigestInline = (stageSetsMask & (1u << 3)) != 0u && (dirtyMask & (1u << 3)) != 0u && !set3DigestComputed;
+        if (trackSet2DigestInline)
+        {
+            set2Digest = 0x517CC1B727220A95ul ^ 2u;
+            set2DigestComputed = true;
+        }
+        if (trackSet3DigestInline)
+        {
+            set3Digest = 0x517CC1B727220A95ul ^ 3u;
+            set3DigestComputed = true;
         }
 
         for (int i = 0; i < bindings.Length; i++)
@@ -1674,6 +1714,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                             ulong th = imgArr != null
                                 ? imgArr.GetTextureHandle((int)k)
                                 : ((b.Binding + k) < MaxImageSlots ? GetTextureHandle(_images[b.Binding + k]) : 0ul);
+                            if (trackSet3DigestInline)
+                            {
+                                set3Digest ^= th + 0x9E3779B97F4A7C15ul + (set3Digest << 6) + (set3Digest >> 2);
+                            }
                             if (th != 0) TrackActiveTextureOnRt(th);
                             itemBuffer[itemCount++] = new RbxMetalStageArgItem
                             {
@@ -1690,11 +1734,16 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     {
                         MetalTextureArray texArr = b.Binding < MaxTextureSlots ? _textureArrays[b.Binding] : null;
                         if (texArr != null) MarkActiveBindlessOnRt();
+                        bool hashSet2 = trackSet2DigestInline && b.Set == 2u;
                         for (uint k = 0; k < count; k++)
                         {
                             ulong th = texArr != null
                                 ? texArr.GetTextureHandle((int)k)
                                 : ((b.Binding + k) < MaxTextureSlots ? GetTextureHandle(_textures[b.Binding + k].Texture) : 0ul);
+                            if (hashSet2)
+                            {
+                                set2Digest ^= th + 0x9E3779B97F4A7C15ul + (set2Digest << 6) + (set2Digest >> 2);
+                            }
                             if (th != 0) TrackActiveTextureOnRt(th);
                             itemBuffer[itemCount++] = new RbxMetalStageArgItem
                             {
@@ -1713,11 +1762,16 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 {
                     EnsureBatchArrayCapacity(ref itemBuffer, itemCount + (int)count);
                     MetalTextureArray texArr = b.Binding < MaxTextureSlots ? _textureArrays[b.Binding] : null;
+                    bool hashSet2 = trackSet2DigestInline && b.Set == 2u;
                     for (uint k = 0; k < count; k++)
                     {
                         ulong sh = texArr != null
                             ? texArr.GetSamplerHandle((int)k)
                             : ((b.Binding + k) < MaxTextureSlots ? _textures[b.Binding + k].Sampler?.NativeHandle ?? 0ul : 0ul);
+                        if (hashSet2)
+                        {
+                            set2Digest ^= sh + 0x9E3779B97F4A7C15ul + (set2Digest << 6) + (set2Digest >> 2);
+                        }
                         itemBuffer[itemCount++] = new RbxMetalStageArgItem
                         {
                             Handle = sh,
@@ -1736,6 +1790,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     EnsureBatchArrayCapacity(ref itemBuffer, itemCount + (int)count * factor);
                     MetalTextureArray texArr = b.Binding < MaxTextureSlots ? _textureArrays[b.Binding] : null;
                     if (texArr != null) MarkActiveBindlessOnRt();
+                    bool hashSet2 = trackSet2DigestInline && b.Set == 2u;
                     for (uint k = 0; k < count; k++)
                     {
                         ulong th;
@@ -1755,6 +1810,14 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                         {
                             th = 0ul;
                             sh = 0ul;
+                        }
+                        if (hashSet2)
+                        {
+                            set2Digest ^= th + 0x9E3779B97F4A7C15ul + (set2Digest << 6) + (set2Digest >> 2);
+                            if (b.MslSecondarySlot != uint.MaxValue)
+                            {
+                                set2Digest ^= sh + 0x9E3779B97F4A7C15ul + (set2Digest << 6) + (set2Digest >> 2);
+                            }
                         }
                         if (th != 0) TrackActiveTextureOnRt(th);
                         itemBuffer[itemCount++] = new RbxMetalStageArgItem
@@ -1786,11 +1849,16 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     EnsureBatchArrayCapacity(ref itemBuffer, itemCount + (int)count);
                     MetalImageArray imgArr = b.Binding < MaxImageSlots ? _imageArrays[b.Binding] : null;
                     if (imgArr != null) MarkActiveBindlessOnRt();
+                    bool hashSet3 = trackSet3DigestInline && b.Set == 3u;
                     for (uint k = 0; k < count; k++)
                     {
                         ulong ih = imgArr != null
                             ? imgArr.GetTextureHandle((int)k)
                             : ((b.Binding + k) < MaxImageSlots ? GetTextureHandle(_images[b.Binding + k]) : 0ul);
+                        if (hashSet3)
+                        {
+                            set3Digest ^= ih + 0x9E3779B97F4A7C15ul + (set3Digest << 6) + (set3Digest >> 2);
+                        }
                         if (ih != 0) TrackActiveTextureOnRt(ih);
                         itemBuffer[itemCount++] = new RbxMetalStageArgItem
                         {
@@ -1829,7 +1897,9 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     {
         if (!plan.NeedsNativeBind) return;
         uint stageId = plan.StageId;
-        ulong arrayDigest = plan.ArrayDigestComputed ? plan.ArrayDigest : ComputeStageArrayDigest(bindings, isCompute: false);
+        ulong arrayDigest = plan.ArrayDigestComputed
+            ? plan.ArrayDigest
+            : ((plan.StageSetsMask & 0xFFCu) != 0u ? ComputeStageArrayDigest(bindings, isCompute: false) : 0ul);
         ulong set2Digest = plan.Set2Digest;
         if ((plan.StageSetsMask & (1u << 2)) != 0u && (plan.DirtyMask & (1u << 2)) != 0u && !plan.Set2DigestComputed)
         {
@@ -2762,6 +2832,34 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         return false;
     }
 
+    private static bool HasUsedSlotChanged(
+        RbxMetalShaderBinding[] bindings,
+        uint targetSet,
+        long[] slotVersions,
+        int maxSlots,
+        long boundVersion)
+    {
+        for (int i = 0; i < bindings.Length; i++)
+        {
+            ref readonly RbxMetalShaderBinding b = ref bindings[i];
+            if (b.Set != targetSet) continue;
+            uint count = Math.Max(1u, b.ArraySize);
+            uint start = b.Binding;
+            if (start >= (uint)maxSlots || start + count > (uint)maxSlots)
+            {
+                return true;
+            }
+            for (uint k = 0; k < count; k++)
+            {
+                if (slotVersions[start + k] > boundVersion)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private ulong ComputeDirectSetHandleDigest(RbxMetalShaderBinding[] bindings, bool isCompute, uint targetSet)
     {
         ulong digest = 0x517CC1B727220A95ul ^ targetSet;
@@ -2939,18 +3037,26 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 bool texEpochChanged = _boundStageTexEpoch[stageId] != texEpoch;
                 bool tboEpochChanged = _boundStageTboEpoch[stageId] != tboEpoch;
                 bool sampEpochChanged = _boundStageSampEpoch[stageId] != sampEpoch;
+                long[] curTexSlotVersions = isCompute ? _cmpTexSlotVersion : _gfxTexSlotVersion;
+                long[] curImgSlotVersions = isCompute ? _cmpImgSlotVersion : _gfxImgSlotVersion;
                 dirtyMask = 0u;
-                if ((stageSetsMask & (1u << 0)) != 0u && _boundStageSetVersion[stageSetBase + 0] != _uboVersion)
+                if ((stageSetsMask & (1u << 0)) != 0u &&
+                    _boundStageSetVersion[stageSetBase + 0] != _uboVersion &&
+                    HasUsedSlotChanged(bindings, 0u, _uboSlotVersion, MaxUniformSlots, _boundStageSetVersion[stageSetBase + 0]))
                 {
                     dirtyMask |= 1u << 0;
                 }
-                if ((stageSetsMask & (1u << 1)) != 0u && _boundStageSetVersion[stageSetBase + 1] != _ssboVersion)
+                if ((stageSetsMask & (1u << 1)) != 0u &&
+                    _boundStageSetVersion[stageSetBase + 1] != _ssboVersion &&
+                    HasUsedSlotChanged(bindings, 1u, _ssboSlotVersion, MaxStorageSlots, _boundStageSetVersion[stageSetBase + 1]))
                 {
                     dirtyMask |= 1u << 1;
                 }
                 if ((stageSetsMask & (1u << 2)) != 0u)
                 {
-                    if (_boundStageSetVersion[stageSetBase + 2] != curTexVersion || arrDigestChanged)
+                    bool set2SlotDirty = _boundStageSetVersion[stageSetBase + 2] != curTexVersion &&
+                                         HasUsedSlotChanged(bindings, 2u, curTexSlotVersions, MaxTextureSlots, _boundStageSetVersion[stageSetBase + 2]);
+                    if (set2SlotDirty || arrDigestChanged)
                     {
                         dirtyMask |= 1u << 2;
                     }
@@ -2966,7 +3072,9 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 }
                 if ((stageSetsMask & (1u << 3)) != 0u)
                 {
-                    if (_boundStageSetVersion[stageSetBase + 3] != curImgVersion || arrDigestChanged)
+                    bool set3SlotDirty = _boundStageSetVersion[stageSetBase + 3] != curImgVersion &&
+                                         HasUsedSlotChanged(bindings, 3u, curImgSlotVersions, MaxImageSlots, _boundStageSetVersion[stageSetBase + 3]);
+                    if (set3SlotDirty || arrDigestChanged)
                     {
                         dirtyMask |= 1u << 3;
                     }
@@ -3000,6 +3108,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     _boundStageTboEpoch[stageId] = tboEpoch;
                     _boundStageSampEpoch[stageId] = sampEpoch;
                     _boundStageArrMutEpoch[stageId] = arrMutEpoch;
+                    for (int s = 0; s < 12; s++)
+                    {
+                        _boundStageSetVersion[stageSetBase + s] = GetSetVersion(isCompute, s);
+                    }
                     if (isCompute) _profCompBindHits++; else _profGfxBindHits++;
                     renderPassActive = isCompute || _renderPassActive;
                     return;
@@ -3317,7 +3429,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             {
                 if (!arrayDigestComputed)
                 {
-                    arrayDigest = ComputeStageArrayDigest(bindings, isCompute);
+                    arrayDigest = (stageSetsMask & 0xFFCu) != 0u ? ComputeStageArrayDigest(bindings, isCompute) : 0ul;
                 }
                 if ((stageSetsMask & (1u << 2)) != 0u && (dirtyMask & (1u << 2)) != 0u && !set2DigestComputed)
                 {
@@ -4338,7 +4450,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 }
                 _computeImages[binding] = texture;
                 _computeImageArrays[binding] = null;
-                _cmpImgVersion++;
+                _cmpImgSlotVersion[binding] = ++_cmpImgVersion;
             }
             else
             {
@@ -4348,7 +4460,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 }
                 _images[binding] = texture;
                 _imageArrays[binding] = null;
-                _gfxImgVersion++;
+                _gfxImgSlotVersion[binding] = ++_gfxImgVersion;
             }
             _stageResourcesVersion++;
         }
@@ -4363,13 +4475,13 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             {
                 if (ReferenceEquals(_computeImageArrays[binding], typed)) return;
                 _computeImageArrays[binding] = typed;
-                _cmpImgVersion++;
+                _cmpImgSlotVersion[binding] = ++_cmpImgVersion;
             }
             else
             {
                 if (ReferenceEquals(_imageArrays[binding], typed)) return;
                 _imageArrays[binding] = typed;
-                _gfxImgVersion++;
+                _gfxImgSlotVersion[binding] = ++_gfxImgVersion;
             }
             _stageResourcesVersion++;
         }
@@ -4595,6 +4707,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     public void SetStorageBuffers(ReadOnlySpan<BufferAssignment> buffers)
     {
+        long nextVer = _ssboVersion + 1;
         bool dirty = false;
         for (int i = 0; i < buffers.Length; i++)
         {
@@ -4606,13 +4719,14 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 if (prev.Handle != next.Handle || prev.Offset != next.Offset || prev.Size != next.Size)
                 {
                     prev = next;
+                    _ssboSlotVersion[binding] = nextVer;
                     dirty = true;
                 }
             }
         }
         if (dirty)
         {
-            _ssboVersion++;
+            _ssboVersion = nextVer;
             _stageResourcesVersion++;
         }
     }
@@ -4631,7 +4745,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 }
                 _computeTextures[binding] = (texture, ms);
                 _computeTextureArrays[binding] = null;
-                _cmpTexVersion++;
+                _cmpTexSlotVersion[binding] = ++_cmpTexVersion;
             }
             else
             {
@@ -4642,7 +4756,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 }
                 _textures[binding] = (texture, ms);
                 _textureArrays[binding] = null;
-                _gfxTexVersion++;
+                _gfxTexSlotVersion[binding] = ++_gfxTexVersion;
             }
             _stageResourcesVersion++;
         }
@@ -4657,13 +4771,13 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             {
                 if (ReferenceEquals(_computeTextureArrays[binding], typed)) return;
                 _computeTextureArrays[binding] = typed;
-                _cmpTexVersion++;
+                _cmpTexSlotVersion[binding] = ++_cmpTexVersion;
             }
             else
             {
                 if (ReferenceEquals(_textureArrays[binding], typed)) return;
                 _textureArrays[binding] = typed;
-                _gfxTexVersion++;
+                _gfxTexSlotVersion[binding] = ++_gfxTexVersion;
             }
             _stageResourcesVersion++;
         }
@@ -4694,6 +4808,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     public void SetUniformBuffers(ReadOnlySpan<BufferAssignment> buffers)
     {
+        long nextVer = _uboVersion + 1;
         bool dirty = false;
         for (int i = 0; i < buffers.Length; i++)
         {
@@ -4705,13 +4820,14 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 if (prev.Handle != next.Handle || prev.Offset != next.Offset || prev.Size != next.Size)
                 {
                     prev = next;
+                    _uboSlotVersion[binding] = nextVer;
                     dirty = true;
                 }
             }
         }
         if (dirty)
         {
-            _uboVersion++;
+            _uboVersion = nextVer;
             _stageResourcesVersion++;
         }
     }
