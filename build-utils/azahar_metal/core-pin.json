@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 50890786164,
-  "job": 157086211836,
+  "run": 50901462928,
+  "job": 157122748765,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17476024166,
-  "name": "AzaharMetalCore-91956c8ce71b364a6f7820ccad21472b572a85dc",
-  "bytes": 8148010,
-  "sha256": "d64783511610a25845cc0bb60ed106c6f20ddf87fca2f39607113475a96f62f8",
-  "expiresAt": "2027-01-04T20:28:09Z",
+  "artifact": 17482066803,
+  "name": "AzaharMetalCore-1622977165fa0748466707bae059cc45556da622",
+  "bytes": 8154066,
+  "sha256": "dfbea42fbcf1c2786512efd1aaca04cbc94cdb3232e3b831f62dd6b4e7cb2b3c",
+  "expiresAt": "2027-01-04T21:22:27Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "1a9da23fae97c752b2bd222d5818bc22dab9e4a2f3e9c1faaa2fdf32ee155b19",
-      "bytes": 31705144
+      "sha256": "6fd8ac2511c86f993d182b0652091494e12376cf0478576d13a549f78f159c8e",
+      "bytes": 31722168
     }
   },
   "metallib": {
     "sha256": "870c8cf66b73bc98f77168033657717a38d6a5a54a831a322cb7761c2115a0be",
     "bytes": 144806
   },
-  "packagedFingerprint": "a7861ef5ec1350d5bb42255373d4618bbbe3976975f014e669b8032e7cc02832",
+  "packagedFingerprint": "dc714027ef51eb7a674f9e708ca31668ec1ff36b34180b02e4f8af00854699af",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 50797994631,
-    "artifact": 17436743356,
-    "packagedFingerprint": "dc7a50efbaee3fea5d5486d866980a2af9b33f72f9eff21c1ed1be9b029e39b5",
-    "reason": "rc58: remove temporary MTL4CounterHeap pass profiler, promote padded 3DS color viewport clears (256x416/256x320) to deferred TBDR MTLLoadActionClear avoiding 42.6 MB DetachPartialCopy4, allow multi-pass clear-only scaled depth targets to use MTLStorageModeMemoryless, prevent Title Screen 41.6 MB RotateSlot alloc storm when 4 display pins are active, include 32-px padded 256x416 display framebuffers in async PSO guard, and switch 120 Hz async MetalFX FI pacer to FIFO-ordered ready selection with tight active-screen FI bounds"
+    "run": 50890786164,
+    "artifact": 17476024166,
+    "packagedFingerprint": "a7861ef5ec1350d5bb42255373d4618bbbe3976975f014e669b8032e7cc02832",
+    "reason": "rc59: restore 3DS in-game unified catalogs (FlagBrew/Sharkive live cheats + upstream CheatEngine loaded_title_id reload fix, NeoTextureHDPage HD textures + live set_custom_textures ABI, Delta/Manic 3DS skins + set_custom_layout dual-screen ABI, and RBTranslationSessionHandle auto-translation) while preserving all rc58 Metal 4/MetalFX/FI optimizations"
   }
 }
