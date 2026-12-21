@@ -70,8 +70,8 @@ class _LibretroResolutionScreenState extends State<LibretroResolutionScreen>
       if (widget.console == 'gba') {
         try {
           gbaVideo = await _videoService.loadForConsole('gba');
-        } catch (error, stackTrace) {
-          _log.w('Libretro GBA video resolution load failed: $error', error: error, stackTrace: stackTrace);
+        } catch (error) {
+          _log.w('Libretro GBA video resolution load failed: $error');
         }
       }
       if (!mounted) return;
