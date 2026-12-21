@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 50763802778,
-  "job": 156649438762,
+  "run": 50792496807,
+  "job": 156746001762,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17421307816,
-  "name": "AzaharMetalCore-63832f0dc7147ab16a6247fa5888013a0167236f",
-  "bytes": 8140407,
-  "sha256": "be4c16b86cb00750d77179edbccb8c584425b971de6bd8804a6a64a2b8052fa2",
-  "expiresAt": "2027-01-04T08:54:46Z",
+  "artifact": 17433657897,
+  "name": "AzaharMetalCore-e695e07b0724a3dc8c3e533bea0046f9d6e226e1",
+  "bytes": 8145680,
+  "sha256": "acf33b45cb03c53ed1e3557435abfab84e73e2a3f7925646a1370b3f304b8a0a",
+  "expiresAt": "2027-01-04T11:44:58Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "5df14d27dfa7e3951e0bee59ff0f23c3be9dcf384513a6895620c645872b8c3f",
-      "bytes": 31700376
+      "sha256": "00aabfb4006544b6dc20ace0d2d223fd39c823fff6df2e6d40abc1232269d857",
+      "bytes": 31703024
     }
   },
   "metallib": {
     "sha256": "a9ad0753c9db5e904c199f4dbf0a1365683e477a16bf717d291e76446ab87ebc",
     "bytes": 143894
   },
-  "packagedFingerprint": "c321b13f304945a917c3c0ec5be7ca1828c4344afed48d32c0b94a868482e653",
+  "packagedFingerprint": "3e1e9b1063e83f15624651b75a4cc662307627a5e4657b4d001c8137f31fb844",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 50743135818,
-    "artifact": 17412464411,
-    "packagedFingerprint": "e6e57b27caa0182a0844e3d35b256737f9447c8f055b504545ca9d7ae872ec61",
-    "reason": "rc55: decouple 120Hz Metal 4 Frame Interpolation presentation onto dedicated present_queue4 and ready-gated CADisplayLink pacer with 4-slot snapshot ring, remove bogus trailing copy-pass barrier, and add gpu_fi/fi_nd diagnostic attribution"
+    "run": 50763802778,
+    "artifact": 17421307816,
+    "packagedFingerprint": "c321b13f304945a917c3c0ec5be7ca1828c4344afed48d32c0b94a868482e653",
+    "reason": "rc56: restore proven 4-deep D24S8 pipelined probe queue with gap=12, release display active_pin post-present and pace async FI offscreen CB1 at depth 2, and add temporary Metal 4 hardware GPU pass attribution (3DS vs Compose vs Flow vs MetalFX FI)"
   }
 }
