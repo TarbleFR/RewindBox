@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "0a7b372e232053f9eb73efce4fd1eac78d339c8f",
-  "run": 50764736645,
-  "job": 156652540352,
+  "source": "1c165700dd83bfa40c2817e6ee6c2cd069312875",
+  "run": 50794502175,
+  "job": 156752809352,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 17423610310,
-  "name": "MeloNX-engine-0a7b372e232053f9eb73efce4fd1eac78d339c8f",
-  "bytes": 105386276,
-  "sha256": "2e07140eac0cc7575007221d07f718b2e292b3a2c26c595c96e24b1e9bc9d358",
-  "expiresAt": "2027-03-21T08:56:23Z",
+  "artifact": 17435596590,
+  "name": "MeloNX-engine-1c165700dd83bfa40c2817e6ee6c2cd069312875",
+  "bytes": 105387394,
+  "sha256": "1f2210f31239f5342c53fda546cd604ed98c6291c4e673bef176e59456b7cc23",
+  "expiresAt": "2027-03-21T11:52:00Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "34d3f7c314ae12e7fccfd1c2a04a784723ef73501c4073b744a99ed5bb048265",
-      "bytes": 42794480
+      "sha256": "0dfc68d2ad77f528ae9ecad01a2e4c7b8141c82d84209b1150286b90ddb07403",
+      "bytes": 42794496
     },
     "iossimulator-arm64": {
-      "sha256": "38c8fdca7565d67f3b8d21d56e7983b376c23579b73b23b8ce031be50e4d8460",
+      "sha256": "714e8bc4f2563fc12b2f616aacf2c7480c3b84b2c0d3f5cdc20c1c313c2ba861",
       "bytes": 43077928
     }
   },
   "identities": {
-    "ios-arm64": "366f489d07cc5afdc24dfacf66b3cd5ac16b051c027204120828db7cfd23c6e7",
-    "iossimulator-arm64": "f566684d7e5d72eb2fe34a2ba81ae90a19e9086194dcc875a6d02f32145b1b87"
+    "ios-arm64": "f8238fe511d6e9667d252d01636691237433403b0f464a2000ee91afc1832cfd",
+    "iossimulator-arm64": "70130331caa075d57b00d304158f78774452aa0387292f165882f2f98d814030"
   },
-  "contractSha256": "4af4f0a4cc3781fc49684bfda073ae5bd019b80c0c480ce430e17f09c64e8111",
-  "resultSha256": "54da164679319033522162895ef41ba2da15b25c8ed8003d45ba164a9614837c",
-  "packagedFingerprint": "c55fa171541ee360937c7ef8260a18d62a0de47fb8d2849f417b3d9c68b8d214",
+  "contractSha256": "e832bb28ed6d6ba368ab40268c31b94083d65ba82f36ea5a50e66e2a9bcf34be",
+  "resultSha256": "d1f01bf2f2940b3bf85750306a5809e1d28b56b7522b0fc3305252f7a5800aad",
+  "packagedFingerprint": "c636eef5270935b2dca5d91deefa31c33b83405ff94a1495a797509aea5f9ebc",
   "replaces": {
-    "source": "5ee014aeb4d60d027213d9e3f8aae7ad57d72170",
-    "run": 50744827146,
-    "artifact": 17415170903,
-    "packagedFingerprint": "7d39d02dc16b5a410bb26c9d244018b7d1e466cd493dcbfe33b9fe9bf2626bb9",
-    "reason": "Segment 52 (IPA 958 / Hogwarts Legacy 0100F7E00C70E000) crash fix on top of 5ee014aeb4d6 (MoltenVK default & fallback intact, 92 C-ABI functions): 0a7b372e2 (build-utils/melonx/adapt_short_cache_duplicate_key_fix.py, prepare_embedded.py, dma-core-contract.json, test/melonx_adapter_control.py, test/melonx_dma_core_contract_test.py) fixes System.ArgumentException ('An item with the same key has already been added. Key: Ryujinx.Graphics.Gpu.Image.TextureDescriptor') in AutoDeleteCache.AddShortCache <- TexturePool.InvalidateRangeImpl when a non-retained live short-cache entry with the identical descriptor is still awaiting two-present expiry in _shortCache/_shortCacheBuilder (detaches previous.InLookup=false so ProcessShortCache/RemoveShortCache leaves the newer lookup intact, safely replaces existing texture.ShortCacheEntry without dropping refcount to zero). Verified locally & CI: melonx_adapter_control_order_test (242 adapters), melonx_metal_rhi_contract_test (92 C-ABI), melonx_dma_core_contract_test (609/609), check_official_guard, MeloNX Metal RHI checks (run 50764736612 on 0a7b372e2: macOS GPU probe PASS + Xcode 26 iOS/sim archives + .NET 10), MeloNX embedded engine (run 50764736645 on 0a7b372e2: NativeAOT ios-arm64/iossimulator-arm64 + ABI + 2 ARM64 simulator sessions). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
+    "source": "0a7b372e232053f9eb73efce4fd1eac78d339c8f",
+    "run": 50764736645,
+    "artifact": 17423610310,
+    "packagedFingerprint": "c55fa171541ee360937c7ef8260a18d62a0de47fb8d2849f417b3d9c68b8d214",
+    "reason": "Segment 53 (IPA 959 / Hogwarts Legacy 0100F7E00C70E000 + SSBU 01006A800016E000) Metal 4 cache isolation, freeze elimination, and RenderThread CPU reductions on top of 0a7b372e2 (MoltenVK default & fallback intact, 92 C-ABI functions): (1) 0871397cd opens MetalShaderCache lazily after LoadApplication sets GraphicsConfig.TitleId (preventing cross-game collisions in games/default/cache/metal/ that caused 0% render/stage hits on SSBU and evicted Hogwarts shards) and raises kMaxMetal4ArchiveShards from 31 to 127 (128 shards/title); (2) 019056ecc detaches sync CreateProgram (!EnableAsyncCompile) compiles onto the 2-worker DemandCompile pool (preserving IsAsyncCompileEnabled=false / zero skipped draws), lowers RunLane cached-compute precompile RAM floor from 12% to 6% (unblocking Hogwarts 7-11% avail 3D play), and recognizes UE4 DRS origin-(0,0) >=50% partial-scissor clears on large 2D scene RTs for bounded holds while keeping shadow atlases/RVT/small/non-2D strictly held; (3) 1c165700d replaces the per-draw TBO pre-pass scan in ApplyStageBatchLocked with exact staleSourceBufTextures dirty tracking across all 14 writeGeneration sites, caches ResourceArrayRecord gpuAddresses and TextureRecord texKey/parentTexKey/rootKey to eliminate hot ObjC queries, tracks _boundVbFirstSlot + _cachedMaxVbSlot to skip redundant VB re-binds, pre-allocates SSBO size scratch arrays, adds 2-slot MRU active resource caches, inlines compute/graphics stage digests, and removes the temporary Stopwatch draw/compute profiler. Verified locally & CI: melonx_adapter_control_order_test (242), melonx_metal_rhi_contract_test (92 C-ABI), melonx_dma_core_contract_test (609/609), check_official_guard, MeloNX Metal RHI checks (run 50794502223), MeloNX embedded engine (run 50794502175, 2 ARM64 simulator sessions). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
   }
 }
