@@ -86,8 +86,10 @@ public:
 
     // MetalFX Frame Interpolation (opt-in, 0 allocs when fi_mode == 0).
     FiFramePlan EvaluateFiFrame(Scheduler& scheduler,
-                                u32 surf_w,
-                                u32 surf_h,
+                                u32 fi_box_x,
+                                u32 fi_box_y,
+                                u32 fi_box_w,
+                                u32 fi_box_h,
                                 bool has_external_display,
                                 double frame_limit_pct,
                                 u32 dups_before_unique,
@@ -107,6 +109,10 @@ public:
                                const std::function<void(id, id<MTLTexture>, u32, u32)>& encode_compose,
                                u32 surf_w,
                                u32 surf_h,
+                               u32 fi_box_w,
+                               u32 fi_box_h,
+                               const std::array<float, 4>& fi_rect_ndc,
+                               const std::array<float, 4>& bg_color,
                                LiveDebugLogger& live_debug,
                                u64& out_source_read_ptick,
                                double& drawable_wait_ms);
@@ -127,6 +133,8 @@ private:
         u32 frame_step{1};
         u32 target_hz{120};
         bool do_interp{false};
+        std::array<float, 4> rect_ndc{-1.0f, -1.0f, 2.0f, 2.0f};
+        std::array<float, 4> bg_color{0.0f, 0.0f, 0.0f, 1.0f};
     };
 
     struct AsyncHandlerState {
@@ -159,7 +167,9 @@ private:
                         bool is_m4,
                         id<MTLTexture> dst_tex,
                         u32 snap_idx,
-                        bool use_cut_mid);
+                        bool use_cut_mid,
+                        const std::array<float, 4>& rect_ndc,
+                        const std::array<float, 4>& bg_color);
     void ReleaseObjWithResidency(id __strong& obj, bool& need_commit);
 #endif
     void UpdateStatus(LiveDebugLogger& live_debug, const char* new_status);
@@ -178,6 +188,8 @@ private:
     bool fg_uses_metal4{false};
     bool last_unique_fi_active{false};
     u32 fg_slot{0};
+    u32 fg_box_x{0};
+    u32 fg_box_y{0};
     u32 fg_w{0};
     u32 fg_h{0};
     u32 fg_mv_w{0};
@@ -259,7 +271,9 @@ private:
     id<MTLSharedEvent> async_present_event{nil};
     std::array<id, kAsyncPresentSlots> async_allocators{nil, nil, nil, nil};
     std::array<id, kAsyncPresentSlots> async_cmdbufs{nil, nil, nil, nil};
+    id async_vs_arg_table{nil};
     id async_fs_arg_table{nil};
+    id<MTLBuffer> async_rect_buf{nil};
 #endif
 };
 
