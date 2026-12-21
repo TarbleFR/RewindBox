@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 50914084416,
-  "job": 157165917421,
+  "run": 50916634060,
+  "job": 157174628614,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17486058599,
-  "name": "AzaharMetalCore-e62716f9fe1998906390fd4bf8d378ef4131e7fc",
-  "bytes": 8155753,
-  "sha256": "e604a40d42595d7a6a5d971a262c7c0cfe57b711945645c52f336b0e1a91bfb5",
-  "expiresAt": "2027-01-04T22:29:12Z",
+  "artifact": 17487012917,
+  "name": "AzaharMetalCore-7d45f20641487e7e611c779b915e36278dbec0b0",
+  "bytes": 8155525,
+  "sha256": "c5549d2953356ecd1fc950837860331086d79d8dc102920c5f036f10f2015547",
+  "expiresAt": "2027-01-04T22:43:15Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "b40c5fcdcda4dc571b5884c3caf985806c104a4190766c4ca8adda316ff95fbc",
-      "bytes": 31722176
+      "sha256": "0806171c1a46c498b372dd8a9bdc326099efb87a1811f669eadd5dd136322dd6",
+      "bytes": 31723056
     }
   },
   "metallib": {
     "sha256": "870c8cf66b73bc98f77168033657717a38d6a5a54a831a322cb7761c2115a0be",
     "bytes": 144806
   },
-  "packagedFingerprint": "21063c118cd992e8698f400a5f4270ae4740300c9b9514c4ae8d05699fe081c4",
+  "packagedFingerprint": "8584c9c96fc39bb08452075ffae1f8ef5808ab9919ae437e1b255ebb81e4337e",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 50901462928,
-    "artifact": 17482066803,
-    "packagedFingerprint": "dc714027ef51eb7a674f9e708ca31668ec1ff36b34180b02e4f8af00854699af",
-    "reason": "rc60: fix Min/Max blend companion channel & RGB8 alpha mask, TEV intra-stage overwrite, lighting LUT index, Shadow2D/ShadowCube, and RotateSlot RAM-pressure churn"
+    "run": 50914084416,
+    "artifact": 17486058599,
+    "packagedFingerprint": "21063c118cd992e8698f400a5f4270ae4740300c9b9514c4ae8d05699fe081c4",
+    "reason": "rc61: add lightweight per-window PICA200 pass diagnostic counters in [rb-metal-diag] on top of rc60"
   }
 }
