@@ -364,11 +364,11 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                         if (_shutdownCts.Token.WaitHandle.WaitOne(50)) return;
                         continue;
                     }
-                    // Allow disk-cached compute shader precompilation when device available RAM >= 12%
-                    // (on 8 GiB iOS with 4 GiB donor, boot/menu sits at ~15-23% where >= 30% starved
-                    // all cached compute shaders until DispatchCompute stalled synchronously).
+                    // Allow disk-cached compute shader precompilation when device available RAM >= 6%
+                    // (Hogwarts 3D gameplay sits at 7-11% available RAM on 8 GiB iOS; >= 12% starved
+                    // cached compute shaders until DispatchCompute stalled synchronously for 300-950 ms).
                     int avail = HostMemoryBudget.DeviceAvailablePercent;
-                    if (avail < 0 || avail >= 12) break;
+                    if (avail < 0 || avail >= 6) break;
                     if (_shutdownCts.Token.WaitHandle.WaitOne(250)) return;
                 }
                 if (_disposed || _shutdownCts.IsCancellationRequested) return;
@@ -380,7 +380,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                 {
                     Logger.Warning?.Print(LogClass.Gpu, $"[{laneName}] Metal compile task error: {ex.Message}");
                 }
-                if (_isGameplayActive?.Invoke() == true && _shutdownCts.Token.WaitHandle.WaitOne(20)) return;
+                if (_isGameplayActive?.Invoke() == true && _shutdownCts.Token.WaitHandle.WaitOne(25)) return;
             }
         }
         catch (OperationCanceledException)
@@ -1324,10 +1324,11 @@ internal sealed class MetalProgram : IProgram
 
         if (!info.EnableAsyncCompile)
         {
-            if (Interlocked.CompareExchange(ref _compileClaimed, 1, 0) == 0)
-            {
-                CompileSync();
-            }
+            // Detach play-time synchronous shaders (compute and asyncShaders=False titles such as SSBU)
+            // onto the high-priority DemandCompile pool so CreateProgram bursts compile in parallel
+            // across workers instead of serializing on RenderThread. IsAsyncCompileEnabled stays false
+            // (zero draws skipped) and CheckProgramLink(true)/EnsureNativeReady(true) waits cleanly.
+            _scheduler.Enqueue(RunClaimedCompile, demand: true, urgent: true);
         }
         else
         {

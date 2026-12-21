@@ -383,11 +383,12 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             }
         }
 
-        // Attachmentless (UAV/SSBO-only), uncleared/partial-scissor (e.g. UE4 DRS BasePass,
-        // deferred lighting, Runtime Virtual Texture pages, partial-clear shadow atlases),
-        // small (<=256px), or non-2D (cubemap/3D/array/1D LUT/SkyLight/EyeAdaptation) offscreen
-        // passes must always compile synchronously — skipping them leaves missing flat-white
-        // geometry, ground holes, or black lighting snaps (segment 50 / IPA 956 regression).
+        // Attachmentless (UAV/SSBO-only), uncleared/sub-tile partial-scissor (e.g. deferred lighting,
+        // Runtime Virtual Texture pages, partial-clear shadow atlases), small (<=256px), or non-2D
+        // (cubemap/3D/array/1D LUT/SkyLight/EyeAdaptation) offscreen passes must always compile
+        // synchronously — skipping them leaves missing flat-white geometry, ground holes, or black
+        // lighting snaps (segment 50 / IPA 956 regression). Origin-(0,0) >=50% DRS clears on large 2D
+        // scene RTs are marked via NoteAsyncFullClear so level-entry shader bursts use bounded holds.
         if (!anyAttachment || !anyClearedWhole || hasSmallOrNon2D)
         {
             return true;
@@ -787,6 +788,23 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 _scissorsDirty = true;
                 _blendColorDirty = true;
             }
+            // UE4 Dynamic Resolution Scaling (DRS) clears large 2D scene/GBuffer RTs at origin (0,0)
+            // over the active DRS viewport (>=50% on widescreen or >50% on square targets), leaving
+            // sub-tile shadow atlases, RVT pages, small (<=256px) and non-2D targets strictly held.
+            bool drsClear = fullMask &&
+                            targetLayer == 0u &&
+                            layers >= maxLayers &&
+                            !IsSmallOrNon2DAttachment(rt) &&
+                            _scissors[0].X == 0u &&
+                            _scissors[0].Y == 0u &&
+                            ((_scissors[0].Width * 2u > rt.NativeWidth && _scissors[0].Height * 2u > rt.NativeHeight) ||
+                             (rt.NativeWidth != rt.NativeHeight &&
+                              _scissors[0].Width * 2u >= rt.NativeWidth &&
+                              _scissors[0].Height * 2u >= rt.NativeHeight));
+            if (drsClear)
+            {
+                rt.AsyncState.NoteAsyncFullClear(_renderer.AsyncFrame);
+            }
             return;
         }
 
@@ -883,6 +901,22 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 _viewportsDirty = true;
                 _scissorsDirty = true;
                 _blendColorDirty = true;
+            }
+            bool drsDepthClear = depthMask &&
+                                 !partialStencilMask &&
+                                 targetLayer == 0u &&
+                                 layers >= maxLayers &&
+                                 !IsSmallOrNon2DAttachment(_depthStencilTarget) &&
+                                 _scissors[0].X == 0u &&
+                                 _scissors[0].Y == 0u &&
+                                 ((_scissors[0].Width * 2u > _depthStencilTarget.NativeWidth &&
+                                   _scissors[0].Height * 2u > _depthStencilTarget.NativeHeight) ||
+                                  (_depthStencilTarget.NativeWidth != _depthStencilTarget.NativeHeight &&
+                                   _scissors[0].Width * 2u >= _depthStencilTarget.NativeWidth &&
+                                   _scissors[0].Height * 2u >= _depthStencilTarget.NativeHeight));
+            if (drsDepthClear)
+            {
+                _depthStencilTarget.AsyncState.NoteAsyncFullClear(_renderer.AsyncFrame);
             }
             return;
         }
