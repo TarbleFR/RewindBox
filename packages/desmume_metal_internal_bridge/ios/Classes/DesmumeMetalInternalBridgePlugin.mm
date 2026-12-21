@@ -15,9 +15,11 @@
 
 #import "DesmumeMetalInternalBridgePlugin.h"
 #import "DesmumeMetalAchievements.h"
+#import "DesmumeMetalCheats.h"
 #import "DesmumeMetalCoreABI.h"
 #import "DesmumeMetalJitArena.h"
 #import "DesmumeMetalJitSession.h"
+#import "DesmumeMetalSkinOverlay.h"
 
 #import <AVFoundation/AVFoundation.h>
 #import <CommonCrypto/CommonDigest.h>
@@ -26,6 +28,8 @@
 #import <QuartzCore/CAMetalLayer.h>
 #import <UIKit/UIKit.h>
 #import <achievement_translation/RBAchievementTranslation.h>
+#import <external_display/NeoExternalDisplayCoordinator.h>
+#import <external_display/NeoExternalRenderHost.h>
 #import <objc/runtime.h>
 #import <retro_achievements_session/RBRASession.h>
 #import <rewind_translation/RewindTranslation.h>
@@ -33,6 +37,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdlib>
 #include <dlfcn.h>
 
@@ -74,14 +79,27 @@ static BOOL DesmumeMetalLoadCore(NSString* _Nullable* outError) {
         return NO;
     }
     const NeoDesmumeMetalAPI* api = get_api(NEO_DESMUME_METAL_ABI_VERSION);
-    if (!api || api->version != NEO_DESMUME_METAL_ABI_VERSION ||
-        api->size < sizeof(NeoDesmumeMetalAPI)) {
+    const size_t minV1Size =
+        offsetof(NeoDesmumeMetalAPI, notify_memory_pressure) + sizeof(api->notify_memory_pressure);
+    if (!api || api->version != NEO_DESMUME_METAL_ABI_VERSION || api->size < minV1Size) {
         gDmCoreLoadError = @"DesmumeMetalCore ABI version mismatch.";
         if (outError) *outError = gDmCoreLoadError;
         return NO;
     }
     gDmCoreAPI = api;
     return YES;
+}
+
+static inline void DesmumeMetalSetCustomScreenRectsSafe(const NeoDesmumeMetalAPI* api,
+                                                        int enabled,
+                                                        float tx, float ty, float tw, float th,
+                                                        float bx, float by, float bw, float bh) {
+    if (!api) return;
+    const size_t reqSize =
+        offsetof(NeoDesmumeMetalAPI, set_custom_screen_rects) + sizeof(api->set_custom_screen_rects);
+    if (api->size >= reqSize && api->set_custom_screen_rects != nullptr) {
+        api->set_custom_screen_rects(enabled, tx, ty, tw, th, bx, by, bw, bh);
+    }
 }
 
 // ============================================================================
@@ -511,6 +529,7 @@ static void DesmumeMetalSetGameOrientationMask(UIInterfaceOrientationMask mask) 
 @property(nonatomic, copy) NSArray<NSDictionary*>* sections;
 @property(nonatomic, copy) void (^onResume)(void);
 @property(nonatomic, copy) void (^onQuit)(void);
+@property(nonatomic, copy, nullable) void (^onWillAppear)(void);
 - (void)moveSelectionBy:(NSInteger)delta;
 - (void)activateSelection;
 @end
@@ -523,6 +542,11 @@ static void DesmumeMetalSetGameOrientationMask(UIInterfaceOrientationMask mask) 
     self = [super initWithStyle:UITableViewStyleInsetGrouped];
     if (self) self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     return self;
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    if (self.onWillAppear) self.onWillAppear();
 }
 
 - (void)viewDidLoad {
@@ -674,7 +698,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 // ============================================================================
 
 @interface RBDesmumeMetalSessionViewController
-    : UIViewController <UIAdaptivePresentationControllerDelegate>
+    : UIViewController <UIAdaptivePresentationControllerDelegate, NeoExternalRenderHost>
 @property(nonatomic, copy, nullable) void (^onPrepareShutdown)(void (^completion)(void));
 @property(nonatomic, copy) void (^onSessionEnded)(NSString* reason);
 @property(nonatomic, copy, nullable) void (^onSettingsChanged)(NSDictionary<NSString*, id>* payload);
@@ -683,6 +707,10 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 @property(nonatomic, copy, nullable) NSString* romTitle;
 @property(nonatomic, copy, nullable) NSString* statesDir;
 @property(nonatomic, copy, nullable) NSString* cacheDir;
+@property(nonatomic, copy, nullable) NSString* cheatsDir;
+@property(nonatomic, copy, nullable) NSString* skinsDir;
+@property(nonatomic, copy, nullable) NSString* frontendDir;
+@property(nonatomic, copy, nullable) NSString* gameKey;
 @property(nonatomic, copy, nullable) NSString* localeTag;
 @property(nonatomic, copy, nullable) NSString* raGameHash;
 @property(nonatomic, strong, nullable) NSDictionary* achievementConfiguration;
@@ -692,7 +720,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 @property(nonatomic, assign) BOOL showHud;
 - (instancetype)initWithCoreAPI:(const NeoDesmumeMetalAPI*)api renderView:(UIView*)renderView;
 - (void)activateSessionInput;
-- (void)startAchievementsIfConfigured;
+- (void)prepareCheatsAndStartAchievements;
 - (void)teardownAchievements;
 - (void)teardownAchievementsIncludingChallengeUI:(BOOL)clearChallengeUI;
 - (void)restoreGameControllersAndCleanup;
@@ -702,7 +730,9 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 
 @implementation RBDesmumeMetalSessionViewController {
     const NeoDesmumeMetalAPI* _api;
+    UIView* _renderPlaceholderView;
     UIView* _renderView;
+    DesmumeMetalSkinOverlay* _skinOverlay;
     RBDesmumeMetalOverlayView* _overlayView;
     RBPerformanceHudView* _perfOverlay;
     UILabel* _toastLabel;
@@ -711,6 +741,11 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     double _observedDisplayHz;
     RBTranslationSessionHandle* _translationSession;
     DesmumeMetalAchievements* _achievements;
+    DesmumeMetalCheats* _cheats;
+    BOOL _externalDisplayAttached;
+    BOOL _onExternalDisplay;
+    BOOL _touchControlsForceHidden;
+    BOOL _inLayoutSubviews;
 
     std::atomic<uint32_t> _touchButtons;
     std::atomic<uint32_t> _gamepadButtons;
@@ -760,6 +795,10 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         _menuNav = nil;
     }
     _menuVC = nil;
+    if (_cheats) {
+        [_cheats invalidate];
+        _cheats = nil;
+    }
     // Never pass `self` into RBAchievementClearChallenges(self) during -dealloc:
     // that helper dispatches an async block capturing `owner` strongly, which
     // resurrects a deallocating UIViewController under ARC and triggers a
@@ -772,7 +811,38 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     }
 }
 
-- (void)startAchievementsIfConfigured {
+- (void)prepareCheatsAndStartAchievements {
+    if (!_api || _closed.load(std::memory_order_acquire)) return;
+    NSDictionary* cfg = self.achievementConfiguration;
+    const BOOL hardcoreRequested =
+        (cfg != nil && [cfg[@"enabled"] boolValue] && [cfg[@"supported"] boolValue] && [cfg[@"hardcore"] boolValue]);
+
+    __weak __typeof__(self) weakSelf = self;
+    _cheats = [[DesmumeMetalCheats alloc] initWithCoreAPI:_api
+                                                  romPath:(self.romPath ?: @"")
+                                              contentName:[self effectiveContentStem]
+                                                 romTitle:(self.romTitle ?: [self effectiveContentStem])
+                                                 cacheDir:(self.cacheDir ?: @"")
+                                                cheatsDir:(self.cheatsDir ?: @"")
+                                                localeTag:(self.localeTag ?: @"fr")];
+    _cheats.hardcoreBlockedProvider = ^BOOL {
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s) return NO;
+        if (s->_achievements != nil) {
+            return s->_achievements.hardcoreRestrictionsActive;
+        }
+        return hardcoreRequested;
+    };
+    _cheats.onStateChanged = ^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (s) [s reloadMenuData];
+    };
+
+    const BOOL hasBootCheats = [_cheats prepareOnBootAllowAutoEnable:!hardcoreRequested];
+    [self startAchievementsWithCheatsEnabled:hasBootCheats];
+}
+
+- (void)startAchievementsWithCheatsEnabled:(BOOL)cheatsEnabled {
     NSDictionary* cfg = self.achievementConfiguration;
     if (!cfg || !_api || _closed.load(std::memory_order_acquire)) return;
 
@@ -837,7 +907,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
                    s.achievementConfiguration == cfg && [cfg[@"notifications"] boolValue];
         });
     };
-    [_achievements startWithCheatsEnabled:NO];
+    [_achievements startWithCheatsEnabled:cheatsEnabled];
 }
 
 - (void)teardownAchievements {
@@ -862,8 +932,78 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 - (BOOL)prefersHomeIndicatorAutoHidden { return YES; }
 - (UIRectEdge)preferredScreenEdgesDeferringSystemGestures { return UIRectEdgeAll; }
 - (BOOL)shouldAutorotate { return YES; }
-- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+
+- (UIInterfaceOrientationMask)desiredOrientationMask {
+    if (_skinOverlay && _skinOverlay.hasSkin && !_skinOverlay.controlsHidden) {
+        return _skinOverlay.supportedOrientationMask;
+    }
     return UIInterfaceOrientationMaskAllButUpsideDown;
+}
+
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    return [self desiredOrientationMask];
+}
+
+- (void)refreshOrientationLock {
+    if (_closed.load(std::memory_order_acquire)) return;
+    DesmumeMetalSetGameOrientationMask([self desiredOrientationMask]);
+    if (@available(iOS 16.0, *)) {
+        [self setNeedsUpdateOfSupportedInterfaceOrientations];
+        [self.view.window.rootViewController setNeedsUpdateOfSupportedInterfaceOrientations];
+    }
+}
+
+#pragma mark - NeoExternalRenderHost (AirPlay / USB-C External Display)
+
+- (UIView*)renderView {
+    return _renderView;
+}
+
+- (UIView*)placeholderView {
+    return _renderPlaceholderView;
+}
+
+- (BOOL)fixedDrawable {
+    return NO;
+}
+
+- (void)externalSurfaceDidChange:(CGSize)pointSize scale:(CGFloat)scale {
+    if (_closed.load(std::memory_order_acquire)) return;
+    if (pointSize.width > 1.0 && pointSize.height > 1.0 && scale > 0.0) {
+        _onExternalDisplay = YES;
+        DesmumeMetalSetCustomScreenRectsSafe(_api, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        const uint32_t pw = uint32_t(std::max(1.0, std::round(pointSize.width * scale)));
+        const uint32_t ph = uint32_t(std::max(1.0, std::round(pointSize.height * scale)));
+        if (_api && _api->resize) {
+            _api->resize(pw, ph, (ph > pw) ? 1 : 0);
+        }
+    } else {
+        _onExternalDisplay = NO;
+        [self.view setNeedsLayout];
+    }
+}
+
+- (void)externalDisplayDidChange:(BOOL)active {
+    _onExternalDisplay = active;
+    if (!_closed.load(std::memory_order_acquire)) {
+        [self.view setNeedsLayout];
+    }
+}
+
+- (BOOL)shouldHideTouchControls {
+    if (_touchControlsForceHidden) return YES;
+    if ([GCController controllers].count > 0 && !_touchControlsForceShown) return YES;
+    return NO;
+}
+
+- (void)refreshTouchOverlayVisibility {
+    const BOOL hideAll = [self shouldHideTouchControls];
+    if (_skinOverlay) {
+        _skinOverlay.controlsHidden = hideAll;
+    }
+    const BOOL customSkinActive = (_skinOverlay != nil && _skinOverlay.layoutActive);
+    _overlayView.controlsHidden = hideAll || customSkinActive;
+    [self refreshOrientationLock];
 }
 
 - (void)viewDidLoad {
@@ -871,14 +1011,66 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     self.view.backgroundColor = UIColor.blackColor;
     self.view.multipleTouchEnabled = YES;
 
-    _renderView.frame = self.view.bounds;
-    _renderView.autoresizingMask = UIViewAutoresizingNone;
-    [self.view addSubview:_renderView];
+    _renderPlaceholderView = [[UIView alloc] initWithFrame:self.view.bounds];
+    _renderPlaceholderView.backgroundColor = UIColor.blackColor;
+    _renderPlaceholderView.autoresizingMask = UIViewAutoresizingNone;
+    [self.view addSubview:_renderPlaceholderView];
+
+    _renderView.frame = _renderPlaceholderView.bounds;
+    _renderView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [_renderPlaceholderView addSubview:_renderView];
+
+    __weak __typeof__(self) weakSelf = self;
+
+    // Shared RewindBox Nintendo DS controller skins (.deltaskin / .manicskin)
+    _skinOverlay = [[DesmumeMetalSkinOverlay alloc] initWithSkinsDir:self.skinsDir
+                                                         frontendDir:self.frontendDir
+                                                             gameKey:self.gameKey];
+    _skinOverlay.frame = self.view.bounds;
+    _skinOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _skinOverlay.onButtonMaskChanged = ^(uint32_t mask) {
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s || s->_closed.load(std::memory_order_acquire) || s->_menuOpen.load(std::memory_order_acquire)) return;
+        s->_touchButtons.store(mask, std::memory_order_relaxed);
+        s->_api->set_buttons(mask | s->_gamepadButtons.load(std::memory_order_relaxed));
+    };
+    _skinOverlay.onTouchScreenChanged = ^(uint16_t dsX, uint16_t dsY, BOOL pressed) {
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s || s->_closed.load(std::memory_order_acquire) || s->_menuOpen.load(std::memory_order_acquire)) return;
+        if (s->_api && s->_api->set_touch_raw) {
+            s->_api->set_touch_raw(dsX, dsY, pressed ? 1 : 0);
+        }
+    };
+    _skinOverlay.onMenuAction = ^{ [weakSelf presentQuickMenu]; };
+    _skinOverlay.onQuickSaveAction = ^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (s) [s performStateOp:YES slot:0];
+    };
+    _skinOverlay.onQuickLoadAction = ^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (s) [s performStateOp:NO slot:0];
+    };
+    _skinOverlay.onFastForwardToggleAction = ^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s) return;
+        NeoDesmumeMetalGraphicsConfig nc = s.graphicsConfig;
+        nc.fastForward = nc.fastForward ? 0u : 1u;
+        s.graphicsConfig = nc;
+        [s commitGraphicsChange];
+    };
+    _skinOverlay.onLayoutChanged = ^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s) return;
+        [s refreshTouchOverlayVisibility];
+        if (!s->_inLayoutSubviews) {
+            [s.view setNeedsLayout];
+        }
+    };
+    [self.view addSubview:_skinOverlay];
 
     _overlayView = [[RBDesmumeMetalOverlayView alloc] initWithFrame:self.view.bounds];
     _overlayView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _overlayView.hudActive = self.showHud;
-    __weak __typeof__(self) weakSelf = self;
     _overlayView.onButtonMaskChanged = ^(uint32_t mask) {
         __strong __typeof__(weakSelf) s = weakSelf;
         if (!s || s->_closed.load(std::memory_order_acquire) || s->_menuOpen.load(std::memory_order_acquire)) return;
@@ -906,7 +1098,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     _toastLabel.alpha = 0.0;
     [self.view addSubview:_toastLabel];
 
-    _overlayView.controlsHidden = ([GCController controllers].count > 0);
+    [self refreshTouchOverlayVisibility];
 
     // Attach universal on-device RewindTranslation overlay session
     NSString* gameId = self.romPath.lastPathComponent.stringByDeletingPathExtension ?: @"nds";
@@ -921,10 +1113,23 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
             return s ? s->_renderView : nil;
         }
         screenDescriptorsProvider:^NSArray<RBTranslationScreenDescriptor*>* {
+            __strong __typeof__(weakSelf) s = weakSelf;
+            if (!s || !s->_renderPlaceholderView || s->_onExternalDisplay) return @[];
+            const CGRect bounds = s.view.bounds;
+            const CGRect rvFrame = s->_renderPlaceholderView.frame;
+            if (bounds.size.width < 16.0 || bounds.size.height < 16.0 ||
+                rvFrame.size.width < 16.0 || rvFrame.size.height < 16.0) {
+                return @[];
+            }
+            const CGRect outRect = CGRectMake(
+                rvFrame.origin.x / bounds.size.width,
+                rvFrame.origin.y / bounds.size.height,
+                rvFrame.size.width / bounds.size.width,
+                rvFrame.size.height / bounds.size.height);
             return @[
                 [RBTranslationScreenDescriptor screenWithIndex:0
                                                     sourceRect:CGRectMake(0, 0, 1, 1)
-                                                    outputRect:CGRectMake(0, 0, 1, 1)
+                                                    outputRect:outRect
                                                  rotationSteps:0]
             ];
         }];
@@ -932,10 +1137,11 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
-    if (@available(iOS 16.0, *)) {
-        [self setNeedsUpdateOfSupportedInterfaceOrientations];
-        [self.view.window.rootViewController setNeedsUpdateOfSupportedInterfaceOrientations];
+    if (!_externalDisplayAttached && !_closed.load(std::memory_order_acquire)) {
+        _externalDisplayAttached = YES;
+        [NeoExternalDisplayCoordinator.shared attachRenderHost:self];
     }
+    [self refreshOrientationLock];
     [self.view setNeedsLayout];
     [self updateDisplayRefreshRateForConfig:self.graphicsConfig];
 }
@@ -949,6 +1155,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
        withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
     [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
     [_overlayView releaseAllTouches];
+    [_skinOverlay releaseAllInputs];
     [self forwardTouch:nil pressed:NO];
     __weak __typeof__(self) weakSelf = self;
     [coordinator animateAlongsideTransition:nil
@@ -963,6 +1170,15 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
+    _inLayoutSubviews = YES;
+    if (_skinOverlay) {
+        if (!CGRectEqualToRect(_skinOverlay.frame, self.view.bounds)) {
+            _skinOverlay.frame = self.view.bounds;
+        }
+        [_skinOverlay layoutIfNeeded];
+    }
+    _inLayoutSubviews = NO;
+
     const RBFoldableDisplayLayout fold = RBFoldableLayoutForView(self.view);
     const UIEdgeInsets safe = fold.safeInsets;
     const CGFloat w = fold.viewSize.width;
@@ -974,54 +1190,105 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         CGRectMake(0.0, renderTop, std::max<CGFloat>(1.0, w), std::max<CGFloat>(1.0, h - renderTop));
     CGRect renderFrame = defaultRenderFrame;
 
-    // Hinge-aware DS dual-screen split on foldable displays (e.g. iPhone Duo):
-    // when user layout is AUTO and a physical crease is present, center the
-    // render view across the crease and match screenGap to the crease width
-    // without overwriting the user's saved graphicsConfig.
-    const BOOL canAutoHinge =
-        (fold.divisionAxis != RBFoldableDivisionAxisNone) &&
-        (self.graphicsConfig.layoutMode == NEO_NDS_LAYOUT_AUTO);
-    if (canAutoHinge) {
-        renderFrame = RBFoldableHingeCenteredFrame(fold, portrait ? 54.0 : 0.0, defaultRenderFrame);
-        const uint32_t targetLayout =
-            (fold.divisionAxis == RBFoldableDivisionAxisHorizontal)
-                ? NEO_NDS_LAYOUT_STACKED
-                : NEO_NDS_LAYOUT_SIDE_BY_SIDE;
-        const CGFloat creasePt =
-            (fold.divisionAxis == RBFoldableDivisionAxisHorizontal)
-                ? fold.divisionRect.size.height
-                : fold.divisionRect.size.width;
-        const CGFloat spanPt =
-            (fold.divisionAxis == RBFoldableDivisionAxisHorizontal)
-                ? std::max<CGFloat>(1.0, renderFrame.size.height)
-                : std::max<CGFloat>(1.0, renderFrame.size.width);
-        const CGFloat virtualSpan =
-            (fold.divisionAxis == RBFoldableDivisionAxisHorizontal) ? 384.0 : 512.0;
-        const uint32_t hingeGap =
-            static_cast<uint32_t>(std::clamp<double>(std::round((creasePt / spanPt) * virtualSpan), 0.0, 96.0));
-        if (!_hingeLayoutActive || _hingeAppliedLayoutMode != targetLayout || _hingeAppliedScreenGap != hingeGap) {
-            _hingeLayoutActive = YES;
-            _hingeAppliedLayoutMode = targetLayout;
-            _hingeAppliedScreenGap = hingeGap;
+    const BOOL skinLayoutActive = (!_onExternalDisplay && _skinOverlay != nil && _skinOverlay.layoutActive);
+    BOOL usingCustomSplitRects = NO;
+
+    if (skinLayoutActive) {
+        if (_skinOverlay.hasSplitScreens) {
+            renderFrame = self.view.bounds;
+            usingCustomSplitRects = YES;
+        } else if (!CGRectIsNull(_skinOverlay.combinedScreenFrame) &&
+                   _skinOverlay.combinedScreenFrame.size.width > 16.0 &&
+                   _skinOverlay.combinedScreenFrame.size.height > 16.0) {
+            renderFrame = _skinOverlay.combinedScreenFrame;
+        }
+        if (_hingeLayoutActive) {
+            _hingeLayoutActive = NO;
+            _hingeAppliedLayoutMode = self.graphicsConfig.layoutMode;
+            _hingeAppliedScreenGap = self.graphicsConfig.screenGap;
             if (!_closed.load(std::memory_order_acquire) && _api && _api->apply_graphics_config) {
-                NeoDesmumeMetalGraphicsConfig effectiveCfg = self.graphicsConfig;
-                effectiveCfg.layoutMode = targetLayout;
-                effectiveCfg.screenGap = std::max<uint32_t>(effectiveCfg.screenGap, hingeGap);
-                _api->apply_graphics_config(&effectiveCfg);
+                NeoDesmumeMetalGraphicsConfig restoredCfg = self.graphicsConfig;
+                _api->apply_graphics_config(&restoredCfg);
             }
         }
-    } else if (_hingeLayoutActive) {
-        _hingeLayoutActive = NO;
-        _hingeAppliedLayoutMode = self.graphicsConfig.layoutMode;
-        _hingeAppliedScreenGap = self.graphicsConfig.screenGap;
-        if (!_closed.load(std::memory_order_acquire) && _api && _api->apply_graphics_config) {
-            NeoDesmumeMetalGraphicsConfig restoredCfg = self.graphicsConfig;
-            _api->apply_graphics_config(&restoredCfg);
+    } else {
+        // Hinge-aware DS dual-screen split on foldable displays (e.g. iPhone Duo):
+        // when user layout is AUTO and a physical crease is present, center the
+        // render view across the crease and match screenGap to the crease width
+        // without overwriting the user's saved graphicsConfig.
+        const BOOL canAutoHinge =
+            !_onExternalDisplay &&
+            (fold.divisionAxis != RBFoldableDivisionAxisNone) &&
+            (self.graphicsConfig.layoutMode == NEO_NDS_LAYOUT_AUTO);
+        if (canAutoHinge) {
+            renderFrame = RBFoldableHingeCenteredFrame(fold, portrait ? 54.0 : 0.0, defaultRenderFrame);
+            const uint32_t targetLayout =
+                (fold.divisionAxis == RBFoldableDivisionAxisHorizontal)
+                    ? NEO_NDS_LAYOUT_STACKED
+                    : NEO_NDS_LAYOUT_SIDE_BY_SIDE;
+            const CGFloat creasePt =
+                (fold.divisionAxis == RBFoldableDivisionAxisHorizontal)
+                    ? fold.divisionRect.size.height
+                    : fold.divisionRect.size.width;
+            const CGFloat spanPt =
+                (fold.divisionAxis == RBFoldableDivisionAxisHorizontal)
+                    ? std::max<CGFloat>(1.0, renderFrame.size.height)
+                    : std::max<CGFloat>(1.0, renderFrame.size.width);
+            const CGFloat virtualSpan =
+                (fold.divisionAxis == RBFoldableDivisionAxisHorizontal) ? 384.0 : 512.0;
+            const uint32_t hingeGap =
+                static_cast<uint32_t>(std::clamp<double>(std::round((creasePt / spanPt) * virtualSpan), 0.0, 96.0));
+            if (!_hingeLayoutActive || _hingeAppliedLayoutMode != targetLayout || _hingeAppliedScreenGap != hingeGap) {
+                _hingeLayoutActive = YES;
+                _hingeAppliedLayoutMode = targetLayout;
+                _hingeAppliedScreenGap = hingeGap;
+                if (!_closed.load(std::memory_order_acquire) && _api && _api->apply_graphics_config) {
+                    NeoDesmumeMetalGraphicsConfig effectiveCfg = self.graphicsConfig;
+                    effectiveCfg.layoutMode = targetLayout;
+                    effectiveCfg.screenGap = std::max<uint32_t>(effectiveCfg.screenGap, hingeGap);
+                    _api->apply_graphics_config(&effectiveCfg);
+                }
+            }
+        } else if (_hingeLayoutActive) {
+            _hingeLayoutActive = NO;
+            _hingeAppliedLayoutMode = self.graphicsConfig.layoutMode;
+            _hingeAppliedScreenGap = self.graphicsConfig.screenGap;
+            if (!_closed.load(std::memory_order_acquire) && _api && _api->apply_graphics_config) {
+                NeoDesmumeMetalGraphicsConfig restoredCfg = self.graphicsConfig;
+                _api->apply_graphics_config(&restoredCfg);
+            }
         }
     }
 
-    if (!CGRectEqualToRect(_renderView.frame, renderFrame)) {
-        _renderView.frame = renderFrame;
+    if (!CGRectEqualToRect(_renderPlaceholderView.frame, renderFrame)) {
+        _renderPlaceholderView.frame = renderFrame;
+    }
+    if (!_onExternalDisplay && _renderView.superview == _renderPlaceholderView &&
+        !CGRectEqualToRect(_renderView.frame, _renderPlaceholderView.bounds)) {
+        _renderView.frame = _renderPlaceholderView.bounds;
+    }
+
+    if (!_closed.load(std::memory_order_acquire)) {
+        if (usingCustomSplitRects && renderFrame.size.width > 1.0 && renderFrame.size.height > 1.0) {
+            auto normRect = [&](CGRect r, float out[4]) {
+                if (CGRectIsNull(r) || r.size.width < 1.0 || r.size.height < 1.0) {
+                    out[0] = out[1] = out[2] = out[3] = 0.0f;
+                    return;
+                }
+                out[0] = float((r.origin.x - renderFrame.origin.x) / renderFrame.size.width);
+                out[1] = float((r.origin.y - renderFrame.origin.y) / renderFrame.size.height);
+                out[2] = float(r.size.width / renderFrame.size.width);
+                out[3] = float(r.size.height / renderFrame.size.height);
+            };
+            float tn[4] = {0}, bn[4] = {0};
+            normRect(_skinOverlay.topScreenFrame, tn);
+            normRect(_skinOverlay.bottomScreenFrame, bn);
+            DesmumeMetalSetCustomScreenRectsSafe(_api, 1,
+                                                 tn[0], tn[1], tn[2], tn[3],
+                                                 bn[0], bn[1], bn[2], bn[3]);
+        } else {
+            DesmumeMetalSetCustomScreenRectsSafe(_api, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        }
     }
 
     const CGRect safeBounds = CGRectMake(safe.left, safe.top,
@@ -1042,11 +1309,13 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     toastFrame = RBFoldableAvoidRect(toastFrame, fold.divisionRect, safeBounds);
     _toastLabel.frame = toastFrame;
 
-    const CGFloat scale = fold.displayScale;
-    const uint32_t pw = uint32_t(std::max(1.0, _renderView.bounds.size.width * scale));
-    const uint32_t ph = uint32_t(std::max(1.0, _renderView.bounds.size.height * scale));
-    if (!_closed.load(std::memory_order_acquire) && _api && _api->resize) {
-        _api->resize(pw, ph, portrait ? 1 : 0);
+    if (!_onExternalDisplay) {
+        const CGFloat scale = fold.displayScale;
+        const uint32_t pw = uint32_t(std::max(1.0, _renderView.bounds.size.width * scale));
+        const uint32_t ph = uint32_t(std::max(1.0, _renderView.bounds.size.height * scale));
+        if (!_closed.load(std::memory_order_acquire) && _api && _api->resize) {
+            _api->resize(pw, ph, portrait ? 1 : 0);
+        }
     }
     [_translationSession setNeedsLayoutUpdate];
 }
@@ -1193,7 +1462,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 
 - (void)bindGameControllers {
     NSArray<GCController*>* controllers = [GCController controllers];
-    _overlayView.controlsHidden = (controllers.count > 0) && !_touchControlsForceShown;
+    [self refreshTouchOverlayVisibility];
     __weak __typeof__(self) weakSelf = self;
     for (GCController* ctrl in controllers) {
         GCExtendedGamepad* pad = ctrl.extendedGamepad;
@@ -1263,6 +1532,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     (void)note;
     if (_closed.load(std::memory_order_acquire) || !_api) return;
     [_overlayView releaseAllTouches];
+    [_skinOverlay releaseAllInputs];
     if (_api->flush_saves) _api->flush_saves();
     if (!_menuOpen.load(std::memory_order_acquire)) {
         _appBackgroundPaused = YES;
@@ -1409,6 +1679,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         @"swapScreens": @(c.swapScreens != 0),
         @"postFilter": @(c.postFilter),
         @"textureSmoothing": @(c.textureSmoothing != 0),
+        @"textureScaling": @(c.textureScaling),
         @"edgeMarking": @(c.edgeMarking != 0),
         @"fogEnabled": @(c.fogEnabled != 0),
         @"metalfxSpatial": @(c.metalfxSpatial != 0),
@@ -1602,6 +1873,144 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     }
 }
 
+- (void)presentSkinPickerForOrientation:(NSString*)orientation {
+    if (!_menuNav || !_skinOverlay) return;
+    __weak __typeof__(self) weakSelf = self;
+    NSArray<NSDictionary<NSString*, id>*>* installed =
+        [DesmumeMetalSkinOverlay installedNdsSkinsInDir:self.skinsDir];
+    const BOOL isPortrait = [orientation isEqualToString:@"portrait"];
+    NSString* currentId = isPortrait ? _skinOverlay.selectedPortraitSkinId : _skinOverlay.selectedLandscapeSkinId;
+
+    NSMutableArray<RBDesmumeMetalMenuRow*>* rows = [NSMutableArray array];
+    RBDesmumeMetalMenuRow* defRow = [RBDesmumeMetalMenuRow
+        rowWithTitle:@"Par défaut (RewindBox)"
+              detail:@"Contrôles tactiles natifs"
+         destructive:NO handler:^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s || !s->_skinOverlay) return;
+        [s->_skinOverlay selectSkinId:@"default" forOrientation:orientation forThisGameOnly:NO];
+        [s refreshTouchOverlayVisibility];
+        [s.view setNeedsLayout];
+        [s reloadMenuData];
+        [s->_menuNav popViewControllerAnimated:YES];
+    }];
+    defRow.checked = [currentId isEqualToString:@"default"];
+    [rows addObject:defRow];
+
+    for (NSDictionary<NSString*, id>* skin in installed) {
+        const BOOL supports = isPortrait ? [skin[@"portrait"] boolValue] : [skin[@"landscape"] boolValue];
+        if (!supports) continue;
+        NSString* sid = [skin[@"id"] isKindOfClass:NSString.class] ? skin[@"id"] : @"";
+        NSString* name = [skin[@"name"] isKindOfClass:NSString.class] ? skin[@"name"] : sid;
+        NSString* author = [skin[@"author"] isKindOfClass:NSString.class] ? skin[@"author"] : @"";
+        RBDesmumeMetalMenuRow* row = [RBDesmumeMetalMenuRow
+            rowWithTitle:name
+                  detail:(author.length > 0 ? author : @"Skin DS (.deltaskin)")
+             destructive:NO handler:^{
+            __strong __typeof__(weakSelf) s = weakSelf;
+            if (!s || !s->_skinOverlay) return;
+            [s->_skinOverlay selectSkinId:sid forOrientation:orientation forThisGameOnly:NO];
+            [s refreshTouchOverlayVisibility];
+            [s.view setNeedsLayout];
+            [s reloadMenuData];
+            [s->_menuNav popViewControllerAnimated:YES];
+        }];
+        row.checked = [currentId isEqualToString:sid];
+        [rows addObject:row];
+    }
+
+    RBDesmumeMetalMenuViewController* picker = [[RBDesmumeMetalMenuViewController alloc] init];
+    picker.title = isPortrait ? @"Skin Portrait (DS)" : @"Skin Paysage (DS)";
+    NSString* header = (rows.count <= 1)
+        ? @"Téléchargez des skins Nintendo DS depuis Réglages › Consoles › Skins"
+        : @"Skins Nintendo DS installés (partagés avec le catalogue)";
+    picker.sections = @[ @{@"title": header, @"rows": rows} ];
+    picker.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
+    [_menuNav pushViewController:picker animated:YES];
+}
+
+- (NSArray<NSDictionary*>*)buildSkinMenuSectionsForVC:(RBDesmumeMetalMenuViewController*)skinVC {
+    if (!_skinOverlay) return @[];
+    __weak __typeof__(self) weakSelf = self;
+    __weak RBDesmumeMetalMenuViewController* weakSkinVC = skinVC;
+
+    NSArray<NSDictionary<NSString*, id>*>* installed =
+        [DesmumeMetalSkinOverlay installedNdsSkinsInDir:self.skinsDir];
+    auto labelForId = ^NSString*(NSString* sid) {
+        if (!sid.length || [sid isEqualToString:@"default"]) return @"Par défaut";
+        for (NSDictionary* item in installed) {
+            if ([item[@"id"] isEqual:sid]) return item[@"name"] ?: sid;
+        }
+        return sid;
+    };
+
+    NSMutableArray<RBDesmumeMetalMenuRow*>* orientRows = [NSMutableArray array];
+    [orientRows addObject:[RBDesmumeMetalMenuRow
+        rowWithTitle:@"Skin Portrait"
+              detail:labelForId(_skinOverlay.selectedPortraitSkinId)
+         destructive:NO handler:^{
+        [weakSelf presentSkinPickerForOrientation:@"portrait"];
+    }]];
+    [orientRows addObject:[RBDesmumeMetalMenuRow
+        rowWithTitle:@"Skin Paysage"
+              detail:labelForId(_skinOverlay.selectedLandscapeSkinId)
+         destructive:NO handler:^{
+        [weakSelf presentSkinPickerForOrientation:@"landscape"];
+    }]];
+
+    const int pct = (int)std::lround(_skinOverlay.currentOpacity * 100.0);
+    NSMutableArray<RBDesmumeMetalMenuRow*>* optRows = [NSMutableArray array];
+    [optRows addObject:[RBDesmumeMetalMenuRow
+        rowWithTitle:@"Opacité du skin / contrôles"
+              detail:[NSString stringWithFormat:@"%d%%", pct]
+         destructive:NO handler:^{
+        __strong __typeof__(weakSelf) st = weakSelf;
+        if (!st || !st->_skinOverlay) return;
+        static const CGFloat kOpacities[] = {0.25, 0.50, 0.70, 0.85, 1.00};
+        CGFloat cur = st->_skinOverlay.currentOpacity;
+        CGFloat next = 1.00;
+        for (size_t i = 0; i < sizeof(kOpacities)/sizeof(kOpacities[0]); ++i) {
+            if (std::fabs(cur - kOpacities[i]) < 0.06) {
+                next = kOpacities[(i + 1) % (sizeof(kOpacities)/sizeof(kOpacities[0]))];
+                break;
+            }
+        }
+        [st->_skinOverlay setUserOpacity:next forThisGameOnly:NO];
+        [st.view setNeedsLayout];
+        [st reloadMenuData];
+        RBDesmumeMetalMenuViewController* curVC = weakSkinVC;
+        if (curVC) {
+            curVC.sections = [st buildSkinMenuSectionsForVC:curVC];
+            [curVC.tableView reloadData];
+        }
+    }]];
+
+    NSString* countHeader = [NSString stringWithFormat:@"Skins installés (%lu) · Catalogue unifié",
+                             (unsigned long)installed.count];
+    return @[
+        @{@"title": countHeader, @"rows": orientRows},
+        @{@"title": @"Apparence", @"rows": optRows},
+    ];
+}
+
+- (void)presentSkinSettingsMenu {
+    if (!_menuNav || !_skinOverlay) return;
+    __weak __typeof__(self) weakSelf = self;
+    RBDesmumeMetalMenuViewController* skinVC = [[RBDesmumeMetalMenuViewController alloc] init];
+    skinVC.title = @"Skins de manette DS";
+    skinVC.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
+    skinVC.sections = [self buildSkinMenuSectionsForVC:skinVC];
+    __weak RBDesmumeMetalMenuViewController* weakSkinVC = skinVC;
+    skinVC.onWillAppear = ^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        RBDesmumeMetalMenuViewController* vc = weakSkinVC;
+        if (!s || !vc) return;
+        vc.sections = [s buildSkinMenuSectionsForVC:vc];
+        [vc.tableView reloadData];
+    };
+    [_menuNav pushViewController:skinVC animated:YES];
+}
+
 - (NSArray<NSDictionary*>*)buildMenuSections {
     __weak __typeof__(self) weakSelf = self;
     const NeoDesmumeMetalGraphicsConfig c = self.graphicsConfig;
@@ -1635,16 +2044,47 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         }
         [s presentStateSlotPicker:NO];
     }]];
+    const NSUInteger activeCheats = _cheats ? _cheats.enabledCount : 0;
+    NSString* cheatsDetail = hardcoreBlocked
+        ? RBRALocalizedText(@"hardcoreBlocked", self.localeTag ?: @"fr")
+        : (activeCheats > 0
+               ? [NSString stringWithFormat:@"%lu %@", (unsigned long)activeCheats,
+                  (activeCheats == 1 ? @"actif" : @"actifs")]
+               : @"Catalogue unifié");
+    RBDesmumeMetalMenuRow* cheatsRow = [RBDesmumeMetalMenuRow
+        rowWithTitle:@"Codes de triche"
+              detail:cheatsDetail
+         destructive:NO handler:^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s || !s->_cheats || !s->_menuNav) return;
+        if (s->_achievements && s->_achievements.hardcoreRestrictionsActive) {
+            NSString* msg = RBRALocalizedText(@"hardcoreBlocked", s.localeTag ?: @"fr");
+            UIAlertController* alert = [UIAlertController alertControllerWithTitle:RBAchievementMenuTitle(s.localeTag)
+                                                                           message:msg
+                                                                    preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+            [s->_menuNav presentViewController:alert animated:YES completion:nil];
+            return;
+        }
+        UIViewController* cheatVC = [s->_cheats makeCheatListViewControllerWithResumeHandler:^{
+            __strong __typeof__(weakSelf) inner = weakSelf;
+            if (inner) [inner closeQuickMenuAndResume];
+        }];
+        [s->_menuNav pushViewController:cheatVC animated:YES];
+    }];
+    cheatsRow.disabled = hardcoreBlocked;
+    [gameRows addObject:cheatsRow];
     [gameRows addObject:[RBDesmumeMetalMenuRow rowWithTitle:@"Redémarrer le jeu" detail:nil destructive:NO handler:^{
         __strong __typeof__(weakSelf) s = weakSelf;
         if (!s) return;
         if (s->_api && s->_api->reset) s->_api->reset();
+        [s->_cheats reapplyEnabledCheats];
         RBAchievementClearChallenges(s);
         [s->_achievements notifyReset];
         [s closeQuickMenuAndResume];
     }]];
 
-    // Live Graphics Options (including MetalFX Spatial & Metal Frame Interpolation!)
+    // Live Graphics Options (including MetalFX Spatial, Metal Frame Interpolation & xBRZ HD Textures)
     NSMutableArray<RBDesmumeMetalMenuRow*>* gfxRows = [NSMutableArray array];
     [gfxRows addObject:[RBDesmumeMetalMenuRow
         rowWithTitle:@"Résolution interne"
@@ -1675,6 +2115,20 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         NeoDesmumeMetalGraphicsConfig nc = s.graphicsConfig;
         nc.rendererMode = (nc.rendererMode == NEO_NDS_RENDERER_METAL_HW)
                               ? NEO_NDS_RENDERER_SOFTWARE_REF : NEO_NDS_RENDERER_METAL_HW;
+        s.graphicsConfig = nc;
+        [s commitGraphicsChange];
+    }]];
+
+    NSString* texScaleLabel = (c.textureScaling == 4u) ? @"4× xBRZ"
+                            : ((c.textureScaling == 2u) ? @"2× xBRZ" : @"1× (Natif)");
+    [gfxRows addObject:[RBDesmumeMetalMenuRow
+        rowWithTitle:@"Textures 3D HD (xBRZ)"
+              detail:texScaleLabel
+         destructive:NO handler:^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s) return;
+        NeoDesmumeMetalGraphicsConfig nc = s.graphicsConfig;
+        nc.textureScaling = (nc.textureScaling == 1u) ? 2u : ((nc.textureScaling == 2u) ? 4u : 1u);
         s.graphicsConfig = nc;
         [s commitGraphicsChange];
     }]];
@@ -1781,8 +2235,17 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         [s commitGraphicsChange];
     }]];
 
-    // Tools & RewindTranslation
+    // Tools, Skins & RewindTranslation
     NSMutableArray<RBDesmumeMetalMenuRow*>* toolRows = [NSMutableArray array];
+    NSString* activeSkinLabel = _skinOverlay.activeSkinName.length > 0
+        ? _skinOverlay.activeSkinName
+        : (_skinOverlay.hasSkin ? @"Skin DS configuré" : @"Par défaut");
+    [toolRows addObject:[RBDesmumeMetalMenuRow
+        rowWithTitle:@"Skins de manette DS"
+              detail:activeSkinLabel
+         destructive:NO handler:^{
+        [weakSelf presentSkinSettingsMenu];
+    }]];
     [toolRows addObject:[RBDesmumeMetalMenuRow
         rowWithTitle:RBTranslationMenuTitle(self.localeTag)
               detail:RBTranslationMenuSummary(gameId, self.localeTag)
@@ -1844,14 +2307,22 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         if (s->_api && s->_api->set_lid_closed) s->_api->set_lid_closed(s->_lidClosed ? 1 : 0);
         [s reloadMenuData];
     }]];
+    const BOOL touchHiddenNow = [self shouldHideTouchControls];
     [toolRows addObject:[RBDesmumeMetalMenuRow
         rowWithTitle:@"Contrôles tactiles"
-              detail:(_overlayView.controlsHidden ? @"Masqués" : @"Affichés")
+              detail:(touchHiddenNow ? @"Masqués" : @"Affichés")
          destructive:NO handler:^{
         __strong __typeof__(weakSelf) s = weakSelf;
         if (!s) return;
-        s->_touchControlsForceShown = s->_overlayView.controlsHidden;
-        s->_overlayView.controlsHidden = !s->_touchControlsForceShown;
+        if ([s shouldHideTouchControls]) {
+            s->_touchControlsForceHidden = NO;
+            s->_touchControlsForceShown = YES;
+        } else {
+            s->_touchControlsForceShown = NO;
+            s->_touchControlsForceHidden = YES;
+        }
+        [s refreshTouchOverlayVisibility];
+        [s.view setNeedsLayout];
         [s reloadMenuData];
     }]];
     [toolRows addObject:[RBDesmumeMetalMenuRow
@@ -1876,6 +2347,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 - (void)presentQuickMenu {
     if (_closed.load(std::memory_order_acquire) || _menuOpen.exchange(true, std::memory_order_acq_rel)) return;
     [_overlayView releaseAllTouches];
+    [_skinOverlay releaseAllInputs];
     [_translationSession setPaused:YES];
     [_achievements setPaused:YES];
     if (_api && _api->set_paused) _api->set_paused(1);
@@ -1886,6 +2358,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     _menuVC.sections = [self buildMenuSections];
     _menuVC.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
     _menuVC.onQuit = ^{ [weakSelf closeSessionWithReason:@"user_quit"]; };
+    _menuVC.onWillAppear = ^{ [weakSelf reloadMenuData]; };
 
     _menuNav = [[UINavigationController alloc] initWithRootViewController:_menuVC];
     _menuNav.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
@@ -1952,6 +2425,17 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         _menuNav = nil;
     }
     _menuVC = nil;
+    // Return renderView from external TV back to iPhone BEFORE stopping the core.
+    if (_externalDisplayAttached) {
+        _externalDisplayAttached = NO;
+        _onExternalDisplay = NO;
+        [NeoExternalDisplayCoordinator.shared detachRenderHost:self];
+    }
+    // Detach cheat manager synchronously before api->destroy().
+    if (_cheats) {
+        [_cheats invalidate];
+        _cheats = nil;
+    }
     // Stop RetroAchievements synchronously BEFORE onSessionEnded triggers api->destroy()
     // so rcheevos never reads freed DS Main RAM.
     [self teardownAchievements];
@@ -1962,6 +2446,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 
     NSString* finalReason = reason ?: @"stopped";
     void (^notifyEnded)(void) = ^{
+        [NeoExternalDisplayCoordinator.shared refresh];
         void (^ended)(NSString*) = self.onSessionEnded;
         self.onSessionEnded = nil;
         self.onPrepareShutdown = nil;
@@ -2221,6 +2706,10 @@ static UIViewController* TopPresenterViewController(void) {
         NSString* savesDir  = [args[@"savesDir"] isKindOfClass:NSString.class] ? args[@"savesDir"] : @"";
         NSString* statesDir = [args[@"statesDir"] isKindOfClass:NSString.class] ? args[@"statesDir"] : @"";
         NSString* cacheDir  = [args[@"cacheDir"] isKindOfClass:NSString.class] ? args[@"cacheDir"] : @"";
+        NSString* cheatsDir = [args[@"cheatsDir"] isKindOfClass:NSString.class] ? args[@"cheatsDir"] : @"";
+        NSString* skinsDir  = [args[@"skinsDir"] isKindOfClass:NSString.class] ? args[@"skinsDir"] : @"";
+        NSString* frontendDir = [args[@"frontendDir"] isKindOfClass:NSString.class] ? args[@"frontendDir"] : @"";
+        NSString* gameKey   = [args[@"gameKey"] isKindOfClass:NSString.class] ? args[@"gameKey"] : @"";
         NSString* logPath   = [args[@"logPath"] isKindOfClass:NSString.class] ? args[@"logPath"] : @"";
         NSString* sessionId = [args[@"sessionId"] isKindOfClass:NSString.class] ? args[@"sessionId"] : @"dm1";
         NSString* contentName =
@@ -2328,6 +2817,10 @@ static UIViewController* TopPresenterViewController(void) {
                 vc.romTitle = romTitle;
                 vc.statesDir = statesDir;
                 vc.cacheDir = cacheDir;
+                vc.cheatsDir = cheatsDir;
+                vc.skinsDir = skinsDir;
+                vc.frontendDir = frontendDir;
+                vc.gameKey = gameKey;
                 vc.localeTag = localeTag;
                 vc.raGameHash = raGameHash;
                 vc.achievementConfiguration = raConfig;
@@ -2380,7 +2873,7 @@ static UIViewController* TopPresenterViewController(void) {
                         return;
                     }
                     [vc activateSessionInput];
-                    [vc startAchievementsIfConfigured];
+                    [vc prepareCheatsAndStartAchievements];
                     result(@{
                         @"success": @YES,
                         @"metal4Supported": @(caps.metal4Supported != 0),

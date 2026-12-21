@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../../l10n/metal_fx_interpolation_locale.dart';
 import '../../services/desmume_metal_internal_service.dart';
 import '../../services/ui_refresh_rate_service.dart';
+import 'libretro_skin_manager_screen.dart';
 
 /// Nintendo DS Native Metal 4 Graphics, MetalFX, Frame Interpolation & Engine
 /// Coexistence Settings Screen.
@@ -289,6 +290,23 @@ class _LibretroDsMetalSettingsScreenState
                 value: _s.textureSmoothing,
                 onChanged: (v) => _update(_s.copyWith(textureSmoothing: v)),
               ),
+              const SizedBox(height: 4),
+              DropdownButtonFormField<int>(
+                key: ValueKey('texscale_${_s.textureScaling}'),
+                initialValue: (_s.textureScaling == 2 || _s.textureScaling == 4) ? _s.textureScaling : 1,
+                decoration: InputDecoration(
+                  labelText: _tr('Textures 3D HD (xBRZ)', 'HD 3D Textures (xBRZ)'),
+                ),
+                items: [
+                  DropdownMenuItem(value: 1, child: Text(_tr('1× (Natif)', '1× (Native)'))),
+                  DropdownMenuItem(value: 2, child: Text(_tr('2× xBRZ', '2× xBRZ'))),
+                  DropdownMenuItem(value: 4, child: Text(_tr('4× xBRZ (Haute qualité)', '4× xBRZ (High Quality)'))),
+                ],
+                onChanged: (v) {
+                  if (v != null) _update(_s.copyWith(textureScaling: v));
+                },
+              ),
+              const SizedBox(height: 8),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: Text(_tr('Contours 3D (Edge Marking)', '3D Edge Marking')),
@@ -397,7 +415,44 @@ class _LibretroDsMetalSettingsScreenState
             ],
           ),
 
-          // 6. CPU, BIOS & Controls Info
+          // 6. Unified Catalogues & Customisation (Skins + Cheats)
+          _sectionCard(
+            theme,
+            _tr('Catalogues unifiés Nintendo DS', 'Nintendo DS Unified Catalogues'),
+            [
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.palette_outlined),
+                title: Text(_tr('Skins de manette Nintendo DS', 'Nintendo DS Controller Skins')),
+                subtitle: Text(
+                  _tr(
+                    'Catalogue unifié (.deltaskin / .manicskin), sélection portrait/paysage partagée avec le menu en jeu.',
+                    'Unified catalogue (.deltaskin / .manicskin), portrait/landscape selection shared with the in-game menu.',
+                  ),
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push<void>(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const LibretroSkinManagerScreen(console: 'nds'),
+                  ),
+                ),
+              ),
+              const Divider(),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.bolt_outlined),
+                title: Text(_tr('Codes de triche (Catalogue unifié)', 'Cheats (Unified Catalogue)')),
+                subtitle: Text(
+                  _tr(
+                    'Accessible directement dans le menu pause en jeu : catalogue Action Replay DS unifié, saisie manuelle et import .cht.',
+                    'Available directly in the in-game pause menu: unified DS Action Replay catalogue, manual entry, and .cht import.',
+                  ),
+                ),
+              ),
+            ],
+          ),
+
+          // 7. CPU, BIOS & Controls Info
           _sectionCard(
             theme,
             _tr('CPU, BIOS & Contrôles', 'CPU, BIOS & Controls'),

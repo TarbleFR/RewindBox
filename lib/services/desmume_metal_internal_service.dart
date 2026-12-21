@@ -44,6 +44,7 @@ class DesmumeMetalSettings {
     this.swapScreens = false,
     this.screenGap = 0, // 0..64 px
     this.textureSmoothing = false,
+    this.textureScaling = 1, // 1=Native, 2=2x xBRZ, 4=4x xBRZ
     this.edgeMarking = true,
     this.fogEnabled = true,
     this.postFilter = 1, // 0=Nearest, 1=Bilinear, 2=DS LCD Grid, 3=CAS Sharp
@@ -68,6 +69,7 @@ class DesmumeMetalSettings {
   final bool swapScreens;
   final int screenGap;
   final bool textureSmoothing;
+  final int textureScaling;
   final bool edgeMarking;
   final bool fogEnabled;
   final int postFilter;
@@ -94,6 +96,7 @@ class DesmumeMetalSettings {
     'swapScreens': swapScreens,
     'screenGap': screenGap,
     'textureSmoothing': textureSmoothing,
+    'textureScaling': textureScaling,
     'edgeMarking': edgeMarking,
     'fogEnabled': fogEnabled,
     'postFilter': postFilter,
@@ -130,6 +133,7 @@ class DesmumeMetalSettings {
       swapScreens: b('swapScreens', false),
       screenGap: i('screenGap', 0).clamp(0, 64),
       textureSmoothing: b('textureSmoothing', false),
+      textureScaling: switch (i('textureScaling', 1)) { 2 => 2, 4 => 4, _ => 1 },
       edgeMarking: b('edgeMarking', true),
       fogEnabled: b('fogEnabled', true),
       postFilter: i('postFilter', 1).clamp(0, 3),
@@ -156,6 +160,7 @@ class DesmumeMetalSettings {
     bool? swapScreens,
     int? screenGap,
     bool? textureSmoothing,
+    int? textureScaling,
     bool? edgeMarking,
     bool? fogEnabled,
     int? postFilter,
@@ -180,6 +185,7 @@ class DesmumeMetalSettings {
       swapScreens: swapScreens ?? this.swapScreens,
       screenGap: screenGap ?? this.screenGap,
       textureSmoothing: textureSmoothing ?? this.textureSmoothing,
+      textureScaling: textureScaling ?? this.textureScaling,
       edgeMarking: edgeMarking ?? this.edgeMarking,
       fogEnabled: fogEnabled ?? this.fogEnabled,
       postFilter: postFilter ?? this.postFilter,
@@ -258,6 +264,7 @@ abstract final class DesmumeMetalInternalService {
         swapScreens: (event['swapScreens'] is bool) ? event['swapScreens'] as bool : cur.swapScreens,
         postFilter: (event['postFilter'] as num?)?.toInt().clamp(0, 3) ?? cur.postFilter,
         textureSmoothing: (event['textureSmoothing'] is bool) ? event['textureSmoothing'] as bool : cur.textureSmoothing,
+        textureScaling: switch ((event['textureScaling'] as num?)?.toInt()) { 2 => 2, 4 => 4, 1 => 1, _ => cur.textureScaling },
         edgeMarking: (event['edgeMarking'] is bool) ? event['edgeMarking'] as bool : cur.edgeMarking,
         fogEnabled: (event['fogEnabled'] is bool) ? event['fogEnabled'] as bool : cur.fogEnabled,
         metalfxSpatial: (event['metalfxSpatial'] is bool) ? event['metalfxSpatial'] as bool : cur.metalfxSpatial,
@@ -470,6 +477,9 @@ abstract final class DesmumeMetalInternalService {
     final savesDir = await savesDirectory();
     final statesDir = await statesDirectory();
     final cacheDir = await cacheDirectory();
+    final cheatsDir = await LibretroInternalService.cheatsDirectory();
+    final skinsDir = await LibretroInternalService.skinsDirectory();
+    final frontendDir = await LibretroInternalService.frontendDirectory();
     final logFile = await liveDebugLogFile();
     final identity = await _readBundledIdentity();
 
@@ -549,10 +559,14 @@ abstract final class DesmumeMetalInternalService {
         if (raGameHash != null && raGameHash.isNotEmpty) 'raGameHash': raGameHash,
         'romPath': p.normalize(effectiveRomPath),
         'contentName': p.basenameWithoutExtension(originalRomPath),
+        'gameKey': 'nds/${p.basename(originalRomPath)}',
         'systemDir': sysDir.path,
         'savesDir': savesDir.path,
         'statesDir': statesDir.path,
         'cacheDir': cacheDir.path,
+        'cheatsDir': cheatsDir.path,
+        'skinsDir': skinsDir.path,
+        'frontendDir': frontendDir.path,
         'logPath': logFile.path,
         'sessionId': sessionId,
         'title': title,
