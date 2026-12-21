@@ -141,12 +141,13 @@ public:
         u8 virtual_stencil_val{0};
     };
 
-    static constexpr u32 PRE_STAGE_SLOTS = 8;
+    static constexpr u32 PRE_STAGE_SLOTS = 16;
     static constexpr u32 PRE_STAGE_SLOT_SIZE = 32768;
     static constexpr u32 PIPELINED_PROBE_MAX_DIM = 16;
     static constexpr u32 PIPELINED_PROBE_MAX_BYTES =
         PIPELINED_PROBE_MAX_DIM * PIPELINED_PROBE_MAX_DIM * 4u;
-    static constexpr u64 PIPELINED_PROBE_MAX_FRAME_GAP = 3;
+    static constexpr u32 PIPELINED_PROBE_QUEUE_DEPTH = 4;
+    static constexpr u64 PIPELINED_PROBE_MAX_FRAME_GAP = 12;
 
     [[nodiscard]] bool CanPreStageD24S8(const Surface& dest) const noexcept;
     [[nodiscard]] bool CanPreStageD24S8Rect(const Surface& surf,
@@ -246,8 +247,12 @@ private:
         u32 byte_size{0};
         bool has_last_bytes{false};
         std::array<u8, PIPELINED_PROBE_MAX_BYTES> last_bytes{};
-        std::shared_ptr<PreStagedDepth> pending_state{};
+        std::array<std::shared_ptr<PreStagedDepth>, PIPELINED_PROBE_QUEUE_DEPTH> pending_states{};
+        u32 pending_count{0};
     };
+
+    void HarvestCompletedProbe(PipelinedD24S8Probe& probe) noexcept;
+    void HarvestCompletedPipelinedProbes() noexcept;
 
     [[nodiscard]] LearnedD24S8Readback* FindLearnedD24S8(PAddr addr) noexcept;
     [[nodiscard]] LearnedDirectD24S8Readback* FindLearnedDirectD24S8(PAddr addr) noexcept;
