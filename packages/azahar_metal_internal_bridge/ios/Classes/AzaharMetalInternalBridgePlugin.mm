@@ -359,7 +359,7 @@ static NSMutableArray<NSMutableDictionary<NSString*, id>*>* AzaharParseGatewayCh
     NSMutableArray<NSString*>* curComments = [NSMutableArray array];
     NSMutableArray<NSString*>* curLines = [NSMutableArray array];
 
-    auto flushCurrent = ^{
+    auto flushCurrent = [&]() {
         if (curLines.count > 0) {
             [entries addObject:[@{
                 @"name" : (curName.length > 0 ? curName : @"Cheat"),
@@ -3121,8 +3121,9 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
                   preferredStyle:UIAlertControllerStyleAlert];
     __weak __typeof__(self) weakSelf = self;
     [alert addTextFieldWithConfigurationHandler:^(UITextField* tf) {
+        __strong __typeof__(weakSelf) s = weakSelf;
         tf.placeholder = @"Ex. pièces, vitesse, invincible…";
-        tf.text = weakSelf ? weakSelf->_cheatsSearchQuery : @"";
+        tf.text = s ? s->_cheatsSearchQuery : @"";
         tf.clearButtonMode = UITextFieldViewModeWhileEditing;
     }];
     [alert addAction:[UIAlertAction actionWithTitle:@"Effacer"
