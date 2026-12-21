@@ -1232,6 +1232,10 @@ void RendererMetal::SwapBuffers() {
                                std::chrono::steady_clock::now() - flush_start)
                                .count();
     }
+    // Release display-side pin refs immediately once RenderToLayer() has tagged
+    // last_read_tick/last_present_tick so Surface::RotateSlot() never sees stale
+    // active_pin refcounts across the entire next frame.
+    ClearDisplayPins();
     const auto after_pres = std::chrono::steady_clock::now();
     const double present_slot_wait_ms = scheduler.ConsumePresentSlotWaitMs();
     const double raw_pres_ms =
@@ -1240,7 +1244,6 @@ void RendererMetal::SwapBuffers() {
         std::max(0.0, raw_pres_ms - render_flush_ms - drawable_wait_ms - present_slot_wait_ms);
 
     if (rasterizer.TickFrame()) {
-        ClearDisplayPins();
         rasterizer.Runtime().ReleaseRetired();
         instance.CommitResidencyIfNeeded();
     }

@@ -207,7 +207,9 @@ private:
     u64 last_submitted_tick{0};
     std::array<u64, 8> frame_ticks{};
     std::array<u64, 8> present_frame_ticks{};
+    std::array<u64, 8> fi_offscreen_frame_ticks{};
     u32 frame_tick_count{0};
+    u64 last_fi_offscreen_ptick4{0};
     bool has_pre_pass_commands{false};
     bool is_submitting{false};
     double next_present_time{0.0};

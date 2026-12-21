@@ -739,6 +739,7 @@ u64 Scheduler::SubmitFiOffscreen4(const std::function<void(id)>& encode_cb,
                 ptick = ++present_seq4;
                 [q4 signalEvent:present_event4 value:ptick];
                 present_slots4[p_idx].tick = ptick;
+                last_fi_offscreen_ptick4 = ptick;
             }
             return ptick;
         }
@@ -912,6 +913,7 @@ void Scheduler::LimitFramesInFlight(u32 max_in_flight) {
     const u32 slot = frame_tick_count % frame_ticks.size();
     frame_ticks[slot] = last_submitted_tick;
     present_frame_ticks[slot] = present_seq4;
+    fi_offscreen_frame_ticks[slot] = last_fi_offscreen_ptick4;
     ++frame_tick_count;
     if (frame_tick_count > clamped) {
         const u32 target_slot = (frame_tick_count - 1u - clamped) % frame_ticks.size();
@@ -919,15 +921,25 @@ void Scheduler::LimitFramesInFlight(u32 max_in_flight) {
         if (target > 0 && !master_semaphore->IsFree(target)) {
             master_semaphore->Wait(target, WaitReason::LimitInFlight);
         }
-        if (instance.IsMetal4Active() && target == last_submitted_tick) {
-            const u32 present_clamped =
-                std::min<u32>(clamped + 1u, static_cast<u32>(present_frame_ticks.size() - 1u));
-            if (frame_tick_count > present_clamped) {
-                const u32 pslot =
-                    (frame_tick_count - 1u - present_clamped) % present_frame_ticks.size();
-                const u64 ptarget = present_frame_ticks[pslot];
-                if (ptarget > 0 && !IsPresentFree(ptarget)) {
-                    WaitPresent4(ptarget, WaitReason::LimitInFlight);
+        if (instance.IsMetal4Active()) {
+            // Under decoupled Metal 4 async FI (SubmitFiOffscreen4), CB1 runs offscreen on q4
+            // with zero drawable wait right after 3DS rendering; pacing its tick at depth
+            // `clamped` keeps 2 full frames queued on q4 without letting EmuThread overrun by
+            // 2.5 frames and stall inside Surface::RotateSlot(). Zero effect when FI is OFF.
+            const u64 fi_target = fi_offscreen_frame_ticks[target_slot];
+            if (fi_target > 0 && fi_target < last_fi_offscreen_ptick4 &&
+                !IsPresentFree(fi_target)) {
+                WaitPresent4(fi_target, WaitReason::LimitInFlight);
+            } else if (target == last_submitted_tick) {
+                const u32 present_clamped =
+                    std::min<u32>(clamped + 1u, static_cast<u32>(present_frame_ticks.size() - 1u));
+                if (frame_tick_count > present_clamped) {
+                    const u32 pslot =
+                        (frame_tick_count - 1u - present_clamped) % present_frame_ticks.size();
+                    const u64 ptarget = present_frame_ticks[pslot];
+                    if (ptarget > 0 && !IsPresentFree(ptarget)) {
+                        WaitPresent4(ptarget, WaitReason::LimitInFlight);
+                    }
                 }
             }
         }
