@@ -643,11 +643,29 @@ id<MTLTexture> MetalPresenter::UploadScreenTexture(int slot,
             if (rgba && dstBuf) {
                 const size_t srcRow = size_t(reqW) * 4u;
                 const size_t dstRow = screenLinRowBytes_[slot];
+                const uint8_t* src = static_cast<const uint8_t*>(rgba);
                 uint8_t* dst = static_cast<uint8_t*>(dstBuf.contents);
-                if (dstRow == srcRow) {
-                    std::memcpy(dst, rgba, srcRow * size_t(reqH));
+                if (size_t(reqW) * size_t(reqH) >= 1024u * 768u && reqH >= 16u) {
+                    // Multi-core parallel UMA band copy saturates Apple Silicon DRAM bandwidth
+                    // on 4x..10x (up to 19.66 MiB/screen, eliminating single-core memcpy bottleneck).
+                    constexpr size_t kSlices = 4u;
+                    dispatch_apply(kSlices, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^(size_t slice) {
+                        const uint32_t y0 = uint32_t((size_t(reqH) * slice) / kSlices);
+                        const uint32_t y1 = uint32_t((size_t(reqH) * (slice + 1u)) / kSlices);
+                        if (y1 <= y0) return;
+                        if (dstRow == srcRow) {
+                            std::memcpy(dst + size_t(y0) * srcRow,
+                                        src + size_t(y0) * srcRow,
+                                        size_t(y1 - y0) * srcRow);
+                        } else {
+                            for (uint32_t y = y0; y < y1; ++y) {
+                                std::memcpy(dst + size_t(y) * dstRow, src + size_t(y) * srcRow, srcRow);
+                            }
+                        }
+                    });
+                } else if (dstRow == srcRow) {
+                    std::memcpy(dst, src, srcRow * size_t(reqH));
                 } else {
-                    const uint8_t* src = static_cast<const uint8_t*>(rgba);
                     for (uint32_t y = 0; y < reqH; ++y) {
                         std::memcpy(dst + size_t(y) * dstRow, src + size_t(y) * srcRow, srcRow);
                     }
