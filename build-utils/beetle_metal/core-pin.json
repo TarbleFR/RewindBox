@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
   "release": "beetle-psx-10e4b0c6-lot30",
-  "run": 50677069630,
-  "job": 156374005051,
+  "run": 50743975400,
+  "job": 156585409310,
   "attempt": 1,
   "workflow": ".github/workflows/beetle-metal-core.yml",
-  "artifact": 17386787698,
-  "name": "BeetleMetalCore-12714f938c20bbfcc884373940c95ccb00c91eb7",
-  "bytes": 1741102,
-  "sha256": "dadf37666f8a13779dc3f3cfc4cd7d66281ff2e00914eda0f65027aa8a215f7d",
-  "expiresAt": "2027-01-03T20:48:47Z",
+  "artifact": 17414546741,
+  "name": "BeetleMetalCore-b3e4d6203e5511c4b76f75419c9b36cf286729a5",
+  "bytes": 1757460,
+  "sha256": "1db38a7f016b46b6c6b30b3628fd8034f30a78b5cf11eaffa1eba2864d8d35f8",
+  "expiresAt": "2027-01-04T06:46:01Z",
   "image": "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "b3efc6b747421ab2af10adf071806228f7fbc3e35c2de005b696c9a31679f7cb",
-      "bytes": 9241440
+      "sha256": "60e7ae9371e58c446b9e472282d69e0224409459480e98271b7763f4716d2124",
+      "bytes": 9279896
     }
   },
   "metallib": {
-    "sha256": "3df3c4e0d0dbecc6f401b20f89ed9854bfe1686ecbee5c15af890771945ece58",
-    "bytes": 280381
+    "sha256": "0e07f54f711930c1cb99cb1223afb5a29330ddf0bf3c2584e4add661e9cc3f03",
+    "bytes": 280541
   },
-  "packagedFingerprint": "dd8dfb8e4ef09089bd0d0ac4e6ed7dfedcf6291d9bcb1fb9aa3d8289b91979fd",
+  "packagedFingerprint": "f6e16ca7c64e238eb18265d6e9db1603bc11210cf2b1ef79e02d5ff1d8cdf808",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
-    "run": 50654463675,
-    "artifact": 17377682280,
-    "packagedFingerprint": "b13e329c8924790f100ab47d42977c02b1dec6f1eacf5e78493894b9ae659fce",
-    "reason": "DVFS-immune 120Hz FI budget guard, 4x ProMotion FI (25->100 / 30->120 FPS), and stabilized HUD readout"
+    "run": 50677069630,
+    "artifact": 17386787698,
+    "packagedFingerprint": "dd8dfb8e4ef09089bd0d0ac4e6ed7dfedcf6291d9bcb1fb9aa3d8289b91979fd",
+    "reason": "Decouple 120Hz ProMotion FI onto dedicated Metal 4 CADisplayLink pacer (1 drawable/VSYNC, 0 EmuThread nextDrawable stall, continuous-phase warp)"
   }
 }
