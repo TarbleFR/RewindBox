@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
   "release": "beetle-psx-10e4b0c6-lot30",
-  "run": 50743975400,
-  "job": 156585409310,
+  "run": 50761164381,
+  "job": 156640655385,
   "attempt": 1,
   "workflow": ".github/workflows/beetle-metal-core.yml",
-  "artifact": 17414546741,
-  "name": "BeetleMetalCore-b3e4d6203e5511c4b76f75419c9b36cf286729a5",
-  "bytes": 1757460,
-  "sha256": "1db38a7f016b46b6c6b30b3628fd8034f30a78b5cf11eaffa1eba2864d8d35f8",
-  "expiresAt": "2027-01-04T06:46:01Z",
+  "artifact": 17420374771,
+  "name": "BeetleMetalCore-99ac014b0aad3f32cf3c82bf28d21d3447a17931",
+  "bytes": 1759402,
+  "sha256": "384b192608272d8122f73b1b82f00d1d5a6fd9d2bb3637d189da4536ddc1332d",
+  "expiresAt": "2027-01-04T08:37:03Z",
   "image": "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "60e7ae9371e58c446b9e472282d69e0224409459480e98271b7763f4716d2124",
-      "bytes": 9279896
+      "sha256": "cd40344b9296d4c6fc357efe84bd019f97f0becc2ecd3dd6ee170aa5c89392bf",
+      "bytes": 9280056
     }
   },
   "metallib": {
     "sha256": "0e07f54f711930c1cb99cb1223afb5a29330ddf0bf3c2584e4add661e9cc3f03",
     "bytes": 280541
   },
-  "packagedFingerprint": "f6e16ca7c64e238eb18265d6e9db1603bc11210cf2b1ef79e02d5ff1d8cdf808",
+  "packagedFingerprint": "4d42247984de03d592cbfed56bab933d766bb1cd5760fdf62d2cc19d72565860",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
-    "run": 50677069630,
-    "artifact": 17386787698,
-    "packagedFingerprint": "dd8dfb8e4ef09089bd0d0ac4e6ed7dfedcf6291d9bcb1fb9aa3d8289b91979fd",
-    "reason": "Decouple 120Hz ProMotion FI onto dedicated Metal 4 CADisplayLink pacer (1 drawable/VSYNC, 0 EmuThread nextDrawable stall, continuous-phase warp)"
+    "run": 50743975400,
+    "artifact": 17414546741,
+    "packagedFingerprint": "f6e16ca7c64e238eb18265d6e9db1603bc11210cf2b1ef79e02d5ff1d8cdf808",
+    "reason": "Ready-gate 120Hz async ProMotion pacer on GPU fiReadyEvent completion and expand FI snapshot ring to 4 slots (eliminates nextDrawable stacking and EmuThread slot backpressure)"
   }
 }
