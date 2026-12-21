@@ -1242,7 +1242,8 @@ bool EncodeCopyBufferLocked(
     id<MTLBuffer> dst,
     uint64_t dstOffset,
     uint64_t size,
-    bool dstMayAliasTexture = false);
+    bool dstMayAliasTexture = false,
+    bool srcIsImmutableStaging = false);
 bool EncodeFillBufferLocked(
     DeviceContext *ctx,
     id<MTLBuffer> dst,
@@ -1262,7 +1263,8 @@ bool EncodeCopyBufferToTextureLocked(
     NSUInteger dstSlice,
     NSUInteger dstLevel,
     MTLOrigin dstOrigin,
-    MTLBlitOption options);
+    MTLBlitOption options,
+    bool srcIsImmutableStaging = false);
 bool EncodeCopyTextureToBufferLocked(
     DeviceContext *ctx,
     id<MTLTexture> src,

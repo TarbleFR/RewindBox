@@ -1660,6 +1660,58 @@ static inline bool M4PtrListContains(const std::vector<const void *> &list, cons
 
 static inline void M4PushBlitRange(std::vector<M4BlitRange> &list, bool &overflow, const M4BlitRange &r) {
     if (!r.resource || overflow) return;
+    if (!r.isTexture) {
+        if (r.isFullResource) {
+            size_t dst = 0u;
+            bool replaced = false;
+            for (size_t i = 0u; i < list.size(); ++i) {
+                if (list[i].resource == r.resource && !list[i].isTexture) {
+                    if (!replaced) {
+                        list[dst++] = r;
+                        replaced = true;
+                    }
+                    continue;
+                }
+                if (dst != i) {
+                    list[dst] = list[i];
+                }
+                ++dst;
+            }
+            if (replaced) {
+                list.resize(dst);
+                return;
+            }
+        } else {
+            for (size_t i = 0u; i < list.size(); ++i) {
+                auto &e = list[i];
+                if (e.resource != r.resource || e.isTexture) continue;
+                if (e.isFullResource) return;
+                if (e.start <= r.end && r.start <= e.end) {
+                    e.start = std::min(e.start, r.start);
+                    e.end = std::max(e.end, r.end);
+                    for (size_t j = i + 1u; j < list.size(); ) {
+                        if (list[j].resource == r.resource && !list[j].isTexture && !list[j].isFullResource &&
+                            list[j].start <= e.end && e.start <= list[j].end) {
+                            e.start = std::min(e.start, list[j].start);
+                            e.end = std::max(e.end, list[j].end);
+                            list[j] = list.back();
+                            list.pop_back();
+                        } else {
+                            ++j;
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+    } else {
+        for (const auto &e : list) {
+            if (e.resource == r.resource && e.isTexture &&
+                (e.isFullResource || (!r.isFullResource && e.start == r.start))) {
+                return;
+            }
+        }
+    }
     if (list.size() >= 256u) {
         overflow = true;
         return;
@@ -2786,13 +2838,15 @@ bool EncodeCopyBufferLocked(
     id<MTLBuffer> dst,
     uint64_t dstOffset,
     uint64_t size,
-    bool dstMayAliasTexture) {
+    bool dstMayAliasTexture,
+    bool srcIsImmutableStaging) {
     if (!ctx || !src || !dst || size == 0ull) return false;
 #if RBX_HAS_METAL4_SDK
     if (ctx->useMetal4Commands) {
         if (@available(iOS 26.0, macOS 26.0, *)) {
+            M4BlitRange srcRange = srcIsImmutableStaging ? M4BlitRange{} : MakeM4BufferRange(src, srcOffset, size);
             id<MTL4ComputeCommandEncoder> enc4 = PrepareM4BlitEncoderLocked(
-                ctx, preload, MakeM4BufferRange(src, srcOffset, size), MakeM4BufferRange(dst, dstOffset, size), dstMayAliasTexture);
+                ctx, preload, srcRange, MakeM4BufferRange(dst, dstOffset, size), dstMayAliasTexture);
             if (!enc4) return false;
             [enc4 copyFromBuffer:src
                     sourceOffset:static_cast<NSUInteger>(srcOffset)
@@ -2804,6 +2858,7 @@ bool EncodeCopyBufferLocked(
     }
 #else
     (void)dstMayAliasTexture;
+    (void)srcIsImmutableStaging;
 #endif
     id<MTLBlitCommandEncoder> blit = preload ? EnsurePreloadBlitEncoderLocked(ctx) : EnsureBlitEncoderLocked(ctx);
     if (!blit) return false;
@@ -2858,19 +2913,24 @@ bool EncodeCopyBufferToTextureLocked(
     NSUInteger dstSlice,
     NSUInteger dstLevel,
     MTLOrigin dstOrigin,
-    MTLBlitOption options) {
+    MTLBlitOption options,
+    bool srcIsImmutableStaging) {
     if (!ctx || !src || !dst) return false;
 #if RBX_HAS_METAL4_SDK
     if (ctx->useMetal4Commands) {
         if (@available(iOS 26.0, macOS 26.0, *)) {
-            uint64_t copyBytes = (sourceBytesPerImage > 0u)
-                ? static_cast<uint64_t>(sourceBytesPerImage) * std::max<uint64_t>(1ull, static_cast<uint64_t>(sourceSize.depth))
-                : static_cast<uint64_t>(sourceBytesPerRow) * std::max<uint64_t>(1ull, static_cast<uint64_t>(sourceSize.height)) *
-                      std::max<uint64_t>(1ull, static_cast<uint64_t>(sourceSize.depth));
+            M4BlitRange srcRange{};
+            if (!srcIsImmutableStaging) {
+                uint64_t copyBytes = (sourceBytesPerImage > 0u)
+                    ? static_cast<uint64_t>(sourceBytesPerImage) * std::max<uint64_t>(1ull, static_cast<uint64_t>(sourceSize.depth))
+                    : static_cast<uint64_t>(sourceBytesPerRow) * std::max<uint64_t>(1ull, static_cast<uint64_t>(sourceSize.height)) *
+                          std::max<uint64_t>(1ull, static_cast<uint64_t>(sourceSize.depth));
+                srcRange = MakeM4BufferRange(src, srcOffset, copyBytes);
+            }
             id<MTL4ComputeCommandEncoder> enc4 = PrepareM4BlitEncoderLocked(
                 ctx,
                 preload,
-                MakeM4BufferRange(src, srcOffset, copyBytes),
+                srcRange,
                 MakeM4TextureRangeLocked(dst, dstLevel, dstSlice));
             if (!enc4) return false;
             [enc4 copyFromBuffer:src
@@ -2886,6 +2946,8 @@ bool EncodeCopyBufferToTextureLocked(
             return true;
         }
     }
+#else
+    (void)srcIsImmutableStaging;
 #endif
     id<MTLBlitCommandEncoder> blit = preload ? EnsurePreloadBlitEncoderLocked(ctx) : EnsureBlitEncoderLocked(ctx);
     if (!blit) return false;
@@ -6098,9 +6160,13 @@ static rbx_metal_status_t BindResourceArrayBatchLocked(
     if (stage == RBX_METAL_STAGE_COMPUTE) {
         if (!rbx_metal::HasActiveComputeEncLocked(ctx)) return RBX_METAL_OK;
         if (boundSet < 12u && !isSamplerOnlyBind) {
-            if (rec.isImage != 0u || rec.isBuffer != 0u || wantKind == 4u) {
+            // Read-only bindless texture_buffer arrays (isBuffer != 0, isImage == 0) only read
+            // textures/TBO-aliased buffers (all writes to textures or textureAliasCount > 0 buffers
+            // set m4ComputeBlitWroteTexture / m4ComputeDispatchWroteTexture), so they must not
+            // mark the compute dispatch as an opaque memory writer.
+            if (rec.isImage != 0u || wantKind == 4u) {
                 ctx->m4ComputeBoundSetOpaque[boundSet] = true;
-            } else if (rec.hasTextures != 0u) {
+            } else if (rec.hasTextures != 0u || rec.isBuffer != 0u) {
                 ctx->m4ComputeBoundSetReadTexOpaque[boundSet] = true;
             }
         }

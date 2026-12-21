@@ -1453,7 +1453,8 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                 }
                 if (rbx_metal::EncodeCopyBufferLocked(
                         ctx, /*preload=*/true, preloadStaging, preloadOff, it->second.buffer, offset, size,
-                        /*dstMayAliasTexture=*/(it->second.textureAliasCount > 0u))) {
+                        /*dstMayAliasTexture=*/(it->second.textureAliasCount > 0u),
+                        /*srcIsImmutableStaging=*/true)) {
                     uint64_t boundSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
                     it->second.lastUsedCmdSeq = std::max(it->second.lastUsedCmdSeq, boundSeq);
                     it->second.lastPreloadTag = ctx->pendingPreloadTag;
@@ -1481,7 +1482,8 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
             }
             if (!rbx_metal::EncodeCopyBufferLocked(
                     ctx, /*preload=*/false, staging, stagingOff, it->second.buffer, offset, size,
-                    /*dstMayAliasTexture=*/(it->second.textureAliasCount > 0u))) {
+                    /*dstMayAliasTexture=*/(it->second.textureAliasCount > 0u),
+                    /*srcIsImmutableStaging=*/true)) {
                 if (out_ended_render_pass && hadRenderEnc && !rbx_metal::HasActiveRenderEncLocked(ctx)) {
                     *out_ended_render_pass = 1u;
                 }
@@ -1896,7 +1898,8 @@ rbx_metal_status_t rbx_metal_buffer_fill(
         }
         if (!rbx_metal::EncodeCopyBufferLocked(
                 ctx, /*preload=*/false, staging, stagingOff, it->second.buffer, offset, size,
-                /*dstMayAliasTexture=*/(it->second.textureAliasCount > 0u))) {
+                /*dstMayAliasTexture=*/(it->second.textureAliasCount > 0u),
+                /*srcIsImmutableStaging=*/true)) {
             return RBX_METAL_ERR_INTERNAL;
         }
         rbx_metal::BumpBufferWriteGenerationLocked(ctx, it->second);
@@ -3196,21 +3199,25 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
                     rbx_metal::EncodeCopyBufferToTextureLocked(
                         ctx, /*preload=*/true, dStaging, 0ull, static_cast<NSUInteger>(dBpr), dImgStride,
                         MTLSizeMake(width, effH, depth), dstTex, slice, mip_level,
-                        MTLOriginMake(x, effY, z), MTLBlitOptionDepthFromDepthStencil) &&
+                        MTLOriginMake(x, effY, z), MTLBlitOptionDepthFromDepthStencil,
+                        /*srcIsImmutableStaging=*/true) &&
                     rbx_metal::EncodeCopyBufferToTextureLocked(
                         ctx, /*preload=*/true, sStaging, 0ull, static_cast<NSUInteger>(sBpr), sImgStride,
                         MTLSizeMake(width, effH, depth), dstTex, slice, mip_level,
-                        MTLOriginMake(x, effY, z), MTLBlitOptionStencilFromDepthStencil);
+                        MTLOriginMake(x, effY, z), MTLBlitOptionStencilFromDepthStencil,
+                        /*srcIsImmutableStaging=*/true);
             }
             if (!usedPreloadDs) {
                 if (!rbx_metal::EncodeCopyBufferToTextureLocked(
                         ctx, /*preload=*/false, dStaging, 0ull, static_cast<NSUInteger>(dBpr), dImgStride,
                         MTLSizeMake(width, effH, depth), dstTex, slice, mip_level,
-                        MTLOriginMake(x, effY, z), MTLBlitOptionDepthFromDepthStencil) ||
+                        MTLOriginMake(x, effY, z), MTLBlitOptionDepthFromDepthStencil,
+                        /*srcIsImmutableStaging=*/true) ||
                     !rbx_metal::EncodeCopyBufferToTextureLocked(
                         ctx, /*preload=*/false, sStaging, 0ull, static_cast<NSUInteger>(sBpr), sImgStride,
                         MTLSizeMake(width, effH, depth), dstTex, slice, mip_level,
-                        MTLOriginMake(x, effY, z), MTLBlitOptionStencilFromDepthStencil)) {
+                        MTLOriginMake(x, effY, z), MTLBlitOptionStencilFromDepthStencil,
+                        /*srcIsImmutableStaging=*/true)) {
                     return RBX_METAL_ERR_INTERNAL;
                 }
             }
@@ -3329,13 +3336,15 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
             usedPreload = rbx_metal::EncodeCopyBufferToTextureLocked(
                 ctx, /*preload=*/true, staging, stagingOff, bpr, imgStride,
                 MTLSizeMake(width, effH, depth), dstTex, slice, mip_level,
-                MTLOriginMake(x, effY, z), blitOpts);
+                MTLOriginMake(x, effY, z), blitOpts,
+                /*srcIsImmutableStaging=*/true);
         }
         if (!usedPreload) {
             if (!rbx_metal::EncodeCopyBufferToTextureLocked(
                     ctx, /*preload=*/false, staging, stagingOff, bpr, imgStride,
                     MTLSizeMake(width, effH, depth), dstTex, slice, mip_level,
-                    MTLOriginMake(x, effY, z), blitOpts)) {
+                    MTLOriginMake(x, effY, z), blitOpts,
+                    /*srcIsImmutableStaging=*/true)) {
                 return RBX_METAL_ERR_INTERNAL;
             }
         }
