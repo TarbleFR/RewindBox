@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "1c165700dd83bfa40c2817e6ee6c2cd069312875",
-  "run": 50794502175,
-  "job": 156752809352,
+  "source": "54be8c82e58fc9615eaee3fa33ead7e20e5fe997",
+  "run": 50803237434,
+  "job": 156782411570,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 17435596590,
-  "name": "MeloNX-engine-1c165700dd83bfa40c2817e6ee6c2cd069312875",
-  "bytes": 105387394,
-  "sha256": "1f2210f31239f5342c53fda546cd604ed98c6291c4e673bef176e59456b7cc23",
-  "expiresAt": "2027-03-21T11:52:00Z",
+  "artifact": 17440310574,
+  "name": "MeloNX-engine-54be8c82e58fc9615eaee3fa33ead7e20e5fe997",
+  "bytes": 105395871,
+  "sha256": "b0c83fd89c0c9e0cf0e7a5f4939eee477762dd927156aaba8d53414091a90ca0",
+  "expiresAt": "2027-03-21T12:43:19Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "0dfc68d2ad77f528ae9ecad01a2e4c7b8141c82d84209b1150286b90ddb07403",
-      "bytes": 42794496
+      "sha256": "935dd8ed720ee635d6f91e82e859b2f4a524bacdefee2e45b6d29e78929863b7",
+      "bytes": 42827320
     },
     "iossimulator-arm64": {
-      "sha256": "714e8bc4f2563fc12b2f616aacf2c7480c3b84b2c0d3f5cdc20c1c313c2ba861",
-      "bytes": 43077928
+      "sha256": "043880510bd99e661dc0220d1eba4f22ff0d04f196f450c660b1cb933d07b19b",
+      "bytes": 43094504
     }
   },
   "identities": {
-    "ios-arm64": "f8238fe511d6e9667d252d01636691237433403b0f464a2000ee91afc1832cfd",
-    "iossimulator-arm64": "70130331caa075d57b00d304158f78774452aa0387292f165882f2f98d814030"
+    "ios-arm64": "40cee85ec8f4da46719ffdc92d8431f2ad187790c8595a42ec2bf1bf17692828",
+    "iossimulator-arm64": "0d99b789e36853cdc7528bd11e60e3a5ea17802f6dbf3652fccbda6621f880f6"
   },
-  "contractSha256": "e832bb28ed6d6ba368ab40268c31b94083d65ba82f36ea5a50e66e2a9bcf34be",
-  "resultSha256": "d1f01bf2f2940b3bf85750306a5809e1d28b56b7522b0fc3305252f7a5800aad",
-  "packagedFingerprint": "c636eef5270935b2dca5d91deefa31c33b83405ff94a1495a797509aea5f9ebc",
+  "contractSha256": "104cdfce4073247fd73ddb648ba83b5b64cb5b984927f0aa7f36069ddc1e020f",
+  "resultSha256": "007b2c48066592d0b5c1b6adb6206f8673b3134696b15c40bb5c5e6a706606d6",
+  "packagedFingerprint": "d01bb23ddb96a7995effbc2396c742522185faab652885d7b3016cce1b3c01c6",
   "replaces": {
-    "source": "0a7b372e232053f9eb73efce4fd1eac78d339c8f",
-    "run": 50764736645,
-    "artifact": 17423610310,
-    "packagedFingerprint": "c55fa171541ee360937c7ef8260a18d62a0de47fb8d2849f417b3d9c68b8d214",
-    "reason": "Segment 53 (IPA 959 / Hogwarts Legacy 0100F7E00C70E000 + SSBU 01006A800016E000) Metal 4 cache isolation, freeze elimination, and RenderThread CPU reductions on top of 0a7b372e2 (MoltenVK default & fallback intact, 92 C-ABI functions): (1) 0871397cd opens MetalShaderCache lazily after LoadApplication sets GraphicsConfig.TitleId (preventing cross-game collisions in games/default/cache/metal/ that caused 0% render/stage hits on SSBU and evicted Hogwarts shards) and raises kMaxMetal4ArchiveShards from 31 to 127 (128 shards/title); (2) 019056ecc detaches sync CreateProgram (!EnableAsyncCompile) compiles onto the 2-worker DemandCompile pool (preserving IsAsyncCompileEnabled=false / zero skipped draws), lowers RunLane cached-compute precompile RAM floor from 12% to 6% (unblocking Hogwarts 7-11% avail 3D play), and recognizes UE4 DRS origin-(0,0) >=50% partial-scissor clears on large 2D scene RTs for bounded holds while keeping shadow atlases/RVT/small/non-2D strictly held; (3) 1c165700d replaces the per-draw TBO pre-pass scan in ApplyStageBatchLocked with exact staleSourceBufTextures dirty tracking across all 14 writeGeneration sites, caches ResourceArrayRecord gpuAddresses and TextureRecord texKey/parentTexKey/rootKey to eliminate hot ObjC queries, tracks _boundVbFirstSlot + _cachedMaxVbSlot to skip redundant VB re-binds, pre-allocates SSBO size scratch arrays, adds 2-slot MRU active resource caches, inlines compute/graphics stage digests, and removes the temporary Stopwatch draw/compute profiler. Verified locally & CI: melonx_adapter_control_order_test (242), melonx_metal_rhi_contract_test (92 C-ABI), melonx_dma_core_contract_test (609/609), check_official_guard, MeloNX Metal RHI checks (run 50794502223), MeloNX embedded engine (run 50794502175, 2 ARM64 simulator sessions). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
+    "source": "1c165700dd83bfa40c2817e6ee6c2cd069312875",
+    "run": 50794502175,
+    "artifact": 17435596590,
+    "packagedFingerprint": "c636eef5270935b2dca5d91deefa31c33b83405ff94a1495a797509aea5f9ebc",
+    "reason": "Segment 53 full millisecond-ranked bottleneck sweep on top of 1c165700dd83 (IPA 959 Hogwarts Legacy 0100F7E00C70E000 + SSBU 01006A800016E000; MoltenVK default & fallback intact, 92 C-ABI functions): (1) 8c56ea3da replaces global TextureBufferEpoch polling in MetalTextureArray/MetalImageArray with O(1) direct per-slot TBO subscriptions, gates BumpTextureBuffer() on _directBoundCount > 0, splits lumped arrayDigest into independent per-set Set 2/Set 3/Sets 4..11 mutation tracking (preventing Set 4 bindless updates from re-encoding Sets 2/3/5..11), widens MetalTextureBuffer StorageCacheCapacity 16 -> 64 with active-slot scanning, and avoids invalidating Metal 4 compute stage cache on TBO cache eviction; (2) 5c7d9a461 eliminates hot Objective-C [timelineEvent4 signaledValue] calls in rbx_metal_buffer_write_ex/rbx_metal_buffer_copy_ex/IsResourcePreloadActiveLocked when CPU write is inapplicable or cached atomic completedSeq/completedPreload suffices, caches ctx->maxBufferLength once at device init, skips IsBufferUsedInActiveCmd + HasTextureBufferRefs lock on Metal 4 RenderThread SetBufferData, uses uploadRingActivePtr and cached texKey/parentTexKey in rbx_metal_texture_upload_region with single-pass row/tail padding zeroing instead of full-buffer write-combined memset(0), and skips MarkExternalUpload() when no render pass is active on RenderThread; (3) e5dbd3331 stops treating read-only bindless TBO arrays (rec.isBuffer != 0, rec.isImage == 0) as opaque compute writers in BindResourceArrayBatchLocked (using m4ComputeBoundSetReadTexOpaque while preserving all texture/TBO-alias RAW/WAR/WAW hazards), coalesces contiguous buffer ranges in M4PushBlitRange, and omits immutable CPU staging buffers from BlitReadRanges to prevent 256-entry overflow barriers; (4) 50a0ae583 + 54be8c82e sync dma-core-contract.json preparationInputs and preparedMembers. Verified locally & CI: melonx_adapter_control_order_test (242), melonx_metal_rhi_contract_test (92 C-ABI), melonx_dma_core_contract_test (609/609), check_official_guard, MeloNX Metal RHI checks (run 50801069546), MeloNX embedded engine (run 50803237434, 2/2 ARM64 simulator sessions). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
   }
 }
