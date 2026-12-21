@@ -5,7 +5,7 @@
   "upstream_commit": "22f1152783cef1f7e04af7b1c895173e28fd5b03",
   "base_canonical_patch_sha256": "a63b964354acb157f99fa9ba4787e18e19faf2473eb90b5710134bf9a88cdaaf",
   "patch": "build-utils/rpcs3/core978-delta.patch",
-  "patch_sha256": "dc21420991678ac430d95c55837b478972318f0ff6d5c0242f0e61d1ddd9149b",
+  "patch_sha256": "2f76e03c3a0dcc115fe293b9a0278b566244de887b317b02a6ad76e990119fa3",
   "abi_version": 30,
   "abi_version_changed": false,
   "exports_added": [
@@ -199,7 +199,7 @@
     "rpcs3/Emu/RSX/Metal/MTLBlit.cpp": "dddc5045ce497ca4996e7ea1580a7962ecb8e497ba7b5226c3193129fbf4ef37",
     "rpcs3/Emu/RSX/Metal/MTLBlit.h": "97eeaacb7c893327b098940d4ca848c55c8018cd691a5620690e30115aa136ec",
     "rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp": "b4385e3fa6cf086771789512e82e34a25d01ee5eb271cc480120c43473ad36c8",
-    "rpcs3/Emu/RSX/Metal/MTLCommandContext.h": "53d3944ebd0e019df81ceadf16fef7939766fff5662aab09ed0d9529ec488c41",
+    "rpcs3/Emu/RSX/Metal/MTLCommandContext.h": "917ef94a76c7042da85cda67647d259e022d3c93e5db87d25a161abd05a5ed3b",
     "rpcs3/Emu/RSX/Metal/MTLCommonDecompiler.cpp": "59d6231103a6da9814f9da73bc1737155fdce407d43f98a03cbedf3c54ed4f46",
     "rpcs3/Emu/RSX/Metal/MTLCommonDecompiler.h": "9d5948a3ea3fe5893faa77b0d3bc3870a1a22a10d810528cfabd0523f3ab0bf5",
     "rpcs3/Emu/RSX/Metal/MTLComputeTasks.cpp": "488fda02b5a6d51827d23488d35a87970612a520c9640b1e67b2e427933fa7d3",
@@ -248,7 +248,7 @@
     "rpcs3/Emu/RSX/Metal/MTLVertexBuffers.cpp": "1931dc794d6c6b3fe4f6e15b42e44296935ca6850f116c03aa03aaeecc0f7675",
     "rpcs3/Emu/RSX/Metal/MTLVertexProgram.cpp": "feba57d88247dba4d3ca27f0cd930e872098e3a219666aeb655cf3c9b8d7126a",
     "rpcs3/Emu/RSX/Metal/MTLVertexProgram.h": "974de74f52b0d2691262b452182afd52eb15031ab6283377b81504673879b828",
-    "rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp": "83e92457e18ce8bec13efe3071ccfd980d040cb97c9176263802c843f43ee5a6",
+    "rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp": "2d997ff79ce67bb9a0e0d2d9b1af8630d09c28c2173b0a843aa139691e2ec07e",
     "rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp": "c2e39eb7072d701983e154b0271d3eadc5c05d3bc9b8a8f591a035d4c8339efd",
     "rpcs3/Emu/RSX/Metal/tests/mtl_texture_formats_test.cpp": "f5a462e8cab28723a416f67328ed124af4157cd18728b1960503ffe8c20eebdb",
     "rpcs3/Emu/RSX/NV47/FW/draw_call.cpp": "c663f5c87b83df5dc205d4b0bd79925dad94acca6ba807fdb0db9a158a50b2d5",
@@ -1048,7 +1048,7 @@
   "iphone_validation_run": false,
   "increment_from_core977": {
     "patch": "build-utils/rpcs3/core978-from-977.patch",
-    "patch_sha256": "d1e40db0bc5705f6575f21bb801a6383526c17f15a14a3e62cf4ec691d24c4fd",
+    "patch_sha256": "5fda3f862804319e2fb9127bdf0dcb7c3a9cbe308e2a71cf77f7986d6a18d7ac",
     "review": "Core 978 across 20 already-carried LF Metal files (0 new files, ABI 30/92 and PPU/SPU codegen unchanged): (1) Relaxed+Fast FP for RSX shaders (preserving Safe+Precise internal passes & NaN/Inf sanitization, archive v4); (2) boolean occlusion queries when !precise_zpass_count with non-zero 64->32 guard; (3) per-encoder fence-aware barrier_tracker + compute encoder coalescing + host unit tests; (4) remove global m_memo_context_dirty wipe on fault readbacks; nothing measured on device.",
     "files_modified": [
       "rpcs3/Emu/RSX/Metal/MTLAPIApple.mm",
@@ -1076,7 +1076,7 @@
       "rpcs3/Emu/RSX/Metal/MTLAPIApple.mm": "0d01cfa15030e9e9c9ee7d18a8b3fac09e368ea2d7ff493d3458be62483eda8a",
       "rpcs3/Emu/RSX/Metal/MTLBlit.cpp": "dddc5045ce497ca4996e7ea1580a7962ecb8e497ba7b5226c3193129fbf4ef37",
       "rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp": "b4385e3fa6cf086771789512e82e34a25d01ee5eb271cc480120c43473ad36c8",
-      "rpcs3/Emu/RSX/Metal/MTLCommandContext.h": "53d3944ebd0e019df81ceadf16fef7939766fff5662aab09ed0d9529ec488c41",
+      "rpcs3/Emu/RSX/Metal/MTLCommandContext.h": "917ef94a76c7042da85cda67647d259e022d3c93e5db87d25a161abd05a5ed3b",
       "rpcs3/Emu/RSX/Metal/MTLComputeTasks.cpp": "488fda02b5a6d51827d23488d35a87970612a520c9640b1e67b2e427933fa7d3",
       "rpcs3/Emu/RSX/Metal/MTLDraw.cpp": "a77164bfda68ffcf6e252b81597bfb39398dfbe9be2b1d7e603df7ebbd7d573c",
       "rpcs3/Emu/RSX/Metal/MTLGSRender.cpp": "27ab9e798b2c9bba4d085f68a1bc04ca6d9a1f30638317465b38b02f773ff7f3",
@@ -1091,7 +1091,7 @@
       "rpcs3/Emu/RSX/Metal/MTLTransferPass.cpp": "cf0f7ef18d56e504fe1ad8833ae5f802fd554987bfe9e72d55f723b634ba707f",
       "rpcs3/Emu/RSX/Metal/MTLTransferPass.h": "beadaa5b77ad87db8b0044157ad9d364b5cd74fbdc6f4092cf7f11b2eccd9795",
       "rpcs3/Emu/RSX/Metal/MTLTypelessCopy.cpp": "a2e8bc2ae6f9e6f3c1b79df9647a24d970496588d26dedf473dae7af985b4a45",
-      "rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp": "83e92457e18ce8bec13efe3071ccfd980d040cb97c9176263802c843f43ee5a6",
+      "rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp": "2d997ff79ce67bb9a0e0d2d9b1af8630d09c28c2173b0a843aa139691e2ec07e",
       "rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp": "c2e39eb7072d701983e154b0271d3eadc5c05d3bc9b8a8f591a035d4c8339efd"
     },
     "new_files": []

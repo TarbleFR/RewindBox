@@ -76717,10 +76717,10 @@ index 0000000..04d4cb8
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLCommandContext.h b/rpcs3/Emu/RSX/Metal/MTLCommandContext.h
 new file mode 100644
-index 0000000..93f9755
+index 0000000..d5f32f5
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLCommandContext.h
-@@ -0,0 +1,503 @@
+@@ -0,0 +1,520 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -76815,7 +76815,7 @@ index 0000000..93f9755
 +			return m_resources.size();
 +		}
 +
-+		u64 begin_render_check(const render_pass_descriptor& pass)
++		u64 begin_render_attachments(const void* const* textures, const bool* loads, usz count)
 +		{
 +			m_open_synced = {};
 +			for (auto& reads : m_open_render_reads)
@@ -76825,33 +76825,50 @@ index 0000000..93f9755
 +			m_open_render_writes.clear();
 +
 +			u64 needed = 0;
-+			const auto touch_attachment = [&](const void* tex, bool loads_previous)
++			for (usz i = 0; i < count; ++i)
 +			{
++				const void* tex = textures[i];
 +				if (!tex)
 +				{
-+					return;
++					continue;
 +				}
 +				needed |= check_queue_hazard(tex, idx_fragment, true);
-+				if (loads_previous)
++				if (loads && loads[i])
 +				{
 +					m_open_render_reads[idx_fragment].push_back(tex);
 +				}
 +				m_open_render_writes.push_back(tex);
-+			};
-+
-+			for (const auto& color : pass.color)
-+			{
-+				touch_attachment(color.texture.get(), color.load == load_action::load);
-+				touch_attachment(color.resolve_texture.get(), false);
 +			}
-+			touch_attachment(pass.depth.texture.get(), pass.depth.load == load_action::load);
-+			touch_attachment(pass.stencil.texture.get(), pass.stencil.load == load_action::load);
 +
 +			if (needed)
 +			{
 +				mark_synced(needed, barrier_fragment);
 +			}
 +			return needed;
++		}
++
++		u64 begin_render_check(const render_pass_descriptor& pass)
++		{
++			std::array<const void*, render_pass_descriptor::max_color_attachments * 2 + 2> textures{};
++			std::array<bool, render_pass_descriptor::max_color_attachments * 2 + 2> loads{};
++			usz count = 0;
++			const auto add = [&](const void* tex, bool loads_previous)
++			{
++				if (tex)
++				{
++					textures[count] = tex;
++					loads[count] = loads_previous;
++					++count;
++				}
++			};
++			for (const auto& color : pass.color)
++			{
++				add(color.texture.get(), color.load == load_action::load);
++				add(color.resolve_texture.get(), false);
++			}
++			add(pass.depth.texture.get(), pass.depth.load == load_action::load);
++			add(pass.stencil.texture.get(), pass.stencil.load == load_action::load);
++			return begin_render_attachments(textures.data(), loads.data(), count);
 +		}
 +
 +		u64 use_render_texture(const void* root_tex, u64 stage)
@@ -95807,10 +95824,10 @@ index 0000000..0e7c126
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp b/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp
 new file mode 100644
-index 0000000..0b7c09e
+index 0000000..0463991
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp
-@@ -0,0 +1,894 @@
+@@ -0,0 +1,886 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M4): host unit test of the pure logic of stage M4 (no Metal device, no emulator):
 +//   - the visibility slot pool, and the Vulkan renderer's occlusion query rules (check, gather) on segments, including
@@ -96570,99 +96587,91 @@ index 0000000..0b7c09e
 +	{
 +		// Core 978: verify RAW/WAW/WAR queue barriers, per-encoder isolation, fence retirement, intra-compute coalescing, and lifecycle.
 +		int a = 0, b = 0, c = 0, d = 0, buf = 0;
-+		const auto make_obj = [](void* p)
-+		{
-+			return object(p, [](void*) {});
-+		};
-+		const object tex_a = make_obj(&a);
-+		const object tex_b = make_obj(&b);
-+		const object tex_c = make_obj(&c);
-+		const object tex_d = make_obj(&d);
-+		const object scratch = make_obj(&buf);
++		const void* const tex_a = &a;
++		const void* const tex_b = &b;
++		const void* const tex_c = &c;
++		const void* const tex_d = &d;
++		const void* const scratch = &buf;
 +
 +		barrier_tracker tr;
++		const auto begin_clear = [&](const void* target) -> u64
++		{
++			const bool load = false;
++			return tr.begin_render_attachments(&target, &load, 1);
++		};
 +
 +		// 1. Disjoint render passes: Pass 1 writes A, Pass 2 writes B -> 0 queue barriers!
-+		render_pass_descriptor pass_a{};
-+		pass_a.color[0].texture = tex_a;
-+		pass_a.color[0].load = load_action::clear;
-+		check(tr.begin_render_check(pass_a) == 0, "initial render pass needs no barrier");
++		check(begin_clear(tex_a) == 0, "initial render pass needs no barrier");
 +		tr.end_render(1);
 +
-+		render_pass_descriptor pass_b{};
-+		pass_b.color[0].texture = tex_b;
-+		pass_b.color[0].load = load_action::clear;
-+		check(tr.begin_render_check(pass_b) == 0, "disjoint render target B needs no barrier after A");
++		check(begin_clear(tex_b) == 0, "disjoint render target B needs no barrier after A");
 +
 +		// 2. Fragment RAW inside Pass 2 reading A -> emits barrier_fragment once; second bind of A emits 0.
-+		check(tr.use_render_texture(tex_a.get(), barrier_fragment) == barrier_fragment, "RAW F->F on tex_a");
-+		check(tr.use_render_texture(tex_a.get(), barrier_fragment) == 0, "second read of tex_a in same pass needs no duplicate barrier");
++		check(tr.use_render_texture(tex_a, barrier_fragment) == barrier_fragment, "RAW F->F on tex_a");
++		check(tr.use_render_texture(tex_a, barrier_fragment) == 0, "second read of tex_a in same pass needs no duplicate barrier");
 +
 +		// 3. Vertex RAW inside Pass 2 reading A -> emits barrier_fragment for vertex stage.
-+		check(tr.use_render_texture(tex_a.get(), barrier_vertex) == barrier_fragment, "RAW F->V on tex_a");
++		check(tr.use_render_texture(tex_a, barrier_vertex) == barrier_fragment, "RAW F->V on tex_a");
 +		tr.end_render(1);
 +
 +		// 4. WAR Render->Render: Pass 3 clears A (read in Pass 2 by both V and F) -> emits V|F barrier.
-+		check(tr.begin_render_check(pass_a) == (barrier_vertex | barrier_fragment), "WAR V|F->F when clearing A after Pass 2 read");
++		check(begin_clear(tex_a) == (barrier_vertex | barrier_fragment), "WAR V|F->F when clearing A after Pass 2 read");
 +		tr.end_render(1);
 +
 +		// 5. Compute upload into C (disjoint) -> 0 queue barrier, 0 intra barrier; second disjoint upload -> 0 barriers!
 +		const auto box0 = texture_box::make(0, 0, 0, 0, 0, 64, 64);
 +		const auto box1 = texture_box::make(0, 0, 64, 0, 0, 64, 64);
-+		auto cs = tr.access_compute(nullptr, nullptr, tex_c.get(), &box0, barrier_blit);
++		auto cs = tr.access_compute(nullptr, nullptr, tex_c, &box0, barrier_blit);
 +		check(cs.queue_after == 0 && cs.intra_after == 0, "disjoint compute write to C needs no barrier");
-+		cs = tr.access_compute(nullptr, nullptr, tex_c.get(), &box1, barrier_blit);
++		cs = tr.access_compute(nullptr, nullptr, tex_c, &box1, barrier_blit);
 +		check(cs.queue_after == 0 && cs.intra_after == 0, "non-overlapping box in C needs no intra barrier");
 +
 +		// 6. Overlapping write to C box0 in same compute encoder -> intra blit->blit barrier.
-+		cs = tr.access_compute(nullptr, nullptr, tex_c.get(), &box0, barrier_blit);
++		cs = tr.access_compute(nullptr, nullptr, tex_c, &box0, barrier_blit);
 +		check(cs.queue_after == 0 && cs.intra_after == barrier_blit && cs.intra_before == barrier_blit, "overlapping box emits intra blit->blit");
 +
 +		// 7. Compute reading A (written in Pass 3) inside the SAME open compute encoder -> queue F->C barrier!
-+		cs = tr.access_compute(tex_a.get(), &box0, scratch.get(), nullptr, barrier_blit);
++		cs = tr.access_compute(tex_a, &box0, scratch, nullptr, barrier_blit);
 +		check(cs.queue_after == barrier_fragment && cs.intra_after == 0, "RAW F->C on A inside open compute encoder");
 +
 +		// 8. Blit write scratch -> Blit read scratch -> Dispatch on scratch: blit->blit does NOT satisfy dispatch!
 +		//    B was written at serial 2 <= F->C watermark 3 already synced in THIS compute encoder -> queue_after == 0.
-+		cs = tr.access_compute(scratch.get(), nullptr, tex_b.get(), &box0, barrier_blit);
++		cs = tr.access_compute(scratch, nullptr, tex_b, &box0, barrier_blit);
 +		check(cs.queue_after == 0 && cs.intra_after == barrier_blit && cs.intra_before == barrier_blit,
 +			"RAW blit->blit on scratch; F->C already synced in open compute encoder");
-+		cs = tr.access_compute(nullptr, nullptr, scratch.get(), nullptr, barrier_dispatch, true);
++		cs = tr.access_compute(nullptr, nullptr, scratch, nullptr, barrier_dispatch, true);
 +		check(cs.queue_after == 0 && cs.intra_after == barrier_blit && cs.intra_before == barrier_dispatch,
 +			"dispatch on scratch still waits for prior blit ops on scratch");
-+		cs = tr.access_compute(scratch.get(), nullptr, tex_c.get(), &box0, barrier_blit);
++		cs = tr.access_compute(scratch, nullptr, tex_c, &box0, barrier_blit);
 +		check(cs.queue_after == 0 && cs.intra_after == (barrier_blit | barrier_dispatch) && cs.intra_before == barrier_blit,
 +			"blit reading scratch and writing C waits for prior dispatch on scratch and blit on C");
 +		tr.end_compute(1);
 +
 +		// 9. Pass 4 clears A (in-flight V/F/C history at fence 1) and reads C (written by compute at fence 1):
-+		//    C->F is already synced inside Pass 4 by begin_render_check -> use_render_texture(C) emits 0 duplicate!
-+		check(tr.begin_render_check(pass_a) == (barrier_vertex | barrier_fragment | barrier_blit | barrier_dispatch),
++		//    C->F is already synced inside Pass 4 by begin_render_attachments -> use_render_texture(C) emits 0 duplicate!
++		check(begin_clear(tex_a) == (barrier_vertex | barrier_fragment | barrier_blit | barrier_dispatch),
 +			"Pass 4 on A syncs in-flight V/F/C hazards");
-+		check(tr.use_render_texture(tex_c.get(), barrier_fragment) == 0, "C->F already synced inside Pass 4");
++		check(tr.use_render_texture(tex_c, barrier_fragment) == 0, "C->F already synced inside Pass 4");
 +		tr.end_render(1);
 +
 +		// 10. Per-encoder isolation: disjoint Pass 5 (writes D at fence 2) reading C (fence 1) MUST still emit C->F!
-+		render_pass_descriptor pass_d{};
-+		pass_d.color[0].texture = tex_d;
-+		pass_d.color[0].load = load_action::clear;
-+		check(tr.begin_render_check(pass_d) == 0, "disjoint target D needs no barrier");
-+		check(tr.use_render_texture(tex_c.get(), barrier_fragment) == (barrier_blit | barrier_dispatch),
++		check(begin_clear(tex_d) == 0, "disjoint target D needs no barrier");
++		check(tr.use_render_texture(tex_c, barrier_fragment) == (barrier_blit | barrier_dispatch),
 +			"sibling encoder Pass 5 must still emit its own C->F barrier for C");
 +		tr.end_render(2);
 +
 +		// 11. Fence retirement: once fence 1 completes, fence-1 hazards disappear while fence-2 hazards remain.
 +		tr.advance_completed(1);
-+		check(tr.begin_render_check(pass_b) == 0, "completed fence 1 target B needs no barrier");
-+		check(tr.use_render_texture(tex_c.get(), barrier_fragment) == 0, "completed fence 1 texture C needs no barrier");
-+		check(tr.use_render_texture(tex_d.get(), barrier_fragment) == barrier_fragment, "in-flight fence 2 texture D still emits F->F");
++		check(begin_clear(tex_b) == 0, "completed fence 1 target B needs no barrier");
++		check(tr.use_render_texture(tex_c, barrier_fragment) == 0, "completed fence 1 texture C needs no barrier");
++		check(tr.use_render_texture(tex_d, barrier_fragment) == barrier_fragment, "in-flight fence 2 texture D still emits F->F");
 +		tr.end_render(2);
 +
 +		// 12. Pointer retirement via forget(), GPU-idle reset_all(), and 256-op compute cap.
 +		check(tr.tracked_resource_count() == 5, "5 resources tracked");
-+		tr.forget(tex_d.get());
++		tr.forget(tex_d);
 +		check(tr.tracked_resource_count() == 4, "forget() removes retired pointer");
-+		check(tr.use_render_texture(tex_d.get(), barrier_fragment) == 0, "forgotten pointer has no stale hazard");
++		check(tr.use_render_texture(tex_d, barrier_fragment) == 0, "forgotten pointer has no stale hazard");
 +		tr.end_render(2);
 +		tr.reset_all();
 +		check(tr.tracked_resource_count() == 0, "reset_all() clears state on GPU idle");
