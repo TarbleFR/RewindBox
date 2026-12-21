@@ -485,6 +485,7 @@ static void DesmumeMetalSetGameOrientationMask(UIInterfaceOrientationMask mask) 
 @property(nonatomic, copy, nullable) NSString* detail;
 @property(nonatomic, assign) BOOL destructive;
 @property(nonatomic, assign) BOOL checked;
+@property(nonatomic, assign) BOOL disabled;
 @property(nonatomic, copy) void (^handler)(void);
 + (instancetype)rowWithTitle:(NSString*)title
                       detail:(nullable NSString*)detail
@@ -604,16 +605,37 @@ static void DesmumeMetalSetGameOrientationMask(UIInterfaceOrientationMask mask) 
     }
     RBDesmumeMetalMenuRow* row = self.sections[(NSUInteger)indexPath.section][@"rows"][(NSUInteger)indexPath.row];
     cell.textLabel.text = row.title;
-    cell.textLabel.textColor = row.destructive ? UIColor.systemRedColor : UIColor.whiteColor;
+    cell.textLabel.textColor = row.disabled
+                                   ? [UIColor colorWithWhite:0.46 alpha:1.0]
+                                   : (row.destructive ? UIColor.systemRedColor : UIColor.whiteColor);
     cell.detailTextLabel.text = row.detail ?: @"";
-    cell.accessoryType = row.checked ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryDisclosureIndicator;
+    cell.detailTextLabel.textColor = row.disabled
+                                         ? [UIColor colorWithWhite:0.42 alpha:1.0]
+                                         : [UIColor colorWithWhite:0.78 alpha:1.0];
+    cell.accessoryType = row.disabled
+                             ? UITableViewCellAccessoryNone
+                             : (row.checked ? UITableViewCellAccessoryCheckmark
+                                            : UITableViewCellAccessoryDisclosureIndicator);
     cell.tintColor = UIColor.systemBlueColor;
+    cell.selectionStyle = row.disabled ? UITableViewCellSelectionStyleNone : UITableViewCellSelectionStyleDefault;
+    cell.userInteractionEnabled = !row.disabled;
+    if (row.disabled) {
+        cell.accessibilityTraits |= UIAccessibilityTraitNotEnabled;
+    } else {
+        cell.accessibilityTraits &= ~UIAccessibilityTraitNotEnabled;
+    }
     return cell;
+}
+- (BOOL)tableView:(UITableView*)tableView shouldHighlightRowAtIndexPath:(NSIndexPath*)indexPath {
+    (void)tableView;
+    RBDesmumeMetalMenuRow* row = self.sections[(NSUInteger)indexPath.section][@"rows"][(NSUInteger)indexPath.row];
+    return !row.disabled;
 }
 - (void)tableView:(UITableView*)tableView didSelectRowAtIndexPath:(NSIndexPath*)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     _selectedPath = indexPath;
     RBDesmumeMetalMenuRow* row = self.sections[(NSUInteger)indexPath.section][@"rows"][(NSUInteger)indexPath.row];
+    if (row.disabled) return;
     if (row.handler) row.handler();
 }
 @end
@@ -1669,19 +1691,47 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         [s commitGraphicsChange];
     }]];
 
+    const BOOL screen120 = RBFoldableSupportsProMotion120Hz(self.isViewLoaded ? self.view : nil);
+    NSString* fiStateDetail = @"iOS 26+ requis";
+    if (self.metalfxFiSupported) {
+        if (c.frameInterpMode == NEO_NDS_FI_METALFX) {
+            fiStateDetail = (screen120 && c.frameInterpTargetHz >= 100u)
+                                ? @"MetalFX FI (120 Hz)"
+                                : @"MetalFX FI (60 Hz)";
+        } else {
+            fiStateDetail = @"Désactivé";
+        }
+    }
     [gfxRows addObject:[RBDesmumeMetalMenuRow
         rowWithTitle:@"Metal Frame Interpolation"
-              detail:(self.metalfxFiSupported
-                          ? (c.frameInterpMode == NEO_NDS_FI_METALFX ? @"MetalFX FI (120 Hz)" : @"Désactivé")
-                          : @"iOS 26+ requis")
+              detail:fiStateDetail
          destructive:NO handler:^{
         __strong __typeof__(weakSelf) s = weakSelf;
         if (!s || !s.metalfxFiSupported) return;
         NeoDesmumeMetalGraphicsConfig nc = s.graphicsConfig;
         nc.frameInterpMode = (nc.frameInterpMode == NEO_NDS_FI_METALFX) ? NEO_NDS_FI_OFF : NEO_NDS_FI_METALFX;
+        if (nc.frameInterpMode == NEO_NDS_FI_METALFX && !screen120) {
+            nc.frameInterpTargetHz = 60u;
+        }
         s.graphicsConfig = nc;
         [s commitGraphicsChange];
     }]];
+
+    RBDesmumeMetalMenuRow* proMotionRow = [RBDesmumeMetalMenuRow
+        rowWithTitle:@"ProMotion 120 Hz (FI)"
+              detail:(screen120
+                          ? (c.frameInterpTargetHz >= 100u ? @"120 Hz" : @"60 Hz")
+                          : RBFoldableIncompatibleIPhoneLabel(self.localeTag))
+         destructive:NO handler:^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s || !screen120) return;
+        NeoDesmumeMetalGraphicsConfig nc = s.graphicsConfig;
+        nc.frameInterpTargetHz = (nc.frameInterpTargetHz >= 100u) ? 60u : 120u;
+        s.graphicsConfig = nc;
+        [s commitGraphicsChange];
+    }];
+    proMotionRow.disabled = !screen120;
+    [gfxRows addObject:proMotionRow];
 
     [gfxRows addObject:[RBDesmumeMetalMenuRow
         rowWithTitle:@"Disposition des écrans"

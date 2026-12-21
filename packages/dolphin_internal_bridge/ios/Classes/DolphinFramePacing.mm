@@ -10,6 +10,9 @@
 #else
 #import "NeoExternalDisplayPreferences.h"
 #endif
+#if __has_include(<rewind_translation/RewindTranslation.h>)
+#import <rewind_translation/RewindTranslation.h>
+#endif
 #include <mach/mach.h>
 #include <sys/utsname.h>
 #include <algorithm>
@@ -337,7 +340,12 @@ static double DOLMemoryFootprintMB(void) {
       if([key isEqual:DOLProfileKey])self.navigationItem.prompt=[self text:@"restartHelp"];
     }];
     // A 60-Hz screen cannot be made 120 Hz. Low-power throttling does not erase the user's selection.
-    if([key isEqual:DOLRefreshKey] && value.integerValue==120 && self.pacing.maximumHz<120)action.enabled=NO;
+#if __has_include(<rewind_translation/RewindTranslation.h>)
+    const BOOL supports120 = RBFoldableSupportsProMotion120Hz(self.isViewLoaded ? self.view : nil);
+#else
+    const BOOL supports120 = (self.pacing.maximumHz >= 120);
+#endif
+    if([key isEqual:DOLRefreshKey] && value.integerValue==120 && !supports120)action.enabled=NO;
     [alert addAction:action];
   }
   [alert addAction:[UIAlertAction actionWithTitle:[self text:@"cancel"] style:UIAlertActionStyleCancel handler:nil]];
@@ -377,7 +385,19 @@ static double DOLMemoryFootprintMB(void) {
     if(page && self.navigationController)[self.navigationController pushViewController:page animated:YES];
     return;
   }
-  if(path.row==0)[self choose:@[@0,@60,@120] names:@[[self text:@"automatic"],@"60 Hz",@"120 Hz"] key:DOLRefreshKey cell:cell];
+  if(path.row==0) {
+#if __has_include(<rewind_translation/RewindTranslation.h>)
+    const BOOL supports120 = RBFoldableSupportsProMotion120Hz(self.isViewLoaded ? self.view : nil);
+    NSString* label120 = supports120
+        ? @"120 Hz (ProMotion)"
+        : [NSString stringWithFormat:@"120 Hz (ProMotion — %@)", RBFoldableIncompatibleIPhoneLabel(self.pacing.locale)];
+#else
+    NSString* label120 = self.pacing.maximumHz >= 120
+        ? @"120 Hz (ProMotion)"
+        : @"120 Hz (ProMotion — iPhone non compatible)";
+#endif
+    [self choose:@[@0,@60,@120] names:@[[self text:@"automatic"],@"60 Hz",label120] key:DOLRefreshKey cell:cell];
+  }
   else if(path.row==1)[self choose:@[@0,@1,@2] names:@[[self text:@"legacy"],[self text:@"metal"],[self text:@"hybrid"]] key:DOLProfileKey cell:cell];
   else if(path.row==2){[self.pacing refreshPreference];[table reloadData];}
   else if(path.row==3)[self chooseExternalDisplay:cell];

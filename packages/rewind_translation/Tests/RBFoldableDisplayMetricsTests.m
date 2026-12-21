@@ -141,4 +141,28 @@
     XCTAssertTrue(CGRectContainsRect(safe, shifted));
 }
 
+- (void)testProMotion120HzHardwareDetectionAndLocalizedLabel {
+    XCTAssertFalse(RBFoldableMachineSupportsProMotion120Hz(@"iPhone13,4")); // 12 Pro Max (60 Hz)
+    XCTAssertFalse(RBFoldableMachineSupportsProMotion120Hz(@"iPhone14,5")); // 13 (60 Hz)
+    XCTAssertFalse(RBFoldableMachineSupportsProMotion120Hz(@"iPhone14,7")); // 14 (60 Hz)
+    XCTAssertFalse(RBFoldableMachineSupportsProMotion120Hz(@"iPhone15,4")); // 15 (60 Hz)
+    XCTAssertFalse(RBFoldableMachineSupportsProMotion120Hz(@"iPhone17,3")); // 16 (60 Hz)
+    XCTAssertFalse(RBFoldableMachineSupportsProMotion120Hz(@"iPhone17,4")); // 16 Plus (60 Hz)
+    XCTAssertFalse(RBFoldableMachineSupportsProMotion120Hz(@"iPhone17,5")); // 16e (60 Hz)
+
+    XCTAssertTrue(RBFoldableMachineSupportsProMotion120Hz(@"iPhone14,2"));  // 13 Pro
+    XCTAssertTrue(RBFoldableMachineSupportsProMotion120Hz(@"iPhone14,3"));  // 13 Pro Max
+    XCTAssertTrue(RBFoldableMachineSupportsProMotion120Hz(@"iPhone15,2"));  // 14 Pro
+    XCTAssertTrue(RBFoldableMachineSupportsProMotion120Hz(@"iPhone15,3"));  // 14 Pro Max
+    XCTAssertTrue(RBFoldableMachineSupportsProMotion120Hz(@"iPhone16,1"));  // 15 Pro
+    XCTAssertTrue(RBFoldableMachineSupportsProMotion120Hz(@"iPhone16,2"));  // 15 Pro Max
+    XCTAssertTrue(RBFoldableMachineSupportsProMotion120Hz(@"iPhone17,1"));  // 16 Pro
+    XCTAssertTrue(RBFoldableMachineSupportsProMotion120Hz(@"iPhone17,2"));  // 16 Pro Max
+    XCTAssertTrue(RBFoldableMachineSupportsProMotion120Hz(@"iPhone18,3"));  // 17
+    XCTAssertTrue(RBFoldableMachineSupportsProMotion120Hz(@"iPhone18,4"));  // Air
+
+    XCTAssertEqualObjects(RBFoldableIncompatibleIPhoneLabel(@"fr_FR"), @"iPhone non compatible");
+    XCTAssertEqualObjects(RBFoldableIncompatibleIPhoneLabel(@"en_US"), @"Incompatible iPhone");
+}
+
 @end

@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import '../../l10n/metal_fx_interpolation_locale.dart';
 import '../../services/beetle_metal_internal_service.dart';
 import '../../services/libretro_internal_service.dart';
+import '../../services/ui_refresh_rate_service.dart';
 
 /// PlayStation 1 Native Metal 4 Settings & Offline Upscale Studio Screen.
 /// Supports English & French localization directly from the active Locale.
@@ -25,6 +26,7 @@ class _LibretroPs1MetalSettingsScreenState
     extends State<LibretroPs1MetalSettingsScreen> {
   BeetleMetalSettings _s = BeetleMetalSettings.defaults;
   BeetleMetalAvailability _avail = BeetleMetalAvailability.unavailable;
+  bool _supports120Hz = true;
   Map<String, Map<String, int>> _gameCtrlOverrides = const <String, Map<String, int>>{};
   Map<String, dynamic> _studioScan = const <String, dynamic>{};
   String? _selectedModelPath;
@@ -71,6 +73,7 @@ class _LibretroPs1MetalSettingsScreenState
   Future<void> _load() async {
     final s = await BeetleMetalInternalService.loadSettings();
     final a = await BeetleMetalInternalService.availability();
+    final supports120 = await UiRefreshRateService.instance.probeSupportsProMotion120Hz();
     final ctrlOverrides = await BeetleMetalInternalService.loadAllGameControllerOverrides();
     final saves = await LibretroInternalService.savesDirectory();
     final models = await BeetleMetalInternalService.modelsDirectory();
@@ -82,6 +85,7 @@ class _LibretroPs1MetalSettingsScreenState
     setState(() {
       _s = s;
       _avail = a;
+      _supports120Hz = supports120;
       _gameCtrlOverrides = ctrlOverrides;
       _studioScan = scan;
       _batchRunning = scan['batchRunning'] == true;
@@ -504,10 +508,24 @@ class _LibretroPs1MetalSettingsScreenState
                 SegmentedButton<int>(
                   segments: [
                     ButtonSegment(value: 60, label: Text(_mfx('ps1Fi60Hz'))),
-                    ButtonSegment(value: 120, label: Text(_mfx('ps1Fi120Hz'))),
+                    ButtonSegment(
+                      value: 120,
+                      enabled: _supports120Hz,
+                      label: Text(
+                        _supports120Hz
+                            ? _mfx('ps1Fi120Hz')
+                            : '${_mfx('ps1Fi120Hz')} (${_mfx('proMotionUnsupportedPhone')})',
+                        style: _supports120Hz
+                            ? null
+                            : TextStyle(color: theme.disabledColor),
+                      ),
+                    ),
                   ],
-                  selected: {_s.frameInterpTargetHz >= 100 ? 120 : 60},
-                  onSelectionChanged: (v) => _update(_s.copyWith(frameInterpTargetHz: v.first)),
+                  selected: {(_supports120Hz && _s.frameInterpTargetHz >= 100) ? 120 : 60},
+                  onSelectionChanged: (v) {
+                    if (v.first >= 100 && !_supports120Hz) return;
+                    _update(_s.copyWith(frameInterpTargetHz: v.first));
+                  },
                 ),
               ],
             ],

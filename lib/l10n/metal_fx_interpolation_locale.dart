@@ -25,6 +25,7 @@ abstract final class MetalFxInterpolationLocale {
       'ps1FiUnavailable':
           'Unavailable on this device (requires iOS 26+ with MetalFX Frame Interpolation).',
       'ps1FiTargetHzLabel': 'Frame Interpolation Target Rate',
+      'proMotionUnsupportedPhone': 'Incompatible iPhone',
       'ps1Fi60Hz': '60 Hz (30→60)',
       'ps1Fi120Hz': '120 Hz (ProMotion)',
 
@@ -90,6 +91,7 @@ abstract final class MetalFxInterpolationLocale {
       'ps1FiUnavailable':
           'Indisponible sur cet appareil (nécessite iOS 26+ avec MetalFX Frame Interpolation).',
       'ps1FiTargetHzLabel': 'Fréquence cible de l’interpolation',
+      'proMotionUnsupportedPhone': 'iPhone non compatible',
       'ps1Fi60Hz': '60 Hz (30→60)',
       'ps1Fi120Hz': '120 Hz (ProMotion)',
 
@@ -154,6 +156,7 @@ abstract final class MetalFxInterpolationLocale {
       'ps1FiUnavailable':
           'Auf diesem Gerät nicht verfügbar (erfordert iOS 26+ mit MetalFX-Bildinterpolation).',
       'ps1FiTargetHzLabel': 'Ziel-Bildwiederholrate der Interpolation',
+      'proMotionUnsupportedPhone': 'Nicht kompatibles iPhone',
       'ps1Fi60Hz': '60 Hz (30→60)',
       'ps1Fi120Hz': '120 Hz (ProMotion)',
 
@@ -219,6 +222,7 @@ abstract final class MetalFxInterpolationLocale {
       'ps1FiUnavailable':
           'No disponible en este dispositivo (requiere iOS 26+ con interpolación de fotogramas MetalFX).',
       'ps1FiTargetHzLabel': 'Frecuencia objetivo de interpolación',
+      'proMotionUnsupportedPhone': 'iPhone no compatible',
       'ps1Fi60Hz': '60 Hz (30→60)',
       'ps1Fi120Hz': '120 Hz (ProMotion)',
 
@@ -284,6 +288,7 @@ abstract final class MetalFxInterpolationLocale {
       'ps1FiUnavailable':
           'Non disponibile su questo dispositivo (richiede iOS 26+ con MetalFX Frame Interpolation).',
       'ps1FiTargetHzLabel': 'Frequenza target interpolazione',
+      'proMotionUnsupportedPhone': 'iPhone non compatibile',
       'ps1Fi60Hz': '60 Hz (30→60)',
       'ps1Fi120Hz': '120 Hz (ProMotion)',
 
@@ -349,6 +354,7 @@ abstract final class MetalFxInterpolationLocale {
       'ps1FiUnavailable':
           'Indisponível neste dispositivo (requer iOS 26+ com MetalFX Frame Interpolation).',
       'ps1FiTargetHzLabel': 'Frequência alvo da interpolação',
+      'proMotionUnsupportedPhone': 'iPhone incompatível',
       'ps1Fi60Hz': '60 Hz (30→60)',
       'ps1Fi120Hz': '120 Hz (ProMotion)',
 
@@ -414,6 +420,7 @@ abstract final class MetalFxInterpolationLocale {
       'ps1FiUnavailable':
           'Недоступно на этом устройстве (требуется iOS 26+ с MetalFX Frame Interpolation).',
       'ps1FiTargetHzLabel': 'Целевая частота интерполяции',
+      'proMotionUnsupportedPhone': 'Несовместимый iPhone',
       'ps1Fi60Hz': '60 Гц (30→60)',
       'ps1Fi120Hz': '120 Гц (ProMotion)',
 
@@ -479,6 +486,7 @@ abstract final class MetalFxInterpolationLocale {
       'ps1FiUnavailable':
           'Tidak tersedia di perangkat ini (memerlukan iOS 26+ dengan MetalFX Frame Interpolation).',
       'ps1FiTargetHzLabel': 'Target Frekuensi Interpolasi',
+      'proMotionUnsupportedPhone': 'iPhone tidak kompatibel',
       'ps1Fi60Hz': '60 Hz (30→60)',
       'ps1Fi120Hz': '120 Hz (ProMotion)',
 
@@ -543,6 +551,7 @@ abstract final class MetalFxInterpolationLocale {
       'ps1FiUnavailable':
           'この端末では利用できません（iOS 26+ と MetalFX フレーム補間が必要です）。',
       'ps1FiTargetHzLabel': 'フレーム補間の目標リフレッシュレート',
+      'proMotionUnsupportedPhone': '非対応の iPhone',
       'ps1Fi60Hz': '60 Hz (30→60)',
       'ps1Fi120Hz': '120 Hz (ProMotion)',
 
@@ -606,6 +615,7 @@ abstract final class MetalFxInterpolationLocale {
       'ps1FiUnavailable':
           '이 기기에서는 사용할 수 없습니다(iOS 26+ 및 MetalFX 프레임 보간 필요).',
       'ps1FiTargetHzLabel': '프레임 보간 목표 주사율',
+      'proMotionUnsupportedPhone': '호환되지 않는 iPhone',
       'ps1Fi60Hz': '60 Hz (30→60)',
       'ps1Fi120Hz': '120 Hz (ProMotion)',
 
@@ -667,6 +677,7 @@ abstract final class MetalFxInterpolationLocale {
           '通过 GPU 光流在原生帧之间生成中间帧，在不改变游戏原生速度的前提下让画面更流畅（iOS 26+ ProMotion 支持 30→60、50→100 或 60→120 FPS）。默认关闭；遇到 FMV 过场、场景切换或机身发热时自动暂停。',
       'ps1FiUnavailable': '此设备不可用（需要 iOS 26+ 及 MetalFX 帧插值支持）。',
       'ps1FiTargetHzLabel': '帧插值目标刷新率',
+      'proMotionUnsupportedPhone': '不兼容的 iPhone',
       'ps1Fi60Hz': '60 Hz（30→60）',
       'ps1Fi120Hz': '120 Hz（ProMotion）',
 
@@ -726,6 +737,7 @@ abstract final class MetalFxInterpolationLocale {
           '透過 GPU 光流在原生影格之間生成中間影格，在不改變遊戲原生速度的前提下讓動態更流暢（iOS 26+ ProMotion 支援 30→60、50→100 或 60→120 FPS）。預設關閉；遇到 FMV 過場、場景切換或機身發熱時會自動暫停。',
       'ps1FiUnavailable': '此裝置無法使用（需要 iOS 26+ 及 MetalFX 影格插補支援）。',
       'ps1FiTargetHzLabel': '影格插補目標更新率',
+      'proMotionUnsupportedPhone': '不相容的 iPhone',
       'ps1Fi60Hz': '60 Hz（30→60）',
       'ps1Fi120Hz': '120 Hz（ProMotion）',
 

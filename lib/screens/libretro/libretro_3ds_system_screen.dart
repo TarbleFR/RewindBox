@@ -17,6 +17,7 @@ import '../../services/libretro_core_option_store.dart';
 import '../../services/logger_service.dart';
 import '../../services/rpcs3_save_exchange_service.dart' show Rpcs3SaveExchangeService;
 import '../../services/storage/storage_import_activity.dart';
+import '../../services/ui_refresh_rate_service.dart';
 import '../../widgets/confirm_action_dialog.dart';
 import 'libretro_library_actions.dart' show libretroLibraryLocation;
 import 'libretro_skin_manager_screen.dart';
@@ -1742,6 +1743,7 @@ class _AzaharMetalEngineCardState extends State<_AzaharMetalEngineCard> {
   bool _metal4Supported = false;
   bool _metalfxSpatialSupported = false;
   bool _metalfxFiSupported = false;
+  bool _supports120Hz = true;
   String _metalDevice = '';
 
   @override
@@ -1753,6 +1755,7 @@ class _AzaharMetalEngineCardState extends State<_AzaharMetalEngineCard> {
   Future<void> _load() async {
     final settings = await AzaharMetalInternalService.loadSettings();
     final avail = await AzaharMetalInternalService.availability();
+    final supports120 = await UiRefreshRateService.instance.probeSupportsProMotion120Hz();
     if (!mounted) return;
     setState(() {
       _settings = settings;
@@ -1760,6 +1763,7 @@ class _AzaharMetalEngineCardState extends State<_AzaharMetalEngineCard> {
       _metal4Supported = avail.metal4Supported;
       _metalfxSpatialSupported = avail.metalfxSpatialSupported;
       _metalfxFiSupported = avail.metalfxFiSupported;
+      _supports120Hz = supports120;
       _metalDevice = avail.metalDevice;
     });
   }
@@ -1947,15 +1951,21 @@ class _AzaharMetalEngineCardState extends State<_AzaharMetalEngineCard> {
               if (_settings.frameInterpMode != 0) ...[
                 const SizedBox(height: 8),
                 DropdownButtonFormField<int>(
-                  key: ValueKey('n3ds_fi_hz_${_settings.frameInterpTargetHz}'),
-                  initialValue: _settings.frameInterpTargetHz >= 100 ? 120 : 60,
+                  key: ValueKey('n3ds_fi_hz_${_supports120Hz ? _settings.frameInterpTargetHz : 60}_$_supports120Hz'),
+                  initialValue: (_supports120Hz && _settings.frameInterpTargetHz >= 100) ? 120 : 60,
                   decoration: InputDecoration(
                     labelText: MetalFxInterpolationLocale.text(context, 'n3dsFiTargetHzLabel'),
                   ),
                   items: [
                     DropdownMenuItem(
                       value: 120,
-                      child: Text(MetalFxInterpolationLocale.text(context, 'n3dsFi120Hz')),
+                      enabled: _supports120Hz,
+                      child: Text(
+                        _supports120Hz
+                            ? MetalFxInterpolationLocale.text(context, 'n3dsFi120Hz')
+                            : '${MetalFxInterpolationLocale.text(context, 'n3dsFi120Hz')} — ${MetalFxInterpolationLocale.text(context, 'proMotionUnsupportedPhone')}',
+                        style: _supports120Hz ? null : TextStyle(color: theme.disabledColor),
+                      ),
                     ),
                     DropdownMenuItem(
                       value: 60,
@@ -1963,7 +1973,7 @@ class _AzaharMetalEngineCardState extends State<_AzaharMetalEngineCard> {
                     ),
                   ],
                   onChanged: (v) async {
-                    if (v == null) return;
+                    if (v == null || (v >= 100 && !_supports120Hz)) return;
                     await AzaharMetalInternalService.setFrameInterpTargetHz(v);
                     await _load();
                   },

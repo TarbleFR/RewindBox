@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../../l10n/metal_fx_interpolation_locale.dart';
 import '../../services/desmume_metal_internal_service.dart';
+import '../../services/ui_refresh_rate_service.dart';
 
 /// Nintendo DS Native Metal 4 Graphics, MetalFX, Frame Interpolation & Engine
 /// Coexistence Settings Screen.
@@ -21,6 +22,7 @@ class _LibretroDsMetalSettingsScreenState
     extends State<LibretroDsMetalSettingsScreen> {
   DesmumeMetalSettings _s = DesmumeMetalSettings.defaults;
   DesmumeMetalAvailability _avail = DesmumeMetalAvailability.unavailable;
+  bool _supports120Hz = true;
   StreamSubscription<Map<String, dynamic>>? _sub;
 
   bool get _fr =>
@@ -50,10 +52,12 @@ class _LibretroDsMetalSettingsScreenState
   Future<void> _load() async {
     final s = await DesmumeMetalInternalService.loadSettings();
     final a = await DesmumeMetalInternalService.availability();
+    final supports120 = await UiRefreshRateService.instance.probeSupportsProMotion120Hz();
     if (!mounted) return;
     setState(() {
       _s = s;
       _avail = a;
+      _supports120Hz = supports120;
     });
   }
 
@@ -200,15 +204,23 @@ class _LibretroDsMetalSettingsScreenState
               if (_s.frameInterpMode == 1) ...[
                 const SizedBox(height: 8),
                 DropdownButtonFormField<int>(
-                  key: ValueKey('fi_hz_${_s.frameInterpTargetHz}'),
-                  initialValue: _s.frameInterpTargetHz >= 100 ? 120 : 60,
+                  key: ValueKey('fi_hz_${_supports120Hz ? _s.frameInterpTargetHz : 60}_${_supports120Hz}'),
+                  initialValue: (_supports120Hz && _s.frameInterpTargetHz >= 100) ? 120 : 60,
                   decoration: InputDecoration(
                     labelText: _mfx('dsFiTargetHzLabel'),
                   ),
                   items: [
                     DropdownMenuItem(
                       value: 120,
-                      child: Text(_mfx('dsFi120Hz')),
+                      enabled: _supports120Hz,
+                      child: Text(
+                        _supports120Hz
+                            ? _mfx('dsFi120Hz')
+                            : '${_mfx('dsFi120Hz')} — ${_mfx('proMotionUnsupportedPhone')}',
+                        style: _supports120Hz
+                            ? null
+                            : TextStyle(color: theme.disabledColor),
+                      ),
                     ),
                     DropdownMenuItem(
                       value: 60,
@@ -216,7 +228,8 @@ class _LibretroDsMetalSettingsScreenState
                     ),
                   ],
                   onChanged: (v) {
-                    if (v != null) _update(_s.copyWith(frameInterpTargetHz: v));
+                    if (v == null || (v >= 100 && !_supports120Hz)) return;
+                    _update(_s.copyWith(frameInterpTargetHz: v));
                   },
                 ),
               ],

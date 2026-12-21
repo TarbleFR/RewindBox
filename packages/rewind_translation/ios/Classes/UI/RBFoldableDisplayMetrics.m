@@ -3,6 +3,7 @@
 #import <math.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
+#import <sys/sysctl.h>
 
 // =============================================================================
 // RewindBox Shared Foldable / iPhone Duo Display Metrics
@@ -544,4 +545,75 @@ CGRect RBFoldableAvoidRect(CGRect candidate,
         }
     }
     return found ? best : candidate;
+}
+
+// =============================================================================
+// ProMotion 120 Hz Hardware Compatibility & Localized Label
+// =============================================================================
+
+static NSString *RBFoldableCurrentMachineIdentifier(void) {
+    char buf[128] = {0};
+    size_t len = sizeof(buf) - 1;
+    if (sysctlbyname("hw.machine", buf, &len, NULL, 0) != 0 || len == 0) {
+        return @"";
+    }
+    buf[sizeof(buf) - 1] = '\0';
+    return [NSString stringWithUTF8String:buf] ?: @"";
+}
+
+BOOL RBFoldableMachineSupportsProMotion120Hz(NSString * _Nullable machine) {
+    if (machine.length == 0 || ![machine hasPrefix:@"iPhone"]) {
+        return NO;
+    }
+    const char *s = machine.UTF8String;
+    if (s == NULL) return NO;
+    int major = 0, minor = 0;
+    if (sscanf(s, "iPhone%d,%d", &major, &minor) != 2) {
+        return NO;
+    }
+    // iPhone 17 lineup (iPhone18,x) and newer all ship with ProMotion 120 Hz.
+    if (major >= 18) return YES;
+    // iPhone 16 Pro (17,1) & 16 Pro Max (17,2) have ProMotion; 16 / 16 Plus / 16e (17,3..5) are 60 Hz.
+    if (major == 17) return (minor == 1 || minor == 2);
+    // iPhone 15 Pro (16,1) & 15 Pro Max (16,2) have ProMotion.
+    if (major == 16) return (minor == 1 || minor == 2);
+    // iPhone 14 Pro (15,2) & 14 Pro Max (15,3) have ProMotion; 15 / 15 Plus (15,4..5) are 60 Hz.
+    if (major == 15) return (minor == 2 || minor == 3);
+    // iPhone 13 Pro (14,2) & 13 Pro Max (14,3) introduced ProMotion; 13 / mini / SE3 / 14 / 14 Plus are 60 Hz.
+    if (major == 14) return (minor == 2 || minor == 3);
+    return NO;
+}
+
+BOOL RBFoldableSupportsProMotion120Hz(UIView * _Nullable view) {
+    if (RBFoldableMaxRefreshRateForView(view) >= 100) {
+        return YES;
+    }
+    // Low Power Mode temporarily caps UIScreen.maximumFramesPerSecond to 60 Hz
+    // even on ProMotion iPhones; verify the hardware model before marking it incompatible.
+    if (NSProcessInfo.processInfo.lowPowerModeEnabled) {
+        return RBFoldableMachineSupportsProMotion120Hz(RBFoldableCurrentMachineIdentifier());
+    }
+    return NO;
+}
+
+NSString *RBFoldableIncompatibleIPhoneLabel(NSString * _Nullable locale) {
+    NSString *tag = locale.length > 0 ? locale : (NSLocale.preferredLanguages.firstObject ?: @"en");
+    NSString *lower = [tag.lowercaseString stringByReplacingOccurrencesOfString:@"_" withString:@"-"];
+    if ([lower hasPrefix:@"fr"]) return @"iPhone non compatible";
+    if ([lower hasPrefix:@"es"]) return @"iPhone no compatible";
+    if ([lower hasPrefix:@"de"]) return @"Nicht kompatibles iPhone";
+    if ([lower hasPrefix:@"it"]) return @"iPhone non compatibile";
+    if ([lower hasPrefix:@"pt"]) return @"iPhone incompatível";
+    if ([lower hasPrefix:@"ru"]) return @"Несовместимый iPhone";
+    if ([lower hasPrefix:@"id"]) return @"iPhone tidak kompatibel";
+    if ([lower hasPrefix:@"ja"]) return @"非対応の iPhone";
+    if ([lower hasPrefix:@"ko"]) return @"호환되지 않는 iPhone";
+    if ([lower hasPrefix:@"zh"]) {
+        if ([lower containsString:@"hant"] || [lower containsString:@"-tw"] ||
+            [lower containsString:@"-hk"] || [lower containsString:@"-mo"]) {
+            return @"不相容的 iPhone";
+        }
+        return @"不兼容的 iPhone";
+    }
+    return @"Incompatible iPhone";
 }

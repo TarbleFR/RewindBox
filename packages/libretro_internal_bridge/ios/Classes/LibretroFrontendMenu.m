@@ -15,6 +15,9 @@
 #import <neo_shader_kit/NeoShaderCatalog.h>
 #import <neo_shader_kit/NeoShaderStorage.h>
 #import <neo_shader_kit/NeoSlangRenderer.h>
+#if __has_include(<rewind_translation/RewindTranslation.h>)
+#import <rewind_translation/RewindTranslation.h>
+#endif
 
 /// "Commandes › Opacité": range and step of the slider, and the values used
 /// while nothing is stored, as LibretroSession draws the controls:
@@ -3151,14 +3154,26 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
     [fiRows addObject:row];
   }
   if (s.frameInterpMode != LibretroVideoFrameInterpModeOff) {
+#if __has_include(<rewind_translation/RewindTranslation.h>)
+    const BOOL screen120 = RBFoldableSupportsProMotion120Hz(nil);
+    NSString *incompatibleLabel = RBFoldableIncompatibleIPhoneLabel(_host.uiLocale);
+#else
+    const BOOL screen120 = YES;
+    NSString *incompatibleLabel = @"iPhone non compatible";
+#endif
     LibretroMenuRow *hz120 = [LibretroMenuRow rowWithTitle:[self text:@"videoFrameInterp120Hz"]
                                                     action:^(LibretroMenuPage *page) {
+                                                      if (!screen120) return;
                                                       [weakSelf applyVideoValue:@(120)
                                                                          forKey:LibretroSettingVideoFrameInterpTargetHz
                                                                           state:state];
                                                       [page rebuild];
                                                     }];
-    hz120.checked = (s.frameInterpTargetHz >= 100);
+    hz120.enabled = screen120;
+    hz120.checked = screen120 && (s.frameInterpTargetHz >= 100);
+    if (!screen120) {
+      hz120.detail = incompatibleLabel;
+    }
     hz120.identifier = @"libretro-video-fi-hz-120";
     [fiRows addObject:hz120];
 
@@ -3169,7 +3184,7 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
                                                                          state:state];
                                                      [page rebuild];
                                                    }];
-    hz60.checked = (s.frameInterpTargetHz < 100);
+    hz60.checked = !screen120 || (s.frameInterpTargetHz < 100);
     hz60.identifier = @"libretro-video-fi-hz-60";
     [fiRows addObject:hz60];
 

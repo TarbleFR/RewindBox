@@ -97,6 +97,27 @@ class UiRefreshRateService extends ChangeNotifier with WidgetsBindingObserver {
   /// Native state, null until the first [refresh] completes.
   UiRefreshRateState? get state => _state;
 
+  /// Whether the current device display supports ProMotion 120 Hz.
+  /// Returns `true` on non-iOS hosts, while unprobed, when `screenMaxHz > 60`,
+  /// or while Low Power Mode temporarily masks a ProMotion display at 60 Hz.
+  /// Returns `false` on iOS when the display is confirmed at 60 Hz or below.
+  bool get supportsProMotion120Hz {
+    if (!isSupportedPlatform) return true;
+    final current = _state;
+    if (current == null || current.screenMaxHz <= 0) return true;
+    return current.screenSupportsHighRate || current.screenCapabilityUnknown;
+  }
+
+  /// Ensures native display refresh capability has been read at least once and
+  /// returns [supportsProMotion120Hz].
+  Future<bool> probeSupportsProMotion120Hz() async {
+    if (!isSupportedPlatform) return true;
+    if (_state == null) {
+      await refresh();
+    }
+    return supportsProMotion120Hz;
+  }
+
   bool get saving => _saving;
 
   /// Last action error (cleared by the next successful action).

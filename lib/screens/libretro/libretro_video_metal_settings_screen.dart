@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../l10n/libretro_locale.dart';
+import '../../l10n/metal_fx_interpolation_locale.dart';
 import '../../services/libretro_core_catalog.dart';
 import '../../services/libretro_video_settings_service.dart';
 import '../../services/logger_service.dart';
@@ -587,46 +588,68 @@ class _LibretroVideoMetalSettingsScreenState
                                   key: const ValueKey(
                                       'libretro-video-fi-unavailable'),
                                 )
-                              else if (_caps.maxRefreshRate < 100)
+                              else if (_caps.maxRefreshRate > 0 && _caps.maxRefreshRate < 100)
                                 _statusNotice(
                                   theme,
                                   Icons.speed_rounded,
-                                  _f('videoFrameInterpNeeds120Hz',
-                                      {'hz': _caps.maxRefreshRate}),
+                                  '${MetalFxInterpolationLocale.text(context, 'proMotionUnsupportedPhone')} — ${_f('videoFrameInterpNeeds120Hz', {'hz': _caps.maxRefreshRate})}',
                                   key: const ValueKey(
                                       'libretro-video-fi-low-refresh'),
                                 ),
                               if (_settings.frameInterp != 'off') ...[
                                 const SizedBox(height: 10),
-                                DropdownButtonFormField<int>(
-                                  key: ValueKey(
-                                      'fi_hz_${_settings.frameInterpTargetHz}'),
-                                  initialValue: _settings.frameInterpTargetHz,
-                                  decoration: InputDecoration(
-                                    labelText: _t('videoFrameInterpTargetHz'),
-                                  ),
-                                  items: [
-                                    DropdownMenuItem(
-                                      value: 120,
-                                      child: Text(_t('videoFrameInterp120Hz')),
-                                    ),
-                                    DropdownMenuItem(
-                                      value: 60,
-                                      child: Text(_t('videoFrameInterp60Hz')),
-                                    ),
-                                  ],
-                                  onChanged: _saving
-                                      ? null
-                                      : (v) {
-                                          if (v == null) return;
-                                          unawaited(_save(
-                                            LibretroVideoSettings
-                                                .keyFrameInterpTargetHz,
-                                            v,
-                                            _settings.copyWith(
-                                                frameInterpTargetHz: v),
-                                          ));
-                                        },
+                                Builder(
+                                  builder: (context) {
+                                    final supports120Hz =
+                                        _caps.maxRefreshRate <= 0 ||
+                                        _caps.maxRefreshRate >= 100;
+                                    final effectiveHz =
+                                        (!supports120Hz &&
+                                                _settings.frameInterpTargetHz >= 100)
+                                            ? 60
+                                            : _settings.frameInterpTargetHz;
+                                    return DropdownButtonFormField<int>(
+                                      key: ValueKey(
+                                          'fi_hz_${effectiveHz}_$supports120Hz'),
+                                      initialValue: effectiveHz,
+                                      decoration: InputDecoration(
+                                        labelText: _t('videoFrameInterpTargetHz'),
+                                      ),
+                                      items: [
+                                        DropdownMenuItem(
+                                          value: 120,
+                                          enabled: supports120Hz,
+                                          child: Text(
+                                            supports120Hz
+                                                ? _t('videoFrameInterp120Hz')
+                                                : '${_t('videoFrameInterp120Hz')} — ${MetalFxInterpolationLocale.text(context, 'proMotionUnsupportedPhone')}',
+                                            style: supports120Hz
+                                                ? null
+                                                : TextStyle(color: theme.disabledColor),
+                                          ),
+                                        ),
+                                        DropdownMenuItem(
+                                          value: 60,
+                                          child: Text(_t('videoFrameInterp60Hz')),
+                                        ),
+                                      ],
+                                      onChanged: _saving
+                                          ? null
+                                          : (v) {
+                                              if (v == null ||
+                                                  (v >= 100 && !supports120Hz)) {
+                                                return;
+                                              }
+                                              unawaited(_save(
+                                                LibretroVideoSettings
+                                                    .keyFrameInterpTargetHz,
+                                                v,
+                                                _settings.copyWith(
+                                                    frameInterpTargetHz: v),
+                                              ));
+                                            },
+                                    );
+                                  },
                                 ),
                                 SwitchListTile(
                                   key: const ValueKey(

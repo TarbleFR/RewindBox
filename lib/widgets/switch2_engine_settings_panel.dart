@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 
+import '../l10n/metal_fx_interpolation_locale.dart';
 import '../l10n/switch2_settings_locale.dart';
 import '../services/s2arm_internal_service.dart';
+import '../services/ui_refresh_rate_service.dart';
 
 typedef S2ArmSettingsLoader = Future<S2ArmSettings?> Function();
 typedef S2ArmSettingsSaver = Future<S2ArmSettings?> Function(S2ArmSettings settings);
@@ -53,6 +55,7 @@ class _Switch2EngineSettingsPanelState extends State<Switch2EngineSettingsPanel>
   bool _custom = false;
   bool _loaded = false;
   bool _busy = false;
+  bool _supports120Hz = true;
 
   /// No value can be changed now: one is being stored, or the game has no profile yet (game scope; "Customize" first).
   bool get _locked => _busy || (widget.gameId != null && !_custom);
@@ -78,10 +81,12 @@ class _Switch2EngineSettingsPanelState extends State<Switch2EngineSettingsPanel>
     } catch (_) {
       settings = null;
     }
+    final supports120 = await UiRefreshRateService.instance.probeSupportsProMotion120Hz();
     if (!mounted) return;
     setState(() {
       _settings = settings;
       _custom = custom;
+      _supports120Hz = supports120;
       _loaded = true;
     });
   }
@@ -174,7 +179,9 @@ class _Switch2EngineSettingsPanelState extends State<Switch2EngineSettingsPanel>
     required String value,
     required Map<String, String> labels,
     required ValueChanged<String> onChanged,
+    Set<String> disabledValues = const <String>{},
   }) {
+    final disabledColor = Theme.of(context).disabledColor;
     return ListTile(
       title: Text(title),
       trailing: ConstrainedBox(
@@ -186,12 +193,26 @@ class _Switch2EngineSettingsPanelState extends State<Switch2EngineSettingsPanel>
           isExpanded: true,
           items: [
             for (final entry in labels.entries)
-              DropdownMenuItem<String>(value: entry.key, child: Text(entry.value, overflow: TextOverflow.ellipsis)),
+              DropdownMenuItem<String>(
+                value: entry.key,
+                enabled: !disabledValues.contains(entry.key),
+                child: Text(
+                  entry.value,
+                  overflow: TextOverflow.ellipsis,
+                  style: disabledValues.contains(entry.key)
+                      ? TextStyle(color: disabledColor)
+                      : null,
+                ),
+              ),
           ],
           onChanged: _locked
               ? null
               : (selected) {
-                  if (selected != null && selected != value) onChanged(selected);
+                  if (selected != null &&
+                      selected != value &&
+                      !disabledValues.contains(selected)) {
+                    onChanged(selected);
+                  }
                 },
         ),
       ),
@@ -299,8 +320,14 @@ class _Switch2EngineSettingsPanelState extends State<Switch2EngineSettingsPanel>
         _dropdown(
           key: const ValueKey('s2arm-setting-display-rate'),
           title: _t('displayRate'),
-          value: settings.displayRate,
-          labels: {for (final entry in _displayRateKeys.entries) entry.key: _t(entry.value)},
+          value: (!_supports120Hz && settings.displayRate == '120') ? '60' : settings.displayRate,
+          labels: {
+            for (final entry in _displayRateKeys.entries)
+              entry.key: (entry.key == '120' && !_supports120Hz)
+                  ? '${_t(entry.value)} — ${MetalFxInterpolationLocale.text(context, 'proMotionUnsupportedPhone')}'
+                  : _t(entry.value),
+          },
+          disabledValues: _supports120Hz ? const <String>{} : const <String>{'120'},
           onChanged: (value) => _change(settings.copyWith(displayRate: value)),
         ),
         _dropdown(

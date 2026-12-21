@@ -870,6 +870,7 @@ static void AzaharMetalRestoreAppOrientations(UIViewController* _Nullable presen
 @property(nonatomic, copy, nullable) NSString* detail;
 @property(nonatomic, assign) BOOL destructive;
 @property(nonatomic, assign) BOOL checked;
+@property(nonatomic, assign) BOOL disabled;
 @property(nonatomic, copy) void (^handler)(void);
 + (instancetype)rowWithTitle:(NSString*)title
                       detail:(nullable NSString*)detail
@@ -1025,15 +1026,32 @@ static void AzaharMetalRestoreAppOrientations(UIViewController* _Nullable presen
     NSArray<RBAzaharMetalMenuRow*>* rows = self.sections[(NSUInteger)indexPath.section][@"rows"];
     RBAzaharMetalMenuRow* row = rows[(NSUInteger)indexPath.row];
     cell.textLabel.text = row.title;
-    cell.textLabel.textColor = row.destructive ? UIColor.systemRedColor : UIColor.whiteColor;
+    cell.textLabel.textColor = row.disabled
+                                   ? [UIColor colorWithWhite:0.46 alpha:1.0]
+                                   : (row.destructive ? UIColor.systemRedColor : UIColor.whiteColor);
     cell.textLabel.font = row.destructive
                               ? [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold]
                               : [UIFont systemFontOfSize:16 weight:UIFontWeightRegular];
     cell.detailTextLabel.text = row.detail ?: @"";
-    cell.detailTextLabel.textColor = [UIColor colorWithWhite:0.72 alpha:1.0];
+    cell.detailTextLabel.textColor = row.disabled
+                                         ? [UIColor colorWithWhite:0.42 alpha:1.0]
+                                         : [UIColor colorWithWhite:0.72 alpha:1.0];
     cell.accessoryType =
-        row.checked ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+        (row.checked && !row.disabled) ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+    cell.selectionStyle = row.disabled ? UITableViewCellSelectionStyleNone : UITableViewCellSelectionStyleDefault;
+    cell.userInteractionEnabled = !row.disabled;
+    if (row.disabled) {
+        cell.accessibilityTraits |= UIAccessibilityTraitNotEnabled;
+    } else {
+        cell.accessibilityTraits &= ~UIAccessibilityTraitNotEnabled;
+    }
     return cell;
+}
+
+- (BOOL)tableView:(UITableView*)tableView shouldHighlightRowAtIndexPath:(NSIndexPath*)indexPath {
+    (void)tableView;
+    NSArray<RBAzaharMetalMenuRow*>* rows = self.sections[(NSUInteger)indexPath.section][@"rows"];
+    return !rows[(NSUInteger)indexPath.row].disabled;
 }
 
 - (void)tableView:(UITableView*)tableView didSelectRowAtIndexPath:(NSIndexPath*)indexPath {
@@ -1041,6 +1059,7 @@ static void AzaharMetalRestoreAppOrientations(UIViewController* _Nullable presen
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     NSArray<RBAzaharMetalMenuRow*>* rows = self.sections[(NSUInteger)indexPath.section][@"rows"];
     RBAzaharMetalMenuRow* row = rows[(NSUInteger)indexPath.row];
+    if (row.disabled) return;
     if (row.handler) row.handler();
 }
 
@@ -2079,15 +2098,16 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
     __weak __typeof__(self) weakSelf = self;
     const uint32_t maxHz = static_cast<uint32_t>(
         std::max<NSInteger>(60, RBFoldableMaxRefreshRateForView(self.isViewLoaded ? self.view : nil)));
+    const BOOL supports120 = RBFoldableSupportsProMotion120Hz(self.isViewLoaded ? self.view : nil);
 
-    auto addChoice = ^(NSString* title, NSString* detail, uint32_t mode, uint32_t hz, BOOL checked) {
+    auto addChoice = ^(NSString* title, NSString* detail, uint32_t mode, uint32_t hz, BOOL checked, BOOL disabled) {
         RBAzaharMetalMenuRow* r =
             [RBAzaharMetalMenuRow rowWithTitle:title
                                        detail:detail
                                   destructive:NO
                                       handler:^{
                                           __strong __typeof__(weakSelf) s = weakSelf;
-                                          if (!s || s->_closed) return;
+                                          if (!s || s->_closed || disabled) return;
                                           s.frameInterpMode = mode;
                                           s.frameInterpTargetHz = hz;
                                           if ([s hasSetFrameInterpABI]) {
@@ -2098,17 +2118,23 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
                                           [s reloadMenuData];
                                           [s->_menuNav popViewControllerAnimated:YES];
                                       }];
-        r.checked = checked;
+        r.checked = checked && !disabled;
+        r.disabled = disabled;
         [rows addObject:r];
     };
 
     addChoice(@"Désactivée", @"Natif 60 Hz", NEO_N3DS_FI_OFF, self.frameInterpTargetHz,
-              self.frameInterpMode == NEO_N3DS_FI_OFF);
+              self.frameInterpMode == NEO_N3DS_FI_OFF, NO);
     if (self.metalfxFiSupported) {
-        addChoice(@"MetalFX 120 Hz (ProMotion)", @"60 → 120 i/s", NEO_N3DS_FI_METALFX, 120u,
-                  self.frameInterpMode == NEO_N3DS_FI_METALFX && self.frameInterpTargetHz >= 100u);
+        addChoice(@"MetalFX 120 Hz (ProMotion)",
+                  supports120 ? @"60 → 120 i/s" : RBFoldableIncompatibleIPhoneLabel(nil),
+                  NEO_N3DS_FI_METALFX, 120u,
+                  self.frameInterpMode == NEO_N3DS_FI_METALFX && self.frameInterpTargetHz >= 100u,
+                  !supports120);
         addChoice(@"MetalFX 60 Hz", @"Jeux 30 → 60 i/s", NEO_N3DS_FI_METALFX, 60u,
-                  self.frameInterpMode == NEO_N3DS_FI_METALFX && self.frameInterpTargetHz < 100u);
+                  self.frameInterpMode == NEO_N3DS_FI_METALFX &&
+                      (self.frameInterpTargetHz < 100u || !supports120),
+                  NO);
     }
 
     sub.sections = @[ @{@"title" : @"Interpolation d’images (MetalFX)", @"rows" : rows} ];

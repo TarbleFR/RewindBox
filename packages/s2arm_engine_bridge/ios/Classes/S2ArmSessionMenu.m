@@ -885,19 +885,34 @@ static double S2ArmJSONDouble(id value) {
                                                                  message:note
                                                           preferredStyle:UIAlertControllerStyleActionSheet];
   __weak S2ArmSessionMenu *weakSelf = self;
+#if RB_S2ARM_HAS_TRANSLATION
+  const BOOL supports120 = RBFoldableSupportsProMotion120Hz(nil);
+  NSString *incompatibleLabel = RBFoldableIncompatibleIPhoneLabel(nil);
+#else
+  const BOOL supports120 = YES;
+  NSString *incompatibleLabel = @"iPhone non compatible";
+#endif
   for (id value in Choices(setting)) {
+    const BOOL disable120 = [setting isEqualToString:@"displayRate"] && [value isEqual:@"120"] && !supports120;
     NSString *label = [self label:setting value:value];
-    if ([value isEqual:current]) label = [@"✓ " stringByAppendingString:label];
-    [sheet addAction:[UIAlertAction actionWithTitle:label
-                                              style:UIAlertActionStyleDefault
-                                            handler:^(UIAlertAction *action) {
-                                              S2ArmSettingsApplyForGame(gid, @{setting : value});   // the game's profile, else global
-                                              S2ArmSessionMenu *menu = weakSelf;
-                                              if (menu.applyNow) (void)menu.applyNow(setting, value);   // stored above for the next start too
-                                              // Patch 0345: the engine cannot interpolate here; the choice stays stored, the player is told
-                                              if (frameInterpolation && menu.frameInterpolationUnavailable) [menu showFrameInterpolationUnavailable];
-                                              else [menu showSettings];
-                                            }]];
+    if (disable120) {
+      label = [NSString stringWithFormat:@"%@ — %@", label, incompatibleLabel];
+    } else if ([value isEqual:current]) {
+      label = [@"✓ " stringByAppendingString:label];
+    }
+    UIAlertAction *act = [UIAlertAction actionWithTitle:label
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *action) {
+                                                  if (disable120) return;
+                                                  S2ArmSettingsApplyForGame(gid, @{setting : value});   // the game's profile, else global
+                                                  S2ArmSessionMenu *menu = weakSelf;
+                                                  if (menu.applyNow) (void)menu.applyNow(setting, value);   // stored above for the next start too
+                                                  // Patch 0345: the engine cannot interpolate here; the choice stays stored, the player is told
+                                                  if (frameInterpolation && menu.frameInterpolationUnavailable) [menu showFrameInterpolationUnavailable];
+                                                  else [menu showSettings];
+                                                }];
+    if (disable120) act.enabled = NO;
+    [sheet addAction:act];
   }
   [sheet addAction:[UIAlertAction actionWithTitle:[self text:@"menu.back"]
                                             style:UIAlertActionStyleCancel

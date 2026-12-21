@@ -771,6 +771,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 @property(nonatomic, copy, nullable) NSString* detail;
 @property(nonatomic, assign) BOOL destructive;
 @property(nonatomic, assign) BOOL checked;
+@property(nonatomic, assign) BOOL disabled;
 @property(nonatomic, copy) void (^handler)(void);
 + (instancetype)rowWithTitle:(NSString*)title
                       detail:(nullable NSString*)detail
@@ -911,14 +912,31 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     NSArray<RBBeetleMetalMenuRow*>* rows = self.sections[(NSUInteger)indexPath.section][@"rows"];
     RBBeetleMetalMenuRow* row = rows[(NSUInteger)indexPath.row];
     cell.textLabel.text = row.title;
-    cell.textLabel.textColor = row.destructive ? UIColor.systemRedColor : UIColor.whiteColor;
+    cell.textLabel.textColor = row.disabled
+                                   ? [UIColor colorWithWhite:0.46 alpha:1.0]
+                                   : (row.destructive ? UIColor.systemRedColor : UIColor.whiteColor);
     cell.textLabel.font = row.destructive
                               ? [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold]
                               : [UIFont systemFontOfSize:16 weight:UIFontWeightRegular];
     cell.detailTextLabel.text = row.detail ?: @"";
-    cell.detailTextLabel.textColor = [UIColor colorWithWhite:0.72 alpha:1.0];
-    cell.accessoryType = row.checked ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+    cell.detailTextLabel.textColor = row.disabled
+                                         ? [UIColor colorWithWhite:0.42 alpha:1.0]
+                                         : [UIColor colorWithWhite:0.72 alpha:1.0];
+    cell.accessoryType = (row.checked && !row.disabled) ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+    cell.selectionStyle = row.disabled ? UITableViewCellSelectionStyleNone : UITableViewCellSelectionStyleDefault;
+    cell.userInteractionEnabled = !row.disabled;
+    if (row.disabled) {
+        cell.accessibilityTraits |= UIAccessibilityTraitNotEnabled;
+    } else {
+        cell.accessibilityTraits &= ~UIAccessibilityTraitNotEnabled;
+    }
     return cell;
+}
+
+- (BOOL)tableView:(UITableView*)tableView shouldHighlightRowAtIndexPath:(NSIndexPath*)indexPath {
+    (void)tableView;
+    NSArray<RBBeetleMetalMenuRow*>* rows = self.sections[(NSUInteger)indexPath.section][@"rows"];
+    return !rows[(NSUInteger)indexPath.row].disabled;
 }
 
 - (void)tableView:(UITableView*)tableView didSelectRowAtIndexPath:(NSIndexPath*)indexPath {
@@ -926,6 +944,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     NSArray<RBBeetleMetalMenuRow*>* rows = self.sections[(NSUInteger)indexPath.section][@"rows"];
     RBBeetleMetalMenuRow* row = rows[(NSUInteger)indexPath.row];
+    if (row.disabled) return;
     if (row.handler) row.handler();
 }
 
@@ -2615,7 +2634,7 @@ static NSString* AspectModeLabel(uint32_t m) {
     const NeoBeetleMetalGraphicsConfig g = self.graphicsConfig;
     const BOOL fiOn = (g.frame_interp_mode != NEO_PS1_FI_OFF);
     const BOOL hz120 = (g.frame_interp_target_hz >= 100);
-    const BOOL screen120 = (RBFoldableMaxRefreshRateForView(self.isViewLoaded ? self.view : nil) >= 100);
+    const BOOL screen120 = RBFoldableSupportsProMotion120Hz(self.isViewLoaded ? self.view : nil);
 
     NSString* liveStatus = @"Désactivée";
     if (self.api && self.instance) {
@@ -2691,22 +2710,23 @@ static NSString* AspectModeLabel(uint32_t m) {
         [s reloadMenuData];
         [s->_menuNav popViewControllerAnimated:YES];
     }];
-    hz60Row.checked = !hz120;
+    hz60Row.checked = !hz120 || !screen120;
 
     RBBeetleMetalMenuRow* hz120Row = [RBBeetleMetalMenuRow
         rowWithTitle:@"120 Hz (ProMotion)"
-              detail:(screen120 ? @"30→60 · 50→100 · 60→120 FPS" : @"Écran 60 Hz détecté")
+              detail:(screen120 ? @"30→60 · 50→100 · 60→120 FPS" : RBFoldableIncompatibleIPhoneLabel(self.uiLocale))
          destructive:NO
              handler:^{
         __typeof__(self) s = weakSelf;
-        if (!s) return;
+        if (!s || !screen120) return;
         NeoBeetleMetalGraphicsConfig cfg = s.graphicsConfig;
         cfg.frame_interp_target_hz = 120;
         [s applyLiveGraphicsConfig:cfg persist:YES resolutionExplicit:NO];
         [s reloadMenuData];
         [s->_menuNav popViewControllerAnimated:YES];
     }];
-    hz120Row.checked = hz120;
+    hz120Row.checked = hz120 && screen120;
+    hz120Row.disabled = !screen120;
 
     RBBeetleMetalMenuRow* statusRow = [RBBeetleMetalMenuRow
         rowWithTitle:@"État en direct"

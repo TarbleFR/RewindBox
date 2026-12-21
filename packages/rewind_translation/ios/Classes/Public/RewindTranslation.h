@@ -449,4 +449,16 @@ FOUNDATION_EXPORT CGRect RBFoldableAvoidRect(CGRect candidate,
                                              CGRect forbidden,
                                              CGRect containerSafeRect);
 
+/// Pure hardware check for whether an Apple `hw.machine` iPhone identifier has a
+/// ProMotion 120 Hz display (iPhone 13 Pro / 14 Pro / 15 Pro / 16 Pro / 17+ families).
+FOUNDATION_EXPORT BOOL RBFoldableMachineSupportsProMotion120Hz(NSString * _Nullable machine);
+
+/// Returns YES when the active display supports ProMotion 120 Hz (accounting for
+/// Low Power Mode temporarily reporting 60 Hz on ProMotion iPhones).
+FOUNDATION_EXPORT BOOL RBFoldableSupportsProMotion120Hz(UIView * _Nullable view);
+
+/// Returns the localized "iPhone non compatible" / "Incompatible iPhone" label
+/// across all 12 RewindBox languages.
+FOUNDATION_EXPORT NSString *RBFoldableIncompatibleIPhoneLabel(NSString * _Nullable locale);
+
 NS_ASSUME_NONNULL_END
