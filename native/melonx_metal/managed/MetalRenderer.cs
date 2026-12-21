@@ -604,7 +604,7 @@ internal sealed class MetalRenderer : IRenderer
             else if (_pipeline.HasPendingComputeWrite || _pipeline.HasPendingBufferCopy)
             {
                 long lastCommit = _pipeline.LastCommitTicks;
-                long minAsyncWriteInterval = Stopwatch.Frequency / 250L; // 4 ms pacing (no active TBDR render pass; WaitSync still wakes at 1 ms)
+                long minAsyncWriteInterval = Stopwatch.Frequency / 500L; // 2 ms pacing (restored from 4 ms after Segment 51 NoteGuestFlushWaits regression)
                 if (lastCommit == 0 || (Stopwatch.GetTimestamp() - lastCommit) >= minAsyncWriteInterval)
                 {
                     flushNow = true;
