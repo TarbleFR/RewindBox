@@ -876,6 +876,7 @@ internal sealed class MetalShaderCache : IDisposable
     public const int MaxRetainedAotPrograms = 192;
     public ulong NativeHandle => Volatile.Read(ref _archiveHandle);
     public int DirtyCompiles => Volatile.Read(ref _dirtyCompiles);
+    public int DirtyStages => Volatile.Read(ref _dirtyStages);
     internal MetalDeferredStagePool StagePool => _stagePool;
 
     public bool TryReserveAotRetainedSlot()
@@ -960,14 +961,14 @@ internal sealed class MetalShaderCache : IDisposable
         Interlocked.Increment(ref _dirtyStages);
     }
 
-    public bool TryScheduleQuietCheckpoint(int minDirty = 64)
+    public bool TryScheduleQuietCheckpoint(int minDirty = 32, int minStages = 64)
     {
         if (_disposed || _archiveHandle == 0 || string.IsNullOrWhiteSpace(_archivePath))
         {
             return false;
         }
         if (Volatile.Read(ref _dirtyCompiles) < minDirty &&
-            Volatile.Read(ref _dirtyStages) < Math.Max(128, minDirty * 2))
+            Volatile.Read(ref _dirtyStages) < minStages)
         {
             return false;
         }

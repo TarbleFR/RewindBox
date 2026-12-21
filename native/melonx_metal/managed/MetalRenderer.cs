@@ -694,19 +694,27 @@ internal sealed class MetalRenderer : IRenderer
             }
 
             // Metal 4 archive serialization detaches each worker's serializer lock-free (<0.5 ms) and
-            // flushes already-captured binaries to a new shard with zero XPC compilation, reclaiming
-            // serializer RAM and ensuring compiled pipelines survive even if a session ends without pause.
+            // flushes already-captured binaries + SSD stage cache on QOS_CLASS_BACKGROUND with zero XPC
+            // compilation, reclaiming serializer RAM and ensuring exploration pipelines persist even if
+            // a session ends without pausing. Keep Metal 3 strictly pause/dispose-only.
             if (_caps.SupportsMetal4Queue && _caps.SupportsMetal4Compiler &&
-                (availPct < 0 || availPct >= 5) &&
-                _shaderCache.DirtyCompiles >= 64)
+                (availPct < 0 || availPct >= 5))
             {
-                long prevArchTick = Interlocked.Read(ref _lastArchiveCheckpointTick);
-                if (prevArchTick == 0 || (nowTick - prevArchTick) >= freq * 20L)
+                int dirtyPsos = _shaderCache.DirtyCompiles;
+                int dirtyStages = _shaderCache.DirtyStages;
+                bool quietCandidate = dirtyPsos >= 32 || dirtyStages >= 64;
+                bool capCandidate = dirtyPsos >= 128 || dirtyStages >= 192;
+                if (quietCandidate || capCandidate)
                 {
-                    if (_compileScheduler.IsQuietForArchiveSave(3000) &&
+                    long prevArchTick = Interlocked.Read(ref _lastArchiveCheckpointTick);
+                    long elapsedTicks = prevArchTick == 0 ? long.MaxValue : (nowTick - prevArchTick);
+                    bool shouldSave =
+                        (quietCandidate && elapsedTicks >= freq * 20L && _compileScheduler.IsQuietForArchiveSave(500)) ||
+                        (capCandidate && elapsedTicks >= freq * 25L);
+                    if (shouldSave &&
                         Interlocked.CompareExchange(ref _lastArchiveCheckpointTick, nowTick, prevArchTick) == prevArchTick)
                     {
-                        _shaderCache.TryScheduleQuietCheckpoint(64);
+                        _shaderCache.TryScheduleQuietCheckpoint(32, 64);
                     }
                 }
             }
