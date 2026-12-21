@@ -179,20 +179,36 @@ public:
         }
         displayDeferred_ = false;
         if (!pendingFinish_) {
+            if (hasValidDisp_) {
+                dispShown_ = true;
+            }
             return false;
         }
-        // If Metal 4 3D already finished during VBlank (~3.1 ms between line 214 and line 0),
-        // flip immediately with 0 ms wait and zero extra frame latency.
+        // Steady 1-frame pipeline: if dispSlot_ holds a completed render that has NOT been
+        // displayed yet (finished at VBlankEnd when the next render started), display it now
+        // instead of jumping ahead to drawSlot_. Guarantees every 60 FPS 3D render is shown
+        // once in strict monotonic order (0 duplicated frames, 0 skipped renders, 0 ms wait).
+        const bool canDefer = !willDisplayCapture && hasValidDisp_ && drawSlot_ != dispSlot_ &&
+                              (asyncFrameCounter_ - lastCaptureFrame_) >= 2u;
+        if (canDefer && !dispShown_) {
+            displayDeferred_ = true;
+            dispShown_ = true;
+#ifdef REWINDBOX_PERF
+            rb_perf.deferredFrames++;
+#endif
+            return false;
+        }
+        // If Metal 4 3D already finished during VBlank (or 30 FPS game where dispSlot_ was
+        // already shown and no new render replaced drawSlot_), flip immediately with 0 ms wait.
         if (gRuntime && gRuntime->Is3DComplete(pendingTimelineVal_)) {
             RenderFinish();
+            dispShown_ = true;
             return true;
         }
-        // Otherwise, if a completed previous 3D frame is available in the alternate buffer and
-        // no DISPCAPCNT display capture is active (with 2-frame cooldown), defer this frame so
-        // ARM9/7 + 2D execute in parallel with the GPU instead of stalling on Scanline 0.
-        if (!willDisplayCapture && hasValidDisp_ && drawSlot_ != dispSlot_ &&
-            (asyncFrameCounter_ - lastCaptureFrame_) >= 2u) {
+        // Still drawing on transition frame: defer once to enter steady 1-frame pipelining.
+        if (canDefer) {
             displayDeferred_ = true;
+            dispShown_ = true;
 #ifdef REWINDBOX_PERF
             rb_perf.deferredFrames++;
 #endif
@@ -230,6 +246,7 @@ public:
         displayDeferred_ = false;
         if (outColor8888Buf_[dispSlot_]) {
             hasValidDisp_ = true;
+            dispShown_ = true;
             slotToken_[dispSlot_] = gMetalDisplayToken.fetch_add(1, std::memory_order_relaxed);
         }
     }
@@ -245,6 +262,7 @@ public:
             slotToken_[i] = 0;
         }
         hasValidDisp_ = false;
+        dispShown_ = false;
         displayDeferred_ = false;
         drawSlot_ = 0;
         dispSlot_ = 0;
@@ -273,6 +291,7 @@ public:
         pendingFinish_ = false;
         displayDeferred_ = false;
         hasValidDisp_ = false;
+        dispShown_ = false;
         drawSlot_ = 0;
         dispSlot_ = 0;
         lastCaptureFrame_ = 0;
@@ -1089,6 +1108,7 @@ public:
         }
         dispSlot_ = drawSlot_;
         hasValidDisp_ = (outColor8888Buf_[dispSlot_] != nil);
+        dispShown_ = false;
         slotToken_[dispSlot_] = hasValidDisp_ ? gMetalDisplayToken.fetch_add(1, std::memory_order_relaxed) : 0;
         displayDeferred_ = false;
         _renderNeedsFinish = false;
@@ -1101,6 +1121,7 @@ public:
         }
         id<MTLBuffer> dispBuf = outColor8888Buf_[dispSlot_];
         if (willFlushBuffer32 && dispBuf) {
+            dispShown_ = true;
             if (_outputFormat == NDSColorFormat_BGR888_Rev) {
                 // Zero-copy UMA path: GetFramebuffer() already points to outColor8888Buf_[dispSlot_].contents!
                 _renderNeedsFlushMain = false;
@@ -1376,6 +1397,7 @@ private:
         pendingFinish_ = false;
         displayDeferred_ = false;
         hasValidDisp_ = false;
+        dispShown_ = false;
         drawSlot_ = 0;
         dispSlot_ = 0;
         didWrite5551ThisFrame_ = false;
@@ -1438,6 +1460,7 @@ private:
         outColor5551Buf_ = nil;
         auxMemoryless_ = false;
         hasValidDisp_ = false;
+        dispShown_ = false;
         displayDeferred_ = false;
         drawSlot_ = 0;
         dispSlot_ = 0;
@@ -1606,6 +1629,7 @@ private:
     uint32_t drawSlot_ = 0;
     uint32_t dispSlot_ = 0;
     bool hasValidDisp_ = false;
+    bool dispShown_ = false;
     bool displayDeferred_ = false;
     uint64_t slotToken_[2] = {0, 0};
     uint64_t asyncFrameCounter_ = 0;
