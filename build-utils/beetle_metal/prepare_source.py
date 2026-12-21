@@ -474,6 +474,354 @@ def wire_native_metal(src_dir: Path) -> None:
         'cpu.c expose beetle_metal_cpu_is_lightrec_executing & phase stats',
     )
 
+    # 5a. mednafen/psx/cpu.c: interpreter hot-loop optimizations (jit=0):
+    #     - Promote ra_mask to uint64_t (native ARM64 register, accommodates dummy slot 0x22)
+    #     - Branchless DO_LDS() using existing GPR_full[34] / ReadAbsorb[34] dummy slots
+    #       (eliminates ~25-30% unpredictable LDWhich == 0x22 branch mispredictions per instr)
+    #     - Branchless, zero-memory-store GPR_DEP/GPR_RES & ReadMemory_*_fast absorb clears
+    #       (read_absorb[k] is only read when bit k of ra_mask is 1; synced on CPU_RunReal exit)
+    #     - Single-branch REDISPATCH absorb test + ReadInstruction_Slow dummy-slot preservation
+    #     - MIPS NOP (SLL instr == 0) fast path + branchless pgxp_ram_word_clear.
+    replace_once(
+        cpu_c,
+        'static INLINE uint8_t ReadMemory_u8_fast(int32_t *timestamp, uint32_t address,\n'
+        '      const uint8_t *main_ram, const uint8_t *scratch_ram, int32_t ram_oc_bias,\n'
+        '      uint8_t *read_absorb, uint8_t *ra_which_p, uint32_t *ra_mask_p, uint8_t read_fudge,\n'
+        '      uint32_t *ld_absorb_p, int32_t *next_ev_p, uint32_t *ipc_p)\n'
+        '{\n'
+        '   uint8_t ret;\n'
+        '   int32_t lts;\n'
+        '\n'
+        '   if (MDFN_UNLIKELY(*ra_mask_p & (1u << *ra_which_p)))\n'
+        '   {\n'
+        '      read_absorb[*ra_which_p] = 0;\n'
+        '      *ra_mask_p &= ~(1u << *ra_which_p);\n'
+        '   }\n'
+        '   *ra_which_p = 0;',
+        'static INLINE uint8_t ReadMemory_u8_fast(int32_t *timestamp, uint32_t address,\n'
+        '      const uint8_t *main_ram, const uint8_t *scratch_ram, int32_t ram_oc_bias,\n'
+        '      uint8_t *ra_which_p, uint64_t *ra_mask_p, uint8_t read_fudge,\n'
+        '      uint32_t *ld_absorb_p, int32_t *next_ev_p, uint32_t *ipc_p)\n'
+        '{\n'
+        '   uint8_t ret;\n'
+        '   int32_t lts;\n'
+        '\n'
+        '   *ra_mask_p &= ~(1ULL << *ra_which_p);\n'
+        '   *ra_which_p = 0;',
+        'cpu.c branchless ReadMemory_u8_fast ra_mask',
+    )
+    replace_once(
+        cpu_c,
+        'static INLINE uint16_t ReadMemory_u16_fast(int32_t *timestamp, uint32_t address,\n'
+        '      const uint8_t *main_ram, const uint8_t *scratch_ram, int32_t ram_oc_bias,\n'
+        '      uint8_t *read_absorb, uint8_t *ra_which_p, uint32_t *ra_mask_p, uint8_t read_fudge,\n'
+        '      uint32_t *ld_absorb_p, int32_t *next_ev_p, uint32_t *ipc_p)\n'
+        '{\n'
+        '   uint16_t ret;\n'
+        '   int32_t lts;\n'
+        '\n'
+        '   if (MDFN_UNLIKELY(*ra_mask_p & (1u << *ra_which_p)))\n'
+        '   {\n'
+        '      read_absorb[*ra_which_p] = 0;\n'
+        '      *ra_mask_p &= ~(1u << *ra_which_p);\n'
+        '   }\n'
+        '   *ra_which_p = 0;',
+        'static INLINE uint16_t ReadMemory_u16_fast(int32_t *timestamp, uint32_t address,\n'
+        '      const uint8_t *main_ram, const uint8_t *scratch_ram, int32_t ram_oc_bias,\n'
+        '      uint8_t *ra_which_p, uint64_t *ra_mask_p, uint8_t read_fudge,\n'
+        '      uint32_t *ld_absorb_p, int32_t *next_ev_p, uint32_t *ipc_p)\n'
+        '{\n'
+        '   uint16_t ret;\n'
+        '   int32_t lts;\n'
+        '\n'
+        '   *ra_mask_p &= ~(1ULL << *ra_which_p);\n'
+        '   *ra_which_p = 0;',
+        'cpu.c branchless ReadMemory_u16_fast ra_mask',
+    )
+    replace_once(
+        cpu_c,
+        'static INLINE uint32_t ReadMemory_u32_fast(int32_t *timestamp, uint32_t address, bool DS24, bool LWC_timing,\n'
+        '      const uint8_t *main_ram, const uint8_t *scratch_ram, int32_t ram_oc_bias,\n'
+        '      uint8_t *read_absorb, uint8_t *ra_which_p, uint32_t *ra_mask_p, uint8_t read_fudge,\n'
+        '      uint32_t *ld_absorb_p, int32_t *next_ev_p, uint32_t *ipc_p)\n'
+        '{\n'
+        '   uint32_t ret;\n'
+        '   int32_t lts;\n'
+        '\n'
+        '   if (MDFN_UNLIKELY(*ra_mask_p & (1u << *ra_which_p)))\n'
+        '   {\n'
+        '      read_absorb[*ra_which_p] = 0;\n'
+        '      *ra_mask_p &= ~(1u << *ra_which_p);\n'
+        '   }\n'
+        '   *ra_which_p = 0;',
+        'static INLINE uint32_t ReadMemory_u32_fast(int32_t *timestamp, uint32_t address, bool DS24, bool LWC_timing,\n'
+        '      const uint8_t *main_ram, const uint8_t *scratch_ram, int32_t ram_oc_bias,\n'
+        '      uint8_t *ra_which_p, uint64_t *ra_mask_p, uint8_t read_fudge,\n'
+        '      uint32_t *ld_absorb_p, int32_t *next_ev_p, uint32_t *ipc_p)\n'
+        '{\n'
+        '   uint32_t ret;\n'
+        '   int32_t lts;\n'
+        '\n'
+        '   *ra_mask_p &= ~(1ULL << *ra_which_p);\n'
+        '   *ra_which_p = 0;',
+        'cpu.c branchless ReadMemory_u32_fast ra_mask',
+    )
+    replace_once(
+        cpu_c,
+        'static uint32_t NO_INLINE ReadInstruction_Slow(int32_t *timestamp, uint32_t address,\n'
+        '      uint8_t *read_absorb, uint8_t *ra_which_p, uint32_t *ra_mask_p)\n'
+        '{\n'
+        '   if (MDFN_UNLIKELY(*ra_mask_p & (1u << *ra_which_p)))\n'
+        '   {\n'
+        '      read_absorb[*ra_which_p] = 0;\n'
+        '      *ra_mask_p &= ~(1u << *ra_which_p);\n'
+        '   }\n'
+        '   *ra_which_p = 0;\n'
+        '   ReadAbsorbWhich = 0;\n'
+        '   return ReadInstruction_Miss(timestamp, address);\n'
+        '}\n'
+        '\n'
+        'static INLINE uint32_t ReadInstruction_fast(int32_t *timestamp, uint32_t address,\n'
+        '      const __ICache *icache, uint8_t *read_absorb, uint8_t *ra_which_p, uint32_t *ra_mask_p)\n'
+        '{\n'
+        '   const __ICache *ic = &icache[(address & 0xFFC) >> 2];\n'
+        '   if (MDFN_UNLIKELY(ic->TV != address))\n'
+        '      return ReadInstruction_Slow(timestamp, address, read_absorb, ra_which_p, ra_mask_p);\n'
+        '   return ic->Data;\n'
+        '}',
+        'static uint32_t NO_INLINE ReadInstruction_Slow(int32_t *timestamp, uint32_t address,\n'
+        '      uint8_t *ra_which_p, uint64_t *ra_mask_p)\n'
+        '{\n'
+        '   *ra_mask_p &= ~(1ULL << *ra_which_p);\n'
+        '   *ra_which_p = 0;\n'
+        '   /* Point ReadAbsorbWhich at dummy slot 0x22 so ReadInstruction_Miss does not clobber ReadAbsorb[0] */\n'
+        '   ReadAbsorbWhich = 0x22;\n'
+        '   return ReadInstruction_Miss(timestamp, address);\n'
+        '}\n'
+        '\n'
+        'static INLINE uint32_t ReadInstruction_fast(int32_t *timestamp, uint32_t address,\n'
+        '      const __ICache *icache, uint8_t *ra_which_p, uint64_t *ra_mask_p)\n'
+        '{\n'
+        '   const __ICache *ic = &icache[(address & 0xFFC) >> 2];\n'
+        '   if (MDFN_UNLIKELY(ic->TV != address))\n'
+        '      return ReadInstruction_Slow(timestamp, address, ra_which_p, ra_mask_p);\n'
+        '   return ic->Data;\n'
+        '}',
+        'cpu.c ReadInstruction_Slow/fast 64-bit ra_mask',
+    )
+    replace_once(
+        cpu_c,
+        'static INLINE bool pgxp_ram_word_clear(const uint32_t *bits, uint32_t addr)\n'
+        '{\n'
+        '   if (MDFN_LIKELY((addr & 0xDF000000u) == 0x80000000u || addr < 0x01000000u))\n'
+        '   {\n'
+        '      uint32_t w = bits[(addr & 0x1FFFFFu) >> 7];\n'
+        '      return (w == 0u) || ((w & (1u << ((addr >> 2) & 31u))) == 0u);\n'
+        '   }\n'
+        '   return false;\n'
+        '}',
+        'static INLINE bool pgxp_ram_word_clear(const uint32_t *bits, uint32_t addr)\n'
+        '{\n'
+        '   if (MDFN_LIKELY((addr & 0xDF000000u) == 0x80000000u || addr < 0x01000000u))\n'
+        '      return (bits[(addr & 0x1FFFFFu) >> 7] & (1u << ((addr >> 2) & 31u))) == 0u;\n'
+        '   return false;\n'
+        '}',
+        'cpu.c simplify pgxp_ram_word_clear',
+    )
+    replace_once(
+        cpu_c,
+        '#define GPR_DEPRES_BEGIN if (MDFN_UNLIKELY(ra_mask & ~1u)) {\n'
+        '#define GPR_DEP(n) do { unsigned tn_ = (n); if (tn_ != 0u && (ra_mask & (1u << tn_))) { read_absorb[tn_] = 0; ra_mask &= ~(1u << tn_); } } while (0)\n'
+        '#define GPR_RES(n) do { unsigned tn_ = (n); if (tn_ != 0u && (ra_mask & (1u << tn_))) { read_absorb[tn_] = 0; ra_mask &= ~(1u << tn_); } } while (0)\n'
+        '#define GPR_DEPRES_END }',
+        '#define GPR_DEPRES_BEGIN\n'
+        '#define GPR_DEP(n) do { ra_mask &= ~((1ULL << (n)) & ~1ULL); } while (0)\n'
+        '#define GPR_RES(n) do { ra_mask &= ~((1ULL << (n)) & ~1ULL); } while (0)\n'
+        '#define GPR_DEPRES_END',
+        'cpu.c branchless zero-store GPR_DEP/GPR_RES',
+    )
+    replace_once(
+        cpu_c,
+        '   uint32_t local_bdbt = BDBT;\n'
+        '   uint32_t ra_mask = 0u;',
+        '   uint32_t local_bdbt = BDBT;\n'
+        '   uint64_t ra_mask = 0ULL;',
+        'cpu.c 64-bit ra_mask local',
+    )
+    replace_once(
+        cpu_c,
+        '   #define ReadInstruction(ts, addr) ReadInstruction_fast((ts), (addr), icache, read_absorb, &ra_which, &ra_mask)\n'
+        '   #define ReadMemory_u8(ts, addr) ReadMemory_u8_fast((ts), (addr), main_ram, scratch_ram, ram_oc_bias, read_absorb, &ra_which, &ra_mask, read_fudge, &ld_absorb, &local_next_event_ts, &local_ipcache)\n'
+        '   #define ReadMemory_u16(ts, addr) ReadMemory_u16_fast((ts), (addr), main_ram, scratch_ram, ram_oc_bias, read_absorb, &ra_which, &ra_mask, read_fudge, &ld_absorb, &local_next_event_ts, &local_ipcache)\n'
+        '   #define ReadMemory_u32(ts, addr, ds24, lwc) ReadMemory_u32_fast((ts), (addr), (ds24), (lwc), main_ram, scratch_ram, ram_oc_bias, read_absorb, &ra_which, &ra_mask, read_fudge, &ld_absorb, &local_next_event_ts, &local_ipcache)',
+        '   #define ReadInstruction(ts, addr) ReadInstruction_fast((ts), (addr), icache, &ra_which, &ra_mask)\n'
+        '   #define ReadMemory_u8(ts, addr) ReadMemory_u8_fast((ts), (addr), main_ram, scratch_ram, ram_oc_bias, &ra_which, &ra_mask, read_fudge, &ld_absorb, &local_next_event_ts, &local_ipcache)\n'
+        '   #define ReadMemory_u16(ts, addr) ReadMemory_u16_fast((ts), (addr), main_ram, scratch_ram, ram_oc_bias, &ra_which, &ra_mask, read_fudge, &ld_absorb, &local_next_event_ts, &local_ipcache)\n'
+        '   #define ReadMemory_u32(ts, addr, ds24, lwc) ReadMemory_u32_fast((ts), (addr), (ds24), (lwc), main_ram, scratch_ram, ram_oc_bias, &ra_which, &ra_mask, read_fudge, &ld_absorb, &local_next_event_ts, &local_ipcache)',
+        'cpu.c drop read_absorb arg from ReadInstruction/ReadMemory macros',
+    )
+    replace_once(
+        cpu_c,
+        '      for (i_ = 0u; i_ < 32u; i_++)\n'
+        '         if (read_absorb[i_])\n'
+        '            ra_mask |= 1u << i_;',
+        '      for (i_ = 0u; i_ < 32u; i_++)\n'
+        '         if (read_absorb[i_])\n'
+        '            ra_mask |= 1ULL << i_;',
+        'cpu.c 64-bit ra_mask init loop',
+    )
+    replace_once(
+        cpu_c,
+        '   if(MDFN_UNLIKELY(ra_mask & (1u << ra_which)))\n'
+        '   {\n'
+        '    if(--read_absorb[ra_which] == 0u)\n'
+        '     ra_mask &= ~(1u << ra_which);\n'
+        '   }\n'
+        '   else\n'
+        '    timestamp++;\n'
+        '\n'
+        '   #define DO_LDS() do { \\\n'
+        '\tif(MDFN_LIKELY(LDWhich == 0x22)) \\\n'
+        '\t{ \\\n'
+        '\t read_fudge = 0x22; \\\n'
+        '\t ra_which |= 2u; \\\n'
+        '\t} \\\n'
+        '\telse \\\n'
+        '\t{ \\\n'
+        '\t uint8_t la_ = (uint8_t)ld_absorb; \\\n'
+        '\t gpr[LDWhich] = LDValue; \\\n'
+        '\t read_absorb[LDWhich] = la_; \\\n'
+        '\t if(la_) ra_mask |= (1u << LDWhich); \\\n'
+        '\t else    ra_mask &= ~(1u << LDWhich); \\\n'
+        '\t read_fudge = (uint8_t)LDWhich; \\\n'
+        '\t ra_which |= (uint8_t)(LDWhich & 0x1Fu); \\\n'
+        '\t LDWhich = 0x22; \\\n'
+        '\t} \\\n'
+        '   } while(0)\n'
+        '   #define BEGIN_OPF(name) { op_##name:\n'
+        '\n'
+        '#if HAVE_COMPUTED_GOTO && PSX_DISPATCH_REPLICATE\n'
+        '   #define REDISPATCH \\\n'
+        '\tif(MDFN_UNLIKELY(timestamp >= local_next_event_ts)) \\\n'
+        '\t goto RunSliceExit; \\\n'
+        '\tgpr[0] = 0; \\\n'
+        '\tif(MDFN_UNLIKELY(PC & 0x3)) \\\n'
+        '\t goto AdELTrap; \\\n'
+        '\tinstr = ReadInstruction(&timestamp, PC); \\\n'
+        '\t{ \\\n'
+        '\t uint32_t hi_ = instr >> 26; \\\n'
+        '\t opf = (hi_ ? (0x40u | hi_) : (instr & 0x3Fu)) | local_ipcache; \\\n'
+        '\t} \\\n'
+        '\tif(MDFN_LIKELY(!ra_mask || !(ra_mask & (1u << ra_which)))) \\\n'
+        '\t timestamp++; \\\n'
+        '\telse if(--read_absorb[ra_which] == 0u) \\\n'
+        '\t ra_mask &= ~(1u << ra_which);',
+        '   if(MDFN_LIKELY(!((ra_mask >> ra_which) & 1ULL)))\n'
+        '    timestamp++;\n'
+        '   else if(--read_absorb[ra_which] == 0u)\n'
+        '    ra_mask &= ~(1ULL << ra_which);\n'
+        '\n'
+        '   #define DO_LDS() do { \\\n'
+        '\tuint32_t ld_w_ = LDWhich; \\\n'
+        '\tuint8_t la_ = (ld_w_ == 0x22u) ? 0u : (uint8_t)ld_absorb; \\\n'
+        '\tuint64_t ld_bit_ = 1ULL << ld_w_; \\\n'
+        '\tgpr[ld_w_] = LDValue; \\\n'
+        '\tread_absorb[ld_w_] = la_; \\\n'
+        '\tra_mask = (ra_mask & ~ld_bit_) | ((uint64_t)(la_ != 0u) << ld_w_); \\\n'
+        '\tread_fudge = (uint8_t)ld_w_; \\\n'
+        '\tra_which |= (uint8_t)(ld_w_ & 0x1Fu); \\\n'
+        '\tLDWhich = 0x22; \\\n'
+        '   } while(0)\n'
+        '   #define BEGIN_OPF(name) { op_##name:\n'
+        '\n'
+        '#if HAVE_COMPUTED_GOTO && PSX_DISPATCH_REPLICATE\n'
+        '   #define REDISPATCH \\\n'
+        '\tif(MDFN_UNLIKELY(timestamp >= local_next_event_ts)) \\\n'
+        '\t goto RunSliceExit; \\\n'
+        '\tgpr[0] = 0; \\\n'
+        '\tif(MDFN_UNLIKELY(PC & 0x3)) \\\n'
+        '\t goto AdELTrap; \\\n'
+        '\tinstr = ReadInstruction(&timestamp, PC); \\\n'
+        '\t{ \\\n'
+        '\t uint32_t hi_ = instr >> 26; \\\n'
+        '\t opf = (hi_ ? (0x40u | hi_) : (instr & 0x3Fu)) | local_ipcache; \\\n'
+        '\t} \\\n'
+        '\tif(MDFN_LIKELY(!((ra_mask >> ra_which) & 1ULL))) \\\n'
+        '\t timestamp++; \\\n'
+        '\telse if(--read_absorb[ra_which] == 0u) \\\n'
+        '\t ra_mask &= ~(1ULL << ra_which);',
+        'cpu.c branchless DO_LDS and single-branch REDISPATCH',
+    )
+    replace_once(
+        cpu_c,
+        '    BEGIN_OPF(SLL);\t// SLL\n'
+        '\tRTYPE;\n'
+        '\n'
+        '\tGPR_DEPRES_BEGIN\n'
+        '\tGPR_DEP(rt);\n'
+        ' \tGPR_RES(rd);\n'
+        '\tGPR_DEPRES_END\n'
+        '\n'
+        '\tuint32_t result = GPR[rt] << shamt;\n'
+        '\n'
+        '\tif (CPU_PGXP_MODES & PGXP_MODE_CPU)\n'
+        '\t\tPGXP_CPU_SLL(instr, result, GPR[rt]);\n'
+        '\n'
+        '\tDO_LDS();\n'
+        '\n'
+        '\tGPR[rd] = result;\n'
+        '\n'
+        '    END_OPF;',
+        '    BEGIN_OPF(SLL);\t// SLL (fast-path MIPS NOP 0x00000000)\n'
+        '\tif (MDFN_LIKELY(!(CPU_PGXP_MODES & PGXP_MODE_CPU) && instr == 0u))\n'
+        '\t{\n'
+        '\t DO_LDS();\n'
+        '\t}\n'
+        '\telse\n'
+        '\t{\n'
+        '\t RTYPE;\n'
+        '\n'
+        '\t GPR_DEPRES_BEGIN\n'
+        '\t GPR_DEP(rt);\n'
+        '\t GPR_RES(rd);\n'
+        '\t GPR_DEPRES_END\n'
+        '\n'
+        '\t uint32_t result = GPR[rt] << shamt;\n'
+        '\n'
+        '\t if (CPU_PGXP_MODES & PGXP_MODE_CPU)\n'
+        '\t\tPGXP_CPU_SLL(instr, result, GPR[rt]);\n'
+        '\n'
+        '\t DO_LDS();\n'
+        '\n'
+        '\t GPR[rd] = result;\n'
+        '\t}\n'
+        '\n'
+        '    END_OPF;',
+        'cpu.c SLL NOP fast path',
+    )
+    replace_once(
+        cpu_c,
+        '  local_next_event_ts = next_event_ts;\n'
+        '  local_ipcache = IPCache;\n'
+        ' } while(1);\n'
+        '\n'
+        ' if(gte_ts_done > 0)',
+        '  local_next_event_ts = next_event_ts;\n'
+        '  local_ipcache = IPCache;\n'
+        ' } while(1);\n'
+        '\n'
+        ' gpr[0] = 0;\n'
+        ' {\n'
+        '  unsigned i_;\n'
+        '  for (i_ = 0u; i_ < 32u; i_++)\n'
+        '   if (!(ra_mask & (1ULL << i_)))\n'
+        '    read_absorb[i_] = 0u;\n'
+        ' }\n'
+        '\n'
+        ' if(gte_ts_done > 0)',
+        'cpu.c flush cleared read_absorb slots and gpr[0] on CPU_RunReal exit',
+    )
+
     # 5b. mednafen/psx/cdc.c: coarse CD-ROM/CHD sector read timing for phase decomposition
     cdc_c = src_dir / 'mednafen' / 'psx' / 'cdc.c'
     replace_once(

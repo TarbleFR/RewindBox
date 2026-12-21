@@ -51,7 +51,9 @@ xcrun -sdk iphoneos metallib \
 ls -lh "$METALLIB_OUT"
 
 # 3. Compile Beetle PSX + Lightrec ARM64 + GNU Lightning + PGXP + rhi_tt.c into libbeetle_core.a
-PREFIX_FLAGS="-fvisibility=hidden -ffile-prefix-map=$ROOT=. -ffile-prefix-map=$BUILD_ROOT=. -fdebug-prefix-map=$ROOT=. -fdebug-prefix-map=$BUILD_ROOT=."
+# ThinLTO + -mtune=apple-a17 keeps 100% baseline ARMv8.0-A ISA compatibility (iPad 7th gen A10+)
+# while enabling cross-TU inlining across cpu.c/gte.c/pgxp/libretro/rhi_metal and Apple Silicon scheduling.
+PREFIX_FLAGS="-fvisibility=hidden -flto=thin -mtune=apple-a17 -ffile-prefix-map=$ROOT=. -ffile-prefix-map=$BUILD_ROOT=. -fdebug-prefix-map=$ROOT=. -fdebug-prefix-map=$BUILD_ROOT=."
 echo "[beetle-metal] Compiling Beetle PSX + Lightrec + rhi_tt.c objects (HAVE_METAL=1, ZERO Vulkan/OpenGL)..."
 make -C "$SRC_DIR" -j"$NCPU" libbeetle_core.a \
     platform=ios-arm64 \
@@ -77,6 +79,8 @@ OBJCXX_FLAGS=(
     -std=c++20
     -fobjc-arc
     -O3
+    -flto=thin
+    -mtune=apple-a17
     -DNDEBUG
     -fvisibility=hidden
     -ffile-prefix-map="$ROOT=."
@@ -124,6 +128,8 @@ xcrun clang++ \
     -arch arm64 \
     -isysroot "$SDK_PATH" \
     -miphoneos-version-min="$MIN_IOS" \
+    -flto=thin \
+    -mtune=apple-a17 \
     -dynamiclib \
     -install_name "@rpath/BeetleMetalCore.framework/BeetleMetalCore" \
     -Wl,-exported_symbols_list,"$ROOT/native/beetle_metal/core/exports.txt" \
