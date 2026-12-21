@@ -132,31 +132,49 @@ void MetalPresenter::SetMaxDisplayHz(uint32_t hz) {
 }
 
 void MetalPresenter::SetMainLayer(CAMetalLayer* layer, uint32_t pixelW, uint32_t pixelH, bool isPortrait) {
-    std::lock_guard<std::mutex> lk(layerMutex_);
-    mainLayer_ = layer;
-    surfaceW_ = std::max(1u, pixelW);
-    surfaceH_ = std::max(1u, pixelH);
-    isPortrait_ = isPortrait;
-    if (mainLayer_ && device_) {
-        mainLayer_.device = device_;
-        mainLayer_.pixelFormat = MTLPixelFormatBGRA8Unorm;
-        mainLayer_.framebufferOnly = YES;
-        mainLayer_.maximumDrawableCount = 3;
-        mainLayer_.drawableSize = CGSizeMake(surfaceW_, surfaceH_);
-        if (rt_) rt_->AttachLayerResidency(mainLayer_);
+    CAMetalLayer* prevLayer = nil;
+    {
+        std::lock_guard<std::mutex> lk(layerMutex_);
+        if (mainLayer_ && mainLayer_ != layer) {
+            prevLayer = mainLayer_;
+        }
+        mainLayer_ = layer;
+        surfaceW_ = std::max(1u, pixelW);
+        surfaceH_ = std::max(1u, pixelH);
+        isPortrait_ = isPortrait;
+        if (mainLayer_ && device_) {
+            mainLayer_.device = device_;
+            mainLayer_.pixelFormat = MTLPixelFormatBGRA8Unorm;
+            mainLayer_.framebufferOnly = YES;
+            mainLayer_.maximumDrawableCount = 3;
+            mainLayer_.drawableSize = CGSizeMake(surfaceW_, surfaceH_);
+            if (rt_) rt_->AttachLayerResidency(mainLayer_);
+        }
+    }
+    if (prevLayer && rt_) {
+        rt_->DetachLayerResidency(prevLayer);
     }
     fgResetNext_ = true;
 }
 
 void MetalPresenter::SetExternalLayer(CAMetalLayer* layer) {
-    std::lock_guard<std::mutex> lk(layerMutex_);
-    externalLayer_ = layer;
-    if (externalLayer_ && device_) {
-        externalLayer_.device = device_;
-        externalLayer_.pixelFormat = MTLPixelFormatBGRA8Unorm;
-        externalLayer_.framebufferOnly = YES;
-        externalLayer_.maximumDrawableCount = 3;
-        if (rt_) rt_->AttachLayerResidency(externalLayer_);
+    CAMetalLayer* prevLayer = nil;
+    {
+        std::lock_guard<std::mutex> lk(layerMutex_);
+        if (externalLayer_ && externalLayer_ != layer) {
+            prevLayer = externalLayer_;
+        }
+        externalLayer_ = layer;
+        if (externalLayer_ && device_) {
+            externalLayer_.device = device_;
+            externalLayer_.pixelFormat = MTLPixelFormatBGRA8Unorm;
+            externalLayer_.framebufferOnly = YES;
+            externalLayer_.maximumDrawableCount = 3;
+            if (rt_) rt_->AttachLayerResidency(externalLayer_);
+        }
+    }
+    if (prevLayer && rt_) {
+        rt_->DetachLayerResidency(prevLayer);
     }
 }
 
@@ -894,7 +912,7 @@ void MetalPresenter::EncodeComposePass(FramePacket& pkt,
 
 void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMetrics) {
     outMetrics = PresentMetrics{};
-    if (!rt_ || !device_) return;
+    if (!rt_ || !device_ || paused_.load(std::memory_order_acquire)) return;
     if (!EnsurePipelines()) return;
 
     CAMetalLayer* layer = nil;

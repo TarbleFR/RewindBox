@@ -127,6 +127,8 @@ jobs:
           EOF
           CLASSES="packages/desmume_metal_internal_bridge/ios/Classes"
           ln -sfn "$PWD/packages/rewind_translation/ios/Classes/Public" "$STUB/rewind_translation"
+          ln -sfn "$PWD/packages/achievement_translation/ios/Classes/Public" "$STUB/achievement_translation"
+          ln -sfn "$PWD/packages/retro_achievements_session/ios/Classes/Public" "$STUB/retro_achievements_session"
           xcrun clang -fobjc-arc -fblocks -fsyntax-only -x objective-c \
             -isysroot "$SDK" -target arm64-apple-ios18.0 -I "$CLASSES" \
             "$CLASSES/DesmumeMetalJitArena.m" "$CLASSES/DesmumeMetalJitSession.m"
@@ -366,6 +368,8 @@ jobs:
           EOF
           CLASSES="packages/desmume_metal_internal_bridge/ios/Classes"
           ln -sfn "$PWD/packages/rewind_translation/ios/Classes/Public" "$STUB/rewind_translation"
+          ln -sfn "$PWD/packages/achievement_translation/ios/Classes/Public" "$STUB/achievement_translation"
+          ln -sfn "$PWD/packages/retro_achievements_session/ios/Classes/Public" "$STUB/retro_achievements_session"
           xcrun clang -fobjc-arc -fblocks -fsyntax-only -x objective-c \
             -isysroot "$SDK" -target arm64-apple-ios18.0 -I "$CLASSES" \
             "$CLASSES/DesmumeMetalJitArena.m" "$CLASSES/DesmumeMetalJitSession.m"

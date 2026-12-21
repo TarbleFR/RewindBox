@@ -653,6 +653,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 
 @interface RBDesmumeMetalSessionViewController
     : UIViewController <UIAdaptivePresentationControllerDelegate>
+@property(nonatomic, copy, nullable) void (^onPrepareShutdown)(void (^completion)(void));
 @property(nonatomic, copy) void (^onSessionEnded)(NSString* reason);
 @property(nonatomic, copy, nullable) void (^onSettingsChanged)(NSDictionary<NSString*, id>* payload);
 @property(nonatomic, copy, nullable) NSString* romPath;
@@ -730,6 +731,9 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 }
 
 - (void)dealloc {
+    [RBMenuGamepadNavigator detachFromMenuRoot:_menuNav];
+    _menuNav = nil;
+    _menuVC = nil;
     [self teardownAchievements];
     [self restoreGameControllersAndCleanup];
     if (!_orientationRestored) {
@@ -1875,30 +1879,48 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 - (void)closeSessionWithReason:(NSString*)reason {
     if (_closed.exchange(true, std::memory_order_acq_rel)) return;
     _menuOpen.store(false, std::memory_order_release);
+    if (_menuNav) {
+        [RBMenuGamepadNavigator detachFromMenuRoot:_menuNav];
+        _menuNav = nil;
+    }
+    _menuVC = nil;
     // Stop RetroAchievements synchronously BEFORE onSessionEnded triggers api->destroy()
     // so rcheevos never reads freed DS Main RAM.
     [self teardownAchievements];
     [self restoreGameControllersAndCleanup];
-    if (!_orientationRestored) {
-        _orientationRestored = YES;
-        DesmumeMetalSetGameOrientationMask(0);
+    if (_api && _api->request_stop) {
+        _api->request_stop();
     }
-    if (_api) {
-        if (_api->flush_saves) _api->flush_saves();
-        if (_api->set_paused) _api->set_paused(1);
-        if (_api->request_stop) _api->request_stop();
-    }
+
+    NSString* finalReason = reason ?: @"stopped";
     void (^notifyEnded)(void) = ^{
-        if (self.onSessionEnded) self.onSessionEnded(reason ?: @"stopped");
+        if (self.onSessionEnded) self.onSessionEnded(finalReason);
     };
-    if (self.presentedViewController) {
-        [self dismissViewControllerAnimated:NO completion:^{
-            [self dismissViewControllerAnimated:YES completion:notifyEnded];
-        }];
-    } else if (self.presentingViewController) {
-        [self dismissViewControllerAnimated:YES completion:notifyEnded];
+    void (^dismissAndNotify)(void) = ^{
+        if (!self->_orientationRestored) {
+            self->_orientationRestored = YES;
+            DesmumeMetalSetGameOrientationMask(0);
+        }
+        UIViewController* presenter = self.presentingViewController;
+        if (presenter) {
+            // Single atomic dismissal closes both this session VC and any presented quick menu.
+            [presenter dismissViewControllerAnimated:YES completion:notifyEnded];
+        } else if (self.presentedViewController) {
+            [self dismissViewControllerAnimated:NO completion:notifyEnded];
+        } else {
+            notifyEnded();
+        }
+    };
+
+    // Drain emulation thread, CoreAudio, and Metal 4 command buffers/feedback handlers on
+    // _lifecycleQueue while CAMetalLayer is still attached and alive, BEFORE UIKit dismissal.
+    if (self.onPrepareShutdown) {
+        self.onPrepareShutdown(^{
+            dispatch_async(dispatch_get_main_queue(), dismissAndNotify);
+        });
     } else {
-        notifyEnded();
+        if (_api && _api->flush_saves) _api->flush_saves();
+        dismissAndNotify();
     }
 }
 
@@ -2244,6 +2266,20 @@ static UIViewController* TopPresenterViewController(void) {
 
                 vc.onSettingsChanged = ^(NSDictionary<NSString*, id>* payload) {
                     [weakSelf emitEvent:payload];
+                };
+                vc.onPrepareShutdown = ^(void (^completion)(void)) {
+                    __strong __typeof__(weakSelf) strongPlugin = weakSelf;
+                    if (!strongPlugin) {
+                        if (completion) completion();
+                        return;
+                    }
+                    dispatch_async(strongPlugin->_lifecycleQueue, ^{
+                        if (gDmCoreAPI) {
+                            if (gDmCoreAPI->flush_saves) gDmCoreAPI->flush_saves();
+                            if (gDmCoreAPI->shutdown) gDmCoreAPI->shutdown(2000, nullptr, 0);
+                        }
+                        if (completion) completion();
+                    });
                 };
                 vc.onSessionEnded = ^(NSString* reason) {
                     __strong __typeof__(weakSelf) strongPlugin = weakSelf;

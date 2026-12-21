@@ -183,6 +183,9 @@ struct NeoDesmumeMetalInstance {
 
     std::mutex logMutex;
     FILE* logFile = nullptr;
+    std::mutex archiveMutex;
+    bool archiveSaved = false;
+    std::atomic<bool> shutdownDone{false};
 
     std::mutex configMutex;
     NeoDesmumeMetalGraphicsConfig graphics{};
@@ -236,10 +239,16 @@ struct NeoDesmumeMetalInstance {
 };
 
 static std::mutex gLifecycleMutex;
-static NeoDesmumeMetalInstance* gActive = nullptr;
+static std::mutex gActivePtrMutex;
+static std::shared_ptr<NeoDesmumeMetalInstance> gActive;
 static bool gNdsEngineInited = false;
 static NeoDesmumeMetalJitV1 gHostJit{};
 static std::atomic<bool> gJitInstalled{false};
+
+static std::shared_ptr<NeoDesmumeMetalInstance> AcquireActive() {
+    std::lock_guard<std::mutex> lk(gActivePtrMutex);
+    return gActive;
+}
 
 static void FormatUtcIso(char* buf, size_t cap) {
     if (!buf || cap == 0) return;
@@ -899,7 +908,8 @@ static std::vector<uint8_t> WrapLibretroRastate(const uint8_t* raw, size_t rawLe
 // ============================================================================
 
 static void HostLogCallback(enum retro_log_level level, const char* fmt, ...) {
-    if (!gActive || !fmt) return;
+    auto inst = AcquireActive();
+    if (!inst || !fmt) return;
     char msg[1024];
     va_list args;
     va_start(args, fmt);
@@ -910,21 +920,22 @@ static void HostLogCallback(enum retro_log_level level, const char* fmt, ...) {
         msg[--len] = '\0';
     }
     if (len > 0) {
-        WriteSessionLog(gActive, "[core/%d] %s", int(level), msg);
+        WriteSessionLog(inst.get(), "[core/%d] %s", int(level), msg);
     }
 }
 
 static bool HostEnvironCallback(unsigned cmd, void* data) {
-    if (!gActive || !data) return false;
+    auto inst = AcquireActive();
+    if (!inst || !data) return false;
     if (cmd == RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY) {
         *static_cast<const char**>(data) =
-            gActive->savesDir.empty() ? nullptr : gActive->savesDir.c_str();
-        return !gActive->savesDir.empty();
+            inst->savesDir.empty() ? nullptr : inst->savesDir.c_str();
+        return !inst->savesDir.empty();
     }
     if (cmd == RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY) {
         *static_cast<const char**>(data) =
-            gActive->systemDir.empty() ? nullptr : gActive->systemDir.c_str();
-        return !gActive->systemDir.empty();
+            inst->systemDir.empty() ? nullptr : inst->systemDir.c_str();
+        return !inst->systemDir.empty();
     }
     return false;
 }
@@ -934,44 +945,48 @@ static bool HostEnvironCallback(unsigned cmd, void* data) {
 // ============================================================================
 
 static void DmMsgInfo(const char* fmt, ...) {
-    if (!gActive || !fmt) return;
+    auto inst = AcquireActive();
+    if (!inst || !fmt) return;
     char buf[512];
     va_list a;
     va_start(a, fmt);
     std::vsnprintf(buf, sizeof(buf), fmt, a);
     va_end(a);
-    WriteSessionLog(gActive, "[info] %s", buf);
+    WriteSessionLog(inst.get(), "[info] %s", buf);
 }
 
 static bool DmMsgConfirm(const char* fmt, ...) {
-    if (!gActive || !fmt) return true;
+    auto inst = AcquireActive();
+    if (!inst || !fmt) return true;
     char buf[512];
     va_list a;
     va_start(a, fmt);
     std::vsnprintf(buf, sizeof(buf), fmt, a);
     va_end(a);
-    WriteSessionLog(gActive, "[confirm] %s", buf);
+    WriteSessionLog(inst.get(), "[confirm] %s", buf);
     return true;
 }
 
 static void DmMsgError(const char* fmt, ...) {
-    if (!gActive || !fmt) return;
+    auto inst = AcquireActive();
+    if (!inst || !fmt) return;
     char buf[512];
     va_list a;
     va_start(a, fmt);
     std::vsnprintf(buf, sizeof(buf), fmt, a);
     va_end(a);
-    WriteSessionLog(gActive, "[error] %s", buf);
+    WriteSessionLog(inst.get(), "[error] %s", buf);
 }
 
 static void DmMsgWarn(const char* fmt, ...) {
-    if (!gActive || !fmt) return;
+    auto inst = AcquireActive();
+    if (!inst || !fmt) return;
     char buf[512];
     va_list a;
     va_start(a, fmt);
     std::vsnprintf(buf, sizeof(buf), fmt, a);
     va_end(a);
-    WriteSessionLog(gActive, "[warn] %s", buf);
+    WriteSessionLog(inst.get(), "[warn] %s", buf);
 }
 
 static msgBoxInterface gMsgBoxWnd = {
@@ -982,17 +997,18 @@ static msgBoxInterface gMsgBoxWnd = {
 };
 
 static void FlushCoreAudioBatch() {
-    if (!gActive || gActive->audioBatchFrames == 0) return;
-    gActive->audioSink.PushStereoFrames(gActive->audioBatch, gActive->audioBatchFrames);
-    gActive->audioBatchFrames = 0;
+    auto inst = AcquireActive();
+    if (!inst || inst->audioBatchFrames == 0) return;
+    inst->audioSink.PushStereoFrames(inst->audioBatch, inst->audioBatchFrames);
+    inst->audioBatchFrames = 0;
 }
 
 static int SndMetalInit(int /*buffersize*/) {
-    if (gActive) gActive->audioBatchFrames = 0;
+    if (auto inst = AcquireActive()) inst->audioBatchFrames = 0;
     return 0;
 }
 static void SndMetalDeInit() {
-    if (gActive) gActive->audioBatchFrames = 0;
+    if (auto inst = AcquireActive()) inst->audioBatchFrames = 0;
 }
 static u32 SndMetalGetAudioSpace() { return 0; }
 static void SndMetalMuteAudio() {}
@@ -1000,26 +1016,27 @@ static void SndMetalUnMuteAudio() {}
 static void SndMetalSetVolume(int /*volume*/) {}
 static void SndMetalUpdateAudio(s16* /*buffer*/, u32 /*num_samples*/) {}
 static void SndMetalClearBuffer() {
-    if (gActive) {
-        gActive->audioBatchFrames = 0;
-        gActive->audioSink.ClearBuffer();
+    if (auto inst = AcquireActive()) {
+        inst->audioBatchFrames = 0;
+        inst->audioSink.ClearBuffer();
     }
 }
 static void SndMetalFetchSamples(s16* sampleBuffer, size_t sampleCount,
                                  ESynchMode /*synchMode*/,
                                  ISynchronizingAudioBuffer* /*theSynchronizer*/) {
-    if (!gActive || !sampleBuffer || sampleCount == 0) return;
+    auto inst = AcquireActive();
+    if (!inst || !sampleBuffer || sampleCount == 0) return;
     if (sampleCount > kAudioBatchCapacity) {
         FlushCoreAudioBatch();
-        gActive->audioSink.PushStereoFrames(sampleBuffer, sampleCount);
+        inst->audioSink.PushStereoFrames(sampleBuffer, sampleCount);
         return;
     }
-    if (gActive->audioBatchFrames + sampleCount > kAudioBatchCapacity) {
+    if (inst->audioBatchFrames + sampleCount > kAudioBatchCapacity) {
         FlushCoreAudioBatch();
     }
-    std::memcpy(gActive->audioBatch + gActive->audioBatchFrames * 2u,
+    std::memcpy(inst->audioBatch + inst->audioBatchFrames * 2u,
                 sampleBuffer, sampleCount * 2u * sizeof(int16_t));
-    gActive->audioBatchFrames += sampleCount;
+    inst->audioBatchFrames += sampleCount;
 }
 
 static SoundInterface_struct gSndCoreAudio = {
@@ -1086,11 +1103,15 @@ static id<MTLBinaryArchive> OpenBinaryArchive(id<MTLDevice> dev, const std::stri
     return arch;
 }
 
-static void SaveBinaryArchive(NeoDesmumeMetalInstance* inst) {
+static void SaveBinaryArchive(NeoDesmumeMetalInstance* inst, bool force = false) {
     if (!inst || !inst->binaryArchive || inst->archivePath.empty()) return;
+    std::lock_guard<std::mutex> lk(inst->archiveMutex);
+    if (!force && inst->archiveSaved) return;
     NSURL* url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:inst->archivePath.c_str()]];
     NSError* err = nil;
-    [inst->binaryArchive serializeToURL:url error:&err];
+    if ([inst->binaryArchive serializeToURL:url error:&err]) {
+        inst->archiveSaved = true;
+    }
 }
 
 // ============================================================================
@@ -1150,7 +1171,8 @@ static void ApplyCoreSettingsLocked(NeoDesmumeMetalInstance* inst, bool forceIni
 // Emulation Thread (59.8261 Hz Paced DS Main Loop)
 // ============================================================================
 
-static void EmulationLoop(NeoDesmumeMetalInstance* inst) {
+static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
+    NeoDesmumeMetalInstance* inst = instPtr.get();
     pthread_setname_np("DesmumeMetal.Emu");
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
 
@@ -1231,6 +1253,12 @@ static void EmulationLoop(NeoDesmumeMetalInstance* inst) {
             FlushCoreAudioBatch();
             SPU_Emulate_user();
             const auto afterEmu = Clock::now();
+
+            // Do not submit a stray Metal 4 presentation frame onto a dismissing or paused layer.
+            if (inst->stopRequested.load(std::memory_order_acquire) ||
+                inst->paused.load(std::memory_order_acquire)) {
+                continue;
+            }
 
             // Grab display pointers (custom high-res buffer if 3D/custom ran, else compact 256x192 native)
             const NDSDisplayInfo& di = GPU->GetDisplayInfo();
@@ -1426,12 +1454,16 @@ static int Core_Create(const NeoDesmumeMetalCreateParams* params, char* errBuf, 
     }
 
     std::lock_guard<std::mutex> lifecycleLock(gLifecycleMutex);
-    if (gActive) {
+    if (AcquireActive()) {
         CoreDestroyUnlocked();
     }
 
-    auto* inst = new NeoDesmumeMetalInstance();
-    gActive = inst;
+    auto instPtr = std::make_shared<NeoDesmumeMetalInstance>();
+    NeoDesmumeMetalInstance* inst = instPtr.get();
+    {
+        std::lock_guard<std::mutex> lk(gActivePtrMutex);
+        gActive = instPtr;
+    }
 
     inst->romPath = params->romPath;
     if (params->systemDir) inst->systemDir = params->systemDir;
@@ -1629,23 +1661,28 @@ static int Core_Create(const NeoDesmumeMetalCreateParams* params, char* errBuf, 
 }
 
 static void* Core_GetRenderView(void) {
-    if (!gActive) return nullptr;
-    if (!gActive->renderView) {
+    auto inst = AcquireActive();
+    if (!inst) return nullptr;
+    if (!inst->renderView) {
+        std::weak_ptr<NeoDesmumeMetalInstance> weakInst = inst;
         auto createView = ^{
+            auto s = weakInst.lock();
+            if (!s) return;
             DesmumeMetalCoreRenderView* v =
                 [[DesmumeMetalCoreRenderView alloc] initWithFrame:CGRectMake(0, 0, 320, 480)];
             CAMetalLayer* ml = (CAMetalLayer*)v.layer;
             v.onResize = ^(uint32_t w, uint32_t h, BOOL isPortrait) {
-                if (gActive && gActive->presenter) {
-                    gActive->presenter->SetMainLayer(ml, w, h, isPortrait != NO);
+                auto live = weakInst.lock();
+                if (live && !live->stopRequested.load(std::memory_order_acquire) && live->presenter) {
+                    live->presenter->SetMainLayer(ml, w, h, isPortrait != NO);
                 }
             };
-            gActive->renderView = v;
-            if (gActive->presenter) {
+            s->renderView = v;
+            if (s->presenter) {
                 const CGFloat sc = UIScreen.mainScreen.nativeScale;
                 const uint32_t maxHz = uint32_t(std::max<NSInteger>(60, UIScreen.mainScreen.maximumFramesPerSecond));
-                gActive->presenter->SetMaxDisplayHz(maxHz);
-                gActive->presenter->SetMainLayer(ml, uint32_t(320 * sc), uint32_t(480 * sc), true);
+                s->presenter->SetMaxDisplayHz(maxHz);
+                s->presenter->SetMainLayer(ml, uint32_t(320 * sc), uint32_t(480 * sc), true);
             }
         };
         if (NSThread.isMainThread) {
@@ -1654,17 +1691,15 @@ static void* Core_GetRenderView(void) {
             dispatch_sync(dispatch_get_main_queue(), createView);
         }
     }
-    return (__bridge void*)gActive->renderView;
+    return (__bridge void*)inst->renderView;
 }
 
 static void Core_ReleaseRenderView(void) {
-    if (!gActive) return;
-    if (gActive->presenter) {
-        gActive->presenter->SetMainLayer(nil, 1, 1, false);
-    }
-    if (gActive->renderView) {
-        DesmumeMetalCoreRenderView* view = gActive->renderView;
-        gActive->renderView = nil;
+    auto inst = AcquireActive();
+    if (!inst) return;
+    if (inst->renderView) {
+        DesmumeMetalCoreRenderView* view = inst->renderView;
+        inst->renderView = nil;
         auto releaseOnMain = ^{
             view.onResize = nil;
             [view removeFromSuperview];
@@ -1675,65 +1710,84 @@ static void Core_ReleaseRenderView(void) {
             dispatch_sync(dispatch_get_main_queue(), releaseOnMain);
         }
     }
+    if (inst->presenter) {
+        inst->presenter->SetMainLayer(nil, 1, 1, false);
+    }
 }
 
 static void Core_Resize(uint32_t pixelWidth, uint32_t pixelHeight, int isPortrait) {
-    if (!gActive || !gActive->presenter || !gActive->renderView) return;
-    CAMetalLayer* ml = (CAMetalLayer*)gActive->renderView.layer;
-    gActive->presenter->SetMainLayer(ml, std::max(1u, pixelWidth), std::max(1u, pixelHeight),
-                                     isPortrait != 0);
+    auto inst = AcquireActive();
+    if (!inst || inst->stopRequested.load(std::memory_order_acquire) ||
+        !inst->presenter || !inst->renderView) return;
+    CAMetalLayer* ml = (CAMetalLayer*)inst->renderView.layer;
+    inst->presenter->SetMainLayer(ml, std::max(1u, pixelWidth), std::max(1u, pixelHeight),
+                                  isPortrait != 0);
 }
 
 static void Core_SetExternalLayer(void* caMetalLayer) {
-    if (!gActive || !gActive->presenter) return;
+    auto inst = AcquireActive();
+    if (!inst || !inst->presenter) return;
     CAMetalLayer* layer = caMetalLayer ? (__bridge CAMetalLayer*)caMetalLayer : nil;
-    gActive->presenter->SetExternalLayer(layer);
+    inst->presenter->SetExternalLayer(layer);
 }
 
 static int Core_Boot(char* errBuf, size_t errCap) {
-    if (!gActive || !gActive->romLoaded) {
+    auto inst = AcquireActive();
+    if (!inst || !inst->romLoaded) {
         CopyErr(errBuf, errCap, "No Nintendo DS ROM loaded.");
         return -1;
     }
-    if (gActive->running.load(std::memory_order_acquire)) return 0;
+    if (inst->running.load(std::memory_order_acquire)) return 0;
 
-    gActive->audioSink.Start(44100.0);
-    gActive->stopRequested.store(false, std::memory_order_release);
-    gActive->paused.store(false, std::memory_order_release);
-    gActive->running.store(true, std::memory_order_release);
-    gActive->emuThread = std::thread(&EmulationLoop, gActive);
-    WriteSessionLog(gActive, "booted");
+    inst->audioSink.Start(44100.0);
+    inst->stopRequested.store(false, std::memory_order_release);
+    inst->paused.store(false, std::memory_order_release);
+    inst->running.store(true, std::memory_order_release);
+    inst->emuThread = std::thread(&EmulationLoop, inst);
+    WriteSessionLog(inst.get(), "booted");
     return 0;
 }
 
 static void Core_RequestStop(void) {
-    if (!gActive) return;
-    gActive->stopRequested.store(true, std::memory_order_release);
-    gActive->paused.store(false, std::memory_order_release);
-    gActive->pauseCv.notify_all();
+    auto inst = AcquireActive();
+    if (!inst) return;
+    inst->stopRequested.store(true, std::memory_order_release);
+    inst->paused.store(false, std::memory_order_release);
+    inst->pauseCv.notify_all();
     execute = false;
 }
 
 static int Core_Shutdown(uint32_t /*timeoutMs*/, char* /*errBuf*/, size_t /*errCap*/) {
-    if (!gActive) return 0;
+    auto inst = AcquireActive();
+    if (!inst) return 0;
     Core_RequestStop();
-    if (gActive->emuThread.joinable()) {
-        gActive->emuThread.join();
+    if (inst->emuThread.joinable()) {
+        inst->emuThread.join();
     }
-    gActive->audioSink.Stop();
-    if (gActive->presenter) {
-        gActive->presenter->SetPaused(true);
+    inst->audioSink.Stop();
+    if (inst->presenter) {
+        inst->presenter->SetPaused(true);
     }
-    SaveBinaryArchive(gActive);
-    WriteSessionLog(gActive, "shutdown frames=%u", gActive->totalFrames.load());
+    // Drain in-flight Metal 4 / 3D command buffers and Apple feedback callbacks while
+    // CAMetalLayer is still alive (before UIViewController dismissal or teardown).
+    inst->runtime.WaitIdle();
+    SaveBinaryArchive(inst.get(), false);
+    if (!inst->shutdownDone.exchange(true, std::memory_order_acq_rel)) {
+        WriteSessionLog(inst.get(), "shutdown frames=%u", inst->totalFrames.load());
+    }
     return 0;
 }
 
 static void CoreDestroyUnlocked(void) {
-    if (!gActive) return;
-    NeoDesmumeMetalInstance* inst = gActive;
+    auto inst = AcquireActive();
+    if (!inst) return;
     Core_Shutdown(2000, nullptr, 0);
     Core_ReleaseRenderView();
+
+    {
+        std::lock_guard<std::mutex> lk(gActivePtrMutex);
+        gActive.reset();
+    }
 
     {
         std::lock_guard<std::mutex> lk(inst->coreMutex);
@@ -1777,15 +1831,15 @@ static void CoreDestroyUnlocked(void) {
     inst->binaryArchive = nil;
     inst->shaderLibrary = nil;
 
-    if (inst->logFile) {
-        std::fclose(inst->logFile);
-        inst->logFile = nullptr;
+    {
+        std::lock_guard<std::mutex> llk(inst->logMutex);
+        if (inst->logFile) {
+            std::fclose(inst->logFile);
+            inst->logFile = nullptr;
+        }
     }
     log_cb = nullptr;
     environ_cb = nullptr;
-
-    gActive = nullptr;
-    delete inst;
 }
 
 static void Core_Destroy(void) {
@@ -1794,89 +1848,100 @@ static void Core_Destroy(void) {
 }
 
 static void Core_SetPaused(int paused) {
-    if (!gActive) return;
+    auto inst = AcquireActive();
+    if (!inst) return;
     const bool p = (paused != 0);
-    gActive->paused.store(p, std::memory_order_release);
-    gActive->audioSink.SetMuted(p);
-    if (gActive->presenter) {
-        gActive->presenter->SetPaused(p);
+    inst->paused.store(p, std::memory_order_release);
+    inst->audioSink.SetMuted(p);
+    if (inst->presenter) {
+        inst->presenter->SetPaused(p);
     }
     if (p) {
-        SaveBinaryArchive(gActive);
+        if (!inst->stopRequested.load(std::memory_order_acquire)) {
+            SaveBinaryArchive(inst.get(), true);
+        }
     } else {
-        gActive->pauseCv.notify_all();
+        inst->pauseCv.notify_all();
     }
 }
 
 static void Core_Reset(void) {
-    if (!gActive || !gActive->romLoaded) return;
-    std::lock_guard<std::mutex> lk(gActive->coreMutex);
-    gActive->audioBatchFrames = 0;
-    gActive->audioSink.ClearBuffer();
+    auto inst = AcquireActive();
+    if (!inst || !inst->romLoaded) return;
+    std::lock_guard<std::mutex> lk(inst->coreMutex);
+    inst->audioBatchFrames = 0;
+    inst->audioSink.ClearBuffer();
     NDS_Reset();
-    WriteSessionLog(gActive, "reset");
+    WriteSessionLog(inst.get(), "reset");
 }
 
 static void Core_ApplyGraphicsConfig(const NeoDesmumeMetalGraphicsConfig* cfg) {
-    if (!gActive || !cfg) return;
+    auto inst = AcquireActive();
+    if (!inst || !cfg) return;
     {
-        std::lock_guard<std::mutex> lk(gActive->configMutex);
-        gActive->graphics = *cfg;
+        std::lock_guard<std::mutex> lk(inst->configMutex);
+        inst->graphics = *cfg;
     }
-    if (gActive->presenter) {
-        gActive->presenter->ApplyConfig(*cfg);
+    if (inst->presenter) {
+        inst->presenter->ApplyConfig(*cfg);
     }
-    gActive->graphicsDirty.store(true, std::memory_order_release);
+    inst->graphicsDirty.store(true, std::memory_order_release);
 }
 
 static void Core_SetButtons(uint32_t mask) {
-    if (!gActive) return;
-    gActive->buttons.store(mask, std::memory_order_relaxed);
+    auto inst = AcquireActive();
+    if (!inst) return;
+    inst->buttons.store(mask, std::memory_order_relaxed);
 }
 
 static void Core_SetTouchViewPoint(float viewX, float viewY, float viewW, float viewH, int pressed) {
-    if (!gActive || !gActive->presenter) return;
+    auto inst = AcquireActive();
+    if (!inst || !inst->presenter) return;
     if (!pressed) {
-        gActive->touchDown.store(false, std::memory_order_relaxed);
+        inst->touchDown.store(false, std::memory_order_relaxed);
         return;
     }
     uint16_t dx = 0, dy = 0;
-    if (gActive->presenter->MapViewPointToTouch(viewX, viewY, viewW, viewH, dx, dy)) {
-        gActive->touchX.store(dx, std::memory_order_relaxed);
-        gActive->touchY.store(dy, std::memory_order_relaxed);
-        gActive->touchDown.store(true, std::memory_order_relaxed);
+    if (inst->presenter->MapViewPointToTouch(viewX, viewY, viewW, viewH, dx, dy)) {
+        inst->touchX.store(dx, std::memory_order_relaxed);
+        inst->touchY.store(dy, std::memory_order_relaxed);
+        inst->touchDown.store(true, std::memory_order_relaxed);
     } else {
-        gActive->touchDown.store(false, std::memory_order_relaxed);
+        inst->touchDown.store(false, std::memory_order_relaxed);
     }
 }
 
 static void Core_SetTouchRaw(uint16_t dsX, uint16_t dsY, int pressed) {
-    if (!gActive) return;
+    auto inst = AcquireActive();
+    if (!inst) return;
     if (!pressed) {
-        gActive->touchDown.store(false, std::memory_order_relaxed);
+        inst->touchDown.store(false, std::memory_order_relaxed);
         return;
     }
-    gActive->touchX.store(std::min<uint16_t>(dsX, 255), std::memory_order_relaxed);
-    gActive->touchY.store(std::min<uint16_t>(dsY, 191), std::memory_order_relaxed);
-    gActive->touchDown.store(true, std::memory_order_relaxed);
+    inst->touchX.store(std::min<uint16_t>(dsX, 255), std::memory_order_relaxed);
+    inst->touchY.store(std::min<uint16_t>(dsY, 191), std::memory_order_relaxed);
+    inst->touchDown.store(true, std::memory_order_relaxed);
 }
 
 static void Core_SetLidClosed(int closed) {
-    if (!gActive) return;
-    gActive->lidClosed.store(closed != 0, std::memory_order_relaxed);
+    auto inst = AcquireActive();
+    if (!inst) return;
+    inst->lidClosed.store(closed != 0, std::memory_order_relaxed);
 }
 
 static void Core_SetMicPressed(int pressed) {
-    if (!gActive) return;
-    gActive->micPressed.store(pressed != 0, std::memory_order_relaxed);
+    auto inst = AcquireActive();
+    if (!inst) return;
+    inst->micPressed.store(pressed != 0, std::memory_order_relaxed);
 }
 
 static int Core_SaveState(const char* pathStr, char* errBuf, size_t errCap) {
-    if (!gActive || !gActive->romLoaded || !pathStr || pathStr[0] == '\0') {
+    auto inst = AcquireActive();
+    if (!inst || !inst->romLoaded || !pathStr || pathStr[0] == '\0') {
         CopyErr(errBuf, errCap, "Invalid savestate path or session inactive.");
         return -1;
     }
-    std::lock_guard<std::mutex> lk(gActive->coreMutex);
+    std::lock_guard<std::mutex> lk(inst->coreMutex);
     NSString* dir = [[NSString stringWithUTF8String:pathStr] stringByDeletingLastPathComponent];
     [NSFileManager.defaultManager createDirectoryAtPath:dir
                             withIntermediateDirectories:YES
@@ -1907,13 +1972,14 @@ static int Core_SaveState(const char* pathStr, char* errBuf, size_t errCap) {
         CopyErr(errBuf, errCap, "Unable to commit savestate file.");
         return -5;
     }
-    WriteSessionLog(gActive, "save_state path=%s raw_bytes=%zu container_bytes=%zu",
+    WriteSessionLog(inst.get(), "save_state path=%s raw_bytes=%zu container_bytes=%zu",
                     pathStr, size_t(state.size()), container.size());
     return 0;
 }
 
 static int Core_LoadState(const char* pathStr, char* errBuf, size_t errCap) {
-    if (!gActive || !gActive->romLoaded || !pathStr || pathStr[0] == '\0') {
+    auto inst = AcquireActive();
+    if (!inst || !inst->romLoaded || !pathStr || pathStr[0] == '\0') {
         CopyErr(errBuf, errCap, "Invalid savestate path or session inactive.");
         return -1;
     }
@@ -1945,9 +2011,9 @@ static int Core_LoadState(const char* pathStr, char* errBuf, size_t errCap) {
         return -5;
     }
 
-    std::lock_guard<std::mutex> lk(gActive->coreMutex);
-    gActive->audioBatchFrames = 0;
-    gActive->audioSink.ClearBuffer();
+    std::lock_guard<std::mutex> lk(inst->coreMutex);
+    inst->audioBatchFrames = 0;
+    inst->audioSink.ClearBuffer();
     EMUFILE_MEMORY state(&decoded);
     if (!savestate_load(state)) {
         CopyErr(errBuf, errCap, "DeSmuME savestate_load rejected this state.");
@@ -1963,36 +2029,41 @@ static int Core_LoadState(const char* pathStr, char* errBuf, size_t errCap) {
         CurrentRenderer->VramReconfigureSignal();
     }
     execute = true;
-    WriteSessionLog(gActive, "load_state path=%s file_bytes=%zu state_bytes=%zu",
+    WriteSessionLog(inst.get(), "load_state path=%s file_bytes=%zu state_bytes=%zu",
                     pathStr, fileData.size(), decoded.size());
     return 0;
 }
 
 static void Core_FlushSaves(void) {
-    if (!gActive || !gActive->romLoaded) return;
-    std::lock_guard<std::mutex> lk(gActive->coreMutex);
+    auto inst = AcquireActive();
+    if (!inst || !inst->romLoaded) return;
+    std::lock_guard<std::mutex> lk(inst->coreMutex);
     MMU_new.backupDevice.flushBackup();
 }
 
 static void Core_SetAudioMuted(int muted) {
-    if (!gActive) return;
-    gActive->audioSink.SetMuted(muted != 0);
+    auto inst = AcquireActive();
+    if (!inst) return;
+    inst->audioSink.SetMuted(muted != 0);
 }
 
 static void Core_SetAudioVolume(float volume) {
-    if (!gActive) return;
-    gActive->audioSink.SetVolume(volume);
+    auto inst = AcquireActive();
+    if (!inst) return;
+    inst->audioSink.SetVolume(volume);
 }
 
 static void Core_ClearCheats(void) {
-    if (!gActive) return;
-    std::lock_guard<std::mutex> lk(gActive->coreMutex);
+    auto inst = AcquireActive();
+    if (!inst) return;
+    std::lock_guard<std::mutex> lk(inst->coreMutex);
     if (cheats) cheats->clear();
 }
 
 static int Core_AddArCheat(const char* code, const char* description) {
-    if (!gActive || !code) return -1;
-    std::lock_guard<std::mutex> lk(gActive->coreMutex);
+    auto inst = AcquireActive();
+    if (!inst || !code) return -1;
+    std::lock_guard<std::mutex> lk(inst->coreMutex);
     if (!cheats) return -1;
     char dsCode[1024];
     char desc[256];
@@ -2002,7 +2073,8 @@ static int Core_AddArCheat(const char* code, const char* description) {
 }
 
 static void* Core_GetMainRam(size_t* outBytes) {
-    if (!gActive || !gActive->romLoaded) {
+    auto inst = AcquireActive();
+    if (!inst || !inst->romLoaded) {
         if (outBytes) *outBytes = 0;
         return nullptr;
     }
@@ -2013,8 +2085,9 @@ static void* Core_GetMainRam(size_t* outBytes) {
 }
 
 static int Core_CaptureFrameRgba(uint8_t** outRgba, uint32_t* outWidth, uint32_t* outHeight) {
-    if (!gActive || !gActive->presenter) return -1;
-    return gActive->presenter->CaptureLastRGBA(outRgba, outWidth, outHeight);
+    auto inst = AcquireActive();
+    if (!inst || !inst->presenter) return -1;
+    return inst->presenter->CaptureLastRGBA(outRgba, outWidth, outHeight);
 }
 
 static void Core_FreeBuffer(void* ptr) {
@@ -2025,48 +2098,50 @@ static void Core_GetStats(NeoDesmumeMetalStats* outStats) {
     if (!outStats || outStats->structSize < sizeof(NeoDesmumeMetalStats)) return;
     std::memset(outStats, 0, sizeof(*outStats));
     outStats->structSize = sizeof(*outStats);
-    if (!gActive) return;
+    auto inst = AcquireActive();
+    if (!inst) return;
 
-    std::lock_guard<std::mutex> lk(gActive->statsMutex);
-    const uint32_t scale = gActive->activeScale.load(std::memory_order_relaxed);
-    const uint32_t rend = gActive->activeRenderer.load(std::memory_order_relaxed);
-    outStats->nativeFps = gActive->nativeFps;
-    outStats->presentedFps = gActive->presentedFps;
-    outStats->duplicatedFps = gActive->duplicatedFps;
-    outStats->interpolatedFps = gActive->interpolatedFps;
-    outStats->cpuFrameMs = gActive->cpuFrameMs;
-    outStats->gpuFrameMs = gActive->gpuFrameMs;
-    outStats->p95FrameMs = gActive->p95FrameMs;
+    std::lock_guard<std::mutex> lk(inst->statsMutex);
+    const uint32_t scale = inst->activeScale.load(std::memory_order_relaxed);
+    const uint32_t rend = inst->activeRenderer.load(std::memory_order_relaxed);
+    outStats->nativeFps = inst->nativeFps;
+    outStats->presentedFps = inst->presentedFps;
+    outStats->duplicatedFps = inst->duplicatedFps;
+    outStats->interpolatedFps = inst->interpolatedFps;
+    outStats->cpuFrameMs = inst->cpuFrameMs;
+    outStats->gpuFrameMs = inst->gpuFrameMs;
+    outStats->p95FrameMs = inst->p95FrameMs;
     outStats->internalWidth = GPU_FRAMEBUFFER_NATIVE_WIDTH * scale;
     outStats->internalHeight = GPU_FRAMEBUFFER_NATIVE_HEIGHT * scale;
-    outStats->outputWidth = gActive->outputW;
-    outStats->outputHeight = gActive->outputH;
-    outStats->metal4Active = gActive->runtime.IsMetal4Active() ? 1u : 0u;
-    outStats->metalfxSpatialActive = gActive->metalfxSpatialActive ? 1u : 0u;
-    outStats->fiActive = gActive->fiActive ? 1u : 0u;
-    outStats->jitActive = (gActive->jitMode == 2) ? 1u : 0u;
-    outStats->jitMode = gActive->jitMode;
+    outStats->outputWidth = inst->outputW;
+    outStats->outputHeight = inst->outputH;
+    outStats->metal4Active = inst->runtime.IsMetal4Active() ? 1u : 0u;
+    outStats->metalfxSpatialActive = inst->metalfxSpatialActive ? 1u : 0u;
+    outStats->fiActive = inst->fiActive ? 1u : 0u;
+    outStats->jitActive = (inst->jitMode == 2) ? 1u : 0u;
+    outStats->jitMode = inst->jitMode;
     outStats->rendererMode = rend;
     outStats->polyCount = DesmumeMetal::GetMetal3DLastPolyCount();
-    outStats->totalFrames = gActive->totalFrames.load(std::memory_order_relaxed);
+    outStats->totalFrames = inst->totalFrames.load(std::memory_order_relaxed);
     std::snprintf(outStats->cpuEngineTag, sizeof(outStats->cpuEngineTag), "%s",
-                  gActive->cpuEngineTag.c_str());
+                  inst->cpuEngineTag.c_str());
     std::snprintf(outStats->rendererTag, sizeof(outStats->rendererTag), "%s",
                   (rend == NEO_NDS_RENDERER_METAL_HW)
                       ? (outStats->metal4Active ? "Metal 4" : "Metal 3")
                       : "Software");
-    std::snprintf(outStats->fiStatus, sizeof(outStats->fiStatus), "%s", gActive->fiStatus);
+    std::snprintf(outStats->fiStatus, sizeof(outStats->fiStatus), "%s", inst->fiStatus);
     std::snprintf(outStats->gpuDeviceName, sizeof(outStats->gpuDeviceName), "%s",
-                  gActive->gpuDeviceName.c_str());
+                  inst->gpuDeviceName.c_str());
 }
 
 static void Core_NotifyMemoryPressure(int level) {
-    if (!gActive) return;
+    auto inst = AcquireActive();
+    if (!inst) return;
     DesmumeMetal::NotifyMetal3DMemoryPressure();
     if (level >= 1) {
-        gActive->presenterEvictPending.store(true, std::memory_order_release);
+        inst->presenterEvictPending.store(true, std::memory_order_release);
     }
-    WriteSessionLog(gActive, "memory_pressure level=%d", level);
+    WriteSessionLog(inst.get(), "memory_pressure level=%d", level);
 }
 
 static const NeoDesmumeMetalAPI gApiTable = {
