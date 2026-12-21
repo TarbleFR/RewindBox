@@ -14277,9 +14277,193 @@ def patch_cached_interpreter_cir(root: Path) -> None:
         'define iCube CIR config keys in MainSettings.cpp',
     )
 
-    # 3. PowerPC.h / PowerPC.cpp: branchless inline UpdatePerformanceMonitor + PerformanceMonitorActive,
-    #    dead-FPRF elimination hint, and psq FLOAT fast-path toggles (no CachedInterpreterIR enum).
+    # 3. Common/FloatUtils.h/.cpp + PowerPC.h/.cpp:
+    #    - Inline PairedSingle double accessors (PS0AsDouble/PS1AsDouble/SetPS0/SetPS1),
+    #      UpdateFPRFDouble/UpdateFPRFSingle (dead-FPRF early-return), ClassifyDouble/ClassifyFloat,
+    #      psq fast-path flags, and branchless UpdatePerformanceMonitor so non-LTO Release builds
+    #      eliminate 3-8 cross-TU function calls on every CIR+ FP/PS instruction while keeping
+    #      PowerPCState struct offsets for JitArm64 100% byte-identical.
+    float_utils_h = root / 'Source/Core/Common/FloatUtils.h'
+    patch(
+        float_utils_h,
+        'u32 ClassifyDouble(double dvalue);\nu32 ClassifyFloat(float fvalue);',
+        'inline u32 ClassifyDouble(double dvalue)\n'
+        '{\n'
+        '  const u64 ivalue = std::bit_cast<u64>(dvalue);\n'
+        '  const u64 sign = ivalue & DOUBLE_SIGN;\n'
+        '  const u64 exp = ivalue & DOUBLE_EXP;\n\n'
+        '  if (exp > DOUBLE_ZERO && exp < DOUBLE_EXP) [[likely]]\n'
+        '  {\n'
+        '    // Nice normalized number.\n'
+        '    return sign ? PPC_FPCLASS_NN : PPC_FPCLASS_PN;\n'
+        '  }\n\n'
+        '  const u64 mantissa = ivalue & DOUBLE_FRAC;\n'
+        '  if (mantissa)\n'
+        '  {\n'
+        '    if (exp)\n'
+        '      return PPC_FPCLASS_QNAN;\n\n'
+        '    // Denormalized number.\n'
+        '    return sign ? PPC_FPCLASS_ND : PPC_FPCLASS_PD;\n'
+        '  }\n\n'
+        '  if (exp)\n'
+        '  {\n'
+        '    // Infinite\n'
+        '    return sign ? PPC_FPCLASS_NINF : PPC_FPCLASS_PINF;\n'
+        '  }\n\n'
+        '  // Zero\n'
+        '  return sign ? PPC_FPCLASS_NZ : PPC_FPCLASS_PZ;\n'
+        '}\n\n'
+        'inline u32 ClassifyFloat(float fvalue)\n'
+        '{\n'
+        '  const u32 ivalue = std::bit_cast<u32>(fvalue);\n'
+        '  const u32 sign = ivalue & FLOAT_SIGN;\n'
+        '  const u32 exp = ivalue & FLOAT_EXP;\n\n'
+        '  if (exp > FLOAT_ZERO && exp < FLOAT_EXP) [[likely]]\n'
+        '  {\n'
+        '    // Nice normalized number.\n'
+        '    return sign ? PPC_FPCLASS_NN : PPC_FPCLASS_PN;\n'
+        '  }\n\n'
+        '  const u32 mantissa = ivalue & FLOAT_FRAC;\n'
+        '  if (mantissa)\n'
+        '  {\n'
+        '    if (exp)\n'
+        '      return PPC_FPCLASS_QNAN;  // Quiet NAN\n\n'
+        '    // Denormalized number.\n'
+        '    return sign ? PPC_FPCLASS_ND : PPC_FPCLASS_PD;\n'
+        '  }\n\n'
+        '  if (exp)\n'
+        '  {\n'
+        '    // Infinite\n'
+        '    return sign ? PPC_FPCLASS_NINF : PPC_FPCLASS_PINF;\n'
+        '  }\n\n'
+        '  // Zero\n'
+        '  return sign ? PPC_FPCLASS_NZ : PPC_FPCLASS_PZ;\n'
+        '}',
+        'inline ClassifyDouble and ClassifyFloat in Common/FloatUtils.h',
+    )
+    float_utils_cpp = root / 'Source/Core/Common/FloatUtils.cpp'
+    patch(
+        float_utils_cpp,
+        'u32 ClassifyDouble(double dvalue)\n'
+        '{\n'
+        '  const u64 ivalue = std::bit_cast<u64>(dvalue);\n'
+        '  const u64 sign = ivalue & DOUBLE_SIGN;\n'
+        '  const u64 exp = ivalue & DOUBLE_EXP;\n\n'
+        '  if (exp > DOUBLE_ZERO && exp < DOUBLE_EXP)\n'
+        '  {\n'
+        '    // Nice normalized number.\n'
+        '    return sign ? PPC_FPCLASS_NN : PPC_FPCLASS_PN;\n'
+        '  }\n\n'
+        '  const u64 mantissa = ivalue & DOUBLE_FRAC;\n'
+        '  if (mantissa)\n'
+        '  {\n'
+        '    if (exp)\n'
+        '      return PPC_FPCLASS_QNAN;\n\n'
+        '    // Denormalized number.\n'
+        '    return sign ? PPC_FPCLASS_ND : PPC_FPCLASS_PD;\n'
+        '  }\n\n'
+        '  if (exp)\n'
+        '  {\n'
+        '    // Infinite\n'
+        '    return sign ? PPC_FPCLASS_NINF : PPC_FPCLASS_PINF;\n'
+        '  }\n\n'
+        '  // Zero\n'
+        '  return sign ? PPC_FPCLASS_NZ : PPC_FPCLASS_PZ;\n'
+        '}\n\n'
+        'u32 ClassifyFloat(float fvalue)\n'
+        '{\n'
+        '  const u32 ivalue = std::bit_cast<u32>(fvalue);\n'
+        '  const u32 sign = ivalue & FLOAT_SIGN;\n'
+        '  const u32 exp = ivalue & FLOAT_EXP;\n\n'
+        '  if (exp > FLOAT_ZERO && exp < FLOAT_EXP)\n'
+        '  {\n'
+        '    // Nice normalized number.\n'
+        '    return sign ? PPC_FPCLASS_NN : PPC_FPCLASS_PN;\n'
+        '  }\n\n'
+        '  const u32 mantissa = ivalue & FLOAT_FRAC;\n'
+        '  if (mantissa)\n'
+        '  {\n'
+        '    if (exp)\n'
+        '      return PPC_FPCLASS_QNAN;  // Quiet NAN\n\n'
+        '    // Denormalized number.\n'
+        '    return sign ? PPC_FPCLASS_ND : PPC_FPCLASS_PD;\n'
+        '  }\n\n'
+        '  if (exp)\n'
+        '  {\n'
+        '    // Infinite\n'
+        '    return sign ? PPC_FPCLASS_NINF : PPC_FPCLASS_PINF;\n'
+        '  }\n\n'
+        '  // Zero\n'
+        '  return sign ? PPC_FPCLASS_NZ : PPC_FPCLASS_PZ;\n'
+        '}',
+        '// ClassifyDouble and ClassifyFloat moved inline to Common/FloatUtils.h.',
+        'remove out-of-line ClassifyDouble and ClassifyFloat from Common/FloatUtils.cpp',
+    )
+
     ppc_h = root / 'Source/Core/Core/PowerPC/PowerPC.h'
+    patch(
+        ppc_h,
+        '#include <array>\n#include <cstddef>',
+        '#include <array>\n#include <bit>\n#include <cstddef>',
+        'include <bit> in PowerPC.h',
+    )
+    patch(
+        ppc_h,
+        '#include "Common/CommonTypes.h"',
+        '#include "Common/CommonTypes.h"\n#include "Common/FloatUtils.h"',
+        'include Common/FloatUtils.h in PowerPC.h',
+    )
+    patch(
+        ppc_h,
+        '  double PS0AsDouble() const;\n'
+        '  double PS1AsDouble() const;\n\n'
+        '  void SetPS0(u64 value) { ps0 = value; }\n'
+        '  void SetPS0(double value);\n\n'
+        '  void SetPS1(u64 value) { ps1 = value; }\n'
+        '  void SetPS1(double value);',
+        '  double PS0AsDouble() const { return std::bit_cast<double>(ps0); }\n'
+        '  double PS1AsDouble() const { return std::bit_cast<double>(ps1); }\n\n'
+        '  void SetPS0(u64 value) { ps0 = value; }\n'
+        '  void SetPS0(double value) { ps0 = std::bit_cast<u64>(value); }\n\n'
+        '  void SetPS1(u64 value) { ps1 = value; }\n'
+        '  void SetPS1(double value) { ps1 = std::bit_cast<u64>(value); }',
+        'inline PairedSingle double accessors in PowerPC.h',
+    )
+    patch(
+        ppc_h,
+        'static_assert(std::is_standard_layout<PairedSingle>(), "PairedSingle must be standard layout");',
+        'static_assert(std::is_standard_layout<PairedSingle>(), "PairedSingle must be standard layout");\n\n'
+        '// Adapted from Provenance-Emu/iCube (GPL-2.0-or-later): CIR dead-FPRF & psq fast-path hooks.\n'
+        '// Free globals/inline helpers keep PowerPCState struct offsets for JitArm64 unchanged.\n'
+        'inline bool g_dead_fprf_elim_hint = false;\n'
+        'inline bool GetDeadFPRFElimHint() { return g_dead_fprf_elim_hint; }\n'
+        'inline void SetDeadFPRFElimHint(bool value) { g_dead_fprf_elim_hint = value; }\n'
+        'inline bool g_psq_fastpath_enabled = false;\n'
+        'inline bool g_psq_fastpath_validate = false;\n'
+        'inline bool GetPsqFastpathEnabled() { return g_psq_fastpath_enabled; }\n'
+        'inline void SetPsqFastpathEnabled(bool value) { g_psq_fastpath_enabled = value; }\n'
+        'inline bool GetPsqFastpathValidate() { return g_psq_fastpath_validate; }\n'
+        'inline void SetPsqFastpathValidate(bool value) { g_psq_fastpath_validate = value; }',
+        'declare inline dead-FPRF hint and psq fast-path flags before PowerPCState in PowerPC.h',
+    )
+    patch(
+        ppc_h,
+        '  void UpdateFPRFDouble(double dvalue);\n'
+        '  void UpdateFPRFSingle(float fvalue);',
+        '  void UpdateFPRFDouble(double dvalue)\n'
+        '  {\n'
+        '    if (g_dead_fprf_elim_hint) [[likely]]\n'
+        '      return;\n'
+        '    fpscr.FPRF = Common::ClassifyDouble(dvalue);\n'
+        '  }\n'
+        '  void UpdateFPRFSingle(float fvalue)\n'
+        '  {\n'
+        '    if (g_dead_fprf_elim_hint) [[likely]]\n'
+        '      return;\n'
+        '    fpscr.FPRF = Common::ClassifyFloat(fvalue);\n'
+        '  }',
+        'inline UpdateFPRFDouble and UpdateFPRFSingle with dead-FPRF early-return in PowerPC.h',
+    )
     patch(
         ppc_h,
         'void UpdatePerformanceMonitor(u32 cycles, u32 num_load_stores, u32 num_fp_inst,\n'
@@ -14314,24 +14498,29 @@ def patch_cached_interpreter_cir(root: Path) -> None:
         '}',
         'inline branchless UpdatePerformanceMonitor and PerformanceMonitorActive in PowerPC.h',
     )
-    patch(
-        ppc_h,
-        'void RecalculateAllFeatureFlags(PowerPCState& ppc_state);\n\n}  // namespace PowerPC',
-        'void RecalculateAllFeatureFlags(PowerPCState& ppc_state);\n\n'
-        '// Adapted from Provenance-Emu/iCube (GPL-2.0-or-later): CIR dead-FPRF & psq fast-path hooks.\n'
-        '// Free functions/globals keep PowerPCState struct offsets for JitArm64 unchanged.\n'
-        'inline bool g_dead_fprf_elim_hint = false;\n'
-        'inline bool GetDeadFPRFElimHint() { return g_dead_fprf_elim_hint; }\n'
-        'inline void SetDeadFPRFElimHint(bool value) { g_dead_fprf_elim_hint = value; }\n'
-        'bool GetPsqFastpathEnabled();\n'
-        'void SetPsqFastpathEnabled(bool value);\n'
-        'bool GetPsqFastpathValidate();\n'
-        'void SetPsqFastpathValidate(bool value);\n\n'
-        '}  // namespace PowerPC',
-        'add dead-FPRF hint and psq fast-path accessors to PowerPC.h',
-    )
 
     ppc_cpp = root / 'Source/Core/Core/PowerPC/PowerPC.cpp'
+    patch(
+        ppc_cpp,
+        'double PairedSingle::PS0AsDouble() const\n'
+        '{\n'
+        '  return std::bit_cast<double>(ps0);\n'
+        '}\n\n'
+        'double PairedSingle::PS1AsDouble() const\n'
+        '{\n'
+        '  return std::bit_cast<double>(ps1);\n'
+        '}\n\n'
+        'void PairedSingle::SetPS0(double value)\n'
+        '{\n'
+        '  ps0 = std::bit_cast<u64>(value);\n'
+        '}\n\n'
+        'void PairedSingle::SetPS1(double value)\n'
+        '{\n'
+        '  ps1 = std::bit_cast<u64>(value);\n'
+        '}',
+        '// PairedSingle double accessors moved inline to PowerPC.h.',
+        'remove out-of-line PairedSingle double accessors in PowerPC.cpp',
+    )
     patch(
         ppc_cpp,
         'void UpdatePerformanceMonitor(u32 cycles, u32 num_load_stores, u32 num_fp_inst,\n'
@@ -14404,25 +14593,8 @@ def patch_cached_interpreter_cir(root: Path) -> None:
         '{\n'
         '  fpscr.FPRF = Common::ClassifyFloat(fvalue);\n'
         '}',
-        'static bool s_psq_fastpath_enabled = false;\n'
-        'static bool s_psq_fastpath_validate = false;\n\n'
-        'bool GetPsqFastpathEnabled() { return s_psq_fastpath_enabled; }\n'
-        'void SetPsqFastpathEnabled(bool value) { s_psq_fastpath_enabled = value; }\n'
-        'bool GetPsqFastpathValidate() { return s_psq_fastpath_validate; }\n'
-        'void SetPsqFastpathValidate(bool value) { s_psq_fastpath_validate = value; }\n\n'
-        'void PowerPCState::UpdateFPRFDouble(double dvalue)\n'
-        '{\n'
-        '  if (g_dead_fprf_elim_hint)\n'
-        '    return;\n'
-        '  fpscr.FPRF = Common::ClassifyDouble(dvalue);\n'
-        '}\n\n'
-        'void PowerPCState::UpdateFPRFSingle(float fvalue)\n'
-        '{\n'
-        '  if (g_dead_fprf_elim_hint)\n'
-        '    return;\n'
-        '  fpscr.FPRF = Common::ClassifyFloat(fvalue);\n'
-        '}',
-        'add psq fast-path storage and dead-FPRF early-return in PowerPC.cpp',
+        '// UpdateFPRFDouble, UpdateFPRFSingle, and psq fast-path flags moved inline to PowerPC.h.',
+        'remove out-of-line UpdateFPRFDouble and UpdateFPRFSingle in PowerPC.cpp',
     )
 
     # 4. MMU.h / MMU.cpp: always-inline Memcheck fast-path into MemcheckSlow
@@ -14738,7 +14910,7 @@ def patch_cached_interpreter_cir(root: Path) -> None:
         '  const double ps1 = ppcs->ps[instRS].PS1AsDouble();\n\n  switch (st_type)',
         '  const double ps1 = ppcs->ps[instRS].PS1AsDouble();\n\n'
         '  // Adapted from Provenance-Emu/iCube (GPL-2.0-or-later): psq FLOAT store fast-path.\n'
-        '  if (PowerPC::GetPsqFastpathEnabled() && st_type == QUANTIZE_FLOAT && st_scale == 0) [[unlikely]]\n'
+        '  if (PowerPC::GetPsqFastpathEnabled() && st_type == QUANTIZE_FLOAT && st_scale == 0) [[likely]]\n'
         '  {\n'
         '    const bool fast_pair = instW == 0;\n'
         '    const u32 fast_ps0 = ConvertToSingleFTZ(std::bit_cast<u64>(ps0));\n'
@@ -14786,7 +14958,7 @@ def patch_cached_interpreter_cir(root: Path) -> None:
         '  const EQuantizeType ld_type = gqr.ld_type;\n'
         '  const u32 ld_scale = gqr.ld_scale;\n\n'
         '  // Adapted from Provenance-Emu/iCube (GPL-2.0-or-later): psq FLOAT load fast-path.\n'
-        '  if (PowerPC::GetPsqFastpathEnabled() && ld_type == QUANTIZE_FLOAT && ld_scale == 0) [[unlikely]]\n'
+        '  if (PowerPC::GetPsqFastpathEnabled() && ld_type == QUANTIZE_FLOAT && ld_scale == 0) [[likely]]\n'
         '  {\n'
         '    const auto [fp0, fp1] = Helper_Dequantize_Float(mmu, addr, instW);\n'
         '    if (!PowerPC::GetPsqFastpathValidate()) [[likely]]\n'

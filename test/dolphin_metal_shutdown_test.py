@@ -505,6 +505,9 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('bulk contiguous FIFO copy for multi-chunk GX commands in Dual-Core RunGpuLoop', patch_src)
         self.assertIn('@"internal": internal_info,', patch_src)
         self.assertIn('const bool restarted = ((flags & 0x6) == 0x6) && ((flags & 0x9) != 0);', patch_src)
+        self.assertIn('inline PairedSingle double accessors in PowerPC.h', patch_src)
+        self.assertIn('inline UpdateFPRFDouble and UpdateFPRFSingle with dead-FPRF early-return in PowerPC.h', patch_src)
+        self.assertIn('inline ClassifyDouble and ClassifyFloat in Common/FloatUtils.h', patch_src)
         overlay = (ROOT / 'packages/dolphin_internal_bridge/ios/Classes/DolphinPerformanceOverlay.mm').read_text(
             encoding='utf-8')
         self.assertIn('hud.cpuModeText = @"CIR+";', overlay)
