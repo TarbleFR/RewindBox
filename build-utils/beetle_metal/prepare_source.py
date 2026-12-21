@@ -481,7 +481,10 @@ def wire_native_metal(src_dir: Path) -> None:
     #     - Branchless, zero-memory-store GPR_DEP/GPR_RES & ReadMemory_*_fast absorb clears
     #       (read_absorb[k] is only read when bit k of ra_mask is 1; synced on CPU_RunReal exit)
     #     - Single-branch REDISPATCH absorb test + ReadInstruction_Slow dummy-slot preservation
-    #     - MIPS NOP (SLL instr == 0) fast path + branchless pgxp_ram_word_clear.
+    #     - Branchless DO_BRANCH() (ARM64 CSEL/CINC, zero conditional branch mispredict)
+    #     - Inline PGXP fast path on LH/LHU (eliminates cross-TU calls + register spills on
+    #       every 16-bit load when pgxp_ram_word_clear is true, matching ValidateAndCopyMem16)
+    #     - 64-bit ra_mask shift consistency in MFHI/MFLO + MIPS NOP fast path.
     replace_once(
         cpu_c,
         'static INLINE uint8_t ReadMemory_u8_fast(int32_t *timestamp, uint32_t address,\n'
@@ -650,6 +653,12 @@ def wire_native_metal(src_dir: Path) -> None:
     )
     replace_once(
         cpu_c,
+        '   const PGXP_value * const pgxp_cpu_regs = CPU_reg;',
+        '   PGXP_value * const pgxp_cpu_regs = CPU_reg;',
+        'cpu.c writable pgxp_cpu_regs local for inline LH/LHU fast path',
+    )
+    replace_once(
+        cpu_c,
         '   #define ReadInstruction(ts, addr) ReadInstruction_fast((ts), (addr), icache, read_absorb, &ra_which, &ra_mask)\n'
         '   #define ReadMemory_u8(ts, addr) ReadMemory_u8_fast((ts), (addr), main_ram, scratch_ram, ram_oc_bias, read_absorb, &ra_which, &ra_mask, read_fudge, &ld_absorb, &local_next_event_ts, &local_ipcache)\n'
         '   #define ReadMemory_u16(ts, addr) ReadMemory_u16_fast((ts), (addr), main_ram, scratch_ram, ram_oc_bias, read_absorb, &ra_which, &ra_mask, read_fudge, &ld_absorb, &local_next_event_ts, &local_ipcache)\n'
@@ -798,6 +807,159 @@ def wire_native_metal(src_dir: Path) -> None:
         '\n'
         '    END_OPF;',
         'cpu.c SLL NOP fast path',
+    )
+    replace_once(
+        cpu_c,
+        '   #define DO_BRANCH(arg_cond, arg_offset, arg_mask, arg_dolink, arg_linkreg)\\\n'
+        '\t{\t\t\t\t\t\t\t\\\n'
+        '\t const bool cond = (arg_cond);\t\t\t\t\\\n'
+        '\t const uint32_t offset = (arg_offset);\t\t\t\\\n'
+        '\t const uint32_t mask = (arg_mask);\t\t\t\\\n'
+        '\t PC = new_PC;\t\t\t\t\t\t\\\n'
+        '\t new_PC += 4;\t\t\t\t\t\t\\\n'
+        '\t BDBT = 2;\t\t\t\t\t\t\\\n'
+        '\t\t\t\t\t\t\t\t\\\n'
+        '\t if(arg_dolink)\t\t\t\t\t\t\\\n'
+        '\t  GPR[(arg_linkreg)] = new_PC;\t\t\t\t\\\n'
+        '\t\t\t\t\t\t\t\t\\\n'
+        '\t if(cond)\t\t\t\t\t\t\\\n'
+        '\t {\t\t\t\t\t\t\t\\\n'
+        '\t  new_PC = ((new_PC - 4) & mask) + offset;\t\t\\\n'
+        '\t  BDBT = 3;\t\t\t\t\t\t\\\n'
+        '\t }\t\t\t\t\t\t\t\\\n'
+        '\t\t\t\t\t\t\t\t\\\n'
+        '\t BRANCH_DISPATCH\t\t\t\t\t\\\n'
+        '\t}',
+        '   #define DO_BRANCH(arg_cond, arg_offset, arg_mask, arg_dolink, arg_linkreg)\\\n'
+        '\t{\t\t\t\t\t\t\t\\\n'
+        '\t const bool cond = (arg_cond);\t\t\t\t\\\n'
+        '\t const uint32_t offset = (arg_offset);\t\t\t\\\n'
+        '\t const uint32_t mask = (arg_mask);\t\t\t\\\n'
+        '\t const uint32_t cur_npc = new_PC;\t\t\t\\\n'
+        '\t const uint32_t fall_npc = cur_npc + 4;\t\t\t\\\n'
+        '\t const uint32_t taken_npc = (cur_npc & mask) + offset;\t\\\n'
+        '\t PC = cur_npc;\t\t\t\t\t\t\\\n'
+        '\t if(arg_dolink)\t\t\t\t\t\t\\\n'
+        '\t  GPR[(arg_linkreg)] = fall_npc;\t\t\t\\\n'
+        '\t new_PC = cond ? taken_npc : fall_npc;\t\t\t\\\n'
+        '\t BDBT = 2u + (uint32_t)cond;\t\t\t\t\\\n'
+        '\t BRANCH_DISPATCH\t\t\t\t\t\\\n'
+        '\t}',
+        'cpu.c branchless DO_BRANCH (CSEL/CINC)',
+    )
+    replace_once(
+        cpu_c,
+        '\t  uint32_t delta = (uint32_t)(muldiv_ts_done - timestamp);\n'
+        '\t  if(ra_mask & (1u << ra_which))\n'
+        '\t  {\n'
+        '\t   if(read_absorb[ra_which] > delta)\n'
+        '\t    read_absorb[ra_which] = (uint8_t)(read_absorb[ra_which] - delta);\n'
+        '\t   else\n'
+        '\t   {\n'
+        '\t    read_absorb[ra_which] = 0u;\n'
+        '\t    ra_mask &= ~(1u << ra_which);\n'
+        '\t   }\n'
+        '\t  }\n'
+        '\t  timestamp = muldiv_ts_done;\n'
+        '\t }\n'
+        '\t}\n'
+        '\n'
+        '\tGPR[rd] = HI;',
+        '\t  uint32_t delta = (uint32_t)(muldiv_ts_done - timestamp);\n'
+        '\t  if(ra_mask & (1ULL << ra_which))\n'
+        '\t  {\n'
+        '\t   if(read_absorb[ra_which] > delta)\n'
+        '\t    read_absorb[ra_which] = (uint8_t)(read_absorb[ra_which] - delta);\n'
+        '\t   else\n'
+        '\t   {\n'
+        '\t    read_absorb[ra_which] = 0u;\n'
+        '\t    ra_mask &= ~(1ULL << ra_which);\n'
+        '\t   }\n'
+        '\t  }\n'
+        '\t  timestamp = muldiv_ts_done;\n'
+        '\t }\n'
+        '\t}\n'
+        '\n'
+        '\tGPR[rd] = HI;',
+        'cpu.c 64-bit ra_mask shift in MFHI',
+    )
+    replace_once(
+        cpu_c,
+        '\t  uint32_t delta = (uint32_t)(muldiv_ts_done - timestamp);\n'
+        '\t  if(ra_mask & (1u << ra_which))\n'
+        '\t  {\n'
+        '\t   if(read_absorb[ra_which] > delta)\n'
+        '\t    read_absorb[ra_which] = (uint8_t)(read_absorb[ra_which] - delta);\n'
+        '\t   else\n'
+        '\t   {\n'
+        '\t    read_absorb[ra_which] = 0u;\n'
+        '\t    ra_mask &= ~(1u << ra_which);\n'
+        '\t   }\n'
+        '\t  }\n'
+        '\t  timestamp = muldiv_ts_done;\n'
+        '\t }\n'
+        '\t}\n'
+        '\n'
+        '\tGPR[rd] = LO;',
+        '\t  uint32_t delta = (uint32_t)(muldiv_ts_done - timestamp);\n'
+        '\t  if(ra_mask & (1ULL << ra_which))\n'
+        '\t  {\n'
+        '\t   if(read_absorb[ra_which] > delta)\n'
+        '\t    read_absorb[ra_which] = (uint8_t)(read_absorb[ra_which] - delta);\n'
+        '\t   else\n'
+        '\t   {\n'
+        '\t    read_absorb[ra_which] = 0u;\n'
+        '\t    ra_mask &= ~(1ULL << ra_which);\n'
+        '\t   }\n'
+        '\t  }\n'
+        '\t  timestamp = muldiv_ts_done;\n'
+        '\t }\n'
+        '\t}\n'
+        '\n'
+        '\tGPR[rd] = LO;',
+        'cpu.c 64-bit ra_mask shift in MFLO',
+    )
+    replace_once(
+        cpu_c,
+        '\tif (CPU_PGXP_MODES & PGXP_MODE_MEMORY)\n'
+        '\t\tPGXP_CPU_LH(instr, LDValue, address);',
+        '\tif (CPU_PGXP_MODES & PGXP_MODE_MEMORY)\n'
+        '\t{\n'
+        '#ifdef CPU_PGXP_HAS_MEM\n'
+        '\t\tif (MDFN_LIKELY(!(CPU_PGXP_MODES & PGXP_MODE_CPU) &&\n'
+        '\t\t    pgxp_ram_word_clear(pgxp_mem_bits, address)))\n'
+        '\t\t{\n'
+        '\t\t\tPGXP_value *d_ = &pgxp_cpu_regs[rt];\n'
+        '\t\t\tmemset(d_, 0, sizeof(*d_));\n'
+        '\t\t\td_->value = (uint32_t)(int32_t)(int16_t)LDValue;\n'
+        '\t\t\td_->compFlags[1] = 1u;\n'
+        '\t\t}\n'
+        '\t\telse\n'
+        '\t\t\tPGXP_CPU_LH(instr, LDValue, address);\n'
+        '#endif\n'
+        '\t}',
+        'cpu.c inline PGXP fast path on LH',
+    )
+    replace_once(
+        cpu_c,
+        '\tif (CPU_PGXP_MODES & PGXP_MODE_MEMORY)\n'
+        '\t\tPGXP_CPU_LHU(instr, LDValue, address);',
+        '\tif (CPU_PGXP_MODES & PGXP_MODE_MEMORY)\n'
+        '\t{\n'
+        '#ifdef CPU_PGXP_HAS_MEM\n'
+        '\t\tif (MDFN_LIKELY(!(CPU_PGXP_MODES & PGXP_MODE_CPU) &&\n'
+        '\t\t    pgxp_ram_word_clear(pgxp_mem_bits, address)))\n'
+        '\t\t{\n'
+        '\t\t\tPGXP_value *d_ = &pgxp_cpu_regs[rt];\n'
+        '\t\t\tmemset(d_, 0, sizeof(*d_));\n'
+        '\t\t\td_->value = (uint32_t)(uint16_t)LDValue;\n'
+        '\t\t\td_->compFlags[1] = 1u;\n'
+        '\t\t}\n'
+        '\t\telse\n'
+        '\t\t\tPGXP_CPU_LHU(instr, LDValue, address);\n'
+        '#endif\n'
+        '\t}',
+        'cpu.c inline PGXP fast path on LHU',
     )
     replace_once(
         cpu_c,
