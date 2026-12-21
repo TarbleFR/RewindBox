@@ -20,8 +20,120 @@
 
 typedef NS_ENUM(NSInteger, DOLMenuPage) {
   DOLMenuRoot, DOLMenuGraphics, DOLMenuHacks, DOLMenuCheats, DOLMenuControls = 5, DOLMenuChoices, DOLMenuDevices, DOLMenuInputs, DOLMenuConsole, DOLMenuSaveStates, DOLMenuLoadStates, DOLMenuRecording,
-  DOLMenuTouchControls, DOLMenuNetPlay, DOLMenuInternalSettings
+  DOLMenuTouchControls, DOLMenuNetPlay, DOLMenuInternalSettings, DOLMenuSkins
 };
+
+static NSString* DOLUnifiedCatalogMenuText(NSString* key, NSString* _Nullable locale) {
+  static NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* table;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    table = @{
+      @"en": @{
+        @"skinRow": @"Controller skin",
+        @"skinDefault": @"Default touch pad",
+        @"skinNoneInstalled": @"Default touch pad · Add skins in Consoles › Skins",
+        @"skinFooter": @"Applies installed GameCube/Wii skins from the unified catalog (Documents/Libretro/Skins) live for portrait and landscape. Download or import more in Consoles › Skins.",
+        @"hdTexturesDetail": @"Unified HD catalog · PNG · DDS",
+        @"nativeCheatsBtn": @"Gecko / AR",
+      },
+      @"fr": @{
+        @"skinRow": @"Skin manette",
+        @"skinDefault": @"Pad tactile par défaut",
+        @"skinNoneInstalled": @"Pad par défaut · Ajoutez des skins dans Consoles › Skins",
+        @"skinFooter": @"Applique en direct les skins GameCube/Wii installés depuis le catalogue unifié (Documents/Libretro/Skins) en portrait et paysage. Ajoutez-en d’autres dans Consoles › Skins.",
+        @"hdTexturesDetail": @"Catalogue HD unifié · PNG · DDS",
+        @"nativeCheatsBtn": @"Gecko / AR",
+      },
+      @"de": @{
+        @"skinRow": @"Controller-Skin",
+        @"skinDefault": @"Standard-Touchpad",
+        @"skinNoneInstalled": @"Standard-Touchpad · Skins in Konsolen › Skins hinzufügen",
+        @"skinFooter": @"Wendet installierte GameCube/Wii-Skins aus dem einheitlichen Katalog sofort im Hoch- und Querformat an. Weitere in Konsolen › Skins.",
+        @"hdTexturesDetail": @"Einheitlicher HD-Katalog · PNG · DDS",
+        @"nativeCheatsBtn": @"Gecko / AR",
+      },
+      @"es": @{
+        @"skinRow": @"Skin de mando",
+        @"skinDefault": @"Panel táctil predeterminado",
+        @"skinNoneInstalled": @"Panel predeterminado · Añade skins en Consolas › Skins",
+        @"skinFooter": @"Aplica al instante las skins de GameCube/Wii instaladas del catálogo unificado en vertical y horizontal. Añade más en Consolas › Skins.",
+        @"hdTexturesDetail": @"Catálogo HD unificado · PNG · DDS",
+        @"nativeCheatsBtn": @"Gecko / AR",
+      },
+      @"it": @{
+        @"skinRow": @"Skin controller",
+        @"skinDefault": @"Pad touch predefinito",
+        @"skinNoneInstalled": @"Pad predefinito · Aggiungi skin in Console › Skin",
+        @"skinFooter": @"Applica subito le skin GameCube/Wii installate dal catalogo unificato in verticale e orizzontale. Aggiungine altre in Console › Skin.",
+        @"hdTexturesDetail": @"Catalogo HD unificato · PNG · DDS",
+        @"nativeCheatsBtn": @"Gecko / AR",
+      },
+      @"pt": @{
+        @"skinRow": @"Skin do comando",
+        @"skinDefault": @"Controlo tátil predefinido",
+        @"skinNoneInstalled": @"Predefinido · Adicione skins em Consolas › Skins",
+        @"skinFooter": @"Aplica imediatamente as skins GameCube/Wii instaladas do catálogo unificado em retrato e paisagem. Adicione mais em Consolas › Skins.",
+        @"hdTexturesDetail": @"Catálogo HD unificado · PNG · DDS",
+        @"nativeCheatsBtn": @"Gecko / AR",
+      },
+      @"ru": @{
+        @"skinRow": @"Скин контроллера",
+        @"skinDefault": @"Стандартная сенсорная панель",
+        @"skinNoneInstalled": @"По умолчанию · Добавьте скины в Консоли › Скины",
+        @"skinFooter": @"Сразу применяет установленные скины GameCube/Wii из единого каталога для портретной и альбомной ориентации.",
+        @"hdTexturesDetail": @"Единый каталог HD · PNG · DDS",
+        @"nativeCheatsBtn": @"Gecko / AR",
+      },
+      @"id": @{
+        @"skinRow": @"Skin kontroler",
+        @"skinDefault": @"Pad sentuh bawaan",
+        @"skinNoneInstalled": @"Pad bawaan · Tambah skin di Konsol › Skin",
+        @"skinFooter": @"Menerapkan langsung skin GameCube/Wii terpasang dari katalog terpadu untuk potret dan lanskap.",
+        @"hdTexturesDetail": @"Katalog HD terpadu · PNG · DDS",
+        @"nativeCheatsBtn": @"Gecko / AR",
+      },
+      @"ja": @{
+        @"skinRow": @"コントローラースキン",
+        @"skinDefault": @"デフォルトのタッチパッド",
+        @"skinNoneInstalled": @"デフォルト · 本体 › スキンから追加",
+        @"skinFooter": @"統合カタログからインストール済みのGameCube/Wiiスキンを縦横で即時適用します。",
+        @"hdTexturesDetail": @"統合HDカタログ · PNG · DDS",
+        @"nativeCheatsBtn": @"Gecko / AR",
+      },
+      @"ko": @{
+        @"skinRow": @"컨트롤러 스킨",
+        @"skinDefault": @"기본 터치 패드",
+        @"skinNoneInstalled": @"기본값 · 콘솔 › 스킨에서 추가",
+        @"skinFooter": @"통합 카탈로그에서 설치한 GameCube/Wii 스킨을 세로 및 가로 화면에 즉시 적용합니다.",
+        @"hdTexturesDetail": @"통합 HD 카탈로그 · PNG · DDS",
+        @"nativeCheatsBtn": @"Gecko / AR",
+      },
+      @"zh": @{
+        @"skinRow": @"手柄皮肤",
+        @"skinDefault": @"默认触控手柄",
+        @"skinNoneInstalled": @"默认 · 在主机 › 皮肤中添加",
+        @"skinFooter": @"即时应用统一目录中已安装的 GameCube/Wii 皮肤（支持竖屏与横屏）。",
+        @"hdTexturesDetail": @"统一高清目录 · PNG · DDS",
+        @"nativeCheatsBtn": @"Gecko / AR",
+      },
+      @"zh_Hant": @{
+        @"skinRow": @"手把外觀",
+        @"skinDefault": @"預設觸控手把",
+        @"skinNoneInstalled": @"預設 · 在主機 › 外觀中新增",
+        @"skinFooter": @"即時套用統一目錄中已安裝的 GameCube/Wii 外觀（支援直向與橫向）。",
+        @"hdTexturesDetail": @"統一高畫質目錄 · PNG · DDS",
+        @"nativeCheatsBtn": @"Gecko / AR",
+      },
+    };
+  });
+  NSString* lang = [[locale ?: @"en" stringByReplacingOccurrencesOfString:@"-" withString:@"_"] copy];
+  if ([lang hasPrefix:@"zh_Hant"] || [lang hasPrefix:@"zh_TW"] || [lang hasPrefix:@"zh_HK"] || [lang hasPrefix:@"zh_MO"]) {
+    lang = @"zh_Hant";
+  } else {
+    lang = [lang componentsSeparatedByString:@"_"].firstObject.lowercaseString ?: @"en";
+  }
+  return table[lang][key] ?: table[@"en"][key] ?: key;
+}
 
 static NSString* DOLInternalSettingsText(NSString* key, NSString* _Nullable locale) {
   static NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* table;
@@ -3166,6 +3278,7 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
 
 - (NSArray<NSString*>*)rootKeys {
   NSMutableArray* keys = [NSMutableArray arrayWithArray:@[@"graphics", @"hacks", @"internalSettings", @"cheats", @"controls", @"console"]];
+  if (self.openTextureSettings) [keys insertObject:@"textures" atIndex:[keys indexOfObject:@"cheats"] + 1];
   // Build 484: the touch controls page follows Controls when the session offers the editor.
   if (self.openTouchEditor) [keys insertObject:@"touchControls" atIndex:[keys indexOfObject:@"controls"] + 1];
   if (self.openNetPlay) [keys insertObject:@"netplay" atIndex:[keys indexOfObject:@"console"] + 1];
@@ -3180,6 +3293,7 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
 - (NSString*)text:(NSString*)key {
   if ([key isEqual:@"downloadGecko"]) return NeoCheatText(@"downloadCatalogs",self.labels[@"__locale"]);
   if ([key isEqual:@"internalSettings"]) return DOLInternalSettingsText(@"menuTitle", self.labels[@"__locale"]);
+  if ([key isEqual:@"textures"]) return DOLTextureText(@"title", self.labels[@"__locale"]);
   // Build 484 texts come from TouchLayoutLocale (Dart), prefixed "touch.".
   if ([key isEqual:@"touchControls"]) return self.labels[@"touch.touchControls"] ?: @"Touch controls";
   if ([key isEqual:@"netplay"]) return self.labels[@"netplay.title"] ?: @"Netplay";
@@ -3210,10 +3324,14 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
   NeoUnifiedCheatList* list=[NeoUnifiedCheatList new];list.locale=self.labels[@"__locale"];list.engine=@"dolphin";
   NSString* locale=list.locale;
   __weak DolphinSessionMenu* weakSelf=self;
-  list.readState=^(void (^done)(NSDictionary*)){weakSelf.readCheats(^(NSDictionary* state){done([weakSelf directCheatState:state]);});};
+  list.readState=^(void (^done)(NSDictionary*)){
+    DolphinSessionMenu* menu=weakSelf;
+    if(!menu || !menu.readCheats){done(@{});return;}
+    menu.readCheats(^(NSDictionary* state){done([menu directCheatState:state]);});
+  };
   list.accepts=^BOOL(NSDictionary* program){return bool(NeoUnifiedNativeProgram(program,NO));};
   list.install=^(NSDictionary* game,NSArray* programs,void (^done)(NSDictionary*,NSError*)) {
-    DolphinSessionMenu* menu=weakSelf;if(!menu){done(nil,NeoUnifiedNativeError(nil,locale));return;}
+    DolphinSessionMenu* menu=weakSelf;if(!menu || !menu.readCheats || !menu.performCheatCommand){done(nil,NeoUnifiedNativeError(nil,locale));return;}
     menu.readCheats(^(NSDictionary* current){
       NSDictionary* request=NeoUnifiedNativeRequest(game,programs,current,NO);
       if(![request[@"success"] boolValue]){done(nil,NeoUnifiedNativeError(request,locale));return;}
@@ -3231,7 +3349,7 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
     });
   };
   list.setEnabled=^(NSDictionary* item,BOOL enabled,void (^done)(BOOL)) {
-    DolphinSessionMenu* menu=weakSelf;if(!menu){done(NO);return;}
+    DolphinSessionMenu* menu=weakSelf;if(!menu || !menu.readCheats || !menu.performCheatCommand){done(NO);return;}
     // Indexes can change after an import. Resolve the stable type/name again.
     menu.readCheats(^(NSDictionary* current){
       NSDictionary* found=nil;for(NSDictionary* candidate in [menu directCheatState:current][@"items"])
@@ -3251,14 +3369,34 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
     });
   };
   list.importAction=^(UIViewController* presenter){
-    DolphinSessionMenu* menu=weakSelf;menu.readCheats(^(NSDictionary* state){DOLMenuOnMain(^{
+    DolphinSessionMenu* menu=weakSelf;
+    if(!menu || !menu.readCheats || !menu.performCheatCommand)return;
+    menu.readCheats(^(NSDictionary* state){DOLMenuOnMain(^{
       if(![state[@"available"] boolValue] || [state[@"hardcore"] boolValue])return;
       DOLManualCheatEditor* editor=[DOLManualCheatEditor new];editor.ps2=NO;editor.localeIdentifier=menu.labels[@"__locale"];
       editor.identity=state;editor.openDocumentOnAppear=YES;editor.importMode=YES;
-      editor.saveCheat=^(NSDictionary* request,void (^done)(NSDictionary*)){menu.performCheatCommand(request,^(BOOL ok,NSDictionary* result){done(result ?: NeoCheatFailure(@"writeFailed"));});};
+      editor.saveCheat=^(NSDictionary* value,void (^done)(NSDictionary*)){
+        NSMutableDictionary* request=value ? [value mutableCopy] : [NSMutableDictionary dictionary];
+        request[@"kind"]=@"import";
+        menu.performCheatCommand(request,^(BOOL ok,NSDictionary* result){done(result ?: NeoCheatFailure(@"writeFailed"));});
+      };
       [presenter.navigationController pushViewController:editor animated:YES];
     });});
   };
+  UIBarButtonItem* resumeItem = [[UIBarButtonItem alloc]
+      initWithPrimaryAction:[UIAction actionWithTitle:[self text:@"resume"] image:nil identifier:nil handler:^(__unused UIAction* action) {
+        [weakSelf resumePressed];
+      }]];
+  resumeItem.style = UIBarButtonItemStyleDone;
+  UIBarButtonItem* nativeCheatsItem = [[UIBarButtonItem alloc]
+      initWithPrimaryAction:[UIAction actionWithTitle:DOLUnifiedCatalogMenuText(@"nativeCheatsBtn", locale) image:nil identifier:nil handler:^(__unused UIAction* action) {
+        DolphinSessionMenu* menu = weakSelf;
+        if (!menu || !menu.navigationController) return;
+        DolphinSessionMenu* nativePage = [menu child:DOLMenuCheats title:[menu text:@"cheats"]];
+        [menu.navigationController pushViewController:nativePage animated:YES];
+      }]];
+  nativeCheatsItem.accessibilityIdentifier = @"dolphinNativeCheatsButton";
+  list.navigationItem.rightBarButtonItems = @[resumeItem, nativeCheatsItem];
   return list;
 }
 
@@ -3528,6 +3666,11 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
   if (self.page == DOLMenuConsole || self.page == DOLMenuGraphics || self.page == DOLMenuHacks || self.page == DOLMenuControls || self.page == DOLMenuInternalSettings)
     [self reloadSettings];
   if (self.page == DOLMenuCheats) [self reloadCheats];
+  if (self.page == DOLMenuTouchControls) [self.tableView reloadData];
+  if (self.page == DOLMenuSkins && self.readSkinChoices) {
+    self.choices = self.readSkinChoices() ?: @[];
+    [self.tableView reloadData];
+  }
   if (self.page == DOLMenuSaveStates || self.page == DOLMenuLoadStates) [self reloadStates];
   if (self.page == DOLMenuRecording) [self reloadRecording];
 }
@@ -3749,6 +3892,8 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
   child.openTouchEditor = self.openTouchEditor;
   child.readTouchHideWithController = self.readTouchHideWithController;
   child.setTouchHideWithController = self.setTouchHideWithController;
+  child.readSkinChoices = self.readSkinChoices;
+  child.applySkinChoice = self.applySkinChoice;
   child.openNetPlay = self.openNetPlay;
   child.readNetPlayButtonHidden = self.readNetPlayButtonHidden;
   child.setNetPlayButtonHidden = self.setNetPlayButtonHidden;
@@ -3803,7 +3948,8 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
   switch (self.page) {
     case DOLMenuRoot: return self.rootKeys.count;
     case DOLMenuRecording: return 2;
-    case DOLMenuTouchControls: return 2;
+    case DOLMenuTouchControls: return (self.readSkinChoices && self.applySkinChoice) ? 3 : 2;
+    case DOLMenuSkins: return self.choices.count;
     case DOLMenuNetPlay: return 2;
     case DOLMenuSaveStates:
     case DOLMenuLoadStates: return [self.snapshot[@"slots"] count];
@@ -3888,6 +4034,8 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
   if (self.page == DOLMenuTouchControls)
     return [NSString stringWithFormat:@"%@\n\n%@", self.labels[@"touch.hideWithControllerHelp"] ?: @"",
         self.labels[@"touch.dolphinPlayerOneNote"] ?: @""];
+  if (self.page == DOLMenuSkins)
+    return DOLUnifiedCatalogMenuText(@"skinFooter", self.labels[@"__locale"]);
   if (self.page == DOLMenuNetPlay)
     return self.labels[@"netplay.menuHelp"] ?: @"Browse live public Netplay parties, create a room, or hide the floating multiplayer button while keeping Netplay accessible here.";
   if (self.page == DOLMenuControls && section == 0 && self.wii)
@@ -3939,6 +4087,7 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
       @"hacks": @"wrench.and.screwdriver",
       @"internalSettings": @"cpu",
       @"cheats": @"bolt.shield",
+      @"textures": @"photo.on.rectangle.angled",
       @"controls": @"gamecontroller",
       @"touchControls": @"hand.tap",
       @"console": @"gearshape.2",
@@ -3959,6 +4108,10 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
     if ([key isEqual:@"internalSettings"]) {
       cell.detailTextLabel.text = DOLInternalSettingsText(@"menuSubtitle", self.labels[@"__locale"]);
       cell.accessibilityIdentifier = @"dolphin.menu.internalSettings";
+    }
+    if ([key isEqual:@"textures"]) {
+      cell.detailTextLabel.text = DOLUnifiedCatalogMenuText(@"hdTexturesDetail", self.labels[@"__locale"]);
+      cell.accessibilityIdentifier = @"dolphin.menu.hdTextures";
     }
     if ([key isEqual:@"netplay"] && self.readNetPlayButtonHidden && self.readNetPlayButtonHidden()) {
       cell.detailTextLabel.text = self.labels[@"netplay.hudButtonHiddenShort"] ?: @"Button hidden";
@@ -3997,12 +4150,30 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
       cell.detailTextLabel.text = self.labels[@"touch.editTouchControlsDetail"];
       cell.imageView.image = [UIImage systemImageNamed:@"slider.horizontal.3"];
       cell.accessibilityIdentifier = @"dolphin.menu.editTouchControls";
-    } else {
+    } else if (row == 1) {
       const BOOL hide = self.readTouchHideWithController ? self.readTouchHideWithController() : YES;
       cell.textLabel.text = self.labels[@"touch.hideWithController"] ?: @"Hide touch controls when a controller is connected";
       cell.detailTextLabel.text = [self text:hide ? @"on" : @"off"];
       cell.accessoryType = UITableViewCellAccessoryNone;
       cell.accessibilityIdentifier = @"dolphin.menu.hideTouchWithController";
+    } else {
+      NSString* locale = self.labels[@"__locale"];
+      NSArray<NSDictionary*>* skinChoices = self.readSkinChoices ? (self.readSkinChoices() ?: @[]) : @[];
+      NSString* activeTitle = nil;
+      for (NSDictionary* item in skinChoices) {
+        if ([item[@"selected"] boolValue]) {
+          activeTitle = [item[@"id"] isEqual:@"default"]
+              ? DOLUnifiedCatalogMenuText(@"skinDefault", locale)
+              : ([item[@"title"] isKindOfClass:NSString.class] ? item[@"title"] : nil);
+          break;
+        }
+      }
+      cell.textLabel.text = DOLUnifiedCatalogMenuText(@"skinRow", locale);
+      cell.detailTextLabel.text = skinChoices.count > 1
+          ? (activeTitle ?: DOLUnifiedCatalogMenuText(@"skinDefault", locale))
+          : DOLUnifiedCatalogMenuText(@"skinNoneInstalled", locale);
+      cell.imageView.image = [UIImage systemImageNamed:@"paintpalette"];
+      cell.accessibilityIdentifier = @"dolphin.menu.controllerSkin";
     }
   } else if (self.page == DOLMenuCheats) {
     NSArray* gecko = [self.cheatsSnapshot[@"gecko"] isKindOfClass:NSArray.class]
@@ -4369,7 +4540,9 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
     }
   } else {
     NSDictionary* choice = self.choices[row];
-    cell.textLabel.text = choice[@"title"] ?: choice[@"name"];
+    cell.textLabel.text = (self.page == DOLMenuSkins && [choice[@"id"] isEqual:@"default"])
+        ? DOLUnifiedCatalogMenuText(@"skinDefault", self.labels[@"__locale"])
+        : (choice[@"title"] ?: choice[@"name"]);
     if ([choice[@"subtitle"] isKindOfClass:NSString.class])
       cell.detailTextLabel.text = choice[@"subtitle"];
     if ([choice[@"selected"] boolValue]) cell.accessoryType = UITableViewCellAccessoryCheckmark;
@@ -4436,6 +4609,10 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
       return;
     }
     if([key isEqual:@"cheats"]){[self.navigationController pushViewController:[self directCheats] animated:YES];return;}
+    if ([key isEqual:@"textures"]) {
+      if (self.openTextureSettings) self.openTextureSettings();
+      return;
+    }
     if ([key isEqual:@"touchControls"]) {
       [self.navigationController pushViewController:[self child:DOLMenuTouchControls title:[self text:key]] animated:YES];
       return;
@@ -4476,10 +4653,17 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
   } else if (self.page == DOLMenuTouchControls) {
     if (row == 0) {
       if (self.openTouchEditor) self.openTouchEditor();
-    } else if (self.setTouchHideWithController) {
-      const BOOL hide = self.readTouchHideWithController ? self.readTouchHideWithController() : YES;
-      self.setTouchHideWithController(!hide);
-      [tableView reloadData];
+    } else if (row == 1) {
+      if (self.setTouchHideWithController) {
+        const BOOL hide = self.readTouchHideWithController ? self.readTouchHideWithController() : YES;
+        self.setTouchHideWithController(!hide);
+        [tableView reloadData];
+      }
+    } else if (self.readSkinChoices && self.applySkinChoice) {
+      NSString* locale = self.labels[@"__locale"];
+      DolphinSessionMenu* child = [self child:DOLMenuSkins title:DOLUnifiedCatalogMenuText(@"skinRow", locale)];
+      child.choices = self.readSkinChoices() ?: @[];
+      [self.navigationController pushViewController:child animated:YES];
     }
   } else if (self.page == DOLMenuCheats) {
     if (!self.performCheatCommand || !self.cheatsSnapshot) return;
@@ -4906,6 +5090,14 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
     [self.navigationController pushViewController:child animated:YES];
   } else if (self.page == DOLMenuInputs) {
     [self apply:[self bindingRequest:self.choices[row][@"expression"]] thenReturn:YES];
+  } else if (self.page == DOLMenuSkins) {
+    if (row < 0 || (NSUInteger)row >= self.choices.count || !self.applySkinChoice) return;
+    NSDictionary* choice = self.choices[row];
+    if (![choice isKindOfClass:NSDictionary.class] || [choice[@"disabled"] boolValue]) return;
+    NSString* skinId = [choice[@"id"] isKindOfClass:NSString.class] ? choice[@"id"] : @"default";
+    if (!self.applySkinChoice(skinId)) { [self showFailure]; return; }
+    if (self.readSkinChoices) self.choices = self.readSkinChoices() ?: @[];
+    [self.navigationController popViewControllerAnimated:YES];
   } else if (self.page == DOLMenuChoices) {
     if (row < 0 || row >= self.choices.count) return;
     NSDictionary* choice = self.choices[row];

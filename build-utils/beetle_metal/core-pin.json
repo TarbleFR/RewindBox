@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
   "release": "beetle-psx-10e4b0c6-lot30",
-  "run": 50799149286,
-  "job": 156768516456,
+  "run": 50896324121,
+  "job": 157105153443,
   "attempt": 1,
   "workflow": ".github/workflows/beetle-metal-core.yml",
-  "artifact": 17437811338,
-  "name": "BeetleMetalCore-afeb2ffad7c8dc3f8d10de8aaf7cf01b4f2b626e",
-  "bytes": 1868340,
-  "sha256": "c24d03dd3bc2b4d152decfaf210f9bfa6abd012bad82800254dc4f79f18c9d04",
-  "expiresAt": "2027-01-04T12:23:48Z",
+  "artifact": 17478347989,
+  "name": "BeetleMetalCore-eaa261547795cd59b4c349817e981d4459fdd9a6",
+  "bytes": 1867401,
+  "sha256": "255966c792d6b956b9a67cd15bd27f5e18d311986219417a68ea0dd4e036de41",
+  "expiresAt": "2027-01-04T20:55:52Z",
   "image": "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "f6ed2c0f9c7ff1e82229e2011d60d40f167cc9ba0e9586de6058be0c99454809",
+      "sha256": "725ff049a60c6291dc7c7d4edfb07f7d2e780c58ffc0728e0165f3bd452b49e9",
       "bytes": 10247976
     }
   },
   "metallib": {
-    "sha256": "9c8513491f012b242011077bd82874b2574284a089c284ae9963c16632bc67a9",
-    "bytes": 316466
+    "sha256": "026c1bd4bba93fe665ec181eade5ee307ef985cf410ed31f6a2c7a6439d1c85a",
+    "bytes": 314386
   },
-  "packagedFingerprint": "88b3bde0d19f2da2616f72731c4bcbb59554721660d3b27c04910245bf805ccb",
+  "packagedFingerprint": "58f5cba266e1d56def66c73922bb621857c3badc497a01de6c66b8430e196445",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -40,5 +40,12 @@
     "/usr/lib/libSystem.B.dylib",
     "/System/Library/Frameworks/AVFAudio.framework/AVFAudio",
     "/usr/lib/libobjc.A.dylib"
-  ]
+  ],
+  "replaces": {
+    "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
+    "run": 50799149286,
+    "artifact": 17437811338,
+    "packagedFingerprint": "88b3bde0d19f2da2616f72731c4bcbb59554721660d3b27c04910245bf805ccb",
+    "reason": "Segment 39 fixes: revert neutral SIMD xBRZ broadcast, fix 25/30fps FI slot-wait + backoff, guarantee native FI fallback + drawable reuse, coalesce mid-frame GP0(02h) fills"
+  }
 }

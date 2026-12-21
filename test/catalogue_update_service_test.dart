@@ -41,7 +41,7 @@ void main() {
   });
 
   group('CatalogueUpdateService automatic background updates', () {
-    test('downloads, applies all 6 unified catalogues, refreshes live skins, and uses 304 on next day', () async {
+    test('downloads, applies all 7 unified catalogues, refreshes live skins, and uses 304 on next day', () async {
       var clock = DateTime.utc(2026, 12, 16, 12, 0);
       final locals = <UpdatableCatalogue, CatalogueRevision>{
         UpdatableCatalogue.enhancements: const CatalogueRevision(
@@ -61,6 +61,10 @@ void main() {
         UpdatableCatalogue.skinOverlays: const CatalogueRevision(
           revision: 'overlay-sha-1',
           count: 40,
+        ),
+        UpdatableCatalogue.communitySkins: const CatalogueRevision(
+          revision: 'community-sha-1',
+          count: 3000,
         ),
         UpdatableCatalogue.slangShaders: const CatalogueRevision(
           revision: 'shader-sha-1',
@@ -112,6 +116,13 @@ void main() {
           }),
           etag: '"skin-v2"',
         ),
+        CatalogueUpdateService.communitySkinsCatalog.toString(): (
+          bytes: _plainJson({
+            'version': 1,
+            'skins': List.generate(3010, (i) => {'id': 'cs$i', 'name': 'Skin $i', 'downloadURL': 'https://example.com/$i.deltaskin'}),
+          }),
+          etag: '"comm-v2"',
+        ),
         CatalogueUpdateService.slangShadersCatalog.toString(): (
           bytes: _plainJson({
             'engine': 'libretro',
@@ -141,6 +152,7 @@ void main() {
         localTextures: () async => locals[UpdatableCatalogue.hdTextures],
         localUnifiedCheats: () async => locals[UpdatableCatalogue.unifiedCheats],
         localSkinOverlays: () async => locals[UpdatableCatalogue.skinOverlays],
+        localCommunitySkins: () async => locals[UpdatableCatalogue.communitySkins],
         localSlangShaders: () async => locals[UpdatableCatalogue.slangShaders],
         localS2ArmPso: () async => locals[UpdatableCatalogue.s2armPso],
         fetch: (uri, {etag, required limit}) async {
@@ -178,6 +190,7 @@ void main() {
       expect(activeNotif.single.message, contains('(+12 entries)'));
       expect(activeNotif.single.message, contains('(+5 packs)'));
       expect(activeNotif.single.message, contains('(+25 entries)'));
+      expect(activeNotif.single.message, contains('(+14 entries)'));
 
       // Dismiss and recreate across app restart; 304 leaves bell dismissed.
       notifications.dismiss(CatalogueUpdateService.notificationId);
@@ -210,6 +223,7 @@ void main() {
         localTextures: () async => null,
         localUnifiedCheats: () async => null,
         localSkinOverlays: () async => null,
+        localCommunitySkins: () async => null,
         localSlangShaders: () async => null,
         localS2ArmPso: () async => const CatalogueRevision(
           revision: '1111111111111111111111111111111111111111',
@@ -336,6 +350,57 @@ void main() {
         () => LibretroSkinCatalogs.applyPublishedOverlayIndex(
           _plainJson({'entries': const []}),
           cacheFile: () async => overlayFile,
+        ),
+        throwsFormatException,
+      );
+    });
+
+    test('LibretroSkinCatalogs.applyPublishedCommunitySkinsIndex overrides bundled asset safely', () async {
+      final communityFile = File(path.join(tempDir.path, 'community_controller_skins.json'));
+      const bundledBody =
+          '{"version":1,"skins":[{"id":"old","name":"Old","systems":["gba"],"source":"manic-emu","downloadURL":"https://example.com/old.manicskin"}]}';
+      final published = _plainJson({
+        'version': 1,
+        'skins': [
+          {
+            'id': 'c1',
+            'name': 'One',
+            'systems': ['gba'],
+            'source': 'manic-emu',
+            'downloadURL': 'https://example.com/one.manicskin',
+          },
+          {
+            'id': 'c2',
+            'name': 'Two',
+            'systems': ['nds'],
+            'source': 'skins4delta',
+            'downloadURL': 'https://example.com/two.deltaskin',
+          },
+        ],
+      });
+
+      final applied = await LibretroSkinCatalogs.applyPublishedCommunitySkinsIndex(
+        published,
+        cacheFile: () async => communityFile,
+      );
+      expect(applied, isTrue);
+
+      final effective = await LibretroSkinCatalogs.readEffectiveCommunitySkinsIndex(
+        cacheFile: () async => communityFile,
+        bundled: () async => bundledBody,
+      );
+      expect(LibretroSkinCatalogs.parseCommunitySkinsIndex(effective), hasLength(2));
+
+      final summary = await LibretroSkinCatalogs.currentCommunitySkinsSummary(
+        cacheFile: () async => communityFile,
+        bundled: () async => bundledBody,
+      );
+      expect(summary?.count, 2);
+
+      expect(
+        () => LibretroSkinCatalogs.applyPublishedCommunitySkinsIndex(
+          _plainJson({'version': 1, 'skins': const []}),
+          cacheFile: () async => communityFile,
         ),
         throwsFormatException,
       );

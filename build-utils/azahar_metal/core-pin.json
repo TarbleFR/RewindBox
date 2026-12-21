@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 50797994631,
-  "job": 156764631641,
+  "run": 50916634060,
+  "job": 157174628614,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17436743356,
-  "name": "AzaharMetalCore-d4ffd099e0f9b73a41f758850097acc588b5413a",
-  "bytes": 8150504,
-  "sha256": "446b9a961b8e5d31e4e80675270b2883699a8fe04adbcf8f14e0e9be5b1383ce",
-  "expiresAt": "2027-01-04T12:17:13Z",
+  "artifact": 17487012917,
+  "name": "AzaharMetalCore-7d45f20641487e7e611c779b915e36278dbec0b0",
+  "bytes": 8155525,
+  "sha256": "c5549d2953356ecd1fc950837860331086d79d8dc102920c5f036f10f2015547",
+  "expiresAt": "2027-01-04T22:43:15Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "70e0a7b92504e9f5742e82d9cf9834cc3439655fcf97da8fece443107ebd6b4c",
-      "bytes": 31722216
+      "sha256": "0806171c1a46c498b372dd8a9bdc326099efb87a1811f669eadd5dd136322dd6",
+      "bytes": 31723056
     }
   },
   "metallib": {
-    "sha256": "699c47531fc9e2071d7239d0f17127db091c48104e434b527ca7bf76b068ff16",
-    "bytes": 144118
+    "sha256": "870c8cf66b73bc98f77168033657717a38d6a5a54a831a322cb7761c2115a0be",
+    "bytes": 144806
   },
-  "packagedFingerprint": "dc7a50efbaee3fea5d5486d866980a2af9b33f72f9eff21c1ed1be9b029e39b5",
+  "packagedFingerprint": "8584c9c96fc39bb08452075ffae1f8ef5808ab9919ae437e1b255ebb81e4337e",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 50792496807,
-    "artifact": 17433657897,
-    "packagedFingerprint": "3e1e9b1063e83f15624651b75a4cc662307627a5e4657b4d001c8137f31fb844",
-    "reason": "rc57: zero-split Metal 4 pre-pass Surface::Upload avoiding mid-pass TBDR flush/reload and MemorylessDepth lockout on 1x texture uploads, plus bit-exact uniform zero-motion early-out in FI optical flow shaders"
+    "run": 50914084416,
+    "artifact": 17486058599,
+    "packagedFingerprint": "21063c118cd992e8698f400a5f4270ae4740300c9b9514c4ae8d05699fe081c4",
+    "reason": "rc61: add lightweight per-window PICA200 pass diagnostic counters in [rb-metal-diag] on top of rc60"
   }
 }

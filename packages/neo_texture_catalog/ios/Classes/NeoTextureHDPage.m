@@ -1060,11 +1060,12 @@ static NSString *AbsolutePath(id value) {
   NSDictionary *status = provider ? provider() : nil;
   if (![status isKindOfClass:NSDictionary.class]) return nil;
   NSString *renderer = NeoTexString(status[@"renderer"]);
-  NSString *title = [renderer isEqualToString:@"vulkan"] ? [self t:@"status.vulkan"]
+  NSString *title = [renderer isEqualToString:@"metal"] ? [self t:@"status.metal"]
+                    : [renderer isEqualToString:@"vulkan"] ? [self t:@"status.vulkan"]
                     : [renderer isEqualToString:@"gles"] ? [self t:@"status.opengl"] : [self t:@"status.software"];
   NSString *folder = NeoTexString(status[@"folder"]);
   NSString *detail;
-  if (![renderer isEqualToString:@"vulkan"] && ![renderer isEqualToString:@"gles"]) detail = [self t:@"status.softwareDetail"];
+  if (![renderer isEqualToString:@"metal"] && ![renderer isEqualToString:@"vulkan"] && ![renderer isEqualToString:@"gles"]) detail = [self t:@"status.softwareDetail"];
   else if (![status[@"replace"] boolValue]) detail = [self t:@"status.replaceOff"];
   else if (!status[@"recognized"]) detail = [self t:@"status.waiting"];
   else if ([status[@"recognized"] integerValue] <= 0) detail = [self t:@"status.noFiles" with:@{@"folder": folder}];

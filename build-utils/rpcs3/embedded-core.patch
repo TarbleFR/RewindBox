@@ -86834,7 +86834,7 @@ index 6b30665..29e7c37 100644
  
  	namespace blit_engine_helpers
 diff --git a/rpcs3/Emu/RSX/Common/texture_cache.h b/rpcs3/Emu/RSX/Common/texture_cache.h
-index 0fa80b2..f8f4a00 100644
+index 0fa80b2..f98349e 100644
 --- a/rpcs3/Emu/RSX/Common/texture_cache.h
 +++ b/rpcs3/Emu/RSX/Common/texture_cache.h
 @@ -12,6 +12,18 @@
@@ -87248,7 +87248,33 @@ index 0fa80b2..f8f4a00 100644
  			invalidate_range_impl_base(cmd, rsx_range, invalidation_cause::committed_as_fbo, {}, std::forward<Args>(extras)...);
  		}
  
-@@ -2321,6 +2565,208 @@ namespace rsx
+@@ -2165,6 +2409,25 @@ namespace rsx
+ 			return invalidate_range_impl_base(cmd, range, cause, on_data_transfer_completed, std::forward<Args>(extras)...);
+ 		}
+ 
++		template <typename Predicate, typename ...Args>
++		bool try_flush_unchanged(commandbuffer_type& cmd, thrashed_set& data, Predicate&& is_ready, Args&&... extras)
++		{
++			std::lock_guard lock(m_cache_mutex);
++
++			AUDIT(data.cause.deferred_flush());
++			AUDIT(!data.flushed);
++
++			if (m_cache_update_tag.load() != data.cache_tag || !is_ready())
++			{
++				return false;
++			}
++
++			flush_set(cmd, data, {}, std::forward<Args>(extras)...);
++			unprotect_set(data);
++			data.clear_sections();
++			return true;
++		}
++
+ 		template <typename ...Args>
+ 		bool flush_all(commandbuffer_type& cmd, thrashed_set& data, std::function<void()> on_data_transfer_completed = {}, Args&&... extras)
+ 		{
+@@ -2321,6 +2584,208 @@ namespace rsx
  			return evicted_set.violation_handled;
  		}
  
@@ -87457,7 +87483,7 @@ index 0fa80b2..f8f4a00 100644
  		// Expands a _3d_unwrap descriptor into the explicit slice list used by _3d_gather.
  		static void expand_3d_unwrap_sections(rsx::simple_array<copy_region_descriptor>& sections, const deferred_subresource& desc, u8 level)
  		{
-@@ -2397,6 +2843,16 @@ namespace rsx
+@@ -2397,6 +2862,16 @@ namespace rsx
  					if (desc.op == deferred_request_command::copy_image_dynamic)
  						update_image_contents(cmd, It->second.second, desc);
  
@@ -87474,7 +87500,7 @@ index 0fa80b2..f8f4a00 100644
  					return It->second.second;
  				}
  			}
-@@ -2522,7 +2978,7 @@ namespace rsx
+@@ -2522,7 +2997,7 @@ namespace rsx
  				// Most mesh textures are stored as compressed to make the most of the limited memory
  				if (auto cached_texture = find_texture_from_dimensions(attr.address, attr.gcm_format, attr.width, attr.height, attr.depth))
  				{
@@ -87483,7 +87509,7 @@ index 0fa80b2..f8f4a00 100644
  					{
  						cached_texture->get_view(remap),
  						cached_texture->get_context(),
-@@ -2531,6 +2987,11 @@ namespace rsx
+@@ -2531,6 +3006,11 @@ namespace rsx
  						cached_texture->get_image_type(),
  						cached_texture->get_section_base()
  					};
@@ -87495,7 +87521,7 @@ index 0fa80b2..f8f4a00 100644
  				}
  
  				return {};
-@@ -2563,7 +3024,7 @@ namespace rsx
+@@ -2563,7 +3043,7 @@ namespace rsx
  
  			auto fast_fbo_check = [&]() -> sampled_image_descriptor
  			{
@@ -87504,7 +87530,7 @@ index 0fa80b2..f8f4a00 100644
  
  				if (!last.is_clipped) //<- A non-clipped hit fully contains the requested box. We're good to go with the framebuffer processing.
  				{
-@@ -2609,12 +3070,122 @@ namespace rsx
+@@ -2609,12 +3089,122 @@ namespace rsx
  
  			// Check shader_read storage. In a given scene, reads from local memory far outnumber reads from the surface cache
  			const u32 lookup_mask = rsx::texture_upload_context::shader_read | rsx::texture_upload_context::blit_engine_dst | rsx::texture_upload_context::blit_engine_src;
@@ -87629,7 +87655,7 @@ index 0fa80b2..f8f4a00 100644
  				{
  #ifdef TEXTURE_CACHE_DEBUG
  					if (!memory_range.inside(cached_texture->get_confirmed_range()))
-@@ -2632,10 +3203,15 @@ namespace rsx
+@@ -2632,10 +3222,15 @@ namespace rsx
  						rsx_log.warning("A texture was found in cache for address 0x%x, but swizzle flag does not match", attr.address);
  						cached_texture->unprotect();
  						cached_texture->set_dirty(true);
@@ -87646,7 +87672,7 @@ index 0fa80b2..f8f4a00 100644
  					{
  						cached_texture->get_view(remap),
  						cached_texture->get_context(),
-@@ -2644,15 +3220,24 @@ namespace rsx
+@@ -2644,15 +3239,24 @@ namespace rsx
  						cached_texture->get_image_type(),
  						cached_texture->get_section_base()
  					};
@@ -87673,7 +87699,7 @@ index 0fa80b2..f8f4a00 100644
  				});
  			}
  
-@@ -2875,6 +3460,58 @@ namespace rsx
+@@ -2875,6 +3479,58 @@ namespace rsx
  			return {};
  		}
  
@@ -87732,7 +87758,7 @@ index 0fa80b2..f8f4a00 100644
  		template <typename surface_store_type, typename RsxTextureType>
  		bool test_if_descriptor_expired(commandbuffer_type& cmd, surface_store_type& surface_cache, sampled_image_descriptor* descriptor, const RsxTextureType& tex)
  		{
-@@ -3068,6 +3705,18 @@ namespace rsx
+@@ -3068,6 +3724,18 @@ namespace rsx
  		template <typename RsxTextureType, typename surface_store_type, typename ...Args>
  		sampled_image_descriptor upload_texture(commandbuffer_type& cmd, const RsxTextureType& tex, surface_store_type& m_rtts, Args&&... extras)
  		{
@@ -87751,7 +87777,7 @@ index 0fa80b2..f8f4a00 100644
  			m_texture_upload_calls_this_frame++;
  
  			image_section_attributes_t attributes{};
-@@ -3095,8 +3744,6 @@ namespace rsx
+@@ -3095,8 +3763,6 @@ namespace rsx
  				{
  				case rsx::texture_dimension_extended::texture_dimension_3d:
  				case rsx::texture_dimension_extended::texture_dimension_cubemap:
@@ -87760,7 +87786,7 @@ index 0fa80b2..f8f4a00 100644
  				case rsx::texture_dimension_extended::texture_dimension_2d:
  					scale.height /= attributes.height;
  					[[ fallthrough ]];
-@@ -3131,14 +3778,26 @@ namespace rsx
+@@ -3131,14 +3797,26 @@ namespace rsx
  				attributes.depth = 1;
  				attributes.height = 1;
  				attributes.slice_h = 1;
@@ -87787,7 +87813,7 @@ index 0fa80b2..f8f4a00 100644
  				scale.depth = 0.f;
  				subsurface_count = options.is_compressed_format? 1 : tex.get_exact_mipmap_count();
  				attributes.slice_h = required_surface_height = attributes.height;
-@@ -3169,6 +3828,16 @@ namespace rsx
+@@ -3169,6 +3847,16 @@ namespace rsx
  				return {};
  			}
  
@@ -87804,7 +87830,7 @@ index 0fa80b2..f8f4a00 100644
  			if (options.is_compressed_format)
  			{
  				// Compressed textures cannot be 1D in some APIs
-@@ -3176,7 +3845,16 @@ namespace rsx
+@@ -3176,7 +3864,16 @@ namespace rsx
  			}
  
  			const auto lookup_range = utils::address_range32::start_length(attributes.address, attributes.pitch * required_surface_height);
@@ -87821,7 +87847,7 @@ index 0fa80b2..f8f4a00 100644
  
  			auto result = fast_texture_search(cmd, attributes, scale, tex.decoded_remap(),
  				options, lookup_range, extended_dimension, m_rtts,
-@@ -3326,13 +4004,18 @@ namespace rsx
+@@ -3326,13 +4023,18 @@ namespace rsx
  
  			// Invalidate
  			const address_range32 tex_range = address_range32::start_length(attributes.address, tex_size);
@@ -87841,7 +87867,7 @@ index 0fa80b2..f8f4a00 100644
  			{
  				uploaded->get_view(tex.decoded_remap()),
  				texture_upload_context::shader_read,
-@@ -3341,8 +4024,172 @@ namespace rsx
+@@ -3341,8 +4043,172 @@ namespace rsx
  				extended_dimension,
  				attributes.address
  			};
@@ -88014,7 +88040,7 @@ index 0fa80b2..f8f4a00 100644
  		// FIXME: This function is way too large and needs an urgent refactor.
  		template <typename surface_store_type, typename blitter_type, typename ...Args>
  		blit_op_result upload_scaled_image(const rsx::blit_src_info& src_info, const rsx::blit_dst_info& dst_info, bool interpolate, commandbuffer_type& cmd, surface_store_type& m_rtts, blitter_type& blitter, Args&&... extras)
-@@ -3628,6 +4475,15 @@ namespace rsx
+@@ -3628,6 +4494,15 @@ namespace rsx
  
  			if (!cached_dest && !dst_is_render_target)
  			{
@@ -88030,7 +88056,7 @@ index 0fa80b2..f8f4a00 100644
  				blit_engine_internals::create_blit_dst(
  					this,
  					cmd,
-@@ -3724,6 +4580,26 @@ namespace rsx
+@@ -3724,6 +4599,26 @@ namespace rsx
  
  				if (!dest_section || !dest_section->is_locked())
  				{
@@ -89268,7 +89294,7 @@ index 2533f93..e5481f0 100644
  		u32 count = 0;
 diff --git a/rpcs3/Emu/RSX/Metal/MTLAPI.h b/rpcs3/Emu/RSX/Metal/MTLAPI.h
 new file mode 100644
-index 0000000..129ef5b
+index 0000000..d41c392
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLAPI.h
 @@ -0,0 +1,682 @@
@@ -89875,8 +89901,8 @@ index 0000000..129ef5b
 +		barrier_machine_learning = 1u << 30,
 +		barrier_all = 0x7fffffffffffffffull,
 +	};
-+	void barrier_after_queue_stages(const object& encoder, u64 after, u64 before);
-+	void barrier_after_encoder_stages(const object& encoder, u64 after, u64 before);
++	void barrier_after_queue_stages(const object& encoder, u64 after, u64 before, bool device_visibility = true);
++	void barrier_after_encoder_stages(const object& encoder, u64 after, u64 before, bool device_visibility = true);
 +
 +	void end_encoding(const object& encoder);
 +
@@ -89956,10 +89982,10 @@ index 0000000..129ef5b
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
 new file mode 100644
-index 0000000..e788a53
+index 0000000..2c62844
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
-@@ -0,0 +1,2774 @@
+@@ -0,0 +1,2776 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE: MTLAPI.h on the Metal 4 and QuartzCore frameworks (iOS 26). Compiled with ARC.
 +//
@@ -91633,24 +91659,26 @@ index 0000000..e788a53
 +		[as<id<MTL4ComputeCommandEncoder>>(encoder) fillBuffer:as<id<MTLBuffer>>(buffer) range:NSMakeRange(offset, length) value:value];
 +	}
 +
-+	RBX_METAL4 void barrier_after_queue_stages(const object& encoder, u64 after, u64 before)
++	RBX_METAL4 void barrier_after_queue_stages(const object& encoder, u64 after, u64 before, bool device_visibility)
 +	{
 +		if (!encoder || !after || !before)
 +		{
 +			return;
 +		}
++		const MTL4VisibilityOptions vis = device_visibility ? MTL4VisibilityOptionDevice : MTL4VisibilityOptionNone;
 +		[as<id<MTL4CommandEncoder>>(encoder) barrierAfterQueueStages:static_cast<MTLStages>(after) beforeStages:static_cast<MTLStages>(before)
-+			visibilityOptions:MTL4VisibilityOptionDevice];
++			visibilityOptions:vis];
 +	}
 +
-+	RBX_METAL4 void barrier_after_encoder_stages(const object& encoder, u64 after, u64 before)
++	RBX_METAL4 void barrier_after_encoder_stages(const object& encoder, u64 after, u64 before, bool device_visibility)
 +	{
 +		if (!encoder || !after || !before)
 +		{
 +			return;
 +		}
++		const MTL4VisibilityOptions vis = device_visibility ? MTL4VisibilityOptionDevice : MTL4VisibilityOptionNone;
 +		[as<id<MTL4CommandEncoder>>(encoder) barrierAfterEncoderStages:static_cast<MTLStages>(after) beforeEncoderStages:static_cast<MTLStages>(before)
-+			visibilityOptions:MTL4VisibilityOptionDevice];
++			visibilityOptions:vis];
 +	}
 +
 +	RBX_METAL4 void end_encoding(const object& encoder)
@@ -92736,10 +92764,10 @@ index 0000000..e788a53
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLBlit.cpp b/rpcs3/Emu/RSX/Metal/MTLBlit.cpp
 new file mode 100644
-index 0000000..117017d
+index 0000000..e2789f9
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLBlit.cpp
-@@ -0,0 +1,736 @@
+@@ -0,0 +1,740 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M3.2): image transfers (VKTexture.cpp copy_image / copy_image_typeless / copy_scaled_image,
 +// vk::blitter::scale_image counterparts). See MTLBlit.h.
@@ -93053,15 +93081,19 @@ index 0000000..117017d
 +		p.dst_origin[1] = static_cast<f32>(dst_area.y1);
 +		std::memcpy(params.data, &p, sizeof(p));
 +
++		const u32 level_w = level_width(dst, dst_level);
++		const u32 level_h = level_height(dst, dst_level);
++		const bool full_rect = (d.x == 0 && d.y == 0 && d.w == level_w && d.h == level_h);
++
 +		render_pass_descriptor pass{};
 +		pass.color[0].texture = dst.texture;
 +		pass.color[0].level = dst_level;
 +		pass.color[0].slice = dst_slice;
 +		pass.color[0].depth_plane = dst_z;
-+		pass.color[0].load = load_action::load;
++		pass.color[0].load = full_rect ? load_action::dont_care : load_action::load;
 +		pass.color[0].store = store_action::store;
-+		pass.render_target_width = level_width(dst, dst_level);
-+		pass.render_target_height = level_height(dst, dst_level);
++		pass.render_target_width = level_w;
++		pass.render_target_height = level_h;
 +
 +		table_set_buffer(m_table, params.buffer, params.offset, 0);
 +		table_set_texture(m_table, src.texture, 0);
@@ -93588,10 +93620,10 @@ index 0000000..f4f7bbc
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp b/rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp
 new file mode 100644
-index 0000000..04d4cb8
+index 0000000..5c22fa8
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp
-@@ -0,0 +1,554 @@
+@@ -0,0 +1,591 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M2.2): command recording, submission, residency and deferred release.
 +
@@ -93722,15 +93754,23 @@ index 0000000..04d4cb8
 +			return m_encoder;
 +		}
 +
-+		if (const u64 after = m_barriers.begin_render_check(pass))
++		const auto qb = m_barriers.begin_render_check(pass);
++		if (qb.device_after)
 +		{
-+			barrier_after_queue_stages(m_encoder, after, barrier_fragment);
++			barrier_after_queue_stages(m_encoder, qb.device_after, barrier_fragment, true);
 +			m_counters.queue_barriers.fetch_add(1, std::memory_order_relaxed);
++		}
++		if (qb.exec_after)
++		{
++			barrier_after_queue_stages(m_encoder, qb.exec_after, barrier_fragment, false);
++			m_counters.queue_barriers.fetch_add(1, std::memory_order_relaxed);
++			m_counters.queue_barriers_exec.fetch_add(1, std::memory_order_relaxed);
 +		}
 +
 +		m_kind = encoder_kind::render;
 +		m_render_pass_id = pass_id;
 +		m_counters.encoders_render.fetch_add(1, std::memory_order_relaxed);
++		(pass_id != 0 ? m_counters.encoders_render_rsx : m_counters.encoders_render_aux).fetch_add(1, std::memory_order_relaxed);
 +		return m_encoder;
 +	}
 +
@@ -93784,14 +93824,25 @@ index 0000000..04d4cb8
 +		}
 +
 +		const auto sync = m_barriers.access_compute(src_res, src_box, dst_res, dst_box, barrier_blit, false);
-+		if (sync.queue_after)
++		if (sync.queue_device_after)
 +		{
-+			barrier_after_queue_stages(enc, sync.queue_after, barrier_blit | barrier_dispatch);
++			barrier_after_queue_stages(enc, sync.queue_device_after, barrier_blit | barrier_dispatch, true);
 +			m_counters.queue_barriers.fetch_add(1, std::memory_order_relaxed);
 +		}
-+		if (sync.intra_after && sync.intra_before)
++		if (sync.queue_exec_after)
 +		{
-+			barrier_after_encoder_stages(enc, sync.intra_after, sync.intra_before);
++			barrier_after_queue_stages(enc, sync.queue_exec_after, barrier_blit | barrier_dispatch, false);
++			m_counters.queue_barriers.fetch_add(1, std::memory_order_relaxed);
++			m_counters.queue_barriers_exec.fetch_add(1, std::memory_order_relaxed);
++		}
++		if (sync.intra_device_after && sync.intra_before)
++		{
++			barrier_after_encoder_stages(enc, sync.intra_device_after, sync.intra_before, true);
++			m_counters.encoder_barriers.fetch_add(1, std::memory_order_relaxed);
++		}
++		if (sync.intra_exec_after && sync.intra_before)
++		{
++			barrier_after_encoder_stages(enc, sync.intra_exec_after, sync.intra_before, false);
 +			m_counters.encoder_barriers.fetch_add(1, std::memory_order_relaxed);
 +		}
 +		return enc;
@@ -93806,14 +93857,25 @@ index 0000000..04d4cb8
 +		}
 +
 +		const auto sync = m_barriers.access_compute(nullptr, nullptr, buffer_res, nullptr, barrier_dispatch, true);
-+		if (sync.queue_after)
++		if (sync.queue_device_after)
 +		{
-+			barrier_after_queue_stages(enc, sync.queue_after, barrier_blit | barrier_dispatch);
++			barrier_after_queue_stages(enc, sync.queue_device_after, barrier_blit | barrier_dispatch, true);
 +			m_counters.queue_barriers.fetch_add(1, std::memory_order_relaxed);
 +		}
-+		if (sync.intra_after && sync.intra_before)
++		if (sync.queue_exec_after)
 +		{
-+			barrier_after_encoder_stages(enc, sync.intra_after, sync.intra_before);
++			barrier_after_queue_stages(enc, sync.queue_exec_after, barrier_blit | barrier_dispatch, false);
++			m_counters.queue_barriers.fetch_add(1, std::memory_order_relaxed);
++			m_counters.queue_barriers_exec.fetch_add(1, std::memory_order_relaxed);
++		}
++		if (sync.intra_device_after && sync.intra_before)
++		{
++			barrier_after_encoder_stages(enc, sync.intra_device_after, sync.intra_before, true);
++			m_counters.encoder_barriers.fetch_add(1, std::memory_order_relaxed);
++		}
++		if (sync.intra_exec_after && sync.intra_before)
++		{
++			barrier_after_encoder_stages(enc, sync.intra_exec_after, sync.intra_before, false);
 +			m_counters.encoder_barriers.fetch_add(1, std::memory_order_relaxed);
 +		}
 +		return enc;
@@ -93947,7 +94009,7 @@ index 0000000..04d4cb8
 +		return m_event ? signaled_value(m_event) : m_last_submitted.load();
 +	}
 +
-+	void command_context::wait(u64 value, bool as_zcull_wait)
++	void command_context::wait(u64 value, bool as_zcull_wait, bool record_rsx_sync)
 +	{
 +		if (!m_event || completed() >= value)
 +		{
@@ -93960,10 +94022,16 @@ index 0000000..04d4cb8
 +		{
 +			const u64 begin_ticks;
 +			const bool zcull;
++			const bool record;
 +			bool timed_out = false;
-+			explicit ios_wait_recorder(bool is_zcull) noexcept : begin_ticks(utils::get_tsc()), zcull(is_zcull) {}
++			ios_wait_recorder(bool is_zcull, bool do_record) noexcept
++				: begin_ticks(do_record ? utils::get_tsc() : 0), zcull(is_zcull), record(do_record) {}
 +			~ios_wait_recorder() noexcept
 +			{
++				if (!record)
++				{
++					return;
++				}
 +				const u64 end_ticks = utils::get_tsc();
 +				const u64 wait_ticks = end_ticks >= begin_ticks ? end_ticks - begin_ticks : 0;
 +				if (zcull)
@@ -93979,9 +94047,10 @@ index 0000000..04d4cb8
 +					rpcs3::ios::rsx_sync::record_fence_wait(wait_ticks);
 +				}
 +			}
-+		} ios_wait_guard(as_zcull_wait);
++		} ios_wait_guard(as_zcull_wait, record_rsx_sync);
 +#else
 +		(void)as_zcull_wait;
++		(void)record_rsx_sync;
 +#endif
 +		u32 slow = 0;
 +		while (true)
@@ -94148,10 +94217,10 @@ index 0000000..04d4cb8
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLCommandContext.h b/rpcs3/Emu/RSX/Metal/MTLCommandContext.h
 new file mode 100644
-index 0000000..d5f32f5
+index 0000000..f1da4ea
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLCommandContext.h
-@@ -0,0 +1,520 @@
+@@ -0,0 +1,601 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -94194,10 +94263,20 @@ index 0000000..d5f32f5
 +			stage_count = 3,
 +		};
 +
++		struct queue_barriers
++		{
++			u64 device_after = 0;  // RAW/WAW: requires MTL4VisibilityOptionDevice
++			u64 exec_after = 0;    // Pure WAR: execution ordering only (MTL4VisibilityOptionNone)
++
++			bool any() const noexcept { return (device_after | exec_after) != 0; }
++		};
++
 +		struct compute_sync
 +		{
-+			u64 queue_after = 0;
-+			u64 intra_after = 0;
++			u64 queue_device_after = 0;
++			u64 queue_exec_after = 0;
++			u64 intra_device_after = 0;
++			u64 intra_exec_after = 0;
 +			u64 intra_before = 0;
 +		};
 +
@@ -94220,7 +94299,8 @@ index 0000000..d5f32f5
 +			m_open_compute_reads.clear();
 +			m_open_compute_writes.clear();
 +			m_open_compute_ops.clear();
-+			m_open_synced = {};
++			m_open_synced_device = {};
++			m_open_synced_exec = {};
 +			m_encoder_serial = 0;
 +			m_completed_fence = 0;
 +		}
@@ -94246,16 +94326,17 @@ index 0000000..d5f32f5
 +			return m_resources.size();
 +		}
 +
-+		u64 begin_render_attachments(const void* const* textures, const bool* loads, usz count)
++		queue_barriers begin_render_attachments(const void* const* textures, const bool* loads, usz count)
 +		{
-+			m_open_synced = {};
++			m_open_synced_device = {};
++			m_open_synced_exec = {};
 +			for (auto& reads : m_open_render_reads)
 +			{
 +				reads.clear();
 +			}
 +			m_open_render_writes.clear();
 +
-+			u64 needed = 0;
++			queue_barriers needed{};
 +			for (usz i = 0; i < count; ++i)
 +			{
 +				const void* tex = textures[i];
@@ -94263,7 +94344,9 @@ index 0000000..d5f32f5
 +				{
 +					continue;
 +				}
-+				needed |= check_queue_hazard(tex, idx_fragment, true);
++				const auto h = check_queue_hazard(tex, idx_fragment, true);
++				needed.device_after |= h.device_after;
++				needed.exec_after |= h.exec_after;
 +				if (loads && loads[i])
 +				{
 +					m_open_render_reads[idx_fragment].push_back(tex);
@@ -94271,14 +94354,19 @@ index 0000000..d5f32f5
 +				m_open_render_writes.push_back(tex);
 +			}
 +
-+			if (needed)
++			needed.exec_after &= ~needed.device_after;
++			if (needed.device_after)
 +			{
-+				mark_synced(needed, barrier_fragment);
++				mark_synced(needed.device_after, barrier_fragment, true);
++			}
++			if (needed.exec_after)
++			{
++				mark_synced(needed.exec_after, barrier_fragment, false);
 +			}
 +			return needed;
 +		}
 +
-+		u64 begin_render_check(const render_pass_descriptor& pass)
++		queue_barriers begin_render_check(const render_pass_descriptor& pass)
 +		{
 +			std::array<const void*, render_pass_descriptor::max_color_attachments * 2 + 2> textures{};
 +			std::array<bool, render_pass_descriptor::max_color_attachments * 2 + 2> loads{};
@@ -94297,8 +94385,18 @@ index 0000000..d5f32f5
 +				add(color.texture.get(), color.load == load_action::load);
 +				add(color.resolve_texture.get(), false);
 +			}
-+			add(pass.depth.texture.get(), pass.depth.load == load_action::load);
-+			add(pass.stencil.texture.get(), pass.stencil.load == load_action::load);
++			const void* const depth_tex = pass.depth.texture.get();
++			const void* const stencil_tex = pass.stencil.texture.get();
++			if (depth_tex && stencil_tex == depth_tex)
++			{
++				// Core 979: combined depth-stencil attachment shares one root texture handle; check once.
++				add(depth_tex, pass.depth.load == load_action::load || pass.stencil.load == load_action::load);
++			}
++			else
++			{
++				add(depth_tex, pass.depth.load == load_action::load);
++				add(stencil_tex, pass.stencil.load == load_action::load);
++			}
 +			return begin_render_attachments(textures.data(), loads.data(), count);
 +		}
 +
@@ -94309,13 +94407,13 @@ index 0000000..d5f32f5
 +				return 0;
 +			}
 +			const stage_idx consumer = (stage == barrier_vertex) ? idx_vertex : idx_fragment;
-+			const u64 needed = check_queue_hazard(root_tex, consumer, false);
-+			if (needed)
++			const auto needed = check_queue_hazard(root_tex, consumer, false);
++			if (needed.device_after)
 +			{
-+				mark_synced(needed, stage_bit(consumer));
++				mark_synced(needed.device_after, stage_bit(consumer), true);
 +			}
 +			m_open_render_reads[consumer].push_back(root_tex);
-+			return needed;
++			return needed.device_after;
 +		}
 +
 +		compute_sync access_compute(const void* src_res, const texture_box* src_box,
@@ -94324,59 +94422,86 @@ index 0000000..d5f32f5
 +			compute_sync sync{};
 +			if (src_res)
 +			{
-+				sync.queue_after |= check_queue_hazard(src_res, idx_compute, false);
++				const auto h = check_queue_hazard(src_res, idx_compute, false);
++				sync.queue_device_after |= h.device_after;
 +			}
 +			if (dst_res)
 +			{
-+				sync.queue_after |= check_queue_hazard(dst_res, idx_compute, true);
++				const auto h = check_queue_hazard(dst_res, idx_compute, true);
++				sync.queue_device_after |= h.device_after;
++				sync.queue_exec_after |= h.exec_after;
 +			}
-+			if (sync.queue_after)
++			sync.queue_exec_after &= ~sync.queue_device_after;
++			if (sync.queue_device_after)
 +			{
-+				mark_synced(sync.queue_after, barrier_blit | barrier_dispatch);
++				mark_synced(sync.queue_device_after, all_compute_stages, true);
++			}
++			if (sync.queue_exec_after)
++			{
++				mark_synced(sync.queue_exec_after, all_compute_stages, false);
 +			}
 +
-+			const auto check_intra = [&](const void* res, const texture_box* box, bool write) -> u64
++			const auto check_intra = [&](const void* res, const texture_box* box, bool write) -> queue_barriers
 +			{
++				queue_barriers out{};
 +				if (!res)
 +				{
-+					return 0;
++					return out;
 +				}
-+				u64 after = 0;
 +				for (const auto& entry : m_open_compute_ops)
 +				{
-+					if (entry.res == res && (entry.write || write) && ((entry.synced_to & op_stage) != op_stage))
++					if (entry.res != res || (!entry.write && !write))
 +					{
-+						if (!entry.has_box || !box || entry.box.overlaps(*box))
++						continue;
++					}
++					if (entry.has_box && box && !entry.box.overlaps(*box))
++					{
++						continue;
++					}
++					if (entry.write)
++					{
++						if ((entry.synced_device & op_stage) != op_stage)
 +						{
-+							after |= entry.stage;
++							out.device_after |= entry.stage;
 +						}
 +					}
++					else if ((entry.synced_exec & op_stage) != op_stage)
++					{
++						out.exec_after |= entry.stage;
++					}
 +				}
-+				return after;
++				return out;
 +			};
 +
-+			sync.intra_after |= check_intra(src_res, src_box, false);
-+			sync.intra_after |= check_intra(dst_res, dst_box, true);
-+			if (sync.intra_after)
++			const auto intra_src = check_intra(src_res, src_box, false);
++			const auto intra_dst = check_intra(dst_res, dst_box, true);
++			sync.intra_device_after = intra_src.device_after | intra_dst.device_after;
++			sync.intra_exec_after = (intra_src.exec_after | intra_dst.exec_after) & ~sync.intra_device_after;
++			if (sync.intra_device_after || sync.intra_exec_after)
 +			{
 +				sync.intra_before = op_stage;
 +			}
 +
 +			if (m_open_compute_ops.size() >= max_open_compute_ops)
 +			{
-+				sync.intra_after = barrier_blit | barrier_dispatch;
-+				sync.intra_before = barrier_blit | barrier_dispatch;
++				sync.intra_device_after = all_compute_stages;
++				sync.intra_exec_after = 0;
++				sync.intra_before = all_compute_stages;
 +			}
 +
-+			if (sync.intra_after && sync.intra_before)
++			if (sync.intra_device_after && sync.intra_before)
 +			{
-+				apply_intra_sync(sync.intra_after, sync.intra_before);
++				apply_intra_sync(sync.intra_device_after, sync.intra_before, true);
++			}
++			if (sync.intra_exec_after && sync.intra_before)
++			{
++				apply_intra_sync(sync.intra_exec_after, sync.intra_before, false);
 +			}
 +
 +			if (src_res)
 +			{
 +				m_open_compute_reads.push_back(src_res);
-+				m_open_compute_ops.push_back({ src_res, src_box ? *src_box : texture_box{}, src_box != nullptr, false, op_stage, 0 });
++				m_open_compute_ops.push_back({ src_res, src_box ? *src_box : texture_box{}, src_box != nullptr, false, op_stage, 0, 0 });
 +			}
 +			if (dst_res)
 +			{
@@ -94385,22 +94510,23 @@ index 0000000..d5f32f5
 +					m_open_compute_reads.push_back(dst_res);
 +				}
 +				m_open_compute_writes.push_back(dst_res);
-+				m_open_compute_ops.push_back({ dst_res, dst_box ? *dst_box : texture_box{}, dst_box != nullptr, true, op_stage, 0 });
++				m_open_compute_ops.push_back({ dst_res, dst_box ? *dst_box : texture_box{}, dst_box != nullptr, true, op_stage, 0, 0 });
 +			}
 +			return sync;
 +		}
 +
-+		void note_manual_intra_compute_barrier(u64 after, u64 before) noexcept
++		void note_manual_intra_compute_barrier(u64 after, u64 before, bool device_visibility = true) noexcept
 +		{
 +			if (after && before)
 +			{
-+				apply_intra_sync(after, before);
++				apply_intra_sync(after, before, device_visibility);
 +			}
 +		}
 +
 +		void end_render(u64 fence = 1)
 +		{
-+			m_open_synced = {};
++			m_open_synced_device = {};
++			m_open_synced_exec = {};
 +			if (m_open_render_writes.empty() && m_open_render_reads[idx_vertex].empty() && m_open_render_reads[idx_fragment].empty())
 +			{
 +				return;
@@ -94428,7 +94554,8 @@ index 0000000..d5f32f5
 +
 +		void end_compute(u64 fence = 1)
 +		{
-+			m_open_synced = {};
++			m_open_synced_device = {};
++			m_open_synced_exec = {};
 +			m_open_compute_ops.clear();
 +			if (m_open_compute_reads.empty() && m_open_compute_writes.empty())
 +			{
@@ -94471,49 +94598,55 @@ index 0000000..d5f32f5
 +			bool has_box = false;
 +			bool write = false;
 +			u64 stage = 0;
-+			u64 synced_to = 0;
++			u64 synced_device = 0;
++			u64 synced_exec = 0;
 +		};
 +
-+		u64 check_queue_hazard(const void* res, stage_idx consumer, bool write) const noexcept
++		queue_barriers check_queue_hazard(const void* res, stage_idx consumer, bool write) const noexcept
 +		{
++			queue_barriers needed{};
 +			const auto it = m_resources.find(res);
 +			if (it == m_resources.end())
 +			{
-+				return 0;
++				return needed;
 +			}
 +			const resource_state& st = it->second;
-+			const auto hazard = [&](const stage_stamp& stamp, stage_idx prod) noexcept -> bool
++			const auto write_hazard = [&](const stage_stamp& stamp, stage_idx prod) noexcept -> bool
 +			{
-+				return stamp.serial > m_open_synced[prod][consumer] && stamp.fence > m_completed_fence;
++				return stamp.serial > m_open_synced_device[prod][consumer] && stamp.fence > m_completed_fence;
 +			};
-+			u64 needed = 0;
-+			if (hazard(st.write[idx_fragment], idx_fragment))
++			const auto read_hazard = [&](const stage_stamp& stamp, stage_idx prod) noexcept -> bool
 +			{
-+				needed |= barrier_fragment;
++				return stamp.serial > m_open_synced_exec[prod][consumer] && stamp.fence > m_completed_fence;
++			};
++			if (write_hazard(st.write[idx_fragment], idx_fragment))
++			{
++				needed.device_after |= barrier_fragment;
 +			}
-+			if (hazard(st.write[idx_compute], idx_compute))
++			if (write_hazard(st.write[idx_compute], idx_compute))
 +			{
-+				needed |= all_compute_stages;
++				needed.device_after |= all_compute_stages;
 +			}
 +			if (write)
 +			{
-+				if (hazard(st.read[idx_vertex], idx_vertex))
++				if (read_hazard(st.read[idx_vertex], idx_vertex))
 +				{
-+					needed |= barrier_vertex;
++					needed.exec_after |= barrier_vertex;
 +				}
-+				if (hazard(st.read[idx_fragment], idx_fragment))
++				if (read_hazard(st.read[idx_fragment], idx_fragment))
 +				{
-+					needed |= barrier_fragment;
++					needed.exec_after |= barrier_fragment;
 +				}
-+				if (hazard(st.read[idx_compute], idx_compute))
++				if (read_hazard(st.read[idx_compute], idx_compute))
 +				{
-+					needed |= all_compute_stages;
++					needed.exec_after |= all_compute_stages;
 +				}
 +			}
++			needed.exec_after &= ~needed.device_after;
 +			return needed;
 +		}
 +
-+		void mark_synced(u64 after_mask, u64 before_mask) noexcept
++		void mark_synced(u64 after_mask, u64 before_mask, bool device_visibility) noexcept
 +		{
 +			for (u8 p = 0; p < stage_count; ++p)
 +			{
@@ -94523,26 +94656,39 @@ index 0000000..d5f32f5
 +				}
 +				for (u8 c = 0; c < stage_count; ++c)
 +				{
-+					if ((before_mask & stage_bit(static_cast<stage_idx>(c))) && m_encoder_serial > m_open_synced[p][c])
++					if (!(before_mask & stage_bit(static_cast<stage_idx>(c))))
 +					{
-+						m_open_synced[p][c] = m_encoder_serial;
++						continue;
++					}
++					if (m_encoder_serial > m_open_synced_exec[p][c])
++					{
++						m_open_synced_exec[p][c] = m_encoder_serial;
++					}
++					if (device_visibility && m_encoder_serial > m_open_synced_device[p][c])
++					{
++						m_open_synced_device[p][c] = m_encoder_serial;
 +					}
 +				}
 +			}
 +		}
 +
-+		void apply_intra_sync(u64 after, u64 before) noexcept
++		void apply_intra_sync(u64 after, u64 before, bool device_visibility) noexcept
 +		{
 +			for (auto& entry : m_open_compute_ops)
 +			{
 +				if (entry.stage & after)
 +				{
-+					entry.synced_to |= before;
++					entry.synced_exec |= before;
++					if (device_visibility)
++					{
++						entry.synced_device |= before;
++					}
 +				}
 +			}
 +			std::erase_if(m_open_compute_ops, [](const open_compute_access& e)
 +			{
-+				return (e.synced_to & all_compute_stages) == all_compute_stages;
++				const u64 mask = e.write ? e.synced_device : e.synced_exec;
++				return (mask & all_compute_stages) == all_compute_stages;
 +			});
 +		}
 +
@@ -94552,7 +94698,8 @@ index 0000000..d5f32f5
 +		std::vector<const void*> m_open_compute_reads;
 +		std::vector<const void*> m_open_compute_writes;
 +		std::vector<open_compute_access> m_open_compute_ops;
-+		std::array<std::array<u64, stage_count>, stage_count> m_open_synced{};
++		std::array<std::array<u64, stage_count>, stage_count> m_open_synced_device{};
++		std::array<std::array<u64, stage_count>, stage_count> m_open_synced_exec{};
 +		u64 m_encoder_serial = 0;
 +		u64 m_completed_fence = 0;
 +	};
@@ -94575,8 +94722,11 @@ index 0000000..d5f32f5
 +			std::atomic<u64> waits{0};
 +			std::atomic<u64> slow_waits{0};
 +			std::atomic<u64> encoders_render{0};
++			std::atomic<u64> encoders_render_rsx{0};
++			std::atomic<u64> encoders_render_aux{0};
 +			std::atomic<u64> encoders_compute{0};
 +			std::atomic<u64> queue_barriers{0};
++			std::atomic<u64> queue_barriers_exec{0};
 +			std::atomic<u64> encoder_barriers{0};
 +		};
 +
@@ -94621,7 +94771,7 @@ index 0000000..d5f32f5
 +		u64 last_submitted() const { return m_last_submitted; }
 +		u64 completed() const;
 +		// Waits for a submitted value. The wait is never abandoned: waits longer than 5 s are counted and logged.
-+		void wait(u64 value, bool as_zcull_wait = false);
++		void wait(u64 value, bool as_zcull_wait = false, bool record_rsx_sync = true);
 +		void wait_idle();
 +
 +		// Residency of the renderer's allocations (rings, surfaces, textures).
@@ -95638,10 +95788,10 @@ index 0000000..bb306e9
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLDraw.cpp b/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
 new file mode 100644
-index 0000000..5b3e7a6
+index 0000000..7b8c2bb
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
-@@ -0,0 +1,2536 @@
+@@ -0,0 +1,2613 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M2.2): the draw path of the native Metal 4 renderer (VKDraw.cpp and the draw parts of
 +// VKGSRender.cpp ported to Metal 4 argument tables and render encoders).
@@ -95835,10 +95985,27 @@ index 0000000..5b3e7a6
 +	}
 +#endif
 +
-+	bool draw_is_depth_read_only()
++	bool draw_is_depth_plane_read_only()
 +	{
 +#ifdef RPCS3_IOS
-+		return rpcs3::ios::rt_readonly954::is_attachment_read_only(make_readonly_base_state(true));
++		auto st = make_readonly_base_state(true);
++		if (rpcs3::ios::rt_readonly954::is_attachment_read_only(st))
++		{
++			return true;
++		}
++		st.stencil_test = false;
++		return rpcs3::ios::rt_readonly954::is_attachment_read_only(st);
++#else
++		return false;
++#endif
++	}
++
++	bool draw_is_stencil_plane_read_only()
++	{
++#ifdef RPCS3_IOS
++		auto st = make_readonly_base_state(true);
++		st.depth_write = false;
++		return rpcs3::ios::rt_readonly954::is_attachment_read_only(st);
 +#else
 +		return false;
 +#endif
@@ -95980,9 +96147,11 @@ index 0000000..5b3e7a6
 +		m_commands.collect();
 +		invalidate_environment();
 +		m_render_pass_dirty = true;
-+		m_depth_written_in_pass = false;
++		m_depth_plane_written_in_pass = false;
++		m_stencil_plane_written_in_pass = false;
 +		m_color_written_in_pass = false;
-+		m_depth_sampled_directly_in_pass = false;
++		m_depth_plane_sampled_directly_in_pass = false;
++		m_stencil_plane_sampled_directly_in_pass = false;
 +		m_color_sampled_directly_in_pass = false;
 +#ifdef RPCS3_IOS
 +		ios_on_submit();
@@ -96207,9 +96376,11 @@ index 0000000..5b3e7a6
 +	m_commands.begin_render(pass, ++m_render_pass_serial, "RSX pass", false);
 +	m_render_pass_dirty = false;
 +	m_encoder_state_dirty = true;
-+	m_depth_written_in_pass = false;
++	m_depth_plane_written_in_pass = false;
++	m_stencil_plane_written_in_pass = false;
 +	m_color_written_in_pass = false;
-+	m_depth_sampled_directly_in_pass = m_pending_depth_direct_sample;
++	m_depth_plane_sampled_directly_in_pass = m_pending_depth_plane_direct_sample;
++	m_stencil_plane_sampled_directly_in_pass = m_pending_stencil_plane_direct_sample;
 +	m_color_sampled_directly_in_pass = m_pending_color_direct_sample;
 +	m_bound_state.reset();
 +	m_vertex_table_cache.reset();
@@ -96671,7 +96842,7 @@ index 0000000..5b3e7a6
 +	return it->second;
 +}
 +
-+mtl::image_view* MTLGSRender::snapshot_if_attachment(mtl::image_view* view)
++mtl::image_view* MTLGSRender::snapshot_if_attachment(mtl::image_view* view, bool samples_stencil)
 +{
 +	// Same-pass feedback: a unit samples an attachment of the pass this draw renders into. Apple GPUs keep the
 +	// attachment in tile memory during the pass, so the texture memory is stale until the pass stores it. The pass
@@ -96704,17 +96875,28 @@ index 0000000..5b3e7a6
 +	}
 +	// M4 end
 +
-+	// Core 969 (Axis C) + Core 971: TBDR read-only direct sampling only for depth (color attachment feedback uses snapshot pool).
-+	const bool ro_depth = attached_ds && draw_is_depth_read_only();
-+	if (ro_depth)
++	// Core 969 (Axis C) + Core 971 + Core 979 (port of VK REWINDBOX_STENCIL_ONLY_WRITE_962 / 965):
++	// TBDR read-only direct sampling for depth-stencil attachments per-plane. Stencil-only writes (depth_plane_ro)
++	// while sampling ONLY the depth plane (!samples_stencil) stay in the open TBDR pass with zero snapshot copy.
++	if (attached_ds)
 +	{
-+		if (m_commands.kind() == mtl::command_context::encoder_kind::render && m_depth_written_in_pass)
++		const bool depth_plane_ro = draw_is_depth_plane_read_only();
++		const bool stencil_plane_ro = draw_is_stencil_plane_read_only();
++		if (depth_plane_ro && (!samples_stencil || stencil_plane_ro))
 +		{
-+			m_commands.end_encoder();
-+			m_render_pass_dirty = true;
++			if (m_commands.kind() == mtl::command_context::encoder_kind::render &&
++				(m_depth_plane_written_in_pass || (samples_stencil && m_stencil_plane_written_in_pass)))
++			{
++				m_commands.end_encoder();
++				m_render_pass_dirty = true;
++			}
++			m_pending_depth_plane_direct_sample = true;
++			if (samples_stencil)
++			{
++				m_pending_stencil_plane_direct_sample = true;
++			}
++			return view;
 +		}
-+		m_pending_depth_direct_sample = true;
-+		return view;
 +	}
 +
 +	mtl::image* copy = nullptr;
@@ -96856,7 +97038,8 @@ index 0000000..5b3e7a6
 +	m_fs_stencil_views = {};
 +	m_vs_views = {};
 +	m_frag_depth_view = nullptr;
-+	m_pending_depth_direct_sample = false;
++	m_pending_depth_plane_direct_sample = false;
++	m_pending_stencil_plane_direct_sample = false;
 +	m_pending_color_direct_sample = false;
 +
 +	for (u32 textures_ref = current_fp_metadata.referenced_textures_mask; textures_ref; textures_ref &= textures_ref - 1)
@@ -96888,11 +97071,32 @@ index 0000000..5b3e7a6
 +			continue;
 +		}
 +
-+		view = snapshot_if_attachment(view);
++		const bool redirected = (current_fragment_program.texture_state.redirected_textures & (1u << i)) != 0u;
++		bool samples_stencil = false;
++		if (redirected && view->image()->has_stencil_aspect())
++		{
++			// REWINDBOX_STENCIL_CHANNEL_REACH_965: convert_z24x8_to_rgba8 places stencil only in channel B (raw source 3).
++			const auto& tex = rsx::method_registers.fragment_textures[i];
++			const u32 remap = tex.remap();
++			u8 stencil_out_mask = 0u;
++			if (((remap >> 10) & 3u) >= 2u && ((remap >> 2) & 3u) == 3u) stencil_out_mask |= 0x1u;
++			if (((remap >> 12) & 3u) >= 2u && ((remap >> 4) & 3u) == 3u) stencil_out_mask |= 0x2u;
++			if (((remap >> 14) & 3u) >= 2u && ((remap >> 6) & 3u) == 3u) stencil_out_mask |= 0x4u;
++			if (((remap >>  8) & 3u) >= 2u && ((remap >> 0) & 3u) == 3u) stencil_out_mask |= 0x8u;
++#ifdef RPCS3_IOS
++			const u8 used_channels = current_fp_metadata.texture_used_channels_mask[i] |
++				(tex.alpha_kill_enabled() ? 0x8u : 0u);
++#else
++			const u8 used_channels = 0xFu;
++#endif
++			samples_stencil = (stencil_out_mask & used_channels) != 0u;
++		}
++
++		view = snapshot_if_attachment(view, samples_stencil);
 +		m_fs_views[i] = view;
 +		counters.textures_bound.fetch_add(1, std::memory_order_relaxed);
 +
-+		if (current_fragment_program.texture_state.redirected_textures & (1 << i))
++		if (redirected)
 +		{
 +			// Stencil mirror required
 +			if (view->image()->has_stencil_aspect())
@@ -97559,7 +97763,8 @@ index 0000000..5b3e7a6
 +
 +	// Uploads may have submitted (full ring): reopen the pass and reset the encoder state if needed.
 +	open_render_pass(current_vp_metadata.referenced_textures_mask != 0);
-+	m_depth_sampled_directly_in_pass = m_depth_sampled_directly_in_pass || m_pending_depth_direct_sample;
++	m_depth_plane_sampled_directly_in_pass = m_depth_plane_sampled_directly_in_pass || m_pending_depth_plane_direct_sample;
++	m_stencil_plane_sampled_directly_in_pass = m_stencil_plane_sampled_directly_in_pass || m_pending_stencil_plane_direct_sample;
 +	m_color_sampled_directly_in_pass = m_color_sampled_directly_in_pass || m_pending_color_direct_sample;
 +	const auto& encoder = m_commands.encoder();
 +	if (!encoder)
@@ -97668,9 +97873,18 @@ index 0000000..5b3e7a6
 +
 +	m_frame_stats.draw_exec_time += m_profiler.duration();
 +
-+	if (!draw_is_depth_read_only())
++	const bool writes_depth_plane = !draw_is_depth_plane_read_only();
++	const bool writes_stencil_plane = !draw_is_stencil_plane_read_only();
++	if (writes_depth_plane)
 +	{
-+		m_depth_written_in_pass = true;
++		m_depth_plane_written_in_pass = true;
++	}
++	if (writes_stencil_plane)
++	{
++		m_stencil_plane_written_in_pass = true;
++	}
++	if (writes_depth_plane || writes_stencil_plane)
++	{
 +		if (auto ds = std::get<1>(m_rtts.m_bound_depth_stencil))
 +		{
 +			ds->mark_modified();
@@ -97751,10 +97965,11 @@ index 0000000..5b3e7a6
 +		// A barrier above encoded copies or clears: the render pass must be reopened after them.
 +		m_render_pass_dirty = true;
 +	}
-+	else if ((!draw_is_depth_read_only() && m_depth_sampled_directly_in_pass) ||
++	else if ((!draw_is_depth_plane_read_only() && m_depth_plane_sampled_directly_in_pass) ||
++		(!draw_is_stencil_plane_read_only() && m_stencil_plane_sampled_directly_in_pass) ||
 +		(!draw_is_color_read_only() && m_color_sampled_directly_in_pass))
 +	{
-+		// Cross-tile WAR guard: an earlier read-only draw sampled the attachment directly inside this open pass.
++		// Cross-tile WAR guard: an earlier read-only draw sampled the written plane directly inside this open pass.
 +		m_commands.end_encoder();
 +		m_render_pass_dirty = true;
 +	}
@@ -97947,11 +98162,14 @@ index 0000000..5b3e7a6
 +	m_commands.begin_render(pass, ++m_render_pass_serial, "RSX pass (clear)", false);
 +	m_render_pass_dirty = false;
 +	m_encoder_state_dirty = true;
-+	m_depth_written_in_pass = (clear_depth || clear_stencil);
++	m_depth_plane_written_in_pass = clear_depth;
++	m_stencil_plane_written_in_pass = clear_stencil;
 +	m_color_written_in_pass = (color_write_mask != 0);
-+	m_depth_sampled_directly_in_pass = false;
++	m_depth_plane_sampled_directly_in_pass = false;
++	m_stencil_plane_sampled_directly_in_pass = false;
 +	m_color_sampled_directly_in_pass = false;
-+	m_pending_depth_direct_sample = false;
++	m_pending_depth_plane_direct_sample = false;
++	m_pending_stencil_plane_direct_sample = false;
 +	m_pending_color_direct_sample = false;
 +	m_bound_state.reset();
 +	m_vertex_table_cache.reset();
@@ -98026,9 +98244,16 @@ index 0000000..5b3e7a6
 +	mtl::set_argument_table(encoder, m_fragment_table, mtl::stage_fragment);
 +	mtl::draw_primitives(encoder, mtl::primitive_type::triangle, 0, 3);
 +
++	if (clear_depth)
++	{
++		m_depth_plane_written_in_pass = true;
++	}
++	if (clear_stencil)
++	{
++		m_stencil_plane_written_in_pass = true;
++	}
 +	if (clear_depth || clear_stencil)
 +	{
-+		m_depth_written_in_pass = true;
 +		if (auto ds_surface = std::get<1>(m_rtts.m_bound_depth_stencil))
 +		{
 +			ds_surface->mark_modified();
@@ -98161,7 +98386,9 @@ index 0000000..5b3e7a6
 +	{
 +		m_render_pass_dirty = true;
 +	}
-+	else if ((update_z && m_depth_sampled_directly_in_pass) || (update_color && m_color_sampled_directly_in_pass))
++	else if ((clear_depth && m_depth_plane_sampled_directly_in_pass) ||
++		(clear_stencil && m_stencil_plane_sampled_directly_in_pass) ||
++		(update_color && m_color_sampled_directly_in_pass))
 +	{
 +		m_commands.end_encoder();
 +		m_render_pass_dirty = true;
@@ -99232,10 +99459,10 @@ index 0000000..a44594c
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
 new file mode 100644
-index 0000000..afa00a0
+index 0000000..7d49846
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
-@@ -0,0 +1,1404 @@
+@@ -0,0 +1,1432 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE: the native Metal 4 renderer (see MTLGSRender.h): device, frames, rings, presentation.
 +// The draw path is in MTLDraw.cpp, vertex and index uploads in MTLVertexBuffers.cpp.
@@ -100251,7 +100478,7 @@ index 0000000..afa00a0
 +		"skipped_vertices=%llu cull_both=%llu textures_failed=%llu clears=%llu logic_ops=%llu queries_unmeasured=%llu | "
 +		"surfaces=%llu released=%llu invalidated_live=%llu cleared=%llu inherited=%llu transfers_todo=%llu loads_todo=%llu writes_todo=%llu | vp=%llu fp=%llu "
 +		"glsl_fail=%llu msl_fail=%llu lib_fail=%llu pipelines=%llu pipeline_fail=%llu | submits=%llu early=%llu waits=%llu "
-+		"slow_waits=%llu rings_full=%llu r_enc=%llu c_enc=%llu q_bar=%llu e_bar=%llu",
++		"slow_waits=%llu rings_full=%llu r_enc=%llu r_rsx=%llu r_aux=%llu c_enc=%llu q_bar=%llu q_bar_exec=%llu e_bar=%llu",
 +		load(c.frames_presented), load(c.frames_from_surface), load(c.frames_from_guest_memory), load(c.frames_without_source), load(c.drawable_misses),
 +		load(c.draws_rendered), load(c.draws_skipped_program), load(c.draws_skipped_no_vertices), load(c.draws_cull_both_faces),
 +		load(c.textures_not_bound), load(c.clears), load(c.logic_ops_not_applied), load(c.occlusion_queries_not_measured),
@@ -100260,14 +100487,15 @@ index 0000000..afa00a0
 +		load(s.memory_writes_not_implemented), load(p.vertex_programs), load(p.fragment_programs), load(p.glsl_failures),
 +		load(p.translation_failures), load(p.library_failures), load(p.pipelines), load(p.pipeline_failures),
 +		load(q.submissions), load(q.early_submissions), load(q.waits), load(q.slow_waits), load(c.ring_exhaustions),
-+		load(q.encoders_render), load(q.encoders_compute), load(q.queue_barriers), load(q.encoder_barriers));
++		load(q.encoders_render), load(q.encoders_render_rsx), load(q.encoders_render_aux), load(q.encoders_compute),
++		load(q.queue_barriers), load(q.queue_barriers_exec), load(q.encoder_barriers));
 +
 +	// M3.1 textures: done and not executed yet, on a second line.
 +	rsx_log.notice("COREPROF METAL textures bound=%llu failed=%llu images=%llu alloc_fail=%llu views=%llu view_fail=%llu uploads=%llu upload_mb=%llu "
 +		"upload_dedicated=%llu depth_converted=%llu upload_unsupported=%llu clears=%llu copies=%llu bitcast_views=%llu buffer_bitcasts=%llu "
 +		"typeless_todo=%llu scaled_todo=%llu clipped=%llu scaled=%llu depth_scaled=%llu blits=%llu blits_cpu=%llu snapshots=%llu readbacks=%llu "
 +		"readback_mb=%llu scaled_readbacks=%llu tiled_readbacks=%llu readbacks_todo=%llu flush_requests=%llu "
-+		"offloader_faults=%llu faults_routed=%llu readbacks_unsubmitted=%llu samplers=%llu border_approx=%llu lod_bias_todo=%llu filter_downgraded=%llu "
++		"offloader_faults=%llu faults_routed=%llu faults_guest=%llu readbacks_unsubmitted=%llu samplers=%llu border_approx=%llu lod_bias_todo=%llu filter_downgraded=%llu "
 +		"unnormalized_adjusted=%llu surface_loads=%llu scaled_surface_loads=%llu uploads_not_detiled=%llu",
 +		load(c.textures_bound), load(c.textures_not_bound), load(t.images_created), load(t.image_allocation_failures), load(t.views_created),
 +		load(t.view_failures), load(t.uploads), load(t.upload_bytes) >> 20, load(t.upload_dedicated_buffers), load(t.depth_uploads_converted),
@@ -100275,7 +100503,7 @@ index 0000000..afa00a0
 +		load(t.typeless_not_implemented), load(t.scaled_not_implemented), load(t.copies_clipped), load(t.scaled_copies), load(t.depth_scaled_copies),
 +		load(t.blits), load(t.blits_failed), load(t.feedback_snapshots), load(t.readbacks),
 +		load(t.readback_bytes) >> 20, load(t.scaled_readbacks), load(t.tiled_readbacks), load(t.readbacks_not_implemented), load(c.flush_requests), load(c.offloader_faults), load(t.faults_routed),
-+		load(t.readbacks_unsubmitted), load(t.samplers_created),
++		load(t.faults_guest_flushed), load(t.readbacks_unsubmitted), load(t.samplers_created),
 +		load(t.border_colors_approximated), load(t.lod_bias_not_applied), load(t.filters_downgraded), load(t.unnormalized_samplers_adjusted),
 +		load(s.memory_loads), load(s.scaled_memory_loads), load(t.uploads_not_detiled));
 +
@@ -100449,6 +100677,33 @@ index 0000000..afa00a0
 +		if (g_fxo->get<rsx::dma_manager>().is_current_thread())
 +		{
 +			return wait_for_offloader_recovery(is_writing);
++		}
++
++		// Core 979: speculative readbacks (READPREDICT638, >99% of GTA V guest faults) are already copied and
++		// submitted on the GPU. Wait for their fence on the faulting guest thread OUTSIDE all locks (after
++		// vm::temporary_unlock()) and flush directly when no excluded framebuffer_storage section needs RSX-side
++		// sync_surface_memory — avoiding RSX fence stalls (610-872 ms/5s), backend_interrupt, and pass splits.
++		if (!can_flush && !m_exiting.load(std::memory_order_acquire) && !Emu.IsStopped())
++		{
++			u64 max_fence = 0;
++			if (m_texture_cache.inspect_synchronized_readback_fence(m_commands, result, max_fence))
++			{
++				vm::temporary_unlock();
++				if (max_fence > 0)
++				{
++					m_commands.wait(max_fence, false, false);
++				}
++				if (!m_exiting.load(std::memory_order_acquire) && !Emu.IsStopped() &&
++					m_texture_cache.try_flush_completed_on_caller(m_commands, result))
++				{
++					{
++						std::lock_guard lock(m_sampler_mutex);
++						m_samplers_dirty.store(true);
++					}
++					mtl::get_texture_counters().faults_guest_flushed.fetch_add(1, std::memory_order_relaxed);
++					return true;
++				}
++			}
 +		}
 +
 +		flush_request request{};
@@ -100642,10 +100897,10 @@ index 0000000..afa00a0
 +
 diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.h b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
 new file mode 100644
-index 0000000..8387a04
+index 0000000..ad6a571
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
-@@ -0,0 +1,519 @@
+@@ -0,0 +1,522 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -100878,7 +101133,7 @@ index 0000000..8387a04
 +	mtl::vertex_upload_info upload_vertex_data();
 +	void update_texel_window(texel_window& window, u32& range_base, u64 required);
 +	void prepare_texture_bindings();
-+	mtl::image_view* snapshot_if_attachment(mtl::image_view* view);
++	mtl::image_view* snapshot_if_attachment(mtl::image_view* view, bool samples_stencil = false);
 +	const mtl::object& get_sampler(mtl::sampler_descriptor desc);
 +	bool flush_pending_requests();          // true when a request or the offloader deadlock was pending
 +	bool wait_for_offloader_recovery(bool is_writing);
@@ -101058,11 +101313,14 @@ index 0000000..8387a04
 +	bool m_render_pass_dirty = true;
 +	bool m_draw_buffers_stale = true;
 +	bool m_encoder_state_dirty = true;
-+	bool m_depth_written_in_pass = false;
++	bool m_depth_plane_written_in_pass = false;
++	bool m_stencil_plane_written_in_pass = false;
 +	bool m_color_written_in_pass = false;
-+	bool m_depth_sampled_directly_in_pass = false;
++	bool m_depth_plane_sampled_directly_in_pass = false;
++	bool m_stencil_plane_sampled_directly_in_pass = false;
 +	bool m_color_sampled_directly_in_pass = false;
-+	bool m_pending_depth_direct_sample = false;
++	bool m_pending_depth_plane_direct_sample = false;
++	bool m_pending_stencil_plane_direct_sample = false;
 +	bool m_pending_color_direct_sample = false;
 +	u64 m_render_pass_serial = 0;
 +	struct { u32 width = 0, height = 0; } m_render_pass_size;
@@ -105538,10 +105796,10 @@ index 0000000..4a2cbd0
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLQueries.cpp b/rpcs3/Emu/RSX/Metal/MTLQueries.cpp
 new file mode 100644
-index 0000000..2265972
+index 0000000..4376cc0
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLQueries.cpp
-@@ -0,0 +1,682 @@
+@@ -0,0 +1,684 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M4): ZCULL occlusion queries of the native Metal 4 renderer (see MTLQueries.h), and what the
 +// Vulkan renderer does around them: ZCULL sync hints, report pages, semaphore waits and native UI flips.
@@ -105992,7 +106250,9 @@ index 0000000..2265972
 +
 +bool MTLGSRender::ios_is_renderpass_open() const
 +{
-+	return m_commands.kind() == mtl::command_context::encoder_kind::render;
++	// Core 979: prepare_rtts() marks m_render_pass_dirty without ending the previous encoder immediately;
++	// a dirty encoder is already finished and guaranteed to close before the next draw, so it is a true pass boundary.
++	return m_commands.kind() == mtl::command_context::encoder_kind::render && !m_render_pass_dirty;
 +}
 +
 +u64 MTLGSRender::ios_open_cb_serial(rsx::reports::occlusion_query_info* query)
@@ -109191,10 +109451,10 @@ index 0000000..8fde86a
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLTexture.h b/rpcs3/Emu/RSX/Metal/MTLTexture.h
 new file mode 100644
-index 0000000..a727638
+index 0000000..91f392a
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLTexture.h
-@@ -0,0 +1,255 @@
+@@ -0,0 +1,256 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -109273,6 +109533,7 @@ index 0000000..a727638
 +		std::atomic<u64> readbacks_not_implemented{0};      // unknown tile pitch, refused scaling, DMA-only (guest memory kept)
 +		std::atomic<u64> readbacks_unsubmitted{0};          // a write-back found its copy unsubmitted (must stay 0)
 +		std::atomic<u64> faults_routed{0};                  // guest faults handed whole to the RSX thread (unsubmitted copy)
++		std::atomic<u64> faults_guest_flushed{0};           // Core 979: synchronized guest readbacks flushed directly on faulting thread
 +		std::atomic<u64> samplers_created{0};
 +		std::atomic<u64> border_colors_approximated{0};     // RSX custom border colour -> closest Metal preset
 +		std::atomic<u64> lod_bias_not_applied{0};           // the device has no sampler LOD bias
@@ -109452,10 +109713,10 @@ index 0000000..a727638
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
 new file mode 100644
-index 0000000..6615422
+index 0000000..de88c17
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
-@@ -0,0 +1,1530 @@
+@@ -0,0 +1,1676 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M3.1): the Metal 4 backend of the common texture cache (VKTextureCache.cpp counterpart).
 +
@@ -109468,6 +109729,8 @@ index 0000000..6615422
 +#include "util/asm.hpp"
 +
 +#include <algorithm>
++#include <array>
++#include <atomic>
 +#include <bit>
 +#include <cstring>
 +
@@ -110027,8 +110290,10 @@ index 0000000..6615422
 +			ctx->submit_and_wait();
 +		}
 +
-+		// Only GPU completion: the copy is submitted.
-+		ctx->wait(m_fence);
++		// Only GPU completion: the copy is submitted. Record RSX sync metrics only when running on the RSX thread.
++		const auto* renderer = rsx::get_current_renderer();
++		ctx->wait(m_fence, false, !renderer || renderer->is_current_thread());
++		std::atomic_thread_fence(std::memory_order_acquire);
 +
 +		u8* base = static_cast<u8*>(buffer_contents(m_download));
 +		if (!m_converted)
@@ -110531,6 +110796,67 @@ index 0000000..6615422
 +			desc.gcm_format, desc.width, desc.height, 1, 1, desc.remap, &section);
 +	}
 +
++	bool texture_cache::copy_transfer_regions_fully_cover_2d_image(mtl::image* dst, const rsx::simple_array<copy_region_descriptor>& sections) const
++	{
++		// Core 979 (port of VKTextureCache.cpp): prove union of up to 8 strips covers a single-mip 2D color image.
++		if (dst->aspect() != aspect_color || dst->type != texture_type::type_2d ||
++			dst->mipmaps() != 1 || dst->layers() != 1 || !dst->width() || !dst->height() ||
++			sections.empty() || sections.size() > 8 || !get_format_texel_width(dst->format()))
++		{
++			return false;
++		}
++
++		std::array<u32, 18> row_edges{};
++		u32 edge_count = 2;
++		row_edges[1] = dst->height();
++		for (const auto& section : sections)
++		{
++			if (!section.src || section.src == dst || section.src->aspect() != aspect_color ||
++				section.src->samples() != 1 || !get_format_texel_width(section.src->format()) ||
++				section.xform != rsx::surface_transform::identity ||
++				!section.src_w || !section.src_h || !section.dst_w || !section.dst_h ||
++				section.level || section.dst_z ||
++				u32{section.dst_x} + section.dst_w > dst->width() ||
++				u32{section.dst_y} + section.dst_h > dst->height())
++			{
++				return false;
++			}
++			row_edges[edge_count++] = section.dst_y;
++			row_edges[edge_count++] = u32{section.dst_y} + section.dst_h;
++		}
++		std::sort(row_edges.begin(), row_edges.begin() + edge_count);
++
++		for (u32 row = 1; row < edge_count; ++row)
++		{
++			const u32 y0 = row_edges[row - 1], y1 = row_edges[row];
++			if (y0 == y1)
++			{
++				continue;
++			}
++
++			u32 covered_x = 0;
++			while (covered_x < dst->width())
++			{
++				u32 next_x = covered_x;
++				for (const auto& section : sections)
++				{
++					if (section.dst_y <= y0 && u32{section.dst_y} + section.dst_h >= y1 &&
++						section.dst_x <= covered_x)
++					{
++						next_x = std::max(next_x, u32{section.dst_x} + section.dst_w);
++					}
++				}
++				if (next_x == covered_x)
++				{
++					return false;
++				}
++				covered_x = next_x;
++			}
++		}
++
++		return true;
++	}
++
 +	image_view* texture_cache::generate_gather(command_context& cmd, const deferred_subresource& desc, texture_type type, u16 depth_, u8 mips,
 +		rsx::texture_dimension_extended memory_type)
 +	{
@@ -110554,7 +110880,7 @@ index 0000000..6615422
 +				desc.sections_to_copy.size() == 1 &&
 +				desc.sections_to_copy.front().dst_x == 0 && desc.sections_to_copy.front().dst_y == 0 &&
 +				desc.sections_to_copy.front().dst_w == image->width() && desc.sections_to_copy.front().dst_h == image->height());
-+			if (single_full_2d)
++			if (single_full_2d || copy_transfer_regions_fully_cover_2d_image(image, desc.sections_to_copy))
 +			{
 +				if (!copy_transfer_regions_impl(cmd, image, desc.sections_to_copy))
 +				{
@@ -110888,6 +111214,87 @@ index 0000000..6615422
 +		}
 +	}
 +
++	bool texture_cache::inspect_synchronized_readback_fence(const command_context& cmd, const thrashed_set& data, u64& out_max_fence)
++	{
++		reader_lock lock(m_cache_mutex);
++		if (m_cache_update_tag.load() != data.cache_tag)
++		{
++			return false;
++		}
++
++		const auto* renderer = rsx::get_current_renderer();
++		const u64 rop_ts = renderer ? renderer->ROP_sync_timestamp : umax;
++		const u64 submitted = cmd.last_submitted();
++		u64 max_fence = 0;
++
++		for (const auto* surface : data.sections_to_flush)
++		{
++			if (!surface->is_synchronized())
++			{
++				return false;
++			}
++			if (surface->get_memory_read_flags() == rsx::memory_read_flags::flush_always &&
++				rop_ts > surface->get_sync_timestamp())
++			{
++				return false;
++			}
++			if (!surface->readback_keeps_memory())
++			{
++				const u64 fence = surface->readback_fence();
++				if (!fence || fence > submitted)
++				{
++					return false;
++				}
++				max_fence = std::max(max_fence, fence);
++			}
++		}
++
++		out_max_fence = max_fence;
++		return true;
++	}
++
++	bool texture_cache::try_flush_completed_on_caller(command_context& cmd, thrashed_set& data)
++	{
++		return try_flush_unchanged(cmd, data, [&]() -> bool
++		{
++			// Never invoke sync_surface_memory() on RSX-owned framebuffer_storage surfaces off the RSX thread.
++			for (const auto* excluded : data.sections_to_exclude)
++			{
++				if (excluded->get_context() == rsx::texture_upload_context::framebuffer_storage)
++				{
++					return false;
++				}
++			}
++
++			const auto* renderer = rsx::get_current_renderer();
++			const u64 rop_ts = renderer ? renderer->ROP_sync_timestamp : umax;
++			const u64 completed = cmd.completed();
++
++			for (const auto* surface : data.sections_to_flush)
++			{
++				if (!surface->is_synchronized())
++				{
++					return false;
++				}
++				if (surface->get_memory_read_flags() == rsx::memory_read_flags::flush_always &&
++					rop_ts > surface->get_sync_timestamp())
++				{
++					return false;
++				}
++				if (!surface->readback_keeps_memory())
++				{
++					const u64 fence = surface->readback_fence();
++					if (!fence || fence > completed)
++					{
++						return false;
++					}
++				}
++			}
++
++			return true;
++		});
++	}
++
 +	bool texture_cache::is_depth_texture(u32 rsx_address, u32 rsx_size)
 +	{
 +		reader_lock lock(m_cache_mutex);
@@ -110988,10 +111395,10 @@ index 0000000..6615422
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.h b/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
 new file mode 100644
-index 0000000..a1e0719
+index 0000000..524477b
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
-@@ -0,0 +1,216 @@
+@@ -0,0 +1,222 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -111101,6 +111508,8 @@ index 0000000..a1e0719
 +		mtl::render_target* get_render_target() const { return as_rtt(vram_texture); }
 +		pixel_format get_format() const;
 +		bool is_flushed() const { return flushed; }
++		u64 readback_fence() const noexcept { return m_fence; }
++		bool readback_keeps_memory() const noexcept { return m_mode == readback_mode::keep_memory; }
 +
 +		// GPU -> host-visible buffer (VK copy_texture / dma_transfer)
 +		void copy_texture(command_context& cmd, bool miss);
@@ -111156,6 +111565,7 @@ index 0000000..a1e0719
 +
 +		// Returns how many of the regions were transferred (the others are counted where they were refused).
 +		u32 copy_transfer_regions_impl(command_context& cmd, mtl::image* dst, const rsx::simple_array<copy_region_descriptor>& sections_to_transfer) const;
++		bool copy_transfer_regions_fully_cover_2d_image(mtl::image* dst, const rsx::simple_array<copy_region_descriptor>& sections) const;
 +		mtl::image* get_template_from_collection_impl(const rsx::simple_array<copy_region_descriptor>& sections_to_transfer) const;
 +		std::unique_ptr<mtl::image> create_image(command_context& cmd, u32 gcm_format, texture_type type, u16 width, u16 height, u16 depth, u8 mips) const;
 +
@@ -111202,6 +111612,9 @@ index 0000000..a1e0719
 +		bool in_dma_batch() const { return m_dma_batch_depth != 0; }
 +		void begin_dma_batch(command_context& cmd) { prepare_for_dma_transfers(cmd); }
 +		void end_dma_batch(command_context& cmd) { cleanup_after_dma_transfers(cmd); }
++		// Core 979: lock-free guest readback wait & direct flush for already-synchronized speculative copies.
++		bool inspect_synchronized_readback_fence(const command_context& cmd, const thrashed_set& data, u64& out_max_fence);
++		bool try_flush_completed_on_caller(command_context& cmd, thrashed_set& data);
 +#ifdef RPCS3_IOS
 +		bool evict_idle_textures(const std::set<u32>& exclusion_list);
 +		bool release_stale_textures(const std::set<u32>& exclusion_list);
@@ -113255,10 +113668,10 @@ index 0000000..0e7c126
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp b/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp
 new file mode 100644
-index 0000000..b58e583
+index 0000000..e6b00fd
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp
-@@ -0,0 +1,886 @@
+@@ -0,0 +1,919 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M4): host unit test of the pure logic of stage M4 (no Metal device, no emulator):
 +//   - the visibility slot pool, and the Vulkan renderer's occlusion query rules (check, gather) on segments, including
@@ -114016,26 +114429,30 @@ index 0000000..b58e583
 +	// ------------------------------------------------------------------------------------------------------------------
 +	void test_barrier_tracker()
 +	{
-+		// Core 978: verify RAW/WAW/WAR queue barriers, per-encoder isolation, fence retirement, intra-compute coalescing, and lifecycle.
-+		int a = 0, b = 0, c = 0, d = 0, buf = 0;
++		// Core 978 + Core 979: verify RAW/WAW (MTL4VisibilityOptionDevice) vs pure WAR (MTL4VisibilityOptionNone),
++		// WAR->RAW non-suppression, per-encoder isolation, fence retirement, intra-compute coalescing, and lifecycle.
++		int a = 0, b = 0, c = 0, d = 0, e = 0, buf = 0;
 +		const void* const tex_a = &a;
 +		const void* const tex_b = &b;
 +		const void* const tex_c = &c;
 +		const void* const tex_d = &d;
++		const void* const tex_e = &e;
 +		const void* const scratch = &buf;
 +
 +		barrier_tracker tr;
-+		const auto begin_clear = [&](const void* target) -> u64
++		const auto begin_clear = [&](const void* target) -> barrier_tracker::queue_barriers
 +		{
 +			const bool load = false;
 +			return tr.begin_render_attachments(&target, &load, 1);
 +		};
 +
 +		// 1. Disjoint render passes: Pass 1 writes A, Pass 2 writes B -> 0 queue barriers!
-+		check(begin_clear(tex_a) == 0, "initial render pass needs no barrier");
++		auto qb = begin_clear(tex_a);
++		check(!qb.any(), "initial render pass needs no barrier");
 +		tr.end_render(1);
 +
-+		check(begin_clear(tex_b) == 0, "disjoint render target B needs no barrier after A");
++		qb = begin_clear(tex_b);
++		check(!qb.any(), "disjoint render target B needs no barrier after A");
 +
 +		// 2. Fragment RAW inside Pass 2 reading A -> emits barrier_fragment once; second bind of A emits 0.
 +		check(tr.use_render_texture(tex_a, barrier_fragment) == barrier_fragment, "RAW F->F on tex_a");
@@ -114045,63 +114462,92 @@ index 0000000..b58e583
 +		check(tr.use_render_texture(tex_a, barrier_vertex) == barrier_fragment, "RAW F->V on tex_a");
 +		tr.end_render(1);
 +
-+		// 4. WAR Render->Render: Pass 3 clears A (read in Pass 2 by both V and F) -> emits V|F barrier.
-+		check(begin_clear(tex_a) == (barrier_vertex | barrier_fragment), "WAR V|F->F when clearing A after Pass 2 read");
++		// 4. Pure WAR Render->Render + WAW vs WAR split:
++		//    Pass 3 writes A (written at serial 1, read by V & F at serial 2):
++		//    F has BOTH write(1) and read(2) -> device_after = F (subsumes F WAR); V has read(2) only -> exec_after = V!
++		qb = begin_clear(tex_a);
++		check(qb.device_after == barrier_fragment && qb.exec_after == barrier_vertex,
++			"Pass 3 on A: F write->device_after, V pure WAR->exec_after");
++		tr.end_render(1);
++
++		// 4b. Pure WAR followed by RAW in the same render encoder MUST NOT suppress the RAW device barrier!
++		//     Pass 4 reads E (never written, only read at serial 4) while writing D (serial 4).
++		qb = begin_clear(tex_d);
++		check(!qb.any(), "disjoint D needs no barrier");
++		check(tr.use_render_texture(tex_e, barrier_fragment) == 0, "unwritten E needs no barrier");
++		tr.end_render(1);
++		//     Pass 5 writes E (pure WAR from F serial 4 -> exec_after = F, device_after = 0), then reads D (RAW from F serial 4 -> MUST emit device F->F!).
++		qb = begin_clear(tex_e);
++		check(qb.device_after == 0 && qb.exec_after == barrier_fragment, "pure WAR on E emits exec_after only (no device flush)");
++		check(tr.use_render_texture(tex_d, barrier_fragment) == barrier_fragment, "RAW on D after pure WAR MUST still emit device F->F");
 +		tr.end_render(1);
 +
 +		// 5. Compute upload into C (disjoint) -> 0 queue barrier, 0 intra barrier; second disjoint upload -> 0 barriers!
 +		const auto box0 = texture_box::make(0, 0, 0, 0, 0, 64, 64);
 +		const auto box1 = texture_box::make(0, 0, 64, 0, 0, 64, 64);
 +		auto cs = tr.access_compute(nullptr, nullptr, tex_c, &box0, barrier_blit);
-+		check(cs.queue_after == 0 && cs.intra_after == 0, "disjoint compute write to C needs no barrier");
++		check(cs.queue_device_after == 0 && cs.queue_exec_after == 0 && cs.intra_device_after == 0 && cs.intra_exec_after == 0,
++			"disjoint compute write to C needs no barrier");
 +		cs = tr.access_compute(nullptr, nullptr, tex_c, &box1, barrier_blit);
-+		check(cs.queue_after == 0 && cs.intra_after == 0, "non-overlapping box in C needs no intra barrier");
++		check(cs.queue_device_after == 0 && cs.queue_exec_after == 0 && cs.intra_device_after == 0 && cs.intra_exec_after == 0,
++			"non-overlapping box in C needs no intra barrier");
 +
-+		// 6. Overlapping write to C box0 in same compute encoder -> intra blit->blit barrier.
++		// 6. Overlapping WAW write to C box0 in same compute encoder -> intra device blit->blit barrier.
 +		cs = tr.access_compute(nullptr, nullptr, tex_c, &box0, barrier_blit);
-+		check(cs.queue_after == 0 && cs.intra_after == barrier_blit && cs.intra_before == barrier_blit, "overlapping box emits intra blit->blit");
++		check(cs.queue_device_after == 0 && cs.intra_device_after == barrier_blit && cs.intra_exec_after == 0 && cs.intra_before == barrier_blit,
++			"overlapping WAW box emits intra device blit->blit");
 +
-+		// 7. Compute reading A (written in Pass 3) inside the SAME open compute encoder -> queue F->C barrier!
++		// 7. Compute reading A (written in Pass 3) inside the SAME open compute encoder -> queue device F->C barrier!
 +		cs = tr.access_compute(tex_a, &box0, scratch, nullptr, barrier_blit);
-+		check(cs.queue_after == barrier_fragment && cs.intra_after == 0, "RAW F->C on A inside open compute encoder");
++		check(cs.queue_device_after == barrier_fragment && cs.queue_exec_after == 0 && cs.intra_device_after == 0 && cs.intra_exec_after == 0,
++			"RAW F->C on A inside open compute encoder");
++
++		// 7b. Intra-compute pure WAR (write tex_a after read tex_a in same compute encoder) -> intra exec_after only!
++		cs = tr.access_compute(nullptr, nullptr, tex_a, &box0, barrier_blit);
++		check(cs.intra_device_after == 0 && cs.intra_exec_after == barrier_blit && cs.intra_before == barrier_blit,
++			"intra-compute pure WAR emits exec_after only");
 +
 +		// 8. Blit write scratch -> Blit read scratch -> Dispatch on scratch: blit->blit does NOT satisfy dispatch!
-+		//    B was written at serial 2 <= F->C watermark 3 already synced in THIS compute encoder -> queue_after == 0.
++		//    B was written at serial 2 <= F->C device watermark already synced in THIS compute encoder -> queue == 0.
 +		cs = tr.access_compute(scratch, nullptr, tex_b, &box0, barrier_blit);
-+		check(cs.queue_after == 0 && cs.intra_after == barrier_blit && cs.intra_before == barrier_blit,
++		check(cs.queue_device_after == 0 && cs.queue_exec_after == 0 && cs.intra_device_after == barrier_blit && cs.intra_before == barrier_blit,
 +			"RAW blit->blit on scratch; F->C already synced in open compute encoder");
 +		cs = tr.access_compute(nullptr, nullptr, scratch, nullptr, barrier_dispatch, true);
-+		check(cs.queue_after == 0 && cs.intra_after == barrier_blit && cs.intra_before == barrier_dispatch,
-+			"dispatch on scratch still waits for prior blit ops on scratch");
++		check(cs.queue_device_after == 0 && cs.intra_device_after == barrier_blit && cs.intra_exec_after == 0 && cs.intra_before == barrier_dispatch,
++			"dispatch on scratch still waits for prior blit ops on scratch (device visibility)");
 +		cs = tr.access_compute(scratch, nullptr, tex_c, &box0, barrier_blit);
-+		check(cs.queue_after == 0 && cs.intra_after == barrier_dispatch && cs.intra_before == barrier_blit,
-+			"blit reading scratch and writing C waits for prior dispatch on scratch (earlier C blit already synced by blit->blit)");
++		check(cs.queue_device_after == 0 && cs.intra_device_after == barrier_dispatch && cs.intra_before == barrier_blit,
++			"blit reading scratch and writing C waits for prior dispatch on scratch");
 +		tr.end_compute(1);
 +
-+		// 9. Pass 4 clears A (in-flight V/F/C history at fence 1) and reads C (written by compute at fence 1):
-+		//    C->F is already synced inside Pass 4 by begin_render_attachments -> use_render_texture(C) emits 0 duplicate!
-+		check(begin_clear(tex_a) == (barrier_vertex | barrier_fragment | barrier_blit | barrier_dispatch),
-+			"Pass 4 on A syncs in-flight V/F/C hazards");
-+		check(tr.use_render_texture(tex_c, barrier_fragment) == 0, "C->F already synced inside Pass 4");
++		// 9. Pass 6 clears A (written by F and C, read by V/F/C at fence 1) and reads C (written by C at fence 1):
++		//    F and C have writes -> device_after = F|C; V has read only -> exec_after = V.
++		//    C->F device is already synced inside Pass 6 -> use_render_texture(C) emits 0 duplicate!
++		qb = begin_clear(tex_a);
++		check(qb.device_after == (barrier_fragment | barrier_blit | barrier_dispatch) && qb.exec_after == barrier_vertex,
++			"Pass 6 on A splits F|C writes (device) from V read (exec)");
++		check(tr.use_render_texture(tex_c, barrier_fragment) == 0, "C->F already synced inside Pass 6");
 +		tr.end_render(1);
 +
-+		// 10. Per-encoder isolation: disjoint Pass 5 (writes D at fence 2) reading C (fence 1) MUST still emit C->F!
-+		check(begin_clear(tex_d) == 0, "disjoint target D needs no barrier");
++		// 10. Per-encoder isolation: disjoint Pass 7 (writes D at fence 2 after fence 1 write -> device F) reading C (fence 1) MUST still emit C->F!
++		tr.forget(tex_d);
++		qb = begin_clear(tex_d);
++		check(!qb.any(), "disjoint target D needs no barrier");
 +		check(tr.use_render_texture(tex_c, barrier_fragment) == (barrier_blit | barrier_dispatch),
-+			"sibling encoder Pass 5 must still emit its own C->F barrier for C");
++			"sibling encoder Pass 7 must still emit its own C->F barrier for C");
 +		tr.end_render(2);
 +
 +		// 11. Fence retirement: once fence 1 completes, fence-1 hazards disappear while fence-2 hazards remain.
 +		tr.advance_completed(1);
-+		check(begin_clear(tex_b) == 0, "completed fence 1 target B needs no barrier");
++		check(!begin_clear(tex_b).any(), "completed fence 1 target B needs no barrier");
 +		check(tr.use_render_texture(tex_c, barrier_fragment) == 0, "completed fence 1 texture C needs no barrier");
 +		check(tr.use_render_texture(tex_d, barrier_fragment) == barrier_fragment, "in-flight fence 2 texture D still emits F->F");
 +		tr.end_render(2);
 +
 +		// 12. Pointer retirement via forget(), GPU-idle reset_all(), and 256-op compute cap.
-+		check(tr.tracked_resource_count() == 5, "5 resources tracked");
++		check(tr.tracked_resource_count() == 6, "6 resources tracked");
 +		tr.forget(tex_d);
-+		check(tr.tracked_resource_count() == 4, "forget() removes retired pointer");
++		check(tr.tracked_resource_count() == 5, "forget() removes retired pointer");
 +		check(tr.use_render_texture(tex_d, barrier_fragment) == 0, "forgotten pointer has no stale hazard");
 +		tr.end_render(2);
 +		tr.reset_all();
@@ -114113,8 +114559,8 @@ index 0000000..b58e583
 +			const auto s = tr.access_compute(nullptr, nullptr, &dummy_storage[i], &box0, barrier_blit);
 +			if (i == 256)
 +			{
-+				check(s.intra_after == (barrier_blit | barrier_dispatch) && s.intra_before == (barrier_blit | barrier_dispatch),
-+					"open compute op cap emits full intra barrier");
++				check(s.intra_device_after == (barrier_blit | barrier_dispatch) && s.intra_exec_after == 0 && s.intra_before == (barrier_blit | barrier_dispatch),
++					"open compute op cap emits full intra device barrier");
 +			}
 +		}
 +		tr.end_compute(3);

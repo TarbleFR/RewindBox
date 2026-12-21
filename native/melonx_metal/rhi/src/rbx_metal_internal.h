@@ -991,6 +991,8 @@ struct DeviceContext {
     std::atomic<uint32_t> computeArchiveHits{0};
     std::atomic<uint32_t> computeArchiveMisses{0};
     std::atomic<uint32_t> m4PipelineCompileFallbacks{0};
+    std::atomic<uint32_t> m4FastLookupConsecutiveSlow{0};
+    std::atomic<bool> m4FastLookupDisabled{false};
     std::atomic<uint32_t> m4RenderCompileErrLogged{0};
     std::atomic<uint32_t> m4ComputeCompileErrLogged{0};
     uint32_t archiveShardsLoaded = 0u;

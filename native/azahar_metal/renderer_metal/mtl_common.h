@@ -126,17 +126,40 @@ enum class TexAllocSite : u32 {
     Count,
 };
 
-// Temporary targeted Metal 4 hardware timestamp stages (remove after iPhone measurement).
-enum class GpuStage4 : u32 {
-    PicaHighRes = 0,
-    PicaOther,
-    BlitCompute,
-    FiSpatial,
-    FiCompose,
-    FiFlow,
-    FiInterp,
+// Lightweight per-draw / per-pass PICA200 feature counters surfaced compactly in `[rb-metal-diag]`.
+enum class PicaDiagStat : u32 {
+    RtRgb8 = 0,
+    Rt16b,
+    MinMaxHw,
+    MinMaxFb,
+    LogicOp,
+    ShadowWr,
+    Shadow2D,
+    ShadowCube,
+    TexCube,
+    ProcTex,
+    Fog,
+    Gas,
+    TevPrevRgbToA,
+    TwoSidedLit,
+    FbCopy,
+    PartialMask,
+    WBuf,
+    DepthMap,
+    ReintD24ToRgba,
+    ReintRgbaToD24,
+    ReintP16,
     Count,
 };
+
+namespace PicaFsDiagBit {
+constexpr u16 ProcTex = 1u << 0;
+constexpr u16 Fog = 1u << 1;
+constexpr u16 Gas = 1u << 2;
+constexpr u16 WBuf = 1u << 3;
+constexpr u16 TevPrevRgbToA = 1u << 4;
+constexpr u16 TwoSidedLit = 1u << 5;
+} // namespace PicaFsDiagBit
 
 // Runtime diagnostics counters exposed directly to LiveDebug & the iOS HUD
 // (strictly native GPU/CPU metrics, zero fabricated/interpolated FPS).
@@ -144,7 +167,7 @@ struct LiveMetrics {
     static constexpr std::size_t kWaitReasonCount = static_cast<std::size_t>(WaitReason::Count);
     static constexpr std::size_t kStreamBufCount = static_cast<std::size_t>(StreamBufId::Count);
     static constexpr std::size_t kTexAllocSiteCount = static_cast<std::size_t>(TexAllocSite::Count);
-    static constexpr std::size_t kGpuStage4Count = static_cast<std::size_t>(GpuStage4::Count);
+    static constexpr std::size_t kPicaDiagCount = static_cast<std::size_t>(PicaDiagStat::Count);
 
     std::atomic<u64> guest_frames{0};
     std::atomic<u64> presented_frames{0};
@@ -174,6 +197,23 @@ struct LiveMetrics {
     std::atomic<u32> win_max_alloc_w{0};
     std::atomic<u32> win_max_alloc_h{0};
     std::atomic<u32> win_max_alloc_site{static_cast<u32>(TexAllocSite::Other)};
+    std::array<std::atomic<u64>, kPicaDiagCount> pica_diag{};
+    std::atomic<u32> pica_rt_fmt_mask{0};
+    std::atomic<u32> pica_tex_fmt_mask{0};
+    std::atomic<u32> pica_logic_op_mask{0};
+
+    void RecordPicaStat(PicaDiagStat stat) noexcept {
+        const auto idx = static_cast<std::size_t>(stat);
+        if (idx < kPicaDiagCount) {
+            pica_diag[idx].fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+
+    static void RecordPicaBit(std::atomic<u32>& mask, u32 bit) noexcept {
+        if ((mask.load(std::memory_order_relaxed) & bit) == 0u) {
+            mask.fetch_or(bit, std::memory_order_relaxed);
+        }
+    }
 
     void RecordTexAlloc(TexAllocSite site, u64 bytes, u32 w, u32 h) noexcept {
         const auto idx = static_cast<std::size_t>(site);
@@ -207,8 +247,6 @@ struct LiveMetrics {
     }
     std::atomic<u64> gpu_time_ns{0};
     std::atomic<u64> gpu_3ds_time_ns{0};
-    std::array<std::atomic<u64>, kGpuStage4Count> gpu_stage_ns{};
-    std::array<std::atomic<u64>, kGpuStage4Count> gpu_stage_count{};
     std::atomic<u64> async_nd_ns{0};
     std::atomic<u64> async_nd_count{0};
     std::atomic<u64> gpu_cmdbuf_count{0};

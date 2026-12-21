@@ -2,11 +2,13 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:beetle_metal_internal_bridge/beetle_metal_internal_bridge.dart';
 import 'package:libretro_internal_bridge/libretro_internal_bridge.dart';
 import 'package:path/path.dart' as path;
 
 import '../../../l10n/enhancements_locale.dart';
 import '../../../models/game_model.dart';
+import '../../beetle_metal_internal_service.dart';
 import '../../console_catalog.dart';
 import '../../embedded_engine_policy.dart';
 import '../../libretro_core_catalog.dart';
@@ -136,9 +138,26 @@ class BeetleEnhancementAdapter extends EnhancementAdapter {
     Future<String?> Function(String system, String romname)? coreChoice,
     Future<bool> Function(GameModel game, String coreId)? runsEmbedded,
   }) : _configDirectory = configDirectory ?? LibretroInternalService.configDirectory,
-       _sessionActive = sessionActive ?? LibretroInternalBridge.isSessionActive,
-       _coreChoice = coreChoice ?? LibretroInternalService.coreChoiceFor,
+       _sessionActive = sessionActive ?? _anyPs1SessionActive,
+       _coreChoice = coreChoice ?? _effectiveCoreChoice,
        _runsEmbedded = runsEmbedded ?? launchesEmbedded;
+
+  static Future<bool> _anyPs1SessionActive() async {
+    if (await LibretroInternalBridge.isSessionActive()) return true;
+    if (!Platform.isIOS) return false;
+    try {
+      return await BeetleMetalInternalBridge.isSessionActive();
+    } on Object {
+      return false;
+    }
+  }
+
+  static Future<String?> _effectiveCoreChoice(String system, String romname) async {
+    if (system == libretroSystem && await BeetleMetalInternalService.isMetalNativeActive()) {
+      return cores.first.id;
+    }
+    return LibretroInternalService.coreChoiceFor(system, romname);
+  }
 
   /// The libretro system Beetle runs (`LibretroCoreCatalog.systems`): first
   /// part of the game key.
@@ -288,6 +307,9 @@ class BeetleEnhancementAdapter extends EnhancementAdapter {
     if (!(console == null ? engines.useEmbedded : engines.allows(console.id))) return false;
     final romPath = game.romPath;
     if (romPath == null || romPath.isEmpty || !await File(romPath).exists()) return false;
+    if (coreId == cores.first.id && await BeetleMetalInternalService.isMetalNativeActive()) {
+      return true;
+    }
     try {
       return (await (bundledCores ?? LibretroInternalBridge.availableCores)()).contains(coreId);
     } on Object {

@@ -706,6 +706,26 @@ abstract final class BeetleMetalInternalService {
     return merged;
   }
 
+  static Future<Map<String, String>> _readPerGameLibretroPs1Values(String gameKey) async {
+    final result = <String, String>{};
+    if (gameKey.isEmpty) return result;
+    try {
+      final cfgDir = await LibretroInternalService.configDirectory();
+      final gamesCfg = File(p.join(cfgDir.path, 'Games', 'Beetle PSX HW.json'));
+      if (await gamesCfg.exists()) {
+        final decoded = jsonDecode(await gamesCfg.readAsString());
+        final games = decoded is Map ? decoded['games'] : null;
+        final entry = games is Map ? games[gameKey] : null;
+        if (entry is Map) {
+          for (final e in entry.entries) {
+            if (e.value is String) result[e.key.toString()] = e.value as String;
+          }
+        }
+      }
+    } catch (_) {}
+    return result;
+  }
+
   static int? _parseScaleFromLibretroOption(String? raw) {
     if (raw == null || raw.isEmpty) return null;
     final match = RegExp(r'^(\d+)x').firstMatch(raw.trim());
@@ -762,14 +782,43 @@ abstract final class BeetleMetalInternalService {
       }
     }
 
+    bool hdTextures = base.hdTexturesEnabled;
+    final replaceTex = values['beetle_psx_hw_replace_textures'];
+    final trackTex = values['beetle_psx_hw_track_textures'];
+    if (replaceTex != null || trackTex != null) {
+      if (replaceTex == 'disabled' || trackTex == 'disabled') {
+        hdTextures = false;
+      } else if (replaceTex == 'enabled' && (trackTex == null || trackTex == 'enabled')) {
+        hdTextures = true;
+      }
+    }
+    final hdDump = enabledOpt('beetle_psx_hw_dump_textures', base.hdDumpEnabled);
+
+    final widescreen = enabledOpt('beetle_psx_hw_widescreen_hack', base.widescreenHack);
+    int aspectMode = base.aspectMode;
+    final wsAspect = values['beetle_psx_hw_widescreen_hack_aspect_ratio'];
+    if (widescreen && aspectMode == 0 && wsAspect != null) {
+      aspectMode = switch (wsAspect) {
+        '16:9' => 1,
+        '16:10' => 2,
+        '19.5:9' => 3,
+        '20:9' => 4,
+        '21:9' => 5,
+        _ => aspectMode,
+      };
+    }
+
     return base.copyWith(
       resolutionScaleX100: scaleX100,
+      aspectMode: aspectMode,
       pgxpMode: pgxpMode,
       pgxpVertexCache: enabledOpt('beetle_psx_hw_pgxp_vertex', base.pgxpVertexCache),
       pgxpPerspectiveTex: enabledOpt('beetle_psx_hw_pgxp_texture', base.pgxpPerspectiveTex),
-      widescreenHack: enabledOpt('beetle_psx_hw_widescreen_hack', base.widescreenHack),
+      widescreenHack: widescreen,
       adaptiveSmoothing: enabledOpt('beetle_psx_hw_adaptive_smoothing', base.adaptiveSmoothing),
       mdecYuvFilter: enabledOpt('beetle_psx_hw_mdec_yuv', base.mdecYuvFilter),
+      hdTexturesEnabled: hdTextures,
+      hdDumpEnabled: hdDump,
       skipBios: enabledOpt('beetle_psx_hw_skip_bios', base.skipBios),
       gteOverclock: enabledOpt('beetle_psx_hw_gte_overclock', base.gteOverclock),
       cpuOverclockPct: cpuOc,
@@ -815,24 +864,16 @@ abstract final class BeetleMetalInternalService {
         }
       }
 
-      // Preserve per-game enhancements/overrides from Config/Games/Beetle PSX HW.json
+      // Preserve per-game enhancements, HD texture switches & overrides from Config/Games/Beetle PSX HW.json
       if (gameKey != null && gameKey.isNotEmpty) {
-        final perGame = await _readLibretroPs1Values(gameKey: gameKey);
-        if (perGame.isNotEmpty) {
-          final gamesOnly = <String, String>{};
-          for (final e in perGame.entries) {
-            if (libretroGlobal[e.key] != e.value) {
-              gamesOnly[e.key] = e.value;
-            }
-          }
-          if (gamesOnly.isNotEmpty) {
-            settings = _applyLibretroValues(
-              settings,
-              gamesOnly,
-              applyResolution: !settings.resolutionExplicit,
-              applyAllOptions: true,
-            );
-          }
+        final gamesOnly = await _readPerGameLibretroPs1Values(gameKey);
+        if (gamesOnly.isNotEmpty) {
+          settings = _applyLibretroValues(
+            settings,
+            gamesOnly,
+            applyResolution: !settings.resolutionExplicit,
+            applyAllOptions: true,
+          );
         }
         // Apply per-game independent Port 1 / Port 2 & analog stick overrides
         final allCtrl = await loadAllGameControllerOverrides();
@@ -858,13 +899,20 @@ abstract final class BeetleMetalInternalService {
   }
 
   /// True when the user selected Beetle Metal Native AND `BeetleMetalCore.framework`
-  /// is bundled on this iOS build. Does NOT silently override an explicit Libretro choice.
-  static Future<bool> shouldLaunchMetalNative(SystemModel system) async {
-    if (!Platform.isIOS || !isPlayStation1System(system)) return false;
+  /// is bundled on this iOS build (system-independent check for unified catalogs).
+  static Future<bool> isMetalNativeActive() async {
+    if (!Platform.isIOS) return false;
     final settings = await loadSettings();
     if (settings.backend != Ps1EngineBackend.metalNative) return false;
     final probe = await availability();
     return probe.available;
+  }
+
+  /// True when the user selected Beetle Metal Native AND `BeetleMetalCore.framework`
+  /// is bundled on this iOS build. Does NOT silently override an explicit Libretro choice.
+  static Future<bool> shouldLaunchMetalNative(SystemModel system) async {
+    if (!isPlayStation1System(system)) return false;
+    return isMetalNativeActive();
   }
 
   static Future<Directory> cacheDirectory() async {
@@ -978,6 +1026,8 @@ abstract final class BeetleMetalInternalService {
     final gameKey = 'ps1/${game.romname}';
     final settings = await loadSettings(gameKey: gameKey);
     final sysDir = await LibretroInternalService.systemDirectory();
+    final libretroSavesDir = await LibretroInternalService.savesDirectory();
+    final libretroConfigDir = await LibretroInternalService.configDirectory();
     final savesDir = await savesDirectory();
     final statesDir = await statesDirectory();
     final cheatsDir = await LibretroInternalService.cheatsDirectory();
@@ -1065,6 +1115,8 @@ abstract final class BeetleMetalInternalService {
         'romPath': p.normalize(romPath),
         'systemDir': sysDir.path,
         'savesDir': savesDir.path,
+        'libretroSavesDir': libretroSavesDir.path,
+        'libretroConfigDir': libretroConfigDir.path,
         'statesDir': statesDir.path,
         'cheatsDir': cheatsDir.path,
         'skinsDir': skinsDir.path,

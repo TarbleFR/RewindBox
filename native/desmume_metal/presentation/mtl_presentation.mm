@@ -371,6 +371,46 @@ void MetalPresenter::ApplyConfig(const NeoDesmumeMetalGraphicsConfig& cfg) {
     }
 }
 
+void MetalPresenter::SetCustomScreenRects(bool enabled,
+                                          float topX, float topY, float topW, float topH,
+                                          float botX, float botY, float botW, float botH) {
+    auto clamp01 = [](float v) -> float {
+        return std::isfinite(v) ? std::clamp(v, 0.0f, 1.0f) : 0.0f;
+    };
+    const float tx = clamp01(topX);
+    const float ty = clamp01(topY);
+    const float tw = std::min(clamp01(topW), 1.0f - tx);
+    const float th = std::min(clamp01(topH), 1.0f - ty);
+    const float bx = clamp01(botX);
+    const float by = clamp01(botY);
+    const float bw = std::min(clamp01(botW), 1.0f - bx);
+    const float bh = std::min(clamp01(botH), 1.0f - by);
+
+    std::lock_guard<std::mutex> lk(cfgMutex_);
+    const bool changed =
+        (customRectsEnabled_ != enabled) ||
+        (enabled && (std::fabs(customTopNorm_[0] - tx) > 0.0005f ||
+                     std::fabs(customTopNorm_[1] - ty) > 0.0005f ||
+                     std::fabs(customTopNorm_[2] - tw) > 0.0005f ||
+                     std::fabs(customTopNorm_[3] - th) > 0.0005f ||
+                     std::fabs(customBotNorm_[0] - bx) > 0.0005f ||
+                     std::fabs(customBotNorm_[1] - by) > 0.0005f ||
+                     std::fabs(customBotNorm_[2] - bw) > 0.0005f ||
+                     std::fabs(customBotNorm_[3] - bh) > 0.0005f));
+    customRectsEnabled_ = enabled;
+    customTopNorm_[0] = tx;
+    customTopNorm_[1] = ty;
+    customTopNorm_[2] = tw;
+    customTopNorm_[3] = th;
+    customBotNorm_[0] = bx;
+    customBotNorm_[1] = by;
+    customBotNorm_[2] = bw;
+    customBotNorm_[3] = bh;
+    if (changed) {
+        fgResetNext_ = true;
+    }
+}
+
 void MetalPresenter::SetPaused(bool paused) {
     paused_.store(paused, std::memory_order_release);
     if (paused) {
@@ -394,10 +434,36 @@ void MetalPresenter::EvictTransientTargets() {
 
 void MetalPresenter::ComputeLayout(uint32_t surfW, uint32_t surfH, bool isPortrait,
                                    const NeoDesmumeMetalGraphicsConfig& cfg,
-                                   ScreenRectPx& outTop, ScreenRectPx& outBottom) const {
+                                   ScreenRectPx& outTop, ScreenRectPx& outBottom,
+                                   bool useCustomRects,
+                                   const float* customTopNorm,
+                                   const float* customBotNorm) const {
     const float W = float(std::max(1u, surfW));
     const float H = float(std::max(1u, surfH));
     constexpr float kNdsAspect = 256.0f / 192.0f; // 4:3
+
+    if (useCustomRects && customTopNorm && customBotNorm) {
+        ScreenRectPx primary{};
+        ScreenRectPx secondary{};
+        if (customTopNorm[2] > 0.005f && customTopNorm[3] > 0.005f) {
+            primary = {customTopNorm[0] * W, customTopNorm[1] * H,
+                       customTopNorm[2] * W, customTopNorm[3] * H, true};
+        }
+        if (customBotNorm[2] > 0.005f && customBotNorm[3] > 0.005f) {
+            secondary = {customBotNorm[0] * W, customBotNorm[1] * H,
+                         customBotNorm[2] * W, customBotNorm[3] * H, true};
+        }
+        if (primary.visible || secondary.visible) {
+            if (cfg.swapScreens) {
+                outTop = secondary;
+                outBottom = primary;
+            } else {
+                outTop = primary;
+                outBottom = secondary;
+            }
+            return;
+        }
+    }
 
     uint32_t mode = cfg.layoutMode;
     if (mode == NEO_NDS_LAYOUT_AUTO) {
@@ -1268,22 +1334,6 @@ void MetalPresenter::OnAsyncDisplayTick(double /*observedDisplayHz*/) {
     // stacks all 3 drawables behind [presentQueue4_ waitForEvent:fiReadyEvent_] and stalls nextDrawable.
     const uint64_t readyGpuVal = rt_->GetFiReadySignaledValue();
 
-    AsyncFiSnapshot bestReady{};
-    {
-        std::lock_guard<std::mutex> slk(asyncSnapMutex_);
-        for (uint32_t i = 0; i < kFiSnapCount; ++i) {
-            const AsyncFiSnapshot& s = asyncSnaps_[i];
-            if (s.seq != 0u &&
-                s.readyEventVal <= readyGpuVal &&
-                s.configGen == curConfigGen &&
-                s.composedTex != nil &&
-                s.midTex != nil &&
-                s.seq > bestReady.seq) {
-                bestReady = s;
-            }
-        }
-    }
-
     const bool activeSlotRecycled =
         (activeAsyncSnap_.seq != 0u) &&
         (activeAsyncSnap_.snapIdx >= kFiSnapCount ||
@@ -1295,20 +1345,50 @@ void MetalPresenter::OnAsyncDisplayTick(double /*observedDisplayHz*/) {
         activeAsyncTickIdx_ = 0;
     }
 
+    AsyncFiSnapshot nextReady{};
+    AsyncFiSnapshot newestReady{};
+    {
+        std::lock_guard<std::mutex> slk(asyncSnapMutex_);
+        for (uint32_t i = 0; i < kFiSnapCount; ++i) {
+            const AsyncFiSnapshot& s = asyncSnaps_[i];
+            if (s.seq != 0u &&
+                s.readyEventVal <= readyGpuVal &&
+                s.configGen == curConfigGen &&
+                s.composedTex != nil &&
+                s.midTex != nil) {
+                if (s.seq > newestReady.seq) {
+                    newestReady = s;
+                }
+                if (s.seq > activeAsyncSnap_.seq &&
+                    (nextReady.seq == 0u || s.seq < nextReady.seq)) {
+                    nextReady = s;
+                }
+            }
+        }
+    }
+
+    const uint64_t backlog =
+        (activeAsyncSnap_.seq != 0u && newestReady.seq > activeAsyncSnap_.seq)
+            ? (newestReady.seq - activeAsyncSnap_.seq)
+            : 0u;
     const bool snapFinished = (activeAsyncSnap_.seq == 0u) || (activeAsyncTickIdx_ >= 2);
-    const bool fellBehind = (activeAsyncSnap_.seq != 0u) && (bestReady.seq >= activeAsyncSnap_.seq + 2u);
+    // Tolerate a 1-2 frame offscreen GPU buffer inside the 4-slot ring without aborting the
+    // current (Mid, Native) pair or starving the very next VSync; only jump ahead when >= 3
+    // newer frames are already GPU-complete.
+    const bool fellBehind = (activeAsyncSnap_.seq != 0u) && (backlog >= 3u);
 
     if (snapFinished || fellBehind) {
-        if (fellBehind) {
-            diagAsyncFellBehind_.fetch_add(1u, std::memory_order_relaxed);
-        }
-        if (bestReady.seq == 0u || bestReady.seq <= activeAsyncSnap_.seq) {
+        if (newestReady.seq == 0u || newestReady.seq <= activeAsyncSnap_.seq) {
             // No newer GPU-completed snapshot yet: skip this VSync without consuming a drawable
             // (zero fake duplicate frames, zero nextDrawable stall, zero swapchain starvation).
-            diagAsyncSkipNotReady_.fetch_add(1u, std::memory_order_relaxed);
             return;
         }
-        activeAsyncSnap_ = bestReady;
+        // On startup/reset or real >= 3-frame backlog jump to newestReady to bound latency;
+        // in steady state consume completed snapshots in strict FIFO order (K -> K+1 -> K+2)
+        // so normal GPU/CPU jitter never drops a frame and triggers a 2:1 ap_lag/ap_skip stall.
+        activeAsyncSnap_ = (activeAsyncSnap_.seq == 0u || fellBehind || nextReady.seq == 0u)
+                               ? newestReady
+                               : nextReady;
         activeAsyncTickIdx_ = 0;
     }
 
@@ -1321,10 +1401,7 @@ void MetalPresenter::OnAsyncDisplayTick(double /*observedDisplayHz*/) {
     }
 
     @autoreleasepool {
-        const uint64_t ndT0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         id<CAMetalDrawable> drawable = [mainL nextDrawable];
-        diagAsyncNdSumNs_.fetch_add(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - ndT0, std::memory_order_relaxed);
-        diagAsyncNdCount_.fetch_add(1u, std::memory_order_relaxed);
         if (!drawable || !drawable.texture) return;
         if (uint32_t(drawable.texture.width) != activeAsyncSnap_.drawW ||
             uint32_t(drawable.texture.height) != activeAsyncSnap_.drawH ||
@@ -1596,16 +1673,23 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
     if (!layer || surfW < 2 || surfH < 2) return;
 
     NeoDesmumeMetalGraphicsConfig cfg{};
+    bool useCustomRects = false;
+    float customTopNorm[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float customBotNorm[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     {
         std::lock_guard<std::mutex> lk(cfgMutex_);
         cfg = cfg_;
+        useCustomRects = customRectsEnabled_;
+        std::memcpy(customTopNorm, customTopNorm_, sizeof(customTopNorm));
+        std::memcpy(customBotNorm, customBotNorm_, sizeof(customBotNorm));
     }
 
     @autoreleasepool {
         // 1. Compute dual-screen layout FIRST so we know whether each screen needs MetalFX Spatial
         //    (tiled input) vs high-res direct sampling (fast linear UMA memcpy ring).
         ScreenRectPx topRect{}, botRect{};
-        ComputeLayout(surfW, surfH, portrait, cfg, topRect, botRect);
+        ComputeLayout(surfW, surfH, portrait, cfg, topRect, botRect,
+                      useCustomRects, customTopNorm, customBotNorm);
         {
             std::lock_guard<std::mutex> lk(layerMutex_);
             lastTopRect_ = topRect;
@@ -2333,10 +2417,6 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
         outMetrics.metal4Active = rt_->IsMetal4Active();
         outMetrics.metalfxSpatialActive = (spatialActiveTop || spatialActiveBot);
         outMetrics.fiActive = fiReady;
-        outMetrics.spatialRanTop = spatialRanTop;
-        outMetrics.spatialRanBot = spatialRanBot;
-        outMetrics.fiBoxW = fiBoxW;
-        outMetrics.fiBoxH = fiBoxH;
         outMetrics.outputWidth = surfW;
         outMetrics.outputHeight = surfH;
         outMetrics.presentedFps = lastPresentedFps_;

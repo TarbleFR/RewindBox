@@ -553,6 +553,9 @@ static CGRect BMSkinPlace(BMSkinRepresentation* skin, CGRect bounds, UIEdgeInset
 @end
 
 @implementation BeetleMetalSkinOverlay {
+    NSString* _resolvedSkinsDir;
+    NSString* _resolvedFrontendDir;
+    NSString* _gameKey;
     BMSkinRepresentation* _portrait;
     BMSkinRepresentation* _landscape;
     BMSkinRepresentation* _current;
@@ -579,6 +582,107 @@ static CGRect BMSkinPlace(BMSkinRepresentation* skin, CGRect bounds, UIEdgeInset
     UIImpactFeedbackGenerator* _haptics;
 }
 
+static NSString* BMSkinDefaultSkinsDir(NSString* skinsDir) {
+    if (skinsDir.length > 0) return skinsDir;
+    NSString* docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject ?: @"";
+    return [[docs stringByAppendingPathComponent:@"Libretro"] stringByAppendingPathComponent:@"Skins"];
+}
+
+static NSString* BMSkinDefaultFrontendDir(NSString* frontendDir) {
+    if (frontendDir.length > 0) return frontendDir;
+    NSString* docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject ?: @"";
+    return [[docs stringByAppendingPathComponent:@"Libretro"] stringByAppendingPathComponent:@"Config/Frontend"];
+}
+
++ (NSArray<NSDictionary<NSString*, id>*>*)installedPlayStationSkinsInDirectory:(nullable NSString*)skinsDir {
+    NSString* resolvedSkins = BMSkinDefaultSkinsDir(skinsDir);
+    NSFileManager* fm = NSFileManager.defaultManager;
+    NSArray<NSString*>* entries = [fm contentsOfDirectoryAtPath:resolvedSkins error:nil];
+    NSMutableArray<NSDictionary<NSString*, id>*>* out = [NSMutableArray array];
+    for (NSString* ident in entries) {
+        if (!BMSkinIsInstalledId(ident)) continue;
+        NSString* root = [resolvedSkins stringByAppendingPathComponent:ident];
+        BOOL isDir = NO;
+        if (![fm fileExistsAtPath:root isDirectory:&isDir] || !isDir) continue;
+        NSDictionary* info = BMSkinReadJSON([root stringByAppendingPathComponent:@"info.json"]);
+        if (info == nil || !BMSkinIsPlayStationGameType(info[@"gameTypeIdentifier"])) continue;
+        NSDictionary* portraitLayout = BMSkinPickLayout(info, @"portrait");
+        NSDictionary* landscapeLayout = BMSkinPickLayout(info, @"landscape");
+        if (portraitLayout == nil && landscapeLayout == nil) continue;
+        NSString* name = [info[@"name"] isKindOfClass:NSString.class] && [info[@"name"] length] > 0
+                             ? info[@"name"]
+                             : ident;
+        NSString* author = [info[@"author"] isKindOfClass:NSString.class] ? info[@"author"] : @"";
+        [out addObject:@{
+            @"id": ident,
+            @"name": name,
+            @"author": author,
+            @"portrait": @(portraitLayout != nil),
+            @"landscape": @(landscapeLayout != nil),
+        }];
+    }
+    [out sortUsingComparator:^NSComparisonResult(NSDictionary* a, NSDictionary* b) {
+        return [(NSString*)a[@"name"] localizedCaseInsensitiveCompare:(NSString*)b[@"name"]];
+    }];
+    return out;
+}
+
+- (NSDictionary*)readSelectionDocument {
+    NSString* psxJsonPath = [_resolvedFrontendDir stringByAppendingPathComponent:@"psx.json"];
+    NSDictionary* selection = BMSkinReadJSON(psxJsonPath);
+    if (selection == nil) {
+        NSString* ps1JsonPath = [_resolvedFrontendDir stringByAppendingPathComponent:@"ps1.json"];
+        selection = BMSkinReadJSON(ps1JsonPath);
+    }
+    return selection;
+}
+
+- (NSString*)effectiveStoredGameKeyInDoc:(NSDictionary*)doc {
+    if (_gameKey.length == 0) return nil;
+    NSDictionary* games = [doc[@"games"] isKindOfClass:NSDictionary.class] ? doc[@"games"] : nil;
+    if (games[_gameKey] != nil) return _gameKey;
+    if ([_gameKey hasPrefix:@"ps1/"]) {
+        NSString* alt = [@"psx/" stringByAppendingString:[_gameKey substringFromIndex:4]];
+        if (games[alt] != nil) return alt;
+    }
+    return _gameKey;
+}
+
+- (void)loadSelectionFromDisk {
+    _portrait = nil;
+    _landscape = nil;
+    _hasUserOpacity = NO;
+    _userOpacity = 1.0;
+
+    NSDictionary* selection = [self readSelectionDocument];
+    if (selection != nil) {
+        id opVal = BMSkinScopedValue(selection, _gameKey, @"controls.opacity");
+        CGFloat op = 1.0;
+        if (BMSkinNumber(opVal, &op)) {
+            _hasUserOpacity = YES;
+            _userOpacity = MIN(MAX(op, 0.15), 1.0);
+        }
+        for (NSString* orientation in @[ @"portrait", @"landscape" ]) {
+            id sel = BMSkinScopedValue(selection, _gameKey, [@"skin." stringByAppendingString:orientation]);
+            if (!BMSkinIsInstalledId(sel)) continue;
+            NSString* ident = (NSString*)sel;
+            NSString* root = [_resolvedSkinsDir stringByAppendingPathComponent:ident];
+            NSDictionary* info = BMSkinReadJSON([root stringByAppendingPathComponent:@"info.json"]);
+            if (info == nil || !BMSkinIsPlayStationGameType(info[@"gameTypeIdentifier"])) continue;
+            NSDictionary* layout = BMSkinPickLayout(info, orientation);
+            NSString* name = [info[@"name"] isKindOfClass:NSString.class] ? info[@"name"] : ident;
+            BMSkinRepresentation* rep =
+                (layout != nil) ? BMSkinParseLayout(layout, root, name, [orientation isEqualToString:@"portrait"]) : nil;
+            if (rep == nil) continue;
+            if ([orientation isEqualToString:@"portrait"]) {
+                _portrait = rep;
+            } else {
+                _landscape = rep;
+            }
+        }
+    }
+}
+
 - (instancetype)initWithSkinsDir:(NSString*)skinsDir
                      frontendDir:(NSString*)frontendDir
                          gameKey:(NSString*)gameKey {
@@ -601,45 +705,10 @@ static CGRect BMSkinPlace(BMSkinRepresentation* skin, CGRect bounds, UIEdgeInset
     self.multipleTouchEnabled = YES;
     self.accessibilityIdentifier = @"beetle_metal.skin.overlay";
 
-    NSString* docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-    NSString* libretro = [docs stringByAppendingPathComponent:@"Libretro"];
-    NSString* resolvedSkins = (skinsDir.length > 0) ? skinsDir : [libretro stringByAppendingPathComponent:@"Skins"];
-    NSString* resolvedFrontend = (frontendDir.length > 0)
-                                     ? frontendDir
-                                     : [libretro stringByAppendingPathComponent:@"Config/Frontend"];
-
-    NSString* psxJsonPath = [resolvedFrontend stringByAppendingPathComponent:@"psx.json"];
-    NSDictionary* selection = BMSkinReadJSON(psxJsonPath);
-    if (selection == nil) {
-        NSString* ps1JsonPath = [resolvedFrontend stringByAppendingPathComponent:@"ps1.json"];
-        selection = BMSkinReadJSON(ps1JsonPath);
-    }
-    if (selection != nil) {
-        id opVal = BMSkinScopedValue(selection, gameKey, @"controls.opacity");
-        CGFloat op = 1.0;
-        if (BMSkinNumber(opVal, &op)) {
-            _hasUserOpacity = YES;
-            _userOpacity = MIN(MAX(op, 0.15), 1.0);
-        }
-        for (NSString* orientation in @[ @"portrait", @"landscape" ]) {
-            id sel = BMSkinScopedValue(selection, gameKey, [@"skin." stringByAppendingString:orientation]);
-            if (!BMSkinIsInstalledId(sel)) continue;
-            NSString* ident = (NSString*)sel;
-            NSString* root = [resolvedSkins stringByAppendingPathComponent:ident];
-            NSDictionary* info = BMSkinReadJSON([root stringByAppendingPathComponent:@"info.json"]);
-            if (info == nil || !BMSkinIsPlayStationGameType(info[@"gameTypeIdentifier"])) continue;
-            NSDictionary* layout = BMSkinPickLayout(info, orientation);
-            NSString* name = [info[@"name"] isKindOfClass:NSString.class] ? info[@"name"] : ident;
-            BMSkinRepresentation* rep =
-                (layout != nil) ? BMSkinParseLayout(layout, root, name, [orientation isEqualToString:@"portrait"]) : nil;
-            if (rep == nil) continue;
-            if ([orientation isEqualToString:@"portrait"]) {
-                _portrait = rep;
-            } else {
-                _landscape = rep;
-            }
-        }
-    }
+    _resolvedSkinsDir = [BMSkinDefaultSkinsDir(skinsDir) copy];
+    _resolvedFrontendDir = [BMSkinDefaultFrontendDir(frontendDir) copy];
+    _gameKey = [gameKey copy];
+    [self loadSelectionFromDisk];
 
     _background = [UIImageView new];
     _background.contentMode = UIViewContentModeScaleToFill;
@@ -649,6 +718,116 @@ static CGRect BMSkinPlace(BMSkinRepresentation* skin, CGRect bounds, UIEdgeInset
     _cutoutMask.contentsGravity = kCAGravityResize;
     [self addSubview:_background];
     return self;
+}
+
+- (CGFloat)configuredOpacity {
+    return [self effectiveOpacity];
+}
+
+- (BOOL)hasGameSpecificSkinSelection {
+    if (_gameKey.length == 0) return NO;
+    NSDictionary* doc = [self readSelectionDocument];
+    NSDictionary* games = [doc[@"games"] isKindOfClass:NSDictionary.class] ? doc[@"games"] : nil;
+    NSString* gk = [self effectiveStoredGameKeyInDoc:doc];
+    NSDictionary* scope = (gk != nil && [games[gk] isKindOfClass:NSDictionary.class]) ? games[gk] : nil;
+    if (scope == nil) return NO;
+    return scope[@"skin.portrait"] != nil || scope[@"skin.landscape"] != nil || scope[@"controls.opacity"] != nil;
+}
+
+- (NSString*)selectedSkinIdForOrientation:(NSString*)orientation gameScope:(BOOL)gameScope {
+    NSDictionary* doc = [self readSelectionDocument];
+    NSString* key = [@"skin." stringByAppendingString:(orientation ?: @"landscape")];
+    id val = nil;
+    if (gameScope && _gameKey.length > 0) {
+        val = BMSkinScopedValue(doc, _gameKey, key);
+    } else {
+        NSDictionary* console = [doc[@"console"] isKindOfClass:NSDictionary.class] ? doc[@"console"] : nil;
+        val = console[key];
+    }
+    return BMSkinIsInstalledId(val) ? (NSString*)val : @"default";
+}
+
+- (BOOL)writeFrontendKey:(NSString*)settingKey value:(nullable id)value gameScope:(BOOL)gameScope {
+    if (settingKey.length == 0) return NO;
+    NSString* psxJsonPath = [_resolvedFrontendDir stringByAppendingPathComponent:@"psx.json"];
+    NSMutableDictionary* doc = [[self readSelectionDocument] mutableCopy] ?: [NSMutableDictionary dictionary];
+    doc[@"version"] = @1;
+    if (gameScope && _gameKey.length > 0) {
+        NSMutableDictionary* games = [doc[@"games"] isKindOfClass:NSDictionary.class]
+                                         ? [doc[@"games"] mutableCopy]
+                                         : [NSMutableDictionary dictionary];
+        NSString* gk = [self effectiveStoredGameKeyInDoc:doc] ?: _gameKey;
+        NSMutableDictionary* entry = [games[gk] isKindOfClass:NSDictionary.class]
+                                         ? [games[gk] mutableCopy]
+                                         : [NSMutableDictionary dictionary];
+        if (value != nil) {
+            entry[settingKey] = value;
+        } else {
+            [entry removeObjectForKey:settingKey];
+        }
+        if (entry.count > 0) {
+            games[gk] = entry;
+        } else {
+            [games removeObjectForKey:gk];
+        }
+        doc[@"games"] = games;
+    } else {
+        NSMutableDictionary* console = [doc[@"console"] isKindOfClass:NSDictionary.class]
+                                           ? [doc[@"console"] mutableCopy]
+                                           : [NSMutableDictionary dictionary];
+        if (value != nil) {
+            console[settingKey] = value;
+        } else {
+            [console removeObjectForKey:settingKey];
+        }
+        doc[@"console"] = console;
+    }
+    [NSFileManager.defaultManager createDirectoryAtPath:_resolvedFrontendDir
+                            withIntermediateDirectories:YES
+                                             attributes:nil
+                                                  error:nil];
+    NSData* encoded = [NSJSONSerialization dataWithJSONObject:doc options:NSJSONWritingPrettyPrinted error:nil];
+    if (!encoded) return NO;
+    return [encoded writeToFile:psxJsonPath atomically:YES];
+}
+
+- (BOOL)setSkinId:(nullable NSString*)skinId
+    forOrientation:(NSString*)orientation
+         gameScope:(BOOL)gameScope {
+    if (![orientation isEqualToString:@"portrait"] && ![orientation isEqualToString:@"landscape"]) return NO;
+    NSString* key = [@"skin." stringByAppendingString:orientation];
+    NSString* stored = BMSkinIsInstalledId(skinId) ? skinId : @"default";
+    if (!gameScope && [stored isEqualToString:@"default"]) {
+        // Console scope: "default" removes custom override.
+        stored = nil;
+    }
+    const BOOL ok = [self writeFrontendKey:key value:stored gameScope:gameScope];
+    if (ok) {
+        [self reloadSelection];
+    }
+    return ok;
+}
+
+- (BOOL)setOpacity:(CGFloat)opacity gameScope:(BOOL)gameScope {
+    const CGFloat clamped = MIN(MAX(opacity, 0.15), 1.0);
+    const double rounded = std::round((double)clamped * 100.0) / 100.0;
+    const BOOL ok = [self writeFrontendKey:@"controls.opacity" value:@(rounded) gameScope:gameScope];
+    if (ok) {
+        [self reloadSelection];
+    }
+    return ok;
+}
+
+- (void)reloadSelection {
+    [self releaseAllInputs];
+    [self loadSelectionFromDisk];
+    _current = nil;
+    _laidOutSize = CGSizeZero;
+    _laidOutInsets = UIEdgeInsetsZero;
+    [self rebuildViews];
+    [self setNeedsLayout];
+    [self layoutIfNeeded];
+    if (self.onLayoutChanged) self.onLayoutChanged();
 }
 
 - (BOOL)hasSkin {

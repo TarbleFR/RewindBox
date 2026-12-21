@@ -16,10 +16,12 @@
 
 #import "BeetleMetalInternalBridgePlugin.h"
 #import "BeetleMetalAchievements.h"
+#import "BeetleMetalCheats.h"
 #import "BeetleMetalCoreABI.h"
 #import "BeetleMetalJitArena.h"
 #import "BeetleMetalJitSession.h"
 #import "BeetleMetalSkinOverlay.h"
+#import "BeetleMetalSlangHost.h"
 #import "BeetleMetalUpscaleStudio.h"
 
 #import <achievement_translation/RBAchievementTranslation.h>
@@ -34,6 +36,7 @@
 #import <QuartzCore/CAMetalLayer.h>
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
+#import <objc/message.h>
 #import <objc/runtime.h>
 
 #if __has_include(<neo_shader_kit/NeoSlangRenderer.h>)
@@ -983,6 +986,9 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 @property(nonatomic, assign) const NeoBeetleMetalAPI* api;
 @property(nonatomic, assign) NeoBeetleMetalInstance* instance;
 @property(nonatomic, copy) NSString* romPath;
+@property(nonatomic, copy) NSString* savesDir;
+@property(nonatomic, copy, nullable) NSString* libretroSavesDir;
+@property(nonatomic, copy, nullable) NSString* libretroConfigDir;
 @property(nonatomic, copy) NSString* statesDir;
 @property(nonatomic, copy) NSString* cheatsDir;
 @property(nonatomic, copy, nullable) NSString* skinsDir;
@@ -1013,6 +1019,8 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 - (void)closeQuickMenuAndResume;
 - (void)pushInputForPort:(uint32_t)port;
 - (void)reloadMenuData;
+- (NSArray<NSDictionary*>*)buildSlangPageSections;
+- (void)pushSlangCategoryPage:(NSString*)category;
 - (void)stopAndDismiss;
 @end
 
@@ -1021,6 +1029,8 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     RBBeetleMetalOverlayView* _overlay;
     BeetleMetalSkinOverlay* _skinOverlay;
     BeetleMetalAchievements* _achievements;
+    BeetleMetalCheats* _cheatManager;
+    BeetleMetalSlangHost* _slangHost;
     RBTranslationSessionHandle* _translationSession;
     UIButton* _menuButton;
     RBPerformanceHudView* _perfOverlay;
@@ -1033,9 +1043,13 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     BOOL _menuOpen;
     BOOL _closing;
     BOOL _skinOverlayLoaded;
+    BOOL _skinScopeGame;
+    BOOL _shaderScopeGame;
+    BOOL _pendingHdReloadOnMenuReturn;
     BOOL _orientationRestored;
     BOOL _applyingOverlayLayout;
     BOOL _hasEnabledCheats;
+    std::atomic<bool> _hdTexturesEnabledAtomic;
     BOOL _menuChordHeld;
     uint32_t _lastSurfacePxW;
     uint32_t _lastSurfacePxH;
@@ -1048,14 +1062,10 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     NSMutableArray<id>* _assignedPads; // NSNull for free slot, GCController for assigned port 0..7
     NSMapTable<GCController*, id>* _savedHandlers;
     CHHapticEngine* _hapticEngine;
-    NSMutableArray<NSMutableDictionary<NSString*, id>*>* _cheats;
     uint64_t _liveTelemetryGen;
     NSUInteger _liveTelemetryTick;
     NSString* _discSerial;
     NSString* _discTitle;
-#if RB_BEETLE_METAL_HAVE_SLANG
-    NeoSlangChain* _slangChain;
-#endif
 }
 
 - (BOOL)prefersStatusBarHidden { return YES; }
@@ -1069,10 +1079,9 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
         BeetleMetalSkinOverlay* skin = [[BeetleMetalSkinOverlay alloc] initWithSkinsDir:self.skinsDir
                                                                             frontendDir:self.frontendDir
                                                                                 gameKey:self.gameKey];
-        if (skin.hasSkin) {
-            skin.hapticsEnabled = self.rumbleEnabled;
-            _skinOverlay = skin;
-        }
+        skin.hapticsEnabled = self.rumbleEnabled;
+        _skinOverlay = skin;
+        _skinScopeGame = [skin hasGameSpecificSkinSelection];
     }
     return _skinOverlay;
 }
@@ -1129,7 +1138,10 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
             }
         }
     }
-    if (discSerial.length > 0) _discSerial = [discSerial copy];
+    if (discSerial.length > 0) {
+        _discSerial = [discSerial copy];
+        [_cheatManager updateDiscSerial:_discSerial];
+    }
     if (discTitle.length > 0) _discTitle = [discTitle copy];
     _autoRightStickProfile = RBBMResolveAutoRightStickProfile(
         self.gameTitle, self.gameStem, self.romPath.lastPathComponent, discSerial, discTitle);
@@ -1189,8 +1201,9 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     [self.view addSubview:_overlay];
 
     // Custom PlayStation controller skin (.deltaskin / .manicskin) from shared RewindBox Skins library
+    // Always attach the overlay so skins chosen in-game activate immediately without relaunching.
     BeetleMetalSkinOverlay* skin = [self ensureSkinOverlayLoaded];
-    if (skin != nil && skin.hasSkin) {
+    if (skin != nil) {
         _skinOverlay = skin;
         _skinOverlay.frame = self.view.bounds;
         _skinOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -1687,6 +1700,7 @@ static const int kBeetleMetalStateSlots = 5;
 
 - (void)applyLiveGraphicsConfig:(NeoBeetleMetalGraphicsConfig)cfg persist:(BOOL)persist resolutionExplicit:(BOOL)resExplicit {
     self.graphicsConfig = cfg;
+    _hdTexturesEnabledAtomic.store(cfg.hd_textures_enabled != 0, std::memory_order_release);
     [self updateDisplayRefreshRateForConfig:cfg];
     _perfOverlay.hidden = (cfg.show_hud == 0);
     if (cfg.show_hud != 0) {
@@ -1752,60 +1766,51 @@ static const int kBeetleMetalStateSlots = 5;
     }
 }
 
-- (nullable NSString*)cheatsFilePath {
-    if (self.cheatsDir.length == 0 || self.gameStem.length == 0) return nil;
-    return [[self.cheatsDir stringByAppendingPathComponent:@"Beetle PSX HW"]
-        stringByAppendingPathComponent:[self.gameStem stringByAppendingPathExtension:@"json"]];
-}
-
-- (void)applyCheatsToCore {
-    if (!self.api || !self.instance) return;
-    self.api->cheat_reset(self.instance);
-    uint32_t idx = 0;
-    for (NSDictionary<NSString*, id>* item in _cheats) {
-        if (![item[@"enabled"] boolValue]) continue;
-        NSString* code = [item[@"code"] isKindOfClass:NSString.class] ? item[@"code"] : @"";
-        if (code.length == 0) continue;
-        self.api->cheat_set(self.instance, idx++, 1, code.UTF8String);
-    }
-}
-
 - (void)loadAndApplyCheats {
-    _cheats = [NSMutableArray array];
-    _hasEnabledCheats = NO;
-    NSString* path = [self cheatsFilePath];
-    if (path.length == 0) return;
-    NSData* data = [NSData dataWithContentsOfFile:path];
-    id stored = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-    if ([stored isKindOfClass:NSArray.class]) {
-        for (id item in (NSArray*)stored) {
-            if (![item isKindOfClass:NSDictionary.class]) continue;
-            NSString* code = [item[@"code"] isKindOfClass:NSString.class] ? item[@"code"] : @"";
-            if (code.length == 0) continue;
-            NSString* name = [item[@"name"] isKindOfClass:NSString.class] ? item[@"name"] : code;
-            const BOOL enabled = [item[@"enabled"] boolValue];
-            if (enabled) _hasEnabledCheats = YES;
-            [_cheats addObject:[@{
-                @"name" : name,
-                @"code" : code,
-                @"enabled" : @(enabled),
-            } mutableCopy]];
-        }
-    }
-    [self applyCheatsToCore];
-}
+    _hdTexturesEnabledAtomic.store(self.graphicsConfig.hd_textures_enabled != 0, std::memory_order_release);
+    if (!self.api || !self.instance) return;
+    _cheatManager = [[BeetleMetalCheats alloc] initWithCoreAPI:self.api
+                                                      instance:self.instance
+                                                       romPath:(self.romPath ?: @"")
+                                                   contentName:(self.gameStem ?: @"ps1_game")
+                                                      romTitle:[self translationGameTitle]
+                                                    discSerial:_discSerial
+                                                     cheatsDir:self.cheatsDir
+                                                     localeTag:[self translationLocale]];
+    __weak __typeof__(self) weakSelf = self;
+    _cheatManager.hardcoreBlockedProvider = ^BOOL {
+        __typeof__(self) s = weakSelf;
+        return s != nil && s->_achievements != nil && s->_achievements.hardcoreRestrictionsActive;
+    };
+    _cheatManager.onStateChanged = ^{
+        __typeof__(self) s = weakSelf;
+        if (s) [s reloadMenuData];
+    };
+    const BOOL hardcoreConfigured =
+        self.achievementConfiguration != nil &&
+        [self.achievementConfiguration[@"enabled"] boolValue] &&
+        [self.achievementConfiguration[@"hardcore"] boolValue];
+    _hasEnabledCheats = [_cheatManager prepareOnBootAllowAutoEnable:!hardcoreConfigured];
 
-- (void)saveAndApplyCheats {
-    [self applyCheatsToCore];
-    NSString* path = [self cheatsFilePath];
-    if (path.length == 0 || !_cheats) return;
-    [[NSFileManager defaultManager] createDirectoryAtPath:path.stringByDeletingLastPathComponent
-                              withIntermediateDirectories:YES
-                                               attributes:nil
-                                                    error:nil];
-    NSData* json = [NSJSONSerialization dataWithJSONObject:_cheats options:NSJSONWritingPrettyPrinted error:nil];
-    if (json) {
-        [json writeToFile:path atomically:YES];
+    if (!_slangHost) {
+        _slangHost = [[BeetleMetalSlangHost alloc] initWithCoreAPI:self.api
+                                                          instance:self.instance
+                                                       frontendDir:self.frontendDir
+                                                           gameKey:self.gameKey];
+        _shaderScopeGame = _slangHost.hasGameSpecificShader;
+        _slangHost.onStateChanged = ^{
+            __typeof__(self) s = weakSelf;
+            if (!s) return;
+            [s reloadMenuData];
+            UIViewController* top = s->_menuNav.topViewController;
+            if ([top isKindOfClass:RBBeetleMetalMenuViewController.class] &&
+                [top.title isEqualToString:@"Shaders Slang"]) {
+                RBBeetleMetalMenuViewController* p = (RBBeetleMetalMenuViewController*)top;
+                p.sections = [s buildSlangPageSections];
+                [p.tableView reloadData];
+            }
+        };
+        [_slangHost restoreSavedShaderOnBoot];
     }
 }
 
@@ -2746,6 +2751,458 @@ static NSString* AspectModeLabel(uint32_t m) {
     [_menuNav pushViewController:page animated:YES];
 }
 
+- (NSString*)resolvedLibretroSavesDir {
+    if (self.libretroSavesDir.length > 0) return self.libretroSavesDir;
+    if (self.savesDir.length > 0) {
+        NSString* last = self.savesDir.lastPathComponent;
+        if ([last isEqualToString:@"Beetle PSX HW"]) {
+            return self.savesDir.stringByDeletingLastPathComponent;
+        }
+        return self.savesDir;
+    }
+    NSString* docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject ?: @"";
+    return [[docs stringByAppendingPathComponent:@"Libretro"] stringByAppendingPathComponent:@"Saves"];
+}
+
+- (NSString*)resolvedLibretroConfigDir {
+    if (self.libretroConfigDir.length > 0) return self.libretroConfigDir;
+    if (self.frontendDir.length > 0) {
+        return self.frontendDir.stringByDeletingLastPathComponent;
+    }
+    NSString* docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject ?: @"";
+    return [[docs stringByAppendingPathComponent:@"Libretro"] stringByAppendingPathComponent:@"Config"];
+}
+
+- (nullable Class)hdTexturesPageClass {
+    Class page = NSClassFromString(@"NeoTextureHDPage");
+    SEL sel = NSSelectorFromString(@"textureViewControllerWithOptions:");
+    return (page != Nil && [page respondsToSelector:sel]) ? page : nil;
+}
+
+- (NSInteger)countRecognizedHdTextureFilesInFolder:(NSString*)folderPath {
+    if (folderPath.length == 0) return 0;
+    NSFileManager* fm = NSFileManager.defaultManager;
+    BOOL isDir = NO;
+    if (![fm fileExistsAtPath:folderPath isDirectory:&isDir] || !isDir) return 0;
+    NSDirectoryEnumerator<NSString*>* en = [fm enumeratorAtPath:folderPath];
+    NSInteger count = 0;
+    NSString* rel = nil;
+    while ((rel = [en nextObject]) != nil) {
+        NSString* ext = rel.pathExtension.lowercaseString;
+        if ([ext isEqualToString:@"png"] || [ext isEqualToString:@"dds"] || [ext isEqualToString:@"ktx2"]) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+- (NSDictionary*)beetleTextureStatus {
+    const NeoBeetleMetalGraphicsConfig g = self.graphicsConfig;
+    uint32_t applied = 0;
+    if (self.api && self.instance) {
+        NeoBeetleMetalMetrics mm{};
+        self.api->get_metrics(self.instance, &mm);
+        applied = mm.hd_textures_active;
+    }
+    NSString* renderer = (g.renderer_mode == NEO_PS1_RENDERER_SOFTWARE) ? @"software" : @"metal";
+    NSMutableDictionary* status = [@{
+        @"renderer": renderer,
+        @"replace": @(g.hd_textures_enabled != 0),
+        @"applied": @(applied),
+    } mutableCopy];
+    NSString* stem = self.gameStem;
+    if (stem.length > 0) {
+        NSString* folderName = [stem stringByAppendingString:@"-texture-replacements"];
+        status[@"folder"] = folderName;
+        NSString* savesBase = self.savesDir.length > 0
+                                  ? self.savesDir
+                                  : [[self resolvedLibretroSavesDir] stringByAppendingPathComponent:@"Beetle PSX HW"];
+        NSInteger count = [self countRecognizedHdTextureFilesInFolder:[savesBase stringByAppendingPathComponent:folderName]];
+        if (count == 0) {
+            NSString* pagesName = [stem stringByAppendingString:@"-texture-replacements-pages"];
+            NSInteger pagesCount = [self countRecognizedHdTextureFilesInFolder:[savesBase stringByAppendingPathComponent:pagesName]];
+            if (pagesCount > 0) {
+                status[@"folder"] = pagesName;
+                count = pagesCount;
+            }
+        }
+        status[@"recognized"] = @(count);
+    }
+    return status;
+}
+
+- (nullable NSString*)readBeetlePerGameOption:(NSString*)optionKey forGameKey:(NSString*)gameKey {
+    if (optionKey.length == 0 || gameKey.length == 0) return nil;
+    NSString* path = [[[self resolvedLibretroConfigDir] stringByAppendingPathComponent:@"Games"]
+        stringByAppendingPathComponent:@"Beetle PSX HW.json"];
+    NSData* data = [NSData dataWithContentsOfFile:path];
+    id doc = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if (![doc isKindOfClass:NSDictionary.class]) return nil;
+    NSDictionary* games = [doc[@"games"] isKindOfClass:NSDictionary.class] ? doc[@"games"] : nil;
+    NSDictionary* entry = [games[gameKey] isKindOfClass:NSDictionary.class] ? games[gameKey] : nil;
+    id val = entry[optionKey];
+    return [val isKindOfClass:NSString.class] ? (NSString*)val : nil;
+}
+
+- (BOOL)writeBeetlePerGameOption:(NSString*)optionKey value:(NSString*)value forGameKey:(NSString*)gameKey {
+    if (optionKey.length == 0 || value.length == 0 || gameKey.length == 0) return NO;
+    NSString* gamesDir = [[self resolvedLibretroConfigDir] stringByAppendingPathComponent:@"Games"];
+    NSString* path = [gamesDir stringByAppendingPathComponent:@"Beetle PSX HW.json"];
+    NSData* data = [NSData dataWithContentsOfFile:path];
+    id parsed = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    NSMutableDictionary* doc = [parsed isKindOfClass:NSDictionary.class] ? [parsed mutableCopy] : [NSMutableDictionary dictionary];
+    NSMutableDictionary* games = [doc[@"games"] isKindOfClass:NSDictionary.class]
+                                     ? [doc[@"games"] mutableCopy]
+                                     : [NSMutableDictionary dictionary];
+    NSMutableDictionary* entry = [games[gameKey] isKindOfClass:NSDictionary.class]
+                                     ? [games[gameKey] mutableCopy]
+                                     : [NSMutableDictionary dictionary];
+    entry[optionKey] = value;
+    games[gameKey] = entry;
+    doc[@"games"] = games;
+    if (doc[@"version"] == nil) doc[@"version"] = @1;
+    [NSFileManager.defaultManager createDirectoryAtPath:gamesDir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSData* encoded = [NSJSONSerialization dataWithJSONObject:doc options:NSJSONWritingPrettyPrinted error:nil];
+    return encoded != nil && [encoded writeToFile:path atomically:YES];
+}
+
+- (void)openHDTexturesCatalog {
+    if (!_menuNav) return;
+    Class page = [self hdTexturesPageClass];
+    if (page == Nil) return;
+
+    NSString* gameKey = self.gameKey.length > 0 ? self.gameKey : [NSString stringWithFormat:@"ps1/%@", self.romPath.lastPathComponent ?: @""];
+    __weak __typeof__(self) weakSelf = self;
+
+    NSString* (^reader)(NSString*, NSString*) = ^NSString*(NSString* key, NSString* game) {
+        __typeof__(self) s = weakSelf;
+        if (!s || ![game isEqualToString:gameKey]) return nil;
+        NSString* stored = [s readBeetlePerGameOption:key forGameKey:gameKey];
+        if (stored.length > 0) return stored;
+        if ([key isEqualToString:@"beetle_psx_hw_replace_textures"] ||
+            [key isEqualToString:@"beetle_psx_hw_track_textures"]) {
+            return s->_hdTexturesEnabledAtomic.load(std::memory_order_acquire) ? @"enabled" : @"disabled";
+        }
+        return nil;
+    };
+
+    BOOL (^writer)(NSString*, NSString*, NSString*) = ^BOOL(NSString* key, NSString* value, NSString* game) {
+        __typeof__(self) s = weakSelf;
+        if (!s || ![game isEqualToString:gameKey]) return NO;
+        const BOOL ok = [s writeBeetlePerGameOption:key value:value forGameKey:gameKey];
+        if ([key isEqualToString:@"beetle_psx_hw_replace_textures"]) {
+            const uint8_t wantOn = [value isEqualToString:@"enabled"] ? 1 : 0;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                __typeof__(self) strong = weakSelf;
+                if (!strong || strong->_closing) return;
+                NeoBeetleMetalGraphicsConfig cfg = strong.graphicsConfig;
+                cfg.hd_textures_enabled = wantOn;
+                [strong applyLiveGraphicsConfig:cfg persist:NO resolutionExplicit:NO];
+                if (strong.api && strong.instance) {
+                    strong.api->reload_hd_textures(strong.instance);
+                }
+            });
+        }
+        return ok;
+    };
+
+    NSMutableDictionary* arguments = [@{
+        @"system": @"ps1",
+        @"engine": @"beetle",
+        @"libretroCore": @"mednafen_psx_hw",
+        @"libretroSaves": [self resolvedLibretroSavesDir],
+        @"libretroConfig": [self resolvedLibretroConfigDir],
+        @"gamePath": self.romPath ?: @"",
+        @"gameKey": gameKey,
+        @"title": [self translationGameTitle],
+        @"inGame": @YES,
+        @"locale": [self translationLocale],
+        @"sessionReader": reader,
+        @"sessionWriter": writer,
+        @"engineStatus": ^NSDictionary* {
+            __typeof__(self) s = weakSelf;
+            return s ? [s beetleTextureStatus] : nil;
+        },
+    } mutableCopy];
+    if (_discSerial.length > 0) {
+        arguments[@"gameID"] = _discSerial;
+    }
+
+    UIViewController* vc = ((UIViewController* (*)(id, SEL, NSDictionary*))objc_msgSend)(
+        page, NSSelectorFromString(@"textureViewControllerWithOptions:"), arguments);
+    if (vc != nil) {
+        _pendingHdReloadOnMenuReturn = YES;
+        [_menuNav pushViewController:vc animated:YES];
+    }
+}
+
+- (NSArray<NSDictionary*>*)buildSkinPageSections {
+    __weak __typeof__(self) weakSelf = self;
+    BeetleMetalSkinOverlay* overlay = [self ensureSkinOverlayLoaded];
+    NSArray<NSDictionary<NSString*, id>*>* installed =
+        [BeetleMetalSkinOverlay installedPlayStationSkinsInDirectory:self.skinsDir];
+    const BOOL gameScope = _skinScopeGame && self.gameKey.length > 0;
+    NSString* selPortrait = [overlay selectedSkinIdForOrientation:@"portrait" gameScope:gameScope];
+    NSString* selLandscape = [overlay selectedSkinIdForOrientation:@"landscape" gameScope:gameScope];
+    const CGFloat opacity = overlay.configuredOpacity;
+
+    NSMutableArray* sections = [NSMutableArray array];
+    if (self.gameKey.length > 0) {
+        RBBeetleMetalMenuRow* scopeRow = [RBBeetleMetalMenuRow
+            rowWithTitle:@"Portée du réglage"
+                  detail:(gameScope ? @"Ce jeu uniquement" : @"Toute la console PlayStation")
+             destructive:NO
+                 handler:^{
+            __typeof__(self) s = weakSelf;
+            if (!s) return;
+            s->_skinScopeGame = !s->_skinScopeGame;
+            UIViewController* top = s->_menuNav.topViewController;
+            if ([top isKindOfClass:RBBeetleMetalMenuViewController.class]) {
+                RBBeetleMetalMenuViewController* p = (RBBeetleMetalMenuViewController*)top;
+                p.sections = [s buildSkinPageSections];
+                [p.tableView reloadData];
+            }
+        }];
+        [sections addObject:@{ @"title" : @"Application", @"rows" : @[ scopeRow ] }];
+    }
+
+    auto makeOrientationRows = ^NSArray*(NSString* orientation, NSString* selectedId) {
+        NSMutableArray* rows = [NSMutableArray array];
+        RBBeetleMetalMenuRow* defRow = [RBBeetleMetalMenuRow
+            rowWithTitle:@"Manette par défaut RewindBox"
+                  detail:@"Contrôles tactiles intégrés"
+             destructive:NO
+                 handler:^{
+            __typeof__(self) s = weakSelf;
+            if (!s) return;
+            const BOOL gScope = s->_skinScopeGame && s.gameKey.length > 0;
+            [[s ensureSkinOverlayLoaded] setSkinId:@"default" forOrientation:orientation gameScope:gScope];
+            [s syncSessionOrientation];
+            [s applyOverlayLayout];
+            [s reloadMenuData];
+            UIViewController* top = s->_menuNav.topViewController;
+            if ([top isKindOfClass:RBBeetleMetalMenuViewController.class]) {
+                RBBeetleMetalMenuViewController* p = (RBBeetleMetalMenuViewController*)top;
+                p.sections = [s buildSkinPageSections];
+                [p.tableView reloadData];
+            }
+        }];
+        defRow.checked = [selectedId isEqualToString:@"default"];
+        [rows addObject:defRow];
+
+        for (NSDictionary<NSString*, id>* skin in installed) {
+            if (![skin[orientation] boolValue]) continue;
+            NSString* ident = skin[@"id"];
+            NSString* name = skin[@"name"] ?: ident;
+            NSString* author = skin[@"author"];
+            RBBeetleMetalMenuRow* row = [RBBeetleMetalMenuRow
+                rowWithTitle:name
+                      detail:(author.length > 0 ? [NSString stringWithFormat:@"Par %@", author] : nil)
+                 destructive:NO
+                     handler:^{
+                __typeof__(self) s = weakSelf;
+                if (!s) return;
+                const BOOL gScope = s->_skinScopeGame && s.gameKey.length > 0;
+                [[s ensureSkinOverlayLoaded] setSkinId:ident forOrientation:orientation gameScope:gScope];
+                [s syncSessionOrientation];
+                [s applyOverlayLayout];
+                [s reloadMenuData];
+                UIViewController* top = s->_menuNav.topViewController;
+                if ([top isKindOfClass:RBBeetleMetalMenuViewController.class]) {
+                    RBBeetleMetalMenuViewController* p = (RBBeetleMetalMenuViewController*)top;
+                    p.sections = [s buildSkinPageSections];
+                    [p.tableView reloadData];
+                }
+            }];
+            row.checked = [selectedId isEqualToString:ident];
+            [rows addObject:row];
+        }
+        return rows;
+    };
+
+    [sections addObject:@{
+        @"title" : @"Skin Portrait",
+        @"rows" : makeOrientationRows(@"portrait", selPortrait),
+    }];
+    [sections addObject:@{
+        @"title" : @"Skin Paysage",
+        @"rows" : makeOrientationRows(@"landscape", selLandscape),
+    }];
+
+    static const double kOpacities[] = { 0.35, 0.55, 0.70, 0.85, 1.00 };
+    NSMutableArray* opRows = [NSMutableArray array];
+    for (size_t i = 0; i < sizeof(kOpacities) / sizeof(kOpacities[0]); ++i) {
+        const double val = kOpacities[i];
+        RBBeetleMetalMenuRow* row = [RBBeetleMetalMenuRow
+            rowWithTitle:[NSString stringWithFormat:@"%d %%", (int)std::lround(val * 100.0)]
+                  detail:nil
+             destructive:NO
+                 handler:^{
+            __typeof__(self) s = weakSelf;
+            if (!s) return;
+            const BOOL gScope = s->_skinScopeGame && s.gameKey.length > 0;
+            [[s ensureSkinOverlayLoaded] setOpacity:(CGFloat)val gameScope:gScope];
+            [s applyOverlayLayout];
+            [s reloadMenuData];
+            UIViewController* top = s->_menuNav.topViewController;
+            if ([top isKindOfClass:RBBeetleMetalMenuViewController.class]) {
+                RBBeetleMetalMenuViewController* p = (RBBeetleMetalMenuViewController*)top;
+                p.sections = [s buildSkinPageSections];
+                [p.tableView reloadData];
+            }
+        }];
+        row.checked = (std::fabs((double)opacity - val) < 0.08);
+        [opRows addObject:row];
+    }
+    [sections addObject:@{ @"title" : @"Opacité des contrôles", @"rows" : opRows }];
+
+    if (installed.count == 0) {
+        RBBeetleMetalMenuRow* hint = [RBBeetleMetalMenuRow
+            rowWithTitle:@"Installer d’autres skins"
+                  detail:@"Consoles › PlayStation › Skins (catalogue unifié)"
+             destructive:NO
+                 handler:^{}];
+        [sections addObject:@{ @"title" : @"Catalogue de skins", @"rows" : @[ hint ] }];
+    }
+    return sections;
+}
+
+- (void)pushSkinsPage {
+    if (!_menuNav) return;
+    __weak __typeof__(self) weakSelf = self;
+    RBBeetleMetalMenuViewController* page = [[RBBeetleMetalMenuViewController alloc] init];
+    page.title = @"Skins & Overlays";
+    page.sections = [self buildSkinPageSections];
+    page.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
+    page.onQuit = ^{ [weakSelf stopAndDismiss]; };
+    [_menuNav pushViewController:page animated:YES];
+}
+
+- (NSArray<NSDictionary*>*)buildSlangPageSections {
+    __weak __typeof__(self) weakSelf = self;
+    NSMutableArray* sections = [NSMutableArray array];
+    const BOOL gameScope = _shaderScopeGame && self.gameKey.length > 0;
+    NSString* activeId = _slangHost.activePresetId;
+
+    NSMutableArray* statusRows = [NSMutableArray array];
+    if (self.gameKey.length > 0) {
+        [statusRows addObject:[RBBeetleMetalMenuRow
+            rowWithTitle:@"Portée du réglage"
+                  detail:(gameScope ? @"Ce jeu uniquement" : @"Toute la console PlayStation")
+             destructive:NO
+                 handler:^{
+            __typeof__(self) s = weakSelf;
+            if (!s) return;
+            s->_shaderScopeGame = !s->_shaderScopeGame;
+            UIViewController* top = s->_menuNav.topViewController;
+            if ([top isKindOfClass:RBBeetleMetalMenuViewController.class]) {
+                RBBeetleMetalMenuViewController* p = (RBBeetleMetalMenuViewController*)top;
+                p.sections = [s buildSlangPageSections];
+                [p.tableView reloadData];
+            }
+        }]];
+    }
+    RBBeetleMetalMenuRow* offRow = [RBBeetleMetalMenuRow
+        rowWithTitle:@"Aucun (shaders Metal natifs)"
+              detail:(_slangHost.compiling ? @"Compilation Slang en cours…" : _slangHost.lastErrorMessage)
+         destructive:NO
+             handler:^{
+        __typeof__(self) s = weakSelf;
+        if (!s || !s->_slangHost) return;
+        const BOOL gScope = s->_shaderScopeGame && s.gameKey.length > 0;
+        [s->_slangHost disableShaderWithGameScope:gScope];
+    }];
+    offRow.checked = (activeId.length == 0);
+    [statusRows addObject:offRow];
+    [sections addObject:@{ @"title" : @"Shader Slang actif", @"rows" : statusRows }];
+
+    NSArray<NSDictionary<NSString*, NSString*>*>* installed = [_slangHost installedPresets];
+    if (installed.count > 0) {
+        NSMutableArray* instRows = [NSMutableArray array];
+        for (NSDictionary<NSString*, NSString*>* item in installed) {
+            NSString* pid = item[@"id"];
+            NSString* name = item[@"name"] ?: pid;
+            NSString* cat = item[@"category"];
+            RBBeetleMetalMenuRow* row = [RBBeetleMetalMenuRow
+                rowWithTitle:name
+                      detail:cat
+                 destructive:NO
+                     handler:^{
+                __typeof__(self) s = weakSelf;
+                if (!s || !s->_slangHost) return;
+                const BOOL gScope = s->_shaderScopeGame && s.gameKey.length > 0;
+                [s->_slangHost activateInstalledPreset:pid gameScope:gScope];
+            }];
+            row.checked = [activeId isEqualToString:pid];
+            [instRows addObject:row];
+        }
+        [sections addObject:@{ @"title" : @"Installés (partagés Libretro)", @"rows" : instRows }];
+    }
+
+    NSArray<NSString*>* categories = [_slangHost catalogCategories];
+    if (categories.count > 0) {
+        NSMutableArray* catRows = [NSMutableArray array];
+        for (NSString* cat in categories) {
+            [catRows addObject:[RBBeetleMetalMenuRow
+                rowWithTitle:cat.capitalizedString
+                      detail:@"Catalogue unifié ›"
+                 destructive:NO
+                     handler:^{
+                [weakSelf pushSlangCategoryPage:cat];
+            }]];
+        }
+        [sections addObject:@{ @"title" : @"Catalogue unifié (slang-shaders)", @"rows" : catRows }];
+    }
+    return sections;
+}
+
+- (void)pushSlangCategoryPage:(NSString*)category {
+    if (!_menuNav || !_slangHost) return;
+    __weak __typeof__(self) weakSelf = self;
+    NSArray<NSDictionary<NSString*, id>*>* entries = [_slangHost catalogEntriesInCategory:category];
+    NSString* activeId = _slangHost.activePresetId;
+    NSMutableArray* rows = [NSMutableArray array];
+    const NSUInteger cap = std::min<NSUInteger>(entries.count, 120u);
+    for (NSUInteger i = 0; i < cap; ++i) {
+        NSDictionary<NSString*, id>* entry = entries[i];
+        NSString* pid = entry[@"id"];
+        NSString* name = entry[@"name"] ?: pid;
+        const BOOL installed = [entry[@"installed"] boolValue];
+        const BOOL installing = [entry[@"installing"] boolValue];
+        NSString* detail = installing ? @"Téléchargement…" : (installed ? @"Installé" : @"Télécharger & activer");
+        RBBeetleMetalMenuRow* row = [RBBeetleMetalMenuRow
+            rowWithTitle:name
+                  detail:detail
+             destructive:NO
+                 handler:^{
+            __typeof__(self) s = weakSelf;
+            if (!s || !s->_slangHost) return;
+            const BOOL gScope = s->_shaderScopeGame && s.gameKey.length > 0;
+            [s->_slangHost installAndActivateCatalogId:pid gameScope:gScope];
+            [s->_menuNav popViewControllerAnimated:YES];
+        }];
+        row.checked = [activeId isEqualToString:pid];
+        [rows addObject:row];
+    }
+    RBBeetleMetalMenuViewController* page = [[RBBeetleMetalMenuViewController alloc] init];
+    page.title = category.capitalizedString;
+    page.sections = @[ @{ @"title" : @"Presets Slang vérifiés", @"rows" : rows } ];
+    page.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
+    page.onQuit = ^{ [weakSelf stopAndDismiss]; };
+    [_menuNav pushViewController:page animated:YES];
+}
+
+- (void)pushSlangShadersPage {
+    if (!_menuNav || !_slangHost) return;
+    __weak __typeof__(self) weakSelf = self;
+    RBBeetleMetalMenuViewController* page = [[RBBeetleMetalMenuViewController alloc] init];
+    page.title = @"Shaders Slang";
+    page.sections = [self buildSlangPageSections];
+    page.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
+    page.onQuit = ^{ [weakSelf stopAndDismiss]; };
+    [_menuNav pushViewController:page animated:YES];
+}
+
 - (NSArray<NSDictionary*>*)buildMenuSections {
     __weak __typeof__(self) weakSelf = self;
 
@@ -2869,6 +3326,14 @@ static NSString* AspectModeLabel(uint32_t m) {
             [s applyLiveGraphicsConfig:cfg persist:YES resolutionExplicit:NO];
             [s reloadMenuData];
         }],
+        [RBBeetleMetalMenuRow rowWithTitle:@"Shaders Slang (Catalogue)"
+                                    detail:(_slangHost.compiling
+                                                ? @"Compilation… ›"
+                                                : [(_slangHost.activePresetName ?: @"Aucun") stringByAppendingString:@" ›"])
+                               destructive:NO
+                                   handler:^{
+            [weakSelf pushSlangShadersPage];
+        }],
         [RBBeetleMetalMenuRow rowWithTitle:@"Anti-aliasing SMAA"
                                     detail:smaaName(g.smaa_preset)
                                destructive:NO
@@ -2982,10 +3447,30 @@ static NSString* AspectModeLabel(uint32_t m) {
             });
         [s->_menuNav pushViewController:raVC animated:YES];
     }]];
-    [sysRows addObject:[RBBeetleMetalMenuRow rowWithTitle:@"Skin manette"
-                                                   detail:(_skinOverlay.activeSkinName ?: @"Par défaut")
+    NSString* activeSkinLabel = _skinOverlay.activeSkinName ?: @"Par défaut";
+    [sysRows addObject:[RBBeetleMetalMenuRow rowWithTitle:@"Skins & Overlays"
+                                                   detail:[activeSkinLabel stringByAppendingString:@" ›"]
                                               destructive:NO
-                                                  handler:^{}]];
+                                                  handler:^{
+        [weakSelf pushSkinsPage];
+    }]];
+    if ([self hdTexturesPageClass] != Nil) {
+        NSString* hdTitle = @"Textures HD";
+        SEL textSel = NSSelectorFromString(@"text:locale:");
+        Class hdPage = [self hdTexturesPageClass];
+        if ([hdPage respondsToSelector:textSel]) {
+            NSString* locTitle = ((NSString* (*)(id, SEL, NSString*, NSString*))objc_msgSend)(
+                hdPage, textSel, @"title", [self translationLocale]);
+            if (locTitle.length > 0) hdTitle = locTitle;
+        }
+        NSString* hdDetail = (g.hd_textures_enabled != 0) ? @"Catalogue · Activé ›" : @"Catalogue · Désactivé ›";
+        [sysRows addObject:[RBBeetleMetalMenuRow rowWithTitle:hdTitle
+                                                       detail:hdDetail
+                                                  destructive:NO
+                                                      handler:^{
+            [weakSelf openHDTexturesCatalog];
+        }]];
+    }
     [sysRows addObject:[RBBeetleMetalMenuRow rowWithTitle:@"Recharger textures HD" detail:nil destructive:NO handler:^{
         __typeof__(self) s = weakSelf;
         if (!s || !s.api || !s.instance) return;
@@ -2993,10 +3478,30 @@ static NSString* AspectModeLabel(uint32_t m) {
         [s closeQuickMenuAndResume];
         [s showToast:@"Textures HD rechargées"];
     }]];
+    NSString* cheatsDetail = hardcoreBlocked
+        ? @"Bloqué (Hardcore) ›"
+        : (_cheatManager.enabledCount > 0
+               ? [NSString stringWithFormat:@"%lu actif(s) ›", (unsigned long)_cheatManager.enabledCount]
+               : @"Catalogue PS1 ›");
+    [sysRows addObject:[RBBeetleMetalMenuRow rowWithTitle:@"Codes de triche"
+                                                   detail:cheatsDetail
+                                              destructive:NO
+                                                  handler:^{
+        __typeof__(self) s = weakSelf;
+        if (!s || !s->_cheatManager || !s->_menuNav) return;
+        UIViewController* vc = [s->_cheatManager makeCheatListViewControllerWithResumeHandler:^{
+            __typeof__(self) inner = weakSelf;
+            if (inner) [inner closeQuickMenuAndResume];
+        }];
+        if (vc) {
+            [s->_menuNav pushViewController:vc animated:YES];
+        }
+    }]];
     [sysRows addObject:[RBBeetleMetalMenuRow rowWithTitle:@"Réinitialiser la console" detail:nil destructive:NO handler:^{
         __typeof__(self) s = weakSelf;
         if (!s || !s.api || !s.instance) return;
         s.api->reset(s.instance);
+        [s->_cheatManager reapplyEnabledCheats];
         [s->_achievements notifyReset];
         [s closeQuickMenuAndResume];
     }]];
@@ -3051,35 +3556,6 @@ static NSString* AspectModeLabel(uint32_t m) {
         @{ @"title" : @"Système", @"rows" : sysRows },
     ] mutableCopy];
 
-    if (_cheats.count > 0) {
-        NSMutableArray* cheatRows = [NSMutableArray array];
-        const NSUInteger cap = std::min<NSUInteger>(_cheats.count, 32u);
-        for (NSUInteger i = 0; i < cap; ++i) {
-            NSMutableDictionary<NSString*, id>* entry = _cheats[i];
-            NSString* title = entry[@"name"] ?: @"Cheat";
-            BOOL enabled = [entry[@"enabled"] boolValue];
-            [cheatRows addObject:[RBBeetleMetalMenuRow
-                rowWithTitle:title
-                      detail:(enabled ? @"Activé" : (hardcoreBlocked ? @"Bloqué (Hardcore)" : @"Désactivé"))
-                 destructive:NO
-                     handler:^{
-                __typeof__(self) s = weakSelf;
-                if (!s || i >= s->_cheats.count) return;
-                NSMutableDictionary<NSString*, id>* item = s->_cheats[i];
-                const BOOL nextEnabled = ![item[@"enabled"] boolValue];
-                if (nextEnabled && s->_achievements && s->_achievements.hardcoreRestrictionsActive) {
-                    [s closeQuickMenuAndResume];
-                    [s showToast:@"Codes bloqués (Mode Hardcore RA)"];
-                    return;
-                }
-                item[@"enabled"] = @(nextEnabled);
-                [s saveAndApplyCheats];
-                [s reloadMenuData];
-            }]];
-        }
-        [sections addObject:@{ @"title" : @"Codes de triche", @"rows" : cheatRows }];
-    }
-
     return sections;
 }
 
@@ -3110,7 +3586,17 @@ static NSString* AspectModeLabel(uint32_t m) {
     RBBeetleMetalMenuViewController* menu = [[RBBeetleMetalMenuViewController alloc] init];
     menu.sections = [self buildMenuSections];
     __weak __typeof__(self) weakSelf = self;
-    menu.onWillAppear = ^{ [weakSelf reloadMenuData]; };
+    menu.onWillAppear = ^{
+        __typeof__(self) s = weakSelf;
+        if (!s) return;
+        if (s->_pendingHdReloadOnMenuReturn) {
+            s->_pendingHdReloadOnMenuReturn = NO;
+            if (s.api && s.instance) {
+                s.api->reload_hd_textures(s.instance);
+            }
+        }
+        [s reloadMenuData];
+    };
     menu.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
     menu.onQuit = ^{ [weakSelf stopAndDismiss]; };
     _menuVC = menu;
@@ -3211,6 +3697,10 @@ static NSString* AspectModeLabel(uint32_t m) {
     [BeetleMetalSkinOverlay clearImageCache];
     [_translationSession invalidate];
     _translationSession = nil;
+    [_slangHost invalidate];
+    _slangHost = nil;
+    [_cheatManager invalidate];
+    _cheatManager = nil;
 
     // Stop RetroAchievements synchronously BEFORE unload_game() so rcheevos never reads freed RAM.
     NSDictionary* raConfig = self.achievementConfiguration;
@@ -3265,6 +3755,10 @@ static NSString* AspectModeLabel(uint32_t m) {
     }
     [_translationSession invalidate];
     _translationSession = nil;
+    [_slangHost invalidate];
+    _slangHost = nil;
+    [_cheatManager invalidate];
+    _cheatManager = nil;
     if (!_orientationRestored) {
         _orientationRestored = YES;
         BeetleMetalOrientationSetGameMask(0);
@@ -3422,10 +3916,12 @@ static NSString* AspectModeLabel(uint32_t m) {
 
         NeoBeetleMetalLaunchConfig baseCfg{};
         baseCfg.struct_size = sizeof(baseCfg);
-        NSString* romPath    = args[@"romPath"] ?: @"";
-        NSString* systemDir  = args[@"systemDir"] ?: @"";
-        NSString* savesDir   = args[@"savesDir"] ?: @"";
-        NSString* statesDir  = args[@"statesDir"] ?: @"";
+        NSString* romPath           = args[@"romPath"] ?: @"";
+        NSString* systemDir         = args[@"systemDir"] ?: @"";
+        NSString* savesDir          = args[@"savesDir"] ?: @"";
+        NSString* libretroSavesDir  = [args[@"libretroSavesDir"] isKindOfClass:NSString.class] ? args[@"libretroSavesDir"] : nil;
+        NSString* libretroConfigDir = [args[@"libretroConfigDir"] isKindOfClass:NSString.class] ? args[@"libretroConfigDir"] : nil;
+        NSString* statesDir         = args[@"statesDir"] ?: @"";
         NSString* cheatsDir  = args[@"cheatsDir"] ?: @"";
         NSString* skinsDir   = [args[@"skinsDir"] isKindOfClass:NSString.class] ? args[@"skinsDir"] : nil;
         NSString* frontendDir= [args[@"frontendDir"] isKindOfClass:NSString.class] ? args[@"frontendDir"] : nil;
@@ -3456,6 +3952,9 @@ static NSString* AspectModeLabel(uint32_t m) {
         vc.api = gBmCoreAPI;
         vc.instance = inst;
         vc.romPath = romPath;
+        vc.savesDir = savesDir;
+        vc.libretroSavesDir = libretroSavesDir;
+        vc.libretroConfigDir = libretroConfigDir;
         vc.statesDir = statesDir;
         vc.cheatsDir = cheatsDir;
         vc.skinsDir = skinsDir;

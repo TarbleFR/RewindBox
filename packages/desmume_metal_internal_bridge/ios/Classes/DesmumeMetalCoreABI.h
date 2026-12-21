@@ -228,6 +228,12 @@ typedef struct NeoDesmumeMetalAPI {
     // Telemetry & OS lifecycle
     void (*get_stats)(NeoDesmumeMetalStats* outStats);
     void (*notify_memory_pressure)(int level);
+
+    // Optional custom normalized dual-screen placement (0..1 within renderView,
+    // top-left origin) for custom Delta/Manic skins. enabled=0 restores layoutMode.
+    void (*set_custom_screen_rects)(int enabled,
+                                    float topX, float topY, float topW, float topH,
+                                    float botX, float botY, float botW, float botH);
 } NeoDesmumeMetalAPI;
 
 typedef const NeoDesmumeMetalAPI* (*NeoDesmumeMetalGetAPIFn)(uint32_t requestedVersion);

@@ -30,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import watch  # noqa: E402
 
 SYNCABLE = ('skins', 'textures', 'enhancements', 's2arm_pso')
-ALL_REPORTED = (*SYNCABLE, 'cheats', 'shaders')
+ALL_REPORTED = (*SYNCABLE, 'community_skins', 'cheats', 'shaders')
 HEX40 = re.compile(r'^[0-9a-f]{40}$')
 
 
@@ -99,8 +99,19 @@ def _sync_skins(all_rows: list[dict], moved_rows: list[dict]) -> dict:
     builder = ROOT / 'tools/build_skin_overlay_catalog.py'
     output = ROOT / 'assets/data/libretro_skin_overlays.json'
     touched = ['tools/build_skin_overlay_catalog.py', 'assets/data/libretro_skin_overlays.json']
-    replacements = {row['pinned']: row['head'] for row in moved_rows if row.get('head')}
+    # Never advance libretro-overlays (42c21b99) or pocketarch (33dc23be) in-place;
+    # keep all 258 original entries verbatim and update only additive overlay sources.
+    additive_moved = [row for row in moved_rows if row['id'] not in ('libretro-overlays', 'pocketarch') and row.get('head')]
+    if not additive_moved:
+        return {'status': 'current', 'pins': len([r for r in all_rows if r['catalogue'] == 'skins'])}
+    replacements = {row['pinned']: row['head'] for row in additive_moved}
     pins_by_id = {row['id']: row for row in all_rows if row['catalogue'] == 'skins'}
+    extra_flags = (
+        ('libretro-clean-outline', '--clean-outline-clone'),
+        ('oshanotter-overlays', '--oshanotter-clone'),
+        ('slatepad', '--slatepad-clone'),
+        ('retropie-ia-overlays', '--retropie-ia-clone'),
+    )
     try:
         builder.write_text(_replace_pin_shas(builder.read_text(encoding='utf-8'), replacements), encoding='utf-8')
         with tempfile.TemporaryDirectory(prefix='rb-skins-sync-') as tmp:
@@ -109,20 +120,24 @@ def _sync_skins(all_rows: list[dict], moved_rows: list[dict]) -> dict:
             pocket_pin = pins_by_id['pocketarch']
             common_dir = tmp_path / 'common-overlays'
             pocket_dir = tmp_path / 'PocketArch'
-            _clone_at(common_pin['url'], replacements.get(common_pin['pinned'], common_pin['pinned']), common_dir)
-            _clone_at(pocket_pin['url'], replacements.get(pocket_pin['pinned'], pocket_pin['pinned']), pocket_dir)
-            subprocess.run(
-                [sys.executable, str(builder), str(common_dir), str(pocket_dir), str(output)],
-                cwd=ROOT,
-                check=True,
-            )
+            _clone_at(common_pin['url'], common_pin['pinned'], common_dir)
+            _clone_at(pocket_pin['url'], pocket_pin['pinned'], pocket_dir)
+            cmd = [sys.executable, str(builder), str(common_dir), str(pocket_dir), str(output), '--preserve-existing']
+            for source_id, flag in extra_flags:
+                pin = pins_by_id.get(source_id)
+                if not pin:
+                    continue
+                dest = tmp_path / source_id
+                _clone_at(pin['url'], replacements.get(pin['pinned'], pin['pinned']), dest)
+                cmd += [flag, str(dest)]
+            subprocess.run(cmd, cwd=ROOT, check=True)
         parsed = json.loads(output.read_text(encoding='utf-8'))
         if not isinstance(parsed, dict) or not parsed.get('entries') or not parsed.get('sources'):
             raise ValueError('Generated libretro_skin_overlays.json is invalid or empty')
-        return {'status': 'updated', 'entries': len(parsed['entries']), 'moved': [r['id'] for r in moved_rows]}
+        return {'status': 'updated', 'entries': len(parsed['entries']), 'moved': [r['id'] for r in additive_moved]}
     except Exception as error:
         _git_checkout_restore(touched)
-        return {'status': 'failed', 'error': str(error), 'moved': [r['id'] for r in moved_rows]}
+        return {'status': 'failed', 'error': str(error), 'moved': [r['id'] for r in additive_moved]}
 
 
 def _sync_s2arm_pso(moved_rows: list[dict]) -> dict:
@@ -258,7 +273,7 @@ def run_sync(
         if not moved:
             results[catalogue] = {'status': 'current', 'pins': len(cat_rows)}
             continue
-        if catalogue in ('cheats', 'shaders'):
+        if catalogue in ('community_skins', 'cheats', 'shaders'):
             results[catalogue] = {
                 'status': 'upstream_moved_needs_review',
                 'moved': [{'id': r['id'], 'pinned': r['pinned'][:12], 'head': (r.get('head') or '')[:12]} for r in moved],

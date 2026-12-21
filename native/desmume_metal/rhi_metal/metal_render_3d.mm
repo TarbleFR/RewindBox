@@ -105,11 +105,6 @@ static Metal3DSettings gSettings{};
 static std::atomic<uint32_t> gLastPolyCount{0};
 static std::atomic<bool> gPressureFlush{false};
 static std::atomic<uint64_t> gMetalDisplayToken{1};
-// Temporary targeted diagnostic counters (to be removed after IPA measurement)
-static std::atomic<uint64_t> gDiag3DBeginNs{0};
-static std::atomic<uint64_t> gDiag3DGeomNs{0};
-static std::atomic<uint64_t> gDiag3DEndNs{0};
-static std::atomic<uint64_t> gDiag3DTexReloads{0};
 
 static inline void Unpack555ToFloat4(u16 c, float out[4], float alpha = 1.0f) {
     out[0] = float((c >> 0) & 0x1F) / 31.0f;
@@ -490,7 +485,6 @@ public:
         if (pendingFinish_) {
             RenderFinish();
         }
-        const uint64_t diagT0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         if (gPressureFlush.exchange(false, std::memory_order_acq_rel)) {
             ReleaseTextureCache();
         }
@@ -532,11 +526,6 @@ public:
         clearDepth_ = double(_clearAttributes.depth & 0xFFFFFFu) / 16777215.0;
         clearFogBit_ = _clearAttributes.isFogged ? 1.0 : 0.0;
 
-        const uint64_t diagDt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - diagT0;
-        gDiag3DBeginNs.fetch_add(diagDt, std::memory_order_relaxed);
-#ifdef REWINDBOX_PERF
-        rb_perf.render3d += diagDt;
-#endif
         return RENDER3DERROR_NOERR;
     }
 
@@ -611,17 +600,6 @@ public:
     Render3DError RenderGeometry(const GFX3D_State& renderState,
                                  const POLYLIST* /*polyList*/,
                                  const INDEXLIST* /*indexList*/) override {
-        const uint64_t diagT0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-        struct GeomDiagGuard {
-            uint64_t t0;
-            ~GeomDiagGuard() {
-                const uint64_t dt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
-                gDiag3DGeomNs.fetch_add(dt, std::memory_order_relaxed);
-#ifdef REWINDBOX_PERF
-                rb_perf.render3d += dt;
-#endif
-            }
-        } geomDiagGuard{diagT0};
         batches_.clear();
         if (!_clippedPolyList || _clippedPolyCount == 0 || !gRuntime || !gRuntime->Device()) {
             return RENDER3DERROR_NOERR;
@@ -864,17 +842,6 @@ public:
     }
 
     Render3DError EndRender(const u64 /*frameCount*/) override {
-        const uint64_t diagT0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-        struct EndDiagGuard {
-            uint64_t t0;
-            ~EndDiagGuard() {
-                const uint64_t dt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
-                gDiag3DEndNs.fetch_add(dt, std::memory_order_relaxed);
-#ifdef REWINDBOX_PERF
-                rb_perf.render3d += dt;
-#endif
-            }
-        } endDiagGuard{diagT0};
         const uint32_t slot = drawSlot_ & 1u;
         id<MTLTexture> cTex = colorTex_[slot];
         if (!gRuntime || !gRuntime->Device() || !cTex || !polyInfoTex_ || !depthTex_ || !stencilTex_) {
@@ -1959,7 +1926,6 @@ private:
         }
 
         const size_t n = size_t(w) * h;
-        gDiag3DTexReloads.fetch_add(1u, std::memory_order_relaxed);
         unpackScratch_.resize(n);
         // TextureStore::Load unpacks TexFormat_32bpp into RGBA8888 (FragmentColor) and clears isLoadNeeded
         item->Load(unpackScratch_.data());
@@ -2172,15 +2138,6 @@ void NotifyMetal3DMemoryPressure() {
 
 Metal3DDirectOutput GetMetal3DDirectOutput() {
     return gActiveRender3D ? gActiveRender3D->GetDirectOutput() : Metal3DDirectOutput{};
-}
-
-Metal3DDiagSnapshot GetMetal3DDiagSnapshot() {
-    Metal3DDiagSnapshot out{};
-    out.beginNs = gDiag3DBeginNs.load(std::memory_order_relaxed);
-    out.geomNs = gDiag3DGeomNs.load(std::memory_order_relaxed);
-    out.endNs = gDiag3DEndNs.load(std::memory_order_relaxed);
-    out.texReloads = gDiag3DTexReloads.load(std::memory_order_relaxed);
-    return out;
 }
 
 } // namespace DesmumeMetal

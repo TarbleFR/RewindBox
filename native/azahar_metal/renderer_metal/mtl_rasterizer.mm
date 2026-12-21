@@ -138,6 +138,7 @@ void RasterizerMetal::HandleMemoryWarning() {
     cz_target_count = 0;
     cz_target_cursor = 0;
     runtime.ReleaseRetired();
+    runtime.PurgeRecycledTextures(true);
     instance.MaintainResidencySets(true);
     pipeline_cache.TrimTransientMemory();
 }
@@ -181,6 +182,7 @@ bool RasterizerMetal::TickFrame() {
         cz_target_count = 0;
         cz_target_cursor = 0;
         runtime.ReleaseRetired();
+        runtime.PurgeRecycledTextures(true);
         instance.MaintainResidencySets(true);
         pipeline_cache.TrimTransientMemory();
         return true;
@@ -239,8 +241,13 @@ void RasterizerMetal::SyncDrawState() {
     pipeline_info.dynamic_info.blend_color = regs.framebuffer.output_merger.blend_const.raw;
     pipeline_info.state.blending.logic_op = regs.framebuffer.output_merger.logic_op;
 
+    const auto fb_color_fmt = regs.framebuffer.framebuffer.color_format.Value();
+    const bool is_no_alpha_fb =
+        fb_color_fmt == Pica::FramebufferRegs::ColorFormat::RGB565 ||
+        fb_color_fmt == Pica::FramebufferRegs::ColorFormat::RGB8;
     const u32 color_mask = regs.framebuffer.framebuffer.allow_color_write != 0
-                               ? (regs.framebuffer.output_merger.depth_color_mask >> 8) & 0xFu
+                               ? (((regs.framebuffer.output_merger.depth_color_mask >> 8) & 0xFu) &
+                                  (is_no_alpha_fb ? 0x7u : 0xFu))
                                : 0u;
     pipeline_info.state.blending.color_write_mask = static_cast<u16>(color_mask);
 
@@ -842,8 +849,10 @@ void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool sh
     using TexType = Pica::TexturingRegs::TextureConfig::TextureType;
     // Snapshot ARC Metal handles up front instead of keeping Surface&/Sampler& references across
     // GetTextureSurface()/GetTextureCube()/GetSampler(), which can trigger SlotVector::Reserve()!
-    id<MTLTexture> null_2d_view = res_cache.GetSurface(VideoCore::NULL_SURFACE_ID).SampleView();
     id<MTLTexture> null_2d_storage = res_cache.GetSurface(VideoCore::NULL_SURFACE_ID).StorageView();
+    id<MTLTexture> null_2d_view = res_cache.GetSurface(VideoCore::NULL_SURFACE_ID).SampleView();
+    id<MTLTexture> null_cube_storage =
+        res_cache.GetSurface(VideoCore::NULL_SURFACE_CUBE_ID).StorageView();
     id<MTLTexture> null_cube_view =
         res_cache.GetSurface(VideoCore::NULL_SURFACE_CUBE_ID).SampleView();
     id<MTLSamplerState> null_smp_handle = res_cache.GetSampler(VideoCore::NULL_SAMPLER_ID).Handle();
@@ -869,6 +878,7 @@ void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool sh
             if (i == 0) {
                 bound_textures[TEXTURE_SLOT_TEX_CUBE] = null_cube_view;
                 bound_textures[TEXTURE_SLOT_SHADOW_2D] = null_2d_storage;
+                bound_textures[TEXTURE_SLOT_SHADOW_CUBE] = null_cube_storage;
             }
             continue;
         }
@@ -878,9 +888,17 @@ void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool sh
             if (tex.config.width == 0) {
                 bound_textures[TEXTURE_SLOT_TEX_CUBE] = null_cube_view;
                 bound_textures[TEXTURE_SLOT_SHADOW_2D] = null_2d_storage;
+                bound_textures[TEXTURE_SLOT_SHADOW_CUBE] = null_cube_storage;
                 bound_textures[TEXTURE_SLOT_TEX0] = null_2d_view;
                 bound_samplers[0] = null_smp_handle;
                 continue;
+            }
+            {
+                const u32 tf_idx = static_cast<u32>(tex.format);
+                if (tf_idx < 32u) {
+                    LiveMetrics::RecordPicaBit(instance.Metrics().pica_tex_fmt_mask, 1u << tf_idx);
+                }
+                instance.Metrics().RecordPicaStat(PicaDiagStat::TexCube);
             }
             const u32 clamped_levels = std::max<u32>(
                 1u, VideoCore::MipLevels(tex.config.width, tex.config.width,
@@ -901,17 +919,26 @@ void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool sh
             id<MTLTexture> cview = cube.SampleView();
             bound_textures[TEXTURE_SLOT_TEX_CUBE] = cview ? cview : null_cube_view;
             bound_textures[TEXTURE_SLOT_SHADOW_2D] = null_2d_storage;
+            bound_textures[TEXTURE_SLOT_SHADOW_CUBE] = null_cube_storage;
             bound_textures[TEXTURE_SLOT_TEX0] = null_2d_view;
             bound_samplers[0] = smp.Handle();
             continue;
         }
 
         if (i == 0 && tex.config.type.Value() == TexType::Shadow2D) {
+            {
+                const u32 tf_idx = static_cast<u32>(tex.format);
+                if (tf_idx < 32u) {
+                    LiveMetrics::RecordPicaBit(instance.Metrics().pica_tex_fmt_mask, 1u << tf_idx);
+                }
+                instance.Metrics().RecordPicaStat(PicaDiagStat::Shadow2D);
+            }
             Surface& surf = res_cache.GetTextureSurface(tex);
             surf.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
             Sampler& smp = res_cache.GetSampler(tex.config);
             id<MTLTexture> sview = surf.StorageView();
             bound_textures[TEXTURE_SLOT_SHADOW_2D] = sview ? sview : null_2d_storage;
+            bound_textures[TEXTURE_SLOT_SHADOW_CUBE] = null_cube_storage;
             bound_textures[TEXTURE_SLOT_TEX_CUBE] = null_cube_view;
             bound_textures[TEXTURE_SLOT_TEX0] = null_2d_view;
             bound_samplers[0] = smp.Handle();
@@ -919,6 +946,38 @@ void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool sh
         }
 
         if (i == 0 && tex.config.type.Value() == TexType::ShadowCube) {
+            using CubeFace = Pica::TexturingRegs::CubeFace;
+            if (tex.config.width == 0) {
+                bound_textures[TEXTURE_SLOT_SHADOW_CUBE] = null_cube_storage;
+                bound_textures[TEXTURE_SLOT_TEX_CUBE] = null_cube_view;
+                bound_textures[TEXTURE_SLOT_SHADOW_2D] = null_2d_storage;
+                bound_textures[TEXTURE_SLOT_TEX0] = null_2d_view;
+                bound_samplers[0] = null_smp_handle;
+                continue;
+            }
+            {
+                const u32 tf_idx = static_cast<u32>(tex.format);
+                if (tf_idx < 32u) {
+                    LiveMetrics::RecordPicaBit(instance.Metrics().pica_tex_fmt_mask, 1u << tf_idx);
+                }
+                instance.Metrics().RecordPicaStat(PicaDiagStat::ShadowCube);
+            }
+            const VideoCore::TextureCubeConfig cube_cfg{
+                .px = regs.texturing.GetCubePhysicalAddress(CubeFace::PositiveX),
+                .nx = regs.texturing.GetCubePhysicalAddress(CubeFace::NegativeX),
+                .py = regs.texturing.GetCubePhysicalAddress(CubeFace::PositiveY),
+                .ny = regs.texturing.GetCubePhysicalAddress(CubeFace::NegativeY),
+                .pz = regs.texturing.GetCubePhysicalAddress(CubeFace::PositiveZ),
+                .nz = regs.texturing.GetCubePhysicalAddress(CubeFace::NegativeZ),
+                .width = tex.config.width,
+                .levels = 1,
+                .format = tex.format,
+            };
+            Surface& cube = res_cache.GetTextureCube(cube_cfg);
+            cube.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
+            id<MTLTexture> scview = cube.StorageView();
+            bound_textures[TEXTURE_SLOT_SHADOW_CUBE] =
+                (scview && scview.textureType == MTLTextureType2DArray) ? scview : null_cube_storage;
             bound_textures[TEXTURE_SLOT_TEX_CUBE] = null_cube_view;
             bound_textures[TEXTURE_SLOT_SHADOW_2D] = null_2d_storage;
             bound_textures[TEXTURE_SLOT_TEX0] = null_2d_view;
@@ -930,12 +989,22 @@ void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool sh
             tex0_is_2d = true;
             bound_textures[TEXTURE_SLOT_TEX_CUBE] = null_cube_view;
             bound_textures[TEXTURE_SLOT_SHADOW_2D] = null_2d_storage;
+            bound_textures[TEXTURE_SLOT_SHADOW_CUBE] = null_cube_storage;
         }
 
+        {
+            const u32 tf_idx = static_cast<u32>(tex.format);
+            if (tf_idx < 32u) {
+                LiveMetrics::RecordPicaBit(instance.Metrics().pica_tex_fmt_mask, 1u << tf_idx);
+            }
+        }
         Surface& surf = res_cache.GetTextureSurface(tex);
         Sampler& smp = res_cache.GetSampler(tex.config);
         const bool is_feedback =
             fb_color_id && (&res_cache.GetSurface(fb_color_id) == &surf);
+        if (is_feedback) {
+            instance.Metrics().RecordPicaStat(PicaDiagStat::FbCopy);
+        }
         id<MTLTexture> view = is_feedback ? surf.CopyImageView() : surf.SampleView();
         bound_textures[i] = view ? view : null_2d_view;
         bound_samplers[i] = smp.Handle();
@@ -1105,7 +1174,8 @@ void RasterizerMetal::BindDrawResources(bool accelerate_draw) {
                 }
             }
             if ((used_mask & 0x01u) != 0) {
-                for (u32 slot : {TEXTURE_SLOT_TEX_CUBE, TEXTURE_SLOT_SHADOW_2D}) {
+                for (u32 slot :
+                     {TEXTURE_SLOT_TEX_CUBE, TEXTURE_SLOT_SHADOW_2D, TEXTURE_SLOT_SHADOW_CUBE}) {
                     if (bound_textures[slot] && bound_enc_textures[slot] != bound_textures[slot]) {
                         [fs_tbl setTexture:bound_textures[slot].gpuResourceID atIndex:slot];
                         bound_enc_textures[slot] = bound_textures[slot];
@@ -1177,7 +1247,8 @@ void RasterizerMetal::BindDrawResources(bool accelerate_draw) {
         }
     }
     if ((used_mask & 0x01u) != 0) {
-        for (u32 slot : {TEXTURE_SLOT_TEX_CUBE, TEXTURE_SLOT_SHADOW_2D}) {
+        for (u32 slot :
+             {TEXTURE_SLOT_TEX_CUBE, TEXTURE_SLOT_SHADOW_2D, TEXTURE_SLOT_SHADOW_CUBE}) {
             if (bound_textures[slot] && bound_enc_textures[slot] != bound_textures[slot]) {
                 [enc setFragmentTexture:bound_textures[slot] atIndex:slot];
                 bound_enc_textures[slot] = bound_textures[slot];
@@ -1691,8 +1762,13 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     if (!shadow_rendering && color_surf) {
         const u32 cw = color_surf->width;
         const u32 ch = color_surf->height;
-        is_display_fb = (cw == 240u && (ch == 320u || ch == 400u || ch == 480u || ch == 800u)) ||
-                        (ch == 240u && (cw == 320u || cw == 400u || cw == 480u || cw == 800u));
+        const auto match_fb = [](u32 short_side, u32 long_side) noexcept {
+            return (short_side == 240u || short_side == 256u) &&
+                   (long_side == 320u || long_side == 336u || long_side == 400u ||
+                    long_side == 416u || long_side == 480u || long_side == 800u ||
+                    long_side == 832u);
+        };
+        is_display_fb = match_fb(cw, ch) || match_fb(ch, cw);
     }
 
     const auto& ds_state = pipeline_info.state.depth_stencil;
@@ -1704,6 +1780,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         bl.color_write_mask == 0u;
 
     bool succeeded = true;
+    bool drew = false;
     if (accelerate) {
         const u32 num_vertices = regs.pipeline.num_vertices;
         const bool wait_built =
@@ -1759,7 +1836,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                 }
             }
             renderpass_cache.NoteDrawCall();
-            instance.Metrics().draw_calls.fetch_add(1, std::memory_order_relaxed);
+            drew = true;
         }
     } else {
         const bool wait_built =
@@ -1790,7 +1867,80 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                         vertexCount:sw_vertex_count];
             }
             renderpass_cache.NoteDrawCall();
-            instance.Metrics().draw_calls.fetch_add(1, std::memory_order_relaxed);
+            drew = true;
+        }
+    }
+
+    if (drew) {
+        auto& metrics = instance.Metrics();
+        metrics.draw_calls.fetch_add(1, std::memory_order_relaxed);
+        if (shadow_rendering) {
+            metrics.RecordPicaStat(PicaDiagStat::ShadowWr);
+        } else {
+            using CFmt = Pica::FramebufferRegs::ColorFormat;
+            if (using_color_fb && write_color_fb) {
+                const auto fb_cfmt = cur_targets.color_fmt;
+                const u32 cf_idx = static_cast<u32>(fb_cfmt);
+                if (cf_idx < 32u) {
+                    LiveMetrics::RecordPicaBit(metrics.pica_rt_fmt_mask, 1u << cf_idx);
+                }
+                if (fb_cfmt == CFmt::RGB8) {
+                    metrics.RecordPicaStat(PicaDiagStat::RtRgb8);
+                } else if (fb_cfmt == CFmt::RGB565 || fb_cfmt == CFmt::RGB5A1 ||
+                           fb_cfmt == CFmt::RGBA4) {
+                    metrics.RecordPicaStat(PicaDiagStat::Rt16b);
+                }
+            }
+            if (bl.rgb_blend_emulation != 0 || bl.alpha_blend_emulation != 0) {
+                metrics.RecordPicaStat(PicaDiagStat::MinMaxFb);
+            } else if (bl.blend_enable != 0) {
+                using Eq = Pica::FramebufferRegs::BlendEquation;
+                const u32 cm = bl.color_write_mask;
+                const auto rgb_eq = bl.color_blend_eq.Value();
+                const auto a_eq = bl.alpha_blend_eq.Value();
+                if (((cm & 0x7u) != 0u && (rgb_eq == Eq::Min || rgb_eq == Eq::Max)) ||
+                    ((cm & 0x8u) != 0u && (a_eq == Eq::Min || a_eq == Eq::Max))) {
+                    metrics.RecordPicaStat(PicaDiagStat::MinMaxHw);
+                }
+            } else if (write_color_fb &&
+                       bl.logic_op != Pica::FramebufferRegs::LogicOp::Copy) {
+                metrics.RecordPicaStat(PicaDiagStat::LogicOp);
+                const u32 lop_idx = static_cast<u32>(bl.logic_op);
+                if (lop_idx < 32u) {
+                    LiveMetrics::RecordPicaBit(metrics.pica_logic_op_mask, 1u << lop_idx);
+                }
+            }
+            const u32 full_mask =
+                (cur_targets.color_fmt == CFmt::RGB565 || cur_targets.color_fmt == CFmt::RGB8)
+                    ? 0x7u
+                    : 0xFu;
+            if (write_color_fb && bl.color_write_mask != full_mask) {
+                metrics.RecordPicaStat(PicaDiagStat::PartialMask);
+            }
+            if (pipeline_info.dynamic_info.depth_clamp) {
+                metrics.RecordPicaStat(PicaDiagStat::DepthMap);
+            }
+        }
+        const u16 fs_diag = pipeline_cache.CurrentFSDiagBits();
+        if (fs_diag != 0u) {
+            if ((fs_diag & PicaFsDiagBit::ProcTex) != 0u) {
+                metrics.RecordPicaStat(PicaDiagStat::ProcTex);
+            }
+            if ((fs_diag & PicaFsDiagBit::Fog) != 0u) {
+                metrics.RecordPicaStat(PicaDiagStat::Fog);
+            }
+            if ((fs_diag & PicaFsDiagBit::Gas) != 0u) {
+                metrics.RecordPicaStat(PicaDiagStat::Gas);
+            }
+            if ((fs_diag & PicaFsDiagBit::WBuf) != 0u) {
+                metrics.RecordPicaStat(PicaDiagStat::WBuf);
+            }
+            if ((fs_diag & PicaFsDiagBit::TevPrevRgbToA) != 0u) {
+                metrics.RecordPicaStat(PicaDiagStat::TevPrevRgbToA);
+            }
+            if ((fs_diag & PicaFsDiagBit::TwoSidedLit) != 0u) {
+                metrics.RecordPicaStat(PicaDiagStat::TwoSidedLit);
+            }
         }
     }
 

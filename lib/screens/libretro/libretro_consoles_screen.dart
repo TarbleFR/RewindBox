@@ -6,6 +6,8 @@ import 'package:provider/provider.dart';
 
 import '../../l10n/console_manager_locale.dart';
 import '../../l10n/libretro_locale.dart';
+import '../../l10n/texture_catalog_locale.dart';
+import '../../services/texture_catalog_service.dart';
 import '../../models/system_model.dart';
 import '../../providers/sqlite_config_provider.dart';
 import '../../repositories/system_repository.dart';
@@ -685,6 +687,16 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
     );
   }
 
+  Future<void> _openTextures(ConsoleEntry entry) async {
+    final opened = await TextureCatalogService.openConsole(
+      entry.importSystem,
+      consoleKey: entry.id,
+    );
+    if (!opened && mounted) {
+      _notice(TextureCatalogLocale.text(_locale, 'openFailed'));
+    }
+  }
+
   Future<void> _open3dsSystem() => LibretroEngineSettingsPanel.pushPage(
     context,
     LibretroEnginePage.systemData3ds,
@@ -1106,6 +1118,15 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
             label: Text(_t('skins')),
           ),
         ),
+      if (console == null && TextureCatalogService.supports(entry.importSystem))
+        LibretroFocusRing(
+          child: OutlinedButton.icon(
+            key: ValueKey('console-textures-${entry.id}'),
+            onPressed: busy ? null : () => _openTextures(entry),
+            icon: const Icon(Icons.hd_outlined),
+            label: Text(TextureCatalogLocale.text(_locale, 'menuTitle')),
+          ),
+        ),
       if (entry.engine == ConsoleEngine.armsx2)
         LibretroFocusRing(
           child: OutlinedButton.icon(
@@ -1138,6 +1159,15 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
             label: Text(_t('skins')),
           ),
         ),
+        if (TextureCatalogService.supports(entry.importSystem))
+          LibretroFocusRing(
+            child: OutlinedButton.icon(
+              key: ValueKey('libretro-console-textures-${console.id}'),
+              onPressed: busy ? null : () => _openTextures(entry),
+              icon: const Icon(Icons.hd_outlined),
+              label: Text(TextureCatalogLocale.text(_locale, 'menuTitle')),
+            ),
+          ),
         LibretroFocusRing(
           child: OutlinedButton.icon(
             key: ValueKey('libretro-console-resolution-${console.id}'),

@@ -625,11 +625,19 @@ struct AzaharFGCopyOut {
     float2 uv;
 };
 
-vertex AzaharFGCopyOut azahar_fg_copy_vert(uint vid [[vertex_id]]) {
+vertex AzaharFGCopyOut azahar_fg_copy_vert(
+    uint vid [[vertex_id]],
+    constant float4& rect_ndc [[buffer(0)]]) {
+    constexpr float2 kCorners[6] = {
+        float2(0.0f, 0.0f), float2(1.0f, 0.0f), float2(0.0f, 1.0f),
+        float2(1.0f, 0.0f), float2(1.0f, 1.0f), float2(0.0f, 1.0f),
+    };
+    const float2 c = kCorners[vid % 6u];
     AzaharFGCopyOut o;
-    float2 p = float2((vid == 1u) ? 3.0f : -1.0f, (vid == 2u) ? 3.0f : -1.0f);
-    o.pos = float4(p, 0.0f, 1.0f);
-    o.uv = float2((p.x + 1.0f) * 0.5f, (1.0f - p.y) * 0.5f);
+    o.pos = float4(rect_ndc.x + c.x * rect_ndc.z,
+                   rect_ndc.y + (1.0f - c.y) * rect_ndc.w,
+                   0.0f, 1.0f);
+    o.uv = c;
     return o;
 }
 

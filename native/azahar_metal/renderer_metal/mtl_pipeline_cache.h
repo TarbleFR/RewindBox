@@ -184,7 +184,12 @@ struct PipelineInfo {
             state.blending.logic_op == Pica::FramebufferRegs::LogicOp::NoOp) {
             return 0;
         }
-        return state.blending.color_write_mask;
+        u32 mask = state.blending.color_write_mask;
+        if (state.attachments.color == VideoCore::PixelFormat::RGB565 ||
+            state.attachments.color == VideoCore::PixelFormat::RGB8) {
+            mask &= 0x7u;
+        }
+        return mask;
     }
 
     bool IsDepthWriteEnabled() const noexcept {
@@ -268,6 +273,7 @@ public:
     bool CurrentFSUsesFramebufferFetch() const noexcept { return current_fs_uses_fb_fetch; }
     u8 CurrentFSUsedTexMask() const noexcept { return current_fs_used_tex_mask; }
     bool CurrentFSAlphaTestNever() const noexcept { return current_fs_alpha_test_never; }
+    u16 CurrentFSDiagBits() const noexcept { return current_fs_diag_bits; }
 
     /// Binds pipeline, depth-stencil, viewport, scissor, cull, and blend state onto active encoder.
     /// Returns true if a valid pipeline (specialized or fallback) was bound.
@@ -411,8 +417,13 @@ private:
     mutable std::mutex compile_lib4_mutex;
     mutable std::shared_mutex serializer4_mutex;
     mutable std::mutex manifest_mutex;
+    struct FsConfigCacheEntry {
+        u64 canonical_hash{0};
+        u16 diag_bits{0};
+    };
+
     std::unordered_map<u64, u64> vs_config_to_hash;
-    std::unordered_map<u64, u64> fs_config_to_hash;
+    std::unordered_map<u64, FsConfigCacheEntry> fs_config_to_hash;
     tsl::robin_map<u64, std::shared_ptr<CompiledFunctionEntry>> vs_cache;
     tsl::robin_map<u64, std::shared_ptr<CompiledFunctionEntry>> fs_cache;
     tsl::robin_map<u64, std::shared_ptr<CompiledPipelineEntry>> pso_cache;
@@ -430,6 +441,7 @@ private:
     bool current_fs_uses_fb_fetch{false};
     u8 current_fs_used_tex_mask{0x0Fu};
     bool current_fs_alpha_test_never{false};
+    u16 current_fs_diag_bits{0};
 
 #ifdef __OBJC__
     static constexpr std::size_t PSO_MRU_SIZE = 32;

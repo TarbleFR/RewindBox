@@ -141,12 +141,23 @@ def pins():
             seen.add((f'https://github.com/{repository}', commit))
             add('cheats', identifier + ':origin', identifier + ' (origin download)', f'https://github.com/{repository}', commit)
 
-    # Skin overlays: the two pinned overlay repositories of build_skin_overlay_catalog.py.
+    # Skin overlays: the pinned overlay repositories of build_skin_overlay_catalog.py.
     skins_src = assignments(ROOT / 'tools/build_skin_overlay_catalog.py', {'SOURCES'})
     for identifier, source in (skins_src.get('SOURCES') or {}).items():
         repo, commit = source.get('repository'), source.get('commit')
         if repo and commit:
             add('skins', identifier, source.get('name', identifier), f'https://github.com/{repo}', commit)
+
+    # Community controller skins: pinned GitHub repositories of build_community_skin_catalog.py.
+    comm_builder = ROOT / 'tools/skins/build_community_skin_catalog.py'
+    if comm_builder.exists():
+        comm_src = assignments(comm_builder, {'PINNED_REPOS'})
+        for identifier, repo_spec in (comm_src.get('PINNED_REPOS') or {}).items():
+            if not isinstance(repo_spec, dict):
+                continue
+            repo, commit = repo_spec.get('repository'), repo_spec.get('commit')
+            if repo and commit:
+                add('community_skins', identifier, repo_spec.get('name') or repo, f'https://github.com/{repo}', commit)
 
     # S2Arm PSO catalog: seedds/nxnative pinned commit.
     pso_index = ROOT / 'assets/data/s2arm_pso_catalog_index.json'

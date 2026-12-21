@@ -196,6 +196,15 @@ typedef struct NeoAzaharMetalAPI {
   /* MetalFX Spatial & Frame Interpolation runtime setters (appended; check api->size) */
   void (*set_metalfx_spatial)(uint8_t enabled);
   void (*set_frame_interp)(uint32_t mode, uint32_t target_hz, uint32_t max_display_hz);
+
+  /* Live 3DS Gateway cheat file reload (<user_dir>/cheats/<TITLEID>.txt; check api->size) */
+  int (*reload_cheats)(char* error, size_t capacity);
+
+  /* Live HD custom textures toggle/load and custom skin screen layout (check api->size) */
+  void (*set_custom_textures)(uint8_t enabled);
+  void (*set_custom_layout)(uint32_t top_x, uint32_t top_y, uint32_t top_w, uint32_t top_h,
+                            uint32_t bot_x, uint32_t bot_y, uint32_t bot_w, uint32_t bot_h,
+                            uint8_t enabled);
 } NeoAzaharMetalAPI;
 
 typedef const NeoAzaharMetalAPI* (*NeoAzaharMetalGetAPIFn)(uint32_t version);

@@ -264,20 +264,13 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                 if (!cb4) {
                     return;
                 }
-                const bool is_high_res =
-                    !shadow_rendering &&
-                    (static_cast<u64>(target_w) * static_cast<u64>(target_h) >= 1'500'000ULL);
-                const int ts_tok = scheduler.BeginGpuStage4(
-                    is_high_res ? GpuStage4::PicaHighRes : GpuStage4::PicaOther);
                 MTL4RenderPassDescriptor* desc4 = [[MTL4RenderPassDescriptor alloc] init];
                 fill_descriptor(desc4);
                 id<MTL4RenderCommandEncoder> enc4 =
                     [(id<MTL4CommandBuffer>)cb4 renderCommandEncoderWithDescriptor:desc4];
                 if (!enc4) {
-                    scheduler.EndGpuStage4(ts_tok, false);
                     return;
                 }
-                active_ts_token4 = ts_tok;
                 enc4.label = shadow_rendering ? @"AzaharMetal.ShadowPass4"
                                               : @"AzaharMetal.PicaPass4";
                 scheduler.EmitRenderPassEntryBarrier4(enc4);
@@ -349,8 +342,6 @@ void RenderManager::EndRendering() {
                         std::chrono::steady_clock::now() - t0)
                         .count());
                 instance.Metrics().flush_end_enc_ns.fetch_add(dt_ns, std::memory_order_relaxed);
-                scheduler.EndGpuStage4(active_ts_token4, true);
-                active_ts_token4 = -1;
             }
 #endif
             active_encoder4 = nil;

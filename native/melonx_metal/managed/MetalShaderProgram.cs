@@ -1680,7 +1680,7 @@ internal sealed class MetalProgram : IProgram
     {
         if (Interlocked.CompareExchange(ref _compileClaimed, 1, 0) == 0)
         {
-            CompileSync();
+            CompileSync(fromWorker: true);
         }
     }
 
@@ -1688,7 +1688,7 @@ internal sealed class MetalProgram : IProgram
     {
         if (Interlocked.CompareExchange(ref _compileClaimed, 1, 0) == 0)
         {
-            CompileDeferredSync();
+            CompileDeferredSync(fromWorker: true);
         }
     }
 
@@ -1726,7 +1726,7 @@ internal sealed class MetalProgram : IProgram
             _scheduler.EnterSyncCompile();
             try
             {
-                CompileDeferredSync();
+                CompileDeferredSync(fromWorker: false);
             }
             finally
             {
@@ -2040,7 +2040,7 @@ internal sealed class MetalProgram : IProgram
             {
                 if (Interlocked.CompareExchange(ref _compileClaimed, 1, 0) == 0)
                 {
-                    CompileSync();
+                    CompileSync(fromWorker: false);
                 }
                 else
                 {
@@ -2326,7 +2326,53 @@ internal sealed class MetalProgram : IProgram
         }
     }
 
-    private void CompileDeferredSync()
+    private void TryEnqueueStatePrewarmLocked(bool initFlipVertY, int initVsIdx, bool useDemandLane)
+    {
+        if (_isCompute ||
+            !_info.State.HasValue ||
+            Volatile.Read(ref _disposed) != 0 ||
+            !_graphicsPipelines.IsEmpty ||
+            Volatile.Read(ref _vertexVariantHandles[initVsIdx]) == 0)
+        {
+            return;
+        }
+
+        int availPrewarm = HostMemoryBudget.DeviceAvailablePercent;
+        if (availPrewarm >= 0 && availPrewarm < 15)
+        {
+            return;
+        }
+
+        ProgramPipelineState st = _info.State.Value;
+        var prewarmDesc = BuildPipelineDescFromProgramState(in st, _vertexVariantFirstVbSlots[initVsIdx]);
+        prewarmDesc.ArchiveOnlyFastLookup = 0;
+        var key = BuildKeyFromDesc(in prewarmDesc, st.Topology, flipVertY: initFlipVertY);
+        if (_failedGraphicsPipelines.ContainsKey(key) ||
+            _graphicsPipelines.ContainsKey(key) ||
+            !_pendingGraphicsPipelines.TryAdd(key, 1))
+        {
+            return;
+        }
+
+        _scheduler.Enqueue(() =>
+        {
+            try
+            {
+                if (Volatile.Read(ref _disposed) == 0 &&
+                    Volatile.Read(ref _nativeReady) != 0)
+                {
+                    GetOrCreateGraphicsPipeline(in prewarmDesc, in key, trackSync: false);
+                }
+            }
+            finally
+            {
+                _pendingGraphicsPipelines.TryRemove(key, out _);
+                SignalWaiters();
+            }
+        }, demand: useDemandLane, urgent: false);
+    }
+
+    private void CompileDeferredSync(bool fromWorker)
     {
         lock (_compileSync)
         {
@@ -2454,23 +2500,11 @@ internal sealed class MetalProgram : IProgram
                     Volatile.Write(ref _nativeReady, 1);
                     SignalWaiters();
 
-                    int availPrewarm = HostMemoryBudget.DeviceAvailablePercent;
-                    if (!_isCompute && Volatile.Read(ref _everBound) == 0 && _info.State.HasValue &&
-                        Volatile.Read(ref _vertexVariantHandles[initVsIdx]) != 0 &&
-                        _isGameplayActive?.Invoke() != true &&
-                        (availPrewarm < 0 || availPrewarm >= 18))
+                    if (fromWorker)
                     {
-                        ProgramPipelineState st = _info.State.Value;
-                        var prewarmDesc = BuildPipelineDescFromProgramState(in st, _vertexVariantFirstVbSlots[initVsIdx]);
-                        prewarmDesc.ArchiveOnlyFastLookup = 0;
-                        var key = BuildKeyFromDesc(in prewarmDesc, st.Topology, flipVertY: initFlipVertY);
-                        _scheduler.Enqueue(() =>
-                        {
-                            if (Volatile.Read(ref _disposed) == 0)
-                            {
-                                GetOrCreateGraphicsPipeline(in prewarmDesc, in key, trackSync: false);
-                            }
-                        }, demand: false);
+                        bool gameplayDemanded = _isGameplayActive?.Invoke() == true &&
+                                                Volatile.Read(ref _demandEscalated) != 0;
+                        TryEnqueueStatePrewarmLocked(initFlipVertY, initVsIdx, useDemandLane: gameplayDemanded);
                     }
                 }
                 else
@@ -2549,7 +2583,7 @@ internal sealed class MetalProgram : IProgram
         }
     }
 
-    private void CompileSync()
+    private void CompileSync(bool fromWorker)
     {
         lock (_compileSync)
         {
@@ -2680,23 +2714,12 @@ internal sealed class MetalProgram : IProgram
                     _status = ProgramLinkStatus.Failure;
                 }
 
-                int availSyncPrewarm = HostMemoryBudget.DeviceAvailablePercent;
-                if (allOk && !_isCompute && Volatile.Read(ref _everBound) == 0 && _info.State.HasValue &&
-                    Volatile.Read(ref _vertexVariantHandles[initVsIdx]) != 0 &&
-                    _isGameplayActive?.Invoke() != true &&
-                    (availSyncPrewarm < 0 || availSyncPrewarm >= 18))
+                if (allOk && fromWorker)
                 {
-                    ProgramPipelineState st = _info.State.Value;
-                    var prewarmDesc = BuildPipelineDescFromProgramState(in st, _vertexVariantFirstVbSlots[initVsIdx]);
-                    prewarmDesc.ArchiveOnlyFastLookup = 0;
-                    var key = BuildKeyFromDesc(in prewarmDesc, st.Topology, flipVertY: initFlipVertY);
-                    _scheduler.Enqueue(() =>
-                    {
-                        if (Volatile.Read(ref _disposed) == 0)
-                        {
-                            GetOrCreateGraphicsPipeline(in prewarmDesc, in key, trackSync: false);
-                        }
-                    }, demand: false);
+                    TryEnqueueStatePrewarmLocked(
+                        initFlipVertY,
+                        initVsIdx,
+                        useDemandLane: _isGameplayActive?.Invoke() == true);
                 }
             }
             catch (Exception ex)

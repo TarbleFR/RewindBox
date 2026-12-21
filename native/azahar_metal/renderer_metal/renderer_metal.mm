@@ -31,12 +31,15 @@ struct ScreenRectVertex {
     Common::Vec2f tex_coord;
 };
 
-constexpr std::array<f32, 16> MakeOrthographicMatrix(u32 width, u32 height) {
+constexpr std::array<f32, 16> MakeOrthographicSubRectMatrix(u32 origin_x, u32 origin_y, u32 width,
+                                                            u32 height) {
+    const f32 ox = static_cast<f32>(origin_x);
+    const f32 oy = static_cast<f32>(origin_y);
     const f32 w = static_cast<f32>(std::max<u32>(1u, width));
     const f32 h = static_cast<f32>(std::max<u32>(1u, height));
     return {
-        2.0f / w, 0.0f,     0.0f, -1.0f,
-        0.0f,     2.0f / h, 0.0f, -1.0f,
+        2.0f / w, 0.0f,     0.0f, -1.0f - (2.0f * ox / w),
+        0.0f,     2.0f / h, 0.0f, -1.0f - (2.0f * oy / h),
         0.0f,     0.0f,     1.0f,  0.0f,
         0.0f,     0.0f,     0.0f,  1.0f,
     };
@@ -958,7 +961,8 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
                 any_spatial_active, std::memory_order_relaxed);
         }
 
-        auto encode_compose_to = [&](id cmd_obj, id<MTLTexture> target_tex, u32 dw, u32 dh) {
+        auto encode_compose_to = [&](id cmd_obj, id<MTLTexture> target_tex, u32 dw, u32 dh,
+                                     u32 origin_x, u32 origin_y, u32 view_w, u32 view_h) {
             if (!cmd_obj || !target_tex || dw == 0u || dh == 0u) return;
 
             const auto stereo = layout.render_3d_mode;
@@ -1023,7 +1027,8 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
                             [fs_tbl setSamplerState:smp.gpuResourceID atIndex:0];
                         }
 
-                        draw_info.modelview = MakeOrthographicMatrix(layout.width, layout.height);
+                        draw_info.modelview =
+                            MakeOrthographicSubRectMatrix(origin_x, origin_y, view_w, view_h);
                         DrawTopScreen(enc4, layout, layout.top_screen);
                         DrawBottomScreen(enc4, layout, layout.bottom_screen);
                     }
@@ -1061,7 +1066,8 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
                 }
                 [enc setFragmentSamplerState:smp atIndex:0];
 
-                draw_info.modelview = MakeOrthographicMatrix(layout.width, layout.height);
+                draw_info.modelview =
+                    MakeOrthographicSubRectMatrix(origin_x, origin_y, view_w, view_h);
                 DrawTopScreen(enc, layout, layout.top_screen);
                 DrawBottomScreen(enc, layout, layout.bottom_screen);
             }
@@ -1125,15 +1131,84 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
 
         // Path A: Opt-in MetalFX Frame Interpolation (3-CB split, primary display only).
         if (!is_secondary && present_enhancer) {
+            // Compute tight 16-px aligned active bounding box enclosing all visible 3DS screens
+            // (for mono / overlay-stereo modes) so MetalFX FI never wastes GPU/VRAM on black
+            // letterbox / Dynamic Island margins while keeping native screens 1:1 Retina sharp.
+            u32 fi_box_x = 0u;
+            u32 fi_box_y = 0u;
+            u32 fi_box_w = layout.width;
+            u32 fi_box_h = layout.height;
+            const bool can_tighten_box =
+                (layout.render_3d_mode == Settings::StereoRenderOption::Off ||
+                 layout.render_3d_mode == Settings::StereoRenderOption::Anaglyph ||
+                 layout.render_3d_mode == Settings::StereoRenderOption::Interlaced ||
+                 layout.render_3d_mode == Settings::StereoRenderOption::ReverseInterlaced);
+            if (can_tighten_box) {
+                u32 min_x = layout.width;
+                u32 min_y = layout.height;
+                u32 max_x = 0u;
+                u32 max_y = 0u;
+                auto include_rect = [&](const Common::Rectangle<u32>& r) {
+                    const u32 rw = r.GetWidth();
+                    const u32 rh = r.GetHeight();
+                    if (rw == 0u || rh == 0u) return;
+                    const u32 rx0 = std::min(r.left, layout.width);
+                    const u32 ry0 = std::min(r.top, layout.height);
+                    const u32 rx1 = std::min(r.left + rw, layout.width);
+                    const u32 ry1 = std::min(r.top + rh, layout.height);
+                    if (rx1 > rx0 && ry1 > ry0) {
+                        min_x = std::min(min_x, rx0);
+                        min_y = std::min(min_y, ry0);
+                        max_x = std::max(max_x, rx1);
+                        max_y = std::max(max_y, ry1);
+                    }
+                };
+                if (layout.top_screen_enabled) {
+                    include_rect(layout.top_screen);
+                }
+                if (layout.bottom_screen_enabled) {
+                    include_rect(layout.bottom_screen);
+                }
+                if (max_x > min_x && max_y > min_y) {
+                    const u32 x0 = min_x & ~15u;
+                    const u32 y0 = min_y & ~15u;
+                    const u32 x1 = std::min(layout.width, (max_x + 15u) & ~15u);
+                    const u32 y1 = std::min(layout.height, (max_y + 15u) & ~15u);
+                    if (x1 >= x0 + 128u && y1 >= y0 + 128u) {
+                        fi_box_x = x0;
+                        fi_box_y = y0;
+                        fi_box_w = x1 - x0;
+                        fi_box_h = y1 - y0;
+                    }
+                }
+            }
             const FiFramePlan fi_plan = present_enhancer->EvaluateFiFrame(
-                scheduler, layout.width, layout.height, secondary_layer != nil, fl,
+                scheduler, fi_box_x, fi_box_y, fi_box_w, fi_box_h, secondary_layer != nil, fl,
                 dups_before_unique, live_debug);
             if (fi_plan.run_fi) {
+                const float wf = static_cast<float>(std::max<u32>(1u, layout.width));
+                const float hf = static_cast<float>(std::max<u32>(1u, layout.height));
+                const std::array<float, 4> fi_rect_ndc = {
+                    (static_cast<float>(fi_box_x) / wf) * 2.0f - 1.0f,
+                    1.0f - (static_cast<float>(fi_box_y + fi_box_h) / hf) * 2.0f,
+                    (static_cast<float>(fi_box_w) / wf) * 2.0f,
+                    (static_cast<float>(fi_box_h) / hf) * 2.0f,
+                };
+                const std::array<float, 4> bg_color = {
+                    Settings::values.bg_red.GetValue(),
+                    Settings::values.bg_green.GetValue(),
+                    Settings::values.bg_blue.GetValue(),
+                    1.0f,
+                };
+                auto encode_fi_compose = [&](id cmd_obj, id<MTLTexture> target_tex, u32 dw, u32 dh) {
+                    encode_compose_to(cmd_obj, target_tex, dw, dh, fi_box_x, fi_box_y, fi_box_w,
+                                      fi_box_h);
+                };
                 u64 fi_source_ptick = 0u;
                 const bool handled = present_enhancer->ExecuteSplitFiPresent(
                     scheduler, layer, fi_plan, any_spatial_active, spatial_active_slots,
-                    encode_compose_to, layout.width, layout.height, live_debug, fi_source_ptick,
-                    drawable_wait_ms);
+                    encode_fi_compose, layout.width, layout.height, fi_box_w, fi_box_h,
+                    fi_rect_ndc, bg_color, live_debug, fi_source_ptick, drawable_wait_ms);
                 if (handled) {
                     mark_present_ticks(fi_source_ptick);
                     return;
@@ -1168,7 +1243,8 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
             if (any_spatial_active && present_enhancer) {
                 present_enhancer->EncodeSpatial(cmd_obj, is_m4, spatial_active_slots);
             }
-            encode_compose_to(cmd_obj, drawable.texture, dw, dh);
+            encode_compose_to(cmd_obj, drawable.texture, dw, dh, 0u, 0u, layout.width,
+                              layout.height);
         };
 
         const double pace_period_s =

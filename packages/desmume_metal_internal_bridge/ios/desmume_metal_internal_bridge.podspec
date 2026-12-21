@@ -19,13 +19,15 @@ MetalFX Frame Interpolation, and CoreAudio sink behind a versioned C ABI
   s.preserve_paths   = 'ThirdParty/**/*'
   s.dependency 'Flutter'
   s.dependency 'achievement_translation'
+  s.dependency 'external_display'
+  s.dependency 'neo_cheat_catalog'
   s.dependency 'retro_achievements_session'
   s.dependency 'rewind_translation'
   s.platform = :ios, '18.0'
   s.ios.deployment_target = '18.0'
-  s.frameworks = 'UIKit', 'Foundation', 'GameController', 'QuartzCore', 'Security', 'CoreHaptics', 'AVFoundation', 'Metal'
+  s.frameworks = 'UIKit', 'Foundation', 'GameController', 'QuartzCore', 'Security', 'CoreHaptics', 'AVFoundation', 'Metal', 'CoreGraphics', 'UniformTypeIdentifiers'
   s.weak_frameworks = 'MetalFX'
-  s.libraries = 'c++'
+  s.libraries = 'c++', 'z'
   s.pod_target_xcconfig = {
     'DEFINES_MODULE' => 'YES',
     'CLANG_CXX_LANGUAGE_STANDARD' => 'c++20',

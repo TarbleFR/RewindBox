@@ -188,13 +188,46 @@ void LiveDebugLogger::WriterLoop() {
                                 w.metalfx_spatial_active ? 1 : 0,
                                 w.fi_active ? 1 : 0,
                                 w.interp_fps);
+                            static_assert(LiveMetrics::kPicaDiagCount <= 31,
+                                          "PicaDiagStat exceeds 31-bit presence mask");
+                            u32 pica_present_mask = 0u;
+                            for (std::size_t p = 0; p < LiveMetrics::kPicaDiagCount; ++p) {
+                                if (w.d_pica_diag[p] > 0) {
+                                    pica_present_mask |= (1u << static_cast<u32>(p));
+                                }
+                            }
+                            if (w.d_pso_fallback > 0) {
+                                pica_present_mask |= (1u << 31u);
+                            }
+                            const bool has_pica_diag =
+                                w.pica_rt_fmt_mask != 0u || w.pica_tex_fmt_mask != 0u ||
+                                w.pica_logic_op_mask != 0u || pica_present_mask != 0u;
+                            u64 pica_sig = 0ULL;
+                            if (has_pica_diag) {
+                                pica_sig = (static_cast<u64>(pica_present_mask) << 32) ^
+                                           (static_cast<u64>(w.pica_rt_fmt_mask & 0xFFu) << 24) ^
+                                           (static_cast<u64>(w.pica_tex_fmt_mask & 0xFFFFu) << 8) ^
+                                           static_cast<u64>(w.pica_logic_op_mask & 0xFFFFu);
+                                if (pica_sig == 0ULL) {
+                                    pica_sig = 1ULL;
+                                }
+                            }
                             const bool diag_urgent =
                                 w.d_waits > 0 || w.avg_cpu_ms >= 1.5 || w.avg_fl_res_ms >= 0.5 ||
                                 w.d_res_adds >= 8;
                             const bool diag_gpu_periodic =
-                                !diag_urgent && (w.avg_gpu_ms >= 8.0 || w.avg_fi_gpu_ms > 0.0) &&
-                                ((++gpu_diag_window_counter % 2u) == 1u);
-                            if (diag_urgent || diag_gpu_periodic) {
+                                !diag_urgent && (w.avg_gpu_ms >= 14.5 || w.avg_fi_gpu_ms > 0.0) &&
+                                ((++gpu_diag_window_counter % 4u) == 1u);
+                            const bool diag_pica_changed =
+                                has_pica_diag && (pica_sig != last_logged_pica_sig);
+                            const bool diag_pica_periodic =
+                                !diag_urgent && !diag_gpu_periodic && !diag_pica_changed &&
+                                has_pica_diag && ((++pica_diag_window_counter % 4u) == 1u);
+                            if (diag_urgent || diag_gpu_periodic || diag_pica_changed ||
+                                diag_pica_periodic) {
+                                if (has_pica_diag) {
+                                    last_logged_pica_sig = pica_sig;
+                                }
                                 static constexpr std::array<const char*,
                                                             LiveMetrics::kWaitReasonCount>
                                     kWaitNames = {
@@ -215,7 +248,15 @@ void LiveDebugLogger::WriterLoop() {
                                         "rot", "cur", "binit", "base", "copy",
                                         "sc",  "sh",  "mat",   "oth",
                                     };
-                                char diag_buf[1280];
+                                static constexpr std::array<const char*,
+                                                            LiveMetrics::kPicaDiagCount>
+                                    kPicaDiagNames = {
+                                        "rgb8",  "rt16",  "mm_hw", "mm_fb", "lop",   "shw",
+                                        "sh2",   "shc",   "cube",  "ptx",   "fog",   "gas",
+                                        "p2a",   "lit2s", "fbc",   "pmask", "wbuf",  "dmap",
+                                        "r_d2r", "r_r2d", "r_p16",
+                                    };
+                                char diag_buf[1536];
                                 int pos = 0;
                                 auto append_fmt = [&](const char* fmt, ...) {
                                     if (pos >= static_cast<int>(sizeof(diag_buf)) - 1) {
@@ -247,22 +288,6 @@ void LiveDebugLogger::WriterLoop() {
                                         " gpu_3ds=%.2fms gpu_fi=%.2fms fi_nd=%.2fms(%llu)",
                                         w.avg_gpu_3ds_ms, w.avg_fi_gpu_ms, w.avg_async_nd_ms,
                                         static_cast<unsigned long long>(w.d_async_nd_cnt));
-                                }
-                                u64 total_ts_spans = 0;
-                                for (std::size_t g = 0; g < LiveMetrics::kGpuStage4Count; ++g) {
-                                    total_ts_spans += w.d_gpu_stage_count[g];
-                                }
-                                if (total_ts_spans > 0) {
-                                    append_fmt(
-                                        " ts=%.2f/%.2f/%.2f|%.2f/%.2f/%.2f/%.2fms"
-                                        "(hi=%llu,oth=%llu,blt=%llu)",
-                                        w.avg_gpu_stage_ms[0], w.avg_gpu_stage_ms[1],
-                                        w.avg_gpu_stage_ms[2], w.avg_gpu_stage_ms[3],
-                                        w.avg_gpu_stage_ms[4], w.avg_gpu_stage_ms[5],
-                                        w.avg_gpu_stage_ms[6],
-                                        static_cast<unsigned long long>(w.d_gpu_stage_count[0]),
-                                        static_cast<unsigned long long>(w.d_gpu_stage_count[1]),
-                                        static_cast<unsigned long long>(w.d_gpu_stage_count[2]));
                                 }
                                 for (std::size_t r = 0; r < LiveMetrics::kWaitReasonCount; ++r) {
                                     if (w.d_wait_reasons[r] > 0) {
@@ -328,6 +353,25 @@ void LiveDebugLogger::WriterLoop() {
                                                 (1024.0 * 1024.0),
                                             static_cast<unsigned long long>(
                                                 w.d_stream_buf_self_flushes[b]));
+                                    }
+                                }
+                                if (has_pica_diag) {
+                                    append_fmt(" pica=rt=0x%x,tf=0x%x", w.pica_rt_fmt_mask,
+                                               w.pica_tex_fmt_mask);
+                                    if (w.pica_logic_op_mask != 0u) {
+                                        append_fmt(",lopm=0x%x", w.pica_logic_op_mask);
+                                    }
+                                    for (std::size_t p = 0; p < LiveMetrics::kPicaDiagCount; ++p) {
+                                        if (w.d_pica_diag[p] > 0) {
+                                            append_fmt(",%s:%llu", kPicaDiagNames[p],
+                                                       static_cast<unsigned long long>(
+                                                           w.d_pica_diag[p]));
+                                        }
+                                    }
+                                    if (w.d_pso_fallback > 0) {
+                                        append_fmt(",pso_fb:%llu",
+                                                   static_cast<unsigned long long>(
+                                                       w.d_pso_fallback));
                                     }
                                 }
                                 diag_buf[pos] = '\0';
@@ -401,14 +445,16 @@ void LiveDebugLogger::Open(const std::string& log_path, u32 scale, bool jit, boo
     prev_residency_removes = 0;
     prev_tex_alloc_count.fill(0);
     prev_tex_alloc_bytes.fill(0);
+    prev_pica_diag.fill(0);
+    prev_pso_fallback = 0;
     prev_gpu_time_ns = 0;
     prev_gpu_3ds_time_ns = 0;
-    prev_gpu_stage_ns.fill(0);
-    prev_gpu_stage_count.fill(0);
     prev_async_nd_ns = 0;
     prev_async_nd_count = 0;
     prev_gpu_cmdbufs = 0;
     gpu_diag_window_counter = 0;
+    pica_diag_window_counter = 0;
+    last_logged_pica_sig = 0;
     prev_pso_hits = 0;
     prev_pso_compiles = 0;
     prev_archive_hits = 0;
@@ -514,12 +560,15 @@ void LiveDebugLogger::ResetWindow(LiveMetrics& metrics, Core::System& system) {
         prev_tex_alloc_bytes[s] = metrics.tex_alloc_bytes[s].load(std::memory_order_relaxed);
     }
     metrics.win_max_alloc_bytes.store(0, std::memory_order_relaxed);
+    for (std::size_t p = 0; p < LiveMetrics::kPicaDiagCount; ++p) {
+        prev_pica_diag[p] = metrics.pica_diag[p].load(std::memory_order_relaxed);
+    }
+    prev_pso_fallback = metrics.pso_fallback_draws.load(std::memory_order_relaxed);
+    metrics.pica_rt_fmt_mask.store(0, std::memory_order_relaxed);
+    metrics.pica_tex_fmt_mask.store(0, std::memory_order_relaxed);
+    metrics.pica_logic_op_mask.store(0, std::memory_order_relaxed);
     prev_gpu_time_ns = metrics.gpu_time_ns.load(std::memory_order_relaxed);
     prev_gpu_3ds_time_ns = metrics.gpu_3ds_time_ns.load(std::memory_order_relaxed);
-    for (std::size_t g = 0; g < LiveMetrics::kGpuStage4Count; ++g) {
-        prev_gpu_stage_ns[g] = metrics.gpu_stage_ns[g].load(std::memory_order_relaxed);
-        prev_gpu_stage_count[g] = metrics.gpu_stage_count[g].load(std::memory_order_relaxed);
-    }
     prev_async_nd_ns = metrics.async_nd_ns.load(std::memory_order_relaxed);
     prev_async_nd_count = metrics.async_nd_count.load(std::memory_order_relaxed);
     prev_gpu_cmdbufs = metrics.gpu_cmdbuf_count.load(std::memory_order_relaxed);
@@ -611,14 +660,19 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
     const u32 win_max_w = metrics.win_max_alloc_w.load(std::memory_order_relaxed);
     const u32 win_max_h = metrics.win_max_alloc_h.load(std::memory_order_relaxed);
     const u32 win_max_site = metrics.win_max_alloc_site.load(std::memory_order_relaxed);
+    std::array<u64, LiveMetrics::kPicaDiagCount> cur_pica_diag{};
+    for (std::size_t p = 0; p < LiveMetrics::kPicaDiagCount; ++p) {
+        cur_pica_diag[p] = metrics.pica_diag[p].load(std::memory_order_relaxed);
+    }
+    const u64 cur_pso_fallback = metrics.pso_fallback_draws.load(std::memory_order_relaxed);
+    const u32 win_pica_rt_fmt_mask =
+        metrics.pica_rt_fmt_mask.exchange(0, std::memory_order_relaxed);
+    const u32 win_pica_tex_fmt_mask =
+        metrics.pica_tex_fmt_mask.exchange(0, std::memory_order_relaxed);
+    const u32 win_pica_logic_op_mask =
+        metrics.pica_logic_op_mask.exchange(0, std::memory_order_relaxed);
     const u64 cur_gpu_ns = metrics.gpu_time_ns.load(std::memory_order_relaxed);
     const u64 cur_gpu_3ds_ns = metrics.gpu_3ds_time_ns.load(std::memory_order_relaxed);
-    std::array<u64, LiveMetrics::kGpuStage4Count> cur_gpu_stage_ns{};
-    std::array<u64, LiveMetrics::kGpuStage4Count> cur_gpu_stage_count{};
-    for (std::size_t g = 0; g < LiveMetrics::kGpuStage4Count; ++g) {
-        cur_gpu_stage_ns[g] = metrics.gpu_stage_ns[g].load(std::memory_order_relaxed);
-        cur_gpu_stage_count[g] = metrics.gpu_stage_count[g].load(std::memory_order_relaxed);
-    }
     const u64 cur_async_nd_ns = metrics.async_nd_ns.load(std::memory_order_relaxed);
     const u64 cur_async_nd_cnt = metrics.async_nd_count.load(std::memory_order_relaxed);
     const u64 cur_cmdbufs = metrics.gpu_cmdbuf_count.load(std::memory_order_relaxed);
@@ -691,13 +745,6 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
                        : 0.0;
     item.window.avg_fi_gpu_ms =
         std::max(0.0, item.window.avg_gpu_ms - item.window.avg_gpu_3ds_ms);
-    for (std::size_t g = 0; g < LiveMetrics::kGpuStage4Count; ++g) {
-        const u64 dns = cur_gpu_stage_ns[g] - prev_gpu_stage_ns[g];
-        item.window.avg_gpu_stage_ms[g] =
-            (d_frames > 0) ? (static_cast<double>(dns) / 1.0e6 / static_cast<double>(d_frames))
-                           : 0.0;
-        item.window.d_gpu_stage_count[g] = cur_gpu_stage_count[g] - prev_gpu_stage_count[g];
-    }
     item.window.avg_async_nd_ms =
         (d_async_nd_cnt > 0)
             ? (static_cast<double>(d_async_nd_ns) / 1.0e6 / static_cast<double>(d_async_nd_cnt))
@@ -743,6 +790,13 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
     item.window.max_alloc_w = win_max_w;
     item.window.max_alloc_h = win_max_h;
     item.window.max_alloc_site = win_max_site;
+    for (std::size_t p = 0; p < LiveMetrics::kPicaDiagCount; ++p) {
+        item.window.d_pica_diag[p] = cur_pica_diag[p] - prev_pica_diag[p];
+    }
+    item.window.d_pso_fallback = cur_pso_fallback - prev_pso_fallback;
+    item.window.pica_rt_fmt_mask = win_pica_rt_fmt_mask;
+    item.window.pica_tex_fmt_mask = win_pica_tex_fmt_mask;
+    item.window.pica_logic_op_mask = win_pica_logic_op_mask;
     item.window.d_pso_hits = d_pso_hits;
     item.window.d_pso_comp = d_pso_comp;
     item.window.d_arch_hits = d_arch_hits;
@@ -807,10 +861,10 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
     prev_residency_removes = cur_res_rems;
     prev_tex_alloc_count = cur_tex_alloc_count;
     prev_tex_alloc_bytes = cur_tex_alloc_bytes;
+    prev_pica_diag = cur_pica_diag;
+    prev_pso_fallback = cur_pso_fallback;
     prev_gpu_time_ns = cur_gpu_ns;
     prev_gpu_3ds_time_ns = cur_gpu_3ds_ns;
-    prev_gpu_stage_ns = cur_gpu_stage_ns;
-    prev_gpu_stage_count = cur_gpu_stage_count;
     prev_async_nd_ns = cur_async_nd_ns;
     prev_async_nd_count = cur_async_nd_cnt;
     prev_gpu_cmdbufs = cur_cmdbufs;

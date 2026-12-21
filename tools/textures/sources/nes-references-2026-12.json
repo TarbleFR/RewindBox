@@ -1,0 +1,72 @@
+[
+ {
+  "id": "nes-gb-539694-mesen-hd-pack-grayscale-mario",
+  "system": "nes",
+  "engine": "mesen",
+  "title": "Super Mario Bros. — [Mesen HD Pack] Grayscale Mario",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Super Mario Bros.",
+    "identities": [
+     {
+      "type": "sha1",
+      "scheme": "nes-rom-sha1",
+      "value": "EA343F4E445A9050D4B4FBAC2C77D0693B1D0922"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "TheGalaxy99"
+  ],
+  "page_url": "https://gamebanana.com/mods/539694",
+  "source_id": "gamebanana:539694",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/539694"
+  },
+  "family": "nes-gb-539694-mesen-hd-pack-grayscale-mario",
+  "notes": "GameBanana mod (super_mario_bros_grayscale.zip (61,802 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "nes-gh-ryangroth5-smb-christmas",
+  "system": "nes",
+  "engine": "mesen",
+  "title": "Super Mario Bros. Christmas Mesen HD Pack",
+  "version": "Repository",
+  "games": [
+   {
+    "title": "Super Mario Bros.",
+    "identities": [
+     {
+      "type": "sha1",
+      "scheme": "nes-rom-sha1",
+      "value": "EA343F4E445A9050D4B4FBAC2C77D0693B1D0922"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "ryangroth5"
+  ],
+  "page_url": "https://github.com/ryangroth5/smb-christmas-hdpack",
+  "source_id": "github:ryangroth5/smb-christmas-hdpack",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/ryangroth5/smb-christmas-hdpack"
+  },
+  "family": "nes-gh-ryangroth5-smb-christmas",
+  "notes": "Christmas-themed Mesen HD pack for Super Mario Bros. (NES, compatible with RetroArch/Mesen). Reviewed 2026-12-21."
+ }
+]

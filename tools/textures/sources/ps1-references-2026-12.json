@@ -1,0 +1,148 @@
+[
+ {
+  "id": "ps1-gb-722009-final-fantasy-vii-hd-remaster",
+  "system": "ps1",
+  "engine": "beetle",
+  "title": "Final Fantasy VII — Final Fantasy VII HD Remaster",
+  "version": "1.0",
+  "games": [
+   {
+    "title": "Final Fantasy VII",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps1-disc-serial",
+      "value": "SCUS-94163"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps1-disc-serial",
+      "value": "SCUS-94164"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps1-disc-serial",
+      "value": "SCUS-94165"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps1-disc-serial",
+      "value": "SCES-00867"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps1-disc-serial",
+      "value": "SCES-10867"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps1-disc-serial",
+      "value": "SCES-20867"
+     }
+    ],
+    "regions": [
+     "Europe",
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Soul Tear"
+  ],
+  "page_url": "https://gamebanana.com/mods/722009",
+  "source_id": "gamebanana:722009",
+  "licence": {
+   "summary": "Non-commercial personal use only (stated on the creator's page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/722009"
+  },
+  "family": "ps1-gb-722009-final-fantasy-vii-hd-remaster",
+  "notes": "GameBanana mod (part_1_816bf.7z (243,141,425 bytes), part_2_089c9.7z (226,287,226 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps1-gb-611891-bonus-slots-assist-duckstation",
+  "system": "ps1",
+  "engine": "beetle",
+  "title": "Legend of Legaia — Bonus Slots Assist (DuckStation)",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Legend of Legaia",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps1-disc-serial",
+      "value": "SCUS-94254"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "NightSkye"
+  ],
+  "page_url": "https://gamebanana.com/mods/611891",
+  "source_id": "gamebanana:611891",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/611891"
+  },
+  "family": "ps1-gb-611891-bonus-slots-assist-duckstation",
+  "notes": "GameBanana mod (bonus_slots_assist.rar (28,972 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "ps1-gh-damon-sangokushi-koumeiden",
+  "system": "ps1",
+  "engine": "beetle",
+  "title": "Sangokushi Koumeiden PS1 HD Texture Pack",
+  "version": "See releases",
+  "games": [
+   {
+    "title": "Sangokushi Koumeiden",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps1-disc-serial",
+      "value": "SLPS-00688"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps1-disc-serial",
+      "value": "SLPM-86205"
+     }
+    ],
+    "regions": [
+     "Japan"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "damon-daemon"
+  ],
+  "page_url": "https://github.com/damon-daemon/sangokushi-koumeiden-hd-textures",
+  "source_id": "github:damon-daemon/sangokushi-koumeiden-hd-textures",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/damon-daemon/sangokushi-koumeiden-hd-textures"
+  },
+  "family": "ps1-gh-damon-sangokushi-koumeiden",
+  "notes": "HD texture pack builder/releases for Sangokushi Koumeiden (PS1, SLPS-00688 / SLPM-86205). Reviewed 2026-12-21."
+ }
+]

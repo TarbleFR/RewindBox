@@ -8,9 +8,15 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../../l10n/metal_fx_interpolation_locale.dart';
+import '../../l10n/texture_catalog_locale.dart';
 import '../../services/beetle_metal_internal_service.dart';
 import '../../services/libretro_internal_service.dart';
+import '../../services/texture_catalog_service.dart';
 import '../../services/ui_refresh_rate_service.dart';
+import '../enhancements/enhancements_catalog_screen.dart';
+import 'libretro_bios_checker_screen.dart';
+import 'libretro_resolution_screen.dart';
+import 'libretro_skin_manager_screen.dart';
 
 /// PlayStation 1 Native Metal 4 Settings & Offline Upscale Studio Screen.
 /// Supports English & French localization directly from the active Locale.
@@ -95,6 +101,14 @@ class _LibretroPs1MetalSettingsScreenState
   Future<void> _update(BeetleMetalSettings next) async {
     setState(() => _s = next);
     await BeetleMetalInternalService.saveSettings(next);
+  }
+
+  Future<void> _openHdTextureCatalog() async {
+    final opened = await TextureCatalogService.openConsole('ps1', consoleKey: 'psx');
+    if (!opened && mounted) {
+      final msg = TextureCatalogLocale.text(Localizations.localeOf(context), 'openFailed');
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    }
   }
 
   Future<void> _importCoreMlModel() async {
@@ -274,6 +288,75 @@ class _LibretroPs1MetalSettingsScreenState
                 ],
                 selected: {_s.backend},
                 onSelectionChanged: (v) => _update(_s.copyWith(backend: v.first)),
+              ),
+            ],
+          ),
+
+          // 1b. Unified PlayStation Catalogs (HD Textures, Skins, Enhancements, BIOS, Resolution)
+          _sectionCard(
+            theme,
+            _tr('Catalogues unifiés PlayStation', 'Unified PlayStation Catalogues'),
+            [
+              Text(
+                _tr(
+                  'Accédez directement aux catalogues partagés de RewindBox pour PlayStation : packs de textures HD, skins tactiles, améliorations (PGXP / 16:9 / overclock) et vérification du BIOS.',
+                  'Directly access RewindBox shared PlayStation catalogues: HD texture packs, controller skins, enhancements (PGXP / 16:9 / overclock), and BIOS verification.',
+                ),
+                style: theme.textTheme.bodySmall,
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  if (TextureCatalogService.supports('ps1'))
+                    FilledButton.tonalIcon(
+                      key: const ValueKey('ps1-metal-open-hd-catalog'),
+                      onPressed: _openHdTextureCatalog,
+                      icon: const Icon(Icons.hd_outlined),
+                      label: Text(_tr('Catalogue Textures HD', 'HD Textures Catalogue')),
+                    ),
+                  OutlinedButton.icon(
+                    key: const ValueKey('ps1-metal-open-skins'),
+                    onPressed: () => Navigator.of(context).push<void>(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const LibretroSkinManagerScreen(console: 'psx'),
+                      ),
+                    ),
+                    icon: const Icon(Icons.palette_outlined),
+                    label: Text(_tr('Skins & Overlays', 'Skins & Overlays')),
+                  ),
+                  OutlinedButton.icon(
+                    key: const ValueKey('ps1-metal-open-enhancements'),
+                    onPressed: () => Navigator.of(context).push<void>(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const EnhancementsCatalogScreen(),
+                      ),
+                    ),
+                    icon: const Icon(Icons.auto_fix_high_outlined),
+                    label: Text(_tr('Améliorations', 'Enhancements')),
+                  ),
+                  OutlinedButton.icon(
+                    key: const ValueKey('ps1-metal-open-bios'),
+                    onPressed: () => Navigator.of(context).push<void>(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const LibretroBiosCheckerScreen(console: 'psx'),
+                      ),
+                    ),
+                    icon: const Icon(Icons.verified_outlined),
+                    label: Text(_tr('BIOS PlayStation', 'PlayStation BIOS')),
+                  ),
+                  OutlinedButton.icon(
+                    key: const ValueKey('ps1-metal-open-resolution'),
+                    onPressed: () => Navigator.of(context).push<void>(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const LibretroResolutionScreen(console: 'psx'),
+                      ),
+                    ),
+                    icon: const Icon(Icons.high_quality_outlined),
+                    label: Text(_tr('Résolution & Image', 'Resolution & Picture')),
+                  ),
+                ],
               ),
             ],
           ),
@@ -580,6 +663,18 @@ class _LibretroPs1MetalSettingsScreenState
                 value: _s.hdTexturesEnabled,
                 onChanged: (v) => _update(_s.copyWith(hdTexturesEnabled: v)),
               ),
+              if (TextureCatalogService.supports('ps1'))
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: FilledButton.tonalIcon(
+                      onPressed: _openHdTextureCatalog,
+                      icon: const Icon(Icons.cloud_download_outlined),
+                      label: Text(_tr('Ouvrir le catalogue Packs HD (PS1)', 'Open PS1 HD Packs Catalogue')),
+                    ),
+                  ),
+                ),
               SwitchListTile(
                 title: Text(_tr('Dumper les textures en jeu pour Upscale Studio', 'Dump Textures In-Game for Upscale Studio')),
                 value: _s.hdDumpEnabled,

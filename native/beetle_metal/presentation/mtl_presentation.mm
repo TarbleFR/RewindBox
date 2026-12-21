@@ -900,6 +900,8 @@ void MetalPresenter::ReleaseFrameInterpolator() {
     fiLastUniqueStatus_[sizeof(fiLastUniqueStatus_) - 1] = '\0';
     fiOverBudgetStreak_ = 0;
     fiBudgetCooldown_ = 0;
+    fiBudgetBackoff_ = 0;
+    fiHealthyStreak_ = 0;
     fiBudgetBypassed_ = false;
     if (cfg_.frame_interp_mode == NEO_PS1_FI_OFF) {
         StopAsyncPacer();
@@ -1162,6 +1164,7 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
         if (fiBudgetCooldown_ == 0u && underBudgetNow) {
             fiBudgetBypassed_ = false;
             fiOverBudgetStreak_ = 0u;
+            fiHealthyStreak_ = 0u;
         } else {
             fiHasPrev_ = false;
             fiResetNext_ = true;
@@ -1169,9 +1172,11 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
             return false;
         }
     } else if (overBudgetNow) {
+        fiHealthyStreak_ = 0u;
         if (++fiOverBudgetStreak_ >= 6u) {
             fiBudgetBypassed_ = true;
-            fiBudgetCooldown_ = 20u;
+            fiBudgetCooldown_ = 25u << std::min(fiBudgetBackoff_, 3u); // 25, 50, 100, 200 unique frames
+            fiBudgetBackoff_ = std::min(fiBudgetBackoff_ + 1u, 3u);
             fiOverBudgetStreak_ = 0u;
             fiHasPrev_ = false;
             fiResetNext_ = true;
@@ -1180,6 +1185,12 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
         }
     } else {
         fiOverBudgetStreak_ = 0u;
+        if (underBudgetNow && fiBudgetBackoff_ > 0u) {
+            if (++fiHealthyStreak_ >= 75u) {
+                fiBudgetBackoff_ = 0u;
+                fiHealthyStreak_ = 0u;
+            }
+        }
     }
 
     outFiDtSec = fiDt;
@@ -1390,22 +1401,32 @@ void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
             // (0 fake duplicates, 0 nextDrawable stall, 0 swapchain starvation).
             return;
         }
+        const bool missedNativeOnBehind = fellBehind && !snapFinished;
         const bool discontinuous = (activeAsyncSnap_.seq == 0u) ||
                                    (bestReady.seq > activeAsyncSnap_.seq + 1u);
         activeAsyncSnap_ = bestReady;
-        const double effHz = (observedDisplayHz >= 45.0 && observedDisplayHz <= 140.0)
-            ? observedDisplayHz
-            : double(activeAsyncSnap_.targetHz);
-        const double exactTicks = std::clamp(activeAsyncSnap_.cycleDurationSec * effHz, 1.5, 6.5);
-        if (discontinuous) {
+        if (missedNativeOnBehind) {
+            // PresentThread fell >= 2 snapshots behind before emitting the previous native tick:
+            // jump straight to the newest full-res native frame F_N so we never loop interpolated
+            // ticks without showing native frames, and immediately clear the latency backlog.
             asyncPhaseAccum_ = 0.0;
+            activeAsyncPlannedTicks_ = 1;
+            activeAsyncTickIdx_ = 0;
+        } else {
+            const double effHz = (observedDisplayHz >= 45.0 && observedDisplayHz <= 140.0)
+                ? observedDisplayHz
+                : double(activeAsyncSnap_.targetHz);
+            const double exactTicks = std::clamp(activeAsyncSnap_.cycleDurationSec * effHz, 1.5, 6.5);
+            if (discontinuous) {
+                asyncPhaseAccum_ = 0.0;
+            }
+            asyncPhaseAccum_ += exactTicks;
+            int planned = int(std::floor(asyncPhaseAccum_ + 0.5));
+            planned = std::clamp(planned, 2, 6);
+            asyncPhaseAccum_ = std::clamp(asyncPhaseAccum_ - double(planned), -0.6, 0.6);
+            activeAsyncPlannedTicks_ = planned;
+            activeAsyncTickIdx_ = 0;
         }
-        asyncPhaseAccum_ += exactTicks;
-        int planned = int(std::floor(asyncPhaseAccum_ + 0.5));
-        planned = std::clamp(planned, 2, 6);
-        asyncPhaseAccum_ = std::clamp(asyncPhaseAccum_ - double(planned), -0.6, 0.6);
-        activeAsyncPlannedTicks_ = planned;
-        activeAsyncTickIdx_ = 0;
     }
 
     if (activeAsyncTickIdx_ >= activeAsyncPlannedTicks_) return;
@@ -1419,8 +1440,8 @@ void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
 
     const int k = activeAsyncTickIdx_;
     const int N = activeAsyncPlannedTicks_;
-    const bool isNativeTick = (k >= N - 1);
-    const float phaseT = isNativeTick ? 1.0f : (float(k + 1) / float(N));
+    bool isNativeTick = (k >= N - 1);
+    float phaseT = isNativeTick ? 1.0f : (float(k + 1) / float(N));
 
     const uint64_t nd0 = PresNowUptimeNs();
     id<CAMetalDrawable> drawable = [mainL nextDrawable];
@@ -1433,10 +1454,49 @@ void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
 
     if (!drawable || !drawable.texture) return;
 
+    const uint32_t dTexW = (uint32_t)drawable.texture.width;
+    const uint32_t dTexH = (uint32_t)drawable.texture.height;
+    const MTLPixelFormat dTexFmt = drawable.texture.pixelFormat;
+
+    // If the active slot recycled while blocked inside nextDrawable, adopt the newest matching
+    // GPU-completed snapshot at its native tick instead of discarding the acquired drawable.
+    if (activeAsyncSnap_.snapIdx >= kFiSnapCount ||
+        asyncSlotLiveSeq_[activeAsyncSnap_.snapIdx].load(std::memory_order_acquire) != activeAsyncSnap_.seq) {
+        if (!asyncPacerEnabled_.load(std::memory_order_acquire)) {
+            return;
+        }
+        const uint64_t freshReadyGpuVal = rt_->GetFiReadySignaledValue();
+        AsyncFiSnapshot freshReady{};
+        {
+            std::lock_guard<std::mutex> slk(asyncSnapMutex_);
+            for (uint32_t i = 0; i < kFiSnapCount; ++i) {
+                const AsyncFiSnapshot& s = asyncSnaps_[i];
+                if (s.seq != 0u &&
+                    s.readyEventVal <= freshReadyGpuVal &&
+                    s.configGen == curConfigGen &&
+                    s.drawW == dTexW && s.drawH == dTexH &&
+                    s.drawableFmt == dTexFmt &&
+                    s.currTex != nil && s.midTex != nil &&
+                    s.seq > freshReady.seq) {
+                    freshReady = s;
+                }
+            }
+        }
+        if (freshReady.seq == 0u) {
+            return;
+        }
+        activeAsyncSnap_ = freshReady;
+        activeAsyncPlannedTicks_ = 1;
+        activeAsyncTickIdx_ = 0;
+        asyncPhaseAccum_ = 0.0;
+        isNativeTick = true;
+        phaseT = 1.0f;
+    }
+
     // Abort cleanly if layer resized, format changed, or slot recycled mid-flight.
-    if ((uint32_t)drawable.texture.width != activeAsyncSnap_.drawW ||
-        (uint32_t)drawable.texture.height != activeAsyncSnap_.drawH ||
-        drawable.texture.pixelFormat != activeAsyncSnap_.drawableFmt ||
+    if (dTexW != activeAsyncSnap_.drawW ||
+        dTexH != activeAsyncSnap_.drawH ||
+        dTexFmt != activeAsyncSnap_.drawableFmt ||
         asyncSlotLiveSeq_[activeAsyncSnap_.snapIdx].load(std::memory_order_acquire) != activeAsyncSnap_.seq) {
         return;
     }
@@ -1633,6 +1693,8 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         fiBudgetBypassed_ = false;
         fiOverBudgetStreak_ = 0u;
         fiBudgetCooldown_ = 0u;
+        fiBudgetBackoff_ = 0u;
+        fiHealthyStreak_ = 0u;
         fiGpuLoadEma_ = 0.0;
         fiNextDrawEmaMs_ = 0.0;
         fiSlotWaitEmaMs_ = 0.0;
@@ -1704,10 +1766,14 @@ void MetalPresenter::Present(const PresentFrameInput& input,
             const double loadRatio = std::clamp((lastGpuMs + unpresGpu) / cycleBudgetMs, 0.02, 4.0);
             fiGpuLoadEma_ = (fiGpuLoadEma_ <= 0.0) ? loadRatio : (fiGpuLoadEma_ * 0.80 + loadRatio * 0.20);
         }
-        const double waitMs = std::clamp(
-            (std::isfinite(input.lastGpuWaitMs) && input.lastGpuWaitMs > 0.0) ? input.lastGpuWaitMs : 0.0,
-            0.0, 60.0);
-        fiSlotWaitEmaMs_ = (fiSlotWaitEmaMs_ <= 0.0) ? waitMs : (fiSlotWaitEmaMs_ * 0.75 + waitMs * 0.25);
+        if (dupsBeforeUnique < 6u) {
+            const double waitMs = std::clamp(
+                (std::isfinite(input.lastGpuWaitMs) && input.lastGpuWaitMs > 0.0) ? input.lastGpuWaitMs : 0.0,
+                0.0, 60.0);
+            fiSlotWaitEmaMs_ = (fiSlotWaitEmaMs_ <= 0.0) ? waitMs : (fiSlotWaitEmaMs_ * 0.75 + waitMs * 0.25);
+        } else {
+            fiSlotWaitEmaMs_ = 0.0;
+        }
     }
 
     // 4x ProMotion 120 Hz second half (Vblank A after a 25/30 FPS unique frame):

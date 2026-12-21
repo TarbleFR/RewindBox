@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "review_date": "2026-12-19",
-  "scope": "Standalone native Apple Metal 4 Nintendo DS engine bridge (DesmumeMetalCore.framework, automatic Metal 3 fallback on iOS 18-25, MetalFX Spatial Upscaling, MetalFX Frame Interpolation on iOS 26+, native rcheevos v12.5.0 RetroAchievements). Adds one local workspace plugin (desmume_metal_internal_bridge) depending on Flutter and local workspace plugins (rewind_translation, achievement_translation, retro_achievements_session), vendored MIT rcheevos v12.5.0 byte-identical to libretro/beetle_metal, one legal asset directory (assets/legal/desmume_metal/), and Apple system frameworks only. No external hosted packages added or removed; pubspec.lock is unchanged.",
+  "scope": "Standalone native Apple Metal 4 Nintendo DS engine bridge (DesmumeMetalCore.framework, automatic Metal 3 fallback on iOS 18-25, MetalFX Spatial Upscaling, MetalFX Frame Interpolation on iOS 26+, native rcheevos v12.5.0 RetroAchievements, unified DS cheat catalog, DS Delta/Manic controller skins, and AirPlay external display). Adds one local workspace plugin (desmume_metal_internal_bridge) depending on Flutter and local workspace plugins (rewind_translation, achievement_translation, retro_achievements_session, neo_cheat_catalog, external_display), vendored MIT rcheevos v12.5.0 byte-identical to libretro/beetle_metal, one legal asset directory (assets/legal/desmume_metal/), and Apple system frameworks/libraries only. No external hosted packages added or removed; pubspec.lock is unchanged.",
   "baseline_inventory": "docs/evidence/metal-engines-translation-declarations-2026-12-11.json",
-  "baseline_inventory_sha256": "5750c507f3ae8446eafb34c77b81fbb8eeae755392a1bf0dd85452949af26784",
+  "baseline_inventory_sha256": "8ff553c1a8d40a11b372f3f0a39573ee4b25ee4aa5aa298e4b6d909974afcaa5",
   "pubspec_lock_sha256": "6ceb0c3787c1c35c844950338e99e408ff548dbc4aacfff0270c5b1ddd285a8e",
   "declarations": {
     "pubspec.yaml": {
@@ -16,7 +16,7 @@
     },
     "packages/desmume_metal_internal_bridge/ios/desmume_metal_internal_bridge.podspec": {
       "before": null,
-      "after": "dd0898c39bfc813ba3554fa4dc976e6ade5794b1619f4f494273e107fe4f3f98"
+      "after": "d1ef43f6ec14d0b3b8bc28635f21d445ff7dcff8eae5faff162b0e4457113e14"
     }
   },
   "dependency_changes": {
@@ -38,6 +38,8 @@
         "CoreHaptics",
         "AVFoundation",
         "Metal",
+        "CoreGraphics",
+        "UniformTypeIdentifiers",
         "MetalFX"
       ]
     }

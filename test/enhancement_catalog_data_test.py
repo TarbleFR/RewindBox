@@ -29,6 +29,7 @@ def load(path):
 
 
 EXEFS_SOURCES = ('fl4sh-zip', 'keatonthebot-pchtxt', 'stevensnd-port-mods', 'stevensnd-ue4-mods')
+SWITCH_JSON_SOURCES = ('switch-cheats-db', 'sthetix-nx-cheats-db')
 ENGINES = ('melonx', 'rpcs3', 'armsx2', 'dolphin', 'azahar')
 ALT_GROUP = re.compile(r'^alt/(0100[0-9A-F]{12})/[0-9a-f]{10}$')
 
@@ -108,12 +109,13 @@ class CatalogueData(unittest.TestCase):
             self.assertNotIn(title, restricted, 'no title whose authors restrict distribution')
             files = record['origin']
             self.assertGreaterEqual(len(files), 1)
-            stems = [origin['path'].rsplit('/', 1)[-1] for origin in files if origin['source'] == 'switch-cheats-db']
-            self.assertTrue(all(stems.count(stem) <= 2 for stem in stems), 'cheats/ and cheats_gfx/ of one Title ID')
+            for json_source in SWITCH_JSON_SOURCES:
+                stems = [origin['path'].rsplit('/', 1)[-1] for origin in files if origin['source'] == json_source]
+                self.assertTrue(all(stems.count(stem) <= 2 for stem in stems), 'cheats/ and cheats_gfx/ of one Title ID')
             for origin in files:
                 base = sources[origin['source']]['origin']
                 self.assertRegex(base, r'^https://raw\.githubusercontent\.com/[^/]+/[^/]+/[0-9a-f]{40}/$', 'pinned revision')
-                if origin['source'] == 'switch-cheats-db':
+                if origin['source'] in SWITCH_JSON_SOURCES:
                     self.assertRegex(origin['path'], r'^cheats(_gfx)?/(%s|%s)\.json$' % (title, update_of(title)))
                 elif origin['source'] == 'fl4sh-zip':
                     self.assertTrue({'[' + title + ']', '[' + update_of(title) + ']'} & {
@@ -169,7 +171,7 @@ class CatalogueData(unittest.TestCase):
                         self.assertRegex(patch['sha256'], r'^[0-9a-f]{64}$')
                         self.assertLessEqual(patch['size'], 64 * 1024)
                     continue
-                self.assertIn(entry['source'], ('switch-cheats-db', 'fl4sh-zip'))
+                self.assertIn(entry['source'], (*SWITCH_JSON_SOURCES, 'fl4sh-zip'))
                 self.assertFalse(UNSAFE_SWITCH_NAME.search(entry['name']), entry['name'])
                 self.assertNotIn(entry['name'].casefold(), names, 'one program per name')
                 names.add(entry['name'].casefold())
@@ -199,7 +201,11 @@ class CatalogueData(unittest.TestCase):
     def test_armsx2_engine_patches_by_name_and_licensed_cheats_with_their_notice(self):
         count = 0
         sources = {s['id']: s for s in self.index['sources']}
-        unhosted = {'pcsx2-patches', 'peterdelta-pcsx2', 'gabominated-pcsx2', 'nethersx2-cheats'}
+        unhosted = {
+            'pcsx2-patches', 'peterdelta-pcsx2', 'gabominated-pcsx2', 'nethersx2-cheats',
+            'xs1l3n7x-pcsx2', 'shadowninja826-pcsx2', 'complicatiion-pcsx2',
+            'yukixxl-ps2', 'theadmiester-pcsx2', 'e75-pcsx2', 'scottadkin-gt3',
+        }
         for serial, record in self.records('armsx2'):
             self.assertRegex(serial, r'^[A-Z]{4}-[0-9]{5}$')
             origins = record.get('origin', [])
@@ -525,12 +531,15 @@ class CatalogueData(unittest.TestCase):
     def test_sources_carry_attribution(self):
         sources = {s['id']: s for s in self.index['sources']}
         self.assertEqual(set(sources), {
-            'switch-cheats-db', 'fl4sh-zip', 'keatonthebot-pchtxt', 'stevensnd-port-mods', 'stevensnd-ue4-mods', 'rpcs3-patches',
+            'switch-cheats-db', 'sthetix-nx-cheats-db', 'fl4sh-zip', 'keatonthebot-pchtxt',
+            'stevensnd-port-mods', 'stevensnd-ue4-mods', 'rpcs3-patches',
             'artemis-rpcs3', 'artemis-rpcs3-pkg',
             'armsx2-patches-zip', 'cookieplmonster-ccc', 'aerowidescreen-pcsx2',
             'pcsx2-patches', 'peterdelta-pcsx2', 'gabominated-pcsx2', 'nethersx2-cheats',
+            'xs1l3n7x-pcsx2', 'shadowninja826-pcsx2', 'complicatiion-pcsx2',
+            'yukixxl-ps2', 'theadmiester-pcsx2', 'e75-pcsx2', 'scottadkin-gt3',
             'dolphin-gamesettings', 'dolphin-upstream', 'ishiiruka-gamesettings', 'slippi-gamesettings',
-            'mpn-gamesettings', 'admentus-enhancement-codes', 'sharkive-3ds'})
+            'mpn-gamesettings', 'primehack-gamesettings', 'admentus-enhancement-codes', 'sharkive-3ds'})
         used = set()
         for engine in ('melonx', 'rpcs3', 'armsx2', 'dolphin', 'azahar'):
             for _, record in self.records(engine):

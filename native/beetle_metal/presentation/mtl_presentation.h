@@ -303,6 +303,8 @@ private:
     char fiLastUniqueStatus_[64] = "off";
     uint32_t fiOverBudgetStreak_ = 0;
     uint32_t fiBudgetCooldown_ = 0;
+    uint32_t fiBudgetBackoff_ = 0;
+    uint32_t fiHealthyStreak_ = 0;
     bool fiBudgetBypassed_ = false;
     uint8_t fiLastMode_ = 0;
     uint8_t fiLastTargetHz_ = 0;

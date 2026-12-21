@@ -1518,9 +1518,26 @@ public:
                               visibilityOptions:MTL4VisibilityOptionDevice];
                     needConsumerBarrier_ = false;
                 }
+                size_t barrierStart = 0;
                 for (size_t i = 0; i < count; ++i) {
                     const auto& b = items[i];
                     if (!b.srcBuf || b.w == 0 || b.h == 0) continue;
+                    bool overlapsPrior = false;
+                    for (size_t j = barrierStart; j < i; ++j) {
+                        const auto& p = items[j];
+                        if (!p.srcBuf || p.w == 0 || p.h == 0) continue;
+                        if (b.dstX < (p.dstX + p.w) && (b.dstX + b.w) > p.dstX &&
+                            b.dstY < (p.dstY + p.h) && (b.dstY + b.h) > p.dstY) {
+                            overlapsPrior = true;
+                            break;
+                        }
+                    }
+                    if (overlapsPrior) {
+                        [ce barrierAfterEncoderStages:MTLStageBlit
+                                  beforeEncoderStages:MTLStageBlit
+                                    visibilityOptions:MTL4VisibilityOptionDevice];
+                        barrierStart = i;
+                    }
                     [ce copyFromBuffer:b.srcBuf
                           sourceOffset:b.srcOffset
                      sourceBytesPerRow:b.bytesPerRow

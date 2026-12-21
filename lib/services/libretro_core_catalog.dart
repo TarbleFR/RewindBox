@@ -716,7 +716,7 @@ abstract final class LibretroCoreCatalog {
       width: 320,
       height: 224,
       importSystem: 'md',
-      catalogSystems: ['genesis'],
+      catalogSystems: ['genesis', 'megadrive', 'md'],
     ),
     'mcd': LibretroConsole(
       id: 'mcd',
@@ -724,7 +724,7 @@ abstract final class LibretroCoreCatalog {
       width: 320,
       height: 224,
       importSystem: 'mcd',
-      catalogSystems: ['genesis', 'segacd'],
+      catalogSystems: ['genesis', 'segacd', 'megacd', 'mcd'],
     ),
     '32x': LibretroConsole(
       id: '32x',
@@ -740,7 +740,7 @@ abstract final class LibretroCoreCatalog {
       width: 256,
       height: 192,
       importSystem: 'sms',
-      catalogSystems: ['mastersystem'],
+      catalogSystems: ['mastersystem', 'sms', 'ms'],
     ),
     'gg': LibretroConsole(
       id: 'gg',
@@ -748,7 +748,7 @@ abstract final class LibretroCoreCatalog {
       width: 160,
       height: 144,
       importSystem: 'gg',
-      catalogSystems: ['gamegear'],
+      catalogSystems: ['gamegear', 'gg'],
     ),
     'sg1000': LibretroConsole(
       id: 'sg1000',
@@ -764,7 +764,7 @@ abstract final class LibretroCoreCatalog {
       width: 0,
       height: 0,
       importSystem: 'arc',
-      catalogSystems: ['mame'],
+      catalogSystems: ['mame', 'arcade', 'fbneo'],
     ),
     'nds': LibretroConsole(
       id: 'nds',
@@ -772,7 +772,7 @@ abstract final class LibretroCoreCatalog {
       width: 256,
       height: 384,
       importSystem: 'ds',
-      catalogSystems: ['nds'],
+      catalogSystems: ['nds', 'ds'],
       regions: {
         'top': [0, 0, 1, 0.5],
         'bottom': [0, 0.5, 1, 0.5],
@@ -792,7 +792,7 @@ abstract final class LibretroCoreCatalog {
       width: 320,
       height: 240,
       importSystem: 'ps1',
-      catalogSystems: ['psx'],
+      catalogSystems: ['psx', 'ps1'],
     ),
     'psp': LibretroConsole(
       id: 'psp',
@@ -826,7 +826,7 @@ abstract final class LibretroCoreCatalog {
       width: 0,
       height: 0,
       importSystem: 'pce',
-      catalogSystems: ['pce'],
+      catalogSystems: ['pce', 'pcengine', 'tg16', 'turbografx16', 'turbografx'],
     ),
     'tg16': LibretroConsole(
       id: 'tg16',
@@ -834,7 +834,7 @@ abstract final class LibretroCoreCatalog {
       width: 0,
       height: 0,
       importSystem: 'tg16',
-      catalogSystems: ['pce'],
+      catalogSystems: ['pce', 'pcengine', 'tg16', 'turbografx16', 'turbografx'],
     ),
     'pccd': LibretroConsole(
       id: 'pccd',
@@ -842,7 +842,7 @@ abstract final class LibretroCoreCatalog {
       width: 0,
       height: 0,
       importSystem: 'pccd',
-      catalogSystems: ['pce'],
+      catalogSystems: ['pce', 'pcengine', 'pcecd', 'pccd', 'pcenginecd', 'tgcd', 'turbografxcd'],
     ),
     'tgcd': LibretroConsole(
       id: 'tgcd',
@@ -850,7 +850,7 @@ abstract final class LibretroCoreCatalog {
       width: 0,
       height: 0,
       importSystem: 'tgcd',
-      catalogSystems: ['pce'],
+      catalogSystems: ['pce', 'pcengine', 'pcecd', 'pccd', 'pcenginecd', 'tgcd', 'turbografxcd'],
     ),
     'ws': LibretroConsole(
       id: 'ws',
@@ -858,6 +858,7 @@ abstract final class LibretroCoreCatalog {
       width: 224,
       height: 144,
       importSystem: 'ws',
+      catalogSystems: ['ws', 'wsc', 'wonderswan', 'wonderswancolor'],
     ),
     'wsc': LibretroConsole(
       id: 'wsc',
@@ -865,6 +866,7 @@ abstract final class LibretroCoreCatalog {
       width: 224,
       height: 144,
       importSystem: 'wsc',
+      catalogSystems: ['ws', 'wsc', 'wonderswan', 'wonderswancolor'],
     ),
     'ngp': LibretroConsole(
       id: 'ngp',
@@ -872,6 +874,7 @@ abstract final class LibretroCoreCatalog {
       width: 160,
       height: 152,
       importSystem: 'ngp',
+      catalogSystems: ['ngp', 'ngpc', 'neogeopocket', 'neogeopocketcolor'],
     ),
     'ngpc': LibretroConsole(
       id: 'ngpc',
@@ -879,6 +882,7 @@ abstract final class LibretroCoreCatalog {
       width: 160,
       height: 152,
       importSystem: 'ngpc',
+      catalogSystems: ['ngp', 'ngpc', 'neogeopocket', 'neogeopocketcolor'],
     ),
     'lynx': LibretroConsole(
       id: 'lynx',
@@ -886,7 +890,7 @@ abstract final class LibretroCoreCatalog {
       width: 160,
       height: 102,
       importSystem: 'lynx',
-      catalogSystems: ['lynx'],
+      catalogSystems: ['lynx', 'atarilynx'],
     ),
     'vb': LibretroConsole(
       id: 'vb',
@@ -894,7 +898,7 @@ abstract final class LibretroCoreCatalog {
       width: 384,
       height: 224,
       importSystem: 'vb',
-      catalogSystems: ['virtualboy'],
+      catalogSystems: ['virtualboy', 'vb'],
     ),
     // Stella: 228 lines in NTSC, 274 in PAL.
     '2600': LibretroConsole(
@@ -903,6 +907,7 @@ abstract final class LibretroCoreCatalog {
       width: 0,
       height: 0,
       importSystem: '2600',
+      catalogSystems: ['2600', 'atari2600'],
     ),
     // ProSystem: 223 lines in NTSC, 272 in PAL.
     '7800': LibretroConsole(
@@ -911,6 +916,7 @@ abstract final class LibretroCoreCatalog {
       width: 0,
       height: 0,
       importSystem: '7800',
+      catalogSystems: ['7800', 'atari7800'],
     ),
     '5200': LibretroConsole(
       id: '5200',
@@ -918,6 +924,7 @@ abstract final class LibretroCoreCatalog {
       width: 320,
       height: 224,
       importSystem: '5200',
+      catalogSystems: ['5200', 'atari5200'],
     ),
     'cv': LibretroConsole(
       id: 'cv',
@@ -925,6 +932,7 @@ abstract final class LibretroCoreCatalog {
       width: 256,
       height: 192,
       importSystem: 'cv',
+      catalogSystems: ['cv', 'coleco', 'colecovision'],
     ),
     // PokeMini draws 96 x 64 scaled four times.
     'mini': LibretroConsole(
@@ -933,6 +941,7 @@ abstract final class LibretroCoreCatalog {
       width: 96,
       height: 64,
       importSystem: 'mini',
+      catalogSystems: ['pokemini', 'pokemonmini'],
     ),
     // Each Game & Watch game has its own background size.
     'gw': LibretroConsole(
@@ -941,6 +950,7 @@ abstract final class LibretroCoreCatalog {
       width: 0,
       height: 0,
       importSystem: 'gw',
+      catalogSystems: ['gw', 'gameandwatch'],
     ),
     'duck': LibretroConsole(
       id: 'duck',
@@ -948,6 +958,7 @@ abstract final class LibretroCoreCatalog {
       width: 160,
       height: 144,
       importSystem: 'duck',
+      catalogSystems: ['megaduck', 'duck'],
     ),
     'wsv': LibretroConsole(
       id: 'wsv',
@@ -955,6 +966,7 @@ abstract final class LibretroCoreCatalog {
       width: 160,
       height: 160,
       importSystem: 'wsv',
+      catalogSystems: ['supervision', 'wsv'],
     ),
     'ard': LibretroConsole(
       id: 'ard',
@@ -962,6 +974,7 @@ abstract final class LibretroCoreCatalog {
       width: 128,
       height: 64,
       importSystem: 'ard',
+      catalogSystems: ['arduboy', 'ard'],
     ),
     'wasm4': LibretroConsole(
       id: 'wasm4',
@@ -969,6 +982,7 @@ abstract final class LibretroCoreCatalog {
       width: 160,
       height: 160,
       importSystem: 'wasm4',
+      catalogSystems: ['wasm4'],
     ),
     // Uzem draws 720 x 224 frames shown at 630:448.
     'uze': LibretroConsole(
@@ -977,6 +991,7 @@ abstract final class LibretroCoreCatalog {
       width: 0,
       height: 0,
       importSystem: 'uze',
+      catalogSystems: ['uzebox', 'uze'],
     ),
     // Lot 2. FreeChaF draws the 102 x 64 picture three times larger.
     'chf': LibretroConsole(
@@ -985,6 +1000,7 @@ abstract final class LibretroCoreCatalog {
       width: 306,
       height: 192,
       importSystem: 'chf',
+      catalogSystems: ['channelf', 'fairchildchannelf', 'chf'],
     ),
     'intv': LibretroConsole(
       id: 'intv',
@@ -992,6 +1008,7 @@ abstract final class LibretroCoreCatalog {
       width: 352,
       height: 224,
       importSystem: 'intv',
+      catalogSystems: ['intellivision', 'intv'],
     ),
     // O2EM crops the overscan or not (option).
     'mo2': LibretroConsole(
@@ -1000,6 +1017,7 @@ abstract final class LibretroCoreCatalog {
       width: 0,
       height: 0,
       importSystem: 'mo2',
+      catalogSystems: ['odyssey2', 'magnavoxodyssey2', 'videopac', 'mo2'],
     ),
     // The PC-FX changes its dot clock between games.
     'pcfx': LibretroConsole(
@@ -1008,6 +1026,7 @@ abstract final class LibretroCoreCatalog {
       width: 0,
       height: 0,
       importSystem: 'pcfx',
+      catalogSystems: ['pcfx'],
     ),
   };
 

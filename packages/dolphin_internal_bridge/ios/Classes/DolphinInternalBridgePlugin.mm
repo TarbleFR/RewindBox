@@ -442,6 +442,7 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
 - (void)placeSessionChrome;
 - (void)lockRenderSurface;
 - (void)placeRenderSurface;
+- (void)reloadSkinOverlay;
 - (void)syncSkinOverlay;
 - (void)refreshTouchVisibility;
 - (void)applyTouchVisibility;
@@ -758,6 +759,34 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
 // The skin's art stays under a menu (only its input stops); a connected
 // controller (the console's preference) and the layout editor hide it, and
 // the DolphiniOS pad is hidden while it shows.
+- (void)reloadSkinOverlay {
+  if (self.skinOverlay != nil) {
+    [self.skinOverlay releaseAllInputs];
+    [self.skinOverlay removeFromSuperview];
+    self.skinOverlay = nil;
+  }
+  [DOLSkinOverlay clearImageCache];
+  DOLSkinOverlay* skin = [[DOLSkinOverlay alloc] initWithWii:self.wii gameKey:self.touchGameKey];
+  if (skin.hasSkin && self.touchOverlay != nil && self.touchOverlay.superview != nil) {
+    UIView* container = self.touchOverlay.superview;
+    skin.frame = container.bounds;
+    skin.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    __weak DOLDolphinViewController* weakController = self;
+    skin.menuHandler = ^{ [weakController menuPressed:nil]; };
+    skin.layoutChanged = ^{ [weakController syncSkinOverlay]; };
+    [container insertSubview:skin aboveSubview:self.touchOverlay];
+    self.skinOverlay = skin;
+    [skin layoutIfNeeded];
+    [self syncSkinOverlay];
+  } else {
+    self.touchOverlay.padHiddenBySkin = NO;
+    [self applyTouchVisibility];
+    [self placeRenderSurface];
+    [self placeSessionChrome];
+    [self syncSkinOrientation];
+  }
+}
+
 - (void)syncSkinOverlay {
   DOLSkinOverlay* skin = self.skinOverlay;
   if (skin == nil) return;
@@ -2824,6 +2853,140 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
         NSString* touchConsole = owner.wii ? @"wii" : @"gc";
         menu.readTouchHideWithController = ^BOOL { return NeoTouchHidesControlsWithController(touchConsole); };
         menu.setTouchHideWithController = ^(BOOL hide) { NeoTouchSetHidesControlsWithController(touchConsole, hide); };
+        NSString* skinGameKey = owner.touchGameKey;
+        NSString* skinLocale = strongSelf.menuLabels[@"__locale"] ?: @"en";
+        BOOL skinIsFr = [[skinLocale lowercaseString] hasPrefix:@"fr"];
+        __weak DOLDolphinViewController* weakSkinOwner = owner;
+        BOOL (^isValidSkinId)(NSString*) = ^BOOL(NSString* ident) {
+          if (![ident isKindOfClass:NSString.class] || ident.length == 0 || ident.length > 128) return NO;
+          if ([ident isEqualToString:@"default"]) return NO;
+          NSCharacterSet* allowed = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyz0123456789-"];
+          return [ident rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound;
+        };
+        menu.readSkinChoices = ^NSArray<NSDictionary*>* {
+          NSString* docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+          if (!docs.length) return @[];
+          NSString* libretro = [docs stringByAppendingPathComponent:@"Libretro"];
+          NSString* selectionPath = [[libretro stringByAppendingPathComponent:@"Config/Frontend"]
+              stringByAppendingPathComponent:[touchConsole stringByAppendingString:@".json"]];
+          NSData* selData = [NSData dataWithContentsOfFile:selectionPath];
+          id selObj = selData.length ? [NSJSONSerialization JSONObjectWithData:selData options:0 error:nil] : nil;
+          NSDictionary* sel = [selObj isKindOfClass:NSDictionary.class] ? selObj : @{};
+          NSString* (^selectedFor)(NSString*) = ^NSString*(NSString* orientation) {
+            NSString* key = [@"skin." stringByAppendingString:orientation];
+            id value = nil;
+            NSDictionary* games = [sel[@"games"] isKindOfClass:NSDictionary.class] ? sel[@"games"] : nil;
+            if (skinGameKey.length && [games[skinGameKey] isKindOfClass:NSDictionary.class]) value = games[skinGameKey][key];
+            if (value == nil && [sel[@"console"] isKindOfClass:NSDictionary.class]) value = sel[@"console"][key];
+            return isValidSkinId(value) ? value : nil;
+          };
+          NSString* activePortrait = selectedFor(@"portrait");
+          NSString* activeLandscape = selectedFor(@"landscape");
+          NSString* activeId = activeLandscape ?: activePortrait;
+          NSMutableArray<NSDictionary*>* entries = [NSMutableArray array];
+          NSString* skinsDir = [libretro stringByAppendingPathComponent:@"Skins"];
+          NSFileManager* fm = NSFileManager.defaultManager;
+          for (NSString* ident in [[fm contentsOfDirectoryAtPath:skinsDir error:nil] sortedArrayUsingSelector:@selector(localizedStandardCompare:)]) {
+            if (!isValidSkinId(ident)) continue;
+            NSString* infoPath = [[skinsDir stringByAppendingPathComponent:ident] stringByAppendingPathComponent:@"info.json"];
+            NSData* infoData = [NSData dataWithContentsOfFile:infoPath];
+            id infoObj = infoData.length ? [NSJSONSerialization JSONObjectWithData:infoData options:0 error:nil] : nil;
+            if (![infoObj isKindOfClass:NSDictionary.class]) continue;
+            NSString* consoleId = DOLSkinConsoleOfGameType(infoObj[@"gameTypeIdentifier"]);
+            if (![consoleId isEqualToString:touchConsole]) continue;
+            NSDictionary* reps = [infoObj[@"representations"] isKindOfClass:NSDictionary.class] ? infoObj[@"representations"] : @{};
+            BOOL hasPortrait = NO, hasLandscape = NO;
+            for (NSString* dev in @[@"iphone", @"ipad"]) {
+              NSDictionary* byDisp = [reps[dev] isKindOfClass:NSDictionary.class] ? reps[dev] : nil;
+              for (NSString* disp in @[@"edgeToEdge", @"standard", @"splitView"]) {
+                NSDictionary* byOri = [byDisp[disp] isKindOfClass:NSDictionary.class] ? byDisp[disp] : nil;
+                if ([byOri[@"portrait"] isKindOfClass:NSDictionary.class]) hasPortrait = YES;
+                if ([byOri[@"landscape"] isKindOfClass:NSDictionary.class]) hasLandscape = YES;
+              }
+            }
+            if (!hasPortrait && !hasLandscape) continue;
+            NSString* name = ([infoObj[@"name"] isKindOfClass:NSString.class] && [infoObj[@"name"] length]) ? infoObj[@"name"] : ident;
+            NSString* oriLabel = (hasPortrait && hasLandscape)
+                ? (skinIsFr ? @"Portrait · Paysage" : @"Portrait · Landscape")
+                : (hasPortrait ? @"Portrait" : (skinIsFr ? @"Paysage" : @"Landscape"));
+            BOOL selected = (activeId != nil && ([ident isEqualToString:activePortrait] || [ident isEqualToString:activeLandscape]));
+            [entries addObject:@{
+              @"id": ident,
+              @"title": name,
+              @"subtitle": oriLabel,
+              @"selected": @(selected),
+              @"hasPortrait": @(hasPortrait),
+              @"hasLandscape": @(hasLandscape),
+            }];
+          }
+          [entries sortUsingComparator:^NSComparisonResult(NSDictionary* a, NSDictionary* b) {
+            return [a[@"title"] localizedStandardCompare:b[@"title"]];
+          }];
+          NSMutableArray<NSDictionary*>* result = [NSMutableArray arrayWithObject:@{
+            @"id": @"default",
+            @"title": skinIsFr ? @"Pad tactile par défaut" : @"Default touch pad",
+            @"subtitle": @"DolphiniOS",
+            @"selected": @(activeId == nil),
+          }];
+          [result addObjectsFromArray:entries];
+          return result;
+        };
+        menu.applySkinChoice = ^BOOL(NSString* _Nullable skinId) {
+          DolphinInternalBridgePlugin* bridge = weakSelf;
+          DOLDolphinViewController* skinOwner = weakSkinOwner;
+          if (!bridge || !skinOwner || bridge.stopInProgress || bridge.dolphinController != skinOwner) return NO;
+          NSString* docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+          if (!docs.length) return NO;
+          NSString* libretro = [docs stringByAppendingPathComponent:@"Libretro"];
+          NSString* selectionDir = [libretro stringByAppendingPathComponent:@"Config/Frontend"];
+          NSString* selectionPath = [selectionDir stringByAppendingPathComponent:[touchConsole stringByAppendingString:@".json"]];
+          NSFileManager* fm = NSFileManager.defaultManager;
+          if (![fm createDirectoryAtPath:selectionDir withIntermediateDirectories:YES attributes:nil error:nil]) return NO;
+          NSData* existingData = [NSData dataWithContentsOfFile:selectionPath];
+          id existingObj = existingData.length ? [NSJSONSerialization JSONObjectWithData:existingData options:0 error:nil] : nil;
+          NSMutableDictionary* doc = [existingObj isKindOfClass:NSDictionary.class] ? [existingObj mutableCopy] : [NSMutableDictionary dictionary];
+          NSMutableDictionary* consoleMap = [doc[@"console"] isKindOfClass:NSDictionary.class] ? [doc[@"console"] mutableCopy] : [NSMutableDictionary dictionary];
+          NSMutableDictionary* gamesMap = [doc[@"games"] isKindOfClass:NSDictionary.class] ? [doc[@"games"] mutableCopy] : [NSMutableDictionary dictionary];
+          NSString* chosen = (skinId.length && ![skinId isEqualToString:@"default"]) ? skinId : @"default";
+          if ([chosen isEqualToString:@"default"]) {
+            consoleMap[@"skin.portrait"] = @"default";
+            consoleMap[@"skin.landscape"] = @"default";
+          } else {
+            if (!isValidSkinId(chosen)) return NO;
+            NSString* infoPath = [[[libretro stringByAppendingPathComponent:@"Skins"] stringByAppendingPathComponent:chosen]
+                stringByAppendingPathComponent:@"info.json"];
+            NSData* infoData = [NSData dataWithContentsOfFile:infoPath];
+            id infoObj = infoData.length ? [NSJSONSerialization JSONObjectWithData:infoData options:0 error:nil] : nil;
+            if (![infoObj isKindOfClass:NSDictionary.class] ||
+                ![DOLSkinConsoleOfGameType(infoObj[@"gameTypeIdentifier"]) isEqualToString:touchConsole]) return NO;
+            NSDictionary* reps = [infoObj[@"representations"] isKindOfClass:NSDictionary.class] ? infoObj[@"representations"] : @{};
+            BOOL hasPortrait = NO, hasLandscape = NO;
+            for (NSString* dev in @[@"iphone", @"ipad"]) {
+              NSDictionary* byDisp = [reps[dev] isKindOfClass:NSDictionary.class] ? reps[dev] : nil;
+              for (NSString* disp in @[@"edgeToEdge", @"standard", @"splitView"]) {
+                NSDictionary* byOri = [byDisp[disp] isKindOfClass:NSDictionary.class] ? byDisp[disp] : nil;
+                if ([byOri[@"portrait"] isKindOfClass:NSDictionary.class]) hasPortrait = YES;
+                if ([byOri[@"landscape"] isKindOfClass:NSDictionary.class]) hasLandscape = YES;
+              }
+            }
+            if (!hasPortrait && !hasLandscape) return NO;
+            consoleMap[@"skin.portrait"] = hasPortrait ? chosen : @"default";
+            consoleMap[@"skin.landscape"] = hasLandscape ? chosen : @"default";
+          }
+          if (skinGameKey.length && [gamesMap[skinGameKey] isKindOfClass:NSDictionary.class]) {
+            NSMutableDictionary* gameEntry = [gamesMap[skinGameKey] mutableCopy];
+            [gameEntry removeObjectForKey:@"skin.portrait"];
+            [gameEntry removeObjectForKey:@"skin.landscape"];
+            if (gameEntry.count) gamesMap[skinGameKey] = gameEntry;
+            else [gamesMap removeObjectForKey:skinGameKey];
+          }
+          doc[@"console"] = consoleMap;
+          doc[@"games"] = gamesMap;
+          NSData* outData = [NSJSONSerialization dataWithJSONObject:doc options:NSJSONWritingSortedKeys error:nil];
+          if (!outData || ![outData writeToFile:selectionPath options:NSDataWritingAtomic error:nil]) return NO;
+          [skinOwner reloadSkinOverlay];
+          return YES;
+        };
       }
       menu.openDisplaySettings = ^{
         DolphinInternalBridgePlugin* bridge=weakSelf;
@@ -2840,6 +3003,7 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
           if(page)[bridge.sessionMenu pushViewController:page animated:YES];
         };
       }
+      __weak DolphinSessionMenu* weakTexMenu = menu;
       menu.openTextureSettings = ^{
         DolphinInternalBridgePlugin* bridge=weakSelf;
         if(!bridge || bridge.stopInProgress || bridge.dolphinController!=owner || bridge.systemMenuSession)return;
@@ -2847,7 +3011,9 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
           NSDictionary* identity=DOLReadCheatSnapshot();
           dispatch_async(dispatch_get_main_queue(),^{
             if(bridge.stopInProgress || bridge.dolphinController!=owner || !bridge.sessionMenu)return;
-            NSString* game=NeoField(identity,@"gameId");if(!DOLTextureGame(game))return;
+            NSString* game=NeoField(identity,@"gameId");
+            if(!DOLTextureGame(game) && DOLTextureGame(bridge.activeDisplayGameId)) game=bridge.activeDisplayGameId;
+            if(!DOLTextureGame(game))return;
             NSString* locale=bridge.menuLabels[@"__locale"]?:@"en";
             // Build 486: the shared HD textures page of every embedded engine
             // (neo_texture_catalog, created by name so this pod does not link
@@ -2868,6 +3034,15 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
               legacy.userDirectory=bridge.activeUserDirectory;legacy.gameId=game;
               legacy.revision=[identity[@"revision"] integerValue];legacy.localeIdentifier=locale;
               page=legacy;
+            }
+            if (page.navigationItem.rightBarButtonItem == nil) {
+              NSString* resumeTitle = bridge.menuLabels[@"resume"] ?: @"Resume";
+              page.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
+                  initWithPrimaryAction:[UIAction actionWithTitle:resumeTitle image:nil identifier:nil handler:^(__unused UIAction* action) {
+                    DolphinSessionMenu* m = weakTexMenu;
+                    if (m.resumeGame) m.resumeGame();
+                  }]];
+              page.navigationItem.rightBarButtonItem.style = UIBarButtonItemStyleDone;
             }
             [bridge.sessionMenu pushViewController:page animated:YES];
           });

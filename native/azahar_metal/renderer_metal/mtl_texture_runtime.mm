@@ -210,8 +210,18 @@ id<MTLTexture> Handle::StorageView() noexcept {
     }
     if (!storage_view && texture.pixelFormat == MTLPixelFormatRGBA8Unorm &&
         (texture.usage & MTLTextureUsagePixelFormatView) != 0) {
-        storage_view = [texture newTextureViewWithPixelFormat:MTLPixelFormatR32Uint];
-        instance.RegisterAllocation(storage_view);
+        if (texture.textureType == MTLTextureTypeCube) {
+            storage_view =
+                [texture newTextureViewWithPixelFormat:MTLPixelFormatR32Uint
+                                           textureType:MTLTextureType2DArray
+                                                levels:NSMakeRange(0, texture.mipmapLevelCount)
+                                                slices:NSMakeRange(0, 6)];
+        } else {
+            storage_view = [texture newTextureViewWithPixelFormat:MTLPixelFormatR32Uint];
+        }
+        if (storage_view) {
+            instance.RegisterAllocation(storage_view);
+        }
     }
     return storage_view ? storage_view : texture;
 }
@@ -928,7 +938,7 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
         if (IsDepthFormat(s->traits.native)) {
             if (s->depth_pass_count_in_frame > 0) {
                 const bool eligible =
-                    memless_enabled && s->depth_pass_count_in_frame == 1 &&
+                    memless_enabled && s->depth_pass_count_in_frame >= 1 &&
                     !s->depth_loaded_in_frame && s->res_scale > 1 &&
                     s->current == Type::Scaled && s->levels == 1 &&
                     s->texture_type == TextureType::Texture2D && !s->populated_by_copy &&
@@ -977,7 +987,7 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
     const u64 base_idle_frames = ram_pressure ? 30u : 300u;
 
     const u64 free_tick = KnownCompletedTick();
-    PurgeRecycledTextures(ram_pressure);
+    PurgeRecycledTextures(false, ram_pressure ? 30u : 180u);
     @autoreleasepool {
         for (Surface* s : live_surfaces) {
             if (!s) continue;
@@ -985,7 +995,7 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
             const bool trim_extra_slots =
                 is_idle || (frame_number >= s->last_slot_alloc_frame + extra_slot_frames);
             if (trim_extra_slots) {
-                const std::size_t keep_slots = is_idle ? 0u : (ram_pressure ? 1u : 3u);
+                const std::size_t keep_slots = is_idle ? 0u : (ram_pressure ? 2u : 3u);
                 for (std::size_t i = s->ring_slots.size();
                      i-- > 0 && s->ring_slots.size() > keep_slots;) {
                     auto& slot = s->ring_slots[i];
@@ -1081,13 +1091,12 @@ void TextureRuntime::RetireHandle(Handle& handle, id<MTLTexture> skip_tex) {
     }
 }
 
-void TextureRuntime::PurgeRecycledTextures(bool force) {
+void TextureRuntime::PurgeRecycledTextures(bool force, u64 idle_frames) {
     if (recycled_textures.empty()) return;
-    constexpr u64 kRecycleIdleFrames = 180u;
     @autoreleasepool {
         auto it = std::remove_if(
             recycled_textures.begin(), recycled_textures.end(), [&](const RecycledTexture& e) {
-                if (!force && current_frame < e.last_used_frame + kRecycleIdleFrames) {
+                if (!force && current_frame < e.last_used_frame + idle_frames) {
                     return false;
                 }
                 if (e.texture && e.texture.storageMode != MTLStorageModeMemoryless) {
@@ -1143,9 +1152,13 @@ void TextureRuntime::ReleaseRetired() {
     const u32 avail_mb = instance.Metrics().last_avail_ram_mb.load(std::memory_order_relaxed);
     const u32 ram_x10 = instance.Metrics().last_ram_mb_x10.load(std::memory_order_relaxed);
     const bool ram_pressure = (avail_mb > 0u) ? (avail_mb < 700u) : (ram_x10 >= 22000u);
-    constexpr std::size_t kMaxRecycledTextures = 4u;
+    // Keep a small, fast-expiring recycle pool even under RAM pressure so active 51 MiB
+    // RotateSlot() targets recycle in-place (zero Metal alloc churn, zero residency commits)
+    // while unused textures still purge within 30 frames or immediately on memory warnings.
+    const std::size_t max_recycled_textures = ram_pressure ? 2u : 4u;
     constexpr u64 kMinRecycleBytes = 1024ULL * 1024ULL;
-    constexpr u64 kMaxRecycledBytes = 192ULL * 1024ULL * 1024ULL;
+    const u64 max_recycled_bytes =
+        ram_pressure ? (112ULL * 1024ULL * 1024ULL) : (192ULL * 1024ULL * 1024ULL);
     @autoreleasepool {
         auto it = std::remove_if(
             retired_textures.begin(), retired_textures.end(), [&](const RetiredTexture& r) {
@@ -1158,12 +1171,12 @@ void TextureRuntime::ReleaseRetired() {
                 if (r.texture && r.texture.storageMode != MTLStorageModeMemoryless) {
                     const u64 sz = static_cast<u64>(r.texture.allocatedSize);
                     const bool can_recycle =
-                        !ram_pressure && r.texture.storageMode == MTLStorageModePrivate &&
+                        r.texture.storageMode == MTLStorageModePrivate &&
                         r.texture.textureType == MTLTextureType2D && r.texture.sampleCount == 1 &&
                         r.texture.parentTexture == nil && r.texture.buffer == nil &&
                         sz >= kMinRecycleBytes &&
-                        recycled_textures.size() < kMaxRecycledTextures &&
-                        recycled_bytes + sz <= kMaxRecycledBytes &&
+                        recycled_textures.size() < max_recycled_textures &&
+                        recycled_bytes + sz <= max_recycled_bytes &&
                         !renderpass_cache.UsesTexture(r.texture) &&
                         std::none_of(recycled_textures.begin(), recycled_textures.end(),
                                      [&](const RecycledTexture& e) {
@@ -1304,8 +1317,12 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
          clear.texture_rect.left == 0 && clear.texture_rect.bottom == 0 &&
          clear.texture_rect.right >= w && clear.texture_rect.top >= h);
     const u32 pad_limit = 16u * surface.res_scale;
-    const bool padded_depth_viewport_clear =
-        !exact_full_surface && IsDepthFormat(surface.traits.native) &&
+    const bool is_padded_screen_target =
+        IsDepthFormat(surface.traits.native) ||
+        (surface.type == SurfaceType::Color && !surface.IsCustom() &&
+         surface.width <= 256u && surface.height <= 416u);
+    const bool padded_viewport_clear =
+        !exact_full_surface && is_padded_screen_target &&
         surface.texture_type == TextureType::Texture2D && surface.levels == 1 &&
         clear.texture_level == 0 && clear.texture_layer == 0 &&
         clear.texture_rect.left == 0 && clear.texture_rect.bottom == 0 &&
@@ -1315,7 +1332,7 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
         (clear.texture_rect.top >= h ||
          (clear.texture_rect.top >= 320u * surface.res_scale &&
           clear.texture_rect.top + pad_limit >= h));
-    const bool full_surface = exact_full_surface || padded_depth_viewport_clear;
+    const bool full_surface = exact_full_surface || padded_viewport_clear;
 
     if (id<MTLTexture> tex = surface.Texture()) {
         if (full_surface && surface.texture_type == TextureType::Texture2D) {
@@ -1856,12 +1873,15 @@ bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
         dest.EnsureMaterialized();
     }
     if (source.pixel_format == PixelFormat::D24S8 && dest.pixel_format == PixelFormat::RGBA8) {
+        instance.Metrics().RecordPicaStat(PicaDiagStat::ReintD24ToRgba);
         return blit_helper.ConvertDS24S8ToRGBA8(source, dest, copy);
     }
     if (source.pixel_format == PixelFormat::RGBA8 && dest.pixel_format == PixelFormat::D24S8) {
+        instance.Metrics().RecordPicaStat(PicaDiagStat::ReintRgbaToD24);
         return blit_helper.ConvertRGBA8ToD24S8(source, dest, copy);
     }
     if (IsPacked16Format(source.pixel_format) && IsPacked16Format(dest.pixel_format)) {
+        instance.Metrics().RecordPicaStat(PicaDiagStat::ReintP16);
         return blit_helper.ReinterpretPacked16(source, dest, copy);
     }
     return false;
@@ -2102,6 +2122,7 @@ void Surface::RotateSlot() {
     const u32 ram_x10 = instance.Metrics().last_ram_mb_x10.load(std::memory_order_relaxed);
     const bool ram_pressure = (avail_mb > 0u) ? (avail_mb < 700u) : (ram_x10 >= 22000u);
     constexpr std::size_t MaxRingSlots = 4;
+    const std::size_t MaxPinnedRingSlots = ram_pressure ? 5u : 6u;
     const std::size_t SteadyRingSlots = ram_pressure ? 2u : 3u;
     constexpr u64 IdleRetireFrames = 600;
     last_used_frame = runtime.CurrentFrame();
@@ -2207,7 +2228,7 @@ void Surface::RotateSlot() {
     if (!fresh.Texture()) {
         return;
     }
-    if (ring_slots.size() < MaxRingSlots) {
+    if (ring_slots.size() < MaxPinnedRingSlots) {
         ring_slots.push_back(RingSlot{
             .handle = std::move(handles[current]),
             .pin = std::move(current_pin),
@@ -2359,7 +2380,7 @@ void Surface::EnsureMaterialized() {
     if (is_memoryless && current == Type::Scaled) {
         runtime.renderpass_cache.EndRendering();
         if (IsDepthFormat(traits.native)) {
-            runtime.MarkPersistentDepth(addr, width, height, 600u);
+            runtime.MarkPersistentDepth(addr, width, height, 3600u);
             single_pass_clear_streak = 0;
         }
         const MTLPixelFormat format = traits.native;

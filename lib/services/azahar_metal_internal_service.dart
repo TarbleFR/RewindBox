@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui';
 
@@ -7,8 +8,13 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../l10n/texture_catalog_locale.dart';
 import '../models/game_model.dart';
 import '../models/system_model.dart';
+import 'enhancements/adapters/azahar_enhancement_adapter.dart';
+import 'enhancements/enhancement_adapter.dart';
+import 'enhancements/enhancement_models.dart';
+import 'enhancements/enhancement_service.dart';
 import 'libretro_3ds_language.dart';
 import 'libretro_core_option_store.dart';
 import 'libretro_internal_service.dart';
@@ -155,14 +161,217 @@ abstract final class AzaharMetalInternalService {
   static const int _jitArenaBytes = 128 * 1024 * 1024;
   static final _log = LoggerService.instance;
   static StreamSubscription<Map<String, dynamic>>? _settingsSubscription;
+  static bool _nativeCallHandlerRegistered = false;
+  static GameModel? _activeGame;
 
   static void _ensureSettingsPersistenceListener() {
-    if (!Platform.isIOS || _settingsSubscription != null) return;
-    _settingsSubscription = AzaharMetalInternalBridge.sessionEvents
-        .where((event) => event['event'] == 'settingsChanged')
-        .listen((event) {
-          unawaited(_persistNativeSettingsEvent(event));
-        });
+    if (!Platform.isIOS) return;
+    if (!_nativeCallHandlerRegistered) {
+      _nativeCallHandlerRegistered = true;
+      AzaharMetalInternalBridge.setNativeCallHandler(_handleNativeCall);
+    }
+    if (_settingsSubscription != null) return;
+    _settingsSubscription = AzaharMetalInternalBridge.sessionEvents.listen((event) {
+      final kind = event['event'];
+      if (kind == 'settingsChanged') {
+        unawaited(_persistNativeSettingsEvent(event));
+      } else if (kind == 'ended') {
+        _activeGame = null;
+      }
+    });
+  }
+
+  static GameModel _gameForNativeRequest(Map<String, dynamic> args) {
+    final romPath = args['romPath']?.toString().trim() ?? '';
+    final active = _activeGame;
+    if (active != null && (romPath.isEmpty || active.romPath == romPath)) {
+      return active;
+    }
+    final title = args['gameTitle']?.toString().trim() ?? '';
+    final romname = romPath.isNotEmpty ? p.basename(romPath) : (title.isNotEmpty ? title : '3ds');
+    final display = title.isNotEmpty ? title : p.basenameWithoutExtension(romname);
+    return GameModel(
+      romname: romname,
+      realname: display,
+      name: display,
+      year: '',
+      developer: '',
+      publisher: '',
+      genre: '',
+      players: '',
+      rating: 0.0,
+      romPath: romPath.isNotEmpty ? romPath : null,
+      systemFolderName: '3ds',
+      titleName: display,
+    );
+  }
+
+  static Future<Map<String, Object?>> _serializeEnhancementView(
+    EnhancementGameView view,
+  ) async {
+    final service = EnhancementService.instance;
+    final titleId = view.identity.key;
+    var userFilePresent = false;
+    final linesById = <String, List<String>>{};
+
+    if (view.identity.known) {
+      try {
+        final userDir = await sharedUserDirectory();
+        final file = File(p.join(userDir.path, 'cheats', '$titleId.txt'));
+        final digest = await EnhancementFiles.digestOf(file);
+        if (digest != null) {
+          final stored = await service.store.game(view.identity.storeKey);
+          final expected = stored?.files[p.join('cheats', '$titleId.txt')];
+          if (expected == null || expected != digest) {
+            userFilePresent = true;
+          }
+        }
+      } catch (_) {}
+
+      if (view.downloaded) {
+        try {
+          final record = await service.catalog.record(
+            EnhancementEngine.azahar,
+            titleId,
+            download: false,
+          );
+          if (record != null) {
+            for (final rawEntry in (record['entries'] as List? ?? const [])) {
+              if (rawEntry is! Map) continue;
+              final entry = Map<String, dynamic>.from(rawEntry);
+              final id = entry['id']?.toString() ?? '';
+              final lines = AzaharEnhancementAdapter.codeLines(entry);
+              if (id.isNotEmpty && lines != null && lines.isNotEmpty) {
+                linesById[id] = lines;
+              }
+            }
+          }
+        } catch (_) {}
+      }
+    }
+
+    return <String, Object?>{
+      'success': true,
+      'titleId': titleId,
+      'known': view.identity.known,
+      'problem': view.identity.problem.name,
+      'downloaded': view.downloaded,
+      'installed': view.installed,
+      'activeCount': view.activeCount,
+      'userFilePresent': userFilePresent,
+      'credits': view.credits,
+      'items': <Map<String, Object?>>[
+        for (final item in view.items)
+          <String, Object?>{
+            'id': item.id,
+            'name': item.name,
+            'category': item.category.name,
+            'active': item.status == EnhancementStatus.active,
+            'canActivate': item.canActivate,
+            'problem': item.problem.name,
+            'description': item.description,
+            'version': item.version,
+            'compatibility': item.compatibility,
+            'exclusiveGroup': item.exclusiveGroup,
+            if (item.payload['combo'] is List) 'combo': item.payload['combo'],
+            if (item.payload['flags'] is List) 'flags': item.payload['flags'],
+            'lines': linesById[item.id] ?? const <String>[],
+          },
+      ],
+    };
+  }
+
+  static Future<dynamic> _handleNativeCall(
+    String method,
+    Map<String, dynamic> args,
+  ) async {
+    try {
+      final service = EnhancementService.instance;
+      if (method == 'cheatsLoad') {
+        final game = _gameForNativeRequest(args);
+        final download = args['download'] != false;
+        final view = await service.open(game, '3ds', download: download);
+        return await _serializeEnhancementView(view);
+      }
+      if (method == 'cheatsToggle') {
+        final game = _gameForNativeRequest(args);
+        final itemId = args['itemId']?.toString() ?? '';
+        final enabled = args['enabled'] == true;
+        if (itemId.isEmpty) {
+          return <String, Object?>{
+            'success': false,
+            'code': 'INVALID_ARGUMENT',
+            'message': 'Identifiant de code manquant.',
+          };
+        }
+        final view = await service.open(game, '3ds', download: true);
+        EnhancementItem? target;
+        for (final item in view.items) {
+          if (item.id == itemId) {
+            target = item;
+            break;
+          }
+        }
+        if (target == null) {
+          return <String, Object?>{
+            'success': false,
+            'code': 'NOT_FOUND',
+            'message': 'Code introuvable dans le catalogue.',
+          };
+        }
+        final updated = await service.setActive(game, '3ds', view, target, enabled);
+        return await _serializeEnhancementView(updated);
+      }
+      if (method == 'cheatsDisableAll') {
+        final game = _gameForNativeRequest(args);
+        final view = await service.open(game, '3ds', download: true);
+        if (view.identity.known && (view.installed || view.activeCount > 0)) {
+          await service.restore(view.identity.storeKey);
+        }
+        final refreshed = await service.open(game, '3ds', download: true);
+        return await _serializeEnhancementView(refreshed);
+      }
+      return <String, Object?>{
+        'success': false,
+        'code': 'UNIMPLEMENTED',
+        'message': 'Méthode inconnue: $method',
+      };
+    } on EnhancementException catch (e) {
+      return <String, Object?>{
+        'success': false,
+        'code': e.code,
+        'message': e.detail ?? e.code,
+      };
+    } catch (e) {
+      _log.w('[AzaharMetal] Native call $method failed: $e');
+      return <String, Object?>{
+        'success': false,
+        'code': 'ERROR',
+        'message': e.toString(),
+      };
+    }
+  }
+
+  static Future<bool?> _readPerGameCustomTexturesOverride(String gameKey) async {
+    try {
+      final configDir = await LibretroInternalService.configDirectory();
+      final file = File(p.join(configDir.path, 'Games', 'Azahar.json'));
+      if (!await file.exists()) return null;
+      final decoded = jsonDecode(await file.readAsString());
+      if (decoded is! Map) return null;
+      final games = decoded['games'];
+      if (games is! Map) return null;
+      Object? entry = games[gameKey];
+      if (entry is! Map && gameKey.startsWith('3ds/')) {
+        entry = games['n3ds/${gameKey.substring(4)}'];
+      }
+      if (entry is! Map) return null;
+      final raw = entry['citra_custom_textures']?.toString();
+      if (raw == null || raw.trim().isEmpty) return null;
+      return _parseEnabled(raw, fallback: true);
+    } catch (_) {
+      return null;
+    }
   }
 
   static Future<void> _persistNativeSettingsEvent(
@@ -564,10 +773,19 @@ abstract final class AzaharMetalInternalService {
 
     final settings = await loadSettings();
     _ensureSettingsPersistenceListener();
+    _activeGame = game;
+    final libretroSavesDir = await LibretroInternalService.savesDirectory();
+    final libretroConfigDir = await LibretroInternalService.configDirectory();
+    final skinsDir = await LibretroInternalService.skinsDirectory();
+    final frontendDir = await LibretroInternalService.frontendDirectory();
     final userDir = await sharedUserDirectory();
     final cacheDir = await cacheDirectory();
     final statesDir = await statesDirectory();
     final logFile = await liveDebugLogFile();
+    final gameKey = '3ds/${game.romname}';
+    final perGameCustomTextures = await _readPerGameCustomTexturesOverride(gameKey);
+    final effectiveCustomTextures = perGameCustomTextures ?? settings.customTextures;
+    final uiLocale = TextureCatalogLocale.nativeLocale(locale);
     final nandConfigFile = File(
       p.join(
         userDir.path,
@@ -589,7 +807,13 @@ abstract final class AzaharMetalInternalService {
       final res = await AzaharMetalInternalBridge.launch(<String, Object?>{
         'romPath': p.normalize(romPath),
         'gameTitle': game.name,
+        'gameKey': gameKey,
         'userDir': userDir.path,
+        'libretroSavesDir': libretroSavesDir.path,
+        'libretroConfigDir': libretroConfigDir.path,
+        'skinsDir': skinsDir.path,
+        'frontendDir': frontendDir.path,
+        'uiLocale': uiLocale,
         'cacheDir': cacheDir.path,
         'statesDir': statesDir.path,
         'logPath': logFile.path,
@@ -601,7 +825,7 @@ abstract final class AzaharMetalInternalService {
         'useShaderJit': settings.useShaderJit,
         'useFastInterp': settings.useFastInterp,
         'shadersAccurateMul': settings.shadersAccurateMul,
-        'customTextures': settings.customTextures,
+        'customTextures': effectiveCustomTextures,
         'regionValue': settings.regionValue,
         'cpuClockPct': settings.cpuClockPct,
         'asyncShaders': settings.asyncShaders,
@@ -641,6 +865,7 @@ abstract final class AzaharMetalInternalService {
         );
       }
 
+      _activeGame = null;
       if (jitPrepared) {
         await AzaharMetalInternalBridge.releaseJit();
       }
@@ -653,6 +878,7 @@ abstract final class AzaharMetalInternalService {
         technicalDetails: 'AzaharMetal ($code): $msg',
       );
     } catch (e) {
+      _activeGame = null;
       if (jitPrepared) {
         await AzaharMetalInternalBridge.releaseJit();
       }

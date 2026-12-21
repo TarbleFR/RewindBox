@@ -1709,6 +1709,7 @@ rbx_metal_status_t rbx_metal_archive_open(
                     }
                 }
 
+                bool anyShardDropped = false;
                 auto openArchive4AtPath = [&](NSString *path, bool removeIfCorrupt, uint64_t *outBytes) -> id {
                     if (outBytes) *outBytes = 0ull;
                     if (!path || ![fm fileExistsAtPath:path]) return nil;
@@ -1722,6 +1723,7 @@ rbx_metal_status_t rbx_metal_archive_open(
                     }
                     if (!loaded && removeIfCorrupt) {
                         [fm removeItemAtPath:path error:nil];
+                        anyShardDropped = true;
                     } else if (loaded && outBytes) {
                         NSDictionary<NSFileAttributeKey, id> *attrs = [fm attributesOfItemAtPath:path error:nil];
                         NSNumber *sz = attrs[NSFileSize];
@@ -1765,7 +1767,7 @@ rbx_metal_status_t rbx_metal_archive_open(
                         }
                     }
                     nextShardIndex = (freeShard != 0u) ? freeShard : smallestShard;
-                    if (readArchives4.empty() && !archivedPsoHashes.empty()) {
+                    if ((readArchives4.empty() || anyShardDropped) && !archivedPsoHashes.empty()) {
                         archivedPsoHashes.clear();
                     }
                 }
@@ -1774,6 +1776,8 @@ rbx_metal_status_t rbx_metal_archive_open(
                     OpenStageDiskCache(basePathStr, mtlDev, envMismatch);
 
                 std::lock_guard<std::mutex> lock(ctx->mutex);
+                ctx->m4FastLookupConsecutiveSlow.store(0u, std::memory_order_relaxed);
+                ctx->m4FastLookupDisabled.store(false, std::memory_order_release);
                 if (stageCache) {
                     ctx->stageDiskCache = std::move(stageCache);
                 }
@@ -3931,12 +3935,16 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                 };
 
                 if (desc->archive_only_fast_lookup) {
-                    if (knownInArchive4 && topts4 != nil) {
+                    bool attemptedFastLookup4 = false;
+                    int64_t fastLookupUs = 0;
+                    if (knownInArchive4 && topts4 != nil &&
+                        !ctx->m4FastLookupDisabled.load(std::memory_order_acquire)) {
                         auto slot = GetOrCreateWorkerCompilerSlot(ctx, mtlDev);
                         if (slot) {
                             std::lock_guard<std::mutex> libLk(slot->libMutex);
                             id<MTL4Compiler> libComp4 = (id<MTL4Compiler>)slot->libCompiler;
                             if (libComp4) {
+                                attemptedFastLookup4 = true;
                                 err = nil;
                                 auto t0 = std::chrono::steady_clock::now();
                                 @try {
@@ -3946,28 +3954,49 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                                 } @catch (NSException *) {
                                     pso = nil;
                                 }
-                                auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                                fastLookupUs = std::chrono::duration_cast<std::chrono::microseconds>(
                                     std::chrono::steady_clock::now() - t0).count();
-                                if (pso && elapsedUs >= 12000) {
-                                    evictStaleArchiveKey4();
+                                if (pso && fastLookupUs < 8000) {
+                                    ctx->m4FastLookupConsecutiveSlow.store(0u, std::memory_order_relaxed);
+                                } else {
+                                    if (!pso || fastLookupUs >= 12000) {
+                                        evictStaleArchiveKey4();
+                                    }
+                                    if (fastLookupUs >= 15000) {
+                                        uint32_t slowStreak =
+                                            ctx->m4FastLookupConsecutiveSlow.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+                                        if (slowStreak >= 3u) {
+                                            ctx->m4FastLookupDisabled.store(true, std::memory_order_release);
+                                            NSLog(@"[RewindBoxMetalRHI] Disabled synchronous Metal 4 archive_only_fast_lookup after %u consecutive slow misses (last=%lld us)",
+                                                  slowStreak,
+                                                  static_cast<long long>(fastLookupUs));
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                     if (pso) {
-                        ctx->binaryArchiveHits.fetch_add(1u, std::memory_order_relaxed);
-                        ctx->renderArchiveHits.fetch_add(1u, std::memory_order_relaxed);
+                        if (fastLookupUs < 12000) {
+                            ctx->binaryArchiveHits.fetch_add(1u, std::memory_order_relaxed);
+                            ctx->renderArchiveHits.fetch_add(1u, std::memory_order_relaxed);
+                        } else {
+                            ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
+                            ctx->renderArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
+                        }
                         handledByMetal4 = true;
                     } else {
-                        if (knownInArchive4) {
+                        if (attemptedFastLookup4 && knownInArchive4) {
                             evictStaleArchiveKey4();
                         }
-                        ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
-                        ctx->renderArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
-                        {
-                            std::lock_guard<std::mutex> missLk(ctx->mutex);
-                            if (ctx->archiveMissedPsoHashes.size() < 4096u) {
-                                ctx->archiveMissedPsoHashes.insert(psoHash);
+                        if (attemptedFastLookup4 || !knownInArchive4) {
+                            ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
+                            ctx->renderArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
+                            {
+                                std::lock_guard<std::mutex> missLk(ctx->mutex);
+                                if (ctx->archiveMissedPsoHashes.size() < 4096u) {
+                                    ctx->archiveMissedPsoHashes.insert(psoHash);
+                                }
                             }
                         }
                         return RBX_METAL_ERR_PIPELINE;
