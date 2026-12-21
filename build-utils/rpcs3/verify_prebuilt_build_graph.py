@@ -53,8 +53,8 @@ def main() -> int:
     require(not thirdparty_lto, f"ThinLTO leaked into 3rdparty compile commands: {thirdparty_lto[:5]}")
 
     cache_text = cache_path.read_text(encoding="utf-8", errors="replace")
-    m = re.search(r"^LLVM_DIR:PATH=(.+)$", cache_text, re.M)
-    require(m is not None, "LLVM_DIR:PATH missing from CMakeCache.txt")
+    m = re.search(r"^LLVM_DIR:[A-Za-z_]+=(.+)$", cache_text, re.M)
+    require(m is not None, "LLVM_DIR missing from CMakeCache.txt")
     resolved_llvm_dir = Path(m.group(1).strip()).resolve()
     require(
         resolved_llvm_dir.is_relative_to(llvm_root),
@@ -63,10 +63,10 @@ def main() -> int:
 
     ninja_text = ninja_path.read_text(encoding="utf-8", errors="replace")
     require("-flto=thin" in ninja_text, "RPCS3Core final link does not enable ThinLTO")
-    raw_llvm_archives = set(re.findall(r"[^\s\"'=;]+/libLLVM[A-Za-z0-9_]+\.a", ninja_text))
+    raw_llvm_archives = set(re.findall(r"[^\s\"'=;,:|]+/libLLVM[A-Za-z0-9_]+\.a", ninja_text))
     escaped = [
         raw for raw in sorted(raw_llvm_archives)
-        if not Path(raw).resolve().is_relative_to(llvm_root)
+        if not (build / raw).resolve().is_relative_to(llvm_root)
     ]
     require(not escaped, f"build.ninja links libLLVM archives outside prebuilt SDK: {escaped[:5]}")
     require(
