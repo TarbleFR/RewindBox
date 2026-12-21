@@ -733,6 +733,20 @@ kernel void azahar_fg_block_match_coarse(
     }
     const float z_sg = simd_sum(zdiff);
     if (sl == 0u) sg_zsad[sg] = z_sg;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // Exact uniform zero-motion early-out: since best >= 0, zsad <= 0.08f mathematically
+    // guarantees zsad <= best * 1.04f + 0.08f (vec == (0,0)), skipping 576 reads & 16k SAD ops.
+    float zsad = 0.0f;
+    for (uint i = 0u; i < sg_count; ++i) {
+        zsad += sg_zsad[i];
+    }
+    if (zsad <= 0.08f) {
+        if (li == 0u) {
+            out_mv[b.y * p.block_grid.x + b.x] = float2(0.0f);
+        }
+        return;
+    }
 
     for (uint k = li; k < 576u; k += 256u) {
         const int wy = int(k / 24u);
@@ -762,7 +776,6 @@ kernel void azahar_fg_block_match_coarse(
 
     if (sg == 0u) {
         const uint k2 = simd_min(sl < sg_count ? sg_best[sl] : 0xFFFFFFFFu);
-        const float zsad = simd_sum(sl < sg_count ? sg_zsad[sl] : 0.0f);
         if (sl == 0u) {
             const int dx = int(k2 & 31u) - 8;
             const int dy = int((k2 >> 5u) & 31u) - 8;
@@ -800,17 +813,33 @@ kernel void azahar_fg_block_match_fine(
     const int W = int(p.cur_size.x);
     const int H = int(p.cur_size.y);
     const int2 orig = int2(b) * 8;
-    int2 pred_off = int2(0);
-    if (p.pred_grid.x > 0u && p.pred_grid.y > 0u) {
-        const uint2 pb = min(b / max(p.pred_stride, 1u), p.pred_grid - 1u);
-        pred_off = int2(round(pred[pb.y * p.pred_grid.x + pb.x] * 4.0f));
-    }
 
     const int2 cpos = clamp(orig + int2(int(li & 7u), int(li >> 3u)), int2(0), int2(W - 1, H - 1));
     const half cval = cur.read(uint2(cpos)).r;
     blk[li] = cval;
     const float z_sg = simd_sum(float(abs(cval - prev.read(uint2(cpos)).r)));
     if (sl == 0u) sg_zsad[sg] = z_sg;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // Exact uniform zero-motion early-out: zsad <= 0.08f guarantees vec == (0,0) and
+    // (best / 64) <= 0.00125f <= 0.16f (never increments cut_blocks), skipping pred[] load,
+    // 256 prev.read() calls, and 4,096 SAD ops on every static 8x8 block.
+    float zsad = 0.0f;
+    for (uint i = 0u; i < sg_count; ++i) {
+        zsad += sg_zsad[i];
+    }
+    if (zsad <= 0.08f) {
+        if (li == 0u) {
+            out_mv[b.y * p.block_grid.x + b.x] = float2(0.0f);
+        }
+        return;
+    }
+
+    int2 pred_off = int2(0);
+    if (p.pred_grid.x > 0u && p.pred_grid.y > 0u) {
+        const uint2 pb = min(b / max(p.pred_stride, 1u), p.pred_grid - 1u);
+        pred_off = int2(round(pred[pb.y * p.pred_grid.x + pb.x] * 4.0f));
+    }
 
     for (uint k = li; k < 256u; k += 64u) {
         const int wx = int(k & 15u);
@@ -840,7 +869,6 @@ kernel void azahar_fg_block_match_fine(
 
     if (sg == 0u) {
         const uint k2 = simd_min(sl < sg_count ? sg_best[sl] : 0xFFFFFFFFu);
-        const float zsad = simd_sum(sl < sg_count ? sg_zsad[sl] : 0.0f);
         if (sl == 0u) {
             const int dx = int(k2 & 31u) - 4;
             const int dy = int((k2 >> 5u) & 31u) - 4;
@@ -874,6 +902,11 @@ kernel void azahar_fg_upsample_mv(
         scene_cut[0] = (cut_blocks[0] * 100u >= total * 45u) ? 1u : 0u;
     }
     if (gid.x >= mw || gid.y >= mh) return;
+    // Zero motion on static texels (HUD/menus/text) before fetching 4 fine_mv entries.
+    if (abs(cur_luma4.read(gid).r - prev_luma4.read(gid).r) < 0.006h) {
+        mv_tex.write(half4(0.0h), gid);
+        return;
+    }
     const float2 fpos = (float2(gid) + 0.5f) * 0.125f - 0.5f;
     const int2 p0 = clamp(int2(floor(fpos)), int2(0), int2(int(bx) - 1, int(by) - 1));
     const int2 p1 = min(p0 + 1, int2(int(bx) - 1, int(by) - 1));
@@ -882,10 +915,7 @@ kernel void azahar_fg_upsample_mv(
     const float2 v10 = fine_mv[p0.y * int(bx) + p1.x];
     const float2 v01 = fine_mv[p1.y * int(bx) + p0.x];
     const float2 v11 = fine_mv[p1.y * int(bx) + p1.x];
-    float2 mv = mix(mix(v00, v10, frac.x), mix(v01, v11, frac.x), frac.y);
-    if (abs(cur_luma4.read(gid).r - prev_luma4.read(gid).r) < 0.006h) {
-        mv = float2(0.0f);
-    }
+    const float2 mv = mix(mix(v00, v10, frac.x), mix(v01, v11, frac.x), frac.y);
     mv_tex.write(half4(half(mv.x), half(mv.y), 0.0h, 0.0h), gid);
 }
 
