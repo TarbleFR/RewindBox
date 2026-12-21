@@ -2120,10 +2120,17 @@ def patch_metal_modernization(root: Path) -> None:
           'constexpr bool DEFAULT_PRECISION_FRAME_TIMING = false;',
           'disable PrecisionFrameTiming busy-spin by default on iOS')
 
-    # 0b2. ArmFPURoundMode: avoid redundant MSR FPCR context-synchronizing pipeline flushes on Apple Silicon.
-    #      In Single-Core mode (e.g. RetroAchievements / per-game CPUThread=False), FifoManager::RunGpuOnCpu
-    #      calls SaveSIMDState + LoadDefaultSIMDState + LoadSIMDState thousands of times per frame even when
-    #      FPCR already equals default_fpcr. Skipping MSR FPCR when unchanged is bit-exact and thread-safe.
+    # 0b2. ArmFPURoundMode:
+    #      - Do NOT set FPCR.AH in non-IEEE mode on ARM64 (Provenance-Emu/iCube c13c9e588737).
+    #        On FEAT_AFP hosts (Apple A17/A18 Pro/M4), AH=1 is honoured in silicon and turns FZ into
+    #        an output-only flush plus alternate FP handling; under CachedInterpreter/Interpreter this
+    #        corrupts NW4R g3d CPU-side skeletal skinning matrices (3x-9x row scales, oversized/jumping
+    #        Mario/Toad/Waluigi limbs observed on A18 Pro in Segment 43 / IPA 957). Setting FZ alone
+    #        matches non-AFP ARM64 hosts (M1/M2/A12-A16) identically while explicitly clearing AH|FIZ.
+    #      - Avoid redundant MSR FPCR context-synchronizing pipeline flushes on Apple Silicon.
+    #        In Single-Core mode (e.g. RetroAchievements / per-game CPUThread=False), FifoManager::RunGpuOnCpu
+    #        calls SaveSIMDState + LoadDefaultSIMDState + LoadSIMDState thousands of times per frame even when
+    #        FPCR already equals default_fpcr. Skipping MSR FPCR when unchanged is bit-exact and thread-safe.
     arm_fpu_cpp = root / 'Source/Core/Common/ArmFPURoundMode.cpp'
     if arm_fpu_cpp.exists():
         patch(arm_fpu_cpp,
@@ -2132,6 +2139,25 @@ def patch_metal_modernization(root: Path) -> None:
               'static const u64 default_fpcr = GetFPCR();\n'
               'static thread_local u64 saved_fpcr = default_fpcr;',
               'make saved_fpcr thread_local in ArmFPURoundMode.cpp')
+        patch(arm_fpu_cpp,
+              '  // On CPUs with FEAT_AFP support, setting AH = 1, FZ = 1, FIZ = 0 emulates the GC/Wii CPU\'s\n'
+              '  // "non-IEEE mode". Unfortunately, FEAT_AFP didn\'t exist until 2020, so we can\'t count on setting\n'
+              '  // AH actually doing anything. But flushing both inputs and outputs seems to cause less problems\n'
+              '  // than flushing nothing, so let\'s just set FZ and AH and roll with whatever behavior we get.\n'
+              '  const u32 flush_to_zero_bits = (non_ieee_mode ? FZ | AH : 0);\n'
+              '  static bool afp_warning_shown = false;\n'
+              '  if (!afp_warning_shown && !cpu_info.bAFP && non_ieee_mode)\n'
+              '  {\n'
+              '    afp_warning_shown = true;\n'
+              '    WARN_LOG_FMT(POWERPC,\n'
+              '                 "Non-IEEE mode was requested, but host CPU is not known to support FEAT_AFP");\n'
+              '  }',
+              '  // RewindBox / iCube (c13c9e588737): keep FPCR.AH cleared (FZ only) in non-IEEE mode.\n'
+              '  // On Apple Silicon with FEAT_AFP (A17/A18 Pro/M4), setting AH=1 breaks CPU-side NW4R\n'
+              '  // skeletal skinning math under CachedInterpreter/Interpreter (oversized/jumping limbs).\n'
+              '  // FZ without AH flushes both inputs and outputs uniformly across all ARM64 hosts.\n'
+              '  const u32 flush_to_zero_bits = (non_ieee_mode ? FZ : 0);',
+              'drop FPCR.AH in non-IEEE mode to fix FEAT_AFP skinning corruption on A18 Pro')
         patch(arm_fpu_cpp,
               '  const u64 base = default_fpcr & ~(flush_to_zero_mask | rounding_mode_mask);\n'
               '  SetFPCR(base | rounding_mode_bits | flush_to_zero_bits);\n'
@@ -2169,27 +2195,9 @@ def patch_metal_modernization(root: Path) -> None:
               '}',
               'skip redundant MSR FPCR pipeline flushes in ArmFPURoundMode.cpp')
 
-    # 0b2b. ArmCPUDetect: detect hardware ARMv8.7 FEAT_AFP (FPCR.AH) on Apple Silicon (A16/A17/A18 Pro)
-    #       via sysctlbyname("hw.optional.arm.FEAT_AFP") so JitArm64::FloatCompare skips its software
-    #       double-precision input-FTZ fallback workaround while staying false on older A12-A15 CPUs.
-    arm_cpu_cpp = root / 'Source/Core/Common/ArmCPUDetect.cpp'
-    if arm_cpu_cpp.exists():
-        patch(arm_cpu_cpp,
-              '  bAES = true;\n'
-              '  bSHA1 = true;\n'
-              '  bSHA2 = true;\n'
-              '  bCRC32 = true;',
-              '  bAES = true;\n'
-              '  bSHA1 = true;\n'
-              '  bSHA2 = true;\n'
-              '  bCRC32 = true;\n'
-              '  {\n'
-              '    int afp = 0;\n'
-              '    size_t afp_len = sizeof(afp);\n'
-              '    if (sysctlbyname("hw.optional.arm.FEAT_AFP", &afp, &afp_len, nullptr, 0) == 0 && afp != 0)\n'
-              '      bAFP = true;\n'
-              '  }',
-              'detect hardware ARMv8.7 FEAT_AFP via sysctlbyname on Apple Silicon in ArmCPUDetect.cpp')
+    # 0b2b. ArmCPUDetect: keep cpu_info.bAFP = false on Apple Silicon to match ArmFPURoundMode.cpp
+    #       clearing FPCR.AH (FZ-only mode flushes both inputs and outputs, so JitArm64::FloatCompare
+    #       must retain its !cpu_info.bAFP input-FTZ double-precision workaround).
 
     # 0b2c. Common/Hash.cpp: call GetHash64_ARMv8_CRC32 directly when ARMv8 CRC32 is compiled in
     #       (-mcpu=apple-a12 guarantees __ARM_FEATURE_CRC32 on every iOS 17.4+ device), eliminating
