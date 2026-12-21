@@ -42,6 +42,7 @@
 namespace BeetleMetal {
 
 static constexpr uint32_t kRuntimeInFlight     = 3u;
+static constexpr uint32_t kMaxFiSnapSlots      = 4u;
 static constexpr size_t   kUniformRingBytes    = 2u * 1024u * 1024u; // 2 MiB per slot (8192 x 256B uniforms)
 static constexpr size_t   kSyncUniformBytes    = 256u * 1024u;
 static constexpr size_t   kUniformAlign        = 256u;
@@ -133,6 +134,9 @@ public:
     bool IsMetal4Active() const { return useMetal4_; }
     bool IsAsyncPresentReady() const {
         return useMetal4_ && (presentQ4_ != nil) && (fiReadyEvent_ != nil);
+    }
+    uint64_t GetFiReadySignaledValue() const {
+        return fiReadyEvent_ ? fiReadyEvent_.signaledValue : 0ull;
     }
     id<MTLDevice> Device() const { return device_; }
     id<MTLCommandQueue> Queue3() { return EnsureQueue3(); }
@@ -464,7 +468,7 @@ public:
 
     // Queue a GPU-to-GPU wait on q4_ before the next offscreen commit writes into FI snapshot `snapIdx`.
     void QueueMainWaitFiSnapConsumed(uint32_t snapIdx, uint64_t consumedVal) {
-        if (!useMetal4_ || snapIdx >= kRuntimeInFlight || consumedVal == 0) return;
+        if (!useMetal4_ || snapIdx >= kMaxFiSnapSlots) return;
         pendingMainWaitSnapIdx_ = int(snapIdx);
         pendingMainWaitConsumedVal_ = consumedVal;
     }
@@ -549,10 +553,7 @@ public:
                 std::lock_guard<std::mutex> lk(commitMutex_);
                 CommitResidencyIfDirtyLocked();
                 id<MTL4CommandQueue> q = (id<MTL4CommandQueue>)q4_;
-                if (waitSnap >= 0 && waitSnap < int(kRuntimeInFlight) &&
-                    waitVal > 0 && fiConsumedEvent_[waitSnap]) {
-                    [q waitForEvent:fiConsumedEvent_[waitSnap] value:waitVal];
-                }
+                EmitMainWaitFiSnapConsumedLocked(q, waitSnap, waitVal);
                 id<MTL4CommandBuffer> cbs[1] = { cb };
                 [q commit:cbs count:1 options:opts];
                 [q signalEvent:fiReadyEvent_ value:readyVal];
@@ -580,10 +581,15 @@ public:
                                 size_t uniformBytes,
                                 uint64_t waitFiReadyVal,
                                 uint32_t snapIdx,
-                                uint64_t& outConsumedVal) {
+                                uint64_t& outConsumedVal,
+                                const std::atomic<uint64_t>* liveSeqPtr = nullptr,
+                                uint64_t expectedSeq = 0) {
         outConsumedVal = 0;
         if (!useMetal4_ || !drawable || !drawable.texture || !pso || !presentQ4_ ||
-            snapIdx >= kRuntimeInFlight) {
+            snapIdx >= kMaxFiSnapSlots) {
+            return false;
+        }
+        if (liveSeqPtr && liveSeqPtr->load(std::memory_order_acquire) != expectedSeq) {
             return false;
         }
 #if BEETLE_HAVE_MTL4_SDK
@@ -599,6 +605,10 @@ public:
             if (!sem || !alloc || !cb || !uBuf || !vt || !ft) return false;
 
             dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+            if (liveSeqPtr && liveSeqPtr->load(std::memory_order_acquire) != expectedSeq) {
+                dispatch_semaphore_signal(sem);
+                return false;
+            }
 
             uint64_t uAddr = 0ull;
             if (uniformData && uniformBytes > 0 && uniformBytes <= uBuf.length) {
@@ -654,23 +664,32 @@ public:
             }];
 
             uint64_t consumedVal = 0;
+            bool abortedRecycled = false;
             {
                 std::lock_guard<std::mutex> lk(commitMutex_);
-                CommitResidencyIfDirtyLocked();
-                id<MTL4CommandQueue> pq = (id<MTL4CommandQueue>)presentQ4_;
-                if (waitFiReadyVal > lastWaitedFiReadyVal_ && fiReadyEvent_) {
-                    [pq waitForEvent:fiReadyEvent_ value:waitFiReadyVal];
-                    lastWaitedFiReadyVal_ = waitFiReadyVal;
+                if (liveSeqPtr && liveSeqPtr->load(std::memory_order_acquire) != expectedSeq) {
+                    abortedRecycled = true;
+                } else {
+                    CommitResidencyIfDirtyLocked();
+                    id<MTL4CommandQueue> pq = (id<MTL4CommandQueue>)presentQ4_;
+                    if (waitFiReadyVal > lastWaitedFiReadyVal_ && fiReadyEvent_) {
+                        [pq waitForEvent:fiReadyEvent_ value:waitFiReadyVal];
+                        lastWaitedFiReadyVal_ = waitFiReadyVal;
+                    }
+                    [pq waitForDrawable:drawable];
+                    id<MTL4CommandBuffer> cbs[1] = { cb };
+                    [pq commit:cbs count:1 options:opts];
+                    [pq signalDrawable:drawable];
+                    if (fiConsumedEvent_[snapIdx]) {
+                        consumedVal = fiConsumedEventVal_[snapIdx].fetch_add(1u, std::memory_order_acq_rel) + 1u;
+                        [pq signalEvent:fiConsumedEvent_[snapIdx] value:consumedVal];
+                    }
+                    asyncPresentHasInFlight_.store(true, std::memory_order_release);
                 }
-                [pq waitForDrawable:drawable];
-                id<MTL4CommandBuffer> cbs[1] = { cb };
-                [pq commit:cbs count:1 options:opts];
-                [pq signalDrawable:drawable];
-                if (fiConsumedEvent_[snapIdx]) {
-                    consumedVal = fiConsumedEventVal_[snapIdx].fetch_add(1u, std::memory_order_acq_rel) + 1u;
-                    [pq signalEvent:fiConsumedEvent_[snapIdx] value:consumedVal];
-                }
-                asyncPresentHasInFlight_.store(true, std::memory_order_release);
+            }
+            if (abortedRecycled) {
+                dispatch_semaphore_signal(sem);
+                return false;
             }
             [drawable present];
             outConsumedVal = consumedVal;
@@ -798,10 +817,7 @@ public:
                 std::lock_guard<std::mutex> lk(commitMutex_);
                 CommitResidencyIfDirtyLocked();
                 id<MTL4CommandQueue> q = (id<MTL4CommandQueue>)q4_;
-                if (waitSnap >= 0 && waitSnap < int(kRuntimeInFlight) &&
-                    waitVal > 0 && fiConsumedEvent_[waitSnap]) {
-                    [q waitForEvent:fiConsumedEvent_[waitSnap] value:waitVal];
-                }
+                EmitMainWaitFiSnapConsumedLocked(q, waitSnap, waitVal);
                 id<MTL4CommandBuffer> cbs[1] = { cb };
                 [q commit:cbs count:1 options:opts];
             }
@@ -1027,10 +1043,7 @@ public:
                     std::lock_guard<std::mutex> lk(commitMutex_);
                     CommitResidencyIfDirtyLocked();
                     id<MTL4CommandQueue> q = (id<MTL4CommandQueue>)q4_;
-                    if (waitSnap >= 0 && waitSnap < int(kRuntimeInFlight) &&
-                        waitVal > 0 && fiConsumedEvent_[waitSnap]) {
-                        [q waitForEvent:fiConsumedEvent_[waitSnap] value:waitVal];
-                    }
+                    EmitMainWaitFiSnapConsumedLocked(q, waitSnap, waitVal);
                     id<MTL4CommandBuffer> cbs[1] = { cb };
                     [q commit:cbs count:1 options:opts];
                 }
@@ -1199,10 +1212,7 @@ public:
                         std::lock_guard<std::mutex> lk(commitMutex_);
                         CommitResidencyIfDirtyLocked();
                         id<MTL4CommandQueue> q = (id<MTL4CommandQueue>)q4_;
-                        if (waitSnap >= 0 && waitSnap < int(kRuntimeInFlight) &&
-                            waitVal > 0 && fiConsumedEvent_[waitSnap]) {
-                            [q waitForEvent:fiConsumedEvent_[waitSnap] value:waitVal];
-                        }
+                        EmitMainWaitFiSnapConsumedLocked(q, waitSnap, waitVal);
                         for (uint32_t i = 0; i < nDrawables; ++i) {
                             [q waitForDrawable:drawables[i]];
                         }
@@ -2777,13 +2787,18 @@ private:
                 asyncPresCb_[i] = [dev newCommandBuffer];
                 asyncPresUniformBuf_[i] = [dev newBufferWithLength:4096 options:MTLResourceStorageModeShared];
                 asyncPresSem_[i] = dispatch_semaphore_create(1);
-                fiConsumedEvent_[i] = [dev newSharedEvent];
-                fiConsumedEventVal_[i].store(0u, std::memory_order_relaxed);
                 if (!asyncPresAlloc_[i] || !asyncPresCb_[i] || !asyncPresUniformBuf_[i] ||
-                    !asyncPresSem_[i] || !fiConsumedEvent_[i]) {
+                    !asyncPresSem_[i]) {
                     asyncPresOk = false;
                 } else {
                     [rs addAllocation:asyncPresUniformBuf_[i]];
+                }
+            }
+            for (uint32_t i = 0; i < kMaxFiSnapSlots && asyncPresOk; ++i) {
+                fiConsumedEvent_[i] = [dev newSharedEvent];
+                fiConsumedEventVal_[i].store(0u, std::memory_order_relaxed);
+                if (!fiConsumedEvent_[i]) {
+                    asyncPresOk = false;
                 }
             }
         }
@@ -2818,6 +2833,22 @@ private:
         return true;
     }
 
+#if BEETLE_HAVE_MTL4_SDK
+    // Must be called while holding commitMutex_. Emits a GPU-to-GPU wait on q4_ ONLY if
+    // presentQ4_ actually has unfinished reads of FI snapshot `waitSnap`.
+    API_AVAILABLE(ios(26.0))
+    void EmitMainWaitFiSnapConsumedLocked(id<MTL4CommandQueue> q, int waitSnap, uint64_t waitVal) {
+        if (!q || waitSnap < 0 || waitSnap >= int(kMaxFiSnapSlots) || !fiConsumedEvent_[waitSnap]) {
+            return;
+        }
+        const uint64_t latestQueued = fiConsumedEventVal_[waitSnap].load(std::memory_order_acquire);
+        const uint64_t needVal = std::max(waitVal, latestQueued);
+        if (needVal > 0 && fiConsumedEvent_[waitSnap].signaledValue < needVal) {
+            [q waitForEvent:fiConsumedEvent_[waitSnap] value:needVal];
+        }
+    }
+#endif
+
     void CleanupMetal4Partial() {
         q4_ = nil;
         presentQ4_ = nil;
@@ -2839,6 +2870,8 @@ private:
             asyncPresCb_[i] = nil;
             asyncPresUniformBuf_[i] = nil;
             asyncPresSem_[i] = nil;
+        }
+        for (uint32_t i = 0; i < kMaxFiSnapSlots; ++i) {
             fiConsumedEvent_[i] = nil;
         }
         syncAlloc_ = nil;
@@ -3005,8 +3038,8 @@ private:
     std::atomic<uint64_t> bridgeEventVal_{0};
     id<MTLSharedEvent> fiReadyEvent_ = nil;
     std::atomic<uint64_t> fiReadyEventVal_{0};
-    id<MTLSharedEvent> fiConsumedEvent_[kRuntimeInFlight] = {nil, nil, nil};
-    std::atomic<uint64_t> fiConsumedEventVal_[kRuntimeInFlight];
+    id<MTLSharedEvent> fiConsumedEvent_[kMaxFiSnapSlots] = {nil, nil, nil, nil};
+    std::atomic<uint64_t> fiConsumedEventVal_[kMaxFiSnapSlots];
     uint64_t lastWaitedFiReadyVal_ = 0;
     uint32_t asyncPresSlotCursor_ = 0;
     int pendingMainWaitSnapIdx_ = -1;

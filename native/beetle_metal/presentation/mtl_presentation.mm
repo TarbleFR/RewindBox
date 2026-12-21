@@ -225,6 +225,7 @@ MetalPresenter::MetalPresenter(MetalRuntime* runtime, id<MTLLibrary> library, id
     pendingCfg_ = cfg_;
     for (uint32_t i = 0; i < kFiSnapCount; ++i) {
         fiSnapConsumedVal_[i].store(0u, std::memory_order_relaxed);
+        asyncSlotLiveSeq_[i].store(0u, std::memory_order_relaxed);
     }
 }
 
@@ -409,6 +410,14 @@ void MetalPresenter::PauseAsyncPacerAndDrain() {
         activeAsyncPlannedTicks_ = 0;
         asyncPhaseAccum_ = 0.0;
     }
+    {
+        std::lock_guard<std::mutex> slk(asyncSnapMutex_);
+        for (uint32_t i = 0; i < kFiSnapCount; ++i) {
+            asyncSnaps_[i] = AsyncFiSnapshot{};
+            asyncSlotLiveSeq_[i].store(0u, std::memory_order_release);
+        }
+        asyncLatestSeq_.store(0u, std::memory_order_release);
+    }
     if (rt_) {
         rt_->WaitAsyncPresentIdle();
     }
@@ -432,6 +441,7 @@ void MetalPresenter::StopAsyncPacer() {
         std::lock_guard<std::mutex> slk(asyncSnapMutex_);
         for (uint32_t i = 0; i < kFiSnapCount; ++i) {
             asyncSnaps_[i] = AsyncFiSnapshot{};
+            asyncSlotLiveSeq_[i].store(0u, std::memory_order_release);
         }
         asyncLatestSeq_.store(0u, std::memory_order_release);
     }
@@ -795,6 +805,7 @@ void MetalPresenter::ReleaseFrameInterpolator() {
         for (uint32_t i = 0; i < kFiSnapCount; ++i) {
             asyncSnaps_[i] = AsyncFiSnapshot{};
             fiSnapConsumedVal_[i].store(0u, std::memory_order_relaxed);
+            asyncSlotLiveSeq_[i].store(0u, std::memory_order_release);
         }
         asyncLatestSeq_.store(0u, std::memory_order_release);
     }
@@ -948,6 +959,7 @@ bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFor
         fiSceneCutBuf_[i] = [device_ newBufferWithLength:16 options:MTLResourceStorageModePrivate];
         if (fiSceneCutBuf_[i]) rt_->TrackAllocation(fiSceneCutBuf_[i]);
         fiSnapConsumedVal_[i].store(0u, std::memory_order_relaxed);
+        asyncSlotLiveSeq_[i].store(0u, std::memory_order_relaxed);
         if (!fiCurrTex_[i] || !fiMotionTex_[i] || !fiMidTex_[i] || !fiSceneCutBuf_[i]) {
             allocOk = false;
         }
@@ -1302,49 +1314,66 @@ void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
     const uint64_t latestSeq = asyncLatestSeq_.load(std::memory_order_acquire);
     if (latestSeq == 0u) return;
 
-    const bool snapFinished = (activeAsyncSnap_.seq == 0u) ||
-                              (activeAsyncTickIdx_ >= activeAsyncPlannedTicks_);
-    const bool fellBehind = (activeAsyncSnap_.seq != 0u) && (latestSeq >= activeAsyncSnap_.seq + 2u);
-    const bool configStale = (activeAsyncSnap_.seq != 0u) && (activeAsyncSnap_.configGen != curConfigGen);
+    // Ready-gate async presentation on GPU completion of fiReadyEvent_:
+    // Never call [mainL nextDrawable] for an unfinished q4_ offscreen snapshot, or PresentThread
+    // stacks all 3 CAMetalLayer drawables behind [presentQ4_ waitForEvent:fiReadyEvent_] and stalls
+    // 10-74 ms in nextDrawable + stretches async present GPU time + backpressures q4_ / EmuThread.
+    const uint64_t readyGpuVal = rt_->GetFiReadySignaledValue();
 
-    // If a new snapshot arrived while we still had >= 2 interpolated ticks remaining and cadence
-    // sped up (e.g. 25 FPS -> 50 FPS transition), jump directly to the native frame tick now so
-    // we complete the current cycle cleanly on F_N and start the faster cycle on the next VSYNC.
-    if (!snapFinished && !fellBehind && !configStale &&
-        latestSeq > activeAsyncSnap_.seq &&
-        (activeAsyncPlannedTicks_ - activeAsyncTickIdx_) >= 2) {
-        double nextCycleSec = activeAsyncSnap_.cycleDurationSec;
-        {
-            std::lock_guard<std::mutex> slk(asyncSnapMutex_);
-            const uint32_t lIdx = asyncLatestSlot_.load(std::memory_order_acquire);
-            if (lIdx < kFiSnapCount && asyncSnaps_[lIdx].seq == latestSeq) {
-                nextCycleSec = asyncSnaps_[lIdx].cycleDurationSec;
+    // Pick the newest GPU-completed snapshot that matches the current config generation.
+    AsyncFiSnapshot bestReady{};
+    {
+        std::lock_guard<std::mutex> slk(asyncSnapMutex_);
+        for (uint32_t i = 0; i < kFiSnapCount; ++i) {
+            const AsyncFiSnapshot& s = asyncSnaps_[i];
+            if (s.seq != 0u &&
+                s.readyEventVal <= readyGpuVal &&
+                s.configGen == curConfigGen &&
+                s.currTex != nil &&
+                s.midTex != nil &&
+                s.seq > bestReady.seq) {
+                bestReady = s;
             }
-        }
-        if (activeAsyncSnap_.cycleDurationSec > nextCycleSec * 1.25) {
-            activeAsyncTickIdx_ = activeAsyncPlannedTicks_ - 1;
         }
     }
 
-    if (snapFinished || fellBehind || configStale) {
-        if (latestSeq <= activeAsyncSnap_.seq && !configStale) {
-            // Cycle already finished on F_N; wait cleanly for next unique snapshot (0 fake duplicates!)
-            return;
-        }
-        AsyncFiSnapshot nextSnap{};
-        {
-            std::lock_guard<std::mutex> slk(asyncSnapMutex_);
-            const uint32_t lIdx = asyncLatestSlot_.load(std::memory_order_acquire);
-            if (lIdx >= kFiSnapCount || asyncSnaps_[lIdx].seq == 0u) return;
-            nextSnap = asyncSnaps_[lIdx];
-        }
-        if (nextSnap.configGen != curConfigGen || !nextSnap.currTex || !nextSnap.midTex) {
+    const bool activeSlotRecycled =
+        (activeAsyncSnap_.seq != 0u) &&
+        (activeAsyncSnap_.snapIdx >= kFiSnapCount ||
+         asyncSlotLiveSeq_[activeAsyncSnap_.snapIdx].load(std::memory_order_acquire) != activeAsyncSnap_.seq);
+    const bool configStale =
+        (activeAsyncSnap_.seq != 0u) && (activeAsyncSnap_.configGen != curConfigGen);
+    if (activeSlotRecycled || configStale) {
+        activeAsyncSnap_ = AsyncFiSnapshot{};
+        activeAsyncTickIdx_ = 0;
+        activeAsyncPlannedTicks_ = 0;
+        asyncPhaseAccum_ = 0.0;
+    }
+
+    const bool snapFinished = (activeAsyncSnap_.seq == 0u) ||
+                              (activeAsyncTickIdx_ >= activeAsyncPlannedTicks_);
+    const bool fellBehind = (activeAsyncSnap_.seq != 0u) &&
+                            (bestReady.seq >= activeAsyncSnap_.seq + 2u);
+
+    // If a newer completed snapshot is ready while >= 2 interpolated ticks remain and cadence
+    // sped up (e.g. 25 FPS -> 50 FPS transition), jump directly to the native frame tick now so
+    // we complete the current cycle cleanly on F_N and start the faster cycle on the next VSYNC.
+    if (!snapFinished && !fellBehind &&
+        bestReady.seq > activeAsyncSnap_.seq &&
+        (activeAsyncPlannedTicks_ - activeAsyncTickIdx_) >= 2 &&
+        activeAsyncSnap_.cycleDurationSec > bestReady.cycleDurationSec * 1.25) {
+        activeAsyncTickIdx_ = activeAsyncPlannedTicks_ - 1;
+    }
+
+    if (snapFinished || fellBehind) {
+        if (bestReady.seq == 0u || bestReady.seq <= activeAsyncSnap_.seq) {
+            // No newer GPU-completed snapshot yet: skip this VSYNC without acquiring a drawable
+            // (0 fake duplicates, 0 nextDrawable stall, 0 swapchain starvation).
             return;
         }
         const bool discontinuous = (activeAsyncSnap_.seq == 0u) ||
-                                   (nextSnap.seq > activeAsyncSnap_.seq + 1u) ||
-                                   configStale;
-        activeAsyncSnap_ = nextSnap;
+                                   (bestReady.seq > activeAsyncSnap_.seq + 1u);
+        activeAsyncSnap_ = bestReady;
         const double effHz = (observedDisplayHz >= 45.0 && observedDisplayHz <= 140.0)
             ? observedDisplayHz
             : double(activeAsyncSnap_.targetHz);
@@ -1361,6 +1390,13 @@ void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
     }
 
     if (activeAsyncTickIdx_ >= activeAsyncPlannedTicks_) return;
+    if (activeAsyncSnap_.snapIdx >= kFiSnapCount ||
+        asyncSlotLiveSeq_[activeAsyncSnap_.snapIdx].load(std::memory_order_acquire) != activeAsyncSnap_.seq) {
+        activeAsyncSnap_ = AsyncFiSnapshot{};
+        activeAsyncTickIdx_ = 0;
+        activeAsyncPlannedTicks_ = 0;
+        return;
+    }
 
     const int k = activeAsyncTickIdx_;
     const int N = activeAsyncPlannedTicks_;
@@ -1378,10 +1414,11 @@ void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
 
     if (!drawable || !drawable.texture) return;
 
-    // Abort cleanly if layer resized or format changed mid-flight; EmuThread will republish next frame.
+    // Abort cleanly if layer resized, format changed, or slot recycled mid-flight.
     if ((uint32_t)drawable.texture.width != activeAsyncSnap_.drawW ||
         (uint32_t)drawable.texture.height != activeAsyncSnap_.drawH ||
-        drawable.texture.pixelFormat != activeAsyncSnap_.drawableFmt) {
+        drawable.texture.pixelFormat != activeAsyncSnap_.drawableFmt ||
+        asyncSlotLiveSeq_[activeAsyncSnap_.snapIdx].load(std::memory_order_acquire) != activeAsyncSnap_.seq) {
         return;
     }
 
@@ -1439,7 +1476,9 @@ void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
             &pu, sizeof(pu),
             activeAsyncSnap_.readyEventVal,
             activeAsyncSnap_.snapIdx,
-            consumedVal)) {
+            consumedVal,
+            &asyncSlotLiveSeq_[activeAsyncSnap_.snapIdx],
+            activeAsyncSnap_.seq)) {
         if (consumedVal > 0u && activeAsyncSnap_.snapIdx < kFiSnapCount) {
             fiSnapConsumedVal_[activeAsyncSnap_.snapIdx].store(consumedVal, std::memory_order_release);
         }
@@ -1825,6 +1864,11 @@ void MetalPresenter::Present(const PresentFrameInput& input,
     }
     const uint32_t asyncSnapIdx = fiSnapCursor_ % kFiSnapCount;
     if (wantAsyncFi) {
+        {
+            std::lock_guard<std::mutex> slk(asyncSnapMutex_);
+            asyncSnaps_[asyncSnapIdx] = AsyncFiSnapshot{};
+            asyncSlotLiveSeq_[asyncSnapIdx].store(0u, std::memory_order_release);
+        }
         rt_->QueueMainWaitFiSnapConsumed(
             asyncSnapIdx, fiSnapConsumedVal_[asyncSnapIdx].load(std::memory_order_acquire));
     }
@@ -2330,6 +2374,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
             {
                 std::lock_guard<std::mutex> slk(asyncSnapMutex_);
                 asyncSnaps_[asyncSnapIdx] = snap;
+                asyncSlotLiveSeq_[asyncSnapIdx].store(snap.seq, std::memory_order_release);
             }
             if (outStats.fiStatus[0] != '\0') {
                 std::strncpy(fiLastUniqueStatus_, outStats.fiStatus, sizeof(fiLastUniqueStatus_) - 1);
@@ -2337,7 +2382,6 @@ void MetalPresenter::Present(const PresentFrameInput& input,
             }
             fiSnapCursor_ = (asyncSnapIdx + 1u) % kFiSnapCount;
             EnsureAsyncPacerStarted(snap.targetHz);
-            asyncLatestSlot_.store(asyncSnapIdx, std::memory_order_release);
             asyncLatestSeq_.store(snap.seq, std::memory_order_release);
             asyncPacerEnabled_.store(true, std::memory_order_release);
             outStats.asyncSnapshotPublished = true;

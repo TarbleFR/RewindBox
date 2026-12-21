@@ -194,8 +194,10 @@ private:
     bool mfxWasMetal4_ = false;
 
     // Opt-in iOS 26 MetalFX Frame Interpolation runtime handles & optical-flow ring
-    static constexpr uint32_t kFiSnapCount = 3u;
-    static constexpr uint32_t kFiHalfCount = 4u;
+    // kFiSnapCount=4 (160 ms @ 25 FPS / 80 ms @ 50 FPS) allows 1-frame ready-gated async
+    // presentation on presentQ4_ while q4_ renders the next frame with zero cross-queue stall.
+    static constexpr uint32_t kFiSnapCount = 4u;
+    static constexpr uint32_t kFiHalfCount = 5u;
     id vtProcessor_ = nil;
     id mfxInterpolator_ = nil;
     id<MTLFence> fiFence_ = nil;
@@ -204,18 +206,18 @@ private:
     id<MTLComputePipelineState> fiFinePso_ = nil;
     id<MTLComputePipelineState> fiUpsamplePso_ = nil;
     bool fiPsosAttempted_ = false;
-    id<MTLTexture> fiHalfColor_[kFiHalfCount] = { nil, nil, nil, nil };
-    id<MTLTexture> fiLuma4_[2]                = { nil, nil };
-    id<MTLTexture> fiLuma16_[2]               = { nil, nil };
-    id<MTLTexture> fiCurrTex_[kFiSnapCount]   = { nil, nil, nil };
-    id<MTLTexture> fiBloomTex_[kFiSnapCount]  = { nil, nil, nil };
-    id<MTLTexture> fiDepthTex_                = nil;
-    id<MTLTexture> fiMotionTex_[kFiSnapCount] = { nil, nil, nil };
-    id<MTLTexture> fiMidTex_[kFiSnapCount]    = { nil, nil, nil };
-    id<MTLBuffer>  fiCoarseMvBuf_             = nil;
-    id<MTLBuffer>  fiFineMvBuf_               = nil;
-    id<MTLBuffer>  fiCutCounterBuf_           = nil;
-    id<MTLBuffer>  fiSceneCutBuf_[kFiSnapCount] = { nil, nil, nil };
+    id<MTLTexture> fiHalfColor_[kFiHalfCount]   = { nil, nil, nil, nil, nil };
+    id<MTLTexture> fiLuma4_[2]                  = { nil, nil };
+    id<MTLTexture> fiLuma16_[2]                 = { nil, nil };
+    id<MTLTexture> fiCurrTex_[kFiSnapCount]     = { nil, nil, nil, nil };
+    id<MTLTexture> fiBloomTex_[kFiSnapCount]    = { nil, nil, nil, nil };
+    id<MTLTexture> fiDepthTex_                  = nil;
+    id<MTLTexture> fiMotionTex_[kFiSnapCount]   = { nil, nil, nil, nil };
+    id<MTLTexture> fiMidTex_[kFiSnapCount]      = { nil, nil, nil, nil };
+    id<MTLBuffer>  fiCoarseMvBuf_               = nil;
+    id<MTLBuffer>  fiFineMvBuf_                 = nil;
+    id<MTLBuffer>  fiCutCounterBuf_             = nil;
+    id<MTLBuffer>  fiSceneCutBuf_[kFiSnapCount] = { nil, nil, nil, nil };
     uint32_t fiW_ = 0, fiH_ = 0;
     uint32_t fiMvW_ = 0, fiMvH_ = 0, fiInterpW_ = 0, fiInterpH_ = 0;
     uint32_t fiL16W_ = 0, fiL16H_ = 0;
@@ -261,8 +263,8 @@ private:
     std::mutex asyncSnapMutex_;
     std::atomic<bool> asyncPacerEnabled_{false};
     std::atomic<uint64_t> asyncLatestSeq_{0};
-    std::atomic<uint32_t> asyncLatestSlot_{0};
     std::atomic<uint64_t> fiSnapConsumedVal_[kFiSnapCount];
+    std::atomic<uint64_t> asyncSlotLiveSeq_[kFiSnapCount];
     AsyncFiSnapshot asyncSnaps_[kFiSnapCount];
     uint64_t asyncPublishSeq_ = 0;
     // PresentThread-only playback state (accessed strictly under asyncTickMutex_)
