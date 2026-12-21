@@ -71,11 +71,11 @@ RendererMetal::RendererMetal(Core::System& system_, Pica::PicaCore& pica_,
 }
 
 RendererMetal::~RendererMetal() {
-    scheduler.Finish();
     if (present_enhancer) {
         present_enhancer->Shutdown(scheduler);
         present_enhancer.reset();
     }
+    scheduler.Finish();
     instance.SetDiagnosticCallback({});
     live_debug.Close();
     @autoreleasepool {
@@ -151,19 +151,22 @@ void RendererMetal::SavePipelineCache() {
 }
 
 void RendererMetal::OnEnterPause() {
-    // Drain all in-flight GPU work (including kept-open-pass presents) before iOS background
-    // suspension so Metal never trips BackgroundExecutionNotPermitted, gate any further GPU
-    // commits while paused/backgrounded, then persist the PSO cache.
-    scheduler.Finish();
-    scheduler.SetBackgrounded(true);
+    // Drain the decoupled Metal 4 presentation pacer FIRST (while q4 can still finish
+    // signaling fi_ready_event), then drain q4 and block further GPU commits before iOS
+    // background suspension so Metal never trips BackgroundExecutionNotPermitted.
     if (present_enhancer) {
         present_enhancer->OnPause();
     }
+    scheduler.Finish();
+    scheduler.SetBackgrounded(true);
     rasterizer.SavePipelineCache();
 }
 
 void RendererMetal::OnLeavePause() {
     scheduler.SetBackgrounded(false);
+    if (present_enhancer) {
+        present_enhancer->OnResume();
+    }
     last_swap_time = std::chrono::steady_clock::now();
     live_debug.ResetWindow(instance.Metrics(), system);
 }
@@ -176,11 +179,11 @@ void RendererMetal::ClearDisplayPins() {
 }
 
 void RendererMetal::HandleMemoryWarning() {
-    scheduler.Finish();
-    ClearDisplayPins();
     if (present_enhancer) {
         present_enhancer->HandleMemoryWarning(scheduler);
     }
+    scheduler.Finish();
+    ClearDisplayPins();
     rasterizer.HandleMemoryWarning();
     double ram_mb = 0.0;
     task_vm_info_data_t vm_info{};
@@ -247,10 +250,10 @@ void RendererMetal::ConfigureLayer(bool secondary) {
 }
 
 void RendererMetal::NotifySurfaceChanged(bool second) {
-    scheduler.Finish();
     if (!second && present_enhancer) {
         present_enhancer->OnSurfaceChanged();
     }
+    scheduler.Finish();
     ConfigureLayer(second);
 }
 
@@ -993,8 +996,10 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
                     enc4.label = @"AzaharMetal.Present4";
                     // Granular barrier in Metal 4: wait for Fragment/Blit/Dispatch writes on
                     // `present_tex[0..2]` (including optional MetalFX Spatial output) before sampling.
-                    [enc4 barrierAfterQueueStages:MTLStageAll
-                                     beforeStages:(MTLStageVertex | MTLStageFragment)
+                    // Vertex shader only reads CPU-written inline_ring_buf4.
+                    [enc4 barrierAfterQueueStages:(MTLStageFragment | MTLStageDispatch |
+                                                   MTLStageBlit)
+                                     beforeStages:MTLStageFragment
                                 visibilityOptions:MTL4VisibilityOptionDevice];
 
                     if (pso) {

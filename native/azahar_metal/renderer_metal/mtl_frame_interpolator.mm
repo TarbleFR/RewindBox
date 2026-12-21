@@ -4,6 +4,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CABase.h>
+#import <QuartzCore/CADisplayLink.h>
 #import <QuartzCore/CAMetalLayer.h>
 
 #if __has_include(<MetalFX/MetalFX.h>)
@@ -25,6 +26,164 @@
 #include "video_core/renderer_metal/mtl_instance.h"
 #include "video_core/renderer_metal/mtl_live_debug.h"
 #include "video_core/renderer_metal/mtl_scheduler.h"
+
+// Dedicated high-QoS CADisplayLink thread driving 120 Hz ProMotion presentation
+// (1 single drawable per 8.33 ms VSync on present_queue4, zero EmuThread blocking).
+@interface RBAzaharMetalDisplayPacer : NSObject {
+    std::atomic<Metal::PresentEnhancer*> _enhancer;
+    NSThread* _thread;
+    CADisplayLink* _link;
+    CFRunLoopRef _runLoop;
+    std::mutex _stateMutex;
+    std::atomic<bool> _stopRequested;
+    std::atomic<uint32_t> _desiredHz;
+    std::atomic<bool> _hzDirty;
+    dispatch_semaphore_t _startedSem;
+    dispatch_semaphore_t _stoppedSem;
+    bool _running;
+}
+- (instancetype)initWithEnhancer:(Metal::PresentEnhancer*)enhancer;
+- (void)startWithTargetHz:(uint32_t)targetHz;
+- (void)updateTargetHz:(uint32_t)targetHz;
+- (void)stop;
+@end
+
+@implementation RBAzaharMetalDisplayPacer
+
+- (instancetype)initWithEnhancer:(Metal::PresentEnhancer*)enhancer {
+    self = [super init];
+    if (self) {
+        _enhancer.store(enhancer, std::memory_order_relaxed);
+        _runLoop = NULL;
+        _stopRequested.store(false, std::memory_order_relaxed);
+        _desiredHz.store(120u, std::memory_order_relaxed);
+        _hzDirty.store(false, std::memory_order_relaxed);
+        _running = false;
+    }
+    return self;
+}
+
+- (void)applyPreferredRateToLink:(CADisplayLink*)link targetHz:(uint32_t)hz {
+    if (!link) return;
+    if (@available(iOS 15.0, *)) {
+        const float rate = (hz >= 100u) ? 120.0f : 60.0f;
+        link.preferredFrameRateRange = CAFrameRateRangeMake(rate, rate, rate);
+    }
+}
+
+- (void)startWithTargetHz:(uint32_t)targetHz {
+    const uint32_t norm = (targetHz >= 100u) ? 120u : 60u;
+    dispatch_semaphore_t startSem = nil;
+    {
+        std::lock_guard<std::mutex> lk(_stateMutex);
+        if (_running) {
+            if (_desiredHz.exchange(norm, std::memory_order_acq_rel) != norm) {
+                _hzDirty.store(true, std::memory_order_release);
+            }
+            return;
+        }
+        _desiredHz.store(norm, std::memory_order_release);
+        _stopRequested.store(false, std::memory_order_release);
+        _hzDirty.store(false, std::memory_order_release);
+        startSem = dispatch_semaphore_create(0);
+        _startedSem = startSem;
+        _stoppedSem = dispatch_semaphore_create(0);
+        _thread = [[NSThread alloc] initWithTarget:self
+                                          selector:@selector(pacerThreadMain)
+                                            object:nil];
+        _thread.qualityOfService = NSQualityOfServiceUserInteractive;
+        _thread.name = @"AzaharMetal.ProMotion120Hz";
+        _running = true;
+        [_thread start];
+    }
+    if (startSem) {
+        dispatch_semaphore_wait(startSem, dispatch_time(DISPATCH_TIME_NOW, 500LL * NSEC_PER_MSEC));
+    }
+}
+
+- (void)updateTargetHz:(uint32_t)targetHz {
+    const uint32_t norm = (targetHz >= 100u) ? 120u : 60u;
+    if (_desiredHz.exchange(norm, std::memory_order_acq_rel) != norm) {
+        _hzDirty.store(true, std::memory_order_release);
+    }
+}
+
+- (void)stop {
+    dispatch_semaphore_t stopSem = nil;
+    {
+        std::lock_guard<std::mutex> lk(_stateMutex);
+        if (!_running) return;
+        _stopRequested.store(true, std::memory_order_release);
+        if (_runLoop != NULL) {
+            CFRunLoopStop(_runLoop);
+        }
+        stopSem = _stoppedSem;
+    }
+    if (stopSem) {
+        dispatch_semaphore_wait(stopSem, dispatch_time(DISPATCH_TIME_NOW, 1500LL * NSEC_PER_MSEC));
+    }
+    std::lock_guard<std::mutex> lk(_stateMutex);
+    _enhancer.store(nullptr, std::memory_order_release);
+    _running = false;
+    _thread = nil;
+    _startedSem = nil;
+    _stoppedSem = nil;
+}
+
+- (void)pacerThreadMain {
+    @autoreleasepool {
+        CFRunLoopRef rl = CFRunLoopGetCurrent();
+        dispatch_semaphore_t startSem = nil;
+        dispatch_semaphore_t stopSem = nil;
+        {
+            std::lock_guard<std::mutex> lk(_stateMutex);
+            _runLoop = rl;
+            if (_runLoop) CFRetain(_runLoop);
+            startSem = _startedSem;
+            stopSem = _stoppedSem;
+        }
+        _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(onDisplayLinkTick:)];
+        [self applyPreferredRateToLink:_link targetHz:_desiredHz.load(std::memory_order_acquire)];
+        [_link addToRunLoop:[NSRunLoop currentRunLoop] forMode:NSRunLoopCommonModes];
+        if (startSem) {
+            dispatch_semaphore_signal(startSem);
+        }
+        while (!_stopRequested.load(std::memory_order_acquire)) {
+            @autoreleasepool {
+                CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, true);
+            }
+        }
+        [_link invalidate];
+        _link = nil;
+        {
+            std::lock_guard<std::mutex> lk(_stateMutex);
+            if (_runLoop) {
+                CFRelease(_runLoop);
+                _runLoop = NULL;
+            }
+        }
+        if (stopSem) {
+            dispatch_semaphore_signal(stopSem);
+        }
+    }
+}
+
+- (void)onDisplayLinkTick:(CADisplayLink*)link {
+    if (_stopRequested.load(std::memory_order_acquire)) return;
+    if (_hzDirty.exchange(false, std::memory_order_acq_rel)) {
+        [self applyPreferredRateToLink:link targetHz:_desiredHz.load(std::memory_order_acquire)];
+    }
+    double hz = 0.0;
+    const CFTimeInterval dt = link.targetTimestamp - link.timestamp;
+    if (dt > 0.002 && dt < 0.1) {
+        hz = 1.0 / dt;
+    }
+    if (Metal::PresentEnhancer* enhancer = _enhancer.load(std::memory_order_acquire)) {
+        enhancer->OnAsyncDisplayTick(hz);
+    }
+}
+
+@end
 
 namespace Metal {
 
@@ -74,6 +233,8 @@ static id<MTLTexture> MakePrivateTex(const Instance& instance,
 PresentEnhancer::PresentEnhancer(Instance& instance_) : instance{instance_} {}
 
 PresentEnhancer::~PresentEnhancer() {
+    StopAsyncPacer();
+    DrainAsyncFeedbackHandlers();
     @autoreleasepool {
         bool need_commit = false;
         for (int i = 0; i < 3; ++i) {
@@ -96,19 +257,31 @@ PresentEnhancer::~PresentEnhancer() {
             ReleaseObjWithResidency(obj, need_commit);
             b = nil;
         };
-        rel_tex(fg_composed_tex);
+        for (u32 i = 0; i < kFiSnapCount; ++i) {
+            rel_tex(fg_composed_tex[i]);
+            rel_tex(fg_mid_tex[i]);
+            rel_buf(fg_scene_cut_flag[i]);
+            fi_consumed_event[i] = nil;
+        }
         for (int i = 0; i < 2; ++i) {
             rel_tex(fg_half_color[i]);
             rel_tex(fg_luma4[i]);
             rel_tex(fg_luma16[i]);
         }
-        rel_tex(fg_mid_tex);
         rel_tex(fg_depth_tex);
         rel_tex(fg_motion_tex);
         rel_buf(fg_coarse_mv);
         rel_buf(fg_fine_mv);
         rel_buf(fg_cut_counter);
-        rel_buf(fg_scene_cut_flag);
+        async_pacer = nil;
+        async_layer = nil;
+        fi_ready_event = nil;
+        async_present_event = nil;
+        async_fs_arg_table = nil;
+        for (u32 i = 0; i < kAsyncPresentSlots; ++i) {
+            async_cmdbufs[i] = nil;
+            async_allocators[i] = nil;
+        }
         if (need_commit) {
             instance.CommitResidencyIfNeeded();
         }
@@ -136,28 +309,178 @@ void PresentEnhancer::SetFrameInterpolation(u32 mode, u32 target_hz, u32 max_hz)
     fi_mode = clamped_mode;
     fi_target_hz = clamped_target;
     max_display_hz = clamped_max;
+    if (async_pacer) {
+        [(RBAzaharMetalDisplayPacer*)async_pacer updateTargetHz:clamped_target];
+    }
+}
+
+void PresentEnhancer::WaitAsyncPresentIdle() noexcept {
+    if (async_present_seq > 0u && async_present_event &&
+        async_present_event.signaledValue < async_present_seq) {
+        if (@available(iOS 15.0, *)) {
+            [async_present_event waitUntilSignaledValue:async_present_seq timeoutMS:1500];
+        }
+    }
+}
+
+void PresentEnhancer::DrainAsyncFeedbackHandlers() noexcept {
+    if (!async_handler_state) return;
+    std::unique_lock<std::mutex> lk(async_handler_state->mutex);
+    async_handler_state->alive = false;
+    async_handler_state->cv.wait_for(lk, std::chrono::seconds(2), [&] {
+        return async_handler_state->in_flight.load(std::memory_order_acquire) == 0u;
+    });
+}
+
+void PresentEnhancer::PauseAsyncPacerAndDrain() noexcept {
+    async_pacer_enabled.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> tlk(async_tick_mutex);
+        active_async_snap = {};
+        active_async_phase = 0u;
+        active_async_phase_ticks = 0u;
+        last_completed_async_seq = 0u;
+    }
+    {
+        std::lock_guard<std::mutex> slk(async_snap_mutex);
+        for (u32 i = 0; i < kFiSnapCount; ++i) {
+            async_snaps[i] = AsyncFiSnapshot{};
+        }
+        pacer_in_use_slot = -1;
+        async_layer = nil;
+        async_latest_seq.store(0u, std::memory_order_release);
+    }
+    WaitAsyncPresentIdle();
+}
+
+void PresentEnhancer::StopAsyncPacer() noexcept {
+    PauseAsyncPacerAndDrain();
+    if (async_pacer) {
+        [(RBAzaharMetalDisplayPacer*)async_pacer stop];
+        async_pacer = nil;
+    }
+}
+
+void PresentEnhancer::StartOrUpdateAsyncPacer(u32 target_hz) {
+    if (async_paused.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (!async_pacer) {
+        async_pacer = [[RBAzaharMetalDisplayPacer alloc] initWithEnhancer:this];
+    }
+    if (async_pacer) {
+        [(RBAzaharMetalDisplayPacer*)async_pacer startWithTargetHz:target_hz];
+    }
+}
+
+bool PresentEnhancer::EnsureAsyncPresentResources() {
+#if RB_HAS_METAL4_SDK
+    if (!instance.IsMetal4Active() || !instance.GetPresentQueue4()) {
+        return false;
+    }
+    if (@available(iOS 26.0, *)) {
+        if (fi_ready_event && async_present_event && async_fs_arg_table &&
+            fi_consumed_event[0] && async_allocators[0] && async_cmdbufs[0]) {
+            return true;
+        }
+        @autoreleasepool {
+            id<MTLDevice> dev = instance.GetDevice();
+            if (!dev) return false;
+            fi_ready_event = [dev newSharedEvent];
+            async_present_event = [dev newSharedEvent];
+            if (fi_ready_event) {
+                fi_ready_event.label = @"AzaharMetal.FG.ReadyEvent4";
+                fi_ready_event.signaledValue = 0;
+            }
+            if (async_present_event) {
+                async_present_event.label = @"AzaharMetal.FG.AsyncPresentEvent4";
+                async_present_event.signaledValue = 0;
+            }
+            bool ok = (fi_ready_event != nil && async_present_event != nil);
+            for (u32 i = 0; i < kFiSnapCount && ok; ++i) {
+                fi_consumed_event[i] = [dev newSharedEvent];
+                if (fi_consumed_event[i]) {
+                    fi_consumed_event[i].label =
+                        [NSString stringWithFormat:@"AzaharMetal.FG.ConsumedEvent4.%u", i];
+                    fi_consumed_event[i].signaledValue = 0;
+                } else {
+                    ok = false;
+                }
+            }
+            for (u32 i = 0; i < kAsyncPresentSlots && ok; ++i) {
+                async_allocators[i] = [dev newCommandAllocator];
+                async_cmdbufs[i] = [dev newCommandBuffer];
+                if (!async_allocators[i] || !async_cmdbufs[i]) {
+                    ok = false;
+                }
+            }
+            if (ok) {
+                MTL4ArgumentTableDescriptor* desc = [[MTL4ArgumentTableDescriptor alloc] init];
+                desc.maxBufferBindCount = 2;
+                desc.maxTextureBindCount = 4;
+                desc.maxSamplerStateBindCount = 2;
+                NSError* err = nil;
+                async_fs_arg_table = [dev newArgumentTableWithDescriptor:desc error:&err];
+                if (!async_fs_arg_table) {
+                    ok = false;
+                }
+            }
+            if (!ok) {
+                fi_ready_event = nil;
+                async_present_event = nil;
+                async_fs_arg_table = nil;
+                for (u32 i = 0; i < kFiSnapCount; ++i) fi_consumed_event[i] = nil;
+                for (u32 i = 0; i < kAsyncPresentSlots; ++i) {
+                    async_allocators[i] = nil;
+                    async_cmdbufs[i] = nil;
+                }
+                return false;
+            }
+            fi_ready_seq.store(0u, std::memory_order_relaxed);
+            fi_consumed_seq.fill(0u);
+            fi_consumed_next.fill(0u);
+            async_slot_ticks.fill(0u);
+            async_present_seq = 0u;
+            async_slot_cursor = 0u;
+            fi_snap_cursor = 0u;
+            async_publish_seq = 0u;
+            return true;
+        }
+    }
+#endif
+    return false;
 }
 
 void PresentEnhancer::OnPause() noexcept {
+    async_paused.store(true, std::memory_order_release);
+    StopAsyncPacer();
     fg_reset_next = true;
     fg_has_prev = false;
     fg_last_native_time_s = 0.0;
 }
 
+void PresentEnhancer::OnResume() noexcept {
+    async_paused.store(false, std::memory_order_release);
+}
+
 void PresentEnhancer::OnSurfaceChanged() noexcept {
+    PauseAsyncPacerAndDrain();
     fg_reset_next = true;
     fg_has_prev = false;
     fg_last_native_time_s = 0.0;
 }
 
 void PresentEnhancer::HandleMemoryWarning(Scheduler& scheduler) {
+    StopAsyncPacer();
     ReleaseFiResources(scheduler);
     ReleaseAllSpatial(scheduler);
 }
 
 void PresentEnhancer::Shutdown(Scheduler& scheduler) {
+    StopAsyncPacer();
     ReleaseFiResources(scheduler);
     ReleaseAllSpatial(scheduler);
+    DrainAsyncFeedbackHandlers();
 }
 
 void PresentEnhancer::NoteSkippedDuplicate(u32 dups_since_unique) noexcept {
@@ -490,20 +813,36 @@ bool PresentEnhancer::EnsureFiPipelines() {
 }
 
 void PresentEnhancer::ReleaseFiResources(Scheduler& scheduler) {
+    bool has_ring = false;
+    for (u32 i = 0; i < kFiSnapCount; ++i) {
+        if (fg_composed_tex[i] != nil || fg_mid_tex[i] != nil ||
+            fg_scene_cut_flag[i] != nil || fi_consumed_event[i] != nil) {
+            has_ring = true;
+            break;
+        }
+    }
+    bool has_async_slots = false;
+    for (u32 i = 0; i < kAsyncPresentSlots; ++i) {
+        if (async_allocators[i] != nil || async_cmdbufs[i] != nil) {
+            has_async_slots = true;
+            break;
+        }
+    }
     const bool has_any =
-        fg_interpolator != nil || fg_composed_tex != nil || fg_mid_tex != nil ||
-        fg_depth_tex != nil || fg_motion_tex != nil ||
+        has_ring || has_async_slots || async_pacer != nil ||
+        fi_ready_event != nil || async_present_event != nil || async_fs_arg_table != nil ||
+        fg_interpolator != nil || fg_depth_tex != nil || fg_motion_tex != nil ||
         fg_half_color[0] != nil || fg_half_color[1] != nil ||
         fg_luma4[0] != nil || fg_luma4[1] != nil ||
         fg_luma16[0] != nil || fg_luma16[1] != nil ||
-        fg_coarse_mv != nil || fg_fine_mv != nil ||
-        fg_cut_counter != nil || fg_scene_cut_flag != nil;
+        fg_coarse_mv != nil || fg_fine_mv != nil || fg_cut_counter != nil;
     if (!has_any) {
         instance.Metrics().fi_active.store(false, std::memory_order_relaxed);
         last_unique_fi_active = false;
         return;
     }
 
+    StopAsyncPacer();
     scheduler.Finish();
     @autoreleasepool {
         bool need_commit = false;
@@ -519,23 +858,43 @@ void PresentEnhancer::ReleaseFiResources(Scheduler& scheduler) {
             ReleaseObjWithResidency(obj, need_commit);
             b = nil;
         };
-        rel_tex(fg_composed_tex);
+        for (u32 i = 0; i < kFiSnapCount; ++i) {
+            rel_tex(fg_composed_tex[i]);
+            rel_tex(fg_mid_tex[i]);
+            rel_buf(fg_scene_cut_flag[i]);
+            fi_consumed_event[i] = nil;
+        }
         for (int i = 0; i < 2; ++i) {
             rel_tex(fg_half_color[i]);
             rel_tex(fg_luma4[i]);
             rel_tex(fg_luma16[i]);
         }
-        rel_tex(fg_mid_tex);
         rel_tex(fg_depth_tex);
         rel_tex(fg_motion_tex);
         rel_buf(fg_coarse_mv);
         rel_buf(fg_fine_mv);
         rel_buf(fg_cut_counter);
-        rel_buf(fg_scene_cut_flag);
+        fi_ready_event = nil;
+        async_present_event = nil;
+        async_fs_arg_table = nil;
+        async_layer = nil;
+        for (u32 i = 0; i < kAsyncPresentSlots; ++i) {
+            async_cmdbufs[i] = nil;
+            async_allocators[i] = nil;
+        }
         if (need_commit) {
             instance.CommitResidencyIfNeeded();
         }
     }
+    fi_ready_seq.store(0u, std::memory_order_relaxed);
+    fi_consumed_seq.fill(0u);
+    fi_consumed_next.fill(0u);
+    async_slot_ticks.fill(0u);
+    async_present_seq = 0u;
+    async_slot_cursor = 0u;
+    fi_snap_cursor = 0u;
+    async_publish_seq = 0u;
+    async_latest_seq.store(0u, std::memory_order_relaxed);
     fg_w = fg_h = 0;
     fg_mv_w = fg_mv_h = fg_interp_w = fg_interp_h = 0;
     fg_coarse_bx = fg_coarse_by = fg_fine_bx = fg_fine_by = 0;
@@ -639,8 +998,24 @@ bool PresentEnhancer::EnsureFiResources(Scheduler& scheduler, u32 surf_w, u32 su
                                                    MTLTextureUsageShaderRead |
                                                    MTLTextureUsageRenderTarget;
 
-            fg_composed_tex = MakePrivateTex(instance, MTLPixelFormatBGRA8Unorm, surf_w, surf_h,
-                                             native_u, @"AzaharMetal.FG.Composed");
+            // 4-slot snapshot ring for Metal 4 decoupled presentation (only 1 slot allocated on Metal 3).
+            const u32 ring_slots = (built_m4 && instance.GetPresentQueue4() != nil) ? kFiSnapCount : 1u;
+            bool ring_ok = true;
+            for (u32 i = 0; i < ring_slots; ++i) {
+                fg_composed_tex[i] = MakePrivateTex(
+                    instance, MTLPixelFormatBGRA8Unorm, surf_w, surf_h, native_u,
+                    [NSString stringWithFormat:@"AzaharMetal.FG.Composed.%u", i]);
+                fg_mid_tex[i] = MakePrivateTex(
+                    instance, MTLPixelFormatBGRA8Unorm, interp_w, interp_h, mid_u,
+                    [NSString stringWithFormat:@"AzaharMetal.FG.Mid.%u", i]);
+                fg_scene_cut_flag[i] =
+                    [dev newBufferWithLength:16 options:MTLResourceStorageModePrivate];
+                if (!fg_composed_tex[i] || !fg_mid_tex[i] || !fg_scene_cut_flag[i]) {
+                    ring_ok = false;
+                    break;
+                }
+                instance.RegisterAllocation(fg_scene_cut_flag[i]);
+            }
             for (int i = 0; i < 2; ++i) {
                 fg_half_color[i] =
                     MakePrivateTex(instance, MTLPixelFormatBGRA8Unorm, interp_w, interp_h, half_u,
@@ -653,8 +1028,6 @@ bool PresentEnhancer::EnsureFiResources(Scheduler& scheduler, u32 surf_w, u32 su
                     MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite,
                     @"AzaharMetal.FG.Luma16");
             }
-            fg_mid_tex = MakePrivateTex(instance, MTLPixelFormatBGRA8Unorm, interp_w, interp_h,
-                                        mid_u, @"AzaharMetal.FG.Mid");
             fg_depth_tex = MakePrivateTex(instance, MTLPixelFormatR32Float, mv_w, mv_h,
                                           depth_final_u, @"AzaharMetal.FG.Depth");
             fg_motion_tex = MakePrivateTex(instance, MTLPixelFormatRG16Float, mv_w, mv_h,
@@ -672,12 +1045,11 @@ bool PresentEnhancer::EnsureFiResources(Scheduler& scheduler, u32 surf_w, u32 su
                 newBufferWithLength:std::max<size_t>(size_t(fg_fine_bx) * fg_fine_by * 8u, 16u)
                             options:MTLResourceStorageModePrivate];
             fg_cut_counter = [dev newBufferWithLength:16 options:MTLResourceStorageModePrivate];
-            fg_scene_cut_flag = [dev newBufferWithLength:16 options:MTLResourceStorageModePrivate];
 
-            if (!fg_composed_tex || !fg_half_color[0] || !fg_half_color[1] ||
+            if (!ring_ok || !fg_half_color[0] || !fg_half_color[1] ||
                 !fg_luma4[0] || !fg_luma4[1] || !fg_luma16[0] || !fg_luma16[1] ||
-                !fg_mid_tex || !fg_depth_tex || !fg_motion_tex ||
-                !fg_coarse_mv || !fg_fine_mv || !fg_cut_counter || !fg_scene_cut_flag) {
+                !fg_depth_tex || !fg_motion_tex ||
+                !fg_coarse_mv || !fg_fine_mv || !fg_cut_counter) {
                 ReleaseFiResources(scheduler);
                 return false;
             }
@@ -685,7 +1057,6 @@ bool PresentEnhancer::EnsureFiResources(Scheduler& scheduler, u32 surf_w, u32 su
             instance.RegisterAllocation(fg_coarse_mv);
             instance.RegisterAllocation(fg_fine_mv);
             instance.RegisterAllocation(fg_cut_counter);
-            instance.RegisterAllocation(fg_scene_cut_flag);
 
             fg_interpolator = fi_obj;
             fg_fence = fence;
@@ -716,7 +1087,7 @@ FiFramePlan PresentEnhancer::EvaluateFiFrame(Scheduler& scheduler,
                                              LiveDebugLogger& live_debug) {
     FiFramePlan plan{};
     if (fi_mode == 0u) {
-        if (fg_interpolator || fg_composed_tex) {
+        if (fg_interpolator || fg_composed_tex[0] || async_pacer) {
             ReleaseFiResources(scheduler);
         }
         UpdateStatus(live_debug, "off");
@@ -738,6 +1109,9 @@ FiFramePlan PresentEnhancer::EvaluateFiFrame(Scheduler& scheduler,
         return plan;
     }
     if (frame_limit_pct <= 0.0 || frame_limit_pct > 105.0) {
+        if (async_pacer_enabled.load(std::memory_order_acquire)) {
+            PauseAsyncPacerAndDrain();
+        }
         plan.status = "bypass:fast_forward";
         UpdateStatus(live_debug, plan.status);
         instance.Metrics().fi_active.store(false, std::memory_order_relaxed);
@@ -751,6 +1125,9 @@ FiFramePlan PresentEnhancer::EvaluateFiFrame(Scheduler& scheduler,
         return plan;
     }
     if (!instance.SupportsMetalFXFrameInterp()) {
+        if (async_pacer_enabled.load(std::memory_order_acquire)) {
+            PauseAsyncPacerAndDrain();
+        }
         plan.status = "unsupported_ios";
         UpdateStatus(live_debug, plan.status);
         instance.Metrics().fi_active.store(false, std::memory_order_relaxed);
@@ -767,6 +1144,9 @@ FiFramePlan PresentEnhancer::EvaluateFiFrame(Scheduler& scheduler,
                                ? std::min<u32>(dups_before_unique + 1u, 3u)
                                : 1u;
     if (fi_target_hz < 100u && frame_step == 1u) {
+        if (async_pacer_enabled.load(std::memory_order_acquire)) {
+            PauseAsyncPacerAndDrain();
+        }
         plan.status = "bypass:native_at_60hz";
         UpdateStatus(live_debug, plan.status);
         instance.Metrics().fi_active.store(false, std::memory_order_relaxed);
@@ -775,6 +1155,9 @@ FiFramePlan PresentEnhancer::EvaluateFiFrame(Scheduler& scheduler,
     }
 
     if (!EnsureFiResources(scheduler, surf_w, surf_h)) {
+        if (async_pacer_enabled.load(std::memory_order_acquire)) {
+            PauseAsyncPacerAndDrain();
+        }
         plan.status = "init_failed";
         UpdateStatus(live_debug, plan.status);
         instance.Metrics().fi_active.store(false, std::memory_order_relaxed);
@@ -836,8 +1219,13 @@ void PresentEnhancer::EncodeFlowAndInterpolate(Scheduler& scheduler,
                                                bool is_m4,
                                                u32 curr,
                                                u32 prev,
+                                               u32 snap_idx,
                                                const FiFramePlan& plan) {
-    if (!cmd_obj) return;
+    if (!cmd_obj || snap_idx >= kFiSnapCount) return;
+    id<MTLTexture> comp_tex = fg_composed_tex[snap_idx];
+    id<MTLTexture> mid_tex = fg_mid_tex[snap_idx];
+    id<MTLBuffer> cut_buf = fg_scene_cut_flag[snap_idx];
+    if (!comp_tex || !mid_tex || !cut_buf) return;
 #if RB_HAS_METAL4_SDK
     if (is_m4) {
         if (@available(iOS 26.0, *)) {
@@ -845,14 +1233,14 @@ void PresentEnhancer::EncodeFlowAndInterpolate(Scheduler& scheduler,
             id<MTL4ComputeCommandEncoder> enc = [cb4 computeCommandEncoder];
             if (enc) {
                 enc.label = @"AzaharMetal.FG.LumaFlow4";
-                [enc barrierAfterQueueStages:MTLStageAll
+                [enc barrierAfterQueueStages:(MTLStageFragment | MTLStageDispatch | MTLStageBlit)
                                 beforeStages:(MTLStageDispatch | MTLStageBlit)
                            visibilityOptions:MTL4VisibilityOptionDevice];
                 id<MTL4ArgumentTable> tc = (id<MTL4ArgumentTable>)scheduler.PresentCsArgTable();
                 [enc setArgumentTable:tc];
 
                 [enc setComputePipelineState:fg_luma_pso];
-                [tc setTexture:fg_composed_tex.gpuResourceID atIndex:0];
+                [tc setTexture:comp_tex.gpuResourceID atIndex:0];
                 [tc setTexture:fg_luma4[curr].gpuResourceID atIndex:1];
                 [tc setTexture:fg_luma16[curr].gpuResourceID atIndex:2];
                 [tc setTexture:fg_half_color[curr].gpuResourceID atIndex:3];
@@ -907,7 +1295,7 @@ void PresentEnhancer::EncodeFlowAndInterpolate(Scheduler& scheduler,
                         [enc setComputePipelineState:fg_upsample_pso];
                         [tc setAddress:fg_fine_mv.gpuAddress atIndex:0];
                         [tc setAddress:fg_cut_counter.gpuAddress atIndex:1];
-                        [tc setAddress:fg_scene_cut_flag.gpuAddress atIndex:2];
+                        [tc setAddress:cut_buf.gpuAddress atIndex:2];
                         [tc setAddress:(u_gpu + 128) atIndex:3];
                         [tc setTexture:fg_motion_tex.gpuResourceID atIndex:0];
                         [tc setTexture:fg_luma4[curr].gpuResourceID atIndex:1];
@@ -916,10 +1304,11 @@ void PresentEnhancer::EncodeFlowAndInterpolate(Scheduler& scheduler,
                                                               (fg_mv_h + 15u) / 16u, 1)
                             threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
                     }
+                    // Make fg_half_color[curr] & fg_motion_tex visible to MTL4FXFrameInterpolator.
+                    [enc barrierAfterStages:(MTLStageDispatch | MTLStageBlit)
+                          beforeQueueStages:MTLStageAll
+                          visibilityOptions:MTL4VisibilityOptionDevice];
                 }
-                [enc barrierAfterStages:(MTLStageDispatch | MTLStageBlit)
-                      beforeQueueStages:MTLStageAll
-                      visibilityOptions:MTL4VisibilityOptionDevice];
                 [enc endEncoding];
             }
 
@@ -931,7 +1320,7 @@ void PresentEnhancer::EncodeFlowAndInterpolate(Scheduler& scheduler,
                     fi4.prevColorTexture = fg_half_color[prev];
                     fi4.depthTexture = fg_depth_tex;
                     fi4.motionTexture = fg_motion_tex;
-                    fi4.outputTexture = fg_mid_tex;
+                    fi4.outputTexture = mid_tex;
                     fi4.motionVectorScaleX = 1.0f;
                     fi4.motionVectorScaleY = 1.0f;
                     fi4.deltaTime = static_cast<float>(plan.nom_dt_s);
@@ -964,7 +1353,7 @@ void PresentEnhancer::EncodeFlowAndInterpolate(Scheduler& scheduler,
     {
         id<MTLComputeCommandEncoder> enc = [cb3 computeCommandEncoder];
         [enc setComputePipelineState:fg_luma_pso];
-        [enc setTexture:fg_composed_tex atIndex:0];
+        [enc setTexture:comp_tex atIndex:0];
         [enc setTexture:fg_luma4[curr] atIndex:1];
         [enc setTexture:fg_luma16[curr] atIndex:2];
         [enc setTexture:fg_half_color[curr] atIndex:3];
@@ -1008,7 +1397,7 @@ void PresentEnhancer::EncodeFlowAndInterpolate(Scheduler& scheduler,
         [enc setComputePipelineState:fg_upsample_pso];
         [enc setBuffer:fg_fine_mv offset:0 atIndex:0];
         [enc setBuffer:fg_cut_counter offset:0 atIndex:1];
-        [enc setBuffer:fg_scene_cut_flag offset:0 atIndex:2];
+        [enc setBuffer:cut_buf offset:0 atIndex:2];
         [enc setBytes:dims length:sizeof(dims) atIndex:3];
         [enc setTexture:fg_motion_tex atIndex:0];
         [enc setTexture:fg_luma4[curr] atIndex:1];
@@ -1025,7 +1414,7 @@ void PresentEnhancer::EncodeFlowAndInterpolate(Scheduler& scheduler,
                 fi3.prevColorTexture = fg_half_color[prev];
                 fi3.depthTexture = fg_depth_tex;
                 fi3.motionTexture = fg_motion_tex;
-                fi3.outputTexture = fg_mid_tex;
+                fi3.outputTexture = mid_tex;
                 fi3.motionVectorScaleX = 1.0f;
                 fi3.motionVectorScaleY = 1.0f;
                 fi3.deltaTime = static_cast<float>(plan.nom_dt_s);
@@ -1055,8 +1444,13 @@ void PresentEnhancer::EncodeCopyPass(Scheduler& scheduler,
                                      id cmd_obj,
                                      bool is_m4,
                                      id<MTLTexture> dst_tex,
+                                     u32 snap_idx,
                                      bool use_cut_mid) {
-    if (!cmd_obj || !dst_tex) return;
+    if (!cmd_obj || !dst_tex || snap_idx >= kFiSnapCount) return;
+    id<MTLTexture> comp_tex = fg_composed_tex[snap_idx];
+    id<MTLTexture> mid_tex = fg_mid_tex[snap_idx];
+    id<MTLBuffer> cut_buf = fg_scene_cut_flag[snap_idx];
+    if (!comp_tex || (use_cut_mid && (!mid_tex || !cut_buf))) return;
     const u32 dw = static_cast<u32>(dst_tex.width);
     const u32 dh = static_cast<u32>(dst_tex.height);
     if (dw == 0u || dh == 0u) return;
@@ -1071,8 +1465,8 @@ void PresentEnhancer::EncodeCopyPass(Scheduler& scheduler,
             id<MTL4RenderCommandEncoder> enc =
                 [(id<MTL4CommandBuffer>)cmd_obj renderCommandEncoderWithDescriptor:crp];
             if (enc) {
-                [enc barrierAfterQueueStages:MTLStageAll
-                                beforeStages:(MTLStageVertex | MTLStageFragment)
+                [enc barrierAfterQueueStages:(MTLStageFragment | MTLStageDispatch)
+                                beforeStages:MTLStageFragment
                            visibilityOptions:MTL4VisibilityOptionDevice];
                 [enc setViewport:MTLViewport{0.0, 0.0, static_cast<double>(dw),
                                              static_cast<double>(dh), 0.0, 1.0}];
@@ -1082,18 +1476,16 @@ void PresentEnhancer::EncodeCopyPass(Scheduler& scheduler,
                 [enc setArgumentTable:tf atStages:MTLRenderStageFragment];
                 if (use_cut_mid) {
                     [enc setRenderPipelineState:fg_copy_cut_pso];
-                    [tf setTexture:fg_mid_tex.gpuResourceID atIndex:0];
-                    [tf setTexture:fg_composed_tex.gpuResourceID atIndex:1];
-                    [tf setAddress:fg_scene_cut_flag.gpuAddress atIndex:0];
+                    [tf setTexture:mid_tex.gpuResourceID atIndex:0];
+                    [tf setTexture:comp_tex.gpuResourceID atIndex:1];
+                    [tf setAddress:cut_buf.gpuAddress atIndex:0];
                 } else {
                     [enc setRenderPipelineState:fg_copy_pso];
-                    [tf setTexture:fg_composed_tex.gpuResourceID atIndex:0];
+                    [tf setTexture:comp_tex.gpuResourceID atIndex:0];
                 }
                 [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-                [enc barrierAfterStages:MTLStageFragment
-                      beforeQueueStages:(MTLStageVertex | MTLStageFragment |
-                                         MTLStageDispatch | MTLStageBlit)
-                      visibilityOptions:MTL4VisibilityOptionDevice];
+                // No trailing queue barrier: drawable.texture is handed directly to display scanout
+                // via signalDrawable and is never read by any subsequent GPU pass.
                 [enc endEncoding];
             }
         }
@@ -1113,16 +1505,262 @@ void PresentEnhancer::EncodeCopyPass(Scheduler& scheduler,
         [enc setScissorRect:MTLScissorRect{0, 0, dw, dh}];
         if (use_cut_mid) {
             [enc setRenderPipelineState:fg_copy_cut_pso];
-            [enc setFragmentTexture:fg_mid_tex atIndex:0];
-            [enc setFragmentTexture:fg_composed_tex atIndex:1];
-            [enc setFragmentBuffer:fg_scene_cut_flag offset:0 atIndex:0];
+            [enc setFragmentTexture:mid_tex atIndex:0];
+            [enc setFragmentTexture:comp_tex atIndex:1];
+            [enc setFragmentBuffer:cut_buf offset:0 atIndex:0];
         } else {
             [enc setRenderPipelineState:fg_copy_pso];
-            [enc setFragmentTexture:fg_composed_tex atIndex:0];
+            [enc setFragmentTexture:comp_tex atIndex:0];
         }
         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         [enc endEncoding];
     }
+}
+
+void PresentEnhancer::OnAsyncDisplayTick(double /*observed_display_hz*/) {
+#if RB_HAS_METAL4_SDK
+    if (!async_pacer_enabled.load(std::memory_order_acquire) ||
+        async_paused.load(std::memory_order_acquire)) {
+        return;
+    }
+
+    std::unique_lock<std::mutex> tick_lk(async_tick_mutex, std::try_to_lock);
+    if (!tick_lk.owns_lock()) {
+        return;
+    }
+
+    if (!async_pacer_enabled.load(std::memory_order_acquire) ||
+        async_paused.load(std::memory_order_acquire)) {
+        return;
+    }
+
+    if (@available(iOS 26.0, *)) {
+        if (async_latest_seq.load(std::memory_order_acquire) == 0u || !fi_ready_event) {
+            return;
+        }
+        id<MTL4CommandQueue> pq4 = (id<MTL4CommandQueue>)instance.GetPresentQueue4();
+        if (!pq4 || !async_fs_arg_table || !fg_copy_pso || !fg_copy_cut_pso) {
+            return;
+        }
+
+        // Ready-gate: ONLY inspect snapshots whose CB1 offscreen pass has ALREADY completed on q4.
+        // Never acquire a CAMetalLayer drawable for an unfinished q4 snapshot, or PresentThread
+        // would stack all 3 drawables behind [pq4 waitForEvent:fi_ready_event] and stall.
+        const u64 ready_gpu_val = fi_ready_event.signaledValue;
+
+        CAMetalLayer* layer = nil;
+        AsyncFiSnapshot snap_to_show{};
+        bool show_mid = false;
+        bool has_work = false;
+        bool will_finish_snap = false;
+        id<MTLTexture> comp_tex = nil;
+        id<MTLTexture> mid_tex = nil;
+        id<MTLBuffer> cut_buf = nil;
+
+        {
+            std::lock_guard<std::mutex> slk(async_snap_mutex);
+            layer = async_layer;
+            if (!layer) {
+                return;
+            }
+
+            AsyncFiSnapshot best_ready{};
+            for (u32 i = 0; i < kFiSnapCount; ++i) {
+                const auto& s = async_snaps[i];
+                if (s.seq > best_ready.seq && s.ready_val > 0u && s.ready_val <= ready_gpu_val) {
+                    best_ready = s;
+                }
+            }
+
+            if (active_async_phase == 1u && active_async_snap.seq > 0u) {
+                const u32 ticks_per_phase =
+                    (active_async_snap.target_hz >= 100u && active_async_snap.frame_step >= 2u)
+                        ? 2u
+                        : 1u;
+                const bool newer_ready = (best_ready.seq > active_async_snap.seq);
+                ++active_async_phase_ticks;
+                if (active_async_phase_ticks < ticks_per_phase && !newer_ready) {
+                    return;
+                }
+                snap_to_show = active_async_snap;
+                show_mid = false;
+                will_finish_snap = true;
+                has_work = true;
+            } else if (best_ready.seq > last_completed_async_seq) {
+                active_async_snap = best_ready;
+                pacer_in_use_slot = static_cast<int>(best_ready.snap_idx);
+                active_async_phase_ticks = 0u;
+                snap_to_show = best_ready;
+                if (best_ready.do_interp) {
+                    show_mid = true;
+                    will_finish_snap = false;
+                } else {
+                    show_mid = false;
+                    will_finish_snap = true;
+                }
+                has_work = true;
+            } else {
+                pacer_in_use_slot = -1;
+                return;
+            }
+
+            const u32 idx = snap_to_show.snap_idx;
+            comp_tex = (idx < kFiSnapCount) ? fg_composed_tex[idx] : nil;
+            mid_tex = (idx < kFiSnapCount) ? fg_mid_tex[idx] : nil;
+            cut_buf = (idx < kFiSnapCount) ? fg_scene_cut_flag[idx] : nil;
+            if (!comp_tex || (show_mid && (!mid_tex || !cut_buf))) {
+                if (will_finish_snap) {
+                    last_completed_async_seq = snap_to_show.seq;
+                    active_async_phase = 0u;
+                    active_async_snap = {};
+                    pacer_in_use_slot = -1;
+                }
+                return;
+            }
+        }
+
+        if (!has_work || !layer) {
+            return;
+        }
+
+        const auto nd_start = std::chrono::steady_clock::now();
+        id<CAMetalDrawable> drawable = [layer nextDrawable];
+        const u64 nd_ns = static_cast<u64>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - nd_start)
+                .count());
+        instance.Metrics().async_nd_ns.fetch_add(nd_ns, std::memory_order_relaxed);
+        instance.Metrics().async_nd_count.fetch_add(1, std::memory_order_relaxed);
+
+        if (!drawable || !drawable.texture) {
+            return;
+        }
+        if (!async_pacer_enabled.load(std::memory_order_acquire) ||
+            async_paused.load(std::memory_order_acquire)) {
+            return;
+        }
+
+        const u32 dw = static_cast<u32>(drawable.texture.width);
+        const u32 dh = static_cast<u32>(drawable.texture.height);
+        if (dw == 0u || dh == 0u ||
+            ((dw > dh) != (snap_to_show.surf_w > snap_to_show.surf_h) &&
+             dw != dh && snap_to_show.surf_w != snap_to_show.surf_h)) {
+            std::lock_guard<std::mutex> slk(async_snap_mutex);
+            last_completed_async_seq = snap_to_show.seq;
+            active_async_phase = 0u;
+            active_async_snap = {};
+            pacer_in_use_slot = -1;
+            return;
+        }
+
+        const u32 slot = async_slot_cursor++ % kAsyncPresentSlots;
+        const u64 prev_ptick = async_slot_ticks[slot];
+        if (prev_ptick > 0u && async_present_event &&
+            async_present_event.signaledValue < prev_ptick) {
+            [async_present_event waitUntilSignaledValue:prev_ptick timeoutMS:500];
+        }
+        id<MTL4CommandAllocator> alloc = (id<MTL4CommandAllocator>)async_allocators[slot];
+        id<MTL4CommandBuffer> cb = (id<MTL4CommandBuffer>)async_cmdbufs[slot];
+        if (!alloc || !cb) {
+            return;
+        }
+        [alloc reset];
+        [cb beginCommandBufferWithAllocator:alloc];
+        cb.label = show_mid ? @"AzaharMetal.FG.AsyncMid4" : @"AzaharMetal.FG.AsyncNative4";
+
+        MTL4RenderPassDescriptor* crp = [[MTL4RenderPassDescriptor alloc] init];
+        crp.colorAttachments[0].texture = drawable.texture;
+        crp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+        crp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTL4RenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:crp];
+        if (enc) {
+            [enc setViewport:MTLViewport{0.0, 0.0, static_cast<double>(dw),
+                                         static_cast<double>(dh), 0.0, 1.0}];
+            [enc setScissorRect:MTLScissorRect{0, 0, dw, dh}];
+            id<MTL4ArgumentTable> tf = (id<MTL4ArgumentTable>)async_fs_arg_table;
+            [enc setArgumentTable:tf atStages:MTLRenderStageFragment];
+            if (show_mid) {
+                [enc setRenderPipelineState:fg_copy_cut_pso];
+                [tf setTexture:mid_tex.gpuResourceID atIndex:0];
+                [tf setTexture:comp_tex.gpuResourceID atIndex:1];
+                [tf setAddress:cut_buf.gpuAddress atIndex:0];
+            } else {
+                [enc setRenderPipelineState:fg_copy_pso];
+                [tf setTexture:comp_tex.gpuResourceID atIndex:0];
+            }
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+            [enc endEncoding];
+        }
+        [cb endCommandBuffer];
+        instance.CommitResidencyIfNeeded();
+
+        MTL4CommitOptions* err_opts = [[MTL4CommitOptions alloc] init];
+        std::shared_ptr<AsyncHandlerState> hstate = async_handler_state;
+        const Instance* inst_ptr = &instance;
+        hstate->in_flight.fetch_add(1u, std::memory_order_acq_rel);
+        [err_opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
+            {
+                std::lock_guard<std::mutex> hlk(hstate->mutex);
+                if (hstate->alive && fb.error) {
+                    NSError* err = fb.error;
+                    const char* desc =
+                        err.localizedDescription ? err.localizedDescription.UTF8String : "unknown";
+                    const long code = static_cast<long>(err.code);
+                    LOG_ERROR(Render, "Metal 4 async FI present error (code={}): {}", code, desc);
+                    if (hstate->error_count.fetch_add(1u, std::memory_order_relaxed) < 16u) {
+                        inst_ptr->EmitDiagnostic(
+                            "rb-metal",
+                            "gpu4_async_fi_error code=" + std::to_string(code) + " desc=" + desc);
+                    }
+                }
+                if (hstate->in_flight.fetch_sub(1u, std::memory_order_acq_rel) == 1u) {
+                    hstate->cv.notify_all();
+                }
+            }
+        }];
+
+        // Cross-queue wait on fi_ready_event ensures full Metal 4 memory visibility of CB1's
+        // writes on q4 before present_queue4 samples comp_tex / mid_tex / cut_buf.
+        [pq4 waitForEvent:fi_ready_event value:snap_to_show.ready_val];
+        [pq4 waitForDrawable:drawable];
+        id<MTL4CommandBuffer> cbs[1] = {cb};
+        [pq4 commit:cbs count:1 options:err_opts];
+        [pq4 signalDrawable:drawable];
+        [drawable present];
+
+        const u32 sidx = snap_to_show.snap_idx;
+        const u64 cval = ++fi_consumed_next[sidx];
+        if (fi_consumed_event[sidx]) {
+            [pq4 signalEvent:fi_consumed_event[sidx] value:cval];
+        }
+        const u64 ptick = ++async_present_seq;
+        if (async_present_event) {
+            [pq4 signalEvent:async_present_event value:ptick];
+        }
+        async_slot_ticks[slot] = ptick;
+
+        // Publish consumed sequence and release pacer_in_use_slot AFTER signaling fi_consumed_event
+        // on present_queue4 so q4 can never wait on an unqueued signal value.
+        {
+            std::lock_guard<std::mutex> slk(async_snap_mutex);
+            fi_consumed_seq[sidx] = cval;
+            if (will_finish_snap) {
+                last_completed_async_seq = snap_to_show.seq;
+                active_async_phase = 0u;
+                active_async_snap = {};
+                pacer_in_use_slot = -1;
+            } else {
+                active_async_phase = 1u;
+                active_async_phase_ticks = 0u;
+            }
+        }
+
+        instance.Metrics().presented_frames.fetch_add(1, std::memory_order_relaxed);
+        if (show_mid) {
+            instance.Metrics().interpolated_frames.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+#endif
 }
 
 bool PresentEnhancer::ExecuteSplitFiPresent(
@@ -1138,7 +1776,7 @@ bool PresentEnhancer::ExecuteSplitFiPresent(
     u64& out_source_read_ptick,
     double& drawable_wait_ms) {
     out_source_read_ptick = 0u;
-    if (!plan.run_fi || !layer || !fg_composed_tex || !fg_interpolator) {
+    if (!plan.run_fi || !layer || !fg_composed_tex[0] || !fg_interpolator) {
         return false;
     }
 
@@ -1146,9 +1784,82 @@ bool PresentEnhancer::ExecuteSplitFiPresent(
     const u32 curr = fg_slot;
     const u32 prev = curr ^ 1u;
 
-    // CB 1 (Offscreen): Spatial + Compose into fg_composed_tex + Luma/OpticalFlow + MetalFX FI.
-    // Submitted BEFORE [CAMetalLayer nextDrawable] so GPU runs immediately without swapchain stall!
-    // This is the ONLY command buffer reading the 3DS source textures (`present_tex[0..2]`).
+    // Decoupled Metal 4 async path:
+    //   - q4 runs ONLY CB1 (Spatial + Compose + Luma/OpticalFlow + MetalFX FI) into a 4-slot
+    //     snapshot ring and signals fi_ready_event (ZERO nextDrawable calls on EmuThread, ZERO
+    //     waitForDrawable stalls on q4).
+    //   - Dedicated high-QoS 120 Hz CADisplayLink pacer submits Mid then crisp Native onto
+    //     present_queue4 (1 single drawable per 8.33 ms VSync, ready-gated on fi_ready_event).
+    const bool use_async_m4 =
+        is_m4 && fg_uses_metal4 && (instance.GetPresentQueue4() != nil) &&
+        (fg_composed_tex[kFiSnapCount - 1u] != nil) && EnsureAsyncPresentResources();
+    if (use_async_m4) {
+        u32 snap_idx = 0u;
+        u64 wait_consumed_val = 0u;
+        {
+            std::lock_guard<std::mutex> slk(async_snap_mutex);
+            async_layer = layer;
+            for (u32 attempt = 0; attempt < kFiSnapCount; ++attempt) {
+                const u32 cand = fi_snap_cursor++ % kFiSnapCount;
+                if (static_cast<int>(cand) != pacer_in_use_slot) {
+                    snap_idx = cand;
+                    break;
+                }
+            }
+            async_snaps[snap_idx] = AsyncFiSnapshot{};
+            wait_consumed_val = fi_consumed_seq[snap_idx];
+        }
+
+        const u64 ready_val = fi_ready_seq.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+        id<MTLTexture> target_comp = fg_composed_tex[snap_idx];
+        out_source_read_ptick = scheduler.SubmitFiOffscreen4(
+            [&](id cmd_obj) {
+                if (any_spatial_active) {
+                    EncodeSpatial(cmd_obj, true, spatial_active_slots);
+                }
+                if (encode_compose) {
+                    encode_compose(cmd_obj, target_comp, surf_w, surf_h);
+                }
+                ClearDepthOnce(cmd_obj, true);
+                EncodeFlowAndInterpolate(scheduler, cmd_obj, true, curr, prev, snap_idx, plan);
+            },
+            fi_consumed_event[snap_idx], wait_consumed_val, fi_ready_event, ready_val,
+            @"AzaharMetal.FG.Offscreen4");
+
+        if (out_source_read_ptick > 0u) {
+            const u64 seq = ++async_publish_seq;
+            {
+                std::lock_guard<std::mutex> slk(async_snap_mutex);
+                AsyncFiSnapshot snap{};
+                snap.seq = seq;
+                snap.ready_val = ready_val;
+                snap.snap_idx = snap_idx;
+                snap.surf_w = surf_w;
+                snap.surf_h = surf_h;
+                snap.frame_step = plan.frame_step;
+                snap.target_hz = fi_target_hz;
+                snap.do_interp = plan.do_interp;
+                async_snaps[snap_idx] = snap;
+                async_latest_seq.store(seq, std::memory_order_release);
+            }
+            StartOrUpdateAsyncPacer(fi_target_hz);
+            async_pacer_enabled.store(true, std::memory_order_release);
+            instance.Metrics().fi_active.store(plan.do_interp, std::memory_order_relaxed);
+            last_unique_fi_active = plan.do_interp;
+            UpdateStatus(live_debug, plan.do_interp ? "active_metal4_async" : "warming_up");
+        }
+
+        fg_has_prev = true;
+        fg_slot ^= 1u;
+        return true;
+    }
+
+    // Synchronous 3-CB fallback (Metal 3 or if present_queue4 is unavailable).
+    if (async_pacer_enabled.load(std::memory_order_acquire)) {
+        PauseAsyncPacerAndDrain();
+    }
+    constexpr u32 kSyncSnapIdx = 0u;
+
     scheduler.PresentSubBuffer(
         nil,
         [&](id cmd_obj) {
@@ -1156,10 +1867,10 @@ bool PresentEnhancer::ExecuteSplitFiPresent(
                 EncodeSpatial(cmd_obj, is_m4, spatial_active_slots);
             }
             if (encode_compose) {
-                encode_compose(cmd_obj, fg_composed_tex, surf_w, surf_h);
+                encode_compose(cmd_obj, fg_composed_tex[kSyncSnapIdx], surf_w, surf_h);
             }
             ClearDepthOnce(cmd_obj, is_m4);
-            EncodeFlowAndInterpolate(scheduler, cmd_obj, is_m4, curr, prev, plan);
+            EncodeFlowAndInterpolate(scheduler, cmd_obj, is_m4, curr, prev, kSyncSnapIdx, plan);
         },
         0.0, @"AzaharMetal.FG.Offscreen");
     if (is_m4) {
@@ -1167,10 +1878,9 @@ bool PresentEnhancer::ExecuteSplitFiPresent(
     }
 
     auto encode_copy = [&](id cmd_obj, id<MTLTexture> dst_tex, bool use_cut_mid) {
-        EncodeCopyPass(scheduler, cmd_obj, is_m4, dst_tex, use_cut_mid);
+        EncodeCopyPass(scheduler, cmd_obj, is_m4, dst_tex, kSyncSnapIdx, use_cut_mid);
     };
 
-    // CB 2: Acquire drawable 1 and present IMMEDIATELY (never stalled behind drawable 2).
     const auto d1_start = std::chrono::steady_clock::now();
     id<CAMetalDrawable> drawable1 = [layer nextDrawable];
     drawable_wait_ms +=
@@ -1186,8 +1896,6 @@ bool PresentEnhancer::ExecuteSplitFiPresent(
             [&](id cmd_obj) { encode_copy(cmd_obj, drawable1.texture, true); },
             0.0, @"AzaharMetal.FG.Mid");
 
-        // CB 3: Acquire drawable 2 AFTER CB 2 is in flight; pace relatively via
-        // presentAfterMinimumDuration: (5 ms @ 120 Hz, 12 ms @ 60 Hz for 30->60 FPS).
         const auto d2_start = std::chrono::steady_clock::now();
         id<CAMetalDrawable> drawable2 = [layer nextDrawable];
         drawable_wait_ms +=

@@ -101,6 +101,9 @@ private:
         double p99{0.0};
         double avg_cpu_ms{0.0};
         double avg_gpu_ms{0.0};
+        double avg_fi_gpu_ms{0.0};
+        double avg_async_nd_ms{0.0};
+        u64 d_async_nd_cnt{0};
         double avg_passes{0.0};
         double avg_draws{0.0};
         double wait_ms{0.0};
@@ -223,7 +226,11 @@ private:
     std::array<u64, LiveMetrics::kTexAllocSiteCount> prev_tex_alloc_count{};
     std::array<u64, LiveMetrics::kTexAllocSiteCount> prev_tex_alloc_bytes{};
     u64 prev_gpu_time_ns{0};
+    u64 prev_fi_gpu_time_ns{0};
+    u64 prev_async_nd_ns{0};
+    u64 prev_async_nd_count{0};
     u64 prev_gpu_cmdbufs{0};
+    u32 gpu_diag_window_counter{0};
     u64 prev_pso_hits{0};
     u64 prev_pso_compiles{0};
     u64 prev_archive_hits{0};

@@ -193,6 +193,9 @@ struct LiveMetrics {
         }
     }
     std::atomic<u64> gpu_time_ns{0};
+    std::atomic<u64> fi_gpu_time_ns{0};
+    std::atomic<u64> async_nd_ns{0};
+    std::atomic<u64> async_nd_count{0};
     std::atomic<u64> gpu_cmdbuf_count{0};
     std::atomic<u64> pso_cache_hits{0};
     std::atomic<u64> pso_async_compiles{0};

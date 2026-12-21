@@ -177,6 +177,17 @@ public:
                           const std::function<void(id)>& encode_cb,
                           double min_duration_s,
                           NSString* label);
+
+    /// Submits offscreen Frame Interpolation work (CB1) on Metal 4 main queue `q4` with
+    /// optional GPU-to-GPU wait on a snapshot's consumed event and cross-queue signal on
+    /// `signal_ready_event`. Never touches CAMetalLayer/drawables; returns the `present_event4`
+    /// tick for 3DS source-texture lifetime tracking (0 if skipped/backgrounded).
+    u64 SubmitFiOffscreen4(const std::function<void(id)>& encode_cb,
+                           id<MTLSharedEvent> wait_consumed_event,
+                           u64 wait_consumed_val,
+                           id<MTLSharedEvent> signal_ready_event,
+                           u64 signal_ready_val,
+                           NSString* label);
 #endif
 
     /// Invokes on_submit (closes open render pass) before blit/compute encoders start.

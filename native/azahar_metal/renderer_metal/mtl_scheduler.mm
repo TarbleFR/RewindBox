@@ -618,7 +618,7 @@ void Scheduler::PresentSubBuffer(id<CAMetalDrawable> drawable,
                 // without waitForDrawable and IS measured; CB2/CB3 wait for drawables and are
                 // excluded from gpu_ms while keeping GPU error reporting active.
                 MTL4CommitOptions* opts = static_cast<MTL4CommitOptions*>(
-                    master_semaphore->MakeCommitOptions4(0, drawable == nil));
+                    master_semaphore->MakeCommitOptions4(0, drawable == nil, drawable == nil));
                 if (drawable) {
                     [q4 waitForDrawable:drawable];
                 }
@@ -693,6 +693,65 @@ void Scheduler::PresentSubBuffer(id<CAMetalDrawable> drawable,
         last_present_cmdbuf = cmd;
         [cmd commit];
     }
+}
+
+u64 Scheduler::SubmitFiOffscreen4(const std::function<void(id)>& encode_cb,
+                                  id<MTLSharedEvent> wait_consumed_event,
+                                  u64 wait_consumed_val,
+                                  id<MTLSharedEvent> signal_ready_event,
+                                  u64 signal_ready_val,
+                                  NSString* label) {
+    std::scoped_lock lock{submit_mutex};
+    if (backgrounded.load(std::memory_order_acquire) || !instance.IsMetal4Active()) {
+        return 0u;
+    }
+#if RB_HAS_METAL4_SDK
+    if (@available(iOS 26.0, *)) {
+        @autoreleasepool {
+            const int p_idx = AcquirePresentSlot4();
+            if (p_idx < 0) {
+                return 0u;
+            }
+            id<MTL4CommandBuffer> p_cb = (id<MTL4CommandBuffer>)present_slots4[p_idx].cmdbuf;
+            id<MTL4CommandQueue> q4 = (id<MTL4CommandQueue>)instance.GetCommandQueue4();
+            if (!p_cb || !q4) {
+                return 0u;
+            }
+            p_cb.label = label ?: @"AzaharMetal.FG.Offscreen4";
+            if (encode_cb) {
+                encode_cb(p_cb);
+            }
+            [p_cb endCommandBuffer];
+            instance.CommitResidencyIfNeeded();
+            MTL4CommitOptions* opts = static_cast<MTL4CommitOptions*>(
+                master_semaphore->MakeCommitOptions4(0, true, true));
+            if (wait_consumed_event && wait_consumed_val > 0 &&
+                wait_consumed_event.signaledValue < wait_consumed_val) {
+                [q4 waitForEvent:wait_consumed_event value:wait_consumed_val];
+            }
+            id<MTL4CommandBuffer> cbs[1] = {p_cb};
+            [q4 commit:cbs count:1 options:opts];
+            if (signal_ready_event && signal_ready_val > 0) {
+                [q4 signalEvent:signal_ready_event value:signal_ready_val];
+            }
+            u64 ptick = 0u;
+            if (present_event4) {
+                ptick = ++present_seq4;
+                [q4 signalEvent:present_event4 value:ptick];
+                present_slots4[p_idx].tick = ptick;
+            }
+            return ptick;
+        }
+    }
+#else
+    (void)encode_cb;
+    (void)wait_consumed_event;
+    (void)wait_consumed_val;
+    (void)signal_ready_event;
+    (void)signal_ready_val;
+    (void)label;
+#endif
+    return 0u;
 }
 
 void Scheduler::FlushAndWait(WaitReason reason) {

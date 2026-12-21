@@ -123,6 +123,15 @@ Instance::Instance(Frontend::EmuWindow&) {
                     [tset commit];
                     [q4 addResidencySet:rset];
                     [q4 addResidencySet:tset];
+                    // Dedicated Metal 4 presentation queue (plain newMTL4CommandQueue, never a
+                    // custom feedbackQueue) so 120 Hz ProMotion FI presentation runs off-thread
+                    // without stalling 3DS offscreen rendering on q4 behind waitForDrawable.
+                    id<MTL4CommandQueue> pq4 = [device newMTL4CommandQueue];
+                    if (pq4) {
+                        [pq4 addResidencySet:rset];
+                        [pq4 addResidencySet:tset];
+                        present_queue4 = pq4;
+                    }
                     queue4 = q4;
                     residency_set = rset;
                     transient_residency_set = tset;
@@ -130,7 +139,8 @@ Instance::Instance(Frontend::EmuWindow&) {
                     metal4_active = true;
                     metrics.metal4_active.store(true, std::memory_order_relaxed);
                     gpu_family_name += "+Metal4";
-                    LOG_INFO(Render, "Apple Metal 4 activated on '{}'", device_name);
+                    LOG_INFO(Render, "Apple Metal 4 activated on '{}' (present_queue4={})",
+                             device_name, present_queue4 != nil);
                 } else {
                     LOG_WARNING(Render,
                                 "Metal 4 supported but initialization fell back to Metal 3 ({})",
@@ -197,6 +207,19 @@ Instance::~Instance() {
                     [q4 removeResidencySet:(id<MTLResidencySet>)transient_residency_set];
                 }
             }
+            if (present_queue4) {
+                id<MTL4CommandQueue> pq4 = (id<MTL4CommandQueue>)present_queue4;
+                id lrs0 = attached_layer_residency_sets[0];
+                if (lrs0) {
+                    [pq4 removeResidencySet:(id<MTLResidencySet>)lrs0];
+                }
+                if (residency_set) {
+                    [pq4 removeResidencySet:(id<MTLResidencySet>)residency_set];
+                }
+                if (transient_residency_set) {
+                    [pq4 removeResidencySet:(id<MTLResidencySet>)transient_residency_set];
+                }
+            }
             if (transient_residency_set) {
                 [(id<MTLResidencySet>)transient_residency_set removeAllAllocations];
             }
@@ -227,6 +250,7 @@ Instance::~Instance() {
         compiler4 = nil;
         transient_residency_set = nil;
         residency_set = nil;
+        present_queue4 = nil;
         queue4 = nil;
         default_library = nil;
         command_queue = nil;
@@ -413,6 +437,15 @@ void Instance::AttachLayerResidencySet(CAMetalLayer* layer, bool secondary) cons
         }
         if (lrs && lrs != other_set) {
             [q4 addResidencySet:lrs];
+        }
+        if (!secondary && present_queue4) {
+            id<MTL4CommandQueue> pq4 = (id<MTL4CommandQueue>)present_queue4;
+            if (prev) {
+                [pq4 removeResidencySet:(id<MTLResidencySet>)prev];
+            }
+            if (lrs) {
+                [pq4 addResidencySet:lrs];
+            }
         }
         attached_layer_residency_sets[idx] = lrs;
     }
