@@ -1137,9 +1137,9 @@ fragment half4 psx_fi_present_cut_frag(
     return half4(saturate(rgb), 1.0h);
 }
 
-// Quarter-step optical-flow synthesis (t=0.25 between prev & mid, or t=0.75 between mid & cur)
-// for 4x ProMotion 120 Hz on 25/30 FPS games (25->100 PAL / 30->120 NTSC) without 3-drawable stall.
-// u.adaptive_params = { step_scale (0.25), cur_lead (0.75 for M25, 0.25 for M75), cut_use_b (0 or 1), 0 }
+// Continuous-phase optical-flow synthesis (any phase t in (0, 0.5) between prev & mid,
+// or t in (0.5, 1.0) between mid & cur) for stutter-free 120 Hz ProMotion on 25/30/50/60 FPS games.
+// u.adaptive_params = { stepA (= 0.5*w), cur_lead (= 1-t), cut_use_b (0 or 1), blend_w (0 -> 0.5 default) }
 fragment half4 psx_fi_present_quarter_frag(
     QuadOut in                  [[stage_in]],
     texture2d<half> texA        [[texture(0)]],
@@ -1160,43 +1160,49 @@ fragment half4 psx_fi_present_quarter_frag(
         rgb = cut_use_b ? texB.sample(s, uv).rgb : texA.sample(s, uv).rgb;
         sharp_ref = rgb;
     } else {
-        const float step_scale = u.adaptive_params.x;
-        const float cur_lead   = u.adaptive_params.y;
+        const float blend_w = (u.adaptive_params.w > 0.001f)
+                                  ? clamp(u.adaptive_params.w, 0.05f, 0.95f)
+                                  : 0.5f;
+        const float step_a  = (u.adaptive_params.w > 0.001f) ? (0.5f * blend_w) : u.adaptive_params.x;
+        const float step_b  = (u.adaptive_params.w > 0.001f) ? (0.5f * (1.0f - blend_w)) : u.adaptive_params.x;
+        const float cur_lead = u.adaptive_params.y;
         const float2 mv_inv = float2(1.0f / max(float(mv_tex.get_width()), 1.0f),
                                      1.0f / max(float(mv_tex.get_height()), 1.0f));
         const float2 mv0 = float2(mv_tex.sample(s, uv).rg) * mv_inv;
         const float2 uv_cur = clamp(uv - cur_lead * mv0, float2(0.0f), float2(1.0f));
         const float2 mv1 = float2(mv_tex.sample(s, uv_cur).rg) * mv_inv;
 
-        const float2 d0 = clamp(mv0 * step_scale, float2(-0.08f), float2(0.08f));
-        const half3 a0 = texA.sample(s, clamp(uv + d0, float2(0.0f), float2(1.0f))).rgb;
-        const half3 b0 = texB.sample(s, clamp(uv - d0, float2(0.0f), float2(1.0f))).rgb;
+        const float2 d0a = clamp(mv0 * step_a, float2(-0.08f), float2(0.08f));
+        const float2 d0b = clamp(mv0 * step_b, float2(-0.08f), float2(0.08f));
+        const half3 a0 = texA.sample(s, clamp(uv + d0a, float2(0.0f), float2(1.0f))).rgb;
+        const half3 b0 = texB.sample(s, clamp(uv - d0b, float2(0.0f), float2(1.0f))).rgb;
         const half err0 = dot(abs(a0 - b0), half3(0.299h, 0.587h, 0.114h));
 
         half3 bestA = a0;
         half3 bestB = b0;
         half bestErr = err0;
-        float2 bestD = d0;
+        float2 bestDB = d0b;
 
         const float2 mv_diff = mv1 - mv0;
         if (dot(mv_diff, mv_diff) > 1e-7f) {
-            const float2 d1 = clamp(mv1 * step_scale, float2(-0.08f), float2(0.08f));
-            const half3 a1 = texA.sample(s, clamp(uv + d1, float2(0.0f), float2(1.0f))).rgb;
-            const half3 b1 = texB.sample(s, clamp(uv - d1, float2(0.0f), float2(1.0f))).rgb;
+            const float2 d1a = clamp(mv1 * step_a, float2(-0.08f), float2(0.08f));
+            const float2 d1b = clamp(mv1 * step_b, float2(-0.08f), float2(0.08f));
+            const half3 a1 = texA.sample(s, clamp(uv + d1a, float2(0.0f), float2(1.0f))).rgb;
+            const half3 b1 = texB.sample(s, clamp(uv - d1b, float2(0.0f), float2(1.0f))).rgb;
             const half err1 = dot(abs(a1 - b1), half3(0.299h, 0.587h, 0.114h));
             if (err1 < err0) {
                 bestA = a1;
                 bestB = b1;
                 bestErr = err1;
-                bestD = d1;
+                bestDB = d1b;
             }
         }
-        // Blend 50/50 on well-matched motion; smoothly bias toward bestB (MetalFX mid on M25,
-        // crisp native cur on M75) on disocclusions so fast sprites/UI never double-ghost.
+        // Blend by local sub-segment phase w on well-matched motion; smoothly bias toward bestB
+        // (MetalFX mid on first half, crisp native cur on second half) on disocclusions.
         const half disocc = saturate((bestErr - 0.06h) * 6.0h);
-        rgb = mix(half(0.5h) * (bestA + bestB), bestB, disocc);
+        rgb = mix(mix(bestA, bestB, half(blend_w)), bestB, disocc);
         sharp_ref = bestB;
-        sharp_uv = clamp(uv - bestD, float2(0.0f), float2(1.0f));
+        sharp_uv = clamp(uv - bestDB, float2(0.0f), float2(1.0f));
     }
 
     half sharp = half(u.grade_b.w);

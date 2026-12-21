@@ -45,6 +45,7 @@ struct PresentStats {
     bool metalfxSpatialActive = false;
     bool fiActive = false;
     bool hdrActive = false;
+    bool asyncSnapshotPublished = false;
     uint32_t outputWidth = 0;
     uint32_t outputHeight = 0;
     uint32_t presentedCount = 0;
@@ -65,6 +66,7 @@ public:
     void SetSlangHook(NeoBeetleMetalSlangHookFn fn, void* userData);
     void ApplyConfig(const NeoBeetleMetalGraphicsConfig& cfg);
     void EvictTransientTargets();
+    void PauseAsyncPacer();
 
     // Encodes post-processing, optional MetalFX Spatial, optional SMAA, optional
     // NeoSlangRenderer hook, optional bloom, color grading + HDR, and queues
@@ -72,6 +74,17 @@ public:
     void Present(const PresentFrameInput& input,
                  double lastGpuMs,
                  PresentStats& outStats);
+
+    // Invoked on the dedicated CADisplayLink 120 Hz PresentThread (1 drawable per VSYNC).
+    void OnAsyncDisplayTick(double observedDisplayHz);
+
+    // Drain atomic presentation counters produced by the async 120 Hz PresentThread.
+    void TakeAsyncPresentStats(uint32_t& outPresented,
+                               uint32_t& outInterpolated,
+                               double& outNextDrawMs,
+                               double& outNextDrawMaxMs,
+                               uint32_t& outNextDrawCount,
+                               double& outPresGpuMs);
 
     // Copy last presented image into CPU RGBA8 buffer for screenshots
     int CaptureLastRGBA(uint8_t** outRgba, uint32_t* outW, uint32_t* outH);
@@ -88,8 +101,11 @@ private:
                                    bool needSmaa, bool needBloom, bool needShaderWrite,
                                    bool needPong);
     void EnsureMetalFXSpatial(uint32_t inW, uint32_t inH, uint32_t outW, uint32_t outH, MTLPixelFormat fmt);
-    bool EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFormat fmt);
+    bool EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFormat fmt, bool needShaderWrite);
     void ReleaseFrameInterpolator();
+    void EnsureAsyncPacerStarted(uint32_t targetHz);
+    void PauseAsyncPacerAndDrain();
+    void StopAsyncPacer();
     void ConfigureLayerPixelFormat(CAMetalLayer* layer, bool wantHdr);
     void ComputeViewportRect(uint32_t drawW, uint32_t drawH, float contentAspect,
                              const NeoBeetleMetalGraphicsConfig& cfg, float outRect[4]) const;
@@ -100,12 +116,15 @@ private:
                              double& outFiDtSec,
                              uint32_t& outFrameStep);
     void TryEmitInterpolatedFrame(id<MTLTexture> curTex,
+                                  uint32_t snapIdx,
+                                  bool asyncPacerMode,
                                   double fiDtSec,
                                   uint32_t frameStep,
                                   bool isPal,
                                   PresentStats& stats,
                                   double& outMinDurationSec,
-                                  bool& outQuadFi);
+                                  bool& outQuadFi,
+                                  bool& outAsyncReady);
     void ClearPendingQuadFi();
 
     MetalRuntime* rt_ = nullptr;
@@ -175,6 +194,8 @@ private:
     bool mfxWasMetal4_ = false;
 
     // Opt-in iOS 26 MetalFX Frame Interpolation runtime handles & optical-flow ring
+    static constexpr uint32_t kFiSnapCount = 3u;
+    static constexpr uint32_t kFiHalfCount = 4u;
     id vtProcessor_ = nil;
     id mfxInterpolator_ = nil;
     id<MTLFence> fiFence_ = nil;
@@ -183,31 +204,85 @@ private:
     id<MTLComputePipelineState> fiFinePso_ = nil;
     id<MTLComputePipelineState> fiUpsamplePso_ = nil;
     bool fiPsosAttempted_ = false;
-    id<MTLTexture> fiHalfColor_[2] = { nil, nil };
-    id<MTLTexture> fiLuma4_[2]     = { nil, nil };
-    id<MTLTexture> fiLuma16_[2]    = { nil, nil };
-    id<MTLTexture> fiDepthTex_     = nil;
-    id<MTLTexture> fiMotionTex_    = nil;
-    id<MTLTexture> fiMidTex_       = nil;
-    id<MTLBuffer>  fiCoarseMvBuf_  = nil;
-    id<MTLBuffer>  fiFineMvBuf_    = nil;
-    id<MTLBuffer>  fiCutCounterBuf_= nil;
-    id<MTLBuffer>  fiSceneCutBuf_  = nil;
+    id<MTLTexture> fiHalfColor_[kFiHalfCount] = { nil, nil, nil, nil };
+    id<MTLTexture> fiLuma4_[2]                = { nil, nil };
+    id<MTLTexture> fiLuma16_[2]               = { nil, nil };
+    id<MTLTexture> fiCurrTex_[kFiSnapCount]   = { nil, nil, nil };
+    id<MTLTexture> fiBloomTex_[kFiSnapCount]  = { nil, nil, nil };
+    id<MTLTexture> fiDepthTex_                = nil;
+    id<MTLTexture> fiMotionTex_[kFiSnapCount] = { nil, nil, nil };
+    id<MTLTexture> fiMidTex_[kFiSnapCount]    = { nil, nil, nil };
+    id<MTLBuffer>  fiCoarseMvBuf_             = nil;
+    id<MTLBuffer>  fiFineMvBuf_               = nil;
+    id<MTLBuffer>  fiCutCounterBuf_           = nil;
+    id<MTLBuffer>  fiSceneCutBuf_[kFiSnapCount] = { nil, nil, nil };
     uint32_t fiW_ = 0, fiH_ = 0;
     uint32_t fiMvW_ = 0, fiMvH_ = 0, fiInterpW_ = 0, fiInterpH_ = 0;
     uint32_t fiL16W_ = 0, fiL16H_ = 0;
     uint32_t fiCoarseBx_ = 0, fiCoarseBy_ = 0, fiFineBx_ = 0, fiFineBy_ = 0;
     MTLPixelFormat fiFmt_ = MTLPixelFormatInvalid;
+    bool fiCurrShaderWrite_ = false;
     bool fiWasMetal4_ = false;
     bool fiDepthCleared_ = false;
-    uint32_t fiSlot_ = 0;
-    uint32_t fiLastPrevSlot_ = 0;
+    uint32_t fiLumaSlot_ = 0;
+    uint32_t fiHalfCursor_ = 0;
+    uint32_t fiLastPrevHalfIdx_ = 0;
+    uint32_t fiSnapCursor_ = 0;
+    uint32_t fiLastSyncSnapIdx_ = 0;
     bool fiHasPrev_ = false;
     bool fiResetNext_ = true;
+
+    // Dedicated CADisplayLink 120 Hz async presenter state (1 drawable per VSYNC, 0 EmuThread stall)
+    struct AsyncFiSnapshot {
+        uint64_t seq = 0;
+        uint64_t readyEventVal = 0;
+        uint64_t configGen = 0;
+        uint32_t snapIdx = 0;
+        uint32_t drawW = 0;
+        uint32_t drawH = 0;
+        uint32_t targetHz = 120;
+        double cycleDurationSec = 1.0 / 25.0;
+        MTLPixelFormat drawableFmt = MTLPixelFormatBGRA8Unorm;
+        MTLLoadAction loadAct = MTLLoadActionClear;
+        bool hasBloom = false;
+        PSXPostUniforms pu{};
+        id<MTLTexture> prevHalfTex = nil;
+        id<MTLTexture> midTex = nil;
+        id<MTLTexture> currTex = nil;
+        id<MTLTexture> motionTex = nil;
+        id<MTLTexture> bloomTex = nil;
+        id<MTLBuffer>  sceneCutBuf = nil;
+        id<MTLRenderPipelineState> quarterPso = nil;
+        id<MTLRenderPipelineState> midPso = nil;
+        id<MTLRenderPipelineState> nativePso = nil;
+    };
+    id asyncPacerObj_ = nil;
+    std::mutex asyncTickMutex_;
+    std::mutex asyncSnapMutex_;
+    std::atomic<bool> asyncPacerEnabled_{false};
+    std::atomic<uint64_t> asyncLatestSeq_{0};
+    std::atomic<uint32_t> asyncLatestSlot_{0};
+    std::atomic<uint64_t> fiSnapConsumedVal_[kFiSnapCount];
+    AsyncFiSnapshot asyncSnaps_[kFiSnapCount];
+    uint64_t asyncPublishSeq_ = 0;
+    // PresentThread-only playback state (accessed strictly under asyncTickMutex_)
+    AsyncFiSnapshot activeAsyncSnap_{};
+    int activeAsyncTickIdx_ = 0;
+    int activeAsyncPlannedTicks_ = 0;
+    double asyncPhaseAccum_ = 0.0;
+    // Atomic metrics reported back to RHI 1 Hz window
+    std::atomic<uint32_t> asyncPresentedDelta_{0};
+    std::atomic<uint32_t> asyncInterpolatedDelta_{0};
+    std::atomic<uint64_t> asyncNextDrawNsDelta_{0};
+    std::atomic<uint32_t> asyncNextDrawCountDelta_{0};
+    std::atomic<uint64_t> asyncNextDrawMaxNs_{0};
+
+    // Synchronous fallback 4x state (used only when Metal 4 async queue is unavailable)
     bool fiPendingSecondHalf_ = false;
     id<MTLTexture> fiPendingCurTex_ = nil;
     id<MTLTexture> fiPendingBloomTex_ = nil;
     id<MTLTexture> fiPendingAuxTex_ = nil;
+    uint32_t fiPendingSnapIdx_ = 0;
     PSXPostUniforms fiPendingPu_{};
     MTLLoadAction fiPendingLoadAct_ = MTLLoadActionClear;
     bool fiPendingUsedIntermediate_ = false;

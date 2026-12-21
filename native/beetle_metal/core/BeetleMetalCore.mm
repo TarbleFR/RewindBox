@@ -1355,6 +1355,7 @@ static void ApiSetPaused(NeoBeetleMetalInstance* inst, int paused) {
     }
     inst->paused.store(paused != 0, std::memory_order_release);
     inst->audioSink.SetMuted(paused != 0);
+    rhi_metal_host_set_paused(paused);
     if (paused != 0 && inst->gameLoaded) {
         std::lock_guard<std::mutex> lock(inst->coreMutex);
         FlushRetroMemoryFilesLocked(inst, true);

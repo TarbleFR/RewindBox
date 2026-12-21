@@ -22,6 +22,7 @@
 #import <objc/runtime.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <time.h>
@@ -29,6 +30,151 @@
 #include "psx_shader_common.h"
 #include "third_party/smaa/AreaTex.h"
 #include "third_party/smaa/SearchTex.h"
+
+// Dedicated high-QoS CADisplayLink thread driving 120 Hz ProMotion presentation
+// (1 single drawable per 8.33 ms VSYNC, zero MainThread or EmuThread blocking).
+@interface RBBeetleMetalDisplayPacer : NSObject {
+    BeetleMetal::MetalPresenter* _presenter;
+    NSThread* _thread;
+    CADisplayLink* _link;
+    CFRunLoopRef _runLoop;
+    std::mutex _stateMutex;
+    std::atomic<bool> _stopRequested;
+    std::atomic<uint32_t> _desiredHz;
+    std::atomic<bool> _hzDirty;
+    dispatch_semaphore_t _startedSem;
+    dispatch_semaphore_t _stoppedSem;
+    bool _running;
+}
+- (instancetype)initWithPresenter:(BeetleMetal::MetalPresenter*)presenter;
+- (void)startWithTargetHz:(uint32_t)targetHz;
+- (void)updateTargetHz:(uint32_t)targetHz;
+- (void)stop;
+@end
+
+@implementation RBBeetleMetalDisplayPacer
+
+- (instancetype)initWithPresenter:(BeetleMetal::MetalPresenter*)presenter {
+    self = [super init];
+    if (self) {
+        _presenter = presenter;
+        _runLoop = NULL;
+        _stopRequested.store(false, std::memory_order_relaxed);
+        _desiredHz.store(120u, std::memory_order_relaxed);
+        _hzDirty.store(false, std::memory_order_relaxed);
+        _running = false;
+    }
+    return self;
+}
+
+- (void)applyPreferredRateToLink:(CADisplayLink*)link targetHz:(uint32_t)hz {
+    if (!link) return;
+    if (@available(iOS 15.0, *)) {
+        const float rate = (hz >= 100u) ? 120.0f : 60.0f;
+        link.preferredFrameRateRange = CAFrameRateRangeMake(rate, rate, rate);
+    }
+}
+
+- (void)startWithTargetHz:(uint32_t)targetHz {
+    const uint32_t norm = (targetHz >= 100u) ? 120u : 60u;
+    std::lock_guard<std::mutex> lk(_stateMutex);
+    if (_running) {
+        if (_desiredHz.exchange(norm, std::memory_order_acq_rel) != norm) {
+            _hzDirty.store(true, std::memory_order_release);
+        }
+        return;
+    }
+    _desiredHz.store(norm, std::memory_order_release);
+    _stopRequested.store(false, std::memory_order_release);
+    _hzDirty.store(false, std::memory_order_release);
+    _startedSem = dispatch_semaphore_create(0);
+    _stoppedSem = dispatch_semaphore_create(0);
+    _thread = [[NSThread alloc] initWithTarget:self selector:@selector(pacerThreadMain) object:nil];
+    _thread.qualityOfService = NSQualityOfServiceUserInteractive;
+    _thread.name = @"BeetleMetal.ProMotion120Hz";
+    _running = true;
+    [_thread start];
+    dispatch_semaphore_wait(_startedSem, dispatch_time(DISPATCH_TIME_NOW, 500ll * NSEC_PER_MSEC));
+}
+
+- (void)updateTargetHz:(uint32_t)targetHz {
+    const uint32_t norm = (targetHz >= 100u) ? 120u : 60u;
+    if (_desiredHz.exchange(norm, std::memory_order_acq_rel) != norm) {
+        _hzDirty.store(true, std::memory_order_release);
+    }
+}
+
+- (void)stop {
+    dispatch_semaphore_t stopSem = nil;
+    {
+        std::lock_guard<std::mutex> lk(_stateMutex);
+        if (!_running) return;
+        _stopRequested.store(true, std::memory_order_release);
+        if (_runLoop != NULL) {
+            CFRunLoopStop(_runLoop);
+        }
+        stopSem = _stoppedSem;
+    }
+    if (stopSem) {
+        dispatch_semaphore_wait(stopSem, dispatch_time(DISPATCH_TIME_NOW, 1500ll * NSEC_PER_MSEC));
+    }
+    std::lock_guard<std::mutex> lk(_stateMutex);
+    _running = false;
+    _thread = nil;
+    _startedSem = nil;
+    _stoppedSem = nil;
+}
+
+- (void)pacerThreadMain {
+    @autoreleasepool {
+        CFRunLoopRef rl = CFRunLoopGetCurrent();
+        {
+            std::lock_guard<std::mutex> lk(_stateMutex);
+            _runLoop = rl;
+            if (_runLoop) CFRetain(_runLoop);
+        }
+        _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(onDisplayLinkTick:)];
+        [self applyPreferredRateToLink:_link targetHz:_desiredHz.load(std::memory_order_acquire)];
+        [_link addToRunLoop:[NSRunLoop currentRunLoop] forMode:NSRunLoopCommonModes];
+        if (_startedSem) {
+            dispatch_semaphore_signal(_startedSem);
+        }
+        while (!_stopRequested.load(std::memory_order_acquire)) {
+            @autoreleasepool {
+                CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, true);
+            }
+        }
+        [_link invalidate];
+        _link = nil;
+        {
+            std::lock_guard<std::mutex> lk(_stateMutex);
+            if (_runLoop) {
+                CFRelease(_runLoop);
+                _runLoop = NULL;
+            }
+        }
+        if (_stoppedSem) {
+            dispatch_semaphore_signal(_stoppedSem);
+        }
+    }
+}
+
+- (void)onDisplayLinkTick:(CADisplayLink*)link {
+    if (_stopRequested.load(std::memory_order_acquire)) return;
+    if (_hzDirty.exchange(false, std::memory_order_acq_rel)) {
+        [self applyPreferredRateToLink:link targetHz:_desiredHz.load(std::memory_order_acquire)];
+    }
+    double hz = 0.0;
+    const CFTimeInterval dt = link.targetTimestamp - link.timestamp;
+    if (dt > 0.002 && dt < 0.1) {
+        hz = 1.0 / dt;
+    }
+    if (_presenter) {
+        _presenter->OnAsyncDisplayTick(hz);
+    }
+}
+
+@end
 
 namespace BeetleMetal {
 
@@ -77,9 +223,13 @@ MetalPresenter::MetalPresenter(MetalRuntime* runtime, id<MTLLibrary> library, id
     cfg_.frame_interp_mode = NEO_PS1_FI_OFF;
     cfg_.frame_interp_target_hz = 120;
     pendingCfg_ = cfg_;
+    for (uint32_t i = 0; i < kFiSnapCount; ++i) {
+        fiSnapConsumedVal_[i].store(0u, std::memory_order_relaxed);
+    }
 }
 
 MetalPresenter::~MetalPresenter() {
+    StopAsyncPacer();
     {
         std::lock_guard<std::mutex> lk(layerMutex_);
         if (rt_) {
@@ -110,6 +260,17 @@ MetalPresenter::~MetalPresenter() {
 }
 
 void MetalPresenter::SetMainLayer(CAMetalLayer* layer, uint32_t width, uint32_t height) {
+    bool layerChangedQuick = false;
+    {
+        std::lock_guard<std::mutex> lk(layerMutex_);
+        layerChangedQuick = (mainLayer_ != layer);
+        if (layerChangedQuick || surfaceW_ != std::max(1u, width) || surfaceH_ != std::max(1u, height)) {
+            asyncPacerEnabled_.store(false, std::memory_order_release);
+        }
+    }
+    if (layerChangedQuick) {
+        PauseAsyncPacerAndDrain();
+    }
     std::lock_guard<std::mutex> lk(layerMutex_);
     const bool layerChanged = (mainLayer_ != layer);
     if (layerChanged && rt_ && attachedMainLayerResSet_) {
@@ -157,6 +318,9 @@ void MetalPresenter::SetMainLayer(CAMetalLayer* layer, uint32_t width, uint32_t 
 }
 
 void MetalPresenter::SetExternalLayer(CAMetalLayer* layer) {
+    if (layer != nil) {
+        asyncPacerEnabled_.store(false, std::memory_order_release);
+    }
     std::lock_guard<std::mutex> lk(layerMutex_);
     const bool layerChanged = (externalLayer_ != layer);
     if (layerChanged && rt_ && attachedExtLayerResSet_) {
@@ -189,6 +353,11 @@ void MetalPresenter::SetSlangHook(NeoBeetleMetalSlangHookFn fn, void* userData) 
 void MetalPresenter::ApplyConfig(const NeoBeetleMetalGraphicsConfig& cfg) {
     std::lock_guard<std::mutex> lk(layerMutex_);
     const bool hdrChanged = (pendingCfg_.hdr_enabled != cfg.hdr_enabled);
+    if (hdrChanged || cfg.frame_interp_mode == NEO_PS1_FI_OFF ||
+        cfg.frame_interp_target_hz != pendingCfg_.frame_interp_target_hz ||
+        cfg.aspect_mode != pendingCfg_.aspect_mode) {
+        asyncPacerEnabled_.store(false, std::memory_order_release);
+    }
     pendingCfg_ = cfg;
     configGen_++;
     if (hdrChanged) {
@@ -218,7 +387,82 @@ void MetalPresenter::ConfigureLayerPixelFormat(CAMetalLayer* layer, bool wantHdr
     }
 }
 
+void MetalPresenter::PauseAsyncPacer() {
+    asyncPacerEnabled_.store(false, std::memory_order_release);
+}
+
+void MetalPresenter::EnsureAsyncPacerStarted(uint32_t targetHz) {
+    RBBeetleMetalDisplayPacer* pacer = (RBBeetleMetalDisplayPacer*)asyncPacerObj_;
+    if (!pacer) {
+        pacer = [[RBBeetleMetalDisplayPacer alloc] initWithPresenter:this];
+        asyncPacerObj_ = pacer;
+    }
+    [pacer startWithTargetHz:targetHz];
+}
+
+void MetalPresenter::PauseAsyncPacerAndDrain() {
+    const bool wasEnabled = asyncPacerEnabled_.exchange(false, std::memory_order_acq_rel);
+    if (wasEnabled || asyncPacerObj_ != nil) {
+        std::lock_guard<std::mutex> lk(asyncTickMutex_);
+        activeAsyncSnap_ = AsyncFiSnapshot{};
+        activeAsyncTickIdx_ = 0;
+        activeAsyncPlannedTicks_ = 0;
+        asyncPhaseAccum_ = 0.0;
+    }
+    if (rt_) {
+        rt_->WaitAsyncPresentIdle();
+    }
+}
+
+void MetalPresenter::StopAsyncPacer() {
+    asyncPacerEnabled_.store(false, std::memory_order_release);
+    RBBeetleMetalDisplayPacer* pacer = (RBBeetleMetalDisplayPacer*)asyncPacerObj_;
+    if (pacer) {
+        [pacer stop];
+        asyncPacerObj_ = nil;
+    }
+    {
+        std::lock_guard<std::mutex> lk(asyncTickMutex_);
+        activeAsyncSnap_ = AsyncFiSnapshot{};
+        activeAsyncTickIdx_ = 0;
+        activeAsyncPlannedTicks_ = 0;
+        asyncPhaseAccum_ = 0.0;
+    }
+    {
+        std::lock_guard<std::mutex> slk(asyncSnapMutex_);
+        for (uint32_t i = 0; i < kFiSnapCount; ++i) {
+            asyncSnaps_[i] = AsyncFiSnapshot{};
+        }
+        asyncLatestSeq_.store(0u, std::memory_order_release);
+    }
+    if (rt_) {
+        rt_->WaitAsyncPresentIdle();
+    }
+}
+
+void MetalPresenter::TakeAsyncPresentStats(uint32_t& outPresented,
+                                           uint32_t& outInterpolated,
+                                           double& outNextDrawMs,
+                                           double& outNextDrawMaxMs,
+                                           uint32_t& outNextDrawCount,
+                                           double& outPresGpuMs) {
+    outPresented = asyncPresentedDelta_.exchange(0u, std::memory_order_relaxed);
+    outInterpolated = asyncInterpolatedDelta_.exchange(0u, std::memory_order_relaxed);
+    const uint64_t ndNs = asyncNextDrawNsDelta_.exchange(0ull, std::memory_order_relaxed);
+    outNextDrawCount = asyncNextDrawCountDelta_.exchange(0u, std::memory_order_relaxed);
+    const uint64_t maxNs = asyncNextDrawMaxNs_.exchange(0ull, std::memory_order_relaxed);
+    outNextDrawMs = double(ndNs) * 1e-6;
+    outNextDrawMaxMs = double(maxNs) * 1e-6;
+    double gpuTotMs = 0.0;
+    uint32_t gpuCnt = 0u;
+    if (rt_) {
+        rt_->TakeAsyncPresentGpuStats(gpuTotMs, gpuCnt);
+    }
+    outPresGpuMs = (gpuCnt > 0u) ? (gpuTotMs / double(gpuCnt)) : 0.0;
+}
+
 void MetalPresenter::EvictTransientTargets() {
+    StopAsyncPacer();
     ClearPendingQuadFi();
     {
         std::lock_guard<std::mutex> capLk(captureMutex_);
@@ -343,6 +587,7 @@ void MetalPresenter::EnsureIntermediateTargets(uint32_t w, uint32_t h, MTLPixelF
     const MTLTextureUsage rw = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead |
                                (needShaderWrite ? MTLTextureUsageShaderWrite : 0);
     if (cachedW_ != w || cachedH_ != h || cachedFmt_ != fmt || cachedShaderWrite_ != needShaderWrite) {
+        PauseAsyncPacerAndDrain();
         {
             std::lock_guard<std::mutex> capLk(captureMutex_);
             if (lastPresentedTex_ == pingTex_ || lastPresentedTex_ == pongTex_) {
@@ -543,33 +788,62 @@ void MetalPresenter::ClearPendingQuadFi() {
 }
 
 void MetalPresenter::ReleaseFrameInterpolator() {
+    PauseAsyncPacerAndDrain();
     ClearPendingQuadFi();
+    {
+        std::lock_guard<std::mutex> slk(asyncSnapMutex_);
+        for (uint32_t i = 0; i < kFiSnapCount; ++i) {
+            asyncSnaps_[i] = AsyncFiSnapshot{};
+            fiSnapConsumedVal_[i].store(0u, std::memory_order_relaxed);
+        }
+        asyncLatestSeq_.store(0u, std::memory_order_release);
+    }
+    {
+        std::lock_guard<std::mutex> capLk(captureMutex_);
+        for (uint32_t i = 0; i < kFiSnapCount; ++i) {
+            if (lastPresentedTex_ == fiCurrTex_[i]) {
+                lastPresentedTex_ = nil;
+            }
+        }
+    }
     if (rt_) {
-        for (int i = 0; i < 2; ++i) {
+        for (uint32_t i = 0; i < kFiHalfCount; ++i) {
             if (fiHalfColor_[i]) rt_->RetireAllocation(fiHalfColor_[i]);
-            if (fiLuma4_[i])     rt_->RetireAllocation(fiLuma4_[i]);
-            if (fiLuma16_[i])    rt_->RetireAllocation(fiLuma16_[i]);
+        }
+        for (int i = 0; i < 2; ++i) {
+            if (fiLuma4_[i])  rt_->RetireAllocation(fiLuma4_[i]);
+            if (fiLuma16_[i]) rt_->RetireAllocation(fiLuma16_[i]);
+        }
+        for (uint32_t i = 0; i < kFiSnapCount; ++i) {
+            if (fiCurrTex_[i])     rt_->RetireAllocation(fiCurrTex_[i]);
+            if (fiBloomTex_[i])    rt_->RetireAllocation(fiBloomTex_[i]);
+            if (fiMotionTex_[i])   rt_->RetireAllocation(fiMotionTex_[i]);
+            if (fiMidTex_[i])      rt_->RetireAllocation(fiMidTex_[i]);
+            if (fiSceneCutBuf_[i]) rt_->RetireAllocation(fiSceneCutBuf_[i]);
         }
         if (fiDepthTex_)      rt_->RetireAllocation(fiDepthTex_);
-        if (fiMotionTex_)     rt_->RetireAllocation(fiMotionTex_);
-        if (fiMidTex_)        rt_->RetireAllocation(fiMidTex_);
         if (fiCoarseMvBuf_)   rt_->RetireAllocation(fiCoarseMvBuf_);
         if (fiFineMvBuf_)     rt_->RetireAllocation(fiFineMvBuf_);
         if (fiCutCounterBuf_) rt_->RetireAllocation(fiCutCounterBuf_);
-        if (fiSceneCutBuf_)   rt_->RetireAllocation(fiSceneCutBuf_);
+    }
+    for (uint32_t i = 0; i < kFiHalfCount; ++i) {
+        fiHalfColor_[i] = nil;
     }
     for (int i = 0; i < 2; ++i) {
-        fiHalfColor_[i] = nil;
         fiLuma4_[i] = nil;
         fiLuma16_[i] = nil;
     }
+    for (uint32_t i = 0; i < kFiSnapCount; ++i) {
+        fiCurrTex_[i] = nil;
+        fiBloomTex_[i] = nil;
+        fiMotionTex_[i] = nil;
+        fiMidTex_[i] = nil;
+        fiSceneCutBuf_[i] = nil;
+    }
     fiDepthTex_ = nil;
-    fiMotionTex_ = nil;
-    fiMidTex_ = nil;
     fiCoarseMvBuf_ = nil;
     fiFineMvBuf_ = nil;
     fiCutCounterBuf_ = nil;
-    fiSceneCutBuf_ = nil;
     mfxInterpolator_ = nil;
     vtProcessor_ = nil;
     fiFence_ = nil;
@@ -578,10 +852,14 @@ void MetalPresenter::ReleaseFrameInterpolator() {
     fiL16W_ = fiL16H_ = 0;
     fiCoarseBx_ = fiCoarseBy_ = fiFineBx_ = fiFineBy_ = 0;
     fiFmt_ = MTLPixelFormatInvalid;
+    fiCurrShaderWrite_ = false;
     fiWasMetal4_ = false;
     fiDepthCleared_ = false;
-    fiSlot_ = 0;
-    fiLastPrevSlot_ = 0;
+    fiLumaSlot_ = 0;
+    fiHalfCursor_ = 0;
+    fiLastPrevHalfIdx_ = 0;
+    fiSnapCursor_ = 0;
+    fiLastSyncSnapIdx_ = 0;
     fiHasPrev_ = false;
     fiResetNext_ = true;
     fiDupsSinceUnique_ = 0;
@@ -593,14 +871,17 @@ void MetalPresenter::ReleaseFrameInterpolator() {
     fiOverBudgetStreak_ = 0;
     fiBudgetCooldown_ = 0;
     fiBudgetBypassed_ = false;
+    if (cfg_.frame_interp_mode == NEO_PS1_FI_OFF) {
+        StopAsyncPacer();
+    }
 }
 
-bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFormat fmt) {
+bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFormat fmt, bool needShaderWrite) {
     if (!rt_ || !device_ || w < 64u || h < 64u) return false;
     if (fmt != MTLPixelFormatRGBA8Unorm && fmt != MTLPixelFormatBGRA8Unorm) return false;
     const bool curM4 = rt_->IsMetal4Active();
     if (mfxInterpolator_ && fiWasMetal4_ == curM4 &&
-        fiW_ == w && fiH_ == h && fiFmt_ == fmt) {
+        fiW_ == w && fiH_ == h && fiFmt_ == fmt && fiCurrShaderWrite_ == needShaderWrite) {
         return true;
     }
 
@@ -642,20 +923,36 @@ bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFor
         return false;
     }
 
+    const MTLTextureUsage currUsage      = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead |
+                                           (needShaderWrite ? MTLTextureUsageShaderWrite : 0);
     const MTLTextureUsage halfColorUsage = colorU | MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead;
     const MTLTextureUsage midUsage       = outU | MTLTextureUsageShaderRead;
     const MTLTextureUsage depthUsage     = depthU | MTLTextureUsageRenderTarget;
     const MTLTextureUsage motionUsage    = motionU | MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead;
     const MTLTextureUsage lumaUsage      = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
 
-    for (int i = 0; i < 2; ++i) {
+    bool allocOk = true;
+    for (uint32_t i = 0; i < kFiHalfCount; ++i) {
         fiHalfColor_[i] = CreateTargetTex(rt_, device_, interpW, interpH, fmt, halfColorUsage);
-        fiLuma4_[i]     = CreateTargetTex(rt_, device_, mvW, mvH, MTLPixelFormatR8Unorm, lumaUsage);
-        fiLuma16_[i]    = CreateTargetTex(rt_, device_, l16W, l16H, MTLPixelFormatR8Unorm, lumaUsage);
+        if (!fiHalfColor_[i]) allocOk = false;
     }
-    fiDepthTex_  = CreateTargetTex(rt_, device_, mvW, mvH, MTLPixelFormatR32Float, depthUsage);
-    fiMotionTex_ = CreateTargetTex(rt_, device_, mvW, mvH, MTLPixelFormatRG16Float, motionUsage);
-    fiMidTex_    = CreateTargetTex(rt_, device_, interpW, interpH, fmt, midUsage);
+    for (int i = 0; i < 2; ++i) {
+        fiLuma4_[i]  = CreateTargetTex(rt_, device_, mvW, mvH, MTLPixelFormatR8Unorm, lumaUsage);
+        fiLuma16_[i] = CreateTargetTex(rt_, device_, l16W, l16H, MTLPixelFormatR8Unorm, lumaUsage);
+        if (!fiLuma4_[i] || !fiLuma16_[i]) allocOk = false;
+    }
+    for (uint32_t i = 0; i < kFiSnapCount; ++i) {
+        fiCurrTex_[i]     = CreateTargetTex(rt_, device_, w, h, fmt, currUsage);
+        fiMotionTex_[i]   = CreateTargetTex(rt_, device_, mvW, mvH, MTLPixelFormatRG16Float, motionUsage);
+        fiMidTex_[i]      = CreateTargetTex(rt_, device_, interpW, interpH, fmt, midUsage);
+        fiSceneCutBuf_[i] = [device_ newBufferWithLength:16 options:MTLResourceStorageModePrivate];
+        if (fiSceneCutBuf_[i]) rt_->TrackAllocation(fiSceneCutBuf_[i]);
+        fiSnapConsumedVal_[i].store(0u, std::memory_order_relaxed);
+        if (!fiCurrTex_[i] || !fiMotionTex_[i] || !fiMidTex_[i] || !fiSceneCutBuf_[i]) {
+            allocOk = false;
+        }
+    }
+    fiDepthTex_ = CreateTargetTex(rt_, device_, mvW, mvH, MTLPixelFormatR32Float, depthUsage);
 
     const uint32_t coarseBx = (l16W + 7u) / 8u;
     const uint32_t coarseBy = (l16H + 7u) / 8u;
@@ -667,15 +964,11 @@ bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFor
     fiFineMvBuf_     = [device_ newBufferWithLength:std::max<size_t>(size_t(fineBx) * fineBy * 8u, 16u)
                                             options:MTLResourceStorageModePrivate];
     fiCutCounterBuf_ = [device_ newBufferWithLength:16 options:MTLResourceStorageModePrivate];
-    fiSceneCutBuf_   = [device_ newBufferWithLength:16 options:MTLResourceStorageModePrivate];
     if (fiCoarseMvBuf_)   rt_->TrackAllocation(fiCoarseMvBuf_);
     if (fiFineMvBuf_)     rt_->TrackAllocation(fiFineMvBuf_);
     if (fiCutCounterBuf_) rt_->TrackAllocation(fiCutCounterBuf_);
-    if (fiSceneCutBuf_)   rt_->TrackAllocation(fiSceneCutBuf_);
 
-    if (!fiHalfColor_[0] || !fiHalfColor_[1] || !fiLuma4_[0] || !fiLuma4_[1] ||
-        !fiLuma16_[0] || !fiLuma16_[1] || !fiDepthTex_ || !fiMotionTex_ || !fiMidTex_ ||
-        !fiCoarseMvBuf_ || !fiFineMvBuf_ || !fiCutCounterBuf_ || !fiSceneCutBuf_) {
+    if (!allocOk || !fiDepthTex_ || !fiCoarseMvBuf_ || !fiFineMvBuf_ || !fiCutCounterBuf_) {
         ReleaseFrameInterpolator();
         return false;
     }
@@ -695,10 +988,14 @@ bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFor
     fiFineBx_ = fineBx;
     fiFineBy_ = fineBy;
     fiFmt_ = fmt;
+    fiCurrShaderWrite_ = needShaderWrite;
     fiWasMetal4_ = curM4;
     fiDepthCleared_ = false;
-    fiSlot_ = 0;
-    fiLastPrevSlot_ = 0;
+    fiLumaSlot_ = 0;
+    fiHalfCursor_ = 0;
+    fiLastPrevHalfIdx_ = 0;
+    fiSnapCursor_ = 0;
+    fiLastSyncSnapIdx_ = 0;
     fiHasPrev_ = false;
     fiResetNext_ = true;
     return true;
@@ -716,7 +1013,7 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
     outFrameStep = 1u;
 
     if (cfg_.frame_interp_mode == NEO_PS1_FI_OFF) {
-        if (mfxInterpolator_ || fiMidTex_) {
+        if (mfxInterpolator_ || fiMidTex_[0] || asyncPacerObj_) {
             ReleaseFrameInterpolator();
         }
         std::strncpy(stats.fiStatus, "off", sizeof(stats.fiStatus) - 1);
@@ -814,17 +1111,19 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
     const double ndExitMs  = nomPeriodMs * 0.40;
 
     // Apple Silicon AGX DVFS scales GPU clocks down 3-4x when a game runs at 100% with idle
-    // headroom, stretching wall-clock GPU times without slowing emulation. Gate FI bypass on
-    // CounterHeap active GPU work + real pipeline backpressure (nextDrawable or ring-slot wait)
-    // so ProMotion 120 Hz stays locked ON whenever speed is sustained, while immediately yielding
-    // on genuine GPU or swapchain saturation.
-    const bool gpuSaturated = (fiGpuLoadEma_ > 0.98) &&
-                              (fiNextDrawEmaMs_ > ndWarnMs || fiSlotWaitEmaMs_ > 1.5);
-    const bool severeStall  = (fiNextDrawEmaMs_ > ndEnterMs) || (fiSlotWaitEmaMs_ > 4.0);
+    // headroom. On the async Metal 4 CADisplayLink pacer, EmuThread never calls nextDrawable,
+    // so only genuine offscreen GPU ring saturation (fiSlotWaitEmaMs_) should bypass FI.
+    const bool asyncCapable = (rt_ != nullptr) && rt_->IsAsyncPresentReady() && !hasExternalDisplay;
+    const bool gpuSaturated = asyncCapable
+        ? ((fiGpuLoadEma_ > 0.96) && (fiSlotWaitEmaMs_ > 2.0))
+        : ((fiGpuLoadEma_ > 0.98) && (fiNextDrawEmaMs_ > ndWarnMs || fiSlotWaitEmaMs_ > 1.5));
+    const bool severeStall  = asyncCapable
+        ? (fiSlotWaitEmaMs_ > 5.0)
+        : ((fiNextDrawEmaMs_ > ndEnterMs) || (fiSlotWaitEmaMs_ > 4.0));
     const bool overBudgetNow = gpuSaturated || severeStall;
-    const bool underBudgetNow = (fiGpuLoadEma_ < 0.95) &&
-                                (fiNextDrawEmaMs_ < ndExitMs) &&
-                                (fiSlotWaitEmaMs_ < 1.0);
+    const bool underBudgetNow = asyncCapable
+        ? ((fiGpuLoadEma_ < 0.92) && (fiSlotWaitEmaMs_ < 1.0))
+        : ((fiGpuLoadEma_ < 0.95) && (fiNextDrawEmaMs_ < ndExitMs) && (fiSlotWaitEmaMs_ < 1.0));
     if (fiBudgetBypassed_) {
         if (fiBudgetCooldown_ > 0u) {
             fiBudgetCooldown_--;
@@ -858,18 +1157,22 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
 }
 
 void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> curTex,
+                                              uint32_t snapIdx,
+                                              bool asyncPacerMode,
                                               double fiDtSec,
                                               uint32_t frameStep,
                                               bool isPal,
                                               PresentStats& stats,
                                               double& outMinDurationSec,
-                                              bool& outQuadFi) {
+                                              bool& outQuadFi,
+                                              bool& outAsyncReady) {
     stats.fiActive = false;
     stats.interpolatedCount = 0u;
     outMinDurationSec = 0.0;
     outQuadFi = false;
+    outAsyncReady = false;
 
-    if (!curTex) {
+    if (!curTex || snapIdx >= kFiSnapCount) {
         std::strncpy(stats.fiStatus, "warming_up", sizeof(stats.fiStatus) - 1);
         return;
     }
@@ -880,7 +1183,8 @@ void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> curTex,
         return;
     }
 
-    if (!EnsureFrameInterpolator((uint32_t)curTex.width, (uint32_t)curTex.height, curTex.pixelFormat)) {
+    if (!EnsureFrameInterpolator((uint32_t)curTex.width, (uint32_t)curTex.height,
+                                 curTex.pixelFormat, fiCurrShaderWrite_)) {
         std::strncpy(stats.fiStatus, "unavailable:metalfx_fi_init", sizeof(stats.fiStatus) - 1);
         return;
     }
@@ -891,29 +1195,36 @@ void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> curTex,
         fiDepthCleared_ = true;
     }
 
-    const uint32_t curr = fiSlot_;
-    const uint32_t prev = curr ^ 1u;
+    const uint32_t currLuma = fiLumaSlot_;
+    const uint32_t prevLuma = currLuma ^ 1u;
 
     if (!fiHasPrev_) {
+        fiHalfCursor_ = 0u;
+        fiSnapCursor_ = 0u;
+        const uint32_t currHalf = fiHalfCursor_;
         rt_->EncodeFiOpticalFlow(
             fiLumaPso_, fiCoarsePso_, fiFinePso_, fiUpsamplePso_,
-            curTex, fiHalfColor_[curr], fiLuma4_[curr], fiLuma16_[curr],
+            curTex, fiHalfColor_[currHalf], fiLuma4_[currLuma], fiLuma16_[currLuma],
             nil, nil, nil, nil, nil, nil, nil,
             fiMvW_, fiMvH_, fiL16W_, fiL16H_,
             fiCoarseBx_, fiCoarseBy_, fiFineBx_, fiFineBy_,
             false);
         fiHasPrev_ = true;
         fiResetNext_ = true;
-        fiSlot_ ^= 1u;
+        fiLumaSlot_ ^= 1u;
+        fiHalfCursor_ = (currHalf + 1u) % kFiHalfCount;
         std::strncpy(stats.fiStatus, "warming_up", sizeof(stats.fiStatus) - 1);
         return;
     }
 
+    const uint32_t currHalf = fiHalfCursor_;
+    const uint32_t prevHalf = (fiHalfCursor_ + kFiHalfCount - 1u) % kFiHalfCount;
+
     rt_->EncodeFiOpticalFlow(
         fiLumaPso_, fiCoarsePso_, fiFinePso_, fiUpsamplePso_,
-        curTex, fiHalfColor_[curr], fiLuma4_[curr], fiLuma16_[curr],
-        fiLuma4_[prev], fiLuma16_[prev], fiMotionTex_,
-        fiCoarseMvBuf_, fiFineMvBuf_, fiCutCounterBuf_, fiSceneCutBuf_,
+        curTex, fiHalfColor_[currHalf], fiLuma4_[currLuma], fiLuma16_[currLuma],
+        fiLuma4_[prevLuma], fiLuma16_[prevLuma], fiMotionTex_[snapIdx],
+        fiCoarseMvBuf_, fiFineMvBuf_, fiCutCounterBuf_, fiSceneCutBuf_[snapIdx],
         fiMvW_, fiMvH_, fiL16W_, fiL16H_,
         fiCoarseBx_, fiCoarseBy_, fiFineBx_, fiFineBy_,
         true);
@@ -921,24 +1232,32 @@ void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> curTex,
     const float aspect = float(fiInterpW_) / std::max(float(fiInterpH_), 1.0f);
     const bool encoded = rt_->EncodeMetalFXFrameInterpolate(
         mfxInterpolator_,
-        fiHalfColor_[curr], fiHalfColor_[prev],
-        fiDepthTex_, fiMotionTex_, fiMidTex_,
+        fiHalfColor_[currHalf], fiHalfColor_[prevHalf],
+        fiDepthTex_, fiMotionTex_[snapIdx], fiMidTex_[snapIdx],
         float(fiDtSec), aspect, fiResetNext_);
-    fiLastPrevSlot_ = prev;
+    fiLastPrevHalfIdx_ = prevHalf;
+    fiLastSyncSnapIdx_ = snapIdx;
     fiResetNext_ = false;
-    fiSlot_ ^= 1u;
+    fiLumaSlot_ ^= 1u;
+    fiHalfCursor_ = (currHalf + 1u) % kFiHalfCount;
 
     if (!encoded) {
         std::strncpy(stats.fiStatus, "bypass:encode_failed", sizeof(stats.fiStatus) - 1);
         return;
     }
 
-    // Relative VSYNC pacing matched to actual unique-frame cadence (immune to encode/GPU jitter):
-    // - 120 Hz ProMotion (8.33 ms refresh):
-    //     * 50/60 FPS (frameStep=1): 2x -> M_50 + F_N (5.0 ms -> 100/120 FPS)
-    //     * 25/30 FPS (frameStep>=2): 4x -> Vblank B emits M_25 + M_50, Vblank A emits M_75 + F_N
-    //       (each vblank queues only 2 drawables @ 5.0 ms -> 100 FPS PAL / 120 FPS NTSC, zero 3-drawable stall!)
-    // - 60 Hz (16.67 ms refresh, 25/30 -> 50/60 FPS): 2x -> M_50 + F_N (10.0 ms -> 1 VSYNC)
+    if (asyncPacerMode) {
+        const bool highHz = (cfg_.frame_interp_target_hz >= 100) &&
+                            (maxDisplayHz_.load(std::memory_order_relaxed) >= 100u);
+        outAsyncReady = true;
+        stats.fiActive = true;
+        std::strncpy(stats.fiStatus,
+                     highHz ? "active:metalfx_ios26_120hz" : "active:metalfx_ios26_60hz",
+                     sizeof(stats.fiStatus) - 1);
+        return;
+    }
+
+    // Synchronous fallback pacing (used only when Metal 4 async present queue is unavailable)
     if (cfg_.frame_interp_target_hz >= 100) {
         if (frameStep >= 2u && maxDisplayHz_.load(std::memory_order_relaxed) >= 100u) {
             outQuadFi = true;
@@ -961,6 +1280,175 @@ void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> curTex,
     stats.fiActive = true;
     stats.interpolatedCount = 1u;
     std::strncpy(stats.fiStatus, "active:metalfx_ios26", sizeof(stats.fiStatus) - 1);
+}
+
+void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
+    if (!rt_ || !asyncPacerEnabled_.load(std::memory_order_acquire)) return;
+
+    std::unique_lock<std::mutex> tickLk(asyncTickMutex_, std::try_to_lock);
+    if (!tickLk.owns_lock()) return;
+    if (!asyncPacerEnabled_.load(std::memory_order_acquire)) return;
+
+    CAMetalLayer* mainL = nil;
+    uint64_t curConfigGen = 0;
+    {
+        std::lock_guard<std::mutex> lk(layerMutex_);
+        mainL = mainLayer_;
+        curConfigGen = configGen_;
+        if (externalLayer_ != nil) return;
+    }
+    if (!mainL) return;
+
+    const uint64_t latestSeq = asyncLatestSeq_.load(std::memory_order_acquire);
+    if (latestSeq == 0u) return;
+
+    const bool snapFinished = (activeAsyncSnap_.seq == 0u) ||
+                              (activeAsyncTickIdx_ >= activeAsyncPlannedTicks_);
+    const bool fellBehind = (activeAsyncSnap_.seq != 0u) && (latestSeq >= activeAsyncSnap_.seq + 2u);
+    const bool configStale = (activeAsyncSnap_.seq != 0u) && (activeAsyncSnap_.configGen != curConfigGen);
+
+    // If a new snapshot arrived while we still had >= 2 interpolated ticks remaining and cadence
+    // sped up (e.g. 25 FPS -> 50 FPS transition), jump directly to the native frame tick now so
+    // we complete the current cycle cleanly on F_N and start the faster cycle on the next VSYNC.
+    if (!snapFinished && !fellBehind && !configStale &&
+        latestSeq > activeAsyncSnap_.seq &&
+        (activeAsyncPlannedTicks_ - activeAsyncTickIdx_) >= 2) {
+        double nextCycleSec = activeAsyncSnap_.cycleDurationSec;
+        {
+            std::lock_guard<std::mutex> slk(asyncSnapMutex_);
+            const uint32_t lIdx = asyncLatestSlot_.load(std::memory_order_acquire);
+            if (lIdx < kFiSnapCount && asyncSnaps_[lIdx].seq == latestSeq) {
+                nextCycleSec = asyncSnaps_[lIdx].cycleDurationSec;
+            }
+        }
+        if (activeAsyncSnap_.cycleDurationSec > nextCycleSec * 1.25) {
+            activeAsyncTickIdx_ = activeAsyncPlannedTicks_ - 1;
+        }
+    }
+
+    if (snapFinished || fellBehind || configStale) {
+        if (latestSeq <= activeAsyncSnap_.seq && !configStale) {
+            // Cycle already finished on F_N; wait cleanly for next unique snapshot (0 fake duplicates!)
+            return;
+        }
+        AsyncFiSnapshot nextSnap{};
+        {
+            std::lock_guard<std::mutex> slk(asyncSnapMutex_);
+            const uint32_t lIdx = asyncLatestSlot_.load(std::memory_order_acquire);
+            if (lIdx >= kFiSnapCount || asyncSnaps_[lIdx].seq == 0u) return;
+            nextSnap = asyncSnaps_[lIdx];
+        }
+        if (nextSnap.configGen != curConfigGen || !nextSnap.currTex || !nextSnap.midTex) {
+            return;
+        }
+        const bool discontinuous = (activeAsyncSnap_.seq == 0u) ||
+                                   (nextSnap.seq > activeAsyncSnap_.seq + 1u) ||
+                                   configStale;
+        activeAsyncSnap_ = nextSnap;
+        const double effHz = (observedDisplayHz >= 45.0 && observedDisplayHz <= 140.0)
+            ? observedDisplayHz
+            : double(activeAsyncSnap_.targetHz);
+        const double exactTicks = std::clamp(activeAsyncSnap_.cycleDurationSec * effHz, 1.5, 6.5);
+        if (discontinuous) {
+            asyncPhaseAccum_ = 0.0;
+        }
+        asyncPhaseAccum_ += exactTicks;
+        int planned = int(std::floor(asyncPhaseAccum_ + 0.5));
+        planned = std::clamp(planned, 2, 6);
+        asyncPhaseAccum_ = std::clamp(asyncPhaseAccum_ - double(planned), -0.6, 0.6);
+        activeAsyncPlannedTicks_ = planned;
+        activeAsyncTickIdx_ = 0;
+    }
+
+    if (activeAsyncTickIdx_ >= activeAsyncPlannedTicks_) return;
+
+    const int k = activeAsyncTickIdx_;
+    const int N = activeAsyncPlannedTicks_;
+    const bool isNativeTick = (k >= N - 1);
+    const float phaseT = isNativeTick ? 1.0f : (float(k + 1) / float(N));
+
+    const uint64_t nd0 = PresNowUptimeNs();
+    id<CAMetalDrawable> drawable = [mainL nextDrawable];
+    const uint64_t ndNs = PresNowUptimeNs() - nd0;
+    asyncNextDrawNsDelta_.fetch_add(ndNs, std::memory_order_relaxed);
+    asyncNextDrawCountDelta_.fetch_add(1u, std::memory_order_relaxed);
+    uint64_t prevMax = asyncNextDrawMaxNs_.load(std::memory_order_relaxed);
+    while (ndNs > prevMax &&
+           !asyncNextDrawMaxNs_.compare_exchange_weak(prevMax, ndNs, std::memory_order_relaxed)) {}
+
+    if (!drawable || !drawable.texture) return;
+
+    // Abort cleanly if layer resized or format changed mid-flight; EmuThread will republish next frame.
+    if ((uint32_t)drawable.texture.width != activeAsyncSnap_.drawW ||
+        (uint32_t)drawable.texture.height != activeAsyncSnap_.drawH ||
+        drawable.texture.pixelFormat != activeAsyncSnap_.drawableFmt) {
+        return;
+    }
+
+    PSXPostUniforms pu = activeAsyncSnap_.pu;
+    id<MTLRenderPipelineState> pso = nil;
+    id<MTLTexture> t0 = nil, t1 = nil, t2 = nil, t3 = nil;
+    id<MTLBuffer> extraBuf = nil;
+    id<MTLTexture> bloomTex = activeAsyncSnap_.hasBloom && activeAsyncSnap_.bloomTex
+        ? activeAsyncSnap_.bloomTex
+        : activeAsyncSnap_.currTex;
+
+    if (isNativeTick) {
+        pso = activeAsyncSnap_.nativePso;
+        t0 = activeAsyncSnap_.currTex;
+        t1 = bloomTex;
+    } else if (std::fabs(phaseT - 0.50f) < 0.02f) {
+        pso = activeAsyncSnap_.midPso;
+        t0 = activeAsyncSnap_.midTex;
+        t1 = activeAsyncSnap_.currTex;
+        t2 = bloomTex;
+        extraBuf = activeAsyncSnap_.sceneCutBuf;
+    } else if (phaseT < 0.50f && activeAsyncSnap_.prevHalfTex && activeAsyncSnap_.motionTex) {
+        const float w = std::clamp(2.0f * phaseT, 0.05f, 0.95f);
+        pu.adaptive_params = { 0.5f * w, 1.0f - phaseT, 0.0f, w };
+        pso = activeAsyncSnap_.quarterPso;
+        t0 = activeAsyncSnap_.prevHalfTex;
+        t1 = activeAsyncSnap_.midTex;
+        t2 = activeAsyncSnap_.motionTex;
+        t3 = bloomTex;
+        extraBuf = activeAsyncSnap_.sceneCutBuf;
+    } else if (activeAsyncSnap_.motionTex) {
+        const float w = std::clamp(2.0f * (phaseT - 0.5f), 0.05f, 0.95f);
+        pu.adaptive_params = { 0.5f * w, 1.0f - phaseT, 1.0f, w };
+        pso = activeAsyncSnap_.quarterPso;
+        t0 = activeAsyncSnap_.midTex;
+        t1 = activeAsyncSnap_.currTex;
+        t2 = activeAsyncSnap_.motionTex;
+        t3 = bloomTex;
+        extraBuf = activeAsyncSnap_.sceneCutBuf;
+    } else {
+        pso = activeAsyncSnap_.midPso;
+        t0 = activeAsyncSnap_.midTex;
+        t1 = activeAsyncSnap_.currTex;
+        t2 = bloomTex;
+        extraBuf = activeAsyncSnap_.sceneCutBuf;
+    }
+
+    if (!pso) return;
+
+    uint64_t consumedVal = 0u;
+    if (rt_->SubmitAsyncPresentPass(
+            drawable, pso, activeAsyncSnap_.loadAct,
+            MTLClearColorMake(0.0, 0.0, 0.0, 1.0),
+            t0, t1, t2, t3, extraBuf,
+            &pu, sizeof(pu),
+            activeAsyncSnap_.readyEventVal,
+            activeAsyncSnap_.snapIdx,
+            consumedVal)) {
+        if (consumedVal > 0u && activeAsyncSnap_.snapIdx < kFiSnapCount) {
+            fiSnapConsumedVal_[activeAsyncSnap_.snapIdx].store(consumedVal, std::memory_order_release);
+        }
+        activeAsyncTickIdx_++;
+        asyncPresentedDelta_.fetch_add(1u, std::memory_order_relaxed);
+        if (!isNativeTick) {
+            asyncInterpolatedDelta_.fetch_add(1u, std::memory_order_relaxed);
+        }
+    }
 }
 
 void MetalPresenter::Present(const PresentFrameInput& input,
@@ -1030,6 +1518,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
     outStats.hdrActive = (cfg_.hdr_enabled != 0);
 
     if (cfg_.frame_interp_mode != fiLastMode_ || cfg_.frame_interp_target_hz != fiLastTargetHz_) {
+        PauseAsyncPacerAndDrain();
         fiLastMode_ = cfg_.frame_interp_mode;
         fiLastTargetHz_ = cfg_.frame_interp_target_hz;
         ClearPendingQuadFi();
@@ -1046,6 +1535,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
     }
 
     if (input.blankDisplay) {
+        PauseAsyncPacerAndDrain();
         ClearPendingQuadFi();
         fiHasPrev_ = false;
         fiResetNext_ = true;
@@ -1119,6 +1609,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
     if (!input.isDuplicateFrame) {
         ClearPendingQuadFi();
     } else if (fiPendingSecondHalf_) {
+        const uint32_t pendSnap = fiPendingSnapIdx_;
         const bool canEmitSecondHalf =
             (extL == nil) &&
             (curConfigGen == fiPendingConfigGen_) &&
@@ -1127,8 +1618,9 @@ void MetalPresenter::Present(const PresentFrameInput& input,
             (cfg_.frame_interp_mode != NEO_PS1_FI_OFF) &&
             (cfg_.frame_interp_target_hz >= 100) &&
             !fiBudgetBypassed_ &&
-            (fiMidTex_ != nil) && (fiMotionTex_ != nil) &&
-            (fiSceneCutBuf_ != nil) && (fiPendingCurTex_ != nil);
+            (pendSnap < kFiSnapCount) &&
+            (fiMidTex_[pendSnap] != nil) && (fiMotionTex_[pendSnap] != nil) &&
+            (fiSceneCutBuf_[pendSnap] != nil) && (fiPendingCurTex_ != nil);
         id<MTLTexture> pendCur = fiPendingCurTex_;
         id<MTLTexture> pendBloom = fiPendingBloomTex_ ? fiPendingBloomTex_ : pendCur;
         id<MTLTexture> pendAux = fiPendingAuxTex_ ? fiPendingAuxTex_ : pendCur;
@@ -1139,6 +1631,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         ClearPendingQuadFi();
 
         if (canEmitSecondHalf) {
+            PauseAsyncPacerAndDrain();
             rt_->FlushOffscreenBeforePresent(true);
             id<CAMetalDrawable> qDrawable = acquireDrawable(mainL);
             if (!qDrawable || !qDrawable.texture) {
@@ -1159,10 +1652,10 @@ void MetalPresenter::Present(const PresentFrameInput& input,
                     ScopedGpuPass gp(rt_, GpuPassStage::Present);
                     rt_->EncodeFullscreenPass(quarterPso, qDrawable.texture,
                                               pendLoadAct, MTLClearColorMake(0.0, 0.0, 0.0, 1.0),
-                                              fiMidTex_, pendCur, fiMotionTex_,
+                                              fiMidTex_[pendSnap], pendCur, fiMotionTex_[pendSnap],
                                               &qPu, sizeof(qPu), true,
                                               MTLPrimitiveTypeTriangleStrip, 4u, false,
-                                              fiSceneCutBuf_, pendBloom);
+                                              fiSceneCutBuf_[pendSnap], pendBloom);
                 }
                 rt_->QueuePendingDrawable(qDrawable, 0.0);
                 rt_->FlushPresentMidDrawable();
@@ -1224,6 +1717,30 @@ void MetalPresenter::Present(const PresentFrameInput& input,
             fiNextDrawEmaMs_ = (fiNextDrawEmaMs_ <= 0.0) ? ndMs : (fiNextDrawEmaMs_ * 0.75 + ndMs * 0.25);
             return;
         }
+    }
+
+    // Async CADisplayLink 120 Hz duplicate-frame fast path: while the dedicated pacer is
+    // actively presenting interpolated + native frames for the current 25/30 FPS cycle,
+    // EmuThread returns immediately on duplicate vblanks (0 nextDrawable, 0 stall).
+    if (input.isDuplicateFrame &&
+        asyncPacerEnabled_.load(std::memory_order_acquire) &&
+        extL == nil && activeSlangHook == nullptr &&
+        !lastPresentedBlank_ &&
+        fiDupsSinceUnique_ < 10u &&
+        lastInputSourceTex_ == input.sourceTexture &&
+        lastDrawW_ == drawW && lastDrawH_ == drawH &&
+        lastPresentedConfigGen_ == curConfigGen &&
+        lastPresentedAdaptive_ == input.directAdaptiveSmoothing &&
+        std::memcmp(lastInputUvRect_, input.srcUvRect, sizeof(lastInputUvRect_)) == 0 &&
+        std::memcmp(lastInputActiveSubRect_, input.activeDisplaySubRect, sizeof(lastInputActiveSubRect_)) == 0) {
+        outStats.fiActive = true;
+        if (fiLastUniqueStatus_[0] != '\0') {
+            std::strncpy(outStats.fiStatus, fiLastUniqueStatus_, sizeof(outStats.fiStatus) - 1);
+        } else {
+            std::strncpy(outStats.fiStatus, "active:metalfx_ios26_120hz", sizeof(outStats.fiStatus) - 1);
+        }
+        consecutiveDupSkips_ = 0;
+        return;
     }
 
     // Lot 1 / Lot 26 L7: Unchanged-frame presentation skip (capped at 9 consecutive skips
@@ -1295,6 +1812,23 @@ void MetalPresenter::Present(const PresentFrameInput& input,
     const bool needPong = (wantFsr1 && cfg_.sharpness > 0.01f) || wantOtherPost ||
                           (activeSlangHook != nullptr) || (wantSmaa && !fuseSmaaIntoPresent);
     const bool needShaderWrite = wantMetalFx || (activeSlangHook != nullptr);
+    bool wantAsyncFi = !input.isDuplicateFrame && willAttemptFi && fiHasPrev_ &&
+                       (extL == nil) && (activeSlangHook == nullptr) &&
+                       rt_->IsAsyncPresentReady() && (cfg_.frame_interp_mode != NEO_PS1_FI_OFF);
+    if (wantAsyncFi) {
+        if (!EnsureFrameInterpolator(workW, workH, workFmt, needShaderWrite) || !fiHasPrev_) {
+            wantAsyncFi = false;
+        }
+    }
+    if (!wantAsyncFi && asyncPacerEnabled_.load(std::memory_order_acquire)) {
+        PauseAsyncPacerAndDrain();
+    }
+    const uint32_t asyncSnapIdx = fiSnapCursor_ % kFiSnapCount;
+    if (wantAsyncFi) {
+        rt_->QueueMainWaitFiSnapConsumed(
+            asyncSnapIdx, fiSnapConsumedVal_[asyncSnapIdx].load(std::memory_order_acquire));
+    }
+
     if (needWorkTargets) {
         workTargetIdleFrames_ = 0;
         EnsureIntermediateTargets(workW, workH, workFmt, wantSmaa, wantBloom, needShaderWrite, needPong);
@@ -1384,8 +1918,45 @@ void MetalPresenter::Present(const PresentFrameInput& input,
     bool smaaFusedInPresent = false;
     double fiMinDurationSec = 0.0;
     bool fiQuadMode = false;
+    bool asyncFiReady = false;
     bool usePingNext = true;
+
+    const bool fullSrcUv =
+        (std::fabs(input.srcUvRect[0]) < 1e-5f && std::fabs(input.srcUvRect[1]) < 1e-5f &&
+         std::fabs(input.srcUvRect[2] - 1.0f) < 1e-5f && std::fabs(input.srcUvRect[3] - 1.0f) < 1e-5f);
+    const bool fullActiveSubRect =
+        (std::fabs(input.activeDisplaySubRect[0]) < 1e-5f && std::fabs(input.activeDisplaySubRect[1]) < 1e-5f &&
+         std::fabs(input.activeDisplaySubRect[2] - 1.0f) < 1e-5f && std::fabs(input.activeDisplaySubRect[3] - 1.0f) < 1e-5f);
+    const bool needPreResolve =
+        needWorkTargets && !wantMetalFx && !wantFsr1 &&
+        (cur.width != workW || cur.height != workH ||
+         !fullSrcUv || !fullActiveSubRect ||
+         cur.pixelFormat == MTLPixelFormatA1BGR5Unorm ||
+         (input.directAdaptiveSmoothing && float(cur.width) * input.srcUvRect[2] >= 640.0f));
+
+    if (!reuseCachedPost && wantMetalFx) {
+        EnsureMetalFXSpatial(input.srcWidth, input.srcHeight, workW, workH, workFmt);
+    }
+    uint32_t totalWorkPasses = 0u;
+    if (wantAsyncFi) {
+        if (needPreResolve) totalWorkPasses++;
+        if (wantMetalFx) {
+            if (metalfxSpatial_) totalWorkPasses++;
+        } else if (wantFsr1) {
+            totalWorkPasses += (cfg_.sharpness > 0.01f) ? 2u : 1u;
+        }
+        if (wantOtherPost) totalWorkPasses++;
+        if (wantSmaa && !fuseSmaaIntoPresent && smaaEdgeTex_ && smaaWeightTex_ && smaaAreaTex_ && smaaSearchTex_) {
+            totalWorkPasses++;
+        }
+    }
+    uint32_t workPassCounter = 0u;
     auto nextDst = [&]() -> id<MTLTexture> {
+        workPassCounter++;
+        if (wantAsyncFi && totalWorkPasses > 0u && workPassCounter == totalWorkPasses &&
+            fiCurrTex_[asyncSnapIdx] != nil) {
+            return fiCurrTex_[asyncSnapIdx];
+        }
         id<MTLTexture> dst = usePingNext ? pingTex_ : pongTex_;
         usePingNext = !usePingNext;
         return dst;
@@ -1402,19 +1973,8 @@ void MetalPresenter::Present(const PresentFrameInput& input,
             rt_->MarkConsumerBarrierNeeded();
         }
         // Step 0: Lean 4-tap rotated-grid supersampled resolve directly from true hi-res surface
-        // into viewport-sized LCC pingTex_ before running SMAA / CAS / FXAA / Anime4K / CRT / Bloom / Slang.
-        const bool fullSrcUv =
-            (std::fabs(input.srcUvRect[0]) < 1e-5f && std::fabs(input.srcUvRect[1]) < 1e-5f &&
-             std::fabs(input.srcUvRect[2] - 1.0f) < 1e-5f && std::fabs(input.srcUvRect[3] - 1.0f) < 1e-5f);
-        const bool fullActiveSubRect =
-            (std::fabs(input.activeDisplaySubRect[0]) < 1e-5f && std::fabs(input.activeDisplaySubRect[1]) < 1e-5f &&
-             std::fabs(input.activeDisplaySubRect[2] - 1.0f) < 1e-5f && std::fabs(input.activeDisplaySubRect[3] - 1.0f) < 1e-5f);
-        const bool needPreResolve =
-            needWorkTargets && !wantMetalFx && !wantFsr1 &&
-            (cur.width != workW || cur.height != workH ||
-             !fullSrcUv || !fullActiveSubRect ||
-             cur.pixelFormat == MTLPixelFormatA1BGR5Unorm ||
-             (input.directAdaptiveSmoothing && float(cur.width) * input.srcUvRect[2] >= 640.0f));
+        // into viewport-sized LCC pingTex_ (or fiCurrTex_[asyncSnapIdx] directly when last pass)
+        // before running SMAA / CAS / FXAA / Anime4K / CRT / Bloom / Slang.
         if (needPreResolve) {
             id<MTLRenderPipelineState> resPso =
                 BuildPostPSO(@"psx_present_vert", @"psx_preresolve_frag", workFmt);
@@ -1550,9 +2110,62 @@ void MetalPresenter::Present(const PresentFrameInput& input,
             }
         }
 
+        // Guarantee an isolated snapshot texture when publishing to the async 120 Hz pacer
+        // (zero extra copy when any work pass ran; single lightweight copy only when all post filters are off).
+        if (wantAsyncFi && fiCurrTex_[asyncSnapIdx] != nil && cur != fiCurrTex_[asyncSnapIdx]) {
+            id<MTLRenderPipelineState> cpPso =
+                BuildPostPSO(@"psx_present_vert", @"psx_preresolve_frag", workFmt);
+            if (cpPso) {
+                PSXPostUniforms cu{};
+                cu.src_size = { float(cur.width), float(cur.height),
+                                1.0f / std::max(float(cur.width), 1.0f),
+                                1.0f / std::max(float(cur.height), 1.0f) };
+                cu.dst_size = { float(workW), float(workH),
+                                1.0f / std::max(float(workW), 1.0f),
+                                1.0f / std::max(float(workH), 1.0f) };
+                cu.viewport_rect = { 0.0f, 0.0f, 1.0f, 1.0f };
+                cu.src_uv_rect = u.src_uv_rect;
+                cu.flags = { 0u, 0u, input.frameIndex, cfg_.hdr_enabled ? 1u : 0u };
+                {
+                    ScopedGpuPass gp(rt_, GpuPassStage::PreResolve);
+                    rt_->EncodeFullscreenPass(
+                        cpPso, fiCurrTex_[asyncSnapIdx],
+                        MTLLoadActionDontCare, MTLClearColorMake(0.0, 0.0, 0.0, 1.0),
+                        cur, nil, nil, &cu, sizeof(cu), true,
+                        MTLPrimitiveTypeTriangleStrip, 4u, false);
+                }
+                cur = fiCurrTex_[asyncSnapIdx];
+                u.src_size = { float(workW), float(workH),
+                               1.0f / std::max(float(workW), 1.0f),
+                               1.0f / std::max(float(workH), 1.0f) };
+                u.src_uv_rect = { 0.0f, 0.0f, 1.0f, 1.0f };
+            } else {
+                wantAsyncFi = false;
+            }
+        }
+
         // Pass E: Optional Separable Bloom
         bloomSrc = cur;
         if (wantBloom && bloomA_ && bloomB_) {
+            id<MTLTexture> bloomFinalDst = bloomA_;
+            if (wantAsyncFi) {
+                const uint32_t bw = (uint32_t)bloomA_.width;
+                const uint32_t bh = (uint32_t)bloomA_.height;
+                if (!fiBloomTex_[asyncSnapIdx] ||
+                    fiBloomTex_[asyncSnapIdx].width != bw ||
+                    fiBloomTex_[asyncSnapIdx].height != bh ||
+                    fiBloomTex_[asyncSnapIdx].pixelFormat != workFmt) {
+                    if (fiBloomTex_[asyncSnapIdx]) {
+                        rt_->RetireAllocation(fiBloomTex_[asyncSnapIdx]);
+                    }
+                    fiBloomTex_[asyncSnapIdx] = CreateTargetTex(
+                        rt_, device_, bw, bh, workFmt,
+                        MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+                }
+                if (fiBloomTex_[asyncSnapIdx]) {
+                    bloomFinalDst = fiBloomTex_[asyncSnapIdx];
+                }
+            }
             id<MTLRenderPipelineState> extPso  = BuildPostPSO(@"psx_quad_vert", @"psx_bloom_extract_frag", workFmt);
             id<MTLRenderPipelineState> blurPso = BuildPostPSO(@"psx_quad_vert", @"psx_bloom_blur_frag", workFmt);
             if (extPso && blurPso) {
@@ -1565,14 +2178,16 @@ void MetalPresenter::Present(const PresentFrameInput& input,
                 bu.flags.x = 0u; // Horizontal blur
                 EncodeFullscreenPass(rt_, blurPso, bloomB_, bloomA_, nil, nil, bu);
                 bu.flags.x = 1u; // Vertical blur
-                EncodeFullscreenPass(rt_, blurPso, bloomA_, bloomB_, nil, nil, bu);
-                bloomSrc = bloomA_;
+                EncodeFullscreenPass(rt_, blurPso, bloomFinalDst, bloomB_, nil, nil, bu);
+                bloomSrc = bloomFinalDst;
             }
         }
 
         // Pass F: Opt-in iOS 26 MetalFX Frame Interpolation (optical flow + half-res synthesis)
         if (willAttemptFi) {
-            TryEmitInterpolatedFrame(cur, fiDtSec, fiFrameStep, input.isPal, outStats, fiMinDurationSec, fiQuadMode);
+            const uint32_t fiSnapIdx = wantAsyncFi ? asyncSnapIdx : 0u;
+            TryEmitInterpolatedFrame(cur, fiSnapIdx, wantAsyncFi, fiDtSec, fiFrameStep,
+                                     input.isPal, outStats, fiMinDurationSec, fiQuadMode, asyncFiReady);
         }
     }
 
@@ -1602,12 +2217,150 @@ void MetalPresenter::Present(const PresentFrameInput& input,
     std::memcpy(lastInputUvRect_, input.srcUvRect, sizeof(lastInputUvRect_));
     std::memcpy(lastInputActiveSubRect_, input.activeDisplaySubRect, sizeof(lastInputActiveSubRect_));
 
-    // Pass G: Final Color Grading + Fused SMAA Blend / Direct 16x Supersampling + Split-CB Timed FI Mid/Native + HDR/EDR Present
+    auto buildPresentParams = [&](uint32_t dw, uint32_t dh, PSXPostUniforms& puOut,
+                                  MTLLoadAction& loadActOut, id<MTLTexture> __strong& auxOut,
+                                  bool& leanSmaaOut) {
+        float vp[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+        ComputeViewportRect(dw, dh, input.contentAspect, cfg_, vp);
+        if (!usedIntermediate) {
+            // Direct PAL black-border letterboxing: position active surface inside display viewport
+            // while MTLLoadActionClear {0,0,0,1} paints borders for free on TBDR!
+            vp[0] += vp[2] * lastActiveSubRect_[0];
+            vp[1] += vp[3] * lastActiveSubRect_[1];
+            vp[2] *= lastActiveSubRect_[2];
+            vp[3] *= lastActiveSubRect_[3];
+        }
+        puOut = u;
+        puOut.viewport_rect = { vp[0], vp[1], vp[2], vp[3] };
+        puOut.src_uv_rect = { lastPresentedUvRect_[0], lastPresentedUvRect_[1],
+                              lastPresentedUvRect_[2], lastPresentedUvRect_[3] };
+        puOut.adaptive_params = { input.psxTexelStep[0], input.psxTexelStep[1], 0.0f, 0.0f };
+        puOut.src_size = { float(cur.width), float(cur.height),
+                           1.0f / std::max(float(cur.width), 1.0f),
+                           1.0f / std::max(float(cur.height), 1.0f) };
+        const float dstRegionW = std::max(1.0f, float(dw) * vp[2]);
+        const float dstRegionH = std::max(1.0f, float(dh) * vp[3]);
+        puOut.dst_size = { dstRegionW, dstRegionH, 1.0f / dstRegionW, 1.0f / dstRegionH };
+
+        auxOut = bloomSrc;
+        leanSmaaOut = false;
+        if (smaaFusedInPresent && smaaWeightTex_) {
+            puOut.flags.y |= (1u << 5);
+            auxOut = smaaWeightTex_;
+            const bool hasGrading =
+                (cfg_.hdr_enabled != 0) ||
+                (std::fabs(cfg_.exposure) > 0.001f) ||
+                (std::fabs(cfg_.brightness) > 0.001f) ||
+                (std::fabs(cfg_.contrast - 1.0f) > 0.001f) ||
+                (std::fabs(cfg_.gamma - 1.0f) > 0.002f) ||
+                (std::fabs(cfg_.saturation - 1.0f) > 0.001f) ||
+                (std::fabs(cfg_.vibrance) > 0.001f) ||
+                (std::fabs(cfg_.color_temperature) > 0.001f) ||
+                (std::fabs(cfg_.shadow_lift) > 0.001f) ||
+                (std::fabs(cfg_.highlight_rolloff) > 0.001f) ||
+                (std::fabs(cfg_.vignette_intensity) > 0.001f);
+            const bool hasPresentUnsharp = (cfg_.sharpness > 0.01f && cfg_.post_filter == NEO_PS1_POST_NONE);
+            leanSmaaOut = (!wantBloom && !hasGrading && !hasPresentUnsharp);
+        } else {
+            const float srcRegionW = float(cur.width) * lastPresentedUvRect_[2];
+            const float srcRegionH = float(cur.height) * lastPresentedUvRect_[3];
+            if (!usedIntermediate && input.directAdaptiveSmoothing && srcRegionW >= 640.0f) {
+                puOut.flags.y |= (1u << 3);
+            }
+            const bool ssX = (srcRegionW > dstRegionW * 1.75f);
+            const bool ssY = (srcRegionH > dstRegionH * 1.75f);
+            if (ssX && ssY) {
+                puOut.flags.y |= (1u << 4);
+            } else if (ssX) {
+                puOut.flags.y |= (1u << 6);
+            } else if (ssY) {
+                puOut.flags.y |= (1u << 7);
+            }
+        }
+
+        const bool fullDrawableVp =
+            (vp[0] <= 1e-5f && vp[1] <= 1e-5f &&
+             vp[2] >= 1.0f - 1e-5f && vp[3] >= 1.0f - 1e-5f);
+        loadActOut = fullDrawableVp ? MTLLoadActionDontCare : MTLLoadActionClear;
+    };
+
+    // Pass G (Async Metal 4 ProMotion 120 Hz path): publish offscreen FI snapshot to the
+    // dedicated CADisplayLink pacer and return immediately WITHOUT calling [mainL nextDrawable].
+    // The pacer presents 1 single drawable per 8.33 ms VSYNC on presentQ4_, synchronized
+    // GPU-to-GPU via MTLSharedEvent — zero EmuThread stall, zero swapchain starvation!
+    if (asyncFiReady && wantAsyncFi && extL == nil) {
+        MTLPixelFormat dFmt = mainL.pixelFormat;
+        if (dFmt == MTLPixelFormatInvalid) dFmt = MTLPixelFormatBGRA8Unorm;
+        id<MTLRenderPipelineState> qPso = BuildPostPSO(@"psx_present_vert", @"psx_fi_present_quarter_frag", dFmt);
+        id<MTLRenderPipelineState> mPso = BuildPostPSO(@"psx_present_vert", @"psx_fi_present_cut_frag", dFmt);
+        id<MTLRenderPipelineState> nPso = BuildPostPSO(@"psx_present_vert", @"psx_present_grade_frag", dFmt);
+        uint64_t readyVal = 0u;
+        if (qPso && mPso && nPso && rt_->FlushOffscreenAndSignalFiReady(readyVal)) {
+            PSXPostUniforms pu{};
+            MTLLoadAction loadAct = MTLLoadActionClear;
+            id<MTLTexture> auxTex = nil;
+            bool leanSmaa = false;
+            buildPresentParams(drawW, drawH, pu, loadAct, auxTex, leanSmaa);
+
+            AsyncFiSnapshot snap{};
+            snap.seq = ++asyncPublishSeq_;
+            snap.readyEventVal = readyVal;
+            snap.configGen = curConfigGen;
+            snap.snapIdx = asyncSnapIdx;
+            snap.drawW = drawW;
+            snap.drawH = drawH;
+            snap.targetHz = (cfg_.frame_interp_target_hz >= 100 &&
+                             maxDisplayHz_.load(std::memory_order_relaxed) >= 100u)
+                ? 120u : 60u;
+            snap.cycleDurationSec = fiDtSec;
+            snap.drawableFmt = dFmt;
+            snap.loadAct = loadAct;
+            snap.hasBloom = wantBloom;
+            snap.pu = pu;
+            snap.prevHalfTex = fiHalfColor_[fiLastPrevHalfIdx_];
+            snap.midTex = fiMidTex_[asyncSnapIdx];
+            snap.currTex = cur;
+            snap.motionTex = fiMotionTex_[asyncSnapIdx];
+            snap.bloomTex = bloomSrc;
+            snap.sceneCutBuf = fiSceneCutBuf_[asyncSnapIdx];
+            snap.quarterPso = qPso;
+            snap.midPso = mPso;
+            snap.nativePso = nPso;
+
+            {
+                std::lock_guard<std::mutex> slk(asyncSnapMutex_);
+                asyncSnaps_[asyncSnapIdx] = snap;
+            }
+            if (outStats.fiStatus[0] != '\0') {
+                std::strncpy(fiLastUniqueStatus_, outStats.fiStatus, sizeof(fiLastUniqueStatus_) - 1);
+                fiLastUniqueStatus_[sizeof(fiLastUniqueStatus_) - 1] = '\0';
+            }
+            fiSnapCursor_ = (asyncSnapIdx + 1u) % kFiSnapCount;
+            EnsureAsyncPacerStarted(snap.targetHz);
+            asyncLatestSlot_.store(asyncSnapIdx, std::memory_order_release);
+            asyncLatestSeq_.store(snap.seq, std::memory_order_release);
+            asyncPacerEnabled_.store(true, std::memory_order_release);
+            outStats.asyncSnapshotPublished = true;
+            return;
+        }
+        // Fallback cleanly to synchronous native present if async flush or PSO build failed
+        outStats.fiActive = false;
+        outStats.interpolatedCount = 0u;
+        std::strncpy(outStats.fiStatus, "bypass:async_publish_failed", sizeof(outStats.fiStatus) - 1);
+    }
+
+    if (asyncPacerEnabled_.load(std::memory_order_acquire)) {
+        PauseAsyncPacerAndDrain();
+    }
+
+    // Pass G (Synchronous path — fi=off, warmup, bypass, AirPlay, Slang, or Metal 3 fallback):
+    // Final Color Grading + Fused SMAA Blend / Direct 16x Supersampling + Split-CB Timed FI Mid/Native + HDR/EDR Present
+    const uint32_t syncSnap = fiLastSyncSnapIdx_ % kFiSnapCount;
     const bool willEmitDualFi = (outStats.interpolatedCount > 0u) &&
-                                fiMidTex_ != nil && fiSceneCutBuf_ != nil &&
+                                fiMidTex_[syncSnap] != nil && fiSceneCutBuf_[syncSnap] != nil &&
                                 fiMinDurationSec > 0.0 && (extL == nil);
     const bool willEmitQuadFi = willEmitDualFi && fiQuadMode &&
-                                fiHalfColor_[fiLastPrevSlot_] != nil && fiMotionTex_ != nil;
+                                fiHalfColor_[fiLastPrevHalfIdx_] != nil && fiMotionTex_[syncSnap] != nil;
     // Reset interpolatedCount before presentToLayer so it records the exact synthesized drawables emitted.
     outStats.interpolatedCount = 0u;
 
@@ -1624,73 +2377,6 @@ void MetalPresenter::Present(const PresentFrameInput& input,
             }
             return;
         }
-
-        auto buildPresentParams = [&](uint32_t dw, uint32_t dh, PSXPostUniforms& puOut,
-                                      MTLLoadAction& loadActOut, id<MTLTexture> __strong& auxOut,
-                                      bool& leanSmaaOut) {
-            float vp[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
-            ComputeViewportRect(dw, dh, input.contentAspect, cfg_, vp);
-            if (!usedIntermediate) {
-                // Direct PAL black-border letterboxing: position active surface inside display viewport
-                // while MTLLoadActionClear {0,0,0,1} paints borders for free on TBDR!
-                vp[0] += vp[2] * lastActiveSubRect_[0];
-                vp[1] += vp[3] * lastActiveSubRect_[1];
-                vp[2] *= lastActiveSubRect_[2];
-                vp[3] *= lastActiveSubRect_[3];
-            }
-            puOut = u;
-            puOut.viewport_rect = { vp[0], vp[1], vp[2], vp[3] };
-            puOut.src_uv_rect = { lastPresentedUvRect_[0], lastPresentedUvRect_[1],
-                                  lastPresentedUvRect_[2], lastPresentedUvRect_[3] };
-            puOut.adaptive_params = { input.psxTexelStep[0], input.psxTexelStep[1], 0.0f, 0.0f };
-            puOut.src_size = { float(cur.width), float(cur.height),
-                               1.0f / std::max(float(cur.width), 1.0f),
-                               1.0f / std::max(float(cur.height), 1.0f) };
-            const float dstRegionW = std::max(1.0f, float(dw) * vp[2]);
-            const float dstRegionH = std::max(1.0f, float(dh) * vp[3]);
-            puOut.dst_size = { dstRegionW, dstRegionH, 1.0f / dstRegionW, 1.0f / dstRegionH };
-
-            auxOut = bloomSrc;
-            leanSmaaOut = false;
-            if (smaaFusedInPresent && smaaWeightTex_) {
-                puOut.flags.y |= (1u << 5);
-                auxOut = smaaWeightTex_;
-                const bool hasGrading =
-                    (cfg_.hdr_enabled != 0) ||
-                    (std::fabs(cfg_.exposure) > 0.001f) ||
-                    (std::fabs(cfg_.brightness) > 0.001f) ||
-                    (std::fabs(cfg_.contrast - 1.0f) > 0.001f) ||
-                    (std::fabs(cfg_.gamma - 1.0f) > 0.002f) ||
-                    (std::fabs(cfg_.saturation - 1.0f) > 0.001f) ||
-                    (std::fabs(cfg_.vibrance) > 0.001f) ||
-                    (std::fabs(cfg_.color_temperature) > 0.001f) ||
-                    (std::fabs(cfg_.shadow_lift) > 0.001f) ||
-                    (std::fabs(cfg_.highlight_rolloff) > 0.001f) ||
-                    (std::fabs(cfg_.vignette_intensity) > 0.001f);
-                const bool hasPresentUnsharp = (cfg_.sharpness > 0.01f && cfg_.post_filter == NEO_PS1_POST_NONE);
-                leanSmaaOut = (!wantBloom && !hasGrading && !hasPresentUnsharp);
-            } else {
-                const float srcRegionW = float(cur.width) * lastPresentedUvRect_[2];
-                const float srcRegionH = float(cur.height) * lastPresentedUvRect_[3];
-                if (!usedIntermediate && input.directAdaptiveSmoothing && srcRegionW >= 640.0f) {
-                    puOut.flags.y |= (1u << 3);
-                }
-                const bool ssX = (srcRegionW > dstRegionW * 1.75f);
-                const bool ssY = (srcRegionH > dstRegionH * 1.75f);
-                if (ssX && ssY) {
-                    puOut.flags.y |= (1u << 4);
-                } else if (ssX) {
-                    puOut.flags.y |= (1u << 6);
-                } else if (ssY) {
-                    puOut.flags.y |= (1u << 7);
-                }
-            }
-
-            const bool fullDrawableVp =
-                (vp[0] <= 1e-5f && vp[1] <= 1e-5f &&
-                 vp[2] >= 1.0f - 1e-5f && vp[3] >= 1.0f - 1e-5f);
-            loadActOut = fullDrawableVp ? MTLLoadActionDontCare : MTLLoadActionClear;
-        };
 
         PSXPostUniforms pu{};
         MTLLoadAction loadAct = MTLLoadActionClear;
@@ -1719,10 +2405,10 @@ void MetalPresenter::Present(const PresentFrameInput& input,
                     ScopedGpuPass gp(rt_, GpuPassStage::Present);
                     rt_->EncodeFullscreenPass(fiQuarterPso, drawable.texture,
                                               loadAct, MTLClearColorMake(0.0, 0.0, 0.0, 1.0),
-                                              fiHalfColor_[fiLastPrevSlot_], fiMidTex_, fiMotionTex_,
+                                              fiHalfColor_[fiLastPrevHalfIdx_], fiMidTex_[syncSnap], fiMotionTex_[syncSnap],
                                               &qPu, sizeof(qPu), true,
                                               MTLPrimitiveTypeTriangleStrip, 4u, false,
-                                              fiSceneCutBuf_, bloomTex);
+                                              fiSceneCutBuf_[syncSnap], bloomTex);
                 }
                 rt_->QueuePendingDrawable(drawable, 0.0);
                 rt_->FlushPresentMidDrawable();
@@ -1752,10 +2438,10 @@ void MetalPresenter::Present(const PresentFrameInput& input,
                     ScopedGpuPass gp(rt_, GpuPassStage::Present);
                     rt_->EncodeFullscreenPass(fiMidPso, midDrawable.texture,
                                               loadAct, MTLClearColorMake(0.0, 0.0, 0.0, 1.0),
-                                              fiMidTex_, cur, bloomTex,
+                                              fiMidTex_[syncSnap], cur, bloomTex,
                                               &pu, sizeof(pu), true,
                                               MTLPrimitiveTypeTriangleStrip, 4u, false,
-                                              fiSceneCutBuf_);
+                                              fiSceneCutBuf_[syncSnap]);
                 }
                 rt_->QueuePendingDrawableAfterMinDuration(midDrawable, fiMinDurationSec);
                 outStats.presentedCount = 2u;
@@ -1766,6 +2452,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
                 fiPendingCurTex_ = cur;
                 fiPendingBloomTex_ = bloomTex;
                 fiPendingAuxTex_ = auxTex;
+                fiPendingSnapIdx_ = syncSnap;
                 fiPendingPu_ = pu;
                 fiPendingLoadAct_ = loadAct;
                 fiPendingUsedIntermediate_ = usedIntermediate;
@@ -1790,10 +2477,10 @@ void MetalPresenter::Present(const PresentFrameInput& input,
                     ScopedGpuPass gp(rt_, GpuPassStage::Present);
                     rt_->EncodeFullscreenPass(fiMidPso, drawable.texture,
                                               loadAct, MTLClearColorMake(0.0, 0.0, 0.0, 1.0),
-                                              fiMidTex_, cur, wantBloom ? bloomSrc : cur,
+                                              fiMidTex_[syncSnap], cur, wantBloom ? bloomSrc : cur,
                                               &pu, sizeof(pu), true,
                                               MTLPrimitiveTypeTriangleStrip, 4u, false,
-                                              fiSceneCutBuf_);
+                                              fiSceneCutBuf_[syncSnap]);
                 }
                 rt_->QueuePendingDrawable(drawable, 0.0);
                 rt_->FlushPresentMidDrawable();

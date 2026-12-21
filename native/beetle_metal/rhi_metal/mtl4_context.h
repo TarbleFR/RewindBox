@@ -131,6 +131,9 @@ public:
     }
 
     bool IsMetal4Active() const { return useMetal4_; }
+    bool IsAsyncPresentReady() const {
+        return useMetal4_ && (presentQ4_ != nil) && (fiReadyEvent_ != nil);
+    }
     id<MTLDevice> Device() const { return device_; }
     id<MTLCommandQueue> Queue3() { return EnsureQueue3(); }
     id Compiler4() const { return compiler4_; }
@@ -198,11 +201,14 @@ public:
             if (newSet == prevSet) return prevSet;
             std::lock_guard<std::mutex> lk(commitMutex_);
             id<MTL4CommandQueue> q = (id<MTL4CommandQueue>)q4_;
+            id<MTL4CommandQueue> pq = (id<MTL4CommandQueue>)presentQ4_;
             if (prevSet) {
                 [q removeResidencySet:(id<MTLResidencySet>)prevSet];
+                if (pq) [pq removeResidencySet:(id<MTLResidencySet>)prevSet];
             }
             if (newSet) {
                 [q addResidencySet:newSet];
+                if (pq) [pq addResidencySet:newSet];
             }
             return newSet;
         }
@@ -216,6 +222,9 @@ public:
         if (@available(iOS 26.0, *)) {
             std::lock_guard<std::mutex> lk(commitMutex_);
             [(id<MTL4CommandQueue>)q4_ removeResidencySet:(id<MTLResidencySet>)prevSet];
+            if (presentQ4_) {
+                [(id<MTL4CommandQueue>)presentQ4_ removeResidencySet:(id<MTLResidencySet>)prevSet];
+            }
         }
 #endif
     }
@@ -242,7 +251,7 @@ public:
             }
             if (fallbackTex) {
                 const MTLResourceID dummyId = fallbackTex.gpuResourceID;
-                id tables[3] = { fragArgTable_, compArgTable_, syncFragArgTable_ };
+                id tables[4] = { fragArgTable_, compArgTable_, syncFragArgTable_, asyncPresFragArgTable_ };
                 for (id tbl : tables) {
                     if (!tbl) continue;
                     id<MTL4ArgumentTable> at = (id<MTL4ArgumentTable>)tbl;
@@ -271,6 +280,8 @@ public:
         activeSlot_ = slotIndex % kRuntimeInFlight;
         uniformCursor_ = 0;
         pendingDrawableCount_ = 0;
+        pendingMainWaitSnapIdx_ = -1;
+        pendingMainWaitConsumedVal_ = 0;
         frameCbPhase_ = FrameCbPhase::Offscreen;
         frameHadAsyncCommit_ = false;
         m3MidCommitted_ = false;
@@ -451,6 +462,261 @@ public:
         return frameCmdOpen_;
     }
 
+    // Queue a GPU-to-GPU wait on q4_ before the next offscreen commit writes into FI snapshot `snapIdx`.
+    void QueueMainWaitFiSnapConsumed(uint32_t snapIdx, uint64_t consumedVal) {
+        if (!useMetal4_ || snapIdx >= kRuntimeInFlight || consumedVal == 0) return;
+        pendingMainWaitSnapIdx_ = int(snapIdx);
+        pendingMainWaitConsumedVal_ = consumedVal;
+    }
+
+    // Submit the open offscreen CB (containing raster + post + SMAA + Optical Flow + MetalFX FI)
+    // on q4_, preceded by any queued consumed-event wait and followed by signaling fiReadyEvent_
+    // so the dedicated 120 Hz CADisplayLink PresentThread can sample the snapshot asynchronously
+    // without ever blocking the emulation thread in [CAMetalLayer nextDrawable].
+    bool FlushOffscreenAndSignalFiReady(uint64_t& outReadyVal) {
+        outReadyVal = 0;
+        if (!useMetal4_ || !frameCmdOpen_ || !activeCb4_ || !q4_ || !fiReadyEvent_) {
+            pendingMainWaitSnapIdx_ = -1;
+            pendingMainWaitConsumedVal_ = 0;
+            return false;
+        }
+#if BEETLE_HAVE_MTL4_SDK
+        if (@available(iOS 26.0, *)) {
+            const uint64_t readyVal = fiReadyEventVal_.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+            const int waitSnap = pendingMainWaitSnapIdx_;
+            const uint64_t waitVal = pendingMainWaitConsumedVal_;
+            pendingMainWaitSnapIdx_ = -1;
+            pendingMainWaitConsumedVal_ = 0;
+
+            const uint32_t s = activeSlot_;
+            id<MTL4CommandBuffer> cb = (id<MTL4CommandBuffer>)activeCb4_;
+            activeCb4_ = nil;
+            frameCmdOpen_ = false;
+            frameCbPhase_ = FrameCbPhase::PresentFinal;
+            needConsumerBarrier_ = false;
+            frameHadAsyncCommit_ = true;
+            [cb endCommandBuffer];
+
+            if (slotFlightActive_) {
+                auto& st = slotFlight_[s];
+                {
+                    std::lock_guard<std::mutex> lk(st.cbMutex);
+                    st.hadGpuWork = true;
+                }
+                st.pending.fetch_add(1u, std::memory_order_acq_rel);
+            }
+            const bool trackFlight = slotFlightActive_;
+            NSArray* retireBatch = TakePendingRetireBatch();
+            MTL4CommitOptions* opts = [MTL4CommitOptions new];
+            [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
+                NSError* fbErr = fb.error;
+                if (trackFlight) {
+                    auto& st = slotFlight_[s];
+                    std::lock_guard<std::mutex> lk(st.cbMutex);
+                    if (fbErr) {
+                        st.hadError = true;
+                        NoteMetal4FeedbackError("offscreen_fi", fbErr);
+                    } else {
+                        consecutiveCommitErrors_.store(0u, std::memory_order_relaxed);
+                        const double t0 = fb.GPUStartTime;
+                        const double t1 = fb.GPUEndTime;
+                        if (t1 > t0) {
+                            st.offscreenGpuMs += (t1 - t0) * 1000.0;
+                            if (!st.hasOffTiming) {
+                                st.offStartSec = t0;
+                                st.offEndSec = t1;
+                                st.hasOffTiming = true;
+                            } else {
+                                if (t0 < st.offStartSec) st.offStartSec = t0;
+                                if (t1 > st.offEndSec) st.offEndSec = t1;
+                            }
+                        }
+                    }
+                } else if (fbErr) {
+                    NoteMetal4FeedbackError("offscreen_fi", fbErr);
+                } else {
+                    consecutiveCommitErrors_.store(0u, std::memory_order_relaxed);
+                }
+                if (retireBatch.count > 0) {
+                    RemoveRetiredAllocations(retireBatch);
+                }
+                if (trackFlight) {
+                    ReleaseSlotFlightRef(s);
+                }
+            }];
+
+            {
+                std::lock_guard<std::mutex> lk(commitMutex_);
+                CommitResidencyIfDirtyLocked();
+                id<MTL4CommandQueue> q = (id<MTL4CommandQueue>)q4_;
+                if (waitSnap >= 0 && waitSnap < int(kRuntimeInFlight) &&
+                    waitVal > 0 && fiConsumedEvent_[waitSnap]) {
+                    [q waitForEvent:fiConsumedEvent_[waitSnap] value:waitVal];
+                }
+                id<MTL4CommandBuffer> cbs[1] = { cb };
+                [q commit:cbs count:1 options:opts];
+                [q signalEvent:fiReadyEvent_ value:readyVal];
+            }
+            outReadyVal = readyVal;
+            return true;
+        }
+#endif
+        return false;
+    }
+
+    // Dedicated Metal 4 PresentThread submission (1 single drawable per 120 Hz VSYNC tick).
+    // Uses isolated command allocators/CBs/argument tables/uniform buffers on presentQ4_,
+    // synchronized GPU-to-GPU with q4_ via fiReadyEvent_ & fiConsumedEvent_[snapIdx].
+    bool SubmitAsyncPresentPass(id<CAMetalDrawable> drawable,
+                                id<MTLRenderPipelineState> pso,
+                                MTLLoadAction loadAction,
+                                MTLClearColor clearColor,
+                                id<MTLTexture> t0,
+                                id<MTLTexture> t1,
+                                id<MTLTexture> t2,
+                                id<MTLTexture> t3,
+                                id<MTLBuffer> extraFragBuf1,
+                                const void* uniformData,
+                                size_t uniformBytes,
+                                uint64_t waitFiReadyVal,
+                                uint32_t snapIdx,
+                                uint64_t& outConsumedVal) {
+        outConsumedVal = 0;
+        if (!useMetal4_ || !drawable || !drawable.texture || !pso || !presentQ4_ ||
+            snapIdx >= kRuntimeInFlight) {
+            return false;
+        }
+#if BEETLE_HAVE_MTL4_SDK
+        if (@available(iOS 26.0, *)) {
+            const uint32_t ps = asyncPresSlotCursor_ % kRuntimeInFlight;
+            asyncPresSlotCursor_ = (ps + 1u) % kRuntimeInFlight;
+            dispatch_semaphore_t sem = asyncPresSem_[ps];
+            id<MTL4CommandAllocator> alloc = (id<MTL4CommandAllocator>)asyncPresAlloc_[ps];
+            id<MTL4CommandBuffer> cb = (id<MTL4CommandBuffer>)asyncPresCb_[ps];
+            id<MTLBuffer> uBuf = asyncPresUniformBuf_[ps];
+            id<MTL4ArgumentTable> vt = (id<MTL4ArgumentTable>)asyncPresVertArgTable_;
+            id<MTL4ArgumentTable> ft = (id<MTL4ArgumentTable>)asyncPresFragArgTable_;
+            if (!sem || !alloc || !cb || !uBuf || !vt || !ft) return false;
+
+            dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+
+            uint64_t uAddr = 0ull;
+            if (uniformData && uniformBytes > 0 && uniformBytes <= uBuf.length) {
+                std::memcpy(uBuf.contents, uniformData, uniformBytes);
+                uAddr = uBuf.gpuAddress;
+            }
+
+            [alloc reset];
+            [cb beginCommandBufferWithAllocator:alloc];
+            MTL4RenderPassDescriptor* rp = [MTL4RenderPassDescriptor new];
+            rp.colorAttachments[0].texture = drawable.texture;
+            rp.colorAttachments[0].loadAction = loadAction;
+            rp.colorAttachments[0].clearColor = clearColor;
+            rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+
+            id<MTL4RenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+            [enc setRenderPipelineState:pso];
+            if (uAddr != 0ull) {
+                [vt setAddress:uAddr atIndex:0];
+                [enc setArgumentTable:vt atStages:MTLRenderStageVertex];
+                [ft setAddress:uAddr atIndex:0];
+            }
+            if (extraFragBuf1) [ft setAddress:extraFragBuf1.gpuAddress atIndex:1];
+            id<MTLTexture> fallback = t0 ? t0 : drawable.texture;
+            if (fallback) {
+                const MTLResourceID fbId = fallback.gpuResourceID;
+                [ft setTexture:(t0 ? t0.gpuResourceID : fbId) atIndex:0];
+                [ft setTexture:(t1 ? t1.gpuResourceID : fbId) atIndex:1];
+                [ft setTexture:(t2 ? t2.gpuResourceID : fbId) atIndex:2];
+                [ft setTexture:(t3 ? t3.gpuResourceID : fbId) atIndex:3];
+            }
+            [enc setArgumentTable:ft atStages:MTLRenderStageFragment];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+            [enc endEncoding];
+            [cb endCommandBuffer];
+
+            MTL4CommitOptions* opts = [MTL4CommitOptions new];
+            [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
+                NSError* fbErr = fb.error;
+                if (fbErr) {
+                    NoteMetal4FeedbackError("async_present", fbErr);
+                } else {
+                    consecutiveCommitErrors_.store(0u, std::memory_order_relaxed);
+                    const double t0s = fb.GPUStartTime;
+                    const double t1s = fb.GPUEndTime;
+                    if (t1s > t0s) {
+                        const uint64_t ns = uint64_t((t1s - t0s) * 1e9);
+                        asyncPresGpuNsAccum_.fetch_add(ns, std::memory_order_relaxed);
+                        asyncPresGpuCountAccum_.fetch_add(1u, std::memory_order_relaxed);
+                    }
+                }
+                dispatch_semaphore_signal(sem);
+            }];
+
+            uint64_t consumedVal = 0;
+            {
+                std::lock_guard<std::mutex> lk(commitMutex_);
+                CommitResidencyIfDirtyLocked();
+                id<MTL4CommandQueue> pq = (id<MTL4CommandQueue>)presentQ4_;
+                if (waitFiReadyVal > lastWaitedFiReadyVal_ && fiReadyEvent_) {
+                    [pq waitForEvent:fiReadyEvent_ value:waitFiReadyVal];
+                    lastWaitedFiReadyVal_ = waitFiReadyVal;
+                }
+                [pq waitForDrawable:drawable];
+                id<MTL4CommandBuffer> cbs[1] = { cb };
+                [pq commit:cbs count:1 options:opts];
+                [pq signalDrawable:drawable];
+                if (fiConsumedEvent_[snapIdx]) {
+                    consumedVal = fiConsumedEventVal_[snapIdx].fetch_add(1u, std::memory_order_acq_rel) + 1u;
+                    [pq signalEvent:fiConsumedEvent_[snapIdx] value:consumedVal];
+                }
+                asyncPresentHasInFlight_.store(true, std::memory_order_release);
+            }
+            [drawable present];
+            outConsumedVal = consumedVal;
+            return true;
+        }
+#endif
+        return false;
+    }
+
+    void TakeAsyncPresentGpuStats(double& outTotalMs, uint32_t& outCount) {
+        const uint64_t ns = asyncPresGpuNsAccum_.exchange(0ull, std::memory_order_relaxed);
+        outCount = asyncPresGpuCountAccum_.exchange(0u, std::memory_order_relaxed);
+        outTotalMs = double(ns) * 1e-6;
+    }
+
+    // Drain all FIFO commits on presentQ4_ so retired FI textures or layer swaps are 100% hazard-free.
+    void WaitAsyncPresentIdle() {
+        if (!useMetal4_ || !presentQ4_) return;
+        if (!asyncPresentHasInFlight_.exchange(false, std::memory_order_acq_rel)) return;
+#if BEETLE_HAVE_MTL4_SDK
+        if (@available(iOS 26.0, *)) {
+            std::lock_guard<std::mutex> opLk(asyncIdleMutex_);
+            id<MTL4CommandAllocator> alloc = (id<MTL4CommandAllocator>)asyncPresIdleAlloc_;
+            id<MTL4CommandBuffer> cb = (id<MTL4CommandBuffer>)asyncPresIdleCb_;
+            dispatch_semaphore_t doneSem = asyncPresIdleSem_;
+            if (!alloc || !cb || !doneSem) return;
+            [alloc reset];
+            [cb beginCommandBufferWithAllocator:alloc];
+            [cb endCommandBuffer];
+
+            MTL4CommitOptions* opts = [MTL4CommitOptions new];
+            [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
+                (void)fb;
+                dispatch_semaphore_signal(doneSem);
+            }];
+            {
+                std::lock_guard<std::mutex> lk(commitMutex_);
+                CommitResidencyIfDirtyLocked();
+                id<MTL4CommandBuffer> cbs[1] = { cb };
+                [(id<MTL4CommandQueue>)presentQ4_ commit:cbs count:1 options:opts];
+            }
+            dispatch_semaphore_wait(doneSem, DISPATCH_TIME_FOREVER);
+        }
+#endif
+    }
+
     // Metal 4 split-CB flush: submit all offscreen work (VRAM + raster + scanout/pre-resolve +
     // MetalFX/post + SMAA + Bloom + FI) to q4_ WITHOUT waitForDrawable: BEFORE [CAMetalLayer nextDrawable]
     // so the GPU executes offscreen passes immediately while the CPU waits for display scanout,
@@ -461,9 +727,17 @@ public:
             return;
         }
         frameCbPhase_ = willEmitMid ? FrameCbPhase::PresentMid : FrameCbPhase::PresentFinal;
-        if (!frameCmdOpen_) return;
+        if (!frameCmdOpen_) {
+            pendingMainWaitSnapIdx_ = -1;
+            pendingMainWaitConsumedVal_ = 0;
+            return;
+        }
 #if BEETLE_HAVE_MTL4_SDK
         if (@available(iOS 26.0, *)) {
+            const int waitSnap = pendingMainWaitSnapIdx_;
+            const uint64_t waitVal = pendingMainWaitConsumedVal_;
+            pendingMainWaitSnapIdx_ = -1;
+            pendingMainWaitConsumedVal_ = 0;
             const uint32_t s = activeSlot_;
             id<MTL4CommandBuffer> cb = (id<MTL4CommandBuffer>)activeCb4_;
             activeCb4_ = nil;
@@ -523,8 +797,13 @@ public:
             {
                 std::lock_guard<std::mutex> lk(commitMutex_);
                 CommitResidencyIfDirtyLocked();
+                id<MTL4CommandQueue> q = (id<MTL4CommandQueue>)q4_;
+                if (waitSnap >= 0 && waitSnap < int(kRuntimeInFlight) &&
+                    waitVal > 0 && fiConsumedEvent_[waitSnap]) {
+                    [q waitForEvent:fiConsumedEvent_[waitSnap] value:waitVal];
+                }
                 id<MTL4CommandBuffer> cbs[1] = { cb };
-                [(id<MTL4CommandQueue>)q4_ commit:cbs count:1 options:opts];
+                [q commit:cbs count:1 options:opts];
             }
         }
 #endif
@@ -741,10 +1020,19 @@ public:
                 }];
 
                 {
+                    const int waitSnap = pendingMainWaitSnapIdx_;
+                    const uint64_t waitVal = pendingMainWaitConsumedVal_;
+                    pendingMainWaitSnapIdx_ = -1;
+                    pendingMainWaitConsumedVal_ = 0;
                     std::lock_guard<std::mutex> lk(commitMutex_);
                     CommitResidencyIfDirtyLocked();
+                    id<MTL4CommandQueue> q = (id<MTL4CommandQueue>)q4_;
+                    if (waitSnap >= 0 && waitSnap < int(kRuntimeInFlight) &&
+                        waitVal > 0 && fiConsumedEvent_[waitSnap]) {
+                        [q waitForEvent:fiConsumedEvent_[waitSnap] value:waitVal];
+                    }
                     id<MTL4CommandBuffer> cbs[1] = { cb };
-                    [(id<MTL4CommandQueue>)q4_ commit:cbs count:1 options:opts];
+                    [q commit:cbs count:1 options:opts];
                 }
                 dispatch_semaphore_wait(doneSem, DISPATCH_TIME_FOREVER);
                 ResolveSlotTimestampsIntoSyncAccumLocked(activeSlot_, !hadSyncErr);
@@ -904,9 +1192,17 @@ public:
                     }];
 
                     {
+                        const int waitSnap = pendingMainWaitSnapIdx_;
+                        const uint64_t waitVal = pendingMainWaitConsumedVal_;
+                        pendingMainWaitSnapIdx_ = -1;
+                        pendingMainWaitConsumedVal_ = 0;
                         std::lock_guard<std::mutex> lk(commitMutex_);
                         CommitResidencyIfDirtyLocked();
                         id<MTL4CommandQueue> q = (id<MTL4CommandQueue>)q4_;
+                        if (waitSnap >= 0 && waitSnap < int(kRuntimeInFlight) &&
+                            waitVal > 0 && fiConsumedEvent_[waitSnap]) {
+                            [q waitForEvent:fiConsumedEvent_[waitSnap] value:waitVal];
+                        }
                         for (uint32_t i = 0; i < nDrawables; ++i) {
                             [q waitForDrawable:drawables[i]];
                         }
@@ -1004,6 +1300,9 @@ public:
 
     // Drain any open work & wait for all in-flight FIFO Metal 4 commits before teardown
     void WaitIdleSync() {
+        WaitAsyncPresentIdle();
+        pendingMainWaitSnapIdx_ = -1;
+        pendingMainWaitConsumedVal_ = 0;
         double dummyMs = 0.0;
         if (frameCmdOpen_) {
             CommitFrameSync(dummyMs);
@@ -2387,12 +2686,19 @@ private:
         if (!q) return false;
         q4_ = q;
 
+        presentFeedbackQueue_ = dispatch_queue_create("com.rewindbox.beetlemetal.m4presfb", qAttr);
+        MTL4CommandQueueDescriptor* pq4d = [MTL4CommandQueueDescriptor new];
+        pq4d.feedbackQueue = presentFeedbackQueue_;
+        id<MTL4CommandQueue> pq = [dev newMTL4CommandQueueWithDescriptor:pq4d error:&err];
+        presentQ4_ = pq;
+
         MTLResidencySetDescriptor* rd = [MTLResidencySetDescriptor new];
         rd.initialCapacity = 256;
         id<MTLResidencySet> rs = [dev newResidencySetWithDescriptor:rd error:&err];
         if (!rs) return false;
         resSet_ = rs;
         [q addResidencySet:rs];
+        if (pq) [pq addResidencySet:rs];
 
         compiler4_ = [dev newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&err];
         if (!compiler4_) return false;
@@ -2449,6 +2755,43 @@ private:
         syncOpSem_ = dispatch_semaphore_create(0);
         bridgeEvent_ = [dev newSharedEvent];
 
+        // Dedicated async ProMotion 120 Hz PresentThread resources (isolated from EmuThread)
+        fiReadyEvent_ = [dev newSharedEvent];
+        fiReadyEventVal_.store(0u, std::memory_order_relaxed);
+        lastWaitedFiReadyVal_ = 0u;
+        asyncPresSlotCursor_ = 0u;
+        asyncPresentHasInFlight_.store(false, std::memory_order_relaxed);
+        bool asyncPresOk = (presentQ4_ != nil && fiReadyEvent_ != nil);
+        if (asyncPresOk) {
+            asyncPresVertArgTable_ = makeTable(4, 0, 0);
+            asyncPresFragArgTable_ = makeTable(4, 4, 2);
+            asyncPresIdleAlloc_ = makeAlloc();
+            asyncPresIdleCb_ = [dev newCommandBuffer];
+            asyncPresIdleSem_ = dispatch_semaphore_create(0);
+            if (!asyncPresVertArgTable_ || !asyncPresFragArgTable_ ||
+                !asyncPresIdleAlloc_ || !asyncPresIdleCb_ || !asyncPresIdleSem_) {
+                asyncPresOk = false;
+            }
+            for (uint32_t i = 0; i < kRuntimeInFlight && asyncPresOk; ++i) {
+                asyncPresAlloc_[i] = makeAlloc();
+                asyncPresCb_[i] = [dev newCommandBuffer];
+                asyncPresUniformBuf_[i] = [dev newBufferWithLength:4096 options:MTLResourceStorageModeShared];
+                asyncPresSem_[i] = dispatch_semaphore_create(1);
+                fiConsumedEvent_[i] = [dev newSharedEvent];
+                fiConsumedEventVal_[i].store(0u, std::memory_order_relaxed);
+                if (!asyncPresAlloc_[i] || !asyncPresCb_[i] || !asyncPresUniformBuf_[i] ||
+                    !asyncPresSem_[i] || !fiConsumedEvent_[i]) {
+                    asyncPresOk = false;
+                } else {
+                    [rs addAllocation:asyncPresUniformBuf_[i]];
+                }
+            }
+        }
+        if (!asyncPresOk) {
+            presentQ4_ = nil;
+            fiReadyEvent_ = nil;
+        }
+
         // Optional hardware GPU timestamp counter heap for per-subpass profiling (zero stall, never fails init)
         tsHeap_ = nil;
         timestampFreq_ = 0;
@@ -2477,6 +2820,7 @@ private:
 
     void CleanupMetal4Partial() {
         q4_ = nil;
+        presentQ4_ = nil;
         compiler4_ = nil;
         resSet_ = nil;
         tsHeap_ = nil;
@@ -2491,6 +2835,11 @@ private:
             presentMidCb_[i] = nil;
             presentCb_[i] = nil;
             uniformRing_[i] = nil;
+            asyncPresAlloc_[i] = nil;
+            asyncPresCb_[i] = nil;
+            asyncPresUniformBuf_[i] = nil;
+            asyncPresSem_[i] = nil;
+            fiConsumedEvent_[i] = nil;
         }
         syncAlloc_ = nil;
         syncCb_ = nil;
@@ -2500,7 +2849,15 @@ private:
         compArgTable_ = nil;
         syncVertArgTable_ = nil;
         syncFragArgTable_ = nil;
+        asyncPresVertArgTable_ = nil;
+        asyncPresFragArgTable_ = nil;
+        asyncPresIdleAlloc_ = nil;
+        asyncPresIdleCb_ = nil;
+        asyncPresIdleSem_ = nil;
         bridgeEvent_ = nil;
+        fiReadyEvent_ = nil;
+        lastWaitedFiReadyVal_ = 0;
+        asyncPresentHasInFlight_.store(false, std::memory_order_relaxed);
     }
 
     API_AVAILABLE(ios(26.0))
@@ -2608,6 +2965,7 @@ private:
 
     // Metal 4 handles (typed as id to keep minimum_ios=18.0 builds warning-free)
     id q4_ = nil;
+    id presentQ4_ = nil;
     id compiler4_ = nil;
     id resSet_ = nil;
     id slotAlloc_[kRuntimeInFlight] = {nil, nil, nil};
@@ -2618,6 +2976,15 @@ private:
     id slotContCb_[kRuntimeInFlight] = {nil, nil, nil};
     id presentMidCb_[kRuntimeInFlight] = {nil, nil, nil};
     id presentCb_[kRuntimeInFlight] = {nil, nil, nil};
+    id asyncPresAlloc_[kRuntimeInFlight] = {nil, nil, nil};
+    id asyncPresCb_[kRuntimeInFlight] = {nil, nil, nil};
+    id<MTLBuffer> asyncPresUniformBuf_[kRuntimeInFlight] = {nil, nil, nil};
+    dispatch_semaphore_t asyncPresSem_[kRuntimeInFlight] = {nil, nil, nil};
+    id asyncPresVertArgTable_ = nil;
+    id asyncPresFragArgTable_ = nil;
+    id asyncPresIdleAlloc_ = nil;
+    id asyncPresIdleCb_ = nil;
+    dispatch_semaphore_t asyncPresIdleSem_ = nil;
     id syncAlloc_ = nil;
     id syncCb_ = nil;
     id vertArgTable_ = nil;
@@ -2631,10 +2998,22 @@ private:
     id<MTLBuffer> syncUniformBuf_ = nil;
 
     dispatch_queue_t feedbackQueue_ = nil;
+    dispatch_queue_t presentFeedbackQueue_ = nil;
     dispatch_semaphore_t syncSem_ = nil;
     dispatch_semaphore_t syncOpSem_ = nil;
     id<MTLSharedEvent> bridgeEvent_ = nil;
     std::atomic<uint64_t> bridgeEventVal_{0};
+    id<MTLSharedEvent> fiReadyEvent_ = nil;
+    std::atomic<uint64_t> fiReadyEventVal_{0};
+    id<MTLSharedEvent> fiConsumedEvent_[kRuntimeInFlight] = {nil, nil, nil};
+    std::atomic<uint64_t> fiConsumedEventVal_[kRuntimeInFlight];
+    uint64_t lastWaitedFiReadyVal_ = 0;
+    uint32_t asyncPresSlotCursor_ = 0;
+    int pendingMainWaitSnapIdx_ = -1;
+    uint64_t pendingMainWaitConsumedVal_ = 0;
+    std::atomic<bool> asyncPresentHasInFlight_{false};
+    std::atomic<uint64_t> asyncPresGpuNsAccum_{0};
+    std::atomic<uint32_t> asyncPresGpuCountAccum_{0};
 
     std::mutex resMutex_;
     bool resDirty_ = false;
@@ -2642,6 +3021,7 @@ private:
 
     std::mutex commitMutex_;
     std::mutex syncOpMutex_;
+    std::mutex asyncIdleMutex_;
     std::atomic<void (*)(const char*)> errorLogFn_{nullptr};
     std::atomic<uint32_t> consecutiveCommitErrors_{0};
     std::atomic<uint32_t> loggedCommitErrors_{0};

@@ -669,6 +669,11 @@ struct MetalRHIState {
     uint64_t winNextDrawNs = 0;
     double winNextDrawMaxMs = 0.0;
     uint32_t winNextDrawCount = 0;
+    double winAsyncNdMs = 0.0;
+    double winAsyncNdMaxMs = 0.0;
+    uint32_t winAsyncNdCount = 0;
+    double winAsyncPresGpuMsSum = 0.0;
+    uint32_t winAsyncPresGpuSamples = 0;
     uint64_t winPresEncNs = 0;
     uint64_t winCommitNs = 0;
     uint64_t winFinOtherNs = 0;
@@ -4280,6 +4285,13 @@ static void UpdateMetricsAndLog(const BeetleMetal::PresentStats& pStats,
                                 uint32_t intW, uint32_t intH,
                                 bool coreMutatedVisibleFrame,
                                 bool coreProgressedFrame) {
+    uint32_t asyncPres = 0u, asyncInterp = 0u, asyncNdCnt = 0u;
+    double asyncNdMs = 0.0, asyncNdMaxMs = 0.0, asyncGpuMs = 0.0;
+    if (gMtl.presenter) {
+        gMtl.presenter->TakeAsyncPresentStats(
+            asyncPres, asyncInterp, asyncNdMs, asyncNdMaxMs, asyncNdCnt, asyncGpuMs);
+    }
+
     const double now = NowMs();
     std::lock_guard<std::mutex> lock(gMtl.metricsMutex);
     if (gMtl.winStartMs == 0) gMtl.winStartMs = (uint64_t)now;
@@ -4288,8 +4300,17 @@ static void UpdateMetricsAndLog(const BeetleMetal::PresentStats& pStats,
         if (coreMutatedVisibleFrame) gMtl.winNativeFrames++;
         else gMtl.winDuplicatedFrames++;
     }
-    gMtl.winPresentedFrames += pStats.presentedCount;
-    gMtl.winInterpolatedFrames += pStats.interpolatedCount;
+    gMtl.winPresentedFrames += pStats.presentedCount + asyncPres;
+    gMtl.winInterpolatedFrames += pStats.interpolatedCount + asyncInterp;
+    gMtl.winAsyncNdMs += asyncNdMs;
+    if (asyncNdMaxMs > gMtl.winAsyncNdMaxMs) {
+        gMtl.winAsyncNdMaxMs = asyncNdMaxMs;
+    }
+    gMtl.winAsyncNdCount += asyncNdCnt;
+    if (asyncGpuMs > 0.0) {
+        gMtl.winAsyncPresGpuMsSum += asyncGpuMs;
+        gMtl.winAsyncPresGpuSamples++;
+    }
 
     auto& m = gMtl.latestMetrics;
     m.struct_size = sizeof(m);
@@ -4320,7 +4341,7 @@ static void UpdateMetricsAndLog(const BeetleMetal::PresentStats& pStats,
     m.is_interlaced = gMtl.disp480i ? 1 : 0;
     m.is_24bpp = gMtl.disp24bpp ? 1 : 0;
     m.metalfx_spatial_active = pStats.metalfxSpatialActive ? 1 : 0;
-    m.fi_active = pStats.fiActive ? 1 : 0;
+    m.fi_active = (pStats.fiActive || asyncInterp > 0u) ? 1 : 0;
     m.hdr_active = pStats.hdrActive ? 1 : 0;
     std::strncpy(m.fi_status, pStats.fiStatus, sizeof(m.fi_status) - 1);
     if (gMtl.device && gMtl.device.name) {
@@ -4427,12 +4448,17 @@ static void UpdateMetricsAndLog(const BeetleMetal::PresentStats& pStats,
             const double commitAvgMs = (double(gMtl.winCommitNs) * 1e-6) * invFrames;
             const double finOthAvgMs = (double(gMtl.winFinOtherNs) * 1e-6) * invFrames;
             const double emuRemMs    = std::max(0.0, cpuAvgMs - finTotAvgMs - lrAvgMs - interpAvgMs - cdAvgMs);
+            const double asyncNdAvgMs = (gMtl.winAsyncNdCount > 0u)
+                ? (gMtl.winAsyncNdMs / double(gMtl.winAsyncNdCount)) : 0.0;
+            const double asyncPresGpuAvgMs = (gMtl.winAsyncPresGpuSamples > 0u)
+                ? (gMtl.winAsyncPresGpuMsSum / double(gMtl.winAsyncPresGpuSamples)) : 0.0;
             std::fprintf(gMtl.logFile,
                 "%s [session=%s] [rb-phases] frames=%u cpu_avg=%.2f lightrec=%.2f interp=%.2f fb=%u "
                 "cd=%.2f(%u) rhi=%.2f texcls=%.2f enc=%.2f wait=%.2f "
                 "sync=%u(%.2fms,max=%.2f,p50=%.2f,p95=%.2f,p99=%.2f) "
                 "by_reason=[rb=%u/%.2f slot=%u/%.2f mup=%u/%.2f ovcp=%u/%.2f sring=%u/%.2f vring=%u/%.2f] "
-                "fin_tot=%.2f nextdraw=%.2f(n=%u,max=%.2f) pres_enc=%.2f commit=%.2f fin=%.2f emu_rem=%.2f\n",
+                "fin_tot=%.2f nextdraw=%.2f(n=%u,max=%.2f) pres_enc=%.2f commit=%.2f fin=%.2f emu_rem=%.2f "
+                "async_pres=%u(nd=%.2f,max=%.2f,gpu=%.2f)\n",
                 isoBuf, gMtl.sessionId.c_str(), coreFrames,
                 cpuAvgMs, lrAvgMs, interpAvgMs,
                 gMtl.winInterpFallbacks,
@@ -4449,7 +4475,8 @@ static void UpdateMetricsAndLog(const BeetleMetal::PresentStats& pStats,
                 sbSrg.count, sbSrg.totalMs,
                 sbVrg.count, sbVrg.totalMs,
                 finTotAvgMs, nextDrwMs, gMtl.winNextDrawCount, gMtl.winNextDrawMaxMs,
-                presEncMs, commitAvgMs, finOthAvgMs, emuRemMs);
+                presEncMs, commitAvgMs, finOthAvgMs, emuRemMs,
+                gMtl.winAsyncNdCount, asyncNdAvgMs, gMtl.winAsyncNdMaxMs, asyncPresGpuAvgMs);
 
             const BeetleMetal::GpuPassWindowSnapshot gp = gMtl.rt.TakeGpuPassWindow();
             const double invGp = (gp.sampleCount > 0u) ? (1.0 / double(gp.sampleCount)) : 0.0;
@@ -4544,6 +4571,11 @@ static void UpdateMetricsAndLog(const BeetleMetal::PresentStats& pStats,
         gMtl.winNextDrawNs = 0;
         gMtl.winNextDrawMaxMs = 0.0;
         gMtl.winNextDrawCount = 0;
+        gMtl.winAsyncNdMs = 0.0;
+        gMtl.winAsyncNdMaxMs = 0.0;
+        gMtl.winAsyncNdCount = 0;
+        gMtl.winAsyncPresGpuMsSum = 0.0;
+        gMtl.winAsyncPresGpuSamples = 0;
         gMtl.winPresEncNs = 0;
         gMtl.winCommitNs = 0;
         gMtl.winFinOtherNs = 0;
@@ -4763,6 +4795,11 @@ bool rhi_metal_open(bool is_pal) {
         gMtl.winNextDrawNs = 0;
         gMtl.winNextDrawMaxMs = 0.0;
         gMtl.winNextDrawCount = 0;
+        gMtl.winAsyncNdMs = 0.0;
+        gMtl.winAsyncNdMaxMs = 0.0;
+        gMtl.winAsyncNdCount = 0;
+        gMtl.winAsyncPresGpuMsSum = 0.0;
+        gMtl.winAsyncPresGpuSamples = 0;
         gMtl.winPresEncNs = 0;
         gMtl.winCommitNs = 0;
         gMtl.winFinOtherNs = 0;
@@ -4887,6 +4924,11 @@ void rhi_metal_close(void) {
     gMtl.winNextDrawNs = 0;
     gMtl.winNextDrawMaxMs = 0.0;
     gMtl.winNextDrawCount = 0;
+    gMtl.winAsyncNdMs = 0.0;
+    gMtl.winAsyncNdMaxMs = 0.0;
+    gMtl.winAsyncNdCount = 0;
+    gMtl.winAsyncPresGpuMsSum = 0.0;
+    gMtl.winAsyncPresGpuSamples = 0;
     gMtl.winPresEncNs = 0;
     gMtl.winCommitNs = 0;
     gMtl.winFinOtherNs = 0;
@@ -6068,7 +6110,7 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
     }
     const uint64_t presTotalNs = NowUptimeNs() - presT0;
 
-    if (visibleFrameChanged && pStats.presentedCount > 0) {
+    if (visibleFrameChanged && (pStats.presentedCount > 0 || pStats.asyncSnapshotPublished)) {
         gMtl.lastVisValid = true;
         gMtl.lastVisDisplayEnabled = gMtl.displayEnabled;
         gMtl.lastVisDirect = directHiResPresent;
@@ -6262,6 +6304,12 @@ void rhi_metal_host_notify_memory_pressure(uint32_t level) {
     }
 }
 
+void rhi_metal_host_set_paused(int paused) {
+    if (paused != 0 && gMtl.presenter) {
+        gMtl.presenter->PauseAsyncPacer();
+    }
+}
+
 void rhi_metal_host_present_software_frame(const void* fb, unsigned width, unsigned height, unsigned pitch) {
     if (!EnsureMetalInitialized() || !fb || width == 0 || height == 0 || !gMtl.presenter) return;
     gMtl.lastGpuWaitMs = 0.0;
@@ -6342,6 +6390,11 @@ void rhi_metal_host_record_frame_phases(const RhiMetalHostPhaseStats* phases) {
 }
 
 void rhi_metal_host_reset_metrics_window(void) {
+    if (gMtl.presenter) {
+        uint32_t dp = 0u, di = 0u, dn = 0u;
+        double dnd = 0.0, dmax = 0.0, dgpu = 0.0;
+        gMtl.presenter->TakeAsyncPresentStats(dp, di, dnd, dmax, dn, dgpu);
+    }
     std::lock_guard<std::mutex> lock(gMtl.metricsMutex);
     gMtl.winStartMs = 0;
     gMtl.winCoreFrames = 0;
@@ -6362,6 +6415,11 @@ void rhi_metal_host_reset_metrics_window(void) {
     gMtl.winNextDrawNs = 0;
     gMtl.winNextDrawMaxMs = 0.0;
     gMtl.winNextDrawCount = 0;
+    gMtl.winAsyncNdMs = 0.0;
+    gMtl.winAsyncNdMaxMs = 0.0;
+    gMtl.winAsyncNdCount = 0;
+    gMtl.winAsyncPresGpuMsSum = 0.0;
+    gMtl.winAsyncPresGpuSamples = 0;
     gMtl.winPresEncNs = 0;
     gMtl.winCommitNs = 0;
     gMtl.winFinOtherNs = 0;
