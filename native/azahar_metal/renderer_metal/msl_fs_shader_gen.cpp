@@ -176,7 +176,8 @@ class MSLFragmentModule {
 public:
     MSLFragmentModule(const FSConfig& cfg_, const UserConfig& usr_, const Profile& prof_)
         : config(cfg_), user(usr_), profile(prof_) {
-        config.ApplyProfile(profile);
+        // Caller (PipelineCache::UseFragmentShader) has already applied `profile` and populated
+        // any companion non-Min/Max blend channel; do not re-run ApplyProfile() here.
         out.reserve(32 * 1024);
     }
 
@@ -1826,26 +1827,34 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
         out += "    const half4 _bs = final_color;\n";
         auto emit_channel = [&](const auto& ch, bool is_alpha, const char* comp) {
             using BE = FramebufferRegs::BlendEquation;
+            if (static_cast<u32>(ch.eq) == UINT32_MAX) {
+                return;
+            }
             const std::string src_f = BlendFactorExpr(ch.src_factor, is_alpha);
             const std::string dst_f = BlendFactorExpr(ch.dst_factor, is_alpha);
             const std::string s_term = fmt::format("_bs.{} * {}", comp, src_f);
             const std::string d_term = fmt::format("fb_dst_color.{} * {}", comp, dst_f);
             switch (ch.eq) {
             case BE::Min:
-                out += fmt::format("    final_color.{} = min({}, {});\n", comp, s_term, d_term);
+                out += fmt::format("    final_color.{} = saturate(min({}, {}));\n", comp, s_term,
+                                   d_term);
                 break;
             case BE::Max:
-                out += fmt::format("    final_color.{} = max({}, {});\n", comp, s_term, d_term);
+                out += fmt::format("    final_color.{} = saturate(max({}, {}));\n", comp, s_term,
+                                   d_term);
                 break;
             case BE::Subtract:
-                out += fmt::format("    final_color.{} = {} - {};\n", comp, s_term, d_term);
+                out += fmt::format("    final_color.{} = saturate({} - {});\n", comp, s_term,
+                                   d_term);
                 break;
             case BE::ReverseSubtract:
-                out += fmt::format("    final_color.{} = {} - {};\n", comp, d_term, s_term);
+                out += fmt::format("    final_color.{} = saturate({} - {});\n", comp, d_term,
+                                   s_term);
                 break;
             case BE::Add:
             default:
-                out += fmt::format("    final_color.{} = {} + {};\n", comp, s_term, d_term);
+                out += fmt::format("    final_color.{} = saturate({} + {});\n", comp, s_term,
+                                   d_term);
                 break;
             }
         };

@@ -68,6 +68,10 @@ void EnsureWorkerUtilityQoS() noexcept {
     SetWorkerQoS(QOS_CLASS_UTILITY);
 }
 
+constexpr bool IsRgbOnlyColorFormat(VideoCore::PixelFormat fmt) noexcept {
+    return fmt == VideoCore::PixelFormat::RGB565 || fmt == VideoCore::PixelFormat::RGB8;
+}
+
 void CanonicalizePipelineState(StaticPipelineInfo& st) noexcept {
     if (st.is_shadow_rendering) {
         st.blending = BlendingState{};
@@ -80,7 +84,7 @@ void CanonicalizePipelineState(StaticPipelineInfo& st) noexcept {
     if (st.blending.blend_enable == 0 && st.blending.logic_op == LO::NoOp) {
         st.blending.color_write_mask = 0;
     }
-    if (st.attachments.color == VideoCore::PixelFormat::RGB565) {
+    if (IsRgbOnlyColorFormat(st.attachments.color)) {
         st.blending.color_write_mask &= 0x7u;
     }
     if (st.blending.color_write_mask == 0) {
@@ -124,7 +128,7 @@ constexpr MTLBlendFactor SanitizeDestBlendFactor(MTLBlendFactor f) noexcept {
 }
 
 constexpr u32 kManifestMagic = 0x504D4252u; // "RBMP"
-constexpr u32 kManifestVersion = 13u;
+constexpr u32 kManifestVersion = 14u;
 constexpr u32 kMaxManifestVs = 4096u;
 constexpr u32 kMaxManifestFs = 8192u;
 constexpr u32 kMaxManifestPso = 16384u;
@@ -419,7 +423,9 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
     profile.has_logic_op = false;
     profile.vk_depth_map_in_vs = true;
     profile.vk_shader_float16 = true;
-    profile.is_vulkan = false;
+    // Metal MTLBlendOperationMin/Max ignore blend factors identically to VK_BLEND_OP_MIN/MAX,
+    // so (One, One) min/max blends run natively in hardware without framebuffer fetch.
+    profile.is_vulkan = true;
 
     @autoreleasepool {
         if (instance.IsMetal4Active()) {
@@ -2123,6 +2129,36 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
     u8 cfg_tex_mask = Pica::Shader::FSResource::AllTex;
     FSConfig config{regs, fs_overrides, &cfg_tex_mask};
     config.ApplyProfile(profile);
+    const auto fb_color_fmt = regs.framebuffer.framebuffer.color_format.Value();
+    const bool is_no_alpha_fb =
+        fb_color_fmt == Pica::FramebufferRegs::ColorFormat::RGB565 ||
+        fb_color_fmt == Pica::FramebufferRegs::ColorFormat::RGB8;
+    if (config.framebuffer.alphablend_enable) {
+        if (is_no_alpha_fb) {
+            config.framebuffer.requested_alpha_blend.SetMinMaxEmulationDisabled();
+        }
+        const bool emul_rgb = config.framebuffer.requested_rgb_blend.RequiresMinMaxEmulation();
+        const bool emul_alpha = config.framebuffer.requested_alpha_blend.RequiresMinMaxEmulation();
+        if (!emul_rgb && !emul_alpha) {
+            config.framebuffer.alphablend_enable.Assign(0);
+        } else {
+            // Metal disables fixed-function blending on BOTH RGB and Alpha when framebuffer-fetch
+            // Min/Max emulation is active: populate any non-Min/Max companion channel with its real
+            // PICA blend equation & factors instead of leaving it default-zeroed ({Add, Zero, Zero}).
+            const auto& ab = regs.framebuffer.output_merger.alpha_blending;
+            if (!emul_rgb) {
+                config.framebuffer.requested_rgb_blend.eq = ab.blend_equation_rgb.Value();
+                config.framebuffer.requested_rgb_blend.src_factor = ab.factor_source_rgb;
+                config.framebuffer.requested_rgb_blend.dst_factor = ab.factor_dest_rgb;
+            }
+            if (!emul_alpha && !is_no_alpha_fb &&
+                config.framebuffer.alpha_out_unused.Value() == 0) {
+                config.framebuffer.requested_alpha_blend.eq = ab.blend_equation_a.Value();
+                config.framebuffer.requested_alpha_blend.src_factor = ab.factor_source_a;
+                config.framebuffer.requested_alpha_blend.dst_factor = ab.factor_dest_a;
+            }
+        }
+    }
     // ScissorMode::Include is enforced dynamically via MTLScissorRect (no FS discard),
     // so merge Include and Disabled into one MSL shader & PSO!
     if (config.framebuffer.scissor_test_mode == Pica::RasterizerRegs::ScissorMode::Include) {
@@ -2232,8 +2268,13 @@ void PipelineCache::QueryBlendEmulation(const Pica::RegsInternal& regs, bool& rg
     using F = Pica::FramebufferRegs::BlendFactor;
     const auto& ab = regs.framebuffer.output_merger.alpha_blending;
     const bool enabled = regs.framebuffer.output_merger.alphablend_enable != 0;
+    const auto fb_color_fmt = regs.framebuffer.framebuffer.color_format.Value();
+    const bool is_no_alpha_fb =
+        fb_color_fmt == Pica::FramebufferRegs::ColorFormat::RGB565 ||
+        fb_color_fmt == Pica::FramebufferRegs::ColorFormat::RGB8;
     const u32 eff_mask = regs.framebuffer.framebuffer.allow_color_write != 0
-                             ? ((regs.framebuffer.output_merger.depth_color_mask >> 8) & 0xFu)
+                             ? (((regs.framebuffer.output_merger.depth_color_mask >> 8) & 0xFu) &
+                                (is_no_alpha_fb ? 0x7u : 0xFu))
                              : 0u;
     const auto rgb_eq = ab.blend_equation_rgb.Value();
     const auto a_eq = ab.blend_equation_a.Value();
@@ -2412,7 +2453,7 @@ MTLRenderPipelineDescriptor* PipelineCache::MakeRenderPipelineDescriptor(
             st.blending.logic_op == Pica::FramebufferRegs::LogicOp::NoOp) {
             mask = 0;
         }
-        if (st.attachments.color == VideoCore::PixelFormat::RGB565) {
+        if (IsRgbOnlyColorFormat(st.attachments.color)) {
             mask &= 0x7u;
         }
         ca.writeMask = PicaToMTL::ColorWriteMask(mask);
@@ -2460,7 +2501,7 @@ bool PipelineCache::CanArchivePipeline(const StaticPipelineInfo& st, MTLPixelFor
         st.blending.logic_op == Pica::FramebufferRegs::LogicOp::NoOp) {
         mask = 0;
     }
-    if (st.attachments.color == VideoCore::PixelFormat::RGB565) {
+    if (IsRgbOnlyColorFormat(st.attachments.color)) {
         mask &= 0x7u;
     }
     if (mask == 0) {
@@ -2699,7 +2740,7 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
                     st.blending.logic_op == Pica::FramebufferRegs::LogicOp::NoOp) {
                     mask = 0;
                 }
-                if (st.attachments.color == VideoCore::PixelFormat::RGB565) {
+                if (IsRgbOnlyColorFormat(st.attachments.color)) {
                     mask &= 0x7u;
                 }
                 ca.writeMask = PicaToMTL::ColorWriteMask(mask);
@@ -2974,7 +3015,7 @@ id<MTLRenderPipelineState> PipelineCache::BuildFallbackPipeline4(
                 st.blending.logic_op == Pica::FramebufferRegs::LogicOp::NoOp) {
                 mask = 0;
             }
-            if (st.attachments.color == VideoCore::PixelFormat::RGB565) {
+            if (IsRgbOnlyColorFormat(st.attachments.color)) {
                 mask &= 0x7u;
             }
             ca.writeMask = PicaToMTL::ColorWriteMask(mask);

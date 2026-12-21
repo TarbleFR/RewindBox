@@ -184,7 +184,12 @@ struct PipelineInfo {
             state.blending.logic_op == Pica::FramebufferRegs::LogicOp::NoOp) {
             return 0;
         }
-        return state.blending.color_write_mask;
+        u32 mask = state.blending.color_write_mask;
+        if (state.attachments.color == VideoCore::PixelFormat::RGB565 ||
+            state.attachments.color == VideoCore::PixelFormat::RGB8) {
+            mask &= 0x7u;
+        }
+        return mask;
     }
 
     bool IsDepthWriteEnabled() const noexcept {

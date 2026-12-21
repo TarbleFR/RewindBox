@@ -239,8 +239,13 @@ void RasterizerMetal::SyncDrawState() {
     pipeline_info.dynamic_info.blend_color = regs.framebuffer.output_merger.blend_const.raw;
     pipeline_info.state.blending.logic_op = regs.framebuffer.output_merger.logic_op;
 
+    const auto fb_color_fmt = regs.framebuffer.framebuffer.color_format.Value();
+    const bool is_no_alpha_fb =
+        fb_color_fmt == Pica::FramebufferRegs::ColorFormat::RGB565 ||
+        fb_color_fmt == Pica::FramebufferRegs::ColorFormat::RGB8;
     const u32 color_mask = regs.framebuffer.framebuffer.allow_color_write != 0
-                               ? (regs.framebuffer.output_merger.depth_color_mask >> 8) & 0xFu
+                               ? (((regs.framebuffer.output_merger.depth_color_mask >> 8) & 0xFu) &
+                                  (is_no_alpha_fb ? 0x7u : 0xFu))
                                : 0u;
     pipeline_info.state.blending.color_write_mask = static_cast<u16>(color_mask);
 
