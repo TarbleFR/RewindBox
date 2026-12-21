@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
   "release": "beetle-psx-10e4b0c6-lot30",
-  "run": 50761164381,
-  "job": 156640655385,
+  "run": 50765139180,
+  "job": 156653896801,
   "attempt": 1,
   "workflow": ".github/workflows/beetle-metal-core.yml",
-  "artifact": 17420374771,
-  "name": "BeetleMetalCore-99ac014b0aad3f32cf3c82bf28d21d3447a17931",
-  "bytes": 1759402,
-  "sha256": "384b192608272d8122f73b1b82f00d1d5a6fd9d2bb3637d189da4536ddc1332d",
-  "expiresAt": "2027-01-04T08:37:03Z",
+  "artifact": 17422077359,
+  "name": "BeetleMetalCore-c99d4629572d6066ef957aac4b58d0ddaeadce7e",
+  "bytes": 1856539,
+  "sha256": "9f5d72c37807cbd9ff4d345e143a85d0ae69dfef9bf8c96694e0857ca706d9e8",
+  "expiresAt": "2027-01-04T09:02:36Z",
   "image": "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "cd40344b9296d4c6fc357efe84bd019f97f0becc2ecd3dd6ee170aa5c89392bf",
-      "bytes": 9280056
+      "sha256": "bcc147a095aa5c36a037c1a95db60876d47ef3cdd01826e2d376771ec85de79a",
+      "bytes": 10231360
     }
   },
   "metallib": {
-    "sha256": "0e07f54f711930c1cb99cb1223afb5a29330ddf0bf3c2584e4add661e9cc3f03",
-    "bytes": 280541
+    "sha256": "952efda7bb05b18b6bd0a6fc0bd1bdf32a9b915cee320d195818ad41e52fdb55",
+    "bytes": 285629
   },
-  "packagedFingerprint": "4d42247984de03d592cbfed56bab933d766bb1cd5760fdf62d2cc19d72565860",
+  "packagedFingerprint": "ec539267a8e0a5418e9a4ceeb0b9d3585fd1dc8c1dfd3183c99630bc9fe56f51",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
-    "run": 50743975400,
-    "artifact": 17414546741,
-    "packagedFingerprint": "f6e16ca7c64e238eb18265d6e9db1603bc11210cf2b1ef79e02d5ff1d8cdf808",
-    "reason": "Ready-gate 120Hz async ProMotion pacer on GPU fiReadyEvent completion and expand FI snapshot ring to 4 slots (eliminates nextDrawable stacking and EmuThread slot backpressure)"
+    "run": 50761164381,
+    "artifact": 17420374771,
+    "packagedFingerprint": "4d42247984de03d592cbfed56bab933d766bb1cd5760fdf62d2cc19d72565860",
+    "reason": "GPU pure raster pass optimization (native 16-bit parallel VRAM+CLUT burst & 1-CLUT uniform early-out in xBRZ/xBR/SABR) + CPU interpreter jit=0 optimization (branchless 64-bit DO_LDS/GPR_DEP, SLL NOP fast path, ThinLTO + apple-a17 tuning)"
   }
 }
