@@ -928,7 +928,7 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
         if (IsDepthFormat(s->traits.native)) {
             if (s->depth_pass_count_in_frame > 0) {
                 const bool eligible =
-                    memless_enabled && s->depth_pass_count_in_frame == 1 &&
+                    memless_enabled && s->depth_pass_count_in_frame >= 1 &&
                     !s->depth_loaded_in_frame && s->res_scale > 1 &&
                     s->current == Type::Scaled && s->levels == 1 &&
                     s->texture_type == TextureType::Texture2D && !s->populated_by_copy &&
@@ -2363,7 +2363,7 @@ void Surface::EnsureMaterialized() {
     if (is_memoryless && current == Type::Scaled) {
         runtime.renderpass_cache.EndRendering();
         if (IsDepthFormat(traits.native)) {
-            runtime.MarkPersistentDepth(addr, width, height, 600u);
+            runtime.MarkPersistentDepth(addr, width, height, 3600u);
             single_pass_clear_streak = 0;
         }
         const MTLPixelFormat format = traits.native;
