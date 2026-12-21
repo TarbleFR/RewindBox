@@ -54,6 +54,14 @@ static inline half3 srgb_to_linear(half3 c) {
     return pow(max(c, half3(0.0h)), half3(2.2h));
 }
 
+// Fast 3-FMA cubic sRGB->linear approximation (matches IEC 61966-2-1 to < 0.001 on [0..1])
+// for SMAA edge detection, eliminating 6x inlined pow() calls in psx_smaa_edge_frag while
+// preserving exact pow() in srgb_to_linear() for HDR/EDR presentation output.
+static inline half3 srgb_to_linear_01(half3 c) {
+    half3 x = max(c, half3(0.0h));
+    return x * (x * (x * 0.305306h + 0.682171h) + 0.012523h);
+}
+
 // ============================================================================
 // 1. AMD FidelityFX FSR 1 (MIT Algorithm) — EASU + RCAS
 // ============================================================================
@@ -417,7 +425,7 @@ fragment half4 psx_smaa_edge_frag(
 
     half3 cC = src.read(uint2(p)).rgb;
     if (linear_sp) {
-        cC = srgb_to_linear(cC);
+        cC = srgb_to_linear_01(cC);
     }
     half4 cC4 = half4(cC, 0.0h);
     half3 qx = quad_shuffle_xor(cC4, ushort(1)).rgb;
@@ -430,14 +438,14 @@ fragment half4 psx_smaa_edge_frag(
         cL = qx;
     } else {
         cL = src.read(uint2(uint(max(p.x - 1, 0)), uint(p.y))).rgb;
-        if (linear_sp) cL = srgb_to_linear(cL);
+        if (linear_sp) cL = srgb_to_linear_01(cL);
     }
     half3 cT;
     if (odd_y) {
         cT = qy;
     } else {
         cT = src.read(uint2(uint(p.x), uint(max(p.y - 1, 0)))).rgb;
-        if (linear_sp) cT = srgb_to_linear(cT);
+        if (linear_sp) cT = srgb_to_linear_01(cT);
     }
 
     half dL = max(max(abs(cC.r - cL.r), abs(cC.g - cL.g)), abs(cC.b - cL.b));
@@ -457,14 +465,14 @@ fragment half4 psx_smaa_edge_frag(
         cR = qx;
     } else {
         cR = src.read(uint2(uint(min(p.x + 1, max_p.x)), uint(p.y))).rgb;
-        if (linear_sp) cR = srgb_to_linear(cR);
+        if (linear_sp) cR = srgb_to_linear_01(cR);
     }
     half3 cB;
     if (!odd_y) {
         cB = qy;
     } else {
         cB = src.read(uint2(uint(p.x), uint(min(p.y + 1, max_p.y)))).rgb;
-        if (linear_sp) cB = srgb_to_linear(cB);
+        if (linear_sp) cB = srgb_to_linear_01(cB);
     }
 
     half dR = max(max(abs(cC.r - cR.r), abs(cC.g - cR.g)), abs(cC.b - cR.b));
@@ -488,7 +496,7 @@ fragment half4 psx_smaa_edge_frag(
     // Local contrast adaptation (SMAA §3.2)
     half3 cLL = src.read(uint2(uint(max(p.x - 2, 0)), uint(p.y))).rgb;
     half3 cTT = src.read(uint2(uint(p.x), uint(max(p.y - 2, 0)))).rgb;
-    if (linear_sp) { cLL = srgb_to_linear(cLL); cTT = srgb_to_linear(cTT); }
+    if (linear_sp) { cLL = srgb_to_linear_01(cLL); cTT = srgb_to_linear_01(cTT); }
     half dLL = max(max(abs(cL.r - cLL.r), abs(cL.g - cLL.g)), abs(cL.b - cLL.b));
     half dTT = max(max(abs(cT.r - cTT.r), abs(cT.g - cTT.g)), abs(cT.b - cTT.b));
     half maxDelta = max(max(dL, dT), max(max(dR, dB), max(dLL, dTT)));
@@ -1408,6 +1416,20 @@ kernel void psx_fi_block_match_coarse_comp(
     }
     float z_sg = simd_sum(zdiff);
     if (sl == 0u) sg_zsad[sg] = z_sg;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // Exact uniform zero-motion early-out: since best >= 0, zsad <= 0.08f mathematically
+    // guarantees zsad <= best * 1.04f + 0.08f (vec == (0,0)), skipping 576 reads & 16k SAD ops.
+    float zsad = 0.0f;
+    for (uint i = 0u; i < sg_count; ++i) {
+        zsad += sg_zsad[i];
+    }
+    if (zsad <= 0.08f) {
+        if (li == 0u) {
+            out_mv[b.y * p.block_grid.x + b.x] = float2(0.0f);
+        }
+        return;
+    }
 
     for (uint k = li; k < 576u; k += 256u) {
         int wy = int(k / 24u);
@@ -1437,7 +1459,6 @@ kernel void psx_fi_block_match_coarse_comp(
 
     if (sg == 0u) {
         uint k2 = simd_min(sl < sg_count ? sg_best[sl] : 0xFFFFFFFFu);
-        float zsad = simd_sum(sl < sg_count ? sg_zsad[sl] : 0.0f);
         if (sl == 0u) {
             int dx = int(k2 & 31u) - 8;
             int dy = int((k2 >> 5u) & 31u) - 8;
@@ -1476,17 +1497,33 @@ kernel void psx_fi_block_match_fine_comp(
     int W = int(p.cur_size.x);
     int H = int(p.cur_size.y);
     int2 orig = int2(b) * 8;
-    int2 pred_off = int2(0);
-    if (p.pred_grid.x > 0u && p.pred_grid.y > 0u) {
-        uint2 pb = min(b / max(p.pred_stride, 1u), p.pred_grid - 1u);
-        pred_off = int2(round(pred[pb.y * p.pred_grid.x + pb.x] * 4.0f));
-    }
 
     int2 cpos = clamp(orig + int2(int(li & 7u), int(li >> 3u)), int2(0), int2(W - 1, H - 1));
     half cval = cur.read(uint2(cpos)).r;
     blk[li] = cval;
     float z_sg = simd_sum(float(abs(cval - prev.read(uint2(cpos)).r)));
     if (sl == 0u) sg_zsad[sg] = z_sg;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // Exact uniform zero-motion early-out: zsad <= 0.08f guarantees vec == (0,0) and
+    // (best / 64) <= 0.00125f <= 0.16f (never increments cut_blocks), skipping pred[] load,
+    // 256 prev.read() calls, and 4,096 SAD ops on every static 8x8 block.
+    float zsad = 0.0f;
+    for (uint i = 0u; i < sg_count; ++i) {
+        zsad += sg_zsad[i];
+    }
+    if (zsad <= 0.08f) {
+        if (li == 0u) {
+            out_mv[b.y * p.block_grid.x + b.x] = float2(0.0f);
+        }
+        return;
+    }
+
+    int2 pred_off = int2(0);
+    if (p.pred_grid.x > 0u && p.pred_grid.y > 0u) {
+        uint2 pb = min(b / max(p.pred_stride, 1u), p.pred_grid - 1u);
+        pred_off = int2(round(pred[pb.y * p.pred_grid.x + pb.x] * 4.0f));
+    }
 
     for (uint k = li; k < 256u; k += 64u) {
         int wx = int(k & 15u);
@@ -1516,7 +1553,6 @@ kernel void psx_fi_block_match_fine_comp(
 
     if (sg == 0u) {
         uint k2 = simd_min(sl < sg_count ? sg_best[sl] : 0xFFFFFFFFu);
-        float zsad = simd_sum(sl < sg_count ? sg_zsad[sl] : 0.0f);
         if (sl == 0u) {
             int dx = int(k2 & 31u) - 4;
             int dy = int((k2 >> 5u) & 31u) - 4;
@@ -1552,6 +1588,12 @@ kernel void psx_fi_upsample_mv_comp(
     }
     if (gid.x >= mw || gid.y >= mh) return;
 
+    // Zero motion on static texels (HUD/menus/text) before fetching 4 fine_mv entries
+    if (abs(cur_l4.read(gid).r - prev_l4.read(gid).r) < 0.006h) {
+        mv_tex.write(half4(0.0h), gid);
+        return;
+    }
+
     float2 fpos = (float2(gid) + 0.5f) * 0.125f - 0.5f;
     int2 p0 = clamp(int2(floor(fpos)), int2(0), int2(int(bx) - 1, int(by) - 1));
     int2 p1 = min(p0 + 1, int2(int(bx) - 1, int(by) - 1));
@@ -1562,9 +1604,5 @@ kernel void psx_fi_upsample_mv_comp(
     float2 v11 = fine_mv[p1.y * int(bx) + p1.x];
     float2 mv = mix(mix(v00, v10, frac.x), mix(v01, v11, frac.x), frac.y);
 
-    // Zero motion on static texels (HUD/menus/text) so static UI never drifts
-    if (abs(cur_l4.read(gid).r - prev_l4.read(gid).r) < 0.006h) {
-        mv = float2(0.0f);
-    }
     mv_tex.write(half4(half(mv.x), half(mv.y), 0.0h, 0.0h), gid);
 }

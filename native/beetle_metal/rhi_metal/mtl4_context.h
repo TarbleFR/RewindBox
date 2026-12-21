@@ -1995,8 +1995,11 @@ public:
 
                 [enc drawPrimitives:primType vertexStart:0 vertexCount:vertCount];
                 if (!isFinalDrawable) {
+                    // None of our vertex shaders (psx_quad_vert / psx_present_vert / psx_vert_main)
+                    // sample textures or GPU-written buffers; omitting MTLStageVertex lets TBDR
+                    // overlap vertex/tiling setup of pass N+1 with fragment shading of pass N.
                     [enc barrierAfterStages:MTLStageFragment
-                          beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                          beforeQueueStages:(MTLStageFragment | MTLStageDispatch | MTLStageBlit)
                           visibilityOptions:MTL4VisibilityOptionDevice];
                 }
                 [enc endEncoding];
@@ -2327,7 +2330,7 @@ public:
                 }
 
                 [ce barrierAfterStages:(MTLStageDispatch | MTLStageBlit)
-                     beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                     beforeQueueStages:(MTLStageFragment | MTLStageDispatch | MTLStageBlit)
                      visibilityOptions:MTL4VisibilityOptionDevice];
                 [ce endEncoding];
                 return;
