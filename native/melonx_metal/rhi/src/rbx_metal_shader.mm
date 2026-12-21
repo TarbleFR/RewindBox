@@ -573,7 +573,7 @@ struct PendingArchiveAddGuard {
 };
 
 #if RBX_HAS_METAL4_SDK
-constexpr uint32_t kMaxMetal4ArchiveShards = 31u; // primary + .s1..s31 = 32 shards max
+constexpr uint32_t kMaxMetal4ArchiveShards = 127u; // primary + .s1..s127 = 128 shards max
 constexpr size_t   kMaxMetal4ArchiveKeys   = 65536u;
 constexpr uint64_t kMetal4KeysMagic        = 0x314B344D58425255ull; // "URBX M4K1"
 constexpr uint32_t kMetal4KeysVersion      = 1u;

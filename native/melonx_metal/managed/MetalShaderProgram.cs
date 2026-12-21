@@ -860,10 +860,11 @@ internal sealed class MetalShaderCache : IDisposable
     private static readonly byte[] MainEntryUtf8 = "main\0"u8.ToArray();
 
     private readonly ulong _device;
-    private readonly string _archivePath;
+    private string _archivePath;
     private readonly object _sync = new();
     private readonly MetalDeferredStagePool _stagePool = new();
     private ulong _archiveHandle;
+    private int _initialized;
     private int _dirtyCompiles;
     private int _dirtyStages;
     private int _aotRetainedPrograms;
@@ -874,6 +875,7 @@ internal sealed class MetalShaderCache : IDisposable
     private bool _disposed;
 
     public const int MaxRetainedAotPrograms = 192;
+    public bool IsInitialized => Volatile.Read(ref _initialized) != 0;
     public ulong NativeHandle => Volatile.Read(ref _archiveHandle);
     public int DirtyCompiles => Volatile.Read(ref _dirtyCompiles);
     public int DirtyStages => Volatile.Read(ref _dirtyStages);
@@ -894,40 +896,63 @@ internal sealed class MetalShaderCache : IDisposable
         Interlocked.Decrement(ref _aotRetainedPrograms);
     }
 
-    public unsafe MetalShaderCache(ulong device, string titleId)
+    public MetalShaderCache(ulong device)
     {
         _device = device;
-        try
+    }
+
+    public unsafe void EnsureInitialized(string titleId)
+    {
+        if (Volatile.Read(ref _initialized) != 0)
         {
-            string safeScope = string.IsNullOrWhiteSpace(titleId) ? "default" : titleId.Trim().ToLowerInvariant();
-            string baseDir = AppDataManager.GamesDirPath;
-            if (string.IsNullOrWhiteSpace(baseDir))
+            return;
+        }
+
+        lock (_sync)
+        {
+            if (_disposed || _initialized != 0)
             {
-                baseDir = AppDataManager.BaseDirPath;
+                return;
             }
 
-            if (!string.IsNullOrWhiteSpace(baseDir))
+            try
             {
-                string cacheDir = Path.Combine(baseDir, safeScope, "cache", "metal");
-                Directory.CreateDirectory(cacheDir);
-                _stagePool.InitializeDiskBacking(cacheDir);
-                TryDeleteLegacyArchive(Path.Combine(cacheDir, "archive_v2.mtlarchive"));
-                TryDeleteLegacyArchive(Path.Combine(cacheDir, "archive_v3.mtlarchive"));
-                _archivePath = Path.Combine(cacheDir, "archive_v4.mtlarchive");
-
-                byte[] utf8Path = Encoding.UTF8.GetBytes(_archivePath + "\0");
-                fixed (byte* p = utf8Path)
+                string safeScope = string.IsNullOrWhiteSpace(titleId) ? "default" : titleId.Trim().ToLowerInvariant();
+                string baseDir = AppDataManager.GamesDirPath;
+                if (string.IsNullOrWhiteSpace(baseDir))
                 {
-                    if (MetalRhiNative.ArchiveOpen(device, p, out ulong handle) == (int)RbxMetalStatus.Ok)
+                    baseDir = AppDataManager.BaseDirPath;
+                }
+
+                if (!string.IsNullOrWhiteSpace(baseDir))
+                {
+                    string cacheDir = Path.Combine(baseDir, safeScope, "cache", "metal");
+                    Directory.CreateDirectory(cacheDir);
+                    _stagePool.InitializeDiskBacking(cacheDir);
+                    TryDeleteLegacyArchive(Path.Combine(cacheDir, "archive_v2.mtlarchive"));
+                    TryDeleteLegacyArchive(Path.Combine(cacheDir, "archive_v3.mtlarchive"));
+                    _archivePath = Path.Combine(cacheDir, "archive_v4.mtlarchive");
+
+                    byte[] utf8Path = Encoding.UTF8.GetBytes(_archivePath + "\0");
+                    fixed (byte* p = utf8Path)
                     {
-                        _archiveHandle = handle;
+                        if (MetalRhiNative.ArchiveOpen(_device, p, out ulong handle) == (int)RbxMetalStatus.Ok)
+                        {
+                            Volatile.Write(ref _archiveHandle, handle);
+                        }
                     }
+
+                    Logger.Info?.Print(LogClass.Gpu, $"[MetalShaderCache] Opened per-title archive scope={safeScope}");
                 }
             }
-        }
-        catch (Exception ex)
-        {
-            Logger.Warning?.Print(LogClass.Gpu, $"Metal shader cache init skipped: {ex.Message}");
+            catch (Exception ex)
+            {
+                Logger.Warning?.Print(LogClass.Gpu, $"Metal shader cache init skipped: {ex.Message}");
+            }
+            finally
+            {
+                Volatile.Write(ref _initialized, 1);
+            }
         }
     }
 
@@ -951,19 +976,19 @@ internal sealed class MetalShaderCache : IDisposable
 
     public void NoteNewPipelineCompiled()
     {
-        if (_disposed || _archiveHandle == 0) return;
+        if (_disposed || Volatile.Read(ref _archiveHandle) == 0) return;
         Interlocked.Increment(ref _dirtyCompiles);
     }
 
     public void NoteStageCompiled()
     {
-        if (_disposed || _archiveHandle == 0) return;
+        if (_disposed || Volatile.Read(ref _archiveHandle) == 0) return;
         Interlocked.Increment(ref _dirtyStages);
     }
 
     public bool TryScheduleQuietCheckpoint(int minDirty = 32, int minStages = 64)
     {
-        if (_disposed || _archiveHandle == 0 || string.IsNullOrWhiteSpace(_archivePath))
+        if (_disposed || Volatile.Read(ref _archiveHandle) == 0 || string.IsNullOrWhiteSpace(_archivePath))
         {
             return false;
         }

@@ -74,8 +74,9 @@ internal sealed class MetalRenderer : IRenderer
         _caps = caps;
         _allocator = new MetalMemoryAllocator(device, caps);
         _compileScheduler = new MetalCompileScheduler(() => HasEnteredGameplay);
-        string titleId = PipelineCacheScope?.Invoke() ?? GraphicsConfig.TitleId;
-        _shaderCache = new MetalShaderCache(device, titleId);
+        // Defer archive open until CreateProgram/PreFrame after LoadApplication sets GraphicsConfig.TitleId,
+        // preventing every fresh process from colliding in games/default/cache/metal/.
+        _shaderCache = new MetalShaderCache(device);
         _counterPool = new MetalCounterPool(this, device);
         _pipeline = new MetalPipeline(this, device);
         _window = new MetalWindow(this, device);
@@ -84,6 +85,11 @@ internal sealed class MetalRenderer : IRenderer
     public void Initialize(GraphicsDebugLevel logLevel)
     {
         _ = logLevel;
+        string tid = PipelineCacheScope?.Invoke() ?? GraphicsConfig.TitleId;
+        if (!string.IsNullOrWhiteSpace(tid))
+        {
+            _shaderCache.EnsureInitialized(tid);
+        }
     }
 
     public void BackgroundContextAction(Action action, bool alwaysBackground = false)
@@ -387,6 +393,7 @@ internal sealed class MetalRenderer : IRenderer
         // MTLMathModeRelaxed (-ffast-math) before fragment output scrub, causing blinding white
         // bloom washouts and black NaN blocks, and MTLMathModeSafe keeps binary archive keys aligned.
         string tid = PipelineCacheScope?.Invoke() ?? GraphicsConfig.TitleId;
+        _shaderCache.EnsureInitialized(tid);
         bool preciseMath = string.Equals(tid, HogwartsTitleId, StringComparison.OrdinalIgnoreCase);
         if (Interlocked.CompareExchange(ref _mathModeLogged, 1, 0) == 0)
         {
@@ -690,6 +697,15 @@ internal sealed class MetalRenderer : IRenderer
                         string skipSummary = _pipeline.FormatDrawSkipSummary();
                         Logger.Info?.Print(LogClass.Gpu, $"[MetalMemSummary] avail={availPct}% {summary} {skipSummary}");
                     }
+                }
+            }
+
+            if (!_shaderCache.IsInitialized)
+            {
+                string tid = PipelineCacheScope?.Invoke() ?? GraphicsConfig.TitleId;
+                if (!string.IsNullOrWhiteSpace(tid))
+                {
+                    _shaderCache.EnsureInitialized(tid);
                 }
             }
 
