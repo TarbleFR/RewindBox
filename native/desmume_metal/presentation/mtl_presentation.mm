@@ -1268,22 +1268,6 @@ void MetalPresenter::OnAsyncDisplayTick(double /*observedDisplayHz*/) {
     // stacks all 3 drawables behind [presentQueue4_ waitForEvent:fiReadyEvent_] and stalls nextDrawable.
     const uint64_t readyGpuVal = rt_->GetFiReadySignaledValue();
 
-    AsyncFiSnapshot bestReady{};
-    {
-        std::lock_guard<std::mutex> slk(asyncSnapMutex_);
-        for (uint32_t i = 0; i < kFiSnapCount; ++i) {
-            const AsyncFiSnapshot& s = asyncSnaps_[i];
-            if (s.seq != 0u &&
-                s.readyEventVal <= readyGpuVal &&
-                s.configGen == curConfigGen &&
-                s.composedTex != nil &&
-                s.midTex != nil &&
-                s.seq > bestReady.seq) {
-                bestReady = s;
-            }
-        }
-    }
-
     const bool activeSlotRecycled =
         (activeAsyncSnap_.seq != 0u) &&
         (activeAsyncSnap_.snapIdx >= kFiSnapCount ||
@@ -1295,20 +1279,54 @@ void MetalPresenter::OnAsyncDisplayTick(double /*observedDisplayHz*/) {
         activeAsyncTickIdx_ = 0;
     }
 
+    AsyncFiSnapshot nextReady{};
+    AsyncFiSnapshot newestReady{};
+    {
+        std::lock_guard<std::mutex> slk(asyncSnapMutex_);
+        for (uint32_t i = 0; i < kFiSnapCount; ++i) {
+            const AsyncFiSnapshot& s = asyncSnaps_[i];
+            if (s.seq != 0u &&
+                s.readyEventVal <= readyGpuVal &&
+                s.configGen == curConfigGen &&
+                s.composedTex != nil &&
+                s.midTex != nil) {
+                if (s.seq > newestReady.seq) {
+                    newestReady = s;
+                }
+                if (s.seq > activeAsyncSnap_.seq &&
+                    (nextReady.seq == 0u || s.seq < nextReady.seq)) {
+                    nextReady = s;
+                }
+            }
+        }
+    }
+
+    const uint64_t backlog =
+        (activeAsyncSnap_.seq != 0u && newestReady.seq > activeAsyncSnap_.seq)
+            ? (newestReady.seq - activeAsyncSnap_.seq)
+            : 0u;
     const bool snapFinished = (activeAsyncSnap_.seq == 0u) || (activeAsyncTickIdx_ >= 2);
-    const bool fellBehind = (activeAsyncSnap_.seq != 0u) && (bestReady.seq >= activeAsyncSnap_.seq + 2u);
+    // Tolerate a 1-2 frame offscreen GPU buffer inside the 4-slot ring without aborting the
+    // current (Mid, Native) pair or starving the very next VSync; only jump ahead when >= 3
+    // newer frames are already GPU-complete.
+    const bool fellBehind = (activeAsyncSnap_.seq != 0u) && (backlog >= 3u);
 
     if (snapFinished || fellBehind) {
         if (fellBehind) {
             diagAsyncFellBehind_.fetch_add(1u, std::memory_order_relaxed);
         }
-        if (bestReady.seq == 0u || bestReady.seq <= activeAsyncSnap_.seq) {
+        if (newestReady.seq == 0u || newestReady.seq <= activeAsyncSnap_.seq) {
             // No newer GPU-completed snapshot yet: skip this VSync without consuming a drawable
             // (zero fake duplicate frames, zero nextDrawable stall, zero swapchain starvation).
             diagAsyncSkipNotReady_.fetch_add(1u, std::memory_order_relaxed);
             return;
         }
-        activeAsyncSnap_ = bestReady;
+        // On startup/reset or real >= 3-frame backlog jump to newestReady to bound latency;
+        // in steady state consume completed snapshots in strict FIFO order (K -> K+1 -> K+2)
+        // so normal GPU/CPU jitter never drops a frame and triggers a 2:1 ap_lag/ap_skip stall.
+        activeAsyncSnap_ = (activeAsyncSnap_.seq == 0u || fellBehind || nextReady.seq == 0u)
+                               ? newestReady
+                               : nextReady;
         activeAsyncTickIdx_ = 0;
     }
 
