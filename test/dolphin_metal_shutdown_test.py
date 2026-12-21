@@ -464,6 +464,18 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertNotIn('CI_Helper_Carry(a, carry - 1)', cir)
         self.assertEqual(cir.count('ppc_state.SetCarry(carry != 0 || a != 0);'), 2)
         self.assertEqual(cir.count('while (rt == rs && jj < code_block.m_num_instructions &&'), 4)
+        self.assertIn('if (!load_store_fast && !s_specialized_fp_arith && !s_dead_fprf_elim)', cir)
+        for cir_flag in (
+            'MAIN_CIR_SPECIALIZED_FP_LS{{System::Main, "Core", "CIRSpecializedFpLs"}, true}',
+            'MAIN_CIR_SPECIALIZED_PSQ{{System::Main, "Core", "CIRSpecializedPsq"}, true}',
+            'MAIN_CIR_SPECIALIZED_FP_ARITH{{System::Main, "Core", "CIRSpecializedFpArith"}, true}',
+            'MAIN_CIR_DYN_TARGET_CACHE{{System::Main, "Core", "CIRDynTargetCache"}, true}',
+            'MAIN_CIR_GP_COPY_FUSION{{System::Main, "Core", "CIRGatherPipeCopyFusion"}, true}',
+            'MAIN_CIR_DEAD_FLAG_ELIM{{System::Main, "Core", "CIRDeadFlagElim"}, true}',
+            'MAIN_CIR_DEAD_FPRF_ELIM{{System::Main, "Core", "CIRDeadFprfElim"}, true}',
+            'MAIN_CIR_PSQ_FASTPATH{{System::Main, "Core", "CIRPsqFastPath"}, true}',
+        ):
+            self.assertIn(cir_flag, patch_src)
         # Dual Core default (Softcore RA preserved, Hardcore single-core) + internal settings + CIR+ HUD badge.
         ra_session = (ROOT / 'packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc').read_text(
             encoding='utf-8')
