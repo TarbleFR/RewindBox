@@ -34,6 +34,76 @@ LLVM_PATCH_PATH = "build-utils/rpcs3/llvm-aarch64-ghc-emergency-spill.patch"
 LLVM_APPLY_SCRIPT = "build-utils/apply_rpcs3_llvm_patch.py"
 CANONICAL_MANIFEST = "build-utils/rpcs3/canonical-source.json"
 
+# Exact 65 static LLVM 22 libraries in the transitive closure of RPCS3's
+# llvm_map_components_to_libnames(AArch64 Core ExecutionEngine MCJIT Passes).
+RPCS3_LLVM_LIBRARIES = (
+    "LLVMAArch64AsmParser",
+    "LLVMAArch64CodeGen",
+    "LLVMAArch64Desc",
+    "LLVMAArch64Disassembler",
+    "LLVMAArch64Info",
+    "LLVMAArch64Utils",
+    "LLVMAggressiveInstCombine",
+    "LLVMAnalysis",
+    "LLVMAsmParser",
+    "LLVMAsmPrinter",
+    "LLVMBinaryFormat",
+    "LLVMBitReader",
+    "LLVMBitWriter",
+    "LLVMBitstreamReader",
+    "LLVMCFGuard",
+    "LLVMCGData",
+    "LLVMCodeGen",
+    "LLVMCodeGenTypes",
+    "LLVMCore",
+    "LLVMCoroutines",
+    "LLVMDebugInfoBTF",
+    "LLVMDebugInfoCodeView",
+    "LLVMDebugInfoDWARF",
+    "LLVMDebugInfoDWARFLowLevel",
+    "LLVMDebugInfoGSYM",
+    "LLVMDebugInfoMSF",
+    "LLVMDebugInfoPDB",
+    "LLVMDemangle",
+    "LLVMExecutionEngine",
+    "LLVMFrontendAtomic",
+    "LLVMFrontendDirective",
+    "LLVMFrontendHLSL",
+    "LLVMFrontendOffloading",
+    "LLVMFrontendOpenMP",
+    "LLVMGlobalISel",
+    "LLVMHipStdPar",
+    "LLVMIRPrinter",
+    "LLVMIRReader",
+    "LLVMInstCombine",
+    "LLVMInstrumentation",
+    "LLVMLinker",
+    "LLVMMC",
+    "LLVMMCDisassembler",
+    "LLVMMCJIT",
+    "LLVMMCParser",
+    "LLVMObjCARCOpts",
+    "LLVMObject",
+    "LLVMObjectYAML",
+    "LLVMOrcShared",
+    "LLVMOrcTargetProcess",
+    "LLVMPasses",
+    "LLVMProfileData",
+    "LLVMRemarks",
+    "LLVMRuntimeDyld",
+    "LLVMSandboxIR",
+    "LLVMScalarOpts",
+    "LLVMSelectionDAG",
+    "LLVMSupport",
+    "LLVMSymbolize",
+    "LLVMTarget",
+    "LLVMTargetParser",
+    "LLVMTextAPI",
+    "LLVMTransformUtils",
+    "LLVMVectorize",
+    "LLVMipo",
+)
+
 LLVM_SMOKE_CMAKELISTS = r'''cmake_minimum_required(VERSION 3.28)
 project(rpcs3_llvm_prebuilt_smoke LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
@@ -50,22 +120,42 @@ foreach(llvm_library IN LISTS LLVM_AVAILABLE_LIBS)
     endif()
 endforeach()
 llvm_map_components_to_libnames(LLVM_LIBS AArch64 Core ExecutionEngine MCJIT Passes)
-list(LENGTH LLVM_LIBS LLVM_LIBS_COUNT)
-message(STATUS "SMOKE_LLVM_LIBS_COUNT=${LLVM_LIBS_COUNT}")
+list(LENGTH LLVM_LIBS LLVM_DIRECT_LIBS_COUNT)
+message(STATUS "SMOKE_LLVM_DIRECT_LIBS_COUNT=${LLVM_DIRECT_LIBS_COUNT}")
+set(QUEUE ${LLVM_LIBS})
+set(SEEN "")
 set(RESOLVED_FILES "")
-foreach(lib IN LISTS LLVM_LIBS)
-    if(NOT TARGET "${lib}")
-        message(FATAL_ERROR "Missing LLVM CMake target: ${lib}")
+while(QUEUE)
+    list(POP_FRONT QUEUE cur)
+    if(cur IN_LIST SEEN)
+        continue()
     endif()
-    get_target_property(loc "${lib}" IMPORTED_LOCATION_RELEASE)
+    list(APPEND SEEN "${cur}")
+    if(NOT TARGET "${cur}")
+        message(FATAL_ERROR "Missing LLVM CMake target: ${cur}")
+    endif()
+    get_target_property(loc "${cur}" IMPORTED_LOCATION_RELEASE)
     if(NOT loc)
-        get_target_property(loc "${lib}" IMPORTED_LOCATION)
+        get_target_property(loc "${cur}" IMPORTED_LOCATION)
     endif()
-    if(NOT loc OR NOT EXISTS "${loc}")
-        message(FATAL_ERROR "Missing LLVM static archive for ${lib}: ${loc}")
+    if(loc)
+        if(NOT EXISTS "${loc}")
+            message(FATAL_ERROR "Missing LLVM static archive for ${cur}: ${loc}")
+        endif()
+        list(APPEND RESOLVED_FILES "${loc}")
     endif()
-    list(APPEND RESOLVED_FILES "${loc}")
-endforeach()
+    get_target_property(deps "${cur}" INTERFACE_LINK_LIBRARIES)
+    if(deps)
+        foreach(raw_dep IN LISTS deps)
+            string(REGEX REPLACE "^\\$<LINK_ONLY:([^>]+)>$" "\\1" dep "${raw_dep}")
+            if(TARGET "${dep}" AND NOT dep IN_LIST SEEN)
+                list(APPEND QUEUE "${dep}")
+            endif()
+        endforeach()
+    endif()
+endwhile()
+list(LENGTH RESOLVED_FILES LLVM_TRANSITIVE_LIBS_COUNT)
+message(STATUS "SMOKE_LLVM_TRANSITIVE_LIBS_COUNT=${LLVM_TRANSITIVE_LIBS_COUNT}")
 string(JOIN ";" RESOLVED_JOINED ${RESOLVED_FILES})
 file(WRITE "${CMAKE_BINARY_DIR}/resolved_llvm_libs.txt" "${RESOLVED_JOINED}\n")
 add_library(llvm_smoke STATIC smoke.cpp)
@@ -298,9 +388,48 @@ def produce(args) -> dict[str, object]:
     }
 
     try:
-        # 1. Fetch exact pinned XITRIX/rpcs3 commit and directly fetch exact pinned LLVM commit
+        # 1. Build & verify static iOS arm64 FFmpeg 8.1.1 first (~3 min, fast fail)
+        print(f"==> 1/3 Build static iOS arm64 FFmpeg {FFMPEG_VERSION} (jobs={jobs})", flush=True)
+        ffmpeg_archive = work / f"ffmpeg-{FFMPEG_VERSION}.tar.xz"
+        ffmpeg_src = work / f"ffmpeg-{FFMPEG_VERSION}"
+        ffmpeg_prefix = output / f"ffmpeg-{FFMPEG_VERSION}-ios-arm64"
+        run.run([
+            "curl", "-fL", "--retry", "4", "--retry-delay", "2",
+            f"https://ffmpeg.org/releases/ffmpeg-{FFMPEG_VERSION}.tar.xz",
+            "-o", ffmpeg_archive,
+        ])
+        if sha256_file(ffmpeg_archive) != FFMPEG_SHA256:
+            raise ValueError("FFmpeg source archive SHA-256 mismatch")
+        run.run(["tar", "-xJf", ffmpeg_archive, "-C", work])
+        run.run([
+            "./configure",
+            f"--prefix={ffmpeg_prefix}",
+            "--target-os=darwin", "--arch=arm64", "--enable-cross-compile",
+            f"--cc={cc}", f"--cxx={cxx}", f"--ar={ar}", f"--ranlib={ranlib}", f"--strip={strip}", f"--nm={nm}",
+            f"--sysroot={sdkroot}",
+            f"--extra-cflags=-target {target} -isysroot {sdkroot} -fPIC",
+            f"--extra-cxxflags=-target {target} -isysroot {sdkroot} -fPIC",
+            f"--extra-ldflags=-target {target} -isysroot {sdkroot}",
+            "--disable-shared", "--enable-static", "--enable-pic",
+            "--disable-programs", "--disable-doc", "--disable-debug",
+            "--disable-avdevice", "--disable-avfilter", "--disable-network", "--disable-autodetect",
+        ], cwd=ffmpeg_src, env=clean_env)
+        run.run(["make", f"-j{jobs}"], cwd=ffmpeg_src, env=clean_env)
+        run.run(["make", "install"], cwd=ffmpeg_src, env=clean_env)
+        dereference_symlinks(ffmpeg_prefix)
+
+        ffversion = (ffmpeg_prefix / "include/libavutil/ffversion.h").read_text(encoding="utf-8")
+        if not re.search(r'^#define FFMPEG_VERSION "8\.1\.1"$', ffversion, re.M):
+            raise ValueError("FFmpeg version header mismatch")
+        ffmpeg_archive_validation = {}
+        for lib in FFMPEG_REQUIRED_LIBS:
+            lib_path = ffmpeg_prefix / "lib" / f"lib{lib}.a"
+            ffmpeg_archive_validation[lib_path.name] = inspect_archive(lib_path, "ios")
+        print(f"PASS: FFmpeg {FFMPEG_VERSION} iOS arm64 verified ({len(ffmpeg_archive_validation)} archives)", flush=True)
+
+        # 2. Fetch exact pinned XITRIX/rpcs3 commit and directly fetch exact pinned LLVM commit
         src = work / "rpcs3-llvm"
-        print("==> 1/3 Fetch pinned XITRIX/rpcs3 + exact LLVM submodule commit", flush=True)
+        print("==> 2/3 Fetch pinned XITRIX/rpcs3 + exact LLVM submodule commit", flush=True)
         run.run(["git", "init", "-q", src])
         run.run(["git", "-C", src, "remote", "add", "origin", UPSTREAM_REPOSITORY])
         run.run(["git", "-C", src, "fetch", "--depth", "1", "--no-tags", "origin", UPSTREAM_COMMIT])
@@ -323,8 +452,8 @@ def produce(args) -> dict[str, object]:
         if sha256_file(llvm_patched_file) != llvm_expected["postimage_sha256"]:
             raise ValueError("LLVM GHC emergency spill postimage mismatch")
 
-        # 2. Build & install standalone static iOS arm64 LLVM 22 (zero ThinLTO!)
-        print(f"==> 2/3 Build static iOS arm64 LLVM 22 (jobs={jobs})", flush=True)
+        # 3. Build & install standalone static iOS arm64 LLVM 22 (exact 65 RPCS3 libs, zero ThinLTO!)
+        print(f"==> 3/3 Build static iOS arm64 LLVM 22 ({len(RPCS3_LLVM_LIBRARIES)} libs, jobs={jobs})", flush=True)
         llvm_build = work / "llvm-build"
         llvm_prefix = output / "llvm-22-ios-arm64"
         llvm_flags = (
@@ -333,6 +462,7 @@ def produce(args) -> dict[str, object]:
             f"-ffile-prefix-map={llvm_build}=rpcs3-build "
             f"-fdebug-compilation-dir=. -fcoverage-compilation-dir=. -w"
         )
+        dist_components = ";".join((*RPCS3_LLVM_LIBRARIES, "llvm-headers", "cmake-exports"))
         run.run([
             "cmake",
             "-S", llvm_dir / "llvm",
@@ -378,7 +508,7 @@ def produce(args) -> dict[str, object]:
             "-DLLVM_INSTALL_TOOLCHAIN_ONLY=OFF",
             "-DLLVM_BUILD_LLVM_DYLIB=OFF",
             "-DLLVM_LINK_LLVM_DYLIB=OFF",
-            "-DLLVM_DISTRIBUTION_COMPONENTS=llvm-libraries;llvm-headers;cmake-exports",
+            f"-DLLVM_DISTRIBUTION_COMPONENTS={dist_components}",
         ], env=clean_env, stream_stdout=True)
         run.run(["cmake", "--build", llvm_build, "--target", "distribution", "--parallel", jobs], env=clean_env, stream_stdout=True)
         run.run(["cmake", "--build", llvm_build, "--target", "install-distribution", "--parallel", jobs], env=clean_env)
@@ -403,7 +533,7 @@ def produce(args) -> dict[str, object]:
             llvm_archive_validation[archive.name] = info
             total_llvm_objects += info["objects"]
 
-        # Relocatability + find_package(LLVM CONFIG) + iOS arm64 header compile smoke test
+        # Relocatability + find_package(LLVM CONFIG) + transitive closure + iOS arm64 header compile smoke test
         print("==> Smoke-test relocated prebuilt LLVM 22 iOS SDK", flush=True)
         relocated_root = work / "relocated-llvm-smoke"
         relocated_llvm = relocated_root / "llvm-sdk"
@@ -436,49 +566,11 @@ def produce(args) -> dict[str, object]:
         run.run(["cmake", "--build", smoke_build, "--parallel", jobs], env=clean_env, stream_stdout=True)
         resolved_lines = [p for p in (smoke_build / "resolved_llvm_libs.txt").read_text().strip().split(";") if p]
         if len(resolved_lines) < 60:
-            raise RuntimeError(f"expected >=60 resolved RPCS3 LLVM_LIBS, got {len(resolved_lines)}")
+            raise RuntimeError(f"expected >=60 transitive RPCS3 LLVM_LIBS, got {len(resolved_lines)}")
         for resolved in resolved_lines:
             if not Path(resolved).resolve().is_relative_to(relocated_llvm.resolve()):
                 raise RuntimeError(f"LLVM target escaped relocated prefix: {resolved}")
         shutil.rmtree(relocated_root)
-
-        # 3. Build & verify static iOS arm64 FFmpeg 8.1.1
-        print(f"==> 3/3 Build static iOS arm64 FFmpeg {FFMPEG_VERSION} (jobs={jobs})", flush=True)
-        ffmpeg_archive = work / f"ffmpeg-{FFMPEG_VERSION}.tar.xz"
-        ffmpeg_src = work / f"ffmpeg-{FFMPEG_VERSION}"
-        ffmpeg_prefix = output / f"ffmpeg-{FFMPEG_VERSION}-ios-arm64"
-        run.run([
-            "curl", "-fL", "--retry", "4", "--retry-delay", "2",
-            f"https://ffmpeg.org/releases/ffmpeg-{FFMPEG_VERSION}.tar.xz",
-            "-o", ffmpeg_archive,
-        ])
-        if sha256_file(ffmpeg_archive) != FFMPEG_SHA256:
-            raise ValueError("FFmpeg source archive SHA-256 mismatch")
-        run.run(["tar", "-xJf", ffmpeg_archive, "-C", work])
-        run.run([
-            "./configure",
-            f"--prefix={ffmpeg_prefix}",
-            "--target-os=darwin", "--arch=arm64", "--enable-cross-compile",
-            f"--cc={cc}", f"--cxx={cxx}", f"--ar={ar}", f"--ranlib={ranlib}", f"--strip={strip}", f"--nm={nm}",
-            f"--sysroot={sdkroot}",
-            f"--extra-cflags=-target {target} -isysroot {sdkroot} -fPIC",
-            f"--extra-cxxflags=-target {target} -isysroot {sdkroot} -fPIC",
-            f"--extra-ldflags=-target {target} -isysroot {sdkroot}",
-            "--disable-shared", "--enable-static", "--enable-pic",
-            "--disable-programs", "--disable-doc", "--disable-debug",
-            "--disable-avdevice", "--disable-avfilter", "--disable-network", "--disable-autodetect",
-        ], cwd=ffmpeg_src, env=clean_env)
-        run.run(["make", f"-j{jobs}"], cwd=ffmpeg_src, env=clean_env)
-        run.run(["make", "install"], cwd=ffmpeg_src, env=clean_env)
-        dereference_symlinks(ffmpeg_prefix)
-
-        ffversion = (ffmpeg_prefix / "include/libavutil/ffversion.h").read_text(encoding="utf-8")
-        if not re.search(r'^#define FFMPEG_VERSION "8\.1\.1"$', ffversion, re.M):
-            raise ValueError("FFmpeg version header mismatch")
-        ffmpeg_archive_validation = {}
-        for lib in FFMPEG_REQUIRED_LIBS:
-            lib_path = ffmpeg_prefix / "lib" / f"lib{lib}.a"
-            ffmpeg_archive_validation[lib_path.name] = inspect_archive(lib_path, "ios")
 
         receipt.update({
             "status": "static_deps_built",
