@@ -2223,6 +2223,16 @@ static void Core_NotifyMemoryPressure(int level) {
     WriteSessionLog(inst.get(), "memory_pressure level=%d", level);
 }
 
+static void Core_SetCustomScreenRects(int enabled,
+                                      float topX, float topY, float topW, float topH,
+                                      float botX, float botY, float botW, float botH) {
+    auto inst = AcquireActive();
+    if (!inst || !inst->presenter) return;
+    inst->presenter->SetCustomScreenRects(enabled != 0,
+                                          topX, topY, topW, topH,
+                                          botX, botY, botW, botH);
+}
+
 static const NeoDesmumeMetalAPI gApiTable = {
     NEO_DESMUME_METAL_ABI_VERSION,
     sizeof(NeoDesmumeMetalAPI),
@@ -2257,6 +2267,7 @@ static const NeoDesmumeMetalAPI gApiTable = {
     &Core_FreeBuffer,
     &Core_GetStats,
     &Core_NotifyMemoryPressure,
+    &Core_SetCustomScreenRects,
 };
 
 } // namespace

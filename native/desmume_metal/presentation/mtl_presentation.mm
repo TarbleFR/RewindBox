@@ -371,6 +371,46 @@ void MetalPresenter::ApplyConfig(const NeoDesmumeMetalGraphicsConfig& cfg) {
     }
 }
 
+void MetalPresenter::SetCustomScreenRects(bool enabled,
+                                          float topX, float topY, float topW, float topH,
+                                          float botX, float botY, float botW, float botH) {
+    auto clamp01 = [](float v) -> float {
+        return std::isfinite(v) ? std::clamp(v, 0.0f, 1.0f) : 0.0f;
+    };
+    const float tx = clamp01(topX);
+    const float ty = clamp01(topY);
+    const float tw = std::min(clamp01(topW), 1.0f - tx);
+    const float th = std::min(clamp01(topH), 1.0f - ty);
+    const float bx = clamp01(botX);
+    const float by = clamp01(botY);
+    const float bw = std::min(clamp01(botW), 1.0f - bx);
+    const float bh = std::min(clamp01(botH), 1.0f - by);
+
+    std::lock_guard<std::mutex> lk(cfgMutex_);
+    const bool changed =
+        (customRectsEnabled_ != enabled) ||
+        (enabled && (std::fabs(customTopNorm_[0] - tx) > 0.0005f ||
+                     std::fabs(customTopNorm_[1] - ty) > 0.0005f ||
+                     std::fabs(customTopNorm_[2] - tw) > 0.0005f ||
+                     std::fabs(customTopNorm_[3] - th) > 0.0005f ||
+                     std::fabs(customBotNorm_[0] - bx) > 0.0005f ||
+                     std::fabs(customBotNorm_[1] - by) > 0.0005f ||
+                     std::fabs(customBotNorm_[2] - bw) > 0.0005f ||
+                     std::fabs(customBotNorm_[3] - bh) > 0.0005f));
+    customRectsEnabled_ = enabled;
+    customTopNorm_[0] = tx;
+    customTopNorm_[1] = ty;
+    customTopNorm_[2] = tw;
+    customTopNorm_[3] = th;
+    customBotNorm_[0] = bx;
+    customBotNorm_[1] = by;
+    customBotNorm_[2] = bw;
+    customBotNorm_[3] = bh;
+    if (changed) {
+        fgResetNext_ = true;
+    }
+}
+
 void MetalPresenter::SetPaused(bool paused) {
     paused_.store(paused, std::memory_order_release);
     if (paused) {
@@ -394,10 +434,36 @@ void MetalPresenter::EvictTransientTargets() {
 
 void MetalPresenter::ComputeLayout(uint32_t surfW, uint32_t surfH, bool isPortrait,
                                    const NeoDesmumeMetalGraphicsConfig& cfg,
-                                   ScreenRectPx& outTop, ScreenRectPx& outBottom) const {
+                                   ScreenRectPx& outTop, ScreenRectPx& outBottom,
+                                   bool useCustomRects,
+                                   const float* customTopNorm,
+                                   const float* customBotNorm) const {
     const float W = float(std::max(1u, surfW));
     const float H = float(std::max(1u, surfH));
     constexpr float kNdsAspect = 256.0f / 192.0f; // 4:3
+
+    if (useCustomRects && customTopNorm && customBotNorm) {
+        ScreenRectPx primary{};
+        ScreenRectPx secondary{};
+        if (customTopNorm[2] > 0.005f && customTopNorm[3] > 0.005f) {
+            primary = {customTopNorm[0] * W, customTopNorm[1] * H,
+                       customTopNorm[2] * W, customTopNorm[3] * H, true};
+        }
+        if (customBotNorm[2] > 0.005f && customBotNorm[3] > 0.005f) {
+            secondary = {customBotNorm[0] * W, customBotNorm[1] * H,
+                         customBotNorm[2] * W, customBotNorm[3] * H, true};
+        }
+        if (primary.visible || secondary.visible) {
+            if (cfg.swapScreens) {
+                outTop = secondary;
+                outBottom = primary;
+            } else {
+                outTop = primary;
+                outBottom = secondary;
+            }
+            return;
+        }
+    }
 
     uint32_t mode = cfg.layoutMode;
     if (mode == NEO_NDS_LAYOUT_AUTO) {
@@ -1607,16 +1673,23 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
     if (!layer || surfW < 2 || surfH < 2) return;
 
     NeoDesmumeMetalGraphicsConfig cfg{};
+    bool useCustomRects = false;
+    float customTopNorm[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float customBotNorm[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     {
         std::lock_guard<std::mutex> lk(cfgMutex_);
         cfg = cfg_;
+        useCustomRects = customRectsEnabled_;
+        std::memcpy(customTopNorm, customTopNorm_, sizeof(customTopNorm));
+        std::memcpy(customBotNorm, customBotNorm_, sizeof(customBotNorm));
     }
 
     @autoreleasepool {
         // 1. Compute dual-screen layout FIRST so we know whether each screen needs MetalFX Spatial
         //    (tiled input) vs high-res direct sampling (fast linear UMA memcpy ring).
         ScreenRectPx topRect{}, botRect{};
-        ComputeLayout(surfW, surfH, portrait, cfg, topRect, botRect);
+        ComputeLayout(surfW, surfH, portrait, cfg, topRect, botRect,
+                      useCustomRects, customTopNorm, customBotNorm);
         {
             std::lock_guard<std::mutex> lk(layerMutex_);
             lastTopRect_ = topRect;

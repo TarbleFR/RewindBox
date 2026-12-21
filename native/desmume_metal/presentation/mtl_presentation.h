@@ -88,6 +88,9 @@ public:
     void SetMaxDisplayHz(uint32_t hz);
     void SetExternalLayer(CAMetalLayer* layer);
     void ApplyConfig(const NeoDesmumeMetalGraphicsConfig& cfg);
+    void SetCustomScreenRects(bool enabled,
+                              float topX, float topY, float topW, float topH,
+                              float botX, float botY, float botW, float botH);
     void SetPaused(bool paused);
     void EvictTransientTargets();
 
@@ -108,7 +111,10 @@ public:
 private:
     void ComputeLayout(uint32_t surfW, uint32_t surfH, bool isPortrait,
                        const NeoDesmumeMetalGraphicsConfig& cfg,
-                       ScreenRectPx& outTop, ScreenRectPx& outBottom) const;
+                       ScreenRectPx& outTop, ScreenRectPx& outBottom,
+                       bool useCustomRects = false,
+                       const float* customTopNorm = nullptr,
+                       const float* customBotNorm = nullptr) const;
 
     struct DirectScreenBinding {
         bool active = false;
@@ -171,6 +177,9 @@ private:
 
     std::mutex cfgMutex_;
     NeoDesmumeMetalGraphicsConfig cfg_{};
+    bool customRectsEnabled_ = false;
+    float customTopNorm_[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float customBotNorm_[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 
     // Core rendering PSOs
     id<MTLRenderPipelineState> presentPso_ = nil;
