@@ -653,7 +653,7 @@ public:
         }
 
         const size_t neededBytes = totalVerts * sizeof(Nds3DVertex);
-        id<MTLBuffer>& vBuf = vertexBuf_[drawSlot_];
+        id<MTLBuffer> __strong& vBuf = vertexBuf_[drawSlot_];
         if (!vBuf || vBuf.length < neededBytes) {
             if (vBuf) gRuntime->UntrackAndDeferRelease(vBuf);
             const size_t cap = std::max<size_t>(neededBytes, 1024u * 1024u);
