@@ -7,6 +7,7 @@ abstract final class S2ArmEngineLocale {
   static const values = <String, Map<String, String>>{
     "en": {
       "unavailable": "The embedded Switch 2 engine is unavailable in this build.",
+      "unsupportedDevice": "Nintendo Switch 2 requires an iPhone 16 Pro Max or later.",
       "restartRequired": "A Switch 2 game already ran in this session. Close and reopen RewindBox before starting another one.",
       "switch1EngineLoaded": "The Switch 1 engine was loaded in this session, and it keeps the Switch 2 engine from starting. Close and reopen RewindBox, then start the Switch 2 game.",
       "notExportFolder": "This folder is not a Switch 2 console export. Select the exported game folder (it holds base/exefs/main.npdm).",
@@ -25,6 +26,7 @@ abstract final class S2ArmEngineLocale {
     },
     "fr": {
       "unavailable": "Le moteur Switch 2 intégré est indisponible dans cette version.",
+      "unsupportedDevice": "La Nintendo Switch 2 nécessite un iPhone 16 Pro Max ou ultérieur.",
       "restartRequired": "Un jeu Switch 2 a déjà été lancé dans cette session. Fermez puis rouvrez RewindBox avant d'en lancer un autre.",
       "switch1EngineLoaded": "Le moteur de la Switch 1 a été chargé dans cette session et il empêche le moteur Switch 2 de démarrer. Fermez puis rouvrez RewindBox, puis lancez le jeu Switch 2.",
       "notExportFolder": "Ce dossier n’est pas un export de console Switch 2. Sélectionnez le dossier du jeu exporté (il contient base/exefs/main.npdm).",
@@ -43,6 +45,7 @@ abstract final class S2ArmEngineLocale {
     },
     "es": {
       "unavailable": "El motor Switch 2 integrado no está disponible en esta versión.",
+      "unsupportedDevice": "Nintendo Switch 2 requiere un iPhone 16 Pro Max o posterior.",
       "restartRequired": "Ya se ejecutó un juego de Switch 2 en esta sesión. Cierra y vuelve a abrir RewindBox antes de iniciar otro.",
       "switch1EngineLoaded": "El motor de Switch 1 se cargó en esta sesión e impide que arranque el motor de Switch 2. Cierra y vuelve a abrir RewindBox y luego inicia el juego de Switch 2.",
       "notExportFolder": "Esta carpeta no es una exportación de consola Switch 2. Selecciona la carpeta del juego exportado (contiene base/exefs/main.npdm).",
@@ -61,6 +64,7 @@ abstract final class S2ArmEngineLocale {
     },
     "de": {
       "unavailable": "Die integrierte Switch-2-Engine ist in dieser Version nicht verfügbar.",
+      "unsupportedDevice": "Nintendo Switch 2 erfordert ein iPhone 16 Pro Max oder neuer.",
       "restartRequired": "In dieser Sitzung lief bereits ein Switch-2-Spiel. Schließe RewindBox und öffne es erneut, bevor du ein weiteres startest.",
       "switch1EngineLoaded": "Die Switch-1-Engine wurde in dieser Sitzung geladen und verhindert den Start der Switch-2-Engine. Schließe RewindBox, öffne es erneut und starte dann das Switch-2-Spiel.",
       "notExportFolder": "Dieser Ordner ist kein Switch-2-Konsolenexport. Wähle den Ordner des exportierten Spiels (er enthält base/exefs/main.npdm).",
@@ -79,6 +83,7 @@ abstract final class S2ArmEngineLocale {
     },
     "it": {
       "unavailable": "Il motore Switch 2 integrato non è disponibile in questa versione.",
+      "unsupportedDevice": "Nintendo Switch 2 richiede un iPhone 16 Pro Max o successivo.",
       "restartRequired": "In questa sessione è già stato eseguito un gioco Switch 2. Chiudi e riapri RewindBox prima di avviarne un altro.",
       "switch1EngineLoaded": "Il motore Switch 1 è stato caricato in questa sessione e impedisce l'avvio del motore Switch 2. Chiudi e riapri RewindBox, poi avvia il gioco Switch 2.",
       "notExportFolder": "Questa cartella non è un'esportazione dalla console Switch 2. Seleziona la cartella del gioco esportato (contiene base/exefs/main.npdm).",
@@ -97,6 +102,7 @@ abstract final class S2ArmEngineLocale {
     },
     "pt": {
       "unavailable": "O motor Switch 2 integrado não está disponível nesta versão.",
+      "unsupportedDevice": "Nintendo Switch 2 exige um iPhone 16 Pro Max ou posterior.",
       "restartRequired": "Um jogo de Switch 2 já foi executado nesta sessão. Feche e reabra o RewindBox antes de iniciar outro.",
       "switch1EngineLoaded": "O motor do Switch 1 foi carregado nesta sessão e impede o motor do Switch 2 de iniciar. Feche e reabra o RewindBox e depois inicie o jogo de Switch 2.",
       "notExportFolder": "Esta pasta não é uma exportação da consola Switch 2. Selecione a pasta do jogo exportado (contém base/exefs/main.npdm).",
@@ -115,6 +121,7 @@ abstract final class S2ArmEngineLocale {
     },
     "ru": {
       "unavailable": "Встроенный движок Switch 2 недоступен в этой версии.",
+      "unsupportedDevice": "Для Nintendo Switch 2 требуется iPhone 16 Pro Max или новее.",
       "restartRequired": "В этом сеансе уже запускалась игра Switch 2. Закройте и снова откройте RewindBox, прежде чем запускать другую.",
       "switch1EngineLoaded": "В этом сеансе был загружен движок Switch 1, и он не даёт запуститься движку Switch 2. Закройте и снова откройте RewindBox, затем запустите игру Switch 2.",
       "notExportFolder": "Эта папка не является экспортом консоли Switch 2. Выберите папку экспортированной игры (в ней есть base/exefs/main.npdm).",
@@ -133,6 +140,7 @@ abstract final class S2ArmEngineLocale {
     },
     "id": {
       "unavailable": "Mesin Switch 2 bawaan tidak tersedia dalam versi ini.",
+      "unsupportedDevice": "Nintendo Switch 2 memerlukan iPhone 16 Pro Max atau yang lebih baru.",
       "restartRequired": "Game Switch 2 sudah dijalankan di sesi ini. Tutup dan buka kembali RewindBox sebelum memulai game lain.",
       "switch1EngineLoaded": "Mesin Switch 1 dimuat di sesi ini dan mencegah mesin Switch 2 berjalan. Tutup dan buka kembali RewindBox, lalu mulai game Switch 2.",
       "notExportFolder": "Folder ini bukan ekspor konsol Switch 2. Pilih folder game yang diekspor (berisi base/exefs/main.npdm).",
@@ -151,6 +159,7 @@ abstract final class S2ArmEngineLocale {
     },
     "ja": {
       "unavailable": "このバージョンでは内蔵Switch 2エンジンを利用できません。",
+      "unsupportedDevice": "Nintendo Switch 2 には iPhone 16 Pro Max 以降が必要です。",
       "restartRequired": "このセッションではすでに Switch 2 のゲームを起動しました。別のゲームを始める前に、RewindBox を閉じて開き直してください。",
       "switch1EngineLoaded": "このセッションで Switch 1 のエンジンが読み込まれたため、Switch 2 のエンジンを起動できません。RewindBox を閉じて開き直してから、Switch 2 のゲームを起動してください。",
       "notExportFolder": "このフォルダはSwitch 2本体のエクスポートではありません。エクスポートしたゲームのフォルダ（base/exefs/main.npdmを含む）を選択してください。",
@@ -169,6 +178,7 @@ abstract final class S2ArmEngineLocale {
     },
     "ko": {
       "unavailable": "이 버전에서는 내장 Switch 2 엔진을 사용할 수 없습니다.",
+      "unsupportedDevice": "Nintendo Switch 2는 iPhone 16 Pro Max 이상이 필요합니다.",
       "restartRequired": "이번 세션에서 이미 Switch 2 게임을 실행했습니다. 다른 게임을 시작하기 전에 RewindBox를 닫았다가 다시 여세요.",
       "switch1EngineLoaded": "이번 세션에서 Switch 1 엔진이 로드되어 Switch 2 엔진을 시작할 수 없습니다. RewindBox를 닫았다가 다시 연 뒤 Switch 2 게임을 시작하세요.",
       "notExportFolder": "이 폴더는 Switch 2 본체 내보내기가 아닙니다. 내보낸 게임 폴더(base/exefs/main.npdm 포함)를 선택하세요.",
@@ -187,6 +197,7 @@ abstract final class S2ArmEngineLocale {
     },
     "zh": {
       "unavailable": "此版本无法使用内置 Switch 2 引擎。",
+      "unsupportedDevice": "Nintendo Switch 2 需要 iPhone 16 Pro Max 或更新机型。",
       "restartRequired": "本次会话已运行过一款 Switch 2 游戏。启动另一款游戏前，请关闭并重新打开 RewindBox。",
       "switch1EngineLoaded": "本次会话已加载 Switch 1 引擎，它会阻止 Switch 2 引擎启动。请关闭并重新打开 RewindBox，然后启动 Switch 2 游戏。",
       "notExportFolder": "此文件夹不是 Switch 2 主机导出。请选择导出的游戏文件夹（其中包含 base/exefs/main.npdm）。",
@@ -205,6 +216,7 @@ abstract final class S2ArmEngineLocale {
     },
     "zh_Hant": {
       "unavailable": "此版本無法使用內建 Switch 2 引擎。",
+      "unsupportedDevice": "Nintendo Switch 2 需要 iPhone 16 Pro Max 或更新機型。",
       "restartRequired": "本次工作階段已執行過一款 Switch 2 遊戲。啟動另一款遊戲前，請關閉並重新開啟 RewindBox。",
       "switch1EngineLoaded": "本次工作階段已載入 Switch 1 引擎，它會阻止 Switch 2 引擎啟動。請關閉並重新開啟 RewindBox，然後啟動 Switch 2 遊戲。",
       "notExportFolder": "此資料夾不是 Switch 2 主機匯出。請選擇匯出的遊戲資料夾（其中包含 base/exefs/main.npdm）。",

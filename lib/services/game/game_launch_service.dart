@@ -432,6 +432,15 @@ class GameLaunchService {
       if (Platform.isIOS &&
           system.folderName.toLowerCase() ==
               S2ArmInternalService.systemFolder) {
+        final runtime = await S2ArmInternalService.availability();
+        if (!context.mounted) return GameLaunchResult.failure('', '');
+        if (runtime.state == S2ArmRuntimeState.unsupportedDevice) {
+          final locale = Localizations.localeOf(context);
+          return GameLaunchResult.failure(
+            s2armLaunchMessage(locale, 'unsupportedDevice'),
+            'S2Arm: unsupportedDevice\n${runtime.detail ?? ''}',
+          );
+        }
         final s2armAllowed = await EmbeddedEnginePolicy.instance.allowsSystem(
           system,
         );

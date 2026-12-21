@@ -23,6 +23,7 @@
 #import <sys/clonefile.h>
 #import <sys/mount.h>
 #import <sys/stat.h>
+#import <sys/sysctl.h>
 
 static NSString *const kChannel = @"neostation/s2arm_internal";
 static NSString *const kProgressMethod = @"prepareProgress";
@@ -41,6 +42,33 @@ static NSTimeInterval const kCompletionTimeout = 120.0;
 static uint64_t const kBootQuiesceNs = 2000000000ull;   // 2 s with no hook activity after boot code served = detach
 
 static void s2arm_session_ended(int code, const char *reason, void *context);
+
+// Reads the hardware model identifier (e.g. "iPhone17,2" for iPhone 16 Pro Max).
+static NSString *S2ArmCurrentDeviceMachine(void) {
+  char buf[128] = {0};
+  size_t len = sizeof(buf) - 1;
+  if (sysctlbyname("hw.machine", buf, &len, NULL, 0) != 0 || len == 0) return @"";
+  buf[sizeof(buf) - 1] = '\0';
+  return [NSString stringWithUTF8String:buf] ?: @"";
+}
+
+// Switch 2 (S2Arm) is unavailable on iPhones below iPhone 16 Pro Max:
+//   - iPhone1,1 .. iPhone16,2 (up to iPhone 15 Pro Max): unsupported
+//   - iPhone17,1 (iPhone 16 Pro), iPhone17,3 (16), iPhone17,4 (16 Plus), iPhone17,5 (16e): unsupported
+//   - iPhone17,2 (iPhone 16 Pro Max): supported
+//   - iPhone18,x+ (iPhone 17 family, iPhone Duo, future iPhones): supported
+//   - Non-iPhone Apple hardware (iPad*, simulator): unaffected
+static BOOL S2ArmIsSupportedDeviceMachine(NSString * _Nullable machine) {
+  if (machine.length == 0) return YES;
+  if (![machine hasPrefix:@"iPhone"]) return YES;
+  const char *s = machine.UTF8String;
+  if (!s) return NO;
+  int major = 0, minor = 0;
+  if (sscanf(s, "iPhone%d,%d", &major, &minor) != 2) return NO;
+  if (major >= 18) return YES;
+  if (major == 17) return minor == 2;
+  return NO;
+}
 
 // Documents/env.txt applied before this bridge's own defaults, with the rules of the engine's
 // reader (runtime/src/envfile.c): KEY=VALUE per line, '#' comments, KEY in [A-Z0-9_], the value
@@ -604,7 +632,9 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
         fileExistsAtPath:[NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"NS2Pro.framework/NS2Pro"]];
   }
   BOOL floorMet = os.majorVersion >= 18;  // S2Arm.app deployment target
-  BOOL available = enginePresent && floorMet;
+  NSString *deviceMachine = S2ArmCurrentDeviceMachine();
+  BOOL deviceSupported = S2ArmIsSupportedDeviceMachine(deviceMachine);
+  BOOL available = enginePresent && floorMet && deviceSupported;
   BOOL helperPresent = S2ArmFindHelperBundleIdentifier() != nil;
   BOOL systemDataPresent = S2ArmShippedSystemData() != nil;
   BOOL engineLoaded = rb_s2arm_engine_loaded() != 0;
@@ -613,6 +643,8 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
                         !self.graphicsRetry && S2ArmCanSwitchTitle();
   return @{
     @"available" : @(available),
+    @"deviceSupported" : @(deviceSupported),
+    @"deviceMachine" : deviceMachine ?: @"",
     @"enginePresent" : @(enginePresent),
     @"ns2proPresent" : @(ns2pro),
     @"iosMajor" : @(os.majorVersion),
@@ -642,6 +674,10 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
 }
 
 - (void)stageGraphicsAtStartup:(FlutterResult)result {
+  if (!S2ArmIsSupportedDeviceMachine(S2ArmCurrentDeviceMachine())) {
+    result(nil);
+    return;
+  }
   // Serialize cache writes with normal preparation. A play request takes over the
   // same transaction at its last complete file, even if the player taps immediately.
   dispatch_async(self.workQueue, ^{
@@ -675,6 +711,12 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
 }
 
 - (void)prepareGame:(id)arguments result:(FlutterResult)result {
+  NSString *deviceMachine = S2ArmCurrentDeviceMachine();
+  if (!S2ArmIsSupportedDeviceMachine(deviceMachine)) {
+    s2arm_journal("prepare", "refused", "\"reason\":\"unsupportedDevice\",\"machine\":\"%s\"", deviceMachine.UTF8String ?: "");
+    result(@{@"success" : @NO, @"code" : @"unsupportedDevice", @"diagnostic" : @"Switch 2 requires iPhone 16 Pro Max or later."});
+    return;
+  }
   if (![arguments isKindOfClass:NSDictionary.class] || ![arguments[@"exportFolder"] isKindOfClass:NSString.class]) {
     result(@{@"success" : @NO, @"code" : S2ArmErrorInvalidArguments});
     return;
@@ -727,6 +769,12 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
 #pragma mark - launch
 
 - (void)launchGame:(id)arguments result:(FlutterResult)result {
+  NSString *deviceMachine = S2ArmCurrentDeviceMachine();
+  if (!S2ArmIsSupportedDeviceMachine(deviceMachine)) {
+    s2arm_journal("launch", "refused", "\"reason\":\"unsupportedDevice\",\"machine\":\"%s\"", deviceMachine.UTF8String ?: "");
+    result(@{@"success" : @NO, @"error" : @"unsupportedDevice", @"diagnostic" : @"Switch 2 requires iPhone 16 Pro Max or later."});
+    return;
+  }
   if (![arguments isKindOfClass:NSDictionary.class]) {
     s2arm_journal("launch", "refused", "\"reason\":\"invalidArguments\"");
     result(@{@"success" : @NO, @"error" : S2ArmErrorInvalidArguments});
@@ -1454,6 +1502,12 @@ static void catalogProgress(void *ctx, uint64_t done, uint64_t total) {
 }
 
 - (void)syncShaderCatalog:(id)arguments result:(FlutterResult)result {
+  NSString *deviceMachine = S2ArmCurrentDeviceMachine();
+  if (!S2ArmIsSupportedDeviceMachine(deviceMachine)) {
+    s2arm_journal("catalog", "refused", "\"code\":\"unsupportedDevice\",\"machine\":\"%s\"", deviceMachine.UTF8String ?: "");
+    result(@{@"success" : @NO, @"code" : @"unsupportedDevice", @"diagnostic" : @"Switch 2 requires iPhone 16 Pro Max or later."});
+    return;
+  }
   NSDictionary *args = [arguments isKindOfClass:NSDictionary.class] ? arguments : @{};
   NSString *exportFolder = [args[@"exportFolder"] isKindOfClass:NSString.class] ? args[@"exportFolder"] : nil;
   NSString *nxnativeCatalogPath = [args[@"nxnativeCatalogPath"] isKindOfClass:NSString.class] ? args[@"nxnativeCatalogPath"] : nil;

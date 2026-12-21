@@ -38,11 +38,13 @@ void main() {
   });
 
   test('every engine state the Consoles row and launch can report has a message', () {
-    for (final key in ['engineMissing', 'systemDataMissing', 'jitHelperMissing', 'unsupportedPlatform', 'unknown', 'busy']) {
+    for (final key in ['engineMissing', 'systemDataMissing', 'jitHelperMissing', 'unsupportedDevice', 'unsupportedPlatform', 'unknown', 'busy']) {
       final text = S2ArmInternalService.localizedError(const Locale('en'), key);
       expect(text, isNotEmpty, reason: key);
     }
     expect(S2ArmInternalService.localizedError(const Locale('en'), 'engineMissing'),
         S2ArmEngineLocale.text(const Locale('en'), 'engineChainMissing'));
+    expect(S2ArmInternalService.localizedError(const Locale('en'), 'unsupportedDevice'),
+        S2ArmEngineLocale.text(const Locale('en'), 'unsupportedDevice'));
   });
 }

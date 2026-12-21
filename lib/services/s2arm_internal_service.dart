@@ -28,6 +28,7 @@ enum S2ArmRuntimeState {
   jitHelperMissing,    // the S2Arm JIT helper extension is absent
   systemDataMissing,   // the engine's system data is absent
   requiresIOS26,       // the universal JIT handshake needs iOS 26
+  unsupportedDevice,   // iPhone below iPhone 16 Pro Max
   unsupportedPlatform, // not iOS
   unknown,
 }
@@ -419,6 +420,8 @@ abstract final class S2ArmInternalService {
         return 'jitUnavailable';
       case 'cancelled':
         return 'cancelled';
+      case 'unsupportedDevice':
+        return 'unsupportedDevice';
       case 'unavailable':
       case 'runtimeUnavailable':
       case 'unsupportedPlatform':
@@ -445,6 +448,21 @@ abstract final class S2ArmInternalService {
   /// framework change while it runs.
   static Future<S2ArmRuntimeAvailability> availability() async => _availability ??= await _readAvailability();
 
+  /// Whether an Apple `hw.machine` identifier meets the Switch 2 hardware floor
+  /// (iPhone 16 Pro Max = `iPhone17,2`, or any `iPhone18,x`+ generation).
+  /// Non-iPhone hardware (iPad / simulator) is unaffected.
+  static bool isSupportedDeviceMachine(String? machine) {
+    if (machine == null || machine.isEmpty) return true;
+    if (!machine.startsWith('iPhone')) return true;
+    final match = RegExp(r'^iPhone(\d+),(\d+)$').firstMatch(machine);
+    if (match == null) return false;
+    final major = int.parse(match.group(1)!);
+    final minor = int.parse(match.group(2)!);
+    if (major >= 18) return true;
+    if (major == 17) return minor == 2;
+    return false;
+  }
+
   static Future<S2ArmRuntimeAvailability> _readAvailability() async {
     if (defaultTargetPlatform != TargetPlatform.iOS) {
       return const S2ArmRuntimeAvailability(S2ArmRuntimeState.unsupportedPlatform);
@@ -454,9 +472,18 @@ abstract final class S2ArmInternalService {
     // switch stayed off and the row's reason was not known).
     LoggerService.instance.i('S2Arm status: ${{
       for (final key in const ['enginePresent', 'systemDataPresent', 'helperPresent', 'iosMajor', 'universalHandshake',
-          'available', 'ns2proPresent', 'directChain', 'melonxCoreLoaded', 'engineLoaded'])
+          'deviceSupported', 'deviceMachine', 'available', 'ns2proPresent', 'directChain', 'melonxCoreLoaded', 'engineLoaded'])
         key: report[key],
     }}');
+    final machine = report['deviceMachine']?.toString();
+    final deviceBlocked = (report.containsKey('deviceSupported') && !flag(report['deviceSupported'])) ||
+        (machine != null && machine.isNotEmpty && !isSupportedDeviceMachine(machine));
+    if (deviceBlocked) {
+      return S2ArmRuntimeAvailability(
+        S2ArmRuntimeState.unsupportedDevice,
+        detail: (machine != null && machine.isNotEmpty) ? machine : null,
+      );
+    }
     if (!flag(report['enginePresent'])) return const S2ArmRuntimeAvailability(S2ArmRuntimeState.engineMissing);
     if (!flag(report['systemDataPresent'])) return const S2ArmRuntimeAvailability(S2ArmRuntimeState.systemDataMissing);
     if (!flag(report['helperPresent'])) return const S2ArmRuntimeAvailability(S2ArmRuntimeState.jitHelperMissing);

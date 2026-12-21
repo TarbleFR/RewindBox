@@ -80,11 +80,17 @@ class _S2ArmInternalPlaylistActionsState
 
   /// [action] 'folder' (an export folder) or 'nup' (NUP containers).
   Future<void> _import(String action) async {
+    final locale = Localizations.maybeLocaleOf(context) ?? const Locale('en');
+    final runtime = await S2ArmInternalService.availability();
+    if (!mounted) return;
+    if (runtime.state == S2ArmRuntimeState.unsupportedDevice) {
+      _notice(Switch2LibraryLocale.forLocale(locale, 'unsupportedDevice'));
+      return;
+    }
     final control = S2ArmImportControl();
     final progress = ValueNotifier<S2ArmImportProgress?>(null);
     final navigator = Navigator.of(context, rootNavigator: true);
     final messenger = ScaffoldMessenger.maybeOf(context);
-    final locale = Localizations.maybeLocaleOf(context) ?? const Locale('en');
     final themes = InheritedTheme.capture(from: context, to: navigator.context);
     DialogRoute<void>? dialog;
     void showProgress() {
@@ -1278,4 +1284,6 @@ String s2armElapsedText(Locale locale, Duration elapsed) {
 String s2armLaunchMessage(Locale locale, String? error) =>
     error == 'requiresIOS26'
     ? Switch2LibraryLocale.forLocale(locale, 'requiresIOS26')
+    : error == 'unsupportedDevice'
+    ? Switch2LibraryLocale.forLocale(locale, 'unsupportedDevice')
     : S2ArmInternalService.localizedError(locale, error);

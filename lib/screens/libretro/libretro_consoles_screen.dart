@@ -252,6 +252,8 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
     switch (_s2arm?.state) {
       case S2ArmRuntimeState.requiresIOS26:
         return Switch2LibraryLocale.forLocale(_locale, 'requiresIOS26');
+      case S2ArmRuntimeState.unsupportedDevice:
+        return Switch2LibraryLocale.forLocale(_locale, 'unsupportedDevice');
       case S2ArmRuntimeState.systemDataMissing:
         return S2ArmEngineLocale.text(_locale, 'systemDataMissing');
       case S2ArmRuntimeState.jitHelperMissing:
@@ -601,7 +603,7 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
       for (final entry in _listed)
         if (((entry.engine != ConsoleEngine.xenia &&
                     entry.engine != ConsoleEngine.s2arm) ||
-                _policy.isConsoleEnabled(entry.id)) &&
+                (_policy.isConsoleEnabled(entry.id) && !_unavailable(entry))) &&
             !LibretroMainMenu.stateOfEntry(
               entry,
               provider.detectedSystems,
@@ -1007,13 +1009,18 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
     final console = entry.libretro;
     final engineOn = _policy.isConsoleEnabled(entry.id);
     final engineAllowed = _policy.allows(entry.id);
+    final s2armDeviceBlocked =
+        entry.engine == ConsoleEngine.s2arm &&
+        _s2arm?.state == S2ArmRuntimeState.unsupportedDevice;
     final switches = <Widget>[
       _switch(
         context,
         key: ValueKey('console-visible-${entry.id}'),
         label: _c(ConsoleManagerLocale.visibleLabel),
         value: state.isPresent,
-        onChanged: busy ? null : (value) => _setVisible(entry, value),
+        onChanged: busy || (s2armDeviceBlocked && !state.isPresent)
+            ? null
+            : (value) => _setVisible(entry, value),
       ),
       if (entry.hasEmbeddedEngine)
         _switch(

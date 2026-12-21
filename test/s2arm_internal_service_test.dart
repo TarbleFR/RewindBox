@@ -90,7 +90,7 @@ void main() {
       final keys = {
         for (final code in ['engineRestartRequired', 'notExportFolder', 'exportInvalid', 'gameUnsupported', 'rewriterFailed',
                             'storageError', 'insufficientSpace', 'systemDataMissing', 'engineChainMissing', 'jitUnavailable',
-                            'cancelled', 'unavailable', 'switch1EngineLoaded', 'nupInvalid', 'nupIo', 'x'])
+                            'cancelled', 'unsupportedDevice', 'unavailable', 'switch1EngineLoaded', 'nupInvalid', 'nupIo', 'x'])
           S2ArmInternalService.messageKey(code),
       };
       expect(S2ArmEngineLocale.values.length, 12);
@@ -137,8 +137,49 @@ void main() {
       expect(await stateFor(booleans), S2ArmRuntimeState.ready);
       expect(await stateFor({...booleans, 'enginePresent': false}), S2ArmRuntimeState.engineMissing);
       expect(await stateFor({...booleans, 'universalHandshake': false, 'iosMajor': 18}), S2ArmRuntimeState.requiresIOS26);
+      expect(
+        await stateFor({...booleans, 'deviceSupported': false, 'deviceMachine': 'iPhone17,1', 'available': false}),
+        S2ArmRuntimeState.unsupportedDevice,
+      );
+      expect(
+        await stateFor({...booleans, 'deviceSupported': false, 'deviceMachine': 'iPhone16,2', 'iosMajor': 18, 'universalHandshake': false, 'available': false}),
+        S2ArmRuntimeState.unsupportedDevice,
+        reason: 'hardware floor is reported before the iOS 26 requirement',
+      );
+      expect(
+        await stateFor({...booleans, 'deviceSupported': true, 'deviceMachine': 'iPhone17,2'}),
+        S2ArmRuntimeState.ready,
+      );
       expect(S2ArmInternalService.flag('1'), isFalse, reason: 'only true or a number');
       expect(S2ArmInternalService.flag(null), isFalse);
+    });
+
+    test('iPhone hardware floor allows iPhone 16 Pro Max (iPhone17,2) and newer only', () {
+      for (final unsupported in const [
+        'iPhone14,2', // iPhone 13 Pro
+        'iPhone15,3', // iPhone 14 Pro Max
+        'iPhone16,1', // iPhone 15 Pro
+        'iPhone16,2', // iPhone 15 Pro Max
+        'iPhone17,1', // iPhone 16 Pro
+        'iPhone17,3', // iPhone 16
+        'iPhone17,4', // iPhone 16 Plus
+        'iPhone17,5', // iPhone 16e
+        'iPhoneBad',
+      ]) {
+        expect(S2ArmInternalService.isSupportedDeviceMachine(unsupported), isFalse, reason: unsupported);
+      }
+      for (final supported in const [
+        'iPhone17,2', // iPhone 16 Pro Max
+        'iPhone18,1', // iPhone 17 Pro
+        'iPhone18,2', // iPhone 17 Pro Max
+        'iPhone18,3', // iPhone 17
+        'iPhone18,4', // iPhone Air
+        'iPhone19,1', // future generation
+        'iPad16,6',   // iPad Pro unaffected
+        'arm64',      // Simulator unaffected
+      ]) {
+        expect(S2ArmInternalService.isSupportedDeviceMachine(supported), isTrue, reason: supported);
+      }
     });
   });
 
