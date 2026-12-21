@@ -1,0 +1,434 @@
+Subject: [PATCH 0482] S2Arm: reconcile prewarm, archive, registration, and QoS contradictions
+
+Coherence pass across patches 0387/0393/0398/0424/0431/0461/0462/0464/0465/0474/0475/0476/0477/0480/0481:
+1. 0481 vs 0398/0393 (warm_pick_row / rb_run_tiers): evaluate fairIdle2w before yield/defer
+   checks and restore rb_warm_fair_floor=(w==0) so the second pre-3D Fair worker is not parked
+   by bind-ahead registration count or (w != 0 && g_wu_q.count), while still yielding to live
+   observed compiles (rb_disk_observed_busy).
+2. 0480 vs par_writer / legacy promotion (rb_archive_mode / rb_par_compact_idle_ok / pso_archive.h):
+   pause archive writes during Serious active-3D gameplay (while still draining on stop or in menus),
+   gate compaction and legacy->v2 promotion with active-3D/first-use checks and a bounded session cap
+   (S2A_RB_LEGACY_PROMOTE_CAP, default 256), and lower 0475's runtime halving threshold from >64 to >32.
+3. 0462/0465 vs 0431/0424 (rb_high_qos_msl_compile): keep USER_INTERACTIVE strictly for submit,
+   update the 0424 log line, and let USER_INITIATED callers run directly when cool/pre-3D with no
+   submit wait so 0431's cap=2 works without bouncing through serial rb.urgent.msl (keeping 0462's
+   strict serialization during active 3D, Fair+ heat, or live first-use waits).
+4. 0461/0465/0474 vs 0387 + rb_stage_disk.inc: pause s2a.stage-disk until tier=hot/cold finishes
+   and during active 3D / Serious heat / first-use cooldown; honor explicit S2A_RB_STAGE_DISK_ORPHANS=0
+   for disk_tail injection.
+5. 0476 vs 0475 (rb_archive_preopen.inc): remove unordered 64-file F_RDADVISE pre-scan before
+   startup-archives.plist and skip duplicate rb_apfs_advise_file() calls on already-advised archives.
+6. rb_registration.inc + warm_task: gate deferred drains with active-3D and first-use cooldown,
+   isolate UTILITY deferred drains on dedicated s2a.nvn2.register.defer (drained at session stop)
+   instead of mixing onto USER_INITIATED g_rb_registration_msl_q, and cap warm_task promoted rows
+   to 1 observed lane during Fair+ active 3D.
+
+---
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 0bd7adc55..8fd9f9ab0 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -14238,7 +14238,9 @@ static int rb_archive_enabled(void) {
+ static int rb_archive_mode(void) {
+ #if TARGET_OS_IOS
+     if (rb_archive_enabled()) {
+-        if (!rb_lowva_spec_ok(0)) return RB_ARCHIVE_PAUSE;
++        // RewindBox (patch 0482): align par_writer with 0480 so Serious active-3D gameplay
++        // pauses archive compilation, while still draining normally in menus or on stop.
++        if (!rb_lowva_spec_ok(0) || (!nvn_be_stopping() && rb_active3d_serious())) return RB_ARCHIVE_PAUSE;
+         uint64_t room = rb_ios_headroom();
+         int th = rb_cached_thermal();
+         if (th <= 1 && room != UINT64_MAX && room > (512ull << 20)) return RB_ARCHIVE_DRAIN;
+@@ -14266,7 +14268,8 @@ static int rb_promoted_on(void) {
+ } while (0)
+ #define RB_PAR_FU_WAITING() (rb_fu_burst_active() != 0)
+ static int rb_par_compact_idle_ok(void) {
+-    if (rb_bulk_busy() || rb_cached_thermal() > 1) return 0;
++    if (rb_bulk_busy() || (rb_warm_pause_3d_on() && rb_gpu_active()) ||
++        rb_fu_burst_active() || rb_cached_thermal() > 1) return 0;
+ #if TARGET_OS_IPHONE
+     uint64_t r = rb_ios_headroom();
+     if (r != UINT64_MAX && r < (1024ull << 20)) return 0;
+@@ -14850,7 +14853,7 @@ static int rb_obs_msl_qos_on(void) {
+     if (v < 0) {
+         const char *e = getenv("S2A_RB_OBS_MSL_QOS");
+         v = (e && !strcmp(e, "0")) ? 0 : 1;
+-        MLOG("RewindBox (patch 0424): dedicated USER_INTERACTIVE queue rb.urgent.msl for urgent observed compiles: %s (S2A_RB_OBS_MSL_QOS%s)",
++        MLOG("RewindBox (patch 0424/0462/0482): USER_INITIATED queue rb.urgent.msl for off-submit urgent compiles (USER_INTERACTIVE reserved for submit): %s (S2A_RB_OBS_MSL_QOS%s)",
+              v ? "on" : "off", v ? "=0 disables" : "=0");
+     }
+     return v;
+@@ -14876,6 +14879,15 @@ static id<MTLLibrary> rb_high_qos_msl_compile(id<MTLDevice> device, NSString *sr
+     int rp = 0;
+     pthread_get_qos_class_np(pthread_self(), &qc, &rp);
+     if (is_submit && qc == QOS_CLASS_USER_INTERACTIVE) return s2a_mtl_source(device, src, options, error);
++    // RewindBox (patch 0482): reconcile 0431 and 0462 — when already at USER_INITIATED in
++    // cool pre-3D/idle with no submit wait, run directly so 0431's cap=2 parallel compiles
++    // work without bouncing through a serial queue; keep 0462's serial rb.urgent.msl during
++    // active 3D, Fair+ heat, or live first-use waits.
++    if (!is_submit && qc == QOS_CLASS_USER_INITIATED && rb_urgent_par2_on() &&
++        rb_cached_thermal() == 0 && !rb_bulk_busy() && !rb_gpu_active() &&
++        !atomic_load_explicit(&g_fu_waiting, memory_order_relaxed)) {
++        return s2a_mtl_source(device, src, options, error);
++    }
+     static dispatch_queue_t submit_q, urgent_q;
+     static dispatch_once_t once;
+     dispatch_once(&once, ^{
+@@ -21198,6 +21210,11 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+                 break;
+             }
+         }
++        // RewindBox (patch 0482): evaluate fairIdle2w before yield/defer checks so 0481's
++        // second pre-3D Fair worker is not parked by bind-ahead registration count or (w != 0 && g_wu_q.count),
++        // while still yielding immediately to active observed draws (rb_disk_observed_busy).
++        BOOL fairIdle2w = background && !required && !rb_cold_worker && rb_idle_default_worker == 1 &&
++            !active3d && rb_cached_thermal() == 1 && w >= 0 && w < 2 && rb_warm_fair_2w_on();
+         BOOL fairUrgentBusy = background && !required && rb_warm_fair_floor && rb_cached_thermal() >= 1 &&
+             (atomic_load_explicit(&g_rb_fair_session_busy, memory_order_acquire) || rb_disk_observed_busy() ||
+              atomic_load_explicit(&g_rb_burst_live, memory_order_relaxed) > 0);
+@@ -21205,7 +21222,9 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+             i = g_wu_q.firstObject.longValue;
+             [g_wu_q removeObjectAtIndex:0];
+         }
+-        BOOL yieldToRegistration = specYield && i < 0 && ((w != 0 && g_wu_q.count) || observedBusy);
++        BOOL yieldToRegistration = specYield && i < 0 &&
++            (((w != 0 && !fairIdle2w) && g_wu_q.count) ||
++             (fairIdle2w ? rb_disk_observed_busy() : observedBusy));
+         // Preserve the cursor and the priority queue. Already registered pairs still drain,
+         // while blind manifest scanning and speculative route hints pause during active 3D
+         // gameplay (including sustained >= 12 ms 30 Hz GPU play) unless S2A_RB_ECORE_WARM_IN_3D=1.
+@@ -21244,8 +21263,6 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+         }
+         // warm_prepare's foreground workers do not run inside rb_run_tiers.
+         // Its primary worker shares the nominal lease with strict verification.
+-        BOOL fairIdle2w = background && !required && !rb_cold_worker && rb_idle_default_worker == 1 &&
+-            !active3d && rb_cached_thermal() == 1 && w >= 0 && w < 2 && rb_warm_fair_2w_on();
+         int startup = (!background || fairIdle2w) ? RB_LEASE_FOREGROUND
+                     : (rb_startup_worker || rb_warm_fair_floor) ? RB_LEASE_HOT_TIER
+                     : RB_LEASE_OPTIONAL;
+@@ -21413,14 +21430,18 @@ static void warm_task(WarmTask *t) {
+     // ordering. Only the background owner of this row waits. Even when all
+     // observed slots are busy, preserve the two active compiler limit.
+     dispatch_semaphore_t done = dispatch_semaphore_create(0);
+-    if (rb_observed_admit(&g_observed, ^{
++    // RewindBox (patch 0482): cap promoted prewarm rows to a single observed P-core lane
++    // during Fair+ active 3D gameplay (matching rb_observed_enqueue under Serious heat).
++    int singleLane = rb_active3d_serious() ||
++        ((rb_bulk_busy() || (rb_warm_pause_3d_on() && rb_gpu_active())) && rb_cached_thermal() >= 1);
++    if (rb_observed_admit_ex(&g_observed, ^{
+         if (!nvn_be_stopping() && !dm_gfx_session_stopping()) {
+             rb_warm_context = YES;
+             g_rb_picked_hint = 0;
+             warm_task_local(t);  // Includes its stage libraries and variants.
+         }
+         dispatch_semaphore_signal(done);
+-    }, 1)) dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
++    }, 1, singleLane)) dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+     rb_warm_context = NO;
+ }
+ static int rb_ios_shader_headroom_ok(void) {
+@@ -22112,7 +22133,9 @@ static NSArray<WarmTask *> *rb_inject_shader_first_tasks(NSArray<WarmTask *> *ta
+     NSMutableArray<WarmTask *> *diskTasks = [NSMutableArray array];
+     NSUInteger diskBudget = seenKeys.count < safeBudget ? safeBudget - seenKeys.count : 0;
+     const char *fbPath = getenv("DM_MSL_FALLBACK");
+-    if (diskBudget > 0 && rb_ios_prewarm_headroom_ok() &&
++    const char *orphEnv = getenv("S2A_RB_STAGE_DISK_ORPHANS");
++    BOOL diskTailAllowed = !(orphEnv && !strcmp(orphEnv, "0"));
++    if (diskTailAllowed && diskBudget > 0 && rb_ios_prewarm_headroom_ok() &&
+         fbPath && *fbPath && strcmp(fbPath, "/dev/null") != 0 &&
+         !nvn_be_stopping() && !dm_gfx_session_stopping()) {
+         static const int host[] = {0, 1, 5, 2, 3, 4}; // reflection order: vs, ps, cs, gs, ts, ms
+@@ -22229,7 +22252,7 @@ static void rb_run_tiers(NSArray<NSString *> *paths) {
+                         rb_cold_worker = 0;
+                         rb_idle_default_worker = idleLevel;
+                         rb_hot_utility_worker = (idleLevel == 0 && canStepUp) ? 1 : 0;
+-                        rb_warm_fair_floor = (w == 0) || (idleLevel == 1 && w == 1 && rb_warm_fair_2w_on());
++                        rb_warm_fair_floor = (w == 0);
+                         warm_background_rows(tasks, &next, w, 0);
+                         rb_idle_default_worker = 0;
+                         rb_hot_utility_worker = 0;
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 9e4f03bff..d8e2abd00 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -61,6 +61,7 @@ static int session_wait_backend(void) {
+     if (g_rb_bind_q) dispatch_group_async(prefetch_done,g_rb_bind_q,^{});
+     if (g_rb_registration_q) dispatch_group_async(prefetch_done,g_rb_registration_q,^{});
+     if (g_rb_registration_msl_q) dispatch_group_async(prefetch_done,g_rb_registration_msl_q,^{});
++    if (g_rb_registration_defer_q) dispatch_group_async(prefetch_done,g_rb_registration_defer_q,^{});
+     if (g_rb_export_q) dispatch_group_async(prefetch_done,g_rb_export_q,^{});
+     if (g_rb_startup_q) dispatch_group_async(prefetch_done,g_rb_startup_q,^{});
+     if (g_rb_orph_q) dispatch_group_async(prefetch_done,g_rb_orph_q,^{});
+diff --git a/graphics/nvn/gfx/nvn/pso_archive.h b/graphics/nvn/gfx/nvn/pso_archive.h
+index 8ee79ceef..23fe5b4df 100644
+--- a/graphics/nvn/gfx/nvn/pso_archive.h
++++ b/graphics/nvn/gfx/nvn/pso_archive.h
+@@ -90,6 +90,7 @@ static NSString *g_par_legacy_dir;
+ static NSMutableSet<NSString *> *g_par_legacy_have;
+ static NSMutableDictionary<NSString *, NSString *> *g_par_legacy_batches;
+ static _Atomic uint64_t g_par_legacy_hits;
++static _Atomic uint64_t g_par_legacy_promoted;
+ static NSMutableSet<NSString *> *g_par_compact_files;
+ static NSMutableSet<NSString *> *g_par_compact_pending;
+ static NSMutableSet<NSString *> *g_par_pinned_keys;
+@@ -998,7 +999,7 @@ static NSUInteger par_write_batch_try(NSArray<NSArray *> *items, RBArchiveSerial
+         }
+         if (keys.count) ok = par_serialize(a, path, keys, &serialize_refused, &e);
+         uint64_t until = atomic_load(&g_par_close_until);
+-        if (serialize_refused && rb_archive_big_batch_on() && keys.count > 64u && !par_close_expired(until, RB_PAR_WRITE_MODE())) {
++        if (serialize_refused && rb_archive_big_batch_on() && keys.count > 32u && !par_close_expired(until, RB_PAR_WRITE_MODE())) {
+             NSUInteger halved = keys.count / 2u;
+             if (halved < 32u) halved = 32u;
+             NSUInteger curCap = atomic_load_explicit(&g_par_runtime_batch_cap, memory_order_relaxed);
+@@ -1556,12 +1557,38 @@ static int rb_promote_legacy_batch_on(void) {
+     }
+     return r;
+ }
+-static BOOL rb_par_is_legacy_batch(NSString *key) {
+-    if (!key) return NO;
++static uint64_t rb_legacy_promote_cap(void) {
++    // RewindBox (patch 0482): bound per-session legacy->v2 promotions and require idle/low-VA
++    // headroom (RB_PAR_COMPACT_IDLE_OK), matching par_try_claim_compact.
++    static _Atomic int64_t v = -1;
++    int64_t r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_LEGACY_PROMOTE_CAP");
++        r = (e && *e) ? strtoll(e, NULL, 10) : 256;
++        if (r < 0) r = 0;
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return (uint64_t)r;
++}
++static BOOL par_try_claim_legacy_promote(NSString *key) {
++    if (!key || !g_par_on || g_par_harvest || !par_write_in_place ||
++        RB_PAR_SUBMIT_THREAD() || RB_PAR_URGENT_THREAD()) return NO;
++    uint64_t cap = rb_legacy_promote_cap();
++    if (!cap || atomic_load_explicit(&g_par_legacy_promoted, memory_order_relaxed) >= cap) return NO;
++    BOOL allowBatch = rb_promote_legacy_batch_on() != 0;
+     pthread_mutex_lock(&g_par_mu);
+-    BOOL batched = g_par_legacy_batches && g_par_legacy_batches[key] != nil;
++    BOOL ok = ![g_par_have containsObject:key] &&
++              ![g_par_pending_keys containsObject:key] &&
++              (allowBatch || !(g_par_legacy_batches && g_par_legacy_batches[key] != nil));
+     pthread_mutex_unlock(&g_par_mu);
+-    return batched;
++    if (!ok) return NO;
++    if (!RB_PAR_COMPACT_IDLE_OK() || !RB_PAR_ARCHIVE_LOWVA_OK(0)) return NO;
++    uint64_t cur = atomic_load_explicit(&g_par_legacy_promoted, memory_order_relaxed);
++    while (cur < cap) {
++        if (atomic_compare_exchange_weak_explicit(&g_par_legacy_promoted, &cur, cur + 1,
++                memory_order_relaxed, memory_order_relaxed)) return YES;
++    }
++    return NO;
+ }
+ static id<MTLRenderPipelineState> par_render_(MTLRenderPipelineDescriptor *d, NSString *key, NSError **e) {
+     BOOL rebuild=par_reference_rebuild(key);
+@@ -1593,8 +1620,7 @@ static id<MTLRenderPipelineState> par_render_(MTLRenderPipelineDescriptor *d, NS
+             atomic_fetch_add_explicit(&g_par_legacy_hits, 1, memory_order_relaxed);
+             rb_pso_track(ps, RB_RENDER, key, YES);
+             par_count(1); par_scope_result(0, 1); rb_par_last_way = 1;
+-            if (par_write_in_place && !RB_PAR_SUBMIT_THREAD() && !RB_PAR_URGENT_THREAD() &&
+-                (rb_promote_legacy_batch_on() || !rb_par_is_legacy_batch(key))) par_note(key, d);
++            if (par_try_claim_legacy_promote(key)) par_note(key, d);
+             return ps;
+         }
+         pthread_mutex_lock(&g_par_mu);
+@@ -1642,8 +1668,7 @@ static id<MTLComputePipelineState> par_compute_(id<MTLFunction> fn, NSString *ke
+             atomic_fetch_add_explicit(&g_par_legacy_hits, 1, memory_order_relaxed);
+             rb_pso_track(ps, RB_COMPUTE, key, YES);
+             par_count(1); par_scope_result(1, 1);
+-            if (par_write_in_place && !RB_PAR_SUBMIT_THREAD() && !RB_PAR_URGENT_THREAD() &&
+-                (rb_promote_legacy_batch_on() || !rb_par_is_legacy_batch(key))) par_note(key, d);
++            if (par_try_claim_legacy_promote(key)) par_note(key, d);
+             return ps;
+         }
+         pthread_mutex_lock(&g_par_mu);
+@@ -1690,8 +1715,7 @@ static id<MTLRenderPipelineState> par_mesh_(MTLMeshRenderPipelineDescriptor *m,
+                 atomic_fetch_add_explicit(&g_par_legacy_hits, 1, memory_order_relaxed);
+                 rb_pso_track(ps, RB_PAR_MESH_KIND, key, YES);
+                 par_count(1); par_scope_result(0, 1);
+-                if (par_write_in_place && !RB_PAR_SUBMIT_THREAD() && !RB_PAR_URGENT_THREAD() &&
+-                    (rb_promote_legacy_batch_on() || !rb_par_is_legacy_batch(key))) par_note(key, m);
++                if (par_try_claim_legacy_promote(key)) par_note(key, m);
+                 return ps;
+             }
+             pthread_mutex_lock(&g_par_mu);
+@@ -1730,6 +1754,7 @@ static void par_retire_session(void) {
+     g_par_bmap = g_par_legacy_batches = nil;
+     g_par_compact_files = g_par_compact_pending = g_par_pinned_keys = nil;
+     atomic_store_explicit(&g_par_legacy_hits, 0, memory_order_relaxed);
++    atomic_store_explicit(&g_par_legacy_promoted, 0, memory_order_relaxed);
+     atomic_store_explicit(&g_par_compact_noted, 0, memory_order_relaxed);
+     atomic_store_explicit(&g_par_target_batch, 0, memory_order_relaxed);
+     atomic_store_explicit(&g_par_runtime_batch_cap, 0, memory_order_relaxed);
+diff --git a/graphics/nvn/gfx/nvn/rb_archive_preopen.inc b/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
+index a974c18a9..b5bfa4cab 100644
+--- a/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
++++ b/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
+@@ -112,7 +112,7 @@ static id<MTLBinaryArchive> rb_archive_wait_flight_locked(RBArchiveOpenFlight *i
+     return inflight->archive;
+ }
+ 
+-static id<MTLBinaryArchive> rb_archive_fetch(NSString *key, enum rb_archive_source source, BOOL submit) {
++static id<MTLBinaryArchive> rb_archive_fetch_ex(NSString *key, enum rb_archive_source source, BOOL submit, BOOL preadvised) {
+     if (!key || !atomic_load_explicit(&g_par_initialized, memory_order_acquire)) return nil;
+     pthread_mutex_lock(&g_par_mu);
+     NSString *path = nil;
+@@ -166,7 +166,7 @@ static id<MTLBinaryArchive> rb_archive_fetch(NSString *key, enum rb_archive_sour
+         g_rb_arch_opening[cache] = mine;
+         pthread_mutex_unlock(&g_par_mu);
+     }
+-    if (!fast) rb_apfs_advise_file(path);
++    if (!fast && !preadvised) rb_apfs_advise_file(path);
+     MTLBinaryArchiveDescriptor *desc = [MTLBinaryArchiveDescriptor new];
+     desc.url = [NSURL fileURLWithPath:path];
+     id<MTLBinaryArchive> opened = [g_dev newBinaryArchiveWithDescriptor:desc error:nil];
+@@ -198,6 +198,10 @@ static id<MTLBinaryArchive> rb_archive_fetch(NSString *key, enum rb_archive_sour
+     return archive;
+ }
+ 
++static id<MTLBinaryArchive> rb_archive_fetch(NSString *key, enum rb_archive_source source, BOOL submit) {
++    return rb_archive_fetch_ex(key, source, submit, NO);
++}
++
+ static NSString *rb_hot_index(void) {
+     if (!atomic_load_explicit(&g_par_initialized, memory_order_acquire)) return nil;
+     return [g_par_dir stringByAppendingPathComponent:@"startup-archives.plist"];
+@@ -273,16 +277,6 @@ static void rb_archive_preopen_start(void) {
+                     [advPaths addObject:[g_par_dir stringByAppendingPathComponent:bf]];
+             }
+         }
+-        if (advPaths.count < 64 && RB_PAR_PREOPEN_ROOM()) {
+-            for (NSString *bf in g_par_bmap.objectEnumerator) {
+-                if (advPaths.count >= 64) break;
+-                if (bf.length && g_par_dir.length) [advPaths addObject:[g_par_dir stringByAppendingPathComponent:bf]];
+-            }
+-            for (NSString *bf in g_par_legacy_batches.objectEnumerator) {
+-                if (advPaths.count >= 64) break;
+-                if (bf.length && g_par_legacy_dir.length) [advPaths addObject:[g_par_legacy_dir stringByAppendingPathComponent:bf]];
+-            }
+-        }
+         pthread_mutex_unlock(&g_par_mu);
+         unsigned advised = 0;
+         for (NSString *apath in advPaths) {
+@@ -295,7 +289,7 @@ static void rb_archive_preopen_start(void) {
+             if (++count > limit || !RB_PAR_PREOPEN_ROOM() || !RB_PAR_PREOPEN_LOWVA_OK() || nvn_be_stopping()) break;
+             if (!rb_archive_key(key)) continue;
+             for (enum rb_archive_source src = RB_BUNDLE; src <= RB_LEGACY; ++src)
+-                if (rb_archive_fetch(key, src, NO)) { atomic_fetch_add(&rb_preopened, 1); break; }
++                if (rb_archive_fetch_ex(key, src, NO, YES)) { atomic_fetch_add(&rb_preopened, 1); break; }
+         }
+         unsigned denseOpened = 0;
+         for (NSUInteger di = 0; di < denseRepKeys.count; ++di) {
+@@ -303,10 +297,12 @@ static void rb_archive_preopen_start(void) {
+             NSString *fk = [@"f/" stringByAppendingString:denseBatches[di]];
+             pthread_mutex_lock(&g_par_mu);
+             BOOL alreadyOpen = g_par_open[fk] != nil;
++            NSString *dpath = g_par_dir.length ? [g_par_dir stringByAppendingPathComponent:denseBatches[di]] : nil;
+             pthread_mutex_unlock(&g_par_mu);
+             if (alreadyOpen) { denseOpened++; continue; }
+             if (!RB_PAR_PREOPEN_ROOM() || !RB_PAR_PREOPEN_LOWVA_OK()) break;
+-            if (rb_archive_fetch(denseRepKeys[di], RB_LOCAL, NO)) { atomic_fetch_add(&rb_preopened, 1); denseOpened++; }
++            BOOL isAdvised = dpath && [advPaths containsObject:dpath];
++            if (rb_archive_fetch_ex(denseRepKeys[di], RB_LOCAL, NO, isAdvised)) { atomic_fetch_add(&rb_preopened, 1); denseOpened++; }
+         }
+         MLOG("[rb-archive-open] startup keys=%lu dense_batches=%u/%lu advised=%u ready=%u",
+              (unsigned long)keys.count, denseOpened, (unsigned long)denseRepKeys.count, advised, atomic_load(&rb_preopened));
+diff --git a/graphics/nvn/gfx/nvn/rb_registration.inc b/graphics/nvn/gfx/nvn/rb_registration.inc
+index c4b7b8aca..7c06a1ff3 100644
+--- a/graphics/nvn/gfx/nvn/rb_registration.inc
++++ b/graphics/nvn/gfx/nvn/rb_registration.inc
+@@ -8,7 +8,7 @@ extern int dm_shader_prepare_registration(const char *,const uint8_t *,uint32_t,
+ #include <dirent.h>
+ // Only the first lane owns guest snapshots. The second takes immutable Metal
+ // identities. Both enqueue under g_shpre_mu and participate in the stop drain.
+-static dispatch_queue_t g_rb_registration_q, g_rb_registration_msl_q;
++static dispatch_queue_t g_rb_registration_q, g_rb_registration_msl_q, g_rb_registration_defer_q;
+ static unsigned g_rb_registration_extra;   // translation only, no Metal permit
+ static NSMutableSet<NSString *> *g_rb_registering; // protected by g_shpre_mu
+ static rb_reg_known g_rb_registered;               // protected by g_shpre_mu
+@@ -122,9 +122,13 @@ static void rb_reg_defer_push_locked(const char hex[17], NSString *identity, uin
+     [g_rb_reg_defer_set addObject:identity];
+ }
+ static void rb_reg_drain_deferred_locked(void) {
++    // RewindBox (patch 0482): respect active-3D GPU pause and first-use cooldown, and run
++    // deferred UTILITY drains on their own serial queue so they never head-of-line block
++    // USER_INITIATED registrations on g_rb_registration_msl_q.
+     if (!g_rb_reg_defer_n || atomic_load(&g_shpre_stopping) || nvn_be_stopping() ||
+         !g_rb_registration_msl_q || g_rb_registration_count >= RB_REGISTRATION_TRICKLE ||
+-        rb_bulk_busy() || atomic_load(&g_fu_waiting) || !rb_reg_allowed(1)) return;
++        rb_bulk_busy() || (rb_warm_pause_3d_on() && rb_gpu_active()) ||
++        rb_fu_burst_active() || !rb_reg_allowed(1)) return;
+     while (g_rb_reg_defer_n) {
+         rb_reg_defer_item item = g_rb_reg_defer[g_rb_reg_defer_head];
+         g_rb_reg_defer_head = (g_rb_reg_defer_head + 1) % RB_REG_DEFER_MAX;
+@@ -137,9 +141,14 @@ static void rb_reg_drain_deferred_locked(void) {
+         ++g_rb_registration_count;
+         [g_rb_registering addObject:dident];
+         const qos_class_t dqos = rb_spec_bg_qos();
++        if (!g_rb_registration_defer_q) {
++            g_rb_registration_defer_q = dispatch_queue_create("s2a.nvn2.register.defer",
++                dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, dqos, 0));
++        }
+         dispatch_block_t dmsl = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, dqos, 0, ^{ @autoreleasepool {
+             int st = -1;
+-            if (rb_reg_allowed(1) && !rb_bulk_busy() && !atomic_load(&g_fu_waiting)) {
++            if (rb_reg_allowed(1) && !rb_bulk_busy() &&
++                !(rb_warm_pause_3d_on() && rb_gpu_active()) && !rb_fu_burst_active()) {
+                 shmap_load_metadata();
+                 NSString *stage = shmap_stage(dkey);
+                 if (stage) st = stage_of(stage);
+@@ -147,7 +156,7 @@ static void rb_reg_drain_deferred_locked(void) {
+             if (st >= 0) rb_reg_compile(dkey, dident, item.settled_id, st, item.depth, 1);
+             else rb_reg_finish(dident, item.settled_id, NO, NO);
+         }});
+-        dispatch_async(g_rb_registration_msl_q, dmsl);
++        dispatch_async(g_rb_registration_defer_q, dmsl);
+ #if !__has_feature(objc_arc)
+         Block_release(dmsl);
+ #endif
+diff --git a/graphics/nvn/gfx/nvn/rb_stage_disk.inc b/graphics/nvn/gfx/nvn/rb_stage_disk.inc
+index 9257b9803..00696ef27 100644
+--- a/graphics/nvn/gfx/nvn/rb_stage_disk.inc
++++ b/graphics/nvn/gfx/nvn/rb_stage_disk.inc
+@@ -123,20 +123,25 @@ static void rb_disk_launch(NSArray<WarmTask *> *tasks, BOOL prime) {
+             if (!rb_ios_prewarm_headroom_ok()) break;
+             int lease = 0;
+             while (!nvn_be_stopping() && !dm_gfx_session_stopping()) {
+-                if (fu_yield_on() && atomic_load(&g_fu_waiting)) fu_yield_wait();
++                if (fu_yield_on() && rb_fu_burst_active()) fu_yield_wait();
+                 if (!rb_ios_prewarm_headroom_ok()) break;
+                 uint64_t ticket = atomic_load(&g_spec_gate.epoch);
+                 int th = (int)NSProcessInfo.processInfo.thermalState;
++                // RewindBox (patch 0482): wait until tier=hot/cold prewarm finishes and pause
++                // during active 3D, Serious heat, or first-use cooldown so s2a.stage-disk never
++                // races with prioritized shader_first prewarm or steals P-core/compiler headroom.
+                 int diskOk = dm_focus_now() == 1 && !rb_bulk_busy() &&
++                    !(rb_warm_pause_3d_on() && rb_gpu_active()) &&
++                    !rb_active3d_serious() &&
++                    !atomic_load(&g_warm_running) &&
+                     atomic_load(&g_wp_phase) != WARM_FRONT &&
+-                    !atomic_load(&g_fu_waiting) &&
++                    !rb_fu_burst_active() &&
+                     (!listed || (!rb_disk_observed_busy() &&
+                                  !atomic_load_explicit(&g_rb_registration_count, memory_order_relaxed))) &&
+                     (!rb_gov_on() || rb_gov_quota(RB_GOV_PREFETCH));
+                 if (diskOk &&
+                     ((th == NSProcessInfoThermalStateNominal && rb_spec_take(1,&lease)) ||
+                      (listed && th == NSProcessInfoThermalStateFair &&
+-                      !atomic_load(&g_warm_running) &&
+                       rb_spec_take_for(0, RB_LEASE_HOT_TIER, &lease)))) break;
+                 rb_spec_park_worker(ticket,1);
+             }
+diff --git a/graphics/nvn/tests/rb_registration_gpu.inc b/graphics/nvn/tests/rb_registration_gpu.inc
+index c3ee32292..7bd360d51 100644
+--- a/graphics/nvn/tests/rb_registration_gpu.inc
++++ b/graphics/nvn/tests/rb_registration_gpu.inc
+@@ -141,6 +141,7 @@ static int test_registered_library(NSString *root, BOOL enabled) { @autoreleasep
+         dispatch_semaphore_signal(gate);
+         dispatch_sync(g_rb_registration_q,^{});
+         dispatch_sync(g_rb_registration_msl_q,^{});
++        if (g_rb_registration_defer_q) dispatch_sync(g_rb_registration_defer_q,^{});
+         GPU_CHECK(!g_rb_registration_count && !g_rb_registration_bytes && !g_bp_msl_n);
+         puts("PASS a burst leaves the lane at sixteen registrations: translated on disk counts known, untranslated deferred");
+     }
