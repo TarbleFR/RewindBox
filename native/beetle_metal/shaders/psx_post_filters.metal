@@ -810,6 +810,35 @@ fragment half4 psx_preresolve_frag(
 // 8. Final Presentation, Lean Fused SMAA Fast Path, Color Grading, Bloom & HDR/EDR
 // ============================================================================
 
+// Ultra-lean dedicated neutral Present copy shader (used when grading/bloom/unsharp/HDR,
+// fused SMAA, supersampling, and direct adaptive smoothing are all inactive): minimal GPR count
+// for maximum Apple Silicon SIMD occupancy on 120 Hz async & sync presentation.
+fragment half4 psx_present_copy_fast_frag(
+    QuadOut in                   [[stage_in]],
+    texture2d<half> src          [[texture(0)]],
+    constant PSXPostUniforms& u  [[buffer(0)]])
+{
+    constexpr sampler s(coord::normalized, filter::linear, address::clamp_to_edge);
+    constexpr sampler s_near(coord::normalized, filter::nearest, address::clamp_to_edge);
+    float2 inv = u.src_size.zw;
+    float2 uv_lo = u.src_uv_rect.xy + 0.5f * inv;
+    float2 uv_hi = max(uv_lo, u.src_uv_rect.xy + u.src_uv_rect.zw - 0.5f * inv);
+    float2 uv_c  = clamp(in.uv, uv_lo, uv_hi);
+
+    bool one_to_one = (abs(u.src_size.x - u.dst_size.x) < 0.5f &&
+                       abs(u.src_size.y - u.dst_size.y) < 0.5f);
+    bool exact_1to1 = one_to_one &&
+                      abs(u.src_uv_rect.x) < 1e-5f && abs(u.src_uv_rect.y) < 1e-5f &&
+                      abs(u.src_uv_rect.z - 1.0f) < 1e-5f && abs(u.src_uv_rect.w - 1.0f) < 1e-5f;
+    if (exact_1to1) {
+        int2 max_p = int2(int(src.get_width()) - 1, int(src.get_height()) - 1);
+        int2 p = clamp(int2(floor(uv_c * u.src_size.xy)), int2(0), max_p);
+        return half4(saturate(src.read(uint2(p)).rgb), 1.0h);
+    }
+    half3 rgb = one_to_one ? src.sample(s_near, uv_c).rgb : src.sample(s, uv_c).rgb;
+    return half4(saturate(rgb), 1.0h);
+}
+
 // Ultra-lean dedicated Fused SMAA Pass C3 + Present shader (used when grading/bloom/unsharp/HDR
 // are neutral): zero uber-shader register pressure for maximum Apple Silicon SIMD occupancy,
 // plus 2x2 quad_shuffle_xor cutting smaaWeightTex reads by 33% on exact 1:1 presentation!
@@ -1095,6 +1124,114 @@ struct PSXFiMatchParams {
     uint  pad0;
 };
 
+// Ultra-lean neutral midpoint present (no unsharp/bloom/grading): single sample + scene-cut fallback
+fragment half4 psx_fi_present_cut_fast_frag(
+    QuadOut in                  [[stage_in]],
+    texture2d<half> mid_tex     [[texture(0)]],
+    texture2d<half> native_tex  [[texture(1)]],
+    constant uint* scene_cut    [[buffer(1)]])
+{
+    constexpr sampler s(coord::normalized, filter::linear, address::clamp_to_edge);
+    const bool is_cut = (scene_cut[0] != 0u);
+    half3 rgb = is_cut
+                    ? native_tex.sample(s, in.uv_unit).rgb
+                    : mid_tex.sample(s, in.uv_unit).rgb;
+    return half4(saturate(rgb), 1.0h);
+}
+
+// Shared continuous-phase optical-flow evaluator with zero-motion & well-matched early-out:
+// skips the secondary mv1/a1/b1 lookup (cutting 6 taps -> 3 taps, -50% bandwidth) whenever
+// mv0 is zero or err0 <= 0.045h (well below the 0.06h disocclusion threshold).
+static inline half3 eval_fi_quarter_rgb(
+    float2 uv,
+    texture2d<half> texA,
+    texture2d<half> texB,
+    texture2d<half> mv_tex,
+    constant PSXPostUniforms& u,
+    bool is_cut,
+    bool cut_use_b,
+    thread half3& out_sharp_ref,
+    thread float2& out_sharp_uv)
+{
+    constexpr sampler s(coord::normalized, filter::linear, address::clamp_to_edge);
+    if (is_cut) {
+        half3 rgb = cut_use_b ? texB.sample(s, uv).rgb : texA.sample(s, uv).rgb;
+        out_sharp_ref = rgb;
+        out_sharp_uv = uv;
+        return rgb;
+    }
+
+    const float blend_w = (u.adaptive_params.w > 0.001f)
+                              ? clamp(u.adaptive_params.w, 0.05f, 0.95f)
+                              : 0.5f;
+    const float step_a  = (u.adaptive_params.w > 0.001f) ? (0.5f * blend_w) : u.adaptive_params.x;
+    const float step_b  = (u.adaptive_params.w > 0.001f) ? (0.5f * (1.0f - blend_w)) : u.adaptive_params.x;
+    const float cur_lead = u.adaptive_params.y;
+    const float2 mv_inv = float2(1.0f / max(float(mv_tex.get_width()), 1.0f),
+                                 1.0f / max(float(mv_tex.get_height()), 1.0f));
+    const float2 mv0 = float2(mv_tex.sample(s, uv).rg) * mv_inv;
+    const float2 d0a = clamp(mv0 * step_a, float2(-0.08f), float2(0.08f));
+    const float2 d0b = clamp(mv0 * step_b, float2(-0.08f), float2(0.08f));
+    const half3 a0 = texA.sample(s, clamp(uv + d0a, float2(0.0f), float2(1.0f))).rgb;
+    const half3 b0 = texB.sample(s, clamp(uv - d0b, float2(0.0f), float2(1.0f))).rgb;
+    const half err0 = dot(abs(a0 - b0), half3(0.299h, 0.587h, 0.114h));
+
+    if (err0 <= 0.045h) {
+        out_sharp_ref = b0;
+        out_sharp_uv = clamp(uv - d0b, float2(0.0f), float2(1.0f));
+        return mix(a0, b0, half(blend_w));
+    }
+
+    half3 bestA = a0;
+    half3 bestB = b0;
+    half bestErr = err0;
+    float2 bestDB = d0b;
+
+    if (dot(mv0, mv0) > 1e-10f) {
+        const float2 uv_cur = clamp(uv - cur_lead * mv0, float2(0.0f), float2(1.0f));
+        const float2 mv1 = float2(mv_tex.sample(s, uv_cur).rg) * mv_inv;
+        const float2 mv_diff = mv1 - mv0;
+        if (dot(mv_diff, mv_diff) > 1e-7f) {
+            const float2 d1a = clamp(mv1 * step_a, float2(-0.08f), float2(0.08f));
+            const float2 d1b = clamp(mv1 * step_b, float2(-0.08f), float2(0.08f));
+            const half3 a1 = texA.sample(s, clamp(uv + d1a, float2(0.0f), float2(1.0f))).rgb;
+            const half3 b1 = texB.sample(s, clamp(uv - d1b, float2(0.0f), float2(1.0f))).rgb;
+            const half err1 = dot(abs(a1 - b1), half3(0.299h, 0.587h, 0.114h));
+            if (err1 < err0) {
+                bestA = a1;
+                bestB = b1;
+                bestErr = err1;
+                bestDB = d1b;
+            }
+        }
+    }
+
+    // Blend by local sub-segment phase w on well-matched motion; smoothly bias toward bestB
+    // (MetalFX mid on first half, crisp native cur on second half) on disocclusions.
+    const half disocc = saturate((bestErr - 0.06h) * 6.0h);
+    out_sharp_ref = bestB;
+    out_sharp_uv = clamp(uv - bestDB, float2(0.0f), float2(1.0f));
+    return mix(mix(bestA, bestB, half(blend_w)), bestB, disocc);
+}
+
+// Ultra-lean neutral quarter-step optical-flow present (no unsharp/bloom/grading)
+fragment half4 psx_fi_present_quarter_fast_frag(
+    QuadOut in                  [[stage_in]],
+    texture2d<half> texA        [[texture(0)]],
+    texture2d<half> texB        [[texture(1)]],
+    texture2d<half> mv_tex      [[texture(2)]],
+    constant PSXPostUniforms& u [[buffer(0)]],
+    constant uint* scene_cut    [[buffer(1)]])
+{
+    const bool is_cut = (scene_cut[0] != 0u);
+    const bool cut_use_b = (u.adaptive_params.z > 0.5f);
+    half3 unused_ref;
+    float2 unused_uv;
+    half3 rgb = eval_fi_quarter_rgb(in.uv_unit, texA, texB, mv_tex, u,
+                                    is_cut, cut_use_b, unused_ref, unused_uv);
+    return half4(saturate(rgb), 1.0h);
+}
+
 // Present synthesized midpoint frame (falls back atomically to native frame on GPU scene cut)
 fragment half4 psx_fi_present_cut_frag(
     QuadOut in                  [[stage_in]],
@@ -1153,57 +1290,10 @@ fragment half4 psx_fi_present_quarter_frag(
     const float2 uv = in.uv_unit;
     const bool is_cut = (scene_cut[0] != 0u);
     const bool cut_use_b = (u.adaptive_params.z > 0.5f);
-    half3 rgb;
     half3 sharp_ref = half3(0.0h);
     float2 sharp_uv = uv;
-    if (is_cut) {
-        rgb = cut_use_b ? texB.sample(s, uv).rgb : texA.sample(s, uv).rgb;
-        sharp_ref = rgb;
-    } else {
-        const float blend_w = (u.adaptive_params.w > 0.001f)
-                                  ? clamp(u.adaptive_params.w, 0.05f, 0.95f)
-                                  : 0.5f;
-        const float step_a  = (u.adaptive_params.w > 0.001f) ? (0.5f * blend_w) : u.adaptive_params.x;
-        const float step_b  = (u.adaptive_params.w > 0.001f) ? (0.5f * (1.0f - blend_w)) : u.adaptive_params.x;
-        const float cur_lead = u.adaptive_params.y;
-        const float2 mv_inv = float2(1.0f / max(float(mv_tex.get_width()), 1.0f),
-                                     1.0f / max(float(mv_tex.get_height()), 1.0f));
-        const float2 mv0 = float2(mv_tex.sample(s, uv).rg) * mv_inv;
-        const float2 uv_cur = clamp(uv - cur_lead * mv0, float2(0.0f), float2(1.0f));
-        const float2 mv1 = float2(mv_tex.sample(s, uv_cur).rg) * mv_inv;
-
-        const float2 d0a = clamp(mv0 * step_a, float2(-0.08f), float2(0.08f));
-        const float2 d0b = clamp(mv0 * step_b, float2(-0.08f), float2(0.08f));
-        const half3 a0 = texA.sample(s, clamp(uv + d0a, float2(0.0f), float2(1.0f))).rgb;
-        const half3 b0 = texB.sample(s, clamp(uv - d0b, float2(0.0f), float2(1.0f))).rgb;
-        const half err0 = dot(abs(a0 - b0), half3(0.299h, 0.587h, 0.114h));
-
-        half3 bestA = a0;
-        half3 bestB = b0;
-        half bestErr = err0;
-        float2 bestDB = d0b;
-
-        const float2 mv_diff = mv1 - mv0;
-        if (dot(mv_diff, mv_diff) > 1e-7f) {
-            const float2 d1a = clamp(mv1 * step_a, float2(-0.08f), float2(0.08f));
-            const float2 d1b = clamp(mv1 * step_b, float2(-0.08f), float2(0.08f));
-            const half3 a1 = texA.sample(s, clamp(uv + d1a, float2(0.0f), float2(1.0f))).rgb;
-            const half3 b1 = texB.sample(s, clamp(uv - d1b, float2(0.0f), float2(1.0f))).rgb;
-            const half err1 = dot(abs(a1 - b1), half3(0.299h, 0.587h, 0.114h));
-            if (err1 < err0) {
-                bestA = a1;
-                bestB = b1;
-                bestErr = err1;
-                bestDB = d1b;
-            }
-        }
-        // Blend by local sub-segment phase w on well-matched motion; smoothly bias toward bestB
-        // (MetalFX mid on first half, crisp native cur on second half) on disocclusions.
-        const half disocc = saturate((bestErr - 0.06h) * 6.0h);
-        rgb = mix(mix(bestA, bestB, half(blend_w)), bestB, disocc);
-        sharp_ref = bestB;
-        sharp_uv = clamp(uv - bestDB, float2(0.0f), float2(1.0f));
-    }
+    half3 rgb = eval_fi_quarter_rgb(uv, texA, texB, mv_tex, u,
+                                    is_cut, cut_use_b, sharp_ref, sharp_uv);
 
     half sharp = half(u.grade_b.w);
     if (sharp > 0.01h && u.flags.x == 0u) {

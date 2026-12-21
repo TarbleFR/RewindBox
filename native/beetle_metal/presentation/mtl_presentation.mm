@@ -773,6 +773,25 @@ bool MetalPresenter::GetTargetViewportSize(float contentAspect, uint32_t& outW, 
     return true;
 }
 
+static inline bool IsNeutralPresentConfig(const NeoBeetleMetalGraphicsConfig& cfg) {
+    const bool hasBloom = (cfg.bloom_intensity > 0.001f);
+    const bool hasGrading =
+        (cfg.hdr_enabled != 0) ||
+        (std::fabs(cfg.exposure) > 0.001f) ||
+        (std::fabs(cfg.brightness) > 0.001f) ||
+        (std::fabs(cfg.contrast - 1.0f) > 0.001f) ||
+        (std::fabs(cfg.gamma - 1.0f) > 0.002f) ||
+        (std::fabs(cfg.saturation - 1.0f) > 0.001f) ||
+        (std::fabs(cfg.vibrance) > 0.001f) ||
+        (std::fabs(cfg.color_temperature) > 0.001f) ||
+        (std::fabs(cfg.shadow_lift) > 0.001f) ||
+        (std::fabs(cfg.highlight_rolloff) > 0.001f) ||
+        (std::fabs(cfg.vignette_intensity) > 0.001f);
+    const bool hasPresentUnsharp =
+        (cfg.sharpness > 0.01f && cfg.post_filter == NEO_PS1_POST_NONE);
+    return (!hasBloom && !hasGrading && !hasPresentUnsharp);
+}
+
 static void EncodeFullscreenPass(MetalRuntime* rt,
                                  id<MTLRenderPipelineState> pso,
                                  id<MTLTexture> dst,
@@ -1680,10 +1699,17 @@ void MetalPresenter::Present(const PresentFrameInput& input,
                 return;
             }
             const MTLPixelFormat dFmt = qDrawable.texture.pixelFormat;
+            const bool pendNeutral = IsNeutralPresentConfig(cfg_);
+            constexpr uint32_t kSpecialPresentMask =
+                (1u << 3) | (1u << 4) | (1u << 5) | (1u << 6) | (1u << 7);
+            NSString* qFrag = pendNeutral ? @"psx_fi_present_quarter_fast_frag" : @"psx_fi_present_quarter_frag";
+            NSString* nFrag = (pendNeutral && ((pendPu.flags.y & kSpecialPresentMask) == 0u))
+                                  ? @"psx_present_copy_fast_frag"
+                                  : @"psx_present_grade_frag";
             id<MTLRenderPipelineState> quarterPso =
-                BuildPostPSO(@"psx_present_vert", @"psx_fi_present_quarter_frag", dFmt);
+                BuildPostPSO(@"psx_present_vert", qFrag, dFmt);
             id<MTLRenderPipelineState> nativePso =
-                BuildPostPSO(@"psx_present_vert", @"psx_present_grade_frag", dFmt);
+                BuildPostPSO(@"psx_present_vert", nFrag, dFmt);
             if (quarterPso && nativePso) {
                 PSXPostUniforms qPu = pendPu;
                 qPu.adaptive_params = { 0.25f, 0.25f, 1.0f, 0.0f };
@@ -1711,7 +1737,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
                     return;
                 }
                 if (nDrawable.texture.pixelFormat != dFmt) {
-                    nativePso = BuildPostPSO(@"psx_present_vert", @"psx_present_grade_frag",
+                    nativePso = BuildPostPSO(@"psx_present_vert", nFrag,
                                              nDrawable.texture.pixelFormat);
                 }
                 if (nativePso) {
@@ -2261,9 +2287,10 @@ void MetalPresenter::Present(const PresentFrameInput& input,
     std::memcpy(lastInputUvRect_, input.srcUvRect, sizeof(lastInputUvRect_));
     std::memcpy(lastInputActiveSubRect_, input.activeDisplaySubRect, sizeof(lastInputActiveSubRect_));
 
+    const bool isNeutralPresent = IsNeutralPresentConfig(cfg_) && !wantBloom;
     auto buildPresentParams = [&](uint32_t dw, uint32_t dh, PSXPostUniforms& puOut,
                                   MTLLoadAction& loadActOut, id<MTLTexture> __strong& auxOut,
-                                  bool& leanSmaaOut) {
+                                  bool& leanSmaaOut, bool& leanCopyOut) {
         float vp[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
         ComputeViewportRect(dw, dh, input.contentAspect, cfg_, vp);
         if (!usedIntermediate) {
@@ -2288,23 +2315,11 @@ void MetalPresenter::Present(const PresentFrameInput& input,
 
         auxOut = bloomSrc;
         leanSmaaOut = false;
+        leanCopyOut = false;
         if (smaaFusedInPresent && smaaWeightTex_) {
             puOut.flags.y |= (1u << 5);
             auxOut = smaaWeightTex_;
-            const bool hasGrading =
-                (cfg_.hdr_enabled != 0) ||
-                (std::fabs(cfg_.exposure) > 0.001f) ||
-                (std::fabs(cfg_.brightness) > 0.001f) ||
-                (std::fabs(cfg_.contrast - 1.0f) > 0.001f) ||
-                (std::fabs(cfg_.gamma - 1.0f) > 0.002f) ||
-                (std::fabs(cfg_.saturation - 1.0f) > 0.001f) ||
-                (std::fabs(cfg_.vibrance) > 0.001f) ||
-                (std::fabs(cfg_.color_temperature) > 0.001f) ||
-                (std::fabs(cfg_.shadow_lift) > 0.001f) ||
-                (std::fabs(cfg_.highlight_rolloff) > 0.001f) ||
-                (std::fabs(cfg_.vignette_intensity) > 0.001f);
-            const bool hasPresentUnsharp = (cfg_.sharpness > 0.01f && cfg_.post_filter == NEO_PS1_POST_NONE);
-            leanSmaaOut = (!wantBloom && !hasGrading && !hasPresentUnsharp);
+            leanSmaaOut = isNeutralPresent;
         } else {
             const float srcRegionW = float(cur.width) * lastPresentedUvRect_[2];
             const float srcRegionH = float(cur.height) * lastPresentedUvRect_[3];
@@ -2320,6 +2335,9 @@ void MetalPresenter::Present(const PresentFrameInput& input,
             } else if (ssY) {
                 puOut.flags.y |= (1u << 7);
             }
+            constexpr uint32_t kSpecialPresentMask =
+                (1u << 3) | (1u << 4) | (1u << 5) | (1u << 6) | (1u << 7);
+            leanCopyOut = isNeutralPresent && ((puOut.flags.y & kSpecialPresentMask) == 0u);
         }
 
         const bool fullDrawableVp =
@@ -2335,16 +2353,21 @@ void MetalPresenter::Present(const PresentFrameInput& input,
     if (asyncFiReady && wantAsyncFi && extL == nil) {
         MTLPixelFormat dFmt = mainL.pixelFormat;
         if (dFmt == MTLPixelFormatInvalid) dFmt = MTLPixelFormatBGRA8Unorm;
-        id<MTLRenderPipelineState> qPso = BuildPostPSO(@"psx_present_vert", @"psx_fi_present_quarter_frag", dFmt);
-        id<MTLRenderPipelineState> mPso = BuildPostPSO(@"psx_present_vert", @"psx_fi_present_cut_frag", dFmt);
-        id<MTLRenderPipelineState> nPso = BuildPostPSO(@"psx_present_vert", @"psx_present_grade_frag", dFmt);
+        PSXPostUniforms pu{};
+        MTLLoadAction loadAct = MTLLoadActionClear;
+        id<MTLTexture> auxTex = nil;
+        bool leanSmaa = false;
+        bool leanCopy = false;
+        buildPresentParams(drawW, drawH, pu, loadAct, auxTex, leanSmaa, leanCopy);
+
+        NSString* qFrag = isNeutralPresent ? @"psx_fi_present_quarter_fast_frag" : @"psx_fi_present_quarter_frag";
+        NSString* mFrag = isNeutralPresent ? @"psx_fi_present_cut_fast_frag" : @"psx_fi_present_cut_frag";
+        NSString* nFrag = leanCopy ? @"psx_present_copy_fast_frag" : @"psx_present_grade_frag";
+        id<MTLRenderPipelineState> qPso = BuildPostPSO(@"psx_present_vert", qFrag, dFmt);
+        id<MTLRenderPipelineState> mPso = BuildPostPSO(@"psx_present_vert", mFrag, dFmt);
+        id<MTLRenderPipelineState> nPso = BuildPostPSO(@"psx_present_vert", nFrag, dFmt);
         uint64_t readyVal = 0u;
         if (qPso && mPso && nPso && rt_->FlushOffscreenAndSignalFiReady(readyVal)) {
-            PSXPostUniforms pu{};
-            MTLLoadAction loadAct = MTLLoadActionClear;
-            id<MTLTexture> auxTex = nil;
-            bool leanSmaa = false;
-            buildPresentParams(drawW, drawH, pu, loadAct, auxTex, leanSmaa);
 
             AsyncFiSnapshot snap{};
             snap.seq = ++asyncPublishSeq_;
@@ -2426,20 +2449,25 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         MTLLoadAction loadAct = MTLLoadActionClear;
         id<MTLTexture> auxTex = nil;
         bool useLeanSmaaPresent = false;
+        bool useLeanCopyPresent = false;
         const uint32_t dw = (uint32_t)drawable.texture.width;
         const uint32_t dh = (uint32_t)drawable.texture.height;
-        buildPresentParams(dw, dh, pu, loadAct, auxTex, useLeanSmaaPresent);
+        buildPresentParams(dw, dh, pu, loadAct, auxTex, useLeanSmaaPresent, useLeanCopyPresent);
 
-        NSString* presentFrag = useLeanSmaaPresent ? @"psx_present_smaa_fast_frag" : @"psx_present_grade_frag";
+        NSString* presentFrag = useLeanSmaaPresent
+            ? @"psx_present_smaa_fast_frag"
+            : (useLeanCopyPresent ? @"psx_present_copy_fast_frag" : @"psx_present_grade_frag");
+        NSString* fiQuarterFrag = isNeutralPresent ? @"psx_fi_present_quarter_fast_frag" : @"psx_fi_present_quarter_frag";
+        NSString* fiMidFrag = isNeutralPresent ? @"psx_fi_present_cut_fast_frag" : @"psx_fi_present_cut_frag";
         id<MTLRenderPipelineState> presentPso =
             BuildPostPSO(@"psx_present_vert", presentFrag, drawable.texture.pixelFormat);
         if (!presentPso) return;
 
         if (wantQuadFi) {
             id<MTLRenderPipelineState> fiQuarterPso =
-                BuildPostPSO(@"psx_present_vert", @"psx_fi_present_quarter_frag", drawable.texture.pixelFormat);
+                BuildPostPSO(@"psx_present_vert", fiQuarterFrag, drawable.texture.pixelFormat);
             id<MTLRenderPipelineState> fiMidPso =
-                BuildPostPSO(@"psx_present_vert", @"psx_fi_present_cut_frag", drawable.texture.pixelFormat);
+                BuildPostPSO(@"psx_present_vert", fiMidFrag, drawable.texture.pixelFormat);
             if (fiQuarterPso && fiMidPso) {
                 id<MTLTexture> bloomTex = wantBloom ? bloomSrc : cur;
                 // CB 2: Drawable 1 = quarter-step M_25 (t=0.25 between prev & MetalFX mid), presented IMMEDIATELY
@@ -2470,8 +2498,8 @@ void MetalPresenter::Present(const PresentFrameInput& input,
                 const uint32_t mdw = (uint32_t)midDrawable.texture.width;
                 const uint32_t mdh = (uint32_t)midDrawable.texture.height;
                 if (mdw != dw || mdh != dh || midDrawable.texture.pixelFormat != drawable.texture.pixelFormat) {
-                    buildPresentParams(mdw, mdh, pu, loadAct, auxTex, useLeanSmaaPresent);
-                    fiMidPso = BuildPostPSO(@"psx_present_vert", @"psx_fi_present_cut_frag",
+                    buildPresentParams(mdw, mdh, pu, loadAct, auxTex, useLeanSmaaPresent, useLeanCopyPresent);
+                    fiMidPso = BuildPostPSO(@"psx_present_vert", fiMidFrag,
                                             midDrawable.texture.pixelFormat);
                     if (!fiMidPso) {
                         outStats.fiActive = false;
@@ -2512,7 +2540,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
 
         if (wantDualFi) {
             id<MTLRenderPipelineState> fiMidPso =
-                BuildPostPSO(@"psx_present_vert", @"psx_fi_present_cut_frag", drawable.texture.pixelFormat);
+                BuildPostPSO(@"psx_present_vert", fiMidFrag, drawable.texture.pixelFormat);
             if (fiMidPso) {
                 // CB 2: Drawable 1 = synthesized midpoint frame, committed & presented IMMEDIATELY
                 // (never held behind Drawable 2 waitForDrawable:!). isFinalDrawable=false emits
@@ -2545,8 +2573,10 @@ void MetalPresenter::Present(const PresentFrameInput& input,
                 const uint32_t ndw = (uint32_t)nativeDrawable.texture.width;
                 const uint32_t ndh = (uint32_t)nativeDrawable.texture.height;
                 if (ndw != dw || ndh != dh || nativeDrawable.texture.pixelFormat != drawable.texture.pixelFormat) {
-                    buildPresentParams(ndw, ndh, pu, loadAct, auxTex, useLeanSmaaPresent);
-                    presentFrag = useLeanSmaaPresent ? @"psx_present_smaa_fast_frag" : @"psx_present_grade_frag";
+                    buildPresentParams(ndw, ndh, pu, loadAct, auxTex, useLeanSmaaPresent, useLeanCopyPresent);
+                    presentFrag = useLeanSmaaPresent
+                        ? @"psx_present_smaa_fast_frag"
+                        : (useLeanCopyPresent ? @"psx_present_copy_fast_frag" : @"psx_present_grade_frag");
                     presentPso = BuildPostPSO(@"psx_present_vert", presentFrag, nativeDrawable.texture.pixelFormat);
                     if (!presentPso) {
                         outStats.fiActive = false;
