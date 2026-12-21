@@ -51,7 +51,7 @@ xcrun -sdk iphoneos metallib \
 ls -lh "$METALLIB_OUT"
 
 # 3. Compile DeSmuME core + AArch64 JIT + Cached Interpreter into libdesmume_core.a (ZERO libretro.cpp / OpenGL / Vulkan)
-PREFIX_FLAGS="-fvisibility=hidden -ffile-prefix-map=$ROOT=. -ffile-prefix-map=$BUILD_ROOT=. -fdebug-prefix-map=$ROOT=. -fdebug-prefix-map=$BUILD_ROOT=."
+PREFIX_FLAGS="-flto=thin -fvisibility=hidden -ffile-prefix-map=$ROOT=. -ffile-prefix-map=$BUILD_ROOT=. -fdebug-prefix-map=$ROOT=. -fdebug-prefix-map=$BUILD_ROOT=."
 echo "[desmume-metal] Compiling DeSmuME core + AArch64 JIT into libdesmume_core.a..."
 make -C "$SRC_DIR/desmume/src/frontend/libretro" -f Makefile.libretro -j"$NCPU" libdesmume_core.a \
     platform=ios-arm64 \
@@ -70,6 +70,7 @@ OBJCXX_FLAGS=(
     -std=c++20
     -fobjc-arc
     -O3
+    -flto=thin
     -DNDEBUG
     -fpermissive
     -Wno-register
@@ -116,14 +117,18 @@ done
 rm -rf "$FW_DIR"
 mkdir -p "$FW_DIR"
 
-echo "[desmume-metal] Linking DesmumeMetalCore.framework..."
+echo "[desmume-metal] Linking DesmumeMetalCore.framework (ThinLTO)..."
+mkdir -p "$BUILD_ROOT/lto-cache"
 xcrun clang++ \
     -arch arm64 \
     -isysroot "$SDK_PATH" \
     -miphoneos-version-min="$MIN_IOS" \
+    -O3 \
+    -flto=thin \
     -dynamiclib \
     -install_name "@rpath/DesmumeMetalCore.framework/DesmumeMetalCore" \
     -Wl,-exported_symbols_list,"$ROOT/native/desmume_metal/core/exports.txt" \
+    -Wl,-cache_path_lto,"$BUILD_ROOT/lto-cache" \
     -Wl,-dead_strip \
     -Wl,-S \
     "${OBJCXX_OBJS[@]}" \
