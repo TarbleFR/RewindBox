@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
   "release": "desmume-95b4d798-metal4",
-  "run": 50800757503,
-  "job": 156774005122,
+  "run": 50887308499,
+  "job": 157074222804,
   "attempt": 1,
   "workflow": ".github/workflows/desmume-metal-core.yml",
-  "artifact": 17437856806,
-  "name": "DesmumeMetalCore-09abaf72634132ce261e74693f48f8a693905a8e",
-  "bytes": 1441558,
-  "sha256": "02187d5200dc2d9895a8762c2e0f9f7ec06578fd56f07cab43e97cd3e33d92c6",
-  "expiresAt": "2027-01-04T12:32:23Z",
+  "artifact": 17475912313,
+  "name": "DesmumeMetalCore-9351219d802e67bbd6b68cb224884372ebbbd45b",
+  "bytes": 1453938,
+  "sha256": "37f614848c6c8422d37c15f84a1d4a7f2391e24bb1e609039aa54599e6712b1f",
+  "expiresAt": "2027-01-04T20:08:22Z",
   "image": "Frameworks/DesmumeMetalCore.framework/DesmumeMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "69d1252492c65ecc721263296dab419a6aee61c68562536789d109d6a6088a1a",
-      "bytes": 4957624
+      "sha256": "54fd1ee2334c3ab3ef229d2583cf3add33d15f7e20f6005a6d373c66cbda331d",
+      "bytes": 4957840
     }
   },
   "metallib": {
-    "sha256": "91180de07cd9fb9f6da505cf1c1d370e08be2eb18f46dbf254457b37a99fdf79",
-    "bytes": 189032
+    "sha256": "e0522137558e87a554cdecb29b07c144a30eb0f1d49cf2de3563a48e5608b7cb",
+    "bytes": 191768
   },
-  "packagedFingerprint": "f41c99ca2541a4e85b32d06a2b35bc5d03b320108db4e7236933dacc6bb9ef50",
+  "packagedFingerprint": "67b568a12213f6a0a7952c47ef135f30387434c4c1debf6b0cf66fe59c371b3d",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
-    "run": 50797295222,
-    "artifact": 17435597907,
-    "packagedFingerprint": "00aa18517827b33fe5b0afc65ba816060a3c1c5859a4aeb9d8d35e30aedfe3ef",
+    "run": 50800757503,
+    "artifact": 17437856806,
+    "packagedFingerprint": "f41c99ca2541a4e85b32d06a2b35bc5d03b320108db4e7236933dacc6bb9ef50",
     "reason": ""
   }
 }
