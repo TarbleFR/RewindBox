@@ -11,6 +11,8 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import configparser
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -18,7 +20,9 @@ import subprocess
 import sys
 import time
 from urllib.parse import urljoin
+from urllib.request import urlopen
 
+ROOT = Path(__file__).resolve().parents[2]
 UPSTREAM_REPOSITORY = "https://github.com/XITRIX/rpcs3.git"
 
 # Exact 20 non-LLVM submodules configured or header-included when RPCS3_FRONTEND=IOS.
@@ -109,6 +113,56 @@ def fetch_one(source: Path, rel: str, url: str, commit: str, retries: int = 3) -
     raise RuntimeError(f"failed to fetch submodule {rel} ({url} @ {commit}): {last_err}")
 
 
+def materialize_llvm_codegen_witness(source: Path, llvm_commit: str, retries: int = 3) -> float:
+    """Populate only the single patched LLVM source hashed by rpcs3/Emu/CMakeLists.txt.
+
+    rpcs3/Emu/CMakeLists.txt hashes 3rdparty/llvm/llvm/llvm/lib/Target/AArch64/AArch64FrameLowering.cpp
+    to compute the PPU and SPU codegen identities. Fetching and patching only this one
+    file (~140 KiB) inside a nested git repo preserves the exact codegen hashes and
+    keeps `git ls-files --others` empty without cloning the 200+ MiB LLVM submodule.
+    """
+    t0 = time.monotonic()
+    manifest = json.loads((ROOT / "build-utils/rpcs3/canonical-source.json").read_bytes())
+    expected = manifest["llvm_aarch64_ghc_patch"]
+    patch_path = ROOT / "build-utils/rpcs3/llvm-aarch64-ghc-emergency-spill.patch"
+    if llvm_commit != expected["llvm_commit"]:
+        raise RuntimeError(f"LLVM gitlink mismatch: {llvm_commit} != {expected['llvm_commit']}")
+    if hashlib.sha256(patch_path.read_bytes()).hexdigest() != expected["patch_sha256"]:
+        raise RuntimeError("LLVM GHC emergency spill patch SHA-256 mismatch")
+
+    llvm_root = source / "3rdparty/llvm/llvm"
+    if llvm_root.exists():
+        shutil.rmtree(llvm_root)
+    llvm_root.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", str(llvm_root)], check=True, capture_output=True)
+
+    rel_target = "llvm/lib/Target/AArch64/AArch64FrameLowering.cpp"
+    target = llvm_root / rel_target
+    target.parent.mkdir(parents=True, exist_ok=True)
+    raw_url = f"https://raw.githubusercontent.com/llvm/llvm-project/{llvm_commit}/{rel_target}"
+    last_err = None
+    data = None
+    for attempt in range(1, retries + 1):
+        try:
+            with urlopen(raw_url, timeout=60) as resp:
+                data = resp.read()
+            break
+        except Exception as exc:
+            last_err = exc
+            if attempt < retries:
+                time.sleep(attempt * 2)
+    if data is None:
+        raise RuntimeError(f"failed to fetch {raw_url}: {last_err}")
+    if hashlib.sha256(data).hexdigest() != expected["preimage_sha256"]:
+        raise RuntimeError("fetched LLVM AArch64FrameLowering.cpp preimage SHA-256 mismatch")
+    target.write_bytes(data)
+    subprocess.run(["git", "-C", str(llvm_root), "apply", "--unidiff-zero", "--check", str(patch_path)], check=True)
+    subprocess.run(["git", "-C", str(llvm_root), "apply", "--unidiff-zero", str(patch_path)], check=True)
+    if hashlib.sha256(target.read_bytes()).hexdigest() != expected["postimage_sha256"]:
+        raise RuntimeError("patched LLVM AArch64FrameLowering.cpp postimage SHA-256 mismatch")
+    return time.monotonic() - t0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, help="pinned XITRIX/rpcs3 checkout")
@@ -131,6 +185,7 @@ def main() -> int:
             pool.submit(fetch_one, source, sm, urls[sm], links[sm]): sm
             for sm in REQUIRED_IOS_SUBMODULES
         }
+        witness_fut = pool.submit(materialize_llvm_codegen_witness, source, links["3rdparty/llvm/llvm"])
         for fut in as_completed(futures):
             sm = futures[fut]
             try:
@@ -138,6 +193,11 @@ def main() -> int:
                 print(f"  fetched {rel} ({links[rel][:10]}) in {dt:.1f}s", flush=True)
             except Exception as exc:
                 failures.append(str(exc))
+        try:
+            wdt = witness_fut.result()
+            print(f"  materialized patched LLVM codegen witness (AArch64FrameLowering.cpp) in {wdt:.1f}s", flush=True)
+        except Exception as exc:
+            failures.append(str(exc))
 
     if failures:
         raise SystemExit("Submodule fetch failures:\n" + "\n".join(failures))
