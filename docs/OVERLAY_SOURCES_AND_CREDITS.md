@@ -1,11 +1,15 @@
 # Controller overlay sources and original credits
 
-The pinned catalogue contains **258 overlays**: 230 Libretro common-overlays and 28 PocketArch entries. Existing compatibility exclusions and layout/image lists are unchanged. Files are fetched only when selected; this index does not bundle the artwork.
+The pinned catalogue contains **370 overlays** (267 playable touch-overlay candidates across 41 Libretro consoles and 103 excluded reference entries): all **258 original overlays** (230 Libretro common-overlays and 28 PocketArch entries) remain verbatim with unchanged compatibility exclusions and layout/image lists, plus **112 newly indexed playable touch overlays** across four additional pinned open-licensed collections and newly mapped Lot 1/Lot 2 common-overlays. Files are fetched only when selected; this index does not bundle the artwork.
 
 | Collection | Authors and terms | Exact revision |
 | --- | --- | --- |
 | [Libretro common-overlays](https://github.com/libretro/common-overlays) | Individual original creators and Libretro contributors; collection declares [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Supplied file-specific notices remain applicable. | `42c21b99889468a8e77fd7f002229ec16e2f9fa2` |
 | [PocketArch](https://github.com/stunrelay/PocketArch) | stunrelay and contributors; MIT. Root and ancestor-directory LICENSE files and README credits are retained with an import. | `33dc23be7ea5938956bbe686c1c9494ef5628e30` |
+| [Libretro Clean Outline](https://github.com/libretro/common-overlays) | Individual original creators and Libretro contributors; [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Edge-to-edge 19.5:9 and standard Clean Outline gamepads. | `d57cf07471b513557551e40e220d163847679464` |
+| [Oshanotter Overlays](https://github.com/Oshanotter/RetroArch-Overlays) | Oshanotter; MIT. GBA SP and Nintendo DS portrait touch overlays. | `851e69c5dec2f6138223413a2f5587146eb40aea` |
+| [SlatePad](https://github.com/atomicink/SlatePad) | atomicink; MIT. Zero-occlusion RetroPad and GBA touch overlays. | `66797baae4368e3b76d68165d29598296bb465bb` |
+| [RetroPie Interactive Overlays](https://github.com/etheling/retropie-ia-overlays) | etheling; [CC0-1.0](https://creativecommons.org/publicdomain/zero/1.0/). Interactive landscape touch overlays. | `e3d7f8717192e2c087db847085c94d839b32b7a7` |
 
 ## Creator credits supplied by the original CFG headers
 

@@ -112,8 +112,12 @@ background artwork cannot be moved independently.
 | [Primary catalog JSON](https://provenance-emu.com/skins/catalog.json) | First catalog endpoint requested by the app. |
 | [GitHub catalog JSON](https://raw.githubusercontent.com/Provenance-Emu/skins/main/catalog.json) | Fallback endpoint used if the primary request fails. |
 | [Delta Skins site](https://github.com/delta-skins/delta-skins.github.io) | Pages read when the catalogs open (no licence declared; each skin belongs to its creator). |
+| [Community controller skins index](../assets/data/community_controller_skins.json) | Bundled + OTA link-only index of verified `.manicskin` and `.deltaskin` archives from Manic EMU (`Manic-EMU/ManicEMUSkins`, `TheMameKing/manic-emu-console-skins`, `TheMameKing/manic-emu-arcade-skins`, `bward-dev1/manic-nds-3ds-skins`, `LeeAoshuang/ManicSkins`, `aikeen8/3ds-manic-skins-collection`), [Skins4Delta](https://skins4delta.com), and community GitHub creator repositories (`SV-DeltaSkins`, `whoisryosuke/delta-skin-onyx`, `GAMEBABY-Skin-for-Delta`, etc.), deduplicated against Provenance and Delta Skins. Multi-skin creator release ZIPs are inspected and downloaded per-member using HTTP Range requests. |
 | [PocketArch](https://github.com/stunrelay/PocketArch) (MIT) | RetroArch touch overlays at a pinned commit, converted on the device. |
-| [libretro common-overlays](https://github.com/libretro/common-overlays) (CC BY 4.0) | RetroArch touch overlays at a pinned commit, converted on the device; keyboard, border and effect overlays are excluded. |
+| [libretro common-overlays](https://github.com/libretro/common-overlays) (CC BY 4.0) | RetroArch touch overlays at pinned commits (including Clean Outline and 19.5:9 edge-to-edge iPhone layouts), converted on the device; keyboard, border and effect overlays are excluded. |
+| [Oshanotter RetroArch-Overlays](https://github.com/Oshanotter/RetroArch-Overlays) (MIT) | Portrait GBA SP and Nintendo DS RetroArch touch overlays at a pinned commit. |
+| [SlatePad](https://github.com/atomicink/SlatePad) (MIT) | Zero-occlusion RetroPad & GBA touch overlays at a pinned commit, covering all RetroPad-compatible Libretro consoles. |
+| [RetroPie Interactive Overlays](https://github.com/etheling/retropie-ia-overlays) (CC0-1.0) | Interactive landscape RetroArch touch overlays at a pinned commit. |
 | [Delta / DeltaCore](https://github.com/rileytestut/DeltaCore) | Reference skin format credited to Riley Testut and contributors. |
 | Individual skin creators | Authors of the downloaded artwork and layouts, credited by each entry when available. |
 

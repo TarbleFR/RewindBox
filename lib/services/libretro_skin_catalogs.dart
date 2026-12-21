@@ -27,20 +27,57 @@ import 'logger_service.dart';
 abstract final class LibretroSkinSources {
   static const String rewindboxOriginals = 'rewindbox-originals';
   static const String provenance = 'provenance';
+  static const String manicEmu = 'manic-emu';
   static const String deltaStyles = 'deltastyles';
   static const String deltaSkins = 'deltaskins';
+  static const String skins4Delta = 'skins4delta';
+  static const String communitySkins = 'community-skins';
   static const String pocketArch = 'pocketarch';
   static const String libretroOverlays = 'libretro-overlays';
+  static const String libretroCleanOutline = 'libretro-clean-outline';
+  static const String oshanotterOverlays = 'oshanotter-overlays';
+  static const String slatePad = 'slatepad';
+  static const String retroPieIaOverlays = 'retropie-ia-overlays';
 
-  static const List<String> all = <String>[rewindboxOriginals, provenance, deltaStyles, deltaSkins, pocketArch, libretroOverlays];
+  static const List<String> all = <String>[
+    rewindboxOriginals,
+    provenance,
+    manicEmu,
+    deltaStyles,
+    deltaSkins,
+    skins4Delta,
+    communitySkins,
+    pocketArch,
+    libretroOverlays,
+    libretroCleanOutline,
+    oshanotterOverlays,
+    slatePad,
+    retroPieIaOverlays,
+  ];
+
+  static const List<String> overlaySources = <String>[
+    pocketArch,
+    libretroOverlays,
+    libretroCleanOutline,
+    oshanotterOverlays,
+    slatePad,
+    retroPieIaOverlays,
+  ];
 
   static String label(String source) => switch (source) {
         rewindboxOriginals => 'RewindBox Originals',
         provenance => 'Provenance',
+        manicEmu => 'Manic EMU',
         deltaStyles => 'DeltaStyles',
         deltaSkins => 'Delta Skins',
+        skins4Delta => 'Skins4Delta',
+        communitySkins => 'Community Skins',
         pocketArch => 'PocketArch',
         libretroOverlays => 'Libretro overlays',
+        libretroCleanOutline => 'Libretro Clean Outline',
+        oshanotterOverlays => 'Oshanotter overlays',
+        slatePad => 'SlatePad',
+        retroPieIaOverlays => 'RetroPie overlays',
         _ => source,
       };
 }
@@ -174,6 +211,7 @@ class LibretroSkinCatalogs {
     required this.provenance,
     http.Client? client,
     Future<String> Function()? overlayIndex,
+    Future<String> Function()? communitySkinsIndex,
     Future<List<BundledControllerSkin>> Function()? loadBundledSkins,
     Future<ByteData> Function(String)? loadAsset,
     Future<Map<String, dynamic>> Function(String directory)? inspect,
@@ -184,6 +222,7 @@ class LibretroSkinCatalogs {
   })  : _client = client ?? http.Client(),
         _ownsClient = client == null || ownsClient,
         _overlayIndex = overlayIndex ?? readEffectiveOverlayIndex,
+        _communitySkinsIndex = communitySkinsIndex ?? readEffectiveCommunitySkinsIndex,
         _loadAsset = loadAsset ?? rootBundle.load,
         _loadBundledSkins = loadBundledSkins ?? (() => BundledControllerSkin.load(loadAsset: loadAsset)),
         _inspect = inspect,
@@ -211,9 +250,75 @@ class LibretroSkinCatalogs {
       'https://raw.githubusercontent.com/TarbleFR/RewindBox/Claude/assets/data/libretro_skin_overlays.json';
   static const int maxOverlayIndexBytes = 4 * 1024 * 1024;
 
+  static const String communitySkinsAsset = 'assets/data/community_controller_skins.json';
+  static const String communitySkinsCatalogUrl =
+      'https://raw.githubusercontent.com/TarbleFR/RewindBox/Claude/assets/data/community_controller_skins.json';
+  static const int maxCommunitySkinsBytes = 8 * 1024 * 1024;
+
   static Future<File> cachedOverlayIndexFile() async {
     final support = await getApplicationSupportDirectory();
     return File(path.join(support.path, 'RewindBox', 'Catalogues', 'libretro_skin_overlays.json'));
+  }
+
+  static Future<File> cachedCommunitySkinsFile() async {
+    final support = await getApplicationSupportDirectory();
+    return File(path.join(support.path, 'RewindBox', 'Catalogues', 'community_controller_skins.json'));
+  }
+
+  /// Reads the cached OTA community skins catalogue when valid and non-empty, else the bundled asset.
+  static Future<String> readEffectiveCommunitySkinsIndex({
+    Future<File> Function()? cacheFile,
+    Future<String> Function()? bundled,
+  }) async {
+    try {
+      final file = await (cacheFile ?? cachedCommunitySkinsFile)();
+      if (await file.exists()) {
+        final length = await file.length();
+        if (length > 0 && length <= maxCommunitySkinsBytes) {
+          final body = await file.readAsString();
+          if (parseCommunitySkinsIndex(body).isNotEmpty) return body;
+        }
+      }
+    } catch (_) {
+      // Missing plugin bindings in host tests or corrupt cache fall back cleanly to bundled JSON.
+    }
+    return (bundled ?? (() => rootBundle.loadString(communitySkinsAsset)))();
+  }
+
+  /// Content revision (SHA-256) and entry count of the active community skins catalogue.
+  static Future<({String revision, int count})?> currentCommunitySkinsSummary({
+    Future<File> Function()? cacheFile,
+    Future<String> Function()? bundled,
+  }) async {
+    try {
+      final raw = await readEffectiveCommunitySkinsIndex(cacheFile: cacheFile, bundled: bundled);
+      final entries = parseCommunitySkinsIndex(raw);
+      if (entries.isEmpty) return null;
+      return (revision: sha256.convert(utf8.encode(raw)).toString(), count: entries.length);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Validates and atomically stores an updated community skins catalogue JSON bytes payload.
+  static Future<bool> applyPublishedCommunitySkinsIndex(
+    Uint8List bytes, {
+    Future<File> Function()? cacheFile,
+  }) async {
+    if (bytes.isEmpty || bytes.length > maxCommunitySkinsBytes) {
+      throw const FormatException('Community skins index size out of range');
+    }
+    final body = utf8.decode(bytes);
+    final entries = parseCommunitySkinsIndex(body);
+    if (entries.isEmpty) {
+      throw const FormatException('Community skins index is empty');
+    }
+    final file = await (cacheFile ?? cachedCommunitySkinsFile)();
+    await file.parent.create(recursive: true);
+    final partial = File('${file.path}.partial');
+    await partial.writeAsBytes(bytes, flush: true);
+    await partial.rename(file.path);
+    return true;
   }
 
   /// Reads the cached OTA overlay catalogue when valid and non-empty, else the bundled asset.
@@ -288,6 +393,7 @@ class LibretroSkinCatalogs {
   final http.Client _client;
   final bool _ownsClient;
   final Future<String> Function() _overlayIndex;
+  final Future<String> Function() _communitySkinsIndex;
   final Future<ByteData> Function(String) _loadAsset;
   final Future<List<BundledControllerSkin>> Function() _loadBundledSkins;
   Future<List<LibretroCatalogSkin>>? _bundledEntries;
@@ -368,13 +474,22 @@ class LibretroSkinCatalogs {
       _unavailable.add(LibretroSkinSources.deltaSkins);
     }
     try {
+      for (final skin in parseCommunitySkinsIndex(await _communitySkinsIndex())) {
+        _mergeEntry(merged, skin);
+      }
+      any = true;
+    } catch (error) {
+      _log.w('Community skin index unreadable: $error');
+      _unavailable.add(LibretroSkinSources.communitySkins);
+    }
+    try {
       for (final skin in parseOverlayIndex(await _overlayIndex())) {
         _mergeEntry(merged, skin);
       }
       any = true;
     } catch (error) {
       _log.w('Overlay index unreadable: $error');
-      _unavailable.addAll(const <String>[LibretroSkinSources.pocketArch, LibretroSkinSources.libretroOverlays]);
+      _unavailable.addAll(LibretroSkinSources.overlaySources);
     }
     if (!any) return null;
     return _entries = _withoutDuplicateNames(merged.values.toList());
@@ -403,6 +518,46 @@ class LibretroSkinCatalogs {
 
   // ---- Sources ----
 
+  /// Entries of the bundled/OTA community controller skins index
+  /// (`assets/data/community_controller_skins.json`).
+  static List<LibretroCatalogSkin> parseCommunitySkinsIndex(String text) {
+    final rawEntries = LibretroSkinCatalogService.parse(text);
+    final entries = <LibretroCatalogSkin>[];
+    for (final entry in rawEntries) {
+      try {
+        entries.add(fromCommunity(entry));
+      } catch (error) {
+        _log.w('Community skin skipped (${entry.downloadURL}): $error');
+      }
+    }
+    return entries;
+  }
+
+  /// A community controller skin entry (Manic EMU, Skins4Delta, GitHub creator
+  /// repositories), retaining its declared source, repository origin and license.
+  static LibretroCatalogSkin fromCommunity(LibretroSkinCatalogEntry entry) {
+    final normalized = normalizeDownloadURL(entry.downloadURL);
+    final archiveEntry = entry.archiveEntry;
+    final key = archiveEntry == null ? normalized : '$normalized#$archiveEntry';
+    final declaredSource = (entry.source ?? '').trim();
+    final source = LibretroSkinSources.all.contains(declaredSource)
+        ? declaredSource
+        : LibretroSkinSources.communitySkins;
+    return LibretroCatalogSkin(
+      key: key,
+      source: source,
+      name: entry.name,
+      consoles: entry.consoles,
+      author: entry.author,
+      origin: entry.origin,
+      thumbnailURL: entry.thumbnailURL,
+      downloadCount: entry.downloadCount,
+      license: entry.license,
+      archive: entry,
+      excludedReason: entry.isDirectDownload ? null : LibretroSkinCompatibility.notDirect,
+    );
+  }
+
   /// A Provenance catalog entry, attributed to the site or repository it
   /// lists (DeltaStyles, the Delta Skins site, creators' repositories).
   static LibretroCatalogSkin fromProvenance(LibretroSkinCatalogEntry entry) {
@@ -412,8 +567,10 @@ class LibretroSkinCatalogs {
         : host.contains('delta-skins.github.io')
             ? LibretroSkinSources.deltaSkins
             : LibretroSkinSources.provenance;
+    final normalized = normalizeDownloadURL(entry.downloadURL);
+    final archiveEntry = entry.archiveEntry;
     return LibretroCatalogSkin(
-      key: normalizeDownloadURL(entry.downloadURL),
+      key: archiveEntry == null ? normalized : '$normalized#$archiveEntry',
       source: source,
       catalogSources: const <String>[LibretroSkinSources.provenance],
       name: entry.name,
@@ -422,6 +579,7 @@ class LibretroSkinCatalogs {
       origin: source == LibretroSkinSources.provenance ? entry.source : null,
       thumbnailURL: entry.thumbnailURL,
       downloadCount: entry.downloadCount,
+      license: entry.license,
       archive: entry,
       excludedReason: entry.isDirectDownload ? null : LibretroSkinCompatibility.notDirect,
     );
@@ -784,7 +942,10 @@ class LibretroSkinCatalogs {
   ) async {
     final uri = entry.archive?.downloadUri;
     if (uri == null) return LibretroSkinCompatibility.excluded(console, LibretroSkinCompatibility.notDirect);
-    final archive = await LibretroRemoteSkinInspector(client: _client).read(uri);
+    final archive = await LibretroRemoteSkinInspector(client: _client).read(
+      uri,
+      archiveEntry: entry.archive?.archiveEntry,
+    );
     await LibretroRemoteSkinInspector.materialize(archive, inspection);
     return _nativeVerdict(inspection, console);
   }

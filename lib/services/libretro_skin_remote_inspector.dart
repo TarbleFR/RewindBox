@@ -53,17 +53,109 @@ class LibretroRemoteSkinInspector {
   static const int maxEntries = 1024;
   static const int maxInfoBytes = 1024 * 1024;
 
-  /// Inspects an authenticated local bundle using the same bounded ZIP reader.
-  LibretroRemoteSkinArchive readBytes(Uint8List bytes) => _fromWhole(bytes);
+  /// Upper bound on the total size of a remote multi-skin ZIP pack inspected
+  /// via HTTP Range requests (only its central directory and the single
+  /// requested `.manicskin` / `.deltaskin` member are ever transferred, each
+  /// still strictly bounded by [maxArchiveBytes]).
+  static const int maxContainerBytes = 256 * 1024 * 1024;
 
-  Future<LibretroRemoteSkinArchive> read(Uri uri) async {
-    final tail = await _get(uri, range: 'bytes=-$tailBytes');
-    if (tail.statusCode == 200) return _fromWhole(tail.bodyBytes);
+  /// Inspects an authenticated local bundle using the same bounded ZIP reader.
+  LibretroRemoteSkinArchive readBytes(Uint8List bytes, {String? archiveEntry}) =>
+      _fromWhole(bytes, archiveEntry: archiveEntry);
+
+  Future<LibretroRemoteSkinArchive> read(Uri uri, {String? archiveEntry}) async {
+    final containerLimit = archiveEntry != null ? maxContainerBytes : maxArchiveBytes;
+    final tail = await _readTail(uri, maxTotalBytes: containerLimit);
+    if (tail.statusCode == 200) return _fromWhole(tail.bodyBytes, archiveEntry: archiveEntry);
     if (tail.statusCode != 206) {
       throw LibretroRemoteSkinInspectionException('HTTP ${tail.statusCode} ${uri.host}', network: true);
     }
+    final (total, entries) = await _readEntriesFromTail(uri, tail, maxTotalBytes: containerLimit);
+    if (archiveEntry != null) {
+      final target = _namedEntry(entries, archiveEntry);
+      final inner = await _fetchEntry(uri, target, total);
+      if (inner.length > maxArchiveBytes) throw const LibretroRemoteSkinInspectionException('inner skin too large');
+      return _fromWhole(inner);
+    }
+    final nested = _nestedSkin(entries);
+    if (nested != null) {
+      // A ZIP wrapping one skin: its inner archive is needed whole.
+      final inner = await _fetchEntry(uri, nested, total);
+      if (inner.length > maxArchiveBytes) throw const LibretroRemoteSkinInspectionException('inner skin too large');
+      return _fromWhole(inner);
+    }
+    final info = _infoEntry(entries);
+    final bytes = await _fetchEntry(uri, info, total);
+    return LibretroRemoteSkinArchive(infoJson: bytes, entries: _relativeNames(entries, info));
+  }
+
+  /// Extracts a single named member (for example one `.manicskin` inside a
+  /// creator's release pack) using bounded HTTP Range requests, without
+  /// downloading the unrelated members of the pack.
+  Future<Uint8List> extractEntry(Uri uri, String archiveEntry) async {
+    final tail = await _readTail(uri, maxTotalBytes: maxContainerBytes);
+    if (tail.statusCode == 200) {
+      final bytes = tail.bodyBytes;
+      if (bytes.length > maxArchiveBytes) throw const LibretroRemoteSkinInspectionException('archive too large');
+      final directory = _centralDirectory(bytes);
+      if (directory.offset + directory.size > bytes.length) {
+        throw const LibretroRemoteSkinInspectionException('truncated archive');
+      }
+      final entries = _entries(
+        Uint8List.sublistView(bytes, directory.offset, directory.offset + directory.size),
+        directory.count,
+      );
+      final target = _namedEntry(entries, archiveEntry);
+      final inner = _entryData(bytes, target.localOffset, target);
+      if (inner.length > maxArchiveBytes) throw const LibretroRemoteSkinInspectionException('inner skin too large');
+      return inner;
+    }
+    if (tail.statusCode != 206) {
+      throw LibretroRemoteSkinInspectionException('HTTP ${tail.statusCode} ${uri.host}', network: true);
+    }
+    final (total, entries) = await _readEntriesFromTail(uri, tail, maxTotalBytes: maxContainerBytes);
+    final target = _namedEntry(entries, archiveEntry);
+    if (target.uncompressedSize > maxArchiveBytes) {
+      throw const LibretroRemoteSkinInspectionException('inner skin too large');
+    }
+    final inner = await _fetchEntry(uri, target, total);
+    if (inner.length > maxArchiveBytes) throw const LibretroRemoteSkinInspectionException('inner skin too large');
+    return inner;
+  }
+
+  Future<http.Response> _readTail(Uri uri, {int? maxTotalBytes}) async {
+    final limit = maxTotalBytes ?? maxArchiveBytes;
+    final tail = await _get(uri, range: 'bytes=-$tailBytes');
+    if (tail.statusCode == 200 || tail.statusCode == 206) return tail;
+    // Some CDNs (including GitHub Release assets on Azure Blob Storage) reject
+    // suffix ranges (`bytes=-N`) with HTTP 501 or 416 while supporting closed
+    // ranges (`bytes=start-end`) once Content-Length is known via HEAD.
+    if (tail.statusCode != 501 && tail.statusCode != 416) return tail;
+    final total = await _headLength(uri);
+    if (total == null || total <= 0 || total > limit) return tail;
+    final start = total > tailBytes ? total - tailBytes : 0;
+    return _get(uri, range: 'bytes=$start-${total - 1}');
+  }
+
+  Future<int?> _headLength(Uri uri) async {
+    try {
+      final response = await _client.send(http.Request('HEAD', uri)).timeout(timeout);
+      await response.stream.listen(null).cancel();
+      if (response.statusCode != 200) return null;
+      return response.contentLength ?? int.tryParse(response.headers['content-length'] ?? '');
+    } on TimeoutException catch (error) {
+      throw LibretroRemoteSkinInspectionException('$error', network: true);
+    } on IOException catch (error) {
+      throw LibretroRemoteSkinInspectionException('$error', network: true);
+    } on http.ClientException catch (error) {
+      throw LibretroRemoteSkinInspectionException('$error', network: true);
+    }
+  }
+
+  Future<(int, List<_ZipEntry>)> _readEntriesFromTail(Uri uri, http.Response tail, {int? maxTotalBytes}) async {
+    final limit = maxTotalBytes ?? maxArchiveBytes;
     final total = _totalLength(tail.headers['content-range']);
-    if (total == null || total > maxArchiveBytes) {
+    if (total == null || total > limit) {
       throw const LibretroRemoteSkinInspectionException('archive size unknown or over the import limit');
     }
     final tailStart = total - tail.bodyBytes.length;
@@ -83,17 +175,7 @@ class LibretroRemoteSkinInspector {
       }
       central = response.bodyBytes;
     }
-    final entries = _entries(central, directory.count);
-    final nested = _nestedSkin(entries);
-    if (nested != null) {
-      // A ZIP wrapping one skin: its inner archive is needed whole.
-      final inner = await _fetchEntry(uri, nested, total);
-      if (inner.length > maxArchiveBytes) throw const LibretroRemoteSkinInspectionException('inner skin too large');
-      return _fromWhole(inner);
-    }
-    final info = _infoEntry(entries);
-    final bytes = await _fetchEntry(uri, info, total);
-    return LibretroRemoteSkinArchive(infoJson: bytes, entries: _relativeNames(entries, info));
+    return (total, _entries(central, directory.count));
   }
 
   /// Writes the inspection folder the native parser reads: info.json and,
@@ -191,7 +273,7 @@ class LibretroRemoteSkinInspector {
     return _entryData(bytes, 0, entry);
   }
 
-  LibretroRemoteSkinArchive _fromWhole(Uint8List bytes) {
+  LibretroRemoteSkinArchive _fromWhole(Uint8List bytes, {String? archiveEntry}) {
     if (bytes.length > maxArchiveBytes) throw const LibretroRemoteSkinInspectionException('archive too large');
     final directory = _centralDirectory(bytes);
     if (directory.offset + directory.size > bytes.length) {
@@ -199,6 +281,11 @@ class LibretroRemoteSkinInspector {
     }
     final entries = _entries(Uint8List.sublistView(bytes, directory.offset, directory.offset + directory.size),
         directory.count);
+    if (archiveEntry != null) {
+      final target = _namedEntry(entries, archiveEntry);
+      final inner = _entryData(bytes, target.localOffset, target);
+      return _fromWhole(inner);
+    }
     final nested = _nestedSkin(entries);
     if (nested != null) {
       final inner = _entryData(bytes, nested.localOffset, nested);
@@ -209,6 +296,13 @@ class LibretroRemoteSkinInspector {
       infoJson: _entryData(bytes, info.localOffset, info),
       entries: _relativeNames(entries, info),
     );
+  }
+
+  static _ZipEntry _namedEntry(List<_ZipEntry> entries, String archiveEntry) {
+    for (final entry in entries) {
+      if (!_ignored(entry.name) && entry.name == archiveEntry) return entry;
+    }
+    throw LibretroRemoteSkinInspectionException('archive entry not found: $archiveEntry');
   }
 
   static _CentralDirectory _centralDirectory(Uint8List bytes) {

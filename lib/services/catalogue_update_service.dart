@@ -27,6 +27,7 @@ enum UpdatableCatalogue {
   hdTextures,
   unifiedCheats,
   skinOverlays,
+  communitySkins,
   slangShaders,
   s2armPso,
 }
@@ -98,6 +99,7 @@ class CatalogueUpdateService with WidgetsBindingObserver {
     Future<CatalogueRevision?> Function()? localTextures,
     Future<CatalogueRevision?> Function()? localUnifiedCheats,
     Future<CatalogueRevision?> Function()? localSkinOverlays,
+    Future<CatalogueRevision?> Function()? localCommunitySkins,
     Future<CatalogueRevision?> Function()? localSlangShaders,
     Future<CatalogueRevision?> Function()? localS2ArmPso,
     CatalogueFetch? fetch,
@@ -110,6 +112,7 @@ class CatalogueUpdateService with WidgetsBindingObserver {
        _localTextures = localTextures ?? _readLocalTextures,
        _localUnifiedCheats = localUnifiedCheats ?? _readLocalUnifiedCheats,
        _localSkinOverlays = localSkinOverlays ?? _readLocalSkinOverlays,
+       _localCommunitySkins = localCommunitySkins ?? _readLocalCommunitySkins,
        _localSlangShaders = localSlangShaders ?? _readLocalSlangShaders,
        _localS2ArmPso = localS2ArmPso ?? _readLocalS2ArmPso,
        _fetch = fetch ?? httpFetch,
@@ -134,6 +137,7 @@ class CatalogueUpdateService with WidgetsBindingObserver {
     'https://raw.githubusercontent.com/TarbleFR/RewindBox/Claude/native/cheats/catalogue/v2/manifest.json.gz',
   );
   static final skinOverlaysCatalog = Uri.parse(LibretroSkinCatalogs.overlayCatalogUrl);
+  static final communitySkinsCatalog = Uri.parse(LibretroSkinCatalogs.communitySkinsCatalogUrl);
   static final slangShadersCatalog = Uri.parse(
     'https://raw.githubusercontent.com/TarbleFR/RewindBox/Claude/packages/neo_shader_kit/ios/Resources/slang-catalog.json',
   );
@@ -143,6 +147,7 @@ class CatalogueUpdateService with WidgetsBindingObserver {
   final Future<CatalogueRevision?> Function() _localTextures;
   final Future<CatalogueRevision?> Function() _localUnifiedCheats;
   final Future<CatalogueRevision?> Function() _localSkinOverlays;
+  final Future<CatalogueRevision?> Function() _localCommunitySkins;
   final Future<CatalogueRevision?> Function() _localSlangShaders;
   final Future<CatalogueRevision?> Function() _localS2ArmPso;
   final CatalogueFetch _fetch;
@@ -296,6 +301,7 @@ class CatalogueUpdateService with WidgetsBindingObserver {
   static ({int packed, int expanded}) _limitsFor(UpdatableCatalogue catalogue) => switch (catalogue) {
     UpdatableCatalogue.unifiedCheats => (packed: 12 << 20, expanded: 64 << 20),
     UpdatableCatalogue.slangShaders => (packed: 8 << 20, expanded: 16 << 20),
+    UpdatableCatalogue.communitySkins => (packed: 8 << 20, expanded: 16 << 20),
     UpdatableCatalogue.enhancements => (packed: 4 << 20, expanded: 32 << 20),
     UpdatableCatalogue.hdTextures => (packed: 4 << 20, expanded: 32 << 20),
     UpdatableCatalogue.skinOverlays => (packed: 4 << 20, expanded: 8 << 20),
@@ -307,6 +313,7 @@ class CatalogueUpdateService with WidgetsBindingObserver {
     UpdatableCatalogue.hdTextures => hdTexturesManifest,
     UpdatableCatalogue.unifiedCheats => unifiedCheatsManifest,
     UpdatableCatalogue.skinOverlays => skinOverlaysCatalog,
+    UpdatableCatalogue.communitySkins => communitySkinsCatalog,
     UpdatableCatalogue.slangShaders => slangShadersCatalog,
     UpdatableCatalogue.s2armPso => s2armPsoCatalog,
   };
@@ -319,6 +326,7 @@ class CatalogueUpdateService with WidgetsBindingObserver {
           remote.revision != local.revision && remote.date.compareTo(local.date) >= 0,
         UpdatableCatalogue.unifiedCheats => remote.count > 0 && remote.revision != local.revision,
         UpdatableCatalogue.skinOverlays => remote.count > 0 && remote.revision != local.revision,
+        UpdatableCatalogue.communitySkins => remote.count > 0 && remote.revision != local.revision,
         UpdatableCatalogue.slangShaders => remote.count >= local.count && remote.revision != local.revision,
         UpdatableCatalogue.s2armPso => remote.count >= local.count && remote.revision != local.revision,
       };
@@ -345,6 +353,11 @@ class CatalogueUpdateService with WidgetsBindingObserver {
     final onScreen = _notifications.notifier.value.any((notification) => notification.id == notificationId);
     if (onScreen && mapEquals(shown, _shown)) return;
     _shown = shown;
+    final overlayDelta = fresh[UpdatableCatalogue.skinOverlays]?.delta;
+    final communityDelta = fresh[UpdatableCatalogue.communitySkins]?.delta;
+    final skinsAdded = (overlayDelta == null && communityDelta == null)
+        ? null
+        : (overlayDelta ?? 0) + (communityDelta ?? 0);
     _notifications.show(
       id: notificationId,
       title: CatalogueUpdateLocale.title(),
@@ -352,7 +365,7 @@ class CatalogueUpdateService with WidgetsBindingObserver {
         enhancementsAdded: fresh[UpdatableCatalogue.enhancements]?.delta,
         texturesAdded: fresh[UpdatableCatalogue.hdTextures]?.delta,
         cheatsAdded: fresh[UpdatableCatalogue.unifiedCheats]?.delta,
-        skinsAdded: fresh[UpdatableCatalogue.skinOverlays]?.delta,
+        skinsAdded: skinsAdded,
         shadersAdded: fresh[UpdatableCatalogue.slangShaders]?.delta,
         s2armPsoAdded: fresh[UpdatableCatalogue.s2armPso]?.delta,
       ),
@@ -387,6 +400,7 @@ class CatalogueUpdateService with WidgetsBindingObserver {
     UpdatableCatalogue.hdTextures => _localTextures(),
     UpdatableCatalogue.unifiedCheats => _localUnifiedCheats(),
     UpdatableCatalogue.skinOverlays => _localSkinOverlays(),
+    UpdatableCatalogue.communitySkins => _localCommunitySkins(),
     UpdatableCatalogue.slangShaders => _localSlangShaders(),
     UpdatableCatalogue.s2armPso => _localS2ArmPso(),
   };
@@ -427,6 +441,12 @@ class CatalogueUpdateService with WidgetsBindingObserver {
     return CatalogueRevision(revision: summary.revision, count: summary.count);
   }
 
+  static Future<CatalogueRevision?> _readLocalCommunitySkins() async {
+    final summary = await LibretroSkinCatalogs.currentCommunitySkinsSummary();
+    if (summary == null) return null;
+    return CatalogueRevision(revision: summary.revision, count: summary.count);
+  }
+
   static Future<CatalogueRevision?> _readLocalSlangShaders() async {
     if (!Platform.isIOS) return null;
     final snapshot = await NeoShaderKit.slangCatalogSnapshot();
@@ -459,6 +479,8 @@ class CatalogueUpdateService with WidgetsBindingObserver {
         return snapshot['revision'] is String && (snapshot['revision'] as String).isNotEmpty;
       case UpdatableCatalogue.skinOverlays:
         return LibretroSkinCatalogs.applyPublishedOverlayIndex(bytes);
+      case UpdatableCatalogue.communitySkins:
+        return LibretroSkinCatalogs.applyPublishedCommunitySkinsIndex(bytes);
       case UpdatableCatalogue.slangShaders:
         if (!Platform.isIOS) return false;
         final result = await NeoShaderKit.applySlangCatalog(bytes);
@@ -547,6 +569,15 @@ class CatalogueUpdateService with WidgetsBindingObserver {
         return CatalogueRevision(
           revision: sha256.convert(request.bytes).toString(),
           count: entries.length,
+        );
+      case UpdatableCatalogue.communitySkins:
+        final skins = json['skins'];
+        if (skins is! List || skins.isEmpty) {
+          throw const FormatException('invalid community skins catalog');
+        }
+        return CatalogueRevision(
+          revision: sha256.convert(request.bytes).toString(),
+          count: skins.length,
         );
       case UpdatableCatalogue.slangShaders:
         final engine = json['engine'];

@@ -91,12 +91,15 @@ List<int> _noise(int length) {
 }
 
 /// A host serving [files] with HTTP range support (suffix and closed
-/// ranges, 206 + Content-Range), or ignoring ranges ([ranges] false).
+/// ranges, 206 + Content-Range), or ignoring ranges ([ranges] false), or
+/// rejecting suffix ranges with HTTP 501 like GitHub Releases / Azure Blob
+/// Storage ([suffixRanges] false).
 class _Host {
-  _Host(this.files, {this.ranges = true});
+  _Host(this.files, {this.ranges = true, this.suffixRanges = true});
 
   final Map<String, List<int>> files;
   final bool ranges;
+  final bool suffixRanges;
   final requests = <http.Request>[];
   var transferred = 0;
   var online = true;
@@ -106,6 +109,9 @@ class _Host {
     requests.add(request);
     final bytes = files[request.url.path];
     if (bytes == null) return http.Response('missing', 404);
+    if (request.method == 'HEAD') {
+      return http.Response('', 200, headers: <String, String>{'content-length': '${bytes.length}'});
+    }
     final range = request.headers['Range'];
     if (!ranges || range == null) {
       transferred += bytes.length;
@@ -114,6 +120,7 @@ class _Host {
     int start, end;
     final suffix = RegExp(r'^bytes=-(\d+)$').firstMatch(range);
     if (suffix != null) {
+      if (!suffixRanges) return http.Response('Unsupported client range', 501);
       start = max(0, bytes.length - int.parse(suffix.group(1)!));
       end = bytes.length - 1;
     } else {
@@ -365,6 +372,38 @@ overlay0_desc0 = "a,0.5,0.15,radial,0.1,0.1"
       expect(host.requests.length, 1);
     });
 
+    test('falls back to HEAD + closed range when host rejects suffix ranges with HTTP 501', () async {
+      final host = _Host(<String, List<int>>{'/release.manicskin': archive}, suffixRanges: false);
+      final read = await LibretroRemoteSkinInspector(client: host.client, tailBytes: 4096)
+          .read(Uri.https('example.com', '/release.manicskin'));
+      expect(jsonDecode(utf8.decode(read.infoJson)), info);
+      expect(read.entries, <String>['images/a.png', 'images/big.pdf']);
+      expect(host.requests.any((request) => request.method == 'HEAD'), isTrue);
+      expect(host.transferred, lessThan(archive.length ~/ 10));
+    });
+
+    test('reads and extracts one named member from a multi-skin ZIP pack via range requests', () async {
+      final alphaInfo = _info('Alpha GBA', 'com.rileytestut.delta.game.gba');
+      final betaInfo = _info('Beta SNES', 'com.rileytestut.delta.game.snes');
+      final alphaSkin = _skinZip(alphaInfo, files: <String, List<int>>{'images/alpha.png': _noise(180 * 1024)});
+      final betaSkin = _skinZip(betaInfo, files: <String, List<int>>{'images/beta.png': _noise(2 * 1024)});
+      final pack = ZipEncoder().encodeBytes(
+        Archive()
+          ..add(ArchiveFile.bytes('Pack/Alpha.manicskin', alphaSkin))
+          ..add(ArchiveFile.bytes('Pack/Beta.manicskin', betaSkin)),
+      );
+      final host = _Host(<String, List<int>>{'/pack.zip': pack}, suffixRanges: false);
+      final inspector = LibretroRemoteSkinInspector(client: host.client, tailBytes: 4096);
+      final uri = Uri.https('example.com', '/pack.zip');
+      final inspected = await inspector.read(uri, archiveEntry: 'Pack/Beta.manicskin');
+      expect(jsonDecode(utf8.decode(inspected.infoJson)), betaInfo);
+      expect(inspected.entries, <String>['images/beta.png']);
+      expect(host.transferred, lessThan(pack.length ~/ 4));
+
+      final extracted = await inspector.extractEntry(uri, 'Pack/Beta.manicskin');
+      expect(extracted, betaSkin);
+    });
+
     test('a ZIP wrapping one skin, and a skin inside a single folder', () async {
       final wrapped = ZipEncoder().encodeBytes(Archive()..add(ArchiveFile.bytes('Remote GBA.deltaskin', archive)));
       final folder = _skinZip(info, files: <String, List<int>>{'a.png': _noise(16)}, folder: 'Remote GBA/');
@@ -483,6 +522,7 @@ overlay0_desc0 = "a,0.5,0.15,radial,0.1,0.1"
     LibretroSkinCatalogs catalogs(
       http.Client client, {
       String overlayIndex = '{"version": 1, "sources": {}, "entries": []}',
+      String communitySkinsIndex = '{"version": 1, "skins": []}',
       DateTime Function()? clock,
     }) =>
         LibretroSkinCatalogs(
@@ -490,6 +530,7 @@ overlay0_desc0 = "a,0.5,0.15,radial,0.1,0.1"
           provenance: LibretroSkinCatalogService(cacheDirectory: skins.cacheDirectory, skins: skins, client: client),
           client: client,
           overlayIndex: () async => overlayIndex,
+          communitySkinsIndex: () async => communitySkinsIndex,
           loadBundledSkins: () async => const [],
           clock: clock,
         );
@@ -631,7 +672,7 @@ overlay0_desc0 = "a,0.5,0.15,radial,0.1,0.1"
         final overlay = entry.overlay!;
         expect(overlay.commit, matches(RegExp(r'^[0-9a-f]{40}$')));
         expect(overlay.path, endsWith('.cfg'));
-        expect(<String>[LibretroSkinSources.pocketArch, LibretroSkinSources.libretroOverlays], contains(entry.source));
+        expect(LibretroSkinSources.overlaySources, contains(entry.source));
         expect(entry.license, isNotNull);
         if (overlay.path.startsWith('keyboards/')) expect(entry.excludedReason, LibretroSkinCompatibility.desktop);
         if (overlay.path.startsWith('borders/')) expect(entry.excludedReason, LibretroSkinCompatibility.decorative);
@@ -641,6 +682,28 @@ overlay0_desc0 = "a,0.5,0.15,radial,0.1,0.1"
       }
       expect(candidates.any((entry) => entry.source == LibretroSkinSources.pocketArch), isTrue);
       expect(candidates.any((entry) => entry.source == LibretroSkinSources.libretroOverlays), isTrue);
+      expect(candidates.any((entry) => entry.source == LibretroSkinSources.libretroCleanOutline), isTrue);
+      expect(candidates.any((entry) => entry.source == LibretroSkinSources.oshanotterOverlays), isTrue);
+      expect(candidates.any((entry) => entry.source == LibretroSkinSources.slatePad), isTrue);
+      expect(candidates.any((entry) => entry.source == LibretroSkinSources.retroPieIaOverlays), isTrue);
+    });
+
+    test('the bundled community skins index parses cleanly with valid HTTPS links and deduplicated keys', () {
+      final entries = LibretroSkinCatalogs.parseCommunitySkinsIndex(
+        File(LibretroSkinCatalogs.communitySkinsAsset).readAsStringSync(),
+      );
+      expect(entries.length, greaterThan(3000));
+      final keys = <String>{};
+      for (final entry in entries) {
+        expect(entry.archive, isNotNull);
+        expect(entry.excludedReason, isNull, reason: entry.key);
+        expect(entry.consoles, isNotEmpty, reason: entry.key);
+        expect(LibretroSkinSources.all, contains(entry.source));
+        expect(keys.add(entry.key), isTrue, reason: 'duplicate key ${entry.key}');
+      }
+      expect(entries.any((entry) => entry.source == LibretroSkinSources.manicEmu), isTrue);
+      expect(entries.any((entry) => entry.source == LibretroSkinSources.skins4Delta), isTrue);
+      expect(entries.any((entry) => entry.source == LibretroSkinSources.communitySkins), isTrue);
     });
 
     test('sources merged without duplicates, unreachable sources reported', () async {
