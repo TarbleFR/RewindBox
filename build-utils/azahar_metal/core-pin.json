@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 50797994631,
-  "job": 156764631641,
+  "run": 50890786164,
+  "job": 157086211836,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17436743356,
-  "name": "AzaharMetalCore-d4ffd099e0f9b73a41f758850097acc588b5413a",
-  "bytes": 8150504,
-  "sha256": "446b9a961b8e5d31e4e80675270b2883699a8fe04adbcf8f14e0e9be5b1383ce",
-  "expiresAt": "2027-01-04T12:17:13Z",
+  "artifact": 17476024166,
+  "name": "AzaharMetalCore-91956c8ce71b364a6f7820ccad21472b572a85dc",
+  "bytes": 8148010,
+  "sha256": "d64783511610a25845cc0bb60ed106c6f20ddf87fca2f39607113475a96f62f8",
+  "expiresAt": "2027-01-04T20:28:09Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "70e0a7b92504e9f5742e82d9cf9834cc3439655fcf97da8fece443107ebd6b4c",
-      "bytes": 31722216
+      "sha256": "1a9da23fae97c752b2bd222d5818bc22dab9e4a2f3e9c1faaa2fdf32ee155b19",
+      "bytes": 31705144
     }
   },
   "metallib": {
-    "sha256": "699c47531fc9e2071d7239d0f17127db091c48104e434b527ca7bf76b068ff16",
-    "bytes": 144118
+    "sha256": "870c8cf66b73bc98f77168033657717a38d6a5a54a831a322cb7761c2115a0be",
+    "bytes": 144806
   },
-  "packagedFingerprint": "dc7a50efbaee3fea5d5486d866980a2af9b33f72f9eff21c1ed1be9b029e39b5",
+  "packagedFingerprint": "a7861ef5ec1350d5bb42255373d4618bbbe3976975f014e669b8032e7cc02832",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 50792496807,
-    "artifact": 17433657897,
-    "packagedFingerprint": "3e1e9b1063e83f15624651b75a4cc662307627a5e4657b4d001c8137f31fb844",
-    "reason": "rc57: zero-split Metal 4 pre-pass Surface::Upload avoiding mid-pass TBDR flush/reload and MemorylessDepth lockout on 1x texture uploads, plus bit-exact uniform zero-motion early-out in FI optical flow shaders"
+    "run": 50797994631,
+    "artifact": 17436743356,
+    "packagedFingerprint": "dc7a50efbaee3fea5d5486d866980a2af9b33f72f9eff21c1ed1be9b029e39b5",
+    "reason": "rc58: remove temporary MTL4CounterHeap pass profiler, promote padded 3DS color viewport clears (256x416/256x320) to deferred TBDR MTLLoadActionClear avoiding 42.6 MB DetachPartialCopy4, allow multi-pass clear-only scaled depth targets to use MTLStorageModeMemoryless, prevent Title Screen 41.6 MB RotateSlot alloc storm when 4 display pins are active, include 32-px padded 256x416 display framebuffers in async PSO guard, and switch 120 Hz async MetalFX FI pacer to FIFO-ordered ready selection with tight active-screen FI bounds"
   }
 }
