@@ -464,6 +464,26 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertNotIn('CI_Helper_Carry(a, carry - 1)', cir)
         self.assertEqual(cir.count('ppc_state.SetCarry(carry != 0 || a != 0);'), 2)
         self.assertEqual(cir.count('while (rt == rs && jj < code_block.m_num_instructions &&'), 4)
+        # Dual Core default (Softcore RA preserved, Hardcore single-core) + internal settings + CIR+ HUD badge.
+        ra_session = (ROOT / 'packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc').read_text(
+            encoding='utf-8')
+        self.assertNotIn('if (session.enabled)\n  {\n    // RA\'s Dolphin support requires single-core', ra_session)
+        self.assertIn('if (session.hardcore)\n  {\n    // Hardcore enforces deterministic single-core', ra_session)
+        session_inc = (ROOT / 'packages/dolphin_internal_bridge/core/NeoStationSession.inc').read_text(
+            encoding='utf-8')
+        self.assertIn('void ApplyCorePreferences()', session_inc)
+        self.assertIn('Config::MAIN_AUDIO_FILL_GAPS', session_inc)
+        self.assertIn('Config::GFX_SHADER_COMPILATION_MODE', session_inc)
+        self.assertIn('ApplyCorePreferences();', patch_src)
+        self.assertIn('@"internal": internal_info,', patch_src)
+        self.assertIn('const bool restarted = ((flags & 0x6) == 0x6) && ((flags & 0x9) != 0);', patch_src)
+        overlay = (ROOT / 'packages/dolphin_internal_bridge/ios/Classes/DolphinPerformanceOverlay.mm').read_text(
+            encoding='utf-8')
+        self.assertIn('hud.cpuModeText = @"CIR+";', overlay)
+        menu = (ROOT / 'packages/dolphin_internal_bridge/ios/Classes/DolphinSessionMenu.mm').read_text(
+            encoding='utf-8')
+        self.assertIn('DOLMenuInternalSettings', menu)
+        self.assertIn('DOLInternalSettingsText(', menu)
 
 
 if __name__ == '__main__':

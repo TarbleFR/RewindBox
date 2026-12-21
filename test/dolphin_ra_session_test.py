@@ -165,6 +165,7 @@ int main() {
   assert(Config::Get(Config::FREE_LOOK_ENABLED) && Config::Get(Config::MAIN_EMULATION_SPEED)==1.5f);
   DOLConfigureAchievementSession(1,0,1,"second","second-token");
   assert(manager.login_attempts==2 && !Config::Get(Config::RA_HARDCORE_ENABLED));
+  assert(Config::Get(Config::MAIN_CPU_THREAD)); // Softcore preserves Dual Core by default
   assert(Config::Get(Config::RA_USERNAME)=="second");
   assert(!DOLReadAchievementRuntimeState().active); // old user cannot leak into next session
   DOLClearAchievementSession();

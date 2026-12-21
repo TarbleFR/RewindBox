@@ -31,6 +31,84 @@ std::string SessionPreferencesPath()
   return g_user_directory + "/Config/NeoStationSession.ini";
 }
 
+void ApplyCorePreferences()
+{
+  // Explicit user choices in NeoStationSession.ini override base Dolphin.ini and
+  // game INIs on boot; RetroAchievements Hardcore overrides are applied after this.
+  Common::IniFile preferences;
+  if (!preferences.Load(SessionPreferencesPath())) return;
+  if (auto* core = preferences.GetSection("Core"))
+  {
+    int value = 0;
+    if (core->Get("dualCore", &value) && value >= 0 && value <= 1)
+    {
+      Config::SetBase(Config::MAIN_CPU_THREAD, value != 0);
+      Config::SetCurrent(Config::MAIN_CPU_THREAD, value != 0);
+    }
+    if (core->Get("syncGpu", &value) && value >= 0 && value <= 1)
+    {
+      Config::SetBase(Config::MAIN_SYNC_GPU, value != 0);
+      Config::SetCurrent(Config::MAIN_SYNC_GPU, value != 0);
+    }
+    if (core->Get("syncOnSkipIdle", &value) && value >= 0 && value <= 1)
+    {
+      Config::SetBase(Config::MAIN_SYNC_ON_SKIP_IDLE, value != 0);
+      Config::SetCurrent(Config::MAIN_SYNC_ON_SKIP_IDLE, value != 0);
+    }
+    if (core->Get("cpuClockPercent", &value) &&
+        (value == 0 || (value >= 50 && value <= 300)))
+    {
+      const bool enabled = value != 0 && value != 100;
+      const float clock = enabled ? static_cast<float>(value) / 100.0f : 1.0f;
+      Config::SetBase(Config::MAIN_OVERCLOCK_ENABLE, enabled);
+      Config::SetCurrent(Config::MAIN_OVERCLOCK_ENABLE, enabled);
+      Config::SetBase(Config::MAIN_OVERCLOCK, clock);
+      Config::SetCurrent(Config::MAIN_OVERCLOCK, clock);
+    }
+    if (core->Get("emulationSpeedPercent", &value) &&
+        (value == 0 || (value >= 50 && value <= 200)))
+    {
+      const float speed = static_cast<float>(value) / 100.0f;
+      Config::SetBase(Config::MAIN_EMULATION_SPEED, speed);
+      Config::SetCurrent(Config::MAIN_EMULATION_SPEED, speed);
+    }
+    if (core->Get("fastDiscSpeed", &value) && value >= 0 && value <= 1)
+    {
+      Config::SetBase(Config::MAIN_FAST_DISC_SPEED, value != 0);
+      Config::SetCurrent(Config::MAIN_FAST_DISC_SPEED, value != 0);
+    }
+    if (core->Get("mmu", &value) && value >= 0 && value <= 1)
+    {
+      Config::SetBase(Config::MAIN_MMU, value != 0);
+      Config::SetCurrent(Config::MAIN_MMU, value != 0);
+    }
+  }
+  if (auto* audio = preferences.GetSection("Audio"))
+  {
+    int value = 0;
+    if (audio->Get("dspHle", &value) && value >= 0 && value <= 1)
+    {
+      Config::SetBase(Config::MAIN_DSP_HLE, value != 0);
+      Config::SetCurrent(Config::MAIN_DSP_HLE, value != 0);
+    }
+    if (audio->Get("audioFillGaps", &value) && value >= 0 && value <= 1)
+    {
+      Config::SetBase(Config::MAIN_AUDIO_FILL_GAPS, value != 0);
+      Config::SetCurrent(Config::MAIN_AUDIO_FILL_GAPS, value != 0);
+    }
+    if (audio->Get("audioVolume", &value) && value >= 0 && value <= 100)
+    {
+      Config::SetBase(Config::MAIN_AUDIO_VOLUME, value);
+      Config::SetCurrent(Config::MAIN_AUDIO_VOLUME, value);
+    }
+    if (audio->Get("audioMuted", &value) && value >= 0 && value <= 1)
+    {
+      Config::SetBase(Config::MAIN_AUDIO_MUTED, value != 0);
+      Config::SetCurrent(Config::MAIN_AUDIO_MUTED, value != 0);
+    }
+  }
+}
+
 void ApplyConsolePreferences()
 {
   Common::IniFile preferences;
@@ -89,6 +167,51 @@ void ApplyGraphicsPreferences()
     Config::SetBase(Config::GFX_ENABLE_GPU_TEXTURE_DECODING, value != 0);
     Config::SetCurrent(Config::GFX_ENABLE_GPU_TEXTURE_DECODING, value != 0);
   }
+  if (graphics->Get("shaderCompilationMode", &value) && value >= 0 && value <= 3)
+  {
+    Config::SetBase(Config::GFX_SHADER_COMPILATION_MODE, static_cast<ShaderCompilationMode>(value));
+    Config::SetCurrent(Config::GFX_SHADER_COMPILATION_MODE, static_cast<ShaderCompilationMode>(value));
+  }
+  if (graphics->Get("msaa", &value) && (value == 1 || value == 2 || value == 4))
+  {
+    Config::SetBase(Config::GFX_MSAA, static_cast<u32>(value));
+    Config::SetCurrent(Config::GFX_MSAA, static_cast<u32>(value));
+  }
+  if (graphics->Get("ssaa", &value) && value >= 0 && value <= 1)
+  {
+    Config::SetBase(Config::GFX_SSAA, value != 0);
+    Config::SetCurrent(Config::GFX_SSAA, value != 0);
+  }
+  if (graphics->Get("forceTrueColor", &value) && value >= 0 && value <= 1)
+  {
+    Config::SetBase(Config::GFX_ENHANCE_FORCE_TRUE_COLOR, value != 0);
+    Config::SetCurrent(Config::GFX_ENHANCE_FORCE_TRUE_COLOR, value != 0);
+  }
+  if (graphics->Get("pixelLighting", &value) && value >= 0 && value <= 1)
+  {
+    Config::SetBase(Config::GFX_ENABLE_PIXEL_LIGHTING, value != 0);
+    Config::SetCurrent(Config::GFX_ENABLE_PIXEL_LIGHTING, value != 0);
+  }
+  if (graphics->Get("disableCopyFilter", &value) && value >= 0 && value <= 1)
+  {
+    Config::SetBase(Config::GFX_ENHANCE_DISABLE_COPY_FILTER, value != 0);
+    Config::SetCurrent(Config::GFX_ENHANCE_DISABLE_COPY_FILTER, value != 0);
+  }
+  if (graphics->Get("disableFog", &value) && value >= 0 && value <= 1)
+  {
+    Config::SetBase(Config::GFX_DISABLE_FOG, value != 0);
+    Config::SetCurrent(Config::GFX_DISABLE_FOG, value != 0);
+  }
+  if (graphics->Get("widescreenHack", &value) && value >= 0 && value <= 1)
+  {
+    Config::SetBase(Config::GFX_WIDESCREEN_HACK, value != 0);
+    Config::SetCurrent(Config::GFX_WIDESCREEN_HACK, value != 0);
+  }
+  if (graphics->Get("backendMultithreading", &value) && value >= 0 && value <= 1)
+  {
+    Config::SetBase(Config::GFX_BACKEND_MULTITHREADING, value != 0);
+    Config::SetCurrent(Config::GFX_BACKEND_MULTITHREADING, value != 0);
+  }
   auto* hacks = preferences.GetOrCreateSection("Hacks");
   bool enabled = false;
 #define APPLY_NEOSTATION_HACK(name, setting)                                      \
@@ -105,6 +228,10 @@ void ApplyGraphicsPreferences()
   APPLY_NEOSTATION_HACK("fastDepth", Config::GFX_FAST_DEPTH_CALC);
   APPLY_NEOSTATION_HACK("boundingBox", Config::GFX_HACK_BBOX_ENABLE);
   APPLY_NEOSTATION_HACK("vertexRounding", Config::GFX_HACK_VERTEX_ROUNDING);
+  APPLY_NEOSTATION_HACK("copyEfbScaled", Config::GFX_HACK_COPY_EFB_SCALED);
+  APPLY_NEOSTATION_HACK("immediateXfb", Config::GFX_HACK_IMMEDIATE_XFB);
+  APPLY_NEOSTATION_HACK("skipDuplicateXfbs", Config::GFX_HACK_SKIP_DUPLICATE_XFBS);
+  APPLY_NEOSTATION_HACK("fastTextureSampling", Config::GFX_HACK_FAST_TEXTURE_SAMPLING);
 #undef APPLY_NEOSTATION_HACK
 }
 

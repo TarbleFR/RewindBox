@@ -70,14 +70,11 @@ void DOLApplyAchievementConfiguration()
   Config::SetCurrent(Config::RA_API_TOKEN, session.token);
   Config::SetCurrent(Config::RA_HARDCORE_ENABLED, session.hardcore);
   Config::SetCurrent(Config::RA_PROGRESS_ENABLED, session.notifications);
-  if (session.enabled)
-  {
-    // RA's Dolphin support requires single-core execution in both modes.
-    // This override is temporary and cannot be undone by the game's INI.
-    Config::SetCurrent(Config::MAIN_CPU_THREAD, false);
-  }
   if (session.hardcore)
   {
+    // Hardcore enforces deterministic single-core execution and blocks slowdown,
+    // free look, and cheats. Softcore preserves Dual Core by default.
+    Config::SetCurrent(Config::MAIN_CPU_THREAD, false);
     const float speed = Config::Get(Config::MAIN_EMULATION_SPEED);
     Config::SetCurrent(Config::MAIN_EMULATION_SPEED, speed < 1.0f ? 1.0f : speed);
     Config::SetCurrent(Config::FREE_LOOK_ENABLED, false);
@@ -94,10 +91,9 @@ void DOLClearAchievementOverrides()
   Config::ConfigChangeCallbackGuard guard;
   // BootManager normally clears these. A launch rejected before BootCore must
   // also release only our policy overrides, preserving the user's base values.
-  if (g_achievement_configuration.enabled)
-    Config::DeleteKey(Config::LayerType::CurrentRun, Config::MAIN_CPU_THREAD);
   if (g_achievement_configuration.hardcore)
   {
+    Config::DeleteKey(Config::LayerType::CurrentRun, Config::MAIN_CPU_THREAD);
     Config::DeleteKey(Config::LayerType::CurrentRun, Config::MAIN_EMULATION_SPEED);
     Config::DeleteKey(Config::LayerType::CurrentRun, Config::FREE_LOOK_ENABLED);
     Config::DeleteKey(Config::LayerType::CurrentRun, Config::MAIN_ENABLE_CHEATS);
