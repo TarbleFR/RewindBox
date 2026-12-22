@@ -123,10 +123,13 @@ private:
     bool vs_data_uploaded{false};
     bool fs_data_uploaded{false};
     bool vs_pica_uploaded{false};
+    struct alignas(4) LutHalf2 {
+        __fp16 x{};
+        __fp16 y{};
+    };
     struct CachedLutsLF {
-        std::array<std::array<Common::Vec2f, 256>, Pica::LightingRegs::NumLightingSampler>
-            lighting{};
-        std::array<Common::Vec2f, 128> fog{};
+        std::array<std::array<LutHalf2, 256>, Pica::LightingRegs::NumLightingSampler> lighting{};
+        std::array<LutHalf2, 128> fog{};
     };
     std::unique_ptr<CachedLutsLF> cached_luts_lf;
     bool luts_lf_initialized{false};

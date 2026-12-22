@@ -612,11 +612,11 @@ std::string PipelineCache::GetArchivePath() const {
     }
     const NSOperatingSystemVersion os_ver = [[NSProcessInfo processInfo] operatingSystemVersion];
     if (instance.IsMetal4Active()) {
-        return fmt::format("{}/{:016X}_{}_ios{}_{}_msl4_v4.mtl4archive", cache_dir, program_id,
+        return fmt::format("{}/{:016X}_{}_ios{}_{}_msl4_v5.mtl4archive", cache_dir, program_id,
                            instance.GetGPUFamilyName(), static_cast<long>(os_ver.majorVersion),
                            static_cast<long>(os_ver.minorVersion));
     }
-    return fmt::format("{}/{:016X}_{}_ios{}_{}_msl3_v8.metallibarchive", cache_dir, program_id,
+    return fmt::format("{}/{:016X}_{}_ios{}_{}_msl3_v9.metallibarchive", cache_dir, program_id,
                        instance.GetGPUFamilyName(), static_cast<long>(os_ver.majorVersion),
                        static_cast<long>(os_ver.minorVersion));
 }
@@ -685,7 +685,7 @@ void PipelineCache::OpenBinaryArchive() {
             if (@available(iOS 26.0, *)) {
                 const NSOperatingSystemVersion os_ver =
                     [[NSProcessInfo processInfo] operatingSystemVersion];
-                for (u32 legacy_ver : {1u, 2u, 3u}) {
+                for (u32 legacy_ver : {1u, 2u, 3u, 4u}) {
                     const std::string legacy_path = fmt::format(
                         "{}/{:016X}_{}_ios{}_{}_msl4_v{}.mtl4archive", cache_dir, program_id,
                         instance.GetGPUFamilyName(), static_cast<long>(os_ver.majorVersion),

@@ -655,12 +655,12 @@ void RasterizerMetal::SyncAndUploadLUTsLF() {
         return;
     }
 
-    static_assert(sizeof(Common::Vec2f) == 8, "LUT float2 entry size mismatch");
+    static_assert(sizeof(LutHalf2) == 4, "LUT half2 entry size mismatch");
     constexpr u32 kLightEntries = 256u;
     constexpr u32 kFogEntries = 128u;
     constexpr u32 kNumLights = Pica::LightingRegs::NumLightingSampler;
-    constexpr u32 kLightBytes = kLightEntries * sizeof(Common::Vec2f);
-    constexpr u32 kFogBytes = kFogEntries * sizeof(Common::Vec2f);
+    constexpr u32 kLightBytes = kLightEntries * sizeof(LutHalf2);
+    constexpr u32 kFogBytes = kFogEntries * sizeof(LutHalf2);
     constexpr u32 kTotalBytes = kNumLights * kLightBytes + kFogBytes;
 
     if (!cached_luts_lf) {
@@ -668,21 +668,22 @@ void RasterizerMetal::SyncAndUploadLUTsLF() {
         luts_lf_initialized = false;
     }
 
-    // Bind texture_lf_buffer at offset 0 and store absolute float2 indices in fs_data so
+    // Bind texture_lf_buffer at offset 0 and store absolute half2 indices in fs_data so
     // incremental updates never invalidate untouched LUTs; refresh all 25 entries before wrap.
     auto upload_full = [&]() {
         auto [ptr, offset, _] = texture_lf_buffer.Map(kTotalBytes, 16);
         if (!ptr) {
             return;
         }
-        auto* dst = reinterpret_cast<Common::Vec2f*>(ptr);
-        const u32 base_elem = static_cast<u32>(offset / sizeof(Common::Vec2f));
+        auto* dst = reinterpret_cast<LutHalf2*>(ptr);
+        const u32 base_elem = static_cast<u32>(offset / sizeof(LutHalf2));
 
         for (u32 idx = 0; idx < kNumLights; ++idx) {
             const auto& lut = pica.lighting.luts[idx];
             auto& cached = cached_luts_lf->lighting[idx];
             for (u32 i = 0; i < kLightEntries; ++i) {
-                const Common::Vec2f entry{lut[i].ToFloat(), lut[i].DiffToFloat()};
+                const LutHalf2 entry{static_cast<__fp16>(lut[i].ToFloat()),
+                                     static_cast<__fp16>(lut[i].DiffToFloat())};
                 cached[i] = entry;
                 dst[idx * kLightEntries + i] = entry;
             }
@@ -692,7 +693,8 @@ void RasterizerMetal::SyncAndUploadLUTsLF() {
 
         const u32 fog_local = kNumLights * kLightEntries;
         for (u32 i = 0; i < kFogEntries; ++i) {
-            const Common::Vec2f entry{pica.fog.lut[i].ToFloat(), pica.fog.lut[i].DiffToFloat()};
+            const LutHalf2 entry{static_cast<__fp16>(pica.fog.lut[i].ToFloat()),
+                                 static_cast<__fp16>(pica.fog.lut[i].DiffToFloat())};
             cached_luts_lf->fog[i] = entry;
             dst[fog_local + i] = entry;
         }
@@ -719,8 +721,9 @@ void RasterizerMetal::SyncAndUploadLUTsLF() {
             auto& cached = cached_luts_lf->lighting[idx];
             bool diff = false;
             for (u32 i = 0; i < kLightEntries; ++i) {
-                const Common::Vec2f entry{lut[i].ToFloat(), lut[i].DiffToFloat()};
-                if (entry[0] != cached[i][0] || entry[1] != cached[i][1]) {
+                const LutHalf2 entry{static_cast<__fp16>(lut[i].ToFloat()),
+                                     static_cast<__fp16>(lut[i].DiffToFloat())};
+                if (std::memcmp(&entry, &cached[i], sizeof(LutHalf2)) != 0) {
                     cached[i] = entry;
                     diff = true;
                 }
@@ -735,8 +738,9 @@ void RasterizerMetal::SyncAndUploadLUTsLF() {
     bool fog_changed = false;
     if (pica.fog.lut_dirty) {
         for (u32 i = 0; i < kFogEntries; ++i) {
-            const Common::Vec2f entry{pica.fog.lut[i].ToFloat(), pica.fog.lut[i].DiffToFloat()};
-            if (entry[0] != cached_luts_lf->fog[i][0] || entry[1] != cached_luts_lf->fog[i][1]) {
+            const LutHalf2 entry{static_cast<__fp16>(pica.fog.lut[i].ToFloat()),
+                                 static_cast<__fp16>(pica.fog.lut[i].DiffToFloat())};
+            if (std::memcmp(&entry, &cached_luts_lf->fog[i], sizeof(LutHalf2)) != 0) {
                 cached_luts_lf->fog[i] = entry;
                 fog_changed = true;
             }
@@ -766,8 +770,8 @@ void RasterizerMetal::SyncAndUploadLUTsLF() {
         return;
     }
 
-    auto* dst = reinterpret_cast<Common::Vec2f*>(ptr);
-    const u32 base_elem = static_cast<u32>(offset / sizeof(Common::Vec2f));
+    auto* dst = reinterpret_cast<LutHalf2*>(ptr);
+    const u32 base_elem = static_cast<u32>(offset / sizeof(LutHalf2));
     u32 cur_elem = 0;
 
     u32 mask = dirty_light_mask;
