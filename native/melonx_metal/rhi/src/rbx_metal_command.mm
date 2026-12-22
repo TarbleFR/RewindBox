@@ -7645,7 +7645,10 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                         uint64_t szWord = szBaseAddr + szOff;
                         std::memcpy(setDstPtr[s] + rec.setSlotByteOffset[s][szArgId], &szWord, sizeof(szWord));
                     } else {
-                        [setEnc[s] setArgumentBuffer:setBuf[s] offset:static_cast<NSUInteger>(setOff[s])];
+                        if (!setEncBound[s]) {
+                            [setEnc[s] setArgumentBuffer:setBuf[s] offset:static_cast<NSUInteger>(setOff[s])];
+                            setEncBound[s] = true;
+                        }
                         [setEnc[s] setBuffer:szBuf offset:static_cast<NSUInteger>(szOff) atIndex:szArgId];
                     }
                     if (trackM3UseRes) {

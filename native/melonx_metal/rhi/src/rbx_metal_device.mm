@@ -1805,6 +1805,7 @@ bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
     dummyTexDesc.usage = MTLTextureUsageShaderRead;
     dummyTexDesc.storageMode = MTLStorageModePrivate;
     ctx->dummyTexture = [ctx->device newTextureWithDescriptor:dummyTexDesc];
+    ctx->altDummyTexture = [ctx->device newTextureWithDescriptor:dummyTexDesc];
 
     @try {
         MTLTextureDescriptor *d1 = [[MTLTextureDescriptor alloc] init];
@@ -1817,10 +1818,12 @@ bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
         d1.usage = MTLTextureUsageShaderRead;
         d1.storageMode = MTLStorageModePrivate;
         ctx->dummyTex1D = [ctx->device newTextureWithDescriptor:d1];
+        ctx->altDummyTex1D = [ctx->device newTextureWithDescriptor:d1];
 
         d1.textureType = MTLTextureType1DArray;
         d1.arrayLength = 1;
         ctx->dummyTex1DArray = [ctx->device newTextureWithDescriptor:d1];
+        ctx->altDummyTex1DArray = [ctx->device newTextureWithDescriptor:d1];
 
         MTLTextureDescriptor *d2a = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
                                                                                        width:1
@@ -1831,6 +1834,7 @@ bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
         d2a.usage = MTLTextureUsageShaderRead;
         d2a.storageMode = MTLStorageModePrivate;
         ctx->dummyTex2DArray = [ctx->device newTextureWithDescriptor:d2a];
+        ctx->altDummyTex2DArray = [ctx->device newTextureWithDescriptor:d2a];
 
         MTLTextureDescriptor *d3 = [[MTLTextureDescriptor alloc] init];
         d3.textureType = MTLTextureType3D;
@@ -1842,6 +1846,7 @@ bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
         d3.usage = MTLTextureUsageShaderRead;
         d3.storageMode = MTLStorageModePrivate;
         ctx->dummyTex3D = [ctx->device newTextureWithDescriptor:d3];
+        ctx->altDummyTex3D = [ctx->device newTextureWithDescriptor:d3];
 
         MTLTextureDescriptor *dc = [MTLTextureDescriptor textureCubeDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
                                                                                          size:1
@@ -1849,10 +1854,12 @@ bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
         dc.usage = MTLTextureUsageShaderRead;
         dc.storageMode = MTLStorageModePrivate;
         ctx->dummyTexCube = [ctx->device newTextureWithDescriptor:dc];
+        ctx->altDummyTexCube = [ctx->device newTextureWithDescriptor:dc];
 
         dc.textureType = MTLTextureTypeCubeArray;
         dc.arrayLength = 1;
         ctx->dummyTexCubeArray = [ctx->device newTextureWithDescriptor:dc];
+        ctx->altDummyTexCubeArray = [ctx->device newTextureWithDescriptor:dc];
 
         NSUInteger msSamples = [ctx->device supportsTextureSampleCount:4] ? 4 :
                                ([ctx->device supportsTextureSampleCount:2] ? 2 : 0);
@@ -1866,10 +1873,12 @@ bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
             dms.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
             dms.storageMode = MTLStorageModePrivate;
             ctx->dummyTex2DMs = [ctx->device newTextureWithDescriptor:dms];
+            ctx->altDummyTex2DMs = [ctx->device newTextureWithDescriptor:dms];
 
             dms.textureType = MTLTextureType2DMultisampleArray;
             dms.arrayLength = 1;
             ctx->dummyTex2DMsArray = [ctx->device newTextureWithDescriptor:dms];
+            ctx->altDummyTex2DMsArray = [ctx->device newTextureWithDescriptor:dms];
         }
     } @catch (NSException *) {
         // Keep best-effort dummy fallbacks
@@ -1902,7 +1911,7 @@ bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
     NSUInteger linMinAlign = [ctx->device minimumLinearTextureAlignmentForPixelFormat:MTLPixelFormatRGBA8Unorm];
     NSUInteger tbAlign = std::max<NSUInteger>(16u, std::max(tbMinAlign, linMinAlign));
     NSUInteger dummyBpr = ((16u * 4u + tbAlign - 1u) / tbAlign) * tbAlign;
-    NSUInteger zeroBufLen = std::max<NSUInteger>(65536u, dummyBpr);
+    NSUInteger zeroBufLen = std::max<NSUInteger>(65536u, dummyBpr * 2u);
     std::vector<uint8_t> zeros(zeroBufLen, 0u);
     ctx->zeroBuffer = [ctx->device newBufferWithBytes:zeros.data()
                                                length:zeroBufLen
@@ -1916,8 +1925,10 @@ bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
                                                              resourceOptions:MTLResourceStorageModeShared
                                                                        usage:MTLTextureUsageShaderRead];
             ctx->dummyTexBuffer = [ctx->zeroBuffer newTextureWithDescriptor:tbd offset:0 bytesPerRow:dummyBpr];
+            ctx->altDummyTexBuffer = [ctx->zeroBuffer newTextureWithDescriptor:tbd offset:dummyBpr bytesPerRow:dummyBpr];
         } @catch (NSException *) {
             ctx->dummyTexBuffer = nil;
+            ctx->altDummyTexBuffer = nil;
         }
     }
 
@@ -1970,14 +1981,28 @@ bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
     if (ctx->dummyTex2DMs) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->dummyTex2DMs);
     if (ctx->dummyTex2DMsArray) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->dummyTex2DMsArray);
     if (ctx->dummyTexBuffer) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->dummyTexBuffer);
+    if (ctx->altDummyTexture) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->altDummyTexture);
+    if (ctx->altDummyTex1D) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->altDummyTex1D);
+    if (ctx->altDummyTex1DArray) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->altDummyTex1DArray);
+    if (ctx->altDummyTex2DArray) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->altDummyTex2DArray);
+    if (ctx->altDummyTex3D) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->altDummyTex3D);
+    if (ctx->altDummyTexCube) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->altDummyTexCube);
+    if (ctx->altDummyTexCubeArray) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->altDummyTexCubeArray);
+    if (ctx->altDummyTex2DMs) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->altDummyTex2DMs);
+    if (ctx->altDummyTex2DMsArray) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->altDummyTex2DMsArray);
+    if (ctx->altDummyTexBuffer) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->altDummyTexBuffer);
     if (ctx->zeroBuffer) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->zeroBuffer);
     if (ctx->visibilityBuffer) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->visibilityBuffer);
 
-    // Runtime self-verification of Tier-2 direct 64-bit argument buffer layout
+    // Runtime self-verification of Tier-2 direct 64-bit argument buffer layout per resource kind
     // (buffer gpuAddress + offset, texture gpuResourceID, sampler gpuResourceID).
-    // If anything differs on future hardware/OS, directTier2ArgEncodingVerified stays false
-    // and draw binding falls back cleanly to MTLArgumentEncoder.
+    // Uses TWO distinct valid NON-NIL objects per kind so hardware/OS that encode nil differently
+    // (e.g. non-zero sentinel) still unlocks direct 64-bit writes for runtime bindings.
     ctx->directTier2ArgEncodingVerified = false;
+    ctx->directTier2BufVerified = false;
+    ctx->directTier2TexVerified = false;
+    ctx->directTier2SampVerified = false;
+    NSUInteger probeEncLen = 0u;
     if (ctx->device && ctx->zeroBuffer && ctx->dummyTexture && ctx->dummySampler &&
         [ctx->device argumentBuffersSupport] == MTLArgumentBuffersTier2 &&
         [ctx->zeroBuffer length] >= 1024u) {
@@ -1999,60 +2024,124 @@ bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
             d2.access = MTLBindingAccessReadOnly;
 
             id<MTLArgumentEncoder> probeEnc = [ctx->device newArgumentEncoderWithArguments:@[d0, d1, d2]];
-            NSUInteger encLen = probeEnc ? [probeEnc encodedLength] : 0u;
-            if (probeEnc && encLen >= 24u && (encLen % 8u) == 0u && encLen <= 256u) {
-                id<MTLBuffer> probeBuf = [ctx->device newBufferWithLength:encLen options:MTLResourceStorageModeShared];
+            probeEncLen = probeEnc ? [probeEnc encodedLength] : 0u;
+            if (probeEnc && probeEncLen >= 24u && (probeEncLen % 8u) == 0u && probeEncLen <= 256u) {
+                id<MTLBuffer> probeBuf = [ctx->device newBufferWithLength:probeEncLen options:MTLResourceStorageModeShared];
                 if (probeBuf && [probeBuf contents]) {
                     uint8_t *raw = static_cast<uint8_t *>([probeBuf contents]);
-                    std::memset(raw, 0, encLen);
+                    std::memset(raw, 0, probeEncLen);
                     [probeEnc setArgumentBuffer:probeBuf offset:0];
                     [probeEnc setBuffer:ctx->zeroBuffer offset:256 atIndex:0];
                     [probeEnc setTexture:ctx->dummyTexture atIndex:1];
                     [probeEnc setSamplerState:ctx->dummySampler atIndex:2];
 
-                    uint64_t wantBuf = static_cast<uint64_t>([ctx->zeroBuffer gpuAddress]) + 256ull;
-                    uint64_t wantTex = 0ull;
-                    uint64_t wantSamp = 0ull;
-                    MTLResourceID texRid = [ctx->dummyTexture gpuResourceID];
-                    MTLResourceID sampRid = [ctx->dummySampler gpuResourceID];
-                    std::memcpy(&wantTex, &texRid, sizeof(wantTex));
-                    std::memcpy(&wantSamp, &sampRid, sizeof(wantSamp));
+                    uint64_t wantBuf1 = static_cast<uint64_t>([ctx->zeroBuffer gpuAddress]) + 256ull;
+                    uint64_t wantBuf2 = wantBuf1 + 256ull;
+                    uint64_t wantTex1 = 0ull, wantTex2 = 0ull;
+                    uint64_t wantSamp1 = 0ull, wantSamp2 = 0ull;
+                    MTLResourceID texRid1 = [ctx->dummyTexture gpuResourceID];
+                    std::memcpy(&wantTex1, &texRid1, sizeof(wantTex1));
+                    if (ctx->altDummyTexture) {
+                        MTLResourceID texRid2 = [ctx->altDummyTexture gpuResourceID];
+                        std::memcpy(&wantTex2, &texRid2, sizeof(wantTex2));
+                    }
+                    MTLResourceID sampRid1 = [ctx->dummySampler gpuResourceID];
+                    std::memcpy(&wantSamp1, &sampRid1, sizeof(wantSamp1));
+                    if (ctx->linearSampler) {
+                        MTLResourceID sampRid2 = [ctx->linearSampler gpuResourceID];
+                        std::memcpy(&wantSamp2, &sampRid2, sizeof(wantSamp2));
+                    }
 
-                    if (wantBuf != 0ull && wantTex != 0ull && wantSamp != 0ull &&
-                        wantBuf != wantTex && wantBuf != wantSamp && wantTex != wantSamp) {
-                        const uint64_t *w = reinterpret_cast<const uint64_t *>(raw);
-                        size_t nWords = encLen / 8u;
-                        size_t bufIdx = SIZE_MAX, texIdx = SIZE_MAX, sampIdx = SIZE_MAX;
-                        uint32_t bufCnt = 0u, texCnt = 0u, sampCnt = 0u;
+                    uint64_t *w = reinterpret_cast<uint64_t *>(raw);
+                    size_t nWords = probeEncLen / 8u;
+                    size_t bufIdx = SIZE_MAX, texIdx = SIZE_MAX, sampIdx = SIZE_MAX;
+                    uint32_t bufCnt = 0u, texCnt = 0u, sampCnt = 0u;
+                    for (size_t i = 0u; i < nWords; ++i) {
+                        if (wantBuf1 != 0ull && w[i] == wantBuf1) { bufIdx = i; bufCnt++; }
+                        if (wantTex1 != 0ull && w[i] == wantTex1) { texIdx = i; texCnt++; }
+                        if (wantSamp1 != 0ull && w[i] == wantSamp1) { sampIdx = i; sampCnt++; }
+                    }
+                    bool bufCandidate = (bufCnt == 1u && wantBuf2 != 0ull && wantBuf2 != wantBuf1);
+                    bool texCandidate = (texCnt == 1u && ctx->altDummyTexture &&
+                                         wantTex2 != 0ull && wantTex2 != wantTex1);
+                    bool sampCandidate = (sampCnt == 1u && ctx->linearSampler &&
+                                          wantSamp2 != 0ull && wantSamp2 != wantSamp1);
+                    if (bufCandidate && texCandidate && bufIdx == texIdx) {
+                        bufCandidate = false;
+                        texCandidate = false;
+                    }
+                    if (bufCandidate && sampCandidate && bufIdx == sampIdx) {
+                        bufCandidate = false;
+                        sampCandidate = false;
+                    }
+                    if (texCandidate && sampCandidate && texIdx == sampIdx) {
+                        texCandidate = false;
+                        sampCandidate = false;
+                    }
+
+                    auto checkSingleWordMutation = [&](size_t idx, uint64_t wantVal, const std::vector<uint64_t> &snap) -> bool {
+                        if (w[idx] != wantVal) return false;
                         for (size_t i = 0u; i < nWords; ++i) {
-                            if (w[i] == wantBuf) { bufIdx = i; bufCnt++; }
-                            if (w[i] == wantTex) { texIdx = i; texCnt++; }
-                            if (w[i] == wantSamp) { sampIdx = i; sampCnt++; }
+                            if (i != idx && w[i] != snap[i]) return false;
                         }
-                        if (bufCnt == 1u && texCnt == 1u && sampCnt == 1u) {
-                            std::vector<uint64_t> snap(w, w + nWords);
-                            [probeEnc setBuffer:ctx->zeroBuffer offset:512 atIndex:0];
-                            [probeEnc setTexture:nil atIndex:1];
-                            [probeEnc setSamplerState:nil atIndex:2];
-                            bool exact = (w[bufIdx] == wantBuf + 256ull) &&
-                                         (w[texIdx] == 0ull) &&
-                                         (w[sampIdx] == 0ull);
-                            for (size_t i = 0u; exact && i < nWords; ++i) {
-                                if (i != bufIdx && i != texIdx && i != sampIdx && w[i] != snap[i]) {
-                                    exact = false;
-                                }
-                            }
-                            ctx->directTier2ArgEncodingVerified = exact;
-                        }
+                        return true;
+                    };
+
+                    std::vector<uint64_t> initSnap(w, w + nWords);
+                    if (bufCandidate) {
+                        std::vector<uint64_t> snap(w, w + nWords);
+                        [probeEnc setBuffer:ctx->zeroBuffer offset:512 atIndex:0];
+                        ctx->directTier2BufVerified = checkSingleWordMutation(bufIdx, wantBuf2, snap);
+                    }
+                    if (texCandidate) {
+                        std::vector<uint64_t> snap(w, w + nWords);
+                        [probeEnc setTexture:ctx->altDummyTexture atIndex:1];
+                        ctx->directTier2TexVerified = checkSingleWordMutation(texIdx, wantTex2, snap);
+                    }
+                    if (sampCandidate) {
+                        std::vector<uint64_t> snap(w, w + nWords);
+                        [probeEnc setSamplerState:ctx->linearSampler atIndex:2];
+                        ctx->directTier2SampVerified = checkSingleWordMutation(sampIdx, wantSamp2, snap);
+                    }
+                    ctx->directTier2ArgEncodingVerified =
+                        (ctx->directTier2BufVerified || ctx->directTier2TexVerified || ctx->directTier2SampVerified);
+
+                    if (!ctx->directTier2BufVerified || !ctx->directTier2TexVerified || !ctx->directTier2SampVerified) {
+                        uint64_t d0w = (nWords > 0u) ? initSnap[0] : 0ull;
+                        uint64_t d1w = (nWords > 1u) ? initSnap[1] : 0ull;
+                        uint64_t d2w = (nWords > 2u) ? initSnap[2] : 0ull;
+                        uint64_t d3w = (nWords > 3u) ? initSnap[3] : 0ull;
+                        uint64_t d4w = (nWords > 4u) ? initSnap[4] : 0ull;
+                        uint64_t d5w = (nWords > 5u) ? initSnap[5] : 0ull;
+                        NSLog(@"[RewindBoxMetalRHI] Direct Tier-2 probe partial/mismatch wantBuf=0x%llx->0x%llx(cnt=%u) wantTex=0x%llx->0x%llx(cnt=%u) wantSamp=0x%llx->0x%llx(cnt=%u) words=[0x%llx,0x%llx,0x%llx,0x%llx,0x%llx,0x%llx]",
+                              static_cast<unsigned long long>(wantBuf1),
+                              static_cast<unsigned long long>(wantBuf2), bufCnt,
+                              static_cast<unsigned long long>(wantTex1),
+                              static_cast<unsigned long long>(wantTex2), texCnt,
+                              static_cast<unsigned long long>(wantSamp1),
+                              static_cast<unsigned long long>(wantSamp2), sampCnt,
+                              static_cast<unsigned long long>(d0w),
+                              static_cast<unsigned long long>(d1w),
+                              static_cast<unsigned long long>(d2w),
+                              static_cast<unsigned long long>(d3w),
+                              static_cast<unsigned long long>(d4w),
+                              static_cast<unsigned long long>(d5w));
                     }
                 }
             }
         } @catch (NSException *) {
             ctx->directTier2ArgEncodingVerified = false;
+            ctx->directTier2BufVerified = false;
+            ctx->directTier2TexVerified = false;
+            ctx->directTier2SampVerified = false;
         }
     }
-    NSLog(@"[RewindBoxMetalRHI] Direct Tier-2 arg encoding verified=%u",
-          ctx->directTier2ArgEncodingVerified ? 1u : 0u);
+    NSLog(@"[RewindBoxMetalRHI] Direct Tier-2 arg encoding verified=%u (buf=%u tex=%u samp=%u encLen=%lu)",
+          ctx->directTier2ArgEncodingVerified ? 1u : 0u,
+          ctx->directTier2BufVerified ? 1u : 0u,
+          ctx->directTier2TexVerified ? 1u : 0u,
+          ctx->directTier2SampVerified ? 1u : 0u,
+          static_cast<unsigned long>(probeEncLen));
 
     // Probe Metal 4 runtime capabilities (iOS 26+ / macOS 26+, safe Metal 3 fallback).
     // Shader compilation creates 1 dedicated MTL4Compiler + MTL4PipelineDataSetSerializer per worker
@@ -2717,6 +2806,16 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         ctx->dummyTex2DMs = nil;
         ctx->dummyTex2DMsArray = nil;
         ctx->dummyTexBuffer = nil;
+        ctx->altDummyTexture = nil;
+        ctx->altDummyTex1D = nil;
+        ctx->altDummyTex1DArray = nil;
+        ctx->altDummyTex2DArray = nil;
+        ctx->altDummyTex3D = nil;
+        ctx->altDummyTexCube = nil;
+        ctx->altDummyTexCubeArray = nil;
+        ctx->altDummyTex2DMs = nil;
+        ctx->altDummyTex2DMsArray = nil;
+        ctx->altDummyTexBuffer = nil;
         ctx->zeroBuffer = nil;
         ctx->visibilityBuffer = nil;
         ctx->sharedEvent = nil;

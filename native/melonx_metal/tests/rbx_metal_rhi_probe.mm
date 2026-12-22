@@ -6907,6 +6907,272 @@ int main() {
         rbx_metal_shader_destroy(dev, sh51b);
     }
 
+    // 52. Per-kind Tier-2 direct argument encoding (non-nil A/B verification) across Set 0/1/2/3.
+    {
+        rbx_metal_texture_desc_t rt52Desc = rtDesc;
+        rt52Desc.width = 16u;
+        rt52Desc.height = 16u;
+        rt52Desc.usage = RBX_METAL_TEX_USAGE_RENDER_TARGET | RBX_METAL_TEX_USAGE_SHADER_READ;
+        rbx_metal_texture_t rt52 = 0;
+        CHECK(rbx_metal_texture_create(dev, &rt52Desc, &rt52, nullptr) == RBX_METAL_OK && rt52 != 0, "52 rt52 create failed");
+
+        uint16_t idxData52[3] = { 0u, 1u, 2u };
+        rbx_metal_buffer_t ib52 = 0;
+        CHECK(rbx_metal_buffer_create(dev, 64u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_INDEX, 0u, &ib52) == RBX_METAL_OK && ib52 != 0, "52 ib52 create failed");
+        CHECK(rbx_metal_buffer_write(dev, ib52, 0u, idxData52, sizeof(idxData52)) == RBX_METAL_OK, "52 ib52 write failed");
+
+        rbx_metal_viewport_t vp52{ 0.0f, 0.0f, 16.0f, 16.0f, 0.0f, 1.0f };
+        rbx_metal_scissor_t sc52{ 0u, 0u, 16u, 16u };
+        rbx_metal_render_pass_desc_t rp52 = passDesc;
+        rp52.visibility_buffer_enabled = 0u;
+        rp52.render_width = 16u;
+        rp52.render_height = 16u;
+        rp52.colors[0].texture = rt52;
+        rp52.colors[0].load_action = 1u;
+        rp52.colors[0].store_action = 0u;
+
+        // 52a: Set 0 UBO A -> B via submit_graphics_draw
+        std::vector<uint32_t> fs52UboSpv = BuildSetUboFragmentSpirv(0u, false, false);
+        rbx_metal_shader_compile_desc_t fs52UboDesc{};
+        fs52UboDesc.spirv_bytes = fs52UboSpv.data();
+        fs52UboDesc.spirv_byte_length = static_cast<uint32_t>(fs52UboSpv.size() * 4u);
+        fs52UboDesc.stage = RBX_METAL_STAGE_FRAGMENT;
+        fs52UboDesc.entry_point = "main";
+        fs52UboDesc.allow_discrete_sets_0_to_3 = 0u;
+        rbx_metal_shader_t fs52Ubo = 0;
+        CHECK(rbx_metal_shader_create_spirv(dev, &fs52UboDesc, &fs52Ubo, errBuf, sizeof(errBuf)) == RBX_METAL_OK && fs52Ubo != 0, errBuf);
+        rbx_metal_shader_binding_t uboBinds52[4]{};
+        uint32_t uboBindCnt52 = 0u;
+        CHECK(rbx_metal_shader_get_bindings(dev, fs52Ubo, uboBinds52, 4u, &uboBindCnt52, nullptr, nullptr) == RBX_METAL_OK && uboBindCnt52 == 1u, "52a ubo bindings");
+
+        rbx_metal_render_pipeline_desc_t pd52Ubo = psoDesc;
+        pd52Ubo.binary_archive = 0u;
+        pd52Ubo.vertex_shader = vsArg;
+        pd52Ubo.fragment_shader = fs52Ubo;
+        rbx_metal_pipeline_t pso52Ubo = 0;
+        CHECK(rbx_metal_render_pipeline_create(dev, &pd52Ubo, &pso52Ubo, errBuf, sizeof(errBuf)) == RBX_METAL_OK && pso52Ubo != 0, errBuf);
+
+        rbx_metal_buffer_t ubo52A = 0, ubo52B = 0;
+        CHECK(rbx_metal_buffer_create(dev, 256u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_UNIFORM, 0u, &ubo52A) == RBX_METAL_OK &&
+              rbx_metal_buffer_create(dev, 256u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_UNIFORM, 0u, &ubo52B) == RBX_METAL_OK, "52a ubo create");
+        const float col52A[4] = { 1.0f, 0.0f, 0.0f, 1.0f };
+        const float col52B[4] = { 0.0f, 1.0f, 0.0f, 1.0f };
+        CHECK(rbx_metal_buffer_write(dev, ubo52A, 0u, col52A, sizeof(col52A)) == RBX_METAL_OK &&
+              rbx_metal_buffer_write(dev, ubo52B, 0u, col52B, sizeof(col52B)) == RBX_METAL_OK, "52a ubo write");
+
+        auto drawUbo52 = [&](rbx_metal_buffer_t uboHandle, uint8_t wantR, uint8_t wantG, uint8_t wantB, const char *label) {
+            CHECK(rbx_metal_cmd_begin_render_pass(dev, &rp52) == RBX_METAL_OK, label);
+            rbx_metal_stage_arg_item_t item{ uboHandle, 0ull, uboBinds52[0].set, uboBinds52[0].msl_slot, 0u, 16u };
+            rbx_metal_draw_submit_t sub{};
+            sub.pipeline = pso52Ubo;
+            sub.viewports = &vp52;
+            sub.scissors = &sc52;
+            sub.fs_shader = fs52Ubo;
+            sub.fs_items = &item;
+            sub.index_buffer = ib52;
+            sub.flags = RBX_METAL_DRAW_FLAG_SET_PSO | RBX_METAL_DRAW_FLAG_SET_VIEWPORTS |
+                        RBX_METAL_DRAW_FLAG_SET_SCISSORS | RBX_METAL_DRAW_FLAG_BIND_FS |
+                        RBX_METAL_DRAW_FLAG_INDEXED | RBX_METAL_DRAW_FLAG_DO_DRAW;
+            sub.viewport_count = 1u;
+            sub.scissor_count = 1u;
+            sub.fs_dirty_mask = 0xFFFu;
+            sub.fs_item_count = 1u;
+            sub.primitive_type = RBX_METAL_PRIM_TRIANGLE;
+            sub.count = 3u;
+            sub.instance_count = 1u;
+            uint32_t sf = 0u;
+            CHECK(rbx_metal_cmd_submit_graphics_draw(dev, &sub, &sf) == RBX_METAL_OK && (sf & 1u) != 0u && (sf & 8u) != 0u, label);
+            CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, label);
+            uint8_t px[16u * 16u * 4u]{};
+            CHECK(rbx_metal_texture_readback_2d(dev, rt52, 0u, 0u, 16u, 16u, 64u, px, sizeof(px)) == RBX_METAL_OK, label);
+            size_t mid = (8u * 16u + 8u) * 4u;
+            CHECK(std::abs(int(px[mid + 0]) - int(wantR)) <= 2 &&
+                  std::abs(int(px[mid + 1]) - int(wantG)) <= 2 &&
+                  std::abs(int(px[mid + 2]) - int(wantB)) <= 2 &&
+                  px[mid + 3] == 255u, label);
+        };
+        drawUbo52(ubo52A, 255u, 0u, 0u, "52a Set0 UBO A");
+        drawUbo52(ubo52B, 0u, 255u, 0u, "52a Set0 UBO B");
+
+        // 52b: Set 1 SSBO + bufferSizes switching A (len=15) -> B (len=31)
+        std::vector<uint32_t> cs52LenSpv = BuildSsboLengthComputeSpirv();
+        rbx_metal_shader_compile_desc_t cs52LenDesc{};
+        cs52LenDesc.spirv_bytes = cs52LenSpv.data();
+        cs52LenDesc.spirv_byte_length = static_cast<uint32_t>(cs52LenSpv.size() * 4u);
+        cs52LenDesc.stage = RBX_METAL_STAGE_COMPUTE;
+        cs52LenDesc.entry_point = "main";
+        cs52LenDesc.allow_discrete_sets_0_to_3 = 0u;
+        rbx_metal_shader_t cs52Len = 0;
+        CHECK(rbx_metal_shader_create_spirv(dev, &cs52LenDesc, &cs52Len, errBuf, sizeof(errBuf)) == RBX_METAL_OK && cs52Len != 0, errBuf);
+        rbx_metal_shader_binding_t ssboBinds52[4]{};
+        uint32_t ssboBindCnt52 = 0u;
+        CHECK(rbx_metal_shader_get_bindings(dev, cs52Len, ssboBinds52, 4u, &ssboBindCnt52, nullptr, nullptr) == RBX_METAL_OK && ssboBindCnt52 == 1u, "52b ssbo bindings");
+        rbx_metal_pipeline_t pso52Len = 0;
+        CHECK(rbx_metal_compute_pipeline_create(dev, cs52Len, 0u, &pso52Len, errBuf, sizeof(errBuf)) == RBX_METAL_OK && pso52Len != 0, errBuf);
+        rbx_metal_buffer_t ssbo52A = 0, ssbo52B = 0;
+        CHECK(rbx_metal_buffer_create(dev, 64u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_STORAGE, 0u, &ssbo52A) == RBX_METAL_OK &&
+              rbx_metal_buffer_create(dev, 128u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_STORAGE, 0u, &ssbo52B) == RBX_METAL_OK, "52b ssbo create");
+        CHECK(rbx_metal_buffer_fill(dev, ssbo52A, 0u, 64u, 0u) == RBX_METAL_OK &&
+              rbx_metal_buffer_fill(dev, ssbo52B, 0u, 128u, 0u) == RBX_METAL_OK, "52b ssbo fill");
+
+        auto dispatchLen52 = [&](rbx_metal_buffer_t bufHandle, uint32_t byteSize, uint32_t wantLen, const char *label) {
+            CHECK(rbx_metal_cmd_set_compute_pipeline(dev, pso52Len) == RBX_METAL_OK, label);
+            rbx_metal_stage_arg_item_t item{ bufHandle, 0ull, ssboBinds52[0].set, ssboBinds52[0].msl_slot, 0u, byteSize };
+            uint32_t sizes[32]{};
+            if (ssboBinds52[0].msl_slot < 32u) sizes[ssboBinds52[0].msl_slot] = byteSize;
+            uint32_t rpAct = 0u;
+            CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_COMPUTE, cs52Len, 0xFFFu, &item, 1u, sizes, ssboBinds52[0].msl_slot + 1u, &rpAct) == RBX_METAL_OK && rpAct == 1u, label);
+            CHECK(rbx_metal_cmd_dispatch_compute(dev, 1u, 1u, 1u, 1u, 1u, 1u) == RBX_METAL_OK, label);
+            uint32_t outLen = 0u;
+            CHECK(rbx_metal_buffer_read(dev, bufHandle, 0u, &outLen, sizeof(outLen)) == RBX_METAL_OK && outLen == wantLen, label);
+        };
+        dispatchLen52(ssbo52A, 64u, 15u, "52b Set1 SSBO A len=15");
+        dispatchLen52(ssbo52B, 128u, 31u, "52b Set1 SSBO B len=31");
+
+        // 52c: Set 2 Texture2D + Sampler switching A (cyan) -> B (magenta)
+        std::vector<uint32_t> fs52TexSpv = BuildSampleSingleSet2FragmentSpirv();
+        rbx_metal_shader_compile_desc_t fs52TexDesc{};
+        fs52TexDesc.spirv_bytes = fs52TexSpv.data();
+        fs52TexDesc.spirv_byte_length = static_cast<uint32_t>(fs52TexSpv.size() * 4u);
+        fs52TexDesc.stage = RBX_METAL_STAGE_FRAGMENT;
+        fs52TexDesc.entry_point = "main";
+        fs52TexDesc.allow_discrete_sets_0_to_3 = 0u;
+        rbx_metal_shader_t fs52Tex = 0;
+        CHECK(rbx_metal_shader_create_spirv(dev, &fs52TexDesc, &fs52Tex, errBuf, sizeof(errBuf)) == RBX_METAL_OK && fs52Tex != 0, errBuf);
+        rbx_metal_shader_binding_t texBinds52[4]{};
+        uint32_t texBindCnt52 = 0u;
+        CHECK(rbx_metal_shader_get_bindings(dev, fs52Tex, texBinds52, 4u, &texBindCnt52, nullptr, nullptr) == RBX_METAL_OK && texBindCnt52 == 2u, "52c tex bindings");
+        uint32_t texSlot52 = UINT32_MAX, sampSlot52 = UINT32_MAX;
+        for (uint32_t i = 0u; i < texBindCnt52; ++i) {
+            if (texBinds52[i].kind == RBX_METAL_BIND_SAMPLER) sampSlot52 = texBinds52[i].msl_slot;
+            else texSlot52 = texBinds52[i].msl_slot;
+        }
+        CHECK(texSlot52 != UINT32_MAX && sampSlot52 != UINT32_MAX, "52c missing tex/samp slot");
+
+        rbx_metal_render_pipeline_desc_t pd52Tex = psoDesc;
+        pd52Tex.binary_archive = 0u;
+        pd52Tex.vertex_shader = vsArg;
+        pd52Tex.fragment_shader = fs52Tex;
+        rbx_metal_pipeline_t pso52Tex = 0;
+        CHECK(rbx_metal_render_pipeline_create(dev, &pd52Tex, &pso52Tex, errBuf, sizeof(errBuf)) == RBX_METAL_OK && pso52Tex != 0, errBuf);
+
+        rbx_metal_texture_desc_t src52Desc = rt52Desc;
+        src52Desc.width = 4u; src52Desc.height = 4u;
+        src52Desc.usage = RBX_METAL_TEX_USAGE_SHADER_READ;
+        rbx_metal_texture_t tex52A = 0, tex52B = 0;
+        CHECK(rbx_metal_texture_create(dev, &src52Desc, &tex52A, nullptr) == RBX_METAL_OK &&
+              rbx_metal_texture_create(dev, &src52Desc, &tex52B, nullptr) == RBX_METAL_OK, "52c tex create");
+        uint8_t pxCyan[4u * 4u * 4u]{}, pxMag[4u * 4u * 4u]{};
+        for (size_t i = 0u; i < 16u; ++i) {
+            pxCyan[i * 4 + 1] = 255u; pxCyan[i * 4 + 2] = 255u; pxCyan[i * 4 + 3] = 255u;
+            pxMag[i * 4 + 0] = 255u; pxMag[i * 4 + 2] = 255u; pxMag[i * 4 + 3] = 255u;
+        }
+        CHECK(rbx_metal_texture_upload_2d(dev, tex52A, 0u, 0u, 0u, 0u, 4u, 4u, 16u, pxCyan, sizeof(pxCyan)) == RBX_METAL_OK &&
+              rbx_metal_texture_upload_2d(dev, tex52B, 0u, 0u, 0u, 0u, 4u, 4u, 16u, pxMag, sizeof(pxMag)) == RBX_METAL_OK, "52c tex upload");
+
+        rbx_metal_sampler_desc_t linDesc52{};
+        linDesc52.min_filter = 1u; linDesc52.mag_filter = 1u; linDesc52.max_anisotropy = 1.0f; linDesc52.max_lod = 16.0f;
+        rbx_metal_sampler_t samp52Lin = 0;
+        CHECK(rbx_metal_sampler_create(dev, &linDesc52, &samp52Lin) == RBX_METAL_OK && samp52Lin != 0, "52c lin sampler");
+
+        auto drawTex52 = [&](rbx_metal_texture_t th, rbx_metal_sampler_t sh, uint8_t wantR, uint8_t wantG, uint8_t wantB, const char *label) {
+            CHECK(rbx_metal_cmd_begin_render_pass(dev, &rp52) == RBX_METAL_OK, label);
+            rbx_metal_stage_arg_item_t items[2] = {
+                { th, 0ull, 2u, texSlot52, 1u, 0u },
+                { sh, 0ull, 2u, sampSlot52, 2u, 0u },
+            };
+            rbx_metal_draw_submit_t sub{};
+            sub.pipeline = pso52Tex;
+            sub.viewports = &vp52;
+            sub.scissors = &sc52;
+            sub.fs_shader = fs52Tex;
+            sub.fs_items = items;
+            sub.index_buffer = ib52;
+            sub.flags = RBX_METAL_DRAW_FLAG_SET_PSO | RBX_METAL_DRAW_FLAG_SET_VIEWPORTS |
+                        RBX_METAL_DRAW_FLAG_SET_SCISSORS | RBX_METAL_DRAW_FLAG_BIND_FS |
+                        RBX_METAL_DRAW_FLAG_INDEXED | RBX_METAL_DRAW_FLAG_DO_DRAW;
+            sub.viewport_count = 1u;
+            sub.scissor_count = 1u;
+            sub.fs_dirty_mask = 0xFFFu;
+            sub.fs_item_count = 2u;
+            sub.primitive_type = RBX_METAL_PRIM_TRIANGLE;
+            sub.count = 3u;
+            sub.instance_count = 1u;
+            uint32_t sf = 0u;
+            CHECK(rbx_metal_cmd_submit_graphics_draw(dev, &sub, &sf) == RBX_METAL_OK && (sf & 1u) != 0u && (sf & 8u) != 0u, label);
+            CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, label);
+            uint8_t px[16u * 16u * 4u]{};
+            CHECK(rbx_metal_texture_readback_2d(dev, rt52, 0u, 0u, 16u, 16u, 64u, px, sizeof(px)) == RBX_METAL_OK, label);
+            size_t mid = (8u * 16u + 8u) * 4u;
+            CHECK(std::abs(int(px[mid + 0]) - int(wantR)) <= 2 &&
+                  std::abs(int(px[mid + 1]) - int(wantG)) <= 2 &&
+                  std::abs(int(px[mid + 2]) - int(wantB)) <= 2 &&
+                  px[mid + 3] == 255u, label);
+        };
+        drawTex52(tex52A, sampler, 0u, 255u, 255u, "52c Set2 Tex A + Nearest");
+        drawTex52(tex52B, samp52Lin, 255u, 0u, 255u, "52c Set2 Tex B + Linear");
+
+        // 52d: Set 3 Storage Image switching A -> B
+        std::vector<uint32_t> cs52ImgSpv = BuildImageWriteComputeSpirv();
+        rbx_metal_shader_compile_desc_t cs52ImgDesc{};
+        cs52ImgDesc.spirv_bytes = cs52ImgSpv.data();
+        cs52ImgDesc.spirv_byte_length = static_cast<uint32_t>(cs52ImgSpv.size() * 4u);
+        cs52ImgDesc.stage = RBX_METAL_STAGE_COMPUTE;
+        cs52ImgDesc.entry_point = "main";
+        cs52ImgDesc.allow_discrete_sets_0_to_3 = 0u;
+        rbx_metal_shader_t cs52Img = 0;
+        CHECK(rbx_metal_shader_create_spirv(dev, &cs52ImgDesc, &cs52Img, errBuf, sizeof(errBuf)) == RBX_METAL_OK && cs52Img != 0, errBuf);
+        rbx_metal_shader_binding_t imgBinds52[4]{};
+        uint32_t imgBindCnt52 = 0u;
+        CHECK(rbx_metal_shader_get_bindings(dev, cs52Img, imgBinds52, 4u, &imgBindCnt52, nullptr, nullptr) == RBX_METAL_OK && imgBindCnt52 == 1u, "52d img bindings");
+        rbx_metal_pipeline_t pso52Img = 0;
+        CHECK(rbx_metal_compute_pipeline_create(dev, cs52Img, 0u, &pso52Img, errBuf, sizeof(errBuf)) == RBX_METAL_OK && pso52Img != 0, errBuf);
+
+        rbx_metal_texture_desc_t img52Desc = src52Desc;
+        img52Desc.usage = RBX_METAL_TEX_USAGE_SHADER_READ | RBX_METAL_TEX_USAGE_SHADER_WRITE | RBX_METAL_TEX_USAGE_RENDER_TARGET;
+        rbx_metal_texture_t img52A = 0, img52B = 0;
+        CHECK(rbx_metal_texture_create(dev, &img52Desc, &img52A, nullptr) == RBX_METAL_OK &&
+              rbx_metal_texture_create(dev, &img52Desc, &img52B, nullptr) == RBX_METAL_OK, "52d img create");
+        CHECK(rbx_metal_cmd_clear_color_rect(dev, img52A, 0u, 0u, 0u, 4u, 4u, 0xFu, 0.f, 0.f, 0.f, 0.f) == RBX_METAL_OK &&
+              rbx_metal_cmd_clear_color_rect(dev, img52B, 0u, 0u, 0u, 4u, 4u, 0xFu, 0.f, 0.f, 0.f, 0.f) == RBX_METAL_OK, "52d img clear");
+
+        auto dispatchImg52 = [&](rbx_metal_texture_t ih, const char *label) {
+            CHECK(rbx_metal_cmd_set_compute_pipeline(dev, pso52Img) == RBX_METAL_OK, label);
+            rbx_metal_stage_arg_item_t item{ ih, 0ull, 3u, imgBinds52[0].msl_slot, 1u, 0u };
+            uint32_t rpAct = 0u;
+            CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_COMPUTE, cs52Img, 0xFFFu, &item, 1u, nullptr, 0u, &rpAct) == RBX_METAL_OK && rpAct == 1u, label);
+            CHECK(rbx_metal_cmd_dispatch_compute(dev, 4u, 4u, 1u, 1u, 1u, 1u) == RBX_METAL_OK, label);
+            uint8_t px[4u * 4u * 4u]{};
+            CHECK(rbx_metal_texture_readback_2d(dev, ih, 0u, 0u, 4u, 4u, 16u, px, sizeof(px)) == RBX_METAL_OK, label);
+            CHECK(std::abs(int(px[0]) - 64) <= 2 &&
+                  std::abs(int(px[1]) - 128) <= 2 &&
+                  std::abs(int(px[2]) - 191) <= 2 &&
+                  px[3] == 255u, label);
+        };
+        dispatchImg52(img52A, "52d Set3 Image A");
+        dispatchImg52(img52B, "52d Set3 Image B");
+
+        rbx_metal_texture_destroy(dev, img52B);
+        rbx_metal_texture_destroy(dev, img52A);
+        rbx_metal_pipeline_destroy(dev, pso52Img);
+        rbx_metal_shader_destroy(dev, cs52Img);
+        rbx_metal_sampler_destroy(dev, samp52Lin);
+        rbx_metal_texture_destroy(dev, tex52B);
+        rbx_metal_texture_destroy(dev, tex52A);
+        rbx_metal_pipeline_destroy(dev, pso52Tex);
+        rbx_metal_shader_destroy(dev, fs52Tex);
+        rbx_metal_buffer_destroy(dev, ssbo52B);
+        rbx_metal_buffer_destroy(dev, ssbo52A);
+        rbx_metal_pipeline_destroy(dev, pso52Len);
+        rbx_metal_shader_destroy(dev, cs52Len);
+        rbx_metal_buffer_destroy(dev, ubo52B);
+        rbx_metal_buffer_destroy(dev, ubo52A);
+        rbx_metal_pipeline_destroy(dev, pso52Ubo);
+        rbx_metal_shader_destroy(dev, fs52Ubo);
+        rbx_metal_buffer_destroy(dev, ib52);
+        rbx_metal_texture_destroy(dev, rt52);
+    }
+
     char summary[1024]{};
     CHECK(rbx_metal_format_memory_summary(dev, summary, sizeof(summary)) > 0, "format_memory_summary failed");
     uint32_t featFlags = rbx_metal_device_get_feature_flags(dev);

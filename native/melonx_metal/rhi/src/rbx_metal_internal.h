@@ -727,6 +727,16 @@ struct DeviceContext {
     id<MTLTexture> dummyTex2DMs = nil;
     id<MTLTexture> dummyTex2DMsArray = nil;
     id<MTLTexture> dummyTexBuffer = nil;
+    id<MTLTexture> altDummyTexture = nil; // 2D (non-nil A/B Tier-2 probe)
+    id<MTLTexture> altDummyTex1D = nil;
+    id<MTLTexture> altDummyTex1DArray = nil;
+    id<MTLTexture> altDummyTex2DArray = nil;
+    id<MTLTexture> altDummyTex3D = nil;
+    id<MTLTexture> altDummyTexCube = nil;
+    id<MTLTexture> altDummyTexCubeArray = nil;
+    id<MTLTexture> altDummyTex2DMs = nil;
+    id<MTLTexture> altDummyTex2DMsArray = nil;
+    id<MTLTexture> altDummyTexBuffer = nil;
     id<MTLSamplerState> dummySampler = nil;
     id<MTLBuffer> zeroBuffer = nil;
     uint64_t zeroBufferGpuAddr = 0ull;
@@ -947,6 +957,9 @@ struct DeviceContext {
     bool encViewportsValid = false;
     bool encScissorsValid = false;
     bool directTier2ArgEncodingVerified = false;
+    bool directTier2BufVerified = false;
+    bool directTier2TexVerified = false;
+    bool directTier2SampVerified = false;
     uint32_t m4BoundVsAddrMask = 0u;
     uint32_t m4BoundFsAddrMask = 0u;
     uint32_t m4BoundCsAddrMask = 0u;
@@ -1057,6 +1070,7 @@ bool GetBackingPixelFormatBlockLayout(
 bool EnsureBcTranscodePipelinesLocked(DeviceContext *ctx);
 MTLTextureType ToMetalTextureType(uint32_t texType);
 id<MTLTexture> GetDummyTextureForType(DeviceContext *ctx, uint32_t texType);
+id<MTLTexture> GetAltDummyTextureForType(DeviceContext *ctx, uint32_t texType);
 bool IsAstcPixelFormat(uint32_t fmt);
 bool IsDepthOrStencilPixelFormat(uint32_t fmt);
 bool IsCompressedPixelFormat(uint32_t fmt);

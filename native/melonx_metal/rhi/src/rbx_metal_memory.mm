@@ -436,6 +436,23 @@ id<MTLTexture> GetDummyTextureForType(DeviceContext *ctx, uint32_t texType) {
     }
 }
 
+id<MTLTexture> GetAltDummyTextureForType(DeviceContext *ctx, uint32_t texType) {
+    if (!ctx) return nil;
+    switch (texType) {
+        case RBX_METAL_TEX_1D:          return ctx->altDummyTex1D ? ctx->altDummyTex1D : ctx->altDummyTexture;
+        case RBX_METAL_TEX_1D_ARRAY:    return ctx->altDummyTex1DArray ? ctx->altDummyTex1DArray : ctx->altDummyTexture;
+        case RBX_METAL_TEX_2D_ARRAY:    return ctx->altDummyTex2DArray ? ctx->altDummyTex2DArray : ctx->altDummyTexture;
+        case RBX_METAL_TEX_3D:          return ctx->altDummyTex3D ? ctx->altDummyTex3D : ctx->altDummyTexture;
+        case RBX_METAL_TEX_CUBE:        return ctx->altDummyTexCube ? ctx->altDummyTexCube : ctx->altDummyTexture;
+        case RBX_METAL_TEX_CUBE_ARRAY:  return ctx->altDummyTexCubeArray ? ctx->altDummyTexCubeArray : (ctx->altDummyTexCube ? ctx->altDummyTexCube : ctx->altDummyTexture);
+        case RBX_METAL_TEX_2D_MS:       return ctx->altDummyTex2DMs ? ctx->altDummyTex2DMs : ctx->altDummyTexture;
+        case RBX_METAL_TEX_2D_MS_ARRAY: return ctx->altDummyTex2DMsArray ? ctx->altDummyTex2DMsArray : (ctx->altDummyTex2DMs ? ctx->altDummyTex2DMs : ctx->altDummyTexture);
+        case RBX_METAL_TEX_BUFFER:      return ctx->altDummyTexBuffer ? ctx->altDummyTexBuffer : ctx->altDummyTexture;
+        case RBX_METAL_TEX_2D:
+        default:                        return ctx->altDummyTexture;
+    }
+}
+
 uint64_t EstimateTextureBytes(const rbx_metal_texture_desc_t &desc) {
     uint32_t blockW = 1u;
     uint32_t blockH = 1u;

@@ -1608,9 +1608,14 @@ struct DefaultTemplateEnv {
     id<MTLBuffer> zeroBuffer = nil;
     uint64_t zeroBufferGpuAddr = 0ull;
     id<MTLSamplerState> dummySampler = nil;
+    id<MTLSamplerState> altDummySampler = nil;
     id<MTLTexture> dummyTextures[10]{};
     id<MTLTexture> dummyFallback = nil;
-    bool directTier2ArgEncodingVerified = false;
+    id<MTLTexture> altDummyTextures[10]{};
+    id<MTLTexture> altDummyFallback = nil;
+    bool directTier2BufVerified = false;
+    bool directTier2TexVerified = false;
+    bool directTier2SampVerified = false;
 };
 
 DefaultTemplateEnv SnapshotDefaultTemplateEnvLocked(rbx_metal::DeviceContext *ctx) {
@@ -1620,11 +1625,16 @@ DefaultTemplateEnv SnapshotDefaultTemplateEnvLocked(rbx_metal::DeviceContext *ct
     env.zeroBuffer = ctx->zeroBuffer;
     env.zeroBufferGpuAddr = ctx->zeroBufferGpuAddr;
     env.dummySampler = ctx->dummySampler;
+    env.altDummySampler = ctx->linearSampler;
     env.dummyFallback = ctx->dummyTexture;
+    env.altDummyFallback = ctx->altDummyTexture;
     for (uint32_t t = 0u; t < 10u; ++t) {
         env.dummyTextures[t] = rbx_metal::GetDummyTextureForType(ctx, t);
+        env.altDummyTextures[t] = rbx_metal::GetAltDummyTextureForType(ctx, t);
     }
-    env.directTier2ArgEncodingVerified = ctx->directTier2ArgEncodingVerified;
+    env.directTier2BufVerified = ctx->directTier2BufVerified;
+    env.directTier2TexVerified = ctx->directTier2TexVerified;
+    env.directTier2SampVerified = ctx->directTier2SampVerified;
     return env;
 }
 
@@ -1688,8 +1698,16 @@ void BuildDefaultTemplates(
         MTLResourceID rid = [env.dummySampler gpuResourceID];
         std::memcpy(&dummySamplerWord, &rid, sizeof(dummySamplerWord));
     }
+    uint64_t altDummySamplerWord = 0ull;
+    if (env.altDummySampler) {
+        MTLResourceID rid = [env.altDummySampler gpuResourceID];
+        std::memcpy(&altDummySamplerWord, &rid, sizeof(altDummySamplerWord));
+    }
     auto getDummyTex = [&](uint32_t texType) -> id<MTLTexture> {
         return (texType < 10u) ? env.dummyTextures[texType] : env.dummyFallback;
+    };
+    auto getAltDummyTex = [&](uint32_t texType) -> id<MTLTexture> {
+        return (texType < 10u) ? env.altDummyTextures[texType] : env.altDummyFallback;
     };
 
     for (uint32_t s = 0u; s < 4u; ++s) {
@@ -1724,39 +1742,50 @@ void BuildDefaultTemplates(
         std::memcpy(outBytes[s].data(), contents, static_cast<size_t>(len));
         outDummyBitmask[s] = dmask;
 
-        // Per-slot verified 64-bit byte offset discovery for direct Tier-2 writes.
-        if (env.directTier2ArgEncodingVerified &&
+        // Per-slot verified 64-bit byte offset discovery for direct Tier-2 writes using
+        // two distinct valid NON-NIL objects per kind (independent fallback per slot).
+        if ((env.directTier2BufVerified || env.directTier2TexVerified || env.directTier2SampVerified) &&
             maxArgId > 0u &&
             maxArgId <= 4096u &&
             len >= 8u &&
             (len % 8u) == 0u &&
-            len <= 65536u &&
-            env.zeroBufferGpuAddr != 0ull) {
+            len <= 65536u) {
             const size_t nWords = static_cast<size_t>(len / 8u);
             uint64_t *curW = static_cast<uint64_t *>(contents);
             const uint64_t *baseW = reinterpret_cast<const uint64_t *>(outBytes[s].data());
             std::vector<uint32_t> slotOff(maxArgId, UINT32_MAX);
             std::vector<uint8_t> wordUsed(nWords, 0u);
-            bool allOk = true;
+            uint32_t verifiedSlotCount = 0u;
+            const bool canProbeBuf = env.directTier2BufVerified && env.zeroBuffer &&
+                                     env.zeroBufferGpuAddr != 0ull && [env.zeroBuffer length] >= 512u;
             for (const auto &def : setDefaults[s]) {
                 uint64_t expectedWord = 0ull;
+                uint64_t altWord = 0ull;
                 if (def.kind == 0u) {
+                    if (!canProbeBuf) continue;
                     expectedWord = env.zeroBufferGpuAddr;
-                    [enc setBuffer:nil offset:0 atIndex:def.argId];
+                    altWord = env.zeroBufferGpuAddr + 256ull;
+                    [enc setBuffer:env.zeroBuffer offset:256 atIndex:def.argId];
                 } else if (def.kind == 1u) {
+                    if (!env.directTier2TexVerified) continue;
                     id<MTLTexture> dt = getDummyTex(def.texType);
-                    if (dt) {
-                        MTLResourceID rid = [dt gpuResourceID];
-                        std::memcpy(&expectedWord, &rid, sizeof(expectedWord));
-                    }
-                    [enc setTexture:nil atIndex:def.argId];
+                    id<MTLTexture> adt = getAltDummyTex(def.texType);
+                    if (!dt || !adt) continue;
+                    MTLResourceID rid1 = [dt gpuResourceID];
+                    MTLResourceID rid2 = [adt gpuResourceID];
+                    std::memcpy(&expectedWord, &rid1, sizeof(expectedWord));
+                    std::memcpy(&altWord, &rid2, sizeof(altWord));
+                    if (expectedWord == 0ull || altWord == 0ull || expectedWord == altWord) continue;
+                    [enc setTexture:adt atIndex:def.argId];
                 } else {
+                    if (!env.directTier2SampVerified || !env.altDummySampler ||
+                        dummySamplerWord == 0ull || altDummySamplerWord == 0ull ||
+                        dummySamplerWord == altDummySamplerWord) {
+                        continue;
+                    }
                     expectedWord = dummySamplerWord;
-                    [enc setSamplerState:nil atIndex:def.argId];
-                }
-                if (expectedWord == 0ull) {
-                    allOk = false;
-                    break;
+                    altWord = altDummySamplerWord;
+                    [enc setSamplerState:env.altDummySampler atIndex:def.argId];
                 }
                 size_t diffWord = SIZE_MAX;
                 uint32_t diffCount = 0u;
@@ -1768,25 +1797,19 @@ void BuildDefaultTemplates(
                     }
                 }
                 if (diffCount != 1u ||
-                    curW[diffWord] != 0ull ||
+                    curW[diffWord] != altWord ||
                     baseW[diffWord] != expectedWord ||
                     wordUsed[diffWord] != 0u) {
-                    // Restore scratch buffer before aborting.
+                    // Restore scratch buffer before skipping this slot.
                     std::memcpy(contents, outBytes[s].data(), static_cast<size_t>(len));
-                    allOk = false;
-                    break;
+                    continue;
                 }
                 curW[diffWord] = baseW[diffWord];
                 wordUsed[diffWord] = 1u;
                 slotOff[def.argId] = static_cast<uint32_t>(diffWord * 8u);
+                verifiedSlotCount++;
             }
-            if (allOk && setBufferSizesArgId[s] != UINT32_MAX) {
-                uint32_t szId = setBufferSizesArgId[s];
-                if (szId >= slotOff.size() || slotOff[szId] == UINT32_MAX) {
-                    allOk = false;
-                }
-            }
-            if (allOk) {
+            if (verifiedSlotCount > 0u) {
                 outSlotByteOffset[s] = std::move(slotOff);
                 outDirectOk[s] = true;
             }
