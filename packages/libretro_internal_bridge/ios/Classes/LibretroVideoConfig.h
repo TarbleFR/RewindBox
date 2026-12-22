@@ -31,6 +31,10 @@ typedef NS_ENUM(NSInteger, LibretroVideoUpscaleMode) {
   /// Apple MetalFX Spatial (MTL4FXSpatialScaler on Metal 4 / MTLFXSpatialScaler
   /// on Metal 3), bounded by LibretroMetalFXPolicy.
   LibretroVideoUpscaleModeMetalFX = 2,
+  /// Built-in real-time 5x5 directional xBRZ HD 2D pixel-art upscaler (no
+  /// external texture packs or shader presets needed; combines with GBA colors,
+  /// OLED HDR/EDR and ProMotion Frame Interpolation).
+  LibretroVideoUpscaleModeHD2D = 3,
 };
 
 /// Opt-in ProMotion Frame Interpolation mode (iOS 26+, OFF by default).
@@ -111,7 +115,7 @@ static inline LibretroVideoSettings LibretroVideoSettingsClamp(LibretroVideoSett
   s.hdrPaperWhiteNits = LibretroVideoClampFloat(s.hdrPaperWhiteNits, 100.0f, 400.0f, 200.0f);
   s.hdrPeakNits = LibretroVideoClampFloat(s.hdrPeakNits, 400.0f, 1600.0f, 1000.0f);
   if (s.hdrPeakNits < s.hdrPaperWhiteNits) s.hdrPeakNits = s.hdrPaperWhiteNits;
-  if (s.upscaleMode < LibretroVideoUpscaleModeStandard || s.upscaleMode > LibretroVideoUpscaleModeMetalFX) {
+  if (s.upscaleMode < LibretroVideoUpscaleModeStandard || s.upscaleMode > LibretroVideoUpscaleModeHD2D) {
     s.upscaleMode = LibretroVideoUpscaleModeStandard;
   }
   if (s.frameInterpMode < LibretroVideoFrameInterpModeOff ||
@@ -152,7 +156,8 @@ static inline BOOL LibretroVideoNeedsColorOrHdrPass(LibretroVideoSettings s) {
 /// fragment shader instead of the plain pass-through.
 static inline BOOL LibretroVideoNeedsPostPass(LibretroVideoSettings s) {
   return LibretroVideoNeedsColorOrHdrPass(s) ||
-         s.upscaleMode == LibretroVideoUpscaleModeSharp2D;
+         s.upscaleMode == LibretroVideoUpscaleModeSharp2D ||
+         s.upscaleMode == LibretroVideoUpscaleModeHD2D;
 }
 
 static inline NSString *LibretroVideoColorProfileIdentifier(LibretroVideoColorProfile profile) {
@@ -183,6 +188,8 @@ static inline NSString *LibretroVideoUpscaleModeIdentifier(LibretroVideoUpscaleM
       return @"sharp_2d";
     case LibretroVideoUpscaleModeMetalFX:
       return @"metalfx";
+    case LibretroVideoUpscaleModeHD2D:
+      return @"hd_2d";
     case LibretroVideoUpscaleModeStandard:
     default:
       return @"standard";
@@ -193,6 +200,7 @@ static inline LibretroVideoUpscaleMode LibretroVideoUpscaleModeFromIdentifier(NS
   if (![identifier isKindOfClass:[NSString class]]) return LibretroVideoUpscaleModeStandard;
   if ([identifier isEqualToString:@"sharp_2d"]) return LibretroVideoUpscaleModeSharp2D;
   if ([identifier isEqualToString:@"metalfx"]) return LibretroVideoUpscaleModeMetalFX;
+  if ([identifier isEqualToString:@"hd_2d"]) return LibretroVideoUpscaleModeHD2D;
   return LibretroVideoUpscaleModeStandard;
 }
 

@@ -29,7 +29,7 @@ typedef NS_ENUM(NSInteger, LibretroSettingScope) {
 ///   video.saturation                         NSNumber 0.50 ... 1.50 (default 1.0)
 ///   video.hdrPaperWhite                      NSNumber 100 ... 400 nits (default 200)
 ///   video.hdrPeakNits                        NSNumber 400 ... 1600 nits (default 1000)
-///   video.upscaleMode                        NSString ("standard", "sharp_2d", "metalfx")
+///   video.upscaleMode                        NSString ("standard", "sharp_2d", "hd_2d", "metalfx")
 ///   video.frameInterp                        NSString ("off", "auto", "metalfx", "videotoolbox")
 ///   video.frameInterpTargetHz                NSNumber 60 or 120 (default 120)
 ///   video.frameInterpFlickerGuard            NSNumber BOOL (2D flicker/cut guard, default YES)

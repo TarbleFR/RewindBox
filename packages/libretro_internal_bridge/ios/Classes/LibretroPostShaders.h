@@ -14,7 +14,7 @@ typedef struct {
   simd_float2 uvMax;        // half-texel clamp max
   simd_float4 gradeA;       // x=gamma, y=contrast, z=saturation, w=unused
   simd_float4 gradeB;       // x=paperWhiteScale, y=peakScale, z=edrHeadroom, w=colorProfileId
-  uint32_t flags;           // bit0=flipped, bit1=hdrEnabled, bit2=sharp2D, bit3=fiFlickerGuard
+  uint32_t flags;           // bit0=flipped, bit1=hdrEnabled, bit2=sharp2D, bit3=fiFlickerGuard, bit4=hd2dXbrz
   uint32_t frameCount;
   uint32_t pad[2];
 } LibretroPostUniforms;
@@ -59,6 +59,7 @@ enum {
   LibretroPostFlagHdrEnabled      = (1u << 1),
   LibretroPostFlagSharp2D         = (1u << 2),
   LibretroPostFlagFiFlickerGuard  = (1u << 3),
+  LibretroPostFlagHd2DXbrz        = (1u << 4),
 };
 
 /// Complete MSL 2.4 source containing:

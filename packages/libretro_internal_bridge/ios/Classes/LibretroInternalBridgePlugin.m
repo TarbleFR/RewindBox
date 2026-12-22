@@ -117,7 +117,7 @@ static NSArray<NSString *> *LibretroRequiredUIText(void) {
     @"videoHdrSection", @"videoHdrToggle", @"videoHdrFooter", @"videoHdrPaperWhite", @"videoHdrPeakNits",
     @"videoColorSection", @"videoColorProfileOff", @"videoColorProfileGbaLcd", @"videoColorProfileGbaOled",
     @"videoColorProfileHandheldWarm", @"videoColorFooter", @"videoContrast", @"videoSaturation", @"videoGamma",
-    @"videoUpscaleSection", @"videoUpscaleStandard", @"videoUpscaleSharp2d", @"videoUpscaleMetalFx",
+    @"videoUpscaleSection", @"videoUpscaleStandard", @"videoUpscaleSharp2d", @"videoUpscaleHd2d", @"videoUpscaleMetalFx",
     @"videoUpscaleFooter", @"videoFrameInterpSection", @"videoFrameInterpOff", @"videoFrameInterpAuto",
     @"videoFrameInterpMetalFx", @"videoFrameInterpVideoToolbox", @"videoFrameInterpTargetHz", @"videoFrameInterp120Hz",
     @"videoFrameInterp60Hz", @"videoFrameInterpFlickerGuard", @"videoFrameInterpFooter", @"videoFrameInterpUnavailable",

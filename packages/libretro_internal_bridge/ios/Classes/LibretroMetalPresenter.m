@@ -3195,7 +3195,10 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
       !(upscaledMid != nil && mfxMatchesActual) &&
       (settings.upscaleMode == LibretroVideoUpscaleModeSharp2D ||
        (wantMfxWithFi && MAX(partW, partH) <= 512u));
-  id<MTLSamplerState> midFallbackSampler = (useSharp2DMid || self.smooth) ? _linear : _nearest;
+  const BOOL useHd2DMid =
+      !(upscaledMid != nil && mfxMatchesActual) &&
+      (settings.upscaleMode == LibretroVideoUpscaleModeHD2D);
+  id<MTLSamplerState> midFallbackSampler = (useSharp2DMid || useHd2DMid || self.smooth) ? _linear : _nearest;
 
   if (![_runtime ensureFrameCommandBuffer]) {
     self.frameInterpActive = NO;
@@ -3251,6 +3254,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
                        (double)midTex.height, NO, logicalSize, outputAlongX, outputAlongY, settings, targetIsHdr,
                        useSharp2DMid, settings.frameInterpFlickerGuard, edrHeadroom, _frameCount);
     }
+    if (useHd2DMid) midU.flags |= LibretroPostFlagHd2DXbrz;
     // isFinalDrawable:NO emits a post-fragment queue barrier so Frame N+1 CB 1
     // cannot overwrite _fiMidTex/_fiSourceTex while CB 2 is still sampling them.
     [_runtime encodeRenderPassToTexture:target
@@ -3457,7 +3461,8 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
       const BOOL useSharp2DNat =
           (settings.upscaleMode == LibretroVideoUpscaleModeSharp2D ||
            (wantMfxWithFi && MAX(partW, partH) <= 512u));
-      id<MTLSamplerState> natSampler = (useSharp2DNat || self.smooth) ? _linear : _nearest;
+      const BOOL useHd2DNat = (settings.upscaleMode == LibretroVideoUpscaleModeHD2D);
+      id<MTLSamplerState> natSampler = (useSharp2DNat || useHd2DNat || self.smooth) ? _linear : _nearest;
       LibretroPostUniforms natU;
       if (nativeSrcTex == texture) {
         FillPostUniforms(&natU, source, frameWidth, frameHeight, textureWidth, textureHeight, flipped, logicalSize,
@@ -3467,6 +3472,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
                          (double)nativeSrcTex.width, (double)nativeSrcTex.height, NO, logicalSize, outputAlongX,
                          outputAlongY, settings, natIsHdr, useSharp2DNat, NO, edrHeadroom, _frameCount);
       }
+      if (useHd2DNat) natU.flags |= LibretroPostFlagHd2DXbrz;
       [_runtime encodeRenderPassToTexture:nativeDrawable.texture
                                loadAction:drawableLoadAction
                                clearColor:MTLClearColorMake(0, 0, 0, 1)
@@ -4178,8 +4184,9 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
                             isFinalDrawable:YES];
   }
 
-  // Standard or OLED/HDR/GBA/Sharp2D single-pass draw directly to target.
+  // Standard or OLED/HDR/GBA/Sharp2D/HD2D single-pass draw directly to target.
   const BOOL useSharp2D = (settings.upscaleMode == LibretroVideoUpscaleModeSharp2D);
+  const BOOL useHd2D = (settings.upscaleMode == LibretroVideoUpscaleModeHD2D);
   const BOOL usePost = targetIsHdr || LibretroVideoNeedsPostPass(settings);
   id<MTLRenderPipelineState> postPso = usePost ? [self postPipelineNamed:@"libretro_post_present_frag" pixelFormat:dstFmt] : nil;
   id<MTLRenderPipelineState> passPso = [self pipelineForPreset:nil pixelFormat:dstFmt error:nil];
@@ -4236,7 +4243,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
                                     const double outputAlongX = fmax(quarterTurn ? output.h : output.w, 1.0);
                                     const double outputAlongY = fmax(quarterTurn ? output.w : output.h, 1.0);
                                     const BOOL linear =
-                                        useSharp2D || smooth ||
+                                        useSharp2D || useHd2D || smooth ||
                                         (minifyLinear && MinifiedPart(texels, outputAlongX, outputAlongY));
                                     id<MTLSamplerState> smp = linear ? self->_linear : self->_nearest;
                                     if (drawWithPost) {
@@ -4245,6 +4252,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
                                                        textureHeight, flipped, sourceSize, outputAlongX, outputAlongY,
                                                        settings, targetIsHdr, useSharp2D, NO, edrHeadroom,
                                                        self->_frameCount);
+                                      if (useHd2D) pu.flags |= LibretroPostFlagHd2DXbrz;
                                       [enc drawQuad:quad
                                            uniforms:&pu
                                        uniformBytes:sizeof(pu)

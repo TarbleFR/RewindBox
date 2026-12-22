@@ -2901,6 +2901,8 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
   }
   if (s.upscaleMode == LibretroVideoUpscaleModeMetalFX) {
     [parts addObject:@"MetalFX"];
+  } else if (s.upscaleMode == LibretroVideoUpscaleModeHD2D) {
+    [parts addObject:@"HD 2D"];
   } else if (s.upscaleMode == LibretroVideoUpscaleModeSharp2D) {
     [parts addObject:@"2D"];
   }
@@ -3081,17 +3083,19 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
   colorSection.footer = [self text:@"videoColorFooter"];
   [sections addObject:colorSection];
 
-  // 4. Upscaling & 2D sharp smoothing / MetalFX Spatial.
+  // 4. Upscaling & 2D sharp smoothing / HD 2D (xBRZ) / MetalFX Spatial.
   NSMutableArray<LibretroMenuRow *> *upRows = [NSMutableArray array];
   NSArray<NSArray<NSString *> *> *upscalers = @[
     @[ @"standard", @"videoUpscaleStandard" ],
     @[ @"sharp_2d", @"videoUpscaleSharp2d" ],
+    @[ @"hd_2d", @"videoUpscaleHd2d" ],
     @[ @"metalfx", @"videoUpscaleMetalFx" ],
   ];
   NSString *currentUp = LibretroVideoUpscaleModeIdentifier(s.upscaleMode);
   for (NSArray<NSString *> *entry in upscalers) {
     NSString *ident = entry[0];
     const BOOL isMfx = [ident isEqualToString:@"metalfx"];
+    const BOOL isHd2d = [ident isEqualToString:@"hd_2d"];
     LibretroMenuRow *row = [LibretroMenuRow rowWithTitle:[self text:entry[1]]
                                                   action:^(LibretroMenuPage *page) {
                                                     [weakSelf applyVideoValue:ident
@@ -3110,6 +3114,8 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
       } else if (mfxSuspended) {
         row.detail = [self text:@"metalFXPaused"];
       }
+    } else if (isHd2d && activeShader != nil) {
+      row.detail = [self text:@"metalFXShaderActive"];
     }
     [upRows addObject:row];
   }
