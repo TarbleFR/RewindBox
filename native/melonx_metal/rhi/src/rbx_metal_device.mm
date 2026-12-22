@@ -1777,6 +1777,20 @@ bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
                 [ctx->queue addResidencySet:rset];
                 ctx->residencySet = rset;
                 ctx->caps.supports_residency_sets = 1u;
+
+                MTLResidencySetDescriptor *tdesc = [[MTLResidencySetDescriptor alloc] init];
+                tdesc.label = @"RewindBoxMetalTransientResidency";
+                tdesc.initialCapacity = 32;
+                NSError *terr = nil;
+                id<MTLResidencySet> tset = [ctx->device newResidencySetWithDescriptor:tdesc error:&terr];
+                if (tset) {
+                    [tset commit];
+                    if ([tset respondsToSelector:@selector(requestResidency)]) {
+                        [tset requestResidency];
+                    }
+                    [ctx->queue addResidencySet:tset];
+                    ctx->transientResidencySet = tset;
+                }
             }
         }
     }
@@ -2596,12 +2610,14 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
             ctx->argTemplateScratchPool.clear();
         }
         ctx->deferredResidencyRemovals.clear();
+        ctx->deferredTransientResidencyRemovals.clear();
         ctx->deferredVisibilitySlotReleases.clear();
         ctx->tboFallbackPool.clear();
         ctx->tboFallbackPoolBytes = 0ull;
         ctx->dirtyFallbackTextures.clear();
         rbx_metal::DrainDeferredRetirementsLocked(ctx, true);
         ctx->residencyRefcounts.clear();
+        ctx->transientResidencyRefcounts.clear();
         rbx_metal::ReleaseAllHeapsLocked(ctx);
 
         DetachLayerResidencyLocked(ctx);
@@ -2631,6 +2647,15 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         }
 
         if (@available(iOS 18.0, macOS 15.0, *)) {
+            if (ctx->transientResidencySet && ctx->queue) {
+                id<MTLResidencySet> tset = (id<MTLResidencySet>)ctx->transientResidencySet;
+                [ctx->queue removeResidencySet:tset];
+                if ([tset respondsToSelector:@selector(endResidency)]) {
+                    [tset endResidency];
+                }
+                [tset removeAllAllocations];
+                [tset commit];
+            }
             if (ctx->residencySet && ctx->queue) {
                 id<MTLResidencySet> rset = (id<MTLResidencySet>)ctx->residencySet;
                 [ctx->queue removeResidencySet:rset];
@@ -2641,6 +2666,7 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
                 [rset commit];
             }
         }
+        ctx->transientResidencySet = nil;
         ctx->residencySet = nil;
         ctx->convertIndicesPso = nil;
         ctx->packD32S8ToD24S8Pso = nil;

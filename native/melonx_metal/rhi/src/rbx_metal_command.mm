@@ -58,7 +58,35 @@ void UntrackResidencyResourceLocked(DeviceContext *ctx, id allocation, uint64_t 
 }
 
 void TrackTransientResidencyLocked(DeviceContext *ctx, id allocation, uint64_t bytes) {
-    if (!ctx || !allocation || !ctx->residencySet) return;
+    if (!ctx || !allocation) return;
+    if (@available(iOS 18.0, macOS 15.0, *)) {
+        if (ctx->transientResidencySet) {
+            const void *key = (__bridge const void *)allocation;
+            uint32_t &refCount = ctx->transientResidencyRefcounts[key];
+            refCount++;
+            if (refCount == 1u) {
+                id<MTLResidencySet> tset = (id<MTLResidencySet>)ctx->transientResidencySet;
+                [tset addAllocation:(id<MTLAllocation>)allocation];
+                ctx->transientResidencyHasAdditions = true;
+            }
+            uint64_t retireSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+            uint64_t retireM4 = 0ull;
+            if (ctx->useMetal4Commands) {
+                uint64_t cur = ctx->m4TimelineSeq.load(std::memory_order_acquire);
+                uint64_t pendingCbs = (ctx->activeCmd4 != nil ? 1ull : 0ull) +
+                                      (ctx->pendingPreloadCmd4 != nil ? 1ull : 0ull);
+                retireM4 = cur + std::max<uint64_t>(pendingCbs, 1ull);
+            }
+            DeferredResidencyRemoval rem;
+            rem.allocation = allocation;
+            rem.bytes = bytes;
+            rem.retireSeq = retireSeq;
+            rem.retireM4Tick = retireM4;
+            ctx->deferredTransientResidencyRemovals.push_back(std::move(rem));
+            return;
+        }
+    }
+    if (!ctx->residencySet) return;
     TrackResidencyResourceLocked(ctx, allocation);
     UntrackResidencyResourceLocked(ctx, allocation, bytes);
 }
@@ -66,14 +94,64 @@ void TrackTransientResidencyLocked(DeviceContext *ctx, id allocation, uint64_t b
 void CommitResidencyIfNeededLocked(DeviceContext *ctx, bool forceCommit) {
     if (!ctx) return;
     if (@available(iOS 18.0, macOS 15.0, *)) {
-        if (!ctx->residencySet) return;
-        id<MTLResidencySet> rset = (id<MTLResidencySet>)ctx->residencySet;
         uint64_t completedSeq = ctx->asyncState
             ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
             : 0ull;
         uint64_t doneM4 = Metal4CompletedTickLocked(ctx);
         bool m4Idle = IsMetal4QueueIdleLocked(ctx);
         bool destroyed = ctx->asyncState && ctx->asyncState->destroyed.load(std::memory_order_acquire);
+
+        if (ctx->transientResidencySet) {
+            id<MTLResidencySet> tset = (id<MTLResidencySet>)ctx->transientResidencySet;
+            while (!ctx->deferredTransientResidencyRemovals.empty()) {
+                const auto &front = ctx->deferredTransientResidencyRemovals.front();
+                if (!destroyed &&
+                    (front.retireSeq > completedSeq || (!m4Idle && front.retireM4Tick > doneM4))) {
+                    break;
+                }
+                if (front.allocation) {
+                    const void *key = (__bridge const void *)front.allocation;
+                    auto tit = ctx->transientResidencyRefcounts.find(key);
+                    if (tit != ctx->transientResidencyRefcounts.end()) {
+                        if (tit->second > 1u) {
+                            tit->second--;
+                        } else {
+                            ctx->transientResidencyRefcounts.erase(tit);
+                            [tset removeAllocation:(id<MTLAllocation>)front.allocation];
+                            ctx->transientResidencyPendingRemovedBytes += front.bytes;
+                            ctx->transientResidencyPendingRemovedCount++;
+                        }
+                    }
+                }
+                ctx->deferredTransientResidencyRemovals.pop_front();
+            }
+
+            constexpr uint64_t kTransientCommitBytesThreshold = 1ull * 1024ull * 1024ull;
+            constexpr uint32_t kTransientCommitCountThreshold = 8u;
+            constexpr uint32_t kTransientCommitCadence = 16u;
+
+            bool tPending = ctx->transientResidencyHasAdditions || ctx->transientResidencyPendingRemovedCount > 0u;
+            bool tNeedCommit =
+                (forceCommit && tPending) ||
+                ctx->transientResidencyHasAdditions ||
+                ctx->transientResidencyPendingRemovedBytes >= kTransientCommitBytesThreshold ||
+                ctx->transientResidencyPendingRemovedCount >= kTransientCommitCountThreshold ||
+                (ctx->transientResidencyPendingRemovedCount > 0u &&
+                 ctx->transientResidencyCommitsSinceRemoval >= kTransientCommitCadence);
+
+            if (tNeedCommit) {
+                [tset commit];
+                ctx->transientResidencyHasAdditions = false;
+                ctx->transientResidencyPendingRemovedBytes = 0u;
+                ctx->transientResidencyPendingRemovedCount = 0u;
+                ctx->transientResidencyCommitsSinceRemoval = 0u;
+            } else if (ctx->transientResidencyPendingRemovedCount > 0u) {
+                ctx->transientResidencyCommitsSinceRemoval++;
+            }
+        }
+
+        if (!ctx->residencySet) return;
+        id<MTLResidencySet> rset = (id<MTLResidencySet>)ctx->residencySet;
 
         while (!ctx->deferredResidencyRemovals.empty()) {
             const auto &front = ctx->deferredResidencyRemovals.front();
@@ -92,9 +170,9 @@ void CommitResidencyIfNeededLocked(DeviceContext *ctx, bool forceCommit) {
             ctx->deferredResidencyRemovals.pop_front();
         }
 
-        constexpr uint64_t kRemovalCommitBytesThreshold = 2ull * 1024ull * 1024ull;
-        constexpr uint32_t kRemovalCommitCountThreshold = 48u;
-        constexpr uint32_t kRemovalCommitCadence = 60u;
+        constexpr uint64_t kRemovalCommitBytesThreshold = 8ull * 1024ull * 1024ull;
+        constexpr uint32_t kRemovalCommitCountThreshold = 128u;
+        constexpr uint32_t kRemovalCommitCadence = 120u;
 
         bool hasPendingChanges = ctx->residencyHasAdditions || ctx->residencyPendingRemovedCount > 0u;
         bool needCommit =
@@ -1040,10 +1118,18 @@ bool InitMetal4RuntimeLocked(DeviceContext *ctx) {
             if (!q4) return false;
             id<MTLResidencySet> rset = (id<MTLResidencySet>)ctx->residencySet;
             [q4 addResidencySet:rset];
+            id<MTLResidencySet> tset = (id<MTLResidencySet>)ctx->transientResidencySet;
+            if (tset) {
+                [q4 addResidencySet:tset];
+            }
+            auto removeQueueResidency = [&]() {
+                if (tset) [q4 removeResidencySet:tset];
+                [q4 removeResidencySet:rset];
+            };
 
             id<MTLSharedEvent> ev4 = [ctx->device newSharedEvent];
             if (!ev4) {
-                [q4 removeResidencySet:rset];
+                removeQueueResidency();
                 return false;
             }
             ev4.label = @"RewindBoxMetal4Timeline";
@@ -1071,7 +1157,7 @@ bool InitMetal4RuntimeLocked(DeviceContext *ctx) {
             id<MTL4ArgumentTable> csTbl = makeArgTable(31u, 128u, 16u);
             MTL4RenderPassDescriptor *rp4 = [[MTL4RenderPassDescriptor alloc] init];
             if (!vsTbl || !fsTbl || !csTbl || !rp4) {
-                [q4 removeResidencySet:rset];
+                removeQueueResidency();
                 return false;
             }
 
@@ -1094,7 +1180,7 @@ bool InitMetal4RuntimeLocked(DeviceContext *ctx) {
             }
             if (!slotsOk) {
                 ctx->m4Slots.clear();
-                [q4 removeResidencySet:rset];
+                removeQueueResidency();
                 return false;
             }
 
@@ -1210,8 +1296,13 @@ void ShutdownMetal4RuntimeLocked(DeviceContext *ctx) {
     DetachLayerResidencyFromQueue4Locked(ctx);
 #if RBX_HAS_METAL4_SDK
     if (@available(iOS 26.0, macOS 26.0, *)) {
-        if (ctx->queue4 && ctx->residencySet) {
-            [(id<MTL4CommandQueue>)ctx->queue4 removeResidencySet:(id<MTLResidencySet>)ctx->residencySet];
+        if (ctx->queue4) {
+            if (ctx->transientResidencySet) {
+                [(id<MTL4CommandQueue>)ctx->queue4 removeResidencySet:(id<MTLResidencySet>)ctx->transientResidencySet];
+            }
+            if (ctx->residencySet) {
+                [(id<MTL4CommandQueue>)ctx->queue4 removeResidencySet:(id<MTLResidencySet>)ctx->residencySet];
+            }
         }
     }
 #endif
@@ -2101,7 +2192,7 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
                 }
                 return RBX_METAL_OK;
             }
-            CommitResidencyIfNeededLocked(ctx, false);
+            // CommitActiveOrSlotM4Locked commits residency immediately before [q4 commit:].
             DrainDeferredRetirementsLocked(ctx, false);
 
             int slotIdx = ctx->activeM4Slot;

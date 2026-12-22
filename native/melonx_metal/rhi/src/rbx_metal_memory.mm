@@ -3160,10 +3160,6 @@ void rbx_metal_texture_destroy(rbx_metal_device_t device, rbx_metal_texture_t te
                             [(id<MTLResidencySet>)ctx->residencySet removeAllocation:(id<MTLAllocation>)resRoot];
                             ctx->residencyPendingRemovedBytes += rec.estimatedBytes;
                             ctx->residencyPendingRemovedCount++;
-                            if (ctx->residencyPendingRemovedBytes >= (8ull * 1024ull * 1024ull) ||
-                                ctx->residencyPendingRemovedCount >= 128u) {
-                                rbx_metal::CommitResidencyIfNeededLocked(ctx, false);
-                            }
                         }
                     }
                 }
@@ -3772,7 +3768,8 @@ rbx_metal_status_t rbx_metal_texture_readback_2d(
                     msView = nil;
                 }
                 if (!msView) return RBX_METAL_ERR_UNSUPPORTED;
-                rbx_metal::TrackTransientResidencyLocked(ctx, msView, 0ull);
+                // Parent MSAA texture is already resident; keep the temporary view alive until GPU completion.
+                rbx_metal::DeferObjectRetirementLocked(ctx, msView);
             }
             isDepthMs = rbx_metal::HasDepthAspect(it->second.pixelFormat);
             MTLPixelFormat resolveFmt = [srcTex pixelFormat];
@@ -4479,10 +4476,11 @@ rbx_metal_status_t rbx_metal_texture_copy_to_buffer(
                     sView = nil;
                 }
                 if (dView && sView) {
+                    // Parent depth/stencil texture is already resident; keep temporary views alive until GPU completion.
                     if (dView != sTex) {
-                        rbx_metal::TrackTransientResidencyLocked(ctx, dView, 0ull);
+                        rbx_metal::DeferObjectRetirementLocked(ctx, dView);
                     }
-                    rbx_metal::TrackTransientResidencyLocked(ctx, sView, 0ull);
+                    rbx_metal::DeferObjectRetirementLocked(ctx, sView);
                     uint64_t dstAligned = dst_offset & ~3ull;
                     uint32_t dstRem = static_cast<uint32_t>(dst_offset & 3ull);
                     struct PackDepthStencilUniforms {
@@ -4752,7 +4750,8 @@ rbx_metal_status_t rbx_metal_memory_trim(
         } else {
             rbx_metal::ReclaimCompletedRingChunksLocked(ctx, false);
         }
-        bool residencyDirty = ctx->residencyHasAdditions || ctx->residencyPendingRemovedCount > 0u;
+        bool residencyDirty = ctx->residencyHasAdditions || ctx->residencyPendingRemovedCount > 0u ||
+                              ctx->transientResidencyHasAdditions || ctx->transientResidencyPendingRemovedCount > 0u;
         rbx_metal::CommitResidencyIfNeededLocked(ctx, residencyDirty);
         rbx_metal::DrainDeferredRetirementsLocked(ctx, false);
         rbx_metal::TrimMetal4OverflowSlotsLocked(ctx);

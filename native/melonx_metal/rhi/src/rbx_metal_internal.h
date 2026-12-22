@@ -676,10 +676,13 @@ struct DeviceContext {
 
     // Synchronization & iOS 18 residency
     id<MTLSharedEvent> sharedEvent = nil;
-    id residencySet = nil; // MTLResidencySet (iOS 18+ / macOS 15+)
+    id residencySet = nil; // Persistent MTLResidencySet (iOS 18+ / macOS 15+)
+    id transientResidencySet = nil; // Lightweight MTLResidencySet for one-shot staging/temp allocations
     id layerResidencySet = nil; // Attached to CAMetalLayer when supported (iOS 18+ / macOS 15+)
     std::unordered_map<const void *, uint32_t> residencyRefcounts;
     std::deque<DeferredResidencyRemoval> deferredResidencyRemovals;
+    std::unordered_map<const void *, uint32_t> transientResidencyRefcounts;
+    std::deque<DeferredResidencyRemoval> deferredTransientResidencyRemovals;
     std::deque<DeferredObjectRetirement> deferredObjectRetirements;
     std::deque<DeferredVisibilitySlotRelease> deferredVisibilitySlotReleases;
     std::deque<PooledBackingBuffer> tboFallbackPool;
@@ -696,6 +699,10 @@ struct DeviceContext {
     uint64_t residencyPendingRemovedBytes = 0;
     uint32_t residencyPendingRemovedCount = 0;
     uint32_t residencyCommitsSinceRemoval = 0;
+    bool transientResidencyHasAdditions = false;
+    uint64_t transientResidencyPendingRemovedBytes = 0;
+    uint32_t transientResidencyPendingRemovedCount = 0;
+    uint32_t transientResidencyCommitsSinceRemoval = 0;
     std::atomic<uint64_t> lastSubmittedSync{0};
     std::atomic<uint64_t> lastCommittedCmdSeq{0};
     uint64_t pendingSignalSync = 0;
