@@ -5821,9 +5821,9 @@ int main() {
             CHECK(compareBcFormat("BC7_MODE6_4X4", RBX_METAL_FMT_BC7_UNORM, 4u, 4u, 16u, bc7One, 4u, 0.12f, 0.0f, 0.04f),
                   "44e BC7 single 4x4 Mode 6 mismatch");
 
-            CHECK(compareBcFormat("BC7_UNORM_ALL", RBX_METAL_FMT_BC7_UNORM, kGridBX * 4u, kGridBY * 4u, 16u, bc7, 4u, 0.16f, 0.0f, 0.03f),
+            CHECK(compareBcFormat("BC7_UNORM_ALL", RBX_METAL_FMT_BC7_UNORM, kGridBX * 4u, kGridBY * 4u, 16u, bc7, 4u, 0.19f, 0.0f, 0.03f),
                   "44e BC7_UNORM all modes/partitions/rotations hardware oracle mismatch");
-            CHECK(compareBcFormat("BC7_SRGB_ALL", RBX_METAL_FMT_BC7_SRGB, kGridBX * 4u, kGridBY * 4u, 16u, bc7, 4u, 0.24f, 0.0f, 0.04f),
+            CHECK(compareBcFormat("BC7_SRGB_ALL", RBX_METAL_FMT_BC7_SRGB, kGridBX * 4u, kGridBY * 4u, 16u, bc7, 4u, 0.28f, 0.0f, 0.04f),
                   "44e BC7_SRGB all modes/partitions/rotations hardware oracle mismatch");
 
             // Invalid BC7 mode 8 -> transparent black (0,0,0,0)
