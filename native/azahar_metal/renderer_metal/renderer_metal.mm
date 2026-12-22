@@ -1078,7 +1078,10 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
         const u64 prev_ptick = is_m4 ? scheduler.LastPresentTick4() : 0u;
         auto mark_present_ticks = [&](u64 override_ptick = 0u) {
             if (is_m4) {
-                scheduler.MarkRenderWrite4();
+                // Mark both Fragment (Present4 compose) and Compute/Dispatch (MetalFX Spatial /
+                // async FI offscreen) so any subsequent overwrite of DisplayFB on q4 emits a full
+                // cross-stage visibility barrier before writing.
+                scheduler.MarkGpuWrite4();
                 const u64 committed_ptick =
                     (override_ptick > prev_ptick) ? override_ptick : scheduler.LastPresentTick4();
                 if (committed_ptick > prev_ptick) {

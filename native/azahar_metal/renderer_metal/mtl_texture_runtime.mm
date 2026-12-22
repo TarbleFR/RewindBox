@@ -992,15 +992,19 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
         for (Surface* s : live_surfaces) {
             if (!s) continue;
             const bool is_idle = (frame_number >= s->last_used_frame + idle_frames);
+            const bool bypass_tier2 = (s->partial_detach_streak >= 2u);
             const bool trim_extra_slots =
-                is_idle || (frame_number >= s->last_slot_alloc_frame + extra_slot_frames);
+                is_idle || bypass_tier2 ||
+                (frame_number >= s->last_slot_alloc_frame + extra_slot_frames);
             if (trim_extra_slots) {
-                const std::size_t keep_slots = is_idle ? 0u : (ram_pressure ? 2u : 3u);
+                const std::size_t keep_slots =
+                    (is_idle || bypass_tier2) ? 0u : (ram_pressure ? 2u : 3u);
                 for (std::size_t i = s->ring_slots.size();
                      i-- > 0 && s->ring_slots.size() > keep_slots;) {
                     auto& slot = s->ring_slots[i];
                     const bool slot_stale =
-                        is_idle || (frame_number >= slot.last_used_frame + extra_slot_frames);
+                        is_idle || bypass_tier2 ||
+                        (frame_number >= slot.last_used_frame + extra_slot_frames);
                     const bool unpinned = !slot.pin || slot.pin.use_count() == 1;
                     const bool gpu_done = IsPinGpuDone(slot.pin, free_tick);
                     id<MTLTexture> tex = slot.handle.Texture();
@@ -1222,6 +1226,7 @@ bool TextureRuntime::PropagateClear(Surface& source, Surface& dest, u32 src_leve
     dest.populated_by_copy = false;
     dest.MarkCopyViewDirty();
     dest.ClearDeferredBlit();
+    dest.partial_detach_streak = 0;
     if (dest.IsPinned()) {
         dest.RotateSlot();
     }
@@ -1232,6 +1237,9 @@ bool TextureRuntime::PropagateClear(Surface& source, Surface& dest, u32 src_leve
 void TextureRuntime::DetachAndCopyForPartialWrite(Surface& surface) {
     if (!surface.IsPinned()) {
         return;
+    }
+    if (surface.partial_detach_streak < 16u) {
+        ++surface.partial_detach_streak;
     }
     auto old_pin = surface.current_pin;
     surface.RotateSlot();
@@ -1370,6 +1378,7 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
     // Apple Silicon TBDR optimization: fuse full-surface clears into the next render pass's
     // MTLLoadActionClear (and avoid allocating scaled handles for clear-only surfaces!).
     if (full_surface) {
+        surface.partial_detach_streak = 0;
         surface.ClearDeferredBlit();
         if (surface.IsPinned()) {
             surface.RotateSlot();
@@ -1795,7 +1804,7 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
         std::max(src.left, src.right) <= source.GetScaledWidth() &&
         std::max(src.bottom, src.top) <= source.GetScaledHeight();
     if (exact_color_copy && whole_dest && source.traits.native == dest.traits.native &&
-        source.levels == 1) {
+        source.levels == 1 && source.partial_detach_streak < 2u) {
         source.EnsureMaterialized();
         id<MTLTexture> src_tex = source.Texture();
         if (src_tex) {
@@ -2053,7 +2062,8 @@ Surface::Surface(Surface&& other) noexcept
       depth_pass_count_in_frame{std::exchange(other.depth_pass_count_in_frame, 0)},
       depth_loaded_in_frame{std::exchange(other.depth_loaded_in_frame, false)},
       single_pass_clear_streak{std::exchange(other.single_pass_clear_streak, 0)},
-      has_upper_pad_write{std::exchange(other.has_upper_pad_write, false)} {
+      has_upper_pad_write{std::exchange(other.has_upper_pad_write, false)},
+      partial_detach_streak{std::exchange(other.partial_detach_streak, 0)} {
     if (other.registered_in_runtime) {
         runtime.UnregisterSurface(&other);
         other.registered_in_runtime = false;
@@ -2379,6 +2389,7 @@ void Surface::PrepareForRecycle() noexcept {
     depth_loaded_in_frame = false;
     single_pass_clear_streak = 0;
     has_upper_pad_write = false;
+    partial_detach_streak = 0;
     last_used_frame = runtime.CurrentFrame();
     view_generation = ++next_ring_gen;
     MarkCopyViewDirty();
@@ -2794,6 +2805,7 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
         upload.texture_level == 0 && rect.left == 0 && rect.bottom == 0 &&
         rect.right >= width && rect.top >= height && texture_type == TextureType::Texture2D;
     if (full_level0_upload) {
+        partial_detach_streak = 0;
         ClearDeferredBlit();
         has_pending_clear = false;
         if (IsPinned()) {
