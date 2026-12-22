@@ -517,6 +517,8 @@ private:
   static void RunMicroOps(PowerPC::PowerPCState& ppc_state, const ExecuteMicroOpsOperands& operands);
   // One tail-called handler per MicroOpCode plus their dispatch table (defined in the .cpp).
   struct MicroOpHandlers;
+  // RewindBox CIR+: 16-byte direct-threaded leaf fast handlers for hot scalar FP & NEON PS ops.
+  struct FastFpHandlers;
   static s32 MicroOpRecord(std::ostream& stream, const void* payload);
   // Every micro-op handler (both chain variants), for the disassembler's callback lookup.
   static std::span<const AnyCallback> GetMicroOpCallbacks();
