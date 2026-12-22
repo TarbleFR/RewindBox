@@ -170,6 +170,58 @@ bool SerializeStageBlob(const StageBlobPayload &in, std::vector<uint8_t> &out) {
     return true;
 }
 
+void UpgradeLegacyStageBufferBindings(StageBlobPayload &payload) {
+    auto isBufferTexSlot = [&](uint32_t set, uint32_t slot) -> bool {
+        if (set >= 4u) return false;
+        for (const auto &a : payload.setArgDescs[set]) {
+            if (a.kind == 1u && a.texType == RBX_METAL_TEX_BUFFER &&
+                slot >= a.baseId && slot < a.baseId + a.count) {
+                return true;
+            }
+        }
+        for (const auto &d : payload.setDefaults[set]) {
+            if (d.argId == slot && d.kind == 1u && d.texType == RBX_METAL_TEX_BUFFER) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    for (auto &b : payload.bindings) {
+        if (b.set < 4u &&
+            (b.kind == RBX_METAL_BIND_IMAGE ||
+             b.kind == RBX_METAL_BIND_TEXTURE ||
+             b.kind == RBX_METAL_BIND_SAMPLED_IMAGE) &&
+            isBufferTexSlot(b.set, b.msl_slot)) {
+            b.kind = RBX_METAL_BIND_BUFFER_TEXTURE;
+            b.msl_secondary_slot = 0u;
+        }
+    }
+
+    if (payload.mslSource.empty()) return;
+    for (uint32_t s = 4u; s < 8u; ++s) {
+        uint32_t ei = s - 4u;
+        if (payload.extraSetKind[ei] != 1u) continue;
+        std::string hdr = "struct spvDescriptorSetBuffer" + std::to_string(s);
+        size_t start = payload.mslSource.find(hdr);
+        if (start == std::string::npos) continue;
+        size_t end = payload.mslSource.find("};", start);
+        if (end == std::string::npos) continue;
+        std::string_view block(payload.mslSource.data() + start, end - start);
+        bool hasWriteAccess = (block.find("access::write") != std::string_view::npos) ||
+                              (block.find("access::read_write") != std::string_view::npos);
+        bool hasSampler = (block.find("sampler ") != std::string_view::npos);
+        if (hasWriteAccess && !hasSampler) {
+            payload.extraSetKind[ei] = 4u;
+            for (auto &b : payload.bindings) {
+                if (b.kind == RBX_METAL_BIND_ARG_BUFFER && b.set == s) {
+                    b.binding = 4u;
+                }
+            }
+        }
+    }
+}
+
 bool DeserializeStageBlob(const uint8_t *buf, size_t len, StageBlobPayload &out) {
     size_t pos = 0u;
     auto readPod = [&](auto &v) -> bool {
@@ -241,7 +293,9 @@ bool DeserializeStageBlob(const uint8_t *buf, size_t len, StageBlobPayload &out)
             }
         }
     }
-    return pos == len;
+    if (pos != len) return false;
+    UpgradeLegacyStageBufferBindings(out);
+    return true;
 }
 
 std::shared_ptr<rbx_metal::StageDiskCache> OpenStageDiskCache(
@@ -3168,6 +3222,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                 uint8_t texType;
                 uint8_t isWritable;
                 uint8_t runtimeWritable;
+                uint8_t isStorageImage;
                 uint8_t isFixedArray;
                 uint32_t id;
             };
@@ -3203,7 +3258,8 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                     item.texType = (kind == RBX_METAL_BIND_UBO || kind == RBX_METAL_BIND_SSBO || kind == RBX_METAL_BIND_SAMPLER)
                         ? RBX_METAL_TEX_2D
                         : InferMetalTextureType(t);
-                    item.isWritable = (effKind == RBX_METAL_BIND_SSBO || effKind == RBX_METAL_BIND_IMAGE || (effKind == RBX_METAL_BIND_BUFFER_TEXTURE && s == 3u)) ? 1u : 0u;
+                    item.isStorageImage = (kind == RBX_METAL_BIND_IMAGE) ? 1u : 0u;
+                    item.isWritable = (effKind == RBX_METAL_BIND_SSBO || item.isStorageImage != 0u) ? 1u : 0u;
                     item.runtimeWritable = (item.isWritable != 0u && writtenVars.count(r.id) != 0u) ? 1u : 0u;
                     item.isFixedArray = (!t.array.empty() && t.array_size_literal[0] && t.array[0] > 0u) ? 1u : 0u;
                     item.id = r.id;
@@ -3319,7 +3375,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                     bool grpHasImg = false;
                     bool grpHasFixed = false;
                     for (size_t j = idx; j < end; ++j) {
-                        if (rawItems[j].kind == RBX_METAL_BIND_IMAGE) grpHasImg = true;
+                        if (rawItems[j].isStorageImage != 0u) grpHasImg = true;
                         if (rawItems[j].isFixedArray) grpHasFixed = true;
                     }
                     if (needBuf) {

@@ -6670,6 +6670,243 @@ int main() {
         rbx_metal_buffer_destroy(dev, buf50);
     }
 
+    // 51. Verify (a) legacy .stages SSD blobs with RBX_METAL_BIND_IMAGE + RBX_METAL_TEX_BUFFER
+    //     upgrade cleanly to RBX_METAL_BIND_BUFFER_TEXTURE on disk reload, and
+    //     (b) bindless set=4 storage imageBuffer[] reports extraSetKind=4 (Image array).
+    {
+        auto buildImageBufferCompute = [](uint32_t descSet, bool asArray) -> std::vector<uint32_t> {
+            SpirvBuilder b;
+            uint32_t fnMain = b.id();
+            uint32_t varGid = b.id();
+            uint32_t varImg = b.id();
+            uint32_t tVoid = b.id();
+            uint32_t tFn = b.id();
+            uint32_t tUint = b.id();
+            uint32_t tInt = b.id();
+            uint32_t tFloat = b.id();
+            uint32_t tUVec3 = b.id();
+            uint32_t tVec4 = b.id();
+            uint32_t tImgBuf = b.id();
+            uint32_t tImgArr = asArray ? b.id() : 0u;
+            uint32_t ptrInUVec3 = b.id();
+            uint32_t ptrImg = b.id();
+            uint32_t cInt0 = b.id();
+            uint32_t cR = b.id(), cG = b.id(), cB = b.id(), cA = b.id(), cColor = b.id();
+            uint32_t cLen4 = asArray ? b.id() : 0u;
+            uint32_t lbl = b.id();
+            uint32_t imgPtr = asArray ? b.id() : 0u;
+            uint32_t imgVal = b.id();
+
+            auto fbits = [](float f) {
+                uint32_t u = 0;
+                std::memcpy(&u, &f, sizeof(u));
+                return u;
+            };
+
+            b.pushOp(17, {1});  // OpCapability Shader
+            b.pushOp(17, {49}); // OpCapability ImageBuffer
+            b.pushOp(14, {0, 1}); // OpMemoryModel Logical GLSL450
+            b.pushEntryPoint(5, fnMain, "main", {varGid, varImg});
+            b.pushOp(16, {fnMain, 17, 1, 1, 1}); // LocalSize 1 1 1
+
+            b.pushOp(71, {varGid, 11, 28});      // BuiltIn GlobalInvocationId
+            b.pushOp(71, {varImg, 34, descSet}); // DescriptorSet
+            b.pushOp(71, {varImg, 33, 0});       // Binding 0
+
+            b.pushOp(19, {tVoid});
+            b.pushOp(33, {tFn, tVoid});
+            b.pushOp(21, {tUint, 32, 0});
+            b.pushOp(21, {tInt, 32, 1});
+            b.pushOp(22, {tFloat, 32});
+            b.pushOp(23, {tUVec3, tUint, 3});
+            b.pushOp(23, {tVec4, tFloat, 4});
+            b.pushOp(25, {tImgBuf, tFloat, 5, 0, 0, 0, 2, 4}); // Dim=Buffer(5), Sampled=2, Rgba8(4)
+            b.pushOp(43, {tInt, cInt0, 0});
+            if (asArray) {
+                b.pushOp(43, {tUint, cLen4, 4});
+                b.pushOp(28, {tImgArr, tImgBuf, cLen4}); // OpTypeArray
+                b.pushOp(32, {ptrImg, 0, tImgArr});
+            } else {
+                b.pushOp(32, {ptrImg, 0, tImgBuf});
+            }
+            b.pushOp(32, {ptrInUVec3, 1, tUVec3});
+
+            b.pushOp(43, {tFloat, cR, fbits(0.25f)});
+            b.pushOp(43, {tFloat, cG, fbits(0.50f)});
+            b.pushOp(43, {tFloat, cB, fbits(0.75f)});
+            b.pushOp(43, {tFloat, cA, fbits(1.00f)});
+            b.pushOp(44, {tVec4, cColor, cR, cG, cB, cA});
+
+            b.pushOp(59, {ptrInUVec3, varGid, 1});
+            b.pushOp(59, {ptrImg, varImg, 0});
+
+            b.pushOp(54, {tVoid, fnMain, 0, tFn});
+            b.pushOp(248, {lbl});
+            if (asArray) {
+                uint32_t ptrElem = b.id();
+                b.pushOp(32, {ptrElem, 0, tImgBuf});
+                b.pushOp(65, {ptrElem, imgPtr, varImg, cInt0});
+                b.pushOp(61, {tImgBuf, imgVal, imgPtr});
+            } else {
+                b.pushOp(61, {tImgBuf, imgVal, varImg});
+            }
+            b.pushOp(99, {imgVal, cInt0, cColor}); // OpImageWrite
+            b.pushOp(253, {});
+            b.pushOp(56, {});
+            return b.finish();
+        };
+
+        auto fnv1a32 = [](const uint8_t *data, size_t len) -> uint32_t {
+            uint32_t h = 2166136261u;
+            for (size_t i = 0; i < len; ++i) {
+                h ^= data[i];
+                h *= 16777619u;
+            }
+            return h;
+        };
+
+        // 51a: Cold-device write -> mutate serialized binding kind to legacy RBX_METAL_BIND_IMAGE -> warm reload upgrades it.
+        std::vector<uint32_t> csImgBuf3 = buildImageBufferCompute(3u, false);
+        rbx_metal_shader_compile_desc_t cs51aDesc{};
+        cs51aDesc.spirv_bytes = csImgBuf3.data();
+        cs51aDesc.spirv_byte_length = static_cast<uint32_t>(csImgBuf3.size() * sizeof(uint32_t));
+        cs51aDesc.stage = RBX_METAL_STAGE_COMPUTE;
+        cs51aDesc.entry_point = "main";
+
+        std::string arch51Path = (std::filesystem::temp_directory_path() / "rbx_metal_stage_legacy_imgbuf_51.mtlarchive").string();
+        std::error_code ec51;
+        auto cleanup51 = [&]() {
+            std::filesystem::remove(arch51Path, ec51);
+            std::filesystem::remove(arch51Path + ".stages", ec51);
+            std::filesystem::remove(arch51Path + ".sidx", ec51);
+            std::filesystem::remove(arch51Path + ".keys", ec51);
+            for (uint32_t s = 1u; s <= 4u; ++s) {
+                std::filesystem::remove(arch51Path + ".s" + std::to_string(s), ec51);
+            }
+        };
+        cleanup51();
+
+        {
+            rbx_metal_device_t dev51A = 0;
+            CHECK(rbx_metal_device_create(nullptr, &dev51A, nullptr) == RBX_METAL_OK && dev51A != 0, "51a devA create failed");
+            rbx_metal_archive_t arch51A = 0;
+            CHECK(rbx_metal_archive_open(dev51A, arch51Path.c_str(), &arch51A) == RBX_METAL_OK && arch51A != 0, "51a archA open failed");
+            rbx_metal_shader_t sh51A = 0;
+            CHECK(rbx_metal_shader_create_spirv(dev51A, &cs51aDesc, &sh51A, errBuf, sizeof(errBuf)) == RBX_METAL_OK && sh51A != 0, errBuf);
+            rbx_metal_shader_binding_t b51A[8]{};
+            uint32_t c51A = 0u;
+            CHECK(rbx_metal_shader_get_bindings(dev51A, sh51A, b51A, 8u, &c51A, nullptr, nullptr) == RBX_METAL_OK && c51A >= 1u, "51a get_bindings failed");
+            bool sawBufTex51A = false;
+            for (uint32_t i = 0u; i < c51A; ++i) {
+                if (b51A[i].set == 3u && b51A[i].binding == 0u && b51A[i].kind == RBX_METAL_BIND_BUFFER_TEXTURE) {
+                    sawBufTex51A = true;
+                }
+            }
+            CHECK(sawBufTex51A, "51a fresh set=3 imageBuffer must classify as RBX_METAL_BIND_BUFFER_TEXTURE");
+            CHECK(rbx_metal_archive_serialize(dev51A, arch51A, arch51Path.c_str()) == RBX_METAL_OK, "51a serialize failed");
+            rbx_metal_shader_destroy(dev51A, sh51A);
+            rbx_metal_archive_destroy(dev51A, arch51A);
+            rbx_metal_device_destroy(dev51A);
+        }
+
+        // Rewrite the serialized binding kind from RBX_METAL_BIND_BUFFER_TEXTURE (6) -> legacy RBX_METAL_BIND_IMAGE (5).
+        {
+            std::ifstream idxIn(arch51Path + ".sidx", std::ios::binary);
+            std::vector<uint8_t> idxBytes((std::istreambuf_iterator<char>(idxIn)), std::istreambuf_iterator<char>());
+            idxIn.close();
+            std::ifstream datIn(arch51Path + ".stages", std::ios::binary);
+            std::vector<uint8_t> datBytes((std::istreambuf_iterator<char>(datIn)), std::istreambuf_iterator<char>());
+            datIn.close();
+            CHECK(idxBytes.size() >= 32u + 40u && !datBytes.empty(), "51a stage cache files missing or truncated");
+
+            uint64_t fileOffset = 0ull;
+            uint32_t blobLength = 0u;
+            std::memcpy(&fileOffset, idxBytes.data() + 32u + 24u, sizeof(fileOffset));
+            std::memcpy(&blobLength, idxBytes.data() + 32u + 32u, sizeof(blobLength));
+            CHECK(fileOffset + blobLength <= datBytes.size(), "51a blob offset out of bounds");
+
+            size_t pos = static_cast<size_t>(fileOffset);
+            pos += 4u + 4u * 4u + 2u + 2u + 8u + 8u * 4u + 4u * 4u + 4u + 4u * 4u;
+            uint32_t epLen = 0u, mslLen = 0u, bindCount = 0u;
+            std::memcpy(&epLen, datBytes.data() + pos, sizeof(epLen)); pos += 4u + epLen;
+            std::memcpy(&mslLen, datBytes.data() + pos, sizeof(mslLen)); pos += 4u + mslLen;
+            std::memcpy(&bindCount, datBytes.data() + pos, sizeof(bindCount)); pos += 4u;
+            CHECK(bindCount >= 1u && pos + bindCount * sizeof(rbx_metal_shader_binding_t) <= fileOffset + blobLength,
+                  "51a bindings array out of bounds");
+            bool patched = false;
+            for (uint32_t i = 0u; i < bindCount; ++i) {
+                rbx_metal_shader_binding_t rb{};
+                size_t recOff = pos + i * sizeof(rbx_metal_shader_binding_t);
+                std::memcpy(&rb, datBytes.data() + recOff, sizeof(rb));
+                if (rb.set == 3u && rb.binding == 0u && rb.kind == RBX_METAL_BIND_BUFFER_TEXTURE) {
+                    rb.kind = RBX_METAL_BIND_IMAGE;
+                    std::memcpy(datBytes.data() + recOff, &rb, sizeof(rb));
+                    patched = true;
+                }
+            }
+            CHECK(patched, "51a failed to locate serialized imageBuffer binding to downgrade");
+            uint32_t newCsum = fnv1a32(datBytes.data() + fileOffset, blobLength);
+            std::memcpy(idxBytes.data() + 32u + 36u, &newCsum, sizeof(newCsum));
+
+            std::ofstream datOut(arch51Path + ".stages", std::ios::binary | std::ios::trunc);
+            datOut.write(reinterpret_cast<const char *>(datBytes.data()), static_cast<std::streamsize>(datBytes.size()));
+            datOut.close();
+            std::ofstream idxOut(arch51Path + ".sidx", std::ios::binary | std::ios::trunc);
+            idxOut.write(reinterpret_cast<const char *>(idxBytes.data()), static_cast<std::streamsize>(idxBytes.size()));
+            idxOut.close();
+        }
+
+        {
+            rbx_metal_device_t dev51B = 0;
+            CHECK(rbx_metal_device_create(nullptr, &dev51B, nullptr) == RBX_METAL_OK && dev51B != 0, "51a devB create failed");
+            rbx_metal_archive_t arch51B = 0;
+            CHECK(rbx_metal_archive_open(dev51B, arch51Path.c_str(), &arch51B) == RBX_METAL_OK && arch51B != 0, "51a archB open failed");
+            rbx_metal_shader_t sh51B = 0;
+            CHECK(rbx_metal_shader_create_spirv(dev51B, &cs51aDesc, &sh51B, errBuf, sizeof(errBuf)) == RBX_METAL_OK && sh51B != 0, errBuf);
+            char sum51B[1024]{};
+            CHECK(rbx_metal_format_memory_summary(dev51B, sum51B, sizeof(sum51B)) > 0 &&
+                  std::strstr(sum51B, "stg=1/0") != nullptr,
+                  "51a warm reload did not hit legacy .stages cache");
+            rbx_metal_shader_binding_t b51B[8]{};
+            uint32_t c51B = 0u;
+            CHECK(rbx_metal_shader_get_bindings(dev51B, sh51B, b51B, 8u, &c51B, nullptr, nullptr) == RBX_METAL_OK && c51B >= 1u, "51a reload get_bindings failed");
+            bool upgradedBufTex = false;
+            for (uint32_t i = 0u; i < c51B; ++i) {
+                if (b51B[i].set == 3u && b51B[i].binding == 0u) {
+                    CHECK(b51B[i].kind == RBX_METAL_BIND_BUFFER_TEXTURE, "51a legacy .stages imageBuffer was not upgraded to RBX_METAL_BIND_BUFFER_TEXTURE");
+                    upgradedBufTex = true;
+                }
+            }
+            CHECK(upgradedBufTex, "51a upgraded set=3 binding missing");
+            rbx_metal_shader_destroy(dev51B, sh51B);
+            rbx_metal_archive_destroy(dev51B, arch51B);
+            rbx_metal_device_destroy(dev51B);
+        }
+        cleanup51();
+
+        // 51b: Bindless set=4 storage imageBuffer[] must report extraSetKind=4 (Image array).
+        std::vector<uint32_t> csImgBuf4 = buildImageBufferCompute(4u, true);
+        rbx_metal_shader_compile_desc_t cs51bDesc{};
+        cs51bDesc.spirv_bytes = csImgBuf4.data();
+        cs51bDesc.spirv_byte_length = static_cast<uint32_t>(csImgBuf4.size() * sizeof(uint32_t));
+        cs51bDesc.stage = RBX_METAL_STAGE_COMPUTE;
+        cs51bDesc.entry_point = "main";
+        rbx_metal_shader_t sh51b = 0;
+        CHECK(rbx_metal_shader_create_spirv(dev, &cs51bDesc, &sh51b, errBuf, sizeof(errBuf)) == RBX_METAL_OK && sh51b != 0, errBuf);
+        rbx_metal_shader_binding_t b51b[8]{};
+        uint32_t c51b = 0u;
+        CHECK(rbx_metal_shader_get_bindings(dev, sh51b, b51b, 8u, &c51b, nullptr, nullptr) == RBX_METAL_OK && c51b >= 1u, "51b get_bindings failed");
+        bool sawExtraImg4 = false;
+        for (uint32_t i = 0u; i < c51b; ++i) {
+            if (b51b[i].kind == RBX_METAL_BIND_ARG_BUFFER && b51b[i].set == 4u) {
+                CHECK(b51b[i].binding == 4u, "51b set=4 storage imageBuffer[] must report extraSetKind=4 (Image array)");
+                sawExtraImg4 = true;
+            }
+        }
+        CHECK(sawExtraImg4, "51b missing ARG_BUFFER binding for set=4 storage imageBuffer[]");
+        rbx_metal_shader_destroy(dev, sh51b);
+    }
+
     char summary[1024]{};
     CHECK(rbx_metal_format_memory_summary(dev, summary, sizeof(summary)) > 0, "format_memory_summary failed");
     uint32_t featFlags = rbx_metal_device_get_feature_flags(dev);
