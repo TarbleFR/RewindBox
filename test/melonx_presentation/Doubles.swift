@@ -39,6 +39,9 @@ var coreMarkedLoading = 0
 func rb_melonx_core_mark_loading() { coreMarkedLoading += 1 }
 // The exported flag S2Arm reads: set once the process has begun loading MeloNXCore.
 func rb_melonx_core_loaded() -> Int32 { coreMarkedLoading > 0 ? 1 : 0 }
+// MeloNXOrientation.h: per-session orientation mask for portrait/dual Switch skins.
+func MeloNXOrientationInstall() {}
+func MeloNXOrientationSetGameMask(_ mask: UIInterfaceOrientationMask) {}
 enum MeloNXLaunchJournal {
     static var sink: (([String:Any])->Void)?
     static var path: String? { nil }
@@ -76,6 +79,8 @@ final class MeloNXMetalSessionViewController:UIViewController {
     let beforeRun:()->Bool
     let firstFrame:()->Void
     let finished:(Result<Void,MeloNXHostError>)->Void
+    var hasSkin:Bool { false }
+    var skinOrientationMask:UIInterfaceOrientationMask { .landscape }
     init(host:MeloNXSessionHost,game:URL,locale:String,runtime:MeloNXRuntimeAPI,titleID:String?,settings:[String:Any] = [:],
          saveSettings:@escaping([String:Any],@escaping(Bool)->Void)->Void = {_,done in done(false)},
          beforeRun:@escaping()->Bool,firstFrame:@escaping()->Void,
