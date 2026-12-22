@@ -5878,7 +5878,7 @@ rbx_metal_status_t rbx_metal_cmd_bind_buffer(
                 effOffset = offset;
                 uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
                 rbx_metal::TouchBufferInActiveCmdLocked(
-                    ctx, it->second, nextSeq, offset, size, /*isWrite=*/true, /*forceAllDirty=*/true);
+                    ctx, it->second, nextSeq, offset, size, /*isWrite=*/true, /*forceAllDirty=*/(size == 0ull));
             }
         }
 
@@ -6159,7 +6159,13 @@ static rbx_metal_status_t BindResourceArrayBatchLocked(
                     auto sbt = ctx->buffers.find(ft->second.sourceBufferHandle);
                     if (sbt != ctx->buffers.end()) {
                         rbx_metal::TouchBufferInActiveCmdLocked(
-                            ctx, sbt->second, nextSeq, 0ull, 0ull, /*isWrite=*/(rec.isImage != 0u), /*forceAllDirty=*/true);
+                            ctx,
+                            sbt->second,
+                            nextSeq,
+                            ft->second.sourceBufferOffset,
+                            ft->second.sourceBufferSize,
+                            /*isWrite=*/(rec.isImage != 0u),
+                            /*forceAllDirty=*/(ft->second.sourceBufferSize == 0ull));
                     }
                 }
             }
@@ -7105,7 +7111,7 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                                 it.offset,
                                 bufSpan,
                                 /*isWrite=*/isWritableBuf,
-                                /*forceAllDirty=*/(isWritableBuf || bufSpan == 0ull));
+                                /*forceAllDirty=*/(bufSpan == 0ull));
                             if (isWritableBuf) {
                                 if (isCompute) {
                                     PushUniqueU64Bounded(ctx->activeComputeWriteBuffers, it.handle);
@@ -7247,7 +7253,7 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                                     tit->second.sourceBufferOffset,
                                     tit->second.sourceBufferSize,
                                     /*isWrite=*/canWrite,
-                                    /*forceAllDirty=*/(canWrite || tit->second.sourceBufferSize == 0ull));
+                                    /*forceAllDirty=*/(tit->second.sourceBufferSize == 0ull));
                             }
                         }
                     } else if (mtlTex) {

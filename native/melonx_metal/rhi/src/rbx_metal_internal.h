@@ -18,6 +18,7 @@
 #else
 #define RBX_HAS_METAL4_SDK 0
 #endif
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -319,6 +320,7 @@ struct HeapBucketEntry {
 struct BufferActiveRange {
     uint64_t start = 0ull;
     uint64_t end = 0ull; // exclusive
+    uint8_t hasWrite = 0u;
 };
 
 struct BufferRecord {
@@ -1066,6 +1068,10 @@ inline bool HasActiveRenderEncLocked(const DeviceContext *ctx) {
 inline bool HasActiveComputeEncLocked(const DeviceContext *ctx) {
     return ctx && (ctx->computeEnc != nil || ctx->computeEnc4 != nil);
 }
+inline bool ShouldUsePreloadForActiveEncLocked(const DeviceContext *ctx) {
+    return HasActiveRenderEncLocked(ctx) ||
+           (ctx && !ctx->useMetal4Commands && HasActiveComputeEncLocked(ctx));
+}
 inline bool HasPendingPreloadLocked(const DeviceContext *ctx) {
     return ctx && (ctx->pendingPreloadCmd != nil || ctx->pendingPreloadCmd4 != nil);
 }
@@ -1149,31 +1155,52 @@ inline void TouchBufferInActiveCmdLocked(
     uint64_t clampedSize = std::min(size, maxSpan);
     if (clampedSize == 0ull) return;
     uint64_t end = start + clampedSize;
-    for (size_t i = 0u; i < rec.activeCmdRanges.size(); ++i) {
-        auto &r = rec.activeCmdRanges[i];
-        if (r.start <= end && start <= r.end) {
-            r.start = std::min(r.start, start);
-            r.end = std::max(r.end, end);
-            // Coalesce any subsequent overlapping/adjacent ranges into r.
-            for (size_t j = i + 1u; j < rec.activeCmdRanges.size(); ) {
-                if (rec.activeCmdRanges[j].start <= r.end && r.start <= rec.activeCmdRanges[j].end) {
-                    r.start = std::min(r.start, rec.activeCmdRanges[j].start);
-                    r.end = std::max(r.end, rec.activeCmdRanges[j].end);
-                    rec.activeCmdRanges[j] = rec.activeCmdRanges.back();
-                    rec.activeCmdRanges.pop_back();
-                } else {
-                    ++j;
-                }
-            }
-            return;
+    uint8_t w = isWrite ? 1u : 0u;
+
+    // Maintain sorted, strictly disjoint intervals (r[k].start < r[k].end <= r[k+1].start)
+    // so conflict/write queries are O(log N) and merged Ryujinx BufferCache buffers do not
+    // degrade into false-positive activeCmdAllDirty render-pass splits.
+    auto &ranges = rec.activeCmdRanges;
+    auto it = std::lower_bound(
+        ranges.begin(), ranges.end(), start,
+        [](const BufferActiveRange &r, uint64_t s) { return r.end < s; });
+    if (it != ranges.end() && it->end == start && it->hasWrite != w) {
+        ++it;
+    }
+    uint64_t mStart = start;
+    uint64_t mEnd = end;
+    uint8_t mWrite = w;
+    auto eraseEnd = it;
+    while (eraseEnd != ranges.end()) {
+        if (eraseEnd->start < mEnd || (eraseEnd->start == mEnd && eraseEnd->hasWrite == mWrite)) {
+            mStart = std::min(mStart, eraseEnd->start);
+            mEnd = std::max(mEnd, eraseEnd->end);
+            mWrite |= eraseEnd->hasWrite;
+            ++eraseEnd;
+        } else {
+            break;
         }
     }
-    if (rec.activeCmdRanges.size() >= 32u) {
-        rec.activeCmdAllDirty = 1u;
-        rec.activeCmdRanges.clear();
+    if (it != ranges.begin()) {
+        auto prev = std::prev(it);
+        if (prev->end == mStart && prev->hasWrite == mWrite) {
+            mStart = prev->start;
+            it = prev;
+        }
+    }
+    if (it != eraseEnd) {
+        *it = BufferActiveRange{mStart, mEnd, mWrite};
+        if (std::next(it) != eraseEnd) {
+            ranges.erase(std::next(it), eraseEnd);
+        }
         return;
     }
-    rec.activeCmdRanges.push_back(BufferActiveRange{start, end});
+    if (ranges.size() >= 256u) {
+        rec.activeCmdAllDirty = 1u;
+        ranges.clear();
+        return;
+    }
+    ranges.insert(it, BufferActiveRange{mStart, mEnd, mWrite});
 }
 
 inline uint64_t GetBufferInFlightCmdSeqLocked(const DeviceContext *ctx, const BufferRecord &rec) {
@@ -1195,12 +1222,10 @@ inline bool DoesBufferRangeConflictActiveCmdLocked(
         return true;
     }
     uint64_t end = (offset > (UINT64_MAX - size)) ? UINT64_MAX : (offset + size);
-    for (const auto &r : rec.activeCmdRanges) {
-        if (r.start < end && offset < r.end) {
-            return true;
-        }
-    }
-    return false;
+    auto it = std::lower_bound(
+        rec.activeCmdRanges.begin(), rec.activeCmdRanges.end(), offset,
+        [](const BufferActiveRange &r, uint64_t off) { return r.end <= off; });
+    return (it != rec.activeCmdRanges.end() && it->start < end);
 }
 
 inline bool DoesBufferRangeHaveActiveWriteLocked(
@@ -1211,7 +1236,19 @@ inline bool DoesBufferRangeHaveActiveWriteLocked(
     if (!ctx || !HasActiveCmdLocked(ctx) || rec.lastActiveCmdTag != ctx->activeCmdTag || rec.activeCmdHasWrite == 0u) {
         return false;
     }
-    return DoesBufferRangeConflictActiveCmdLocked(ctx, rec, offset, size);
+    if (rec.activeCmdAllDirty != 0u || size == 0ull) {
+        return true;
+    }
+    uint64_t end = (offset > (UINT64_MAX - size)) ? UINT64_MAX : (offset + size);
+    auto it = std::lower_bound(
+        rec.activeCmdRanges.begin(), rec.activeCmdRanges.end(), offset,
+        [](const BufferActiveRange &r, uint64_t off) { return r.end <= off; });
+    for (; it != rec.activeCmdRanges.end() && it->start < end; ++it) {
+        if (it->hasWrite != 0u) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool InitMetal4RuntimeLocked(DeviceContext *ctx);

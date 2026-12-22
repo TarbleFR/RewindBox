@@ -6004,6 +6004,161 @@ int main() {
         rbx_metal_device_destroy(devEmu);
     }
 
+    // 45. Bounded SSBO + >32 disjoint active buffer ranges must NOT trigger false-positive activeCmdAllDirty
+    //     render-pass splits on untouched sub-ranges of the same merged buffer, while overlapping sub-ranges
+    //     must still end the render pass and preserve exact GPU-visible ordering. Also verify Metal 4 unified
+    //     computeEnc4 runs buffer_write_ex inline without allocating a preload CB.
+    {
+        std::vector<uint32_t> vs45Spv = BuildFullscreenVertWithSsboSpirv(true);
+        std::vector<uint32_t> fs45Spv = BuildSetUboFragmentSpirv(0u, false, false);
+
+        rbx_metal_shader_compile_desc_t vs45D{};
+        vs45D.spirv_bytes = vs45Spv.data();
+        vs45D.spirv_byte_length = static_cast<uint32_t>(vs45Spv.size() * sizeof(uint32_t));
+        vs45D.stage = RBX_METAL_STAGE_VERTEX;
+        vs45D.entry_point = "main";
+        rbx_metal_shader_t vs45 = 0;
+        CHECK(rbx_metal_shader_create_spirv(dev, &vs45D, &vs45, errBuf, sizeof(errBuf)) == RBX_METAL_OK && vs45 != 0, errBuf);
+
+        rbx_metal_shader_compile_desc_t fs45D{};
+        fs45D.spirv_bytes = fs45Spv.data();
+        fs45D.spirv_byte_length = static_cast<uint32_t>(fs45Spv.size() * sizeof(uint32_t));
+        fs45D.stage = RBX_METAL_STAGE_FRAGMENT;
+        fs45D.entry_point = "main";
+        rbx_metal_shader_t fs45 = 0;
+        CHECK(rbx_metal_shader_create_spirv(dev, &fs45D, &fs45, errBuf, sizeof(errBuf)) == RBX_METAL_OK && fs45 != 0, errBuf);
+
+        rbx_metal_shader_binding_t bVs45[4]{}, bFs45[4]{};
+        uint32_t cVs45 = 0u, cFs45 = 0u;
+        CHECK(rbx_metal_shader_get_bindings(dev, vs45, bVs45, 4u, &cVs45, nullptr, nullptr) == RBX_METAL_OK && cVs45 >= 1u &&
+              rbx_metal_shader_get_bindings(dev, fs45, bFs45, 4u, &cFs45, nullptr, nullptr) == RBX_METAL_OK && cFs45 >= 1u,
+              "45 get_bindings failed");
+
+        rbx_metal_render_pipeline_desc_t p45 = psoDesc;
+        p45.vertex_shader = vs45;
+        p45.fragment_shader = fs45;
+        p45.binary_archive = 0;
+        rbx_metal_pipeline_t pso45 = 0;
+        CHECK(rbx_metal_render_pipeline_create(dev, &p45, &pso45, errBuf, sizeof(errBuf)) == RBX_METAL_OK && pso45 != 0, errBuf);
+
+        const uint64_t mergedSize = 256ull * 1024ull;
+        rbx_metal_buffer_t mergedBuf = 0, scratchDst = 0;
+        CHECK(rbx_metal_buffer_create(dev, mergedSize, RBX_METAL_STORAGE_PRIVATE, RBX_METAL_BUF_UNIFORM | RBX_METAL_BUF_STORAGE, 0u, &mergedBuf) == RBX_METAL_OK &&
+              mergedBuf != 0 &&
+              rbx_metal_buffer_create(dev, 4096ull, RBX_METAL_STORAGE_PRIVATE, RBX_METAL_BUF_STORAGE, 0u, &scratchDst) == RBX_METAL_OK &&
+              scratchDst != 0,
+              "45 merged buffer create failed");
+
+        const float initColor45[4]{ 0.25f, 0.50f, 0.75f, 1.0f };
+        CHECK(rbx_metal_buffer_fill(dev, mergedBuf, 0ull, mergedSize, 0u) == RBX_METAL_OK &&
+              rbx_metal_buffer_write(dev, mergedBuf, 0ull, initColor45, sizeof(initColor45)) == RBX_METAL_OK,
+              "45 initial upload failed");
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "45 initial flush failed");
+
+        rbx_metal_render_pass_desc_t rp45 = passDesc;
+        rp45.visibility_buffer_enabled = 0u;
+        rp45.colors[0].load_action = 1u;
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &rp45) == RBX_METAL_OK &&
+              rbx_metal_cmd_set_render_pipeline(dev, pso45) == RBX_METAL_OK &&
+              rbx_metal_cmd_set_viewports(dev, &vp, 1u) == RBX_METAL_OK &&
+              rbx_metal_cmd_set_scissors(dev, &sc, 1u) == RBX_METAL_OK,
+              "45 begin render pass failed");
+
+        // Bind a bounded writable SSBO range at [192 KiB, 192 KiB + 64) on VS plus 48 disjoint
+        // UBO ranges (4 KiB stride, exceeding the old 32-range cap!) on FS on the SAME mergedBuf.
+        rbx_metal_stage_arg_item_t vsItem45{ mergedBuf, 196608ull, 1u, bVs45[0].msl_slot, 0u, 64u };
+        uint32_t rpActive = 0u;
+        CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_VERTEX, vs45, 0xFFFu, &vsItem45, 1u, nullptr, 0u, &rpActive) == RBX_METAL_OK &&
+              rpActive == 1u,
+              "45 bind VS bounded SSBO failed");
+        for (uint32_t i = 0u; i < 48u; ++i) {
+            rbx_metal_stage_arg_item_t fsItem45{ mergedBuf, static_cast<uint64_t>(i) * 4096ull, 0u, bFs45[0].msl_slot, 0u, 64u };
+            CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_FRAGMENT, fs45, 0x01u, &fsItem45, 1u, nullptr, 0u, &rpActive) == RBX_METAL_OK &&
+                  rpActive == 1u,
+                  "45 bind FS disjoint UBO failed");
+        }
+        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLE, 0u, 3u, 1u, 0u) == RBX_METAL_OK, "45 draw failed");
+
+        // Writing to an UNTOUCHED sub-range [224 KiB, 224 KiB + 256) of mergedBuf MUST NOT end the open render pass!
+        uint32_t untouchedData[64]{};
+        for (uint32_t k = 0u; k < 64u; ++k) untouchedData[k] = 0xA5000000u + k;
+        uint8_t endedPass = 1u;
+        CHECK(rbx_metal_buffer_write_ex(dev, mergedBuf, 229376ull, untouchedData, sizeof(untouchedData), &endedPass) == RBX_METAL_OK &&
+              endedPass == 0u &&
+              rbx_metal_cmd_is_render_pass_active(dev) == 1u,
+              "45 untouched sub-range write falsely split active render pass (activeCmdAllDirty regression)");
+
+        // Copying from a READ-ONLY active UBO range [0, 64) to scratchDst while [192 KiB, 192 KiB + 64) is
+        // actively written MUST NOT treat [0, 64) as active-written, so the render pass MUST stay open!
+        endedPass = 1u;
+        CHECK(rbx_metal_buffer_copy_ex(dev, mergedBuf, 0ull, scratchDst, 0ull, 64ull, &endedPass) == RBX_METAL_OK &&
+              endedPass == 0u &&
+              rbx_metal_cmd_is_render_pass_active(dev) == 1u,
+              "45 copy from read-only sub-range falsely split active render pass");
+
+        // Writing to an OVERLAPPING active SSBO sub-range [192 KiB, 192 KiB + 16) MUST end the render pass
+        // to preserve GPU ordering!
+        uint32_t overlapData[4] = { 0xCAFEBABEu, 0x12345678u, 0x9ABCDEF0u, 0xDEADBEEFu };
+        endedPass = 0u;
+        CHECK(rbx_metal_buffer_write_ex(dev, mergedBuf, 196608ull, overlapData, sizeof(overlapData), &endedPass) == RBX_METAL_OK &&
+              endedPass == 1u &&
+              rbx_metal_cmd_is_render_pass_active(dev) == 0u,
+              "45 overlapping active SSBO sub-range write failed to end render pass");
+
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "45 flush failed");
+        uint32_t readOverlap[4]{};
+        CHECK(rbx_metal_buffer_read(dev, mergedBuf, 196608ull, readOverlap, sizeof(readOverlap)) == RBX_METAL_OK &&
+              readOverlap[0] == 0xCAFEBABEu && readOverlap[3] == 0xDEADBEEFu,
+              "45 overlapping write ordering mismatch");
+        uint32_t readUntouched[4]{};
+        CHECK(rbx_metal_buffer_read(dev, mergedBuf, 229376ull, readUntouched, sizeof(readUntouched)) == RBX_METAL_OK &&
+              readUntouched[0] == 0xA5000000u && readUntouched[3] == 0xA5000003u,
+              "45 untouched sub-range write data mismatch");
+        float copiedColor[4]{};
+        CHECK(rbx_metal_buffer_read(dev, scratchDst, 0ull, copiedColor, sizeof(copiedColor)) == RBX_METAL_OK &&
+              copiedColor[0] == 0.25f && copiedColor[2] == 0.75f,
+              "45 read-only sub-range copy data mismatch");
+
+        // 45b: On Metal 4, buffer_write_ex while computeEnc4 is open executes inline in activeCmd4
+        //      (zero preload CB commit) and preserves exact compute read-after-write ordering.
+        if ((rbx_metal_device_get_feature_flags(dev) & RBX_METAL_FEATURE_METAL4_QUEUE) != 0u) {
+            auto readM4Commits45 = [&]() -> uint64_t {
+                char s45[1024]{};
+                if (rbx_metal_format_memory_summary(dev, s45, sizeof(s45)) <= 0) return 0ull;
+                const char *p = std::strstr(s45, "m4=");
+                if (!p) return 0ull;
+                return std::strtoull(p + 3, nullptr, 10);
+            };
+            CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "45b clean flush failed");
+            uint64_t c45Before = readM4Commits45();
+            CHECK(rbx_metal_cmd_set_compute_pipeline(dev, lenPso) == RBX_METAL_OK, "45b set lenPso failed");
+            uint32_t sz45[8]{}; sz45[lenBindings[0].msl_slot] = 260u;
+            rbx_metal_stage_arg_item_t it45{ scratchDst, 0ull, 1u, lenBindings[0].msl_slot, 0u, 260u };
+            CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_COMPUTE, lenCs, 0xFFFu, &it45, 1u, sz45, lenBindings[0].msl_slot + 1u, nullptr) == RBX_METAL_OK &&
+                  rbx_metal_cmd_dispatch_compute(dev, 1u, 1u, 1u, 1u, 1u, 1u) == RBX_METAL_OK,
+                  "45b compute dispatch failed");
+            uint32_t inlineVal[4] = { 0x11223344u, 0x55667788u, 0x99AABBCCu, 0xDDEEFF00u };
+            uint8_t ended45b = 1u;
+            CHECK(rbx_metal_buffer_write_ex(dev, scratchDst, 1024ull, inlineVal, sizeof(inlineVal), &ended45b) == RBX_METAL_OK &&
+                  ended45b == 0u,
+                  "45b mid-compute buffer_write_ex failed");
+            CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "45b flush failed");
+            uint64_t c45After = readM4Commits45();
+            CHECK((c45After - c45Before) == 1ull,
+                  "45b Metal 4 mid-compute buffer_write_ex emitted extra preload CB commit");
+            uint32_t checkInline[4]{};
+            CHECK(rbx_metal_buffer_read(dev, scratchDst, 1024ull, checkInline, sizeof(checkInline)) == RBX_METAL_OK &&
+                  checkInline[0] == 0x11223344u && checkInline[3] == 0xDDEEFF00u,
+                  "45b inline mid-compute write data mismatch");
+        }
+
+        rbx_metal_pipeline_destroy(dev, pso45);
+        rbx_metal_shader_destroy(dev, fs45);
+        rbx_metal_shader_destroy(dev, vs45);
+        rbx_metal_buffer_destroy(dev, scratchDst);
+        rbx_metal_buffer_destroy(dev, mergedBuf);
+    }
+
     char summary[1024]{};
     CHECK(rbx_metal_format_memory_summary(dev, summary, sizeof(summary)) > 0, "format_memory_summary failed");
     uint32_t featFlags = rbx_metal_device_get_feature_flags(dev);

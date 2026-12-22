@@ -1136,7 +1136,7 @@ void SyncTextureBufferIfStaleLocked(DeviceContext *ctx, TextureRecord &rec) {
         return;
     }
     bool backgrounded = ctx->asyncState && ctx->asyncState->backgrounded.load(std::memory_order_acquire);
-    bool inActivePass = (HasActiveRenderEncLocked(ctx) || HasActiveComputeEncLocked(ctx));
+    bool inActivePass = ShouldUsePreloadForActiveEncLocked(ctx);
     if (inActivePass &&
         bit->second.lastActiveCmdTag != ctx->activeCmdTag &&
         !backgrounded &&
@@ -1256,7 +1256,7 @@ static void FlushSingleFallbackTextureLocked(
     }
     rbx_metal::BumpBufferWriteGenerationLocked(ctx, bit->second, texHandle);
     TouchBufferInActiveCmdLocked(
-        ctx, bit->second, nextSeq, 0ull, 0ull, /*isWrite=*/true, /*forceAllDirty=*/true);
+        ctx, bit->second, nextSeq, tit->second.sourceBufferOffset, copyLen, /*isWrite=*/true, /*forceAllDirty=*/false);
     tit->second.sourceWriteGeneration = bit->second.writeGeneration;
     if (tit->second.markedStale != 0u) {
         tit->second.markedStale = 0u;
@@ -1672,7 +1672,7 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
 
             // Non-disruptive batched preload command buffer upload when mid-pass and target byte range is untouched in activeCmd
             bool backgrounded = ctx->asyncState && ctx->asyncState->backgrounded.load(std::memory_order_acquire);
-            if ((rbx_metal::HasActiveRenderEncLocked(ctx) || rbx_metal::HasActiveComputeEncLocked(ctx)) &&
+            if (rbx_metal::ShouldUsePreloadForActiveEncLocked(ctx) &&
                 !conflictsActiveCmd &&
                 !backgrounded &&
                 rbx_metal::HasAnyQueueLocked(ctx)) {
@@ -1987,7 +1987,7 @@ rbx_metal_status_t rbx_metal_buffer_copy_ex(
             bool backgrounded = ctx->asyncState && ctx->asyncState->backgrounded.load(std::memory_order_acquire);
             if (ctx->dirtyFallbackTextures.empty() &&
                 !sameBufOverlap &&
-                (rbx_metal::HasActiveRenderEncLocked(ctx) || rbx_metal::HasActiveComputeEncLocked(ctx)) &&
+                rbx_metal::ShouldUsePreloadForActiveEncLocked(ctx) &&
                 !srcActiveWritten &&
                 !dstConflictsActive &&
                 !backgrounded &&
@@ -2252,7 +2252,7 @@ rbx_metal_status_t rbx_metal_buffer_convert_indices(
         uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
         rbx_metal::TouchBufferInActiveCmdLocked(ctx, sit->second, nextSeq, src_offset, srcSpan, /*isWrite=*/false);
         rbx_metal::TouchBufferInActiveCmdLocked(
-            ctx, dit->second, nextSeq, dst_offset, dstSpan, /*isWrite=*/true, /*forceAllDirty=*/true);
+            ctx, dit->second, nextSeq, dst_offset, dstSpan, /*isWrite=*/true, /*forceAllDirty=*/(dstSpan == 0ull));
         rbx_metal::BumpBufferWriteGenerationLocked(ctx, dit->second);
         return RBX_METAL_OK;
     }
@@ -4504,8 +4504,9 @@ rbx_metal_status_t rbx_metal_texture_copy_to_buffer(
                     sit->second.lastActiveCmdTag = ctx->activeCmdTag;
                     sit->second.lastUsedCmdSeq = nextSeq;
                     rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, sTex);
+                    uint64_t packSpan = std::min<uint64_t>(outBpr * effH, dit->second.sizeBytes - dst_offset);
                     rbx_metal::TouchBufferInActiveCmdLocked(
-                        ctx, dit->second, nextSeq, 0ull, 0ull, /*isWrite=*/true, /*forceAllDirty=*/true);
+                        ctx, dit->second, nextSeq, dst_offset, packSpan, /*isWrite=*/true, /*forceAllDirty=*/(packSpan == 0ull));
                     rbx_metal::BumpBufferWriteGenerationLocked(ctx, dit->second);
                     return RBX_METAL_OK;
                 }
@@ -4554,7 +4555,7 @@ rbx_metal_status_t rbx_metal_texture_copy_to_buffer(
             sit->second.lastUsedCmdSeq = nextSeq;
             rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, sTex);
             rbx_metal::TouchBufferInActiveCmdLocked(
-                ctx, dit->second, nextSeq, 0ull, 0ull, /*isWrite=*/true, /*forceAllDirty=*/true);
+                ctx, dit->second, nextSeq, dst_offset, requiredBytes, /*isWrite=*/true, /*forceAllDirty=*/false);
             rbx_metal::BumpBufferWriteGenerationLocked(ctx, dit->second);
             return RBX_METAL_OK;
         }
@@ -4598,8 +4599,11 @@ rbx_metal_status_t rbx_metal_texture_copy_to_buffer(
         sit->second.lastActiveCmdTag = ctx->activeCmdTag;
         sit->second.lastUsedCmdSeq = nextSeq;
         rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, sTex);
+        uint64_t writtenSpan = (is1D || effBpr == bytes_per_row)
+            ? std::min<uint64_t>(requiredBytes, availDst)
+            : std::min<uint64_t>(availDst, numRows * bytes_per_row);
         rbx_metal::TouchBufferInActiveCmdLocked(
-            ctx, dit->second, nextSeq, 0ull, 0ull, /*isWrite=*/true, /*forceAllDirty=*/true);
+            ctx, dit->second, nextSeq, dst_offset, writtenSpan, /*isWrite=*/true, /*forceAllDirty=*/(writtenSpan == 0ull));
         rbx_metal::BumpBufferWriteGenerationLocked(ctx, dit->second);
         return RBX_METAL_OK;
     }
