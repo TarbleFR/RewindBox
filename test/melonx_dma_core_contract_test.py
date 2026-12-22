@@ -237,6 +237,7 @@ from adapt_lightningjit_arm64_quasinative import (  # noqa: E402
 from adapt_short_cache_duplicate_key_fix import BASELINE as SHORT_CACHE_DUPLICATE_KEY_FIX  # noqa: E402
 from adapt_memory_pressure_backoff import BASELINE as MEMORY_PRESSURE_BACKOFF  # noqa: E402
 from adapt_metal_separate_stage_bindings_and_alloc_trims import BASELINE as METAL_SEPARATE_STAGE_BINDINGS  # noqa: E402
+from adapt_ram_consolidation_gc_and_teardown import BASELINE as RAM_CONSOLIDATION_GC_AND_TEARDOWN  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -806,7 +807,9 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # Segment 58 RAM/trim backoff (adapt_memory_pressure_backoff): back off low-yield Warning trims and empty cold scans with ample headroom.
            set(MEMORY_PRESSURE_BACKOFF) |
            # Segments 59-62 Metal binding separation & pool slab trim (adapt_metal_separate_stage_bindings_and_alloc_trims).
-           set(METAL_SEPARATE_STAGE_BINDINGS))
+           set(METAL_SEPARATE_STAGE_BINDINGS) |
+           # Post-IPA 965 RAM consolidation (adapt_ram_consolidation_gc_and_teardown).
+           set(RAM_CONSOLIDATION_GC_AND_TEARDOWN))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -1704,6 +1707,8 @@ if not args.helpers_only:
                                                      'build-utils/melonx/adapt_memory_pressure_backoff.py',
                                                      # Segments 59-62 Metal binding separation & pool slab trim (adapt_metal_separate_stage_bindings_and_alloc_trims).
                                                      'build-utils/melonx/adapt_metal_separate_stage_bindings_and_alloc_trims.py',
+                                                     # Post-IPA 965 RAM consolidation (adapt_ram_consolidation_gc_and_teardown).
+                                                     'build-utils/melonx/adapt_ram_consolidation_gc_and_teardown.py',
                                                      'native/melonx_metal/managed/MetalBuffer.cs',
                                                      'native/melonx_metal/managed/MetalCapabilities.cs',
                                                      'native/melonx_metal/managed/MetalCounterEvent.cs',
@@ -1924,8 +1929,9 @@ if not args.helpers_only:
     # adapt_metal_rhi_foundation + 14 managed Metal RHI files + adapt_lightningjit_arm64_quasinative (13 new upstream)
     # + adapt_short_cache_duplicate_key_fix (AutoDeleteCache.cs already a member)
     # + adapt_memory_pressure_backoff (GpuContext.cs already a member)
-    # + adapt_metal_separate_stage_bindings_and_alloc_trims (all 5 files already members) join them (395, 317).
-    check(len(frozen['preparationInputs']) == 395 and len(frozen['preparedMembers']) == 317, 'Wrong final composition')
+    # + adapt_metal_separate_stage_bindings_and_alloc_trims (all 5 files already members)
+    # + adapt_ram_consolidation_gc_and_teardown (all 5 files already members) join them (396, 317).
+    check(len(frozen['preparationInputs']) == 396 and len(frozen['preparedMembers']) == 317, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and

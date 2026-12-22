@@ -1,0 +1,353 @@
+"""Post-IPA 965 RAM consolidation: selective LOH/Gen2 compaction, hard-pressure cold texture trim, and full teardown purge.
+
+Evidence (IPA 965 / Core df3f585f2, Hogwarts Legacy 0100F7E00C70E000, Segments 59-62 physical iPhone 16 Pro, pid 31936):
+1. Axis 1 (.NET LOH 166-187 MiB dead holes + Gen2 +231 MiB drift):
+   - From r=3..11, `lohAfterBytes` stayed 251.2 MiB with `lohFreeAfterBytes` 165.8-186.8 MiB (66-74% free holes), while
+     `gen2AfterBytes` grew 185.4 -> 415.9 MiB (`lastGcFragmentedBytes` 265.1 MiB).
+   - `EmbeddedHeapCompaction.OnPoll()` never fired because `MayCompactInGap` requires `AvailableBytes <= 256 MiB`, whereas
+     iOS reports 2.4-3.2 GiB available at `deviceAvailablePercent = 4-10%`. Background GCs ignore `CompactOnce`.
+2. Axis 2b (cold private textures pinned by stale bindless arrays):
+   - At `device <= 6%`, `TextureBindingsArrayCache` kept 512 stale arrays for 40,000 touches, preventing
+     `TexturePool.ScanColdTextures` from releasing departed-zone textures (`BindlessArrayMembershipCount > 0`), and
+     `adapt_memory_pressure_backoff` backed off empty cold scans to 60 s even at `device = 4-6%`.
+3. Axis 3a (relaunch warm footprint 2,006-2,166 MiB vs <= 1,800 MiB target):
+   - `Library.cs` teardown ran `GC.Collect(2, Aggressive, blocking: true, compacting: true)` without setting
+     `GCSettings.LargeObjectHeapCompactionMode = CompactOnce`, and followed `WaitForPendingFinalizers` with a plain
+     `GC.Collect()`.
+   - `ThreadedArrayPool<T>` retained static `LargeCache` / `Cache` / `_freeSlabs` across sessions forever.
+
+Changes:
+- `EmbeddedMemory.cs`: add selective LOH/Gen2 compaction in `EmbeddedHeapCompaction.OnPoll()` (`SelectiveLohFreeBytes = 128 MiB`
+  at >= 50% LOH fragmentation, or combined Gen2+LOH frag >= 160 MiB at <= 10% / >= 192 MiB at <= 15%; max 6/session, 60 s
+  apart, skipped if stopping, host-paused, or `RenderDrainInFlightMs() >= 100`).
+- `TextureBindingsArrayCache.cs`: add `veryTight` (`device <= 6%`) tier (`maxEntries = 160`, `minDelta = 12000`; `tightDevice`
+  tightened to `384` / `30000`).
+- `GpuContext.cs`: keep 60 s empty cold-scan backoff only at `device >= 7%` (15 s at `device <= 6%`) and raise cold release
+  per-pass budget to 128 MiB / 512 textures at `device <= 6%`.
+- `ThreadedArrayPool.cs`: add public `ThreadedArrayPoolCleanup.ClearAll()` to drop all static pool caches at session teardown.
+- `Library.cs`: call `ThreadedArrayPoolCleanup.ClearAll()` and set `CompactOnce` before both blocking compacting Gen2+LOH
+  collections at session teardown.
+
+TXM JIT arena safety invariant: `DualMappedJitAllocator` is NOT modified (no `madvise` on `RwPtr`).
+Fail closed on drift against the post-Commit-4 prepared digests. Writes UTF-8 with explicit LF newlines.
+"""
+import hashlib
+from pathlib import Path
+
+EMBEDDED_MEMORY = 'src/Ryujinx.Library/EmbeddedMemory.cs'
+GPU_CONTEXT = 'src/Ryujinx.Graphics.Gpu/GpuContext.cs'
+ARRAY_CACHE = 'src/Ryujinx.Graphics.Gpu/Image/TextureBindingsArrayCache.cs'
+THREADED_POOL = 'src/Ryujinx.Graphics.GAL/Multithreading/Model/ThreadedArrayPool.cs'
+LIBRARY = 'src/Ryujinx.Library/Library.cs'
+
+BASELINE = {
+    EMBEDDED_MEMORY: '7b2185f7752332af56e8710ba09911b1c6239cef70150706c64b71c76dda8cd9',
+    GPU_CONTEXT: 'e3eef4d2c4e2acb6a7c634008eb9682933dd951c4287db90278174aaebc7dad9',
+    ARRAY_CACHE: '5ea56583a3c04157300f3ea4ec976e23c49cd9aee7dfe62aa6ae0ce084d0da0f',
+    THREADED_POOL: '17a5647b5a999756d4ef51eafdf327fa5098702c8f4469b8a2fb0eab0d9d8c71',
+    LIBRARY: '3467d63da836ded5b773238832776b1cdaeb46282b7ac74aa76dad2551b9e66c',
+}
+
+EM_FIELDS_OLD = '''    internal const int StallMaxPerSession = 3;
+
+    private static long _firstPresent; // the session's first presented frame; 0: no session presents
+    private static long _lastPresent;
+    private static int _stallCompactions;'''
+
+EM_FIELDS_NEW = '''    internal const int StallMaxPerSession = 3;
+    // RewindBox (adapt_ram_consolidation_gc_and_teardown): selective LOH/Gen2 compaction during active play when
+    // dead fragmentation exceeds thresholds even while process headroom stays above CriticalProcessHeadroom.
+    internal const long SelectiveLohFreeBytes = 128 * MiB;
+    internal const long SelectiveCombinedLowAvailBytes = 160 * MiB;
+    internal const long SelectiveCombinedHighBytes = 192 * MiB;
+    internal const long SelectiveAfterFirstFrameMs = 25_000;
+    internal const long SelectiveIntervalMs = 60_000;
+    internal const int SelectiveMaxPerSession = 6;
+
+    private static long _firstPresent; // the session's first presented frame; 0: no session presents
+    private static long _lastPresent;
+    private static int _stallCompactions;
+    private static int _selectiveCompactions;'''
+
+EM_NOTE_OLD = '''        if (System.Threading.Volatile.Read(ref _firstPresent) == 0)
+        {
+            System.Threading.Volatile.Write(ref _stallCompactions, 0);'''
+
+EM_NOTE_NEW = '''        if (System.Threading.Volatile.Read(ref _firstPresent) == 0)
+        {
+            System.Threading.Volatile.Write(ref _stallCompactions, 0);
+            System.Threading.Volatile.Write(ref _selectiveCompactions, 0);'''
+
+EM_WATCH_OLD = '''        System.Threading.Volatile.Write(ref _firstPresent, 0);
+        System.Threading.Volatile.Write(ref _stallCompactions, 0);'''
+
+EM_WATCH_NEW = '''        System.Threading.Volatile.Write(ref _firstPresent, 0);
+        System.Threading.Volatile.Write(ref _stallCompactions, 0);
+        System.Threading.Volatile.Write(ref _selectiveCompactions, 0);'''
+
+EM_POLL_OLD = '''            // In play this is the whole poll: a frame was presented less than StallGapMs ago.
+            if (gap < StallGapMs || done >= StallMaxPerSession || !Ryujinx.Memory.HostMemoryBudget.IsConstrained)
+            {
+                return;
+            }'''
+
+EM_POLL_NEW = '''            // In play this is the whole poll: a frame was presented less than StallGapMs ago.
+            if (gap < StallGapMs || done >= StallMaxPerSession || !Ryujinx.Memory.HostMemoryBudget.IsConstrained)
+            {
+                TryCompactSelective(first, now);
+                return;
+            }'''
+
+EM_COMPACT_GUARD_OLD = '''            if (presentStamp != -1 && (!MayCompactInGap(Ryujinx.Memory.HostMemoryBudget.AvailableBytes) || DrainHolds(presentStamp)))
+            {
+                return;
+            }'''
+
+EM_COMPACT_GUARD_NEW = '''            if (presentStamp != -1 && (!MayCompactInGap(Ryujinx.Memory.HostMemoryBudget.AvailableBytes) || DrainHolds(presentStamp)))
+            {
+                return;
+            }
+
+            if (reason == "selectiveLoh")
+            {
+                System.Func<bool> stopCheck = System.Threading.Volatile.Read(ref _stopping);
+                if (System.Threading.Volatile.Read(ref _hostPaused) ||
+                    (stopCheck != null && stopCheck()) ||
+                    Ryujinx.Common.EmbeddedPerformanceDiagnostics.RenderDrainInFlightMs() >= 100)
+                {
+                    return;
+                }
+            }'''
+
+EM_HELPER_OLD = '''    internal static int StallCompactions => System.Threading.Volatile.Read(ref _stallCompactions);'''
+
+EM_HELPER_NEW = '''    internal static int StallCompactions => System.Threading.Volatile.Read(ref _stallCompactions);
+
+    internal static bool ShouldCompactSelective(
+        System.GCMemoryInfo info,
+        int devicePercent,
+        long sinceFirstFrameMs,
+        long sinceLastCompactionMs,
+        int done)
+    {
+        if (done < 0 || done >= SelectiveMaxPerSession ||
+            sinceFirstFrameMs < SelectiveAfterFirstFrameMs ||
+            sinceLastCompactionMs < SelectiveIntervalMs ||
+            info.GenerationInfo.Length < 4)
+        {
+            return false;
+        }
+
+        long gen2Frag = info.GenerationInfo[2].FragmentationAfterBytes;
+        long lohSize = info.GenerationInfo[3].SizeAfterBytes;
+        long lohFrag = info.GenerationInfo[3].FragmentationAfterBytes;
+        long combined = gen2Frag + lohFrag;
+
+        if (lohFrag >= SelectiveLohFreeBytes && lohSize > 0 && lohFrag * 2 >= lohSize)
+        {
+            return true;
+        }
+
+        if (combined >= SelectiveCombinedLowAvailBytes && devicePercent >= 0 && devicePercent <= 10)
+        {
+            return true;
+        }
+
+        return combined >= SelectiveCombinedHighBytes && devicePercent >= 0 && devicePercent <= 15;
+    }
+
+    private static void TryCompactSelective(long first, long now)
+    {
+        if (!Ryujinx.Memory.HostMemoryBudget.IsConstrained ||
+            System.Threading.Volatile.Read(ref _hostPaused))
+        {
+            return;
+        }
+
+        System.Func<bool> stopping = System.Threading.Volatile.Read(ref _stopping);
+        if (stopping != null && stopping())
+        {
+            return;
+        }
+
+        if (Ryujinx.Common.EmbeddedPerformanceDiagnostics.RenderDrainInFlightMs() >= 100)
+        {
+            return;
+        }
+
+        int done = System.Threading.Volatile.Read(ref _selectiveCompactions);
+        long last = System.Threading.Interlocked.Read(ref _lastCompaction);
+        long sinceLast = last == 0 ? long.MaxValue : now - last;
+
+        if (!ShouldCompactSelective(
+                System.GC.GetGCMemoryInfo(),
+                Ryujinx.Memory.HostMemoryBudget.DeviceAvailablePercent,
+                now - first,
+                sinceLast,
+                done))
+        {
+            return;
+        }
+
+        int before = System.Threading.Volatile.Read(ref Compactions);
+        Compact("selectiveLoh");
+        if (System.Threading.Volatile.Read(ref Compactions) != before)
+        {
+            System.Threading.Interlocked.Increment(ref _selectiveCompactions);
+        }
+    }'''
+
+TBAC_OLD = '''            bool tightDevice = device >= 0 && device <= 10;
+            int maxEntries = tightDevice ? 512 : MaxLruEntries;
+            int minDelta = tightDevice ? 40000 : MinDeltaForRemoval;'''
+
+TBAC_NEW = '''            bool tightDevice = device >= 0 && device <= 10;
+            bool veryTight = device >= 0 && device <= 6;
+            int maxEntries = veryTight ? 160 : (tightDevice ? 384 : MaxLruEntries);
+            int minDelta = veryTight ? 12000 : (tightDevice ? 30000 : MinDeltaForRemoval);'''
+
+GC_COLD_GATE_OLD = '''            long coldIntervalMs = (device >= BackoffDeviceFloorPercent &&
+                                   HostMemoryBudget.AvailableBytes >= AmpleHeadroomBytes &&
+                                   _lastColdScanColdCount == 0)
+                ? EmptyColdScanBackoffIntervalMs
+                : ColdTextureIntervalMs;'''
+
+GC_COLD_GATE_NEW = '''            long coldIntervalMs = (device >= 7 &&
+                                   HostMemoryBudget.AvailableBytes >= AmpleHeadroomBytes &&
+                                   _lastColdScanColdCount == 0)
+                ? EmptyColdScanBackoffIntervalMs
+                : ColdTextureIntervalMs;'''
+
+GC_COLD_BUDGET_OLD = '''            ulong byteBudget = proactive ? ColdTextureMaxBytesPerPass / 2 : ColdTextureMaxBytesPerPass;
+            int countBudget = proactive ? ColdTextureMaxTexturesPerPass / 2 : ColdTextureMaxTexturesPerPass;'''
+
+GC_COLD_BUDGET_NEW = '''            ulong byteBudget = proactive ? ColdTextureMaxBytesPerPass / 2 : ColdTextureMaxBytesPerPass;
+            int countBudget = proactive ? ColdTextureMaxTexturesPerPass / 2 : ColdTextureMaxTexturesPerPass;
+            if (device >= 0 && device <= 6)
+            {
+                byteBudget = Math.Max(byteBudget, 128UL * TrimMiB);
+                countBudget = Math.Max(countBudget, 512);
+            }'''
+
+POOL_HEADER_OLD = '''    static class ThreadedArrayPool<T> where T : class
+    {
+        // RewindBox (adapt_array_snapshot_classes): runs of 2 to 4096 elements share slabs of SlabLength references (64 KiB,
+        // below the large object heap threshold); at most FreeSlabs cleared slabs are kept (512 KiB per element type).
+        private const int SlabLength = 8192;
+        private const int FreeSlabs = 16;
+        private static readonly ArraySlab<T>[] _freeSlabs = new ArraySlab<T>[FreeSlabs];
+        private static int _freeSlabCount;
+        private static ArraySlab<T> _currentSlab;
+        private static int _slabOffset;'''
+
+POOL_HEADER_NEW = '''    // RewindBox (adapt_ram_consolidation_gc_and_teardown): releases static pooled arrays at session teardown so
+    // relaunching a game does not retain prior session LOH/slab storage.
+    public static class ThreadedArrayPoolCleanup
+    {
+        private static readonly object _sync = new();
+        private static readonly System.Collections.Generic.List<Action> _clearActions = new();
+
+        internal static void Register(Action clear)
+        {
+            if (clear == null) return;
+            lock (_sync)
+            {
+                _clearActions.Add(clear);
+            }
+        }
+
+        public static void ClearAll()
+        {
+            Action[] actions;
+            lock (_sync)
+            {
+                actions = _clearActions.ToArray();
+            }
+
+            for (int i = 0; i < actions.Length; i++)
+            {
+                actions[i]();
+            }
+        }
+    }
+
+    static class ThreadedArrayPool<T> where T : class
+    {
+        // RewindBox (adapt_array_snapshot_classes): runs of 2 to 4096 elements share slabs of SlabLength references (64 KiB,
+        // below the large object heap threshold); at most FreeSlabs cleared slabs are kept (512 KiB per element type).
+        private const int SlabLength = 8192;
+        private const int FreeSlabs = 16;
+        private static readonly ArraySlab<T>[] _freeSlabs = new ArraySlab<T>[FreeSlabs];
+        private static int _freeSlabCount;
+        private static ArraySlab<T> _currentSlab;
+        private static int _slabOffset;
+
+        static ThreadedArrayPool()
+        {
+            ThreadedArrayPoolCleanup.Register(Clear);
+        }
+
+        private static void Clear()
+        {
+            lock (Cache)
+            {
+                Array.Clear(_freeSlabs);
+                _freeSlabCount = 0;
+                _currentSlab = null;
+                _slabOffset = 0;
+                Array.Clear(Cache);
+                Array.Clear(LargeCache);
+            }
+        }'''
+
+LIB_TEARDOWN_OLD = '''            lock (inputConfigurationLock) _inputConfiguration.Clear();
+
+            GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+
+            GC.WaitForPendingFinalizers();
+            
+            GC.Collect();'''
+
+LIB_TEARDOWN_NEW = '''            lock (inputConfigurationLock) _inputConfiguration.Clear();
+            // RewindBox (adapt_ram_consolidation_gc_and_teardown): purge static pooled arrays and force LOH+Gen2 compaction.
+            Ryujinx.Graphics.GAL.Multithreading.Model.ThreadedArrayPoolCleanup.ClearAll();
+
+            System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+            GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+
+            GC.WaitForPendingFinalizers();
+
+            System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+            GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);'''
+
+
+def _once_lf(path: Path, old: str, new: str) -> None:
+    text = path.read_text(encoding='utf-8').replace('\r\n', '\n')
+    count = text.count(old)
+    if count != 1:
+        raise ValueError(f'{path}: expected 1 match for anchor, got {count}: {old[:80]!r}')
+    updated = text.replace(old, new, 1)
+    with path.open('w', encoding='utf-8', newline='\n') as handle:
+        handle.write(updated)
+
+
+def apply(source):
+    for rel, expected in BASELINE.items():
+        path = source / rel
+        actual = hashlib.sha256(path.read_bytes()).hexdigest()
+        if actual != expected:
+            raise ValueError(f'adapt_ram_consolidation_gc_and_teardown: unexpected digest for {rel}: {actual} != {expected}')
+
+    _once_lf(source / EMBEDDED_MEMORY, EM_FIELDS_OLD, EM_FIELDS_NEW)
+    _once_lf(source / EMBEDDED_MEMORY, EM_NOTE_OLD, EM_NOTE_NEW)
+    _once_lf(source / EMBEDDED_MEMORY, EM_WATCH_OLD, EM_WATCH_NEW)
+    _once_lf(source / EMBEDDED_MEMORY, EM_POLL_OLD, EM_POLL_NEW)
+    _once_lf(source / EMBEDDED_MEMORY, EM_COMPACT_GUARD_OLD, EM_COMPACT_GUARD_NEW)
+    _once_lf(source / EMBEDDED_MEMORY, EM_HELPER_OLD, EM_HELPER_NEW)
+    _once_lf(source / ARRAY_CACHE, TBAC_OLD, TBAC_NEW)
+    _once_lf(source / GPU_CONTEXT, GC_COLD_GATE_OLD, GC_COLD_GATE_NEW)
+    _once_lf(source / GPU_CONTEXT, GC_COLD_BUDGET_OLD, GC_COLD_BUDGET_NEW)
+    _once_lf(source / THREADED_POOL, POOL_HEADER_OLD, POOL_HEADER_NEW)
+    _once_lf(source / LIBRARY, LIB_TEARDOWN_OLD, LIB_TEARDOWN_NEW)
+
+    return [source / rel for rel in BASELINE]
