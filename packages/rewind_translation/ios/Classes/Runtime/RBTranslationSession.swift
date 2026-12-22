@@ -3341,6 +3341,8 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
     @MainActor private var currentPollInterval: TimeInterval = 0
     @MainActor private var hasActiveOverlayBlocks: Bool = false
     @MainActor private var settings: RBTranslationSettings
+    @MainActor private static var activeIdleTimerLeases: Int = 0
+    @MainActor private var holdsIdleTimerLease: Bool = false
     @MainActor private var isPaused: Bool = false
     @MainActor private var isInvalidated: Bool = false
     @MainActor private var receivedDirectMetalFrames: Bool = false
@@ -3393,6 +3395,7 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
         super.init()
 
         installLifecycleObservers()
+        acquireIdleTimerLease()
         Task { [weak self, worker] in
             await worker.setResultHandler { [weak self] blocks, snapshotSettings, notice, wasManual in
                 Task { @MainActor [weak self] in
@@ -3664,9 +3667,9 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
         metalCapture.releaseResources()
         metrics.flushNow(reason: "session_end")
 
-        Task { @MainActor [weak self] in
-            guard let self else { return }
+        let cleanup: @MainActor () -> Void = {
             self.isInvalidated = true
+            self.releaseIdleTimerLease()
             self.manualFallbackWork?.cancel()
             self.manualFallbackWork = nil
             self.manualRetryWork?.cancel()
@@ -3688,12 +3691,35 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
             }
             self.observers.removeAll()
         }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { cleanup() }
+        } else {
+            Task { @MainActor in cleanup() }
+        }
         Task { [worker] in
             await worker.resetVisualState()
         }
     }
 
     // MARK: - MainActor internals
+
+    @MainActor
+    private func acquireIdleTimerLease() {
+        guard !isInvalidated, !holdsIdleTimerLease else { return }
+        holdsIdleTimerLease = true
+        Self.activeIdleTimerLeases += 1
+        UIApplication.shared.isIdleTimerDisabled = true
+    }
+
+    @MainActor
+    private func releaseIdleTimerLease() {
+        guard holdsIdleTimerLease else { return }
+        holdsIdleTimerLease = false
+        Self.activeIdleTimerLeases = max(0, Self.activeIdleTimerLeases - 1)
+        if Self.activeIdleTimerLeases == 0 {
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
+    }
 
     @MainActor
     private func installLifecycleObservers() {
@@ -3704,6 +3730,7 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
+                self?.releaseIdleTimerLease()
                 self?.setPaused(true)
             }
         }
@@ -3713,6 +3740,7 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
+                self?.acquireIdleTimerLease()
                 self?.setPaused(false)
             }
         }

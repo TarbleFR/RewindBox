@@ -459,6 +459,7 @@ class _LibretroPs1MetalSettingsScreenState
                 : _tr('Rendu Metal 3.0 & Précision PS1', 'Metal 3.0 Rendering & PS1 Accuracy'),
             [
               DropdownButtonFormField<int>(
+                key: ValueKey('ps1_res_${_s.resolutionScaleX100}'),
                 initialValue: scales.containsKey(_s.resolutionScaleX100) ? _s.resolutionScaleX100 : 400,
                 decoration: InputDecoration(labelText: _tr('Résolution interne', 'Internal Resolution')),
                 items: [for (final e in scales.entries) DropdownMenuItem(value: e.key, child: Text(e.value))],
@@ -466,6 +467,7 @@ class _LibretroPs1MetalSettingsScreenState
               ),
               const SizedBox(height: 8),
               DropdownButtonFormField<int>(
+                key: ValueKey('ps1_aspect_${_s.aspectMode}'),
                 initialValue: aspectModes.containsKey(_s.aspectMode) ? _s.aspectMode : 0,
                 decoration: InputDecoration(labelText: _tr('Format d’écran', 'Screen Format')),
                 items: [for (final e in aspectModes.entries) DropdownMenuItem(value: e.key, child: Text(e.value))],
@@ -473,6 +475,7 @@ class _LibretroPs1MetalSettingsScreenState
               ),
               const SizedBox(height: 8),
               DropdownButtonFormField<int>(
+                key: ValueKey('ps1_pgxp_${_s.pgxpMode}'),
                 initialValue: _s.pgxpMode,
                 decoration: InputDecoration(labelText: 'PGXP'),
                 items: [
@@ -521,6 +524,7 @@ class _LibretroPs1MetalSettingsScreenState
             _mfx('ps1SectionTitle'),
             [
               DropdownButtonFormField<int>(
+                key: ValueKey('ps1_tex_${_s.textureFilter}'),
                 initialValue: _s.textureFilter,
                 decoration: InputDecoration(labelText: _tr('Filtre de textures', 'Texture Filter')),
                 items: [for (final e in texFilters.entries) DropdownMenuItem(value: e.key, child: Text(e.value))],
@@ -528,6 +532,7 @@ class _LibretroPs1MetalSettingsScreenState
               ),
               const SizedBox(height: 8),
               DropdownButtonFormField<int>(
+                key: ValueKey('ps1_post_${_s.postFilter}'),
                 initialValue: _s.postFilter,
                 decoration: InputDecoration(labelText: _tr('Post-traitement / Upscale', 'Post-Processing / Upscale')),
                 items: [for (final e in postFilters.entries) DropdownMenuItem(value: e.key, child: Text(e.value))],
@@ -537,6 +542,7 @@ class _LibretroPs1MetalSettingsScreenState
                   (v) => _update(_s.copyWith(sharpness: v))),
               const Divider(),
               DropdownButtonFormField<int>(
+                key: ValueKey('ps1_smaa_${_s.smaaPreset}'),
                 initialValue: _s.smaaPreset,
                 decoration: InputDecoration(labelText: 'SMAA'),
                 items: [for (final e in smaaPresets.entries) DropdownMenuItem(value: e.key, child: Text(e.value))],
