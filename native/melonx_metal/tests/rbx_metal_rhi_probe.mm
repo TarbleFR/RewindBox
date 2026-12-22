@@ -7173,6 +7173,125 @@ int main() {
         rbx_metal_texture_destroy(dev, rt52);
     }
 
+    // 53. Exact byte-range tracking for buffer-texture aliases (isAlias == 1):
+    //     disjoint buffer_write_ex keeps active render pass open & succeeds via direct CPU memcpy
+    //     when idle, while overlapping write preserves strict Draw 1 -> Write -> Draw 2 GPU order.
+    {
+        std::vector<uint32_t> fs53Spv = BuildSampleSet2BufferTexFragmentSpirv();
+        rbx_metal_shader_compile_desc_t fs53Desc{};
+        fs53Desc.spirv_bytes = fs53Spv.data();
+        fs53Desc.spirv_byte_length = static_cast<uint32_t>(fs53Spv.size() * 4u);
+        fs53Desc.stage = RBX_METAL_STAGE_FRAGMENT;
+        fs53Desc.entry_point = "main";
+        fs53Desc.allow_discrete_sets_0_to_3 = 0u;
+        rbx_metal_shader_t fs53 = 0;
+        CHECK(rbx_metal_shader_create_spirv(dev, &fs53Desc, &fs53, errBuf, sizeof(errBuf)) == RBX_METAL_OK && fs53 != 0, errBuf);
+        rbx_metal_shader_binding_t b53[4]{};
+        uint32_t c53 = 0u;
+        CHECK(rbx_metal_shader_get_bindings(dev, fs53, b53, 4u, &c53, nullptr, nullptr) == RBX_METAL_OK && c53 == 1u, "53 tbo bindings");
+
+        rbx_metal_render_pipeline_desc_t pd53 = psoDesc;
+        pd53.binary_archive = 0u;
+        pd53.vertex_shader = vsArg;
+        pd53.fragment_shader = fs53;
+        rbx_metal_pipeline_t pso53 = 0;
+        CHECK(rbx_metal_render_pipeline_create(dev, &pd53, &pso53, errBuf, sizeof(errBuf)) == RBX_METAL_OK && pso53 != 0, errBuf);
+
+        rbx_metal_buffer_t shared53 = 0;
+        CHECK(rbx_metal_buffer_create(dev, 65536u, RBX_METAL_STORAGE_SHARED,
+                                      RBX_METAL_BUF_STORAGE | RBX_METAL_BUF_UNIFORM, 0u, &shared53) == RBX_METAL_OK && shared53 != 0,
+              "53 shared buffer create");
+        const uint8_t redTexel[4] = { 255u, 0u, 0u, 255u };
+        const uint8_t greenTexel[4] = { 0u, 255u, 0u, 255u };
+        std::vector<uint8_t> initAlias(1024u, 0u);
+        std::memcpy(initAlias.data(), redTexel, sizeof(redTexel));
+        CHECK(rbx_metal_buffer_write(dev, shared53, 0u, initAlias.data(), initAlias.size()) == RBX_METAL_OK, "53 init alias write");
+
+        rbx_metal_texture_t tbo53 = 0;
+        CHECK(rbx_metal_texture_create_from_buffer(dev, shared53, 0u, 16u, 1u, 1024u, RBX_METAL_FMT_RGBA8_UNORM, &tbo53) == RBX_METAL_OK && tbo53 != 0,
+              "53 tbo create_from_buffer");
+
+        rbx_metal_resource_array_t arr53 = 0;
+        CHECK(rbx_metal_resource_array_create(dev, 4u, 0u, 1u, &arr53) == RBX_METAL_OK && arr53 != 0, "53 arr create");
+        CHECK(rbx_metal_resource_array_set_textures(dev, arr53, 0u, 1u, &tbo53) == RBX_METAL_OK, "53 arr set tbo");
+
+        rbx_metal_texture_desc_t rt53Desc = rtDesc;
+        rt53Desc.width = 16u; rt53Desc.height = 16u;
+        rt53Desc.usage = RBX_METAL_TEX_USAGE_RENDER_TARGET | RBX_METAL_TEX_USAGE_SHADER_READ;
+        rbx_metal_texture_t rt53A = 0, rt53B = 0;
+        CHECK(rbx_metal_texture_create(dev, &rt53Desc, &rt53A, nullptr) == RBX_METAL_OK &&
+              rbx_metal_texture_create(dev, &rt53Desc, &rt53B, nullptr) == RBX_METAL_OK, "53 rt create");
+        rbx_metal_viewport_t vp53{ 0.0f, 0.0f, 16.0f, 16.0f, 0.0f, 1.0f };
+        rbx_metal_scissor_t sc53{ 0u, 0u, 16u, 16u };
+        rbx_metal_render_pass_desc_t rp53 = passDesc;
+        rp53.visibility_buffer_enabled = 0u;
+        rp53.render_width = 16u; rp53.render_height = 16u;
+        rp53.colors[0].load_action = 1u; rp53.colors[0].store_action = 0u;
+
+        // 53a: Disjoint write [4096, 4352) during active render pass using TBO [0, 1024) must NOT break pass.
+        rp53.colors[0].texture = rt53A;
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &rp53) == RBX_METAL_OK, "53a begin rp");
+        rbx_metal_stage_arg_item_t tboItem{ tbo53, 0ull, b53[0].set, b53[0].msl_slot, 1u, 0u };
+        rbx_metal_draw_submit_t sub53{};
+        sub53.pipeline = pso53;
+        sub53.viewports = &vp53;
+        sub53.scissors = &sc53;
+        sub53.fs_shader = fs53;
+        sub53.fs_items = &tboItem;
+        sub53.flags = RBX_METAL_DRAW_FLAG_SET_PSO | RBX_METAL_DRAW_FLAG_SET_VIEWPORTS |
+                      RBX_METAL_DRAW_FLAG_SET_SCISSORS | RBX_METAL_DRAW_FLAG_BIND_FS |
+                      RBX_METAL_DRAW_FLAG_DO_DRAW;
+        sub53.viewport_count = 1u; sub53.scissor_count = 1u;
+        sub53.fs_dirty_mask = 0xFFFu; sub53.fs_item_count = 1u;
+        sub53.primitive_type = RBX_METAL_PRIM_TRIANGLE; sub53.count = 3u; sub53.instance_count = 1u;
+        uint32_t sf53 = 0u;
+        CHECK(rbx_metal_cmd_submit_graphics_draw(dev, &sub53, &sf53) == RBX_METAL_OK && (sf53 & 1u) != 0u, "53a draw 1 failed");
+
+        std::vector<uint8_t> disjointPat(256u, 0xA5u);
+        uint8_t endedRp53 = 1u;
+        CHECK(rbx_metal_buffer_write_ex(dev, shared53, 4096u, disjointPat.data(), disjointPat.size(), &endedRp53) == RBX_METAL_OK &&
+              endedRp53 == 0u &&
+              rbx_metal_cmd_is_render_pass_active(dev) == 1u,
+              "53a disjoint buffer_write_ex broke active render pass bound to TBO alias");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "53a end rp");
+
+        // 53b: Overlapping write [0, 256) between Draw 1 (red) and Draw 2 (green) must preserve strict GPU ordering.
+        CHECK(rbx_metal_buffer_write_ex(dev, shared53, 0u, greenTexel, sizeof(greenTexel), &endedRp53) == RBX_METAL_OK,
+              "53b overlapping TBO write failed");
+        rp53.colors[0].texture = rt53B;
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &rp53) == RBX_METAL_OK, "53b begin rp");
+        CHECK(rbx_metal_cmd_submit_graphics_draw(dev, &sub53, &sf53) == RBX_METAL_OK && (sf53 & 1u) != 0u, "53b draw 2 failed");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "53b end rp");
+
+        uint8_t px53A[16u * 16u * 4u]{}, px53B[16u * 16u * 4u]{};
+        CHECK(rbx_metal_texture_readback_2d(dev, rt53A, 0u, 0u, 16u, 16u, 64u, px53A, sizeof(px53A)) == RBX_METAL_OK &&
+              rbx_metal_texture_readback_2d(dev, rt53B, 0u, 0u, 16u, 16u, 64u, px53B, sizeof(px53B)) == RBX_METAL_OK,
+              "53b readback failed");
+        size_t mid53 = (8u * 16u + 8u) * 4u;
+        CHECK(px53A[mid53 + 0] >= 250u && px53A[mid53 + 1] <= 2u && px53A[mid53 + 2] <= 2u, "53b Draw 1 did not observe red texel");
+        CHECK(px53B[mid53 + 0] <= 2u && px53B[mid53 + 1] >= 250u && px53B[mid53 + 2] <= 2u, "53b Draw 2 did not observe green texel");
+
+        // 53c: Idle direct CPU memcpy on disjoint range [4096, 4352) keeps [0, 1024) intact.
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "53c flush failed");
+        std::vector<uint8_t> disjointPat2(256u, 0x3Cu);
+        CHECK(rbx_metal_buffer_write_ex(dev, shared53, 4096u, disjointPat2.data(), disjointPat2.size(), &endedRp53) == RBX_METAL_OK &&
+              endedRp53 == 0u, "53c idle disjoint write failed");
+        uint8_t readHead[4]{};
+        std::vector<uint8_t> readDisjoint(256u, 0u);
+        CHECK(rbx_metal_buffer_read(dev, shared53, 0u, readHead, sizeof(readHead)) == RBX_METAL_OK &&
+              std::memcmp(readHead, greenTexel, sizeof(greenTexel)) == 0, "53c alias head corrupted");
+        CHECK(rbx_metal_buffer_read(dev, shared53, 4096u, readDisjoint.data(), readDisjoint.size()) == RBX_METAL_OK &&
+              std::memcmp(readDisjoint.data(), disjointPat2.data(), disjointPat2.size()) == 0, "53c disjoint range mismatch");
+
+        rbx_metal_texture_destroy(dev, rt53B);
+        rbx_metal_texture_destroy(dev, rt53A);
+        rbx_metal_resource_array_destroy(dev, arr53);
+        rbx_metal_texture_destroy(dev, tbo53);
+        rbx_metal_buffer_destroy(dev, shared53);
+        rbx_metal_pipeline_destroy(dev, pso53);
+        rbx_metal_shader_destroy(dev, fs53);
+    }
+
     char summary[1024]{};
     CHECK(rbx_metal_format_memory_summary(dev, summary, sizeof(summary)) > 0, "format_memory_summary failed");
     uint32_t featFlags = rbx_metal_device_get_feature_flags(dev);

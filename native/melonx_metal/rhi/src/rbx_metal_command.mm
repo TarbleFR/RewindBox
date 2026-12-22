@@ -5266,6 +5266,7 @@ rbx_metal_status_t rbx_metal_cmd_clear_color_rect(
                     RestoreDynamicRenderStateLocked(ctx);
                     it->second.lastActiveCmdTag = ctx->activeCmdTag;
                     it->second.lastUsedCmdSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+                    rbx_metal::TouchAliasSourceBufferLocked(ctx, it->second, it->second.lastUsedCmdSeq, /*isWrite=*/true);
                     rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, dstTex);
                     return RBX_METAL_OK;
                 }
@@ -5555,6 +5556,7 @@ rbx_metal_status_t rbx_metal_cmd_clear_depth_stencil_rect(
                     RestoreDynamicRenderStateLocked(ctx);
                     it->second.lastActiveCmdTag = ctx->activeCmdTag;
                     it->second.lastUsedCmdSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+                    rbx_metal::TouchAliasSourceBufferLocked(ctx, it->second, it->second.lastUsedCmdSeq, /*isWrite=*/true);
                     rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, dTex);
                     return RBX_METAL_OK;
                 }
@@ -6207,6 +6209,7 @@ rbx_metal_status_t rbx_metal_cmd_bind_texture(
                     mtlTex = cand;
                     it->second.lastActiveCmdTag = ctx->activeCmdTag;
                     it->second.lastUsedCmdSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+                    rbx_metal::TouchAliasSourceBufferLocked(ctx, it->second, it->second.lastUsedCmdSeq, /*isWrite=*/true);
                 }
             }
         }
@@ -7449,7 +7452,9 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                                     it.set,
                                     (__bridge const void *)mtlBuf,
                                     isWritableBuf,
-                                    /*isTexture=*/(isWritableBuf && bit->second.textureAliasCount > 0u));
+                                    /*isTexture=*/(isWritableBuf &&
+                                                   rbx_metal::DoesRangeOverlapTextureAliasLocked(
+                                                       bit->second, it.offset, bufSpan)));
                             }
                             if (trackM3UseRes) {
                                 MarkEpochResUsed(

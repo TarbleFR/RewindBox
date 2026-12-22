@@ -325,6 +325,12 @@ struct BufferActiveRange {
     uint8_t hasWrite = 0u;
 };
 
+struct BufferAliasRange {
+    uint64_t texHandle = 0ull;
+    uint64_t start = 0ull;
+    uint64_t end = 0ull; // exclusive
+};
+
 struct BufferRecord {
     id<MTLBuffer> buffer = nil;
     uint64_t sizeBytes = 0;
@@ -347,6 +353,7 @@ struct BufferRecord {
     uint64_t lastTouchedEnd = 0ull;
     uint8_t lastTouchedWrite = 0u;
     std::vector<BufferActiveRange> activeCmdRanges;
+    std::vector<BufferAliasRange> textureAliasRanges;
     std::vector<uint64_t> nonAliasSourceBufTexHandles;
 };
 
@@ -378,6 +385,7 @@ struct TextureRecord {
     uint64_t parentTexHandle = 0;
     bool residencyTracked = false;
     uint8_t isAlias = 0;
+    uint8_t ownsBufferAliasRef = 0u;
     uint32_t lastActiveCmdTag = 0u;
     uint64_t lastUsedCmdSeq = 0u;
     uint64_t lastPreloadTag = 0u;
@@ -1286,6 +1294,56 @@ inline bool DoesBufferRangeHaveActiveWriteLocked(
         }
     }
     return false;
+}
+
+inline bool DoesRangeOverlapTextureAliasLocked(
+    const BufferRecord &rec,
+    uint64_t offset,
+    uint64_t size) {
+    if (rec.textureAliasCount == 0u) {
+        return false;
+    }
+    if (rec.textureAliasRanges.empty() || size == 0ull) {
+        return true;
+    }
+    uint64_t end = (offset > (UINT64_MAX - size)) ? UINT64_MAX : (offset + size);
+    for (const auto &r : rec.textureAliasRanges) {
+        if (r.start < end && offset < r.end) {
+            return true;
+        }
+    }
+    return false;
+}
+
+inline void TouchAliasSourceBufferLocked(
+    DeviceContext *ctx,
+    const TextureRecord &texRec,
+    uint64_t nextSeq,
+    bool isWrite,
+    bool usedPreload = false) {
+    if (!ctx || texRec.isAlias == 0u || texRec.sourceBufferHandle == 0u) {
+        return;
+    }
+    auto bit = ctx->buffers.find(texRec.sourceBufferHandle);
+    if (bit == ctx->buffers.end()) {
+        return;
+    }
+    if (usedPreload) {
+        bit->second.lastUsedCmdSeq = std::max(bit->second.lastUsedCmdSeq, nextSeq);
+        bit->second.lastPreloadTag = ctx->pendingPreloadTag;
+    } else {
+        TouchBufferInActiveCmdLocked(
+            ctx,
+            bit->second,
+            nextSeq,
+            texRec.sourceBufferOffset,
+            texRec.sourceBufferSize,
+            isWrite,
+            /*forceAllDirty=*/(texRec.sourceBufferSize == 0ull));
+    }
+    if (isWrite) {
+        BumpBufferWriteGenerationLocked(ctx, bit->second);
+    }
 }
 
 bool InitMetal4RuntimeLocked(DeviceContext *ctx);
