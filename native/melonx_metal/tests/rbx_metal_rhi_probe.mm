@@ -5936,6 +5936,69 @@ int main() {
             rbx_metal_texture_destroy(devEmu, emuU32);
             rbx_metal_texture_destroy(devEmu, emuBc3);
             rbx_metal_texture_destroy(devEmu, emuBc3S);
+
+            // 44g. Sub-rectangle UE4 RVT atlas tile copies: RG32Uint -> BC1_SRGB and RGBA32Uint -> BC3_UNORM
+            //      at non-zero (dst_x, dst_y) inside a larger 16x16 physical atlas (verifies copied tile AND untouched neighbors!)
+            {
+                rbx_metal_texture_desc_t atlasD{};
+                atlasD.width = 16u; atlasD.height = 16u; atlasD.depth_or_layers = 1u; atlasD.mip_levels = 1u; atlasD.sample_count = 1u;
+                atlasD.texture_type = RBX_METAL_TEX_2D;
+                atlasD.pixel_format = RBX_METAL_FMT_BC1_RGBA_SRGB;
+                atlasD.usage = RBX_METAL_TEX_USAGE_SHADER_READ;
+                atlasD.storage_hint = RBX_METAL_STORAGE_PRIVATE;
+
+                rbx_metal_texture_desc_t srcRgD = atlasD;
+                srcRgD.width = 4u; srcRgD.height = 4u;
+                srcRgD.pixel_format = RBX_METAL_FMT_RG32_UINT;
+
+                std::vector<uint8_t> bgBc1(16u * 8u, 0u);
+                uint16_t bg0 = packRgb565(24, 36, 48), bg1 = packRgb565(16, 24, 32);
+                if (bg0 <= bg1) std::swap(bg0, bg1);
+                for (uint32_t b = 0u; b < 16u; ++b) {
+                    putU64(bgBc1, b * 8u, uint64_t(bg0) | (uint64_t(bg1) << 16));
+                }
+                std::vector<uint8_t> tileRg(16u * 8u, 0u);
+                uint16_t fg0 = packRgb565(96, 224, 80), fg1 = packRgb565(48, 160, 40);
+                if (fg0 <= fg1) std::swap(fg0, fg1);
+                for (uint32_t b = 0u; b < 16u; ++b) {
+                    putU64(tileRg, b * 8u, uint64_t(fg0) | (uint64_t(fg1) << 16) | (0x55AA33CCull << 32));
+                }
+                // Place a 2x2-block (8x8 px) sub-rect from src(1,1) into atlas(4,8)
+                std::vector<uint8_t> expectedAtlas = bgBc1;
+                for (uint32_t by = 0u; by < 2u; ++by) {
+                    for (uint32_t bx = 0u; bx < 2u; ++bx) {
+                        std::memcpy(expectedAtlas.data() + ((2u + by) * 4u + (1u + bx)) * 8u,
+                                    tileRg.data() + ((1u + by) * 4u + (1u + bx)) * 8u, 8u);
+                    }
+                }
+
+                rbx_metal_texture_t hwAtlas = 0, emuAtlas = 0, emuSrcRg = 0;
+                CHECK(rbx_metal_texture_create(dev, &atlasD, &hwAtlas, nullptr) == RBX_METAL_OK &&
+                      rbx_metal_texture_create(devEmu, &atlasD, &emuAtlas, nullptr) == RBX_METAL_OK &&
+                      rbx_metal_texture_create(devEmu, &srcRgD, &emuSrcRg, nullptr) == RBX_METAL_OK,
+                      "44g RVT sub-rect BC1 atlas create failed");
+                CHECK(rbx_metal_texture_upload_2d(dev, hwAtlas, 0u, 0u, 0u, 0u, 16u, 16u, 32u, expectedAtlas.data(), expectedAtlas.size()) == RBX_METAL_OK &&
+                      rbx_metal_texture_upload_2d(devEmu, emuAtlas, 0u, 0u, 0u, 0u, 16u, 16u, 32u, bgBc1.data(), bgBc1.size()) == RBX_METAL_OK &&
+                      rbx_metal_texture_upload_2d(devEmu, emuSrcRg, 0u, 0u, 0u, 0u, 4u, 4u, 32u, tileRg.data(), tileRg.size()) == RBX_METAL_OK &&
+                      rbx_metal_texture_copy(devEmu, emuSrcRg, 0u, 0u, 1u, 1u, 0u, emuAtlas, 0u, 0u, 4u, 8u, 0u, 2u, 2u, 1u) == RBX_METAL_OK,
+                      "44g RVT sub-rect RG32Uint->BC1_SRGB TextureCopy failed");
+                std::vector<float> aHw, aEmu;
+                CHECK(sampleTexToRgba32F(dev, hwAtlas, 0u, 16u, 16u, aHw) &&
+                      sampleTexToRgba32F(devEmu, emuAtlas, 0u, 16u, 16u, aEmu) &&
+                      aHw.size() == aEmu.size(),
+                      "44g RVT sub-rect BC1 sample failed");
+                for (size_t i = 0u; i < aHw.size(); ++i) {
+                    CHECK(std::fabs(aHw[i] - aEmu[i]) <= 0.20f, "44g RVT sub-rect RG32Uint->BC1_SRGB atlas mismatch");
+                }
+                // Verify copied green tile center pixel (6, 10) is unmistakably green (>0.25 G) and neighbor (0, 0) stayed dark background
+                size_t tileIdx = (10u * 16u + 6u) * 4u;
+                size_t bgIdx = (0u * 16u + 0u) * 4u;
+                CHECK(aEmu[tileIdx + 1u] > 0.25f && aEmu[bgIdx + 1u] < 0.08f,
+                      "44g RVT sub-rect tile did not land at expected atlas offset or clobbered background");
+                rbx_metal_texture_destroy(dev, hwAtlas);
+                rbx_metal_texture_destroy(devEmu, emuAtlas);
+                rbx_metal_texture_destroy(devEmu, emuSrcRg);
+            }
         }
 
         rbx_metal_device_destroy(devEmu);

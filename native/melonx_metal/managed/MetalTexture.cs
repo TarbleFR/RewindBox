@@ -291,6 +291,122 @@ internal sealed class MetalTexture : ITexture, IDisposable
         _renderer?.PipelineImpl.EndActiveRenderPass();
         _renderer?.PipelineImpl.InvalidateComputeStageCache();
 
+        int srcX = srcRegion.X1;
+        int srcY = srcRegion.Y1;
+        int srcW = srcRegion.X2 - srcRegion.X1;
+        int srcHReg = srcRegion.Y2 - srcRegion.Y1;
+        int dstX = dstRegion.X1;
+        int dstY = dstRegion.Y1;
+        int dstW = dstRegion.X2 - dstRegion.X1;
+        int dstHReg = dstRegion.Y2 - dstRegion.Y1;
+
+        bool unflippedInBounds =
+            srcX >= 0 && srcY >= 0 && srcW > 0 && srcHReg > 0 &&
+            dstX >= 0 && dstY >= 0 && dstW > 0 && dstHReg > 0 &&
+            srcRegion.X2 <= Width && srcRegion.Y2 <= Height &&
+            dstRegion.X2 <= dstTex.Width && dstRegion.Y2 <= dstTex.Height;
+
+        if (unflippedInBounds && Info.Samples == dstTex.Info.Samples)
+        {
+            bool srcComp = Info.IsCompressed;
+            bool dstComp = dstTex.Info.IsCompressed;
+            bool sameSwizzle =
+                Info.SwizzleR == dstTex.Info.SwizzleR &&
+                Info.SwizzleG == dstTex.Info.SwizzleG &&
+                Info.SwizzleB == dstTex.Info.SwizzleB &&
+                Info.SwizzleA == dstTex.Info.SwizzleA;
+
+            bool tryRawCopy = false;
+            int copyW = 0;
+            int copyH = 0;
+
+            if (!srcComp && !dstComp)
+            {
+                if (Format == dstTex.Format && sameSwizzle && srcW == dstW && srcHReg == dstHReg)
+                {
+                    tryRawCopy = true;
+                    copyW = srcW;
+                    copyH = srcHReg;
+                }
+            }
+            else
+            {
+                bool compatibleBlocks = Format == dstTex.Format ||
+                    (Info.BytesPerPixel > 0 &&
+                     Info.BytesPerPixel == dstTex.Info.BytesPerPixel &&
+                     !MetalFormatTable.IsDepthOrStencil(Format) &&
+                     !MetalFormatTable.IsDepthOrStencil(dstTex.Format));
+
+                if (compatibleBlocks)
+                {
+                    int sBW = Math.Max(1, Info.BlockWidth);
+                    int sBH = Math.Max(1, Info.BlockHeight);
+                    int dBW = Math.Max(1, dstTex.Info.BlockWidth);
+                    int dBH = Math.Max(1, dstTex.Info.BlockHeight);
+
+                    if (!srcComp && dstComp)
+                    {
+                        int dstBlocksW = (dstW + dBW - 1) / dBW;
+                        int dstBlocksH = (dstHReg + dBH - 1) / dBH;
+                        bool dstAligned =
+                            (dstX % dBW) == 0 && (dstY % dBH) == 0 &&
+                            ((dstW % dBW) == 0 || dstX + dstW == dstTex.Width) &&
+                            ((dstHReg % dBH) == 0 || dstY + dstHReg == dstTex.Height);
+                        if (dstAligned && srcW == dstBlocksW && srcHReg == dstBlocksH)
+                        {
+                            tryRawCopy = true;
+                            copyW = srcW;
+                            copyH = srcHReg;
+                        }
+                    }
+                    else if (srcComp && !dstComp)
+                    {
+                        int srcBlocksW = (srcW + sBW - 1) / sBW;
+                        int srcBlocksH = (srcHReg + sBH - 1) / sBH;
+                        bool srcAligned =
+                            (srcX % sBW) == 0 && (srcY % sBH) == 0 &&
+                            ((srcW % sBW) == 0 || srcX + srcW == Width) &&
+                            ((srcHReg % sBH) == 0 || srcY + srcHReg == Height);
+                        if (srcAligned && dstW == srcBlocksW && dstHReg == srcBlocksH)
+                        {
+                            tryRawCopy = true;
+                            copyW = srcW;
+                            copyH = srcHReg;
+                        }
+                    }
+                    else
+                    {
+                        bool bothAligned =
+                            sBW == dBW && sBH == dBH &&
+                            srcW == dstW && srcHReg == dstHReg &&
+                            (srcX % sBW) == 0 && (srcY % sBH) == 0 &&
+                            (dstX % dBW) == 0 && (dstY % dBH) == 0 &&
+                            ((srcW % sBW) == 0 || srcX + srcW == Width || dstX + dstW == dstTex.Width) &&
+                            ((srcHReg % sBH) == 0 || srcY + srcHReg == Height || dstY + dstHReg == dstTex.Height);
+                        if (bothAligned)
+                        {
+                            tryRawCopy = true;
+                            copyW = srcW;
+                            copyH = srcHReg;
+                        }
+                    }
+                }
+            }
+
+            if (tryRawCopy && copyW > 0 && copyH > 0)
+            {
+                int st = MetalRhiNative.TextureCopy(
+                    _device,
+                    srcH, 0u, 0u, (uint)srcX, (uint)srcY, 0u,
+                    dstH, 0u, 0u, (uint)dstX, (uint)dstY, 0u,
+                    (uint)copyW, (uint)copyH, 1u);
+                if (st == (int)RbxMetalStatus.Ok)
+                {
+                    return;
+                }
+            }
+        }
+
         float sw = Math.Max(1f, Width);
         float sh = Math.Max(1f, Height);
         float dw = Math.Max(1f, dstTex.Width);
