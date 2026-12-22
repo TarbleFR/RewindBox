@@ -130,6 +130,8 @@ static __strong RBMenuGamepadNavigator *gRBActiveNavigator = nil;
 
 static BOOL RBAlertShouldFilterGamepadPresses(UIAlertController *alert);
 static BOOL RBNavShouldFilterGamepadPresses(UINavigationController *nav);
+static BOOL RBAlertShouldSuppressNativeFocus(UIAlertController *alert);
+static BOOL RBNavShouldSuppressNativeFocus(UINavigationController *nav);
 
 static BOOL RBShouldSwallowGamepadAlertPress(UIPress *press) {
     if (press == nil) return NO;
@@ -203,6 +205,8 @@ static void RBSwizzleInstanceMethod(Class cls, SEL originalSel, SEL swizzledSel)
 - (void)rb_gamepadPressesChanged:(NSSet<UIPress *> *)presses withEvent:(nullable UIPressesEvent *)event;
 - (void)rb_gamepadPressesEnded:(NSSet<UIPress *> *)presses withEvent:(nullable UIPressesEvent *)event;
 - (void)rb_gamepadPressesCancelled:(NSSet<UIPress *> *)presses withEvent:(nullable UIPressesEvent *)event;
+- (BOOL)rb_gamepadShouldUpdateFocusInContext:(UIFocusUpdateContext *)context;
+- (NSArray<id<UIFocusEnvironment>> *)rb_gamepadPreferredFocusEnvironments;
 @end
 
 @implementation UIAlertController (RBMenuGamepadNavigatorPressFilter)
@@ -248,6 +252,20 @@ static void RBSwizzleInstanceMethod(Class cls, SEL originalSel, SEL swizzledSel)
     [self rb_gamepadPressesCancelled:presses withEvent:event];
 }
 
+- (BOOL)rb_gamepadShouldUpdateFocusInContext:(UIFocusUpdateContext *)context {
+    if (RBAlertShouldSuppressNativeFocus(self) && context.nextFocusedItem != nil) {
+        return NO;
+    }
+    return [self rb_gamepadShouldUpdateFocusInContext:context];
+}
+
+- (NSArray<id<UIFocusEnvironment>> *)rb_gamepadPreferredFocusEnvironments {
+    if (RBAlertShouldSuppressNativeFocus(self)) {
+        return @[];
+    }
+    return [self rb_gamepadPreferredFocusEnvironments];
+}
+
 @end
 
 @interface UINavigationController (RBMenuGamepadNavigatorPressFilter)
@@ -255,6 +273,8 @@ static void RBSwizzleInstanceMethod(Class cls, SEL originalSel, SEL swizzledSel)
 - (void)rb_navGamepadPressesChanged:(NSSet<UIPress *> *)presses withEvent:(nullable UIPressesEvent *)event;
 - (void)rb_navGamepadPressesEnded:(NSSet<UIPress *> *)presses withEvent:(nullable UIPressesEvent *)event;
 - (void)rb_navGamepadPressesCancelled:(NSSet<UIPress *> *)presses withEvent:(nullable UIPressesEvent *)event;
+- (BOOL)rb_navGamepadShouldUpdateFocusInContext:(UIFocusUpdateContext *)context;
+- (NSArray<id<UIFocusEnvironment>> *)rb_navGamepadPreferredFocusEnvironments;
 @end
 
 @implementation UINavigationController (RBMenuGamepadNavigatorPressFilter)
@@ -300,6 +320,20 @@ static void RBSwizzleInstanceMethod(Class cls, SEL originalSel, SEL swizzledSel)
         return;
     }
     [self rb_navGamepadPressesCancelled:presses withEvent:event];
+}
+
+- (BOOL)rb_navGamepadShouldUpdateFocusInContext:(UIFocusUpdateContext *)context {
+    if (RBNavShouldSuppressNativeFocus(self) && context.nextFocusedItem != nil) {
+        return NO;
+    }
+    return [self rb_navGamepadShouldUpdateFocusInContext:context];
+}
+
+- (NSArray<id<UIFocusEnvironment>> *)rb_navGamepadPreferredFocusEnvironments {
+    if (RBNavShouldSuppressNativeFocus(self)) {
+        return @[];
+    }
+    return [self rb_navGamepadPreferredFocusEnvironments];
 }
 
 @end
@@ -674,6 +708,52 @@ static void RBSafeVerticalInsetsForTableView(UITableView *tableView,
     if (outBottomInset != NULL) *outBottomInset = bottomInset;
 }
 
+static void RBSafeVerticalInsetsForAlertScrollView(UIScrollView *scrollView,
+                                                   UIAlertController * _Nullable alert,
+                                                   CGFloat *outTopInset,
+                                                   CGFloat *outBottomInset) {
+    UIEdgeInsets adjusted = scrollView.adjustedContentInset;
+    CGFloat topInset = MAX(0.0, adjusted.top);
+    CGFloat bottomInset = MAX(0.0, adjusted.bottom);
+
+    // On iOS 26 popover ActionSheets, the floating title/message header can overlap
+    // the top of the action scroll container beyond adjustedContentInset.top.
+    if (alert != nil && alert.isViewLoaded && scrollView.superview != nil &&
+        alert.view.window == scrollView.window &&
+        (alert.title.length > 0 || alert.message.length > 0)) {
+        UIView *root = alert.view;
+        UIView *scanRoot = (root.superview != nil && root.superview != root.window) ? root.superview : root;
+        const CGFloat scrollMinY = CGRectGetMinY(scrollView.frame);
+        const CGFloat maxReasonableTop = scrollView.bounds.size.height * 0.45;
+        CGFloat headerBottomInScroll = topInset;
+        NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:scanRoot];
+        while (queue.count > 0) {
+            UIView *cur = queue.firstObject;
+            [queue removeObjectAtIndex:0];
+            if (!RBViewIsVisible(cur)) continue;
+            if ([cur isKindOfClass:[UILabel class]] && ![cur isDescendantOfView:scrollView]) {
+                UILabel *lbl = (UILabel *)cur;
+                const BOOL isTitle = (alert.title.length > 0 && [lbl.text isEqualToString:alert.title]);
+                const BOOL isMessage = (alert.message.length > 0 && [lbl.text isEqualToString:alert.message]);
+                if (isTitle || isMessage) {
+                    CGRect hdrInSuper = [lbl convertRect:lbl.bounds toView:scrollView.superview];
+                    const CGFloat bottom = CGRectGetMaxY(hdrInSuper) - scrollMinY;
+                    if (bottom > headerBottomInScroll && bottom < maxReasonableTop) {
+                        headerBottomInScroll = bottom;
+                    }
+                }
+            }
+            [queue addObjectsFromArray:cur.subviews];
+        }
+        if (headerBottomInScroll > topInset && headerBottomInScroll < maxReasonableTop) {
+            topInset = headerBottomInScroll;
+        }
+    }
+
+    if (outTopInset != NULL) *outTopInset = topInset;
+    if (outBottomInset != NULL) *outBottomInset = bottomInset;
+}
+
 static UITableView * _Nullable RBFindTableViewInViewController(UIViewController * _Nullable vc) {
     if (vc == nil || !vc.isViewLoaded) return nil;
     if ([vc isKindOfClass:[UITableViewController class]]) {
@@ -987,6 +1067,7 @@ static BOOL RBTriggerBarButtonItem(UIBarButtonItem * _Nullable item) {
 @property(nonatomic, strong) NSMapTable<UIViewController *, NSIndexPath *> *tableFocusMap;
 @property(nonatomic, strong) NSMapTable<UIViewController *, NSNumber *> *alertFocusMap;
 @property(nonatomic, strong) NSMapTable<UIViewController *, NSNumber *> *controlFocusMap;
+@property(nonatomic, strong) NSMapTable<UIView *, NSNumber *> *savedAllowsFocusMap;
 @property(nonatomic, weak, nullable) UIViewController *lastTargetVC;
 @property(nonatomic, assign) CGSize lastTableViewportSize;
 @property(nonatomic, strong, nullable) NSIndexPath *pendingScrollIndexPath;
@@ -1035,6 +1116,25 @@ static BOOL RBNavShouldFilterGamepadPresses(UINavigationController *nav) {
     return (ctrl.menuRoot == nav || active == nav || active.navigationController == nav);
 }
 
+static BOOL RBActiveNavigatorHasGamepad(RBMenuGamepadNavigator * _Nullable nav) {
+    if (nav == nil || !nav.attached || gRBInputCaptureSuspensionCount > 0) return NO;
+    return nav.controllerWasConnected || (RBConnectedControllers().count > 0);
+}
+
+static BOOL RBAlertShouldSuppressNativeFocus(UIAlertController *alert) {
+    RBMenuGamepadNavigator *nav = gRBActiveNavigator;
+    if (!RBActiveNavigatorHasGamepad(nav)) return NO;
+    UIViewController *active = [nav activeTargetViewController];
+    return (active == alert || nav.menuRoot == alert);
+}
+
+static BOOL RBNavShouldSuppressNativeFocus(UINavigationController *nav) {
+    RBMenuGamepadNavigator *ctrl = gRBActiveNavigator;
+    if (!RBActiveNavigatorHasGamepad(ctrl)) return NO;
+    UIViewController *active = [ctrl activeTargetViewController];
+    return (ctrl.menuRoot == nav || active == nav || active.navigationController == nav);
+}
+
 @implementation RBMenuGamepadNavigator
 
 + (void)load {
@@ -1055,11 +1155,15 @@ static BOOL RBNavShouldFilterGamepadPresses(UINavigationController *nav) {
         RBSwizzleInstanceMethod(alertCls, @selector(pressesChanged:withEvent:), @selector(rb_gamepadPressesChanged:withEvent:));
         RBSwizzleInstanceMethod(alertCls, @selector(pressesEnded:withEvent:), @selector(rb_gamepadPressesEnded:withEvent:));
         RBSwizzleInstanceMethod(alertCls, @selector(pressesCancelled:withEvent:), @selector(rb_gamepadPressesCancelled:withEvent:));
+        RBSwizzleInstanceMethod(alertCls, @selector(shouldUpdateFocusInContext:), @selector(rb_gamepadShouldUpdateFocusInContext:));
+        RBSwizzleInstanceMethod(alertCls, @selector(preferredFocusEnvironments), @selector(rb_gamepadPreferredFocusEnvironments));
         Class navCls = [UINavigationController class];
         RBSwizzleInstanceMethod(navCls, @selector(pressesBegan:withEvent:), @selector(rb_navGamepadPressesBegan:withEvent:));
         RBSwizzleInstanceMethod(navCls, @selector(pressesChanged:withEvent:), @selector(rb_navGamepadPressesChanged:withEvent:));
         RBSwizzleInstanceMethod(navCls, @selector(pressesEnded:withEvent:), @selector(rb_navGamepadPressesEnded:withEvent:));
         RBSwizzleInstanceMethod(navCls, @selector(pressesCancelled:withEvent:), @selector(rb_navGamepadPressesCancelled:withEvent:));
+        RBSwizzleInstanceMethod(navCls, @selector(shouldUpdateFocusInContext:), @selector(rb_navGamepadShouldUpdateFocusInContext:));
+        RBSwizzleInstanceMethod(navCls, @selector(preferredFocusEnvironments), @selector(rb_navGamepadPreferredFocusEnvironments));
     });
 }
 
@@ -1069,6 +1173,7 @@ static BOOL RBNavShouldFilterGamepadPresses(UINavigationController *nav) {
         if (gRBActiveNavigator != nil) {
             gRBActiveNavigator.focusView.hidden = YES;
             gRBActiveNavigator.hasRepeatingAction = NO;
+            [gRBActiveNavigator restoreSuppressedNativeFocus];
         }
     };
     if (NSThread.isMainThread) work();
@@ -1117,6 +1222,7 @@ static BOOL RBNavShouldFilterGamepadPresses(UINavigationController *nav) {
     _tableFocusMap = [NSMapTable weakToStrongObjectsMapTable];
     _alertFocusMap = [NSMapTable weakToStrongObjectsMapTable];
     _controlFocusMap = [NSMapTable weakToStrongObjectsMapTable];
+    _savedAllowsFocusMap = [NSMapTable weakToStrongObjectsMapTable];
     _focusedAlertActionIndex = NSNotFound;
 
     UIView *ring = [[UIView alloc] initWithFrame:CGRectZero];
@@ -1137,9 +1243,87 @@ static BOOL RBNavShouldFilterGamepadPresses(UINavigationController *nav) {
 }
 
 - (void)dealloc {
+    [self restoreSuppressedNativeFocus];
     [_displayLink invalidate];
     _displayLink = nil;
     [_focusView removeFromSuperview];
+}
+
+- (void)restoreSuppressedNativeFocus {
+    if (@available(iOS 15.0, *)) {
+        for (UIView *view in self.savedAllowsFocusMap) {
+            NSNumber *saved = [self.savedAllowsFocusMap objectForKey:view];
+            if (saved == nil) continue;
+            if ([view isKindOfClass:[UICollectionView class]]) {
+                ((UICollectionView *)view).allowsFocus = saved.boolValue;
+            } else if ([view isKindOfClass:[UITableView class]]) {
+                ((UITableView *)view).allowsFocus = saved.boolValue;
+            }
+        }
+    }
+    [self.savedAllowsFocusMap removeAllObjects];
+}
+
+- (void)suppressNativeFocusInViewController:(UIViewController *)vc {
+    if (vc == nil || !vc.isViewLoaded || !RBActiveNavigatorHasGamepad(self)) return;
+    UIView *root = vc.view;
+    const BOOL isAlert = [vc isKindOfClass:[UIAlertController class]];
+    NSMutableArray<UIView *> *roots = [NSMutableArray arrayWithObject:root];
+    if (isAlert && root.superview != nil && root.superview != root.window) {
+        [roots addObject:root.superview];
+    }
+    for (UIView *scanRoot in roots) {
+        NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:scanRoot];
+        while (queue.count > 0) {
+            UIView *cur = queue.firstObject;
+            [queue removeObjectAtIndex:0];
+            if (cur == self.focusView) continue;
+            if (@available(iOS 15.0, *)) {
+                if ([cur isKindOfClass:[UICollectionView class]]) {
+                    UICollectionView *cv = (UICollectionView *)cur;
+                    if (cv.allowsFocus) {
+                        if ([self.savedAllowsFocusMap objectForKey:cv] == nil) {
+                            [self.savedAllowsFocusMap setObject:@(YES) forKey:cv];
+                        }
+                        cv.allowsFocus = NO;
+                    }
+                } else if ([cur isKindOfClass:[UITableView class]]) {
+                    UITableView *tv = (UITableView *)cur;
+                    if (tv.allowsFocus) {
+                        if ([self.savedAllowsFocusMap objectForKey:tv] == nil) {
+                            [self.savedAllowsFocusMap setObject:@(YES) forKey:tv];
+                        }
+                        tv.allowsFocus = NO;
+                    }
+                }
+                if (isAlert) {
+                    if (cur.focusEffect != nil) {
+                        cur.focusEffect = nil;
+                    }
+                    if ([cur isKindOfClass:[UIControl class]]) {
+                        UIControl *ctrl = (UIControl *)cur;
+                        if (ctrl.highlighted) {
+                            ctrl.highlighted = NO;
+                        }
+                    }
+                }
+            }
+            [queue addObjectsFromArray:cur.subviews];
+        }
+    }
+    if (root.window != nil) {
+        UIFocusSystem *fs = [UIFocusSystem focusSystemForEnvironment:vc];
+        if (fs != nil && [fs.focusedItem isKindOfClass:[UIView class]]) {
+            UIView *focusedView = (UIView *)fs.focusedItem;
+            BOOL insideManaged = [focusedView isDescendantOfView:root] ||
+                (isAlert && root.superview != nil && root.superview != root.window &&
+                 [focusedView isDescendantOfView:root.superview]);
+            if (insideManaged) {
+                [fs requestFocusUpdateToEnvironment:vc];
+                [fs updateFocusIfNeeded];
+            }
+        }
+    }
 }
 
 - (void)captureInitialControllerState {
@@ -1174,6 +1358,7 @@ static BOOL RBNavShouldFilterGamepadPresses(UINavigationController *nav) {
 - (void)detach {
     if (!self.attached) return;
     self.attached = NO;
+    [self restoreSuppressedNativeFocus];
     [self.displayLink invalidate];
     self.displayLink = nil;
     [self.focusView removeFromSuperview];
@@ -1263,6 +1448,7 @@ static BOOL RBNavShouldFilterGamepadPresses(UINavigationController *nav) {
 
     if (!snap.hasController) {
         self.focusView.hidden = YES;
+        [self restoreSuppressedNativeFocus];
         self.prevUp = self.prevDown = self.prevLeft = self.prevRight = NO;
         self.prevConfirm = self.prevBack = self.prevSecondary = NO;
         self.prevPagePrev = self.prevPageNext = NO;
@@ -1529,6 +1715,11 @@ static BOOL RBNavShouldFilterGamepadPresses(UINavigationController *nav) {
         return;
     }
 
+    [self suppressNativeFocusInViewController:vc];
+    if (vc.navigationController != nil) {
+        [self suppressNativeFocusInViewController:vc.navigationController];
+    }
+
     UITableViewCell *cell = [tableView cellForRowAtIndexPath:focused];
     if (cell == nil) {
         self.focusView.hidden = YES;
@@ -1780,6 +1971,8 @@ static BOOL RBNavShouldFilterGamepadPresses(UINavigationController *nav) {
         return;
     }
 
+    [self suppressNativeFocusInViewController:alert];
+
     UIScrollView *scrollView = nil;
     UIView *container = [self findActionContainerViewInAlert:alert
                                                    forAction:focusedAction
@@ -2009,24 +2202,27 @@ static BOOL RBNavShouldFilterGamepadPresses(UINavigationController *nav) {
 
     if (RBScrollViewOverflowsVertically(scrollView)) {
         const UIEdgeInsets adjusted = scrollView.adjustedContentInset;
+        CGFloat topInset = 0.0;
+        CGFloat bottomInset = 0.0;
+        RBSafeVerticalInsetsForAlertScrollView(scrollView, alert, &topInset, &bottomInset);
         const CGFloat minOffsetY = -adjusted.top;
         const CGFloat maxOffsetY = MAX(minOffsetY,
                                        scrollView.contentSize.height - scrollView.bounds.size.height + adjusted.bottom);
         const CGFloat curY = scrollView.contentOffset.y;
-        const CGFloat pad = 12.0;
+        const CGFloat pad = 16.0;
         CGFloat targetY = curY;
         BOOL needsScroll = NO;
 
         if (pinTop) {
             targetY = minOffsetY;
-            const CGFloat visibleBottomAtTop = minOffsetY + scrollView.bounds.size.height - adjusted.bottom - pad;
+            const CGFloat visibleBottomAtTop = minOffsetY + scrollView.bounds.size.height - bottomInset - pad;
             if (CGRectGetMaxY(rect) > visibleBottomAtTop) {
-                targetY = MIN(maxOffsetY, MAX(minOffsetY, CGRectGetMinY(rect) - adjusted.top - pad));
+                targetY = MIN(maxOffsetY, MAX(minOffsetY, CGRectGetMinY(rect) - topInset - pad));
             }
             needsScroll = (fabs(curY - targetY) > 1.0);
         } else if (pinBottom) {
-            const CGFloat rowBottomTarget = CGRectGetMaxY(rect) - scrollView.bounds.size.height + adjusted.bottom + pad;
-            const CGFloat rowTopLimit = CGRectGetMinY(rect) - adjusted.top - pad;
+            const CGFloat rowBottomTarget = CGRectGetMaxY(rect) - scrollView.bounds.size.height + bottomInset + pad;
+            const CGFloat rowTopLimit = CGRectGetMinY(rect) - topInset - pad;
             CGFloat desired = MAX(maxOffsetY, rowBottomTarget);
             if (desired > rowTopLimit) {
                 desired = MAX(rowBottomTarget, rowTopLimit);
@@ -2034,13 +2230,13 @@ static BOOL RBNavShouldFilterGamepadPresses(UINavigationController *nav) {
             targetY = MIN(maxOffsetY, MAX(minOffsetY, desired));
             needsScroll = (fabs(curY - targetY) > 1.0);
         } else {
-            const CGFloat visibleTop = curY + adjusted.top + pad;
-            const CGFloat visibleBottom = curY + scrollView.bounds.size.height - adjusted.bottom - pad;
+            const CGFloat visibleTop = curY + topInset + pad;
+            const CGFloat visibleBottom = curY + scrollView.bounds.size.height - bottomInset - pad;
             if (CGRectGetMinY(rect) < visibleTop - 0.5) {
-                targetY = MIN(maxOffsetY, MAX(minOffsetY, CGRectGetMinY(rect) - adjusted.top - pad));
+                targetY = MIN(maxOffsetY, MAX(minOffsetY, CGRectGetMinY(rect) - topInset - pad));
                 needsScroll = (fabs(curY - targetY) > 1.0);
             } else if (CGRectGetMaxY(rect) > visibleBottom + 0.5) {
-                targetY = MIN(maxOffsetY, MAX(minOffsetY, CGRectGetMaxY(rect) - scrollView.bounds.size.height + adjusted.bottom + pad));
+                targetY = MIN(maxOffsetY, MAX(minOffsetY, CGRectGetMaxY(rect) - scrollView.bounds.size.height + bottomInset + pad));
                 needsScroll = (fabs(curY - targetY) > 1.0);
             }
         }

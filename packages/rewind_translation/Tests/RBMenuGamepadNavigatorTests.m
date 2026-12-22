@@ -458,6 +458,105 @@
     [navigator detach];
 }
 
+- (void)testAlertControllerSuppressesNativeFocusWhileGamepadActiveAndRestoresOnDetach {
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"Pause"
+                                                                   message:nil
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Reprendre" style:UIAlertActionStyleDefault handler:nil]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Fermer le jeu" style:UIAlertActionStyleDestructive handler:nil]];
+    sheet.view.frame = CGRectMake(0, 0, 320, 260);
+    UICollectionViewFlowLayout *layout = [[UICollectionViewFlowLayout alloc] init];
+    UICollectionView *cv = [[UICollectionView alloc] initWithFrame:CGRectMake(0, 0, 320, 260)
+                                              collectionViewLayout:layout];
+    if (@available(iOS 15.0, *)) {
+        cv.allowsFocus = YES;
+    }
+    [sheet.view addSubview:cv];
+
+    RBMenuGamepadNavigator *navigator = [RBMenuGamepadNavigator attachToMenuRoot:sheet onRequestClose:nil];
+    [navigator setValue:@YES forKey:@"controllerWasConnected"];
+    XCTAssertTrue([navigator performAction:RBMenuGamepadActionDown]);
+    XCTAssertEqual(sheet.preferredFocusEnvironments.count, (NSUInteger)0);
+    if (@available(iOS 15.0, *)) {
+        XCTAssertFalse(cv.allowsFocus);
+    }
+    [navigator detach];
+    if (@available(iOS 15.0, *)) {
+        XCTAssertTrue(cv.allowsFocus);
+    }
+}
+
+- (void)testNavigationControllerSuppressesNativeFocusOnlyWhenGamepadConnected {
+    RBTestMenuTableController *root = [[RBTestMenuTableController alloc] init];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:root];
+    nav.view.frame = CGRectMake(0, 0, 390, 844);
+    [nav.view layoutIfNeeded];
+    if (@available(iOS 15.0, *)) {
+        root.tableView.allowsFocus = YES;
+    }
+
+    RBMenuGamepadNavigator *navigator = [RBMenuGamepadNavigator attachToMenuRoot:nav onRequestClose:nil];
+    [navigator setValue:@NO forKey:@"controllerWasConnected"];
+    if (@available(iOS 15.0, *)) {
+        XCTAssertTrue(root.tableView.allowsFocus);
+    }
+
+    [navigator setValue:@YES forKey:@"controllerWasConnected"];
+    XCTAssertTrue([navigator performAction:RBMenuGamepadActionDown]);
+    XCTAssertEqual(nav.preferredFocusEnvironments.count, (NSUInteger)0);
+    if (@available(iOS 15.0, *)) {
+        XCTAssertFalse(root.tableView.allowsFocus);
+    }
+    [navigator detach];
+    if (@available(iOS 15.0, *)) {
+        XCTAssertTrue(root.tableView.allowsFocus);
+    }
+}
+
+- (void)testAlertScrollRespectsFloatingHeaderOverlap {
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"Hogwarts Legacy"
+                                                                   message:nil
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    NSArray<NSString *> *titles = @[
+        @"Action 0", @"Action 1", @"Action 2", @"Action 3", @"Action 4",
+        @"Action 5", @"Action 6", @"Action 7", @"Action 8", @"Action 9",
+    ];
+    for (NSString *title in titles) {
+        [sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:nil]];
+    }
+
+    sheet.view.frame = CGRectMake(0, 0, 320, 260);
+    UIScrollView *outerScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 0, 320, 260)];
+    outerScroll.contentSize = CGSizeMake(320, 600);
+    for (NSUInteger i = 0; i < titles.count; ++i) {
+        UIView *row = [[UIView alloc] initWithFrame:CGRectMake(8, (CGFloat)i * 56.0, 304, 48)];
+        UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(12, 12, 280, 24)];
+        lbl.text = titles[i];
+        [row addSubview:lbl];
+        [outerScroll addSubview:row];
+    }
+    [sheet.view addSubview:outerScroll];
+
+    // Floating title label overlapping top 48 pt of outerScroll.
+    UILabel *headerLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 320, 48)];
+    headerLabel.text = @"Hogwarts Legacy";
+    [sheet.view addSubview:headerLabel];
+
+    RBMenuGamepadNavigator *navigator = [RBMenuGamepadNavigator attachToMenuRoot:sheet onRequestClose:nil];
+    // Move down to row 8 so the list scrolls well past the top.
+    for (NSInteger i = 0; i < 8; ++i) {
+        XCTAssertTrue([navigator performAction:RBMenuGamepadActionDown]);
+    }
+    // Move back up to row 2 (y = 112..160) and verify it sits below the 48 pt floating header.
+    for (NSInteger i = 0; i < 6; ++i) {
+        XCTAssertTrue([navigator performAction:RBMenuGamepadActionUp]);
+    }
+    XCTAssertEqual(navigator.focusedAlertActionIndex, 2);
+    const CGFloat row2TopInSheet = (2.0 * 56.0) - outerScroll.contentOffset.y;
+    XCTAssertGreaterThanOrEqual(row2TopInSheet, 48.0);
+    [navigator detach];
+}
+
 @end
 
 @interface RBTestFakeButton : NSObject
