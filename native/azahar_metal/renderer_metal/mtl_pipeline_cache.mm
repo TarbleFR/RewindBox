@@ -173,6 +173,22 @@ void CanonicalizePipelineState(StaticPipelineInfo& st) noexcept {
     if (IsRgbOnlyColorFormat(st.attachments.color)) {
         st.blending.color_write_mask &= 0x7u;
     }
+    if (st.blending.blend_enable != 0) {
+        if (st.blending.rgb_blend_emulation == 0 &&
+            (st.blending.color_blend_eq == BE::Add ||
+             st.blending.color_blend_eq == BE::ReverseSubtract) &&
+            st.blending.src_color_blend_factor == BF::Zero &&
+            st.blending.dst_color_blend_factor == BF::One) {
+            st.blending.color_write_mask &= ~0x7u;
+        }
+        if (st.blending.alpha_blend_emulation == 0 &&
+            (st.blending.alpha_blend_eq == BE::Add ||
+             st.blending.alpha_blend_eq == BE::ReverseSubtract) &&
+            st.blending.src_alpha_blend_factor == BF::Zero &&
+            st.blending.dst_alpha_blend_factor == BF::One) {
+            st.blending.color_write_mask &= ~0x8u;
+        }
+    }
     if (st.blending.color_write_mask == 0) {
         st.blending.blend_enable = 0;
     } else if (st.blending.blend_enable != 0) {

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <optional>
 #include <span>
 
 #include "common/alignment.h"
@@ -46,6 +47,245 @@ constexpr u64 LUT_LF_BUFFER_SIZE = 8_MiB;
 bool BlendFactorReadsSourceAlpha(Pica::FramebufferRegs::BlendFactor f) noexcept {
     using BF = Pica::FramebufferRegs::BlendFactor;
     return f == BF::SourceAlpha || f == BF::OneMinusSourceAlpha || f == BF::SourceAlphaSaturate;
+}
+
+u8 RoundUnitToU8(f32 v) noexcept {
+    const f32 clamped = std::clamp(v, 0.0f, 1.0f);
+    return static_cast<u8>(std::clamp<s32>(static_cast<s32>(std::rint(clamped * 255.0f)), 0, 255));
+}
+
+std::optional<u8> EvaluateConstantTevAlpha(const Pica::RegsInternal& regs,
+                                           bool custom_textures_enabled) noexcept {
+    using TexturingRegs = Pica::TexturingRegs;
+    using TexType = TexturingRegs::TextureConfig::TextureType;
+    using TexFmt = TexturingRegs::TextureFormat;
+    using WrapMode = TexturingRegs::TextureConfig::WrapMode;
+    using Op = TexturingRegs::TevStageConfig::Operation;
+    using Src = TexturingRegs::TevStageConfig::Source;
+    using AMod = TexturingRegs::TevStageConfig::AlphaModifier;
+
+    const auto pica_textures = regs.texturing.GetTextures();
+    std::array<bool, 3> tex_opaque{};
+    if (!custom_textures_enabled) {
+        for (u32 u = 0; u < 3 && u < pica_textures.size(); ++u) {
+            const auto& tex = pica_textures[u];
+            if (!tex.enabled) {
+                continue;
+            }
+            if (u == 0) {
+                const auto ttype = tex.config.type.Value();
+                if (ttype != TexType::Texture2D && ttype != TexType::Projection2D) {
+                    continue;
+                }
+            }
+            if (tex.format != TexFmt::ETC1 && tex.format != TexFmt::RG8) {
+                continue;
+            }
+            const auto ws = tex.config.wrap_s.Value();
+            const auto wt = tex.config.wrap_t.Value();
+            const bool uses_border = (ws == WrapMode::ClampToBorder ||
+                                      ws == WrapMode::ClampToBorder2 ||
+                                      wt == WrapMode::ClampToBorder ||
+                                      wt == WrapMode::ClampToBorder2);
+            if (uses_border && tex.config.border_color.a != 255u) {
+                continue;
+            }
+            tex_opaque[u] = true;
+        }
+    }
+
+    const auto tev_stages = regs.texturing.GetTevStages();
+    const bool light_on = (regs.lighting.disable == 0);
+    const bool prim_a_dyn = light_on && (regs.lighting.config0.enable_primary_alpha != 0);
+    const bool sec_a_dyn = light_on && (regs.lighting.config0.enable_secondary_alpha != 0);
+
+    std::optional<u8> cur_a = u8{0};
+    std::optional<u8> buf_a = u8{0};
+    std::optional<u8> next_buf_a =
+        static_cast<u8>((regs.texturing.tev_combiner_buffer_color.raw >> 24u) & 0xFFu);
+
+    for (u32 i = 0; i < 6 && i < tev_stages.size(); ++i) {
+        const auto& stage = tev_stages[i];
+        if (stage.color_op == Op::Dot3_RGBA) {
+            cur_a = std::nullopt;
+        } else {
+            const auto resolve_src = [&](Src raw, AMod mod) -> std::optional<u8> {
+                if (mod != AMod::SourceAlpha && mod != AMod::OneMinusSourceAlpha) {
+                    return std::nullopt;
+                }
+                const Src eff = (i == 0 && raw == Src::Previous) ? stage.alpha_source3.Value() : raw;
+                std::optional<u8> v;
+                switch (eff) {
+                case Src::Constant:
+                    v = static_cast<u8>(stage.const_a);
+                    break;
+                case Src::PrimaryFragmentColor:
+                    v = !light_on ? std::optional<u8>{u8{0}}
+                                  : (prim_a_dyn ? std::nullopt : std::optional<u8>{u8{255}});
+                    break;
+                case Src::SecondaryFragmentColor:
+                    v = !light_on ? std::optional<u8>{u8{0}}
+                                  : (sec_a_dyn ? std::nullopt : std::optional<u8>{u8{255}});
+                    break;
+                case Src::Texture0:
+                    v = tex_opaque[0] ? std::optional<u8>{u8{255}} : std::nullopt;
+                    break;
+                case Src::Texture1:
+                    v = tex_opaque[1] ? std::optional<u8>{u8{255}} : std::nullopt;
+                    break;
+                case Src::Texture2:
+                    v = tex_opaque[2] ? std::optional<u8>{u8{255}} : std::nullopt;
+                    break;
+                case Src::Previous:
+                    v = cur_a;
+                    break;
+                case Src::PreviousBuffer:
+                    v = buf_a;
+                    break;
+                default:
+                    v = std::nullopt;
+                    break;
+                }
+                if (v.has_value() && mod == AMod::OneMinusSourceAlpha) {
+                    return static_cast<u8>(255u - *v);
+                }
+                return v;
+            };
+
+            const auto a1 = resolve_src(stage.alpha_source1, stage.alpha_modifier1);
+            const auto a2 = resolve_src(stage.alpha_source2, stage.alpha_modifier2);
+            const auto a3 = resolve_src(stage.alpha_source3, stage.alpha_modifier3);
+            std::optional<u8> res;
+            const auto to_f = [](u8 x) -> f32 { return static_cast<f32>(x) / 255.0f; };
+
+            switch (stage.alpha_op) {
+            case Op::Replace:
+                res = a1;
+                break;
+            case Op::Modulate:
+                if ((a1.has_value() && *a1 == 0u) || (a2.has_value() && *a2 == 0u)) {
+                    res = u8{0};
+                } else if (a1.has_value() && *a1 == 255u) {
+                    res = a2;
+                } else if (a2.has_value() && *a2 == 255u) {
+                    res = a1;
+                } else if (a1.has_value() && a2.has_value()) {
+                    res = RoundUnitToU8(to_f(*a1) * to_f(*a2));
+                }
+                break;
+            case Op::Add:
+                if ((a1.has_value() && *a1 == 255u) || (a2.has_value() && *a2 == 255u)) {
+                    res = u8{255};
+                } else if (a1.has_value() && *a1 == 0u) {
+                    res = a2;
+                } else if (a2.has_value() && *a2 == 0u) {
+                    res = a1;
+                } else if (a1.has_value() && a2.has_value()) {
+                    res = static_cast<u8>(std::min<u32>(255u, static_cast<u32>(*a1) + *a2));
+                }
+                break;
+            case Op::AddSigned:
+                if (a1.has_value() && a2.has_value()) {
+                    res = RoundUnitToU8(to_f(*a1) + to_f(*a2) - 0.5f);
+                }
+                break;
+            case Op::Subtract:
+                if ((a1.has_value() && *a1 == 0u) || (a2.has_value() && *a2 == 255u)) {
+                    res = u8{0};
+                } else if (a2.has_value() && *a2 == 0u) {
+                    res = a1;
+                } else if (a1.has_value() && a2.has_value()) {
+                    res = (*a1 > *a2) ? static_cast<u8>(*a1 - *a2) : u8{0};
+                }
+                break;
+            case Op::Lerp:
+                if (a3.has_value() && *a3 == 255u) {
+                    res = a1;
+                } else if (a3.has_value() && *a3 == 0u) {
+                    res = a2;
+                } else if (a1.has_value() && a2.has_value() && *a1 == *a2) {
+                    res = *a1;
+                } else if (a1.has_value() && a2.has_value() && a3.has_value()) {
+                    const f32 f1 = to_f(*a1);
+                    const f32 f2 = to_f(*a2);
+                    const f32 f3 = to_f(*a3);
+                    res = RoundUnitToU8(f2 * (1.0f - f3) + f1 * f3);
+                }
+                break;
+            case Op::MultiplyThenAdd:
+                if (a3.has_value() && *a3 == 255u) {
+                    res = u8{255};
+                } else if ((a1.has_value() && *a1 == 0u) || (a2.has_value() && *a2 == 0u)) {
+                    res = a3;
+                } else if (a3.has_value() && *a3 == 0u && a1.has_value() && *a1 == 255u) {
+                    res = a2;
+                } else if (a3.has_value() && *a3 == 0u && a2.has_value() && *a2 == 255u) {
+                    res = a1;
+                } else if (a1.has_value() && a2.has_value() && a3.has_value()) {
+                    res = RoundUnitToU8(std::min(to_f(*a1) * to_f(*a2) + to_f(*a3), 1.0f));
+                }
+                break;
+            case Op::AddThenMultiply:
+                if (a3.has_value() && *a3 == 0u) {
+                    res = u8{0};
+                } else if ((a1.has_value() && *a1 == 255u) || (a2.has_value() && *a2 == 255u)) {
+                    res = a3;
+                } else if (a3.has_value() && *a3 == 255u) {
+                    if (a1.has_value() && *a1 == 0u) {
+                        res = a2;
+                    } else if (a2.has_value() && *a2 == 0u) {
+                        res = a1;
+                    } else if (a1.has_value() && a2.has_value()) {
+                        res = static_cast<u8>(std::min<u32>(255u, static_cast<u32>(*a1) + *a2));
+                    }
+                } else if (a1.has_value() && a2.has_value() && a3.has_value()) {
+                    res = RoundUnitToU8(std::min(to_f(*a1) + to_f(*a2), 1.0f) * to_f(*a3));
+                }
+                break;
+            default:
+                res = u8{0};
+                break;
+            }
+
+            if (res.has_value()) {
+                const u32 amul = stage.GetAlphaMultiplier();
+                cur_a = static_cast<u8>(std::min<u32>(255u, static_cast<u32>(*res) * amul));
+            } else {
+                cur_a = std::nullopt;
+            }
+        }
+
+        buf_a = next_buf_a;
+        if (i <= 3 && regs.texturing.tev_combiner_buffer_input.TevStageUpdatesCombinerBufferAlpha(i)) {
+            next_buf_a = cur_a;
+        }
+    }
+    return cur_a;
+}
+
+bool PassesAlphaTestU8(u8 a, Pica::FramebufferRegs::CompareFunc func, u32 ref) noexcept {
+    using CF = Pica::FramebufferRegs::CompareFunc;
+    const u32 av = static_cast<u32>(a);
+    switch (func) {
+    case CF::Never:
+        return false;
+    case CF::Always:
+        return true;
+    case CF::Equal:
+        return av == ref;
+    case CF::NotEqual:
+        return av != ref;
+    case CF::LessThan:
+        return av < ref;
+    case CF::LessThanOrEqual:
+        return av <= ref;
+    case CF::GreaterThan:
+        return av > ref;
+    case CF::GreaterThanOrEqual:
+        return av >= ref;
+    default:
+        return true;
+    }
 }
 
 } // namespace
@@ -247,10 +487,23 @@ void RasterizerMetal::SyncDrawState() {
     const bool is_no_alpha_fb =
         fb_color_fmt == Pica::FramebufferRegs::ColorFormat::RGB565 ||
         fb_color_fmt == Pica::FramebufferRegs::ColorFormat::RGB8;
-    const u32 color_mask = regs.framebuffer.framebuffer.allow_color_write != 0
-                               ? (((regs.framebuffer.output_merger.depth_color_mask >> 8) & 0xFu) &
-                                  (is_no_alpha_fb ? 0x7u : 0xFu))
-                               : 0u;
+    u32 color_mask = regs.framebuffer.framebuffer.allow_color_write != 0
+                         ? (((regs.framebuffer.output_merger.depth_color_mask >> 8) & 0xFu) &
+                            (is_no_alpha_fb ? 0x7u : 0xFu))
+                         : 0u;
+    if (regs.framebuffer.output_merger.alphablend_enable != 0) {
+        using BF = Pica::FramebufferRegs::BlendFactor;
+        using BE = Pica::FramebufferRegs::BlendEquation;
+        const auto& ab = regs.framebuffer.output_merger.alpha_blending;
+        if ((ab.blend_equation_rgb == BE::Add || ab.blend_equation_rgb == BE::ReverseSubtract) &&
+            ab.factor_source_rgb == BF::Zero && ab.factor_dest_rgb == BF::One) {
+            color_mask &= ~0x7u;
+        }
+        if ((ab.blend_equation_a == BE::Add || ab.blend_equation_a == BE::ReverseSubtract) &&
+            ab.factor_source_a == BF::Zero && ab.factor_dest_a == BF::One) {
+            color_mask &= ~0x8u;
+        }
+    }
     pipeline_info.state.blending.color_write_mask = static_cast<u16>(color_mask);
 
     bool rgb_emul = false;
@@ -1432,9 +1685,20 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         using CF = Pica::FramebufferRegs::CompareFunc;
         const auto afunc = alpha_test.func.Value();
         const u32 aref = alpha_test.ref.Value();
-        const bool alpha_always = !alpha_test.enable || afunc == CF::Always ||
-                                  (afunc == CF::GreaterThanOrEqual && aref == 0) ||
-                                  (afunc == CF::LessThanOrEqual && aref == 255);
+        bool alpha_always = !alpha_test.enable || afunc == CF::Always ||
+                            (afunc == CF::GreaterThanOrEqual && aref == 0) ||
+                            (afunc == CF::LessThanOrEqual && aref == 255);
+        if (!shadow_rendering && alpha_test.enable && !alpha_always) {
+            if (const auto const_a =
+                    EvaluateConstantTevAlpha(regs, Settings::values.custom_textures.GetValue())) {
+                if (PassesAlphaTestU8(*const_a, afunc, aref)) {
+                    alpha_always = true;
+                } else {
+                    vertex_batch.clear();
+                    return true;
+                }
+            }
+        }
         if (alpha_always) {
             fs_overrides |= Pica::Shader::FSOverride::AlphaTestAlways;
         }
