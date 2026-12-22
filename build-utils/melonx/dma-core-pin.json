@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "9957024842fbf0539ea5924486f073988d92cf2a",
-  "run": 51114173381,
-  "job": 157842176551,
+  "source": "aea79a1667063087d871f9dd98a346b546aa7bb3",
+  "run": 51140514010,
+  "job": 157934690923,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 17571752367,
-  "name": "MeloNX-engine-9957024842fbf0539ea5924486f073988d92cf2a",
-  "bytes": 105514335,
-  "sha256": "074e65ef51d69cd4be271dd72da5d56d045df07eb46aae7283b9c59041b058b0",
-  "expiresAt": "2027-03-22T16:47:59Z",
+  "artifact": 17582584402,
+  "name": "MeloNX-engine-aea79a1667063087d871f9dd98a346b546aa7bb3",
+  "bytes": 105518533,
+  "sha256": "673b2b33e257ee9d1be4e1a87c22492037a34618f7a0d44f44dd7dfbbb0f8832",
+  "expiresAt": "2027-03-22T18:48:08Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "78a44c49eb695c24279410edae18de71afae8c4cd500698a185cb60b6204cec6",
+      "sha256": "123e2d855ba0abc69d9cbadb8f51ff6764e234c3e0b22a757b29426ffc54f9da",
       "bytes": 42958568
     },
     "iossimulator-arm64": {
-      "sha256": "1c6b3c2ee1f0c2990fea1ad1f0c1cf65229954c849127efe4c97cc9b99340562",
+      "sha256": "bc164831b7a83162d68a86ea1adc110b96205522181fd81583bbeb71d1a55dcb",
       "bytes": 43210168
     }
   },
   "identities": {
-    "ios-arm64": "d20f3a06b04419391e9cd367f1cd187ecec8164e82b9199e6715d14a2dcf83be",
-    "iossimulator-arm64": "f54e57fb66df6cc80f4afb2b5a58ce8eed77ec0ad3e9e076b07d7d51cc6fa436"
+    "ios-arm64": "53e2dfc4277cd52bc70931ac68df27f44a5647cfdd7689a7f4f45a290ef25030",
+    "iossimulator-arm64": "cf5b10dc2f1b78f887711977fdb352dd2773c4c70972c4bb2c7781f6b2ceef30"
   },
   "contractSha256": "ea41b4e6d99de1219eff37be0fe74118c0beb2d932eba4b4fae9e0ffa41565ab",
-  "resultSha256": "12e80b0a8fc370f04d259ac51771087122e898e74938d5a9b4859dae5ce535c5",
-  "packagedFingerprint": "ef63f7cb94ad97dc28886249d387553eae283b13c365a9d6b14b1ffd90c55064",
+  "resultSha256": "3174b671cfad7415c49506da94ddb30f4e1766d29a9a111a939270f0aff7a581",
+  "packagedFingerprint": "b0bf701429b3df0d6322ec41c03534686445aa41047df1fcce5cec78b55068f0",
   "replaces": {
-    "source": "df3f585f2547bc03878c9b4dfa7353b4b3d0e322",
-    "run": 51077957979,
-    "artifact": 17557430343,
-    "packagedFingerprint": "2cf67215e64f1f20629074ab3d851b4186c8c477626be42e606c71049c712cb0",
-    "reason": "Segments 59-62 attack plan + Post-IPA 965 3-axis RAM consolidation on Hogwarts Legacy (0100F7E00C70E000, IPA 965 / df3f585f2, pid 31936, MoltenVK default & automatic fallback intact, 94 C-ABI): (A) Segments 59-62 fixes: e2067f047 lock-free refcount guard on NativeContext teardown in adapt_lightningjit_arm64_quasinative.py preventing 0x32c NULL deref shutdown crash; ba36de207 separates buffer-texture slots and guards scalar bindings from stale texture arrays fixing type=9/want=7 (set=2 arg=0) black-character skips (4,203 skips) + probe #47 (f59f83078 asserts dropDraw=0); 45d8debee reduces DrawIndexed/BufferSetData/TextureSetStorage CPU overhead and Metal 4 barriers + probe #48; 9a27a02f8 adds adapt_metal_separate_stage_bindings_and_alloc_trims.py (ArrayBindDedupPolicy.SeparateComputeTextureSlots on MetalRenderer only, FreeSlabs 8->16) reducing GPU.MainThread graphics/compute rebinds and allocs; 4a5c4ff4f adds TryFastSignalSyncWithoutCmdLocked avoiding empty command buffers on SyncSignal/SyncWait + probe #49; b85377d77 syncs dma-core-contract.json. (B) Post-IPA 965 3-axis RAM consolidation: 7b56a35bb replaces dead minIdleFrames=18000 cold-shader eviction with wall-clock _lastUsedMs eviction (graphics + deferred compute + never-drawn AOT), lowers MaxRetainedAotPrograms 2560->768 and MaxRetainedAotStageOnlyPrograms 1024->256, pauses AOT at deviceAllocatedBytes>=900 MiB, triggers VRAM-aware trims >=1,050 MiB, adds RecycleIdleMetal4CommandAllocatorsLocked(ctx, 4u) on hardPressure, tightens compiledShaderCache keeps (0/32/64), clears argTemplateScratchPool, marks remaining ring pools volatile under critical/hardPressure, drains deferred retirements, and commits MTLResidencySet removals + probe #50; 3fcad395c adds adapt_ram_consolidation_gc_and_teardown.py (selective LOH/Gen2 compaction in EmbeddedHeapCompaction.OnPoll, hard-pressure TextureBindingsArrayCache tier at device<=6% 160/12000 and <=10% 384/30000, responsive 15 s cold-scan backoff and 128 MiB/512 budget at device<=6%, ThreadedArrayPoolCleanup.ClearAll() and CompactOnce on both teardown blocking Gen2+LOH collections); 71275417d purges native malloc zones (malloc_zone_pressure_relief) at DeviceDestroy and preLaunch in MeloNXInternalBridgePlugin.swift; 995702484 syncs dma-core-contract.json (396 preparationInputs, 317 preparedMembers). Safety invariants preserved: memoryless=0 on Switch guest targets (sampling/mid-pass flush safety), no madvise on TXM W^X JIT arena (DualMappedJitAllocator.RwPtr untouched), MoltenVK default & automatic fallback intact. Verified locally & CI: MeloNX Metal RHI checks (run 51114173491 green in 4m34s: contract + all 50 macOS 26 GPU probes incl. #47-#50 + iOS/sim archives + .NET 10), MeloNX embedded engine (run 51114173381 green in 13m30s: ios-arm64 42,958,568 B, iossimulator-arm64 43,210,168 B, ABI + 2/2 ARM64 simulator guest SVC sessions, artifact 17571752367). Transparency note: MeloNX native session host (run 51114173445) compiled Swift host and passed native ABI/audio/folder-access checks, failing only on a pre-existing shallow-checkout bug in test/melonx_presentation_test.py:44 (git show exit 128 on actions/checkout@v4). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
+    "source": "9957024842fbf0539ea5924486f073988d92cf2a",
+    "run": 51114173381,
+    "artifact": 17571752367,
+    "packagedFingerprint": "ef63f7cb94ad97dc28886249d387553eae283b13c365a9d6b14b1ffd90c55064",
+    "reason": "Segment 63 physical iPhone audit (IPA 966 / 995702484, Hogwarts Legacy 0100F7E00C70E000, pid 33271): validated 0 shutdown crash (0x32c fixed), footprint median 3,535 MiB / max 3,747 MiB (~550-850 MiB down vs IPA 965), Metal device 916-988 MiB, heaps 52 (down from 116), selectiveLoh LOH 306->71 MiB, teardown managed heap 27 MB, thermal 0 (nominal) on 123/123 samples, 0 type=9/want=7 skips, dropDraw=0, m4Fb=0, m4PFb=0. Caught P0 visual regression (pitch-black 3D world + white auto-exposure flashes in Clips 2-3): commit ba36de207 separated buffer-texture slots in MetalPipeline.cs without upgrading legacy .stages SSD cache entries (1,703 cached Hogwarts shaders still serialized imageBuffer as RBX_METAL_BIND_IMAGE while setArgDescs/setDefaults already carried RBX_METAL_TEX_BUFFER, causing NULL bindings on UE4 imageBuffers) and misclassified bindless set>=4 storage imageBuffer[] (extraSetKind=1 instead of 4, isWritable=0). Fix aea79a166 adds UpgradeLegacyStageBufferBindings() inside DeserializeStageBlob (heals all 1,703 SSD-cached shaders with zero cache wipe), adds RawBindingItem.isStorageImage for set>=4 imageBuffer[] (isWritable=1, extraSetKind=4), and adds Probe #51 (51a legacy .stages reload upgrade + 51b set=4 imageBuffer[] extraSetKind=4). Companion host/UI fixes in the same push: a4981f566 suppresses iOS 26 UIFocusSystem native highlights + floating header overlap in RBMenuGamepadNavigator (12/12 XCTests), and ddcd45326 unifies Switch hideWithController with NeoTouchLayout and hides the UIHostingController view directly. Speculative FPS tweaks remain frozen until re-measured on a lit 3D scene. Verified locally & CI: melonx_metal_rhi_contract_test.py, melonx_adapter_control_order_test.py, melonx_dma_core_contract_test.py (609/609), melonx_input_stick_test.py (64/64), rewind_translation_contract_test.py (7/7), check_official_guard.py, RewindTranslation CI (run 51140513880: 112/112 XCTests), MeloNX Metal RHI checks (run 51140514379: all 51 probes incl. #51, stg=2/27, dropDraw=0, m4Fb=0, m4PFb=0), MeloNX embedded engine (run 51140514010: ios-arm64 42,958,568 B, iossimulator-arm64 43,210,168 B, ABI + 2/2 ARM64 simulator guest SVC sessions, artifact 17582584402, payload_fingerprint b0bf7014). Transparency notes: MeloNX native session host (run 51140514217) passed steps 5/6/7 (iPhoneOS SDK Swift/ObjC++ typecheck, ABI, audio, folder access), failing only at step 8 on pre-existing missing historical commit fa6d056e668e55fb7b96959b20cc15064e52e68a in test/melonx_presentation_test.py:44; locally test/melonx_text_input_test.py:98 fails on a pre-existing anchor drift from 0dfb6c6c9. Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
   }
 }
