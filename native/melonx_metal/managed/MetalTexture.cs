@@ -823,6 +823,7 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
     private int _storageCacheUsed;
     private uint _storageCacheClock;
     private BufferHandle _bufferHandle;
+    private ulong _activeBufNative;
     private int _offset;
     private int _size;
     private ulong _textureHandle;
@@ -1037,16 +1038,18 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
             return;
         }
 
-        ulong prevActiveBuf = _bufferHandle != BufferHandle.Null ? MetalBuffer.FromGalHandle(_bufferHandle) : 0ul;
+        ulong prevActiveBuf = _activeBufNative;
         ulong prevHandle = Volatile.Read(ref _textureHandle);
         _bufferHandle = buffer.Handle;
         _offset = buffer.Offset;
         _size = buffer.Size;
 
         ulong bufNative = MetalBuffer.FromGalHandle(buffer.Handle);
+        _activeBufNative = bufNative;
         if (bufNative == 0 || buffer.Size <= 0)
         {
             _bufferHandle = BufferHandle.Null;
+            _activeBufNative = 0ul;
             _offset = 0;
             _size = 0;
             if (prevActiveBuf != 0 && !ReferencesBuffer(prevActiveBuf))
@@ -1068,13 +1071,20 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
                 _storageCache[i].Offset == buffer.Offset &&
                 _storageCache[i].Size == buffer.Size)
             {
-                _storageCache[i].Stamp = ++_storageCacheClock;
-                ulong hitHandle = _storageCache[i].Handle;
-                Volatile.Write(ref _textureHandle, hitHandle);
-                if (prevActiveBuf != 0 && prevActiveBuf != bufNative && !ReferencesBuffer(prevActiveBuf))
+                StorageCacheEntry hitEntry = _storageCache[i];
+                hitEntry.Stamp = ++_storageCacheClock;
+                if (i > 0)
                 {
-                    _renderer?.UntrackTextureBufferRef(prevActiveBuf, this);
+                    // Move-to-front so active TBO ranges hit in O(1) without scanning up to 64 entries.
+                    _storageCache[i] = _storageCache[0];
+                    _storageCache[0] = hitEntry;
                 }
+                else
+                {
+                    _storageCache[0] = hitEntry;
+                }
+                ulong hitHandle = hitEntry.Handle;
+                Volatile.Write(ref _textureHandle, hitHandle);
                 if (prevHandle != hitHandle)
                 {
                     NotifyStorageHandleChanged();
@@ -1172,6 +1182,7 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
         else
         {
             _bufferHandle = BufferHandle.Null;
+            _activeBufNative = 0ul;
             _offset = 0;
             _size = 0;
             if (prevActiveBuf != 0 && !ReferencesBuffer(prevActiveBuf))
@@ -1260,9 +1271,10 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
                 }
             }
         }
-        if (_bufferHandle != BufferHandle.Null && MetalBuffer.FromGalHandle(_bufferHandle) == bufNative)
+        if (_bufferHandle != BufferHandle.Null && (_activeBufNative == bufNative || MetalBuffer.FromGalHandle(_bufferHandle) == bufNative))
         {
             _bufferHandle = BufferHandle.Null;
+            _activeBufNative = 0ul;
             _offset = 0;
             _size = 0;
         }
@@ -1277,8 +1289,9 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
     {
         Volatile.Write(ref _released, true);
         _renderer?.UnregisterTexture(this);
-        ulong activeBuf = _bufferHandle != BufferHandle.Null ? MetalBuffer.FromGalHandle(_bufferHandle) : 0ul;
+        ulong activeBuf = _activeBufNative != 0ul ? _activeBufNative : (_bufferHandle != BufferHandle.Null ? MetalBuffer.FromGalHandle(_bufferHandle) : 0ul);
         _bufferHandle = BufferHandle.Null;
+        _activeBufNative = 0ul;
         _offset = 0;
         _size = 0;
         bool destroyedAny = false;

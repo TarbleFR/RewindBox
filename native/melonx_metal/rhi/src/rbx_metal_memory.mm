@@ -1671,18 +1671,47 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
         bool hadRenderEnc = rbx_metal::HasActiveRenderEncLocked(ctx);
         rbx_metal::BumpBufferWriteGenerationLocked(ctx, it->second);
         bool conflictsActiveCmd = rbx_metal::DoesBufferRangeConflictActiveCmdLocked(ctx, it->second, offset, size);
-        if (it->second.hostPtr && it->second.textureAliasCount == 0u && !conflictsActiveCmd) {
-            uint64_t inFlightSeq = rbx_metal::GetBufferInFlightCmdSeqLocked(ctx, it->second);
-            uint64_t completedSeq = ctx->asyncState
-                ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
-                : 0ull;
-            if (completedSeq < inFlightSeq) {
-                completedSeq = rbx_metal::RefreshCompletedCmdSeqLocked(ctx);
-            }
-            if (completedSeq >= inFlightSeq &&
-                !rbx_metal::IsResourcePreloadActiveLocked(ctx, it->second.lastPreloadTag)) {
-                std::memcpy(static_cast<uint8_t *>(it->second.hostPtr) + offset, src, static_cast<size_t>(size));
-                return RBX_METAL_OK;
+        uint64_t inFlightSeq = rbx_metal::GetBufferInFlightCmdSeqLocked(ctx, it->second);
+        uint64_t completedSeq = ctx->asyncState
+            ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
+            : 0ull;
+        if (completedSeq < inFlightSeq) {
+            completedSeq = rbx_metal::RefreshCompletedCmdSeqLocked(ctx);
+        }
+        bool gpuIdleForBuf = (completedSeq >= inFlightSeq) &&
+                             !rbx_metal::IsResourcePreloadActiveLocked(ctx, it->second.lastPreloadTag);
+        if (it->second.hostPtr && it->second.textureAliasCount == 0u && !conflictsActiveCmd && gpuIdleForBuf) {
+            std::memcpy(static_cast<uint8_t *>(it->second.hostPtr) + offset, src, static_cast<size_t>(size));
+            return RBX_METAL_OK;
+        }
+        bool dstNoQueueHazard = (it->second.textureAliasCount == 0u) && !conflictsActiveCmd && gpuIdleForBuf;
+        // Fast path: when Metal 4 computeEnc4 is already open and the upload fits in uploadRingActive,
+        // copy and record without entering an @autoreleasepool (zero Obj-C objects created).
+        if (ctx->useMetal4Commands &&
+            rbx_metal::HasActiveComputeEncLocked(ctx) &&
+            !rbx_metal::ShouldUsePreloadForActiveEncLocked(ctx) &&
+            size <= 1024ull * 1024ull &&
+            ctx->uploadRingActive) {
+            id<MTLBuffer> staging = nil;
+            uint64_t stagingOff = 0ull;
+            uint64_t alignedOff = (ctx->uploadRingOffset + 15ull) & ~15ull;
+            if (alignedOff + size <= ctx->uploadRingActiveLen) {
+                if (rbx_metal::AllocateUploadSpaceLocked(ctx, size, 16ull, &staging, &stagingOff) && staging) {
+                    uint8_t *dstBase = ctx->uploadRingActivePtr
+                        ? ctx->uploadRingActivePtr
+                        : static_cast<uint8_t *>([staging contents]);
+                    std::memcpy(dstBase + stagingOff, src, static_cast<size_t>(size));
+                    if (rbx_metal::EncodeCopyBufferLocked(
+                            ctx, /*preload=*/false, staging, stagingOff, it->second.buffer, offset, size,
+                            /*dstMayAliasTexture=*/(it->second.textureAliasCount > 0u),
+                            /*srcIsImmutableStaging=*/true,
+                            /*dstNoQueueHazard=*/dstNoQueueHazard)) {
+                        uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+                        rbx_metal::TouchBufferInActiveCmdLocked(
+                            ctx, it->second, nextSeq, offset, size, /*isWrite=*/true, /*forceAllDirty=*/false);
+                        return RBX_METAL_OK;
+                    }
+                }
             }
         }
         @autoreleasepool {
@@ -1716,7 +1745,8 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                 if (rbx_metal::EncodeCopyBufferLocked(
                         ctx, /*preload=*/true, preloadStaging, preloadOff, it->second.buffer, offset, size,
                         /*dstMayAliasTexture=*/(it->second.textureAliasCount > 0u),
-                        /*srcIsImmutableStaging=*/true)) {
+                        /*srcIsImmutableStaging=*/true,
+                        /*dstNoQueueHazard=*/dstNoQueueHazard)) {
                     uint64_t boundSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
                     it->second.lastUsedCmdSeq = std::max(it->second.lastUsedCmdSeq, boundSeq);
                     it->second.lastPreloadTag = ctx->pendingPreloadTag;
@@ -1745,7 +1775,8 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
             if (!rbx_metal::EncodeCopyBufferLocked(
                     ctx, /*preload=*/false, staging, stagingOff, it->second.buffer, offset, size,
                     /*dstMayAliasTexture=*/(it->second.textureAliasCount > 0u),
-                    /*srcIsImmutableStaging=*/true)) {
+                    /*srcIsImmutableStaging=*/true,
+                    /*dstNoQueueHazard=*/dstNoQueueHazard)) {
                 if (out_ended_render_pass && hadRenderEnc && !rbx_metal::HasActiveRenderEncLocked(ctx)) {
                     *out_ended_render_pass = 1u;
                 }

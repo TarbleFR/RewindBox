@@ -135,8 +135,12 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private readonly HashSet<ulong> _rtActiveTextures = new();
     private ulong _lastTrackedBufHandle;
     private ulong _lastTrackedBufHandle2;
+    private ulong _lastTrackedBufHandle3;
+    private ulong _lastTrackedBufHandle4;
     private ulong _lastTrackedTexHandle;
     private ulong _lastTrackedTexHandle2;
+    private ulong _lastTrackedTexHandle3;
+    private ulong _lastTrackedTexHandle4;
     private bool _rtActiveBindless;
     private bool _rtFmtKeyDirty = true;
     private long _rtFmtCheckedTexEpoch = -1;
@@ -389,8 +393,12 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             _rtActiveTextures.Clear();
             _lastTrackedBufHandle = 0;
             _lastTrackedBufHandle2 = 0;
+            _lastTrackedBufHandle3 = 0;
+            _lastTrackedBufHandle4 = 0;
             _lastTrackedTexHandle = 0;
             _lastTrackedTexHandle2 = 0;
+            _lastTrackedTexHandle3 = 0;
+            _lastTrackedTexHandle4 = 0;
             _rtActiveBindless = false;
             _rtActiveEpoch = epoch;
         }
@@ -398,7 +406,16 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     private void TrackActiveBufferOnRt(ulong handle)
     {
-        if (handle == 0 || handle == _lastTrackedBufHandle || handle == _lastTrackedBufHandle2) return;
+        if (handle == 0 ||
+            handle == _lastTrackedBufHandle ||
+            handle == _lastTrackedBufHandle2 ||
+            handle == _lastTrackedBufHandle3 ||
+            handle == _lastTrackedBufHandle4)
+        {
+            return;
+        }
+        _lastTrackedBufHandle4 = _lastTrackedBufHandle3;
+        _lastTrackedBufHandle3 = _lastTrackedBufHandle2;
         _lastTrackedBufHandle2 = _lastTrackedBufHandle;
         _lastTrackedBufHandle = handle;
         if (!_rtActiveBuffers.Add(handle)) return;
@@ -411,7 +428,16 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     private void TrackActiveTextureOnRt(ulong handle)
     {
-        if (handle == 0 || handle == _lastTrackedTexHandle || handle == _lastTrackedTexHandle2) return;
+        if (handle == 0 ||
+            handle == _lastTrackedTexHandle ||
+            handle == _lastTrackedTexHandle2 ||
+            handle == _lastTrackedTexHandle3 ||
+            handle == _lastTrackedTexHandle4)
+        {
+            return;
+        }
+        _lastTrackedTexHandle4 = _lastTrackedTexHandle3;
+        _lastTrackedTexHandle3 = _lastTrackedTexHandle2;
         _lastTrackedTexHandle2 = _lastTrackedTexHandle;
         _lastTrackedTexHandle = handle;
         if (!_rtActiveTextures.Add(handle)) return;

@@ -343,6 +343,9 @@ struct BufferRecord {
     uint8_t encUseMask = 0u;
     uint8_t activeCmdAllDirty = 0u;
     uint8_t activeCmdHasWrite = 0u;
+    uint64_t lastTouchedStart = 0ull;
+    uint64_t lastTouchedEnd = 0ull;
+    uint8_t lastTouchedWrite = 0u;
     std::vector<BufferActiveRange> activeCmdRanges;
     std::vector<uint64_t> nonAliasSourceBufTexHandles;
 };
@@ -1147,6 +1150,9 @@ inline void TouchBufferInActiveCmdLocked(
         rec.lastActiveCmdTag = ctx->activeCmdTag;
         rec.activeCmdAllDirty = 0u;
         rec.activeCmdHasWrite = 0u;
+        rec.lastTouchedStart = 0ull;
+        rec.lastTouchedEnd = 0ull;
+        rec.lastTouchedWrite = 0u;
         rec.activeCmdRanges.clear();
     }
     if (nextSeq > rec.lastUsedCmdSeq) {
@@ -1166,6 +1172,13 @@ inline void TouchBufferInActiveCmdLocked(
     if (clampedSize == 0ull) return;
     uint64_t end = start + clampedSize;
     uint8_t w = isWrite ? 1u : 0u;
+
+    if (start == rec.lastTouchedStart && end == rec.lastTouchedEnd && (!isWrite || rec.lastTouchedWrite != 0u)) {
+        return;
+    }
+    rec.lastTouchedStart = start;
+    rec.lastTouchedEnd = end;
+    rec.lastTouchedWrite = w;
 
     // Maintain sorted, strictly disjoint intervals (r[k].start < r[k].end <= r[k+1].start)
     // so conflict/write queries are O(log N) and merged Ryujinx BufferCache buffers do not
@@ -1326,7 +1339,8 @@ bool EncodeCopyBufferLocked(
     uint64_t dstOffset,
     uint64_t size,
     bool dstMayAliasTexture = false,
-    bool srcIsImmutableStaging = false);
+    bool srcIsImmutableStaging = false,
+    bool dstNoQueueHazard = false);
 bool EncodeFillBufferLocked(
     DeviceContext *ctx,
     id<MTLBuffer> dst,

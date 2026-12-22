@@ -6490,6 +6490,82 @@ int main() {
         rbx_metal_shader_destroy(dev, fs3d);
     }
 
+    // 48. Verify dstNoQueueHazard fresh-buffer staging upload and 16-byte-aligned arg-ring
+    //     multi-draw binding produce exact GPU-visible results on Metal 4 and Metal 3.
+    {
+        rbx_metal_buffer_t freshBuf48 = 0;
+        CHECK(rbx_metal_buffer_create(dev, 4096ull, RBX_METAL_STORAGE_PRIVATE, RBX_METAL_BUF_UNIFORM | RBX_METAL_BUF_STORAGE, 0u, &freshBuf48) == RBX_METAL_OK &&
+              freshBuf48 != 0,
+              "48 fresh private buffer create failed");
+        uint32_t pattern48[16]{};
+        for (uint32_t i = 0u; i < 16u; ++i) pattern48[i] = 0x5A000000u + i * 17u;
+        CHECK(rbx_metal_buffer_write(dev, freshBuf48, 0ull, pattern48, sizeof(pattern48)) == RBX_METAL_OK &&
+              rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK,
+              "48 fresh buffer write/flush failed");
+        uint32_t readback48[16]{};
+        CHECK(rbx_metal_buffer_read(dev, freshBuf48, 0ull, readback48, sizeof(readback48)) == RBX_METAL_OK &&
+              std::memcmp(pattern48, readback48, sizeof(pattern48)) == 0,
+              "48 fresh buffer staging readback mismatch");
+
+        std::vector<uint32_t> fs48Spv = BuildSetUboFragmentSpirv(0u, false, false);
+        rbx_metal_shader_compile_desc_t fs48D{};
+        fs48D.spirv_bytes = fs48Spv.data();
+        fs48D.spirv_byte_length = static_cast<uint32_t>(fs48Spv.size() * sizeof(uint32_t));
+        fs48D.stage = RBX_METAL_STAGE_FRAGMENT;
+        fs48D.entry_point = "main";
+        rbx_metal_shader_t fs48 = 0;
+        CHECK(rbx_metal_shader_create_spirv(dev, &fs48D, &fs48, errBuf, sizeof(errBuf)) == RBX_METAL_OK && fs48 != 0, errBuf);
+        rbx_metal_shader_binding_t bFs48[4]{};
+        uint32_t cFs48 = 0u;
+        CHECK(rbx_metal_shader_get_bindings(dev, fs48, bFs48, 4u, &cFs48, nullptr, nullptr) == RBX_METAL_OK && cFs48 >= 1u,
+              "48 get_bindings failed");
+
+        rbx_metal_render_pipeline_desc_t p48 = psoDesc;
+        p48.vertex_shader = vs;
+        p48.fragment_shader = fs48;
+        p48.binary_archive = 0;
+        rbx_metal_pipeline_t pso48 = 0;
+        CHECK(rbx_metal_render_pipeline_create(dev, &p48, &pso48, errBuf, sizeof(errBuf)) == RBX_METAL_OK && pso48 != 0, errBuf);
+
+        const float red48[4]{ 0.75f, 0.25f, 0.50f, 1.0f };
+        CHECK(rbx_metal_buffer_write(dev, freshBuf48, 256ull, red48, sizeof(red48)) == RBX_METAL_OK, "48 ubo write failed");
+
+        rbx_metal_render_pass_desc_t rp48 = passDesc;
+        rp48.visibility_buffer_enabled = 0u;
+        rp48.colors[0].load_action = 1u;
+        rp48.colors[0].clear_r = 0.0f; rp48.colors[0].clear_g = 0.0f; rp48.colors[0].clear_b = 0.0f; rp48.colors[0].clear_a = 1.0f;
+        uint32_t rpActive48 = 0u;
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &rp48) == RBX_METAL_OK &&
+              rbx_metal_cmd_set_render_pipeline(dev, pso48) == RBX_METAL_OK &&
+              rbx_metal_cmd_set_viewports(dev, &vp, 1u) == RBX_METAL_OK &&
+              rbx_metal_cmd_set_scissors(dev, &sc, 1u) == RBX_METAL_OK,
+              "48 begin render pass failed");
+        for (uint32_t k = 0u; k < 8u; ++k) {
+            rbx_metal_stage_arg_item_t item48{ freshBuf48, (k == 7u) ? 256ull : 0ull, 0u, bFs48[0].msl_slot, 0u, 16u };
+            CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_FRAGMENT, fs48, 0x01u, &item48, 1u, nullptr, 0u, &rpActive48) == RBX_METAL_OK &&
+                  rpActive48 == 1u &&
+                  rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLE, 0u, 3u, 1u, 0u) == RBX_METAL_OK,
+                  "48 bind/draw failed");
+        }
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK &&
+              rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK,
+              "48 end/flush failed");
+
+        std::vector<uint8_t> out48(static_cast<size_t>(rtDesc.width) * rtDesc.height * 4u, 0u);
+        CHECK(rbx_metal_texture_readback_2d(dev, rtTex, 0u, 0u, rtDesc.width, rtDesc.height, rtDesc.width * 4u, out48.data(), out48.size()) == RBX_METAL_OK,
+              "48 readback failed");
+        size_t mid48 = (static_cast<size_t>(rtDesc.height / 2u) * rtDesc.width + (rtDesc.width / 2u)) * 4u;
+        CHECK(std::abs(int(out48[mid48 + 0]) - 191) <= 3 &&
+              std::abs(int(out48[mid48 + 1]) - 64) <= 3 &&
+              std::abs(int(out48[mid48 + 2]) - 128) <= 3 &&
+              out48[mid48 + 3] >= 253,
+              "48 16-byte arg-ring alignment pixel mismatch");
+
+        rbx_metal_pipeline_destroy(dev, pso48);
+        rbx_metal_shader_destroy(dev, fs48);
+        rbx_metal_buffer_destroy(dev, freshBuf48);
+    }
+
     char summary[1024]{};
     CHECK(rbx_metal_format_memory_summary(dev, summary, sizeof(summary)) > 0, "format_memory_summary failed");
     uint32_t featFlags = rbx_metal_device_get_feature_flags(dev);

@@ -1960,7 +1960,7 @@ static inline void M4PushBlitRange(std::vector<M4BlitRange> &list, bool &overflo
             }
         }
     }
-    if (list.size() >= 256u) {
+    if (list.size() >= 512u) {
         overflow = true;
         return;
     }
@@ -2025,7 +2025,8 @@ static id<MTL4ComputeCommandEncoder> PrepareM4BlitEncoderLocked(
     bool preload,
     const M4BlitRange &srcRange,
     const M4BlitRange &dstRange,
-    bool dstMayAliasTexture = false) API_AVAILABLE(ios(26.0), macos(26.0)) {
+    bool dstMayAliasTexture = false,
+    bool dstNoQueueHazard = false) API_AVAILABLE(ios(26.0), macos(26.0)) {
     if (!ctx || !ctx->useMetal4Commands) return nil;
     if (preload) {
         if (ctx->uploadRingActive) {
@@ -2085,7 +2086,7 @@ static id<MTL4ComputeCommandEncoder> PrepareM4BlitEncoderLocked(
     }
     id<MTL4ComputeCommandEncoder> enc4 = EnsureM4ComputeEncoderLocked(ctx);
     if (!enc4) return nil;
-    if (ctx->m4PendingQueueAfterForBlit != 0u) {
+    if (!dstNoQueueHazard && ctx->m4PendingQueueAfterForBlit != 0u) {
         uint32_t waited = ctx->m4PendingQueueAfterForBlit;
         // Coalesce Blit + Dispatch queue-stage wait once per unified MTL4ComputeCommandEncoder.
         [enc4 barrierAfterQueueStages:ToMTLStages(waited)
@@ -3088,14 +3089,15 @@ bool EncodeCopyBufferLocked(
     uint64_t dstOffset,
     uint64_t size,
     bool dstMayAliasTexture,
-    bool srcIsImmutableStaging) {
+    bool srcIsImmutableStaging,
+    bool dstNoQueueHazard) {
     if (!ctx || !src || !dst || size == 0ull) return false;
 #if RBX_HAS_METAL4_SDK
     if (ctx->useMetal4Commands) {
         if (@available(iOS 26.0, macOS 26.0, *)) {
             M4BlitRange srcRange = srcIsImmutableStaging ? M4BlitRange{} : MakeM4BufferRange(src, srcOffset, size);
             id<MTL4ComputeCommandEncoder> enc4 = PrepareM4BlitEncoderLocked(
-                ctx, preload, srcRange, MakeM4BufferRange(dst, dstOffset, size), dstMayAliasTexture);
+                ctx, preload, srcRange, MakeM4BufferRange(dst, dstOffset, size), dstMayAliasTexture, dstNoQueueHazard);
             if (!enc4) return false;
             [enc4 copyFromBuffer:src
                     sourceOffset:static_cast<NSUInteger>(srcOffset)
@@ -3108,6 +3110,7 @@ bool EncodeCopyBufferLocked(
 #else
     (void)dstMayAliasTexture;
     (void)srcIsImmutableStaging;
+    (void)dstNoQueueHazard;
 #endif
     id<MTLBlitCommandEncoder> blit = preload ? EnsurePreloadBlitEncoderLocked(ctx) : EnsureBlitEncoderLocked(ctx);
     if (!blit) return false;
@@ -6253,6 +6256,11 @@ static void MarkFallbackDirtyWriteLocked(rbx_metal::DeviceContext *ctx, uint64_t
 
 static void CommitActiveRenderWritesLocked(rbx_metal::DeviceContext *ctx) {
     if (!ctx) return;
+    if (ctx->activeRenderWriteBuffers[0].empty() && ctx->activeRenderWriteBuffers[1].empty() &&
+        ctx->activeRenderDirtyFallbacks[0].empty() && ctx->activeRenderDirtyFallbacks[1].empty() &&
+        ctx->activeRenderBindlessDirtyFallbacks[0].empty() && ctx->activeRenderBindlessDirtyFallbacks[1].empty()) {
+        return;
+    }
     for (int st = 0; st < 2; ++st) {
         for (uint64_t bufHandle : ctx->activeRenderWriteBuffers[st]) {
             auto bit = ctx->buffers.find(bufHandle);
@@ -6532,7 +6540,7 @@ static rbx_metal_status_t BindResourceArrayBatchLocked(
             // textures/TBO-aliased buffers (all writes to textures or textureAliasCount > 0 buffers
             // set m4ComputeBlitWroteTexture / m4ComputeDispatchWroteTexture), so they must not
             // mark the compute dispatch as an opaque memory writer.
-            if (rec.isImage != 0u || wantKind == 4u) {
+            if ((rec.isImage != 0u || wantKind == 4u) && rec.hasTextures != 0u) {
                 ctx->m4ComputeBoundSetOpaque[boundSet] = true;
             } else if (rec.hasTextures != 0u || rec.isBuffer != 0u) {
                 ctx->m4ComputeBoundSetReadTexOpaque[boundSet] = true;
@@ -6674,7 +6682,7 @@ rbx_metal_status_t rbx_metal_cmd_begin_stage_args(
                 continue;
             }
             uint64_t len = std::max<uint64_t>(rec.setArgEncodedLength[s], 64ull);
-            uint64_t align = std::max<uint64_t>(rec.setArgAlignment[s], 256ull);
+            uint64_t align = std::max<uint64_t>(rec.setArgAlignment[s], 16ull);
             id<MTLBuffer> buf = nil;
             uint64_t off = 0u;
             if (!rbx_metal::AllocateArgSpaceLocked(ctx, len, align, &buf, &off)) {
@@ -7073,7 +7081,8 @@ rbx_metal_status_t rbx_metal_cmd_commit_stage_args(
 static rbx_metal_status_t ApplyVertexBuffersBatchLocked(
     rbx_metal::DeviceContext *ctx,
     const rbx_metal_vb_bind_t *binds,
-    uint32_t count) {
+    uint32_t count,
+    uint64_t preloadedNextSeq = 0ull) {
     if (!binds || count == 0u) return RBX_METAL_OK;
     if (!rbx_metal::HasActiveRenderEncLocked(ctx)) return RBX_METAL_ERR_PIPELINE;
 
@@ -7089,7 +7098,9 @@ static rbx_metal_status_t ApplyVertexBuffersBatchLocked(
         if (!rbx_metal::HasActiveRenderEncLocked(ctx)) return RBX_METAL_ERR_PIPELINE;
     }
 
-    uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+    uint64_t nextSeq = (preloadedNextSeq != 0ull)
+        ? preloadedNextSeq
+        : (ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u);
     for (uint32_t i = 0u; i < n; ++i) {
         uint32_t slot = binds[i].slot;
         if (slot > 30u) continue;
@@ -7132,7 +7143,8 @@ static rbx_metal_status_t ApplyStageBatchLocked(
     uint32_t item_count,
     const uint32_t *buffer_sizes,
     uint32_t buffer_size_count,
-    uint32_t *out_render_pass_active) {
+    uint32_t *out_render_pass_active,
+    uint64_t preloadedNextSeq = 0ull) {
     {
         bool isCompute = (stage == RBX_METAL_STAGE_COMPUTE);
         bool hasStageEnc = isCompute
@@ -7270,7 +7282,7 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                 continue;
             }
             uint64_t len = std::max<uint64_t>(rec.setArgEncodedLength[s], 64ull);
-            uint64_t align = std::max<uint64_t>(rec.setArgAlignment[s], 256ull);
+            uint64_t align = std::max<uint64_t>(rec.setArgAlignment[s], 16ull);
             id<MTLBuffer> buf = nil;
             uint64_t off = 0u;
             if (!rbx_metal::AllocateArgSpaceLocked(ctx, len, align, &buf, &off)) {
@@ -7329,7 +7341,26 @@ static rbx_metal_status_t ApplyStageBatchLocked(
             setEncBound[s] = !useDirect;
         }
 
-        uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+        uint64_t nextSeq = (preloadedNextSeq != 0ull)
+            ? preloadedNextSeq
+            : (ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u);
+        const uint8_t *slotKindPtr[4]{};
+        size_t slotKindCount[4]{};
+        const uint32_t *slotByteOffPtr[4]{};
+        size_t slotByteOffCount[4]{};
+        const uint8_t *slotTexTypePtr[4]{};
+        const uint8_t *slotWritablePtr[4]{};
+        size_t slotWritableCount[4]{};
+        for (uint32_t s = 0u; s < 4u; ++s) {
+            if (!setUsed[s]) continue;
+            slotKindPtr[s] = rec.setSlotKind[s].data();
+            slotKindCount[s] = rec.setSlotKind[s].size();
+            slotByteOffPtr[s] = rec.setSlotByteOffset[s].data();
+            slotByteOffCount[s] = rec.setSlotByteOffset[s].size();
+            slotTexTypePtr[s] = rec.setSlotTexType[s].data();
+            slotWritablePtr[s] = rec.setSlotWritable[s].data();
+            slotWritableCount[s] = rec.setSlotWritable[s].size();
+        }
         if (items && item_count > 0u) {
             for (uint32_t i = 0u; i < item_count; ++i) {
                 const auto &it = items[i];
@@ -7349,14 +7380,14 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                     continue;
                 }
                 if (it.set >= 4u || !setUsed[it.set] || !setEnc[it.set]) continue;
-                const auto &kinds = rec.setSlotKind[it.set];
-                if (it.arg_id >= kinds.size()) continue;
+                if (it.arg_id >= slotKindCount[it.set]) continue;
+                const uint8_t slotKind = slotKindPtr[it.set][it.arg_id];
                 const bool directSet = setDirectOk[it.set] &&
-                                       it.arg_id < rec.setSlotByteOffset[it.set].size() &&
-                                       rec.setSlotByteOffset[it.set][it.arg_id] != UINT32_MAX;
+                                       it.arg_id < slotByteOffCount[it.set] &&
+                                       slotByteOffPtr[it.set][it.arg_id] != UINT32_MAX;
 
                 if (it.kind == 0u) {
-                    if (kinds[it.arg_id] != 0u) continue;
+                    if (slotKind != 0u) continue;
                     id<MTLBuffer> mtlBuf = ctx->zeroBuffer;
                     uint64_t mtlBufAddr = ctx->zeroBufferGpuAddr;
                     NSUInteger effOffset = 0u;
@@ -7368,8 +7399,8 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                             mtlBufAddr = bit->second.gpuAddress;
                             effOffset = static_cast<NSUInteger>(it.offset);
                             bool isWritableBuf = (it.set == 1u) &&
-                                (it.arg_id < rec.setSlotWritable[it.set].size()
-                                    ? (rec.setSlotWritable[it.set][it.arg_id] != 0u)
+                                (it.arg_id < slotWritableCount[it.set]
+                                    ? (slotWritablePtr[it.set][it.arg_id] != 0u)
                                     : true);
                             uint64_t bufSpan = static_cast<uint64_t>(it.reserved);
                             rbx_metal::TouchBufferInActiveCmdLocked(
@@ -7419,7 +7450,7 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                             ? mtlBufAddr
                             : (mtlBuf ? static_cast<uint64_t>([mtlBuf gpuAddress]) : 0ull);
                         uint64_t word = baseAddr + static_cast<uint64_t>(effOffset);
-                        std::memcpy(setDstPtr[it.set] + rec.setSlotByteOffset[it.set][it.arg_id], &word, sizeof(word));
+                        std::memcpy(setDstPtr[it.set] + slotByteOffPtr[it.set][it.arg_id], &word, sizeof(word));
                     } else {
                         if (!setEncBound[it.set]) {
                             [setEnc[it.set] setArgumentBuffer:setBuf[it.set] offset:static_cast<NSUInteger>(setOff[it.set])];
@@ -7428,8 +7459,8 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                         [setEnc[it.set] setBuffer:mtlBuf offset:effOffset atIndex:it.arg_id];
                     }
                 } else if (it.kind == 1u) {
-                    if (kinds[it.arg_id] != 1u || it.handle == 0u) continue;
-                    uint8_t expectedTexType = rec.setSlotTexType[it.set][it.arg_id];
+                    if (slotKind != 1u || it.handle == 0u) continue;
+                    uint8_t expectedTexType = slotTexTypePtr[it.set][it.arg_id];
                     auto tit = ctx->textures.find(it.handle);
                     if (tit == ctx->textures.end() || tit->second.effectiveStorage == RBX_METAL_STORAGE_MEMORYLESS) continue;
 
@@ -7466,7 +7497,7 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                                 MTLResourceID mrid = [mtlTex gpuResourceID];
                                 std::memcpy(&word, &mrid, sizeof(word));
                             }
-                            std::memcpy(setDstPtr[it.set] + rec.setSlotByteOffset[it.set][it.arg_id], &word, sizeof(word));
+                            std::memcpy(setDstPtr[it.set] + slotByteOffPtr[it.set][it.arg_id], &word, sizeof(word));
                         } else {
                             if (!setEncBound[it.set]) {
                                 [setEnc[it.set] setArgumentBuffer:setBuf[it.set] offset:static_cast<NSUInteger>(setOff[it.set])];
@@ -7475,8 +7506,8 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                             [setEnc[it.set] setTexture:mtlTex atIndex:it.arg_id];
                         }
                         bool slotWritable = isStorageSet &&
-                            (it.arg_id < rec.setSlotWritable[it.set].size()
-                                ? (rec.setSlotWritable[it.set][it.arg_id] != 0u)
+                            (it.arg_id < slotWritableCount[it.set]
+                                ? (slotWritablePtr[it.set][it.arg_id] != 0u)
                                 : true);
                         bool canWrite = (slotWritable && (curTexUsage & MTLTextureUsageShaderWrite) != 0);
                         if (canWrite && tit->second.isTextureBufferFallback != 0u) {
@@ -7540,12 +7571,12 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                         }
                     }
                 } else if (it.kind == 2u) {
-                    if (kinds[it.arg_id] != 2u || it.handle == 0u) continue;
+                    if (slotKind != 2u || it.handle == 0u) continue;
                     auto smpit = ctx->samplers.find(it.handle);
                     if (smpit != ctx->samplers.end() && smpit->second.sampler) {
                         if (directSet && smpit->second.resourceId != 0ull) {
                             uint64_t word = smpit->second.resourceId;
-                            std::memcpy(setDstPtr[it.set] + rec.setSlotByteOffset[it.set][it.arg_id], &word, sizeof(word));
+                            std::memcpy(setDstPtr[it.set] + slotByteOffPtr[it.set][it.arg_id], &word, sizeof(word));
                         } else {
                             if (!setEncBound[it.set]) {
                                 [setEnc[it.set] setArgumentBuffer:setBuf[it.set] offset:static_cast<NSUInteger>(setOff[it.set])];
@@ -7717,7 +7748,8 @@ static rbx_metal_status_t ExecuteDrawIndexedLocked(
     uint32_t index_count,
     uint32_t instance_count,
     int32_t base_vertex,
-    uint32_t base_instance) {
+    uint32_t base_instance,
+    uint64_t preloadedNextSeq = 0ull) {
     if (index_count == 0u || instance_count == 0u) return RBX_METAL_OK;
     if (!rbx_metal::HasActiveRenderEncLocked(ctx)) {
         return RBX_METAL_ERR_PIPELINE;
@@ -7776,7 +7808,9 @@ static rbx_metal_status_t ExecuteDrawIndexedLocked(
                                    baseVertex:base_vertex
                                  baseInstance:base_instance];
     }
-    uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+    uint64_t nextSeq = (preloadedNextSeq != 0ull)
+        ? preloadedNextSeq
+        : (ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u);
     rbx_metal::TouchBufferInActiveCmdLocked(
         ctx, it->second, nextSeq, index_offset, static_cast<uint64_t>(effIndexCount) * idxAlign, /*isWrite=*/false);
     CommitActiveRenderWritesLocked(ctx);
@@ -7811,6 +7845,7 @@ rbx_metal_status_t rbx_metal_cmd_submit_graphics_draw(
     if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
 
     std::lock_guard<std::mutex> lock(ctx->mutex);
+    uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
     uint32_t stageFlags = 0u;
     if (!rbx_metal::HasActiveRenderEncLocked(ctx)) {
         if (out_stage_flags) *out_stage_flags = 0u;
@@ -7829,7 +7864,7 @@ rbx_metal_status_t rbx_metal_cmd_submit_graphics_draw(
         }
     }
     if ((flags & RBX_METAL_DRAW_FLAG_SET_VBS) != 0u && submit->vb_binds && submit->vb_count > 0u) {
-        rbx_metal_status_t st = ApplyVertexBuffersBatchLocked(ctx, submit->vb_binds, submit->vb_count);
+        rbx_metal_status_t st = ApplyVertexBuffersBatchLocked(ctx, submit->vb_binds, submit->vb_count, nextSeq);
         if (st != RBX_METAL_OK) {
             if (!rbx_metal::HasActiveRenderEncLocked(ctx)) stageFlags &= ~1u;
             if (out_stage_flags) *out_stage_flags = stageFlags;
@@ -7871,7 +7906,8 @@ rbx_metal_status_t rbx_metal_cmd_submit_graphics_draw(
             submit->vs_item_count,
             submit->vs_buffer_sizes,
             submit->vs_buffer_size_count,
-            &rp);
+            &rp,
+            nextSeq);
         if (st != RBX_METAL_OK || rp == 0u) {
             if (rp == 0u) stageFlags &= ~1u;
             if (out_stage_flags) *out_stage_flags = stageFlags;
@@ -7890,7 +7926,8 @@ rbx_metal_status_t rbx_metal_cmd_submit_graphics_draw(
             submit->fs_item_count,
             submit->fs_buffer_sizes,
             submit->fs_buffer_size_count,
-            &rp);
+            &rp,
+            nextSeq);
         if (st != RBX_METAL_OK || rp == 0u) {
             if (rp == 0u) stageFlags &= ~1u;
             if (out_stage_flags) *out_stage_flags = stageFlags;
@@ -7911,7 +7948,8 @@ rbx_metal_status_t rbx_metal_cmd_submit_graphics_draw(
                 submit->count,
                 submit->instance_count,
                 submit->base_vertex,
-                submit->base_instance);
+                submit->base_instance,
+                nextSeq);
         } else {
             drawSt = ExecuteDrawLocked(
                 ctx,
