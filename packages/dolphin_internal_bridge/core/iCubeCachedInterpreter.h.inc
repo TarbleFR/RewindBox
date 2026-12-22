@@ -484,6 +484,15 @@ private:
   static std::vector<AnyCallback> GetCmpBranchLinkCallbacks();
   // Shared out-of-line cold dynamic target-cache miss handler for folded LinkBlock trampolines.
   static s32 LinkBlockDynMiss(PowerPC::PowerPCState& ppc_state, const void* payload);
+  // RewindBox CIR+: 16-byte leaf mfmsr and statically linked mtmsr for OSDisable/RestoreInterrupts.
+  struct MtmsrLinkOperands;
+  template <bool chain>
+  static s32 MfmsrCold(PowerPC::PowerPCState& ppc_state, const void* payload);
+  template <bool chain>
+  static s32 MfmsrFast(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 MtmsrCold(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 MtmsrLink(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 MtmsrLink(std::ostream& stream, const void* payload);
   // iCube: long blocks (MAIN_CIR_LONG_BLOCKS). With the analyzer's conditional-continue and
   // branch-follow options on, a branch is no longer always the last instruction of a block. After a
   // mid-block conditional branch this record decides: npc == the next instruction of the block means
@@ -810,6 +819,14 @@ struct CachedInterpreter::CmpBranchLinkOperands
   u8 rb;
   u8 crfd;
   u8 bo_true;
+};
+
+struct CachedInterpreter::MtmsrLinkOperands
+{
+  LinkBlockOperands link;
+  u32 current_pc;
+  UGeckoInstruction inst;
+  u32 pad;
 };
 
 struct CachedInterpreter::ContinueIfNpcOperands

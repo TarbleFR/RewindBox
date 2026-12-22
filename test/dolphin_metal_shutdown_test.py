@@ -547,6 +547,12 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         ).read_text(encoding='utf-8')
         self.assertIn('GetCmpBranchLinkCallbacks()', cir_disasm)
         self.assertIn('GetBranchCondLinkCallbacks()', cir_disasm)
+        self.assertIn('struct MtmsrLinkOperands', cir_h)
+        self.assertIn('CachedInterpreter::MfmsrFast(', cir)
+        self.assertIn('CachedInterpreter::MtmsrLink(', cir)
+        self.assertIn('CachedInterpreter::MtmsrCold(', cir)
+        self.assertIn('ppc_state.pagetable_update_pending', cir)
+        self.assertIn('AnyCallback{MtmsrLink}', cir_disasm)
         self.assertIn('skip directly to next event gap in CoreTimingManager::Idle', patch_src)
         overlay = (ROOT / 'packages/dolphin_internal_bridge/ios/Classes/DolphinPerformanceOverlay.mm').read_text(
             encoding='utf-8')

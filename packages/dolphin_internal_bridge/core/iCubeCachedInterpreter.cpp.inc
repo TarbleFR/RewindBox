@@ -4315,6 +4315,66 @@ std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetCmpBranchLinkC
   };
 }
 
+template <bool chain>
+[[gnu::noinline]] s32 CachedInterpreter::MfmsrCold(PowerPC::PowerPCState& ppc_state,
+                                                   const void* payload)
+{
+  const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
+  Interpreter::mfmsr(*s_interpreter, inst);
+  CI_CHAIN_EXIT(chain, payload, sizeof(CompactInstOperands));
+}
+
+template <bool chain>
+s32 CachedInterpreter::MfmsrFast(PowerPC::PowerPCState& ppc_state, const void* payload)
+{
+  const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
+  if (ppc_state.msr.PR) [[unlikely]]
+    CI_MUSTTAIL return MfmsrCold<chain>(ppc_state, payload);
+  ppc_state.gpr[inst.RD] = ppc_state.msr.Hex;
+  CI_CHAIN_EXIT(chain, payload, sizeof(CompactInstOperands));
+}
+
+[[gnu::noinline]] s32 CachedInterpreter::MtmsrCold(PowerPC::PowerPCState& ppc_state,
+                                                   const void* payload)
+{
+  const auto& operands = *static_cast<const MtmsrLinkOperands*>(payload);
+  ppc_state.pc = operands.current_pc;
+  ppc_state.npc = operands.current_pc + 4;
+  Interpreter::mtmsr(*s_interpreter, operands.inst);
+  ppc_state.pc = ppc_state.npc;
+  ppc_state.downcount -= operands.link.downcount;
+  return 0;
+}
+
+s32 CachedInterpreter::MtmsrLink(PowerPC::PowerPCState& ppc_state, const void* payload)
+{
+  static_assert(offsetof(MtmsrLinkOperands, link) == 0);
+  static_assert(sizeof(MtmsrLinkOperands) % alignof(AnyCallback) == 0);
+  const auto& operands = *static_cast<const MtmsrLinkOperands*>(payload);
+  const UReg_MSR old_msr{ppc_state.msr.Hex};
+  const UReg_MSR new_msr{ppc_state.gpr[operands.inst.RS]};
+  UReg_MSR diff{old_msr.Hex ^ new_msr.Hex};
+  diff.EE = 0;
+  if (old_msr.PR || diff.Hex != 0 || ppc_state.Exceptions != 0 ||
+      ppc_state.pagetable_update_pending ||
+      (ppc_state.fpscr.FEX && (new_msr.FE0 || new_msr.FE1))) [[unlikely]]
+  {
+    CI_MUSTTAIL return MtmsrCold(ppc_state, payload);
+  }
+  ppc_state.msr.Hex = new_msr.Hex;
+  const u32 next_pc = operands.link.expected_pc;
+  CI_FOLLOW_LINKED_EXIT(operands.link, next_pc, true);
+}
+
+s32 CachedInterpreter::MtmsrLink(std::ostream& stream, const void* payload)
+{
+  const auto& operands = *static_cast<const MtmsrLinkOperands*>(payload);
+  fmt::println(stream, "MtmsrLink(pc={:#010x}, inst={:#010x}, downcount={}, next={:#010x}, rel={})",
+               operands.current_pc, operands.inst.hex, operands.link.downcount,
+               operands.link.expected_pc, operands.link.rel);
+  return sizeof(AnyCallback) + sizeof(operands);
+}
+
 // iCube: long blocks. See the declaration. The continue target is chosen at run time, so like
 // LinkBlock it tests the target's tag itself instead of relying on an emit-time patch; the fall-in
 // path (the block ends here) is the ordinary chain exit into the exit records.
@@ -6844,6 +6904,8 @@ CachedInterpreter::AnyCallback
 CachedInterpreter::GetInterpretDirectCallback(void (*func)(Interpreter&, UGeckoInstruction),
                                               bool chain)
 {
+  if (func == &Interpreter::mfmsr)
+    return chain ? AnyCallback{MfmsrFast<true>} : AnyCallback{MfmsrFast<false>};
   if (const AnyCallback fast =
           chain ? FastFpHandlers::Pick<false, true>(func, s_ps_neon_direct) :
                   FastFpHandlers::Pick<false, false>(func, s_ps_neon_direct))
@@ -6882,6 +6944,8 @@ CachedInterpreter::GetInterpretDirectNoFPRFCallback(void (*func)(Interpreter&, U
 std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetInterpretDirectCallbacks()
 {
   std::vector<AnyCallback> callbacks;
+  callbacks.push_back(AnyCallback{MfmsrFast<false>});
+  callbacks.push_back(AnyCallback{MfmsrFast<true>});
   FastFpHandlers::AppendDisasmCallbacks(callbacks);
 #define CIR_DIRECT_BOTH(name)                                                                      \
   callbacks.push_back(AnyCallback{InterpretDirect<&Interpreter::name, false>});                    \
@@ -9322,6 +9386,34 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
           else if (merged_terminal != 0)
           {
             // Folded into the LinkBlock that WriteEndBlock emits below: no terminal record.
+          }
+          else if (op.canEndBlock && can_fold_link && op.inst.OPCD == 31 && op.inst.SUBOP10 == 146)
+          {
+            // RewindBox CIR+: statically link pure MSR.EE toggles (OSDisableInterrupts /
+            // OSRestoreInterrupts) straight into pc + 4; any other MSR bit, pending exception,
+            // or privilege fault falls back to Interpreter::mtmsr and returns to the dispatcher.
+            const u32 link_target = js.compilerPC + 4;
+            const MtmsrLinkOperands mtmsr_link = {
+                {js.downcountAmount, js.numLoadStoreInst, js.numFloatingPointInst, link_target,
+                 static_cast<u32>(js.curBlock->feature_flags), 0, js.blockStart, 0, 0, 0, 0, 5, 0},
+                js.compilerPC,
+                op.inst,
+                0};
+            u8* const callback_site = GetWritableCodePtr();
+            WriteChainable(AnyCallback{MtmsrLink}, &mtmsr_link, sizeof(mtmsr_link), 0, 0, 0);
+            if (!HasWriteFailed())
+            {
+              JitBlock::LinkData ld{};
+              ld.exitPtrs = callback_site;
+#ifdef _M_ARM_64
+              ld.exitFarcode = nullptr;
+#endif
+              ld.exitAddress = link_target;
+              ld.linkStatus = false;
+              ld.call = false;
+              js.curBlock->linkData.push_back(ld);
+            }
+            folded_link_emitted = true;
           }
           else if (mid_block_terminal && op.inst.OPCD == 18 && !IsDebuggingEnabled() &&
                    op.branchAction != PPCAnalyst::BranchAction::IdleLoop && !op.branchIsCtrIdleLoop)
