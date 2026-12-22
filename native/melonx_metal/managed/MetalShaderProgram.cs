@@ -2543,7 +2543,82 @@ internal sealed class MetalProgram : IProgram
             try
             {
                 bool allOk = stages != null && stages.Length > 0;
-                if (allOk)
+                DeferredStageRef? fastVs = null;
+                DeferredStageRef? fastFs = null;
+                if (allOk && !fromWorker && !_isCompute && stages.Length == 2)
+                {
+                    for (int i = 0; i < stages.Length; i++)
+                    {
+                        if (stages[i].Stage == ShaderStage.Vertex) fastVs = stages[i];
+                        else if (stages[i].Stage == ShaderStage.Fragment) fastFs = stages[i];
+                    }
+                }
+
+                if (fastVs.HasValue && fastFs.HasValue)
+                {
+                    bool haveVs = _shaderCache != null
+                        ? _shaderCache.StagePool.TryRentStageBytes(fastVs.Value.Entry, out byte[] vsBuf, out int vsLen, out bool vsRented)
+                        : MetalDeferredStagePool.TryRentDecompressed(fastVs.Value.Entry, out vsBuf, out vsLen, out vsRented);
+                    bool haveFs = haveVs && (_shaderCache != null
+                        ? _shaderCache.StagePool.TryRentStageBytes(fastFs.Value.Entry, out byte[] fsBuf, out int fsLen, out bool fsRented)
+                        : MetalDeferredStagePool.TryRentDecompressed(fastFs.Value.Entry, out fsBuf, out fsLen, out fsRented));
+                    if (!haveVs)
+                    {
+                        fsBuf = Array.Empty<byte>();
+                        fsLen = 0;
+                        fsRented = false;
+                    }
+                    try
+                    {
+                        if (!haveVs || !haveFs)
+                        {
+                            if (Interlocked.Increment(ref _silentStageFailWarnCount) <= 16)
+                            {
+                                Logger.Warning?.Print(LogClass.Gpu, $"Metal deferred stage byte read failed for stage {(!haveVs ? ShaderStage.Vertex : ShaderStage.Fragment)}.");
+                            }
+                            allOk = false;
+                        }
+                        else if (CompileVertexAndFragmentParallel(
+                                     vsBuf,
+                                     vsLen,
+                                     fsBuf,
+                                     fsLen,
+                                     initFlipVertY,
+                                     out ulong vsHandle,
+                                     out RbxMetalShaderBinding[] vsBindings,
+                                     out uint vsFirstVb,
+                                     out bool vsNeedsSizes,
+                                     out ulong fsHandle,
+                                     out RbxMetalShaderBinding[] fsBindings,
+                                     out bool fsNeedsSizes))
+                        {
+                            _vertexVariantBindings[initVsIdx] = vsBindings;
+                            _vertexVariantSetsMasks[initVsIdx] = ComputeBindingSetsMask(vsBindings);
+                            _vertexVariantFirstVbSlots[initVsIdx] = vsFirstVb;
+                            _vertexVariantNeedsSizes[initVsIdx] = vsNeedsSizes;
+                            Volatile.Write(ref _initialVertexVariantIdx, initVsIdx);
+                            Volatile.Write(ref _vertexVariantHandles[initVsIdx], vsHandle);
+                            Volatile.Write(ref _vertexVariantAttempted[initVsIdx], 1);
+                            _vertexDeclaresPointSize = fastVs.Value.Entry.DeclaresPointSize;
+                            _vertexStageKey = fastVs.Value.Key;
+                            _vertexStageEntry = fastVs.Value.Entry;
+                            _fragmentShaderHandle = fsHandle;
+                            _fragmentBindings = fsBindings;
+                            _fragmentSetsMask = ComputeBindingSetsMask(fsBindings);
+                            _needsFragmentBufferSizes = fsNeedsSizes;
+                        }
+                        else
+                        {
+                            allOk = false;
+                        }
+                    }
+                    finally
+                    {
+                        if (fsRented) ArrayPool<byte>.Shared.Return(fsBuf);
+                        if (vsRented) ArrayPool<byte>.Shared.Return(vsBuf);
+                    }
+                }
+                else if (allOk)
                 {
                     for (int i = 0; i < stages.Length; i++)
                     {
@@ -2754,7 +2829,70 @@ internal sealed class MetalProgram : IProgram
                 ShaderSource[] sources = _sources ?? Array.Empty<ShaderSource>();
                 bool allOk = sources.Length > 0;
                 byte[] vertexSpirv = null;
-                for (int i = 0; i < sources.Length; i++)
+                byte[] parallelVsSpirv = null;
+                byte[] parallelFsSpirv = null;
+                if (allOk && !fromWorker && !_isCompute)
+                {
+                    bool validForParallel = true;
+                    int vsCount = 0;
+                    int fsCount = 0;
+                    for (int i = 0; i < sources.Length; i++)
+                    {
+                        ShaderSource src = sources[i];
+                        if (src.BinaryCode == null || src.BinaryCode.Length < 16 || src.Language != TargetLanguage.Spirv)
+                        {
+                            if (src.Stage is ShaderStage.Geometry or ShaderStage.TessellationControl or ShaderStage.TessellationEvaluation)
+                            {
+                                continue;
+                            }
+                            validForParallel = false;
+                            break;
+                        }
+                        if (src.Stage == ShaderStage.Vertex) { parallelVsSpirv = src.BinaryCode; vsCount++; }
+                        else if (src.Stage == ShaderStage.Fragment) { parallelFsSpirv = src.BinaryCode; fsCount++; }
+                    }
+                    if (!validForParallel || vsCount != 1 || fsCount != 1)
+                    {
+                        parallelVsSpirv = null;
+                        parallelFsSpirv = null;
+                    }
+                }
+
+                if (parallelVsSpirv != null && parallelFsSpirv != null)
+                {
+                    if (CompileVertexAndFragmentParallel(
+                            parallelVsSpirv,
+                            parallelVsSpirv.Length,
+                            parallelFsSpirv,
+                            parallelFsSpirv.Length,
+                            initFlipVertY,
+                            out ulong vsHandle,
+                            out RbxMetalShaderBinding[] vsBindings,
+                            out uint vsFirstVb,
+                            out bool vsNeedsSizes,
+                            out ulong fsHandle,
+                            out RbxMetalShaderBinding[] fsBindings,
+                            out bool fsNeedsSizes))
+                    {
+                        _vertexVariantBindings[initVsIdx] = vsBindings;
+                        _vertexVariantSetsMasks[initVsIdx] = ComputeBindingSetsMask(vsBindings);
+                        _vertexVariantFirstVbSlots[initVsIdx] = vsFirstVb;
+                        _vertexVariantNeedsSizes[initVsIdx] = vsNeedsSizes;
+                        Volatile.Write(ref _initialVertexVariantIdx, initVsIdx);
+                        Volatile.Write(ref _vertexVariantHandles[initVsIdx], vsHandle);
+                        Volatile.Write(ref _vertexVariantAttempted[initVsIdx], 1);
+                        vertexSpirv = parallelVsSpirv;
+                        _fragmentShaderHandle = fsHandle;
+                        _fragmentBindings = fsBindings;
+                        _fragmentSetsMask = ComputeBindingSetsMask(fsBindings);
+                        _needsFragmentBufferSizes = fsNeedsSizes;
+                    }
+                    else
+                    {
+                        allOk = false;
+                    }
+                }
+                else for (int i = 0; i < sources.Length; i++)
                 {
                     ShaderSource src = sources[i];
                     if (src.BinaryCode == null || src.BinaryCode.Length < 16 || src.Language != TargetLanguage.Spirv)
@@ -2878,6 +3016,140 @@ internal sealed class MetalProgram : IProgram
             {
                 _sources = null;
                 SignalWaiters();
+            }
+        }
+    }
+
+    private bool CompileVertexAndFragmentParallel(
+        byte[] vsBuf,
+        int vsLen,
+        byte[] fsBuf,
+        int fsLen,
+        bool initFlipVertY,
+        out ulong vsHandle,
+        out RbxMetalShaderBinding[] vsBindings,
+        out uint vsFirstVb,
+        out bool vsNeedsSizes,
+        out ulong fsHandle,
+        out RbxMetalShaderBinding[] fsBindings,
+        out bool fsNeedsSizes)
+    {
+        vsHandle = 0;
+        vsBindings = Array.Empty<RbxMetalShaderBinding>();
+        vsFirstVb = 0;
+        vsNeedsSizes = false;
+        fsHandle = 0;
+        fsBindings = Array.Empty<RbxMetalShaderBinding>();
+        fsNeedsSizes = false;
+
+        int fsClaimed = 0;
+        bool fsCompiled = false;
+        ulong workerFsHandle = 0;
+        RbxMetalShaderBinding[] workerFsBindings = Array.Empty<RbxMetalShaderBinding>();
+        bool workerFsNeedsSizes = false;
+        bool fsJoined = false;
+
+        using var fsDone = new ManualResetEventSlim(false);
+        // Work-stealing urgent dispatch: RenderThread compiles VS on its own MTL4Compiler while an
+        // idle DemandCompile worker compiles FS on its own MTL4Compiler. If both workers are busy
+        // or the scheduler is shutting down, RenderThread steals FS inline with zero deadlock risk.
+        _scheduler.Enqueue(() =>
+        {
+            if (Interlocked.CompareExchange(ref fsClaimed, 1, 0) != 0)
+            {
+                return;
+            }
+            try
+            {
+                if (Volatile.Read(ref _disposed) == 0)
+                {
+                    fsCompiled = CompileSingleStage(
+                        fsBuf.AsSpan(0, fsLen),
+                        RbxMetalShaderStage.Fragment,
+                        enablePointSize: false,
+                        flipVertY: false,
+                        out workerFsHandle,
+                        out workerFsBindings,
+                        out _,
+                        out workerFsNeedsSizes,
+                        out _);
+                }
+            }
+            catch
+            {
+                fsCompiled = false;
+            }
+            finally
+            {
+                fsDone.Set();
+            }
+        }, demand: true, urgent: true);
+
+        bool vsOk = false;
+        bool succeeded = false;
+        try
+        {
+            vsOk = CompileSingleStage(
+                vsBuf.AsSpan(0, vsLen),
+                RbxMetalShaderStage.Vertex,
+                enablePointSize: false,
+                flipVertY: initFlipVertY,
+                out vsHandle,
+                out vsBindings,
+                out vsFirstVb,
+                out vsNeedsSizes,
+                out _);
+
+            if (Interlocked.CompareExchange(ref fsClaimed, 1, 0) == 0)
+            {
+                fsJoined = true;
+                if (vsOk && Volatile.Read(ref _disposed) == 0)
+                {
+                    fsCompiled = CompileSingleStage(
+                        fsBuf.AsSpan(0, fsLen),
+                        RbxMetalShaderStage.Fragment,
+                        enablePointSize: false,
+                        flipVertY: false,
+                        out workerFsHandle,
+                        out workerFsBindings,
+                        out _,
+                        out workerFsNeedsSizes,
+                        out _);
+                }
+            }
+            else
+            {
+                fsDone.Wait();
+                fsJoined = true;
+            }
+
+            if (vsOk && fsCompiled && vsHandle != 0 && workerFsHandle != 0)
+            {
+                fsHandle = workerFsHandle;
+                fsBindings = workerFsBindings;
+                fsNeedsSizes = workerFsNeedsSizes;
+                succeeded = true;
+                return true;
+            }
+            return false;
+        }
+        finally
+        {
+            if (!fsJoined && Interlocked.CompareExchange(ref fsClaimed, 1, 0) != 0)
+            {
+                fsDone.Wait();
+            }
+            if (!succeeded)
+            {
+                if (workerFsHandle != 0)
+                {
+                    MetalRhiNative.ShaderDestroy(_device, workerFsHandle);
+                }
+                if (vsHandle != 0)
+                {
+                    MetalRhiNative.ShaderDestroy(_device, vsHandle);
+                    vsHandle = 0;
+                }
             }
         }
     }
