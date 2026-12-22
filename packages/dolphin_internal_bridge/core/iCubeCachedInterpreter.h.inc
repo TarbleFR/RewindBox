@@ -838,7 +838,8 @@ struct CachedInterpreter::ExecuteFusedGpCopyOperands
   u8 rb;
   s16 load_off[kMaxPairs];
   u8 dest[kMaxPairs];
-  u8 pad[2];  // keeps sizeof a multiple of alignof(AnyCallback); asserted in ExecuteFusedGpCopy
+  u8 kind;    // 0=lbz/stb, 1=lwz/stw, 2=lfs/stfs, 3=lfd/stfd, 4=psq_l/psq_st
+  u8 psq_wi;  // for kind==4: (W << 3) | I
 };
 
 // iCube: payload for the dead CR-flag elimination validate harness (MAIN_CIR_DEAD_FLAG_ELIM_VALIDATE).

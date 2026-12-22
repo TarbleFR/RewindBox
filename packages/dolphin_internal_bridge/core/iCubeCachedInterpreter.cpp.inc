@@ -206,6 +206,12 @@ constexpr u32 CI_MakeDForm(u32 opcd, u32 rd, u32 ra, s16 displacement)
   return (opcd << 26) | (rd << 21) | (ra << 16) | (static_cast<u32>(displacement) & 0xFFFF);
 }
 
+constexpr u32 CI_MakePsqDForm(u32 opcd, u32 rd, u32 ra, u32 w, u32 i_gqr, s16 displacement)
+{
+  return (opcd << 26) | (rd << 21) | (ra << 16) | ((w & 1u) << 15) | ((i_gqr & 7u) << 12) |
+         (static_cast<u32>(displacement) & 0xFFFu);
+}
+
 }  // namespace
 
 // iCube: record chaining (see CachedInterpreterEmitter::WriteChainable). A chain-capable record leaves
@@ -5154,28 +5160,67 @@ s32 CachedInterpreter::ExecuteFusedGpCopy(PowerPC::PowerPCState& ppc_state,
 
   const u32 store_ea = ppc_state.gpr[operands.rb] + static_cast<u32>(s32{operands.store_off});
   const u32 load_base = ppc_state.gpr[operands.ra];
+  const u8 kind = operands.kind;
+  const bool psq_single = (operands.psq_wi >> 3) != 0;
+  const u32 elem_size = (kind == 0) ? 1u :
+                        (kind == 1 || kind == 2) ? 4u :
+                        (kind == 3) ? 8u :
+                                      (psq_single ? 4u : 8u);
+  const u32 align_mask = (kind == 0) ? 0u : 3u;
   const u32 span_first = load_base + static_cast<u32>(s32{operands.load_min});
-  const u32 span_last = load_base + static_cast<u32>(s32{operands.load_max});
+  const u32 span_last = load_base + static_cast<u32>(s32{operands.load_max}) + (elem_size - 1u);
   const u8* const page = CI_PagePtr(ppc_state, span_first);
-  if (page == nullptr ||
+  bool psq_ok = true;
+  if (kind == 4)
+  {
+    const UGQR gqr(ppc_state.spr[SPR_GQR0 + (operands.psq_wi & 7u)]);
+    psq_ok = HID2(ppc_state).LSQE != 0 && gqr.ld_type == QUANTIZE_FLOAT &&
+             gqr.st_type == QUANTIZE_FLOAT;
+  }
+  if (page == nullptr || span_last < span_first ||
       (span_first >> PowerPC::BAT_INDEX_SHIFT) != (span_last >> PowerPC::BAT_INDEX_SHIFT) ||
-      !CI_IsGatherPipeWrite(ppc_state, store_ea)) [[unlikely]]
+      ((load_base | store_ea) & align_mask) != 0 ||
+      ((store_ea & 0xFFFu) + elem_size) > 0x1000u || (kind != 0 && ppc_state.msr.LE) ||
+      !psq_ok || !CI_IsGatherPipeWrite(ppc_state, store_ea)) [[unlikely]]
   {
     s_gp_fuse_fallbacks.fetch_add(1, std::memory_order_relaxed);
     if (s_cir_profile) [[unlikely]]
       ++s_gp_fused_fallbacks;
     for (u32 k = 0; k < operands.count; ++k)
     {
-      const MicroOpPayload load{operands.dest[k], operands.ra, 0, 0,
-                                CI_MakeDForm(34, operands.dest[k], operands.ra,
-                                             operands.load_off[k])};
-      if (!CI_MicroMemAccess<CIMemKind::LBZ, false, false>(ppc_state, load)) [[unlikely]]
-        CI_SlowMem<CIMemKind::LBZ, false, false>(ppc_state, load);
-      const MicroOpPayload store{operands.dest[k], operands.rb, 0, 0,
-                                 CI_MakeDForm(38, operands.dest[k], operands.rb,
-                                              operands.store_off)};
-      if (!CI_MicroMemAccess<CIMemKind::STB, false, false>(ppc_state, store)) [[unlikely]]
-        CI_SlowMem<CIMemKind::STB, false, false>(ppc_state, store);
+      u32 l_word = 0;
+      u32 s_word = 0;
+      switch (kind)
+      {
+      case 0:
+        l_word = CI_MakeDForm(34, operands.dest[k], operands.ra, operands.load_off[k]);
+        s_word = CI_MakeDForm(38, operands.dest[k], operands.rb, operands.store_off);
+        break;
+      case 1:
+        l_word = CI_MakeDForm(32, operands.dest[k], operands.ra, operands.load_off[k]);
+        s_word = CI_MakeDForm(36, operands.dest[k], operands.rb, operands.store_off);
+        break;
+      case 2:
+        l_word = CI_MakeDForm(48, operands.dest[k], operands.ra, operands.load_off[k]);
+        s_word = CI_MakeDForm(52, operands.dest[k], operands.rb, operands.store_off);
+        break;
+      case 3:
+        l_word = CI_MakeDForm(50, operands.dest[k], operands.ra, operands.load_off[k]);
+        s_word = CI_MakeDForm(54, operands.dest[k], operands.rb, operands.store_off);
+        break;
+      default:
+      {
+        const u32 w = (operands.psq_wi >> 3) & 1u;
+        const u32 i_gqr = operands.psq_wi & 7u;
+        l_word = CI_MakePsqDForm(56, operands.dest[k], operands.ra, w, i_gqr, operands.load_off[k]);
+        s_word = CI_MakePsqDForm(60, operands.dest[k], operands.rb, w, i_gqr, operands.store_off);
+        break;
+      }
+      }
+      const UGeckoInstruction l_inst{l_word};
+      Interpreter::GetInterpreterOp(l_inst)(*s_interpreter, l_inst);
+      const UGeckoInstruction s_inst{s_word};
+      Interpreter::GetInterpreterOp(s_inst)(*s_interpreter, s_inst);
     }
     return sizeof(AnyCallback) + sizeof(operands);
   }
@@ -5187,8 +5232,86 @@ s32 CachedInterpreter::ExecuteFusedGpCopy(PowerPC::PowerPCState& ppc_state,
     ++s_gp_fused_runs;
     s_gp_fused_pairs += operands.count;
   }
-  CI_GatherPipeCopyBytes(ppc_state, page, load_base, operands.load_off, operands.dest,
-                         operands.count, [] { s_gpfifo->FastCheckGatherPipe(); });
+  if (kind == 0)
+  {
+    CI_GatherPipeCopyBytes(ppc_state, page, load_base, operands.load_off, operands.dest,
+                           operands.count, [] { s_gpfifo->FastCheckGatherPipe(); });
+  }
+  else
+  {
+    u8* gp = ppc_state.gather_pipe_ptr;
+    auto flush_if_full = [&]() {
+      if (static_cast<std::size_t>(gp - ppc_state.gather_pipe_base_ptr) >=
+          GPFifo::GATHER_PIPE_SIZE) [[unlikely]]
+      {
+        ppc_state.gather_pipe_ptr = gp;
+        s_gpfifo->FastCheckGatherPipe();
+        gp = ppc_state.gather_pipe_ptr;
+      }
+    };
+    if (kind == 1)
+    {
+      for (u32 k = 0; k < operands.count; ++k)
+      {
+        const u32 ea = load_base + static_cast<u32>(s32{operands.load_off[k]});
+        const u32 raw = CI_ReadHost<u32>(page + (ea & CI_PAGE_OFFSET_MASK));
+        ppc_state.gpr[operands.dest[k]] = Common::swap32(raw);
+        std::memcpy(gp, &raw, sizeof(u32));
+        gp += sizeof(u32);
+        flush_if_full();
+      }
+    }
+    else if (kind == 2)
+    {
+      for (u32 k = 0; k < operands.count; ++k)
+      {
+        const u32 ea = load_base + static_cast<u32>(s32{operands.load_off[k]});
+        const u32 raw = CI_ReadHost<u32>(page + (ea & CI_PAGE_OFFSET_MASK));
+        const u64 widened = ConvertToDouble(Common::swap32(raw));
+        ppc_state.ps[operands.dest[k]].Fill(widened);
+        const u32 out_be = Common::swap32(ConvertToSingle(widened));
+        std::memcpy(gp, &out_be, sizeof(u32));
+        gp += sizeof(u32);
+        flush_if_full();
+      }
+    }
+    else if (kind == 3)
+    {
+      for (u32 k = 0; k < operands.count; ++k)
+      {
+        const u32 ea = load_base + static_cast<u32>(s32{operands.load_off[k]});
+        const u64 raw = CI_ReadHost<u64>(page + (ea & CI_PAGE_OFFSET_MASK));
+        ppc_state.ps[operands.dest[k]].SetPS0(Common::swap64(raw));
+        std::memcpy(gp, &raw, sizeof(u64));
+        gp += sizeof(u64);
+        flush_if_full();
+      }
+    }
+    else  // kind == 4: psq_l / psq_st FLOAT
+    {
+      for (u32 k = 0; k < operands.count; ++k)
+      {
+        const u32 ea = load_base + static_cast<u32>(s32{operands.load_off[k]});
+        const u8* const src = page + (ea & CI_PAGE_OFFSET_MASK);
+        const u64 ps0 = ConvertToDouble(Common::swap32(CI_ReadHost<u32>(src)));
+        const u64 ps1 =
+            psq_single ? std::bit_cast<u64>(1.0) :
+                         ConvertToDouble(Common::swap32(CI_ReadHost<u32>(src + sizeof(u32))));
+        ppc_state.ps[operands.dest[k]].SetBoth(ps0, ps1);
+        const u32 w0 = Common::swap32(ConvertToSingleFTZ(ps0));
+        std::memcpy(gp, &w0, sizeof(u32));
+        gp += sizeof(u32);
+        if (!psq_single)
+        {
+          const u32 w1 = Common::swap32(ConvertToSingleFTZ(ps1));
+          std::memcpy(gp, &w1, sizeof(u32));
+          gp += sizeof(u32);
+        }
+        flush_if_full();
+      }
+    }
+    ppc_state.gather_pipe_ptr = gp;
+  }
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
@@ -6452,22 +6575,75 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
           // emit-time constant and lets the handler use the direct page tables), and off under the
           // fusion validate harness for the same reason mem_micro_op is: its reference double-run
           // cannot repeat an MMIO access, and a gather-pipe store is one.
-          const auto gp_pair_at = [&](u32 k) -> std::optional<std::pair<u32, u32>> {
-            // Returns (dest, load_displacement) when code[k]/code[k+1] are an lbz/stb pair that
-            // feeds the store from the load, both plain D-form with a non-zero base.
+          struct GpPairInfo
+          {
+            u8 kind;
+            u8 dest;
+            u8 psq_wi;
+            s16 load_off;
+            s16 store_off;
+          };
+          const auto gp_pair_at = [&](u32 k) -> std::optional<GpPairInfo> {
             if (k + 1 >= code_block.m_num_instructions)
               return std::nullopt;
             const PPCAnalyst::CodeOp& l = m_code_buffer[k];
             const PPCAnalyst::CodeOp& s = m_code_buffer[k + 1];
             if (l.skip || s.skip || l.canEndBlock || s.canEndBlock)
               return std::nullopt;
-            if (l.inst.OPCD != 34 || s.inst.OPCD != 38)  // lbz / stb, never the update forms
+            if (l.inst.RA == 0 || s.inst.RA == 0)
               return std::nullopt;
-            if (l.inst.RA == 0 || s.inst.RA == 0)  // rA == 0 forms keep the generic handler
+            if (s.inst.RS != l.inst.RD)
               return std::nullopt;
-            if (s.inst.RS != l.inst.RD)  // the store must consume the byte the load just produced
+            u8 kind = 255;
+            u8 psq_wi = 0;
+            s16 load_off = 0;
+            s16 store_off = 0;
+            if (l.inst.OPCD == 34 && s.inst.OPCD == 38)  // lbz / stb
+            {
+              kind = 0;
+              load_off = static_cast<s16>(l.inst.SIMM_16);
+              store_off = static_cast<s16>(s.inst.SIMM_16);
+            }
+            else if (l.inst.OPCD == 32 && s.inst.OPCD == 36)  // lwz / stw
+            {
+              kind = 1;
+              load_off = static_cast<s16>(l.inst.SIMM_16);
+              store_off = static_cast<s16>(s.inst.SIMM_16);
+              if ((load_off & 3) != 0)
+                return std::nullopt;
+            }
+            else if (l.inst.OPCD == 48 && s.inst.OPCD == 52)  // lfs / stfs
+            {
+              kind = 2;
+              load_off = static_cast<s16>(l.inst.SIMM_16);
+              store_off = static_cast<s16>(s.inst.SIMM_16);
+              if ((load_off & 3) != 0)
+                return std::nullopt;
+            }
+            else if (l.inst.OPCD == 50 && s.inst.OPCD == 54)  // lfd / stfd
+            {
+              kind = 3;
+              load_off = static_cast<s16>(l.inst.SIMM_16);
+              store_off = static_cast<s16>(s.inst.SIMM_16);
+              if ((load_off & 3) != 0)
+                return std::nullopt;
+            }
+            else if (l.inst.OPCD == 56 && s.inst.OPCD == 60)  // psq_l / psq_st
+            {
+              if (l.inst.W != s.inst.W || l.inst.I != s.inst.I)
+                return std::nullopt;
+              kind = 4;
+              psq_wi = static_cast<u8>((l.inst.W << 3) | (l.inst.I & 7u));
+              load_off = static_cast<s16>(l.inst.SIMM_12);
+              store_off = static_cast<s16>(s.inst.SIMM_12);
+              if ((load_off & 3) != 0)
+                return std::nullopt;
+            }
+            else
+            {
               return std::nullopt;
-            return std::make_pair(u32{l.inst.RD}, u32{static_cast<u16>(l.inst.SIMM_16)});
+            }
+            return GpPairInfo{kind, static_cast<u8>(l.inst.RD), psq_wi, load_off, store_off};
           };
           if (s_gp_copy_fusion && load_store_fast && s_mem_microops && !s_microop_fusion_validate)
           {
@@ -6475,45 +6651,33 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
             {
               const u32 ra = m_code_buffer[i].inst.RA;
               const u32 rb = m_code_buffer[i + 1].inst.RA;
-              const s16 store_off = static_cast<s16>(m_code_buffer[i + 1].inst.SIMM_16);
+              const s16 store_off = head->store_off;
               ExecuteFusedGpCopyOperands fop{};
               fop.current_pc = js.compilerPC;
               fop.ra = static_cast<u8>(ra);
               fop.rb = static_cast<u8>(rb);
               fop.store_off = store_off;
+              fop.kind = head->kind;
+              fop.psq_wi = head->psq_wi;
               u32 pairs = 0;
               for (u32 k = i; pairs < ExecuteFusedGpCopyOperands::kMaxPairs; k += 2)
               {
                 const auto pair = gp_pair_at(k);
-                if (!pair)
+                if (!pair || pair->kind != head->kind || pair->psq_wi != head->psq_wi)
                   break;
                 const PPCAnalyst::CodeOp& l = m_code_buffer[k];
                 const PPCAnalyst::CodeOp& s = m_code_buffer[k + 1];
-                // One base pair and ONE store displacement for the whole run (a constant store
-                // offset is the pipe signature; a memcpy walks it), and neither base may be
-                // clobbered by the run, or the EAs would move under the single resolution above.
-                if (l.inst.RA != ra || s.inst.RA != rb ||
-                    static_cast<s16>(s.inst.SIMM_16) != store_off)
+                if (l.inst.RA != ra || s.inst.RA != rb || pair->store_off != store_off)
                   break;
-                if (pair->first == ra || pair->first == rb)
+                // Integer loads (kind <= 1) must not clobber either base GPR; FP/PS loads write FPRs.
+                if (head->kind <= 1 && (pair->dest == ra || pair->dest == rb))
                   break;
-                fop.dest[pairs] = static_cast<u8>(pair->first);
-                fop.load_off[pairs] = static_cast<s16>(l.inst.SIMM_16);
+                fop.dest[pairs] = pair->dest;
+                fop.load_off[pairs] = pair->load_off;
                 ++pairs;
               }
-              // Minimum run length. MEASURED, not guessed: with the threshold at 4 this matcher
-              // emitted ZERO records on NFS: Underground, the title it was written for. Its rank-2
-              // block (0x8025e288, 137M runs, 5.8% of emulated cycles) is
-              //   lbz r0,0(r10) / stb r0,-0x8000(r8)
-              //   lbz r9,2(r10) / stb r9,-0x8000(r8)
-              //   lbz r0,3(r10) / stb r0,-0x8000(r8)
-              //   lbz r0,8(r29) / addi / addi / addi / cmpw / blt
-              // — exactly THREE pipe pairs before the run breaks on a load with a different base
-              // and no store. Three still amortizes: the guards are one page resolve, one BAT
-              // compare and one gather-pipe classify, against three MMIO stores that would each
-              // pay full translation plus MMU::WriteToHardware. Two does not, so the floor stays
-              // above it.
-              if (pairs >= 3)
+              const u32 min_pairs = (head->kind == 0) ? 3u : 2u;
+              if (pairs >= min_pairs)
               {
                 if (s_cir_profile) [[unlikely]]
                   ++s_gp_fused_emitted;
@@ -6525,11 +6689,14 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                   fop.load_min = std::min(fop.load_min, fop.load_off[k]);
                   fop.load_max = std::max(fop.load_max, fop.load_off[k]);
                 }
-                // Charge every consumed op but op[i] itself, which the loop top already charged —
-                // the same accounting emit_psq_seq does, so the slice downcount is op-for-op equal
-                // to the unfused path.
                 for (u32 k = 1; k < pairs * 2; ++k)
+                {
                   js.downcountAmount += m_code_buffer[i + k].opinfo->num_cycles;
+                  ++js.numLoadStoreInst;
+                  if (head->kind >= 2)
+                    ++js.numFloatingPointInst;
+                }
+                last_micro_record = nullptr;
                 WriteChainable(AnyCallback{ExecuteFusedGpCopyChained<false>},
                                AnyCallback{ExecuteFusedGpCopyChained<true>}, &fop, sizeof(fop));
                 i += pairs * 2 - 1;

@@ -134,9 +134,12 @@ template <bool write_pc>
 s32 CachedInterpreter::ExecuteFusedGpCopy(std::ostream& stream,
                                           const ExecuteFusedGpCopyOperands& operands)
 {
-  fmt::print(stream, "FusedGpCopy (pairs={}, lbz r{}+[{}..{}] -> stb {}(r{})) at PC={:#010x}\n",
-             operands.count, operands.ra, operands.load_min, operands.load_max, operands.store_off,
-             operands.rb, operands.current_pc);
+  static constexpr const char* kKindNames[5] = {"lbz/stb", "lwz/stw", "lfs/stfs", "lfd/stfd",
+                                                "psq_l/psq_st"};
+  const char* kname = operands.kind < 5 ? kKindNames[operands.kind] : "?";
+  fmt::print(stream, "FusedGpCopy (pairs={}, {} r{}+[{}..{}] -> {}(r{})) at PC={:#010x}\n",
+             operands.count, kname, operands.ra, operands.load_min, operands.load_max,
+             operands.store_off, operands.rb, operands.current_pc);
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
