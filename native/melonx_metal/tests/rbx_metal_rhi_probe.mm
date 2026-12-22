@@ -5826,10 +5826,27 @@ int main() {
             CHECK(compareBcFormat("BC7_SRGB_ALL", RBX_METAL_FMT_BC7_SRGB, kGridBX * 4u, kGridBY * 4u, 16u, bc7, 4u, 0.28f, 0.0f, 0.04f),
                   "44e BC7_SRGB all modes/partitions/rotations hardware oracle mismatch");
 
-            // Invalid BC7 mode 8 -> transparent black (0,0,0,0)
+            // Invalid BC7 mode 8 -> Khronos/Vulkan/Switch spec decodes to transparent black (0,0,0,0)
+            // (macOS hardware BC7 returns (0,0,0,1) for reserved mode 8; compare RGB=(0,0,0) vs hw and verify emu alpha==0).
             std::vector<uint8_t> bc7Inv(16u, 0u);
-            CHECK(compareBcFormat("BC7_INVALID_MODE8", RBX_METAL_FMT_BC7_UNORM, 4u, 4u, 16u, bc7Inv, 4u, 0.005f, 0.0f, 0.005f),
-                  "44e BC7 invalid mode 8 must decode to transparent black");
+            CHECK(compareBcFormat("BC7_INVALID_MODE8", RBX_METAL_FMT_BC7_UNORM, 4u, 4u, 16u, bc7Inv, 3u, 0.005f, 0.0f, 0.005f),
+                  "44e BC7 invalid mode 8 RGB must decode to black");
+            {
+                rbx_metal_texture_desc_t invD{};
+                invD.width = 4u; invD.height = 4u; invD.depth_or_layers = 1u; invD.mip_levels = 1u; invD.sample_count = 1u;
+                invD.texture_type = RBX_METAL_TEX_2D; invD.pixel_format = RBX_METAL_FMT_BC7_UNORM;
+                invD.usage = RBX_METAL_TEX_USAGE_SHADER_READ; invD.storage_hint = RBX_METAL_STORAGE_PRIVATE;
+                rbx_metal_texture_t invT = 0;
+                std::vector<float> invPx;
+                CHECK(rbx_metal_texture_create(devEmu, &invD, &invT, nullptr) == RBX_METAL_OK &&
+                      rbx_metal_texture_upload_2d(devEmu, invT, 0u, 0u, 0u, 0u, 4u, 4u, 16u, bc7Inv.data(), bc7Inv.size()) == RBX_METAL_OK &&
+                      sampleTexToRgba32F(devEmu, invT, 0u, 4u, 4u, invPx) && invPx.size() == 64u,
+                      "44e BC7 invalid mode 8 emu sample failed");
+                for (size_t i = 0u; i < 16u; ++i) {
+                    CHECK(std::fabs(invPx[i * 4u + 3u]) <= 0.005f, "44e BC7 invalid mode 8 emu alpha must be 0");
+                }
+                rbx_metal_texture_destroy(devEmu, invT);
+            }
         }
 
         // 44f. Partial mips (2x2 and 1x1) on BC3 and BC6H_UF16 + GPU CopyTo (RGBA32Uint -> BC3, BC3 -> BC3, BC6H -> BC6H)
