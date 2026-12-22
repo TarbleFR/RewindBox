@@ -3139,7 +3139,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
             collect(res.sampled_images, RBX_METAL_BIND_SAMPLED_IMAGE, true);
             collect(res.separate_images, RBX_METAL_BIND_TEXTURE, true);
             collect(res.separate_samplers, RBX_METAL_BIND_SAMPLER, false);
-            collect(res.storage_images, RBX_METAL_BIND_IMAGE, false);
+            collect(res.storage_images, RBX_METAL_BIND_IMAGE, true);
 
             for (uint32_t s = 4u; s < 8u; ++s) {
                 if (setArgBufSlot[s] != UINT32_MAX && !HasArgBufferParamForSet(mslSource, s)) {
@@ -3203,7 +3203,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                     item.texType = (kind == RBX_METAL_BIND_UBO || kind == RBX_METAL_BIND_SSBO || kind == RBX_METAL_BIND_SAMPLER)
                         ? RBX_METAL_TEX_2D
                         : InferMetalTextureType(t);
-                    item.isWritable = (effKind == RBX_METAL_BIND_SSBO || effKind == RBX_METAL_BIND_IMAGE) ? 1u : 0u;
+                    item.isWritable = (effKind == RBX_METAL_BIND_SSBO || effKind == RBX_METAL_BIND_IMAGE || (effKind == RBX_METAL_BIND_BUFFER_TEXTURE && s == 3u)) ? 1u : 0u;
                     item.runtimeWritable = (item.isWritable != 0u && writtenVars.count(r.id) != 0u) ? 1u : 0u;
                     item.isFixedArray = (!t.array.empty() && t.array_size_literal[0] && t.array[0] > 0u) ? 1u : 0u;
                     item.id = r.id;
@@ -3217,7 +3217,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
             pushItems(res.sampled_images, RBX_METAL_BIND_SAMPLED_IMAGE, true);
             pushItems(res.separate_images, RBX_METAL_BIND_TEXTURE, true);
             pushItems(res.separate_samplers, RBX_METAL_BIND_SAMPLER, false);
-            pushItems(res.storage_images, RBX_METAL_BIND_IMAGE, false);
+            pushItems(res.storage_images, RBX_METAL_BIND_IMAGE, true);
 
             uint32_t nextArgBufSlot = 0u;
             size_t extraSetBindingIdx[8]{

@@ -1149,6 +1149,78 @@ std::vector<uint32_t> BuildSampleSingleSet2FragmentSpirv() {
     return b.finish();
 }
 
+// Fragment shader sampling Set 2 binding 0 (texture3D) + Set 2 binding 1 (sampler) at (0.5, 0.5, 0.5).
+std::vector<uint32_t> BuildSampleSingleSet2Tex3DFragmentSpirv() {
+    SpirvBuilder b;
+    uint32_t fnMain = b.id();
+    uint32_t varOut = b.id();
+    uint32_t varTex = b.id();
+    uint32_t varSamp = b.id();
+    uint32_t tVoid = b.id();
+    uint32_t tFn = b.id();
+    uint32_t tFloat = b.id();
+    uint32_t tVec3 = b.id();
+    uint32_t tVec4 = b.id();
+    uint32_t tImg3D = b.id();
+    uint32_t tSamp = b.id();
+    uint32_t tSampledImg = b.id();
+    uint32_t ptrOutVec4 = b.id();
+    uint32_t ptrImg = b.id();
+    uint32_t ptrSamp = b.id();
+    uint32_t cHalf = b.id();
+    uint32_t cUvw = b.id();
+    uint32_t lbl = b.id();
+    uint32_t imgVal = b.id();
+    uint32_t sampVal = b.id();
+    uint32_t si = b.id();
+    uint32_t col = b.id();
+
+    auto fbits = [](float f) {
+        uint32_t u = 0;
+        std::memcpy(&u, &f, sizeof(u));
+        return u;
+    };
+
+    b.pushOp(17, {1}); // OpCapability Shader
+    b.pushOp(14, {0, 1}); // OpMemoryModel Logical GLSL450
+    b.pushEntryPoint(4, fnMain, "main", {varOut});
+    b.pushOp(16, {fnMain, 7}); // OriginUpperLeft
+    b.pushOp(71, {varOut, 30, 0});
+    b.pushOp(71, {varTex, 34, 2});  // Set 2
+    b.pushOp(71, {varTex, 33, 0});  // Binding 0
+    b.pushOp(71, {varSamp, 34, 2}); // Set 2
+    b.pushOp(71, {varSamp, 33, 1}); // Binding 1
+
+    b.pushOp(19, {tVoid});
+    b.pushOp(33, {tFn, tVoid});
+    b.pushOp(22, {tFloat, 32});
+    b.pushOp(23, {tVec3, tFloat, 3});
+    b.pushOp(23, {tVec4, tFloat, 4});
+    b.pushOp(43, {tFloat, cHalf, fbits(0.5f)});
+    b.pushOp(44, {tVec3, cUvw, cHalf, cHalf, cHalf});
+    b.pushOp(25, {tImg3D, tFloat, 2, 0, 0, 0, 1, 0}); // Dim3D
+    b.pushOp(26, {tSamp});
+    b.pushOp(27, {tSampledImg, tImg3D});
+    b.pushOp(32, {ptrOutVec4, 3, tVec4});
+    b.pushOp(32, {ptrImg, 0, tImg3D});
+    b.pushOp(32, {ptrSamp, 0, tSamp});
+
+    b.pushOp(59, {ptrOutVec4, varOut, 3});
+    b.pushOp(59, {ptrImg, varTex, 0});
+    b.pushOp(59, {ptrSamp, varSamp, 0});
+
+    b.pushOp(54, {tVoid, fnMain, 0, tFn});
+    b.pushOp(248, {lbl});
+    b.pushOp(61, {tImg3D, imgVal, varTex});
+    b.pushOp(61, {tSamp, sampVal, varSamp});
+    b.pushOp(86, {tSampledImg, si, imgVal, sampVal});
+    b.pushOp(87, {tVec4, col, si, cUvw});
+    b.pushOp(62, {varOut, col});
+    b.pushOp(253, {});
+    b.pushOp(56, {});
+    return b.finish();
+}
+
 // Fragment shader sampling Set 4 binding 0 (texture2D[4]) + Set 5 binding 0 (sampler[4]) at slot 1.
 std::vector<uint32_t> BuildSeparateBindlessSet4Set5FragmentSpirv() {
     SpirvBuilder b;
@@ -6326,6 +6398,96 @@ int main() {
               "46d set_samplers slot 42 failed");
         rbx_metal_texture_destroy(dev, sparseTex); // exercises sparse scrub
         rbx_metal_resource_array_destroy(dev, bigArr);
+    }
+
+    // 47. Texture3D bound at Set 2 binding 0 samples cleanly with zero batch-mismatch skips
+    //     alongside an active TextureBuffer on the same device.
+    {
+        std::vector<uint32_t> fs3dSpv = BuildSampleSingleSet2Tex3DFragmentSpirv();
+        rbx_metal_shader_compile_desc_t fs3dD{};
+        fs3dD.spirv_bytes = fs3dSpv.data();
+        fs3dD.spirv_byte_length = static_cast<uint32_t>(fs3dSpv.size() * sizeof(uint32_t));
+        fs3dD.stage = RBX_METAL_STAGE_FRAGMENT;
+        fs3dD.entry_point = "main";
+        rbx_metal_shader_t fs3d = 0;
+        CHECK(rbx_metal_shader_create_spirv(dev, &fs3dD, &fs3d, errBuf, sizeof(errBuf)) == RBX_METAL_OK && fs3d != 0, errBuf);
+
+        rbx_metal_shader_binding_t bFs3d[4]{};
+        uint32_t cFs3d = 0u;
+        CHECK(rbx_metal_shader_get_bindings(dev, fs3d, bFs3d, 4u, &cFs3d, nullptr, nullptr) == RBX_METAL_OK && cFs3d >= 2u,
+              "47 get_bindings failed");
+        uint32_t texArg = UINT32_MAX, sampArg = UINT32_MAX;
+        for (uint32_t i = 0u; i < cFs3d; ++i) {
+            if (bFs3d[i].set == 2u && bFs3d[i].binding == 0u && bFs3d[i].kind == RBX_METAL_BIND_TEXTURE) texArg = bFs3d[i].msl_slot;
+            if (bFs3d[i].set == 2u && bFs3d[i].binding == 1u && bFs3d[i].kind == RBX_METAL_BIND_SAMPLER) sampArg = bFs3d[i].msl_slot;
+        }
+        CHECK(texArg != UINT32_MAX && sampArg != UINT32_MAX, "47 expected Set 2 tex3D(b0) and sampler(b1)");
+
+        rbx_metal_render_pipeline_desc_t p47 = psoDesc;
+        p47.vertex_shader = vs;
+        p47.fragment_shader = fs3d;
+        p47.binary_archive = 0;
+        rbx_metal_pipeline_t pso47 = 0;
+        CHECK(rbx_metal_render_pipeline_create(dev, &p47, &pso47, errBuf, sizeof(errBuf)) == RBX_METAL_OK && pso47 != 0, errBuf);
+
+        rbx_metal_texture_desc_t t3d47{};
+        t3d47.width = 4u; t3d47.height = 4u; t3d47.depth_or_layers = 4u; t3d47.mip_levels = 1u; t3d47.sample_count = 1u;
+        t3d47.pixel_format = RBX_METAL_FMT_RGBA8_UNORM;
+        t3d47.texture_type = RBX_METAL_TEX_3D;
+        t3d47.usage = RBX_METAL_TEX_USAGE_SHADER_READ;
+        t3d47.storage_hint = RBX_METAL_STORAGE_PRIVATE;
+        rbx_metal_texture_t tex3d47 = 0;
+        CHECK(rbx_metal_texture_create(dev, &t3d47, &tex3d47, nullptr) == RBX_METAL_OK && tex3d47 != 0, "47 3D texture create failed");
+        std::vector<uint8_t> vol47(4u * 4u * 4u * 4u, 0u);
+        for (size_t i = 0; i < vol47.size(); i += 4u) {
+            vol47[i + 0] = 32u; vol47[i + 1] = 160u; vol47[i + 2] = 224u; vol47[i + 3] = 255u;
+        }
+        CHECK(rbx_metal_texture_upload_region(dev, tex3d47, 0u, 0u, 0u, 0u, 0u, 4u, 4u, 4u, 16u, 64u, vol47.data(), vol47.size()) == RBX_METAL_OK,
+              "47 3D upload failed");
+
+        char sumBefore47[1024]{};
+        rbx_metal_format_memory_summary(dev, sumBefore47, sizeof(sumBefore47));
+        const char *skipBefore47 = std::strstr(sumBefore47, "skip=");
+
+        rbx_metal_render_pass_desc_t rp47 = passDesc;
+        rp47.visibility_buffer_enabled = 0u;
+        rp47.colors[0].load_action = 1u;
+        rp47.colors[0].clear_r = 0.0f; rp47.colors[0].clear_g = 0.0f; rp47.colors[0].clear_b = 0.0f; rp47.colors[0].clear_a = 1.0f;
+        rbx_metal_stage_arg_item_t items47[2]{
+            { tex3d47, 0ull, 2u, texArg, 1u, 0u },
+            { sampler, 0ull, 2u, sampArg, 2u, 0u },
+        };
+        uint32_t rpActive47 = 0u;
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &rp47) == RBX_METAL_OK &&
+              rbx_metal_cmd_set_render_pipeline(dev, pso47) == RBX_METAL_OK &&
+              rbx_metal_cmd_set_viewports(dev, &vp, 1u) == RBX_METAL_OK &&
+              rbx_metal_cmd_set_scissors(dev, &sc, 1u) == RBX_METAL_OK &&
+              rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_FRAGMENT, fs3d, 0x04u, items47, 2u, nullptr, 0u, &rpActive47) == RBX_METAL_OK &&
+              rpActive47 == 1u &&
+              rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLE, 0u, 3u, 1u, 0u) == RBX_METAL_OK &&
+              rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK &&
+              rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK,
+              "47 tex3D draw failed");
+
+        std::vector<uint8_t> out47(static_cast<size_t>(rtDesc.width) * rtDesc.height * 4u, 0u);
+        CHECK(rbx_metal_texture_readback_2d(dev, rtTex, 0u, 0u, rtDesc.width, rtDesc.height, rtDesc.width * 4u, out47.data(), out47.size()) == RBX_METAL_OK,
+              "47 readback failed");
+        size_t mid47 = (static_cast<size_t>(rtDesc.height / 2u) * rtDesc.width + (rtDesc.width / 2u)) * 4u;
+        CHECK(std::abs(int(out47[mid47 + 0]) - 32) <= 2 &&
+              std::abs(int(out47[mid47 + 1]) - 160) <= 2 &&
+              std::abs(int(out47[mid47 + 2]) - 224) <= 2 &&
+              out47[mid47 + 3] >= 253,
+              "47 tex3D sampled pixel mismatch");
+
+        char sumAfter47[1024]{};
+        rbx_metal_format_memory_summary(dev, sumAfter47, sizeof(sumAfter47));
+        const char *skipAfter47 = std::strstr(sumAfter47, "skip=");
+        CHECK(skipBefore47 && skipAfter47 && std::strcmp(skipBefore47, skipAfter47) == 0,
+              "47 tex3D draw must not increment skip counters");
+
+        rbx_metal_texture_destroy(dev, tex3d47);
+        rbx_metal_pipeline_destroy(dev, pso47);
+        rbx_metal_shader_destroy(dev, fs3d);
     }
 
     char summary[1024]{};

@@ -301,6 +301,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
         int dstHReg = dstRegion.Y2 - dstRegion.Y1;
 
         bool unflippedInBounds =
+            Info.Target != Target.Texture3D && dstTex.Info.Target != Target.Texture3D &&
             srcX >= 0 && srcY >= 0 && srcW > 0 && srcHReg > 0 &&
             dstX >= 0 && dstY >= 0 && dstW > 0 && dstHReg > 0 &&
             srcRegion.X2 <= Width && srcRegion.Y2 <= Height &&

@@ -69,12 +69,20 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private readonly BufferRange[] _storageBuffers = new BufferRange[MaxStorageSlots];
     private readonly (ITexture Texture, MetalSampler Sampler)[] _textures = new (ITexture, MetalSampler)[MaxTextureSlots];
     private readonly (ITexture Texture, MetalSampler Sampler)[] _computeTextures = new (ITexture, MetalSampler)[MaxTextureSlots];
+    private readonly MetalTextureBuffer[] _bufferTextures = new MetalTextureBuffer[MaxTextureSlots];
+    private readonly MetalTextureBuffer[] _computeBufferTextures = new MetalTextureBuffer[MaxTextureSlots];
     private readonly ITexture[] _images = new ITexture[MaxImageSlots];
     private readonly ITexture[] _computeImages = new ITexture[MaxImageSlots];
+    private readonly MetalTextureBuffer[] _bufferImages = new MetalTextureBuffer[MaxImageSlots];
+    private readonly MetalTextureBuffer[] _computeBufferImages = new MetalTextureBuffer[MaxImageSlots];
     private readonly MetalTextureArray[] _textureArrays = new MetalTextureArray[MaxTextureSlots];
     private readonly MetalTextureArray[] _computeTextureArrays = new MetalTextureArray[MaxTextureSlots];
+    private readonly MetalTextureArray[] _bufferTextureArrays = new MetalTextureArray[MaxTextureSlots];
+    private readonly MetalTextureArray[] _computeBufferTextureArrays = new MetalTextureArray[MaxTextureSlots];
     private readonly MetalImageArray[] _imageArrays = new MetalImageArray[MaxImageSlots];
     private readonly MetalImageArray[] _computeImageArrays = new MetalImageArray[MaxImageSlots];
+    private readonly MetalImageArray[] _bufferImageArrays = new MetalImageArray[MaxImageSlots];
+    private readonly MetalImageArray[] _computeBufferImageArrays = new MetalImageArray[MaxImageSlots];
     private readonly MetalTextureArray[] _separateTextureArrays = new MetalTextureArray[8];
     private readonly MetalTextureArray[] _computeSeparateTextureArrays = new MetalTextureArray[8];
     private readonly MetalImageArray[] _separateImageArrays = new MetalImageArray[8];
@@ -1629,13 +1637,81 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     }
                     break;
                 }
-                case RbxMetalBindingKind.Texture:
                 case RbxMetalBindingKind.BufferTexture:
                 {
                     EnsureBatchArrayCapacity(ref itemBuffer, itemCount + (int)count);
                     if (b.Set == 3u)
                     {
+                        MetalImageArray imgArr = b.Binding < MaxImageSlots ? _bufferImageArrays[b.Binding] : null;
+                        if (imgArr != null && count == 1u && imgArr.Length != 1) imgArr = null;
+                        if (imgArr != null) MarkActiveBindlessOnRt();
+                        if (trackSet3ArrDigestInline)
+                        {
+                            long mv = imgArr != null ? imgArr.MutationVersion : -1;
+                            set3ArrDigest ^= unchecked((ulong)mv) + 0x9E3779B97F4A7C15ul + (set3ArrDigest << 6) + (set3ArrDigest >> 2);
+                        }
+                        for (uint k = 0; k < count; k++)
+                        {
+                            ulong th = imgArr != null
+                                ? imgArr.GetTextureHandle((int)k)
+                                : ((b.Binding + k) < MaxImageSlots ? GetTextureHandle(_bufferImages[b.Binding + k]) : 0ul);
+                            if (trackSet3DigestInline)
+                            {
+                                set3Digest ^= th + 0x9E3779B97F4A7C15ul + (set3Digest << 6) + (set3Digest >> 2);
+                            }
+                            if (th != 0) TrackActiveTextureOnRt(th);
+                            itemBuffer[itemCount++] = new RbxMetalStageArgItem
+                            {
+                                Handle = th,
+                                Offset = 0ul,
+                                Set = b.Set,
+                                ArgId = b.MslSlot + k,
+                                Kind = 1u,
+                                Reserved = 0u,
+                            };
+                        }
+                    }
+                    else
+                    {
+                        MetalTextureArray texArr = b.Binding < MaxTextureSlots ? _bufferTextureArrays[b.Binding] : null;
+                        if (texArr != null && count == 1u && texArr.Length != 1) texArr = null;
+                        if (texArr != null) MarkActiveBindlessOnRt();
+                        if (trackSet2ArrDigestInline && b.Set == 2u)
+                        {
+                            long mv = texArr != null ? texArr.MutationVersion : -1;
+                            set2ArrDigest ^= unchecked((ulong)mv) + 0x9E3779B97F4A7C15ul + (set2ArrDigest << 6) + (set2ArrDigest >> 2);
+                        }
+                        bool hashSet2 = trackSet2DigestInline && b.Set == 2u;
+                        for (uint k = 0; k < count; k++)
+                        {
+                            ulong th = texArr != null
+                                ? texArr.GetTextureHandle((int)k)
+                                : ((b.Binding + k) < MaxTextureSlots ? GetTextureHandle(_bufferTextures[b.Binding + k]) : 0ul);
+                            if (hashSet2)
+                            {
+                                set2Digest ^= th + 0x9E3779B97F4A7C15ul + (set2Digest << 6) + (set2Digest >> 2);
+                            }
+                            if (th != 0) TrackActiveTextureOnRt(th);
+                            itemBuffer[itemCount++] = new RbxMetalStageArgItem
+                            {
+                                Handle = th,
+                                Offset = 0ul,
+                                Set = b.Set,
+                                ArgId = b.MslSlot + k,
+                                Kind = 1u,
+                                Reserved = 0u,
+                            };
+                        }
+                    }
+                    break;
+                }
+                case RbxMetalBindingKind.Texture:
+                {
+                    EnsureBatchArrayCapacity(ref itemBuffer, itemCount + (int)count);
+                    if (b.Set == 3u)
+                    {
                         MetalImageArray imgArr = b.Binding < MaxImageSlots ? _imageArrays[b.Binding] : null;
+                        if (imgArr != null && count == 1u && imgArr.Length != 1) imgArr = null;
                         if (imgArr != null) MarkActiveBindlessOnRt();
                         if (trackSet3ArrDigestInline)
                         {
@@ -1666,6 +1742,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     else
                     {
                         MetalTextureArray texArr = b.Binding < MaxTextureSlots ? _textureArrays[b.Binding] : null;
+                        if (texArr != null && count == 1u && texArr.Length != 1) texArr = null;
                         if (texArr != null) MarkActiveBindlessOnRt();
                         if (trackSet2ArrDigestInline && b.Set == 2u)
                         {
@@ -1700,6 +1777,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 {
                     EnsureBatchArrayCapacity(ref itemBuffer, itemCount + (int)count);
                     MetalTextureArray texArr = b.Binding < MaxTextureSlots ? _textureArrays[b.Binding] : null;
+                    if (texArr != null && count == 1u && texArr.Length != 1) texArr = null;
                     if (trackSet2ArrDigestInline && b.Set == 2u)
                     {
                         long mv = texArr != null ? texArr.MutationVersion : -1;
@@ -1732,6 +1810,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     int factor = b.MslSecondarySlot != uint.MaxValue ? 2 : 1;
                     EnsureBatchArrayCapacity(ref itemBuffer, itemCount + (int)count * factor);
                     MetalTextureArray texArr = b.Binding < MaxTextureSlots ? _textureArrays[b.Binding] : null;
+                    if (texArr != null && count == 1u && texArr.Length != 1) texArr = null;
                     if (texArr != null) MarkActiveBindlessOnRt();
                     if (trackSet2ArrDigestInline && b.Set == 2u)
                     {
@@ -1796,6 +1875,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 {
                     EnsureBatchArrayCapacity(ref itemBuffer, itemCount + (int)count);
                     MetalImageArray imgArr = b.Binding < MaxImageSlots ? _imageArrays[b.Binding] : null;
+                    if (imgArr != null && count == 1u && imgArr.Length != 1) imgArr = null;
                     if (imgArr != null) MarkActiveBindlessOnRt();
                     if (trackSet3ArrDigestInline && b.Set == 3u)
                     {
@@ -2657,6 +2737,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (targetSet == 3u)
         {
             var imgArrSlots = isCompute ? _computeImageArrays : _imageArrays;
+            var bufImgArrSlots = isCompute ? _computeBufferImageArrays : _bufferImageArrays;
             for (int i = 0; i < bindings.Length; i++)
             {
                 ref readonly RbxMetalShaderBinding b = ref bindings[i];
@@ -2666,7 +2747,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 {
                     continue;
                 }
-                MetalImageArray imgArr = b.Binding < MaxImageSlots ? imgArrSlots[b.Binding] : null;
+                uint count = Math.Max(1u, b.ArraySize);
+                var slots = kind == RbxMetalBindingKind.BufferTexture ? bufImgArrSlots : imgArrSlots;
+                MetalImageArray imgArr = b.Binding < MaxImageSlots ? slots[b.Binding] : null;
+                if (imgArr != null && count == 1u && imgArr.Length != 1) imgArr = null;
                 long mv = imgArr != null ? imgArr.MutationVersion : -1;
                 digest ^= unchecked((ulong)mv) + 0x9E3779B97F4A7C15ul + (digest << 6) + (digest >> 2);
             }
@@ -2674,6 +2758,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         }
 
         var texArrSlots = isCompute ? _computeTextureArrays : _textureArrays;
+        var bufTexArrSlots = isCompute ? _computeBufferTextureArrays : _bufferTextureArrays;
         for (int i = 0; i < bindings.Length; i++)
         {
             ref readonly RbxMetalShaderBinding b = ref bindings[i];
@@ -2683,7 +2768,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             {
                 continue;
             }
-            MetalTextureArray texArr = b.Binding < MaxTextureSlots ? texArrSlots[b.Binding] : null;
+            uint count = Math.Max(1u, b.ArraySize);
+            var slots = kind == RbxMetalBindingKind.BufferTexture ? bufTexArrSlots : texArrSlots;
+            MetalTextureArray texArr = b.Binding < MaxTextureSlots ? slots[b.Binding] : null;
+            if (texArr != null && count == 1u && texArr.Length != 1) texArr = null;
             long mv = texArr != null ? texArr.MutationVersion : -1;
             digest ^= unchecked((ulong)mv) + 0x9E3779B97F4A7C15ul + (digest << 6) + (digest >> 2);
         }
@@ -2796,7 +2884,9 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (targetSet == 3u)
         {
             var imgArrSlots = isCompute ? _computeImageArrays : _imageArrays;
+            var bufImgArrSlots = isCompute ? _computeBufferImageArrays : _bufferImageArrays;
             var imgSlots = isCompute ? _computeImages : _images;
+            var bufImgSlots = isCompute ? _computeBufferImages : _bufferImages;
             for (int i = 0; i < bindings.Length; i++)
             {
                 ref readonly RbxMetalShaderBinding b = ref bindings[i];
@@ -2807,12 +2897,14 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     continue;
                 }
                 uint count = Math.Max(1u, b.ArraySize);
-                MetalImageArray imgArr = b.Binding < MaxImageSlots ? imgArrSlots[b.Binding] : null;
+                bool isBufTex = kind == RbxMetalBindingKind.BufferTexture;
+                MetalImageArray imgArr = b.Binding < MaxImageSlots ? (isBufTex ? bufImgArrSlots : imgArrSlots)[b.Binding] : null;
+                if (imgArr != null && count == 1u && imgArr.Length != 1) imgArr = null;
                 for (uint k = 0; k < count; k++)
                 {
                     ulong h = imgArr != null
                         ? imgArr.GetTextureHandle((int)k)
-                        : ((b.Binding + k) < MaxImageSlots ? GetTextureHandle(imgSlots[b.Binding + k]) : 0ul);
+                        : ((b.Binding + k) < MaxImageSlots ? GetTextureHandle(isBufTex ? bufImgSlots[b.Binding + k] : imgSlots[b.Binding + k]) : 0ul);
                     digest ^= h + 0x9E3779B97F4A7C15ul + (digest << 6) + (digest >> 2);
                 }
             }
@@ -2820,15 +2912,31 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         }
 
         var texArrSlots = isCompute ? _computeTextureArrays : _textureArrays;
+        var bufTexArrSlots = isCompute ? _computeBufferTextureArrays : _bufferTextureArrays;
         var texSlots = isCompute ? _computeTextures : _textures;
+        var bufTexSlots = isCompute ? _computeBufferTextures : _bufferTextures;
         for (int i = 0; i < bindings.Length; i++)
         {
             ref readonly RbxMetalShaderBinding b = ref bindings[i];
             if (b.Set != 2u) continue;
             var kind = (RbxMetalBindingKind)b.Kind;
             uint count = Math.Max(1u, b.ArraySize);
+            if (kind == RbxMetalBindingKind.BufferTexture)
+            {
+                MetalTextureArray bufArr = b.Binding < MaxTextureSlots ? bufTexArrSlots[b.Binding] : null;
+                if (bufArr != null && count == 1u && bufArr.Length != 1) bufArr = null;
+                for (uint k = 0; k < count; k++)
+                {
+                    ulong h = bufArr != null
+                        ? bufArr.GetTextureHandle((int)k)
+                        : ((b.Binding + k) < MaxTextureSlots ? GetTextureHandle(bufTexSlots[b.Binding + k]) : 0ul);
+                    digest ^= h + 0x9E3779B97F4A7C15ul + (digest << 6) + (digest >> 2);
+                }
+                continue;
+            }
             MetalTextureArray texArr = b.Binding < MaxTextureSlots ? texArrSlots[b.Binding] : null;
-            if (kind is RbxMetalBindingKind.Texture or RbxMetalBindingKind.BufferTexture)
+            if (texArr != null && count == 1u && texArr.Length != 1) texArr = null;
+            if (kind == RbxMetalBindingKind.Texture)
             {
                 for (uint k = 0; k < count; k++)
                 {
@@ -3191,8 +3299,79 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     }
                     break;
                 }
-                case RbxMetalBindingKind.Texture:
                 case RbxMetalBindingKind.BufferTexture:
+                {
+                    EnsureStageBatchCapacity(itemCount + (int)count);
+                    if (b.Set == 3u)
+                    {
+                        var imgArrSlots = isCompute ? _computeBufferImageArrays : _bufferImageArrays;
+                        var imgSlots = isCompute ? _computeBufferImages : _bufferImages;
+                        MetalImageArray imgArr = b.Binding < MaxImageSlots ? imgArrSlots[b.Binding] : null;
+                        if (imgArr != null && count == 1u && imgArr.Length != 1) imgArr = null;
+                        if (imgArr != null) MarkActiveBindlessOnRt();
+                        if (trackSet3ArrDigestInline)
+                        {
+                            long mv = imgArr != null ? imgArr.MutationVersion : -1;
+                            set3ArrDigest ^= unchecked((ulong)mv) + 0x9E3779B97F4A7C15ul + (set3ArrDigest << 6) + (set3ArrDigest >> 2);
+                        }
+                        for (uint k = 0; k < count; k++)
+                        {
+                            ulong th = imgArr != null
+                                ? imgArr.GetTextureHandle((int)k)
+                                : ((b.Binding + k) < MaxImageSlots ? GetTextureHandle(imgSlots[b.Binding + k]) : 0ul);
+                            if (trackSet3DigestInline)
+                            {
+                                set3Digest ^= th + 0x9E3779B97F4A7C15ul + (set3Digest << 6) + (set3Digest >> 2);
+                            }
+                            if (th != 0) TrackActiveTextureOnRt(th);
+                            _stageBatchItems[itemCount++] = new RbxMetalStageArgItem
+                            {
+                                Handle = th,
+                                Offset = 0ul,
+                                Set = b.Set,
+                                ArgId = b.MslSlot + k,
+                                Kind = 1u,
+                                Reserved = 0u,
+                            };
+                        }
+                    }
+                    else
+                    {
+                        var texArrSlots = isCompute ? _computeBufferTextureArrays : _bufferTextureArrays;
+                        var texSlots = isCompute ? _computeBufferTextures : _bufferTextures;
+                        MetalTextureArray texArr = b.Binding < MaxTextureSlots ? texArrSlots[b.Binding] : null;
+                        if (texArr != null && count == 1u && texArr.Length != 1) texArr = null;
+                        if (texArr != null) MarkActiveBindlessOnRt();
+                        if (trackSet2ArrDigestInline && b.Set == 2u)
+                        {
+                            long mv = texArr != null ? texArr.MutationVersion : -1;
+                            set2ArrDigest ^= unchecked((ulong)mv) + 0x9E3779B97F4A7C15ul + (set2ArrDigest << 6) + (set2ArrDigest >> 2);
+                        }
+                        bool hashSet2 = trackSet2DigestInline && b.Set == 2u;
+                        for (uint k = 0; k < count; k++)
+                        {
+                            ulong th = texArr != null
+                                ? texArr.GetTextureHandle((int)k)
+                                : ((b.Binding + k) < MaxTextureSlots ? GetTextureHandle(texSlots[b.Binding + k]) : 0ul);
+                            if (hashSet2)
+                            {
+                                set2Digest ^= th + 0x9E3779B97F4A7C15ul + (set2Digest << 6) + (set2Digest >> 2);
+                            }
+                            if (th != 0) TrackActiveTextureOnRt(th);
+                            _stageBatchItems[itemCount++] = new RbxMetalStageArgItem
+                            {
+                                Handle = th,
+                                Offset = 0ul,
+                                Set = b.Set,
+                                ArgId = b.MslSlot + k,
+                                Kind = 1u,
+                                Reserved = 0u,
+                            };
+                        }
+                    }
+                    break;
+                }
+                case RbxMetalBindingKind.Texture:
                 {
                     EnsureStageBatchCapacity(itemCount + (int)count);
                     if (b.Set == 3u)
@@ -3200,6 +3379,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                         var imgArrSlots = isCompute ? _computeImageArrays : _imageArrays;
                         var imgSlots = isCompute ? _computeImages : _images;
                         MetalImageArray imgArr = b.Binding < MaxImageSlots ? imgArrSlots[b.Binding] : null;
+                        if (imgArr != null && count == 1u && imgArr.Length != 1) imgArr = null;
                         if (imgArr != null) MarkActiveBindlessOnRt();
                         if (trackSet3ArrDigestInline)
                         {
@@ -3232,6 +3412,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                         var texArrSlots = isCompute ? _computeTextureArrays : _textureArrays;
                         var texSlots = isCompute ? _computeTextures : _textures;
                         MetalTextureArray texArr = b.Binding < MaxTextureSlots ? texArrSlots[b.Binding] : null;
+                        if (texArr != null && count == 1u && texArr.Length != 1) texArr = null;
                         if (texArr != null) MarkActiveBindlessOnRt();
                         if (trackSet2ArrDigestInline && b.Set == 2u)
                         {
@@ -3268,6 +3449,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     var texArrSlots = isCompute ? _computeTextureArrays : _textureArrays;
                     var texSlots = isCompute ? _computeTextures : _textures;
                     MetalTextureArray texArr = b.Binding < MaxTextureSlots ? texArrSlots[b.Binding] : null;
+                    if (texArr != null && count == 1u && texArr.Length != 1) texArr = null;
                     if (trackSet2ArrDigestInline && b.Set == 2u)
                     {
                         long mv = texArr != null ? texArr.MutationVersion : -1;
@@ -3302,6 +3484,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     var texArrSlots = isCompute ? _computeTextureArrays : _textureArrays;
                     var texSlots = isCompute ? _computeTextures : _textures;
                     MetalTextureArray texArr = b.Binding < MaxTextureSlots ? texArrSlots[b.Binding] : null;
+                    if (texArr != null && count == 1u && texArr.Length != 1) texArr = null;
                     if (texArr != null) MarkActiveBindlessOnRt();
                     if (trackSet2ArrDigestInline && b.Set == 2u)
                     {
@@ -3368,6 +3551,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     var imgArrSlots = isCompute ? _computeImageArrays : _imageArrays;
                     var imgSlots = isCompute ? _computeImages : _images;
                     MetalImageArray imgArr = b.Binding < MaxImageSlots ? imgArrSlots[b.Binding] : null;
+                    if (imgArr != null && count == 1u && imgArr.Length != 1) imgArr = null;
                     if (imgArr != null) MarkActiveBindlessOnRt();
                     if (trackSet3ArrDigestInline && b.Set == 3u)
                     {
@@ -4469,43 +4653,86 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     {
         if ((uint)binding < MaxImageSlots)
         {
-            if (stage == ShaderStage.Compute)
+            bool isCompute = stage == ShaderStage.Compute;
+            var imgSlots = isCompute ? _computeImages : _images;
+            var imgArrSlots = isCompute ? _computeImageArrays : _imageArrays;
+            var bufImgSlots = isCompute ? _computeBufferImages : _bufferImages;
+            var bufImgArrSlots = isCompute ? _computeBufferImageArrays : _bufferImageArrays;
+            bool changed = false;
+
+            if (texture is MetalTextureBuffer mtb)
             {
-                ITexture prevTex = _computeImages[binding];
-                MetalImageArray prevArr = _computeImageArrays[binding];
+                MetalTextureBuffer prevBuf = bufImgSlots[binding];
+                MetalImageArray prevBufArr = bufImgArrSlots[binding];
+                if (ReferenceEquals(prevBuf, mtb) && prevBufArr == null)
+                {
+                    return;
+                }
+                if (!ReferenceEquals(prevBuf, mtb))
+                {
+                    prevBuf?.RemoveDirectBindRef();
+                    mtb.AddDirectBindRef();
+                }
+                if (prevBufArr != null)
+                {
+                    if (isCompute) _cmpSet3ArrCount = Math.Max(0, _cmpSet3ArrCount - 1);
+                    else _gfxSet3ArrCount = Math.Max(0, _gfxSet3ArrCount - 1);
+                }
+                bufImgSlots[binding] = mtb;
+                bufImgArrSlots[binding] = null;
+                changed = true;
+            }
+            else if (texture != null)
+            {
+                ITexture prevTex = imgSlots[binding];
+                MetalImageArray prevArr = imgArrSlots[binding];
                 if (ReferenceEquals(prevTex, texture) && prevArr == null)
                 {
                     return;
                 }
-                if (!ReferenceEquals(prevTex, texture))
+                if (prevArr != null)
                 {
-                    if (prevTex is MetalTextureBuffer oldMtb) oldMtb.RemoveDirectBindRef();
-                    if (texture is MetalTextureBuffer newMtb) newMtb.AddDirectBindRef();
+                    if (isCompute) _cmpSet3ArrCount = Math.Max(0, _cmpSet3ArrCount - 1);
+                    else _gfxSet3ArrCount = Math.Max(0, _gfxSet3ArrCount - 1);
                 }
-                if (prevArr != null) _cmpSet3ArrCount = Math.Max(0, _cmpSet3ArrCount - 1);
-                _computeImages[binding] = texture;
-                _computeImageArrays[binding] = null;
-                _cmpImgSlotVersion[binding] = ++_cmpImgVersion;
+                imgSlots[binding] = texture;
+                imgArrSlots[binding] = null;
+                changed = true;
             }
             else
             {
-                ITexture prevTex = _images[binding];
-                MetalImageArray prevArr = _imageArrays[binding];
-                if (ReferenceEquals(prevTex, texture) && prevArr == null)
+                if (imgSlots[binding] != null || imgArrSlots[binding] != null)
                 {
-                    return;
+                    if (imgArrSlots[binding] != null)
+                    {
+                        if (isCompute) _cmpSet3ArrCount = Math.Max(0, _cmpSet3ArrCount - 1);
+                        else _gfxSet3ArrCount = Math.Max(0, _gfxSet3ArrCount - 1);
+                    }
+                    imgSlots[binding] = null;
+                    imgArrSlots[binding] = null;
+                    changed = true;
                 }
-                if (!ReferenceEquals(prevTex, texture))
+                MetalTextureBuffer prevBuf = bufImgSlots[binding];
+                if (prevBuf != null || bufImgArrSlots[binding] != null)
                 {
-                    if (prevTex is MetalTextureBuffer oldMtb) oldMtb.RemoveDirectBindRef();
-                    if (texture is MetalTextureBuffer newMtb) newMtb.AddDirectBindRef();
+                    prevBuf?.RemoveDirectBindRef();
+                    if (bufImgArrSlots[binding] != null)
+                    {
+                        if (isCompute) _cmpSet3ArrCount = Math.Max(0, _cmpSet3ArrCount - 1);
+                        else _gfxSet3ArrCount = Math.Max(0, _gfxSet3ArrCount - 1);
+                    }
+                    bufImgSlots[binding] = null;
+                    bufImgArrSlots[binding] = null;
+                    changed = true;
                 }
-                if (prevArr != null) _gfxSet3ArrCount = Math.Max(0, _gfxSet3ArrCount - 1);
-                _images[binding] = texture;
-                _imageArrays[binding] = null;
-                _gfxImgSlotVersion[binding] = ++_gfxImgVersion;
             }
-            _stageResourcesVersion++;
+
+            if (changed)
+            {
+                if (isCompute) _cmpImgSlotVersion[binding] = ++_cmpImgVersion;
+                else _gfxImgSlotVersion[binding] = ++_gfxImgVersion;
+                _stageResourcesVersion++;
+            }
         }
     }
 
@@ -4514,25 +4741,59 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if ((uint)binding < MaxImageSlots)
         {
             var typed = array as MetalImageArray;
-            if (stage == ShaderStage.Compute)
+            bool isCompute = stage == ShaderStage.Compute;
+            var imgArrSlots = isCompute ? _computeImageArrays : _imageArrays;
+            var bufImgArrSlots = isCompute ? _computeBufferImageArrays : _bufferImageArrays;
+            bool changed = false;
+
+            if (typed != null && typed.IsBuffer)
             {
-                MetalImageArray prev = _computeImageArrays[binding];
+                MetalImageArray prev = bufImgArrSlots[binding];
                 if (ReferenceEquals(prev, typed)) return;
-                if (prev == null && typed != null) _cmpSet3ArrCount++;
-                else if (prev != null && typed == null) _cmpSet3ArrCount = Math.Max(0, _cmpSet3ArrCount - 1);
-                _computeImageArrays[binding] = typed;
-                _cmpImgSlotVersion[binding] = ++_cmpImgVersion;
+                if (prev == null)
+                {
+                    if (isCompute) _cmpSet3ArrCount++;
+                    else _gfxSet3ArrCount++;
+                }
+                bufImgArrSlots[binding] = typed;
+                changed = true;
+            }
+            else if (typed != null)
+            {
+                MetalImageArray prev = imgArrSlots[binding];
+                if (ReferenceEquals(prev, typed)) return;
+                if (prev == null)
+                {
+                    if (isCompute) _cmpSet3ArrCount++;
+                    else _gfxSet3ArrCount++;
+                }
+                imgArrSlots[binding] = typed;
+                changed = true;
             }
             else
             {
-                MetalImageArray prev = _imageArrays[binding];
-                if (ReferenceEquals(prev, typed)) return;
-                if (prev == null && typed != null) _gfxSet3ArrCount++;
-                else if (prev != null && typed == null) _gfxSet3ArrCount = Math.Max(0, _gfxSet3ArrCount - 1);
-                _imageArrays[binding] = typed;
-                _gfxImgSlotVersion[binding] = ++_gfxImgVersion;
+                if (imgArrSlots[binding] != null)
+                {
+                    imgArrSlots[binding] = null;
+                    if (isCompute) _cmpSet3ArrCount = Math.Max(0, _cmpSet3ArrCount - 1);
+                    else _gfxSet3ArrCount = Math.Max(0, _gfxSet3ArrCount - 1);
+                    changed = true;
+                }
+                if (bufImgArrSlots[binding] != null)
+                {
+                    bufImgArrSlots[binding] = null;
+                    if (isCompute) _cmpSet3ArrCount = Math.Max(0, _cmpSet3ArrCount - 1);
+                    else _gfxSet3ArrCount = Math.Max(0, _gfxSet3ArrCount - 1);
+                    changed = true;
+                }
             }
-            _stageResourcesVersion++;
+
+            if (changed)
+            {
+                if (isCompute) _cmpImgSlotVersion[binding] = ++_cmpImgVersion;
+                else _gfxImgSlotVersion[binding] = ++_gfxImgVersion;
+                _stageResourcesVersion++;
+            }
         }
     }
 
@@ -4791,43 +5052,89 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if ((uint)binding < MaxTextureSlots)
         {
             var ms = sampler as MetalSampler;
-            if (stage == ShaderStage.Compute)
+            bool isCompute = stage == ShaderStage.Compute;
+            var texSlots = isCompute ? _computeTextures : _textures;
+            var texArrSlots = isCompute ? _computeTextureArrays : _textureArrays;
+            var bufTexSlots = isCompute ? _computeBufferTextures : _bufferTextures;
+            var bufTexArrSlots = isCompute ? _computeBufferTextureArrays : _bufferTextureArrays;
+            bool changed = false;
+
+            if (texture is MetalTextureBuffer mtb)
             {
-                var prev = _computeTextures[binding];
-                MetalTextureArray prevArr = _computeTextureArrays[binding];
+                MetalTextureBuffer prevBuf = bufTexSlots[binding];
+                MetalTextureArray prevBufArr = bufTexArrSlots[binding];
+                if (ReferenceEquals(prevBuf, mtb) && prevBufArr == null)
+                {
+                    return;
+                }
+                if (!ReferenceEquals(prevBuf, mtb))
+                {
+                    prevBuf?.RemoveDirectBindRef();
+                    mtb.AddDirectBindRef();
+                }
+                if (prevBufArr != null)
+                {
+                    if (isCompute) _cmpSet2ArrCount = Math.Max(0, _cmpSet2ArrCount - 1);
+                    else _gfxSet2ArrCount = Math.Max(0, _gfxSet2ArrCount - 1);
+                }
+                bufTexSlots[binding] = mtb;
+                bufTexArrSlots[binding] = null;
+                changed = true;
+            }
+            else if (texture != null || ms != null)
+            {
+                var prev = texSlots[binding];
+                MetalTextureArray prevArr = texArrSlots[binding];
                 if (ReferenceEquals(prev.Texture, texture) && ReferenceEquals(prev.Sampler, ms) && prevArr == null)
                 {
                     return;
                 }
-                if (!ReferenceEquals(prev.Texture, texture))
+                if (prevArr != null)
                 {
-                    if (prev.Texture is MetalTextureBuffer oldMtb) oldMtb.RemoveDirectBindRef();
-                    if (texture is MetalTextureBuffer newMtb) newMtb.AddDirectBindRef();
+                    if (isCompute) _cmpSet2ArrCount = Math.Max(0, _cmpSet2ArrCount - 1);
+                    else _gfxSet2ArrCount = Math.Max(0, _gfxSet2ArrCount - 1);
                 }
-                if (prevArr != null) _cmpSet2ArrCount = Math.Max(0, _cmpSet2ArrCount - 1);
-                _computeTextures[binding] = (texture, ms);
-                _computeTextureArrays[binding] = null;
-                _cmpTexSlotVersion[binding] = ++_cmpTexVersion;
+                texSlots[binding] = (texture, ms);
+                texArrSlots[binding] = null;
+                changed = true;
             }
             else
             {
-                var prev = _textures[binding];
-                MetalTextureArray prevArr = _textureArrays[binding];
-                if (ReferenceEquals(prev.Texture, texture) && ReferenceEquals(prev.Sampler, ms) && prevArr == null)
+                var prev = texSlots[binding];
+                MetalTextureArray prevArr = texArrSlots[binding];
+                if (prev.Texture != null || prev.Sampler != null || prevArr != null)
                 {
-                    return;
+                    if (prevArr != null)
+                    {
+                        if (isCompute) _cmpSet2ArrCount = Math.Max(0, _cmpSet2ArrCount - 1);
+                        else _gfxSet2ArrCount = Math.Max(0, _gfxSet2ArrCount - 1);
+                    }
+                    texSlots[binding] = default;
+                    texArrSlots[binding] = null;
+                    changed = true;
                 }
-                if (!ReferenceEquals(prev.Texture, texture))
+                MetalTextureBuffer prevBuf = bufTexSlots[binding];
+                MetalTextureArray prevBufArr = bufTexArrSlots[binding];
+                if (prevBuf != null || prevBufArr != null)
                 {
-                    if (prev.Texture is MetalTextureBuffer oldMtb) oldMtb.RemoveDirectBindRef();
-                    if (texture is MetalTextureBuffer newMtb) newMtb.AddDirectBindRef();
+                    prevBuf?.RemoveDirectBindRef();
+                    if (prevBufArr != null)
+                    {
+                        if (isCompute) _cmpSet2ArrCount = Math.Max(0, _cmpSet2ArrCount - 1);
+                        else _gfxSet2ArrCount = Math.Max(0, _gfxSet2ArrCount - 1);
+                    }
+                    bufTexSlots[binding] = null;
+                    bufTexArrSlots[binding] = null;
+                    changed = true;
                 }
-                if (prevArr != null) _gfxSet2ArrCount = Math.Max(0, _gfxSet2ArrCount - 1);
-                _textures[binding] = (texture, ms);
-                _textureArrays[binding] = null;
-                _gfxTexSlotVersion[binding] = ++_gfxTexVersion;
             }
-            _stageResourcesVersion++;
+
+            if (changed)
+            {
+                if (isCompute) _cmpTexSlotVersion[binding] = ++_cmpTexVersion;
+                else _gfxTexSlotVersion[binding] = ++_gfxTexVersion;
+                _stageResourcesVersion++;
+            }
         }
     }
 
@@ -4836,25 +5143,59 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if ((uint)binding < MaxTextureSlots)
         {
             var typed = array as MetalTextureArray;
-            if (stage == ShaderStage.Compute)
+            bool isCompute = stage == ShaderStage.Compute;
+            var texArrSlots = isCompute ? _computeTextureArrays : _textureArrays;
+            var bufTexArrSlots = isCompute ? _computeBufferTextureArrays : _bufferTextureArrays;
+            bool changed = false;
+
+            if (typed != null && typed.IsBuffer)
             {
-                MetalTextureArray prev = _computeTextureArrays[binding];
+                MetalTextureArray prev = bufTexArrSlots[binding];
                 if (ReferenceEquals(prev, typed)) return;
-                if (prev == null && typed != null) _cmpSet2ArrCount++;
-                else if (prev != null && typed == null) _cmpSet2ArrCount = Math.Max(0, _cmpSet2ArrCount - 1);
-                _computeTextureArrays[binding] = typed;
-                _cmpTexSlotVersion[binding] = ++_cmpTexVersion;
+                if (prev == null)
+                {
+                    if (isCompute) _cmpSet2ArrCount++;
+                    else _gfxSet2ArrCount++;
+                }
+                bufTexArrSlots[binding] = typed;
+                changed = true;
+            }
+            else if (typed != null)
+            {
+                MetalTextureArray prev = texArrSlots[binding];
+                if (ReferenceEquals(prev, typed)) return;
+                if (prev == null)
+                {
+                    if (isCompute) _cmpSet2ArrCount++;
+                    else _gfxSet2ArrCount++;
+                }
+                texArrSlots[binding] = typed;
+                changed = true;
             }
             else
             {
-                MetalTextureArray prev = _textureArrays[binding];
-                if (ReferenceEquals(prev, typed)) return;
-                if (prev == null && typed != null) _gfxSet2ArrCount++;
-                else if (prev != null && typed == null) _gfxSet2ArrCount = Math.Max(0, _gfxSet2ArrCount - 1);
-                _textureArrays[binding] = typed;
-                _gfxTexSlotVersion[binding] = ++_gfxTexVersion;
+                if (texArrSlots[binding] != null)
+                {
+                    texArrSlots[binding] = null;
+                    if (isCompute) _cmpSet2ArrCount = Math.Max(0, _cmpSet2ArrCount - 1);
+                    else _gfxSet2ArrCount = Math.Max(0, _gfxSet2ArrCount - 1);
+                    changed = true;
+                }
+                if (bufTexArrSlots[binding] != null)
+                {
+                    bufTexArrSlots[binding] = null;
+                    if (isCompute) _cmpSet2ArrCount = Math.Max(0, _cmpSet2ArrCount - 1);
+                    else _gfxSet2ArrCount = Math.Max(0, _gfxSet2ArrCount - 1);
+                    changed = true;
+                }
             }
-            _stageResourcesVersion++;
+
+            if (changed)
+            {
+                if (isCompute) _cmpTexSlotVersion[binding] = ++_cmpTexVersion;
+                else _gfxTexSlotVersion[binding] = ++_gfxTexVersion;
+                _stageResourcesVersion++;
+            }
         }
     }
 
@@ -5036,21 +5377,29 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         EndActiveRenderPass();
         for (int i = 0; i < MaxTextureSlots; i++)
         {
-            if (_textures[i].Texture is MetalTextureBuffer mtb) mtb.RemoveDirectBindRef();
             _textures[i] = default;
-            if (_computeTextures[i].Texture is MetalTextureBuffer cmtb) cmtb.RemoveDirectBindRef();
             _computeTextures[i] = default;
+            _bufferTextures[i]?.RemoveDirectBindRef();
+            _bufferTextures[i] = null;
+            _computeBufferTextures[i]?.RemoveDirectBindRef();
+            _computeBufferTextures[i] = null;
             _textureArrays[i] = null;
             _computeTextureArrays[i] = null;
+            _bufferTextureArrays[i] = null;
+            _computeBufferTextureArrays[i] = null;
         }
         for (int i = 0; i < MaxImageSlots; i++)
         {
-            if (_images[i] is MetalTextureBuffer mtb) mtb.RemoveDirectBindRef();
             _images[i] = null;
-            if (_computeImages[i] is MetalTextureBuffer cmtb) cmtb.RemoveDirectBindRef();
             _computeImages[i] = null;
+            _bufferImages[i]?.RemoveDirectBindRef();
+            _bufferImages[i] = null;
+            _computeBufferImages[i]?.RemoveDirectBindRef();
+            _computeBufferImages[i] = null;
             _imageArrays[i] = null;
             _computeImageArrays[i] = null;
+            _bufferImageArrays[i] = null;
+            _computeBufferImageArrays[i] = null;
         }
         _gfxSet2ArrCount = 0;
         _gfxSet3ArrCount = 0;

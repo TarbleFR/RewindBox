@@ -7528,7 +7528,8 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                         uint32_t warnIdx = ctx->batchTexMismatchWarnCount.fetch_add(1u, std::memory_order_relaxed);
                         if (warnIdx < 16u) {
                             @autoreleasepool {
-                                NSLog(@"[RewindBoxMetalRHI] Batch texture binding skipped (set=%u arg=%u type=%lu want=%lu usage=0x%lx req=0x%lx)",
+                                NSLog(@"[RewindBoxMetalRHI] Batch texture binding skipped (stage=%u set=%u arg=%u type=%lu want=%lu usage=0x%lx req=0x%lx)",
+                                      stage,
                                       it.set,
                                       it.arg_id,
                                       static_cast<unsigned long>(curTexType),
