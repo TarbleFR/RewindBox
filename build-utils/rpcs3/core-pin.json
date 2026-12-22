@@ -2,8 +2,8 @@
  "schema": 1,
  "status": "verified",
  "component": "rpcs3",
- "build": 983,
- "note": "RPCS3 Core 983 = Core 982 + 5 Segment-21 fixes + M5 test expectation fix (IPA 965 / Core 982 / GTA V BLES01807, 24 already-carried files across isolated commits ebfd24f..bd0cba0, 0 new files, 0 newly carried upstream files, 538 postimages): (1, commit ebfd24f) P0 visual fix for Segment 21 GTA V Snow 16x16 black/neon-yellow blocks still present in Core 982: remove unsafe TBDR live Depth32Float_Stencil8 direct-sample bypass in MTLDraw.cpp, add separate depth_write_generation() in MTLTexture so stencil-writing deferred draws reuse one snapshot copy without pass breaks while samples_stencil refreshes full source_gen, extend bitpack_tainted_outputs() to track half registers h0..h63 (tainted_h), bump pipeline archive_format_version 6->7, and update M5 unit test sidecar version=7 (commit bd0cba0); (2, commits 48032e6 + 883b9ce) ZCULL relaxed non-blocking sync for GTA V (non-Precise mode) with idle-FIFO wake guard in RSXThread.cpp (keeping Resolved title policy 619 byte-identical and logging policy 983 zcull_relaxed_sync=%d); (3, commit 6e05dc3) TEXVAL943: drop note_strong_epoch() on waited semaphore_acquire and add staggered 4-frame cadence for proven-static textures (!ios_ever_changed && clean_frames>=4, last_mutation_epoch excluding put/acquire/frame_end); (4, commit add0a44) NV0039 async GPU->DMA copy generalized for single-line, 2D pitched, sub-rect, and MSAA resolve RTT transfers; (5, commit 8460ee9) setup_ms CPU reduction & CLUSTER947 QoS ordering: cache attachment layout and depth_stencil_key, single-pass compute_draw_plane_writes(), gate encoder/CB NSString debug labels behind debug_output, cache gpuAddress/gpuResourceID with direct table_set_* helpers, and order 2nd P-preferred SPU at QOS_CLASS_USER_INITIATED -8 strictly below RSX/PPU/rank-0 SPU while keeping 4/6 E-core confinement at tier 2. Vulkan default preserved; Metal 4 FrameGen remains OFF by default under Automatic. Compilation & verification: rpcs3-metal-checks run 51108630570 (green, 3m41s, 944169 M4 checks, 139/139 M5 checks, 224 format/sampler checks), MoltenVK dep run 50765313663 (libMoltenVK.a d19d3a42, host bridge b5b724c3), and RPCS3 Core run 51108630684 (source 8100dae39, job 157822691536, 6m33s warm, build-only; hostTests: not-run; passive_dlopen forbiddenReachability=False). Codegen identities unchanged (PPU a987639e9f838d1c, SPU 477a3fa442d27917). Nothing measured on an iPhone.",
+ "build": 984,
+ "note": "RPCS3 Core 984 = Core 983 + 6 Segment-22 fixes + visibility/layout refactor (IPA 967 / Core 983 / GTA V BLES01807, 12 already-carried files across isolated commits 689fa72..6c8fe1c, 0 new files, 0 newly carried upstream files, 538 postimages): (1, commit 689fa72) P0 fatal crash fix RSXZCULL.cpp:802 ensure(query->pending) — arm m_ios_in_pass unconditionally via RAII in sync() (after zcull_relaxed_sync fast-path) and update(), and clear writer.query=nullptr immediately after free_query(); keep zcull_relaxed_sync intact; (2, commit ff74ffa) Revert ebfd24f always-snapshot Depth32Float_Stencil8 in MTLDraw/MTLGSRender/MTLTexture (did not fix Snow 16x16 blocks, added ~5.5 snapshots/f), restoring 6 per-plane pass tracking flags and RAW/WAR guards while keeping compute_draw_plane_writes() (8460ee9), tainted_h, and archive_format_version=7; (3, commits cf4d191 + 7d7686d + 6c8fe1c) Exact byte-range overlaps_no_access_data() bypass of iOS 16 KiB collateral PROT_NONE faults via vm::get_super_ptr in MTLVertexBuffers (index/vertex, keeping Core 610 RSXDrawCommands untouched for reused_native_modes) and nv0039 (src read only; dst/flush_mm_ranges untouched); MTLGSRender::ios_range_overlaps_no_access_data made public matching rsx::thread; (4, commit 74abf24) Wire rsx::vertex_cache::weak_vertex_cache into MTLGSRender/MTLVertexBuffers respecting disable_vertex_cache, strict_rendering_mode, overlaps_no_access_data, purges (flip/ring_exhausted/invalidate/exit), and ring-wrap re-alloc guard on ring_exhaustions; (5, commit 783a104) Treat uncompressed dma sections like framebuffer_storage for TEXMEMO660 (reset_dma_storage, set_context unchanged) and call revalidate_overlapping(dst_range) in try_async_memory_copy(); (6, commit 35fc42b) Scope bounded non-read invalidations (excluding unmap/reprotect) to revalidate_overlapping(trampled_set.invalidate_range) instead of global advance_epoch(invalidate). Snow 16x16 black/neon-yellow blocks remain OPEN without speculative 3rd fix. Vulkan default preserved; Metal 4 FrameGen remains OFF by default under Automatic. Compilation & verification: rpcs3-metal-checks run 51187079904 (green, 3m58s, 944169 M4 checks, 139/139 M5 checks, 224 format/sampler checks), MoltenVK dep run 50765313663 (libMoltenVK.a d19d3a42, host bridge b5b724c3), and RPCS3 Core run 51187079967 (source 1a6547351, job 158096292473, 7m07s warm, build-only; hostTests: not-run; passive_dlopen forbiddenReachability=False). Codegen identities unchanged (PPU a987639e9f838d1c, SPU 477a3fa442d27917). Nothing measured on an iPhone.",
  "producer": {
   "workflow": ".github/workflows/rpcs3-core610.yml",
   "validationMode": "build-only",
@@ -19,13 +19,13 @@
     "Provision host build tools and compute compiler cache key",
     "Restore compiler objects of the same frozen recipe",
     "Restore eviction-proof object cache seed if Actions cache missed",
-    "Authenticate the Core 983 source closure and the native dependency",
+    "Authenticate the Core 984 source closure and the native dependency",
     "Preserve the authenticated preflight",
-    "Compile and link the actual iPhone Core 983",
-    "Verify the actual binary and write its Core 983 identity",
+    "Compile and link the actual iPhone Core 984",
+    "Verify the actual binary and write its Core 984 identity",
     "Preserve an unverified binary and actual inputs after metadata failure",
     "Record observed compiler-cache counters and compile duration",
-    "Upload the verified Core 983 without an application delivery",
+    "Upload the verified Core 984 without an application delivery",
     "Preserve compiler objects for the same recipe",
     "Pack eviction-proof object cache seed",
     "Upload eviction-proof object cache seed",
@@ -33,31 +33,31 @@
     "Post Checkout immutable candidate and retained source history",
     "Complete job"
    ],
-   "source": "8100dae39edd12fc663c82bd43fd3ab5ebf94a65",
-   "run": 51108630684,
+   "source": "1a65473518bf65bbbbd464f3eaecb41d9193d4a2",
+   "run": 51187079967,
    "attempt": 1,
-   "job": 157822691536,
-   "artifact": 17568552457,
-   "name": "RPCS3Core-983-8100dae39edd12fc663c82bd43fd3ab5ebf94a65",
-   "bytes": 30760804,
-   "sha256": "eaf7cbc0989f065ed87e1d7b85880654f3b3c21f22bf8b39daad549f00aacb91",
-   "expiresAt": "2027-01-21T16:29:30Z"
+   "job": 158096292473,
+   "artifact": 17601133656,
+   "name": "RPCS3Core-984-1a65473518bf65bbbbd464f3eaecb41d9193d4a2",
+   "bytes": 30765529,
+   "sha256": "30eb206e3d4ae6e200788529d65207e6965dcb2615488b19d70960772781f944",
+   "expiresAt": "2027-01-21T22:37:54Z"
   },
   "hostTests": {
    "mode": "not-run"
   }
  },
  "core": {
-  "type": "rpcs3-ios-core983",
-  "dylibBytes": 81512144,
-  "dylibSha256": "b7219369047e8db1cb0e62a6c01d9ee33efb007863c49fc131fd7fac08752da1",
-  "identitySha256": "127e244b1b558f9ab59a4d38b63931e0f849ed0bd0841addcf5bf57c0aa9fa89",
+  "type": "rpcs3-ios-core984",
+  "dylibBytes": 81529880,
+  "dylibSha256": "825d86a982b7c51b15cd2a9b7248457286d2ea8c339ffc2dc84be05f14a92dd5",
+  "identitySha256": "5eae98bad64bc0225606ab8d6958b42132ca0413085321c0e2e49c5417794a14",
   "proofMember": "core610-proof.json",
-  "proofSha256": "b69c736513f8c5e29b0f7088b81aeb29d040bbf46d1f49413af249b599202329",
-  "payloadFingerprint": "6b91ca66e61c6d9a879bce5d1081f69283255d9a0f2fac192c0bed35e1f43c98"
+  "proofSha256": "720b2d6866ce516b3810447487b82915727acfd1311d27a6d045bced4948bfc9",
+  "payloadFingerprint": "7bf181ce38d4490e94faa3d2803d15763ab5ad755ac0eb2dc98726f6826c4780"
  },
  "canonical": {
-  "patchSha256": "53fda1dc4898a38bdd2e7c0a585a0087b418a117b24254a856bd372f78dd258f",
+  "patchSha256": "47b49f7ea2174abd758b586f50db0062968f37cfd015b0a8630b4f70a8bbed7e",
   "postimages": 538,
   "upstreamCommit": "22f1152783cef1f7e04af7b1c895173e28fd5b03"
  },
