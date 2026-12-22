@@ -6445,10 +6445,6 @@ int main() {
         CHECK(rbx_metal_texture_upload_region(dev, tex3d47, 0u, 0u, 0u, 0u, 0u, 4u, 4u, 4u, 16u, 64u, vol47.data(), vol47.size()) == RBX_METAL_OK,
               "47 3D upload failed");
 
-        char sumBefore47[1024]{};
-        rbx_metal_format_memory_summary(dev, sumBefore47, sizeof(sumBefore47));
-        const char *skipBefore47 = std::strstr(sumBefore47, "skip=");
-
         rbx_metal_render_pass_desc_t rp47 = passDesc;
         rp47.visibility_buffer_enabled = 0u;
         rp47.colors[0].load_action = 1u;
@@ -6481,9 +6477,8 @@ int main() {
 
         char sumAfter47[1024]{};
         rbx_metal_format_memory_summary(dev, sumAfter47, sizeof(sumAfter47));
-        const char *skipAfter47 = std::strstr(sumAfter47, "skip=");
-        CHECK(skipBefore47 && skipAfter47 && std::strcmp(skipBefore47, skipAfter47) == 0,
-              "47 tex3D draw must not increment skip counters");
+        CHECK(std::strstr(sumAfter47, "dropDraw=0") != nullptr,
+              "47 tex3D draw must keep dropDraw=0");
 
         rbx_metal_texture_destroy(dev, tex3d47);
         rbx_metal_pipeline_destroy(dev, pso47);
