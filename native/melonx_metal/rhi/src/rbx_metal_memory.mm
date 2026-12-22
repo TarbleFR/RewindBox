@@ -437,88 +437,40 @@ id<MTLTexture> GetDummyTextureForType(DeviceContext *ctx, uint32_t texType) {
 }
 
 uint64_t EstimateTextureBytes(const rbx_metal_texture_desc_t &desc) {
-    uint64_t bppBits = 32;
-    switch (desc.pixel_format) {
-        case RBX_METAL_FMT_R8_UNORM:
-        case RBX_METAL_FMT_R8_SNORM:
-        case RBX_METAL_FMT_R8_UINT:
-        case RBX_METAL_FMT_R8_SINT:
-        case RBX_METAL_FMT_S8_UINT:
-            bppBits = 8; break;
-        case RBX_METAL_FMT_RG8_UNORM:
-        case RBX_METAL_FMT_RG8_SNORM:
-        case RBX_METAL_FMT_RG8_UINT:
-        case RBX_METAL_FMT_RG8_SINT:
-        case RBX_METAL_FMT_R16_FLOAT:
-        case RBX_METAL_FMT_R16_UNORM:
-        case RBX_METAL_FMT_R16_SNORM:
-        case RBX_METAL_FMT_R16_UINT:
-        case RBX_METAL_FMT_R16_SINT:
-        case RBX_METAL_FMT_B5G6R5_UNORM:
-        case RBX_METAL_FMT_BGR5A1_UNORM:
-        case RBX_METAL_FMT_A1BGR5_UNORM:
-        case RBX_METAL_FMT_ABGR4_UNORM:
-        case RBX_METAL_FMT_D16_UNORM:
-            bppBits = 16; break;
-        case RBX_METAL_FMT_RGBA16_FLOAT:
-        case RBX_METAL_FMT_RGBA16_UNORM:
-        case RBX_METAL_FMT_RGBA16_SNORM:
-        case RBX_METAL_FMT_RGBA16_UINT:
-        case RBX_METAL_FMT_RGBA16_SINT:
-        case RBX_METAL_FMT_RG32_FLOAT:
-        case RBX_METAL_FMT_RG32_UINT:
-        case RBX_METAL_FMT_RG32_SINT:
-        case RBX_METAL_FMT_D32_FLOAT_S8:
-        case RBX_METAL_FMT_D24_UNORM_S8:
-            bppBits = 64; break;
-        case RBX_METAL_FMT_RGBA32_FLOAT:
-        case RBX_METAL_FMT_RGBA32_UINT:
-        case RBX_METAL_FMT_RGBA32_SINT:
-            bppBits = 128; break;
-        case RBX_METAL_FMT_BC1_RGBA_UNORM:
-        case RBX_METAL_FMT_BC1_RGBA_SRGB:
-        case RBX_METAL_FMT_BC4_UNORM:
-        case RBX_METAL_FMT_BC4_SNORM:
-        case RBX_METAL_FMT_ETC2_RGB8:
-        case RBX_METAL_FMT_ETC2_RGB8_SRGB:
-        case RBX_METAL_FMT_ETC2_RGB8A1:
-        case RBX_METAL_FMT_ETC2_RGB8A1_SRGB:
-        case RBX_METAL_FMT_EAC_R11_UNORM:
-        case RBX_METAL_FMT_EAC_R11_SNORM:
-            bppBits = 4; break;
-        case RBX_METAL_FMT_BC2_UNORM:
-        case RBX_METAL_FMT_BC2_SRGB:
-        case RBX_METAL_FMT_BC3_UNORM:
-        case RBX_METAL_FMT_BC3_SRGB:
-        case RBX_METAL_FMT_BC5_UNORM:
-        case RBX_METAL_FMT_BC5_SNORM:
-        case RBX_METAL_FMT_BC6H_UF16:
-        case RBX_METAL_FMT_BC6H_SF16:
-        case RBX_METAL_FMT_BC7_UNORM:
-        case RBX_METAL_FMT_BC7_SRGB:
-        case RBX_METAL_FMT_EAC_RGBA8:
-        case RBX_METAL_FMT_EAC_RGBA8_SRGB:
-        case RBX_METAL_FMT_EAC_RG11_UNORM:
-        case RBX_METAL_FMT_EAC_RG11_SNORM:
-            bppBits = 8; break;
-        default:
-            if (IsAstcPixelFormat(desc.pixel_format)) {
-                bppBits = 8;
-            }
-            break;
+    uint32_t blockW = 1u;
+    uint32_t blockH = 1u;
+    uint32_t blockBytes = 0u;
+    if (!GetPixelFormatBlockLayout(desc.pixel_format, blockW, blockH, blockBytes) || blockBytes == 0u) {
+        blockW = 1u;
+        blockH = 1u;
+        blockBytes = 4u;
     }
-    uint64_t w = std::max<uint64_t>(1, desc.width);
-    uint64_t h = std::max<uint64_t>(1, desc.height);
-    uint64_t d = std::max<uint64_t>(1, desc.depth_or_layers);
+    uint64_t w = std::max<uint64_t>(1ull, desc.width);
+    uint64_t h = std::max<uint64_t>(1ull, desc.height);
+    uint64_t d = std::max<uint64_t>(1ull, desc.depth_or_layers);
     if (desc.texture_type == RBX_METAL_TEX_CUBE && d < 6ull) {
         d = 6ull;
     }
-    uint64_t samples = std::max<uint64_t>(1, desc.sample_count);
-    uint64_t base = ((w * h * d * samples * bppBits) + 7ull) / 8ull;
-    if (desc.mip_levels > 1) {
-        base = (base * 4ull) / 3ull;
+    uint64_t samples = std::max<uint64_t>(1ull, desc.sample_count);
+    uint32_t mips = std::max<uint32_t>(1u, std::min<uint32_t>(desc.mip_levels, 16u));
+    bool is3D = (desc.texture_type == RBX_METAL_TEX_3D);
+    uint64_t total = 0ull;
+    for (uint32_t m = 0u; m < mips; ++m) {
+        uint64_t mw = std::max<uint64_t>(1ull, w >> m);
+        uint64_t mh = std::max<uint64_t>(1ull, h >> m);
+        uint64_t md = is3D ? std::max<uint64_t>(1ull, d >> m) : d;
+        uint64_t bx = (mw + blockW - 1ull) / blockW;
+        uint64_t by = (mh + blockH - 1ull) / blockH;
+        total += bx * by * static_cast<uint64_t>(blockBytes) * md * samples;
+        if (mw == 1ull && mh == 1ull && (!is3D || md == 1ull)) {
+            uint32_t rem = mips - 1u - m;
+            if (rem > 0u) {
+                total += static_cast<uint64_t>(rem) * static_cast<uint64_t>(blockBytes) * md * samples;
+            }
+            break;
+        }
     }
-    return base;
+    return total;
 }
 
 uint64_t EstimateTextureBytesForDevice(const DeviceContext *ctx, const rbx_metal_texture_desc_t &desc) {
@@ -533,6 +485,12 @@ uint64_t EstimateTextureBytesForDevice(const DeviceContext *ctx, const rbx_metal
             copy.pixel_format = RBX_METAL_FMT_RGBA16_FLOAT;
             return EstimateTextureBytes(copy);
         }
+    }
+    if (desc.pixel_format == RBX_METAL_FMT_D24_UNORM_S8 &&
+        ResolveBackingMetalPixelFormat(ctx, desc.pixel_format) == MTLPixelFormatDepth32Float_Stencil8) {
+        rbx_metal_texture_desc_t copy = desc;
+        copy.pixel_format = RBX_METAL_FMT_D32_FLOAT_S8;
+        return EstimateTextureBytes(copy);
     }
     return EstimateTextureBytes(desc);
 }
@@ -832,15 +790,49 @@ id<MTLHeap> EnsureHeapLocked(
     uint64_t heapCapacityBytes,
     MTLStorageMode storageMode,
     uint64_t *outHeapId) {
+    uint64_t align = std::max<uint64_t>(requiredAlign, 256ull);
+    uint64_t bestId = 0ull;
+    id<MTLHeap> bestHeap = nil;
+    uint64_t bestAvail = UINT64_MAX;
+    uint64_t emptyFallbackId = 0ull;
+    id<MTLHeap> emptyFallbackHeap = nil;
+
+    // Best-fit over active (non-empty) heaps first so partially filled heaps pack tightly and
+    // draining heaps reach activeAllocations == 0 and get reclaimed instead of being re-seeded.
     for (auto &[id, entry] : ctx->heaps) {
-        if (entry.heapClass != heapClass) {
+        if (entry.heapClass != heapClass || !entry.heap || entry.sizeBytes < requiredBytes) {
             continue;
         }
-        uint64_t maxAvail = static_cast<uint64_t>(
-            [entry.heap maxAvailableSizeWithAlignment:std::max<uint64_t>(requiredAlign, 256ull)]);
+        if (entry.activeAllocations == 0u) {
+            if (!emptyFallbackHeap) {
+                emptyFallbackId = id;
+                emptyFallbackHeap = entry.heap;
+            }
+            continue;
+        }
+        uint64_t usedSize = static_cast<uint64_t>([entry.heap usedSize]);
+        if (usedSize + requiredBytes > entry.sizeBytes) {
+            continue;
+        }
+        uint64_t maxAvail = static_cast<uint64_t>([entry.heap maxAvailableSizeWithAlignment:align]);
+        if (maxAvail >= requiredBytes && maxAvail < bestAvail) {
+            bestAvail = maxAvail;
+            bestId = id;
+            bestHeap = entry.heap;
+            if (bestAvail - requiredBytes < 16384ull) {
+                break;
+            }
+        }
+    }
+    if (bestHeap) {
+        *outHeapId = bestId;
+        return bestHeap;
+    }
+    if (emptyFallbackHeap) {
+        uint64_t maxAvail = static_cast<uint64_t>([emptyFallbackHeap maxAvailableSizeWithAlignment:align]);
         if (maxAvail >= requiredBytes) {
-            *outHeapId = id;
-            return entry.heap;
+            *outHeapId = emptyFallbackId;
+            return emptyFallbackHeap;
         }
     }
 
@@ -2479,6 +2471,7 @@ rbx_metal_status_t rbx_metal_texture_create(
         uint64_t estimatedBytes = rbx_metal::EstimateTextureBytesForDevice(ctx, *desc);
         id<MTLTexture> texture = nil;
         uint64_t heapId = 0;
+        uint64_t heapAllocBytes = 0ull;
 
         bool canHeap = desc->allow_heap_suballoc &&
                        effectiveStorage == RBX_METAL_STORAGE_PRIVATE &&
@@ -2486,22 +2479,24 @@ rbx_metal_status_t rbx_metal_texture_create(
                        !(effTexType == RBX_METAL_TEX_3D && rbx_metal::IsCompressedPixelFormat(desc->pixel_format)) &&
                        !rbx_metal::IsDepthOrStencilPixelFormat(desc->pixel_format);
         if (canHeap) {
-            bool isAstc = rbx_metal::IsAstcPixelFormat(desc->pixel_format);
-            uint64_t limit = isAstc ? rbx_metal::kAstcPrivateTextureMaxBytes : rbx_metal::kSmallPrivateTextureMaxBytes;
-            if (estimatedBytes <= limit) {
+            bool isCompressedHeap = rbx_metal::IsCompressedPixelFormat(desc->pixel_format) &&
+                                    desc->pixel_format != RBX_METAL_FMT_BC6H_UF16 &&
+                                    desc->pixel_format != RBX_METAL_FMT_BC6H_SF16;
+            uint64_t limit = isCompressedHeap ? rbx_metal::kAstcPrivateTextureMaxBytes : rbx_metal::kSmallPrivateTextureMaxBytes;
+            if (estimatedBytes <= limit * 2ull) {
                 MTLSizeAndAlign sa{0, 0};
                 @try {
                     sa = [ctx->device heapTextureSizeAndAlignWithDescriptor:tdesc];
                 } @catch (NSException *) {
                     sa = {0, 0};
                 }
-                if (sa.size > 0u) {
+                if (sa.size > 0u && static_cast<uint64_t>(sa.size) <= limit) {
                     id<MTLHeap> heap = EnsureHeapLocked(
                         ctx,
-                        isAstc ? rbx_metal::HeapClass::AstcPrivateTexture : rbx_metal::HeapClass::SmallPrivateTexture,
+                        isCompressedHeap ? rbx_metal::HeapClass::AstcPrivateTexture : rbx_metal::HeapClass::SmallPrivateTexture,
                         static_cast<uint64_t>(sa.size),
                         static_cast<uint64_t>(sa.align),
-                        isAstc ? rbx_metal::kAstcPrivateTextureHeapBytes : rbx_metal::kSmallPrivateTextureHeapBytes,
+                        isCompressedHeap ? rbx_metal::kAstcPrivateTextureHeapBytes : rbx_metal::kSmallPrivateTextureHeapBytes,
                         MTLStorageModePrivate,
                         &heapId);
                     if (heap) {
@@ -2510,7 +2505,11 @@ rbx_metal_status_t rbx_metal_texture_create(
                         } @catch (NSException *) {
                             texture = nil;
                         }
-                        if (!texture) heapId = 0;
+                        if (texture) {
+                            heapAllocBytes = static_cast<uint64_t>(sa.size);
+                        } else {
+                            heapId = 0;
+                        }
                     }
                 }
             }
@@ -2578,10 +2577,22 @@ rbx_metal_status_t rbx_metal_texture_create(
             trackedResidency = true;
         }
 
+        uint64_t trackedBytes = estimatedBytes;
+        if (effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS) {
+            if (heapId != 0 && heapAllocBytes > 0ull) {
+                trackedBytes = heapAllocBytes;
+            } else {
+                uint64_t hwBytes = static_cast<uint64_t>([residencyBase allocatedSize]);
+                if (hwBytes > 0ull) {
+                    trackedBytes = hwBytes;
+                }
+            }
+        }
+
         rbx_metal::TextureRecord rec;
         rec.texture = texture;
         rec.sampledTexture = texture;
-        rec.estimatedBytes = estimatedBytes;
+        rec.estimatedBytes = trackedBytes;
         rec.gpuResourceId = (effectiveStorage == RBX_METAL_STORAGE_MEMORYLESS) ? 0ull : ResourceIdToU64([texture gpuResourceID]);
         rec.sampledGpuResourceId = rec.gpuResourceId;
         rec.effectiveStorage = effectiveStorage;
@@ -2595,10 +2606,10 @@ rbx_metal_status_t rbx_metal_texture_create(
         uint64_t handle = ctx->textures.insert(std::move(rec));
 
         if (effectiveStorage == RBX_METAL_STORAGE_MEMORYLESS) {
-            ctx->texturesMemorylessVirtualBytes += estimatedBytes;
+            ctx->texturesMemorylessVirtualBytes += trackedBytes;
             ctx->texturesMemorylessCount++;
         } else {
-            ctx->texturesPrivateBytes += estimatedBytes;
+            ctx->texturesPrivateBytes += trackedBytes;
             ctx->texturesPrivateCount++;
         }
         rbx_metal::UpdatePeakAllocated(ctx);
@@ -2872,17 +2883,26 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
                 uint64_t completedSeq = ctx->asyncState ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire) : 0ull;
                 uint64_t doneM4 = rbx_metal::Metal4CompletedTickLocked(ctx);
                 bool m4Idle = rbx_metal::IsMetal4QueueIdleLocked(ctx);
-                for (size_t pi = 0; pi < ctx->tboFallbackPool.size(); ++pi) {
+                for (size_t pi = 0; pi < ctx->tboFallbackPool.size();) {
                     const auto &cand = ctx->tboFallbackPool[pi];
                     if (cand.buffer && cand.retireSeq <= completedSeq &&
                         (m4Idle || cand.retireM4Tick <= doneM4) &&
                         cand.sizeBytes >= alignedSize && cand.sizeBytes <= alignedSize * 2ull) {
-                        alignedBuf = cand.buffer;
-                        reusedFromPool = true;
-                        ctx->tboFallbackPoolBytes -= std::min(ctx->tboFallbackPoolBytes, cand.sizeBytes);
+                        id<MTLBuffer> candBuf = cand.buffer;
+                        uint64_t candSize = cand.sizeBytes;
+                        bool wasVolatile = cand.isVolatile;
+                        ctx->tboFallbackPoolBytes -= std::min(ctx->tboFallbackPoolBytes, candSize);
                         ctx->tboFallbackPool.erase(ctx->tboFallbackPool.begin() + static_cast<ptrdiff_t>(pi));
+                        if (wasVolatile &&
+                            [candBuf setPurgeableState:MTLPurgeableStateNonVolatile] == MTLPurgeableStateEmpty) {
+                            rbx_metal::UntrackResidencyResourceLocked(ctx, candBuf, candSize);
+                            continue;
+                        }
+                        alignedBuf = candBuf;
+                        reusedFromPool = true;
                         break;
                     }
+                    ++pi;
                 }
                 if (!alignedBuf) {
                     alignedBuf = [ctx->device newBufferWithLength:static_cast<NSUInteger>(alignedSize)
@@ -2935,7 +2955,8 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
                                 alignedBuf,
                                 abLen,
                                 ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u,
-                                rbx_metal::NextRetireM4TickLocked(ctx)});
+                                rbx_metal::NextRetireM4TickLocked(ctx),
+                                false});
                             ctx->tboFallbackPoolBytes += abLen;
                         } else {
                             rbx_metal::UntrackResidencyResourceLocked(ctx, alignedBuf, abLen);
@@ -3055,7 +3076,17 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
         rec.sampledTexture = tex;
         rec.backingBuffer = ownedBackingBuf;
         rec.fallbackBackingSize = ownedBackingBuf ? static_cast<uint64_t>([ownedBackingBuf length]) : 0ull;
-        rec.estimatedBytes = isAlias ? 0 : static_cast<uint64_t>(bytes_per_row) * height;
+        uint64_t fbActualBytes = 0ull;
+        if (!isAlias) {
+            if (ownedBackingBuf) {
+                fbActualBytes = static_cast<uint64_t>([ownedBackingBuf allocatedSize]);
+                if (fbActualBytes == 0ull) fbActualBytes = static_cast<uint64_t>([ownedBackingBuf length]);
+            } else {
+                fbActualBytes = static_cast<uint64_t>([tex allocatedSize]);
+                if (fbActualBytes == 0ull) fbActualBytes = static_cast<uint64_t>(bytes_per_row) * height;
+            }
+        }
+        rec.estimatedBytes = fbActualBytes;
         rec.gpuResourceId = ResourceIdToU64([tex gpuResourceID]);
         rec.sampledGpuResourceId = rec.gpuResourceId;
         rec.effectiveStorage = RBX_METAL_STORAGE_PRIVATE;
@@ -3157,8 +3188,12 @@ void rbx_metal_texture_destroy(rbx_metal_device_t device, rbx_metal_texture_t te
                 ctx->tboFallbackPoolBytes + rec.fallbackBackingSize <= rbx_metal::kMaxTboFallbackPoolBytes) {
                 uint64_t retireSeq = inUse ? (ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u) : 0ull;
                 uint64_t retireM4 = inUse ? rbx_metal::NextRetireM4TickLocked(ctx) : 0ull;
+                bool markVolatile = !inUse;
+                if (markVolatile) {
+                    [rec.backingBuffer setPurgeableState:MTLPurgeableStateVolatile];
+                }
                 ctx->tboFallbackPool.push_back(rbx_metal::PooledBackingBuffer{
-                    rec.backingBuffer, rec.fallbackBackingSize, retireSeq, retireM4});
+                    rec.backingBuffer, rec.fallbackBackingSize, retireSeq, retireM4, markVolatile});
                 ctx->tboFallbackPoolBytes += rec.fallbackBackingSize;
             } else {
                 uint64_t backingBytes = rec.fallbackBackingSize > 0ull ? rec.fallbackBackingSize : rec.estimatedBytes;
@@ -4667,7 +4702,7 @@ rbx_metal_status_t rbx_metal_memory_trim(
         bool critical = device_available_percent >= 0 && device_available_percent <= 10;
         bool constrained = device_available_percent >= 0 && device_available_percent <= 15;
         bool moderate = device_available_percent >= 0 && device_available_percent <= 20;
-        uint32_t keepEmptyPerClass = hardPressure ? 0u : (constrained ? 1u : 2u);
+        uint32_t keepEmptyPerClass = (hardPressure || critical) ? 0u : (constrained ? 1u : 2u);
         uint32_t emptyKept[3] = {0, 0, 0};
 
         for (auto it = ctx->heaps.begin(); it != ctx->heaps.end();) {
@@ -4764,6 +4799,9 @@ rbx_metal_status_t rbx_metal_memory_trim(
                     (m4Idle || ctx->tboFallbackPool[idx].retireM4Tick <= doneM4)) {
                     uint64_t sb = ctx->tboFallbackPool[idx].sizeBytes;
                     if (ctx->tboFallbackPool[idx].buffer) {
+                        if (ctx->tboFallbackPool[idx].isVolatile) {
+                            [ctx->tboFallbackPool[idx].buffer setPurgeableState:MTLPurgeableStateNonVolatile];
+                        }
                         rbx_metal::UntrackResidencyResourceLocked(ctx, ctx->tboFallbackPool[idx].buffer, sb);
                     }
                     reclaimed += sb;
@@ -4771,6 +4809,14 @@ rbx_metal_status_t rbx_metal_memory_trim(
                     ctx->tboFallbackPool.erase(ctx->tboFallbackPool.begin() + static_cast<ptrdiff_t>(idx));
                 } else {
                     ++idx;
+                }
+            }
+            for (auto &entry : ctx->tboFallbackPool) {
+                if (entry.buffer && !entry.isVolatile &&
+                    entry.retireSeq <= completedSeq &&
+                    (m4Idle || entry.retireM4Tick <= doneM4)) {
+                    [entry.buffer setPurgeableState:MTLPurgeableStateVolatile];
+                    entry.isVolatile = true;
                 }
             }
         }

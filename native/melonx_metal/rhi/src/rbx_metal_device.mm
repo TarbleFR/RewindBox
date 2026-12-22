@@ -2613,6 +2613,11 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         ctx->deferredResidencyRemovals.clear();
         ctx->deferredTransientResidencyRemovals.clear();
         ctx->deferredVisibilitySlotReleases.clear();
+        for (const auto &entry : ctx->tboFallbackPool) {
+            if (entry.buffer && entry.isVolatile) {
+                [entry.buffer setPurgeableState:MTLPurgeableStateNonVolatile];
+            }
+        }
         ctx->tboFallbackPool.clear();
         ctx->tboFallbackPoolBytes = 0ull;
         ctx->dirtyFallbackTextures.clear();

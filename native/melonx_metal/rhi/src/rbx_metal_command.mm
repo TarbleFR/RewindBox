@@ -877,27 +877,45 @@ void DrainDeferredRetirementsLocked(DeviceContext *ctx, bool forceAll) {
     if (forceAll) {
         for (const auto &entry : ctx->tboFallbackPool) {
             if (entry.buffer) {
+                if (entry.isVolatile) {
+                    [entry.buffer setPurgeableState:MTLPurgeableStateNonVolatile];
+                }
                 UntrackResidencyResourceLocked(ctx, entry.buffer, entry.sizeBytes);
             }
         }
         ctx->tboFallbackPool.clear();
         ctx->tboFallbackPoolBytes = 0ull;
-    } else if (ctx->tboFallbackPool.size() > kMaxTboFallbackPoolBuffers ||
-               ctx->tboFallbackPoolBytes > kMaxTboFallbackPoolBytes) {
-        size_t idx = 0;
-        while (idx < ctx->tboFallbackPool.size() &&
-               (ctx->tboFallbackPool.size() > (kMaxTboFallbackPoolBuffers / 2u) ||
-                ctx->tboFallbackPoolBytes > (kMaxTboFallbackPoolBytes / 2u))) {
-            if (ctx->tboFallbackPool[idx].retireSeq <= completed &&
-                (m4Idle || ctx->tboFallbackPool[idx].retireM4Tick <= doneM4)) {
-                uint64_t sb = ctx->tboFallbackPool[idx].sizeBytes;
-                if (ctx->tboFallbackPool[idx].buffer) {
-                    UntrackResidencyResourceLocked(ctx, ctx->tboFallbackPool[idx].buffer, sb);
+    } else {
+        if (ctx->tboFallbackPool.size() > kMaxTboFallbackPoolBuffers ||
+            ctx->tboFallbackPoolBytes > kMaxTboFallbackPoolBytes) {
+            size_t idx = 0;
+            while (idx < ctx->tboFallbackPool.size() &&
+                   (ctx->tboFallbackPool.size() > (kMaxTboFallbackPoolBuffers / 2u) ||
+                    ctx->tboFallbackPoolBytes > (kMaxTboFallbackPoolBytes / 2u))) {
+                if (ctx->tboFallbackPool[idx].retireSeq <= completed &&
+                    (m4Idle || ctx->tboFallbackPool[idx].retireM4Tick <= doneM4)) {
+                    uint64_t sb = ctx->tboFallbackPool[idx].sizeBytes;
+                    if (ctx->tboFallbackPool[idx].buffer) {
+                        if (ctx->tboFallbackPool[idx].isVolatile) {
+                            [ctx->tboFallbackPool[idx].buffer setPurgeableState:MTLPurgeableStateNonVolatile];
+                        }
+                        UntrackResidencyResourceLocked(ctx, ctx->tboFallbackPool[idx].buffer, sb);
+                    }
+                    ctx->tboFallbackPoolBytes -= std::min(ctx->tboFallbackPoolBytes, sb);
+                    ctx->tboFallbackPool.erase(ctx->tboFallbackPool.begin() + static_cast<ptrdiff_t>(idx));
+                } else {
+                    ++idx;
                 }
-                ctx->tboFallbackPoolBytes -= std::min(ctx->tboFallbackPoolBytes, sb);
-                ctx->tboFallbackPool.erase(ctx->tboFallbackPool.begin() + static_cast<ptrdiff_t>(idx));
-            } else {
-                ++idx;
+            }
+        }
+        // Mark retired idle TBO fallback backing buffers volatile so iOS can instantly reclaim
+        // up to 32 MiB under system memory pressure while preserving zero-alloc reuse when free.
+        for (auto &entry : ctx->tboFallbackPool) {
+            if (entry.buffer && !entry.isVolatile &&
+                entry.retireSeq <= completed &&
+                (m4Idle || entry.retireM4Tick <= doneM4)) {
+                [entry.buffer setPurgeableState:MTLPurgeableStateVolatile];
+                entry.isVolatile = true;
             }
         }
     }

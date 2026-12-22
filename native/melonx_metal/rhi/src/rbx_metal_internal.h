@@ -209,11 +209,11 @@ public:
 };
 
 inline constexpr uint64_t kSmallSharedBufferMaxBytes    = 512ull * 1024ull;
-inline constexpr uint64_t kSmallSharedBufferHeapBytes   = 2ull * 1024ull * 1024ull;
+inline constexpr uint64_t kSmallSharedBufferHeapBytes   = 4ull * 1024ull * 1024ull;
 inline constexpr uint64_t kSmallPrivateTextureMaxBytes  = 256ull * 1024ull;
-inline constexpr uint64_t kSmallPrivateTextureHeapBytes = 2ull * 1024ull * 1024ull;
+inline constexpr uint64_t kSmallPrivateTextureHeapBytes = 4ull * 1024ull * 1024ull;
 inline constexpr uint64_t kAstcPrivateTextureMaxBytes   = 512ull * 1024ull;
-inline constexpr uint64_t kAstcPrivateTextureHeapBytes  = 2ull * 1024ull * 1024ull;
+inline constexpr uint64_t kAstcPrivateTextureHeapBytes  = 4ull * 1024ull * 1024ull;
 inline constexpr uint32_t kMaxOcclusionQuerySlots       = 16384u;
 inline constexpr uint32_t kBufferSizeSlot               = 29u;
 inline constexpr uint64_t kArgRingChunkBytes            = 4ull * 1024ull * 1024ull;
@@ -633,6 +633,7 @@ struct PooledBackingBuffer {
     uint64_t sizeBytes = 0;
     uint64_t retireSeq = 0;
     uint64_t retireM4Tick = 0;
+    bool isVolatile = false;
 };
 
 struct RingRetiredChunk {
