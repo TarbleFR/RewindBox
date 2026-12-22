@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -3289,6 +3290,8 @@ constexpr u32 CI_AlignMask(CIMemKind kind)
   case CIMemKind::LBZ:
   case CIMemKind::STB:
   case CIMemKind::DCBZ:
+  case CIMemKind::PSQL:
+  case CIMemKind::PSQST:
     return 0;
   case CIMemKind::LHZ:
   case CIMemKind::LHA:
@@ -3365,6 +3368,204 @@ inline bool CI_TryGatherPipeStore(PowerPC::PowerPCState& ppc_state, UGeckoInstru
   }
 }
 
+// Exact copies of Interpreter_LoadStorePaired.cpp tables (256 B each in .rodata) so
+// LoadStoreFast<PSQL/PSQST> and ExecuteFusedPsOps can handle U8/S8/U16/S16 quantized accesses
+// inline without calling into the generic Interpreter::psq_l / psq_st MMU path.
+constexpr float kCIR_DequantizeTable[64] = {
+    1.0f / (1ULL << 0),  1.0f / (1ULL << 1),  1.0f / (1ULL << 2),  1.0f / (1ULL << 3),
+    1.0f / (1ULL << 4),  1.0f / (1ULL << 5),  1.0f / (1ULL << 6),  1.0f / (1ULL << 7),
+    1.0f / (1ULL << 8),  1.0f / (1ULL << 9),  1.0f / (1ULL << 10), 1.0f / (1ULL << 11),
+    1.0f / (1ULL << 12), 1.0f / (1ULL << 13), 1.0f / (1ULL << 14), 1.0f / (1ULL << 15),
+    1.0f / (1ULL << 16), 1.0f / (1ULL << 17), 1.0f / (1ULL << 18), 1.0f / (1ULL << 19),
+    1.0f / (1ULL << 20), 1.0f / (1ULL << 21), 1.0f / (1ULL << 22), 1.0f / (1ULL << 23),
+    1.0f / (1ULL << 24), 1.0f / (1ULL << 25), 1.0f / (1ULL << 26), 1.0f / (1ULL << 27),
+    1.0f / (1ULL << 28), 1.0f / (1ULL << 29), 1.0f / (1ULL << 30), 1.0f / (1ULL << 31),
+    float(1ULL << 32),   float(1ULL << 31),   float(1ULL << 30),   float(1ULL << 29),
+    float(1ULL << 28),   float(1ULL << 27),   float(1ULL << 26),   float(1ULL << 25),
+    float(1ULL << 24),   float(1ULL << 23),   float(1ULL << 22),   float(1ULL << 21),
+    float(1ULL << 20),   float(1ULL << 19),   float(1ULL << 18),   float(1ULL << 17),
+    float(1ULL << 16),   float(1ULL << 15),   float(1ULL << 14),   float(1ULL << 13),
+    float(1ULL << 12),   float(1ULL << 11),   float(1ULL << 10),   float(1ULL << 9),
+    float(1ULL << 8),    float(1ULL << 7),    float(1ULL << 6),    float(1ULL << 5),
+    float(1ULL << 4),    float(1ULL << 3),    float(1ULL << 2),    float(1ULL << 1),
+};
+
+constexpr float kCIR_QuantizeTable[64] = {
+    float(1ULL << 0),    float(1ULL << 1),    float(1ULL << 2),    float(1ULL << 3),
+    float(1ULL << 4),    float(1ULL << 5),    float(1ULL << 6),    float(1ULL << 7),
+    float(1ULL << 8),    float(1ULL << 9),    float(1ULL << 10),   float(1ULL << 11),
+    float(1ULL << 12),   float(1ULL << 13),   float(1ULL << 14),   float(1ULL << 15),
+    float(1ULL << 16),   float(1ULL << 17),   float(1ULL << 18),   float(1ULL << 19),
+    float(1ULL << 20),   float(1ULL << 21),   float(1ULL << 22),   float(1ULL << 23),
+    float(1ULL << 24),   float(1ULL << 25),   float(1ULL << 26),   float(1ULL << 27),
+    float(1ULL << 28),   float(1ULL << 29),   float(1ULL << 30),   float(1ULL << 31),
+    1.0f / (1ULL << 32), 1.0f / (1ULL << 31), 1.0f / (1ULL << 30), 1.0f / (1ULL << 29),
+    1.0f / (1ULL << 28), 1.0f / (1ULL << 27), 1.0f / (1ULL << 26), 1.0f / (1ULL << 25),
+    1.0f / (1ULL << 24), 1.0f / (1ULL << 23), 1.0f / (1ULL << 22), 1.0f / (1ULL << 21),
+    1.0f / (1ULL << 20), 1.0f / (1ULL << 19), 1.0f / (1ULL << 18), 1.0f / (1ULL << 17),
+    1.0f / (1ULL << 16), 1.0f / (1ULL << 15), 1.0f / (1ULL << 14), 1.0f / (1ULL << 13),
+    1.0f / (1ULL << 12), 1.0f / (1ULL << 11), 1.0f / (1ULL << 10), 1.0f / (1ULL << 9),
+    1.0f / (1ULL << 8),  1.0f / (1ULL << 7),  1.0f / (1ULL << 6),  1.0f / (1ULL << 5),
+    1.0f / (1ULL << 4),  1.0f / (1ULL << 3),  1.0f / (1ULL << 2),  1.0f / (1ULL << 1),
+};
+
+template <typename SType>
+inline SType CI_ScaleAndClamp(double ps, u32 st_scale)
+{
+  const float conv_ps = static_cast<float>(ps) * kCIR_QuantizeTable[st_scale];
+  constexpr float lo = static_cast<float>(std::numeric_limits<SType>::min());
+  constexpr float hi = static_cast<float>(std::numeric_limits<SType>::max());
+  return static_cast<SType>(std::clamp(conv_ps, lo, hi));
+}
+
+// Direct host-RAM paired-single load for all 5 valid GQR types (FLOAT/U8/U16/S8/S16).
+// Returns false without touching ppc_state on LSQE==0, LE mode, invalid type, or page straddle.
+inline bool CI_PsqLoadHost(PowerPC::PowerPCState& ppc_state, u32 rd, const u8* host, u32 offset,
+                           bool single, UGQR gqr)
+{
+  if (HID2(ppc_state).LSQE == 0 || ppc_state.msr.LE) [[unlikely]]
+    return false;
+  const EQuantizeType type = gqr.ld_type;
+  if (type == QUANTIZE_FLOAT) [[likely]]
+  {
+    const u32 bytes = single ? 4u : 8u;
+    if (offset > PowerPC::BAT_PAGE_SIZE - bytes) [[unlikely]]
+      return false;
+    const u64 ps0 = ConvertToDouble(Common::swap32(CI_ReadHost<u32>(host)));
+    const u64 ps1 = single ? std::bit_cast<u64>(1.0) :
+                             ConvertToDouble(Common::swap32(CI_ReadHost<u32>(host + sizeof(u32))));
+    ppc_state.ps[rd].SetBoth(ps0, ps1);
+    return true;
+  }
+  const float scale = kCIR_DequantizeTable[gqr.ld_scale];
+  switch (type)
+  {
+  case QUANTIZE_S16:
+  {
+    const u32 bytes = single ? 2u : 4u;
+    if (offset > PowerPC::BAT_PAGE_SIZE - bytes) [[unlikely]]
+      return false;
+    const s16 v0 = static_cast<s16>(Common::swap16(CI_ReadHost<u16>(host)));
+    const double ps0 = static_cast<double>(static_cast<float>(v0) * scale);
+    const double ps1 =
+        single ? 1.0 :
+                 static_cast<double>(
+                     static_cast<float>(static_cast<s16>(Common::swap16(CI_ReadHost<u16>(host + 2)))) *
+                     scale);
+    ppc_state.ps[rd].SetBoth(std::bit_cast<u64>(ps0), std::bit_cast<u64>(ps1));
+    return true;
+  }
+  case QUANTIZE_U16:
+  {
+    const u32 bytes = single ? 2u : 4u;
+    if (offset > PowerPC::BAT_PAGE_SIZE - bytes) [[unlikely]]
+      return false;
+    const u16 v0 = Common::swap16(CI_ReadHost<u16>(host));
+    const double ps0 = static_cast<double>(static_cast<float>(v0) * scale);
+    const double ps1 =
+        single ? 1.0 :
+                 static_cast<double>(
+                     static_cast<float>(Common::swap16(CI_ReadHost<u16>(host + 2))) * scale);
+    ppc_state.ps[rd].SetBoth(std::bit_cast<u64>(ps0), std::bit_cast<u64>(ps1));
+    return true;
+  }
+  case QUANTIZE_U8:
+  {
+    const u32 bytes = single ? 1u : 2u;
+    if (offset > PowerPC::BAT_PAGE_SIZE - bytes) [[unlikely]]
+      return false;
+    const double ps0 = static_cast<double>(static_cast<float>(host[0]) * scale);
+    const double ps1 = single ? 1.0 : static_cast<double>(static_cast<float>(host[1]) * scale);
+    ppc_state.ps[rd].SetBoth(std::bit_cast<u64>(ps0), std::bit_cast<u64>(ps1));
+    return true;
+  }
+  case QUANTIZE_S8:
+  {
+    const u32 bytes = single ? 1u : 2u;
+    if (offset > PowerPC::BAT_PAGE_SIZE - bytes) [[unlikely]]
+      return false;
+    const double ps0 = static_cast<double>(static_cast<float>(static_cast<s8>(host[0])) * scale);
+    const double ps1 =
+        single ? 1.0 : static_cast<double>(static_cast<float>(static_cast<s8>(host[1])) * scale);
+    ppc_state.ps[rd].SetBoth(std::bit_cast<u64>(ps0), std::bit_cast<u64>(ps1));
+    return true;
+  }
+  default:
+    return false;
+  }
+}
+
+// Direct host-RAM paired-single store for all 5 valid GQR types (FLOAT/U8/U16/S8/S16).
+inline bool CI_PsqStoreHost(PowerPC::PowerPCState& ppc_state, u32 rs, u32 ea, u8* host, u32 offset,
+                            bool single, UGQR gqr)
+{
+  if (HID2(ppc_state).LSQE == 0 || ppc_state.msr.LE) [[unlikely]]
+    return false;
+  const EQuantizeType type = gqr.st_type;
+  if (type == QUANTIZE_FLOAT) [[likely]]
+  {
+    const u32 bytes = single ? 4u : 8u;
+    if (offset > PowerPC::BAT_PAGE_SIZE - bytes) [[unlikely]]
+      return false;
+    CI_WriteHost<u32>(host, Common::swap32(ConvertToSingleFTZ(ppc_state.ps[rs].PS0AsU64())));
+    if (!single)
+      CI_WriteHost<u32>(host + sizeof(u32),
+                        Common::swap32(ConvertToSingleFTZ(ppc_state.ps[rs].PS1AsU64())));
+    return true;
+  }
+  if (CI_IsWriteInhibitedPage(ppc_state, ea)) [[unlikely]]
+    return false;
+  const u32 st_scale = gqr.st_scale;
+  const double ps0 = ppc_state.ps[rs].PS0AsDouble();
+  const double ps1 = ppc_state.ps[rs].PS1AsDouble();
+  switch (type)
+  {
+  case QUANTIZE_S16:
+  {
+    const u32 bytes = single ? 2u : 4u;
+    if (offset > PowerPC::BAT_PAGE_SIZE - bytes) [[unlikely]]
+      return false;
+    CI_WriteHost<u16>(host, Common::swap16(static_cast<u16>(CI_ScaleAndClamp<s16>(ps0, st_scale))));
+    if (!single)
+      CI_WriteHost<u16>(host + 2,
+                        Common::swap16(static_cast<u16>(CI_ScaleAndClamp<s16>(ps1, st_scale))));
+    return true;
+  }
+  case QUANTIZE_U16:
+  {
+    const u32 bytes = single ? 2u : 4u;
+    if (offset > PowerPC::BAT_PAGE_SIZE - bytes) [[unlikely]]
+      return false;
+    CI_WriteHost<u16>(host, Common::swap16(CI_ScaleAndClamp<u16>(ps0, st_scale)));
+    if (!single)
+      CI_WriteHost<u16>(host + 2, Common::swap16(CI_ScaleAndClamp<u16>(ps1, st_scale)));
+    return true;
+  }
+  case QUANTIZE_U8:
+  {
+    const u32 bytes = single ? 1u : 2u;
+    if (offset > PowerPC::BAT_PAGE_SIZE - bytes) [[unlikely]]
+      return false;
+    host[0] = CI_ScaleAndClamp<u8>(ps0, st_scale);
+    if (!single)
+      host[1] = CI_ScaleAndClamp<u8>(ps1, st_scale);
+    return true;
+  }
+  case QUANTIZE_S8:
+  {
+    const u32 bytes = single ? 1u : 2u;
+    if (offset > PowerPC::BAT_PAGE_SIZE - bytes) [[unlikely]]
+      return false;
+    host[0] = static_cast<u8>(CI_ScaleAndClamp<s8>(ps0, st_scale));
+    if (!single)
+      host[1] = static_cast<u8>(CI_ScaleAndClamp<s8>(ps1, st_scale));
+    return true;
+  }
+  default:
+    return false;
+  }
+}
+
 // The same for the paired-single stores (psq_st / psq_stx): GX matrix and vertex data that games
 // push through the pipe two floats at a time. Float store type only, with LSQE on; every other
 // quantization type, a misaligned or page-straddling address, and anything that is not the pipe
@@ -3375,8 +3576,8 @@ inline bool CI_TryGatherPipePsqStore(PowerPC::PowerPCState& ppc_state, UGeckoIns
   const bool single = (indexed ? inst.Wx : inst.W) != 0;
   const u32 size = single ? sizeof(u32) : 2 * sizeof(u32);
   constexpr u32 gather_pipe_page_size = 0x1000;
-  if ((ea & (gather_pipe_page_size - 1)) + size > gather_pipe_page_size ||
-      (ea & CI_AlignMask(CIMemKind::PSQST)) != 0 || HID2(ppc_state).LSQE == 0)
+  if ((ea & (gather_pipe_page_size - 1)) + size > gather_pipe_page_size || (ea & 3u) != 0 ||
+      HID2(ppc_state).LSQE == 0)
   {
     return false;
   }
@@ -3545,38 +3746,17 @@ s32 CachedInterpreter::LoadStoreFast(PowerPC::PowerPCState& ppc_state, const voi
   case CIMemKind::PSQL:
   case CIMemKind::PSQST:
   {
-    // Interpreter_LoadStorePaired.cpp, QUANTIZE_FLOAT branch only (no scale is applied to floats).
-    // Every other quantization type, and LSQE off (program exception), goes to the generic handler.
     const bool single = (indexed ? inst.Wx : inst.W) != 0;
     const UGQR gqr(ppc_state.spr[SPR_GQR0 + (indexed ? inst.Ix : inst.I)]);
-    EQuantizeType type;
-    if constexpr (kind == CIMemKind::PSQL)
-      type = gqr.ld_type;
-    else
-      type = gqr.st_type;
-    if (HID2(ppc_state).LSQE == 0 || type != QUANTIZE_FLOAT ||
-        (!single && offset > PowerPC::BAT_PAGE_SIZE - 2 * sizeof(u32))) [[unlikely]]
-    {
-      CI_MUSTTAIL return LoadStoreFastCold<kind, chain, checked>(ppc_state, payload);
-    }
     if constexpr (kind == CIMemKind::PSQL)
     {
-      // The u64 SetBoth overload is inline; the double one is an out-of-line call (a stack frame in
-      // an otherwise leaf handler), and the bits are what we have anyway.
-      const u64 ps0 = ConvertToDouble(Common::swap32(CI_ReadHost<u32>(host)));
-      const u64 ps1 = single ? std::bit_cast<u64>(1.0) :
-                               ConvertToDouble(Common::swap32(CI_ReadHost<u32>(host + sizeof(u32))));
-      ppc_state.ps[inst.RD].SetBoth(ps0, ps1);
+      if (!CI_PsqLoadHost(ppc_state, inst.RD, host, offset, single, gqr)) [[unlikely]]
+        CI_MUSTTAIL return LoadStoreFastCold<kind, chain, checked>(ppc_state, payload);
     }
     else
     {
-      CI_WriteHost<u32>(host,
-                        Common::swap32(ConvertToSingleFTZ(ppc_state.ps[inst.RS].PS0AsU64())));
-      if (!single)
-      {
-        CI_WriteHost<u32>(host + sizeof(u32),
-                          Common::swap32(ConvertToSingleFTZ(ppc_state.ps[inst.RS].PS1AsU64())));
-      }
+      if (!CI_PsqStoreHost(ppc_state, inst.RS, ea, host, offset, single, gqr)) [[unlikely]]
+        CI_MUSTTAIL return LoadStoreFastCold<kind, chain, checked>(ppc_state, payload);
     }
     break;
   }
