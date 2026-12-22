@@ -375,6 +375,7 @@ public:
     void SetPendingClear(const VideoCore::ClearValue& val) noexcept {
         has_pending_clear = true;
         pending_clear_value = val;
+        MarkCopyViewDirty();
     }
 
     /// Zero-copy deferred blit & ring slot helpers
@@ -401,6 +402,10 @@ public:
     [[nodiscard]] bool CanRecycle() const noexcept;
     void PrepareForRecycle() noexcept;
     void ClearPreStagedDepth() noexcept;
+    void MarkCopyViewDirty() noexcept {
+        copy_view_dirty = true;
+        copy_view_src_ptr = nullptr;
+    }
 
 #ifdef __OBJC__
     id<MTLTexture> Texture(Type type = Type::Current) const noexcept {
@@ -473,6 +478,9 @@ public:
     u64 last_slot_alloc_frame{0};
     u64 base_handle_last_used_frame{0};
     u64 copy_handle_last_used_frame{0};
+    bool copy_view_dirty{true};
+    const void* copy_view_src_ptr{nullptr};
+    u32 copy_view_gen{0};
     u32 depth_pass_count_in_frame{0};
     bool depth_loaded_in_frame{false};
     u32 single_pass_clear_streak{0};

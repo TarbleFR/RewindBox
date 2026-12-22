@@ -191,6 +191,7 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                 att.slice = 0;
                 if (color_needs_clear) {
                     const auto cv = color_surf->ConsumePendingClear();
+                    color_surf->MarkCopyViewDirty();
                     const double clear_alpha =
                         (color_surf->pixel_format == VideoCore::PixelFormat::RGB565 ||
                          color_surf->pixel_format == VideoCore::PixelFormat::RGB8)
@@ -214,6 +215,9 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                     (depth_tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8);
                 const VideoCore::ClearValue dv =
                     depth_needs_clear ? depth_surf->ConsumePendingClear() : VideoCore::ClearValue{};
+                if (depth_needs_clear) {
+                    depth_surf->MarkCopyViewDirty();
+                }
 
                 desc.depthAttachment.texture = depth_tex;
                 desc.depthAttachment.level = depth_lvl;

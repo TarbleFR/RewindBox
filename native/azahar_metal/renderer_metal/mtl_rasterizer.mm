@@ -1002,9 +1002,6 @@ void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool sh
         Sampler& smp = res_cache.GetSampler(tex.config);
         const bool is_feedback =
             fb_color_id && (&res_cache.GetSurface(fb_color_id) == &surf);
-        if (is_feedback) {
-            instance.Metrics().RecordPicaStat(PicaDiagStat::FbCopy);
-        }
         id<MTLTexture> view = is_feedback ? surf.CopyImageView() : surf.SampleView();
         bound_textures[i] = view ? view : null_2d_view;
         bound_samplers[i] = smp.Handle();
@@ -1872,6 +1869,12 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     }
 
     if (drew) {
+        if (color_surf && write_color_fb) {
+            color_surf->MarkCopyViewDirty();
+        }
+        if (depth_surf && (write_depth_fb || write_stencil_fb)) {
+            depth_surf->MarkCopyViewDirty();
+        }
         auto& metrics = instance.Metrics();
         metrics.draw_calls.fetch_add(1, std::memory_order_relaxed);
         if (shadow_rendering) {

@@ -1017,6 +1017,7 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
                 !renderpass_cache.UsesTexture(copy_tex)) {
                 RetireHandle(s->handles[Type::Copy]);
                 s->handles[Type::Copy].Destroy();
+                s->MarkCopyViewDirty();
             }
         }
         if (s->current == Type::Scaled) {
@@ -1219,6 +1220,7 @@ bool TextureRuntime::PropagateClear(Surface& source, Surface& dest, u32 src_leve
     }
     dest.ClearPreStagedDepth();
     dest.populated_by_copy = false;
+    dest.MarkCopyViewDirty();
     dest.ClearDeferredBlit();
     if (dest.IsPinned()) {
         dest.RotateSlot();
@@ -1233,6 +1235,7 @@ void TextureRuntime::DetachAndCopyForPartialWrite(Surface& surface) {
     }
     auto old_pin = surface.current_pin;
     surface.RotateSlot();
+    surface.MarkCopyViewDirty();
     renderpass_cache.EndRendering();
     @autoreleasepool {
         id<MTLTexture> src_tex = old_pin ? old_pin->texture : nil;
@@ -1309,6 +1312,7 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
     surface.last_used_frame = current_frame;
     surface.ClearPreStagedDepth();
     surface.populated_by_copy = false;
+    surface.MarkCopyViewDirty();
 
     const u32 w = surface.GetScaledWidth();
     const u32 h = surface.GetScaledHeight();
@@ -1378,6 +1382,7 @@ void TextureRuntime::ClearTextureImmediate(Surface& surface, const VideoCore::Te
     FlushDeferredDepthCopiesForTexture(surface.Texture());
     surface.ClearPreStagedDepth();
     surface.populated_by_copy = false;
+    surface.MarkCopyViewDirty();
     surface.EnsureMaterialized();
     id<MTLTexture> tex = surface.Texture();
     if (!tex) return;
@@ -1400,6 +1405,7 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
     if (copies.empty()) return true;
     source.last_used_frame = current_frame;
     dest.last_used_frame = current_frame;
+    dest.MarkCopyViewDirty();
 
     const bool whole_dest = [&] {
         if (dest.levels != 1 || dest.texture_type != TextureType::Texture2D) {
@@ -1717,6 +1723,7 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
                                   const VideoCore::TextureBlit& blit) {
     source.last_used_frame = current_frame;
     dest.last_used_frame = current_frame;
+    dest.MarkCopyViewDirty();
     if (source.type == SurfaceType::Depth || source.type == SurfaceType::DepthStencil) {
         MarkPersistentDepth(source.addr, source.width, source.height);
         source.single_pass_clear_streak = 0;
@@ -1856,6 +1863,7 @@ bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
         copy.extent.height >= dest.GetScaledHeight() && dest.levels == 1 &&
         dest.texture_type == TextureType::Texture2D;
     source.EnsureMaterialized();
+    dest.MarkCopyViewDirty();
     if (whole_dest) {
         dest.ClearPreStagedDepth();
         dest.populated_by_copy = false;
@@ -1892,6 +1900,7 @@ void TextureRuntime::GenerateMipmaps(Surface& surface) {
     id<MTLTexture> tex = surface.Texture();
     if (!tex || tex.mipmapLevelCount <= 1) return;
     if (VideoCore::IsCustomFormatCompressed(surface.custom_format)) return;
+    surface.MarkCopyViewDirty();
     blit_helper.GenerateMipmaps(tex);
 }
 
@@ -2001,6 +2010,9 @@ Surface::Surface(Surface&& other) noexcept
       last_slot_alloc_frame{std::exchange(other.last_slot_alloc_frame, 0)},
       base_handle_last_used_frame{std::exchange(other.base_handle_last_used_frame, 0)},
       copy_handle_last_used_frame{std::exchange(other.copy_handle_last_used_frame, 0)},
+      copy_view_dirty{std::exchange(other.copy_view_dirty, true)},
+      copy_view_src_ptr{std::exchange(other.copy_view_src_ptr, nullptr)},
+      copy_view_gen{std::exchange(other.copy_view_gen, 0u)},
       depth_pass_count_in_frame{std::exchange(other.depth_pass_count_in_frame, 0)},
       depth_loaded_in_frame{std::exchange(other.depth_loaded_in_frame, false)},
       single_pass_clear_streak{std::exchange(other.single_pass_clear_streak, 0)} {
@@ -2076,6 +2088,7 @@ void Surface::EnsureCurrentHandle() {
                                      format, 1, usage, MTLStorageModePrivate, {},
                                      TexAllocSite::EnsureScaled, &runtime);
         is_memoryless = false;
+        MarkCopyViewDirty();
     }
 }
 
@@ -2093,6 +2106,7 @@ void Surface::MaterializeDeferredBlit() {
         .dst_rect = deferred_blit.dst_rect,
     };
     has_pending_clear = false;
+    MarkCopyViewDirty();
     EnsureCurrentHandle();
     id<MTLTexture> dst_tex = handles[current].Texture();
     if (pin->texture && dst_tex) {
@@ -2118,6 +2132,7 @@ void Surface::RotateSlot() {
     runtime.FlushDeferredDepthCopiesForTexture(Texture());
     EnsureCurrentHandle();
     ClearPreStagedDepth();
+    MarkCopyViewDirty();
     const u32 avail_mb = instance.Metrics().last_avail_ram_mb.load(std::memory_order_relaxed);
     const u32 ram_x10 = instance.Metrics().last_ram_mb_x10.load(std::memory_order_relaxed);
     const bool ram_pressure = (avail_mb > 0u) ? (avail_mb < 700u) : (ram_x10 >= 22000u);
@@ -2327,6 +2342,7 @@ void Surface::PrepareForRecycle() noexcept {
     single_pass_clear_streak = 0;
     last_used_frame = runtime.CurrentFrame();
     view_generation = ++next_ring_gen;
+    MarkCopyViewDirty();
 }
 
 void Surface::FlushPendingClearIfAny() {
@@ -2371,6 +2387,7 @@ bool Surface::TryPromoteToMemoryless() {
     handles[Type::Scaled] = std::move(fresh);
     is_memoryless = true;
     view_generation = ++next_ring_gen;
+    MarkCopyViewDirty();
     return true;
 }
 
@@ -2394,6 +2411,7 @@ void Surface::EnsureMaterialized() {
                                      TexAllocSite::Materialize, &runtime);
         is_memoryless = false;
         view_generation = ++next_ring_gen;
+        MarkCopyViewDirty();
         if (!has_pending_clear) {
             VideoCore::ClearValue init_clear{};
             init_clear.depth = 1.0f;
@@ -2412,6 +2430,7 @@ void Surface::EnsureStencilMaterialized() {
     runtime.FlushDeferredDepthCopiesForTexture(Texture());
     const u8 clear_val = stencil_value;
     stencil_virtual = false;
+    MarkCopyViewDirty();
     // If a deferred full-surface clear is still pending, FlushPendingClearIfAny() runs
     // ClearTextureImmediate() which clears both depth and stencil to clear_val.
     if (has_pending_clear) {
@@ -2550,6 +2569,7 @@ bool Surface::EnsureShaderStorage(bool preserve_contents) {
         upgrade_handle(handles[Type::Scaled]);
     }
     view_generation = ++next_ring_gen;
+    MarkCopyViewDirty();
     return true;
 }
 
@@ -2572,6 +2592,7 @@ void Surface::EnsureBaseHandle() {
     }
     handles[Type::Base].Create(width, height, levels, texture_type, format, 1, usage,
                                MTLStorageModePrivate, {}, TexAllocSite::EnsureBase);
+    MarkCopyViewDirty();
 }
 
 id<MTLTexture> Surface::SampleView(Type view_type) noexcept {
@@ -2608,6 +2629,7 @@ id<MTLTexture> Surface::StorageView() noexcept {
     EnsureShaderStorage(true);
     EnsureMaterialized();
     is_storage = true;
+    MarkCopyViewDirty();
     return handles[current].StorageView();
 }
 
@@ -2619,8 +2641,20 @@ id<MTLTexture> Surface::CopyImageView() noexcept {
     if (!src) return nil;
     runtime.FlushDeferredDepthCopiesForTexture(src);
 
+    const void* src_ptr = (__bridge const void*)src;
+    if (!copy_view_dirty && copy_view_src_ptr == src_ptr && copy_view_gen == view_generation &&
+        handles[Type::Copy] && handles[Type::Copy].width == src.width &&
+        handles[Type::Copy].height == src.height) {
+        if (id<MTLTexture> cached = handles[Type::Copy].Texture();
+            cached && cached.pixelFormat == src.pixelFormat) {
+            return cached;
+        }
+    }
+
     if (!handles[Type::Copy] || handles[Type::Copy].width != src.width ||
-        handles[Type::Copy].height != src.height) {
+        handles[Type::Copy].height != src.height ||
+        (handles[Type::Copy].Texture() &&
+         handles[Type::Copy].Texture().pixelFormat != src.pixelFormat)) {
         runtime.RetireHandle(handles[Type::Copy]);
         handles[Type::Copy].Create(static_cast<u32>(src.width), static_cast<u32>(src.height),
                                    static_cast<u32>(src.mipmapLevelCount), texture_type,
@@ -2631,6 +2665,7 @@ id<MTLTexture> Surface::CopyImageView() noexcept {
 
     id<MTLTexture> dst = handles[Type::Copy].Texture();
     runtime.renderpass_cache.EndRendering();
+    bool copied = false;
     @autoreleasepool {
         if (dst) {
             if (instance.IsMetal4Active()) {
@@ -2651,6 +2686,7 @@ id<MTLTexture> Surface::CopyImageView() noexcept {
                              destinationLevel:0
                             destinationOrigin:MTLOriginMake(0, 0, 0)];
                         scheduler.EndComputeOrBlit4(enc4);
+                        copied = true;
                     }
                 }
 #endif
@@ -2668,13 +2704,21 @@ id<MTLTexture> Surface::CopyImageView() noexcept {
                     destinationOrigin:MTLOriginMake(0, 0, 0)];
                 [blit endEncoding];
                 scheduler.NoteNonPassCommand();
+                copied = true;
             }
         }
+    }
+    if (copied) {
+        instance.Metrics().RecordPicaStat(PicaDiagStat::FbCopy);
+        copy_view_dirty = false;
+        copy_view_src_ptr = src_ptr;
+        copy_view_gen = view_generation;
     }
     return dst;
 }
 
 void Surface::BlitScale(const VideoCore::TextureBlit& blit, bool up_scale) {
+    MarkCopyViewDirty();
     if (is_memoryless || !up_scale) {
         EnsureMaterialized();
     }
@@ -2705,6 +2749,7 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
     ClearPreStagedDepth();
     populated_by_copy = false;
     stencil_virtual = false;
+    MarkCopyViewDirty();
     const auto& rect = upload.texture_rect;
     const bool full_level0_upload =
         upload.texture_level == 0 && rect.left == 0 && rect.bottom == 0 &&
@@ -2953,6 +2998,7 @@ void Surface::UploadCustom(const VideoCore::Material* material, u32 level) {
     const auto* color = material->textures[static_cast<u32>(MapType::Color)];
     if (!color) return;
 
+    MarkCopyViewDirty();
     runtime.renderpass_cache.EndRendering();
 
     auto do_upload = [&](Type type, const VideoCore::CustomTexture* tex) {
@@ -3414,6 +3460,7 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
 void Surface::ScaleUp(u32 new_scale, u8) {
     if (res_scale == new_scale) return;
     ClearPreStagedDepth();
+    MarkCopyViewDirty();
     EnsureMaterialized();
     DetachAllPins();
 
