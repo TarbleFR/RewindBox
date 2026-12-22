@@ -166,7 +166,7 @@ index cbc9912f8..d39e5fc22 100644
 +    atomic_store_explicit(&g_rb_temp_gp_target, f + 1, memory_order_relaxed);
 +    atomic_store(&g_rb_race_gp_req, (long)f + 1);
 +    MLOG("[rb-temp-gpuprof] probe=%s request_frame=%llu prev_gpu_ms=%.2f probe_ms=%.3f thermal=%d draws=%u (temporary 0508, 1 relaxed Metal 4 frame, no thread suspend; S2A_RB_TEMP_GPUPROF=0 disables)",
-+         is_steady ? "steady" : "early", (unsigned long long)f + 1, ms, nvn_be_gpu_probe_ms(), dm_thermal_now(), draws);
++         is_steady ? "steady" : "early", (unsigned long long)f + 1, ms, nvn_be_gpu_probe_ms(), rb_cached_thermal(), draws);
 +}
  static void rb_auto_probe(uint64_t f, uint32_t dur_us, uint32_t draws) {   // the replaying thread, at each frame's first replayed command (fsig_cur): dur_us / draws are the frame before f's
      static uint32_t rd[AP_RING], rn[AP_RING]; static uint64_t sd, sn, at, last_ns; static int filled, taken;
