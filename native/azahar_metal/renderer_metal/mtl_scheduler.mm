@@ -8,6 +8,11 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <string>
+#include <vector>
 #include <string>
 
 #include "common/alignment.h"
@@ -79,6 +84,7 @@ Scheduler::Scheduler(const Instance& instance_)
 }
 
 Scheduler::~Scheduler() {
+    EndGpuProbeFrame();
     Finish();
     @autoreleasepool {
         if (inline_ring_buf4) {
@@ -290,6 +296,11 @@ void Scheduler::DiscardActiveSlot4() {
         }
     }
 #endif
+    if (pending_probe_cb4) {
+        auto cb = std::move(pending_probe_cb4);
+        pending_probe_cb4 = {};
+        cb(0.0, 0.0);
+    }
     has_pre_pass_commands = false;
     pending_write_stages4 = 0;
     ResetTouchedTextures4();
@@ -322,12 +333,23 @@ double Scheduler::ComputePacedPresentTime(double pace_period_s) noexcept {
 
 void Scheduler::CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable,
                             double pace_period_s) {
+    std::function<void(double, double)> probe_cb;
+    if (tick > 0 && pending_probe_cb4) {
+        probe_cb = std::move(pending_probe_cb4);
+        pending_probe_cb4 = {};
+    }
 #if RB_HAS_METAL4_SDK
     if (@available(iOS 26.0, *)) {
-        if (slot_idx < 0) return;
+        if (slot_idx < 0) {
+            if (probe_cb) probe_cb(0.0, 0.0);
+            return;
+        }
         id cb = (tick > 0) ? slots4[slot_idx].cmdbuf : present_slots4[slot_idx].cmdbuf;
         id<MTL4CommandQueue> q4 = (id<MTL4CommandQueue>)instance.GetCommandQueue4();
-        if (!cb || !q4) return;
+        if (!cb || !q4) {
+            if (probe_cb) probe_cb(0.0, 0.0);
+            return;
+        }
         if (tick > 0) {
             const auto t0 = std::chrono::steady_clock::now();
             [(id<MTL4CommandBuffer>)cb endCommandBuffer];
@@ -335,7 +357,8 @@ void Scheduler::CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable
             instance.CommitResidencyIfNeeded();
             const auto t2 = std::chrono::steady_clock::now();
             MTL4CommitOptions* opts = static_cast<MTL4CommitOptions*>(
-                master_semaphore->MakeCommitOptions4(tick, drawable == nil));
+                master_semaphore->MakeCommitOptions4(tick, drawable == nil, false,
+                                                     std::move(probe_cb)));
             if (drawable) {
                 [q4 waitForDrawable:drawable];
             }
@@ -394,6 +417,7 @@ void Scheduler::CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable
                 present_slots4[slot_idx].tick = ptick;
             }
         }
+        return;
     }
 #else
     (void)slot_idx;
@@ -401,6 +425,9 @@ void Scheduler::CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable
     (void)drawable;
     (void)pace_period_s;
 #endif
+    if (probe_cb) {
+        probe_cb(0.0, 0.0);
+    }
 }
 
 id Scheduler::CommandBuffer4() {
@@ -463,6 +490,33 @@ id Scheduler::BeginComputeOrBlit4(NSString* label) {
         if (label) {
             enc.label = label;
         }
+        if (gpu_probe_active) {
+            const char* tag = "cmp";
+            if (label) {
+                if ([label containsString:@"FeedbackCopy"]) {
+                    tag = "fbc";
+                } else if ([label containsString:@"CopyTextures"]) {
+                    tag = "copy";
+                } else if ([label containsString:@"DetachPartial"]) {
+                    tag = "detach";
+                } else if ([label containsString:@"DeferredDepth"]) {
+                    tag = "def_d";
+                } else if ([label containsString:@"UploadCustom"]) {
+                    tag = "up_cust";
+                } else if ([label containsString:@"Upload"]) {
+                    tag = "upload";
+                } else if ([label containsString:@"Download"]) {
+                    tag = "dl";
+                } else if ([label containsString:@"PreStage"]) {
+                    tag = "pre_d";
+                }
+            }
+            std::snprintf(probe_compute_tag4, sizeof(probe_compute_tag4), "%s", tag);
+            probe_compute_w4 = 0;
+            probe_compute_h4 = 0;
+            probe_compute_cw4 = 0;
+            probe_compute_ch4 = 0;
+        }
         if (pending_write_stages4 != 0) {
             MTLStages after_stages = 0;
             if (pending_write_stages4 & kWriteStageFragment4) {
@@ -493,6 +547,21 @@ void Scheduler::EndComputeOrBlit4(id encoder) {
             [(id<MTL4ComputeCommandEncoder>)encoder endEncoding];
             MarkComputeOrBlitWrite4();
             NoteNonPassCommand();
+            if (gpu_probe_active) {
+                GpuProbeOp op{};
+                std::snprintf(op.tag, sizeof(op.tag), "%s",
+                              probe_compute_tag4[0] ? probe_compute_tag4 : "cmp");
+                op.w = probe_compute_w4;
+                op.h = probe_compute_h4;
+                op.copy_w = probe_compute_cw4;
+                op.copy_h = probe_compute_ch4;
+                probe_compute_tag4[0] = '\0';
+                probe_compute_w4 = 0;
+                probe_compute_h4 = 0;
+                probe_compute_cw4 = 0;
+                probe_compute_ch4 = 0;
+                RecordAndFlushProbeOp4(op);
+            }
         }
     }
 #else
@@ -551,6 +620,11 @@ void Scheduler::Flush() {
     EndActiveRenderPass();
     if (instance.IsMetal4Active()) {
         if (active_slot4_idx < 0) {
+            if (pending_probe_cb4) {
+                auto cb = std::move(pending_probe_cb4);
+                pending_probe_cb4 = {};
+                cb(0.0, 0.0);
+            }
             return;
         }
         if (backgrounded.load(std::memory_order_acquire)) {
@@ -1037,6 +1111,272 @@ void Scheduler::WaitPresent4(u64 ptick, WaitReason reason) {
         instance.Metrics().RecordSyncWait(reason, dt_ns);
     }
 #endif
+}
+
+void Scheduler::EmitGpuProbeSummary(const Instance& inst, const GpuProbeSession& session) {
+    static constexpr const char* kWhyNames[] = {"idle", "tgt", "clr", "st", "cmd"};
+    double sum_ms = 0.0;
+    double pass_ms = 0.0, shw_ms = 0.0, fbc_ms = 0.0, clr_ms = 0.0, blt_ms = 0.0, cpy_ms = 0.0,
+           oth_ms = 0.0;
+    u32 pass_n = 0, shw_n = 0, fbc_n = 0, clr_n = 0, blt_n = 0, cpy_n = 0, oth_n = 0;
+    u64 total_draws = 0, total_verts = 0;
+
+    std::vector<std::pair<double, double>> intervals;
+    intervals.reserve(session.op_count);
+    double frame_t0 = 0.0;
+
+    struct Bucket {
+        u32 count{0};
+        double sum_ms{0.0};
+        u64 draws{0};
+        u64 verts{0};
+    };
+    std::map<std::string, Bucket> buckets;
+
+    std::vector<u32> order;
+    order.reserve(session.op_count);
+    for (u32 i = 0; i < session.op_count; ++i) {
+        const auto& op = session.ops[i];
+        order.push_back(i);
+        sum_ms += op.gpu_ms;
+        total_draws += op.draws;
+        total_verts += op.verts;
+        if (op.gpu_end_s > op.gpu_start_s && op.gpu_start_s > 0.0) {
+            intervals.emplace_back(op.gpu_start_s, op.gpu_end_s);
+            if (frame_t0 == 0.0 || op.gpu_start_s < frame_t0) {
+                frame_t0 = op.gpu_start_s;
+            }
+        }
+        if (std::strcmp(op.tag, "pass") == 0) {
+            pass_ms += op.gpu_ms;
+            ++pass_n;
+        } else if (std::strcmp(op.tag, "shadow") == 0) {
+            shw_ms += op.gpu_ms;
+            ++shw_n;
+        } else if (std::strcmp(op.tag, "fbc") == 0) {
+            fbc_ms += op.gpu_ms;
+            ++fbc_n;
+        } else if (std::strncmp(op.tag, "clr_", 4) == 0 || std::strcmp(op.tag, "mat_st") == 0) {
+            clr_ms += op.gpu_ms;
+            ++clr_n;
+        } else if (std::strncmp(op.tag, "blit_", 5) == 0) {
+            blt_ms += op.gpu_ms;
+            ++blt_n;
+        } else if (std::strcmp(op.tag, "copy") == 0 || std::strcmp(op.tag, "detach") == 0 ||
+                   std::strcmp(op.tag, "def_d") == 0) {
+            cpy_ms += op.gpu_ms;
+            ++cpy_n;
+        } else {
+            oth_ms += op.gpu_ms;
+            ++oth_n;
+        }
+        char key[64];
+        if (op.copy_w > 0 && (op.copy_w != op.w || op.copy_h != op.h)) {
+            std::snprintf(key, sizeof(key), "%s %ux%u(r=%ux%u)", op.tag[0] ? op.tag : "?", op.w,
+                          op.h, op.copy_w, op.copy_h);
+        } else {
+            std::snprintf(key, sizeof(key), "%s %ux%u", op.tag[0] ? op.tag : "?", op.w, op.h);
+        }
+        auto& b = buckets[key];
+        ++b.count;
+        b.sum_ms += op.gpu_ms;
+        b.draws += op.draws;
+        b.verts += op.verts;
+    }
+
+    double union_ms = 0.0;
+    if (!intervals.empty()) {
+        std::sort(intervals.begin(), intervals.end());
+        double cur_s = intervals[0].first;
+        double cur_e = intervals[0].second;
+        for (std::size_t i = 1; i < intervals.size(); ++i) {
+            if (intervals[i].first <= cur_e) {
+                cur_e = std::max(cur_e, intervals[i].second);
+            } else {
+                union_ms += (cur_e - cur_s) * 1000.0;
+                cur_s = intervals[i].first;
+                cur_e = intervals[i].second;
+            }
+        }
+        union_ms += (cur_e - cur_s) * 1000.0;
+    }
+
+    char line[512];
+    std::snprintf(
+        line, sizeof(line),
+        "f=%llu util=%.0f%% sh2t=%u ops=%u union=%.2fms sum=%.2fms pass=%.2f(%u) shw=%.2f(%u) "
+        "fbc=%.2f(%u) clr=%.2f(%u) blt=%.2f(%u) cpy=%.2f(%u) oth=%.2f(%u) draws=%llu verts=%llu "
+        "trunc=%u",
+        static_cast<unsigned long long>(session.frame_idx), session.trigger_util * 100.0,
+        session.trigger_sh2, session.op_count, union_ms, sum_ms, pass_ms, pass_n, shw_ms, shw_n,
+        fbc_ms, fbc_n, clr_ms, clr_n, blt_ms, blt_n, cpy_ms, cpy_n, oth_ms, oth_n,
+        static_cast<unsigned long long>(total_draws),
+        static_cast<unsigned long long>(total_verts), session.truncated ? 1u : 0u);
+    inst.EmitDiagnostic("rb-metal-gpuprof", line);
+
+    // Emit top-8 aggregated (tag, WxH) buckets sorted by total GPU time.
+    std::vector<std::pair<std::string, Bucket>> sorted_buckets(buckets.begin(), buckets.end());
+    std::sort(sorted_buckets.begin(), sorted_buckets.end(),
+              [](const auto& a, const auto& b) { return a.second.sum_ms > b.second.sum_ms; });
+    const std::size_t top_b = std::min<std::size_t>(sorted_buckets.size(), 8u);
+    for (std::size_t i = 0; i < top_b; ++i) {
+        const auto& [k, b] = sorted_buckets[i];
+        std::snprintf(line, sizeof(line),
+                      "f=%llu b#%zu %s n=%u sum=%.2fms avg=%.2fms drw=%llu vtx=%llu",
+                      static_cast<unsigned long long>(session.frame_idx), i + 1u, k.c_str(),
+                      b.count, b.sum_ms, b.count ? (b.sum_ms / static_cast<double>(b.count)) : 0.0,
+                      static_cast<unsigned long long>(b.draws),
+                      static_cast<unsigned long long>(b.verts));
+        inst.EmitDiagnostic("rb-metal-gpuprof", line);
+    }
+
+    // Emit chronological op sequence with full pass/rect details (non-zero counters only).
+    const u32 seq_n = std::min<u32>(session.op_count, 64u);
+    for (u32 idx = 0; idx < seq_n; ++idx) {
+        const auto& op = session.ops[idx];
+        const bool is_rp =
+            (std::strcmp(op.tag, "pass") == 0 || std::strcmp(op.tag, "shadow") == 0);
+        const double t0_ms =
+            (frame_t0 > 0.0 && op.gpu_start_s >= frame_t0) ? (op.gpu_start_s - frame_t0) * 1000.0
+                                                           : 0.0;
+        const double t1_ms =
+            (frame_t0 > 0.0 && op.gpu_end_s >= frame_t0) ? (op.gpu_end_s - frame_t0) * 1000.0
+                                                         : 0.0;
+        std::string msg;
+        msg.reserve(224);
+        char head[160];
+        if (op.copy_w > 0 && (op.copy_w != op.w || op.copy_h != op.h)) {
+            std::snprintf(head, sizeof(head),
+                          "f=%llu op#%02u %s %ux%u(r=%ux%u) dur=%.2fms [+%.2f..+%.2f]",
+                          static_cast<unsigned long long>(session.frame_idx), idx,
+                          op.tag[0] ? op.tag : "?", op.w, op.h, op.copy_w, op.copy_h, op.gpu_ms,
+                          t0_ms, t1_ms);
+        } else if (is_rp && op.fmt[0] != '\0') {
+            std::snprintf(head, sizeof(head),
+                          "f=%llu op#%02u %s %ux%u %s dur=%.2fms [+%.2f..+%.2f]",
+                          static_cast<unsigned long long>(session.frame_idx), idx,
+                          op.tag[0] ? op.tag : "?", op.w, op.h, op.fmt, op.gpu_ms, t0_ms, t1_ms);
+        } else {
+            std::snprintf(head, sizeof(head),
+                          "f=%llu op#%02u %s %ux%u dur=%.2fms [+%.2f..+%.2f]",
+                          static_cast<unsigned long long>(session.frame_idx), idx,
+                          op.tag[0] ? op.tag : "?", op.w, op.h, op.gpu_ms, t0_ms, t1_ms);
+        }
+        msg += head;
+        if (is_rp) {
+            const char* why = (op.split_why < 5u) ? kWhyNames[op.split_why] : "?";
+            char rp_part[128];
+            std::snprintf(rp_part, sizeof(rp_part), " C:%s D:%s S:%s why=%s drw=%u vtx=%u",
+                          op.c_ls, op.d_ls, op.s_ls, why, op.draws, op.verts);
+            msg += rp_part;
+            auto append_nz = [&](const char* name, u32 val) {
+                if (val != 0) {
+                    char tok[32];
+                    std::snprintf(tok, sizeof(tok), " %s=%u", name, val);
+                    msg += tok;
+                }
+            };
+            append_nz("lit", op.lit);
+            append_nz("maxL", op.max_lights);
+            append_nz("sh2", op.sh2);
+            append_nz("fog", op.fog);
+            append_nz("dmap", op.dmap);
+            append_nz("at", op.at);
+            append_nz("bl", op.bl);
+            append_nz("fbf", op.fbf);
+            append_nz("pmask", op.pmask);
+            append_nz("dw", op.dw);
+            append_nz("zwr", op.zwr);
+        }
+        inst.EmitDiagnostic("rb-metal-gpuprof", msg);
+    }
+}
+
+void Scheduler::BeginGpuProbeFrame(u64 frame_idx, double trigger_util, u32 trigger_sh2) {
+    if (!instance.IsMetal4Active() || backgrounded.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (gpu_probe_active || gpu_probe_session) {
+        EndGpuProbeFrame();
+    }
+    Flush();
+    gpu_probe_session = std::make_shared<GpuProbeSession>();
+    gpu_probe_session->frame_idx = frame_idx;
+    gpu_probe_session->trigger_util = trigger_util;
+    gpu_probe_session->trigger_sh2 = trigger_sh2;
+    gpu_probe_session->pending.store(1u, std::memory_order_relaxed);
+    gpu_probe_active = true;
+}
+
+void Scheduler::EndGpuProbeFrame() {
+    if (!gpu_probe_active && !gpu_probe_session) {
+        return;
+    }
+    if (gpu_probe_active && !is_submitting && active_slot4_idx >= 0) {
+        Flush();
+    }
+    gpu_probe_active = false;
+    if (pending_probe_cb4) {
+        auto cb = std::move(pending_probe_cb4);
+        pending_probe_cb4 = {};
+        cb(0.0, 0.0);
+    }
+    auto session = std::move(gpu_probe_session);
+    if (session && session->pending.fetch_sub(1u, std::memory_order_acq_rel) == 1u) {
+        EmitGpuProbeSummary(instance, *session);
+    }
+}
+
+void Scheduler::RecordAndFlushProbeOp4(const GpuProbeOp& op) {
+    if (!gpu_probe_active || !gpu_probe_session || !instance.IsMetal4Active()) {
+        return;
+    }
+    if (pending_probe_cb4) {
+        auto prev = std::move(pending_probe_cb4);
+        pending_probe_cb4 = {};
+        prev(0.0, 0.0);
+    }
+    if (gpu_probe_session->op_count >= GpuProbeSession::kMaxOps) {
+        gpu_probe_session->truncated = true;
+        return;
+    }
+    const u32 idx = gpu_probe_session->op_count++;
+    gpu_probe_session->ops[idx] = op;
+    auto session = gpu_probe_session;
+    session->pending.fetch_add(1u, std::memory_order_acq_rel);
+    const Instance* inst = &instance;
+    pending_probe_cb4 = [session, idx, inst](double start_s, double end_s) {
+        session->ops[idx].gpu_start_s = start_s;
+        session->ops[idx].gpu_end_s = end_s;
+        session->ops[idx].gpu_ms =
+            (end_s > start_s && start_s > 0.0) ? (end_s - start_s) * 1000.0 : 0.0;
+        if (session->pending.fetch_sub(1u, std::memory_order_acq_rel) == 1u) {
+            EmitGpuProbeSummary(*inst, *session);
+        }
+    };
+    if (active_slot4_idx < 0) {
+        auto cb = std::move(pending_probe_cb4);
+        pending_probe_cb4 = {};
+        cb(0.0, 0.0);
+        return;
+    }
+    if (is_submitting) {
+        if (backgrounded.load(std::memory_order_acquire)) {
+            DiscardActiveSlot4();
+        } else {
+            @autoreleasepool {
+                const u64 tick = master_semaphore->CurrentTick();
+                CommitSlot4(active_slot4_idx, tick, nil);
+                active_slot4_idx = -1;
+                has_pre_pass_commands = false;
+                last_submitted_tick = tick;
+                master_semaphore->NextTick();
+                MakeDirty(StateFlags::AllDirty);
+            }
+        }
+    } else {
+        Flush();
+    }
 }
 
 void Scheduler::LimitFramesInFlight(u32 max_in_flight) {

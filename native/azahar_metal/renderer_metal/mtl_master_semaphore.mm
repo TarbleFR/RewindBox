@@ -88,12 +88,14 @@ void MasterSemaphore::EncodeSignal(id<MTLCommandBuffer> cmdbuf, u64 tick) {
     }];
 }
 
-id MasterSemaphore::MakeCommitOptions4(u64 tick, bool record_gpu_time, bool is_3ds_commit) {
+id MasterSemaphore::MakeCommitOptions4(u64 tick, bool record_gpu_time, bool is_3ds_commit,
+                                       std::function<void(double, double)> probe_cb) {
 #if RB_HAS_METAL4_SDK
     if (@available(iOS 26.0, *)) {
         MTL4CommitOptions* opts = [[MTL4CommitOptions alloc] init];
         MasterSemaphore* self = this;
         std::shared_ptr<HandlerDrainState> drain = AcquireHandlerToken();
+        __block std::function<void(double, double)> block_probe_cb = std::move(probe_cb);
         [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
             if (fb.error) {
                 NSError* err = fb.error;
@@ -107,12 +109,19 @@ id MasterSemaphore::MakeCommitOptions4(u64 tick, bool record_gpu_time, bool is_3
                                         " code=" + std::to_string(code) + " desc=" + desc);
                 }
             }
-            if (record_gpu_time) {
-                const CFTimeInterval start = fb.GPUStartTime;
-                const CFTimeInterval end = fb.GPUEndTime;
-                if (end > start && start > 0.0) {
-                    self->instance.Metrics().RecordGpuInterval(start, end,
-                                                               (tick > 0) || is_3ds_commit);
+            const CFTimeInterval start = fb.GPUStartTime;
+            const CFTimeInterval end = fb.GPUEndTime;
+            if (record_gpu_time && end > start && start > 0.0) {
+                self->instance.Metrics().RecordGpuInterval(start, end,
+                                                           (tick > 0) || is_3ds_commit);
+            }
+            if (block_probe_cb) {
+                auto cb = std::move(block_probe_cb);
+                block_probe_cb = {};
+                if (!fb.error && end > start && start > 0.0) {
+                    cb(start, end);
+                } else {
+                    cb(0.0, 0.0);
                 }
             }
             if (tick > 0) {
@@ -127,6 +136,9 @@ id MasterSemaphore::MakeCommitOptions4(u64 tick, bool record_gpu_time, bool is_3
     (void)record_gpu_time;
     (void)is_3ds_commit;
 #endif
+    if (probe_cb) {
+        probe_cb(0.0, 0.0);
+    }
     return nil;
 }
 

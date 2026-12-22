@@ -2380,6 +2380,7 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
     if (auto map_it = fs_config_to_hash.find(cfg_hash); map_it != fs_config_to_hash.end()) {
         const u64 canonical_hash = map_it->second.canonical_hash;
         current_fs_diag_bits = map_it->second.diag_bits;
+        current_fs_light_count = map_it->second.light_count;
         if (canonical_hash == current_fs_hash && current_fs) {
             return;
         }
@@ -2402,6 +2403,8 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
     }
 
     const u16 diag_bits = ComputeFsDiagBits(config);
+    const u8 light_count =
+        config.lighting.enable ? static_cast<u8>(config.lighting.src_num) : 0u;
     auto generated = ShaderGen::GenerateFragmentShaderMSL(config, user, profile);
     const u8 meta_bits = (generated.writes_depth ? 0x01u : 0u) |
                          (generated.uses_framebuffer_fetch ? 0x02u : 0u) |
@@ -2416,8 +2419,9 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
     if (msl_hash == 0) {
         msl_hash = 1;
     }
-    fs_config_to_hash[cfg_hash] = FsConfigCacheEntry{msl_hash, diag_bits};
+    fs_config_to_hash[cfg_hash] = FsConfigCacheEntry{msl_hash, diag_bits, light_count};
     current_fs_diag_bits = diag_bits;
+    current_fs_light_count = light_count;
     if (msl_hash == current_fs_hash && current_fs) {
         return;
     }

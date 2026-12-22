@@ -276,6 +276,8 @@ public:
     u8 CurrentFSUsedTexMask() const noexcept { return current_fs_used_tex_mask; }
     bool CurrentFSAlphaTestNever() const noexcept { return current_fs_alpha_test_never; }
     u16 CurrentFSDiagBits() const noexcept { return current_fs_diag_bits; }
+    bool CurrentFSUsesLighting() const noexcept { return current_fs ? current_fs->uses_lighting : false; }
+    u8 CurrentFSLightCount() const noexcept { return current_fs_light_count; }
 
     /// Binds pipeline, depth-stencil, viewport, scissor, cull, and blend state onto active encoder.
     /// Returns true if a valid pipeline (specialized or fallback) was bound.
@@ -427,6 +429,7 @@ private:
     struct FsConfigCacheEntry {
         u64 canonical_hash{0};
         u16 diag_bits{0};
+        u8 light_count{0};
     };
 
     std::unordered_map<u64, u64> vs_config_to_hash;
@@ -449,6 +452,7 @@ private:
     u8 current_fs_used_tex_mask{0x0Fu};
     bool current_fs_alpha_test_never{false};
     u16 current_fs_diag_bits{0};
+    u8 current_fs_light_count{0};
 
 #ifdef __OBJC__
     static constexpr std::size_t PSO_MRU_SIZE = 32;
