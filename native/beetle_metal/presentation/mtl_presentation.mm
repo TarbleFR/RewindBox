@@ -1201,12 +1201,16 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
 
     if (!fiBudgetBypassed_ && canStepHalfRate) {
         if (!fiRateSteppedTo60_) {
+            // Only step 120 Hz down to 2x ProMotion pacing on real async queue saturation or
+            // drawable/slot stalls — never punish smooth 110-120 FPS (slot=0, nd<1 ms) during
+            // normal Apple Silicon AGX DVFS or transient 2-tick presentQ4_/q4_ overlap.
             const bool highHzPressure = !inResumeGrace && (
                 (asyncPresGpuMs > 11.0) ||
-                (asyncPresNdMs > 4.0) ||
-                (asyncBpTicks >= 2u) ||
+                (asyncPresNdMs > 3.5) ||
                 (fiSlotWaitEmaMs_ > 2.0) ||
-                (fiGpuLoadEma_ > 0.88));
+                (asyncBpTicks >= 4u) ||
+                ((fiGpuLoadEma_ > 0.96) &&
+                 (fiSlotWaitEmaMs_ > 0.5 || asyncPresNdMs > 2.0 || asyncBpTicks >= 3u)));
             const bool severe120Stall = !inResumeGrace && (
                 (fiSlotWaitEmaMs_ > 5.0) ||
                 (asyncPresGpuMs > 15.0) ||
@@ -1227,7 +1231,7 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
             } else {
                 fiRateOverStreak_ = 0u;
                 if (fiRateStepBackoff_ > 0u &&
-                    fiGpuLoadEma_ < 0.78 &&
+                    fiGpuLoadEma_ < 0.86 &&
                     fiSlotWaitEmaMs_ < 0.5 &&
                     asyncPresNdMs < 1.5) {
                     if (++fiRateHealthyStreak_ >= 250u) { // 10s clean @ 25 FPS
@@ -1240,11 +1244,11 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
             if (fiRateGraceFrames_ > 0u) {
                 fiRateGraceFrames_--;
             }
-            // Do not gate 120 Hz re-entry on asyncPresGpuMs: on Apple Silicon, presentQ4_
-            // overlaps with q4_ so its wall duration reflects concurrency, not saturation.
+            // Do not gate 120 Hz re-entry on asyncPresGpuMs or tight <0.72 load: Apple Silicon AGX
+            // DVFS naturally paces 25 FPS cycles at 60-80% load with zero slot wait and nd < 0.1 ms.
             const bool halfRateVeryLight =
-                (fiGpuLoadEma_ < 0.72) &&
-                (fiSlotWaitEmaMs_ < 0.4) &&
+                (fiGpuLoadEma_ < 0.86) &&
+                (fiSlotWaitEmaMs_ < 0.5) &&
                 (asyncPresNdMs < 1.5) &&
                 (asyncBpTicks == 0u);
             if (fiRateStepCooldown_ > 0u) {
