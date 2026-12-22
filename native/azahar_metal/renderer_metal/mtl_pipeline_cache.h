@@ -224,6 +224,7 @@ struct CompiledFunctionEntry {
 
 struct CompiledPipelineEntry {
     std::atomic<bool> started{false};
+    std::atomic<bool> queued_high{false};
     std::atomic<bool> ready{false};
     std::atomic<bool> failed{false};
     std::mutex build_mutex;

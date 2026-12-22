@@ -496,7 +496,7 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                              RenderManager& renderpass_cache_)
     : instance{instance_}, scheduler{scheduler_}, renderpass_cache{renderpass_cache_},
       archive_worker{1, "AzaharMetal.Archive", 4u * 1024u * 1024u},
-      workers{2, "AzaharMetal.PSO", 4u * 1024u * 1024u} {
+      workers{3, "AzaharMetal.PSO", 4u * 1024u * 1024u} {
     profile.has_separable_shaders = false;
     profile.has_clip_planes = true;
     profile.has_geometry_shader = false;
@@ -3511,6 +3511,7 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built, bool
 
             if (!archive_resolved) {
                 if (async_shaders && !must_wait) {
+                    pso_entry->queued_high.store(true, std::memory_order_release);
                     workers.QueueWork([pso_entry, finish_pso_build = std::move(finish_pso_build)]() {
                         EnsureWorkerUserInitiatedQoS();
                         bool expected = false;
@@ -3521,6 +3522,7 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built, bool
                         finish_pso_build(true);
                     });
                 } else {
+                    pso_entry->queued_high.store(true, std::memory_order_release);
                     pso_entry->started.store(true, std::memory_order_release);
                     finish_pso_build(false);
                 }
@@ -3554,7 +3556,7 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built, bool
                 pso_mru_cursor = (pso_mru_cursor + 1u) % PSO_MRU_SIZE;
             }
         } else {
-            if (!need_build) {
+            if (!need_build && !pso_entry->queued_high.exchange(true, std::memory_order_acq_rel)) {
                 bool expected = false;
                 if (pso_entry->started.compare_exchange_strong(expected, true,
                                                                std::memory_order_acq_rel)) {
@@ -3577,8 +3579,13 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built, bool
                 }
             }
             const bool is_single_or_notex = ((current_fs_used_tex_mask & ~0x01u) == 0);
+            // Never render untextured vertex-color fallback (`notex`) when the shader samples
+            // textures (e.g. tex0=Shadow2D + tex1=albedo on lit 3D room meshes): primary_color is
+            // dummy white/black there and produces blinding bloom blocks or pitch-black silhouettes.
+            const bool fallback_visual_safe =
+                fallback_uses_tex0 || (current_fs_used_tex_mask == 0);
             const bool allow_async_fallback =
-                !uses_fb_fetch &&
+                !uses_fb_fetch && fallback_visual_safe &&
                 ((!st.blending.blend_enable && !fallback_alpha_test) || is_single_or_notex);
             if (!active_pso && allow_async_fallback) {
                 active_pso = GetOrCreateFallbackPipeline(st, color_fmt, depth_fmt, stencil_fmt,
