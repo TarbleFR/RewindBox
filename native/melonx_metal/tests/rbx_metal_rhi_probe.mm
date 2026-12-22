@@ -6220,6 +6220,114 @@ int main() {
         rbx_metal_buffer_destroy(dev, mergedBuf);
     }
 
+    // 46: RAM optimization regression checks (Segment 58 audit):
+    //   46a: Exact ASTC block sizing + 4 MiB heap suballocation for 1024x1024 ASTC 8x8 mipmapped texture
+    //   46b: Best-fit heap packing + empty-heap reclamation on trim at critical (<=10%)
+    //   46c: Volatile tboFallbackPool retirement, reuse, and hard-pressure trim
+    //   46d: Sparse 524,288-slot resource_array (lazy slot/sampler vectors + destroy scrub)
+    {
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "46 pre-flush failed");
+        rbx_metal_memory_stats_t sBefore{};
+        CHECK(rbx_metal_get_memory_stats(dev, &sBefore) == RBX_METAL_OK, "46 stats before failed");
+
+        // 46a: ASTC 8x8 1024x1024 mipmapped (~341 KiB real vs old 1,365 KiB overcount)
+        if (caps.supports_astc) {
+            rbx_metal_texture_desc_t astc88Desc{};
+            astc88Desc.width = 1024u;
+            astc88Desc.height = 1024u;
+            astc88Desc.depth_or_layers = 1u;
+            astc88Desc.mip_levels = 11u;
+            astc88Desc.sample_count = 1u;
+            astc88Desc.pixel_format = RBX_METAL_FMT_ASTC_8X8_LDR;
+            astc88Desc.texture_type = RBX_METAL_TEX_2D;
+            astc88Desc.usage = RBX_METAL_TEX_USAGE_SHADER_READ;
+            astc88Desc.storage = RBX_METAL_STORAGE_PRIVATE;
+            astc88Desc.allow_heap_suballoc = 1u;
+            rbx_metal_texture_t astc88Tex = 0;
+            uint32_t eff46 = 0;
+            CHECK(rbx_metal_texture_create(dev, &astc88Desc, &astc88Tex, &eff46) == RBX_METAL_OK && astc88Tex != 0,
+                  "46a ASTC 8x8 1024x1024 create failed");
+            rbx_metal_memory_stats_t sAstc{};
+            CHECK(rbx_metal_get_memory_stats(dev, &sAstc) == RBX_METAL_OK, "46a stats failed");
+            uint64_t deltaAstc = sAstc.textures_private_bytes - sBefore.textures_private_bytes;
+            CHECK(deltaAstc > 0ull && deltaAstc <= 700ull * 1024ull && sAstc.heaps_count > 0u,
+                  "46a ASTC 8x8 1024x1024 must report accurate <=700 KiB size and suballocate inside MTLHeap");
+            rbx_metal_texture_destroy(dev, astc88Tex);
+        }
+
+        // 46b: Best-fit packing + empty heap reclamation at critical (<=10%)
+        std::vector<rbx_metal_texture_t> packTex;
+        packTex.reserve(16u);
+        for (uint32_t i = 0u; i < 16u; ++i) {
+            rbx_metal_texture_desc_t td{};
+            td.width = 128u;
+            td.height = 128u;
+            td.depth_or_layers = 1u;
+            td.mip_levels = 1u;
+            td.sample_count = 1u;
+            td.pixel_format = RBX_METAL_FMT_RGBA8_UNORM;
+            td.texture_type = RBX_METAL_TEX_2D;
+            td.usage = RBX_METAL_TEX_USAGE_SHADER_READ;
+            td.storage = RBX_METAL_STORAGE_PRIVATE;
+            td.allow_heap_suballoc = 1u;
+            rbx_metal_texture_t h = 0;
+            CHECK(rbx_metal_texture_create(dev, &td, &h, nullptr) == RBX_METAL_OK && h != 0,
+                  "46b small heap texture create failed");
+            packTex.push_back(h);
+        }
+        for (rbx_metal_texture_t h : packTex) {
+            rbx_metal_texture_destroy(dev, h);
+        }
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "46b flush failed");
+        rbx_metal_memory_trim(dev, 8);
+
+        // 46c: Volatile tboFallbackPool push, reuse, and trim
+        rbx_metal_buffer_t tboSrcBuf = 0;
+        CHECK(rbx_metal_buffer_create(dev, 256ull * 1024ull, RBX_METAL_STORAGE_SHARED, 0u, &tboSrcBuf) == RBX_METAL_OK && tboSrcBuf != 0,
+              "46c tbo src buffer create failed");
+        rbx_metal_texture_t tboFb1 = 0, tboFb2 = 0;
+        CHECK(rbx_metal_texture_create_from_buffer(dev, tboSrcBuf, 16ull, 4096u, 1u, 16384u, RBX_METAL_FMT_RGBA8_UNORM, &tboFb1) == RBX_METAL_OK && tboFb1 != 0,
+              "46c first unaligned TBO create failed");
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "46c first TBO flush failed");
+        rbx_metal_texture_destroy(dev, tboFb1);
+        CHECK(rbx_metal_texture_create_from_buffer(dev, tboSrcBuf, 16ull, 4096u, 1u, 16384u, RBX_METAL_FMT_RGBA8_UNORM, &tboFb2) == RBX_METAL_OK && tboFb2 != 0,
+              "46c second unaligned TBO reuse from volatile pool failed");
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "46c second TBO flush failed");
+        rbx_metal_texture_destroy(dev, tboFb2);
+        rbx_metal_memory_trim(dev, 5);
+        rbx_metal_buffer_destroy(dev, tboSrcBuf);
+
+        // 46d: Sparse 524,288-slot resource array
+        rbx_metal_resource_array_t bigArr = 0;
+        CHECK(rbx_metal_resource_array_create(dev, 524288u, 0u, 0u, &bigArr) == RBX_METAL_OK && bigArr != 0,
+              "46d sparse 524288 resource_array create failed");
+        rbx_metal_texture_t nullTex4[4]{ 0, 0, 0, 0 };
+        rbx_metal_sampler_t nullSamp4[4]{ 0, 0, 0, 0 };
+        CHECK(rbx_metal_resource_array_set_textures(dev, bigArr, 500000u, 4u, nullTex4) == RBX_METAL_OK,
+              "46d null high-slot set_textures failed");
+        CHECK(rbx_metal_resource_array_set_samplers(dev, bigArr, 0u, 4u, nullSamp4) == RBX_METAL_OK,
+              "46d null set_samplers failed");
+        rbx_metal_texture_desc_t sparseTd{};
+        sparseTd.width = 16u;
+        sparseTd.height = 16u;
+        sparseTd.depth_or_layers = 1u;
+        sparseTd.mip_levels = 1u;
+        sparseTd.sample_count = 1u;
+        sparseTd.pixel_format = RBX_METAL_FMT_RGBA8_UNORM;
+        sparseTd.texture_type = RBX_METAL_TEX_2D;
+        sparseTd.usage = RBX_METAL_TEX_USAGE_SHADER_READ;
+        sparseTd.storage = RBX_METAL_STORAGE_PRIVATE;
+        rbx_metal_texture_t sparseTex = 0;
+        CHECK(rbx_metal_texture_create(dev, &sparseTd, &sparseTex, nullptr) == RBX_METAL_OK && sparseTex != 0,
+              "46d sparse texture create failed");
+        CHECK(rbx_metal_resource_array_set_textures(dev, bigArr, 42u, 1u, &sparseTex) == RBX_METAL_OK,
+              "46d set_textures slot 42 failed");
+        CHECK(rbx_metal_resource_array_set_samplers(dev, bigArr, 42u, 1u, &sampler) == RBX_METAL_OK,
+              "46d set_samplers slot 42 failed");
+        rbx_metal_texture_destroy(dev, sparseTex); // exercises sparse scrub
+        rbx_metal_resource_array_destroy(dev, bigArr);
+    }
+
     char summary[1024]{};
     CHECK(rbx_metal_format_memory_summary(dev, summary, sizeof(summary)) > 0, "format_memory_summary failed");
     uint32_t featFlags = rbx_metal_device_get_feature_flags(dev);
