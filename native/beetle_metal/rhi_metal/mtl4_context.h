@@ -61,9 +61,10 @@ enum class GpuPassStage : uint8_t {
     SmaaWeight  = 7, // Pass C2 psx_smaa_weight_frag
     SmaaBlend   = 8, // Pass C3 psx_smaa_blend_frag (unfused)
     Bloom       = 9, // Pass E Bloom extract + H/V blur
-    FrameInterp = 10, // Pass F Optical Flow + MetalFX Frame Interpolation
-    Present     = 11, // Pass G psx_present_* / blank clear to drawable
-    Count       = 12,
+    FiFlow      = 10, // Pass F1 Optical Flow (luma pyramid + coarse/fine block match + upsample)
+    FiMfx       = 11, // Pass F2 MetalFX Frame Interpolation synthesis
+    Present     = 12, // Pass G psx_present_* / blank clear to drawable
+    Count       = 13,
 };
 
 struct GpuPassWindowSnapshot {
