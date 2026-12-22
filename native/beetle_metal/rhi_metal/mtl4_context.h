@@ -656,11 +656,17 @@ public:
                     const double t0s = fb.GPUStartTime;
                     const double t1s = fb.GPUEndTime;
                     if (t1s > t0s) {
-                        const uint64_t ns = uint64_t((t1s - t0s) * 1e9);
+                        const double dtSec = t1s - t0s;
+                        const uint64_t ns = uint64_t(dtSec * 1e9);
                         asyncPresGpuNsAccum_.fetch_add(ns, std::memory_order_relaxed);
                         asyncPresGpuCountAccum_.fetch_add(1u, std::memory_order_relaxed);
+                        const uint64_t us = uint64_t(dtSec * 1e6);
+                        const uint64_t prevUs = asyncPresGpuEmaUs_.load(std::memory_order_relaxed);
+                        const uint64_t nextUs = (prevUs == 0ull) ? us : ((prevUs * 7ull + us) >> 3);
+                        asyncPresGpuEmaUs_.store(nextUs, std::memory_order_relaxed);
                     }
                 }
+                asyncPresInFlight_.fetch_sub(1u, std::memory_order_acq_rel);
                 dispatch_semaphore_signal(sem);
             }];
 
@@ -678,6 +684,7 @@ public:
                         lastWaitedFiReadyVal_ = waitFiReadyVal;
                     }
                     [pq waitForDrawable:drawable];
+                    asyncPresInFlight_.fetch_add(1u, std::memory_order_acq_rel);
                     id<MTL4CommandBuffer> cbs[1] = { cb };
                     [pq commit:cbs count:1 options:opts];
                     [pq signalDrawable:drawable];
@@ -706,10 +713,21 @@ public:
         outTotalMs = double(ns) * 1e-6;
     }
 
+    uint32_t GetAsyncPresentInFlightCount() const {
+        return asyncPresInFlight_.load(std::memory_order_acquire);
+    }
+
+    double GetAsyncPresentGpuEmaMs() const {
+        return double(asyncPresGpuEmaUs_.load(std::memory_order_relaxed)) * 1e-3;
+    }
+
     // Drain all FIFO commits on presentQ4_ so retired FI textures or layer swaps are 100% hazard-free.
     void WaitAsyncPresentIdle() {
         if (!useMetal4_ || !presentQ4_) return;
-        if (!asyncPresentHasInFlight_.exchange(false, std::memory_order_acq_rel)) return;
+        if (!asyncPresentHasInFlight_.exchange(false, std::memory_order_acq_rel)) {
+            asyncPresGpuEmaUs_.store(0ull, std::memory_order_relaxed);
+            return;
+        }
 #if BEETLE_HAVE_MTL4_SDK
         if (@available(iOS 26.0, *)) {
             std::lock_guard<std::mutex> opLk(asyncIdleMutex_);
@@ -735,6 +753,7 @@ public:
             dispatch_semaphore_wait(doneSem, DISPATCH_TIME_FOREVER);
         }
 #endif
+        asyncPresGpuEmaUs_.store(0ull, std::memory_order_relaxed);
     }
 
     // Metal 4 split-CB flush: submit all offscreen work (VRAM + raster + scanout/pre-resolve +
@@ -2792,6 +2811,8 @@ private:
         lastWaitedFiReadyVal_ = 0u;
         asyncPresSlotCursor_ = 0u;
         asyncPresentHasInFlight_.store(false, std::memory_order_relaxed);
+        asyncPresInFlight_.store(0u, std::memory_order_relaxed);
+        asyncPresGpuEmaUs_.store(0ull, std::memory_order_relaxed);
         bool asyncPresOk = (presentQ4_ != nil && fiReadyEvent_ != nil);
         if (asyncPresOk) {
             asyncPresVertArgTable_ = makeTable(4, 0, 0);
@@ -2912,6 +2933,8 @@ private:
         fiReadyEvent_ = nil;
         lastWaitedFiReadyVal_ = 0;
         asyncPresentHasInFlight_.store(false, std::memory_order_relaxed);
+        asyncPresInFlight_.store(0u, std::memory_order_relaxed);
+        asyncPresGpuEmaUs_.store(0ull, std::memory_order_relaxed);
     }
 
     API_AVAILABLE(ios(26.0))
@@ -3066,6 +3089,8 @@ private:
     int pendingMainWaitSnapIdx_ = -1;
     uint64_t pendingMainWaitConsumedVal_ = 0;
     std::atomic<bool> asyncPresentHasInFlight_{false};
+    std::atomic<uint32_t> asyncPresInFlight_{0};
+    std::atomic<uint64_t> asyncPresGpuEmaUs_{0};
     std::atomic<uint64_t> asyncPresGpuNsAccum_{0};
     std::atomic<uint32_t> asyncPresGpuCountAccum_{0};
 

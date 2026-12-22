@@ -249,6 +249,7 @@ private:
         uint32_t drawW = 0;
         uint32_t drawH = 0;
         uint32_t targetHz = 120;
+        bool adaptiveHalfRate = false;
         double cycleDurationSec = 1.0 / 25.0;
         MTLPixelFormat drawableFmt = MTLPixelFormatBGRA8Unorm;
         MTLLoadAction loadAct = MTLLoadActionClear;
@@ -277,13 +278,18 @@ private:
     AsyncFiSnapshot activeAsyncSnap_{};
     int activeAsyncTickIdx_ = 0;
     int activeAsyncPlannedTicks_ = 0;
+    int activeAsyncNextEmitSkip_ = 0;
+    int activeAsyncMidToNativeSkip_ = 1;
     double asyncPhaseAccum_ = 0.0;
-    // Atomic metrics reported back to RHI 1 Hz window
+    double asyncHalfRateAccum_ = 0.0;
+    // Atomic metrics reported back to RHI 1 Hz window & FI budget controller
     std::atomic<uint32_t> asyncPresentedDelta_{0};
     std::atomic<uint32_t> asyncInterpolatedDelta_{0};
     std::atomic<uint64_t> asyncNextDrawNsDelta_{0};
     std::atomic<uint32_t> asyncNextDrawCountDelta_{0};
     std::atomic<uint64_t> asyncNextDrawMaxNs_{0};
+    std::atomic<uint64_t> asyncPresNdEmaUs_{0};
+    std::atomic<uint32_t> asyncPresBackpressureDelta_{0};
 
     // Synchronous fallback 4x state (used only when Metal 4 async queue is unavailable)
     bool fiPendingSecondHalf_ = false;
@@ -308,6 +314,12 @@ private:
     uint32_t fiBudgetBackoff_ = 0;
     uint32_t fiHealthyStreak_ = 0;
     bool fiBudgetBypassed_ = false;
+    bool fiRateSteppedTo60_ = false;
+    uint32_t fiRateOverStreak_ = 0;
+    uint32_t fiRateStepCooldown_ = 0;
+    uint32_t fiRateStepBackoff_ = 0;
+    uint32_t fiRateHealthyStreak_ = 0;
+    uint32_t fiRateGraceFrames_ = 0;
     uint8_t fiLastMode_ = 0;
     uint8_t fiLastTargetHz_ = 0;
     std::atomic<uint32_t> maxDisplayHz_{120u};

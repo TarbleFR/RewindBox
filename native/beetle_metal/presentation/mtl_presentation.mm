@@ -408,8 +408,13 @@ void MetalPresenter::PauseAsyncPacerAndDrain() {
         activeAsyncSnap_ = AsyncFiSnapshot{};
         activeAsyncTickIdx_ = 0;
         activeAsyncPlannedTicks_ = 0;
+        activeAsyncNextEmitSkip_ = 0;
+        activeAsyncMidToNativeSkip_ = 1;
         asyncPhaseAccum_ = 0.0;
+        asyncHalfRateAccum_ = 0.0;
     }
+    asyncPresNdEmaUs_.store(0ull, std::memory_order_relaxed);
+    asyncPresBackpressureDelta_.store(0u, std::memory_order_relaxed);
     {
         std::lock_guard<std::mutex> slk(asyncSnapMutex_);
         for (uint32_t i = 0; i < kFiSnapCount; ++i) {
@@ -435,8 +440,13 @@ void MetalPresenter::StopAsyncPacer() {
         activeAsyncSnap_ = AsyncFiSnapshot{};
         activeAsyncTickIdx_ = 0;
         activeAsyncPlannedTicks_ = 0;
+        activeAsyncNextEmitSkip_ = 0;
+        activeAsyncMidToNativeSkip_ = 1;
         asyncPhaseAccum_ = 0.0;
+        asyncHalfRateAccum_ = 0.0;
     }
+    asyncPresNdEmaUs_.store(0ull, std::memory_order_relaxed);
+    asyncPresBackpressureDelta_.store(0u, std::memory_order_relaxed);
     {
         std::lock_guard<std::mutex> slk(asyncSnapMutex_);
         for (uint32_t i = 0; i < kFiSnapCount; ++i) {
@@ -903,6 +913,12 @@ void MetalPresenter::ReleaseFrameInterpolator() {
     fiBudgetBackoff_ = 0;
     fiHealthyStreak_ = 0;
     fiBudgetBypassed_ = false;
+    fiRateSteppedTo60_ = false;
+    fiRateOverStreak_ = 0;
+    fiRateStepCooldown_ = 0;
+    fiRateStepBackoff_ = 0;
+    fiRateHealthyStreak_ = 0;
+    fiRateGraceFrames_ = 0;
     if (cfg_.frame_interp_mode == NEO_PS1_FI_OFF) {
         StopAsyncPacer();
     }
@@ -1143,19 +1159,104 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
     const double ndEnterMs = nomPeriodMs * 0.78;
     const double ndExitMs  = nomPeriodMs * 0.40;
 
-    // Apple Silicon AGX DVFS scales GPU clocks down 3-4x when a game runs at 100% with idle
-    // headroom. On the async Metal 4 CADisplayLink pacer, EmuThread never calls nextDrawable,
-    // so only genuine offscreen GPU ring saturation (fiSlotWaitEmaMs_) should bypass FI.
+    // Apple Silicon AGX DVFS scales GPU clocks down under sustained power-cap saturation
+    // even while thermalState == Nominal. On the async Metal 4 CADisplayLink pacer, monitor
+    // real presentQ4_ GPU duration, nextDrawable stalls, and in-flight backpressure in addition
+    // to offscreen ring waits. For 25/30 FPS games targeting 120 Hz, smoothly step down to
+    // 2x ProMotion pacing (midPso + nativePso on the 120 Hz grid, zero quarterPso warps)
+    // BEFORE ever tripping a hard bypass:gpu_budget cliff back to native 25/30 FPS.
     const bool asyncCapable = (rt_ != nullptr) && rt_->IsAsyncPresentReady() && !hasExternalDisplay;
+    const double asyncPresGpuMs = asyncCapable ? rt_->GetAsyncPresentGpuEmaMs() : 0.0;
+    const double asyncPresNdMs  = asyncCapable
+        ? (double(asyncPresNdEmaUs_.load(std::memory_order_relaxed)) * 1e-3)
+        : 0.0;
+    const uint32_t asyncBpTicks = asyncCapable
+        ? asyncPresBackpressureDelta_.exchange(0u, std::memory_order_relaxed)
+        : 0u;
+    const bool canStepHalfRate = asyncCapable &&
+                                 (cfg_.frame_interp_target_hz >= 100) &&
+                                 (maxDisplayHz_.load(std::memory_order_relaxed) >= 100u) &&
+                                 (frameStep >= 2u);
+    if (!canStepHalfRate) {
+        fiRateSteppedTo60_ = false;
+        fiRateOverStreak_ = 0u;
+        fiRateStepCooldown_ = 0u;
+        fiRateHealthyStreak_ = 0u;
+        fiRateGraceFrames_ = 0u;
+    }
+
+    if (!fiBudgetBypassed_ && canStepHalfRate) {
+        if (!fiRateSteppedTo60_) {
+            const bool highHzPressure =
+                (asyncPresGpuMs > 6.5) ||
+                (asyncPresNdMs > 3.5) ||
+                (asyncBpTicks > 0u) ||
+                (fiSlotWaitEmaMs_ > 1.5) ||
+                (fiGpuLoadEma_ > 0.84);
+            const bool severe120Stall =
+                (fiSlotWaitEmaMs_ > 4.0) ||
+                (asyncPresGpuMs > 10.0) ||
+                (asyncPresNdMs > 7.0);
+            if (highHzPressure) {
+                fiRateHealthyStreak_ = 0u;
+                fiRateOverStreak_ += severe120Stall ? 5u : 1u;
+                if (fiRateOverStreak_ >= 10u) {
+                    fiRateSteppedTo60_ = true;
+                    fiRateStepCooldown_ = 150u << std::min(fiRateStepBackoff_, 3u); // 6s, 12s, 24s, 48s @ 25 FPS
+                    fiRateStepBackoff_ = std::min(fiRateStepBackoff_ + 1u, 3u);
+                    fiRateOverStreak_ = 0u;
+                    fiRateHealthyStreak_ = 0u;
+                    fiRateGraceFrames_ = 40u; // ~1.6s grace for 120 Hz backlog & AGX power DVFS recovery
+                    fiOverBudgetStreak_ = 0u;
+                    asyncPresNdEmaUs_.store(0ull, std::memory_order_relaxed);
+                }
+            } else {
+                fiRateOverStreak_ = 0u;
+                if (fiRateStepBackoff_ > 0u &&
+                    fiGpuLoadEma_ < 0.72 &&
+                    fiSlotWaitEmaMs_ < 0.5 &&
+                    asyncPresGpuMs < 5.0 &&
+                    asyncPresNdMs < 1.5) {
+                    if (++fiRateHealthyStreak_ >= 300u) { // 12s clean @ 25 FPS
+                        fiRateStepBackoff_ = 0u;
+                        fiRateHealthyStreak_ = 0u;
+                    }
+                }
+            }
+        } else {
+            if (fiRateGraceFrames_ > 0u) {
+                fiRateGraceFrames_--;
+            }
+            const bool halfRateVeryLight =
+                (fiGpuLoadEma_ < 0.46) &&
+                (fiSlotWaitEmaMs_ < 0.3) &&
+                (asyncPresGpuMs < 2.5) &&
+                (asyncPresNdMs < 0.8) &&
+                (asyncBpTicks == 0u);
+            if (fiRateStepCooldown_ > 0u) {
+                if (halfRateVeryLight) {
+                    fiRateStepCooldown_--;
+                }
+            } else if (halfRateVeryLight) {
+                fiRateSteppedTo60_ = false;
+                fiRateOverStreak_ = 0u;
+                fiRateHealthyStreak_ = 0u;
+                fiRateGraceFrames_ = 0u;
+            }
+        }
+    }
+
+    const bool inStepDownGrace = fiRateSteppedTo60_ && (fiRateGraceFrames_ > 0u) && (fiSlotWaitEmaMs_ <= 15.0);
+    const bool allowHardBypassNow = (!canStepHalfRate || fiRateSteppedTo60_) && !inStepDownGrace;
     const bool gpuSaturated = asyncCapable
-        ? ((fiGpuLoadEma_ > 0.96) && (fiSlotWaitEmaMs_ > 2.0))
+        ? ((fiGpuLoadEma_ > 0.94) && (fiSlotWaitEmaMs_ > 1.5))
         : ((fiGpuLoadEma_ > 0.98) && (fiNextDrawEmaMs_ > ndWarnMs || fiSlotWaitEmaMs_ > 1.5));
     const bool severeStall  = asyncCapable
         ? (fiSlotWaitEmaMs_ > 5.0)
         : ((fiNextDrawEmaMs_ > ndEnterMs) || (fiSlotWaitEmaMs_ > 4.0));
-    const bool overBudgetNow = gpuSaturated || severeStall;
+    const bool overBudgetNow = allowHardBypassNow && (gpuSaturated || severeStall);
     const bool underBudgetNow = asyncCapable
-        ? ((fiGpuLoadEma_ < 0.92) && (fiSlotWaitEmaMs_ < 1.0))
+        ? ((fiGpuLoadEma_ < 0.85) && (fiSlotWaitEmaMs_ < 1.0) && (asyncPresGpuMs < 5.0) && (asyncPresNdMs < 2.0))
         : ((fiGpuLoadEma_ < 0.95) && (fiNextDrawEmaMs_ < ndExitMs) && (fiSlotWaitEmaMs_ < 1.0));
     if (fiBudgetBypassed_) {
         if (fiBudgetCooldown_ > 0u) {
@@ -1165,6 +1266,14 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
             fiBudgetBypassed_ = false;
             fiOverBudgetStreak_ = 0u;
             fiHealthyStreak_ = 0u;
+            if (canStepHalfRate) {
+                // Re-enter conservatively at 2x ProMotion pacing before testing 120 Hz again.
+                fiRateSteppedTo60_ = true;
+                fiRateStepCooldown_ = 150u << std::min(fiRateStepBackoff_, 2u);
+                fiRateOverStreak_ = 0u;
+                fiRateHealthyStreak_ = 0u;
+                fiRateGraceFrames_ = 40u;
+            }
         } else {
             fiHasPrev_ = false;
             fiResetNext_ = true;
@@ -1175,7 +1284,7 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
         fiHealthyStreak_ = 0u;
         if (++fiOverBudgetStreak_ >= 6u) {
             fiBudgetBypassed_ = true;
-            fiBudgetCooldown_ = 25u << std::min(fiBudgetBackoff_, 3u); // 25, 50, 100, 200 unique frames
+            fiBudgetCooldown_ = 50u << std::min(fiBudgetBackoff_, 3u); // 50, 100, 200, 400 unique frames (2-16s @ 25fps)
             fiBudgetBackoff_ = std::min(fiBudgetBackoff_ + 1u, 3u);
             fiOverBudgetStreak_ = 0u;
             fiHasPrev_ = false;
@@ -1185,8 +1294,8 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
         }
     } else {
         fiOverBudgetStreak_ = 0u;
-        if (underBudgetNow && fiBudgetBackoff_ > 0u) {
-            if (++fiHealthyStreak_ >= 75u) {
+        if (underBudgetNow && !fiRateSteppedTo60_ && fiBudgetBackoff_ > 0u && fiGpuLoadEma_ < 0.78) {
+            if (++fiHealthyStreak_ >= 300u) { // 12s sustained clean headroom before resetting backoff
                 fiBudgetBackoff_ = 0u;
                 fiHealthyStreak_ = 0u;
             }
@@ -1293,9 +1402,13 @@ void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> curTex,
                             (maxDisplayHz_.load(std::memory_order_relaxed) >= 100u);
         outAsyncReady = true;
         stats.fiActive = true;
-        std::strncpy(stats.fiStatus,
-                     highHz ? "active:metalfx_ios26_120hz" : "active:metalfx_ios26_60hz",
-                     sizeof(stats.fiStatus) - 1);
+        const char* asyncStatus = "active:metalfx_ios26_60hz";
+        if (highHz) {
+            asyncStatus = fiRateSteppedTo60_
+                ? "active:metalfx_ios26_60hz_adapt"
+                : "active:metalfx_ios26_120hz";
+        }
+        std::strncpy(stats.fiStatus, asyncStatus, sizeof(stats.fiStatus) - 1);
         return;
     }
 
@@ -1377,13 +1490,24 @@ void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
         activeAsyncSnap_ = AsyncFiSnapshot{};
         activeAsyncTickIdx_ = 0;
         activeAsyncPlannedTicks_ = 0;
+        activeAsyncNextEmitSkip_ = 0;
+        activeAsyncMidToNativeSkip_ = 1;
         asyncPhaseAccum_ = 0.0;
+        asyncHalfRateAccum_ = 0.0;
     }
 
     const bool snapFinished = (activeAsyncSnap_.seq == 0u) ||
                               (activeAsyncTickIdx_ >= activeAsyncPlannedTicks_);
     const bool fellBehind = (activeAsyncSnap_.seq != 0u) &&
                             (bestReady.seq >= activeAsyncSnap_.seq + 2u);
+
+    if (activeAsyncNextEmitSkip_ > 0 && !fellBehind) {
+        activeAsyncNextEmitSkip_--;
+        return;
+    }
+    if (fellBehind) {
+        activeAsyncNextEmitSkip_ = 0;
+    }
 
     // If a newer completed snapshot is ready while >= 2 interpolated ticks remain and cadence
     // sped up (e.g. 25 FPS -> 50 FPS transition), jump directly to the native frame tick now so
@@ -1410,8 +1534,30 @@ void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
             // jump straight to the newest full-res native frame F_N so we never loop interpolated
             // ticks without showing native frames, and immediately clear the latency backlog.
             asyncPhaseAccum_ = 0.0;
+            asyncHalfRateAccum_ = 0.0;
             activeAsyncPlannedTicks_ = 1;
             activeAsyncTickIdx_ = 0;
+            activeAsyncNextEmitSkip_ = 0;
+            activeAsyncMidToNativeSkip_ = 1;
+        } else if (activeAsyncSnap_.adaptiveHalfRate) {
+            // 2x ProMotion adaptive pacing on the 120 Hz VSYNC grid: emit 1-tap midPso (t=0.50)
+            // then 1-tap nativePso (t=1.00) spaced by cycleDuration/2 (16.7/25.0 ms on PAL 25 FPS,
+            // 16.7 ms exact on NTSC 30 FPS) with zero quarterPso warps and zero display-Hz glitch.
+            const double effHz = (observedDisplayHz >= 45.0 && observedDisplayHz <= 140.0)
+                ? observedDisplayHz
+                : double(activeAsyncSnap_.targetHz);
+            const double halfTicks = std::clamp(activeAsyncSnap_.cycleDurationSec * effHz * 0.5, 1.5, 4.0);
+            if (discontinuous) {
+                asyncHalfRateAccum_ = 0.0;
+            }
+            asyncHalfRateAccum_ += halfTicks;
+            const int delayTicks = std::clamp(int(std::floor(asyncHalfRateAccum_ + 0.5)), 2, 4);
+            asyncHalfRateAccum_ = std::clamp(asyncHalfRateAccum_ - double(delayTicks), -0.6, 0.6);
+            asyncPhaseAccum_ = 0.0;
+            activeAsyncPlannedTicks_ = 2;
+            activeAsyncTickIdx_ = 0;
+            activeAsyncNextEmitSkip_ = 0;
+            activeAsyncMidToNativeSkip_ = delayTicks - 1;
         } else {
             const double effHz = (observedDisplayHz >= 45.0 && observedDisplayHz <= 140.0)
                 ? observedDisplayHz
@@ -1424,8 +1570,11 @@ void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
             int planned = int(std::floor(asyncPhaseAccum_ + 0.5));
             planned = std::clamp(planned, 2, 6);
             asyncPhaseAccum_ = std::clamp(asyncPhaseAccum_ - double(planned), -0.6, 0.6);
+            asyncHalfRateAccum_ = 0.0;
             activeAsyncPlannedTicks_ = planned;
             activeAsyncTickIdx_ = 0;
+            activeAsyncNextEmitSkip_ = 0;
+            activeAsyncMidToNativeSkip_ = 1;
         }
     }
 
@@ -1435,6 +1584,15 @@ void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
         activeAsyncSnap_ = AsyncFiSnapshot{};
         activeAsyncTickIdx_ = 0;
         activeAsyncPlannedTicks_ = 0;
+        activeAsyncNextEmitSkip_ = 0;
+        activeAsyncMidToNativeSkip_ = 1;
+        return;
+    }
+
+    // Never queue a 3rd drawable on presentQ4_ while 2 async presents are still in flight on GPU:
+    // prevents 10-25 ms CAMetalLayer nextDrawable stalls and GPU contention with q4_.
+    if (rt_->GetAsyncPresentInFlightCount() >= 2u) {
+        asyncPresBackpressureDelta_.fetch_add(1u, std::memory_order_relaxed);
         return;
     }
 
@@ -1451,6 +1609,10 @@ void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
     uint64_t prevMax = asyncNextDrawMaxNs_.load(std::memory_order_relaxed);
     while (ndNs > prevMax &&
            !asyncNextDrawMaxNs_.compare_exchange_weak(prevMax, ndNs, std::memory_order_relaxed)) {}
+    const uint64_t ndUs = ndNs / 1000ull;
+    const uint64_t prevNdUs = asyncPresNdEmaUs_.load(std::memory_order_relaxed);
+    const uint64_t nextNdUs = (prevNdUs == 0ull) ? ndUs : ((prevNdUs * 7ull + ndUs) >> 3);
+    asyncPresNdEmaUs_.store(nextNdUs, std::memory_order_relaxed);
 
     if (!drawable || !drawable.texture) return;
 
@@ -1488,7 +1650,10 @@ void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
         activeAsyncSnap_ = freshReady;
         activeAsyncPlannedTicks_ = 1;
         activeAsyncTickIdx_ = 0;
+        activeAsyncNextEmitSkip_ = 0;
+        activeAsyncMidToNativeSkip_ = 1;
         asyncPhaseAccum_ = 0.0;
+        asyncHalfRateAccum_ = 0.0;
         isNativeTick = true;
         phaseT = 1.0f;
     }
@@ -1562,6 +1727,13 @@ void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
             fiSnapConsumedVal_[activeAsyncSnap_.snapIdx].store(consumedVal, std::memory_order_release);
         }
         activeAsyncTickIdx_++;
+        if (activeAsyncSnap_.adaptiveHalfRate) {
+            if (activeAsyncTickIdx_ == 1 && activeAsyncPlannedTicks_ >= 2) {
+                activeAsyncNextEmitSkip_ = activeAsyncMidToNativeSkip_;
+            } else if (activeAsyncTickIdx_ >= activeAsyncPlannedTicks_) {
+                activeAsyncNextEmitSkip_ = 1;
+            }
+        }
         asyncPresentedDelta_.fetch_add(1u, std::memory_order_relaxed);
         if (!isNativeTick) {
             asyncInterpolatedDelta_.fetch_add(1u, std::memory_order_relaxed);
@@ -1701,6 +1873,12 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         fiBudgetCooldown_ = 0u;
         fiBudgetBackoff_ = 0u;
         fiHealthyStreak_ = 0u;
+        fiRateSteppedTo60_ = false;
+        fiRateOverStreak_ = 0u;
+        fiRateStepCooldown_ = 0u;
+        fiRateStepBackoff_ = 0u;
+        fiRateHealthyStreak_ = 0u;
+        fiRateGraceFrames_ = 0u;
         fiGpuLoadEma_ = 0.0;
         fiNextDrawEmaMs_ = 0.0;
         fiSlotWaitEmaMs_ = 0.0;
@@ -2506,6 +2684,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
             snap.targetHz = (cfg_.frame_interp_target_hz >= 100 &&
                              maxDisplayHz_.load(std::memory_order_relaxed) >= 100u)
                 ? 120u : 60u;
+            snap.adaptiveHalfRate = (snap.targetHz >= 100u && fiRateSteppedTo60_);
             snap.cycleDurationSec = fiDtSec;
             snap.drawableFmt = dFmt;
             snap.loadAct = loadAct;
