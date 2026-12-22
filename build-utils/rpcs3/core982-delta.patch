@@ -82231,10 +82231,10 @@ index 0000000..a44594c
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
 new file mode 100644
-index 0000000..7d49846
+index 0000000..9a5a88a
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
-@@ -0,0 +1,1432 @@
+@@ -0,0 +1,1486 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE: the native Metal 4 renderer (see MTLGSRender.h): device, frames, rings, presentation.
 +// The draw path is in MTLDraw.cpp, vertex and index uploads in MTLVertexBuffers.cpp.
@@ -83640,6 +83640,60 @@ index 0000000..7d49846
 +	return false;
 +}
 +
++bool MTLGSRender::try_async_memory_copy(u32 src_address, u32 dst_address, u32 length)
++{
++	if (!length || !m_commands.recording() ||
++		u64{src_address} + length > (1ull << 32) ||
++		u64{dst_address} + length > (1ull << 32))
++	{
++		return false;
++	}
++
++	const auto src_range = utils::address_range32::start_length(src_address, length);
++	const auto dst_range = utils::address_range32::start_length(dst_address, length);
++	const auto src_pages = src_range.to_page_range();
++	const auto dst_pages = dst_range.to_page_range();
++	if (src_pages.overlaps(dst_pages))
++	{
++		return false;
++	}
++
++	if (get_tiled_memory_region(src_range) || get_tiled_memory_region(dst_range))
++	{
++		return false;
++	}
++
++	if (m_rtts.address_is_bound(dst_address))
++	{
++		return false;
++	}
++
++	// Never place PROT_NONE on RSX DMA control or semaphore label pages.
++	if (dma_address && dst_pages.overlaps(utils::address_range32::start_length(dma_address, 0x1000)))
++	{
++		return false;
++	}
++	if (label_addr && dst_pages.overlaps(utils::address_range32::start_length(label_addr, 0x1000)))
++	{
++		return false;
++	}
++
++	if (!m_texture_cache.try_async_memory_copy(m_commands, src_range, dst_range))
++	{
++		return false;
++	}
++
++	m_rtts.invalidate_range(dst_range);
++#ifdef RPCS3_IOS
++	ios_rsx_wrote_guest_memory(dst_address, length, static_cast<u8>(rpcs3::ios::texture_validation::epoch_source::memory_copy));
++#endif
++	{
++		std::lock_guard lock(m_sampler_mutex);
++		m_samplers_dirty.store(true);
++	}
++	return true;
++}
++
 +void MTLGSRender::notify_tile_unbound(u32 /*tile*/)
 +{
 +	// As VKGSRender / GLGSRender (the texture writeback of an unbound tile is a TODO there too).
@@ -83669,10 +83723,10 @@ index 0000000..7d49846
 +
 diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.h b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
 new file mode 100644
-index 0000000..ad6a571
+index 0000000..824d256
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
-@@ -0,0 +1,522 @@
+@@ -0,0 +1,524 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -83804,6 +83858,8 @@ index 0000000..ad6a571
 +
 +	// The blit engine (NV3089 image in, M3.2): through the texture cache (VKGSRender::scaled_image_from_memory).
 +	bool scaled_image_from_memory(const rsx::blit_src_info& src, const rsx::blit_dst_info& dst, bool interpolate) override;
++	// Core 982: async GPU->DMA handoff for NV0039 block copies from in-flight GPU framebuffer sections.
++	bool try_async_memory_copy(u32 src_address, u32 dst_address, u32 length) override;
 +
 +	// M4: ZCULL occlusion queries on Metal visibility results, with the Vulkan renderer's semantics (MTLQueries.cpp).
 +	void begin_occlusion_query(rsx::reports::occlusion_query_info* query) override;
@@ -92737,10 +92793,10 @@ index 0000000..91f392a
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
 new file mode 100644
-index 0000000..bc583b9
+index 0000000..cee12d5
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
-@@ -0,0 +1,1676 @@
+@@ -0,0 +1,1804 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M3.1): the Metal 4 backend of the common texture cache (VKTextureCache.cpp counterpart).
 +
@@ -94319,6 +94375,134 @@ index 0000000..bc583b9
 +		});
 +	}
 +
++	bool texture_cache::try_async_memory_copy(command_context& cmd, const utils::address_range32& src_range, const utils::address_range32& dst_range)
++	{
++		reader_lock lock(m_cache_mutex);
++
++		// Fast-path O(1): only intercept when src_range hits a GPU-resident PROT_NONE region.
++		if (!no_access_range.valid() || !no_access_range.overlaps(src_range))
++		{
++			return false;
++		}
++
++		// Upgrade to exclusive lock BEFORE inspecting section state so no concurrent fault thread
++		// can flush src_sec or lock dst_pages between inspection and DMA handoff.
++		lock.upgrade();
++
++		cached_texture_section* src_sec = nullptr;
++		for (auto it = m_storage.range_begin(src_range, rsx::section_bounds::full_range, true); it != m_storage.range_end(); ++it)
++		{
++			auto& sec = *it;
++			if (!sec.is_locked())
++			{
++				continue;
++			}
++			if (src_sec)
++			{
++				// Ambiguous multi-section overlap: fall back to the exact CPU memcpy path.
++				return false;
++			}
++			src_sec = &sec;
++		}
++
++		if (!src_sec ||
++			src_sec->get_protection() != utils::protection::no ||
++			src_sec->get_context() != rsx::texture_upload_context::framebuffer_storage ||
++			!src_sec->exists() || src_sec->is_dirty() || src_sec->is_flushed() ||
++			src_sec->is_swizzled() ||
++			src_sec->get_section_range() != src_range ||
++			src_sec->get_confirmed_range() != src_range)
++		{
++			return false;
++		}
++
++		mtl::render_target* rtt = src_sec->get_render_target();
++		if (!rtt || !rtt->texture ||
++			rtt->samples() != 1 ||
++			rtt->aspect() != aspect_color ||
++			rtt->width() != src_sec->get_width() ||
++			rtt->height() != src_sec->get_height() ||
++			get_block_size(rtt->format()) != 0)
++		{
++			return false;
++		}
++
++		const u32 bpp = get_format_texel_width(rtt->format());
++		const u32 pitch = src_sec->get_rsx_pitch();
++		const u16 w = src_sec->get_width();
++		const u16 h = src_sec->get_height();
++		if (!bpp || !w || !h || pitch != u32{w} * bpp || u64{pitch} * h != src_range.length())
++		{
++			return false;
++		}
++
++		// If a speculative GPU readback of src_sec has already completed, let NV0039 perform the immediate CPU memcpy.
++		if (src_sec->is_synchronized() && !src_sec->readback_keeps_memory())
++		{
++			const u64 fence = src_sec->readback_fence();
++			if (fence > 0 && fence <= cmd.completed())
++			{
++				return false;
++			}
++		}
++
++		// Check destination page overlaps: refuse active framebuffer_storage targets; track any other locked section.
++		const auto dst_pages = dst_range.to_page_range();
++		bool dst_has_locked_overlap = false;
++		for (auto it = m_storage.range_begin(dst_pages, rsx::section_bounds::locked_range, true); it != m_storage.range_end(); ++it)
++		{
++			const auto& sec = *it;
++			if (!sec.is_locked())
++			{
++				continue;
++			}
++			if (sec.get_context() == rsx::texture_upload_context::framebuffer_storage)
++			{
++				return false;
++			}
++			dst_has_locked_overlap = true;
++		}
++
++		const bool swap_bytes = src_sec->get_pack_unpack_swap_bytes();
++
++		if (dst_has_locked_overlap)
++		{
++#ifdef RPCS3_IOS
++			const rpcs3::ios::full_overwrite::RangeScope ios_full_overwrite(true, dst_range.start, dst_range.length());
++#endif
++			invalidate_range_impl_base(cmd, dst_range, rsx::invalidation_cause::cause_is_write | rsx::invalidation_cause::cause_uses_strict_data_bounds);
++			if (!src_sec->is_locked() || src_sec->get_protection() != utils::protection::no || src_sec->is_dirty() || !src_sec->exists())
++			{
++				return false;
++			}
++		}
++
++		rtt->memory_barrier(cmd, rsx::surface_access::transfer_read);
++		mtl::image* src_img = rtt->get_surface(rsx::surface_access::transfer_read);
++		if (!src_img || !src_img->texture || src_img->samples() > 1 || src_img->width() != w || src_img->height() != h)
++		{
++			return false;
++		}
++
++		const rsx::image_section_attributes_t attrs =
++		{
++			.pitch = pitch,
++			.width = w,
++			.height = h,
++			.bpp = static_cast<u8>(bpp)
++		};
++		auto* dst_sec = create_nul_section(cmd, dst_range, attrs, {}, false);
++		dst_sec->set_unpack_swap_bytes(swap_bytes);
++		dst_sec->reprotect(utils::protection::no, { 0u, dst_range.length() });
++		dst_sec->touch(m_cache_update_tag);
++		update_cache_tag();
++		notify_surface_changed(dst_range);
++
++		const areai full_src = { 0, 0, static_cast<s32>(w), static_cast<s32>(h) };
++		dst_sec->dma_transfer(cmd, src_img, full_src, dst_range, pitch);
++		return true;
++	}
++
 +	bool texture_cache::is_depth_texture(u32 rsx_address, u32 rsx_size)
 +	{
 +		reader_lock lock(m_cache_mutex);
@@ -94419,10 +94603,10 @@ index 0000000..bc583b9
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.h b/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
 new file mode 100644
-index 0000000..524477b
+index 0000000..7777ea6
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
-@@ -0,0 +1,222 @@
+@@ -0,0 +1,225 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -94545,6 +94729,7 @@ index 0000000..524477b
 +		void finish_flush() {}
 +
 +		void set_unpack_swap_bytes(bool swap_bytes) { pack_unpack_swap_bytes = swap_bytes; }
++		bool get_pack_unpack_swap_bytes() const noexcept { return pack_unpack_swap_bytes; }
 +		void set_rsx_pitch(u32 pitch);
 +		void sync_surface_memory(const rsx::simple_array<cached_texture_section*>& surfaces);
 +		bool has_compatible_format(mtl::image* tex) const { return vram_texture->format() == tex->format(); }
@@ -94639,6 +94824,8 @@ index 0000000..524477b
 +		// Core 979: lock-free guest readback wait & direct flush for already-synchronized speculative copies.
 +		bool inspect_synchronized_readback_fence(const command_context& cmd, const thrashed_set& data, u64& out_max_fence);
 +		bool try_flush_completed_on_caller(command_context& cmd, thrashed_set& data);
++		// Core 982: async GPU->DMA handoff for NV0039 block transfers reading an in-flight GPU framebuffer section.
++		bool try_async_memory_copy(command_context& cmd, const utils::address_range32& src_range, const utils::address_range32& dst_range);
 +#ifdef RPCS3_IOS
 +		bool evict_idle_textures(const std::set<u32>& exclusion_list);
 +		bool release_stale_textures(const std::set<u32>& exclusion_list);
@@ -98573,10 +98760,31 @@ index feaccf7..7a8fffc 100644
  			}
  			case transform_constant_update_barrier:
 diff --git a/rpcs3/Emu/RSX/NV47/HW/nv0039.cpp b/rpcs3/Emu/RSX/NV47/HW/nv0039.cpp
-index b8fd946..f7c3de8 100644
+index b8fd946..2163cfc 100644
 --- a/rpcs3/Emu/RSX/NV47/HW/nv0039.cpp
 +++ b/rpcs3/Emu/RSX/NV47/HW/nv0039.cpp
-@@ -123,7 +123,10 @@ namespace rsx
+@@ -117,13 +117,31 @@ namespace rsx
+ 				}
+ 			}
+ 
++			const bool is_overlapping = dst_dma == src_dma && [&]() -> bool
++			{
++				const u32 src_max = src_offset + read_length;
++				const u32 dst_max = dst_offset + write_length;
++				return (src_offset >= dst_offset && src_offset < dst_max) ||
++				 (dst_offset >= src_offset && dst_offset < src_max);
++			}();
++
++			if (is_block_transfer && !is_overlapping && read_length == write_length &&
++				RSX(ctx)->try_async_memory_copy(read_address, write_address, read_length))
++			{
++				RSX(ctx)->write_barrier(write_address, write_length);
++				return;
++			}
++
+ 			// Deferred write_barrier on RSX side
+ 			utils::deferred_op deferred([&]()
+ 			{
  				RSX(ctx)->write_barrier(write_address, write_length);
  #ifdef RPCS3_IOS
  				// Complete CPU copies before invalidating both texture validation and prehash results.
@@ -98588,6 +98796,21 @@ index b8fd946..f7c3de8 100644
  #endif
  				// res->release(0);
  			});
+@@ -140,14 +158,6 @@ namespace rsx
+ 			};
+ 			rsx::mm_flush(flush_mm_ranges);
+ 
+-			const bool is_overlapping = dst_dma == src_dma && [&]() -> bool
+-			{
+-				const u32 src_max = src_offset + read_length;
+-				const u32 dst_max = dst_offset + write_length;
+-				return (src_offset >= dst_offset && src_offset < dst_max) ||
+-				 (dst_offset >= src_offset && dst_offset < src_max);
+-			}();
+-
+ 			if (in_format > 1 || out_format > 1) [[ unlikely ]]
+ 			{
+ 				// The formats are just input channel strides. You can use this to do cool tricks like gathering channels
 diff --git a/rpcs3/Emu/RSX/NV47/HW/nv3089.cpp b/rpcs3/Emu/RSX/NV47/HW/nv3089.cpp
 index 148a1ee..db45ad0 100644
 --- a/rpcs3/Emu/RSX/NV47/HW/nv3089.cpp
@@ -100492,7 +100715,7 @@ index b9eb12e..b504ce8 100644
  		{
  			if (!isHLE)
 diff --git a/rpcs3/Emu/RSX/RSXThread.h b/rpcs3/Emu/RSX/RSXThread.h
-index 041fbbf..90f8589 100644
+index 041fbbf..c4f7de2 100644
 --- a/rpcs3/Emu/RSX/RSXThread.h
 +++ b/rpcs3/Emu/RSX/RSXThread.h
 @@ -4,6 +4,9 @@
@@ -100538,7 +100761,20 @@ index 041fbbf..90f8589 100644
  		virtual void sync_hint(FIFO::interrupt_hint hint, reports::sync_hint_payload_t payload);
  		virtual bool release_GCM_label(u32 /*type*/, u32 /*address*/, u32 /*value*/) { return false; }
  
-@@ -528,6 +543,15 @@ namespace rsx
+@@ -498,6 +513,12 @@ namespace rsx
+ 		 */
+ 		virtual bool scaled_image_from_memory(const blit_src_info& /*src_info*/, const blit_dst_info& /*dst_info*/, bool /*interpolate*/) { return false; }
+ 
++		/**
++		 * Core 982: asynchronous GPU->DMA handoff for NV0039 linear block transfers whose source is an in-flight
++		 * GPU-resident framebuffer section (eliminating RSX-thread fence stalls while preserving exact bytes on read).
++		 */
++		virtual bool try_async_memory_copy(u32 /*src_address*/, u32 /*dst_address*/, u32 /*length*/) { return false; }
++
+ 
+ 		// Program public "get" handlers
+ 		virtual std::pair<std::string, std::string> get_programs() const { return std::make_pair("", ""); }
+@@ -528,6 +549,15 @@ namespace rsx
  		{
  			return !!cpu_thread::get_current<rsx::thread>();
  		}
