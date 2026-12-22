@@ -33,28 +33,6 @@ DECLARE_ENUM_FLAG_OPERATORS(StateFlags)
 
 class Instance;
 
-// Temporary 1-frame Metal 4 GPU pass attribution probe (to be reverted after measurement).
-struct GpuProbeOp {
-    char tag[16]{};
-    u32 w{0};
-    u32 h{0};
-    u32 draws{0};
-    u32 verts{0};
-    u32 lit{0};
-    u32 sh2{0};
-    u32 fog{0};
-    u32 at{0};
-    u32 bl{0};
-    u32 fbf{0};
-    u32 dw{0};
-    u32 zwr{0};
-    char c_ls[3]{"--"};
-    char d_ls[3]{"--"};
-    char s_ls[3]{"--"};
-    u8 split_why{0};
-    double gpu_ms{0.0};
-};
-
 class Scheduler {
 public:
     explicit Scheduler(const Instance& instance);
@@ -219,18 +197,6 @@ public:
     bool SubmitPrePassUpload4(const std::function<void(id)>& encode_cb);
 #endif
 
-    // Temporary 1-frame Metal 4 GPU pass attribution probe (zero overhead when inactive).
-    [[nodiscard]] bool IsGpuProbeActive() const noexcept { return gpu_probe_active; }
-    void BeginGpuProbeFrame(u64 frame_idx);
-    void EndGpuProbeFrame();
-    void RecordAndFlushProbeOp4(const GpuProbeOp& op);
-    void NoteProbeComputeSize4(u32 w, u32 h) noexcept {
-        if (gpu_probe_active) {
-            probe_compute_w4 = w;
-            probe_compute_h4 = h;
-        }
-    }
-
     /// Invokes on_submit (closes open render pass) before blit/compute encoders start.
     void EndActiveRenderPass() {
         if (on_submit) {
@@ -257,23 +223,6 @@ private:
     double last_present_slot_wait_ms{0.0};
     std::atomic<bool> backgrounded{false};
     std::atomic<u32> present_error_log_count{0};
-
-    // Temporary 1-frame Metal 4 GPU pass attribution probe state.
-    struct GpuProbeSession {
-        static constexpr std::size_t kMaxOps = 128;
-        u64 frame_idx{0};
-        std::array<GpuProbeOp, kMaxOps> ops{};
-        u32 op_count{0};
-        bool truncated{false};
-        std::atomic<u32> pending{1};
-    };
-    static void EmitGpuProbeSummary(const Instance& inst, const GpuProbeSession& session);
-    bool gpu_probe_active{false};
-    std::shared_ptr<GpuProbeSession> gpu_probe_session;
-    std::function<void(double)> pending_probe_cb4;
-    char probe_compute_tag4[16]{};
-    u32 probe_compute_w4{0};
-    u32 probe_compute_h4{0};
 
     static constexpr u32 kCmdSlotCount4 = 16;
     static constexpr u32 kPresentSlotCount4 = 8;

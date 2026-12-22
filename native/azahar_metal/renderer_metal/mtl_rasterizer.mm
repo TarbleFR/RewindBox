@@ -1940,17 +1940,6 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
             }
         }
         const u16 fs_diag = pipeline_cache.CurrentFSDiagBits();
-        if (scheduler.IsGpuProbeActive()) {
-            const u32 drawn_vtx =
-                accelerate ? (hw_use_indices ? hw_index_count
-                                             : static_cast<u32>(regs.pipeline.num_vertices))
-                           : sw_vertex_count;
-            renderpass_cache.NoteProbeDraw(
-                drawn_vtx, pipeline_cache.CurrentFSUsesLighting(), tex0_diag_kind == 2u,
-                (fs_diag & PicaFsDiagBit::Fog) != 0u, fallback_alpha_test,
-                bl.blend_enable != 0u, pipeline_cache.CurrentFSUsesFramebufferFetch(),
-                pipeline_cache.CurrentFSWritesDepth(), write_depth_fb);
-        }
         if (fs_diag != 0u) {
             if ((fs_diag & PicaFsDiagBit::ProcTex) != 0u) {
                 metrics.RecordPicaStat(PicaDiagStat::ProcTex);

@@ -189,14 +189,6 @@ private:
     double drawable_wait_ms{0.0};
     double render_flush_ms{0.0};
     u32 fb_cpu_uploads_frame{0};
-    u64 probe_unique_frames{0};
-    u64 last_probe_frame{0};
-    u32 probes_emitted{0};
-    u32 probe_swaps_active{0};
-    u64 prev_probe_total_draws{0};
-    u64 prev_probe_total_passes{0};
-    u32 last_probe_frame_draws{0};
-    u32 last_probe_frame_passes{0};
     std::chrono::steady_clock::time_point last_swap_time{};
 
 #ifdef __OBJC__

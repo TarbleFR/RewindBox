@@ -275,9 +275,6 @@ public:
     bool CurrentFSUsesFramebufferFetch() const noexcept { return current_fs_uses_fb_fetch; }
     u8 CurrentFSUsedTexMask() const noexcept { return current_fs_used_tex_mask; }
     bool CurrentFSAlphaTestNever() const noexcept { return current_fs_alpha_test_never; }
-    bool CurrentFSUsesLighting() const noexcept {
-        return current_fs ? current_fs->uses_lighting : false;
-    }
     u16 CurrentFSDiagBits() const noexcept { return current_fs_diag_bits; }
 
     /// Binds pipeline, depth-stencil, viewport, scissor, cull, and blend state onto active encoder.

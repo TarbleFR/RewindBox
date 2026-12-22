@@ -5,8 +5,6 @@
 #import <Metal/Metal.h>
 
 #include <chrono>
-#include <cstdio>
-#include <cstring>
 
 #include "common/scope_exit.h"
 #include "video_core/renderer_metal/mtl_common.h"
@@ -113,22 +111,6 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         return;
     }
 
-    // Record why a new pass opened (for temporary gpuprof probe attribution).
-    u8 open_split_why = 0;
-    if (!active_encoder && !active_encoder4) {
-        open_split_why = scheduler.HasPrePassCommands() ? 4u : 0u;
-    } else if (current_shadow_pass != shadow_rendering || current_color != color_tex ||
-               current_depth != depth_tex || current_color_level != color_lvl ||
-               current_depth_level != depth_lvl ||
-               (shadow_rendering &&
-                (current_width != target_w || current_height != target_h))) {
-        open_split_why = 1u;
-    } else if (color_needs_clear || depth_needs_clear) {
-        open_split_why = 2u;
-    } else if (stencil_needs_upgrade) {
-        open_split_why = 3u;
-    }
-
     // Submit heavy high-res passes (>=1.5M px) immediately on pass switch so the GPU
     // overlaps the 10x Top Screen 3D pass with Bottom Screen CPU emulation on both
     // Metal 3 and Metal 4 (using >=16 draws on Metal 4 to avoid flushing trivial passes).
@@ -188,9 +170,6 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         MTLPixelFormat color_fmt = MTLPixelFormatInvalid;
         MTLPixelFormat depth_fmt = MTLPixelFormatInvalid;
         MTLPixelFormat stencil_fmt = MTLPixelFormatInvalid;
-        char open_c_ls[3] = "--";
-        char open_d_ls[3] = "--";
-        char open_s_ls[3] = "--";
 
         const auto fill_descriptor = [&](auto* desc) {
             if (shadow_rendering) {
@@ -227,8 +206,6 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                 att.storeAction = (color_tex.storageMode == MTLStorageModeMemoryless)
                                       ? MTLStoreActionDontCare
                                       : MTLStoreActionStore;
-                open_c_ls[0] = color_needs_clear ? 'C' : 'L';
-                open_c_ls[1] = (att.storeAction == MTLStoreActionDontCare) ? 'D' : 'S';
                 color_fmt = color_tex.pixelFormat;
             }
 
@@ -256,8 +233,6 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                 }
                 desc.depthAttachment.storeAction =
                     is_memoryless ? MTLStoreActionDontCare : MTLStoreActionStore;
-                open_d_ls[0] = depth_needs_clear ? 'C' : (is_memoryless ? 'M' : 'L');
-                open_d_ls[1] = is_memoryless ? 'D' : 'S';
                 depth_fmt = depth_tex.pixelFormat;
 
                 if (has_stencil) {
@@ -281,11 +256,6 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                     desc.stencilAttachment.storeAction =
                         (is_memoryless || !want_stencil_store) ? MTLStoreActionDontCare
                                                                : MTLStoreActionStore;
-                    open_s_ls[0] = depth_needs_clear
-                                       ? 'C'
-                                       : (stencil_plan.virtual_plane ? 'V' : (is_memoryless ? 'M' : 'L'));
-                    open_s_ls[1] =
-                        (desc.stencilAttachment.storeAction == MTLStoreActionDontCare) ? 'D' : 'S';
                     stencil_fmt = depth_tex.pixelFormat;
                 }
             }
@@ -353,19 +323,6 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         pass_draws = 0;
         kept_open_frames = 0;
         ++pass_generation;
-        std::memcpy(probe_c_ls, open_c_ls, sizeof(probe_c_ls));
-        std::memcpy(probe_d_ls, open_d_ls, sizeof(probe_d_ls));
-        std::memcpy(probe_s_ls, open_s_ls, sizeof(probe_s_ls));
-        probe_split_why = open_split_why;
-        probe_verts = 0;
-        probe_lit = 0;
-        probe_sh2 = 0;
-        probe_fog = 0;
-        probe_at = 0;
-        probe_bl = 0;
-        probe_fbf = 0;
-        probe_dw = 0;
-        probe_zwr = 0;
 
         instance.Metrics().render_passes.fetch_add(1, std::memory_order_relaxed);
         scheduler.MakeDirty(StateFlags::AllDirty);
@@ -378,29 +335,6 @@ void RenderManager::EndRendering() {
     }
     id<MTLTexture> closed_depth_tex = current_depth;
     const u32 closed_pass_draws = pass_draws;
-    const bool closed_m4 = (active_encoder4 != nil);
-    const bool emit_probe = closed_m4 && scheduler.IsGpuProbeActive();
-    GpuProbeOp probe_op{};
-    if (emit_probe) {
-        std::snprintf(probe_op.tag, sizeof(probe_op.tag), "%s",
-                      current_shadow_pass ? "shadow" : "pass");
-        probe_op.w = current_width;
-        probe_op.h = current_height;
-        probe_op.draws = closed_pass_draws;
-        probe_op.verts = probe_verts;
-        probe_op.lit = probe_lit;
-        probe_op.sh2 = probe_sh2;
-        probe_op.fog = probe_fog;
-        probe_op.at = probe_at;
-        probe_op.bl = probe_bl;
-        probe_op.fbf = probe_fbf;
-        probe_op.dw = probe_dw;
-        probe_op.zwr = probe_zwr;
-        std::memcpy(probe_op.c_ls, probe_c_ls, sizeof(probe_op.c_ls));
-        std::memcpy(probe_op.d_ls, probe_d_ls, sizeof(probe_op.d_ls));
-        std::memcpy(probe_op.s_ls, probe_s_ls, sizeof(probe_op.s_ls));
-        probe_op.split_why = probe_split_why;
-    }
     @autoreleasepool {
         if (active_encoder4) {
 #if RB_HAS_METAL4_SDK
@@ -440,22 +374,10 @@ void RenderManager::EndRendering() {
         current_stencil_format = MTLPixelFormatInvalid;
         pass_draws = 0;
         kept_open_frames = 0;
-        probe_verts = 0;
-        probe_lit = 0;
-        probe_sh2 = 0;
-        probe_fog = 0;
-        probe_at = 0;
-        probe_bl = 0;
-        probe_fbf = 0;
-        probe_dw = 0;
-        probe_zwr = 0;
         // Mark that this uncommitted command buffer now contains a completed prior render pass,
         // so PresentWithoutEndingPass() can never present ahead of this pass's writes.
         scheduler.NoteNonPassCommand();
         scheduler.MakeDirty(StateFlags::AllDirty);
-    }
-    if (emit_probe) {
-        scheduler.RecordAndFlushProbeOp4(probe_op);
     }
     last_closed_depth_tex = (closed_pass_draws > 0) ? closed_depth_tex : nil;
     if (on_end_rendering && !in_end_rendering_callback) {
