@@ -159,22 +159,20 @@ int Scheduler::AcquirePresentSlot4() {
 int Scheduler::AcquirePrePassSlot4() {
 #if RB_HAS_METAL4_SDK
     if (@available(iOS 26.0, *)) {
-        const int idx = static_cast<int>(prepass_slot4_cursor++ % kPrePassSlotCount4);
-        auto& slot = prepass_slots4[idx];
-        if (slot.tick > 0 && prepass_event4 && prepass_event4.signaledValue < slot.tick) {
-            const auto t0 = std::chrono::steady_clock::now();
-            [prepass_event4 waitUntilSignaledValue:slot.tick timeoutMS:5000];
-            const auto dt_ns = static_cast<u64>(
-                std::chrono::duration_cast<std::chrono::nanoseconds>(
-                    std::chrono::steady_clock::now() - t0)
-                    .count());
-            instance.Metrics().RecordSyncWait(WaitReason::CmdSlot4, dt_ns);
-        }
-        if (slot.allocator && slot.cmdbuf) {
-            [(id<MTL4CommandAllocator>)slot.allocator reset];
-            [(id<MTL4CommandBuffer>)slot.cmdbuf
-                beginCommandBufferWithAllocator:(id<MTL4CommandAllocator>)slot.allocator];
-            return idx;
+        const u64 done = prepass_event4 ? prepass_event4.signaledValue : ~u64{0};
+        for (u32 attempt = 0; attempt < kPrePassSlotCount4; ++attempt) {
+            const u32 idx = (prepass_slot4_cursor + attempt) % kPrePassSlotCount4;
+            auto& slot = prepass_slots4[idx];
+            if (slot.tick > 0 && done < slot.tick) {
+                continue;
+            }
+            if (slot.allocator && slot.cmdbuf) {
+                prepass_slot4_cursor = (idx + 1u) % kPrePassSlotCount4;
+                [(id<MTL4CommandAllocator>)slot.allocator reset];
+                [(id<MTL4CommandBuffer>)slot.cmdbuf
+                    beginCommandBufferWithAllocator:(id<MTL4CommandAllocator>)slot.allocator];
+                return static_cast<int>(idx);
+            }
         }
     }
 #endif
