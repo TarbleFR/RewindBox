@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "b466e1019158ece04ea356a787967e97706606c8",
-  "run": 50963748410,
-  "job": 157332244144,
+  "source": "052a2b5e1dcc69598b4baba0e63bd88a340b3709",
+  "run": 51032290526,
+  "job": 157559124848,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 17509285174,
-  "name": "MeloNX-engine-b466e1019158ece04ea356a787967e97706606c8",
-  "bytes": 105454365,
-  "sha256": "318f15ff8d4445b24447f139add72df34472938ee9ea97b58c137f4a55adfa63",
-  "expiresAt": "2027-03-22T03:30:55Z",
+  "artifact": 17536347431,
+  "name": "MeloNX-engine-052a2b5e1dcc69598b4baba0e63bd88a340b3709",
+  "bytes": 105481473,
+  "sha256": "c6d6934ee2195c4bf69f2b2c220c8c04494b28e1215bd2d7ec32c0bd5e35e4b0",
+  "expiresAt": "2027-03-22T10:18:52Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "64db47eb65618fe9b3c3c133d6b2d069af6e4e342088bdf06fd4905e0f6d65a0",
-      "bytes": 42909304
+      "sha256": "ff0b37e9792c649d7c57e651fd0498d7135be19077983e3174f7023abe26a0de",
+      "bytes": 42925712
     },
     "iossimulator-arm64": {
-      "sha256": "5f3310951ff86320d301816cc235d96a071f3875d9534d29ebff744f2a11e33f",
-      "bytes": 43177128
+      "sha256": "20109cb810ecb3ba92ed95acf98a58a2210804d7c6fa6c96e2d51e285e91266b",
+      "bytes": 43177144
     }
   },
   "identities": {
-    "ios-arm64": "972a287f26623869e13eee376e33a41417a8687806ac77df942fb1729b7cb967",
-    "iossimulator-arm64": "05b2da31c41017e6804aab8bc13141e86f9d64bea4ed89c4336fc867794f7c00"
+    "ios-arm64": "b2b13356c75b61ff2b2ad05171bb1ee73bf621a4fc4bc8273763e99ad87c16c0",
+    "iossimulator-arm64": "bae0018531f5be471efc03190c0ecf86fa7b1fc94b704c2ac2459c932722b06b"
   },
-  "contractSha256": "338e1bf47319ab472269981c26e72e8c56797943d4bbe4173b13c6268fc0b65c",
-  "resultSha256": "f5764b492a3d542c0e84f33484ed8b56012ab4def831722a3b0f4092376400d2",
-  "packagedFingerprint": "13925949bd6983fe58c2fdc9a7637ec7e283764fc9d29d3dd97153f8b5077a92",
+  "contractSha256": "793632c762f054077cf75337ce78d14d250fccb44e9dd1d8f4fffdaeb96e6151",
+  "resultSha256": "7c23c52d8b7e605f3e8596c809f7382c4476dc3e32a0f16a34507b38b4c0c325",
+  "packagedFingerprint": "2e2cfc3b7dd83bbdacfdf9c06c0624e9b2c999cc97e47c915a0cd9b7aba93763",
   "replaces": {
-    "source": "d4e57d022281b4e634a1b53073d0bf13848afc83",
-    "run": 50938891615,
-    "artifact": 17497203470,
-    "packagedFingerprint": "ab99b5e782fab7ef1a1e836a43303e8b2077066be10562b5f4ab62d160bed78c",
-    "reason": "Segment 56 physical iPhone 16 Pro (IPA 962, core d4e57d022281, pid 27331, 0 crashes, metal_native Metal 4, MoltenVK default & fallback intact, 94 C-ABI): Hogwarts Legacy (0100f7e00c70e000, 145.2 s, steady 3D med=17.18 FPS p90=30.04 max=31.59, m4Fb=0, m4PFb=0, dropDraw=0) and SSBU (01006a800016e000, 92.1 s, steady fight 59.7-60.3 FPS, boot archiveHit jumped 21.8%->97.7% 126/129) proved 3 concrete defects/bottlenecks: (A) Visual regression on Hogwarts Legacy (75,769 skipped draws causing black RVT ground patches and missing castle walls in clip f955bb73.mp4) caused by f337e7ede relaxing ClassifyOffscreenFramebuffer for <=256 px and uncleared passes; (B) texSync CPU BC1-BC7 recompression freezes (13.9 s Hogwarts / 16.7 s SSBU, freezes up to 9,929.5 ms #9 and 7,572.9 ms #1) proven by [MetalTexUpDiag] (EacRgba8* 59.7+59.4 MiB, R11G11B10Float 64.9 MiB, EacRg11Unorm 14.8 MiB on Hogwarts; EacRgba8*+Etc2Rgb8A1*+EacR11Unorm 49.1 MiB on SSBU); (C) SSBU 27.2 s combat shader/PSO stalls after 30 s idle menus where avail=15-21% left +322 SSD stage hits and +175 archive hits un-hydrated due to BuildPipelineDescFromProgramState state parity mismatches (AlphaToCoverage/AlphaToOne/R8Unorm==0/iOS 32-bit MSAA clamp) and no Pass-2 SSD stage hydration. Isolated commits on Claude: (1) 250d42854 restores strict offscreen async hold for <=256 px and uncleared passes (keeping HintPreferredFlipVertY, stale .keys purge, and 3-miss circuit breaker); (2) 4b283d96e removes temporary [MetalTexUpDiag] profiler; (3) 3e5d0c062 fixes AOT pipeline state parity and adds 2-priority AOT hydration (Pass-1 archived PSOs >=8% avail, Pass-2 SSD stage-only >=12% avail capped at 512 programs, dropped on low memory); (4) 263edd555 + b03cfd331 + 0bc1f2e84 + b466e1019 implement full GPU Metal Compute BC1-BC7 -> ETC2/EAC/HDR transcoder (7 MSL kernels, all 14 BC formats, all 14 BC6H modes, all 8 BC7 modes + 64x2/64x3 partitions + 4 rotations + 2 index modes, midrange punchthrough quality upgrade, RGBA32Uint/RG32Uint->BCn GPU CopyTo, unified Metal 4 compute+blit barriers, Metal 3 dispatchThreadgroups parity, 16B-aligned Bc7ModeInfo and lean zero-UB BC7 kernel) + Section 44 macOS hardware BCn oracle verification (6baafffb7) + dma-core-contract.json sync (7a5f1cf1f). Verified locally & CI: melonx_metal_rhi_contract_test (94 C-ABI), melonx_dma_core_contract_test (609/609), check_official_guard, MeloNX Metal RHI checks (run 50964888227 green, Section 44 BC1-BC7 oracle 100% PASS on Apple Silicon macos-26 + iOS/sim archives + .NET 10), MeloNX embedded engine (run 50963748410 green in 16m05s on b466e1019, 2/2 ARM64 simulator sessions). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
+    "source": "b466e1019158ece04ea356a787967e97706606c8",
+    "run": 50963748410,
+    "artifact": 17509285174,
+    "packagedFingerprint": "13925949bd6983fe58c2fdc9a7637ec7e283764fc9d29d3dd97153f8b5077a92",
+    "reason": "Segment 57 physical iPhone 16 Pro (IPA 963, core b466e1019158, pid 28589, 0 crashes, metal_native Metal 4, m4Fb=0, m4PFb=0, dropDraw=0, MoltenVK default & fallback intact, 94 C-ABI): visuals 100% clean across Hogwarts Legacy indoor/Viaduc (1a016423.mp4, 35a8ee51.mp4) and SSBU Kazuya vs Sora (e96e804b.mp4, 0dcf7172.mp4), GPU Metal Compute BC1-BC7 transcoder validated (texSync dropped 19x to 1.97 s on Hogwarts), thermal 0..1. Pareto proved 3 dominant remaining bottlenecks: (A) synchronous shader/PSO stalls in Draw/DrawIndexed (57.5 s Hogwarts incl. 34 s Viaduc freeze + 87.6 s SSBU = 63% of RenderThread, even on +136 stage hits / +99 archive hits taking ~45-62 ms each) caused by compiledShaderCache=192 evicting live MTLLibrary stages (1,535-1,866 live), 55-60 unindexed MTL4Archive shards passed in lookupArchives every compile (and 20 s checkpoints spawning shards), BuildDefaultTemplates running under ctx->mutex, starved single-lane QOS_CLASS_BACKGROUND AOT preload (avail>=12% blocking SSBU at 9-11% with 3.5 GiB free), and SetProgram/blocking Draw serializing VS+FS when fromWorker==true; (B) CreateSync residency commit stalls (8,375 ms Hogwarts, 505-1,568 ms/5 s on Viaduc, 1.46 ms/call with 0 ms GC) caused by transient staging buffers and texture views (msView/dView/sView) dirtying the 2,500-allocation persistent MTLResidencySet plus duplicate CommitResidencyIfNeededLocked calls; (C) bindless MetalTextureArray/MetalImageArray collapsing scattered dirty updates across 524,288 slots into a single bounding box (bindings 27.9 s, arrayDelta 5.3 s). Five isolated commits + contract sync on Claude: (1) 55d0c552a adds liveShaderIndex zero-RAM MTLLibrary deduplication and moves BuildDefaultTemplates off ctx->mutex via scratch pool; (2) 20d982908 upgrades Metal 4 .keys to v2 (key, shardId) with v1 read-compat for O(1) single-shard lookupArchives (render + compute), skips lookupArchives on exhaustive-index cold misses, and curbs gameplay shard checkpoints (dirtyPsos>=160/60 s); (3) 366e29a71 upgrades AOT preload to 2 QOS_CLASS_UTILITY lanes (worker 1 gated avail>=10%, stage-only floor 12%->9%, quiet 250/400 ms, caps 2560/1024) and fixes serial VS+FS compile under SetProgram/sync Draw; (4) 20ff2c7eb splits lightweight transientResidencySet from persistent residencySet (attached to Metal 4 + Metal 3 queues), moves msView/dView/sView to DeferObjectRetirementLocked, removes redundant commits, and batches persistent removals (8 MiB/128); (5) d6498b906 replaces bindless bounding-box dirty tracking with coalesced DirtySpanTracker (gap<=16, <=64 spans) + unchanged-slot skip in C# and rbx_metal_bindless.mm; (6) 052a2b5e1 syncs dma-core-contract.json. Verified locally & CI: melonx_metal_rhi_contract_test (94 C-ABI), melonx_dma_core_contract_test (609/609), check_official_guard, MeloNX Metal RHI checks (run 51032290558 green in 6m05s: macOS GPU probe Phases 0-4 + iOS/sim archives + .NET 10), MeloNX embedded engine (run 51032290526 green in 12m30s: ios-arm64 42,925,712 B, iossimulator-arm64 43,177,144 B, ABI + 2/2 ARM64 simulator sessions). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
   }
 }
