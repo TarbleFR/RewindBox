@@ -1,0 +1,558 @@
+From 6dee587d0fac859a433f9f9e15f433facfaa704f Mon Sep 17 00:00:00 2001
+From: scratch <scratch@local>
+Date: Tue, 22 Dec 2026 22:44:05 +0100
+Subject: [PATCH] 0510: lockless se_need and fb_prepare fast paths
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m       | 362 +++++++++++++++++++++++----
+ graphics/nvn/gfx/nvn/nvn_session.inc |   2 +
+ 2 files changed, 317 insertions(+), 47 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index cbc9912f8..591fabd74 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -13702,7 +13702,7 @@ typedef struct rb_draw_fast_info rb_draw_fast_info;
+     uint8_t ab_ub;   // #968: that encode bound an s2a_flags.yzw copy (ub_support, an arena block of its submission): reused only within the same submission (ab_size_sub)
+     rb_bind_facts rb_bf;   // RewindBox (patch 0323): what the per-draw walks over rf.b ask, made at first use (rb_shader_facts)
+     uint8_t rb_bi;   // RewindBox (patch 0066): a vertex shader's base instance: 0 not rewritten (the library container, S2A_RB_BASE_INSTANCE=0, or the rewrite refused by Metal), 1 compiled here with no read of c0 + 0x644 in its rasterizing entries, 2 compiled here with them replaced
+-    uint8_t t3d, has_img, fb_texu;     // RewindBox (patch 0630): t3d (tex3d_prepare); has_img: 0 unchecked, 1 no NVN_RB_IMG/IMGU, 2 has one (img_wr_prescan); fb_texu: 0 unchecked, 1 no NVN_RB_TEXU, 2 has one (fb_prepare_)
++    uint8_t t3d, has_img, fb_texu, rb_fb_listed; // RewindBox (patch 0630 / 0510): rb_fb_listed: 0 unchecked, 1 no, 2 yes (fb_want)
+     id<MTLLibrary> bflib; int bflib_tried; NSMutableDictionary<NSString *, id<MTLFunction>> *bffn;   // bflib: readable-tile version <key>_bf (merge B step 2)
+     uint64_t mis[4];   // mis: texture slots 0-255 already reported for a type mismatch (tex_mis_note)
+     uint64_t d2d[4];   // texture slots 0-255 whose sampler type the offline translation did not know and took as 2D (library resolution_scale_reasons "unknown_missing_fact:sampler_type:...slot=N"; audit #1534 P1-20 probe)
+@@ -16875,6 +16875,45 @@ static void rb_unorm_depth_reset(void) {
+         atomic_store_explicit(&g_rb_unorm_depth_bm[i], 0, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_unorm_depth_n, 0, memory_order_release);
+ }
++// RewindBox (patch 0510): lockless atomic bitset for sampler-emulation flags (g_sreg_se),
++// mirroring patch 0503's g_rb_unorm_depth_bm so se_need_() avoids g_rmu locks on A18 Pro
++// (g_red_emu=1). Opt-out: S2A_RB_SE_FAST=0.
++enum { RB_SREG_SE_MAX = 4096, RB_SREG_SE_WORDS = RB_SREG_SE_MAX / 64 };
++static _Atomic uint64_t g_rb_sreg_se_bm[RB_SREG_SE_WORDS];
++static _Atomic uint32_t g_rb_sreg_se_n, g_rb_sreg_se_hi;
++static uint64_t g_rb_se_sess_gen = 1;
++static _Atomic int g_rb_se_fast_opt;
++static inline int rb_se_fast_on(void) {
++    return rb_pacing_setting(&g_rb_se_fast_opt, "S2A_RB_SE_FAST");
++}
++static inline void rb_sreg_se_update(int id_, int old_se, int new_se) {
++    if (id_ <= 0) return;
++    if (id_ < RB_SREG_SE_MAX) {
++        uint64_t bit = 1ull << (id_ & 63);
++        _Atomic uint64_t *w = &g_rb_sreg_se_bm[(unsigned)id_ >> 6];
++        if (new_se) {
++            uint64_t prev = atomic_fetch_or_explicit(w, bit, memory_order_release);
++            if (!(prev & bit)) atomic_fetch_add_explicit(&g_rb_sreg_se_n, 1, memory_order_release);
++        } else {
++            uint64_t prev = atomic_fetch_and_explicit(w, ~bit, memory_order_release);
++            if (prev & bit) atomic_fetch_sub_explicit(&g_rb_sreg_se_n, 1, memory_order_release);
++        }
++    } else {
++        if (!old_se && new_se) atomic_fetch_add_explicit(&g_rb_sreg_se_hi, 1, memory_order_release);
++        else if (old_se && !new_se) atomic_fetch_sub_explicit(&g_rb_sreg_se_hi, 1, memory_order_release);
++    }
++}
++static inline int rb_sid_is_se(int sid) {
++    if (sid <= 0 || sid >= RB_SREG_SE_MAX) return 0;
++    return (int)((atomic_load_explicit(&g_rb_sreg_se_bm[(unsigned)sid >> 6], memory_order_acquire) >> (sid & 63)) & 1ull);
++}
++static void rb_sreg_se_reset(void) {
++    for (size_t i = 0; i < RB_SREG_SE_WORDS; i++)
++        atomic_store_explicit(&g_rb_sreg_se_bm[i], 0, memory_order_relaxed);
++    atomic_store_explicit(&g_rb_sreg_se_n, 0, memory_order_release);
++    atomic_store_explicit(&g_rb_sreg_se_hi, 0, memory_order_release);
++    g_rb_se_sess_gen++;
++}
+ // 贴图池销毁时清它那段编号的登记（hle_nvn.c dpool_finalize）：只动已登记的项（不扩表），同 nvn_be_reg_tex(id, NULL, NULL) 的清法——丢缓存的视图、记登记代号
+ void nvn_be_unreg_tex_range(int base, int n) {
+     if (base < 0 || n <= 0) return;
+@@ -16941,7 +16980,10 @@ void nvn_be_reg_samp(int sid, const samp_par *sp) {
+     for (int k = 0; k < 2; k++) if (g_sbview[2 * id_ + k]) { CFRelease(g_sbview[2 * id_ + k]); g_sbview[2 * id_ + k] = NULL; g_sbrid[2 * id_ + k] = 0; }
+     { nvn_se_ent e;
+       if (nvn_red_entry(0, sp->reduction, sp->minf, sp->magf, sp->ws, sp->wt, sp->wr, sp->cmp_mode, sp->lod_min, sp->lod_max, sp->lod_bias, sp->border, &e)) g_se_any = 1;
+-      g_sreg_se[id_] = (uint8_t)(nvn_red_entry(!g_red_emu, sp->reduction, sp->minf, sp->magf, sp->ws, sp->wt, sp->wr, sp->cmp_mode, sp->lod_min, sp->lod_max, sp->lod_bias, sp->border, &e) != 0); }
++      int prev_se = g_sreg_ok[id_] ? g_sreg_se[id_] : 0;
++      int new_se = (nvn_red_entry(!g_red_emu, sp->reduction, sp->minf, sp->magf, sp->ws, sp->wt, sp->wr, sp->cmp_mode, sp->lod_min, sp->lod_max, sp->lod_bias, sp->border, &e) != 0);
++      g_sreg_se[id_] = (uint8_t)new_se;
++      rb_sreg_se_update(id_, prev_se, new_se); }
+     g_reg_gen++;
+     if (g_sreg_ok[id_] && memcmp(&g_sreg[id_], sp, sizeof *sp)) g_samp_rereg++;
+     pool_dirty(1, id_);
+@@ -24176,10 +24218,29 @@ struct rb_draw_fast_info {
+     uint16_t cont_ubo_mask;
+     uint16_t cont_idx[RB_DF_MAX];
+     uint8_t  cont_cls[RB_DF_MAX];
++    // se_need_ per-shader negative memo (patch 0510)
++    uint8_t  se_memo_valid, se_stage;
++    uint64_t se_sess_gen, se_reg_gen, se_pool_base_ep, se_other_ep, se_tex_ep, se_samp_ep, se_img_ep;
++    uint64_t se_ubo_ep[16];
++    uint64_t se_ubd_gen;
++    uint32_t se_sbw_gen, se_pend_gen, se_ubd_seq;
++    int      se_npend;
++    uint16_t se_ubo_dyn;
++    int      se_sids[RB_DF_MAX];
+     // fb_prepare_ TEXU
+     uint8_t  fb_ready, fb_n, fb_over, fb_has_arr;
+     uint16_t fb_ubo_mask;
+     uint16_t fb_idx[RB_DF_MAX];
++    // fb_prepare_ per-shader negative memos (patch 0510)
++    uint32_t fb_texu_ep, fb_tex_ep;
++    uint64_t fb_texu_pb, fb_texu_oep, fb_texu_ubo_ep[16], fb_texu_ubd_gen;
++    uint32_t fb_texu_sbw_gen, fb_texu_pend_gen, fb_texu_ubd_seq;
++    int      fb_texu_npend;
++    uint16_t fb_texu_ubo_dyn;
++    int      fb_texu_tids[RB_DF_MAX];
++    uint64_t fb_tex_oep, fb_tex_slot_ep, fb_tex_img_ep;
++    uint8_t  fb_tex_n;
++    int      fb_tex_tids[RB_BF_TEX_MAX];
+ };
+ static inline rb_draw_fast_info *rb_df_get(__unsafe_unretained NvShader *sh) {
+     rb_draw_fast_info *df = sh->rb_df;
+@@ -24230,76 +24291,87 @@ static struct {
+ static int se_need_(NvShader *sh, int nvn_stage, int *fold) {
+     *fold = 0;
+     if ((!g_se_any && !g_fold_any) || !sh) return 0;
++    if (!g_fold_any && rb_se_fast_on() &&
++        atomic_load_explicit(&g_rb_sreg_se_n, memory_order_acquire) == 0 &&
++        atomic_load_explicit(&g_rb_sreg_se_hi, memory_order_acquire) == 0) return 0;
+     if (g_se_any && !g_fold_any && rb_draw_fast_on() && nvn_stage >= 0 && nvn_stage < 6) {
+         rb_draw_fast_info *df = rb_df_ensure_se(sh);
+         if (df && !df->se_over) {
+             if (!df->se_n) return 0;
+-            const uint64_t reg = atomic_load_explicit(&g_reg_gen, memory_order_relaxed);
++            const uint64_t reg = atomic_load_explicit(&g_reg_gen, memory_order_acquire);
+             const uint64_t pb  = g_rb_pool_base_epoch;
+             const uint64_t oep = g_rb_other_epoch[nvn_stage];
+             const uint64_t tep = g_rb_tex_slot_epoch[nvn_stage];
+             const uint64_t sep = g_rb_samp_slot_epoch[nvn_stage];
+             const uint64_t iep = g_rb_img_slot_epoch[nvn_stage];
+             const int can_memo = !g_defer_replaying;
+-            __typeof__(g_rb_se_memo[0]) *m = &g_rb_se_memo[nvn_stage];
+-            if (can_memo && m->sh == sh && m->reg_gen == reg && m->other_ep == oep &&
+-                (!df->se_uses_slots || (m->tex_ep == tep && m->samp_ep == sep && m->img_ep == iep)) &&
+-                (!df->se_ubo_mask || m->pool_base_ep == pb)) {
++            if (can_memo && df->se_memo_valid && df->se_stage == (uint8_t)nvn_stage &&
++                df->se_sess_gen == g_rb_se_sess_gen && df->se_reg_gen == reg && df->se_other_ep == oep &&
++                (!df->se_uses_slots || (df->se_tex_ep == tep && df->se_samp_ep == sep && df->se_img_ep == iep)) &&
++                (!df->se_ubo_mask || df->se_pool_base_ep == pb)) {
+                 int ubo_moved = 0;
+                 if (df->se_ubo_mask) {
+-                    if (m->sbw_gen != g_sbw_gen || m->pend_gen != g_pend_gen || m->npend != g_npend ||
+-                        m->ubd_gen != g_ubd_gen || m->ubd_seq != g_ubd_seq || g_nubd || g_npend || g_nsbw || g_nsbw_wide || g_gwr_sub.n) {
+-                        ubo_moved = 1;
+-                    } else {
++                    int dyn_moved = df->se_sbw_gen != g_sbw_gen || df->se_pend_gen != g_pend_gen ||
++                                    df->se_npend != g_npend || df->se_ubd_gen != g_ubd_gen || df->se_ubd_seq != g_ubd_seq;
++                    ubo_moved = df->se_ubo_dyn != 0 ||
++                                (dyn_moved && rb_s2_ubo_dyn_mask(nvn_stage, df->se_ubo_mask) != 0);
++                    if (!ubo_moved) {
+                         uint16_t um = df->se_ubo_mask;
+                         while (um) {
+                             int r = __builtin_ctz(um); um &= (uint16_t)(um - 1);
+-                            if (m->ubo_ep[r] != g_rb_ubo_epoch[nvn_stage][r]) { ubo_moved = 1; break; }
++                            if (df->se_ubo_ep[r] != g_rb_ubo_epoch[nvn_stage][r]) { ubo_moved = 1; break; }
+                         }
+                     }
+                 }
+                 if (!ubo_moved) return 0;
+                 int same_sids = 1;
+                 for (int k = 0; k < df->se_n; k++) {
+-                    if (bind_sid(&sh->rf.b[df->se_idx[k]], nvn_stage) != m->sids[k]) { same_sids = 0; break; }
++                    if (bind_sid(&sh->rf.b[df->se_idx[k]], nvn_stage) != df->se_sids[k]) { same_sids = 0; break; }
+                 }
+                 if (same_sids) {
+-                    if (!g_nubd && !g_npend && !g_nsbw && !g_nsbw_wide && !g_gwr_sub.n) {
++                    uint16_t dyn_now = rb_s2_ubo_dyn_mask(nvn_stage, df->se_ubo_mask);
++                    if (!dyn_now) {
+                         uint16_t um = df->se_ubo_mask;
+-                        while (um) { int r = __builtin_ctz(um); um &= (uint16_t)(um - 1); m->ubo_ep[r] = g_rb_ubo_epoch[nvn_stage][r]; }
+-                        m->sbw_gen = g_sbw_gen; m->pend_gen = g_pend_gen; m->npend = g_npend;
+-                        m->ubd_gen = g_ubd_gen; m->ubd_seq = g_ubd_seq;
++                        while (um) { int r = __builtin_ctz(um); um &= (uint16_t)(um - 1); df->se_ubo_ep[r] = g_rb_ubo_epoch[nvn_stage][r]; }
++                        df->se_sbw_gen = g_sbw_gen; df->se_pend_gen = g_pend_gen; df->se_npend = g_npend;
++                        df->se_ubd_gen = g_ubd_gen; df->se_ubd_seq = g_ubd_seq; df->se_ubo_dyn = 0;
+                     }
+                     return 0;
+                 }
+             }
+-            int sids[RB_DF_MAX], any_pos = 0;
++            const int se_fast = rb_se_fast_on();
++            int sids[RB_DF_MAX], fc = 0, need_hi = 0;
+             for (int k = 0; k < df->se_n; k++) {
+                 int sid = bind_sid(&sh->rf.b[df->se_idx[k]], nvn_stage);
+                 sids[k] = sid;
+-                if (sid > 0) any_pos = 1;
++                if (sid <= 0) continue;
++                if (se_fast && sid < RB_SREG_SE_MAX) {
++                    if (rb_sid_is_se(sid)) { fc = SE_RD; break; }
++                } else {
++                    need_hi = 1;
++                }
+             }
+-            int fc = 0;
+-            if (any_pos) {
++            if (!fc && need_hi && (!se_fast || atomic_load_explicit(&g_rb_sreg_se_hi, memory_order_acquire) != 0)) {
+                 pthread_mutex_lock(&g_rmu);
+                 for (int k = 0; k < df->se_n; k++) {
+                     int sid = sids[k];
+-                    if (sid > 0 && sid < g_nsreg && g_sreg_ok[sid] && g_sreg_se[sid]) { fc = SE_RD; break; }
++                    if (sid > 0 && (!se_fast || sid >= RB_SREG_SE_MAX) && sid < g_nsreg && g_sreg_ok[sid] && g_sreg_se[sid]) { fc = SE_RD; break; }
+                 }
+                 pthread_mutex_unlock(&g_rmu);
+             }
+             if (can_memo) {
+                 if (!fc) {
+-                    m->sh = sh; m->reg_gen = reg; m->pool_base_ep = pb;
+-                    m->other_ep = oep; m->tex_ep = tep; m->samp_ep = sep; m->img_ep = iep;
++                    df->se_memo_valid = 1; df->se_stage = (uint8_t)nvn_stage;
++                    df->se_sess_gen = g_rb_se_sess_gen; df->se_reg_gen = reg; df->se_pool_base_ep = pb;
++                    df->se_other_ep = oep; df->se_tex_ep = tep; df->se_samp_ep = sep; df->se_img_ep = iep;
+                     uint16_t um = df->se_ubo_mask;
+-                    while (um) { int r = __builtin_ctz(um); um &= (uint16_t)(um - 1); m->ubo_ep[r] = g_rb_ubo_epoch[nvn_stage][r]; }
+-                    m->sbw_gen = g_sbw_gen; m->pend_gen = g_pend_gen; m->npend = g_npend;
+-                    m->ubd_gen = g_ubd_gen; m->ubd_seq = g_ubd_seq;
+-                    m->n = df->se_n;
+-                    memcpy(m->sids, sids, (size_t)df->se_n * sizeof(int));
++                    while (um) { int r = __builtin_ctz(um); um &= (uint16_t)(um - 1); df->se_ubo_ep[r] = g_rb_ubo_epoch[nvn_stage][r]; }
++                    df->se_sbw_gen = g_sbw_gen; df->se_pend_gen = g_pend_gen; df->se_npend = g_npend;
++                    df->se_ubd_gen = g_ubd_gen; df->se_ubd_seq = g_ubd_seq;
++                    df->se_ubo_dyn = df->se_ubo_mask ? rb_s2_ubo_dyn_mask(nvn_stage, df->se_ubo_mask) : 0;
++                    memcpy(df->se_sids, sids, (size_t)df->se_n * sizeof(int));
+                 } else {
+-                    m->sh = nil;
++                    df->se_memo_valid = 0;
+                 }
+             }
+             return fc;
+@@ -30610,6 +30682,96 @@ static struct {
+     uint8_t  n;
+     int      tids[RB_DF_MAX];
+ } g_rb_fb_texu_memo;
++// RewindBox (patch 0510): RT-epoch safe-tid cache for fb_prepare_().
++// Submit-thread only; a tid is stamped with g_rb_fb_epoch ONLY under g_rmu when
++// g_reg_gen matches g_rb_fb_reg_gen and it matches neither R.rt.depth nor any
++// R.rt.color[0..n-1] (by serial or pool+off). Opt-out: S2A_RB_FB_FAST=0.
++enum { RB_FB_SAFE_MAX = 65536 };
++static _Atomic int g_rb_fb_fast_opt;
++static inline int rb_fb_fast_on(void) {
++    return rb_pacing_setting(&g_rb_fb_fast_opt, "S2A_RB_FB_FAST");
++}
++static int      g_rb_fb_rt_valid, g_rb_fb_rt_n;
++static uint64_t g_rb_fb_rt_ser[9], g_rb_fb_rt_pool[9], g_rb_fb_rt_off[9];
++static uint64_t g_rb_fb_reg_gen;
++static uint32_t g_rb_fb_epoch;
++static uint32_t *g_rb_fb_safe_ep;
++static size_t    g_rb_fb_safe_cap;
++static void rb_fb_fast_reset(void) {
++    free(g_rb_fb_safe_ep);
++    g_rb_fb_safe_ep = NULL;
++    g_rb_fb_safe_cap = 0;
++    g_rb_fb_rt_valid = 0;
++    g_rb_fb_rt_n = 0;
++    g_rb_fb_reg_gen = 0;
++    g_rb_fb_epoch = 0;
++}
++static inline uint32_t rb_fb_epoch_sync(const tex_t *datt, uint64_t reg) {
++    int n = R.rt.n < 8 ? R.rt.n : 8;
++    int same = g_rb_fb_rt_valid && g_rb_fb_epoch != 0 && g_rb_fb_reg_gen == reg && g_rb_fb_rt_n == n;
++    if (same) {
++        uint64_t ds = datt ? datt->serial : 0;
++        uint64_t dp = datt ? (uint64_t)(uintptr_t)datt->pool : 0;
++        uint64_t dof = datt ? datt->off : 0;
++        if (g_rb_fb_rt_ser[8] != ds || g_rb_fb_rt_pool[8] != dp || g_rb_fb_rt_off[8] != dof) same = 0;
++        else for (int k = 0; k < n; k++) {
++            const tex_t *ct = R.rt.color[k];
++            uint64_t cs = ct ? ct->serial : 0;
++            uint64_t cp = ct ? (uint64_t)(uintptr_t)ct->pool : 0;
++            uint64_t cof = ct ? ct->off : 0;
++            if (g_rb_fb_rt_ser[k] != cs || g_rb_fb_rt_pool[k] != cp || g_rb_fb_rt_off[k] != cof) { same = 0; break; }
++        }
++    }
++    if (__builtin_expect(same, 1)) return g_rb_fb_epoch;
++    g_rb_fb_rt_valid = 1;
++    g_rb_fb_rt_n = n;
++    g_rb_fb_reg_gen = reg;
++    for (int k = 0; k < n; k++) {
++        const tex_t *ct = R.rt.color[k];
++        g_rb_fb_rt_ser[k]  = ct ? ct->serial : 0;
++        g_rb_fb_rt_pool[k] = ct ? (uint64_t)(uintptr_t)ct->pool : 0;
++        g_rb_fb_rt_off[k]  = ct ? ct->off : 0;
++    }
++    g_rb_fb_rt_ser[8]  = datt ? datt->serial : 0;
++    g_rb_fb_rt_pool[8] = datt ? (uint64_t)(uintptr_t)datt->pool : 0;
++    g_rb_fb_rt_off[8]  = datt ? datt->off : 0;
++    if (++g_rb_fb_epoch == 0) {
++        g_rb_fb_epoch = 1;
++        if (g_rb_fb_safe_ep) memset(g_rb_fb_safe_ep, 0, g_rb_fb_safe_cap * sizeof *g_rb_fb_safe_ep);
++    }
++    return g_rb_fb_epoch;
++}
++static inline int rb_fb_tid_is_safe(int tid, uint32_t ep) {
++    return tid >= 0 && (size_t)tid < g_rb_fb_safe_cap && g_rb_fb_safe_ep[tid] == ep;
++}
++static inline void rb_fb_tid_stamp_safe_locked(int tid, uint32_t ep, uint64_t expected_reg) {
++    if (tid < 0 || tid >= RB_FB_SAFE_MAX) return;
++    if (atomic_load_explicit(&g_reg_gen, memory_order_relaxed) != expected_reg) return;
++    if ((size_t)tid >= g_rb_fb_safe_cap) {
++        size_t nc = g_rb_fb_safe_cap ? g_rb_fb_safe_cap : 1024;
++        while (nc <= (size_t)tid) nc *= 2;
++        if (nc > RB_FB_SAFE_MAX) nc = RB_FB_SAFE_MAX;
++        uint32_t *nb = realloc(g_rb_fb_safe_ep, nc * sizeof *nb);
++        if (!nb) return;
++        memset(nb + g_rb_fb_safe_cap, 0, (nc - g_rb_fb_safe_cap) * sizeof *nb);
++        g_rb_fb_safe_ep = nb;
++        g_rb_fb_safe_cap = nc;
++    }
++    g_rb_fb_safe_ep[tid] = ep;
++}
++static inline int rb_fb_tex_hits_rt(const tex_t *st, const tex_t *datt) {
++    uint64_t ser = st->serial;
++    if (!ser) return 0;
++    uint64_t sp = (uint64_t)(uintptr_t)st->pool, so = st->off;
++    if (datt && (datt->serial == ser || (sp && sp == (uint64_t)(uintptr_t)datt->pool && so == datt->off))) return 1;
++    int n = R.rt.n < 8 ? R.rt.n : 8;
++    for (int k = 0; k < n; k++) {
++        const tex_t *ct = R.rt.color[k];
++        if (!ct) continue;
++        if (ct->serial == ser || (sp && sp == (uint64_t)(uintptr_t)ct->pool && so == ct->off)) return 1;
++    }
++    return 0;
++}
+ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_prepare (below) follows it with the fragment stage's mark
+     g_draw_seq++; g_fb_n = 0; g_fbt.on = 0; g_fbt.fn = nil; g_fb_want_load = 0;
+     fsig_tex_reset();   // RewindBox (patch 0067): the textures this draw samples are noted from here (fsig_tex_note)
+@@ -30635,10 +30797,17 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+     if (g_fb_rebind) { if (!rb_fb_dirty_narrow_on()) args_dirty_all(); g_fb_rebind = 0; }   // the previous draw had a substituted binding: re-encode with the original bindings this time. RewindBox (patch 0324): by fb_prepare, the fragment stage, when the substitution changed
+     tex3d_prepare(pr);   // RewindBox (patch 0630): 3D copies of 2D textures read through 3D slots
+     if (!pr || !pr->sh[1] || (!R.rt.n && !R.rt.depth) || g_fz.active || g_defer_replaying) return;
+-    NvShader *fs = pr->sh[1]; int listed = fb_want(fs->key); if (g_fb_off) return;
++    NvShader *fs = pr->sh[1];
++    int listed;
++    if (__builtin_expect(fs->rb_fb_listed && rb_fb_fast_on(), 1)) listed = fs->rb_fb_listed == 2;
++    else { listed = fb_want(fs->key); fs->rb_fb_listed = (uint8_t)(listed ? 2 : 1); }
++    if (g_fb_off) return;
+     id<MTLTexture> cbase[4] = {nil}, csnap[4] = {nil}; NSUInteger ckey[4][4]; int ncopy = 0, settled = 0;   // ④ copies of this draw by real subresource (base, levels, slices); clears landed
+     const tex_t *datt = R.rt.depth; uint64_t dser = datt ? datt->serial : 0;
+     uint64_t dp = datt ? (uint64_t)(uintptr_t)datt->pool : 0, dof = datt ? datt->off : 0;
++    const int rb_fb_fast = rb_fb_fast_on() && rb_draw_fast_on();
++    const uint64_t rb_fb_reg = rb_fb_fast ? atomic_load_explicit(&g_reg_gen, memory_order_acquire) : 0;
++    const uint32_t rb_fb_ep  = rb_fb_fast ? rb_fb_epoch_sync(datt, rb_fb_reg) : 0;
+     // Bindless textures in a uniform buffer (NVN_RB_TEXU) are absent from the slot table; isolate same-pass depth sampling.
+     // RewindBox (patch 0472): negative memoization + single-lock batching across all TEXU handles of the draw.
+     if (datt && fs->fb_texu != 1) {
+@@ -30652,7 +30821,42 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+             const uint64_t pb  = g_rb_pool_base_epoch;
+             const uint64_t oep = g_rb_other_epoch[1];
+             int memo_hit = 0;
+-            if (df && !df->fb_over && !df->fb_has_arr && df->fb_n > 0 &&
++            if (rb_fb_fast && df && !df->fb_over && !df->fb_has_arr && df->fb_n > 0 &&
++                df->fb_texu_ep == rb_fb_ep && df->fb_texu_pb == pb && df->fb_texu_oep == oep) {
++                int dyn_moved = df->fb_texu_sbw_gen != g_sbw_gen || df->fb_texu_pend_gen != g_pend_gen ||
++                                df->fb_texu_npend != g_npend || df->fb_texu_ubd_gen != g_ubd_gen ||
++                                df->fb_texu_ubd_seq != g_ubd_seq;
++                int ubo_moved = df->fb_texu_ubo_dyn != 0 ||
++                                (dyn_moved && rb_s2_ubo_dyn_mask(1, df->fb_ubo_mask) != 0);
++                if (!ubo_moved) {
++                    uint16_t um = df->fb_ubo_mask;
++                    while (um) {
++                        int r = __builtin_ctz(um); um &= (uint16_t)(um - 1);
++                        if (df->fb_texu_ubo_ep[r] != g_rb_ubo_epoch[1][r]) { ubo_moved = 1; break; }
++                    }
++                }
++                if (!ubo_moved) {
++                    memo_hit = 1;
++                } else {
++                    int same_tids = 1;
++                    for (int k = 0; k < df->fb_n; k++) {
++                        if (ubo_tex_id(ubo_packed(1, &fs->rf.b[df->fb_idx[k]])) != df->fb_texu_tids[k]) {
++                            same_tids = 0; break;
++                        }
++                    }
++                    if (same_tids) {
++                        memo_hit = 1;
++                        uint16_t dyn_now = rb_s2_ubo_dyn_mask(1, df->fb_ubo_mask);
++                        if (!dyn_now) {
++                            uint16_t um = df->fb_ubo_mask;
++                            while (um) { int r = __builtin_ctz(um); um &= (uint16_t)(um - 1); df->fb_texu_ubo_ep[r] = g_rb_ubo_epoch[1][r]; }
++                            df->fb_texu_sbw_gen = g_sbw_gen; df->fb_texu_pend_gen = g_pend_gen;
++                            df->fb_texu_npend = g_npend; df->fb_texu_ubd_gen = g_ubd_gen;
++                            df->fb_texu_ubd_seq = g_ubd_seq; df->fb_texu_ubo_dyn = 0;
++                        }
++                    }
++                }
++            } else if (!rb_fb_fast && df && !df->fb_over && !df->fb_has_arr && df->fb_n > 0 &&
+                 g_rb_fb_texu_memo.fs == fs && g_rb_fb_texu_memo.dser == dser &&
+                 g_rb_fb_texu_memo.dp == dp && g_rb_fb_texu_memo.dof == dof &&
+                 g_rb_fb_texu_memo.reg_gen == reg && g_rb_fb_texu_memo.pool_base_ep == pb &&
+@@ -30669,14 +30873,11 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+                         if (g_rb_fb_texu_memo.ubo_ep[r] != g_rb_ubo_epoch[1][r]) { ubo_moved = 1; break; }
+                     }
+                 }
+-                if (!ubo_moved) {
+-                    memo_hit = 1;
+-                } else {
++                if (!ubo_moved) memo_hit = 1;
++                else {
+                     int same_tids = 1;
+                     for (int k = 0; k < df->fb_n; k++) {
+-                        if (ubo_tex_id(ubo_packed(1, &fs->rf.b[df->fb_idx[k]])) != g_rb_fb_texu_memo.tids[k]) {
+-                            same_tids = 0; break;
+-                        }
++                        if (ubo_tex_id(ubo_packed(1, &fs->rf.b[df->fb_idx[k]])) != g_rb_fb_texu_memo.tids[k]) { same_tids = 0; break; }
+                     }
+                     if (same_tids) {
+                         memo_hit = 1;
+@@ -30704,7 +30905,7 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+                         uint32_t h = b->n ? ubo_handle(1, b->reg, 8 * k) : ubo_packed(1, b);
+                         int tid = ubo_tex_id(h);
+                         if (use_list && !df->fb_has_arr && li < RB_DF_MAX) single_tids[li] = tid;
+-                        if (tid >= 0) {
++                        if (tid >= 0 && (!rb_fb_fast || !rb_fb_tid_is_safe(tid, rb_fb_ep))) {
+                             tids[ncand] = tid; regs[ncand] = b->reg; ncand++;
+                             if (ncand == 64) {
+                                 int mtid[4], mreg[4], mcnt = 0; uint64_t mser[4]; alias_key msamp[4];
+@@ -30716,7 +30917,11 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+                                         if (ser && (dser == ser || (dp && dp == (uint64_t)(uintptr_t)st->pool && dof == st->off))) {
+                                             mtid[mcnt] = ct; mreg[mcnt] = regs[c]; mser[mcnt] = ser;
+                                             alias_key_of(&msamp[mcnt], st); mcnt++;
++                                        } else if (rb_fb_fast && !rb_fb_tex_hits_rt(st, datt)) {
++                                            rb_fb_tid_stamp_safe_locked(ct, rb_fb_ep, rb_fb_reg);
+                                         }
++                                    } else if (rb_fb_fast) {
++                                        rb_fb_tid_stamp_safe_locked(ct, rb_fb_ep, rb_fb_reg);
+                                     }
+                                 }
+                                 pthread_mutex_unlock(&g_rmu);
+@@ -30740,7 +30945,11 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+                             if (ser && (dser == ser || (dp && dp == (uint64_t)(uintptr_t)st->pool && dof == st->off))) {
+                                 mtid[mcnt] = ct; mreg[mcnt] = regs[c]; mser[mcnt] = ser;
+                                 alias_key_of(&msamp[mcnt], st); mcnt++;
++                            } else if (rb_fb_fast && !rb_fb_tex_hits_rt(st, datt)) {
++                                rb_fb_tid_stamp_safe_locked(ct, rb_fb_ep, rb_fb_reg);
+                             }
++                        } else if (rb_fb_fast) {
++                            rb_fb_tid_stamp_safe_locked(ct, rb_fb_ep, rb_fb_reg);
+                         }
+                     }
+                     pthread_mutex_unlock(&g_rmu);
+@@ -30751,7 +30960,20 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+                     }
+                 }
+                 if (use_list && !df->fb_has_arr && df->fb_n > 0) {
+-                    if (!any_hit) {
++                    if (rb_fb_fast) {
++                        if (!any_hit) {
++                            df->fb_texu_ep = rb_fb_ep; df->fb_texu_pb = pb; df->fb_texu_oep = oep;
++                            uint16_t um = df->fb_ubo_mask;
++                            while (um) { int r = __builtin_ctz(um); um &= (uint16_t)(um - 1); df->fb_texu_ubo_ep[r] = g_rb_ubo_epoch[1][r]; }
++                            df->fb_texu_sbw_gen = g_sbw_gen; df->fb_texu_pend_gen = g_pend_gen;
++                            df->fb_texu_npend = g_npend; df->fb_texu_ubd_gen = g_ubd_gen;
++                            df->fb_texu_ubd_seq = g_ubd_seq;
++                            df->fb_texu_ubo_dyn = rb_s2_ubo_dyn_mask(1, df->fb_ubo_mask);
++                            memcpy(df->fb_texu_tids, single_tids, (size_t)df->fb_n * sizeof(int));
++                        } else {
++                            df->fb_texu_ep = 0;
++                        }
++                    } else if (!any_hit) {
+                         g_rb_fb_texu_memo.fs = fs; g_rb_fb_texu_memo.dser = dser;
+                         g_rb_fb_texu_memo.dp = dp; g_rb_fb_texu_memo.dof = dof;
+                         g_rb_fb_texu_memo.reg_gen = reg; g_rb_fb_texu_memo.pool_base_ep = pb;
+@@ -30792,14 +31014,59 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+     const rb_bind_facts *rb_bf = rb_bind_facts_on() ? rb_shader_facts(fs) : NULL;
+     const int rb_nt = rb_bf && !rb_bf->tex_over ? (int)rb_bf->ntex : -1;   // -1: the loop as before
+     uint64_t rb_ser[RB_BF_TEX_MAX], rb_pool[RB_BF_TEX_MAX], rb_off[RB_BF_TEX_MAX];
+-    if (rb_nt > 0) {
+-        pthread_mutex_lock(&g_rmu);
+-        for (int k = 0; k < rb_nt; k++) { int kt = (int)(tex_slot_h(S.tex[1], S.img[1], fs->rf.b[rb_bf->tex[k]].reg) & 0xfffff);
+-            if (kt >= 0 && kt < g_ntreg && g_treg[kt].ok) { const tex_t *st = &g_treg[kt].t; rb_ser[k] = st->serial; rb_pool[k] = (uint64_t)(uintptr_t)st->pool; rb_off[k] = st->off; }
+-            else { rb_ser[k] = 0; rb_pool[k] = 0; rb_off[k] = 0; } }
+-        pthread_mutex_unlock(&g_rmu);
++    int rb_fb_tex_skip = 0, rb_fb_tex_any_hit = 0;
++    rb_draw_fast_info *rb_fb_df = (rb_fb_fast && rb_nt > 0) ? rb_df_get(fs) : NULL;
++    const uint64_t rb_fb_oep = rb_fb_df ? g_rb_other_epoch[1] : 0;
++    const uint64_t rb_fb_tep = rb_fb_df ? g_rb_tex_slot_epoch[1] : 0;
++    const uint64_t rb_fb_iep = rb_fb_df ? g_rb_img_slot_epoch[1] : 0;
++    if (rb_fb_df && rb_fb_df->fb_tex_ep == rb_fb_ep && rb_fb_df->fb_tex_n == (uint8_t)rb_nt &&
++        rb_fb_df->fb_tex_oep == rb_fb_oep && rb_fb_df->fb_tex_slot_ep == rb_fb_tep && rb_fb_df->fb_tex_img_ep == rb_fb_iep) {
++        rb_fb_tex_skip = 1;
++    } else if (rb_nt > 0) {
++        int tids[RB_BF_TEX_MAX], unsafe_idx[RB_BF_TEX_MAX], n_unsafe = 0;
++        for (int k = 0; k < rb_nt; k++) {
++            int reg_k = fs->rf.b[rb_bf->tex[k]].reg;
++            int kt = reg_k < NTEX ? (int)(tex_slot_h(S.tex[1], S.img[1], reg_k) & 0xfffff) : -1;
++            tids[k] = kt;
++            if (rb_fb_fast && (reg_k >= NTEX || rb_fb_tid_is_safe(kt, rb_fb_ep))) {
++                rb_ser[k] = 0; rb_pool[k] = 0; rb_off[k] = 0;
++            } else {
++                unsafe_idx[n_unsafe++] = k;
++            }
++        }
++        if (n_unsafe > 0) {
++            pthread_mutex_lock(&g_rmu);
++            for (int ui = 0; ui < n_unsafe; ui++) {
++                int k = unsafe_idx[ui], kt = tids[k];
++                if (kt >= 0 && kt < g_ntreg && g_treg[kt].ok) {
++                    const tex_t *st = &g_treg[kt].t;
++                    if (rb_fb_fast && !rb_fb_tex_hits_rt(st, datt)) {
++                        rb_fb_tid_stamp_safe_locked(kt, rb_fb_ep, rb_fb_reg);
++                        rb_ser[k] = 0; rb_pool[k] = 0; rb_off[k] = 0;
++                    } else {
++                        rb_ser[k] = st->serial; rb_pool[k] = (uint64_t)(uintptr_t)st->pool; rb_off[k] = st->off;
++                        if (rb_ser[k]) rb_fb_tex_any_hit = 1;
++                    }
++                } else {
++                    if (rb_fb_fast) rb_fb_tid_stamp_safe_locked(kt, rb_fb_ep, rb_fb_reg);
++                    rb_ser[k] = 0; rb_pool[k] = 0; rb_off[k] = 0;
++                }
++            }
++            pthread_mutex_unlock(&g_rmu);
++        }
++        if (rb_fb_df && !rb_fb_tex_any_hit) {
++            rb_fb_df->fb_tex_ep = rb_fb_ep;
++            rb_fb_df->fb_tex_n = (uint8_t)rb_nt;
++            rb_fb_df->fb_tex_oep = rb_fb_oep;
++            rb_fb_df->fb_tex_slot_ep = rb_fb_tep;
++            rb_fb_df->fb_tex_img_ep = rb_fb_iep;
++            memcpy(rb_fb_df->fb_tex_tids, tids, (size_t)rb_nt * sizeof(int));
++            rb_fb_tex_skip = 1;
++        } else if (rb_fb_df && rb_fb_tex_any_hit) {
++            rb_fb_df->fb_tex_ep = 0;
++        }
+     }
+-    for (int rb_i = 0; rb_i < (rb_nt >= 0 ? rb_nt : fs->rf.nb) && g_fb_n < 4; rb_i++) { const int i = rb_nt >= 0 ? (int)rb_bf->tex[rb_i] : rb_i; const nvn_rbind *b = &fs->rf.b[i]; if (b->kind != NVN_RB_TEX || b->reg >= NTEX) continue;
++    for (int rb_i = 0; !rb_fb_tex_skip && rb_i < (rb_nt >= 0 ? rb_nt : fs->rf.nb) && g_fb_n < 4; rb_i++) { const int i = rb_nt >= 0 ? (int)rb_bf->tex[rb_i] : rb_i; const nvn_rbind *b = &fs->rf.b[i]; if (b->kind != NVN_RB_TEX || b->reg >= NTEX) continue;
+         int tid = (int)(tex_slot_h(S.tex[1], S.img[1], b->reg) & 0xfffff);
+         uint64_t ser, sp = 0, so = 0;
+         if (rb_nt >= 0) { ser = rb_ser[rb_i]; sp = rb_pool[rb_i]; so = rb_off[rb_i]; }
+@@ -30973,6 +31240,7 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+ static void fb_prepare(NvProg *pr) {
+     fb_prepare_(pr);
+     if (!rb_fb_dirty_narrow_on()) return;
++    if (__builtin_expect(!g_fb_n && !g_rb_fb_prev.n, 1)) return;
+     rb_fb_subst cur; memset(&cur, 0, sizeof cur);
+     if (g_fb_n && g_fb_seq == g_draw_seq) {
+         cur.n = g_fb_n < RB_FB_SUBST_MAX ? g_fb_n : RB_FB_SUBST_MAX;
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 229e8e8ab..fe828492e 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -190,6 +190,7 @@ int nvn_be_shutdown_session(void) {
+     g_sreg = NULL; g_sreg_ok = NULL; g_sreg_se = NULL; g_sview = NULL; g_srid = NULL; g_nsreg = 0;
+     for (size_t i = 0; i < sizeof g_tser / sizeof *g_tser; i++) atomic_store(&g_tser[i], 0);
+     rb_unorm_depth_reset();
++    rb_sreg_se_reset(); g_se_any = 0;
+     nvn_hm_clear(&g_vc, vc_set_free);
+     fit_cache_drop_all();
+     nvn_hm_clear(&g_by_serial, session_resource_release);
+@@ -333,6 +334,7 @@ int nvn_be_shutdown_session(void) {
+     for (int i = 0; i < 4; i++) { g_fb_src[i] = nil; g_fb_use[i] = nil; g_fb_rid[i] = 0; }
+     g_nbcrt = g_rtdup_n = g_ms_na = g_ts_na = g_fb_n = 0;
+     memset(&g_rb_fb_prev, 0, sizeof g_rb_fb_prev);   // RewindBox (patch 0324): no substitution carried into the next session (every stage is marked below)
++    rb_fb_fast_reset();
+     memset(&g_rb_fb_texu_memo, 0, sizeof g_rb_fb_texu_memo);
+     memset(g_rb_se_memo, 0, sizeof g_rb_se_memo);
+     g_vt_valid = 0; g_rb_vt_chg = ~0u; g_rb_vbuf_dirty = 0xffffu; memset(g_vt_addr, 0, sizeof g_vt_addr); memset(g_args_dirty, 1, sizeof g_args_dirty);
+-- 
+2.55.0.windows.5
+
