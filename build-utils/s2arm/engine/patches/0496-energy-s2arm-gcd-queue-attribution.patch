@@ -1,0 +1,280 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_dlss.inc b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+index 709deac56..82eafb551 100644
+--- a/graphics/nvn/gfx/nvn/nvn_dlss.inc
++++ b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+@@ -696,6 +696,7 @@ static void dlss_eval(const p_dlss *d, uint32_t size) {
+                     atomic_fetch_add_explicit(&g_dlss_m3_inflight, 1, memory_order_relaxed);
+                     double gpu_sub = gpu_tag_begin(cur_frame);
+                     [cb3 addCompletedHandler:^(id<MTLCommandBuffer> b) {
++                        int rb_gtag = rb_gcd_tag_enter("dlss3");
+                         gpu_tag_done(cur_frame, 2, gpu_sub, b.GPUStartTime, b.GPUEndTime);
+                         if (b.error) {
+                             if (!atomic_exchange_explicit(&g_dlss_m3_faulted, 1, memory_order_release))
+@@ -704,6 +705,7 @@ static void dlss_eval(const p_dlss *d, uint32_t size) {
+                             if (ev.signaledValue < v2) ev.signaledValue = v2;
+                         }
+                         atomic_fetch_sub_explicit(&g_dlss_m3_inflight, 1, memory_order_release);
++                        rb_gcd_tag_leave(rb_gtag);
+                     }];
+                     [cb3 commit];
+                     [g_q4 waitForEvent:ev value:v2];
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index be6dea50d..33a5b5519 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -28,6 +28,7 @@
+ #include "rb_attachment_ranges.h"
+ #include "rb_shadow.h"
+ #include "rb_sealed_clear.h"
++#include "rb_gcd_tag.h"
+ #include "rb_fence_wait.h"
+ #include "../../../../runtime/include/rb_texture_stats.h"
+ #include "../../../metal/mtl_slot.h"   // machine-wide Metal client slot
+@@ -15063,6 +15064,7 @@ static id<MTLLibrary> rb_high_qos_msl_compile(id<MTLDevice> device, NSString *sr
+     qos_class_t targetQos = is_submit ? QOS_CLASS_USER_INTERACTIVE : QOS_CLASS_USER_INITIATED;
+     dispatch_block_t work = dispatch_block_create_with_qos_class(
+         DISPATCH_BLOCK_ENFORCE_QOS_CLASS, targetQos, 0, ^{
++            int rb_gtag = rb_gcd_tag_enter(is_submit ? "sub.msl" : "urg.msl");
+             if (outerF) __atomic_store_n(&outerF->queued, 0, __ATOMIC_RELEASE);
+             if (libF) __atomic_store_n(&libF->queued, 0, __ATOMIC_RELEASE);
+             if (cacheId) {
+@@ -15075,6 +15077,7 @@ static id<MTLLibrary> rb_high_qos_msl_compile(id<MTLDevice> device, NSString *sr
+ #else
+                     out = hit;
+ #endif
++                    rb_gcd_tag_leave(rb_gtag);
+                     dispatch_semaphore_signal(done);
+                     return;
+                 }
+@@ -15090,6 +15093,7 @@ static id<MTLLibrary> rb_high_qos_msl_compile(id<MTLDevice> device, NSString *sr
+                 outErr = e;
+ #endif
+             }
++            rb_gcd_tag_leave(rb_gtag);
+             dispatch_semaphore_signal(done);
+         });
+     if (!work) {
+@@ -22733,6 +22737,7 @@ static void rb_run_tiers(NSArray<NSString *> *paths) {
+                 dispatch_group_t g = dispatch_group_create();
+                 for (int w = 0; w < stepWorkers; ++w) {
+                     dispatch_block_t work = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, sqos, 0, ^{
++                        int rb_gtag = rb_gcd_tag_enter("warm");
+                         rb_startup_worker = 0;
+                         rb_cold_worker = 0;
+                         rb_idle_default_worker = idleLevel;
+@@ -22742,6 +22747,7 @@ static void rb_run_tiers(NSArray<NSString *> *paths) {
+                         rb_idle_default_worker = 0;
+                         rb_hot_utility_worker = 0;
+                         rb_warm_fair_floor = 0;
++                        rb_gcd_tag_leave(rb_gtag);
+                     });
+                     dispatch_group_async(g, dispatch_get_global_queue(sqos, 0), work);
+ #if !__has_feature(objc_arc)
+@@ -22767,11 +22773,13 @@ static void rb_run_tiers(NSArray<NSString *> *paths) {
+         dispatch_group_t group=dispatch_group_create();
+         for (int w=0;w<workers;++w) {
+             dispatch_block_t work=dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS,qos,0,^{
++                int rb_gtag = rb_gcd_tag_enter(phase ? "warm.c" : "warm");
+                 rb_startup_worker = (!phase && !ecore);
+                 rb_cold_worker = phase;
+                 rb_warm_fair_floor = ((!phase || rb_cold_fair_floor_on()) && ecore && w == 0);
+                 warm_background_rows(tasks,&next,w,0);
+                 rb_startup_worker=0; rb_cold_worker=0; rb_warm_fair_floor=0;
++                rb_gcd_tag_leave(rb_gtag);
+             });
+             dispatch_group_async(group,dispatch_get_global_queue(qos,0),work);
+ #if !__has_feature(objc_arc)
+diff --git a/graphics/nvn/gfx/nvn/rb_gcd_tag.h b/graphics/nvn/gfx/nvn/rb_gcd_tag.h
+new file mode 100644
+index 000000000..acea0536e
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/rb_gcd_tag.h
+@@ -0,0 +1,12 @@
++// SPDX-License-Identifier: Apache-2.0
++// RewindBox (patch 0496): lock-free GCD worker tag hooks for runtime/src/energy.c.
++#pragma once
++#if defined(__APPLE__)
++extern int s2a_gcd_tag_enter(const char *tag) __attribute__((weak_import));
++extern void s2a_gcd_tag_leave(int slot) __attribute__((weak_import));
++static inline int rb_gcd_tag_enter(const char *tag) { return s2a_gcd_tag_enter ? s2a_gcd_tag_enter(tag) : -1; }
++static inline void rb_gcd_tag_leave(int slot) { if (slot >= 0 && s2a_gcd_tag_leave) s2a_gcd_tag_leave(slot); }
++#else
++static inline int rb_gcd_tag_enter(const char *tag) { (void)tag; return -1; }
++static inline void rb_gcd_tag_leave(int slot) { (void)slot; }
++#endif
+diff --git a/graphics/nvn/gfx/nvn/rb_observed_pool.h b/graphics/nvn/gfx/nvn/rb_observed_pool.h
+index acb7c4497..3f7471f1d 100644
+--- a/graphics/nvn/gfx/nvn/rb_observed_pool.h
++++ b/graphics/nvn/gfx/nvn/rb_observed_pool.h
+@@ -10,6 +10,8 @@
+ #include <TargetConditionals.h>
+ #endif
+ 
++#include "rb_gcd_tag.h"
++
+ // RewindBox (patch 0390): observed lookahead compiles shaders for draws already
+ // recorded or bound for the current scene; running them at QOS_CLASS_UTILITY
+ // attaches a utility XPC voucher to MTLCompilerService that priority donation
+@@ -68,7 +70,9 @@ static inline int rb_observed_admit_ex(rb_observed_pool *pool, dispatch_block_t
+     if (++outstanding > pool->peak) pool->peak=outstanding;
+     dispatch_block_t rated=dispatch_block_create_with_qos_class(
+         DISPATCH_BLOCK_ENFORCE_QOS_CLASS,qos,0,^{
++            int rb_gtag = rb_gcd_tag_enter("obs");
+             @autoreleasepool { job(); }
++            rb_gcd_tag_leave(rb_gtag);
+             pthread_mutex_lock(&pool->mu);
+             pool->outstanding[lane]--;
+             if (pool->waiters) pthread_cond_signal(&pool->room);
+diff --git a/graphics/nvn/gfx/nvn/rb_registration.inc b/graphics/nvn/gfx/nvn/rb_registration.inc
+index a4ccefe79..91a9c5df8 100644
+--- a/graphics/nvn/gfx/nvn/rb_registration.inc
++++ b/graphics/nvn/gfx/nvn/rb_registration.inc
+@@ -287,7 +287,9 @@ static void rb_register_snapshot(NSData *snapshot, uint32_t nctl, const uint8_t
+     }
+     [g_rb_registering addObject:identity];
+     uint64_t queued = extra ? 0 : atomic_fetch_add(&g_rb_registration_queued,1) + 1;
+-    dispatch_block_t work = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, rqos, 0, ^{ @autoreleasepool {
++    dispatch_block_t work = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, rqos, 0, ^{
++        int rb_gtag = rb_gcd_tag_enter("reg");
++        @autoreleasepool {
+         int st = -1;
+         BOOL tensor = NO;
+         // A draw waiting for translation has priority at the translator mutex.
+@@ -310,9 +312,13 @@ static void rb_register_snapshot(NSData *snapshot, uint32_t nctl, const uint8_t
+         if (handoff) {
+             // Keep the original admission until completion, without capturing
+             // the NSData in this continuation or queuing beyond a stop marker.
+-            dispatch_block_t msl = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, rqos, 0, ^{ @autoreleasepool {
+-                rb_reg_compile(key,identity,settled_id,st,depth,ecore);
+-            }});
++            dispatch_block_t msl = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, rqos, 0, ^{
++                int rb_mgtag = rb_gcd_tag_enter("reg.msl");
++                @autoreleasepool {
++                    rb_reg_compile(key,identity,settled_id,st,depth,ecore);
++                }
++                rb_gcd_tag_leave(rb_mgtag);
++            });
+             dispatch_async(g_rb_registration_msl_q,msl);
+ #if !__has_feature(objc_arc)
+             Block_release(msl);
+@@ -321,7 +327,9 @@ static void rb_register_snapshot(NSData *snapshot, uint32_t nctl, const uint8_t
+         os_unfair_lock_unlock(&g_shpre_mu);
+         if (extra) atomic_fetch_add(st >= 0 ? &g_rb_registration_known : &g_rb_registration_deferred,1);
+         if (!handoff) rb_reg_finish(identity,settled_id,tensor,extra);
+-    }});
++        }
++        rb_gcd_tag_leave(rb_gtag);
++    });
+     dispatch_async(g_rb_registration_q,work);
+ #if !__has_feature(objc_arc)
+     Block_release(work);
+diff --git a/graphics/nvn/host/dsh_miss.inc b/graphics/nvn/host/dsh_miss.inc
+index 05778fac3..dca9a48fa 100644
+--- a/graphics/nvn/host/dsh_miss.inc
++++ b/graphics/nvn/host/dsh_miss.inc
+@@ -412,10 +412,22 @@ int rb_spec_take_optional(void);
+ void rb_spec_done(int *lease);
+ int rb_kart_try_worker(int *lease);
+ int rb_kart_thermal_workers(void);
++#include "../gfx/nvn/rb_gcd_tag.h"
+ static void dsh_schedule_guess(dispatch_queue_t queue, dispatch_block_t task) {
+-    if (rb_kart_thermal_workers())
+-        task = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS,QOS_CLASS_UTILITY,0,task);
+-    dispatch_async(queue,task);
++    dispatch_block_t wrapped = ^{
++        int rb_gtag = rb_gcd_tag_enter("dsh");
++        task();
++        rb_gcd_tag_leave(rb_gtag);
++    };
++    if (rb_kart_thermal_workers()) {
++        dispatch_block_t qtask = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS,QOS_CLASS_UTILITY,0,wrapped);
++        dispatch_async(queue,qtask);
++#if !__has_feature(objc_arc)
++        Block_release(qtask);
++#endif
++        return;
++    }
++    dispatch_async(queue,wrapped);
+ }
+ static int dsh_rk_max(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_REKEPT_MAX"); v = e && *e ? atoi(e) : 32; if (v < 0) v = 0; } return v; }
+ void dm_shader_retranslate_kept(void) {
+diff --git a/runtime/src/energy.c b/runtime/src/energy.c
+index d1ff4349a..734c3555e 100644
+--- a/runtime/src/energy.c
++++ b/runtime/src/energy.c
+@@ -8,6 +8,7 @@
+ #include <mach/mach.h>
+ #include <mach/mach_time.h>
+ #include <pthread.h>
++#include <stdatomic.h>
+ #include <stdio.h>
+ #include <string.h>
+ #include <sys/resource.h>
+@@ -68,6 +69,42 @@ static int th_slot(s2a_thslot *tab, uint64_t tid) {
+     for (int k = 0; k < TN; k++, h = (h + 1) % TN) if (!tab[h].tid || tab[h].tid == tid) return (int)h;
+     return -1;
+ }
++// RewindBox (patch 0496): lock-free thread-ID tag table so S2Arm's own GCD workers
++// report their queue tag (#TID[gcd:<tag>:p<pri>]) in energy.c thread_deltas(),
++// distinguishing S2Arm background work from Apple system/Metal/ReplayKit GCD threads.
++#define RB_GCD_TAG_N 64
++static struct { _Atomic uint64_t tid; _Atomic(const char *) tag; } g_gcd_tags[RB_GCD_TAG_N];
++int s2a_gcd_tag_enter(const char *tag) {
++    if (!tag || !*tag) return -1;
++    uint64_t tid = 0;
++    pthread_threadid_np(NULL, &tid);
++    if (!tid) return -1;
++    unsigned h = (unsigned)(tid * 2654435761u) & (RB_GCD_TAG_N - 1);
++    for (int k = 0; k < RB_GCD_TAG_N; k++, h = (h + 1) & (RB_GCD_TAG_N - 1)) {
++        uint64_t expected = 0;
++        if (atomic_compare_exchange_strong_explicit(&g_gcd_tags[h].tid, &expected, tid, memory_order_acquire, memory_order_relaxed)) {
++            atomic_store_explicit(&g_gcd_tags[h].tag, tag, memory_order_release);
++            return (int)h;
++        }
++    }
++    return -1;
++}
++void s2a_gcd_tag_leave(int slot) {
++    if (slot < 0 || slot >= RB_GCD_TAG_N) return;
++    atomic_store_explicit(&g_gcd_tags[slot].tag, NULL, memory_order_release);
++    atomic_store_explicit(&g_gcd_tags[slot].tid, 0, memory_order_release);
++}
++static const char *gcd_tag_find(uint64_t tid) {
++    if (!tid) return NULL;
++    unsigned h = (unsigned)(tid * 2654435761u) & (RB_GCD_TAG_N - 1);
++    for (int k = 0; k < RB_GCD_TAG_N; k++, h = (h + 1) & (RB_GCD_TAG_N - 1)) {
++        if (atomic_load_explicit(&g_gcd_tags[h].tid, memory_order_acquire) == tid) {
++            const char *t = atomic_load_explicit(&g_gcd_tags[h].tag, memory_order_acquire);
++            if (t && *t) return t;
++        }
++    }
++    return NULL;
++}
+ typedef struct { uint64_t tid, dnj, dpt, dt; char name[48]; } s2a_tdelta;
+ static int thread_deltas(s2a_tdelta *top, int ntop) {
+     thread_act_array_t ths; mach_msg_type_number_t n; int got = 0;
+@@ -89,8 +126,11 @@ static int thread_deltas(s2a_tdelta *top, int ntop) {
+                 if (!p || pthread_getname_np(p, d.name, sizeof d.name) != 0 || !d.name[0]) {
+                     thread_extended_info_data_t xi; mach_msg_type_number_t xc = THREAD_EXTENDED_INFO_COUNT;
+                     int okx = thread_info(ths[i], THREAD_EXTENDED_INFO, (thread_info_t)&xi, &xc) == KERN_SUCCESS;
++                    const char *gtag = id.dispatch_qaddr ? gcd_tag_find(id.thread_id) : NULL;
+                     if (okx && xi.pth_name[0]) snprintf(d.name, sizeof d.name, "%.*s", (int)sizeof xi.pth_name, xi.pth_name);
++                    else if (okx && gtag) snprintf(d.name, sizeof d.name, "#%llu[gcd:%s:p%d]", (unsigned long long)id.thread_id, gtag, xi.pth_curpri);
+                     else if (okx) snprintf(d.name, sizeof d.name, "#%llu[%sp%d]", (unsigned long long)id.thread_id, id.dispatch_qaddr ? "gcd:" : "", xi.pth_curpri);
++                    else if (gtag) snprintf(d.name, sizeof d.name, "#%llu[gcd:%s]", (unsigned long long)id.thread_id, gtag);
+                     else snprintf(d.name, sizeof d.name, "#%llu%s", (unsigned long long)id.thread_id, id.dispatch_qaddr ? "[gcd]" : "");
+                 }
+                 // 插入排序进前 ntop（按能耗降序）；表满时比不过末位就不进（表没满时末位还没写，不能拿来比）
+diff --git a/runtime/src/native.h b/runtime/src/native.h
+index b1a491b7e..e0e1a3ef8 100644
+--- a/runtime/src/native.h
++++ b/runtime/src/native.h
+@@ -77,6 +77,8 @@ typedef struct { uint64_t wall, cpu, pcpu, nj, pnj, cyc, pcyc, intr, idle; doubl
+ int s2a_energy_snap(s2a_esnap *s);
+ void s2a_energy_log(void);
+ int s2a_energy_capture(char *out, size_t n);
++int s2a_gcd_tag_enter(const char *tag);
++void s2a_gcd_tag_leave(int slot);
+ int s2a_spin_step(const uint64_t *tid, const char *const *name, const double *cores, int n, double sec, int lim);   // 游戏线程满核空转判定（energy.c）
+ void s2a_spin_test_reset(void);
+ // 初始启动/运行时仍按原规则中止。重启的纯 C 装载事务可以回到失败
