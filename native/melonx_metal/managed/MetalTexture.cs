@@ -55,11 +55,6 @@ internal sealed class MetalTextureAsyncState
     {
         return frame != 0 && _asyncClearFrame == frame;
     }
-
-    internal bool AsyncClearedRecentlyIn(ulong frame)
-    {
-        return frame != 0 && (_asyncClearFrame == frame || (_asyncClearFrame != 0 && _asyncClearFrame + 1 == frame));
-    }
 }
 
 internal sealed class MetalTexture : ITexture, IDisposable

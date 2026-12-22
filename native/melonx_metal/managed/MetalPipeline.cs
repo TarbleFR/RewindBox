@@ -240,25 +240,15 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         _currentPassHadSkippedDraw = false;
     }
 
-    private static bool IsNon2DAttachment(MetalTexture rt)
-    {
-        return rt.Info.Width > 0 &&
-               rt.Info.Target != Target.Texture2D &&
-               rt.Info.Target != Target.Texture2DMultisample;
-    }
-
-    private static bool IsTinyLutAttachment(MetalTexture rt)
-    {
-        return rt.NativeWidth <= 64u || rt.NativeHeight <= 64u;
-    }
-
     private static bool IsSmallOrNon2DAttachment(MetalTexture rt)
     {
         if (rt.NativeWidth <= 256u || rt.NativeHeight <= 256u)
         {
             return true;
         }
-        return IsNon2DAttachment(rt);
+        return rt.Info.Width > 0 &&
+               rt.Info.Target != Target.Texture2D &&
+               rt.Info.Target != Target.Texture2DMultisample;
     }
 
     private bool ClassifyOffscreenFramebuffer(out bool isBoundedFirstFrameSceneRt)
@@ -266,21 +256,16 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         isBoundedFirstFrameSceneRt = false;
         ulong frame = _renderer.AsyncFrame;
         bool anyAttachment = false;
-        bool anyColorAttachment = false;
         bool incomplete = false;
         bool allHadPrevPass = true;
         bool anyClearedWhole = false;
-        bool anyClearedRecently = false;
-        bool hasNon2D = false;
-        bool hasTinyLut = false;
-        bool hasSmall2D = false;
+        bool hasSmallOrNon2D = false;
 
         for (int i = 0; i < MaxColorTargets; i++)
         {
             MetalTexture rt = _colorTargets[i];
             if (rt == null || rt.NativeHandle == 0) continue;
             anyAttachment = true;
-            anyColorAttachment = true;
             MetalTextureAsyncState st = rt.AsyncState;
             if (st.IsPresentationTarget)
             {
@@ -298,21 +283,9 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             {
                 anyClearedWhole = true;
             }
-            if (st.AsyncClearedRecentlyIn(frame))
+            if (IsSmallOrNon2DAttachment(rt))
             {
-                anyClearedRecently = true;
-            }
-            if (IsNon2DAttachment(rt))
-            {
-                hasNon2D = true;
-            }
-            else if (IsTinyLutAttachment(rt))
-            {
-                hasTinyLut = true;
-            }
-            else if (rt.NativeWidth <= 256u || rt.NativeHeight <= 256u)
-            {
-                hasSmall2D = true;
+                hasSmallOrNon2D = true;
             }
         }
 
@@ -332,46 +305,23 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             {
                 anyClearedWhole = true;
             }
-            if (dst.AsyncClearedRecentlyIn(frame))
+            if (IsSmallOrNon2DAttachment(_depthStencilTarget))
             {
-                anyClearedRecently = true;
-            }
-            if (IsNon2DAttachment(_depthStencilTarget))
-            {
-                hasNon2D = true;
-            }
-            else if (IsTinyLutAttachment(_depthStencilTarget))
-            {
-                hasTinyLut = true;
-            }
-            else if (_depthStencilTarget.NativeWidth <= 256u || _depthStencilTarget.NativeHeight <= 256u)
-            {
-                hasSmall2D = true;
+                hasSmallOrNon2D = true;
             }
         }
 
-        // Attachmentless (UAV/SSBO-only), non-2D (cubemap/3D/array/1D LUT/SkyLight), and tiny
-        // (<=64px, e.g. EyeAdaptation/BRDF LUT) offscreen passes must always compile synchronously.
-        if (!anyAttachment || hasNon2D || hasTinyLut)
+        // Attachmentless (UAV/SSBO-only), uncleared/sub-tile (e.g. RVT page updates, partial shadow
+        // atlases, second-pass deferred lighting), and small/non-2D (<=256px, cubemap, 3D, array, 1D LUT)
+        // offscreen passes must always compile synchronously so cached tiles and lighting never drop.
+        if (!anyAttachment || !anyClearedWhole || hasSmallOrNon2D)
         {
             return true;
         }
 
-        // Recurring per-frame 2D targets that already completed a pass and rendered last frame:
-        // - any whole-cleared 2D RT (including recurring >64px bloom/blur/effect mips), or
-        // - a recurring 2D color RT cleared this/previous frame (e.g. second-pass additive VFX/post-FX).
-        // Persistent uncleared RVT pages and depth-only partial-clear shadow atlases never match here.
-        bool recurringPass = !incomplete && allHadPrevPass;
-        if (recurringPass && (anyClearedWhole || (anyColorAttachment && anyClearedRecently)))
+        if (!incomplete && allHadPrevPass)
         {
             return false;
-        }
-
-        // Non-recurring or first-frame uncleared/sub-tile/small (<=256px) offscreen passes stay
-        // strictly held so static RVT pages, partial shadow atlases, and initial lighting never drop.
-        if (!anyClearedWhole || hasSmall2D)
-        {
-            return true;
         }
 
         // Large (>256x256) whole-cleared 2D scene RTs on their first frame (e.g. UE4 level entry GBuffers/HDR RTs):
