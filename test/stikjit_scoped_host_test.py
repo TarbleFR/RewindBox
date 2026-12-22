@@ -66,6 +66,39 @@ replacements = (
     ('    validate_distribution(ipa)\n', ''),
     ("(DONOR_EXTENSION_POINT if bundle_name in DONOR_CONTRACTS or bundle_name in RELAY_CONTRACTS or bundle_name == 'MeloNXRamDonor.appex' else SHARE_EXTENSION_POINT)",
      'SHARE_EXTENSION_POINT'),
+    # Normalize the reviewed b0a8fa69b addition accepting hidden-visibility
+    # DolphinCore local defined symbols (BootCore/JitArm64).
+    ('def macho(data: bytes, *, include_local_defined: bool = False) -> dict:',
+     'def macho(data: bytes) -> dict:'),
+    ('return macho(data[offset:offset + size], include_local_defined=include_local_defined)',
+     'return macho(data[offset:offset + size])'),
+    (
+        '            if kind & 0xE0 or stringidx == 0:\n'
+        '                continue\n'
+        '            is_ext = bool(kind & 1)\n'
+        '            is_defined = (kind & 0x0E) != 0\n'
+        '            if not is_ext and not (include_local_defined and is_defined):\n'
+        '                continue\n'
+        '            demand(stringidx < strsize, \'Symbol string offset out of range\')\n'
+        '            start = stroff + stringidx\n'
+        '            end = data.find(b\'\\0\', start, stroff + strsize)\n'
+        '            demand(end >= start, \'Unterminated Mach-O symbol name\')\n'
+        '            name = data[start:end].decode(\'utf-8\', errors=\'replace\')\n'
+        '            out[\'definedSymbols\' if is_defined else \'undefinedSymbols\'].append(name)',
+        '            if kind & 0xE0 or not kind & 1 or stringidx == 0:\n'
+        '                continue\n'
+        '            demand(stringidx < strsize, \'Symbol string offset out of range\')\n'
+        '            start = stroff + stringidx\n'
+        '            end = data.find(b\'\\0\', start, stroff + strsize)\n'
+        '            demand(end >= start, \'Unterminated Mach-O symbol name\')\n'
+        '            name = data[start:end].decode(\'utf-8\', errors=\'replace\')\n'
+        '            out[\'undefinedSymbols\' if kind & 0x0E == 0 else \'definedSymbols\'].append(name)',
+    ),
+    (
+        "        if not all(any(token in s for s in core_symbols) for token in ('BootCore', 'JitArm64')):\n"
+        "            core_symbols = macho(z.read(core), include_local_defined=True)['definedSymbols']\n",
+        '',
+    ),
 )
 for added, previous in replacements:
     assert new.count(added)==1, 'Unexpected NeoSwap packaging delta: '+added
