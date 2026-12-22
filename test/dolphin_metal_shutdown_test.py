@@ -516,6 +516,10 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('vld1q_u64(&p.ps0)', ps_paired)
         self.assertIn('StoreSinglesToPS(', ps_paired)
         self.assertIn('vminvq_u32(', ps_paired)
+        self.assertIn('CIR_MAX_LINKED_HOPS = 4096;', cir)
+        self.assertIn('kCIRTargetCacheBits = 13;', cir)
+        self.assertIn('BuildSliceSampleReport(', cir)
+        self.assertIn('Log("cir.hot_blocks", hot_report);', perf)
         overlay = (ROOT / 'packages/dolphin_internal_bridge/ios/Classes/DolphinPerformanceOverlay.mm').read_text(
             encoding='utf-8')
         self.assertIn('hud.cpuModeText = @"CIR+";', overlay)

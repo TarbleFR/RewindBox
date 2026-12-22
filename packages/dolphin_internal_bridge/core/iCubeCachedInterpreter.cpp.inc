@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cstdio>
 #include <cstring>
@@ -478,7 +479,7 @@ struct CIRTargetCacheEntry
   u32 generation;
   const u8* entry;  // absolute normalEntry; site-independent, unlike the per-site `rel`
 };
-static constexpr u32 kCIRTargetCacheBits = 12;  // 4096 entries * 24B = 96 KiB
+static constexpr u32 kCIRTargetCacheBits = 13;  // 8192 entries * 24B = 192 KiB (L2-resident)
 static constexpr u32 kCIRTargetCacheMask = (1u << kCIRTargetCacheBits) - 1;
 static bool s_dyn_target_cache = false;
 static CIRTargetCacheEntry s_target_cache[1u << kCIRTargetCacheBits] = {};
@@ -829,7 +830,15 @@ static bool s_cir_profile = false;
 // session; we re-check GetRamSizeReal() each read rather than caching the raw m_ram pointer, which can
 // go null). Mirrors the s_validate_instance pattern: a static free function has no `this`, so it needs
 // a file-static handle to reach emulator state. NEVER touched on the per-block accumulation path.
-static Memory::MemoryManager* s_profile_memory = nullptr;
+static std::atomic<Memory::MemoryManager*> s_profile_memory{nullptr};
+// RewindBox CIR+: zero-overhead Run()-slice PC statistical sampler + bulk-loop/GP-fusion counters.
+static std::atomic<u64> s_store_ff_hits{0};
+static std::atomic<u64> s_store_ff_iters{0};
+static std::atomic<u64> s_copy_ff_hits{0};
+static std::atomic<u64> s_copy_ff_iters{0};
+static std::atomic<u64> s_gp_fuse_hits{0};
+static std::atomic<u64> s_gp_fuse_pairs{0};
+static std::atomic<u64> s_gp_fuse_fallbacks{0};
 
 // iCube: dead CR-flag elimination (MAIN_CIR_DEAD_FLAG_ELIM). Read once in Init. When true, DoJit skips
 // the CR computation for an Rc-form op whose ENTIRE crOut is discardable (proven dead by PPCAnalyst) by
@@ -960,6 +969,61 @@ struct CIRBlockProfile
 // File-static instance. Default-constructed empty; only allocated when profiling actually records.
 CIRBlockProfile s_block_profile;
 
+// RewindBox CIR+: fixed lock-free PC sampler sampled once per CoreTiming slice (~2-4 kHz) in
+// CachedInterpreter::Run(). Zero code added inside LinkBlock/ExecuteOneBlock/MicroOps.
+struct CIRSliceSampler
+{
+  static constexpr u32 kSlots = 1u << 12;  // 4096 slots (~64 KiB static .bss)
+  static constexpr u32 kMask = kSlots - 1;
+  static constexpr u32 kEmpty = 0xFFFFFFFFu;
+
+  struct Slot
+  {
+    std::atomic<u32> pc{kEmpty};
+    std::atomic<u64> hits{0};
+  };
+
+  Slot slots[kSlots];
+  std::atomic<u64> total_samples{0};
+  std::atomic<bool> reset_requested{false};
+
+  void Clear()
+  {
+    for (u32 i = 0; i < kSlots; ++i)
+    {
+      slots[i].pc.store(kEmpty, std::memory_order_relaxed);
+      slots[i].hits.store(0, std::memory_order_relaxed);
+    }
+    total_samples.store(0, std::memory_order_relaxed);
+  }
+
+  void Record(u32 pc)
+  {
+    u32 idx = (pc * 2654435761u) & kMask;
+    for (u32 probe = 0; probe < 32; ++probe)
+    {
+      const u32 cur = slots[idx].pc.load(std::memory_order_relaxed);
+      if (cur == pc)
+      {
+        slots[idx].hits.store(slots[idx].hits.load(std::memory_order_relaxed) + 1,
+                              std::memory_order_relaxed);
+        break;
+      }
+      if (cur == kEmpty)
+      {
+        slots[idx].hits.store(1, std::memory_order_relaxed);
+        slots[idx].pc.store(pc, std::memory_order_release);
+        break;
+      }
+      idx = (idx + 1) & kMask;
+    }
+    total_samples.store(total_samples.load(std::memory_order_relaxed) + 1,
+                        std::memory_order_relaxed);
+  }
+};
+
+CIRSliceSampler s_slice_sampler;
+
 // iCube: report-time guest-code reader. Bounds-checks `addr` against the live MEM1/EXRAM sizes BEFORE
 // reading so we never trip a PanicAlert (GetSpanForAddress/GetPointerForRange/Read_U32 all panic on a
 // bad address). Returns false (and leaves *out untouched) when the address is unreadable — game not
@@ -968,7 +1032,7 @@ CIRBlockProfile s_block_profile;
 // GekkoDisassembler::Disassemble expects. Read-only; called only from BuildHotBlocksReport.
 static bool CIR_TryReadGuestU32(u32 addr, u32* out)
 {
-  Memory::MemoryManager* mem = s_profile_memory;
+  Memory::MemoryManager* mem = s_profile_memory.load(std::memory_order_acquire);
   if (!mem)
     return false;
   // Mirror GetSpanForAddress's region math (MEM1 then EXRAM) but WITHOUT its panic-on-miss, and
@@ -1450,6 +1514,101 @@ std::string BuildHotBlocksReport(u32 top_n)
   }
   return std::move(out).str();
 }
+
+std::string BuildSliceSampleReport(u32 top_n, u64 min_samples)
+{
+  const u64 total = s_slice_sampler.total_samples.load(std::memory_order_relaxed);
+  if (total < min_samples)
+    return {};
+
+  struct SampleEntry
+  {
+    u32 pc;
+    u64 hits;
+  };
+  std::vector<SampleEntry> entries;
+  entries.reserve(256);
+  for (u32 i = 0; i < CIRSliceSampler::kSlots; ++i)
+  {
+    const u32 pc = s_slice_sampler.slots[i].pc.load(std::memory_order_acquire);
+    if (pc == CIRSliceSampler::kEmpty)
+      continue;
+    const u64 hits = s_slice_sampler.slots[i].hits.load(std::memory_order_relaxed);
+    if (hits > 0)
+      entries.push_back(SampleEntry{pc, hits});
+  }
+  if (entries.empty())
+    return {};
+
+  std::sort(entries.begin(), entries.end(),
+            [](const SampleEntry& a, const SampleEntry& b) { return a.hits > b.hits; });
+
+  const u64 st_hits = s_store_ff_hits.exchange(0, std::memory_order_relaxed);
+  const u64 st_iters = s_store_ff_iters.exchange(0, std::memory_order_relaxed);
+  const u64 cp_hits = s_copy_ff_hits.exchange(0, std::memory_order_relaxed);
+  const u64 cp_iters = s_copy_ff_iters.exchange(0, std::memory_order_relaxed);
+  const u64 gp_hits = s_gp_fuse_hits.exchange(0, std::memory_order_relaxed);
+  const u64 gp_pairs = s_gp_fuse_pairs.exchange(0, std::memory_order_relaxed);
+  const u64 gp_fb = s_gp_fuse_fallbacks.exchange(0, std::memory_order_relaxed);
+
+  u64 class_runs[static_cast<int>(CIRDispClass::COUNT)] = {};
+  u64 class_total = 0;
+  const u32 mix_n = std::min<u32>(static_cast<u32>(entries.size()), 24u);
+  for (u32 i = 0; i < mix_n; ++i)
+    CIR_AccumulateBlockClasses(entries[i].pc, entries[i].hits, class_runs, &class_total, nullptr);
+
+  std::ostringstream out;
+  char hdr[288];
+  snprintf(hdr, sizeof(hdr),
+           "slices=%llu uniq=%zu store_ff=%llu/%llu copy_ff=%llu/%llu gp_fuse=%llu/%llu(fb=%llu)",
+           static_cast<unsigned long long>(total), entries.size(),
+           static_cast<unsigned long long>(st_hits), static_cast<unsigned long long>(st_iters),
+           static_cast<unsigned long long>(cp_hits), static_cast<unsigned long long>(cp_iters),
+           static_cast<unsigned long long>(gp_hits), static_cast<unsigned long long>(gp_pairs),
+           static_cast<unsigned long long>(gp_fb));
+  out << hdr;
+  if (class_total > 0)
+  {
+    const double d = static_cast<double>(class_total);
+    char mix[192];
+    snprintf(mix, sizeof(mix),
+             " mix[iALU=%.1f%% iLS=%.1f%% fLS=%.1f%% fAr=%.1f%% PS=%.1f%% br=%.1f%%]",
+             100.0 * class_runs[0] / d, 100.0 * class_runs[1] / d, 100.0 * class_runs[2] / d,
+             100.0 * class_runs[3] / d, 100.0 * class_runs[4] / d, 100.0 * class_runs[5] / d);
+    out << mix;
+  }
+
+  const u32 show_n = std::min<u32>(static_cast<u32>(entries.size()), top_n);
+  for (u32 i = 0; i < show_n; ++i)
+  {
+    const auto& e = entries[i];
+    char item[96];
+    snprintf(item, sizeof(item), " | #%u 0x%08x=%.1f%%(%llu):", i + 1, e.pc,
+             100.0 * static_cast<double>(e.hits) / static_cast<double>(total),
+             static_cast<unsigned long long>(e.hits));
+    out << item;
+    u32 addr = e.pc;
+    for (u32 k = 0; k < 5; ++k, addr += 4)
+    {
+      u32 word = 0;
+      if (!CIR_TryReadGuestU32(addr, &word))
+        break;
+      std::string dis = Common::GekkoDisassembler::Disassemble(word, addr);
+      for (char& ch : dis)
+      {
+        if (ch == '\t' || ch == '\n' || ch == '\r')
+          ch = ' ';
+      }
+      if (k > 0)
+        out << ';';
+      out << dis;
+      if (CIR_IsBlockTerminator(word))
+        break;
+    }
+  }
+  s_slice_sampler.reset_requested.store(true, std::memory_order_release);
+  return std::move(out).str();
+}
 }  // namespace CIRProfiler
 
 // iCube: counted-store-loop (memset) recognizer (MAIN_CIR_STORE_LOOP_FF). Result of scanning a built
@@ -1878,10 +2037,17 @@ bool CachedInterpreter::Init()
   s_block_profile.Clear();
   if (s_cir_profile)
     s_block_profile.EnsureAllocated();
-  // iCube: capture the MemoryManager handle for the report-time block disassembler (see
-  // s_profile_memory). Set only when profiling is on, so the profiler-disabled path leaves it null and
-  // the report builder's disasm append is fully inert. Boot-time one-shot write; never on the hot path.
-  s_profile_memory = s_cir_profile ? &m_system.GetMemory() : nullptr;
+  s_slice_sampler.Clear();
+  s_slice_sampler.reset_requested.store(false, std::memory_order_relaxed);
+  s_store_ff_hits.store(0, std::memory_order_relaxed);
+  s_store_ff_iters.store(0, std::memory_order_relaxed);
+  s_copy_ff_hits.store(0, std::memory_order_relaxed);
+  s_copy_ff_iters.store(0, std::memory_order_relaxed);
+  s_gp_fuse_hits.store(0, std::memory_order_relaxed);
+  s_gp_fuse_pairs.store(0, std::memory_order_relaxed);
+  s_gp_fuse_fallbacks.store(0, std::memory_order_relaxed);
+  // Capture MemoryManager for report-time disassembly (both Copy-State and zero-cost slice sampler).
+  s_profile_memory.store(&m_system.GetMemory(), std::memory_order_release);
 
   AllocCodeSpace(CODE_SIZE);
   ResetFreeMemoryRanges();
@@ -1915,7 +2081,7 @@ void CachedInterpreter::Shutdown()
   s_store_loop_memory = nullptr;
   s_store_loop_jit = nullptr;
   s_cache_loop_jit = nullptr;
-  s_profile_memory = nullptr;
+  s_profile_memory.store(nullptr, std::memory_order_release);
   PowerPC::SetPsqFastpathEnabled(false);
   PowerPC::SetPsqFastpathValidate(false);
   PowerPC::SetDeadFPRFElimHint(false);
@@ -1950,7 +2116,10 @@ void CachedInterpreter::Shutdown()
 // high emulated clock). 256 is well above any real static-branch chain length, so the common case
 // never trips it; it only bounds the pathological case. Reset point is implicit: linked_hops is a
 // local in ExecuteOneBlock, which IS the dispatcher entry, so it is zeroed on every (re-)entry.
-static constexpr u32 CIR_MAX_LINKED_HOPS = 256;
+// RewindBox CIR+: LinkBlock already exits at every CoreTiming slice boundary (downcount <= 0).
+// Raising the hop cap from 256 to 4096 avoids premature mid-slice dispatcher round-trips on tight
+// short-block loops while still bounding pathological 1-cycle chains to tens of microseconds.
+static constexpr u32 CIR_MAX_LINKED_HOPS = 4096;
 
 void CachedInterpreter::ExecuteOneBlock(const CPU::State* state_ptr)
 {
@@ -1983,10 +2152,15 @@ void CachedInterpreter::ExecuteOneBlock(const CPU::State* state_ptr)
   if (s_dyn_target_cache)
   {
     CIRTargetCacheEntry& slot = s_target_cache[CIR_TargetCacheIndex(ppc_state.pc)];
-    slot.pc = ppc_state.pc;
-    slot.flags = static_cast<u32>(ppc_state.feature_flags);
-    slot.generation = s_dyn_generation;
-    slot.entry = normal_entry;
+    const u32 cur_flags = static_cast<u32>(ppc_state.feature_flags);
+    if (slot.entry != normal_entry || slot.pc != ppc_state.pc ||
+        slot.generation != s_dyn_generation || slot.flags != cur_flags) [[unlikely]]
+    {
+      slot.pc = ppc_state.pc;
+      slot.flags = cur_flags;
+      slot.generation = s_dyn_generation;
+      slot.entry = normal_entry;
+    }
   }
   // iCube: block-linking safety guards, reset on each dispatcher entry (this function) and consumed by
   // LinkBlock, which follows links with tail calls the loop below never sees.
@@ -2087,6 +2261,13 @@ void CachedInterpreter::Run()
     // Start new timing slice
     // NOTE: Exceptions may change PC
     core_timing.Advance();
+
+    if (s_slice_sampler.reset_requested.load(std::memory_order_relaxed) &&
+        s_slice_sampler.reset_requested.exchange(false, std::memory_order_acq_rel)) [[unlikely]]
+    {
+      s_slice_sampler.Clear();
+    }
+    s_slice_sampler.Record(m_ppc_state.pc);
 
     do
     {
@@ -4764,6 +4945,7 @@ s32 CachedInterpreter::ExecuteFusedGpCopy(PowerPC::PowerPCState& ppc_state,
       (span_first >> PowerPC::BAT_INDEX_SHIFT) != (span_last >> PowerPC::BAT_INDEX_SHIFT) ||
       !CI_IsGatherPipeWrite(ppc_state, store_ea)) [[unlikely]]
   {
+    s_gp_fuse_fallbacks.fetch_add(1, std::memory_order_relaxed);
     if (s_cir_profile) [[unlikely]]
       ++s_gp_fused_fallbacks;
     for (u32 k = 0; k < operands.count; ++k)
@@ -4782,6 +4964,8 @@ s32 CachedInterpreter::ExecuteFusedGpCopy(PowerPC::PowerPCState& ppc_state,
     return sizeof(AnyCallback) + sizeof(operands);
   }
 
+  s_gp_fuse_hits.fetch_add(1, std::memory_order_relaxed);
+  s_gp_fuse_pairs.fetch_add(operands.count, std::memory_order_relaxed);
   if (s_cir_profile) [[unlikely]]
   {
     ++s_gp_fused_runs;
@@ -5362,6 +5546,8 @@ s32 CachedInterpreter::StoreLoopFill(PowerPC::PowerPCState& ppc_state,
   ppc_state.gpr[reg_b] = base + total;  // base + (count-1)*stride
   CTR(ppc_state) = 1;
   ppc_state.downcount -= static_cast<s32>(bulk_count * per_iter_cycles);
+  s_store_ff_hits.fetch_add(1, std::memory_order_relaxed);
+  s_store_ff_iters.fetch_add(bulk_count, std::memory_order_relaxed);
 
   return normal_distance;
 }

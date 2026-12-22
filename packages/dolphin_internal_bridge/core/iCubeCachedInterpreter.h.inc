@@ -199,6 +199,9 @@ namespace CIRProfiler
 // Top-N hot blocks as a human-readable report, ranked by total emulated cycles. Returns a short
 // "(CIR profiler off)"/"(no blocks)" string when nothing was collected. Safe to call any-thread.
 std::string BuildHotBlocksReport(u32 top_n = 40);
+// Zero-cost statistical PC sampler (sampled once per CoreTiming::Advance() slice in Run()).
+// Returns an empty string when fewer than min_samples slices were collected since the last dump.
+std::string BuildSliceSampleReport(u32 top_n = 12, u64 min_samples = 4000);
 // Clear all counters. Called on game boot via CachedInterpreter::Init (each run starts fresh).
 // Also exported as a public entry point so a surface can offer on-demand reset if wired later.
 void Reset();
