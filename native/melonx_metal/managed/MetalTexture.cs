@@ -500,6 +500,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
         try
         {
             if (IsMemoryless || NativeHandle == 0 || data.Length == 0) return;
+            _renderer?.NoteTextureUpload(Format, data.Length);
             int offset = 0;
             bool is3D = Info.Target == Target.Texture3D;
             int layers = Math.Max(1, Info.GetLayers());
@@ -533,6 +534,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
         try
         {
             if (IsMemoryless || NativeHandle == 0 || data.Length == 0) return;
+            _renderer?.NoteTextureUpload(Format, data.Length);
             bool is3D = Info.Target == Target.Texture3D;
             int w = Math.Max(1, Info.Width >> level);
             int h = Math.Max(1, Info.Height >> level);
@@ -559,6 +561,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
         try
         {
             if (IsMemoryless || NativeHandle == 0 || data.Length == 0) return;
+            _renderer?.NoteTextureUpload(Format, data.Length);
             bool is3D = Info.Target == Target.Texture3D;
             int w = Math.Max(1, region.Width);
             int h = Math.Max(1, region.Height);
