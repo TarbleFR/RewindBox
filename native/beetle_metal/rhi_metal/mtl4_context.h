@@ -323,10 +323,10 @@ public:
             }
             st.pending.store(1u, std::memory_order_release);
             slotFlightActive_ = true;
-            if (tsHeap_) {
+            if (tsHeap_[activeSlot_]) {
                 if (@available(iOS 26.0, *)) {
-                    [(id<MTL4CounterHeap>)tsHeap_ invalidateCounterRange:
-                        NSMakeRange(NSUInteger(activeSlot_) * kMaxTsEntriesPerSlot, kMaxTsEntriesPerSlot)];
+                    [(id<MTL4CounterHeap>)tsHeap_[activeSlot_] invalidateCounterRange:
+                        NSMakeRange(0, kMaxTsEntriesPerSlot)];
                 }
             }
         } else {
@@ -338,11 +338,11 @@ public:
     }
 
     int BeginGpuPass(GpuPassStage stage) {
-        if (!useMetal4_ || !tsHeap_ || timestampFreq_ == 0 || activeGpuSpanOpen_) return -1;
+        const uint32_t s = activeSlot_;
+        if (!useMetal4_ || s >= kRuntimeInFlight || !tsHeap_[s] || timestampFreq_ == 0 || activeGpuSpanOpen_) return -1;
 #if BEETLE_HAVE_MTL4_SDK
         if (@available(iOS 26.0, *)) {
             if (!EnsureFrameCommandBuffer() || !activeCb4_) return -1;
-            const uint32_t s = activeSlot_;
             if (slotSpanCount_[s] >= kMaxGpuSpansPerSlot ||
                 slotTsCursor_[s] + 2u > kMaxTsEntriesPerSlot) {
                 slotSpanOverflow_[s] = true;
@@ -350,9 +350,8 @@ public:
             }
             const uint16_t startIdx = uint16_t(slotTsCursor_[s]);
             slotTsCursor_[s] += 2u;
-            const NSUInteger heapIdx = NSUInteger(s) * kMaxTsEntriesPerSlot + startIdx;
-            [(id<MTL4CommandBuffer>)activeCb4_ writeTimestampIntoHeap:(id<MTL4CounterHeap>)tsHeap_
-                                                              atIndex:heapIdx];
+            [(id<MTL4CommandBuffer>)activeCb4_ writeTimestampIntoHeap:(id<MTL4CounterHeap>)tsHeap_[s]
+                                                              atIndex:startIdx];
             activeGpuSpanOpen_ = true;
             activeGpuSpanStage_ = static_cast<uint8_t>(stage);
             return int(startIdx);
@@ -367,15 +366,14 @@ public:
         if (token < 0 || !activeGpuSpanOpen_) return;
         activeGpuSpanOpen_ = false;
 #if BEETLE_HAVE_MTL4_SDK
-        if (useMetal4_ && tsHeap_ && frameCmdOpen_ && activeCb4_) {
+        const uint32_t s = activeSlot_;
+        if (useMetal4_ && s < kRuntimeInFlight && tsHeap_[s] && frameCmdOpen_ && activeCb4_) {
             if (@available(iOS 26.0, *)) {
-                const uint32_t s = activeSlot_;
                 const uint16_t startIdx = uint16_t(token);
                 const uint16_t endIdx = uint16_t(startIdx + 1u);
                 if (endIdx < kMaxTsEntriesPerSlot && slotSpanCount_[s] < kMaxGpuSpansPerSlot) {
-                    const NSUInteger heapIdx = NSUInteger(s) * kMaxTsEntriesPerSlot + endIdx;
-                    [(id<MTL4CommandBuffer>)activeCb4_ writeTimestampIntoHeap:(id<MTL4CounterHeap>)tsHeap_
-                                                                      atIndex:heapIdx];
+                    [(id<MTL4CommandBuffer>)activeCb4_ writeTimestampIntoHeap:(id<MTL4CounterHeap>)tsHeap_[s]
+                                                                      atIndex:endIdx];
                     slotSpans_[s][slotSpanCount_[s]++] = GpuPassSpan{ activeGpuSpanStage_, startIdx, endIdx };
                 }
             }
@@ -386,7 +384,7 @@ public:
     GpuPassWindowSnapshot TakeGpuPassWindow() {
         std::lock_guard<std::mutex> lk(gpuPassMutex_);
         GpuPassWindowSnapshot out = gpuPassWin_;
-        out.timestampAvailable = (useMetal4_ && tsHeap_ != nil && timestampFreq_ > 0);
+        out.timestampAvailable = (useMetal4_ && tsHeap_[0] != nil && timestampFreq_ > 0);
         gpuPassWin_ = GpuPassWindowSnapshot{};
         return out;
     }
@@ -1132,7 +1130,7 @@ public:
                     st.extraGpuMsOut = extraGpuMsOut;
                     st.tsSnap = tsSnap;
                     st.hasTsSnap = true;
-                    st.tsHeap = tsHeap_;
+                    st.tsHeap = tsHeap_[s];
                     st.tsFreq = timestampFreq_;
                 }
 
@@ -2647,9 +2645,8 @@ private:
                     }
                     if (tsSnap.tsUsed > 0 && tsSnap.spanCount > 0) {
                         @autoreleasepool {
-                            const NSUInteger base = NSUInteger(tsSnap.slotIndex) * kMaxTsEntriesPerSlot;
                             NSData* data = [(id<MTL4CounterHeap>)capturedTsHeap
-                                resolveCounterRange:NSMakeRange(base, tsSnap.tsUsed)];
+                                resolveCounterRange:NSMakeRange(0, tsSnap.tsUsed)];
                             if (data && data.length >= size_t(tsSnap.tsUsed) * sizeof(MTL4TimestampHeapEntry)) {
                                 const auto* entries =
                                     reinterpret_cast<const MTL4TimestampHeapEntry*>(data.bytes);
@@ -2849,22 +2846,39 @@ private:
             fiReadyEvent_ = nil;
         }
 
-        // Optional hardware GPU timestamp counter heap for per-subpass profiling (zero stall, never fails init)
-        tsHeap_ = nil;
+        // Optional per-slot hardware GPU timestamp counter heaps (isolated per in-flight slot so
+        // EmuThread BeginSlot invalidateCounterRange never races feedbackQueue_ resolveCounterRange).
+        for (uint32_t i = 0; i < kRuntimeInFlight; ++i) {
+            tsHeap_[i] = nil;
+        }
         timestampFreq_ = 0;
         if ([dev respondsToSelector:@selector(queryTimestampFrequency)]) {
             const uint64_t freq = [dev queryTimestampFrequency];
             if (freq > 0) {
                 MTL4CounterHeapDescriptor* chd = [MTL4CounterHeapDescriptor new];
                 chd.type = MTL4CounterHeapTypeTimestamp;
-                chd.count = kRuntimeInFlight * kMaxTsEntriesPerSlot;
-                NSError* che = nil;
-                id<MTL4CounterHeap> heap = [dev newCounterHeapWithDescriptor:chd error:&che];
-                if (heap) {
-                    tsHeap_ = heap;
+                chd.count = kMaxTsEntriesPerSlot;
+                bool allHeapsOk = true;
+                for (uint32_t i = 0; i < kRuntimeInFlight; ++i) {
+                    NSError* che = nil;
+                    id<MTL4CounterHeap> heap = [dev newCounterHeapWithDescriptor:chd error:&che];
+                    if (!heap) {
+                        allHeapsOk = false;
+                        break;
+                    }
+                    tsHeap_[i] = heap;
+                }
+                if (allHeapsOk) {
                     timestampFreq_ = freq;
-                    if ([heap conformsToProtocol:@protocol(MTLAllocation)]) {
-                        [rs addAllocation:(id<MTLAllocation>)heap];
+                    for (uint32_t i = 0; i < kRuntimeInFlight; ++i) {
+                        id heap = tsHeap_[i];
+                        if ([heap conformsToProtocol:@protocol(MTLAllocation)]) {
+                            [rs addAllocation:(id<MTLAllocation>)heap];
+                        }
+                    }
+                } else {
+                    for (uint32_t i = 0; i < kRuntimeInFlight; ++i) {
+                        tsHeap_[i] = nil;
                     }
                 }
             }
@@ -2896,9 +2910,9 @@ private:
         presentQ4_ = nil;
         compiler4_ = nil;
         resSet_ = nil;
-        tsHeap_ = nil;
         timestampFreq_ = 0;
         for (uint32_t i = 0; i < kRuntimeInFlight; ++i) {
+            tsHeap_[i] = nil;
             slotAlloc_[i] = nil;
             slotContAlloc_[i] = nil;
             presentMidAlloc_[i] = nil;
@@ -2939,7 +2953,7 @@ private:
 
     API_AVAILABLE(ios(26.0))
     void ResolveSlotTimestampsIntoSyncAccumLocked(uint32_t s, bool valid) {
-        if (!tsHeap_ || timestampFreq_ == 0 || s >= kRuntimeInFlight) {
+        if (s >= kRuntimeInFlight || !tsHeap_[s] || timestampFreq_ == 0) {
             if (s < kRuntimeInFlight) {
                 slotTsCursor_[s] = 0;
                 slotSpanCount_[s] = 0;
@@ -2950,10 +2964,10 @@ private:
         const uint32_t used = slotTsCursor_[s];
         const uint32_t nSpans = slotSpanCount_[s];
         if (used > 0) {
-            const NSUInteger base = NSUInteger(s) * kMaxTsEntriesPerSlot;
+            id<MTL4CounterHeap> heap = (id<MTL4CounterHeap>)tsHeap_[s];
             if (valid && nSpans > 0) {
                 @autoreleasepool {
-                    NSData* data = [(id<MTL4CounterHeap>)tsHeap_ resolveCounterRange:NSMakeRange(base, used)];
+                    NSData* data = [heap resolveCounterRange:NSMakeRange(0, used)];
                     if (data && data.length >= size_t(used) * sizeof(MTL4TimestampHeapEntry)) {
                         const auto* entries = reinterpret_cast<const MTL4TimestampHeapEntry*>(data.bytes);
                         const double ticksToMs = 1000.0 / double(timestampFreq_);
@@ -2970,7 +2984,7 @@ private:
                     }
                 }
             }
-            [(id<MTL4CounterHeap>)tsHeap_ invalidateCounterRange:NSMakeRange(base, used)];
+            [heap invalidateCounterRange:NSMakeRange(0, used)];
         }
         slotTsCursor_[s] = 0;
         slotSpanCount_[s] = 0;
@@ -3170,8 +3184,8 @@ private:
     double pendingDrawableMinDurations_[kMaxPendingDrawables] = {};
     uint32_t pendingDrawableCount_ = 0;
 
-    // Metal 4 GPU timestamp heap & per-subpass window accumulators
-    id tsHeap_ = nil;
+    // Metal 4 GPU timestamp heaps (1 per in-flight slot) & per-subpass window accumulators
+    id tsHeap_[kRuntimeInFlight] = {nil, nil, nil};
     uint64_t timestampFreq_ = 0;
     uint32_t slotTsCursor_[kRuntimeInFlight] = {};
     uint32_t slotSpanCount_[kRuntimeInFlight] = {};
