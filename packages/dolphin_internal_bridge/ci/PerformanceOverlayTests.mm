@@ -128,5 +128,13 @@
       @"59.9→120 FPS · 100% · 1920×1584 FI");
   XCTAssertEqualObjects([self labelIn:overlay identifier:@"dolphin.performance.frameTime"].text,
       @"Frame 16.7 ms · p99 33.3 ms · 120 Hz");
+
+  // Immediate interval-Hz fallback before the 1 s callback window closes (e.g. right after switching to 120 Hz).
+  NSMutableDictionary* hzFallback = [[self snapshotAt:201500 frameTime:16.7 width:1920] mutableCopy];
+  hzFallback[@"displayLinkHz"] = @0.0;
+  hzFallback[@"displayLinkIntervalHz"] = @120.0;
+  [overlay appendSnapshot:hzFallback];
+  XCTAssertEqualObjects([self labelIn:overlay identifier:@"dolphin.performance.frameTime"].text,
+      @"Frame 16.7 ms · p99 33.3 ms · 120 Hz");
 }
 @end

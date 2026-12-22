@@ -127,6 +127,8 @@ bool ReadMetric(NSDictionary* snapshot, NSString* key, double* value) {
   double displayHz = 0;
   if (ReadMetric(snapshot, @"displayLinkHz", &displayHz) && displayHz > 1.0) {
     hud.displayRefreshHz = displayHz;
+  } else if (ReadMetric(snapshot, @"displayLinkIntervalHz", &displayHz) && displayHz > 1.0) {
+    hud.displayRefreshHz = displayHz;
   }
   hud.speedPercent = speed;
 

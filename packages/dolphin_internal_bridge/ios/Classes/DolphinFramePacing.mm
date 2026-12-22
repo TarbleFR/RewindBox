@@ -59,6 +59,7 @@ static double DOLMemoryFootprintMB(void) {
   NSUInteger _frameWindowCount;
   NSUInteger _frameWindowHead;
   NSUInteger _frameGenInactiveSamples;
+  BOOL _frameGenPromoted;
 }
 @property(nonatomic,strong,nullable) CADisplayLink* displayLink;
 @property(nonatomic,weak,nullable) UIView* view;
@@ -88,6 +89,7 @@ static double DOLMemoryFootprintMB(void) {
 @end
 @interface DOLDisplaySettings:UITableViewController
 @property(nonatomic,strong) DolphinFramePacing* pacing;
+@property(nonatomic,strong,nullable) NSTimer* statusTimer;
 @end
 @implementation DOLDisplayLinkTarget
 - (void)tick:(CADisplayLink*)link {[self.owner tick:link];}
@@ -101,9 +103,21 @@ static double DOLMemoryFootprintMB(void) {
   id value=[NSUserDefaults.standardUserDefaults objectForKey:DOLTraceKey];
   return value==nil || [value boolValue];
 }
+- (void)setFrameGenerationEnabled:(BOOL)enabled {
+  if(_frameGenerationEnabled==enabled)return;
+  _frameGenerationEnabled=enabled;
+  _frameGenInactiveSamples=0;
+  if(enabled) {
+    _frameGenPromoted=YES;
+  } else {
+    _frameGenPromoted=NO;
+    self.frameGenerationActive=NO;
+  }
+}
 - (void)startWithView:(UIView*)view {
   NSAssert(NSThread.isMainThread,@"Display link belongs to the main run loop");
-  [self stop];self.view=view;self.running=YES;self.frameGenerationActive=NO;_frameGenInactiveSamples=0;
+  [self stop];self.view=view;self.running=YES;self.frameGenerationActive=NO;
+  _frameGenPromoted=self.frameGenerationEnabled;_frameGenInactiveSamples=0;
   for(NSString* name in @[UIApplicationDidBecomeActiveNotification,UIApplicationWillResignActiveNotification,
       NSProcessInfoPowerStateDidChangeNotification,NSProcessInfoThermalStateDidChangeNotification])
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(environmentChanged:) name:name object:nil];
@@ -112,7 +126,7 @@ static double DOLMemoryFootprintMB(void) {
 - (void)environmentChanged:(NSNotification*)notification {
   if(!NSThread.isMainThread){dispatch_async(dispatch_get_main_queue(),^{[self environmentChanged:notification];});return;}
   if([notification.name isEqual:UIApplicationWillResignActiveNotification]) {
-    [self.displayLink invalidate];self.displayLink=nil;self.observedHz=0;self.windowStart=0;self.lastTimestamp=0;return;
+    [self.displayLink invalidate];self.displayLink=nil;self.observedHz=0;self.intervalHz=0;self.windowStart=0;self.lastTimestamp=0;return;
   }
   [self refreshPreference];
 }
@@ -120,33 +134,62 @@ static double DOLMemoryFootprintMB(void) {
   NSAssert(NSThread.isMainThread,@"Display hints are configured on main");
   UIScreen* screen=self.view.window.screen;
   self.maximumHz=screen.maximumFramesPerSecond;
-  const NSInteger effectivePreferenceHz=(self.frameGenerationEnabled && self.frameGenerationActive && self.maximumHz>=120)?120:DOLRefreshPreference();
+  const NSInteger effectivePreferenceHz=(self.frameGenerationEnabled && (self.frameGenerationActive || _frameGenPromoted) && self.maximumHz>=120)?120:DOLRefreshPreference();
+  const NSInteger previousRequestedHz=self.requestedHz;
   self.requestedHz=DOLRequestedRefresh(effectivePreferenceHz,self.maximumHz,NSProcessInfo.processInfo.lowPowerModeEnabled,NSProcessInfo.processInfo.thermalState);
-  if(!self.running || !screen || !self.requestedHz || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) {
-    [self.displayLink invalidate];self.displayLink=nil;self.observedHz=0;return;
+  if(!self.running || !screen || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) {
+    [self.displayLink invalidate];self.displayLink=nil;self.observedHz=0;self.intervalHz=0;return;
   }
   if(!self.displayLink) {
     DOLDisplayLinkTarget* target=[DOLDisplayLinkTarget new];target.owner=self;
     self.displayLink=[screen displayLinkWithTarget:target selector:@selector(tick:)];
-    self.lastTimestamp=0;self.windowStart=0;self.ticks=0;
+    self.lastTimestamp=0;self.windowStart=0;self.ticks=0;self.observedHz=0;self.intervalHz=0;
     [self.displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+  } else if(self.requestedHz!=previousRequestedHz) {
+    self.lastTimestamp=0;self.windowStart=0;self.ticks=0;self.observedHz=0;self.intervalHz=0;
   }
   // A timing hint only. Never draw, acquire a drawable or advance emulation here.
-  // A fixed range keeps the panel cadence steady during touch input.
-  self.displayLink.preferredFrameRateRange=CAFrameRateRangeMake(self.requestedHz,self.requestedHz,self.requestedHz);
+  // A fixed range keeps the panel cadence steady during touch input; Automatic (0)
+  // keeps CAFrameRateRangeDefault so iOS ProMotion stays unconstrained while
+  // still measuring real panel callbacks for the HUD and Display timing row.
+  if(self.requestedHz>0) {
+    self.displayLink.preferredFrameRateRange=CAFrameRateRangeMake(self.requestedHz,self.requestedHz,self.requestedHz);
+  } else {
+    self.displayLink.preferredFrameRateRange=CAFrameRateRangeDefault;
+  }
 }
 - (void)updateFrameGenerationActive:(BOOL)active {
+  [self updateFrameGenerationActive:active speedPercent:-1.0];
+}
+- (void)updateFrameGenerationActive:(BOOL)active speedPercent:(double)speedPercent {
   NSAssert(NSThread.isMainThread,@"Frame generation pacing state belongs on main");
-  if(!self.frameGenerationEnabled)active=NO;
+  if(!self.frameGenerationEnabled) {
+    const BOOL changed=self.frameGenerationActive || _frameGenPromoted;
+    _frameGenInactiveSamples=0;
+    self.frameGenerationActive=NO;
+    _frameGenPromoted=NO;
+    if(changed)[self refreshPreference];
+    return;
+  }
   if(active) {
     _frameGenInactiveSamples=0;
-    if(!self.frameGenerationActive) {
-      self.frameGenerationActive=YES;
+    const BOOL changed=!self.frameGenerationActive || !_frameGenPromoted;
+    self.frameGenerationActive=YES;
+    _frameGenPromoted=YES;
+    if(changed)[self refreshPreference];
+    return;
+  }
+  // Keep 120 Hz pre-armed while native emulation runs at full speed (>=95%) so
+  // CAMetalLayer is already at 120 Hz when MetalFX exits its 60-frame warmup.
+  if(std::isfinite(speedPercent) && speedPercent>=95.0) {
+    _frameGenInactiveSamples=0;
+    if(!_frameGenPromoted) {
+      _frameGenPromoted=YES;
       [self refreshPreference];
     }
     return;
   }
-  if(!self.frameGenerationActive) {
+  if(!self.frameGenerationActive && !_frameGenPromoted) {
     _frameGenInactiveSamples=0;
     return;
   }
@@ -154,6 +197,7 @@ static double DOLMemoryFootprintMB(void) {
   if(_frameGenInactiveSamples>=4) {
     _frameGenInactiveSamples=0;
     self.frameGenerationActive=NO;
+    _frameGenPromoted=NO;
     [self refreshPreference];
   }
 }
@@ -248,7 +292,8 @@ static double DOLMemoryFootprintMB(void) {
 }
 - (void)stop {
   [self.displayLink invalidate];self.displayLink=nil;self.running=NO;
-  self.frameGenerationActive=NO;_frameGenInactiveSamples=0;
+  self.observedHz=0;self.intervalHz=0;
+  self.frameGenerationActive=NO;_frameGenPromoted=NO;_frameGenInactiveSamples=0;
   [NSNotificationCenter.defaultCenter removeObserver:self];self.view=nil;
 }
 - (void)dealloc {[self.displayLink invalidate];[NSNotificationCenter.defaultCenter removeObserver:self];}
@@ -300,7 +345,7 @@ static double DOLMemoryFootprintMB(void) {
     case 1:cell.textLabel.text=[self text:@"profile"];
       cell.detailTextLabel.text=[NSString stringWithFormat:@"%@\n%@: %@",[self profileName:DOLFrameProfile()],[self text:@"active"],[self profileName:self.pacing.activeProfile]];break;
     case 2:cell.textLabel.text=[self text:@"status"];
-      cell.detailTextLabel.text=[NSString stringWithFormat:@"%@: %ld Hz · %@: %.1f Hz\n%@",[self text:@"request"],(long)self.pacing.requestedHz,[self text:@"callbacks"],self.pacing.observedHz,[self text:@"statusHelp"]];
+      cell.detailTextLabel.text=[NSString stringWithFormat:@"%@: %ld Hz · %@: %.1f Hz\n%@",[self text:@"request"],(long)self.pacing.requestedHz,[self text:@"callbacks"],self.pacing.observedHz>1.0?self.pacing.observedHz:self.pacing.intervalHz,[self text:@"statusHelp"]];
       cell.accessoryType=UITableViewCellAccessoryNone;break;
     case 3:cell.textLabel.text=[self text:@"external"];
       cell.detailTextLabel.text=[NSString stringWithFormat:@"%@\n%@",[self externalModeName],
@@ -320,6 +365,23 @@ static double DOLMemoryFootprintMB(void) {
   [super viewWillAppear:animated];
   // The effect chosen on the post-processing page shows when coming back.
   if(self.showsShaderSection)[self.tableView reloadData];
+  [self.statusTimer invalidate];
+  __weak DOLDisplaySettings* weakSelf=self;
+  self.statusTimer=[NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(__unused NSTimer* timer){
+    DOLDisplaySettings* strongSelf=weakSelf;
+    if(!strongSelf || strongSelf.presentedViewController || !strongSelf.viewIfLoaded.window)return;
+    NSIndexPath* statusRow=[NSIndexPath indexPathForRow:2 inSection:0];
+    if([strongSelf.tableView numberOfRowsInSection:0]>2)
+      [strongSelf.tableView reloadRowsAtIndexPaths:@[statusRow] withRowAnimation:UITableViewRowAnimationNone];
+  }];
+}
+- (void)viewWillDisappear:(BOOL)animated {
+  [super viewWillDisappear:animated];
+  [self.statusTimer invalidate];
+  self.statusTimer=nil;
+}
+- (void)dealloc {
+  [_statusTimer invalidate];
 }
 - (void)tableView:(UITableView*)table willDisplayFooterView:(UIView*)view forSection:(NSInteger)section {
   if([view isKindOfClass:UITableViewHeaderFooterView.class]) {
@@ -330,14 +392,23 @@ static double DOLMemoryFootprintMB(void) {
   NSString* titleKey=[key isEqual:DOLRefreshKey]?@"refresh":@"profile";
   NSString* messageKey=[key isEqual:DOLRefreshKey]?@"hzHelp":@"restartHelp";
   UIAlertController* alert=[UIAlertController alertControllerWithTitle:[self text:titleKey]
-    message:[self text:messageKey] preferredStyle:UIAlertControllerStyleActionSheet];
+    message:[self text:messageKey] preferredStyle:UIAlertControllerStyleAlert];
+  __weak DOLDisplaySettings* weakSelf=self;
   for(NSUInteger i=0;i<values.count;i++) {
     NSNumber* value=values[i];
     UIAlertAction* action=[UIAlertAction actionWithTitle:names[i] style:UIAlertActionStyleDefault handler:^(UIAlertAction* a){
+      DOLDisplaySettings* strongSelf=weakSelf;
+      if(!strongSelf)return;
       [NSUserDefaults.standardUserDefaults setObject:value forKey:key];
-      [self.pacing refreshPreference];
-      [self.tableView reloadData];
-      if([key isEqual:DOLProfileKey])self.navigationItem.prompt=[self text:@"restartHelp"];
+      [strongSelf.pacing refreshPreference];
+      [strongSelf.tableView reloadData];
+      if([key isEqual:DOLProfileKey])strongSelf.navigationItem.prompt=[strongSelf text:@"restartHelp"];
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.25*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+        DOLDisplaySettings* s=weakSelf;
+        if(!s || s.presentedViewController || !s.viewIfLoaded.window)return;
+        if([s.tableView numberOfRowsInSection:0]>2)
+          [s.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:2 inSection:0]] withRowAnimation:UITableViewRowAnimationNone];
+      });
     }];
     // A 60-Hz screen cannot be made 120 Hz. Low-power throttling does not erase the user's selection.
 #if __has_include(<rewind_translation/RewindTranslation.h>)
@@ -357,7 +428,7 @@ static double DOLMemoryFootprintMB(void) {
 // tells the live coordinator; the Build 442 Dolphin key is never written.
 - (void)chooseExternalDisplay:(UIView*)cell {
   UIAlertController* alert=[UIAlertController alertControllerWithTitle:[self text:@"external"]
-    message:[self text:@"externalHelp"] preferredStyle:UIAlertControllerStyleActionSheet];
+    message:[self text:@"externalHelp"] preferredStyle:UIAlertControllerStyleAlert];
   NSArray<NSString*>* keys=@[@"externalOff",@"externalAutomatic",@"externalFit",@"externalFill",@"externalOriginal"];
   NSArray<NSNumber*>* modes=@[@(-1),@(NeoExternalDisplayModeAutomatic),@(NeoExternalDisplayModeFit),@(NeoExternalDisplayModeFill),@(NeoExternalDisplayModeOriginal)];
   for(NSUInteger i=0;i<keys.count;i++) {

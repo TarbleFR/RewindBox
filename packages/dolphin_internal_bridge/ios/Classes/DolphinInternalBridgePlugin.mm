@@ -3863,7 +3863,10 @@ static void DOLStripMenuPressRecognizers(UIView* _Nullable view) {
           }
           NSDictionary* pacingSummary = nil;
           if (performance && !strongSelf.sessionMenu && !strongSelf.menuOpening) {
-            [owner.framePacing updateFrameGenerationActive:[performance[@"metalFxFrameGenActive"] boolValue]];
+            const double perfSpeed = [performance[@"speedPercent"] isKindOfClass:NSNumber.class]
+                ? [performance[@"speedPercent"] doubleValue] : -1.0;
+            [owner.framePacing updateFrameGenerationActive:[performance[@"metalFxFrameGenActive"] boolValue]
+                                              speedPercent:perfSpeed];
             if (owner.showingPerformance || owner.framePacing.traceEnabled) {
               [owner.framePacing appendPerformance:performance inputMs:inputMs refreshed:refreshInput];
             }
@@ -3945,6 +3948,9 @@ static void DOLStripMenuPressRecognizers(UIView* _Nullable view) {
             }
             if (pacingSummary[@"displayLinkCallbackHz"]) {
               enriched[@"displayLinkHz"] = pacingSummary[@"displayLinkCallbackHz"];
+            }
+            if (pacingSummary[@"displayLinkIntervalHz"]) {
+              enriched[@"displayLinkIntervalHz"] = pacingSummary[@"displayLinkIntervalHz"];
             }
             enriched[@"thermalState"] = @(NSProcessInfo.processInfo.thermalState);
             [owner.performanceOverlay appendSnapshot:enriched];
