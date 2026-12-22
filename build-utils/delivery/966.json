@@ -2,7 +2,7 @@
   "schema": 1,
   "build": 966,
   "status": "frozen",
-  "note": "Private test IPA 966 on Claude: ships all 6 updated verified pinned engines \u2014 RPCS3 Core 983 (run 51108630684, fp 6b91ca66: Segment 21 GTA V Snow TBDR snapshot fix + depth_write_generation + archive v7, ZCULL relaxed sync, TEXVAL943 staggered revalidation, NV0039 async GPU->DMA generalized, setup_ms CPU reduction & CLUSTER947 QoS ordering), MeloNXCore 995702484 (run 51114173381, fp 67a4354a: Segments 59-62 NativeContext teardown refcount guard, separated buffer-texture slots fixing black characters, DrawIndexed/BufferSetData/TextureSetStorage CPU & M4 barrier trims, SeparateComputeTextureSlots, queue-event SyncSignal/SyncWait fast path, plus post-IPA 965 3-axis RAM consolidation: wall-clock cold-shader eviction, bounded AOT VRAM, idle Metal 4 allocator trims, selective LOH/Gen2 compaction, hard-pressure cold texture trim, teardown purge, and native malloc zone relief), DolphinCore 8945c95c1 (run 51098101411, fp 7847ed5f: CIR+ CmpBranch/BranchCond folded into LinkBlock trampolines, 16B leaf MfmsrFast + MtmsrLink, and 34 surgical 16B leaf FastFpPairs), S2ArmEngine 0502-0507 (run 51116834356, fp 7f7758b3: mid-pass TBDR cut_pass_draws 256->1024, UNORM-depth bitset & SAMPU/LB fastpath, safe 30 Hz true-menu shader_first drain, Segment 60 cold-start audit 0505-0507 fast boot prewarm, chrono shader_first order, stage stall priority, fast archive preopen, dense legacy batches, unblocked observed promoted prewarm and 30Hz menu defer drain), AzaharMetalCore 2127.0-rc66 (run 51098274887, fp d703c8a3: fixes 380-1160ms sync PSO freezes on 256x512/recurring RTs, async shadows, compiler4 contention, plus temp saturated/indoor gpuprof v2 probe), and BeetleMetalCore 0d8e4f09e (run 51098894086, fp 3fcdd5ae: removes temp Segment 42 FI probe, isolates MTL4CounterHeap per slot, compiles MetalFX FI off EmuThread, promotes partial-surface opaque sky/bg cover over everDrawn to TBDR tile clear) \u2014 plus RewindBox Flutter & iOS bridge fixes reviewed on Claude (built-in HD 2D 5x5 directional xBRZ mode 76bf575c9 + 1b1298c4e; DeSmuME Metal persist frameInterpTargetHz & sync nds/ds skin keys e93bf5245; UIAlertController popover scroll for Close game action 3659df297; nav-menu gamepad softlock fix, Beetle Metal pause/flush on background, and LibretroAchievements rc_client lock 9de25e148; prevent screen auto-lock across all 10 engines & key PS1 Metal dropdowns 8c646831c; MeloNX native malloc zone purge before launch 71275417d); retains NS2Pro, DesmumeMetalCore, ARMSX2Core ABI 11, XeniaCore 2.4.1, all 35 libretro cores, MeloNX dependencies, StikJIT, and donor 527 unchanged from 965; physical runtime on iPhone not yet measured.",
+  "note": "Private test IPA 966 on Claude: ships all 6 updated verified pinned engines \u2014 RPCS3 Core 983 (run 51108630684, fp 6b91ca66: Segment 21 GTA V Snow TBDR snapshot fix + depth_write_generation + archive v7, ZCULL relaxed sync, TEXVAL943 staggered revalidation, NV0039 async GPU->DMA generalized, setup_ms CPU reduction & CLUSTER947 QoS ordering), MeloNXCore 995702484 (run 51114173381, fp ef63f7cb: Segments 59-62 NativeContext teardown refcount guard, separated buffer-texture slots fixing black characters, DrawIndexed/BufferSetData/TextureSetStorage CPU & M4 barrier trims, SeparateComputeTextureSlots, queue-event SyncSignal/SyncWait fast path, plus post-IPA 965 3-axis RAM consolidation: wall-clock cold-shader eviction, bounded AOT VRAM, idle Metal 4 allocator trims, selective LOH/Gen2 compaction, hard-pressure cold texture trim, teardown purge, and native malloc zone relief), DolphinCore 8945c95c1 (run 51098101411, fp 7847ed5f: CIR+ CmpBranch/BranchCond folded into LinkBlock trampolines, 16B leaf MfmsrFast + MtmsrLink, and 34 surgical 16B leaf FastFpPairs), S2ArmEngine 0502-0507 (run 51116834356, fp 7f7758b3: mid-pass TBDR cut_pass_draws 256->1024, UNORM-depth bitset & SAMPU/LB fastpath, safe 30 Hz true-menu shader_first drain, Segment 60 cold-start audit 0505-0507 fast boot prewarm, chrono shader_first order, stage stall priority, fast archive preopen, dense legacy batches, unblocked observed promoted prewarm and 30Hz menu defer drain), AzaharMetalCore 2127.0-rc66 (run 51098274887, fp d703c8a3: fixes 380-1160ms sync PSO freezes on 256x512/recurring RTs, async shadows, compiler4 contention, plus temp saturated/indoor gpuprof v2 probe), and BeetleMetalCore 0d8e4f09e (run 51098894086, fp 3fcdd5ae: removes temp Segment 42 FI probe, isolates MTL4CounterHeap per slot, compiles MetalFX FI off EmuThread, promotes partial-surface opaque sky/bg cover over everDrawn to TBDR tile clear) \u2014 plus RewindBox Flutter & iOS bridge fixes reviewed on Claude (built-in HD 2D 5x5 directional xBRZ mode 76bf575c9 + 1b1298c4e; DeSmuME Metal persist frameInterpTargetHz & sync nds/ds skin keys e93bf5245; UIAlertController popover scroll for Close game action 3659df297; nav-menu gamepad softlock fix, Beetle Metal pause/flush on background, and LibretroAchievements rc_client lock 9de25e148; prevent screen auto-lock across all 10 engines & key PS1 Metal dropdowns 8c646831c; MeloNX native malloc zone purge before launch 71275417d); retains NS2Pro, DesmumeMetalCore, ARMSX2Core ABI 11, XeniaCore 2.4.1, all 35 libretro cores, MeloNX dependencies, StikJIT, and donor 527 unchanged from 965; physical runtime on iPhone not yet measured.",
   "base": {
     "build": 965,
     "source": "6b7a2645fa74f6b670e1b9ff9779788a90721dda",
@@ -53,7 +53,7 @@
       "packaging": "build-utils/melonx/package_runtime.py",
       "image": "Frameworks/MeloNXCore.framework/MeloNXCore",
       "producerRoute": ".github/workflows/melonx-core.yml",
-      "pinSha256": "f4959374ecc2ae26f59b68a024a7d204802df3e5b74fcfbcf82d3003884c3a69"
+      "pinSha256": "3e646ad098c6c7c51cad57fe1fb7182ae01383592d323ff0aacd78be374e3c88"
     },
     "dolphin": {
       "mode": "replace",
@@ -527,8 +527,8 @@
       }
     ],
     "sourceOnly": [],
-    "freezeCommit": "1cb71c817eea4dab99c32d32d58e37786f38c98b",
-    "freezeTree": "62876d271abde3fdc22efeb519b6a814ae6907ad",
+    "freezeCommit": "2a2417f632ee29b38835d42a783c6cbf6805d950",
+    "freezeTree": "00fdbfe9e8261c280b8246b9b2121cb45989632c",
     "baseEffectiveDigest": "f1c1ce985450f0d8f9e8b3331539776fcb367a4f99a9c6802521bd7d4b867b7d",
     "inheritedDeferredPaths": [
       "build-utils/maintenance/actions-cleanup-2026-11-10-followup.json",
@@ -986,6 +986,18 @@
       {
         "commit": "1cb71c817eea4dab99c32d32d58e37786f38c98b",
         "subject": "chore(delivery): draft private IPA 966 manifest [skip ci]",
+        "role": "recipe",
+        "productPaths": 0
+      },
+      {
+        "commit": "b9591eb21f868cc39baace5d35467f1cac6721fd",
+        "subject": "[ipa-delivery:966] Private IPA 966 with all 6 updated pinned engines (RPCS3 983, MeloNX 995702484, Dolphin 8945c95c1, S2Arm 0505-0507, Azahar rc66, Beetle 0d8e4f09e) and RewindBox fixes",
+        "role": "recipe",
+        "productPaths": 0
+      },
+      {
+        "commit": "2a2417f632ee29b38835d42a783c6cbf6805d950",
+        "subject": "fix(melonx): correct packagedFingerprint in dma-core-pin.json for run 51114173381 [skip ci]",
         "role": "recipe",
         "productPaths": 0
       }
@@ -1944,7 +1956,7 @@
     },
     "replacedFingerprints": {
       "Frameworks/libRPCS3Core.dylib": "6b91ca66e61c6d9a879bce5d1081f69283255d9a0f2fac192c0bed35e1f43c98",
-      "Frameworks/MeloNXCore.framework/MeloNXCore": "67a4354af0650cc1612cfbdbaf94fbc11a2fd1dbe227a09f81b62483429ded09",
+      "Frameworks/MeloNXCore.framework/MeloNXCore": "ef63f7cb94ad97dc28886249d387553eae283b13c365a9d6b14b1ffd90c55064",
       "Frameworks/DolphinCore.framework/DolphinCore": "7847ed5f571f0d5787900db691cfd86a66e939806982dadf06a24e902d57aa4b"
     },
     "derivedMustChange": [
@@ -1982,8 +1994,8 @@
     "melonx-dependencies"
   ],
   "frozen": {
-    "at": "2026-12-22T17:41:03Z",
-    "commit": "1cb71c817eea4dab99c32d32d58e37786f38c98b",
+    "at": "2026-12-22T17:51:05Z",
+    "commit": "2a2417f632ee29b38835d42a783c6cbf6805d950",
     "tool": "standard_delivery.py freeze",
     "inCI": false
   }
