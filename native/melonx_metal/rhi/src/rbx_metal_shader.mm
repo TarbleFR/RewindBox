@@ -665,13 +665,21 @@ struct PendingArchiveAddGuard {
 constexpr uint32_t kMaxMetal4ArchiveShards = 127u; // primary + .s1..s127 = 128 shards max
 constexpr size_t   kMaxMetal4ArchiveKeys   = 65536u;
 constexpr uint64_t kMetal4KeysMagic        = 0x314B344D58425255ull; // "URBX M4K1"
-constexpr uint32_t kMetal4KeysVersion      = 1u;
+constexpr uint32_t kMetal4KeysVersionV1    = 1u;
+constexpr uint32_t kMetal4KeysVersion      = 2u;
+constexpr uint32_t kMetal4UnknownShardId   = UINT32_MAX;
 
 struct Metal4KeysHeader {
     uint64_t magic;
     uint32_t version;
     uint32_t count;
     uint64_t envHash;
+};
+
+struct Metal4KeyShardDiskEntry {
+    uint64_t key;
+    uint32_t shardId;
+    uint32_t reserved;
 };
 
 std::shared_ptr<rbx_metal::Metal4WorkerCompilerSlot> GetOrCreateWorkerCompilerSlot(
@@ -1155,7 +1163,7 @@ uint64_t ComputeMetal4ComputeArchiveKey(
 bool LoadMetal4ArchiveKeys(
     NSString *keysPath,
     uint64_t expectedEnvHash,
-    std::unordered_set<uint64_t> &outKeys,
+    std::unordered_map<uint64_t, uint32_t> &outShards,
     bool *outEnvMismatch) {
     if (outEnvMismatch) *outEnvMismatch = false;
     if (!keysPath) return false;
@@ -1163,19 +1171,34 @@ bool LoadMetal4ArchiveKeys(
     if (!data || data.length < sizeof(Metal4KeysHeader)) return false;
     Metal4KeysHeader hdr{};
     std::memcpy(&hdr, data.bytes, sizeof(hdr));
-    if (hdr.magic != kMetal4KeysMagic || hdr.version != kMetal4KeysVersion) return false;
+    if (hdr.magic != kMetal4KeysMagic ||
+        (hdr.version != kMetal4KeysVersionV1 && hdr.version != kMetal4KeysVersion)) {
+        return false;
+    }
     if (hdr.envHash != expectedEnvHash) {
         if (outEnvMismatch) *outEnvMismatch = true;
         return false;
     }
-    size_t maxCount = (data.length - sizeof(Metal4KeysHeader)) / sizeof(uint64_t);
-    size_t count = std::min({static_cast<size_t>(hdr.count), maxCount, kMaxMetal4ArchiveKeys});
     const uint8_t *raw = static_cast<const uint8_t *>(data.bytes) + sizeof(Metal4KeysHeader);
-    outKeys.reserve(count);
+    const size_t payloadBytes = data.length - sizeof(Metal4KeysHeader);
+    if (hdr.version == kMetal4KeysVersionV1) {
+        size_t maxCount = payloadBytes / sizeof(uint64_t);
+        size_t count = std::min({static_cast<size_t>(hdr.count), maxCount, kMaxMetal4ArchiveKeys});
+        outShards.reserve(count);
+        for (size_t i = 0; i < count; ++i) {
+            uint64_t key = 0ull;
+            std::memcpy(&key, raw + i * sizeof(uint64_t), sizeof(uint64_t));
+            outShards[key] = kMetal4UnknownShardId;
+        }
+        return true;
+    }
+    size_t maxCount = payloadBytes / sizeof(Metal4KeyShardDiskEntry);
+    size_t count = std::min({static_cast<size_t>(hdr.count), maxCount, kMaxMetal4ArchiveKeys});
+    outShards.reserve(count);
     for (size_t i = 0; i < count; ++i) {
-        uint64_t key = 0ull;
-        std::memcpy(&key, raw + i * sizeof(uint64_t), sizeof(uint64_t));
-        outKeys.insert(key);
+        Metal4KeyShardDiskEntry entry{};
+        std::memcpy(&entry, raw + i * sizeof(Metal4KeyShardDiskEntry), sizeof(entry));
+        outShards[entry.key] = entry.shardId;
     }
     return true;
 }
@@ -1183,22 +1206,22 @@ bool LoadMetal4ArchiveKeys(
 void SaveMetal4ArchiveKeys(
     NSString *keysPath,
     uint64_t envHash,
-    const std::vector<uint64_t> &keys) {
-    if (!keysPath || keys.empty()) return;
+    const std::vector<Metal4KeyShardDiskEntry> &entries) {
+    if (!keysPath || entries.empty()) return;
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *dirPath = [keysPath stringByDeletingLastPathComponent];
     if (dirPath.length > 0 && ![fm fileExistsAtPath:dirPath]) {
         [fm createDirectoryAtPath:dirPath withIntermediateDirectories:YES attributes:nil error:nil];
     }
-    size_t count = std::min(keys.size(), kMaxMetal4ArchiveKeys);
+    size_t count = std::min(entries.size(), kMaxMetal4ArchiveKeys);
     Metal4KeysHeader hdr{};
     hdr.magic = kMetal4KeysMagic;
     hdr.version = kMetal4KeysVersion;
     hdr.count = static_cast<uint32_t>(count);
     hdr.envHash = envHash;
-    NSMutableData *buf = [NSMutableData dataWithCapacity:sizeof(hdr) + count * sizeof(uint64_t)];
+    NSMutableData *buf = [NSMutableData dataWithCapacity:sizeof(hdr) + count * sizeof(Metal4KeyShardDiskEntry)];
     [buf appendBytes:&hdr length:sizeof(hdr)];
-    [buf appendBytes:keys.data() length:count * sizeof(uint64_t)];
+    [buf appendBytes:entries.data() length:count * sizeof(Metal4KeyShardDiskEntry)];
     NSString *tmpPath = [keysPath stringByAppendingString:@".tmp"];
     if (![buf writeToFile:tmpPath atomically:NO]) {
         [fm removeItemAtPath:tmpPath error:nil];
@@ -1933,14 +1956,14 @@ rbx_metal_status_t rbx_metal_archive_open(
             if (@available(iOS 26.0, macOS 26.0, *)) {
                 const uint64_t envHash = ComputeMetal4EnvHash(mtlDev);
                 std::vector<rbx_metal::ReadArchive4Entry> readArchives4;
-                std::unordered_set<uint64_t> archivedPsoHashes;
+                std::unordered_map<uint64_t, uint32_t> archivedPsoShards;
                 bool hasWrittenPrimary = false;
                 uint32_t nextShardIndex = 1u;
 
                 NSString *keysPath = basePathStr ? [basePathStr stringByAppendingString:@".keys"] : nil;
                 bool envMismatch = false;
                 if (keysPath && [fm fileExistsAtPath:keysPath]) {
-                    LoadMetal4ArchiveKeys(keysPath, envHash, archivedPsoHashes, &envMismatch);
+                    LoadMetal4ArchiveKeys(keysPath, envHash, archivedPsoShards, &envMismatch);
                     if (envMismatch) {
                         NSLog(@"[RewindBoxMetalRHI] Archive env changed (OS/GPU update); clearing stale Metal 4 archive shards");
                         [fm removeItemAtPath:basePathStr error:nil];
@@ -1949,7 +1972,7 @@ rbx_metal_status_t rbx_metal_archive_open(
                             NSString *sp = [NSString stringWithFormat:@"%@.s%u", basePathStr, s];
                             [fm removeItemAtPath:sp error:nil];
                         }
-                        archivedPsoHashes.clear();
+                        archivedPsoShards.clear();
                     }
                 }
 
@@ -1977,13 +2000,16 @@ rbx_metal_status_t rbx_metal_archive_open(
                 };
 
                 if (basePathStr) {
+                    std::unordered_set<uint32_t> loadedShardIds;
                     uint64_t primaryBytes = 0ull;
                     if (id primary = openArchive4AtPath(basePathStr, true, &primaryBytes)) {
                         readArchives4.push_back(rbx_metal::ReadArchive4Entry{
                             std::string([basePathStr UTF8String]),
                             primary,
-                            primaryBytes
+                            primaryBytes,
+                            0u
                         });
+                        loadedShardIds.insert(0u);
                         hasWrittenPrimary = true;
                     }
                     uint32_t freeShard = 0u;
@@ -2000,8 +2026,10 @@ rbx_metal_status_t rbx_metal_archive_open(
                             readArchives4.push_back(rbx_metal::ReadArchive4Entry{
                                 std::string([shardPath UTF8String]),
                                 shard,
-                                shardBytes
+                                shardBytes,
+                                s
                             });
+                            loadedShardIds.insert(s);
                             if (shardBytes < smallestBytes) {
                                 smallestBytes = shardBytes;
                                 smallestShard = s;
@@ -2011,8 +2039,19 @@ rbx_metal_status_t rbx_metal_archive_open(
                         }
                     }
                     nextShardIndex = (freeShard != 0u) ? freeShard : smallestShard;
-                    if ((readArchives4.empty() || anyShardDropped) && !archivedPsoHashes.empty()) {
-                        archivedPsoHashes.clear();
+                    if (readArchives4.empty()) {
+                        archivedPsoShards.clear();
+                    } else if (!archivedPsoShards.empty()) {
+                        for (auto it = archivedPsoShards.begin(); it != archivedPsoShards.end();) {
+                            const uint32_t sid = it->second;
+                            const bool missingIndexed = (sid != kMetal4UnknownShardId && loadedShardIds.count(sid) == 0u);
+                            const bool staleLegacy = (anyShardDropped && sid == kMetal4UnknownShardId);
+                            if (missingIndexed || staleLegacy) {
+                                it = archivedPsoShards.erase(it);
+                            } else {
+                                ++it;
+                            }
+                        }
                     }
                 }
 
@@ -2026,10 +2065,10 @@ rbx_metal_status_t rbx_metal_archive_open(
                     ctx->stageDiskCache = std::move(stageCache);
                 }
                 size_t loadedShards = readArchives4.size();
-                size_t loadedKeys = archivedPsoHashes.size();
+                size_t loadedKeys = archivedPsoShards.size();
                 rbx_metal::ArchiveRecord rec;
                 rec.readArchives4 = std::move(readArchives4);
-                rec.archivedPsoHashes = std::move(archivedPsoHashes);
+                rec.archivedPsoShards = std::move(archivedPsoShards);
                 rec.basePath = (utf8_path && utf8_path[0] != '\0') ? std::string(utf8_path) : std::string();
                 rec.envHash = envHash;
                 rec.nextShardIndex = nextShardIndex;
@@ -2329,17 +2368,23 @@ rbx_metal_status_t rbx_metal_archive_serialize(
 
                     std::string dstPathStr([dstPath UTF8String]);
                     if (sameAsBase) {
-                        // Evict any open MTL4Archive mapping of dstPath before replacing its backing file.
+                        // Evict any open MTL4Archive mapping and key index entries of targetShard before replacing its file.
                         std::lock_guard<std::mutex> lock(ctx->mutex);
                         auto it = ctx->archives.find(archive);
                         if (it != ctx->archives.end()) {
                             auto &ra = it->second.readArchives4;
                             ra.erase(
                                 std::remove_if(ra.begin(), ra.end(), [&](const rbx_metal::ReadArchive4Entry &e) {
-                                    return e.path == dstPathStr;
+                                    return e.path == dstPathStr || e.shardId == targetShard;
                                 }),
                                 ra.end());
+                            auto &shardsMap = it->second.archivedPsoShards;
+                            for (auto mit = shardsMap.begin(); mit != shardsMap.end();) {
+                                if (mit->second == targetShard) mit = shardsMap.erase(mit);
+                                else ++mit;
+                            }
                             ctx->archiveShardsLoaded = static_cast<uint32_t>(ra.size());
+                            ctx->archiveKeysLoaded = static_cast<uint32_t>(shardsMap.size());
                         }
                     }
 
@@ -2392,16 +2437,18 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                                 it->second.readArchives4.push_back(rbx_metal::ReadArchive4Entry{
                                     dstPathStr,
                                     reloaded,
-                                    dstBytes
+                                    dstBytes,
+                                    targetShard
                                 });
                                 ctx->archiveShardsLoaded = static_cast<uint32_t>(it->second.readArchives4.size());
-                            }
-                            for (uint64_t hk : batch.capturedHashes) {
-                                if (it->second.archivedPsoHashes.size() < kMaxMetal4ArchiveKeys) {
-                                    it->second.archivedPsoHashes.insert(hk);
+                                for (uint64_t hk : batch.capturedHashes) {
+                                    if (it->second.archivedPsoShards.size() < kMaxMetal4ArchiveKeys ||
+                                        it->second.archivedPsoShards.count(hk) != 0u) {
+                                        it->second.archivedPsoShards[hk] = targetShard;
+                                    }
                                 }
                             }
-                            ctx->archiveKeysLoaded = static_cast<uint32_t>(it->second.archivedPsoHashes.size());
+                            ctx->archiveKeysLoaded = static_cast<uint32_t>(it->second.archivedPsoShards.size());
                         }
                     }
                 }
@@ -2409,12 +2456,15 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                 size_t totalKeys = 0u;
                 uint32_t totalShards = 0u;
                 if (anySucceeded && sameAsBase) {
-                    std::vector<uint64_t> keysSnap;
+                    std::vector<Metal4KeyShardDiskEntry> keysSnap;
                     {
                         std::lock_guard<std::mutex> lock(ctx->mutex);
                         auto it = ctx->archives.find(archive);
                         if (it != ctx->archives.end()) {
-                            keysSnap.assign(it->second.archivedPsoHashes.begin(), it->second.archivedPsoHashes.end());
+                            keysSnap.reserve(it->second.archivedPsoShards.size());
+                            for (const auto &kv : it->second.archivedPsoShards) {
+                                keysSnap.push_back(Metal4KeyShardDiskEntry{ kv.first, kv.second, 0u });
+                            }
                             totalKeys = keysSnap.size();
                             totalShards = static_cast<uint32_t>(it->second.readArchives4.size());
                         }
@@ -2602,7 +2652,7 @@ rbx_metal_status_t rbx_metal_archive_probe_render(
         auto ait = ctx->archives.find(archive);
         if (ait == ctx->archives.end() ||
             ait->second.readArchives4.empty() ||
-            ait->second.archivedPsoHashes.empty()) {
+            ait->second.archivedPsoShards.empty()) {
             return RBX_METAL_OK;
         }
     }
@@ -2639,7 +2689,7 @@ rbx_metal_status_t rbx_metal_archive_probe_render(
         auto ait = ctx->archives.find(archive);
         if (ait != ctx->archives.end() &&
             !ait->second.readArchives4.empty() &&
-            ait->second.archivedPsoHashes.count(m4Key) != 0u) {
+            ait->second.archivedPsoShards.count(m4Key) != 0u) {
             *out_in_archive = 1u;
         }
     }
@@ -3872,6 +3922,8 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
     id<MTLBinaryArchive> writeArchive = nil;
     std::vector<id<MTLBinaryArchive>> readArchives;
     std::vector<id> readArchives4;
+    id targetArchive4 = nil;
+    bool archive4KeysExhaustive = false;
     std::shared_ptr<std::mutex> archiveMutex;
     std::shared_ptr<std::atomic<uint32_t>> archivedCount;
     std::shared_ptr<std::atomic<uint32_t>> pendingArchiveAdds;
@@ -3934,13 +3986,39 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
             if (ait != ctx->archives.end()) {
                 writeArchive = ait->second.writeArchive ? ait->second.writeArchive : ait->second.archive;
                 readArchives = ait->second.readArchives;
-                readArchives4.reserve(ait->second.readArchives4.size());
-                for (const auto &entry : ait->second.readArchives4) {
-                    if (entry.archive) readArchives4.push_back(entry.archive);
+#if RBX_HAS_METAL4_SDK
+                archive4KeysExhaustive = (!ait->second.archivedPsoShards.empty() &&
+                                          ait->second.archivedPsoShards.size() < kMaxMetal4ArchiveKeys);
+                if (useM4Pipelines && m4ArchiveKey != 0ull && !ait->second.readArchives4.empty()) {
+                    auto kit = ait->second.archivedPsoShards.find(m4ArchiveKey);
+                    if (kit != ait->second.archivedPsoShards.end()) {
+                        const uint32_t hintShard = kit->second;
+                        if (hintShard != kMetal4UnknownShardId) {
+                            for (const auto &entry : ait->second.readArchives4) {
+                                if (entry.shardId == hintShard && entry.archive) {
+                                    targetArchive4 = entry.archive;
+                                    break;
+                                }
+                            }
+                            knownInArchive4 = (targetArchive4 != nil);
+                        } else {
+                            knownInArchive4 = true;
+                        }
+                    }
                 }
-                if (useM4Pipelines && m4ArchiveKey != 0ull && !readArchives4.empty()) {
-                    knownInArchive4 = (ait->second.archivedPsoHashes.count(m4ArchiveKey) != 0u);
+                if (targetArchive4 == nil && (knownInArchive4 || !archive4KeysExhaustive)) {
+                    readArchives4.reserve(ait->second.readArchives4.size());
+                    for (const auto &entry : ait->second.readArchives4) {
+                        if (entry.archive) readArchives4.push_back(entry.archive);
+                    }
+                    if (knownInArchive4 && readArchives4.empty()) {
+                        knownInArchive4 = false;
+                    }
                 }
+#else
+                (void)archive4KeysExhaustive;
+                (void)targetArchive4;
+#endif
                 archiveMutex = ait->second.archiveMutex;
                 archivedCount = ait->second.archivedCount;
                 pendingArchiveAdds = ait->second.pendingArchiveAdds;
@@ -4303,8 +4381,13 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                 // Use Apple's official Metal 4 lookupArchives path via MTL4CompilerTaskOptions
                 // instead of direct [MTL4Archive newRenderPipelineStateWithDescriptor:error:]
                 // (which misses stage binaries and can abort on AGXMetalG17P).
+                // When the v2 shard index identifies the exact owning shard, pass ONLY that 1
+                // MTL4Archive instead of scanning all 50-60 shards; on cold misses with an active
+                // key index, omit lookupArchives completely so cold compiles skip O(shards) scans.
                 NSMutableArray<id<MTL4Archive>> *archList4 = nil;
-                if (!readArchives4.empty()) {
+                if (targetArchive4 != nil) {
+                    archList4 = [NSMutableArray arrayWithObject:(id<MTL4Archive>)targetArchive4];
+                } else if (!readArchives4.empty()) {
                     archList4 = [NSMutableArray arrayWithCapacity:readArchives4.size()];
                     for (id aObj : readArchives4) {
                         if (aObj) [archList4 addObject:(id<MTL4Archive>)aObj];
@@ -4321,8 +4404,8 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                     std::lock_guard<std::mutex> lk(ctx->mutex);
                     auto ait = ctx->archives.find(desc->binary_archive);
                     if (ait != ctx->archives.end()) {
-                        ait->second.archivedPsoHashes.erase(m4ArchiveKey);
-                        ctx->archiveKeysLoaded = static_cast<uint32_t>(ait->second.archivedPsoHashes.size());
+                        ait->second.archivedPsoShards.erase(m4ArchiveKey);
+                        ctx->archiveKeysLoaded = static_cast<uint32_t>(ait->second.archivedPsoShards.size());
                     }
                 };
 
@@ -4664,6 +4747,7 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
     id<MTLBinaryArchive> writeArchive = nil;
     std::vector<id<MTLBinaryArchive>> readArchives;
     std::vector<id> readArchives4;
+    id targetArchive4 = nil;
     std::shared_ptr<std::mutex> archiveMutex;
     std::shared_ptr<std::atomic<uint32_t>> archivedCount;
     std::shared_ptr<std::atomic<uint32_t>> pendingArchiveAdds;
@@ -4705,10 +4789,6 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
             if (ait != ctx->archives.end()) {
                 writeArchive = ait->second.writeArchive ? ait->second.writeArchive : ait->second.archive;
                 readArchives = ait->second.readArchives;
-                readArchives4.reserve(ait->second.readArchives4.size());
-                for (const auto &entry : ait->second.readArchives4) {
-                    if (entry.archive) readArchives4.push_back(entry.archive);
-                }
                 archiveMutex = ait->second.archiveMutex;
                 archivedCount = ait->second.archivedCount;
                 pendingArchiveAdds = ait->second.pendingArchiveAdds;
@@ -4736,6 +4816,7 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
         (void)csMslHash;
         (void)csPreciseMath;
         (void)knownInArchive4;
+        (void)targetArchive4;
 
 #if RBX_HAS_METAL4_SDK
         if (useM4Pipelines && csLib) {
@@ -4745,11 +4826,36 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
                 keyStub.entryName = csEntryName;
                 keyStub.preciseMath = csPreciseMath;
                 const uint64_t m4ComputeKey = ComputeMetal4ComputeArchiveKey(keyStub, static_cast<uint64_t>(maxTgThreads));
-                if (archive_handle != 0 && !readArchives4.empty()) {
+                if (archive_handle != 0) {
                     std::lock_guard<std::mutex> lk(ctx->mutex);
                     auto ait = ctx->archives.find(archive_handle);
-                    if (ait != ctx->archives.end()) {
-                        knownInArchive4 = (ait->second.archivedPsoHashes.count(m4ComputeKey) != 0u);
+                    if (ait != ctx->archives.end() && !ait->second.readArchives4.empty()) {
+                        const bool keysExhaustive = (!ait->second.archivedPsoShards.empty() &&
+                                                     ait->second.archivedPsoShards.size() < kMaxMetal4ArchiveKeys);
+                        auto kit = ait->second.archivedPsoShards.find(m4ComputeKey);
+                        if (kit != ait->second.archivedPsoShards.end()) {
+                            const uint32_t hintShard = kit->second;
+                            if (hintShard != kMetal4UnknownShardId) {
+                                for (const auto &entry : ait->second.readArchives4) {
+                                    if (entry.shardId == hintShard && entry.archive) {
+                                        targetArchive4 = entry.archive;
+                                        break;
+                                    }
+                                }
+                                knownInArchive4 = (targetArchive4 != nil);
+                            } else {
+                                knownInArchive4 = true;
+                            }
+                        }
+                        if (targetArchive4 == nil && (knownInArchive4 || !keysExhaustive)) {
+                            readArchives4.reserve(ait->second.readArchives4.size());
+                            for (const auto &entry : ait->second.readArchives4) {
+                                if (entry.archive) readArchives4.push_back(entry.archive);
+                            }
+                            if (knownInArchive4 && readArchives4.empty()) {
+                                knownInArchive4 = false;
+                            }
+                        }
                     }
                 }
 
@@ -4761,7 +4867,9 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
                 cp4.maxTotalThreadsPerThreadgroup = maxTgThreads;
 
                 NSMutableArray<id<MTL4Archive>> *archList4 = nil;
-                if (!readArchives4.empty()) {
+                if (targetArchive4 != nil) {
+                    archList4 = [NSMutableArray arrayWithObject:(id<MTL4Archive>)targetArchive4];
+                } else if (!readArchives4.empty()) {
                     archList4 = [NSMutableArray arrayWithCapacity:readArchives4.size()];
                     for (id aObj : readArchives4) {
                         if (aObj) [archList4 addObject:(id<MTL4Archive>)aObj];
@@ -4778,8 +4886,8 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
                     std::lock_guard<std::mutex> lk(ctx->mutex);
                     auto ait = ctx->archives.find(archive_handle);
                     if (ait != ctx->archives.end()) {
-                        ait->second.archivedPsoHashes.erase(m4ComputeKey);
-                        ctx->archiveKeysLoaded = static_cast<uint32_t>(ait->second.archivedPsoHashes.size());
+                        ait->second.archivedPsoShards.erase(m4ComputeKey);
+                        ctx->archiveKeysLoaded = static_cast<uint32_t>(ait->second.archivedPsoShards.size());
                     }
                 };
 

@@ -258,6 +258,7 @@ struct ReadArchive4Entry {
     std::string path;
     id archive = nil;          // immutable id<MTL4Archive>
     uint64_t bytes = 0ull;
+    uint32_t shardId = 0u;     // 0 = primary, 1..127 = .sN shard
 };
 
 struct StageDiskIndexEntry {
@@ -489,7 +490,7 @@ struct ArchiveRecord {
     id<MTLBinaryArchive> archive = nil;
     std::vector<id<MTLBinaryArchive>> readArchives;
     std::vector<ReadArchive4Entry> readArchives4; // immutable id<MTL4Archive> handles + paths loaded from disk / flushed shards
-    std::unordered_set<uint64_t> archivedPsoHashes; // Metal 4 archive keys known to be persisted in readArchives4
+    std::unordered_map<uint64_t, uint32_t> archivedPsoShards; // Metal 4 archive key -> shardId (0=primary, 1..127=.sN, UINT32_MAX=legacy v1)
     id<MTLBinaryArchive> writeArchive = nil;
     std::string basePath;
     uint64_t envHash = 0ull;
