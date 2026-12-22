@@ -2362,6 +2362,7 @@ rbx_metal_status_t rbx_metal_device_create(
                     rbx_metal::DiscardActiveMetal4CmdsLocked(lockedCtx.get());
                     lockedCtx->argRingActiveDirty = false;
                     lockedCtx->uploadRingActiveDirty = false;
+                    lockedCtx->privateScratchRingActiveDirty = false;
                     pendingCmd = lockedCtx->lastSubmittedCmd;
                     lockedCtx->lastSubmittedCmd = nil;
                 }

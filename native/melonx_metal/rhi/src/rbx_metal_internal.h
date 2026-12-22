@@ -218,14 +218,16 @@ inline constexpr uint32_t kMaxOcclusionQuerySlots       = 16384u;
 inline constexpr uint32_t kBufferSizeSlot               = 29u;
 inline constexpr uint64_t kArgRingChunkBytes            = 4ull * 1024ull * 1024ull;
 inline constexpr uint64_t kUploadRingChunkBytes         = 2ull * 1024ull * 1024ull;
+inline constexpr uint64_t kPrivateScratchRingChunkBytes = 4ull * 1024ull * 1024ull;
 inline constexpr uint32_t kMaxFramesInFlight            = 3u;
 #if TARGET_OS_OSX
 inline constexpr size_t   kMaxCompiledShaderCache       = 4096u;
 #else
 inline constexpr size_t   kMaxCompiledShaderCache       = 192u;
 #endif
-inline constexpr size_t   kMaxArgRingPoolChunks         = 4u;
-inline constexpr size_t   kMaxUploadRingPoolChunks      = 4u;
+inline constexpr size_t   kMaxArgRingPoolChunks            = 4u;
+inline constexpr size_t   kMaxUploadRingPoolChunks         = 4u;
+inline constexpr size_t   kMaxPrivateScratchRingPoolChunks = 4u;
 inline constexpr size_t   kMaxTboFallbackPoolBuffers       = 32u;
 inline constexpr uint64_t kMaxTboFallbackPoolBytes         = 32ull * 1024ull * 1024ull;
 inline constexpr uint64_t kMaxTboFallbackSingleBufferBytes = 4ull * 1024ull * 1024ull;
@@ -980,6 +982,15 @@ struct DeviceContext {
     bool uploadRingFreeVolatile = false;
     std::deque<RingRetiredChunk> uploadRingRetired;
     std::vector<id<MTLBuffer>> uploadRingFree;
+    id<MTLBuffer> privateScratchRingActive = nil;
+    uint64_t privateScratchRingActiveLen = 0;
+    uint64_t privateScratchRingOffset = 0;
+    uint64_t privateScratchRingActiveLastSeq = 0;
+    uint64_t privateScratchRingActiveLastM4Tick = 0;
+    bool privateScratchRingActiveDirty = false;
+    bool privateScratchRingFreeVolatile = false;
+    std::deque<RingRetiredChunk> privateScratchRingRetired;
+    std::vector<id<MTLBuffer>> privateScratchRingFree;
     ActiveStageArgs activeStageArgs[3];
     std::chrono::steady_clock::time_point renderPassStartedAt{};
     std::atomic<uint32_t> stageTextureMismatchWarnCount{0};
@@ -1337,7 +1348,8 @@ bool EncodeCopyBufferToTextureLocked(
     NSUInteger dstLevel,
     MTLOrigin dstOrigin,
     MTLBlitOption options,
-    bool srcIsImmutableStaging = false);
+    bool srcIsImmutableStaging = false,
+    uint64_t srcByteSizeOverride = 0ull);
 bool EncodeCopyTextureToBufferLocked(
     DeviceContext *ctx,
     id<MTLTexture> src,
@@ -1374,7 +1386,10 @@ bool EncodeInternalComputeDispatchLocked(
     id<MTLTexture> t0,
     id<MTLTexture> t1,
     MTLSize gridThreads,
-    MTLSize tgSize);
+    MTLSize tgSize,
+    uint64_t b0Size = 0ull,
+    uint64_t b1Size = 0ull,
+    bool b0IsImmutableStaging = false);
 rbx_metal_status_t EncodeDedicatedReadbackCopyBufferUnlocked(
     std::unique_lock<std::mutex> &lk,
     DeviceContext *ctx,
@@ -1465,6 +1480,12 @@ bool AllocateArgSpaceLocked(
     id<MTLBuffer> *outBuf,
     uint64_t *outOffset);
 bool AllocateUploadSpaceLocked(
+    DeviceContext *ctx,
+    uint64_t sizeBytes,
+    uint64_t alignBytes,
+    id<MTLBuffer> *outBuf,
+    uint64_t *outOffset);
+bool AllocatePrivateScratchSpaceLocked(
     DeviceContext *ctx,
     uint64_t sizeBytes,
     uint64_t alignBytes,

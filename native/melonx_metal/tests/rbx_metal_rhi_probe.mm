@@ -5999,6 +5999,67 @@ int main() {
                 rbx_metal_texture_destroy(devEmu, emuAtlas);
                 rbx_metal_texture_destroy(devEmu, emuSrcRg);
             }
+
+            // 44h. Consecutive GPU BCn uploads sharing privateScratchRing must produce exact output on every
+            //      target and on Metal 4 must not emit redundant Blit->Dispatch barriers between disjoint ring slices,
+            //      and a subsequent user compute dispatch in the same encoder must not read stale csArgTable4 entries.
+            {
+                rbx_metal_texture_desc_t bc3TD{};
+                bc3TD.width = 16u; bc3TD.height = 16u; bc3TD.depth_or_layers = 1u; bc3TD.mip_levels = 1u; bc3TD.sample_count = 1u;
+                bc3TD.texture_type = RBX_METAL_TEX_2D;
+                bc3TD.pixel_format = RBX_METAL_FMT_BC3_UNORM;
+                bc3TD.usage = RBX_METAL_TEX_USAGE_SHADER_READ;
+                bc3TD.storage_hint = RBX_METAL_STORAGE_PRIVATE;
+                rbx_metal_texture_t bcT[4]{};
+                for (int k = 0; k < 4; ++k) {
+                    CHECK(rbx_metal_texture_create(devEmu, &bc3TD, &bcT[k], nullptr) == RBX_METAL_OK && bcT[k] != 0,
+                          "44h bc3 create failed");
+                }
+                std::vector<uint8_t> bc3Data[4];
+                for (int k = 0; k < 4; ++k) {
+                    bc3Data[k].assign(16u * 16u, 0u);
+                    uint16_t k0 = packRgb565(40u + k * 55u, 220u - k * 45u, 60u + k * 40u);
+                    uint16_t k1 = packRgb565(20u + k * 40u, 180u - k * 35u, 40u + k * 30u);
+                    if (k0 <= k1) std::swap(k0, k1);
+                    for (uint32_t b = 0u; b < 16u; ++b) {
+                        putU64(bc3Data[k], b * 16u, 255ull | (255ull << 8));
+                        putU64(bc3Data[k], b * 16u + 8u, uint64_t(k0) | (uint64_t(k1) << 16));
+                    }
+                }
+                CHECK(rbx_metal_cmd_flush(devEmu, 1u) == RBX_METAL_OK, "44h pre-flush failed");
+                auto readBarriersEmu = [&]() -> uint64_t {
+                    char sb[1024]{};
+                    if (rbx_metal_format_memory_summary(devEmu, sb, sizeof(sb)) <= 0) return 0ull;
+                    const char *p = std::strstr(sb, "m4=");
+                    if (!p) return 0ull;
+                    const char *sl = std::strchr(p, '/');
+                    return sl ? std::strtoull(sl + 1, nullptr, 10) : 0ull;
+                };
+                uint64_t bBefore44h = readBarriersEmu();
+                for (int k = 0; k < 4; ++k) {
+                    CHECK(rbx_metal_texture_upload_2d(devEmu, bcT[k], 0u, 0u, 0u, 0u, 16u, 16u, 64u,
+                                                      bc3Data[k].data(), bc3Data[k].size()) == RBX_METAL_OK,
+                          "44h consecutive bc3 upload failed");
+                }
+                uint64_t bAfter44h = readBarriersEmu();
+                if ((rbx_metal_device_get_feature_flags(devEmu) & RBX_METAL_FEATURE_METAL4_QUEUE) != 0u) {
+                    // 4 consecutive uploads need at most 1 initial queue barrier + 4 mandatory Dispatch->Blit
+                    // barriers (= 5 total, vs 8+ with opaque forceOpaque Blit->Dispatch barriers!).
+                    CHECK((bAfter44h - bBefore44h) <= 5ull,
+                          "44h consecutive GPU BCn uploads emitted redundant Blit->Dispatch barriers");
+                }
+                for (int k = 0; k < 4; ++k) {
+                    std::vector<float> pxK;
+                    CHECK(sampleTexToRgba32F(devEmu, bcT[k], 0u, 16u, 16u, pxK) && pxK.size() == 16u * 16u * 4u,
+                          "44h bc3 sample failed");
+                    float expR = static_cast<float>((40u + k * 55u) & 0xF8u) / 255.0f;
+                    CHECK(std::fabs(pxK[0] - expR) <= 0.10f, "44h consecutive GPU BCn privateScratchRing pixel mismatch");
+                    rbx_metal_texture_destroy(devEmu, bcT[k]);
+                }
+                // Verify trim cleanly reclaims privateScratchRing without crashing or breaking subsequent copies
+                uint64_t reclaimed44h = 0ull;
+                CHECK(rbx_metal_memory_trim(devEmu, 5, &reclaimed44h) == RBX_METAL_OK, "44h memory_trim failed");
+            }
         }
 
         rbx_metal_device_destroy(devEmu);

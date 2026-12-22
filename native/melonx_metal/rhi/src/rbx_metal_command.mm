@@ -381,6 +381,24 @@ void ReclaimCompletedRingChunksLocked(DeviceContext *ctx, bool forceAll) {
             UntrackResidencyResourceLocked(ctx, b, len);
         }
     }
+
+    while (!ctx->privateScratchRingRetired.empty()) {
+        const auto &front = ctx->privateScratchRingRetired.front();
+        if (!forceAll &&
+            (front.retireSeq > completedSeq || (!m4Idle && front.retireM4Tick > doneM4))) {
+            break;
+        }
+        id<MTLBuffer> b = front.buffer;
+        ctx->privateScratchRingRetired.pop_front();
+        if (!b) continue;
+        uint64_t len = static_cast<uint64_t>([b length]);
+        if (!forceAll && len <= kPrivateScratchRingChunkBytes &&
+            ctx->privateScratchRingFree.size() < kMaxPrivateScratchRingPoolChunks) {
+            ctx->privateScratchRingFree.push_back(b);
+        } else {
+            UntrackResidencyResourceLocked(ctx, b, len);
+        }
+    }
 }
 
 void NoteRingChunksCommittedLocked(DeviceContext *ctx, uint64_t cmdSeq, uint64_t m4Tick) {
@@ -394,6 +412,11 @@ void NoteRingChunksCommittedLocked(DeviceContext *ctx, uint64_t cmdSeq, uint64_t
         if (cmdSeq > ctx->uploadRingActiveLastSeq) ctx->uploadRingActiveLastSeq = cmdSeq;
         if (m4Tick > ctx->uploadRingActiveLastM4Tick) ctx->uploadRingActiveLastM4Tick = m4Tick;
         ctx->uploadRingActiveDirty = false;
+    }
+    if (ctx->privateScratchRingActive && ctx->privateScratchRingActiveDirty) {
+        if (cmdSeq > ctx->privateScratchRingActiveLastSeq) ctx->privateScratchRingActiveLastSeq = cmdSeq;
+        if (m4Tick > ctx->privateScratchRingActiveLastM4Tick) ctx->privateScratchRingActiveLastM4Tick = m4Tick;
+        ctx->privateScratchRingActiveDirty = false;
     }
     ReclaimCompletedRingChunksLocked(ctx, false);
 }
@@ -446,6 +469,22 @@ void ReleaseRingPoolsLocked(
                 reclaimed += len;
             }
         }
+        if (ctx->privateScratchRingActive) {
+            id<MTLBuffer> b = ctx->privateScratchRingActive;
+            uint64_t len = ctx->privateScratchRingActiveLen;
+            ctx->privateScratchRingActive = nil;
+            ctx->privateScratchRingActiveLen = 0;
+            ctx->privateScratchRingOffset = 0;
+            ctx->privateScratchRingActiveLastSeq = 0;
+            ctx->privateScratchRingActiveLastM4Tick = 0;
+            ctx->privateScratchRingActiveDirty = false;
+            if (len <= kPrivateScratchRingChunkBytes && ctx->privateScratchRingFree.size() < keepFreeCount) {
+                ctx->privateScratchRingFree.push_back(b);
+            } else {
+                UntrackResidencyResourceLocked(ctx, b, len);
+                reclaimed += len;
+            }
+        }
     }
 
     while (ctx->argRingFree.size() > keepFreeCount) {
@@ -472,6 +511,18 @@ void ReleaseRingPoolsLocked(
             reclaimed += len;
         }
     }
+    while (ctx->privateScratchRingFree.size() > keepFreeCount) {
+        id<MTLBuffer> b = ctx->privateScratchRingFree.back();
+        ctx->privateScratchRingFree.pop_back();
+        if (b) {
+            uint64_t len = static_cast<uint64_t>([b length]);
+            if (ctx->privateScratchRingFreeVolatile) {
+                [b setPurgeableState:MTLPurgeableStateNonVolatile];
+            }
+            UntrackResidencyResourceLocked(ctx, b, len);
+            reclaimed += len;
+        }
+    }
 
     if (markRemainingVolatile) {
         for (id<MTLBuffer> b : ctx->argRingFree) {
@@ -482,9 +533,14 @@ void ReleaseRingPoolsLocked(
             if (b) [b setPurgeableState:MTLPurgeableStateVolatile];
         }
         if (!ctx->uploadRingFree.empty()) ctx->uploadRingFreeVolatile = true;
+        for (id<MTLBuffer> b : ctx->privateScratchRingFree) {
+            if (b) [b setPurgeableState:MTLPurgeableStateVolatile];
+        }
+        if (!ctx->privateScratchRingFree.empty()) ctx->privateScratchRingFreeVolatile = true;
     } else {
         if (ctx->argRingFree.empty()) ctx->argRingFreeVolatile = false;
         if (ctx->uploadRingFree.empty()) ctx->uploadRingFreeVolatile = false;
+        if (ctx->privateScratchRingFree.empty()) ctx->privateScratchRingFreeVolatile = false;
     }
 
     if (outReclaimedBytes) {
@@ -665,6 +721,89 @@ bool AllocateUploadSpaceLocked(
     *outBuf = ctx->uploadRingActive;
     *outOffset = alignedOff;
     ctx->uploadRingOffset = alignedOff + sizeBytes;
+    return true;
+}
+
+bool AllocatePrivateScratchSpaceLocked(
+    DeviceContext *ctx,
+    uint64_t sizeBytes,
+    uint64_t alignBytes,
+    id<MTLBuffer> *outBuf,
+    uint64_t *outOffset) {
+    if (!ctx || !ctx->asyncState || !outBuf || !outOffset || sizeBytes == 0u) return false;
+    uint64_t align = std::max<uint64_t>(alignBytes, 256ull);
+    uint64_t alignedOff = (ctx->privateScratchRingOffset + align - 1ull) & ~(align - 1ull);
+    // Persistent StorageModePrivate ring for GPU BCn transcode outputs and intermediate texture/buffer
+    // copies — tracked once in residencySet (eliminates per-upload MTLBuffer alloc + [tset commit] IOKit).
+    if (ctx->privateScratchRingActive && alignedOff + sizeBytes <= ctx->privateScratchRingActiveLen) {
+        *outBuf = ctx->privateScratchRingActive;
+        *outOffset = alignedOff;
+        ctx->privateScratchRingOffset = alignedOff + sizeBytes;
+        ctx->privateScratchRingActiveDirty = true;
+        return true;
+    }
+
+    if (ctx->privateScratchRingActive) {
+        uint64_t retireSeq = ctx->privateScratchRingActiveDirty
+            ? (ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1ull)
+            : ctx->privateScratchRingActiveLastSeq;
+        uint64_t retireM4 = ctx->privateScratchRingActiveDirty
+            ? NextRetireM4TickLocked(ctx)
+            : ctx->privateScratchRingActiveLastM4Tick;
+        ctx->privateScratchRingRetired.push_back(RingRetiredChunk{
+            ctx->privateScratchRingActive,
+            retireSeq,
+            0ull,
+            retireM4,
+        });
+        ctx->privateScratchRingActive = nil;
+        ctx->privateScratchRingActiveLen = 0;
+        ctx->privateScratchRingOffset = 0;
+        ctx->privateScratchRingActiveLastSeq = 0;
+        ctx->privateScratchRingActiveLastM4Tick = 0;
+        ctx->privateScratchRingActiveDirty = false;
+    }
+    alignedOff = 0u;
+    ReclaimCompletedRingChunksLocked(ctx, false);
+
+    id<MTLBuffer> chosen = nil;
+    while (!ctx->privateScratchRingFree.empty()) {
+        size_t foundIdx = SIZE_MAX;
+        for (size_t i = 0; i < ctx->privateScratchRingFree.size(); ++i) {
+            if (static_cast<uint64_t>([ctx->privateScratchRingFree[i] length]) >= sizeBytes) {
+                foundIdx = i;
+                break;
+            }
+        }
+        if (foundIdx == SIZE_MAX) break;
+        id<MTLBuffer> cand = ctx->privateScratchRingFree[foundIdx];
+        ctx->privateScratchRingFree.erase(ctx->privateScratchRingFree.begin() + static_cast<ptrdiff_t>(foundIdx));
+        if (!ctx->privateScratchRingFreeVolatile ||
+            [cand setPurgeableState:MTLPurgeableStateNonVolatile] != MTLPurgeableStateEmpty) {
+            chosen = cand;
+            break;
+        }
+        UntrackResidencyResourceLocked(ctx, cand, static_cast<uint64_t>([cand length]));
+    }
+    if (ctx->privateScratchRingFree.empty()) {
+        ctx->privateScratchRingFreeVolatile = false;
+    }
+    if (!chosen) {
+        uint64_t chunkLen = std::max<uint64_t>(kPrivateScratchRingChunkBytes, sizeBytes);
+        chosen = [ctx->device newBufferWithLength:static_cast<NSUInteger>(chunkLen)
+                                         options:MTLResourceStorageModePrivate];
+        if (!chosen) return false;
+        TrackResidencyResourceLocked(ctx, chosen);
+    }
+    ctx->privateScratchRingActive = chosen;
+    ctx->privateScratchRingActiveLen = static_cast<uint64_t>([chosen length]);
+    ctx->privateScratchRingActiveLastSeq = 0;
+    ctx->privateScratchRingActiveLastM4Tick = 0;
+    ctx->privateScratchRingActiveDirty = true;
+
+    *outBuf = ctx->privateScratchRingActive;
+    *outOffset = alignedOff;
+    ctx->privateScratchRingOffset = alignedOff + sizeBytes;
     return true;
 }
 
@@ -2150,6 +2289,7 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
         DiscardActiveMetal4CmdsLocked(ctx);
         ctx->argRingActiveDirty = false;
         ctx->uploadRingActiveDirty = false;
+        ctx->privateScratchRingActiveDirty = false;
         ctx->activeCmd = nil;
         rbx_metal::ClearActiveCmdTexturesLocked(ctx);
         return RBX_METAL_OK;
@@ -3005,17 +3145,20 @@ bool EncodeCopyBufferToTextureLocked(
     NSUInteger dstLevel,
     MTLOrigin dstOrigin,
     MTLBlitOption options,
-    bool srcIsImmutableStaging) {
+    bool srcIsImmutableStaging,
+    uint64_t srcByteSizeOverride) {
     if (!ctx || !src || !dst) return false;
 #if RBX_HAS_METAL4_SDK
     if (ctx->useMetal4Commands) {
         if (@available(iOS 26.0, macOS 26.0, *)) {
             M4BlitRange srcRange{};
             if (!srcIsImmutableStaging) {
-                uint64_t copyBytes = (sourceBytesPerImage > 0u)
-                    ? static_cast<uint64_t>(sourceBytesPerImage) * std::max<uint64_t>(1ull, static_cast<uint64_t>(sourceSize.depth))
-                    : static_cast<uint64_t>(sourceBytesPerRow) * std::max<uint64_t>(1ull, static_cast<uint64_t>(sourceSize.height)) *
-                          std::max<uint64_t>(1ull, static_cast<uint64_t>(sourceSize.depth));
+                uint64_t copyBytes = (srcByteSizeOverride > 0ull)
+                    ? srcByteSizeOverride
+                    : ((sourceBytesPerImage > 0u)
+                        ? static_cast<uint64_t>(sourceBytesPerImage) * std::max<uint64_t>(1ull, static_cast<uint64_t>(sourceSize.depth))
+                        : static_cast<uint64_t>(sourceBytesPerRow) * std::max<uint64_t>(1ull, static_cast<uint64_t>(sourceSize.height)) *
+                              std::max<uint64_t>(1ull, static_cast<uint64_t>(sourceSize.depth)));
                 srcRange = MakeM4BufferRange(src, srcOffset, copyBytes);
             }
             id<MTL4ComputeCommandEncoder> enc4 = PrepareM4BlitEncoderLocked(
@@ -3039,6 +3182,7 @@ bool EncodeCopyBufferToTextureLocked(
     }
 #else
     (void)srcIsImmutableStaging;
+    (void)srcByteSizeOverride;
 #endif
     id<MTLBlitCommandEncoder> blit = preload ? EnsurePreloadBlitEncoderLocked(ctx) : EnsureBlitEncoderLocked(ctx);
     if (!blit) return false;
@@ -3171,14 +3315,87 @@ bool EncodeInternalComputeDispatchLocked(
     id<MTLTexture> t0,
     id<MTLTexture> t1,
     MTLSize gridThreads,
-    MTLSize tgSize) {
+    MTLSize tgSize,
+    uint64_t b0Size,
+    uint64_t b1Size,
+    bool b0IsImmutableStaging) {
     if (!ctx || !pso) return false;
+    (void)b0Size;
+    (void)b1Size;
+    (void)b0IsImmutableStaging;
 #if RBX_HAS_METAL4_SDK
     if (ctx->useMetal4Commands) {
         if (@available(iOS 26.0, macOS 26.0, *)) {
             id<MTL4ComputeCommandEncoder> enc4 = EnsureM4ComputeEncoderLocked(ctx);
             if (!enc4 || !ctx->csArgTable4) return false;
-            PrepareM4ComputeDispatchBarrierLocked(ctx, enc4, /*forceOpaque=*/true);
+            bool exactBufTracked = (!t0 && !t1 && b0 && b1 && b0Size > 0ull && b1Size > 0ull);
+            if (exactBufTracked) {
+                if (ctx->m4PendingQueueAfterForDispatch != 0u) {
+                    uint32_t waited = ctx->m4PendingQueueAfterForDispatch;
+                    [enc4 barrierAfterQueueStages:ToMTLStages(waited)
+                                     beforeStages:(MTLStageBlit | MTLStageDispatch)
+                                visibilityOptions:MTL4VisibilityOptionDevice];
+                    ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
+                    ctx->m4CommittedDirtyStages &= ~waited;
+                    ctx->m4ActiveDirtyStages &= ~waited;
+                    ctx->m4PendingQueueAfterForDispatch = 0u;
+                    ctx->m4PendingQueueAfterForBlit &= ~waited;
+                }
+                M4BlitRange r0 = MakeM4BufferRange(b0, off0, b0Size);
+                M4BlitRange r1 = MakeM4BufferRange(b1, off1, b1Size);
+                const void *p0 = (__bridge const void *)b0;
+                const void *p1 = (__bridge const void *)b1;
+                uint32_t intraAfter = ctx->m4ComputeEncExplicitBarrierAfter;
+                if ((ctx->m4ComputeEncDirtyStages & kM4StageBlit) != 0u &&
+                    (intraAfter & kM4StageBlit) == 0u) {
+                    bool blitHazard = ctx->m4ComputeBlitOverflow ||
+                                      (!b0IsImmutableStaging && M4BlitListOverlaps(ctx->m4ComputeBlitWrittenRanges, r0)) ||
+                                      M4BlitListOverlaps(ctx->m4ComputeBlitWrittenRanges, r1) ||
+                                      M4BlitListOverlaps(ctx->m4ComputeBlitReadRanges, r1);
+                    if (blitHazard) {
+                        intraAfter |= kM4StageBlit;
+                    }
+                }
+                if ((ctx->m4ComputeEncDirtyStages & kM4StageDispatch) != 0u &&
+                    (intraAfter & kM4StageDispatch) == 0u) {
+                    bool dispHazard = ctx->m4ComputeDispatchOpaque ||
+                                      (!b0IsImmutableStaging && M4PtrListContains(ctx->m4ComputeDispatchWrittenRes, p0)) ||
+                                      M4PtrListContains(ctx->m4ComputeDispatchWrittenRes, p1) ||
+                                      M4PtrListContains(ctx->m4ComputeDispatchReadRes, p1);
+                    if (dispHazard) {
+                        intraAfter |= kM4StageDispatch;
+                    }
+                }
+                if (intraAfter != 0u) {
+                    [enc4 barrierAfterEncoderStages:ToMTLStages(intraAfter)
+                                beforeEncoderStages:(MTLStageBlit | MTLStageDispatch)
+                                  visibilityOptions:MTL4VisibilityOptionDevice];
+                    ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
+                    ctx->m4ComputeEncDirtyStages &= ~intraAfter;
+                    ctx->m4ComputeEncExplicitBarrierAfter &= ~intraAfter;
+                    if ((intraAfter & kM4StageBlit) != 0u) {
+                        ctx->m4ComputeBlitWrittenRanges.clear();
+                        ctx->m4ComputeBlitReadRanges.clear();
+                        ctx->m4ComputeBlitOverflow = false;
+                        ctx->m4ComputeBlitWroteTexture = false;
+                    }
+                    if ((intraAfter & kM4StageDispatch) != 0u) {
+                        ctx->m4ComputeDispatchWrittenRes.clear();
+                        ctx->m4ComputeDispatchReadRes.clear();
+                        ctx->m4ComputeDispatchOpaque = false;
+                        ctx->m4ComputeDispatchWroteTexture = false;
+                        ctx->m4ComputeDispatchReadTexOpaque = false;
+                    }
+                }
+                if (!b0IsImmutableStaging) {
+                    M4PushDispatchRes(ctx->m4ComputeDispatchReadRes, ctx->m4ComputeDispatchOpaque, p0);
+                }
+                M4PushDispatchRes(ctx->m4ComputeDispatchWrittenRes, ctx->m4ComputeDispatchOpaque, p1);
+                ctx->m4ComputeEncDirtyStages |= kM4StageDispatch;
+                ctx->m4ComputeEncHadDispatch = true;
+            } else {
+                PrepareM4ComputeDispatchBarrierLocked(ctx, enc4, /*forceOpaque=*/true);
+            }
             id<MTL4ArgumentTable> tbl = (id<MTL4ArgumentTable>)ctx->csArgTable4;
             [enc4 setComputePipelineState:pso];
             if (b0) [tbl setAddress:(static_cast<uint64_t>([b0 gpuAddress]) + off0) atIndex:0];
@@ -3196,8 +3413,11 @@ bool EncodeInternalComputeDispatchLocked(
             [enc4 dispatchThreadgroups:MTLSizeMake(gx, gy, gz) threadsPerThreadgroup:tgSize];
             ctx->boundComputePso = nil;
             ctx->boundComputeBufMask = 0u;
+            ctx->m4BoundCsAddrMask = 0u;
             ctx->m4ComputeBoundPsoHandle = 0ull;
-            ctx->m4ComputeDiscreteOpaque = true;
+            if (!exactBufTracked) {
+                ctx->m4ComputeDiscreteOpaque = true;
+            }
             ctx->computeEncEpoch++;
             return true;
         }

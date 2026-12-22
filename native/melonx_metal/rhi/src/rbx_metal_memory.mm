@@ -912,6 +912,27 @@ struct BcTranscodeUniforms {
     uint32_t pad1;
 };
 
+static bool AllocateTempPrivateScratchLocked(
+    rbx_metal::DeviceContext *ctx,
+    uint64_t sizeBytes,
+    uint64_t alignBytes,
+    id<MTLBuffer> *outBuf,
+    uint64_t *outOffset) {
+    if (!ctx || !outBuf || !outOffset || sizeBytes == 0ull) return false;
+    if (sizeBytes <= 2ull * 1024ull * 1024ull &&
+        rbx_metal::AllocatePrivateScratchSpaceLocked(ctx, sizeBytes, alignBytes, outBuf, outOffset) &&
+        *outBuf) {
+        return true;
+    }
+    id<MTLBuffer> tmp = [ctx->device newBufferWithLength:static_cast<NSUInteger>(sizeBytes)
+                                                 options:MTLResourceStorageModePrivate];
+    if (!tmp) return false;
+    rbx_metal::TrackTransientResidencyLocked(ctx, tmp, sizeBytes);
+    *outBuf = tmp;
+    *outOffset = 0ull;
+    return true;
+}
+
 bool EncodeTranscodeBcBufferToTextureLocked(
     rbx_metal::DeviceContext *ctx,
     id<MTLBuffer> srcBuf,
@@ -927,7 +948,8 @@ bool EncodeTranscodeBcBufferToTextureLocked(
     uint32_t dstZ,
     uint32_t regionWidth,
     uint32_t regionHeight,
-    uint32_t depth) {
+    uint32_t depth,
+    bool srcIsImmutableStaging = false) {
     if (!ctx || !srcBuf || !dstTex || regionWidth == 0u || regionHeight == 0u || depth == 0u) {
         return false;
     }
@@ -1009,12 +1031,11 @@ bool EncodeTranscodeBcBufferToTextureLocked(
         return false;
     }
 
-    id<MTLBuffer> tmpOut = [ctx->device newBufferWithLength:static_cast<NSUInteger>(dstTotal)
-                                                    options:MTLResourceStorageModePrivate];
-    if (!tmpOut) {
+    id<MTLBuffer> tmpOut = nil;
+    uint64_t tmpOutOff = 0ull;
+    if (!AllocateTempPrivateScratchLocked(ctx, dstTotal, 256ull, &tmpOut, &tmpOutOff) || !tmpOut) {
         return false;
     }
-    rbx_metal::TrackTransientResidencyLocked(ctx, tmpOut, dstTotal);
 
     BcTranscodeUniforms u{};
     u.blocksX = blocksX;
@@ -1034,15 +1055,21 @@ bool EncodeTranscodeBcBufferToTextureLocked(
     while (tgX * tgY > maxThreads && tgY > 1u) tgY >>= 1u;
     while (tgX * tgY > maxThreads && tgX > 1u) tgX >>= 1u;
 
+    uint64_t srcTotal = (srcSliceBytes > 0ull)
+        ? (srcSliceBytes * depth)
+        : (srcRowBytes * blocksY * depth);
     if (!rbx_metal::EncodeInternalComputeDispatchLocked(
             ctx,
             pso,
             srcBuf, srcOffset,
-            tmpOut, 0ull,
+            tmpOut, tmpOutOff,
             &u, sizeof(u), 2u,
             nil, nil,
             MTLSizeMake(blocksX, blocksY, depth),
-            MTLSizeMake(tgX, tgY, 1u))) {
+            MTLSizeMake(tgX, tgY, 1u),
+            srcTotal,
+            dstTotal,
+            srcIsImmutableStaging)) {
         return false;
     }
 
@@ -1052,7 +1079,7 @@ bool EncodeTranscodeBcBufferToTextureLocked(
         ctx,
         /*preload=*/false,
         tmpOut,
-        0ull,
+        tmpOutOff,
         static_cast<NSUInteger>(dstBpr),
         imgStride,
         MTLSizeMake(regionWidth, regionHeight, depth),
@@ -1061,7 +1088,8 @@ bool EncodeTranscodeBcBufferToTextureLocked(
         dstLevel,
         MTLOriginMake(dstX, dstY, dstZ),
         MTLBlitOptionNone,
-        /*srcIsImmutableStaging=*/false);
+        /*srcIsImmutableStaging=*/false,
+        /*srcByteSizeOverride=*/dstTotal);
 }
 
 } // namespace
@@ -2024,17 +2052,16 @@ rbx_metal_status_t rbx_metal_buffer_copy_ex(
                     }
                     return RBX_METAL_ERR_OOM;
                 }
-                id<MTLBuffer> staging = [ctx->device newBufferWithLength:static_cast<NSUInteger>(size)
-                                                                 options:MTLResourceStorageModePrivate];
-                if (!staging) {
+                id<MTLBuffer> staging = nil;
+                uint64_t stagingOff = 0ull;
+                if (!AllocateTempPrivateScratchLocked(ctx, size, 256ull, &staging, &stagingOff) || !staging) {
                     if (out_ended_render_pass && hadRenderEnc && !rbx_metal::HasActiveRenderEncLocked(ctx)) {
                         *out_ended_render_pass = 1u;
                     }
                     return RBX_METAL_ERR_OOM;
                 }
-                rbx_metal::TrackTransientResidencyLocked(ctx, staging, size);
-                if (!rbx_metal::EncodeCopyBufferLocked(ctx, /*preload=*/false, sit->second.buffer, src_offset, staging, 0ull, size) ||
-                    !rbx_metal::EncodeCopyBufferLocked(ctx, /*preload=*/false, staging, 0ull, dit->second.buffer, dst_offset, size,
+                if (!rbx_metal::EncodeCopyBufferLocked(ctx, /*preload=*/false, sit->second.buffer, src_offset, staging, stagingOff, size) ||
+                    !rbx_metal::EncodeCopyBufferLocked(ctx, /*preload=*/false, staging, stagingOff, dit->second.buffer, dst_offset, size,
                                                        /*dstMayAliasTexture=*/(dit->second.textureAliasCount > 0u))) {
                     if (out_ended_render_pass && hadRenderEnc && !rbx_metal::HasActiveRenderEncLocked(ctx)) {
                         *out_ended_render_pass = 1u;
@@ -3576,7 +3603,8 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
                     z,
                     width,
                     effH,
-                    depth)) {
+                    depth,
+                    /*srcIsImmutableStaging=*/true)) {
                 return RBX_METAL_ERR_INTERNAL;
             }
             uint64_t boundSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
@@ -4059,21 +4087,23 @@ rbx_metal_status_t rbx_metal_texture_copy(
                 if (tmpBytes == 0ull || tmpBytes > rbx_metal::DeviceMaxBufferLengthLocked(ctx)) {
                     return RBX_METAL_ERR_OOM;
                 }
-                id<MTLBuffer> tmp = [ctx->device newBufferWithLength:static_cast<NSUInteger>(tmpBytes)
-                                                            options:MTLResourceStorageModePrivate];
-                if (!tmp) return RBX_METAL_ERR_OOM;
-                rbx_metal::TrackTransientResidencyLocked(ctx, tmp, tmpBytes);
+                id<MTLBuffer> tmp = nil;
+                uint64_t tmpOff = 0ull;
+                if (!AllocateTempPrivateScratchLocked(ctx, tmpBytes, 256ull, &tmp, &tmpOff) || !tmp) {
+                    return RBX_METAL_ERR_OOM;
+                }
                 NSUInteger bpiArg = (depth > 1u || sType == MTLTextureType3D || dType == MTLTextureType3D)
                     ? static_cast<NSUInteger>(tmpBpi)
                     : 0u;
                 if (!rbx_metal::EncodeCopyTextureToBufferLocked(
                         ctx, sTex, src_slice, src_level, MTLOriginMake(src_x, src_y, src_z),
-                        MTLSizeMake(width, height, depth), tmp, 0ull,
+                        MTLSizeMake(width, height, depth), tmp, tmpOff,
                         static_cast<NSUInteger>(tmpBpr), bpiArg, MTLBlitOptionNone) ||
                     !rbx_metal::EncodeCopyBufferToTextureLocked(
-                        ctx, /*preload=*/false, tmp, 0ull,
+                        ctx, /*preload=*/false, tmp, tmpOff,
                         static_cast<NSUInteger>(tmpBpr), bpiArg, MTLSizeMake(width, height, depth),
-                        dTex, dst_slice, dst_level, MTLOriginMake(dst_x, dst_y, dst_z), MTLBlitOptionNone)) {
+                        dTex, dst_slice, dst_level, MTLOriginMake(dst_x, dst_y, dst_z), MTLBlitOptionNone,
+                        /*srcIsImmutableStaging=*/false, /*srcByteSizeOverride=*/tmpBytes)) {
                     return RBX_METAL_ERR_INTERNAL;
                 }
             } else {
@@ -4108,31 +4138,34 @@ rbx_metal_status_t rbx_metal_texture_copy(
                 if (tmpBytes == 0ull || tmpBytes > rbx_metal::DeviceMaxBufferLengthLocked(ctx)) {
                     return RBX_METAL_ERR_OOM;
                 }
-                id<MTLBuffer> tmp = [ctx->device newBufferWithLength:static_cast<NSUInteger>(tmpBytes)
-                                                            options:MTLResourceStorageModePrivate];
-                if (!tmp) return RBX_METAL_ERR_OOM;
-                rbx_metal::TrackTransientResidencyLocked(ctx, tmp, tmpBytes);
+                id<MTLBuffer> tmp = nil;
+                uint64_t tmpOff = 0ull;
+                if (!AllocateTempPrivateScratchLocked(ctx, tmpBytes, 256ull, &tmp, &tmpOff) || !tmp) {
+                    return RBX_METAL_ERR_OOM;
+                }
                 NSUInteger bpiArg = (depth > 1u || sType == MTLTextureType3D || dType == MTLTextureType3D)
                     ? static_cast<NSUInteger>(tmpBpi)
                     : 0u;
                 if (!rbx_metal::EncodeCopyTextureToBufferLocked(
                         ctx, sTex, src_slice, src_level, MTLOriginMake(src_x, src_y, src_z),
-                        MTLSizeMake(width, height, depth), tmp, 0ull,
+                        MTLSizeMake(width, height, depth), tmp, tmpOff,
                         static_cast<NSUInteger>(tmpBpr), bpiArg, MTLBlitOptionNone)) {
                     return RBX_METAL_ERR_INTERNAL;
                 }
                 if (!sComp && dEmuBc) {
                     if (!EncodeTranscodeBcBufferToTextureLocked(
-                            ctx, tmp, 0ull, tmpBpr, tmpBpi,
+                            ctx, tmp, tmpOff, tmpBpr, tmpBpi,
                             dit->second.pixelFormat, dTex,
                             dst_slice, dst_level, dst_x, dst_y, dst_z,
-                            dstW, dstH, depth)) {
+                            dstW, dstH, depth,
+                            /*srcIsImmutableStaging=*/false)) {
                         return RBX_METAL_ERR_INTERNAL;
                     }
                 } else if (!rbx_metal::EncodeCopyBufferToTextureLocked(
-                        ctx, /*preload=*/false, tmp, 0ull,
+                        ctx, /*preload=*/false, tmp, tmpOff,
                         static_cast<NSUInteger>(tmpBpr), bpiArg, MTLSizeMake(dstW, dstH, depth),
-                        dTex, dst_slice, dst_level, MTLOriginMake(dst_x, dst_y, dst_z), MTLBlitOptionNone)) {
+                        dTex, dst_slice, dst_level, MTLOriginMake(dst_x, dst_y, dst_z), MTLBlitOptionNone,
+                        /*srcIsImmutableStaging=*/false, /*srcByteSizeOverride=*/tmpBytes)) {
                     return RBX_METAL_ERR_INTERNAL;
                 }
             }
@@ -4560,13 +4593,14 @@ rbx_metal_status_t rbx_metal_texture_copy_to_buffer(
             return RBX_METAL_OK;
         }
 
-        id<MTLBuffer> staging = [ctx->device newBufferWithLength:static_cast<NSUInteger>(requiredBytes)
-                                                         options:MTLResourceStorageModePrivate];
-        if (!staging) return RBX_METAL_ERR_OOM;
-        rbx_metal::TrackTransientResidencyLocked(ctx, staging, requiredBytes);
+        id<MTLBuffer> staging = nil;
+        uint64_t stagingOff = 0ull;
+        if (!AllocateTempPrivateScratchLocked(ctx, requiredBytes, 256ull, &staging, &stagingOff) || !staging) {
+            return RBX_METAL_ERR_OOM;
+        }
         if (!rbx_metal::EncodeCopyTextureToBufferLocked(
                 ctx, sTex, blitSlice, level, blitOrigin, MTLSizeMake(width, effH, 1),
-                staging, 0ull, static_cast<NSUInteger>(effBpr),
+                staging, stagingOff, static_cast<NSUInteger>(effBpr),
                 (sType == MTLTextureType3D ? static_cast<NSUInteger>(requiredBytes) : 0u), blitOpts)) {
             return RBX_METAL_ERR_INTERNAL;
         }
@@ -4574,7 +4608,7 @@ rbx_metal_status_t rbx_metal_texture_copy_to_buffer(
             uint64_t span = std::min<uint64_t>(requiredBytes, availDst);
             if (span > 0ull) {
                 if (!rbx_metal::EncodeCopyBufferLocked(
-                        ctx, /*preload=*/false, staging, 0ull, dit->second.buffer, dst_offset, span,
+                        ctx, /*preload=*/false, staging, stagingOff, dit->second.buffer, dst_offset, span,
                         /*dstMayAliasTexture=*/(dit->second.textureAliasCount > 0u))) {
                     return RBX_METAL_ERR_INTERNAL;
                 }
@@ -4587,7 +4621,7 @@ rbx_metal_status_t rbx_metal_texture_copy_to_buffer(
                 uint64_t rowSpan = std::min<uint64_t>(copyPerRow, availDst - rowDstRel);
                 if (rowSpan > 0ull) {
                     if (!rbx_metal::EncodeCopyBufferLocked(
-                            ctx, /*preload=*/false, staging, r * effBpr,
+                            ctx, /*preload=*/false, staging, stagingOff + r * effBpr,
                             dit->second.buffer, dst_offset + rowDstRel, rowSpan,
                             /*dstMayAliasTexture=*/(dit->second.textureAliasCount > 0u))) {
                         return RBX_METAL_ERR_INTERNAL;
