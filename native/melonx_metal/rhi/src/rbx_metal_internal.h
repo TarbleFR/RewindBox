@@ -738,6 +738,15 @@ struct DeviceContext {
     id<MTLComputePipelineState> convertIndicesPso = nil;
     id<MTLComputePipelineState> packD32S8ToD24S8Pso = nil;
     id<MTLComputePipelineState> packD32S8ToD32S8Pso = nil;
+    id<MTLLibrary> bcTranscodeLib = nil;
+    id<MTLComputePipelineState> bc1TranscodePso = nil;
+    id<MTLComputePipelineState> bc2TranscodePso = nil;
+    id<MTLComputePipelineState> bc3TranscodePso = nil;
+    id<MTLComputePipelineState> bc4TranscodePso = nil;
+    id<MTLComputePipelineState> bc5TranscodePso = nil;
+    id<MTLComputePipelineState> bc6hTranscodePso = nil;
+    id<MTLComputePipelineState> bc7TranscodePso = nil;
+    bool bcTranscodeInitAttempted = false;
     id<MTLSamplerState> nearestSampler = nil;
     id<MTLSamplerState> linearSampler = nil;
     std::unordered_map<uint64_t, id<MTLRenderPipelineState>> blitPipelines;
@@ -1007,6 +1016,16 @@ DeviceContext *FromHandle(rbx_metal_device_t handle);
 std::shared_ptr<DeviceContext> AcquireDevice(rbx_metal_device_t handle);
 void UpdatePeakAllocated(DeviceContext *ctx);
 MTLPixelFormat ToMetalPixelFormat(uint32_t fmt);
+bool IsBcPixelFormat(uint32_t fmt);
+bool IsEmulatedBcFormat(const DeviceContext *ctx, uint32_t fmt);
+MTLPixelFormat ResolveBackingMetalPixelFormat(const DeviceContext *ctx, uint32_t fmt);
+bool GetBackingPixelFormatBlockLayout(
+    const DeviceContext *ctx,
+    uint32_t fmt,
+    uint32_t &blockW,
+    uint32_t &blockH,
+    uint32_t &blockBytes);
+bool EnsureBcTranscodePipelinesLocked(DeviceContext *ctx);
 MTLTextureType ToMetalTextureType(uint32_t texType);
 id<MTLTexture> GetDummyTextureForType(DeviceContext *ctx, uint32_t texType);
 bool IsAstcPixelFormat(uint32_t fmt);
@@ -1019,6 +1038,7 @@ bool GetPixelFormatBlockLayout(uint32_t fmt, uint32_t &blockW, uint32_t &blockH,
 bool HasDepthAspect(uint32_t fmt);
 bool HasStencilAspect(uint32_t fmt);
 uint64_t EstimateTextureBytes(const rbx_metal_texture_desc_t &desc);
+uint64_t EstimateTextureBytesForDevice(const DeviceContext *ctx, const rbx_metal_texture_desc_t &desc);
 void ReleaseAllHeapsLocked(DeviceContext *ctx);
 void ReclaimRetiredEmptyHeapsLocked(DeviceContext *ctx);
 void ScrubDestroyedTextureFromResourceArraysLocked(DeviceContext *ctx, uint64_t textureHandle);

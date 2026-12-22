@@ -140,9 +140,15 @@ internal sealed class MetalTexture : ITexture, IDisposable
     {
         ulong h = Volatile.Read(ref _handle);
         if (h == 0 || IsMemoryless || pixels.IsEmpty) return false;
-        if (_renderer != null && _renderer.PipelineImpl.IsTextureUsedInActiveCmd(h, AsyncState.InBindlessArray))
+        bool needsGpuBcTranscode = _renderer != null && !_renderer.MetalCaps.SupportsBcFormats && MetalFormatTable.IsBcFormat(Format);
+        if (_renderer != null)
         {
-            _renderer.PipelineImpl.EndActiveRenderPass();
+            var pipe = _renderer.PipelineImpl;
+            if (pipe.IsCurrentThreadRenderThread &&
+                (needsGpuBcTranscode || pipe.IsTextureUsedInActiveCmd(h, AsyncState.InBindlessArray)))
+            {
+                pipe.EndActiveRenderPass();
+            }
         }
         fixed (byte* ptr = pixels)
         {
@@ -153,6 +159,10 @@ internal sealed class MetalTexture : ITexture, IDisposable
                 if (!pipe.IsCurrentThreadRenderThread || pipe.IsRenderPassActive)
                 {
                     pipe.MarkExternalUpload();
+                }
+                if (needsGpuBcTranscode)
+                {
+                    pipe.InvalidateComputeStageCache();
                 }
             }
             return ok;
@@ -588,9 +598,15 @@ internal sealed class MetalTexture : ITexture, IDisposable
     {
         ulong texH = NativeHandle;
         if (texH == 0 || pixels.IsEmpty) return;
-        if (_renderer != null && _renderer.PipelineImpl.IsTextureUsedInActiveCmd(texH, AsyncState.InBindlessArray))
+        bool needsGpuBcTranscode = _renderer != null && !_renderer.MetalCaps.SupportsBcFormats && MetalFormatTable.IsBcFormat(Format);
+        if (_renderer != null)
         {
-            _renderer.PipelineImpl.EndActiveRenderPass();
+            var pipe = _renderer.PipelineImpl;
+            if (pipe.IsCurrentThreadRenderThread &&
+                (needsGpuBcTranscode || pipe.IsTextureUsedInActiveCmd(texH, AsyncState.InBindlessArray)))
+            {
+                pipe.EndActiveRenderPass();
+            }
         }
         fixed (byte* ptr = pixels)
         {
@@ -617,7 +633,14 @@ internal sealed class MetalTexture : ITexture, IDisposable
                     {
                         pipe.MarkExternalUpload();
                     }
-                    pipe.InvalidateComputeStageCacheIfBlitClosesEncoder();
+                    if (needsGpuBcTranscode)
+                    {
+                        pipe.InvalidateComputeStageCache();
+                    }
+                    else
+                    {
+                        pipe.InvalidateComputeStageCacheIfBlitClosesEncoder();
+                    }
                 }
             }
         }

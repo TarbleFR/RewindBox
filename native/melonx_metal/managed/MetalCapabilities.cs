@@ -74,9 +74,10 @@ internal sealed class MetalCapabilities
             needsFragmentOutputSpecialization: true,
             reduceShaderPrecision: false,
             supportsAstcCompression: SupportsAstc,
-            supportsBc123Compression: SupportsBcFormats,
-            supportsBc45Compression: SupportsBcFormats,
-            supportsBc67Compression: SupportsBcFormats,
+            // Native BC1-BC7 on macOS hardware, or GPU Metal Compute transcode (BCn -> ETC2/EAC/HDR) on iOS.
+            supportsBc123Compression: true,
+            supportsBc45Compression: true,
+            supportsBc67Compression: true,
             supportsEtc2Compression: true,
             supports3DTextureCompression: false,
             supportsBgraFormat: true,

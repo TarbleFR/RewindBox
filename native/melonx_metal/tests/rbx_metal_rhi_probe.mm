@@ -5413,6 +5413,500 @@ int main() {
         }
     }
 
+    // 44. GPU Metal Compute BC1-BC7 -> ETC2/EAC/HDR transcoder verified against Apple Silicon hardware BCn oracle
+    if (caps.supports_bc_formats != 0u) {
+        setenv("REWINDBOX_METAL_FORCE_BC_EMULATION", "1", 1);
+        rbx_metal_device_t devEmu = 0;
+        rbx_metal_caps_t emuCaps{};
+        rbx_metal_status_t emuSt = rbx_metal_device_create(nullptr, &devEmu, &emuCaps);
+        unsetenv("REWINDBOX_METAL_FORCE_BC_EMULATION");
+        CHECK(emuSt == RBX_METAL_OK && devEmu != 0 && emuCaps.supports_bc_formats == 0u,
+              "44 forced BC emulation device create failed or still reports native BC");
+
+        auto fp16ToFloat = [](uint16_t h) -> float {
+            uint32_t sign = (static_cast<uint32_t>(h) & 0x8000u) << 16;
+            uint32_t exp = (h >> 10) & 0x1Fu;
+            uint32_t mant = h & 0x3FFu;
+            uint32_t bits = 0u;
+            if (exp == 0u) {
+                if (mant == 0u) {
+                    bits = sign;
+                } else {
+                    float f = std::ldexp(static_cast<float>(mant), -24);
+                    return sign ? -f : f;
+                }
+            } else if (exp == 31u) {
+                bits = sign | 0x7F800000u | (mant << 13);
+            } else {
+                bits = sign | ((exp + 112u) << 23) | (mant << 13);
+            }
+            float out = 0.0f;
+            std::memcpy(&out, &bits, sizeof(out));
+            return out;
+        };
+
+        auto sampleTexToRgba32F = [&](rbx_metal_device_t d, rbx_metal_texture_t srcTex,
+                                      uint32_t mip, uint32_t w, uint32_t h,
+                                      std::vector<float> &outRgba) -> bool {
+            rbx_metal_texture_desc_t rtD{};
+            rtD.width = w; rtD.height = h; rtD.depth_or_layers = 1u; rtD.mip_levels = 1u; rtD.sample_count = 1u;
+            rtD.texture_type = RBX_METAL_TEX_2D;
+            rtD.pixel_format = RBX_METAL_FMT_RGBA16_FLOAT;
+            rtD.usage = RBX_METAL_TEX_USAGE_RENDER_TARGET | RBX_METAL_TEX_USAGE_SHADER_READ;
+            rtD.storage_hint = RBX_METAL_STORAGE_PRIVATE;
+            rbx_metal_texture_t rt = 0;
+            if (rbx_metal_texture_create(d, &rtD, &rt, nullptr) != RBX_METAL_OK || rt == 0) return false;
+            if (rbx_metal_texture_blit_scaled(d, srcTex, 0u, mip, 0.f, 0.f, 1.f, 1.f,
+                                              rt, 0u, 0u, 0.f, 0.f, 1.f, 1.f, 0u) != RBX_METAL_OK) {
+                rbx_metal_texture_destroy(d, rt);
+                return false;
+            }
+            std::vector<uint16_t> raw16(static_cast<size_t>(w) * h * 4u, 0u);
+            rbx_metal_status_t rst = rbx_metal_texture_readback_2d(
+                d, rt, 0u, 0u, w, h, w * 8u, raw16.data(), raw16.size() * sizeof(uint16_t));
+            rbx_metal_texture_destroy(d, rt);
+            if (rst != RBX_METAL_OK) return false;
+            outRgba.resize(raw16.size());
+            for (size_t i = 0; i < raw16.size(); ++i) {
+                outRgba[i] = fp16ToFloat(raw16[i]);
+            }
+            return true;
+        };
+
+        auto compareBcFormat = [&](const char *label, uint32_t fmt, uint32_t w, uint32_t h,
+                                   uint32_t blockBytes, const std::vector<uint8_t> &blocks,
+                                   uint32_t checkChannels, float maxAbsTol, float maxRelTol,
+                                   float maxMeanTol, bool checkExactAlpha = false) -> bool {
+            uint32_t bpr = ((w + 3u) / 4u) * blockBytes;
+            rbx_metal_texture_desc_t td{};
+            td.width = w; td.height = h; td.depth_or_layers = 1u; td.mip_levels = 1u; td.sample_count = 1u;
+            td.texture_type = RBX_METAL_TEX_2D;
+            td.pixel_format = fmt;
+            td.usage = RBX_METAL_TEX_USAGE_SHADER_READ;
+            td.storage_hint = RBX_METAL_STORAGE_PRIVATE;
+            rbx_metal_texture_t hwTex = 0, emuTex = 0;
+            if (rbx_metal_texture_create(dev, &td, &hwTex, nullptr) != RBX_METAL_OK ||
+                rbx_metal_texture_create(devEmu, &td, &emuTex, nullptr) != RBX_METAL_OK) {
+                std::fprintf(stderr, "[44 %s] texture_create failed\n", label);
+                return false;
+            }
+            bool ok = rbx_metal_texture_upload_region(dev, hwTex, 0u, 0u, 0u, 0u, 0u, w, h, 1u,
+                                                      bpr, static_cast<uint32_t>(blocks.size()),
+                                                      blocks.data(), blocks.size()) == RBX_METAL_OK &&
+                      rbx_metal_texture_upload_region(devEmu, emuTex, 0u, 0u, 0u, 0u, 0u, w, h, 1u,
+                                                      bpr, static_cast<uint32_t>(blocks.size()),
+                                                      blocks.data(), blocks.size()) == RBX_METAL_OK;
+            std::vector<float> hwPx, emuPx;
+            if (ok) {
+                ok = sampleTexToRgba32F(dev, hwTex, 0u, w, h, hwPx) &&
+                     sampleTexToRgba32F(devEmu, emuTex, 0u, w, h, emuPx);
+            }
+            rbx_metal_texture_destroy(dev, hwTex);
+            rbx_metal_texture_destroy(devEmu, emuTex);
+            if (!ok || hwPx.size() != emuPx.size()) {
+                std::fprintf(stderr, "[44 %s] upload/sample failed\n", label);
+                return false;
+            }
+            double sumAbs = 0.0;
+            size_t count = 0u;
+            float worstDiff = 0.0f;
+            size_t worstIdx = 0u;
+            for (size_t p = 0u; p < static_cast<size_t>(w) * h; ++p) {
+                for (uint32_t c = 0u; c < checkChannels; ++c) {
+                    float a = hwPx[p * 4u + c];
+                    float b = emuPx[p * 4u + c];
+                    if (!std::isfinite(a) || !std::isfinite(b)) {
+                        std::fprintf(stderr, "[44 %s] non-finite at px=%zu c=%u hw=%f emu=%f\n", label, p, c, a, b);
+                        return false;
+                    }
+                    float diff = std::fabs(a - b);
+                    float tol = maxAbsTol + maxRelTol * std::fabs(a);
+                    if (std::fabs(a) > 64000.0f && std::fabs(b) >= 64000.0f && (a * b) > 0.0f) {
+                        diff = 0.0f;
+                    }
+                    if (checkExactAlpha && c == 3u && diff > 0.01f) {
+                        std::fprintf(stderr, "[44 %s] punchthrough alpha mismatch px=%zu hw=%f emu=%f\n", label, p, a, b);
+                        return false;
+                    }
+                    if (diff > tol) {
+                        std::fprintf(stderr, "[44 %s] pixel mismatch px=%zu (%zu,%zu) c=%u hw=%f emu=%f diff=%f tol=%f\n",
+                                     label, p, p % w, p / w, c, a, b, diff, tol);
+                        return false;
+                    }
+                    if (diff > worstDiff) { worstDiff = diff; worstIdx = p; }
+                    sumAbs += diff;
+                    count++;
+                }
+            }
+            double meanAbs = count > 0u ? (sumAbs / static_cast<double>(count)) : 0.0;
+            if (meanAbs > static_cast<double>(maxMeanTol)) {
+                std::fprintf(stderr, "[44 %s] mean abs error %.5f > %.5f (worst=%.5f at px=%zu)\n",
+                             label, meanAbs, maxMeanTol, worstDiff, worstIdx);
+                return false;
+            }
+            return true;
+        };
+
+        auto packRgb565 = [](uint32_t r, uint32_t g, uint32_t b) -> uint16_t {
+            return static_cast<uint16_t>(((r & 0xF8u) << 8) | ((g & 0xFCu) << 3) | ((b & 0xF8u) >> 3));
+        };
+        auto putU64 = [](std::vector<uint8_t> &buf, size_t off, uint64_t v) {
+            std::memcpy(buf.data() + off, &v, sizeof(v));
+        };
+        auto setBits128 = [](uint64_t &lo, uint64_t &hi, uint32_t &pos, uint32_t val, uint32_t bits) {
+            if (bits == 0u) return;
+            uint64_t masked = static_cast<uint64_t>(val) & ((1ull << bits) - 1ull);
+            if (pos + bits <= 64u) {
+                lo |= (masked << pos);
+            } else if (pos >= 64u) {
+                hi |= (masked << (pos - 64u));
+            } else {
+                uint32_t loBits = 64u - pos;
+                lo |= (masked << pos);
+                hi |= (masked >> loBits);
+            }
+            pos += bits;
+        };
+
+        // 44a. BC1 opaque + punchthrough + BC1 sRGB + BC1 Unorm->sRGB view
+        {
+            std::vector<uint8_t> bc1(4u * 8u, 0u);
+            // Block 0: opaque 4-color (c0 > c1)
+            uint16_t c0 = packRgb565(240, 64, 32), c1 = packRgb565(24, 180, 220);
+            if (c0 <= c1) std::swap(c0, c1);
+            putU64(bc1, 0u, uint64_t(c0) | (uint64_t(c1) << 16) | (0xE4B19327ull << 32));
+            // Block 1: punchthrough (c0 <= c1) with transparent texels (idx=3)
+            uint16_t p0 = packRgb565(40, 200, 80), p1 = packRgb565(220, 120, 40);
+            if (p0 > p1) std::swap(p0, p1);
+            putU64(bc1, 8u, uint64_t(p0) | (uint64_t(p1) << 16) | (0xF3E2D1C0ull << 32));
+            // Block 2: all-transparent punchthrough
+            putU64(bc1, 16u, uint64_t(p0) | (uint64_t(p1) << 16) | (0xFFFFFFFFull << 32));
+            // Block 3: flat solid color
+            uint16_t f0 = packRgb565(120, 180, 240);
+            putU64(bc1, 24u, uint64_t(f0) | (uint64_t(f0 > 0 ? f0 - 1 : 0) << 16) | (0x00000000ull << 32));
+
+            CHECK(compareBcFormat("BC1_UNORM", RBX_METAL_FMT_BC1_RGBA_UNORM, 16u, 4u, 8u, bc1, 4u, 0.08f, 0.0f, 0.025f, true),
+                  "44a BC1_RGBA_UNORM hardware oracle mismatch");
+            CHECK(compareBcFormat("BC1_SRGB", RBX_METAL_FMT_BC1_RGBA_SRGB, 16u, 4u, 8u, bc1, 4u, 0.08f, 0.0f, 0.025f, true),
+                  "44a BC1_RGBA_SRGB hardware oracle mismatch");
+
+            // View test: create BC1_UNORM texture, upload, create BC1_SRGB view on devEmu vs dev
+            rbx_metal_texture_desc_t td{};
+            td.width = 16u; td.height = 4u; td.depth_or_layers = 1u; td.mip_levels = 1u; td.sample_count = 1u;
+            td.texture_type = RBX_METAL_TEX_2D;
+            td.pixel_format = RBX_METAL_FMT_BC1_RGBA_UNORM;
+            td.usage = RBX_METAL_TEX_USAGE_SHADER_READ;
+            td.storage_hint = RBX_METAL_STORAGE_PRIVATE;
+            rbx_metal_texture_t hwB = 0, emuB = 0, hwV = 0, emuV = 0;
+            CHECK(rbx_metal_texture_create(dev, &td, &hwB, nullptr) == RBX_METAL_OK &&
+                  rbx_metal_texture_create(devEmu, &td, &emuB, nullptr) == RBX_METAL_OK, "44a view base create failed");
+            CHECK(rbx_metal_texture_upload_2d(dev, hwB, 0u, 0u, 0u, 0u, 16u, 4u, 32u, bc1.data(), bc1.size()) == RBX_METAL_OK &&
+                  rbx_metal_texture_upload_2d(devEmu, emuB, 0u, 0u, 0u, 0u, 16u, 4u, 32u, bc1.data(), bc1.size()) == RBX_METAL_OK,
+                  "44a view base upload failed");
+            rbx_metal_texture_view_desc_t vd{};
+            vd.texture_type = RBX_METAL_TEX_2D;
+            vd.pixel_format = RBX_METAL_FMT_BC1_RGBA_SRGB;
+            vd.first_level = 0u; vd.level_count = 1u; vd.first_layer = 0u; vd.layer_count = 1u;
+            vd.swizzle = { 2, 3, 4, 5 };
+            vd.source_texture = hwB;
+            CHECK(rbx_metal_texture_create_view(dev, &vd, &hwV) == RBX_METAL_OK && hwV != 0, "44a hw BC1 sRGB view failed");
+            vd.source_texture = emuB;
+            CHECK(rbx_metal_texture_create_view(devEmu, &vd, &emuV) == RBX_METAL_OK && emuV != 0, "44a emu BC1 sRGB view failed");
+            std::vector<float> vHw, vEmu;
+            CHECK(sampleTexToRgba32F(dev, hwV, 0u, 16u, 4u, vHw) && sampleTexToRgba32F(devEmu, emuV, 0u, 16u, 4u, vEmu),
+                  "44a BC1 sRGB view sample failed");
+            for (size_t i = 0; i < vHw.size(); ++i) {
+                CHECK(std::fabs(vHw[i] - vEmu[i]) <= 0.08f, "44a BC1 sRGB view pixel mismatch");
+            }
+            rbx_metal_texture_destroy(dev, hwV); rbx_metal_texture_destroy(dev, hwB);
+            rbx_metal_texture_destroy(devEmu, emuV); rbx_metal_texture_destroy(devEmu, emuB);
+        }
+
+        // 44b. BC2 & BC3 (including c0 <= c1 RGB blocks which MUST remain 4-color!)
+        {
+            std::vector<uint8_t> bc2(2u * 16u, 0u);
+            putU64(bc2, 0u, 0xFEDCBA9876543210ull);
+            uint16_t a0 = packRgb565(20, 40, 220), a1 = packRgb565(240, 200, 60);
+            if (a0 > a1) std::swap(a0, a1); // c0 <= c1 on purpose!
+            putU64(bc2, 8u, uint64_t(a0) | (uint64_t(a1) << 16) | (0xFFAA5500ull << 32));
+            putU64(bc2, 16u, 0x8888888888888888ull);
+            putU64(bc2, 24u, uint64_t(a1) | (uint64_t(a0) << 16) | (0x01234567ull << 32));
+            CHECK(compareBcFormat("BC2_UNORM", RBX_METAL_FMT_BC2_UNORM, 8u, 4u, 16u, bc2, 4u, 0.08f, 0.0f, 0.025f),
+                  "44b BC2_UNORM hardware oracle mismatch");
+            CHECK(compareBcFormat("BC2_SRGB", RBX_METAL_FMT_BC2_SRGB, 8u, 4u, 16u, bc2, 4u, 0.08f, 0.0f, 0.025f),
+                  "44b BC2_SRGB hardware oracle mismatch");
+
+            std::vector<uint8_t> bc3(2u * 16u, 0u);
+            // Block 0: a0 > a1 (8-level) + c0 <= c1 RGB
+            putU64(bc3, 0u, 240ull | (20ull << 8) | (0x00FAC68876543210ull << 16));
+            putU64(bc3, 8u, uint64_t(a0) | (uint64_t(a1) << 16) | (0xE4E4E4E4ull << 32));
+            // Block 1: a0 <= a1 (6-level + 0 + 255) + c0 > c1 RGB
+            putU64(bc3, 16u, 40ull | (200ull << 8) | (0x0011223344556677ull << 16));
+            putU64(bc3, 24u, uint64_t(a1) | (uint64_t(a0) << 16) | (0x39393939ull << 32));
+            CHECK(compareBcFormat("BC3_UNORM", RBX_METAL_FMT_BC3_UNORM, 8u, 4u, 16u, bc3, 4u, 0.08f, 0.0f, 0.025f),
+                  "44b BC3_UNORM hardware oracle mismatch");
+            CHECK(compareBcFormat("BC3_SRGB", RBX_METAL_FMT_BC3_SRGB, 8u, 4u, 16u, bc3, 4u, 0.08f, 0.0f, 0.025f),
+                  "44b BC3_SRGB hardware oracle mismatch");
+        }
+
+        // 44c. BC4 & BC5 (UNORM & SNORM, both v0 > v1 and v0 <= v1, negative endpoints)
+        {
+            std::vector<uint8_t> bc4u(2u * 8u, 0u);
+            putU64(bc4u, 0u, 250ull | (15ull << 8) | (0x0076543210765432ull << 16));
+            putU64(bc4u, 8u, 30ull | (220ull << 8) | (0x00FEDCA987654321ull << 16));
+            CHECK(compareBcFormat("BC4_UNORM", RBX_METAL_FMT_BC4_UNORM, 8u, 4u, 8u, bc4u, 1u, 0.04f, 0.0f, 0.015f),
+                  "44c BC4_UNORM hardware oracle mismatch");
+
+            std::vector<uint8_t> bc4s(2u * 8u, 0u);
+            uint8_t pPos = static_cast<uint8_t>(int8_t(110));
+            uint8_t pNeg = static_cast<uint8_t>(int8_t(-105));
+            putU64(bc4s, 0u, uint64_t(pPos) | (uint64_t(pNeg) << 8) | (0x0076543210123456ull << 16));
+            putU64(bc4s, 8u, uint64_t(pNeg) | (uint64_t(pPos) << 8) | (0x00E5D4C3B2A19087ull << 16));
+            CHECK(compareBcFormat("BC4_SNORM", RBX_METAL_FMT_BC4_SNORM, 8u, 4u, 8u, bc4s, 1u, 0.05f, 0.0f, 0.02f),
+                  "44c BC4_SNORM hardware oracle mismatch");
+
+            std::vector<uint8_t> bc5u(2u * 16u, 0u);
+            std::memcpy(bc5u.data() + 0u, bc4u.data() + 0u, 8u);
+            std::memcpy(bc5u.data() + 8u, bc4u.data() + 8u, 8u);
+            std::memcpy(bc5u.data() + 16u, bc4u.data() + 8u, 8u);
+            std::memcpy(bc5u.data() + 24u, bc4u.data() + 0u, 8u);
+            CHECK(compareBcFormat("BC5_UNORM", RBX_METAL_FMT_BC5_UNORM, 8u, 4u, 16u, bc5u, 2u, 0.04f, 0.0f, 0.015f),
+                  "44c BC5_UNORM hardware oracle mismatch");
+
+            std::vector<uint8_t> bc5s(2u * 16u, 0u);
+            std::memcpy(bc5s.data() + 0u, bc4s.data() + 0u, 8u);
+            std::memcpy(bc5s.data() + 8u, bc4s.data() + 8u, 8u);
+            std::memcpy(bc5s.data() + 16u, bc4s.data() + 8u, 8u);
+            std::memcpy(bc5s.data() + 24u, bc4s.data() + 0u, 8u);
+            CHECK(compareBcFormat("BC5_SNORM", RBX_METAL_FMT_BC5_SNORM, 8u, 4u, 16u, bc5s, 2u, 0.05f, 0.0f, 0.02f),
+                  "44c BC5_SNORM hardware oracle mismatch");
+        }
+
+        // 44d. BC6H UF16 & SF16: ALL 14 valid modes (0,1,2,3,6,7,10,11,14,15,18,22,26,30) + invalid mode 31
+        //      (4 blocks per mode = 64 blocks = 32x32 pixels, testing negative endpoints & all 32 partitions!)
+        {
+            const uint32_t kBc6Modes[16] = { 0, 1, 2, 3, 6, 7, 10, 11, 14, 15, 18, 22, 26, 30, 31, 15 };
+            std::vector<uint8_t> bc6(64u * 16u, 0u);
+            uint64_t rng = 0x5EED12349ABCDEF0ull;
+            auto nextRng = [&]() -> uint64_t {
+                rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17;
+                return rng;
+            };
+            for (uint32_t b = 0u; b < 64u; ++b) {
+                uint32_t mode = kBc6Modes[b & 15u];
+                uint64_t lo = nextRng();
+                uint64_t hi = nextRng();
+                if (mode < 2u) {
+                    lo = (lo & ~3ull) | mode;
+                } else {
+                    lo = (lo & ~0x1Full) | mode;
+                }
+                // Spread partition across [0..31] for 2-subset blocks
+                hi = (hi & ~(0x1Full << 13)) | (static_cast<uint64_t>((b * 7u) & 0x1Fu) << 13);
+                putU64(bc6, b * 16u, lo);
+                putU64(bc6, b * 16u + 8u, hi);
+            }
+            CHECK(compareBcFormat("BC6H_UF16_ALL14", RBX_METAL_FMT_BC6H_UF16, 32u, 32u, 16u, bc6, 4u, 0.02f, 0.04f, 0.02f),
+                  "44d BC6H_UF16 all 14 modes hardware oracle mismatch");
+            CHECK(compareBcFormat("BC6H_SF16_ALL14", RBX_METAL_FMT_BC6H_SF16, 32u, 32u, 16u, bc6, 4u, 0.005f, 0.005f, 0.005f),
+                  "44d BC6H_SF16 all 14 modes hardware oracle mismatch");
+        }
+
+        // 44e. BC7 UNORM & SRGB: all 8 modes (0..7) + invalid mode 8 + all 64 2-subset & 64 3-subset partitions
+        //      + all 4 rotations + both index modes in mode 4! (144 blocks = 144/4 -> 16x9 blocks = 64x36 pixels)
+        {
+            const uint32_t kGridBX = 16u, kGridBY = 9u; // 144 blocks
+            std::vector<uint8_t> bc7(kGridBX * kGridBY * 16u, 0u);
+
+            // Helper to encode a grayscale/clean BC7 block for any mode & partition
+            auto makeBc7Block = [&](uint32_t mode, uint32_t part, uint32_t rot, uint32_t idxMode,
+                                    const uint8_t ep[6][4], uint32_t pBitsMask, uint32_t cPattern, uint32_t aPattern,
+                                    size_t outOff) {
+                if (mode >= 8u) {
+                    putU64(bc7, outOff, 0ull);
+                    putU64(bc7, outOff + 8u, 0ull);
+                    return;
+                }
+                struct MI { uint32_t sub, pb, pbits, rb, im, cb, ab, cd, ad; };
+                static const MI kMI[8] = {
+                    { 3, 4, 6, 0, 0, 3, 0, 4, 0 },
+                    { 2, 6, 2, 0, 0, 3, 0, 6, 0 },
+                    { 3, 6, 0, 0, 0, 2, 0, 5, 0 },
+                    { 2, 6, 4, 0, 0, 2, 0, 7, 0 },
+                    { 1, 0, 0, 2, 1, 2, 3, 5, 6 },
+                    { 1, 0, 0, 2, 0, 2, 2, 7, 8 },
+                    { 1, 0, 2, 0, 0, 4, 0, 7, 7 },
+                    { 2, 6, 4, 0, 0, 2, 0, 5, 5 },
+                };
+                const MI &m = kMI[mode];
+                uint64_t lo = 0ull, hi = 0ull;
+                uint32_t pos = 0u;
+                setBits128(lo, hi, pos, 1u << mode, mode + 1u);
+                setBits128(lo, hi, pos, part, m.pb);
+                setBits128(lo, hi, pos, rot, m.rb);
+                setBits128(lo, hi, pos, idxMode, m.im);
+                uint32_t epN = m.sub * 2u;
+                for (uint32_t i = 0u; i < epN; ++i) setBits128(lo, hi, pos, ep[i][0] >> (8u - m.cd), m.cd);
+                for (uint32_t i = 0u; i < epN; ++i) setBits128(lo, hi, pos, ep[i][1] >> (8u - m.cd), m.cd);
+                for (uint32_t i = 0u; i < epN; ++i) setBits128(lo, hi, pos, ep[i][2] >> (8u - m.cd), m.cd);
+                if (m.ad > 0u) {
+                    for (uint32_t i = 0u; i < epN; ++i) setBits128(lo, hi, pos, ep[i][3] >> (8u - m.ad), m.ad);
+                }
+                for (uint32_t i = 0u; i < m.pbits; ++i) setBits128(lo, hi, pos, (pBitsMask >> i) & 1u, 1u);
+                // Fill remaining index bits cleanly with deterministic pattern
+                uint32_t remColorBits = 16u * m.cb - m.sub;
+                for (uint32_t b = 0u; b < remColorBits; ++b) {
+                    setBits128(lo, hi, pos, (cPattern >> (b & 31u)) & 1u, 1u);
+                }
+                if (m.ab > 0u) {
+                    uint32_t remAlphaBits = 16u * m.ab - 1u;
+                    for (uint32_t b = 0u; b < remAlphaBits; ++b) {
+                        setBits128(lo, hi, pos, (aPattern >> (b & 31u)) & 1u, 1u);
+                    }
+                }
+                putU64(bc7, outOff, lo);
+                putU64(bc7, outOff + 8u, hi);
+            };
+
+            // Blocks 0..63: all 64 2-subset partitions (Mode 3, grayscale distinct subsets -> tight oracle!)
+            const uint8_t ep2[6][4] = {
+                { 240, 240, 240, 255 }, { 200, 200, 200, 255 },
+                {  40,  40,  40, 255 }, {  80,  80,  80, 255 },
+                {   0,   0,   0, 255 }, {   0,   0,   0, 255 },
+            };
+            for (uint32_t p = 0u; p < 64u; ++p) {
+                makeBc7Block(3u, p, 0u, 0u, ep2, p & 0xFu, 0xA55A3C69u ^ (p * 0x10101u), 0u, p * 16u);
+            }
+            // Blocks 64..127: all 64 3-subset partitions (Mode 2, grayscale distinct subsets -> verifies every kPart3/kAnchor3a/3b bit!)
+            const uint8_t ep3[6][4] = {
+                { 248, 248, 248, 255 }, { 224, 224, 224, 255 },
+                { 136, 136, 136, 255 }, { 112, 112, 112, 255 },
+                {  24,  24,  24, 255 }, {  48,  48,  48, 255 },
+            };
+            for (uint32_t p = 0u; p < 64u; ++p) {
+                makeBc7Block(2u, p, 0u, 0u, ep3, 0u, 0x5A3C96C3u ^ (p * 0x20201u), 0u, (64u + p) * 16u);
+            }
+            // Blocks 128..143: Modes 0, 1, 4 (all 4 rot x 2 idxMode), 5 (all 4 rot), 6, 7, invalid mode 8
+            const uint8_t epCol[6][4] = {
+                { 240,  60,  40,  32 }, {  40, 220,  80, 224 },
+                {  60,  80, 240, 128 }, { 220, 200,  40, 248 },
+                { 180,  40, 200, 255 }, {  40, 200, 200, 255 },
+            };
+            makeBc7Block(0u, 5u, 0u, 0u, ep3, 0x2Au, 0x13579BDFu, 0u, 128u * 16u);
+            makeBc7Block(1u, 19u, 0u, 0u, ep2, 0x02u, 0x2468ACE0u, 0u, 129u * 16u);
+            for (uint32_t r = 0u; r < 4u; ++r) {
+                makeBc7Block(4u, 0u, r, 0u, epCol, 0u, 0x55AA33CCu, 0xF0F00F0Fu, (130u + r) * 16u);
+                makeBc7Block(4u, 0u, r, 1u, epCol, 0u, 0x33CC55AAu, 0x0F0FF0F0u, (134u + r) * 16u);
+            }
+            for (uint32_t r = 0u; r < 4u; ++r) {
+                makeBc7Block(5u, 0u, r, 0u, epCol, 0u, 0xAA55CC33u, 0x69699696u, (138u + r) * 16u);
+            }
+            makeBc7Block(6u, 0u, 0u, 0u, epCol, 0x01u, 0x76543210u, 0u, 142u * 16u);
+            makeBc7Block(7u, 27u, 0u, 0u, ep2, 0x0Du, 0x89ABCDEFu, 0u, 143u * 16u);
+
+            CHECK(compareBcFormat("BC7_UNORM_ALL", RBX_METAL_FMT_BC7_UNORM, kGridBX * 4u, kGridBY * 4u, 16u, bc7, 4u, 0.12f, 0.0f, 0.025f),
+                  "44e BC7_UNORM all modes/partitions/rotations hardware oracle mismatch");
+            CHECK(compareBcFormat("BC7_SRGB_ALL", RBX_METAL_FMT_BC7_SRGB, kGridBX * 4u, kGridBY * 4u, 16u, bc7, 4u, 0.12f, 0.0f, 0.025f),
+                  "44e BC7_SRGB all modes/partitions/rotations hardware oracle mismatch");
+
+            // Invalid BC7 mode 8 -> transparent black (0,0,0,0)
+            std::vector<uint8_t> bc7Inv(16u, 0u);
+            CHECK(compareBcFormat("BC7_INVALID_MODE8", RBX_METAL_FMT_BC7_UNORM, 4u, 4u, 16u, bc7Inv, 4u, 0.005f, 0.0f, 0.005f),
+                  "44e BC7 invalid mode 8 must decode to transparent black");
+        }
+
+        // 44f. Partial mips (2x2 and 1x1) on BC3 and BC6H_UF16 + GPU CopyTo (RGBA32Uint -> BC3, BC3 -> BC3, BC6H -> BC6H)
+        {
+            rbx_metal_texture_desc_t mipD{};
+            mipD.width = 8u; mipD.height = 8u; mipD.depth_or_layers = 1u; mipD.mip_levels = 4u; mipD.sample_count = 1u;
+            mipD.texture_type = RBX_METAL_TEX_2D;
+            mipD.pixel_format = RBX_METAL_FMT_BC3_UNORM;
+            mipD.usage = RBX_METAL_TEX_USAGE_SHADER_READ;
+            mipD.storage_hint = RBX_METAL_STORAGE_PRIVATE;
+            rbx_metal_texture_t hwM = 0, emuM = 0;
+            CHECK(rbx_metal_texture_create(dev, &mipD, &hwM, nullptr) == RBX_METAL_OK &&
+                  rbx_metal_texture_create(devEmu, &mipD, &emuM, nullptr) == RBX_METAL_OK, "44f BC3 mip create failed");
+            std::vector<uint8_t> blk1(16u, 0u);
+            uint16_t c0 = packRgb565(220, 80, 40), c1 = packRgb565(40, 120, 220);
+            putU64(blk1, 0u, 240ull | (40ull << 8) | (0x0012345612345678ull << 16));
+            putU64(blk1, 8u, uint64_t(c0) | (uint64_t(c1) << 16) | (0x00001122ull << 32));
+            CHECK(rbx_metal_texture_upload_region(dev, hwM, 2u, 0u, 0u, 0u, 0u, 2u, 2u, 1u, 16u, 16u, blk1.data(), 16u) == RBX_METAL_OK &&
+                  rbx_metal_texture_upload_region(devEmu, emuM, 2u, 0u, 0u, 0u, 0u, 2u, 2u, 1u, 16u, 16u, blk1.data(), 16u) == RBX_METAL_OK &&
+                  rbx_metal_texture_upload_region(dev, hwM, 3u, 0u, 0u, 0u, 0u, 1u, 1u, 1u, 16u, 16u, blk1.data(), 16u) == RBX_METAL_OK &&
+                  rbx_metal_texture_upload_region(devEmu, emuM, 3u, 0u, 0u, 0u, 0u, 1u, 1u, 1u, 16u, 16u, blk1.data(), 16u) == RBX_METAL_OK,
+                  "44f BC3 partial mip 2x2/1x1 upload failed");
+            std::vector<float> m2Hw, m2Emu, m3Hw, m3Emu;
+            CHECK(sampleTexToRgba32F(dev, hwM, 2u, 2u, 2u, m2Hw) && sampleTexToRgba32F(devEmu, emuM, 2u, 2u, 2u, m2Emu) &&
+                  sampleTexToRgba32F(dev, hwM, 3u, 1u, 1u, m3Hw) && sampleTexToRgba32F(devEmu, emuM, 3u, 1u, 1u, m3Emu),
+                  "44f BC3 partial mip sample failed");
+            for (size_t i = 0; i < m2Hw.size(); ++i) CHECK(std::fabs(m2Hw[i] - m2Emu[i]) <= 0.08f, "44f BC3 2x2 mip mismatch");
+            for (size_t i = 0; i < m3Hw.size(); ++i) CHECK(std::fabs(m3Hw[i] - m3Emu[i]) <= 0.08f, "44f BC3 1x1 mip mismatch");
+            rbx_metal_texture_destroy(dev, hwM);
+            rbx_metal_texture_destroy(devEmu, emuM);
+
+            // Partial mip 2x2 on BC6H_UF16 + BC6H_UF16 -> BC6H_UF16 TextureCopy
+            mipD.pixel_format = RBX_METAL_FMT_BC6H_UF16;
+            rbx_metal_texture_t hw6 = 0, emu6 = 0, emu6Copy = 0;
+            CHECK(rbx_metal_texture_create(dev, &mipD, &hw6, nullptr) == RBX_METAL_OK &&
+                  rbx_metal_texture_create(devEmu, &mipD, &emu6, nullptr) == RBX_METAL_OK &&
+                  rbx_metal_texture_create(devEmu, &mipD, &emu6Copy, nullptr) == RBX_METAL_OK, "44f BC6H mip create failed");
+            std::vector<uint8_t> blk6(16u, 0u);
+            putU64(blk6, 0u, (0x123456789ABCDEF0ull & ~0x1Full) | 3ull);
+            putU64(blk6, 8u, 0x0F0E0D0C0B0A0908ull);
+            CHECK(rbx_metal_texture_upload_region(dev, hw6, 2u, 0u, 0u, 0u, 0u, 2u, 2u, 1u, 16u, 16u, blk6.data(), 16u) == RBX_METAL_OK &&
+                  rbx_metal_texture_upload_region(devEmu, emu6, 2u, 0u, 0u, 0u, 0u, 2u, 2u, 1u, 16u, 16u, blk6.data(), 16u) == RBX_METAL_OK &&
+                  rbx_metal_texture_copy(devEmu, emu6, 0u, 2u, 0u, 0u, 0u, emu6Copy, 0u, 2u, 0u, 0u, 0u, 2u, 2u, 1u) == RBX_METAL_OK,
+                  "44f BC6H partial mip upload/copy failed");
+            std::vector<float> b6Hw, b6Emu;
+            CHECK(sampleTexToRgba32F(dev, hw6, 2u, 2u, 2u, b6Hw) && sampleTexToRgba32F(devEmu, emu6Copy, 2u, 2u, 2u, b6Emu),
+                  "44f BC6H partial mip sample failed");
+            for (size_t i = 0; i < b6Hw.size(); ++i) {
+                CHECK(std::fabs(b6Hw[i] - b6Emu[i]) <= 0.02f + 0.04f * std::fabs(b6Hw[i]), "44f BC6H partial mip/copy mismatch");
+            }
+            rbx_metal_texture_destroy(dev, hw6);
+            rbx_metal_texture_destroy(devEmu, emu6);
+            rbx_metal_texture_destroy(devEmu, emu6Copy);
+
+            // GPU CopyTo: RGBA32Uint (2x2 blocks) -> BC3_UNORM (8x8) -> BC3_SRGB (8x8) (UE4 RVT encoder path!)
+            rbx_metal_texture_desc_t uDesc{};
+            uDesc.width = 2u; uDesc.height = 2u; uDesc.depth_or_layers = 1u; uDesc.mip_levels = 1u; uDesc.sample_count = 1u;
+            uDesc.texture_type = RBX_METAL_TEX_2D;
+            uDesc.pixel_format = RBX_METAL_FMT_RGBA32_UINT;
+            uDesc.usage = RBX_METAL_TEX_USAGE_SHADER_READ;
+            uDesc.storage_hint = RBX_METAL_STORAGE_PRIVATE;
+            rbx_metal_texture_desc_t bc3D = uDesc;
+            bc3D.width = 8u; bc3D.height = 8u; bc3D.pixel_format = RBX_METAL_FMT_BC3_UNORM;
+            rbx_metal_texture_desc_t bc3SD = bc3D;
+            bc3SD.pixel_format = RBX_METAL_FMT_BC3_SRGB;
+
+            std::vector<uint8_t> raw4Blks(4u * 16u, 0u);
+            for (uint32_t k = 0u; k < 4u; ++k) std::memcpy(raw4Blks.data() + k * 16u, blk1.data(), 16u);
+            rbx_metal_texture_t hwBc3 = 0, emuU32 = 0, emuBc3 = 0, emuBc3S = 0;
+            CHECK(rbx_metal_texture_create(dev, &bc3SD, &hwBc3, nullptr) == RBX_METAL_OK &&
+                  rbx_metal_texture_create(devEmu, &uDesc, &emuU32, nullptr) == RBX_METAL_OK &&
+                  rbx_metal_texture_create(devEmu, &bc3D, &emuBc3, nullptr) == RBX_METAL_OK &&
+                  rbx_metal_texture_create(devEmu, &bc3SD, &emuBc3S, nullptr) == RBX_METAL_OK,
+                  "44f RGBA32Uint->BC3 create failed");
+            CHECK(rbx_metal_texture_upload_2d(dev, hwBc3, 0u, 0u, 0u, 0u, 8u, 8u, 32u, raw4Blks.data(), raw4Blks.size()) == RBX_METAL_OK &&
+                  rbx_metal_texture_upload_2d(devEmu, emuU32, 0u, 0u, 0u, 0u, 2u, 2u, 32u, raw4Blks.data(), raw4Blks.size()) == RBX_METAL_OK &&
+                  rbx_metal_texture_copy(devEmu, emuU32, 0u, 0u, 0u, 0u, 0u, emuBc3, 0u, 0u, 0u, 0u, 0u, 2u, 2u, 1u) == RBX_METAL_OK &&
+                  rbx_metal_texture_copy(devEmu, emuBc3, 0u, 0u, 0u, 0u, 0u, emuBc3S, 0u, 0u, 0u, 0u, 0u, 8u, 8u, 1u) == RBX_METAL_OK,
+                  "44f RGBA32Uint->BC3->BC3_SRGB GPU transcode copy failed");
+            std::vector<float> cHw, cEmu;
+            CHECK(sampleTexToRgba32F(dev, hwBc3, 0u, 8u, 8u, cHw) && sampleTexToRgba32F(devEmu, emuBc3S, 0u, 8u, 8u, cEmu),
+                  "44f RGBA32Uint->BC3 sample failed");
+            for (size_t i = 0; i < cHw.size(); ++i) {
+                CHECK(std::fabs(cHw[i] - cEmu[i]) <= 0.08f, "44f RGBA32Uint->BC3->BC3_SRGB pixel mismatch");
+            }
+            rbx_metal_texture_destroy(dev, hwBc3);
+            rbx_metal_texture_destroy(devEmu, emuU32);
+            rbx_metal_texture_destroy(devEmu, emuBc3);
+            rbx_metal_texture_destroy(devEmu, emuBc3S);
+        }
+
+        rbx_metal_device_destroy(devEmu);
+    }
+
     char summary[1024]{};
     CHECK(rbx_metal_format_memory_summary(dev, summary, sizeof(summary)) > 0, "format_memory_summary failed");
     uint32_t featFlags = rbx_metal_device_get_feature_flags(dev);
