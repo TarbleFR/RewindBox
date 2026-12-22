@@ -4280,7 +4280,12 @@ def patch_metal_modernization(root: Path) -> None:
               '    // the VI will be desynchronized. So, We are waiting until the FIFO finish and\n'
               '    // while we process only the events required by the FIFO.\n'
               '    m_system.GetFifo().FlushGpu();\n'
-              '  }',
+              '  }\n\n'
+              '  auto& ppc_state = m_system.GetPPCState();\n'
+              '  PowerPC::UpdatePerformanceMonitor(ppc_state.downcount, 0, 0, ppc_state);\n'
+              '  m_idled_cycles += DowncountToCycles(ppc_state.downcount);\n'
+              '  ppc_state.downcount = 0;\n'
+              '}',
               'void CoreTimingManager::Idle()\n'
               '{\n'
               '  if (m_config_sync_on_skip_idle)\n'
@@ -4294,8 +4299,29 @@ def patch_metal_modernization(root: Path) -> None:
               '  {\n'
               '    // Wake any coalesced Dual-Core FIFO bursts immediately when the CPU idles.\n'
               '    m_system.GetFifo().WakeGpuIfPending();\n'
-              '  }',
-              'wake pending Dual-Core FIFO bursts on CoreTimingManager::Idle')
+              '  }\n\n'
+              '  auto& ppc_state = m_system.GetPPCState();\n'
+              '  const int skipped_now = DowncountToCycles(ppc_state.downcount);\n'
+              '  int extra_cycles = 0;\n'
+              '  if (m_ts_queue.Empty() && !m_event_queue.empty() && m_globals.slice_length < 1000000)\n'
+              '  {\n'
+              '    const s64 cur_end = m_globals.global_timer + m_globals.slice_length;\n'
+              '    const s64 gap = m_event_queue.front().time - cur_end;\n'
+              '    if (gap > 0)\n'
+              '    {\n'
+              '      // Advance directly toward the next scheduled event instead of paying\n'
+              '      // 35,000+ Advance()/Idle()/FlushGpu() round-trips/sec at MAX_SLICE_LENGTH=20k.\n'
+              '      const s64 cap = m_config_sync_on_skip_idle ? 400000 : 100000;\n'
+              '      extra_cycles = static_cast<int>(std::min<s64>(gap, cap));\n'
+              '      m_globals.slice_length += extra_cycles;\n'
+              '    }\n'
+              '  }\n'
+              '  PowerPC::UpdatePerformanceMonitor(\n'
+              '      ppc_state.downcount + CyclesToDowncount(extra_cycles), 0, 0, ppc_state);\n'
+              '  m_idled_cycles += skipped_now + extra_cycles;\n'
+              '  ppc_state.downcount = 0;\n'
+              '}',
+              'wake pending Dual-Core FIFO bursts and skip directly to next event gap in CoreTimingManager::Idle')
 
     sys_timers_cpp = root / 'Source/Core/Core/HW/SystemTimers.cpp'
     if sys_timers_cpp.exists():

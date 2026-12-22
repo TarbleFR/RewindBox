@@ -525,6 +525,7 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('elem_size == 4 && (fill_start & 3u) != 0', cir)
         self.assertIn('CI_MakePsqDForm(', cir)
         self.assertIn('struct GpPairInfo', cir)
+        self.assertIn('skip directly to next event gap in CoreTimingManager::Idle', patch_src)
         overlay = (ROOT / 'packages/dolphin_internal_bridge/ios/Classes/DolphinPerformanceOverlay.mm').read_text(
             encoding='utf-8')
         self.assertIn('hud.cpuModeText = @"CIR+";', overlay)
