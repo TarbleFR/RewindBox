@@ -789,8 +789,6 @@ void TextureRuntime::ExecutePendingDeferredDepthCopies() {
                     if (!enc4) continue;
                     scheduler.NoteTextureTouchedInCb4(item.src_tex);
                     scheduler.NoteTextureTouchedInCb4(item.dst_tex);
-                    scheduler.NoteProbeComputeSize4(static_cast<u32>(item.dst_tex.width),
-                                                    static_cast<u32>(item.dst_tex.height));
                     encode_deferred_copy(enc4);
                     scheduler.EndComputeOrBlit4(enc4);
                 }
@@ -1280,8 +1278,6 @@ void TextureRuntime::DetachAndCopyForPartialWrite(Surface& surface) {
                     if (id<MTL4ComputeCommandEncoder> enc4 =
                             (id<MTL4ComputeCommandEncoder>)scheduler.BeginComputeOrBlit4(
                                 @"AzaharMetal.DetachPartialCopy4")) {
-                        scheduler.NoteProbeComputeSize4(static_cast<u32>(dst_tex.width),
-                                                        static_cast<u32>(dst_tex.height));
                         encode_partial(enc4);
                         scheduler.EndComputeOrBlit4(enc4);
                         copied = true;
@@ -1692,8 +1688,6 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
                     (id<MTL4ComputeCommandEncoder>)scheduler.BeginComputeOrBlit4(
                         @"AzaharMetal.CopyTextures4");
                 if (!enc4) return false;
-                scheduler.NoteProbeComputeSize4(static_cast<u32>(dst_tex.width),
-                                                static_cast<u32>(dst_tex.height));
                 encode_copies(enc4);
                 scheduler.EndComputeOrBlit4(enc4);
             }
@@ -2528,13 +2522,6 @@ void Surface::EnsureStencilMaterialized() {
                 [enc4 endEncoding];
                 scheduler.MarkGpuWrite4();
                 scheduler.NoteNonPassCommand();
-                if (scheduler.IsGpuProbeActive()) {
-                    GpuProbeOp op{};
-                    std::snprintf(op.tag, sizeof(op.tag), "mat_st");
-                    op.w = static_cast<u32>(tex.width);
-                    op.h = static_cast<u32>(tex.height);
-                    scheduler.RecordAndFlushProbeOp4(op);
-                }
             }
 #endif
             return;
@@ -2775,10 +2762,6 @@ id<MTLTexture> Surface::CopyImageView() noexcept {
                                 @"AzaharMetal.FeedbackCopy4")) {
                         scheduler.NoteTextureTouchedInCb4(src);
                         scheduler.NoteTextureTouchedInCb4(dst);
-                        scheduler.NoteProbeComputeSize4(static_cast<u32>(src.width),
-                                                        static_cast<u32>(src.height),
-                                                        static_cast<u32>(cw),
-                                                        static_cast<u32>(ch));
                         [enc4 copyFromTexture:src
                                   sourceSlice:0
                                   sourceLevel:0

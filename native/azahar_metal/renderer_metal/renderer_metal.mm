@@ -74,7 +74,6 @@ RendererMetal::RendererMetal(Core::System& system_, Pica::PicaCore& pica_,
 }
 
 RendererMetal::~RendererMetal() {
-    scheduler.EndGpuProbeFrame();
     if (present_enhancer) {
         present_enhancer->Shutdown(scheduler);
         present_enhancer.reset();
@@ -155,7 +154,6 @@ void RendererMetal::SavePipelineCache() {
 }
 
 void RendererMetal::OnEnterPause() {
-    scheduler.EndGpuProbeFrame();
     // Drain the decoupled Metal 4 presentation pacer FIRST (while q4 can still finish
     // signaling fi_ready_event), then drain q4 and block further GPU commits before iOS
     // background suspension so Metal never trips BackgroundExecutionNotPermitted.
@@ -1294,13 +1292,6 @@ void RendererMetal::SwapBuffers() {
     const double prep_ms = std::chrono::duration<double, std::milli>(after_prep - swap_start).count();
 
     const bool updated = Core::PerfStats::game_frames_updated;
-    if (scheduler.IsGpuProbeActive()) {
-        ++probe_swaps_active;
-        if (updated || probe_swaps_active >= 12u) {
-            scheduler.EndGpuProbeFrame();
-            probe_swaps_active = 0u;
-        }
-    }
     const bool fi_requested =
         present_enhancer && present_enhancer->GetFrameInterpMode() != 0u;
     const bool skip_dup_for_fi = fi_requested && !updated && dups_since_unique < 10u;
@@ -1354,69 +1345,6 @@ void RendererMetal::SwapBuffers() {
         std::chrono::duration<double, std::milli>(swap_work_end - swap_start).count();
     const double cpu_ms =
         std::max(0.0, raw_swap_ms - drawable_wait_ms - present_slot_wait_ms);
-
-    if (updated && instance.IsMetal4Active()) {
-        const auto& metrics = instance.Metrics();
-        const u64 cur_draws = metrics.draw_calls.load(std::memory_order_relaxed);
-        const u64 cur_sh2 = metrics.pica_diag[static_cast<std::size_t>(PicaDiagStat::Shadow2D)]
-                                .load(std::memory_order_relaxed);
-        const u64 cur_gpu3ds_ns = metrics.gpu_3ds_time_ns.load(std::memory_order_relaxed);
-        const u64 frame_draws =
-            (cur_draws >= prev_probe_total_draws) ? (cur_draws - prev_probe_total_draws) : 0u;
-        const u64 frame_sh2 =
-            (cur_sh2 >= prev_probe_total_sh2) ? (cur_sh2 - prev_probe_total_sh2) : 0u;
-        prev_probe_total_draws = cur_draws;
-        prev_probe_total_sh2 = cur_sh2;
-        ++probe_unique_frames;
-
-        const auto now_tp = std::chrono::steady_clock::now();
-        double gpu_util = 0.0;
-        bool have_util = false;
-        if (probe_win_frames == 0u) {
-            probe_win_start_time = now_tp;
-            probe_win_start_gpu3ds_ns = cur_gpu3ds_ns;
-        }
-        ++probe_win_frames;
-        if (probe_win_frames >= 8u) {
-            const double wall_ns =
-                std::chrono::duration<double, std::nano>(now_tp - probe_win_start_time).count();
-            const double d_gpu_ns =
-                (cur_gpu3ds_ns >= probe_win_start_gpu3ds_ns)
-                    ? static_cast<double>(cur_gpu3ds_ns - probe_win_start_gpu3ds_ns)
-                    : 0.0;
-            if (wall_ns > 1.0e6) {
-                gpu_util = d_gpu_ns / wall_ns;
-                have_util = true;
-            }
-            probe_win_frames = 0u;
-            probe_win_start_time = now_tp;
-            probe_win_start_gpu3ds_ns = cur_gpu3ds_ns;
-        }
-
-        constexpr u32 kMaxProbes = 16u;
-        if (probes_emitted < kMaxProbes && probe_unique_frames >= 60u &&
-            !scheduler.IsGpuProbeActive() && frame_draws >= 10u) {
-            const u64 since = probe_unique_frames - last_probe_frame;
-            const bool early_baseline = (probes_early < 1u);
-            const bool fast_sh2_baseline =
-                have_util && (frame_sh2 > 0u) && (gpu_util < 0.80) && (since >= 90u) &&
-                (probes_fast_sh2 < 2u);
-            const bool saturated_scene =
-                have_util && (gpu_util >= 0.82) && (since >= 90u);
-            if (early_baseline || fast_sh2_baseline || saturated_scene) {
-                if (early_baseline) {
-                    ++probes_early;
-                } else if (fast_sh2_baseline) {
-                    ++probes_fast_sh2;
-                }
-                last_probe_frame = probe_unique_frames;
-                ++probes_emitted;
-                probe_swaps_active = 0u;
-                scheduler.BeginGpuProbeFrame(probe_unique_frames + 1u, gpu_util,
-                                             static_cast<u32>(frame_sh2));
-            }
-        }
-    }
 
     EndFrame();
 

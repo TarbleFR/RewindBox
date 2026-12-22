@@ -2010,27 +2010,6 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
             }
         }
         const u16 fs_diag = pipeline_cache.CurrentFSDiagBits();
-        if (scheduler.IsGpuProbeActive()) {
-            const u32 drawn_vtx =
-                accelerate ? (hw_use_indices ? hw_index_count
-                                             : static_cast<u32>(regs.pipeline.num_vertices))
-                           : sw_vertex_count;
-            using CFmtProbe = Pica::FramebufferRegs::ColorFormat;
-            const u32 full_m =
-                (cur_targets.color_fmt == CFmtProbe::RGB565 ||
-                 cur_targets.color_fmt == CFmtProbe::RGB8)
-                    ? 0x7u
-                    : 0xFu;
-            const bool is_pmask = !shadow_rendering && write_color_fb &&
-                                  (bl.color_write_mask != full_m);
-            renderpass_cache.NoteProbeDraw(
-                drawn_vtx, pipeline_cache.CurrentFSUsesLighting(),
-                pipeline_cache.CurrentFSLightCount(), tex0_diag_kind == 2u,
-                (fs_diag & PicaFsDiagBit::Fog) != 0u, pipeline_info.dynamic_info.depth_clamp,
-                fallback_alpha_test, bl.blend_enable != 0u,
-                pipeline_cache.CurrentFSUsesFramebufferFetch(), is_pmask,
-                pipeline_cache.CurrentFSWritesDepth(), write_depth_fb);
-        }
         if (fs_diag != 0u) {
             if ((fs_diag & PicaFsDiagBit::ProcTex) != 0u) {
                 metrics.RecordPicaStat(PicaDiagStat::ProcTex);

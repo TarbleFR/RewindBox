@@ -57,23 +57,6 @@ public:
 
     /// Records a draw call on the active render pass (for LiveDebug metrics).
     void NoteDrawCall() noexcept { ++pass_draws; }
-    void NoteProbeDraw(u32 verts, bool lit, u8 light_count, bool sh2, bool fog, bool dmap, bool at,
-                       bool bl, bool fbf, bool pmask, bool dw, bool zwr) noexcept {
-        probe_verts += verts;
-        probe_lit += lit ? 1u : 0u;
-        if (light_count > probe_max_lights) {
-            probe_max_lights = light_count;
-        }
-        probe_sh2 += sh2 ? 1u : 0u;
-        probe_fog += fog ? 1u : 0u;
-        probe_dmap += dmap ? 1u : 0u;
-        probe_at += at ? 1u : 0u;
-        probe_bl += bl ? 1u : 0u;
-        probe_fbf += fbf ? 1u : 0u;
-        probe_pmask += pmask ? 1u : 0u;
-        probe_dw += dw ? 1u : 0u;
-        probe_zwr += zwr ? 1u : 0u;
-    }
 
     /// Tracks how many Present boundaries the currently open pass has spanned.
     u32 KeptOpenFrames() const noexcept { return kept_open_frames; }
@@ -146,23 +129,6 @@ private:
     u64 pass_generation{0};
     std::function<void()> on_end_rendering;
     bool in_end_rendering_callback{false};
-    char probe_c_ls[3]{"--"};
-    char probe_d_ls[3]{"--"};
-    char probe_s_ls[3]{"--"};
-    char probe_fmt[8]{};
-    u8 probe_split_why{0};
-    u32 probe_verts{0};
-    u32 probe_lit{0};
-    u8 probe_max_lights{0};
-    u32 probe_sh2{0};
-    u32 probe_fog{0};
-    u32 probe_dmap{0};
-    u32 probe_at{0};
-    u32 probe_bl{0};
-    u32 probe_fbf{0};
-    u32 probe_pmask{0};
-    u32 probe_dw{0};
-    u32 probe_zwr{0};
 };
 
 } // namespace Metal
