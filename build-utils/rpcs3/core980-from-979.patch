@@ -1,0 +1,420 @@
+diff --git a/rpcs3/Emu/RSX/Common/texture_cache.h b/rpcs3/Emu/RSX/Common/texture_cache.h
+index f98349e..3e7b9bc 100644
+--- a/rpcs3/Emu/RSX/Common/texture_cache.h
++++ b/rpcs3/Emu/RSX/Common/texture_cache.h
+@@ -2417,13 +2417,38 @@ namespace rsx
+ 			AUDIT(data.cause.deferred_flush());
+ 			AUDIT(!data.flushed);
+ 
+-			if (m_cache_update_tag.load() != data.cache_tag || !is_ready())
++			if (m_cache_update_tag.load() == data.cache_tag)
++			{
++				if (!is_ready(data))
++				{
++					return false;
++				}
++
++				flush_set(cmd, data, {}, std::forward<Args>(extras)...);
++				unprotect_set(data);
++				data.clear_sections();
++				return true;
++			}
++
++			// Core 980: unrelated RSX FBO locks bump the global m_cache_update_tag while the faulting guest thread
++			// waits ~0.5-4 ms for its speculative readback fence. Re-scan data.fault_range under m_cache_mutex with
++			// the same deferred cause (never touches GPU/encoders) so completed readbacks still flush on the caller
++			// instead of falling back to post_flush_request() and stalling rsx__thread.
++			auto fresh = invalidate_range_impl_base(cmd, data.fault_range, data.cause, {}, std::forward<Args>(extras)...);
++			if (fresh.num_flushable == 0)
++			{
++				data.clear_sections();
++				return true;
++			}
++
++			if (!is_ready(fresh))
+ 			{
++				data = std::move(fresh);
+ 				return false;
+ 			}
+ 
+-			flush_set(cmd, data, {}, std::forward<Args>(extras)...);
+-			unprotect_set(data);
++			flush_set(cmd, fresh, {}, std::forward<Args>(extras)...);
++			unprotect_set(fresh);
+ 			data.clear_sections();
+ 			return true;
+ 		}
+diff --git a/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
+index 2c62844..4e7bfe4 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
++++ b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
+@@ -1255,14 +1255,14 @@ namespace mtl
+ 				}
+ 
+ 				MTLCompileOptions* compile = [[MTLCompileOptions alloc] init];
+-				// Core 978: use Relaxed mathMode + Fast FP functions for RSX shaders (options.fast_math == true)
+-				// so Apple AGX executes hardware SFU instructions while preserving IEEE NaN/Inf checks in
+-				// precision_clamp() and _mtl_sanitize_color(). Internal conversion/blit/present passes pass
+-				// fast_math == false and stay Safe + Precise.
++				// Core 978 + Core 980: use Relaxed mathMode + Precise FP functions for RSX shaders (options.fast_math == true)
++				// so Apple AGX keeps FMA/reassociation while preserving IEEE NaN/Inf checks in precision_clamp() and
++				// _mtl_sanitize_color() and avoiding Fast SFU pow/log2/rsqrt overflows on grazing specular highlights.
++				// Internal conversion/blit/present passes pass fast_math == false and stay Safe + Precise.
+ 				if (options.fast_math)
+ 				{
+ 					compile.mathMode = MTLMathModeRelaxed;
+-					compile.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsFast;
++					compile.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
+ 				}
+ 				else
+ 				{
+diff --git a/rpcs3/Emu/RSX/Metal/MTLDraw.cpp b/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
+index 7b8c2bb..ae93749 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
+@@ -2504,13 +2504,60 @@ void MTLGSRender::clear_surface(u32 mask)
+ 		return;
+ 	}
+ 
++	auto ds = std::get<1>(m_rtts.m_bound_depth_stencil);
++	u32 min_w = umax, min_h = umax;
++	for (u8 index : m_draw_buffers)
++	{
++		if (auto surface = std::get<1>(m_rtts.m_bound_render_targets[index]); surface && surface->texture)
++		{
++			min_w = std::min(min_w, surface->width());
++			min_h = std::min(min_h, surface->height());
++		}
++	}
++	if (ds && ds->texture)
++	{
++		min_w = std::min(min_w, ds->width());
++		min_h = std::min(min_h, ds->height());
++	}
++	if (min_w == umax || min_w == 0 || min_h == 0)
++	{
++		return;
++	}
++	// Core 980 (VKGSRender::clear_surface parity): a clear whose clipped scissor rect has zero area modifies no pixels.
++	if (m_scissor.x >= min_w || m_scissor.y >= min_h || m_scissor.width == 0 || m_scissor.height == 0)
++	{
++		return;
++	}
++
++	const auto covers_surface = [&](const mtl::render_target* surface) -> bool
++	{
++		return surface && surface->texture &&
++			m_scissor.x == 0 && m_scissor.y == 0 &&
++			m_scissor.width >= surface->width() &&
++			m_scissor.height >= surface->height() &&
++			min_w == surface->width() &&
++			min_h == surface->height();
++	};
++	const auto discard_pending_barrier = [](mtl::render_target* surface)
++	{
++		if (!surface->old_contents.empty())
++		{
++			surface->clear_rw_barrier();
++		}
++		surface->state_flags = rsx::surface_state_flags::ready;
++		surface->msaa_flags = (surface->sample_count > 1)
++			? rsx::surface_state_flags::require_resolve
++			: rsx::surface_state_flags::ready;
++	};
++
+ 	bool clear_depth = false, clear_stencil = false;
+ 	f32 depth_clear = 1.f;
+ 	u8 stencil_clear = 0;
++	u8 effective_stencil_mask = rsx::method_registers.stencil_mask();
+ 	bool update_color = false, update_z = false;
+ 	const auto surface_depth_format = rsx::method_registers.surface_depth_fmt();
+ 
+-	if (auto ds = std::get<1>(m_rtts.m_bound_depth_stencil); ds && (mask & RSX_GCM_CLEAR_DEPTH_STENCIL_MASK))
++	if (ds && (mask & RSX_GCM_CLEAR_DEPTH_STENCIL_MASK))
+ 	{
+ 		if (mask & RSX_GCM_CLEAR_DEPTH_BIT)
+ 		{
+@@ -2526,15 +2573,54 @@ void MTLGSRender::clear_surface(u32 mask)
+ 			clear_stencil = true;
+ 		}
+ 
+-		// A partial clear needs the surface initialised first (VKGSRender::clear_surface, without guest-memory loads).
+-		ds->write_barrier(m_commands);
+-		update_z = clear_depth || clear_stencil;
++		if (clear_depth || clear_stencil)
++		{
++			// Core 980 (VKGSRender::clear_surface parity): skip write_barrier() when the clear overwrites
++			// 100% of the depth/stencil surface, avoiding wasted inherited copies / typeless passes / clear_memory.
++			const bool has_stencil_plane = mtl::has_stencil(ds->native_format);
++			const bool ds_full_rect = covers_surface(ds);
++			bool ds_full_aspects = clear_depth && (!has_stencil_plane || (clear_stencil && effective_stencil_mask == 0xff));
++
++			if (ds_full_rect && !ds_full_aspects &&
++				(ds->state_flags & rsx::surface_state_flags::erase_bkgnd) &&
++				ds->old_contents.empty() && !g_cfg.video.read_depth_buffer)
++			{
++				if (clear_depth && !clear_stencil && has_stencil_plane)
++				{
++					stencil_clear = 0xff;
++					clear_stencil = true;
++					effective_stencil_mask = 0xff;
++					ds_full_aspects = true;
++				}
++				else if (!clear_depth && clear_stencil && effective_stencil_mask == 0xff)
++				{
++					depth_clear = 1.f;
++					clear_depth = true;
++					ds_full_aspects = true;
++				}
++			}
++
++			if (ds_full_rect && ds_full_aspects)
++			{
++				discard_pending_barrier(ds);
++				if (ds->samples() > 1 && clear_stencil && effective_stencil_mask == 0xff)
++				{
++					ds->stencil_init_flags = stencil_clear;
++				}
++			}
++			else
++			{
++				ds->write_barrier(m_commands);
++			}
++			update_z = true;
++		}
+ 	}
+ 
+ 	u32 color_write_mask = 0;
+ 	std::array<f32, 4> color{};
+ 	if (auto colormask = (mask & RSX_GCM_CLEAR_COLOR_RGBA_MASK); colormask && !m_draw_buffers.empty())
+ 	{
++		bool use_fast_color_clear = (colormask == RSX_GCM_CLEAR_COLOR_RGBA_MASK);
+ 		u8 clear_a = rsx::method_registers.clear_color_a();
+ 		u8 clear_r = rsx::method_registers.clear_color_r();
+ 		u8 clear_g = rsx::method_registers.clear_color_g();
+@@ -2551,13 +2637,16 @@ void MTLGSRender::clear_surface(u32 mask)
+ 		case rsx::surface_color_format::b8:
+ 			rsx::get_b8_clear_color(clear_r, clear_g, clear_b, clear_a);
+ 			colormask = rsx::get_b8_clearmask(colormask);
++			use_fast_color_clear = (colormask & RSX_GCM_CLEAR_RED_BIT) != 0;
+ 			break;
+ 		case rsx::surface_color_format::g8b8:
+ 			rsx::get_g8b8_clear_color(clear_r, clear_g, clear_b, clear_a);
+ 			colormask = rsx::get_g8b8_r8g8_clearmask(colormask);
++			use_fast_color_clear = ((colormask & RSX_GCM_CLEAR_COLOR_RG_MASK) == RSX_GCM_CLEAR_COLOR_RG_MASK);
+ 			break;
+ 		case rsx::surface_color_format::r5g6b5:
+ 			rsx::get_rgb565_clear_color(clear_r, clear_g, clear_b, clear_a);
++			use_fast_color_clear = ((colormask & RSX_GCM_CLEAR_COLOR_RGB_MASK) == RSX_GCM_CLEAR_COLOR_RGB_MASK);
+ 			break;
+ 		case rsx::surface_color_format::x1r5g5b5_o1r5g5b5:
+ 			rsx::get_a1rgb555_clear_color(clear_r, clear_g, clear_b, clear_a, 255);
+@@ -2577,13 +2666,25 @@ void MTLGSRender::clear_surface(u32 mask)
+ 
+ 		if (colormask)
+ 		{
+-			for (const auto& index : m_rtts.m_bound_render_target_ids)
++			for (u8 index : m_draw_buffers)
+ 			{
+-				m_rtts.m_bound_render_targets[index].second->write_barrier(m_commands);
++				auto* rt = m_rtts.m_bound_render_targets[index].second;
++				if (!rt)
++				{
++					continue;
++				}
++				if (use_fast_color_clear && covers_surface(rt))
++				{
++					discard_pending_barrier(rt);
++				}
++				else
++				{
++					rt->write_barrier(m_commands);
++				}
+ 			}
+ 
+ 			color = { clear_r / 255.f, clear_g / 255.f, clear_b / 255.f, clear_a / 255.f };
+-			color_write_mask = to_write_mask(colormask);
++			color_write_mask = use_fast_color_clear ? mtl::write_all : to_write_mask(colormask);
+ 			update_color = true;
+ 		}
+ 	}
+@@ -2603,10 +2704,10 @@ void MTLGSRender::clear_surface(u32 mask)
+ 	if (update_color || update_z)
+ 	{
+ 		if (!try_clear_as_load_op(color_write_mask, clear_depth, clear_stencil, depth_clear, stencil_clear,
+-			rsx::method_registers.stencil_mask(), color))
++			effective_stencil_mask, color))
+ 		{
+ 			clear_attachments(color_write_mask, clear_depth, clear_stencil, depth_clear, stencil_clear,
+-				rsx::method_registers.stencil_mask(), color);
++				effective_stencil_mask, color);
+ 		}
+ 		m_rtts.on_write({ update_color, update_color, update_color, update_color }, update_z);
+ 	}
+diff --git a/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
+index eef905b..55baaa7 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
+@@ -620,16 +620,19 @@ namespace mtl
+ 		output_color_masks.fill(0);
+ 		decompiler.Task();
+ 
+-		// Core 975: inject output sanitization for non-bitpack color shaders to prevent 16x16 NaN/Inf bloom blocks.
+-		// Restrict bitpack detection to fs_main() so RSXFragmentPrologue.glsl's #define _fx12_truncate never matches.
++		// Core 975 + Core 980: inject output sanitization for non-bitpack color shaders to prevent 16x16 NaN/Inf bloom blocks.
++		// Restrict bitpack detection to fs_main() AND 32-bit exports (FP16 h0..h8 exports cannot carry 32-bit uintBitsToFloat
++		// payloads), and clamp finite outputs to [-16384, 16384] so additive blending into RGBA16Float has 4x headroom below
++		// FP16_MAX (65504) before overflowing to +Inf (bright-yellow/black 16x16 bloom blocks in GTA V snow/headlights).
+ 		const usz fs_main_pos = source.find("void fs_main()\n");
+ 		const usz main_pos = (fs_main_pos != std::string::npos) ? source.find("\nvoid main()\n", fs_main_pos) : std::string::npos;
+ 		const std::string_view fs_body = (fs_main_pos != std::string::npos && main_pos != std::string::npos)
+ 			? std::string_view(source).substr(fs_main_pos, main_pos - fs_main_pos)
+ 			: std::string_view{};
+-		const bool has_bitpack =
++		const bool has_32bit_exports = (prog.ctrl & CELL_GCM_SHADER_CONTROL_32_BITS_EXPORTS) != 0;
++		const bool has_bitpack = has_32bit_exports && (
+ 			decompiler.properties.has_pkg ||
+-			(fs_body.find("uintBitsToFloat(") != std::string_view::npos);
++			(fs_body.find("uintBitsToFloat(") != std::string_view::npos));
+ 		std::string pre_rop;
+ 		std::string post_rop;
+ 		if (!has_bitpack && prog.mrt_buffers_count >= 1)
+@@ -651,7 +654,7 @@ namespace mtl
+ 				"{\n"
+ 				"	v = mix(v, vec4(0.0), isnan(v));\n"
+ 				"	v = mix(v, vec4(0.0), isinf(v));\n"
+-				"	return clamp(v, vec4(-65504.0), vec4(65504.0));\n"
++				"	return clamp(v, vec4(-16384.0), vec4(16384.0));\n"
+ 				"}\n\n");
+ 		if (const usz pos = source.find("\n// MTL_SANITIZE_HELPER\n"); pos != std::string::npos)
+ 		{
+diff --git a/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h b/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
+index 58f192e..34365e2 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
++++ b/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
+@@ -44,7 +44,7 @@ namespace mtl::pipeline_cache
+ 	// -----------------------------------------------------------------------------------------------------------------
+ 	// Archive identity
+ 
+-	constexpr u32 archive_format_version = 4;  // bump to reject every archive written before
++	constexpr u32 archive_format_version = 5;  // Core 980: bump to reject pre-980 archives (Precise FP + FP16 sanitize clamp)
+ 	constexpr std::string_view archive_prefix = "pipelines-";
+ 	// A Metal binary archive keeps the metallib extension Metal's archives use; a temporary file keeps the final
+ 	// extension too (".partial" before it), in case the serializer or the loader goes by the extension.
+diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
+index de88c17..bc583b9 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
+@@ -1536,10 +1536,10 @@ namespace mtl
+ 
+ 	bool texture_cache::try_flush_completed_on_caller(command_context& cmd, thrashed_set& data)
+ 	{
+-		return try_flush_unchanged(cmd, data, [&]() -> bool
++		return try_flush_unchanged(cmd, data, [&](const thrashed_set& active_set) -> bool
+ 		{
+ 			// Never invoke sync_surface_memory() on RSX-owned framebuffer_storage surfaces off the RSX thread.
+-			for (const auto* excluded : data.sections_to_exclude)
++			for (const auto* excluded : active_set.sections_to_exclude)
+ 			{
+ 				if (excluded->get_context() == rsx::texture_upload_context::framebuffer_storage)
+ 				{
+@@ -1551,7 +1551,7 @@ namespace mtl
+ 			const u64 rop_ts = renderer ? renderer->ROP_sync_timestamp : umax;
+ 			const u64 completed = cmd.completed();
+ 
+-			for (const auto* surface : data.sections_to_flush)
++			for (const auto* surface : active_set.sections_to_flush)
+ 			{
+ 				if (!surface->is_synchronized())
+ 				{
+diff --git a/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
+index faca176..77b33e3 100644
+--- a/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
++++ b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
+@@ -98,7 +98,7 @@ namespace
+ 		a.device = "Apple A17 Pro GPU";
+ 		a.system = "Version 26.1 (Build 23B85)";
+ 		check(a.version == archive_format_version, "the identity carries the archive format version");
+-		check(identity_text(a) == "RPCS3 Metal 4 pipeline archive\nversion=4\ndevice=Apple A17 Pro GPU\nsystem=Version 26.1 (Build 23B85)\n",
++		check(identity_text(a) == "RPCS3 Metal 4 pipeline archive\nversion=5\ndevice=Apple A17 Pro GPU\nsystem=Version 26.1 (Build 23B85)\n",
+ 			"sidecar text: one field per line");
+ 
+ 		const std::string base = archive_base_name(a);
+diff --git a/rpcs3/ios/IOSTextureHash.cpp b/rpcs3/ios/IOSTextureHash.cpp
+index 28c9d12..4885be0 100644
+--- a/rpcs3/ios/IOSTextureHash.cpp
++++ b/rpcs3/ios/IOSTextureHash.cpp
+@@ -715,7 +715,9 @@ void aes128_process_blocks(uint8x16_t* XXH_RESTRICT lanes, const std::uint8_t* X
+ 
+ 	for (std::size_t b = 0; b < blocks; ++b, cur += 128)
+ 	{
+-		__builtin_prefetch(cur + 512, 0, 3);
++		// Core 980: streaming non-temporal prefetch (PLDL1STRM) prevents 2.5-3.1 GiB/5s of texture
++		// revalidation reads from evicting m_lookup_memo, MTLTextureCache, and FIFO hot lines from L1D/L2.
++		__builtin_prefetch(cur + 1024, 0, 0);
+ 		s0 = vaesmcq_u8(vaeseq_u8(s0, vld1q_u8(cur +   0)));
+ 		s1 = vaesmcq_u8(vaeseq_u8(s1, vld1q_u8(cur +  16)));
+ 		s2 = vaesmcq_u8(vaeseq_u8(s2, vld1q_u8(cur +  32)));
+@@ -792,7 +794,9 @@ std::uint64_t hash_aes128_full(const void* XXH_RESTRICT src, std::size_t size) n
+ 	const std::uint8_t* cur = input;
+ 	for (std::size_t b = 0; b < blocks; ++b, cur += 128)
+ 	{
+-		__builtin_prefetch(cur + 512, 0, 3);
++		// Core 980: streaming non-temporal prefetch (PLDL1STRM) prevents 2.5-3.1 GiB/5s of texture
++		// revalidation reads from evicting m_lookup_memo, MTLTextureCache, and FIFO hot lines from L1D/L2.
++		__builtin_prefetch(cur + 1024, 0, 0);
+ 		s0 = vaesmcq_u8(vaeseq_u8(s0, vld1q_u8(cur +   0)));
+ 		s1 = vaesmcq_u8(vaeseq_u8(s1, vld1q_u8(cur +  16)));
+ 		s2 = vaesmcq_u8(vaeseq_u8(s2, vld1q_u8(cur +  32)));
+diff --git a/rpcs3/ios/IOSThermalGovernor955.h b/rpcs3/ios/IOSThermalGovernor955.h
+index 12bf57e..8e699f0 100644
+--- a/rpcs3/ios/IOSThermalGovernor955.h
++++ b/rpcs3/ios/IOSThermalGovernor955.h
+@@ -344,9 +344,12 @@ namespace rpcs3::ios::thermal_governor955
+ 			// 6 SPUs to 1.53 cores while leaving 74% of P-cores idle and crashing framerate -53% (11.9 -> 5.56 FPS)
+ 			// at identical energy/frame (141.8 vs 142.0 mJ/frame). Cap serious at max_proactive_tier (Tier 2:
+ 			// 4/6 SPUs E-core, 2 SPU P-core capable) and reserve Tier 3 strictly for critical (thermal_state >= 3).
+-			// Core 974: A18 Pro 2P+4E fix — p_share >= 0.56 was unreachable for process_cores >= 4.20 (max P = 2.0),
+-			// and thermal_state >= 1 locked nominal gameplay in tier 0 at 1.26 GHz (IPA 947 Seg 9: gov_tier=0).
+-			// Use actual busy P-cores (p_cores = process_cores * p_share) proactively when hybrid clusters saturate.
++			// Core 974 + Core 980: A18 Pro 2P+4E fix — p_share >= 0.56 was unreachable for process_cores >= 4.20 (max P = 2.0),
++			// and thermal_state >= 1 locked nominal gameplay in tier 0 (IPA 961 Seg 16: gov_tier=0 in Nominal with
++			// p_cores=1.96/2.00, 39k-50k pset_switches/5s, RSX evicted to E-cores 30-58%, PPU 21-25%).
++			// Use actual busy P-cores (p_cores = process_cores * p_share) proactively in both Fair and Nominal
++			// when heavy SPU oversubscription saturates the 2 P-cores. Tiers 1-2 use QOS_CLASS_DEFAULT(-8) (Core 975,
++			// never UTILITY thermal duty-cycling), dynamic Mach-TID P-core ranking, and automatic FPS-floor rollback.
+ 			const double p_cores = process_cores * p_share;
+ 			std::uint32_t target = 0u;
+ 			if (thermal_state >= 3)
+@@ -357,13 +360,27 @@ namespace rpcs3::ios::thermal_governor955
+ 			{
+ 				target = max_proactive_tier;
+ 			}
+-			else if (thermal_state >= 1 && spu_cores >= 2.20 && process_cores >= 3.40 && (p_cores >= 1.75 || m_tier >= max_proactive_tier))
++			else if (thermal_state >= 1)
+ 			{
+-				target = max_proactive_tier;
++				if (spu_cores >= 2.20 && process_cores >= 3.40 && (p_cores >= 1.75 || m_tier >= max_proactive_tier))
++				{
++					target = max_proactive_tier;
++				}
++				else if (spu_cores >= tier1_spu_cores && process_cores >= tier1_proc_cores && (p_cores >= 1.60 || m_tier >= 1u))
++				{
++					target = 1u;
++				}
+ 			}
+-			else if (thermal_state >= 1 && spu_cores >= tier1_spu_cores && process_cores >= tier1_proc_cores && (p_cores >= 1.60 || m_tier >= 1u))
++			else
+ 			{
+-				target = 1u;
++				if (spu_cores >= 2.60 && process_cores >= 4.00 && (p_cores >= 1.80 || m_tier >= max_proactive_tier))
++				{
++					target = max_proactive_tier;
++				}
++				else if (spu_cores >= 2.10 && process_cores >= 3.40 && (p_cores >= 1.70 || m_tier >= 1u))
++				{
++					target = 1u;
++				}
+ 			}
+ 
+ 			target = std::min(target, m_max_allowed_tier);
