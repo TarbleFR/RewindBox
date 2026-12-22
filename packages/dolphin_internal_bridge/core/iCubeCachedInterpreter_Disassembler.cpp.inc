@@ -143,15 +143,6 @@ s32 CachedInterpreter::ExecuteFusedGpCopy(std::ostream& stream,
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
-template <bool write_pc>
-s32 CachedInterpreter::ExecuteFusedPsOps(std::ostream& stream,
-                                         const ExecuteFusedPsOpsOperands& operands)
-{
-  fmt::print(stream, "FusedPsOps (count={}, fprf_mask={:#x}) at PC={:#010x}\n", operands.count,
-             operands.fprf_live_mask, operands.current_pc);
-  return sizeof(AnyCallback) + sizeof(operands);
-}
-
 static std::once_flag s_sorted_lookup_flag;
 
 std::size_t CachedInterpreter::Disassemble(const JitBlock& block, std::ostream& stream)
@@ -250,12 +241,6 @@ std::size_t CachedInterpreter::Disassemble(const JitBlock& block, std::ostream& 
     };
     add(AnyCallback{ExecuteFusedGpCopyChained<false>}, gp_copy);
     add(AnyCallback{ExecuteFusedGpCopyChained<true>}, gp_copy);
-    const ErasedDisassemble ps_ops = +[](std::ostream& stream, const void* payload) -> s32 {
-      return ExecuteFusedPsOps<false>(stream,
-                                      *static_cast<const ExecuteFusedPsOpsOperands*>(payload));
-    };
-    add(AnyCallback{ExecuteFusedPsOpsChained<false>}, ps_ops);
-    add(AnyCallback{ExecuteFusedPsOpsChained<true>}, ps_ops);
     for (u32 form = 0; form < 64; ++form)
     {
       add(GetBranchCondCallback(form & 3, (form & 4) != 0, (form & 8) != 0, (form & 16) != 0,
