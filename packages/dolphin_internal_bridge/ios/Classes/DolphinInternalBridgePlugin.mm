@@ -2989,6 +2989,12 @@ static void DOLStripMenuPressRecognizers(UIView* _Nullable view) {
         NSString* touchConsole = owner.wii ? @"wii" : @"gc";
         menu.readTouchHideWithController = ^BOOL { return NeoTouchHidesControlsWithController(touchConsole); };
         menu.setTouchHideWithController = ^(BOOL hide) { NeoTouchSetHidesControlsWithController(touchConsole, hide); };
+        menu.readTouchHapticsEnabled = ^BOOL {
+          return [NSUserDefaults.standardUserDefaults boolForKey:@"NeoStation.Dolphin.TouchHapticsEnabled"];
+        };
+        menu.setTouchHapticsEnabled = ^(BOOL enabled) {
+          [NSUserDefaults.standardUserDefaults setBool:enabled forKey:@"NeoStation.Dolphin.TouchHapticsEnabled"];
+        };
         NSString* skinGameKey = owner.touchGameKey;
         NSString* skinLocale = strongSelf.menuLabels[@"__locale"] ?: @"en";
         BOOL skinIsFr = [[skinLocale lowercaseString] hasPrefix:@"fr"];

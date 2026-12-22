@@ -384,6 +384,40 @@ class DolphinLocalMultiplayerContractTests(unittest.TestCase):
         for key in ('portOff', 'portNoneChoice', 'assignDeviceFirst', 'chooseController', 'touchscreenShort'):
             self.assertEqual(table.count(f'@"{key}":'), 12, f'Key {key} missing in some locales')
 
+    def test_touch_vibrations_disabled_by_default_and_menu_toggle_wired(self):
+        key = 'NeoStation.Dolphin.TouchHapticsEnabled'
+        skin_mm = (BRIDGE_IOS / 'DOLSkinOverlay.mm').read_text(encoding='utf-8')
+        self.assertIn(key, skin_mm)
+        self.assertIn('if (DOLTouchHapticsEnabled()) [_haptics prepare];', skin_mm)
+        self.assertIn('if (feedback && DOLTouchHapticsEnabled()) [_haptics impactOccurred];', skin_mm)
+        for swift_name in ('TCButton.swift', 'TCDirectionalPad.swift', 'DolphinShakeButton.swift'):
+            src = (TOUCH_DIR / swift_name).read_text(encoding='utf-8')
+            self.assertIn(key, src, f'{swift_name} must gate haptics behind {key}')
+            # Never fire impactOccurred() unconditionally.
+            for line in src.splitlines():
+                if 'impactOccurred()' in line:
+                    self.assertNotIn('if onBegan?() == true { haptic.impactOccurred() }', line)
+        menu_h = (BRIDGE_IOS / 'DolphinSessionMenu.h').read_text(encoding='utf-8')
+        self.assertIn('readTouchHapticsEnabled', menu_h)
+        self.assertIn('setTouchHapticsEnabled', menu_h)
+        menu_mm = (BRIDGE_IOS / 'DolphinSessionMenu.mm').read_text(encoding='utf-8')
+        self.assertIn('@"dolphin.menu.touchHaptics"', menu_mm)
+        cat_table = menu_mm.split('DOLUnifiedCatalogMenuText(', 1)[1].split('static NSString* DOLInternalSettingsText', 1)[0]
+        self.assertEqual(cat_table.count('@"touchHapticsRow":'), 12)
+        self.assertEqual(cat_table.count('@"touchHapticsDetail":'), 12)
+        plugin_mm = (BRIDGE_IOS / 'DolphinInternalBridgePlugin.mm').read_text(encoding='utf-8')
+        self.assertIn(key, plugin_mm)
+        self.assertIn('menu.readTouchHapticsEnabled', plugin_mm)
+        self.assertIn('menu.setTouchHapticsEnabled', plugin_mm)
+        # Ensure LF line endings on all newly touched touch-haptics files.
+        for p in (
+            BRIDGE_IOS / 'DOLSkinOverlay.mm',
+            TOUCH_DIR / 'TCButton.swift',
+            TOUCH_DIR / 'TCDirectionalPad.swift',
+            TOUCH_DIR / 'DolphinShakeButton.swift',
+        ):
+            self.assertNotIn(b'\r\n', p.read_bytes(), f'CRLF found in {p}')
+
     def test_plugin_hotplug_external_display_and_telemetry_wiring(self):
         plugin = (BRIDGE_IOS / 'DolphinInternalBridgePlugin.mm').read_text(encoding='utf-8')
         # refreshTouchVisibility must markControllersChanged BEFORE checking acceptsTouchInput.

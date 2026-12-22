@@ -93,7 +93,10 @@ class TCButton: UIButton
       return
     }
     
-    hapticGenerator.impactOccurred()
+    if UserDefaults.standard.bool(forKey: "NeoStation.Dolphin.TouchHapticsEnabled")
+    {
+      hapticGenerator.impactOccurred()
+    }
     
     if (isAxis)
     {
@@ -132,7 +135,8 @@ class TCButton: UIButton
     
     TCManagerInterface.setAxisValueFor(controllerButton, controller: port, value: percentage)
     
-    if (self.lastForce != force && force == maxForce)
+    if (self.lastForce != force && force == maxForce &&
+        UserDefaults.standard.bool(forKey: "NeoStation.Dolphin.TouchHapticsEnabled"))
     {
       hapticGenerator.impactOccurred()
     }

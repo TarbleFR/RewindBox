@@ -555,6 +555,12 @@ static CGRect DOLSkinPlace(DOLSkinRepresentation* skin, CGRect bounds, UIEdgeIns
   return skin.hasScreen ? DOLSkinScaled(skin.screen, mapping, *skinRect) : gameArea;
 }
 
+static NSString* const kDOLTouchHapticsEnabledKey = @"NeoStation.Dolphin.TouchHapticsEnabled";
+
+static BOOL DOLTouchHapticsEnabled(void) {
+  return [NSUserDefaults.standardUserDefaults boolForKey:kDOLTouchHapticsEnabledKey];
+}
+
 #pragma mark - Overlay
 
 @interface DOLSkinTrack : NSObject
@@ -913,7 +919,7 @@ static CGRect DOLSkinPlace(DOLSkinRepresentation* skin, CGRect bounds, UIEdgeIns
     track.pointer = track.item < 0 && _wii && CGRectContainsPoint(_screenFrame, track.location);
     [_tracks setObject:track forKey:touch];
   }
-  [_haptics prepare];
+  if (DOLTouchHapticsEnabled()) [_haptics prepare];
   [self updateInputs];
 }
 
@@ -1050,7 +1056,7 @@ static CGRect DOLSkinPlace(DOLSkinRepresentation* skin, CGRect bounds, UIEdgeIns
     [self send:canonical pressed:YES];
     feedback = YES;
   }
-  if (feedback) [_haptics impactOccurred];
+  if (feedback && DOLTouchHapticsEnabled()) [_haptics impactOccurred];
   NSMutableSet<NSString*>* families = [NSMutableSet setWithArray:_vectors.allKeys];
   [families addObjectsFromArray:vectors.allKeys];
   for (NSString* family in families) {

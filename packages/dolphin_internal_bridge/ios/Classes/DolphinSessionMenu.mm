@@ -35,6 +35,8 @@ static NSString* DOLUnifiedCatalogMenuText(NSString* key, NSString* _Nullable lo
         @"skinFooter": @"Applies installed GameCube/Wii skins from the unified catalog (Documents/Libretro/Skins) live for portrait and landscape. Download or import more in Consoles › Skins.",
         @"hdTexturesDetail": @"Unified HD catalog · PNG · DDS",
         @"nativeCheatsBtn": @"Gecko / AR",
+        @"touchHapticsRow": @"Touch vibrations",
+        @"touchHapticsDetail": @"Button haptics and phone rumble while playing by touch",
       },
       @"fr": @{
         @"skinRow": @"Skin manette",
@@ -43,6 +45,8 @@ static NSString* DOLUnifiedCatalogMenuText(NSString* key, NSString* _Nullable lo
         @"skinFooter": @"Applique en direct les skins GameCube/Wii installés depuis le catalogue unifié (Documents/Libretro/Skins) en portrait et paysage. Ajoutez-en d’autres dans Consoles › Skins.",
         @"hdTexturesDetail": @"Catalogue HD unifié · PNG · DDS",
         @"nativeCheatsBtn": @"Gecko / AR",
+        @"touchHapticsRow": @"Vibrations tactiles",
+        @"touchHapticsDetail": @"Retour haptique des touches et vibrations du téléphone en tactile",
       },
       @"de": @{
         @"skinRow": @"Controller-Skin",
@@ -51,6 +55,8 @@ static NSString* DOLUnifiedCatalogMenuText(NSString* key, NSString* _Nullable lo
         @"skinFooter": @"Wendet installierte GameCube/Wii-Skins aus dem einheitlichen Katalog sofort im Hoch- und Querformat an. Weitere in Konsolen › Skins.",
         @"hdTexturesDetail": @"Einheitlicher HD-Katalog · PNG · DDS",
         @"nativeCheatsBtn": @"Gecko / AR",
+        @"touchHapticsRow": @"Touch-Vibrationen",
+        @"touchHapticsDetail": @"Tastenhaptik und Telefon-Vibration beim Spielen per Touch",
       },
       @"es": @{
         @"skinRow": @"Skin de mando",
@@ -59,6 +65,8 @@ static NSString* DOLUnifiedCatalogMenuText(NSString* key, NSString* _Nullable lo
         @"skinFooter": @"Aplica al instante las skins de GameCube/Wii instaladas del catálogo unificado en vertical y horizontal. Añade más en Consolas › Skins.",
         @"hdTexturesDetail": @"Catálogo HD unificado · PNG · DDS",
         @"nativeCheatsBtn": @"Gecko / AR",
+        @"touchHapticsRow": @"Vibraciones táctiles",
+        @"touchHapticsDetail": @"Háptica de botones y vibración del teléfono al jugar por toque",
       },
       @"it": @{
         @"skinRow": @"Skin controller",
@@ -67,6 +75,8 @@ static NSString* DOLUnifiedCatalogMenuText(NSString* key, NSString* _Nullable lo
         @"skinFooter": @"Applica subito le skin GameCube/Wii installate dal catalogo unificato in verticale e orizzontale. Aggiungine altre in Console › Skin.",
         @"hdTexturesDetail": @"Catalogo HD unificato · PNG · DDS",
         @"nativeCheatsBtn": @"Gecko / AR",
+        @"touchHapticsRow": @"Vibrazioni touch",
+        @"touchHapticsDetail": @"Feedback aptico dei tasti e vibrazione del telefono in touch",
       },
       @"pt": @{
         @"skinRow": @"Skin do comando",
@@ -75,6 +85,8 @@ static NSString* DOLUnifiedCatalogMenuText(NSString* key, NSString* _Nullable lo
         @"skinFooter": @"Aplica imediatamente as skins GameCube/Wii instaladas do catálogo unificado em retrato e paisagem. Adicione mais em Consolas › Skins.",
         @"hdTexturesDetail": @"Catálogo HD unificado · PNG · DDS",
         @"nativeCheatsBtn": @"Gecko / AR",
+        @"touchHapticsRow": @"Vibrações táteis",
+        @"touchHapticsDetail": @"Háptica dos botões e vibração do telemóvel em modo tátil",
       },
       @"ru": @{
         @"skinRow": @"Скин контроллера",
@@ -83,6 +95,8 @@ static NSString* DOLUnifiedCatalogMenuText(NSString* key, NSString* _Nullable lo
         @"skinFooter": @"Сразу применяет установленные скины GameCube/Wii из единого каталога для портретной и альбомной ориентации.",
         @"hdTexturesDetail": @"Единый каталог HD · PNG · DDS",
         @"nativeCheatsBtn": @"Gecko / AR",
+        @"touchHapticsRow": @"Сенсорная вибрация",
+        @"touchHapticsDetail": @"Отклик кнопок и вибрация телефона при сенсорном управлении",
       },
       @"id": @{
         @"skinRow": @"Skin kontroler",
@@ -91,6 +105,8 @@ static NSString* DOLUnifiedCatalogMenuText(NSString* key, NSString* _Nullable lo
         @"skinFooter": @"Menerapkan langsung skin GameCube/Wii terpasang dari katalog terpadu untuk potret dan lanskap.",
         @"hdTexturesDetail": @"Katalog HD terpadu · PNG · DDS",
         @"nativeCheatsBtn": @"Gecko / AR",
+        @"touchHapticsRow": @"Getaran sentuh",
+        @"touchHapticsDetail": @"Haptik tombol dan getaran ponsel saat bermain dengan sentuhan",
       },
       @"ja": @{
         @"skinRow": @"コントローラースキン",
@@ -99,6 +115,8 @@ static NSString* DOLUnifiedCatalogMenuText(NSString* key, NSString* _Nullable lo
         @"skinFooter": @"統合カタログからインストール済みのGameCube/Wiiスキンを縦横で即時適用します。",
         @"hdTexturesDetail": @"統合HDカタログ · PNG · DDS",
         @"nativeCheatsBtn": @"Gecko / AR",
+        @"touchHapticsRow": @"タッチ振動",
+        @"touchHapticsDetail": @"タッチ操作時のボタン触覚フィードバックと端末振動",
       },
       @"ko": @{
         @"skinRow": @"컨트롤러 스킨",
@@ -107,6 +125,8 @@ static NSString* DOLUnifiedCatalogMenuText(NSString* key, NSString* _Nullable lo
         @"skinFooter": @"통합 카탈로그에서 설치한 GameCube/Wii 스킨을 세로 및 가로 화면에 즉시 적용합니다.",
         @"hdTexturesDetail": @"통합 HD 카탈로그 · PNG · DDS",
         @"nativeCheatsBtn": @"Gecko / AR",
+        @"touchHapticsRow": @"터치 진동",
+        @"touchHapticsDetail": @"터치 플레이 시 버튼 햅틱 및 기기 진동",
       },
       @"zh": @{
         @"skinRow": @"手柄皮肤",
@@ -115,6 +135,8 @@ static NSString* DOLUnifiedCatalogMenuText(NSString* key, NSString* _Nullable lo
         @"skinFooter": @"即时应用统一目录中已安装的 GameCube/Wii 皮肤（支持竖屏与横屏）。",
         @"hdTexturesDetail": @"统一高清目录 · PNG · DDS",
         @"nativeCheatsBtn": @"Gecko / AR",
+        @"touchHapticsRow": @"触控振动",
+        @"touchHapticsDetail": @"触控游玩时的按键触感反馈与手机振动",
       },
       @"zh_Hant": @{
         @"skinRow": @"手把外觀",
@@ -123,6 +145,8 @@ static NSString* DOLUnifiedCatalogMenuText(NSString* key, NSString* _Nullable lo
         @"skinFooter": @"即時套用統一目錄中已安裝的 GameCube/Wii 外觀（支援直向與橫向）。",
         @"hdTexturesDetail": @"統一高畫質目錄 · PNG · DDS",
         @"nativeCheatsBtn": @"Gecko / AR",
+        @"touchHapticsRow": @"觸控振動",
+        @"touchHapticsDetail": @"觸控遊玩時的按鍵觸覺回饋與手機振動",
       },
     };
   });
@@ -3892,6 +3916,8 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
   child.openTouchEditor = self.openTouchEditor;
   child.readTouchHideWithController = self.readTouchHideWithController;
   child.setTouchHideWithController = self.setTouchHideWithController;
+  child.readTouchHapticsEnabled = self.readTouchHapticsEnabled;
+  child.setTouchHapticsEnabled = self.setTouchHapticsEnabled;
   child.readSkinChoices = self.readSkinChoices;
   child.applySkinChoice = self.applySkinChoice;
   child.openNetPlay = self.openNetPlay;
@@ -3948,7 +3974,9 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
   switch (self.page) {
     case DOLMenuRoot: return self.rootKeys.count;
     case DOLMenuRecording: return 2;
-    case DOLMenuTouchControls: return (self.readSkinChoices && self.applySkinChoice) ? 3 : 2;
+    case DOLMenuTouchControls:
+      return 2 + ((self.readTouchHapticsEnabled && self.setTouchHapticsEnabled) ? 1 : 0) +
+             ((self.readSkinChoices && self.applySkinChoice) ? 1 : 0);
     case DOLMenuSkins: return self.choices.count;
     case DOLMenuNetPlay: return 2;
     case DOLMenuSaveStates:
@@ -4145,6 +4173,7 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
       cell.accessibilityIdentifier = @"dolphin.menu.toggleNetPlayButton";
     }
   } else if (self.page == DOLMenuTouchControls) {
+    const BOOL hasHapticsRow = self.readTouchHapticsEnabled && self.setTouchHapticsEnabled;
     if (row == 0) {
       cell.textLabel.text = self.labels[@"touch.editTouchControls"] ?: @"Edit touch controls";
       cell.detailTextLabel.text = self.labels[@"touch.editTouchControlsDetail"];
@@ -4156,6 +4185,16 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
       cell.detailTextLabel.text = [self text:hide ? @"on" : @"off"];
       cell.accessoryType = UITableViewCellAccessoryNone;
       cell.accessibilityIdentifier = @"dolphin.menu.hideTouchWithController";
+    } else if (row == 2 && hasHapticsRow) {
+      NSString* locale = self.labels[@"__locale"];
+      const BOOL enabled = self.readTouchHapticsEnabled();
+      cell.textLabel.text = DOLUnifiedCatalogMenuText(@"touchHapticsRow", locale);
+      cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %@",
+          [self text:enabled ? @"on" : @"off"],
+          DOLUnifiedCatalogMenuText(@"touchHapticsDetail", locale)];
+      cell.imageView.image = [UIImage systemImageNamed:@"iphone.radiowaves.left.and.right"];
+      cell.accessoryType = UITableViewCellAccessoryNone;
+      cell.accessibilityIdentifier = @"dolphin.menu.touchHaptics";
     } else {
       NSString* locale = self.labels[@"__locale"];
       NSArray<NSDictionary*>* skinChoices = self.readSkinChoices ? (self.readSkinChoices() ?: @[]) : @[];
@@ -4651,6 +4690,7 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
       [tableView reloadData];
     }
   } else if (self.page == DOLMenuTouchControls) {
+    const BOOL hasHapticsRow = self.readTouchHapticsEnabled && self.setTouchHapticsEnabled;
     if (row == 0) {
       if (self.openTouchEditor) self.openTouchEditor();
     } else if (row == 1) {
@@ -4659,6 +4699,10 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
         self.setTouchHideWithController(!hide);
         [tableView reloadData];
       }
+    } else if (row == 2 && hasHapticsRow) {
+      const BOOL enabled = self.readTouchHapticsEnabled();
+      self.setTouchHapticsEnabled(!enabled);
+      [tableView reloadData];
     } else if (self.readSkinChoices && self.applySkinChoice) {
       NSString* locale = self.labels[@"__locale"];
       DolphinSessionMenu* child = [self child:DOLMenuSkins title:DOLUnifiedCatalogMenuText(@"skinRow", locale)];
