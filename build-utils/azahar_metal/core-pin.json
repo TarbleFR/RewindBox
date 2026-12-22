@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 50931934253,
-  "job": 157226211284,
+  "run": 50952937855,
+  "job": 157296528406,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17493829846,
-  "name": "AzaharMetalCore-1aa98542fa91a3051b436491caa443dc66974957",
-  "bytes": 8161189,
-  "sha256": "f713cf874e69ebba6ab63ce0dee929416a7453a96f48653a5d280fcdd5369a71",
-  "expiresAt": "2027-01-05T00:13:02Z",
+  "artifact": 17503597130,
+  "name": "AzaharMetalCore-144b862106568c1e47d7792ebede1f1ddea355f4",
+  "bytes": 8162636,
+  "sha256": "1c665c0bd4f1c674edd555bba7d4228f5691efbde971d29de3c5fea73e082ed9",
+  "expiresAt": "2027-01-05T02:24:39Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "030555315c6d6ed709edb317fafc39af74431433496fc70418dfe401a1000716",
-      "bytes": 31739656
+      "sha256": "8ae2548701324e0da48bb8a303ff479f74a842761e73f4693ff771f79b897672",
+      "bytes": 31740048
     }
   },
   "metallib": {
     "sha256": "870c8cf66b73bc98f77168033657717a38d6a5a54a831a322cb7761c2115a0be",
     "bytes": 144806
   },
-  "packagedFingerprint": "1e090b1976648122fcc36d1fe44010d501004ba0aab7dd8a1d1ca0bbcd12e0cf",
+  "packagedFingerprint": "9b34a4b7c66e33e9f51a7db71913f19e74e5533c578feeb2c0f1925b2f9e39bd",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 50916634060,
-    "artifact": 17487012917,
-    "packagedFingerprint": "8584c9c96fc39bb08452075ffae1f8ef5808ab9919ae437e1b255ebb81e4337e",
-    "reason": "rc62: fix PSO cache key padding & manifest dedup (7796aeae4), gate Shadow2D/multi-tex fallback & optimize lighting/shadow MSL (303584522), fix FI 30fps dup-VBlank & snapshot ring stalls (7bcfa8f45), and skip redundant CopyImageView feedback blits (1aa98542f)"
+    "run": 50931934253,
+    "artifact": 17493829846,
+    "packagedFingerprint": "1e090b1976648122fcc36d1fe44010d501004ba0aab7dd8a1d1ca0bbcd12e0cf",
+    "reason": "rc63: skip unlit async fallback on lit 3D shaders (fixes RE:R white-bloom fans), 2-slot parallel CompileLibrary4 pool, lossless Shadow2D/Cube hardware gather + outside-frustum early-out, FP16 half2 lut_lf & lighting ALU + zero-atten/back-facing skip, conditional WriteShadowStore, and 256x512 PoT top-screen TBDR clear fusion"
   }
 }
