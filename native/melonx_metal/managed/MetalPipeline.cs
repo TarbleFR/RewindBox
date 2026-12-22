@@ -4608,7 +4608,13 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         {
             _program.HintPreferredFlipVertY(!_viewportFlippedY);
             _program.MarkUsed(_renderer.CurrentFrame);
-            _program.EnsureNativeReady(blocking: false);
+            // For synchronous-compile titles (asyncShaders=False), Draw/DrawIndexed follows
+            // immediately and blocks; let RenderThread claim and compile VS+FS in parallel
+            // instead of racing with a background worker enqueue.
+            if (_program.IsAsyncCompileEnabled)
+            {
+                _program.EnsureNativeReady(blocking: false);
+            }
         }
         _stateDirty = true;
     }

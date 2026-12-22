@@ -140,6 +140,8 @@ internal sealed partial class MetalCompileScheduler : IDisposable
         Interlocked.Decrement(ref _activeSyncCompiles);
     }
 
+    public bool HasSyncCompile => Volatile.Read(ref _activeSyncCompiles) > 0;
+
     private bool HasHighPriorityCompile =>
         Volatile.Read(ref _activeSyncCompiles) > 0 || Volatile.Read(ref _activeDemandWork) > 0;
 
@@ -183,14 +185,22 @@ internal sealed partial class MetalCompileScheduler : IDisposable
         };
         _backgroundThreads[0].Start();
 
-        _aotThreads = new Thread[1];
-        _aotThreads[0] = new Thread(RunAotLane, CompileWorkerStackBytes)
+        // Run 2 yielding AOT lanes at QOS_CLASS_UTILITY (worker 1 gated on avail >= 10%) so menus
+        // and high-headroom games (e.g. SSBU at 9-22% avail) hydrate cached Metal 4 shaders in parallel
+        // without stalling behind iOS E-core Background QoS throttling, while low-RAM titles stay single-lane.
+        const int aotCount = 2;
+        _aotThreads = new Thread[aotCount];
+        for (int i = 0; i < aotCount; i++)
         {
-            Name = "Metal.AotPreload.0",
-            IsBackground = true,
-            Priority = ThreadPriority.Lowest,
-        };
-        _aotThreads[0].Start();
+            int workerIdx = i;
+            _aotThreads[i] = new Thread(() => RunAotLane(workerIdx), CompileWorkerStackBytes)
+            {
+                Name = $"Metal.AotPreload.{workerIdx}",
+                IsBackground = true,
+                Priority = ThreadPriority.BelowNormal,
+            };
+            _aotThreads[i].Start();
+        }
     }
 
     public void Enqueue(Action work, bool demand, bool urgent = false)
@@ -291,7 +301,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
     {
         if (_disposed || work == null) return;
         int avail = HostMemoryBudget.DeviceAvailablePercent;
-        if (avail >= 0 && avail < 12) return;
+        if (avail >= 0 && avail < 9) return;
         try
         {
             _aotStageQueue.Enqueue(work);
@@ -326,14 +336,23 @@ internal sealed partial class MetalCompileScheduler : IDisposable
         return drained;
     }
 
-    private void RunAotLane()
+    private void RunAotLane(int workerIndex)
     {
-        TrySetDarwinThreadQos(QosClassBackground);
+        TrySetDarwinThreadQos(QosClassUtility);
         try
         {
             int consecutiveSkips = 0;
             while (!_disposed && !_shutdownCts.IsCancellationRequested)
             {
+                if (workerIndex > 0)
+                {
+                    int preAvail = HostMemoryBudget.DeviceAvailablePercent;
+                    if (preAvail >= 0 && preAvail < 10)
+                    {
+                        if (_shutdownCts.Token.WaitHandle.WaitOne(500)) return;
+                        continue;
+                    }
+                }
                 _aotSignal.Wait(_shutdownCts.Token);
                 if (_disposed || _shutdownCts.IsCancellationRequested) return;
 
@@ -348,17 +367,17 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                 }
                 if (work == null) continue;
 
-                int minAvail = isStageOnly ? 12 : 8;
+                int minAvail = isStageOnly ? 9 : 8;
                 bool skipUnderPressure = false;
                 while (!_disposed && !_shutdownCts.IsCancellationRequested)
                 {
                     bool gameplay = _isGameplayActive?.Invoke() == true;
-                    long quietMs = gameplay ? (isStageOnly ? 1000L : 800L) : 100L;
+                    long quietMs = gameplay ? (isStageOnly ? 400L : 250L) : 50L;
                     int avail = HostMemoryBudget.DeviceAvailablePercent;
                     if (isStageOnly && avail >= 0 && avail < minAvail)
                     {
                         // Drop speculative stage-only hydration immediately under low memory so
-                        // heavy 3D titles (e.g. Hogwarts at 7-10% avail) never bloat or stall _aotQueue.
+                        // heavy 3D titles (e.g. Hogwarts at 4-7% avail) never bloat or stall _aotQueue.
                         skipUnderPressure = true;
                         break;
                     }
@@ -386,9 +405,11 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                 {
                     consecutiveSkips = 0;
                     bool gameplay = _isGameplayActive?.Invoke() == true;
-                    // Pace actual archive hydrations gently so menus warm the archive quickly
-                    // while gameplay yields immediately to any foreground draw or compile.
-                    if (_shutdownCts.Token.WaitHandle.WaitOne(gameplay ? (isStageOnly ? 40 : 25) : 2)) return;
+                    int postAvail = HostMemoryBudget.DeviceAvailablePercent;
+                    int paceMs = (!gameplay || postAvail < 0 || postAvail >= 12)
+                        ? 2
+                        : (isStageOnly ? 15 : 10);
+                    if (_shutdownCts.Token.WaitHandle.WaitOne(paceMs)) return;
                 }
                 else if ((++consecutiveSkips & 127) == 0)
                 {
@@ -937,8 +958,8 @@ internal sealed class MetalShaderCache : IDisposable
     private bool _hasSavedOnce;
     private bool _disposed;
 
-    public const int MaxRetainedAotPrograms = 1536;
-    public const int MaxRetainedAotStageOnlyPrograms = 512;
+    public const int MaxRetainedAotPrograms = 2560;
+    public const int MaxRetainedAotStageOnlyPrograms = 1024;
     public bool IsAotRetainedFull => Volatile.Read(ref _aotRetainedPrograms) >= MaxRetainedAotPrograms;
     public bool IsAotStageOnlyRetainedFull => Volatile.Read(ref _aotStageOnlyRetainedPrograms) >= MaxRetainedAotStageOnlyPrograms;
     public bool IsInitialized => Volatile.Read(ref _initialized) != 0;
@@ -1717,7 +1738,7 @@ internal sealed class MetalProgram : IProgram
                 // low-priority MTLLibrary hydration (zero SPIRV-Cross) so combat DrawIndexed hits the
                 // archived PSO in <0.5 ms instead of stalling 50-150 ms compiling VS+FS on RenderThread.
                 if (!_shaderCache.IsAotStageOnlyRetainedFull &&
-                    (avail < 0 || avail >= 12) &&
+                    (avail < 0 || avail >= 9) &&
                     (!fsRef.HasValue || TryProbeFragmentStageCached(fsSpan)))
                 {
                     bool stageFlip = hasVsTrue;
@@ -1888,7 +1909,7 @@ internal sealed class MetalProgram : IProgram
         }
 
         int avail = HostMemoryBudget.DeviceAvailablePercent;
-        if (avail >= 0 && avail < 12)
+        if (avail >= 0 && avail < 9)
         {
             return false;
         }
@@ -2861,7 +2882,8 @@ internal sealed class MetalProgram : IProgram
                 bool allOk = stages != null && stages.Length > 0;
                 DeferredStageRef? fastVs = null;
                 DeferredStageRef? fastFs = null;
-                if (allOk && !fromWorker && !_isCompute && stages.Length == 2)
+                bool allowParallelStages = !fromWorker || _scheduler.HasSyncCompile || !IsAsyncCompileEnabled;
+                if (allOk && allowParallelStages && !_isCompute && stages.Length == 2)
                 {
                     for (int i = 0; i < stages.Length; i++)
                     {
@@ -3144,7 +3166,8 @@ internal sealed class MetalProgram : IProgram
                 byte[] vertexSpirv = null;
                 byte[] parallelVsSpirv = null;
                 byte[] parallelFsSpirv = null;
-                if (allOk && !fromWorker && !_isCompute)
+                bool allowParallelStages = !fromWorker || _scheduler.HasSyncCompile || !IsAsyncCompileEnabled;
+                if (allOk && allowParallelStages && !_isCompute)
                 {
                     bool validForParallel = true;
                     int vsCount = 0;
