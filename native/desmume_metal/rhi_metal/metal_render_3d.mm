@@ -174,12 +174,32 @@ public:
 
     void EnsureCpuReadbackForSlot(uint32_t slot) {
         slot &= 1u;
-        cpuReadbackCooldown_ = 12u;
+        cpuReadbackCooldown_ = 4u;
         if (!gRuntime || !gRuntime->Device() || targetW_ == 0 || targetH_ == 0) return;
-        if (slotSeq_[slot] > 0 && !gRuntime->Is3DComplete(slotSeq_[slot])) {
-            gRuntime->Wait3D(slotSeq_[slot], 250u);
+        // Fast path: the GPU 3D submission already encoded a CPU copy into outColor8888Buf_[slot].
+        // When pendingFinish_ is true, RenderFinish() immediately following will synchronize and
+        // record wait3d; otherwise wait here if the slot is still in flight.
+        if (slotHasCpuCopy_[slot] && outColor8888Buf_[slot]) {
+            if (!pendingFinish_ && slotSeq_[slot] > 0 && !gRuntime->Is3DComplete(slotSeq_[slot])) {
+#ifdef REWINDBOX_PERF
+                const u64 t0 = rb_perf_now();
+#endif
+                gRuntime->Wait3D(slotSeq_[slot], 250u);
+#ifdef REWINDBOX_PERF
+                rb_perf.wait3d += rb_perf_now() - t0;
+#endif
+            }
+            return;
         }
-        if (slotHasCpuCopy_[slot] && outColor8888Buf_[slot]) return;
+        if (slotSeq_[slot] > 0 && !gRuntime->Is3DComplete(slotSeq_[slot])) {
+#ifdef REWINDBOX_PERF
+            const u64 t0 = rb_perf_now();
+#endif
+            gRuntime->Wait3D(slotSeq_[slot], 250u);
+#ifdef REWINDBOX_PERF
+            rb_perf.wait3d += rb_perf_now() - t0;
+#endif
+        }
         id<MTLTexture> srcTex = (slotUsedPostTex_[slot] && postColorTex_[slot]) ? postColorTex_[slot] : colorTex_[slot];
         if (!srcTex) return;
         EnsureOut8888Buffer(slot);
@@ -221,7 +241,13 @@ public:
                     gRuntime->Commit3DFrame(pkt, &readyVal);
                     slotSeq_[slot] = pkt.seq;
                     slotReadyEventVal_[slot] = readyVal;
+#ifdef REWINDBOX_PERF
+                    const u64 t1 = rb_perf_now();
+#endif
                     gRuntime->Wait3D(pkt.seq, 250u);
+#ifdef REWINDBOX_PERF
+                    rb_perf.wait3d += rb_perf_now() - t1;
+#endif
                     slotHasCpuCopy_[slot] = true;
                     return;
                 }
@@ -244,7 +270,13 @@ public:
                 gRuntime->Commit3DFrame(pkt, &readyVal);
                 slotSeq_[slot] = pkt.seq;
                 slotReadyEventVal_[slot] = readyVal;
+#ifdef REWINDBOX_PERF
+                const u64 t1 = rb_perf_now();
+#endif
                 gRuntime->Wait3D(pkt.seq, 250u);
+#ifdef REWINDBOX_PERF
+                rb_perf.wait3d += rb_perf_now() - t1;
+#endif
                 slotHasCpuCopy_[slot] = true;
             }
         }
