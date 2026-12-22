@@ -119,6 +119,136 @@ static __strong RBMenuGamepadNavigator *gRBActiveNavigator = nil;
 
 @end
 
+// =============================================================================
+// Public-API UIAlertController Gamepad UIPress Filter (Prevents Auto-Cancel)
+// =============================================================================
+// On iOS 14.5+, UIKit synthesizes UIPressTypeMenu events for GameController
+// Start/Menu and B presses (with press.key == nil). UIAlertController treats
+// UIPressTypeMenu as Cancel, immediately closing menus opened with Select+Start.
+// Filtering controller-synthesized presses while RBMenuGamepadNavigator owns the
+// alert preserves physical keyboard input (press.key != nil) and all touch input.
+
+static BOOL RBAlertShouldFilterGamepadPresses(UIAlertController *alert);
+
+static BOOL RBShouldSwallowGamepadAlertPress(UIPress *press) {
+    if (press == nil) return NO;
+    if (@available(iOS 13.4, *)) {
+        if (press.key != nil) return NO;
+    }
+    switch (press.type) {
+        case UIPressTypeMenu:
+        case UIPressTypeSelect:
+        case UIPressTypeUpArrow:
+        case UIPressTypeDownArrow:
+        case UIPressTypeLeftArrow:
+        case UIPressTypeRightArrow:
+        case UIPressTypePlayPause:
+            return YES;
+        default:
+            return NO;
+    }
+}
+
+static NSSet<UIPress *> *RBFilterGamepadAlertPresses(NSSet<UIPress *> *presses) {
+    if (presses.count == 0) return presses;
+    NSMutableSet<UIPress *> *kept = nil;
+    for (UIPress *press in presses) {
+        if (RBShouldSwallowGamepadAlertPress(press)) {
+            if (kept == nil) {
+                kept = [presses mutableCopy];
+            }
+            [kept removeObject:press];
+        }
+    }
+    return kept != nil ? kept : presses;
+}
+
+static void RBStripMenuPressRecognizersInView(UIView *_Nullable view) {
+    if (view == nil) return;
+    for (UIGestureRecognizer *gr in view.gestureRecognizers) {
+        if ([gr.allowedPressTypes containsObject:@(UIPressTypeMenu)]) {
+            NSMutableArray<NSNumber *> *kept = [NSMutableArray array];
+            for (NSNumber *type in gr.allowedPressTypes) {
+                if (type.integerValue != UIPressTypeMenu) {
+                    [kept addObject:type];
+                }
+            }
+            gr.allowedPressTypes = kept;
+        }
+    }
+}
+
+static void RBSwizzleInstanceMethod(Class cls, SEL originalSel, SEL swizzledSel) {
+    Method originalMethod = class_getInstanceMethod(cls, originalSel);
+    Method swizzledMethod = class_getInstanceMethod(cls, swizzledSel);
+    if (originalMethod == NULL || swizzledMethod == NULL) return;
+    // Add onto cls first if inherited from UIResponder so UIResponder itself is never mutated.
+    BOOL didAdd = class_addMethod(cls,
+                                  originalSel,
+                                  method_getImplementation(swizzledMethod),
+                                  method_getTypeEncoding(swizzledMethod));
+    if (didAdd) {
+        class_replaceMethod(cls,
+                            swizzledSel,
+                            method_getImplementation(originalMethod),
+                            method_getTypeEncoding(originalMethod));
+    } else {
+        method_exchangeImplementations(originalMethod, swizzledMethod);
+    }
+}
+
+@interface UIAlertController (RBMenuGamepadNavigatorPressFilter)
+- (void)rb_gamepadPressesBegan:(NSSet<UIPress *> *)presses withEvent:(nullable UIPressesEvent *)event;
+- (void)rb_gamepadPressesChanged:(NSSet<UIPress *> *)presses withEvent:(nullable UIPressesEvent *)event;
+- (void)rb_gamepadPressesEnded:(NSSet<UIPress *> *)presses withEvent:(nullable UIPressesEvent *)event;
+- (void)rb_gamepadPressesCancelled:(NSSet<UIPress *> *)presses withEvent:(nullable UIPressesEvent *)event;
+@end
+
+@implementation UIAlertController (RBMenuGamepadNavigatorPressFilter)
+
+- (void)rb_gamepadPressesBegan:(NSSet<UIPress *> *)presses withEvent:(nullable UIPressesEvent *)event {
+    if (RBAlertShouldFilterGamepadPresses(self)) {
+        RBStripMenuPressRecognizersInView(self.viewIfLoaded);
+        NSSet<UIPress *> *filtered = RBFilterGamepadAlertPresses(presses);
+        if (filtered.count == 0) return;
+        [self rb_gamepadPressesBegan:filtered withEvent:event];
+        return;
+    }
+    [self rb_gamepadPressesBegan:presses withEvent:event];
+}
+
+- (void)rb_gamepadPressesChanged:(NSSet<UIPress *> *)presses withEvent:(nullable UIPressesEvent *)event {
+    if (RBAlertShouldFilterGamepadPresses(self)) {
+        NSSet<UIPress *> *filtered = RBFilterGamepadAlertPresses(presses);
+        if (filtered.count == 0) return;
+        [self rb_gamepadPressesChanged:filtered withEvent:event];
+        return;
+    }
+    [self rb_gamepadPressesChanged:presses withEvent:event];
+}
+
+- (void)rb_gamepadPressesEnded:(NSSet<UIPress *> *)presses withEvent:(nullable UIPressesEvent *)event {
+    if (RBAlertShouldFilterGamepadPresses(self)) {
+        NSSet<UIPress *> *filtered = RBFilterGamepadAlertPresses(presses);
+        if (filtered.count == 0) return;
+        [self rb_gamepadPressesEnded:filtered withEvent:event];
+        return;
+    }
+    [self rb_gamepadPressesEnded:presses withEvent:event];
+}
+
+- (void)rb_gamepadPressesCancelled:(NSSet<UIPress *> *)presses withEvent:(nullable UIPressesEvent *)event {
+    if (RBAlertShouldFilterGamepadPresses(self)) {
+        NSSet<UIPress *> *filtered = RBFilterGamepadAlertPresses(presses);
+        if (filtered.count == 0) return;
+        [self rb_gamepadPressesCancelled:filtered withEvent:event];
+        return;
+    }
+    [self rb_gamepadPressesCancelled:presses withEvent:event];
+}
+
+@end
+
 static NSArray<id<RBGCControllerLike>> *RBConnectedControllers(void) {
     Class gcClass = NSClassFromString(@"GCController");
     SEL sel = @selector(controllers);
@@ -756,7 +886,15 @@ static BOOL RBTriggerBarButtonItem(UIBarButtonItem * _Nullable item) {
 @property(nonatomic, assign) RBMenuGamepadAction repeatingAction;
 @property(nonatomic, assign) BOOL hasRepeatingAction;
 @property(nonatomic, assign) CFTimeInterval nextRepeatTimestamp;
+- (nullable UIViewController *)activeTargetViewController;
 @end
+
+static BOOL RBAlertShouldFilterGamepadPresses(UIAlertController *alert) {
+    RBMenuGamepadNavigator *nav = gRBActiveNavigator;
+    if (nav == nil || !nav.attached || gRBInputCaptureSuspensionCount > 0) return NO;
+    UIViewController *active = [nav activeTargetViewController];
+    return (active == alert || nav.menuRoot == alert);
+}
 
 @implementation RBMenuGamepadNavigator
 
@@ -773,6 +911,11 @@ static BOOL RBTriggerBarButtonItem(UIBarButtonItem * _Nullable item) {
         if (original != NULL && replacement != NULL) {
             method_exchangeImplementations(original, replacement);
         }
+        Class alertCls = [UIAlertController class];
+        RBSwizzleInstanceMethod(alertCls, @selector(pressesBegan:withEvent:), @selector(rb_gamepadPressesBegan:withEvent:));
+        RBSwizzleInstanceMethod(alertCls, @selector(pressesChanged:withEvent:), @selector(rb_gamepadPressesChanged:withEvent:));
+        RBSwizzleInstanceMethod(alertCls, @selector(pressesEnded:withEvent:), @selector(rb_gamepadPressesEnded:withEvent:));
+        RBSwizzleInstanceMethod(alertCls, @selector(pressesCancelled:withEvent:), @selector(rb_gamepadPressesCancelled:withEvent:));
     });
 }
 
@@ -1416,6 +1559,9 @@ static BOOL RBTriggerBarButtonItem(UIBarButtonItem * _Nullable item) {
 }
 
 - (void)syncFocusForAlert:(UIAlertController *)alert showRing:(BOOL)showRing {
+    RBStripMenuPressRecognizersInView(alert.viewIfLoaded);
+    RBStripMenuPressRecognizersInView(alert.viewIfLoaded.superview);
+    RBStripMenuPressRecognizersInView(alert.presentationController.containerView);
     NSArray<UIAlertAction *> *actions = RBOrderedEnabledAlertActions(alert);
     if (actions.count == 0) {
         self.focusedAlertActionIndex = NSNotFound;

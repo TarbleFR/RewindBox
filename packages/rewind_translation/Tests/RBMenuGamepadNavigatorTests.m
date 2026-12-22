@@ -370,6 +370,25 @@
     [navigator detach];
 }
 
+- (void)testAlertStripsMenuPressRecognizerWhenGamepadNavigatorIsActive {
+    [RBMenuGamepadNavigator installAlertActionSupport];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Quitter le jeu"
+                                                                   message:@"Revenir à RewindBox ?"
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Annuler" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Quitter le jeu" style:UIAlertActionStyleDestructive handler:nil]];
+
+    // Simulate UIKit's Menu-button cancel gesture recognizer attached to alert.view.
+    UITapGestureRecognizer *menuPressGR = [[UITapGestureRecognizer alloc] init];
+    menuPressGR.allowedTouchTypes = @[];
+    menuPressGR.allowedPressTypes = @[@(UIPressTypeMenu)];
+    [alert.view addGestureRecognizer:menuPressGR];
+
+    RBMenuGamepadNavigator *navigator = [RBMenuGamepadNavigator attachToMenuRoot:alert onRequestClose:nil];
+    XCTAssertFalse([menuPressGR.allowedPressTypes containsObject:@(UIPressTypeMenu)]);
+    [navigator detach];
+}
+
 @end
 
 @interface RBTestFakeButton : NSObject
