@@ -96,8 +96,8 @@ index ade34d8..c2d72e0 100644
 +	                                (compInfo.renderState.displayOutputMode != GPUDisplayMode_Normal) &&
 +	                                (gRbMetalDirect2D3D.captureActive != 0) &&
 +	                                (gRbMetalDirect2D3D.captureSrc3DOnly != 0);
-+	const IOREG_BGnParameter rbSavedBG2Param = this->_IORegisterMap->BG2Param;
-+	const IOREG_BGnParameter rbSavedBG3Param = this->_IORegisterMap->BG3Param;
++	const IOREG_BG2Parameter rbSavedBG2Param = this->_IORegisterMap->BG2Param;
++	const IOREG_BG3Parameter rbSavedBG3Param = this->_IORegisterMap->BG3Param;
  	bool rbDirectDidSetup = false;
  
  rb_direct_retry_cpu:
