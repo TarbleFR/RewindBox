@@ -1599,6 +1599,7 @@ kernel void psx_fi_block_match_fine_comp(
     threadgroup half  win[16 * 16];
     threadgroup uint  sg_best[4];
     threadgroup float sg_zsad[4];
+    threadgroup float sg_cand[4][4];
     threadgroup uint2 sh_best_xy;
 
     int W = int(p.cur_size.x);
@@ -1626,10 +1627,60 @@ kernel void psx_fi_block_match_fine_comp(
         return;
     }
 
+    // Multi-candidate coarse predictor: test the block's own coarse cell plus its nearest
+    // horizontal, vertical, and diagonal coarse neighbors (plus (0,0) via zsad) so small
+    // moving limbs crossing a 128x128 coarse boundary inherit the body's true velocity
+    // instead of getting trapped inside [-4,+3] around a static background predictor.
     int2 pred_off = int2(0);
     if (p.pred_grid.x > 0u && p.pred_grid.y > 0u) {
-        uint2 pb = min(b / max(p.pred_stride, 1u), p.pred_grid - 1u);
-        pred_off = int2(round(pred[pb.y * p.pred_grid.x + pb.x] * 4.0f));
+        uint stride = max(p.pred_stride, 1u);
+        uint2 pb = min(b / stride, p.pred_grid - 1u);
+        uint2 rem = b - pb * stride;
+        int hx = clamp(int(pb.x) + ((rem.x * 2u < stride) ? -1 : 1), 0, int(p.pred_grid.x) - 1);
+        int hy = clamp(int(pb.y) + ((rem.y * 2u < stride) ? -1 : 1), 0, int(p.pred_grid.y) - 1);
+        int2 raw_c[4];
+        raw_c[0] = int2(round(pred[pb.y * p.pred_grid.x + pb.x] * 4.0f));
+        raw_c[1] = int2(round(pred[pb.y * p.pred_grid.x + uint(hx)] * 4.0f));
+        raw_c[2] = int2(round(pred[uint(hy) * p.pred_grid.x + pb.x] * 4.0f));
+        raw_c[3] = int2(round(pred[uint(hy) * p.pred_grid.x + uint(hx)] * 4.0f));
+
+        int2 cands[4];
+        uint n_cand = 0u;
+        for (uint i = 0u; i < 4u; ++i) {
+            int2 c = raw_c[i];
+            if (c.x == 0 && c.y == 0) continue;
+            bool dup = false;
+            for (uint j = 0u; j < n_cand; ++j) {
+                if (cands[j].x == c.x && cands[j].y == c.y) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) {
+                cands[n_cand++] = c;
+            }
+        }
+
+        if (n_cand > 0u) {
+            for (uint ci = 0u; ci < n_cand; ++ci) {
+                int2 qpos = clamp(cpos + cands[ci], int2(0), int2(W - 1, H - 1));
+                float d_sg = simd_sum(float(abs(cval - prev.read(uint2(qpos)).r)));
+                if (sl == 0u) sg_cand[ci][sg] = d_sg;
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+
+            float best_psad = zsad;
+            for (uint ci = 0u; ci < n_cand; ++ci) {
+                float psad = 0.0f;
+                for (uint i = 0u; i < sg_count; ++i) {
+                    psad += sg_cand[ci][i];
+                }
+                if (psad < best_psad) {
+                    best_psad = psad;
+                    pred_off = cands[ci];
+                }
+            }
+        }
     }
 
     for (uint k = li; k < 256u; k += 64u) {
@@ -1722,7 +1773,29 @@ kernel void psx_fi_block_match_fine_comp(
     }
 }
 
-// Bilinearly upsamples block MVs into 1/4-res RG16Float motionTexture and sets GPU scene_cut flag
+static inline float fi_corner_photo_err(
+    texture2d<half, access::read> prev_l4,
+    int2 gid,
+    int2 maxP,
+    half c0,
+    half cx,
+    half cy,
+    float2 v)
+{
+    int2 off = int2(round(v));
+    int2 p0 = clamp(gid + off, int2(0), maxP);
+    int2 px = clamp(gid + int2(1, 0) + off, int2(0), maxP);
+    int2 py = clamp(gid + int2(0, 1) + off, int2(0), maxP);
+    half e = abs(c0 - prev_l4.read(uint2(p0)).r)
+           + 0.5h * abs(cx - prev_l4.read(uint2(px)).r)
+           + 0.5h * abs(cy - prev_l4.read(uint2(py)).r);
+    return float(e);
+}
+
+// Spatial 3x3 Vector Median Filter (VMF) + coherent-neighbor anti-tramage smoothing +
+// photometric edge-stopping bilateral upsampling into 1/4-res RG16Float motionTexture.
+// Also encodes exact (0.0h, 0.0h) ONLY on true-static 3x3 patches (enabling 1-tap quarterPso
+// fast-path) while writing (0.001h, 0.0h) on changed zero-MV pixels (fades / disocclusions).
 kernel void psx_fi_upsample_mv_comp(
     device const float2* fine_mv           [[buffer(0)]],
     device const uint*   cut_blocks        [[buffer(1)]],
@@ -1731,30 +1804,200 @@ kernel void psx_fi_upsample_mv_comp(
     texture2d<half, access::write> mv_tex  [[texture(0)]],
     texture2d<half, access::read>  cur_l4  [[texture(1)]],
     texture2d<half, access::read>  prev_l4 [[texture(2)]],
-    uint2 gid [[thread_position_in_grid]])
+    uint2 gid [[thread_position_in_grid]],
+    uint2 tid [[thread_position_in_threadgroup]],
+    uint2 tg  [[threadgroup_position_in_grid]],
+    uint  li  [[thread_index_in_threadgroup]])
 {
     uint mw = dims.x, mh = dims.y, bx = dims.z, by = dims.w;
     if (gid.x == 0u && gid.y == 0u) {
         uint total = max(bx * by, 1u);
         scene_cut[0] = (cut_blocks[0] * 100u >= total * 45u) ? 1u : 0u;
     }
+
+    threadgroup float2 raw_mv[6][6];
+    threadgroup float2 filt_mv[4][4];
+    threadgroup half   tg_cur[18][18];
+    threadgroup half   tg_diff[18][18];
+
+    int2 maxB = int2(max(int(bx), 1) - 1, max(int(by), 1) - 1);
+    int2 maxP = int2(max(int(mw), 1) - 1, max(int(mh), 1) - 1);
+    int2 baseB = int2(tg) * 2;
+
+    // Stage 1: Cooperatively load 6x6 raw fine-block MVs and 18x18 1/4-res luma/diff halo
+    // (all 256 threads participate before any gid bounds return to keep barriers uniform).
+    if (li < 36u) {
+        uint ry = li / 6u;
+        uint rx = li - ry * 6u;
+        int2 cb = clamp(baseB + int2(int(rx) - 2, int(ry) - 2), int2(0), maxB);
+        raw_mv[ry][rx] = fine_mv[cb.y * int(bx) + cb.x];
+    }
+    int2 baseP = int2(tg) * 16 - int2(1, 1);
+    for (uint k = li; k < 324u; k += 256u) {
+        uint dy = k / 18u;
+        uint dx = k - dy * 18u;
+        int2 pp = clamp(baseP + int2(int(dx), int(dy)), int2(0), maxP);
+        half cv = cur_l4.read(uint2(pp)).r;
+        half pv = prev_l4.read(uint2(pp)).r;
+        tg_cur[dy][dx] = cv;
+        tg_diff[dy][dx] = abs(cv - pv);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // Stage 2: 3x3 L1 Vector Median Filter + coherent-neighbor smoothing on the 4x4 block grid.
+    // Rejects isolated 8x8 block outliers (small-limb conflicts) and removes integer block
+    // quantization tramage without ever bleeding motion across object/background silhouettes.
+    if (li < 16u) {
+        uint fy = li >> 2u;
+        uint fx = li & 3u;
+        float2 v[9];
+        v[0] = raw_mv[fy][fx];          v[1] = raw_mv[fy][fx + 1u];      v[2] = raw_mv[fy][fx + 2u];
+        v[3] = raw_mv[fy + 1u][fx];     v[4] = raw_mv[fy + 1u][fx + 1u]; v[5] = raw_mv[fy + 1u][fx + 2u];
+        v[6] = raw_mv[fy + 2u][fx];     v[7] = raw_mv[fy + 2u][fx + 1u]; v[8] = raw_mv[fy + 2u][fx + 2u];
+
+        // Exact L1 Vector Median (center wins exact ties)
+        uint med_idx = 4u;
+        float med_cost = 0.0f;
+        for (uint j = 0u; j < 9u; ++j) {
+            med_cost += abs(v[4].x - v[j].x) + abs(v[4].y - v[j].y);
+        }
+        for (uint i = 0u; i < 9u; ++i) {
+            if (i == 4u) continue;
+            float cost = 0.0f;
+            for (uint j = 0u; j < 9u; ++j) {
+                cost += abs(v[i].x - v[j].x) + abs(v[i].y - v[j].y);
+            }
+            if (cost < med_cost) {
+                med_cost = cost;
+                med_idx = i;
+            }
+        }
+
+        float2 vc = v[4];
+        float tol_c = max(2.0f, 0.25f * (abs(vc.x) + abs(vc.y)));
+        uint agree_cnt = 0u;
+        float2 sum_agree = float2(0.0f);
+        for (uint i = 0u; i < 9u; ++i) {
+            if (i == 4u) continue;
+            if ((abs(v[i].x - vc.x) + abs(v[i].y - vc.y)) <= tol_c) {
+                sum_agree += v[i];
+                agree_cnt++;
+            }
+        }
+
+        float2 anchor = vc;
+        float2 sum_coh = sum_agree;
+        uint cnt_coh = agree_cnt;
+        if (agree_cnt < 2u) {
+            // Isolated outlier vector: snap to 3x3 vector median and smooth only with its peers
+            anchor = v[med_idx];
+            float tol_m = max(2.0f, 0.25f * (abs(anchor.x) + abs(anchor.y)));
+            sum_coh = float2(0.0f);
+            cnt_coh = 0u;
+            for (uint i = 0u; i < 9u; ++i) {
+                if (i == med_idx) continue;
+                if ((abs(v[i].x - anchor.x) + abs(v[i].y - anchor.y)) <= tol_m) {
+                    sum_coh += v[i];
+                    cnt_coh++;
+                }
+            }
+        }
+
+        float2 out_v;
+        if (anchor.x == 0.0f && anchor.y == 0.0f && cnt_coh >= 4u) {
+            out_v = float2(0.0f);
+        } else {
+            out_v = (2.0f * anchor + sum_coh) / (2.0f + float(cnt_coh));
+            if ((abs(out_v.x) + abs(out_v.y)) < 0.125f) {
+                out_v = float2(0.0f);
+            }
+        }
+        filt_mv[fy][fx] = out_v;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
     if (gid.x >= mw || gid.y >= mh) return;
 
-    // Zero motion on static texels (HUD/menus/text) before fetching 4 fine_mv entries
-    if (abs(cur_l4.read(gid).r - prev_l4.read(gid).r) < 0.006h) {
+    // Stage 3: 3x3 temporal diff & spatial contrast check (eliminates zero-MV punch-through
+    // holes inside uniform moving body parts while locking textured static HUD/text to (0,0)).
+    half d_max3x3 = 0.0h;
+    half c_min = 1.0h;
+    half c_max = 0.0h;
+    for (uint oy = 0u; oy < 3u; ++oy) {
+        for (uint ox = 0u; ox < 3u; ++ox) {
+            d_max3x3 = max(d_max3x3, tg_diff[tid.y + oy][tid.x + ox]);
+            half cv = tg_cur[tid.y + oy][tid.x + ox];
+            c_min = min(c_min, cv);
+            c_max = max(c_max, cv);
+        }
+    }
+
+    float2 fpos = (float2(gid) + 0.5f) * 0.125f - 0.5f;
+    int2 p0 = clamp(int2(floor(fpos)), int2(0), maxB);
+    int2 p1 = min(p0 + 1, maxB);
+    float2 frac = clamp(fpos - float2(p0), 0.0f, 1.0f);
+    int2 f0 = clamp(p0 - (baseB - 1), int2(0), int2(3));
+    int2 f1 = clamp(p1 - (baseB - 1), int2(0), int2(3));
+
+    float2 v00 = filt_mv[f0.y][f0.x];
+    float2 v10 = filt_mv[f0.y][f1.x];
+    float2 v01 = filt_mv[f1.y][f0.x];
+    float2 v11 = filt_mv[f1.y][f1.x];
+
+    bool all_zero = (abs(v00.x) + abs(v00.y) + abs(v10.x) + abs(v10.y)
+                   + abs(v01.x) + abs(v01.y) + abs(v11.x) + abs(v11.y)) == 0.0f;
+    if (d_max3x3 < 0.008h && (all_zero || (c_max - c_min) > 0.035h)) {
         mv_tex.write(half4(0.0h), gid);
         return;
     }
 
-    float2 fpos = (float2(gid) + 0.5f) * 0.125f - 0.5f;
-    int2 p0 = clamp(int2(floor(fpos)), int2(0), int2(int(bx) - 1, int(by) - 1));
-    int2 p1 = min(p0 + 1, int2(int(bx) - 1, int(by) - 1));
-    float2 frac = clamp(fpos - float2(p0), 0.0f, 1.0f);
-    float2 v00 = fine_mv[p0.y * int(bx) + p0.x];
-    float2 v10 = fine_mv[p0.y * int(bx) + p1.x];
-    float2 v01 = fine_mv[p1.y * int(bx) + p0.x];
-    float2 v11 = fine_mv[p1.y * int(bx) + p1.x];
-    float2 mv = mix(mix(v00, v10, frac.x), mix(v01, v11, frac.x), frac.y);
+    float spread = max(max(abs(v10.x - v00.x) + abs(v10.y - v00.y),
+                           abs(v01.x - v00.x) + abs(v01.y - v00.y)),
+                       abs(v11.x - v00.x) + abs(v11.y - v00.y));
+    float2 mv;
+    if (spread <= 1.25f) {
+        mv = mix(mix(v00, v10, frac.x), mix(v01, v11, frac.x), frac.y);
+    } else {
+        // Photometric edge-stopping bilateral upsample on object silhouettes: snaps limbs/crates
+        // cleanly to the matching corner MV instead of smearing half-speed vectors across edges.
+        half c0 = tg_cur[tid.y + 1u][tid.x + 1u];
+        half cx = tg_cur[tid.y + 1u][tid.x + 2u];
+        half cy = tg_cur[tid.y + 2u][tid.x + 1u];
+        int2 ig = int2(gid);
+        float e00 = fi_corner_photo_err(prev_l4, ig, maxP, c0, cx, cy, v00);
+        float e10 = (v10.x == v00.x && v10.y == v00.y)
+                        ? e00
+                        : fi_corner_photo_err(prev_l4, ig, maxP, c0, cx, cy, v10);
+        float e01 = (v01.x == v00.x && v01.y == v00.y)
+                        ? e00
+                        : ((v01.x == v10.x && v01.y == v10.y)
+                               ? e10
+                               : fi_corner_photo_err(prev_l4, ig, maxP, c0, cx, cy, v01));
+        float e11 = (v11.x == v00.x && v11.y == v00.y)
+                        ? e00
+                        : ((v11.x == v10.x && v11.y == v10.y)
+                               ? e10
+                               : ((v11.x == v01.x && v11.y == v01.y)
+                                      ? e01
+                                      : fi_corner_photo_err(prev_l4, ig, maxP, c0, cx, cy, v11)));
 
-    mv_tex.write(half4(half(mv.x), half(mv.y), 0.0h, 0.0h), gid);
+        float s00 = max((1.0f - frac.x) * (1.0f - frac.y), 0.02f);
+        float s10 = max(frac.x * (1.0f - frac.y), 0.02f);
+        float s01 = max((1.0f - frac.x) * frac.y, 0.02f);
+        float s11 = max(frac.x * frac.y, 0.02f);
+
+        float w00 = s00 / (e00 * e00 + 0.0004f);
+        float w10 = s10 / (e10 * e10 + 0.0004f);
+        float w01 = s01 / (e01 * e01 + 0.0004f);
+        float w11 = s11 / (e11 * e11 + 0.0004f);
+        mv = (w00 * v00 + w10 * v10 + w01 * v01 + w11 * v11) / (w00 + w10 + w01 + w11);
+    }
+
+    // Non-static pixels with near-zero MV carry an invisible 0.001h sentinel (~0.004 full-res px)
+    // so quarterPso never takes the 1-tap static shortcut on fades or disocclusion wakes.
+    if (abs(mv.x) < 0.002f && abs(mv.y) < 0.002f) {
+        mv_tex.write(half4(0.001h, 0.0h, 0.0h, 0.0h), gid);
+    } else {
+        mv_tex.write(half4(half(mv.x), half(mv.y), 0.0h, 0.0h), gid);
+    }
 }
