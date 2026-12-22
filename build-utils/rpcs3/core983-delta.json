@@ -5,7 +5,7 @@
   "upstream_commit": "22f1152783cef1f7e04af7b1c895173e28fd5b03",
   "base_canonical_patch_sha256": "a63b964354acb157f99fa9ba4787e18e19faf2473eb90b5710134bf9a88cdaaf",
   "patch": "build-utils/rpcs3/core983-delta.patch",
-  "patch_sha256": "00de59454fde9d2aae5a72b2496c30e919aa7614c0d1de954d1c613850d61ba3",
+  "patch_sha256": "2d91433d2f570a59ab8ac82a6b69e83268f28449375caaec54c8013a48cd5997",
   "abi_version": 30,
   "abi_version_changed": false,
   "exports_added": [
@@ -249,7 +249,7 @@
     "rpcs3/Emu/RSX/Metal/MTLVertexProgram.cpp": "feba57d88247dba4d3ca27f0cd930e872098e3a219666aeb655cf3c9b8d7126a",
     "rpcs3/Emu/RSX/Metal/MTLVertexProgram.h": "974de74f52b0d2691262b452182afd52eb15031ab6283377b81504673879b828",
     "rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp": "384d05222f78aeb9c313ffb2fd7e02a2d3a49da374f271c3730e8e0745b20f31",
-    "rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp": "b756798b43d4dea033b48cbecd3120941cb2c0ab4e5288d8a83e67dc6b616ecc",
+    "rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp": "0ff50a891eef3c55ea9d49940369f24f289f684a47615699424d83f58d8381c7",
     "rpcs3/Emu/RSX/Metal/tests/mtl_texture_formats_test.cpp": "f5a462e8cab28723a416f67328ed124af4157cd18728b1960503ffe8c20eebdb",
     "rpcs3/Emu/RSX/NV47/FW/draw_call.cpp": "c663f5c87b83df5dc205d4b0bd79925dad94acca6ba807fdb0db9a158a50b2d5",
     "rpcs3/Emu/RSX/NV47/HW/nv0039.cpp": "cf50e820c959919c7cacfd4e245cd9946a3acd5a7240c41dc58338d34f9a64d6",
@@ -1054,7 +1054,7 @@
   "iphone_validation_run": false,
   "increment_from_core982": {
     "patch": "build-utils/rpcs3/core983-from-982.patch",
-    "patch_sha256": "89f2ee14fca9dedee9d19c38796cf6ee239506fc204c2925b10cc50fc9744f0e",
+    "patch_sha256": "5e50111d99883b214eba721b9324df25fab366a7c134e1a4e6846195860bff93",
     "review": "Core 983 (Segment 21 IPA 965 / Core 982 GTA V BLES01807, Vulkan default, FrameGen OFF, 0 new files): (1) P0 Snow visual fix: remove unsafe TBDR live Depth32Float_Stencil8 direct-sample bypass, separate depth_write_generation so 1 snapshot serves all stencil-writing deferred draws, track h0..h63 in bitpack_tainted_outputs, bump archive v7 + M5 unit tests; (2) ZCULL relaxed non-blocking sync() for GTA V (!precise_zpass_count && !ios_on_demand_enabled()) with idle-FIFO wake guard (policy 619 line kept byte-identical, policy 983 logs zcull_relaxed_sync); (3) TEXVAL943: drop note_strong_epoch() on waited acquire, add last_mutation_epoch (excludes put/acquire/frame_end) + ios_ever_changed + staggered 4-frame cadence for proven-static textures; (4) NV0039 try_async_memory_copy generalized for line_count==1 (full/tight), 2D pitched sub-rects, and MSAA resolve RTTs with exact dst_full_overwrite; (5) Metal setup_ms & CLUSTER947: cache attachment layout, single-pass compute_draw_plane_writes(), DS key fast-path, gate NSString encoder labels behind debug_output, cache gpuAddress/gpuResourceID with table_set_*_id/draw_indexed_primitives_address, and order 2nd P-preferred SPU at USER_INITIATED(-8) below RSX/PPU/rank-0 while keeping exact 4/6 E-core confinement; compile only, nothing measured on a device.",
     "files_modified": [
       "rpcs3/Emu/RSX/Common/texture_cache.cpp",
@@ -1097,7 +1097,7 @@
       "rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp": "3c4d61b165c9a973f49f2fa6ed3f75769c97a359355218ec845ac1c754e03a6e",
       "rpcs3/Emu/RSX/Metal/MTLTextureCache.h": "76b085d8238f40bb36e662ce96e46e7fe5ac0efe257284f141d66cb82af31211",
       "rpcs3/Emu/RSX/Metal/MTLVertexBuffers.cpp": "867f410022adcb78f3bd7512a70c3e604be0cb0da28adcae9dd931cd28631b8e",
-      "rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp": "b756798b43d4dea033b48cbecd3120941cb2c0ab4e5288d8a83e67dc6b616ecc",
+      "rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp": "0ff50a891eef3c55ea9d49940369f24f289f684a47615699424d83f58d8381c7",
       "rpcs3/Emu/RSX/NV47/HW/nv0039.cpp": "cf50e820c959919c7cacfd4e245cd9946a3acd5a7240c41dc58338d34f9a64d6",
       "rpcs3/Emu/RSX/NV47/HW/nv406e.cpp": "13ea055c18e218268ea3b020cf32ecea3f345bcb48c9fc9e9756f575a6a6bf47",
       "rpcs3/Emu/RSX/RSXThread.cpp": "3756a54a74e3468553b23fdb8e9208670d68ddec68e2fd9fea8a0c0b5db8bdfd",
