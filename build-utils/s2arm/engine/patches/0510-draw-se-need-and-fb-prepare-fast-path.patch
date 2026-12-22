@@ -1,15 +1,15 @@
-From 6dee587d0fac859a433f9f9e15f433facfaa704f Mon Sep 17 00:00:00 2001
+From 240eded9fb37a65d9fa8c78a550d6c00d95221fd Mon Sep 17 00:00:00 2001
 From: scratch <scratch@local>
 Date: Tue, 22 Dec 2026 22:44:05 +0100
 Subject: [PATCH] 0510: lockless se_need and fb_prepare fast paths
 
 ---
- graphics/nvn/gfx/nvn/nvn_mtl.m       | 362 +++++++++++++++++++++++----
+ graphics/nvn/gfx/nvn/nvn_mtl.m       | 363 +++++++++++++++++++++++----
  graphics/nvn/gfx/nvn/nvn_session.inc |   2 +
- 2 files changed, 317 insertions(+), 47 deletions(-)
+ 2 files changed, 318 insertions(+), 47 deletions(-)
 
 diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
-index cbc9912f8..591fabd74 100644
+index cbc9912f8..26029e358 100644
 --- a/graphics/nvn/gfx/nvn/nvn_mtl.m
 +++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
 @@ -13702,7 +13702,7 @@ typedef struct rb_draw_fast_info rb_draw_fast_info;
@@ -109,7 +109,11 @@ index cbc9912f8..591fabd74 100644
  };
  static inline rb_draw_fast_info *rb_df_get(__unsafe_unretained NvShader *sh) {
      rb_draw_fast_info *df = sh->rb_df;
-@@ -24230,76 +24291,87 @@ static struct {
+@@ -24227,79 +24288,91 @@ static struct {
+     uint8_t  n;
+     int      sids[RB_DF_MAX];
+ } g_rb_se_memo[6];
++static inline uint16_t rb_s2_ubo_dyn_mask(int st, uint16_t ubo_used);
  static int se_need_(NvShader *sh, int nvn_stage, int *fold) {
      *fold = 0;
      if ((!g_se_any && !g_fold_any) || !sh) return 0;
@@ -225,7 +229,7 @@ index cbc9912f8..591fabd74 100644
                  }
              }
              return fc;
-@@ -30610,6 +30682,96 @@ static struct {
+@@ -30610,6 +30683,96 @@ static struct {
      uint8_t  n;
      int      tids[RB_DF_MAX];
  } g_rb_fb_texu_memo;
@@ -322,7 +326,7 @@ index cbc9912f8..591fabd74 100644
  static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_prepare (below) follows it with the fragment stage's mark
      g_draw_seq++; g_fb_n = 0; g_fbt.on = 0; g_fbt.fn = nil; g_fb_want_load = 0;
      fsig_tex_reset();   // RewindBox (patch 0067): the textures this draw samples are noted from here (fsig_tex_note)
-@@ -30635,10 +30797,17 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+@@ -30635,10 +30798,17 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
      if (g_fb_rebind) { if (!rb_fb_dirty_narrow_on()) args_dirty_all(); g_fb_rebind = 0; }   // the previous draw had a substituted binding: re-encode with the original bindings this time. RewindBox (patch 0324): by fb_prepare, the fragment stage, when the substitution changed
      tex3d_prepare(pr);   // RewindBox (patch 0630): 3D copies of 2D textures read through 3D slots
      if (!pr || !pr->sh[1] || (!R.rt.n && !R.rt.depth) || g_fz.active || g_defer_replaying) return;
@@ -341,7 +345,7 @@ index cbc9912f8..591fabd74 100644
      // Bindless textures in a uniform buffer (NVN_RB_TEXU) are absent from the slot table; isolate same-pass depth sampling.
      // RewindBox (patch 0472): negative memoization + single-lock batching across all TEXU handles of the draw.
      if (datt && fs->fb_texu != 1) {
-@@ -30652,7 +30821,42 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+@@ -30652,7 +30822,42 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
              const uint64_t pb  = g_rb_pool_base_epoch;
              const uint64_t oep = g_rb_other_epoch[1];
              int memo_hit = 0;
@@ -385,7 +389,7 @@ index cbc9912f8..591fabd74 100644
                  g_rb_fb_texu_memo.fs == fs && g_rb_fb_texu_memo.dser == dser &&
                  g_rb_fb_texu_memo.dp == dp && g_rb_fb_texu_memo.dof == dof &&
                  g_rb_fb_texu_memo.reg_gen == reg && g_rb_fb_texu_memo.pool_base_ep == pb &&
-@@ -30669,14 +30873,11 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+@@ -30669,14 +30874,11 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
                          if (g_rb_fb_texu_memo.ubo_ep[r] != g_rb_ubo_epoch[1][r]) { ubo_moved = 1; break; }
                      }
                  }
@@ -403,7 +407,7 @@ index cbc9912f8..591fabd74 100644
                      }
                      if (same_tids) {
                          memo_hit = 1;
-@@ -30704,7 +30905,7 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+@@ -30704,7 +30906,7 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
                          uint32_t h = b->n ? ubo_handle(1, b->reg, 8 * k) : ubo_packed(1, b);
                          int tid = ubo_tex_id(h);
                          if (use_list && !df->fb_has_arr && li < RB_DF_MAX) single_tids[li] = tid;
@@ -412,7 +416,7 @@ index cbc9912f8..591fabd74 100644
                              tids[ncand] = tid; regs[ncand] = b->reg; ncand++;
                              if (ncand == 64) {
                                  int mtid[4], mreg[4], mcnt = 0; uint64_t mser[4]; alias_key msamp[4];
-@@ -30716,7 +30917,11 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+@@ -30716,7 +30918,11 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
                                          if (ser && (dser == ser || (dp && dp == (uint64_t)(uintptr_t)st->pool && dof == st->off))) {
                                              mtid[mcnt] = ct; mreg[mcnt] = regs[c]; mser[mcnt] = ser;
                                              alias_key_of(&msamp[mcnt], st); mcnt++;
@@ -424,7 +428,7 @@ index cbc9912f8..591fabd74 100644
                                      }
                                  }
                                  pthread_mutex_unlock(&g_rmu);
-@@ -30740,7 +30945,11 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+@@ -30740,7 +30946,11 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
                              if (ser && (dser == ser || (dp && dp == (uint64_t)(uintptr_t)st->pool && dof == st->off))) {
                                  mtid[mcnt] = ct; mreg[mcnt] = regs[c]; mser[mcnt] = ser;
                                  alias_key_of(&msamp[mcnt], st); mcnt++;
@@ -436,7 +440,7 @@ index cbc9912f8..591fabd74 100644
                          }
                      }
                      pthread_mutex_unlock(&g_rmu);
-@@ -30751,7 +30960,20 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+@@ -30751,7 +30961,20 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
                      }
                  }
                  if (use_list && !df->fb_has_arr && df->fb_n > 0) {
@@ -458,7 +462,7 @@ index cbc9912f8..591fabd74 100644
                          g_rb_fb_texu_memo.fs = fs; g_rb_fb_texu_memo.dser = dser;
                          g_rb_fb_texu_memo.dp = dp; g_rb_fb_texu_memo.dof = dof;
                          g_rb_fb_texu_memo.reg_gen = reg; g_rb_fb_texu_memo.pool_base_ep = pb;
-@@ -30792,14 +31014,59 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+@@ -30792,14 +31015,59 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
      const rb_bind_facts *rb_bf = rb_bind_facts_on() ? rb_shader_facts(fs) : NULL;
      const int rb_nt = rb_bf && !rb_bf->tex_over ? (int)rb_bf->ntex : -1;   // -1: the loop as before
      uint64_t rb_ser[RB_BF_TEX_MAX], rb_pool[RB_BF_TEX_MAX], rb_off[RB_BF_TEX_MAX];
@@ -525,7 +529,7 @@ index cbc9912f8..591fabd74 100644
          int tid = (int)(tex_slot_h(S.tex[1], S.img[1], b->reg) & 0xfffff);
          uint64_t ser, sp = 0, so = 0;
          if (rb_nt >= 0) { ser = rb_ser[rb_i]; sp = rb_pool[rb_i]; so = rb_off[rb_i]; }
-@@ -30973,6 +31240,7 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+@@ -30973,6 +31241,7 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
  static void fb_prepare(NvProg *pr) {
      fb_prepare_(pr);
      if (!rb_fb_dirty_narrow_on()) return;
