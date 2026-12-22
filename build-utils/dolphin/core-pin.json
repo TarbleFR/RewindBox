@@ -12,26 +12,26 @@
   "upstreamRevision": "7cac54161659421ed95c2cd1c0b0746539a4cd38",
   "dolphinEngineRepository": "https://github.com/dolphin-emu/dolphin.git",
   "dolphinEngineRevision": "0678b22da67efe193456c79b27a3922a826d7047",
-  "payloadFingerprint": "548ea4ba5ded17ecde7a742c7e7dcc6fca4d5dec1fa0c3a29044df5aa5a02d64",
+  "payloadFingerprint": "7847ed5f571f0d5787900db691cfd86a66e939806982dadf06a24e902d57aa4b",
   "origin": {
-    "run": 51055565858,
+    "run": 51098101411,
     "attempt": 1,
-    "artifact": 17546726304,
-    "name": "DolphinCore-AchievementTranslation-ef57102c8fb942500695c2049fb3f3fac64189e4",
-    "bytes": 10345908,
-    "sha256": "0da4aa1b2de1d4392f8df41053510e540a8727efa48dc9d4e9a5a2cbbdcc1ebd",
-    "expiresAt": "2027-01-05T12:25:23Z",
+    "artifact": 17565210869,
+    "name": "DolphinCore-AchievementTranslation-8945c95c1362536f9171d23ad3e62549e8d450ed",
+    "bytes": 10357061,
+    "sha256": "119b32972f63b6086faf8b5ed08a2fc7f343cfd5e950f3c8ad0705579cde82e5",
+    "expiresAt": "2027-01-05T15:43:42Z",
     "workflow": ".github/workflows/achievement-translation-dolphin.yml",
-    "job": 157638384699,
+    "job": 157785596508,
     "jobName": "Build Dolphin Core arm64",
-    "source": "ef57102c8fb942500695c2049fb3f3fac64189e4",
-    "tree": "0a979e323279bc073b16ffa58a782c7f96472734"
+    "source": "8945c95c1362536f9171d23ad3e62549e8d450ed",
+    "tree": "db4ddcb069a79525840660e080cf9277dd047073"
   },
   "binary": {
     "architecture": "arm64",
     "minimumOS": "17.4.0",
-    "bytes": 17926376,
-    "sha256": "2158e5e405b2822f8c4589a86bd9f258f61749ad6d0e759a2acd069102ad1132",
+    "bytes": 17988120,
+    "sha256": "74b2d7876520101298d8b0d9c0f6b326280beeceed0f7f3eff82d8a20bfb5ee3",
     "weakFrameworks": [
       "/System/Library/Frameworks/MetalFX.framework/MetalFX"
     ],
@@ -49,20 +49,20 @@
     "packages/dolphin_internal_bridge/core/NeoStationSavestates.inc": "b65ffe87f347d579314316d09980a7d9ee6a3a016045c839f71eb8cd7637df20",
     "packages/dolphin_internal_bridge/core/NeoStationSession.inc": "cb01b549f3453461625a7ad7586b25d11680890a33a89b27cc9fb4a3595ec3b9",
     "packages/dolphin_internal_bridge/core/NeoStationStateCompression.inc": "99810629d90591bbd0dd614e77b283a75c2f3332e29ab0d1a938e34305d61780",
-    "packages/dolphin_internal_bridge/core/iCubeCachedInterpreter.cpp.inc": "51443e7351b1dafda1fc95b31b5efe5203247d1e5340e7c2946f85ae07f135d3",
-    "packages/dolphin_internal_bridge/core/iCubeCachedInterpreter.h.inc": "27b6bcbe08b7deba08d8442f261c425767d08f481715fc94192840d807f0966a",
+    "packages/dolphin_internal_bridge/core/iCubeCachedInterpreter.cpp.inc": "bbfc73481b895e3b5a210d7d0335f4813a97d155cfc088c806765ab759cce7dd",
+    "packages/dolphin_internal_bridge/core/iCubeCachedInterpreter.h.inc": "fc007aadb1963246ef3278941706c662533e8fbf6c6a86041659c73944a88c53",
     "packages/dolphin_internal_bridge/core/iCubeCachedInterpreterBlockCache.cpp.inc": "f0c6bb867604f3823b2c2fd5bd246fc684bc2a7623ee19ba756915f4894d8bad",
     "packages/dolphin_internal_bridge/core/iCubeCachedInterpreterBlockCache.h.inc": "cdbb584d294501d3f4984b9327644a92356d300059b5c6d8945e9172c6846a38",
     "packages/dolphin_internal_bridge/core/iCubeCachedInterpreterEmitter.cpp.inc": "767a674fdf12e14dae4dcb45cbe2dcf47ed9835c017db5f75c92bf4eb7539a9e",
     "packages/dolphin_internal_bridge/core/iCubeCachedInterpreterEmitter.h.inc": "afdb9b2289b01ef9c1795824bb183172cfff67e3113b1aa77277035b1ee85279",
-    "packages/dolphin_internal_bridge/core/iCubeCachedInterpreter_Disassembler.cpp.inc": "183ae65fa958256eb62e3cc0c5fa948a9e38b2e6a6902262ae72c7e5728edba4",
+    "packages/dolphin_internal_bridge/core/iCubeCachedInterpreter_Disassembler.cpp.inc": "05d6a4f454c23fee63bb6a7808bdea016e77fa182f8073c1e56d2e11d03e0666",
     "packages/dolphin_internal_bridge/core/iCubeInterpreter_Paired.cpp.inc": "ecd1f7da9edb9d88398321f9566728527d5d6be4ae9e1636bf62353e969ce765"
   },
   "replaces": {
-    "source": "5beae37a674b6b9ec265ace72d9678ebfffe3e87",
-    "run": 51046372571,
-    "artifact": 17542595995,
-    "payloadFingerprint": "b3570f4ec13ea0ec50340bb919f716b806fa3ec61f20ad7fe2693a6519f07a03"
+    "source": "ef57102c8fb942500695c2049fb3f3fac64189e4",
+    "run": 51055565858,
+    "artifact": 17546726304,
+    "payloadFingerprint": "548ea4ba5ded17ecde7a742c7e7dcc6fca4d5dec1fa0c3a29044df5aa5a02d64"
   },
-  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 with hidden visibility, Release OBJC/OBJCXX -O3 -mcpu=apple-a12, videometal -fno-exceptions, and ThinLTO (run 51055565858, job 157638384699, source ef57102c8fb942500695c2049fb3f3fac64189e4 carrying 676ea5d85 + e6cf400ef + 28f9b3332 + b056a62a5 + ef57102c8 on top of 5beae37a6, upstream Dolphin 2609.0 0678b22da67efe193456c79b27a3922a826d7047 + DolphiniOS 7cac54161659421ed95c2cd1c0b0746539a4cd38 + Provenance-Emu/iCube CIR & PsNeon 13cb37e214e45c55b57bff1a7c40be30e5218716 GPL-2.0-or-later; binary 17926376 bytes / 17.10 MB, 780 exports, 60/60 neostation_dolphin_*, 0 Wiimmfi, netplayAbi=1, achievementPresenter=1, useRetroAchievements=true). Reverts ExecuteFusedPsOps (45443f76b, proven -2.2 to -7.8 FPS regression in Segments 53/54), shrinks unchecked LoadStoreFast/InterpretDirect tape records 32B->16B with isolated LoadStoreFastPsqQuantized keeping QUANTIZE_FLOAT leaf, replaces 51 hot scalar FP and ARM64 NEON PS direct handlers with 16B leaf FastFpHandlers (zero switch, zero stack frame, zero dead-FPRF global write, bit-exact cold tail-call fallback), extends CopyLoopFast to subic.+bne byte/word loops, and uses compile-time direct Interpreter::* calls in CI_SlowMem. Physical runtime on iPhone NOT YET MEASURED."
+  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 with hidden visibility, Release OBJC/OBJCXX -O3 -mcpu=apple-a12, videometal -fno-exceptions, and ThinLTO (run 51098101411, job 157785596508, source 8945c95c1362536f9171d23ad3e62549e8d450ed carrying c6d409c83 + 8f9feb307 + 8945c95c1 on top of ef57102c8, upstream Dolphin 2609.0 0678b22da67efe193456c79b27a3922a826d7047 + DolphiniOS 7cac54161659421ed95c2cd1c0b0746539a4cd38 + Provenance-Emu/iCube CIR & PsNeon 13cb37e214e45c55b57bff1a7c40be30e5218716 GPL-2.0-or-later; binary 17988120 bytes / 17.15 MB, +61744 B vs ef57102c8, 0 CIR warnings, 780 exports, 60/60 neostation_dolphin_*, 0 Wiimmfi, netplayAbi=1, achievementPresenter=1, useRetroAchievements=true). Keeps all 5 validated gains of ef57102c8 (IPA 965 Segment 55: Menu Kart 3D 59.99 FPS +7.29, Coupe Champignon THP 41.59 FPS +14.44, Gorge Champignon Lap 1-3 42.65/45.21/46.06 FPS peak 51.79 FPS, 0 crash, 0 visual defect, Th=0) and adds 3 isolated CIR+ optimizations: (1) c6d409c83 CmpBranchLink + BranchCondLink folded into LinkBlock trampolines with shared cold LinkBlockDynMiss, (2) 8f9feb307 16B leaf MfmsrFast + statically linked MtmsrLink for pure MSR.EE interrupt toggles, (3) 8945c95c1 34 surgical 16B leaf FastFpPairs for hot scalar FP and ARM64 NEON PS chains. Physical runtime on iPhone NOT YET MEASURED."
 }
