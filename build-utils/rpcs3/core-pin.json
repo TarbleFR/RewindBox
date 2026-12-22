@@ -2,8 +2,8 @@
  "schema": 1,
  "status": "verified",
  "component": "rpcs3",
- "build": 982,
- "note": "RPCS3 Core 982 = Core 981 minus temporary REWINDBOX_TEMP_PROBE_981 (proven IOSThermalGovernor955 kept) + 4 Segment-18 proven fixes (IPA 964 / Core 981 / GTA V BLES01807, 23 already-carried files across isolated commits 0ff2e99b0..ea77e0c69 + a7ba0cee8, 0 new files, 0 newly carried upstream files, 538 postimages): (1, commit 0ff2e99b0) Cleanly strip temporary 1-IPA probe REWINDBOX_TEMP_PROBE_981 across 10 Metal files while retaining proven IOSThermalGovernor955 (50/50 Segment 18 windows rock-solid at gov_tier=2, gov_dem_fps=0); (2, commit f5e33aecf) P0 visual fix for Segment 18 GTA V Snow 16x16 black (#000000) & neon-yellow (#FFFF00) HDR bloom blocks: compile RSX fragment libraries with MTLMathModeSafe + MTLMathFloatingPointFunctionsPrecise, replace global has_bitpack bypass with per-MRT bitpack taint tracking (r0/r2/r3/r4, monotone fixed-point + fail-closed 0xF on non-rN escape), upgrade _mtl_sanitize_color to integer IEEE-754 exponent NaN/Inf check (0x7F800000u) + [-512.0, 512.0] clamp, bump pipeline archive_format_version 5->6, and add M5 unit tests; (3, commit 6827195b8) TEXVAL943 intra-frame static texture revalidation skip (clean_frames>=2, validated_frame==cur_frame, validated_epoch>=last_strong_epoch, !prehash_bypass) eliminating redundant intra-frame re-hashing under mid-frame PUT/put_patched/non-waited acquire storms (2,950 MiB/5 s / 8.7 ms/f in Seg 18 Snow) while forcing immediate re-hashing on every new frame, strong epoch, waited acquire, and scoped RSX write; (4, commits d91f0cb43 + a7ba0cee8) NV0039 async GPU->DMA handoff (try_async_memory_copy) for linear non-overlapping block transfers reading in-flight Metal framebuffer sections (0xcd5b2000:80x45x8B, 4.7-6.2 ms/f RSX fence stall in Seg 18), creating a PROT_NONE DMA section flushed off-RSX on guest read; (5, commit ea77e0c69) GPU load_action::clear render pass in MTLTexture::clear_image for renderable single-sampled 2D/cube color textures (-160 MB/5 s CPU memset and staging ring churn). Vulkan default preserved; Metal 4 FrameGen remains OFF by default under Automatic. Compilation & verification: rpcs3-metal-checks run 51069869930 (green, 4m35s), MoltenVK dep run 50765313663 (libMoltenVK.a d19d3a42, host bridge b5b724c3), and RPCS3 Core run 51069869760 (source a7ba0cee8, job 157687439366, 9m16s warm, build-only; hostTests: not-run). Codegen identities unchanged (PPU a987639e9f838d1c, SPU 477a3fa442d27917). Nothing measured on an iPhone.",
+ "build": 983,
+ "note": "RPCS3 Core 983 = Core 982 + 5 Segment-21 fixes + M5 test expectation fix (IPA 965 / Core 982 / GTA V BLES01807, 24 already-carried files across isolated commits ebfd24f..bd0cba0, 0 new files, 0 newly carried upstream files, 538 postimages): (1, commit ebfd24f) P0 visual fix for Segment 21 GTA V Snow 16x16 black/neon-yellow blocks still present in Core 982: remove unsafe TBDR live Depth32Float_Stencil8 direct-sample bypass in MTLDraw.cpp, add separate depth_write_generation() in MTLTexture so stencil-writing deferred draws reuse one snapshot copy without pass breaks while samples_stencil refreshes full source_gen, extend bitpack_tainted_outputs() to track half registers h0..h63 (tainted_h), bump pipeline archive_format_version 6->7, and update M5 unit test sidecar version=7 (commit bd0cba0); (2, commits 48032e6 + 883b9ce) ZCULL relaxed non-blocking sync for GTA V (non-Precise mode) with idle-FIFO wake guard in RSXThread.cpp (keeping Resolved title policy 619 byte-identical and logging policy 983 zcull_relaxed_sync=%d); (3, commit 6e05dc3) TEXVAL943: drop note_strong_epoch() on waited semaphore_acquire and add staggered 4-frame cadence for proven-static textures (!ios_ever_changed && clean_frames>=4, last_mutation_epoch excluding put/acquire/frame_end); (4, commit add0a44) NV0039 async GPU->DMA copy generalized for single-line, 2D pitched, sub-rect, and MSAA resolve RTT transfers; (5, commit 8460ee9) setup_ms CPU reduction & CLUSTER947 QoS ordering: cache attachment layout and depth_stencil_key, single-pass compute_draw_plane_writes(), gate encoder/CB NSString debug labels behind debug_output, cache gpuAddress/gpuResourceID with direct table_set_* helpers, and order 2nd P-preferred SPU at QOS_CLASS_USER_INITIATED -8 strictly below RSX/PPU/rank-0 SPU while keeping 4/6 E-core confinement at tier 2. Vulkan default preserved; Metal 4 FrameGen remains OFF by default under Automatic. Compilation & verification: rpcs3-metal-checks run 51108630570 (green, 3m41s, 944169 M4 checks, 139/139 M5 checks, 224 format/sampler checks), MoltenVK dep run 50765313663 (libMoltenVK.a d19d3a42, host bridge b5b724c3), and RPCS3 Core run 51108630684 (source 8100dae39, job 157822691536, 6m33s warm, build-only; hostTests: not-run; passive_dlopen forbiddenReachability=False). Codegen identities unchanged (PPU a987639e9f838d1c, SPU 477a3fa442d27917). Nothing measured on an iPhone.",
  "producer": {
   "workflow": ".github/workflows/rpcs3-core610.yml",
   "validationMode": "build-only",
@@ -19,13 +19,13 @@
     "Provision host build tools and compute compiler cache key",
     "Restore compiler objects of the same frozen recipe",
     "Restore eviction-proof object cache seed if Actions cache missed",
-    "Authenticate the Core 982 source closure and the native dependency",
+    "Authenticate the Core 983 source closure and the native dependency",
     "Preserve the authenticated preflight",
-    "Compile and link the actual iPhone Core 982",
-    "Verify the actual binary and write its Core 982 identity",
+    "Compile and link the actual iPhone Core 983",
+    "Verify the actual binary and write its Core 983 identity",
     "Preserve an unverified binary and actual inputs after metadata failure",
     "Record observed compiler-cache counters and compile duration",
-    "Upload the verified Core 982 without an application delivery",
+    "Upload the verified Core 983 without an application delivery",
     "Preserve compiler objects for the same recipe",
     "Pack eviction-proof object cache seed",
     "Upload eviction-proof object cache seed",
@@ -33,31 +33,31 @@
     "Post Checkout immutable candidate and retained source history",
     "Complete job"
    ],
-   "source": "a7ba0cee86725da09d90b530692b82b0fac071e5",
-   "run": 51069869760,
+   "source": "8100dae39edd12fc663c82bd43fd3ab5ebf94a65",
+   "run": 51108630684,
    "attempt": 1,
-   "job": 157687439366,
-   "artifact": 17551673613,
-   "name": "RPCS3Core-982-a7ba0cee86725da09d90b530692b82b0fac071e5",
-   "bytes": 30756082,
-   "sha256": "9d31a52df712809b42922b30a6ab82e30d092628639abefd223ad0ebcce9eda9",
-   "expiresAt": "2027-01-21T13:38:47Z"
+   "job": 157822691536,
+   "artifact": 17568552457,
+   "name": "RPCS3Core-983-8100dae39edd12fc663c82bd43fd3ab5ebf94a65",
+   "bytes": 30760804,
+   "sha256": "eaf7cbc0989f065ed87e1d7b85880654f3b3c21f22bf8b39daad549f00aacb91",
+   "expiresAt": "2027-01-21T16:29:30Z"
   },
   "hostTests": {
    "mode": "not-run"
   }
  },
  "core": {
-  "type": "rpcs3-ios-core982",
-  "dylibBytes": 81511640,
-  "dylibSha256": "94e8e40cc6c22a34c495975f1c020de160b8d03aa1918c48346a1034041055b6",
-  "identitySha256": "ea85a5f6087656c19348e5adf680744376b5c78c0e585c5c28445c3a9cf77fa2",
+  "type": "rpcs3-ios-core983",
+  "dylibBytes": 81512144,
+  "dylibSha256": "b7219369047e8db1cb0e62a6c01d9ee33efb007863c49fc131fd7fac08752da1",
+  "identitySha256": "127e244b1b558f9ab59a4d38b63931e0f849ed0bd0841addcf5bf57c0aa9fa89",
   "proofMember": "core610-proof.json",
-  "proofSha256": "88f98b28707c2c0591005300baf41a6a8a7eba02e79df7dd7266036b97c3f1aa",
-  "payloadFingerprint": "b970416f4a255165fc6b4d55b2148999edc0cd20290ad1b7115943946e28fe99"
+  "proofSha256": "b69c736513f8c5e29b0f7088b81aeb29d040bbf46d1f49413af249b599202329",
+  "payloadFingerprint": "6b91ca66e61c6d9a879bce5d1081f69283255d9a0f2fac192c0bed35e1f43c98"
  },
  "canonical": {
-  "patchSha256": "9314c4c9f5c33c76963ba9c41bc190081f667e28a048c848f54570d7f0c4b134",
+  "patchSha256": "53fda1dc4898a38bdd2e7c0a585a0087b418a117b24254a856bd372f78dd258f",
   "postimages": 538,
   "upstreamCommit": "22f1152783cef1f7e04af7b1c895173e28fd5b03"
  },
@@ -317,9 +317,9 @@
  ],
  "cachePath": "build/rpcs3-core-component",
  "replaces": {
-  "source": "a7ba0cee86725da09d90b530692b82b0fac071e5",
-  "run": 51069869760,
-  "artifact": 17551673613,
-  "payloadFingerprint": "b970416f4a255165fc6b4d55b2148999edc0cd20290ad1b7115943946e28fe99"
+  "source": "8100dae39edd12fc663c82bd43fd3ab5ebf94a65",
+  "run": 51108630684,
+  "artifact": 17568552457,
+  "payloadFingerprint": "6b91ca66e61c6d9a879bce5d1081f69283255d9a0f2fac192c0bed35e1f43c98"
  }
 }
