@@ -260,12 +260,15 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         bool allHadPrevPass = true;
         bool anyClearedWhole = false;
         bool hasSmallOrNon2D = false;
+        bool hasSquareColor = false;
+        int colorCount = 0;
 
         for (int i = 0; i < MaxColorTargets; i++)
         {
             MetalTexture rt = _colorTargets[i];
             if (rt == null || rt.NativeHandle == 0) continue;
             anyAttachment = true;
+            colorCount++;
             MetalTextureAsyncState st = rt.AsyncState;
             if (st.IsPresentationTarget)
             {
@@ -287,9 +290,14 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             {
                 hasSmallOrNon2D = true;
             }
+            if (rt.NativeWidth == rt.NativeHeight)
+            {
+                hasSquareColor = true;
+            }
         }
 
-        if (_depthStencilTarget != null && _depthStencilTarget.NativeHandle != 0)
+        bool hasDepthTarget = _depthStencilTarget != null && _depthStencilTarget.NativeHandle != 0;
+        if (hasDepthTarget)
         {
             anyAttachment = true;
             MetalTextureAsyncState dst = _depthStencilTarget.AsyncState;
@@ -312,9 +320,12 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         }
 
         // Attachmentless (UAV/SSBO-only), uncleared/sub-tile (e.g. RVT page updates, partial shadow
-        // atlases, second-pass deferred lighting), and small/non-2D (<=256px, cubemap, 3D, array, 1D LUT)
-        // offscreen passes must always compile synchronously so cached tiles and lighting never drop.
-        if (!anyAttachment || !anyClearedWhole || hasSmallOrNon2D)
+        // atlases, second-pass deferred lighting), small/non-2D (<=256px, cubemap, 3D, array, 1D LUT),
+        // square color targets (e.g. 264x264 / 512x512 / 1024x1024 UE4 RVT tile/atlas bakes), and
+        // depthless multi-color-target passes (e.g. RVT BaseColor+Normal+Specular MRT bakes) must
+        // always compile synchronously so persistent cached tiles and lighting never drop to black.
+        bool isDepthlessColorMrt = colorCount >= 2 && !hasDepthTarget;
+        if (!anyAttachment || !anyClearedWhole || hasSmallOrNon2D || hasSquareColor || isDepthlessColorMrt)
         {
             return true;
         }
@@ -710,19 +721,18 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             {
                 MarkRenderPassClosedForRecovery();
             }
-            // UE4 Dynamic Resolution Scaling (DRS) clears large 2D scene/GBuffer RTs at origin (0,0)
-            // over the active DRS viewport (>=50% on widescreen or >50% on square targets), leaving
-            // sub-tile shadow atlases, RVT pages, small (<=256px) and non-2D targets strictly held.
+            // UE4 Dynamic Resolution Scaling (DRS) clears rectangular 2D scene/GBuffer RTs at origin
+            // (0,0) over >=50% of both axes, leaving square RVT/atlas scratch RTs, sub-tile shadow
+            // atlases, small (<=256px) and non-2D targets strictly held.
             bool drsClear = fullMask &&
                             targetLayer == 0u &&
                             layers >= maxLayers &&
                             !IsSmallOrNon2DAttachment(rt) &&
+                            rt.NativeWidth != rt.NativeHeight &&
                             _scissors[0].X == 0u &&
                             _scissors[0].Y == 0u &&
-                            ((_scissors[0].Width * 2u > rt.NativeWidth && _scissors[0].Height * 2u > rt.NativeHeight) ||
-                             (rt.NativeWidth != rt.NativeHeight &&
-                              _scissors[0].Width * 2u >= rt.NativeWidth &&
-                              _scissors[0].Height * 2u >= rt.NativeHeight));
+                            _scissors[0].Width * 2u >= rt.NativeWidth &&
+                            _scissors[0].Height * 2u >= rt.NativeHeight;
             if (drsClear)
             {
                 rt.AsyncState.NoteAsyncFullClear(_renderer.AsyncFrame);
@@ -822,13 +832,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                                  targetLayer == 0u &&
                                  layers >= maxLayers &&
                                  !IsSmallOrNon2DAttachment(_depthStencilTarget) &&
+                                 _depthStencilTarget.NativeWidth != _depthStencilTarget.NativeHeight &&
                                  _scissors[0].X == 0u &&
                                  _scissors[0].Y == 0u &&
-                                 ((_scissors[0].Width * 2u > _depthStencilTarget.NativeWidth &&
-                                   _scissors[0].Height * 2u > _depthStencilTarget.NativeHeight) ||
-                                  (_depthStencilTarget.NativeWidth != _depthStencilTarget.NativeHeight &&
-                                   _scissors[0].Width * 2u >= _depthStencilTarget.NativeWidth &&
-                                   _scissors[0].Height * 2u >= _depthStencilTarget.NativeHeight));
+                                 _scissors[0].Width * 2u >= _depthStencilTarget.NativeWidth &&
+                                 _scissors[0].Height * 2u >= _depthStencilTarget.NativeHeight;
             if (drsDepthClear)
             {
                 _depthStencilTarget.AsyncState.NoteAsyncFullClear(_renderer.AsyncFrame);
