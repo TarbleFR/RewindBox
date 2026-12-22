@@ -1,0 +1,293 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index ce68750b2..cff527e2c 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -2026,6 +2026,7 @@ static id g_cb;
+ static int g_cb_has_work;   // RewindBox (patch 0497): 1 once any encoder or MetalFX op has been recorded onto g_cb
+ static void main_barrier_reset(void);
+ static id<MTL4ComputeCommandEncoder> g_blit;
++static const void *g_blit_pso;   // RewindBox (patch 0500): last compute PSO bound on the open shared g_blit encoder
+ static NSMutableArray<dispatch_block_t> *g_commit_blocks;
+ // The uniform shadows taken once a shader with stores through loaded pointers has run (g_gml_on), each with the fence of the submission that took it: every shadow made or checked
+ // again after a GPU write was noted (ubp_get). A write log that shows a pool the prediction left out checks the shadows of its own submission and of the later ones encoded before
+@@ -2495,7 +2496,7 @@ static inline void m4_end(id e) {
+ // 一个命令缓冲同一时刻只能有一个编码器开着。拷贝与派发共用的 g_blit（Metal 4 是计算编码器）在新编码器开之前必须收尾：由三个开编码器的入口统一做，不靠各调用点
+ //   自己先收。11-01 异度3：DrawTransformFeedback 的计数换算（tfd_args）只收了渲染遍、没收 g_blit 就开计算编码器，两个编码器同时开着（校验层：Command buffer
+ //   already has an open command encoder），不开校验层时状态被写坏，到几何路径收尾 g_blit 才崩（SIGSEGV 0x84 ← performEndEncoding ← m4_end ← draw，帧号 3000–7000 不定）
+-static inline void enc_close_blit(void) { if (g_blit) { m4_end(g_blit); g_blit = nil; } }
++static inline void enc_close_blit(void) { if (g_blit) { m4_end(g_blit); g_blit = nil; g_blit_pso = NULL; } }
+ // Profile key draw_barriers game (default full; DM_NVN_BARRIER=game / full overrides it): draw passes are ordered by the game's own barriers. A draw pass ends with a barrier from its vertex and fragment stages to the fragment, compute and copy stages of
+ // later work, so the next pass's vertex work can overlap this pass's fragments (with the full barriers every pass waited for the previous one to finish completely: about 350 passes a frame in Breath of
+ // the Wild). The next draw pass adds the full consumer barrier when the game called nvnCommandBufferBarrier since the last one (NVN asks for one before results of rendering are read as textures, shader data or
+@@ -3025,7 +3026,7 @@ static inline void enc_c_dispatch_indirect(id e, uint64_t ind, MTLSize t) {
+     [(id<MTLComputeCommandEncoder>)e dispatchThreadgroupsWithIndirectBuffer:b indirectBufferOffset:o threadsPerThreadgroup:t];
+ }
+ static inline id enc_b_begin(id cb) { return [cb respondsToSelector:@selector(beginCommandBufferWithAllocator:)] ? [cb computeCommandEncoder] : [cb blitCommandEncoder]; }
+-static inline void enc_b_end(id e) { m4_end(e); }
++static inline void enc_b_end(id e) { if (e == g_blit) g_blit_pso = NULL; m4_end(e); }
+ static inline void enc_b_copy_buffer(id e, id<MTLBuffer> s, NSUInteger so, id<MTLBuffer> d, NSUInteger doff, NSUInteger n) { [e copyFromBuffer:s sourceOffset:so toBuffer:d destinationOffset:doff size:n]; }
+ static inline void enc_b_copy_buffer_texture(id e, id<MTLBuffer> s, NSUInteger so, NSUInteger row, NSUInteger img, MTLSize z, id<MTLTexture> d, NSUInteger sl, NSUInteger lv, MTLOrigin o) { [e copyFromBuffer:s sourceOffset:so sourceBytesPerRow:row sourceBytesPerImage:img sourceSize:z toTexture:d destinationSlice:sl destinationLevel:lv destinationOrigin:o]; }
+ static inline void enc_b_copy_texture_buffer(id e, id<MTLTexture> s, NSUInteger sl, NSUInteger lv, MTLOrigin o, MTLSize z, id<MTLBuffer> d, NSUInteger doff, NSUInteger row, NSUInteger img) { [e copyFromTexture:s sourceSlice:sl sourceLevel:lv sourceOrigin:o sourceSize:z toBuffer:d destinationOffset:doff destinationBytesPerRow:row destinationBytesPerImage:img]; }
+@@ -3086,7 +3087,7 @@ static id<MTL4ComputeCommandEncoder> blit_open_k(int cmp) {
+         }
+         else { g_blit = enc_b_begin(g_cb); main_barrier_begin(g_blit, 0, 0); }
+         if (rb_pass_why_on()) g_rb_do_gen++;   // RewindBox (lean 0329): [rb-dispatch-order], a new shared encoder
+-        gp_begin(g_blit, 'C', nil); g_bw_n = g_br_n = g_dw_n = g_dr_n = g_dw_ser_n = g_dr_ser_n = g_dr_texp = g_dsp_game_bar = 0; g_blit_ops = 0; g_blit_ct = 0; }
++        gp_begin(g_blit, 'C', nil); g_bw_n = g_br_n = g_dw_n = g_dr_n = g_dw_ser_n = g_dr_ser_n = g_dr_texp = g_dsp_game_bar = 0; g_blit_ops = 0; g_blit_ct = 0; g_blit_pso = NULL; }
+     return g_blit;
+ }
+ static id<MTL4ComputeCommandEncoder> blit_open(void) { return blit_open_k(0); }
+@@ -33986,6 +33987,22 @@ static id<MTLComputePipelineState> rb_icls_pick(NvShader *cs, uint64_t *used) {
+ static nvn_hmap g_cps = {.klen = sizeof(void *)};
+ typedef struct { const void *cs; uintptr_t fc; } cps_se_key;
+ static nvn_hmap g_cps_se = {.klen = sizeof(cps_se_key)};   // S2Arm #800: compute pipelines of the sampler-emulation variant (se_want), by shader and SE_* bits: keyed apart from main0's
++// RewindBox (patch 0500): 1-slot submit-thread direct cache for compute PSO lookups,
++// cleared whenever g_cps / g_cps_se is pruned or cleared.
++static const void *g_rb_cps_last_cs;
++static int g_rb_cps_last_fc;
++static __unsafe_unretained id<MTLComputePipelineState> g_rb_cps_last_ps;
++static inline void rb_cps_last_clear(void) { g_rb_cps_last_cs = NULL; g_rb_cps_last_fc = 0; g_rb_cps_last_ps = nil; }
++static int rb_disp_hotpath_on(void) {
++    static int v = -1;
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_DISP_HOTPATH");
++        v = !(e && !strcmp(e, "0"));
++        MLOG("RewindBox (patch 0500): compute dispatch hotpath (g_rmu coalesce + 1-slot cps cache + g_blit PSO dedup): %s (S2A_RB_DISP_HOTPATH%s)",
++             v ? "on" : "off", v ? "=0 disables" : "=0");
++    }
++    return v;
++}
+ // Only replay edits the registry. Each worker owns one retained, immutable function and
+ // archive key. It publishes into its own slot, never into the replay-owned compute map.
+ enum { RB_COMPUTE_SLOTS=8, RB_COMPUTE_IN_FLIGHT=2 };
+@@ -34191,6 +34208,7 @@ static void rb_pso_maintain(void) {
+     drops -= rb_pso_scan(&g_pso,0,now,idle,MIN(drops,(unsigned)RB_SCAN_DROPS));
+     drops -= rb_pso_scan(&g_cps,1,now,idle,MIN(drops,(unsigned)RB_SCAN_DROPS));
+     rb_pso_scan(&g_cps_se,2,now,idle,MIN(drops,(unsigned)RB_SCAN_DROPS));
++    rb_cps_last_clear();
+     if (now>=rb_next_report) {
+         uint64_t v[4]; nvn_rb_pso_snapshot(v);
+         MLOG("[RB-PSO-CAP] render_live=%llu compute_live=%llu mesh_live=%llu shallow_bytes=%llu render_entries=%u compute_entries=%u variant_entries=%u evictions=%llu idle_s=%u",
+@@ -34203,6 +34221,7 @@ static void rb_pso_retirement_end(void) {
+     // Variant keys contain session-local shader pointers, even if the
+     // optional PSO budget is disabled. Release before dropping shader owners.
+     nvn_hm_clear(&g_cps_se,hm_rel);
++    rb_cps_last_clear();
+     if (!rb_pso_cap_on()) return;
+     os_unfair_lock_lock(&rb_retired_lock);
+     rb_retired=nil; atomic_store(&rb_retired_count,0);
+@@ -34301,33 +34320,36 @@ static int disp_ranges(NvShader *cs, uint64_t ind_addr, disp_rng *o) {   // 1 wi
+         if (!rb_disp_ind_ranges_on() || g_m3 || cs->spill || ind_addr + 12 < ind_addr) return 0;
+         if (!dr_add_rng(o->rlo, o->rhi, &o->nr, ind_addr, ind_addr + 12)) return 0;
+     }
++    // RewindBox (patch 0500): coalesce g_rmu across all texture/image bindings in this dispatch
++    // instead of locking/unlocking per binding, while always dropping g_rmu before mtl_gpu_addr
++    // (which takes g_mu) in SBUFU/SBUFQ.
++    int rmu_held = 0;
+     for (int i = 0; i < cs->rf.nb; i++) { const nvn_rbind *b = &cs->rf.b[i];
+         switch (b->kind) {
+             case NVN_RB_SUPPORT: case NVN_RB_C1: case NVN_RB_UBOLEN: case NVN_RB_SBSZ: case NVN_RB_UVX: case NVN_RB_SAMP: case NVN_RB_SAMPT: case NVN_RB_SAMPI: case NVN_RB_SAMPU: case NVN_RB_SAMPP: case NVN_RB_SAMPA: case NVN_RB_SAMPD: case NVN_RB_PUSH: case NVN_RB_LB: case NVN_RB_DRV0: case NVN_RB_DRV2: break;   // host tables and samplers
+             case NVN_RB_TEXP: case NVN_RB_TEXA: case NVN_RB_TEXD: {   // Switch 2 bindless/dynamic texture pools/arrays: read-only unless marked writable
+-                if (b->rw) return 0;
++                if (b->rw) goto fail;
+                 o->reads_texp = 1;
+                 break; }
+             case NVN_RB_TEX: case NVN_RB_TEXU: {   // sampled texture: track serial + backing range; reject buffer/linear views
+-                if (b->f1d || b->dtt == (uint8_t)MTLTextureTypeTextureBuffer || (b->kind == NVN_RB_TEXU && b->n)) return 0;
++                if (b->f1d || b->dtt == (uint8_t)MTLTextureTypeTextureBuffer || (b->kind == NVN_RB_TEXU && b->n)) goto fail;
+                 const int tid = b->kind == NVN_RB_TEXU ? ubo_tex_id(ubo_packed(5, b)) : (int)(tex_slot_h(S.tex[5], S.img[5], b->reg) & 0xfffff);
+                 uint64_t tser = 0, tmem = 0, tsz = 0; int view = 0;
+-                pthread_mutex_lock(&g_rmu);
++                if (!rmu_held) { pthread_mutex_lock(&g_rmu); rmu_held = 1; }
+                 const tex_t *tt = tid > 0 && tid < g_ntreg && g_treg[tid].ok ? &g_treg[tid].t : NULL;
+                 if (tt) {
+                     view = tt->d.target == NVN_TEXTURE_TARGET_BUFFER || (tt->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET));
+                     tser = tt->serial; tmem = tt->mem ? (uint64_t)(uintptr_t)tt->mem : 0; tsz = tt->L.size;
+                 }
+-                pthread_mutex_unlock(&g_rmu);
+-                if (view) return 0;
+-                if (tser && !dr_add_ser(o->rser, &o->nrs, tser)) return 0;
+-                if (tmem && tsz && tmem + tsz > tmem && !dr_add_rng(o->rlo, o->rhi, &o->nr, tmem, tmem + tsz)) return 0;
++                if (view) goto fail;
++                if (tser && !dr_add_ser(o->rser, &o->nrs, tser)) goto fail;
++                if (tmem && tsz && tmem + tsz > tmem && !dr_add_rng(o->rlo, o->rhi, &o->nr, tmem, tmem + tsz)) goto fail;
+                 break; }
+             case NVN_RB_IMG: case NVN_RB_IMGU: {   // storage image: track texture serial + backing range; reject linear/buffer/sparse writable images
+-                if (b->kind == NVN_RB_IMG && b->reg >= 32) return 0;
++                if (b->kind == NVN_RB_IMG && b->reg >= 32) goto fail;
+                 const int tid = img_tid(b, 5);
+                 uint64_t tser = 0, tmem = 0, tsz = 0; int bad = 0;
+-                pthread_mutex_lock(&g_rmu);
++                if (!rmu_held) { pthread_mutex_lock(&g_rmu); rmu_held = 1; }
+                 const tex_t *tt = tid > 0 && tid < g_ntreg && g_treg[tid].ok ? &g_treg[tid].t : NULL;
+                 if (tt) {
+                     const int lin = tt->d.target == NVN_TEXTURE_TARGET_BUFFER || (tt->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET));
+@@ -34335,78 +34357,82 @@ static int disp_ranges(NvShader *cs, uint64_t ind_addr, disp_rng *o) {   // 1 wi
+                     tser = tt->serial; tmem = tt->mem ? (uint64_t)(uintptr_t)tt->mem : 0; tsz = tt->L.size;
+                     bad = lin || !tser || (b->rw && (sparse || !tmem || !tsz || tmem + tsz < tmem));
+                 }
+-                pthread_mutex_unlock(&g_rmu);
+-                if (bad) return 0;
++                if (bad) goto fail;
+                 if (!tser) break;   // unbound -> dummy texture
+-                if (!dr_add_ser(o->rser, &o->nrs, tser)) return 0;
+-                if (b->rw && !dr_add_ser(o->wser, &o->nws, tser)) return 0;
++                if (!dr_add_ser(o->rser, &o->nrs, tser)) goto fail;
++                if (b->rw && !dr_add_ser(o->wser, &o->nws, tser)) goto fail;
+                 if (tmem && tsz && tmem + tsz > tmem) {
+-                    if (!dr_add_rng(o->rlo, o->rhi, &o->nr, tmem, tmem + tsz)) return 0;
+-                    if (b->rw && !dr_add_rng(o->wlo, o->whi, &o->nw, tmem, tmem + tsz)) return 0;
++                    if (!dr_add_rng(o->rlo, o->rhi, &o->nr, tmem, tmem + tsz)) goto fail;
++                    if (b->rw && !dr_add_rng(o->wlo, o->whi, &o->nw, tmem, tmem + tsz)) goto fail;
+                 }
+                 break; }
+             case NVN_RB_SBUFU: {   // storage buffer pointer stored in compute UBO
+-                if (!rb_disp_ind_ranges_on() || b->reg >= 16) return 0;
++                if (rmu_held) { pthread_mutex_unlock(&g_rmu); rmu_held = 0; }
++                if (!rb_disp_ind_ranges_on() || b->reg >= 16) goto fail;
+                 const p_bind_buf *u = &S.ubo[5][b->reg];
+                 if (u->addr) {
+-                    if (!u->size || u->addr + u->size < u->addr) return 0;
+-                    if (sbw_hits(u->addr, u->addr + u->size) || pend_hits(u->addr, u->size)) return 0;
+-                    if (!dr_add_rng(o->rlo, o->rhi, &o->nr, u->addr, u->addr + u->size)) return 0;
++                    if (!u->size || u->addr + u->size < u->addr) goto fail;
++                    if (sbw_hits(u->addr, u->addr + u->size) || pend_hits(u->addr, u->size)) goto fail;
++                    if (!dr_add_rng(o->rlo, o->rhi, &o->nr, u->addr, u->addr + u->size)) goto fail;
+                 }
+                 uint64_t addr = 0; ubo_read(5, b->reg, b->off, 8, &addr); addr = nvn_ga2ca(addr);
+                 if (!addr) break;
+                 void *mb; uint64_t mo, gpu;
+                 if (!mtl_gpu_addr(addr, 1, &mb, &mo, &gpu)) break;
+                 const uint64_t sz = sbw_to_end(mb, mo);
+-                if (!sz || addr + sz < addr) return 0;
+-                if (!dr_add_rng(o->rlo, o->rhi, &o->nr, addr, addr + sz)) return 0;
+-                if (b->rw && !dr_add_rng(o->wlo, o->whi, &o->nw, addr, addr + sz)) return 0;
++                if (!sz || addr + sz < addr) goto fail;
++                if (!dr_add_rng(o->rlo, o->rhi, &o->nr, addr, addr + sz)) goto fail;
++                if (b->rw && !dr_add_rng(o->wlo, o->whi, &o->nw, addr, addr + sz)) goto fail;
+                 break; }
+             case NVN_RB_TBUF: case NVN_RB_TBUFU: {   // typed buffer texture (read-only)
+-                if (!rb_disp_ind_ranges_on()) return 0;
++                if (!rb_disp_ind_ranges_on()) goto fail;
+                 if (b->kind == NVN_RB_TBUFU) {
+                     const int regs[2] = { b->reg, b->pair ? b->pair_reg : 16 };
+                     for (int ri = 0; ri < 2; ri++) {
+                         if (regs[ri] >= 16) continue;
+                         const p_bind_buf *u = &S.ubo[5][regs[ri]];
+                         if (u->addr) {
+-                            if (!u->size || u->addr + u->size < u->addr) return 0;
+-                            if (sbw_hits(u->addr, u->addr + u->size) || pend_hits(u->addr, u->size)) return 0;
+-                            if (!dr_add_rng(o->rlo, o->rhi, &o->nr, u->addr, u->addr + u->size)) return 0;
++                            if (!u->size || u->addr + u->size < u->addr) goto fail;
++                            if (sbw_hits(u->addr, u->addr + u->size) || pend_hits(u->addr, u->size)) goto fail;
++                            if (!dr_add_rng(o->rlo, o->rhi, &o->nr, u->addr, u->addr + u->size)) goto fail;
+                         }
+                     }
+                 }
+                 const int tid = b->kind == NVN_RB_TBUFU ? ubo_tex_id(ubo_packed(5, b)) : (int)(tex_slot_h(S.tex[5], S.img[5], b->reg) & 0xfffff);
+                 uint64_t tser = 0, tmem = 0, tsz = 0;
+-                pthread_mutex_lock(&g_rmu);
++                if (!rmu_held) { pthread_mutex_lock(&g_rmu); rmu_held = 1; }
+                 const tex_t *tt = tid > 0 && tid < g_ntreg && g_treg[tid].ok ? &g_treg[tid].t : NULL;
+                 if (tt) { tser = tt->serial; tmem = tt->mem ? (uint64_t)(uintptr_t)tt->mem : 0; tsz = tt->L.size; }
+-                pthread_mutex_unlock(&g_rmu);
+-                if (tser && !dr_add_ser(o->rser, &o->nrs, tser)) return 0;
+-                if (tmem && tsz && tmem + tsz > tmem && !dr_add_rng(o->rlo, o->rhi, &o->nr, tmem, tmem + tsz)) return 0;
++                if (tser && !dr_add_ser(o->rser, &o->nrs, tser)) goto fail;
++                if (tmem && tsz && tmem + tsz > tmem && !dr_add_rng(o->rlo, o->rhi, &o->nr, tmem, tmem + tsz)) goto fail;
+                 break; }
+             case NVN_RB_SBUFQ: {   // NVN2 compute push block 1 storage buffer pointer
++                if (rmu_held) { pthread_mutex_unlock(&g_rmu); rmu_held = 0; }
+                 uint64_t addr = 0; memcpy(&addr, S.push[1][b->reg & (NVN2_PUSH_SLOTS - 1)] + b->off, 8); addr = nvn_ga2ca(addr);
+                 if (!addr) break;
+                 void *mb; uint64_t mo, gpu;
+                 if (!mtl_gpu_addr(addr, 1, &mb, &mo, &gpu)) break;   // unbound / dummy
+                 const uint64_t sz = sbw_to_end(mb, mo);
+-                if (!sz || addr + sz < addr) return 0;
+-                if (!dr_add_rng(o->rlo, o->rhi, &o->nr, addr, addr + sz)) return 0;
+-                if (b->rw && !dr_add_rng(o->wlo, o->whi, &o->nw, addr, addr + sz)) return 0;
++                if (!sz || addr + sz < addr) goto fail;
++                if (!dr_add_rng(o->rlo, o->rhi, &o->nr, addr, addr + sz)) goto fail;
++                if (b->rw && !dr_add_rng(o->wlo, o->whi, &o->nw, addr, addr + sz)) goto fail;
+                 break; }
+             case NVN_RB_CBUF: case NVN_RB_UBOP: case NVN_RB_SBUFP: {
+-                if (b->reg >= 16) return 0;
++                if (b->reg >= 16) goto fail;
+                 const p_bind_buf *u = b->kind == NVN_RB_SBUFP ? &S.ssbo[5][b->reg] : &S.ubo[5][b->reg];
+                 if (!u->addr) break;                       // not bound: the shader reaches no game memory through it
+-                if (!u->size || u->addr + u->size < u->addr) return 0;
+-                if (!dr_add_rng(o->rlo, o->rhi, &o->nr, u->addr, u->addr + u->size)) return 0;
++                if (!u->size || u->addr + u->size < u->addr) goto fail;
++                if (!dr_add_rng(o->rlo, o->rhi, &o->nr, u->addr, u->addr + u->size)) goto fail;
+                 if (b->kind == NVN_RB_SBUFP && b->rw && !(b->reg < 32 && (cs->sb_ro >> b->reg & 1)))
+-                    if (!dr_add_rng(o->wlo, o->whi, &o->nw, u->addr, u->addr + u->size)) return 0;
++                    if (!dr_add_rng(o->wlo, o->whi, &o->nw, u->addr, u->addr + u->size)) goto fail;
+                 break; }
+-            default: return 0;
++            default: goto fail;
+         } }
++    if (rmu_held) pthread_mutex_unlock(&g_rmu);
+     return o->nr != 0 || o->nrs != 0 || o->nws != 0 || o->reads_texp;
++fail:
++    if (rmu_held) pthread_mutex_unlock(&g_rmu);
++    return 0;
+ }
+ static int disp_hits(const disp_rng *rg) {   // whether this dispatch must come after the operations since the last barrier (or its ranges do not fit the tables)
+     if (g_bw_n == 1 && g_bw_lo[0] == 0 && g_bw_hi[0] == ~0ull) return 1;   // "everything written" wildcard
+@@ -34560,9 +34586,11 @@ static void dispatch(const p_dispatch *dp) {
+     if (cs->tensor == 1) { tensor_standin(cs); return; }   // S2Arm 11-05: the game's own tensor-core upscaling network: not dispatched (nvn_tensor.inc)
+     g_gmem_disp_all++; if (gmem_uses(cs)) g_gmem_disp++;   // 原始内存池表动态占比（gmem_count_draw）
+     const void *k = (__bridge const void *)cs;
+-    int fc = se_want(S.cprog, cs, 5);   // S2Arm #800: this dispatch binds a sampler the GPU cannot reduce natively: the reduction variant (see se_bind)
++    const int disp_fast = rb_disp_hotpath_on();
++    int fc = (g_se_any || g_fold_any) ? se_want(S.cprog, cs, 5) : 0;   // S2Arm #800: skip se_want when no sampler emulation / folding is active
+     cps_se_key fk = {k, (uintptr_t)fc}; nvn_hmap *cps = fc ? &g_cps_se : &g_cps; const void *ck = fc ? (const void *)&fk : (const void *)&k;
+-    id<MTLComputePipelineState> ps = hm_get_id(cps, ck);
++    id<MTLComputePipelineState> ps = (disp_fast && k == g_rb_cps_last_cs && fc == g_rb_cps_last_fc && g_rb_cps_last_ps)
++        ? g_rb_cps_last_ps : hm_get_id(cps, ck);
+     if ((id)ps == (id)NSNull.null) return;   // remembered compiler failure
+     const int async=rb_async_pso() || rb_observed_workers_on();
+     if (ps && rb_pso_mode()) rb_async_note(RB_ASYNC_HIT);
+@@ -34585,6 +34613,7 @@ static void dispatch(const p_dispatch *dp) {
+         if (cs->key[0]) { if (fc) pso_user_record("C\t%s\t%x\n", cs->key, fc); else pso_user_record("C\t%s\n", cs->key); }   // a reduction variant's: its bits (warm_parse masks them per GPU)
+         hm_put_id(cps, ck, ps);
+     }
++    if (disp_fast && ps != g_rb_cps_last_ps) { g_rb_cps_last_cs = k; g_rb_cps_last_fc = fc; g_rb_cps_last_ps = ps; }
+     if (cs->builtin) {   // Built-in compute kernel: n = uniform buffer 0, src = storage buffer 0, dst = storage buffer 1
+         const p_bind_buf *u = &S.ubo[5][0], *a0 = &S.ssbo[5][0], *a1 = &S.ssbo[5][1];
+         void *ub, *sb, *db; uint64_t uo, so, dof;
+@@ -34628,7 +34657,12 @@ static void dispatch(const p_dispatch *dp) {
+     if (own && g_blit) { enc_b_end(g_blit); g_blit = nil; }
+     disp_rng drg; int drok = !own && disp_ranges(cs, dp->ind, &drg);   // RewindBox (lean 0335 / patch 0447): include indirect arg range when known
+     id<MTLComputeCommandEncoder> ce = own ? own_compute() : (id<MTLComputeCommandEncoder>)dispatch_enc(drok ? &drg : NULL);
+-    enc_c_pso(ce, ps);
++    if (own || !disp_fast || g_blit_pso != (__bridge const void *)ps) {
++        enc_c_pso(ce, ps);
++        if (!own) g_blit_pso = (__bridge const void *)ps;
++    } else if (ce && rb_pso_cap_on()) {
++        rb_pso_bound(ps);
++    }
+     g_dispatch_dim[0] = gx; g_dispatch_dim[1] = gy; g_dispatch_dim[2] = (uint32_t)dp->z;   // read back by the driver segment c0 (encode_args_)
+     g_c0_dim_buf = nil;
+     g_rb_icls_sh = rb_ic ? cs : nil; g_rb_icls_used = rb_ic;   // RewindBox (patch 0073): the P1-20 probe compares the classes the variant declares
+@@ -34677,6 +34711,7 @@ static void dispatch(const p_dispatch *dp) {
+             if (own) { enc_b_end(g_blit); g_blit = nil; }
+             ce = own ? own_compute() : (id<MTLComputeCommandEncoder>)dispatch_enc(NULL);   // RewindBox (lean 0335): an indirect dispatch's ranges are not known
+             enc_c_pso(ce, ps);   // enc_c_dispatch_indirect rebinds the persistent DmTable3 on this encoder
++            if (!own) g_blit_pso = (__bridge const void *)ps;
+             static int once; if (!once++) MLOG("Metal 3 indirect dispatch: GPU counts copied to c0 through a blit encoder");
+         } else if (g_c0_dim_buf) { [(id<MTL4ComputeCommandEncoder>)ce copyFromBuffer:(__bridge id<MTLBuffer>)ib sourceOffset:io toBuffer:g_c0_dim_buf destinationOffset:g_c0_dim_off size:12];
+             [(id<MTL4ComputeCommandEncoder>)ce barrierAfterEncoderStages:MTLStageBlit beforeEncoderStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice]; }
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 50624655a..93b595866 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -273,6 +273,8 @@ int nvn_be_shutdown_session(void) {
+     nvn_hm_clear(&g_pso, hm_rel); g_rb_pso_state_gen++;
+     if (rb_heap_measure()) atomic_store_explicit(&g_rb_pso_objects, 0, memory_order_relaxed);
+     nvn_hm_clear(&g_cps, hm_rel);
++    rb_cps_last_clear();
++    g_blit_pso = NULL;
+     rb_pso_retirement_end();
+     if (g_mtk_group) dispatch_group_wait(g_mtk_group, DISPATCH_TIME_FOREVER);   // task / mesh pipelines (nvn_geometry.inc mtk_pso): the background builds write the map
+     os_unfair_lock_lock(&g_pso_mtk_lock); nvn_hm_clear(&g_pso_mtk, hm_rel);
