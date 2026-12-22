@@ -234,9 +234,9 @@ class Recipe(unittest.TestCase):
         # pinned native Apple Metal 4 Nintendo DS engine (DesmumeMetalCore.framework, handled automatically by
         # prepare-engines / embed-engines when listed in a manifest).
         # 22 December 2026: migrated the application job from macos-15 / Xcode 26.3 (SDK 26.2) to xcode-27 /
-        # Xcode 27.1 (iPhoneOS SDK 27.1) for native iPhone Duo full-screen support, and bumped the StikJIT cache key
-        # segment from -xcode26.3- to -xcode27.1-.
-        self.assertEqual(hashlib.sha256(reduced.encode()).hexdigest(), '8338f7afe58531c079584eb991c46e609abd224ceca0adf71411a9d25227e5a8')
+        # Xcode 27.1 (iPhoneOS SDK 27.1) for native iPhone Duo full-screen support, and scoped both the StikJIT and
+        # Dart pub cache keys to -xcode27.1- (preventing stale flutter_soloud CMakeCache paths to Xcode 26.3).
+        self.assertEqual(hashlib.sha256(reduced.encode()).hexdigest(), 'efefec6523179f3d0f3aa19fc62c82303e02b86c8a303fac7c0dc05c70a33617')
         self.assertLess(workflow.index(names[3]), workflow.index('    - name: Compile Release device binary'))
         self.assertLess(workflow.index('neostation-fast-xcodebuild.log"\n', workflow.index('    - name: Compile Release device binary')),
                         workflow.index(names[4]))

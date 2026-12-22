@@ -359,7 +359,7 @@ jobs:
       uses: actions/cache@v4
       with:
         path: ~/.pub-cache
-        key: pub-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pubspec.lock') }}
+        key: pub-cache-${{ runner.os }}-${{ runner.arch }}-xcode27.1-${{ hashFiles('pubspec.lock') }}
     - name: Resolve locked Dart dependencies
       run: python3 build-utils/delivery_metrics.py dart_dependencies flutter pub get --enforce-lockfile
     - name: Prepare lightweight build tools
