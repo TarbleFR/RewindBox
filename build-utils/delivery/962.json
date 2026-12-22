@@ -2,7 +2,7 @@
   "schema": 1,
   "build": 962,
   "status": "frozen",
-  "note": "Private test IPA 962 on Claude: ships all 5 updated verified pinned engines \u2014 S2ArmEngine 0491-0493 (run 50937979156, fp ceafcdb7: incremental warm_fb_prefill, 30 Hz light-menu utility shader drain, rb.urgent.msl HOL bypass, blended !dw VFX quad first-draw admission, temporary 2-frame relaxed Metal 4 gpuprof probe), MeloNXCore d4e57d022 (run 50938891615, fp c71b254a: iOS memory gate alignment, zero-XPC Metal 4 archive key probe before AOT preload, parallel VS+FS blocking compile, lock-free AOT lookup, temporary host-format texSync attribution), DolphinCore 688ead571 (run 50932441700, fp 000c464e: revert neutral 6b0091660, CIR+ PairedSingle/PsNeon inlining & 16B direct-threaded leaf micro-ops), AzaharMetalCore rc62 (run 50931934253, fp 1e090b19: PSO key padding/manifest dedup, Shadow2D/multi-tex MSL opt, FI dup-VBlank/snapshot ring fix, skip unmodified CopyImageView blits), and BeetleMetalCore 03fa6453b (run 50935293062, fp 764c12de: lazy GPU frame slot on duplicate VBlanks, 2x ProMotion adaptive FI pacing with real presentQ4 pressure); retains RPCS3 Core 979, DesmumeMetalCore 162297716, ARMSX2Core ABI 11, XeniaCore 2.4.1, all 35 libretro cores, MeloNX dependencies, NS2Pro, StikJIT, and donor 527 unchanged from 961; physical runtime on iPhone not yet measured.",
+  "note": "Private test IPA 962 on Claude: ships all 5 updated verified pinned engines \u2014 S2ArmEngine 0491-0493 (run 50937979156, fp ceafcdb7: incremental warm_fb_prefill, 30 Hz light-menu utility shader drain, rb.urgent.msl HOL bypass, blended !dw VFX quad first-draw admission, temporary 2-frame relaxed Metal 4 gpuprof probe), MeloNXCore d4e57d022 (run 50938891615, fp ab99b5e7: iOS memory gate alignment, zero-XPC Metal 4 archive key probe before AOT preload, parallel VS+FS blocking compile, lock-free AOT lookup, temporary host-format texSync attribution), DolphinCore 688ead571 (run 50932441700, fp 000c464e: revert neutral 6b0091660, CIR+ PairedSingle/PsNeon inlining & 16B direct-threaded leaf micro-ops), AzaharMetalCore rc62 (run 50931934253, fp 1e090b19: PSO key padding/manifest dedup, Shadow2D/multi-tex MSL opt, FI dup-VBlank/snapshot ring fix, skip unmodified CopyImageView blits), and BeetleMetalCore 03fa6453b (run 50935293062, fp 764c12de: lazy GPU frame slot on duplicate VBlanks, 2x ProMotion adaptive FI pacing with real presentQ4 pressure); retains RPCS3 Core 979, DesmumeMetalCore 162297716, ARMSX2Core ABI 11, XeniaCore 2.4.1, all 35 libretro cores, MeloNX dependencies, NS2Pro, StikJIT, and donor 527 unchanged from 961; physical runtime on iPhone not yet measured.",
   "base": {
     "build": 961,
     "source": "c00d4f571f2ddc08dae976c5fcf77da293e30098",
@@ -54,7 +54,7 @@
       "packaging": "build-utils/melonx/package_runtime.py",
       "image": "Frameworks/MeloNXCore.framework/MeloNXCore",
       "producerRoute": ".github/workflows/melonx-core.yml",
-      "pinSha256": "c5372e1aa6be807d52f817e0646ad0eaceb9f71fc0da776747a3b3df75ae010b"
+      "pinSha256": "b30577da8ba9f2144199f286cee282c51996beedcee87e939da839d0ff1c64ab"
     },
     "dolphin": {
       "mode": "replace",
@@ -464,8 +464,8 @@
       }
     ],
     "sourceOnly": [],
-    "freezeCommit": "8e56e124b3b955a990d4f7dc1f81d8661976a91c",
-    "freezeTree": "2a5ed9cc91796418cbfa988ec3fc8ce5f0e3420c",
+    "freezeCommit": "bbb90257e718622ab07da7895911f89b8724f16f",
+    "freezeTree": "b11bca138ecaa05d751c5db5eb09cca00e3d2050",
     "baseEffectiveDigest": "356e00f72fb909a79e387de76a5c5f437aa62fb01c6661dc0c32ceb103228557",
     "inheritedDeferredPaths": [
       "build-utils/maintenance/actions-cleanup-2026-11-10-followup.json",
@@ -827,6 +827,18 @@
       {
         "commit": "8e56e124b3b955a990d4f7dc1f81d8661976a91c",
         "subject": "chore(delivery): draft private IPA 962 manifest [skip ci]",
+        "role": "recipe",
+        "productPaths": 0
+      },
+      {
+        "commit": "7abf0be086099d0c1cd11957c2e617a062bde02f",
+        "subject": "[ipa-delivery:962] Private IPA 962 with all 5 updated pinned engines (S2Arm 0491-0493, MeloNX d4e57d022, Dolphin 688ead571, Azahar rc62, Beetle 03fa6453b) and retained verified engines",
+        "role": "recipe",
+        "productPaths": 0
+      },
+      {
+        "commit": "bbb90257e718622ab07da7895911f89b8724f16f",
+        "subject": "fix(melonx): correct packagedFingerprint in dma-core-pin.json for run 50938891615 [skip ci]",
         "role": "recipe",
         "productPaths": 0
       }
@@ -1550,7 +1562,7 @@
       "Frameworks/wasm4_libretro.framework/wasm4_libretro": "41dec5ccf2fdb0153db049f027424f42993ae0c83df61e4bd1db24b0cf9a4dde"
     },
     "replacedFingerprints": {
-      "Frameworks/MeloNXCore.framework/MeloNXCore": "c71b254a3c579231d5bb7fb249b448812855db410fa0f1326dd518e51a500fd4",
+      "Frameworks/MeloNXCore.framework/MeloNXCore": "ab99b5e782fab7ef1a1e836a43303e8b2077066be10562b5f4ab62d160bed78c",
       "Frameworks/DolphinCore.framework/DolphinCore": "000c464ef2a05c3f5df1a2ce586d8cfb12a64524e29b93230af29fa3c33eff92"
     },
     "derivedMustChange": []
@@ -1581,8 +1593,8 @@
     "melonx-dependencies"
   ],
   "frozen": {
-    "at": "2026-12-22T01:12:21Z",
-    "commit": "8e56e124b3b955a990d4f7dc1f81d8661976a91c",
+    "at": "2026-12-22T01:26:18Z",
+    "commit": "bbb90257e718622ab07da7895911f89b8724f16f",
     "tool": "standard_delivery.py freeze",
     "inCI": false
   }
