@@ -2242,6 +2242,58 @@ def patch_local_multiplayer_inputs(root: Path) -> None:
           'record aggregated per-player Wii input reception')
 
 
+def patch_touchscreen_haptics_default(root: Path) -> None:
+    """Gate iPhone CoreHaptics phone rumble on Touchscreen devices behind TouchHapticsEnabled (default OFF).
+
+    Physical MFi controllers (MFiController.mm) keep their default is_touchscreen=false so
+    external controller rumble continues working unchanged.
+    """
+    def patch(path: Path, old: str, new: str, description: str) -> None:
+        if new not in path.read_text(encoding='utf-8'):
+            replace_once(path, old, new, description)
+
+    motor_h = root / 'Source/Core/InputCommon/ControllerInterface/iOS/Motor.h'
+    patch(motor_h,
+          '  Motor(CHHapticEngine* engine, const std::string name);',
+          '  Motor(CHHapticEngine* engine, const std::string name, bool is_touchscreen = false);',
+          'add optional is_touchscreen flag to iOS Motor constructor')
+    patch(motor_h,
+          '  const std::string m_name;\n'
+          '  ControlState m_last_state = 0.0;',
+          '  const std::string m_name;\n'
+          '  const bool m_is_touchscreen;\n'
+          '  ControlState m_last_state = 0.0;',
+          'store is_touchscreen flag on iOS Motor')
+
+    motor_mm = root / 'Source/Core/InputCommon/ControllerInterface/iOS/Motor.mm'
+    patch(motor_mm,
+          'Motor::Motor(CHHapticEngine* engine, const std::string name) : m_haptic_engine(engine), m_name(std::move(name))',
+          'Motor::Motor(CHHapticEngine* engine, const std::string name, bool is_touchscreen)\n'
+          '    : m_haptic_engine(engine), m_name(std::move(name)), m_is_touchscreen(is_touchscreen)',
+          'initialize is_touchscreen flag in iOS Motor constructor')
+    patch(motor_mm,
+          'void Motor::SetState(ControlState state)\n'
+          '{\n'
+          '  std::lock_guard<std::mutex> guard(m_lock);\n\n'
+          '  if (!m_player_created || state == m_last_state)',
+          'void Motor::SetState(ControlState state)\n'
+          '{\n'
+          '  std::lock_guard<std::mutex> guard(m_lock);\n\n'
+          '  if (m_is_touchscreen && state > 0 &&\n'
+          '      ![NSUserDefaults.standardUserDefaults boolForKey:@"NeoStation.Dolphin.TouchHapticsEnabled"])\n'
+          '  {\n'
+          '    state = 0;\n'
+          '  }\n\n'
+          '  if (!m_player_created || state == m_last_state)',
+          'gate iPhone Touchscreen CoreHaptics rumble behind NeoStation.Dolphin.TouchHapticsEnabled (default OFF)')
+
+    touchscreen_mm = root / 'Source/Core/InputCommon/ControllerInterface/iOS/Touchscreen.mm'
+    patch(touchscreen_mm,
+          '    AddOutput(new Motor(engine, ss.str()));',
+          '    AddOutput(new Motor(engine, ss.str(), true));',
+          'mark Touchscreen Motor as touchscreen-only phone rumble')
+
+
 def patch_metal_shutdown(root: Path) -> None:
     """Finish Metal callbacks before destroying their per-game result owners."""
     def patch(path: Path, old: str, new: str, description: str) -> None:
@@ -15054,6 +15106,7 @@ def main() -> None:
     patch_savestate_memory(root)
     patch_performance_metrics(root)
     patch_local_multiplayer_inputs(root)
+    patch_touchscreen_haptics_default(root)
     patch_metal_shutdown(root)
     patch_metal_modernization(root)
     patch_cheat_ini_resolution(root)

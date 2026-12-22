@@ -53,6 +53,9 @@ class SimulatedMultiplayerManager:
         self.last_physical: list[str] = []
         self.events: list[tuple[str, str]] = []
 
+        # Check if bindings are desktop defaults (unusable on iOS) or poisoned Touch.
+        self.desktop_default = [[False] * 4, [False] * 4]
+
     @staticmethod
     def _is_mfi(dev: str) -> bool:
         return dev.startswith('MFi/')
@@ -60,6 +63,19 @@ class SimulatedMultiplayerManager:
     @staticmethod
     def _touch(wii: int) -> str:
         return 'iOS/4/Touchscreen' if wii else 'iOS/0/Touchscreen'
+
+    @staticmethod
+    def _has_touch_expr(expr: str) -> bool:
+        return bool(re.search(r'(?:^|[`:])(?:Button|Axis) [0-9]', expr))
+
+    @classmethod
+    def _is_poisoned_touch_bindings(cls, bindings: dict[str, str], wii: int) -> bool:
+        for key, expr in bindings.items():
+            if wii and (key.startswith('IR/') or key.startswith('Shake/')):
+                continue
+            if cls._has_touch_expr(expr):
+                return False
+        return True
 
     def _set_port(self, wii: int, slot: int, enabled: bool) -> None:
         if self.netplay_running:
@@ -69,14 +85,18 @@ class SimulatedMultiplayerManager:
     def _store_profile(self, wii: int, slot: int) -> None:
         mode = self.input_mode[wii][slot]
         if not mode:
+            if self.desktop_default[wii][slot]:
+                return
             dev = self.current_dev[wii][slot]
             if self._is_mfi(dev):
                 mode = 'Physical'
-            elif dev == self._touch(wii):
+            elif dev in ('iOS/0/Touchscreen', 'iOS/4/Touchscreen') and not self._is_poisoned_touch_bindings(self.active_bindings[wii][slot], wii):
                 mode = 'Touch'
             else:
                 return
             self.input_mode[wii][slot] = mode
+        elif mode == 'Touch' and (self.desktop_default[wii][slot] or self._is_poisoned_touch_bindings(self.active_bindings[wii][slot], wii)):
+            return
         self.saved_profiles[(wii, slot, mode)] = dict(self.active_bindings[wii][slot])
 
     def edit_binding(self, wii: int, slot: int, control: str, expr: str) -> None:
@@ -137,16 +157,32 @@ class SimulatedMultiplayerManager:
             self.current_dev[wii][slot] = device_name
             self._store_profile(wii, slot)
             return True
-        self._store_profile(wii, slot)
+        if self.input_mode[wii][slot]:
+            self._store_profile(wii, slot)
         saved = self.saved_profiles.get((wii, slot, mode))
+        if saved is not None and mode == 'Touch' and self._is_poisoned_touch_bindings(saved, wii):
+            self.events.append(('input.touch_profile_healed', f'{wii}:{slot}'))
+            saved = None
         if saved is not None:
             self.active_bindings[wii][slot] = dict(saved)
+        elif mode == 'Touch':
+            if wii:
+                self.active_bindings[wii][slot] = {
+                    'Buttons/A': '`Button 100`', 'Buttons/B': '`Button 101`',
+                    'Nunchuk/Stick/Up': '`Axis 203`', 'IR/Up': '`Axis 112`',
+                }
+            else:
+                self.active_bindings[wii][slot] = {
+                    'Buttons/A': '`Button 0`', 'Buttons/B': '`Button 1`',
+                    'Main Stick/Up': '`Axis 11`', 'Triggers/L': '`Axis 20`', 'Triggers/R': '`Axis 21`',
+                }
         else:
             default_bindings = {'Triggers/L': '`L Trigger` > 0.25', 'Triggers/R': '`R Trigger` > 0.25',
                                 'Triggers/L-Analog': '`L Trigger`', 'Triggers/R-Analog': '`R Trigger`'}
             if wii and slot == 0 and mode == 'Physical':
                 default_bindings['IR/Up'] = '(`R Stick Y+`) | `iOS/4/Touchscreen:Axis 112`'
             self.active_bindings[wii][slot] = default_bindings
+        self.desktop_default[wii][slot] = False
         self.current_dev[wii][slot] = device_name
         self.input_mode[wii][slot] = mode
         self._store_profile(wii, slot)
@@ -165,6 +201,13 @@ class SimulatedMultiplayerManager:
         self.last_physical = list(self.physical)
 
         for wii in (0, 1):
+            for s in range(4):
+                if not self.input_mode[wii][s]:
+                    dev = self.current_dev[wii][s]
+                    valid_touch = dev in ('iOS/0/Touchscreen', 'iOS/4/Touchscreen') and not self._is_poisoned_touch_bindings(self.active_bindings[wii][s], wii)
+                    if not self.desktop_default[wii][s] and (self._is_mfi(dev) or valid_touch):
+                        self.input_mode[wii][s] = 'Physical' if self._is_mfi(dev) else 'Touch'
+                        self._store_profile(wii, s)
             cur_conn = [self._is_mfi(self.current_dev[wii][s]) and self.current_dev[wii][s] in physical_set
                         for s in range(4)]
             target = ['', '', '', '']
@@ -284,8 +327,15 @@ class DolphinLocalMultiplayerContractTests(unittest.TestCase):
             'input.assignment_conflict',
             'input.devices_changed',
             'input.port_disabled',
+            'input.touch_profile_healed',
+            'input.profile_load_failed',
         ):
             self.assertIn(f'"{stage}"', session)
+        # Touch profile protection: never store desktop/poisoned Touch profiles before loading defaults.
+        self.assertIn('DOLHasTouchscreenExpression(', session)
+        self.assertIn('DOLIsPoisonedTouchSection(', session)
+        self.assertIn('DOLIsPoisonedTouchController(', session)
+        self.assertIn('if (!previous_mode.empty()) StoreInputProfile(wii, slot);', session)
 
     def test_performance_input_telemetry_is_lock_free_and_aggregated(self):
         perf = (BRIDGE_CORE / 'NeoStationPerformance.inc').read_text(encoding='utf-8')
@@ -443,6 +493,47 @@ class DolphinLocalMultiplayerContractTests(unittest.TestCase):
             self.assertIn('neostation_dolphin_record_gc_input', pass1['Source/Core/Core/HW/GCPadEmu.cpp'])
             self.assertIn('neostation_dolphin_record_wii_input', pass1['Source/Core/Core/HW/WiimoteEmu/WiimoteEmu.cpp'])
 
+    def test_touchscreen_haptics_default_core_patch_idempotence(self):
+        mod = load_patch_module()
+        with tempfile.TemporaryDirectory(prefix='dolphin-touch-haptics-patch-') as tmp:
+            root = Path(tmp)
+            files = {
+                'Source/Core/InputCommon/ControllerInterface/iOS/Motor.h': (
+                    'class Motor : public Core::Device::Output\n{\npublic:\n'
+                    '  Motor(CHHapticEngine* engine, const std::string name);\n'
+                    'private:\n'
+                    '  const std::string m_name;\n'
+                    '  ControlState m_last_state = 0.0;\n'
+                    '};\n'
+                ),
+                'Source/Core/InputCommon/ControllerInterface/iOS/Motor.mm': (
+                    'Motor::Motor(CHHapticEngine* engine, const std::string name) : m_haptic_engine(engine), m_name(std::move(name))\n{\n}\n\n'
+                    'void Motor::SetState(ControlState state)\n'
+                    '{\n'
+                    '  std::lock_guard<std::mutex> guard(m_lock);\n\n'
+                    '  if (!m_player_created || state == m_last_state)\n'
+                    '    return;\n'
+                    '}\n'
+                ),
+                'Source/Core/InputCommon/ControllerInterface/iOS/Touchscreen.mm': (
+                    'Touchscreen::Touchscreen(int controller_id, bool wiimote)\n{\n'
+                    '    AddOutput(new Motor(engine, ss.str()));\n'
+                    '}\n'
+                ),
+            }
+            for rel, content in files.items():
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(content, encoding='utf-8')
+            mod.patch_touchscreen_haptics_default(root)
+            pass1 = {rel: (root / rel).read_text(encoding='utf-8') for rel in files}
+            mod.patch_touchscreen_haptics_default(root)
+            pass2 = {rel: (root / rel).read_text(encoding='utf-8') for rel in files}
+            self.assertEqual(pass1, pass2)
+            self.assertIn('bool is_touchscreen = false', pass1['Source/Core/InputCommon/ControllerInterface/iOS/Motor.h'])
+            self.assertIn('NeoStation.Dolphin.TouchHapticsEnabled', pass1['Source/Core/InputCommon/ControllerInterface/iOS/Motor.mm'])
+            self.assertIn('AddOutput(new Motor(engine, ss.str(), true));', pass1['Source/Core/InputCommon/ControllerInterface/iOS/Touchscreen.mm'])
+
 
 class DolphinLocalMultiplayerBehaviorTests(unittest.TestCase):
     def test_one_two_three_four_controllers_plug_and_play(self):
@@ -581,6 +672,47 @@ class DolphinLocalMultiplayerBehaviorTests(unittest.TestCase):
         mgr.configure_physical_controllers()
         self.assertEqual(mgr.current_dev[0][0], 'MFi/1/Xbox')
         self.assertEqual(mgr.ports_active[0], [True, False, False, False])
+
+    def test_fresh_install_touchscreen_loads_valid_gc_and_wii_bindings(self):
+        # Reproduce exact DolphiniOS cold boot with 0 physical controllers:
+        # Pad::Initialize & Wiimote::Initialize set default device to iOS/0/Touchscreen
+        # with desktop keyboard/mouse bindings. Must NOT poison [GC1.Touch]/[Wii1.Touch].
+        mgr = SimulatedMultiplayerManager()
+        mgr.current_dev[0][0] = 'iOS/0/Touchscreen'
+        mgr.desktop_default[0][0] = True
+        mgr.active_bindings[0][0] = {'Buttons/A': '`X`', 'Buttons/B': '`Z`', 'Buttons/Start': '`Return`'}
+        mgr.current_dev[1][0] = 'iOS/0/Touchscreen'
+        mgr.desktop_default[1][0] = True
+        mgr.active_bindings[1][0] = {'Buttons/A': '`Left Click`', 'Buttons/B': '`Right Click`'}
+        mgr.configure_physical_controllers()
+        self.assertEqual(mgr.current_dev[0][0], 'iOS/0/Touchscreen')
+        self.assertEqual(mgr.active_bindings[0][0].get('Buttons/A'), '`Button 0`')
+        self.assertEqual(mgr.active_bindings[0][0].get('Main Stick/Up'), '`Axis 11`')
+        self.assertEqual(mgr.saved_profiles[(0, 0, 'Touch')].get('Buttons/A'), '`Button 0`')
+        self.assertEqual(mgr.current_dev[1][0], 'iOS/4/Touchscreen')
+        self.assertEqual(mgr.active_bindings[1][0].get('Buttons/A'), '`Button 100`')
+        self.assertEqual(mgr.active_bindings[1][0].get('Nunchuk/Stick/Up'), '`Axis 203`')
+        self.assertEqual(mgr.saved_profiles[(1, 0, 'Touch')].get('Buttons/A'), '`Button 100`')
+
+    def test_upgrade_self_heals_poisoned_gc_and_wii_touch_profiles_while_preserving_custom_touch(self):
+        # Reproduce IPA 962 affected user: poisoned GCPadNew.ini, WiimoteNew.ini, and NeoStationSession.ini.
+        mgr = SimulatedMultiplayerManager()
+        mgr.current_dev[0][0] = 'iOS/0/Touchscreen'
+        mgr.active_bindings[0][0] = {'Buttons/A': '`X`', 'Buttons/B': '`Z`'}
+        mgr.saved_profiles[(0, 0, 'Touch')] = {'Buttons/A': '`X`', 'Buttons/B': '`Z`'}
+        mgr.current_dev[1][0] = 'iOS/4/Touchscreen'
+        mgr.active_bindings[1][0] = {'Buttons/A': '`Left Click`', 'IR/Up': '`iOS/4/Touchscreen:Axis 112`'}
+        mgr.saved_profiles[(1, 0, 'Touch')] = {'Buttons/A': '`Left Click`', 'IR/Up': '`iOS/4/Touchscreen:Axis 112`'}
+        mgr.configure_physical_controllers()
+        self.assertEqual(mgr.active_bindings[0][0].get('Buttons/A'), '`Button 0`')
+        self.assertEqual(mgr.active_bindings[1][0].get('Buttons/A'), '`Button 100`')
+        self.assertIn(('input.touch_profile_healed', '0:0'), mgr.events)
+        self.assertIn(('input.touch_profile_healed', '1:0'), mgr.events)
+        # Valid user customization on Touch (e.g. swapping A and B) must be preserved across relaunches.
+        mgr.edit_binding(0, 0, 'Buttons/A', '`Button 1`')
+        mgr.input_mode[0][0] = ''
+        mgr.configure_physical_controllers()
+        self.assertEqual(mgr.active_bindings[0][0].get('Buttons/A'), '`Button 1`')
 
     def test_netplay_guard_freezes_port_mutations(self):
         mgr = SimulatedMultiplayerManager()

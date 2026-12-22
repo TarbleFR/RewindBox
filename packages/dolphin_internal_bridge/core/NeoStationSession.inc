@@ -297,6 +297,106 @@ void DOLSaveRememberedSlots()
   if (changed) preferences.Save(SessionPreferencesPath());
 }
 
+bool IsDesktopDefault(ControllerEmu::EmulatedController* controller, bool wii)
+{
+  // Upgrade the unusable keyboard defaults from build 196, preserving custom
+  // mappings (including qualified inputs and deliberately cleared bindings).
+  std::vector<DOLControlEntry> entries;
+  DOLCollectControls(controller, "", entries);
+  const std::map<std::string, std::string> buttons = wii ?
+      std::map<std::string, std::string>{{"Buttons/A", "`Left Click`"},
+          {"Buttons/B", "`Right Click`"}, {"Buttons/1", "`1`"},
+          {"Buttons/2", "`2`"}, {"Buttons/-", "Q"}, {"Buttons/+", "E"}} :
+      std::map<std::string, std::string>{{"Buttons/A", "`X`"},
+          {"Buttons/B", "`Z`"}, {"Buttons/X", "`C`"},
+          {"Buttons/Y", "`S`"}, {"Buttons/Z", "`D`"}, {"Buttons/Start", "`Return`"}};
+  size_t matches = 0;
+  for (const auto& entry : entries)
+  {
+    const auto& expression = entry.control->control_ref->GetExpression();
+    if (expression.find(':') != std::string::npos ||
+        expression.find("Button ") != std::string::npos) return false;
+    const auto found = buttons.find(entry.id);
+    if (found != buttons.end())
+    {
+      if (expression != found->second) return false;
+      ++matches;
+    }
+  }
+  return matches == buttons.size();
+}
+
+// Touchscreen devices expose numeric `Button <id>` / `Axis <id>` controls, whereas MFi pads
+// use named controls (`Button A`, `L Trigger`) and desktop defaults use keys/mouse (`X`, `Left Click`).
+bool DOLHasTouchscreenExpression(const std::string& expression)
+{
+  auto has_numeric_token = [&](const char* prefix, size_t prefix_len) {
+    size_t pos = 0;
+    while ((pos = expression.find(prefix, pos)) != std::string::npos)
+    {
+      const bool valid_start =
+          pos == 0 || expression[pos - 1] == '`' || expression[pos - 1] == ':';
+      const size_t digit_pos = pos + prefix_len;
+      if (valid_start && digit_pos < expression.size() &&
+          expression[digit_pos] >= '0' && expression[digit_pos] <= '9')
+      {
+        return true;
+      }
+      pos += prefix_len;
+    }
+    return false;
+  };
+  return has_numeric_token("Button ", 7) || has_numeric_token("Axis ", 5);
+}
+
+bool DOLIsPoisonedTouchSection(const Common::IniFile::Section& section, bool wii)
+{
+  static constexpr const char* kGcKeys[] = {
+      "Buttons/A",       "Buttons/B",       "Buttons/X",       "Buttons/Y",
+      "Buttons/Z",       "Buttons/Start",   "D-Pad/Up",        "D-Pad/Down",
+      "D-Pad/Left",      "D-Pad/Right",     "Main Stick/Up",   "Main Stick/Down",
+      "Main Stick/Left", "Main Stick/Right","C-Stick/Up",      "Triggers/L",
+      "Triggers/R",
+  };
+  static constexpr const char* kWiiKeys[] = {
+      "Buttons/A",             "Buttons/B",             "Buttons/1",
+      "Buttons/2",             "Buttons/-",             "Buttons/+",
+      "D-Pad/Up",              "D-Pad/Down",            "D-Pad/Left",
+      "D-Pad/Right",           "Nunchuk/Buttons/C",     "Nunchuk/Buttons/Z",
+      "Nunchuk/Stick/Up",      "Classic/Buttons/A",     "Classic/Buttons/B",
+      "Classic/Left Stick/Up",
+  };
+  auto check_keys = [&](const char* const* keys, size_t count) {
+    for (size_t i = 0; i < count; ++i)
+    {
+      std::string expr;
+      if (section.Get(keys[i], &expr, "") && DOLHasTouchscreenExpression(expr))
+        return false;
+    }
+    return true;
+  };
+  return wii ? check_keys(kWiiKeys, std::size(kWiiKeys))
+             : check_keys(kGcKeys, std::size(kGcKeys));
+}
+
+bool DOLIsPoisonedTouchController(ControllerEmu::EmulatedController* controller, bool wii)
+{
+  if (!controller) return true;
+  if (IsDesktopDefault(controller, wii)) return true;
+  std::vector<DOLControlEntry> entries;
+  DOLCollectControls(controller, "", entries);
+  for (const auto& entry : entries)
+  {
+    // On Wii, physical profiles augment IR/* and Shake/* with iOS/4/Touchscreen.
+    // Ignore those when verifying whether gameplay controls actually bind to Touchscreen.
+    if (wii && (entry.id.rfind("IR/", 0) == 0 || entry.id.rfind("Shake/", 0) == 0))
+      continue;
+    if (DOLHasTouchscreenExpression(entry.control->control_ref->GetExpression()))
+      return false;
+  }
+  return true;
+}
+
 void StoreInputProfile(bool wii, int slot)
 {
   if (slot < 0 || slot > 3) return;
@@ -306,13 +406,19 @@ void StoreInputProfile(bool wii, int slot)
   if (!controller) return;
   if (g_input_modes[wii][slot].empty())
   {
+    if (IsDesktopDefault(controller, wii)) return;
     const auto def = controller->GetDefaultDevice();
     if (def.source == "MFi")
       g_input_modes[wii][slot] = "Physical";
-    else if (def.name == "Touchscreen")
+    else if (def.name == "Touchscreen" && !DOLIsPoisonedTouchController(controller, wii))
       g_input_modes[wii][slot] = "Touch";
     else
       return;
+  }
+  else if (g_input_modes[wii][slot] == "Touch" &&
+           DOLIsPoisonedTouchController(controller, wii))
+  {
+    return;
   }
   Common::IniFile profiles;
   profiles.Load(SessionPreferencesPath());
@@ -480,35 +586,6 @@ bool DOLSyncMFiDevicesFromiOS()
     }
   }
   return changed;
-}
-
-bool IsDesktopDefault(ControllerEmu::EmulatedController* controller, bool wii)
-{
-  // Upgrade the unusable keyboard defaults from build 196, preserving custom
-  // mappings (including qualified inputs and deliberately cleared bindings).
-  std::vector<DOLControlEntry> entries;
-  DOLCollectControls(controller, "", entries);
-  const std::map<std::string, std::string> buttons = wii ?
-      std::map<std::string, std::string>{{"Buttons/A", "`Left Click`"},
-          {"Buttons/B", "`Right Click`"}, {"Buttons/1", "`1`"},
-          {"Buttons/2", "`2`"}, {"Buttons/-", "Q"}, {"Buttons/+", "E"}} :
-      std::map<std::string, std::string>{{"Buttons/A", "`X`"},
-          {"Buttons/B", "`Z`"}, {"Buttons/X", "`C`"},
-          {"Buttons/Y", "`S`"}, {"Buttons/Z", "`D`"}, {"Buttons/Start", "`Return`"}};
-  size_t matches = 0;
-  for (const auto& entry : entries)
-  {
-    const auto& expression = entry.control->control_ref->GetExpression();
-    if (expression.find(':') != std::string::npos ||
-        expression.find("Button ") != std::string::npos) return false;
-    const auto found = buttons.find(entry.id);
-    if (found != buttons.end())
-    {
-      if (expression != found->second) return false;
-      ++matches;
-    }
-  }
-  return matches == buttons.size();
 }
 
 bool DOLContainsTouchControl(const std::string& expression, const std::string& control)
@@ -736,15 +813,30 @@ bool SelectInputProfile(bool wii, int slot, const std::string& device_name, bool
     return true;
   }
 
-  StoreInputProfile(wii, slot);
+  if (!previous_mode.empty()) StoreInputProfile(wii, slot);
   Common::IniFile profiles;
   profiles.Load(SessionPreferencesPath());
   const auto section_name = InputSection(wii, slot, mode);
   const auto* saved = profiles.GetSection(section_name);
+  if (saved && mode == "Touch" && DOLIsPoisonedTouchSection(*saved, wii))
+  {
+    Log("input.touch_profile_healed",
+        std::string("system=") + (wii ? "wii" : "gc") +
+            " slot=" + std::to_string(slot + 1) +
+            " reason=poisoned_saved_touch_profile");
+    saved = nullptr;
+  }
   Common::IniFile defaults;
   const std::string path = g_system_directory + "/Profiles/" + (wii ? "Wiimote/" : "GCPad/") +
       (mode == "Physical" ? "Physical Controller.ini" : "Touchscreen.ini");
-  if (!saved && !defaults.Load(path)) return false;
+  if (!saved && !defaults.Load(path))
+  {
+    Log("input.profile_load_failed",
+        std::string("system=") + (wii ? "wii" : "gc") +
+            " slot=" + std::to_string(slot + 1) +
+            " mode=" + mode + " path=" + path);
+    return false;
+  }
   Common::IniFile::Section selected = saved ? *saved : *defaults.GetOrCreateSection("Profile");
   if (!wii && mode == "Physical")
     DOLHealEmptyGCTriggers(selected, /*only_if_both_blank=*/saved != nullptr);
@@ -868,8 +960,10 @@ void ConfigurePhysicalControllers()
       current_dev[slot] = def.ToString();
       if (g_input_modes[wii][slot].empty())
       {
+        const bool valid_touch =
+            def.name == "Touchscreen" && !DOLIsPoisonedTouchController(controller, wii);
         if (!IsDesktopDefault(controller, wii) &&
-            (def.source == "MFi" || def.name == "Touchscreen"))
+            (def.source == "MFi" || valid_touch))
         {
           g_input_modes[wii][slot] = def.source == "MFi" ? "Physical" : "Touch";
           StoreInputProfile(wii, slot);
