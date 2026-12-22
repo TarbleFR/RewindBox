@@ -406,6 +406,14 @@ public:
         copy_view_dirty = true;
         copy_view_src_ptr = nullptr;
     }
+    void NoteWriteRect(u32 rect_top, bool scaled_coords) noexcept {
+        if (width == 256u && height == 512u) {
+            const u32 threshold = scaled_coords ? (400u * res_scale) : 400u;
+            if (rect_top > threshold) {
+                has_upper_pad_write = true;
+            }
+        }
+    }
 
 #ifdef __OBJC__
     id<MTLTexture> Texture(Type type = Type::Current) const noexcept {
@@ -484,6 +492,7 @@ public:
     u32 depth_pass_count_in_frame{0};
     bool depth_loaded_in_frame{false};
     u32 single_pass_clear_streak{0};
+    bool has_upper_pad_write{false};
 };
 
 class Framebuffer : public VideoCore::FramebufferParams {

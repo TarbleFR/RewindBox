@@ -1320,6 +1320,9 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
         (clear.texture_level == 0 && clear.texture_layer == 0 &&
          clear.texture_rect.left == 0 && clear.texture_rect.bottom == 0 &&
          clear.texture_rect.right >= w && clear.texture_rect.top >= h);
+    if (exact_full_surface) {
+        surface.has_upper_pad_write = false;
+    }
     const u32 pad_limit = 16u * surface.res_scale;
     const bool is_padded_screen_target =
         IsDepthFormat(surface.traits.native) ||
@@ -1336,7 +1339,22 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
         (clear.texture_rect.top >= h ||
          (clear.texture_rect.top >= 320u * surface.res_scale &&
           clear.texture_rect.top + pad_limit >= h));
-    const bool full_surface = exact_full_surface || padded_viewport_clear;
+    // PoT-padded 3DS top-screen framebuffers (256x512, e.g. Resident Evil: Revelations):
+    // rows [400..512) are power-of-two texture padding unless a write actually touched y > 400.
+    // Fusing [0..240+)x[0..400+) clears into MTLLoadActionClear avoids DetachAndCopyForPartialWrite
+    // (102 MB), ClearTextureImmediate (51-64 MB), and MTLLoadActionLoad, while keeping virtual
+    // stencil & MemorylessDepth eligibility intact.
+    const bool pot_top_screen_clear =
+        !exact_full_surface && !surface.IsCustom() && !surface.has_upper_pad_write &&
+        (IsDepthFormat(surface.traits.native) || surface.type == SurfaceType::Color) &&
+        surface.texture_type == TextureType::Texture2D && surface.levels == 1 &&
+        surface.width == 256u && surface.height == 512u &&
+        clear.texture_level == 0 && clear.texture_layer == 0 &&
+        clear.texture_rect.left == 0 && clear.texture_rect.bottom == 0 &&
+        clear.texture_rect.right >= 240u * surface.res_scale &&
+        clear.texture_rect.top >= 400u * surface.res_scale;
+    const bool full_surface =
+        exact_full_surface || padded_viewport_clear || pot_top_screen_clear;
 
     if (id<MTLTexture> tex = surface.Texture()) {
         if (full_surface && surface.texture_type == TextureType::Texture2D) {
@@ -1367,6 +1385,7 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
         return true;
     }
 
+    surface.NoteWriteRect(clear.texture_rect.top, true);
     surface.MaterializeDeferredBlit();
     if (surface.IsPinned()) {
         DetachAndCopyForPartialWrite(surface);
@@ -1437,6 +1456,17 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
     });
     const bool both_d24s8 =
         (source.pixel_format == PixelFormat::D24S8 && dest.pixel_format == PixelFormat::D24S8);
+    if (dest.width == 256u && dest.height == 512u) {
+        if (whole_dest && source.width == 256u && source.height == 512u) {
+            dest.has_upper_pad_write = source.has_upper_pad_write;
+        } else {
+            for (const auto& c : copies) {
+                if (c.dst_level == 0) {
+                    dest.NoteWriteRect(c.dst_offset.y + c.extent.height, true);
+                }
+            }
+        }
+    }
     if (source.type == SurfaceType::Depth || source.type == SurfaceType::DepthStencil) {
         MarkPersistentDepth(source.addr, source.width, source.height);
         source.single_pass_clear_streak = 0;
@@ -1740,6 +1770,13 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
         blit.dst_level == 0 && blit.dst_layer == 0 && dst.left == 0 && dst.bottom == 0 &&
         dst_w == dest.GetScaledWidth() && dst_h == dest.GetScaledHeight() && dest.levels == 1 &&
         dest.texture_type == TextureType::Texture2D;
+    if (blit.dst_level == 0 && dest.width == 256u && dest.height == 512u) {
+        if (whole_dest && source.width == 256u && source.height == 512u) {
+            dest.has_upper_pad_write = source.has_upper_pad_write;
+        } else {
+            dest.NoteWriteRect(std::max(dst.top, dst.bottom), true);
+        }
+    }
 
     // Tier 1: propagate pending whole-surface clear without materializing either surface.
     if (whole_dest && PropagateClear(source, dest, blit.src_level, blit.src_layer)) {
@@ -2015,7 +2052,8 @@ Surface::Surface(Surface&& other) noexcept
       copy_view_gen{std::exchange(other.copy_view_gen, 0u)},
       depth_pass_count_in_frame{std::exchange(other.depth_pass_count_in_frame, 0)},
       depth_loaded_in_frame{std::exchange(other.depth_loaded_in_frame, false)},
-      single_pass_clear_streak{std::exchange(other.single_pass_clear_streak, 0)} {
+      single_pass_clear_streak{std::exchange(other.single_pass_clear_streak, 0)},
+      has_upper_pad_write{std::exchange(other.has_upper_pad_write, false)} {
     if (other.registered_in_runtime) {
         runtime.UnregisterSurface(&other);
         other.registered_in_runtime = false;
@@ -2340,6 +2378,7 @@ void Surface::PrepareForRecycle() noexcept {
     depth_pass_count_in_frame = 0;
     depth_loaded_in_frame = false;
     single_pass_clear_streak = 0;
+    has_upper_pad_write = false;
     last_used_frame = runtime.CurrentFrame();
     view_generation = ++next_ring_gen;
     MarkCopyViewDirty();
@@ -2824,6 +2863,9 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
                 }
             }
         }
+    }
+    if (upload.texture_level == 0) {
+        NoteWriteRect(rect.top, false);
     }
     if (res_scale == 1) {
         EnsureMaterialized();

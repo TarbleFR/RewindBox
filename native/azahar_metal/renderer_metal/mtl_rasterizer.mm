@@ -1877,9 +1877,11 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     if (drew) {
         if (color_surf && write_color_fb) {
             color_surf->MarkCopyViewDirty();
+            color_surf->NoteWriteRect(scissor.top, true);
         }
         if (depth_surf && (write_depth_fb || write_stencil_fb)) {
             depth_surf->MarkCopyViewDirty();
+            depth_surf->NoteWriteRect(scissor.top, true);
         }
         auto& metrics = instance.Metrics();
         metrics.draw_calls.fetch_add(1, std::memory_order_relaxed);
