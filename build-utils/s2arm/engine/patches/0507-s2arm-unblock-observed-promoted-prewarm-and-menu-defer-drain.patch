@@ -1,0 +1,113 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 5e6634c..cbc9912 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -8512,6 +8512,14 @@ static int rb_bind_serious_on(void) {
+ static int rb_serious_idle_warm_on(void) {
+     return rb_pacing_setting(&g_rb_serious_idle_warm_option, "S2A_RB_SERIOUS_IDLE_WARM");
+ }
++// RewindBox (patch 0507): unblock promoted rows on g_observed (claim scene MSL slot),
++// short-circuit g_shcache/warm_fb_state in rb_observed_shader_load(), and allow
++// deferred registration drain during calm 30 Hz menus (0504). Opt-out via
++// S2A_RB_OBSERVED_PROMOTED_FIX=0.
++static _Atomic int g_rb_obs_promoted_fix_option;
++static int rb_observed_promoted_fix_on(void) {
++    return rb_pacing_setting(&g_rb_obs_promoted_fix_option, "S2A_RB_OBSERVED_PROMOTED_FIX");
++}
+ static int rb_serious_idle_shader_first_pending(void) {
+     if (!rb_serious_idle_warm_on() || atomic_load_explicit(&rb_tier_cold_active, memory_order_relaxed)) return 0;
+     long begin = atomic_load_explicit(&g_rb_shader_first_begin, memory_order_acquire);
+@@ -8601,7 +8609,10 @@ static void rb_bulk_sample(uint64_t frame) {
+                (m30active ? (m30votes * 4 >= m30valid) : (m30votes * 4 >= m30valid * 3))) {
+         atomic_store_explicit(&g_rb_30hz_menu_idle, !m30active, memory_order_relaxed);
+         rb_spec_invalidate_and_wake();
+-        if (!m30active) rb_msl_bg_wake();
++        if (!m30active) {
++            rb_msl_bg_wake();
++            if (rb_observed_promoted_fix_on()) rb_reg_drain_deferred();
++        }
+     }
+     // Two disjoint windows and a dead band keep single cold misses from
+     // switching the plan. A missing measurement is never a vote for recovery.
+@@ -20799,6 +20810,13 @@ static int rb_observed_shader_load(NSString *key, int stage, int depth, int on_w
+     if (!key || stage < 0) return 0;
+     depth = stage_depth_moded(stage) && depth;
+     NSString *identity = shader_identity(key,stage,0,depth);
++    const BOOL fixOn = rb_observed_promoted_fix_on() != 0;
++    if (fixOn) {
++        os_unfair_lock_lock(&g_shader_lock);
++        BOOL cached = g_shcache[identity] != nil;
++        os_unfair_lock_unlock(&g_shader_lock);
++        if (cached) return 1;
++    }
+     os_unfair_lock_lock(&g_shpre_mu);
+     if ([g_rb_observed_shaders containsObject:identity]) {
+         os_unfair_lock_unlock(&g_shpre_mu);
+@@ -20807,7 +20825,21 @@ static int rb_observed_shader_load(NSString *key, int stage, int depth, int on_w
+     if (!g_rb_observed_shaders) g_rb_observed_shaders = [NSMutableSet set];
+     [g_rb_observed_shaders addObject:identity];
+     dispatch_block_t build = ^{
+-        if (!nvn_be_stopping() && shader_loadable(key)) {
++        BOOL need = !nvn_be_stopping();
++        if (need && fixOn) {
++            os_unfair_lock_lock(&g_shader_lock);
++            if (g_shcache[identity]) need = NO;
++            os_unfair_lock_unlock(&g_shader_lock);
++        }
++        BOOL loadable = NO;
++        if (need) {
++            if (fixOn) {
++                loadable = mtl_shlib_has(key.UTF8String) || warm_fb_state(key) == 1 || fb_loadable(key);
++            } else {
++                loadable = shader_loadable(key);
++            }
++        }
++        if (need && loadable) {
+             uint64_t start = bp_now();
+             // A bound stage can finish translation while replay waits on a
+             // different shader or PSO. Keep one scene slot available then too,
+@@ -22078,9 +22110,20 @@ static void warm_task(WarmTask *t) {
+         ((rb_bulk_busy() || (rb_warm_pause_3d_on() && rb_gpu_active())) && rb_cached_thermal() >= 1);
+     if (rb_observed_admit_ex(&g_observed, ^{
+         if (!nvn_be_stopping() && !dm_gfx_session_stopping()) {
++            int prev_urgent = t_rb_msl_urgent;
++            const int maxTh = rb_bind_serious_on() ? 2 : 1;
++            int claimed = rb_observed_promoted_fix_on() && !prev_urgent &&
++                rb_cached_thermal() <= maxTh &&
++                !atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) &&
++                rb_claim_scene_msl();
++            if (claimed) t_rb_msl_urgent = 1;
+             rb_warm_context = YES;
+             g_rb_picked_hint = 0;
+             warm_task_local(t);  // Includes its stage libraries and variants.
++            if (claimed) {
++                t_rb_msl_urgent = prev_urgent;
++                rb_release_scene_msl();
++            }
+         }
+         dispatch_semaphore_signal(done);
+     }, 1, singleLane)) dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+diff --git a/graphics/nvn/gfx/nvn/rb_registration.inc b/graphics/nvn/gfx/nvn/rb_registration.inc
+index 34a98ba..35a71dc 100644
+--- a/graphics/nvn/gfx/nvn/rb_registration.inc
++++ b/graphics/nvn/gfx/nvn/rb_registration.inc
+@@ -135,7 +135,8 @@ static void rb_reg_drain_deferred_locked(void) {
+     // USER_INITIATED registrations on g_rb_registration_msl_q.
+     if (!g_rb_reg_defer_n || atomic_load(&g_shpre_stopping) || nvn_be_stopping() ||
+         !g_rb_registration_msl_q || g_rb_registration_count >= RB_REGISTRATION_TRICKLE ||
+-        rb_bulk_busy() || (rb_warm_pause_3d_on() && rb_gpu_active()) ||
++        rb_bulk_busy() ||
++        (rb_warm_pause_3d_on() && rb_gpu_active() && !(rb_observed_promoted_fix_on() && rb_30hz_menu_idle())) ||
+         rb_fu_burst_active() || !rb_reg_allowed(1)) return;
+     while (g_rb_reg_defer_n) {
+         rb_reg_defer_item item = g_rb_reg_defer[g_rb_reg_defer_head];
+@@ -158,7 +159,8 @@ static void rb_reg_drain_deferred_locked(void) {
+         dispatch_block_t dmsl = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, dqos, 0, ^{ @autoreleasepool {
+             int st = -1;
+             if (rb_reg_allowed(1) && !rb_bulk_busy() &&
+-                !(rb_warm_pause_3d_on() && rb_gpu_active()) && !rb_fu_burst_active()) {
++                !(rb_warm_pause_3d_on() && rb_gpu_active() && !(rb_observed_promoted_fix_on() && rb_30hz_menu_idle())) &&
++                !rb_fu_burst_active()) {
+                 shmap_load_metadata();
+                 NSString *stage = shmap_stage(dkey);
+                 if (stage) st = stage_of(stage);
