@@ -4069,6 +4069,252 @@ CachedInterpreter::AnyCallback CachedInterpreter::GetBranchCondCallback(u32 cr_b
 #undef CI_BC_FORM
 }
 
+// RewindBox CIR+: shared out-of-line miss handler for folded LinkBlock trampolines. Because
+// LinkBlockOperands sits at offset 0 of every folded payload, the 2-way global target cache and
+// s_dyn_fill_slot protocol work identically to LinkBlock while keeping every hot branch-link
+// handler a zero-frame ARM64 leaf function.
+[[gnu::noinline]] s32 CachedInterpreter::LinkBlockDynMiss(PowerPC::PowerPCState& ppc_state,
+                                                          const void* payload)
+{
+  const auto& link = *static_cast<const LinkBlockOperands*>(payload);
+  if (s_dyn_target_cache)
+  {
+    const CIRTargetCacheSet& set = s_target_cache[CIR_TargetCacheIndex(ppc_state.pc)];
+    const u32 cur_flags = static_cast<u32>(ppc_state.feature_flags);
+    const u8* hit_entry = nullptr;
+    if (set.ways[0].entry != nullptr && set.ways[0].pc == ppc_state.pc &&
+        set.ways[0].generation == s_dyn_generation && set.ways[0].flags == cur_flags)
+    {
+      hit_entry = set.ways[0].entry;
+    }
+    else if (set.ways[1].entry != nullptr && set.ways[1].pc == ppc_state.pc &&
+             set.ways[1].generation == s_dyn_generation && set.ways[1].flags == cur_flags)
+    {
+      hit_entry = set.ways[1].entry;
+    }
+    if (hit_entry != nullptr)
+    {
+      if (++s_linked_hops >= CIR_MAX_LINKED_HOPS) [[unlikely]]
+        return 0;
+      std::uintptr_t slot;
+      std::memcpy(&slot, hit_entry, sizeof(slot));
+      if ((slot & CHAIN_TAG) != 0) [[likely]]
+      {
+        CI_MUSTTAIL return reinterpret_cast<AnyCallback>(slot - CHAIN_TAG)(
+            ppc_state, hit_entry + sizeof(AnyCallback));
+      }
+      return static_cast<s32>(hit_entry - s_chain_base);
+    }
+  }
+  if (s_dyn_linking)
+    s_dyn_fill_slot = const_cast<LinkBlockOperands*>(&link);
+  return 0;
+}
+
+// Shared tail for uninstrumented chained folded LinkBlock trampolines (CmpBranchLink,
+// BranchCondLink, MtmsrLink). Keeps CI_MUSTTAIL directly inside the AnyCallback-signature handler
+// so Clang Sema accepts musttail and generates zero stack frame on the fast path.
+#define CI_FOLLOW_LINKED_EXIT(LINK_REF, NEXT_PC, TRY_STATIC)                                       \
+  do                                                                                               \
+  {                                                                                                \
+    ppc_state.pc = (NEXT_PC);                                                                      \
+    ppc_state.npc = (NEXT_PC);                                                                     \
+    ppc_state.downcount -= (LINK_REF).downcount;                                                   \
+    if (ppc_state.downcount <= 0) [[unlikely]]                                                     \
+      return 0;                                                                                    \
+    s32 ci_rel = (TRY_STATIC) ? (LINK_REF).rel : 0;                                                \
+    if (ci_rel == 0)                                                                               \
+    {                                                                                              \
+      if ((LINK_REF).dyn_rel != 0 && (LINK_REF).dyn_pc == (NEXT_PC) &&                             \
+          (LINK_REF).dyn_generation == s_dyn_generation &&                                         \
+          (LINK_REF).dyn_flags == static_cast<u32>(ppc_state.feature_flags)) [[likely]]            \
+      {                                                                                            \
+        ci_rel = (LINK_REF).dyn_rel;                                                               \
+      }                                                                                            \
+      else                                                                                         \
+      {                                                                                            \
+        CI_MUSTTAIL return LinkBlockDynMiss(ppc_state, payload);                                   \
+      }                                                                                            \
+    }                                                                                              \
+    if (++s_linked_hops >= CIR_MAX_LINKED_HOPS) [[unlikely]]                                       \
+      return 0;                                                                                    \
+    const u8* const ci_site = static_cast<const u8*>(payload) - sizeof(AnyCallback);               \
+    const u8* const ci_target = ci_site + ci_rel;                                                  \
+    std::uintptr_t ci_slot;                                                                        \
+    std::memcpy(&ci_slot, ci_target, sizeof(ci_slot));                                             \
+    if ((ci_slot & CHAIN_TAG) != 0) [[likely]]                                                     \
+    {                                                                                              \
+      CI_MUSTTAIL return reinterpret_cast<AnyCallback>(ci_slot - CHAIN_TAG)(                       \
+          ppc_state, ci_target + sizeof(AnyCallback));                                             \
+    }                                                                                              \
+    return static_cast<s32>(ci_target - s_chain_base);                                             \
+  } while (false)
+
+template <u32 cr_bit, bool dec_ctr, bool to_lr>
+s32 CachedInterpreter::BranchCondLink(PowerPC::PowerPCState& ppc_state, const void* payload)
+{
+  static_assert(offsetof(CondBranchLinkOperands, link) == 0);
+  static_assert(sizeof(CondBranchLinkOperands) % alignof(AnyCallback) == 0);
+  const auto& operands = *static_cast<const CondBranchLinkOperands*>(payload);
+
+  bool taken;
+  if constexpr (dec_ctr)
+  {
+    const u32 ctr = --CTR(ppc_state);
+    taken = (ctr != 0) != (operands.bo_val != 0);
+  }
+  else
+  {
+    const u64 cr = ppc_state.cr.fields[operands.crfd];
+    bool bit;
+    if constexpr (cr_bit == 0)  // LT
+      bit = ((cr >> PowerPC::CR_EMU_LT_BIT) & 1) != 0;
+    else if constexpr (cr_bit == 1)  // GT
+      bit = static_cast<s64>(cr) > 0;
+    else  // EQ
+      bit = (cr & 0xFFFFFFFF) == 0;
+    taken = static_cast<u8>(bit) == operands.bo_val;
+  }
+
+  const u32 destination = to_lr ? (LR(ppc_state) & ~u32{3}) : operands.link.expected_pc;
+  const u32 next_pc = taken ? destination : operands.fallthrough_pc;
+  CI_FOLLOW_LINKED_EXIT(operands.link, next_pc, (!to_lr && taken));
+}
+
+s32 CachedInterpreter::BranchCondLink(std::ostream& stream, const void* payload)
+{
+  const auto& operands = *static_cast<const CondBranchLinkOperands*>(payload);
+  fmt::println(stream,
+               "BranchCondLink(downcount={}, expected_pc={:#010x}, fallthrough={:#010x}, rel={})",
+               operands.link.downcount, operands.link.expected_pc, operands.fallthrough_pc,
+               operands.link.rel);
+  return sizeof(AnyCallback) + sizeof(operands);
+}
+
+CachedInterpreter::AnyCallback CachedInterpreter::GetBranchCondLinkCallback(u32 cr_bit,
+                                                                            bool dec_ctr,
+                                                                            bool to_lr)
+{
+  if (dec_ctr)
+    return to_lr ? nullptr : AnyCallback{BranchCondLink<0, true, false>};
+  switch (cr_bit & 3)
+  {
+  case 0:
+    return to_lr ? AnyCallback{BranchCondLink<0, false, true>} :
+                   AnyCallback{BranchCondLink<0, false, false>};
+  case 1:
+    return to_lr ? AnyCallback{BranchCondLink<1, false, true>} :
+                   AnyCallback{BranchCondLink<1, false, false>};
+  case 2:
+    return to_lr ? AnyCallback{BranchCondLink<2, false, true>} :
+                   AnyCallback{BranchCondLink<2, false, false>};
+  default:
+    return nullptr;
+  }
+}
+
+std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetBranchCondLinkCallbacks()
+{
+  return {
+      AnyCallback{BranchCondLink<0, true, false>},  AnyCallback{BranchCondLink<0, false, false>},
+      AnyCallback{BranchCondLink<1, false, false>}, AnyCallback{BranchCondLink<2, false, false>},
+      AnyCallback{BranchCondLink<0, false, true>},  AnyCallback{BranchCondLink<1, false, true>},
+      AnyCallback{BranchCondLink<2, false, true>},
+  };
+}
+
+template <int cmp, u32 cr_bit>
+s32 CachedInterpreter::CmpBranchLink(PowerPC::PowerPCState& ppc_state, const void* payload)
+{
+  static_assert(offsetof(CmpBranchLinkOperands, link) == 0);
+  static_assert(sizeof(CmpBranchLinkOperands) % alignof(AnyCallback) == 0);
+  const auto& operands = *static_cast<const CmpBranchLinkOperands*>(payload);
+
+  bool less;
+  bool greater;
+  if constexpr (cmp == 0 || cmp == 2)
+  {
+    const s32 a = static_cast<s32>(ppc_state.gpr[operands.ra]);
+    const s32 b = cmp == 0 ? static_cast<s32>(ppc_state.gpr[operands.rb]) :
+                             s32{static_cast<s16>(operands.imm & 0xFFFF)};
+    less = a < b;
+    greater = a > b;
+  }
+  else
+  {
+    const u32 a = ppc_state.gpr[operands.ra];
+    const u32 b = cmp == 1 ? ppc_state.gpr[operands.rb] : (operands.imm & 0xFFFFu);
+    less = a < b;
+    greater = a > b;
+  }
+  CI_WriteCompare(ppc_state, operands.crfd, less, greater);
+
+  bool bit;
+  if constexpr (cr_bit == 0)
+    bit = less;
+  else if constexpr (cr_bit == 1)
+    bit = greater;
+  else
+    bit = !less && !greater;
+  const bool taken = static_cast<u8>(bit) == operands.bo_true;
+  const u32 next_pc = taken ? operands.link.expected_pc : operands.fallthrough_pc;
+  CI_FOLLOW_LINKED_EXIT(operands.link, next_pc, taken);
+}
+
+s32 CachedInterpreter::CmpBranchLink(std::ostream& stream, const void* payload)
+{
+  const auto& operands = *static_cast<const CmpBranchLinkOperands*>(payload);
+  fmt::println(
+      stream,
+      "CmpBranchLink(downcount={}, expected_pc={:#010x}, fallthrough={:#010x}, ra={}, rb={}, "
+      "crfd={}, imm={:#x}, rel={})",
+      operands.link.downcount, operands.link.expected_pc, operands.fallthrough_pc, operands.ra,
+      operands.rb, operands.crfd, operands.imm, operands.link.rel);
+  return sizeof(AnyCallback) + sizeof(operands);
+}
+
+CachedInterpreter::AnyCallback CachedInterpreter::GetCmpBranchLinkCallback(int cmp, u32 cr_bit)
+{
+#define CI_CBL_BITS(CMP)                                                                           \
+  switch (cr_bit & 3)                                                                              \
+  {                                                                                                \
+  case 0:                                                                                          \
+    return AnyCallback{CmpBranchLink<CMP, 0>};                                                     \
+  case 1:                                                                                          \
+    return AnyCallback{CmpBranchLink<CMP, 1>};                                                     \
+  case 2:                                                                                          \
+    return AnyCallback{CmpBranchLink<CMP, 2>};                                                     \
+  default:                                                                                         \
+    return nullptr;                                                                                \
+  }
+  switch (cmp)
+  {
+  case 0:
+    CI_CBL_BITS(0)
+  case 1:
+    CI_CBL_BITS(1)
+  case 2:
+    CI_CBL_BITS(2)
+  case 3:
+    CI_CBL_BITS(3)
+  default:
+    return nullptr;
+  }
+#undef CI_CBL_BITS
+}
+
+std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetCmpBranchLinkCallbacks()
+{
+  return {
+      AnyCallback{CmpBranchLink<0, 0>}, AnyCallback{CmpBranchLink<0, 1>},
+      AnyCallback{CmpBranchLink<0, 2>}, AnyCallback{CmpBranchLink<1, 0>},
+      AnyCallback{CmpBranchLink<1, 1>}, AnyCallback{CmpBranchLink<1, 2>},
+      AnyCallback{CmpBranchLink<2, 0>}, AnyCallback{CmpBranchLink<2, 1>},
+      AnyCallback{CmpBranchLink<2, 2>}, AnyCallback{CmpBranchLink<3, 0>},
+      AnyCallback{CmpBranchLink<3, 1>}, AnyCallback{CmpBranchLink<3, 2>},
+  };
+}
+
 // iCube: long blocks. See the declaration. The continue target is chosen at run time, so like
 // LinkBlock it tests the target's tag itself instead of relying on an emit-time patch; the fall-in
 // path (the block ends here) is the ordinary chain exit into the exit records.
@@ -7613,6 +7859,12 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
       // that LinkBlock (1 = blr, 2 = b, 3 = bl; see LinkBlock's `terminal`). Idle-loop branches exit
       // through a plain EndBlock and debugging wants the generic branch handlers, so both keep theirs.
       int merged_terminal = 0;
+      bool folded_link_emitted = false;
+      const bool can_fold_link =
+          !mid_block_terminal && !IsDebuggingEnabled() && !IsProfilingEnabled() &&
+          s_block_linking && s_chain_links && !s_link_instrumented &&
+          (js.curBlock->feature_flags & FEATURE_FLAG_PERFMON) == 0 &&
+          op.branchAction != PPCAnalyst::BranchAction::IdleLoop && !op.branchIsCtrIdleLoop;
       if (op.canEndBlock && !mid_block_terminal && !op.skip && !IsDebuggingEnabled() &&
           op.branchAction != PPCAnalyst::BranchAction::IdleLoop && !op.branchIsCtrIdleLoop)
       {
@@ -8974,25 +9226,97 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
             {
               RewindTo(last_micro_record);
               last_micro_record = nullptr;
-              const CmpBranchOperands fused_operands = {js.compilerPC, op.inst, 0,
-                                                        last_micro.ra,  last_micro.rb,
-                                                        last_micro.rd,  0,
-                                                        last_micro.imm, 0};
-              cond_branch_record = merged_continue ? GetWritableCodePtr() : nullptr;
-              cond_branch_size = sizeof(fused_operands);
-              WriteChainable(GetCmpBranchCallback(fused_cmp, cr_bit, merged_continue, false),
-                             GetCmpBranchCallback(fused_cmp, cr_bit, merged_continue, true),
-                             &fused_operands, sizeof(fused_operands));
+              if (can_fold_link && cr_bit < 3 && op.branchTo != 0xFFFFFFFF)
+              {
+                const CmpBranchLinkOperands fused_link = {
+                    {js.downcountAmount, js.numLoadStoreInst, js.numFloatingPointInst, op.branchTo,
+                     static_cast<u32>(js.curBlock->feature_flags), 0, js.blockStart, 0, 0, 0, 0, 2,
+                     0},
+                    js.compilerPC + 4,
+                    last_micro.imm,
+                    last_micro.ra,
+                    last_micro.rb,
+                    last_micro.rd,
+                    static_cast<u8>((op.inst.BO >> 3) & 1u)};
+                u8* const callback_site = GetWritableCodePtr();
+                WriteChainable(GetCmpBranchLinkCallback(fused_cmp, cr_bit), &fused_link,
+                               sizeof(fused_link), 0, 0, 0);
+                if (!HasWriteFailed())
+                {
+                  JitBlock::LinkData ld{};
+                  ld.exitPtrs = callback_site;
+#ifdef _M_ARM_64
+                  ld.exitFarcode = nullptr;
+#endif
+                  ld.exitAddress = op.branchTo;
+                  ld.linkStatus = false;
+                  ld.call = false;
+                  js.curBlock->linkData.push_back(ld);
+                }
+                folded_link_emitted = true;
+              }
+              else
+              {
+                const CmpBranchOperands fused_operands = {js.compilerPC, op.inst, 0,
+                                                          last_micro.ra,  last_micro.rb,
+                                                          last_micro.rd,  0,
+                                                          last_micro.imm, 0};
+                cond_branch_record = merged_continue ? GetWritableCodePtr() : nullptr;
+                cond_branch_size = sizeof(fused_operands);
+                WriteChainable(GetCmpBranchCallback(fused_cmp, cr_bit, merged_continue, false),
+                               GetCmpBranchCallback(fused_cmp, cr_bit, merged_continue, true),
+                               &fused_operands, sizeof(fused_operands));
+              }
             }
             else
             {
-              const CondBranchOperands branch_operands = {js.compilerPC, op.inst, 0, 0};
-              cond_branch_record = merged_continue ? GetWritableCodePtr() : nullptr;
-              cond_branch_size = sizeof(branch_operands);
-              WriteChainable(
-                  GetBranchCondCallback(cr_bit, bo_checks_ctr, is_bclr, merged_continue, false),
-                  GetBranchCondCallback(cr_bit, bo_checks_ctr, is_bclr, merged_continue, true),
-                  &branch_operands, sizeof(branch_operands));
+              const AnyCallback folded_bc =
+                  (can_fold_link &&
+                   (is_bclr ? (op.branchTo == 0xFFFFFFFF && s_dyn_linking && !bo_checks_ctr) :
+                              op.branchTo != 0xFFFFFFFF)) ?
+                      GetBranchCondLinkCallback(cr_bit, bo_checks_ctr, is_bclr) :
+                      nullptr;
+              if (folded_bc != nullptr)
+              {
+                const u32 link_target = is_bclr ? 0xFFFFFFFF : op.branchTo;
+                const u32 exit_kind = is_bclr ? 3u : 2u;
+                const u8 bo_val = bo_checks_ctr ? static_cast<u8>((op.inst.BO >> 1) & 1u) :
+                                                  static_cast<u8>((op.inst.BO >> 3) & 1u);
+                const CondBranchLinkOperands cond_link = {
+                    {js.downcountAmount, js.numLoadStoreInst, js.numFloatingPointInst, link_target,
+                     static_cast<u32>(js.curBlock->feature_flags), 0, js.blockStart, 0, 0, 0, 0,
+                     exit_kind, 0},
+                    js.compilerPC + 4,
+                    static_cast<u8>(op.inst.BI >> 2),
+                    bo_val,
+                    0,
+                    0};
+                u8* const callback_site = GetWritableCodePtr();
+                WriteChainable(folded_bc, &cond_link, sizeof(cond_link), 0, 0, 0);
+                if (!is_bclr && !HasWriteFailed())
+                {
+                  JitBlock::LinkData ld{};
+                  ld.exitPtrs = callback_site;
+#ifdef _M_ARM_64
+                  ld.exitFarcode = nullptr;
+#endif
+                  ld.exitAddress = op.branchTo;
+                  ld.linkStatus = false;
+                  ld.call = false;
+                  js.curBlock->linkData.push_back(ld);
+                }
+                folded_link_emitted = true;
+              }
+              else
+              {
+                const CondBranchOperands branch_operands = {js.compilerPC, op.inst, 0, 0};
+                cond_branch_record = merged_continue ? GetWritableCodePtr() : nullptr;
+                cond_branch_size = sizeof(branch_operands);
+                WriteChainable(
+                    GetBranchCondCallback(cr_bit, bo_checks_ctr, is_bclr, merged_continue, false),
+                    GetBranchCondCallback(cr_bit, bo_checks_ctr, is_bclr, merged_continue, true),
+                    &branch_operands, sizeof(branch_operands));
+              }
             }
           }
           else if (merged_terminal != 0)
@@ -9068,7 +9392,7 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
         const u32 fallthrough_pc = op.address + 4;
         Write(FastForwardCtrIdle, {m_system.GetCoreTiming(), js.blockStart, fallthrough_pc});
       }
-      if (op.canEndBlock)
+      if (op.canEndBlock && !folded_link_emitted)
       {
         // iCube: pass the STATIC branch target for linking. Exclude idle-loop terminals: their
         // preceding CheckIdle/FastForwardCtrIdle forces downcount<=0 via CoreTiming::Idle(), so a

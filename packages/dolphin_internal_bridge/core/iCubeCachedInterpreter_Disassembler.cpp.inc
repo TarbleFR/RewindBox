@@ -252,6 +252,10 @@ std::size_t CachedInterpreter::Disassemble(const JitBlock& block, std::ostream& 
       add(GetCmpBranchCallback(form & 3, (form >> 2) & 3, (form & 16) != 0, (form & 32) != 0),
           static_cast<ErasedDisassemble>(CmpBranch));
     }
+    for (const AnyCallback cb : GetBranchCondLinkCallbacks())
+      add(cb, static_cast<ErasedDisassemble>(BranchCondLink));
+    for (const AnyCallback cb : GetCmpBranchLinkCallbacks())
+      add(cb, static_cast<ErasedDisassemble>(CmpBranchLink));
     add(AnyCallback{ContinueIfNpc<false>}, static_cast<ErasedDisassemble>(ContinueIfNpc));
     add(AnyCallback{ContinueIfNpc<true>}, static_cast<ErasedDisassemble>(ContinueIfNpc));
     add(AnyCallback{InterpretChained<false>},

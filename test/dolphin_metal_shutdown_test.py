@@ -537,6 +537,16 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('u8 counter_reg;', cir_h)
         self.assertIn('LoadStoreFastPsqQuantized(', cir)
         self.assertIn('InterpretDirectDisasm(', cir)
+        self.assertIn('struct CmpBranchLinkOperands', cir_h)
+        self.assertIn('struct CondBranchLinkOperands', cir_h)
+        self.assertIn('CachedInterpreter::LinkBlockDynMiss(', cir)
+        self.assertIn('GetCmpBranchLinkCallbacks()', cir)
+        self.assertIn('GetBranchCondLinkCallbacks()', cir)
+        cir_disasm = (
+            ROOT / 'packages/dolphin_internal_bridge/core/iCubeCachedInterpreter_Disassembler.cpp.inc'
+        ).read_text(encoding='utf-8')
+        self.assertIn('GetCmpBranchLinkCallbacks()', cir_disasm)
+        self.assertIn('GetBranchCondLinkCallbacks()', cir_disasm)
         self.assertIn('skip directly to next event gap in CoreTimingManager::Idle', patch_src)
         overlay = (ROOT / 'packages/dolphin_internal_bridge/ios/Classes/DolphinPerformanceOverlay.mm').read_text(
             encoding='utf-8')

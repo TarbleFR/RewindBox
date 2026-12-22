@@ -451,12 +451,20 @@ private:
   // form and the target kind are template parameters, npc is a select, and the mid-block form picks
   // its successor record (exit records vs. the rest of the block) with a select too.
   struct CondBranchOperands;
+  struct CondBranchLinkOperands;
   template <u32 cr_bit, bool dec_ctr, bool to_lr, bool mid_block, bool chain>
   static s32 BranchCond(PowerPC::PowerPCState& ppc_state, const void* payload);
   static s32 BranchCond(std::ostream& stream, const void* payload);
   // chain is ignored for the mid-block form (its successor is chosen at run time).
   static AnyCallback GetBranchCondCallback(u32 cr_bit, bool dec_ctr, bool to_lr, bool mid_block,
                                            bool chain);
+  // RewindBox CIR+: block-ending conditional branch folded directly into a LinkBlock trampoline
+  // (one leaf tail-call instead of BranchCond -> LinkBlock).
+  template <u32 cr_bit, bool dec_ctr, bool to_lr>
+  static s32 BranchCondLink(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 BranchCondLink(std::ostream& stream, const void* payload);
+  static AnyCallback GetBranchCondLinkCallback(u32 cr_bit, bool dec_ctr, bool to_lr);
+  static std::vector<AnyCallback> GetBranchCondLinkCallbacks();
   // iCube: compare + conditional branch fused into ONE record (the most common instruction pair, and
   // otherwise two records and two dispatches). Written when a bc that qualifies for BranchCond
   // directly follows the compare micro-op that sets the CR field it tests: the compare record is
@@ -464,10 +472,18 @@ private:
   // then behaves exactly like BranchCond, deciding from the comparison it just made.
   // cmp: 0 = cmp, 1 = cmpl, 2 = cmpi, 3 = cmpli.
   struct CmpBranchOperands;
+  struct CmpBranchLinkOperands;
   template <int cmp, u32 cr_bit, bool mid_block, bool chain>
   static s32 CmpBranch(PowerPC::PowerPCState& ppc_state, const void* payload);
   static s32 CmpBranch(std::ostream& stream, const void* payload);
   static AnyCallback GetCmpBranchCallback(int cmp, u32 cr_bit, bool mid_block, bool chain);
+  template <int cmp, u32 cr_bit>
+  static s32 CmpBranchLink(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 CmpBranchLink(std::ostream& stream, const void* payload);
+  static AnyCallback GetCmpBranchLinkCallback(int cmp, u32 cr_bit);
+  static std::vector<AnyCallback> GetCmpBranchLinkCallbacks();
+  // Shared out-of-line cold dynamic target-cache miss handler for folded LinkBlock trampolines.
+  static s32 LinkBlockDynMiss(PowerPC::PowerPCState& ppc_state, const void* payload);
   // iCube: long blocks (MAIN_CIR_LONG_BLOCKS). With the analyzer's conditional-continue and
   // branch-follow options on, a branch is no longer always the last instruction of a block. After a
   // mid-block conditional branch this record decides: npc == the next instruction of the block means
@@ -771,6 +787,29 @@ struct CachedInterpreter::CmpBranchOperands
   u8 unused;
   u32 imm;  // compare immediate, as the compare micro-op stores it
   u32 unused2;
+};
+
+// RewindBox CIR+: LinkBlockOperands MUST sit at offset 0 so PatchLinkBlockRel, WriteLinkBlock,
+// UnlinkBlock, DestroyBlock, and ExecuteOneBlock's s_dyn_fill_slot work identically to LinkBlock.
+struct CachedInterpreter::CondBranchLinkOperands
+{
+  LinkBlockOperands link;
+  u32 fallthrough_pc;
+  u8 crfd;
+  u8 bo_val;
+  u16 pad0;
+  u32 pad1;
+};
+
+struct CachedInterpreter::CmpBranchLinkOperands
+{
+  LinkBlockOperands link;
+  u32 fallthrough_pc;
+  u32 imm;
+  u8 ra;
+  u8 rb;
+  u8 crfd;
+  u8 bo_true;
 };
 
 struct CachedInterpreter::ContinueIfNpcOperands
