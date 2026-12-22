@@ -1829,11 +1829,13 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         const auto match_fb = [](u32 short_side, u32 long_side) noexcept {
             return (short_side == 240u || short_side == 256u) &&
                    (long_side == 320u || long_side == 336u || long_side == 400u ||
-                    long_side == 416u || long_side == 480u || long_side == 800u ||
-                    long_side == 832u);
+                    long_side == 416u || long_side == 480u || long_side == 512u ||
+                    long_side == 800u || long_side == 832u);
         };
         is_display_fb = match_fb(cw, ch) || match_fb(ch, cw);
     }
+    const bool recurring_rt =
+        !shadow_rendering && color_surf != nullptr && color_surf->render_frame_count >= 2u;
 
     const auto& ds_state = pipeline_info.state.depth_stencil;
     const auto& bl = pipeline_info.state.blending;
@@ -1848,7 +1850,8 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     if (accelerate) {
         const u32 num_vertices = regs.pipeline.num_vertices;
         const bool wait_built =
-            !async_shaders || (num_vertices <= 6u && (!is_display_fb || is_depth_only_clear));
+            !async_shaders ||
+            (num_vertices <= 6u && ((!is_display_fb && !recurring_rt) || is_depth_only_clear));
         if (pipeline_cache.BindPipeline(pipeline_info, wait_built, tex0_is_2d,
                                         fallback_alpha_test)) {
             BindDrawResources(true);
@@ -1904,7 +1907,8 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         }
     } else {
         const bool wait_built =
-            !async_shaders || (sw_vertex_count <= 6u && (!is_display_fb || is_depth_only_clear));
+            !async_shaders ||
+            (sw_vertex_count <= 6u && ((!is_display_fb && !recurring_rt) || is_depth_only_clear));
         if (pipeline_cache.BindPipeline(pipeline_info, wait_built, tex0_is_2d,
                                         fallback_alpha_test)) {
             BindDrawResources(false);
@@ -1943,6 +1947,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                 color_surf->MarkCopyViewDirty();
             }
             color_surf->NoteWriteRect(scissor.top, true);
+            color_surf->NoteRenderFrame(runtime.CurrentFrame());
         }
         if (depth_surf && (write_depth_fb || write_stencil_fb)) {
             depth_surf->MarkCopyViewDirty();

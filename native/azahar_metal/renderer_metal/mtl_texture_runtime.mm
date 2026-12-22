@@ -2068,7 +2068,9 @@ Surface::Surface(Surface&& other) noexcept
       depth_loaded_in_frame{std::exchange(other.depth_loaded_in_frame, false)},
       single_pass_clear_streak{std::exchange(other.single_pass_clear_streak, 0)},
       has_upper_pad_write{std::exchange(other.has_upper_pad_write, false)},
-      partial_detach_streak{std::exchange(other.partial_detach_streak, 0)} {
+      partial_detach_streak{std::exchange(other.partial_detach_streak, 0)},
+      last_render_frame{std::exchange(other.last_render_frame, ~u64{0})},
+      render_frame_count{std::exchange(other.render_frame_count, 0u)} {
     if (other.registered_in_runtime) {
         runtime.UnregisterSurface(&other);
         other.registered_in_runtime = false;
@@ -2395,6 +2397,8 @@ void Surface::PrepareForRecycle() noexcept {
     single_pass_clear_streak = 0;
     has_upper_pad_write = false;
     partial_detach_streak = 0;
+    last_render_frame = ~u64{0};
+    render_frame_count = 0u;
     last_used_frame = runtime.CurrentFrame();
     view_generation = ++next_ring_gen;
     MarkCopyViewDirty();

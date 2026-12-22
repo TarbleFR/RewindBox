@@ -402,7 +402,6 @@ private:
     std::atomic<bool> archive_save_queued{false};
     std::atomic<u64> last_prewarm_render_passes{0};
     std::atomic<u32> high_prio_compile4_waiters{0};
-    std::atomic<u32> high_prio_compile_lib4_waiters{0};
     static constexpr u32 kMaxArchiveShards = 16u;
     u64 last_observed_dirty_count{0};
     u64 last_saved_dirty_count{0};
@@ -412,11 +411,14 @@ private:
     std::unordered_set<u64> archived_pso_keys;
     std::unordered_set<u64> session_captured_pso_keys4;
 
-    // Strict lock hierarchy: compile4_mutex / archive_lookup4_mutex -> compile_lib4_mutexes[0..1] -> serializer4_mutex; never nested with mutex/archive_mutex.
-    static constexpr std::size_t kCompileLib4Slots = 2;
+    // Strict lock hierarchy: compile4_mutex / sync_compile4_mutex / archive_lookup4_mutex ->
+    // compile_lib4_mutexes[0..2] -> serializer4_mutex; never nested with mutex/archive_mutex.
+    static constexpr std::size_t kAsyncCompileLib4Slots = 2;
+    static constexpr std::size_t kCompileLib4Slots = kAsyncCompileLib4Slots + 1;
     mutable std::mutex mutex;
     mutable std::shared_mutex archive_mutex;
     mutable std::mutex compile4_mutex;
+    mutable std::mutex sync_compile4_mutex;
     mutable std::mutex archive_lookup4_mutex;
     mutable std::array<std::mutex, kCompileLib4Slots> compile_lib4_mutexes;
     std::atomic<u32> compile_lib4_rr{0};
@@ -467,6 +469,7 @@ private:
     id serializer4{nil};
     id compiler4_capturing{nil};
     id compiler4_twin{nil};
+    id compiler4_sync{nil};
     std::array<id, kCompileLib4Slots> compiler4_libs{};
     struct ReadArchive4Entry {
         std::string path;

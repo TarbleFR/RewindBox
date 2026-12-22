@@ -445,6 +445,14 @@ public:
             }
         }
     }
+    void NoteRenderFrame(u64 frame) noexcept {
+        if (frame != last_render_frame) {
+            last_render_frame = frame;
+            if (render_frame_count < 0xFFFFFFFFu) {
+                ++render_frame_count;
+            }
+        }
+    }
 
 #ifdef __OBJC__
     id<MTLTexture> Texture(Type type = Type::Current) const noexcept {
@@ -530,6 +538,8 @@ public:
     u32 single_pass_clear_streak{0};
     bool has_upper_pad_write{false};
     u32 partial_detach_streak{0};
+    u64 last_render_frame{~u64{0}};
+    u32 render_frame_count{0};
 };
 
 class Framebuffer : public VideoCore::FramebufferParams {
