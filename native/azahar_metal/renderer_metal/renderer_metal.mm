@@ -1358,7 +1358,7 @@ void RendererMetal::SwapBuffers() {
     if (updated && instance.IsMetal4Active()) {
         const auto& metrics = instance.Metrics();
         const u64 cur_draws = metrics.draw_calls.load(std::memory_order_relaxed);
-        const u64 cur_sh2 = metrics.pica_stats[static_cast<std::size_t>(PicaDiagStat::Shadow2D)]
+        const u64 cur_sh2 = metrics.pica_diag[static_cast<std::size_t>(PicaDiagStat::Shadow2D)]
                                 .load(std::memory_order_relaxed);
         const u64 cur_gpu3ds_ns = metrics.gpu_3ds_time_ns.load(std::memory_order_relaxed);
         const u64 frame_draws =
