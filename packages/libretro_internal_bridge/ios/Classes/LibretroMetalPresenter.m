@@ -3195,9 +3195,11 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
       !(upscaledMid != nil && mfxMatchesActual) &&
       (settings.upscaleMode == LibretroVideoUpscaleModeSharp2D ||
        (wantMfxWithFi && MAX(partW, partH) <= 512u));
+  const BOOL hd2DInBounds =
+      (texels.w >= 1.0 && texels.h >= 1.0 && texels.w <= 640.0 && texels.h <= 512.0);
   const BOOL useHd2DMid =
       !(upscaledMid != nil && mfxMatchesActual) &&
-      (settings.upscaleMode == LibretroVideoUpscaleModeHD2D);
+      (settings.upscaleMode == LibretroVideoUpscaleModeHD2D) && hd2DInBounds;
   id<MTLSamplerState> midFallbackSampler = (useSharp2DMid || useHd2DMid || self.smooth) ? _linear : _nearest;
 
   if (![_runtime ensureFrameCommandBuffer]) {
@@ -3246,12 +3248,13 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
       return nil;
     }
     LibretroPostUniforms midU;
+    const LibretroSize midSourceSize = useHd2DMid ? texels : logicalSize;
     if (midTex == texture) {
-      FillPostUniforms(&midU, source, frameWidth, frameHeight, textureWidth, textureHeight, flipped, logicalSize,
+      FillPostUniforms(&midU, source, frameWidth, frameHeight, textureWidth, textureHeight, flipped, midSourceSize,
                        outputAlongX, outputAlongY, settings, targetIsHdr, useSharp2DMid, NO, edrHeadroom, _frameCount);
     } else {
       FillPostUniforms(&midU, LibretroRectUnit, (double)midTex.width, (double)midTex.height, (double)midTex.width,
-                       (double)midTex.height, NO, logicalSize, outputAlongX, outputAlongY, settings, targetIsHdr,
+                       (double)midTex.height, NO, midSourceSize, outputAlongX, outputAlongY, settings, targetIsHdr,
                        useSharp2DMid, settings.frameInterpFlickerGuard, edrHeadroom, _frameCount);
     }
     if (useHd2DMid) midU.flags |= LibretroPostFlagHd2DXbrz;
@@ -3461,15 +3464,16 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
       const BOOL useSharp2DNat =
           (settings.upscaleMode == LibretroVideoUpscaleModeSharp2D ||
            (wantMfxWithFi && MAX(partW, partH) <= 512u));
-      const BOOL useHd2DNat = (settings.upscaleMode == LibretroVideoUpscaleModeHD2D);
+      const BOOL useHd2DNat = (settings.upscaleMode == LibretroVideoUpscaleModeHD2D) && hd2DInBounds;
       id<MTLSamplerState> natSampler = (useSharp2DNat || useHd2DNat || self.smooth) ? _linear : _nearest;
       LibretroPostUniforms natU;
+      const LibretroSize natSourceSize = useHd2DNat ? texels : logicalSize;
       if (nativeSrcTex == texture) {
-        FillPostUniforms(&natU, source, frameWidth, frameHeight, textureWidth, textureHeight, flipped, logicalSize,
+        FillPostUniforms(&natU, source, frameWidth, frameHeight, textureWidth, textureHeight, flipped, natSourceSize,
                          outputAlongX, outputAlongY, settings, natIsHdr, useSharp2DNat, NO, edrHeadroom, _frameCount);
       } else {
         FillPostUniforms(&natU, LibretroRectUnit, (double)nativeSrcTex.width, (double)nativeSrcTex.height,
-                         (double)nativeSrcTex.width, (double)nativeSrcTex.height, NO, logicalSize, outputAlongX,
+                         (double)nativeSrcTex.width, (double)nativeSrcTex.height, NO, natSourceSize, outputAlongX,
                          outputAlongY, settings, natIsHdr, useSharp2DNat, NO, edrHeadroom, _frameCount);
       }
       if (useHd2DNat) natU.flags |= LibretroPostFlagHd2DXbrz;
@@ -4240,19 +4244,21 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
                                     RotatedQuad(quad, output, outputWidth, outputHeight, rotation);
                                     const LibretroSize texels = {source.w * frameWidth, source.h * frameHeight};
                                     const LibretroSize sourceSize = LibretroShaderSourceSize(texels, screen.nominalSize);
+                                    const BOOL partHd2D = useHd2D && texels.w >= 1.0 && texels.h >= 1.0 &&
+                                                          texels.w <= 640.0 && texels.h <= 512.0;
                                     const double outputAlongX = fmax(quarterTurn ? output.h : output.w, 1.0);
                                     const double outputAlongY = fmax(quarterTurn ? output.w : output.h, 1.0);
                                     const BOOL linear =
-                                        useSharp2D || useHd2D || smooth ||
+                                        useSharp2D || partHd2D || smooth ||
                                         (minifyLinear && MinifiedPart(texels, outputAlongX, outputAlongY));
                                     id<MTLSamplerState> smp = linear ? self->_linear : self->_nearest;
                                     if (drawWithPost) {
                                       LibretroPostUniforms pu;
                                       FillPostUniforms(&pu, source, frameWidth, frameHeight, textureWidth,
-                                                       textureHeight, flipped, sourceSize, outputAlongX, outputAlongY,
-                                                       settings, targetIsHdr, useSharp2D, NO, edrHeadroom,
-                                                       self->_frameCount);
-                                      if (useHd2D) pu.flags |= LibretroPostFlagHd2DXbrz;
+                                                       textureHeight, flipped, partHd2D ? texels : sourceSize,
+                                                       outputAlongX, outputAlongY, settings, targetIsHdr, useSharp2D,
+                                                       NO, edrHeadroom, self->_frameCount);
+                                      if (partHd2D) pu.flags |= LibretroPostFlagHd2DXbrz;
                                       [enc drawQuad:quad
                                            uniforms:&pu
                                        uniformBytes:sizeof(pu)

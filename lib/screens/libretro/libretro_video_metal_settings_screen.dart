@@ -519,6 +519,10 @@ class _LibretroVideoMetalSettingsScreenState
                                     child: Text(_t('videoUpscaleSharp2d')),
                                   ),
                                   DropdownMenuItem(
+                                    value: 'hd_2d',
+                                    child: Text(_t('videoUpscaleHd2d')),
+                                  ),
+                                  DropdownMenuItem(
                                     value: 'metalfx',
                                     child: Text(_t('videoUpscaleMetalFx')),
                                   ),

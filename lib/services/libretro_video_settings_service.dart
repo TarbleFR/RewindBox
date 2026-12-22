@@ -64,6 +64,7 @@ class LibretroVideoSettings {
   static const Set<String> validUpscaleModes = <String>{
     'standard',
     'sharp_2d',
+    'hd_2d',
     'metalfx',
   };
 
