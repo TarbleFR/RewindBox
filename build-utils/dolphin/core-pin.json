@@ -12,26 +12,26 @@
   "upstreamRevision": "7cac54161659421ed95c2cd1c0b0746539a4cd38",
   "dolphinEngineRepository": "https://github.com/dolphin-emu/dolphin.git",
   "dolphinEngineRevision": "0678b22da67efe193456c79b27a3922a826d7047",
-  "payloadFingerprint": "7847ed5f571f0d5787900db691cfd86a66e939806982dadf06a24e902d57aa4b",
+  "payloadFingerprint": "bb4dc3334b169a2b6727f429e14218f6fd48dcd1ea164f52d7989a14009c9246",
   "origin": {
-    "run": 51098101411,
+    "run": 51180308204,
     "attempt": 1,
-    "artifact": 17565210869,
-    "name": "DolphinCore-AchievementTranslation-8945c95c1362536f9171d23ad3e62549e8d450ed",
-    "bytes": 10357061,
-    "sha256": "119b32972f63b6086faf8b5ed08a2fc7f343cfd5e950f3c8ad0705579cde82e5",
-    "expiresAt": "2027-01-05T15:43:42Z",
+    "artifact": 17598562594,
+    "name": "DolphinCore-AchievementTranslation-11462bff3925ae6aeb42da088c4c6dcb72d652a1",
+    "bytes": 10363865,
+    "sha256": "7abb55fd5498383d8eb349822e92b8c837fa254cf3c16f51161a9640ca406e40",
+    "expiresAt": "2027-01-05T22:04:21Z",
     "workflow": ".github/workflows/achievement-translation-dolphin.yml",
-    "job": 157785596508,
+    "job": 158072804538,
     "jobName": "Build Dolphin Core arm64",
-    "source": "8945c95c1362536f9171d23ad3e62549e8d450ed",
-    "tree": "db4ddcb069a79525840660e080cf9277dd047073"
+    "source": "11462bff3925ae6aeb42da088c4c6dcb72d652a1",
+    "tree": "52469de3b65b6582479bdd470519e3021a136bf7"
   },
   "binary": {
     "architecture": "arm64",
     "minimumOS": "17.4.0",
-    "bytes": 17988120,
-    "sha256": "74b2d7876520101298d8b0d9c0f6b326280beeceed0f7f3eff82d8a20bfb5ee3",
+    "bytes": 18006608,
+    "sha256": "edfc1ca60e69aa410bf1e8047d8562b3bf09034cf8abee3daf3d71a8bc98639e",
     "weakFrameworks": [
       "/System/Library/Frameworks/MetalFX.framework/MetalFX"
     ],
@@ -40,7 +40,7 @@
     "useRetroAchievements": true
   },
   "sourceInputs": {
-    "build-utils/patch_dolphin_internal_core_v2.py": "2ff91757176bd7e176a470e8bfe8f306996521211775e5fa00e184f02b3a8848",
+    "build-utils/patch_dolphin_internal_core_v2.py": "297aa3e74c0f08b630e061bac21fabb3c834953939ec4fcf6b53fc2090a56bbe",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementPresentation.inc": "8402b3b8600a6b95ac71582023257eca506f223933ff4ca8994ace7560228980",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc": "5ac165e4bd027155b708bfba3a715f06be7fdd59570c6fa805d873a700b9a730",
     "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "d0aaed941ff74558cb2eba9e43df0a20ecc501ef2ae8b527e950866f55c996a5",
@@ -59,10 +59,10 @@
     "packages/dolphin_internal_bridge/core/iCubeInterpreter_Paired.cpp.inc": "ecd1f7da9edb9d88398321f9566728527d5d6be4ae9e1636bf62353e969ce765"
   },
   "replaces": {
-    "source": "ef57102c8fb942500695c2049fb3f3fac64189e4",
-    "run": 51055565858,
-    "artifact": 17546726304,
-    "payloadFingerprint": "548ea4ba5ded17ecde7a742c7e7dcc6fca4d5dec1fa0c3a29044df5aa5a02d64"
+    "source": "8945c95c1362536f9171d23ad3e62549e8d450ed",
+    "run": 51098101411,
+    "artifact": 17565210869,
+    "payloadFingerprint": "7847ed5f571f0d5787900db691cfd86a66e939806982dadf06a24e902d57aa4b"
   },
-  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 with hidden visibility, Release OBJC/OBJCXX -O3 -mcpu=apple-a12, videometal -fno-exceptions, and ThinLTO (run 51098101411, job 157785596508, source 8945c95c1362536f9171d23ad3e62549e8d450ed carrying c6d409c83 + 8f9feb307 + 8945c95c1 on top of ef57102c8, upstream Dolphin 2609.0 0678b22da67efe193456c79b27a3922a826d7047 + DolphiniOS 7cac54161659421ed95c2cd1c0b0746539a4cd38 + Provenance-Emu/iCube CIR & PsNeon 13cb37e214e45c55b57bff1a7c40be30e5218716 GPL-2.0-or-later; binary 17988120 bytes / 17.15 MB, +61744 B vs ef57102c8, 0 CIR warnings, 780 exports, 60/60 neostation_dolphin_*, 0 Wiimmfi, netplayAbi=1, achievementPresenter=1, useRetroAchievements=true). Keeps all 5 validated gains of ef57102c8 (IPA 965 Segment 55: Menu Kart 3D 59.99 FPS +7.29, Coupe Champignon THP 41.59 FPS +14.44, Gorge Champignon Lap 1-3 42.65/45.21/46.06 FPS peak 51.79 FPS, 0 crash, 0 visual defect, Th=0) and adds 3 isolated CIR+ optimizations: (1) c6d409c83 CmpBranchLink + BranchCondLink folded into LinkBlock trampolines with shared cold LinkBlockDynMiss, (2) 8f9feb307 16B leaf MfmsrFast + statically linked MtmsrLink for pure MSR.EE interrupt toggles, (3) 8945c95c1 34 surgical 16B leaf FastFpPairs for hot scalar FP and ARM64 NEON PS chains. Physical runtime on iPhone NOT YET MEASURED."
+  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 with hidden visibility, Release OBJC/OBJCXX -O3 -mcpu=apple-a12, videometal -fno-exceptions, and ThinLTO (run 51180308204, job 158072804538, source 11462bff3925ae6aeb42da088c4c6dcb72d652a1 carrying d7d581b3b + 65668dea4 + 11462bff3 on top of 8945c95c1, upstream Dolphin 2609.0 0678b22da67efe193456c79b27a3922a826d7047 + DolphiniOS 7cac54161659421ed95c2cd1c0b0746539a4cd38 + Provenance-Emu/iCube CIR & PsNeon 13cb37e214e45c55b57bff1a7c40be30e5218716 GPL-2.0-or-later; binary 18006608 bytes / 17.17 MB, +18488 B vs 8945c95c1, 0 shader/Metal warnings, 780 exports, 60/60 neostation_dolphin_*, 0 Wiimmfi, netplayAbi=1, achievementPresenter=1, useRetroAchievements=true). Keeps all validated JITARM64/CIR+ improvements (IPA 967 Segment 57 JITARM64+DualCore 52.82 FPS RMCP01 4x 2560x2112 16x AF, 0 crash, 0 visual defect, Th=0, fbf/f=4.0; 8945c95c1 CIR+ still unmeasured on iPhone) and adds 2 isolated Metal 4 GPU shader optimizations targeting the dominant 76.4% (12.16 ms) TEV pass time: (1) d7d581b3b/11462bff3 bit-exact 16-bit TEV ALU (i16vec4 registers, tevLerp16/tevLerp16Scale, half4 sample conversion, exact FP32 coords/depth/RGBA6 preserved), (2) 65668dea4 early return after Metal discard + uniform GL_KHR_shader_subgroup_vote subgroupAll early-out between multi-stage TEV passes. Physical runtime on iPhone NOT YET MEASURED."
 }
