@@ -1437,7 +1437,9 @@ kernel void psx_fi_luma_pyramid_comp(
     }
 }
 
-// Coarse 8x8 block matcher at 1/16 res: 16x16 threads search [-8, +7] (= [-128, +112] full-res px)
+// Coarse 8x8 block matcher at 1/16 res: 2-stage coarse-2px (81 pos, 32-px checkerboard SAD) +
+// exact 3x3 1-px refinement (9 pos, full 64-px SAD) across [-8, +7] (= [-128, +112] full-res px).
+// Cuts SAD ops 5.2x (16,384 -> 3,168/block) while preserving full range & exact 1-px accuracy.
 kernel void psx_fi_block_match_coarse_comp(
     texture2d<half, access::read> cur  [[texture(0)]],
     texture2d<half, access::read> prev [[texture(1)]],
@@ -1450,12 +1452,14 @@ kernel void psx_fi_block_match_coarse_comp(
     uint sg        [[simdgroup_index_in_threadgroup]],
     uint sg_count  [[simdgroups_per_threadgroup]])
 {
+    (void)t;
     if (b.x >= p.block_grid.x || b.y >= p.block_grid.y) return;
 
     threadgroup half  blk[64];
     threadgroup half  win[24 * 24];
     threadgroup uint  sg_best[16];
     threadgroup float sg_zsad[16];
+    threadgroup uint2 sh_best_xy;
 
     int W = int(p.cur_size.x);
     int H = int(p.cur_size.y);
@@ -1473,7 +1477,7 @@ kernel void psx_fi_block_match_coarse_comp(
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     // Exact uniform zero-motion early-out: since best >= 0, zsad <= 0.08f mathematically
-    // guarantees zsad <= best * 1.04f + 0.08f (vec == (0,0)), skipping 576 reads & 16k SAD ops.
+    // guarantees zsad <= best * 1.04f + 0.08f (vec == (0,0)), skipping 576 reads & all SAD ops.
     float zsad = 0.0f;
     for (uint i = 0u; i < sg_count; ++i) {
         zsad += sg_zsad[i];
@@ -1494,20 +1498,65 @@ kernel void psx_fi_block_match_coarse_comp(
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    half4 acc = half4(0.0h);
-    int base = int(t.y) * 24 + int(t.x);
-    for (int y = 0; y < 8; ++y) {
-        int bi = y * 8;
-        int wi = base + y * 24;
-        acc += abs(half4(blk[bi], blk[bi + 1], blk[bi + 2], blk[bi + 3])
-                 - half4(win[wi], win[wi + 1], win[wi + 2], win[wi + 3]))
-             + abs(half4(blk[bi + 4], blk[bi + 5], blk[bi + 6], blk[bi + 7])
-                 - half4(win[wi + 4], win[wi + 5], win[wi + 6], win[wi + 7]));
+    // Stage 1: 9x9 grid at 2-px stride ({0,2,4,6,8,10,12,14,15}) using 32-px checkerboard SAD
+    uint key1 = 0xFFFFFFFFu;
+    if (li < 81u) {
+        uint gy = li / 9u;
+        uint gx = li - gy * 9u;
+        uint ox = min(gx * 2u, 15u);
+        uint oy = min(gy * 2u, 15u);
+        half4 acc = half4(0.0h);
+        int base = int(oy) * 24 + int(ox);
+        for (int y = 0; y < 8; y += 2) {
+            int bi0 = y * 8;
+            int wi0 = base + y * 24;
+            acc += abs(half4(blk[bi0], blk[bi0 + 2], blk[bi0 + 4], blk[bi0 + 6])
+                     - half4(win[wi0], win[wi0 + 2], win[wi0 + 4], win[wi0 + 6]));
+            int bi1 = bi0 + 8;
+            int wi1 = wi0 + 24;
+            acc += abs(half4(blk[bi1 + 1], blk[bi1 + 3], blk[bi1 + 5], blk[bi1 + 7])
+                     - half4(win[wi1 + 1], win[wi1 + 3], win[wi1 + 5], win[wi1 + 7]));
+        }
+        float sad1 = float(acc.x + acc.y + acc.z + acc.w);
+        key1 = (as_type<uint>(sad1) & ~0x3FFu) | (oy << 5u) | ox;
     }
-    float sad = float(acc.x + acc.y + acc.z + acc.w);
-    uint key = (as_type<uint>(sad) & ~0x3FFu) | (t.y << 5u) | t.x;
-    key = simd_min(key);
-    if (sl == 0u) sg_best[sg] = key;
+    key1 = simd_min(key1);
+    if (sl == 0u) sg_best[sg] = key1;
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (li == 0u) {
+        uint best1 = 0xFFFFFFFFu;
+        for (uint i = 0u; i < sg_count; ++i) {
+            best1 = min(best1, sg_best[i]);
+        }
+        sh_best_xy = uint2(best1 & 31u, (best1 >> 5u) & 31u);
+    }
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // Stage 2: Exact 3x3 1-px local refinement around Stage-1 winner with full 64-px SAD
+    uint key2 = 0xFFFFFFFFu;
+    if (li < 9u) {
+        int ry = int(li / 3u) - 1;
+        int rx = int(li % 3u) - 1;
+        uint cx = uint(clamp(int(sh_best_xy.x) + rx, 0, 15));
+        uint cy = uint(clamp(int(sh_best_xy.y) + ry, 0, 15));
+        half4 acc = half4(0.0h);
+        int base = int(cy) * 24 + int(cx);
+        for (int y = 0; y < 8; ++y) {
+            int bi = y * 8;
+            int wi = base + y * 24;
+            acc += abs(half4(blk[bi], blk[bi + 1], blk[bi + 2], blk[bi + 3])
+                     - half4(win[wi], win[wi + 1], win[wi + 2], win[wi + 3]))
+                 + abs(half4(blk[bi + 4], blk[bi + 5], blk[bi + 6], blk[bi + 7])
+                     - half4(win[wi + 4], win[wi + 5], win[wi + 6], win[wi + 7]));
+        }
+        float sad2 = float(acc.x + acc.y + acc.z + acc.w);
+        key2 = (as_type<uint>(sad2) & ~0x3FFu) | (cy << 5u) | cx;
+    }
+    key2 = simd_min(key2);
+    if (sl == 0u) sg_best[sg] = key2;
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -1526,7 +1575,9 @@ kernel void psx_fi_block_match_coarse_comp(
     }
 }
 
-// Fine 8x8 block matcher at 1/4 res: 8x8 threads refine [-4, +3] around coarse prediction
+// Fine 8x8 block matcher at 1/4 res: 2-stage coarse-2px (25 pos, 32-px checkerboard SAD) +
+// exact 3x3 1-px refinement (9 pos, full 64-px SAD) across [-4, +3] around coarse prediction.
+// Cuts SAD ops 3.0x (4,096 -> 1,376/block) with exact 64-px scene-cut calibration.
 kernel void psx_fi_block_match_fine_comp(
     texture2d<half, access::read> cur  [[texture(0)]],
     texture2d<half, access::read> prev [[texture(1)]],
@@ -1541,12 +1592,14 @@ kernel void psx_fi_block_match_fine_comp(
     uint sg        [[simdgroup_index_in_threadgroup]],
     uint sg_count  [[simdgroups_per_threadgroup]])
 {
+    (void)t;
     if (b.x >= p.block_grid.x || b.y >= p.block_grid.y) return;
 
     threadgroup half  blk[64];
     threadgroup half  win[16 * 16];
     threadgroup uint  sg_best[4];
     threadgroup float sg_zsad[4];
+    threadgroup uint2 sh_best_xy;
 
     int W = int(p.cur_size.x);
     int H = int(p.cur_size.y);
@@ -1561,7 +1614,7 @@ kernel void psx_fi_block_match_fine_comp(
 
     // Exact uniform zero-motion early-out: zsad <= 0.08f guarantees vec == (0,0) and
     // (best / 64) <= 0.00125f <= 0.16f (never increments cut_blocks), skipping pred[] load,
-    // 256 prev.read() calls, and 4,096 SAD ops on every static 8x8 block.
+    // 256 prev.read() calls, and all SAD ops on every static 8x8 block.
     float zsad = 0.0f;
     for (uint i = 0u; i < sg_count; ++i) {
         zsad += sg_zsad[i];
@@ -1588,20 +1641,65 @@ kernel void psx_fi_block_match_fine_comp(
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    half4 acc = half4(0.0h);
-    int base = int(t.y) * 16 + int(t.x);
-    for (int y = 0; y < 8; ++y) {
-        int bi = y * 8;
-        int wi = base + y * 16;
-        acc += abs(half4(blk[bi], blk[bi + 1], blk[bi + 2], blk[bi + 3])
-                 - half4(win[wi], win[wi + 1], win[wi + 2], win[wi + 3]))
-             + abs(half4(blk[bi + 4], blk[bi + 5], blk[bi + 6], blk[bi + 7])
-                 - half4(win[wi + 4], win[wi + 5], win[wi + 6], win[wi + 7]));
+    // Stage 1: 5x5 grid at 2-px stride ({0,2,4,6,7}) using 32-px checkerboard SAD (1 SIMD group!)
+    uint key1 = 0xFFFFFFFFu;
+    if (li < 25u) {
+        uint gy = li / 5u;
+        uint gx = li - gy * 5u;
+        uint ox = min(gx * 2u, 7u);
+        uint oy = min(gy * 2u, 7u);
+        half4 acc = half4(0.0h);
+        int base = int(oy) * 16 + int(ox);
+        for (int y = 0; y < 8; y += 2) {
+            int bi0 = y * 8;
+            int wi0 = base + y * 16;
+            acc += abs(half4(blk[bi0], blk[bi0 + 2], blk[bi0 + 4], blk[bi0 + 6])
+                     - half4(win[wi0], win[wi0 + 2], win[wi0 + 4], win[wi0 + 6]));
+            int bi1 = bi0 + 8;
+            int wi1 = wi0 + 16;
+            acc += abs(half4(blk[bi1 + 1], blk[bi1 + 3], blk[bi1 + 5], blk[bi1 + 7])
+                     - half4(win[wi1 + 1], win[wi1 + 3], win[wi1 + 5], win[wi1 + 7]));
+        }
+        float sad1 = float(acc.x + acc.y + acc.z + acc.w);
+        key1 = (as_type<uint>(sad1) & ~0x3FFu) | (oy << 5u) | ox;
     }
-    float sad = float(acc.x + acc.y + acc.z + acc.w);
-    uint key = (as_type<uint>(sad) & ~0x3FFu) | (t.y << 5u) | t.x;
-    key = simd_min(key);
-    if (sl == 0u) sg_best[sg] = key;
+    key1 = simd_min(key1);
+    if (sl == 0u) sg_best[sg] = key1;
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (li == 0u) {
+        uint best1 = 0xFFFFFFFFu;
+        for (uint i = 0u; i < sg_count; ++i) {
+            best1 = min(best1, sg_best[i]);
+        }
+        sh_best_xy = uint2(best1 & 31u, (best1 >> 5u) & 31u);
+    }
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // Stage 2: Exact 3x3 1-px local refinement around Stage-1 winner with full 64-px SAD
+    uint key2 = 0xFFFFFFFFu;
+    if (li < 9u) {
+        int ry = int(li / 3u) - 1;
+        int rx = int(li % 3u) - 1;
+        uint cx = uint(clamp(int(sh_best_xy.x) + rx, 0, 7));
+        uint cy = uint(clamp(int(sh_best_xy.y) + ry, 0, 7));
+        half4 acc = half4(0.0h);
+        int base = int(cy) * 16 + int(cx);
+        for (int y = 0; y < 8; ++y) {
+            int bi = y * 8;
+            int wi = base + y * 16;
+            acc += abs(half4(blk[bi], blk[bi + 1], blk[bi + 2], blk[bi + 3])
+                     - half4(win[wi], win[wi + 1], win[wi + 2], win[wi + 3]))
+                 + abs(half4(blk[bi + 4], blk[bi + 5], blk[bi + 6], blk[bi + 7])
+                     - half4(win[wi + 4], win[wi + 5], win[wi + 6], win[wi + 7]));
+        }
+        float sad2 = float(acc.x + acc.y + acc.z + acc.w);
+        key2 = (as_type<uint>(sad2) & ~0x3FFu) | (cy << 5u) | cx;
+    }
+    key2 = simd_min(key2);
+    if (sl == 0u) sg_best[sg] = key2;
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
 

@@ -406,6 +406,9 @@ struct MetalVramSurface {
     bool passHasPgxpZ = false;          // True only if current pass has genuine 3D PGXP Z vertices
     uint32_t coverMinX = 0, coverMinY = 0, coverMaxX = 0, coverMaxY = 0;
     bool coverValid = false;
+    bool everDrawnValid = false;
+    bool baseClearIsBlack = true;   // True when every pixel outside everDrawn bounds is provably (0,0,0,0)
+    uint32_t everMinX = 0, everMinY = 0, everMaxX = 0, everMaxY = 0;
     BlockMask dirtyBlocks{};        // Exact 16x16 blocks where this surface is newer than 1x VRAM
     std::vector<uint64_t> exactDirtyBits; // Pixel-exact dirty bitmap (stride=(vramW+63)>>6, rows=vramH)
     uint32_t exactDirtyStride = 0;
@@ -619,11 +622,12 @@ struct MetalRHIState {
     bool clutRowValid[512][64];
     TexClassCacheEntry texClassCache[kTexClassCacheSize];
 
-    // Per-frame draw batch queue + 16x16 block bitmask + pixel-exact VRAM read rects for WAR
-    static constexpr uint32_t kMaxBatchReadRects = 128u;
+    // Per-frame draw batch queue + 16x16 block bitmask + 16x1 scanline bitmask + exact VRAM read rects for WAR
+    static constexpr uint32_t kMaxBatchReadRects = 512u;
     std::vector<MetalDrawBatch> batches;
     bool batchReadsVram = false;
     BlockMask batchReadBlocks{};
+    uint64_t batchReadRow16x1[kVramH] = {};
     VramRect batchReadRects[kMaxBatchReadRects]{};
     uint32_t batchReadRectCount = 0;
     bool batchReadRectsOverflow = false;
@@ -2239,6 +2243,25 @@ static void EnsureDepthTexture(MetalVramSurface& s, bool forcePrivate) {
     s.pendingDepthClear = true;
 }
 
+static void MarkSurfaceEverDrawnRect(MetalVramSurface& s, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    if (!w || !h) return;
+    const uint32_t sx0 = std::max(x, s.vramX);
+    const uint32_t sy0 = std::max(y, s.vramY);
+    const uint32_t sx1 = std::min(x + w, s.vramX + s.vramW);
+    const uint32_t sy1 = std::min(y + h, s.vramY + s.vramH);
+    if (sx1 <= sx0 || sy1 <= sy0) return;
+    if (!s.everDrawnValid) {
+        s.everMinX = sx0; s.everMinY = sy0;
+        s.everMaxX = sx1; s.everMaxY = sy1;
+        s.everDrawnValid = true;
+    } else {
+        s.everMinX = std::min(s.everMinX, sx0);
+        s.everMinY = std::min(s.everMinY, sy0);
+        s.everMaxX = std::max(s.everMaxX, sx1);
+        s.everMaxY = std::max(s.everMaxY, sy1);
+    }
+}
+
 static bool AllocateSurfaceTextures(MetalVramSurface& s, bool preserveOnFormatChange = false) {
     uint32_t tw = 0, th = 0;
     CalcScaledSize(s.vramW, s.vramH, tw, th);
@@ -2276,6 +2299,8 @@ static bool AllocateSurfaceTextures(MetalVramSurface& s, bool preserveOnFormatCh
     } else {
         s.pendingClear = true;
         s.clearColor = MTLClearColorMake(0, 0, 0, 0);
+        s.everDrawnValid = false;
+        s.baseClearIsBlack = true;
         s.maskKnownZero = true;
         s.pendingDepthClear = true;
         s.lastWriteGen = ++gMtl.vramWriteGen;
@@ -2461,6 +2486,9 @@ static int AcquireSurfaceForRect(uint32_t x0, uint32_t y0, uint32_t w, uint32_t 
                 EncodeCrossFormatBlit(oldTex, full, s.colorTex, vp, true);
             }
             s.pendingClear = false;
+            s.everDrawnValid = false;
+            s.baseClearIsBlack = true;
+            MarkSurfaceEverDrawnRect(s, oldX, oldY, oldW, oldH);
         }
         ReturnSurfaceTexToPool(oldTex, oldTexW, oldTexH, oldFmt, false);
         return i;
@@ -2596,9 +2624,13 @@ static int AcquireSurfaceForRect(uint32_t x0, uint32_t y0, uint32_t w, uint32_t 
                     }
                     newSurf.maskKnownZero = newSurf.maskKnownZero && other.maskKnownZero;
                     newSurf.lastDrawGen = std::max(newSurf.lastDrawGen, other.lastDrawGen);
+                    MarkSurfaceEverDrawnRect(newSurf, ix0, iy0, ix1 - ix0, iy1 - iy0);
                     TransferSurfaceDirtySubRect(other, newSurf, ix0, iy0, ix1, iy1);
                 } else if (!dstCleared && other.pendingClear && coversAllNew) {
                     newSurf.clearColor = other.clearColor;
+                    newSurf.baseClearIsBlack = (other.clearColor.red == 0.0 &&
+                                                other.clearColor.green == 0.0 &&
+                                                other.clearColor.blue == 0.0);
                 }
             }
 
@@ -2954,6 +2986,7 @@ static uint8_t ClassifySampledTexels(uint16_t pageX, uint16_t pageY,
 static void ResetBatchVramReadBounds() {
     gMtl.batchReadsVram = false;
     gMtl.batchReadBlocks = BlockMask{};
+    std::memset(gMtl.batchReadRow16x1, 0, sizeof(gMtl.batchReadRow16x1));
     gMtl.batchReadRectCount = 0;
     gMtl.batchReadRectsOverflow = false;
 }
@@ -2962,14 +2995,20 @@ static void ExpandBatchVramReadRect(uint32_t x, uint32_t y, uint32_t w, uint32_t
     if (!w || !h) return;
     gMtl.batchReadsVram = true;
     BlockMaskOrRect(gMtl.batchReadBlocks, x, y, w, h);
-    if (gMtl.batchReadRectsOverflow) return;
     VramRect subs[4];
     const int nSub = SplitVramRect(x, y, w, h, subs);
     for (int r = 0; r < nSub; ++r) {
         const auto& sr = subs[r];
+        const uint32_t bx0 = sr.x >> 4;
+        const uint32_t bx1 = (sr.x + sr.w + 15u) >> 4;
+        const uint64_t xBits = MakeBlockRowBits(bx0, bx1 - bx0);
+        const uint32_t ryEnd = std::min(kVramH, sr.y + sr.h);
+        for (uint32_t ry = sr.y; ry < ryEnd; ++ry) {
+            gMtl.batchReadRow16x1[ry] |= xBits;
+        }
+        if (gMtl.batchReadRectsOverflow) continue;
         bool covered = false;
-        const uint32_t scanStart = (gMtl.batchReadRectCount > 8u) ? (gMtl.batchReadRectCount - 8u) : 0u;
-        for (uint32_t i = gMtl.batchReadRectCount; i > scanStart; --i) {
+        for (uint32_t i = gMtl.batchReadRectCount; i > 0u; --i) {
             const auto& e = gMtl.batchReadRects[i - 1u];
             if (sr.x >= e.x && sr.y >= e.y &&
                 (sr.x + sr.w) <= (e.x + e.w) && (sr.y + sr.h) <= (e.y + e.h)) {
@@ -2982,7 +3021,6 @@ static void ExpandBatchVramReadRect(uint32_t x, uint32_t y, uint32_t w, uint32_t
             gMtl.batchReadRects[gMtl.batchReadRectCount++] = sr;
         } else {
             gMtl.batchReadRectsOverflow = true;
-            break;
         }
     }
 }
@@ -2990,9 +3028,27 @@ static void ExpandBatchVramReadRect(uint32_t x, uint32_t y, uint32_t w, uint32_t
 static bool BatchReadBlocksOverlap(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
     if (!gMtl.batchReadsVram || !w || !h) return false;
     if (!BlockMaskOverlapsRect(gMtl.batchReadBlocks, x, y, w, h)) return false;
-    if (gMtl.batchReadRectsOverflow) return true;
     VramRect qSubs[4];
     const int nQ = SplitVramRect(x, y, w, h, qSubs);
+    // Exact 16x1 scanline filter: eliminates false 16x16 block-row overlaps (e.g. y=215 framebuffer
+    // vs y=216 CLUT row on Crash Bandicoot PAL) even on 500+ draw frames!
+    bool anyScanlineOverlap = false;
+    for (int q = 0; q < nQ && !anyScanlineOverlap; ++q) {
+        const auto& qr = qSubs[q];
+        const uint32_t bx0 = qr.x >> 4;
+        const uint32_t bx1 = (qr.x + qr.w + 15u) >> 4;
+        const uint64_t qxBits = MakeBlockRowBits(bx0, bx1 - bx0);
+        const uint32_t ryEnd = std::min(kVramH, qr.y + qr.h);
+        for (uint32_t ry = qr.y; ry < ryEnd; ++ry) {
+            if ((gMtl.batchReadRow16x1[ry] & qxBits) != 0ull) {
+                anyScanlineOverlap = true;
+                break;
+            }
+        }
+    }
+    if (!anyScanlineOverlap) return false;
+    // 16-px X-aligned writes (e.g. every PS1 GP0 02h fill_rect) are already exact at 16x1 granularity
+    if (((x | w) & 15u) == 0u || gMtl.batchReadRectsOverflow) return true;
     for (int q = 0; q < nQ; ++q) {
         const auto& qr = qSubs[q];
         const uint32_t qx1 = qr.x + qr.w;
@@ -4365,6 +4421,22 @@ static void AppendPrimitive(
     }
     if (batchHasPgxpZ) {
         surf.passHasPgxpZ = true;
+    }
+
+    // Track exact ever-drawn bounds for zero-triangle black GP0(02h) MTLLoadActionClear promotion
+    if (gMtl.cfg.widescreen_hack != 0 && !isSprite && !isVramUpload) {
+        MarkSurfaceEverDrawnRect(surf, gMtl.clipX0, gMtl.clipY0,
+                                 uint32_t(gMtl.clipX1 - gMtl.clipX0 + 1u),
+                                 uint32_t(gMtl.clipY1 - gMtl.clipY0 + 1u));
+    } else if (pMaxX >= pMinX && pMaxY >= pMinY) {
+        const int ex0 = std::max<int>(gMtl.clipX0, int(std::floor(pMinX)));
+        const int ey0 = std::max<int>(gMtl.clipY0, int(std::floor(pMinY)));
+        const int ex1 = std::min<int>(gMtl.clipX1 + 1, int(std::ceil(pMaxX)) + (primType == 1u ? 1 : 0));
+        const int ey1 = std::min<int>(gMtl.clipY1 + 1, int(std::ceil(pMaxY)) + (primType == 1u ? 1 : 0));
+        if (ex1 > ex0 && ey1 > ey0) {
+            MarkSurfaceEverDrawnRect(surf, uint32_t(ex0), uint32_t(ey0),
+                                     uint32_t(ex1 - ex0), uint32_t(ey1 - ey0));
+        }
     }
 
     // Mark exact scissored written pixels & 16x16 blocks dirty in FBAtlas provenance
@@ -5900,14 +5972,21 @@ void rhi_metal_fill_rect(uint32_t color, uint16_t x, uint16_t y, uint16_t w, uin
 
             const bool coversAll = (ix0 == s.vramX && iy0 == s.vramY &&
                                     ix1 == (s.vramX + s.vramW) && iy1 == (s.vramY + s.vramH));
-            if (coversAll && !SurfaceReferencedByPendingBatches(i)) {
-                // Lot 30: Exact RGB555 hardware MTLLoadActionClear (0 DRAM load, 0 triangles!)
+            const bool coversAllDrawnBlack =
+                (fill16 == 0u) && s.baseClearIsBlack &&
+                (!s.everDrawnValid ||
+                 (ix0 <= s.everMinX && iy0 <= s.everMinY &&
+                  ix1 >= s.everMaxX && iy1 >= s.everMaxY));
+            if ((coversAll || coversAllDrawnBlack) && !SurfaceReferencedByPendingBatches(i)) {
+                // Lot 30: Exact RGB555 hardware MTLLoadActionClear (0 DRAM load, 0 triangles, 0 pass split!)
                 s.pendingClear = true;
                 if (s.format == MTLPixelFormatA1BGR5Unorm) {
                     s.clearColor = MTLClearColorMake(double(r5) / 31.0, double(g5) / 31.0, double(b5) / 31.0, 0.0);
                 } else {
                     s.clearColor = MTLClearColorMake(double(r5 * 8u) / 255.0, double(g5 * 8u) / 255.0, double(b5 * 8u) / 255.0, 0.0);
                 }
+                s.everDrawnValid = false;
+                s.baseClearIsBlack = (fill16 == 0u);
                 s.pendingDepthClear = true;
                 s.maskKnownZero = true; // GP0(02h) clears bit 15 to 0
                 s.drawOrderCounter = 0;
@@ -6052,6 +6131,7 @@ void rhi_metal_copy_rect(uint16_t src_x, uint16_t src_y, uint16_t dst_x, uint16_
                 ds.lastUsedFrame = gMtl.frameCounter;
                 ds.lastWriteGen = ++gMtl.vramWriteGen;
                 ds.lastDrawGen = ds.lastWriteGen;
+                MarkSurfaceEverDrawnRect(ds, dst_x, dst_y, w, h);
                 MarkSurfaceDirtyRect(ds, dst_x, dst_y, w, h);
                 // Clear dirty bits on any OTHER surface strictly overwritten by dst
                 const BlockMask dstContained = MakeContainedBlockMask(dst_x, dst_y, w, h);
