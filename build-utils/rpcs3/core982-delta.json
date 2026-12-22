@@ -1,11 +1,11 @@
 {
   "schema": 1,
   "marker": "REWINDBOX_CORE982",
-  "status": "folded into the canonical delta for RPCS3 Core 982 (part 1/5: cleanly removes temporary Core 981 probe REWINDBOX_TEMP_PROBE_981 across 10 Metal files while retaining proven IOSThermalGovernor955; compile only, nothing measured on a device)",
+  "status": "folded into the canonical delta for RPCS3 Core 982 (part 2/5: P0 visual fix for GTA V Snow 16x16 black/yellow HDR bloom blocks — MTLMathModeSafe FS, per-MRT bitpack taint, IEEE-754 bit-level NaN/Inf + [-512,512] clamp, archive v6 + M5 tests; compile only, nothing measured on a device)",
   "upstream_commit": "22f1152783cef1f7e04af7b1c895173e28fd5b03",
   "base_canonical_patch_sha256": "a63b964354acb157f99fa9ba4787e18e19faf2473eb90b5710134bf9a88cdaaf",
   "patch": "build-utils/rpcs3/core982-delta.patch",
-  "patch_sha256": "a9e2efa813bd6cac0e60eefdaec83225547a2ad8a703d0c0c046d01d4a506cf7",
+  "patch_sha256": "a912ddc2b64715a2c7a09695ed7322d4ae9745ad419733eba5b51f4dda0c4570",
   "abi_version": 30,
   "abi_version_changed": false,
   "exports_added": [
@@ -208,7 +208,7 @@
     "rpcs3/Emu/RSX/Metal/MTLDraw.cpp": "ca82203cd6fe1663a6e8110c245447367b1ccbd7fe0bb9f435d4d69cf6822933",
     "rpcs3/Emu/RSX/Metal/MTLFormats.cpp": "fb62bb06b5c77992cdadcdbc32412881133f2ec2b2f0b608f6f30dcc8fa73d81",
     "rpcs3/Emu/RSX/Metal/MTLFormats.h": "1f8286b9bfa254fc5c5b3164688dc30364af9d64ec52fd5c25a8839ecf865ccc",
-    "rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp": "d225ea4c7f9a2782a9351dfed636f9af61781e219ecb78c1c1ae00e0328be017",
+    "rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp": "366ec16558a24c4ca9a5b04299863bff29ad640b8a1fc41969a8239eb2b4fcda",
     "rpcs3/Emu/RSX/Metal/MTLFragmentProgram.h": "f4df2cc98fd3aafb5a19576c8d9106b429818bcb005aec6ddb82a1a817968080",
     "rpcs3/Emu/RSX/Metal/MTLGSRender.cpp": "f00e94d47b7be081efd06201664935a161e268d1c14d5028cbe3ed7378c90712",
     "rpcs3/Emu/RSX/Metal/MTLGSRender.h": "2a14701f021058cac06d29bf1c8466667c1acc10d22d8d09460ff779c2209ff5",
@@ -222,11 +222,11 @@
     "rpcs3/Emu/RSX/Metal/MTLOverlays.h": "b8d05fac8f3acc555c0832dd799add20f56c6a3b0e392ea43235814bf16d0024",
     "rpcs3/Emu/RSX/Metal/MTLPipelineArchive.cpp": "4924b4bcebdaedc9ea3e248382004579d2163cf6326ed2a7a16d15ff95048d0d",
     "rpcs3/Emu/RSX/Metal/MTLPipelineArchive.h": "a3c7fd1e9b039184a41bdc3519f335eb2397138bc8e05ef637db2e04a51a340e",
-    "rpcs3/Emu/RSX/Metal/MTLPipelineCache.h": "4744528c20a985b365419c11dd8bf98c746ea763800cb77a6811742c1608a6ef",
+    "rpcs3/Emu/RSX/Metal/MTLPipelineCache.h": "5844283fc7ecba47cd0c1c02e30a70c6235f797208b786655531423f3b65e698",
     "rpcs3/Emu/RSX/Metal/MTLPipelineState.cpp": "2a5f798c96859a8238ffe88a8cc61f46347353aacad4b0e1be7f571d62e60294",
     "rpcs3/Emu/RSX/Metal/MTLPipelineState.h": "34a2d23c68eacbf3d47d45473fdda293e3751b5640f58d058320997672a8b52c",
     "rpcs3/Emu/RSX/Metal/MTLPresent.h": "892c55d0170e665ae6480f61cd63b32873cf925a4fe3d98feffba27da876c8e2",
-    "rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp": "9d7771b1d9e89b25b98f0f15d7b1f05f8747ba016203582dfbbd446a04351aa7",
+    "rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp": "c1b3c59944d90b0f676b94b8595c40e92d6840e9d94234f7cd48b8b5734338df",
     "rpcs3/Emu/RSX/Metal/MTLProgramBuffer.h": "56ef4088e3946135cb87c10b6e1f8522669156319dbbe6f75bceeef37271e077",
     "rpcs3/Emu/RSX/Metal/MTLQueries.cpp": "ee84ede1b336bcf35a5c34d06b0d280fa2a57d72ab3af916caf35fd7937924f5",
     "rpcs3/Emu/RSX/Metal/MTLQueries.h": "5b0c2f73d47d4f2d6d4db604b880b5a044f1377ec4179e0616ca4988b281f9a9",
@@ -249,7 +249,7 @@
     "rpcs3/Emu/RSX/Metal/MTLVertexProgram.cpp": "feba57d88247dba4d3ca27f0cd930e872098e3a219666aeb655cf3c9b8d7126a",
     "rpcs3/Emu/RSX/Metal/MTLVertexProgram.h": "974de74f52b0d2691262b452182afd52eb15031ab6283377b81504673879b828",
     "rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp": "384d05222f78aeb9c313ffb2fd7e02a2d3a49da374f271c3730e8e0745b20f31",
-    "rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp": "dec378d1ac3e561122712993f10644d504cd199f3c23dfcf0472950994aa14e3",
+    "rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp": "ffe40adfad1978200488903bf563857b5c6166d788d80043924bc1fb1752d97f",
     "rpcs3/Emu/RSX/Metal/tests/mtl_texture_formats_test.cpp": "f5a462e8cab28723a416f67328ed124af4157cd18728b1960503ffe8c20eebdb",
     "rpcs3/Emu/RSX/NV47/FW/draw_call.cpp": "c663f5c87b83df5dc205d4b0bd79925dad94acca6ba807fdb0db9a158a50b2d5",
     "rpcs3/Emu/RSX/NV47/HW/nv0039.cpp": "8c2cf7220d699f3c2258e26661dcd67a3a245616abab2ca2d7b3358824b24b63",
@@ -1045,7 +1045,7 @@
     "core979": "As Core 978 (Vulkan default, Metal 4 opt-in, FrameGen OFF under Automatic, Relaxed+Fast RSX math with Safe+Precise internal passes & IEEE sanitization, boolean ZCULL queries, TEXMEMO660 scoped fault invalidation), adding Metal 4 ZCULL pass-boundary early submit fix, lock-free guest readback fence wait & direct flush, WAR MTL4VisibilityOptionNone barriers + full-rect blit DontCare load, and TBDR per-plane stencil-only depth-RO pass preservation + multi-rect clear elision; compile only, nothing measured on a device.",
     "core980": "As Core 979 (Vulkan default, Metal 4 opt-in, FrameGen OFF under Automatic, boolean ZCULL queries, WAR MTL4VisibilityOptionNone barriers, TBDR per-plane stencil-only depth-RO), adding Segment 16 P0-P4 fixes: (P0) restrict Metal non-bitpack exemption to 32-bit exports + tighten _mtl_sanitize_color clamp to [-16384,16384] + MTLMathFloatingPointFunctionsPrecise with archive v5 eliminating 16x16 black/yellow FP16 bloom blocks; (P1) re-scan fault_range on tag drift inside texture_cache::try_flush_unchanged() keeping guest readback flushes off rsx__thread; (P2) streaming non-temporal PLDL1STRM prefetch in AES-128 texture hash; (P3) skip wasted write_barrier()/inherited/typeless/clear_memory passes on full-surface MTLGSRender::clear_surface() + empty-scissor guard; (P4) re-enable Nominal saturation-gated proactive 2P+4E SPU governor tiers 1-2 with QOS_CLASS_DEFAULT(-8) & FPS guard; compile only, nothing measured on a device.",
     "core981": "As Core 980 (Vulkan default, Metal 4 opt-in, FrameGen OFF under Automatic, FP16 bloom sanitization + archive v5, tag-drift guest readback rescan, PLDL1STRM AES-128 hash prefetch, full-surface clear_surface write_barrier elision, Nominal proactive SPU governor tiers 1-2), adding: (1) IOSThermalGovernor955 downward load hysteresis + 3 s load-drop streak + preserved validation & ref_fps re-anchor on load-driven step-downs preventing Seg 17 W58/W61->W62->W63 tier 2->1->0 Snow cascade; (2) REWINDBOX_TEMP_PROBE_981 temporary 1-IPA attribution probe (to be removed after measurement) logging native Metal 4 MTL4CommitOptions/MTL4CommitFeedback GPUStartTime/GPUEndTime, RSX pass depth-RO/unused & device-barrier breakdown, stalled RSX-thread readback origin/addr/dims, draw CPU sub-stages, clear_image color bytes, and top inherited/typeless pairs; compile only, nothing measured on a device.",
-    "core982": "As Core 981 minus temporary REWINDBOX_TEMP_PROBE_981 instrumentation (proven IOSThermalGovernor955 retained); compile only, nothing measured on a device."
+    "core982": "As Core 982 (1/5), adding P0 visual fix for Segment 18 GTA V Snow 16x16 black/yellow HDR bloom blocks: MTLMathModeSafe+Precise on RSX fragment shaders, per-MRT bitpack taint tracking, bit-level IEEE-754 NaN/Inf check + [-512,512] clamp, archive format v6, and host unit tests; compile only."
   },
   "folded_into_canonical_delta": true,
   "core_build_run": false,
@@ -1053,8 +1053,8 @@
   "iphone_validation_run": false,
   "increment_from_core981": {
     "patch": "build-utils/rpcs3/core982-from-981.patch",
-    "patch_sha256": "9d3c9e4d43051a067ac7917ed4ceeb582f44389bb140479f4f64b51b3e087d8e",
-    "review": "Core 982 (1/5): cleanly strips temporary Core 981 probe REWINDBOX_TEMP_PROBE_981 across 10 Metal files; retains proven IOSThermalGovernor955.",
+    "patch_sha256": "82912121c579448d86166cf3858b7bdcce1a879046ba7f77049ea726fbfe2fad",
+    "review": "Core 982 (2/5): P0 visual fix for GTA V Snow 16x16 black/yellow HDR bloom blocks across 4 Metal files + M5 unit tests.",
     "files_modified": [
       "rpcs3/Emu/RSX/Metal/MTLAPI.h",
       "rpcs3/Emu/RSX/Metal/MTLAPIApple.mm",
@@ -1062,10 +1062,14 @@
       "rpcs3/Emu/RSX/Metal/MTLCommandContext.h",
       "rpcs3/Emu/RSX/Metal/MTLComputeTasks.cpp",
       "rpcs3/Emu/RSX/Metal/MTLDraw.cpp",
+      "rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp",
       "rpcs3/Emu/RSX/Metal/MTLGSRender.cpp",
+      "rpcs3/Emu/RSX/Metal/MTLPipelineCache.h",
+      "rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp",
       "rpcs3/Emu/RSX/Metal/MTLRenderTargets.cpp",
       "rpcs3/Emu/RSX/Metal/MTLTexture.cpp",
-      "rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp"
+      "rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp",
+      "rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp"
     ],
     "files_after_sha256": {
       "rpcs3/Emu/RSX/Metal/MTLAPI.h": "8feaf1ac0cc5d7414ef29551d71a88c9ba2a187dd22e3fe6fa6a6b84c708a313",
@@ -1074,10 +1078,14 @@
       "rpcs3/Emu/RSX/Metal/MTLCommandContext.h": "27a410a9eac97ce49f0e7238bcf080f9a9d07ddcfaf2cec18ff95504f464e4a2",
       "rpcs3/Emu/RSX/Metal/MTLComputeTasks.cpp": "488fda02b5a6d51827d23488d35a87970612a520c9640b1e67b2e427933fa7d3",
       "rpcs3/Emu/RSX/Metal/MTLDraw.cpp": "ca82203cd6fe1663a6e8110c245447367b1ccbd7fe0bb9f435d4d69cf6822933",
+      "rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp": "366ec16558a24c4ca9a5b04299863bff29ad640b8a1fc41969a8239eb2b4fcda",
       "rpcs3/Emu/RSX/Metal/MTLGSRender.cpp": "f00e94d47b7be081efd06201664935a161e268d1c14d5028cbe3ed7378c90712",
+      "rpcs3/Emu/RSX/Metal/MTLPipelineCache.h": "5844283fc7ecba47cd0c1c02e30a70c6235f797208b786655531423f3b65e698",
+      "rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp": "c1b3c59944d90b0f676b94b8595c40e92d6840e9d94234f7cd48b8b5734338df",
       "rpcs3/Emu/RSX/Metal/MTLRenderTargets.cpp": "f6621c68952dbbd81fd0d08ce8910435a31a7699a3e4182f616d998aba78adcf",
       "rpcs3/Emu/RSX/Metal/MTLTexture.cpp": "2d0cc15acff0e0d905d30dbe7927fb92968961a6a633fba3ae7fb344d05762c0",
-      "rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp": "4320d3c2418eded8ffa0b008d77a321eefdb5aed42e65a72b5cb4529c438d9d3"
+      "rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp": "4320d3c2418eded8ffa0b008d77a321eefdb5aed42e65a72b5cb4529c438d9d3",
+      "rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp": "ffe40adfad1978200488903bf563857b5c6166d788d80043924bc1fb1752d97f"
     },
     "new_files": []
   }

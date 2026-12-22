@@ -98733,16 +98733,17 @@ index 0000000..01da0b9
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
 new file mode 100644
-index 0000000..55baaa7
+index 0000000..5a3a15d
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
-@@ -0,0 +1,721 @@
+@@ -0,0 +1,723 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M2): RSX fragment program decompiler for the native Metal 4 renderer.
 +// The generated GLSL follows VKFragmentProgram.cpp line for line; only the device queries differ.
 +
 +#include "stdafx.h"
 +#include "MTLFragmentProgram.h"
++#include "MTLPipelineCache.h"
 +
 +#include "Emu/RSX/Program/GLSLCommon.h"
 +#include "Emu/RSX/Program/SPIRVCommon.h"
@@ -99359,26 +99360,26 @@ index 0000000..55baaa7
 +		output_color_masks.fill(0);
 +		decompiler.Task();
 +
-+		// Core 975 + Core 980: inject output sanitization for non-bitpack color shaders to prevent 16x16 NaN/Inf bloom blocks.
-+		// Restrict bitpack detection to fs_main() AND 32-bit exports (FP16 h0..h8 exports cannot carry 32-bit uintBitsToFloat
-+		// payloads), and clamp finite outputs to [-16384, 16384] so additive blending into RGBA16Float has 4x headroom below
-+		// FP16_MAX (65504) before overflowing to +Inf (bright-yellow/black 16x16 bloom blocks in GTA V snow/headlights).
++		// Core 975 + Core 980 + Core 982: inject per-output sanitization for non-bitpack color outputs to eliminate
++		// 16x16 black (#000000) and neon-yellow (#FFFF00) HDR bloom blocks in GTA V Snow.
++		// Track bitpack taint per MRT output (r0/r2/r3/r4) instead of globally disabling all outputs when one output
++		// or temp register uses uintBitsToFloat/_builtin_pkg, use IEEE-754 integer exponent bits (0x7F800000) for
++		// NaN/Inf detection immune to fast-math, and clamp finite outputs to [-512, 512] (128x additive headroom
++		// below FP16_MAX = 65504, capping a single specular pixel's 16x16 bloom average at 2.0 while preserving HDR).
 +		const usz fs_main_pos = source.find("void fs_main()\n");
 +		const usz main_pos = (fs_main_pos != std::string::npos) ? source.find("\nvoid main()\n", fs_main_pos) : std::string::npos;
 +		const std::string_view fs_body = (fs_main_pos != std::string::npos && main_pos != std::string::npos)
 +			? std::string_view(source).substr(fs_main_pos, main_pos - fs_main_pos)
 +			: std::string_view{};
 +		const bool has_32bit_exports = (prog.ctrl & CELL_GCM_SHADER_CONTROL_32_BITS_EXPORTS) != 0;
-+		const bool has_bitpack = has_32bit_exports && (
-+			decompiler.properties.has_pkg ||
-+			(fs_body.find("uintBitsToFloat(") != std::string_view::npos));
++		const u32 tainted_outputs = pipeline_cache::bitpack_tainted_outputs(fs_body, has_32bit_exports, decompiler.properties.has_pkg);
 +		std::string pre_rop;
 +		std::string post_rop;
-+		if (!has_bitpack && prog.mrt_buffers_count >= 1)
++		if (prog.mrt_buffers_count >= 1)
 +		{
 +			for (u32 i = 0; i < prog.mrt_buffers_count && i < 4; ++i)
 +			{
-+				if (output_color_masks[i] == 0)
++				if (output_color_masks[i] == 0 || (tainted_outputs & (1u << i)) != 0u)
 +				{
 +					continue;
 +				}
@@ -99391,9 +99392,10 @@ index 0000000..55baaa7
 +			: std::string(
 +				"\nvec4 _mtl_sanitize_color(vec4 v)\n"
 +				"{\n"
-+				"	v = mix(v, vec4(0.0), isnan(v));\n"
-+				"	v = mix(v, vec4(0.0), isinf(v));\n"
-+				"	return clamp(v, vec4(-16384.0), vec4(16384.0));\n"
++				"	uvec4 bits = floatBitsToUint(v);\n"
++				"	bvec4 bad = equal(bits & uvec4(0x7F800000u), uvec4(0x7F800000u));\n"
++				"	v = mix(v, vec4(0.0), bad);\n"
++				"	return clamp(v, vec4(-512.0), vec4(512.0));\n"
 +				"}\n\n");
 +		if (const usz pos = source.find("\n// MTL_SANITIZE_HELPER\n"); pos != std::string::npos)
 +		{
@@ -104344,10 +104346,10 @@ index 0000000..3e9e1c4
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h b/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
 new file mode 100644
-index 0000000..34365e2
+index 0000000..162df01
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
-@@ -0,0 +1,353 @@
+@@ -0,0 +1,602 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -104394,7 +104396,7 @@ index 0000000..34365e2
 +	// -----------------------------------------------------------------------------------------------------------------
 +	// Archive identity
 +
-+	constexpr u32 archive_format_version = 5;  // Core 980: bump to reject pre-980 archives (Precise FP + FP16 sanitize clamp)
++	constexpr u32 archive_format_version = 6;  // Core 982: bump to reject pre-982 archives (MTLMathModeSafe FS + per-MRT bitpack taint + bit-level FP16 clamp 512)
 +	constexpr std::string_view archive_prefix = "pipelines-";
 +	// A Metal binary archive keeps the metallib extension Metal's archives use; a temporary file keeps the final
 +	// extension too (".partial" before it), in case the serializer or the loader goes by the extension.
@@ -104699,6 +104701,255 @@ index 0000000..34365e2
 +		case checkpoint_step::rename: return "rename";
 +		}
 +		return "unknown";
++	}
++
++	// Core 982: per-MRT bitpack taint analysis on decompiled RSX fragment GLSL (fs_main body).
++	// Returns a 4-bit mask of color outputs (bit 0 = col0/r0, bit 1 = col1/r2, bit 2 = col2/r3, bit 3 = col3/r4)
++	// that may carry packed integer bits via uintBitsToFloat() or _builtin_pkg() and must skip float sanitization.
++	// Conservative (monotone fixed-point + fail-closed 0xF on non-rN escape) so bitpacked outputs are never altered
++	// while unrelated HDR color outputs in the same MRT shader remain sanitized.
++	inline u32 bitpack_tainted_outputs(std::string_view fs_body, bool has_32bit_exports, bool has_pkg) noexcept
++	{
++		if (!has_32bit_exports)
++		{
++			return 0u;
++		}
++
++		const bool has_source =
++			(fs_body.find("uintBitsToFloat(") != std::string_view::npos) ||
++			(fs_body.find("_builtin_pkg(") != std::string_view::npos);
++		if (!has_source)
++		{
++			return has_pkg ? 0xFu : 0u;
++		}
++
++		const auto is_ident_char = [](char c) noexcept -> bool
++		{
++			return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
++		};
++
++		const auto parse_r_reg = [](std::string_view tok) noexcept -> int
++		{
++			if (tok.size() < 2 || tok.size() > 3 || tok[0] != 'r')
++			{
++				return -1;
++			}
++			int val = 0;
++			for (usz i = 1; i < tok.size(); ++i)
++			{
++				if (tok[i] < '0' || tok[i] > '9')
++				{
++					return -1;
++				}
++				val = val * 10 + (tok[i] - '0');
++			}
++			return (val >= 0 && val < 64) ? val : -1;
++		};
++
++		const auto expr_reads_tainted = [&](std::string_view expr, u64 tainted) noexcept -> bool
++		{
++			if (expr.find("uintBitsToFloat(") != std::string_view::npos ||
++				expr.find("_builtin_pkg(") != std::string_view::npos)
++			{
++				return true;
++			}
++			if (tainted == 0ull)
++			{
++				return false;
++			}
++			const usz n = expr.size();
++			for (usz i = 0; i < n; ++i)
++			{
++				if (expr[i] != 'r')
++				{
++					continue;
++				}
++				if (i > 0 && (is_ident_char(expr[i - 1]) || expr[i - 1] == '.'))
++				{
++					continue;
++				}
++				usz j = i + 1;
++				while (j < n && is_ident_char(expr[j]))
++				{
++					++j;
++				}
++				const int reg = parse_r_reg(expr.substr(i, j - i));
++				if (reg >= 0 && (tainted & (1ull << reg)) != 0ull)
++				{
++					return true;
++				}
++				i = j - 1;
++			}
++			return false;
++		};
++
++		struct assign_stmt
++		{
++			u8 dst_reg = 0xFFu; // 0..63 for rN, 0xFF for non-rN escape check
++			std::string_view rhs;
++		};
++
++		// Bounded stack storage (avoid heap/exceptions; fallback fail-closed if a shader exceeds 1024 assignments).
++		constexpr usz max_stmts = 1024;
++		assign_stmt stmts[max_stmts];
++		usz stmt_count = 0;
++		u64 tainted = 0ull;
++
++		usz pos = 0;
++		while (pos < fs_body.size())
++		{
++			usz line_end = fs_body.find('\n', pos);
++			if (line_end == std::string_view::npos)
++			{
++				line_end = fs_body.size();
++			}
++			std::string_view line = fs_body.substr(pos, line_end - pos);
++			pos = (line_end < fs_body.size()) ? (line_end + 1) : fs_body.size();
++
++			if (const usz comment = line.find("//"); comment != std::string_view::npos)
++			{
++				line = line.substr(0, comment);
++			}
++
++			// Split statements by ';' on the line.
++			usz spos = 0;
++			while (spos < line.size())
++			{
++				usz semi = line.find(';', spos);
++				if (semi == std::string_view::npos)
++				{
++					semi = line.size();
++				}
++				std::string_view stmt = line.substr(spos, semi - spos);
++				spos = (semi < line.size()) ? (semi + 1) : line.size();
++
++				// Find first standalone assignment '=' (skip ==, !=, <=, >=).
++				usz eq = std::string_view::npos;
++				for (usz k = 0; k < stmt.size(); ++k)
++				{
++					if (stmt[k] != '=')
++					{
++						continue;
++					}
++					const char prev = (k > 0) ? stmt[k - 1] : '\0';
++					const char next = (k + 1 < stmt.size()) ? stmt[k + 1] : '\0';
++					if (next == '=' || prev == '=' || prev == '!' || prev == '<' || prev == '>')
++					{
++						if (next == '=') ++k;
++						continue;
++					}
++					eq = k;
++					break;
++				}
++
++				if (eq == std::string_view::npos)
++				{
++					if (stmt.find("uintBitsToFloat(") != std::string_view::npos ||
++						stmt.find("_builtin_pkg(") != std::string_view::npos)
++					{
++						return 0xFu;
++					}
++					continue;
++				}
++
++				std::string_view lhs = stmt.substr(0, eq);
++				const std::string_view rhs = stmt.substr(eq + 1);
++				// Trim trailing whitespace and compound-assignment operators (+, -, *, /, |, &, ^).
++				while (!lhs.empty() && (lhs.back() == ' ' || lhs.back() == '\t' || lhs.back() == '\r' ||
++					lhs.back() == '+' || lhs.back() == '-' || lhs.back() == '*' || lhs.back() == '/' ||
++					lhs.back() == '|' || lhs.back() == '&' || lhs.back() == '^'))
++				{
++					lhs.remove_suffix(1);
++				}
++
++				// Strip trailing swizzle/subscript (e.g., "r2.xy" -> "r2") to recover destination identifier.
++				usz end_tok = lhs.size();
++				while (end_tok > 0)
++				{
++					// Find last token separated by whitespace or punctuation other than '.'
++					usz start_tok = end_tok;
++					while (start_tok > 0 && is_ident_char(lhs[start_tok - 1]))
++					{
++						--start_tok;
++					}
++					if (start_tok > 0 && lhs[start_tok - 1] == '.')
++					{
++						end_tok = start_tok - 1;
++						continue;
++					}
++					lhs = lhs.substr(start_tok, end_tok - start_tok);
++					break;
++				}
++
++				const int reg = parse_r_reg(lhs);
++				if (reg >= 0)
++				{
++					if (expr_reads_tainted(rhs, 0ull))
++					{
++						tainted |= (1ull << reg);
++					}
++					if (stmt_count >= max_stmts)
++					{
++						return 0xFu;
++					}
++					stmts[stmt_count++] = { static_cast<u8>(reg), rhs };
++				}
++				else
++				{
++					if (expr_reads_tainted(rhs, 0ull))
++					{
++						return 0xFu;
++					}
++					if (stmt_count >= max_stmts)
++					{
++						return 0xFu;
++					}
++					stmts[stmt_count++] = { 0xFFu, rhs };
++				}
++			}
++		}
++
++		// Monotone fixed-point propagation through rN registers (flow-insensitive, handles loops/branches).
++		for (u32 iter = 0; iter < 16; ++iter)
++		{
++			bool changed = false;
++			for (usz i = 0; i < stmt_count; ++i)
++			{
++				const u8 dst = stmts[i].dst_reg;
++				if (dst >= 64u || (tainted & (1ull << dst)) != 0ull)
++				{
++					continue;
++				}
++				if (expr_reads_tainted(stmts[i].rhs, tainted))
++				{
++					tainted |= (1ull << dst);
++					changed = true;
++				}
++			}
++			if (!changed)
++			{
++				break;
++			}
++		}
++
++		// Fail closed if any tainted rN register escaped into a non-rN variable.
++		if (tainted != 0ull)
++		{
++			for (usz i = 0; i < stmt_count; ++i)
++			{
++				if (stmts[i].dst_reg == 0xFFu && expr_reads_tainted(stmts[i].rhs, tainted))
++				{
++					return 0xFu;
++				}
++			}
++		}
++
++		u32 out_mask = 0u;
++		if (tainted & (1ull << 0)) out_mask |= (1u << 0); // r0 -> col0
++		if (tainted & (1ull << 2)) out_mask |= (1u << 1); // r2 -> col1
++		if (tainted & (1ull << 3)) out_mask |= (1u << 2); // r3 -> col2
++		if (tainted & (1ull << 4)) out_mask |= (1u << 3); // r4 -> col3
++		return out_mask;
 +	}
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLPipelineState.cpp b/rpcs3/Emu/RSX/Metal/MTLPipelineState.cpp
@@ -105307,10 +105558,10 @@ index 0000000..4973e36
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp b/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp
 new file mode 100644
-index 0000000..66507cc
+index 0000000..9363789
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp
-@@ -0,0 +1,443 @@
+@@ -0,0 +1,446 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M2.2): program cache traits and pipeline builds of the native Metal 4 renderer.
 +
@@ -105461,7 +105712,10 @@ index 0000000..66507cc
 +				{
 +					if (!variant.library && variant.library_error.empty())
 +					{
-+						variant.library = compile_library(g_environment.compiler, variant.msl.msl, { g_environment.fast_math, false }, variant.library_error);
++						// Core 982: compile RSX fragment libraries with strict IEEE-754 math (MTLMathModeSafe +
++						// MTLMathFloatingPointFunctionsPrecise), matching MoltenVK's MVK_CONFIG_FAST_MATH_ON_DEMAND.
++						// MTLMathModeRelaxed allowed FMA/reassociation NaN/Inf explosions in GTA V Snow 16x16 HDR bloom.
++						variant.library = compile_library(g_environment.compiler, variant.msl.msl, { false, false }, variant.library_error);
 +						if (!variant.library)
 +						{
 +							g_counters.library_failures++;
@@ -114721,10 +114975,10 @@ index 0000000..e6b00fd
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
 new file mode 100644
-index 0000000..77b33e3
+index 0000000..a214e7b
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
-@@ -0,0 +1,498 @@
+@@ -0,0 +1,547 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M5): host unit test of the Metal renderer's shader and pipeline cache rules
 +// (MTLPipelineCache.h):
@@ -114825,7 +115079,7 @@ index 0000000..77b33e3
 +		a.device = "Apple A17 Pro GPU";
 +		a.system = "Version 26.1 (Build 23B85)";
 +		check(a.version == archive_format_version, "the identity carries the archive format version");
-+		check(identity_text(a) == "RPCS3 Metal 4 pipeline archive\nversion=5\ndevice=Apple A17 Pro GPU\nsystem=Version 26.1 (Build 23B85)\n",
++		check(identity_text(a) == "RPCS3 Metal 4 pipeline archive\nversion=6\ndevice=Apple A17 Pro GPU\nsystem=Version 26.1 (Build 23B85)\n",
 +			"sidecar text: one field per line");
 +
 +		const std::string base = archive_base_name(a);
@@ -115204,6 +115458,54 @@ index 0000000..77b33e3
 +
 +		check(std::string(checkpoint_step_name(checkpoint_step::serialize)) == "serialization", "step names for the log");
 +	}
++
++	// ------------------------------------------------------------------------------------------------------------------
++	void test_bitpack_taint()
++	{
++		// FP16 exports never carry 32-bit bitpacks.
++		check(bitpack_tainted_outputs("void fs_main()\n{\n\tr0.x = uintBitsToFloat(1u);\n}\n", false, true) == 0u,
++			"FP16 exports never taint outputs");
++		// Clean 32-bit shader.
++		check(bitpack_tainted_outputs("void fs_main()\n{\n\tr0 = vec4(1.0);\n\tr2 = vec4(2.0);\n}\n", true, false) == 0u,
++			"clean 32-bit shader taints no output");
++		// Single MRT bitpack on r2 (col1) leaves r0 (col0), r3 (col2), r4 (col3) sanitized.
++		check(bitpack_tainted_outputs(
++			"void fs_main()\n{\n"
++			"\tr0 = specular_hdr;\n"
++			"\tr2.x = uintBitsToFloat(packUnorm4x8(n));\n"
++			"\tr3 = vec4(0.5);\n"
++			"}\n", true, false) == (1u << 1),
++			"bitpack in r2 taints only col1");
++		// Transitive propagation through temp registers, including reverse order in a loop, without false prefix match (r1 vs r10).
++		check(bitpack_tainted_outputs(
++			"void fs_main()\n{\n"
++			"\tfor (int i = 0; i < 2; ++i) {\n"
++			"\t\tr4 = r10;\n"
++			"\t\tr10.xy = r5.xy;\n"
++			"\t\tr5.x = _builtin_pkg(v);\n"
++			"\t}\n"
++			"\tr0 = r1;\n" // r1 is NOT tainted despite r10 being tainted
++			"}\n", true, true) == (1u << 3),
++			"transitive loop taint r5->r10->r4 without r1/r10 prefix collision");
++		// Pack/unpack inside a temp register that never reaches r0/r2/r3/r4 leaves all color outputs sanitized.
++		check(bitpack_tainted_outputs(
++			"void fs_main()\n{\n"
++			"\tr5.x = _builtin_pkg(v);\n"
++			"\tr0 = vec4(1.0);\n"
++			"}\n", true, true) == 0u,
++			"unused temp bitpack leaves all MRT outputs sanitized");
++		// Escape into a non-rN local variable fails closed (all 4 outputs marked tainted).
++		check(bitpack_tainted_outputs(
++			"void fs_main()\n{\n"
++			"\tr5.x = uintBitsToFloat(1u);\n"
++			"\tfloat escaped = r5.x;\n"
++			"\tr0.x = escaped;\n"
++			"}\n", true, false) == 0xFu,
++			"non-rN variable escape fails closed to 0xF");
++		// has_pkg without recognizable token fails closed.
++		check(bitpack_tainted_outputs("void fs_main()\n{\n\tr0 = vec4(1.0);\n}\n", true, true) == 0xFu,
++			"unrecognized pkg token fails closed to 0xF");
++	}
 +}
 +
 +int main()
@@ -115213,6 +115515,7 @@ index 0000000..77b33e3
 +	test_rejection_rules();
 +	test_rate_limit();
 +	test_checkpoint_sequence();
++	test_bitpack_taint();
 +
 +	if (g_failures)
 +	{
