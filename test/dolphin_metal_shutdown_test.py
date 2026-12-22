@@ -566,6 +566,14 @@ class DolphinMetalShutdownTests(unittest.TestCase):
             encoding='utf-8')
         self.assertIn('DOLMenuInternalSettings', menu)
         self.assertIn('DOLInternalSettingsText(', menu)
+        # Segment 57 Metal 4 16-bit TEV ALU + half4 sample conversion contract
+        self.assertIn('def patch_metal_16bit_tev_shaders(root: Path) -> None:', patch_src)
+        self.assertIn('patch_metal_16bit_tev_shaders(root)', patch_src)
+        self.assertIn('tevLerp16(i16vec3 a, i16vec3 b, i16vec3 c, uint16_t bias)', patch_src)
+        self.assertIn('tevLerp16Scale(i16vec3 a, i16vec3 b, i16vec3 c, uint shift, uint bias)', patch_src)
+        self.assertIn('i16vec4(round(f16vec4(texture(tex, coords, lod_bias)) * float16_t(255.0)))', patch_src)
+        self.assertIn('ocol0.rgb = float3(prev.rgb >> i16vec3(int16_t(2))) / 63.0;', patch_src)
+        self.assertIn('ocol0.rgb = float3(f16vec3(prev.rgb) * float16_t(1.0 / 255.0));', patch_src)
 
 
 if __name__ == '__main__':
