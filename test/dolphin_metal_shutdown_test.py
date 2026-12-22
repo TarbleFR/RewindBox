@@ -533,6 +533,8 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('struct CompactInstOperands', cir_h)
         self.assertIn('struct FastFpHandlers;', cir_h)
         self.assertIn('struct CachedInterpreter::FastFpHandlers', cir)
+        self.assertIn('CI_SLOW_DISPATCH(', cir)
+        self.assertIn('u8 counter_reg;', cir_h)
         self.assertIn('LoadStoreFastPsqQuantized(', cir)
         self.assertIn('InterpretDirectDisasm(', cir)
         self.assertIn('skip directly to next event gap in CoreTimingManager::Idle', patch_src)

@@ -1836,10 +1836,11 @@ struct CopyLoopMatch
   u32 stride = 0;
   u16 elem_size = 0;     // 1 (lbz/stb), 2 (lhz/sth), 4 (lwz/stw), 8 (lfd/stfd)
   s16 first_offset = 0;  // 0 for addi form, elem_size for pre-decremented update form
+  u8 counter_reg = 0xFF;  // 0xFF = CTR (bdnz), 1..31 = GPR (subic. rC, rC, 1; bne)
 };
 
 // RewindBox CIR+: recognize counted RAM-to-RAM memcpy loops (Metrowerks __copy_longs_aligned /
-// lwzu+stwu+bdnz / lbzu+stbu+bdnz / lhzu+sthu+bdnz / lfdu+stfdu+bdnz / unrolled addi or update).
+// lwzu+stwu+bdnz / lbzu+stbu+bdnz / lhzu+sthu+bdnz / lfdu+stfdu+bdnz / subic.+bne byte/word copies).
 static CopyLoopMatch RecognizeCopyLoop(const PPCAnalyst::CodeOp* code, u32 num_insts, u32 block_start)
 {
   CopyLoopMatch m;
@@ -1850,25 +1851,48 @@ static CopyLoopMatch RecognizeCopyLoop(const PPCAnalyst::CodeOp* code, u32 num_i
   const UGeckoInstruction br = br_op.inst;
   if (br.OPCD != 16 || br.LK != 0)
     return m;
-  if ((br.BO & BO_DONT_DECREMENT_FLAG) != 0 || (br.BO & BO_BRANCH_IF_CTR_0) != 0 ||
-      (br.BO & BO_DONT_CHECK_CONDITION) == 0)
-    return m;
   if (br_op.branchTo != block_start || br_op.regsOut != BitSet32{})
     return m;
+
+  u8 counter_reg = 0xFF;
+  u32 tail_end = num_insts - 1;
+  const bool is_bdnz = (br.BO & BO_DONT_DECREMENT_FLAG) == 0 &&
+                       (br.BO & BO_BRANCH_IF_CTR_0) == 0 &&
+                       (br.BO & BO_DONT_CHECK_CONDITION) != 0;
+  if (!is_bdnz)
+  {
+    // Accept `subic. rC, rC, 1; bne cr0 -> block_start` (e.g. MKW 0x80005f4c byte copy loop).
+    const bool is_bne_cr0 = (br.BO & BO_DONT_DECREMENT_FLAG) != 0 &&
+                            (br.BO & BO_DONT_CHECK_CONDITION) == 0 && (br.BO & 0x08) == 0 &&
+                            br.BI == 2;
+    if (!is_bne_cr0 || num_insts < 4)
+      return m;
+    const PPCAnalyst::CodeOp& dec_op = code[num_insts - 2];
+    const UGeckoInstruction dec = dec_op.inst;
+    if (dec.OPCD != 13 || dec.RD == 0 || dec.RA != dec.RD ||
+        static_cast<s16>(dec.SIMM_16) != -1 ||
+        dec_op.regsOut != BitSet32{static_cast<int>(dec.RD)})
+    {
+      return m;
+    }
+    counter_reg = static_cast<u8>(dec.RD);
+    tail_end = num_insts - 2;
+  }
 
   bool has_addis = false;
   u32 addi_r0 = 0;
   u32 addi_r1 = 0;
   u32 addi_stride = 0;
-  u32 body_end = num_insts - 1;
-  if (num_insts >= 5 && code[num_insts - 2].inst.OPCD == 14 && code[num_insts - 3].inst.OPCD == 14)
+  u32 body_end = tail_end;
+  if (tail_end >= 4 && code[tail_end - 1].inst.OPCD == 14 && code[tail_end - 2].inst.OPCD == 14)
   {
-    const auto& a0 = code[num_insts - 3];
-    const auto& a1 = code[num_insts - 2];
+    const auto& a0 = code[tail_end - 2];
+    const auto& a1 = code[tail_end - 1];
     const s32 s0 = static_cast<s32>(a0.inst.SIMM_16);
     const s32 s1 = static_cast<s32>(a1.inst.SIMM_16);
     if (a0.inst.RD == 0 || a0.inst.RA != a0.inst.RD || a1.inst.RD == 0 || a1.inst.RA != a1.inst.RD ||
         a0.inst.RD == a1.inst.RD || s0 <= 0 || s0 != s1 ||
+        (counter_reg != 0xFF && (a0.inst.RD == counter_reg || a1.inst.RD == counter_reg)) ||
         a0.regsOut != BitSet32{static_cast<int>(a0.inst.RD)} ||
         a1.regsOut != BitSet32{static_cast<int>(a1.inst.RD)})
       return m;
@@ -1876,7 +1900,7 @@ static CopyLoopMatch RecognizeCopyLoop(const PPCAnalyst::CodeOp* code, u32 num_i
     addi_r0 = a0.inst.RD;
     addi_r1 = a1.inst.RD;
     addi_stride = static_cast<u32>(s0);
-    body_end = num_insts - 3;
+    body_end = tail_end - 2;
   }
 
   if (body_end < 2 || (body_end & 1u) != 0)
@@ -1950,7 +1974,9 @@ static CopyLoopMatch RecognizeCopyLoop(const PPCAnalyst::CodeOp* code, u32 num_i
         src_updated = true;
       }
       const u32 rt = ins.RD;
-      if (!is_fp && (rt == reg_src || (reg_dst != 0 && rt == reg_dst)))
+      if (!is_fp &&
+          (rt == reg_src || (reg_dst != 0 && rt == reg_dst) ||
+           (counter_reg != 0xFF && rt == counter_reg)))
         return m;
       const u32 bit = 1u << slot;
       if ((seen_loads & bit) != 0)
@@ -1994,6 +2020,8 @@ static CopyLoopMatch RecognizeCopyLoop(const PPCAnalyst::CodeOp* code, u32 num_i
   const u32 full_mask = (1u << pairs) - 1u;
   if (reg_src == 0 || reg_dst == 0 || reg_src == reg_dst)
     return m;
+  if (counter_reg != 0xFF && (reg_src == counter_reg || reg_dst == counter_reg))
+    return m;
   if (seen_loads != full_mask || seen_stores != full_mask)
     return m;
   if (has_addis)
@@ -2014,6 +2042,7 @@ static CopyLoopMatch RecognizeCopyLoop(const PPCAnalyst::CodeOp* code, u32 num_i
   m.stride = stride;
   m.elem_size = elem_size;
   m.first_offset = first_offset;
+  m.counter_reg = counter_reg;
   return m;
 }
 }  // namespace
@@ -4274,7 +4303,37 @@ template <CIMemKind kind, bool indexed, bool update>
       return;
   }
   const UGeckoInstruction inst{m.imm};
-  Interpreter::GetInterpreterOp(inst)(*s_interpreter, inst);
+  // RewindBox CIR+: compile-time direct Interpreter::* dispatch avoids GetInterpreterOp table
+  // decode + indirect call on every MMIO poll (e.g. MKW 0x8015d3fc DSPCheckMailToDSP lhz 0xCC005000).
+#define CI_SLOW_DISPATCH(BASE)                                                                     \
+  do                                                                                               \
+  {                                                                                                \
+    if constexpr (indexed && update)                                                               \
+      Interpreter::BASE##ux(*s_interpreter, inst);                                                 \
+    else if constexpr (indexed)                                                                    \
+      Interpreter::BASE##x(*s_interpreter, inst);                                                  \
+    else if constexpr (update)                                                                     \
+      Interpreter::BASE##u(*s_interpreter, inst);                                                  \
+    else                                                                                           \
+      Interpreter::BASE(*s_interpreter, inst);                                                     \
+  } while (false)
+  if constexpr (kind == CIMemKind::LWZ)
+    CI_SLOW_DISPATCH(lwz);
+  else if constexpr (kind == CIMemKind::LBZ)
+    CI_SLOW_DISPATCH(lbz);
+  else if constexpr (kind == CIMemKind::LHZ)
+    CI_SLOW_DISPATCH(lhz);
+  else if constexpr (kind == CIMemKind::LHA)
+    CI_SLOW_DISPATCH(lha);
+  else if constexpr (kind == CIMemKind::STW)
+    CI_SLOW_DISPATCH(stw);
+  else if constexpr (kind == CIMemKind::STB)
+    CI_SLOW_DISPATCH(stb);
+  else if constexpr (kind == CIMemKind::STH)
+    CI_SLOW_DISPATCH(sth);
+  else
+    Interpreter::GetInterpreterOp(inst)(*s_interpreter, inst);
+#undef CI_SLOW_DISPATCH
 }
 
 }  // namespace
@@ -6940,11 +6999,16 @@ s32 CachedInterpreter::StoreLoopFill(std::ostream& stream, const StoreLoopFillOp
 s32 CachedInterpreter::CopyLoopFast(PowerPC::PowerPCState& ppc_state,
                                     const CopyLoopFastOperands& operands)
 {
-  const auto& [reg_src, reg_dst, stride, current_pc, per_iter_cycles, elem_size, first_offset] =
-      operands;
+  const u32 stride = operands.stride;
+  const u32 per_iter_cycles = operands.per_iter_cycles;
+  const u16 elem_size = operands.elem_size;
+  const s16 first_offset = operands.first_offset;
+  const u32 reg_src = operands.reg_src;
+  const u32 reg_dst = operands.reg_dst;
+  const u8 counter_reg = operands.counter_reg;
   const s32 normal_distance = sizeof(AnyCallback) + sizeof(operands);
 
-  const u32 count = CTR(ppc_state);
+  const u32 count = (counter_reg == 0xFF) ? CTR(ppc_state) : ppc_state.gpr[counter_reg];
   if (count <= 1 || ppc_state.msr.LE)
     return normal_distance;
   if (elem_size == 8 && !ppc_state.msr.FP)
@@ -6998,7 +7062,10 @@ s32 CachedInterpreter::CopyLoopFast(PowerPC::PowerPCState& ppc_state,
 
   ppc_state.gpr[reg_src] = src_base + total;
   ppc_state.gpr[reg_dst] = dst_base + total;
-  CTR(ppc_state) = 1;
+  if (counter_reg == 0xFF)
+    CTR(ppc_state) = 1;
+  else
+    ppc_state.gpr[counter_reg] = 1;
   ppc_state.downcount -= static_cast<s32>(bulk_count * per_iter_cycles);
   s_copy_ff_hits.fetch_add(1, std::memory_order_relaxed);
   s_copy_ff_iters.fetch_add(bulk_count, std::memory_order_relaxed);
@@ -7008,9 +7075,10 @@ s32 CachedInterpreter::CopyLoopFast(PowerPC::PowerPCState& ppc_state,
 
 s32 CachedInterpreter::CopyLoopFast(std::ostream& stream, const CopyLoopFastOperands& operands)
 {
-  fmt::print(stream, "CopyLoopFast(rSrc=r{}, rDst=r{}, stride={}, elem={}, off={}) at PC={:#010x}\n",
-             operands.reg_src, operands.reg_dst, operands.stride, operands.elem_size,
-             operands.first_offset, operands.current_pc);
+  fmt::print(stream,
+             "CopyLoopFast(rSrc=r{}, rDst=r{}, cnt={}, stride={}, elem={}, off={}) at PC={:#010x}\n",
+             operands.reg_src, operands.reg_dst, operands.counter_reg, operands.stride,
+             operands.elem_size, operands.first_offset, operands.current_pc);
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
@@ -7502,8 +7570,10 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
       }
       if (copy_loop.matched && i == 0)
       {
-        Write(CopyLoopFast, {copy_loop.reg_src, copy_loop.reg_dst, copy_loop.stride, js.compilerPC,
-                             copy_loop_per_iter, copy_loop.elem_size, copy_loop.first_offset});
+        Write(CopyLoopFast,
+              {copy_loop.stride, js.compilerPC, copy_loop_per_iter, copy_loop.elem_size,
+               copy_loop.first_offset, static_cast<u8>(copy_loop.reg_src),
+               static_cast<u8>(copy_loop.reg_dst), copy_loop.counter_reg, 0, 0});
       }
       // iCube: emit the cache-management loop fast-forward callback ALONGSIDE the records, immediately
       // before the first dcbX (i == 0). The unchanged dcbX/addi/bdnz records that follow run the FINAL

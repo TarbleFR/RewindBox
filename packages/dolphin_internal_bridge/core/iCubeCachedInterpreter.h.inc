@@ -890,13 +890,16 @@ struct CachedInterpreter::StoreLoopFillOperands
 
 struct CachedInterpreter::CopyLoopFastOperands
 {
-  u32 reg_src;
-  u32 reg_dst;
   u32 stride;
   u32 current_pc;
   u32 per_iter_cycles;
   u16 elem_size;
   s16 first_offset;
+  u8 reg_src;
+  u8 reg_dst;
+  u8 counter_reg;  // 0xFF = CTR (bdnz), 1..31 = GPR (subic. + bne)
+  u8 pad;
+  u32 pad2;
 };
 
 // iCube: payload for the cache-management loop fast-forward (MAIN_CIR_CACHE_LOOP_FF). Trivially
