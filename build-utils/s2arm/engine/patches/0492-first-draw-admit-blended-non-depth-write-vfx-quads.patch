@@ -1,0 +1,82 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index e04efb8d..392aa809 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -19759,7 +19759,7 @@ static uint64_t g_rb_first_refused[RB_FIRST_REFUSAL_COUNT];
+ static uint64_t g_rb_first_pass_why[RB_FPASS_COUNT];
+ static uint64_t g_rb_first_basic_why[RB_FBASIC_COUNT];
+ static uint32_t g_rb_first_basic_flags;
+-static _Atomic int g_rb_first_lazy_clear_opt, g_rb_first_stencil_ro_opt, g_rb_first_defer_enqueue_opt, g_rb_first_view_relax_opt, g_rb_first_vis_dead_opt, g_rb_first_copy_span_opt, g_rb_first_small_safe_opt, g_rb_first_flight_window_opt, g_rb_first_depth_only_opt;
++static _Atomic int g_rb_first_lazy_clear_opt, g_rb_first_stencil_ro_opt, g_rb_first_defer_enqueue_opt, g_rb_first_view_relax_opt, g_rb_first_vis_dead_opt, g_rb_first_copy_span_opt, g_rb_first_small_safe_opt, g_rb_first_small_nodt_opt, g_rb_first_flight_window_opt, g_rb_first_depth_only_opt;
+ static int rb_first_lazy_clear_on(void) { return rb_pacing_setting(&g_rb_first_lazy_clear_opt, "S2A_RB_FIRST_LAZY_CLEAR"); }
+ static int rb_first_stencil_ro_on(void) { return rb_pacing_setting(&g_rb_first_stencil_ro_opt, "S2A_RB_FIRST_STENCIL_RO"); }
+ static int rb_first_defer_enqueue_on(void) { return rb_pacing_setting(&g_rb_first_defer_enqueue_opt, "S2A_RB_FIRST_DEFER_ENQUEUE"); }
+@@ -19767,6 +19767,7 @@ static int rb_first_view_relax_on(void) { return rb_pacing_setting(&g_rb_first_v
+ static int rb_first_vis_dead_on(void) { return rb_pacing_setting(&g_rb_first_vis_dead_opt, "S2A_RB_FIRST_VIS_DEAD"); }
+ static int rb_first_copy_span_on(void) { return rb_pacing_setting(&g_rb_first_copy_span_opt, "S2A_RB_FIRST_COPY_SPAN"); }
+ static int rb_first_small_safe_on(void) { return rb_pacing_setting(&g_rb_first_small_safe_opt, "S2A_RB_FIRST_SMALL_SAFE"); }
++static int rb_first_small_nodt_on(void) { return rb_pacing_setting(&g_rb_first_small_nodt_opt, "S2A_RB_FIRST_SMALL_NODT"); }
+ static int rb_first_flight_window_on(void) { return rb_pacing_setting(&g_rb_first_flight_window_opt, "S2A_RB_FIRST_FLIGHT_WINDOW"); }
+ static int rb_first_depth_only_on(void) { return rb_pacing_setting(&g_rb_first_depth_only_opt, "S2A_RB_FIRST_DEPTH_ONLY"); }
+ static int rb_first_reject(int cause) { ++g_rb_first_refused[cause]; return 0; }
+@@ -32888,15 +32889,19 @@ static int rb_first_scene(const p_draw_idx *di) {
+                       S.ds.df == NVN_DEPTH_FUNC_ALWAYS || S.ds.df == NVN_DEPTH_FUNC_NEVER))
+         return rb_first_basic_no(RB_FBASIC_NOREC, 0);
+     if (!di->ind && (di->count <= 6 || di->instances <= 0)) {
+-        // RewindBox (patch 0456): admit instanced quads/particles (instances > 1) and depth-tested
+-        // fully alpha-blended 3D VFX quads (count >= 4, blended on every written color slot), while
+-        // keeping fullscreen triangles (count == 3), opaque quads/blits, and 2D HUD overlays exact.
++        // RewindBox (patch 0456 / 0492): admit instanced quads/particles (instances > 1),
++        // depth-tested fully alpha-blended 3D VFX quads, and non-depth-writing fully blended
++        // VFX/sprite quads (count >= 4, !S.ds.dw, blended on every written color slot), while
++        // keeping fullscreen triangles (count == 3), opaque quads/blits, depth-writing quads
++        // without depth test, display targets, and non-recurring/unfresh passes exact.
+         int small_ok = 0;
+         if (recovery && rb_first_small_safe_on() && di->count >= 3 && di->instances > 0) {
+             if (di->instances > 1) {
+                 small_ok = 1;
+-            } else if (di->count >= 4 && depth && S.ds.dt &&
+-                       S.ds.df != NVN_DEPTH_FUNC_ALWAYS && S.ds.df != NVN_DEPTH_FUNC_NEVER) {
++            } else if (di->count >= 4 &&
++                       ((depth && S.ds.dt &&
++                         S.ds.df != NVN_DEPTH_FUNC_ALWAYS && S.ds.df != NVN_DEPTH_FUNC_NEVER) ||
++                        (!S.ds.dw && rb_first_small_nodt_on()))) {
+                 int any_wr = 0, all_bl = 1;
+                 for (int i = 0; i < R.rt.n; i++) {
+                     if (!R.rt.color[i] || !((S.chmask.mask >> (4 * i)) & 15)) continue;
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 62775b6f..326a21af 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -288,7 +288,7 @@ int nvn_be_shutdown_session(void) {
+     g_geo_program = nil; g_pso_fsfn = nil; g_pso_lmap = NULL;
+     atomic_store(&g_rb_first_recovery_option,0); atomic_store(&g_rb_first_draw_option,0); g_rb_first_ro=nil; g_rb_first_indexed=NULL;
+     atomic_store(&g_rb_first_lazy_clear_opt,0); atomic_store(&g_rb_first_stencil_ro_opt,0); atomic_store(&g_rb_first_defer_enqueue_opt,0); atomic_store(&g_rb_first_view_relax_opt,0);
+-    atomic_store(&g_rb_first_vis_dead_opt,0); atomic_store(&g_rb_first_copy_span_opt,0); atomic_store(&g_rb_first_small_safe_opt,0); atomic_store(&g_rb_first_flight_window_opt,0);
++    atomic_store(&g_rb_first_vis_dead_opt,0); atomic_store(&g_rb_first_copy_span_opt,0); atomic_store(&g_rb_first_small_safe_opt,0); atomic_store(&g_rb_first_small_nodt_opt,0); atomic_store(&g_rb_first_flight_window_opt,0);
+     atomic_store(&g_rb_first_fresh_mem_opt,0); atomic_store(&g_rb_first_depth_only_opt,0);
+     atomic_store(&g_rb_warm_idle_default_opt,0); atomic_store(&g_rb_warm_idle_since,0);
+     g_rb_first_snap=g_rb_first_live=NULL; g_rb_first_st_live[0]=g_rb_first_st_live[1]=NULL; g_rb_first_st_snap[0]=g_rb_first_st_snap[1]=NULL;
+diff --git a/graphics/nvn/tests/rb_first_draw_flight.inc b/graphics/nvn/tests/rb_first_draw_flight.inc
+index a309fd57..7feac3c6 100644
+--- a/graphics/nvn/tests/rb_first_draw_flight.inc
++++ b/graphics/nvn/tests/rb_first_draw_flight.inc
+@@ -226,7 +226,17 @@ static void rb_test_first_draw(void) {
+     CHECK(!rb_first_scene(&di),"partially opaque small quad stays exact");
+     di.count=3; S.color.blend_en=3;
+     CHECK(!rb_first_scene(&di),"blended fullscreen triangle stays exact");
+-    di.count=72; di.instances=1; S.color.blend_en=0;
++    // Patch 0492: non-depth-writing blended small quads without depth test stay eligible
++    // while opaque quads, fullscreen triangles, and depth-writing quads without depth test stay exact.
++    R.rt.n=1; R.rt.depth=NULL; S.ds.dt=0; S.ds.dw=0; di.count=6; di.instances=1; S.color.blend_en=1;
++    CHECK(rb_first_scene(&di),"non-depth-writing blended small quad without depth test is eligible");
++    S.color.blend_en=0;
++    CHECK(!rb_first_scene(&di),"opaque small quad without depth test stays exact");
++    di.count=3; S.color.blend_en=1;
++    CHECK(!rb_first_scene(&di),"blended fullscreen triangle without depth test stays exact");
++    di.count=6; R.rt.depth=&depth; S.ds.dt=0; S.ds.dw=1; S.color.blend_en=1;
++    CHECK(!rb_first_scene(&di),"depth-writing blended small quad without depth test stays exact");
++    R.rt.n=2; S.ds.dt=1; S.ds.dw=0; di.count=72; di.instances=1; S.color.blend_en=0;
+     // Patch 0445: base-equivalent attachment views (dsmode, swizzle, nlevels=0, nlayers=0) stay eligible,
+     // while non-zero subresource offsets or format mismatches remain exact.
+     R.rt.has_dview=1; R.rt.dview=(view_t){.set_dsmode=1,.dsmode=1,.set_levels=1,.base_level=0,.nlevels=0,.set_layers=1,.min_layer=0,.nlayers=0};
