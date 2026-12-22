@@ -214,7 +214,7 @@ constexpr MTLBlendFactor SanitizeDestBlendFactor(MTLBlendFactor f) noexcept {
 }
 
 constexpr u32 kManifestMagic = 0x504D4252u; // "RBMP"
-constexpr u32 kManifestVersion = 15u;
+constexpr u32 kManifestVersion = 16u;
 constexpr u32 kMaxManifestVs = 4096u;
 constexpr u32 kMaxManifestFs = 8192u;
 constexpr u32 kMaxManifestPso = 16384u;
@@ -580,13 +580,15 @@ PipelineCache::~PipelineCache() {
     SaveBinaryArchive();
     ClearMemoryCaches();
     @autoreleasepool {
-        std::scoped_lock c4_lk{compile4_mutex, compile_lib4_mutex};
+        std::scoped_lock c4_lk{compile4_mutex, compile_lib4_mutexes[0], compile_lib4_mutexes[1]};
         std::unique_lock clk{serializer4_mutex};
         std::unique_lock lk{archive_mutex};
         read_archives4.clear();
         compiler4_capturing = nil;
         compiler4_twin = nil;
-        compiler4_lib = nil;
+        for (auto& c : compiler4_libs) {
+            c = nil;
+        }
         serializer4 = nil;
         write_archive = nil;
         read_archives.clear();
@@ -668,7 +670,7 @@ void PipelineCache::OpenBinaryArchive() {
     workers.WaitForRequests();
     archive_worker.WaitForRequests();
     stop_prewarm.store(false, std::memory_order_release);
-    std::scoped_lock c4_lk{compile4_mutex, compile_lib4_mutex};
+    std::scoped_lock c4_lk{compile4_mutex, compile_lib4_mutexes[0], compile_lib4_mutexes[1]};
     std::unique_lock clk{serializer4_mutex};
     std::unique_lock lk{archive_mutex};
     @autoreleasepool {
@@ -700,7 +702,9 @@ void PipelineCache::OpenBinaryArchive() {
                 session_captured_pso_keys4.clear();
                 compiler4_capturing = nil;
                 compiler4_twin = nil;
-                compiler4_lib = nil;
+                for (auto& c : compiler4_libs) {
+                    c = nil;
+                }
                 serializer4 = nil;
                 active_write_shard_path.clear();
 
@@ -714,9 +718,12 @@ void PipelineCache::OpenBinaryArchive() {
                 NSError* cerr = nil;
                 compiler4_twin = [dev newCompilerWithDescriptor:twin_desc error:&cerr];
 
-                MTL4CompilerDescriptor* lib_desc = [[MTL4CompilerDescriptor alloc] init];
-                lib_desc.label = @"AzaharMetal.LibCompiler4";
-                compiler4_lib = [dev newCompilerWithDescriptor:lib_desc error:&cerr];
+                for (std::size_t slot = 0; slot < kCompileLib4Slots; ++slot) {
+                    MTL4CompilerDescriptor* lib_desc = [[MTL4CompilerDescriptor alloc] init];
+                    lib_desc.label =
+                        [NSString stringWithFormat:@"AzaharMetal.LibCompiler4.%zu", slot];
+                    compiler4_libs[slot] = [dev newCompilerWithDescriptor:lib_desc error:&cerr];
+                }
 
                 MTL4CompilerDescriptor* cap_desc = [[MTL4CompilerDescriptor alloc] init];
                 cap_desc.label = @"AzaharMetal.PsoCaptureCompiler4";
@@ -924,6 +931,7 @@ void PipelineCache::PrewarmFromManifest() {
         r.alpha_test_never = (flags & 8u) != 0;
         r.depth_only_noop = (flags & 16u) != 0;
         r.gas_mode = (flags & 32u) != 0;
+        r.uses_lighting = (flags & 64u) != 0;
         loaded_fs.push_back(std::move(r));
     }
 
@@ -1039,6 +1047,7 @@ void PipelineCache::PrewarmFromManifest() {
             entry->alpha_test_never = r.alpha_test_never;
             entry->depth_only_noop = r.depth_only_noop;
             entry->gas_mode = r.gas_mode;
+            entry->uses_lighting = r.uses_lighting;
             entry->used_tex_mask = r.used_tex_mask;
             entry->msl_source = std::move(r.msl_source);
             entry->has_source.store(!entry->msl_source.empty(), std::memory_order_relaxed);
@@ -1296,7 +1305,8 @@ void PipelineCache::SaveManifestNow() {
                                              (r.is_shadow ? 4u : 0u) |
                                              (r.alpha_test_never ? 8u : 0u) |
                                              (r.depth_only_noop ? 16u : 0u) |
-                                             (r.gas_mode ? 32u : 0u));
+                                             (r.gas_mode ? 32u : 0u) |
+                                             (r.uses_lighting ? 64u : 0u));
             WritePod(out, flags);
             WritePod(out, r.used_tex_mask);
             WriteString(out, r.msl_source);
@@ -1826,18 +1836,19 @@ void PipelineCache::TrimTransientMemory() {
                     }
                 }
             }
-            {
-                std::unique_lock lib_lk{compile_lib4_mutex, std::try_to_lock};
+            for (std::size_t slot = 0; slot < kCompileLib4Slots; ++slot) {
+                std::unique_lock lib_lk{compile_lib4_mutexes[slot], std::try_to_lock};
                 if (lib_lk.owns_lock()) {
                     @autoreleasepool {
                         if (id<MTLDevice> dev = instance.GetDevice()) {
                             MTL4CompilerDescriptor* lib_desc =
                                 [[MTL4CompilerDescriptor alloc] init];
-                            lib_desc.label = @"AzaharMetal.LibCompiler4";
+                            lib_desc.label = [NSString
+                                stringWithFormat:@"AzaharMetal.LibCompiler4.%zu", slot];
                             NSError* cerr = nil;
                             id fresh_lib = [dev newCompilerWithDescriptor:lib_desc error:&cerr];
                             if (fresh_lib) {
-                                compiler4_lib = fresh_lib;
+                                compiler4_libs[slot] = fresh_lib;
                             }
                         }
                     }
@@ -1893,8 +1904,29 @@ id<MTLLibrary> PipelineCache::CompileLibrary4(NSString* source, bool safe_math,
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
         }
-        std::scoped_lock lib_lk{compile_lib4_mutex};
-        id compiler_obj = compiler4_lib ? compiler4_lib : instance.GetCompiler4();
+        // Dispatch across 2 independent non-capturing MTL4Compiler slots (strictly 1 thread per
+        // compiler instance) so multi-light cold FS MSL->AIR compilations run in parallel without
+        // contending with serialized MTL4PipelineDataSetSerializer PSO capture.
+        std::size_t slot = 0;
+        std::unique_lock<std::mutex> lib_lk;
+        bool acquired = false;
+        const std::size_t start_slot =
+            compile_lib4_rr.fetch_add(1u, std::memory_order_relaxed) % kCompileLib4Slots;
+        for (std::size_t i = 0; i < kCompileLib4Slots; ++i) {
+            const std::size_t cand = (start_slot + i) % kCompileLib4Slots;
+            std::unique_lock<std::mutex> try_lk{compile_lib4_mutexes[cand], std::try_to_lock};
+            if (try_lk.owns_lock()) {
+                slot = cand;
+                lib_lk = std::move(try_lk);
+                acquired = true;
+                break;
+            }
+        }
+        if (!acquired) {
+            slot = start_slot;
+            lib_lk = std::unique_lock<std::mutex>{compile_lib4_mutexes[slot]};
+        }
+        id compiler_obj = compiler4_libs[slot] ? compiler4_libs[slot] : instance.GetCompiler4();
         id<MTL4Compiler> comp4 = (id<MTL4Compiler>)compiler_obj;
         if (!comp4) {
             return nil;
@@ -2350,7 +2382,8 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
                          (generated.is_shadow_rendering ? 0x04u : 0u) |
                          (generated.alpha_test_never ? 0x08u : 0u) |
                          (generated.depth_only_noop ? 0x10u : 0u) |
-                         (generated.gas_mode ? 0x20u : 0u);
+                         (generated.gas_mode ? 0x20u : 0u) |
+                         (generated.uses_lighting ? 0x40u : 0u);
     u64 msl_hash = HashBytes(generated.source.data(), generated.source.size());
     msl_hash = HashBytes(&meta_bits, sizeof(meta_bits), msl_hash);
     msl_hash = HashBytes(&generated.used_tex_mask, sizeof(generated.used_tex_mask), msl_hash);
@@ -2377,6 +2410,7 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
             entry->alpha_test_never = generated.alpha_test_never;
             entry->depth_only_noop = generated.depth_only_noop;
             entry->gas_mode = generated.gas_mode;
+            entry->uses_lighting = generated.uses_lighting;
             entry->used_tex_mask = generated.used_tex_mask;
             entry->msl_source = std::move(generated.source);
             entry->has_source.store(!entry->msl_source.empty(), std::memory_order_release);
@@ -2394,6 +2428,7 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
                                                   .alpha_test_never = entry->alpha_test_never,
                                                   .depth_only_noop = entry->depth_only_noop,
                                                   .gas_mode = entry->gas_mode,
+                                                  .uses_lighting = entry->uses_lighting,
                                                   .used_tex_mask = entry->used_tex_mask,
                                                   .msl_source = entry->msl_source,
                                               })
@@ -3579,11 +3614,13 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built, bool
                 }
             }
             const bool is_single_or_notex = ((current_fs_used_tex_mask & ~0x01u) == 0);
-            // Never render untextured vertex-color fallback (`notex`) when the shader samples
-            // textures (e.g. tex0=Shadow2D + tex1=albedo on lit 3D room meshes): primary_color is
-            // dummy white/black there and produces blinding bloom blocks or pitch-black silhouettes.
+            const bool uses_lighting = fs_ref ? fs_ref->uses_lighting : false;
+            // Never render unlit fallback when the shader samples non-tex0 textures OR applies
+            // dynamic PICA lighting (e.g. RE:R indoor ventilation fans / room walls): full-bright
+            // unlit albedo in a dark room with HDR bloom blows out into blinding white/purple
+            // lamps while the real PSO compiles. Unlit 2D UI/HUD/sprites keep instant fallback.
             const bool fallback_visual_safe =
-                fallback_uses_tex0 || (current_fs_used_tex_mask == 0);
+                !uses_lighting && (fallback_uses_tex0 || (current_fs_used_tex_mask == 0));
             const bool allow_async_fallback =
                 !uses_fb_fetch && fallback_visual_safe &&
                 ((!st.blending.blend_enable && !fallback_alpha_test) || is_single_or_notex);

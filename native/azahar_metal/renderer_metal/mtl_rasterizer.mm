@@ -844,8 +844,9 @@ void RasterizerMetal::SyncAndUploadLUTs() {
 }
 
 void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool shadow_rendering,
-                                       u8 used_tex_mask, bool& tex0_is_2d) {
+                                       u8 used_tex_mask, bool& tex0_is_2d, u8& tex0_diag_kind) {
     tex0_is_2d = false;
+    tex0_diag_kind = 0;
     using TexType = Pica::TexturingRegs::TextureConfig::TextureType;
     // Snapshot ARC Metal handles up front instead of keeping Surface&/Sampler& references across
     // GetTextureSurface()/GetTextureCube()/GetSampler(), which can trigger SlotVector::Reserve()!
@@ -898,7 +899,7 @@ void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool sh
                 if (tf_idx < 32u) {
                     LiveMetrics::RecordPicaBit(instance.Metrics().pica_tex_fmt_mask, 1u << tf_idx);
                 }
-                instance.Metrics().RecordPicaStat(PicaDiagStat::TexCube);
+                tex0_diag_kind = 1u; // TexCube
             }
             const u32 clamped_levels = std::max<u32>(
                 1u, VideoCore::MipLevels(tex.config.width, tex.config.width,
@@ -931,7 +932,7 @@ void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool sh
                 if (tf_idx < 32u) {
                     LiveMetrics::RecordPicaBit(instance.Metrics().pica_tex_fmt_mask, 1u << tf_idx);
                 }
-                instance.Metrics().RecordPicaStat(PicaDiagStat::Shadow2D);
+                tex0_diag_kind = 2u; // Shadow2D
             }
             Surface& surf = res_cache.GetTextureSurface(tex);
             surf.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
@@ -960,7 +961,7 @@ void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool sh
                 if (tf_idx < 32u) {
                     LiveMetrics::RecordPicaBit(instance.Metrics().pica_tex_fmt_mask, 1u << tf_idx);
                 }
-                instance.Metrics().RecordPicaStat(PicaDiagStat::ShadowCube);
+                tex0_diag_kind = 3u; // ShadowCube
             }
             const VideoCore::TextureCubeConfig cube_cfg{
                 .px = regs.texturing.GetCubePhysicalAddress(CubeFace::PositiveX),
@@ -1449,8 +1450,9 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         return true;
     }
     bool tex0_is_2d = false;
+    u8 tex0_diag_kind = 0;
     SyncTextureUnits(framebuffer->color_id, shadow_rendering,
-                     pipeline_cache.CurrentFSUsedTexMask(), tex0_is_2d);
+                     pipeline_cache.CurrentFSUsedTexMask(), tex0_is_2d, tex0_diag_kind);
     const bool fallback_alpha_test =
         (fs_overrides & Pica::Shader::FSOverride::AlphaTestAlways) == 0;
     if (user_config.use_custom_normal != 0) {
@@ -1877,6 +1879,13 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         }
         auto& metrics = instance.Metrics();
         metrics.draw_calls.fetch_add(1, std::memory_order_relaxed);
+        if (tex0_diag_kind == 1u) {
+            metrics.RecordPicaStat(PicaDiagStat::TexCube);
+        } else if (tex0_diag_kind == 2u) {
+            metrics.RecordPicaStat(PicaDiagStat::Shadow2D);
+        } else if (tex0_diag_kind == 3u) {
+            metrics.RecordPicaStat(PicaDiagStat::ShadowCube);
+        }
         if (shadow_rendering) {
             metrics.RecordPicaStat(PicaDiagStat::ShadowWr);
         } else {

@@ -211,6 +211,7 @@ struct CompiledFunctionEntry {
     bool alpha_test_never{false};
     bool depth_only_noop{false};
     bool gas_mode{false};
+    bool uses_lighting{false};
     u8 used_tex_mask{0x0Fu};
     std::string msl_source;
 #ifdef __OBJC__
@@ -299,6 +300,7 @@ private:
         bool alpha_test_never{false};
         bool depth_only_noop{false};
         bool gas_mode{false};
+        bool uses_lighting{false};
         u8 used_tex_mask{0x0Fu};
         std::string msl_source;
     };
@@ -410,12 +412,14 @@ private:
     std::unordered_set<u64> archived_pso_keys;
     std::unordered_set<u64> session_captured_pso_keys4;
 
-    // Strict lock hierarchy: compile4_mutex / archive_lookup4_mutex -> compile_lib4_mutex -> serializer4_mutex; never nested with mutex/archive_mutex.
+    // Strict lock hierarchy: compile4_mutex / archive_lookup4_mutex -> compile_lib4_mutexes[0..1] -> serializer4_mutex; never nested with mutex/archive_mutex.
+    static constexpr std::size_t kCompileLib4Slots = 2;
     mutable std::mutex mutex;
     mutable std::shared_mutex archive_mutex;
     mutable std::mutex compile4_mutex;
     mutable std::mutex archive_lookup4_mutex;
-    mutable std::mutex compile_lib4_mutex;
+    mutable std::array<std::mutex, kCompileLib4Slots> compile_lib4_mutexes;
+    std::atomic<u32> compile_lib4_rr{0};
     mutable std::shared_mutex serializer4_mutex;
     mutable std::mutex manifest_mutex;
     struct FsConfigCacheEntry {
@@ -463,7 +467,7 @@ private:
     id serializer4{nil};
     id compiler4_capturing{nil};
     id compiler4_twin{nil};
-    id compiler4_lib{nil};
+    std::array<id, kCompileLib4Slots> compiler4_libs{};
     struct ReadArchive4Entry {
         std::string path;
         id archive{nil};

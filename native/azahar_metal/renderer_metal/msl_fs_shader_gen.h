@@ -21,6 +21,7 @@ struct GeneratedFragmentMSL {
     bool alpha_test_never{false};
     bool depth_only_noop{false};
     bool gas_mode{false};
+    bool uses_lighting{false};
     /// Bitmask of texture units actually referenced by this shader:
     /// bit 0 = tex0, bit 1 = tex1, bit 2 = tex2, bit 3 = proctex(tex3), bit 4 = custom normal.
     u8 used_tex_mask{0x07};

@@ -215,6 +215,7 @@ public:
             AnalyzeUsage(is_shadow);
         }
         result.used_tex_mask = used_tex_mask;
+        result.uses_lighting = emit_lighting;
 
         out += MSLFragmentPreamble;
         // Series 16: omit normquat (16 B) + view (12 B) from GuestStageIn when lighting is unused,
