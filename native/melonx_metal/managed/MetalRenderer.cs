@@ -36,6 +36,8 @@ internal sealed class MetalRenderer : IRenderer
     private readonly ConcurrentDictionary<MetalSampler, byte> _samplers = new();
     private readonly object _sync = new();
     private Action<Action> _interruptAction;
+    private readonly long _sessionStartMs = Environment.TickCount64;
+    private long _lastDeviceAllocatedBytes;
     private long _frameCounter;
     private long _lastTrimTick;
     private long _lastColdEvictTick;
@@ -73,7 +75,9 @@ internal sealed class MetalRenderer : IRenderer
         _device = device;
         _caps = caps;
         _allocator = new MetalMemoryAllocator(device, caps);
-        _compileScheduler = new MetalCompileScheduler(() => HasEnteredGameplay);
+        _compileScheduler = new MetalCompileScheduler(
+            () => HasEnteredGameplay,
+            () => (ulong)Math.Max(0L, Volatile.Read(ref _lastDeviceAllocatedBytes)));
         // Defer archive open until CreateProgram/PreFrame after LoadApplication sets GraphicsConfig.TitleId,
         // preventing every fresh process from colliding in games/default/cache/metal/.
         _shaderCache = new MetalShaderCache(device);
@@ -661,23 +665,39 @@ internal sealed class MetalRenderer : IRenderer
             long nowTick = Stopwatch.GetTimestamp();
             long freq = Stopwatch.Frequency;
             int availPct = HostMemoryBudget.DeviceAvailablePercent;
+            ulong deviceBytes = 0ul;
+            if (_allocator.TryGetStats(out RbxMetalMemoryStats memStats))
+            {
+                deviceBytes = memStats.DeviceCurrentAllocatedBytes;
+                Volatile.Write(ref _lastDeviceAllocatedBytes, (long)deviceBytes);
+            }
+            const ulong SoftVramBytes = 1050UL * 1024UL * 1024UL;
+            const ulong HardVramBytes = 1100UL * 1024UL * 1024UL;
+            bool vramHigh = deviceBytes >= SoftVramBytes;
+            bool vramHard = deviceBytes >= HardVramBytes;
 
             // Space native GPU trims well above GpuContext.CheckHostMemory() (10 s) so
-            // metal_native never duplicates TextureCache/BufferCache trim churn every 5 s.
-            long trimIntervalTicks = (availPct >= 0 && availPct <= 5)
-                ? freq * 20L
-                : ((availPct >= 0 && availPct <= 10)
-                    ? freq * 30L
-                    : ((availPct >= 0 && availPct <= 25) ? freq * 45L : freq * 60L));
+            // metal_native never duplicates TextureCache/BufferCache trim churn every 5 s,
+            // while stepping in at 15 s whenever Metal VRAM reaches 1,050 MiB.
+            long trimIntervalTicks = vramHigh
+                ? freq * 15L
+                : ((availPct >= 0 && availPct <= 5)
+                    ? freq * 20L
+                    : ((availPct >= 0 && availPct <= 10)
+                        ? freq * 30L
+                        : ((availPct >= 0 && availPct <= 25) ? freq * 45L : freq * 60L)));
             long prevTrimTick = Interlocked.Read(ref _lastTrimTick);
             if (prevTrimTick == 0 || (nowTick - prevTrimTick) >= trimIntervalTicks)
             {
                 if (Interlocked.CompareExchange(ref _lastTrimTick, nowTick, prevTrimTick) == prevTrimTick)
                 {
-                    if (availPct >= 0 && availPct <= 25)
+                    int effectiveAvail = vramHard
+                        ? Math.Min(availPct >= 0 ? availPct : 5, 5)
+                        : availPct;
+                    if (vramHigh || (availPct >= 0 && availPct <= 25))
                     {
                         TrimTextureBufferCaches();
-                        _allocator.TrimIfConstrained(availPct);
+                        _allocator.TrimIfConstrained(effectiveAvail);
                     }
                     else
                     {
@@ -735,24 +755,28 @@ internal sealed class MetalRenderer : IRenderer
                 }
             }
 
+            bool evictHard = vramHard || (availPct >= 0 && availPct <= 5);
+            bool evictTrigger = _programs.Count > 192 &&
+                                (vramHard || deviceBytes >= 1024UL * 1024UL * 1024UL || (availPct >= 0 && availPct <= 10));
+            long evictIntervalTicks = (evictHard || (availPct >= 0 && availPct <= 6)) ? freq * 10L : freq * 20L;
             long prevEvictTick = Interlocked.Read(ref _lastColdEvictTick);
-            if (availPct >= 0 && availPct <= 6 &&
-                _programs.Count > 256 &&
-                (prevEvictTick == 0 || (nowTick - prevEvictTick) >= freq * 30L))
+            if (evictTrigger && (prevEvictTick == 0 || (nowTick - prevEvictTick) >= evictIntervalTicks))
             {
                 if (Interlocked.CompareExchange(ref _lastColdEvictTick, nowTick, prevEvictTick) == prevEvictTick)
                 {
-                    // PreFrame runs per GPU kick (~145/s in heavy titles). Only evict shaders idle
-                    // for ~2 minutes under real memory pressure (<= 6% device availability; normal
-                    // 8 GiB iOS gameplay sits at 10-14% with 3.5+ GiB free) so active shaders never
-                    // thrash through destroy/recompile cycles.
-                    const long minIdleFrames = 18000L;
+                    // Wall-clock idle check (replacing dead 18,000-present frame counter) so unused
+                    // AOT-hydrated shaders and zone-departed graphics/compute programs release native
+                    // Metal libraries/PSOs under VRAM or device pressure and re-hydrate on demand from SSD.
+                    long nowMs = Environment.TickCount64;
+                    long bootAgeMs = Math.Max(0L, nowMs - _sessionStartMs);
+                    long minIdleMs = evictHard ? 20_000L : 45_000L;
+                    int evictCap = evictHard ? 128 : 48;
                     MetalProgram activeProgram = _pipeline.CurrentProgram;
                     int evicted = 0;
                     foreach (MetalProgram prog in _programs.Keys)
                     {
                         if (ReferenceEquals(prog, activeProgram)) continue;
-                        if (prog.TryEvictColdNativeResources(frame, minIdleFrames) && ++evicted >= 8)
+                        if (prog.TryEvictColdNativeResources(frame, 0L, nowMs, minIdleMs, bootAgeMs) && ++evicted >= evictCap)
                         {
                             break;
                         }

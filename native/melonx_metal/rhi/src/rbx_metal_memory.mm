@@ -4767,7 +4767,7 @@ rbx_metal_status_t rbx_metal_memory_trim(
             for (const auto &kv : ctx->compiledShaderCache) {
                 totalCached += kv.second.size();
             }
-            const size_t keepShaderEntries = hardPressure ? 64u : (critical ? 128u : 160u);
+            const size_t keepShaderEntries = hardPressure ? 0u : (critical ? 32u : 64u);
             if (totalCached > keepShaderEntries) {
                 std::vector<uint64_t> ticks;
                 ticks.reserve(totalCached);
@@ -4852,12 +4852,16 @@ rbx_metal_status_t rbx_metal_memory_trim(
             }
         }
         if (constrained) {
+            {
+                std::lock_guard<std::mutex> scratchLk(ctx->argTemplateScratchMutex);
+                ctx->argTemplateScratchPool.clear();
+            }
             const size_t keepCount = hardPressure ? 0u : (critical ? 1u : 2u);
             rbx_metal::ReleaseRingPoolsLocked(
                 ctx,
                 keepCount,
                 /*includeActive=*/false,
-                /*markRemainingVolatile=*/false,
+                /*markRemainingVolatile=*/(critical || hardPressure),
                 &reclaimed);
             if (ctx->asyncState) {
                 ctx->asyncState->pendingMemoryTrim.store(false, std::memory_order_release);
@@ -4865,11 +4869,14 @@ rbx_metal_status_t rbx_metal_memory_trim(
         } else {
             rbx_metal::ReclaimCompletedRingChunksLocked(ctx, false);
         }
+        rbx_metal::TrimMetal4OverflowSlotsLocked(ctx);
+        if (hardPressure) {
+            rbx_metal::RecycleIdleMetal4CommandAllocatorsLocked(ctx, 4u);
+        }
+        rbx_metal::DrainDeferredRetirementsLocked(ctx, false);
         bool residencyDirty = ctx->residencyHasAdditions || ctx->residencyPendingRemovedCount > 0u ||
                               ctx->transientResidencyHasAdditions || ctx->transientResidencyPendingRemovedCount > 0u;
-        rbx_metal::CommitResidencyIfNeededLocked(ctx, residencyDirty);
-        rbx_metal::DrainDeferredRetirementsLocked(ctx, false);
-        rbx_metal::TrimMetal4OverflowSlotsLocked(ctx);
+        rbx_metal::CommitResidencyIfNeededLocked(ctx, residencyDirty || critical || hardPressure);
         ctx->trimPasses++;
         ctx->trimReclaimedBytes += reclaimed;
     }

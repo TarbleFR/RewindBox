@@ -1278,6 +1278,7 @@ bool InitMetal4RuntimeLocked(DeviceContext *ctx);
 void ShutdownMetal4RuntimeLocked(DeviceContext *ctx);
 void MaybeFallbackMetal4ToMetal3Locked(DeviceContext *ctx);
 void TrimMetal4OverflowSlotsLocked(DeviceContext *ctx);
+void RecycleIdleMetal4CommandAllocatorsLocked(DeviceContext *ctx, uint32_t maxSlots);
 void AttachLayerResidencyToQueue4Locked(DeviceContext *ctx, CAMetalLayer *layer);
 void DetachLayerResidencyFromQueue4Locked(DeviceContext *ctx);
 uint64_t Metal4CompletedTickLocked(const DeviceContext *ctx);

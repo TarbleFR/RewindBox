@@ -128,6 +128,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
     private readonly Thread[] _aotThreads;
     private readonly CancellationTokenSource _shutdownCts = new();
     private readonly Func<bool> _isGameplayActive;
+    private readonly Func<ulong> _getDeviceAllocatedBytes;
     private volatile bool _disposed;
     private int _activeDemandWork;
     private int _activeSyncCompiles;
@@ -156,9 +157,10 @@ internal sealed partial class MetalCompileScheduler : IDisposable
     public bool IsQuietForArchiveSave(long minQuietMs) =>
         !HasHighPriorityCompile && IsQuietSinceForeground(minQuietMs);
 
-    public MetalCompileScheduler(Func<bool> isGameplayActive = null)
+    public MetalCompileScheduler(Func<bool> isGameplayActive = null, Func<ulong> getDeviceAllocatedBytes = null)
     {
         _isGameplayActive = isGameplayActive;
+        _getDeviceAllocatedBytes = getDeviceAllocatedBytes;
         // Cap in-game demand shader workers to 2 max so each thread owns 1 dedicated MTL4Compiler
         // without multiplying concurrent MTLCompilerService XPC memory spikes.
         const int demandCount = 2;
@@ -281,9 +283,14 @@ internal sealed partial class MetalCompileScheduler : IDisposable
     }
 
     private const ulong AotComfortableHeadroomBytes = 1024UL * 1024UL * 1024UL;
+    private const ulong AotMaxDeviceAllocatedBytes = 900UL * 1024UL * 1024UL;
 
-    private static bool IsAotAllowedByMemory(bool isStageOnly, bool secondaryWorker)
+    private bool IsAotAllowedByMemory(bool isStageOnly, bool secondaryWorker)
     {
+        if (_getDeviceAllocatedBytes != null && _getDeviceAllocatedBytes() >= AotMaxDeviceAllocatedBytes)
+        {
+            return false;
+        }
         int avail = HostMemoryBudget.DeviceAvailablePercent;
         if (avail < 0) return true;
         // On 8 GiB iOS devices, heavy titles sit at 6-7% system availability while still keeping
@@ -968,8 +975,8 @@ internal sealed class MetalShaderCache : IDisposable
     private bool _hasSavedOnce;
     private bool _disposed;
 
-    public const int MaxRetainedAotPrograms = 2560;
-    public const int MaxRetainedAotStageOnlyPrograms = 1024;
+    public const int MaxRetainedAotPrograms = 768;
+    public const int MaxRetainedAotStageOnlyPrograms = 256;
     public bool IsAotRetainedFull => Volatile.Read(ref _aotRetainedPrograms) >= MaxRetainedAotPrograms;
     public bool IsAotStageOnlyRetainedFull => Volatile.Read(ref _aotStageOnlyRetainedPrograms) >= MaxRetainedAotStageOnlyPrograms;
     public bool IsInitialized => Volatile.Read(ref _initialized) != 0;
@@ -1253,6 +1260,7 @@ internal sealed class MetalProgram : IProgram
     private readonly ShaderInfo _info;
     private readonly Action _onDisposed;
     private readonly Func<bool> _isGameplayActive;
+    private readonly Func<ulong> _getDeviceAllocatedBytes;
     private readonly bool _preciseMath;
     private readonly bool _isDeferredCache;
     private readonly object _compileSync = new();
@@ -1290,6 +1298,7 @@ internal sealed class MetalProgram : IProgram
     private int _nativeFailed;
     private int _disposed;
     private long _lastUsedFrame;
+    private long _lastUsedMs;
     private int _everBound;
     private int _aotRetainedSlotHeld;
     private int _aotStageOnlyRetainedSlotHeld;
@@ -1305,9 +1314,10 @@ internal sealed class MetalProgram : IProgram
     public bool IsNativeReady => Volatile.Read(ref _nativeReady) != 0 && Volatile.Read(ref _disposed) == 0;
     internal bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
-    internal void MarkUsed(long frame)
+    internal void MarkUsed(long frame, long nowMs = 0)
     {
         Volatile.Write(ref _lastUsedFrame, frame);
+        Volatile.Write(ref _lastUsedMs, nowMs > 0 ? nowMs : Environment.TickCount64);
         Volatile.Write(ref _everBound, 1);
     }
 
@@ -2080,14 +2090,28 @@ internal sealed class MetalProgram : IProgram
         }
     }
 
-    internal bool TryEvictColdNativeResources(long currentFrame, long minIdleFrames)
+    internal bool TryEvictColdNativeResources(
+        long currentFrame,
+        long minIdleFrames,
+        long nowMs = 0,
+        long minIdleMs = 0,
+        long bootAgeMs = 0)
     {
-        if (_isCompute ||
-            !_isDeferredCache ||
+        bool IsColdIdle()
+        {
+            if (minIdleMs > 0 && nowMs > 0)
+            {
+                long lastMs = Volatile.Read(ref _lastUsedMs);
+                return lastMs > 0 ? (nowMs - lastMs) >= minIdleMs : bootAgeMs >= minIdleMs;
+            }
+            return (currentFrame - Volatile.Read(ref _lastUsedFrame)) >= minIdleFrames;
+        }
+
+        if (!_isDeferredCache ||
             _deferredStages == null ||
             Volatile.Read(ref _nativeReady) == 0 ||
             Volatile.Read(ref _disposed) != 0 ||
-            (currentFrame - Volatile.Read(ref _lastUsedFrame)) < minIdleFrames ||
+            !IsColdIdle() ||
             !_pendingGraphicsPipelines.IsEmpty)
         {
             return false;
@@ -2099,23 +2123,25 @@ internal sealed class MetalProgram : IProgram
         }
         try
         {
-            if (_isCompute ||
-                !_isDeferredCache ||
+            if (!_isDeferredCache ||
                 _deferredStages == null ||
                 Volatile.Read(ref _nativeReady) == 0 ||
                 Volatile.Read(ref _disposed) != 0 ||
-                (currentFrame - Volatile.Read(ref _lastUsedFrame)) < minIdleFrames ||
+                !IsColdIdle() ||
                 !_pendingGraphicsPipelines.IsEmpty)
             {
                 return false;
             }
 
-            for (int i = 0; i < 4; i++)
+            if (!_isCompute)
             {
-                if (Volatile.Read(ref _vertexVariantQueued[i]) != 0 &&
-                    Volatile.Read(ref _vertexVariantAttempted[i]) == 0)
+                for (int i = 0; i < 4; i++)
                 {
-                    return false;
+                    if (Volatile.Read(ref _vertexVariantQueued[i]) != 0 &&
+                        Volatile.Read(ref _vertexVariantAttempted[i]) == 0)
+                    {
+                        return false;
+                    }
                 }
             }
 
@@ -2123,31 +2149,47 @@ internal sealed class MetalProgram : IProgram
             Volatile.Write(ref _lastPsoHandle, 0);
             _failedGraphicsPipelines.Clear();
             _archiveMissedPipelines.Clear();
-            foreach (ulong pso in _graphicsPipelines.Values)
+
+            if (_isCompute)
             {
-                if (pso != 0) MetalRhiNative.PipelineDestroy(_device, pso);
+                ulong cPso = Interlocked.Exchange(ref _computePipelineHandle, 0);
+                if (cPso != 0) MetalRhiNative.PipelineDestroy(_device, cPso);
+                ulong cs = Interlocked.Exchange(ref _computeShaderHandle, 0);
+                if (cs != 0) MetalRhiNative.ShaderDestroy(_device, cs);
+                _computeBindings = Array.Empty<RbxMetalShaderBinding>();
+                _computeSetsMask = 0u;
+                _needsComputeBufferSizes = false;
+                _hasComputeStorageWrite = false;
             }
-            _graphicsPipelines.Clear();
-
-            for (int i = 0; i < _vertexVariantHandles.Length; i++)
+            else
             {
-                ulong vs = Interlocked.Exchange(ref _vertexVariantHandles[i], 0);
-                if (vs != 0) MetalRhiNative.ShaderDestroy(_device, vs);
-                _vertexVariantBindings[i] = null;
-                _vertexVariantSetsMasks[i] = 0u;
-                _vertexVariantFirstVbSlots[i] = 0;
-                _vertexVariantNeedsSizes[i] = false;
-                Volatile.Write(ref _vertexVariantAttempted[i], 0);
-                Volatile.Write(ref _vertexVariantQueued[i], 0);
+                foreach (ulong pso in _graphicsPipelines.Values)
+                {
+                    if (pso != 0) MetalRhiNative.PipelineDestroy(_device, pso);
+                }
+                _graphicsPipelines.Clear();
+
+                for (int i = 0; i < _vertexVariantHandles.Length; i++)
+                {
+                    ulong vs = Interlocked.Exchange(ref _vertexVariantHandles[i], 0);
+                    if (vs != 0) MetalRhiNative.ShaderDestroy(_device, vs);
+                    _vertexVariantBindings[i] = null;
+                    _vertexVariantSetsMasks[i] = 0u;
+                    _vertexVariantFirstVbSlots[i] = 0;
+                    _vertexVariantNeedsSizes[i] = false;
+                    Volatile.Write(ref _vertexVariantAttempted[i], 0);
+                    Volatile.Write(ref _vertexVariantQueued[i], 0);
+                }
+
+                ulong fs = Interlocked.Exchange(ref _fragmentShaderHandle, 0);
+                if (fs != 0) MetalRhiNative.ShaderDestroy(_device, fs);
+                _fragmentBindings = Array.Empty<RbxMetalShaderBinding>();
+                _fragmentSetsMask = 0u;
+                _needsFragmentBufferSizes = false;
+
+                ReleaseVertexStageEntryLocked();
             }
 
-            ulong fs = Interlocked.Exchange(ref _fragmentShaderHandle, 0);
-            if (fs != 0) MetalRhiNative.ShaderDestroy(_device, fs);
-            _fragmentBindings = Array.Empty<RbxMetalShaderBinding>();
-            _fragmentSetsMask = 0u;
-            _needsFragmentBufferSizes = false;
-
-            ReleaseVertexStageEntryLocked();
             if (Interlocked.Exchange(ref _aotRetainedSlotHeld, 0) != 0)
             {
                 _shaderCache?.ReleaseAotRetainedSlot();

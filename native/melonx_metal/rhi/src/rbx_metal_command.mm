@@ -1558,6 +1558,30 @@ void TrimMetal4OverflowSlotsLocked(DeviceContext *ctx) {
     }
 }
 
+void RecycleIdleMetal4CommandAllocatorsLocked(DeviceContext *ctx, uint32_t maxSlots) {
+    if (!ctx || !ctx->useMetal4Commands || !ctx->device || maxSlots == 0u) return;
+#if RBX_HAS_METAL4_SDK
+    if (@available(iOS 26.0, macOS 26.0, *)) {
+        const uint64_t doneTick = Metal4CompletedTickLocked(ctx);
+        const bool m4Idle = IsMetal4QueueIdleLocked(ctx);
+        uint32_t recycled = 0u;
+        for (auto &slot : ctx->m4Slots) {
+            if (recycled >= maxSlots) break;
+            if (slot.inUse || (!m4Idle && slot.retireTick > doneTick) || !slot.allocator) {
+                continue;
+            }
+            id<MTL4CommandAllocator> fresh = [ctx->device newCommandAllocator];
+            if (!fresh) break;
+            slot.allocator = fresh;
+            slot.retireTick = 0ull;
+            ++recycled;
+        }
+    }
+#else
+    (void)maxSlots;
+#endif
+}
+
 static bool AcquireMetal4SlotLocked(DeviceContext *ctx, int *outSlot, id *outCb4) {
     if (outSlot) *outSlot = -1;
     if (outCb4) *outCb4 = nil;

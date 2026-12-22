@@ -6604,6 +6604,72 @@ int main() {
         rbx_metal_buffer_destroy(dev, buf49);
     }
 
+    {
+        // Test 50: Hard-pressure trim (cleared shader cache, volatile ring pools,
+        // recycled idle Metal 4 command allocators, and flushed residency set) must leave
+        // subsequent buffer uploads and GPU draws completely functional with m4Fb=0.
+        uint64_t reclaimed50 = 0ull;
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "50 pre-trim flush failed");
+        CHECK(rbx_metal_memory_trim(dev, 4, &reclaimed50) == RBX_METAL_OK, "50 hard-pressure trim failed");
+
+        rbx_metal_buffer_t buf50 = 0;
+        CHECK(rbx_metal_buffer_create(dev, 256ull, RBX_METAL_STORAGE_PRIVATE, RBX_METAL_BUF_UNIFORM, 0u, &buf50) == RBX_METAL_OK && buf50 != 0,
+              "50 buffer create failed");
+        const float color50[4]{ 0.25f, 0.75f, 0.50f, 1.0f };
+        CHECK(rbx_metal_buffer_write(dev, buf50, 0ull, color50, sizeof(color50)) == RBX_METAL_OK, "50 buffer write failed");
+
+        std::vector<uint32_t> fs50Spv = BuildSetUboFragmentSpirv(0u, false, false);
+        rbx_metal_shader_compile_desc_t fs50D{};
+        fs50D.spirv_bytes = fs50Spv.data();
+        fs50D.spirv_byte_length = static_cast<uint32_t>(fs50Spv.size() * sizeof(uint32_t));
+        fs50D.stage = RBX_METAL_STAGE_FRAGMENT;
+        fs50D.entry_point = "main";
+        rbx_metal_shader_t fs50 = 0;
+        CHECK(rbx_metal_shader_create_spirv(dev, &fs50D, &fs50, errBuf, sizeof(errBuf)) == RBX_METAL_OK && fs50 != 0, errBuf);
+        rbx_metal_shader_binding_t bFs50[4]{};
+        uint32_t cFs50 = 0u;
+        CHECK(rbx_metal_shader_get_bindings(dev, fs50, bFs50, 4u, &cFs50, nullptr, nullptr) == RBX_METAL_OK && cFs50 >= 1u,
+              "50 get_bindings failed");
+
+        rbx_metal_render_pipeline_desc_t p50 = psoDesc;
+        p50.vertex_shader = vs;
+        p50.fragment_shader = fs50;
+        p50.binary_archive = 0;
+        rbx_metal_pipeline_t pso50 = 0;
+        CHECK(rbx_metal_render_pipeline_create(dev, &p50, &pso50, errBuf, sizeof(errBuf)) == RBX_METAL_OK && pso50 != 0, errBuf);
+
+        rbx_metal_render_pass_desc_t rp50 = passDesc;
+        rp50.visibility_buffer_enabled = 0u;
+        rp50.colors[0].load_action = 1u;
+        rp50.colors[0].clear_r = 0.0f; rp50.colors[0].clear_g = 0.0f; rp50.colors[0].clear_b = 0.0f; rp50.colors[0].clear_a = 1.0f;
+        rbx_metal_stage_arg_item_t item50{ buf50, 0ull, 0u, bFs50[0].msl_slot, 0u, 16u };
+        uint32_t rpActive50 = 0u;
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &rp50) == RBX_METAL_OK &&
+              rbx_metal_cmd_set_render_pipeline(dev, pso50) == RBX_METAL_OK &&
+              rbx_metal_cmd_set_viewports(dev, &vp, 1u) == RBX_METAL_OK &&
+              rbx_metal_cmd_set_scissors(dev, &sc, 1u) == RBX_METAL_OK &&
+              rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_FRAGMENT, fs50, 0x01u, &item50, 1u, nullptr, 0u, &rpActive50) == RBX_METAL_OK &&
+              rpActive50 == 1u &&
+              rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLE, 0u, 3u, 1u, 0u) == RBX_METAL_OK &&
+              rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK &&
+              rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK,
+              "50 post-trim draw/flush failed");
+
+        std::vector<uint8_t> out50(static_cast<size_t>(rtDesc.width) * rtDesc.height * 4u, 0u);
+        CHECK(rbx_metal_texture_readback_2d(dev, rtTex, 0u, 0u, rtDesc.width, rtDesc.height, rtDesc.width * 4u, out50.data(), out50.size()) == RBX_METAL_OK,
+              "50 readback failed");
+        size_t mid50 = (static_cast<size_t>(rtDesc.height / 2u) * rtDesc.width + (rtDesc.width / 2u)) * 4u;
+        CHECK(std::abs(int(out50[mid50 + 0]) - 64) <= 3 &&
+              std::abs(int(out50[mid50 + 1]) - 191) <= 3 &&
+              std::abs(int(out50[mid50 + 2]) - 128) <= 3 &&
+              out50[mid50 + 3] >= 253,
+              "50 post-trim draw pixel mismatch");
+
+        rbx_metal_pipeline_destroy(dev, pso50);
+        rbx_metal_shader_destroy(dev, fs50);
+        rbx_metal_buffer_destroy(dev, buf50);
+    }
+
     char summary[1024]{};
     CHECK(rbx_metal_format_memory_summary(dev, summary, sizeof(summary)) > 0, "format_memory_summary failed");
     uint32_t featFlags = rbx_metal_device_get_feature_flags(dev);
