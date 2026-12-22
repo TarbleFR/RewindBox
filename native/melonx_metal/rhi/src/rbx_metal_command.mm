@@ -8222,6 +8222,50 @@ rbx_metal_status_t rbx_metal_cmd_flush(
     }
 }
 
+static bool TryFastSignalSyncWithoutCmdLocked(rbx_metal::DeviceContext *ctx) {
+    if (!ctx ||
+        ctx->pendingSignalSync == 0ull ||
+        rbx_metal::HasActiveCmdLocked(ctx) ||
+        rbx_metal::HasPendingPreloadLocked(ctx) ||
+        !ctx->dirtyFallbackTextures.empty()) {
+        return false;
+    }
+    const uint64_t target = ctx->pendingSignalSync;
+    const uint64_t prevSub = ctx->lastSubmittedSync.load(std::memory_order_acquire);
+    const uint64_t completedSeq = rbx_metal::RefreshCompletedCmdSeqLocked(ctx);
+    const uint64_t committedSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire);
+    const bool preloadIdle = !rbx_metal::HasLastPreloadInFlightLocked(ctx);
+    if (preloadIdle && completedSeq >= committedSeq) {
+        if (ctx->sharedEvent && [ctx->sharedEvent signaledValue] < target) {
+            ctx->sharedEvent.signaledValue = target;
+        }
+        uint64_t curSub = prevSub;
+        while (target > curSub &&
+               !ctx->lastSubmittedSync.compare_exchange_weak(curSub, target, std::memory_order_release)) {
+        }
+        rbx_metal::AdvanceCompletedSync(ctx->asyncState, target);
+        ctx->pendingSignalSync = 0ull;
+        return true;
+    }
+#if RBX_HAS_METAL4_SDK
+    rbx_metal::MaybeFallbackMetal4ToMetal3Locked(ctx);
+    if (ctx->useMetal4Commands && ctx->queue4 && ctx->sharedEvent) {
+        if (@available(iOS 26.0, macOS 26.0, *)) {
+            if (target > prevSub) {
+                [(id<MTL4CommandQueue>)ctx->queue4 signalEvent:ctx->sharedEvent value:target];
+                uint64_t curSub = prevSub;
+                while (target > curSub &&
+                       !ctx->lastSubmittedSync.compare_exchange_weak(curSub, target, std::memory_order_release)) {
+                }
+            }
+            ctx->pendingSignalSync = 0ull;
+            return true;
+        }
+    }
+#endif
+    return false;
+}
+
 rbx_metal_status_t rbx_metal_sync_signal(
     rbx_metal_device_t device,
     uint64_t sync_id,
@@ -8244,6 +8288,9 @@ rbx_metal_status_t rbx_metal_sync_signal(
     bool waiterNeedFlush = (waitTarget > 0ull) && (ctx->pendingSignalSync >= waitTarget);
     if (flush_now) {
         @autoreleasepool {
+            if (TryFastSignalSyncWithoutCmdLocked(ctx)) {
+                return RBX_METAL_OK;
+            }
             if (!rbx_metal::HasActiveCmdLocked(ctx)) {
                 if (!rbx_metal::EnsureActiveCommandBufferLocked(ctx)) return RBX_METAL_ERR_INTERNAL;
             }
@@ -8256,30 +8303,16 @@ rbx_metal_status_t rbx_metal_sync_signal(
             return RBX_METAL_OK;
         }
         @autoreleasepool {
+            if (TryFastSignalSyncWithoutCmdLocked(ctx)) {
+                return RBX_METAL_OK;
+            }
             if (!rbx_metal::HasActiveCmdLocked(ctx)) {
                 if (!rbx_metal::EnsureActiveCommandBufferLocked(ctx)) return RBX_METAL_ERR_INTERNAL;
             }
             return rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
         }
     }
-    if (!rbx_metal::HasActiveCmdLocked(ctx) && ctx->pendingSignalSync > 0ull) {
-        uint64_t completedSeq = rbx_metal::RefreshCompletedCmdSeqLocked(ctx);
-        uint64_t committedSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire);
-        bool preloadIdle = (!rbx_metal::HasPendingPreloadLocked(ctx)) &&
-                           (!rbx_metal::HasLastPreloadInFlightLocked(ctx));
-        if (preloadIdle && completedSeq >= committedSeq) {
-            uint64_t target = ctx->pendingSignalSync;
-            if (ctx->sharedEvent && [ctx->sharedEvent signaledValue] < target) {
-                ctx->sharedEvent.signaledValue = target;
-            }
-            uint64_t prevSub = ctx->lastSubmittedSync.load(std::memory_order_relaxed);
-            while (target > prevSub &&
-                   !ctx->lastSubmittedSync.compare_exchange_weak(prevSub, target, std::memory_order_release)) {
-            }
-            rbx_metal::AdvanceCompletedSync(ctx->asyncState, target);
-            ctx->pendingSignalSync = 0ull;
-        }
-    }
+    (void)TryFastSignalSyncWithoutCmdLocked(ctx);
     return RBX_METAL_OK;
 }
 
@@ -8340,14 +8373,16 @@ rbx_metal_status_t rbx_metal_sync_wait(
                     // so back-to-back render passes cannot starve WaitSync / NoteGuestFlushWaits.
                     bool graceElapsed = (now - waitStart) >= std::chrono::milliseconds(1);
                     if (!hasRenderEnc) {
-                        if (!rbx_metal::HasActiveCmdLocked(ctx)) {
-                            rbx_metal::EnsureActiveCommandBufferLocked(ctx);
-                        }
-                        if (rbx_metal::HasActiveCmdLocked(ctx)) {
-                            rbx_metal_status_t st = rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
-                            if (st != RBX_METAL_OK) {
-                                clearWaitTarget();
-                                return st;
+                        if (!TryFastSignalSyncWithoutCmdLocked(ctx)) {
+                            if (!rbx_metal::HasActiveCmdLocked(ctx)) {
+                                rbx_metal::EnsureActiveCommandBufferLocked(ctx);
+                            }
+                            if (rbx_metal::HasActiveCmdLocked(ctx)) {
+                                rbx_metal_status_t st = rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
+                                if (st != RBX_METAL_OK) {
+                                    clearWaitTarget();
+                                    return st;
+                                }
                             }
                         }
                     } else {
@@ -8409,7 +8444,9 @@ uint64_t rbx_metal_sync_current(rbx_metal_device_t device) {
     if (!ctx) return 0u;
     @autoreleasepool {
         std::lock_guard<std::mutex> lock(ctx->mutex);
-        if (ctx->pendingSignalSync > 0ull && !rbx_metal::HasActiveCmdLocked(ctx)) {
+        if (ctx->pendingSignalSync > 0ull &&
+            !rbx_metal::HasActiveCmdLocked(ctx) &&
+            ctx->dirtyFallbackTextures.empty()) {
             uint64_t completedSeq = ctx->asyncState
                 ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
                 : 0ull;

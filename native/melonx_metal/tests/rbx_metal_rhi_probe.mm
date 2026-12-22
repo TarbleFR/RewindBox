@@ -6566,6 +6566,49 @@ int main() {
         rbx_metal_buffer_destroy(dev, freshBuf48);
     }
 
+    {
+        // Test 49: SyncSignal without an active CB must not allocate/commit an empty Metal 4 CB.
+        auto parseM4Commits = [&](const char *buf) -> uint64_t {
+            const char *p = std::strstr(buf, "m4=");
+            if (!p) return 0ull;
+            return static_cast<uint64_t>(std::strtoull(p + 3, nullptr, 10));
+        };
+        CHECK(rbx_metal_cmd_flush(dev, 1) == RBX_METAL_OK, "49 initial flush failed");
+        char sum49Before[1024]{};
+        CHECK(rbx_metal_format_memory_summary(dev, sum49Before, sizeof(sum49Before)) > 0, "49 summary before failed");
+        const bool isM4_49 = (std::strstr(sum49Before, "metal4=1/1") != nullptr);
+        const uint64_t m4Before49 = parseM4Commits(sum49Before);
+        const uint64_t syncBase49 = rbx_metal_sync_current(dev);
+
+        // 49a: idle GPU, no active CB.
+        CHECK(rbx_metal_sync_signal(dev, syncBase49 + 100ull, 1) == RBX_METAL_OK, "49a sync_signal failed");
+        CHECK(rbx_metal_sync_wait(dev, syncBase49 + 100ull) == RBX_METAL_OK, "49a sync_wait failed");
+        CHECK(rbx_metal_sync_current(dev) >= syncBase49 + 100ull, "49a sync_current did not advance");
+        char sum49Mid[1024]{};
+        CHECK(rbx_metal_format_memory_summary(dev, sum49Mid, sizeof(sum49Mid)) > 0, "49a summary failed");
+        if (isM4_49) {
+            CHECK(parseM4Commits(sum49Mid) == m4Before49, "49a idle sync_signal emitted an empty M4 commit");
+        }
+
+        // 49b: immediately after a real GPU fill/flush (in-flight work, no open CB).
+        rbx_metal_buffer_t buf49 = 0;
+        CHECK(rbx_metal_buffer_create(dev, 256u, RBX_METAL_STORAGE_PRIVATE, RBX_METAL_BUF_DEFAULT, 0u, &buf49) == RBX_METAL_OK && buf49 != 0, "49b buffer_create failed");
+        CHECK(rbx_metal_buffer_fill(dev, buf49, 0u, 256u, 0x5A5A5A5Au) == RBX_METAL_OK, "49b buffer_fill failed");
+        CHECK(rbx_metal_cmd_flush(dev, 0) == RBX_METAL_OK, "49b cmd_flush failed");
+        char sum49PostFlush[1024]{};
+        CHECK(rbx_metal_format_memory_summary(dev, sum49PostFlush, sizeof(sum49PostFlush)) > 0, "49b post-flush summary failed");
+        const uint64_t m4AfterFlush49 = parseM4Commits(sum49PostFlush);
+        CHECK(rbx_metal_sync_signal(dev, syncBase49 + 200ull, 1) == RBX_METAL_OK, "49b sync_signal failed");
+        CHECK(rbx_metal_sync_wait(dev, syncBase49 + 200ull) == RBX_METAL_OK, "49b sync_wait failed");
+        CHECK(rbx_metal_sync_current(dev) >= syncBase49 + 200ull, "49b sync_current did not advance");
+        char sum49After[1024]{};
+        CHECK(rbx_metal_format_memory_summary(dev, sum49After, sizeof(sum49After)) > 0, "49b summary failed");
+        if (isM4_49) {
+            CHECK(parseM4Commits(sum49After) == m4AfterFlush49, "49b post-flush sync_signal emitted an empty M4 commit");
+        }
+        rbx_metal_buffer_destroy(dev, buf49);
+    }
+
     char summary[1024]{};
     CHECK(rbx_metal_format_memory_summary(dev, summary, sizeof(summary)) > 0, "format_memory_summary failed");
     uint32_t featFlags = rbx_metal_device_get_feature_flags(dev);
