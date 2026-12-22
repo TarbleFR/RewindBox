@@ -1224,6 +1224,19 @@ rbx_metal_status_t rbx_metal_cmd_submit_graphics_draw(
     const rbx_metal_draw_submit_t *submit,
     uint32_t *out_stage_flags);
 
+rbx_metal_status_t rbx_metal_stage_cache_probe(
+    rbx_metal_device_t device,
+    const rbx_metal_shader_compile_desc_t *desc,
+    uint32_t *out_first_vb_slot);
+
+rbx_metal_status_t rbx_metal_archive_probe_render(
+    rbx_metal_device_t device,
+    rbx_metal_archive_t archive,
+    const rbx_metal_shader_compile_desc_t *vs_desc,
+    const rbx_metal_shader_compile_desc_t *fs_desc,
+    const rbx_metal_render_pipeline_desc_t *pso_desc,
+    uint8_t *out_in_archive);
+
 #ifdef __cplusplus
 }
 #endif

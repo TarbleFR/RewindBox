@@ -1120,4 +1120,19 @@ internal static unsafe class MetalRhiNative
 
     [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_submit_graphics_draw", CallingConvention = CallingConvention.Cdecl)]
     internal static extern int CmdSubmitGraphicsDraw(ulong device, ref RbxMetalDrawSubmit submit, out uint outStageFlags);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_stage_cache_probe", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int StageCacheProbe(
+        ulong device,
+        ref RbxMetalShaderCompileDesc desc,
+        out uint outFirstVbSlot);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_archive_probe_render", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int ArchiveProbeRender(
+        ulong device,
+        ulong archive,
+        ref RbxMetalShaderCompileDesc vsDesc,
+        RbxMetalShaderCompileDesc* fsDesc,
+        ref RbxMetalRenderPipelineDesc psoDesc,
+        out byte outInArchive);
 }

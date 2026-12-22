@@ -120,7 +120,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
     private readonly ConcurrentQueue<Action> _normalDemandQueue = new();
     private readonly SemaphoreSlim _demandSignal = new(0);
     private readonly BlockingCollection<Action> _backgroundQueue = new();
-    private readonly BlockingCollection<Action> _aotQueue = new();
+    private readonly BlockingCollection<Func<bool>> _aotQueue = new();
     private readonly Thread[] _demandThreads;
     private readonly Thread[] _backgroundThreads;
     private readonly Thread[] _aotThreads;
@@ -268,10 +268,9 @@ internal sealed partial class MetalCompileScheduler : IDisposable
         }
     }
 
-    public void EnqueueAot(Action work)
+    public void EnqueueAot(Func<bool> work)
     {
         if (_disposed || work == null) return;
-        if (_isGameplayActive?.Invoke() == true) return;
         // 8 GiB iOS runs normal gameplay at 10-14% system availability with 3.5+ GiB free app headroom;
         // gate speculative AOT preload at < 8% (true memory pressure) rather than < 14%.
         int avail = HostMemoryBudget.DeviceAvailablePercent;
@@ -310,23 +309,16 @@ internal sealed partial class MetalCompileScheduler : IDisposable
         TrySetDarwinThreadQos(QosClassBackground);
         try
         {
-            foreach (Action work in _aotQueue.GetConsumingEnumerable(_shutdownCts.Token))
+            int consecutiveSkips = 0;
+            foreach (Func<bool> work in _aotQueue.GetConsumingEnumerable(_shutdownCts.Token))
             {
-                if (_isGameplayActive?.Invoke() == true)
-                {
-                    DrainPendingAotWork();
-                    continue;
-                }
                 while (!_disposed && !_shutdownCts.IsCancellationRequested)
                 {
-                    if (_isGameplayActive?.Invoke() == true)
+                    bool gameplay = _isGameplayActive?.Invoke() == true;
+                    long quietMs = gameplay ? 800L : 100L;
+                    if (HasHighPriorityCompile || !IsQuietSinceForeground(quietMs))
                     {
-                        DrainPendingAotWork();
-                        break;
-                    }
-                    if (HasHighPriorityCompile || !IsQuietSinceForeground(1500))
-                    {
-                        if (_shutdownCts.Token.WaitHandle.WaitOne(100)) return;
+                        if (_shutdownCts.Token.WaitHandle.WaitOne(50)) return;
                         continue;
                     }
                     int avail = HostMemoryBudget.DeviceAvailablePercent;
@@ -334,17 +326,36 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                     if (_shutdownCts.Token.WaitHandle.WaitOne(250)) return;
                 }
                 if (_disposed || _shutdownCts.IsCancellationRequested) return;
-                if (_isGameplayActive?.Invoke() == true) continue;
+                bool didCompile = false;
                 try
                 {
-                    work();
+                    didCompile = work();
                 }
                 catch (Exception ex)
                 {
                     Logger.Warning?.Print(LogClass.Gpu, $"[MetalAotPreload] Metal compile task error: {ex.Message}");
                 }
-                // Gentle pacing so AOT archive prewarming yields immediately to active foreground work.
-                if (_shutdownCts.Token.WaitHandle.WaitOne(20)) return;
+                if (didCompile)
+                {
+                    consecutiveSkips = 0;
+                    bool gameplay = _isGameplayActive?.Invoke() == true;
+                    // Pace actual archive hydrations gently so menus warm the archive quickly
+                    // while gameplay yields immediately to any foreground draw or compile.
+                    if (_shutdownCts.Token.WaitHandle.WaitOne(gameplay ? 25 : 2)) return;
+                }
+                else if ((++consecutiveSkips & 127) == 0)
+                {
+                    // Zero-XPC misses scan thousands of unarchived programs in milliseconds;
+                    // yield periodically without sleeping 20 ms per miss.
+                    if (_isGameplayActive?.Invoke() == true)
+                    {
+                        if (_shutdownCts.Token.WaitHandle.WaitOne(1)) return;
+                    }
+                    else
+                    {
+                        Thread.Yield();
+                    }
+                }
             }
         }
         catch (OperationCanceledException)
@@ -1422,93 +1433,229 @@ internal sealed class MetalProgram : IProgram
         _vertexSpirvFallback = null;
     }
 
-    private unsafe void RunAotArchivePreload()
+    private unsafe bool TryProbeVertexStageCached(ReadOnlySpan<byte> vsSpirv, bool flipVertY, out uint firstVbSlot)
+    {
+        fixed (byte* vsPtr = vsSpirv)
+        fixed (byte* entryPtr = MainEntryUtf8)
+        {
+            var vsDesc = new RbxMetalShaderCompileDesc
+            {
+                SpirvBytes = (nint)vsPtr,
+                EntryPoint = (nint)entryPtr,
+                SpecConstIds = nint.Zero,
+                SpecConstValues = nint.Zero,
+                SpirvByteLength = (uint)vsSpirv.Length,
+                Stage = (uint)RbxMetalShaderStage.Vertex,
+                SpecConstCount = 0,
+                PreciseMath = _preciseMath ? (byte)1 : (byte)0,
+                FlipVertY = flipVertY ? (byte)1 : (byte)0,
+                AllowDiscreteSets0To3 = 0,
+                Reserved0 = 0,
+            };
+            return MetalRhiNative.StageCacheProbe(_device, ref vsDesc, out firstVbSlot) == (int)RbxMetalStatus.Ok;
+        }
+    }
+
+    private unsafe bool TryProbeArchivedRenderStage(
+        ReadOnlySpan<byte> vsSpirv,
+        ReadOnlySpan<byte> fsSpirv,
+        bool hasFs,
+        in ProgramPipelineState st,
+        bool flipVertY,
+        uint firstVbSlot)
+    {
+        RbxMetalRenderPipelineDesc psoDesc = BuildPipelineDescFromProgramState(in st, firstVbSlot);
+        psoDesc.BinaryArchive = _shaderCache.NativeHandle;
+        psoDesc.ArchiveOnlyFastLookup = 1;
+
+        fixed (byte* vsPtr = vsSpirv)
+        fixed (byte* entryPtr = MainEntryUtf8)
+        {
+            var vsDesc = new RbxMetalShaderCompileDesc
+            {
+                SpirvBytes = (nint)vsPtr,
+                EntryPoint = (nint)entryPtr,
+                SpecConstIds = nint.Zero,
+                SpecConstValues = nint.Zero,
+                SpirvByteLength = (uint)vsSpirv.Length,
+                Stage = (uint)RbxMetalShaderStage.Vertex,
+                SpecConstCount = 0,
+                PreciseMath = _preciseMath ? (byte)1 : (byte)0,
+                FlipVertY = flipVertY ? (byte)1 : (byte)0,
+                AllowDiscreteSets0To3 = 0,
+                Reserved0 = 0,
+            };
+
+            if (hasFs)
+            {
+                fixed (byte* fsPtr = fsSpirv)
+                {
+                    var fsDesc = new RbxMetalShaderCompileDesc
+                    {
+                        SpirvBytes = (nint)fsPtr,
+                        EntryPoint = (nint)entryPtr,
+                        SpecConstIds = nint.Zero,
+                        SpecConstValues = nint.Zero,
+                        SpirvByteLength = (uint)fsSpirv.Length,
+                        Stage = (uint)RbxMetalShaderStage.Fragment,
+                        SpecConstCount = 0,
+                        PreciseMath = _preciseMath ? (byte)1 : (byte)0,
+                        FlipVertY = 0,
+                        AllowDiscreteSets0To3 = 0,
+                        Reserved0 = 0,
+                    };
+                    return MetalRhiNative.ArchiveProbeRender(
+                               _device,
+                               _shaderCache.NativeHandle,
+                               ref vsDesc,
+                               &fsDesc,
+                               ref psoDesc,
+                               out byte inArchive) == (int)RbxMetalStatus.Ok &&
+                           inArchive != 0;
+                }
+            }
+
+            return MetalRhiNative.ArchiveProbeRender(
+                       _device,
+                       _shaderCache.NativeHandle,
+                       ref vsDesc,
+                       null,
+                       ref psoDesc,
+                       out byte inArchiveNoFs) == (int)RbxMetalStatus.Ok &&
+                   inArchiveNoFs != 0;
+        }
+    }
+
+    private unsafe bool RunAotArchivePreload()
     {
         if (Volatile.Read(ref _disposed) != 0 ||
             Volatile.Read(ref _nativeReady) != 0 ||
             Volatile.Read(ref _everBound) != 0 ||
             Volatile.Read(ref _compileClaimed) != 0 ||
-            _isGameplayActive?.Invoke() == true)
+            _isCompute ||
+            !_info.State.HasValue ||
+            _shaderCache == null ||
+            _shaderCache.NativeHandle == 0 ||
+            _shaderCache.IsAotRetainedFull)
         {
-            return;
+            return false;
         }
 
         int avail = HostMemoryBudget.DeviceAvailablePercent;
         if (avail >= 0 && avail < 8)
         {
-            return;
+            return false;
         }
 
-        lock (_compileSync)
+        DeferredStageRef[] stages = _deferredStages;
+        if (stages == null || stages.Length == 0)
         {
-            if (Volatile.Read(ref _disposed) != 0 ||
-                Volatile.Read(ref _nativeReady) != 0 ||
-                Volatile.Read(ref _everBound) != 0 ||
-                Volatile.Read(ref _compileClaimed) != 0 ||
-                _isCompute ||
-                _deferredStages == null ||
-                !_info.State.HasValue ||
-                _shaderCache == null ||
-                _shaderCache.NativeHandle == 0)
-            {
-                return;
-            }
+            return false;
+        }
 
-            DeferredStageRef? vsRef = null;
-            DeferredStageRef? fsRef = null;
-            for (int i = 0; i < _deferredStages.Length; i++)
-            {
-                if (_deferredStages[i].Stage == ShaderStage.Vertex) vsRef = _deferredStages[i];
-                else if (_deferredStages[i].Stage == ShaderStage.Fragment) fsRef = _deferredStages[i];
-            }
-            if (!vsRef.HasValue) return;
+        DeferredStageRef? vsRef = null;
+        DeferredStageRef? fsRef = null;
+        for (int i = 0; i < stages.Length; i++)
+        {
+            if (stages[i].Stage == ShaderStage.Vertex) vsRef = stages[i];
+            else if (stages[i].Stage == ShaderStage.Fragment) fsRef = stages[i];
+        }
+        if (!vsRef.HasValue) return false;
 
-            ulong vsHandle = 0;
-            ulong fsHandle = 0;
-            ulong pso = 0;
-            RbxMetalShaderBinding[] vsBindings = Array.Empty<RbxMetalShaderBinding>();
-            RbxMetalShaderBinding[] fsBindings = Array.Empty<RbxMetalShaderBinding>();
-            uint firstVb = 0;
-            bool vsNeedsSizes = false;
-            bool fsNeedsSizes = false;
-            bool retained = false;
-            try
+        if (!_shaderCache.StagePool.TryRentStageBytes(vsRef.Value.Entry, out byte[] vsBuf, out int vsLen, out bool vsRented))
+        {
+            return false;
+        }
+
+        byte[] fsBuf = Array.Empty<byte>();
+        int fsLen = 0;
+        bool fsRented = false;
+        try
+        {
+            // Zero-XPC gate: check StageDiskCache for either VS flip orientation before reading FS
+            // from SSD or invoking MTL4Compiler. Skips ~90% of unarchived programs in microseconds.
+            ReadOnlySpan<byte> vsSpan = vsBuf.AsSpan(0, vsLen);
+            bool hasVsTrue = TryProbeVertexStageCached(vsSpan, flipVertY: true, out uint firstVbTrue);
+            bool hasVsFalse = false;
+            uint firstVbFalse = 0u;
+            if (!hasVsTrue)
             {
-                if (!_shaderCache.StagePool.TryRentStageBytes(vsRef.Value.Entry, out byte[] vsBuf, out int vsLen, out bool vsRented))
+                hasVsFalse = TryProbeVertexStageCached(vsSpan, flipVertY: false, out firstVbFalse);
+                if (!hasVsFalse)
                 {
-                    return;
+                    return false;
                 }
+            }
+
+            if (fsRef.HasValue &&
+                !_shaderCache.StagePool.TryRentStageBytes(fsRef.Value.Entry, out fsBuf, out fsLen, out fsRented))
+            {
+                return false;
+            }
+
+            ProgramPipelineState st = _info.State.Value;
+            ReadOnlySpan<byte> fsSpan = fsRef.HasValue ? fsBuf.AsSpan(0, fsLen) : ReadOnlySpan<byte>.Empty;
+            bool matchedFlipVertY;
+            if (hasVsTrue && TryProbeArchivedRenderStage(vsSpan, fsSpan, fsRef.HasValue, in st, flipVertY: true, firstVbTrue))
+            {
+                matchedFlipVertY = true;
+            }
+            else
+            {
+                if (hasVsTrue)
+                {
+                    hasVsFalse = TryProbeVertexStageCached(vsSpan, flipVertY: false, out firstVbFalse);
+                }
+                if (hasVsFalse && TryProbeArchivedRenderStage(vsSpan, fsSpan, fsRef.HasValue, in st, flipVertY: false, firstVbFalse))
+                {
+                    matchedFlipVertY = false;
+                }
+                else
+                {
+                    return false;
+                }
+            }
+
+            // Confirmed Metal 4 archive hit: hydrate MTLLibrary (from SSD MSL, zero SPIRV-Cross)
+            // and retain the archived PSO directly on this program.
+            lock (_compileSync)
+            {
+                if (Volatile.Read(ref _disposed) != 0 ||
+                    Volatile.Read(ref _nativeReady) != 0 ||
+                    Volatile.Read(ref _everBound) != 0 ||
+                    Volatile.Read(ref _compileClaimed) != 0 ||
+                    _deferredStages == null ||
+                    _shaderCache.IsAotRetainedFull)
+                {
+                    return false;
+                }
+
+                ulong vsHandle = 0;
+                ulong fsHandle = 0;
+                ulong pso = 0;
+                bool retained = false;
                 try
                 {
                     if (!CompileSingleStage(
-                            vsBuf.AsSpan(0, vsLen),
+                            vsSpan,
                             RbxMetalShaderStage.Vertex,
                             enablePointSize: false,
-                            flipVertY: true,
+                            flipVertY: matchedFlipVertY,
                             out vsHandle,
-                            out vsBindings,
-                            out firstVb,
-                            out vsNeedsSizes,
+                            out RbxMetalShaderBinding[] vsBindings,
+                            out uint firstVb,
+                            out bool vsNeedsSizes,
                             out _) || vsHandle == 0)
                     {
-                        return;
+                        return true;
                     }
-                }
-                finally
-                {
-                    if (vsRented) ArrayPool<byte>.Shared.Return(vsBuf);
-                }
 
-                if (fsRef.HasValue)
-                {
-                    if (!_shaderCache.StagePool.TryRentStageBytes(fsRef.Value.Entry, out byte[] fsBuf, out int fsLen, out bool fsRented))
-                    {
-                        return;
-                    }
-                    try
+                    RbxMetalShaderBinding[] fsBindings = Array.Empty<RbxMetalShaderBinding>();
+                    bool fsNeedsSizes = false;
+                    if (fsRef.HasValue)
                     {
                         if (!CompileSingleStage(
-                                fsBuf.AsSpan(0, fsLen),
+                                fsSpan,
                                 RbxMetalShaderStage.Fragment,
                                 enablePointSize: false,
                                 flipVertY: false,
@@ -1518,81 +1665,75 @@ internal sealed class MetalProgram : IProgram
                                 out fsNeedsSizes,
                                 out _) || fsHandle == 0)
                         {
-                            return;
+                            return true;
                         }
                     }
-                    finally
-                    {
-                        if (fsRented) ArrayPool<byte>.Shared.Return(fsBuf);
-                    }
-                }
 
-                ProgramPipelineState st = _info.State.Value;
-                RbxMetalRenderPipelineDesc desc = BuildPipelineDescFromProgramState(in st, firstVb);
-                desc.VertexShader = vsHandle;
-                desc.FragmentShader = fsHandle;
-                desc.BinaryArchive = _shaderCache.NativeHandle;
-                desc.ArchiveOnlyFastLookup = 1;
+                    RbxMetalRenderPipelineDesc desc = BuildPipelineDescFromProgramState(in st, firstVb);
+                    desc.VertexShader = vsHandle;
+                    desc.FragmentShader = fsHandle;
+                    desc.BinaryArchive = _shaderCache.NativeHandle;
+                    desc.ArchiveOnlyFastLookup = 1;
 
-                // Archive-only fast lookup: never trigger speculative XPC compilation on miss.
-                // On hit, retain the SSD-loaded GPU PSO directly on the program (within RAM cap)
-                // so first-draw stalls drop to 0 ms instead of throwing away the loaded PSO.
-                if (MetalRhiNative.RenderPipelineCreate(_device, ref desc, out pso, null, 0) == (int)RbxMetalStatus.Ok && pso != 0)
-                {
-                    if (_shaderCache.StagePool.IsDiskBacked &&
-                        Volatile.Read(ref _disposed) == 0 &&
-                        Volatile.Read(ref _nativeReady) == 0 &&
-                        _shaderCache.TryReserveAotRetainedSlot())
+                    if (MetalRhiNative.RenderPipelineCreate(_device, ref desc, out pso, null, 0) == (int)RbxMetalStatus.Ok && pso != 0)
                     {
-                        lock (_compileSync)
+                        if (_shaderCache.StagePool.IsDiskBacked &&
+                            Volatile.Read(ref _disposed) == 0 &&
+                            Volatile.Read(ref _nativeReady) == 0 &&
+                            _shaderCache.TryReserveAotRetainedSlot())
                         {
-                            if (Volatile.Read(ref _disposed) == 0 &&
-                                Volatile.Read(ref _nativeReady) == 0 &&
-                                Interlocked.CompareExchange(ref _compileClaimed, 1, 0) == 0)
-                            {
-                                int initVsIdx = GetVertexVariantIndex(enablePointSize: false, flipVertY: true);
-                                _vertexVariantBindings[initVsIdx] = vsBindings;
-                                _vertexVariantSetsMasks[initVsIdx] = ComputeBindingSetsMask(vsBindings);
-                                _vertexVariantFirstVbSlots[initVsIdx] = firstVb;
-                                _vertexVariantNeedsSizes[initVsIdx] = vsNeedsSizes;
-                                Volatile.Write(ref _initialVertexVariantIdx, initVsIdx);
-                                Volatile.Write(ref _vertexVariantHandles[initVsIdx], vsHandle);
-                                Volatile.Write(ref _vertexVariantAttempted[initVsIdx], 1);
-                                _vertexDeclaresPointSize = vsRef.Value.Entry.DeclaresPointSize;
-                                _vertexStageKey = vsRef.Value.Key;
-                                _vertexStageEntry = vsRef.Value.Entry;
-                                _vertexStageOwnedSeparately = false;
-                                _fragmentShaderHandle = fsHandle;
-                                _fragmentBindings = fsBindings;
-                                _fragmentSetsMask = ComputeBindingSetsMask(fsBindings);
-                                _needsFragmentBufferSizes = fsNeedsSizes;
-                                var key = BuildKeyFromDesc(in desc, st.Topology, flipVertY: true);
-                                _graphicsPipelines[key] = pso;
-                                _failedGraphicsPipelines.Clear();
-                                _archiveMissedPipelines.Clear();
-                                Volatile.Write(ref _aotRetainedSlotHeld, 1);
-                                Volatile.Write(ref _nativeReady, 1);
-                                SignalWaiters();
-                                retained = true;
-                                return;
-                            }
+                            Interlocked.Exchange(ref _compileClaimed, 1);
+                            int initVsIdx = GetVertexVariantIndex(enablePointSize: false, flipVertY: matchedFlipVertY);
+                            _vertexVariantBindings[initVsIdx] = vsBindings;
+                            _vertexVariantSetsMasks[initVsIdx] = ComputeBindingSetsMask(vsBindings);
+                            _vertexVariantFirstVbSlots[initVsIdx] = firstVb;
+                            _vertexVariantNeedsSizes[initVsIdx] = vsNeedsSizes;
+                            Volatile.Write(ref _initialVertexVariantIdx, initVsIdx);
+                            Volatile.Write(ref _vertexVariantHandles[initVsIdx], vsHandle);
+                            Volatile.Write(ref _vertexVariantAttempted[initVsIdx], 1);
+                            _vertexDeclaresPointSize = vsRef.Value.Entry.DeclaresPointSize;
+                            _vertexStageKey = vsRef.Value.Key;
+                            _vertexStageEntry = vsRef.Value.Entry;
+                            _vertexStageOwnedSeparately = false;
+                            _fragmentShaderHandle = fsHandle;
+                            _fragmentBindings = fsBindings;
+                            _fragmentSetsMask = ComputeBindingSetsMask(fsBindings);
+                            _needsFragmentBufferSizes = fsNeedsSizes;
+                            var key = BuildKeyFromDesc(in desc, st.Topology, flipVertY: matchedFlipVertY);
+                            _graphicsPipelines[key] = pso;
+                            _failedGraphicsPipelines.Clear();
+                            _archiveMissedPipelines.Clear();
+                            Volatile.Write(ref _aotRetainedSlotHeld, 1);
+                            Volatile.Write(ref _nativeReady, 1);
+                            SignalWaiters();
+                            retained = true;
                         }
-                        _shaderCache.ReleaseAotRetainedSlot();
+                    }
+                    return true;
+                }
+                catch
+                {
+                    return true;
+                }
+                finally
+                {
+                    if (!retained)
+                    {
+                        if (pso != 0) MetalRhiNative.PipelineDestroy(_device, pso);
+                        if (fsHandle != 0) MetalRhiNative.ShaderDestroy(_device, fsHandle);
+                        if (vsHandle != 0) MetalRhiNative.ShaderDestroy(_device, vsHandle);
                     }
                 }
             }
-            catch
-            {
-            }
-            finally
-            {
-                if (!retained)
-                {
-                    if (pso != 0) MetalRhiNative.PipelineDestroy(_device, pso);
-                    if (fsHandle != 0) MetalRhiNative.ShaderDestroy(_device, fsHandle);
-                    if (vsHandle != 0) MetalRhiNative.ShaderDestroy(_device, vsHandle);
-                }
-            }
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (fsRented) ArrayPool<byte>.Shared.Return(fsBuf);
+            if (vsRented) ArrayPool<byte>.Shared.Return(vsBuf);
         }
     }
 
