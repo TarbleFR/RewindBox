@@ -172,7 +172,7 @@
   "record": "core984_20261222",
   "manifest": "build-utils/rpcs3/core984-delta.json",
   "patch": "build-utils/rpcs3/core984-delta.patch",
-  "patch_sha256": "8340eb939edf3fca49a466570ec999da8b9f335e596d4fe548208724f67f7b18"
+  "patch_sha256": "6730e39ad8b3b651c04f4136df2c66ece23079d18a7fd1d0c4f3a05e8b51ee68"
  },
  "exports": 92,
  "core_inputs": {

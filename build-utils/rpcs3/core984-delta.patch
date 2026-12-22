@@ -71929,6 +71929,49 @@ index c5d7088..b26c8fa 100644
  			swizzled = is_swizzled;
  		}
  
+diff --git a/rpcs3/Emu/RSX/Core/RSXDrawCommands.cpp b/rpcs3/Emu/RSX/Core/RSXDrawCommands.cpp
+index 655cf6b..05a039a 100644
+--- a/rpcs3/Emu/RSX/Core/RSXDrawCommands.cpp
++++ b/rpcs3/Emu/RSX/Core/RSXDrawCommands.cpp
+@@ -202,6 +202,15 @@ namespace rsx
+ 		const u32 first = draw_indexed_clause.min_index();
+ 		const u32 count = draw_indexed_clause.get_elements_count();
+ 
++#ifdef RPCS3_IOS
++		const u64 byte_offset = static_cast<u64>(first) * type_size;
++		const u64 byte_length = static_cast<u64>(count) * type_size;
++		if (byte_length > 0 && static_cast<u64>(address) + byte_offset + byte_length <= 0x100000000ull &&
++			!RSX(m_ctx)->ios_range_overlaps_no_access_data(static_cast<u32>(address + byte_offset), static_cast<u32>(byte_length)))
++		{
++			return { vm::get_super_ptr<const std::byte>(static_cast<u32>(address + byte_offset)), static_cast<usz>(byte_length) };
++		}
++#endif
+ 		const auto ptr = vm::_ptr<const std::byte>(address);
+ 		return { ptr + first * type_size, count * type_size };
+ 	}
+@@ -545,7 +554,22 @@ namespace rsx
+ 				const u32 data_size = range.second * block->attribute_stride;
+ 				const u32 vertex_base = range.first * block->attribute_stride;
+ 
++#ifdef RPCS3_IOS
++				char* src_ptr = nullptr;
++				if (!g_cfg.video.strict_rendering_mode && data_size > 0 &&
++					static_cast<u64>(block->real_offset_address) + vertex_base + data_size <= 0x100000000ull &&
++					!RSX(m_ctx)->ios_range_overlaps_no_access_data(block->real_offset_address + vertex_base, data_size))
++				{
++					src_ptr = vm::get_super_ptr<char>(block->real_offset_address + vertex_base);
++				}
++				else
++				{
++					src_ptr = vm::_ptr<char>(block->real_offset_address) + vertex_base;
++				}
++				g_fxo->get<rsx::dma_manager>().copy(persistent, src_ptr, data_size);
++#else
+ 				g_fxo->get<rsx::dma_manager>().copy(persistent, vm::_ptr<char>(block->real_offset_address) + vertex_base, data_size);
++#endif
+ 				persistent += data_size;
+ 			}
+ 		}
 diff --git a/rpcs3/Emu/RSX/Host/MM.cpp b/rpcs3/Emu/RSX/Host/MM.cpp
 index 2533f93..e5481f0 100644
 --- a/rpcs3/Emu/RSX/Host/MM.cpp
