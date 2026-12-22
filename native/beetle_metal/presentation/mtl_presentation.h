@@ -39,6 +39,8 @@ struct PresentFrameInput {
     uint32_t frameIndex = 0;
     double lastUnpresentedGpuMs = 0.0;
     double lastGpuWaitMs = 0.0;
+    void (*ensureFrameSlotFn)(void*) = nullptr;
+    void* ensureFrameSlotCtx = nullptr;
 };
 
 struct PresentStats {

@@ -1679,8 +1679,13 @@ static void EnsureFrameSlotAcquired() {
     gMtl.rt.BeginSlot(slot);
 }
 
+static void EnsureFrameSlotCallback(void*) {
+    EnsureFrameSlotAcquired();
+}
+
 static void FlushPendingVramBlitsToCmd() {
     if (gMtl.pendingVramBlits.empty() || !gMtl.vram16Tex) return;
+    EnsureFrameSlotAcquired();
     std::vector<BeetleMetal::BufferToTexCopyItem> items;
     items.reserve(gMtl.pendingVramBlits.size());
     for (const auto& b : gMtl.pendingVramBlits) {
@@ -2128,6 +2133,7 @@ static void EncodeCrossFormatBlit(id<MTLTexture> srcTex,
     if (!srcTex || !dstTex) return;
     id<MTLRenderPipelineState> pso = GetOrBuildBlitPSO(dstTex.pixelFormat);
     if (!pso) return;
+    EnsureFrameSlotAcquired();
 
     PSXPostUniforms u{};
     u.src_size = { float(srcTex.width), float(srcTex.height),
@@ -2207,6 +2213,7 @@ static bool AllocateSurfaceTextures(MetalVramSurface& s, bool preserveOnFormatCh
     EnsureDepthTexture(s, false);
 
     if (hadPixels && gMtl.initialized) {
+        EnsureFrameSlotAcquired();
         const float full[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
         BeetleMetal::ScopedGpuPass gp(&gMtl.rt, BeetleMetal::GpuPassStage::Vram);
         EncodeCrossFormatBlit(oldTex, full, s.colorTex, full, true);
@@ -2376,6 +2383,7 @@ static int AcquireSurfaceForRect(uint32_t x0, uint32_t y0, uint32_t w, uint32_t 
                 const uint32_t cw = std::min(oldTexW, s.texW - std::min(s.texW, dstOx));
                 const uint32_t ch = std::min(oldTexH, s.texH - std::min(s.texH, dstOy));
                 if (cw > 0 && ch > 0) {
+                    EnsureFrameSlotAcquired();
                     BeetleMetal::ScopedGpuPass gp(&gMtl.rt, BeetleMetal::GpuPassStage::Vram);
                     gMtl.rt.EncodeClearTexture(s.colorTex, MTLClearColorMake(0, 0, 0, 0), false);
                     BeetleMetal::TexToTexCopyItem ci{};
@@ -2393,6 +2401,7 @@ static int AcquireSurfaceForRect(uint32_t x0, uint32_t y0, uint32_t w, uint32_t 
                     float(oldW) / float(s.vramW),
                     float(oldH) / float(s.vramH),
                 };
+                EnsureFrameSlotAcquired();
                 BeetleMetal::ScopedGpuPass gp(&gMtl.rt, BeetleMetal::GpuPassStage::Vram);
                 EncodeCrossFormatBlit(oldTex, full, s.colorTex, vp, true);
             }
@@ -2498,6 +2507,7 @@ static int AcquireSurfaceForRect(uint32_t x0, uint32_t y0, uint32_t w, uint32_t 
                         const uint32_t cw = std::min(wantW, std::min(other.texW - srcOx, newSurf.texW - dstOx));
                         const uint32_t ch = std::min(wantH, std::min(other.texH - srcOy, newSurf.texH - dstOy));
                         if (cw > 0u && ch > 0u) {
+                            EnsureFrameSlotAcquired();
                             BeetleMetal::ScopedGpuPass gp(&gMtl.rt, BeetleMetal::GpuPassStage::Vram);
                             if (!dstCleared && !coversAllNew) {
                                 gMtl.rt.EncodeClearTexture(newSurf.colorTex, MTLClearColorMake(0, 0, 0, 0), false);
@@ -2523,6 +2533,7 @@ static int AcquireSurfaceForRect(uint32_t x0, uint32_t y0, uint32_t w, uint32_t 
                             float(ix1 - ix0) / float(newSurf.vramW),
                             float(iy1 - iy0) / float(newSurf.vramH),
                         };
+                        EnsureFrameSlotAcquired();
                         BeetleMetal::ScopedGpuPass gp(&gMtl.rt, BeetleMetal::GpuPassStage::Vram);
                         EncodeCrossFormatBlit(other.colorTex, srcUv, newSurf.colorTex, dstVp, !dstCleared);
                         dstCleared = true;
@@ -2971,6 +2982,11 @@ static void ReleaseBatchResources() {
 
 static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
     const uint64_t encT0 = NowUptimeNs();
+    if (gMtl.pendingVramBlits.empty() && gMtl.batches.empty()) {
+        gMtl.winEncodeNs += (NowUptimeNs() - encT0);
+        return;
+    }
+    EnsureFrameSlotAcquired();
     FlushPendingVramBlitsToCmd();
     if (gMtl.batches.empty()) {
         gMtl.winEncodeNs += (NowUptimeNs() - encT0);
@@ -3330,6 +3346,7 @@ static void ResolveDirtyBlocksOfSurface(int surfIdx, const BlockMask& reqMask) {
 
     const uint32_t activeRows = s.dirtyBlocks.nonZeroRows & reqMask.nonZeroRows;
     if (!activeRows) return;
+    EnsureFrameSlotAcquired();
 
     const uint32_t sX0 = s.vramX, sY0 = s.vramY;
     const uint32_t sX1 = s.vramX + s.vramW, sY1 = s.vramY + s.vramH;
@@ -3552,6 +3569,7 @@ static void ResolveHiResToVram16(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
         cursor += rb * snapRects[r].h;
     }
     if (nRbCopies > 0) {
+        EnsureFrameSlotAcquired();
         gMtl.rt.EncodeCopyTextureToBuffer(gMtl.vram16Tex, gMtl.vramReadbackBuf, rbCopies, nRbCopies);
     }
 
@@ -5014,12 +5032,14 @@ void rhi_metal_prepare_frame(void) {
     gMtl.lastGpuWaitMs = 0.0;
     gMtl.frameMidGpuMs = 0.0;
 
-    // Acquire a fresh idle ring slot if none is held yet.
-    // - If Vblank A deferred offscreen backbuffer draws (25/30 FPS games drawing across 2 vblanks),
-    //   keep the queued batches open so Vblank B's draws coalesce into ONE single 8192x4096 TBDR
-    //   render pass with full Memoryless Early-Z/HSR and zero mid-frame DRAM store+reload!
-    // - Otherwise, if an inter-frame savestate restore (retro_unserialize -> rhi_metal_load_image)
-    //   already acquired the slot and queued VRAM uploads/batches, encode them before new draws.
+    // Acquire the in-flight GPU slot lazily on first real GPU work (vertex/VRAM/present)
+    // instead of eagerly here: zero-work duplicate vblanks on 25/30 FPS games (e.g. Crash PAL)
+    // skip slotSem completely, eliminating 25-33 ms duplicate-vblank stalls and granting +20 ms
+    // of extra GPU pipeline slack before the next unique frame needs the ring slot.
+    // - If Vblank A deferred offscreen backbuffer draws, keep the queued batches open so Vblank B's
+    //   draws coalesce into ONE single TBDR render pass with full Memoryless Early-Z/HSR.
+    // - If an inter-frame savestate restore already acquired the slot and queued VRAM uploads/batches,
+    //   encode them before new draws.
     if (gMtl.frameSlotAcquired) {
         if (gMtl.deferredBackbufferSlot) {
             gMtl.deferredBackbufferSlot = false;
@@ -5027,7 +5047,6 @@ void rhi_metal_prepare_frame(void) {
             EncodeBatchesToCommandBuffer(false);
         }
     } else {
-        EnsureFrameSlotAcquired();
         ReleaseBatchResources();
     }
 
@@ -5620,6 +5639,7 @@ void rhi_metal_copy_rect(uint16_t src_x, uint16_t src_y, uint16_t dst_x, uint16_
                 const uint32_t ch = std::min(uint32_t(h * sy), std::min(ss.texH - oy, ds.texH - ty));
                 if (cw > 0 && ch > 0) {
                     EncodeBatchesToCommandBuffer(false);
+                    EnsureFrameSlotAcquired();
                     {
                         BeetleMetal::ScopedGpuPass gp(&gMtl.rt, BeetleMetal::GpuPassStage::Vram);
                         if (ss.pendingClear) {
@@ -5642,6 +5662,7 @@ void rhi_metal_copy_rect(uint16_t src_x, uint16_t src_y, uint16_t dst_x, uint16_
             } else if (sIdx != dIdx) {
                 // Cross-format (e.g. A1BGR5Unorm <-> RGBA8Unorm) GPU blit without CPU stall!
                 EncodeBatchesToCommandBuffer(false);
+                EnsureFrameSlotAcquired();
                 {
                     BeetleMetal::ScopedGpuPass gp(&gMtl.rt, BeetleMetal::GpuPassStage::Vram);
                     if (ss.pendingClear) {
@@ -5707,6 +5728,7 @@ void rhi_metal_copy_rect(uint16_t src_x, uint16_t src_y, uint16_t dst_x, uint16_
         const bool nonWrap = (src_x + w <= kVramW) && (src_y + h <= kVramH) &&
                              (dst_x + w <= kVramW) && (dst_y + h <= kVramH);
         if (rectsDisjoint && !mask_test && !set_mask && nonWrap) {
+            EnsureFrameSlotAcquired();
             BeetleMetal::TexToTexCopyItem ci{};
             ci.srcX = src_x; ci.srcY = src_y;
             ci.dstX = dst_x; ci.dstY = dst_y;
@@ -5717,6 +5739,7 @@ void rhi_metal_copy_rect(uint16_t src_x, uint16_t src_y, uint16_t dst_x, uint16_
             }
             didAsyncGpuVramCopy = true;
         } else if (gMtl.vramCopyPso) {
+            EnsureFrameSlotAcquired();
             PSXVramOpParams cp{};
             cp.src_rect = { src_x, src_y, w, h };
             cp.dst_rect = { dst_x, dst_y, w, h };
@@ -6026,6 +6049,7 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
         // Ensure a full-surface GP0(02h) clear is applied even on frames with zero polygons on top
         if (dispSurfIdx >= 0 && gMtl.surfaces[dispSurfIdx].pendingClear && gMtl.surfaces[dispSurfIdx].colorTex) {
             auto& ds = gMtl.surfaces[dispSurfIdx];
+            EnsureFrameSlotAcquired();
             {
                 BeetleMetal::ScopedGpuPass gp(&gMtl.rt, BeetleMetal::GpuPassStage::Raster);
                 gMtl.rt.EncodeClearTexture(ds.colorTex, ds.clearColor, false);
@@ -6130,6 +6154,7 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
             }
             sp.flags = { sflags, outW, outH, gMtl.cfg.resolution_scale_x100 };
 
+            EnsureFrameSlotAcquired();
             {
                 BeetleMetal::ScopedGpuPass gp(&gMtl.rt, BeetleMetal::GpuPassStage::Scanout);
                 gMtl.rt.EncodeComputeDispatch(
@@ -6169,6 +6194,8 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
     const double presGpuMs = gMtl.lastPresentedGpuMs.load(std::memory_order_relaxed);
     pIn.lastUnpresentedGpuMs = gMtl.lastUnpresentedGpuMs.load(std::memory_order_relaxed);
     pIn.lastGpuWaitMs = (!pIn.isDuplicateFrame) ? gMtl.cycleGpuWaitMs : gMtl.lastGpuWaitMs;
+    pIn.ensureFrameSlotFn = &EnsureFrameSlotCallback;
+    pIn.ensureFrameSlotCtx = nullptr;
     if (gMtl.presenter) {
         gMtl.presenter->Present(
             pIn,
@@ -6240,19 +6267,22 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
         }
         gMtl.deferredBackbufferSlot = false;
         gMtl.deferredBackbufferVblanks = 0;
-        const uint32_t commitSlot = gMtl.ringIndex % kMaxInFlight;
-        const bool releaseSlot = gMtl.frameSlotAcquired;
-        gMtl.frameSlotAcquired = false;
-        const double midGpuMs = gMtl.frameMidGpuMs;
-        std::atomic<double>* splitGpuPtr =
-            (!pIn.isDuplicateFrame) ? &gMtl.lastPresentedGpuMs : &gMtl.lastUnpresentedGpuMs;
-        const bool submitted = gMtl.rt.CommitFrameAsync(
-            gMtl.slotSem[commitSlot], releaseSlot, midGpuMs, &gMtl.lastGpuMs, splitGpuPtr);
-        if (pIn.isDuplicateFrame && !submitted) {
+        if (gMtl.frameSlotAcquired) {
+            const uint32_t commitSlot = gMtl.ringIndex % kMaxInFlight;
+            gMtl.frameSlotAcquired = false;
+            const double midGpuMs = gMtl.frameMidGpuMs;
+            std::atomic<double>* splitGpuPtr =
+                (!pIn.isDuplicateFrame) ? &gMtl.lastPresentedGpuMs : &gMtl.lastUnpresentedGpuMs;
+            const bool submitted = gMtl.rt.CommitFrameAsync(
+                gMtl.slotSem[commitSlot], true, midGpuMs, &gMtl.lastGpuMs, splitGpuPtr);
+            if (pIn.isDuplicateFrame && !submitted) {
+                gMtl.lastUnpresentedGpuMs.store(0.0, std::memory_order_relaxed);
+            }
+            if (submitted) {
+                gMtl.ringIndex = (commitSlot + 1u) % kMaxInFlight;
+            }
+        } else if (pIn.isDuplicateFrame) {
             gMtl.lastUnpresentedGpuMs.store(0.0, std::memory_order_relaxed);
-        }
-        if (submitted) {
-            gMtl.ringIndex = (commitSlot + 1u) % kMaxInFlight;
         }
     }
     const uint64_t comNs = NowUptimeNs() - comT0;

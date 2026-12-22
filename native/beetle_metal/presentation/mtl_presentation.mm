@@ -1649,6 +1649,12 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         return d;
     };
 
+    auto ensureFrameSlot = [&]() {
+        if (input.ensureFrameSlotFn) {
+            input.ensureFrameSlotFn(input.ensureFrameSlotCtx);
+        }
+    };
+
     CAMetalLayer* mainL = nil;
     CAMetalLayer* extL = nil;
     uint32_t sw = 1, sh = 1;
@@ -1733,6 +1739,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
             if (countPrimary) outStats.presentedCount++;
         };
         // Flush any pending offscreen work (e.g., VRAM uploads/eviction) before nextDrawable stall
+        ensureFrameSlot();
         rt_->FlushOffscreenBeforePresent(false);
         clearLayer(mainL, true);
         if (extL) clearLayer(extL, false);
@@ -1806,6 +1813,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
 
         if (canEmitSecondHalf) {
             PauseAsyncPacerAndDrain();
+            ensureFrameSlot();
             rt_->FlushOffscreenBeforePresent(true);
             id<CAMetalDrawable> qDrawable = acquireDrawable(mainL);
             if (!qDrawable || !qDrawable.texture) {
@@ -1947,6 +1955,8 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         }
         return;
     }
+
+    ensureFrameSlot();
 
     double fiDtSec = 0.0;
     uint32_t fiFrameStep = 1u;
