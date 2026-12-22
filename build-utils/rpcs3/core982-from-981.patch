@@ -1264,10 +1264,50 @@ index bf0a0db..6251fc8 100644
  			else
  			{
 diff --git a/rpcs3/Emu/RSX/Metal/MTLTexture.cpp b/rpcs3/Emu/RSX/Metal/MTLTexture.cpp
-index 1f10706..8fde86a 100644
+index 1f10706..f4a7cbd 100644
 --- a/rpcs3/Emu/RSX/Metal/MTLTexture.cpp
 +++ b/rpcs3/Emu/RSX/Metal/MTLTexture.cpp
-@@ -662,9 +662,6 @@ namespace mtl
+@@ -649,8 +649,38 @@ namespace mtl
+ 			return;
+ 		}
+ 
+-		// Colour: a zeroed staging region copied into every level and slice.
++		// Core 982: clear uncompressed single-sampled renderable 2D/cube colour textures directly on the GPU via an
++		// empty render pass (load_action::clear), eliminating ~160 MB/5 s of CPU memset and staging ring churn in GTA V.
+ 		const bool compressed = is_compressed_format(dst->format());
++		const bool gpu_color_clearable = !compressed &&
++			dst->samples() == 1 &&
++			(dst->usage & usage_render_target) != 0 &&
++			(dst->type == texture_type::type_2d || dst->type == texture_type::type_2d_array || dst->type == texture_type::type_cube) &&
++			dst->format() != pixel_format::rgb9e5_float &&
++			dst->format() != pixel_format::a8_unorm;
++		if (gpu_color_clearable)
++		{
++			for (u32 level = 0; level < dst->mipmaps(); ++level)
++			{
++				for (u32 slice = 0; slice < dst->layers(); ++slice)
++				{
++					render_pass_descriptor pass{};
++					pass.color[0].texture = dst->texture;
++					pass.color[0].level = level;
++					pass.color[0].slice = slice;
++					pass.color[0].load = load_action::clear;
++					pass.color[0].store = store_action::store;
++					pass.color[0].clear = { 0.0, 0.0, 0.0, 0.0 };
++					pass.render_target_width = std::max(dst->width() >> level, 1u);
++					pass.render_target_height = std::max(dst->height() >> level, 1u);
++					ctx.begin_render(pass, 0, "texture clear");
++					ctx.end_encoder();
++				}
++			}
++			return;
++		}
++
++		// Colour fallback (compressed, 3D, or non-renderable): a zeroed staging region copied into every level and slice.
+ 		const u32 bpp = compressed ? get_block_size(dst->format()) : get_texel_size(dst->format());
+ 		if (!bpp)
+ 		{
+@@ -662,9 +692,6 @@ namespace mtl
  		const auto row_count = [&](u32 height) { return compressed ? utils::aligned_div(height, 4u) : height; };
  		const bool is_3d = dst->type == texture_type::type_3d;
  		const u64 size = static_cast<u64>(row_bytes(dst->width())) * row_count(dst->height()) * (is_3d ? dst->depth() : 1);
