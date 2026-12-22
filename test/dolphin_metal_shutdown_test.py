@@ -524,7 +524,7 @@ class DolphinMetalShutdownTests(unittest.TestCase):
                     'FP_FCMPU', 'FP_FCMPO', 'PS_MADDS0_NF', 'FP_FMADDS_NF', 'FP_FMADD_NF'):
             self.assertIn(sym, cir_h)
             self.assertIn(sym, cir_cpp)
-        self.assertIn('static_assert(std::size(CachedInterpreter::MicroOpHandlers::table[0])', cir_cpp)
+        self.assertIn('static_assert(std::size(MicroOpHandlers::table[0])', cir_cpp)
         overlay = (ROOT / 'packages/dolphin_internal_bridge/ios/Classes/DolphinPerformanceOverlay.mm').read_text(
             encoding='utf-8')
         self.assertIn('hud.cpuModeText = @"CIR+";', overlay)

@@ -3549,7 +3549,11 @@ inline bool CI_MicroMemAccess(PowerPC::PowerPCState& ppc_state, const MicroOpPay
   {
     const bool single = m.rc != 0;
     const UGQR gqr(ppc_state.spr[SPR_GQR0 + m.rb]);
-    const EQuantizeType type = (kind == CIMemKind::PSQL) ? gqr.ld_type : gqr.st_type;
+    EQuantizeType type;
+    if constexpr (kind == CIMemKind::PSQL)
+      type = gqr.ld_type;
+    else
+      type = gqr.st_type;
     if (HID2(ppc_state).LSQE == 0 || type != QUANTIZE_FLOAT ||
         (!single && offset > PowerPC::BAT_PAGE_SIZE - 2 * sizeof(u32))) [[unlikely]]
     {
@@ -5256,10 +5260,6 @@ const CachedInterpreter::AnyCallback
             &MicroOpHandlers::NOP<true>,
         },
 };
-static_assert(std::size(CachedInterpreter::MicroOpHandlers::table[0]) ==
-              static_cast<size_t>(MicroOpCode::COUNT));
-static_assert(std::size(CachedInterpreter::MicroOpHandlers::table[1]) ==
-              static_cast<size_t>(MicroOpCode::COUNT));
 
 // The ops that take part in fused pairs: the hottest simple ops and the plain D-form loads/stores.
 // (Two copies of each list: the preprocessor will not expand a macro inside itself.)
@@ -5335,6 +5335,8 @@ std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetMicroOpPairCal
 
 std::span<const CachedInterpreter::AnyCallback> CachedInterpreter::GetMicroOpCallbacks()
 {
+  static_assert(std::size(MicroOpHandlers::table[0]) == static_cast<size_t>(MicroOpCode::COUNT));
+  static_assert(std::size(MicroOpHandlers::table[1]) == static_cast<size_t>(MicroOpCode::COUNT));
   return {MicroOpHandlers::table[0], 2 * static_cast<size_t>(MicroOpCode::COUNT)};
 }
 
