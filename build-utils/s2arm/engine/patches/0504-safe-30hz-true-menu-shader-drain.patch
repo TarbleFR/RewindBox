@@ -1,0 +1,76 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 8775528..12cbc93 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -8463,24 +8463,21 @@ static int rb_menu_shader_drain_on(void) {
+     }
+     return x;
+ }
+-// RewindBox (patch 0491 / 0495): opt-in 30 Hz light menu/dialogue shader drain (S2A_RB_30HZ_MENU_WARM=1).
+-// Default OFF because Segment 58 (IPA 962, Fire Emblem f=7500) proved that firing unthrottled
+-// MSL compiles during active 30 Hz world-map menus (GPU ~13.9 ms < 16.5 ms) pushes MTLCompilerService
+-// to 40% CPU, collapses P-cores to 1.26 GHz, and drops 132/295 frames (p50=40.33 ms, p95=133.42 ms);
+-// genuine idle/2D screens (GPU < 8 ms) already drain at USER_INITIATED via rb_warm_idle_level().
++// RewindBox (patch 0491 / 0495 / 0504): 30 Hz true-menu shader_first drain (opt-out S2A_RB_30HZ_MENU_WARM=0).
++// Segment 58 proved 0491's loose 16.5/20.0 ms thresholds tripped on the 13.86 ms 3D world map.
++// Segment 60 (Fire Emblem, IPA 965, A18 Pro) proved prewarm stayed stuck at 7.7% across 10 s in
++// the thermal=0 Arena menu (GPU=9.42 ms, SubCPU=1.21 ms, CPU=65%), causing 5.47 s of synchronous
++// freezes entering Arena battles immediately after. Re-enable on 1 UTILITY E-core worker (w==0)
++// with strict thresholds strictly below the 13.86 ms world map (enter GPU < 11.5 ms && SubCPU < 2.5 ms,
++// fast exit GPU >= 12.5 ms || SubCPU >= 3.5 ms at >= 25% of window) and thermal <= 1 only.
++static _Atomic int g_rb_30hz_menu_warm_opt;
+ static int rb_30hz_menu_warm_on(void) {
+-    static _Atomic int v = -1;
+-    int x = atomic_load_explicit(&v, memory_order_relaxed);
+-    if (x < 0) {
+-        const char *e = getenv("S2A_RB_30HZ_MENU_WARM");
+-        x = (e && !strcmp(e, "1")) ? 1 : 0;
+-        atomic_store_explicit(&v, x, memory_order_relaxed);
+-    }
+-    return x;
++    return rb_pacing_setting(&g_rb_30hz_menu_warm_opt, "S2A_RB_30HZ_MENU_WARM");
+ }
+ static int rb_30hz_menu_idle(void) {
+     return rb_30hz_menu_warm_on() &&
+            !rb_bulk_busy() &&
++           rb_cached_thermal() <= 1 &&
+            atomic_load_explicit(&g_rb_30hz_menu_idle, memory_order_relaxed) != 0;
+ }
+ static int rb_menu_shader_drain_pending(void) {
+@@ -8575,8 +8572,8 @@ static void rb_bulk_sample(uint64_t frame) {
+         }
+         if (period >= 25.0 && ms > 0.0 && sm >= 0.0) {
+             ++m30valid;
+-            m30votes += m30active ? (busy || ms >= 20.0 || sm >= 7.5)
+-                                  : (!busy && ms < 16.5 && sm < 4.5);
++            m30votes += m30active ? (busy || ms >= 12.5 || sm >= 3.5)
++                                  : (!busy && ms < 11.5 && sm < 2.5);
+         }
+         if (pause3d && sm >= 0.0) {
+             ++valid;
+@@ -8597,10 +8594,11 @@ static void rb_bulk_sample(uint64_t frame) {
+             rb_reg_drain_deferred();
+         }
+     }
+-    if (period < 25.0 || busy) {
++    if (period < 25.0 || busy || rb_cached_thermal() >= 2) {
+         if (atomic_exchange_explicit(&g_rb_30hz_menu_idle, 0, memory_order_relaxed))
+             rb_spec_invalidate_and_wake();
+-    } else if (m30valid >= RB_HEAT_SAMPLES * 3 / 4 && m30votes * 4 >= m30valid * 3) {
++    } else if (m30valid >= RB_HEAT_SAMPLES * 3 / 4 &&
++               (m30active ? (m30votes * 4 >= m30valid) : (m30votes * 4 >= m30valid * 3))) {
+         atomic_store_explicit(&g_rb_30hz_menu_idle, !m30active, memory_order_relaxed);
+         rb_spec_invalidate_and_wake();
+         if (!m30active) rb_msl_bg_wake();
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index bf36159..229e8e8 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -546,6 +546,7 @@ void nvn_be_begin_session(void) {
+     atomic_store(&g_rb_bind_serious_option, 0);
+     atomic_store(&g_rb_serious_idle_warm_option, 0);
+     atomic_store(&g_rb_lb_exact_opt, 0);
++    atomic_store(&g_rb_30hz_menu_warm_opt, 0);
+     atomic_store(&g_rb_urgent_continue, 0);
+     atomic_store(&g_rb_pass_lookahead, 0);
+     atomic_store(&g_rb_pass_ahead, 0);
