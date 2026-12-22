@@ -5,7 +5,7 @@
   "upstream_commit": "22f1152783cef1f7e04af7b1c895173e28fd5b03",
   "base_canonical_patch_sha256": "a63b964354acb157f99fa9ba4787e18e19faf2473eb90b5710134bf9a88cdaaf",
   "patch": "build-utils/rpcs3/core982-delta.patch",
-  "patch_sha256": "e2205c3a5b994a4731ac9866d6a1fb6af28c39b9f8989f141d66b2879862e296",
+  "patch_sha256": "e4cad3daedd29a2c3b5da2b5537ed4ac72b3d5d2a280f8fa645cfa1fee57825b",
   "abi_version": 30,
   "abi_version_changed": false,
   "exports_added": [
@@ -190,7 +190,7 @@
     "rpcs3/Emu/Memory/vm.cpp": "355cc32cc1b7aab5edded44962dc18340fb2b1f8e9cc4b49aa00380e634187ab",
     "rpcs3/Emu/Memory/vm_locking.h": "348eddaa38f72f84983551346f9560b42023ee27decd745c9c43fc480b7df6ec",
     "rpcs3/Emu/RSX/Common/texture_cache.cpp": "67d5c833a4b4a37d642cfc395143cd945f91a88d976334c4ac9a987a545bc7db",
-    "rpcs3/Emu/RSX/Common/texture_cache.h": "b090e6b47f6d453d152d89e86b4a9b427931e901e8e2f43bbf215884b5d3937a",
+    "rpcs3/Emu/RSX/Common/texture_cache.h": "0d8b581ea8ad1834c1e60015622d3811c4f0f4b9529e82371636f566958dacf6",
     "rpcs3/Emu/RSX/Common/texture_cache_predictor.h": "ba738273ce763dd5dce8f6183c7712613536b38f1dfa51deb5e7195cacdfee81",
     "rpcs3/Emu/RSX/Common/texture_cache_utils.h": "61b47f3658a2a8cb734d6efc98bc791223803e87985b014521ce09e9b1aeab73",
     "rpcs3/Emu/RSX/Host/MM.cpp": "052c4c1d008de62f3c7399db5a66a625d6e57a11d5d9501059fe9ef1365b631e",
@@ -238,7 +238,7 @@
     "rpcs3/Emu/RSX/Metal/MTLShaderTranslator.h": "5acfdfcb3cfb5c945f380d6f4345cc5903ce72e54772d29392235802e36e9452",
     "rpcs3/Emu/RSX/Metal/MTLTexture.cpp": "255f9b7f057e4fcee016ab4c46dc78d955a4216c6bea78ecf19ccfdd2515458b",
     "rpcs3/Emu/RSX/Metal/MTLTexture.h": "673b4ef5c01edac01a9db57987e82303fef0304ca9b1048bbaca1cd0ed66dec7",
-    "rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp": "141f99f771699274972f092d720422e8aea9fc7a78a83b876464bd4f725b4743",
+    "rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp": "f458ff9da3e1ac6ab368e8203cc5a63f44e458041e9770c8769018b25ba3c2ad",
     "rpcs3/Emu/RSX/Metal/MTLTextureCache.h": "471d19e5a33024c3401e23745b82580de45b776da82e371893a91cff7de4a79c",
     "rpcs3/Emu/RSX/Metal/MTLTextureFormats.h": "044fef1530a7ab53d79e620c5421852bda9dd67af0c4f75561d6b983b85b59e1",
     "rpcs3/Emu/RSX/Metal/MTLTransferPass.cpp": "cf0f7ef18d56e504fe1ad8833ae5f802fd554987bfe9e72d55f723b634ba707f",
@@ -1053,7 +1053,7 @@
   "iphone_validation_run": false,
   "increment_from_core981": {
     "patch": "build-utils/rpcs3/core982-from-981.patch",
-    "patch_sha256": "1a76d6804b0a9442f4b2e4bcba32b3a97d41542383cdf8aec326aaef19d7cc7f",
+    "patch_sha256": "902714bfcae70b2a23489f3ae3724db1feb89d7b065c48fedb3b81eac2607a0b",
     "review": "Core 982 across 23 already-carried files (0 new files, ABI 30/92 & PPU/SPU codegen unchanged): (1/5) strips temporary REWINDBOX_TEMP_PROBE_981 (retaining proven IOSThermalGovernor955); (2/5) fixes GTA V Snow 16x16 black/yellow HDR bloom blocks (MTLMathModeSafe FS, per-MRT bitpack taint, bit-level sanitize + clamp 512, archive v6); (3/5) eliminates redundant intra-frame static texture re-hashing under FIFO/acquire storms (TEXVAL943, 2,950 MiB/5 s / 8.7 ms/f in Seg 18); (4/5) adds NV0039 async GPU->DMA handoff eliminating 4.7-6.2 ms/f RSX readback fence stalls; (5/5) uses GPU load_action::clear for renderable 2D/cube color textures (-160 MB/5 s CPU memset); compile only, nothing measured on device.",
     "files_modified": [
       "rpcs3/Emu/RSX/Common/texture_cache.cpp",
@@ -1082,7 +1082,7 @@
     ],
     "files_after_sha256": {
       "rpcs3/Emu/RSX/Common/texture_cache.cpp": "67d5c833a4b4a37d642cfc395143cd945f91a88d976334c4ac9a987a545bc7db",
-      "rpcs3/Emu/RSX/Common/texture_cache.h": "b090e6b47f6d453d152d89e86b4a9b427931e901e8e2f43bbf215884b5d3937a",
+      "rpcs3/Emu/RSX/Common/texture_cache.h": "0d8b581ea8ad1834c1e60015622d3811c4f0f4b9529e82371636f566958dacf6",
       "rpcs3/Emu/RSX/Common/texture_cache_utils.h": "61b47f3658a2a8cb734d6efc98bc791223803e87985b014521ce09e9b1aeab73",
       "rpcs3/Emu/RSX/Metal/MTLAPI.h": "8feaf1ac0cc5d7414ef29551d71a88c9ba2a187dd22e3fe6fa6a6b84c708a313",
       "rpcs3/Emu/RSX/Metal/MTLAPIApple.mm": "1dedc54ba678d5014fd8f6dca5bb6a42371610a299b76aef917f301b8ec71351",
@@ -1097,7 +1097,7 @@
       "rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp": "c1b3c59944d90b0f676b94b8595c40e92d6840e9d94234f7cd48b8b5734338df",
       "rpcs3/Emu/RSX/Metal/MTLRenderTargets.cpp": "f6621c68952dbbd81fd0d08ce8910435a31a7699a3e4182f616d998aba78adcf",
       "rpcs3/Emu/RSX/Metal/MTLTexture.cpp": "255f9b7f057e4fcee016ab4c46dc78d955a4216c6bea78ecf19ccfdd2515458b",
-      "rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp": "141f99f771699274972f092d720422e8aea9fc7a78a83b876464bd4f725b4743",
+      "rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp": "f458ff9da3e1ac6ab368e8203cc5a63f44e458041e9770c8769018b25ba3c2ad",
       "rpcs3/Emu/RSX/Metal/MTLTextureCache.h": "471d19e5a33024c3401e23745b82580de45b776da82e371893a91cff7de4a79c",
       "rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp": "ffe40adfad1978200488903bf563857b5c6166d788d80043924bc1fb1752d97f",
       "rpcs3/Emu/RSX/NV47/HW/nv0039.cpp": "a93ebbdbb2b44276c5f37efd6da11c62fb28e8708e96bcda054ad5cb810bc7f3",
