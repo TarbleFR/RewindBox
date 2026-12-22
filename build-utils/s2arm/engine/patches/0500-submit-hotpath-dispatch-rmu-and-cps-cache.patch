@@ -1,12 +1,12 @@
 diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
-index ce68750b2..cff527e2c 100644
+index ce68750b2..e6214f9cd 100644
 --- a/graphics/nvn/gfx/nvn/nvn_mtl.m
 +++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
 @@ -2026,6 +2026,7 @@ static id g_cb;
  static int g_cb_has_work;   // RewindBox (patch 0497): 1 once any encoder or MetalFX op has been recorded onto g_cb
  static void main_barrier_reset(void);
  static id<MTL4ComputeCommandEncoder> g_blit;
-+static const void *g_blit_pso;   // RewindBox (patch 0500): last compute PSO bound on the open shared g_blit encoder
++static const void *g_rb_blit_c_pso;   // RewindBox (patch 0500): last compute PSO bound on the open shared g_blit encoder
  static NSMutableArray<dispatch_block_t> *g_commit_blocks;
  // The uniform shadows taken once a shader with stores through loaded pointers has run (g_gml_on), each with the fence of the submission that took it: every shadow made or checked
  // again after a GPU write was noted (ubp_get). A write log that shows a pool the prediction left out checks the shadows of its own submission and of the later ones encoded before
@@ -15,7 +15,7 @@ index ce68750b2..cff527e2c 100644
  //   自己先收。11-01 异度3：DrawTransformFeedback 的计数换算（tfd_args）只收了渲染遍、没收 g_blit 就开计算编码器，两个编码器同时开着（校验层：Command buffer
  //   already has an open command encoder），不开校验层时状态被写坏，到几何路径收尾 g_blit 才崩（SIGSEGV 0x84 ← performEndEncoding ← m4_end ← draw，帧号 3000–7000 不定）
 -static inline void enc_close_blit(void) { if (g_blit) { m4_end(g_blit); g_blit = nil; } }
-+static inline void enc_close_blit(void) { if (g_blit) { m4_end(g_blit); g_blit = nil; g_blit_pso = NULL; } }
++static inline void enc_close_blit(void) { if (g_blit) { m4_end(g_blit); g_blit = nil; g_rb_blit_c_pso = NULL; } }
  // Profile key draw_barriers game (default full; DM_NVN_BARRIER=game / full overrides it): draw passes are ordered by the game's own barriers. A draw pass ends with a barrier from its vertex and fragment stages to the fragment, compute and copy stages of
  // later work, so the next pass's vertex work can overlap this pass's fragments (with the full barriers every pass waited for the previous one to finish completely: about 350 passes a frame in Breath of
  // the Wild). The next draw pass adds the full consumer barrier when the game called nvnCommandBufferBarrier since the last one (NVN asks for one before results of rendering are read as textures, shader data or
@@ -24,7 +24,7 @@ index ce68750b2..cff527e2c 100644
  }
  static inline id enc_b_begin(id cb) { return [cb respondsToSelector:@selector(beginCommandBufferWithAllocator:)] ? [cb computeCommandEncoder] : [cb blitCommandEncoder]; }
 -static inline void enc_b_end(id e) { m4_end(e); }
-+static inline void enc_b_end(id e) { if (e == g_blit) g_blit_pso = NULL; m4_end(e); }
++static inline void enc_b_end(id e) { if (e == g_blit) g_rb_blit_c_pso = NULL; m4_end(e); }
  static inline void enc_b_copy_buffer(id e, id<MTLBuffer> s, NSUInteger so, id<MTLBuffer> d, NSUInteger doff, NSUInteger n) { [e copyFromBuffer:s sourceOffset:so toBuffer:d destinationOffset:doff size:n]; }
  static inline void enc_b_copy_buffer_texture(id e, id<MTLBuffer> s, NSUInteger so, NSUInteger row, NSUInteger img, MTLSize z, id<MTLTexture> d, NSUInteger sl, NSUInteger lv, MTLOrigin o) { [e copyFromBuffer:s sourceOffset:so sourceBytesPerRow:row sourceBytesPerImage:img sourceSize:z toTexture:d destinationSlice:sl destinationLevel:lv destinationOrigin:o]; }
  static inline void enc_b_copy_texture_buffer(id e, id<MTLTexture> s, NSUInteger sl, NSUInteger lv, MTLOrigin o, MTLSize z, id<MTLBuffer> d, NSUInteger doff, NSUInteger row, NSUInteger img) { [e copyFromTexture:s sourceSlice:sl sourceLevel:lv sourceOrigin:o sourceSize:z toBuffer:d destinationOffset:doff destinationBytesPerRow:row destinationBytesPerImage:img]; }
@@ -33,7 +33,7 @@ index ce68750b2..cff527e2c 100644
          else { g_blit = enc_b_begin(g_cb); main_barrier_begin(g_blit, 0, 0); }
          if (rb_pass_why_on()) g_rb_do_gen++;   // RewindBox (lean 0329): [rb-dispatch-order], a new shared encoder
 -        gp_begin(g_blit, 'C', nil); g_bw_n = g_br_n = g_dw_n = g_dr_n = g_dw_ser_n = g_dr_ser_n = g_dr_texp = g_dsp_game_bar = 0; g_blit_ops = 0; g_blit_ct = 0; }
-+        gp_begin(g_blit, 'C', nil); g_bw_n = g_br_n = g_dw_n = g_dr_n = g_dw_ser_n = g_dr_ser_n = g_dr_texp = g_dsp_game_bar = 0; g_blit_ops = 0; g_blit_ct = 0; g_blit_pso = NULL; }
++        gp_begin(g_blit, 'C', nil); g_bw_n = g_br_n = g_dw_n = g_dr_n = g_dw_ser_n = g_dr_ser_n = g_dr_texp = g_dsp_game_bar = 0; g_blit_ops = 0; g_blit_ct = 0; g_rb_blit_c_pso = NULL; }
      return g_blit;
  }
  static id<MTL4ComputeCommandEncoder> blit_open(void) { return blit_open_k(0); }
@@ -261,9 +261,9 @@ index ce68750b2..cff527e2c 100644
      disp_rng drg; int drok = !own && disp_ranges(cs, dp->ind, &drg);   // RewindBox (lean 0335 / patch 0447): include indirect arg range when known
      id<MTLComputeCommandEncoder> ce = own ? own_compute() : (id<MTLComputeCommandEncoder>)dispatch_enc(drok ? &drg : NULL);
 -    enc_c_pso(ce, ps);
-+    if (own || !disp_fast || g_blit_pso != (__bridge const void *)ps) {
++    if (own || !disp_fast || g_rb_blit_c_pso != (__bridge const void *)ps) {
 +        enc_c_pso(ce, ps);
-+        if (!own) g_blit_pso = (__bridge const void *)ps;
++        if (!own) g_rb_blit_c_pso = (__bridge const void *)ps;
 +    } else if (ce && rb_pso_cap_on()) {
 +        rb_pso_bound(ps);
 +    }
@@ -274,12 +274,12 @@ index ce68750b2..cff527e2c 100644
              if (own) { enc_b_end(g_blit); g_blit = nil; }
              ce = own ? own_compute() : (id<MTLComputeCommandEncoder>)dispatch_enc(NULL);   // RewindBox (lean 0335): an indirect dispatch's ranges are not known
              enc_c_pso(ce, ps);   // enc_c_dispatch_indirect rebinds the persistent DmTable3 on this encoder
-+            if (!own) g_blit_pso = (__bridge const void *)ps;
++            if (!own) g_rb_blit_c_pso = (__bridge const void *)ps;
              static int once; if (!once++) MLOG("Metal 3 indirect dispatch: GPU counts copied to c0 through a blit encoder");
          } else if (g_c0_dim_buf) { [(id<MTL4ComputeCommandEncoder>)ce copyFromBuffer:(__bridge id<MTLBuffer>)ib sourceOffset:io toBuffer:g_c0_dim_buf destinationOffset:g_c0_dim_off size:12];
              [(id<MTL4ComputeCommandEncoder>)ce barrierAfterEncoderStages:MTLStageBlit beforeEncoderStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice]; }
 diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
-index 50624655a..93b595866 100644
+index 50624655a..5cfcdeb57 100644
 --- a/graphics/nvn/gfx/nvn/nvn_session.inc
 +++ b/graphics/nvn/gfx/nvn/nvn_session.inc
 @@ -273,6 +273,8 @@ int nvn_be_shutdown_session(void) {
@@ -287,7 +287,7 @@ index 50624655a..93b595866 100644
      if (rb_heap_measure()) atomic_store_explicit(&g_rb_pso_objects, 0, memory_order_relaxed);
      nvn_hm_clear(&g_cps, hm_rel);
 +    rb_cps_last_clear();
-+    g_blit_pso = NULL;
++    g_rb_blit_c_pso = NULL;
      rb_pso_retirement_end();
      if (g_mtk_group) dispatch_group_wait(g_mtk_group, DISPATCH_TIME_FOREVER);   // task / mesh pipelines (nvn_geometry.inc mtk_pso): the background builds write the map
      os_unfair_lock_lock(&g_pso_mtk_lock); nvn_hm_clear(&g_pso_mtk, hm_rel);
