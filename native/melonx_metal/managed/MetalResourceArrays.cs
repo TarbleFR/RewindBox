@@ -32,6 +32,131 @@ internal interface ITboArraySubscriber
     void NotifyTboSlotDirty(int slot, MetalTextureBuffer sender);
 }
 
+internal sealed class DirtySpanTracker
+{
+    private const int MergeGap = 16;
+    private const int MaxSpans = 64;
+
+    private readonly List<(int Start, int End)> _spans = new();
+
+    public int Count => _spans.Count;
+    public bool HasSpans => _spans.Count > 0;
+    public (int Start, int End) this[int index] => _spans[index];
+
+    public void Clear() => _spans.Clear();
+
+    public bool Contains(int slot)
+    {
+        int lo = 0;
+        int hi = _spans.Count - 1;
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            var span = _spans[mid];
+            if (slot < span.Start)
+            {
+                hi = mid - 1;
+            }
+            else if (slot >= span.End)
+            {
+                lo = mid + 1;
+            }
+            else
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public void Add(int start, int end)
+    {
+        if (start >= end) return;
+
+        int n = _spans.Count;
+        if (n == 0)
+        {
+            _spans.Add((start, end));
+            return;
+        }
+
+        // Fast path: extend or append at tail.
+        var last = _spans[n - 1];
+        if (start > last.End + MergeGap)
+        {
+            _spans.Add((start, end));
+            if (_spans.Count > MaxSpans)
+            {
+                CoalesceClosestPair();
+            }
+            return;
+        }
+        if (start >= last.Start)
+        {
+            if (end > last.End)
+            {
+                _spans[n - 1] = (last.Start, end);
+            }
+            return;
+        }
+
+        // General sorted insert/merge.
+        int insertAt = 0;
+        while (insertAt < n && _spans[insertAt].End + MergeGap < start)
+        {
+            insertAt++;
+        }
+
+        int mergedStart = start;
+        int mergedEnd = end;
+        int mergeEndIdx = insertAt;
+        while (mergeEndIdx < n && _spans[mergeEndIdx].Start <= mergedEnd + MergeGap)
+        {
+            if (_spans[mergeEndIdx].Start < mergedStart) mergedStart = _spans[mergeEndIdx].Start;
+            if (_spans[mergeEndIdx].End > mergedEnd) mergedEnd = _spans[mergeEndIdx].End;
+            mergeEndIdx++;
+        }
+
+        if (mergeEndIdx == insertAt)
+        {
+            _spans.Insert(insertAt, (mergedStart, mergedEnd));
+            if (_spans.Count > MaxSpans)
+            {
+                CoalesceClosestPair();
+            }
+        }
+        else
+        {
+            _spans[insertAt] = (mergedStart, mergedEnd);
+            int removeCount = mergeEndIdx - insertAt - 1;
+            if (removeCount > 0)
+            {
+                _spans.RemoveRange(insertAt + 1, removeCount);
+            }
+        }
+    }
+
+    private void CoalesceClosestPair()
+    {
+        while (_spans.Count > MaxSpans)
+        {
+            int bestIdx = 0;
+            int bestGap = int.MaxValue;
+            for (int i = 0; i < _spans.Count - 1; i++)
+            {
+                int gap = _spans[i + 1].Start - _spans[i].End;
+                if (gap < bestGap)
+                {
+                    bestGap = gap;
+                    bestIdx = i;
+                }
+            }
+            _spans[bestIdx] = (_spans[bestIdx].Start, _spans[bestIdx + 1].End);
+            _spans.RemoveAt(bestIdx + 1);
+        }
+    }
+}
+
 internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<ITexture>, IArrayRangeWriter<ISampler>, ITboArraySubscriber
 {
     private const int MaxPageEntries = 1024;
@@ -49,10 +174,8 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
     private ulong _nativeHandle;
     private bool _dirty;
     private int _dirtyFlag;
-    private int _dirtyTexStart = int.MaxValue;
-    private int _dirtyTexEnd = -1;
-    private int _dirtySampStart = int.MaxValue;
-    private int _dirtySampEnd = -1;
+    private readonly DirtySpanTracker _dirtyTexSpans = new();
+    private readonly DirtySpanTracker _dirtySampSpans = new();
     private bool _disposed;
     private long _checkedSamplerEpoch = -1;
     private long _mutationVersion = 1;
@@ -116,23 +239,44 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
             int count = Math.Min(elements.Length, _size - index);
             if (index < 0 || count <= 0) return;
 
-            Volatile.Write(ref _dirtyFlag, 1);
+            bool anyChanged = false;
+            int runStart = -1;
             for (int i = 0; i < count; i++)
             {
+                int slot = index + i;
+                MetalSampler prev = _samplers[slot];
                 MetalSampler s = elements[i] as MetalSampler;
-                _samplers[index + i] = s;
-                _samplerHandles[index + i] = s?.NativeHandle ?? 0ul;
-                if (s != null && index + i + 1 > _maxPopulatedEnd)
+                ulong newHandle = s?.NativeHandle ?? 0ul;
+                bool changed = !ReferenceEquals(prev, s) || newHandle != _samplerHandles[slot];
+                _samplers[slot] = s;
+                _samplerHandles[slot] = newHandle;
+                if (s != null && slot + 1 > _maxPopulatedEnd)
                 {
-                    _maxPopulatedEnd = index + i + 1;
+                    _maxPopulatedEnd = slot + 1;
+                }
+                if (changed)
+                {
+                    anyChanged = true;
+                    if (runStart < 0) runStart = slot;
+                }
+                else if (runStart >= 0)
+                {
+                    _dirtySampSpans.Add(runStart, slot);
+                    runStart = -1;
                 }
             }
+            if (runStart >= 0)
+            {
+                _dirtySampSpans.Add(runStart, index + count);
+            }
 
-            _dirtySampStart = Math.Min(_dirtySampStart, index);
-            _dirtySampEnd = Math.Max(_dirtySampEnd, index + count);
-            _dirty = true;
-            Interlocked.Increment(ref _mutationVersion);
-            MetalResourceEpoch.BumpResourceArrayMutation();
+            if (anyChanged)
+            {
+                _dirty = true;
+                Volatile.Write(ref _dirtyFlag, 1);
+                Interlocked.Increment(ref _mutationVersion);
+                MetalResourceEpoch.BumpResourceArrayMutation();
+            }
         }
     }
 
@@ -152,13 +296,15 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
             int count = Math.Min(elements.Length, _size - index);
             if (index < 0 || count <= 0) return;
 
-            Volatile.Write(ref _dirtyFlag, 1);
+            bool anyChanged = false;
+            int runStart = -1;
             for (int i = 0; i < count; i++)
             {
                 int slot = index + i;
                 ITexture prevTex = _textures[slot];
                 ITexture tex = elements[i];
-                if (!ReferenceEquals(prevTex, tex))
+                bool refChanged = !ReferenceEquals(prevTex, tex);
+                if (refChanged)
                 {
                     if (prevTex is MetalTextureBuffer oldMtb)
                     {
@@ -171,23 +317,41 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
                         _subscribedTboCount++;
                     }
                 }
+                ulong newHandle = GetTextureNativeHandle(tex);
+                bool changed = refChanged || newHandle != _textureHandles[slot];
                 _textures[slot] = tex;
-                _textureHandles[slot] = GetTextureNativeHandle(tex);
+                _textureHandles[slot] = newHandle;
                 if (tex != null)
                 {
-                    if (tex is MetalTexture mt) mt.AsyncState.MarkInBindlessArray();
+                    if (refChanged && tex is MetalTexture mt) mt.AsyncState.MarkInBindlessArray();
                     if (slot + 1 > _maxPopulatedEnd)
                     {
                         _maxPopulatedEnd = slot + 1;
                     }
                 }
+                if (changed)
+                {
+                    anyChanged = true;
+                    if (runStart < 0) runStart = slot;
+                }
+                else if (runStart >= 0)
+                {
+                    _dirtyTexSpans.Add(runStart, slot);
+                    runStart = -1;
+                }
+            }
+            if (runStart >= 0)
+            {
+                _dirtyTexSpans.Add(runStart, index + count);
             }
 
-            _dirtyTexStart = Math.Min(_dirtyTexStart, index);
-            _dirtyTexEnd = Math.Max(_dirtyTexEnd, index + count);
-            _dirty = true;
-            Interlocked.Increment(ref _mutationVersion);
-            MetalResourceEpoch.BumpResourceArrayMutation();
+            if (anyChanged)
+            {
+                _dirty = true;
+                Volatile.Write(ref _dirtyFlag, 1);
+                Interlocked.Increment(ref _mutationVersion);
+                MetalResourceEpoch.BumpResourceArrayMutation();
+            }
         }
     }
 
@@ -261,7 +425,7 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
                 for (int k = 0; k < _dirtyTboSlots.Count; k++)
                 {
                     int slot = _dirtyTboSlots[k];
-                    if (_dirty && slot >= _dirtyTexStart && slot < _dirtyTexEnd)
+                    if (_dirty && _dirtyTexSpans.Contains(slot))
                     {
                         continue;
                     }
@@ -297,8 +461,7 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
                         {
                             _samplers[i] = null;
                         }
-                        _dirtySampStart = Math.Min(_dirtySampStart, i);
-                        _dirtySampEnd = Math.Max(_dirtySampEnd, i + 1);
+                        _dirtySampSpans.Add(i, i + 1);
                         _dirty = true;
                         staleDetected = true;
                     }
@@ -313,56 +476,58 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
 
             if (_dirty)
             {
-                if (_dirtyTexEnd > _dirtyTexStart)
+                if (_dirtyTexSpans.HasSpans)
                 {
-                    int start = _dirtyTexStart;
-                    int end = _dirtyTexEnd;
                     Span<ulong> page = stackalloc ulong[MaxPageEntries];
-                    int offset = start;
-                    while (offset < end)
+                    for (int s = 0; s < _dirtyTexSpans.Count; s++)
                     {
-                        int chunk = Math.Min(MaxPageEntries, end - offset);
-                        for (int i = 0; i < chunk; i++)
+                        (int start, int end) = _dirtyTexSpans[s];
+                        int offset = start;
+                        while (offset < end)
                         {
-                            ulong h = GetTextureNativeHandle(_textures[offset + i]);
-                            _textureHandles[offset + i] = h;
-                            page[i] = h;
-                        }
+                            int chunk = Math.Min(MaxPageEntries, end - offset);
+                            for (int i = 0; i < chunk; i++)
+                            {
+                                ulong h = GetTextureNativeHandle(_textures[offset + i]);
+                                _textureHandles[offset + i] = h;
+                                page[i] = h;
+                            }
 
-                        fixed (ulong* ptr = page)
-                        {
-                            MetalRhiNative.ResourceArraySetTextures(_device, _nativeHandle, (uint)offset, (uint)chunk, ptr);
+                            fixed (ulong* ptr = page)
+                            {
+                                MetalRhiNative.ResourceArraySetTextures(_device, _nativeHandle, (uint)offset, (uint)chunk, ptr);
+                            }
+                            offset += chunk;
                         }
-                        offset += chunk;
                     }
-                    _dirtyTexStart = int.MaxValue;
-                    _dirtyTexEnd = -1;
+                    _dirtyTexSpans.Clear();
                 }
 
-                if (!_isBuffer && _dirtySampEnd > _dirtySampStart)
+                if (!_isBuffer && _dirtySampSpans.HasSpans)
                 {
-                    int start = _dirtySampStart;
-                    int end = _dirtySampEnd;
                     Span<ulong> page = stackalloc ulong[MaxPageEntries];
-                    int offset = start;
-                    while (offset < end)
+                    for (int s = 0; s < _dirtySampSpans.Count; s++)
                     {
-                        int chunk = Math.Min(MaxPageEntries, end - offset);
-                        for (int i = 0; i < chunk; i++)
+                        (int start, int end) = _dirtySampSpans[s];
+                        int offset = start;
+                        while (offset < end)
                         {
-                            ulong sh = _samplers[offset + i]?.NativeHandle ?? 0ul;
-                            _samplerHandles[offset + i] = sh;
-                            page[i] = sh;
-                        }
+                            int chunk = Math.Min(MaxPageEntries, end - offset);
+                            for (int i = 0; i < chunk; i++)
+                            {
+                                ulong sh = _samplers[offset + i]?.NativeHandle ?? 0ul;
+                                _samplerHandles[offset + i] = sh;
+                                page[i] = sh;
+                            }
 
-                        fixed (ulong* ptr = page)
-                        {
-                            MetalRhiNative.ResourceArraySetSamplers(_device, _nativeHandle, (uint)offset, (uint)chunk, ptr);
+                            fixed (ulong* ptr = page)
+                            {
+                                MetalRhiNative.ResourceArraySetSamplers(_device, _nativeHandle, (uint)offset, (uint)chunk, ptr);
+                            }
+                            offset += chunk;
                         }
-                        offset += chunk;
                     }
-                    _dirtySampStart = int.MaxValue;
-                    _dirtySampEnd = -1;
+                    _dirtySampSpans.Clear();
                 }
 
                 _dirty = false;
@@ -394,6 +559,8 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
             }
             _dirtyTboSlots.Clear();
             _dirtyTboSlotSet.Clear();
+            _dirtyTexSpans.Clear();
+            _dirtySampSpans.Clear();
             Interlocked.Increment(ref _mutationVersion);
             MetalResourceEpoch.BumpResourceArrayMutation();
             if (_trackedLarge)
@@ -429,8 +596,7 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
     private ulong _nativeHandle;
     private bool _dirty;
     private int _dirtyFlag;
-    private int _dirtyStart = int.MaxValue;
-    private int _dirtyEnd = -1;
+    private readonly DirtySpanTracker _dirtySpans = new();
     private bool _disposed;
     private long _mutationVersion = 1;
     private int _maxPopulatedEnd;
@@ -486,13 +652,15 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
             int count = Math.Min(elements.Length, _size - index);
             if (index < 0 || count <= 0) return;
 
-            Volatile.Write(ref _dirtyFlag, 1);
+            bool anyChanged = false;
+            int runStart = -1;
             for (int i = 0; i < count; i++)
             {
                 int slot = index + i;
                 ITexture prevTex = _images[slot];
                 ITexture tex = elements[i];
-                if (!ReferenceEquals(prevTex, tex))
+                bool refChanged = !ReferenceEquals(prevTex, tex);
+                if (refChanged)
                 {
                     if (prevTex is MetalTextureBuffer oldMtb)
                     {
@@ -505,23 +673,41 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
                         _subscribedTboCount++;
                     }
                 }
+                ulong newHandle = GetImageNativeHandle(tex);
+                bool changed = refChanged || newHandle != _imageHandles[slot];
                 _images[slot] = tex;
-                _imageHandles[slot] = GetImageNativeHandle(tex);
+                _imageHandles[slot] = newHandle;
                 if (tex != null)
                 {
-                    if (tex is MetalTexture mt) mt.AsyncState.MarkInBindlessArray();
+                    if (refChanged && tex is MetalTexture mt) mt.AsyncState.MarkInBindlessArray();
                     if (slot + 1 > _maxPopulatedEnd)
                     {
                         _maxPopulatedEnd = slot + 1;
                     }
                 }
+                if (changed)
+                {
+                    anyChanged = true;
+                    if (runStart < 0) runStart = slot;
+                }
+                else if (runStart >= 0)
+                {
+                    _dirtySpans.Add(runStart, slot);
+                    runStart = -1;
+                }
+            }
+            if (runStart >= 0)
+            {
+                _dirtySpans.Add(runStart, index + count);
             }
 
-            _dirtyStart = Math.Min(_dirtyStart, index);
-            _dirtyEnd = Math.Max(_dirtyEnd, index + count);
-            _dirty = true;
-            Interlocked.Increment(ref _mutationVersion);
-            MetalResourceEpoch.BumpResourceArrayMutation();
+            if (anyChanged)
+            {
+                _dirty = true;
+                Volatile.Write(ref _dirtyFlag, 1);
+                Interlocked.Increment(ref _mutationVersion);
+                MetalResourceEpoch.BumpResourceArrayMutation();
+            }
         }
     }
 
@@ -589,7 +775,7 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
                 for (int k = 0; k < _dirtyTboSlots.Count; k++)
                 {
                     int slot = _dirtyTboSlots[k];
-                    if (_dirty && slot >= _dirtyStart && slot < _dirtyEnd)
+                    if (_dirty && _dirtySpans.Contains(slot))
                     {
                         continue;
                     }
@@ -612,31 +798,32 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
                 _dirtyTboSlotSet.Clear();
             }
 
-            if (_dirty && _dirtyEnd > _dirtyStart)
+            if (_dirty && _dirtySpans.HasSpans)
             {
-                int start = _dirtyStart;
-                int end = _dirtyEnd;
                 Span<ulong> page = stackalloc ulong[MaxPageEntries];
-                int offset = start;
-                while (offset < end)
+                for (int s = 0; s < _dirtySpans.Count; s++)
                 {
-                    int chunk = Math.Min(MaxPageEntries, end - offset);
-                    for (int i = 0; i < chunk; i++)
+                    (int start, int end) = _dirtySpans[s];
+                    int offset = start;
+                    while (offset < end)
                     {
-                        ulong h = GetImageNativeHandle(_images[offset + i]);
-                        _imageHandles[offset + i] = h;
-                        page[i] = h;
-                    }
+                        int chunk = Math.Min(MaxPageEntries, end - offset);
+                        for (int i = 0; i < chunk; i++)
+                        {
+                            ulong h = GetImageNativeHandle(_images[offset + i]);
+                            _imageHandles[offset + i] = h;
+                            page[i] = h;
+                        }
 
-                    fixed (ulong* ptr = page)
-                    {
-                        MetalRhiNative.ResourceArraySetTextures(_device, _nativeHandle, (uint)offset, (uint)chunk, ptr);
+                        fixed (ulong* ptr = page)
+                        {
+                            MetalRhiNative.ResourceArraySetTextures(_device, _nativeHandle, (uint)offset, (uint)chunk, ptr);
+                        }
+                        offset += chunk;
                     }
-                    offset += chunk;
                 }
 
-                _dirtyStart = int.MaxValue;
-                _dirtyEnd = -1;
+                _dirtySpans.Clear();
                 _dirty = false;
             }
             Volatile.Write(ref _dirtyFlag, 0);
@@ -666,6 +853,7 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
             }
             _dirtyTboSlots.Clear();
             _dirtyTboSlotSet.Clear();
+            _dirtySpans.Clear();
             Interlocked.Increment(ref _mutationVersion);
             MetalResourceEpoch.BumpResourceArrayMutation();
             if (_trackedLarge)
