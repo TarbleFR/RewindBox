@@ -1503,6 +1503,115 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
   return YES;
 }
 
+static BOOL DOLIsGamepadSynthesizedMenuPress(UIPress* _Nullable press) {
+  if (!press) return NO;
+  if (@available(iOS 13.4, *)) {
+    if (press.key != nil) return NO;
+  }
+  switch (press.type) {
+    case UIPressTypeMenu:
+    case UIPressTypeSelect:
+    case UIPressTypeUpArrow:
+    case UIPressTypeDownArrow:
+    case UIPressTypeLeftArrow:
+    case UIPressTypeRightArrow:
+    case UIPressTypePlayPause:
+      return YES;
+    default:
+      return NO;
+  }
+}
+
+static NSSet<UIPress*>* DOLFilterGamepadMenuPresses(NSSet<UIPress*>* presses) {
+  if (presses.count == 0) return presses;
+  NSMutableSet<UIPress*>* kept = nil;
+  for (UIPress* press in presses) {
+    if (DOLIsGamepadSynthesizedMenuPress(press)) {
+      if (!kept) kept = [presses mutableCopy];
+      [kept removeObject:press];
+    }
+  }
+  return kept ?: presses;
+}
+
+static void DOLStripMenuPressRecognizers(UIView* _Nullable view) {
+  if (!view) return;
+  for (UIGestureRecognizer* gr in view.gestureRecognizers) {
+    if ([gr.allowedPressTypes containsObject:@(UIPressTypeMenu)]) {
+      NSMutableArray<NSNumber*>* kept = [NSMutableArray array];
+      for (NSNumber* type in gr.allowedPressTypes) {
+        if (type.integerValue != UIPressTypeMenu) [kept addObject:type];
+      }
+      gr.allowedPressTypes = kept;
+    }
+  }
+}
+
+@interface DOLSessionNavigationController : UINavigationController <UIAdaptivePresentationControllerDelegate>
+@property(nonatomic, assign) BOOL intentionalDismiss;
+@property(nonatomic, copy, nullable) dispatch_block_t onUnexpectedDismiss;
+- (void)markIntentionalDismiss;
+@end
+
+@implementation DOLSessionNavigationController
+
+- (void)markIntentionalDismiss {
+  self.intentionalDismiss = YES;
+  self.onUnexpectedDismiss = nil;
+}
+
+- (void)fireUnexpectedDismissIfNeeded {
+  if (self.intentionalDismiss) return;
+  dispatch_block_t callback = self.onUnexpectedDismiss;
+  self.onUnexpectedDismiss = nil;
+  if (callback) callback();
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+  [super viewDidAppear:animated];
+  DOLStripMenuPressRecognizers(self.viewIfLoaded);
+  DOLStripMenuPressRecognizers(self.viewIfLoaded.superview);
+  DOLStripMenuPressRecognizers(self.presentationController.containerView);
+}
+
+- (void)viewDidDisappear:(BOOL)animated {
+  [super viewDidDisappear:animated];
+  if (self.isBeingDismissed || (self.presentingViewController == nil && self.viewIfLoaded.window == nil)) {
+    [self fireUnexpectedDismissIfNeeded];
+  }
+}
+
+- (void)presentationControllerDidDismiss:(UIPresentationController*)presentationController {
+  (void)presentationController;
+  [self fireUnexpectedDismissIfNeeded];
+}
+
+- (void)pressesBegan:(NSSet<UIPress*>*)presses withEvent:(nullable UIPressesEvent*)event {
+  NSSet<UIPress*>* filtered = DOLFilterGamepadMenuPresses(presses);
+  if (filtered.count == 0) return;
+  [super pressesBegan:filtered withEvent:event];
+}
+
+- (void)pressesChanged:(NSSet<UIPress*>*)presses withEvent:(nullable UIPressesEvent*)event {
+  NSSet<UIPress*>* filtered = DOLFilterGamepadMenuPresses(presses);
+  if (filtered.count == 0) return;
+  [super pressesChanged:filtered withEvent:event];
+}
+
+- (void)pressesEnded:(NSSet<UIPress*>*)presses withEvent:(nullable UIPressesEvent*)event {
+  NSSet<UIPress*>* filtered = DOLFilterGamepadMenuPresses(presses);
+  if (filtered.count == 0) return;
+  [super pressesEnded:filtered withEvent:event];
+}
+
+- (void)pressesCancelled:(NSSet<UIPress*>*)presses withEvent:(nullable UIPressesEvent*)event {
+  NSSet<UIPress*>* filtered = DOLFilterGamepadMenuPresses(presses);
+  if (filtered.count == 0) return;
+  [super pressesCancelled:filtered withEvent:event];
+}
+
+@end
+
 @interface DolphinInternalBridgePlugin ()
 @property(nonatomic, strong) FlutterMethodChannel* channel;
 @property(atomic, assign) uint64_t achievementPresentationSession;
@@ -1523,8 +1632,8 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
 @property(atomic, assign) BOOL stopInProgress;
 @property(atomic, assign) BOOL pausedForBackground;
 @property(nonatomic, assign) BOOL monitorPollInProgress;
-@property(nonatomic, strong, nullable) UINavigationController* sessionMenu;
-@property(nonatomic, strong, nullable) UINavigationController* netplaySheet;
+@property(nonatomic, strong, nullable) DOLSessionNavigationController* sessionMenu;
+@property(nonatomic, strong, nullable) DOLSessionNavigationController* netplaySheet;
 @property(nonatomic, assign) BOOL menuOpening;
 @property(nonatomic, assign) BOOL wiiSession;
 @property(nonatomic, assign) BOOL systemMenuSession;
@@ -2694,10 +2803,12 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       sheet.closeRequested = ^{
         DolphinInternalBridgePlugin* b = weakSelf;
         if (!b || !b.netplaySheet) return;
-        UINavigationController* nav = b.netplaySheet;
+        DOLSessionNavigationController* nav = b.netplaySheet;
+        [nav markIntentionalDismiss];
         [RBMenuGamepadNavigator detachFromMenuRoot:nav];
         b.netplaySheet = nil;
-        [nav dismissViewControllerAnimated:YES completion:^{
+        UIViewController* presenter = nav.presentingViewController;
+        [(presenter ?: nav) dismissViewControllerAnimated:YES completion:^{
           if (b.stopInProgress || b.dolphinController != owner) return;
           [owner refreshTouchVisibility];
           owner.touchOverlay.userInteractionEnabled = YES;
@@ -2707,9 +2818,26 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
           });
         }];
       };
-      UINavigationController* nav = [[UINavigationController alloc] initWithRootViewController:sheet];
+      DOLSessionNavigationController* nav = [[DOLSessionNavigationController alloc] initWithRootViewController:sheet];
       nav.modalPresentationStyle = UIModalPresentationOverFullScreen;
       nav.modalInPresentation = YES;
+      nav.presentationController.delegate = nav;
+      __weak DOLSessionNavigationController* weakNav = nav;
+      nav.onUnexpectedDismiss = ^{
+        DolphinInternalBridgePlugin* b = weakSelf;
+        if (!b) return;
+        DOLSessionNavigationController* dismissedNav = weakNav;
+        if (dismissedNav) [RBMenuGamepadNavigator detachFromMenuRoot:dismissedNav];
+        if (b.netplaySheet == dismissedNav || dismissedNav == nil) b.netplaySheet = nil;
+        b.menuOpening = NO;
+        if (b.stopInProgress || b.dolphinController != owner) return;
+        [owner refreshTouchVisibility];
+        owner.touchOverlay.userInteractionEnabled = YES;
+        [owner applyTouchVisibility];
+        dispatch_async(b->_runtimeQueue, ^{
+          if (neostation_dolphin_is_running() != 0) neostation_dolphin_set_paused(0);
+        });
+      };
       strongSelf.netplaySheet = nav;
       [owner presentViewController:nav animated:YES completion:nil];
       __weak DolphinNetPlaySheet* weakSheet = sheet;
@@ -2815,7 +2943,11 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
           if (!bridge || bridge.stopInProgress || bridge.menuOpening || !bridge.sessionMenu ||
               bridge.dolphinController != owner) return;
           bridge.menuOpening = YES;
-          [bridge.sessionMenu dismissViewControllerAnimated:YES completion:^{
+          DOLSessionNavigationController* nav = bridge.sessionMenu;
+          [nav markIntentionalDismiss];
+          [RBMenuGamepadNavigator detachFromMenuRoot:nav];
+          UIViewController* presenter = nav.presentingViewController;
+          [(presenter ?: nav) dismissViewControllerAnimated:YES completion:^{
             bridge.sessionMenu = nil;
             bridge.menuOpening = NO;
             [bridge presentNetPlaySheet];
@@ -2832,7 +2964,11 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
           if (!bridge || bridge.stopInProgress || bridge.menuOpening || !bridge.sessionMenu ||
               bridge.dolphinController != owner) return;
           bridge.menuOpening = YES;
-          [bridge.sessionMenu dismissViewControllerAnimated:YES completion:^{
+          DOLSessionNavigationController* nav = bridge.sessionMenu;
+          [nav markIntentionalDismiss];
+          [RBMenuGamepadNavigator detachFromMenuRoot:nav];
+          UIViewController* presenter = nav.presentingViewController;
+          [(presenter ?: nav) dismissViewControllerAnimated:YES completion:^{
             bridge.sessionMenu = nil;
             bridge.menuOpening = NO;
             if (bridge.stopInProgress || bridge.dolphinController != owner) return;
@@ -2988,10 +3124,21 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
           return YES;
         };
       }
+      __weak DolphinSessionMenu* weakTexMenu = menu;
       menu.openDisplaySettings = ^{
         DolphinInternalBridgePlugin* bridge=weakSelf;
         if(!bridge || bridge.stopInProgress || bridge.dolphinController!=owner)return;
-        [bridge.sessionMenu pushViewController:[owner.framePacing settingsController] animated:YES];
+        UIViewController* page=[owner.framePacing settingsController];
+        if (page.navigationItem.rightBarButtonItem == nil) {
+          NSString* resumeTitle = bridge.menuLabels[@"resume"] ?: @"Resume";
+          page.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
+              initWithPrimaryAction:[UIAction actionWithTitle:resumeTitle image:nil identifier:nil handler:^(__unused UIAction* action) {
+                DolphinSessionMenu* m = weakTexMenu;
+                if (m.resumeGame) m.resumeGame();
+              }]];
+          page.navigationItem.rightBarButtonItem.style = UIBarButtonItemStyleDone;
+        }
+        [bridge.sessionMenu pushViewController:page animated:YES];
       };
       // Open the same post-processing page directly from Graphics. The
       // Display page keeps its shortcut; both use Dolphin's own settings.
@@ -3000,10 +3147,20 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
           DolphinInternalBridgePlugin* bridge=weakSelf;
           if(!bridge || bridge.stopInProgress || bridge.dolphinController!=owner)return;
           UIViewController* page=owner.framePacing.shaderPage();
-          if(page)[bridge.sessionMenu pushViewController:page animated:YES];
+          if(page) {
+            if (page.navigationItem.rightBarButtonItem == nil) {
+              NSString* resumeTitle = bridge.menuLabels[@"resume"] ?: @"Resume";
+              page.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
+                  initWithPrimaryAction:[UIAction actionWithTitle:resumeTitle image:nil identifier:nil handler:^(__unused UIAction* action) {
+                    DolphinSessionMenu* m = weakTexMenu;
+                    if (m.resumeGame) m.resumeGame();
+                  }]];
+              page.navigationItem.rightBarButtonItem.style = UIBarButtonItemStyleDone;
+            }
+            [bridge.sessionMenu pushViewController:page animated:YES];
+          }
         };
       }
-      __weak DolphinSessionMenu* weakTexMenu = menu;
       menu.openTextureSettings = ^{
         DolphinInternalBridgePlugin* bridge=weakSelf;
         if(!bridge || bridge.stopInProgress || bridge.dolphinController!=owner || bridge.systemMenuSession)return;
@@ -3411,8 +3568,11 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
         DolphinInternalBridgePlugin* bridge = weakSelf;
         if (!bridge || bridge.stopInProgress || bridge.menuOpening || !bridge.sessionMenu) return;
         bridge.menuOpening = YES;
-        [RBMenuGamepadNavigator detachFromMenuRoot:bridge.sessionMenu];
-        [bridge.sessionMenu dismissViewControllerAnimated:YES completion:^{
+        DOLSessionNavigationController* nav = bridge.sessionMenu;
+        [nav markIntentionalDismiss];
+        [RBMenuGamepadNavigator detachFromMenuRoot:nav];
+        UIViewController* presenter = nav.presentingViewController;
+        void (^finishResume)(void) = ^{
           bridge.sessionMenu = nil;
           bridge.menuOpening = NO;
           if (bridge.stopInProgress || bridge.dolphinController != owner) return;
@@ -3420,14 +3580,21 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
           owner.touchOverlay.userInteractionEnabled = YES;
           [owner applyTouchVisibility];
           [owner.translationSession setPaused:NO];
+          [owner.framePacing refreshPreference];
           dispatch_async(bridge->_runtimeQueue, ^{ neostation_dolphin_set_paused(0); });
-        }];
+        };
+        if (presenter != nil) {
+          [presenter dismissViewControllerAnimated:YES completion:finishResume];
+        } else {
+          finishResume();
+        }
       };
       menu.quitGame = ^{
         DolphinInternalBridgePlugin* bridge = weakSelf;
         if (!bridge || bridge.stopInProgress || bridge.menuOpening) return;
         bridge.stopInProgress = YES;
         bridge.menuOpening = YES;
+        [bridge.sessionMenu markIntentionalDismiss];
         bridge.sessionMenu.view.userInteractionEnabled = NO;
         dispatch_async(bridge->_runtimeQueue, ^{ [bridge stopRuntimeWithReason:@"session_menu_quit"]; });
       };
@@ -3464,7 +3631,11 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
               [DOLRootViewController() presentViewController:alert animated:YES completion:nil];
               return;
             }
-            [bridge.sessionMenu dismissViewControllerAnimated:YES completion:^{
+            DOLSessionNavigationController* nav = bridge.sessionMenu;
+            [nav markIntentionalDismiss];
+            [RBMenuGamepadNavigator detachFromMenuRoot:nav];
+            UIViewController* presenter = nav.presentingViewController;
+            [(presenter ?: nav) dismissViewControllerAnimated:YES completion:^{
               bridge.sessionMenu = nil;
               bridge.menuOpening = NO;
               bridge.launchInProgress = NO;
@@ -3475,10 +3646,29 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
           });
         });
       };
-      UINavigationController* navigation = [[UINavigationController alloc] initWithRootViewController:menu];
+      DOLSessionNavigationController* navigation = [[DOLSessionNavigationController alloc] initWithRootViewController:menu];
       // Keep the CAMetalLayer attached to its window throughout presentation.
       navigation.modalPresentationStyle = UIModalPresentationOverFullScreen;
       navigation.modalInPresentation = YES;
+      navigation.presentationController.delegate = navigation;
+      __weak DOLSessionNavigationController* weakNavigation = navigation;
+      navigation.onUnexpectedDismiss = ^{
+        DolphinInternalBridgePlugin* bridge = weakSelf;
+        if (!bridge) return;
+        DOLSessionNavigationController* dismissedNav = weakNavigation;
+        if (dismissedNav) [RBMenuGamepadNavigator detachFromMenuRoot:dismissedNav];
+        if (bridge.sessionMenu == dismissedNav || dismissedNav == nil) bridge.sessionMenu = nil;
+        bridge.menuOpening = NO;
+        if (bridge.stopInProgress || bridge.dolphinController != owner) return;
+        DOLAppendJSONLog(bridge.activeLogPath ?: @"", @"menu.unexpected_dismiss_recovered",
+                         @"In-game menu dismissed outside resumeGame; resuming Dolphin cleanly.", nil);
+        [owner refreshTouchVisibility];
+        owner.touchOverlay.userInteractionEnabled = YES;
+        [owner applyTouchVisibility];
+        [owner.translationSession setPaused:NO];
+        [owner.framePacing refreshPreference];
+        dispatch_async(bridge->_runtimeQueue, ^{ neostation_dolphin_set_paused(0); });
+      };
       strongSelf.sessionMenu = navigation;
       [owner presentViewController:navigation animated:YES completion:^{
         DOLAppendJSONLog(strongSelf.activeLogPath ?: @"", @"menu.open.complete", @"In-game menu presented.", nil);
@@ -3577,9 +3767,12 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
                 owner.wii = strongSelf.wiiSession;
               }
               if (strongSelf.netplaySheet) {
-                UINavigationController* nav = strongSelf.netplaySheet;
+                DOLSessionNavigationController* nav = strongSelf.netplaySheet;
+                [nav markIntentionalDismiss];
+                [RBMenuGamepadNavigator detachFromMenuRoot:nav];
                 strongSelf.netplaySheet = nil;
-                [nav dismissViewControllerAnimated:YES completion:^{
+                UIViewController* presenter = nav.presentingViewController;
+                [(presenter ?: nav) dismissViewControllerAnimated:YES completion:^{
                   [owner refreshTouchVisibility];
                   owner.touchOverlay.userInteractionEnabled = YES;
                   [owner applyTouchVisibility];
@@ -3874,6 +4067,8 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       dispatch_source_cancel(self.runningTimer);
       self.runningTimer = nil;
     }
+    [self.sessionMenu markIntentionalDismiss];
+    [self.netplaySheet markIntentionalDismiss];
     self.sessionMenu.view.userInteractionEnabled = NO;
     self.netplaySheet.view.userInteractionEnabled = NO;
     if (self.recorder.active && !self.recordingOperation)
@@ -3907,6 +4102,8 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
     controller.translationSession = nil;
     [controller.externalDisplay stop];
     controller.externalDisplay = nil;
+    [self.sessionMenu markIntentionalDismiss];
+    [self.netplaySheet markIntentionalDismiss];
     self.dolphinController = nil;
     self.sessionMenu = nil;
     self.netplaySheet = nil;
