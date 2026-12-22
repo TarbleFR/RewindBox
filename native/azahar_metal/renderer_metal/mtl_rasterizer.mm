@@ -2479,9 +2479,10 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
             const char* d0_ptr = nullptr;
             const char* bl0_ptr = nullptr;
             if (!renderpass_cache.ProbeHasD0()) {
-                const auto& t0 = regs.texturing.texture0;
+                const auto pica_tex = regs.texturing.GetTextures();
+                const auto& t0 = pica_tex[0];
                 const auto& ds = pipeline_info.state.depth_stencil;
-                const bool t0_on = (regs.texturing.main_config.texture0_enable != 0);
+                const bool t0_on = t0.enabled;
                 std::snprintf(
                     d0_buf, sizeof(d0_buf),
                     "acc=%d v=%u top=%u bl=%d/%d eq=%u/%u f=%u,%u/%u,%u cm=%x z=%u,%u,%u "
@@ -2499,12 +2500,13 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                     static_cast<u32>(ds.depth_write_enable.Value()), scissor.left, scissor.bottom,
                     scissor.right, scissor.top, probe_const_a,
                     pipeline_cache.CurrentFSUsedTexMask(),
-                    t0_on ? static_cast<s32>(t0.format.Value()) : -1,
+                    t0_on ? static_cast<s32>(t0.format) : -1,
                     static_cast<u32>(t0.config.type.Value()), color_sampled ? 1 : 0);
                 d0_ptr = d0_buf;
             } else if (bl_eff && !renderpass_cache.ProbeHasBl0()) {
-                const auto& t0 = regs.texturing.texture0;
-                const bool t0_on = (regs.texturing.main_config.texture0_enable != 0);
+                const auto pica_tex = regs.texturing.GetTextures();
+                const auto& t0 = pica_tex[0];
+                const bool t0_on = t0.enabled;
                 std::snprintf(
                     bl0_buf, sizeof(bl0_buf),
                     "eq=%u/%u f=%u,%u/%u,%u cm=%x ca=%d at=%d zwr=%d u=%x t0=%d,%u",
@@ -2516,7 +2518,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                     static_cast<u32>(bl.dst_alpha_blend_factor.Value()), bl.color_write_mask,
                     probe_const_a, fallback_alpha_test ? 1 : 0, write_depth_fb ? 1 : 0,
                     pipeline_cache.CurrentFSUsedTexMask(),
-                    t0_on ? static_cast<s32>(t0.format.Value()) : -1,
+                    t0_on ? static_cast<s32>(t0.format) : -1,
                     static_cast<u32>(t0.config.type.Value()));
                 bl0_ptr = bl0_buf;
             }
