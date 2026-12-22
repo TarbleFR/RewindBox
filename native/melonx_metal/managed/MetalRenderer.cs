@@ -41,9 +41,6 @@ internal sealed class MetalRenderer : IRenderer
     private long _lastColdEvictTick;
     private long _lastMemSummaryTick;
     private long _lastArchiveCheckpointTick;
-    // Temporary texSync host-format upload attribution (remove after Segment 56 measurement).
-    private readonly int[] _texUploadCountByFmt = new int[128];
-    private readonly long[] _texUploadBytesByFmt = new long[128];
     private int _mathModeLogged;
     private int _hasEnteredGameplay;
     private int _disposed;
@@ -583,55 +580,6 @@ internal sealed class MetalRenderer : IRenderer
         }
     }
 
-    internal void NoteTextureUpload(RbxMetalPixelFormat format, int byteCount)
-    {
-        int idx = (int)format;
-        if ((uint)idx < (uint)_texUploadCountByFmt.Length && byteCount > 0)
-        {
-            Interlocked.Increment(ref _texUploadCountByFmt[idx]);
-            Interlocked.Add(ref _texUploadBytesByFmt[idx], byteCount);
-        }
-    }
-
-    private string DrainTextureUploadSummary()
-    {
-        Span<int> topFmt = stackalloc int[6];
-        Span<int> topCnt = stackalloc int[6];
-        Span<long> topBytes = stackalloc long[6];
-        int used = 0;
-        int totalCnt = 0;
-        long totalBytes = 0;
-
-        for (int i = 0; i < _texUploadCountByFmt.Length; i++)
-        {
-            int c = Interlocked.Exchange(ref _texUploadCountByFmt[i], 0);
-            long b = Interlocked.Exchange(ref _texUploadBytesByFmt[i], 0);
-            if (c <= 0) continue;
-            totalCnt += c;
-            totalBytes += b;
-            if (used == topFmt.Length && b <= topBytes[topFmt.Length - 1]) continue;
-            int pos = used < topFmt.Length ? used++ : topFmt.Length - 1;
-            while (pos > 0 && b > topBytes[pos - 1])
-            {
-                topFmt[pos] = topFmt[pos - 1];
-                topCnt[pos] = topCnt[pos - 1];
-                topBytes[pos] = topBytes[pos - 1];
-                pos--;
-            }
-            topFmt[pos] = i;
-            topCnt[pos] = c;
-            topBytes[pos] = b;
-        }
-        if (totalCnt == 0) return null;
-        var sb = new System.Text.StringBuilder(160);
-        sb.Append(FormattableString.Invariant($"[MetalTexUpDiag] total={totalCnt}/{totalBytes / (1024.0 * 1024.0):F1}MiB:"));
-        for (int i = 0; i < used; i++)
-        {
-            sb.Append(FormattableString.Invariant($" {(RbxMetalPixelFormat)topFmt[i]}={topCnt[i]}/{topBytes[i] / (1024.0 * 1024.0):F1}MiB"));
-        }
-        return sb.ToString();
-    }
-
     public Capabilities GetCapabilities() => _caps.ToGalCapabilities();
 
     public HardwareInfo GetHardwareInfo() => new("Apple", _caps.DeviceName, $"Apple Metal Family {_caps.GpuFamilyApple} (Native RHI)");
@@ -748,11 +696,6 @@ internal sealed class MetalRenderer : IRenderer
                     {
                         string skipSummary = _pipeline.FormatDrawSkipSummary();
                         Logger.Warning?.Print(LogClass.Gpu, $"[MetalMemSummary] avail={availPct}% {summary} {skipSummary}");
-                    }
-                    string texUpDiag = DrainTextureUploadSummary();
-                    if (!string.IsNullOrEmpty(texUpDiag))
-                    {
-                        Logger.Warning?.Print(LogClass.Gpu, texUpDiag);
                     }
                 }
             }
