@@ -5529,8 +5529,10 @@ int main() {
                         return false;
                     }
                     if (diff > tol) {
-                        std::fprintf(stderr, "[44 %s] pixel mismatch px=%zu (%zu,%zu) c=%u hw=%f emu=%f diff=%f tol=%f\n",
-                                     label, p, p % w, p / w, c, a, b, diff, tol);
+                        std::fprintf(stderr, "[44 %s] pixel mismatch px=%zu (%zu,%zu) c=%u hw=%f emu=%f diff=%f tol=%f hwRGBA=(%.3f,%.3f,%.3f,%.3f) emuRGBA=(%.3f,%.3f,%.3f,%.3f)\n",
+                                     label, p, p % w, p / w, c, a, b, diff, tol,
+                                     hwPx[p * 4u + 0u], hwPx[p * 4u + 1u], hwPx[p * 4u + 2u], hwPx[p * 4u + 3u],
+                                     emuPx[p * 4u + 0u], emuPx[p * 4u + 1u], emuPx[p * 4u + 2u], emuPx[p * 4u + 3u]);
                         return false;
                     }
                     float normDiff = (maxRelTol > 0.0f) ? (diff / std::max(1.0f, std::fabs(a))) : diff;

@@ -3122,7 +3122,10 @@ bool EncodeInternalComputeDispatchLocked(
     }
     if (t0) [enc setTexture:t0 atIndex:0];
     if (t1) [enc setTexture:t1 atIndex:1];
-    [enc dispatchThreads:gridThreads threadsPerThreadgroup:tgSize];
+    NSUInteger gx = (gridThreads.width + tgSize.width - 1u) / std::max<NSUInteger>(1u, tgSize.width);
+    NSUInteger gy = (gridThreads.height + tgSize.height - 1u) / std::max<NSUInteger>(1u, tgSize.height);
+    NSUInteger gz = (gridThreads.depth + tgSize.depth - 1u) / std::max<NSUInteger>(1u, tgSize.depth);
+    [enc dispatchThreadgroups:MTLSizeMake(gx, gy, gz) threadsPerThreadgroup:tgSize];
     ctx->boundComputePso = nil;
     ctx->boundComputeBufMask = 0u;
     ctx->computeEncEpoch++;
