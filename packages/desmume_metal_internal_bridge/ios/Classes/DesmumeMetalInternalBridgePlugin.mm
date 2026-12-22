@@ -1697,6 +1697,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         @"fogEnabled": @(c.fogEnabled != 0),
         @"metalfxSpatial": @(c.metalfxSpatial != 0),
         @"frameInterpMode": @(c.frameInterpMode),
+        @"frameInterpTargetHz": @(c.frameInterpTargetHz >= 100u ? 120u : 60u),
         @"showHud": @(self.showHud),
     });
 }

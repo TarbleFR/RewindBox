@@ -269,6 +269,9 @@ abstract final class DesmumeMetalInternalService {
         fogEnabled: (event['fogEnabled'] is bool) ? event['fogEnabled'] as bool : cur.fogEnabled,
         metalfxSpatial: (event['metalfxSpatial'] is bool) ? event['metalfxSpatial'] as bool : cur.metalfxSpatial,
         frameInterpMode: (event['frameInterpMode'] as num?)?.toInt().clamp(0, 1) ?? cur.frameInterpMode,
+        frameInterpTargetHz: (event['frameInterpTargetHz'] as num?) != null
+            ? (((event['frameInterpTargetHz'] as num).toInt() >= 100) ? 120 : 60)
+            : cur.frameInterpTargetHz,
         showHud: (event['showHud'] is bool) ? event['showHud'] as bool : cur.showHud,
       );
       await saveSettings(updated);

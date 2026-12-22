@@ -325,15 +325,26 @@ static BOOL DMSkinIsInstalledId(id value) {
     return [ident rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound;
 }
 
+static NSString* DMSkinAlternateGameKey(NSString* gameKey) {
+    if ([gameKey hasPrefix:@"nds/"]) {
+        return [@"ds/" stringByAppendingString:[gameKey substringFromIndex:4]];
+    }
+    if ([gameKey hasPrefix:@"ds/"]) {
+        return [@"nds/" stringByAppendingString:[gameKey substringFromIndex:3]];
+    }
+    return nil;
+}
+
 static id DMSkinScopedValue(NSDictionary* doc, NSString* gameKey, NSString* settingKey) {
     NSDictionary* games = [doc[@"games"] isKindOfClass:NSDictionary.class] ? doc[@"games"] : nil;
     if (gameKey.length > 0 && games != nil) {
         NSDictionary* scope = [games[gameKey] isKindOfClass:NSDictionary.class] ? games[gameKey] : nil;
-        if (scope == nil && [gameKey hasPrefix:@"nds/"]) {
-            NSString* alt = [@"ds/" stringByAppendingString:[gameKey substringFromIndex:4]];
-            scope = [games[alt] isKindOfClass:NSDictionary.class] ? games[alt] : nil;
-        }
         if (scope[settingKey] != nil) return scope[settingKey];
+        NSString* alt = DMSkinAlternateGameKey(gameKey);
+        if (alt.length > 0) {
+            NSDictionary* altScope = [games[alt] isKindOfClass:NSDictionary.class] ? games[alt] : nil;
+            if (altScope[settingKey] != nil) return altScope[settingKey];
+        }
     }
     NSDictionary* console = [doc[@"console"] isKindOfClass:NSDictionary.class] ? doc[@"console"] : nil;
     return console[settingKey];
@@ -849,18 +860,27 @@ static CGRect DMSkinAspectFit(CGRect bounds, CGFloat aspect) {
     NSMutableDictionary* games =
         [doc[@"games"] isKindOfClass:NSDictionary.class] ? [doc[@"games"] mutableCopy] : [NSMutableDictionary dictionary];
 
+    NSString* altGameKey = DMSkinAlternateGameKey(_gameKey);
     if (gameOnly && _gameKey.length > 0) {
         NSMutableDictionary* g =
             [games[_gameKey] isKindOfClass:NSDictionary.class] ? [games[_gameKey] mutableCopy] : [NSMutableDictionary dictionary];
         g[key] = value;
         games[_gameKey] = g;
+        // Keep any existing ds/ <-> nds/ alias entry synchronized so Flutter/Libretro reads match.
+        if (altGameKey.length > 0 && [games[altGameKey] isKindOfClass:NSDictionary.class]) {
+            NSMutableDictionary* gAlt = [games[altGameKey] mutableCopy];
+            gAlt[key] = value;
+            games[altGameKey] = gAlt;
+        }
     } else {
         console[key] = value;
-        // Clear any per-game override for this key so the console choice applies immediately.
-        if (_gameKey.length > 0 && [games[_gameKey] isKindOfClass:NSDictionary.class]) {
-            NSMutableDictionary* g = [games[_gameKey] mutableCopy];
-            [g removeObjectForKey:key];
-            games[_gameKey] = g;
+        // Clear any per-game override for this key (both nds/ and ds/ prefixes) so the console choice applies immediately.
+        for (NSString* gKey in @[_gameKey ?: @"", altGameKey ?: @""]) {
+            if (gKey.length > 0 && [games[gKey] isKindOfClass:NSDictionary.class]) {
+                NSMutableDictionary* g = [games[gKey] mutableCopy];
+                [g removeObjectForKey:key];
+                games[gKey] = g;
+            }
         }
     }
     doc[@"console"] = console;
