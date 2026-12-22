@@ -403,6 +403,7 @@ struct MetalVramSurface {
     bool pendingDepthClear = true;
     bool maskKnownZero = false;     // Lot 30: provably zero mask bits -> skip mask_test
     bool passHasFullOpaqueCover = false; // Lot 5/11/14: full-surface opaque sky/bg -> MTLLoadActionDontCare
+    bool passHasCoverAllDrawnBlack = false; // Opaque cover over all everDrawn pixels on black-base surface -> MTLLoadActionClear(0,0,0,0)
     bool passHasNonCoverDraw = false;
     bool passHasPgxpZ = false;          // True only if current pass has genuine 3D PGXP Z vertices
     uint32_t coverMinX = 0, coverMinY = 0, coverMaxX = 0, coverMaxY = 0;
@@ -3264,6 +3265,7 @@ static void ReleaseBatchResources() {
     ResetBatchVramReadBounds();
     for (auto& s : gMtl.surfaces) {
         s.passHasFullOpaqueCover = false;
+        s.passHasCoverAllDrawnBlack = false;
         s.passHasNonCoverDraw = false;
         s.passHasPgxpZ = false;
         s.coverValid = false;
@@ -3381,14 +3383,21 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
             closeEncoder();
 
             MTLLoadAction colorLoad = MTLLoadActionLoad;
+            MTLClearColor passClearColor = surf.clearColor;
             if (surf.pendingClear) {
                 colorLoad = MTLLoadActionClear;
                 surf.pendingClear = false;
             } else if (surf.passHasFullOpaqueCover) {
                 // Lot 5/11/14: Full-surface opaque sky/bg draws cover 100% -> skip 64-128 MiB DRAM load!
                 colorLoad = MTLLoadActionDontCare;
+            } else if (surf.passHasCoverAllDrawnBlack) {
+                // Opaque sky/bg cover overwrites 100% of everDrawn pixels while every outside pixel
+                // is provably black (0,0,0,0) -> clear in TBDR tile memory (0 DRAM load, bit-exact!).
+                colorLoad = MTLLoadActionClear;
+                passClearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
             }
             surf.passHasFullOpaqueCover = false;
+            surf.passHasCoverAllDrawnBlack = false;
 
             MTLLoadAction depthLoad = MTLLoadActionClear;
             MTLStoreAction depthStore = MTLStoreActionDontCare;
@@ -3406,7 +3415,7 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
                     MTL4RenderPassDescriptor* rp = [MTL4RenderPassDescriptor new];
                     rp.colorAttachments[0].texture = surf.colorTex;
                     rp.colorAttachments[0].loadAction = colorLoad;
-                    rp.colorAttachments[0].clearColor = surf.clearColor;
+                    rp.colorAttachments[0].clearColor = passClearColor;
                     rp.colorAttachments[0].storeAction = MTLStoreActionStore;
                     if (surfHasDepth) {
                         rp.depthAttachment.texture = surf.depthTex;
@@ -3437,7 +3446,7 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
                 MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
                 rp.colorAttachments[0].texture = surf.colorTex;
                 rp.colorAttachments[0].loadAction = colorLoad;
-                rp.colorAttachments[0].clearColor = surf.clearColor;
+                rp.colorAttachments[0].clearColor = passClearColor;
                 rp.colorAttachments[0].storeAction = MTLStoreActionStore;
                 if (surfHasDepth) {
                     rp.depthAttachment.texture = surf.depthTex;
@@ -3910,9 +3919,14 @@ static void TrackOpaqueFullCover(MetalVramSurface& surf,
                                  uint32_t primType,
                                  uint8_t fragPath,
                                  bool effMaskTest,
-                                 bool semiTrans) {
-    if (surf.pendingClear || surf.passHasFullOpaqueCover || surf.passHasNonCoverDraw) return;
-    if (primType != 0u || fragPath != kFragEarlyZ || effMaskTest || semiTrans) {
+                                 bool semiTrans,
+                                 bool isSprite) {
+    if (surf.pendingClear || surf.passHasFullOpaqueCover ||
+        surf.passHasCoverAllDrawnBlack || surf.passHasNonCoverDraw) {
+        return;
+    }
+    if (primType != 0u || fragPath != kFragEarlyZ || effMaskTest || semiTrans ||
+        (!isSprite && gMtl.cfg.widescreen_hack != 0)) {
         surf.passHasNonCoverDraw = true;
         return;
     }
@@ -3971,6 +3985,11 @@ static void TrackOpaqueFullCover(MetalVramSurface& surf,
         surf.coverMaxX >= (surf.vramX + surf.vramW) &&
         surf.coverMaxY >= (surf.vramY + surf.vramH)) {
         surf.passHasFullOpaqueCover = true;
+    } else if (surf.baseClearIsBlack &&
+               (!surf.everDrawnValid ||
+                (surf.coverMinX <= surf.everMinX && surf.coverMinY <= surf.everMinY &&
+                 surf.coverMaxX >= surf.everMaxX && surf.coverMaxY >= surf.everMaxY))) {
+        surf.passHasCoverAllDrawnBlack = true;
     }
 }
 
@@ -4560,8 +4579,8 @@ static void AppendPrimitive(
         (uint32_t(gMtl.twOrX) << 16) |
         (uint32_t(gMtl.twOrY) << 24);
 
-    // Track opaque full-surface cover for MTLLoadActionDontCare
-    TrackOpaqueFullCover(surf, verts, vcount, primType, fragPath, effMaskTest, semiTrans);
+    // Track opaque full-surface / full-everDrawn cover for MTLLoadActionDontCare / MTLLoadActionClear
+    TrackOpaqueFullCover(surf, verts, vcount, primType, fragPath, effMaskTest, semiTrans, isSprite);
 
     // Compute scissored primitive bounding box for exact FBAtlas tile dirty provenance (Lot 16!)
     float pMinX = 1e9f, pMinY = 1e9f, pMaxX = -1e9f, pMaxY = -1e9f;
