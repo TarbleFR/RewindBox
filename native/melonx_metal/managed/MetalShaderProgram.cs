@@ -2585,15 +2585,12 @@ internal sealed class MetalProgram : IProgram
                     bool haveVs = _shaderCache != null
                         ? _shaderCache.StagePool.TryRentStageBytes(fastVs.Value.Entry, out byte[] vsBuf, out int vsLen, out bool vsRented)
                         : MetalDeferredStagePool.TryRentDecompressed(fastVs.Value.Entry, out vsBuf, out vsLen, out vsRented);
+                    byte[] fsBuf = Array.Empty<byte>();
+                    int fsLen = 0;
+                    bool fsRented = false;
                     bool haveFs = haveVs && (_shaderCache != null
-                        ? _shaderCache.StagePool.TryRentStageBytes(fastFs.Value.Entry, out byte[] fsBuf, out int fsLen, out bool fsRented)
+                        ? _shaderCache.StagePool.TryRentStageBytes(fastFs.Value.Entry, out fsBuf, out fsLen, out fsRented)
                         : MetalDeferredStagePool.TryRentDecompressed(fastFs.Value.Entry, out fsBuf, out fsLen, out fsRented));
-                    if (!haveVs)
-                    {
-                        fsBuf = Array.Empty<byte>();
-                        fsLen = 0;
-                        fsRented = false;
-                    }
                     try
                     {
                         if (!haveVs || !haveFs)
