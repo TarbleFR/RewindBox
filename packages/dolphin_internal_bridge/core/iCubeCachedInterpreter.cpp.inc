@@ -9,6 +9,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -485,10 +486,17 @@ struct CIRTargetCacheEntry
   u32 generation;
   const u8* entry;  // absolute normalEntry; site-independent, unlike the per-site `rel`
 };
-static constexpr u32 kCIRTargetCacheBits = 13;  // 8192 entries * 24B = 192 KiB (L2-resident)
+// 2-way set-associative target cache: 4096 sets * 2 ways = 8192 entries = 192 KiB (L2-resident).
+// Each 2-way set is 48 bytes, fitting inside a single 128-byte Apple Silicon L1D cache line while
+// cutting birthday-paradox conflict misses on polymorphic blr/bctr exits across 4096+ active blocks.
+struct CIRTargetCacheSet
+{
+  CIRTargetCacheEntry ways[2];
+};
+static constexpr u32 kCIRTargetCacheBits = 12;  // 4096 sets * 2 ways = 8192 entries
 static constexpr u32 kCIRTargetCacheMask = (1u << kCIRTargetCacheBits) - 1;
 static bool s_dyn_target_cache = false;
-static CIRTargetCacheEntry s_target_cache[1u << kCIRTargetCacheBits] = {};
+static CIRTargetCacheSet s_target_cache[1u << kCIRTargetCacheBits] = {};
 static u64 s_dyn_global_hits = 0;  // profiler-gated
 // Guest PCs are 4-byte aligned, so the low two bits carry nothing; mix a little so that blocks a
 // constant stride apart do not all collide.
@@ -975,22 +983,54 @@ struct CIRBlockProfile
 // File-static instance. Default-constructed empty; only allocated when profiling actually records.
 CIRBlockProfile s_block_profile;
 
-// RewindBox CIR+: fixed lock-free PC sampler sampled once per CoreTiming slice (~2-4 kHz) in
-// CachedInterpreter::Run(). Zero code added inside LinkBlock/ExecuteOneBlock/MicroOps.
+// RewindBox CIR+: fixed lock-free wall-clock PC sampler sampled once per CoreTiming slice in
+// CachedInterpreter::Run(). Uses ARM64 cntvct_el0 (1-cycle user-space counter, zero syscalls) to
+// weight non-idle active blocks by actual host milliseconds while tracking CheckIdle wall time
+// separately so OSIdle slices never drown out the real gameplay hot loops.
+static inline u64 CIR_ReadHostCounter()
+{
+#if defined(__aarch64__)
+  u64 ticks = 0;
+  asm volatile("mrs %0, cntvct_el0" : "=r"(ticks));
+  return ticks;
+#else
+  return static_cast<u64>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(
+          std::chrono::steady_clock::now().time_since_epoch())
+          .count());
+#endif
+}
+
+static inline double CIR_HostCounterTicksPerMs()
+{
+#if defined(__aarch64__)
+  u64 freq = 0;
+  asm volatile("mrs %0, cntfrq_el0" : "=r"(freq));
+  return freq > 0 ? static_cast<double>(freq) / 1000.0 : 24000.0;
+#else
+  return 1000000.0;
+#endif
+}
+
+static bool s_slice_idled = false;  // CPU-thread only, cleared per slice in Run()
+
 struct CIRSliceSampler
 {
-  static constexpr u32 kSlots = 1u << 12;  // 4096 slots (~64 KiB static .bss)
+  static constexpr u32 kSlots = 1u << 13;  // 8192 slots (~128 KiB static .bss)
   static constexpr u32 kMask = kSlots - 1;
   static constexpr u32 kEmpty = 0xFFFFFFFFu;
 
   struct Slot
   {
     std::atomic<u32> pc{kEmpty};
-    std::atomic<u64> hits{0};
+    std::atomic<u64> ticks{0};
   };
 
   Slot slots[kSlots];
   std::atomic<u64> total_samples{0};
+  std::atomic<u64> active_ticks{0};
+  std::atomic<u64> idle_samples{0};
+  std::atomic<u64> idle_ticks{0};
   std::atomic<bool> reset_requested{false};
 
   void Clear()
@@ -998,26 +1038,36 @@ struct CIRSliceSampler
     for (u32 i = 0; i < kSlots; ++i)
     {
       slots[i].pc.store(kEmpty, std::memory_order_relaxed);
-      slots[i].hits.store(0, std::memory_order_relaxed);
+      slots[i].ticks.store(0, std::memory_order_relaxed);
     }
     total_samples.store(0, std::memory_order_relaxed);
+    active_ticks.store(0, std::memory_order_relaxed);
+    idle_samples.store(0, std::memory_order_relaxed);
+    idle_ticks.store(0, std::memory_order_relaxed);
   }
 
-  void Record(u32 pc)
+  void RecordIdle(u64 dt)
   {
+    idle_samples.store(idle_samples.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+    idle_ticks.store(idle_ticks.load(std::memory_order_relaxed) + dt, std::memory_order_relaxed);
+  }
+
+  void RecordActive(u32 pc, u64 dt)
+  {
+    const u64 w = dt > 0 ? dt : 1u;
     u32 idx = (pc * 2654435761u) & kMask;
     for (u32 probe = 0; probe < 32; ++probe)
     {
       const u32 cur = slots[idx].pc.load(std::memory_order_relaxed);
       if (cur == pc)
       {
-        slots[idx].hits.store(slots[idx].hits.load(std::memory_order_relaxed) + 1,
-                              std::memory_order_relaxed);
+        slots[idx].ticks.store(slots[idx].ticks.load(std::memory_order_relaxed) + w,
+                               std::memory_order_relaxed);
         break;
       }
       if (cur == kEmpty)
       {
-        slots[idx].hits.store(1, std::memory_order_relaxed);
+        slots[idx].ticks.store(w, std::memory_order_relaxed);
         slots[idx].pc.store(pc, std::memory_order_release);
         break;
       }
@@ -1025,6 +1075,7 @@ struct CIRSliceSampler
     }
     total_samples.store(total_samples.load(std::memory_order_relaxed) + 1,
                         std::memory_order_relaxed);
+    active_ticks.store(active_ticks.load(std::memory_order_relaxed) + w, std::memory_order_relaxed);
   }
 };
 
@@ -1523,31 +1574,36 @@ std::string BuildHotBlocksReport(u32 top_n)
 
 std::string BuildSliceSampleReport(u32 top_n, u64 min_samples)
 {
-  const u64 total = s_slice_sampler.total_samples.load(std::memory_order_relaxed);
-  if (total < min_samples)
+  const u64 active_n = s_slice_sampler.total_samples.load(std::memory_order_relaxed);
+  const u64 idle_n = s_slice_sampler.idle_samples.load(std::memory_order_relaxed);
+  if (active_n + idle_n < min_samples)
     return {};
+
+  const u64 active_t = s_slice_sampler.active_ticks.load(std::memory_order_relaxed);
+  const u64 idle_t = s_slice_sampler.idle_ticks.load(std::memory_order_relaxed);
+  const double ticks_per_ms = CIR_HostCounterTicksPerMs();
 
   struct SampleEntry
   {
     u32 pc;
-    u64 hits;
+    u64 ticks;
   };
   std::vector<SampleEntry> entries;
-  entries.reserve(256);
+  entries.reserve(512);
   for (u32 i = 0; i < CIRSliceSampler::kSlots; ++i)
   {
     const u32 pc = s_slice_sampler.slots[i].pc.load(std::memory_order_acquire);
     if (pc == CIRSliceSampler::kEmpty)
       continue;
-    const u64 hits = s_slice_sampler.slots[i].hits.load(std::memory_order_relaxed);
-    if (hits > 0)
-      entries.push_back(SampleEntry{pc, hits});
+    const u64 ticks = s_slice_sampler.slots[i].ticks.load(std::memory_order_relaxed);
+    if (ticks > 0)
+      entries.push_back(SampleEntry{pc, ticks});
   }
-  if (entries.empty())
+  if (entries.empty() && idle_n == 0)
     return {};
 
   std::sort(entries.begin(), entries.end(),
-            [](const SampleEntry& a, const SampleEntry& b) { return a.hits > b.hits; });
+            [](const SampleEntry& a, const SampleEntry& b) { return a.ticks > b.ticks; });
 
   const u64 st_hits = s_store_ff_hits.exchange(0, std::memory_order_relaxed);
   const u64 st_iters = s_store_ff_iters.exchange(0, std::memory_order_relaxed);
@@ -1559,19 +1615,21 @@ std::string BuildSliceSampleReport(u32 top_n, u64 min_samples)
 
   u64 class_runs[static_cast<int>(CIRDispClass::COUNT)] = {};
   u64 class_total = 0;
-  const u32 mix_n = std::min<u32>(static_cast<u32>(entries.size()), 24u);
+  const u32 mix_n = std::min<u32>(static_cast<u32>(entries.size()), 32u);
   for (u32 i = 0; i < mix_n; ++i)
-    CIR_AccumulateBlockClasses(entries[i].pc, entries[i].hits, class_runs, &class_total, nullptr);
+    CIR_AccumulateBlockClasses(entries[i].pc, entries[i].ticks, class_runs, &class_total, nullptr);
 
   std::ostringstream out;
-  char hdr[288];
+  char hdr[384];
   snprintf(hdr, sizeof(hdr),
-           "slices=%llu uniq=%zu store_ff=%llu/%llu copy_ff=%llu/%llu gp_fuse=%llu/%llu(fb=%llu)",
-           static_cast<unsigned long long>(total), entries.size(),
-           static_cast<unsigned long long>(st_hits), static_cast<unsigned long long>(st_iters),
-           static_cast<unsigned long long>(cp_hits), static_cast<unsigned long long>(cp_iters),
-           static_cast<unsigned long long>(gp_hits), static_cast<unsigned long long>(gp_pairs),
-           static_cast<unsigned long long>(gp_fb));
+           "active_ms=%.1f(n=%llu) idle_ms=%.1f(n=%llu) uniq=%zu store_ff=%llu/%llu "
+           "copy_ff=%llu/%llu gp_fuse=%llu/%llu(fb=%llu)",
+           static_cast<double>(active_t) / ticks_per_ms, static_cast<unsigned long long>(active_n),
+           static_cast<double>(idle_t) / ticks_per_ms, static_cast<unsigned long long>(idle_n),
+           entries.size(), static_cast<unsigned long long>(st_hits),
+           static_cast<unsigned long long>(st_iters), static_cast<unsigned long long>(cp_hits),
+           static_cast<unsigned long long>(cp_iters), static_cast<unsigned long long>(gp_hits),
+           static_cast<unsigned long long>(gp_pairs), static_cast<unsigned long long>(gp_fb));
   out << hdr;
   if (class_total > 0)
   {
@@ -1584,14 +1642,15 @@ std::string BuildSliceSampleReport(u32 top_n, u64 min_samples)
     out << mix;
   }
 
+  const double denom_ticks = active_t > 0 ? static_cast<double>(active_t) : 1.0;
   const u32 show_n = std::min<u32>(static_cast<u32>(entries.size()), top_n);
   for (u32 i = 0; i < show_n; ++i)
   {
     const auto& e = entries[i];
     char item[96];
-    snprintf(item, sizeof(item), " | #%u 0x%08x=%.1f%%(%llu):", i + 1, e.pc,
-             100.0 * static_cast<double>(e.hits) / static_cast<double>(total),
-             static_cast<unsigned long long>(e.hits));
+    snprintf(item, sizeof(item), " | #%u 0x%08x=%.1f%%(%.1fms):", i + 1, e.pc,
+             100.0 * static_cast<double>(e.ticks) / denom_ticks,
+             static_cast<double>(e.ticks) / ticks_per_ms);
     out << item;
     u32 addr = e.pc;
     for (u32 k = 0; k < 5; ++k, addr += 4)
@@ -2373,15 +2432,30 @@ void CachedInterpreter::ExecuteOneBlock(const CPU::State* state_ptr)
   // One tag write per dispatch, which is noise next to the dispatch itself.
   if (s_dyn_target_cache)
   {
-    CIRTargetCacheEntry& slot = s_target_cache[CIR_TargetCacheIndex(ppc_state.pc)];
+    CIRTargetCacheSet& set = s_target_cache[CIR_TargetCacheIndex(ppc_state.pc)];
     const u32 cur_flags = static_cast<u32>(ppc_state.feature_flags);
-    if (slot.entry != normal_entry || slot.pc != ppc_state.pc ||
-        slot.generation != s_dyn_generation || slot.flags != cur_flags) [[unlikely]]
+    auto& w0 = set.ways[0];
+    if (w0.entry == normal_entry && w0.pc == ppc_state.pc && w0.generation == s_dyn_generation &&
+        w0.flags == cur_flags) [[likely]]
     {
-      slot.pc = ppc_state.pc;
-      slot.flags = cur_flags;
-      slot.generation = s_dyn_generation;
-      slot.entry = normal_entry;
+      // Already MRU in way 0 — skip dirtying the cache line.
+    }
+    else
+    {
+      auto& w1 = set.ways[1];
+      if (w1.entry == normal_entry && w1.pc == ppc_state.pc && w1.generation == s_dyn_generation &&
+          w1.flags == cur_flags)
+      {
+        std::swap(w0, w1);
+      }
+      else
+      {
+        w1 = w0;
+        w0.pc = ppc_state.pc;
+        w0.flags = cur_flags;
+        w0.generation = s_dyn_generation;
+        w0.entry = normal_entry;
+      }
     }
   }
   // iCube: block-linking safety guards, reset on each dispatcher entry (this function) and consumed by
@@ -2489,12 +2563,19 @@ void CachedInterpreter::Run()
     {
       s_slice_sampler.Clear();
     }
-    s_slice_sampler.Record(m_ppc_state.pc);
+    s_slice_idled = false;
+    const u64 slice_t0 = CIR_ReadHostCounter();
 
     do
     {
       ExecuteOneBlock(state_ptr);
     } while (m_ppc_state.downcount > 0 && *state_ptr == CPU::State::Running);
+
+    const u64 slice_dt = CIR_ReadHostCounter() - slice_t0;
+    if (s_slice_idled)
+      s_slice_sampler.RecordIdle(slice_dt);
+    else
+      s_slice_sampler.RecordActive(m_ppc_state.pc, slice_dt);
   }
 }
 
@@ -2618,9 +2699,20 @@ s32 CachedInterpreter::LinkBlock(PowerPC::PowerPCState& ppc_state, const void* p
       // mismatch is still just a round-trip.
       if (s_dyn_target_cache)
       {
-        const CIRTargetCacheEntry& g = s_target_cache[CIR_TargetCacheIndex(ppc_state.pc)];
-        if (g.entry != nullptr && g.pc == ppc_state.pc && g.generation == s_dyn_generation &&
-            g.flags == static_cast<u32>(ppc_state.feature_flags))
+        const CIRTargetCacheSet& set = s_target_cache[CIR_TargetCacheIndex(ppc_state.pc)];
+        const u32 cur_flags = static_cast<u32>(ppc_state.feature_flags);
+        const u8* hit_entry = nullptr;
+        if (set.ways[0].entry != nullptr && set.ways[0].pc == ppc_state.pc &&
+            set.ways[0].generation == s_dyn_generation && set.ways[0].flags == cur_flags)
+        {
+          hit_entry = set.ways[0].entry;
+        }
+        else if (set.ways[1].entry != nullptr && set.ways[1].pc == ppc_state.pc &&
+                 set.ways[1].generation == s_dyn_generation && set.ways[1].flags == cur_flags)
+        {
+          hit_entry = set.ways[1].entry;
+        }
+        if (hit_entry != nullptr)
         {
           if constexpr (instrumented)
           {
@@ -2632,7 +2724,7 @@ s32 CachedInterpreter::LinkBlock(PowerPC::PowerPCState& ppc_state, const void* p
                                                                        kCIRDynKinds - 1];
             }
           }
-          rel = static_cast<s32>(g.entry - callback_site);
+          rel = static_cast<s32>(hit_entry - callback_site);
           goto cir_follow_link;
         }
       }
@@ -5706,7 +5798,10 @@ s32 CachedInterpreter::CheckIdle(PowerPC::PowerPCState& ppc_state,
 {
   const auto& [core_timing, idle_pc] = operands;
   if (ppc_state.npc == idle_pc)
+  {
+    s_slice_idled = true;
     core_timing.Idle();
+  }
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
@@ -5717,6 +5812,7 @@ s32 CachedInterpreter::FastForwardCtrIdle(PowerPC::PowerPCState& ppc_state,
   const auto& [core_timing, idle_pc, fallthrough_pc] = operands;
   if (ppc_state.npc == idle_pc)
   {
+    s_slice_idled = true;
     // Force CTR exhaustion and take the fallthrough.
     CTR(ppc_state) = 0;
     ppc_state.pc = idle_pc;
