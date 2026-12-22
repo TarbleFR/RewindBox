@@ -5816,6 +5816,11 @@ int main() {
             makeBc7Block(6u, 0u, 0u, 0u, epCol, 0x01u, 0x76543210u, 0u, 142u * 16u);
             makeBc7Block(7u, 27u, 0u, 0u, ep2, 0x0Du, 0x89ABCDEFu, 0u, 143u * 16u);
 
+            // Single 4x4 Mode 6 block smoke check first
+            std::vector<uint8_t> bc7One(bc7.begin() + 142u * 16u, bc7.begin() + 143u * 16u);
+            CHECK(compareBcFormat("BC7_MODE6_4X4", RBX_METAL_FMT_BC7_UNORM, 4u, 4u, 16u, bc7One, 4u, 0.12f, 0.0f, 0.04f),
+                  "44e BC7 single 4x4 Mode 6 mismatch");
+
             CHECK(compareBcFormat("BC7_UNORM_ALL", RBX_METAL_FMT_BC7_UNORM, kGridBX * 4u, kGridBY * 4u, 16u, bc7, 4u, 0.16f, 0.0f, 0.03f),
                   "44e BC7_UNORM all modes/partitions/rotations hardware oracle mismatch");
             CHECK(compareBcFormat("BC7_SRGB_ALL", RBX_METAL_FMT_BC7_SRGB, kGridBX * 4u, kGridBY * 4u, 16u, bc7, 4u, 0.24f, 0.0f, 0.04f),
