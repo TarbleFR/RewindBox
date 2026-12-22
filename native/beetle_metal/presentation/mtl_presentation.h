@@ -107,7 +107,8 @@ private:
                                    bool needSmaa, bool needBloom, bool needShaderWrite,
                                    bool needPong);
     void EnsureMetalFXSpatial(uint32_t inW, uint32_t inH, uint32_t outW, uint32_t outH, MTLPixelFormat fmt);
-    bool EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFormat fmt, bool needShaderWrite);
+    bool EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFormat fmt);
+    bool HasPendingFiBuild();
     void ReleaseFrameInterpolator();
     void EnsureAsyncPacerStarted(uint32_t targetHz);
     void PauseAsyncPacerAndDrain();
@@ -211,7 +212,6 @@ private:
     id<MTLComputePipelineState> fiCoarsePso_ = nil;
     id<MTLComputePipelineState> fiFinePso_ = nil;
     id<MTLComputePipelineState> fiUpsamplePso_ = nil;
-    bool fiPsosAttempted_ = false;
     id<MTLTexture> fiHalfColor_[kFiHalfCount]   = { nil, nil, nil, nil, nil };
     id<MTLTexture> fiLuma4_[2]                  = { nil, nil };
     id<MTLTexture> fiLuma16_[2]                 = { nil, nil };
@@ -229,7 +229,6 @@ private:
     uint32_t fiL16W_ = 0, fiL16H_ = 0;
     uint32_t fiCoarseBx_ = 0, fiCoarseBy_ = 0, fiFineBx_ = 0, fiFineBy_ = 0;
     MTLPixelFormat fiFmt_ = MTLPixelFormatInvalid;
-    bool fiCurrShaderWrite_ = false;
     bool fiWasMetal4_ = false;
     bool fiDepthCleared_ = false;
     uint32_t fiLumaSlot_ = 0;
@@ -240,6 +239,38 @@ private:
     uint32_t fiLastSyncSnapIdx_ = 0;
     bool fiHasPrev_ = false;
     bool fiResetNext_ = true;
+
+    // Asynchronous background compilation for MetalFX FI + optical-flow compute PSOs (0 ms EmuThread stall)
+    struct PendingFiBuild {
+        uint64_t gen = 0;
+        uint32_t w = 0;
+        uint32_t h = 0;
+        MTLPixelFormat fmt = MTLPixelFormatInvalid;
+        bool useMetal4 = false;
+        bool inFlight = false;
+        bool done = false;
+        bool ok = false;
+        id<MTLComputePipelineState> lumaPso = nil;
+        id<MTLComputePipelineState> coarsePso = nil;
+        id<MTLComputePipelineState> finePso = nil;
+        id<MTLComputePipelineState> upsamplePso = nil;
+        id mfxInterpolator = nil;
+        id<MTLFence> fiFence = nil;
+        MTLTextureUsage colorUsage = MTLTextureUsageShaderRead;
+        MTLTextureUsage outputUsage = MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
+        MTLTextureUsage depthUsage = MTLTextureUsageShaderRead;
+        MTLTextureUsage motionUsage = MTLTextureUsageShaderRead;
+    };
+    dispatch_queue_t fiBuildQueue_ = nil;
+    std::mutex fiBuildMutex_;
+    std::atomic<bool> shuttingDown_{false};
+    std::atomic<uint64_t> fiBuildGen_{1};
+    PendingFiBuild pendingFiBuild_{};
+    bool fiBuildFailed_ = false;
+    uint32_t fiFailedW_ = 0;
+    uint32_t fiFailedH_ = 0;
+    MTLPixelFormat fiFailedFmt_ = MTLPixelFormatInvalid;
+    bool fiFailedMetal4_ = false;
 
     // Dedicated CADisplayLink 120 Hz async presenter state (1 drawable per VSYNC, 0 EmuThread stall)
     struct AsyncFiSnapshot {

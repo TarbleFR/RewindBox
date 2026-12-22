@@ -227,9 +227,22 @@ MetalPresenter::MetalPresenter(MetalRuntime* runtime, id<MTLLibrary> library, id
         fiSnapConsumedVal_[i].store(0u, std::memory_order_relaxed);
         asyncSlotLiveSeq_[i].store(0u, std::memory_order_relaxed);
     }
+    fiBuildQueue_ = dispatch_queue_create(
+        "com.rewindbox.beetle.fi_build",
+        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
 }
 
 MetalPresenter::~MetalPresenter() {
+    shuttingDown_.store(true, std::memory_order_release);
+    fiBuildGen_.fetch_add(1u, std::memory_order_acq_rel);
+    if (fiBuildQueue_) {
+        dispatch_sync(fiBuildQueue_, ^{});
+    }
+    {
+        std::lock_guard<std::mutex> blk(fiBuildMutex_);
+        pendingFiBuild_ = PendingFiBuild{};
+    }
+    fiBuildQueue_ = nil;
     StopAsyncPacer();
     {
         std::lock_guard<std::mutex> lk(layerMutex_);
@@ -827,7 +840,21 @@ void MetalPresenter::ClearPendingQuadFi() {
     fiPendingDrawH_ = 0;
 }
 
+bool MetalPresenter::HasPendingFiBuild() {
+    std::lock_guard<std::mutex> blk(fiBuildMutex_);
+    return pendingFiBuild_.inFlight || pendingFiBuild_.done;
+}
+
 void MetalPresenter::ReleaseFrameInterpolator() {
+    fiBuildGen_.fetch_add(1u, std::memory_order_acq_rel);
+    {
+        std::lock_guard<std::mutex> blk(fiBuildMutex_);
+        pendingFiBuild_ = PendingFiBuild{};
+    }
+    fiBuildFailed_ = false;
+    fiFailedW_ = fiFailedH_ = 0;
+    fiFailedFmt_ = MTLPixelFormatInvalid;
+    fiFailedMetal4_ = false;
     PauseAsyncPacerAndDrain();
     ClearPendingQuadFi();
     {
@@ -893,7 +920,6 @@ void MetalPresenter::ReleaseFrameInterpolator() {
     fiL16W_ = fiL16H_ = 0;
     fiCoarseBx_ = fiCoarseBy_ = fiFineBx_ = fiFineBy_ = 0;
     fiFmt_ = MTLPixelFormatInvalid;
-    fiCurrShaderWrite_ = false;
     fiWasMetal4_ = false;
     fiDepthCleared_ = false;
     fiLumaSlot_ = 0;
@@ -928,33 +954,19 @@ void MetalPresenter::ReleaseFrameInterpolator() {
     }
 }
 
-bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFormat fmt, bool needShaderWrite) {
+bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFormat fmt) {
     if (!rt_ || !device_ || w < 64u || h < 64u) return false;
     if (fmt != MTLPixelFormatRGBA8Unorm && fmt != MTLPixelFormatBGRA8Unorm) return false;
     const bool curM4 = rt_->IsMetal4Active();
     if (mfxInterpolator_ && fiWasMetal4_ == curM4 &&
-        fiW_ == w && fiH_ == h && fiFmt_ == fmt && fiCurrShaderWrite_ == needShaderWrite) {
+        fiW_ == w && fiH_ == h && fiFmt_ == fmt) {
         return true;
     }
 
-    if (!fiPsosAttempted_) {
-        fiPsosAttempted_ = true;
-        auto buildComp = [&](NSString* fnName) -> id<MTLComputePipelineState> {
-            id<MTLFunction> fn = [library_ newFunctionWithName:fnName];
-            if (!fn) return nil;
-            NSError* err = nil;
-            return [device_ newComputePipelineStateWithFunction:fn error:&err];
-        };
-        fiLumaPso_     = buildComp(@"psx_fi_luma_pyramid_comp");
-        fiCoarsePso_   = buildComp(@"psx_fi_block_match_coarse_comp");
-        fiFinePso_     = buildComp(@"psx_fi_block_match_fine_comp");
-        fiUpsamplePso_ = buildComp(@"psx_fi_upsample_mv_comp");
-    }
-    if (!fiLumaPso_ || !fiCoarsePso_ || !fiFinePso_ || !fiUpsamplePso_) {
+    if (fiBuildFailed_ && fiFailedMetal4_ == curM4 &&
+        fiFailedW_ == w && fiFailedH_ == h && fiFailedFmt_ == fmt) {
         return false;
     }
-
-    ReleaseFrameInterpolator();
 
     const uint32_t mvW = std::max<uint32_t>(w / 4u, 16u);
     const uint32_t mvH = std::max<uint32_t>(h / 4u, 16u);
@@ -963,20 +975,140 @@ bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFor
     const uint32_t l16W = std::max<uint32_t>(mvW / 4u, 8u);
     const uint32_t l16H = std::max<uint32_t>(mvH / 4u, 8u);
 
-    MTLTextureUsage colorU = MTLTextureUsageShaderRead;
-    MTLTextureUsage outU = MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
-    MTLTextureUsage depthU = MTLTextureUsageShaderRead;
-    MTLTextureUsage motionU = MTLTextureUsageShaderRead;
-    id<MTLFence> fence = nil;
-    id fiObj = rt_->CreateMetalFXFrameInterpolator(
-        mvW, mvH, interpW, interpH, fmt,
-        colorU, outU, depthU, motionU, fence);
-    if (!fiObj) {
+    PendingFiBuild adopted{};
+    bool haveAdopted = false;
+    bool needLaunch = false;
+    {
+        std::lock_guard<std::mutex> blk(fiBuildMutex_);
+        const bool keyMatches = (pendingFiBuild_.w == w && pendingFiBuild_.h == h &&
+                                 pendingFiBuild_.fmt == fmt && pendingFiBuild_.useMetal4 == curM4);
+        if (keyMatches && pendingFiBuild_.inFlight && !pendingFiBuild_.done) {
+            return false;
+        }
+        if (keyMatches && pendingFiBuild_.done) {
+            adopted = std::move(pendingFiBuild_);
+            pendingFiBuild_ = PendingFiBuild{};
+            haveAdopted = true;
+        } else {
+            needLaunch = true;
+        }
+    }
+
+    if (needLaunch) {
+        if (mfxInterpolator_ || fiMidTex_[0] || asyncPacerObj_) {
+            ReleaseFrameInterpolator();
+        }
+        if (!fiBuildQueue_ || shuttingDown_.load(std::memory_order_acquire)) {
+            return false;
+        }
+        const uint64_t launchGen = fiBuildGen_.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+        fiBuildFailed_ = false;
+        {
+            std::lock_guard<std::mutex> blk(fiBuildMutex_);
+            pendingFiBuild_ = PendingFiBuild{};
+            pendingFiBuild_.gen = launchGen;
+            pendingFiBuild_.w = w;
+            pendingFiBuild_.h = h;
+            pendingFiBuild_.fmt = fmt;
+            pendingFiBuild_.useMetal4 = curM4;
+            pendingFiBuild_.inFlight = true;
+        }
+        const bool needPsos = (!fiLumaPso_ || !fiCoarsePso_ || !fiFinePso_ || !fiUpsamplePso_);
+        id<MTLDevice> dev = device_;
+        id<MTLLibrary> lib = library_;
+        dispatch_async(fiBuildQueue_, ^{
+            @autoreleasepool {
+                if (shuttingDown_.load(std::memory_order_acquire) ||
+                    fiBuildGen_.load(std::memory_order_acquire) != launchGen) {
+                    return;
+                }
+                id<MTLComputePipelineState> lumaPso = nil;
+                id<MTLComputePipelineState> coarsePso = nil;
+                id<MTLComputePipelineState> finePso = nil;
+                id<MTLComputePipelineState> upsamplePso = nil;
+                bool psosOk = true;
+                if (needPsos) {
+                    auto buildComp = [&](NSString* fnName) -> id<MTLComputePipelineState> {
+                        id<MTLFunction> fn = [lib newFunctionWithName:fnName];
+                        if (!fn) return nil;
+                        NSError* err = nil;
+                        return [dev newComputePipelineStateWithFunction:fn error:&err];
+                    };
+                    lumaPso     = buildComp(@"psx_fi_luma_pyramid_comp");
+                    coarsePso   = buildComp(@"psx_fi_block_match_coarse_comp");
+                    finePso     = buildComp(@"psx_fi_block_match_fine_comp");
+                    upsamplePso = buildComp(@"psx_fi_upsample_mv_comp");
+                    psosOk = (lumaPso && coarsePso && finePso && upsamplePso);
+                }
+                if (shuttingDown_.load(std::memory_order_acquire) ||
+                    fiBuildGen_.load(std::memory_order_acquire) != launchGen) {
+                    return;
+                }
+                MTLTextureUsage colorU = MTLTextureUsageShaderRead;
+                MTLTextureUsage outU = MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
+                MTLTextureUsage depthU = MTLTextureUsageShaderRead;
+                MTLTextureUsage motionU = MTLTextureUsageShaderRead;
+                id<MTLFence> fence = nil;
+                id fiObj = nil;
+                if (psosOk) {
+                    fiObj = MetalRuntime::BuildMetalFXFrameInterpolatorStandalone(
+                        dev, curM4, mvW, mvH, interpW, interpH, fmt,
+                        colorU, outU, depthU, motionU, fence);
+                }
+                std::lock_guard<std::mutex> blk(fiBuildMutex_);
+                if (shuttingDown_.load(std::memory_order_acquire) ||
+                    fiBuildGen_.load(std::memory_order_acquire) != launchGen ||
+                    pendingFiBuild_.gen != launchGen) {
+                    return;
+                }
+                pendingFiBuild_.lumaPso = lumaPso;
+                pendingFiBuild_.coarsePso = coarsePso;
+                pendingFiBuild_.finePso = finePso;
+                pendingFiBuild_.upsamplePso = upsamplePso;
+                pendingFiBuild_.mfxInterpolator = fiObj;
+                pendingFiBuild_.fiFence = fence;
+                pendingFiBuild_.colorUsage = colorU;
+                pendingFiBuild_.outputUsage = outU;
+                pendingFiBuild_.depthUsage = depthU;
+                pendingFiBuild_.motionUsage = motionU;
+                pendingFiBuild_.ok = (psosOk && fiObj != nil);
+                pendingFiBuild_.inFlight = false;
+                pendingFiBuild_.done = true;
+            }
+        });
         return false;
     }
 
-    const MTLTextureUsage currUsage      = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead |
-                                           (needShaderWrite ? MTLTextureUsageShaderWrite : 0);
+    if (!haveAdopted) {
+        return false;
+    }
+    if (adopted.lumaPso)     fiLumaPso_     = adopted.lumaPso;
+    if (adopted.coarsePso)   fiCoarsePso_   = adopted.coarsePso;
+    if (adopted.finePso)     fiFinePso_     = adopted.finePso;
+    if (adopted.upsamplePso) fiUpsamplePso_ = adopted.upsamplePso;
+    if (!adopted.ok || !adopted.mfxInterpolator ||
+        !fiLumaPso_ || !fiCoarsePso_ || !fiFinePso_ || !fiUpsamplePso_) {
+        fiBuildFailed_ = true;
+        fiFailedW_ = w;
+        fiFailedH_ = h;
+        fiFailedFmt_ = fmt;
+        fiFailedMetal4_ = curM4;
+        return false;
+    }
+
+    ReleaseFrameInterpolator();
+
+    const MTLTextureUsage colorU = adopted.colorUsage;
+    const MTLTextureUsage outU = adopted.outputUsage;
+    const MTLTextureUsage depthU = adopted.depthUsage;
+    const MTLTextureUsage motionU = adopted.motionUsage;
+    id fiObj = adopted.mfxInterpolator;
+    id<MTLFence> fence = adopted.fiFence;
+
+    // Keep fiCurrTex_ strictly RenderTarget|ShaderRead (never ShaderWrite) so Apple Silicon
+    // retains Lossless Color Compression (LCC) and toggling MetalFX Spatial on 320x240 boot
+    // frames never reallocates or recompiles the Frame Interpolator.
+    const MTLTextureUsage currUsage      = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
     const MTLTextureUsage halfColorUsage = colorU | MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead;
     const MTLTextureUsage midUsage       = outU | MTLTextureUsageShaderRead;
     const MTLTextureUsage depthUsage     = depthU | MTLTextureUsageRenderTarget;
@@ -1041,7 +1173,6 @@ bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFor
     fiFineBx_ = fineBx;
     fiFineBy_ = fineBy;
     fiFmt_ = fmt;
-    fiCurrShaderWrite_ = needShaderWrite;
     fiWasMetal4_ = curM4;
     fiDepthCleared_ = false;
     fiLumaSlot_ = 0;
@@ -1067,7 +1198,7 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
     outFrameStep = 1u;
 
     if (cfg_.frame_interp_mode == NEO_PS1_FI_OFF) {
-        if (mfxInterpolator_ || fiMidTex_[0] || asyncPacerObj_) {
+        if (mfxInterpolator_ || fiMidTex_[0] || asyncPacerObj_ || HasPendingFiBuild()) {
             ReleaseFrameInterpolator();
         }
         std::strncpy(stats.fiStatus, "off", sizeof(stats.fiStatus) - 1);
@@ -1353,8 +1484,9 @@ void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> curTex,
     }
 
     if (!EnsureFrameInterpolator((uint32_t)curTex.width, (uint32_t)curTex.height,
-                                 curTex.pixelFormat, fiCurrShaderWrite_)) {
-        std::strncpy(stats.fiStatus, "unavailable:metalfx_fi_init", sizeof(stats.fiStatus) - 1);
+                                 curTex.pixelFormat)) {
+        const char* st = HasPendingFiBuild() ? "warming_up" : "unavailable:metalfx_fi_init";
+        std::strncpy(stats.fiStatus, st, sizeof(stats.fiStatus) - 1);
         return;
     }
 
@@ -2207,7 +2339,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
                        (extL == nil) && (activeSlangHook == nullptr) &&
                        rt_->IsAsyncPresentReady() && (cfg_.frame_interp_mode != NEO_PS1_FI_OFF);
     if (wantAsyncFi) {
-        if (!EnsureFrameInterpolator(workW, workH, workFmt, needShaderWrite) || !fiHasPrev_) {
+        if (!EnsureFrameInterpolator(workW, workH, workFmt) || !fiHasPrev_) {
             wantAsyncFi = false;
         }
     }
@@ -2347,10 +2479,10 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         }
     }
     uint32_t workPassCounter = 0u;
-    auto nextDst = [&]() -> id<MTLTexture> {
+    auto nextDst = [&](bool requiresShaderWrite = false) -> id<MTLTexture> {
         workPassCounter++;
-        if (wantAsyncFi && totalWorkPasses > 0u && workPassCounter == totalWorkPasses &&
-            fiCurrTex_[asyncSnapIdx] != nil) {
+        if (!requiresShaderWrite && wantAsyncFi && totalWorkPasses > 0u &&
+            workPassCounter == totalWorkPasses && fiCurrTex_[asyncSnapIdx] != nil) {
             return fiCurrTex_[asyncSnapIdx];
         }
         id<MTLTexture> dst = usePingNext ? pingTex_ : pongTex_;
@@ -2425,7 +2557,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         if (wantMetalFx) {
             EnsureMetalFXSpatial(input.srcWidth, input.srcHeight, workW, workH, workFmt);
             if (metalfxSpatial_) {
-                id<MTLTexture> dst = nextDst();
+                id<MTLTexture> dst = nextDst(true /* requiresShaderWrite */);
                 bool encodedMfx = false;
                 if (dst) {
                     ScopedGpuPass gp(rt_, GpuPassStage::MetalFx);

@@ -2129,6 +2129,73 @@ public:
         return false;
     }
 
+    // Thread-safe MetalFX Frame Interpolator builder for background warm-up queues.
+    // Uses only the passed device and a local MTL4Compiler on Metal 4 (zero contention with compiler4_).
+    static id BuildMetalFXFrameInterpolatorStandalone(id<MTLDevice> dev,
+                                                      bool wantMetal4,
+                                                      uint32_t mvW, uint32_t mvH,
+                                                      uint32_t interpW, uint32_t interpH,
+                                                      MTLPixelFormat fmt,
+                                                      MTLTextureUsage& outColorUsage,
+                                                      MTLTextureUsage& outOutputUsage,
+                                                      MTLTextureUsage& outDepthUsage,
+                                                      MTLTextureUsage& outMotionUsage,
+                                                      id<MTLFence> __strong& outFence) {
+        outColorUsage  = MTLTextureUsageShaderRead;
+        outOutputUsage = MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
+        outDepthUsage  = MTLTextureUsageShaderRead;
+        outMotionUsage = MTLTextureUsageShaderRead;
+        outFence = nil;
+#if BEETLE_HAVE_MTL4_SDK && __has_include(<MetalFX/MTLFXFrameInterpolator.h>)
+        if (@available(iOS 26.0, *)) {
+            if (!dev) return nil;
+            if (fmt != MTLPixelFormatRGBA8Unorm && fmt != MTLPixelFormatBGRA8Unorm) return nil;
+            if (![MTLFXFrameInterpolatorDescriptor supportsDevice:dev]) return nil;
+            MTLFXFrameInterpolatorDescriptor* desc = [MTLFXFrameInterpolatorDescriptor new];
+            desc.colorTextureFormat  = fmt;
+            desc.outputTextureFormat = fmt;
+            desc.depthTextureFormat  = MTLPixelFormatR32Float;
+            desc.motionTextureFormat = MTLPixelFormatRG16Float;
+            desc.inputWidth   = mvW;
+            desc.inputHeight  = mvH;
+            desc.outputWidth  = interpW;
+            desc.outputHeight = interpH;
+
+            if (wantMetal4) {
+                if (![MTLFXFrameInterpolatorDescriptor supportsMetal4FX:dev]) {
+                    return nil;
+                }
+                NSError* compErr = nil;
+                id<MTL4Compiler> localCompiler =
+                    [dev newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&compErr];
+                if (!localCompiler) return nil;
+                id<MTL4FXFrameInterpolator> fi4 =
+                    [desc newFrameInterpolatorWithDevice:dev compiler:localCompiler];
+                if (!fi4) return nil;
+                id<MTLFence> fence = [dev newFence];
+                if (!fence) return nil;
+                fi4.fence = fence;
+                outFence = fence;
+                outColorUsage  = fi4.colorTextureUsage;
+                outOutputUsage = fi4.outputTextureUsage;
+                outDepthUsage  = fi4.depthTextureUsage;
+                outMotionUsage = fi4.motionTextureUsage;
+                return fi4;
+            }
+            id<MTLFXFrameInterpolator> fi3 = [desc newFrameInterpolatorWithDevice:dev];
+            if (!fi3) return nil;
+            outColorUsage  = fi3.colorTextureUsage;
+            outOutputUsage = fi3.outputTextureUsage;
+            outDepthUsage  = fi3.depthTextureUsage;
+            outMotionUsage = fi3.motionTextureUsage;
+            return fi3;
+        }
+#else
+        (void)dev; (void)wantMetal4; (void)mvW; (void)mvH; (void)interpW; (void)interpH; (void)fmt;
+#endif
+        return nil;
+    }
+
     // MetalFX Frame Interpolator (MTL4FXFrameInterpolator on Metal 4 / MTLFXFrameInterpolator on Metal 3, iOS 26+)
     id CreateMetalFXFrameInterpolator(uint32_t mvW, uint32_t mvH,
                                       uint32_t interpW, uint32_t interpH,
