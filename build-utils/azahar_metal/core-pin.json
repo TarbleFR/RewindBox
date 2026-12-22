@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 51067909638,
-  "job": 157680682951,
+  "run": 51098274887,
+  "job": 157786209486,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17550388961,
-  "name": "AzaharMetalCore-1b8d7d35f4ae4aa06b2664a385c57d3e39f7fee0",
-  "bytes": 8164427,
-  "sha256": "055652f7b76e3b6b07dc1abbe3125cbe07976ff12681296e50a4adbcef7108ea",
-  "expiresAt": "2027-01-05T13:30:11Z",
+  "artifact": 17565310025,
+  "name": "AzaharMetalCore-8d65b04b1c081b88534b6316868067a2255af653",
+  "bytes": 8184540,
+  "sha256": "90c5c22987f58c487cfde82f67da6f2ad32a9880f861b61d9ff60184bbdcbe27",
+  "expiresAt": "2027-01-05T15:42:56Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "de8abf698ef93ac674a3347730d63c502ee1dfd31c51fde7e30d80e43c1b4a9a",
-      "bytes": 31740216
+      "sha256": "0687c194032fcc2156d712ae742064c26e2337c3861ab062b3d16c0e0ab51cab",
+      "bytes": 31780552
     }
   },
   "metallib": {
     "sha256": "870c8cf66b73bc98f77168033657717a38d6a5a54a831a322cb7761c2115a0be",
     "bytes": 144806
   },
-  "packagedFingerprint": "54076c1889eeaf2af943e60b5452aa31abae420f695791f1d05734652a8e711c",
+  "packagedFingerprint": "d703c8a33031c3c6ffa5a8d80856404050d9d1a465d8d826650d89b584dd3165",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 51019162567,
-    "artifact": 17531077284,
-    "packagedFingerprint": "3eb403e8b7562defac1bc26e6a54931ea85f86006b46b2727f969bfee78d3655",
-    "reason": "rc65 (Segment 66 RE:R 10x proven GPU/DRAM/RAM fixes): revert temporary gpuprof probe 1b8f47952; adaptive Tier-2 deferred-blit bypass on non-ClearTexture targets (eliminates 2560x5120 DetachPartialCopy, 306MB RotateSlot RAM, and w_slot_reuse stalls); dirty-rect FeedbackCopy4 + depth-only color-keep guard; masked-channel & Subtract(One,Zero) no-op blend canonicalization (restores TBDR HSR); keep open TBDR depth attachment across depthless same-color draws; raise Metal 4 prepass upload pool to 32 non-blocking slots"
+    "run": 51067909638,
+    "artifact": 17550388961,
+    "packagedFingerprint": "54076c1889eeaf2af943e60b5452aa31abae420f695791f1d05734652a8e711c",
+    "reason": "rc66: fix 380-1160ms sync PSO freezes on 256x512/recurring RTs, async shadows, and compiler4 contention + temp saturated/indoor gpuprof v2 probe (revert after measurement)"
   }
 }
