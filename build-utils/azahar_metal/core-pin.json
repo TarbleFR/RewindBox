@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 50952937855,
-  "job": 157296528406,
+  "run": 51019162567,
+  "job": 157514482273,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17503597130,
-  "name": "AzaharMetalCore-144b862106568c1e47d7792ebede1f1ddea355f4",
-  "bytes": 8162636,
-  "sha256": "1c665c0bd4f1c674edd555bba7d4228f5691efbde971d29de3c5fea73e082ed9",
-  "expiresAt": "2027-01-05T02:24:39Z",
+  "artifact": 17531077284,
+  "name": "AzaharMetalCore-1b8f479522ce879cad75814bc8747921059acdab",
+  "bytes": 8180078,
+  "sha256": "19b6b147edc2912beaeaadf21ee7da71a34e5da9a3bb03c327c2381f6dd10d93",
+  "expiresAt": "2027-01-05T09:16:20Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "8ae2548701324e0da48bb8a303ff479f74a842761e73f4693ff771f79b897672",
-      "bytes": 31740048
+      "sha256": "8f10ca36a0a1ab4c03a6111a90cd760a720213adb18a26f1bb67754ce592bdb3",
+      "bytes": 31779664
     }
   },
   "metallib": {
     "sha256": "870c8cf66b73bc98f77168033657717a38d6a5a54a831a322cb7761c2115a0be",
     "bytes": 144806
   },
-  "packagedFingerprint": "9b34a4b7c66e33e9f51a7db71913f19e74e5533c578feeb2c0f1925b2f9e39bd",
+  "packagedFingerprint": "3eb403e8b7562defac1bc26e6a54931ea85f86006b46b2727f969bfee78d3655",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 50931934253,
-    "artifact": 17493829846,
-    "packagedFingerprint": "1e090b1976648122fcc36d1fe44010d501004ba0aab7dd8a1d1ca0bbcd12e0cf",
-    "reason": "rc63: skip unlit async fallback on lit 3D shaders (fixes RE:R white-bloom fans), 2-slot parallel CompileLibrary4 pool, lossless Shadow2D/Cube hardware gather + outside-frustum early-out, FP16 half2 lut_lf & lighting ALU + zero-atten/back-facing skip, conditional WriteShadowStore, and 256x512 PoT top-screen TBDR clear fusion"
+    "run": 50952937855,
+    "artifact": 17503597130,
+    "packagedFingerprint": "9b34a4b7c66e33e9f51a7db71913f19e74e5533c578feeb2c0f1925b2f9e39bd",
+    "reason": "rc64 (TEMPORARY): 1-frame Metal 4 pass-level gpuprof probe ([rb-metal-gpuprof]) to attribute the 39-50 ms/gf GPU wall on RE:R 10x before any perf patch \u2014 revert immediately after measurement"
   }
 }
