@@ -5,6 +5,7 @@
 #import <Metal/Metal.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 
 #include "common/logging/log.h"
@@ -525,6 +526,15 @@ void BlitHelper::ClearTextureRect(id<MTLTexture> tex, const VideoCore::TextureCl
                 [enc4 endEncoding];
                 scheduler.MarkGpuWrite4();
                 scheduler.NoteNonPassCommand();
+                if (scheduler.IsGpuProbeActive()) {
+                    GpuProbeOp op{};
+                    std::snprintf(op.tag, sizeof(op.tag), "%s",
+                                  is_color ? (full_mip_rect ? "clr_cf" : "clr_cp")
+                                           : (full_mip_rect ? "clr_df" : "clr_dp"));
+                    op.w = mip_w;
+                    op.h = mip_h;
+                    scheduler.RecordAndFlushProbeOp4(op);
+                }
             }
 #endif
             return;
@@ -697,6 +707,14 @@ void BlitHelper::BlitColorTexture(id<MTLTexture> src_tex, u32 src_level, u32 src
                 [enc4 endEncoding];
                 scheduler.MarkGpuWrite4();
                 scheduler.NoteNonPassCommand();
+                if (scheduler.IsGpuProbeActive()) {
+                    GpuProbeOp op{};
+                    std::snprintf(op.tag, sizeof(op.tag), "%s",
+                                  box_flags != 0 ? "blit_box" : "blit_col");
+                    op.w = dst_right - dst_left;
+                    op.h = dst_top - dst_bottom;
+                    scheduler.RecordAndFlushProbeOp4(op);
+                }
             }
 #endif
             return;

@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <functional>
 #include <memory>
 #include <mutex>
 
@@ -69,7 +70,8 @@ public:
 
 #ifdef __OBJC__
     void EncodeSignal(id<MTLCommandBuffer> cmdbuf, u64 tick);
-    id MakeCommitOptions4(u64 tick, bool record_gpu_time = true, bool is_3ds_commit = false);
+    id MakeCommitOptions4(u64 tick, bool record_gpu_time = true, bool is_3ds_commit = false,
+                          std::function<void(double)> on_gpu_ms = {});
     void SignalOnQueue4(id queue4, u64 tick);
     id<MTLSharedEvent> Event() const noexcept { return shared_event; }
 #endif

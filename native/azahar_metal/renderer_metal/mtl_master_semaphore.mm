@@ -88,12 +88,14 @@ void MasterSemaphore::EncodeSignal(id<MTLCommandBuffer> cmdbuf, u64 tick) {
     }];
 }
 
-id MasterSemaphore::MakeCommitOptions4(u64 tick, bool record_gpu_time, bool is_3ds_commit) {
+id MasterSemaphore::MakeCommitOptions4(u64 tick, bool record_gpu_time, bool is_3ds_commit,
+                                       std::function<void(double)> on_gpu_ms) {
 #if RB_HAS_METAL4_SDK
     if (@available(iOS 26.0, *)) {
         MTL4CommitOptions* opts = [[MTL4CommitOptions alloc] init];
         MasterSemaphore* self = this;
         std::shared_ptr<HandlerDrainState> drain = AcquireHandlerToken();
+        auto gpu_ms_cb = std::move(on_gpu_ms);
         [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
             if (fb.error) {
                 NSError* err = fb.error;
@@ -107,13 +109,15 @@ id MasterSemaphore::MakeCommitOptions4(u64 tick, bool record_gpu_time, bool is_3
                                         " code=" + std::to_string(code) + " desc=" + desc);
                 }
             }
-            if (record_gpu_time) {
-                const CFTimeInterval start = fb.GPUStartTime;
-                const CFTimeInterval end = fb.GPUEndTime;
-                if (end > start && start > 0.0) {
-                    self->instance.Metrics().RecordGpuInterval(start, end,
-                                                               (tick > 0) || is_3ds_commit);
-                }
+            const CFTimeInterval start = fb.GPUStartTime;
+            const CFTimeInterval end = fb.GPUEndTime;
+            const bool valid_gpu = (end > start && start > 0.0);
+            if (record_gpu_time && valid_gpu) {
+                self->instance.Metrics().RecordGpuInterval(start, end,
+                                                           (tick > 0) || is_3ds_commit);
+            }
+            if (gpu_ms_cb) {
+                gpu_ms_cb(valid_gpu ? ((end - start) * 1000.0) : 0.0);
             }
             if (tick > 0) {
                 self->NotifyCompleted(tick);
@@ -127,6 +131,9 @@ id MasterSemaphore::MakeCommitOptions4(u64 tick, bool record_gpu_time, bool is_3
     (void)record_gpu_time;
     (void)is_3ds_commit;
 #endif
+    if (on_gpu_ms) {
+        on_gpu_ms(0.0);
+    }
     return nil;
 }
 

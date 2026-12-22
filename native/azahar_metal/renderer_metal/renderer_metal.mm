@@ -74,6 +74,7 @@ RendererMetal::RendererMetal(Core::System& system_, Pica::PicaCore& pica_,
 }
 
 RendererMetal::~RendererMetal() {
+    scheduler.EndGpuProbeFrame();
     if (present_enhancer) {
         present_enhancer->Shutdown(scheduler);
         present_enhancer.reset();
@@ -154,6 +155,7 @@ void RendererMetal::SavePipelineCache() {
 }
 
 void RendererMetal::OnEnterPause() {
+    scheduler.EndGpuProbeFrame();
     // Drain the decoupled Metal 4 presentation pacer FIRST (while q4 can still finish
     // signaling fi_ready_event), then drain q4 and block further GPU commits before iOS
     // background suspension so Metal never trips BackgroundExecutionNotPermitted.
@@ -1289,6 +1291,13 @@ void RendererMetal::SwapBuffers() {
     const double prep_ms = std::chrono::duration<double, std::milli>(after_prep - swap_start).count();
 
     const bool updated = Core::PerfStats::game_frames_updated;
+    if (scheduler.IsGpuProbeActive()) {
+        ++probe_swaps_active;
+        if (updated || probe_swaps_active >= 12u) {
+            scheduler.EndGpuProbeFrame();
+            probe_swaps_active = 0u;
+        }
+    }
     const bool fi_requested =
         present_enhancer && present_enhancer->GetFrameInterpMode() != 0u;
     const bool skip_dup_for_fi = fi_requested && !updated && dups_since_unique < 10u;
@@ -1342,6 +1351,42 @@ void RendererMetal::SwapBuffers() {
         std::chrono::duration<double, std::milli>(swap_work_end - swap_start).count();
     const double cpu_ms =
         std::max(0.0, raw_swap_ms - drawable_wait_ms - present_slot_wait_ms);
+
+    if (updated && instance.IsMetal4Active()) {
+        const u64 cur_draws = instance.Metrics().draw_calls.load(std::memory_order_relaxed);
+        const u64 cur_passes = instance.Metrics().render_passes.load(std::memory_order_relaxed);
+        const u64 frame_draws =
+            (cur_draws >= prev_probe_total_draws) ? (cur_draws - prev_probe_total_draws) : 0u;
+        const u64 frame_passes =
+            (cur_passes >= prev_probe_total_passes) ? (cur_passes - prev_probe_total_passes) : 0u;
+        prev_probe_total_draws = cur_draws;
+        prev_probe_total_passes = cur_passes;
+        ++probe_unique_frames;
+
+        constexpr u32 kMaxProbes = 20u;
+        if (probes_emitted < kMaxProbes && probe_unique_frames >= 45u &&
+            !scheduler.IsGpuProbeActive() && frame_draws >= 10u) {
+            const u64 since = probe_unique_frames - last_probe_frame;
+            const auto delta_pct = [](u64 cur, u32 prev) -> u64 {
+                const u64 denom = std::max<u64>(1u, prev);
+                const u64 diff = (cur > prev) ? (cur - prev) : (prev - cur);
+                return (diff * 100u) / denom;
+            };
+            const bool first_probe = (probes_emitted == 0u);
+            const bool periodic = (since >= 240u);
+            const bool scene_change =
+                (since >= 45u) && (delta_pct(frame_draws, last_probe_frame_draws) >= 25u ||
+                                   delta_pct(frame_passes, last_probe_frame_passes) >= 25u);
+            if (first_probe || periodic || scene_change) {
+                last_probe_frame = probe_unique_frames;
+                last_probe_frame_draws = static_cast<u32>(frame_draws);
+                last_probe_frame_passes = static_cast<u32>(frame_passes);
+                ++probes_emitted;
+                probe_swaps_active = 0u;
+                scheduler.BeginGpuProbeFrame(probe_unique_frames + 1u);
+            }
+        }
+    }
 
     EndFrame();
 
