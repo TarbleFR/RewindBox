@@ -10,9 +10,13 @@
 #include <atomic>
 #include <bit>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#if defined(_M_ARM_64) || defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #include <memory>
 #include <optional>
 #include <span>
@@ -854,6 +858,9 @@ static std::atomic<u64> s_copy_ff_iters{0};
 static std::atomic<u64> s_gp_fuse_hits{0};
 static std::atomic<u64> s_gp_fuse_pairs{0};
 static std::atomic<u64> s_gp_fuse_fallbacks{0};
+static std::atomic<u64> s_ps_fuse_hits{0};
+static std::atomic<u64> s_ps_fuse_ops{0};
+static std::atomic<u64> s_ps_fuse_fallbacks{0};
 
 // iCube: dead CR-flag elimination (MAIN_CIR_DEAD_FLAG_ELIM). Read once in Init. When true, DoJit skips
 // the CR computation for an Rc-form op whose ENTIRE crOut is discardable (proven dead by PPCAnalyst) by
@@ -1613,6 +1620,9 @@ std::string BuildSliceSampleReport(u32 top_n, u64 min_samples)
   const u64 gp_hits = s_gp_fuse_hits.exchange(0, std::memory_order_relaxed);
   const u64 gp_pairs = s_gp_fuse_pairs.exchange(0, std::memory_order_relaxed);
   const u64 gp_fb = s_gp_fuse_fallbacks.exchange(0, std::memory_order_relaxed);
+  const u64 ps_hits = s_ps_fuse_hits.exchange(0, std::memory_order_relaxed);
+  const u64 ps_ops = s_ps_fuse_ops.exchange(0, std::memory_order_relaxed);
+  const u64 ps_fb = s_ps_fuse_fallbacks.exchange(0, std::memory_order_relaxed);
 
   u64 class_runs[static_cast<int>(CIRDispClass::COUNT)] = {};
   u64 class_total = 0;
@@ -1621,16 +1631,18 @@ std::string BuildSliceSampleReport(u32 top_n, u64 min_samples)
     CIR_AccumulateBlockClasses(entries[i].pc, entries[i].ticks, class_runs, &class_total, nullptr);
 
   std::ostringstream out;
-  char hdr[384];
+  char hdr[448];
   snprintf(hdr, sizeof(hdr),
            "active_ms=%.1f(n=%llu) idle_ms=%.1f(n=%llu) uniq=%zu store_ff=%llu/%llu "
-           "copy_ff=%llu/%llu gp_fuse=%llu/%llu(fb=%llu)",
+           "copy_ff=%llu/%llu gp_fuse=%llu/%llu(fb=%llu) ps_fuse=%llu/%llu(fb=%llu)",
            static_cast<double>(active_t) / ticks_per_ms, static_cast<unsigned long long>(active_n),
            static_cast<double>(idle_t) / ticks_per_ms, static_cast<unsigned long long>(idle_n),
            entries.size(), static_cast<unsigned long long>(st_hits),
            static_cast<unsigned long long>(st_iters), static_cast<unsigned long long>(cp_hits),
            static_cast<unsigned long long>(cp_iters), static_cast<unsigned long long>(gp_hits),
-           static_cast<unsigned long long>(gp_pairs), static_cast<unsigned long long>(gp_fb));
+           static_cast<unsigned long long>(gp_pairs), static_cast<unsigned long long>(gp_fb),
+           static_cast<unsigned long long>(ps_hits), static_cast<unsigned long long>(ps_ops),
+           static_cast<unsigned long long>(ps_fb));
   out << hdr;
   if (class_total > 0)
   {
@@ -2328,6 +2340,9 @@ bool CachedInterpreter::Init()
   s_gp_fuse_hits.store(0, std::memory_order_relaxed);
   s_gp_fuse_pairs.store(0, std::memory_order_relaxed);
   s_gp_fuse_fallbacks.store(0, std::memory_order_relaxed);
+  s_ps_fuse_hits.store(0, std::memory_order_relaxed);
+  s_ps_fuse_ops.store(0, std::memory_order_relaxed);
+  s_ps_fuse_fallbacks.store(0, std::memory_order_relaxed);
   // Capture MemoryManager for report-time disassembly (both Copy-State and zero-cost slice sampler).
   s_profile_memory.store(&m_system.GetMemory(), std::memory_order_release);
 
@@ -4051,6 +4066,14 @@ s32 CachedInterpreter::ExecuteFusedGpCopyChained(PowerPC::PowerPCState& ppc_stat
   CI_CHAIN_EXIT(chain, payload, sizeof(ExecuteFusedGpCopyOperands));
 }
 
+template <bool chain>
+s32 CachedInterpreter::ExecuteFusedPsOpsChained(PowerPC::PowerPCState& ppc_state,
+                                                const void* payload)
+{
+  ExecuteFusedPsOps<false>(ppc_state, *static_cast<const ExecuteFusedPsOpsOperands*>(payload));
+  CI_CHAIN_EXIT(chain, payload, sizeof(ExecuteFusedPsOpsOperands));
+}
+
 // iCube: chain-capable form of the generic non-terminal record (Interpret<false>).
 template <bool chain>
 s32 CachedInterpreter::InterpretChained(PowerPC::PowerPCState& ppc_state, const void* payload)
@@ -5587,6 +5610,815 @@ s32 CachedInterpreter::ExecuteFusedGpCopy(PowerPC::PowerPCState& ppc_state,
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
+namespace
+{
+enum class CIRPsOp : u8
+{
+  PSQ_L = 0,
+  PSQ_LU,
+  PSQ_ST,
+  PSQ_STU,
+  LFS,
+  LFSU,
+  LFD,
+  LFDU,
+  STFS,
+  STFSU,
+  STFD,
+  STFDU,
+  PS_MR,
+  PS_NEG,
+  PS_ABS,
+  PS_NABS,
+  PS_SEL,
+  PS_MERGE00,
+  PS_MERGE01,
+  PS_MERGE10,
+  PS_MERGE11,
+  PS_ADD,
+  PS_SUB,
+  PS_MUL,
+  PS_MULS0,
+  PS_MULS1,
+  PS_MADD,
+  PS_MSUB,
+  PS_NMADD,
+  PS_NMSUB,
+  PS_MADDS0,
+  PS_MADDS1,
+  PS_SUM0,
+  PS_SUM1,
+  FMR,
+  FNEG,
+  FABS,
+  FNABS,
+  FSEL,
+  FADDS,
+  FSUBS,
+  FMULS,
+  FMADDS,
+  FMSUBS,
+  FNMADDS,
+  FNMSUBS,
+  FADD,
+  FSUB,
+  FMUL,
+  FMADD,
+  FMSUB,
+  FNMADD,
+  FNMSUB,
+  INVALID = 255,
+};
+
+inline CIRPsOp CI_ClassifyFusedPsOp(UGeckoInstruction inst)
+{
+  switch (inst.OPCD)
+  {
+  case 56:
+    return inst.RA != 0 ? CIRPsOp::PSQ_L : CIRPsOp::INVALID;
+  case 57:
+    return inst.RA != 0 ? CIRPsOp::PSQ_LU : CIRPsOp::INVALID;
+  case 60:
+    return inst.RA != 0 ? CIRPsOp::PSQ_ST : CIRPsOp::INVALID;
+  case 61:
+    return inst.RA != 0 ? CIRPsOp::PSQ_STU : CIRPsOp::INVALID;
+  case 48:
+    return inst.RA != 0 ? CIRPsOp::LFS : CIRPsOp::INVALID;
+  case 49:
+    return inst.RA != 0 ? CIRPsOp::LFSU : CIRPsOp::INVALID;
+  case 50:
+    return inst.RA != 0 ? CIRPsOp::LFD : CIRPsOp::INVALID;
+  case 51:
+    return inst.RA != 0 ? CIRPsOp::LFDU : CIRPsOp::INVALID;
+  case 52:
+    return inst.RA != 0 ? CIRPsOp::STFS : CIRPsOp::INVALID;
+  case 53:
+    return inst.RA != 0 ? CIRPsOp::STFSU : CIRPsOp::INVALID;
+  case 54:
+    return inst.RA != 0 ? CIRPsOp::STFD : CIRPsOp::INVALID;
+  case 55:
+    return inst.RA != 0 ? CIRPsOp::STFDU : CIRPsOp::INVALID;
+  case 4:
+    if (inst.Rc)
+      return CIRPsOp::INVALID;
+    switch (inst.SUBOP5)
+    {
+    case 10:
+      return CIRPsOp::PS_SUM0;
+    case 11:
+      return CIRPsOp::PS_SUM1;
+    case 12:
+      return CIRPsOp::PS_MULS0;
+    case 13:
+      return CIRPsOp::PS_MULS1;
+    case 14:
+      return CIRPsOp::PS_MADDS0;
+    case 15:
+      return CIRPsOp::PS_MADDS1;
+    case 20:
+      return CIRPsOp::PS_SUB;
+    case 21:
+      return CIRPsOp::PS_ADD;
+    case 23:
+      return CIRPsOp::PS_SEL;
+    case 25:
+      return CIRPsOp::PS_MUL;
+    case 28:
+      return CIRPsOp::PS_MSUB;
+    case 29:
+      return CIRPsOp::PS_MADD;
+    case 30:
+      return CIRPsOp::PS_NMSUB;
+    case 31:
+      return CIRPsOp::PS_NMADD;
+    default:
+      break;
+    }
+    switch (inst.SUBOP10)
+    {
+    case 40:
+      return CIRPsOp::PS_NEG;
+    case 72:
+      return CIRPsOp::PS_MR;
+    case 136:
+      return CIRPsOp::PS_NABS;
+    case 264:
+      return CIRPsOp::PS_ABS;
+    case 528:
+      return CIRPsOp::PS_MERGE00;
+    case 560:
+      return CIRPsOp::PS_MERGE01;
+    case 592:
+      return CIRPsOp::PS_MERGE10;
+    case 624:
+      return CIRPsOp::PS_MERGE11;
+    default:
+      return CIRPsOp::INVALID;
+    }
+  case 59:
+    if (inst.Rc)
+      return CIRPsOp::INVALID;
+    switch (inst.SUBOP5)
+    {
+    case 20:
+      return CIRPsOp::FSUBS;
+    case 21:
+      return CIRPsOp::FADDS;
+    case 25:
+      return CIRPsOp::FMULS;
+    case 28:
+      return CIRPsOp::FMSUBS;
+    case 29:
+      return CIRPsOp::FMADDS;
+    case 30:
+      return CIRPsOp::FNMSUBS;
+    case 31:
+      return CIRPsOp::FNMADDS;
+    default:
+      return CIRPsOp::INVALID;
+    }
+  case 63:
+    if (inst.Rc)
+      return CIRPsOp::INVALID;
+    switch (inst.SUBOP5)
+    {
+    case 20:
+      return CIRPsOp::FSUB;
+    case 21:
+      return CIRPsOp::FADD;
+    case 23:
+      return CIRPsOp::FSEL;
+    case 25:
+      return CIRPsOp::FMUL;
+    case 28:
+      return CIRPsOp::FMSUB;
+    case 29:
+      return CIRPsOp::FMADD;
+    case 30:
+      return CIRPsOp::FNMSUB;
+    case 31:
+      return CIRPsOp::FNMADD;
+    default:
+      break;
+    }
+    switch (inst.SUBOP10)
+    {
+    case 40:
+      return CIRPsOp::FNEG;
+    case 72:
+      return CIRPsOp::FMR;
+    case 136:
+      return CIRPsOp::FNABS;
+    case 264:
+      return CIRPsOp::FABS;
+    default:
+      return CIRPsOp::INVALID;
+    }
+  default:
+    return CIRPsOp::INVALID;
+  }
+}
+
+inline bool CI_ScalarZeroOrAtLeast(u64 bits, u64 lo)
+{
+  const u64 mag = bits & (Common::DOUBLE_EXP | Common::DOUBLE_FRAC);
+  return mag == 0 || (mag - lo) < (Common::DOUBLE_EXP - lo);
+}
+
+inline bool CI_ScalarInputOk(double d)
+{
+  return CI_ScalarZeroOrAtLeast(std::bit_cast<u64>(d), 0x0010000000000000ULL);
+}
+
+inline bool CI_ScalarSingleResultOk(double d)
+{
+  return CI_ScalarZeroOrAtLeast(std::bit_cast<u64>(d), 0x3810000000000000ULL);
+}
+
+inline bool CI_ScalarSingleFmaResultOk(double d)
+{
+  const u64 bits = std::bit_cast<u64>(d);
+  return CI_ScalarZeroOrAtLeast(bits, 0x3810000000000000ULL) &&
+         (bits & 0x000000001FFFFFFFULL) != 0x0000000010000000ULL;
+}
+
+inline double CI_Force25BitNormalScalar(double d)
+{
+  const u64 bits = std::bit_cast<u64>(d);
+  return std::bit_cast<double>((bits & 0xFFFFFFFFF8000000ULL) + (bits & 0x0000000008000000ULL));
+}
+
+#if defined(_M_ARM_64) || defined(__aarch64__)
+template <u64 lo>
+inline uint64x2_t CI_VecZeroOrAtLeast(float64x2_t v)
+{
+  const uint64x2_t mag =
+      vandq_u64(vreinterpretq_u64_f64(v), vdupq_n_u64(Common::DOUBLE_EXP | Common::DOUBLE_FRAC));
+  const uint64x2_t ok =
+      vcltq_u64(vsubq_u64(mag, vdupq_n_u64(lo)), vdupq_n_u64(Common::DOUBLE_EXP - lo));
+  return vorrq_u64(ok, vceqzq_u64(mag));
+}
+
+inline bool CI_VecAllTrue(uint64x2_t m)
+{
+  return vminvq_u32(vreinterpretq_u32_u64(m)) != 0;
+}
+
+inline uint64x2_t CI_VecInOk(float64x2_t v)
+{
+  return CI_VecZeroOrAtLeast<0x0010000000000000ULL>(v);
+}
+
+inline uint64x2_t CI_VecOutOk(float64x2_t v)
+{
+  return CI_VecZeroOrAtLeast<0x3810000000000000ULL>(v);
+}
+
+inline bool CI_VecOutOkNoTie(float64x2_t v)
+{
+  const uint64x2_t bits = vreinterpretq_u64_f64(v);
+  const uint64x2_t tie = vceqq_u64(vandq_u64(bits, vdupq_n_u64(0x000000001FFFFFFFULL)),
+                                   vdupq_n_u64(0x0000000010000000ULL));
+  return CI_VecAllTrue(vbicq_u64(CI_VecOutOk(v), tie));
+}
+
+inline float64x2_t CI_VecForce25(float64x2_t v)
+{
+  const uint64x2_t bits = vreinterpretq_u64_f64(v);
+  return vreinterpretq_f64_u64(vaddq_u64(vandq_u64(bits, vdupq_n_u64(0xFFFFFFFFF8000000ULL)),
+                                         vandq_u64(bits, vdupq_n_u64(0x0000000008000000ULL))));
+}
+
+inline float64x2_t CI_LoadPSVec(const PowerPC::PairedSingle& p)
+{
+  return vreinterpretq_f64_u64(vld1q_u64(&p.ps0));
+}
+
+inline void CI_StorePSVec(PowerPC::PairedSingle& dst, float32x2_t s)
+{
+  vst1q_u64(&dst.ps0, vreinterpretq_u64_f64(vcvt_f64_f32(s)));
+}
+#endif
+}  // namespace
+
+template <bool write_pc>
+s32 CachedInterpreter::ExecuteFusedPsOps(PowerPC::PowerPCState& ppc_state,
+                                         const ExecuteFusedPsOpsOperands& operands)
+{
+  static_assert(sizeof(ExecuteFusedPsOpsOperands) % alignof(AnyCallback) == 0,
+                "a record payload must keep the tape callback-aligned");
+  static_assert(std::is_trivially_copyable_v<ExecuteFusedPsOpsOperands>);
+  if constexpr (write_pc)
+  {
+    ppc_state.pc = operands.current_pc;
+    ppc_state.npc = operands.current_pc + 4;
+  }
+
+  const u32 count = operands.count;
+  s_ps_fuse_hits.fetch_add(1, std::memory_order_relaxed);
+  s_ps_fuse_ops.fetch_add(count, std::memory_order_relaxed);
+
+  const auto run_fallback = [&](UGeckoInstruction inst) {
+    s_ps_fuse_fallbacks.fetch_add(1, std::memory_order_relaxed);
+    Interpreter::GetInterpreterOp(inst)(*s_interpreter, inst);
+  };
+
+  const bool rne_ok = ppc_state.fpscr.RN == Common::FPU::ROUND_NEAR;
+  const u32 fprf_mask = operands.fprf_live_mask;
+  u32 cached_bat = 0xFFFFFFFFu;
+  u8* cached_page = nullptr;
+  const auto resolve_page = [&](u32 ea) -> u8* {
+    const u32 bat = ea >> PowerPC::BAT_INDEX_SHIFT;
+    if (bat == cached_bat) [[likely]]
+      return cached_page;
+    cached_bat = bat;
+    cached_page = CI_PagePtr(ppc_state, ea);
+    return cached_page;
+  };
+
+  for (u32 k = 0; k < count; ++k)
+  {
+    const UGeckoInstruction inst{operands.inst[k]};
+    const CIRPsOp op = static_cast<CIRPsOp>(operands.kind[k]);
+    const bool live_fprf = ((fprf_mask >> k) & 1u) != 0;
+
+    switch (op)
+    {
+    case CIRPsOp::PSQ_L:
+    case CIRPsOp::PSQ_LU:
+    {
+      const u32 ea = ppc_state.gpr[inst.RA] + static_cast<u32>(s32{inst.SIMM_12});
+      u8* const page = resolve_page(ea);
+      const u32 off = ea & CI_PAGE_OFFSET_MASK;
+      if (page != nullptr &&
+          CI_PsqLoadHost(ppc_state, inst.RD, page + off, off, inst.W != 0,
+                         UGQR(ppc_state.spr[SPR_GQR0 + inst.I]))) [[likely]]
+      {
+        if (op == CIRPsOp::PSQ_LU)
+          ppc_state.gpr[inst.RA] = ea;
+      }
+      else
+      {
+        run_fallback(inst);
+      }
+      break;
+    }
+    case CIRPsOp::PSQ_ST:
+    case CIRPsOp::PSQ_STU:
+    {
+      const u32 ea = ppc_state.gpr[inst.RA] + static_cast<u32>(s32{inst.SIMM_12});
+      u8* const page = resolve_page(ea);
+      const u32 off = ea & CI_PAGE_OFFSET_MASK;
+      if (page != nullptr &&
+          CI_PsqStoreHost(ppc_state, inst.RS, ea, page + off, off, inst.W != 0,
+                          UGQR(ppc_state.spr[SPR_GQR0 + inst.I]))) [[likely]]
+      {
+        if (op == CIRPsOp::PSQ_STU)
+          ppc_state.gpr[inst.RA] = ea;
+      }
+      else if (page == nullptr && op == CIRPsOp::PSQ_ST &&
+               CI_TryGatherPipePsqStore(ppc_state, inst, false, ea))
+      {
+      }
+      else
+      {
+        run_fallback(inst);
+      }
+      break;
+    }
+    case CIRPsOp::LFS:
+    case CIRPsOp::LFSU:
+    {
+      const u32 ea = ppc_state.gpr[inst.RA] + static_cast<u32>(s32{inst.SIMM_16});
+      u8* const page = resolve_page(ea);
+      if (page != nullptr && (ea & 3u) == 0 && !ppc_state.msr.LE) [[likely]]
+      {
+        ppc_state.ps[inst.FD].Fill(
+            ConvertToDouble(Common::swap32(CI_ReadHost<u32>(page + (ea & CI_PAGE_OFFSET_MASK)))));
+        if (op == CIRPsOp::LFSU)
+          ppc_state.gpr[inst.RA] = ea;
+      }
+      else
+      {
+        run_fallback(inst);
+      }
+      break;
+    }
+    case CIRPsOp::LFD:
+    case CIRPsOp::LFDU:
+    {
+      const u32 ea = ppc_state.gpr[inst.RA] + static_cast<u32>(s32{inst.SIMM_16});
+      u8* const page = resolve_page(ea);
+      const u32 off = ea & CI_PAGE_OFFSET_MASK;
+      if (page != nullptr && (ea & 3u) == 0 && off <= PowerPC::BAT_PAGE_SIZE - sizeof(u64) &&
+          !ppc_state.msr.LE) [[likely]]
+      {
+        ppc_state.ps[inst.FD].SetPS0(Common::swap64(CI_ReadHost<u64>(page + off)));
+        if (op == CIRPsOp::LFDU)
+          ppc_state.gpr[inst.RA] = ea;
+      }
+      else
+      {
+        run_fallback(inst);
+      }
+      break;
+    }
+    case CIRPsOp::STFS:
+    case CIRPsOp::STFSU:
+    {
+      const u32 ea = ppc_state.gpr[inst.RA] + static_cast<u32>(s32{inst.SIMM_16});
+      u8* const page = resolve_page(ea);
+      if (page != nullptr && (ea & 3u) == 0 && !ppc_state.msr.LE) [[likely]]
+      {
+        CI_WriteHost<u32>(page + (ea & CI_PAGE_OFFSET_MASK),
+                          Common::swap32(ConvertToSingle(ppc_state.ps[inst.FS].PS0AsU64())));
+        if (op == CIRPsOp::STFSU)
+          ppc_state.gpr[inst.RA] = ea;
+      }
+      else if (page == nullptr && op == CIRPsOp::STFS &&
+               CI_TryGatherPipeStore<CIMemKind::STFS>(ppc_state, inst, ea))
+      {
+      }
+      else
+      {
+        run_fallback(inst);
+      }
+      break;
+    }
+    case CIRPsOp::STFD:
+    case CIRPsOp::STFDU:
+    {
+      const u32 ea = ppc_state.gpr[inst.RA] + static_cast<u32>(s32{inst.SIMM_16});
+      u8* const page = resolve_page(ea);
+      const u32 off = ea & CI_PAGE_OFFSET_MASK;
+      if (page != nullptr && (ea & 3u) == 0 && off <= PowerPC::BAT_PAGE_SIZE - sizeof(u64) &&
+          !ppc_state.msr.LE) [[likely]]
+      {
+        CI_WriteHost<u64>(page + off, Common::swap64(ppc_state.ps[inst.FS].PS0AsU64()));
+        if (op == CIRPsOp::STFDU)
+          ppc_state.gpr[inst.RA] = ea;
+      }
+      else if (page == nullptr && op == CIRPsOp::STFD &&
+               CI_TryGatherPipeStore<CIMemKind::STFD>(ppc_state, inst, ea))
+      {
+      }
+      else
+      {
+        run_fallback(inst);
+      }
+      break;
+    }
+    case CIRPsOp::PS_MR:
+      ppc_state.ps[inst.FD] = ppc_state.ps[inst.FB];
+      break;
+    case CIRPsOp::PS_NEG:
+    {
+      const auto& b = ppc_state.ps[inst.FB];
+      ppc_state.ps[inst.FD].SetBoth(b.PS0AsU64() ^ (UINT64_C(1) << 63),
+                                    b.PS1AsU64() ^ (UINT64_C(1) << 63));
+      break;
+    }
+    case CIRPsOp::PS_ABS:
+    {
+      const auto& b = ppc_state.ps[inst.FB];
+      ppc_state.ps[inst.FD].SetBoth(b.PS0AsU64() & ~(UINT64_C(1) << 63),
+                                    b.PS1AsU64() & ~(UINT64_C(1) << 63));
+      break;
+    }
+    case CIRPsOp::PS_NABS:
+    {
+      const auto& b = ppc_state.ps[inst.FB];
+      ppc_state.ps[inst.FD].SetBoth(b.PS0AsU64() | (UINT64_C(1) << 63),
+                                    b.PS1AsU64() | (UINT64_C(1) << 63));
+      break;
+    }
+    case CIRPsOp::PS_SEL:
+    {
+      const auto& a = ppc_state.ps[inst.FA];
+      const auto& b = ppc_state.ps[inst.FB];
+      const auto& c = ppc_state.ps[inst.FC];
+      ppc_state.ps[inst.FD].SetBoth(a.PS0AsDouble() >= -0.0 ? c.PS0AsU64() : b.PS0AsU64(),
+                                    a.PS1AsDouble() >= -0.0 ? c.PS1AsU64() : b.PS1AsU64());
+      break;
+    }
+    case CIRPsOp::PS_MERGE00:
+      ppc_state.ps[inst.FD].SetBoth(ppc_state.ps[inst.FA].PS0AsU64(),
+                                    ppc_state.ps[inst.FB].PS0AsU64());
+      break;
+    case CIRPsOp::PS_MERGE01:
+      ppc_state.ps[inst.FD].SetBoth(ppc_state.ps[inst.FA].PS0AsU64(),
+                                    ppc_state.ps[inst.FB].PS1AsU64());
+      break;
+    case CIRPsOp::PS_MERGE10:
+      ppc_state.ps[inst.FD].SetBoth(ppc_state.ps[inst.FA].PS1AsU64(),
+                                    ppc_state.ps[inst.FB].PS0AsU64());
+      break;
+    case CIRPsOp::PS_MERGE11:
+      ppc_state.ps[inst.FD].SetBoth(ppc_state.ps[inst.FA].PS1AsU64(),
+                                    ppc_state.ps[inst.FB].PS1AsU64());
+      break;
+    case CIRPsOp::FMR:
+      ppc_state.ps[inst.FD].SetPS0(ppc_state.ps[inst.FB].PS0AsU64());
+      break;
+    case CIRPsOp::FNEG:
+      ppc_state.ps[inst.FD].SetPS0(ppc_state.ps[inst.FB].PS0AsU64() ^ (UINT64_C(1) << 63));
+      break;
+    case CIRPsOp::FABS:
+      ppc_state.ps[inst.FD].SetPS0(ppc_state.ps[inst.FB].PS0AsU64() & ~(UINT64_C(1) << 63));
+      break;
+    case CIRPsOp::FNABS:
+      ppc_state.ps[inst.FD].SetPS0(ppc_state.ps[inst.FB].PS0AsU64() | (UINT64_C(1) << 63));
+      break;
+    case CIRPsOp::FSEL:
+    {
+      const double a0 = ppc_state.ps[inst.FA].PS0AsDouble();
+      ppc_state.ps[inst.FD].SetPS0(a0 >= -0.0 ? ppc_state.ps[inst.FC].PS0AsU64() :
+                                                ppc_state.ps[inst.FB].PS0AsU64());
+      break;
+    }
+#if defined(_M_ARM_64) || defined(__aarch64__)
+    case CIRPsOp::PS_ADD:
+    case CIRPsOp::PS_SUB:
+    {
+      if (rne_ok) [[likely]]
+      {
+        const float64x2_t va = CI_LoadPSVec(ppc_state.ps[inst.FA]);
+        const float64x2_t vb = CI_LoadPSVec(ppc_state.ps[inst.FB]);
+        if (CI_VecAllTrue(vandq_u64(CI_VecInOk(va), CI_VecInOk(vb)))) [[likely]]
+        {
+          const float64x2_t vr = (op == CIRPsOp::PS_ADD) ? vaddq_f64(va, vb) : vsubq_f64(va, vb);
+          if (CI_VecAllTrue(CI_VecOutOk(vr))) [[likely]]
+          {
+            const float32x2_t s = vcvt_f32_f64(vr);
+            CI_StorePSVec(ppc_state.ps[inst.FD], s);
+            if (live_fprf)
+              ppc_state.UpdateFPRFSingle(vget_lane_f32(s, 0));
+            break;
+          }
+        }
+      }
+      run_fallback(inst);
+      break;
+    }
+    case CIRPsOp::PS_MUL:
+    case CIRPsOp::PS_MULS0:
+    case CIRPsOp::PS_MULS1:
+    {
+      if (rne_ok) [[likely]]
+      {
+        const float64x2_t va = CI_LoadPSVec(ppc_state.ps[inst.FA]);
+        const float64x2_t vc =
+            (op == CIRPsOp::PS_MUL) ?
+                CI_LoadPSVec(ppc_state.ps[inst.FC]) :
+                vdupq_n_f64(op == CIRPsOp::PS_MULS0 ? ppc_state.ps[inst.FC].PS0AsDouble() :
+                                                      ppc_state.ps[inst.FC].PS1AsDouble());
+        if (CI_VecAllTrue(vandq_u64(CI_VecInOk(va), CI_VecInOk(vc)))) [[likely]]
+        {
+          const float64x2_t vr = vmulq_f64(va, CI_VecForce25(vc));
+          if (CI_VecAllTrue(CI_VecOutOk(vr))) [[likely]]
+          {
+            const float32x2_t s = vcvt_f32_f64(vr);
+            CI_StorePSVec(ppc_state.ps[inst.FD], s);
+            if (live_fprf)
+              ppc_state.UpdateFPRFSingle(vget_lane_f32(s, 0));
+            break;
+          }
+        }
+      }
+      run_fallback(inst);
+      break;
+    }
+    case CIRPsOp::PS_MADD:
+    case CIRPsOp::PS_MSUB:
+    case CIRPsOp::PS_NMADD:
+    case CIRPsOp::PS_NMSUB:
+    case CIRPsOp::PS_MADDS0:
+    case CIRPsOp::PS_MADDS1:
+    {
+      if (rne_ok) [[likely]]
+      {
+        const float64x2_t va = CI_LoadPSVec(ppc_state.ps[inst.FA]);
+        const float64x2_t vb = CI_LoadPSVec(ppc_state.ps[inst.FB]);
+        const float64x2_t vc =
+            (op == CIRPsOp::PS_MADDS0) ?
+                vdupq_n_f64(ppc_state.ps[inst.FC].PS0AsDouble()) :
+                (op == CIRPsOp::PS_MADDS1) ? vdupq_n_f64(ppc_state.ps[inst.FC].PS1AsDouble()) :
+                                             CI_LoadPSVec(ppc_state.ps[inst.FC]);
+        if (CI_VecAllTrue(vandq_u64(vandq_u64(CI_VecInOk(va), CI_VecInOk(vc)), CI_VecInOk(vb))))
+            [[likely]]
+        {
+          const bool sub = (op == CIRPsOp::PS_MSUB || op == CIRPsOp::PS_NMSUB);
+          const float64x2_t vr = vfmaq_f64(sub ? vnegq_f64(vb) : vb, va, CI_VecForce25(vc));
+          if (CI_VecOutOkNoTie(vr)) [[likely]]
+          {
+            float32x2_t s = vcvt_f32_f64(vr);
+            if (op == CIRPsOp::PS_NMADD || op == CIRPsOp::PS_NMSUB)
+              s = vneg_f32(s);
+            CI_StorePSVec(ppc_state.ps[inst.FD], s);
+            if (live_fprf)
+              ppc_state.UpdateFPRFSingle(vget_lane_f32(s, 0));
+            break;
+          }
+        }
+      }
+      run_fallback(inst);
+      break;
+    }
+#endif
+    case CIRPsOp::PS_SUM0:
+    case CIRPsOp::PS_SUM1:
+    {
+      if (rne_ok) [[likely]]
+      {
+        const double a0 = ppc_state.ps[inst.FA].PS0AsDouble();
+        const double b1 = ppc_state.ps[inst.FB].PS1AsDouble();
+        const double c_lane = (op == CIRPsOp::PS_SUM0) ? ppc_state.ps[inst.FC].PS1AsDouble() :
+                                                         ppc_state.ps[inst.FC].PS0AsDouble();
+        if (CI_ScalarInputOk(a0) && CI_ScalarInputOk(b1) && CI_ScalarSingleResultOk(c_lane))
+            [[likely]]
+        {
+          const double sum = a0 + b1;
+          if (CI_ScalarSingleResultOk(sum)) [[likely]]
+          {
+            const float fsum = static_cast<float>(sum);
+            const float fc = static_cast<float>(c_lane);
+            const u64 bsum = std::bit_cast<u64>(static_cast<double>(fsum));
+            const u64 bc = std::bit_cast<u64>(static_cast<double>(fc));
+            if (op == CIRPsOp::PS_SUM0)
+              ppc_state.ps[inst.FD].SetBoth(bsum, bc);
+            else
+              ppc_state.ps[inst.FD].SetBoth(bc, bsum);
+            if (live_fprf)
+              ppc_state.UpdateFPRFSingle(fsum);
+            break;
+          }
+        }
+      }
+      run_fallback(inst);
+      break;
+    }
+    case CIRPsOp::FADDS:
+    case CIRPsOp::FSUBS:
+    {
+      if (rne_ok) [[likely]]
+      {
+        const double a = ppc_state.ps[inst.FA].PS0AsDouble();
+        const double b = ppc_state.ps[inst.FB].PS0AsDouble();
+        if (CI_ScalarInputOk(a) && CI_ScalarInputOk(b)) [[likely]]
+        {
+          const double vr = (op == CIRPsOp::FADDS) ? (a + b) : (a - b);
+          if (CI_ScalarSingleResultOk(vr)) [[likely]]
+          {
+            const float res = static_cast<float>(vr);
+            ppc_state.ps[inst.FD].Fill(static_cast<double>(res));
+            if (live_fprf)
+              ppc_state.UpdateFPRFSingle(res);
+            break;
+          }
+        }
+      }
+      run_fallback(inst);
+      break;
+    }
+    case CIRPsOp::FMULS:
+    {
+      if (rne_ok) [[likely]]
+      {
+        const double a = ppc_state.ps[inst.FA].PS0AsDouble();
+        const double c = ppc_state.ps[inst.FC].PS0AsDouble();
+        if (CI_ScalarInputOk(a) && CI_ScalarInputOk(c)) [[likely]]
+        {
+          const double vr = a * CI_Force25BitNormalScalar(c);
+          if (CI_ScalarSingleResultOk(vr)) [[likely]]
+          {
+            const float res = static_cast<float>(vr);
+            ppc_state.ps[inst.FD].Fill(static_cast<double>(res));
+            ppc_state.fpscr.FI = 0;
+            ppc_state.fpscr.FR = 0;
+            if (live_fprf)
+              ppc_state.UpdateFPRFSingle(res);
+            break;
+          }
+        }
+      }
+      run_fallback(inst);
+      break;
+    }
+    case CIRPsOp::FMADDS:
+    case CIRPsOp::FMSUBS:
+    case CIRPsOp::FNMADDS:
+    case CIRPsOp::FNMSUBS:
+    {
+      if (rne_ok) [[likely]]
+      {
+        const double a = ppc_state.ps[inst.FA].PS0AsDouble();
+        const double b = ppc_state.ps[inst.FB].PS0AsDouble();
+        const double c = ppc_state.ps[inst.FC].PS0AsDouble();
+        if (CI_ScalarInputOk(a) && CI_ScalarInputOk(b) && CI_ScalarInputOk(c)) [[likely]]
+        {
+          const bool sub = (op == CIRPsOp::FMSUBS || op == CIRPsOp::FNMSUBS);
+          const double vr = std::fma(a, CI_Force25BitNormalScalar(c), sub ? -b : b);
+          if (CI_ScalarSingleFmaResultOk(vr)) [[likely]]
+          {
+            float res = static_cast<float>(vr);
+            if (op == CIRPsOp::FNMADDS || op == CIRPsOp::FNMSUBS)
+              res = -res;
+            ppc_state.ps[inst.FD].Fill(static_cast<double>(res));
+            if (op == CIRPsOp::FMADDS)
+            {
+              ppc_state.fpscr.FI = (vr != static_cast<double>(res));
+              ppc_state.fpscr.FR = 0;
+            }
+            if (live_fprf)
+              ppc_state.UpdateFPRFSingle(res);
+            break;
+          }
+        }
+      }
+      run_fallback(inst);
+      break;
+    }
+    case CIRPsOp::FADD:
+    case CIRPsOp::FSUB:
+    {
+      if (rne_ok) [[likely]]
+      {
+        const double a = ppc_state.ps[inst.FA].PS0AsDouble();
+        const double b = ppc_state.ps[inst.FB].PS0AsDouble();
+        if (CI_ScalarInputOk(a) && CI_ScalarInputOk(b)) [[likely]]
+        {
+          const double vr = (op == CIRPsOp::FADD) ? (a + b) : (a - b);
+          if (CI_ScalarInputOk(vr)) [[likely]]
+          {
+            ppc_state.ps[inst.FD].SetPS0(vr);
+            if (live_fprf)
+              ppc_state.UpdateFPRFDouble(vr);
+            break;
+          }
+        }
+      }
+      run_fallback(inst);
+      break;
+    }
+    case CIRPsOp::FMUL:
+    {
+      if (rne_ok) [[likely]]
+      {
+        const double a = ppc_state.ps[inst.FA].PS0AsDouble();
+        const double c = ppc_state.ps[inst.FC].PS0AsDouble();
+        if (CI_ScalarInputOk(a) && CI_ScalarInputOk(c)) [[likely]]
+        {
+          const double vr = a * c;
+          if (CI_ScalarInputOk(vr)) [[likely]]
+          {
+            ppc_state.ps[inst.FD].SetPS0(vr);
+            ppc_state.fpscr.FI = 0;
+            ppc_state.fpscr.FR = 0;
+            if (live_fprf)
+              ppc_state.UpdateFPRFDouble(vr);
+            break;
+          }
+        }
+      }
+      run_fallback(inst);
+      break;
+    }
+    case CIRPsOp::FMADD:
+    case CIRPsOp::FMSUB:
+    case CIRPsOp::FNMADD:
+    case CIRPsOp::FNMSUB:
+    {
+      if (rne_ok) [[likely]]
+      {
+        const double a = ppc_state.ps[inst.FA].PS0AsDouble();
+        const double b = ppc_state.ps[inst.FB].PS0AsDouble();
+        const double c = ppc_state.ps[inst.FC].PS0AsDouble();
+        if (CI_ScalarInputOk(a) && CI_ScalarInputOk(b) && CI_ScalarInputOk(c)) [[likely]]
+        {
+          const bool sub = (op == CIRPsOp::FMSUB || op == CIRPsOp::FNMSUB);
+          double vr = std::fma(a, c, sub ? -b : b);
+          if (CI_ScalarInputOk(vr)) [[likely]]
+          {
+            if (op == CIRPsOp::FNMADD || op == CIRPsOp::FNMSUB)
+              vr = -vr;
+            ppc_state.ps[inst.FD].SetPS0(vr);
+            if (live_fprf)
+              ppc_state.UpdateFPRFDouble(vr);
+            break;
+          }
+        }
+      }
+      run_fallback(inst);
+      break;
+    }
+    default:
+      run_fallback(inst);
+      break;
+    }
+  }
+  return sizeof(AnyCallback) + sizeof(operands);
+}
+
 // iCube WIN#2 validate (MAIN_CIR_MICROOP_FUSION_VALIDATE). Direct analogue of InterpretSpecialized's
 // double-run ALU validate (see ~line 680): the reference here is the REAL generic Interpreter:: handlers
 // for the ORIGINAL consumed instructions — NOT the MicroOps — so it catches the case where the fused
@@ -6976,6 +7808,73 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                 WriteChainable(AnyCallback{ExecuteFusedGpCopyChained<false>},
                                AnyCallback{ExecuteFusedGpCopyChained<true>}, &fop, sizeof(fop));
                 i += pairs * 2 - 1;
+                continue;
+              }
+            }
+          }
+
+          // RewindBox CIR+: compact single-handler FP/PS tape fusion (ExecuteFusedPsOps).
+          // Fuses 2..24 consecutive FP/PS loads, stores, moves, shuffles, and ARM64 NEON/scalar
+          // arithmetic ops into ONE callback (zero extra MicroOpHandlers entries, zero BTB bloat),
+          // stopping before any >=2-pair Gather Pipe copy burst so ExecuteFusedGpCopy still wins.
+          if (load_store_fast && !s_microop_fusion_validate && !s_dead_fprf_elim_validate &&
+              !IsDebuggingEnabled())
+          {
+            const CIRPsOp head_ps = CI_ClassifyFusedPsOp(op.inst);
+            if (head_ps != CIRPsOp::INVALID && !op.skip && !op.canEndBlock &&
+                !ShouldHandleFPExceptionForInstruction(&op))
+            {
+              ExecuteFusedPsOpsOperands psop{};
+              psop.current_pc = js.compilerPC;
+              u32 ps_count = 0;
+              for (u32 k = i;
+                   k < code_block.m_num_instructions && ps_count < ExecuteFusedPsOpsOperands::kMaxOps;
+                   ++k)
+              {
+                const PPCAnalyst::CodeOp& c = m_code_buffer[k];
+                if (c.skip || c.canEndBlock || ShouldHandleFPExceptionForInstruction(&c))
+                  break;
+                // Do not steal a >=2-pair Gather Pipe copy burst starting at k > i.
+                if (k > i && s_gp_copy_fusion && s_mem_microops)
+                {
+                  if (const auto gp0 = gp_pair_at(k))
+                  {
+                    if (const auto gp1 = gp_pair_at(k + 2))
+                    {
+                      if (gp1->kind == gp0->kind && gp1->psq_wi == gp0->psq_wi &&
+                          gp1->store_off == gp0->store_off &&
+                          m_code_buffer[k + 2].inst.RA == m_code_buffer[k].inst.RA &&
+                          m_code_buffer[k + 3].inst.RA == m_code_buffer[k + 1].inst.RA)
+                      {
+                        break;
+                      }
+                    }
+                  }
+                }
+                const CIRPsOp kind = CI_ClassifyFusedPsOp(c.inst);
+                if (kind == CIRPsOp::INVALID)
+                  break;
+                psop.kind[ps_count] = static_cast<u8>(kind);
+                psop.inst[ps_count] = c.inst.hex;
+                if (!(s_dead_fprf_elim && FPRFElimApplies(c)))
+                  psop.fprf_live_mask |= (1u << ps_count);
+                ++ps_count;
+              }
+              if (ps_count >= 2)
+              {
+                psop.count = ps_count;
+                for (u32 k = 1; k < ps_count; ++k)
+                {
+                  const PPCAnalyst::CodeOp& c = m_code_buffer[i + k];
+                  js.downcountAmount += c.opinfo->num_cycles;
+                  ++js.numFloatingPointInst;
+                  if ((c.opinfo->flags & FL_LOADSTORE) != 0)
+                    ++js.numLoadStoreInst;
+                }
+                last_micro_record = nullptr;
+                WriteChainable(AnyCallback{ExecuteFusedPsOpsChained<false>},
+                               AnyCallback{ExecuteFusedPsOpsChained<true>}, &psop, sizeof(psop));
+                i += ps_count - 1;
                 continue;
               }
             }

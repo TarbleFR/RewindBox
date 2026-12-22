@@ -328,6 +328,7 @@ private:
   // stream shape. Only written when the flag is on, so the flag-off record stream is byte-identical.
   // See ExecuteFusedGpCopy.
   struct ExecuteFusedGpCopyOperands;
+  struct ExecuteFusedPsOpsOperands;
   // iCube: payload for the dead CR-flag elimination validate harness (MAIN_CIR_DEAD_FLAG_ELIM_VALIDATE).
   // Carries the original (Rc-set) reference instruction, the eliminated (Rc-cleared) shipping instruction,
   // the shared opcode-keyed handler, and the crOut mask of fields this op was permitted to eliminate, so
@@ -484,6 +485,8 @@ private:
   static s32 ExecuteFusedPsqSeqChained(PowerPC::PowerPCState& ppc_state, const void* payload);
   template <bool chain>
   static s32 ExecuteFusedGpCopyChained(PowerPC::PowerPCState& ppc_state, const void* payload);
+  template <bool chain>
+  static s32 ExecuteFusedPsOpsChained(PowerPC::PowerPCState& ppc_state, const void* payload);
   // iCube: chain-capable forms of the generic and the specialized non-terminal records.
   template <bool chain>
   static s32 InterpretChained(PowerPC::PowerPCState& ppc_state, const void* payload);
@@ -548,6 +551,15 @@ private:
                                 const ExecuteFusedGpCopyOperands& operands);
   template <bool write_pc>
   static s32 ExecuteFusedGpCopy(std::ostream& stream, const ExecuteFusedGpCopyOperands& operands);
+  // RewindBox CIR+: compact single-handler fused Paired-Single + scalar FP tape. Executes 2..24
+  // consecutive FP/PS loads, stores, moves, shuffles, and ARM64 NEON/scalar arithmetic ops in one
+  // dispatch with a single RNE check, cached BAT page lookup, and dead-FPRF bitmask — zero extra
+  // MicroOpHandlers::table entries and zero BTB bloat.
+  template <bool write_pc>
+  static s32 ExecuteFusedPsOps(PowerPC::PowerPCState& ppc_state,
+                               const ExecuteFusedPsOpsOperands& operands);
+  template <bool write_pc>
+  static s32 ExecuteFusedPsOps(std::ostream& stream, const ExecuteFusedPsOpsOperands& operands);
   // iCube: dead CR-flag elimination validate (MAIN_CIR_DEAD_FLAG_ELIM_VALIDATE). Self-validating analogue
   // of ExecuteMicroOpsValidate / InterpretSpecialized's double-run, specialized to the single-op flag-skip
   // transform: run the REFERENCE (original Rc-set inst, CR computed), snapshot CR, restore, run the
@@ -840,6 +852,17 @@ struct CachedInterpreter::ExecuteFusedGpCopyOperands
   u8 dest[kMaxPairs];
   u8 kind;    // 0=lbz/stb, 1=lwz/stw, 2=lfs/stfs, 3=lfd/stfd, 4=psq_l/psq_st
   u8 psq_wi;  // for kind==4: (W << 3) | I
+};
+
+struct CachedInterpreter::ExecuteFusedPsOpsOperands
+{
+  static constexpr u32 kMaxOps = 24;
+  u32 current_pc;
+  u32 fprf_live_mask;  // bit k == 1 iff op[k] must update FPSCR.FPRF
+  u32 count;
+  u32 pad;
+  u8 kind[kMaxOps];
+  u32 inst[kMaxOps];
 };
 
 // iCube: payload for the dead CR-flag elimination validate harness (MAIN_CIR_DEAD_FLAG_ELIM_VALIDATE).

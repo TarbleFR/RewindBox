@@ -528,6 +528,8 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('struct GpPairInfo', cir)
         self.assertIn('CI_PsqLoadHost(', cir)
         self.assertIn('CI_PsqStoreHost(', cir)
+        self.assertIn('CachedInterpreter::ExecuteFusedPsOps(', cir)
+        self.assertIn('CI_ClassifyFusedPsOp(', cir)
         self.assertIn('skip directly to next event gap in CoreTimingManager::Idle', patch_src)
         overlay = (ROOT / 'packages/dolphin_internal_bridge/ios/Classes/DolphinPerformanceOverlay.mm').read_text(
             encoding='utf-8')
