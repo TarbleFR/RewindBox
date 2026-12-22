@@ -3811,7 +3811,8 @@ s32 CachedInterpreter::LoadStoreFast(PowerPC::PowerPCState& ppc_state, const voi
   {
     const bool single = (indexed ? inst.Wx : inst.W) != 0;
     const UGQR gqr(ppc_state.spr[SPR_GQR0 + (indexed ? inst.Ix : inst.I)]);
-    const EQuantizeType type = (kind == CIMemKind::PSQL) ? gqr.ld_type : gqr.st_type;
+    const EQuantizeType type =
+        (kind == CIMemKind::PSQL) ? gqr.ld_type.Value() : gqr.st_type.Value();
     if (HID2(ppc_state).LSQE == 0 || ppc_state.msr.LE) [[unlikely]]
       CI_MUSTTAIL return LoadStoreFastCold<kind, chain, checked>(ppc_state, payload);
     if (type != QUANTIZE_FLOAT) [[unlikely]]
