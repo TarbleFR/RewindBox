@@ -176,18 +176,27 @@ void CanonicalizePipelineState(StaticPipelineInfo& st) noexcept {
     if (st.blending.color_write_mask == 0) {
         st.blending.blend_enable = 0;
     } else if (st.blending.blend_enable != 0) {
-        // Collapse hardware no-op blends (Add(One, Zero) on both RGB & Alpha) into opaque
-        // blendingEnabled=NO so Apple Silicon TBDR HSR stays enabled on opaque draws!
+        // Collapse hardware no-op blends on all written channels (Add/Subtract(One, Zero),
+        // ignoring channels masked out by color_write_mask such as alpha on RGB8/RGB565 or pmask)
+        // into blendingEnabled=NO so Apple Silicon TBDR HSR stays enabled on opaque draws and
+        // identical opaque PSOs unify!
+        const u16 mask = st.blending.color_write_mask;
+        const bool rgb_written = (mask & 0x7u) != 0u;
+        const bool alpha_written = (mask & 0x8u) != 0u;
         const bool rgb_noop =
-            st.blending.rgb_blend_emulation == 0 &&
-            st.blending.color_blend_eq == BE::Add &&
-            st.blending.src_color_blend_factor == BF::One &&
-            st.blending.dst_color_blend_factor == BF::Zero;
+            !rgb_written ||
+            (st.blending.rgb_blend_emulation == 0 &&
+             (st.blending.color_blend_eq == BE::Add ||
+              st.blending.color_blend_eq == BE::Subtract) &&
+             st.blending.src_color_blend_factor == BF::One &&
+             st.blending.dst_color_blend_factor == BF::Zero);
         const bool alpha_noop =
-            st.blending.alpha_blend_emulation == 0 &&
-            st.blending.alpha_blend_eq == BE::Add &&
-            st.blending.src_alpha_blend_factor == BF::One &&
-            st.blending.dst_alpha_blend_factor == BF::Zero;
+            !alpha_written ||
+            (st.blending.alpha_blend_emulation == 0 &&
+             (st.blending.alpha_blend_eq == BE::Add ||
+              st.blending.alpha_blend_eq == BE::Subtract) &&
+             st.blending.src_alpha_blend_factor == BF::One &&
+             st.blending.dst_alpha_blend_factor == BF::Zero);
         if (rgb_noop && alpha_noop) {
             st.blending.blend_enable = 0;
         }
