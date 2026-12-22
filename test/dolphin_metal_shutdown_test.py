@@ -516,6 +516,15 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('vld1q_u64(&p.ps0)', ps_paired)
         self.assertIn('StoreSinglesToPS(', ps_paired)
         self.assertIn('vminvq_u32(', ps_paired)
+        cir_h = (ROOT / 'packages/dolphin_internal_bridge/core/iCubeCachedInterpreter.h.inc').read_text(
+            encoding='utf-8')
+        cir_cpp = (ROOT / 'packages/dolphin_internal_bridge/core/iCubeCachedInterpreter.cpp.inc').read_text(
+            encoding='utf-8')
+        for sym in ('MEM_LFS', 'MEM_PSQL', 'MEM_PSQST', 'FP_FMR', 'FP_FSEL', 'PS_MERGE00',
+                    'FP_FCMPU', 'FP_FCMPO', 'PS_MADDS0_NF', 'FP_FMADDS_NF', 'FP_FMADD_NF'):
+            self.assertIn(sym, cir_h)
+            self.assertIn(sym, cir_cpp)
+        self.assertIn('static_assert(std::size(CachedInterpreter::MicroOpHandlers::table[0])', cir_cpp)
         overlay = (ROOT / 'packages/dolphin_internal_bridge/ios/Classes/DolphinPerformanceOverlay.mm').read_text(
             encoding='utf-8')
         self.assertIn('hud.cpuModeText = @"CIR+";', overlay)
