@@ -1,4 +1,5 @@
 #import "LibretroFrontendStore.h"
+#include <sys/stat.h>
 
 NSString *const LibretroSettingSkinPortrait = @"skin.portrait";
 NSString *const LibretroSettingSkinLandscape = @"skin.landscape";
@@ -135,6 +136,8 @@ static NSDictionary *ValuesForgettingSkin(NSDictionary *values, NSString *skinId
 @implementation LibretroFrontendStore {
   /// console -> {"console": {key: value}, "games": {gameKey: {key: value}}}
   NSMutableDictionary<NSString *, NSDictionary *> *_documents;
+  /// console -> file stat fingerprint so external disk writes (Azahar/DeSmuME/Beetle Metal) reload automatically.
+  NSMutableDictionary<NSString *, NSString *> *_fileStamps;
 }
 
 + (instancetype)storeWithDirectory:(NSString *)directory {
@@ -159,6 +162,7 @@ static NSDictionary *ValuesForgettingSkin(NSDictionary *values, NSString *skinId
   if (self) {
     _directory = [directory copy];
     _documents = [NSMutableDictionary dictionary];
+    _fileStamps = [NSMutableDictionary dictionary];
   }
   return self;
 }
@@ -167,12 +171,26 @@ static NSDictionary *ValuesForgettingSkin(NSDictionary *values, NSString *skinId
   return [_directory stringByAppendingPathComponent:[console stringByAppendingString:@".json"]];
 }
 
+- (NSString *)fileStampForPath:(NSString *)path {
+  struct stat st;
+  if (stat(path.fileSystemRepresentation, &st) != 0) return @"missing";
+#if defined(__APPLE__)
+  return [NSString stringWithFormat:@"%llu:%lld:%lld:%ld", (unsigned long long)st.st_ino, (long long)st.st_size,
+                                    (long long)st.st_mtimespec.tv_sec, (long)st.st_mtimespec.tv_nsec];
+#else
+  return [NSString stringWithFormat:@"%llu:%lld:%lld", (unsigned long long)st.st_ino, (long long)st.st_size,
+                                    (long long)st.st_mtime];
+#endif
+}
+
 - (NSDictionary *)documentForConsoleLocked:(NSString *)console {
+  NSString *path = [self pathForConsole:console];
+  NSString *stamp = [self fileStampForPath:path];
   NSDictionary *document = _documents[console];
-  if (document != nil) return document;
+  if (document != nil && [_fileStamps[console] isEqualToString:stamp]) return document;
   NSDictionary *consoleValues = @{};
   NSMutableDictionary *games = [NSMutableDictionary dictionary];
-  NSData *data = [NSData dataWithContentsOfFile:[self pathForConsole:console]];
+  NSData *data = [NSData dataWithContentsOfFile:path];
   id json = data != nil ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
   if ([json isKindOfClass:[NSDictionary class]]) {
     NSDictionary *root = json;
@@ -185,6 +203,7 @@ static NSDictionary *ValuesForgettingSkin(NSDictionary *values, NSString *skinId
   }
   document = @{kConsoleScope : consoleValues, kGamesScope : [games copy]};
   _documents[console] = document;
+  _fileStamps[console] = stamp;
   return document;
 }
 
@@ -202,8 +221,10 @@ static NSDictionary *ValuesForgettingSkin(NSDictionary *values, NSString *skinId
   if (data == nil) return NO;
   NSFileManager *files = [NSFileManager defaultManager];
   if (![files createDirectoryAtPath:_directory withIntermediateDirectories:YES attributes:nil error:nil]) return NO;
-  if (![data writeToFile:[self pathForConsole:console] options:NSDataWritingAtomic error:nil]) return NO;
+  NSString *path = [self pathForConsole:console];
+  if (![data writeToFile:path options:NSDataWritingAtomic error:nil]) return NO;
   _documents[console] = document;
+  _fileStamps[console] = [self fileStampForPath:path];
   return YES;
 }
 
