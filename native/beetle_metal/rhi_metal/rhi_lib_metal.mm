@@ -84,7 +84,8 @@ static constexpr uint32_t kMaxRecycledTex = 2;
 static constexpr size_t   kMaxRecycledPoolBytes = 128u * 1024u * 1024u;
 static constexpr size_t   kMaxSingleRecycledBytes = 96u * 1024u * 1024u;
 static constexpr uint32_t kMaxTexDim = 16384; // Apple Silicon Metal 2D limit (1024x16)
-static constexpr uint32_t kTexClassCacheSize = 512;
+static constexpr uint32_t kTexClassCacheSets = 1024u;
+static constexpr uint32_t kTexClassCacheSize = kTexClassCacheSets * 2u; // 2-way associative (2048 entries)
 static constexpr uint32_t kPsoFastCacheSize = 64;
 static constexpr uint64_t kIdleSurfaceEvictFrames = 120;  // ~2.4s PAL / 2.0s NTSC
 static constexpr uint64_t kIdleOversizedEvictFrames = 8;  // Fast retirement of stale BIOS/480i surfaces
@@ -441,17 +442,20 @@ struct PsoFastSlot {
 
 // ============================================================================
 // GPU 4x Pre-Filtered Texture Atlas Cache (SABR / xBR / xBRZ)
-// Single 4096x2048 RGBA8Unorm Private texture (32 MiB):
-//   - Tier 0 (y in [0..1024)):    64 slots of 256x256 (64x64 PS1 texel blocks at 4x)
-//   - Tier 1 (y in [1024..2048)): 16 slots of 512x512 (128x128 PS1 quadrants at 4x)
-// Eliminates per-fragment xBRZ/xBR/SABR + CLUT indirection across 33.5M+ pixels/frame.
+// Single 4096x5632 RGBA8Unorm Private texture (88 MiB, allocated only when active):
+//   - Tier 0 (y in [0..2048)):    128 slots of 256x256   (64x64 PS1 texel blocks at 4x)
+//   - Tier 1 (y in [2048..3584)):  24 slots of 512x512   (128x128 PS1 quadrants / 64-aligned straddlers at 4x)
+//   - Tier 2 (y in [3584..5632)):   8 slots of 1024x1024 (256x256 full PS1 TPages at 4x, e.g. 480i GT/Tekken 3)
+// Eliminates per-fragment xBRZ/xBR/SABR + CLUT indirection across 33.5M-78.6M pixels/frame.
 // ============================================================================
 
 static constexpr uint32_t kPreFilterAtlasW     = 4096u;
-static constexpr uint32_t kPreFilterAtlasH     = 2048u;
-static constexpr uint32_t kPreFilterSmallSlots = 64u;
-static constexpr uint32_t kPreFilterLargeSlots = 16u;
-static constexpr uint32_t kPreFilterTotalSlots = kPreFilterSmallSlots + kPreFilterLargeSlots;
+static constexpr uint32_t kPreFilterAtlasH     = 5632u;
+static constexpr uint32_t kPreFilterSmallSlots = 128u;
+static constexpr uint32_t kPreFilterMedSlots   = 24u;
+static constexpr uint32_t kPreFilterLargeSlots = 8u;
+static constexpr uint32_t kPreFilterTotalSlots = kPreFilterSmallSlots + kPreFilterMedSlots + kPreFilterLargeSlots;
+static constexpr uint32_t kPreFilterHashSize   = 512u; // Power-of-two open-addressing table (load <= 0.31)
 
 struct PreFilterSlot {
     bool valid = false;
@@ -461,6 +465,7 @@ struct PreFilterSlot {
     uint16_t pageX = 0, pageY = 0;
     uint16_t clutX = 0, clutY = 0;
     uint8_t blkU0 = 0, blkV0 = 0;
+    uint64_t key = 0;
     uint32_t vramVerHash = 0;
     uint64_t lastUsedFrame = 0;
     uint32_t lastUsedBatchEpoch = 0;
@@ -517,11 +522,13 @@ struct MetalRHIState {
     std::vector<PendingVramBlit> pendingVramBlits;
     double frameMidGpuMs = 0.0;
 
-    // Exact 16x16 FBAtlas provenance & O(1) texel-classification version counters
+    // Exact 16x16 FBAtlas provenance & O(1) 64x64 tile / 64x1 CLUT-chunk version counters
     // gpuResolvedBlocks tracks blocks where GPU vram16Tex is newer than CPU vramShadow.
+    // Chunking CLUT versions by X (16 x 64-word chunks/row) prevents GP0(02h) framebuffer
+    // clears at x=0..639 from invalidating untouched CLUTs at x>=320/512/640 every frame!
     BlockMask gpuResolvedBlocks{};
-    uint32_t pageVersion[32] = {};
-    uint32_t clutRowVersion[512] = {};
+    uint32_t tileVersion[128] = {};          // 16 cols (64 px) x 8 rows (64 px)
+    uint32_t clutChunkVersion[512][16] = {}; // 512 rows x 16 horizontal 64-word chunks
     uint64_t vramWriteGen = 1;
 
     // Triple-buffered persistent shared vertex ring
@@ -541,9 +548,12 @@ struct MetalRHIState {
     id<MTLComputePipelineState> scanoutComposePso = nil;
     id<MTLComputePipelineState> preFilterBakePso = nil;
 
-    // Lazy 4x pre-filtered SABR/xBR/xBRZ GPU texture atlas cache (32 MiB, allocated only when active)
+    // Lazy 4x pre-filtered SABR/xBR/xBRZ GPU texture atlas cache (88 MiB, allocated only when active)
     id<MTLTexture> preFilterAtlasTex = nil;
     PreFilterSlot preFilterSlots[kPreFilterTotalSlots];
+    int16_t preFilterHash[kPreFilterHashSize] = {};
+    uint32_t preFilterTier1Count = 0;
+    uint32_t preFilterTier2Count = 0;
     uint32_t preFilterBatchEpoch = 1;
     std::vector<PSXPreFilterBakeParams> pendingPreFilterBakes;
 
@@ -617,10 +627,11 @@ struct MetalRHIState {
     bool displayEnabled = false;
     bool fieldOdd = false;
 
-    // Lot 12/30: Per-CLUT-row 3-bit classification cache (HAS_ZERO | HAS_STP1 | HAS_STP0)
+    // Lot 12/30: Per-CLUT-row 3-bit classification cache + 2-way 2048-entry UV-box cache
     uint8_t clutRowFlags[512][64];
     bool clutRowValid[512][64];
     TexClassCacheEntry texClassCache[kTexClassCacheSize];
+    uint8_t texClassCacheVictim[kTexClassCacheSets] = {};
 
     // Per-frame draw batch queue + 16x16 block bitmask + 16x1 scanline bitmask + exact VRAM read rects for WAR
     static constexpr uint32_t kMaxBatchReadRects = 512u;
@@ -767,23 +778,26 @@ static void InitDefaultConfig(NeoBeetleMetalGraphicsConfig& c) {
 static void BumpVramVersions(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
     if (!w || !h) return;
     const uint32_t px0 = (x & 1023u) >> 6;
-    const uint32_t py0 = (y & 511u) >> 8;
+    const uint32_t ty0 = (y & 511u) >> 6;
     const uint32_t pxCount = std::min(16u, ((x & 63u) + w + 63u) >> 6);
-    const uint32_t pyCount = std::min(2u, ((y & 255u) + h + 255u) >> 8);
-    for (uint32_t dy = 0; dy < pyCount; ++dy) {
-        const uint32_t rowBase = ((py0 + dy) & 1u) << 4;
+    const uint32_t tyCount = std::min(8u, ((y & 63u) + h + 63u) >> 6);
+    for (uint32_t dy = 0; dy < tyCount; ++dy) {
+        const uint32_t rowBase = ((ty0 + dy) & 7u) << 4;
         for (uint32_t dx = 0; dx < pxCount; ++dx) {
-            gMtl.pageVersion[rowBase | ((px0 + dx) & 15u)]++;
+            gMtl.tileVersion[rowBase | ((px0 + dx) & 15u)]++;
         }
     }
     const uint32_t rows = std::min(kVramH, h);
     for (uint32_t dy = 0; dy < rows; ++dy) {
-        gMtl.clutRowVersion[(y + dy) & 511u]++;
+        uint32_t* rowVer = gMtl.clutChunkVersion[(y + dy) & 511u];
+        for (uint32_t dx = 0; dx < pxCount; ++dx) {
+            rowVer[(px0 + dx) & 15u]++;
+        }
     }
 }
 
 static uint32_t HashSampledVramVersions(uint16_t pageX, uint16_t pageY,
-                                        uint16_t clutY,
+                                        uint16_t clutX, uint16_t clutY,
                                         uint32_t u0, uint32_t v0,
                                         uint32_t u1, uint32_t v1,
                                         uint8_t depthShift) {
@@ -793,20 +807,26 @@ static uint32_t HashSampledVramVersions(uint16_t pageX, uint16_t pageY,
     const uint32_t vy0 = pageY + v0;
     const uint32_t vh = std::max(1u, v1 - v0 + 1u);
     const uint32_t px0 = (vx0 & 1023u) >> 6;
-    const uint32_t py0 = (vy0 & 511u) >> 8;
+    const uint32_t ty0 = (vy0 & 511u) >> 6;
     const uint32_t pxCount = std::min(16u, ((vx0 & 63u) + vw + 63u) >> 6);
-    const uint32_t pyCount = std::min(2u, ((vy0 & 255u) + vh + 255u) >> 8);
+    const uint32_t tyCount = std::min(8u, ((vy0 & 63u) + vh + 63u) >> 6);
     uint32_t h = 2166136261u;
-    for (uint32_t dy = 0; dy < pyCount; ++dy) {
-        const uint32_t rowBase = ((py0 + dy) & 1u) << 4;
+    for (uint32_t dy = 0; dy < tyCount; ++dy) {
+        const uint32_t rowBase = ((ty0 + dy) & 7u) << 4;
         for (uint32_t dx = 0; dx < pxCount; ++dx) {
-            h ^= gMtl.pageVersion[rowBase | ((px0 + dx) & 15u)];
+            h ^= gMtl.tileVersion[rowBase | ((px0 + dx) & 15u)];
             h *= 16777619u;
         }
     }
     if (depthShift == 2u || depthShift == 1u) {
-        h ^= gMtl.clutRowVersion[clutY & 511u];
-        h *= 16777619u;
+        const uint32_t cw = (depthShift == 2u) ? 16u : 256u;
+        const uint32_t cx0 = (clutX & 1023u) >> 6;
+        const uint32_t cxCount = std::min(16u, ((clutX & 63u) + cw + 63u) >> 6);
+        const uint32_t* rowVer = gMtl.clutChunkVersion[clutY & 511u];
+        for (uint32_t dx = 0; dx < cxCount; ++dx) {
+            h ^= rowVer[(cx0 + dx) & 15u];
+            h *= 16777619u;
+        }
     }
     return h;
 }
@@ -2869,7 +2889,7 @@ static uint8_t ClassifySampledTexels(uint16_t pageX, uint16_t pageY,
         verV1 = uniqV[nUniqV - 1u];
     }
 
-    // 512-entry direct-mapped cache validated by O(1) page + CLUT-row version hash + exact twPacked
+    // 2048-entry 2-way set-associative cache validated by O(1) 64x64 tile + CLUT-chunk version hash
     const uint64_t key =
         (uint64_t(pageX & 1023u)) |
         (uint64_t(pageY & 511u) << 10) |
@@ -2880,12 +2900,24 @@ static uint8_t ClassifySampledTexels(uint16_t pageX, uint16_t pageY,
         (uint64_t(depthShift & 3u) << 51) |
         (uint64_t(((clutX >> 4) ^ (clutY << 2)) & 0x7FFu) << 53);
     const uint32_t verHash = HashSampledVramVersions(
-        pageX, pageY, clutY, verU0, verV0, verU1, verV1, depthShift);
-    const uint32_t slot = uint32_t((key ^ (key >> 19) ^ (key >> 37) ^ (uint64_t(twPacked) * 2654435761ull)) & (kTexClassCacheSize - 1u));
-    TexClassCacheEntry& ce = gMtl.texClassCache[slot];
-    if (ce.valid && ce.key == key && ce.tileVerHash == verHash && ce.twPacked == twPacked) {
-        return ce.flags;
+        pageX, pageY, clutX, clutY, verU0, verV0, verU1, verV1, depthShift);
+    const uint32_t set = uint32_t((key ^ (key >> 19) ^ (key >> 37) ^ (uint64_t(twPacked) * 2654435761ull)) & (kTexClassCacheSets - 1u));
+    const uint32_t baseSlot = set * 2u;
+    for (uint32_t way = 0u; way < 2u; ++way) {
+        const TexClassCacheEntry& ce = gMtl.texClassCache[baseSlot + way];
+        if (ce.valid && ce.key == key && ce.tileVerHash == verHash && ce.twPacked == twPacked) {
+            gMtl.texClassCacheVictim[set] = uint8_t(way ^ 1u);
+            return ce.flags;
+        }
     }
+    uint32_t writeWay = gMtl.texClassCacheVictim[set] & 1u;
+    if (!gMtl.texClassCache[baseSlot].valid) {
+        writeWay = 0u;
+    } else if (!gMtl.texClassCache[baseSlot + 1u].valid) {
+        writeWay = 1u;
+    }
+    TexClassCacheEntry& ce = gMtl.texClassCache[baseSlot + writeWay];
+    gMtl.texClassCacheVictim[set] = uint8_t(writeWay ^ 1u);
 
     const uint64_t clsT0 = NowUptimeNs();
     uint8_t flags = 0;
@@ -3072,10 +3104,89 @@ static void FlushPendingBatchesIfVramOverlap(uint16_t x, uint16_t y, uint16_t w,
     EncodeBatchesToCommandBuffer(false);
 }
 
+static inline uint64_t MakePreFilterKey(uint8_t tier, uint8_t filter, uint8_t depthShift,
+                                        uint16_t pageX, uint16_t pageY,
+                                        uint16_t clutX, uint16_t clutY,
+                                        uint8_t blkU0, uint8_t blkV0) {
+    return uint64_t(pageX & 1023u) |
+           (uint64_t(pageY & 511u) << 10) |
+           (uint64_t(clutX & 1023u) << 19) |
+           (uint64_t(clutY & 511u) << 29) |
+           (uint64_t((blkU0 >> 6) & 3u) << 38) |
+           (uint64_t((blkV0 >> 6) & 3u) << 40) |
+           (uint64_t(tier & 3u) << 42) |
+           (uint64_t(depthShift & 3u) << 44) |
+           (uint64_t(filter & 7u) << 46);
+}
+
+static inline uint32_t HashPreFilterKey(uint64_t k) {
+    k ^= k >> 33;
+    k *= 0xff51afd7ed558ccdULL;
+    k ^= k >> 33;
+    return uint32_t(k) & (kPreFilterHashSize - 1u);
+}
+
+static int PreFilterHashFind(uint64_t key) {
+    constexpr uint32_t mask = kPreFilterHashSize - 1u;
+    uint32_t idx = HashPreFilterKey(key);
+    for (uint32_t step = 0u; step < kPreFilterHashSize; ++step) {
+        const int16_t s = gMtl.preFilterHash[idx];
+        if (s < 0) return -1;
+        if (gMtl.preFilterSlots[s].valid && gMtl.preFilterSlots[s].key == key) {
+            return int(s);
+        }
+        idx = (idx + 1u) & mask;
+    }
+    return -1;
+}
+
+static void PreFilterHashInsert(uint64_t key, int16_t slotIdx) {
+    constexpr uint32_t mask = kPreFilterHashSize - 1u;
+    uint32_t idx = HashPreFilterKey(key);
+    for (uint32_t step = 0u; step < kPreFilterHashSize; ++step) {
+        if (gMtl.preFilterHash[idx] < 0) {
+            gMtl.preFilterHash[idx] = slotIdx;
+            return;
+        }
+        idx = (idx + 1u) & mask;
+    }
+}
+
+static void PreFilterHashErase(uint64_t key, int16_t slotIdx) {
+    constexpr uint32_t mask = kPreFilterHashSize - 1u;
+    uint32_t idx = HashPreFilterKey(key);
+    uint32_t found = kPreFilterHashSize;
+    for (uint32_t step = 0u; step < kPreFilterHashSize; ++step) {
+        const int16_t s = gMtl.preFilterHash[idx];
+        if (s < 0) return;
+        if (s == slotIdx) {
+            found = idx;
+            break;
+        }
+        idx = (idx + 1u) & mask;
+    }
+    if (found == kPreFilterHashSize) return;
+    uint32_t hole = found;
+    uint32_t cur = (hole + 1u) & mask;
+    while (gMtl.preFilterHash[cur] >= 0) {
+        const int16_t curSlot = gMtl.preFilterHash[cur];
+        const uint32_t home = HashPreFilterKey(gMtl.preFilterSlots[curSlot].key);
+        if (((hole - home) & mask) < ((cur - home) & mask)) {
+            gMtl.preFilterHash[hole] = curSlot;
+            hole = cur;
+        }
+        cur = (cur + 1u) & mask;
+    }
+    gMtl.preFilterHash[hole] = -1;
+}
+
 static void InvalidatePreFilterCache() {
     for (auto& sl : gMtl.preFilterSlots) {
         sl = PreFilterSlot{};
     }
+    std::fill_n(gMtl.preFilterHash, kPreFilterHashSize, int16_t(-1));
+    gMtl.preFilterTier1Count = 0;
+    gMtl.preFilterTier2Count = 0;
     gMtl.pendingPreFilterBakes.clear();
 }
 
@@ -3865,7 +3976,8 @@ static void TrackOpaqueFullCover(MetalVramSurface& surf,
 
 // Lookup or queue a 4x GPU pre-filtered SABR/xBR/xBRZ atlas tile for (page, clut, depth, block).
 // Zero extra draw calls: atlas coords pack directly into PSXMetalVertex::tex_meta, and tiles
-// remain resident across frames until O(1) pageVersion / clutRowVersion invalidates them.
+// remain resident across frames until O(1) tileVersion / clutChunkVersion invalidates them.
+// Supports 3 tiers (64x64, 128x128 incl. 64-aligned straddlers, and full 256x256 TPages) with O(1) hash lookup.
 static bool LookupOrQueuePreFilterAtlas(
     uint16_t pageX, uint16_t pageY,
     uint16_t clutX, uint16_t clutY,
@@ -3881,10 +3993,17 @@ static bool LookupOrQueuePreFilterAtlas(
         return false;
     }
     if (minU > maxU || minV > maxV || maxU > 255u || maxV > 255u) return false;
+    if (!EnsurePreFilterAtlas()) return false;
+
     const bool fits64  = ((minU >> 6) == (maxU >> 6)) && ((minV >> 6) == (maxV >> 6));
     const bool fits128 = ((minU >> 7) == (maxU >> 7)) && ((minV >> 7) == (maxV >> 7));
-    if (!fits128) return false;
-    if (!EnsurePreFilterAtlas()) return false;
+    const uint8_t s64U0 = uint8_t(minU & ~63u);
+    const uint8_t s64V0 = uint8_t(minV & ~63u);
+    const uint8_t s128U0 = uint8_t(std::min<uint32_t>(s64U0, 128u));
+    const uint8_t s128V0 = uint8_t(std::min<uint32_t>(s64V0, 128u));
+    const bool fits128Straddle = !fits128 &&
+                                 (uint32_t(maxU) < uint32_t(s128U0) + 128u) &&
+                                 (uint32_t(maxV) < uint32_t(s128V0) + 128u);
 
     const uint16_t normClutX = (depthShift != 0u) ? (clutX & 1023u) : 0u;
     const uint16_t normClutY = (depthShift != 0u) ? (clutY & 511u) : 0u;
@@ -3897,30 +4016,53 @@ static bool LookupOrQueuePreFilterAtlas(
         if (slotIdx < kPreFilterSmallSlots) {
             ax = (slotIdx & 15u) * 256u;
             ay = (slotIdx >> 4) * 256u;
+        } else if (slotIdx < kPreFilterSmallSlots + kPreFilterMedSlots) {
+            const uint32_t ms = slotIdx - kPreFilterSmallSlots;
+            ax = (ms & 7u) * 512u;
+            ay = 2048u + (ms >> 3) * 512u;
         } else {
-            const uint32_t ls = slotIdx - kPreFilterSmallSlots;
-            ax = (ls & 7u) * 512u;
-            ay = 1024u + (ls >> 3) * 512u;
+            const uint32_t ls = slotIdx - (kPreFilterSmallSlots + kPreFilterMedSlots);
+            ax = (ls & 3u) * 1024u;
+            ay = 3584u + (ls >> 2) * 1024u;
         }
     };
 
-    // 1. Reuse a resident Tier 1 (128x128) quadrant if already baked and valid
-    const uint8_t qU0 = uint8_t(minU & ~127u);
-    const uint8_t qV0 = uint8_t(minV & ~127u);
-    const uint32_t qVerHash = HashSampledVramVersions(
-        normPageX, normPageY, normClutY, qU0, qV0, uint32_t(qU0) + 127u, uint32_t(qV0) + 127u, depthShift);
-    for (uint32_t i = kPreFilterSmallSlots; i < kPreFilterTotalSlots; ++i) {
-        auto& sl = gMtl.preFilterSlots[i];
-        if (sl.valid && sl.filter == effFilter && sl.depthShift == depthShift &&
-            sl.pageX == normPageX && sl.pageY == normPageY &&
-            sl.clutX == normClutX && sl.clutY == normClutY &&
-            sl.blkU0 == qU0 && sl.blkV0 == qV0 && sl.vramVerHash == qVerHash) {
-            const uint32_t bTexX = (normPageX + (uint32_t(qU0) >> shift)) & 1023u;
-            const uint32_t bTexY = (normPageY + uint32_t(qV0)) & 511u;
-            if (!AnySurfaceDirtyInRect(bTexX, bTexY, 128u >> shift, 128u)) {
+    // 1. O(1) reuse of a resident Tier 2 (256x256 full TPage) if already baked and valid
+    if (gMtl.preFilterTier2Count > 0u) {
+        const uint64_t key2 = MakePreFilterKey(2u, effFilter, depthShift, normPageX, normPageY, normClutX, normClutY, 0u, 0u);
+        const int s2 = PreFilterHashFind(key2);
+        if (s2 >= 0) {
+            auto& sl = gMtl.preFilterSlots[s2];
+            const uint32_t ver2 = HashSampledVramVersions(
+                normPageX, normPageY, normClutX, normClutY, 0u, 0u, 255u, 255u, depthShift);
+            if (sl.vramVerHash == ver2 && !AnySurfaceDirtyInRect(normPageX, normPageY, 256u >> shift, 256u)) {
                 sl.lastUsedFrame = gMtl.frameCounter;
                 sl.lastUsedBatchEpoch = curEpoch;
-                slotOrigin(i, outAtlasX, outAtlasY);
+                slotOrigin(uint32_t(s2), outAtlasX, outAtlasY);
+                outBlkU0 = 0u;
+                outBlkV0 = 0u;
+                outAtlasDim = 1024u;
+                return true;
+            }
+        }
+    }
+
+    // 2. O(1) reuse of a resident Tier 1 (128x128 quadrant) for sub-blocks inside it
+    if (gMtl.preFilterTier1Count > 0u && fits64) {
+        const uint8_t qU0 = uint8_t(minU & ~127u);
+        const uint8_t qV0 = uint8_t(minV & ~127u);
+        const uint64_t key1 = MakePreFilterKey(1u, effFilter, depthShift, normPageX, normPageY, normClutX, normClutY, qU0, qV0);
+        const int s1 = PreFilterHashFind(key1);
+        if (s1 >= 0) {
+            auto& sl = gMtl.preFilterSlots[s1];
+            const uint32_t ver1 = HashSampledVramVersions(
+                normPageX, normPageY, normClutX, normClutY, qU0, qV0, uint32_t(qU0) + 127u, uint32_t(qV0) + 127u, depthShift);
+            const uint32_t bTexX1 = (normPageX + (uint32_t(qU0) >> shift)) & 1023u;
+            const uint32_t bTexY1 = (normPageY + uint32_t(qV0)) & 511u;
+            if (sl.vramVerHash == ver1 && !AnySurfaceDirtyInRect(bTexX1, bTexY1, 128u >> shift, 128u)) {
+                sl.lastUsedFrame = gMtl.frameCounter;
+                sl.lastUsedBatchEpoch = curEpoch;
+                slotOrigin(uint32_t(s1), outAtlasX, outAtlasY);
                 outBlkU0 = qU0;
                 outBlkV0 = qV0;
                 outAtlasDim = 512u;
@@ -3929,11 +4071,28 @@ static bool LookupOrQueuePreFilterAtlas(
         }
     }
 
-    // 2. Pick target tier (Tier 0 64x64 if fits64, else Tier 1 128x128)
-    const uint8_t tier = fits64 ? 0u : 1u;
-    const uint32_t blkSize = fits64 ? 64u : 128u;
-    const uint8_t blkU0 = fits64 ? uint8_t(minU & ~63u) : qU0;
-    const uint8_t blkV0 = fits64 ? uint8_t(minV & ~63u) : qV0;
+    // 3. Pick target tier (Tier 0: 64x64, Tier 1: 128x128 / 64-aligned straddler, Tier 2: 256x256 full TPage)
+    uint8_t tier = 2u;
+    uint32_t blkSize = 256u;
+    uint8_t blkU0 = 0u;
+    uint8_t blkV0 = 0u;
+    if (fits64) {
+        tier = 0u;
+        blkSize = 64u;
+        blkU0 = s64U0;
+        blkV0 = s64V0;
+    } else if (fits128) {
+        tier = 1u;
+        blkSize = 128u;
+        blkU0 = uint8_t(minU & ~127u);
+        blkV0 = uint8_t(minV & ~127u);
+    } else if (fits128Straddle) {
+        tier = 1u;
+        blkSize = 128u;
+        blkU0 = s128U0;
+        blkV0 = s128V0;
+    }
+
     const uint32_t bTexX = (normPageX + (uint32_t(blkU0) >> shift)) & 1023u;
     const uint32_t bTexY = (normPageY + uint32_t(blkV0)) & 511u;
     const uint32_t bTexW = blkSize >> shift;
@@ -3944,57 +4103,76 @@ static bool LookupOrQueuePreFilterAtlas(
         return false;
     }
 
-    const uint32_t verHash = fits64
-        ? HashSampledVramVersions(normPageX, normPageY, normClutY,
-                                  blkU0, blkV0, uint32_t(blkU0) + 63u, uint32_t(blkV0) + 63u, depthShift)
-        : qVerHash;
+    const uint32_t verHash = HashSampledVramVersions(
+        normPageX, normPageY, normClutX, normClutY,
+        blkU0, blkV0, uint32_t(blkU0) + blkSize - 1u, uint32_t(blkV0) + blkSize - 1u, depthShift);
+    const uint64_t targetKey = MakePreFilterKey(
+        tier, effFilter, depthShift, normPageX, normPageY, normClutX, normClutY, blkU0, blkV0);
 
-    const uint32_t startIdx = (tier == 0u) ? 0u : kPreFilterSmallSlots;
-    const uint32_t endIdx   = (tier == 0u) ? kPreFilterSmallSlots : kPreFilterTotalSlots;
-
-    int reuseSlot = -1;
-    int victimSlot = -1;
-    uint64_t oldestFrame = UINT64_MAX;
-    for (uint32_t i = startIdx; i < endIdx; ++i) {
-        auto& sl = gMtl.preFilterSlots[i];
-        if (sl.valid && sl.filter == effFilter && sl.depthShift == depthShift &&
-            sl.pageX == normPageX && sl.pageY == normPageY &&
-            sl.clutX == normClutX && sl.clutY == normClutY &&
-            sl.blkU0 == blkU0 && sl.blkV0 == blkV0) {
-            if (sl.vramVerHash == verHash) {
-                sl.lastUsedFrame = gMtl.frameCounter;
-                sl.lastUsedBatchEpoch = curEpoch;
-                slotOrigin(i, outAtlasX, outAtlasY);
-                outBlkU0 = blkU0;
-                outBlkV0 = blkV0;
-                outAtlasDim = blkSize * 4u;
-                return true;
-            }
-            if (sl.lastUsedBatchEpoch != curEpoch) {
-                reuseSlot = int(i);
-            }
+    // 4. O(1) hash lookup for exact target tier
+    int targetIdx = -1;
+    bool reuseInPlace = false;
+    const int hitSlot = PreFilterHashFind(targetKey);
+    if (hitSlot >= 0) {
+        auto& sl = gMtl.preFilterSlots[hitSlot];
+        if (sl.vramVerHash == verHash) {
+            sl.lastUsedFrame = gMtl.frameCounter;
+            sl.lastUsedBatchEpoch = curEpoch;
+            slotOrigin(uint32_t(hitSlot), outAtlasX, outAtlasY);
+            outBlkU0 = blkU0;
+            outBlkV0 = blkV0;
+            outAtlasDim = blkSize * 4u;
+            return true;
         }
-        if (sl.lastUsedBatchEpoch != curEpoch) {
-            if (!sl.valid) {
-                if (victimSlot < 0 || gMtl.preFilterSlots[victimSlot].valid) {
-                    victimSlot = int(i);
-                    oldestFrame = 0;
-                }
-            } else if (sl.lastUsedFrame < oldestFrame) {
-                oldestFrame = sl.lastUsedFrame;
-                victimSlot = int(i);
-            }
+        if (sl.lastUsedBatchEpoch == curEpoch) {
+            // Same key was already referenced earlier in this batch epoch and became stale:
+            // fall back cleanly to scalar for this draw instead of inserting a duplicate key.
+            return false;
         }
+        targetIdx = hitSlot;
+        reuseInPlace = true;
     }
 
     // Do not allocate a brand-new atlas tile for a degenerate 1x1 texel primitive
-    if (minU == maxU && minV == maxV) {
+    if (!reuseInPlace && minU == maxU && minV == maxV) {
         return false;
     }
 
-    const int targetIdx = (reuseSlot >= 0) ? reuseSlot : victimSlot;
-    if (targetIdx < 0) {
-        return false;
+    if (!reuseInPlace) {
+        uint32_t startIdx = 0u, endIdx = kPreFilterSmallSlots;
+        if (tier == 1u) {
+            startIdx = kPreFilterSmallSlots;
+            endIdx = kPreFilterSmallSlots + kPreFilterMedSlots;
+        } else if (tier == 2u) {
+            startIdx = kPreFilterSmallSlots + kPreFilterMedSlots;
+            endIdx = kPreFilterTotalSlots;
+        }
+
+        int victimSlot = -1;
+        uint64_t oldestFrame = UINT64_MAX;
+        for (uint32_t i = startIdx; i < endIdx; ++i) {
+            const auto& sl = gMtl.preFilterSlots[i];
+            if (sl.lastUsedBatchEpoch != curEpoch) {
+                if (!sl.valid) {
+                    victimSlot = int(i);
+                    break;
+                }
+                if (sl.lastUsedFrame < oldestFrame) {
+                    oldestFrame = sl.lastUsedFrame;
+                    victimSlot = int(i);
+                }
+            }
+        }
+        if (victimSlot < 0) {
+            return false;
+        }
+        const auto& oldSl = gMtl.preFilterSlots[victimSlot];
+        if (oldSl.valid) {
+            PreFilterHashErase(oldSl.key, int16_t(victimSlot));
+            if (oldSl.tier == 1u && gMtl.preFilterTier1Count > 0u) gMtl.preFilterTier1Count--;
+            else if (oldSl.tier == 2u && gMtl.preFilterTier2Count > 0u) gMtl.preFilterTier2Count--;
+        }
+        targetIdx = victimSlot;
     }
 
     uint32_t ax = 0u, ay = 0u;
@@ -4011,9 +4189,15 @@ static bool LookupOrQueuePreFilterAtlas(
     sl.clutY = normClutY;
     sl.blkU0 = blkU0;
     sl.blkV0 = blkV0;
+    sl.key = targetKey;
     sl.vramVerHash = verHash;
     sl.lastUsedFrame = gMtl.frameCounter;
     sl.lastUsedBatchEpoch = curEpoch;
+    if (!reuseInPlace) {
+        PreFilterHashInsert(targetKey, int16_t(targetIdx));
+        if (tier == 1u) gMtl.preFilterTier1Count++;
+        else if (tier == 2u) gMtl.preFilterTier2Count++;
+    }
 
     PSXPreFilterBakeParams bp{};
     bp.src_info = {
@@ -5210,9 +5394,10 @@ bool rhi_metal_open(bool is_pal) {
     gMtl.pendingTrackerConfig.store(false, std::memory_order_relaxed);
     gMtl.pendingTrackerReload.store(false, std::memory_order_relaxed);
     gMtl.texTrackerSyncedOnce = false;
-    std::memset(gMtl.pageVersion, 0, sizeof(gMtl.pageVersion));
-    std::memset(gMtl.clutRowVersion, 0, sizeof(gMtl.clutRowVersion));
+    std::memset(gMtl.tileVersion, 0, sizeof(gMtl.tileVersion));
+    std::memset(gMtl.clutChunkVersion, 0, sizeof(gMtl.clutChunkVersion));
     std::memset(gMtl.texClassCache, 0, sizeof(gMtl.texClassCache));
+    std::memset(gMtl.texClassCacheVictim, 0, sizeof(gMtl.texClassCacheVictim));
     InvalidatePreFilterCache();
     gMtl.preFilterBatchEpoch = 1;
     gMtl.vramShadow.assign(kVramW * kVramH, 0u);
@@ -5514,7 +5699,7 @@ void rhi_metal_prepare_frame(void) {
     }
 #endif
 
-    // Reclaim the 32 MiB pre-filter atlas immediately if user switched away from SABR/xBR/xBRZ
+    // Reclaim the 88 MiB pre-filter atlas immediately if user switched away from SABR/xBR/xBRZ
     if (gMtl.preFilterAtlasTex &&
         gMtl.cfg.texture_filter != NEO_PS1_TEXFILTER_SABR &&
         gMtl.cfg.texture_filter != NEO_PS1_TEXFILTER_XBR &&
