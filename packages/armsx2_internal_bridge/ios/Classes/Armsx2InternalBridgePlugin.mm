@@ -395,7 +395,7 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
   if (skin == nil) return;
   const BOOL hiddenByPolicy = NeoTouchControlsShouldHide(@"ps2", self.controllerMonitor.connected,
                                                          self.touchControlsVisible, self.closing, self.touchEditing);
-  const BOOL shown = skin.layoutActive && !hiddenByPolicy;
+  const BOOL shown = skin.layoutActive && !hiddenByPolicy && !self.touchEditing;
   const BOOL interactive = shown && self.presentedViewController == nil && !self.closing;
   if (!interactive) [skin releaseAllInputs];
   skin.hidden = !shown;
@@ -469,6 +469,7 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
   }
   self.touchEditing = YES;
   [self resetInput];
+  [self syncSkinOverlay];
   self.controlsView.userInteractionEnabled = NO;
   self.controlsView.hidden = NO;
   NeoTouchLayoutEditor* editor = [[NeoTouchLayoutEditor alloc] initWithHost:self.controlsView
@@ -1746,6 +1747,7 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
           bridge.menuOpening = NO;
           if (bridge.gameController != owner || bridge.stopInProgress) return;
           owner.controlsView.userInteractionEnabled = YES;
+          [owner applyTouchVisibility];
           [owner.translationSession setPaused:NO];
           dispatch_async(bridge->_runtimeQueue, ^{
             if (bridge.api && bridge.gameController == owner && !bridge.stopInProgress)
