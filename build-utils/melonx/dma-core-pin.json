@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "df3f585f2547bc03878c9b4dfa7353b4b3d0e322",
-  "run": 51077957979,
-  "job": 157715240714,
+  "source": "9957024842fbf0539ea5924486f073988d92cf2a",
+  "run": 51114173381,
+  "job": 157842176551,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 17557430343,
-  "name": "MeloNX-engine-df3f585f2547bc03878c9b4dfa7353b4b3d0e322",
-  "bytes": 105495714,
-  "sha256": "6f8dfb0649b1c8da910c5e0cf31c4caf3028b0d7f428f0f11c45cb3193d4e7b6",
-  "expiresAt": "2027-03-22T14:08:21Z",
+  "artifact": 17571752367,
+  "name": "MeloNX-engine-9957024842fbf0539ea5924486f073988d92cf2a",
+  "bytes": 105514335,
+  "sha256": "074e65ef51d69cd4be271dd72da5d56d045df07eb46aae7283b9c59041b058b0",
+  "expiresAt": "2027-03-22T16:47:59Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "0dfbc2db2cea9ab69f900ab3dadc70ff38238152daeefde939999fbc4529a1a5",
-      "bytes": 42942056
+      "sha256": "78a44c49eb695c24279410edae18de71afae8c4cd500698a185cb60b6204cec6",
+      "bytes": 42958568
     },
     "iossimulator-arm64": {
-      "sha256": "5dec072147ad54aa07c8ce588a0285ffc39d4001f7da6d3ce642363a9df2e1c2",
-      "bytes": 43193608
+      "sha256": "1c6b3c2ee1f0c2990fea1ad1f0c1cf65229954c849127efe4c97cc9b99340562",
+      "bytes": 43210168
     }
   },
   "identities": {
-    "ios-arm64": "3f4b199673273d1a9745b9d5d592a8d993d0bd8b1002a6fd066842cf536f5d84",
-    "iossimulator-arm64": "6ffa7ea97961c1d1aef0d5386265e25673607c44b1b4bc932c99076fd4d6a289"
+    "ios-arm64": "d20f3a06b04419391e9cd367f1cd187ecec8164e82b9199e6715d14a2dcf83be",
+    "iossimulator-arm64": "f54e57fb66df6cc80f4afb2b5a58ce8eed77ec0ad3e9e076b07d7d51cc6fa436"
   },
-  "contractSha256": "4228de54a8b2b99f9d53c79e0ec27568e84df18ba334013aafaace9f04ca4fed",
-  "resultSha256": "8dc6d36afceb2ccbd61251b4b5dd97824744b2c1d5426b49731b29461e464be3",
-  "packagedFingerprint": "2cf67215e64f1f20629074ab3d851b4186c8c477626be42e606c71049c712cb0",
+  "contractSha256": "ea41b4e6d99de1219eff37be0fe74118c0beb2d932eba4b4fae9e0ffa41565ab",
+  "resultSha256": "12e80b0a8fc370f04d259ac51771087122e898e74938d5a9b4859dae5ce535c5",
+  "packagedFingerprint": "67a4354af0650cc1612cfbdbaf94fbc11a2fd1dbe227a09f81b62483429ded09",
   "replaces": {
-    "source": "ae41e784b5281f51b252e3da9ff5b05d26e259ca",
-    "run": 51065599397,
-    "artifact": 17551132328,
-    "packagedFingerprint": "f33bc1381852741723a3f183239ecd641dc94137a43330b3161619ae3d89c116",
-    "reason": "Segment 58 RAM audit on physical iPhone 16 Pro (IPA 964, Hogwarts Legacy 0100F7E00C70E000, pid 29900, footprint 4,289 MiB, device 1,095 MiB / peak 1,593 MiB, avail 6-7%, trims=11, managed heap 725 MiB / 785 MiB committed, heaps 116 at 186.1/232.0 MiB, textures p=6270/866.7 MiB vs TextureCache 150 MiB + pool-only 264 MiB, tboFb=28-32 MiB, MoltenVK default & fallback intact, 94 C-ABI): (1) 6b08ab0e6 paginates MetalTextureArray and MetalImageArray into 1,024-entry SOH pages with lazy sampler tables (eliminating ~46.5 MiB .NET LOH allocations and fixing LargeBackendBytes accounting) and removes redundant textureResourceIds/samplerResourceIds C++ vectors while growing slotResources/slotTextureHandles/fallbackTextureHandles lazily in 4,096-slot chunks (saving ~57 MiB native C++ heap on 524,288-slot arrays, ~103 MiB combined); (2) e3da67651 fixes EstimateTextureBytes 2.25x-9x ASTC overcount via exact per-mip block layout and real hardware allocatedSize/sa.size accounting, routes all compressed private textures <=512 KiB (excluding uncompressed BC6H) into 4 MiB MTLHeaps (up from 2 MiB) using best-fit over active heaps first so draining heaps empty and reclaim cleanly (0 empty heaps kept at avail<=10%), and marks retired idle tboFallbackPool buffers MTLPurgeableStateVolatile (up to 32 MiB instantly reclaimable by iOS with zero-alloc reuse when intact); (3) 461a45b89 adds fail-closed adapter adapt_memory_pressure_backoff.py on GpuContext.cs backing off low-yield (<8 MiB) flush-free Warning trims to 30 s and 0-candidate ReleaseColdTextures scans to 60 s when process headroom >=1.5 GiB and device >=6% (keeping Critical, <=5%, and <1.5 GiB immediate) and allows zero-XPC Metal 4 AOT preload down to avail>=5% when process headroom >=1 GiB in MetalShaderProgram.cs; (4) de3fa511b + 05ea3500d add real-Metal probe checks 46a-46d in rbx_metal_rhi_probe.mm; (5) df3f585f2 syncs dma-core-contract.json. Audit note on memoryless=0: Switch guest textures (including depth and MSAA) can be sampled via texelFetch/post-process or span mid-pass EndActiveRenderPass flushes, so guest targets are intentionally kept MTLStorageModePrivate to guarantee zero visual corruption. Verified locally & CI: melonx_metal_rhi_contract_test (94 C-ABI), melonx_adapter_control_order_test (243 adapters), melonx_dma_core_contract_test (609/609), check_official_guard, MeloNX Metal RHI checks (run 51078611753 green in 6m11s on 05ea3500d: macOS GPU probe Phases 0-4 incl. 46a-46d + iOS/sim archives + .NET 10), MeloNX embedded engine (run 51077957979 green in 17m03s on df3f585f2: ios-arm64 42,942,056 B, iossimulator-arm64 43,193,608 B, ABI + 2/2 ARM64 simulator sessions). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
+    "source": "df3f585f2547bc03878c9b4dfa7353b4b3d0e322",
+    "run": 51077957979,
+    "artifact": 17557430343,
+    "packagedFingerprint": "2cf67215e64f1f20629074ab3d851b4186c8c477626be42e606c71049c712cb0",
+    "reason": "Segments 59-62 attack plan + Post-IPA 965 3-axis RAM consolidation on Hogwarts Legacy (0100F7E00C70E000, IPA 965 / df3f585f2, pid 31936, MoltenVK default & automatic fallback intact, 94 C-ABI): (A) Segments 59-62 fixes: e2067f047 lock-free refcount guard on NativeContext teardown in adapt_lightningjit_arm64_quasinative.py preventing 0x32c NULL deref shutdown crash; ba36de207 separates buffer-texture slots and guards scalar bindings from stale texture arrays fixing type=9/want=7 (set=2 arg=0) black-character skips (4,203 skips) + probe #47 (f59f83078 asserts dropDraw=0); 45d8debee reduces DrawIndexed/BufferSetData/TextureSetStorage CPU overhead and Metal 4 barriers + probe #48; 9a27a02f8 adds adapt_metal_separate_stage_bindings_and_alloc_trims.py (ArrayBindDedupPolicy.SeparateComputeTextureSlots on MetalRenderer only, FreeSlabs 8->16) reducing GPU.MainThread graphics/compute rebinds and allocs; 4a5c4ff4f adds TryFastSignalSyncWithoutCmdLocked avoiding empty command buffers on SyncSignal/SyncWait + probe #49; b85377d77 syncs dma-core-contract.json. (B) Post-IPA 965 3-axis RAM consolidation: 7b56a35bb replaces dead minIdleFrames=18000 cold-shader eviction with wall-clock _lastUsedMs eviction (graphics + deferred compute + never-drawn AOT), lowers MaxRetainedAotPrograms 2560->768 and MaxRetainedAotStageOnlyPrograms 1024->256, pauses AOT at deviceAllocatedBytes>=900 MiB, triggers VRAM-aware trims >=1,050 MiB, adds RecycleIdleMetal4CommandAllocatorsLocked(ctx, 4u) on hardPressure, tightens compiledShaderCache keeps (0/32/64), clears argTemplateScratchPool, marks remaining ring pools volatile under critical/hardPressure, drains deferred retirements, and commits MTLResidencySet removals + probe #50; 3fcad395c adds adapt_ram_consolidation_gc_and_teardown.py (selective LOH/Gen2 compaction in EmbeddedHeapCompaction.OnPoll, hard-pressure TextureBindingsArrayCache tier at device<=6% 160/12000 and <=10% 384/30000, responsive 15 s cold-scan backoff and 128 MiB/512 budget at device<=6%, ThreadedArrayPoolCleanup.ClearAll() and CompactOnce on both teardown blocking Gen2+LOH collections); 71275417d purges native malloc zones (malloc_zone_pressure_relief) at DeviceDestroy and preLaunch in MeloNXInternalBridgePlugin.swift; 995702484 syncs dma-core-contract.json (396 preparationInputs, 317 preparedMembers). Safety invariants preserved: memoryless=0 on Switch guest targets (sampling/mid-pass flush safety), no madvise on TXM W^X JIT arena (DualMappedJitAllocator.RwPtr untouched), MoltenVK default & automatic fallback intact. Verified locally & CI: MeloNX Metal RHI checks (run 51114173491 green in 4m34s: contract + all 50 macOS 26 GPU probes incl. #47-#50 + iOS/sim archives + .NET 10), MeloNX embedded engine (run 51114173381 green in 13m30s: ios-arm64 42,958,568 B, iossimulator-arm64 43,210,168 B, ABI + 2/2 ARM64 simulator guest SVC sessions, artifact 17571752367). Transparency note: MeloNX native session host (run 51114173445) compiled Swift host and passed native ABI/audio/folder-access checks, failing only on a pre-existing shallow-checkout bug in test/melonx_presentation_test.py:44 (git show exit 128 on actions/checkout@v4). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
   }
 }
