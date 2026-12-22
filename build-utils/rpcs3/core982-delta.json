@@ -1,11 +1,11 @@
 {
   "schema": 1,
   "marker": "REWINDBOX_CORE982",
-  "status": "folded into the canonical delta for RPCS3 Core 982 (part 2/5: P0 visual fix for GTA V Snow 16x16 black/yellow HDR bloom blocks — MTLMathModeSafe FS, per-MRT bitpack taint, IEEE-754 bit-level NaN/Inf + [-512,512] clamp, archive v6 + M5 tests; compile only, nothing measured on a device)",
+  "status": "folded into the canonical delta for RPCS3 Core 982 (part 3/5: TEXVAL943 intra-frame static texture revalidation skip across mid-frame PUT/put_patched/non-waited acquire storms with last_strong_epoch barrier; compile only, nothing measured on a device)",
   "upstream_commit": "22f1152783cef1f7e04af7b1c895173e28fd5b03",
   "base_canonical_patch_sha256": "a63b964354acb157f99fa9ba4787e18e19faf2473eb90b5710134bf9a88cdaaf",
   "patch": "build-utils/rpcs3/core982-delta.patch",
-  "patch_sha256": "a912ddc2b64715a2c7a09695ed7322d4ae9745ad419733eba5b51f4dda0c4570",
+  "patch_sha256": "1adb230e5974589702083f34f862cbfbed4cc704c2d5e6b7d9d14b506d466424",
   "abi_version": 30,
   "abi_version_changed": false,
   "exports_added": [
@@ -189,10 +189,10 @@
     "rpcs3/Emu/GDB.cpp": "6cc4d97fa8ac678d5002c9194fa4bd9efcdcca02b065d642ad6d38c84ab8a0d7",
     "rpcs3/Emu/Memory/vm.cpp": "355cc32cc1b7aab5edded44962dc18340fb2b1f8e9cc4b49aa00380e634187ab",
     "rpcs3/Emu/Memory/vm_locking.h": "348eddaa38f72f84983551346f9560b42023ee27decd745c9c43fc480b7df6ec",
-    "rpcs3/Emu/RSX/Common/texture_cache.cpp": "d54f93060e546e1bab9f7c2f0ff362a52681cf4112f3e1510260ae0e8692bc15",
-    "rpcs3/Emu/RSX/Common/texture_cache.h": "29c747003e3710fb08a816a171da7ebcdccb1b3d9a8054750d2ecb31e26c95bf",
+    "rpcs3/Emu/RSX/Common/texture_cache.cpp": "67d5c833a4b4a37d642cfc395143cd945f91a88d976334c4ac9a987a545bc7db",
+    "rpcs3/Emu/RSX/Common/texture_cache.h": "b090e6b47f6d453d152d89e86b4a9b427931e901e8e2f43bbf215884b5d3937a",
     "rpcs3/Emu/RSX/Common/texture_cache_predictor.h": "ba738273ce763dd5dce8f6183c7712613536b38f1dfa51deb5e7195cacdfee81",
-    "rpcs3/Emu/RSX/Common/texture_cache_utils.h": "08f5c121c935d0ea1fe2ca4caea0326bbcf384aa2b3c145904af875152717702",
+    "rpcs3/Emu/RSX/Common/texture_cache_utils.h": "61b47f3658a2a8cb734d6efc98bc791223803e87985b014521ce09e9b1aeab73",
     "rpcs3/Emu/RSX/Host/MM.cpp": "052c4c1d008de62f3c7399db5a66a625d6e57a11d5d9501059fe9ef1365b631e",
     "rpcs3/Emu/RSX/Metal/MTLAPI.h": "8feaf1ac0cc5d7414ef29551d71a88c9ba2a187dd22e3fe6fa6a6b84c708a313",
     "rpcs3/Emu/RSX/Metal/MTLAPIApple.mm": "1dedc54ba678d5014fd8f6dca5bb6a42371610a299b76aef917f301b8ec71351",
@@ -255,7 +255,7 @@
     "rpcs3/Emu/RSX/NV47/HW/nv0039.cpp": "8c2cf7220d699f3c2258e26661dcd67a3a245616abab2ca2d7b3358824b24b63",
     "rpcs3/Emu/RSX/NV47/HW/nv3089.cpp": "21af198ecd3ba08afdfa6b86918d09c90373c86d305a46b6c2dcfa100830a490",
     "rpcs3/Emu/RSX/NV47/HW/nv308a.cpp": "6ee80258b0715d5af9f481125700a89b115b4a2c81d8abb7cfde6a072d86e0d5",
-    "rpcs3/Emu/RSX/NV47/HW/nv406e.cpp": "13ea055c18e218268ea3b020cf32ecea3f345bcb48c9fc9e9756f575a6a6bf47",
+    "rpcs3/Emu/RSX/NV47/HW/nv406e.cpp": "2034b8273d5a2ab98c303eff20844e54af724533e01766ba151b60d673e4402d",
     "rpcs3/Emu/RSX/NV47/HW/nv4097.cpp": "ad1cc91aa488957d8d9e0c9dcbc882866b5cad54cf7049e1ff2761b5e421585e",
     "rpcs3/Emu/RSX/NV47/HW/nv47_sync.hpp": "e4e788defd5d5a083cfb452857c61d4470564fdac97d570ae81784ce358e26bb",
     "rpcs3/Emu/RSX/Overlays/overlay_controls.cpp": "e45ad397d79441a5ec32c0e1a3305cfb967b16108230a8ed14fe500d5d503ef6",
@@ -403,7 +403,7 @@
     "rpcs3/ios/IOSTextureHash.h": "56e37128d936ecc54bc9a4f52a8d10d6d408a119999cc05848611bad0771cf5c",
     "rpcs3/ios/IOSTextureLookupMemo.h": "19dce6f80fd9e4fcd20e4a09fcd3012012d316eec2d8494d9e6f422e418a1e8c",
     "rpcs3/ios/IOSTexturePrehash.h": "1dffc71da8e18b4d5441501d3f3253f1c7c5bbea2957201f85c4ae1cf2bb7301",
-    "rpcs3/ios/IOSTextureValidationProfile.h": "6517c4ad74a053a11fbae68b57f468fc7fa7eaa4c6f7cddc625a28ee32426648",
+    "rpcs3/ios/IOSTextureValidationProfile.h": "15ca71abd909b0de249e344c0978ade1f2fe453dddf0fb701d64aa44cded64ae",
     "rpcs3/ios/IOSThermalGovernor955.h": "698597f79a9c4c53491ad314e0e0db36fef57cf128282a11dd3ba3e2c30c22ee",
     "rpcs3/ios/IOSThermalPolicy931.h": "1fc271d653f2c1c33aa402edd022d7baea8a78b723781bc8d4c8830192e7c609",
     "rpcs3/ios/IOSThreadOrchestrator.h": "5af769dde0283d5e5b2e9eda1780a8bb0a56648a0281a05de4e06e90053be0b1",
@@ -1045,7 +1045,7 @@
     "core979": "As Core 978 (Vulkan default, Metal 4 opt-in, FrameGen OFF under Automatic, Relaxed+Fast RSX math with Safe+Precise internal passes & IEEE sanitization, boolean ZCULL queries, TEXMEMO660 scoped fault invalidation), adding Metal 4 ZCULL pass-boundary early submit fix, lock-free guest readback fence wait & direct flush, WAR MTL4VisibilityOptionNone barriers + full-rect blit DontCare load, and TBDR per-plane stencil-only depth-RO pass preservation + multi-rect clear elision; compile only, nothing measured on a device.",
     "core980": "As Core 979 (Vulkan default, Metal 4 opt-in, FrameGen OFF under Automatic, boolean ZCULL queries, WAR MTL4VisibilityOptionNone barriers, TBDR per-plane stencil-only depth-RO), adding Segment 16 P0-P4 fixes: (P0) restrict Metal non-bitpack exemption to 32-bit exports + tighten _mtl_sanitize_color clamp to [-16384,16384] + MTLMathFloatingPointFunctionsPrecise with archive v5 eliminating 16x16 black/yellow FP16 bloom blocks; (P1) re-scan fault_range on tag drift inside texture_cache::try_flush_unchanged() keeping guest readback flushes off rsx__thread; (P2) streaming non-temporal PLDL1STRM prefetch in AES-128 texture hash; (P3) skip wasted write_barrier()/inherited/typeless/clear_memory passes on full-surface MTLGSRender::clear_surface() + empty-scissor guard; (P4) re-enable Nominal saturation-gated proactive 2P+4E SPU governor tiers 1-2 with QOS_CLASS_DEFAULT(-8) & FPS guard; compile only, nothing measured on a device.",
     "core981": "As Core 980 (Vulkan default, Metal 4 opt-in, FrameGen OFF under Automatic, FP16 bloom sanitization + archive v5, tag-drift guest readback rescan, PLDL1STRM AES-128 hash prefetch, full-surface clear_surface write_barrier elision, Nominal proactive SPU governor tiers 1-2), adding: (1) IOSThermalGovernor955 downward load hysteresis + 3 s load-drop streak + preserved validation & ref_fps re-anchor on load-driven step-downs preventing Seg 17 W58/W61->W62->W63 tier 2->1->0 Snow cascade; (2) REWINDBOX_TEMP_PROBE_981 temporary 1-IPA attribution probe (to be removed after measurement) logging native Metal 4 MTL4CommitOptions/MTL4CommitFeedback GPUStartTime/GPUEndTime, RSX pass depth-RO/unused & device-barrier breakdown, stalled RSX-thread readback origin/addr/dims, draw CPU sub-stages, clear_image color bytes, and top inherited/typeless pairs; compile only, nothing measured on a device.",
-    "core982": "As Core 982 (1/5), adding P0 visual fix for Segment 18 GTA V Snow 16x16 black/yellow HDR bloom blocks: MTLMathModeSafe+Precise on RSX fragment shaders, per-MRT bitpack taint tracking, bit-level IEEE-754 NaN/Inf check + [-512,512] clamp, archive format v6, and host unit tests; compile only."
+    "core982": "As Core 982 (2/5), adding TEXVAL943 intra-frame static texture revalidation skip (clean_frames>=2, validated_frame==cur_frame, validated_epoch>=last_strong_epoch, !prehash_bypass) with full re-hash on every new frame, strong epoch, waited acquire, and scoped RSX write; compile only."
   },
   "folded_into_canonical_delta": true,
   "core_build_run": false,
@@ -1053,9 +1053,12 @@
   "iphone_validation_run": false,
   "increment_from_core981": {
     "patch": "build-utils/rpcs3/core982-from-981.patch",
-    "patch_sha256": "82912121c579448d86166cf3858b7bdcce1a879046ba7f77049ea726fbfe2fad",
-    "review": "Core 982 (2/5): P0 visual fix for GTA V Snow 16x16 black/yellow HDR bloom blocks across 4 Metal files + M5 unit tests.",
+    "patch_sha256": "a62fdf9efc4db227ceee6629df68791eca71f1ae49c07a81f44cce83f5d6a959",
+    "review": "Core 982 (3/5): eliminates redundant intra-frame static texture re-hashing under GTA V Snow put_patched/acquire/put storms (2,950 MiB/5 s / 8.7 ms/f in Seg 18).",
     "files_modified": [
+      "rpcs3/Emu/RSX/Common/texture_cache.cpp",
+      "rpcs3/Emu/RSX/Common/texture_cache.h",
+      "rpcs3/Emu/RSX/Common/texture_cache_utils.h",
       "rpcs3/Emu/RSX/Metal/MTLAPI.h",
       "rpcs3/Emu/RSX/Metal/MTLAPIApple.mm",
       "rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp",
@@ -1069,9 +1072,14 @@
       "rpcs3/Emu/RSX/Metal/MTLRenderTargets.cpp",
       "rpcs3/Emu/RSX/Metal/MTLTexture.cpp",
       "rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp",
-      "rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp"
+      "rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp",
+      "rpcs3/Emu/RSX/NV47/HW/nv406e.cpp",
+      "rpcs3/ios/IOSTextureValidationProfile.h"
     ],
     "files_after_sha256": {
+      "rpcs3/Emu/RSX/Common/texture_cache.cpp": "67d5c833a4b4a37d642cfc395143cd945f91a88d976334c4ac9a987a545bc7db",
+      "rpcs3/Emu/RSX/Common/texture_cache.h": "b090e6b47f6d453d152d89e86b4a9b427931e901e8e2f43bbf215884b5d3937a",
+      "rpcs3/Emu/RSX/Common/texture_cache_utils.h": "61b47f3658a2a8cb734d6efc98bc791223803e87985b014521ce09e9b1aeab73",
       "rpcs3/Emu/RSX/Metal/MTLAPI.h": "8feaf1ac0cc5d7414ef29551d71a88c9ba2a187dd22e3fe6fa6a6b84c708a313",
       "rpcs3/Emu/RSX/Metal/MTLAPIApple.mm": "1dedc54ba678d5014fd8f6dca5bb6a42371610a299b76aef917f301b8ec71351",
       "rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp": "790a618d72ff9d35b4937f80e81320259a7ad0c0c05b2a08095f2c49db323e6f",
@@ -1085,7 +1093,9 @@
       "rpcs3/Emu/RSX/Metal/MTLRenderTargets.cpp": "f6621c68952dbbd81fd0d08ce8910435a31a7699a3e4182f616d998aba78adcf",
       "rpcs3/Emu/RSX/Metal/MTLTexture.cpp": "2d0cc15acff0e0d905d30dbe7927fb92968961a6a633fba3ae7fb344d05762c0",
       "rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp": "4320d3c2418eded8ffa0b008d77a321eefdb5aed42e65a72b5cb4529c438d9d3",
-      "rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp": "ffe40adfad1978200488903bf563857b5c6166d788d80043924bc1fb1752d97f"
+      "rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp": "ffe40adfad1978200488903bf563857b5c6166d788d80043924bc1fb1752d97f",
+      "rpcs3/Emu/RSX/NV47/HW/nv406e.cpp": "2034b8273d5a2ab98c303eff20844e54af724533e01766ba151b60d673e4402d",
+      "rpcs3/ios/IOSTextureValidationProfile.h": "15ca71abd909b0de249e344c0978ade1f2fe453dddf0fb701d64aa44cded64ae"
     },
     "new_files": []
   }

@@ -86147,7 +86147,7 @@ index 8171927..ceb4bce 100644
  
  	protected:
 diff --git a/rpcs3/Emu/RSX/Common/texture_cache.cpp b/rpcs3/Emu/RSX/Common/texture_cache.cpp
-index 6b30665..29e7c37 100644
+index 6b30665..3850962 100644
 --- a/rpcs3/Emu/RSX/Common/texture_cache.cpp
 +++ b/rpcs3/Emu/RSX/Common/texture_cache.cpp
 @@ -9,7 +9,23 @@
@@ -86643,18 +86643,20 @@ index 6b30665..29e7c37 100644
  #endif
  
  namespace rsx
-@@ -64,6 +542,10 @@ namespace rsx
+@@ -64,6 +542,12 @@ namespace rsx
  		{
  			mem_hash = 0;
  		}
 +#ifdef RPCS3_IOS
 +		validated_epoch = 0;
 +		prehash_bypass = false;
++		validated_frame = 0;
++		clean_frames = 0;
 +#endif
  	}
  
  	void buffered_section::invalidate_range()
-@@ -102,7 +584,15 @@ namespace rsx
+@@ -102,7 +586,17 @@ namespace rsx
  		}
  		else if (new_prot != utils::protection::rw)
  		{
@@ -86664,23 +86666,27 @@ index 6b30665..29e7c37 100644
 +			rpcs3::ios::tex_epoch_filter955::global_tracker().note_validation();
 +			mem_hash = fast_hash_internal();
 +			validated_epoch = epoch;
++			validated_frame = rpcs3::ios::texture_validation::current_validation_frame();
++			clean_frames = 0;
 +#else
  			mem_hash = fast_hash_internal();
 +#endif
  		}
  
  		protection = new_prot;
-@@ -165,6 +655,9 @@ namespace rsx
+@@ -165,6 +659,11 @@ namespace rsx
  		protection = utils::protection::rw;
  		confirmed_range.invalidate();
  		locked = false;
 +#ifdef RPCS3_IOS
 +		validated_epoch = 0;
++		validated_frame = 0;
++		clean_frames = 0;
 +#endif
  	}
  
  	const address_range32& buffered_section::get_bounds(section_bounds bounds) const
-@@ -189,27 +682,8 @@ namespace rsx
+@@ -189,27 +688,8 @@ namespace rsx
  		auto src = get_ptr<const char>(hash_range.start);
  
  #ifdef RPCS3_IOS
@@ -86710,7 +86716,7 @@ index 6b30665..29e7c37 100644
  #else
  		const auto cycles = hash_length / 8;
  		auto rem = hash_length % 8;
-@@ -230,12 +704,14 @@ namespace rsx
+@@ -230,12 +710,14 @@ namespace rsx
  			{
  				hash = rpcs3::hash64(hash, *reinterpret_cast<const u32*>(src));
  				src += 4;
@@ -86725,7 +86731,7 @@ index 6b30665..29e7c37 100644
  			}
  
  			while (rem--)
-@@ -259,6 +735,30 @@ namespace rsx
+@@ -259,6 +741,30 @@ namespace rsx
  		return (protection_strat == section_protection_strategy::lock);
  	}
  
@@ -86756,7 +86762,7 @@ index 6b30665..29e7c37 100644
  	bool buffered_section::sync() const
  	{
  		if (protection_strat == section_protection_strategy::lock || !locked)
-@@ -266,7 +766,76 @@ namespace rsx
+@@ -266,7 +772,107 @@ namespace rsx
  			return true;
  		}
  
@@ -86767,6 +86773,20 @@ index 6b30665..29e7c37 100644
 +		rpcs3::ios::tex_epoch_filter955::global_tracker().note_validation();
 +		if (epoch && validated_epoch == epoch)
 +		{
++			rpcs3::ios::texture_validation::epoch_skips.fetch_add(1, std::memory_order_relaxed);
++			rpcs3::ios::texture_validation::epoch_skip_bytes.fetch_add(get_confirmed_range().length(), std::memory_order_relaxed);
++			return true;
++		}
++
++		// Core 982: static hashed textures proven intact across >= 2 distinct frames and already hashed once
++		// in this frame skip redundant intra-frame re-hashing across mid-frame PUT / put_patched / non-waited
++		// acquire storms. Any strong epoch (flush/invalidate/frame_end/waited acquire/RSX write), reset_validation(),
++		// or new frame forces a full content hash immediately.
++		const u64 cur_frame = rpcs3::ios::texture_validation::current_validation_frame();
++		if (epoch && !prehash_bypass && clean_frames >= 2 && validated_frame == cur_frame &&
++			rpcs3::ios::texture_validation::intra_frame_static_skip_allowed(validated_epoch))
++		{
++			validated_epoch = epoch;
 +			rpcs3::ios::texture_validation::epoch_skips.fetch_add(1, std::memory_order_relaxed);
 +			rpcs3::ios::texture_validation::epoch_skip_bytes.fetch_add(get_confirmed_range().length(), std::memory_order_relaxed);
 +			return true;
@@ -86822,6 +86842,23 @@ index 6b30665..29e7c37 100644
 +
 +		const bool unchanged = (hash == mem_hash);
 +		validated_epoch = unchanged ? epoch : 0;
++		if (unchanged)
++		{
++			if (was_bypass)
++			{
++				clean_frames = 0;
++			}
++			else if (validated_frame != cur_frame && clean_frames < 0xFFFFu)
++			{
++				++clean_frames;
++			}
++			validated_frame = cur_frame;
++		}
++		else
++		{
++			validated_frame = 0;
++			clean_frames = 0;
++		}
 +		// REWINDBOX_TEXVAL_CENSUS_943 (ios/IOSTextureValidationProfile.h): counted, not changed.
 +		{
 +			rpcs3::ios::texture_validation::census_validation(range.start, range.length(), prehashed, unchanged);
@@ -86834,7 +86871,7 @@ index 6b30665..29e7c37 100644
  
  	namespace blit_engine_helpers
 diff --git a/rpcs3/Emu/RSX/Common/texture_cache.h b/rpcs3/Emu/RSX/Common/texture_cache.h
-index 0fa80b2..3e7b9bc 100644
+index 0fa80b2..e3fa62f 100644
 --- a/rpcs3/Emu/RSX/Common/texture_cache.h
 +++ b/rpcs3/Emu/RSX/Common/texture_cache.h
 @@ -12,6 +12,18 @@
@@ -87159,7 +87196,7 @@ index 0fa80b2..3e7b9bc 100644
  		texture_cache() : m_storage(this), m_predictor(this)
  		{
  #ifdef RPCS3_IOS
-@@ -1860,6 +2054,30 @@ namespace rsx
+@@ -1860,6 +2054,31 @@ namespace rsx
  
  		virtual void on_frame_end()
  		{
@@ -87186,11 +87223,12 @@ index 0fa80b2..3e7b9bc 100644
 +			// CELL581_TEXTURE_PREHASH: this frame's validations predict the next frame's.
 +			rpcs3::ios::texture_prehash::end_frame();
 +			rpcs3::ios::texture_residency::advance_frame();
++			rpcs3::ios::texture_validation::advance_validation_frame();
 +#endif
  			// Must manually release each cached entry
  			for (auto& entry : m_temporary_subresource_cache)
  			{
-@@ -1871,7 +2089,7 @@ namespace rsx
+@@ -1871,7 +2090,7 @@ namespace rsx
  			reset_frame_statistics();
  		}
  
@@ -87199,7 +87237,7 @@ index 0fa80b2..3e7b9bc 100644
  		rsx::simple_array<section_storage_type*> find_texture_from_range(const address_range32 &test_range, u32 required_pitch = 0, u32 context_mask = 0xFF)
  		{
  			rsx::simple_array<section_storage_type*> results;
-@@ -1887,7 +2105,7 @@ namespace rsx
+@@ -1887,7 +2106,7 @@ namespace rsx
  						continue;
  					}
  
@@ -87208,7 +87246,7 @@ index 0fa80b2..3e7b9bc 100644
  					{
  						continue;
  					}
-@@ -1903,6 +2121,29 @@ namespace rsx
+@@ -1903,6 +2122,29 @@ namespace rsx
  		section_storage_type *find_texture_from_dimensions(u32 rsx_address, u32 format, u16 width = 0, u16 height = 0, u16 depth = 0, u16 mipmaps = 0)
  		{
  			auto &block = m_storage.block_for(rsx_address);
@@ -87238,7 +87276,7 @@ index 0fa80b2..3e7b9bc 100644
  			for (auto &tex : block)
  			{
  				if constexpr (check_unlocked)
-@@ -2048,6 +2289,9 @@ namespace rsx
+@@ -2048,6 +2290,9 @@ namespace rsx
  				return;
  
  			std::lock_guard lock(m_cache_mutex);
@@ -87248,7 +87286,7 @@ index 0fa80b2..3e7b9bc 100644
  			invalidate_range_impl_base(cmd, rsx_range, invalidation_cause::committed_as_fbo, {}, std::forward<Args>(extras)...);
  		}
  
-@@ -2165,6 +2409,50 @@ namespace rsx
+@@ -2165,6 +2410,50 @@ namespace rsx
  			return invalidate_range_impl_base(cmd, range, cause, on_data_transfer_completed, std::forward<Args>(extras)...);
  		}
  
@@ -87299,7 +87337,7 @@ index 0fa80b2..3e7b9bc 100644
  		template <typename ...Args>
  		bool flush_all(commandbuffer_type& cmd, thrashed_set& data, std::function<void()> on_data_transfer_completed = {}, Args&&... extras)
  		{
-@@ -2321,6 +2609,208 @@ namespace rsx
+@@ -2321,6 +2610,208 @@ namespace rsx
  			return evicted_set.violation_handled;
  		}
  
@@ -87508,7 +87546,7 @@ index 0fa80b2..3e7b9bc 100644
  		// Expands a _3d_unwrap descriptor into the explicit slice list used by _3d_gather.
  		static void expand_3d_unwrap_sections(rsx::simple_array<copy_region_descriptor>& sections, const deferred_subresource& desc, u8 level)
  		{
-@@ -2397,6 +2887,16 @@ namespace rsx
+@@ -2397,6 +2888,16 @@ namespace rsx
  					if (desc.op == deferred_request_command::copy_image_dynamic)
  						update_image_contents(cmd, It->second.second, desc);
  
@@ -87525,7 +87563,7 @@ index 0fa80b2..3e7b9bc 100644
  					return It->second.second;
  				}
  			}
-@@ -2522,7 +3022,7 @@ namespace rsx
+@@ -2522,7 +3023,7 @@ namespace rsx
  				// Most mesh textures are stored as compressed to make the most of the limited memory
  				if (auto cached_texture = find_texture_from_dimensions(attr.address, attr.gcm_format, attr.width, attr.height, attr.depth))
  				{
@@ -87534,7 +87572,7 @@ index 0fa80b2..3e7b9bc 100644
  					{
  						cached_texture->get_view(remap),
  						cached_texture->get_context(),
-@@ -2531,6 +3031,11 @@ namespace rsx
+@@ -2531,6 +3032,11 @@ namespace rsx
  						cached_texture->get_image_type(),
  						cached_texture->get_section_base()
  					};
@@ -87546,7 +87584,7 @@ index 0fa80b2..3e7b9bc 100644
  				}
  
  				return {};
-@@ -2563,7 +3068,7 @@ namespace rsx
+@@ -2563,7 +3069,7 @@ namespace rsx
  
  			auto fast_fbo_check = [&]() -> sampled_image_descriptor
  			{
@@ -87555,7 +87593,7 @@ index 0fa80b2..3e7b9bc 100644
  
  				if (!last.is_clipped) //<- A non-clipped hit fully contains the requested box. We're good to go with the framebuffer processing.
  				{
-@@ -2609,12 +3114,122 @@ namespace rsx
+@@ -2609,12 +3115,122 @@ namespace rsx
  
  			// Check shader_read storage. In a given scene, reads from local memory far outnumber reads from the surface cache
  			const u32 lookup_mask = rsx::texture_upload_context::shader_read | rsx::texture_upload_context::blit_engine_dst | rsx::texture_upload_context::blit_engine_src;
@@ -87680,7 +87718,7 @@ index 0fa80b2..3e7b9bc 100644
  				{
  #ifdef TEXTURE_CACHE_DEBUG
  					if (!memory_range.inside(cached_texture->get_confirmed_range()))
-@@ -2632,10 +3247,15 @@ namespace rsx
+@@ -2632,10 +3248,15 @@ namespace rsx
  						rsx_log.warning("A texture was found in cache for address 0x%x, but swizzle flag does not match", attr.address);
  						cached_texture->unprotect();
  						cached_texture->set_dirty(true);
@@ -87697,7 +87735,7 @@ index 0fa80b2..3e7b9bc 100644
  					{
  						cached_texture->get_view(remap),
  						cached_texture->get_context(),
-@@ -2644,15 +3264,24 @@ namespace rsx
+@@ -2644,15 +3265,24 @@ namespace rsx
  						cached_texture->get_image_type(),
  						cached_texture->get_section_base()
  					};
@@ -87724,7 +87762,7 @@ index 0fa80b2..3e7b9bc 100644
  				});
  			}
  
-@@ -2875,6 +3504,58 @@ namespace rsx
+@@ -2875,6 +3505,58 @@ namespace rsx
  			return {};
  		}
  
@@ -87783,7 +87821,7 @@ index 0fa80b2..3e7b9bc 100644
  		template <typename surface_store_type, typename RsxTextureType>
  		bool test_if_descriptor_expired(commandbuffer_type& cmd, surface_store_type& surface_cache, sampled_image_descriptor* descriptor, const RsxTextureType& tex)
  		{
-@@ -3068,6 +3749,18 @@ namespace rsx
+@@ -3068,6 +3750,18 @@ namespace rsx
  		template <typename RsxTextureType, typename surface_store_type, typename ...Args>
  		sampled_image_descriptor upload_texture(commandbuffer_type& cmd, const RsxTextureType& tex, surface_store_type& m_rtts, Args&&... extras)
  		{
@@ -87802,7 +87840,7 @@ index 0fa80b2..3e7b9bc 100644
  			m_texture_upload_calls_this_frame++;
  
  			image_section_attributes_t attributes{};
-@@ -3095,8 +3788,6 @@ namespace rsx
+@@ -3095,8 +3789,6 @@ namespace rsx
  				{
  				case rsx::texture_dimension_extended::texture_dimension_3d:
  				case rsx::texture_dimension_extended::texture_dimension_cubemap:
@@ -87811,7 +87849,7 @@ index 0fa80b2..3e7b9bc 100644
  				case rsx::texture_dimension_extended::texture_dimension_2d:
  					scale.height /= attributes.height;
  					[[ fallthrough ]];
-@@ -3131,14 +3822,26 @@ namespace rsx
+@@ -3131,14 +3823,26 @@ namespace rsx
  				attributes.depth = 1;
  				attributes.height = 1;
  				attributes.slice_h = 1;
@@ -87838,7 +87876,7 @@ index 0fa80b2..3e7b9bc 100644
  				scale.depth = 0.f;
  				subsurface_count = options.is_compressed_format? 1 : tex.get_exact_mipmap_count();
  				attributes.slice_h = required_surface_height = attributes.height;
-@@ -3169,6 +3872,16 @@ namespace rsx
+@@ -3169,6 +3873,16 @@ namespace rsx
  				return {};
  			}
  
@@ -87855,7 +87893,7 @@ index 0fa80b2..3e7b9bc 100644
  			if (options.is_compressed_format)
  			{
  				// Compressed textures cannot be 1D in some APIs
-@@ -3176,7 +3889,16 @@ namespace rsx
+@@ -3176,7 +3890,16 @@ namespace rsx
  			}
  
  			const auto lookup_range = utils::address_range32::start_length(attributes.address, attributes.pitch * required_surface_height);
@@ -87872,7 +87910,7 @@ index 0fa80b2..3e7b9bc 100644
  
  			auto result = fast_texture_search(cmd, attributes, scale, tex.decoded_remap(),
  				options, lookup_range, extended_dimension, m_rtts,
-@@ -3326,13 +4048,18 @@ namespace rsx
+@@ -3326,13 +4049,18 @@ namespace rsx
  
  			// Invalidate
  			const address_range32 tex_range = address_range32::start_length(attributes.address, tex_size);
@@ -87892,7 +87930,7 @@ index 0fa80b2..3e7b9bc 100644
  			{
  				uploaded->get_view(tex.decoded_remap()),
  				texture_upload_context::shader_read,
-@@ -3341,7 +4068,171 @@ namespace rsx
+@@ -3341,7 +4069,171 @@ namespace rsx
  				extended_dimension,
  				attributes.address
  			};
@@ -88064,7 +88102,7 @@ index 0fa80b2..3e7b9bc 100644
  
  		// FIXME: This function is way too large and needs an urgent refactor.
  		template <typename surface_store_type, typename blitter_type, typename ...Args>
-@@ -3628,6 +4519,15 @@ namespace rsx
+@@ -3628,6 +4520,15 @@ namespace rsx
  
  			if (!cached_dest && !dst_is_render_target)
  			{
@@ -88080,7 +88118,7 @@ index 0fa80b2..3e7b9bc 100644
  				blit_engine_internals::create_blit_dst(
  					this,
  					cmd,
-@@ -3724,6 +4624,26 @@ namespace rsx
+@@ -3724,6 +4625,26 @@ namespace rsx
  
  				if (!dest_section || !dest_section->is_locked())
  				{
@@ -88177,7 +88215,7 @@ index 8ffde8e..90cfc76 100644
  			// Update history
  			write_history.push(m_writes_since_last_flush);
 diff --git a/rpcs3/Emu/RSX/Common/texture_cache_utils.h b/rpcs3/Emu/RSX/Common/texture_cache_utils.h
-index a10770d..5de4a43 100644
+index a10770d..7238cdc 100644
 --- a/rpcs3/Emu/RSX/Common/texture_cache_utils.h
 +++ b/rpcs3/Emu/RSX/Common/texture_cache_utils.h
 @@ -11,6 +11,19 @@
@@ -88413,7 +88451,7 @@ index a10770d..5de4a43 100644
  		}
  
  
-@@ -883,6 +1036,12 @@ namespace rsx
+@@ -883,6 +1036,15 @@ namespace rsx
  
  		section_protection_strategy protection_strat = section_protection_strategy::lock;
  		u64 mem_hash = 0;
@@ -88422,11 +88460,14 @@ index a10770d..5de4a43 100644
 +		mutable u64 validated_epoch = 0;
 +		// CELL581_TEXTURE_PREHASH: an RSX write revalidates the section (reset_validation).
 +		mutable bool prehash_bypass = false;
++		// Core 982: last frame in which mem_hash was confirmed and count of consecutive distinct clean frames.
++		mutable u64 validated_frame = 0;
++		mutable u16 clean_frames = 0;
 +#endif
  
  		bool locked = false;
  		void init_lockable_range(const address_range32& range);
-@@ -903,6 +1062,16 @@ namespace rsx
+@@ -903,6 +1065,16 @@ namespace rsx
  		void protect(utils::protection prot, const std::pair<u32, u32>& new_confirm);
  		void unprotect();
  		bool sync() const;
@@ -88443,7 +88484,7 @@ index a10770d..5de4a43 100644
  
  		void discard();
  		const address_range32& get_bounds(section_bounds bounds) const;
-@@ -1037,6 +1206,10 @@ namespace rsx
+@@ -1037,6 +1209,10 @@ namespace rsx
  		using predictor_type            = texture_cache_predictor<traits>;
  		using predictor_key_type        = typename predictor_type::key_type;
  		using predictor_entry_type      = typename predictor_type::mapped_type;
@@ -88454,7 +88495,7 @@ index a10770d..5de4a43 100644
  
  	protected:
  		ranged_storage_type *m_storage = nullptr;
-@@ -1076,6 +1249,10 @@ namespace rsx
+@@ -1076,6 +1252,10 @@ namespace rsx
  		bool synchronized = false;
  		bool flushed = false;
  		bool speculatively_flushed = false;
@@ -88465,7 +88506,7 @@ index a10770d..5de4a43 100644
  
  		rsx::memory_read_flags readback_behaviour = rsx::memory_read_flags::flush_once;
  		rsx::component_order view_flags = rsx::component_order::default_;
-@@ -1091,6 +1268,25 @@ namespace rsx
+@@ -1091,6 +1271,25 @@ namespace rsx
  	public:
  		u64 cache_tag = 0;
  		u64 last_write_tag = 0;
@@ -88491,7 +88532,7 @@ index a10770d..5de4a43 100644
  
  		~cached_texture_section()
  		{
-@@ -1121,9 +1317,25 @@ namespace rsx
+@@ -1121,9 +1320,25 @@ namespace rsx
  		{
  			AUDIT(memory_range.valid());
  			AUDIT(!is_locked());
@@ -88517,7 +88558,7 @@ index a10770d..5de4a43 100644
  
  			// Superclass
  			rsx::buffered_section::reset(memory_range);
-@@ -1145,15 +1357,26 @@ namespace rsx
+@@ -1145,15 +1360,26 @@ namespace rsx
  			synchronized = false;
  			flushed = false;
  			speculatively_flushed = false;
@@ -88544,7 +88585,7 @@ index a10770d..5de4a43 100644
  			image_type = rsx::texture_dimension_extended::texture_dimension_2d;
  
  			flush_exclusions.clear();
-@@ -1165,8 +1388,23 @@ namespace rsx
+@@ -1165,8 +1391,23 @@ namespace rsx
  			notify_range_valid();
  		}
  
@@ -88568,7 +88609,7 @@ index a10770d..5de4a43 100644
  			this->width = width;
  			this->height = height;
  			this->rsx_pitch = pitch;
-@@ -1184,6 +1422,10 @@ namespace rsx
+@@ -1184,6 +1425,10 @@ namespace rsx
  		{
  			AUDIT(exists());
  			AUDIT(valid_range());
@@ -88579,7 +88620,7 @@ index a10770d..5de4a43 100644
  
  			if (triggered_exists_callbacks) return;
  			triggered_exists_callbacks = true;
-@@ -1195,6 +1437,9 @@ namespace rsx
+@@ -1195,6 +1440,9 @@ namespace rsx
  
  		void on_section_resources_destroyed()
  		{
@@ -88589,7 +88630,7 @@ index a10770d..5de4a43 100644
  			if (!triggered_exists_callbacks) return;
  			triggered_exists_callbacks = false;
  
-@@ -1227,7 +1472,13 @@ namespace rsx
+@@ -1227,7 +1475,13 @@ namespace rsx
  			if (new_dirty == false && !is_locked() && context == texture_upload_context::shader_read)
  				return;
  
@@ -88604,7 +88645,7 @@ index a10770d..5de4a43 100644
  
  			AUDIT(dirty || exists());
  
-@@ -1261,6 +1512,9 @@ namespace rsx
+@@ -1261,6 +1515,9 @@ namespace rsx
  		void notify_range_valid()
  		{
  			AUDIT(valid_range());
@@ -88614,7 +88655,7 @@ index a10770d..5de4a43 100644
  
  			// Callbacks
  			m_block->on_section_range_valid(*derived());
-@@ -1277,6 +1531,9 @@ namespace rsx
+@@ -1277,6 +1534,9 @@ namespace rsx
  		{
  			if (!valid_range())
  				return;
@@ -88624,7 +88665,7 @@ index a10770d..5de4a43 100644
  
  			// Reset texture_cache m_flush_always_cache
  			if (readback_behaviour == memory_read_flags::flush_always)
-@@ -1345,6 +1602,11 @@ namespace rsx
+@@ -1345,6 +1605,11 @@ namespace rsx
  		 */
  		void post_protect(utils::protection old_prot, utils::protection prot)
  		{
@@ -88636,7 +88677,7 @@ index a10770d..5de4a43 100644
  			if (old_prot != utils::protection::rw && prot == utils::protection::rw)
  			{
  				AUDIT(!is_locked());
-@@ -1403,6 +1665,9 @@ namespace rsx
+@@ -1403,6 +1668,9 @@ namespace rsx
  
  		inline void unprotect()
  		{
@@ -88646,7 +88687,7 @@ index a10770d..5de4a43 100644
  			utils::protection old_prot = get_protection();
  			rsx::buffered_section::unprotect();
  			post_protect(old_prot, utils::protection::rw);
-@@ -1410,6 +1675,9 @@ namespace rsx
+@@ -1410,6 +1678,9 @@ namespace rsx
  
  		inline void discard(bool set_dirty = true)
  		{
@@ -88656,7 +88697,7 @@ index a10770d..5de4a43 100644
  			utils::protection old_prot = get_protection();
  			rsx::buffered_section::discard();
  			post_protect(old_prot, utils::protection::rw);
-@@ -1422,6 +1690,9 @@ namespace rsx
+@@ -1422,6 +1693,9 @@ namespace rsx
  
  		void reprotect(const utils::protection prot)
  		{
@@ -88666,7 +88707,7 @@ index a10770d..5de4a43 100644
  			if (synchronized && !flushed)
  			{
  				// Abort enqueued transfer
-@@ -1438,6 +1709,9 @@ namespace rsx
+@@ -1438,6 +1712,9 @@ namespace rsx
  
  		void reprotect(const utils::protection prot, const std::pair<u32, u32>& range)
  		{
@@ -88676,7 +88717,7 @@ index a10770d..5de4a43 100644
  			if (synchronized && !flushed)
  			{
  				// Abort enqueued transfer
-@@ -1463,6 +1737,12 @@ namespace rsx
+@@ -1463,6 +1740,12 @@ namespace rsx
  
  		void on_flush()
  		{
@@ -88689,7 +88730,7 @@ index a10770d..5de4a43 100644
  			speculatively_flushed = false;
  
  			m_tex_cache->on_flush();
-@@ -1482,6 +1762,9 @@ namespace rsx
+@@ -1482,6 +1765,9 @@ namespace rsx
  
  		void on_speculative_flush()
  		{
@@ -88699,7 +88740,7 @@ index a10770d..5de4a43 100644
  			speculatively_flushed = true;
  
  			m_tex_cache->on_speculative_flush();
-@@ -1489,10 +1772,71 @@ namespace rsx
+@@ -1489,10 +1775,71 @@ namespace rsx
  
  		void on_miss()
  		{
@@ -88771,7 +88812,7 @@ index a10770d..5de4a43 100644
  		void touch(u64 tag)
  		{
  			last_write_tag = tag;
-@@ -1504,6 +1848,9 @@ namespace rsx
+@@ -1504,6 +1851,9 @@ namespace rsx
  
  			if (speculatively_flushed)
  			{
@@ -88781,7 +88822,7 @@ index a10770d..5de4a43 100644
  				m_tex_cache->on_misprediction();
  			}
  
-@@ -1512,6 +1859,19 @@ namespace rsx
+@@ -1512,6 +1862,19 @@ namespace rsx
  
  		bool sync_protection()
  		{
@@ -88801,7 +88842,7 @@ index a10770d..5de4a43 100644
  			if (!buffered_section::sync())
  			{
  				discard(true);
-@@ -1519,8 +1879,38 @@ namespace rsx
+@@ -1519,8 +1882,38 @@ namespace rsx
  				return false;
  			}
  
@@ -88840,7 +88881,7 @@ index a10770d..5de4a43 100644
  
  
  		/**
-@@ -1642,6 +2032,9 @@ namespace rsx
+@@ -1642,6 +2035,9 @@ namespace rsx
  			auto cleanup_flush = [&]()
  			{
  				flushed = true;
@@ -88850,7 +88891,7 @@ index a10770d..5de4a43 100644
  				flush_exclusions.clear();
  				on_flush();
  			};
-@@ -1657,8 +2050,20 @@ namespace rsx
+@@ -1657,8 +2053,20 @@ namespace rsx
  			// NOTE: Hard faults should have been pre-processed beforehand
  			ensure(synchronized);
  
@@ -88871,7 +88912,7 @@ index a10770d..5de4a43 100644
  
  			// Finish up
  			// Its highly likely that this surface will be reused, so we just leave resources in place
-@@ -1689,27 +2094,54 @@ namespace rsx
+@@ -1689,27 +2097,54 @@ namespace rsx
  
  		void set_view_flags(rsx::component_order flags)
  		{
@@ -116117,7 +116158,7 @@ index ab811eb..de501e3 100644
  			}
  			default:
 diff --git a/rpcs3/Emu/RSX/NV47/HW/nv406e.cpp b/rpcs3/Emu/RSX/NV47/HW/nv406e.cpp
-index 3eaebb1..c36ed4b 100644
+index 3eaebb1..62d2357 100644
 --- a/rpcs3/Emu/RSX/NV47/HW/nv406e.cpp
 +++ b/rpcs3/Emu/RSX/NV47/HW/nv406e.cpp
 @@ -4,6 +4,19 @@
@@ -116188,7 +116229,7 @@ index 3eaebb1..c36ed4b 100644
  				// Flip semaphore doesnt need wake-up delay
  				if (addr != RSX(ctx)->label_addr + 0x10)
  				{
-@@ -42,59 +88,146 @@ namespace rsx
+@@ -42,59 +88,148 @@ namespace rsx
  
  				return;
  			}
@@ -116343,6 +116384,8 @@ index 3eaebb1..c36ed4b 100644
 +					RSX(ctx)->fifo_ctrl->ios_absorb_put_epoch(ios_put_before_epoch);
 +				}
 +			}
++			// Core 982: a blocking producer->RSX acquire is a strong synchronization boundary (never skipped intra-frame).
++			rpcs3::ios::texture_validation::note_strong_epoch();
 +#endif
 +			const u64 waited = get_system_time() - wait_started;
 +#ifdef RPCS3_IOS
@@ -116361,7 +116404,7 @@ index 3eaebb1..c36ed4b 100644
  		}
  
  		void semaphore_release(context* ctx, u32 reg, u32 arg)
-@@ -133,6 +266,14 @@ namespace rsx
+@@ -133,6 +268,14 @@ namespace rsx
  				arg = 1;
  			}
  
@@ -155281,10 +155324,10 @@ index 0000000..65acd8e
 +}
 diff --git a/rpcs3/ios/IOSTextureValidationProfile.h b/rpcs3/ios/IOSTextureValidationProfile.h
 new file mode 100644
-index 0000000..7ea9eae
+index 0000000..aa0df31
 --- /dev/null
 +++ b/rpcs3/ios/IOSTextureValidationProfile.h
-@@ -0,0 +1,442 @@
+@@ -0,0 +1,476 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -155602,6 +155645,36 @@ index 0000000..7ea9eae
 +constexpr std::size_t census_patched = static_cast<std::size_t>(epoch_source::count); // a patched jump (a put epoch)
 +constexpr std::size_t census_slots = census_patched + 1;
 +inline std::atomic<std::uint8_t> last_epoch_source{0};
++// Core 982: per-frame static texture revalidation skip under mid-frame FIFO/non-waited acquire storms.
++// validation_frame advances once per frame in texture_cache::on_frame_end(); last_strong_epoch records the
++// latest non-FIFO / waited-acquire epoch so any flush, invalidate, RSX write, frame_end, or blocking producer
++// acquire forces immediate re-hashing even within the same frame (and cannot be masked by a later put_patched).
++inline std::atomic<std::uint64_t> validation_frame{1};
++inline std::atomic<std::uint64_t> last_strong_epoch{0};
++
++inline std::uint64_t current_validation_frame() noexcept
++{
++	return validation_frame.load(std::memory_order_relaxed);
++}
++
++inline void advance_validation_frame() noexcept
++{
++	validation_frame.fetch_add(1, std::memory_order_relaxed);
++}
++
++inline void note_strong_epoch() noexcept
++{
++	if (epoch_enabled.load(std::memory_order_relaxed))
++	{
++		last_strong_epoch.store(validation_epoch.load(std::memory_order_relaxed), std::memory_order_release);
++	}
++}
++
++inline bool intra_frame_static_skip_allowed(std::uint64_t section_validated_epoch) noexcept
++{
++	return section_validated_epoch != 0 &&
++		section_validated_epoch >= last_strong_epoch.load(std::memory_order_acquire);
++}
 +inline std::array<std::atomic<std::uint64_t>, census_slots> census_hashed{};
 +inline std::array<std::atomic<std::uint64_t>, census_slots> census_changed{};
 +inline std::atomic<std::uint64_t> census_prehashed{0}, census_hashed_bytes{0}, census_changed_bytes{0};
@@ -155627,10 +155700,14 @@ index 0000000..7ea9eae
 +	const bool enabled = epoch_enabled.load(std::memory_order_relaxed);
 +	if (enabled)
 +	{
-+		validation_epoch.fetch_add(1, std::memory_order_acq_rel);
++		const std::uint64_t new_epoch = validation_epoch.fetch_add(1, std::memory_order_acq_rel) + 1u;
 +		epoch_bumps.fetch_add(1, std::memory_order_relaxed);
 +		epoch_source_counts[static_cast<std::size_t>(source)].fetch_add(1, std::memory_order_relaxed);
 +		last_epoch_source.store(static_cast<std::uint8_t>(source), std::memory_order_relaxed); // REWINDBOX_TEXVAL_CENSUS_943
++		if (source != epoch_source::put && source != epoch_source::acquire)
++		{
++			last_strong_epoch.store(new_epoch, std::memory_order_release);
++		}
 +	}
 +	// Observing this revision also observes the preceding hash epoch and writes.
 +	sampler_revision.fetch_add(1, std::memory_order_acq_rel);

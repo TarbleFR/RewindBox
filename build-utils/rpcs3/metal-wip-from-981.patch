@@ -1,3 +1,105 @@
+diff --git a/rpcs3/Emu/RSX/Common/texture_cache.cpp b/rpcs3/Emu/RSX/Common/texture_cache.cpp
+index 29e7c37..3850962 100644
+--- a/rpcs3/Emu/RSX/Common/texture_cache.cpp
++++ b/rpcs3/Emu/RSX/Common/texture_cache.cpp
+@@ -545,6 +545,8 @@ namespace rsx
+ #ifdef RPCS3_IOS
+ 		validated_epoch = 0;
+ 		prehash_bypass = false;
++		validated_frame = 0;
++		clean_frames = 0;
+ #endif
+ 	}
+ 
+@@ -590,6 +592,8 @@ namespace rsx
+ 			rpcs3::ios::tex_epoch_filter955::global_tracker().note_validation();
+ 			mem_hash = fast_hash_internal();
+ 			validated_epoch = epoch;
++			validated_frame = rpcs3::ios::texture_validation::current_validation_frame();
++			clean_frames = 0;
+ #else
+ 			mem_hash = fast_hash_internal();
+ #endif
+@@ -657,6 +661,8 @@ namespace rsx
+ 		locked = false;
+ #ifdef RPCS3_IOS
+ 		validated_epoch = 0;
++		validated_frame = 0;
++		clean_frames = 0;
+ #endif
+ 	}
+ 
+@@ -778,6 +784,20 @@ namespace rsx
+ 			return true;
+ 		}
+ 
++		// Core 982: static hashed textures proven intact across >= 2 distinct frames and already hashed once
++		// in this frame skip redundant intra-frame re-hashing across mid-frame PUT / put_patched / non-waited
++		// acquire storms. Any strong epoch (flush/invalidate/frame_end/waited acquire/RSX write), reset_validation(),
++		// or new frame forces a full content hash immediately.
++		const u64 cur_frame = rpcs3::ios::texture_validation::current_validation_frame();
++		if (epoch && !prehash_bypass && clean_frames >= 2 && validated_frame == cur_frame &&
++			rpcs3::ios::texture_validation::intra_frame_static_skip_allowed(validated_epoch))
++		{
++			validated_epoch = epoch;
++			rpcs3::ios::texture_validation::epoch_skips.fetch_add(1, std::memory_order_relaxed);
++			rpcs3::ios::texture_validation::epoch_skip_bytes.fetch_add(get_confirmed_range().length(), std::memory_order_relaxed);
++			return true;
++		}
++
+ 		// CELL581_TEXTURE_PREHASH: a completed hash of this range taken in this epoch,
+ 		// unless an RSX write inside the epoch revalidates the section.
+ 		u64 hash = 0;
+@@ -828,6 +848,23 @@ namespace rsx
+ 
+ 		const bool unchanged = (hash == mem_hash);
+ 		validated_epoch = unchanged ? epoch : 0;
++		if (unchanged)
++		{
++			if (was_bypass)
++			{
++				clean_frames = 0;
++			}
++			else if (validated_frame != cur_frame && clean_frames < 0xFFFFu)
++			{
++				++clean_frames;
++			}
++			validated_frame = cur_frame;
++		}
++		else
++		{
++			validated_frame = 0;
++			clean_frames = 0;
++		}
+ 		// REWINDBOX_TEXVAL_CENSUS_943 (ios/IOSTextureValidationProfile.h): counted, not changed.
+ 		{
+ 			rpcs3::ios::texture_validation::census_validation(range.start, range.length(), prehashed, unchanged);
+diff --git a/rpcs3/Emu/RSX/Common/texture_cache.h b/rpcs3/Emu/RSX/Common/texture_cache.h
+index 3e7b9bc..e3fa62f 100644
+--- a/rpcs3/Emu/RSX/Common/texture_cache.h
++++ b/rpcs3/Emu/RSX/Common/texture_cache.h
+@@ -2077,6 +2077,7 @@ namespace rsx
+ 			// CELL581_TEXTURE_PREHASH: this frame's validations predict the next frame's.
+ 			rpcs3::ios::texture_prehash::end_frame();
+ 			rpcs3::ios::texture_residency::advance_frame();
++			rpcs3::ios::texture_validation::advance_validation_frame();
+ #endif
+ 			// Must manually release each cached entry
+ 			for (auto& entry : m_temporary_subresource_cache)
+diff --git a/rpcs3/Emu/RSX/Common/texture_cache_utils.h b/rpcs3/Emu/RSX/Common/texture_cache_utils.h
+index 5de4a43..7238cdc 100644
+--- a/rpcs3/Emu/RSX/Common/texture_cache_utils.h
++++ b/rpcs3/Emu/RSX/Common/texture_cache_utils.h
+@@ -1041,6 +1041,9 @@ namespace rsx
+ 		mutable u64 validated_epoch = 0;
+ 		// CELL581_TEXTURE_PREHASH: an RSX write revalidates the section (reset_validation).
+ 		mutable bool prehash_bypass = false;
++		// Core 982: last frame in which mem_hash was confirmed and count of consecutive distinct clean frames.
++		mutable u64 validated_frame = 0;
++		mutable u16 clean_frames = 0;
+ #endif
+ 
+ 		bool locked = false;
 diff --git a/rpcs3/Emu/RSX/Metal/MTLAPI.h b/rpcs3/Emu/RSX/Metal/MTLAPI.h
 index 85d28a0..d41c392 100644
 --- a/rpcs3/Emu/RSX/Metal/MTLAPI.h
@@ -1227,3 +1329,73 @@ index 77b33e3..a214e7b 100644
  
  	if (g_failures)
  	{
+diff --git a/rpcs3/Emu/RSX/NV47/HW/nv406e.cpp b/rpcs3/Emu/RSX/NV47/HW/nv406e.cpp
+index c36ed4b..62d2357 100644
+--- a/rpcs3/Emu/RSX/NV47/HW/nv406e.cpp
++++ b/rpcs3/Emu/RSX/NV47/HW/nv406e.cpp
+@@ -214,6 +214,8 @@ namespace rsx
+ 					RSX(ctx)->fifo_ctrl->ios_absorb_put_epoch(ios_put_before_epoch);
+ 				}
+ 			}
++			// Core 982: a blocking producer->RSX acquire is a strong synchronization boundary (never skipped intra-frame).
++			rpcs3::ios::texture_validation::note_strong_epoch();
+ #endif
+ 			const u64 waited = get_system_time() - wait_started;
+ #ifdef RPCS3_IOS
+diff --git a/rpcs3/ios/IOSTextureValidationProfile.h b/rpcs3/ios/IOSTextureValidationProfile.h
+index 7ea9eae..aa0df31 100644
+--- a/rpcs3/ios/IOSTextureValidationProfile.h
++++ b/rpcs3/ios/IOSTextureValidationProfile.h
+@@ -315,6 +315,36 @@ inline std::atomic<bool> scoped_cpu_blit{true};
+ constexpr std::size_t census_patched = static_cast<std::size_t>(epoch_source::count); // a patched jump (a put epoch)
+ constexpr std::size_t census_slots = census_patched + 1;
+ inline std::atomic<std::uint8_t> last_epoch_source{0};
++// Core 982: per-frame static texture revalidation skip under mid-frame FIFO/non-waited acquire storms.
++// validation_frame advances once per frame in texture_cache::on_frame_end(); last_strong_epoch records the
++// latest non-FIFO / waited-acquire epoch so any flush, invalidate, RSX write, frame_end, or blocking producer
++// acquire forces immediate re-hashing even within the same frame (and cannot be masked by a later put_patched).
++inline std::atomic<std::uint64_t> validation_frame{1};
++inline std::atomic<std::uint64_t> last_strong_epoch{0};
++
++inline std::uint64_t current_validation_frame() noexcept
++{
++	return validation_frame.load(std::memory_order_relaxed);
++}
++
++inline void advance_validation_frame() noexcept
++{
++	validation_frame.fetch_add(1, std::memory_order_relaxed);
++}
++
++inline void note_strong_epoch() noexcept
++{
++	if (epoch_enabled.load(std::memory_order_relaxed))
++	{
++		last_strong_epoch.store(validation_epoch.load(std::memory_order_relaxed), std::memory_order_release);
++	}
++}
++
++inline bool intra_frame_static_skip_allowed(std::uint64_t section_validated_epoch) noexcept
++{
++	return section_validated_epoch != 0 &&
++		section_validated_epoch >= last_strong_epoch.load(std::memory_order_acquire);
++}
+ inline std::array<std::atomic<std::uint64_t>, census_slots> census_hashed{};
+ inline std::array<std::atomic<std::uint64_t>, census_slots> census_changed{};
+ inline std::atomic<std::uint64_t> census_prehashed{0}, census_hashed_bytes{0}, census_changed_bytes{0};
+@@ -340,10 +370,14 @@ inline void advance_epoch(epoch_source source = epoch_source::other) noexcept
+ 	const bool enabled = epoch_enabled.load(std::memory_order_relaxed);
+ 	if (enabled)
+ 	{
+-		validation_epoch.fetch_add(1, std::memory_order_acq_rel);
++		const std::uint64_t new_epoch = validation_epoch.fetch_add(1, std::memory_order_acq_rel) + 1u;
+ 		epoch_bumps.fetch_add(1, std::memory_order_relaxed);
+ 		epoch_source_counts[static_cast<std::size_t>(source)].fetch_add(1, std::memory_order_relaxed);
+ 		last_epoch_source.store(static_cast<std::uint8_t>(source), std::memory_order_relaxed); // REWINDBOX_TEXVAL_CENSUS_943
++		if (source != epoch_source::put && source != epoch_source::acquire)
++		{
++			last_strong_epoch.store(new_epoch, std::memory_order_release);
++		}
+ 	}
+ 	// Observing this revision also observes the preceding hash epoch and writes.
+ 	sampler_revision.fetch_add(1, std::memory_order_acq_rel);
