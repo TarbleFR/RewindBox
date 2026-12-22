@@ -390,6 +390,7 @@ void MetalPresenter::ConfigureLayerPixelFormat(CAMetalLayer* layer, bool wantHdr
 
 void MetalPresenter::PauseAsyncPacer() {
     asyncPacerEnabled_.store(false, std::memory_order_release);
+    fiPendingResumeGrace_.store(true, std::memory_order_release);
 }
 
 void MetalPresenter::EnsureAsyncPacerStarted(uint32_t targetHz) {
@@ -898,6 +899,7 @@ void MetalPresenter::ReleaseFrameInterpolator() {
     fiLumaSlot_ = 0;
     fiHalfCursor_ = 0;
     fiLastPrevHalfIdx_ = 0;
+    fiLastCurrHalfIdx_ = 0;
     fiSnapCursor_ = 0;
     fiLastSyncSnapIdx_ = 0;
     fiHasPrev_ = false;
@@ -919,6 +921,8 @@ void MetalPresenter::ReleaseFrameInterpolator() {
     fiRateStepBackoff_ = 0;
     fiRateHealthyStreak_ = 0;
     fiRateGraceFrames_ = 0;
+    fiResumeGraceFrames_ = 0;
+    fiPendingResumeGrace_.store(false, std::memory_order_relaxed);
     if (cfg_.frame_interp_mode == NEO_PS1_FI_OFF) {
         StopAsyncPacer();
     }
@@ -1043,6 +1047,7 @@ bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFor
     fiLumaSlot_ = 0;
     fiHalfCursor_ = 0;
     fiLastPrevHalfIdx_ = 0;
+    fiLastCurrHalfIdx_ = 0;
     fiSnapCursor_ = 0;
     fiLastSyncSnapIdx_ = 0;
     fiHasPrev_ = false;
@@ -1139,11 +1144,20 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
         return false;
     }
 
-    // Resuming from a static screen / pause (>100-120 ms without a unique frame):
-    // reset temporal history so optical flow never interpolates across a menu/pause jump.
-    if (dupsBeforeUnique >= 6u) {
+    // Resuming from a static screen / pause (>100-120 ms without a unique frame) or explicit pause:
+    // reset temporal history and grant a short grace window so transient menu-close/savestate
+    // slot waits never step 120 Hz down to 60hz_adapt before steady gameplay starts.
+    if (dupsBeforeUnique >= 6u || fiPendingResumeGrace_.exchange(false, std::memory_order_acq_rel)) {
         fiHasPrev_ = false;
         fiResetNext_ = true;
+        fiSlotWaitEmaMs_ = 0.0;
+        fiRateOverStreak_ = 0u;
+        fiOverBudgetStreak_ = 0u;
+        fiResumeGraceFrames_ = 12u;
+    }
+    const bool inResumeGrace = (fiResumeGraceFrames_ > 0u);
+    if (fiResumeGraceFrames_ > 0u) {
+        fiResumeGraceFrames_--;
     }
 
     // Anchor optical-flow deltaTime & pacing to the true unique-frame cadence (1x for 50/60 FPS,
@@ -1187,23 +1201,23 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
 
     if (!fiBudgetBypassed_ && canStepHalfRate) {
         if (!fiRateSteppedTo60_) {
-            const bool highHzPressure =
-                (asyncPresGpuMs > 6.5) ||
-                (asyncPresNdMs > 3.5) ||
-                (asyncBpTicks > 0u) ||
-                (fiSlotWaitEmaMs_ > 1.5) ||
-                (fiGpuLoadEma_ > 0.84);
-            const bool severe120Stall =
-                (fiSlotWaitEmaMs_ > 4.0) ||
-                (asyncPresGpuMs > 10.0) ||
-                (asyncPresNdMs > 7.0);
+            const bool highHzPressure = !inResumeGrace && (
+                (asyncPresGpuMs > 11.0) ||
+                (asyncPresNdMs > 4.0) ||
+                (asyncBpTicks >= 2u) ||
+                (fiSlotWaitEmaMs_ > 2.0) ||
+                (fiGpuLoadEma_ > 0.88));
+            const bool severe120Stall = !inResumeGrace && (
+                (fiSlotWaitEmaMs_ > 5.0) ||
+                (asyncPresGpuMs > 15.0) ||
+                (asyncPresNdMs > 8.0));
             if (highHzPressure) {
                 fiRateHealthyStreak_ = 0u;
                 fiRateOverStreak_ += severe120Stall ? 5u : 1u;
                 if (fiRateOverStreak_ >= 10u) {
                     fiRateSteppedTo60_ = true;
-                    fiRateStepCooldown_ = 150u << std::min(fiRateStepBackoff_, 3u); // 6s, 12s, 24s, 48s @ 25 FPS
-                    fiRateStepBackoff_ = std::min(fiRateStepBackoff_ + 1u, 3u);
+                    fiRateStepCooldown_ = 100u << std::min(fiRateStepBackoff_, 2u); // 4s, 8s, 16s @ 25 FPS
+                    fiRateStepBackoff_ = std::min(fiRateStepBackoff_ + 1u, 2u);
                     fiRateOverStreak_ = 0u;
                     fiRateHealthyStreak_ = 0u;
                     fiRateGraceFrames_ = 40u; // ~1.6s grace for 120 Hz backlog & AGX power DVFS recovery
@@ -1213,11 +1227,10 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
             } else {
                 fiRateOverStreak_ = 0u;
                 if (fiRateStepBackoff_ > 0u &&
-                    fiGpuLoadEma_ < 0.72 &&
+                    fiGpuLoadEma_ < 0.78 &&
                     fiSlotWaitEmaMs_ < 0.5 &&
-                    asyncPresGpuMs < 5.0 &&
                     asyncPresNdMs < 1.5) {
-                    if (++fiRateHealthyStreak_ >= 300u) { // 12s clean @ 25 FPS
+                    if (++fiRateHealthyStreak_ >= 250u) { // 10s clean @ 25 FPS
                         fiRateStepBackoff_ = 0u;
                         fiRateHealthyStreak_ = 0u;
                     }
@@ -1227,11 +1240,12 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
             if (fiRateGraceFrames_ > 0u) {
                 fiRateGraceFrames_--;
             }
+            // Do not gate 120 Hz re-entry on asyncPresGpuMs: on Apple Silicon, presentQ4_
+            // overlaps with q4_ so its wall duration reflects concurrency, not saturation.
             const bool halfRateVeryLight =
-                (fiGpuLoadEma_ < 0.46) &&
-                (fiSlotWaitEmaMs_ < 0.3) &&
-                (asyncPresGpuMs < 2.5) &&
-                (asyncPresNdMs < 0.8) &&
+                (fiGpuLoadEma_ < 0.72) &&
+                (fiSlotWaitEmaMs_ < 0.4) &&
+                (asyncPresNdMs < 1.5) &&
                 (asyncBpTicks == 0u);
             if (fiRateStepCooldown_ > 0u) {
                 if (halfRateVeryLight) {
@@ -1247,7 +1261,7 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
     }
 
     const bool inStepDownGrace = fiRateSteppedTo60_ && (fiRateGraceFrames_ > 0u) && (fiSlotWaitEmaMs_ <= 15.0);
-    const bool allowHardBypassNow = (!canStepHalfRate || fiRateSteppedTo60_) && !inStepDownGrace;
+    const bool allowHardBypassNow = (!canStepHalfRate || fiRateSteppedTo60_) && !inStepDownGrace && !inResumeGrace;
     const bool gpuSaturated = asyncCapable
         ? ((fiGpuLoadEma_ > 0.94) && (fiSlotWaitEmaMs_ > 1.5))
         : ((fiGpuLoadEma_ > 0.98) && (fiNextDrawEmaMs_ > ndWarnMs || fiSlotWaitEmaMs_ > 1.5));
@@ -1256,7 +1270,7 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
         : ((fiNextDrawEmaMs_ > ndEnterMs) || (fiSlotWaitEmaMs_ > 4.0));
     const bool overBudgetNow = allowHardBypassNow && (gpuSaturated || severeStall);
     const bool underBudgetNow = asyncCapable
-        ? ((fiGpuLoadEma_ < 0.85) && (fiSlotWaitEmaMs_ < 1.0) && (asyncPresGpuMs < 5.0) && (asyncPresNdMs < 2.0))
+        ? ((fiGpuLoadEma_ < 0.85) && (fiSlotWaitEmaMs_ < 1.0) && (asyncPresGpuMs < 9.0) && (asyncPresNdMs < 2.0))
         : ((fiGpuLoadEma_ < 0.95) && (fiNextDrawEmaMs_ < ndExitMs) && (fiSlotWaitEmaMs_ < 1.0));
     if (fiBudgetBypassed_) {
         if (fiBudgetCooldown_ > 0u) {
@@ -1387,6 +1401,7 @@ void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> curTex,
         fiDepthTex_, fiMotionTex_[snapIdx], fiMidTex_[snapIdx],
         float(fiDtSec), aspect, fiResetNext_);
     fiLastPrevHalfIdx_ = prevHalf;
+    fiLastCurrHalfIdx_ = currHalf;
     fiLastSyncSnapIdx_ = snapIdx;
     fiResetNext_ = false;
     fiLumaSlot_ ^= 1u;
@@ -1698,7 +1713,7 @@ void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
         pu.adaptive_params = { 0.5f * w, 1.0f - phaseT, 1.0f, w };
         pso = activeAsyncSnap_.quarterPso;
         t0 = activeAsyncSnap_.midTex;
-        t1 = activeAsyncSnap_.currTex;
+        t1 = activeAsyncSnap_.currHalfTex ? activeAsyncSnap_.currHalfTex : activeAsyncSnap_.currTex;
         t2 = activeAsyncSnap_.motionTex;
         t3 = bloomTex;
         extraBuf = activeAsyncSnap_.sceneCutBuf;
@@ -1879,6 +1894,8 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         fiRateStepBackoff_ = 0u;
         fiRateHealthyStreak_ = 0u;
         fiRateGraceFrames_ = 0u;
+        fiResumeGraceFrames_ = 0u;
+        fiPendingResumeGrace_.store(false, std::memory_order_relaxed);
         fiGpuLoadEma_ = 0.0;
         fiNextDrawEmaMs_ = 0.0;
         fiSlotWaitEmaMs_ = 0.0;
@@ -1951,11 +1968,12 @@ void MetalPresenter::Present(const PresentFrameInput& input,
             const double loadRatio = std::clamp((lastGpuMs + unpresGpu) / cycleBudgetMs, 0.02, 4.0);
             fiGpuLoadEma_ = (fiGpuLoadEma_ <= 0.0) ? loadRatio : (fiGpuLoadEma_ * 0.80 + loadRatio * 0.20);
         }
-        if (dupsBeforeUnique < 6u) {
+        if (dupsBeforeUnique < 6u && fiResumeGraceFrames_ == 0u) {
             const double waitMs = std::clamp(
                 (std::isfinite(input.lastGpuWaitMs) && input.lastGpuWaitMs > 0.0) ? input.lastGpuWaitMs : 0.0,
                 0.0, 60.0);
-            fiSlotWaitEmaMs_ = (fiSlotWaitEmaMs_ <= 0.0) ? waitMs : (fiSlotWaitEmaMs_ * 0.75 + waitMs * 0.25);
+            // Always damp slot waits (never seed EMA to raw spike on frame 1 after resume)
+            fiSlotWaitEmaMs_ = fiSlotWaitEmaMs_ * 0.75 + waitMs * 0.25;
         } else {
             fiSlotWaitEmaMs_ = 0.0;
         }
@@ -2691,6 +2709,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
             snap.hasBloom = wantBloom;
             snap.pu = pu;
             snap.prevHalfTex = fiHalfColor_[fiLastPrevHalfIdx_];
+            snap.currHalfTex = fiHalfColor_[fiLastCurrHalfIdx_];
             snap.midTex = fiMidTex_[asyncSnapIdx];
             snap.currTex = cur;
             snap.motionTex = fiMotionTex_[asyncSnapIdx];

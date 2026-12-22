@@ -1193,9 +1193,8 @@ fragment half4 psx_fi_present_cut_fast_frag(
     return half4(saturate(rgb), 1.0h);
 }
 
-// Shared continuous-phase optical-flow evaluator with zero-motion & well-matched early-out:
-// skips the secondary mv1/a1/b1 lookup (cutting 6 taps -> 3 taps, -50% bandwidth) whenever
-// mv0 is zero or err0 <= 0.045h (well below the 0.06h disocclusion threshold).
+// Shared continuous-phase optical-flow evaluator with 2x2 quad-shared MV fetch (4x fewer
+// mv_tex reads on 1/4-res motion vectors) and quad-uniform zero-motion / well-matched early-out.
 static inline half3 eval_fi_quarter_rgb(
     float2 uv,
     texture2d<half> texA,
@@ -1204,6 +1203,7 @@ static inline half3 eval_fi_quarter_rgb(
     constant PSXPostUniforms& u,
     bool is_cut,
     bool cut_use_b,
+    uint ql,
     thread half3& out_sharp_ref,
     thread float2& out_sharp_uv)
 {
@@ -1223,14 +1223,17 @@ static inline half3 eval_fi_quarter_rgb(
     const float cur_lead = u.adaptive_params.y;
     const float2 mv_inv = float2(1.0f / max(float(mv_tex.get_width()), 1.0f),
                                  1.0f / max(float(mv_tex.get_height()), 1.0f));
-    const float2 mv0 = float2(mv_tex.sample(s, uv).rg) * mv_inv;
+    const float2 mv0_lane = (ql == 0u)
+                                ? (float2(mv_tex.sample(s, uv, level(0.0f)).rg) * mv_inv)
+                                : float2(0.0f);
+    const float2 mv0 = quad_broadcast(mv0_lane, 0);
     const float2 d0a = clamp(mv0 * step_a, float2(-0.08f), float2(0.08f));
     const float2 d0b = clamp(mv0 * step_b, float2(-0.08f), float2(0.08f));
     const half3 a0 = texA.sample(s, clamp(uv + d0a, float2(0.0f), float2(1.0f))).rgb;
     const half3 b0 = texB.sample(s, clamp(uv - d0b, float2(0.0f), float2(1.0f))).rgb;
     const half err0 = dot(abs(a0 - b0), half3(0.299h, 0.587h, 0.114h));
 
-    if (err0 <= 0.045h) {
+    if (quad_all(err0 <= 0.045h)) {
         out_sharp_ref = b0;
         out_sharp_uv = clamp(uv - d0b, float2(0.0f), float2(1.0f));
         return mix(a0, b0, half(blend_w));
@@ -1243,9 +1246,12 @@ static inline half3 eval_fi_quarter_rgb(
 
     if (dot(mv0, mv0) > 1e-10f) {
         const float2 uv_cur = clamp(uv - cur_lead * mv0, float2(0.0f), float2(1.0f));
-        const float2 mv1 = float2(mv_tex.sample(s, uv_cur).rg) * mv_inv;
+        const float2 mv1_lane = (ql == 0u)
+                                    ? (float2(mv_tex.sample(s, uv_cur, level(0.0f)).rg) * mv_inv)
+                                    : float2(0.0f);
+        const float2 mv1 = quad_broadcast(mv1_lane, 0);
         const float2 mv_diff = mv1 - mv0;
-        if (dot(mv_diff, mv_diff) > 1e-7f) {
+        if (err0 > 0.045h && dot(mv_diff, mv_diff) > 1e-7f) {
             const float2 d1a = clamp(mv1 * step_a, float2(-0.08f), float2(0.08f));
             const float2 d1b = clamp(mv1 * step_b, float2(-0.08f), float2(0.08f));
             const half3 a1 = texA.sample(s, clamp(uv + d1a, float2(0.0f), float2(1.0f))).rgb;
@@ -1275,14 +1281,15 @@ fragment half4 psx_fi_present_quarter_fast_frag(
     texture2d<half> texB        [[texture(1)]],
     texture2d<half> mv_tex      [[texture(2)]],
     constant PSXPostUniforms& u [[buffer(0)]],
-    constant uint* scene_cut    [[buffer(1)]])
+    constant uint* scene_cut    [[buffer(1)]],
+    uint ql                     [[thread_index_in_quadgroup]])
 {
     const bool is_cut = (scene_cut[0] != 0u);
     const bool cut_use_b = (u.adaptive_params.z > 0.5f);
     half3 unused_ref;
     float2 unused_uv;
     half3 rgb = eval_fi_quarter_rgb(in.uv_unit, texA, texB, mv_tex, u,
-                                    is_cut, cut_use_b, unused_ref, unused_uv);
+                                    is_cut, cut_use_b, ql, unused_ref, unused_uv);
     return half4(saturate(rgb), 1.0h);
 }
 
@@ -1338,7 +1345,8 @@ fragment half4 psx_fi_present_quarter_frag(
     texture2d<half> mv_tex      [[texture(2)]],
     texture2d<half> bloom_tex   [[texture(3)]],
     constant PSXPostUniforms& u [[buffer(0)]],
-    constant uint* scene_cut    [[buffer(1)]])
+    constant uint* scene_cut    [[buffer(1)]],
+    uint ql                     [[thread_index_in_quadgroup]])
 {
     constexpr sampler s(coord::normalized, filter::linear, address::clamp_to_edge);
     const float2 uv = in.uv_unit;
@@ -1347,7 +1355,7 @@ fragment half4 psx_fi_present_quarter_frag(
     half3 sharp_ref = half3(0.0h);
     float2 sharp_uv = uv;
     half3 rgb = eval_fi_quarter_rgb(uv, texA, texB, mv_tex, u,
-                                    is_cut, cut_use_b, sharp_ref, sharp_uv);
+                                    is_cut, cut_use_b, ql, sharp_ref, sharp_uv);
 
     half sharp = half(u.grade_b.w);
     if (sharp > 0.01h && u.flags.x == 0u) {
