@@ -303,6 +303,7 @@ private:
   struct LinkBlockOperands;
   struct InterpretOperands;
   struct CompactInstOperands;
+  struct PairInstOperands;
   // iCube: specialized-only payload (MAIN_CIR_SPECIALIZED_OPS). Layout-COMPATIBLE prefix with
   // InterpretOperands plus a trailing compact op-id, so the dispatch switch in ExecuteOneBlock can
   // jump-table on the id instead of comparing the callback pointer N times. Deliberately a SEPARATE
@@ -544,6 +545,8 @@ private:
   struct MicroOpHandlers;
   // RewindBox CIR+: 16-byte direct-threaded leaf fast handlers for hot scalar FP & NEON PS ops.
   struct FastFpHandlers;
+  static std::vector<AnyCallback> GetFastFpPairCallbacks();
+  static s32 FastFpPairDisasm(std::ostream& stream, const void* payload);
   static s32 MicroOpRecord(std::ostream& stream, const void* payload);
   // Every micro-op handler (both chain variants), for the disassembler's callback lookup.
   static std::span<const AnyCallback> GetMicroOpCallbacks();
@@ -760,6 +763,13 @@ struct CachedInterpreter::CompactInstOperands
 {
   UGeckoInstruction inst;
   u32 pad;
+};
+
+// RewindBox CIR+: 8-byte payload (16-byte record total = 8 B/inst) for fused hot FP/PS pairs.
+struct CachedInterpreter::PairInstOperands
+{
+  UGeckoInstruction inst0;
+  UGeckoInstruction inst1;
 };
 
 // iCube: specialized-op payload (MAIN_CIR_SPECIALIZED_OPS). Inherits the full InterpretOperands so

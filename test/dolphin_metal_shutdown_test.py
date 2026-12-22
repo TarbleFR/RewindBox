@@ -553,6 +553,11 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('CachedInterpreter::MtmsrCold(', cir)
         self.assertIn('ppc_state.pagetable_update_pending', cir)
         self.assertIn('AnyCallback{MtmsrLink}', cir_disasm)
+        self.assertIn('struct PairInstOperands', cir_h)
+        self.assertIn('FastFpHandlers::ClassifyPairOp(', cir)
+        self.assertIn('FastFpHandlers::PickPair(', cir)
+        self.assertIn('GetFastFpPairCallbacks()', cir)
+        self.assertIn('GetFastFpPairCallbacks()', cir_disasm)
         self.assertIn('skip directly to next event gap in CoreTimingManager::Idle', patch_src)
         overlay = (ROOT / 'packages/dolphin_internal_bridge/ios/Classes/DolphinPerformanceOverlay.mm').read_text(
             encoding='utf-8')

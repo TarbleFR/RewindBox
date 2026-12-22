@@ -6898,7 +6898,394 @@ struct CachedInterpreter::FastFpHandlers
 #undef CIR_FASTFP_REG_ON
 #undef CIR_FASTFP_REG_OFF
   }
+
+  // RewindBox CIR+: surgical 16-byte leaf FP/PS pair handlers (8 B payload for 2 PPC ops =
+  // 8 B/inst, halving tape traffic and indirect BR x16 jumps on hot scalar FP & NEON PS chains).
+  enum class PairOp : u8
+  {
+    LFS,
+    STFS,
+    LFD,
+    STFD,
+    FMULS,
+    FMADDS,
+    FADDS,
+    FSUBS,
+    PSQL,
+    PSQST,
+    PS_MUL,
+    PS_MADD,
+    PS_MSUB,
+    PS_ADD,
+    PS_SUB,
+    NONE,
+  };
+
+  template <PairOp op>
+  static inline bool ExecPairOp(PowerPC::PowerPCState& ppc_state, UGeckoInstruction inst)
+  {
+    if constexpr (op == PairOp::LFS)
+    {
+      const u32 ea = ppc_state.gpr[inst.RA] + static_cast<u32>(s32{inst.SIMM_16});
+      u8* const page = CI_PagePtr(ppc_state, ea);
+      if (page == nullptr || (ea & 3u) != 0) [[unlikely]]
+        return false;
+      ppc_state.ps[inst.FD].Fill(
+          ConvertToDouble(Common::swap32(CI_ReadHost<u32>(page + (ea & CI_PAGE_OFFSET_MASK)))));
+      return true;
+    }
+    else if constexpr (op == PairOp::STFS)
+    {
+      const u32 ea = ppc_state.gpr[inst.RA] + static_cast<u32>(s32{inst.SIMM_16});
+      u8* const page = CI_PagePtr(ppc_state, ea);
+      if (page == nullptr || (ea & 3u) != 0) [[unlikely]]
+        return false;
+      CI_WriteHost<u32>(page + (ea & CI_PAGE_OFFSET_MASK),
+                        Common::swap32(ConvertToSingle(ppc_state.ps[inst.FS].PS0AsU64())));
+      return true;
+    }
+    else if constexpr (op == PairOp::LFD)
+    {
+      const u32 ea = ppc_state.gpr[inst.RA] + static_cast<u32>(s32{inst.SIMM_16});
+      u8* const page = CI_PagePtr(ppc_state, ea);
+      const u32 offset = ea & CI_PAGE_OFFSET_MASK;
+      if (page == nullptr || (ea & 3u) != 0 || offset > PowerPC::BAT_PAGE_SIZE - sizeof(u64))
+          [[unlikely]]
+      {
+        return false;
+      }
+      ppc_state.ps[inst.FD].SetPS0(Common::swap64(CI_ReadHost<u64>(page + offset)));
+      return true;
+    }
+    else if constexpr (op == PairOp::STFD)
+    {
+      const u32 ea = ppc_state.gpr[inst.RA] + static_cast<u32>(s32{inst.SIMM_16});
+      u8* const page = CI_PagePtr(ppc_state, ea);
+      const u32 offset = ea & CI_PAGE_OFFSET_MASK;
+      if (page == nullptr || (ea & 3u) != 0 || offset > PowerPC::BAT_PAGE_SIZE - sizeof(u64))
+          [[unlikely]]
+      {
+        return false;
+      }
+      CI_WriteHost<u64>(page + offset, Common::swap64(ppc_state.ps[inst.FS].PS0AsU64()));
+      return true;
+    }
+    else if constexpr (op == PairOp::PSQL)
+    {
+      const u32 ea = ppc_state.gpr[inst.RA] + static_cast<u32>(s32{inst.SIMM_12});
+      u8* const page = CI_PagePtr(ppc_state, ea);
+      const bool single = inst.W != 0;
+      const UGQR gqr(ppc_state.spr[SPR_GQR0 + inst.I]);
+      const u32 offset = ea & CI_PAGE_OFFSET_MASK;
+      if (page == nullptr || HID2(ppc_state).LSQE == 0 || ppc_state.msr.LE ||
+          gqr.ld_type != QUANTIZE_FLOAT || (ea & 3u) != 0 ||
+          (!single && offset > PowerPC::BAT_PAGE_SIZE - 2 * sizeof(u32))) [[unlikely]]
+      {
+        return false;
+      }
+      const u8* const host = page + offset;
+      const u64 ps0 = ConvertToDouble(Common::swap32(CI_ReadHost<u32>(host)));
+      const u64 ps1 =
+          single ? std::bit_cast<u64>(1.0) :
+                   ConvertToDouble(Common::swap32(CI_ReadHost<u32>(host + sizeof(u32))));
+      ppc_state.ps[inst.RD].SetBoth(ps0, ps1);
+      return true;
+    }
+    else if constexpr (op == PairOp::PSQST)
+    {
+      const u32 ea = ppc_state.gpr[inst.RA] + static_cast<u32>(s32{inst.SIMM_12});
+      u8* const page = CI_PagePtr(ppc_state, ea);
+      const bool single = inst.W != 0;
+      const UGQR gqr(ppc_state.spr[SPR_GQR0 + inst.I]);
+      const u32 offset = ea & CI_PAGE_OFFSET_MASK;
+      if (page == nullptr || HID2(ppc_state).LSQE == 0 || ppc_state.msr.LE ||
+          gqr.st_type != QUANTIZE_FLOAT || (ea & 3u) != 0 ||
+          (!single && offset > PowerPC::BAT_PAGE_SIZE - 2 * sizeof(u32))) [[unlikely]]
+      {
+        return false;
+      }
+      u8* const host = page + offset;
+      CI_WriteHost<u32>(host, Common::swap32(ConvertToSingleFTZ(ppc_state.ps[inst.RS].PS0AsU64())));
+      if (!single)
+      {
+        CI_WriteHost<u32>(host + sizeof(u32),
+                          Common::swap32(ConvertToSingleFTZ(ppc_state.ps[inst.RS].PS1AsU64())));
+      }
+      return true;
+    }
+    else if constexpr (op == PairOp::FADDS || op == PairOp::FSUBS || op == PairOp::FMULS)
+    {
+      if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
+        return false;
+      const double a = ppc_state.ps[inst.FA].PS0AsDouble();
+      const double b = (op == PairOp::FMULS) ? ppc_state.ps[inst.FC].PS0AsDouble() :
+                                               ppc_state.ps[inst.FB].PS0AsDouble();
+      if (!CI_ScalarInputOk(a) || !CI_ScalarInputOk(b)) [[unlikely]]
+        return false;
+      double vr;
+      if constexpr (op == PairOp::FADDS)
+        vr = a + b;
+      else if constexpr (op == PairOp::FSUBS)
+        vr = a - b;
+      else
+        vr = a * CI_Force25BitNormalScalar(b);
+      if (!CI_ScalarSingleResultOk(vr)) [[unlikely]]
+        return false;
+      ppc_state.ps[inst.FD].Fill(static_cast<float>(vr));
+      if constexpr (op == PairOp::FMULS)
+        ppc_state.fpscr.ClearFIFR();
+      return true;
+    }
+    else if constexpr (op == PairOp::FMADDS)
+    {
+      if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
+        return false;
+      const double a = ppc_state.ps[inst.FA].PS0AsDouble();
+      const double b = ppc_state.ps[inst.FB].PS0AsDouble();
+      const double c = ppc_state.ps[inst.FC].PS0AsDouble();
+      if (!CI_ScalarInputOk(a) || !CI_ScalarInputOk(b) || !CI_ScalarInputOk(c)) [[unlikely]]
+        return false;
+      const double vr = CI_FastFma(a, CI_Force25BitNormalScalar(c), b);
+      if (!CI_ScalarSingleFmaResultOk(vr)) [[unlikely]]
+        return false;
+      const float res = static_cast<float>(vr);
+      ppc_state.ps[inst.FD].Fill(res);
+      ppc_state.fpscr.FI = (vr != static_cast<double>(res));
+      ppc_state.fpscr.FR = 0;
+      return true;
+    }
+#if defined(_M_ARM_64) || defined(__aarch64__)
+    else if constexpr (op == PairOp::PS_ADD || op == PairOp::PS_SUB)
+    {
+      if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
+        return false;
+      const float64x2_t va = CI_LoadPSVec(ppc_state.ps[inst.FA]);
+      const float64x2_t vb = CI_LoadPSVec(ppc_state.ps[inst.FB]);
+      if (!CI_VecAllTrue(vandq_u64(CI_VecInOk(va), CI_VecInOk(vb)))) [[unlikely]]
+        return false;
+      const float64x2_t vr = (op == PairOp::PS_SUB) ? vsubq_f64(va, vb) : vaddq_f64(va, vb);
+      if (!CI_VecAllTrue(CI_VecOutOk(vr))) [[unlikely]]
+        return false;
+      CI_StorePSVec(ppc_state.ps[inst.FD], vcvt_f32_f64(vr));
+      return true;
+    }
+    else if constexpr (op == PairOp::PS_MUL)
+    {
+      if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
+        return false;
+      const float64x2_t va = CI_LoadPSVec(ppc_state.ps[inst.FA]);
+      const float64x2_t vc = CI_LoadPSVec(ppc_state.ps[inst.FC]);
+      if (!CI_VecAllTrue(vandq_u64(CI_VecInOk(va), CI_VecInOk(vc)))) [[unlikely]]
+        return false;
+      const float64x2_t vr = vmulq_f64(va, CI_VecForce25(vc));
+      if (!CI_VecAllTrue(CI_VecOutOk(vr))) [[unlikely]]
+        return false;
+      CI_StorePSVec(ppc_state.ps[inst.FD], vcvt_f32_f64(vr));
+      return true;
+    }
+    else if constexpr (op == PairOp::PS_MADD || op == PairOp::PS_MSUB)
+    {
+      if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
+        return false;
+      const float64x2_t va = CI_LoadPSVec(ppc_state.ps[inst.FA]);
+      const float64x2_t vb = CI_LoadPSVec(ppc_state.ps[inst.FB]);
+      const float64x2_t vc = CI_LoadPSVec(ppc_state.ps[inst.FC]);
+      if (!CI_VecAllTrue(vandq_u64(vandq_u64(CI_VecInOk(va), CI_VecInOk(vc)), CI_VecInOk(vb))))
+          [[unlikely]]
+      {
+        return false;
+      }
+      const float64x2_t vr =
+          vfmaq_f64((op == PairOp::PS_MSUB) ? vnegq_f64(vb) : vb, va, CI_VecForce25(vc));
+      if (!CI_VecOutOkNoTie(vr)) [[unlikely]]
+        return false;
+      CI_StorePSVec(ppc_state.ps[inst.FD], vcvt_f32_f64(vr));
+      return true;
+    }
+#endif
+    else
+    {
+      return false;
+    }
+  }
+
+  [[gnu::noinline]] static void RunPairOpCold(PowerPC::PowerPCState& ppc_state,
+                                              UGeckoInstruction inst)
+  {
+    const u32 opcd = inst.OPCD;
+    if (opcd == 52)  // stfs (non-update, rA != 0 guaranteed by emitter)
+    {
+      const u32 ea = ppc_state.gpr[inst.RA] + static_cast<u32>(s32{inst.SIMM_16});
+      if (CI_TryGatherPipeStore<CIMemKind::STFS>(ppc_state, inst, ea))
+        return;
+    }
+    else if (opcd == 54)  // stfd
+    {
+      const u32 ea = ppc_state.gpr[inst.RA] + static_cast<u32>(s32{inst.SIMM_16});
+      if (CI_TryGatherPipeStore<CIMemKind::STFD>(ppc_state, inst, ea))
+        return;
+    }
+    else if (opcd == 56)  // psq_l (D-form, rA != 0 guaranteed by emitter)
+    {
+      const u32 ea = ppc_state.gpr[inst.RA] + static_cast<u32>(s32{inst.SIMM_12});
+      u8* const page = CI_PagePtr(ppc_state, ea);
+      if (page != nullptr)
+      {
+        const u32 offset = ea & CI_PAGE_OFFSET_MASK;
+        const UGQR gqr(ppc_state.spr[SPR_GQR0 + inst.I]);
+        if (CI_PsqLoadHost(ppc_state, inst.RD, page + offset, offset, inst.W != 0, gqr))
+          return;
+      }
+    }
+    else if (opcd == 60)  // psq_st (D-form, rA != 0 guaranteed by emitter)
+    {
+      const u32 ea = ppc_state.gpr[inst.RA] + static_cast<u32>(s32{inst.SIMM_12});
+      if (CI_TryGatherPipePsqStore(ppc_state, inst, false, ea))
+        return;
+      u8* const page = CI_PagePtr(ppc_state, ea);
+      if (page != nullptr)
+      {
+        const u32 offset = ea & CI_PAGE_OFFSET_MASK;
+        const UGQR gqr(ppc_state.spr[SPR_GQR0 + inst.I]);
+        if (CI_PsqStoreHost(ppc_state, inst.RS, ea, page + offset, offset, inst.W != 0, gqr))
+          return;
+      }
+    }
+    const DeadFPRFHintGuard guard;
+    Interpreter::GetInterpreterOp(inst)(*s_interpreter, inst);
+  }
+
+  template <bool chain>
+  [[gnu::noinline]] static s32 PairColdBoth(PowerPC::PowerPCState& ppc_state, const void* payload)
+  {
+    const auto& ops = *static_cast<const PairInstOperands*>(payload);
+    RunPairOpCold(ppc_state, ops.inst0);
+    RunPairOpCold(ppc_state, ops.inst1);
+    CI_CHAIN_EXIT(chain, payload, sizeof(PairInstOperands));
+  }
+
+  template <bool chain>
+  [[gnu::noinline]] static s32 PairColdSecond(PowerPC::PowerPCState& ppc_state, const void* payload)
+  {
+    const auto& ops = *static_cast<const PairInstOperands*>(payload);
+    RunPairOpCold(ppc_state, ops.inst1);
+    CI_CHAIN_EXIT(chain, payload, sizeof(PairInstOperands));
+  }
+
+  template <PairOp A, PairOp B, bool chain>
+  static s32 RunPair(PowerPC::PowerPCState& ppc_state, const void* payload)
+  {
+    static_assert(sizeof(PairInstOperands) == 8 &&
+                  sizeof(PairInstOperands) % alignof(AnyCallback) == 0);
+    const auto& ops = *static_cast<const PairInstOperands*>(payload);
+    if (!ExecPairOp<A>(ppc_state, ops.inst0)) [[unlikely]]
+      CI_MUSTTAIL return PairColdBoth<chain>(ppc_state, payload);
+    if (!ExecPairOp<B>(ppc_state, ops.inst1)) [[unlikely]]
+      CI_MUSTTAIL return PairColdSecond<chain>(ppc_state, payload);
+    CI_CHAIN_EXIT(chain, payload, sizeof(PairInstOperands));
+  }
+
+  static PairOp ClassifyPairOp(const PPCAnalyst::CodeOp& c, bool use_neon)
+  {
+    if (c.skip || c.canEndBlock)
+      return PairOp::NONE;
+    const u32 opcd = c.inst.OPCD;
+    if (opcd == 48 || opcd == 52 || opcd == 50 || opcd == 54 || opcd == 56 || opcd == 60)
+    {
+      if (c.inst.RA == 0)
+        return PairOp::NONE;
+      switch (opcd)
+      {
+      case 48: return PairOp::LFS;
+      case 52: return PairOp::STFS;
+      case 50: return PairOp::LFD;
+      case 54: return PairOp::STFD;
+      case 56: return PairOp::PSQL;
+      case 60: return PairOp::PSQST;
+      default: return PairOp::NONE;
+      }
+    }
+    if (!FPRFElimApplies(c))
+      return PairOp::NONE;
+    if (c.inst.Rc != 0 && !(s_dead_flag_elim && DeadFlagElimApplies(c)))
+      return PairOp::NONE;
+    const auto fn = Interpreter::GetInterpreterOp(c.inst);
+    if (fn == &Interpreter::fmulsx) return PairOp::FMULS;
+    if (fn == &Interpreter::fmaddsx) return PairOp::FMADDS;
+    if (fn == &Interpreter::faddsx) return PairOp::FADDS;
+    if (fn == &Interpreter::fsubsx) return PairOp::FSUBS;
+#if defined(_M_ARM_64) || defined(__aarch64__)
+    if (use_neon)
+    {
+      if (fn == &Interpreter::ps_mul) return PairOp::PS_MUL;
+      if (fn == &Interpreter::ps_madd) return PairOp::PS_MADD;
+      if (fn == &Interpreter::ps_msub) return PairOp::PS_MSUB;
+      if (fn == &Interpreter::ps_add) return PairOp::PS_ADD;
+      if (fn == &Interpreter::ps_sub) return PairOp::PS_SUB;
+    }
+#else
+    (void)use_neon;
+#endif
+    return PairOp::NONE;
+  }
+
+  // Surgical hot-pair list (20 scalar FP + 14 ARM64 NEON PS = 34 pairs, ~18-22 KB .text).
+#define CIR_FASTFP_SCALAR_PAIRS(X)                                                                 \
+  X(LFS, LFS)       X(STFS, STFS)     X(LFD, LFD)       X(STFD, STFD)                              \
+  X(LFS, FMULS)     X(LFS, FMADDS)    X(LFS, FADDS)     X(LFS, FSUBS)                              \
+  X(FMULS, FMADDS)  X(FMADDS, FMADDS) X(FMULS, FADDS)   X(FMULS, FMULS)                            \
+  X(FADDS, FADDS)   X(FMULS, FSUBS)   X(FSUBS, FMULS)   X(FADDS, FMULS)                            \
+  X(FMADDS, STFS)   X(FMULS, STFS)    X(FADDS, STFS)    X(FSUBS, STFS)
+
+#define CIR_FASTFP_NEON_PAIRS(X)                                                                   \
+  X(PSQL, PSQL)     X(PSQST, PSQST)   X(PSQL, PS_MUL)   X(PSQL, PS_MADD)                           \
+  X(PSQL, PS_MSUB)  X(PSQL, PS_ADD)   X(PSQL, PS_SUB)   X(PS_MSUB, PSQL)                           \
+  X(PS_SUB, PSQL)   X(PS_ADD, PSQL)   X(PS_MUL, PS_ADD) X(PS_MUL, PS_SUB)                          \
+  X(PS_MADD, PS_MADD) X(PS_ADD, PS_SUB)
+
+  static AnyCallback PickPair(PairOp a, PairOp b, bool chain)
+  {
+#define CIR_FP_PAIR_PICK(A, B)                                                                     \
+  if (a == PairOp::A && b == PairOp::B)                                                            \
+    return chain ? AnyCallback{RunPair<PairOp::A, PairOp::B, true>} :                              \
+                   AnyCallback{RunPair<PairOp::A, PairOp::B, false>};
+    CIR_FASTFP_SCALAR_PAIRS(CIR_FP_PAIR_PICK)
+#if defined(_M_ARM_64) || defined(__aarch64__)
+    CIR_FASTFP_NEON_PAIRS(CIR_FP_PAIR_PICK)
+#endif
+#undef CIR_FP_PAIR_PICK
+    return nullptr;
+  }
+
+  static void AppendPairDisasmCallbacks(std::vector<AnyCallback>& out)
+  {
+#define CIR_FP_PAIR_REG(A, B)                                                                      \
+  out.push_back(AnyCallback{RunPair<PairOp::A, PairOp::B, false>});                                \
+  out.push_back(AnyCallback{RunPair<PairOp::A, PairOp::B, true>});
+    CIR_FASTFP_SCALAR_PAIRS(CIR_FP_PAIR_REG)
+#if defined(_M_ARM_64) || defined(__aarch64__)
+    CIR_FASTFP_NEON_PAIRS(CIR_FP_PAIR_REG)
+#endif
+#undef CIR_FP_PAIR_REG
+  }
+
+#undef CIR_FASTFP_SCALAR_PAIRS
+#undef CIR_FASTFP_NEON_PAIRS
 };
+
+std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetFastFpPairCallbacks()
+{
+  std::vector<AnyCallback> callbacks;
+  FastFpHandlers::AppendPairDisasmCallbacks(callbacks);
+  return callbacks;
+}
+
+s32 CachedInterpreter::FastFpPairDisasm(std::ostream& stream, const void* payload)
+{
+  const auto& ops = *static_cast<const PairInstOperands*>(payload);
+  fmt::println(stream, "FastFpPair(inst0={:#010x}, inst1={:#010x})", ops.inst0.hex, ops.inst1.hex);
+  return sizeof(AnyCallback) + sizeof(PairInstOperands);
+}
 
 CachedInterpreter::AnyCallback
 CachedInterpreter::GetInterpretDirectCallback(void (*func)(Interpreter&, UGeckoInstruction),
@@ -8118,6 +8505,46 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                 WriteChainable(AnyCallback{ExecuteFusedGpCopyChained<false>},
                                AnyCallback{ExecuteFusedGpCopyChained<true>}, &fop, sizeof(fop));
                 i += pairs * 2 - 1;
+                continue;
+              }
+            }
+          }
+
+          // RewindBox CIR+: surgical 16-byte leaf FP/PS pair fusion (placed after GP copy fusion
+          // so Gather Pipe vertex/matrix bursts still fuse up to 32 pairs first).
+          if (load_store_fast && s_micro_pairs && s_dead_fprf_elim && !IsDebuggingEnabled() &&
+              !s_cir_profile && !s_microop_fusion_validate && !s_specialized_ops_validate &&
+              !s_dead_flag_elim_validate && !s_dead_fprf_elim_validate && !jo.memcheck &&
+              (i + 1) < code_block.m_num_instructions)
+          {
+            const PPCAnalyst::CodeOp& op1 = m_code_buffer[i + 1];
+            if (!ShouldHandleFPExceptionForInstruction(&op1))
+            {
+              const auto p0 = FastFpHandlers::ClassifyPairOp(op, s_ps_neon_direct);
+              const auto p1 = (p0 != FastFpHandlers::PairOp::NONE) ?
+                                  FastFpHandlers::ClassifyPairOp(op1, s_ps_neon_direct) :
+                                  FastFpHandlers::PairOp::NONE;
+              if (const AnyCallback pair_unchained =
+                      (p1 != FastFpHandlers::PairOp::NONE) ?
+                          FastFpHandlers::PickPair(p0, p1, false) :
+                          nullptr)
+              {
+                UGeckoInstruction inst0 = op.inst;
+                UGeckoInstruction inst1 = op1.inst;
+                if (s_dead_flag_elim && DeadFlagElimApplies(op))
+                  inst0.Rc = 0;
+                if (s_dead_flag_elim && DeadFlagElimApplies(op1))
+                  inst1.Rc = 0;
+                const PairInstOperands pair_ops = {inst0, inst1};
+                js.downcountAmount += op1.opinfo->num_cycles;
+                if (op1.opinfo->flags & FL_LOADSTORE)
+                  ++js.numLoadStoreInst;
+                if (op1.opinfo->flags & FL_USE_FPU)
+                  ++js.numFloatingPointInst;
+                last_micro_record = nullptr;
+                WriteChainable(pair_unchained, FastFpHandlers::PickPair(p0, p1, true), &pair_ops,
+                               sizeof(pair_ops));
+                i += 1;
                 continue;
               }
             }
