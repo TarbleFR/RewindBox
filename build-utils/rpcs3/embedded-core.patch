@@ -101440,10 +101440,10 @@ index 0000000..12217f4
 +
 diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.h b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
 new file mode 100644
-index 0000000..dbdb472
+index 0000000..ca7044a
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
-@@ -0,0 +1,546 @@
+@@ -0,0 +1,548 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -101555,6 +101555,9 @@ index 0000000..dbdb472
 +	~MTLGSRender() override;
 +
 +	u64 get_cycles() final;
++#ifdef RPCS3_IOS
++	bool ios_range_overlaps_no_access_data(u32 address, u32 length) override;
++#endif
 +
 +protected:
 +	void on_init_thread() override;
@@ -101598,7 +101601,6 @@ index 0000000..dbdb472
 +	void ios_arm_edge_zcull_submit(rsx::reports::occlusion_query_info* query) override;
 +	bool ios_is_renderpass_open() const override;
 +	void ios_rsx_wrote_guest_memory(u32 address, u32 length, u8 epoch_source) override;
-+	bool ios_range_overlaps_no_access_data(u32 address, u32 length) override;
 +#endif
 +
 +private:

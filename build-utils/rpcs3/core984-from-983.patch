@@ -580,7 +580,7 @@ index 4852ff5..12217f4 100644
  	if (cause == rsx::invalidation_cause::unmap && data.violation_handled)
  	{
 diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.h b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
-index 11a0cb3..dbdb472 100644
+index 11a0cb3..ca7044a 100644
 --- a/rpcs3/Emu/RSX/Metal/MTLGSRender.h
 +++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
 @@ -17,6 +17,7 @@
@@ -591,15 +591,17 @@ index 11a0cb3..dbdb472 100644
  #include "MTLAPI.h"
  #include "MTLCommandContext.h"
  #include "MTLDataHeap.h"
-@@ -151,6 +152,7 @@ protected:
- 	void ios_arm_edge_zcull_submit(rsx::reports::occlusion_query_info* query) override;
- 	bool ios_is_renderpass_open() const override;
- 	void ios_rsx_wrote_guest_memory(u32 address, u32 length, u8 epoch_source) override;
-+	bool ios_range_overlaps_no_access_data(u32 address, u32 length) override;
- #endif
+@@ -108,6 +109,9 @@ public:
+ 	~MTLGSRender() override;
  
- private:
-@@ -325,23 +327,16 @@ private:
+ 	u64 get_cycles() final;
++#ifdef RPCS3_IOS
++	bool ios_range_overlaps_no_access_data(u32 address, u32 length) override;
++#endif
+ 
+ protected:
+ 	void on_init_thread() override;
+@@ -325,23 +329,16 @@ private:
  	mtl::image_view* m_frag_depth_view = nullptr;
  
  	// Copies of bound attachments a draw samples (same-pass feedback), cached by (source uid, write generation)
@@ -625,7 +627,7 @@ index 11a0cb3..dbdb472 100644
  	u64 m_snapshot_use_clock = 0;
  
  	struct encoder_bound_state
-@@ -412,6 +407,7 @@ private:
+@@ -412,6 +409,7 @@ private:
  	texel_window m_persistent_window;
  	texel_window m_volatile_window;
  	u64 m_texel_window_size = 0;
@@ -633,7 +635,7 @@ index 11a0cb3..dbdb472 100644
  
  	mtl::program* m_program = nullptr;
  	const mtl::vertex_program* m_vertex_prog = nullptr;
-@@ -438,6 +434,15 @@ private:
+@@ -438,6 +436,15 @@ private:
  	bool m_render_pass_dirty = true;
  	bool m_draw_buffers_stale = true;
  	bool m_encoder_state_dirty = true;

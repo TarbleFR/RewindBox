@@ -5,7 +5,7 @@
   "upstream_commit": "22f1152783cef1f7e04af7b1c895173e28fd5b03",
   "base_canonical_patch_sha256": "a63b964354acb157f99fa9ba4787e18e19faf2473eb90b5710134bf9a88cdaaf",
   "patch": "build-utils/rpcs3/core984-delta.patch",
-  "patch_sha256": "2f2e8ce07a1ede6d9accff08a2f6d84bd83ca75e0116ca59a83ed89512408f22",
+  "patch_sha256": "a95b5ff705fa433339b111b2237098fbc9b92927aba826e1ae166377b510db1d",
   "abi_version": 30,
   "abi_version_changed": false,
   "exports_added": [
@@ -211,7 +211,7 @@
     "rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp": "366ec16558a24c4ca9a5b04299863bff29ad640b8a1fc41969a8239eb2b4fcda",
     "rpcs3/Emu/RSX/Metal/MTLFragmentProgram.h": "f4df2cc98fd3aafb5a19576c8d9106b429818bcb005aec6ddb82a1a817968080",
     "rpcs3/Emu/RSX/Metal/MTLGSRender.cpp": "dad0b7a3da66e59383284756fd58f2055f8b8e848557d02bb078dc96a5e5d300",
-    "rpcs3/Emu/RSX/Metal/MTLGSRender.h": "eb27dba812703a7b577f1edd77f6b83f25fc3a29985ebe298a9e7439ade11c57",
+    "rpcs3/Emu/RSX/Metal/MTLGSRender.h": "d213f185f0527e4edc3fcb7843c3767d90e3b3891ba39101d87272ad816d4327",
     "rpcs3/Emu/RSX/Metal/MTLM4Counters.h": "e7a9c7551f7c07baf66469858c43bcf733a2c5364e11ddc96d09bf4e406b7a2e",
     "rpcs3/Emu/RSX/Metal/MTLM4Math.h": "44a59be37ff12042b250e16d943d9dd900b6a90f97f52d7e9e756a2e81c24503",
     "rpcs3/Emu/RSX/Metal/MTLM4Renderer.cpp": "638472ac67de74949717bad77f39fbb9a3c9bf513f43146d678a3ca91d6986d7",
@@ -1055,7 +1055,7 @@
   "iphone_validation_run": false,
   "increment_from_core983": {
     "patch": "build-utils/rpcs3/core984-from-983.patch",
-    "patch_sha256": "d9d2cb404a4180070f15c312744eec80f891487c0bc9a30faa13eea8f3d5189d",
+    "patch_sha256": "4d311c28749cd5a5191de9655cf8281950cee7c0c562178561641e802f0d097f",
     "review": "Core 984 (Segment 22 IPA 967 / Core 983 GTA V BLES01807, Vulkan default, FrameGen OFF, 12 files, 0 new files): (1) P0 crash fix RSXZCULL.cpp:802 ensure(query->pending) \u2014 arm m_ios_in_pass unconditionally in sync() (after relaxed_zcull_sync fast-path) and update(), clear writer.query=nullptr after free_query(); (2) Revert ebfd24f always-snapshot Depth32Float_Stencil8 in MTLDraw/MTLGSRender/MTLTexture (did not fix Snow 16x16 blocks, added ~5.5 snapshots/frame), keep compute_draw_plane_writes(), tainted_h, archive v7; (3) Exact-byte-range overlaps_no_access_data() bypass of iOS 16 KiB collateral PROT_NONE faults via vm::get_super_ptr in MTLVertexBuffers (index/vertex, keeping Core 610 RSXDrawCommands untouched) and nv0039 (src only); (4) Wire rsx::vertex_cache::weak_vertex_cache into MTLGSRender/MTLVertexBuffers (disable_vertex_cache, strict_rendering_mode, overlaps_no_access_data, and ring-wrap re-alloc guard); (5) Treat uncompressed dma sections like framebuffer_storage for TEXMEMO660 (reset_dma_storage) and revalidate_overlapping(dst_range) in try_async_memory_copy(); (6) Scope bounded non-read invalidations (excluding unmap/reprotect) to revalidate_overlapping(trampled_set.invalidate_range) instead of global advance_epoch(invalidate). Snow 16x16 black/yellow blocks remain open; compile only, nothing measured on a device.",
     "files_modified": [
       "rpcs3/Emu/RSX/Common/texture_cache.h",
@@ -1076,7 +1076,7 @@
       "rpcs3/Emu/RSX/Common/texture_cache_utils.h": "aec55d96bf337fc2b196a00cc7e6798c211c9a658767feb92a58faec074124b6",
       "rpcs3/Emu/RSX/Metal/MTLDraw.cpp": "673677660ea0f7162563e1357bfcf6983c1f24e9549792ba777a748232ca0fcd",
       "rpcs3/Emu/RSX/Metal/MTLGSRender.cpp": "dad0b7a3da66e59383284756fd58f2055f8b8e848557d02bb078dc96a5e5d300",
-      "rpcs3/Emu/RSX/Metal/MTLGSRender.h": "eb27dba812703a7b577f1edd77f6b83f25fc3a29985ebe298a9e7439ade11c57",
+      "rpcs3/Emu/RSX/Metal/MTLGSRender.h": "d213f185f0527e4edc3fcb7843c3767d90e3b3891ba39101d87272ad816d4327",
       "rpcs3/Emu/RSX/Metal/MTLTexture.cpp": "91468f7aebb7d1efbf064a2875a3d65e927fd77c67b05b92e084818c561bc1fb",
       "rpcs3/Emu/RSX/Metal/MTLTexture.h": "8e01f72bc67a584e92d922c8859fc7dfc5477014f817fa17cd417982ad7edae3",
       "rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp": "2399bdadeba57ca81de11488d887a3d8dc55c0c9aadd4a52a98a51e9c828ce24",
