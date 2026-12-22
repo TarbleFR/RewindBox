@@ -901,6 +901,19 @@ bool TextureRuntime::IsPersistentDepth(PAddr addr, u32 width, u32 height) const 
     return it != persistent_depth_cooldowns.end() && current_frame < it->second;
 }
 
+bool TextureRuntime::HasPendingClearSurface(PAddr addr, u32 width, u32 height) const noexcept {
+    if (addr == 0) {
+        return false;
+    }
+    for (const Surface* s : live_surfaces) {
+        if (s && s->addr == addr && s->width == width && s->height == height &&
+            s->HasPendingClear()) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool TextureRuntime::IsPinGpuDone(const std::shared_ptr<PinnedTexture>& pin,
                                   u64 free_tick) const noexcept {
     if (!pin) {

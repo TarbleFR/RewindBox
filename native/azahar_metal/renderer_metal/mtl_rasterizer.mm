@@ -1366,7 +1366,9 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                                        renderpass_cache.IsShadowPass() ||
                                        kept_pass_gen != renderpass_cache.PassGeneration() ||
                                        !kept_targets.SameFramebuffer(cur_targets);
-        if (starting_new_pass) {
+        if (starting_new_pass &&
+            (runtime.HasPendingClearSurface(fb_color_addr, cur_targets.fb_w, cur_targets.fb_h) ||
+             runtime.HasPendingClearSurface(fb_depth_addr, cur_targets.fb_w, cur_targets.fb_h))) {
             for (std::size_t i = 0; i < cz_target_count; ++i) {
                 if (cz_target_history[i].SameFramebuffer(cur_targets)) {
                     using_depth_fb = true;

@@ -181,6 +181,7 @@ public:
     /// promote to MTLStorageModeMemoryless only when never read back or resumed across passes.
     void MarkPersistentDepth(PAddr addr, u32 width, u32 height, u64 cooldown_frames = 180u);
     [[nodiscard]] bool IsPersistentDepth(PAddr addr, u32 width, u32 height) const;
+    [[nodiscard]] bool HasPendingClearSurface(PAddr addr, u32 width, u32 height) const noexcept;
     [[nodiscard]] u64 CurrentFrame() const noexcept { return current_frame; }
     void RegisterSurface(Surface* surface);
     void UnregisterSurface(Surface* surface);
