@@ -8,8 +8,6 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <cmath>
-#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -20,16 +18,10 @@
 #include <utility>
 #include <vector>
 
-#if defined(_M_ARM_64) || defined(__aarch64__)
-#include <arm_neon.h>
-#endif
-
 #include <fmt/ostream.h>
 
 #include "Common/Assert.h"
 #include "Common/CommonTypes.h"
-#include "Common/FPURoundMode.h"
-#include "Common/FloatUtils.h"
 #include "Common/GekkoDisassembler.h"
 #include "Common/Config/Config.h"
 #include "Common/Logging/Log.h"
@@ -856,8 +848,6 @@ static bool s_dead_fprf_elim = false;
 // iCube: when true, every FPRF-eliminated op double-runs (FPRF computed vs skipped) and asserts the FPRs
 // and all non-FPRF FPSCR bits match. Default OFF; correctness passes only. See InterpretFPRFElimValidate.
 static bool s_dead_fprf_elim_validate = false;
-static bool s_ps_neon_enabled = false;
-static bool s_ps_neon_validate = false;
 
 // iCube: counted-store-loop (memset) fast-path (MAIN_CIR_STORE_LOOP_FF). Read once in Init. When OFF
 // (default) the DoJit recognizer never runs and NO StoreLoopFill callback is emitted, so the callback
@@ -1870,8 +1860,6 @@ bool CachedInterpreter::Init()
   // Interpreter_Paired.cpp and are reached from the CIR's Interpret dispatch). Previously read once per
   // app process via a function-local static, so the toggle appeared inert until a full app restart.
   Interpreter::RefreshNeonPairedConfig();
-  s_ps_neon_enabled = Config::Get(Config::MAIN_CIR_PS_NEON);
-  s_ps_neon_validate = Config::Get(Config::MAIN_CIR_PS_NEON_VALIDATE);
   // iCube: counted-store-loop (memset) fast-path (default OFF). Read once. Capture the MMU/Memory/
   // JitInterface handles for the StoreLoopFill static callback ONLY when the feature is on, so the
   // flag-off path leaves them null and is byte-identical to baseline. One-per-System, set at boot.
@@ -1931,8 +1919,6 @@ void CachedInterpreter::Shutdown()
   PowerPC::SetPsqFastpathEnabled(false);
   PowerPC::SetPsqFastpathValidate(false);
   PowerPC::SetDeadFPRFElimHint(false);
-  s_ps_neon_enabled = false;
-  s_ps_neon_validate = false;
 }
 
 // iCube: the single source of dispatch for specialized ops. Given an already-decoded CirSpecOp `id`,
@@ -3477,14 +3463,11 @@ CachedInterpreter::AnyCallback CachedInterpreter::GetLoadStoreFastCallback(CIMem
 // lookup and the same fall-back rules as LoadStoreFast.
 namespace
 {
-template <CIMemKind kind, bool indexed>
+template <bool indexed>
 inline u32 CI_MicroMemEA(const PowerPC::PowerPCState& ppc_state, const MicroOpPayload& m)
 {
-  constexpr bool is_psq = kind == CIMemKind::PSQL || kind == CIMemKind::PSQST;
-  return ppc_state.gpr[m.ra] +
-         (indexed ? ppc_state.gpr[m.rb] :
-                    static_cast<u32>(is_psq ? s32{UGeckoInstruction{m.imm}.SIMM_12} :
-                                              s32{static_cast<s16>(m.imm)}));
+  return ppc_state.gpr[m.ra] + (indexed ? ppc_state.gpr[m.rb] :
+                                          static_cast<u32>(s32{static_cast<s16>(m.imm)}));
 }
 
 // Returns false, with no side effect, when the access cannot take the direct path (MMIO, gather pipe,
@@ -3493,7 +3476,7 @@ inline u32 CI_MicroMemEA(const PowerPC::PowerPCState& ppc_state, const MicroOpPa
 template <CIMemKind kind, bool indexed, bool update>
 inline bool CI_MicroMemAccess(PowerPC::PowerPCState& ppc_state, const MicroOpPayload& m)
 {
-  const u32 ea = CI_MicroMemEA<kind, indexed>(ppc_state, m);
+  const u32 ea = CI_MicroMemEA<indexed>(ppc_state, m);
   u8* const page = CI_PagePtr(ppc_state, ea);
   if (page == nullptr || (ea & CI_AlignMask(kind)) != 0) [[unlikely]]
     return false;
@@ -3502,8 +3485,7 @@ inline bool CI_MicroMemAccess(PowerPC::PowerPCState& ppc_state, const MicroOpPay
     if (CI_IsWriteInhibitedPage(ppc_state, ea)) [[unlikely]]
       return false;
   }
-  const u32 offset = ea & CI_PAGE_OFFSET_MASK;
-  u8* const host = page + offset;
+  u8* const host = page + (ea & CI_PAGE_OFFSET_MASK);
   switch (kind)
   {
   case CIMemKind::LWZ:
@@ -3528,55 +3510,6 @@ inline bool CI_MicroMemAccess(PowerPC::PowerPCState& ppc_state, const MicroOpPay
   case CIMemKind::STH:
     CI_WriteHost<u16>(host, Common::swap16(static_cast<u16>(ppc_state.gpr[m.rd])));
     break;
-  case CIMemKind::LFS:
-    ppc_state.ps[m.rd].Fill(ConvertToDouble(Common::swap32(CI_ReadHost<u32>(host))));
-    break;
-  case CIMemKind::STFS:
-    CI_WriteHost<u32>(host, Common::swap32(ConvertToSingle(ppc_state.ps[m.rd].PS0AsU64())));
-    break;
-  case CIMemKind::LFD:
-    if (offset > PowerPC::BAT_PAGE_SIZE - sizeof(u64)) [[unlikely]]
-      return false;
-    ppc_state.ps[m.rd].SetPS0(Common::swap64(CI_ReadHost<u64>(host)));
-    break;
-  case CIMemKind::STFD:
-    if (offset > PowerPC::BAT_PAGE_SIZE - sizeof(u64)) [[unlikely]]
-      return false;
-    CI_WriteHost<u64>(host, Common::swap64(ppc_state.ps[m.rd].PS0AsU64()));
-    break;
-  case CIMemKind::PSQL:
-  case CIMemKind::PSQST:
-  {
-    const bool single = m.rc != 0;
-    const UGQR gqr(ppc_state.spr[SPR_GQR0 + m.rb]);
-    EQuantizeType type;
-    if constexpr (kind == CIMemKind::PSQL)
-      type = gqr.ld_type;
-    else
-      type = gqr.st_type;
-    if (HID2(ppc_state).LSQE == 0 || type != QUANTIZE_FLOAT ||
-        (!single && offset > PowerPC::BAT_PAGE_SIZE - 2 * sizeof(u32))) [[unlikely]]
-    {
-      return false;
-    }
-    if constexpr (kind == CIMemKind::PSQL)
-    {
-      const u64 ps0 = ConvertToDouble(Common::swap32(CI_ReadHost<u32>(host)));
-      const u64 ps1 = single ? std::bit_cast<u64>(1.0) :
-                               ConvertToDouble(Common::swap32(CI_ReadHost<u32>(host + sizeof(u32))));
-      ppc_state.ps[m.rd].SetBoth(ps0, ps1);
-    }
-    else
-    {
-      CI_WriteHost<u32>(host, Common::swap32(ConvertToSingleFTZ(ppc_state.ps[m.rd].PS0AsU64())));
-      if (!single)
-      {
-        CI_WriteHost<u32>(host + sizeof(u32),
-                          Common::swap32(ConvertToSingleFTZ(ppc_state.ps[m.rd].PS1AsU64())));
-      }
-    }
-    break;
-  }
   default:
     break;
   }
@@ -3592,22 +3525,16 @@ template <CIMemKind kind, bool indexed, bool update>
 [[gnu::noinline]] void CI_SlowMem(PowerPC::PowerPCState& ppc_state, const MicroOpPayload& m)
 {
   if constexpr (!update &&
-                (kind == CIMemKind::STW || kind == CIMemKind::STH || kind == CIMemKind::STB ||
-                 kind == CIMemKind::STFS || kind == CIMemKind::STFD))
+                (kind == CIMemKind::STW || kind == CIMemKind::STH || kind == CIMemKind::STB))
   {
-    const u32 ea = CI_MicroMemEA<kind, indexed>(ppc_state, m);
+    const u32 ea = CI_MicroMemEA<indexed>(ppc_state, m);
     int stored;
     if constexpr (kind == CIMemKind::STW)
       stored = CI_GatherPipeFastStore<u32>(ppc_state, ea, ppc_state.gpr[m.rd]);
     else if constexpr (kind == CIMemKind::STH)
       stored = CI_GatherPipeFastStore<u16>(ppc_state, ea, static_cast<u16>(ppc_state.gpr[m.rd]));
-    else if constexpr (kind == CIMemKind::STB)
-      stored = CI_GatherPipeFastStore<u8>(ppc_state, ea, static_cast<u8>(ppc_state.gpr[m.rd]));
-    else if constexpr (kind == CIMemKind::STFS)
-      stored = CI_GatherPipeFastStore<u32>(ppc_state, ea,
-                                           ConvertToSingle(ppc_state.ps[m.rd].PS0AsU64()));
     else
-      stored = CI_GatherPipeFastStore<u64>(ppc_state, ea, ppc_state.ps[m.rd].PS0AsU64());
+      stored = CI_GatherPipeFastStore<u8>(ppc_state, ea, static_cast<u8>(ppc_state.gpr[m.rd]));
     // FastCheckGatherPipe, not CheckGatherPipe: the only thing the latter adds is
     // JitInterface::CompileExceptionCheck(FIFOWrite), which exists so a JIT can recompile the
     // storing block with an external-exception check after the FIFO write. It is pure overhead here
@@ -3621,115 +3548,9 @@ template <CIMemKind kind, bool indexed, bool update>
     if (stored != 0)
       return;
   }
-  else if constexpr (!update && kind == CIMemKind::PSQST)
-  {
-    const u32 ea = CI_MicroMemEA<kind, indexed>(ppc_state, m);
-    if (CI_TryGatherPipePsqStore(ppc_state, UGeckoInstruction{m.imm}, indexed, ea))
-      return;
-  }
   const UGeckoInstruction inst{m.imm};
   Interpreter::GetInterpreterOp(inst)(*s_interpreter, inst);
 }
-
-// RewindBox CIR+: bit-exact scalar & ARM64 NEON helpers for 16-byte direct-threaded leaf FP/PS
-// micro-op handlers. Every fast path shares the exact same proven normal/zero/no-tie contract as
-// Interpreter_Paired.cpp; any edge case (non-RNE, subnormal, inf/NaN, even-tie) tail-calls the
-// exact upstream Interpreter:: handler out of line.
-inline bool CI_FpBitsZeroOrFiniteAtLeast(u64 bits, u64 lo)
-{
-  const u64 mag = bits & (Common::DOUBLE_EXP | Common::DOUBLE_FRAC);
-  return mag == 0 || (mag - lo) < (Common::DOUBLE_EXP - lo);
-}
-
-inline bool CI_FpInputOk(u64 bits)
-{
-  return CI_FpBitsZeroOrFiniteAtLeast(bits, 0x0010000000000000ULL);
-}
-
-inline bool CI_FpSingleResultOk(u64 bits)
-{
-  return CI_FpBitsZeroOrFiniteAtLeast(bits, 0x3810000000000000ULL);
-}
-
-inline double CI_Force25BitNormalScalar(u64 bits)
-{
-  return std::bit_cast<double>((bits & 0xFFFFFFFFF8000000ULL) + (bits & 0x0000000008000000ULL));
-}
-
-inline bool CI_FpSingleFmaTie(u64 bits)
-{
-  return (bits & 0x000000001FFFFFFFULL) == 0x0000000010000000ULL;
-}
-
-#if defined(_M_ARM_64) || defined(__aarch64__)
-template <u64 lo>
-inline uint64x2_t CI_PsZeroOrFiniteAtLeastMask(float64x2_t v)
-{
-  const uint64x2_t mag =
-      vandq_u64(vreinterpretq_u64_f64(v), vdupq_n_u64(Common::DOUBLE_EXP | Common::DOUBLE_FRAC));
-  const uint64x2_t in_range =
-      vcltq_u64(vsubq_u64(mag, vdupq_n_u64(lo)), vdupq_n_u64(Common::DOUBLE_EXP - lo));
-  return vorrq_u64(in_range, vceqzq_u64(mag));
-}
-
-inline bool CI_PsAllLanesTrue(uint64x2_t mask)
-{
-  return vminvq_u32(vreinterpretq_u32_u64(mask)) != 0;
-}
-
-inline uint64x2_t CI_PsInputOkMask(float64x2_t v)
-{
-  return CI_PsZeroOrFiniteAtLeastMask<0x0010000000000000ULL>(v);
-}
-
-inline uint64x2_t CI_PsResultOkMask(float64x2_t v)
-{
-  return CI_PsZeroOrFiniteAtLeastMask<0x3810000000000000ULL>(v);
-}
-
-inline uint64x2_t CI_PsEvenTieMask(float64x2_t v)
-{
-  const uint64x2_t bits = vreinterpretq_u64_f64(v);
-  const uint64x2_t masked = vandq_u64(bits, vdupq_n_u64(0x000000001FFFFFFFULL));
-  return vceqq_u64(masked, vdupq_n_u64(0x0000000010000000ULL));
-}
-
-inline float64x2_t CI_PsForce25BitNormal(float64x2_t v)
-{
-  const uint64x2_t bits = vreinterpretq_u64_f64(v);
-  const uint64x2_t kept = vandq_u64(bits, vdupq_n_u64(0xFFFFFFFFF8000000ULL));
-  const uint64x2_t round = vandq_u64(bits, vdupq_n_u64(0x0000000008000000ULL));
-  return vreinterpretq_f64_u64(vaddq_u64(kept, round));
-}
-
-inline float64x2_t CI_PsLoad(const PowerPC::PairedSingle& p)
-{
-  static_assert(sizeof(PowerPC::PairedSingle) == 16 &&
-                offsetof(PowerPC::PairedSingle, ps0) == 0 &&
-                offsetof(PowerPC::PairedSingle, ps1) == 8);
-  return vreinterpretq_f64_u64(vld1q_u64(&p.ps0));
-}
-
-inline void CI_PsStoreSingles(PowerPC::PairedSingle& dst, float32x2_t singles)
-{
-  static_assert(sizeof(PowerPC::PairedSingle) == 16 &&
-                offsetof(PowerPC::PairedSingle, ps0) == 0 &&
-                offsetof(PowerPC::PairedSingle, ps1) == 8);
-  vst1q_u64(&dst.ps0, vreinterpretq_u64_f64(vcvt_f64_f32(singles)));
-}
-#endif
-
-// iCube: RAII guard for the dead-FPRF elimination hint. Sets PowerPC::SetDeadFPRFElimHint(true) on entry
-// and unconditionally restores it to false on scope exit, so even if the handler throws/early-returns
-// through a CheckExceptions path the hint can never be stranded true into the next op. Single CPU thread,
-// so no re-entrancy; this is cheap insurance against a stuck-true corrupting every subsequent FP op.
-struct DeadFPRFHintGuard
-{
-  DeadFPRFHintGuard() { PowerPC::SetDeadFPRFElimHint(true); }
-  ~DeadFPRFHintGuard() { PowerPC::SetDeadFPRFElimHint(false); }
-  DeadFPRFHintGuard(const DeadFPRFHintGuard&) = delete;
-  DeadFPRFHintGuard& operator=(const DeadFPRFHintGuard&) = delete;
-};
 
 }  // namespace
 
@@ -4520,343 +4341,6 @@ struct CachedInterpreter::MicroOpHandlers
   CI_MICRO_MEM(MEM_STWUX, STW, true, true)
   CI_MICRO_MEM(MEM_STBUX, STB, true, true)
   CI_MICRO_MEM(MEM_STHUX, STH, true, true)
-  CI_MICRO_MEM(MEM_LFS, LFS, false, false)
-  CI_MICRO_MEM(MEM_LFD, LFD, false, false)
-  CI_MICRO_MEM(MEM_STFS, STFS, false, false)
-  CI_MICRO_MEM(MEM_STFD, STFD, false, false)
-  CI_MICRO_MEM(MEM_PSQL, PSQL, false, false)
-  CI_MICRO_MEM(MEM_PSQST, PSQST, false, false)
-
-  // Out-of-line slow fallback for leaf FP/PS handlers on rare edge cases (non-RNE, subnormal,
-  // inf/NaN, or FMA even-tie). Runs the exact upstream Interpreter:: handler and continues the chain.
-  template <void (*Handler)(Interpreter&, UGeckoInstruction), bool skip_fprf, bool chain>
-  [[gnu::noinline]] static s32 FpSlow(PowerPC::PowerPCState& ppc_state, const void* payload)
-  {
-    const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
-    if constexpr (skip_fprf)
-    {
-      const DeadFPRFHintGuard guard;
-      Handler(*s_interpreter, UGeckoInstruction{m.imm});
-    }
-    else
-    {
-      Handler(*s_interpreter, UGeckoInstruction{m.imm});
-    }
-    CI_MICRO_NEXT();
-  }
-
-  // Group A: Pure FP/PS register moves, sign ops, select, and shuffles (Rc == 0 only, zero FPSCR).
-  template <bool chain>
-  static s32 FP_FMR(PowerPC::PowerPCState& ppc_state, const void* payload)
-  {
-    const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
-    ppc_state.ps[m.rd].SetPS0(ppc_state.ps[m.rb].PS0AsU64());
-    CI_MICRO_NEXT();
-  }
-  template <bool chain>
-  static s32 FP_FNEG(PowerPC::PowerPCState& ppc_state, const void* payload)
-  {
-    const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
-    ppc_state.ps[m.rd].SetPS0(ppc_state.ps[m.rb].PS0AsU64() ^ (UINT64_C(1) << 63));
-    CI_MICRO_NEXT();
-  }
-  template <bool chain>
-  static s32 FP_FABS(PowerPC::PowerPCState& ppc_state, const void* payload)
-  {
-    const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
-    ppc_state.ps[m.rd].SetPS0(ppc_state.ps[m.rb].PS0AsU64() & ~(UINT64_C(1) << 63));
-    CI_MICRO_NEXT();
-  }
-  template <bool chain>
-  static s32 FP_FNABS(PowerPC::PowerPCState& ppc_state, const void* payload)
-  {
-    const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
-    ppc_state.ps[m.rd].SetPS0(ppc_state.ps[m.rb].PS0AsU64() | (UINT64_C(1) << 63));
-    CI_MICRO_NEXT();
-  }
-  template <bool chain>
-  static s32 FP_FSEL(PowerPC::PowerPCState& ppc_state, const void* payload)
-  {
-    const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
-    const u64 sel = (ppc_state.ps[m.ra].PS0AsDouble() >= -0.0) ? ppc_state.ps[m.rc].PS0AsU64() :
-                                                                 ppc_state.ps[m.rb].PS0AsU64();
-    ppc_state.ps[m.rd].SetPS0(sel);
-    CI_MICRO_NEXT();
-  }
-  template <bool chain>
-  static s32 PS_MR(PowerPC::PowerPCState& ppc_state, const void* payload)
-  {
-    const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
-    ppc_state.ps[m.rd] = ppc_state.ps[m.rb];
-    CI_MICRO_NEXT();
-  }
-  template <bool chain>
-  static s32 PS_NEG(PowerPC::PowerPCState& ppc_state, const void* payload)
-  {
-    const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
-    const auto& b = ppc_state.ps[m.rb];
-    ppc_state.ps[m.rd].SetBoth(b.PS0AsU64() ^ (UINT64_C(1) << 63),
-                               b.PS1AsU64() ^ (UINT64_C(1) << 63));
-    CI_MICRO_NEXT();
-  }
-  template <bool chain>
-  static s32 PS_ABS(PowerPC::PowerPCState& ppc_state, const void* payload)
-  {
-    const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
-    const auto& b = ppc_state.ps[m.rb];
-    ppc_state.ps[m.rd].SetBoth(b.PS0AsU64() & ~(UINT64_C(1) << 63),
-                               b.PS1AsU64() & ~(UINT64_C(1) << 63));
-    CI_MICRO_NEXT();
-  }
-  template <bool chain>
-  static s32 PS_NABS(PowerPC::PowerPCState& ppc_state, const void* payload)
-  {
-    const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
-    const auto& b = ppc_state.ps[m.rb];
-    ppc_state.ps[m.rd].SetBoth(b.PS0AsU64() | (UINT64_C(1) << 63),
-                               b.PS1AsU64() | (UINT64_C(1) << 63));
-    CI_MICRO_NEXT();
-  }
-  template <bool chain>
-  static s32 PS_MERGE00(PowerPC::PowerPCState& ppc_state, const void* payload)
-  {
-    const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
-    ppc_state.ps[m.rd].SetBoth(ppc_state.ps[m.ra].PS0AsU64(), ppc_state.ps[m.rb].PS0AsU64());
-    CI_MICRO_NEXT();
-  }
-  template <bool chain>
-  static s32 PS_MERGE01(PowerPC::PowerPCState& ppc_state, const void* payload)
-  {
-    const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
-    ppc_state.ps[m.rd].SetBoth(ppc_state.ps[m.ra].PS0AsU64(), ppc_state.ps[m.rb].PS1AsU64());
-    CI_MICRO_NEXT();
-  }
-  template <bool chain>
-  static s32 PS_MERGE10(PowerPC::PowerPCState& ppc_state, const void* payload)
-  {
-    const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
-    ppc_state.ps[m.rd].SetBoth(ppc_state.ps[m.ra].PS1AsU64(), ppc_state.ps[m.rb].PS0AsU64());
-    CI_MICRO_NEXT();
-  }
-  template <bool chain>
-  static s32 PS_MERGE11(PowerPC::PowerPCState& ppc_state, const void* payload)
-  {
-    const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
-    ppc_state.ps[m.rd].SetBoth(ppc_state.ps[m.ra].PS1AsU64(), ppc_state.ps[m.rb].PS1AsU64());
-    CI_MICRO_NEXT();
-  }
-
-  // Group B: Leaf FP compares (fcmpu / fcmpo). Non-NaN compares never raise FPSCR exceptions.
-  template <bool ordered, bool chain>
-  static s32 FP_CMP(PowerPC::PowerPCState& ppc_state, const void* payload)
-  {
-    const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
-    const double fa = ppc_state.ps[m.ra].PS0AsDouble();
-    const double fb = ppc_state.ps[m.rb].PS0AsDouble();
-    if (!std::isnan(fa) && !std::isnan(fb)) [[likely]]
-    {
-      using CR = PowerPC::ConditionRegister;
-      const bool lt = fa < fb;
-      const bool gt = fa > fb;
-      const u32 cc = lt ? static_cast<u32>(FPCC::FL) :
-                          (gt ? static_cast<u32>(FPCC::FG) : static_cast<u32>(FPCC::FE));
-      ppc_state.fpscr.FPRF = (ppc_state.fpscr.FPRF & ~FPCC_MASK) | cc;
-      constexpr u64 cr_lt = CR::PPCToInternal(PowerPC::CR_LT);
-      constexpr u64 cr_gt = CR::PPCToInternal(PowerPC::CR_GT);
-      constexpr u64 cr_eq = CR::PPCToInternal(PowerPC::CR_EQ);
-      ppc_state.cr.fields[m.rd] = lt ? cr_lt : (gt ? cr_gt : cr_eq);
-      CI_MICRO_NEXT();
-    }
-    CI_MUSTTAIL return FpSlow<ordered ? &Interpreter::fcmpo : &Interpreter::fcmpu, false, chain>(
-        ppc_state, payload);
-  }
-
-  // Group C: 16B leaf ARM64 NEON Paired-Single arithmetic (Rc == 0 only, zero stack frame,
-  // compile-time dead-FPRF elision, tail-call to FpSlow on <0.1% edge cases).
-  // op_kind: 0=add, 1=sub, 2=mul, 3=muls0, 4=muls1, 5=madd, 6=msub, 7=nmadd, 8=nmsub, 9=madds0, 10=madds1
-  template <int op_kind, void (*SlowHandler)(Interpreter&, UGeckoInstruction), bool skip_fprf,
-            bool chain>
-  static s32 PS_NEON_OP(PowerPC::PowerPCState& ppc_state, const void* payload)
-  {
-#if defined(_M_ARM_64) || defined(__aarch64__)
-    const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
-    if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
-      CI_MUSTTAIL return FpSlow<SlowHandler, skip_fprf, chain>(ppc_state, payload);
-
-    const float64x2_t va = CI_PsLoad(ppc_state.ps[m.ra]);
-    float64x2_t vr;
-    if constexpr (op_kind == 0 || op_kind == 1)  // ps_add / ps_sub
-    {
-      const float64x2_t vb = CI_PsLoad(ppc_state.ps[m.rb]);
-      if (!CI_PsAllLanesTrue(vandq_u64(CI_PsInputOkMask(va), CI_PsInputOkMask(vb)))) [[unlikely]]
-        CI_MUSTTAIL return FpSlow<SlowHandler, skip_fprf, chain>(ppc_state, payload);
-      vr = (op_kind == 0) ? vaddq_f64(va, vb) : vsubq_f64(va, vb);
-      if (!CI_PsAllLanesTrue(CI_PsResultOkMask(vr))) [[unlikely]]
-        CI_MUSTTAIL return FpSlow<SlowHandler, skip_fprf, chain>(ppc_state, payload);
-    }
-    else if constexpr (op_kind == 2 || op_kind == 3 || op_kind == 4)  // ps_mul / ps_muls0 / ps_muls1
-    {
-      const float64x2_t vc = (op_kind == 2) ? CI_PsLoad(ppc_state.ps[m.rc]) :
-                             (op_kind == 3) ? vdupq_n_f64(ppc_state.ps[m.rc].PS0AsDouble()) :
-                                              vdupq_n_f64(ppc_state.ps[m.rc].PS1AsDouble());
-      if (!CI_PsAllLanesTrue(vandq_u64(CI_PsInputOkMask(va), CI_PsInputOkMask(vc)))) [[unlikely]]
-        CI_MUSTTAIL return FpSlow<SlowHandler, skip_fprf, chain>(ppc_state, payload);
-      vr = vmulq_f64(va, CI_PsForce25BitNormal(vc));
-      if (!CI_PsAllLanesTrue(CI_PsResultOkMask(vr))) [[unlikely]]
-        CI_MUSTTAIL return FpSlow<SlowHandler, skip_fprf, chain>(ppc_state, payload);
-    }
-    else  // FMA family: madd(5), msub(6), nmadd(7), nmsub(8), madds0(9), madds1(10)
-    {
-      const float64x2_t vb = CI_PsLoad(ppc_state.ps[m.rb]);
-      const float64x2_t vc = (op_kind == 9)  ? vdupq_n_f64(ppc_state.ps[m.rc].PS0AsDouble()) :
-                             (op_kind == 10) ? vdupq_n_f64(ppc_state.ps[m.rc].PS1AsDouble()) :
-                                               CI_PsLoad(ppc_state.ps[m.rc]);
-      if (!CI_PsAllLanesTrue(
-              vandq_u64(vandq_u64(CI_PsInputOkMask(va), CI_PsInputOkMask(vc)), CI_PsInputOkMask(vb))))
-          [[unlikely]]
-      {
-        CI_MUSTTAIL return FpSlow<SlowHandler, skip_fprf, chain>(ppc_state, payload);
-      }
-      const float64x2_t vc25 = CI_PsForce25BitNormal(vc);
-      constexpr bool is_sub = (op_kind == 6 || op_kind == 8);
-      const float64x2_t b_signed = is_sub ? vnegq_f64(vb) : vb;
-      vr = vfmaq_f64(b_signed, va, vc25);
-      if (!CI_PsAllLanesTrue(vbicq_u64(CI_PsResultOkMask(vr), CI_PsEvenTieMask(vr)))) [[unlikely]]
-        CI_MUSTTAIL return FpSlow<SlowHandler, skip_fprf, chain>(ppc_state, payload);
-    }
-
-    constexpr bool is_neg = (op_kind == 7 || op_kind == 8);
-    const float32x2_t singles = is_neg ? vneg_f32(vcvt_f32_f64(vr)) : vcvt_f32_f64(vr);
-    CI_PsStoreSingles(ppc_state.ps[m.rd], singles);
-    if constexpr (!skip_fprf)
-      ppc_state.fpscr.FPRF = Common::ClassifyFloat(vget_lane_f32(singles, 0));
-    CI_MICRO_NEXT();
-#else
-    CI_MUSTTAIL return FpSlow<SlowHandler, skip_fprf, chain>(ppc_state, payload);
-#endif
-  }
-
-  // Group D1: 16B leaf scalar single-precision FP arithmetic (Rc == 0 only).
-  // op_kind: 0=fadds, 1=fsubs, 2=fmuls, 3=fmadds, 4=fmsubs, 5=fnmadds, 6=fnmsubs
-  template <int op_kind, void (*SlowHandler)(Interpreter&, UGeckoInstruction), bool skip_fprf,
-            bool chain>
-  static s32 FP_SINGLE_OP(PowerPC::PowerPCState& ppc_state, const void* payload)
-  {
-    const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
-    if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
-      CI_MUSTTAIL return FpSlow<SlowHandler, skip_fprf, chain>(ppc_state, payload);
-
-    const u64 a_bits = ppc_state.ps[m.ra].PS0AsU64();
-    double vr;
-    if constexpr (op_kind == 0 || op_kind == 1)  // fadds / fsubs
-    {
-      const u64 b_bits = ppc_state.ps[m.rb].PS0AsU64();
-      if (!CI_FpInputOk(a_bits) || !CI_FpInputOk(b_bits)) [[unlikely]]
-        CI_MUSTTAIL return FpSlow<SlowHandler, skip_fprf, chain>(ppc_state, payload);
-      const double a = std::bit_cast<double>(a_bits);
-      const double b = std::bit_cast<double>(b_bits);
-      vr = (op_kind == 0) ? (a + b) : (a - b);
-      if (!CI_FpSingleResultOk(std::bit_cast<u64>(vr))) [[unlikely]]
-        CI_MUSTTAIL return FpSlow<SlowHandler, skip_fprf, chain>(ppc_state, payload);
-    }
-    else if constexpr (op_kind == 2)  // fmuls
-    {
-      const u64 c_bits = ppc_state.ps[m.rc].PS0AsU64();
-      if (!CI_FpInputOk(a_bits) || !CI_FpInputOk(c_bits)) [[unlikely]]
-        CI_MUSTTAIL return FpSlow<SlowHandler, skip_fprf, chain>(ppc_state, payload);
-      vr = std::bit_cast<double>(a_bits) * CI_Force25BitNormalScalar(c_bits);
-      if (!CI_FpSingleResultOk(std::bit_cast<u64>(vr))) [[unlikely]]
-        CI_MUSTTAIL return FpSlow<SlowHandler, skip_fprf, chain>(ppc_state, payload);
-    }
-    else  // fmadds(3), fmsubs(4), fnmadds(5), fnmsubs(6)
-    {
-      const u64 b_bits = ppc_state.ps[m.rb].PS0AsU64();
-      const u64 c_bits = ppc_state.ps[m.rc].PS0AsU64();
-      if (!CI_FpInputOk(a_bits) || !CI_FpInputOk(b_bits) || !CI_FpInputOk(c_bits)) [[unlikely]]
-        CI_MUSTTAIL return FpSlow<SlowHandler, skip_fprf, chain>(ppc_state, payload);
-      constexpr bool is_sub = (op_kind == 4 || op_kind == 6);
-      const double a = std::bit_cast<double>(a_bits);
-      const double b = std::bit_cast<double>(b_bits);
-      const double c25 = CI_Force25BitNormalScalar(c_bits);
-      vr = std::fma(a, c25, is_sub ? -b : b);
-      const u64 vr_bits = std::bit_cast<u64>(vr);
-      if (!CI_FpSingleResultOk(vr_bits) || CI_FpSingleFmaTie(vr_bits)) [[unlikely]]
-        CI_MUSTTAIL return FpSlow<SlowHandler, skip_fprf, chain>(ppc_state, payload);
-    }
-
-    constexpr bool is_neg = (op_kind == 5 || op_kind == 6);
-    const float res_f = is_neg ? -static_cast<float>(vr) : static_cast<float>(vr);
-    ppc_state.ps[m.rd].Fill(static_cast<double>(res_f));
-    if constexpr (op_kind == 2)
-    {
-      ppc_state.fpscr.FI = 0;
-      ppc_state.fpscr.FR = 0;
-    }
-    else if constexpr (op_kind == 3)
-    {
-      ppc_state.fpscr.FI = vr != static_cast<double>(res_f);
-      ppc_state.fpscr.FR = 0;
-    }
-    if constexpr (!skip_fprf)
-      ppc_state.fpscr.FPRF = Common::ClassifyFloat(res_f);
-    CI_MICRO_NEXT();
-  }
-
-  // Group D2: 16B leaf scalar double-precision FP arithmetic (Rc == 0 only, writes PS0 only).
-  // op_kind: 0=fadd, 1=fsub, 2=fmul, 3=fmadd, 4=fmsub, 5=fnmadd, 6=fnmsub
-  template <int op_kind, void (*SlowHandler)(Interpreter&, UGeckoInstruction), bool skip_fprf,
-            bool chain>
-  static s32 FP_DOUBLE_OP(PowerPC::PowerPCState& ppc_state, const void* payload)
-  {
-    const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
-    if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
-      CI_MUSTTAIL return FpSlow<SlowHandler, skip_fprf, chain>(ppc_state, payload);
-
-    const u64 a_bits = ppc_state.ps[m.ra].PS0AsU64();
-    double vr;
-    if constexpr (op_kind == 0 || op_kind == 1)  // fadd / fsub
-    {
-      const u64 b_bits = ppc_state.ps[m.rb].PS0AsU64();
-      if (!CI_FpInputOk(a_bits) || !CI_FpInputOk(b_bits)) [[unlikely]]
-        CI_MUSTTAIL return FpSlow<SlowHandler, skip_fprf, chain>(ppc_state, payload);
-      const double a = std::bit_cast<double>(a_bits);
-      const double b = std::bit_cast<double>(b_bits);
-      vr = (op_kind == 0) ? (a + b) : (a - b);
-    }
-    else if constexpr (op_kind == 2)  // fmul
-    {
-      const u64 c_bits = ppc_state.ps[m.rc].PS0AsU64();
-      if (!CI_FpInputOk(a_bits) || !CI_FpInputOk(c_bits)) [[unlikely]]
-        CI_MUSTTAIL return FpSlow<SlowHandler, skip_fprf, chain>(ppc_state, payload);
-      vr = std::bit_cast<double>(a_bits) * std::bit_cast<double>(c_bits);
-    }
-    else  // fmadd(3), fmsub(4), fnmadd(5), fnmsub(6)
-    {
-      const u64 b_bits = ppc_state.ps[m.rb].PS0AsU64();
-      const u64 c_bits = ppc_state.ps[m.rc].PS0AsU64();
-      if (!CI_FpInputOk(a_bits) || !CI_FpInputOk(b_bits) || !CI_FpInputOk(c_bits)) [[unlikely]]
-        CI_MUSTTAIL return FpSlow<SlowHandler, skip_fprf, chain>(ppc_state, payload);
-      constexpr bool is_sub = (op_kind == 4 || op_kind == 6);
-      vr = std::fma(std::bit_cast<double>(a_bits), std::bit_cast<double>(c_bits),
-                    is_sub ? -std::bit_cast<double>(b_bits) : std::bit_cast<double>(b_bits));
-    }
-
-    // Require normal double or exact +/-0 so ForceDouble is NI-independent and result is never NaN/inf.
-    if (!CI_FpInputOk(std::bit_cast<u64>(vr))) [[unlikely]]
-      CI_MUSTTAIL return FpSlow<SlowHandler, skip_fprf, chain>(ppc_state, payload);
-
-    constexpr bool is_neg = (op_kind == 5 || op_kind == 6);
-    const double res = is_neg ? -vr : vr;
-    ppc_state.ps[m.rd].SetPS0(res);
-    if constexpr (op_kind == 2)
-    {
-      ppc_state.fpscr.FI = 0;
-      ppc_state.fpscr.FR = 0;
-    }
-    if constexpr (!skip_fprf)
-      ppc_state.fpscr.FPRF = Common::ClassifyDouble(res);
-    CI_MICRO_NEXT();
-  }
 
   // iCube: fused pairs. Two adjacent micro-ops in ONE record (two 8-byte payloads), so the pair costs
   // one dispatch instead of two; in a flat profile of tiny handlers the dispatch IS most of the cost.
@@ -5029,77 +4513,6 @@ const CachedInterpreter::AnyCallback
             &MicroOpHandlers::MEM_STWUX<false>,
             &MicroOpHandlers::MEM_STBUX<false>,
             &MicroOpHandlers::MEM_STHUX<false>,
-            &MicroOpHandlers::MEM_LFS<false>,
-            &MicroOpHandlers::MEM_LFD<false>,
-            &MicroOpHandlers::MEM_STFS<false>,
-            &MicroOpHandlers::MEM_STFD<false>,
-            &MicroOpHandlers::MEM_PSQL<false>,
-            &MicroOpHandlers::MEM_PSQST<false>,
-            &MicroOpHandlers::FP_FMR<false>,
-            &MicroOpHandlers::FP_FNEG<false>,
-            &MicroOpHandlers::FP_FABS<false>,
-            &MicroOpHandlers::FP_FNABS<false>,
-            &MicroOpHandlers::FP_FSEL<false>,
-            &MicroOpHandlers::PS_MR<false>,
-            &MicroOpHandlers::PS_NEG<false>,
-            &MicroOpHandlers::PS_ABS<false>,
-            &MicroOpHandlers::PS_NABS<false>,
-            &MicroOpHandlers::PS_MERGE00<false>,
-            &MicroOpHandlers::PS_MERGE01<false>,
-            &MicroOpHandlers::PS_MERGE10<false>,
-            &MicroOpHandlers::PS_MERGE11<false>,
-            &MicroOpHandlers::FP_CMP<false, false>,
-            &MicroOpHandlers::FP_CMP<true, false>,
-            &MicroOpHandlers::PS_NEON_OP<0, &Interpreter::ps_add, true, false>,
-            &MicroOpHandlers::PS_NEON_OP<1, &Interpreter::ps_sub, true, false>,
-            &MicroOpHandlers::PS_NEON_OP<2, &Interpreter::ps_mul, true, false>,
-            &MicroOpHandlers::PS_NEON_OP<3, &Interpreter::ps_muls0, true, false>,
-            &MicroOpHandlers::PS_NEON_OP<4, &Interpreter::ps_muls1, true, false>,
-            &MicroOpHandlers::PS_NEON_OP<5, &Interpreter::ps_madd, true, false>,
-            &MicroOpHandlers::PS_NEON_OP<6, &Interpreter::ps_msub, true, false>,
-            &MicroOpHandlers::PS_NEON_OP<7, &Interpreter::ps_nmadd, true, false>,
-            &MicroOpHandlers::PS_NEON_OP<8, &Interpreter::ps_nmsub, true, false>,
-            &MicroOpHandlers::PS_NEON_OP<9, &Interpreter::ps_madds0, true, false>,
-            &MicroOpHandlers::PS_NEON_OP<10, &Interpreter::ps_madds1, true, false>,
-            &MicroOpHandlers::PS_NEON_OP<0, &Interpreter::ps_add, false, false>,
-            &MicroOpHandlers::PS_NEON_OP<1, &Interpreter::ps_sub, false, false>,
-            &MicroOpHandlers::PS_NEON_OP<2, &Interpreter::ps_mul, false, false>,
-            &MicroOpHandlers::PS_NEON_OP<3, &Interpreter::ps_muls0, false, false>,
-            &MicroOpHandlers::PS_NEON_OP<4, &Interpreter::ps_muls1, false, false>,
-            &MicroOpHandlers::PS_NEON_OP<5, &Interpreter::ps_madd, false, false>,
-            &MicroOpHandlers::PS_NEON_OP<6, &Interpreter::ps_msub, false, false>,
-            &MicroOpHandlers::PS_NEON_OP<7, &Interpreter::ps_nmadd, false, false>,
-            &MicroOpHandlers::PS_NEON_OP<8, &Interpreter::ps_nmsub, false, false>,
-            &MicroOpHandlers::PS_NEON_OP<9, &Interpreter::ps_madds0, false, false>,
-            &MicroOpHandlers::PS_NEON_OP<10, &Interpreter::ps_madds1, false, false>,
-            &MicroOpHandlers::FP_SINGLE_OP<0, &Interpreter::faddsx, true, false>,
-            &MicroOpHandlers::FP_SINGLE_OP<1, &Interpreter::fsubsx, true, false>,
-            &MicroOpHandlers::FP_SINGLE_OP<2, &Interpreter::fmulsx, true, false>,
-            &MicroOpHandlers::FP_SINGLE_OP<3, &Interpreter::fmaddsx, true, false>,
-            &MicroOpHandlers::FP_SINGLE_OP<4, &Interpreter::fmsubsx, true, false>,
-            &MicroOpHandlers::FP_SINGLE_OP<5, &Interpreter::fnmaddsx, true, false>,
-            &MicroOpHandlers::FP_SINGLE_OP<6, &Interpreter::fnmsubsx, true, false>,
-            &MicroOpHandlers::FP_SINGLE_OP<0, &Interpreter::faddsx, false, false>,
-            &MicroOpHandlers::FP_SINGLE_OP<1, &Interpreter::fsubsx, false, false>,
-            &MicroOpHandlers::FP_SINGLE_OP<2, &Interpreter::fmulsx, false, false>,
-            &MicroOpHandlers::FP_SINGLE_OP<3, &Interpreter::fmaddsx, false, false>,
-            &MicroOpHandlers::FP_SINGLE_OP<4, &Interpreter::fmsubsx, false, false>,
-            &MicroOpHandlers::FP_SINGLE_OP<5, &Interpreter::fnmaddsx, false, false>,
-            &MicroOpHandlers::FP_SINGLE_OP<6, &Interpreter::fnmsubsx, false, false>,
-            &MicroOpHandlers::FP_DOUBLE_OP<0, &Interpreter::faddx, true, false>,
-            &MicroOpHandlers::FP_DOUBLE_OP<1, &Interpreter::fsubx, true, false>,
-            &MicroOpHandlers::FP_DOUBLE_OP<2, &Interpreter::fmulx, true, false>,
-            &MicroOpHandlers::FP_DOUBLE_OP<3, &Interpreter::fmaddx, true, false>,
-            &MicroOpHandlers::FP_DOUBLE_OP<4, &Interpreter::fmsubx, true, false>,
-            &MicroOpHandlers::FP_DOUBLE_OP<5, &Interpreter::fnmaddx, true, false>,
-            &MicroOpHandlers::FP_DOUBLE_OP<6, &Interpreter::fnmsubx, true, false>,
-            &MicroOpHandlers::FP_DOUBLE_OP<0, &Interpreter::faddx, false, false>,
-            &MicroOpHandlers::FP_DOUBLE_OP<1, &Interpreter::fsubx, false, false>,
-            &MicroOpHandlers::FP_DOUBLE_OP<2, &Interpreter::fmulx, false, false>,
-            &MicroOpHandlers::FP_DOUBLE_OP<3, &Interpreter::fmaddx, false, false>,
-            &MicroOpHandlers::FP_DOUBLE_OP<4, &Interpreter::fmsubx, false, false>,
-            &MicroOpHandlers::FP_DOUBLE_OP<5, &Interpreter::fnmaddx, false, false>,
-            &MicroOpHandlers::FP_DOUBLE_OP<6, &Interpreter::fnmsubx, false, false>,
             &MicroOpHandlers::NOP<false>,
         },
         {
@@ -5186,77 +4599,6 @@ const CachedInterpreter::AnyCallback
             &MicroOpHandlers::MEM_STWUX<true>,
             &MicroOpHandlers::MEM_STBUX<true>,
             &MicroOpHandlers::MEM_STHUX<true>,
-            &MicroOpHandlers::MEM_LFS<true>,
-            &MicroOpHandlers::MEM_LFD<true>,
-            &MicroOpHandlers::MEM_STFS<true>,
-            &MicroOpHandlers::MEM_STFD<true>,
-            &MicroOpHandlers::MEM_PSQL<true>,
-            &MicroOpHandlers::MEM_PSQST<true>,
-            &MicroOpHandlers::FP_FMR<true>,
-            &MicroOpHandlers::FP_FNEG<true>,
-            &MicroOpHandlers::FP_FABS<true>,
-            &MicroOpHandlers::FP_FNABS<true>,
-            &MicroOpHandlers::FP_FSEL<true>,
-            &MicroOpHandlers::PS_MR<true>,
-            &MicroOpHandlers::PS_NEG<true>,
-            &MicroOpHandlers::PS_ABS<true>,
-            &MicroOpHandlers::PS_NABS<true>,
-            &MicroOpHandlers::PS_MERGE00<true>,
-            &MicroOpHandlers::PS_MERGE01<true>,
-            &MicroOpHandlers::PS_MERGE10<true>,
-            &MicroOpHandlers::PS_MERGE11<true>,
-            &MicroOpHandlers::FP_CMP<false, true>,
-            &MicroOpHandlers::FP_CMP<true, true>,
-            &MicroOpHandlers::PS_NEON_OP<0, &Interpreter::ps_add, true, true>,
-            &MicroOpHandlers::PS_NEON_OP<1, &Interpreter::ps_sub, true, true>,
-            &MicroOpHandlers::PS_NEON_OP<2, &Interpreter::ps_mul, true, true>,
-            &MicroOpHandlers::PS_NEON_OP<3, &Interpreter::ps_muls0, true, true>,
-            &MicroOpHandlers::PS_NEON_OP<4, &Interpreter::ps_muls1, true, true>,
-            &MicroOpHandlers::PS_NEON_OP<5, &Interpreter::ps_madd, true, true>,
-            &MicroOpHandlers::PS_NEON_OP<6, &Interpreter::ps_msub, true, true>,
-            &MicroOpHandlers::PS_NEON_OP<7, &Interpreter::ps_nmadd, true, true>,
-            &MicroOpHandlers::PS_NEON_OP<8, &Interpreter::ps_nmsub, true, true>,
-            &MicroOpHandlers::PS_NEON_OP<9, &Interpreter::ps_madds0, true, true>,
-            &MicroOpHandlers::PS_NEON_OP<10, &Interpreter::ps_madds1, true, true>,
-            &MicroOpHandlers::PS_NEON_OP<0, &Interpreter::ps_add, false, true>,
-            &MicroOpHandlers::PS_NEON_OP<1, &Interpreter::ps_sub, false, true>,
-            &MicroOpHandlers::PS_NEON_OP<2, &Interpreter::ps_mul, false, true>,
-            &MicroOpHandlers::PS_NEON_OP<3, &Interpreter::ps_muls0, false, true>,
-            &MicroOpHandlers::PS_NEON_OP<4, &Interpreter::ps_muls1, false, true>,
-            &MicroOpHandlers::PS_NEON_OP<5, &Interpreter::ps_madd, false, true>,
-            &MicroOpHandlers::PS_NEON_OP<6, &Interpreter::ps_msub, false, true>,
-            &MicroOpHandlers::PS_NEON_OP<7, &Interpreter::ps_nmadd, false, true>,
-            &MicroOpHandlers::PS_NEON_OP<8, &Interpreter::ps_nmsub, false, true>,
-            &MicroOpHandlers::PS_NEON_OP<9, &Interpreter::ps_madds0, false, true>,
-            &MicroOpHandlers::PS_NEON_OP<10, &Interpreter::ps_madds1, false, true>,
-            &MicroOpHandlers::FP_SINGLE_OP<0, &Interpreter::faddsx, true, true>,
-            &MicroOpHandlers::FP_SINGLE_OP<1, &Interpreter::fsubsx, true, true>,
-            &MicroOpHandlers::FP_SINGLE_OP<2, &Interpreter::fmulsx, true, true>,
-            &MicroOpHandlers::FP_SINGLE_OP<3, &Interpreter::fmaddsx, true, true>,
-            &MicroOpHandlers::FP_SINGLE_OP<4, &Interpreter::fmsubsx, true, true>,
-            &MicroOpHandlers::FP_SINGLE_OP<5, &Interpreter::fnmaddsx, true, true>,
-            &MicroOpHandlers::FP_SINGLE_OP<6, &Interpreter::fnmsubsx, true, true>,
-            &MicroOpHandlers::FP_SINGLE_OP<0, &Interpreter::faddsx, false, true>,
-            &MicroOpHandlers::FP_SINGLE_OP<1, &Interpreter::fsubsx, false, true>,
-            &MicroOpHandlers::FP_SINGLE_OP<2, &Interpreter::fmulsx, false, true>,
-            &MicroOpHandlers::FP_SINGLE_OP<3, &Interpreter::fmaddsx, false, true>,
-            &MicroOpHandlers::FP_SINGLE_OP<4, &Interpreter::fmsubsx, false, true>,
-            &MicroOpHandlers::FP_SINGLE_OP<5, &Interpreter::fnmaddsx, false, true>,
-            &MicroOpHandlers::FP_SINGLE_OP<6, &Interpreter::fnmsubsx, false, true>,
-            &MicroOpHandlers::FP_DOUBLE_OP<0, &Interpreter::faddx, true, true>,
-            &MicroOpHandlers::FP_DOUBLE_OP<1, &Interpreter::fsubx, true, true>,
-            &MicroOpHandlers::FP_DOUBLE_OP<2, &Interpreter::fmulx, true, true>,
-            &MicroOpHandlers::FP_DOUBLE_OP<3, &Interpreter::fmaddx, true, true>,
-            &MicroOpHandlers::FP_DOUBLE_OP<4, &Interpreter::fmsubx, true, true>,
-            &MicroOpHandlers::FP_DOUBLE_OP<5, &Interpreter::fnmaddx, true, true>,
-            &MicroOpHandlers::FP_DOUBLE_OP<6, &Interpreter::fnmsubx, true, true>,
-            &MicroOpHandlers::FP_DOUBLE_OP<0, &Interpreter::faddx, false, true>,
-            &MicroOpHandlers::FP_DOUBLE_OP<1, &Interpreter::fsubx, false, true>,
-            &MicroOpHandlers::FP_DOUBLE_OP<2, &Interpreter::fmulx, false, true>,
-            &MicroOpHandlers::FP_DOUBLE_OP<3, &Interpreter::fmaddx, false, true>,
-            &MicroOpHandlers::FP_DOUBLE_OP<4, &Interpreter::fmsubx, false, true>,
-            &MicroOpHandlers::FP_DOUBLE_OP<5, &Interpreter::fnmaddx, false, true>,
-            &MicroOpHandlers::FP_DOUBLE_OP<6, &Interpreter::fnmsubx, false, true>,
             &MicroOpHandlers::NOP<true>,
         },
 };
@@ -5335,8 +4677,6 @@ std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetMicroOpPairCal
 
 std::span<const CachedInterpreter::AnyCallback> CachedInterpreter::GetMicroOpCallbacks()
 {
-  static_assert(std::size(MicroOpHandlers::table[0]) == static_cast<size_t>(MicroOpCode::COUNT));
-  static_assert(std::size(MicroOpHandlers::table[1]) == static_cast<size_t>(MicroOpCode::COUNT));
   return {MicroOpHandlers::table[0], 2 * static_cast<size_t>(MicroOpCode::COUNT)};
 }
 
@@ -5637,7 +4977,20 @@ s32 CachedInterpreter::InterpretDeadFlagValidate(std::ostream& stream,
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
-// DeadFPRFHintGuard hoisted above MicroOpHandlers so FpSlow and InterpretFPRFElim share it.
+// iCube: RAII guard for the dead-FPRF elimination hint. Sets PowerPC::SetDeadFPRFElimHint(true) on entry
+// and unconditionally restores it to false on scope exit, so even if the handler throws/early-returns
+// through a CheckExceptions path the hint can never be stranded true into the next op. Single CPU thread,
+// so no re-entrancy; this is cheap insurance against a stuck-true corrupting every subsequent FP op.
+namespace
+{
+struct DeadFPRFHintGuard
+{
+  DeadFPRFHintGuard() { PowerPC::SetDeadFPRFElimHint(true); }
+  ~DeadFPRFHintGuard() { PowerPC::SetDeadFPRFElimHint(false); }
+  DeadFPRFHintGuard(const DeadFPRFHintGuard&) = delete;
+  DeadFPRFHintGuard& operator=(const DeadFPRFHintGuard&) = delete;
+};
+}  // namespace
 
 // iCube: dead-FPRF elimination (MAIN_CIR_DEAD_FPRF_ELIM). Identical to Interpret<write_pc> except the
 // handler runs inside the DeadFPRFHintGuard window, so UpdateFPRFSingle/Double early-return and the dead
@@ -7714,54 +7067,15 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
         {
           if (const auto fast = CI_ClassifyLoadStore(op.inst))
           {
-            // RewindBox CIR+: emit plain D-form FP/PS load/stores as compact 16B direct-threaded
-            // leaf micro-op records (already past block-level CheckFPU at loop top).
-            if (s_mem_microops && !s_microop_fusion_validate && !s_specialized_ops_validate &&
-                !fast->indexed && !fast->update)
+            const AnyCallback unchained =
+                GetLoadStoreFastCallback(fast->kind, fast->indexed, fast->update, false, false);
+            if (unchained != nullptr)
             {
-              std::optional<MicroOpCode> fp_mem_code;
-              MicroOpPayload rec{static_cast<u8>(op.inst.RD), static_cast<u8>(op.inst.RA), 0, 0,
-                                 op.inst.hex};
-              switch (fast->kind)
-              {
-              case CIMemKind::LFS:   fp_mem_code = MicroOpCode::MEM_LFS; break;
-              case CIMemKind::LFD:   fp_mem_code = MicroOpCode::MEM_LFD; break;
-              case CIMemKind::STFS:  fp_mem_code = MicroOpCode::MEM_STFS; break;
-              case CIMemKind::STFD:  fp_mem_code = MicroOpCode::MEM_STFD; break;
-              case CIMemKind::PSQL:
-                fp_mem_code = MicroOpCode::MEM_PSQL;
-                rec.rb = static_cast<u8>(op.inst.I);
-                rec.rc = static_cast<u8>(op.inst.W);
-                break;
-              case CIMemKind::PSQST:
-                fp_mem_code = MicroOpCode::MEM_PSQST;
-                rec.rb = static_cast<u8>(op.inst.I);
-                rec.rc = static_cast<u8>(op.inst.W);
-                break;
-              default:
-                break;
-              }
-              if (fp_mem_code)
-              {
-                const auto code = static_cast<size_t>(*fp_mem_code);
-                last_micro_record = nullptr;
-                WriteChainable(MicroOpHandlers::table[0][code], MicroOpHandlers::table[1][code],
-                               &rec, sizeof(rec));
-                emitted = true;
-              }
-            }
-            if (!emitted)
-            {
-              const AnyCallback unchained =
-                  GetLoadStoreFastCallback(fast->kind, fast->indexed, fast->update, false, false);
-              if (unchained != nullptr)
-              {
-                WriteChainable(unchained,
-                               GetLoadStoreFastCallback(fast->kind, fast->indexed, fast->update, true,
-                                                        false),
-                               &operands, sizeof(operands));
-                emitted = true;
-              }
+              WriteChainable(unchained,
+                             GetLoadStoreFastCallback(fast->kind, fast->indexed, fast->update, true,
+                                                      false),
+                             &operands, sizeof(operands));
+              emitted = true;
             }
           }
         }
@@ -7786,106 +7100,6 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                                  CallbackCast(InterpretDeadFlagValidate<false>),
                 vop);
           emitted = true;
-        }
-        // RewindBox CIR+: 16-byte direct-threaded leaf FP/PS moves, shuffles, compares, and
-        // ARM64 NEON/scalar arithmetic handlers (zero stack frame, zero cross-TU bl, compile-time
-        // dead-FPRF elision). Emitted here after block-level CheckFPU and dead-Rc stripping, only
-        // when validation/profiling hooks are off so all validate/profiler harnesses stay exact.
-        if (!emitted && s_microop_fusion && !op.canEndBlock && !s_dead_fprf_elim_validate &&
-            !s_specialized_ops_validate && !s_microop_fusion_validate && !s_cir_profile)
-        {
-          std::optional<MicroOpCode> fp_leaf;
-          MicroOpPayload rec{static_cast<u8>(elim_inst.FD), static_cast<u8>(elim_inst.FA),
-                             static_cast<u8>(elim_inst.FB), static_cast<u8>(elim_inst.FC),
-                             elim_inst.hex};
-          if (func == &Interpreter::fcmpu)
-          {
-            fp_leaf = MicroOpCode::FP_FCMPU;
-            rec.rd = static_cast<u8>(elim_inst.CRFD);
-          }
-          else if (func == &Interpreter::fcmpo)
-          {
-            fp_leaf = MicroOpCode::FP_FCMPO;
-            rec.rd = static_cast<u8>(elim_inst.CRFD);
-          }
-          else if (elim_inst.Rc == 0)
-          {
-            const bool no_fprf = s_dead_fprf_elim && FPRFElimApplies(op);
-            if (func == &Interpreter::fmrx)           fp_leaf = MicroOpCode::FP_FMR;
-            else if (func == &Interpreter::fnegx)     fp_leaf = MicroOpCode::FP_FNEG;
-            else if (func == &Interpreter::fabsx)     fp_leaf = MicroOpCode::FP_FABS;
-            else if (func == &Interpreter::fnabsx)    fp_leaf = MicroOpCode::FP_FNABS;
-            else if (func == &Interpreter::fselx)     fp_leaf = MicroOpCode::FP_FSEL;
-            else if (func == &Interpreter::ps_mr)     fp_leaf = MicroOpCode::PS_MR;
-            else if (func == &Interpreter::ps_neg)    fp_leaf = MicroOpCode::PS_NEG;
-            else if (func == &Interpreter::ps_abs)    fp_leaf = MicroOpCode::PS_ABS;
-            else if (func == &Interpreter::ps_nabs)   fp_leaf = MicroOpCode::PS_NABS;
-            else if (func == &Interpreter::ps_merge00) fp_leaf = MicroOpCode::PS_MERGE00;
-            else if (func == &Interpreter::ps_merge01) fp_leaf = MicroOpCode::PS_MERGE01;
-            else if (func == &Interpreter::ps_merge10) fp_leaf = MicroOpCode::PS_MERGE10;
-            else if (func == &Interpreter::ps_merge11) fp_leaf = MicroOpCode::PS_MERGE11;
-            else if (func == &Interpreter::faddsx)
-              fp_leaf = no_fprf ? MicroOpCode::FP_FADDS_NF : MicroOpCode::FP_FADDS;
-            else if (func == &Interpreter::fsubsx)
-              fp_leaf = no_fprf ? MicroOpCode::FP_FSUBS_NF : MicroOpCode::FP_FSUBS;
-            else if (func == &Interpreter::fmulsx)
-              fp_leaf = no_fprf ? MicroOpCode::FP_FMULS_NF : MicroOpCode::FP_FMULS;
-            else if (func == &Interpreter::fmaddsx)
-              fp_leaf = no_fprf ? MicroOpCode::FP_FMADDS_NF : MicroOpCode::FP_FMADDS;
-            else if (func == &Interpreter::fmsubsx)
-              fp_leaf = no_fprf ? MicroOpCode::FP_FMSUBS_NF : MicroOpCode::FP_FMSUBS;
-            else if (func == &Interpreter::fnmaddsx)
-              fp_leaf = no_fprf ? MicroOpCode::FP_FNMADDS_NF : MicroOpCode::FP_FNMADDS;
-            else if (func == &Interpreter::fnmsubsx)
-              fp_leaf = no_fprf ? MicroOpCode::FP_FNMSUBS_NF : MicroOpCode::FP_FNMSUBS;
-            else if (func == &Interpreter::faddx)
-              fp_leaf = no_fprf ? MicroOpCode::FP_FADD_NF : MicroOpCode::FP_FADD;
-            else if (func == &Interpreter::fsubx)
-              fp_leaf = no_fprf ? MicroOpCode::FP_FSUB_NF : MicroOpCode::FP_FSUB;
-            else if (func == &Interpreter::fmulx)
-              fp_leaf = no_fprf ? MicroOpCode::FP_FMUL_NF : MicroOpCode::FP_FMUL;
-            else if (func == &Interpreter::fmaddx)
-              fp_leaf = no_fprf ? MicroOpCode::FP_FMADD_NF : MicroOpCode::FP_FMADD;
-            else if (func == &Interpreter::fmsubx)
-              fp_leaf = no_fprf ? MicroOpCode::FP_FMSUB_NF : MicroOpCode::FP_FMSUB;
-            else if (func == &Interpreter::fnmaddx)
-              fp_leaf = no_fprf ? MicroOpCode::FP_FNMADD_NF : MicroOpCode::FP_FNMADD;
-            else if (func == &Interpreter::fnmsubx)
-              fp_leaf = no_fprf ? MicroOpCode::FP_FNMSUB_NF : MicroOpCode::FP_FNMSUB;
-            else if (s_ps_neon_enabled && !s_ps_neon_validate)
-            {
-              if (func == &Interpreter::ps_add)
-                fp_leaf = no_fprf ? MicroOpCode::PS_ADD_NF : MicroOpCode::PS_ADD;
-              else if (func == &Interpreter::ps_sub)
-                fp_leaf = no_fprf ? MicroOpCode::PS_SUB_NF : MicroOpCode::PS_SUB;
-              else if (func == &Interpreter::ps_mul)
-                fp_leaf = no_fprf ? MicroOpCode::PS_MUL_NF : MicroOpCode::PS_MUL;
-              else if (func == &Interpreter::ps_muls0)
-                fp_leaf = no_fprf ? MicroOpCode::PS_MULS0_NF : MicroOpCode::PS_MULS0;
-              else if (func == &Interpreter::ps_muls1)
-                fp_leaf = no_fprf ? MicroOpCode::PS_MULS1_NF : MicroOpCode::PS_MULS1;
-              else if (func == &Interpreter::ps_madd)
-                fp_leaf = no_fprf ? MicroOpCode::PS_MADD_NF : MicroOpCode::PS_MADD;
-              else if (func == &Interpreter::ps_msub)
-                fp_leaf = no_fprf ? MicroOpCode::PS_MSUB_NF : MicroOpCode::PS_MSUB;
-              else if (func == &Interpreter::ps_nmadd)
-                fp_leaf = no_fprf ? MicroOpCode::PS_NMADD_NF : MicroOpCode::PS_NMADD;
-              else if (func == &Interpreter::ps_nmsub)
-                fp_leaf = no_fprf ? MicroOpCode::PS_NMSUB_NF : MicroOpCode::PS_NMSUB;
-              else if (func == &Interpreter::ps_madds0)
-                fp_leaf = no_fprf ? MicroOpCode::PS_MADDS0_NF : MicroOpCode::PS_MADDS0;
-              else if (func == &Interpreter::ps_madds1)
-                fp_leaf = no_fprf ? MicroOpCode::PS_MADDS1_NF : MicroOpCode::PS_MADDS1;
-            }
-          }
-          if (fp_leaf)
-          {
-            const auto code = static_cast<size_t>(*fp_leaf);
-            last_micro_record = nullptr;
-            WriteChainable(MicroOpHandlers::table[0][code], MicroOpHandlers::table[1][code], &rec,
-                           sizeof(rec));
-            emitted = true;
-          }
         }
         // iCube: dead-FPRF elimination (MAIN_CIR_DEAD_FPRF_ELIM). For an arithmetic FP/PS op whose FPRF is
         // proven dead (FPRFElimApplies), emit InterpretFPRFElim — identical to the generic Interpret but
