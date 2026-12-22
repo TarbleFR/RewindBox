@@ -83,6 +83,20 @@ void AddHandleSlotMapping(rbx_metal::ResourceArrayRecord &rec, uint64_t handle, 
     rec.handleToSlots[handle].push_back(slotIdx);
 }
 
+uint32_t GrowSlotVectorSize(size_t currentSize, uint32_t neededIndex, uint32_t maxCount) {
+    uint64_t required = static_cast<uint64_t>(neededIndex) + 1ull;
+    if (required <= currentSize) {
+        return static_cast<uint32_t>(currentSize);
+    }
+    if (maxCount <= 4096u) {
+        return maxCount;
+    }
+    uint64_t chunked = (required + 4095ull) & ~4095ull;
+    uint64_t doubled = static_cast<uint64_t>(currentSize) * 2ull;
+    uint64_t grown = std::max(chunked, doubled);
+    return static_cast<uint32_t>(std::min<uint64_t>(maxCount, grown));
+}
+
 } // namespace
 
 namespace rbx_metal {
@@ -116,9 +130,6 @@ void ScrubDestroyedTextureFromResourceArraysLocked(DeviceContext *ctx, uint64_t 
                 }
                 if (i < rec.fallbackTextureHandles.size()) {
                     rec.fallbackTextureHandles[i] = 0ull;
-                }
-                if (i < rec.textureResourceIds.size()) {
-                    rec.textureResourceIds[i] = dummyId;
                 }
                 if (texWords) {
                     texWords[i] = dummyId;
@@ -287,11 +298,9 @@ rbx_metal_status_t rbx_metal_resource_array_create(
         rec.isImage = is_image;
         rec.isBuffer = is_buffer;
         rec.bufferBytes = bufBytes;
-        rec.slotResources.assign(count, nil);
-        rec.slotTextureHandles.assign(count, 0ull);
-        rec.fallbackTextureHandles.assign(count, 0ull);
-        rec.textureResourceIds.assign(count, dummyTexId);
-        rec.samplerResourceIds.assign(count, ResourceIdToU64([ctx->dummySampler gpuResourceID]));
+        // Keep per-slot tracking vectors sparse/lazy: texArgBuffer & sampArgBuffer already hold the
+        // authoritative GPU resource IDs in shared memory, while slotResources/slotTextureHandles/
+        // fallbackTextureHandles grow on demand only up to the highest populated non-null slot.
         rec.trackedDirty = false;
         uint64_t handle = ctx->resourceArrays.insert(std::move(rec));
         ctx->argumentBuffersBytes += bufBytes;
@@ -320,19 +329,6 @@ rbx_metal_status_t rbx_metal_resource_array_set_textures(
             return RBX_METAL_ERR_INVALID_ARG;
         }
 
-        if (rec.slotResources.size() != rec.count) {
-            rec.slotResources.assign(rec.count, nil);
-            rec.trackedDirty = true;
-        }
-        if (rec.slotTextureHandles.size() != rec.count) {
-            rec.slotTextureHandles.assign(rec.count, 0ull);
-            rec.trackedDirty = true;
-        }
-        if (rec.fallbackTextureHandles.size() != rec.count) {
-            rec.fallbackTextureHandles.assign(rec.count, 0ull);
-            rec.trackedDirty = true;
-        }
-
         uint64_t oldVersion = rec.dataVersion;
         id<MTLTexture> dummyTex = rec.isBuffer
             ? (ctx->dummyTexBuffer ? ctx->dummyTexBuffer : ctx->dummyTexture)
@@ -347,11 +343,14 @@ rbx_metal_status_t rbx_metal_resource_array_set_textures(
         for (uint32_t i = 0; i < count; ++i) {
             uint32_t slotIdx = start_index + i;
             rbx_metal_texture_t h = textures[i];
+            id<MTLResource> curRes = (slotIdx < rec.slotResources.size()) ? rec.slotResources[slotIdx] : nil;
+            uint64_t oldSlotHandle = (slotIdx < rec.slotTextureHandles.size()) ? rec.slotTextureHandles[slotIdx] : 0ull;
+            uint64_t oldFbHandle = (slotIdx < rec.fallbackTextureHandles.size()) ? rec.fallbackTextureHandles[slotIdx] : 0ull;
             if (h == 0u &&
-                rec.slotResources[slotIdx] == nil &&
-                rec.slotTextureHandles[slotIdx] == 0ull &&
-                rec.fallbackTextureHandles[slotIdx] == 0ull &&
-                rec.textureResourceIds[slotIdx] == dummyId) {
+                curRes == nil &&
+                oldSlotHandle == 0ull &&
+                oldFbHandle == 0ull &&
+                texWords[slotIdx] == dummyId) {
                 continue;
             }
             uint64_t rid = dummyId;
@@ -390,24 +389,32 @@ rbx_metal_status_t rbx_metal_resource_array_set_textures(
                     }
                 }
             }
-            if (rec.slotResources[slotIdx] != slotRes) {
-                rec.slotResources[slotIdx] = slotRes;
+            if (curRes != slotRes) {
+                if (slotRes != nil && slotIdx >= rec.slotResources.size()) {
+                    rec.slotResources.resize(GrowSlotVectorSize(rec.slotResources.size(), slotIdx, rec.count), nil);
+                }
+                if (slotIdx < rec.slotResources.size()) {
+                    rec.slotResources[slotIdx] = slotRes;
+                }
                 rec.trackedDirty = true;
                 anySlotChanged = true;
             }
             uint64_t newSlotHandle = (slotRes != nil) ? h : 0ull;
-            uint64_t oldSlotHandle = rec.slotTextureHandles[slotIdx];
             if (oldSlotHandle != newSlotHandle) {
                 RemoveHandleSlotMapping(rec, oldSlotHandle, slotIdx);
                 AddHandleSlotMapping(rec, newSlotHandle, slotIdx);
-                rec.slotTextureHandles[slotIdx] = newSlotHandle;
+                if (newSlotHandle != 0ull && slotIdx >= rec.slotTextureHandles.size()) {
+                    rec.slotTextureHandles.resize(GrowSlotVectorSize(rec.slotTextureHandles.size(), slotIdx, rec.count), 0ull);
+                }
+                if (slotIdx < rec.slotTextureHandles.size()) {
+                    rec.slotTextureHandles[slotIdx] = newSlotHandle;
+                }
                 anySlotChanged = true;
             }
             uint64_t newFbHandle =
                 (slotRes != nil && (rec.isBuffer || isBackingBufferTex || [static_cast<id<MTLTexture>>(slotRes) textureType] == MTLTextureTypeTextureBuffer))
                 ? h
                 : 0ull;
-            uint64_t oldFbHandle = rec.fallbackTextureHandles[slotIdx];
             if (oldFbHandle != newFbHandle) {
                 if (oldFbHandle != 0ull) {
                     auto fbit = rec.fallbackHandleRefCount.find(oldFbHandle);
@@ -421,14 +428,18 @@ rbx_metal_status_t rbx_metal_resource_array_set_textures(
                 }
                 if (newFbHandle != 0ull) {
                     rec.fallbackHandleRefCount[newFbHandle]++;
+                    if (slotIdx >= rec.fallbackTextureHandles.size()) {
+                        rec.fallbackTextureHandles.resize(GrowSlotVectorSize(rec.fallbackTextureHandles.size(), slotIdx, rec.count), 0ull);
+                    }
                 }
-                rec.fallbackTextureHandles[slotIdx] = newFbHandle;
+                if (slotIdx < rec.fallbackTextureHandles.size()) {
+                    rec.fallbackTextureHandles[slotIdx] = newFbHandle;
+                }
                 rec.fallbackListDirty = true;
                 rec.trackedDirty = true;
                 anySlotChanged = true;
             }
-            if (rec.textureResourceIds[slotIdx] != rid) {
-                rec.textureResourceIds[slotIdx] = rid;
+            if (texWords[slotIdx] != rid) {
                 texWords[slotIdx] = rid;
                 if (combWords) combWords[slotIdx] = rid;
                 for (auto &sb : rec.combinedStridedBuffers) {
@@ -492,6 +503,9 @@ rbx_metal_status_t rbx_metal_resource_array_set_samplers(
         }
 
         uint64_t dummyId = ResourceIdToU64([ctx->dummySampler gpuResourceID]);
+        if (!rec.sampArgBuffer && !anyNonNullSamp) {
+            return RBX_METAL_OK;
+        }
         bool createdSampBuf = false;
         if (!rec.sampArgBuffer && anyNonNullSamp) {
             uint64_t sBytes = static_cast<uint64_t>(rec.count) * sizeof(uint64_t);
@@ -500,7 +514,7 @@ rbx_metal_status_t rbx_metal_resource_array_set_samplers(
             if (!rec.sampArgBuffer) return RBX_METAL_ERR_OOM;
             rec.sampArgBufferGpuAddr = static_cast<uint64_t>([rec.sampArgBuffer gpuAddress]);
             uint64_t *sw = static_cast<uint64_t *>([rec.sampArgBuffer contents]);
-            for (uint32_t k = 0; k < rec.count; ++k) sw[k] = rec.samplerResourceIds[k];
+            for (uint32_t k = 0; k < rec.count; ++k) sw[k] = dummyId;
             rbx_metal::TrackResidencyResourceLocked(ctx, rec.sampArgBuffer);
             rec.bufferBytes += sBytes;
             ctx->argumentBuffersBytes += sBytes;
@@ -510,7 +524,7 @@ rbx_metal_status_t rbx_metal_resource_array_set_samplers(
         if (anyNonNullSamp) {
             rec.hasSamplers = 1u;
         }
-        uint64_t *sampWords = rec.sampArgBuffer ? static_cast<uint64_t *>([rec.sampArgBuffer contents]) : nullptr;
+        uint64_t *sampWords = static_cast<uint64_t *>([rec.sampArgBuffer contents]);
         bool syncCombined = (rec.combinedArgBuffer != nil) && (rec.combinedVersion == oldVersion);
         uint64_t *combWords = syncCombined ? static_cast<uint64_t *>([rec.combinedArgBuffer contents]) : nullptr;
 
@@ -518,7 +532,7 @@ rbx_metal_status_t rbx_metal_resource_array_set_samplers(
         for (uint32_t i = 0; i < count; ++i) {
             uint32_t slotIdx = start_index + i;
             rbx_metal_sampler_t h = samplers[i];
-            if (h == 0u && rec.samplerResourceIds[slotIdx] == dummyId) {
+            if (h == 0u && sampWords[slotIdx] == dummyId) {
                 continue;
             }
             uint64_t rid = dummyId;
@@ -528,9 +542,8 @@ rbx_metal_status_t rbx_metal_resource_array_set_samplers(
                     rid = sit->second.resourceId;
                 }
             }
-            if (rec.samplerResourceIds[slotIdx] != rid) {
-                rec.samplerResourceIds[slotIdx] = rid;
-                if (sampWords) sampWords[slotIdx] = rid;
+            if (sampWords[slotIdx] != rid) {
+                sampWords[slotIdx] = rid;
                 if (combWords) combWords[rec.count + slotIdx] = rid;
                 for (auto &sb : rec.combinedStridedBuffers) {
                     if (sb.buffer != nil && sb.version == oldVersion && slotIdx < sb.stride) {

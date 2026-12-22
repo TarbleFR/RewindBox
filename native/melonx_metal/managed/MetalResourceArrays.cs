@@ -160,20 +160,25 @@ internal sealed class DirtySpanTracker
 internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<ITexture>, IArrayRangeWriter<ISampler>, ITboArraySubscriber
 {
     private const int MaxPageEntries = 1024;
+    private const int PageShift = 10;
+    private const int PageSize = 1 << PageShift; // 1024 entries = 8 KiB/page (SOH, never LOH)
+    private const int PageMask = PageSize - 1;
 
     private readonly ulong _device;
     private readonly int _size;
+    private readonly int _pageCount;
     private readonly bool _isBuffer;
-    private readonly ITexture[] _textures;
-    private readonly MetalSampler[] _samplers;
-    private readonly ulong[] _textureHandles;
-    private readonly ulong[] _samplerHandles;
+    private readonly ITexture[][] _texturePages;
+    private readonly ulong[][] _textureHandlePages;
+    private MetalSampler[][] _samplerPages;
+    private ulong[][] _samplerHandlePages;
     private readonly bool _trackedLarge;
-    private readonly long _trackedBytes;
+    private long _trackedBytes;
     private readonly object _sync = new();
     private ulong _nativeHandle;
     private bool _dirty;
     private int _dirtyFlag;
+    private int _hasAnySampler;
     private readonly DirtySpanTracker _dirtyTexSpans = new();
     private readonly DirtySpanTracker _dirtySampSpans = new();
     private bool _disposed;
@@ -189,25 +194,22 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
     public long MutationVersion => Volatile.Read(ref _mutationVersion);
     public bool NeedsFlush =>
         Volatile.Read(ref _dirtyFlag) != 0 ||
-        (!_isBuffer && _samplers != null && MetalResourceEpoch.SamplerEpoch != Volatile.Read(ref _checkedSamplerEpoch));
+        (!_isBuffer && Volatile.Read(ref _hasAnySampler) != 0 &&
+         MetalResourceEpoch.SamplerEpoch != Volatile.Read(ref _checkedSamplerEpoch));
 
     public MetalTextureArray(ulong device, int size, bool isBuffer)
     {
         _device = device;
         _size = Math.Max(0, size);
+        _pageCount = _size > 0 ? ((_size + PageSize - 1) >> PageShift) : 0;
         _isBuffer = isBuffer;
-        _textures = new ITexture[_size];
-        _textureHandles = new ulong[_size];
-        if (!isBuffer)
-        {
-            _samplers = new MetalSampler[_size];
-            _samplerHandles = new ulong[_size];
-        }
+        _texturePages = _pageCount > 0 ? new ITexture[_pageCount][] : Array.Empty<ITexture[]>();
+        _textureHandlePages = _pageCount > 0 ? new ulong[_pageCount][] : Array.Empty<ulong[]>();
 
         if (_size > TextureArrayInventory.LargeLength)
         {
             _trackedLarge = true;
-            _trackedBytes = (long)_size * (isBuffer ? nint.Size : nint.Size * 2);
+            _trackedBytes = (long)_pageCount * nint.Size * 2;
             Interlocked.Increment(ref TextureArrayInventory.LargeBackendArrays);
             Interlocked.Add(ref TextureArrayInventory.LargeBackendBytes, _trackedBytes);
         }
@@ -223,6 +225,51 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
         }
     }
 
+    private int GetPageLength(int pageIndex) => Math.Min(PageSize, _size - (pageIndex << PageShift));
+
+    private void AddTrackedBytesLocked(long delta)
+    {
+        if (_trackedLarge && delta != 0)
+        {
+            _trackedBytes += delta;
+            Interlocked.Add(ref TextureArrayInventory.LargeBackendBytes, delta);
+        }
+    }
+
+    private ITexture[] EnsureTexturePageLocked(int pageIndex)
+    {
+        ITexture[] page = _texturePages[pageIndex];
+        if (page == null)
+        {
+            int len = GetPageLength(pageIndex);
+            page = new ITexture[len];
+            _texturePages[pageIndex] = page;
+            _textureHandlePages[pageIndex] = new ulong[len];
+            AddTrackedBytesLocked((long)len * (nint.Size + sizeof(ulong)));
+        }
+        return page;
+    }
+
+    private MetalSampler[] EnsureSamplerPageLocked(int pageIndex)
+    {
+        if (_samplerPages == null)
+        {
+            _samplerPages = new MetalSampler[_pageCount][];
+            _samplerHandlePages = new ulong[_pageCount][];
+            AddTrackedBytesLocked((long)_pageCount * nint.Size * 2);
+        }
+        MetalSampler[] page = _samplerPages[pageIndex];
+        if (page == null)
+        {
+            int len = GetPageLength(pageIndex);
+            page = new MetalSampler[len];
+            _samplerPages[pageIndex] = page;
+            _samplerHandlePages[pageIndex] = new ulong[len];
+            AddTrackedBytesLocked((long)len * (nint.Size + sizeof(ulong)));
+        }
+        return page;
+    }
+
     public void SetSamplers(int index, ISampler[] samplers)
     {
         if (samplers == null) return;
@@ -231,7 +278,7 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
 
     public void SetRange(int index, ReadOnlySpan<ISampler> elements)
     {
-        if (_isBuffer || elements.IsEmpty || _samplers == null || _disposed) return;
+        if (_isBuffer || elements.IsEmpty || _disposed) return;
 
         lock (_sync)
         {
@@ -244,15 +291,36 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
             for (int i = 0; i < count; i++)
             {
                 int slot = index + i;
-                MetalSampler prev = _samplers[slot];
+                int p = slot >> PageShift;
+                int o = slot & PageMask;
                 MetalSampler s = elements[i] as MetalSampler;
-                ulong newHandle = s?.NativeHandle ?? 0ul;
-                bool changed = !ReferenceEquals(prev, s) || newHandle != _samplerHandles[slot];
-                _samplers[slot] = s;
-                _samplerHandles[slot] = newHandle;
-                if (s != null && slot + 1 > _maxPopulatedEnd)
+                MetalSampler[] sp = _samplerPages != null ? _samplerPages[p] : null;
+                if (s == null && sp == null)
                 {
-                    _maxPopulatedEnd = slot + 1;
+                    if (runStart >= 0)
+                    {
+                        _dirtySampSpans.Add(runStart, slot);
+                        runStart = -1;
+                    }
+                    continue;
+                }
+                if (sp == null)
+                {
+                    sp = EnsureSamplerPageLocked(p);
+                }
+                ulong[] shp = _samplerHandlePages[p];
+                MetalSampler prev = sp[o];
+                ulong newHandle = s?.NativeHandle ?? 0ul;
+                bool changed = !ReferenceEquals(prev, s) || newHandle != shp[o];
+                sp[o] = s;
+                shp[o] = newHandle;
+                if (s != null)
+                {
+                    Volatile.Write(ref _hasAnySampler, 1);
+                    if (slot + 1 > _maxPopulatedEnd)
+                    {
+                        _maxPopulatedEnd = slot + 1;
+                    }
                 }
                 if (changed)
                 {
@@ -301,8 +369,25 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
             for (int i = 0; i < count; i++)
             {
                 int slot = index + i;
-                ITexture prevTex = _textures[slot];
+                int p = slot >> PageShift;
+                int o = slot & PageMask;
                 ITexture tex = elements[i];
+                ITexture[] tp = _texturePages[p];
+                if (tex == null && tp == null)
+                {
+                    if (runStart >= 0)
+                    {
+                        _dirtyTexSpans.Add(runStart, slot);
+                        runStart = -1;
+                    }
+                    continue;
+                }
+                if (tp == null)
+                {
+                    tp = EnsureTexturePageLocked(p);
+                }
+                ulong[] thp = _textureHandlePages[p];
+                ITexture prevTex = tp[o];
                 bool refChanged = !ReferenceEquals(prevTex, tex);
                 if (refChanged)
                 {
@@ -318,9 +403,9 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
                     }
                 }
                 ulong newHandle = GetTextureNativeHandle(tex);
-                bool changed = refChanged || newHandle != _textureHandles[slot];
-                _textures[slot] = tex;
-                _textureHandles[slot] = newHandle;
+                bool changed = refChanged || newHandle != thp[o];
+                tp[o] = tex;
+                thp[o] = newHandle;
                 if (tex != null)
                 {
                     if (refChanged && tex is MetalTexture mt) mt.AsyncState.MarkInBindlessArray();
@@ -360,7 +445,9 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
         if (_disposed || (uint)slot >= (uint)_size) return;
         lock (_sync)
         {
-            if (_disposed || !ReferenceEquals(_textures[slot], sender)) return;
+            if (_disposed) return;
+            ITexture[] tp = _texturePages[slot >> PageShift];
+            if (tp == null || !ReferenceEquals(tp[slot & PageMask], sender)) return;
             if (_dirtyTboSlotSet.Add(slot))
             {
                 _dirtyTboSlots.Add(slot);
@@ -388,18 +475,26 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
         lock (_sync)
         {
             if (_disposed) return 0ul;
-            ITexture tex = _textures[index];
-            return tex != null ? GetTextureNativeHandle(tex) : _textureHandles[index];
+            int p = index >> PageShift;
+            ITexture[] tp = _texturePages[p];
+            if (tp == null) return 0ul;
+            int o = index & PageMask;
+            ITexture tex = tp[o];
+            return tex != null ? GetTextureNativeHandle(tex) : _textureHandlePages[p][o];
         }
     }
 
     public ulong GetSamplerHandle(int index)
     {
-        if (_samplers == null || (uint)index >= (uint)_size) return 0ul;
+        if (_isBuffer || (uint)index >= (uint)_size) return 0ul;
         lock (_sync)
         {
-            if (_disposed) return 0ul;
-            return _samplers[index]?.NativeHandle ?? _samplerHandles[index];
+            if (_disposed || _samplerPages == null) return 0ul;
+            int p = index >> PageShift;
+            MetalSampler[] sp = _samplerPages[p];
+            if (sp == null) return 0ul;
+            int o = index & PageMask;
+            return sp[o]?.NativeHandle ?? _samplerHandlePages[p][o];
         }
     }
 
@@ -419,7 +514,7 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
             if (_disposed || _nativeHandle == 0) return 0;
 
             long curSampEpoch = MetalResourceEpoch.SamplerEpoch;
-            bool checkSamp = !_isBuffer && _samplers != null && curSampEpoch != _checkedSamplerEpoch;
+            bool checkSamp = !_isBuffer && _samplerPages != null && curSampEpoch != _checkedSamplerEpoch;
             if (_dirtyTboSlots.Count > 0)
             {
                 for (int k = 0; k < _dirtyTboSlots.Count; k++)
@@ -429,18 +524,23 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
                     {
                         continue;
                     }
-                    ITexture tex = _textures[slot];
+                    int p = slot >> PageShift;
+                    ITexture[] tp = _texturePages[p];
+                    if (tp == null) continue;
+                    int o = slot & PageMask;
+                    ITexture tex = tp[o];
                     ulong cur = GetTextureNativeHandle(tex);
-                    if (cur != _textureHandles[slot])
+                    ulong[] thp = _textureHandlePages[p];
+                    if (cur != thp[o])
                     {
-                        _textureHandles[slot] = cur;
+                        thp[o] = cur;
                         ulong one = cur;
                         MetalRhiNative.ResourceArraySetTextures(_device, _nativeHandle, (uint)slot, 1u, &one);
                     }
                     if (cur == 0ul && tex is MetalTextureBuffer deadMtb && deadMtb.IsReleased)
                     {
                         deadMtb.RemoveSubscriber(this, slot);
-                        _textures[slot] = null;
+                        tp[o] = null;
                         _subscribedTboCount = Math.Max(0, _subscribedTboCount - 1);
                     }
                 }
@@ -452,18 +552,28 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
             {
                 bool staleDetected = false;
                 int scanLimit = Math.Min(_size, _maxPopulatedEnd);
-                for (int i = 0; i < scanLimit; i++)
+                int maxPage = (scanLimit + PageSize - 1) >> PageShift;
+                for (int p = 0; p < maxPage; p++)
                 {
-                    MetalSampler samp = _samplers[i];
-                    if (samp != null && samp.NativeHandle != _samplerHandles[i])
+                    MetalSampler[] sp = _samplerPages[p];
+                    if (sp == null) continue;
+                    ulong[] shp = _samplerHandlePages[p];
+                    int baseIdx = p << PageShift;
+                    int endO = Math.Min(sp.Length, scanLimit - baseIdx);
+                    for (int o = 0; o < endO; o++)
                     {
-                        if (samp.NativeHandle == 0ul)
+                        MetalSampler samp = sp[o];
+                        if (samp != null && samp.NativeHandle != shp[o])
                         {
-                            _samplers[i] = null;
+                            if (samp.NativeHandle == 0ul)
+                            {
+                                sp[o] = null;
+                            }
+                            int slot = baseIdx + o;
+                            _dirtySampSpans.Add(slot, slot + 1);
+                            _dirty = true;
+                            staleDetected = true;
                         }
-                        _dirtySampSpans.Add(i, i + 1);
-                        _dirty = true;
-                        staleDetected = true;
                     }
                 }
                 Volatile.Write(ref _checkedSamplerEpoch, curSampEpoch);
@@ -488,9 +598,20 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
                             int chunk = Math.Min(MaxPageEntries, end - offset);
                             for (int i = 0; i < chunk; i++)
                             {
-                                ulong h = GetTextureNativeHandle(_textures[offset + i]);
-                                _textureHandles[offset + i] = h;
-                                page[i] = h;
+                                int slot = offset + i;
+                                int p = slot >> PageShift;
+                                ITexture[] tp = _texturePages[p];
+                                if (tp == null)
+                                {
+                                    page[i] = 0ul;
+                                }
+                                else
+                                {
+                                    int o = slot & PageMask;
+                                    ulong h = GetTextureNativeHandle(tp[o]);
+                                    _textureHandlePages[p][o] = h;
+                                    page[i] = h;
+                                }
                             }
 
                             fixed (ulong* ptr = page)
@@ -515,9 +636,20 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
                             int chunk = Math.Min(MaxPageEntries, end - offset);
                             for (int i = 0; i < chunk; i++)
                             {
-                                ulong sh = _samplers[offset + i]?.NativeHandle ?? 0ul;
-                                _samplerHandles[offset + i] = sh;
-                                page[i] = sh;
+                                int slot = offset + i;
+                                int p = slot >> PageShift;
+                                MetalSampler[] sp = _samplerPages != null ? _samplerPages[p] : null;
+                                if (sp == null)
+                                {
+                                    page[i] = 0ul;
+                                }
+                                else
+                                {
+                                    int o = slot & PageMask;
+                                    ulong sh = sp[o]?.NativeHandle ?? 0ul;
+                                    _samplerHandlePages[p][o] = sh;
+                                    page[i] = sh;
+                                }
                             }
 
                             fixed (ulong* ptr = page)
@@ -545,14 +677,23 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
             if (_disposed) return;
             _disposed = true;
             Volatile.Write(ref _dirtyFlag, 0);
-            if (_subscribedTboCount > 0 && _textures != null)
+            Volatile.Write(ref _hasAnySampler, 0);
+            if (_subscribedTboCount > 0)
             {
                 int scanLimit = Math.Min(_size, _maxPopulatedEnd);
-                for (int i = 0; i < scanLimit; i++)
+                int maxPage = (scanLimit + PageSize - 1) >> PageShift;
+                for (int p = 0; p < maxPage; p++)
                 {
-                    if (_textures[i] is MetalTextureBuffer mtb)
+                    ITexture[] tp = _texturePages[p];
+                    if (tp == null) continue;
+                    int baseIdx = p << PageShift;
+                    int endO = Math.Min(tp.Length, scanLimit - baseIdx);
+                    for (int o = 0; o < endO; o++)
                     {
-                        mtb.RemoveSubscriber(this, i);
+                        if (tp[o] is MetalTextureBuffer mtb)
+                        {
+                            mtb.RemoveSubscriber(this, baseIdx + o);
+                        }
                     }
                 }
                 _subscribedTboCount = 0;
@@ -566,17 +707,22 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
             if (_trackedLarge)
             {
                 Interlocked.Decrement(ref TextureArrayInventory.LargeBackendArrays);
-                Interlocked.Add(ref TextureArrayInventory.LargeBackendBytes, -_trackedBytes);
+                long prevTracked = _trackedBytes;
+                _trackedBytes = 0;
+                if (prevTracked != 0)
+                {
+                    Interlocked.Add(ref TextureArrayInventory.LargeBackendBytes, -prevTracked);
+                }
             }
             ulong handle = Interlocked.Exchange(ref _nativeHandle, 0);
             if (handle != 0)
             {
                 MetalRhiNative.ResourceArrayDestroy(_device, handle);
             }
-            if (_textures != null) Array.Clear(_textures);
-            if (_samplers != null) Array.Clear(_samplers);
-            Array.Clear(_textureHandles);
-            if (_samplerHandles != null) Array.Clear(_samplerHandles);
+            Array.Clear(_texturePages);
+            Array.Clear(_textureHandlePages);
+            _samplerPages = null;
+            _samplerHandlePages = null;
         }
     }
 }
@@ -584,14 +730,18 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
 internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>, ITboArraySubscriber
 {
     private const int MaxPageEntries = 1024;
+    private const int PageShift = 10;
+    private const int PageSize = 1 << PageShift; // 1024 entries = 8 KiB/page (SOH, never LOH)
+    private const int PageMask = PageSize - 1;
 
     private readonly ulong _device;
     private readonly int _size;
+    private readonly int _pageCount;
     private readonly bool _isBuffer;
-    private readonly ITexture[] _images;
-    private readonly ulong[] _imageHandles;
+    private readonly ITexture[][] _imagePages;
+    private readonly ulong[][] _imageHandlePages;
     private readonly bool _trackedLarge;
-    private readonly long _trackedBytes;
+    private long _trackedBytes;
     private readonly object _sync = new();
     private ulong _nativeHandle;
     private bool _dirty;
@@ -613,14 +763,15 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
     {
         _device = device;
         _size = Math.Max(0, size);
+        _pageCount = _size > 0 ? ((_size + PageSize - 1) >> PageShift) : 0;
         _isBuffer = isBuffer;
-        _images = new ITexture[_size];
-        _imageHandles = new ulong[_size];
+        _imagePages = _pageCount > 0 ? new ITexture[_pageCount][] : Array.Empty<ITexture[]>();
+        _imageHandlePages = _pageCount > 0 ? new ulong[_pageCount][] : Array.Empty<ulong[]>();
 
         if (_size > TextureArrayInventory.LargeLength)
         {
             _trackedLarge = true;
-            _trackedBytes = (long)_size * nint.Size;
+            _trackedBytes = (long)_pageCount * nint.Size * 2;
             Interlocked.Increment(ref TextureArrayInventory.LargeBackendArrays);
             Interlocked.Add(ref TextureArrayInventory.LargeBackendBytes, _trackedBytes);
         }
@@ -634,6 +785,27 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
         {
             _nativeHandle = handle;
         }
+    }
+
+    private int GetPageLength(int pageIndex) => Math.Min(PageSize, _size - (pageIndex << PageShift));
+
+    private ITexture[] EnsureImagePageLocked(int pageIndex)
+    {
+        ITexture[] page = _imagePages[pageIndex];
+        if (page == null)
+        {
+            int len = GetPageLength(pageIndex);
+            page = new ITexture[len];
+            _imagePages[pageIndex] = page;
+            _imageHandlePages[pageIndex] = new ulong[len];
+            if (_trackedLarge)
+            {
+                long delta = (long)len * (nint.Size + sizeof(ulong));
+                _trackedBytes += delta;
+                Interlocked.Add(ref TextureArrayInventory.LargeBackendBytes, delta);
+            }
+        }
+        return page;
     }
 
     public void SetImages(int index, ITexture[] images)
@@ -657,8 +829,25 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
             for (int i = 0; i < count; i++)
             {
                 int slot = index + i;
-                ITexture prevTex = _images[slot];
+                int p = slot >> PageShift;
+                int o = slot & PageMask;
                 ITexture tex = elements[i];
+                ITexture[] ip = _imagePages[p];
+                if (tex == null && ip == null)
+                {
+                    if (runStart >= 0)
+                    {
+                        _dirtySpans.Add(runStart, slot);
+                        runStart = -1;
+                    }
+                    continue;
+                }
+                if (ip == null)
+                {
+                    ip = EnsureImagePageLocked(p);
+                }
+                ulong[] ihp = _imageHandlePages[p];
+                ITexture prevTex = ip[o];
                 bool refChanged = !ReferenceEquals(prevTex, tex);
                 if (refChanged)
                 {
@@ -674,9 +863,9 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
                     }
                 }
                 ulong newHandle = GetImageNativeHandle(tex);
-                bool changed = refChanged || newHandle != _imageHandles[slot];
-                _images[slot] = tex;
-                _imageHandles[slot] = newHandle;
+                bool changed = refChanged || newHandle != ihp[o];
+                ip[o] = tex;
+                ihp[o] = newHandle;
                 if (tex != null)
                 {
                     if (refChanged && tex is MetalTexture mt) mt.AsyncState.MarkInBindlessArray();
@@ -716,7 +905,9 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
         if (_disposed || (uint)slot >= (uint)_size) return;
         lock (_sync)
         {
-            if (_disposed || !ReferenceEquals(_images[slot], sender)) return;
+            if (_disposed) return;
+            ITexture[] ip = _imagePages[slot >> PageShift];
+            if (ip == null || !ReferenceEquals(ip[slot & PageMask], sender)) return;
             if (_dirtyTboSlotSet.Add(slot))
             {
                 _dirtyTboSlots.Add(slot);
@@ -744,14 +935,18 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
         lock (_sync)
         {
             if (_disposed) return 0ul;
-            ITexture tex = _images[index];
+            int p = index >> PageShift;
+            ITexture[] ip = _imagePages[p];
+            if (ip == null) return 0ul;
+            int o = index & PageMask;
+            ITexture tex = ip[o];
             if (tex is MetalTexture mt) return mt.NativeHandle;
             if (tex is MetalTextureBuffer mtb)
             {
                 mtb.EnsureNativeBufferViewSynced();
                 return mtb.NativeHandle;
             }
-            return _imageHandles[index];
+            return _imageHandlePages[p][o];
         }
     }
 
@@ -779,18 +974,23 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
                     {
                         continue;
                     }
-                    ITexture tex = _images[slot];
+                    int p = slot >> PageShift;
+                    ITexture[] ip = _imagePages[p];
+                    if (ip == null) continue;
+                    int o = slot & PageMask;
+                    ITexture tex = ip[o];
                     ulong cur = GetImageNativeHandle(tex);
-                    if (cur != _imageHandles[slot])
+                    ulong[] ihp = _imageHandlePages[p];
+                    if (cur != ihp[o])
                     {
-                        _imageHandles[slot] = cur;
+                        ihp[o] = cur;
                         ulong one = cur;
                         MetalRhiNative.ResourceArraySetTextures(_device, _nativeHandle, (uint)slot, 1u, &one);
                     }
                     if (cur == 0ul && tex is MetalTextureBuffer deadMtb && deadMtb.IsReleased)
                     {
                         deadMtb.RemoveSubscriber(this, slot);
-                        _images[slot] = null;
+                        ip[o] = null;
                         _subscribedTboCount = Math.Max(0, _subscribedTboCount - 1);
                     }
                 }
@@ -810,9 +1010,20 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
                         int chunk = Math.Min(MaxPageEntries, end - offset);
                         for (int i = 0; i < chunk; i++)
                         {
-                            ulong h = GetImageNativeHandle(_images[offset + i]);
-                            _imageHandles[offset + i] = h;
-                            page[i] = h;
+                            int slot = offset + i;
+                            int p = slot >> PageShift;
+                            ITexture[] ip = _imagePages[p];
+                            if (ip == null)
+                            {
+                                page[i] = 0ul;
+                            }
+                            else
+                            {
+                                int o = slot & PageMask;
+                                ulong h = GetImageNativeHandle(ip[o]);
+                                _imageHandlePages[p][o] = h;
+                                page[i] = h;
+                            }
                         }
 
                         fixed (ulong* ptr = page)
@@ -839,14 +1050,22 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
             if (_disposed) return;
             _disposed = true;
             Volatile.Write(ref _dirtyFlag, 0);
-            if (_subscribedTboCount > 0 && _images != null)
+            if (_subscribedTboCount > 0)
             {
                 int scanLimit = Math.Min(_size, _maxPopulatedEnd);
-                for (int i = 0; i < scanLimit; i++)
+                int maxPage = (scanLimit + PageSize - 1) >> PageShift;
+                for (int p = 0; p < maxPage; p++)
                 {
-                    if (_images[i] is MetalTextureBuffer mtb)
+                    ITexture[] ip = _imagePages[p];
+                    if (ip == null) continue;
+                    int baseIdx = p << PageShift;
+                    int endO = Math.Min(ip.Length, scanLimit - baseIdx);
+                    for (int o = 0; o < endO; o++)
                     {
-                        mtb.RemoveSubscriber(this, i);
+                        if (ip[o] is MetalTextureBuffer mtb)
+                        {
+                            mtb.RemoveSubscriber(this, baseIdx + o);
+                        }
                     }
                 }
                 _subscribedTboCount = 0;
@@ -859,15 +1078,20 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
             if (_trackedLarge)
             {
                 Interlocked.Decrement(ref TextureArrayInventory.LargeBackendArrays);
-                Interlocked.Add(ref TextureArrayInventory.LargeBackendBytes, -_trackedBytes);
+                long prevTracked = _trackedBytes;
+                _trackedBytes = 0;
+                if (prevTracked != 0)
+                {
+                    Interlocked.Add(ref TextureArrayInventory.LargeBackendBytes, -prevTracked);
+                }
             }
             ulong handle = Interlocked.Exchange(ref _nativeHandle, 0);
             if (handle != 0)
             {
                 MetalRhiNative.ResourceArrayDestroy(_device, handle);
             }
-            if (_images != null) Array.Clear(_images);
-            Array.Clear(_imageHandles);
+            Array.Clear(_imagePages);
+            Array.Clear(_imageHandlePages);
         }
     }
 }

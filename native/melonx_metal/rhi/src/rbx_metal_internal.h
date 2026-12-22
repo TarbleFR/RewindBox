@@ -565,8 +565,6 @@ struct ResourceArrayRecord {
     uint64_t combinedVersion = 0u;
     std::vector<id<MTLResource>> slotResources;
     std::vector<id<MTLResource>> trackedResources;
-    std::vector<uint64_t> textureResourceIds;
-    std::vector<uint64_t> samplerResourceIds;
     std::vector<uint64_t> fallbackTextureHandles;
     std::vector<uint64_t> slotTextureHandles;
     std::vector<uint64_t> trackedTextureHandles;

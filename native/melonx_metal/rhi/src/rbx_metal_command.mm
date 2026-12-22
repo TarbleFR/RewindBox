@@ -3905,7 +3905,7 @@ id<MTLBuffer> EnsureSampArgBufferLocked(
     }
     uint64_t *sw = static_cast<uint64_t *>([rec.sampArgBuffer contents]);
     for (uint32_t k = 0u; k < rec.count; ++k) {
-        sw[k] = (k < rec.samplerResourceIds.size()) ? rec.samplerResourceIds[k] : dummyId;
+        sw[k] = dummyId;
     }
     rbx_metal::TrackResidencyResourceLocked(ctx, rec.sampArgBuffer);
     rec.bufferBytes += sBytes;
@@ -3946,10 +3946,26 @@ id<MTLBuffer> EnsureCombinedArgBufferLocked(
             MTLResourceID rid = [ctx->dummySampler gpuResourceID];
             std::memcpy(&dummySampId, &rid, sizeof(dummySampId));
         }
+        const uint64_t *texWords = rec.texArgBuffer
+            ? static_cast<const uint64_t *>([rec.texArgBuffer contents])
+            : nullptr;
+        const uint64_t *sampWords = rec.sampArgBuffer
+            ? static_cast<const uint64_t *>([rec.sampArgBuffer contents])
+            : nullptr;
         uint64_t *cw = static_cast<uint64_t *>([rec.combinedArgBuffer contents]);
-        for (uint32_t k = 0u; k < rec.count; ++k) {
-            cw[k] = (k < rec.textureResourceIds.size()) ? rec.textureResourceIds[k] : dummyTexId;
-            cw[rec.count + k] = (k < rec.samplerResourceIds.size()) ? rec.samplerResourceIds[k] : dummySampId;
+        if (texWords) {
+            std::memcpy(cw, texWords, static_cast<size_t>(rec.count) * sizeof(uint64_t));
+        } else {
+            for (uint32_t k = 0u; k < rec.count; ++k) {
+                cw[k] = dummyTexId;
+            }
+        }
+        if (sampWords) {
+            std::memcpy(cw + rec.count, sampWords, static_cast<size_t>(rec.count) * sizeof(uint64_t));
+        } else {
+            for (uint32_t k = 0u; k < rec.count; ++k) {
+                cw[rec.count + k] = dummySampId;
+            }
         }
         rec.combinedVersion = rec.dataVersion;
     }
@@ -4012,11 +4028,25 @@ id<MTLBuffer> EnsureStridedCombinedBufferLocked(
             MTLResourceID rid = [ctx->dummySampler gpuResourceID];
             std::memcpy(&dummySampId, &rid, sizeof(dummySampId));
         }
+        const uint64_t *texWords = rec.texArgBuffer
+            ? static_cast<const uint64_t *>([rec.texArgBuffer contents])
+            : nullptr;
+        const uint64_t *sampWords = rec.sampArgBuffer
+            ? static_cast<const uint64_t *>([rec.sampArgBuffer contents])
+            : nullptr;
         uint64_t *cw = static_cast<uint64_t *>([entry->buffer contents]);
         uint32_t copyN = std::min(stride, rec.count);
-        for (uint32_t k = 0u; k < stride; ++k) {
-            cw[k] = (k < copyN && k < rec.textureResourceIds.size()) ? rec.textureResourceIds[k] : dummyTexId;
-            cw[stride + k] = (k < copyN && k < rec.samplerResourceIds.size()) ? rec.samplerResourceIds[k] : dummySampId;
+        if (texWords && copyN > 0u) {
+            std::memcpy(cw, texWords, static_cast<size_t>(copyN) * sizeof(uint64_t));
+        }
+        for (uint32_t k = (texWords ? copyN : 0u); k < stride; ++k) {
+            cw[k] = dummyTexId;
+        }
+        if (sampWords && copyN > 0u) {
+            std::memcpy(cw + stride, sampWords, static_cast<size_t>(copyN) * sizeof(uint64_t));
+        }
+        for (uint32_t k = (sampWords ? copyN : 0u); k < stride; ++k) {
+            cw[stride + k] = dummySampId;
         }
         entry->version = rec.dataVersion;
     }
