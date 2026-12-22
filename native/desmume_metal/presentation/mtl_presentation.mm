@@ -274,15 +274,20 @@ MetalPresenter::~MetalPresenter() {
         mfxOutTex_[i] = nil;
         mfxSpatial_[i] = nil;
         mfxSpatialFence_[i] = nil;
-        if (directUnderTex_[i] && rt_) rt_->UntrackAndDeferRelease(directUnderTex_[i]);
-        if (directOverTex_[i] && rt_) rt_->UntrackAndDeferRelease(directOverTex_[i]);
-        if (directLineBuf_[i] && rt_) rt_->UntrackAndDeferRelease(directLineBuf_[i]);
-        directUnderTex_[i] = nil;
-        directOverTex_[i] = nil;
-        directLineBuf_[i] = nil;
         ReleaseScreenSlot(i);
     }
-    ReleaseDirectPrecompTex();
+    for (int s = 0; s < 3; ++s) {
+        for (int r = 0; r < 2; ++r) {
+            if (directUnderTex_[s][r] && rt_) rt_->UntrackAndDeferRelease(directUnderTex_[s][r]);
+            if (directOverTex_[s][r] && rt_) rt_->UntrackAndDeferRelease(directOverTex_[s][r]);
+            if (directLineBuf_[s][r] && rt_) rt_->UntrackAndDeferRelease(directLineBuf_[s][r]);
+            directUnderTex_[s][r] = nil;
+            directOverTex_[s][r] = nil;
+            directLineBuf_[s][r] = nil;
+        }
+    }
+    ReleaseDirectPrecompTex(-1);
+    InvalidateVramCaptureTargets(true);
     {
         std::lock_guard<std::mutex> clk(captureMutex_);
         lastScreenTex_[0] = nil;
@@ -421,7 +426,8 @@ void MetalPresenter::SetPaused(bool paused) {
 
 void MetalPresenter::EvictTransientTargets() {
     ReleaseFrameInterpResources();
-    ReleaseDirectPrecompTex();
+    ReleaseDirectPrecompTex(-1);
+    InvalidateVramCaptureTargets(true);
     for (int i = 0; i < 2; ++i) {
         if (mfxOutTex_[i] && rt_) rt_->UntrackAndDeferRelease(mfxOutTex_[i]);
         mfxOutTex_[i] = nil;
@@ -430,6 +436,81 @@ void MetalPresenter::EvictTransientTargets() {
         mfxInW_[i] = mfxInH_[i] = mfxOutW_[i] = mfxOutH_[i] = 0;
         mfxOutValid_[i] = false;
     }
+}
+
+void MetalPresenter::ReleaseVramCaptureBank(int blockID) {
+    if (blockID < 0 || blockID >= 4) return;
+    if (vramCaptureTex_[blockID] && rt_) {
+        rt_->UntrackAndDeferRelease(vramCaptureTex_[blockID]);
+    }
+    if (vramNative5551Buf_[blockID] && rt_) {
+        rt_->UntrackAndDeferRelease(vramNative5551Buf_[blockID]);
+    }
+    vramCaptureTex_[blockID] = nil;
+    vramNative5551Buf_[blockID] = nil;
+    vramCaptureW_[blockID] = 0;
+    vramCaptureH_[blockID] = 0;
+    vramCaptureTimelineVal_[blockID] = 0;
+    vramCaptureIdleFrames_[blockID] = 0;
+    vramCaptureHasData_[blockID] = false;
+}
+
+void MetalPresenter::InvalidateVramCaptureTargets(bool releaseTextures) {
+    for (int b = 0; b < 4; ++b) {
+        vramCaptureHasData_[b] = false;
+        vramCaptureTimelineVal_[b] = 0;
+        vramCaptureIdleFrames_[b] = 0;
+        if (releaseTextures) {
+            ReleaseVramCaptureBank(b);
+        }
+    }
+}
+
+bool MetalPresenter::HasValidVramCaptureTex(int blockID, uint32_t w, uint32_t h) const {
+    if (blockID < 0 || blockID >= 4) return false;
+    return vramCaptureHasData_[blockID] &&
+           vramCaptureTex_[blockID] != nil &&
+           vramCaptureW_[blockID] == w &&
+           vramCaptureH_[blockID] == h;
+}
+
+int MetalPresenter::SyncVramBankToNative(int blockID, bool blocking,
+                                         void* dstNative16, void* dstCaptureCopy16) {
+    if (blockID < 0 || blockID >= 4 || !dstNative16 || !dstCaptureCopy16) return 0;
+    if (!vramCaptureHasData_[blockID] || !vramNative5551Buf_[blockID]) return 0;
+    const uint64_t tval = vramCaptureTimelineVal_[blockID];
+    if (rt_) {
+        if (!blocking) {
+            if (!rt_->IsTimelineComplete(tval)) {
+                return 0;
+            }
+        } else {
+            rt_->WaitTimelineValue(tval, 250u);
+        }
+    }
+    constexpr size_t kLineBytes = 256u * sizeof(uint16_t);
+    constexpr size_t kNativeBytes = 192u * kLineBytes;
+    const uint8_t* src = static_cast<const uint8_t*>(vramNative5551Buf_[blockID].contents);
+    if (!src) return 0;
+    uint8_t* dstN = static_cast<uint8_t*>(dstNative16);
+    uint8_t* dstC = static_cast<uint8_t*>(dstCaptureCopy16);
+    // Fast path: ARM9 did not modify this VRAM bank since the GPU capture was scheduled.
+    if (std::memcmp(dstN, dstC, kNativeBytes) == 0) {
+        std::memcpy(dstN, src, kNativeBytes);
+        std::memcpy(dstC, src, kNativeBytes);
+        return 1;
+    }
+    // Slow path: preserve any scanlines overwritten by ARM9 CPU/DMA while syncing untouched lines.
+    for (size_t y = 0; y < 192u; ++y) {
+        const size_t off = y * kLineBytes;
+        if (std::memcmp(dstN + off, dstC + off, kLineBytes) == 0) {
+            std::memcpy(dstN + off, src + off, kLineBytes);
+            std::memcpy(dstC + off, src + off, kLineBytes);
+        } else {
+            std::memcpy(dstC + off, dstN + off, kLineBytes);
+        }
+    }
+    return 2;
 }
 
 void MetalPresenter::ComputeLayout(uint32_t surfW, uint32_t surfH, bool isPortrait,
@@ -616,6 +697,8 @@ bool MetalPresenter::EnsurePipelines() {
     if (!directPrecompPso_) {
         directPrecompPso_ = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_fragment", MTLPixelFormatRGBA8Unorm);
     }
+    capture3DCopyPso_ = makeRenderFmt(@"nds_present_vertex", @"nds_capture_3d_copy_fragment", MTLPixelFormatRGBA8Unorm);
+    vramReduce5551Pso_ = makeCompute(@"nds_vram_reduce_5551");
     fgCopyPso_        = makeRenderFmt(@"nds_fg_copy_vertex", @"nds_fg_copy_fragment", MTLPixelFormatBGRA8Unorm);
     fgCopyCutPso_     = makeRenderFmt(@"nds_fg_copy_vertex", @"nds_fg_copy_cut_fragment", MTLPixelFormatBGRA8Unorm);
     fgLumaPso_        = makeCompute(@"nds_fg_luma_pyramid");
@@ -625,10 +708,11 @@ bool MetalPresenter::EnsurePipelines() {
     return presentPso_ != nil;
 }
 
-bool MetalPresenter::EnsureDirectUploadRing() {
-    if (directUnderTex_[0] && directUnderTex_[1] &&
-        directOverTex_[0] && directOverTex_[1] &&
-        directLineBuf_[0] && directLineBuf_[1]) {
+bool MetalPresenter::EnsureDirectUploadRing(int ringSlot) {
+    if (ringSlot < 0 || ringSlot >= 3) return false;
+    if (directUnderTex_[ringSlot][0] && directUnderTex_[ringSlot][1] &&
+        directOverTex_[ringSlot][0] && directOverTex_[ringSlot][1] &&
+        directLineBuf_[ringSlot][0] && directLineBuf_[ringSlot][1]) {
         return true;
     }
     if (!device_) return false;
@@ -640,94 +724,110 @@ bool MetalPresenter::EnsureDirectUploadRing() {
     td.storageMode = MTLStorageModeShared;
     td.usage = MTLTextureUsageShaderRead;
     for (int r = 0; r < 2; ++r) {
-        if (!directUnderTex_[r]) {
-            directUnderTex_[r] = [device_ newTextureWithDescriptor:td];
-            if (directUnderTex_[r]) {
-                directUnderTex_[r].label = (r == 0) ? @"DesmumeMetal.DirectUnder.0" : @"DesmumeMetal.DirectUnder.1";
-                if (rt_) rt_->TrackResource(directUnderTex_[r]);
+        if (!directUnderTex_[ringSlot][r]) {
+            directUnderTex_[ringSlot][r] = [device_ newTextureWithDescriptor:td];
+            if (directUnderTex_[ringSlot][r]) {
+                directUnderTex_[ringSlot][r].label =
+                    [NSString stringWithFormat:@"DesmumeMetal.DirectUnder.%d.%d", ringSlot, r];
+                if (rt_) rt_->TrackResource(directUnderTex_[ringSlot][r]);
             }
         }
-        if (!directOverTex_[r]) {
-            directOverTex_[r] = [device_ newTextureWithDescriptor:td];
-            if (directOverTex_[r]) {
-                directOverTex_[r].label = (r == 0) ? @"DesmumeMetal.DirectOver.0" : @"DesmumeMetal.DirectOver.1";
-                if (rt_) rt_->TrackResource(directOverTex_[r]);
+        if (!directOverTex_[ringSlot][r]) {
+            directOverTex_[ringSlot][r] = [device_ newTextureWithDescriptor:td];
+            if (directOverTex_[ringSlot][r]) {
+                directOverTex_[ringSlot][r].label =
+                    [NSString stringWithFormat:@"DesmumeMetal.DirectOver.%d.%d", ringSlot, r];
+                if (rt_) rt_->TrackResource(directOverTex_[ringSlot][r]);
             }
         }
-        if (!directLineBuf_[r]) {
-            directLineBuf_[r] = [device_
+        if (!directLineBuf_[ringSlot][r]) {
+            directLineBuf_[ringSlot][r] = [device_
                 newBufferWithLength:(192u * 8u)
                             options:MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined];
-            if (directLineBuf_[r]) {
-                directLineBuf_[r].label = (r == 0) ? @"DesmumeMetal.DirectLines.0" : @"DesmumeMetal.DirectLines.1";
-                if (rt_) rt_->TrackResource(directLineBuf_[r]);
+            if (directLineBuf_[ringSlot][r]) {
+                directLineBuf_[ringSlot][r].label =
+                    [NSString stringWithFormat:@"DesmumeMetal.DirectLines.%d.%d", ringSlot, r];
+                if (rt_) rt_->TrackResource(directLineBuf_[ringSlot][r]);
             }
         }
-        if (!directUnderTex_[r] || !directOverTex_[r] || !directLineBuf_[r]) {
+        if (!directUnderTex_[ringSlot][r] || !directOverTex_[ringSlot][r] || !directLineBuf_[ringSlot][r]) {
             return false;
         }
     }
     return true;
 }
 
-MetalPresenter::DirectScreenBinding MetalPresenter::UploadDirectPlanes(const Direct3DScreenInfo& info) {
+MetalPresenter::DirectScreenBinding MetalPresenter::UploadDirectPlanes(int ringSlot,
+                                                                       id<MTLTexture> tex3D,
+                                                                       uint32_t w,
+                                                                       uint32_t h,
+                                                                       const uint32_t* underRgba,
+                                                                       const uint32_t* overRgba,
+                                                                       const void* line3D) {
     DirectScreenBinding bind{};
-    if (!info.active || !info.tex3D || !info.underRgba || !info.overRgba || !info.line3D ||
-        !EnsureDirectUploadRing()) {
+    if (ringSlot < 0 || ringSlot >= 3 || !tex3D || !underRgba || !overRgba || !line3D ||
+        !EnsureDirectUploadRing(ringSlot)) {
         return bind;
     }
-    const uint32_t r = directRingIdx_;
-    directRingIdx_ ^= 1u;
+    const uint32_t r = directRingIdx_[ringSlot];
+    directRingIdx_[ringSlot] ^= 1u;
 
-    [directUnderTex_[r] replaceRegion:MTLRegionMake2D(0, 0, 256, 192)
-                          mipmapLevel:0
-                            withBytes:info.underRgba
-                          bytesPerRow:256u * 4u];
-    [directOverTex_[r] replaceRegion:MTLRegionMake2D(0, 0, 256, 192)
-                         mipmapLevel:0
-                           withBytes:info.overRgba
-                         bytesPerRow:256u * 4u];
-    std::memcpy(directLineBuf_[r].contents, info.line3D, 192u * 8u);
+    [directUnderTex_[ringSlot][r] replaceRegion:MTLRegionMake2D(0, 0, 256, 192)
+                                    mipmapLevel:0
+                                      withBytes:underRgba
+                                    bytesPerRow:256u * 4u];
+    [directOverTex_[ringSlot][r] replaceRegion:MTLRegionMake2D(0, 0, 256, 192)
+                                   mipmapLevel:0
+                                     withBytes:overRgba
+                                   bytesPerRow:256u * 4u];
+    std::memcpy(directLineBuf_[ringSlot][r].contents, line3D, 192u * 8u);
 
     bind.active = true;
-    bind.tex3D = info.tex3D;
-    bind.underTex = directUnderTex_[r];
-    bind.overTex = directOverTex_[r];
-    bind.lineBuf = directLineBuf_[r];
-    bind.width3D = info.width3D;
-    bind.height3D = info.height3D;
+    bind.tex3D = tex3D;
+    bind.underTex = directUnderTex_[ringSlot][r];
+    bind.overTex = directOverTex_[ringSlot][r];
+    bind.lineBuf = directLineBuf_[ringSlot][r];
+    bind.width3D = w;
+    bind.height3D = h;
     return bind;
 }
 
-id<MTLTexture> MetalPresenter::EnsureDirectPrecompTex(uint32_t w, uint32_t h) {
-    if (!device_ || w == 0 || h == 0) return nil;
-    if (directPrecompTex_ && directPrecompW_ == w && directPrecompH_ == h) {
-        return directPrecompTex_;
+id<MTLTexture> MetalPresenter::EnsureDirectPrecompTex(int slot, uint32_t w, uint32_t h) {
+    if (slot < 0 || slot > 1 || !device_ || w == 0 || h == 0) return nil;
+    if (directPrecompTex_[slot] && directPrecompW_[slot] == w && directPrecompH_[slot] == h) {
+        return directPrecompTex_[slot];
     }
-    ReleaseDirectPrecompTex();
-    directPrecompTex_ = MakePrivateTex(
+    ReleaseDirectPrecompTex(slot);
+    directPrecompTex_[slot] = MakePrivateTex(
         device_, rt_, MTLPixelFormatRGBA8Unorm, w, h,
         MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead,
-        @"DesmumeMetal.DirectPrecomp");
-    if (directPrecompTex_) {
-        directPrecompW_ = w;
-        directPrecompH_ = h;
+        slot == 0 ? @"DesmumeMetal.DirectPrecomp.Top" : @"DesmumeMetal.DirectPrecomp.Bot");
+    if (directPrecompTex_[slot]) {
+        directPrecompW_[slot] = w;
+        directPrecompH_[slot] = h;
     }
-    return directPrecompTex_;
+    return directPrecompTex_[slot];
 }
 
-void MetalPresenter::ReleaseDirectPrecompTex() {
-    if (directPrecompTex_ && rt_) {
-        rt_->UntrackAndDeferRelease(directPrecompTex_);
+void MetalPresenter::ReleaseDirectPrecompTex(int slot) {
+    const int begin = (slot < 0) ? 0 : slot;
+    const int end = (slot < 0) ? 1 : slot;
+    for (int s = begin; s <= end; ++s) {
+        if (s < 0 || s > 1) continue;
+        if (directPrecompTex_[s] && rt_) {
+            rt_->UntrackAndDeferRelease(directPrecompTex_[s]);
+        }
+        directPrecompTex_[s] = nil;
+        directPrecompW_[s] = 0;
+        directPrecompH_[s] = 0;
     }
-    directPrecompTex_ = nil;
-    directPrecompW_ = 0;
-    directPrecompH_ = 0;
 }
 
 void MetalPresenter::EncodeDirectPrecompPass(FramePacket& pkt,
                                              id<MTLTexture> dstTex,
-                                             const DirectScreenBinding& bind) {
+                                             const DirectScreenBinding& bind,
+                                             bool ignoreMasterBrightness,
+                                             bool barrierBeforeFragment) {
     if (!dstTex || !bind.active || !bind.tex3D || !bind.underTex || !bind.overTex || !bind.lineBuf ||
         !directPrecompPso_) {
         return;
@@ -747,6 +847,7 @@ void MetalPresenter::EncodeDirectPrecompPass(FramePacket& pkt,
     u.brightness = 0.0f;
     u.contrast = 1.0f;
     u.gamma = 1.0f;
+    u.isRgb555Input = ignoreMasterBrightness ? 2u : 0u;
 
 #if DM_HAS_METAL4_SDK
     if (pkt.useMetal4 && pkt.m4CmdBuf) {
@@ -758,7 +859,12 @@ void MetalPresenter::EncodeDirectPrecompPass(FramePacket& pkt,
             id<MTL4RenderCommandEncoder> enc =
                 [static_cast<id<MTL4CommandBuffer>>(pkt.m4CmdBuf) renderCommandEncoderWithDescriptor:rp];
             if (!enc) return;
-            enc.label = @"DesmumeMetal.DirectPrecomp4";
+            enc.label = ignoreMasterBrightness ? @"DesmumeMetal.DirectCap4" : @"DesmumeMetal.DirectPrecomp4";
+            if (barrierBeforeFragment) {
+                [enc barrierAfterQueueStages:MTLStageFragment
+                                beforeStages:MTLStageFragment
+                           visibilityOptions:MTL4VisibilityOptionDevice];
+            }
             UniformSlice sl = rt_->AllocUniform(pkt.slotIndex, sizeof(u));
             if (sl.cpuPtr) {
                 std::memcpy(sl.cpuPtr, &u, sizeof(u));
@@ -790,7 +896,7 @@ void MetalPresenter::EncodeDirectPrecompPass(FramePacket& pkt,
         rp.colorAttachments[0].storeAction = MTLStoreActionStore;
         id<MTLRenderCommandEncoder> enc = [pkt.m3CmdBuf renderCommandEncoderWithDescriptor:rp];
         if (!enc) return;
-        enc.label = @"DesmumeMetal.DirectPrecomp3";
+        enc.label = ignoreMasterBrightness ? @"DesmumeMetal.DirectCap3" : @"DesmumeMetal.DirectPrecomp3";
         [enc setRenderPipelineState:directPrecompPso_];
         [enc setVertexBytes:&u length:sizeof(u) atIndex:0];
         [enc setFragmentBytes:&u length:sizeof(u) atIndex:0];
@@ -801,6 +907,159 @@ void MetalPresenter::EncodeDirectPrecompPass(FramePacket& pkt,
         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
         [enc endEncoding];
     }
+}
+
+id<MTLTexture> MetalPresenter::EnsureVramCaptureTex(int blockID, uint32_t w, uint32_t h) {
+    if (blockID < 0 || blockID >= 4 || !device_ || w == 0 || h == 0) return nil;
+    if (vramCaptureTex_[blockID] && vramNative5551Buf_[blockID] &&
+        vramCaptureW_[blockID] == w && vramCaptureH_[blockID] == h) {
+        return vramCaptureTex_[blockID];
+    }
+    ReleaseVramCaptureBank(blockID);
+    vramCaptureTex_[blockID] = MakePrivateTex(
+        device_, rt_, MTLPixelFormatRGBA8Unorm, w, h,
+        MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead,
+        [NSString stringWithFormat:@"DesmumeMetal.VramCapture.%d", blockID]);
+    vramNative5551Buf_[blockID] = [device_
+        newBufferWithLength:(256u * 192u * sizeof(uint16_t))
+                    options:MTLResourceStorageModeShared];
+    if (vramNative5551Buf_[blockID]) {
+        vramNative5551Buf_[blockID].label =
+            [NSString stringWithFormat:@"DesmumeMetal.VramNative5551.%d", blockID];
+        if (rt_) rt_->TrackResource(vramNative5551Buf_[blockID]);
+    }
+    if (!vramCaptureTex_[blockID] || !vramNative5551Buf_[blockID]) {
+        ReleaseVramCaptureBank(blockID);
+        return nil;
+    }
+    vramCaptureW_[blockID] = w;
+    vramCaptureH_[blockID] = h;
+    return vramCaptureTex_[blockID];
+}
+
+bool MetalPresenter::EncodeDirectCapturePass(FramePacket& pkt,
+                                             const DirectVramCaptureInfo& cap,
+                                             const DirectScreenBinding* capBind,
+                                             bool barrierAfterCompose) {
+    if (!cap.active || cap.writeBlock >= 4u || !cap.tex3D || cap.width == 0 || cap.height == 0) {
+        return false;
+    }
+    const int b = int(cap.writeBlock);
+    id<MTLTexture> dstTex = EnsureVramCaptureTex(b, cap.width, cap.height);
+    id<MTLBuffer> nativeBuf = vramNative5551Buf_[b];
+    if (!dstTex || !nativeBuf) return false;
+
+    if (cap.src3DOnly) {
+        if (!capture3DCopyPso_) return false;
+        NdsPresentUniforms u{};
+        u.screenRect[0] = -1.0f;
+        u.screenRect[1] = -1.0f;
+        u.screenRect[2] = 2.0f;
+        u.screenRect[3] = 2.0f;
+        u.srcTexSize[0] = float(cap.width);
+        u.srcTexSize[1] = float(cap.height);
+        u.dstPixelSize[0] = float(cap.width);
+        u.dstPixelSize[1] = float(cap.height);
+#if DM_HAS_METAL4_SDK
+        if (pkt.useMetal4 && pkt.m4CmdBuf) {
+            if (@available(iOS 26.0, *)) {
+                MTL4RenderPassDescriptor* rp = [MTL4RenderPassDescriptor new];
+                rp.colorAttachments[0].texture = dstTex;
+                rp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+                rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+                id<MTL4RenderCommandEncoder> enc =
+                    [static_cast<id<MTL4CommandBuffer>>(pkt.m4CmdBuf) renderCommandEncoderWithDescriptor:rp];
+                if (enc) {
+                    enc.label = @"DesmumeMetal.DirectCap3DOnly4";
+                    if (barrierAfterCompose) {
+                        [enc barrierAfterQueueStages:MTLStageFragment
+                                        beforeStages:MTLStageFragment
+                                   visibilityOptions:MTL4VisibilityOptionDevice];
+                    }
+                    UniformSlice sl = rt_->AllocUniform(pkt.slotIndex, sizeof(u));
+                    if (sl.cpuPtr) {
+                        std::memcpy(sl.cpuPtr, &u, sizeof(u));
+                        [enc setRenderPipelineState:capture3DCopyPso_];
+                        id<MTL4ArgumentTable> tv = pkt.m4ArgTableV;
+                        id<MTL4ArgumentTable> tf = pkt.m4ArgTableF;
+                        [enc setArgumentTable:tv atStages:MTLRenderStageVertex];
+                        [enc setArgumentTable:tf atStages:MTLRenderStageFragment];
+                        [tv setAddress:sl.gpuAddress atIndex:0];
+                        [tf setTexture:cap.tex3D.gpuResourceID atIndex:0];
+                        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+                    }
+                    [enc barrierAfterStages:MTLStageFragment
+                          beforeQueueStages:(MTLStageDispatch | MTLStageFragment)
+                          visibilityOptions:MTL4VisibilityOptionDevice];
+                    [enc endEncoding];
+                }
+            }
+        } else
+#endif
+        if (pkt.m3CmdBuf) {
+            MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+            rp.colorAttachments[0].texture = dstTex;
+            rp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+            rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+            id<MTLRenderCommandEncoder> enc = [pkt.m3CmdBuf renderCommandEncoderWithDescriptor:rp];
+            if (enc) {
+                enc.label = @"DesmumeMetal.DirectCap3DOnly3";
+                [enc setRenderPipelineState:capture3DCopyPso_];
+                [enc setVertexBytes:&u length:sizeof(u) atIndex:0];
+                [enc setFragmentTexture:cap.tex3D atIndex:0];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+                [enc endEncoding];
+            }
+        }
+    } else {
+        if (!capBind || !capBind->active || !directPrecompPso_) return false;
+        // Note: EncodeDirectPrecompPass with ignoreMasterBrightness=true matches DS pre-MasterBright DISPCAPCNT,
+        // and barrierBeforeFragment inserts the queue barrier inside the render encoder when Compose read this bank.
+        EncodeDirectPrecompPass(pkt, dstTex, *capBind, true, barrierAfterCompose);
+    }
+
+    // Reduce captured GPU VRAM texture to native 256x192 RGBA5551 (96 KiB, <0.03 ms) for MMU.ARM9_LCD fidelity.
+    if (vramReduce5551Pso_) {
+#if DM_HAS_METAL4_SDK
+        if (pkt.useMetal4 && pkt.m4CmdBuf) {
+            if (@available(iOS 26.0, *)) {
+                id<MTL4ComputeCommandEncoder> cenc =
+                    [static_cast<id<MTL4CommandBuffer>>(pkt.m4CmdBuf) computeCommandEncoder];
+                if (cenc) {
+                    cenc.label = @"DesmumeMetal.VramReduce5551.4";
+                    [cenc barrierAfterQueueStages:MTLStageFragment
+                                     beforeStages:MTLStageDispatch
+                                visibilityOptions:MTL4VisibilityOptionDevice];
+                    id<MTL4ArgumentTable> tc = pkt.m4ArgTableC;
+                    [cenc setArgumentTable:tc];
+                    [cenc setComputePipelineState:vramReduce5551Pso_];
+                    [tc setTexture:dstTex.gpuResourceID atIndex:0];
+                    [tc setAddress:nativeBuf.gpuAddress atIndex:0];
+                    [cenc dispatchThreadgroups:MTLSizeMake(256u / 16u, 192u / 16u, 1)
+                         threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+                    [cenc endEncoding];
+                }
+            }
+        } else
+#endif
+        if (pkt.m3CmdBuf) {
+            id<MTLComputeCommandEncoder> cenc = [pkt.m3CmdBuf computeCommandEncoder];
+            if (cenc) {
+                cenc.label = @"DesmumeMetal.VramReduce5551.3";
+                [cenc setComputePipelineState:vramReduce5551Pso_];
+                [cenc setTexture:dstTex atIndex:0];
+                [cenc setBuffer:nativeBuf offset:0 atIndex:0];
+                [cenc dispatchThreadgroups:MTLSizeMake(256u / 16u, 192u / 16u, 1)
+                     threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+                [cenc endEncoding];
+            }
+        }
+    }
+
+    vramCaptureTimelineVal_[b] = pkt.timelineValue;
+    vramCaptureIdleFrames_[b] = 0;
+    vramCaptureHasData_[b] = true;
+    return true;
 }
 
 void MetalPresenter::ReleaseScreenSlot(int slot) {
@@ -1715,7 +1974,9 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
         bool botChanged = true;
         DirectScreenBinding directBind[2]{};
         DirectScreenBinding composeDirect[2]{};
-        int directPrecompSlot = -1;
+        DirectScreenBinding captureDirectBind{};
+        bool directPrecompUsed[2] = {false, false};
+        bool composeReadVramBank[4] = {false, false, false, false};
         int32_t wait3dSlot = -1;
         uint64_t wait3dReadyVal = 0;
 
@@ -1724,18 +1985,38 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
         for (int s = 0; s < 2; ++s) {
             const bool wantSpatial = (s == 0) ? willSpatialTop : willSpatialBot;
             const Direct3DScreenInfo& d3d = frame.direct3D[s];
-            const bool canDirect = d3d.active && d3d.tex3D && d3d.underRgba && d3d.overRgba && d3d.line3D &&
+            id<MTLTexture> srcTex = nil;
+            uint32_t srcW = d3d.width3D;
+            uint32_t srcH = d3d.height3D;
+            if (d3d.active) {
+                if (d3d.vramBlock >= 0 && d3d.vramBlock < 4) {
+                    const int vb = int(d3d.vramBlock);
+                    if (vramCaptureHasData_[vb] && vramCaptureTex_[vb]) {
+                        srcTex = vramCaptureTex_[vb];
+                        srcW = vramCaptureW_[vb];
+                        srcH = vramCaptureH_[vb];
+                        composeReadVramBank[vb] = true;
+                        vramCaptureIdleFrames_[vb] = 0;
+                    }
+                } else {
+                    srcTex = d3d.tex3D;
+                }
+            }
+            const bool canDirect = d3d.active && srcTex && d3d.underRgba && d3d.overRgba && d3d.line3D &&
                                    directPresentPso_ && (!wantSpatial || directPrecompPso_);
             if (canDirect) {
                 // Free any stale 19.66 MiB linear CPU upload buffers once this slot runs GPU-direct
                 if (screenIsLinear_[s] || screenLinBuf_[s][0] || screenTiledTex_[s][0]) {
                     ReleaseScreenSlot(s);
                 }
-                directBind[s] = UploadDirectPlanes(d3d);
+                directBind[s] = UploadDirectPlanes(s, srcTex, srcW, srcH,
+                                                   d3d.underRgba, d3d.overRgba, d3d.line3D);
             }
             if (directBind[s].active) {
-                wait3dSlot = d3d.slot3D;
-                wait3dReadyVal = d3d.readyEventVal3D;
+                if (d3d.slot3D >= 0 && d3d.readyEventVal3D > 0) {
+                    wait3dSlot = d3d.slot3D;
+                    wait3dReadyVal = d3d.readyEventVal3D;
+                }
                 {
                     std::lock_guard<std::mutex> clk(captureMutex_);
                     lastScreenTex_[s] = nil;
@@ -1745,9 +2026,9 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                     lastDirectBind_[s] = directBind[s];
                 }
                 if (wantSpatial) {
-                    id<MTLTexture> preTex = EnsureDirectPrecompTex(directBind[s].width3D, directBind[s].height3D);
+                    id<MTLTexture> preTex = EnsureDirectPrecompTex(s, directBind[s].width3D, directBind[s].height3D);
                     if (preTex) {
-                        directPrecompSlot = s;
+                        directPrecompUsed[s] = true;
                         if (s == 0) {
                             topUploaded = preTex;
                             topChanged = true;
@@ -1771,8 +2052,48 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                 else botUploaded = up;
             }
         }
-        if (directPrecompSlot < 0 && directPrecompTex_) {
-            ReleaseDirectPrecompTex();
+        for (int s = 0; s < 2; ++s) {
+            if (!directPrecompUsed[s] && directPrecompTex_[s]) {
+                ReleaseDirectPrecompTex(s);
+            }
+        }
+
+        // Upload capture-only 2D planes when DISPCAPCNT SrcA==0 does not reuse an already uploaded screen slot
+        const DirectVramCaptureInfo& capInfo = frame.directCapture;
+        const bool runDirectCapture = capInfo.active && capInfo.writeBlock < 4u &&
+                                      capInfo.tex3D != nil && capInfo.width > 0 && capInfo.height > 0;
+        const DirectScreenBinding* capBindPtr = nullptr;
+        if (runDirectCapture) {
+            if (capInfo.slot3D >= 0 && capInfo.readyEventVal3D > 0) {
+                wait3dSlot = capInfo.slot3D;
+                wait3dReadyVal = capInfo.readyEventVal3D;
+            }
+            if (!capInfo.src3DOnly) {
+                if (capInfo.reuseScreenSlot >= 0 && capInfo.reuseScreenSlot <= 1 &&
+                    directBind[capInfo.reuseScreenSlot].active &&
+                    directBind[capInfo.reuseScreenSlot].tex3D == capInfo.tex3D) {
+                    capBindPtr = &directBind[capInfo.reuseScreenSlot];
+                } else if (capInfo.underRgba && capInfo.overRgba && capInfo.line3D) {
+                    captureDirectBind = UploadDirectPlanes(2, capInfo.tex3D, capInfo.width, capInfo.height,
+                                                           capInfo.underRgba, capInfo.overRgba, capInfo.line3D);
+                    if (captureDirectBind.active) {
+                        capBindPtr = &captureDirectBind;
+                    }
+                }
+            }
+        }
+        // Reclaim idle GPU VRAM capture banks after 180 frames (~3s) so RAM returns to baseline after flyovers.
+        for (int b = 0; b < 4; ++b) {
+            const bool activeThisFrame = composeReadVramBank[b] || (runDirectCapture && int(capInfo.writeBlock) == b);
+            if (activeThisFrame) {
+                vramCaptureIdleFrames_[b] = 0;
+            } else if (vramCaptureTex_[b] != nil) {
+                vramCaptureIdleFrames_[b]++;
+                if (vramCaptureIdleFrames_[b] > 180u &&
+                    (!rt_ || rt_->IsTimelineComplete(vramCaptureTimelineVal_[b]))) {
+                    ReleaseVramCaptureBank(b);
+                }
+            }
         }
         outMetrics.uploadMs = (CACurrentMediaTime() - upT0) * 1000.0;
 
@@ -1913,8 +2234,10 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
         if (wait3dReadyVal > 0 && wait3dSlot >= 0) {
             rt_->EncodeWaitFor3D(pkt, wait3dReadyVal, wait3dSlot);
         }
-        if (directPrecompSlot >= 0 && directPrecompTex_) {
-            EncodeDirectPrecompPass(pkt, directPrecompTex_, directBind[directPrecompSlot]);
+        for (int s = 0; s < 2; ++s) {
+            if (directPrecompUsed[s] && directPrecompTex_[s]) {
+                EncodeDirectPrecompPass(pkt, directPrecompTex_[s], directBind[s], false);
+            }
         }
 
         // Helper: encode MetalFX Spatial scalers into this command buffer
@@ -1997,6 +2320,11 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
             // Compose native DS dual-screen frame into tight active-box composedTex (fiBoxW x fiBoxH)
             EncodeComposePass(pkt, composedTex, fiBoxW, fiBoxH, fiTopRect, fiBotRect, topSrc, botSrc, cfg,
                               anySpatialRan, &composeDirect[0], &composeDirect[1]);
+            // Run GPU-Direct DISPCAPCNT -> VRAM capture AFTER Compose so same-bank read sees N-1 (DS hardware order)
+            if (runDirectCapture) {
+                outMetrics.didRunDirectCapture =
+                    EncodeDirectCapturePass(pkt, capInfo, capBindPtr, composeReadVramBank[capInfo.writeBlock]);
+            }
 
             // Clear flat depth texture once (1.0)
             if (!fgDepthCleared_) {
@@ -2404,6 +2732,10 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                 ComputeLayout(ew, eh, false, cfg, et, eb);
                 EncodeComposePass(pkt, extDrawable.texture, ew, eh, et, eb, topSrc, botSrc, cfg,
                                   anySpatialRan, &composeDirect[0], &composeDirect[1]);
+            }
+            if (runDirectCapture) {
+                outMetrics.didRunDirectCapture =
+                    EncodeDirectCapturePass(pkt, capInfo, capBindPtr, composeReadVramBank[capInfo.writeBlock]);
             }
             rt_->CommitFrame(pkt, drawable, false);
             if (extDrawable) {

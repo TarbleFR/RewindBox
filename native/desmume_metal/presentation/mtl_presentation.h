@@ -39,14 +39,30 @@ struct ScreenRectPx {
 
 struct Direct3DScreenInfo {
     bool active = false;
-    id<MTLTexture> tex3D = nil;         // Private compressed 3D color texture (2x..10x)
+    id<MTLTexture> tex3D = nil;         // Private compressed 3D color texture (2x..10x), ignored when vramBlock >= 0
+    int8_t vramBlock = -1;              // -1 = live 3D texture, 0..3 = presenter's GPU VRAM capture bank A..D
     uint32_t width3D = 0;
     uint32_t height3D = 0;
-    int32_t slot3D = -1;                // 0 or 1 (for gpu3dConsumedEvent_ signaling)
+    int32_t slot3D = -1;                // 0 or 1 (for gpu3dConsumedEvent_ signaling; -1 when reading VRAM bank)
     uint64_t readyEventVal3D = 0;       // Value on gpu3dReadyEvent_ to wait for on GPU
     const uint32_t* underRgba = nullptr; // 256x192 RGBA8 (alpha packs dstBlend/win masks)
     const uint32_t* overRgba = nullptr;  // 256x192 RGBA8 (alpha = 0 / 1..16 / 255)
     const void* line3D = nullptr;        // 192 * 8 bytes (RbMetalDirectLine3D)
+};
+
+struct DirectVramCaptureInfo {
+    bool active = false;
+    bool src3DOnly = false;             // true = DISPCAPCNT SrcA==1 (raw 3D preserving alpha); false = Display 2D+3D
+    uint8_t writeBlock = 0;             // 0..3 (VRAM bank A..D)
+    int8_t reuseScreenSlot = -1;        // 0 or 1 if already uploaded in direct3D[reuseScreenSlot]
+    id<MTLTexture> tex3D = nil;         // Live 3D texture (2x..10x)
+    uint32_t width = 0;
+    uint32_t height = 0;
+    int32_t slot3D = -1;
+    uint64_t readyEventVal3D = 0;
+    const uint32_t* underRgba = nullptr;
+    const uint32_t* overRgba = nullptr;
+    const void* line3D = nullptr;
 };
 
 struct DualScreenFrame {
@@ -59,6 +75,7 @@ struct DualScreenFrame {
     bool isDuplicate = false;
     uint32_t frameIndex = 0;
     Direct3DScreenInfo direct3D[2];     // 0=Top (NDSDisplayID_Main), 1=Bottom (NDSDisplayID_Touch)
+    DirectVramCaptureInfo directCapture;
 };
 
 struct PresentMetrics {
@@ -66,6 +83,7 @@ struct PresentMetrics {
     bool metalfxSpatialActive = false;
     bool fiActive = false;
     bool emittedInterpolated = false;
+    bool didRunDirectCapture = false;
     uint32_t outputWidth = 0;
     uint32_t outputHeight = 0;
     double presentedFps = 0.0;
@@ -93,6 +111,9 @@ public:
                               float botX, float botY, float botW, float botH);
     void SetPaused(bool paused);
     void EvictTransientTargets();
+    void InvalidateVramCaptureTargets(bool releaseTextures = false);
+    bool HasValidVramCaptureTex(int blockID, uint32_t w, uint32_t h) const;
+    int SyncVramBankToNative(int blockID, bool blocking, void* dstNative16, void* dstCaptureCopy16);
 
     // Computes pixel-exact bottom-screen touch coordinates (0..255, 0..191) from view coordinates.
     bool MapViewPointToTouch(float viewX, float viewY, float viewW, float viewH,
@@ -127,13 +148,25 @@ private:
     };
 
     bool EnsurePipelines();
-    bool EnsureDirectUploadRing();
-    DirectScreenBinding UploadDirectPlanes(const Direct3DScreenInfo& info);
-    id<MTLTexture> EnsureDirectPrecompTex(uint32_t w, uint32_t h);
-    void ReleaseDirectPrecompTex();
+    bool EnsureDirectUploadRing(int ringSlot);
+    DirectScreenBinding UploadDirectPlanes(int ringSlot, id<MTLTexture> tex3D,
+                                           uint32_t w, uint32_t h,
+                                           const uint32_t* underRgba,
+                                           const uint32_t* overRgba,
+                                           const void* line3D);
+    id<MTLTexture> EnsureDirectPrecompTex(int slot, uint32_t w, uint32_t h);
+    void ReleaseDirectPrecompTex(int slot = -1);
     void EncodeDirectPrecompPass(FramePacket& pkt,
                                  id<MTLTexture> dstTex,
-                                 const DirectScreenBinding& bind);
+                                 const DirectScreenBinding& bind,
+                                 bool ignoreMasterBrightness = false,
+                                 bool barrierBeforeFragment = false);
+    id<MTLTexture> EnsureVramCaptureTex(int blockID, uint32_t w, uint32_t h);
+    void ReleaseVramCaptureBank(int blockID);
+    bool EncodeDirectCapturePass(FramePacket& pkt,
+                                 const DirectVramCaptureInfo& cap,
+                                 const DirectScreenBinding* capBind,
+                                 bool barrierAfterCompose);
     id<MTLTexture> UploadScreenTexture(int slot, const void* rgba, uint32_t reqW, uint32_t reqH,
                                        bool needTiledForSpatial, bool* outChanged = nullptr);
     void ReleaseScreenSlot(int slot);
@@ -187,6 +220,8 @@ private:
     id<MTLRenderPipelineState> directPresentPso_ = nil;
     id<MTLRenderPipelineState> directPresentFastPso_ = nil;
     id<MTLRenderPipelineState> directPrecompPso_ = nil;
+    id<MTLRenderPipelineState> capture3DCopyPso_ = nil;
+    id<MTLComputePipelineState> vramReduce5551Pso_ = nil;
     id<MTLRenderPipelineState> fgCopyPso_ = nil;
     id<MTLRenderPipelineState> fgCopyCutPso_ = nil;
     id<MTLComputePipelineState> fgLumaPso_ = nil;
@@ -214,14 +249,23 @@ private:
     uint32_t compactCacheH_[2] = {0, 0};
     id<MTLTexture> lastTiledTex_[2] = {nil, nil};
 
-    // GPU-Direct 2D+3D native 256x192 upload ring (384 KiB/slot, protected by WaitTimelineLag(2u))
-    id<MTLTexture> directUnderTex_[2] = {nil, nil};
-    id<MTLTexture> directOverTex_[2] = {nil, nil};
-    id<MTLBuffer> directLineBuf_[2] = {nil, nil};
-    uint32_t directRingIdx_ = 0;
-    id<MTLTexture> directPrecompTex_ = nil;
-    uint32_t directPrecompW_ = 0;
-    uint32_t directPrecompH_ = 0;
+    // GPU-Direct 2D+3D/VRAM native 256x192 upload rings (0=Top, 1=Bottom, 2=Capture-only; protected by WaitTimelineLag(2u))
+    id<MTLTexture> directUnderTex_[3][2] = {{nil, nil}, {nil, nil}, {nil, nil}};
+    id<MTLTexture> directOverTex_[3][2] = {{nil, nil}, {nil, nil}, {nil, nil}};
+    id<MTLBuffer> directLineBuf_[3][2] = {{nil, nil}, {nil, nil}, {nil, nil}};
+    uint32_t directRingIdx_[3] = {0, 0, 0};
+    id<MTLTexture> directPrecompTex_[2] = {nil, nil};
+    uint32_t directPrecompW_[2] = {0, 0};
+    uint32_t directPrecompH_[2] = {0, 0};
+
+    // GPU-Direct DISPCAPCNT -> VRAM capture banks (0..3 = VRAM A..D), allocated lazily
+    id<MTLTexture> vramCaptureTex_[4] = {nil, nil, nil, nil};
+    id<MTLBuffer> vramNative5551Buf_[4] = {nil, nil, nil, nil};
+    uint32_t vramCaptureW_[4] = {0, 0, 0, 0};
+    uint32_t vramCaptureH_[4] = {0, 0, 0, 0};
+    uint64_t vramCaptureTimelineVal_[4] = {0, 0, 0, 0};
+    uint32_t vramCaptureIdleFrames_[4] = {0, 0, 0, 0};
+    bool vramCaptureHasData_[4] = {false, false, false, false};
 
     mutable std::mutex captureMutex_;
     id<MTLTexture> lastScreenTex_[2] = {nil, nil};

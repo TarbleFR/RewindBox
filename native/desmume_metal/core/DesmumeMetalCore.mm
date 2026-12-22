@@ -1119,6 +1119,38 @@ static void SaveBinaryArchive(NeoDesmumeMetalInstance* inst, bool force = false)
 // Apply Live Graphics & 3D Renderer Settings
 // ============================================================================
 
+static void ResetDirect2D3DState(bool keepEnabled, bool invalidateVram) {
+    if (!keepEnabled) {
+        gRbMetalDirect2D3D.enabled = 0u;
+        gRbMetalDirect2D3D.rendererReady = 0u;
+    }
+    gRbMetalDirect2D3D.fallbackCooldown = 0u;
+    gRbMetalDirect2D3D.captureActive = 0u;
+    gRbMetalDirect2D3D.captureSrc3DOnly = 0u;
+    gRbMetalDirect2D3D.captureWriteBlock = 0u;
+    for (int i = 0; i < 2; ++i) {
+        gRbMetalDirect2D3D.engine[i].eligible = 0u;
+        gRbMetalDirect2D3D.engine[i].used = 0u;
+        gRbMetalDirect2D3D.engine[i].aborted = 0u;
+        gRbMetalDirect2D3D.engine[i].sourceBlock = -1;
+        gRbMetalDirect2D3D.engine[i].isVramDisplayMode = 0u;
+    }
+    if (invalidateVram) {
+        for (int b = 0; b < 4; ++b) {
+            gRbMetalDirect2D3D.vramGpuValid[b] = 0u;
+            gRbMetalDirect2D3D.vramNativeDirty[b] = 0u;
+        }
+    }
+}
+
+static int SyncMetalVramBankNativeBridge(int blockID, int blocking,
+                                         void* dstNative16, void* dstCaptureCopy16) {
+    auto inst = AcquireActive();
+    if (!inst || !inst->presenter) return 0;
+    return inst->presenter->SyncVramBankToNative(
+        blockID, blocking != 0, dstNative16, dstCaptureCopy16);
+}
+
 static void ApplyCoreSettingsLocked(NeoDesmumeMetalInstance* inst, bool forceInitial) {
     NeoDesmumeMetalGraphicsConfig cfg{};
     {
@@ -1147,28 +1179,52 @@ static void ApplyCoreSettingsLocked(NeoDesmumeMetalInstance* inst, bool forceIni
         inst->presenter->ApplyConfig(cfg);
     }
 
+    const bool wantDirect = (rendererMode == NEO_NDS_RENDERER_METAL_HW && scale >= 2u);
+    bool invalidateVramTargets = !wantDirect;
     if (GPU) {
         const int wantedCoreId =
             (rendererMode == NEO_NDS_RENDERER_SOFTWARE_REF) ? GPU3D_SOFTRASTERIZER : GPU3D_METAL;
-        if (forceInitial || inst->activeRenderer.load(std::memory_order_relaxed) != rendererMode) {
+        const bool rendererChanged =
+            forceInitial || inst->activeRenderer.load(std::memory_order_relaxed) != rendererMode;
+        const size_t wantedW = size_t(GPU_FRAMEBUFFER_NATIVE_WIDTH) * scale;
+        const size_t wantedH = size_t(GPU_FRAMEBUFFER_NATIVE_HEIGHT) * scale;
+        const bool sizeChanged =
+            forceInitial ||
+            GPU->GetCustomFramebufferWidth() != wantedW ||
+            GPU->GetCustomFramebufferHeight() != wantedH;
+        if (rendererChanged || sizeChanged || !wantDirect) {
+            invalidateVramTargets = true;
+            GPUEngineA* engMain = GPU->GetEngineMain();
+            if (engMain) {
+                for (size_t b = 0; b < 4; ++b) {
+                    if (gRbMetalDirect2D3D.vramGpuValid[b] != 0 ||
+                        gRbMetalDirect2D3D.vramNativeDirty[b] != 0) {
+                        engMain->RbFallbackGpuVramBankToNative(b);
+                    }
+                }
+            }
+        }
+        if (rendererChanged) {
             GPU->Change3DRendererByID(wantedCoreId);
             inst->activeRenderer.store(rendererMode, std::memory_order_relaxed);
             WriteSessionLog(inst, "renderer_switched=%s",
                             rendererMode == NEO_NDS_RENDERER_METAL_HW ? "metal4_hw" : "softrasterizer_ref");
         }
-        const size_t wantedW = size_t(GPU_FRAMEBUFFER_NATIVE_WIDTH) * scale;
-        const size_t wantedH = size_t(GPU_FRAMEBUFFER_NATIVE_HEIGHT) * scale;
-        if (forceInitial ||
-            GPU->GetCustomFramebufferWidth() != wantedW ||
-            GPU->GetCustomFramebufferHeight() != wantedH) {
+        if (sizeChanged) {
             GPU->SetCustomFramebufferSize(wantedW, wantedH);
             inst->activeScale.store(scale, std::memory_order_relaxed);
             WriteSessionLog(inst, "internal_resolution=%zux%zu (scale=%ux)", wantedW, wantedH, scale);
         }
     }
 
-    gRbMetalDirect2D3D.enabled =
-        (rendererMode == NEO_NDS_RENDERER_METAL_HW && scale >= 2u) ? 1u : 0u;
+    if (invalidateVramTargets) {
+        ResetDirect2D3DState(true, true);
+        if (inst->presenter) {
+            inst->presenter->InvalidateVramCaptureTargets(true);
+        }
+    }
+
+    gRbMetalDirect2D3D.enabled = wantDirect ? 1u : 0u;
     gRbMetalDirect2D3D.fallbackCooldown = 0u;
 }
 
@@ -1254,6 +1310,27 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
             NDS_beginProcessingInput();
             NDS_endProcessingInput();
 
+            if (inst->presenterEvictPending.exchange(false, std::memory_order_acq_rel) && inst->presenter) {
+                if (GPU && GPU->GetEngineMain()) {
+                    for (size_t b = 0; b < 4; ++b) {
+                        if (gRbMetalDirect2D3D.vramGpuValid[b] != 0 ||
+                            gRbMetalDirect2D3D.vramNativeDirty[b] != 0) {
+                            GPU->GetEngineMain()->RbFallbackGpuVramBankToNative(b);
+                        }
+                    }
+                }
+                inst->presenter->EvictTransientTargets();
+            }
+
+            if (GPU && GPU->GetEngineMain()) {
+                GPUEngineA* engMain = GPU->GetEngineMain();
+                for (size_t b = 0; b < 4; ++b) {
+                    if (gRbMetalDirect2D3D.vramNativeDirty[b] != 0) {
+                        engMain->RbSyncGpuVramBankNativeIfReady(b);
+                    }
+                }
+            }
+
             // Keep pure-2D screens at native 256x192 (GPU scales cleanly via Metal / MetalFX Spatial)
             GPU->SetWillAutoResolveToCustomBuffer(false);
             NDS_exec<false>();
@@ -1292,44 +1369,111 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
             dsf.frameIndex = frameIdx++;
 
             bool usedDirect3D = false;
-            if (gRbMetalDirect2D3D.frameEligible && gRbMetalDirect2D3D.frameUsed3D &&
-                !gRbMetalDirect2D3D.frameAborted) {
-                const NDSDisplayID dID = (gRbMetalDirect2D3D.targetDisplayID == NDSDisplayID_Touch)
+            int8_t engine0BoundScreenSlot = -1;
+            const bool needLive3D =
+                (gRbMetalDirect2D3D.engine[0].eligible && gRbMetalDirect2D3D.engine[0].used &&
+                 !gRbMetalDirect2D3D.engine[0].aborted && gRbMetalDirect2D3D.engine[0].sourceBlock < 0) ||
+                (gRbMetalDirect2D3D.captureActive && !gRbMetalDirect2D3D.engine[0].aborted);
+            const DesmumeMetal::Metal3DDirectOutput d3d =
+                needLive3D ? DesmumeMetal::GetMetal3DDirectOutput() : DesmumeMetal::Metal3DDirectOutput{};
+            const bool live3DValid = (d3d.colorTex != nil && d3d.width > 0 && d3d.height > 0 && d3d.slot >= 0);
+
+            for (int eid = 0; eid < 2; ++eid) {
+                const RbMetalDirectPlane& pl = gRbMetalDirect2D3D.engine[eid];
+                if (!pl.eligible || !pl.used || pl.aborted) continue;
+                const NDSDisplayID dID = (pl.targetDisplayID == NDSDisplayID_Touch)
                                              ? NDSDisplayID_Touch
                                              : NDSDisplayID_Main;
-                if (di.isDisplayEnabled[dID]) {
-                    const DesmumeMetal::Metal3DDirectOutput d3d = DesmumeMetal::GetMetal3DDirectOutput();
-                    const int targetIdx = (dID == NDSDisplayID_Touch) ? 1 : 0;
-                    if (d3d.colorTex && d3d.width > 0 && d3d.height > 0 && d3d.slot >= 0) {
-                        auto& dst = dsf.direct3D[targetIdx];
-                        dst.active = true;
-                        dst.tex3D = d3d.colorTex;
-                        dst.width3D = d3d.width;
-                        dst.height3D = d3d.height;
-                        dst.slot3D = d3d.slot;
-                        dst.readyEventVal3D = d3d.readyEventVal;
-                        dst.underRgba = &gRbMetalDirect2D3D.underRgba[0][0];
-                        dst.overRgba = &gRbMetalDirect2D3D.overRgba[0][0];
-                        dst.line3D = gRbMetalDirect2D3D.line3D;
-                        if (targetIdx == 0) {
-                            dsf.topWidth = d3d.width;
-                            dsf.topHeight = d3d.height;
-                        } else {
-                            dsf.bottomWidth = d3d.width;
-                            dsf.bottomHeight = d3d.height;
-                        }
-                        usedDirect3D = true;
+                if (!di.isDisplayEnabled[dID]) continue;
+                const int targetIdx = (dID == NDSDisplayID_Touch) ? 1 : 0;
+                if (pl.sourceBlock < 0) {
+                    if (!live3DValid) continue;
+                    auto& dst = dsf.direct3D[targetIdx];
+                    dst.active = true;
+                    dst.tex3D = d3d.colorTex;
+                    dst.vramBlock = -1;
+                    dst.width3D = d3d.width;
+                    dst.height3D = d3d.height;
+                    dst.slot3D = d3d.slot;
+                    dst.readyEventVal3D = d3d.readyEventVal;
+                    dst.underRgba = &pl.underRgba[0][0];
+                    dst.overRgba = &pl.overRgba[0][0];
+                    dst.line3D = pl.line;
+                    if (targetIdx == 0) {
+                        dsf.topWidth = d3d.width;
+                        dsf.topHeight = d3d.height;
+                    } else {
+                        dsf.bottomWidth = d3d.width;
+                        dsf.bottomHeight = d3d.height;
                     }
+                    if (eid == 0) {
+                        engine0BoundScreenSlot = int8_t(targetIdx);
+                    }
+                    usedDirect3D = true;
+                } else if (pl.sourceBlock < 4 && inst->presenter) {
+                    const uint32_t vw = uint32_t(di.customWidth);
+                    const uint32_t vh = uint32_t(di.customHeight);
+                    if (!inst->presenter->HasValidVramCaptureTex(pl.sourceBlock, vw, vh)) continue;
+                    auto& dst = dsf.direct3D[targetIdx];
+                    dst.active = true;
+                    dst.tex3D = nil;
+                    dst.vramBlock = pl.sourceBlock;
+                    dst.width3D = vw;
+                    dst.height3D = vh;
+                    dst.slot3D = -1;
+                    dst.readyEventVal3D = 0;
+                    dst.underRgba = &pl.underRgba[0][0];
+                    dst.overRgba = &pl.overRgba[0][0];
+                    dst.line3D = pl.line;
+                    if (targetIdx == 0) {
+                        dsf.topWidth = vw;
+                        dsf.topHeight = vh;
+                    } else {
+                        dsf.bottomWidth = vw;
+                        dsf.bottomHeight = vh;
+                    }
+                    usedDirect3D = true;
                 }
             }
 
-            if (inst->presenterEvictPending.exchange(false, std::memory_order_acq_rel) && inst->presenter) {
-                inst->presenter->EvictTransientTargets();
+            if (gRbMetalDirect2D3D.captureActive && !gRbMetalDirect2D3D.engine[0].aborted &&
+                gRbMetalDirect2D3D.captureWriteBlock < 4u && live3DValid) {
+                auto& cap = dsf.directCapture;
+                cap.active = true;
+                cap.src3DOnly = (gRbMetalDirect2D3D.captureSrc3DOnly != 0);
+                cap.writeBlock = gRbMetalDirect2D3D.captureWriteBlock;
+                cap.reuseScreenSlot = cap.src3DOnly ? int8_t(-1) : engine0BoundScreenSlot;
+                cap.tex3D = d3d.colorTex;
+                cap.width = d3d.width;
+                cap.height = d3d.height;
+                cap.slot3D = d3d.slot;
+                cap.readyEventVal3D = d3d.readyEventVal;
+                if (!cap.src3DOnly) {
+                    cap.underRgba = &gRbMetalDirect2D3D.engine[0].underRgba[0][0];
+                    cap.overRgba = &gRbMetalDirect2D3D.engine[0].overRgba[0][0];
+                    cap.line3D = gRbMetalDirect2D3D.engine[0].line;
+                }
+            } else if (gRbMetalDirect2D3D.captureActive && gRbMetalDirect2D3D.captureWriteBlock < 4u) {
+                // Defensive: if live3D was not ready, clear vramGpuValid so next frame uses native VRAM.
+                const uint8_t wb = gRbMetalDirect2D3D.captureWriteBlock;
+                gRbMetalDirect2D3D.vramGpuValid[wb] = 0u;
+                gRbMetalDirect2D3D.vramNativeDirty[wb] = 0u;
+                if (GPU && GPU->GetEngineMain()) {
+                    GPU->GetEngineMain()->ResetCaptureLineStates(wb);
+                }
             }
 
             DesmumeMetal::PresentMetrics pm{};
             if (inst->presenter) {
                 inst->presenter->Present(dsf, pm);
+            }
+            if (dsf.directCapture.active && !pm.didRunDirectCapture) {
+                const uint8_t wb = dsf.directCapture.writeBlock;
+                gRbMetalDirect2D3D.vramGpuValid[wb] = 0u;
+                gRbMetalDirect2D3D.vramNativeDirty[wb] = 0u;
+                if (GPU && GPU->GetEngineMain()) {
+                    GPU->GetEngineMain()->ResetCaptureLineStates(wb);
+                }
             }
 
             const auto now = Clock::now();
@@ -1337,6 +1481,7 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
             const double presMs = std::chrono::duration<double, std::milli>(now - afterEmu).count();
             const double cpuMs = emuMs + presMs;
             const bool ran3D = usedDirect3D ||
+                               dsf.directCapture.active ||
                                di.didPerformCustomRender[NDSDisplayID_Main] ||
                                di.didPerformCustomRender[NDSDisplayID_Touch];
             const double gpu3dMs = ran3D ? inst->runtime.Last3DGpuMs() : 0.0;
@@ -1571,6 +1716,7 @@ static int Core_Create(const NeoDesmumeMetalCreateParams* params, char* errBuf, 
     inst->presenter = std::make_unique<DesmumeMetal::MetalPresenter>(
         &inst->runtime, inst->shaderLibrary, inst->binaryArchive);
     inst->presenter->ApplyConfig(inst->graphics);
+    gRbMetalSyncVramBankNativeFn = &SyncMetalVramBankNativeBridge;
 
     // 2. Wire path/log shims & DeSmuME settings before NDS_Init
     log_cb = &HostLogCallback;
@@ -1877,14 +2023,10 @@ static void CoreDestroyUnlocked(void) {
                 GPU->Change3DRendererByID(GPU3D_NULL);
                 GPU->SetCustomFramebufferSize(GPU_FRAMEBUFFER_NATIVE_WIDTH, GPU_FRAMEBUFFER_NATIVE_HEIGHT);
             }
-            gRbMetalDirect2D3D.enabled = 0u;
-            gRbMetalDirect2D3D.rendererReady = 0u;
-            gRbMetalDirect2D3D.frameEligible = 0u;
-            gRbMetalDirect2D3D.frameUsed3D = 0u;
-            gRbMetalDirect2D3D.frameAborted = 0u;
-            gRbMetalDirect2D3D.fallbackCooldown = 0u;
             SPU_DeInit();
         }
+        ResetDirect2D3DState(false, true);
+        gRbMetalSyncVramBankNativeFn = nullptr;
     }
 
 #if defined(HAVE_JIT) && defined(REWINDBOX_LIBRETRO_JIT)
@@ -1942,10 +2084,10 @@ static void Core_Reset(void) {
     std::lock_guard<std::mutex> lk(inst->coreMutex);
     inst->audioBatchFrames = 0;
     inst->audioSink.ClearBuffer();
-    gRbMetalDirect2D3D.frameEligible = 0u;
-    gRbMetalDirect2D3D.frameUsed3D = 0u;
-    gRbMetalDirect2D3D.frameAborted = 0u;
-    gRbMetalDirect2D3D.fallbackCooldown = 0u;
+    ResetDirect2D3DState(true, true);
+    if (inst->presenter) {
+        inst->presenter->InvalidateVramCaptureTargets(false);
+    }
     NDS_Reset();
     WriteSessionLog(inst.get(), "reset");
 }
@@ -2017,6 +2159,9 @@ static int Core_SaveState(const char* pathStr, char* errBuf, size_t errCap) {
         return -1;
     }
     std::lock_guard<std::mutex> lk(inst->coreMutex);
+    if (GPU && GPU->GetEngineMain()) {
+        GPU->GetEngineMain()->RbSyncAllGpuVramBanksNativeBlocking();
+    }
     NSString* dir = [[NSString stringWithUTF8String:pathStr] stringByDeletingLastPathComponent];
     [NSFileManager.defaultManager createDirectoryAtPath:dir
                             withIntermediateDirectories:YES
@@ -2103,10 +2248,10 @@ static int Core_LoadState(const char* pathStr, char* errBuf, size_t errCap) {
     if (CurrentRenderer) {
         CurrentRenderer->VramReconfigureSignal();
     }
-    gRbMetalDirect2D3D.frameEligible = 0u;
-    gRbMetalDirect2D3D.frameUsed3D = 0u;
-    gRbMetalDirect2D3D.frameAborted = 0u;
-    gRbMetalDirect2D3D.fallbackCooldown = 0u;
+    ResetDirect2D3DState(true, true);
+    if (inst->presenter) {
+        inst->presenter->InvalidateVramCaptureTargets(false);
+    }
     execute = true;
     WriteSessionLog(inst.get(), "load_state path=%s file_bytes=%zu state_bytes=%zu",
                     pathStr, fileData.size(), decoded.size());

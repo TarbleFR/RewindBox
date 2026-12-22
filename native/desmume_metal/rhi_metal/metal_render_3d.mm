@@ -325,9 +325,10 @@ public:
         }
         displayDeferred_ = false;
 
-        // GPU-Direct 2D+3D path: hand over the private 3D render target to MetalPresenter
-        // immediately with 0 ms CPU wait and 0-frame 3D deferral lag (GPU-to-GPU event sync).
-        if (gRbMetalDirect2D3D.frameEligible && !willDisplayCapture &&
+        // GPU-Direct 2D+3D / GPU-Direct DISPCAPCNT path: hand over the private 3D render target to
+        // MetalPresenter immediately with 0 ms CPU wait and 0-frame 3D deferral lag (GPU-to-GPU sync).
+        if ((gRbMetalDirect2D3D.engine[0].eligible || gRbMetalDirect2D3D.captureActive) &&
+            !willDisplayCapture &&
             _outputFormat == NDSColorFormat_BGR888_Rev &&
             (colorTex_[0] != nil || colorTex_[1] != nil)) {
             if (pendingFinish_) {

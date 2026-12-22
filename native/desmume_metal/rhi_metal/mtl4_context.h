@@ -705,6 +705,25 @@ public:
         });
     }
 
+    bool IsTimelineComplete(uint64_t targetVal) const {
+        if (targetVal == 0 || !timelineEvent_) return true;
+        return timelineEvent_.signaledValue >= targetVal;
+    }
+
+    void WaitTimelineValue(uint64_t targetVal, uint32_t timeoutMs = 250u) {
+        if (targetVal == 0 || !timelineEvent_) return;
+        if (timelineEvent_.signaledValue >= targetVal) return;
+        const uint64_t startNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        const uint64_t limitNs = uint64_t(timeoutMs) * 1000000ull;
+        while (timelineEvent_.signaledValue < targetVal) {
+            if ((clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - startNs) > limitNs) {
+                break;
+            }
+            struct timespec ts{0, 150000};
+            nanosleep(&ts, nullptr);
+        }
+    }
+
     void WaitTimelineLag(uint64_t maxInFlight) {
         if (!timelineEvent_ || maxInFlight == 0) return;
         const uint64_t cur = timelineSeq_.load(std::memory_order_acquire);

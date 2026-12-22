@@ -201,7 +201,7 @@ static inline half3 compose_direct_3d_rgb(
 
         if ((ln.flags & 1u) != 0u) {
             const uint uFlags = uint(under.a * 255.0h + 0.5h);
-            const bool dstBlend3D = (uFlags & 1u) != 0u;
+            const bool dstBlend3D = ((uFlags & 1u) != 0u) && ((ln.flags & 32u) == 0u);
             const bool winPassBG0 = (uFlags & 2u) != 0u;
             const bool winEffBG0  = (uFlags & 4u) != 0u;
 
@@ -214,7 +214,7 @@ static inline half3 compose_direct_3d_rgb(
                 const half4 c3d = sample_direct_3d(
                     tex3d, float2(u3d, uv.y), effFilter, u.srcTexSize, u.sharpness);
                 const uint a3 = uint(c3d.a * 255.0h + 0.5h);
-                if (a3 != 0u) {
+                if (a3 != 0u || ((ln.flags & 64u) != 0u)) {
                     half3 r3 = c3d.rgb;
                     if (dstBlend3D) {
                         if (a3 < 255u) {
@@ -245,8 +245,9 @@ static inline half3 compose_direct_3d_rgb(
         }
     }
 
-    // Per-scanline DS MasterBrightness (exact fade-to-white / fade-to-black)
-    if (ln.masterFactor != 0u) {
+    // Per-scanline DS MasterBrightness (exact fade-to-white / fade-to-black).
+    // Skipped when u.isRgb555Input == 2u (GPU-Direct DISPCAPCNT captures pre-MasterBrightness).
+    if (u.isRgb555Input != 2u && ln.masterFactor != 0u) {
         const half mf = half(min(uint(ln.masterFactor), 16u)) * (1.0h / 16.0h);
         if ((ln.flags & 8u) != 0u) {
             rgb = rgb + (half3(1.0h) - rgb) * mf;
@@ -291,6 +292,35 @@ fragment half4 nds_present_direct3d_fast_fragment(
     constant NdsDirectLine3D* lines          [[buffer(1)]]) {
     const half3 rgb = compose_direct_3d_rgb(in.uv, tex3d, underTex, overTex, u, lines, false);
     return half4(rgb, 1.0h);
+}
+
+// GPU-Direct DISPCAPCNT SrcA==1 (3D-only) copy: preserves exact 3D alpha so a subsequent
+// VRAM BG (BGType_AffineExt_Direct) tests alpha != 0 identically to CPU _RenderLine_DispCapture.
+fragment half4 nds_capture_3d_copy_fragment(
+    NdsPresentOut in [[stage_in]],
+    texture2d<half, access::sample> tex3d [[texture(0)]]) {
+    constexpr sampler sNear(coord::normalized, address::clamp_to_edge, filter::nearest);
+    return tex3d.sample(sNear, in.uv);
+}
+
+// Ultra-light 256x192 (49,152 px = 96 KiB) reduction from private GPU VRAM capture texture
+// to native DS RGBA5551 so MMU.ARM9_LCD stays exact for capture-to-texture, CPU reads, and savestates.
+kernel void nds_vram_reduce_5551(
+    texture2d<half, access::read> src       [[texture(0)]],
+    device ushort*                outNative [[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= 256u || gid.y >= 192u) return;
+    const uint sw = max(src.get_width(), 1u);
+    const uint sh = max(src.get_height(), 1u);
+    const uint sx = min((gid.x * sw) / 256u, sw - 1u);
+    const uint sy = min((gid.y * sh) / 192u, sh - 1u);
+    const half4 c = src.read(uint2(sx, sy));
+    const uint4 q = uint4(clamp(c, half4(0.0h), half4(1.0h)) * 255.0h + 0.5h);
+    const ushort r5 = ushort(q.r >> 3u);
+    const ushort g5 = ushort(q.g >> 3u);
+    const ushort b5 = ushort(q.b >> 3u);
+    const ushort a1 = (q.a > 0u) ? 0x8000u : 0x0000u;
+    outNative[gid.y * 256u + gid.x] = a1 | (b5 << 10u) | (g5 << 5u) | r5;
 }
 
 // ============================================================================
