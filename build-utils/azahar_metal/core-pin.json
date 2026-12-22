@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 51098274887,
-  "job": 157786209486,
+  "run": 51141129028,
+  "job": 157936833646,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17565310025,
-  "name": "AzaharMetalCore-8d65b04b1c081b88534b6316868067a2255af653",
-  "bytes": 8184540,
-  "sha256": "90c5c22987f58c487cfde82f67da6f2ad32a9880f861b61d9ff60184bbdcbe27",
-  "expiresAt": "2027-01-05T15:42:56Z",
+  "artifact": 17583605069,
+  "name": "AzaharMetalCore-87508affba501980baa45fe5eb07dab41c6098cf",
+  "bytes": 8172429,
+  "sha256": "4e006e95649bbac1a3829b265772db9d71a0eb6b6349444cc713151ea637909a",
+  "expiresAt": "2027-01-05T18:55:58Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "0687c194032fcc2156d712ae742064c26e2337c3861ab062b3d16c0e0ab51cab",
-      "bytes": 31780552
+      "sha256": "029aa2f60e8f365fd668243179fc8db5e7c6f96ce81ecc5795dbdd0a961d6851",
+      "bytes": 31757136
     }
   },
   "metallib": {
     "sha256": "870c8cf66b73bc98f77168033657717a38d6a5a54a831a322cb7761c2115a0be",
     "bytes": 144806
   },
-  "packagedFingerprint": "d703c8a33031c3c6ffa5a8d80856404050d9d1a465d8d826650d89b584dd3165",
+  "packagedFingerprint": "fc9f9976d67a5c6d1a4990d39511d5e1904519cb7393b5423f5571cdec74407e",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 51067909638,
-    "artifact": 17550388961,
-    "packagedFingerprint": "54076c1889eeaf2af943e60b5452aa31abae420f695791f1d05734652a8e711c",
-    "reason": "rc66: fix 380-1160ms sync PSO freezes on 256x512/recurring RTs, async shadows, and compiler4 contention + temp saturated/indoor gpuprof v2 probe (revert after measurement)"
+    "run": 51098274887,
+    "artifact": 17565310025,
+    "packagedFingerprint": "d703c8a33031c3c6ffa5a8d80856404050d9d1a465d8d826650d89b584dd3165",
+    "reason": "rc67: revert temp gpuprof v2 probe; gate proactive_depth to pending clears; constant TEV alpha/blend HSR folding; MSL early-alpha + dist_atten early-out + NV LUT hoisting"
   }
 }
