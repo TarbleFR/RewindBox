@@ -28,6 +28,8 @@ class AboutSettingsContent extends StatefulWidget {
 }
 
 class AboutSettingsContentState extends State<AboutSettingsContent> {
+  static const String _discordInviteUrl = 'https://discord.gg/r9uDEqX4N5';
+
   final ScrollController _scrollController = ScrollController();
   String _appVersion = '';
 
@@ -90,7 +92,7 @@ class AboutSettingsContentState extends State<AboutSettingsContent> {
         _launchUrl('https://github.com/misobadev/neostation-frontend');
         break;
       case 3:
-        _launchUrl('https://neostation.dev/');
+        _launchUrl(_discordInviteUrl);
         break;
     }
   }
@@ -192,12 +194,10 @@ class AboutSettingsContentState extends State<AboutSettingsContent> {
                       ),
                       SizedBox(height: 8.h),
                       _buildInfoCard(
-                        icon: Symbols.language_rounded,
-                        title: ForkAboutLocale.upstreamWebsiteTitle(context),
-                        value: ForkAboutLocale.upstreamWebsiteDescription(
-                          context,
-                        ),
-                        url: 'https://neostation.dev/',
+                        icon: Symbols.groups_rounded,
+                        title: ForkAboutLocale.discordTitle(context),
+                        value: ForkAboutLocale.discordDescription(context),
+                        url: _discordInviteUrl,
                         theme: theme,
                         isFocused:
                             widget.isContentFocused &&
