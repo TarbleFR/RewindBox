@@ -442,6 +442,22 @@
     [navigator detach];
 }
 
+- (void)testNavigationControllerStripsMenuPressRecognizerToPreventModalSoftlock {
+    RBTestMenuTableController *root = [[RBTestMenuTableController alloc] init];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:root];
+    nav.view.frame = CGRectMake(0, 0, 390, 844);
+    [nav.view layoutIfNeeded];
+
+    UITapGestureRecognizer *menuPressGR = [[UITapGestureRecognizer alloc] init];
+    menuPressGR.allowedTouchTypes = @[];
+    menuPressGR.allowedPressTypes = @[@(UIPressTypeMenu)];
+    [nav.view addGestureRecognizer:menuPressGR];
+
+    RBMenuGamepadNavigator *navigator = [RBMenuGamepadNavigator attachToMenuRoot:nav onRequestClose:nil];
+    XCTAssertFalse([menuPressGR.allowedPressTypes containsObject:@(UIPressTypeMenu)]);
+    [navigator detach];
+}
+
 @end
 
 @interface RBTestFakeButton : NSObject

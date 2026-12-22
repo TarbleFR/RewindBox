@@ -480,35 +480,62 @@ static void TokenLogin(int result, const char *message, rc_client_t *client, voi
 
 - (void)doFrame {
   if (atomic_load(&_shutdown) || atomic_load(&_identifying)) return;
-  [self drainResponses];
-  if (atomic_load(&_identifying) || _client == NULL || _failed || !atomic_load(&_gameReady)) return;
-  if ([_configuration[@"hardcore"] boolValue] &&
-      (!_host.hardcoreRestrictionsEnabled || ![_host validateHardcoreOptions:nil])) {
-    [self failWithCode:@"RA_HARDCORE_OPTIONS"];
-    return;
+  BOOL shouldPublish = NO;
+  [_lifecycleLock lock];
+  if (!atomic_load(&_shutdown) && !atomic_load(&_identifying)) {
+    [self drainResponses];
+    if (!atomic_load(&_identifying) && _client != NULL && !_failed && atomic_load(&_gameReady)) {
+      if ([_configuration[@"hardcore"] boolValue] &&
+          (!_host.hardcoreRestrictionsEnabled || ![_host validateHardcoreOptions:nil])) {
+        [self failWithCode:@"RA_HARDCORE_OPTIONS"];
+      } else {
+        rc_client_do_frame(_client);
+        if (!_evaluated) {
+          _evaluated = YES;
+          [self refreshSummary];
+          shouldPublish = YES;
+        }
+      }
+    }
   }
-  rc_client_do_frame(_client);
-  if (!_evaluated) {
-    _evaluated = YES;
-    [self refreshSummary];
+  [_lifecycleLock unlock];
+  if (shouldPublish) {
     [self publishState];
   }
 }
 
 - (void)idle {
   if (atomic_load(&_shutdown) || atomic_load(&_identifying)) return;
-  [self drainResponses];
-  if (!atomic_load(&_identifying) && _client != NULL && !_failed) rc_client_idle(_client);
+  [_lifecycleLock lock];
+  if (!atomic_load(&_shutdown) && !atomic_load(&_identifying)) {
+    [self drainResponses];
+    if (!atomic_load(&_identifying) && _client != NULL && !_failed) {
+      rc_client_idle(_client);
+    }
+  }
+  [_lifecycleLock unlock];
 }
 
 - (BOOL)canPause {
   if (atomic_load(&_shutdown) || atomic_load(&_identifying)) return YES;
-  return _client == NULL || _failed || !atomic_load(&_gameReady) || rc_client_can_pause(_client, NULL) != 0;
+  [_lifecycleLock lock];
+  BOOL allowed = YES;
+  if (!atomic_load(&_shutdown) && !atomic_load(&_identifying) &&
+      _client != NULL && !_failed && atomic_load(&_gameReady)) {
+    allowed = (rc_client_can_pause(_client, NULL) != 0);
+  }
+  [_lifecycleLock unlock];
+  return allowed;
 }
 
 - (void)resetGame {
   if (atomic_load(&_shutdown) || atomic_load(&_identifying)) return;
-  if (_client != NULL && !_failed && atomic_load(&_gameReady)) rc_client_reset(_client);
+  [_lifecycleLock lock];
+  if (!atomic_load(&_shutdown) && !atomic_load(&_identifying) &&
+      _client != NULL && !_failed && atomic_load(&_gameReady)) {
+    rc_client_reset(_client);
+  }
+  [_lifecycleLock unlock];
 }
 
 - (NSArray<NSDictionary *> *)snapshotAchievementItems {

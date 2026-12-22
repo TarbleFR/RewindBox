@@ -1041,6 +1041,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     UINavigationController* _menuNav;
     __weak RBBeetleMetalMenuViewController* _menuVC;
     BOOL _menuOpen;
+    BOOL _appBackgroundPaused;
     BOOL _closing;
     BOOL _skinOverlayLoaded;
     BOOL _skinScopeGame;
@@ -1328,6 +1329,10 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
                                              selector:@selector(onAppDidBecomeActive)
                                                  name:UIApplicationDidBecomeActiveNotification
                                                object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(onAppDidEnterBackground)
+                                                 name:UIApplicationDidEnterBackgroundNotification
+                                               object:nil];
 
     _hudTimer = [NSTimer scheduledTimerWithTimeInterval:0.5
                                                  target:self
@@ -1380,12 +1385,55 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     _touchButtons = 0;
     _touchLx = _touchLy = _touchRx = _touchRy = 0.0f;
     [self pushInput];
+    if (!_closing && self.api && self.instance) {
+        if (self.api->flush_memcards) {
+            self.api->flush_memcards(self.instance);
+        }
+        if (!_menuOpen) {
+            _appBackgroundPaused = YES;
+            [_achievements setPaused:YES];
+            [_translationSession setPaused:YES];
+            self.api->set_paused(self.instance, 1);
+        }
+    }
     if (_proMotionLink) {
         _proMotionLink.paused = YES;
     }
 }
 
+- (void)onAppDidEnterBackground {
+    if (_closing || !self.api || !self.instance) return;
+    __block UIBackgroundTaskIdentifier bgTask = UIBackgroundTaskInvalid;
+    bgTask = [UIApplication.sharedApplication beginBackgroundTaskWithName:@"BeetleMetal.BackgroundDrain"
+                                                        expirationHandler:^{
+        if (bgTask != UIBackgroundTaskInvalid) {
+            [UIApplication.sharedApplication endBackgroundTask:bgTask];
+            bgTask = UIBackgroundTaskInvalid;
+        }
+    }];
+    _appBackgroundPaused = YES;
+    [_achievements setPaused:YES];
+    [_translationSession setPaused:YES];
+    self.api->set_paused(self.instance, 1);
+    if (self.api->flush_memcards) {
+        self.api->flush_memcards(self.instance);
+    }
+    if (_proMotionLink) {
+        _proMotionLink.paused = YES;
+    }
+    if (bgTask != UIBackgroundTaskInvalid) {
+        [UIApplication.sharedApplication endBackgroundTask:bgTask];
+        bgTask = UIBackgroundTaskInvalid;
+    }
+}
+
 - (void)onAppDidBecomeActive {
+    if (!_closing && _appBackgroundPaused && !_menuOpen && self.api && self.instance) {
+        _appBackgroundPaused = NO;
+        self.api->set_paused(self.instance, 0);
+        [_achievements setPaused:NO];
+        [_translationSession setPaused:NO];
+    }
     [self updateDisplayRefreshRateForConfig:self.graphicsConfig];
     if (_proMotionLink) {
         _proMotionLink.paused = NO;
@@ -3651,7 +3699,7 @@ static NSString* AspectModeLabel(uint32_t m) {
     __weak __typeof__(self) weakSelf = self;
     void (^resumeBlock)(void) = ^{
         __typeof__(self) s = weakSelf;
-        if (s && !s->_closing && s.api && s.instance) {
+        if (s && !s->_closing && !s->_appBackgroundPaused && s.api && s.instance) {
             [s noteHostEventTag:"beetle-metal" detail:@"menu: closed"];
             s.api->set_paused(s.instance, 0);
             [s->_achievements setPaused:NO];
@@ -3668,9 +3716,11 @@ static NSString* AspectModeLabel(uint32_t m) {
 - (void)presentationControllerDidDismiss:(UIPresentationController*)presentationController {
     _menuOpen = NO;
     [self armPostMenuReleaseGuard];
+    UINavigationController* nav = _menuNav;
+    [RBMenuGamepadNavigator detachFromMenuRoot:nav];
     _menuNav = nil;
     _menuVC = nil;
-    if (!_closing && self.api && self.instance) {
+    if (!_closing && !_appBackgroundPaused && self.api && self.instance) {
         [self noteHostEventTag:"beetle-metal" detail:@"menu: closed"];
         self.api->set_paused(self.instance, 0);
         [_achievements setPaused:NO];
@@ -3682,6 +3732,7 @@ static NSString* AspectModeLabel(uint32_t m) {
     if (_closing) return;
     _closing = YES;
     _menuOpen = NO;
+    [RBMenuGamepadNavigator detachFromMenuRoot:_menuNav];
     [_hudTimer invalidate];
     _hudTimer = nil;
     [_proMotionLink invalidate];
