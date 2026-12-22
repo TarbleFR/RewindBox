@@ -1,20 +1,20 @@
 {
   "status": "verified",
-  "packagedFingerprint": "ceafcdb75b45f87a95a96671a9dc964f8f9c0561075e5d07d6364860b518c6df",
+  "packagedFingerprint": "5070f9aecc187ee419a40fe8104b9ee69097d0de44850fd1696f7d86ff8fd872",
   "producers": {
     "engine": {
-      "run": 50937979156,
+      "run": 50958903732,
       "attempt": 1,
-      "artifact": 17497099908,
-      "name": "s2arm-engine-framework-4059136fa7cd3affcfb2f3d9507501e1ba1bcb81",
-      "bytes": 25941039,
-      "sha256": "0315cf595492423600c51cc837266f6828e9e4b6201b7154c66965fef5fa0471",
-      "headSha": "4059136fa7cd3affcfb2f3d9507501e1ba1bcb81",
+      "artifact": 17506975000,
+      "name": "s2arm-engine-framework-4c221da929048e38d1e3fcaf5ff407258ea2debb",
+      "bytes": 25945628,
+      "sha256": "15c5dbeb29a68eacffbb630378b690a84c796c8e7eea2e86afba7da7b8e92d26",
+      "headSha": "4c221da929048e38d1e3fcaf5ff407258ea2debb",
       "headBranch": "Claude",
-      "expiresAt": "2027-01-21T00:57:50Z",
+      "expiresAt": "2027-01-21T03:08:52Z",
       "members": {
-        "S2ArmEngine.framework.zip": "3cbf537d484123ec29a921252f49a1a5d09415617c7d07ef04abc560a23bd2dd",
-        "NS2Pro.framework.zip": "706027c2f870d377018a2c3c98240d052badd79b5526e7721fae1400f0d58214"
+        "S2ArmEngine.framework.zip": "12950871494c7c12ec53e134537844cb7cffe50f324200133c28078428b4cb26",
+        "NS2Pro.framework.zip": "8103d217e5fdcae4d76e1a8470696bdd4c2cdb596eaf06a1fde6063011573fc2"
       },
       "unpack": [
         "S2ArmEngine.framework.zip",
@@ -59,7 +59,7 @@
     }
   },
   "zips": {
-    "engine": "0315cf595492423600c51cc837266f6828e9e4b6201b7154c66965fef5fa0471",
+    "engine": "15c5dbeb29a68eacffbb630378b690a84c796c8e7eea2e86afba7da7b8e92d26",
     "prepare": "466034b26136fd49754df7714ab67a2ee480e1de2d4fd6a97337014ba9349f26",
     "sysdata": "28e7c0b5f9bbf809163c2e80210ea7cea793c14afedbf3e9d2a86fae9ec5be78"
   },
@@ -106,9 +106,9 @@
       "bytes": 13
     },
     "S2ArmEngine.framework/S2ArmEngine": {
-      "sha256": "3c264f51253a09470e69f9fa37358c30866f67ee0dcc3993cbfc83b42efea094",
-      "bytes": 117335000,
-      "fingerprint": "ceafcdb75b45f87a95a96671a9dc964f8f9c0561075e5d07d6364860b518c6df"
+      "sha256": "957dab8147be2ea27ddd501d962f2584d3ce9c1e69f69c91dfb49d3953eeb2c7",
+      "bytes": 117335776,
+      "fingerprint": "5070f9aecc187ee419a40fe8104b9ee69097d0de44850fd1696f7d86ff8fd872"
     },
     "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
       "sha256": "ff27ab24225d19bbaccc9c542807f476e6aa0e04f614bd4e2dbc9f27914b1cb3",
@@ -145,9 +145,9 @@
   },
   "identity": {
     "sourceIdentity": {
-      "run": 50937979156,
+      "run": 50958903732,
       "attempt": 1,
-      "head_sha": "4059136fa7cd3affcfb2f3d9507501e1ba1bcb81",
+      "head_sha": "4c221da929048e38d1e3fcaf5ff407258ea2debb",
       "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
       "xcode": "Xcode 26.6",
       "patches": [
@@ -2076,13 +2076,33 @@
           "sha256": "d69ada4f9a8e6ba0ba5b71459b5103f462a5c9cc4455aa456e19b3e6720fb93f"
         },
         {
-          "name": "0493-temp-two-frame-relaxed-gpuprof-probe-all-titles.patch",
-          "sha256": "f75f78eaf1f2f7e5ee835723e034b07261872bd0f7b1bd94b54d0f26e65c1ba9"
+          "name": "0495-fix-dlss-m3-gpu-timing-slot-gov-deadband-and-30hz-menu-optin.patch",
+          "sha256": "3d1131ce84924c8cd9eefddcacd4acd88a8ad4ea94f5b6f6a9ccd4b4ce08bb9a"
+        },
+        {
+          "name": "0496-energy-s2arm-gcd-queue-attribution.patch",
+          "sha256": "ad3af476d5a0a808a32a2cd9e064855f9b50afc4999ed987db81b9a20b3a7724"
+        },
+        {
+          "name": "0497-dlss-m3-skip-empty-pre-cb.patch",
+          "sha256": "587b96714923353e5069dd355369428ed4c6c7ff568552e75b0b2d23ae2a93af"
+        },
+        {
+          "name": "0498-tbdr-immediate-clear-store-elision-and-lc-cross-sub.patch",
+          "sha256": "25b530f71371a0e590ed929fa02f9401ffc351e941628aba30d8ecd1922798dd"
+        },
+        {
+          "name": "0499-first-draw-queued-flight-window-and-recurring-copy-clear.patch",
+          "sha256": "03cbaef8417585a41a01bb014370fa6dfbc2a215c489915aff3dd437359dfc05"
+        },
+        {
+          "name": "0500-submit-hotpath-dispatch-rmu-and-cps-cache.patch",
+          "sha256": "7857bd1f359c30094b2fc533dd4db2e3ab0252a490fae769a3b5b747ac360838"
         }
       ],
       "files": {
-        "S2ArmEngine.framework.zip": "3cbf537d484123ec29a921252f49a1a5d09415617c7d07ef04abc560a23bd2dd",
-        "NS2Pro.framework.zip": "706027c2f870d377018a2c3c98240d052badd79b5526e7721fae1400f0d58214"
+        "S2ArmEngine.framework.zip": "12950871494c7c12ec53e134537844cb7cffe50f324200133c28078428b4cb26",
+        "NS2Pro.framework.zip": "8103d217e5fdcae4d76e1a8470696bdd4c2cdb596eaf06a1fde6063011573fc2"
       },
       "licenses": {
         "manifest": "licenses/license-sources.json",
