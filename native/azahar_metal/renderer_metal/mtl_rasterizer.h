@@ -79,7 +79,7 @@ private:
     void SyncAndUploadLUTs();
     void SyncAndUploadLUTsLF();
     void SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool shadow_rendering, u8 used_tex_mask,
-                          bool& tex0_is_2d);
+                          bool& tex0_is_2d, u8& tex0_diag_kind);
     void UploadUniforms(bool accelerate_draw);
     bool Draw(bool accelerate, bool is_indexed);
     bool SetupVertexArray();
@@ -123,10 +123,13 @@ private:
     bool vs_data_uploaded{false};
     bool fs_data_uploaded{false};
     bool vs_pica_uploaded{false};
+    struct alignas(4) LutHalf2 {
+        __fp16 x{};
+        __fp16 y{};
+    };
     struct CachedLutsLF {
-        std::array<std::array<Common::Vec2f, 256>, Pica::LightingRegs::NumLightingSampler>
-            lighting{};
-        std::array<Common::Vec2f, 128> fog{};
+        std::array<std::array<LutHalf2, 256>, Pica::LightingRegs::NumLightingSampler> lighting{};
+        std::array<LutHalf2, 128> fog{};
     };
     std::unique_ptr<CachedLutsLF> cached_luts_lf;
     bool luts_lf_initialized{false};

@@ -55,11 +55,6 @@ internal sealed class MetalTextureAsyncState
     {
         return frame != 0 && _asyncClearFrame == frame;
     }
-
-    internal bool AsyncClearedRecentlyIn(ulong frame)
-    {
-        return frame != 0 && (_asyncClearFrame == frame || (_asyncClearFrame != 0 && _asyncClearFrame + 1 == frame));
-    }
 }
 
 internal sealed class MetalTexture : ITexture, IDisposable
@@ -145,9 +140,15 @@ internal sealed class MetalTexture : ITexture, IDisposable
     {
         ulong h = Volatile.Read(ref _handle);
         if (h == 0 || IsMemoryless || pixels.IsEmpty) return false;
-        if (_renderer != null && _renderer.PipelineImpl.IsTextureUsedInActiveCmd(h, AsyncState.InBindlessArray))
+        bool needsGpuBcTranscode = _renderer != null && !_renderer.MetalCaps.SupportsBcFormats && MetalFormatTable.IsBcFormat(Format);
+        if (_renderer != null)
         {
-            _renderer.PipelineImpl.EndActiveRenderPass();
+            var pipe = _renderer.PipelineImpl;
+            if (pipe.IsCurrentThreadRenderThread &&
+                (needsGpuBcTranscode || pipe.IsTextureUsedInActiveCmd(h, AsyncState.InBindlessArray)))
+            {
+                pipe.EndActiveRenderPass();
+            }
         }
         fixed (byte* ptr = pixels)
         {
@@ -158,6 +159,10 @@ internal sealed class MetalTexture : ITexture, IDisposable
                 if (!pipe.IsCurrentThreadRenderThread || pipe.IsRenderPassActive)
                 {
                     pipe.MarkExternalUpload();
+                }
+                if (needsGpuBcTranscode)
+                {
+                    pipe.InvalidateComputeStageCache();
                 }
             }
             return ok;
@@ -500,7 +505,6 @@ internal sealed class MetalTexture : ITexture, IDisposable
         try
         {
             if (IsMemoryless || NativeHandle == 0 || data.Length == 0) return;
-            _renderer?.NoteTextureUpload(Format, data.Length);
             int offset = 0;
             bool is3D = Info.Target == Target.Texture3D;
             int layers = Math.Max(1, Info.GetLayers());
@@ -534,7 +538,6 @@ internal sealed class MetalTexture : ITexture, IDisposable
         try
         {
             if (IsMemoryless || NativeHandle == 0 || data.Length == 0) return;
-            _renderer?.NoteTextureUpload(Format, data.Length);
             bool is3D = Info.Target == Target.Texture3D;
             int w = Math.Max(1, Info.Width >> level);
             int h = Math.Max(1, Info.Height >> level);
@@ -561,7 +564,6 @@ internal sealed class MetalTexture : ITexture, IDisposable
         try
         {
             if (IsMemoryless || NativeHandle == 0 || data.Length == 0) return;
-            _renderer?.NoteTextureUpload(Format, data.Length);
             bool is3D = Info.Target == Target.Texture3D;
             int w = Math.Max(1, region.Width);
             int h = Math.Max(1, region.Height);
@@ -596,9 +598,15 @@ internal sealed class MetalTexture : ITexture, IDisposable
     {
         ulong texH = NativeHandle;
         if (texH == 0 || pixels.IsEmpty) return;
-        if (_renderer != null && _renderer.PipelineImpl.IsTextureUsedInActiveCmd(texH, AsyncState.InBindlessArray))
+        bool needsGpuBcTranscode = _renderer != null && !_renderer.MetalCaps.SupportsBcFormats && MetalFormatTable.IsBcFormat(Format);
+        if (_renderer != null)
         {
-            _renderer.PipelineImpl.EndActiveRenderPass();
+            var pipe = _renderer.PipelineImpl;
+            if (pipe.IsCurrentThreadRenderThread &&
+                (needsGpuBcTranscode || pipe.IsTextureUsedInActiveCmd(texH, AsyncState.InBindlessArray)))
+            {
+                pipe.EndActiveRenderPass();
+            }
         }
         fixed (byte* ptr = pixels)
         {
@@ -625,7 +633,14 @@ internal sealed class MetalTexture : ITexture, IDisposable
                     {
                         pipe.MarkExternalUpload();
                     }
-                    pipe.InvalidateComputeStageCacheIfBlitClosesEncoder();
+                    if (needsGpuBcTranscode)
+                    {
+                        pipe.InvalidateComputeStageCache();
+                    }
+                    else
+                    {
+                        pipe.InvalidateComputeStageCacheIfBlitClosesEncoder();
+                    }
                 }
             }
         }

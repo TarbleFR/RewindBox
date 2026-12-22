@@ -1187,4 +1187,52 @@ static void NUCBExchangeSingleton(void) {
     }
     XCTAssertEqualObjects(identifiers[0],identifiers[1]);XCTAssertEqual(((NSString*)identifiers[0]).length,64U);XCTAssertEqual(activations,0U);
 }
+
+- (void)testDirectListTogglePreservesScrollOffsetAndAvoidsCatalogReload {
+    NeoUnifiedCheatList* list=[self directListWithItems:@[]];
+    NSMutableArray* codes=[NSMutableArray array];
+    for (NSUInteger i=0;i<60;i++) {
+        NSMutableDictionary* program=[[self program:[NSString stringWithFormat:@"Cheat %02lu",(unsigned long)i] dependencies:@[]] mutableCopy];
+        program[@"id"]=[NSString stringWithFormat:@"prog-%02lu",(unsigned long)i];
+        program[@"code"]=[NSString stringWithFormat:@"0200%04lX 00000001",(unsigned long)i];
+        [codes addObject:program];
+    }
+    NSMutableArray* nativeItems=[NSMutableArray array];
+    list.readState=^(void (^done)(NSDictionary*)){done(@{@"identity":[self identity],@"available":@YES,@"items":[nativeItems copy]});};
+    list.install=^(NSDictionary* g,NSArray* p,void (^done)(NSDictionary*,NSError*)){
+        NSDictionary* item=@{@"key":[@"native-" stringByAppendingString:p.lastObject[@"id"]],@"name":p.lastObject[@"name"],@"enabled":@NO};
+        [nativeItems addObject:item];
+        done(item,nil);
+    };
+    list.setEnabled=^(NSDictionary* item,BOOL enabled,void (^done)(BOOL)){
+        for (NSUInteger i=0;i<nativeItems.count;i++) {
+            if ([nativeItems[i][@"key"] isEqual:item[@"key"]]) {
+                NSMutableDictionary* updated=[nativeItems[i] mutableCopy];
+                updated[@"enabled"]=@(enabled);
+                nativeItems[i]=updated;
+                break;
+            }
+        }
+        done(YES);
+    };
+    self.catalog.codes=codes;
+    [list reloadCheats];
+    [self waitFor:^BOOL{return [list tableView:list.tableView numberOfRowsInSection:1]==60 && ![[list valueForKey:@"discovering"] boolValue];}];
+    [list.tableView layoutIfNeeded];
+    NSIndexPath* lower=[NSIndexPath indexPathForRow:45 inSection:1];
+    [list.tableView scrollToRowAtIndexPath:lower atScrollPosition:UITableViewScrollPositionMiddle animated:NO];
+    [list.tableView layoutIfNeeded];
+    CGFloat offsetBefore=list.tableView.contentOffset.y;
+    XCTAssertGreaterThan(offsetBefore,200.0);
+    NSUInteger lookupsBefore=self.catalog.lookups;
+    UITableViewCell* cell=[list.tableView cellForRowAtIndexPath:lower] ?: [list tableView:list.tableView cellForRowAtIndexPath:lower];
+    UISwitch* toggle=(id)cell.accessoryView;
+    toggle.on=YES;
+    [toggle sendActionsForControlEvents:UIControlEventValueChanged];
+    [self waitFor:^BOOL{return ![[list valueForKey:@"busy"] boolValue] && nativeItems.count==1 && [nativeItems[0][@"enabled"] boolValue];}];
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    XCTAssertEqual([list tableView:list.tableView numberOfRowsInSection:1],60);
+    XCTAssertEqual(self.catalog.lookups,lookupsBefore);
+    XCTAssertGreaterThan(list.tableView.contentOffset.y,offsetBefore-50.0);
+}
 @end

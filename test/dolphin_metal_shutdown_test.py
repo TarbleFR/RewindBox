@@ -467,7 +467,7 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertEqual(cir.count('ppc_state.SetCarry(carry != 0 || a != 0);'), 2)
         self.assertEqual(cir.count('while (rt == rs && jj < code_block.m_num_instructions &&'), 4)
         self.assertIn('if (!load_store_fast && !s_specialized_fp_arith && !s_dead_fprf_elim)', cir)
-        self.assertEqual(cir.count('bulk_count > (0x3FFFFFFFu / per_iter_cycles)'), 2)
+        self.assertEqual(cir.count('bulk_count > (0x3FFFFFFFu / per_iter_cycles)'), 3)
         self.assertIn('jit->InvalidateICacheLines(base, bulk_count);', cir)
         self.assertEqual(cir.count('!loop_prefix_has_skip'), 2)
         for cir_flag in (
@@ -516,15 +516,15 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('vld1q_u64(&p.ps0)', ps_paired)
         self.assertIn('StoreSinglesToPS(', ps_paired)
         self.assertIn('vminvq_u32(', ps_paired)
-        cir_h = (ROOT / 'packages/dolphin_internal_bridge/core/iCubeCachedInterpreter.h.inc').read_text(
-            encoding='utf-8')
-        cir_cpp = (ROOT / 'packages/dolphin_internal_bridge/core/iCubeCachedInterpreter.cpp.inc').read_text(
-            encoding='utf-8')
-        for sym in ('MEM_LFS', 'MEM_PSQL', 'MEM_PSQST', 'FP_FMR', 'FP_FSEL', 'PS_MERGE00',
-                    'FP_FCMPU', 'FP_FCMPO', 'PS_MADDS0_NF', 'FP_FMADDS_NF', 'FP_FMADD_NF'):
-            self.assertIn(sym, cir_h)
-            self.assertIn(sym, cir_cpp)
-        self.assertIn('static_assert(std::size(MicroOpHandlers::table[0])', cir_cpp)
+        self.assertIn('CIR_MAX_LINKED_HOPS = 4096;', cir)
+        self.assertIn('kCIRTargetCacheBits = 13;', cir)
+        self.assertIn('BuildSliceSampleReport(', cir)
+        self.assertIn('Log("cir.hot_blocks", hot_report);', perf)
+        self.assertIn('RecognizeCopyLoop(', cir)
+        self.assertIn('CachedInterpreter::CopyLoopFast(', cir)
+        self.assertIn('elem_size == 4 && (fill_start & 3u) != 0', cir)
+        self.assertIn('CI_MakePsqDForm(', cir)
+        self.assertIn('struct GpPairInfo', cir)
         overlay = (ROOT / 'packages/dolphin_internal_bridge/ios/Classes/DolphinPerformanceOverlay.mm').read_text(
             encoding='utf-8')
         self.assertIn('hud.cpuModeText = @"CIR+";', overlay)

@@ -3,6 +3,11 @@
 #include <cmath>
 #include "VideoCommon/PerformanceMetrics.h"
 
+namespace CIRProfiler
+{
+std::string BuildSliceSampleReport(uint32_t top_n, uint64_t min_samples);
+}
+
 #pragma GCC visibility push(default)
 extern "C" void neostation_dolphin_present_metrics_snapshot(double* presented_fps,
                                                             double* interpolated_fps,
@@ -524,6 +529,21 @@ char* neostation_dolphin_performance_snapshot(void)
     const char* raw_cpu = sys.GetPowerPC().GetCPUName();
     const bool is_jit_arm64 = raw_cpu != nullptr && std::strcmp(raw_cpu, "JITARM64") == 0;
     const bool is_cir = raw_cpu != nullptr && std::strcmp(raw_cpu, "Cached Interpreter") == 0;
+    if (is_cir && g_running.load(std::memory_order_relaxed))
+    {
+      static int64_t s_last_cir_hot_log_ms = 0;
+      if (s_last_cir_hot_log_ms == 0 || timestamp < s_last_cir_hot_log_ms)
+      {
+        s_last_cir_hot_log_ms = timestamp;
+      }
+      else if (timestamp - s_last_cir_hot_log_ms >= 30000)
+      {
+        s_last_cir_hot_log_ms = timestamp;
+        const std::string hot_report = CIRProfiler::BuildSliceSampleReport(12, 4000);
+        if (!hot_report.empty())
+          Log("cir.hot_blocks", hot_report);
+      }
+    }
     NSString* cpu_core_label = is_jit_arm64
                                    ? @"JITARM64"
                                    : (is_cir ? @"CachedInterpreter (CIR)"

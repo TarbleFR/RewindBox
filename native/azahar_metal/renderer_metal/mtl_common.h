@@ -39,7 +39,7 @@ constexpr u32 VERTEX_BUFFER_BASE_SLOT = 4;
 constexpr u32 BUFFER_SLOT_VS_PICA = 0; // VSPicaUniformData
 constexpr u32 BUFFER_SLOT_VS_DATA = 1; // MetalVSUniformData
 constexpr u32 BUFFER_SLOT_FS_DATA = 2; // FSUniformData
-constexpr u32 BUFFER_SLOT_LUT_LF = 3;  // Lighting + Fog float2 LUT buffer
+constexpr u32 BUFFER_SLOT_LUT_LF = 3;  // Lighting + Fog half2 LUT buffer
 constexpr u32 BUFFER_SLOT_LUT_RG = 4;  // ProcTex noise/map float2 LUT buffer
 constexpr u32 BUFFER_SLOT_LUT_RGBA = 5; // ProcTex color/diff float4 LUT buffer
 

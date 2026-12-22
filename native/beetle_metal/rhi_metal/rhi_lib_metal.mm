@@ -406,6 +406,9 @@ struct MetalVramSurface {
     bool passHasPgxpZ = false;          // True only if current pass has genuine 3D PGXP Z vertices
     uint32_t coverMinX = 0, coverMinY = 0, coverMaxX = 0, coverMaxY = 0;
     bool coverValid = false;
+    bool everDrawnValid = false;
+    bool baseClearIsBlack = true;   // True when every pixel outside everDrawn bounds is provably (0,0,0,0)
+    uint32_t everMinX = 0, everMinY = 0, everMaxX = 0, everMaxY = 0;
     BlockMask dirtyBlocks{};        // Exact 16x16 blocks where this surface is newer than 1x VRAM
     std::vector<uint64_t> exactDirtyBits; // Pixel-exact dirty bitmap (stride=(vramW+63)>>6, rows=vramH)
     uint32_t exactDirtyStride = 0;
@@ -434,6 +437,33 @@ struct PsoFastSlot {
     uint64_t key = 0;
     __unsafe_unretained id<MTLRenderPipelineState> pso = nil;
     bool valid = false;
+};
+
+// ============================================================================
+// GPU 4x Pre-Filtered Texture Atlas Cache (SABR / xBR / xBRZ)
+// Single 4096x2048 RGBA8Unorm Private texture (32 MiB):
+//   - Tier 0 (y in [0..1024)):    64 slots of 256x256 (64x64 PS1 texel blocks at 4x)
+//   - Tier 1 (y in [1024..2048)): 16 slots of 512x512 (128x128 PS1 quadrants at 4x)
+// Eliminates per-fragment xBRZ/xBR/SABR + CLUT indirection across 33.5M+ pixels/frame.
+// ============================================================================
+
+static constexpr uint32_t kPreFilterAtlasW     = 4096u;
+static constexpr uint32_t kPreFilterAtlasH     = 2048u;
+static constexpr uint32_t kPreFilterSmallSlots = 64u;
+static constexpr uint32_t kPreFilterLargeSlots = 16u;
+static constexpr uint32_t kPreFilterTotalSlots = kPreFilterSmallSlots + kPreFilterLargeSlots;
+
+struct PreFilterSlot {
+    bool valid = false;
+    uint8_t tier = 0;
+    uint8_t filter = 0;
+    uint8_t depthShift = 0;
+    uint16_t pageX = 0, pageY = 0;
+    uint16_t clutX = 0, clutY = 0;
+    uint8_t blkU0 = 0, blkV0 = 0;
+    uint32_t vramVerHash = 0;
+    uint64_t lastUsedFrame = 0;
+    uint32_t lastUsedBatchEpoch = 0;
 };
 
 // ============================================================================
@@ -509,6 +539,13 @@ struct MetalRHIState {
     id<MTLComputePipelineState> resolveToVram16Pso = nil;
     id<MTLComputePipelineState> vramCopyPso = nil;
     id<MTLComputePipelineState> scanoutComposePso = nil;
+    id<MTLComputePipelineState> preFilterBakePso = nil;
+
+    // Lazy 4x pre-filtered SABR/xBR/xBRZ GPU texture atlas cache (32 MiB, allocated only when active)
+    id<MTLTexture> preFilterAtlasTex = nil;
+    PreFilterSlot preFilterSlots[kPreFilterTotalSlots];
+    uint32_t preFilterBatchEpoch = 1;
+    std::vector<PSXPreFilterBakeParams> pendingPreFilterBakes;
 
     // Cached render PSOs + lock-free emulation-thread fast cache + cross-format blit PSOs
     std::mutex psoMutex;
@@ -585,11 +622,12 @@ struct MetalRHIState {
     bool clutRowValid[512][64];
     TexClassCacheEntry texClassCache[kTexClassCacheSize];
 
-    // Per-frame draw batch queue + 16x16 block bitmask + pixel-exact VRAM read rects for WAR
-    static constexpr uint32_t kMaxBatchReadRects = 128u;
+    // Per-frame draw batch queue + 16x16 block bitmask + 16x1 scanline bitmask + exact VRAM read rects for WAR
+    static constexpr uint32_t kMaxBatchReadRects = 512u;
     std::vector<MetalDrawBatch> batches;
     bool batchReadsVram = false;
     BlockMask batchReadBlocks{};
+    uint64_t batchReadRow16x1[kVramH] = {};
     VramRect batchReadRects[kMaxBatchReadRects]{};
     uint32_t batchReadRectCount = 0;
     bool batchReadRectsOverflow = false;
@@ -801,7 +839,7 @@ static void OpenBinaryArchive() {
                                                attributes:nil
                                                     error:nil];
     gMtl.archivePath = [dir stringByAppendingPathComponent:
-        gMtl.rt.IsMetal4Active() ? @"beetle_metal4_pso_v4.metallib" : @"beetle_metal_pso_v3.metallib"];
+        gMtl.rt.IsMetal4Active() ? @"beetle_metal4_pso_v5.metallib" : @"beetle_metal_pso_v4.metallib"];
     MTLBinaryArchiveDescriptor* desc = [MTLBinaryArchiveDescriptor new];
     if ([[NSFileManager defaultManager] isReadableFileAtPath:gMtl.archivePath]) {
         desc.url = [NSURL fileURLWithPath:gMtl.archivePath];
@@ -827,13 +865,14 @@ static void SaveBinaryArchive() {
 static uint64_t MakePsoMapKey(uint32_t psoKey, uint8_t fragPath, uint8_t texFilter,
                               uint8_t texDepth, bool texWindow, bool target5551,
                               bool alphaTest, bool hasDepth, MTLPixelFormat fmt) {
-    const bool textured = (psoKey & 1u) != 0;
-    const uint64_t cFilter = textured ? uint64_t(texFilter & 7u) : 0ull;
-    const uint64_t cDepth  = textured ? uint64_t(texDepth & 3u) : 0ull;
-    const uint64_t cTw     = (textured && texWindow) ? 1ull : 0ull;
+    const bool textured       = (psoKey & (1u << 0)) != 0;
+    const bool prefilterAtlas = textured && ((psoKey & (1u << 6)) != 0);
+    const uint64_t cFilter = (textured && !prefilterAtlas) ? uint64_t(texFilter & 7u) : 0ull;
+    const uint64_t cDepth  = (textured && !prefilterAtlas) ? uint64_t(texDepth & 3u) : 0ull;
+    const uint64_t cTw     = (textured && !prefilterAtlas && texWindow) ? 1ull : 0ull;
     const uint64_t cAlpha  = (textured && alphaTest && fragPath != kFragEarlyZ) ? 1ull : 0ull;
     const uint64_t c5551   = target5551 ? 1ull : 0ull;
-    return (uint64_t(psoKey & 0x3Fu) << 28) |
+    return (uint64_t(psoKey & 0x7Fu) << 28) |
            (uint64_t(fragPath & 3u) << 26) |
            (cFilter << 23) |
            (cDepth << 21) |
@@ -850,29 +889,31 @@ static id<MTLRenderPipelineState> BuildRenderPSOInternal(uint32_t psoKey, uint8_
                                                          bool alphaTest, bool hasDepth,
                                                          MTLPixelFormat fmt, bool useArchive) {
     MTLFunctionConstantValues* fcv = [MTLFunctionConstantValues new];
-    bool textured   = (psoKey & (1u << 0)) != 0;
-    bool maskTest   = (psoKey & (1u << 1)) != 0;
-    bool semiTrans  = (psoKey & (1u << 2)) != 0;
-    bool dither     = (psoKey & (1u << 3)) != 0;
-    bool hdTex      = (psoKey & (1u << 4)) != 0;
-    bool fbFeedback = (psoKey & (1u << 5)) != 0;
-    uint8_t cFilter = textured ? (texFilter & 7u) : 0u;
-    uint8_t cDepth  = textured ? (texDepth & 3u) : 0u;
-    bool cTw        = textured && texWindow;
+    bool textured       = (psoKey & (1u << 0)) != 0;
+    bool maskTest       = (psoKey & (1u << 1)) != 0;
+    bool semiTrans      = (psoKey & (1u << 2)) != 0;
+    bool dither         = (psoKey & (1u << 3)) != 0;
+    bool hdTex          = (psoKey & (1u << 4)) != 0;
+    bool fbFeedback     = (psoKey & (1u << 5)) != 0;
+    bool prefilterAtlas = textured && ((psoKey & (1u << 6)) != 0);
+    uint8_t cFilter = (textured && !prefilterAtlas) ? (texFilter & 7u) : 0u;
+    uint8_t cDepth  = (textured && !prefilterAtlas) ? (texDepth & 3u) : 0u;
+    bool cTw        = textured && !prefilterAtlas && texWindow;
     bool c5551      = target5551;
     bool cAlpha     = textured && alphaTest && (fragPath != kFragEarlyZ);
 
-    [fcv setConstantValue:&textured   type:MTLDataTypeBool  atIndex:PSX_FC_TEXTURED];
-    [fcv setConstantValue:&maskTest   type:MTLDataTypeBool  atIndex:PSX_FC_MASK_TEST];
-    [fcv setConstantValue:&semiTrans  type:MTLDataTypeBool  atIndex:PSX_FC_SEMI_TRANS];
-    [fcv setConstantValue:&dither     type:MTLDataTypeBool  atIndex:PSX_FC_DITHER];
-    [fcv setConstantValue:&hdTex      type:MTLDataTypeBool  atIndex:PSX_FC_HD_TEXTURE];
-    [fcv setConstantValue:&fbFeedback type:MTLDataTypeBool  atIndex:PSX_FC_FB_FEEDBACK];
-    [fcv setConstantValue:&cFilter    type:MTLDataTypeUChar atIndex:PSX_FC_TEX_FILTER];
-    [fcv setConstantValue:&cDepth     type:MTLDataTypeUChar atIndex:PSX_FC_TEX_DEPTH];
-    [fcv setConstantValue:&cTw        type:MTLDataTypeBool  atIndex:PSX_FC_TEX_WINDOW];
-    [fcv setConstantValue:&c5551      type:MTLDataTypeBool  atIndex:PSX_FC_TARGET_5551];
-    [fcv setConstantValue:&cAlpha     type:MTLDataTypeBool  atIndex:PSX_FC_ALPHA_TEST];
+    [fcv setConstantValue:&textured       type:MTLDataTypeBool  atIndex:PSX_FC_TEXTURED];
+    [fcv setConstantValue:&maskTest       type:MTLDataTypeBool  atIndex:PSX_FC_MASK_TEST];
+    [fcv setConstantValue:&semiTrans      type:MTLDataTypeBool  atIndex:PSX_FC_SEMI_TRANS];
+    [fcv setConstantValue:&dither         type:MTLDataTypeBool  atIndex:PSX_FC_DITHER];
+    [fcv setConstantValue:&hdTex          type:MTLDataTypeBool  atIndex:PSX_FC_HD_TEXTURE];
+    [fcv setConstantValue:&fbFeedback     type:MTLDataTypeBool  atIndex:PSX_FC_FB_FEEDBACK];
+    [fcv setConstantValue:&cFilter        type:MTLDataTypeUChar atIndex:PSX_FC_TEX_FILTER];
+    [fcv setConstantValue:&cDepth         type:MTLDataTypeUChar atIndex:PSX_FC_TEX_DEPTH];
+    [fcv setConstantValue:&cTw            type:MTLDataTypeBool  atIndex:PSX_FC_TEX_WINDOW];
+    [fcv setConstantValue:&c5551          type:MTLDataTypeBool  atIndex:PSX_FC_TARGET_5551];
+    [fcv setConstantValue:&cAlpha         type:MTLDataTypeBool  atIndex:PSX_FC_ALPHA_TEST];
+    [fcv setConstantValue:&prefilterAtlas type:MTLDataTypeBool  atIndex:PSX_FC_PREFILTER_ATLAS];
 
     NSError* err = nil;
     id<MTLFunction> vf = [gMtl.library newFunctionWithName:@"psx_vert_main"];
@@ -1018,6 +1059,24 @@ static void PrewarmCommonPSOsAsync(MTLPixelFormat fmt, bool hasDepth, uint8_t fi
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         for (const auto& item : kHot) {
             GetOrBuildRenderPSO(item.key, item.frag, filter, item.depth, false, item.alpha, hasDepth, fmt);
+        }
+        if (filter == NEO_PS1_TEXFILTER_SABR ||
+            filter == NEO_PS1_TEXFILTER_XBR ||
+            filter == NEO_PS1_TEXFILTER_XBRZ) {
+            static const HotEntry kPreFilterHot[] = {
+                { 0x41, kFragEarlyZ,       0, false },
+                { 0x41, kFragPunchThrough, 0, true  },
+                { 0x49, kFragEarlyZ,       0, false },
+                { 0x49, kFragPunchThrough, 0, true  },
+                { 0x45, kFragProgrammable, 0, true  },
+                { 0x4D, kFragProgrammable, 0, true  },
+                { 0x4D, kFragProgrammable, 0, false },
+                { 0x43, kFragProgrammable, 0, true  },
+                { 0x47, kFragProgrammable, 0, true  },
+            };
+            for (const auto& item : kPreFilterHot) {
+                GetOrBuildRenderPSO(item.key, item.frag, 0u, 0u, false, item.alpha, hasDepth, fmt);
+            }
         }
         // Also warm guaranteed universal fallback PSO
         GetOrBuildRenderPSO(0x0Fu, kFragProgrammable, 7u, 3u, true, true, hasDepth, fmt);
@@ -2184,6 +2243,25 @@ static void EnsureDepthTexture(MetalVramSurface& s, bool forcePrivate) {
     s.pendingDepthClear = true;
 }
 
+static void MarkSurfaceEverDrawnRect(MetalVramSurface& s, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    if (!w || !h) return;
+    const uint32_t sx0 = std::max(x, s.vramX);
+    const uint32_t sy0 = std::max(y, s.vramY);
+    const uint32_t sx1 = std::min(x + w, s.vramX + s.vramW);
+    const uint32_t sy1 = std::min(y + h, s.vramY + s.vramH);
+    if (sx1 <= sx0 || sy1 <= sy0) return;
+    if (!s.everDrawnValid) {
+        s.everMinX = sx0; s.everMinY = sy0;
+        s.everMaxX = sx1; s.everMaxY = sy1;
+        s.everDrawnValid = true;
+    } else {
+        s.everMinX = std::min(s.everMinX, sx0);
+        s.everMinY = std::min(s.everMinY, sy0);
+        s.everMaxX = std::max(s.everMaxX, sx1);
+        s.everMaxY = std::max(s.everMaxY, sy1);
+    }
+}
+
 static bool AllocateSurfaceTextures(MetalVramSurface& s, bool preserveOnFormatChange = false) {
     uint32_t tw = 0, th = 0;
     CalcScaledSize(s.vramW, s.vramH, tw, th);
@@ -2221,6 +2299,8 @@ static bool AllocateSurfaceTextures(MetalVramSurface& s, bool preserveOnFormatCh
     } else {
         s.pendingClear = true;
         s.clearColor = MTLClearColorMake(0, 0, 0, 0);
+        s.everDrawnValid = false;
+        s.baseClearIsBlack = true;
         s.maskKnownZero = true;
         s.pendingDepthClear = true;
         s.lastWriteGen = ++gMtl.vramWriteGen;
@@ -2406,6 +2486,9 @@ static int AcquireSurfaceForRect(uint32_t x0, uint32_t y0, uint32_t w, uint32_t 
                 EncodeCrossFormatBlit(oldTex, full, s.colorTex, vp, true);
             }
             s.pendingClear = false;
+            s.everDrawnValid = false;
+            s.baseClearIsBlack = true;
+            MarkSurfaceEverDrawnRect(s, oldX, oldY, oldW, oldH);
         }
         ReturnSurfaceTexToPool(oldTex, oldTexW, oldTexH, oldFmt, false);
         return i;
@@ -2541,9 +2624,13 @@ static int AcquireSurfaceForRect(uint32_t x0, uint32_t y0, uint32_t w, uint32_t 
                     }
                     newSurf.maskKnownZero = newSurf.maskKnownZero && other.maskKnownZero;
                     newSurf.lastDrawGen = std::max(newSurf.lastDrawGen, other.lastDrawGen);
+                    MarkSurfaceEverDrawnRect(newSurf, ix0, iy0, ix1 - ix0, iy1 - iy0);
                     TransferSurfaceDirtySubRect(other, newSurf, ix0, iy0, ix1, iy1);
                 } else if (!dstCleared && other.pendingClear && coversAllNew) {
                     newSurf.clearColor = other.clearColor;
+                    newSurf.baseClearIsBlack = (other.clearColor.red == 0.0 &&
+                                                other.clearColor.green == 0.0 &&
+                                                other.clearColor.blue == 0.0);
                 }
             }
 
@@ -2899,6 +2986,7 @@ static uint8_t ClassifySampledTexels(uint16_t pageX, uint16_t pageY,
 static void ResetBatchVramReadBounds() {
     gMtl.batchReadsVram = false;
     gMtl.batchReadBlocks = BlockMask{};
+    std::memset(gMtl.batchReadRow16x1, 0, sizeof(gMtl.batchReadRow16x1));
     gMtl.batchReadRectCount = 0;
     gMtl.batchReadRectsOverflow = false;
 }
@@ -2907,14 +2995,20 @@ static void ExpandBatchVramReadRect(uint32_t x, uint32_t y, uint32_t w, uint32_t
     if (!w || !h) return;
     gMtl.batchReadsVram = true;
     BlockMaskOrRect(gMtl.batchReadBlocks, x, y, w, h);
-    if (gMtl.batchReadRectsOverflow) return;
     VramRect subs[4];
     const int nSub = SplitVramRect(x, y, w, h, subs);
     for (int r = 0; r < nSub; ++r) {
         const auto& sr = subs[r];
+        const uint32_t bx0 = sr.x >> 4;
+        const uint32_t bx1 = (sr.x + sr.w + 15u) >> 4;
+        const uint64_t xBits = MakeBlockRowBits(bx0, bx1 - bx0);
+        const uint32_t ryEnd = std::min(kVramH, sr.y + sr.h);
+        for (uint32_t ry = sr.y; ry < ryEnd; ++ry) {
+            gMtl.batchReadRow16x1[ry] |= xBits;
+        }
+        if (gMtl.batchReadRectsOverflow) continue;
         bool covered = false;
-        const uint32_t scanStart = (gMtl.batchReadRectCount > 8u) ? (gMtl.batchReadRectCount - 8u) : 0u;
-        for (uint32_t i = gMtl.batchReadRectCount; i > scanStart; --i) {
+        for (uint32_t i = gMtl.batchReadRectCount; i > 0u; --i) {
             const auto& e = gMtl.batchReadRects[i - 1u];
             if (sr.x >= e.x && sr.y >= e.y &&
                 (sr.x + sr.w) <= (e.x + e.w) && (sr.y + sr.h) <= (e.y + e.h)) {
@@ -2927,7 +3021,6 @@ static void ExpandBatchVramReadRect(uint32_t x, uint32_t y, uint32_t w, uint32_t
             gMtl.batchReadRects[gMtl.batchReadRectCount++] = sr;
         } else {
             gMtl.batchReadRectsOverflow = true;
-            break;
         }
     }
 }
@@ -2935,9 +3028,27 @@ static void ExpandBatchVramReadRect(uint32_t x, uint32_t y, uint32_t w, uint32_t
 static bool BatchReadBlocksOverlap(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
     if (!gMtl.batchReadsVram || !w || !h) return false;
     if (!BlockMaskOverlapsRect(gMtl.batchReadBlocks, x, y, w, h)) return false;
-    if (gMtl.batchReadRectsOverflow) return true;
     VramRect qSubs[4];
     const int nQ = SplitVramRect(x, y, w, h, qSubs);
+    // Exact 16x1 scanline filter: eliminates false 16x16 block-row overlaps (e.g. y=215 framebuffer
+    // vs y=216 CLUT row on Crash Bandicoot PAL) even on 500+ draw frames!
+    bool anyScanlineOverlap = false;
+    for (int q = 0; q < nQ && !anyScanlineOverlap; ++q) {
+        const auto& qr = qSubs[q];
+        const uint32_t bx0 = qr.x >> 4;
+        const uint32_t bx1 = (qr.x + qr.w + 15u) >> 4;
+        const uint64_t qxBits = MakeBlockRowBits(bx0, bx1 - bx0);
+        const uint32_t ryEnd = std::min(kVramH, qr.y + qr.h);
+        for (uint32_t ry = qr.y; ry < ryEnd; ++ry) {
+            if ((gMtl.batchReadRow16x1[ry] & qxBits) != 0ull) {
+                anyScanlineOverlap = true;
+                break;
+            }
+        }
+    }
+    if (!anyScanlineOverlap) return false;
+    // 16-px X-aligned writes (e.g. every PS1 GP0 02h fill_rect) are already exact at 16x1 granularity
+    if (((x | w) & 15u) == 0u || gMtl.batchReadRectsOverflow) return true;
     for (int q = 0; q < nQ; ++q) {
         const auto& qr = qSubs[q];
         const uint32_t qx1 = qr.x + qr.w;
@@ -2961,6 +3072,66 @@ static void FlushPendingBatchesIfVramOverlap(uint16_t x, uint16_t y, uint16_t w,
     EncodeBatchesToCommandBuffer(false);
 }
 
+static void InvalidatePreFilterCache() {
+    for (auto& sl : gMtl.preFilterSlots) {
+        sl = PreFilterSlot{};
+    }
+    gMtl.pendingPreFilterBakes.clear();
+}
+
+static void ReleasePreFilterAtlas() {
+    InvalidatePreFilterCache();
+    if (gMtl.preFilterAtlasTex) {
+        gMtl.rt.RetireAllocation(gMtl.preFilterAtlasTex);
+        gMtl.preFilterAtlasTex = nil;
+    }
+}
+
+static bool EnsurePreFilterAtlas() {
+    if (!gMtl.device || !gMtl.preFilterBakePso) return false;
+    if (gMtl.preFilterAtlasTex) return true;
+    MTLTextureDescriptor* td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                  width:kPreFilterAtlasW
+                                                                                 height:kPreFilterAtlasH
+                                                                              mipmapped:NO];
+    td.storageMode = MTLStorageModePrivate;
+    td.usage = MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead;
+    id<MTLTexture> tex = [gMtl.device newTextureWithDescriptor:td];
+    if (!tex) return false;
+    gMtl.rt.TrackAllocation(tex);
+    gMtl.preFilterAtlasTex = tex;
+    InvalidatePreFilterCache();
+    return true;
+}
+
+static void FlushPendingPreFilterBakesToCmd() {
+    if (gMtl.pendingPreFilterBakes.empty()) return;
+    if (!gMtl.preFilterBakePso || !gMtl.preFilterAtlasTex || !gMtl.vram16Tex) {
+        InvalidatePreFilterCache();
+        return;
+    }
+    EnsureFrameSlotAcquired();
+    const size_t total = gMtl.pendingPreFilterBakes.size();
+    static constexpr size_t kChunkMax = 64u;
+    BeetleMetal::MetalRuntime::ComputeDispatchItem items[kChunkMax];
+    size_t pos = 0u;
+    while (pos < total) {
+        const size_t n = std::min(kChunkMax, total - pos);
+        for (size_t i = 0; i < n; ++i) {
+            const auto& bp = gMtl.pendingPreFilterBakes[pos + i];
+            const uint32_t blkSize = bp.src_info.w & 0xFFFFu;
+            items[i] = { &bp, sizeof(bp), blkSize, blkSize };
+        }
+        {
+            BeetleMetal::ScopedGpuPass gp(&gMtl.rt, BeetleMetal::GpuPassStage::Vram);
+            gMtl.rt.EncodeComputeDispatchBatch(
+                gMtl.preFilterBakePso, gMtl.vram16Tex, gMtl.preFilterAtlasTex, nil, items, n, 8u, 8u);
+        }
+        pos += n;
+    }
+    gMtl.pendingPreFilterBakes.clear();
+}
+
 static void ReleaseBatchResources() {
     for (auto& b : gMtl.batches) {
         if (b.hdImage) {
@@ -2971,6 +3142,14 @@ static void ReleaseBatchResources() {
         }
     }
     gMtl.batches.clear();
+    if (!gMtl.pendingPreFilterBakes.empty()) {
+        InvalidatePreFilterCache();
+    }
+    gMtl.preFilterBatchEpoch++;
+    if (gMtl.preFilterBatchEpoch == 0u) {
+        InvalidatePreFilterCache();
+        gMtl.preFilterBatchEpoch = 1u;
+    }
     ResetBatchVramReadBounds();
     for (auto& s : gMtl.surfaces) {
         s.passHasFullOpaqueCover = false;
@@ -2997,6 +3176,7 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
         gMtl.winEncodeNs += (NowUptimeNs() - encT0);
         return;
     }
+    FlushPendingPreFilterBakesToCmd();
 
     const int rasterTsToken = gMtl.rt.BeginGpuPass(BeetleMetal::GpuPassStage::Raster);
     id<MTLBuffer> vbuf = gMtl.vertexRing[gMtl.ringIndex];
@@ -3009,6 +3189,7 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
     uint64_t boundPsoMapKey = 0;
     bool hasBoundPsoKey = false;
     bool vramBound = false;
+    bool prefilterBound = false;
     id<MTLTexture> boundHdTex = nil;
     id<MTLTexture> boundFbTex = nil;
     bool hasBoundScissor = false;
@@ -3039,6 +3220,7 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
         boundPso = nil;
         hasBoundPsoKey = false;
         vramBound = false;
+        prefilterBound = false;
         boundHdTex = nil;
         boundFbTex = nil;
         hasBoundScissor = false;
@@ -3243,7 +3425,7 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
                     boundUniforms = b.uniforms;
                     hasBoundUniforms = true;
                 }
-                if ((b.psoKey & (1u << 0)) != 0u && !vramBound) {
+                if ((b.psoKey & (1u << 0)) != 0u && (b.psoKey & (1u << 6)) == 0u && !vramBound) {
                     [ft setTexture:gMtl.vram16Tex.gpuResourceID atIndex:0];
                     vramBound = true;
                 }
@@ -3263,6 +3445,11 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
                         boundFbTex = fbTex;
                     }
                 }
+                if ((b.psoKey & (1u << 6)) != 0u && !prefilterBound) {
+                    id<MTLTexture> pfTex = gMtl.preFilterAtlasTex ? gMtl.preFilterAtlasTex : gMtl.dummyTex;
+                    [ft setTexture:pfTex.gpuResourceID atIndex:3];
+                    prefilterBound = true;
+                }
                 [(id<MTL4RenderCommandEncoder>)enc4 drawPrimitives:pt vertexStart:b.firstVertex vertexCount:b.vertexCount];
             }
 #endif
@@ -3274,7 +3461,7 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
                 hasBoundUniforms = true;
             }
             // Lot 28 L12: omit dead texture bindings on untextured/non-HD/non-feedback batches
-            if ((b.psoKey & (1u << 0)) != 0u && !vramBound) {
+            if ((b.psoKey & (1u << 0)) != 0u && (b.psoKey & (1u << 6)) == 0u && !vramBound) {
                 [enc3 setFragmentTexture:gMtl.vram16Tex atIndex:0];
                 vramBound = true;
             }
@@ -3293,6 +3480,11 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
                     [enc3 setFragmentTexture:fbTex atIndex:2];
                     boundFbTex = fbTex;
                 }
+            }
+            if ((b.psoKey & (1u << 6)) != 0u && !prefilterBound) {
+                id<MTLTexture> pfTex = gMtl.preFilterAtlasTex ? gMtl.preFilterAtlasTex : gMtl.dummyTex;
+                [enc3 setFragmentTexture:pfTex atIndex:3];
+                prefilterBound = true;
             }
             [enc3 drawPrimitives:pt vertexStart:b.firstVertex vertexCount:b.vertexCount];
         }
@@ -3412,6 +3604,8 @@ static void ResolveDirtyBlocksOfSurface(int surfIdx, const BlockMask& reqMask) {
                 nItems++;
                 ClearResolvedSurfaceRectMetadata(s, rx0, ry0, rw, rh);
                 ClearOtherSurfacesDirtyRect(surfIdx, true /* onlyOlderThan */, s.lastWriteGen, rx0, ry0, rw, rh);
+                InvalidateClutRect(rx0, ry0, rw, rh);
+                BumpVramVersions(rx0, ry0, rw, rh);
             }
         }
     }
@@ -3667,6 +3861,182 @@ static void TrackOpaqueFullCover(MetalVramSurface& surf,
         surf.coverMaxY >= (surf.vramY + surf.vramH)) {
         surf.passHasFullOpaqueCover = true;
     }
+}
+
+// Lookup or queue a 4x GPU pre-filtered SABR/xBR/xBRZ atlas tile for (page, clut, depth, block).
+// Zero extra draw calls: atlas coords pack directly into PSXMetalVertex::tex_meta, and tiles
+// remain resident across frames until O(1) pageVersion / clutRowVersion invalidates them.
+static bool LookupOrQueuePreFilterAtlas(
+    uint16_t pageX, uint16_t pageY,
+    uint16_t clutX, uint16_t clutY,
+    uint16_t minU, uint16_t minV, uint16_t maxU, uint16_t maxV,
+    uint8_t depthShift, uint8_t effFilter,
+    uint32_t& outAtlasX, uint32_t& outAtlasY,
+    uint32_t& outBlkU0, uint32_t& outBlkV0,
+    uint32_t& outAtlasDim)
+{
+    if (effFilter != NEO_PS1_TEXFILTER_SABR &&
+        effFilter != NEO_PS1_TEXFILTER_XBR &&
+        effFilter != NEO_PS1_TEXFILTER_XBRZ) {
+        return false;
+    }
+    if (minU > maxU || minV > maxV || maxU > 255u || maxV > 255u) return false;
+    const bool fits64  = ((minU >> 6) == (maxU >> 6)) && ((minV >> 6) == (maxV >> 6));
+    const bool fits128 = ((minU >> 7) == (maxU >> 7)) && ((minV >> 7) == (maxV >> 7));
+    if (!fits128) return false;
+    if (!EnsurePreFilterAtlas()) return false;
+
+    const uint16_t normClutX = (depthShift != 0u) ? (clutX & 1023u) : 0u;
+    const uint16_t normClutY = (depthShift != 0u) ? (clutY & 511u) : 0u;
+    const uint16_t normPageX = pageX & 1023u;
+    const uint16_t normPageY = pageY & 511u;
+    const uint32_t shift = (depthShift == 2u) ? 2u : ((depthShift == 1u) ? 1u : 0u);
+    const uint32_t curEpoch = gMtl.preFilterBatchEpoch;
+
+    auto slotOrigin = [](uint32_t slotIdx, uint32_t& ax, uint32_t& ay) {
+        if (slotIdx < kPreFilterSmallSlots) {
+            ax = (slotIdx & 15u) * 256u;
+            ay = (slotIdx >> 4) * 256u;
+        } else {
+            const uint32_t ls = slotIdx - kPreFilterSmallSlots;
+            ax = (ls & 7u) * 512u;
+            ay = 1024u + (ls >> 3) * 512u;
+        }
+    };
+
+    // 1. Reuse a resident Tier 1 (128x128) quadrant if already baked and valid
+    const uint8_t qU0 = uint8_t(minU & ~127u);
+    const uint8_t qV0 = uint8_t(minV & ~127u);
+    const uint32_t qVerHash = HashSampledVramVersions(
+        normPageX, normPageY, normClutY, qU0, qV0, uint32_t(qU0) + 127u, uint32_t(qV0) + 127u, depthShift);
+    for (uint32_t i = kPreFilterSmallSlots; i < kPreFilterTotalSlots; ++i) {
+        auto& sl = gMtl.preFilterSlots[i];
+        if (sl.valid && sl.filter == effFilter && sl.depthShift == depthShift &&
+            sl.pageX == normPageX && sl.pageY == normPageY &&
+            sl.clutX == normClutX && sl.clutY == normClutY &&
+            sl.blkU0 == qU0 && sl.blkV0 == qV0 && sl.vramVerHash == qVerHash) {
+            const uint32_t bTexX = (normPageX + (uint32_t(qU0) >> shift)) & 1023u;
+            const uint32_t bTexY = (normPageY + uint32_t(qV0)) & 511u;
+            if (!AnySurfaceDirtyInRect(bTexX, bTexY, 128u >> shift, 128u)) {
+                sl.lastUsedFrame = gMtl.frameCounter;
+                sl.lastUsedBatchEpoch = curEpoch;
+                slotOrigin(i, outAtlasX, outAtlasY);
+                outBlkU0 = qU0;
+                outBlkV0 = qV0;
+                outAtlasDim = 512u;
+                return true;
+            }
+        }
+    }
+
+    // 2. Pick target tier (Tier 0 64x64 if fits64, else Tier 1 128x128)
+    const uint8_t tier = fits64 ? 0u : 1u;
+    const uint32_t blkSize = fits64 ? 64u : 128u;
+    const uint8_t blkU0 = fits64 ? uint8_t(minU & ~63u) : qU0;
+    const uint8_t blkV0 = fits64 ? uint8_t(minV & ~63u) : qV0;
+    const uint32_t bTexX = (normPageX + (uint32_t(blkU0) >> shift)) & 1023u;
+    const uint32_t bTexY = (normPageY + uint32_t(blkV0)) & 511u;
+    const uint32_t bTexW = blkSize >> shift;
+    const uint32_t bTexH = blkSize;
+
+    // Never force extra Hi-Res -> VRAM16 resolves for cache tiles; fall back cleanly to scalar filter
+    if (AnySurfaceDirtyInRect(bTexX, bTexY, bTexW, bTexH)) {
+        return false;
+    }
+
+    const uint32_t verHash = fits64
+        ? HashSampledVramVersions(normPageX, normPageY, normClutY,
+                                  blkU0, blkV0, uint32_t(blkU0) + 63u, uint32_t(blkV0) + 63u, depthShift)
+        : qVerHash;
+
+    const uint32_t startIdx = (tier == 0u) ? 0u : kPreFilterSmallSlots;
+    const uint32_t endIdx   = (tier == 0u) ? kPreFilterSmallSlots : kPreFilterTotalSlots;
+
+    int reuseSlot = -1;
+    int victimSlot = -1;
+    uint64_t oldestFrame = UINT64_MAX;
+    for (uint32_t i = startIdx; i < endIdx; ++i) {
+        auto& sl = gMtl.preFilterSlots[i];
+        if (sl.valid && sl.filter == effFilter && sl.depthShift == depthShift &&
+            sl.pageX == normPageX && sl.pageY == normPageY &&
+            sl.clutX == normClutX && sl.clutY == normClutY &&
+            sl.blkU0 == blkU0 && sl.blkV0 == blkV0) {
+            if (sl.vramVerHash == verHash) {
+                sl.lastUsedFrame = gMtl.frameCounter;
+                sl.lastUsedBatchEpoch = curEpoch;
+                slotOrigin(i, outAtlasX, outAtlasY);
+                outBlkU0 = blkU0;
+                outBlkV0 = blkV0;
+                outAtlasDim = blkSize * 4u;
+                return true;
+            }
+            if (sl.lastUsedBatchEpoch != curEpoch) {
+                reuseSlot = int(i);
+            }
+        }
+        if (sl.lastUsedBatchEpoch != curEpoch) {
+            if (!sl.valid) {
+                if (victimSlot < 0 || gMtl.preFilterSlots[victimSlot].valid) {
+                    victimSlot = int(i);
+                    oldestFrame = 0;
+                }
+            } else if (sl.lastUsedFrame < oldestFrame) {
+                oldestFrame = sl.lastUsedFrame;
+                victimSlot = int(i);
+            }
+        }
+    }
+
+    // Do not allocate a brand-new atlas tile for a degenerate 1x1 texel primitive
+    if (minU == maxU && minV == maxV) {
+        return false;
+    }
+
+    const int targetIdx = (reuseSlot >= 0) ? reuseSlot : victimSlot;
+    if (targetIdx < 0) {
+        return false;
+    }
+
+    uint32_t ax = 0u, ay = 0u;
+    slotOrigin(uint32_t(targetIdx), ax, ay);
+
+    auto& sl = gMtl.preFilterSlots[targetIdx];
+    sl.valid = true;
+    sl.tier = tier;
+    sl.filter = effFilter;
+    sl.depthShift = depthShift;
+    sl.pageX = normPageX;
+    sl.pageY = normPageY;
+    sl.clutX = normClutX;
+    sl.clutY = normClutY;
+    sl.blkU0 = blkU0;
+    sl.blkV0 = blkV0;
+    sl.vramVerHash = verHash;
+    sl.lastUsedFrame = gMtl.frameCounter;
+    sl.lastUsedBatchEpoch = curEpoch;
+
+    PSXPreFilterBakeParams bp{};
+    bp.src_info = {
+        uint32_t(normPageX) | (uint32_t(normPageY) << 16),
+        uint32_t(normClutX) | (uint32_t(normClutY) << 16),
+        uint32_t(blkU0)     | (uint32_t(blkV0) << 16),
+        blkSize | (uint32_t(depthShift) << 16) | (uint32_t(effFilter) << 24)
+    };
+    bp.dst_info = { ax, ay, blkSize * 4u, 0u };
+    gMtl.pendingPreFilterBakes.push_back(bp);
+
+    // Track full baked block as a VRAM read for this batch epoch (100% WAR-safe!)
+    ExpandBatchVramReadRect(bTexX, bTexY, bTexW, bTexH);
+    if (depthShift == 2u || depthShift == 1u) {
+        ExpandBatchVramReadRect(normClutX, normClutY, (depthShift == 2u) ? 16u : 256u, 1u);
+    }
+
+    outAtlasX = ax;
+    outAtlasY = ay;
+    outBlkU0 = blkU0;
+    outBlkV0 = blkV0;
+    outAtlasDim = blkSize * 4u;
+    return true;
 }
 
 static void AppendPrimitive(
@@ -3959,6 +4329,18 @@ static void AppendPrimitive(
     }
 
     const bool effDither = dither && (gMtl.cfg.dither_mode != NEO_PS1_DITHER_OFF) && (gMtl.cfg.hdr_enabled == 0);
+    const bool twActive = textured && !isVramUpload &&
+                          (gMtl.twMaskX != 0xFF || gMtl.twMaskY != 0xFF || gMtl.twOrX != 0 || gMtl.twOrY != 0);
+
+    bool usePrefilterAtlas = false;
+    uint32_t pfAtlasX = 0u, pfAtlasY = 0u, pfBlkU0 = 0u, pfBlkV0 = 0u, pfAtlasDim = 0u;
+    if (textured && !hdImg && fbSurfaceIdx < 0 && !isVramUpload && !twActive) {
+        usePrefilterAtlas = LookupOrQueuePreFilterAtlas(
+            pageX, pageY, clutX, clutY, minU, minV, maxU, maxV,
+            depthShift, effFilter,
+            pfAtlasX, pfAtlasY, pfBlkU0, pfBlkV0, pfAtlasDim);
+    }
+
     uint32_t psoKey = 0;
     if (textured)           psoKey |= (1u << 0);
     if (effMaskTest)        psoKey |= (1u << 1);
@@ -3966,10 +4348,13 @@ static void AppendPrimitive(
     if (effDither)          psoKey |= (1u << 3);
     if (hdImg != nullptr)   psoKey |= (1u << 4);
     if (fbSurfaceIdx >= 0)  psoKey |= (1u << 5);
+    if (usePrefilterAtlas)  psoKey |= (1u << 6);
 
-    const bool twActive = textured && !isVramUpload &&
-                          (gMtl.twMaskX != 0xFF || gMtl.twMaskY != 0xFF || gMtl.twOrX != 0 || gMtl.twOrY != 0);
-    const uint8_t effDepth = isVramUpload ? 0u : (depthShift & 3u);
+    const uint8_t effDepth = (isVramUpload || usePrefilterAtlas) ? 0u : (depthShift & 3u);
+    const uint8_t batchFilter = usePrefilterAtlas ? 0u : effFilter;
+    if (usePrefilterAtlas) {
+        u.scale_params.w = 0.0f;
+    }
 
     const uint32_t flags =
         (uint32_t(effDepth)) |
@@ -3982,7 +4367,8 @@ static void AppendPrimitive(
         (isSprite ? (1u << 11) : 0u) |
         ((fbSurfaceIdx >= 0) ? (1u << 12) : 0u) |
         (isVramUpload ? (1u << 13) : 0u) |
-        (fbSrcIs5551 ? (1u << 14) : 0u);
+        (fbSrcIs5551 ? (1u << 14) : 0u) |
+        (usePrefilterAtlas ? (1u << 15) : 0u);
 
     const uint32_t twPacked =
         uint32_t(gMtl.twMaskX) |
@@ -4017,15 +4403,40 @@ static void AppendPrimitive(
         }
         dst[i].uv_limits = { uint32_t(minU) | (uint32_t(maxU) << 16),
                              uint32_t(minV) | (uint32_t(maxV) << 16) };
-        dst[i].tex_meta = {
-            uint32_t(pageX) | (uint32_t(pageY) << 16),
-            uint32_t(clutX) | (uint32_t(clutY) << 16),
-            twPacked,
-            flags,
-        };
+        if (usePrefilterAtlas) {
+            dst[i].tex_meta = {
+                pfAtlasX | (pfAtlasY << 16),
+                pfBlkU0  | (pfBlkV0 << 16),
+                pfAtlasDim,
+                flags,
+            };
+        } else {
+            dst[i].tex_meta = {
+                uint32_t(pageX) | (uint32_t(pageY) << 16),
+                uint32_t(clutX) | (uint32_t(clutY) << 16),
+                twPacked,
+                flags,
+            };
+        }
     }
     if (batchHasPgxpZ) {
         surf.passHasPgxpZ = true;
+    }
+
+    // Track exact ever-drawn bounds for zero-triangle black GP0(02h) MTLLoadActionClear promotion
+    if (gMtl.cfg.widescreen_hack != 0 && !isSprite && !isVramUpload) {
+        MarkSurfaceEverDrawnRect(surf, gMtl.clipX0, gMtl.clipY0,
+                                 uint32_t(gMtl.clipX1 - gMtl.clipX0 + 1u),
+                                 uint32_t(gMtl.clipY1 - gMtl.clipY0 + 1u));
+    } else if (pMaxX >= pMinX && pMaxY >= pMinY) {
+        const int ex0 = std::max<int>(gMtl.clipX0, int(std::floor(pMinX)));
+        const int ey0 = std::max<int>(gMtl.clipY0, int(std::floor(pMinY)));
+        const int ex1 = std::min<int>(gMtl.clipX1 + 1, int(std::ceil(pMaxX)) + (primType == 1u ? 1 : 0));
+        const int ey1 = std::min<int>(gMtl.clipY1 + 1, int(std::ceil(pMaxY)) + (primType == 1u ? 1 : 0));
+        if (ex1 > ex0 && ey1 > ey0) {
+            MarkSurfaceEverDrawnRect(surf, uint32_t(ex0), uint32_t(ey0),
+                                     uint32_t(ex1 - ex0), uint32_t(ey1 - ey0));
+        }
     }
 
     // Mark exact scissored written pixels & 16x16 blocks dirty in FBAtlas provenance
@@ -4113,7 +4524,7 @@ static void AppendPrimitive(
         if (prev.surfaceIndex == surfIdx &&
             prev.psoKey == psoKey &&
             prev.fragPath == fragPath &&
-            prev.texFilter == effFilter &&
+            prev.texFilter == batchFilter &&
             prev.texDepth == effDepth &&
             prev.texWindow == twActive &&
             prev.alphaTest == alphaTest &&
@@ -4154,7 +4565,7 @@ static void AppendPrimitive(
         batch.hasTightBounds = canTighten;
         batch.psoKey = psoKey;
         batch.fragPath = fragPath;
-        batch.texFilter = effFilter;
+        batch.texFilter = batchFilter;
         batch.texDepth = effDepth;
         batch.texWindow = twActive;
         batch.alphaTest = alphaTest;
@@ -4731,6 +5142,7 @@ static bool EnsureMetalInitialized() {
     gMtl.resolveToVram16Pso = buildComp(@"psx_resolve_to_vram16_comp");
     gMtl.vramCopyPso        = buildComp(@"psx_vram_copy_comp");
     gMtl.scanoutComposePso  = buildComp(@"psx_scanout_compose_comp");
+    gMtl.preFilterBakePso   = buildComp(@"psx_prefilter_bake_comp");
 
     // Presentation engine (shared Metal 4 / Metal 3 runtime)
     gMtl.presenter = std::make_unique<BeetleMetal::MetalPresenter>(&gMtl.rt, gMtl.library, gMtl.binaryArchive);
@@ -4801,6 +5213,8 @@ bool rhi_metal_open(bool is_pal) {
     std::memset(gMtl.pageVersion, 0, sizeof(gMtl.pageVersion));
     std::memset(gMtl.clutRowVersion, 0, sizeof(gMtl.clutRowVersion));
     std::memset(gMtl.texClassCache, 0, sizeof(gMtl.texClassCache));
+    InvalidatePreFilterCache();
+    gMtl.preFilterBatchEpoch = 1;
     gMtl.vramShadow.assign(kVramW * kVramH, 0u);
     StageVramRectUpload(0, 0, kVramW, kVramH);
     {
@@ -4923,6 +5337,7 @@ void rhi_metal_close(void) {
     gMtl.swUploadTex = nil;
     gMtl.swW = 0;
     gMtl.swH = 0;
+    ReleasePreFilterAtlas();
     gMtl.copyScratch.clear();
     if (!gMtl.vramShadow.empty()) {
         std::fill(gMtl.vramShadow.begin(), gMtl.vramShadow.end(), uint16_t(0));
@@ -5099,9 +5514,24 @@ void rhi_metal_prepare_frame(void) {
     }
 #endif
 
+    // Reclaim the 32 MiB pre-filter atlas immediately if user switched away from SABR/xBR/xBRZ
+    if (gMtl.preFilterAtlasTex &&
+        gMtl.cfg.texture_filter != NEO_PS1_TEXFILTER_SABR &&
+        gMtl.cfg.texture_filter != NEO_PS1_TEXFILTER_XBR &&
+        gMtl.cfg.texture_filter != NEO_PS1_TEXFILTER_XBRZ) {
+        if (!gMtl.pendingVramBlits.empty() || !gMtl.batches.empty()) {
+            EncodeBatchesToCommandBuffer(false);
+        }
+        ReleasePreFilterAtlas();
+    }
+
     // Thread-safe handling of iOS memory pressure warnings on the emulation thread
     const uint32_t memPressure = gMtl.pendingMemoryPressure.exchange(0u, std::memory_order_acq_rel);
     if (memPressure >= 1u) {
+        if (!gMtl.pendingVramBlits.empty() || !gMtl.batches.empty()) {
+            EncodeBatchesToCommandBuffer(false);
+        }
+        ReleasePreFilterAtlas();
         for (auto& r : gMtl.recycledPool) {
             if (r.tex) gMtl.rt.RetireAllocation(r.tex);
             r = RecycledSurfaceTex{};
@@ -5381,6 +5811,7 @@ void rhi_metal_load_image(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
     // Full-VRAM restore (e.g. savestate load via GPU_RestoreStateP3): drop stale scanout
     // cache and guarantee the very next frame presents the restored image even on static scenes.
     if (x == 0 && y == 0 && w == kVramW && h == kVramH && !mask_test && !set_mask) {
+        InvalidatePreFilterCache();
         gMtl.scanoutValid = false;
         gMtl.lastClipSurfIdx = -1;
         gMtl.lastDispSurfIdx = -1;
@@ -5541,14 +5972,21 @@ void rhi_metal_fill_rect(uint32_t color, uint16_t x, uint16_t y, uint16_t w, uin
 
             const bool coversAll = (ix0 == s.vramX && iy0 == s.vramY &&
                                     ix1 == (s.vramX + s.vramW) && iy1 == (s.vramY + s.vramH));
-            if (coversAll && !SurfaceReferencedByPendingBatches(i)) {
-                // Lot 30: Exact RGB555 hardware MTLLoadActionClear (0 DRAM load, 0 triangles!)
+            const bool coversAllDrawnBlack =
+                (fill16 == 0u) && s.baseClearIsBlack &&
+                (!s.everDrawnValid ||
+                 (ix0 <= s.everMinX && iy0 <= s.everMinY &&
+                  ix1 >= s.everMaxX && iy1 >= s.everMaxY));
+            if ((coversAll || coversAllDrawnBlack) && !SurfaceReferencedByPendingBatches(i)) {
+                // Lot 30: Exact RGB555 hardware MTLLoadActionClear (0 DRAM load, 0 triangles, 0 pass split!)
                 s.pendingClear = true;
                 if (s.format == MTLPixelFormatA1BGR5Unorm) {
                     s.clearColor = MTLClearColorMake(double(r5) / 31.0, double(g5) / 31.0, double(b5) / 31.0, 0.0);
                 } else {
                     s.clearColor = MTLClearColorMake(double(r5 * 8u) / 255.0, double(g5 * 8u) / 255.0, double(b5 * 8u) / 255.0, 0.0);
                 }
+                s.everDrawnValid = false;
+                s.baseClearIsBlack = (fill16 == 0u);
                 s.pendingDepthClear = true;
                 s.maskKnownZero = true; // GP0(02h) clears bit 15 to 0
                 s.drawOrderCounter = 0;
@@ -5693,6 +6131,7 @@ void rhi_metal_copy_rect(uint16_t src_x, uint16_t src_y, uint16_t dst_x, uint16_
                 ds.lastUsedFrame = gMtl.frameCounter;
                 ds.lastWriteGen = ++gMtl.vramWriteGen;
                 ds.lastDrawGen = ds.lastWriteGen;
+                MarkSurfaceEverDrawnRect(ds, dst_x, dst_y, w, h);
                 MarkSurfaceDirtyRect(ds, dst_x, dst_y, w, h);
                 // Clear dirty bits on any OTHER surface strictly overwritten by dst
                 const BlockMask dstContained = MakeContainedBlockMask(dst_x, dst_y, w, h);

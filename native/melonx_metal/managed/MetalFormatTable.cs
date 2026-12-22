@@ -250,11 +250,14 @@ internal static class MetalFormatTable
         format == RbxMetalPixelFormat.S8Uint ||
         format == RbxMetalPixelFormat.X32S8;
 
+    public static bool IsBcFormat(RbxMetalPixelFormat format) =>
+        (format >= RbxMetalPixelFormat.Bc1RgbaUnorm && format <= RbxMetalPixelFormat.Bc7Srgb) ||
+        (format >= RbxMetalPixelFormat.Bc4Snorm && format <= RbxMetalPixelFormat.Bc6hSf16);
+
     public static bool IsCompressed(RbxMetalPixelFormat format) =>
         IsCompressedAstc(format) ||
-        (format >= RbxMetalPixelFormat.Bc1RgbaUnorm && format <= RbxMetalPixelFormat.Bc7Srgb) ||
-        (format >= RbxMetalPixelFormat.Etc2Rgb8 && format <= RbxMetalPixelFormat.EacRg11Snorm) ||
-        (format >= RbxMetalPixelFormat.Bc4Snorm && format <= RbxMetalPixelFormat.Bc6hSf16);
+        IsBcFormat(format) ||
+        (format >= RbxMetalPixelFormat.Etc2Rgb8 && format <= RbxMetalPixelFormat.EacRg11Snorm);
 
     public static bool IsSrgb(RbxMetalPixelFormat format) => format switch
     {

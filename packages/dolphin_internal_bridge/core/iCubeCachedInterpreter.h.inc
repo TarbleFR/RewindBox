@@ -133,79 +133,6 @@ enum class MicroOpCode : u8
   MEM_STWUX,
   MEM_STBUX,
   MEM_STHUX,
-  // RewindBox CIR+: 16-byte direct-threaded leaf FP/PS memory, move/shuffle, compare, and
-  // ARM64 NEON/scalar arithmetic micro-ops (emitted after block-level CheckFPU).
-  MEM_LFS,
-  MEM_LFD,
-  MEM_STFS,
-  MEM_STFD,
-  MEM_PSQL,
-  MEM_PSQST,
-  FP_FMR,
-  FP_FNEG,
-  FP_FABS,
-  FP_FNABS,
-  FP_FSEL,
-  PS_MR,
-  PS_NEG,
-  PS_ABS,
-  PS_NABS,
-  PS_MERGE00,
-  PS_MERGE01,
-  PS_MERGE10,
-  PS_MERGE11,
-  FP_FCMPU,
-  FP_FCMPO,
-  PS_ADD_NF,
-  PS_SUB_NF,
-  PS_MUL_NF,
-  PS_MULS0_NF,
-  PS_MULS1_NF,
-  PS_MADD_NF,
-  PS_MSUB_NF,
-  PS_NMADD_NF,
-  PS_NMSUB_NF,
-  PS_MADDS0_NF,
-  PS_MADDS1_NF,
-  PS_ADD,
-  PS_SUB,
-  PS_MUL,
-  PS_MULS0,
-  PS_MULS1,
-  PS_MADD,
-  PS_MSUB,
-  PS_NMADD,
-  PS_NMSUB,
-  PS_MADDS0,
-  PS_MADDS1,
-  FP_FADDS_NF,
-  FP_FSUBS_NF,
-  FP_FMULS_NF,
-  FP_FMADDS_NF,
-  FP_FMSUBS_NF,
-  FP_FNMADDS_NF,
-  FP_FNMSUBS_NF,
-  FP_FADDS,
-  FP_FSUBS,
-  FP_FMULS,
-  FP_FMADDS,
-  FP_FMSUBS,
-  FP_FNMADDS,
-  FP_FNMSUBS,
-  FP_FADD_NF,
-  FP_FSUB_NF,
-  FP_FMUL_NF,
-  FP_FMADD_NF,
-  FP_FMSUB_NF,
-  FP_FNMADD_NF,
-  FP_FNMSUB_NF,
-  FP_FADD,
-  FP_FSUB,
-  FP_FMUL,
-  FP_FMADD,
-  FP_FMSUB,
-  FP_FNMADD,
-  FP_FNMSUB,
   NOP,
   COUNT,
 };
@@ -272,6 +199,9 @@ namespace CIRProfiler
 // Top-N hot blocks as a human-readable report, ranked by total emulated cycles. Returns a short
 // "(CIR profiler off)"/"(no blocks)" string when nothing was collected. Safe to call any-thread.
 std::string BuildHotBlocksReport(u32 top_n = 40);
+// Zero-cost statistical PC sampler (sampled once per CoreTiming::Advance() slice in Run()).
+// Returns an empty string when fewer than min_samples slices were collected since the last dump.
+std::string BuildSliceSampleReport(u32 top_n = 12, u64 min_samples = 4000);
 // Clear all counters. Called on game boot via CachedInterpreter::Init (each run starts fresh).
 // Also exported as a public entry point so a surface can offer on-demand reset if wired later.
 void Reset();
@@ -412,6 +342,7 @@ private:
   // dispatcher round-trip. Only ever written when the flag is on, so the flag-off stream is byte-
   // identical to stock. See StoreLoopFill.
   struct StoreLoopFillOperands;
+  struct CopyLoopFastOperands;
   // iCube: payload for the cache-management loop fast-forward (MAIN_CIR_CACHE_LOOP_FF). Carries
   // everything the CacheLoopFlush handler needs at runtime: the loop's cache-op kind (dcbf/dcbi/dcbst),
   // the EA-base GPR (== the addi target that advances each line), the per-iter stride (the addi
@@ -676,6 +607,8 @@ private:
   // the bulk fill on a snapshot and asserts equivalence.
   static s32 StoreLoopFill(PowerPC::PowerPCState& ppc_state, const StoreLoopFillOperands& operands);
   static s32 StoreLoopFill(std::ostream& stream, const StoreLoopFillOperands& operands);
+  static s32 CopyLoopFast(PowerPC::PowerPCState& ppc_state, const CopyLoopFastOperands& operands);
+  static s32 CopyLoopFast(std::ostream& stream, const CopyLoopFastOperands& operands);
   // iCube: cache-management loop fast-forward handler (MAIN_CIR_CACHE_LOOP_FF). Emitted ALONGSIDE
   // (before) the unchanged dcbX/addi/bdnz records of a recognized per-line cache-invalidation loop.
   // On the App-Store jitless config (!m_enable_dcache) dcbf/dcbi/dcbst do nothing but call
@@ -905,7 +838,8 @@ struct CachedInterpreter::ExecuteFusedGpCopyOperands
   u8 rb;
   s16 load_off[kMaxPairs];
   u8 dest[kMaxPairs];
-  u8 pad[2];  // keeps sizeof a multiple of alignof(AnyCallback); asserted in ExecuteFusedGpCopy
+  u8 kind;    // 0=lbz/stb, 1=lwz/stw, 2=lfs/stfs, 3=lfd/stfd, 4=psq_l/psq_st
+  u8 psq_wi;  // for kind==4: (W << 3) | I
 };
 
 // iCube: payload for the dead CR-flag elimination validate harness (MAIN_CIR_DEAD_FLAG_ELIM_VALIDATE).
@@ -935,7 +869,19 @@ struct CachedInterpreter::StoreLoopFillOperands
   u32 stride;
   u32 current_pc;
   u32 per_iter_cycles;
-  u32 : 32;
+  u16 elem_size;
+  s16 first_offset;
+};
+
+struct CachedInterpreter::CopyLoopFastOperands
+{
+  u32 reg_src;
+  u32 reg_dst;
+  u32 stride;
+  u32 current_pc;
+  u32 per_iter_cycles;
+  u16 elem_size;
+  s16 first_offset;
 };
 
 // iCube: payload for the cache-management loop fast-forward (MAIN_CIR_CACHE_LOOP_FF). Trivially

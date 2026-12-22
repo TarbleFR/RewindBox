@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
   "release": "beetle-psx-10e4b0c6-lot30",
-  "run": 50935293062,
-  "job": 157237591805,
+  "run": 50955347978,
+  "job": 157304547566,
   "attempt": 1,
   "workflow": ".github/workflows/beetle-metal-core.yml",
-  "artifact": 17495284387,
-  "name": "BeetleMetalCore-03fa6453bc4e7de4ebccc0960a358b4a7fecef0d",
-  "bytes": 1869417,
-  "sha256": "467e58e631f0b8181347495aae22d60ccd6987f07a5db85f9e9136f34f09d5ef",
-  "expiresAt": "2027-01-05T00:32:12Z",
+  "artifact": 17504047470,
+  "name": "BeetleMetalCore-3b9c6844d257bbbe4634d6d617e913af3ad831df",
+  "bytes": 1884217,
+  "sha256": "c28d2ae3fef2d05df4c6c36b07a6d5ce08ca58da04ced359c263d0013289cfc8",
+  "expiresAt": "2027-01-05T02:39:09Z",
   "image": "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "a2db5d1dccae15641f2dd98d64b7accd409f11af67c35e5d8d63e5b204b0d383",
-      "bytes": 10248040
+      "sha256": "62a7bf29372f5a744199213cc22fb7e00a1b300a881d5b697f08afe7b197de42",
+      "bytes": 10248800
     }
   },
   "metallib": {
-    "sha256": "026c1bd4bba93fe665ec181eade5ee307ef985cf410ed31f6a2c7a6439d1c85a",
-    "bytes": 314386
+    "sha256": "7c1351559604bd101d4862d1844fb67e139392b560e28cc43631b9bd21c73c82",
+    "bytes": 328196
   },
-  "packagedFingerprint": "764c12dee969a2ae4b6e73e06fdd234b1209ef7131772e12b4b470f6a98e25c8",
+  "packagedFingerprint": "fc6ddd7329d2edecca8430ece3c33cc6b9c3a516c64217152f44410de75d7545",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
-    "run": 50896324121,
-    "artifact": 17478347989,
-    "packagedFingerprint": "58f5cba266e1d56def66c73922bb621857c3badc497a01de6c66b8430e196445",
-    "reason": "Segment 40 fixes: lazy GPU frame slot acquisition on duplicate vblanks and 2x ProMotion adaptive FI pacing with real presentQ4 pressure tracking"
+    "run": 50935293062,
+    "artifact": 17495284387,
+    "packagedFingerprint": "764c12dee969a2ae4b6e73e06fdd234b1209ef7131772e12b4b470f6a98e25c8",
+    "reason": "Segment 41 sustained 120 Hz + 16x optimizations: GPU 4x pre-filtered SABR/xBR/xBRZ texture atlas cache, half-res currHalfTex + quad-shared MV fetch + menu-close 120 Hz return unlock, exact 16x1 scanline WAR + black clear promotion, and 2-stage coarse/fine optical flow"
   }
 }

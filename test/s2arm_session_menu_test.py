@@ -183,6 +183,27 @@ class Menu(unittest.TestCase):
         present = block(MENU, '- (BOOL)present:(UIViewController *)controller {')
         self.assertIn('if (host.presentedViewController != self.presented) return NO;', present)
 
+    def test_menu_uses_navigation_table_filters_gamepad_presses_and_pauses_engine(self):
+        show = block(MENU, '- (void)showMenu {')
+        self.assertIn('S2ArmMenuTableViewController', show)
+        self.assertIn('S2ArmMenuNavigationController', show)
+        self.assertNotIn('UIAlertControllerStyleActionSheet', show)
+        self.assertIn('UIPressTypeMenu', MENU)
+        self.assertIn('press.key != nil', MENU)
+        finish = block(MENU, '- (void)finishPresenting:(UIViewController *)controller onHost:(UIViewController *)host {')
+        self.assertIn('[self setGamePaused:YES];', finish)
+        self.assertIn('onRequestClose:^{', finish)
+        self.assertIn('[weakSelf closeMenuAndResume];', finish)
+        pause = block(MENU, '- (void)setGamePaused:(BOOL)paused {')
+        self.assertIn('S2A_RB_GUEST_SET_PAUSED', pause)
+        self.assertIn('valueChangedHandler', pause)
+        quit_ = block(MENU, '- (void)confirmQuit {')
+        self.assertLess(quit_.index('[menu resumeEngineForStop];'), quit_.index('menu.stop();'))
+        patch = (ROOT / 'build-utils/s2arm/engine/patches/0494-guest-menu-pause-export.patch').read_text(encoding='utf-8')
+        self.assertIn('int s2a_rb_guest_set_paused(int paused)', patch)
+        self.assertIn('!atomic_load(&g_rb_menu_paused)', patch)
+        self.assertIn('s2a_rb_guest_clear_menu_pause', patch)
+
 
 class GameProfiles(unittest.TestCase):
     """Settings profiles by game (S2ArmSettings.h): a game without one keeps the global settings; one is made from the global

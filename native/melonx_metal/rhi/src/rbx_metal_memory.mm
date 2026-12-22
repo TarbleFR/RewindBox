@@ -131,6 +131,61 @@ bool IsAstcPixelFormat(uint32_t fmt) {
     return fmt >= RBX_METAL_FMT_ASTC_4X4_LDR && fmt <= RBX_METAL_FMT_ASTC_12X12_SRGB;
 }
 
+bool IsBcPixelFormat(uint32_t fmt) {
+    return (fmt >= RBX_METAL_FMT_BC1_RGBA_UNORM && fmt <= RBX_METAL_FMT_BC7_SRGB) ||
+           (fmt >= RBX_METAL_FMT_BC4_SNORM && fmt <= RBX_METAL_FMT_BC6H_SF16);
+}
+
+bool IsEmulatedBcFormat(const DeviceContext *ctx, uint32_t fmt) {
+    return IsBcPixelFormat(fmt) && (!ctx || ctx->caps.supports_bc_formats == 0u);
+}
+
+MTLPixelFormat ResolveBackingMetalPixelFormat(const DeviceContext *ctx, uint32_t fmt) {
+    if (IsEmulatedBcFormat(ctx, fmt)) {
+        switch (fmt) {
+            case RBX_METAL_FMT_BC1_RGBA_UNORM: return MTLPixelFormatETC2_RGB8A1;
+            case RBX_METAL_FMT_BC1_RGBA_SRGB:  return MTLPixelFormatETC2_RGB8A1_sRGB;
+            case RBX_METAL_FMT_BC2_UNORM:
+            case RBX_METAL_FMT_BC3_UNORM:
+            case RBX_METAL_FMT_BC7_UNORM:      return MTLPixelFormatEAC_RGBA8;
+            case RBX_METAL_FMT_BC2_SRGB:
+            case RBX_METAL_FMT_BC3_SRGB:
+            case RBX_METAL_FMT_BC7_SRGB:       return MTLPixelFormatEAC_RGBA8_sRGB;
+            case RBX_METAL_FMT_BC4_UNORM:      return MTLPixelFormatEAC_R11Unorm;
+            case RBX_METAL_FMT_BC4_SNORM:      return MTLPixelFormatEAC_R11Snorm;
+            case RBX_METAL_FMT_BC5_UNORM:      return MTLPixelFormatEAC_RG11Unorm;
+            case RBX_METAL_FMT_BC5_SNORM:      return MTLPixelFormatEAC_RG11Snorm;
+            case RBX_METAL_FMT_BC6H_UF16:      return MTLPixelFormatRG11B10Float;
+            case RBX_METAL_FMT_BC6H_SF16:      return MTLPixelFormatRGBA16Float;
+            default:                           return MTLPixelFormatInvalid;
+        }
+    }
+    return ToMetalPixelFormat(fmt);
+}
+
+bool GetBackingPixelFormatBlockLayout(
+    const DeviceContext *ctx,
+    uint32_t fmt,
+    uint32_t &blockW,
+    uint32_t &blockH,
+    uint32_t &blockBytes) {
+    if (IsEmulatedBcFormat(ctx, fmt)) {
+        if (fmt == RBX_METAL_FMT_BC6H_UF16) {
+            blockW = 1u;
+            blockH = 1u;
+            blockBytes = 4u;
+            return true;
+        }
+        if (fmt == RBX_METAL_FMT_BC6H_SF16) {
+            blockW = 1u;
+            blockH = 1u;
+            blockBytes = 8u;
+            return true;
+        }
+    }
+    return GetPixelFormatBlockLayout(fmt, blockW, blockH, blockBytes);
+}
+
 bool IsDepthOrStencilPixelFormat(uint32_t fmt) {
     return (fmt >= RBX_METAL_FMT_D16_UNORM && fmt <= RBX_METAL_FMT_D32_FLOAT_S8) ||
            fmt == RBX_METAL_FMT_S8_UINT ||
@@ -466,6 +521,22 @@ uint64_t EstimateTextureBytes(const rbx_metal_texture_desc_t &desc) {
     return base;
 }
 
+uint64_t EstimateTextureBytesForDevice(const DeviceContext *ctx, const rbx_metal_texture_desc_t &desc) {
+    if (IsEmulatedBcFormat(ctx, desc.pixel_format)) {
+        if (desc.pixel_format == RBX_METAL_FMT_BC6H_UF16) {
+            rbx_metal_texture_desc_t copy = desc;
+            copy.pixel_format = RBX_METAL_FMT_R11G11B10_FLOAT;
+            return EstimateTextureBytes(copy);
+        }
+        if (desc.pixel_format == RBX_METAL_FMT_BC6H_SF16) {
+            rbx_metal_texture_desc_t copy = desc;
+            copy.pixel_format = RBX_METAL_FMT_RGBA16_FLOAT;
+            return EstimateTextureBytes(copy);
+        }
+    }
+    return EstimateTextureBytes(desc);
+}
+
 void ReleaseAllHeapsLocked(DeviceContext *ctx) {
     for (const auto &kv : ctx->heaps) {
         if (kv.second.heap) {
@@ -622,6 +693,10 @@ bool IsCompatibleViewPixelFormat(uint32_t srcFmt, MTLPixelFormat baseMtlFmt, uin
             (viewFmt == RBX_METAL_FMT_BC2_UNORM || viewFmt == RBX_METAL_FMT_BC2_SRGB)) return true;
         if ((srcFmt == RBX_METAL_FMT_BC3_UNORM || srcFmt == RBX_METAL_FMT_BC3_SRGB) &&
             (viewFmt == RBX_METAL_FMT_BC3_UNORM || viewFmt == RBX_METAL_FMT_BC3_SRGB)) return true;
+        if ((srcFmt == RBX_METAL_FMT_BC4_UNORM || srcFmt == RBX_METAL_FMT_BC4_SNORM) &&
+            (viewFmt == RBX_METAL_FMT_BC4_UNORM || viewFmt == RBX_METAL_FMT_BC4_SNORM)) return true;
+        if ((srcFmt == RBX_METAL_FMT_BC5_UNORM || srcFmt == RBX_METAL_FMT_BC5_SNORM) &&
+            (viewFmt == RBX_METAL_FMT_BC5_UNORM || viewFmt == RBX_METAL_FMT_BC5_SNORM)) return true;
         if ((srcFmt == RBX_METAL_FMT_BC7_UNORM || srcFmt == RBX_METAL_FMT_BC7_SRGB) &&
             (viewFmt == RBX_METAL_FMT_BC7_UNORM || viewFmt == RBX_METAL_FMT_BC7_SRGB)) return true;
         return false;
@@ -820,6 +895,173 @@ void ReclaimExcessEmptyHeapsLocked(rbx_metal::DeviceContext *ctx, rbx_metal::Hea
             ++hit;
         }
     }
+}
+
+struct BcTranscodeUniforms {
+    uint32_t blocksX;
+    uint32_t blocksY;
+    uint32_t depth;
+    uint32_t srcRowBytes;
+    uint32_t srcSliceBytes;
+    uint32_t dstRowBytes;
+    uint32_t dstSliceBytes;
+    uint32_t regionWidth;
+    uint32_t regionHeight;
+    uint32_t flags;
+    uint32_t pad0;
+    uint32_t pad1;
+};
+
+bool EncodeTranscodeBcBufferToTextureLocked(
+    rbx_metal::DeviceContext *ctx,
+    id<MTLBuffer> srcBuf,
+    uint64_t srcOffset,
+    uint64_t srcRowBytes,
+    uint64_t srcSliceBytes,
+    uint32_t pixelFormat,
+    id<MTLTexture> dstTex,
+    NSUInteger dstSlice,
+    NSUInteger dstLevel,
+    uint32_t dstX,
+    uint32_t dstY,
+    uint32_t dstZ,
+    uint32_t regionWidth,
+    uint32_t regionHeight,
+    uint32_t depth) {
+    if (!ctx || !srcBuf || !dstTex || regionWidth == 0u || regionHeight == 0u || depth == 0u) {
+        return false;
+    }
+    if ((srcOffset & 3ull) != 0ull || (srcRowBytes & 3ull) != 0ull || (srcSliceBytes & 3ull) != 0ull) {
+        return false;
+    }
+    if (!rbx_metal::EnsureBcTranscodePipelinesLocked(ctx)) {
+        return false;
+    }
+
+    id<MTLComputePipelineState> pso = nil;
+    uint32_t flags = 0u;
+    bool isHdr = false;
+    uint32_t dstBlockBytes = 0u;
+    switch (pixelFormat) {
+        case RBX_METAL_FMT_BC1_RGBA_UNORM:
+        case RBX_METAL_FMT_BC1_RGBA_SRGB:
+            pso = ctx->bc1TranscodePso;
+            dstBlockBytes = 8u;
+            break;
+        case RBX_METAL_FMT_BC2_UNORM:
+        case RBX_METAL_FMT_BC2_SRGB:
+            pso = ctx->bc2TranscodePso;
+            dstBlockBytes = 16u;
+            break;
+        case RBX_METAL_FMT_BC3_UNORM:
+        case RBX_METAL_FMT_BC3_SRGB:
+            pso = ctx->bc3TranscodePso;
+            dstBlockBytes = 16u;
+            break;
+        case RBX_METAL_FMT_BC4_UNORM:
+        case RBX_METAL_FMT_BC4_SNORM:
+            pso = ctx->bc4TranscodePso;
+            flags = (pixelFormat == RBX_METAL_FMT_BC4_SNORM) ? 1u : 0u;
+            dstBlockBytes = 8u;
+            break;
+        case RBX_METAL_FMT_BC5_UNORM:
+        case RBX_METAL_FMT_BC5_SNORM:
+            pso = ctx->bc5TranscodePso;
+            flags = (pixelFormat == RBX_METAL_FMT_BC5_SNORM) ? 1u : 0u;
+            dstBlockBytes = 16u;
+            break;
+        case RBX_METAL_FMT_BC6H_UF16:
+            pso = ctx->bc6hTranscodePso;
+            flags = 0u;
+            isHdr = true;
+            dstBlockBytes = 4u;
+            break;
+        case RBX_METAL_FMT_BC6H_SF16:
+            pso = ctx->bc6hTranscodePso;
+            flags = 1u;
+            isHdr = true;
+            dstBlockBytes = 8u;
+            break;
+        case RBX_METAL_FMT_BC7_UNORM:
+        case RBX_METAL_FMT_BC7_SRGB:
+            pso = ctx->bc7TranscodePso;
+            dstBlockBytes = 16u;
+            break;
+        default:
+            return false;
+    }
+    if (!pso || dstBlockBytes == 0u) {
+        return false;
+    }
+
+    uint32_t blocksX = (regionWidth + 3u) / 4u;
+    uint32_t blocksY = (regionHeight + 3u) / 4u;
+    uint64_t dstBpr = isHdr
+        ? AlignUpU64(static_cast<uint64_t>(regionWidth) * dstBlockBytes, dstBlockBytes)
+        : (static_cast<uint64_t>(blocksX) * dstBlockBytes);
+    uint64_t dstBpi = isHdr ? (dstBpr * regionHeight) : (dstBpr * blocksY);
+    uint64_t dstTotal = dstBpi * depth;
+    uint64_t maxBufLen = rbx_metal::DeviceMaxBufferLengthLocked(ctx);
+    if (dstTotal == 0ull || dstTotal > maxBufLen ||
+        dstBpr > 32767ull * dstBlockBytes ||
+        srcRowBytes > UINT32_MAX || srcSliceBytes > UINT32_MAX ||
+        dstBpr > UINT32_MAX || dstBpi > UINT32_MAX) {
+        return false;
+    }
+
+    id<MTLBuffer> tmpOut = [ctx->device newBufferWithLength:static_cast<NSUInteger>(dstTotal)
+                                                    options:MTLResourceStorageModePrivate];
+    if (!tmpOut) {
+        return false;
+    }
+    rbx_metal::TrackTransientResidencyLocked(ctx, tmpOut, dstTotal);
+
+    BcTranscodeUniforms u{};
+    u.blocksX = blocksX;
+    u.blocksY = blocksY;
+    u.depth = depth;
+    u.srcRowBytes = static_cast<uint32_t>(srcRowBytes);
+    u.srcSliceBytes = static_cast<uint32_t>(srcSliceBytes);
+    u.dstRowBytes = static_cast<uint32_t>(dstBpr);
+    u.dstSliceBytes = static_cast<uint32_t>(dstBpi);
+    u.regionWidth = regionWidth;
+    u.regionHeight = regionHeight;
+    u.flags = flags;
+
+    NSUInteger maxThreads = std::max<NSUInteger>(1u, [pso maxTotalThreadsPerThreadgroup]);
+    NSUInteger tgX = std::min<NSUInteger>(8u, std::max<NSUInteger>(1u, blocksX));
+    NSUInteger tgY = std::min<NSUInteger>(8u, std::max<NSUInteger>(1u, blocksY));
+    while (tgX * tgY > maxThreads && tgY > 1u) tgY >>= 1u;
+    while (tgX * tgY > maxThreads && tgX > 1u) tgX >>= 1u;
+
+    if (!rbx_metal::EncodeInternalComputeDispatchLocked(
+            ctx,
+            pso,
+            srcBuf, srcOffset,
+            tmpOut, 0ull,
+            &u, sizeof(u), 2u,
+            nil, nil,
+            MTLSizeMake(blocksX, blocksY, depth),
+            MTLSizeMake(tgX, tgY, 1u))) {
+        return false;
+    }
+
+    MTLTextureType dstType = [dstTex textureType];
+    NSUInteger imgStride = (dstType == MTLTextureType3D || depth > 1u) ? static_cast<NSUInteger>(dstBpi) : 0u;
+    return rbx_metal::EncodeCopyBufferToTextureLocked(
+        ctx,
+        /*preload=*/false,
+        tmpOut,
+        0ull,
+        static_cast<NSUInteger>(dstBpr),
+        imgStride,
+        MTLSizeMake(regionWidth, regionHeight, depth),
+        dstTex,
+        dstSlice,
+        dstLevel,
+        MTLOriginMake(dstX, dstY, dstZ),
+        MTLBlitOptionNone,
+        /*srcIsImmutableStaging=*/false);
 }
 
 } // namespace
@@ -2034,13 +2276,13 @@ rbx_metal_status_t rbx_metal_texture_create(
         return RBX_METAL_ERR_INVALID_ARG;
     }
 
-    MTLPixelFormat mtlFmt = rbx_metal::ToMetalPixelFormat(desc->pixel_format);
+    rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
+    if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
+
+    MTLPixelFormat mtlFmt = rbx_metal::ResolveBackingMetalPixelFormat(ctx, desc->pixel_format);
     if (mtlFmt == MTLPixelFormatInvalid) {
         return RBX_METAL_ERR_UNSUPPORTED;
     }
-
-    rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
-    if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
 
     @autoreleasepool {
         std::lock_guard<std::mutex> lock(ctx->mutex);
@@ -2207,7 +2449,7 @@ rbx_metal_status_t rbx_metal_texture_create(
             tdesc.usage |= (MTLTextureUsageShaderWrite | MTLTextureUsagePixelFormatView);
         }
 
-        uint64_t estimatedBytes = rbx_metal::EstimateTextureBytes(*desc);
+        uint64_t estimatedBytes = rbx_metal::EstimateTextureBytesForDevice(ctx, *desc);
         id<MTLTexture> texture = nil;
         uint64_t heapId = 0;
 
@@ -2349,13 +2591,13 @@ rbx_metal_status_t rbx_metal_texture_create_view(
         return RBX_METAL_ERR_INVALID_ARG;
     }
     *out_texture = 0;
-    MTLPixelFormat viewFmt = rbx_metal::ToMetalPixelFormat(desc->pixel_format);
+    rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
+    if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
+
+    MTLPixelFormat viewFmt = rbx_metal::ResolveBackingMetalPixelFormat(ctx, desc->pixel_format);
     if (viewFmt == MTLPixelFormatInvalid) {
         return RBX_METAL_ERR_UNSUPPORTED;
     }
-
-    rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
-    if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
 
     @autoreleasepool {
         std::lock_guard<std::mutex> lock(ctx->mutex);
@@ -2520,13 +2762,13 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
         return RBX_METAL_ERR_INVALID_ARG;
     }
     *out_texture = 0;
-    MTLPixelFormat mtlFmt = rbx_metal::ToMetalPixelFormat(pixel_format);
+    rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
+    if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
+
+    MTLPixelFormat mtlFmt = rbx_metal::ResolveBackingMetalPixelFormat(ctx, pixel_format);
     if (mtlFmt == MTLPixelFormatInvalid) {
         return RBX_METAL_ERR_UNSUPPORTED;
     }
-
-    rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
-    if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
 
     @autoreleasepool {
         std::lock_guard<std::mutex> lock(ctx->mutex);
@@ -3124,8 +3366,10 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
                 }
             }
         }
+        bool isEmulatedBc = rbx_metal::IsEmulatedBcFormat(ctx, it->second.pixelFormat);
         bool backgrounded = ctx->asyncState && ctx->asyncState->backgrounded.load(std::memory_order_acquire);
         bool canPreload = rbx_metal::HasActiveRenderEncLocked(ctx) &&
+                          !isEmulatedBc &&
                           (it->second.isAlias == 0u) &&
                           !usedInActiveCmd &&
                           !backgrounded &&
@@ -3319,6 +3563,33 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
             }
         }
 
+        if (isEmulatedBc) {
+            uint64_t srcSliceStride = (effBpi > 0ull) ? effBpi : (effBpr * numRows);
+            if (!EncodeTranscodeBcBufferToTextureLocked(
+                    ctx,
+                    staging,
+                    stagingOff,
+                    effBpr,
+                    srcSliceStride,
+                    it->second.pixelFormat,
+                    dstTex,
+                    slice,
+                    mip_level,
+                    x,
+                    effY,
+                    z,
+                    width,
+                    effH,
+                    depth)) {
+                return RBX_METAL_ERR_INTERNAL;
+            }
+            uint64_t boundSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+            it->second.lastActiveCmdTag = ctx->activeCmdTag;
+            it->second.lastUsedCmdSeq = boundSeq;
+            rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, dstTex);
+            return RBX_METAL_OK;
+        }
+
         NSUInteger bpr = static_cast<NSUInteger>(effBpr);
         NSUInteger imgStride = (dstType == MTLTextureType3D || depth > 1u) ? static_cast<NSUInteger>(effBpi) : 0u;
         MTLBlitOption blitOpts = MTLBlitOptionNone;
@@ -3429,7 +3700,7 @@ rbx_metal_status_t rbx_metal_texture_readback_2d(
             return RBX_METAL_ERR_UNSUPPORTED;
         }
         uint32_t blockW = 1u, blockH = 1u, blockBytes = 0u;
-        if (!rbx_metal::GetPixelFormatBlockLayout(it->second.pixelFormat, blockW, blockH, blockBytes) || blockBytes == 0u) {
+        if (!rbx_metal::GetBackingPixelFormatBlockLayout(ctx, it->second.pixelFormat, blockW, blockH, blockBytes) || blockBytes == 0u) {
             return RBX_METAL_ERR_UNSUPPORTED;
         }
         NSUInteger mipW = std::max<NSUInteger>(1u, [srcTex width] >> mip_level);
@@ -3704,14 +3975,20 @@ rbx_metal_status_t rbx_metal_texture_copy(
         bool dDepth = rbx_metal::IsDepthOrStencilPixelFormat(dit->second.pixelFormat);
         bool sComp = rbx_metal::IsCompressedPixelFormat(sit->second.pixelFormat);
         bool dComp = rbx_metal::IsCompressedPixelFormat(dit->second.pixelFormat);
+        bool sEmuBc = rbx_metal::IsEmulatedBcFormat(ctx, sit->second.pixelFormat);
+        bool dEmuBc = rbx_metal::IsEmulatedBcFormat(ctx, dit->second.pixelFormat);
         if (sDepth != dDepth) {
             return RBX_METAL_ERR_UNSUPPORTED;
         }
         uint32_t sBW = 1u, sBH = 1u, sBB = 0u;
         uint32_t dBW = 1u, dBH = 1u, dBB = 0u;
+        uint32_t sBackBW = 1u, sBackBH = 1u, sBackBB = 0u;
+        uint32_t dBackBW = 1u, dBackBH = 1u, dBackBB = 0u;
         if (!rbx_metal::GetPixelFormatBlockLayout(sit->second.pixelFormat, sBW, sBH, sBB) ||
             !rbx_metal::GetPixelFormatBlockLayout(dit->second.pixelFormat, dBW, dBH, dBB) ||
-            sBB == 0u || dBB == 0u) {
+            !rbx_metal::GetBackingPixelFormatBlockLayout(ctx, sit->second.pixelFormat, sBackBW, sBackBH, sBackBB) ||
+            !rbx_metal::GetBackingPixelFormatBlockLayout(ctx, dit->second.pixelFormat, dBackBW, dBackBH, dBackBB) ||
+            sBB == 0u || dBB == 0u || sBackBB == 0u || dBackBB == 0u) {
             return RBX_METAL_ERR_UNSUPPORTED;
         }
         NSUInteger sW = std::max<NSUInteger>(1u, [sTex width] >> src_level);
@@ -3803,6 +4080,12 @@ rbx_metal_status_t rbx_metal_texture_copy(
                     return RBX_METAL_ERR_INTERNAL;
                 }
             } else {
+                if (sEmuBc && !dComp && (sBackBW != sBW || sBackBB != sBB)) {
+                    return RBX_METAL_ERR_UNSUPPORTED;
+                }
+                if (sComp && dComp && (sBackBW != dBackBW || sBackBH != dBackBH || sBackBB != dBackBB)) {
+                    return RBX_METAL_ERR_UNSUPPORTED;
+                }
                 uint32_t blocksX = sComp ? ((width + sBW - 1u) / sBW) : width;
                 uint32_t blocksY = sComp ? ((height + sBH - 1u) / sBH) : height;
                 uint32_t dstW = (sComp && dComp)
@@ -3838,8 +4121,18 @@ rbx_metal_status_t rbx_metal_texture_copy(
                 if (!rbx_metal::EncodeCopyTextureToBufferLocked(
                         ctx, sTex, src_slice, src_level, MTLOriginMake(src_x, src_y, src_z),
                         MTLSizeMake(width, height, depth), tmp, 0ull,
-                        static_cast<NSUInteger>(tmpBpr), bpiArg, MTLBlitOptionNone) ||
-                    !rbx_metal::EncodeCopyBufferToTextureLocked(
+                        static_cast<NSUInteger>(tmpBpr), bpiArg, MTLBlitOptionNone)) {
+                    return RBX_METAL_ERR_INTERNAL;
+                }
+                if (!sComp && dEmuBc) {
+                    if (!EncodeTranscodeBcBufferToTextureLocked(
+                            ctx, tmp, 0ull, tmpBpr, tmpBpi,
+                            dit->second.pixelFormat, dTex,
+                            dst_slice, dst_level, dst_x, dst_y, dst_z,
+                            dstW, dstH, depth)) {
+                        return RBX_METAL_ERR_INTERNAL;
+                    }
+                } else if (!rbx_metal::EncodeCopyBufferToTextureLocked(
                         ctx, /*preload=*/false, tmp, 0ull,
                         static_cast<NSUInteger>(tmpBpr), bpiArg, MTLSizeMake(dstW, dstH, depth),
                         dTex, dst_slice, dst_level, MTLOriginMake(dst_x, dst_y, dst_z), MTLBlitOptionNone)) {
@@ -3856,7 +4149,7 @@ rbx_metal_status_t rbx_metal_texture_copy(
             return RBX_METAL_OK;
         }
 
-        if (sBW != dBW || sBH != dBH || sBB != dBB) {
+        if (sBackBW != dBackBW || sBackBH != dBackBH || sBackBB != dBackBB) {
             return RBX_METAL_ERR_UNSUPPORTED;
         }
         if (static_cast<NSUInteger>(src_x) + width > sW ||
@@ -3867,11 +4160,11 @@ rbx_metal_status_t rbx_metal_texture_copy(
             static_cast<NSUInteger>(dst_z) + depth > dD) {
             return RBX_METAL_ERR_INVALID_ARG;
         }
-        if (sBW > 1u || sBH > 1u) {
-            if ((src_x % sBW) != 0u || (src_y % sBH) != 0u ||
-                (dst_x % sBW) != 0u || (dst_y % sBH) != 0u ||
-                ((width % sBW) != 0u && static_cast<NSUInteger>(src_x) + width != sW && static_cast<NSUInteger>(dst_x) + width != dW) ||
-                ((height % sBH) != 0u && static_cast<NSUInteger>(src_y) + height != sH && static_cast<NSUInteger>(dst_y) + height != dH)) {
+        if (sBackBW > 1u || sBackBH > 1u) {
+            if ((src_x % sBackBW) != 0u || (src_y % sBackBH) != 0u ||
+                (dst_x % sBackBW) != 0u || (dst_y % sBackBH) != 0u ||
+                ((width % sBackBW) != 0u && static_cast<NSUInteger>(src_x) + width != sW && static_cast<NSUInteger>(dst_x) + width != dW) ||
+                ((height % sBackBH) != 0u && static_cast<NSUInteger>(src_y) + height != sH && static_cast<NSUInteger>(dst_y) + height != dH)) {
                 return RBX_METAL_ERR_INVALID_ARG;
             }
         }
@@ -4141,7 +4434,7 @@ rbx_metal_status_t rbx_metal_texture_copy_to_buffer(
             return RBX_METAL_ERR_UNSUPPORTED;
         }
         uint32_t blockW = 1u, blockH = 1u, blockBytes = 0u;
-        if (!rbx_metal::GetPixelFormatBlockLayout(sit->second.pixelFormat, blockW, blockH, blockBytes) || blockBytes == 0u) {
+        if (!rbx_metal::GetBackingPixelFormatBlockLayout(ctx, sit->second.pixelFormat, blockW, blockH, blockBytes) || blockBytes == 0u) {
             return RBX_METAL_ERR_UNSUPPORTED;
         }
         NSUInteger mipW = std::max<NSUInteger>(1u, [sTex width] >> level);

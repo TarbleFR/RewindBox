@@ -20,7 +20,7 @@
 static NSString *const kMenuButtonIdentifier = @"rewindbox.s2arm.menu";
 // The engine's brief overlay (S2Arm hud.m s2a_hud_brief_show): a UILabel added to the game view with this identifier.
 static NSString *const kEngineOverlayIdentifier = @"hud.brief";
-static NSTimeInterval const kTick = 0.1;
+static NSTimeInterval const kTick = 1.0 / 30.0;
 
 static NSDictionary<NSString *, NSString *> *EnglishStrings(void) {
   return @{
@@ -171,6 +171,169 @@ static UIColor *S2ArmThermalColor(NSProcessInfoThermalState state) {
 }
 #endif
 
+static BOOL S2ArmIsGamepadSynthesizedPress(UIPress *press) {
+  if (!press) return NO;
+  if (@available(iOS 13.4, *)) {
+    if (press.key != nil) return NO;
+  }
+  switch (press.type) {
+    case UIPressTypeMenu:
+    case UIPressTypeSelect:
+    case UIPressTypeUpArrow:
+    case UIPressTypeDownArrow:
+    case UIPressTypeLeftArrow:
+    case UIPressTypeRightArrow:
+    case UIPressTypePlayPause:
+      return YES;
+    default:
+      return NO;
+  }
+}
+
+static NSSet<UIPress *> *S2ArmFilterGamepadPresses(NSSet<UIPress *> *presses) {
+  if (!presses.count) return presses;
+  NSMutableSet<UIPress *> *kept = nil;
+  for (UIPress *press in presses) {
+    if (S2ArmIsGamepadSynthesizedPress(press)) {
+      if (!kept) kept = [presses mutableCopy];
+      [kept removeObject:press];
+    }
+  }
+  return kept ?: presses;
+}
+
+@interface S2ArmMenuItem : NSObject
+@property(nonatomic, copy) NSString *title;
+@property(nonatomic, copy, nullable) NSString *detail;
+@property(nonatomic, copy, nullable) NSString *symbolName;
+@property(nonatomic, assign) BOOL destructive;
+@property(nonatomic, copy) void (^handler)(void);
+@end
+
+@implementation S2ArmMenuItem
+@end
+
+@interface S2ArmMenuNavigationController : UINavigationController <UIAdaptivePresentationControllerDelegate>
+@property(nonatomic, copy, nullable) dispatch_block_t onDismissed;
+@end
+
+@implementation S2ArmMenuNavigationController
+
+- (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(nullable UIPressesEvent *)event {
+  NSSet<UIPress *> *filtered = S2ArmFilterGamepadPresses(presses);
+  if (!filtered.count) return;
+  [super pressesBegan:filtered withEvent:event];
+}
+
+- (void)pressesChanged:(NSSet<UIPress *> *)presses withEvent:(nullable UIPressesEvent *)event {
+  NSSet<UIPress *> *filtered = S2ArmFilterGamepadPresses(presses);
+  if (!filtered.count) return;
+  [super pressesChanged:filtered withEvent:event];
+}
+
+- (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(nullable UIPressesEvent *)event {
+  NSSet<UIPress *> *filtered = S2ArmFilterGamepadPresses(presses);
+  if (!filtered.count) return;
+  [super pressesEnded:filtered withEvent:event];
+}
+
+- (void)pressesCancelled:(NSSet<UIPress *> *)presses withEvent:(nullable UIPressesEvent *)event {
+  NSSet<UIPress *> *filtered = S2ArmFilterGamepadPresses(presses);
+  if (!filtered.count) return;
+  [super pressesCancelled:filtered withEvent:event];
+}
+
+- (void)presentationControllerDidDismiss:(UIPresentationController *)presentationController {
+  (void)presentationController;
+  if (self.onDismissed) self.onDismissed();
+}
+
+@end
+
+@interface S2ArmMenuTableViewController : UITableViewController
+@property(nonatomic, copy) NSArray<NSArray<S2ArmMenuItem *> *> *sections;
+@property(nonatomic, copy, nullable) dispatch_block_t onResume;
+- (instancetype)initWithTitle:(NSString *)title
+                  resumeTitle:(NSString *)resumeTitle
+                     sections:(NSArray<NSArray<S2ArmMenuItem *> *> *)sections
+                     onResume:(dispatch_block_t)onResume;
+@end
+
+@implementation S2ArmMenuTableViewController
+
+- (instancetype)initWithTitle:(NSString *)title
+                  resumeTitle:(NSString *)resumeTitle
+                     sections:(NSArray<NSArray<S2ArmMenuItem *> *> *)sections
+                     onResume:(dispatch_block_t)onResume {
+  if ((self = [super initWithStyle:UITableViewStyleInsetGrouped])) {
+    self.title = title;
+    _sections = [sections copy];
+    _onResume = [onResume copy];
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:resumeTitle
+                                         style:UIBarButtonItemStyleDone
+                                        target:self
+                                        action:@selector(resumeTapped)];
+  }
+  return self;
+}
+
+- (void)viewDidLoad {
+  [super viewDidLoad];
+  self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+  self.tableView.backgroundColor = [UIColor colorWithRed:0.08 green:0.08 blue:0.10 alpha:1.0];
+  self.tableView.separatorColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+  self.tableView.rowHeight = UITableViewAutomaticDimension;
+  self.tableView.estimatedRowHeight = 52.0;
+}
+
+- (void)resumeTapped {
+  if (self.onResume) self.onResume();
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+  (void)tableView;
+  return (NSInteger)self.sections.count;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+  (void)tableView;
+  if (section < 0 || section >= (NSInteger)self.sections.count) return 0;
+  return (NSInteger)self.sections[(NSUInteger)section].count;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+  static NSString *const kCellId = @"S2ArmMenuCell";
+  UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:kCellId];
+  if (!cell) {
+    cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:kCellId];
+  }
+  S2ArmMenuItem *item = self.sections[(NSUInteger)indexPath.section][(NSUInteger)indexPath.row];
+  cell.backgroundColor = [UIColor colorWithRed:0.14 green:0.14 blue:0.18 alpha:1.0];
+  cell.textLabel.text = item.title;
+  cell.textLabel.numberOfLines = 0;
+  cell.textLabel.textColor = item.destructive ? UIColor.systemRedColor : UIColor.whiteColor;
+  cell.detailTextLabel.text = item.detail;
+  cell.detailTextLabel.textColor = [UIColor colorWithWhite:0.72 alpha:1.0];
+  cell.imageView.image = item.symbolName.length ? [UIImage systemImageNamed:item.symbolName] : nil;
+  cell.imageView.tintColor = item.destructive
+      ? UIColor.systemRedColor
+      : [UIColor colorWithRed:0.62 green:0.52 blue:1.0 alpha:1.0];
+  cell.accessoryType = item.destructive ? UITableViewCellAccessoryNone : UITableViewCellAccessoryDisclosureIndicator;
+  return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+  [tableView deselectRowAtIndexPath:indexPath animated:YES];
+  if (indexPath.section < 0 || indexPath.section >= (NSInteger)self.sections.count) return;
+  NSArray<S2ArmMenuItem *> *rows = self.sections[(NSUInteger)indexPath.section];
+  if (indexPath.row < 0 || indexPath.row >= (NSInteger)rows.count) return;
+  S2ArmMenuItem *item = rows[(NSUInteger)indexPath.row];
+  if (item.handler) item.handler();
+}
+
+@end
+
 @interface S2ArmSessionMenu ()
 @property(nonatomic, weak) UIViewController *viewController;
 @property(nonatomic, copy) NSDictionary<NSString *, NSString *> *strings;
@@ -184,6 +347,10 @@ static UIColor *S2ArmThermalColor(NSProcessInfoThermalState state) {
 @property(nonatomic, weak, nullable) UIViewController *presented;
 @property(nonatomic, assign) BOOL comboHeld;
 @property(nonatomic, assign) BOOL stopping;
+@property(nonatomic, assign) BOOL gamePaused;
+@property(nonatomic, assign) s2a_rb_guest_set_paused_fn setPausedFn;
+@property(nonatomic, assign) BOOL setPausedLookedUp;
+@property(nonatomic, strong, nullable) NSMapTable<GCController *, id> *savedGamepadHandlers;
 #if RB_S2ARM_HAS_TRANSLATION
 @property(nonatomic, strong, nullable) RBTranslationSessionHandle *translationSession;
 @property(nonatomic, strong, nullable) S2ArmLiveTelemetry *liveTelemetry;
@@ -372,6 +539,86 @@ static UIView *_Nullable S2ArmFindMetalSubview(UIView *view) {
 #endif
   if (self.presented && self.presented.presentingViewController) [self.presented dismissViewControllerAnimated:NO completion:nil];
   self.presented = nil;
+  [self setGamePaused:NO];
+}
+
+- (void)setGamePaused:(BOOL)paused {
+  if (_gamePaused == paused) return;
+  _gamePaused = paused;
+  if (!self.setPausedLookedUp) {
+    self.setPausedLookedUp = YES;
+    self.setPausedFn = (s2a_rb_guest_set_paused_fn)dlsym(RTLD_DEFAULT, S2A_RB_GUEST_SET_PAUSED);
+  }
+  if (self.setPausedFn) {
+    (void)self.setPausedFn(paused ? 1 : 0);
+  } else if (paused) {
+    // Older pinned S2ArmEngine.framework without patch 0494: detach GCController valueChangedHandler
+    // so menu navigation never leaks button presses into the running game.
+    NSMapTable<GCController *, id> *saved = [NSMapTable weakToStrongObjectsMapTable];
+    for (GCController *controller in GCController.controllers) {
+      GCExtendedGamepad *pad = controller.extendedGamepad;
+      if (!pad || !pad.valueChangedHandler) continue;
+      [saved setObject:[pad.valueChangedHandler copy] forKey:controller];
+      pad.valueChangedHandler = nil;
+    }
+    self.savedGamepadHandlers = saved;
+  } else if (self.savedGamepadHandlers) {
+    for (GCController *controller in self.savedGamepadHandlers) {
+      GCExtendedGamepadValueChangedHandler handler = [self.savedGamepadHandlers objectForKey:controller];
+      if (controller.extendedGamepad && !controller.extendedGamepad.valueChangedHandler && handler) {
+        controller.extendedGamepad.valueChangedHandler = handler;
+      }
+    }
+    self.savedGamepadHandlers = nil;
+  }
+#if RB_S2ARM_HAS_TRANSLATION
+  [self.translationSession setPaused:paused];
+#endif
+}
+
+- (void)resumeEngineForStop {
+  // Release guest thread freeze / GPU hold before s2a_rb_guest_stop parks or shuts down,
+  // while keeping saved controller handlers detached during teardown.
+  self.savedGamepadHandlers = nil;
+  if (!_gamePaused) return;
+  _gamePaused = NO;
+  if (!self.setPausedLookedUp) {
+    self.setPausedLookedUp = YES;
+    self.setPausedFn = (s2a_rb_guest_set_paused_fn)dlsym(RTLD_DEFAULT, S2A_RB_GUEST_SET_PAUSED);
+  }
+  if (self.setPausedFn) {
+    (void)self.setPausedFn(0);
+  }
+}
+
+- (void)handleMenuDismissed {
+  UIViewController *root = self.presented;
+  self.presented = nil;
+#if RB_S2ARM_HAS_TRANSLATION
+  [RBMenuGamepadNavigator detachFromMenuRoot:root];
+#else
+  (void)root;
+#endif
+  if (!self.stopping) {
+    [self setGamePaused:NO];
+  }
+}
+
+- (void)closeMenuAndResume {
+  UIViewController *host = self.viewController;
+  UIViewController *presented = self.presented;
+  if (!presented) {
+    [self handleMenuDismissed];
+    return;
+  }
+  __weak S2ArmSessionMenu *weakSelf = self;
+  if (host && host.presentedViewController == presented && !presented.isBeingDismissed) {
+    [host dismissViewControllerAnimated:YES completion:^{
+      [weakSelf handleMenuDismissed];
+    }];
+  } else {
+    [self handleMenuDismissed];
+  }
 }
 
 - (void)watchControllerCombo {
@@ -402,7 +649,12 @@ static UIView *_Nullable S2ArmFindMetalSubview(UIView *view) {
     [self.timer invalidate];
     self.timer = nil;
   }
-  if (held && !self.comboHeld && self.viewController.presentedViewController == nil) [self showMenu];
+  if (self.presented && self.viewController.presentedViewController == nil && !self.presented.isBeingPresented) {
+    [self handleMenuDismissed];
+  }
+  if (held && !self.comboHeld && !self.stopping && self.presented == nil && self.viewController.presentedViewController == nil) {
+    [self showMenu];
+  }
   self.comboHeld = held;
 }
 
@@ -568,14 +820,18 @@ static BOOL S2ArmJsonBool(NSDictionary<NSString *, id> *dict, NSString *key, BOO
 
 #pragma mark - menus
 
-- (BOOL)present:(UIViewController *)controller {
-  UIViewController *host = self.viewController;
-  if (!host || self.stopping) return NO;
-  if (host.presentedViewController) {
-    // One of ours is up: replace it. Something of the engine is up (its own settings, saves): leave it alone.
-    if (host.presentedViewController != self.presented) return NO;
-    [host dismissViewControllerAnimated:NO completion:nil];
+- (void)presentAlert:(UIViewController *)alert onPresenter:(UIViewController *)presenter {
+  UIPopoverPresentationController *popover = alert.popoverPresentationController;
+  if (popover) {
+    popover.sourceView = presenter.view;
+    popover.sourceRect = CGRectMake(CGRectGetMidX(presenter.view.bounds), CGRectGetMidY(presenter.view.bounds), 1, 1);
   }
+  [presenter presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)finishPresenting:(UIViewController *)controller onHost:(UIViewController *)host {
+  if (!host || self.stopping) return;
+  [self setGamePaused:YES];
   UIPopoverPresentationController *popover = controller.popoverPresentationController;
   if (popover) {   // iPad: anchor the action sheet on the button
     popover.sourceView = self.button ?: host.view;
@@ -584,50 +840,108 @@ static BOOL S2ArmJsonBool(NSDictionary<NSString *, id> *dict, NSString *key, BOO
   self.presented = controller;
   [host presentViewController:controller animated:YES completion:nil];
 #if RB_S2ARM_HAS_TRANSLATION
-  [RBMenuGamepadNavigator attachToMenuRoot:controller onRequestClose:nil];
+  __weak S2ArmSessionMenu *weakSelf = self;
+  [RBMenuGamepadNavigator attachToMenuRoot:controller onRequestClose:^{
+    [weakSelf closeMenuAndResume];
+  }];
 #endif
+}
+
+- (BOOL)present:(UIViewController *)controller {
+  UIViewController *host = self.viewController;
+  if (!host || self.stopping) return NO;
+  if (host.presentedViewController) {
+    // One of ours is up: replace it or stack an alert on top. Something of the engine is up (its own settings, saves): leave it alone.
+    if (host.presentedViewController != self.presented) return NO;
+    if ([controller isKindOfClass:UIAlertController.class] &&
+        [self.presented isKindOfClass:S2ArmMenuNavigationController.class]) {
+      UIViewController *topPresenter = self.presented;
+      while (topPresenter.presentedViewController && !topPresenter.presentedViewController.isBeingDismissed) {
+        topPresenter = topPresenter.presentedViewController;
+      }
+      if ([topPresenter isKindOfClass:UIAlertController.class]) {
+        UIViewController *alertParent = topPresenter.presentingViewController ?: self.presented;
+        __weak S2ArmSessionMenu *weakSelf = self;
+        [alertParent dismissViewControllerAnimated:NO completion:^{
+          S2ArmSessionMenu *menu = weakSelf;
+          if (!menu || menu.stopping) return;
+          [menu presentAlert:controller onPresenter:alertParent];
+        }];
+        return YES;
+      }
+      [self presentAlert:controller onPresenter:topPresenter];
+      return YES;
+    }
+    __weak S2ArmSessionMenu *weakSelf = self;
+    [host dismissViewControllerAnimated:NO completion:^{
+      S2ArmSessionMenu *menu = weakSelf;
+      if (!menu || menu.stopping) return;
+      [menu finishPresenting:controller onHost:host];
+    }];
+    return YES;
+  }
+  [self finishPresenting:controller onHost:host];
   return YES;
 }
 
 - (void)showMenu {
-  // An overlay changes the measured scenario. Keep the game running and retain
-  // the partial evidence, but never silently compare this window with a clean one.
+  // An overlay changes the measured scenario. Retain the partial evidence,
+  // but never silently compare this window with a clean one.
   s2a_rb_guest_benchmark_fn benchmark = (s2a_rb_guest_benchmark_fn)dlsym(RTLD_DEFAULT, S2A_RB_GUEST_BENCHMARK);
   if (benchmark) (void)benchmark(3, NULL, NULL, 0);
-  UIAlertController *sheet = [UIAlertController alertControllerWithTitle:[self text:@"menu.title"]
-                                                                 message:nil
-                                                          preferredStyle:UIAlertControllerStyleActionSheet];
   __weak S2ArmSessionMenu *weakSelf = self;
   NSString *gid = self.gameId;
   BOOL overlayOn = S2ArmSettingsPerformanceOverlay(gid);
-  [sheet addAction:[UIAlertAction actionWithTitle:[self text:overlayOn ? @"menu.performanceOff" : @"menu.performanceOn"]
-                                            style:UIAlertActionStyleDefault
-                                          handler:^(UIAlertAction *action) {
-                                            S2ArmSettingsSetPerformanceOverlay(gid, !overlayOn);   // the game's profile, else global
-                                            [weakSelf applyOverlay];
-                                          }]];
-  // Graphics settings are hidden in this pull-down menu (S2Arm already exposes game graphics settings);
+
+  NSMutableArray<S2ArmMenuItem *> *mainItems = [NSMutableArray array];
+
+  S2ArmMenuItem *overlayItem = [S2ArmMenuItem new];
+  overlayItem.title = [self text:overlayOn ? @"menu.performanceOff" : @"menu.performanceOn"];
+  overlayItem.symbolName = @"speedometer";
+  overlayItem.handler = ^{
+    S2ArmSettingsSetPerformanceOverlay(gid, !overlayOn);   // the game's profile, else global
+    [weakSelf applyOverlay];
+    [weakSelf closeMenuAndResume];
+  };
+  [mainItems addObject:overlayItem];
+
+  // Graphics settings are hidden in this in-game menu (S2Arm already exposes game graphics settings);
   // keep the menu focused on returning to RewindBox, overlay, translation, and benchmark.
 #if RB_S2ARM_HAS_TRANSLATION
   if (self.translationSession) {
-    NSString *trTitle = RBTranslationMenuTitle(nil);
-    NSString *trSummary = RBTranslationMenuSummary(self.gameId, nil);
-    NSString *label = [NSString stringWithFormat:@"%@: %@", trTitle, trSummary];
-    [sheet addAction:[UIAlertAction actionWithTitle:label
-                                              style:UIAlertActionStyleDefault
-                                            handler:^(UIAlertAction *action) { [weakSelf showTranslationSettings]; }]];
+    S2ArmMenuItem *trItem = [S2ArmMenuItem new];
+    trItem.title = RBTranslationMenuTitle(nil);
+    trItem.detail = RBTranslationMenuSummary(self.gameId, nil);
+    trItem.symbolName = @"globe";
+    trItem.handler = ^{ [weakSelf showTranslationSettings]; };
+    [mainItems addObject:trItem];
   }
 #endif
   if (benchmark && [[self benchmarkStatus][@"available"] boolValue]) {
-    [sheet addAction:[UIAlertAction actionWithTitle:[self text:@"menu.benchmark"]
-                                              style:UIAlertActionStyleDefault
-                                            handler:^(UIAlertAction *action) { [weakSelf showBenchmark]; }]];
+    S2ArmMenuItem *benchItem = [S2ArmMenuItem new];
+    benchItem.title = [self text:@"menu.benchmark"];
+    benchItem.symbolName = @"gauge.with.dots.needle.67percent";
+    benchItem.handler = ^{ [weakSelf showBenchmark]; };
+    [mainItems addObject:benchItem];
   }
-  [sheet addAction:[UIAlertAction actionWithTitle:[self text:@"menu.quit"]
-                                            style:UIAlertActionStyleDestructive
-                                          handler:^(UIAlertAction *action) { [weakSelf confirmQuit]; }]];
-  [sheet addAction:[UIAlertAction actionWithTitle:[self text:@"menu.resume"] style:UIAlertActionStyleCancel handler:nil]];
-  [self present:sheet];
+
+  S2ArmMenuItem *quitItem = [S2ArmMenuItem new];
+  quitItem.title = [self text:@"menu.quit"];
+  quitItem.symbolName = @"rectangle.portrait.and.arrow.right";
+  quitItem.destructive = YES;
+  quitItem.handler = ^{ [weakSelf confirmQuit]; };
+
+  S2ArmMenuTableViewController *tableVC =
+      [[S2ArmMenuTableViewController alloc] initWithTitle:[self text:@"menu.title"]
+                                              resumeTitle:[self text:@"menu.resume"]
+                                                 sections:@[ mainItems, @[ quitItem ] ]
+                                                 onResume:^{ [weakSelf closeMenuAndResume]; }];
+  S2ArmMenuNavigationController *nav = [[S2ArmMenuNavigationController alloc] initWithRootViewController:tableVC];
+  nav.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+  nav.modalPresentationStyle = UIModalPresentationPageSheet;
+  nav.presentationController.delegate = nav;
+  nav.onDismissed = ^{ [weakSelf handleMenuDismissed]; };
+  [self present:nav];
 }
 
 #if RB_S2ARM_HAS_TRANSLATION
@@ -635,12 +949,24 @@ static BOOL S2ArmJsonBool(NSDictionary<NSString *, id> *dict, NSString *key, BOO
   if (!self.translationSession) return;
   [self.translationSession setPaused:YES];
   __weak S2ArmSessionMenu *weakSelf = self;
-  __block __weak UINavigationController *weakNav = nil;
+  UINavigationController *existingNav =
+      [self.presented isKindOfClass:S2ArmMenuNavigationController.class]
+          ? (UINavigationController *)self.presented
+          : nil;
+  __block __weak UINavigationController *weakNav = existingNav;
   UIViewController *settingsVC = [self.translationSession
       makeSettingsViewControllerWithOnDismiss:^{
-        [weakSelf.translationSession setPaused:NO];
+        S2ArmSessionMenu *menu = weakSelf;
+        if (menu && !menu.gamePaused) {
+          [menu.translationSession setPaused:NO];
+        }
       }
       onCloseAndResume:^{
+        S2ArmSessionMenu *menu = weakSelf;
+        if (menu && menu.presented != nil) {
+          [menu closeMenuAndResume];
+          return;
+        }
         UINavigationController *navToDismiss = weakNav;
         if (navToDismiss != nil) {
           [navToDismiss dismissViewControllerAnimated:YES completion:^{
@@ -650,6 +976,10 @@ static BOOL S2ArmJsonBool(NSDictionary<NSString *, id> *dict, NSString *key, BOO
           [weakSelf.translationSession setPaused:NO];
         }
       }];
+  if (existingNav != nil) {
+    [existingNav pushViewController:settingsVC animated:YES];
+    return;
+  }
   UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:settingsVC];
   weakNav = nav;
   nav.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
@@ -729,14 +1059,32 @@ static BOOL S2ArmJsonBool(NSDictionary<NSString *, id> *dict, NSString *key, BOO
         [NSUserDefaults.standardUserDefaults setObject:scenario forKey:scenarioKey];
       }
     };
-    UIViewController *presenter = dialog.presentingViewController;
-    if (presenter) [presenter dismissViewControllerAnimated:YES completion:start];
-    else dispatch_async(dispatch_get_main_queue(), ^{
-      // A missing presenter is not proof that the dismissal animation ended.
-      // Refuse this attempt if its dialog still covers the game.
-      if (!dialog.viewIfLoaded.window) start();
-      else [weakSelf benchmarkMessage:[weakSelf text:@"menu.benchmarkFailed"]];
-    });
+    UIViewController *host = menu.viewController;
+    if (host && host.presentedViewController != nil) {
+      [host dismissViewControllerAnimated:YES completion:^{
+        [weakSelf handleMenuDismissed];
+        start();
+      }];
+    } else {
+      UIViewController *presenter = dialog.presentingViewController;
+      if (presenter) {
+        [presenter dismissViewControllerAnimated:YES completion:^{
+          [weakSelf handleMenuDismissed];
+          start();
+        }];
+      } else {
+        dispatch_async(dispatch_get_main_queue(), ^{
+          // A missing presenter is not proof that the dismissal animation ended.
+          // Refuse this attempt if its dialog still covers the game.
+          if (!dialog.viewIfLoaded.window) {
+            [weakSelf handleMenuDismissed];
+            start();
+          } else {
+            [weakSelf benchmarkMessage:[weakSelf text:@"menu.benchmarkFailed"]];
+          }
+        });
+      }
+    }
   }]];
   [self present:alert];
 }
@@ -944,6 +1292,7 @@ static double S2ArmJSONDouble(id value) {
                                             S2ArmSessionMenu *menu = weakSelf;
                                             if (!menu || menu.stopping) return;
                                             menu.stopping = YES;   // no further menu: the session ends, then the host dismisses
+                                            [menu resumeEngineForStop];
                                             if (menu.stop) menu.stop();
                                           }]];
   [self present:alert];

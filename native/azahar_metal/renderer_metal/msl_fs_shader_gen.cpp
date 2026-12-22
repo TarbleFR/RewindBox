@@ -215,6 +215,7 @@ public:
             AnalyzeUsage(is_shadow);
         }
         result.used_tex_mask = used_tex_mask;
+        result.uses_lighting = emit_lighting;
 
         out += MSLFragmentPreamble;
         // Series 16: omit normquat (16 B) + view (12 B) from GuestStageIn when lighting is unused,
@@ -265,7 +266,7 @@ public:
             const bool need_lut_lf =
                 emit_lighting || (config.texture.fog_mode == TexturingRegs::FogMode::Fog);
             if (need_lut_lf) {
-                out += ",\n    device const float2* lut_lf [[buffer(3)]]";
+                out += ",\n    device const half2* lut_lf [[buffer(3)]]";
             }
             if (emit_proctex) {
                 out += ",\n    device const float2* lut_rg [[buffer(4)]]"
@@ -671,27 +672,27 @@ private:
 
     void DefineLightingHelpers() {
         out += R"(
-static inline float LookupLightingLUT(device const float2* lut_lf, constant FSUniformData& fs,
-                                      int lut_index, int index, float delta) {
+static inline half LookupLightingLUT(device const half2* lut_lf, constant FSUniformData& fs,
+                                     int lut_index, int index, half delta) {
     int lut_off = fs.lighting_lut_offset[lut_index >> 2][lut_index & 3];
-    float2 entry = lut_lf[lut_off + index];
+    half2 entry = lut_lf[lut_off + index];
     return fma(entry.y, delta, entry.x);
 }
 
-static inline float LookupLightingLUTUnsigned(device const float2* lut_lf, constant FSUniformData& fs,
-                                              int lut_index, float pos) {
+static inline half LookupLightingLUTUnsigned(device const half2* lut_lf, constant FSUniformData& fs,
+                                             int lut_index, float pos) {
     float scaled = saturate(pos) * 256.0f;
     float idx_f = clamp(floor(scaled), 0.0f, 255.0f);
-    return LookupLightingLUT(lut_lf, fs, lut_index, int(idx_f), scaled - idx_f);
+    return LookupLightingLUT(lut_lf, fs, lut_index, int(idx_f), half(scaled - idx_f));
 }
 
-static inline float LookupLightingLUTSigned(device const float2* lut_lf, constant FSUniformData& fs,
-                                            int lut_index, float pos) {
+static inline half LookupLightingLUTSigned(device const half2* lut_lf, constant FSUniformData& fs,
+                                           int lut_index, float pos) {
     float scaled = clamp(pos, -1.0f, 1.0f) * 128.0f;
     float idx_f = clamp(floor(scaled), -128.0f, 127.0f);
     int idx = int(idx_f);
     if (idx < 0) idx += 256;
-    return LookupLightingLUT(lut_lf, fs, lut_index, idx, scaled - idx_f);
+    return LookupLightingLUT(lut_lf, fs, lut_index, idx, half(scaled - idx_f));
 }
 )";
     }
@@ -732,6 +733,12 @@ static inline half CompareShadow(uint pixel, uint z) {
     return (d <= z) ? 0.0h : (half(s) * half(1.0h / 255.0h));
 }
 
+static inline half4 CompareShadow4(uint4 pixels, uint z) {
+    uint4 d = pixels >> 8u;
+    uint4 s = pixels & 0xFFu;
+    return select(half4(s) * half(1.0h / 255.0h), half4(0.0h), d <= z);
+}
+
 static inline half MixShadow2(half4 s, half2 a) {
     half2 t = mix(s.xy, s.zw, a.yy);
     return mix(t.x, t.y, a.x);
@@ -755,11 +762,19 @@ static inline half SampleShadow2D(texture2d<uint> shadow_tex, float2 uv, float w
                 out += "    if (!isfinite(uv.x) || !isfinite(uv.y)) return 1.0h;\n";
             }
             out += R"(    int2 dims = int2(int(shadow_tex.get_width()), int(shadow_tex.get_height()));
-    uint z = uint(max(0, int(min(abs(w), 1.0f) * float(0xFFFFFF)) - shadow_texture_bias));
     float2 coord = float2(dims) * uv - float2(0.5f);
     float2 coord_floor = floor(coord);
-    half2 f = half2(coord - coord_floor);
     int2 i = int2(coord_floor);
+    if (i.x < -1 || i.y < -1 || i.x >= dims.x || i.y >= dims.y) {
+        return 1.0h;
+    }
+    uint z = uint(max(0, int(min(abs(w), 1.0f) * float(0xFFFFFF)) - shadow_texture_bias));
+    half2 f = half2(coord - coord_floor);
+    if (i.x >= 0 && i.y >= 0 && i.x + 1 < dims.x && i.y + 1 < dims.y) {
+        constexpr sampler sh_gather_smp(coord::normalized, address::clamp_to_edge, filter::nearest);
+        uint4 px = shadow_tex.gather(sh_gather_smp, (coord_floor + float2(1.0f)) / float2(dims));
+        return MixShadow2(CompareShadow4(uint4(px.w, px.z, px.x, px.y), z), f);
+    }
     half4 s = half4(
         SampleShadow2DTexel(shadow_tex, i, dims, z),
         SampleShadow2DTexel(shadow_tex, i + int2(1, 0), dims, z),
@@ -809,12 +824,18 @@ static inline half SampleShadowCube(texture2d_array<uint> shadow_cube, float2 uv
     float2 coord = float2(size) * (uv / max(w, 1e-12f) * float2(0.5f) + float2(0.5f)) - float2(0.5f);
     float2 coord_floor = floor(coord);
     half2 f = half2(coord - coord_floor);
+    int2 i = int2(coord_floor);
+    if (i.x >= 0 && i.y >= 0 && i.x + 1 < size.x && i.y + 1 < size.y) {
+        constexpr sampler sh_gather_smp(coord::normalized, address::clamp_to_edge, filter::nearest);
+        uint4 px = shadow_cube.gather(sh_gather_smp, (coord_floor + float2(1.0f)) / float2(size), face);
+        return MixShadow2(CompareShadow4(uint4(px.w, px.z, px.x, px.y), z), f);
+    }
     int2 cmin = int2(0);
     int2 cmax = max(size - int2(1, 1), int2(0));
-    int2 i00 = clamp(int2(coord_floor), cmin, cmax);
-    int2 i10 = clamp(int2(coord_floor) + int2(1, 0), cmin, cmax);
-    int2 i01 = clamp(int2(coord_floor) + int2(0, 1), cmin, cmax);
-    int2 i11 = clamp(int2(coord_floor) + int2(1, 1), cmin, cmax);
+    int2 i00 = clamp(i, cmin, cmax);
+    int2 i10 = clamp(i + int2(1, 0), cmin, cmax);
+    int2 i01 = clamp(i + int2(0, 1), cmin, cmax);
+    int2 i11 = clamp(i + int2(1, 1), cmin, cmax);
     half4 s = half4(
         CompareShadow(shadow_cube.read(uint2(i00), face).x, z),
         CompareShadow(shadow_cube.read(uint2(i10), face).x, z),
@@ -1196,11 +1217,11 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
             }
         }
 
-        out += "    float3 normal = quaternion_rotate_unnorm(in.normquat, surface_normal);\n";
+        out += "    half3 normal = half3(quaternion_rotate_unnorm(in.normquat, surface_normal));\n";
         if (need_tangent) {
-            out += "    float3 tangent = quaternion_rotate_unnorm(in.normquat, surface_tangent);\n";
+            out += "    half3 tangent = half3(quaternion_rotate_unnorm(in.normquat, surface_tangent));\n";
         }
-        out += "    float3 view_norm = in.view * rsqrt(max(dot(in.view, in.view), 1e-12f));\n";
+        out += "    half3 view_norm = half3(in.view * rsqrt(max(dot(in.view, in.view), 1e-12f)));\n";
 
         if (lighting.enable_shadow) {
             const std::string stex = TexValExpr(lighting.shadow_selector.Value());
@@ -1247,11 +1268,11 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
             (use_rb && lighting.lut_rb.type == LightingRegs::LightingLutInput::NV) ||
             (any_fr && lighting.lut_fr.type == LightingRegs::LightingLutInput::NV);
         if (any_nv) {
-            out += "    float nv_dot = dot(normal, view_norm);\n";
+            out += "    half nv_dot = dot(normal, view_norm);\n";
         }
 
         auto scale_lut = [](f32 scale, const std::string& expr) -> std::string {
-            return (scale == 1.0f) ? expr : fmt::format("({:.6f}f * {})", scale, expr);
+            return (scale == 1.0f) ? expr : fmt::format("({:.6f}h * {})", scale, expr);
         };
 
         auto get_lut_val = [&](LightingRegs::LightingSampler smp, bool two_sided_diffuse,
@@ -1279,18 +1300,24 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                 idx = "sp_dot";
                 break;
             case LightingRegs::LightingLutInput::CP:
-                idx = need_tangent ? "cp_dot" : "0.0f";
+                idx = need_tangent ? "cp_dot" : "0.0h";
                 break;
             default:
-                idx = "0.0f";
+                idx = "0.0h";
                 break;
             }
             if (abs_in) {
                 idx = two_sided_diffuse ? fmt::format("abs({})", idx)
-                                        : fmt::format("max({}, 0.0f)", idx);
+                                        : fmt::format("max({}, 0.0h)", idx);
                 return fmt::format("LookupLightingLUTUnsigned(lut_lf, fs, {}, {})", smp_idx, idx);
             }
             return fmt::format("LookupLightingLUTSigned(lut_lf, fs, {}, {})", smp_idx, idx);
+        };
+
+        auto is_half_input = [](LightingRegs::LightingLutInput in_type) noexcept -> bool {
+            return in_type == LightingRegs::LightingLutInput::NH ||
+                   in_type == LightingRegs::LightingLutInput::VH ||
+                   in_type == LightingRegs::LightingLutInput::CP;
         };
 
         for (u32 li = 0; li < lighting.src_num; ++li) {
@@ -1319,72 +1346,127 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
             const bool needs_half_norm = need_nh_dot || need_vh_dot || need_cp_dot;
             const bool needs_geo =
                 uses_secondary_frag && (lc.geometric_factor_0 || lc.geometric_factor_1);
+            const bool spot_needs_half = use_spot && is_half_input(lighting.lut_sp.type);
+            const bool fr_needs_half = use_fr && is_half_input(lighting.lut_fr.type);
+            const bool has_atten = lc.dist_atten_enable || use_spot;
+            const bool has_early_atten = lc.dist_atten_enable || (use_spot && !spot_needs_half);
+            // When attenuation evaluates to 0, diffuse + ambient + specular contributions for this
+            // light are mathematically 0. Skip half_vector/half_norm and all specular LUT loads.
+            const bool gate_on_atten = has_early_atten && !fr_needs_half;
+            const bool spec_uses_lut = use_d0 || use_d1 || use_rr || use_rg || use_rb;
+            // When clamp_highlights is enabled, sign(dot_product) == 0 for back-facing surfaces
+            // (dot_product == 0), so skipping specular LUT loads & half_norm is mathematically exact.
+            const bool gate_spec_on_dot =
+                uses_secondary_frag && lighting.clamp_highlights && (spec_uses_lut || needs_geo) &&
+                !spot_needs_half && !fr_needs_half;
+
+            auto emit_half_vectors = [&](const char* ind) {
+                if (needs_half_norm || needs_geo) {
+                    out += fmt::format("{}half3 half_vector = view_norm + light_vector;\n", ind);
+                }
+                if (needs_half_norm) {
+                    out += fmt::format(
+                        "{}half3 half_norm = half_vector * rsqrt(max(dot(half_vector, half_vector), 1e-4h));\n",
+                        ind);
+                }
+                if (need_nh_dot) {
+                    out += fmt::format("{}half nh_dot = dot(normal, half_norm);\n", ind);
+                }
+                if (need_vh_dot) {
+                    out += fmt::format("{}half vh_dot = dot(view_norm, half_norm);\n", ind);
+                }
+                if (need_cp_dot) {
+                    out += fmt::format("{}half cp_dot = dot(half_norm - normal * nh_dot, tangent);\n",
+                                       ind);
+                }
+            };
 
             out += "    {\n";
             // Directional lights without distance attenuation are pre-normalized on CPU in
             // RasterizerAccelerated::SyncDrawUniforms, saving per-fragment normalize() ALU!
             if (lc.directional && !lc.dist_atten_enable) {
-                out += fmt::format("        float3 light_vector = {}.position;\n", lsrc);
+                out += fmt::format("        half3 light_vector = half3({}.position);\n", lsrc);
             } else {
                 out += lc.directional
-                           ? fmt::format("        float3 light_vector = {}.position;\n", lsrc)
-                           : fmt::format("        float3 light_vector = {}.position + in.view;\n", lsrc);
+                           ? fmt::format("        float3 lv_f = {}.position;\n", lsrc)
+                           : fmt::format("        float3 lv_f = {}.position + in.view;\n", lsrc);
                 if (lc.dist_atten_enable) {
-                    out += "        float lv_len_sq = dot(light_vector, light_vector);\n"
+                    out += "        float lv_len_sq = dot(lv_f, lv_f);\n"
                            "        float lv_inv_len = rsqrt(max(lv_len_sq, 1e-12f));\n"
                            "        float light_distance = lv_len_sq * lv_inv_len;\n"
-                           "        light_vector *= lv_inv_len;\n";
+                           "        half3 light_vector = half3(lv_f * lv_inv_len);\n";
                 } else {
-                    out += "        light_vector = normalize(light_vector);\n";
+                    out += "        half3 light_vector = half3(normalize(lv_f));\n";
                 }
             }
 
             if (need_sp_dot) {
-                out += fmt::format("        float sp_dot = dot(light_vector, float3({}.spot_direction));\n",
+                out += fmt::format("        half sp_dot = dot(light_vector, half3({}.spot_direction));\n",
                                    lsrc);
             }
-            if (needs_half_norm || needs_geo) {
-                out += "        float3 half_vector = view_norm + light_vector;\n";
-            }
-            if (needs_half_norm) {
-                out += "        float3 half_norm = half_vector * rsqrt(max(dot(half_vector, half_vector), 1e-12f));\n";
-            }
-            if (need_nh_dot) {
-                out += "        float nh_dot = dot(normal, half_norm);\n";
-            }
-            if (need_vh_dot) {
-                out += "        float vh_dot = dot(view_norm, half_norm);\n";
-            }
-            if (need_cp_dot) {
-                out += "        float cp_dot = dot(half_norm - normal * nh_dot, tangent);\n";
-            }
-            out += "        float ln_dot = dot(light_vector, normal);\n";
+            out += "        half ln_dot = dot(light_vector, normal);\n";
             out += lc.two_sided_diffuse
-                       ? "        float dot_product = abs(ln_dot);\n"
-                       : "        float dot_product = max(ln_dot, 0.0f);\n";
+                       ? "        half dot_product = abs(ln_dot);\n"
+                       : "        half dot_product = max(ln_dot, 0.0h);\n";
 
-            std::string atten_expr;
-            if (lc.dist_atten_enable) {
-                const auto dsmp =
-                    static_cast<u32>(LightingRegs::DistanceAttenuationSampler(lc.num));
-                atten_expr = fmt::format(
-                    "LookupLightingLUTUnsigned(lut_lf, fs, {}, saturate(fma({}.dist_atten_scale, "
-                    "light_distance, {}.dist_atten_bias)))",
-                    dsmp, lsrc, lsrc);
+            if (!gate_on_atten && !gate_spec_on_dot) {
+                emit_half_vectors("        ");
             }
-            if (use_spot) {
-                const std::string sp_expr = scale_lut(
+
+            if (has_atten) {
+                std::string dist_expr;
+                if (lc.dist_atten_enable) {
+                    const auto dsmp =
+                        static_cast<u32>(LightingRegs::DistanceAttenuationSampler(lc.num));
+                    dist_expr = fmt::format(
+                        "LookupLightingLUTUnsigned(lut_lf, fs, {}, saturate(fma({}.dist_atten_scale, "
+                        "light_distance, {}.dist_atten_bias)))",
+                        dsmp, lsrc, lsrc);
+                }
+                std::string spot_expr;
+                if (use_spot) {
+                    spot_expr = scale_lut(
+                        lighting.lut_sp.GetScale(),
+                        get_lut_val(LightingRegs::SpotlightAttenuationSampler(lc.num),
+                                    lc.two_sided_diffuse != 0, lighting.lut_sp.type,
+                                    lighting.lut_sp.abs_input));
+                }
+                if (lc.dist_atten_enable && use_spot && !spot_needs_half) {
+                    out += fmt::format("        half _atten = {};\n", dist_expr);
+                    out += fmt::format("        if (_atten != 0.0h) {{ _atten *= {}; }}\n", spot_expr);
+                } else if (lc.dist_atten_enable && use_spot) {
+                    // spot_needs_half: half_vector is computed below if gate_on_atten is true
+                    out += fmt::format("        half _atten = {};\n", dist_expr);
+                } else if (lc.dist_atten_enable) {
+                    out += fmt::format("        half _atten = {};\n", dist_expr);
+                } else {
+                    out += fmt::format("        half _atten = {};\n", spot_expr);
+                }
+            }
+
+            if (gate_on_atten) {
+                out += "        if (_atten != 0.0h) {\n";
+                if (!gate_spec_on_dot) {
+                    emit_half_vectors("            ");
+                }
+                if (lc.dist_atten_enable && use_spot && spot_needs_half) {
+                    const std::string spot_expr = scale_lut(
+                        lighting.lut_sp.GetScale(),
+                        get_lut_val(LightingRegs::SpotlightAttenuationSampler(lc.num),
+                                    lc.two_sided_diffuse != 0, lighting.lut_sp.type,
+                                    lighting.lut_sp.abs_input));
+                    out += fmt::format("            _atten *= {};\n", spot_expr);
+                }
+            } else if (lc.dist_atten_enable && use_spot && spot_needs_half) {
+                const std::string spot_expr = scale_lut(
                     lighting.lut_sp.GetScale(),
                     get_lut_val(LightingRegs::SpotlightAttenuationSampler(lc.num),
                                 lc.two_sided_diffuse != 0, lighting.lut_sp.type,
                                 lighting.lut_sp.abs_input));
-                atten_expr = atten_expr.empty() ? sp_expr
-                                                : fmt::format("({} * {})", atten_expr, sp_expr);
+                out += fmt::format("        _atten *= {};\n", spot_expr);
             }
-            const bool has_atten = !atten_expr.empty();
-            if (has_atten) {
-                out += fmt::format("        half _atten = half({});\n", atten_expr);
-            }
+
+            const char* ind = gate_on_atten ? "            " : "        ";
 
             if (uses_primary_frag) {
                 const char* sp =
@@ -1393,25 +1475,34 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                         : "";
                 if (has_atten) {
                     out += fmt::format(
-                        "        diffuse_sum.rgb = fma(fma(half3({0}.diffuse), "
-                        "half3(half(dot_product)){1}, half3({0}.ambient)), half3(_atten), "
+                        "{0}diffuse_sum.rgb = fma(fma(half3({1}.diffuse), "
+                        "half3(dot_product){2}, half3({1}.ambient)), half3(_atten), "
                         "diffuse_sum.rgb);\n",
-                        lsrc, sp);
+                        ind, lsrc, sp);
                 } else {
                     out += fmt::format(
-                        "        diffuse_sum.rgb += fma(half3({0}.diffuse), "
-                        "half3(half(dot_product)){1}, half3({0}.ambient));\n",
-                        lsrc, sp);
+                        "{0}diffuse_sum.rgb += fma(half3({1}.diffuse), "
+                        "half3(dot_product){2}, half3({1}.ambient));\n",
+                        ind, lsrc, sp);
                 }
             }
 
             if (uses_secondary_frag) {
-                if (needs_geo) {
-                    out += "        float geo_factor = dot(half_vector, half_vector);\n"
-                           "        geo_factor = (geo_factor == 0.0f) ? 0.0f : min(dot_product / "
-                           "geo_factor, 1.0f);\n";
+                if (gate_spec_on_dot) {
+                    out += fmt::format("{}if (dot_product > 0.0h) {{\n", ind);
                 }
-                std::string d0 = "1.0f";
+                const std::string sind = gate_spec_on_dot ? (std::string(ind) + "    ") : std::string(ind);
+                if (gate_spec_on_dot) {
+                    emit_half_vectors(sind.c_str());
+                }
+                if (needs_geo) {
+                    out += fmt::format(
+                        "{0}half geo_factor = dot(half_vector, half_vector);\n"
+                        "{0}geo_factor = (geo_factor == 0.0h) ? 0.0h : min(dot_product / "
+                        "geo_factor, 1.0h);\n",
+                        sind);
+                }
+                std::string d0 = "1.0h";
                 if (use_d0) {
                     d0 = scale_lut(
                         lighting.lut_d0.GetScale(),
@@ -1420,10 +1511,10 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                                     lighting.lut_d0.abs_input));
                 }
                 if (lc.geometric_factor_0) {
-                    d0 = (d0 == "1.0f") ? "geo_factor" : fmt::format("({} * geo_factor)", d0);
+                    d0 = (d0 == "1.0h") ? "geo_factor" : fmt::format("({} * geo_factor)", d0);
                 }
 
-                std::string d1 = "1.0f";
+                std::string d1 = "1.0h";
                 if (use_d1) {
                     d1 = scale_lut(
                         lighting.lut_d1.GetScale(),
@@ -1432,12 +1523,12 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                                     lighting.lut_d1.abs_input));
                 }
                 if (lc.geometric_factor_1) {
-                    d1 = (d1 == "1.0f") ? "geo_factor" : fmt::format("({} * geo_factor)", d1);
+                    d1 = (d1 == "1.0h") ? "geo_factor" : fmt::format("({} * geo_factor)", d1);
                 }
 
                 std::string refl_expr = "half3(1.0h)";
                 if (use_rr || use_rg || use_rb) {
-                    std::string rr = "1.0f";
+                    std::string rr = "1.0h";
                     if (use_rr) {
                         rr = scale_lut(
                             lighting.lut_rr.GetScale(),
@@ -1445,11 +1536,11 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                                         lc.two_sided_diffuse != 0, lighting.lut_rr.type,
                                         lighting.lut_rr.abs_input));
                     }
-                    out += fmt::format("        half _rr = half({});\n", rr);
+                    out += fmt::format("{}half _rr = {};\n", sind, rr);
                     std::string rg = "_rr";
                     if (use_rg) {
                         out += fmt::format(
-                            "        half _rg = half({});\n",
+                            "{}half _rg = {};\n", sind,
                             scale_lut(lighting.lut_rg.GetScale(),
                                       get_lut_val(LightingRegs::LightingSampler::ReflectGreen,
                                                   lc.two_sided_diffuse != 0, lighting.lut_rg.type,
@@ -1459,7 +1550,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                     std::string rb = "_rr";
                     if (use_rb) {
                         out += fmt::format(
-                            "        half _rb = half({});\n",
+                            "{}half _rb = {};\n", sind,
                             scale_lut(lighting.lut_rb.GetScale(),
                                       get_lut_val(LightingRegs::LightingSampler::ReflectBlue,
                                                   lc.two_sided_diffuse != 0, lighting.lut_rb.type,
@@ -1470,38 +1561,47 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                 }
 
                 out += fmt::format(
-                    "        half3 _spec = half({0}) * half3({1}.specular_0) + "
-                    "(half({2}) * {3}) * half3({1}.specular_1);\n",
-                    d0, lsrc, d1, refl_expr);
+                    "{0}half3 _spec = ({1}) * half3({2}.specular_0) + "
+                    "(({3}) * {4}) * half3({2}.specular_1);\n",
+                    sind, d0, lsrc, d1, refl_expr);
 
                 std::string spec_mul;
-                if (lighting.clamp_highlights) {
-                    spec_mul = "half(sign(dot_product))";
+                if (lighting.clamp_highlights && !gate_spec_on_dot) {
+                    spec_mul = "sign(dot_product)";
                 }
                 if (has_atten) {
                     spec_mul = spec_mul.empty() ? "_atten" : fmt::format("({} * _atten)", spec_mul);
                 }
                 if (lighting.enable_shadow && lighting.shadow_secondary && lc.shadow_enable) {
                     if (spec_mul.empty()) {
-                        out += "        specular_sum.rgb = fma(_spec, shadow.rgb, specular_sum.rgb);\n";
+                        out += fmt::format(
+                            "{}specular_sum.rgb = fma(_spec, shadow.rgb, specular_sum.rgb);\n",
+                            sind);
                     } else {
                         out += fmt::format(
-                            "        specular_sum.rgb = fma(_spec * half3({}), shadow.rgb, "
+                            "{}specular_sum.rgb = fma(_spec * half3({}), shadow.rgb, "
                             "specular_sum.rgb);\n",
-                            spec_mul);
+                            sind, spec_mul);
                     }
                 } else if (!spec_mul.empty()) {
                     out += fmt::format(
-                        "        specular_sum.rgb = fma(_spec, half3({}), specular_sum.rgb);\n",
+                        "{}specular_sum.rgb = fma(_spec, half3({}), specular_sum.rgb);\n", sind,
                         spec_mul);
                 } else {
-                    out += "        specular_sum.rgb += _spec;\n";
+                    out += fmt::format("{}specular_sum.rgb += _spec;\n", sind);
                 }
+                if (gate_spec_on_dot) {
+                    out += fmt::format("{}}}\n", ind);
+                }
+            }
+
+            if (gate_on_atten) {
+                out += "        }\n";
             }
 
             if (use_fr) {
                 out += fmt::format(
-                    "        half _fr = half({});\n",
+                    "        half _fr = {};\n",
                     scale_lut(lighting.lut_fr.GetScale(),
                               get_lut_val(LightingRegs::LightingSampler::Fresnel,
                                           lc.two_sided_diffuse != 0, lighting.lut_fr.type,
@@ -1913,9 +2013,9 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
         out += config.texture.fog_flip ? "    float fog_index = (1.0f - depth) * 128.0f;\n"
                                        : "    float fog_index = depth * 128.0f;\n";
         out += "    float fog_i = clamp(floor(fog_index), 0.0f, 127.0f);\n"
-               "    float fog_f = fog_index - fog_i;\n"
-               "    float2 fog_entry = lut_lf[int(fog_i) + fs.fog_lut_offset];\n"
-               "    half fog_factor = half(saturate(fma(fog_entry.y, fog_f, fog_entry.x)));\n"
+               "    half fog_f = half(fog_index - fog_i);\n"
+               "    half2 fog_entry = lut_lf[int(fog_i) + fs.fog_lut_offset];\n"
+               "    half fog_factor = saturate(fma(fog_entry.y, fog_f, fog_entry.x));\n"
                "    combiner_output.rgb = mix(half3(fs.fog_color), combiner_output.rgb, fog_factor);\n";
     }
 
@@ -1924,8 +2024,11 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                "    uint sh_s = uint(float(saturate(combiner_output.g)) * 255.0f);\n"
                "    uint2 sh_coord = uint2(in.position.xy);\n"
                "    uint old_sh = shadow_buffer.read(sh_coord).x;\n"
-               "    shadow_buffer.write(uint4(UpdateShadow(old_sh, sh_d, sh_s, "
-               "fs.shadow_bias_constant, fs.shadow_bias_linear), 0u, 0u, 0u), sh_coord);\n";
+               "    uint new_sh = UpdateShadow(old_sh, sh_d, sh_s, "
+               "fs.shadow_bias_constant, fs.shadow_bias_linear);\n"
+               "    if (new_sh != old_sh) {\n"
+               "        shadow_buffer.write(uint4(new_sh, 0u, 0u, 0u), sh_coord);\n"
+               "    }\n";
     }
 
     std::string BlendFactorExpr(FramebufferRegs::BlendFactor f, bool is_alpha) {

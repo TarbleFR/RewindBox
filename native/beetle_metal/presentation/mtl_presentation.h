@@ -235,6 +235,7 @@ private:
     uint32_t fiLumaSlot_ = 0;
     uint32_t fiHalfCursor_ = 0;
     uint32_t fiLastPrevHalfIdx_ = 0;
+    uint32_t fiLastCurrHalfIdx_ = 0;
     uint32_t fiSnapCursor_ = 0;
     uint32_t fiLastSyncSnapIdx_ = 0;
     bool fiHasPrev_ = false;
@@ -256,6 +257,7 @@ private:
         bool hasBloom = false;
         PSXPostUniforms pu{};
         id<MTLTexture> prevHalfTex = nil;
+        id<MTLTexture> currHalfTex = nil;
         id<MTLTexture> midTex = nil;
         id<MTLTexture> currTex = nil;
         id<MTLTexture> motionTex = nil;
@@ -320,6 +322,8 @@ private:
     uint32_t fiRateStepBackoff_ = 0;
     uint32_t fiRateHealthyStreak_ = 0;
     uint32_t fiRateGraceFrames_ = 0;
+    uint32_t fiResumeGraceFrames_ = 0;
+    std::atomic<bool> fiPendingResumeGrace_{false};
     uint8_t fiLastMode_ = 0;
     uint8_t fiLastTargetHz_ = 0;
     std::atomic<uint32_t> maxDisplayHz_{120u};
