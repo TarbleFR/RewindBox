@@ -342,6 +342,7 @@ from adapt_freeze_relief_async_checkpoint_memory_bounds_and_pacing import apply 
 from adapt_metal_rhi_foundation import apply as adapt_metal_rhi_foundation
 from adapt_lightningjit_arm64_quasinative import apply as adapt_lightningjit_arm64_quasinative
 from adapt_short_cache_duplicate_key_fix import apply as adapt_short_cache_duplicate_key_fix
+from adapt_memory_pressure_backoff import apply as adapt_memory_pressure_backoff
 
 
 def replace_once(path, old, new):
@@ -991,6 +992,7 @@ def main():
     adapted += adapt_metal_rhi_foundation(source)
     adapted += adapt_lightningjit_arm64_quasinative(source)
     adapted += adapt_short_cache_duplicate_key_fix(source)
+    adapted += adapt_memory_pressure_backoff(source)
     inputs['build-utils/melonx/prepare_embedded.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     adapter = Path(__file__).with_name('adapt_session.py')
     inputs['build-utils/melonx/adapt_session.py'] = hashlib.sha256(adapter.read_bytes()).hexdigest()
@@ -1204,7 +1206,8 @@ def main():
                  'adapt_freeze_relief_async_checkpoint_memory_bounds_and_pacing.py',
                  'adapt_metal_rhi_foundation.py',
                  'adapt_lightningjit_arm64_quasinative.py',
-                 'adapt_short_cache_duplicate_key_fix.py']:
+                 'adapt_short_cache_duplicate_key_fix.py',
+                 'adapt_memory_pressure_backoff.py']:
         adapter = Path(__file__).with_name(name)
         inputs['build-utils/melonx/' + name] = hashlib.sha256(adapter.read_bytes()).hexdigest()
     output = root / 'dist/melonx'

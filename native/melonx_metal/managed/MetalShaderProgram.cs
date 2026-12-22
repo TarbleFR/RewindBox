@@ -280,13 +280,26 @@ internal sealed partial class MetalCompileScheduler : IDisposable
         }
     }
 
+    private const ulong AotComfortableHeadroomBytes = 1024UL * 1024UL * 1024UL;
+
+    private static bool IsAotAllowedByMemory(bool isStageOnly, bool secondaryWorker)
+    {
+        int avail = HostMemoryBudget.DeviceAvailablePercent;
+        if (avail < 0) return true;
+        // On 8 GiB iOS devices, heavy titles sit at 6-7% system availability while still keeping
+        // 2.3-2.8 GiB of free process headroom. Allow zero-XPC archive AOT preload down to 5%
+        // whenever process headroom >= 1 GiB; keep strict 8/9/10% gates if headroom drops below 1 GiB.
+        bool ampleHeadroom = HostMemoryBudget.AvailableBytes >= AotComfortableHeadroomBytes;
+        int minAvail = secondaryWorker
+            ? (ampleHeadroom ? 8 : 10)
+            : (isStageOnly ? (ampleHeadroom ? 7 : 9) : (ampleHeadroom ? 5 : 8));
+        return avail >= minAvail;
+    }
+
     public void EnqueueAot(Func<bool> work)
     {
         if (_disposed || work == null) return;
-        // 8 GiB iOS runs normal gameplay at 10-14% system availability with 3.5+ GiB free app headroom;
-        // gate speculative AOT preload at < 8% (true memory pressure) rather than < 14%.
-        int avail = HostMemoryBudget.DeviceAvailablePercent;
-        if (avail >= 0 && avail < 8) return;
+        if (!IsAotAllowedByMemory(isStageOnly: false, secondaryWorker: false)) return;
         try
         {
             _aotQueue.Enqueue(work);
@@ -300,8 +313,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
     public void EnqueueAotStage(Func<bool> work)
     {
         if (_disposed || work == null) return;
-        int avail = HostMemoryBudget.DeviceAvailablePercent;
-        if (avail >= 0 && avail < 9) return;
+        if (!IsAotAllowedByMemory(isStageOnly: true, secondaryWorker: false)) return;
         try
         {
             _aotStageQueue.Enqueue(work);
@@ -346,8 +358,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
             {
                 if (workerIndex > 0)
                 {
-                    int preAvail = HostMemoryBudget.DeviceAvailablePercent;
-                    if (preAvail >= 0 && preAvail < 10)
+                    if (!IsAotAllowedByMemory(isStageOnly: false, secondaryWorker: true))
                     {
                         if (_shutdownCts.Token.WaitHandle.WaitOne(500)) return;
                         continue;
@@ -367,17 +378,16 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                 }
                 if (work == null) continue;
 
-                int minAvail = isStageOnly ? 9 : 8;
                 bool skipUnderPressure = false;
                 while (!_disposed && !_shutdownCts.IsCancellationRequested)
                 {
                     bool gameplay = _isGameplayActive?.Invoke() == true;
                     long quietMs = gameplay ? (isStageOnly ? 400L : 250L) : 50L;
-                    int avail = HostMemoryBudget.DeviceAvailablePercent;
-                    if (isStageOnly && avail >= 0 && avail < minAvail)
+                    bool memAllowed = IsAotAllowedByMemory(isStageOnly, secondaryWorker: false);
+                    if (isStageOnly && !memAllowed)
                     {
                         // Drop speculative stage-only hydration immediately under low memory so
-                        // heavy 3D titles (e.g. Hogwarts at 4-7% avail) never bloat or stall _aotQueue.
+                        // heavy 3D titles never bloat or stall _aotQueue.
                         skipUnderPressure = true;
                         break;
                     }
@@ -386,7 +396,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                         if (_shutdownCts.Token.WaitHandle.WaitOne(50)) return;
                         continue;
                     }
-                    if (avail < 0 || avail >= minAvail) break;
+                    if (memAllowed) break;
                     if (_shutdownCts.Token.WaitHandle.WaitOne(250)) return;
                 }
                 if (_disposed || _shutdownCts.IsCancellationRequested) return;
