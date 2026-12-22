@@ -1263,6 +1263,12 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
 }
 
 void RendererMetal::LimitFramesAheadOfGpu() {
+    // On 30 FPS games with MetalFX FI active, skipped duplicate VBlanks do not produce a new
+    // presented frame; counting them in LimitFramesInFlight(2) collapses effective GPU queue
+    // depth from 2 game frames to 1 and triggers sawtooth LimitInFlight stalls.
+    if (last_swap_was_skipped_dup) {
+        return;
+    }
     // Keep 2 in-flight frames aligned with Surface::MaxRingSlots = 2: cuts 1 frame of GPU
     // queue depth ahead of D24S8 readbacks and prevents +300..500 MiB RAM / ring-slot exhaustion.
     scheduler.LimitFramesInFlight(2);
@@ -1287,6 +1293,7 @@ void RendererMetal::SwapBuffers() {
         present_enhancer && present_enhancer->GetFrameInterpMode() != 0u;
     const bool skip_dup_for_fi = fi_requested && !updated && dups_since_unique < 10u;
     if ((!Settings::values.use_skip_duplicate_frames.GetValue() && !skip_dup_for_fi) || updated) {
+        last_swap_was_skipped_dup = false;
         const u32 dups_before = dups_since_unique;
         dups_since_unique = 0u;
         RenderToLayer((__bridge void*)main_layer, render_window.GetFramebufferLayout(),
@@ -1297,6 +1304,7 @@ void RendererMetal::SwapBuffers() {
         }
         Core::PerfStats::game_frames_updated = false;
     } else {
+        last_swap_was_skipped_dup = true;
         ++dups_since_unique;
         if (present_enhancer) {
             present_enhancer->NoteSkippedDuplicate(dups_since_unique);

@@ -184,6 +184,7 @@ private:
     std::vector<u8> fb_upload_scratch;
     PresentUniformData draw_info{};
     bool use_bicubic_present{false};
+    bool last_swap_was_skipped_dup{false};
     u32 dups_since_unique{0};
     double drawable_wait_ms{0.0};
     double render_flush_ms{0.0};

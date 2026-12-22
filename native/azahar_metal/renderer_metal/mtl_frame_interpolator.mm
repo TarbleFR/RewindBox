@@ -1884,13 +1884,50 @@ bool PresentEnhancer::ExecuteSplitFiPresent(
         {
             std::lock_guard<std::mutex> slk(async_snap_mutex);
             async_layer = layer;
+            // 3-pass snapshot slot selection avoiding cross-queue [q4 waitForEvent] stalls:
+            //   1. Prefer a slot already GPU-consumed by present_queue4 AND already displayed
+            //      (zero wait on q4 and preserves every unshown FIFO snapshot).
+            //   2. Otherwise pick an already GPU-consumed slot with the oldest seq (zero wait).
+            //   3. Fallback to the oldest in-flight slot != pacer_in_use_slot (shortest wait).
+            int pass1_idx = -1;
+            int pass2_idx = -1;
+            u64 pass2_min_seq = ~u64{0};
+            int pass3_idx = -1;
+            u64 pass3_min_seq = ~u64{0};
+            const u32 start = fi_snap_cursor % kFiSnapCount;
             for (u32 attempt = 0; attempt < kFiSnapCount; ++attempt) {
-                const u32 cand = fi_snap_cursor++ % kFiSnapCount;
-                if (static_cast<int>(cand) != pacer_in_use_slot) {
-                    snap_idx = cand;
+                const u32 cand = (start + attempt) % kFiSnapCount;
+                if (static_cast<int>(cand) == pacer_in_use_slot) {
+                    continue;
+                }
+                const u64 cseq = fi_consumed_seq[cand];
+                const bool gpu_consumed =
+                    (cseq == 0u) || !fi_consumed_event[cand] ||
+                    (fi_consumed_event[cand].signaledValue >= cseq);
+                const u64 snap_seq = async_snaps[cand].seq;
+                const bool already_displayed =
+                    (snap_seq == 0u) || (snap_seq <= last_completed_async_seq);
+                if (gpu_consumed && already_displayed) {
+                    pass1_idx = static_cast<int>(cand);
                     break;
                 }
+                if (gpu_consumed && (pass2_idx < 0 || snap_seq < pass2_min_seq)) {
+                    pass2_idx = static_cast<int>(cand);
+                    pass2_min_seq = snap_seq;
+                }
+                if (pass3_idx < 0 || snap_seq < pass3_min_seq) {
+                    pass3_idx = static_cast<int>(cand);
+                    pass3_min_seq = snap_seq;
+                }
             }
+            if (pass1_idx >= 0) {
+                snap_idx = static_cast<u32>(pass1_idx);
+            } else if (pass2_idx >= 0) {
+                snap_idx = static_cast<u32>(pass2_idx);
+            } else if (pass3_idx >= 0) {
+                snap_idx = static_cast<u32>(pass3_idx);
+            }
+            fi_snap_cursor = (snap_idx + 1u) % kFiSnapCount;
             async_snaps[snap_idx] = AsyncFiSnapshot{};
             wait_consumed_val = fi_consumed_seq[snap_idx];
         }
