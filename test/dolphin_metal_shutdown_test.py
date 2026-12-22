@@ -574,6 +574,14 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('i16vec4(round(f16vec4(texture(tex, coords, lod_bias)) * float16_t(255.0)))', patch_src)
         self.assertIn('ocol0.rgb = float3(prev.rgb >> i16vec3(int16_t(2))) / 63.0;', patch_src)
         self.assertIn('ocol0.rgb = float3(f16vec3(prev.rgb) * float16_t(1.0 / 255.0));', patch_src)
+        # Segment 57 Metal 4 early discard return + uniform subgroupAll alpha-test early-out contract
+        self.assertIn('def patch_metal_early_discard_shaders(root: Path) -> None:', patch_src)
+        self.assertIn('patch_metal_early_discard_shaders(root)', patch_src)
+        self.assertIn('#extension GL_KHR_shader_subgroup_vote : enable', patch_src)
+        self.assertIn('#define SUPPORTS_SUBGROUP_VOTE 1', patch_src)
+        self.assertIn('if (api_type == APIType::Metal && !uid_data->bounding_box)', patch_src)
+        self.assertIn('FindEarlyAlphaTestStage(uid_data, &early_alpha_reg)', patch_src)
+        self.assertIn('if (subgroupAll(!( ', patch_src)
 
 
 if __name__ == '__main__':
