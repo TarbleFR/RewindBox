@@ -638,6 +638,83 @@ static UITableView * _Nullable RBFindTableViewInViewController(UIViewController 
     return nil;
 }
 
+static BOOL RBScrollViewOverflowsVertically(UIScrollView * _Nullable sv) {
+    if (sv == nil) return NO;
+    const UIEdgeInsets inset = sv.adjustedContentInset;
+    const CGFloat totalH = sv.contentSize.height + inset.top + inset.bottom;
+    return (sv.bounds.size.height > 1.0 && totalH > sv.bounds.size.height + 1.0);
+}
+
+static UIScrollView * _Nullable RBFindScrollableAlertScrollView(UIView * _Nullable container,
+                                                                UIAlertController * _Nullable alert) {
+    if (alert == nil || !alert.isViewLoaded) return nil;
+    UIView *root = alert.view;
+    UIWindow *window = root.window;
+
+    // 1. Walk ALL ancestors of `container` up to the window (not stopping at alert.view,
+    // because iOS popover sheets may host the real scrolling container above alert.view).
+    // Prefer an ancestor UIScrollView that actually overflows vertically so a non-scrolling
+    // inner wrapper UIScrollView never shadows the real scrollable list.
+    UIScrollView *bestEnabledOverflow = nil;
+    UIScrollView *bestAnyOverflow = nil;
+    UIScrollView *firstAncestor = nil;
+    UIView *cursor = container.superview;
+    while (cursor != nil && cursor != window) {
+        if ([cursor isKindOfClass:[UIScrollView class]]) {
+            UIScrollView *sv = (UIScrollView *)cursor;
+            if (firstAncestor == nil) firstAncestor = sv;
+            if (RBScrollViewOverflowsVertically(sv)) {
+                if (sv.isScrollEnabled && bestEnabledOverflow == nil) {
+                    bestEnabledOverflow = sv;
+                } else if (bestAnyOverflow == nil) {
+                    bestAnyOverflow = sv;
+                }
+            }
+        }
+        cursor = cursor.superview;
+    }
+    if (bestEnabledOverflow != nil) return bestEnabledOverflow;
+    if (bestAnyOverflow != nil) return bestAnyOverflow;
+
+    // 2. Fallback BFS inside alert.view (and popover superview if distinct from window)
+    // to locate the vertically overflowing UIScrollView with the largest scrollable span.
+    UIView *scanRoot = root;
+    if (root.superview != nil && root.superview != window) {
+        scanRoot = root.superview;
+    }
+    UIScrollView *bestScanned = nil;
+    BOOL bestContainsTarget = NO;
+    CGFloat bestOverflow = 1.0;
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:scanRoot];
+    while (queue.count > 0) {
+        UIView *cur = queue.firstObject;
+        [queue removeObjectAtIndex:0];
+        if (!RBViewIsVisible(cur)) continue;
+        if ([cur isKindOfClass:[UIScrollView class]]) {
+            UIScrollView *sv = (UIScrollView *)cur;
+            const UIEdgeInsets inset = sv.adjustedContentInset;
+            const CGFloat overflow = (sv.contentSize.height + inset.top + inset.bottom) - sv.bounds.size.height;
+            if (sv.bounds.size.height > 1.0 && overflow > 1.0) {
+                const BOOL containsTarget = (container != nil && [container isDescendantOfView:sv]);
+                const BOOL better =
+                    (bestScanned == nil) ||
+                    (containsTarget && !bestContainsTarget) ||
+                    (containsTarget == bestContainsTarget &&
+                     ((sv.isScrollEnabled && !bestScanned.isScrollEnabled) ||
+                      (sv.isScrollEnabled == bestScanned.isScrollEnabled && overflow > bestOverflow + 1.0)));
+                if (better) {
+                    bestContainsTarget = containsTarget;
+                    bestOverflow = overflow;
+                    bestScanned = sv;
+                }
+            }
+        }
+        [queue addObjectsFromArray:cur.subviews];
+    }
+    if (bestScanned != nil) return bestScanned;
+    return firstAncestor;
+}
+
 static UIScrollView * _Nullable RBFindScrollViewInView(UIView * _Nullable root) {
     if (!RBViewIsVisible(root)) return nil;
     NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:root];
@@ -1218,8 +1295,13 @@ static BOOL RBAlertShouldFilterGamepadPresses(UIAlertController *alert) {
 
 - (void)applyRightStickScroll:(float)rightStickY deltaTime:(CFTimeInterval)dt {
     UIViewController *target = [self activeTargetViewController];
-    if (target == nil || [target isKindOfClass:[UIAlertController class]]) return;
-    UIScrollView *scrollView = RBFindTableViewInViewController(target) ?: RBFindScrollViewInView(target.viewIfLoaded);
+    if (target == nil) return;
+    UIScrollView *scrollView = nil;
+    if ([target isKindOfClass:[UIAlertController class]]) {
+        scrollView = RBFindScrollableAlertScrollView(nil, (UIAlertController *)target);
+    } else {
+        scrollView = RBFindTableViewInViewController(target) ?: RBFindScrollViewInView(target.viewIfLoaded);
+    }
     if (scrollView == nil) return;
 
     const CGFloat minOffsetY = -scrollView.adjustedContentInset.top;
@@ -1528,12 +1610,8 @@ static BOOL RBAlertShouldFilterGamepadPresses(UIAlertController *alert) {
     // Walk upward from the label to find the exclusive button container for this action.
     UIView *best = chosenLabel;
     UIView *cursor = chosenLabel.superview;
-    UIScrollView *enclosingScroll = nil;
     BOOL hitSharedContainer = NO;
     while (cursor != nil && cursor != root) {
-        if ([cursor isKindOfClass:[UIScrollView class]] && enclosingScroll == nil) {
-            enclosingScroll = (UIScrollView *)cursor;
-        }
         if (!hitSharedContainer) {
             for (UILabel *other in forbiddenLabels) {
                 if ([other isDescendantOfView:cursor]) {
@@ -1553,16 +1631,49 @@ static BOOL RBAlertShouldFilterGamepadPresses(UIAlertController *alert) {
         cursor = cursor.superview;
     }
     if (outScrollView != NULL) {
-        *outScrollView = enclosingScroll;
+        *outScrollView = RBFindScrollableAlertScrollView(best, alert);
     }
     return best;
+}
+
+- (NSArray<UIAlertAction *> *)navigableActionsForAlert:(UIAlertController *)alert {
+    NSArray<UIAlertAction *> *ordered = RBOrderedEnabledAlertActions(alert);
+    if (ordered.count <= 1 ||
+        alert.preferredStyle != UIAlertControllerStyleActionSheet ||
+        !alert.isViewLoaded ||
+        alert.view.window == nil ||
+        alert.popoverPresentationController == nil) {
+        return ordered;
+    }
+    // In popover ActionSheets on iOS, UIKit intentionally omits the UIAlertActionStyleCancel
+    // button view (tapping outside or pressing B cancels). Drop unrendered cancel actions
+    // from Up/Down focus cycling so wrapping Up from row 0 lands directly on the bottom
+    // visible action (e.g. "Close game") instead of an invisible ghost slot.
+    BOOL hasRenderedNonCancel = NO;
+    for (UIAlertAction *candidate in ordered) {
+        if (candidate.style != UIAlertActionStyleCancel &&
+            [self findPrimaryLabelInAlert:alert forTitle:candidate.title] != nil) {
+            hasRenderedNonCancel = YES;
+            break;
+        }
+    }
+    if (!hasRenderedNonCancel) return ordered;
+    NSMutableArray<UIAlertAction *> *visible = [NSMutableArray arrayWithCapacity:ordered.count];
+    for (UIAlertAction *candidate in ordered) {
+        if (candidate.style == UIAlertActionStyleCancel &&
+            [self findPrimaryLabelInAlert:alert forTitle:candidate.title] == nil) {
+            continue;
+        }
+        [visible addObject:candidate];
+    }
+    return visible.count > 0 ? visible : ordered;
 }
 
 - (void)syncFocusForAlert:(UIAlertController *)alert showRing:(BOOL)showRing {
     RBStripMenuPressRecognizersInView(alert.viewIfLoaded);
     RBStripMenuPressRecognizersInView(alert.viewIfLoaded.superview);
     RBStripMenuPressRecognizersInView(alert.presentationController.containerView);
-    NSArray<UIAlertAction *> *actions = RBOrderedEnabledAlertActions(alert);
+    NSArray<UIAlertAction *> *actions = [self navigableActionsForAlert:alert];
     if (actions.count == 0) {
         self.focusedAlertActionIndex = NSNotFound;
         self.focusView.hidden = YES;
@@ -1600,7 +1711,7 @@ static BOOL RBAlertShouldFilterGamepadPresses(UIAlertController *alert) {
         return;
     }
 
-    UIView *host = (scrollView != nil) ? scrollView : alert.view;
+    UIView *host = (scrollView != nil && [container isDescendantOfView:scrollView]) ? scrollView : alert.view;
     CGRect rect = [container convertRect:container.bounds toView:host];
     if ([container isKindOfClass:[UILabel class]]) {
         rect = CGRectInset(rect, -14.0, -8.0);
@@ -1689,7 +1800,7 @@ static BOOL RBAlertShouldFilterGamepadPresses(UIAlertController *alert) {
 
 - (BOOL)handleAction:(RBMenuGamepadAction)action onAlert:(UIAlertController *)alert {
     if (self.activatingAlert) return NO;
-    NSArray<UIAlertAction *> *actions = RBOrderedEnabledAlertActions(alert);
+    NSArray<UIAlertAction *> *actions = [self navigableActionsForAlert:alert];
 
     if (action == RBMenuGamepadActionBack) {
         UIAlertAction *cancel = nil;
@@ -1714,21 +1825,33 @@ static BOOL RBAlertShouldFilterGamepadPresses(UIAlertController *alert) {
 
     if (action == RBMenuGamepadActionUp || action == RBMenuGamepadActionLeft ||
         action == RBMenuGamepadActionPagePrevious) {
+        const NSInteger prevIdx = idx;
         idx = (idx - 1 + (NSInteger)actions.count) % (NSInteger)actions.count;
+        const BOOL wrapped = (idx > prevIdx);
         [self.alertFocusMap setObject:@(idx) forKey:alert];
         self.focusedAlertActionIndex = idx;
+        [self scrollFocusedAlertActionVisible:alert
+                                       action:actions[(NSUInteger)idx]
+                                      atIndex:idx
+                                   totalCount:(NSInteger)actions.count
+                                    largeJump:wrapped];
         [self syncFocusForAlert:alert showRing:self.controllerWasConnected];
-        [self scrollFocusedAlertActionVisible:alert action:actions[(NSUInteger)idx]];
         return YES;
     }
 
     if (action == RBMenuGamepadActionDown || action == RBMenuGamepadActionRight ||
         action == RBMenuGamepadActionPageNext) {
+        const NSInteger prevIdx = idx;
         idx = (idx + 1) % (NSInteger)actions.count;
+        const BOOL wrapped = (idx < prevIdx);
         [self.alertFocusMap setObject:@(idx) forKey:alert];
         self.focusedAlertActionIndex = idx;
+        [self scrollFocusedAlertActionVisible:alert
+                                       action:actions[(NSUInteger)idx]
+                                      atIndex:idx
+                                   totalCount:(NSInteger)actions.count
+                                    largeJump:wrapped];
         [self syncFocusForAlert:alert showRing:self.controllerWasConnected];
-        [self scrollFocusedAlertActionVisible:alert action:actions[(NSUInteger)idx]];
         return YES;
     }
 
@@ -1741,15 +1864,119 @@ static BOOL RBAlertShouldFilterGamepadPresses(UIAlertController *alert) {
     return NO;
 }
 
-- (void)scrollFocusedAlertActionVisible:(UIAlertController *)alert action:(UIAlertAction *)action {
+- (void)scrollFocusedAlertActionVisible:(UIAlertController *)alert
+                                 action:(UIAlertAction *)action
+                                atIndex:(NSInteger)idx
+                             totalCount:(NSInteger)totalCount
+                              largeJump:(BOOL)largeJump {
     UIScrollView *scrollView = nil;
     UIView *container = [self findActionContainerViewInAlert:alert
                                                    forAction:action
                                                outScrollView:&scrollView];
-    if (scrollView != nil && container != nil) {
-        CGRect rect = [container convertRect:container.bounds toView:scrollView];
-        [scrollView scrollRectToVisible:CGRectInset(rect, 0.0, -8.0) animated:YES];
+    if (scrollView == nil) {
+        scrollView = RBFindScrollableAlertScrollView(container, alert);
     }
+    if (scrollView == nil) return;
+
+    const BOOL pinTop = (idx <= 0);
+    const BOOL pinBottom = (totalCount > 0 && idx >= totalCount - 1);
+    const BOOL animated = (!largeJump && !self.currentActionIsRepeat);
+
+    // If UIKit hasn't realized the off-screen action label yet (e.g. UICollectionView-backed
+    // ActionSheet on iOS 26), jump the scroll container first so the view materializes.
+    if (container == nil) {
+        if ([scrollView isKindOfClass:[UICollectionView class]]) {
+            UICollectionView *cv = (UICollectionView *)scrollView;
+            NSInteger remaining = idx;
+            const NSInteger sections = cv.numberOfSections;
+            for (NSInteger s = 0; s < sections; ++s) {
+                const NSInteger items = [cv numberOfItemsInSection:s];
+                if (remaining < items) {
+                    UICollectionViewScrollPosition pos = UICollectionViewScrollPositionCenteredVertically;
+                    if (pinTop) pos = UICollectionViewScrollPositionTop;
+                    else if (pinBottom) pos = UICollectionViewScrollPositionBottom;
+                    [cv scrollToItemAtIndexPath:[NSIndexPath indexPathForItem:remaining inSection:s]
+                               atScrollPosition:pos
+                                       animated:NO];
+                    [cv layoutIfNeeded];
+                    break;
+                }
+                remaining -= items;
+            }
+        } else if (RBScrollViewOverflowsVertically(scrollView)) {
+            const UIEdgeInsets adjusted = scrollView.adjustedContentInset;
+            const CGFloat minOffsetY = -adjusted.top;
+            const CGFloat maxOffsetY = MAX(minOffsetY,
+                                           scrollView.contentSize.height - scrollView.bounds.size.height + adjusted.bottom);
+            CGFloat approxY = minOffsetY;
+            if (pinBottom) {
+                approxY = maxOffsetY;
+            } else if (!pinTop && totalCount > 1) {
+                approxY = minOffsetY + (maxOffsetY - minOffsetY) * ((CGFloat)idx / (CGFloat)(totalCount - 1));
+            }
+            [scrollView setContentOffset:CGPointMake(scrollView.contentOffset.x, approxY) animated:NO];
+            [scrollView layoutIfNeeded];
+        }
+        container = [self findActionContainerViewInAlert:alert
+                                               forAction:action
+                                           outScrollView:&scrollView];
+        if (scrollView == nil) {
+            scrollView = RBFindScrollableAlertScrollView(container, alert);
+        }
+        if (scrollView == nil || container == nil) return;
+    }
+
+    CGRect rect = [container convertRect:container.bounds toView:scrollView];
+    if (CGRectIsEmpty(rect)) return;
+
+    if (RBScrollViewOverflowsVertically(scrollView)) {
+        const UIEdgeInsets adjusted = scrollView.adjustedContentInset;
+        const CGFloat minOffsetY = -adjusted.top;
+        const CGFloat maxOffsetY = MAX(minOffsetY,
+                                       scrollView.contentSize.height - scrollView.bounds.size.height + adjusted.bottom);
+        const CGFloat curY = scrollView.contentOffset.y;
+        const CGFloat pad = 12.0;
+        CGFloat targetY = curY;
+        BOOL needsScroll = NO;
+
+        if (pinTop) {
+            targetY = minOffsetY;
+            const CGFloat visibleBottomAtTop = minOffsetY + scrollView.bounds.size.height - adjusted.bottom - pad;
+            if (CGRectGetMaxY(rect) > visibleBottomAtTop) {
+                targetY = MIN(maxOffsetY, MAX(minOffsetY, CGRectGetMinY(rect) - adjusted.top - pad));
+            }
+            needsScroll = (fabs(curY - targetY) > 1.0);
+        } else if (pinBottom) {
+            const CGFloat rowBottomTarget = CGRectGetMaxY(rect) - scrollView.bounds.size.height + adjusted.bottom + pad;
+            const CGFloat rowTopLimit = CGRectGetMinY(rect) - adjusted.top - pad;
+            CGFloat desired = MAX(maxOffsetY, rowBottomTarget);
+            if (desired > rowTopLimit) {
+                desired = MAX(rowBottomTarget, rowTopLimit);
+            }
+            targetY = MIN(maxOffsetY, MAX(minOffsetY, desired));
+            needsScroll = (fabs(curY - targetY) > 1.0);
+        } else {
+            const CGFloat visibleTop = curY + adjusted.top + pad;
+            const CGFloat visibleBottom = curY + scrollView.bounds.size.height - adjusted.bottom - pad;
+            if (CGRectGetMinY(rect) < visibleTop - 0.5) {
+                targetY = MIN(maxOffsetY, MAX(minOffsetY, CGRectGetMinY(rect) - adjusted.top - pad));
+                needsScroll = (fabs(curY - targetY) > 1.0);
+            } else if (CGRectGetMaxY(rect) > visibleBottom + 0.5) {
+                targetY = MIN(maxOffsetY, MAX(minOffsetY, CGRectGetMaxY(rect) - scrollView.bounds.size.height + adjusted.bottom + pad));
+                needsScroll = (fabs(curY - targetY) > 1.0);
+            }
+        }
+
+        if (needsScroll) {
+            [scrollView setContentOffset:CGPointMake(scrollView.contentOffset.x, targetY) animated:animated];
+            if (!animated) {
+                [scrollView layoutIfNeeded];
+            }
+        }
+        return;
+    }
+
+    [scrollView scrollRectToVisible:CGRectInset(rect, 0.0, -8.0) animated:animated];
 }
 
 - (void)invokeAlertAction:(nullable UIAlertAction *)action onAlert:(UIAlertController *)alert {

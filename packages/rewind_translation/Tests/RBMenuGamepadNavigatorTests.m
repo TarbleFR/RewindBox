@@ -389,6 +389,59 @@
     [navigator detach];
 }
 
+- (void)testScrollableActionSheetRevealsBottomCloseGameActionAcrossNestedScrollViews {
+    [RBMenuGamepadNavigator installAlertActionSupport];
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"Hogwarts Legacy"
+                                                                   message:nil
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    NSArray<NSString *> *titles = @[
+        @"Graphique RAM: Activé",
+        @"État de la mémoire",
+        @"Capture en direct: Désactivé",
+        @"Priorité de l'émulation",
+        @"Traduction automatique",
+        @"Format d'écran",
+        @"Modifier les commandes tactiles",
+        @"Assignation de la manette",
+        @"Masquer les commandes tactiles",
+        @"Boutons des sticks (L3/R3)",
+        @"Fermer le jeu",
+    ];
+    for (NSUInteger i = 0; i < titles.count; ++i) {
+        UIAlertActionStyle style = (i == titles.count - 1) ? UIAlertActionStyleDestructive : UIAlertActionStyleDefault;
+        [sheet addAction:[UIAlertAction actionWithTitle:titles[i] style:style handler:nil]];
+    }
+
+    // Mirror iOS 26 landscape popover ActionSheet: outer scrollable UIScrollView + inner non-scrolling UIScrollView.
+    sheet.view.frame = CGRectMake(0, 0, 320, 260);
+    UIScrollView *outerScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 0, 320, 260)];
+    outerScroll.contentSize = CGSizeMake(320, (CGFloat)titles.count * 52.0);
+    UIScrollView *innerWrapper = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 0, 320, (CGFloat)titles.count * 52.0)];
+    innerWrapper.contentSize = innerWrapper.bounds.size; // Non-overflowing inner scroll view (must NOT shadow outerScroll)
+    for (NSUInteger i = 0; i < titles.count; ++i) {
+        UIView *row = [[UIView alloc] initWithFrame:CGRectMake(8, (CGFloat)i * 52.0, 304, 48)];
+        UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(12, 12, 280, 24)];
+        lbl.text = titles[i];
+        [row addSubview:lbl];
+        [innerWrapper addSubview:row];
+    }
+    [outerScroll addSubview:innerWrapper];
+    [sheet.view addSubview:outerScroll];
+
+    RBMenuGamepadNavigator *navigator = [RBMenuGamepadNavigator attachToMenuRoot:sheet onRequestClose:nil];
+    // Wrap Up from item 0 directly onto "Fermer le jeu" (index 10): outerScroll MUST scroll to reveal the bottom row.
+    XCTAssertTrue([navigator performAction:RBMenuGamepadActionUp]);
+    XCTAssertEqual(navigator.focusedAlertActionIndex, (NSInteger)(titles.count - 1));
+    const CGFloat bottomMaxY = (CGFloat)(titles.count - 1) * 52.0 + 48.0;
+    XCTAssertGreaterThanOrEqual(outerScroll.contentOffset.y + outerScroll.bounds.size.height, bottomMaxY - 1.0);
+
+    // Wrap Down from "Fermer le jeu" back to item 0: outerScroll MUST return to the top.
+    XCTAssertTrue([navigator performAction:RBMenuGamepadActionDown]);
+    XCTAssertEqual(navigator.focusedAlertActionIndex, 0);
+    XCTAssertLessThanOrEqual(outerScroll.contentOffset.y, 1.0);
+    [navigator detach];
+}
+
 @end
 
 @interface RBTestFakeButton : NSObject
