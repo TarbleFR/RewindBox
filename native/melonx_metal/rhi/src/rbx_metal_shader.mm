@@ -1303,6 +1303,28 @@ void ComputeShaderCompileKey(
     outHashLo = HashBytesAlt64(cacheKey.data(), cacheKey.size());
 }
 
+void IndexLiveShaderLocked(rbx_metal::DeviceContext *ctx, uint64_t handle, uint64_t hashHi) {
+    if (!ctx || handle == 0ull) return;
+    ctx->liveShaderIndex[hashHi].push_back(handle);
+}
+
+void UnindexLiveShaderLocked(rbx_metal::DeviceContext *ctx, uint64_t handle, uint64_t hashHi) {
+    if (!ctx || handle == 0ull) return;
+    auto it = ctx->liveShaderIndex.find(hashHi);
+    if (it == ctx->liveShaderIndex.end()) return;
+    auto &vec = it->second;
+    for (size_t i = 0u; i < vec.size(); ++i) {
+        if (vec[i] == handle) {
+            vec[i] = vec.back();
+            vec.pop_back();
+            break;
+        }
+    }
+    if (vec.empty()) {
+        ctx->liveShaderIndex.erase(it);
+    }
+}
+
 bool ResolveCachedStageMeta(
     rbx_metal::DeviceContext *ctx,
     const rbx_metal_shader_compile_desc_t *desc,
@@ -1321,6 +1343,25 @@ bool ResolveCachedStageMeta(
     std::shared_ptr<rbx_metal::StageDiskCache> stageDiskCache;
     {
         std::lock_guard<std::mutex> lock(ctx->mutex);
+        auto lit = ctx->liveShaderIndex.find(hashHi);
+        if (lit != ctx->liveShaderIndex.end()) {
+            for (uint64_t sh : lit->second) {
+                auto sit = ctx->shaders.find(sh);
+                if (sit != ctx->shaders.end()) {
+                    const auto &srec = sit->second;
+                    if (srec.spirvHashHi == hashHi &&
+                        srec.spirvHashLo == hashLo &&
+                        srec.spirvSize == desc->spirv_byte_length &&
+                        srec.compileFlags == compileFlags &&
+                        srec.library && srec.function) {
+                        outFirstVbSlot = srec.firstVbSlot;
+                        outMslHash = srec.mslHash;
+                        outEntryName = srec.entryName;
+                        return true;
+                    }
+                }
+            }
+        }
         auto cit = ctx->compiledShaderCache.find(hashHi);
         if (cit != ctx->compiledShaderCache.end()) {
             for (const auto &entry : cit->second) {
@@ -1485,8 +1526,34 @@ void BuildArgEncodersForDevice(
     }
 }
 
-void BuildDefaultTemplatesLocked(
+struct DefaultTemplateEnv {
+    id<MTLDevice> device = nil;
+    id<MTLBuffer> zeroBuffer = nil;
+    uint64_t zeroBufferGpuAddr = 0ull;
+    id<MTLSamplerState> dummySampler = nil;
+    id<MTLTexture> dummyTextures[10]{};
+    id<MTLTexture> dummyFallback = nil;
+    bool directTier2ArgEncodingVerified = false;
+};
+
+DefaultTemplateEnv SnapshotDefaultTemplateEnvLocked(rbx_metal::DeviceContext *ctx) {
+    DefaultTemplateEnv env;
+    if (!ctx) return env;
+    env.device = ctx->device;
+    env.zeroBuffer = ctx->zeroBuffer;
+    env.zeroBufferGpuAddr = ctx->zeroBufferGpuAddr;
+    env.dummySampler = ctx->dummySampler;
+    env.dummyFallback = ctx->dummyTexture;
+    for (uint32_t t = 0u; t < 10u; ++t) {
+        env.dummyTextures[t] = rbx_metal::GetDummyTextureForType(ctx, t);
+    }
+    env.directTier2ArgEncodingVerified = ctx->directTier2ArgEncodingVerified;
+    return env;
+}
+
+void BuildDefaultTemplates(
     rbx_metal::DeviceContext *ctx,
+    const DefaultTemplateEnv &env,
     const id<MTLArgumentEncoder> encs[4],
     const uint64_t encLens[4],
     const uint32_t setBufferSizesArgId[4],
@@ -1501,7 +1568,7 @@ void BuildDefaultTemplatesLocked(
         outSlotByteOffset[s].clear();
         outDirectOk[s] = false;
     }
-    if (!ctx || !ctx->device) return;
+    if (!ctx || !env.device) return;
     uint64_t maxLen = 0u;
     for (uint32_t s = 0u; s < 4u; ++s) {
         if (encs[s] && encLens[s] > 0u) {
@@ -1510,46 +1577,69 @@ void BuildDefaultTemplatesLocked(
     }
     if (maxLen == 0u) return;
 
-    if (!ctx->argTemplateScratchBuf || static_cast<uint64_t>([ctx->argTemplateScratchBuf length]) < maxLen) {
-        uint64_t allocLen = std::max<uint64_t>(maxLen, 4096ull);
-        ctx->argTemplateScratchBuf = [ctx->device newBufferWithLength:static_cast<NSUInteger>(allocLen)
-                                                              options:MTLResourceStorageModeShared];
-        if (!ctx->argTemplateScratchBuf) return;
+    id<MTLBuffer> scratchBuf = nil;
+    {
+        std::lock_guard<std::mutex> scratchLk(ctx->argTemplateScratchMutex);
+        if (!ctx->argTemplateScratchPool.empty()) {
+            scratchBuf = ctx->argTemplateScratchPool.back();
+            ctx->argTemplateScratchPool.pop_back();
+        }
     }
-    void *contents = [ctx->argTemplateScratchBuf contents];
+    if (!scratchBuf || static_cast<uint64_t>([scratchBuf length]) < maxLen) {
+        uint64_t allocLen = std::max<uint64_t>(maxLen, 4096ull);
+        scratchBuf = [env.device newBufferWithLength:static_cast<NSUInteger>(allocLen)
+                                             options:MTLResourceStorageModeShared];
+        if (!scratchBuf) return;
+    }
+    struct ScratchReturnGuard {
+        rbx_metal::DeviceContext *ctx;
+        id<MTLBuffer> buf;
+        ~ScratchReturnGuard() {
+            if (!ctx || !buf) return;
+            std::lock_guard<std::mutex> scratchLk(ctx->argTemplateScratchMutex);
+            if (ctx->argTemplateScratchPool.size() < 8u) {
+                ctx->argTemplateScratchPool.push_back(buf);
+            }
+        }
+    } scratchGuard{ ctx, scratchBuf };
+
+    void *contents = [scratchBuf contents];
     if (!contents) return;
 
     uint64_t dummySamplerWord = 0ull;
-    if (ctx->dummySampler) {
-        MTLResourceID rid = [ctx->dummySampler gpuResourceID];
+    if (env.dummySampler) {
+        MTLResourceID rid = [env.dummySampler gpuResourceID];
         std::memcpy(&dummySamplerWord, &rid, sizeof(dummySamplerWord));
     }
+    auto getDummyTex = [&](uint32_t texType) -> id<MTLTexture> {
+        return (texType < 10u) ? env.dummyTextures[texType] : env.dummyFallback;
+    };
 
     for (uint32_t s = 0u; s < 4u; ++s) {
         id<MTLArgumentEncoder> enc = encs[s];
         uint64_t len = encLens[s];
         if (!enc || len == 0u) continue;
         std::memset(contents, 0, static_cast<size_t>(len));
-        [enc setArgumentBuffer:ctx->argTemplateScratchBuf offset:0];
+        [enc setArgumentBuffer:scratchBuf offset:0];
         uint16_t dmask = 0u;
         uint32_t maxArgId = 0u;
         for (const auto &def : setDefaults[s]) {
             maxArgId = std::max(maxArgId, def.argId + 1u);
             if (def.kind == 0u) {
-                if (ctx->zeroBuffer) {
-                    [enc setBuffer:ctx->zeroBuffer offset:0 atIndex:def.argId];
+                if (env.zeroBuffer) {
+                    [enc setBuffer:env.zeroBuffer offset:0 atIndex:def.argId];
                     dmask |= (1u << 0);
                 }
             } else if (def.kind == 1u) {
-                id<MTLTexture> dt = rbx_metal::GetDummyTextureForType(ctx, def.texType);
+                id<MTLTexture> dt = getDummyTex(def.texType);
                 if (dt) {
                     [enc setTexture:dt atIndex:def.argId];
                     uint32_t bitIdx = (def.texType < 10u) ? (1u + static_cast<uint32_t>(def.texType)) : 11u;
                     dmask |= static_cast<uint16_t>(1u << bitIdx);
                 }
             } else {
-                if (ctx->dummySampler) {
-                    [enc setSamplerState:ctx->dummySampler atIndex:def.argId];
+                if (env.dummySampler) {
+                    [enc setSamplerState:env.dummySampler atIndex:def.argId];
                 }
             }
         }
@@ -1558,13 +1648,13 @@ void BuildDefaultTemplatesLocked(
         outDummyBitmask[s] = dmask;
 
         // Per-slot verified 64-bit byte offset discovery for direct Tier-2 writes.
-        if (ctx->directTier2ArgEncodingVerified &&
+        if (env.directTier2ArgEncodingVerified &&
             maxArgId > 0u &&
             maxArgId <= 4096u &&
             len >= 8u &&
             (len % 8u) == 0u &&
             len <= 65536u &&
-            ctx->zeroBufferGpuAddr != 0ull) {
+            env.zeroBufferGpuAddr != 0ull) {
             const size_t nWords = static_cast<size_t>(len / 8u);
             uint64_t *curW = static_cast<uint64_t *>(contents);
             const uint64_t *baseW = reinterpret_cast<const uint64_t *>(outBytes[s].data());
@@ -1574,10 +1664,10 @@ void BuildDefaultTemplatesLocked(
             for (const auto &def : setDefaults[s]) {
                 uint64_t expectedWord = 0ull;
                 if (def.kind == 0u) {
-                    expectedWord = ctx->zeroBufferGpuAddr;
+                    expectedWord = env.zeroBufferGpuAddr;
                     [enc setBuffer:nil offset:0 atIndex:def.argId];
                 } else if (def.kind == 1u) {
-                    id<MTLTexture> dt = rbx_metal::GetDummyTextureForType(ctx, def.texType);
+                    id<MTLTexture> dt = getDummyTex(def.texType);
                     if (dt) {
                         MTLResourceID rid = [dt gpuResourceID];
                         std::memcpy(&expectedWord, &rid, sizeof(expectedWord));
@@ -2588,10 +2678,32 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
     uint32_t compileFlags = 0;
     ComputeShaderCompileKey(desc, cacheHash, cacheHashLo, compileFlags);
     std::shared_ptr<rbx_metal::StageDiskCache> stageDiskCache;
+    DefaultTemplateEnv tplEnv;
     {
         std::lock_guard<std::mutex> lock(ctx->mutex);
         mtlDev = ctx->device;
         stageDiskCache = ctx->stageDiskCache;
+        auto lit = ctx->liveShaderIndex.find(cacheHash);
+        if (lit != ctx->liveShaderIndex.end()) {
+            for (uint64_t sh : lit->second) {
+                auto sit = ctx->shaders.find(sh);
+                if (sit != ctx->shaders.end()) {
+                    const auto &existing = sit->second;
+                    if (existing.spirvHashHi == cacheHash &&
+                        existing.spirvHashLo == cacheHashLo &&
+                        existing.spirvSize == desc->spirv_byte_length &&
+                        existing.compileFlags == compileFlags &&
+                        existing.library && existing.function) {
+                        // Copy before insert: SlotMap::insert may reallocate slots_ and invalidate references.
+                        rbx_metal::ShaderRecord rec = existing;
+                        uint64_t handle = ctx->shaders.insert(std::move(rec));
+                        IndexLiveShaderLocked(ctx, handle, cacheHash);
+                        *out_shader = handle;
+                        return RBX_METAL_OK;
+                    }
+                }
+            }
+        }
         auto cit = ctx->compiledShaderCache.find(cacheHash);
         if (cit != ctx->compiledShaderCache.end()) {
             for (auto &entry : cit->second) {
@@ -2634,12 +2746,18 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                         rec.setSlotByteOffset[s] = entry.setSlotByteOffset[s];
                         rec.setDirectArgWriteOk[s] = entry.setDirectArgWriteOk[s];
                     }
+                    rec.spirvHashHi = cacheHash;
+                    rec.spirvHashLo = cacheHashLo;
+                    rec.spirvSize = desc->spirv_byte_length;
+                    rec.compileFlags = compileFlags;
                     uint64_t handle = ctx->shaders.insert(std::move(rec));
+                    IndexLiveShaderLocked(ctx, handle, cacheHash);
                     *out_shader = handle;
                     return RBX_METAL_OK;
                 }
             }
         }
+        tplEnv = SnapshotDefaultTemplateEnvLocked(ctx);
     }
     if (!mtlDev) return RBX_METAL_ERR_NO_DEVICE;
 
@@ -3512,14 +3630,14 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
             BuildArgEncodersForDevice(mtlDev, setArgBufSlot, setArgDescs, encs, encLens, encAligns);
         }
 
-        std::lock_guard<std::mutex> lock(ctx->mutex);
         std::vector<uint8_t> defaultBytes[4];
         uint16_t defaultDummyMask[4]{};
         std::vector<uint32_t> slotByteOffset[4];
         bool directArgWriteOk[4]{ false, false, false, false };
         if (!desc->allow_discrete_sets_0_to_3) {
-            BuildDefaultTemplatesLocked(
+            BuildDefaultTemplates(
                 ctx,
+                tplEnv,
                 encs.data(),
                 encLens,
                 setBufferSizesArgId,
@@ -3528,6 +3646,34 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                 defaultDummyMask,
                 slotByteOffset,
                 directArgWriteOk);
+        }
+
+        std::lock_guard<std::mutex> lock(ctx->mutex);
+        if (!ctx->device) {
+            return RBX_METAL_ERR_NO_DEVICE;
+        }
+        if (ctx->compileCancelEpoch.load(std::memory_order_acquire) != epochStart) {
+            return RBX_METAL_ERR_CANCELLED;
+        }
+        auto raceIt = ctx->liveShaderIndex.find(cacheHash);
+        if (raceIt != ctx->liveShaderIndex.end()) {
+            for (uint64_t sh : raceIt->second) {
+                auto sit = ctx->shaders.find(sh);
+                if (sit != ctx->shaders.end()) {
+                    const auto &existing = sit->second;
+                    if (existing.spirvHashHi == cacheHash &&
+                        existing.spirvHashLo == cacheHashLo &&
+                        existing.spirvSize == desc->spirv_byte_length &&
+                        existing.compileFlags == compileFlags &&
+                        existing.library && existing.function) {
+                        rbx_metal::ShaderRecord dupRec = existing;
+                        uint64_t handle = ctx->shaders.insert(std::move(dupRec));
+                        IndexLiveShaderLocked(ctx, handle, cacheHash);
+                        *out_shader = handle;
+                        return RBX_METAL_OK;
+                    }
+                }
+            }
         }
 
         rbx_metal::ShaderRecord rec;
@@ -3579,6 +3725,10 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
             rec.setSlotByteOffset[s] = slotByteOffset[s];
             rec.setDirectArgWriteOk[s] = directArgWriteOk[s];
         }
+        rec.spirvHashHi = cacheHash;
+        rec.spirvHashLo = cacheHashLo;
+        rec.spirvSize = desc->spirv_byte_length;
+        rec.compileFlags = compileFlags;
 
         size_t totalCachedShaders = 0u;
         for (const auto &[ck, cvec] : ctx->compiledShaderCache) {
@@ -3651,6 +3801,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
         }
 
         uint64_t handle = ctx->shaders.insert(std::move(rec));
+        IndexLiveShaderLocked(ctx, handle, cacheHash);
         ctx->shadersCompiled.fetch_add(1u, std::memory_order_relaxed);
         *out_shader = handle;
         return RBX_METAL_OK;
@@ -3687,7 +3838,11 @@ void rbx_metal_shader_destroy(rbx_metal_device_t device, rbx_metal_shader_t shad
     rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
     if (!ctx) return;
     std::lock_guard<std::mutex> lock(ctx->mutex);
-    ctx->shaders.erase(shader);
+    auto it = ctx->shaders.find(shader);
+    if (it == ctx->shaders.end()) return;
+    uint64_t hashHi = it->second.spirvHashHi;
+    UnindexLiveShaderLocked(ctx, shader, hashHi);
+    ctx->shaders.erase(it);
 }
 
 rbx_metal_status_t rbx_metal_render_pipeline_create(

@@ -442,6 +442,10 @@ struct ShaderRecord {
     uint16_t setDefaultDummyBitmask[4]{};
     std::vector<uint32_t> setSlotByteOffset[4];
     bool setDirectArgWriteOk[4]{ false, false, false, false };
+    uint64_t spirvHashHi = 0;
+    uint64_t spirvHashLo = 0;
+    uint32_t spirvSize = 0;
+    uint32_t compileFlags = 0;
 };
 
 struct CompiledShaderCacheEntry {
@@ -841,14 +845,16 @@ struct DeviceContext {
     MTLPixelFormat metalFxInFmt = MTLPixelFormatInvalid;
     MTLPixelFormat metalFxOutFmt = MTLPixelFormatInvalid;
 
-    // Scratch shared buffer for one-time shader default template encoding
-    id<MTLBuffer> argTemplateScratchBuf = nil;
+    // Scratch shared buffer pool for one-time shader default template encoding (used outside ctx->mutex)
+    std::mutex argTemplateScratchMutex;
+    std::vector<id<MTLBuffer>> argTemplateScratchPool;
 
     // Handle tables (O(1) generation-checked SlotMap)
     SlotMap<BufferRecord> buffers;
     SlotMap<TextureRecord> textures;
     SlotMap<SamplerRecord> samplers;
     SlotMap<ShaderRecord> shaders;
+    std::unordered_map<uint64_t, std::vector<uint64_t>> liveShaderIndex;
     std::unordered_map<uint64_t, std::vector<CompiledShaderCacheEntry>> compiledShaderCache;
     std::shared_ptr<StageDiskCache> stageDiskCache;
     SlotMap<ArchiveRecord> archives;

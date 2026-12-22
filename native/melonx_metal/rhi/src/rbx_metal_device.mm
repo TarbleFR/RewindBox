@@ -2576,6 +2576,7 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         ctx->pipelines.clear();
         ctx->sharedRenderPsos.clear();
         ctx->shaders.clear();
+        ctx->liveShaderIndex.clear();
         ctx->compiledShaderCache.clear();
         ctx->stageDiskCache.reset();
         ctx->archives.clear();
@@ -2590,7 +2591,10 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         ctx->inPassClearColorPipelines.clear();
         ctx->inPassClearDepthPipelines.clear();
         rbx_metal::ReleaseMetalFxStateLocked(ctx);
-        ctx->argTemplateScratchBuf = nil;
+        {
+            std::lock_guard<std::mutex> scratchLk(ctx->argTemplateScratchMutex);
+            ctx->argTemplateScratchPool.clear();
+        }
         ctx->deferredResidencyRemovals.clear();
         ctx->deferredVisibilitySlotReleases.clear();
         ctx->tboFallbackPool.clear();
