@@ -2057,6 +2057,11 @@ Surface::Surface(Surface&& other) noexcept
       base_handle_last_used_frame{std::exchange(other.base_handle_last_used_frame, 0)},
       copy_handle_last_used_frame{std::exchange(other.copy_handle_last_used_frame, 0)},
       copy_view_dirty{std::exchange(other.copy_view_dirty, true)},
+      copy_view_full_dirty{std::exchange(other.copy_view_full_dirty, true)},
+      copy_dirty_x0{std::exchange(other.copy_dirty_x0, 0u)},
+      copy_dirty_y0{std::exchange(other.copy_dirty_y0, 0u)},
+      copy_dirty_x1{std::exchange(other.copy_dirty_x1, 0u)},
+      copy_dirty_y1{std::exchange(other.copy_dirty_y1, 0u)},
       copy_view_src_ptr{std::exchange(other.copy_view_src_ptr, nullptr)},
       copy_view_gen{std::exchange(other.copy_view_gen, 0u)},
       depth_pass_count_in_frame{std::exchange(other.depth_pass_count_in_frame, 0)},
@@ -2701,10 +2706,12 @@ id<MTLTexture> Surface::CopyImageView() noexcept {
         }
     }
 
-    if (!handles[Type::Copy] || handles[Type::Copy].width != src.width ||
+    const bool need_alloc =
+        !handles[Type::Copy] || handles[Type::Copy].width != src.width ||
         handles[Type::Copy].height != src.height ||
         (handles[Type::Copy].Texture() &&
-         handles[Type::Copy].Texture().pixelFormat != src.pixelFormat)) {
+         handles[Type::Copy].Texture().pixelFormat != src.pixelFormat);
+    if (need_alloc) {
         runtime.RetireHandle(handles[Type::Copy]);
         handles[Type::Copy].Create(static_cast<u32>(src.width), static_cast<u32>(src.height),
                                    static_cast<u32>(src.mipmapLevelCount), texture_type,
@@ -2714,6 +2721,31 @@ id<MTLTexture> Surface::CopyImageView() noexcept {
     }
 
     id<MTLTexture> dst = handles[Type::Copy].Texture();
+    const u32 tex_w = static_cast<u32>(src.width);
+    const u32 tex_h = static_cast<u32>(src.height);
+    const bool full_copy = need_alloc || copy_view_full_dirty || copy_view_src_ptr != src_ptr ||
+                           copy_view_gen != view_generation;
+    u32 cx = 0u;
+    u32 cy = 0u;
+    u32 cw = tex_w;
+    u32 ch = tex_h;
+    if (!full_copy) {
+        cx = std::min(copy_dirty_x0, tex_w);
+        cy = std::min(copy_dirty_y0, tex_h);
+        const u32 cx1 = std::min(copy_dirty_x1, tex_w);
+        const u32 cy1 = std::min(copy_dirty_y1, tex_h);
+        if (cx1 <= cx || cy1 <= cy) {
+            copy_view_dirty = false;
+            copy_dirty_x0 = 0u;
+            copy_dirty_y0 = 0u;
+            copy_dirty_x1 = 0u;
+            copy_dirty_y1 = 0u;
+            return dst;
+        }
+        cw = cx1 - cx;
+        ch = cy1 - cy;
+    }
+
     runtime.renderpass_cache.EndRendering();
     bool copied = false;
     @autoreleasepool {
@@ -2729,12 +2761,12 @@ id<MTLTexture> Surface::CopyImageView() noexcept {
                         [enc4 copyFromTexture:src
                                   sourceSlice:0
                                   sourceLevel:0
-                                 sourceOrigin:MTLOriginMake(0, 0, 0)
-                                   sourceSize:MTLSizeMake(src.width, src.height, 1)
+                                 sourceOrigin:MTLOriginMake(cx, cy, 0)
+                                   sourceSize:MTLSizeMake(cw, ch, 1)
                                     toTexture:dst
                              destinationSlice:0
                              destinationLevel:0
-                            destinationOrigin:MTLOriginMake(0, 0, 0)];
+                            destinationOrigin:MTLOriginMake(cx, cy, 0)];
                         scheduler.EndComputeOrBlit4(enc4);
                         copied = true;
                     }
@@ -2746,12 +2778,12 @@ id<MTLTexture> Surface::CopyImageView() noexcept {
                 [blit copyFromTexture:src
                           sourceSlice:0
                           sourceLevel:0
-                         sourceOrigin:MTLOriginMake(0, 0, 0)
-                           sourceSize:MTLSizeMake(src.width, src.height, 1)
+                         sourceOrigin:MTLOriginMake(cx, cy, 0)
+                           sourceSize:MTLSizeMake(cw, ch, 1)
                             toTexture:dst
                      destinationSlice:0
                      destinationLevel:0
-                    destinationOrigin:MTLOriginMake(0, 0, 0)];
+                    destinationOrigin:MTLOriginMake(cx, cy, 0)];
                 [blit endEncoding];
                 scheduler.NoteNonPassCommand();
                 copied = true;
@@ -2761,6 +2793,11 @@ id<MTLTexture> Surface::CopyImageView() noexcept {
     if (copied) {
         instance.Metrics().RecordPicaStat(PicaDiagStat::FbCopy);
         copy_view_dirty = false;
+        copy_view_full_dirty = false;
+        copy_dirty_x0 = 0u;
+        copy_dirty_y0 = 0u;
+        copy_dirty_x1 = 0u;
+        copy_dirty_y1 = 0u;
         copy_view_src_ptr = src_ptr;
         copy_view_gen = view_generation;
     }

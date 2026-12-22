@@ -1319,15 +1319,18 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     };
 
     bool depth_sampled = false;
-    if (fb_depth_addr != 0) {
+    bool color_sampled = false;
+    {
         const auto& mc = regs.texturing.main_config;
-        depth_sampled =
-            (mc.texture0_enable != 0 &&
-             regs.texturing.texture0.GetPhysicalAddress() == fb_depth_addr) ||
-            (mc.texture1_enable != 0 &&
-             regs.texturing.texture1.GetPhysicalAddress() == fb_depth_addr) ||
-            (mc.texture2_enable != 0 &&
-             regs.texturing.texture2.GetPhysicalAddress() == fb_depth_addr);
+        const PAddr t0 = mc.texture0_enable != 0 ? regs.texturing.texture0.GetPhysicalAddress() : 0;
+        const PAddr t1 = mc.texture1_enable != 0 ? regs.texturing.texture1.GetPhysicalAddress() : 0;
+        const PAddr t2 = mc.texture2_enable != 0 ? regs.texturing.texture2.GetPhysicalAddress() : 0;
+        if (fb_depth_addr != 0) {
+            depth_sampled = (t0 == fb_depth_addr) || (t1 == fb_depth_addr) || (t2 == fb_depth_addr);
+        }
+        if (fb_color_addr != 0) {
+            color_sampled = (t0 == fb_color_addr) || (t1 == fb_color_addr) || (t2 == fb_color_addr);
+        }
     }
 
     const bool can_keep_targets =
@@ -1342,7 +1345,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
             using_depth_fb = true;
             keeps_target = true;
         }
-        if (!using_color_fb && kept_targets.has_color && fb_color_addr != 0) {
+        if (!using_color_fb && kept_targets.has_color && fb_color_addr != 0 && !color_sampled) {
             using_color_fb = true;
             keeps_target = true;
         }
@@ -1876,7 +1879,11 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
 
     if (drew) {
         if (color_surf && write_color_fb) {
-            color_surf->MarkCopyViewDirty();
+            if (!shadow_rendering && framebuffer->ColorLevel() == 0) {
+                color_surf->MarkCopyViewDirtyRect(scissor);
+            } else {
+                color_surf->MarkCopyViewDirty();
+            }
             color_surf->NoteWriteRect(scissor.top, true);
         }
         if (depth_surf && (write_depth_fb || write_stencil_fb)) {

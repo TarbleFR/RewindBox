@@ -404,7 +404,38 @@ public:
     void ClearPreStagedDepth() noexcept;
     void MarkCopyViewDirty() noexcept {
         copy_view_dirty = true;
+        copy_view_full_dirty = true;
         copy_view_src_ptr = nullptr;
+        copy_dirty_x0 = 0;
+        copy_dirty_y0 = 0;
+        copy_dirty_x1 = 0;
+        copy_dirty_y1 = 0;
+    }
+    void MarkCopyViewDirtyRect(const Common::Rectangle<u32>& rect) noexcept {
+        const u32 x0 = std::min(rect.left, rect.right);
+        const u32 x1 = std::max(rect.left, rect.right);
+        const u32 y0 = std::min(rect.bottom, rect.top);
+        const u32 y1 = std::max(rect.bottom, rect.top);
+        if (x1 <= x0 || y1 <= y0) {
+            return;
+        }
+        if (copy_view_full_dirty) {
+            copy_view_dirty = true;
+            return;
+        }
+        if (!copy_view_dirty || copy_dirty_x1 <= copy_dirty_x0 ||
+            copy_dirty_y1 <= copy_dirty_y0) {
+            copy_dirty_x0 = x0;
+            copy_dirty_y0 = y0;
+            copy_dirty_x1 = x1;
+            copy_dirty_y1 = y1;
+        } else {
+            copy_dirty_x0 = std::min(copy_dirty_x0, x0);
+            copy_dirty_y0 = std::min(copy_dirty_y0, y0);
+            copy_dirty_x1 = std::max(copy_dirty_x1, x1);
+            copy_dirty_y1 = std::max(copy_dirty_y1, y1);
+        }
+        copy_view_dirty = true;
     }
     void NoteWriteRect(u32 rect_top, bool scaled_coords) noexcept {
         if (width == 256u && height == 512u) {
@@ -487,6 +518,11 @@ public:
     u64 base_handle_last_used_frame{0};
     u64 copy_handle_last_used_frame{0};
     bool copy_view_dirty{true};
+    bool copy_view_full_dirty{true};
+    u32 copy_dirty_x0{0};
+    u32 copy_dirty_y0{0};
+    u32 copy_dirty_x1{0};
+    u32 copy_dirty_y1{0};
     const void* copy_view_src_ptr{nullptr};
     u32 copy_view_gen{0};
     u32 depth_pass_count_in_frame{0};
