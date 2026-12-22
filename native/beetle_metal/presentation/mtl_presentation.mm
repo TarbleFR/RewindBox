@@ -422,6 +422,7 @@ void MetalPresenter::PauseAsyncPacerAndDrain() {
         activeAsyncSnap_ = AsyncFiSnapshot{};
         activeAsyncTickIdx_ = 0;
         activeAsyncPlannedTicks_ = 0;
+        activeAsyncTrimmed_ = false;
         activeAsyncNextEmitSkip_ = 0;
         activeAsyncMidToNativeSkip_ = 1;
         asyncPhaseAccum_ = 0.0;
@@ -454,6 +455,7 @@ void MetalPresenter::StopAsyncPacer() {
         activeAsyncSnap_ = AsyncFiSnapshot{};
         activeAsyncTickIdx_ = 0;
         activeAsyncPlannedTicks_ = 0;
+        activeAsyncTrimmed_ = false;
         activeAsyncNextEmitSkip_ = 0;
         activeAsyncMidToNativeSkip_ = 1;
         asyncPhaseAccum_ = 0.0;
@@ -1641,6 +1643,7 @@ void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
         activeAsyncSnap_ = AsyncFiSnapshot{};
         activeAsyncTickIdx_ = 0;
         activeAsyncPlannedTicks_ = 0;
+        activeAsyncTrimmed_ = false;
         activeAsyncNextEmitSkip_ = 0;
         activeAsyncMidToNativeSkip_ = 1;
         asyncPhaseAccum_ = 0.0;
@@ -1670,6 +1673,17 @@ void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
         activeAsyncTickIdx_ = activeAsyncPlannedTicks_ - 1;
     }
 
+    // Gentle input-lag backlog drain: if the next GPU-completed snapshot (seq+1) is ALREADY
+    // ready while >= 3 ticks (25+ ms) remain on the stale snapshot, trim 1 interpolated tick
+    // once per cycle (preserving monotone phaseT and crisp native F_N) to drain excess lag.
+    if (!snapFinished && !fellBehind && !activeAsyncTrimmed_ &&
+        !activeAsyncSnap_.adaptiveHalfRate &&
+        bestReady.seq == activeAsyncSnap_.seq + 1u &&
+        (activeAsyncPlannedTicks_ - activeAsyncTickIdx_) >= 3) {
+        activeAsyncPlannedTicks_--;
+        activeAsyncTrimmed_ = true;
+    }
+
     if (snapFinished || fellBehind) {
         if (bestReady.seq == 0u || bestReady.seq <= activeAsyncSnap_.seq) {
             // No newer GPU-completed snapshot yet: skip this VSYNC without acquiring a drawable
@@ -1680,6 +1694,7 @@ void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
         const bool discontinuous = (activeAsyncSnap_.seq == 0u) ||
                                    (bestReady.seq > activeAsyncSnap_.seq + 1u);
         activeAsyncSnap_ = bestReady;
+        activeAsyncTrimmed_ = false;
         if (missedNativeOnBehind) {
             // PresentThread fell >= 2 snapshots behind before emitting the previous native tick:
             // jump straight to the newest full-res native frame F_N so we never loop interpolated
@@ -1735,6 +1750,7 @@ void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
         activeAsyncSnap_ = AsyncFiSnapshot{};
         activeAsyncTickIdx_ = 0;
         activeAsyncPlannedTicks_ = 0;
+        activeAsyncTrimmed_ = false;
         activeAsyncNextEmitSkip_ = 0;
         activeAsyncMidToNativeSkip_ = 1;
         return;
@@ -1801,6 +1817,7 @@ void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
         activeAsyncSnap_ = freshReady;
         activeAsyncPlannedTicks_ = 1;
         activeAsyncTickIdx_ = 0;
+        activeAsyncTrimmed_ = false;
         activeAsyncNextEmitSkip_ = 0;
         activeAsyncMidToNativeSkip_ = 1;
         asyncPhaseAccum_ = 0.0;
@@ -1837,7 +1854,10 @@ void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
         extraBuf = activeAsyncSnap_.sceneCutBuf;
     } else if (phaseT < 0.50f && activeAsyncSnap_.prevHalfTex && activeAsyncSnap_.motionTex) {
         const float w = std::clamp(2.0f * phaseT, 0.05f, 0.95f);
-        pu.adaptive_params = { 0.5f * w, 1.0f - phaseT, 0.0f, w };
+        const float invMvW = 1.0f / std::max(float(activeAsyncSnap_.motionTex.width), 1.0f);
+        const float invMvH = 1.0f / std::max(float(activeAsyncSnap_.motionTex.height), 1.0f);
+        pu.adaptive_params = { 0.5f * w, 0.5f * (1.0f - w), 1.0f - phaseT, w };
+        pu.smaa_params     = { invMvW, invMvH, 0.0f, 0.0f };
         pso = activeAsyncSnap_.quarterPso;
         t0 = activeAsyncSnap_.prevHalfTex;
         t1 = activeAsyncSnap_.midTex;
@@ -1846,7 +1866,10 @@ void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
         extraBuf = activeAsyncSnap_.sceneCutBuf;
     } else if (activeAsyncSnap_.motionTex) {
         const float w = std::clamp(2.0f * (phaseT - 0.5f), 0.05f, 0.95f);
-        pu.adaptive_params = { 0.5f * w, 1.0f - phaseT, 1.0f, w };
+        const float invMvW = 1.0f / std::max(float(activeAsyncSnap_.motionTex.width), 1.0f);
+        const float invMvH = 1.0f / std::max(float(activeAsyncSnap_.motionTex.height), 1.0f);
+        pu.adaptive_params = { 0.5f * w, 0.5f * (1.0f - w), 1.0f - phaseT, w };
+        pu.smaa_params     = { invMvW, invMvH, 1.0f, 0.0f };
         pso = activeAsyncSnap_.quarterPso;
         t0 = activeAsyncSnap_.midTex;
         t1 = activeAsyncSnap_.currHalfTex ? activeAsyncSnap_.currHalfTex : activeAsyncSnap_.currTex;
@@ -2168,7 +2191,10 @@ void MetalPresenter::Present(const PresentFrameInput& input,
                 BuildPostPSO(@"psx_present_vert", nFrag, dFmt);
             if (quarterPso && nativePso) {
                 PSXPostUniforms qPu = pendPu;
-                qPu.adaptive_params = { 0.25f, 0.25f, 1.0f, 0.0f };
+                const float invMvW = 1.0f / std::max(float(fiMotionTex_[pendSnap].width), 1.0f);
+                const float invMvH = 1.0f / std::max(float(fiMotionTex_[pendSnap].height), 1.0f);
+                qPu.adaptive_params = { 0.25f, 0.25f, 0.25f, 0.5f };
+                qPu.smaa_params     = { invMvW, invMvH, 1.0f, 0.0f };
                 {
                     ScopedGpuPass gp(rt_, GpuPassStage::Present);
                     rt_->EncodeFullscreenPass(quarterPso, qDrawable.texture,
@@ -2933,7 +2959,10 @@ void MetalPresenter::Present(const PresentFrameInput& input,
                 id<MTLTexture> bloomTex = wantBloom ? bloomSrc : cur;
                 // CB 2: Drawable 1 = quarter-step M_25 (t=0.25 between prev & MetalFX mid), presented IMMEDIATELY
                 PSXPostUniforms qPu = pu;
-                qPu.adaptive_params = { 0.25f, 0.75f, 0.0f, 0.0f };
+                const float invMvW = 1.0f / std::max(float(fiMotionTex_[syncSnap].width), 1.0f);
+                const float invMvH = 1.0f / std::max(float(fiMotionTex_[syncSnap].height), 1.0f);
+                qPu.adaptive_params = { 0.25f, 0.25f, 0.75f, 0.5f };
+                qPu.smaa_params     = { invMvW, invMvH, 0.0f, 0.0f };
                 {
                     ScopedGpuPass gp(rt_, GpuPassStage::Present);
                     rt_->EncodeFullscreenPass(fiQuarterPso, drawable.texture,

@@ -311,6 +311,7 @@ private:
     AsyncFiSnapshot activeAsyncSnap_{};
     int activeAsyncTickIdx_ = 0;
     int activeAsyncPlannedTicks_ = 0;
+    bool activeAsyncTrimmed_ = false;
     int activeAsyncNextEmitSkip_ = 0;
     int activeAsyncMidToNativeSkip_ = 1;
     double asyncPhaseAccum_ = 0.0;
