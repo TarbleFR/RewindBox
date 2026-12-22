@@ -355,6 +355,10 @@ final class MeloNXMetalSessionViewController: UIViewController {
         let router = MeloNXInputRouter(runtime:runtime,generation:generation,game:game,titleID:titleID)
         self.router = router
         router.onMenu = { [weak self] in self?.showMenu() }
+        router.onOverlayVisibilityChanged = { [weak self] in
+            self?.skinSession?.sync()
+            self?.syncTouchOverlayVisibility()
+        }
         refreshControls()
         if let skin = MeloNXSkinSession(game:game,preloadedOverlay:initialSkinOverlay,router:router,host:view,surface:surface,surfaceFill:surfaceFill,menuButton:menuButton,menu:{ [weak self] in self?.showMenu() }) {
             initialSkinOverlay = nil
@@ -363,6 +367,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
             skin.orientationChanged = { [weak self] in self?.syncSkinOrientation() }
             skinSession = skin; skin.sync()
         }
+        syncTouchOverlayVisibility()
         let sceneState = view.window?.windowScene?.activationState
         let appState = UIApplication.shared.applicationState
         if sceneState == .background || appState == .background {
@@ -436,6 +441,14 @@ final class MeloNXMetalSessionViewController: UIViewController {
         NSLayoutConstraint.activate([child.view.leadingAnchor.constraint(equalTo:view.safeAreaLayoutGuide.leadingAnchor),child.view.trailingAnchor.constraint(equalTo:view.safeAreaLayoutGuide.trailingAnchor),child.view.topAnchor.constraint(equalTo:view.safeAreaLayoutGuide.topAnchor),child.view.bottomAnchor.constraint(equalTo:view.safeAreaLayoutGuide.bottomAnchor)])
         child.didMove(toParent:self); controls = child
         skinSession?.sync()
+        syncTouchOverlayVisibility()
+    }
+    private func syncTouchOverlayVisibility() {
+        let hiddenByController = router.map { $0.hideWithController && $0.controllerCount > 0 } ?? false
+        let skinShown = skinSession?.shown == true
+        let hideTouchControls = skinShown || hiddenByController
+        controls?.view.isHidden = hideTouchControls
+        controls?.view.isUserInteractionEnabled = !hideTouchControls
     }
 
     override func viewDidAppear(_ animated: Bool) {

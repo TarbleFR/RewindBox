@@ -5,21 +5,44 @@ import CryptoKit
 #if canImport(rewind_translation)
 import rewind_translation
 #endif
+#if canImport(neo_touch_layout)
+import neo_touch_layout
+#endif
 
 /// Routes both the original Melo-Controller and iOS controllers into the same
 /// generation-bound native Npad ABI. Slots are integers, never object pointers.
 final class MeloNXInputRouter: ObservableObject, Controller {
+    private static let hideWithControllerKey = "NeoStation.TouchControls.switch.HideWhenControllerConnected"
+    private static let hidePreferenceNotification = Notification.Name("NeoTouchControllerPreferenceDidChangeNotification")
+    private static func readHideWithController() -> Bool {
+        #if canImport(neo_touch_layout)
+        return NeoTouchHidesControlsWithController("switch")
+        #else
+        return UserDefaults.standard.object(forKey: hideWithControllerKey) as? Bool ?? true
+        #endif
+    }
+    private static func writeHideWithController(_ hide: Bool) {
+        #if canImport(neo_touch_layout)
+        NeoTouchSetHidesControlsWithController("switch", hide)
+        #else
+        UserDefaults.standard.set(hide, forKey: hideWithControllerKey)
+        #endif
+    }
     @Published private(set) var controllerCount = 0
-    @Published var hideWithController = UserDefaults.standard.object(forKey: "rewindbox.melonx.hideTouch") as? Bool ?? true {
+    @Published var hideWithController = MeloNXInputRouter.readHideWithController() {
         didSet {
-            UserDefaults.standard.set(hideWithController, forKey: "rewindbox.melonx.hideTouch"); if hideWithController && controllerCount > 0 { releaseTouch() }
+            if !syncingHidePreference { Self.writeHideWithController(hideWithController) }
+            if hideWithController && controllerCount > 0 { releaseTouch() }
+            onOverlayVisibilityChanged?()
             journalState("hideWithController")
         }
     }
     private let legacyGameID: String
+    private var syncingHidePreference = false
     let gameID: String
     let gameName: String
     var onMenu: (() -> Void)?
+    var onOverlayVisibilityChanged: (() -> Void)?
     private let runtime: MeloNXRuntimeAPI
     private let generation: Int64
     private var closed = false
@@ -59,6 +82,14 @@ final class MeloNXInputRouter: ObservableObject, Controller {
         for name in [Notification.Name.GCControllerDidConnect, .GCControllerDidDisconnect] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.reconnect() })
         }
+        observers.append(NotificationCenter.default.addObserver(forName: Self.hidePreferenceNotification, object: nil, queue: .main) { [weak self] note in
+            guard let self, (note.userInfo?["console"] as? String) == "switch" else { return }
+            let hide = (note.userInfo?["hide"] as? Bool) ?? Self.readHideWithController()
+            guard hide != self.hideWithController else { return }
+            self.syncingHidePreference = true
+            defer { self.syncingHidePreference = false }
+            self.hideWithController = hide
+        })
         let counters = self.counters
         MeloNXPerfJournal.setInput(owner: self) { counters.take() }
         reconnect()
@@ -180,6 +211,7 @@ final class MeloNXInputRouter: ObservableObject, Controller {
             install(controller, pad: slot, mapping: mapping(for: controller))
         }
         if hideWithController && controllerCount > 0 { releaseTouch() }
+        onOverlayVisibilityChanged?()
         if journaled != nil { journalState("controllers") }
     }
 

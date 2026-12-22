@@ -72,7 +72,9 @@ final class MeloNXSkinSession {
         if !interactive { overlay.releaseAllInputs() }
         overlay.isHidden = !shown
         overlay.isUserInteractionEnabled = interactive
-        controlsView()?.isHidden = shown
+        let hideTouchControls = shown || hiddenByController
+        controlsView()?.isHidden = hideTouchControls
+        controlsView()?.isUserInteractionEnabled = !hideTouchControls
         menuButton?.isHidden = shown && overlay.hasMenuControl
         placeSurface(in: host)
         orientationChanged?()
