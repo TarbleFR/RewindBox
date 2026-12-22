@@ -1,0 +1,26 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index ec98259..bcfcb90 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -35346,12 +35346,20 @@ int nvn_be_fps_target(void) { int env = fps_override(); return env > 0 ? env : n
+ // recorded a copy from it (main+0x305e64, frame start) and before that frame's submit had even returned: the host was building pipelines inside the submit for 300 ms, and committed the
+ // copy only at its end, so the subtitle band's gradient (BC3, 32x512) came out as the next texture's blocks. Committed at the first pass boundary, the copies run while the host encodes the rest
+ static int cut_draws(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_CUT"); v = e ? atoi(e) : 64; MLOG("segmented submission: a segment is submitted between passes every %d draws (DM_NVN_CUT, 0 = off)", v); } return v; }
++// RewindBox (patch 0502): Segment 60 (Fire Emblem, IPA 965, A18 Pro) proved that
++// cut_pass_draws()=256 triggers 391-762 mid-pass splits/300f in Dugdon Town (up to
++// 2.54/frame), each calling rp_end() -> sub_cut() -> arena_cut() (g_arena_gen++),
++// adding 30-55 MB/frame of TBDR MRT DRAM store+load traffic, draining the GPU with
++// main_barrier_reset(), and invalidating 100% of rb_s2_part / rb_ul_fast / drv caches.
++// Raise the default mid-pass threshold to 1024 draws (base * 16) while preserving
++// cut_draws()=64 between passes, g_cut_copy, ARENA_CUT, and DM_NVN_CUT / DM_NVN_CUT_PASS overrides.
+ static int cut_pass_draws(void) {
+     static int v = -1;
+     if (v < 0) {
+         const char *ep = getenv("DM_NVN_CUT_PASS"), *e = getenv("DM_NVN_CUT");
+         int base = cut_draws();
+-        v = ep ? atoi(ep) : e ? base : (base > 0 ? base * 4 : 0);
++        v = ep ? atoi(ep) : e ? base : (base > 0 ? base * 16 : 0);
++        MLOG("RewindBox (patch 0502): mid-pass segmented cut threshold %d draws (DM_NVN_CUT_PASS)", v);
+     }
+     return v;
+ }
