@@ -555,8 +555,33 @@ NCTX_STRUCT_NEW = '''            public int Counter;
         private static NativeCtxStorage _dummyStorage = new();
 
         private readonly IJitMemoryBlock _block;
+        private int _refState;
 
-        public nint BasePtr => _block.Pointer;
+        public nint BasePtr => System.Threading.Volatile.Read(ref _refState) < 0 ? 0 : _block.Pointer;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool TryAcquireCrossThread()
+        {
+            int state = System.Threading.Volatile.Read(ref _refState);
+            while (state >= 0)
+            {
+                int prev = System.Threading.Interlocked.CompareExchange(ref _refState, state + 1, state);
+                if (prev == state)
+                {
+                    return true;
+                }
+
+                state = prev;
+            }
+
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void ReleaseCrossThread()
+        {
+            System.Threading.Interlocked.Decrement(ref _refState);
+        }
 
         public unsafe NativeContext(IJitMemoryAllocator allocator)
         {
@@ -574,15 +599,122 @@ NCTX_METHODS_OLD = '''        public int GetCounter() => GetStorage().Counter;
         public bool GetRunning() => GetStorage().Running != 0;
         public void SetRunning(bool value) => GetStorage().Running = value ? 1 : 0;'''
 
-NCTX_METHODS_NEW = '''        public int GetCounter() => GetStorage().Counter;
-        public void SetCounter(int value) => GetStorage().Counter = value;
+NCTX_METHODS_NEW = '''        public unsafe int GetCounter()
+        {
+            if (System.Threading.Volatile.Read(ref _refState) < 0)
+            {
+                return 0;
+            }
 
-        public bool GetRunning() => GetStorage().Running != 0;
-        public void SetRunning(bool value) => GetStorage().Running = value ? 1 : 0;
+            nint ptr = _block.Pointer;
+            return ptr != 0 ? Unsafe.AsRef<NativeCtxStorage>((void*)ptr).Counter : 0;
+        }
 
-        public void SetSyncFlag(int bit) => System.Threading.Interlocked.Or(ref GetStorage().SyncFlags, bit);
-        public int ClearInterruptFlag() => System.Threading.Interlocked.And(ref GetStorage().SyncFlags, ~1);
-        public void SetTickStatePtr(nint ptr) => GetStorage().TickStatePtr = ptr;'''
+        public unsafe void SetCounter(int value)
+        {
+            if (!TryAcquireCrossThread())
+            {
+                return;
+            }
+
+            try
+            {
+                nint ptr = _block.Pointer;
+                if (ptr != 0)
+                {
+                    Unsafe.AsRef<NativeCtxStorage>((void*)ptr).Counter = value;
+                }
+            }
+            finally
+            {
+                ReleaseCrossThread();
+            }
+        }
+
+        public unsafe bool GetRunning()
+        {
+            if (System.Threading.Volatile.Read(ref _refState) < 0)
+            {
+                return false;
+            }
+
+            nint ptr = _block.Pointer;
+            return ptr != 0 && Unsafe.AsRef<NativeCtxStorage>((void*)ptr).Running != 0;
+        }
+
+        public unsafe void SetRunning(bool value)
+        {
+            if (!TryAcquireCrossThread())
+            {
+                return;
+            }
+
+            try
+            {
+                nint ptr = _block.Pointer;
+                if (ptr != 0)
+                {
+                    Unsafe.AsRef<NativeCtxStorage>((void*)ptr).Running = value ? 1 : 0;
+                }
+            }
+            finally
+            {
+                ReleaseCrossThread();
+            }
+        }
+
+        public unsafe void SetSyncFlag(int bit)
+        {
+            if (!TryAcquireCrossThread())
+            {
+                return;
+            }
+
+            try
+            {
+                nint ptr = _block.Pointer;
+                if (ptr != 0)
+                {
+                    System.Threading.Interlocked.Or(ref Unsafe.AsRef<NativeCtxStorage>((void*)ptr).SyncFlags, bit);
+                }
+            }
+            finally
+            {
+                ReleaseCrossThread();
+            }
+        }
+
+        public unsafe int ClearInterruptFlag()
+        {
+            if (System.Threading.Volatile.Read(ref _refState) < 0)
+            {
+                return 0;
+            }
+
+            nint ptr = _block.Pointer;
+            return ptr != 0 ? System.Threading.Interlocked.And(ref Unsafe.AsRef<NativeCtxStorage>((void*)ptr).SyncFlags, ~1) : 0;
+        }
+
+        public unsafe void SetTickStatePtr(nint value)
+        {
+            if (!TryAcquireCrossThread())
+            {
+                return;
+            }
+
+            try
+            {
+                nint ptr = _block.Pointer;
+                if (ptr != 0)
+                {
+                    Unsafe.AsRef<NativeCtxStorage>((void*)ptr).TickStatePtr = value;
+                }
+            }
+            finally
+            {
+                ReleaseCrossThread();
+            }
+        }'''
 
 NCTX_OFFSETS_OLD = '''        public static int GetRunningOffset()
         {
@@ -632,11 +764,34 @@ NCTX_OFFSETS_NEW = '''        public static int GetRunningOffset()
 
         public unsafe void Dispose()
         {
-            nint cachePtr = GetStorage().DispatchCachePtr;
-            if (cachePtr != 0)
+            if ((System.Threading.Interlocked.Or(ref _refState, int.MinValue) & int.MinValue) != 0)
             {
-                GetStorage().DispatchCachePtr = 0;
-                System.Runtime.InteropServices.NativeMemory.AlignedFree((void*)cachePtr);
+                return;
+            }
+
+            int spins = 0;
+            while ((System.Threading.Volatile.Read(ref _refState) & 0x7FFFFFFF) != 0)
+            {
+                if (++spins < 64)
+                {
+                    System.Threading.Thread.SpinWait(16);
+                }
+                else
+                {
+                    System.Threading.Thread.Yield();
+                }
+            }
+
+            nint ptr = _block.Pointer;
+            if (ptr != 0)
+            {
+                ref NativeCtxStorage storage = ref Unsafe.AsRef<NativeCtxStorage>((void*)ptr);
+                nint cachePtr = storage.DispatchCachePtr;
+                if (cachePtr != 0)
+                {
+                    storage.DispatchCachePtr = 0;
+                    System.Runtime.InteropServices.NativeMemory.AlignedFree((void*)cachePtr);
+                }
             }
 
             _block.Dispose();
@@ -694,17 +849,29 @@ ECTX_SYNC_OLD = '''        internal void CheckInterrupt()
 
 ECTX_SYNC_NEW = '''        internal void CheckInterrupt()
         {
-            if ((_nativeContext.ClearInterruptFlag() & 1) != 0)
+            NativeContext nc = _nativeContext;
+            if (nc == null)
+            {
+                return;
+            }
+
+            if ((nc.ClearInterruptFlag() & 1) != 0)
             {
                 _interruptCallback?.Invoke(this);
             }
 
-            _nativeContext.SetCounter(MinCountForCheck);
+            nc.SetCounter(MinCountForCheck);
         }
 
         internal bool CheckInterruptWithoutCounter()
         {
-            if ((_nativeContext.ClearInterruptFlag() & 1) != 0)
+            NativeContext nc = _nativeContext;
+            if (nc == null)
+            {
+                return false;
+            }
+
+            if ((nc.ClearInterruptFlag() & 1) != 0)
             {
                 _interruptCallback?.Invoke(this);
             }
@@ -714,7 +881,11 @@ ECTX_SYNC_NEW = '''        internal void CheckInterrupt()
 
         public void RequestInterrupt()
         {
-            _nativeContext.SetSyncFlag(1);
+            NativeContext nc = _nativeContext;
+            if (nc != null)
+            {
+                nc.SetSyncFlag(1);
+            }
         }'''
 
 ECTX_STOP_OLD = '''        public void StopRunning()
@@ -727,9 +898,26 @@ ECTX_STOP_OLD = '''        public void StopRunning()
 ECTX_STOP_NEW = '''        public void StopRunning()
         {
             Running = false;
-            _nativeContext.SetSyncFlag(2);
+            NativeContext nc = _nativeContext;
+            if (nc != null)
+            {
+                nc.SetSyncFlag(2);
+                nc.SetCounter(0);
+            }
+        }'''
 
-            _nativeContext.SetCounter(0);
+ECTX_DISPOSE_OLD = '''        protected virtual void Dispose(bool disposing)
+        {
+            _nativeContext.Dispose();
+        }'''
+
+ECTX_DISPOSE_NEW = '''        protected virtual void Dispose(bool disposing)
+        {
+            NativeContext nc = _nativeContext;
+            if (nc != null)
+            {
+                nc.Dispose();
+            }
         }'''
 
 NI_SVC_OLD = '''        public static void SupervisorCall(ulong address, int imm)
@@ -3216,6 +3404,7 @@ PATCHES = {
         (ECTX_CTOR_OLD, ECTX_CTOR_NEW),
         (ECTX_SYNC_OLD, ECTX_SYNC_NEW),
         (ECTX_STOP_OLD, ECTX_STOP_NEW),
+        (ECTX_DISPOSE_OLD, ECTX_DISPOSE_NEW),
     ],
     NATIVE_IFACE: [(NI_SVC_OLD, NI_SVC_NEW)],
     TRANSLATOR: [
