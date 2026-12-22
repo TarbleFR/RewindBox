@@ -2346,6 +2346,14 @@ void PipelineCache::EnsureFragmentCompiled(const std::shared_ptr<CompiledFunctio
     entry->compile_cv.wait(lk, [&] { return entry->ready.load(std::memory_order_acquire); });
 }
 
+u8 PipelineCache::PeekFSUsedTexMask(const Pica::RegsInternal& regs,
+                                    u8 fs_overrides) const noexcept {
+    u8 cfg_tex_mask = Pica::Shader::FSResource::AllTex;
+    FSConfig config{regs, fs_overrides, &cfg_tex_mask};
+    (void)config;
+    return cfg_tex_mask;
+}
+
 void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
                                       const Pica::Shader::UserConfig& user, u8 fs_overrides) {
     u8 cfg_tex_mask = Pica::Shader::FSResource::AllTex;

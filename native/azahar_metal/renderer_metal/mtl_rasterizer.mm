@@ -54,11 +54,126 @@ u8 RoundUnitToU8(f32 v) noexcept {
     return static_cast<u8>(std::clamp<s32>(static_cast<s32>(std::rint(clamped * 255.0f)), 0, 255));
 }
 
+bool IsOpaquePicaTextureFormat(Pica::TexturingRegs::TextureFormat fmt) noexcept {
+    using TexFmt = Pica::TexturingRegs::TextureFormat;
+    return fmt == TexFmt::ETC1 || fmt == TexFmt::RG8 || fmt == TexFmt::RGB8 ||
+           fmt == TexFmt::RGB565 || fmt == TexFmt::I8 || fmt == TexFmt::I4;
+}
+
+Pica::FramebufferRegs::BlendFactor SimplifyConstBlendFactor(
+    Pica::FramebufferRegs::BlendFactor f, bool is_alpha_channel, std::optional<u8> const_src_a,
+    bool dst_alpha_is_one, u32 blend_const_raw) noexcept {
+    using BF = Pica::FramebufferRegs::BlendFactor;
+    const u32 bc_r = blend_const_raw & 0xFFu;
+    const u32 bc_g = (blend_const_raw >> 8u) & 0xFFu;
+    const u32 bc_b = (blend_const_raw >> 16u) & 0xFFu;
+    const u32 bc_a = (blend_const_raw >> 24u) & 0xFFu;
+    switch (f) {
+    case BF::SourceAlpha:
+        if (const_src_a.has_value()) {
+            if (*const_src_a == 255u) return BF::One;
+            if (*const_src_a == 0u) return BF::Zero;
+        }
+        return f;
+    case BF::OneMinusSourceAlpha:
+        if (const_src_a.has_value()) {
+            if (*const_src_a == 255u) return BF::Zero;
+            if (*const_src_a == 0u) return BF::One;
+        }
+        return f;
+    case BF::SourceAlphaSaturate:
+        if (is_alpha_channel) return BF::One;
+        if ((const_src_a.has_value() && *const_src_a == 0u) || dst_alpha_is_one) {
+            return BF::Zero;
+        }
+        if (const_src_a.has_value() && *const_src_a == 255u) {
+            return BF::OneMinusDestAlpha;
+        }
+        return f;
+    case BF::DestAlpha:
+        return dst_alpha_is_one ? BF::One : f;
+    case BF::OneMinusDestAlpha:
+        return dst_alpha_is_one ? BF::Zero : f;
+    case BF::ConstantAlpha:
+        if (bc_a == 255u) return BF::One;
+        if (bc_a == 0u) return BF::Zero;
+        return f;
+    case BF::OneMinusConstantAlpha:
+        if (bc_a == 255u) return BF::Zero;
+        if (bc_a == 0u) return BF::One;
+        return f;
+    case BF::ConstantColor:
+        if (is_alpha_channel) {
+            if (bc_a == 255u) return BF::One;
+            if (bc_a == 0u) return BF::Zero;
+        } else {
+            if (bc_r == 255u && bc_g == 255u && bc_b == 255u) return BF::One;
+            if (bc_r == 0u && bc_g == 0u && bc_b == 0u) return BF::Zero;
+        }
+        return f;
+    case BF::OneMinusConstantColor:
+        if (is_alpha_channel) {
+            if (bc_a == 255u) return BF::Zero;
+            if (bc_a == 0u) return BF::One;
+        } else {
+            if (bc_r == 255u && bc_g == 255u && bc_b == 255u) return BF::Zero;
+            if (bc_r == 0u && bc_g == 0u && bc_b == 0u) return BF::One;
+        }
+        return f;
+    default:
+        return f;
+    }
+}
+
+void FoldConstantBlending(BlendingState& bl, std::optional<u8> const_src_a, bool dst_alpha_is_one,
+                          u32 blend_const_raw) noexcept {
+    if (bl.blend_enable == 0 || bl.rgb_blend_emulation != 0 || bl.alpha_blend_emulation != 0) {
+        return;
+    }
+    using BF = Pica::FramebufferRegs::BlendFactor;
+    using BE = Pica::FramebufferRegs::BlendEquation;
+    const auto rgb_eq = bl.color_blend_eq.Value();
+    const auto a_eq = bl.alpha_blend_eq.Value();
+    const auto s_rgb = SimplifyConstBlendFactor(bl.src_color_blend_factor, false, const_src_a,
+                                                dst_alpha_is_one, blend_const_raw);
+    const auto d_rgb = SimplifyConstBlendFactor(bl.dst_color_blend_factor, false, const_src_a,
+                                                dst_alpha_is_one, blend_const_raw);
+    const auto s_a = SimplifyConstBlendFactor(bl.src_alpha_blend_factor, true, const_src_a,
+                                              dst_alpha_is_one, blend_const_raw);
+    const auto d_a = SimplifyConstBlendFactor(bl.dst_alpha_blend_factor, true, const_src_a,
+                                              dst_alpha_is_one, blend_const_raw);
+
+    // Preserve-dst mask clear (ONLY Add or ReverseSubtract, NEVER Subtract).
+    if ((rgb_eq == BE::Add || rgb_eq == BE::ReverseSubtract) && s_rgb == BF::Zero &&
+        d_rgb == BF::One) {
+        bl.color_write_mask &= ~0x7u;
+    }
+    if ((a_eq == BE::Add || a_eq == BE::ReverseSubtract) && s_a == BF::Zero && d_a == BF::One) {
+        bl.color_write_mask &= ~0x8u;
+    }
+
+    // Overwrite-src check (ONLY Add or Subtract, NEVER ReverseSubtract).
+    const bool rgb_overwrite =
+        (rgb_eq == BE::Add || rgb_eq == BE::Subtract) && s_rgb == BF::One && d_rgb == BF::Zero;
+    const bool alpha_overwrite =
+        (a_eq == BE::Add || a_eq == BE::Subtract) && s_a == BF::One && d_a == BF::Zero;
+
+    const u16 mask = dst_alpha_is_one ? static_cast<u16>(bl.color_write_mask & 0x7u)
+                                      : bl.color_write_mask;
+    const bool rgb_written = (mask & 0x7u) != 0u;
+    const bool alpha_written = (mask & 0x8u) != 0u;
+    if (mask == 0u || ((!rgb_written || rgb_overwrite) && (!alpha_written || alpha_overwrite))) {
+        bl.blend_enable = 0;
+        // CRITICAL: reset logic_op so a stale LogicOp::NoOp from a prior draw cannot zero out
+        // GetFinalColorWriteMask() once blend_enable becomes 0.
+        bl.logic_op = Pica::FramebufferRegs::LogicOp::Copy;
+    }
+}
+
 std::optional<u8> EvaluateConstantTevAlpha(const Pica::RegsInternal& regs,
-                                           bool custom_textures_enabled) noexcept {
+                                           u8 non_opaque_tex_mask) noexcept {
     using TexturingRegs = Pica::TexturingRegs;
     using TexType = TexturingRegs::TextureConfig::TextureType;
-    using TexFmt = TexturingRegs::TextureFormat;
     using WrapMode = TexturingRegs::TextureConfig::WrapMode;
     using Op = TexturingRegs::TevStageConfig::Operation;
     using Src = TexturingRegs::TevStageConfig::Source;
@@ -66,32 +181,33 @@ std::optional<u8> EvaluateConstantTevAlpha(const Pica::RegsInternal& regs,
 
     const auto pica_textures = regs.texturing.GetTextures();
     std::array<bool, 3> tex_opaque{};
-    if (!custom_textures_enabled) {
-        for (u32 u = 0; u < 3 && u < pica_textures.size(); ++u) {
-            const auto& tex = pica_textures[u];
-            if (!tex.enabled) {
-                continue;
-            }
-            if (u == 0) {
-                const auto ttype = tex.config.type.Value();
-                if (ttype != TexType::Texture2D && ttype != TexType::Projection2D) {
-                    continue;
-                }
-            }
-            if (tex.format != TexFmt::ETC1 && tex.format != TexFmt::RG8) {
-                continue;
-            }
-            const auto ws = tex.config.wrap_s.Value();
-            const auto wt = tex.config.wrap_t.Value();
-            const bool uses_border = (ws == WrapMode::ClampToBorder ||
-                                      ws == WrapMode::ClampToBorder2 ||
-                                      wt == WrapMode::ClampToBorder ||
-                                      wt == WrapMode::ClampToBorder2);
-            if (uses_border && tex.config.border_color.a != 255u) {
-                continue;
-            }
-            tex_opaque[u] = true;
+    for (u32 u = 0; u < 3 && u < pica_textures.size(); ++u) {
+        if ((non_opaque_tex_mask & static_cast<u8>(1u << u)) != 0u) {
+            continue;
         }
+        const auto& tex = pica_textures[u];
+        if (!tex.enabled) {
+            continue;
+        }
+        if (u == 0) {
+            const auto ttype = tex.config.type.Value();
+            if (ttype != TexType::Texture2D && ttype != TexType::Projection2D) {
+                continue;
+            }
+        }
+        if (!IsOpaquePicaTextureFormat(tex.format)) {
+            continue;
+        }
+        const auto ws = tex.config.wrap_s.Value();
+        const auto wt = tex.config.wrap_t.Value();
+        const bool uses_border = (ws == WrapMode::ClampToBorder ||
+                                  ws == WrapMode::ClampToBorder2 ||
+                                  wt == WrapMode::ClampToBorder ||
+                                  wt == WrapMode::ClampToBorder2);
+        if (uses_border && tex.config.border_color.a != 255u) {
+            continue;
+        }
+        tex_opaque[u] = true;
     }
 
     const auto tev_stages = regs.texturing.GetTevStages();
@@ -481,29 +597,19 @@ void RasterizerMetal::SyncDrawState() {
         fs_data_dirty = true;
     }
     pipeline_info.dynamic_info.blend_color = regs.framebuffer.output_merger.blend_const.raw;
-    pipeline_info.state.blending.logic_op = regs.framebuffer.output_merger.logic_op;
+    pipeline_info.state.blending.logic_op =
+        (regs.framebuffer.output_merger.alphablend_enable != 0)
+            ? Pica::FramebufferRegs::LogicOp::Copy
+            : regs.framebuffer.output_merger.logic_op.Value();
 
     const auto fb_color_fmt = regs.framebuffer.framebuffer.color_format.Value();
     const bool is_no_alpha_fb =
         fb_color_fmt == Pica::FramebufferRegs::ColorFormat::RGB565 ||
         fb_color_fmt == Pica::FramebufferRegs::ColorFormat::RGB8;
-    u32 color_mask = regs.framebuffer.framebuffer.allow_color_write != 0
-                         ? (((regs.framebuffer.output_merger.depth_color_mask >> 8) & 0xFu) &
-                            (is_no_alpha_fb ? 0x7u : 0xFu))
-                         : 0u;
-    if (regs.framebuffer.output_merger.alphablend_enable != 0) {
-        using BF = Pica::FramebufferRegs::BlendFactor;
-        using BE = Pica::FramebufferRegs::BlendEquation;
-        const auto& ab = regs.framebuffer.output_merger.alpha_blending;
-        if ((ab.blend_equation_rgb == BE::Add || ab.blend_equation_rgb == BE::ReverseSubtract) &&
-            ab.factor_source_rgb == BF::Zero && ab.factor_dest_rgb == BF::One) {
-            color_mask &= ~0x7u;
-        }
-        if ((ab.blend_equation_a == BE::Add || ab.blend_equation_a == BE::ReverseSubtract) &&
-            ab.factor_source_a == BF::Zero && ab.factor_dest_a == BF::One) {
-            color_mask &= ~0x8u;
-        }
-    }
+    const u32 color_mask = regs.framebuffer.framebuffer.allow_color_write != 0
+                               ? (((regs.framebuffer.output_merger.depth_color_mask >> 8) & 0xFu) &
+                                  (is_no_alpha_fb ? 0x7u : 0xFu))
+                               : 0u;
     pipeline_info.state.blending.color_write_mask = static_cast<u16>(color_mask);
 
     bool rgb_emul = false;
@@ -511,6 +617,8 @@ void RasterizerMetal::SyncDrawState() {
     pipeline_cache.QueryBlendEmulation(regs, rgb_emul, alpha_emul);
     pipeline_info.state.blending.rgb_blend_emulation.Assign(rgb_emul);
     pipeline_info.state.blending.alpha_blend_emulation.Assign(alpha_emul);
+    FoldConstantBlending(pipeline_info.state.blending, std::nullopt, is_no_alpha_fb,
+                         pipeline_info.dynamic_info.blend_color);
 
     const auto& stencil = regs.framebuffer.output_merger.stencil_test;
     const u32 stencil_write_mask =
@@ -1541,7 +1649,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
 
     const bool shadow_rendering = regs.framebuffer.IsShadowRendering();
     const bool has_stencil = regs.framebuffer.HasStencil();
-    const bool write_color_fb = shadow_rendering || (pipeline_info.GetFinalColorWriteMask() != 0);
+    bool write_color_fb = shadow_rendering || (pipeline_info.GetFinalColorWriteMask() != 0);
     const bool write_depth_fb = pipeline_info.IsDepthWriteEnabled();
     const bool write_stencil_fb =
         !shadow_rendering && has_stencil &&
@@ -1678,24 +1786,93 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     pipeline_info.state.attachments.depth = framebuffer->Format(SurfaceType::Depth);
     pipeline_info.state.attachments.sample_count = framebuffer->Samples();
 
-    // Series 16: compute exact FSOverride flags (tautological alpha test, unused color/alpha)
-    // so pica_fs_config.cpp prunes dead TEV stages, dead lighting, and dead textures!
+    // Series 16 / rc68: compute exact FSOverride flags (tautological alpha test, unused
+    // color/alpha) and fold constant-alpha blends (including opaque PICA formats even when
+    // custom_textures is enabled, checking Surface::IsCustom() per live texture unit).
     u8 fs_overrides = Pica::Shader::FSOverride::None;
     {
         using CF = Pica::FramebufferRegs::CompareFunc;
+        using TexType = Pica::TexturingRegs::TextureConfig::TextureType;
+        const auto fb_color_fmt = regs.framebuffer.framebuffer.color_format.Value();
+        const bool is_no_alpha_fb =
+            fb_color_fmt == Pica::FramebufferRegs::ColorFormat::RGB565 ||
+            fb_color_fmt == Pica::FramebufferRegs::ColorFormat::RGB8;
         const auto afunc = alpha_test.func.Value();
         const u32 aref = alpha_test.ref.Value();
         bool alpha_always = !alpha_test.enable || afunc == CF::Always ||
                             (afunc == CF::GreaterThanOrEqual && aref == 0) ||
                             (afunc == CF::LessThanOrEqual && aref == 255);
-        if (!shadow_rendering && alpha_test.enable && !alpha_always) {
-            if (const auto const_a =
-                    EvaluateConstantTevAlpha(regs, Settings::values.custom_textures.GetValue())) {
-                if (PassesAlphaTestU8(*const_a, afunc, aref)) {
-                    alpha_always = true;
-                } else {
-                    vertex_batch.clear();
-                    return true;
+        const bool need_alpha_test_fold = !shadow_rendering && alpha_test.enable && !alpha_always;
+        const auto& bl_cur = pipeline_info.state.blending;
+        const bool blend_can_use_src_a =
+            !shadow_rendering && regs.texturing.fog_mode != Pica::TexturingRegs::FogMode::Gas &&
+            bl_cur.blend_enable != 0 && !bl_cur.rgb_blend_emulation && !bl_cur.alpha_blend_emulation;
+        const bool blend_reads_src_a =
+            blend_can_use_src_a &&
+            (((bl_cur.color_write_mask & 0x7u) != 0u &&
+              (BlendFactorReadsSourceAlpha(bl_cur.src_color_blend_factor) ||
+               BlendFactorReadsSourceAlpha(bl_cur.dst_color_blend_factor))) ||
+             ((bl_cur.color_write_mask & 0x8u) != 0u && !is_no_alpha_fb &&
+              (BlendFactorReadsSourceAlpha(bl_cur.src_alpha_blend_factor) ||
+               BlendFactorReadsSourceAlpha(bl_cur.dst_alpha_blend_factor))));
+
+        if (need_alpha_test_fold || blend_reads_src_a) {
+            std::optional<u8> const_a;
+            if (Settings::values.custom_textures.GetValue()) {
+                const_a = EvaluateConstantTevAlpha(regs, 0x7u);
+                if (!const_a.has_value()) {
+                    const u8 peek_overrides =
+                        (!shadow_rendering && !write_color_fb)
+                            ? static_cast<u8>(Pica::Shader::FSOverride::ColorOutUnused)
+                            : Pica::Shader::FSOverride::None;
+                    const u8 peek_mask = pipeline_cache.PeekFSUsedTexMask(regs, peek_overrides);
+                    u8 non_opaque_tex_mask = 0u;
+                    const auto pica_textures = regs.texturing.GetTextures();
+                    for (u32 u = 0; u < 3 && u < pica_textures.size(); ++u) {
+                        if ((peek_mask & static_cast<u8>(1u << u)) == 0u) {
+                            continue;
+                        }
+                        const auto& tex = pica_textures[u];
+                        if (!tex.enabled) {
+                            continue;
+                        }
+                        if (u == 0) {
+                            const auto ttype = tex.config.type.Value();
+                            if (ttype != TexType::Texture2D && ttype != TexType::Projection2D) {
+                                continue;
+                            }
+                        }
+                        if (!IsOpaquePicaTextureFormat(tex.format)) {
+                            continue;
+                        }
+                        Surface& s = res_cache.GetTextureSurface(tex);
+                        if (s.IsCustom()) {
+                            non_opaque_tex_mask |= static_cast<u8>(1u << u);
+                        }
+                    }
+                    const_a = EvaluateConstantTevAlpha(regs, non_opaque_tex_mask);
+                }
+            } else {
+                const_a = EvaluateConstantTevAlpha(regs, 0u);
+            }
+
+            if (const_a.has_value()) {
+                if (need_alpha_test_fold) {
+                    if (PassesAlphaTestU8(*const_a, afunc, aref)) {
+                        alpha_always = true;
+                    } else {
+                        vertex_batch.clear();
+                        return true;
+                    }
+                }
+                if (blend_reads_src_a) {
+                    FoldConstantBlending(pipeline_info.state.blending, const_a, is_no_alpha_fb,
+                                         pipeline_info.dynamic_info.blend_color);
+                    write_color_fb = shadow_rendering || (pipeline_info.GetFinalColorWriteMask() != 0);
+                    if (!write_color_fb && !write_depth_fb && !write_stencil_fb) {
+                        vertex_batch.clear();
+                        return true;
+                    }
                 }
             }
         }
@@ -1707,16 +1884,23 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         } else if (!shadow_rendering && alpha_always) {
             const u32 color_mask = pipeline_info.GetFinalColorWriteMask();
             const bool no_alpha_storage = ((color_mask & 0x8u) == 0u);
-            bool blend_reads_src_alpha = false;
-            if (regs.framebuffer.output_merger.alphablend_enable != 0) {
+            bool folded_blend_reads_src_alpha = false;
+            const auto& bl_fold = pipeline_info.state.blending;
+            if (bl_fold.blend_enable != 0) {
+                folded_blend_reads_src_alpha =
+                    BlendFactorReadsSourceAlpha(bl_fold.src_color_blend_factor) ||
+                    BlendFactorReadsSourceAlpha(bl_fold.dst_color_blend_factor) ||
+                    BlendFactorReadsSourceAlpha(bl_fold.src_alpha_blend_factor) ||
+                    BlendFactorReadsSourceAlpha(bl_fold.dst_alpha_blend_factor);
+            } else if (bl_fold.rgb_blend_emulation != 0 || bl_fold.alpha_blend_emulation != 0) {
                 const auto& ab = regs.framebuffer.output_merger.alpha_blending;
-                blend_reads_src_alpha =
+                folded_blend_reads_src_alpha =
                     BlendFactorReadsSourceAlpha(ab.factor_source_rgb) ||
                     BlendFactorReadsSourceAlpha(ab.factor_dest_rgb) ||
                     BlendFactorReadsSourceAlpha(ab.factor_source_a) ||
                     BlendFactorReadsSourceAlpha(ab.factor_dest_a);
             }
-            if (no_alpha_storage && !blend_reads_src_alpha &&
+            if (no_alpha_storage && !folded_blend_reads_src_alpha &&
                 regs.texturing.fog_mode != Pica::TexturingRegs::FogMode::Gas) {
                 fs_overrides |= Pica::Shader::FSOverride::AlphaOutUnused;
             }
