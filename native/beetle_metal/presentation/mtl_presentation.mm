@@ -482,18 +482,6 @@ void MetalPresenter::TakeAsyncPresentStats(uint32_t& outPresented,
     outPresGpuMs = (gpuCnt > 0u) ? (gpuTotMs / double(gpuCnt)) : 0.0;
 }
 
-FiControllerDebug MetalPresenter::TakeFiControllerDebug() {
-    FiControllerDebug d{};
-    d.gpuLoadEma    = double(fiDbgLoadMilli_.load(std::memory_order_relaxed)) * 1e-3;
-    d.slotWaitEmaMs = double(fiDbgSlotWaitUs_.load(std::memory_order_relaxed)) * 1e-3;
-    d.asyncNdMs     = double(fiDbgAsyncNdUs_.load(std::memory_order_relaxed)) * 1e-3;
-    d.asyncGpuMs    = double(fiDbgAsyncGpuUs_.load(std::memory_order_relaxed)) * 1e-3;
-    d.bpTicksWindow = fiDbgBpWindow_.exchange(0u, std::memory_order_relaxed);
-    d.cooldown      = fiDbgCooldown_.load(std::memory_order_relaxed);
-    d.backoff       = fiDbgBackoff_.load(std::memory_order_relaxed);
-    return d;
-}
-
 void MetalPresenter::EvictTransientTargets() {
     StopAsyncPacer();
     ClearPendingQuadFi();
@@ -1199,17 +1187,6 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
     const uint32_t asyncBpTicks = asyncCapable
         ? asyncPresBackpressureDelta_.exchange(0u, std::memory_order_relaxed)
         : 0u;
-    if (asyncBpTicks > 0u) {
-        fiDbgBpWindow_.fetch_add(asyncBpTicks, std::memory_order_relaxed);
-    }
-    auto publishFiDbg = [&]() {
-        fiDbgLoadMilli_.store(uint32_t(std::clamp(fiGpuLoadEma_, 0.0, 9.99) * 1000.0), std::memory_order_relaxed);
-        fiDbgSlotWaitUs_.store(uint32_t(std::clamp(fiSlotWaitEmaMs_, 0.0, 999.0) * 1000.0), std::memory_order_relaxed);
-        fiDbgAsyncNdUs_.store(uint32_t(std::clamp(asyncPresNdMs, 0.0, 999.0) * 1000.0), std::memory_order_relaxed);
-        fiDbgAsyncGpuUs_.store(uint32_t(std::clamp(asyncPresGpuMs, 0.0, 999.0) * 1000.0), std::memory_order_relaxed);
-        fiDbgCooldown_.store(fiRateSteppedTo60_ ? fiRateStepCooldown_ : fiBudgetCooldown_, std::memory_order_relaxed);
-        fiDbgBackoff_.store(fiRateStepBackoff_, std::memory_order_relaxed);
-    };
     const bool canStepHalfRate = asyncCapable &&
                                  (cfg_.frame_interp_target_hz >= 100) &&
                                  (maxDisplayHz_.load(std::memory_order_relaxed) >= 100u) &&
@@ -1318,7 +1295,6 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
         } else {
             fiHasPrev_ = false;
             fiResetNext_ = true;
-            publishFiDbg();
             std::strncpy(stats.fiStatus, "bypass:gpu_budget", sizeof(stats.fiStatus) - 1);
             return false;
         }
@@ -1331,7 +1307,6 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
             fiOverBudgetStreak_ = 0u;
             fiHasPrev_ = false;
             fiResetNext_ = true;
-            publishFiDbg();
             std::strncpy(stats.fiStatus, "bypass:gpu_budget", sizeof(stats.fiStatus) - 1);
             return false;
         }
@@ -1345,7 +1320,6 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
         }
     }
 
-    publishFiDbg();
     outFiDtSec = fiDt;
     outFrameStep = frameStep;
     return true;
@@ -1384,6 +1358,12 @@ void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> curTex,
         return;
     }
 
+    ScopedGpuPass gpFi(rt_, GpuPassStage::FrameInterp);
+    if (!fiDepthCleared_) {
+        rt_->EncodeClearTexture(fiDepthTex_, MTLClearColorMake(1.0, 0.0, 0.0, 0.0), false);
+        fiDepthCleared_ = true;
+    }
+
     const uint32_t currLuma = fiLumaSlot_;
     const uint32_t prevLuma = currLuma ^ 1u;
 
@@ -1391,20 +1371,13 @@ void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> curTex,
         fiHalfCursor_ = 0u;
         fiSnapCursor_ = 0u;
         const uint32_t currHalf = fiHalfCursor_;
-        {
-            ScopedGpuPass gpFlow(rt_, GpuPassStage::FiFlow);
-            if (!fiDepthCleared_) {
-                rt_->EncodeClearTexture(fiDepthTex_, MTLClearColorMake(1.0, 0.0, 0.0, 0.0), false);
-                fiDepthCleared_ = true;
-            }
-            rt_->EncodeFiOpticalFlow(
-                fiLumaPso_, fiCoarsePso_, fiFinePso_, fiUpsamplePso_,
-                curTex, fiHalfColor_[currHalf], fiLuma4_[currLuma], fiLuma16_[currLuma],
-                nil, nil, nil, nil, nil, nil, nil,
-                fiMvW_, fiMvH_, fiL16W_, fiL16H_,
-                fiCoarseBx_, fiCoarseBy_, fiFineBx_, fiFineBy_,
-                false);
-        }
+        rt_->EncodeFiOpticalFlow(
+            fiLumaPso_, fiCoarsePso_, fiFinePso_, fiUpsamplePso_,
+            curTex, fiHalfColor_[currHalf], fiLuma4_[currLuma], fiLuma16_[currLuma],
+            nil, nil, nil, nil, nil, nil, nil,
+            fiMvW_, fiMvH_, fiL16W_, fiL16H_,
+            fiCoarseBx_, fiCoarseBy_, fiFineBx_, fiFineBy_,
+            false);
         fiHasPrev_ = true;
         fiResetNext_ = true;
         fiLumaSlot_ ^= 1u;
@@ -1416,32 +1389,21 @@ void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> curTex,
     const uint32_t currHalf = fiHalfCursor_;
     const uint32_t prevHalf = (fiHalfCursor_ + kFiHalfCount - 1u) % kFiHalfCount;
 
-    {
-        ScopedGpuPass gpFlow(rt_, GpuPassStage::FiFlow);
-        if (!fiDepthCleared_) {
-            rt_->EncodeClearTexture(fiDepthTex_, MTLClearColorMake(1.0, 0.0, 0.0, 0.0), false);
-            fiDepthCleared_ = true;
-        }
-        rt_->EncodeFiOpticalFlow(
-            fiLumaPso_, fiCoarsePso_, fiFinePso_, fiUpsamplePso_,
-            curTex, fiHalfColor_[currHalf], fiLuma4_[currLuma], fiLuma16_[currLuma],
-            fiLuma4_[prevLuma], fiLuma16_[prevLuma], fiMotionTex_[snapIdx],
-            fiCoarseMvBuf_, fiFineMvBuf_, fiCutCounterBuf_, fiSceneCutBuf_[snapIdx],
-            fiMvW_, fiMvH_, fiL16W_, fiL16H_,
-            fiCoarseBx_, fiCoarseBy_, fiFineBx_, fiFineBy_,
-            true);
-    }
+    rt_->EncodeFiOpticalFlow(
+        fiLumaPso_, fiCoarsePso_, fiFinePso_, fiUpsamplePso_,
+        curTex, fiHalfColor_[currHalf], fiLuma4_[currLuma], fiLuma16_[currLuma],
+        fiLuma4_[prevLuma], fiLuma16_[prevLuma], fiMotionTex_[snapIdx],
+        fiCoarseMvBuf_, fiFineMvBuf_, fiCutCounterBuf_, fiSceneCutBuf_[snapIdx],
+        fiMvW_, fiMvH_, fiL16W_, fiL16H_,
+        fiCoarseBx_, fiCoarseBy_, fiFineBx_, fiFineBy_,
+        true);
 
     const float aspect = float(fiInterpW_) / std::max(float(fiInterpH_), 1.0f);
-    bool encoded = false;
-    {
-        ScopedGpuPass gpMfx(rt_, GpuPassStage::FiMfx);
-        encoded = rt_->EncodeMetalFXFrameInterpolate(
-            mfxInterpolator_,
-            fiHalfColor_[currHalf], fiHalfColor_[prevHalf],
-            fiDepthTex_, fiMotionTex_[snapIdx], fiMidTex_[snapIdx],
-            float(fiDtSec), aspect, fiResetNext_);
-    }
+    const bool encoded = rt_->EncodeMetalFXFrameInterpolate(
+        mfxInterpolator_,
+        fiHalfColor_[currHalf], fiHalfColor_[prevHalf],
+        fiDepthTex_, fiMotionTex_[snapIdx], fiMidTex_[snapIdx],
+        float(fiDtSec), aspect, fiResetNext_);
     fiLastPrevHalfIdx_ = prevHalf;
     fiLastCurrHalfIdx_ = currHalf;
     fiLastSyncSnapIdx_ = snapIdx;

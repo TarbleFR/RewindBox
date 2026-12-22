@@ -5072,17 +5072,13 @@ static void UpdateMetricsAndLog(const BeetleMetal::PresentStats& pStats,
                 ? (gMtl.winAsyncNdMs / double(gMtl.winAsyncNdCount)) : 0.0;
             const double asyncPresGpuAvgMs = (gMtl.winAsyncPresGpuSamples > 0u)
                 ? (gMtl.winAsyncPresGpuMsSum / double(gMtl.winAsyncPresGpuSamples)) : 0.0;
-            const BeetleMetal::FiControllerDebug fiDbg = gMtl.presenter
-                ? gMtl.presenter->TakeFiControllerDebug()
-                : BeetleMetal::FiControllerDebug{};
             std::fprintf(gMtl.logFile,
                 "%s [session=%s] [rb-phases] frames=%u cpu_avg=%.2f lightrec=%.2f interp=%.2f fb=%u "
                 "cd=%.2f(%u) rhi=%.2f texcls=%.2f enc=%.2f wait=%.2f "
                 "sync=%u(%.2fms,max=%.2f,p50=%.2f,p95=%.2f,p99=%.2f) "
                 "by_reason=[rb=%u/%.2f slot=%u/%.2f mup=%u/%.2f ovcp=%u/%.2f sring=%u/%.2f vring=%u/%.2f] "
                 "fin_tot=%.2f nextdraw=%.2f(n=%u,max=%.2f) pres_enc=%.2f commit=%.2f fin=%.2f emu_rem=%.2f "
-                "async_pres=%u(nd=%.2f,max=%.2f,gpu=%.2f) "
-                "fi_ctl(load=%.2f,sw=%.2f,nd=%.2f,pg=%.2f,bp=%u,cd=%u,bo=%u)\n",
+                "async_pres=%u(nd=%.2f,max=%.2f,gpu=%.2f)\n",
                 isoBuf, gMtl.sessionId.c_str(), coreFrames,
                 cpuAvgMs, lrAvgMs, interpAvgMs,
                 gMtl.winInterpFallbacks,
@@ -5100,9 +5096,7 @@ static void UpdateMetricsAndLog(const BeetleMetal::PresentStats& pStats,
                 sbVrg.count, sbVrg.totalMs,
                 finTotAvgMs, nextDrwMs, gMtl.winNextDrawCount, gMtl.winNextDrawMaxMs,
                 presEncMs, commitAvgMs, finOthAvgMs, emuRemMs,
-                gMtl.winAsyncNdCount, asyncNdAvgMs, gMtl.winAsyncNdMaxMs, asyncPresGpuAvgMs,
-                fiDbg.gpuLoadEma, fiDbg.slotWaitEmaMs, fiDbg.asyncNdMs, fiDbg.asyncGpuMs,
-                fiDbg.bpTicksWindow, fiDbg.cooldown, fiDbg.backoff);
+                gMtl.winAsyncNdCount, asyncNdAvgMs, gMtl.winAsyncNdMaxMs, asyncPresGpuAvgMs);
 
             const BeetleMetal::GpuPassWindowSnapshot gp = gMtl.rt.TakeGpuPassWindow();
             const double invGp = (gp.sampleCount > 0u) ? (1.0 / double(gp.sampleCount)) : 0.0;
@@ -5140,13 +5134,11 @@ static void UpdateMetricsAndLog(const BeetleMetal::PresentStats& pStats,
                 }
             };
             const uint32_t avgVerts = uint32_t(double(gMtl.winVerticesSum) * invFrames + 0.5);
-            const double fiFlowMs = gp.stageMs[(size_t)BeetleMetal::GpuPassStage::FiFlow] * invGp;
-            const double fiMfxMs  = gp.stageMs[(size_t)BeetleMetal::GpuPassStage::FiMfx] * invGp;
             std::fprintf(gMtl.logFile,
                 "%s [session=%s] [rb-gpu-passes] cfg=texf:%s,post:%s,smaa:%s,mfx_cfg:%u,hdr:%u,adapt:%u,depth:%u "
                 "direct=%u/%u scan=%u verts=%u ts=%u samples=%u ovf=%u "
                 "gpu_tot=%.2f vram=%.2f raster=%.2f scanout=%.2f pre=%.2f mfx=%.2f post=%.2f "
-                "smaa_e=%.2f smaa_w=%.2f smaa_b=%.2f bloom=%.2f fi=%.2f fi_flow=%.2f fi_mfx=%.2f pres=%.2f "
+                "smaa_e=%.2f smaa_w=%.2f smaa_b=%.2f bloom=%.2f fi=%.2f pres=%.2f "
                 "off=%.2f pcb=%.2f dwg=%.2f wall=%.2f\n",
                 isoBuf, gMtl.sessionId.c_str(),
                 texFilterName(gMtl.cfg.texture_filter),
@@ -5169,7 +5161,7 @@ static void UpdateMetricsAndLog(const BeetleMetal::PresentStats& pStats,
                 gp.stageMs[(size_t)BeetleMetal::GpuPassStage::SmaaWeight] * invGp,
                 gp.stageMs[(size_t)BeetleMetal::GpuPassStage::SmaaBlend] * invGp,
                 gp.stageMs[(size_t)BeetleMetal::GpuPassStage::Bloom] * invGp,
-                fiFlowMs + fiMfxMs, fiFlowMs, fiMfxMs,
+                gp.stageMs[(size_t)BeetleMetal::GpuPassStage::FrameInterp] * invGp,
                 gp.stageMs[(size_t)BeetleMetal::GpuPassStage::Present] * invGp,
                 gp.offscreenGpuMs * invGp,
                 gp.presentCbGpuMs * invGp,

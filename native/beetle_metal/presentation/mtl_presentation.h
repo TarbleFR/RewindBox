@@ -58,16 +58,6 @@ struct PresentStats {
     uint32_t nextDrawableCount = 0;
 };
 
-struct FiControllerDebug {
-    double gpuLoadEma = 0.0;
-    double slotWaitEmaMs = 0.0;
-    double asyncNdMs = 0.0;
-    double asyncGpuMs = 0.0;
-    uint32_t bpTicksWindow = 0;
-    uint32_t cooldown = 0;
-    uint32_t backoff = 0;
-};
-
 class MetalPresenter {
 public:
     MetalPresenter(MetalRuntime* runtime, id<MTLLibrary> library, id<MTLBinaryArchive> archive);
@@ -97,9 +87,6 @@ public:
                                double& outNextDrawMaxMs,
                                uint32_t& outNextDrawCount,
                                double& outPresGpuMs);
-
-    // Temporary diagnostic snapshot of the FI 120 Hz/60 Hz adaptive controller state.
-    FiControllerDebug TakeFiControllerDebug();
 
     // Copy last presented image into CPU RGBA8 buffer for screenshots
     int CaptureLastRGBA(uint8_t** outRgba, uint32_t* outW, uint32_t* outH);
@@ -343,13 +330,6 @@ private:
     bool fiProbed_ = false;
     bool fiMetalFXAvailable_ = false;
     bool fiVideoToolboxAvailable_ = false;
-    std::atomic<uint32_t> fiDbgLoadMilli_{0u};
-    std::atomic<uint32_t> fiDbgSlotWaitUs_{0u};
-    std::atomic<uint32_t> fiDbgAsyncNdUs_{0u};
-    std::atomic<uint32_t> fiDbgAsyncGpuUs_{0u};
-    std::atomic<uint32_t> fiDbgBpWindow_{0u};
-    std::atomic<uint32_t> fiDbgCooldown_{0u};
-    std::atomic<uint32_t> fiDbgBackoff_{0u};
     uint32_t lastSadValue_ = 0;
     bool hasPrevFrame_ = false;
 };
