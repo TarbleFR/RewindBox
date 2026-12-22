@@ -62,6 +62,14 @@ public:
     u32 KeptOpenFrames() const noexcept { return kept_open_frames; }
     void NoteKeptOpenFrame() noexcept { ++kept_open_frames; }
 
+    /// Temporary zero-flush 1-in-128 frame attribution probe (to be reverted after measurement).
+    void TickProbeFrame(u64 frame) noexcept;
+    bool IsProbeActive() const noexcept { return probe_active; }
+    bool ProbeHasD0() const noexcept { return probe_pass.has_d0; }
+    bool ProbeHasBl0() const noexcept { return probe_pass.has_bl0; }
+    void NoteProbeDraw(u32 vtx, bool bl_raw, bool bl_eff, bool at_raw, bool at_eff, bool zwr,
+                       bool sh2, bool fbc, const char* d0_summary, const char* bl0_summary) noexcept;
+
 #ifdef __OBJC__
     /// Returns true if `tex` is bound as color or depth attachment of the open render pass.
     bool UsesTexture(id<MTLTexture> tex) const noexcept;
@@ -129,6 +137,35 @@ private:
     u64 pass_generation{0};
     std::function<void()> on_end_rendering;
     bool in_end_rendering_callback{false};
+
+    struct PassProbeState {
+        u64 frame{0};
+        u32 pass_idx{0};
+        u32 w{0};
+        u32 h{0};
+        bool shadow{false};
+        char c_ls[3]{'-', '-', '\0'};
+        char d_ls[3]{'-', '-', '\0'};
+        char s_ls[3]{'-', '-', '\0'};
+        u32 drw{0};
+        u32 vtx{0};
+        u32 bl_raw{0};
+        u32 bl_eff{0};
+        u32 at_raw{0};
+        u32 at_eff{0};
+        u32 zwr{0};
+        u32 sh2{0};
+        u32 fbc{0};
+        bool has_d0{false};
+        bool has_bl0{false};
+        char d0_summary[160]{};
+        char bl0_summary[128]{};
+    };
+    bool probe_active{false};
+    u64 probe_frame{0};
+    u32 probe_pass_idx{0};
+    u32 probe_frames_emitted{0};
+    PassProbeState probe_pass{};
 };
 
 } // namespace Metal
