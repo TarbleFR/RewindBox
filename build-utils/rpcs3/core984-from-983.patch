@@ -139,49 +139,6 @@ index c8d3070..b26c8fa 100644
  		}
  #endif
  
-diff --git a/rpcs3/Emu/RSX/Core/RSXDrawCommands.cpp b/rpcs3/Emu/RSX/Core/RSXDrawCommands.cpp
-index 655cf6b..05a039a 100644
---- a/rpcs3/Emu/RSX/Core/RSXDrawCommands.cpp
-+++ b/rpcs3/Emu/RSX/Core/RSXDrawCommands.cpp
-@@ -202,6 +202,15 @@ namespace rsx
- 		const u32 first = draw_indexed_clause.min_index();
- 		const u32 count = draw_indexed_clause.get_elements_count();
- 
-+#ifdef RPCS3_IOS
-+		const u64 byte_offset = static_cast<u64>(first) * type_size;
-+		const u64 byte_length = static_cast<u64>(count) * type_size;
-+		if (byte_length > 0 && static_cast<u64>(address) + byte_offset + byte_length <= 0x100000000ull &&
-+			!RSX(m_ctx)->ios_range_overlaps_no_access_data(static_cast<u32>(address + byte_offset), static_cast<u32>(byte_length)))
-+		{
-+			return { vm::get_super_ptr<const std::byte>(static_cast<u32>(address + byte_offset)), static_cast<usz>(byte_length) };
-+		}
-+#endif
- 		const auto ptr = vm::_ptr<const std::byte>(address);
- 		return { ptr + first * type_size, count * type_size };
- 	}
-@@ -545,7 +554,22 @@ namespace rsx
- 				const u32 data_size = range.second * block->attribute_stride;
- 				const u32 vertex_base = range.first * block->attribute_stride;
- 
-+#ifdef RPCS3_IOS
-+				char* src_ptr = nullptr;
-+				if (!g_cfg.video.strict_rendering_mode && data_size > 0 &&
-+					static_cast<u64>(block->real_offset_address) + vertex_base + data_size <= 0x100000000ull &&
-+					!RSX(m_ctx)->ios_range_overlaps_no_access_data(block->real_offset_address + vertex_base, data_size))
-+				{
-+					src_ptr = vm::get_super_ptr<char>(block->real_offset_address + vertex_base);
-+				}
-+				else
-+				{
-+					src_ptr = vm::_ptr<char>(block->real_offset_address) + vertex_base;
-+				}
-+				g_fxo->get<rsx::dma_manager>().copy(persistent, src_ptr, data_size);
-+#else
- 				g_fxo->get<rsx::dma_manager>().copy(persistent, vm::_ptr<char>(block->real_offset_address) + vertex_base, data_size);
-+#endif
- 				persistent += data_size;
- 			}
- 		}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLDraw.cpp b/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
 index 1da9faf..daaa245 100644
 --- a/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
@@ -756,10 +713,91 @@ index ac970b3..31f985f 100644
  		dst_sec->dma_transfer(cmd, src_img, src_rect, dst_range, dst_pitch);
  		return true;
 diff --git a/rpcs3/Emu/RSX/Metal/MTLVertexBuffers.cpp b/rpcs3/Emu/RSX/Metal/MTLVertexBuffers.cpp
-index 069cb55..9da8816 100644
+index 069cb55..64c9a33 100644
 --- a/rpcs3/Emu/RSX/Metal/MTLVertexBuffers.cpp
 +++ b/rpcs3/Emu/RSX/Metal/MTLVertexBuffers.cpp
-@@ -190,23 +190,87 @@ mtl::vertex_upload_info MTLGSRender::upload_vertex_data()
+@@ -7,6 +7,7 @@
+ #include "stdafx.h"
+ #include "MTLGSRender.h"
+ 
++#include "Emu/Memory/vm.h"
+ #include "Emu/RSX/Common/BufferUtils.h"
+ #include "Emu/RSX/Utils/rsx_utils.h"
+ #include "Emu/RSX/rsx_methods.h"
+@@ -45,11 +46,22 @@ namespace
+ 
+ 	struct draw_command_visitor
+ 	{
++#ifdef RPCS3_IOS
++		draw_command_visitor(mtl::data_heap& index_ring, rsx::vertex_input_layout& layout,
++			MTLGSRender& renderer, const rsx::draw_command_processor& draw_processor)
++			: m_index_ring(index_ring)
++			, m_vertex_layout(layout)
++			, m_renderer(renderer)
++			, m_draw_processor(draw_processor)
++		{
++		}
++#else
+ 		draw_command_visitor(mtl::data_heap& index_ring, rsx::vertex_input_layout& layout)
+ 			: m_index_ring(index_ring)
+ 			, m_vertex_layout(layout)
+ 		{
+ 		}
++#endif
+ 
+ 		vertex_input_state operator()(const rsx::draw_array_command& /*command*/)
+ 		{
+@@ -88,10 +100,25 @@ namespace
+ 
+ 			// Upload index (and expand it if the primitive type is not natively supported). Metal always restarts
+ 			// strips at the all-ones index, as the Vulkan renderer's restart-enabled pipelines do on MoltenVK.
++			std::span<const std::byte> raw_index_span = command.raw_index_buffer;
++#ifdef RPCS3_IOS
++			// Core 984: bypass iOS 16 KiB collateral PROT_NONE faults for exact-byte-range non-overlapping index reads.
++			if (!rsx::method_registers.current_draw_clause.is_immediate_draw && m_draw_processor.element_push_buffer().empty())
++			{
++				const u32 address = (0u - type_size) & rsx::get_address(rsx::method_registers.index_array_address(), rsx::method_registers.index_array_location());
++				const u64 byte_offset = static_cast<u64>(rsx::method_registers.current_draw_clause.min_index()) * type_size;
++				const u64 byte_length = static_cast<u64>(rsx::method_registers.current_draw_clause.get_elements_count()) * type_size;
++				if (byte_length > 0 && static_cast<u64>(address) + byte_offset + byte_length <= 0x100000000ull &&
++					!m_renderer.ios_range_overlaps_no_access_data(static_cast<u32>(address + byte_offset), static_cast<u32>(byte_length)))
++				{
++					raw_index_span = { vm::get_super_ptr<const std::byte>(static_cast<u32>(address + byte_offset)), static_cast<usz>(byte_length) };
++				}
++			}
++#endif
+ 			u32 min_index, max_index;
+ 			std::tie(min_index, max_index, index_count) = write_index_array_data_to_buffer(
+ 				std::span<std::byte>(static_cast<std::byte*>(buf), upload_size),
+-				command.raw_index_buffer, index_type,
++				raw_index_span, index_type,
+ 				rsx::method_registers.current_draw_clause.primitive,
+ 				rsx::method_registers.restart_index_enabled(),
+ 				rsx::method_registers.restart_index(),
+@@ -127,6 +154,10 @@ namespace
+ 	private:
+ 		mtl::data_heap& m_index_ring;
+ 		rsx::vertex_input_layout& m_vertex_layout;
++#ifdef RPCS3_IOS
++		MTLGSRender& m_renderer;
++		const rsx::draw_command_processor& m_draw_processor;
++#endif
+ 	};
+ }
+ 
+@@ -172,7 +203,11 @@ void MTLGSRender::update_texel_window(texel_window& window, u32& range_base, u64
+ 
+ mtl::vertex_upload_info MTLGSRender::upload_vertex_data()
+ {
++#ifdef RPCS3_IOS
++	draw_command_visitor visitor(m_rings[ring_index], m_vertex_layout, *this, m_draw_processor);
++#else
+ 	draw_command_visitor visitor(m_rings[ring_index], m_vertex_layout);
++#endif
+ 	auto result = std::visit(visitor, m_draw_processor.get_draw_command(rsx::method_registers));
+ 
+ 	const u32 vertex_count = (result.max_index - result.min_index) + 1;
+@@ -190,23 +225,118 @@ mtl::vertex_upload_info MTLGSRender::upload_vertex_data()
  	u32 persistent_range_base = umax, volatile_range_base = umax;
  	usz persistent_offset = umax, volatile_offset = umax;
  
@@ -844,11 +882,43 @@ index 069cb55..9da8816 100644
 -	if (required.first > 0 || required.second > 0)
 +	if (persistent_offset != umax || volatile_offset != umax)
  	{
- 		m_draw_processor.write_vertex_data_to_memory(m_vertex_layout, vertex_base, vertex_count,
+-		m_draw_processor.write_vertex_data_to_memory(m_vertex_layout, vertex_base, vertex_count,
 -			required.first ? m_rings[ring_attrib].map(persistent_offset) : nullptr,
 -			required.second ? m_rings[ring_attrib].map(volatile_offset) : nullptr);
-+			persistent_offset != umax ? m_rings[ring_attrib].map(persistent_offset) : nullptr,
-+			volatile_offset != umax ? m_rings[ring_attrib].map(volatile_offset) : nullptr);
++		void* persistent_dst = persistent_offset != umax ? m_rings[ring_attrib].map(persistent_offset) : nullptr;
++		void* volatile_dst = volatile_offset != umax ? m_rings[ring_attrib].map(volatile_offset) : nullptr;
++#ifdef RPCS3_IOS
++		// Core 984: bypass iOS 16 KiB collateral PROT_NONE faults for exact-byte-range non-overlapping vertex reads.
++		if (persistent_dst && !g_cfg.video.strict_rendering_mode)
++		{
++			char* out = static_cast<char*>(persistent_dst);
++			for (rsx::interleaved_range_info* block : m_vertex_layout.interleaved_blocks)
++			{
++				const auto range = block->get_required_range(vertex_base, vertex_count);
++				const u32 data_size = range.second * block->attribute_stride;
++				const u32 vtx_offset = range.first * block->attribute_stride;
++				char* src_ptr = nullptr;
++				if (data_size > 0 &&
++					static_cast<u64>(block->real_offset_address) + vtx_offset + data_size <= 0x100000000ull &&
++					!ios_range_overlaps_no_access_data(block->real_offset_address + vtx_offset, data_size))
++				{
++					src_ptr = vm::get_super_ptr<char>(block->real_offset_address + vtx_offset);
++				}
++				else
++				{
++					src_ptr = vm::_ptr<char>(block->real_offset_address) + vtx_offset;
++				}
++				g_fxo->get<rsx::dma_manager>().copy(out, src_ptr, data_size);
++				out += data_size;
++			}
++			persistent_dst = nullptr;
++		}
++#endif
++		if (persistent_dst || volatile_dst)
++		{
++			m_draw_processor.write_vertex_data_to_memory(m_vertex_layout, vertex_base, vertex_count,
++				persistent_dst, volatile_dst);
++		}
  	}
  
  	if (persistent_range_base != umax)
