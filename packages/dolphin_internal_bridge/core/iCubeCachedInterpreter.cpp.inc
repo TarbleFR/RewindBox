@@ -3218,9 +3218,18 @@ s32 CachedInterpreter::InterpretSpecialized(PowerPC::PowerPCState& ppc_state,
 template <void (*Handler)(Interpreter&, UGeckoInstruction), bool chain>
 s32 CachedInterpreter::InterpretDirect(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
-  const auto& operands = *static_cast<const InterpretOperands*>(payload);
-  Handler(operands.interpreter, operands.inst);
-  CI_CHAIN_EXIT(chain, payload, sizeof(InterpretOperands));
+  static_assert(sizeof(CompactInstOperands) == 8 &&
+                sizeof(CompactInstOperands) % alignof(AnyCallback) == 0);
+  const auto& operands = *static_cast<const CompactInstOperands*>(payload);
+  Handler(*s_interpreter, operands.inst);
+  CI_CHAIN_EXIT(chain, payload, sizeof(CompactInstOperands));
+}
+
+s32 CachedInterpreter::InterpretDirectDisasm(std::ostream& stream, const void* payload)
+{
+  const auto& operands = *static_cast<const CompactInstOperands*>(payload);
+  fmt::println(stream, "InterpretDirect(inst=0x{:08x})", operands.inst.hex);
+  return sizeof(AnyCallback) + sizeof(CompactInstOperands);
 }
 
 CachedInterpreter::AnyCallback
@@ -3597,7 +3606,8 @@ template <CIMemKind kind, bool chain, bool checked>
 [[gnu::noinline]] s32 CachedInterpreter::LoadStoreFastCold(PowerPC::PowerPCState& ppc_state,
                                                            const void* payload)
 {
-  using Record = std::conditional_t<checked, InterpretAndCheckExceptionsOperands, InterpretOperands>;
+  using Record =
+      std::conditional_t<checked, InterpretAndCheckExceptionsOperands, CompactInstOperands>;
   const Record& operands = *static_cast<const Record*>(payload);
   if constexpr (kind == CIMemKind::STW || kind == CIMemKind::STB || kind == CIMemKind::STH ||
                 kind == CIMemKind::STFS || kind == CIMemKind::STFD)
@@ -3623,11 +3633,10 @@ template <CIMemKind kind, bool chain, bool checked>
     if (!update && CI_TryGatherPipePsqStore(ppc_state, inst, indexed, ea))
       CI_CHAIN_EXIT(chain, payload, sizeof(Record));
   }
-  // The exact generic interpreter handler captured at emit time: DSI/alignment/MMIO semantics are
-  // those of the generic path.
-  operands.func(operands.interpreter, operands.inst);
+  // Exact generic interpreter semantics for DSI/alignment/MMIO/non-fast-path cases.
   if constexpr (checked)
   {
+    operands.func(operands.interpreter, operands.inst);
     // InterpretAndCheckExceptions<false>: deliver the exception and end the block (a chain member
     // returning 0 ends the chain and the block, see ExecuteOneBlock).
     if ((ppc_state.Exceptions & (EXCEPTION_DSI | EXCEPTION_PROGRAM)) != 0)
@@ -3638,14 +3647,49 @@ template <CIMemKind kind, bool chain, bool checked>
       return 0;
     }
   }
+  else
+  {
+    Interpreter::GetInterpreterOp(operands.inst)(*s_interpreter, operands.inst);
+  }
+  CI_CHAIN_EXIT(chain, payload, sizeof(Record));
+}
+
+// RewindBox CIR+: out-of-line quantized U8/S8/U16/S16 PSQ host-RAM path so LoadStoreFast<PSQL/PSQST>
+// stays a compact leaf handler on the hot QUANTIZE_FLOAT path without spilling registers.
+template <CIMemKind kind, bool indexed, bool update, bool chain, bool checked>
+[[gnu::noinline]] s32 CachedInterpreter::LoadStoreFastPsqQuantized(PowerPC::PowerPCState& ppc_state,
+                                                                   const void* payload)
+{
+  using Record =
+      std::conditional_t<checked, InterpretAndCheckExceptionsOperands, CompactInstOperands>;
+  const UGeckoInstruction inst = static_cast<const Record*>(payload)->inst;
+  const u32 ea =
+      ppc_state.gpr[inst.RA] + (indexed ? ppc_state.gpr[inst.RB] : static_cast<u32>(s32{inst.SIMM_12}));
+  u8* const page = CI_PagePtr(ppc_state, ea);
+  if (page == nullptr) [[unlikely]]
+    CI_MUSTTAIL return LoadStoreFastCold<kind, chain, checked>(ppc_state, payload);
+  const u32 offset = ea & CI_PAGE_OFFSET_MASK;
+  u8* const host = page + offset;
+  const bool single = (indexed ? inst.Wx : inst.W) != 0;
+  const UGQR gqr(ppc_state.spr[SPR_GQR0 + (indexed ? inst.Ix : inst.I)]);
+  bool ok = false;
+  if constexpr (kind == CIMemKind::PSQL)
+    ok = CI_PsqLoadHost(ppc_state, inst.RD, host, offset, single, gqr);
+  else
+    ok = CI_PsqStoreHost(ppc_state, inst.RS, ea, host, offset, single, gqr);
+  if (!ok) [[unlikely]]
+    CI_MUSTTAIL return LoadStoreFastCold<kind, chain, checked>(ppc_state, payload);
+  if constexpr (update)
+    ppc_state.gpr[inst.RA] = ea;
   CI_CHAIN_EXIT(chain, payload, sizeof(Record));
 }
 
 template <CIMemKind kind, bool indexed, bool update, bool chain, bool checked>
 s32 CachedInterpreter::LoadStoreFast(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
-  using Record = std::conditional_t<checked, InterpretAndCheckExceptionsOperands, InterpretOperands>;
-  const UGeckoInstruction inst = static_cast<const InterpretOperands*>(payload)->inst;
+  using Record =
+      std::conditional_t<checked, InterpretAndCheckExceptionsOperands, CompactInstOperands>;
+  const UGeckoInstruction inst = static_cast<const Record*>(payload)->inst;
 
   // rA != 0 is guaranteed by the emitter (rA == 0 forms stay on the generic handler), except for dcbz,
   // whose usual spelling is `dcbz 0, rB`.
@@ -3748,15 +3792,32 @@ s32 CachedInterpreter::LoadStoreFast(PowerPC::PowerPCState& ppc_state, const voi
   {
     const bool single = (indexed ? inst.Wx : inst.W) != 0;
     const UGQR gqr(ppc_state.spr[SPR_GQR0 + (indexed ? inst.Ix : inst.I)]);
+    const EQuantizeType type = (kind == CIMemKind::PSQL) ? gqr.ld_type : gqr.st_type;
+    if (HID2(ppc_state).LSQE == 0 || ppc_state.msr.LE) [[unlikely]]
+      CI_MUSTTAIL return LoadStoreFastCold<kind, chain, checked>(ppc_state, payload);
+    if (type != QUANTIZE_FLOAT) [[unlikely]]
+      CI_MUSTTAIL return LoadStoreFastPsqQuantized<kind, indexed, update, chain, checked>(ppc_state,
+                                                                                          payload);
+    if ((ea & 3u) != 0 || (!single && offset > PowerPC::BAT_PAGE_SIZE - 2 * sizeof(u32)))
+        [[unlikely]]
+    {
+      CI_MUSTTAIL return LoadStoreFastCold<kind, chain, checked>(ppc_state, payload);
+    }
     if constexpr (kind == CIMemKind::PSQL)
     {
-      if (!CI_PsqLoadHost(ppc_state, inst.RD, host, offset, single, gqr)) [[unlikely]]
-        CI_MUSTTAIL return LoadStoreFastCold<kind, chain, checked>(ppc_state, payload);
+      const u64 ps0 = ConvertToDouble(Common::swap32(CI_ReadHost<u32>(host)));
+      const u64 ps1 = single ? std::bit_cast<u64>(1.0) :
+                               ConvertToDouble(Common::swap32(CI_ReadHost<u32>(host + sizeof(u32))));
+      ppc_state.ps[inst.RD].SetBoth(ps0, ps1);
     }
     else
     {
-      if (!CI_PsqStoreHost(ppc_state, inst.RS, ea, host, offset, single, gqr)) [[unlikely]]
-        CI_MUSTTAIL return LoadStoreFastCold<kind, chain, checked>(ppc_state, payload);
+      CI_WriteHost<u32>(host, Common::swap32(ConvertToSingleFTZ(ppc_state.ps[inst.RS].PS0AsU64())));
+      if (!single)
+      {
+        CI_WriteHost<u32>(host + sizeof(u32),
+                          Common::swap32(ConvertToSingleFTZ(ppc_state.ps[inst.RS].PS1AsU64())));
+      }
     }
     break;
   }
@@ -3778,10 +3839,9 @@ s32 CachedInterpreter::LoadStoreFast(PowerPC::PowerPCState& ppc_state, const voi
 
 s32 CachedInterpreter::LoadStoreFast(std::ostream& stream, const void* payload)
 {
-  const auto& operands = *static_cast<const InterpretOperands*>(payload);
-  fmt::println(stream, "LoadStoreFast(pc={:#010x}, inst={:#010x})", operands.current_pc,
-               operands.inst.hex);
-  return sizeof(AnyCallback) + sizeof(operands);
+  const auto& operands = *static_cast<const CompactInstOperands*>(payload);
+  fmt::println(stream, "LoadStoreFast(inst={:#010x})", operands.inst.hex);
+  return sizeof(AnyCallback) + sizeof(CompactInstOperands);
 }
 
 s32 CachedInterpreter::LoadStoreFastChecked(std::ostream& stream, const void* payload)
@@ -5814,12 +5874,12 @@ s32 CachedInterpreter::InterpretFPRFElim(PowerPC::PowerPCState& ppc_state,
 template <void (*Handler)(Interpreter&, UGeckoInstruction), bool chain>
 s32 CachedInterpreter::InterpretDirectNoFPRF(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
-  const auto& operands = *static_cast<const InterpretOperands*>(payload);
+  const auto& operands = *static_cast<const CompactInstOperands*>(payload);
   {
     const DeadFPRFHintGuard guard;
-    Handler(operands.interpreter, operands.inst);
+    Handler(*s_interpreter, operands.inst);
   }
-  CI_CHAIN_EXIT(chain, payload, sizeof(InterpretOperands));
+  CI_CHAIN_EXIT(chain, payload, sizeof(CompactInstOperands));
 }
 
 CachedInterpreter::AnyCallback
@@ -7992,12 +8052,11 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
           elim_inst.Rc = 0;
         const auto func = Interpreter::GetInterpreterOp(op.inst);
         const InterpretOperands operands = {interpreter, func, js.compilerPC, elim_inst};
+        const CompactInstOperands compact_operands = {elim_inst, 0};
         bool emitted = false;
         // iCube: direct-pointer load/store (MAIN_CIR_PIC_LOADSTORE). Emitted FIRST and supersedes the
         // specialized path for the ops it covers. The handler is picked here, per opcode/form, so the
-        // record is a plain InterpretOperands. Reaching this branch already implies !jo.memcheck (the
-        // exception-path branch above diverts every FL_LOADSTORE op otherwise: MMU-mode titles and
-        // watchpoints keep the generic handler); load_store_fast adds the accurate-d-cache gate.
+        // unchecked record uses compact 8-byte CompactInstOperands (16 B total on the tape).
         if (!emitted && load_store_fast && !op.canEndBlock)
         {
           if (const auto fast = CI_ClassifyLoadStore(op.inst))
@@ -8009,7 +8068,7 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
               WriteChainable(unchained,
                              GetLoadStoreFastCallback(fast->kind, fast->indexed, fast->update, true,
                                                       false),
-                             &operands, sizeof(operands));
+                             &compact_operands, sizeof(compact_operands));
               emitted = true;
             }
           }
@@ -8057,8 +8116,8 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
           else if (const AnyCallback direct =
                        op.canEndBlock ? nullptr : GetInterpretDirectNoFPRFCallback(func, false))
           {
-            WriteChainable(direct, GetInterpretDirectNoFPRFCallback(func, true), &operands,
-                           sizeof(operands));
+            WriteChainable(direct, GetInterpretDirectNoFPRFCallback(func, true), &compact_operands,
+                           sizeof(compact_operands));
           }
           else
           {
@@ -8100,7 +8159,8 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
           {
             // The direct record replaces the op-id switch for every op on the specialized list.
             WriteChainable(GetInterpretDirectCallback(func, false),
-                           GetInterpretDirectCallback(func, true), &operands, sizeof(operands));
+                           GetInterpretDirectCallback(func, true), &compact_operands,
+                           sizeof(compact_operands));
           }
           else
           {
@@ -8204,8 +8264,8 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
           else if (op.canEndBlock)
             Write(CallbackCast(Interpret<true>), operands);
           else if (const AnyCallback direct = GetInterpretDirectCallback(func, false))
-            WriteChainable(direct, GetInterpretDirectCallback(func, true), &operands,
-                           sizeof(operands));
+            WriteChainable(direct, GetInterpretDirectCallback(func, true), &compact_operands,
+                           sizeof(compact_operands));
           else
             WriteChainable(AnyCallback{InterpretChained<false>}, AnyCallback{InterpretChained<true>},
                            &operands, sizeof(operands));

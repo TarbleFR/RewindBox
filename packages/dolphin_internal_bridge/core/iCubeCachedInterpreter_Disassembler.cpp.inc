@@ -259,7 +259,7 @@ std::size_t CachedInterpreter::Disassemble(const JitBlock& block, std::ostream& 
     add(AnyCallback{InterpretChained<true>},
         static_cast<ErasedDisassemble>(CachedInterpreter::InterpretChained));
     for (const AnyCallback direct : GetInterpretDirectCallbacks())
-      add(direct, static_cast<ErasedDisassemble>(CachedInterpreter::InterpretChained));
+      add(direct, static_cast<ErasedDisassemble>(CachedInterpreter::InterpretDirectDisasm));
     const auto end = std::ranges::sort(sorted_lookup, {}, &LookupKV::first);
     ASSERT_MSG(DYNA_REC, std::ranges::adjacent_find(sorted_lookup, {}, &LookupKV::first) == end,
                "Sorted lookup should not contain duplicate keys.");

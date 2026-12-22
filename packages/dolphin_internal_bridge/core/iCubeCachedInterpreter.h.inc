@@ -302,6 +302,7 @@ private:
   // iCube: operands for the block-linking trampoline (MAIN_CIR_BLOCK_LINKING). See LinkBlock.
   struct LinkBlockOperands;
   struct InterpretOperands;
+  struct CompactInstOperands;
   // iCube: specialized-only payload (MAIN_CIR_SPECIALIZED_OPS). Layout-COMPATIBLE prefix with
   // InterpretOperands plus a trailing compact op-id, so the dispatch switch in ExecuteOneBlock can
   // jump-table on the id instead of comparing the callback pointer N times. Deliberately a SEPARATE
@@ -436,6 +437,8 @@ private:
   static s32 LoadStoreFast(PowerPC::PowerPCState& ppc_state, const void* payload);
   template <CIMemKind kind, bool chain, bool checked>
   static s32 LoadStoreFastCold(PowerPC::PowerPCState& ppc_state, const void* payload);
+  template <CIMemKind kind, bool indexed, bool update, bool chain, bool checked>
+  static s32 LoadStoreFastPsqQuantized(PowerPC::PowerPCState& ppc_state, const void* payload);
   static s32 LoadStoreFast(std::ostream& stream, const void* payload);
   static s32 LoadStoreFastChecked(std::ostream& stream, const void* payload);
   // Null when the (kind, indexed, update) combination does not exist.
@@ -493,6 +496,7 @@ private:
   // inline the handler body). Same InterpretOperands payload and semantics as InterpretChained.
   template <void (*Handler)(Interpreter&, UGeckoInstruction), bool chain>
   static s32 InterpretDirect(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 InterpretDirectDisasm(std::ostream& stream, const void* payload);
   // Same, with the handler run inside the dead-FPRF hint window (MAIN_CIR_DEAD_FPRF_ELIM): the FPRF
   // classification is skipped when the analyzer proved it dead. FP / paired-single arithmetic only.
   template <void (*Handler)(Interpreter&, UGeckoInstruction), bool chain>
@@ -720,6 +724,15 @@ struct CachedInterpreter::InterpretOperands
   // specialized tape traffic in one place. Never read; only spreads the record across more cache lines.
   char _cir_pad[CIR_TAPE_PAD_BYTES];
 #endif
+};
+
+// RewindBox CIR+: compact 8-byte payload (16-byte record with AnyCallback) for non-terminal
+// direct-threaded handlers (LoadStoreFast unchecked, InterpretDirect, InterpretDirectNoFPRF)
+// that use static s_interpreter and a compile-time handler instead of 24-byte InterpretOperands.
+struct CachedInterpreter::CompactInstOperands
+{
+  UGeckoInstruction inst;
+  u32 pad;
 };
 
 // iCube: specialized-op payload (MAIN_CIR_SPECIALIZED_OPS). Inherits the full InterpretOperands so

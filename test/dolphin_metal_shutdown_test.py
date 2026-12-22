@@ -526,8 +526,13 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('elem_size == 4 && (fill_start & 3u) != 0', cir)
         self.assertIn('CI_MakePsqDForm(', cir)
         self.assertIn('struct GpPairInfo', cir)
+        cir_h = (ROOT / 'packages/dolphin_internal_bridge/core/iCubeCachedInterpreter.h.inc').read_text(
+            encoding='utf-8')
         self.assertIn('CI_PsqLoadHost(', cir)
         self.assertIn('CI_PsqStoreHost(', cir)
+        self.assertIn('struct CompactInstOperands', cir_h)
+        self.assertIn('LoadStoreFastPsqQuantized(', cir)
+        self.assertIn('InterpretDirectDisasm(', cir)
         self.assertIn('skip directly to next event gap in CoreTimingManager::Idle', patch_src)
         overlay = (ROOT / 'packages/dolphin_internal_bridge/ios/Classes/DolphinPerformanceOverlay.mm').read_text(
             encoding='utf-8')
