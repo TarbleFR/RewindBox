@@ -437,19 +437,37 @@ static DMSkinRepresentation* DMSkinParseLayout(NSDictionary* layout,
             }
         } else if ([inputs isKindOfClass:NSArray.class]) {
             NSMutableArray<NSString*>* list = [NSMutableArray array];
+            BOOL isTouchScreen = NO;
             for (id raw in (NSArray*)inputs) {
+                if ([raw isKindOfClass:NSString.class] &&
+                    [[(NSString*)raw lowercaseString] isEqualToString:@"touchscreen"]) {
+                    isTouchScreen = YES;
+                    continue;
+                }
                 NSString* canonical = DMSkinCanonicalInput(raw);
                 if (canonical != nil && ![list containsObject:canonical]) [list addObject:canonical];
             }
-            item.kind = DMSkinItemKindButtons;
-            item.inputs = list;
-            if (list.count > 0) usable++;
-        } else if ([inputs isKindOfClass:NSString.class]) {
-            NSString* canonical = DMSkinCanonicalInput(inputs);
-            if (canonical != nil) {
-                item.kind = DMSkinItemKindButtons;
-                item.inputs = @[ canonical ];
+            if (isTouchScreen && list.count == 0) {
+                item.kind = DMSkinItemKindTouchScreen;
+                item.inputs = @[ @"touchScreen" ];
                 usable++;
+            } else {
+                item.kind = DMSkinItemKindButtons;
+                item.inputs = list;
+                if (list.count > 0) usable++;
+            }
+        } else if ([inputs isKindOfClass:NSString.class]) {
+            if ([[(NSString*)inputs lowercaseString] isEqualToString:@"touchscreen"]) {
+                item.kind = DMSkinItemKindTouchScreen;
+                item.inputs = @[ @"touchScreen" ];
+                usable++;
+            } else {
+                NSString* canonical = DMSkinCanonicalInput(inputs);
+                if (canonical != nil) {
+                    item.kind = DMSkinItemKindButtons;
+                    item.inputs = @[ canonical ];
+                    usable++;
+                }
             }
         }
 
@@ -1188,8 +1206,18 @@ static BOOL DMSkinAlphaOpaqueAt(DMSkinItem* item, CGPoint local) {
     return -1;
 }
 
+- (void)setSwapScreens:(BOOL)swapScreens {
+    if (_swapScreens == swapScreens) return;
+    _swapScreens = swapScreens;
+    [self releaseAllInputs];
+}
+
 - (CGRect)touchScreenRectAtPoint:(CGPoint)point {
     if (_current == nil || CGRectIsNull(_skinRect)) return CGRectNull;
+    if (_swapScreens && !CGRectIsNull(_topScreenFrame) &&
+        _topScreenFrame.size.width > 1.0 && _topScreenFrame.size.height > 1.0) {
+        return CGRectContainsPoint(_topScreenFrame, point) ? _topScreenFrame : CGRectNull;
+    }
     const CGSize mapping = _current.mappingSize;
     for (DMSkinItem* item in _current.items) {
         if (item.kind != DMSkinItemKindTouchScreen) continue;

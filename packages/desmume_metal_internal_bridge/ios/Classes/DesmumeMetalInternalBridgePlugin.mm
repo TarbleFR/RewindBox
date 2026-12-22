@@ -264,6 +264,7 @@ static void DesmumeMetalSetGameOrientationMask(UIInterfaceOrientationMask mask) 
 @property(nonatomic, copy) void (^onMenuPressed)(void);
 @property(nonatomic, copy) void (^onPerformanceTogglePressed)(void);
 @property(nonatomic, assign) BOOL controlsHidden;
+@property(nonatomic, assign) BOOL chromeButtonsHidden;
 @property(nonatomic, assign) BOOL hudActive;
 - (void)releaseAllTouches;
 @end
@@ -376,6 +377,12 @@ static void DesmumeMetalSetGameOrientationMask(UIInterfaceOrientationMask mask) 
     if (controlsHidden) [self releaseAllTouches];
 }
 
+- (void)setChromeButtonsHidden:(BOOL)chromeButtonsHidden {
+    _chromeButtonsHidden = chromeButtonsHidden;
+    _menuBtn.hidden = chromeButtonsHidden;
+    _perfBtn.hidden = chromeButtonsHidden;
+}
+
 - (void)releaseAllTouches {
     if (_touchButtons != 0) {
         _touchButtons = 0;
@@ -459,8 +466,8 @@ static void DesmumeMetalSetGameOrientationMask(UIInterfaceOrientationMask mask) 
 // Pass through any touch NOT landing on a control so the underlying DS bottom touchscreen receives it!
 - (UIView*)hitTest:(CGPoint)point withEvent:(UIEvent*)event {
     (void)event;
-    if (CGRectContainsPoint(CGRectInset(_menuBtn.frame, -6, -6), point)) return _menuBtn;
-    if (CGRectContainsPoint(CGRectInset(_perfBtn.frame, -6, -6), point)) return _perfBtn;
+    if (!_menuBtn.hidden && CGRectContainsPoint(CGRectInset(_menuBtn.frame, -6, -6), point)) return _menuBtn;
+    if (!_perfBtn.hidden && CGRectContainsPoint(CGRectInset(_perfBtn.frame, -6, -6), point)) return _perfBtn;
     if (self.controlsHidden) return nil;
     for (NSValue* key in _buttonMasks) {
         UIView* v = (UIView*)key.nonretainedObjectValue;
@@ -472,6 +479,7 @@ static void DesmumeMetalSetGameOrientationMask(UIInterfaceOrientationMask mask) 
 - (void)recomputeTouches:(NSSet<UITouch*>*)allTouches {
     uint32_t mask = 0;
     for (UITouch* t in allTouches) {
+        if (t.view != self) continue;
         if (t.phase == UITouchPhaseEnded || t.phase == UITouchPhaseCancelled) continue;
         const CGPoint pt = [t locationInView:self];
         for (NSValue* key in _buttonMasks) {
@@ -1003,6 +1011,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     }
     const BOOL customSkinActive = (_skinOverlay != nil && _skinOverlay.layoutActive);
     _overlayView.controlsHidden = hideAll || customSkinActive;
+    _overlayView.chromeButtonsHidden = (customSkinActive && !hideAll && _skinOverlay.hasMenuControl);
     [self refreshOrientationLock];
 }
 
@@ -1026,6 +1035,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     _skinOverlay = [[DesmumeMetalSkinOverlay alloc] initWithSkinsDir:self.skinsDir
                                                          frontendDir:self.frontendDir
                                                              gameKey:self.gameKey];
+    _skinOverlay.swapScreens = (self.graphicsConfig.swapScreens != 0u);
     _skinOverlay.frame = self.view.bounds;
     _skinOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _skinOverlay.onButtonMaskChanged = ^(uint32_t mask) {
@@ -1655,6 +1665,9 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 
 - (void)commitGraphicsChange {
     NeoDesmumeMetalGraphicsConfig cfg = self.graphicsConfig;
+    if (_skinOverlay) {
+        _skinOverlay.swapScreens = (cfg.swapScreens != 0u);
+    }
     if (_api && _api->apply_graphics_config) {
         _api->apply_graphics_config(&cfg);
     }

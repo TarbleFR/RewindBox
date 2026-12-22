@@ -74,6 +74,10 @@ NS_ASSUME_NONNULL_BEGIN
 /// and returns full screen to the renderer.
 @property(nonatomic, assign) BOOL controlsHidden;
 
+/// When YES (Swap Screens enabled), top and bottom DS displays are swapped in the renderer,
+/// so stylus hit-testing follows `topScreenFrame` instead of `bottomScreenFrame`.
+@property(nonatomic, assign) BOOL swapScreens;
+
 @property(nonatomic, copy, nullable) void (^onButtonMaskChanged)(uint32_t mask);
 @property(nonatomic, copy, nullable) void (^onTouchScreenChanged)(uint16_t dsX, uint16_t dsY, BOOL pressed);
 @property(nonatomic, copy, nullable) dispatch_block_t onMenuAction;
