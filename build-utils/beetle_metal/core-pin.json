@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
   "release": "beetle-psx-10e4b0c6-lot30",
-  "run": 50896324121,
-  "job": 157105153443,
+  "run": 50935293062,
+  "job": 157237591805,
   "attempt": 1,
   "workflow": ".github/workflows/beetle-metal-core.yml",
-  "artifact": 17478347989,
-  "name": "BeetleMetalCore-eaa261547795cd59b4c349817e981d4459fdd9a6",
-  "bytes": 1867401,
-  "sha256": "255966c792d6b956b9a67cd15bd27f5e18d311986219417a68ea0dd4e036de41",
-  "expiresAt": "2027-01-04T20:55:52Z",
+  "artifact": 17495284387,
+  "name": "BeetleMetalCore-03fa6453bc4e7de4ebccc0960a358b4a7fecef0d",
+  "bytes": 1869417,
+  "sha256": "467e58e631f0b8181347495aae22d60ccd6987f07a5db85f9e9136f34f09d5ef",
+  "expiresAt": "2027-01-05T00:32:12Z",
   "image": "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "725ff049a60c6291dc7c7d4edfb07f7d2e780c58ffc0728e0165f3bd452b49e9",
-      "bytes": 10247976
+      "sha256": "a2db5d1dccae15641f2dd98d64b7accd409f11af67c35e5d8d63e5b204b0d383",
+      "bytes": 10248040
     }
   },
   "metallib": {
     "sha256": "026c1bd4bba93fe665ec181eade5ee307ef985cf410ed31f6a2c7a6439d1c85a",
     "bytes": 314386
   },
-  "packagedFingerprint": "58f5cba266e1d56def66c73922bb621857c3badc497a01de6c66b8430e196445",
+  "packagedFingerprint": "764c12dee969a2ae4b6e73e06fdd234b1209ef7131772e12b4b470f6a98e25c8",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
-    "run": 50799149286,
-    "artifact": 17437811338,
-    "packagedFingerprint": "88b3bde0d19f2da2616f72731c4bcbb59554721660d3b27c04910245bf805ccb",
-    "reason": "Segment 39 fixes: revert neutral SIMD xBRZ broadcast, fix 25/30fps FI slot-wait + backoff, guarantee native FI fallback + drawable reuse, coalesce mid-frame GP0(02h) fills"
+    "run": 50896324121,
+    "artifact": 17478347989,
+    "packagedFingerprint": "58f5cba266e1d56def66c73922bb621857c3badc497a01de6c66b8430e196445",
+    "reason": "Segment 40 fixes: lazy GPU frame slot acquisition on duplicate vblanks and 2x ProMotion adaptive FI pacing with real presentQ4 pressure tracking"
   }
 }
