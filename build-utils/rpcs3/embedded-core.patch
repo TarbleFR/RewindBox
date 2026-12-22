@@ -86871,7 +86871,7 @@ index 6b30665..3850962 100644
  
  	namespace blit_engine_helpers
 diff --git a/rpcs3/Emu/RSX/Common/texture_cache.h b/rpcs3/Emu/RSX/Common/texture_cache.h
-index 0fa80b2..e3fa62f 100644
+index 0fa80b2..47d6d3e 100644
 --- a/rpcs3/Emu/RSX/Common/texture_cache.h
 +++ b/rpcs3/Emu/RSX/Common/texture_cache.h
 @@ -12,6 +12,18 @@
@@ -87286,7 +87286,20 @@ index 0fa80b2..e3fa62f 100644
  			invalidate_range_impl_base(cmd, rsx_range, invalidation_cause::committed_as_fbo, {}, std::forward<Args>(extras)...);
  		}
  
-@@ -2165,6 +2410,50 @@ namespace rsx
+@@ -2130,6 +2375,12 @@ namespace rsx
+ 			}
+ 		}
+ 
++	protected:
++		void invalidate_range_locked(commandbuffer_type& cmd, const address_range32& range, invalidation_cause cause)
++		{
++			invalidate_range_impl_base(cmd, range, cause);
++		}
++
+ 	public:
+ 
+ 		template <typename ...Args>
+@@ -2165,6 +2416,50 @@ namespace rsx
  			return invalidate_range_impl_base(cmd, range, cause, on_data_transfer_completed, std::forward<Args>(extras)...);
  		}
  
@@ -87337,7 +87350,7 @@ index 0fa80b2..e3fa62f 100644
  		template <typename ...Args>
  		bool flush_all(commandbuffer_type& cmd, thrashed_set& data, std::function<void()> on_data_transfer_completed = {}, Args&&... extras)
  		{
-@@ -2321,6 +2610,208 @@ namespace rsx
+@@ -2321,6 +2616,208 @@ namespace rsx
  			return evicted_set.violation_handled;
  		}
  
@@ -87546,7 +87559,7 @@ index 0fa80b2..e3fa62f 100644
  		// Expands a _3d_unwrap descriptor into the explicit slice list used by _3d_gather.
  		static void expand_3d_unwrap_sections(rsx::simple_array<copy_region_descriptor>& sections, const deferred_subresource& desc, u8 level)
  		{
-@@ -2397,6 +2888,16 @@ namespace rsx
+@@ -2397,6 +2894,16 @@ namespace rsx
  					if (desc.op == deferred_request_command::copy_image_dynamic)
  						update_image_contents(cmd, It->second.second, desc);
  
@@ -87563,7 +87576,7 @@ index 0fa80b2..e3fa62f 100644
  					return It->second.second;
  				}
  			}
-@@ -2522,7 +3023,7 @@ namespace rsx
+@@ -2522,7 +3029,7 @@ namespace rsx
  				// Most mesh textures are stored as compressed to make the most of the limited memory
  				if (auto cached_texture = find_texture_from_dimensions(attr.address, attr.gcm_format, attr.width, attr.height, attr.depth))
  				{
@@ -87572,7 +87585,7 @@ index 0fa80b2..e3fa62f 100644
  					{
  						cached_texture->get_view(remap),
  						cached_texture->get_context(),
-@@ -2531,6 +3032,11 @@ namespace rsx
+@@ -2531,6 +3038,11 @@ namespace rsx
  						cached_texture->get_image_type(),
  						cached_texture->get_section_base()
  					};
@@ -87584,7 +87597,7 @@ index 0fa80b2..e3fa62f 100644
  				}
  
  				return {};
-@@ -2563,7 +3069,7 @@ namespace rsx
+@@ -2563,7 +3075,7 @@ namespace rsx
  
  			auto fast_fbo_check = [&]() -> sampled_image_descriptor
  			{
@@ -87593,7 +87606,7 @@ index 0fa80b2..e3fa62f 100644
  
  				if (!last.is_clipped) //<- A non-clipped hit fully contains the requested box. We're good to go with the framebuffer processing.
  				{
-@@ -2609,12 +3115,122 @@ namespace rsx
+@@ -2609,12 +3121,122 @@ namespace rsx
  
  			// Check shader_read storage. In a given scene, reads from local memory far outnumber reads from the surface cache
  			const u32 lookup_mask = rsx::texture_upload_context::shader_read | rsx::texture_upload_context::blit_engine_dst | rsx::texture_upload_context::blit_engine_src;
@@ -87718,7 +87731,7 @@ index 0fa80b2..e3fa62f 100644
  				{
  #ifdef TEXTURE_CACHE_DEBUG
  					if (!memory_range.inside(cached_texture->get_confirmed_range()))
-@@ -2632,10 +3248,15 @@ namespace rsx
+@@ -2632,10 +3254,15 @@ namespace rsx
  						rsx_log.warning("A texture was found in cache for address 0x%x, but swizzle flag does not match", attr.address);
  						cached_texture->unprotect();
  						cached_texture->set_dirty(true);
@@ -87735,7 +87748,7 @@ index 0fa80b2..e3fa62f 100644
  					{
  						cached_texture->get_view(remap),
  						cached_texture->get_context(),
-@@ -2644,15 +3265,24 @@ namespace rsx
+@@ -2644,15 +3271,24 @@ namespace rsx
  						cached_texture->get_image_type(),
  						cached_texture->get_section_base()
  					};
@@ -87762,7 +87775,7 @@ index 0fa80b2..e3fa62f 100644
  				});
  			}
  
-@@ -2875,6 +3505,58 @@ namespace rsx
+@@ -2875,6 +3511,58 @@ namespace rsx
  			return {};
  		}
  
@@ -87821,7 +87834,7 @@ index 0fa80b2..e3fa62f 100644
  		template <typename surface_store_type, typename RsxTextureType>
  		bool test_if_descriptor_expired(commandbuffer_type& cmd, surface_store_type& surface_cache, sampled_image_descriptor* descriptor, const RsxTextureType& tex)
  		{
-@@ -3068,6 +3750,18 @@ namespace rsx
+@@ -3068,6 +3756,18 @@ namespace rsx
  		template <typename RsxTextureType, typename surface_store_type, typename ...Args>
  		sampled_image_descriptor upload_texture(commandbuffer_type& cmd, const RsxTextureType& tex, surface_store_type& m_rtts, Args&&... extras)
  		{
@@ -87840,7 +87853,7 @@ index 0fa80b2..e3fa62f 100644
  			m_texture_upload_calls_this_frame++;
  
  			image_section_attributes_t attributes{};
-@@ -3095,8 +3789,6 @@ namespace rsx
+@@ -3095,8 +3795,6 @@ namespace rsx
  				{
  				case rsx::texture_dimension_extended::texture_dimension_3d:
  				case rsx::texture_dimension_extended::texture_dimension_cubemap:
@@ -87849,7 +87862,7 @@ index 0fa80b2..e3fa62f 100644
  				case rsx::texture_dimension_extended::texture_dimension_2d:
  					scale.height /= attributes.height;
  					[[ fallthrough ]];
-@@ -3131,14 +3823,26 @@ namespace rsx
+@@ -3131,14 +3829,26 @@ namespace rsx
  				attributes.depth = 1;
  				attributes.height = 1;
  				attributes.slice_h = 1;
@@ -87876,7 +87889,7 @@ index 0fa80b2..e3fa62f 100644
  				scale.depth = 0.f;
  				subsurface_count = options.is_compressed_format? 1 : tex.get_exact_mipmap_count();
  				attributes.slice_h = required_surface_height = attributes.height;
-@@ -3169,6 +3873,16 @@ namespace rsx
+@@ -3169,6 +3879,16 @@ namespace rsx
  				return {};
  			}
  
@@ -87893,7 +87906,7 @@ index 0fa80b2..e3fa62f 100644
  			if (options.is_compressed_format)
  			{
  				// Compressed textures cannot be 1D in some APIs
-@@ -3176,7 +3890,16 @@ namespace rsx
+@@ -3176,7 +3896,16 @@ namespace rsx
  			}
  
  			const auto lookup_range = utils::address_range32::start_length(attributes.address, attributes.pitch * required_surface_height);
@@ -87910,7 +87923,7 @@ index 0fa80b2..e3fa62f 100644
  
  			auto result = fast_texture_search(cmd, attributes, scale, tex.decoded_remap(),
  				options, lookup_range, extended_dimension, m_rtts,
-@@ -3326,13 +4049,18 @@ namespace rsx
+@@ -3326,13 +4055,18 @@ namespace rsx
  
  			// Invalidate
  			const address_range32 tex_range = address_range32::start_length(attributes.address, tex_size);
@@ -87930,7 +87943,7 @@ index 0fa80b2..e3fa62f 100644
  			{
  				uploaded->get_view(tex.decoded_remap()),
  				texture_upload_context::shader_read,
-@@ -3341,7 +4069,171 @@ namespace rsx
+@@ -3341,8 +4075,172 @@ namespace rsx
  				extended_dimension,
  				attributes.address
  			};
@@ -87939,8 +87952,8 @@ index 0fa80b2..e3fa62f 100644
 +			uploaded_descriptor.ios_validation_section = uploaded;
 +#endif
 +			return uploaded_descriptor;
-+		}
-+
+ 		}
+ 
 +#ifdef RPCS3_IOS
 +		// REWINDBOX_TEXTURE_LOOKUP_MEMO_660 (ios/IOSTextureLookupMemo.h): the lookup of sampler slot `index`
 +		// (0-15 fragment, 16-19 vertex) with its validation binding, for load_texture_env.
@@ -88097,12 +88110,13 @@ index 0fa80b2..e3fa62f 100644
 +
 +			memo::count(memo::counters.lookup_ticks, utils::get_tsc() - lookup_begin);
 +			return result;
- 		}
++		}
 +#endif
- 
++
  		// FIXME: This function is way too large and needs an urgent refactor.
  		template <typename surface_store_type, typename blitter_type, typename ...Args>
-@@ -3628,6 +4520,15 @@ namespace rsx
+ 		blit_op_result upload_scaled_image(const rsx::blit_src_info& src_info, const rsx::blit_dst_info& dst_info, bool interpolate, commandbuffer_type& cmd, surface_store_type& m_rtts, blitter_type& blitter, Args&&... extras)
+@@ -3628,6 +4526,15 @@ namespace rsx
  
  			if (!cached_dest && !dst_is_render_target)
  			{
@@ -88118,7 +88132,7 @@ index 0fa80b2..e3fa62f 100644
  				blit_engine_internals::create_blit_dst(
  					this,
  					cmd,
-@@ -3724,6 +4625,26 @@ namespace rsx
+@@ -3724,6 +4631,26 @@ namespace rsx
  
  				if (!dest_section || !dest_section->is_locked())
  				{
@@ -110222,7 +110236,7 @@ index 0000000..91f392a
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
 new file mode 100644
-index 0000000..cee12d5
+index 0000000..fc9da54
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
 @@ -0,0 +1,1804 @@
@@ -111899,7 +111913,7 @@ index 0000000..cee12d5
 +#ifdef RPCS3_IOS
 +			const rpcs3::ios::full_overwrite::RangeScope ios_full_overwrite(true, dst_range.start, dst_range.length());
 +#endif
-+			invalidate_range_impl_base(cmd, dst_range, rsx::invalidation_cause::cause_is_write | rsx::invalidation_cause::cause_uses_strict_data_bounds);
++			invalidate_range_locked(cmd, dst_range, rsx::invalidation_cause::cause_is_write | rsx::invalidation_cause::cause_uses_strict_data_bounds);
 +			if (!src_sec->is_locked() || src_sec->get_protection() != utils::protection::no || src_sec->is_dirty() || !src_sec->exists())
 +			{
 +				return false;

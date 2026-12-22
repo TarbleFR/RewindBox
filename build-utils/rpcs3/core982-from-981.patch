@@ -75,7 +75,7 @@ index 29e7c37..3850962 100644
  		{
  			rpcs3::ios::texture_validation::census_validation(range.start, range.length(), prehashed, unchanged);
 diff --git a/rpcs3/Emu/RSX/Common/texture_cache.h b/rpcs3/Emu/RSX/Common/texture_cache.h
-index 3e7b9bc..e3fa62f 100644
+index 3e7b9bc..47d6d3e 100644
 --- a/rpcs3/Emu/RSX/Common/texture_cache.h
 +++ b/rpcs3/Emu/RSX/Common/texture_cache.h
 @@ -2077,6 +2077,7 @@ namespace rsx
@@ -86,6 +86,19 @@ index 3e7b9bc..e3fa62f 100644
  #endif
  			// Must manually release each cached entry
  			for (auto& entry : m_temporary_subresource_cache)
+@@ -2374,6 +2375,12 @@ namespace rsx
+ 			}
+ 		}
+ 
++	protected:
++		void invalidate_range_locked(commandbuffer_type& cmd, const address_range32& range, invalidation_cause cause)
++		{
++			invalidate_range_impl_base(cmd, range, cause);
++		}
++
+ 	public:
+ 
+ 		template <typename ...Args>
 diff --git a/rpcs3/Emu/RSX/Common/texture_cache_utils.h b/rpcs3/Emu/RSX/Common/texture_cache_utils.h
 index 5de4a43..7238cdc 100644
 --- a/rpcs3/Emu/RSX/Common/texture_cache_utils.h
@@ -1318,7 +1331,7 @@ index 1f10706..f4a7cbd 100644
  		std::memset(zeros.data, 0, static_cast<usz>(size));
  
 diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
-index c81fd45..cee12d5 100644
+index c81fd45..fc9da54 100644
 --- a/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
 +++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
 @@ -17,11 +17,9 @@
@@ -1466,7 +1479,7 @@ index c81fd45..cee12d5 100644
 +#ifdef RPCS3_IOS
 +			const rpcs3::ios::full_overwrite::RangeScope ios_full_overwrite(true, dst_range.start, dst_range.length());
 +#endif
-+			invalidate_range_impl_base(cmd, dst_range, rsx::invalidation_cause::cause_is_write | rsx::invalidation_cause::cause_uses_strict_data_bounds);
++			invalidate_range_locked(cmd, dst_range, rsx::invalidation_cause::cause_is_write | rsx::invalidation_cause::cause_uses_strict_data_bounds);
 +			if (!src_sec->is_locked() || src_sec->get_protection() != utils::protection::no || src_sec->is_dirty() || !src_sec->exists())
 +			{
 +				return false;
