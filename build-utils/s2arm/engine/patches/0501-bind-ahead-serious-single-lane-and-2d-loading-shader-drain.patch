@@ -1,5 +1,5 @@
 diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
-index 4e7b1a1d7..7749842c3 100644
+index 4e7b1a1d7..ec9825981 100644
 --- a/graphics/nvn/gfx/nvn/nvn_mtl.m
 +++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
 @@ -8497,6 +8497,31 @@ static int rb_menu_shader_drain_pending(void) {
@@ -34,16 +34,17 @@ index 4e7b1a1d7..7749842c3 100644
  int nvn_rb_bulk_busy(void) {
      return rb_bulk_busy();
  }
-@@ -8570,6 +8595,8 @@ static void rb_bulk_sample(uint64_t frame) {
-             rb_spec_invalidate_and_wake();
+@@ -8566,8 +8591,8 @@ static void rb_bulk_sample(uint64_t frame) {
+     }
+     if (gvalid >= RB_HEAT_SAMPLES * 3 / 4 && gvotes * 4 >= gvalid * 3) {
+         atomic_store_explicit(&g_rb_gpu_active, !gactive, memory_order_relaxed);
++        rb_spec_invalidate_and_wake();
+         if (gactive) {
+-            rb_spec_invalidate_and_wake();
              rb_msl_bg_wake();
              rb_reg_drain_deferred();
-+        } else {
-+            atomic_store_explicit(&g_spec_sampled, 0, memory_order_relaxed);
          }
-     }
-     if (period < 25.0 || busy) {
-@@ -8702,10 +8729,16 @@ static int rb_spec_level(void) {
+@@ -8702,10 +8727,16 @@ static int rb_spec_level(void) {
                   (!rb_warm_pause_3d_on() ||
                    atomic_load_explicit(&g_cur_frame, memory_order_relaxed) < 30 ||
                    (!rb_bulk_busy() && (!rb_gpu_active() || rb_menu_shader_drain_pending())))) startupFloor = RB_FLOOR_HOT_TIER;
@@ -61,7 +62,7 @@ index 4e7b1a1d7..7749842c3 100644
              if (!prev || was != level || startup != lastStartup)
                  MLOG("[RB-PSO-WORKERS] thermal=%d startup_limit=%u speculative_limit=%u qos=utility",
                       th, startup, level == RB_SPEC_HOLD ? 0u : level == RB_SPEC_ONE ? 1u : 2u);
-@@ -20717,7 +20750,8 @@ static int rb_observed_shader_load(NSString *key, int stage, int depth, int on_w
+@@ -20717,7 +20748,8 @@ static int rb_observed_shader_load(NSString *key, int stage, int depth, int on_w
              // different shader or PSO. Keep one scene slot available then too,
              // without admitting more background work through the MSL gate (patch 0400 / 0410).
              int prev_urgent = t_rb_msl_urgent;
@@ -71,7 +72,7 @@ index 4e7b1a1d7..7749842c3 100644
                  !atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) &&
                  rb_claim_scene_msl();
              if (claimed) t_rb_msl_urgent = 1;
-@@ -20976,9 +21010,12 @@ static void rb_prepare_bound(NSArray<NSData *> *stages, unsigned nstage, int dz)
+@@ -20976,9 +21008,12 @@ static void rb_prepare_bound(NSArray<NSData *> *stages, unsigned nstage, int dz)
      uint64_t np = atomic_fetch_add(&g_rb_bound_progs, 1) + 1;
      NSString *boundVertex = nil, *boundFragment = nil, *boundCompute = nil, *boundMesh = nil;
      BOOL promote = rb_promoted_on();
@@ -85,7 +86,7 @@ index 4e7b1a1d7..7749842c3 100644
      for (NSData *snapshot in stages) {
          const uint8_t *ctl = snapshot.bytes;
          const uint8_t *shader = ctl + snapshot.length - nvn2_code_len(ctl);
-@@ -21003,7 +21040,7 @@ static void rb_prepare_bound(NSArray<NSData *> *stages, unsigned nstage, int dz)
+@@ -21003,7 +21038,7 @@ static void rb_prepare_bound(NSArray<NSData *> *stages, unsigned nstage, int dz)
                  int r = dm_shader_ahead_result(hx, code, ctl);
                  if (r > 0) atomic_fetch_add_explicit(r == 1 ? &g_rb_bound_xl : &g_rb_bound_re, 1, memory_order_relaxed);
                  else if (r < 0 && rb_pacing_setting(&g_rb_register_option,"S2A_RB_REGISTER_LIBRARIES"))
@@ -94,7 +95,7 @@ index 4e7b1a1d7..7749842c3 100644
              } else {
                  int r = dm_shader_bound(hx, code, ctl);
                  if (r) atomic_fetch_add_explicit(r == 1 ? &g_rb_bound_xl : &g_rb_bound_re, 1, memory_order_relaxed);
-@@ -21758,7 +21795,14 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+@@ -21758,7 +21793,14 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
              !NSProcessInfo.processInfo.isLowPowerModeEnabled &&
              !rb_fu_burst_active() &&
              rb_ios_prewarm_headroom_ok() && rb_metal_working_room() && rb_lowva_shader_ok(0);
@@ -110,7 +111,7 @@ index 4e7b1a1d7..7749842c3 100644
          BOOL seriousPark3d = active3d && rb_cached_thermal() >= 2 && rb_active3d_serious_guard_on();
          BOOL pauseBulk = background && !required && i < 0 && active3d &&
              (!g_wu_q.count || seriousPark3d) && !rb_ref_path() && !ecoreWarmOk && !menuShaderDrainOk &&
-@@ -21766,7 +21810,7 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+@@ -21766,7 +21808,7 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
               (!atomic_load_explicit(&g_rb_next_row,memory_order_relaxed) &&
                !atomic_load_explicit(&g_rb_draw_route_pending,memory_order_relaxed) &&
                !atomic_load_explicit(&g_course_hints,memory_order_relaxed)));
@@ -119,7 +120,7 @@ index 4e7b1a1d7..7749842c3 100644
                                 yieldToRegistration || fairUrgentBusy || pauseBulk);
          int drained = required ? i < 0 && (!atomic_load(&g_wu_required_remaining) || atomic_load(next) >= n)
                                 : i < 0 && !g_wu_q.count && (atomic_load(next) >= n || (c && !atomic_load(&g_wu_remaining)));
-@@ -21781,7 +21825,7 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+@@ -21781,7 +21823,7 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
          }
          // warm_prepare's foreground workers do not run inside rb_run_tiers.
          // Its primary worker shares the nominal lease with strict verification.
