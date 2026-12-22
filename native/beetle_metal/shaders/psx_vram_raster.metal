@@ -27,8 +27,9 @@ constant bool  fc_fb_feedback [[function_constant(PSX_FC_FB_FEEDBACK)]];
 constant uchar fc_tex_filter  [[function_constant(PSX_FC_TEX_FILTER)]];  // 0..6, or 7 = runtime fallback
 constant uchar fc_tex_depth   [[function_constant(PSX_FC_TEX_DEPTH)]];   // 0..2, or 3 = runtime fallback
 constant bool  fc_tex_window  [[function_constant(PSX_FC_TEX_WINDOW)]];
-constant bool  fc_target_5551 [[function_constant(PSX_FC_TARGET_5551)]];
-constant bool  fc_alpha_test  [[function_constant(PSX_FC_ALPHA_TEST)]];
+constant bool  fc_target_5551    [[function_constant(PSX_FC_TARGET_5551)]];
+constant bool  fc_alpha_test     [[function_constant(PSX_FC_ALPHA_TEST)]];
+constant bool  fc_prefilter_atlas [[function_constant(PSX_FC_PREFILTER_ATLAS)]];
 
 struct PSXVertexOut {
     float4 position     [[position]];
@@ -854,6 +855,7 @@ static inline half4 evaluate_psx_source_8(
     texture2d<ushort, access::read> vram16,
     texture2d<half> hd_tex,
     texture2d<half> fb_tex,
+    texture2d<half, access::read> prefilter_atlas,
     sampler linear_samp,
     bool allow_discard,
     uint sg_lane,
@@ -873,7 +875,27 @@ static inline half4 evaluate_psx_source_8(
         half4 texel;
         bool used_hd = false;
 
-        if (fc_hd_texture && ((in.tex_meta.w & (1u << 10)) != 0u)) {
+        if (fc_prefilter_atlas) {
+            int2 uv_min = int2(int(in.uv_limits.x & 0xFFFFu), int(in.uv_limits.y & 0xFFFFu));
+            int2 uv_max = int2(int(in.uv_limits.x >> 16),     int(in.uv_limits.y >> 16));
+            float2 clamped_uv = clamp(uv, float2(uv_min), float2(uv_max) + float2(0.999f));
+            uint atlas_x = in.tex_meta.x & 0xFFFFu;
+            uint atlas_y = in.tex_meta.x >> 16;
+            uint blk_u0  = in.tex_meta.y & 0xFFFFu;
+            uint blk_v0  = in.tex_meta.y >> 16;
+            int max_sub  = int(in.tex_meta.z) - 1;
+            int2 sub = clamp(int2(floor((clamped_uv - float2(float(blk_u0), float(blk_v0))) * 4.0f)),
+                             int2(0), int2(max_sub));
+            half4 c = prefilter_atlas.read(ushort2(ushort(atlas_x + uint(sub.x)),
+                                                   ushort(atlas_y + uint(sub.y))));
+            texel = half4(c.rgb * 255.0h, c.a);
+            if (allow_discard && fc_alpha_test && texel.a < 0.1h) {
+                discard_fragment();
+            }
+            used_hd = true;
+        }
+
+        if (!used_hd && fc_hd_texture && ((in.tex_meta.w & (1u << 10)) != 0u)) {
             float2 rel = (uv - u.hd_vram_rect.xy) / max(u.hd_vram_rect.zw, float2(1.0f));
             if (rel.x >= 0.0f && rel.x <= 1.0f && rel.y >= 0.0f && rel.y <= 1.0f) {
                 float2 hd_uv = u.hd_texel_rect.xy + rel * u.hd_texel_rect.zw;
@@ -933,17 +955,18 @@ static inline half4 evaluate_psx_source_8(
 
 [[early_fragment_tests]]
 fragment half4 psx_frag_opaque_earlyz(
-    PSXVertexOut in                       [[stage_in]],
-    constant PSXDrawUniforms& u           [[buffer(1)]],
-    texture2d<ushort, access::read> vram16 [[texture(0)]],
-    texture2d<half> hd_tex                [[texture(1)]],
-    texture2d<half> fb_tex                [[texture(2)]],
-    sampler linear_samp                   [[sampler(0)]],
-    uint sg_lane                          [[thread_index_in_simdgroup]],
-    uint sg_size                          [[threads_per_simdgroup]])
+    PSXVertexOut in                                [[stage_in]],
+    constant PSXDrawUniforms& u                    [[buffer(1)]],
+    texture2d<ushort, access::read> vram16         [[texture(0)]],
+    texture2d<half> hd_tex                         [[texture(1)]],
+    texture2d<half> fb_tex                         [[texture(2)]],
+    texture2d<half, access::read> prefilter_atlas  [[texture(3)]],
+    sampler linear_samp                            [[sampler(0)]],
+    uint sg_lane                                   [[thread_index_in_simdgroup]],
+    uint sg_size                                   [[threads_per_simdgroup]])
 {
     bool is_stp = false;
-    half4 src = evaluate_psx_source_8(in, u, vram16, hd_tex, fb_tex, linear_samp, false, sg_lane, sg_size, is_stp);
+    half4 src = evaluate_psx_source_8(in, u, vram16, hd_tex, fb_tex, prefilter_atlas, linear_samp, false, sg_lane, sg_size, is_stp);
     return finalize_psx_output(src.rgb, src.a, in.position.xy, in.tex_meta, u);
 }
 
@@ -952,17 +975,18 @@ fragment half4 psx_frag_opaque_earlyz(
 // ============================================================================
 
 fragment half4 psx_frag_punchthrough(
-    PSXVertexOut in                       [[stage_in]],
-    constant PSXDrawUniforms& u           [[buffer(1)]],
-    texture2d<ushort, access::read> vram16 [[texture(0)]],
-    texture2d<half> hd_tex                [[texture(1)]],
-    texture2d<half> fb_tex                [[texture(2)]],
-    sampler linear_samp                   [[sampler(0)]],
-    uint sg_lane                          [[thread_index_in_simdgroup]],
-    uint sg_size                          [[threads_per_simdgroup]])
+    PSXVertexOut in                                [[stage_in]],
+    constant PSXDrawUniforms& u                    [[buffer(1)]],
+    texture2d<ushort, access::read> vram16         [[texture(0)]],
+    texture2d<half> hd_tex                         [[texture(1)]],
+    texture2d<half> fb_tex                         [[texture(2)]],
+    texture2d<half, access::read> prefilter_atlas  [[texture(3)]],
+    sampler linear_samp                            [[sampler(0)]],
+    uint sg_lane                                   [[thread_index_in_simdgroup]],
+    uint sg_size                                   [[threads_per_simdgroup]])
 {
     bool is_stp = false;
-    half4 src = evaluate_psx_source_8(in, u, vram16, hd_tex, fb_tex, linear_samp, true, sg_lane, sg_size, is_stp);
+    half4 src = evaluate_psx_source_8(in, u, vram16, hd_tex, fb_tex, prefilter_atlas, linear_samp, true, sg_lane, sg_size, is_stp);
     return finalize_psx_output(src.rgb, src.a, in.position.xy, in.tex_meta, u);
 }
 
@@ -973,15 +997,16 @@ fragment half4 psx_frag_punchthrough(
 // ============================================================================
 
 fragment half4 psx_frag_programmable(
-    PSXVertexOut in                       [[stage_in]],
-    half4 dst                             [[color(0)]],
-    constant PSXDrawUniforms& u           [[buffer(1)]],
-    texture2d<ushort, access::read> vram16 [[texture(0)]],
-    texture2d<half> hd_tex                [[texture(1)]],
-    texture2d<half> fb_tex                [[texture(2)]],
-    sampler linear_samp                   [[sampler(0)]],
-    uint sg_lane                          [[thread_index_in_simdgroup]],
-    uint sg_size                          [[threads_per_simdgroup]])
+    PSXVertexOut in                                [[stage_in]],
+    half4 dst                                      [[color(0)]],
+    constant PSXDrawUniforms& u                    [[buffer(1)]],
+    texture2d<ushort, access::read> vram16         [[texture(0)]],
+    texture2d<half> hd_tex                         [[texture(1)]],
+    texture2d<half> fb_tex                         [[texture(2)]],
+    texture2d<half, access::read> prefilter_atlas  [[texture(3)]],
+    sampler linear_samp                            [[sampler(0)]],
+    uint sg_lane                                   [[thread_index_in_simdgroup]],
+    uint sg_size                                   [[threads_per_simdgroup]])
 {
     // 1. PS1 Mask Bit Evaluation (GP0 E6h bit 1)
     if (fc_mask_test && ((in.tex_meta.w & (1u << 8)) != 0u)) {
@@ -992,7 +1017,7 @@ fragment half4 psx_frag_programmable(
 
     // 2. Evaluate source color in exact [0..255] space (pre-dither)
     bool texel_stp = false;
-    half4 src = evaluate_psx_source_8(in, u, vram16, hd_tex, fb_tex, linear_samp, true, sg_lane, sg_size, texel_stp);
+    half4 src = evaluate_psx_source_8(in, u, vram16, hd_tex, fb_tex, prefilter_atlas, linear_samp, true, sg_lane, sg_size, texel_stp);
     half3 rgb8 = src.rgb;
 
     // 3. PS1 4-mode Semi-Transparency (before dithering & 5-bit truncation, matching hardware!)
@@ -1252,4 +1277,147 @@ kernel void psx_frame_diff_comp(
     half l1 = rgb_luma(prev_tex.sample(s, uv).rgb);
     uint diff = uint(round(abs(l0 - l1) * 1024.0h));
     atomic_fetch_add_explicit(out_sad_sum, diff, memory_order_relaxed);
+}
+
+// ============================================================================
+// Compute Kernel 5: 4x Pre-Filtered SABR / xBR / xBRZ Texture Atlas Baker
+// 1 threadgroup (8x8) loads a 10x10 raw16 halo ONCE into threadgroup memory,
+// evaluates exact 4x4 sub-texel output for all 64 PS1 texels (~1.56 reads/texel),
+// and stores exact RGB555*8/255 + alpha/STP encoding {0.0, 0.5, 1.0} into RGBA8Unorm.
+// ============================================================================
+
+static inline ushort read_vram_texel_raw16_dyn(
+    texture2d<ushort, access::read> vram16,
+    int2 uv_i,
+    uint page_x, uint page_y,
+    uint clut_x, uint clut_y,
+    uint depth_shift)
+{
+    uint u = uint(uv_i.x) & 0xFFu;
+    uint v = uint(uv_i.y) & 0xFFu;
+    ushort vy = ushort((page_y + v) & 511u);
+    if (depth_shift != 0u) {
+        ushort vx = vram_packed_vx(page_x, u, depth_shift);
+        ushort word = vram16.read(ushort2(vx, vy)).r;
+        ushort idx = vram_extract_idx(word, u, depth_shift);
+        return vram16.read(ushort2(ushort((clut_x + uint(idx)) & 1023u), ushort(clut_y & 511u))).r;
+    }
+    ushort vx = ushort((page_x + u) & 1023u);
+    return vram16.read(ushort2(vx, vy)).r;
+}
+
+kernel void psx_prefilter_bake_comp(
+    texture2d<ushort, access::read> vram16   [[texture(0)]],
+    texture2d<half, access::write>  atlas    [[texture(1)]],
+    constant PSXPreFilterBakeParams& p       [[buffer(0)]],
+    uint2 gid                                [[thread_position_in_grid]],
+    uint2 tid                                [[thread_position_in_threadgroup]],
+    uint2 tgp                                [[threadgroup_position_in_grid]],
+    uint  li                                 [[thread_index_in_threadgroup]])
+{
+    threadgroup ushort sh_raw[10][10];
+
+    const uint page_x      = p.src_info.x & 0xFFFFu;
+    const uint page_y      = p.src_info.x >> 16;
+    const uint clut_x      = p.src_info.y & 0xFFFFu;
+    const uint clut_y      = p.src_info.y >> 16;
+    const uint blk_u0      = p.src_info.z & 0xFFFFu;
+    const uint blk_v0      = p.src_info.z >> 16;
+    const uint blk_size    = p.src_info.w & 0xFFFFu;
+    const uint depth_shift = (p.src_info.w >> 16) & 0xFFu;
+    const uint filter_mode = (p.src_info.w >> 24) & 0xFFu; // 3=SABR, 4=xBR, 5=xBRZ
+
+    const int2 uv_min  = int2(int(blk_u0), int(blk_v0));
+    const int2 uv_max  = int2(int(blk_u0 + blk_size - 1u), int(blk_v0 + blk_size - 1u));
+    const int2 base_uv = uv_min + int2(tgp * 8u);
+
+    for (uint k = li; k < 100u; k += 64u) {
+        uint hy = k / 10u;
+        uint hx = k - hy * 10u;
+        int2 uv_i = clamp(base_uv + int2(int(hx) - 1, int(hy) - 1), uv_min, uv_max);
+        sh_raw[hy][hx] = read_vram_texel_raw16_dyn(vram16, uv_i, page_x, page_y, clut_x, clut_y, depth_shift);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (gid.x >= blk_size || gid.y >= blk_size) return;
+
+    const uint cx = tid.x + 1u;
+    const uint cy = tid.y + 1u;
+    const ushort rawE = sh_raw[cy][cx];
+    const half4 decE  = decode_abgr1555_8(rawE);
+    const half4 outE  = half4(decE.rgb * (1.0h / 255.0h), decE.a);
+    const uint2 out_base = uint2(p.dst_info.x + gid.x * 4u, p.dst_info.y + gid.y * 4u);
+
+    // Fast path: transparent center or all 4 orthogonal neighbors match E's RGB555 -> uniform 4x4 block!
+    const ushort rawL = sh_raw[cy][cx - 1u];
+    const ushort rawR = sh_raw[cy][cx + 1u];
+    const ushort rawU = sh_raw[cy - 1u][cx];
+    const ushort rawD = sh_raw[cy + 1u][cx];
+    if (rawE == ushort(0u) ||
+        ((((rawE ^ rawL) | (rawE ^ rawR) | (rawE ^ rawU) | (rawE ^ rawD)) & ushort(0x7FFFu)) == ushort(0u))) {
+        for (uint sy = 0u; sy < 4u; ++sy) {
+            for (uint sx = 0u; sx < 4u; ++sx) {
+                atlas.write(outE, out_base + uint2(sx, sy));
+            }
+        }
+        return;
+    }
+
+    // Evaluate all 4 quadrants (r in {0,1}, d in {0,1}) using exact SABR / xBR / xBRZ predicates
+    for (uint d = 0u; d < 2u; ++d) {
+        const int dy = (d != 0u) ? 1 : -1;
+        const uint sy_corner = (d != 0u) ? 3u : 0u;
+        const uint sy_inner  = (d != 0u) ? 2u : 1u;
+        const ushort rawV  = sh_raw[uint(int(cy) + dy)][cx];
+        const ushort rawOV = sh_raw[uint(int(cy) - dy)][cx];
+
+        for (uint r = 0u; r < 2u; ++r) {
+            const int dx = (r != 0u) ? 1 : -1;
+            const uint sx_corner = (r != 0u) ? 3u : 0u;
+            const uint sx_inner  = (r != 0u) ? 2u : 1u;
+            const ushort rawH = sh_raw[cy][uint(int(cx) + dx)];
+
+            half4 out_side   = outE;
+            half4 out_corner = outE;
+
+            if (rawH != ushort(0u) && rawV != ushort(0u) &&
+                ((((rawE ^ rawH) | (rawE ^ rawV)) & ushort(0x7FFFu)) != ushort(0u))) {
+                const ushort dHV = color_dist_raw5_opaque(rawH, rawV);
+                if (filter_mode == 3u) {
+                    // Exact 4x SABR (edge=0.0 at inner & side sub-texels, edge=1.0 at outer corner)
+                    if (dHV <= ushort(11u)) {
+                        const ushort dCH = color_dist_raw5_opaque(rawE, rawH);
+                        const ushort dCV = color_dist_raw5_opaque(rawE, rawV);
+                        if (dHV < min(dCH, dCV)) {
+                            half3 blend_rgb = 0.5h * (decode_abgr1555_8(rawH).rgb + decode_abgr1555_8(rawV).rgb);
+                            out_corner = half4(blend_rgb * (1.0h / 255.0h), decE.a);
+                        }
+                    }
+                } else {
+                    // Exact 4x xBR / xBRZ (w=0.0 at inner, w=0.5 at side sub-texels, w=1.0 at outer corner)
+                    if (dHV <= ushort(14u)) {
+                        const ushort dEH = color_dist_raw5_opaque(rawE, rawH);
+                        const ushort dEV = color_dist_raw5_opaque(rawE, rawV);
+                        if (dEH > ushort(4u) || dEV > ushort(4u)) {
+                            const ushort rawOH = sh_raw[cy][uint(int(cx) - dx)];
+                            const ushort rawND = sh_raw[uint(int(cy) + dy)][uint(int(cx) + dx)];
+                            const ushort lhs = color_dist_raw5_x4(rawE, rawOH) + color_dist_raw5_x4(rawE, rawOV);
+                            const ushort rhs = color_dist_raw5_x4(rawH, rawND) + color_dist_raw5_x4(rawV, rawND);
+                            if (lhs <= ushort(rhs + ushort(76u))) {
+                                const ushort rawT = (dEH < dEV) ? rawH : rawV;
+                                const half3 target_rgb = decode_abgr1555_8(rawT).rgb;
+                                out_side   = half4(mix(decE.rgb, target_rgb, 0.5h) * (1.0h / 255.0h), decE.a);
+                                out_corner = half4(target_rgb * (1.0h / 255.0h), decE.a);
+                            }
+                        }
+                    }
+                }
+            }
+
+            atlas.write(outE,       out_base + uint2(sx_inner,  sy_inner));
+            atlas.write(out_side,   out_base + uint2(sx_corner, sy_inner));
+            atlas.write(out_side,   out_base + uint2(sx_inner,  sy_corner));
+            atlas.write(out_corner, out_base + uint2(sx_corner, sy_corner));
+        }
+    }
 }

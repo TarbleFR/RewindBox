@@ -54,7 +54,8 @@ struct PSXMetalVertex {
                      //           bit 11: is_sprite;
                      //           bit 12: fb_feedback;
                      //           bit 13: is_vram_upload (GP0 A0h blit: raw16==0 is opaque black);
-                     //           bit 14: fb_src_is_5551 (feedback surface stores RGB555 in [0..1]))
+                     //           bit 14: fb_src_is_5551 (feedback surface stores RGB555 in [0..1]);
+                     //           bit 15: use_prefilter_atlas (tex_meta.x=atlas_xy, y=blk_uv0, z=atlas_dim))
 };
 
 // Per-draw / per-surface uniform parameters (96 bytes)
@@ -76,6 +77,15 @@ struct PSXVramOpParams {
                          //                bit3: field_odd, bit4: adaptive_smooth, bit5: has_hi_res,
                          //                bit6: mask_test, bit7: set_mask, bit8: src_is_5551)
                          // y: out_w, z: out_h, w: scale_x100
+};
+
+// Compute parameters for 4x GPU pre-filtered xBRZ/xBR/SABR texture atlas baking (32 bytes)
+struct PSXPreFilterBakeParams {
+    v4u src_info;        // x: page_x | (page_y << 16)
+                         // y: clut_x | (clut_y << 16)
+                         // z: blk_u0 | (blk_v0 << 16)
+                         // w: blk_size | (depth_shift << 16) | (filter_mode << 24)
+    v4u dst_info;        // x: atlas_x, y: atlas_y, z: atlas_dim (blk_size * 4), w: reserved
 };
 
 // Post-processing, FSR1, CAS, FXAA, Anime4K, CRT, SMAA & Color Grading parameters
@@ -106,7 +116,8 @@ struct PSXPostUniforms {
 #define PSX_FC_TEX_FILTER    6  // uint8_t (0=Nearest..6=JINC2, canonical 0 when !textured)
 #define PSX_FC_TEX_DEPTH     7  // uint8_t (0=15bpp, 1=8bpp, 2=4bpp, canonical 0 when !textured)
 #define PSX_FC_TEX_WINDOW    8  // bool (false when no-op mask=0xFF/or=0 -> DCE window masking)
-#define PSX_FC_TARGET_5551   9  // bool (true when target is 16-bit MTLPixelFormatA1BGR5Unorm)
-#define PSX_FC_ALPHA_TEST   10  // bool (false when provably zero transparent 0x0000 texels)
+#define PSX_FC_TARGET_5551     9  // bool (true when target is 16-bit MTLPixelFormatA1BGR5Unorm)
+#define PSX_FC_ALPHA_TEST     10  // bool (false when provably zero transparent 0x0000 texels)
+#define PSX_FC_PREFILTER_ATLAS 11 // bool (true when sampling 4x pre-filtered xBRZ/xBR/SABR atlas at texture(3))
 
 #endif // BEETLE_METAL_SHADER_COMMON_H
