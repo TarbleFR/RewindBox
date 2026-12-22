@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "aea79a1667063087d871f9dd98a346b546aa7bb3",
-  "run": 51140514010,
-  "job": 157934690923,
+  "source": "4d3b43516875594d099e0b76d71a8ad4eb1e64fa",
+  "run": 51177157920,
+  "job": 158061863140,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 17582584402,
-  "name": "MeloNX-engine-aea79a1667063087d871f9dd98a346b546aa7bb3",
-  "bytes": 105518533,
-  "sha256": "673b2b33e257ee9d1be4e1a87c22492037a34618f7a0d44f44dd7dfbbb0f8832",
-  "expiresAt": "2027-03-22T18:48:08Z",
+  "artifact": 17599327087,
+  "name": "MeloNX-engine-4d3b43516875594d099e0b76d71a8ad4eb1e64fa",
+  "bytes": 105528850,
+  "sha256": "bedaad35fd1c68c60818374f6b83006eb65191bb9142b1f3e4abe0c0f4e1b19a",
+  "expiresAt": "2027-03-22T21:41:36Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "123e2d855ba0abc69d9cbadb8f51ff6764e234c3e0b22a757b29426ffc54f9da",
-      "bytes": 42958568
+      "sha256": "2159634b69727c7804d50936676f78d66e1c115ffc9f54de69e9164ccfc37d9f",
+      "bytes": 42958576
     },
     "iossimulator-arm64": {
-      "sha256": "bc164831b7a83162d68a86ea1adc110b96205522181fd81583bbeb71d1a55dcb",
-      "bytes": 43210168
+      "sha256": "e2923a69916d3fe386e08032f24929454e5e007169f7aca7cd93e9b63c573e81",
+      "bytes": 43210248
     }
   },
   "identities": {
-    "ios-arm64": "53e2dfc4277cd52bc70931ac68df27f44a5647cfdd7689a7f4f45a290ef25030",
-    "iossimulator-arm64": "cf5b10dc2f1b78f887711977fdb352dd2773c4c70972c4bb2c7781f6b2ceef30"
+    "ios-arm64": "6be661ca17e66363adb56ab819f06c3b127ba3a7402472fd58077de3f98dba61",
+    "iossimulator-arm64": "734acd6e9aa34e30d551943c40db21ddf84d986803068908bd4921d4567b4a54"
   },
   "contractSha256": "ea41b4e6d99de1219eff37be0fe74118c0beb2d932eba4b4fae9e0ffa41565ab",
-  "resultSha256": "3174b671cfad7415c49506da94ddb30f4e1766d29a9a111a939270f0aff7a581",
-  "packagedFingerprint": "0091d61fd29989102578c3dd707853c4166cbc4b612074d65bd19549eb9d6595",
+  "resultSha256": "1f5926a782804d6f94cd116cfbf32816b8d97a0160317ab230fc4faeb6a5c76e",
+  "packagedFingerprint": "d97af98c9ba9077dca81c7399cdfe8f7b0efea1d166eb7d78fc28fd154f944b6",
   "replaces": {
-    "source": "9957024842fbf0539ea5924486f073988d92cf2a",
-    "run": 51114173381,
-    "artifact": 17571752367,
-    "packagedFingerprint": "ef63f7cb94ad97dc28886249d387553eae283b13c365a9d6b14b1ffd90c55064",
-    "reason": "Segment 63 physical iPhone audit (IPA 966 / 995702484, Hogwarts Legacy 0100F7E00C70E000, pid 33271): validated 0 shutdown crash (0x32c fixed), footprint median 3,535 MiB / max 3,747 MiB (~550-850 MiB down vs IPA 965), Metal device 916-988 MiB, heaps 52 (down from 116), selectiveLoh LOH 306->71 MiB, teardown managed heap 27 MB, thermal 0 (nominal) on 123/123 samples, 0 type=9/want=7 skips, dropDraw=0, m4Fb=0, m4PFb=0. Caught P0 visual regression (pitch-black 3D world + white auto-exposure flashes in Clips 2-3): commit ba36de207 separated buffer-texture slots in MetalPipeline.cs without upgrading legacy .stages SSD cache entries (1,703 cached Hogwarts shaders still serialized imageBuffer as RBX_METAL_BIND_IMAGE while setArgDescs/setDefaults already carried RBX_METAL_TEX_BUFFER, causing NULL bindings on UE4 imageBuffers) and misclassified bindless set>=4 storage imageBuffer[] (extraSetKind=1 instead of 4, isWritable=0). Fix aea79a166 adds UpgradeLegacyStageBufferBindings() inside DeserializeStageBlob (heals all 1,703 SSD-cached shaders with zero cache wipe), adds RawBindingItem.isStorageImage for set>=4 imageBuffer[] (isWritable=1, extraSetKind=4), and adds Probe #51 (51a legacy .stages reload upgrade + 51b set=4 imageBuffer[] extraSetKind=4). Companion host/UI fixes in the same push: a4981f566 suppresses iOS 26 UIFocusSystem native highlights + floating header overlap in RBMenuGamepadNavigator (12/12 XCTests), and ddcd45326 unifies Switch hideWithController with NeoTouchLayout and hides the UIHostingController view directly. Speculative FPS tweaks remain frozen until re-measured on a lit 3D scene. Verified locally & CI: melonx_metal_rhi_contract_test.py, melonx_adapter_control_order_test.py, melonx_dma_core_contract_test.py (609/609), melonx_input_stick_test.py (64/64), rewind_translation_contract_test.py (7/7), check_official_guard.py, RewindTranslation CI (run 51140513880: 112/112 XCTests), MeloNX Metal RHI checks (run 51140514379: all 51 probes incl. #51, stg=2/27, dropDraw=0, m4Fb=0, m4PFb=0), MeloNX embedded engine (run 51140514010: ios-arm64 42,958,568 B, iossimulator-arm64 43,210,168 B, ABI + 2/2 ARM64 simulator guest SVC sessions, artifact 17582584402, payload_fingerprint b0bf7014). Transparency notes: MeloNX native session host (run 51140514217) passed steps 5/6/7 (iPhoneOS SDK Swift/ObjC++ typecheck, ABI, audio, folder access), failing only at step 8 on pre-existing missing historical commit fa6d056e668e55fb7b96959b20cc15064e52e68a in test/melonx_presentation_test.py:44; locally test/melonx_text_input_test.py:98 fails on a pre-existing anchor drift from 0dfb6c6c9. Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
+    "source": "aea79a1667063087d871f9dd98a346b546aa7bb3",
+    "run": 51140514010,
+    "artifact": 17582584402,
+    "packagedFingerprint": "0091d61fd29989102578c3dd707853c4166cbc4b612074d65bd19549eb9d6595",
+    "reason": "Segment 64 physical iPhone audit (IPA 967 / aea79a166706, Hogwarts Legacy 0100F7E00C70E000, pid 33984, 3 MP4 clips): visuals 100% clean (0 black world, 0 black characters, 0 touch overlay with Xbox controller), 0 crash, thermal 0 (nominal) 100%, m4Fb=0, m4PFb=0, dropDraw=0, LOH compacted 347->69 MiB, heaps 64-67 (10.3 MiB slack), device 1,012-1,178 MiB. No regression to revert. Gameplay Pareto (18.38 FPS median, 53.63 ms frame time, NeoStation.MeloNX.Render hot thread): (1) DrawIndexed 1,466.8 ms/5s (peaks 1,922.5 ms/5s, 16.67 ms/frame) driven by Direct Tier-2 arg encoding verified=0 on A18 Pro iOS 26 because the init probe tested nil instead of two valid non-nil objects and used one all-or-nothing bool; (2) BufferSetData 366.7-571.6 ms/5s + m4Barriers 454.6/frame driven by isAlias==1 leaving sourceBufferOffset/Size=0 (poisoning merged BufferCache buffers as activeCmdAllDirty), global textureAliasCount==0 blocking idle shared CPU memcpy/dstNoQueueHazard and forcing dstMayAliasTexture on disjoint writes, and missing zero-autoreleasepool fast path for open pendingPreloadEnc4. Fixes: e01080c0b verifies Tier-2 direct encoding per kind (buf/tex/samp) with two distinct non-nil objects + 10 altDummyTex* + lazy setArgumentBuffer: on setBufferSizesArgId + Probe #52; 4d3b43516 tracks exact buffer-texture alias byte ranges (textureAliasRanges, ownsBufferAliasRef, DoesRangeOverlapTextureAliasLocked, TouchAliasSourceBufferLocked), unlocks idle shared memcpy/memmove + dstNoQueueHazard, adds pendingPreloadEnc4 zero-autoreleasepool fast path, tightens TrackM4ComputeSetResLocked isTexture= + Probe #53. Verified locally & CI: melonx_metal_rhi_contract_test.py (94 C-ABI), melonx_adapter_control_order_test.py (245), melonx_dma_core_contract_test.py (609/609), check_official_guard.py, MeloNX Metal RHI checks (run 51177157772: Direct Tier-2 arg encoding verified=1 buf=1 tex=1 samp=1 encLen=24, 53/53 probes incl. #52/#53, draws=50 dropDraw=0 compute=19), MeloNX embedded engine (run 51177157920: ios-arm64 42,958,576 B, iossimulator-arm64 43,210,248 B, ABI + 2/2 ARM64 simulator guest SVC sessions, artifact 17599327087, normalized packagedFingerprint d97af98c). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
   }
 }
