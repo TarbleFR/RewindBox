@@ -6241,7 +6241,7 @@ int main() {
             astc88Desc.pixel_format = RBX_METAL_FMT_ASTC_8X8_LDR;
             astc88Desc.texture_type = RBX_METAL_TEX_2D;
             astc88Desc.usage = RBX_METAL_TEX_USAGE_SHADER_READ;
-            astc88Desc.storage = RBX_METAL_STORAGE_PRIVATE;
+            astc88Desc.storage_hint = RBX_METAL_STORAGE_PRIVATE;
             astc88Desc.allow_heap_suballoc = 1u;
             rbx_metal_texture_t astc88Tex = 0;
             uint32_t eff46 = 0;
@@ -6268,7 +6268,7 @@ int main() {
             td.pixel_format = RBX_METAL_FMT_RGBA8_UNORM;
             td.texture_type = RBX_METAL_TEX_2D;
             td.usage = RBX_METAL_TEX_USAGE_SHADER_READ;
-            td.storage = RBX_METAL_STORAGE_PRIVATE;
+            td.storage_hint = RBX_METAL_STORAGE_PRIVATE;
             td.allow_heap_suballoc = 1u;
             rbx_metal_texture_t h = 0;
             CHECK(rbx_metal_texture_create(dev, &td, &h, nullptr) == RBX_METAL_OK && h != 0,
@@ -6279,11 +6279,11 @@ int main() {
             rbx_metal_texture_destroy(dev, h);
         }
         CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "46b flush failed");
-        rbx_metal_memory_trim(dev, 8);
+        CHECK(rbx_metal_memory_trim(dev, 8, nullptr) == RBX_METAL_OK, "46b trim failed");
 
         // 46c: Volatile tboFallbackPool push, reuse, and trim
         rbx_metal_buffer_t tboSrcBuf = 0;
-        CHECK(rbx_metal_buffer_create(dev, 256ull * 1024ull, RBX_METAL_STORAGE_SHARED, 0u, &tboSrcBuf) == RBX_METAL_OK && tboSrcBuf != 0,
+        CHECK(rbx_metal_buffer_create(dev, 256ull * 1024ull, RBX_METAL_STORAGE_SHARED, 0u, 0u, &tboSrcBuf) == RBX_METAL_OK && tboSrcBuf != 0,
               "46c tbo src buffer create failed");
         rbx_metal_texture_t tboFb1 = 0, tboFb2 = 0;
         CHECK(rbx_metal_texture_create_from_buffer(dev, tboSrcBuf, 16ull, 4096u, 1u, 16384u, RBX_METAL_FMT_RGBA8_UNORM, &tboFb1) == RBX_METAL_OK && tboFb1 != 0,
@@ -6294,7 +6294,7 @@ int main() {
               "46c second unaligned TBO reuse from volatile pool failed");
         CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "46c second TBO flush failed");
         rbx_metal_texture_destroy(dev, tboFb2);
-        rbx_metal_memory_trim(dev, 5);
+        CHECK(rbx_metal_memory_trim(dev, 5, nullptr) == RBX_METAL_OK, "46c trim failed");
         rbx_metal_buffer_destroy(dev, tboSrcBuf);
 
         // 46d: Sparse 524,288-slot resource array
@@ -6316,7 +6316,7 @@ int main() {
         sparseTd.pixel_format = RBX_METAL_FMT_RGBA8_UNORM;
         sparseTd.texture_type = RBX_METAL_TEX_2D;
         sparseTd.usage = RBX_METAL_TEX_USAGE_SHADER_READ;
-        sparseTd.storage = RBX_METAL_STORAGE_PRIVATE;
+        sparseTd.storage_hint = RBX_METAL_STORAGE_PRIVATE;
         rbx_metal_texture_t sparseTex = 0;
         CHECK(rbx_metal_texture_create(dev, &sparseTd, &sparseTex, nullptr) == RBX_METAL_OK && sparseTex != 0,
               "46d sparse texture create failed");
