@@ -44,7 +44,7 @@ public:
     /// slot_surfaces insertions for this draw (never cached across SlotVector::Reserve()).
     void BeginRendering(const Framebuffer* framebuffer, Surface* color_surf, Surface* depth_surf,
                         Common::Rectangle<u32> render_rect, bool shadow_rendering = false,
-                        const StencilPlan& stencil_plan = {});
+                        const StencilPlan& stencil_plan = {}, bool keep_open_depth = false);
 
     /// Ends the active render command encoder, if any.
     void EndRendering();
@@ -79,7 +79,10 @@ public:
 #ifdef __OBJC__
     id<MTLRenderCommandEncoder> ActiveEncoder() const noexcept { return active_encoder; }
     id ActiveEncoder4() const noexcept { return active_encoder4; }
+    id<MTLTexture> ActiveColorTexture() const noexcept { return current_color; }
     id<MTLTexture> ActiveDepthTexture() const noexcept { return current_depth; }
+    u32 ActiveColorLevel() const noexcept { return current_color_level; }
+    u32 ActiveDepthLevel() const noexcept { return current_depth_level; }
     MTLPixelFormat ActiveColorFormat() const noexcept { return current_color_format; }
     MTLPixelFormat ActiveDepthFormat() const noexcept { return current_depth_format; }
     MTLPixelFormat ActiveStencilFormat() const noexcept { return current_stencil_format; }

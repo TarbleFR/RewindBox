@@ -155,9 +155,14 @@ private:
                    fb_w == o.fb_w && fb_h == o.fb_h &&
                    color_fmt == o.color_fmt && depth_fmt == o.depth_fmt;
         }
+        bool SameColorTarget(const PassTargets& o) const noexcept {
+            return color_addr != 0 && color_addr == o.color_addr &&
+                   fb_w == o.fb_w && fb_h == o.fb_h && color_fmt == o.color_fmt;
+        }
     };
     static constexpr std::size_t MaxCZTargets = 8;
     PassTargets kept_targets{};
+    VideoCore::PixelFormat kept_depth_pixel_format{VideoCore::PixelFormat::Invalid};
     u64 kept_pass_gen{0};
     PassTargets last_pass_targets{};
     std::array<PassTargets, MaxCZTargets> cz_target_history{};

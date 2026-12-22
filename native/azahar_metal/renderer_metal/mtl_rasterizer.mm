@@ -133,6 +133,7 @@ void RasterizerMetal::HandleMemoryWarning() {
     ResetBoundTexturesToNull();
     res_cache.TickFrame();
     kept_targets = {};
+    kept_depth_pixel_format = VideoCore::PixelFormat::Invalid;
     kept_pass_gen = 0;
     last_pass_targets = {};
     cz_target_count = 0;
@@ -177,6 +178,7 @@ bool RasterizerMetal::TickFrame() {
         ResetBoundTexturesToNull();
         res_cache.TickFrame();
         kept_targets = {};
+        kept_depth_pixel_format = VideoCore::PixelFormat::Invalid;
         kept_pass_gen = 0;
         last_pass_targets = {};
         cz_target_count = 0;
@@ -1320,6 +1322,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
 
     bool depth_sampled = false;
     bool color_sampled = false;
+    bool kept_depth_sampled = false;
     {
         const auto& mc = regs.texturing.main_config;
         const PAddr t0 = mc.texture0_enable != 0 ? regs.texturing.texture0.GetPhysicalAddress() : 0;
@@ -1330,6 +1333,11 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         }
         if (fb_color_addr != 0) {
             color_sampled = (t0 == fb_color_addr) || (t1 == fb_color_addr) || (t2 == fb_color_addr);
+        }
+        if (kept_targets.has_depth && kept_targets.depth_addr != 0) {
+            kept_depth_sampled = (t0 == kept_targets.depth_addr) ||
+                                 (t1 == kept_targets.depth_addr) ||
+                                 (t2 == kept_targets.depth_addr);
         }
     }
 
@@ -1710,8 +1718,50 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         }
     }
 
+    // Keep the open TBDR pass's depth attachment bound untouched when a depthless draw targets
+    // the exact same color framebuffer (even if the guest cleared/changed fb_depth_addr/fmt while
+    // depth & stencil test/write are all OFF). Avoids splitting 2560x5120 passes mid-frame!
+    bool keep_open_depth = false;
+    if (can_keep_targets && !shadow_rendering && !using_depth_fb && !write_depth_fb &&
+        !write_stencil_fb && pipeline_info.state.depth_stencil.depth_test_enable == 0 &&
+        pipeline_info.state.depth_stencil.stencil_test_enable == 0 && color_surf != nullptr &&
+        depth_surf == nullptr && renderpass_cache.IsRendering() &&
+        !renderpass_cache.IsShadowPass() && kept_pass_gen == renderpass_cache.PassGeneration() &&
+        kept_targets.has_depth && kept_depth_pixel_format != VideoCore::PixelFormat::Invalid &&
+        kept_targets.SameColorTarget(cur_targets) && kept_targets.depth_addr != 0 &&
+        kept_targets.depth_addr != fb_color_addr && !kept_depth_sampled &&
+        !color_surf->HasPendingClear()) {
+        id<MTLTexture> active_color = renderpass_cache.ActiveColorTexture();
+        id<MTLTexture> active_depth = renderpass_cache.ActiveDepthTexture();
+        const u32 sc_r = std::max(scissor.left, scissor.right);
+        const u32 sc_t = std::max(scissor.bottom, scissor.top);
+        if (active_color != nil && active_depth != nil &&
+            color_surf->Texture() == active_color &&
+            framebuffer->ColorLevel() == renderpass_cache.ActiveColorLevel() &&
+            renderpass_cache.CurrentWidth() >= sc_r && renderpass_cache.CurrentHeight() >= sc_t) {
+            bool active_depth_bound = (bound_shadow_rw == active_depth);
+            if (!active_depth_bound) {
+                for (u32 slot = 0; slot <= TEXTURE_SLOT_NORMAL; ++slot) {
+                    if (bound_textures[slot] == active_depth) {
+                        active_depth_bound = true;
+                        break;
+                    }
+                }
+            }
+            if (!active_depth_bound) {
+                keep_open_depth = true;
+                pipeline_info.state.attachments.depth = kept_depth_pixel_format;
+            }
+        }
+    }
+
     renderpass_cache.BeginRendering(framebuffer, color_surf, depth_surf,
-                                    fb_helper.FramebufferRect(), shadow_rendering, stencil_plan);
+                                    fb_helper.FramebufferRect(), shadow_rendering, stencil_plan,
+                                    keep_open_depth);
+    if (keep_open_depth && renderpass_cache.PassGeneration() != kept_pass_gen) {
+        keep_open_depth = false;
+        pipeline_info.state.attachments.depth = framebuffer->Format(SurfaceType::Depth);
+    }
     const bool is_m4 = instance.IsMetal4Active();
     id<MTLRenderCommandEncoder> enc = is_m4 ? nil : renderpass_cache.ActiveEncoder();
     id enc4_obj = is_m4 ? renderpass_cache.ActiveEncoder4() : nil;
@@ -1721,20 +1771,28 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     }
 
     if (!shadow_rendering) {
-        kept_targets = PassTargets{
-            .color_addr = fb_color_addr,
-            .depth_addr = fb_depth_addr,
-            .fb_w = cur_targets.fb_w,
-            .fb_h = cur_targets.fb_h,
-            .color_fmt = cur_targets.color_fmt,
-            .depth_fmt = cur_targets.depth_fmt,
-            .has_color = color_surf != nullptr,
-            .has_depth = depth_surf != nullptr,
-        };
-        kept_pass_gen = renderpass_cache.PassGeneration();
-        last_pass_targets = kept_targets;
-        if (!proactive_depth && color_surf != nullptr && depth_surf != nullptr &&
-            fb_color_addr != 0 && fb_depth_addr != 0 && fb_depth_addr != fb_color_addr) {
+        if (keep_open_depth) {
+            kept_pass_gen = renderpass_cache.PassGeneration();
+            last_pass_targets = kept_targets;
+        } else {
+            kept_targets = PassTargets{
+                .color_addr = fb_color_addr,
+                .depth_addr = fb_depth_addr,
+                .fb_w = cur_targets.fb_w,
+                .fb_h = cur_targets.fb_h,
+                .color_fmt = cur_targets.color_fmt,
+                .depth_fmt = cur_targets.depth_fmt,
+                .has_color = color_surf != nullptr,
+                .has_depth = depth_surf != nullptr,
+            };
+            kept_depth_pixel_format =
+                depth_surf ? framebuffer->Format(SurfaceType::Depth) : VideoCore::PixelFormat::Invalid;
+            kept_pass_gen = renderpass_cache.PassGeneration();
+            last_pass_targets = kept_targets;
+        }
+        if (!keep_open_depth && !proactive_depth && color_surf != nullptr &&
+            depth_surf != nullptr && fb_color_addr != 0 && fb_depth_addr != 0 &&
+            fb_depth_addr != fb_color_addr) {
             bool found = false;
             for (std::size_t i = 0; i < cz_target_count; ++i) {
                 if (cz_target_history[i].SameFramebuffer(kept_targets)) {

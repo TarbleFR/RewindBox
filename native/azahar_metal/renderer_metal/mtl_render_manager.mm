@@ -44,7 +44,8 @@ void RenderManager::EmitMidPassBlitBarrier4() {
 
 void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* color_surf_in,
                                    Surface* depth_surf_in, Common::Rectangle<u32>,
-                                   bool shadow_rendering, const StencilPlan& stencil_plan) {
+                                   bool shadow_rendering, const StencilPlan& stencil_plan,
+                                   bool keep_open_depth) {
     if (!framebuffer) {
         return;
     }
@@ -103,9 +104,13 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
 
     // Fast path: merge into the already-open TBDR render pass if attachments match
     // and neither a pending clear nor a virtual-stencil upgrade requires starting a fresh pass!
+    // When `keep_open_depth` is set (depth/stencil test & write all disabled on the same color
+    // target), keep the open pass's depth attachment bound untouched to avoid splitting TBDR passes.
+    const bool depth_matches =
+        (keep_open_depth && !shadow_rendering && depth_tex == nil && current_depth != nil) ||
+        (current_depth == depth_tex && current_depth_level == depth_lvl);
     if ((active_encoder || active_encoder4) && current_shadow_pass == shadow_rendering &&
-        current_color == color_tex && current_depth == depth_tex &&
-        current_color_level == color_lvl && current_depth_level == depth_lvl &&
+        current_color == color_tex && current_color_level == color_lvl && depth_matches &&
         (!shadow_rendering || (current_width == target_w && current_height == target_h)) &&
         !color_needs_clear && !depth_needs_clear && !stencil_needs_upgrade) {
         return;
