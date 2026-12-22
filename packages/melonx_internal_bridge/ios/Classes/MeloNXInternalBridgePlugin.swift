@@ -55,6 +55,7 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
     }
 
     public static func register(with registrar: FlutterPluginRegistrar) {
+        MeloNXOrientationInstall()
         let instance = MeloNXInternalBridgePlugin()
         instance.registrar = registrar
         instance.installAudioObservers()
@@ -562,11 +563,15 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
                                 }
                             }
                         sessionView = view
+                        if view.hasSkin {
+                            MeloNXOrientationSetGameMask(view.skinOrientationMask)
+                        }
                         // The engine starts in viewDidAppear, after its Metal view is attached.
                         // Avoid putting the modal animation on every game's launch path.
                         presenter.present(view,animated:false) {
                             guard self.isCurrent(token) else { return }
                             guard view.viewIfLoaded?.window != nil || view.presentingViewController != nil else {
+                                MeloNXOrientationSetGameMask(UIInterfaceOrientationMask(rawValue: 0))
                                 if self.sessionView === view { self.sessionView = nil }
                                 if self.host?.isSessionActive != true { self.host = nil }
                                 self.failLaunch("presentationUnavailable", diagnostic:"UIKit did not attach the embedded MeloNX view to a live foreground window.", stage:"presentation")

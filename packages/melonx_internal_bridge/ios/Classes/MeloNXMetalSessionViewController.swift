@@ -105,6 +105,10 @@ private struct MeloNXTouchOverlay: View {
 
 private final class MeloNXEditorHost: UIHostingController<AnyView> {
     var closed: (() -> Void)?
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        let mask = MeloNXOrientationGameMask()
+        return mask.rawValue != 0 ? mask : super.supportedInterfaceOrientations
+    }
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         if presentingViewController == nil { let callback = closed; closed = nil; callback?() }
@@ -146,6 +150,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
     private var router: MeloNXInputRouter?
     private var controls: UIHostingController<AnyView>?
     // The player's Switch controller skin, when one is chosen (MeloNXSkinSession).
+    private var initialSkinOverlay: MeloNXSkinOverlay?
     private var skinSession: MeloNXSkinSession?
     private var surfaceFill: [NSLayoutConstraint] = []
     private var perf: MeloNXPerfJournal?
@@ -166,8 +171,29 @@ final class MeloNXMetalSessionViewController: UIViewController {
         self.runtime = runtime; self.beforeRun = beforeRun
         self.settings = settings; self.saveSettings = saveSettings
         self.firstFrame = firstFrame; self.finished = finished
+        let candidateSkin = MeloNXSkinOverlay(gameKey: game.lastPathComponent)
+        self.initialSkinOverlay = candidateSkin.hasSkin ? candidateSkin : nil
         super.init(nibName:nil,bundle:nil)
         modalPresentationStyle = .fullScreen; isModalInPresentation = true
+    }
+
+    var hasSkin: Bool { (skinSession?.overlay ?? initialSkinOverlay)?.hasSkin == true }
+
+    var skinOrientationMask: UIInterfaceOrientationMask {
+        guard let skin = skinSession?.overlay ?? initialSkinOverlay, skin.hasSkin else { return .landscape }
+        let hidden = skinSession?.hiddenByController ?? (router.map { $0.hideWithController && $0.controllerCount > 0 } ?? false)
+        return hidden ? .allButUpsideDown : skin.supportedOrientationMask
+    }
+
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { skinOrientationMask }
+
+    private func syncSkinOrientation() {
+        guard hasSkin, !closing, presentingViewController != nil, !isBeingDismissed else { return }
+        let mask = skinOrientationMask
+        if MeloNXOrientationGameMask() != mask {
+            MeloNXOrientationSetGameMask(mask)
+            if #available(iOS 16.0, *) { setNeedsUpdateOfSupportedInterfaceOrientations() }
+        }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
@@ -330,9 +356,11 @@ final class MeloNXMetalSessionViewController: UIViewController {
         self.router = router
         router.onMenu = { [weak self] in self?.showMenu() }
         refreshControls()
-        if let skin = MeloNXSkinSession(game:game,router:router,host:view,surface:surface,surfaceFill:surfaceFill,menuButton:menuButton,menu:{ [weak self] in self?.showMenu() }) {
+        if let skin = MeloNXSkinSession(game:game,preloadedOverlay:initialSkinOverlay,router:router,host:view,surface:surface,surfaceFill:surfaceFill,menuButton:menuButton,menu:{ [weak self] in self?.showMenu() }) {
+            initialSkinOverlay = nil
             skin.controlsView = { [weak self] in self?.controls?.view }
             skin.interactive = { [weak self] in guard let self else { return false }; return self.presentedViewController == nil && !self.closing && self.pauseReasons.isEmpty }
+            skin.orientationChanged = { [weak self] in self?.syncSkinOrientation() }
             skinSession = skin; skin.sync()
         }
         let sceneState = view.window?.windowScene?.activationState
@@ -413,9 +441,14 @@ final class MeloNXMetalSessionViewController: UIViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         visible = true; updateMemoryGraph()
+        syncSkinOrientation()
+        if #available(iOS 16.0, *), hasSkin { setNeedsUpdateOfSupportedInterfaceOrientations() }
         guard !started else { return }; started = true
         if closing {
-            dismiss(animated:false) { [finished] in finished(.success(())) }
+            dismiss(animated:false) { [finished] in
+                MeloNXOrientationSetGameMask(UIInterfaceOrientationMask(rawValue: 0))
+                finished(.success(()))
+            }
             return
         }
         recordCapture(nil)
@@ -439,19 +472,28 @@ final class MeloNXMetalSessionViewController: UIViewController {
                     if let self { MeloNXLiveCapture.shared.stop(owner:ObjectIdentifier(self)) }
                     MeloNXHeapSample.shared.end()
                     MeloNXStdioCapture.end(); UIApplication.shared.isIdleTimerDisabled = false
-                    self?.skinSession?.close(); self?.skinSession = nil
+                    self?.skinSession?.close(); self?.skinSession = nil; self?.initialSkinOverlay = nil
                     self?.router?.close(); MeloNXTextInput.shared.detach(self); self?.closing = true; self?.updateMemoryGraph()
                     DispatchQueue.main.async { [weak self] in self?.stopDirectSsdSweeper() }
                     if let self, let presenter = self.presentingViewController {
-                        presenter.dismiss(animated:false) { finished(result) }
-                    } else { finished(result) }
+                        presenter.dismiss(animated:false) {
+                            MeloNXOrientationSetGameMask(UIInterfaceOrientationMask(rawValue: 0))
+                            finished(result)
+                        }
+                    } else {
+                        MeloNXOrientationSetGameMask(UIInterfaceOrientationMask(rawValue: 0))
+                        finished(result)
+                    }
                 }
             startDirectSsdSweeper()
         } catch {
             MeloNXHeapSample.shared.end()
             MeloNXStdioCapture.end(); UIApplication.shared.isIdleTimerDisabled = false
             let failure = error as? MeloNXHostError ?? .load(String(describing:error))
-            dismiss(animated:false) { [finished] in finished(.failure(failure)) }
+            dismiss(animated:false) { [finished] in
+                MeloNXOrientationSetGameMask(UIInterfaceOrientationMask(rawValue: 0))
+                finished(.failure(failure))
+            }
         }
     }
 
