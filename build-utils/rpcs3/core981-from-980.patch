@@ -1,0 +1,142 @@
+diff --git a/rpcs3/ios/IOSThermalGovernor955.h b/rpcs3/ios/IOSThermalGovernor955.h
+index 8e699f0..cf2dc84 100644
+--- a/rpcs3/ios/IOSThermalGovernor955.h
++++ b/rpcs3/ios/IOSThermalGovernor955.h
+@@ -133,6 +133,7 @@ namespace rpcs3::ios::thermal_governor955
+ 	inline constexpr double tier2_spu_cores = 2.50;
+ 	inline constexpr double tier2_p_share = 0.30;
+ 	inline constexpr std::uint32_t promote_streak_samples = 2u;
++	inline constexpr std::uint32_t load_drop_streak_samples = 6u; // Core 981: 3.0 s sustained lighter load before stepping down
+ 	inline constexpr std::uint32_t fps_drop_streak_samples = 3u; // Core 956: 1.5 s sustained smoothed drop
+ 	inline constexpr std::uint32_t max_proactive_tier = 2u;      // Core 956: reserve Tier 3 strictly for serious/critical
+ 	inline constexpr std::uint32_t hold_decay_healthy_samples = 30u; // Core 956: 15 s healthy resets exponential holdoff
+@@ -154,6 +155,7 @@ namespace rpcs3::ios::thermal_governor955
+ 	{
+ 		std::uint32_t m_tier = 0;
+ 		std::uint32_t m_promote_streak = 0;
++		std::uint32_t m_load_drop_streak = 0;
+ 		std::uint32_t m_drop_streak = 0;
+ 		std::uint32_t m_max_allowed_tier = 3;
+ 		double m_ref_fps = 0.0;
+@@ -184,6 +186,7 @@ namespace rpcs3::ios::thermal_governor955
+ 			{
+ 				m_tier = 0;
+ 				m_promote_streak = 0;
++				m_load_drop_streak = 0;
+ 				m_drop_streak = 0;
+ 				m_steered_fps = 0.0;
+ 				m_healthy_samples = 0u;
+@@ -199,6 +202,7 @@ namespace rpcs3::ios::thermal_governor955
+ 			{
+ 				m_tier = 0;
+ 				m_promote_streak = 0;
++				m_load_drop_streak = 0;
+ 				m_drop_streak = 0;
+ 				m_steered_fps = 0.0;
+ 				m_healthy_samples = 0u;
+@@ -299,6 +303,7 @@ namespace rpcs3::ios::thermal_governor955
+ 						m_max_allowed_tier = m_tier;
+ 						m_drop_streak = 0;
+ 						m_promote_streak = 0;
++						m_load_drop_streak = 0;
+ 						m_steered_fps = 0.0;
+ 						m_post_promote_samples = 0u;
+ 						m_tier_validated = false;
+@@ -362,22 +367,33 @@ namespace rpcs3::ios::thermal_governor955
+ 			}
+ 			else if (thermal_state >= 1)
+ 			{
+-				if (spu_cores >= 2.20 && process_cores >= 3.40 && (p_cores >= 1.75 || m_tier >= max_proactive_tier))
++				// Core 981: downward hysteresis keeps an active tier across transient 500 ms SPU/process dips.
++				const bool keep_tier2 = (m_tier >= max_proactive_tier) && spu_cores >= 1.80 && process_cores >= 2.90;
++				const bool enter_tier2 = spu_cores >= 2.20 && process_cores >= 3.40 && p_cores >= 1.75;
++				const bool keep_tier1 = (m_tier >= 1u) && spu_cores >= 1.50 && process_cores >= 2.40;
++				const bool enter_tier1 = spu_cores >= tier1_spu_cores && process_cores >= tier1_proc_cores && p_cores >= 1.60;
++				if (enter_tier2 || keep_tier2)
+ 				{
+ 					target = max_proactive_tier;
+ 				}
+-				else if (spu_cores >= tier1_spu_cores && process_cores >= tier1_proc_cores && (p_cores >= 1.60 || m_tier >= 1u))
++				else if (enter_tier1 || keep_tier1)
+ 				{
+ 					target = 1u;
+ 				}
+ 			}
+ 			else
+ 			{
+-				if (spu_cores >= 2.60 && process_cores >= 4.00 && (p_cores >= 1.80 || m_tier >= max_proactive_tier))
++				// Core 981: downward hysteresis prevents single 500 ms jitter samples (Seg 17 W58/W61) from
++				// bouncing tier 2 -> 1, wiping m_tier_validated, and cascading via gov_dem_fps into tier 0.
++				const bool keep_tier2 = (m_tier >= max_proactive_tier) && spu_cores >= 2.10 && process_cores >= 3.40;
++				const bool enter_tier2 = spu_cores >= 2.60 && process_cores >= 4.00 && p_cores >= 1.80;
++				const bool keep_tier1 = (m_tier >= 1u) && spu_cores >= 1.70 && process_cores >= 2.80;
++				const bool enter_tier1 = spu_cores >= 2.10 && process_cores >= 3.40 && p_cores >= 1.70;
++				if (enter_tier2 || keep_tier2)
+ 				{
+ 					target = max_proactive_tier;
+ 				}
+-				else if (spu_cores >= 2.10 && process_cores >= 3.40 && (p_cores >= 1.70 || m_tier >= 1u))
++				else if (enter_tier1 || keep_tier1)
+ 				{
+ 					target = 1u;
+ 				}
+@@ -387,6 +403,7 @@ namespace rpcs3::ios::thermal_governor955
+ 
+ 			if (target > m_tier && now_ms >= m_hold_until_ms && !m_verifying_demotion)
+ 			{
++				m_load_drop_streak = 0;
+ 				if (++m_promote_streak >= promote_streak_samples)
+ 				{
+ 					// Anchor pre-promotion reference to current tier's live smoothed FPS so step-ups
+@@ -399,6 +416,7 @@ namespace rpcs3::ios::thermal_governor955
+ 					m_steered_fps = 0.0;
+ 					m_drop_streak = 0;
+ 					m_promote_streak = 0;
++					m_load_drop_streak = 0;
+ 					m_healthy_samples = 0u;
+ 					m_post_promote_samples = 0u;
+ 					m_tier_validated = false;
+@@ -407,19 +425,35 @@ namespace rpcs3::ios::thermal_governor955
+ 			}
+ 			else if (target < m_tier)
+ 			{
+-				m_tier = target;
+-				m_steered_fps = 0.0;
+-				m_drop_streak = 0;
+ 				m_promote_streak = 0;
+-				m_healthy_samples = 0u;
+-				m_post_promote_samples = 0u;
+-				m_tier_validated = false;
+-				m_verifying_demotion = false;
+-				m_verify_samples = 0u;
++				const bool leaving_critical = (m_tier >= 3u && thermal_state < 3);
++				const bool immediate_drop = (m_tier > m_max_allowed_tier) || leaving_critical;
++				if (immediate_drop || (!m_verifying_demotion && ++m_load_drop_streak >= load_drop_streak_samples))
++				{
++					const bool was_validated = m_tier_validated;
++					m_tier = target;
++					m_steered_fps = 0.0;
++					m_drop_streak = 0;
++					m_load_drop_streak = 0;
++					m_healthy_samples = 0u;
++					m_post_promote_samples = 0u;
++					// Core 981: stepping down to a less aggressive tier due to lighter load (or leaving Critical)
++					// cannot cause a steering regression; preserve validation on m_tier > 0 and re-anchor
++					// m_ref_fps so a stale faster-scene reference never arms a false 1 -> 0 gov_dem_fps cascade.
++					const bool non_cap_drop = (leaving_critical || !immediate_drop);
++					m_tier_validated = (non_cap_drop && was_validated && m_tier > 0u);
++					if (non_cap_drop && guest_fps >= 5.0)
++					{
++						m_ref_fps = guest_fps;
++					}
++					m_verifying_demotion = false;
++					m_verify_samples = 0u;
++				}
+ 			}
+ 			else
+ 			{
+ 				m_promote_streak = 0;
++				m_load_drop_streak = 0;
+ 			}
+ 
+ 			const bool rsx_boost = (m_tier >= 1u);
