@@ -214,7 +214,7 @@ constexpr MTLBlendFactor SanitizeDestBlendFactor(MTLBlendFactor f) noexcept {
 }
 
 constexpr u32 kManifestMagic = 0x504D4252u; // "RBMP"
-constexpr u32 kManifestVersion = 14u;
+constexpr u32 kManifestVersion = 15u;
 constexpr u32 kMaxManifestVs = 4096u;
 constexpr u32 kMaxManifestFs = 8192u;
 constexpr u32 kMaxManifestPso = 16384u;
@@ -774,6 +774,10 @@ void PipelineCache::OpenBinaryArchive() {
                 frames_since_archive_add = 0;
                 LOG_INFO(Render, "Metal 4: MTL4Archive ready (read_shards={}, write_shard={})",
                          read_archives4.size(), active_write_shard_path);
+                instance.EmitDiagnostic(
+                    "rb-metal-cache",
+                    fmt::format("open api=metal4 title={:016X} shards={}", program_id,
+                                read_archives4.size()));
             }
 #endif
             return;
@@ -862,6 +866,10 @@ void PipelineCache::OpenBinaryArchive() {
         frames_since_archive_add = 0;
         LOG_INFO(Render, "Metal: MTLBinaryArchive ready (read_shards={}, write_shard={})",
                  read_archives.size(), active_write_shard_path);
+        instance.EmitDiagnostic(
+            "rb-metal-cache",
+            fmt::format("open api=metal3 title={:016X} shards={}", program_id,
+                        read_archives.size()));
     }
 }
 
@@ -881,6 +889,10 @@ void PipelineCache::PrewarmFromManifest() {
         version != kManifestVersion || !ReadPod(in, vs_count) || !ReadPod(in, fs_count) ||
         !ReadPod(in, pso_count) || vs_count > kMaxManifestVs || fs_count > kMaxManifestFs ||
         pso_count > kMaxManifestPso) {
+        instance.EmitDiagnostic(
+            "rb-metal-cache",
+            fmt::format("prewarm_skip title={:016X} ver={} expected={}", program_id, version,
+                        kManifestVersion));
         return;
     }
 
@@ -952,6 +964,22 @@ void PipelineCache::PrewarmFromManifest() {
         r.st.is_trivial_vs = (flags & 1u) != 0;
         r.st.is_shadow_rendering = (flags & 2u) != 0;
         r.in_archive = (flags & 4u) != 0;
+        const bool is_m4 = instance.IsMetal4Active();
+        if (is_m4) {
+            r.st.attachments.depth = VideoCore::PixelFormat::Invalid;
+        }
+        CanonicalizePipelineState(r.st);
+        const MTLPixelFormat key_depth =
+            is_m4 ? MTLPixelFormatInvalid : static_cast<MTLPixelFormat>(r.depth_fmt);
+        const MTLPixelFormat key_stencil =
+            is_m4 ? MTLPixelFormatInvalid : static_cast<MTLPixelFormat>(r.stencil_fmt);
+        const u64 fmt_sig = (static_cast<u64>(static_cast<MTLPixelFormat>(r.color_fmt)) << 32) ^
+                            (static_cast<u64>(key_depth) << 16) ^ static_cast<u64>(key_stencil);
+        u64 canon_key = HashBytes(&fmt_sig, sizeof(fmt_sig), HashPipelineKey(r.st));
+        if (canon_key == 0) {
+            canon_key = 1;
+        }
+        r.key = canon_key;
         loaded_psos.push_back(std::move(r));
     }
 
@@ -965,7 +993,10 @@ void PipelineCache::PrewarmFromManifest() {
             manifest_fs.try_emplace(r.hash, r);
         }
         for (const auto& r : loaded_psos) {
-            manifest_psos.try_emplace(r.key, r);
+            auto [it, ins] = manifest_psos.try_emplace(r.key, r);
+            if (!ins && r.in_archive) {
+                it->second.in_archive = true;
+            }
         }
     }
 
@@ -1070,6 +1101,16 @@ void PipelineCache::PrewarmFromManifest() {
             }
         }
     }
+
+    u32 archived_count = 0;
+    for (const auto& job : pso_jobs) {
+        if (job.rec.in_archive) {
+            ++archived_count;
+        }
+    }
+    const std::size_t prewarm_vs_count = vs_entries.size();
+    const std::size_t prewarm_fs_count = fs_entries.size();
+    const std::size_t prewarm_pso_count = pso_jobs.size();
 
     if (!pso_jobs.empty()) {
         std::stable_partition(pso_jobs.begin(), pso_jobs.end(),
@@ -1196,7 +1237,11 @@ void PipelineCache::PrewarmFromManifest() {
     }
 
     LOG_INFO(Render, "Metal: queued async prewarm of {} VS, {} FS, {} PSOs from {}",
-             vs_entries.size(), fs_entries.size(), pso_jobs.size(), path);
+             prewarm_vs_count, prewarm_fs_count, prewarm_pso_count, path);
+    instance.EmitDiagnostic(
+        "rb-metal-cache",
+        fmt::format("prewarm title={:016X} vs={} fs={} pso={} archived={}", program_id,
+                    prewarm_vs_count, prewarm_fs_count, prewarm_pso_count, archived_count));
 }
 
 void PipelineCache::SaveManifestNow() {
@@ -1406,8 +1451,11 @@ void PipelineCache::SaveBinaryArchiveNow() {
                             }
                         } else {
                             std::filesystem::remove(tmp_path, ec);
-                            LOG_WARNING(Render, "Metal 4: MTL4Archive save failed: {}",
-                                        err ? err.localizedDescription.UTF8String : "unknown");
+                            const char* emsg = err ? err.localizedDescription.UTF8String : "unknown";
+                            LOG_WARNING(Render, "Metal 4: MTL4Archive save failed: {}", emsg);
+                            instance.EmitDiagnostic(
+                                "rb-metal-cache",
+                                fmt::format("save_m4_fail title={:016X} err={}", program_id, emsg));
                             archive_dirty.store(false, std::memory_order_release);
                         }
                     }
@@ -1643,6 +1691,19 @@ void PipelineCache::SaveBinaryArchiveNow() {
     }
     if (saved_archive || need_manifest) {
         SaveManifestNow();
+        std::size_t m_vs = 0;
+        std::size_t m_fs = 0;
+        std::size_t m_pso = 0;
+        {
+            std::scoped_lock mlk{manifest_mutex};
+            m_vs = manifest_vs.size();
+            m_fs = manifest_fs.size();
+            m_pso = manifest_psos.size();
+        }
+        instance.EmitDiagnostic(
+            "rb-metal-cache",
+            fmt::format("save title={:016X} arch={} vs={} fs={} pso={}", program_id,
+                        saved_archive ? 1u : 0u, m_vs, m_fs, m_pso));
     }
 }
 
@@ -2376,18 +2437,38 @@ void PipelineCache::QueryBlendEmulation(const Pica::RegsInternal& regs, bool& rg
 
 u64 PipelineCache::HashPipelineKey(const StaticPipelineInfo& st) const noexcept {
     u64 h = 14695981039346656037ULL;
-    h = HashBytes(&st.blending, sizeof(st.blending), h);
-    h = HashBytes(&st.attachments, sizeof(st.attachments), h);
+    // Hash fields explicitly rather than raw sizeof(struct) so uninitialized C++ struct padding
+    // in BlendingState / AttachmentInfo never varies across heap allocations (reset/reboot) and
+    // breaks persistent .psomanifest / MTL4Archive pipeline cache keys.
+    const u8 blend_bytes[9] = {
+        static_cast<u8>(st.blending.blend_enable & 0xFFu),
+        static_cast<u8>((st.blending.blend_enable >> 8) & 0xFFu),
+        static_cast<u8>(st.blending.color_write_mask & 0xFFu),
+        static_cast<u8>((st.blending.color_write_mask >> 8) & 0xFFu),
+        static_cast<u8>(st.blending.logic_op),
+        static_cast<u8>(st.blending.value & 0xFFu),
+        static_cast<u8>((st.blending.value >> 8) & 0xFFu),
+        static_cast<u8>((st.blending.value >> 16) & 0xFFu),
+        static_cast<u8>((st.blending.value >> 24) & 0xFFu),
+    };
+    const u8 att_bytes[5] = {
+        static_cast<u8>(st.attachments.color),
+        static_cast<u8>(st.attachments.depth),
+        st.attachments.sample_count,
+        st.vertex_layout.binding_count,
+        st.vertex_layout.attribute_count,
+    };
+    h = HashBytes(blend_bytes, sizeof(blend_bytes), h);
+    h = HashBytes(att_bytes, sizeof(att_bytes), h);
     h = HashBytes(&st.vs_hash, sizeof(st.vs_hash), h);
     h = HashBytes(&st.fs_hash, sizeof(st.fs_hash), h);
-    h = HashBytes(&st.vertex_layout.binding_count, 2, h);
-    if (st.vertex_layout.binding_count > 0) {
-        h = HashBytes(st.vertex_layout.bindings.data(),
-                      st.vertex_layout.binding_count * sizeof(VertexBinding), h);
+    for (u32 b = 0; b < st.vertex_layout.binding_count && b < MAX_VERTEX_BINDINGS; ++b) {
+        const u16 bv = st.vertex_layout.bindings[b].value;
+        h = HashBytes(&bv, sizeof(bv), h);
     }
-    if (st.vertex_layout.attribute_count > 0) {
-        h = HashBytes(st.vertex_layout.attributes.data(),
-                      st.vertex_layout.attribute_count * sizeof(VertexAttribute), h);
+    for (u32 a = 0; a < st.vertex_layout.attribute_count && a < MAX_VERTEX_ATTRIBUTES; ++a) {
+        const u32 av = st.vertex_layout.attributes[a].value;
+        h = HashBytes(&av, sizeof(av), h);
     }
     h ^= st.is_trivial_vs ? 1ULL : 0ULL;
     h ^= st.is_shadow_rendering ? 2ULL : 0ULL;
@@ -3008,9 +3089,9 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
                     return nil;
                 }
                 const bool fast_archive_hit =
-                    already_archived && topts != nil && elapsed_us < 6000;
+                    already_archived && topts != nil && elapsed_us < 15000;
                 missed_archive =
-                    already_archived && topts != nil && elapsed_us >= 12000 && pipeline_key != 0;
+                    already_archived && topts != nil && elapsed_us >= 35000 && pipeline_key != 0;
                 if (fast_archive_hit) {
                     instance.Metrics().binary_archive_hits.fetch_add(1, std::memory_order_relaxed);
                 } else if (is_async) {
