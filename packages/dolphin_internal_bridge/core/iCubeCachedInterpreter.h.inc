@@ -342,6 +342,7 @@ private:
   // dispatcher round-trip. Only ever written when the flag is on, so the flag-off stream is byte-
   // identical to stock. See StoreLoopFill.
   struct StoreLoopFillOperands;
+  struct CopyLoopFastOperands;
   // iCube: payload for the cache-management loop fast-forward (MAIN_CIR_CACHE_LOOP_FF). Carries
   // everything the CacheLoopFlush handler needs at runtime: the loop's cache-op kind (dcbf/dcbi/dcbst),
   // the EA-base GPR (== the addi target that advances each line), the per-iter stride (the addi
@@ -606,6 +607,8 @@ private:
   // the bulk fill on a snapshot and asserts equivalence.
   static s32 StoreLoopFill(PowerPC::PowerPCState& ppc_state, const StoreLoopFillOperands& operands);
   static s32 StoreLoopFill(std::ostream& stream, const StoreLoopFillOperands& operands);
+  static s32 CopyLoopFast(PowerPC::PowerPCState& ppc_state, const CopyLoopFastOperands& operands);
+  static s32 CopyLoopFast(std::ostream& stream, const CopyLoopFastOperands& operands);
   // iCube: cache-management loop fast-forward handler (MAIN_CIR_CACHE_LOOP_FF). Emitted ALONGSIDE
   // (before) the unchanged dcbX/addi/bdnz records of a recognized per-line cache-invalidation loop.
   // On the App-Store jitless config (!m_enable_dcache) dcbf/dcbi/dcbst do nothing but call
@@ -865,7 +868,19 @@ struct CachedInterpreter::StoreLoopFillOperands
   u32 stride;
   u32 current_pc;
   u32 per_iter_cycles;
-  u32 : 32;
+  u16 elem_size;
+  s16 first_offset;
+};
+
+struct CachedInterpreter::CopyLoopFastOperands
+{
+  u32 reg_src;
+  u32 reg_dst;
+  u32 stride;
+  u32 current_pc;
+  u32 per_iter_cycles;
+  u16 elem_size;
+  s16 first_offset;
 };
 
 // iCube: payload for the cache-management loop fast-forward (MAIN_CIR_CACHE_LOOP_FF). Trivially

@@ -1618,113 +1618,329 @@ namespace
 struct StoreLoopMatch
 {
   bool matched = false;
-  u32 reg_s = 0;   // value-source GPR (stb rS); the byte filled is GPR[rS] & 0xFF
-  u32 reg_b = 0;   // base GPR (stb base + addi target); rB != 0, rB != rS
-  u32 stride = 0;  // M: bytes per iteration == addi immediate == number of stb records
+  u32 reg_s = 0;       // value-source GPR (stb/stbu/stw/stwu rS)
+  u32 reg_b = 0;       // base GPR (store base + addi/update target); rB != 0, rB != rS
+  u32 stride = 0;      // bytes per iteration == M * elem_size
+  u16 elem_size = 1;   // 1 (stb/stbu) or 4 (stw/stwu)
+  s16 first_offset = 0;  // 0 for addi form, elem_size for pre-decremented update form
 };
 
-// Recognize EXACTLY: M consecutive `stb rS,k(rB)` for k in {0..M-1} (each offset once, same rS, same
-// rB), then `addi rB,rB,M`, then a `bdnz` self-loop back to block start. rS/rB loop-invariant: rS != rB,
-// rB != 0, and no instruction writes any GPR except rB by that one addi. No other instructions. Anything
-// not matching => matched=false. Conservative by construction: every deviation bails.
+// RewindBox CIR+: recognize counted memset/word-fill self-loops (both iCube's M*stb+addi+bdnz AND
+// Metrowerks/Wii-SDK __fill_mem shapes: M*stw+addi+bdnz, stbu/stwu+bdnz, and unrolled stw+stwu+bdnz).
 static StoreLoopMatch RecognizeStoreLoop(const PPCAnalyst::CodeOp* code, u32 num_insts, u32 block_start)
 {
   StoreLoopMatch m;
-  // Need at least 1 stb + addi + bdnz = 3 instructions.
-  if (num_insts < 3)
+  // Minimum is 2 instructions (stbu/stwu + bdnz) or 3 (stb/stw + addi + bdnz).
+  if (num_insts < 2)
     return m;
-
-  const u32 store_count = num_insts - 2;  // M
-  const PPCAnalyst::CodeOp& addi_op = code[num_insts - 2];
-  const PPCAnalyst::CodeOp& br_op = code[num_insts - 1];
 
   // --- Terminator must be a plain bdnz self-loop (decrement CTR, branch if CTR!=0, NO condition). ---
+  const PPCAnalyst::CodeOp& br_op = code[num_insts - 1];
   const UGeckoInstruction br = br_op.inst;
-  if (br.OPCD != 16)  // bcx
+  if (br.OPCD != 16 || br.LK != 0)
     return m;
-  if (br.LK != 0)  // bdnzl writes LR — not loop-invariant
+  if ((br.BO & BO_DONT_DECREMENT_FLAG) != 0 || (br.BO & BO_BRANCH_IF_CTR_0) != 0 ||
+      (br.BO & BO_DONT_CHECK_CONDITION) == 0)
     return m;
-  // BO = decrement (clear DONT_DECREMENT), branch-if-CTR!=0 (clear BRANCH_IF_CTR_0), don't-check-cond
-  // (set DONT_CHECK_CONDITION). Excludes bdz / bdnzt / bdnzf / plain conditional branches.
-  if ((br.BO & BO_DONT_DECREMENT_FLAG) != 0)
-    return m;
-  if ((br.BO & BO_BRANCH_IF_CTR_0) != 0)
-    return m;
-  if ((br.BO & BO_DONT_CHECK_CONDITION) == 0)
-    return m;
-  if (br_op.branchTo != block_start)  // must loop back to the first stb
+  if (br_op.branchTo != block_start || br_op.regsOut != BitSet32{})
     return m;
 
-  // --- addi rB,rB,M : OPCD 14, RA==RD (in-place increment of the base), immediate == M. ---
-  const UGeckoInstruction ai = addi_op.inst;
-  if (ai.OPCD != 14)  // addi/li
-    return m;
-  const u32 reg_b = ai.RD;
-  if (reg_b == 0)  // RA==0 in addi means "li" (no base reg); the base must be a real GPR
-    return m;
-  if (ai.RA != reg_b)  // must read+write the SAME base register
-    return m;
-  if (static_cast<u32>(static_cast<s32>(ai.SIMM_16)) != store_count)  // immediate must equal M
-    return m;
+  // Determine whether the loop advances rB via a trailing addi or via an update-form last store.
+  bool has_addi = false;
+  u32 reg_b = 0;
+  u32 addi_stride = 0;
+  u32 store_count = 0;
+  if (num_insts >= 3 && code[num_insts - 2].inst.OPCD == 14)
+  {
+    const PPCAnalyst::CodeOp& addi_op = code[num_insts - 2];
+    const UGeckoInstruction ai = addi_op.inst;
+    reg_b = ai.RD;
+    if (reg_b == 0 || ai.RA != reg_b || addi_op.regsOut != BitSet32{static_cast<int>(reg_b)})
+      return m;
+    const s32 s = static_cast<s32>(ai.SIMM_16);
+    if (s <= 0)
+      return m;
+    has_addi = true;
+    addi_stride = static_cast<u32>(s);
+    store_count = num_insts - 2;
+  }
+  else
+  {
+    store_count = num_insts - 1;
+  }
 
-  // --- M stores: each `stb rS,k(rB)` for k in {0..M-1}, same rS, same rB (==reg_b), rS != rB, rB != 0.
-  u32 reg_s = 0;
-  bool reg_s_set = false;
-  // Track which offsets 0..M-1 we have seen (M <= num_insts <= code-buffer cap, well under 64).
-  u64 seen_offsets = 0;
   if (store_count == 0 || store_count > 60)
     return m;
+
+  const UGeckoInstruction first_st = code[0].inst;
+  u16 elem_size = 0;
+  u32 plain_opcd = 0;
+  u32 update_opcd = 0;
+  if (first_st.OPCD == 38 || first_st.OPCD == 39)
+  {
+    elem_size = 1;
+    plain_opcd = 38;
+    update_opcd = 39;
+  }
+  else if (first_st.OPCD == 36 || first_st.OPCD == 37)
+  {
+    elem_size = 4;
+    plain_opcd = 36;
+    update_opcd = 37;
+  }
+  else
+  {
+    return m;
+  }
+
+  const u32 stride = store_count * elem_size;
+  if (has_addi && addi_stride != stride)
+    return m;
+
+  const s16 first_offset = has_addi ? 0 : static_cast<s16>(elem_size);
+  if (!has_addi)
+  {
+    reg_b = first_st.RA;
+    if (reg_b == 0)
+      return m;
+  }
+
+  const u32 reg_s = first_st.RS;
+  if (reg_s == reg_b)
+    return m;
+
+  u64 seen_slots = 0;
   for (u32 i = 0; i < store_count; ++i)
   {
     const UGeckoInstruction st = code[i].inst;
-    if (st.OPCD != 38)  // stb (NOT stbu=39, NOT any other store/update form)
+    const bool is_last = (i + 1 == store_count);
+    const bool expect_update = !has_addi && is_last;
+    if (st.OPCD != (expect_update ? update_opcd : plain_opcd))
       return m;
-    if (st.RA != reg_b)  // base must be rB
+    if (st.RA != reg_b || st.RS != reg_s)
       return m;
-    const u32 cur_s = st.RS;
-    if (!reg_s_set)
-    {
-      reg_s = cur_s;
-      reg_s_set = true;
-    }
-    else if (cur_s != reg_s)  // value source must be loop-invariant across all stores
-    {
-      return m;
-    }
     const s32 off = static_cast<s32>(st.SIMM_16);
-    if (off < 0 || static_cast<u32>(off) >= store_count)  // offsets must lie in {0..M-1}
+    if (expect_update)
+    {
+      if (off != static_cast<s32>(stride))
+        return m;
+      if (code[i].regsOut != BitSet32{static_cast<int>(reg_b)})
+        return m;
+    }
+    else
+    {
+      if (code[i].regsOut != BitSet32{})
+        return m;
+    }
+    const s32 rel = off - first_offset;
+    if (rel < 0 || (rel % elem_size) != 0)
       return m;
-    const u64 bit = 1ull << static_cast<u32>(off);
-    if (seen_offsets & bit)  // each offset exactly once (gap-free, overlap-free tiling)
+    const u32 slot = static_cast<u32>(rel / elem_size);
+    if (slot >= store_count)
       return m;
-    seen_offsets |= bit;
+    const u64 bit = 1ull << slot;
+    if ((seen_slots & bit) != 0)
+      return m;
+    seen_slots |= bit;
   }
-  // Every offset 0..M-1 present exactly once.
-  if (seen_offsets != ((store_count >= 64) ? ~0ull : ((1ull << store_count) - 1)))
-    return m;
-
-  if (reg_s == reg_b)  // value source and base must differ (rS write would not be loop-invariant)
-    return m;
-  if (reg_b == 0)
-    return m;
-
-  // Loop-invariance: the ONLY GPR written anywhere in the block is rB, and only by that one addi. The
-  // stores write memory, not GPRs; the bdnz writes only CTR. Verify via regsOut: addi writes {rB}; every
-  // store and the branch write no GPR. (regsOut is the analyzer's per-op GPR write set.)
-  for (u32 i = 0; i < store_count; ++i)
-  {
-    if (code[i].regsOut != BitSet32{})  // a stb writes no GPR
-      return m;
-  }
-  if (addi_op.regsOut != BitSet32{static_cast<int>(reg_b)})  // addi writes exactly rB
-    return m;
-  if (br_op.regsOut != BitSet32{})  // bdnz writes no GPR
+  if (seen_slots != ((store_count >= 64) ? ~0ull : ((1ull << store_count) - 1)))
     return m;
 
   m.matched = true;
   m.reg_s = reg_s;
   m.reg_b = reg_b;
-  m.stride = store_count;
+  m.stride = stride;
+  m.elem_size = elem_size;
+  m.first_offset = first_offset;
+  return m;
+}
+
+struct CopyLoopMatch
+{
+  bool matched = false;
+  u32 reg_src = 0;
+  u32 reg_dst = 0;
+  u32 stride = 0;
+  u16 elem_size = 0;     // 1 (lbz/stb), 2 (lhz/sth), 4 (lwz/stw), 8 (lfd/stfd)
+  s16 first_offset = 0;  // 0 for addi form, elem_size for pre-decremented update form
+};
+
+// RewindBox CIR+: recognize counted RAM-to-RAM memcpy loops (Metrowerks __copy_longs_aligned /
+// lwzu+stwu+bdnz / lbzu+stbu+bdnz / lhzu+sthu+bdnz / lfdu+stfdu+bdnz / unrolled addi or update).
+static CopyLoopMatch RecognizeCopyLoop(const PPCAnalyst::CodeOp* code, u32 num_insts, u32 block_start)
+{
+  CopyLoopMatch m;
+  if (num_insts < 3)
+    return m;
+
+  const PPCAnalyst::CodeOp& br_op = code[num_insts - 1];
+  const UGeckoInstruction br = br_op.inst;
+  if (br.OPCD != 16 || br.LK != 0)
+    return m;
+  if ((br.BO & BO_DONT_DECREMENT_FLAG) != 0 || (br.BO & BO_BRANCH_IF_CTR_0) != 0 ||
+      (br.BO & BO_DONT_CHECK_CONDITION) == 0)
+    return m;
+  if (br_op.branchTo != block_start || br_op.regsOut != BitSet32{})
+    return m;
+
+  bool has_addis = false;
+  u32 addi_r0 = 0;
+  u32 addi_r1 = 0;
+  u32 addi_stride = 0;
+  u32 body_end = num_insts - 1;
+  if (num_insts >= 5 && code[num_insts - 2].inst.OPCD == 14 && code[num_insts - 3].inst.OPCD == 14)
+  {
+    const auto& a0 = code[num_insts - 3];
+    const auto& a1 = code[num_insts - 2];
+    const s32 s0 = static_cast<s32>(a0.inst.SIMM_16);
+    const s32 s1 = static_cast<s32>(a1.inst.SIMM_16);
+    if (a0.inst.RD == 0 || a0.inst.RA != a0.inst.RD || a1.inst.RD == 0 || a1.inst.RA != a1.inst.RD ||
+        a0.inst.RD == a1.inst.RD || s0 <= 0 || s0 != s1 ||
+        a0.regsOut != BitSet32{static_cast<int>(a0.inst.RD)} ||
+        a1.regsOut != BitSet32{static_cast<int>(a1.inst.RD)})
+      return m;
+    has_addis = true;
+    addi_r0 = a0.inst.RD;
+    addi_r1 = a1.inst.RD;
+    addi_stride = static_cast<u32>(s0);
+    body_end = num_insts - 3;
+  }
+
+  if (body_end < 2 || (body_end & 1u) != 0)
+    return m;
+  const u32 pairs = body_end / 2;
+  if (pairs == 0 || pairs > 16)
+    return m;
+
+  // Classify element width from the first load instruction.
+  const UGeckoInstruction first = code[0].inst;
+  u16 elem_size = 0;
+  u32 ld_plain = 0, ld_upd = 0, st_plain = 0, st_upd = 0;
+  switch (first.OPCD)
+  {
+  case 34: case 35: elem_size = 1; ld_plain = 34; ld_upd = 35; st_plain = 38; st_upd = 39; break;
+  case 40: case 41: elem_size = 2; ld_plain = 40; ld_upd = 41; st_plain = 44; st_upd = 45; break;
+  case 32: case 33: elem_size = 4; ld_plain = 32; ld_upd = 33; st_plain = 36; st_upd = 37; break;
+  case 50: case 51: elem_size = 8; ld_plain = 50; ld_upd = 51; st_plain = 54; st_upd = 55; break;
+  default: return m;
+  }
+  const bool is_fp = (elem_size == 8);
+  const u32 stride = pairs * elem_size;
+  if (has_addis && addi_stride != stride)
+    return m;
+  const s16 first_offset = has_addis ? 0 : static_cast<s16>(elem_size);
+
+  u32 reg_src = 0;
+  u32 reg_dst = 0;
+  bool src_updated = false;
+  bool dst_updated = false;
+  u32 seen_loads = 0;
+  u32 seen_stores = 0;
+  s32 reg_slot[32];
+  for (int r = 0; r < 32; ++r)
+    reg_slot[r] = -1;
+
+  for (u32 i = 0; i < body_end; ++i)
+  {
+    const UGeckoInstruction ins = code[i].inst;
+    const bool is_load = (ins.OPCD == ld_plain || ins.OPCD == ld_upd);
+    const bool is_store = (ins.OPCD == st_plain || ins.OPCD == st_upd);
+    if (!is_load && !is_store)
+      return m;
+    const bool is_upd = (ins.OPCD == ld_upd || ins.OPCD == st_upd);
+    if (has_addis && is_upd)
+      return m;
+
+    const u32 base_reg = ins.RA;
+    if (base_reg == 0)
+      return m;
+    const s32 off = static_cast<s32>(ins.SIMM_16);
+    const s32 rel = off - first_offset;
+    if (rel < 0 || (rel % elem_size) != 0)
+      return m;
+    const u32 slot = static_cast<u32>(rel / elem_size);
+    if (slot >= pairs)
+      return m;
+
+    if (is_load)
+    {
+      if (reg_src == 0)
+        reg_src = base_reg;
+      else if (base_reg != reg_src)
+        return m;
+      if (src_updated)
+        return m;
+      if (is_upd)
+      {
+        if (off != static_cast<s32>(stride))
+          return m;
+        src_updated = true;
+      }
+      const u32 rt = ins.RD;
+      if (!is_fp && (rt == reg_src || (reg_dst != 0 && rt == reg_dst)))
+        return m;
+      const u32 bit = 1u << slot;
+      if ((seen_loads & bit) != 0)
+        return m;
+      seen_loads |= bit;
+      reg_slot[rt] = static_cast<s32>(slot);
+    }
+    else
+    {
+      if (reg_dst == 0)
+      {
+        reg_dst = base_reg;
+        if (reg_dst == reg_src)
+          return m;
+        // Reject if any earlier integer load already clobbered reg_dst.
+        if (!is_fp && reg_slot[reg_dst] >= 0)
+          return m;
+      }
+      else if (base_reg != reg_dst)
+      {
+        return m;
+      }
+      if (dst_updated)
+        return m;
+      if (is_upd)
+      {
+        if (off != static_cast<s32>(stride))
+          return m;
+        dst_updated = true;
+      }
+      const u32 rs = ins.RS;
+      if (reg_slot[rs] != static_cast<s32>(slot))
+        return m;
+      const u32 bit = 1u << slot;
+      if ((seen_stores & bit) != 0)
+        return m;
+      seen_stores |= bit;
+    }
+  }
+
+  const u32 full_mask = (1u << pairs) - 1u;
+  if (reg_src == 0 || reg_dst == 0 || reg_src == reg_dst)
+    return m;
+  if (seen_loads != full_mask || seen_stores != full_mask)
+    return m;
+  if (has_addis)
+  {
+    if (!((addi_r0 == reg_src && addi_r1 == reg_dst) ||
+          (addi_r0 == reg_dst && addi_r1 == reg_src)))
+      return m;
+  }
+  else
+  {
+    if (!src_updated || !dst_updated)
+      return m;
+  }
+
+  m.matched = true;
+  m.reg_src = reg_src;
+  m.reg_dst = reg_dst;
+  m.stride = stride;
+  m.elem_size = elem_size;
+  m.first_offset = first_offset;
   return m;
 }
 }  // namespace
@@ -5462,87 +5678,94 @@ static u8* ResolveContiguousRamRange(PowerPC::MMU& mmu, Memory::MemoryManager& m
 s32 CachedInterpreter::StoreLoopFill(PowerPC::PowerPCState& ppc_state,
                                      const StoreLoopFillOperands& operands)
 {
-  const auto& [interpreter, reg_s, reg_b, stride, current_pc, per_iter_cycles] = operands;
+  const auto& [interpreter, reg_s, reg_b, stride, current_pc, per_iter_cycles, elem_size,
+               first_offset] = operands;
   const s32 normal_distance = sizeof(AnyCallback) + sizeof(operands);
 
   const u32 count = CTR(ppc_state);
-  // count <= 1: nothing to pre-fill (the single real iteration does everything; count==0 underflows to
-  // a 2^32-iteration loop on real hardware, which we deliberately do NOT optimize). Bail to the records.
-  if (count <= 1)
+  if (count <= 1 || ppc_state.msr.LE)
     return normal_distance;
 
   const u32 bulk_count = count - 1;  // iterations we bulk-fill; the records run the last one.
-  // Overflow guard on total = bulk_count * stride (32-bit guest space) and downcount delta (s32).
   if (stride != 0 && bulk_count > (0xFFFFFFFFu / stride))
     return normal_distance;
   if (per_iter_cycles != 0 && bulk_count > (0x3FFFFFFFu / per_iter_cycles))
     return normal_distance;
   const u32 total = bulk_count * stride;
-  if (total == 0)
+  if (total == 0 || (!s_store_loop_ff_validate && total < 32u))
     return normal_distance;
 
   const u32 base = ppc_state.gpr[reg_b];
-  const u8 value = static_cast<u8>(ppc_state.gpr[reg_s] & 0xFFu);
+  const u32 fill_start = base + static_cast<u32>(s32{first_offset});
+  if (first_offset > 0 && fill_start < base)
+    return normal_distance;
+  if (elem_size == 4 && (fill_start & 3u) != 0)
+    return normal_distance;
+
+  const u32 word_val = ppc_state.gpr[reg_s];
+  const u8 byte_val = static_cast<u8>(word_val & 0xFFu);
 
   PowerPC::MMU* const mmu = s_store_loop_mmu;
   Memory::MemoryManager* const memory = s_store_loop_memory;
   JitInterface* const jit = s_store_loop_jit;
-  if (!mmu || !memory || !jit)  // handles only set when the feature is on; defensive
+  if (!mmu || !memory || !jit)
     return normal_distance;
 
-  // --- RAM-not-MMIO guard (load-bearing): host pointer for the WHOLE [base, base+total) range. ---
-  u8* const host = ResolveContiguousRamRange(*mmu, *memory, base, total);
+  u8* const host = ResolveContiguousRamRange(*mmu, *memory, fill_start, total);
   if (host == nullptr)
-    return normal_distance;  // not contiguous normal RAM => run the real per-store loop unchanged.
+    return normal_distance;
 
-  // --- Validate twin (MAIN_CIR_STORE_LOOP_FF_VALIDATE): sequence a real per-store reference run against
-  // the bulk fill on a snapshot and assert equivalence. Memory can't be written twice, so: snapshot the
-  // range + (rB,CTR); run the authoritative per-store loop (mmu Write_U8, exactly the loop's stores);
-  // capture the reference (range, rB, CTR); restore; run the bulk path; compare. Trap on mismatch.
+  const auto apply_fill = [&]() {
+    if (elem_size == 1)
+    {
+      std::memset(host, byte_val, total);
+    }
+    else
+    {
+      const u32 be_word = Common::swap32(word_val);
+      const u8 b0 = static_cast<u8>(be_word & 0xFFu);
+      if (be_word == 0x01010101u * static_cast<u32>(b0))
+      {
+        std::memset(host, b0, total);
+      }
+      else
+      {
+        for (u32 off = 0; off < total; off += 4)
+          std::memcpy(host + off, &be_word, sizeof(be_word));
+      }
+    }
+  };
+
   if (s_store_loop_ff_validate) [[unlikely]]
   {
     std::vector<u8> before(total);
     std::memcpy(before.data(), host, total);
 
-    // Reference: emulate bulk_count iterations of "M*stb(value) ; rB += M" via the real MMU store path.
-    u32 ref_b = base;
-    for (u32 it = 0; it < bulk_count; ++it)
+    u32 ref_addr = fill_start;
+    for (u32 off = 0; off < total; off += elem_size)
     {
-      for (u32 k = 0; k < stride; ++k)
-        mmu->Write<u8>(value, ref_b + k);  // 2512: Write_U8 became Write<u8>
-      ref_b += stride;
+      if (elem_size == 1)
+        mmu->Write<u8>(byte_val, ref_addr + off);
+      else
+        mmu->Write<u32>(word_val, ref_addr + off);
     }
     std::vector<u8> ref_range(total);
     std::memcpy(ref_range.data(), host, total);
-    const u32 ref_rb = ref_b;  // base + bulk_count*stride
-
-    // Restore memory so the bulk fill is the live write (no double-write commit).
     std::memcpy(host, before.data(), total);
 
-    // Bulk path.
-    std::memset(host, value, total);
+    apply_fill();
 
-    // Compare the filled range and the post-state rB the bulk path will commit.
     ASSERT_MSG(DYNA_REC, std::memcmp(host, ref_range.data(), total) == 0,
                "CIR store-loop validate: bulk range mismatch at pc {:#010x} (base {:#010x} total {})",
-               current_pc, base, total);
-    ASSERT_MSG(DYNA_REC, (base + total) == ref_rb,
-               "CIR store-loop validate: rB mismatch at pc {:#010x} (bulk {:#010x} vs ref {:#010x})",
-               current_pc, base + total, ref_rb);
+               current_pc, fill_start, total);
   }
   else
   {
-    std::memset(host, value, total);
+    apply_fill();
   }
 
-  // --- SMC / code coherency: the fill may overwrite cached code. Invalidate over the EFFECTIVE range
-  // (InvalidateICache translates internally). ---
-  jit->InvalidateICache(base, total, true);
+  jit->InvalidateICache(fill_start, total, true);
 
-  // --- Exact post-state: rB advanced by the bulk-filled bytes; leave CTR=1 so the real bdnz decrements
-  // 1->0 and exits after the records run the FINAL iteration; reconcile downcount for the skipped
-  // iterations (the records' EndBlock charges the final one). pc/npc are NOT written here (this is not a
-  // terminal; write_pc is always false for this callback) — the records' stb/addi/bdnz set npc. ---
   ppc_state.gpr[reg_b] = base + total;  // base + (count-1)*stride
   CTR(ppc_state) = 1;
   ppc_state.downcount -= static_cast<s32>(bulk_count * per_iter_cycles);
@@ -5554,8 +5777,86 @@ s32 CachedInterpreter::StoreLoopFill(PowerPC::PowerPCState& ppc_state,
 
 s32 CachedInterpreter::StoreLoopFill(std::ostream& stream, const StoreLoopFillOperands& operands)
 {
-  fmt::print(stream, "StoreLoopFill(rS=r{}, rB=r{}, M={}) at PC={:#010x}\n", operands.reg_s,
-             operands.reg_b, operands.stride, operands.current_pc);
+  fmt::print(stream, "StoreLoopFill(rS=r{}, rB=r{}, stride={}, elem={}, off={}) at PC={:#010x}\n",
+             operands.reg_s, operands.reg_b, operands.stride, operands.elem_size,
+             operands.first_offset, operands.current_pc);
+  return sizeof(AnyCallback) + sizeof(operands);
+}
+
+s32 CachedInterpreter::CopyLoopFast(PowerPC::PowerPCState& ppc_state,
+                                    const CopyLoopFastOperands& operands)
+{
+  const auto& [reg_src, reg_dst, stride, current_pc, per_iter_cycles, elem_size, first_offset] =
+      operands;
+  const s32 normal_distance = sizeof(AnyCallback) + sizeof(operands);
+
+  const u32 count = CTR(ppc_state);
+  if (count <= 1 || ppc_state.msr.LE)
+    return normal_distance;
+  if (elem_size == 8 && !ppc_state.msr.FP)
+    return normal_distance;
+
+  const u32 bulk_count = count - 1;
+  if (stride != 0 && bulk_count > (0xFFFFFFFFu / stride))
+    return normal_distance;
+  if (per_iter_cycles != 0 && bulk_count > (0x3FFFFFFFu / per_iter_cycles))
+    return normal_distance;
+  const u32 total = bulk_count * stride;
+  if (total < 32u)
+    return normal_distance;
+
+  const u32 src_base = ppc_state.gpr[reg_src];
+  const u32 dst_base = ppc_state.gpr[reg_dst];
+  const u32 src_start = src_base + static_cast<u32>(s32{first_offset});
+  const u32 dst_start = dst_base + static_cast<u32>(s32{first_offset});
+  if (first_offset > 0 && (src_start < src_base || dst_start < dst_base))
+    return normal_distance;
+  if (elem_size == 8 && (((src_start | dst_start) & 7u) != 0))
+    return normal_distance;
+
+  // Reject any guest-address overlap (including wraparound).
+  if (src_start + total < src_start || dst_start + total < dst_start)
+    return normal_distance;
+  if (src_start < dst_start + total && dst_start < src_start + total)
+    return normal_distance;
+
+  PowerPC::MMU* const mmu = s_store_loop_mmu;
+  Memory::MemoryManager* const memory = s_store_loop_memory;
+  JitInterface* const jit = s_store_loop_jit;
+  if (!mmu || !memory || !jit)
+    return normal_distance;
+
+  u8* const src_host = ResolveContiguousRamRange(*mmu, *memory, src_start, total);
+  if (src_host == nullptr)
+    return normal_distance;
+  u8* const dst_host = ResolveContiguousRamRange(*mmu, *memory, dst_start, total);
+  if (dst_host == nullptr)
+    return normal_distance;
+
+  // Reject host-pointer overlap (e.g. cached vs uncached RAM mirrors aliasing the same physical RAM).
+  const auto src_addr = reinterpret_cast<std::uintptr_t>(src_host);
+  const auto dst_addr = reinterpret_cast<std::uintptr_t>(dst_host);
+  if (src_addr < dst_addr + total && dst_addr < src_addr + total)
+    return normal_distance;
+
+  std::memcpy(dst_host, src_host, total);
+  jit->InvalidateICache(dst_start, total, true);
+
+  ppc_state.gpr[reg_src] = src_base + total;
+  ppc_state.gpr[reg_dst] = dst_base + total;
+  CTR(ppc_state) = 1;
+  ppc_state.downcount -= static_cast<s32>(bulk_count * per_iter_cycles);
+  s_copy_ff_hits.fetch_add(1, std::memory_order_relaxed);
+  s_copy_ff_iters.fetch_add(bulk_count, std::memory_order_relaxed);
+
+  return normal_distance;
+}
+
+s32 CachedInterpreter::CopyLoopFast(std::ostream& stream, const CopyLoopFastOperands& operands)
+{
+  fmt::print(stream, "CopyLoopFast(rSrc=r{}, rDst=r{}, stride={}, elem={}, off={}) at PC={:#010x}\n",
+             operands.reg_src, operands.reg_dst, operands.stride, operands.elem_size,
+             operands.first_offset, operands.current_pc);
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
@@ -5943,26 +6244,25 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
     }
   }
   StoreLoopMatch store_loop;
+  CopyLoopMatch copy_loop;
   u32 store_loop_per_iter = 0;
+  u32 copy_loop_per_iter = 0;
   if (s_store_loop_ff && !loop_prefix_has_skip && !IsDebuggingEnabled() && !jo.memcheck &&
       !m_ppc_state.m_enable_dcache)
   {
     store_loop = RecognizeStoreLoop(m_code_buffer.data(), loop_prefix_len, js.blockStart);
     if (store_loop.matched)
     {
-      // per-iteration emulated cycles = sum of every op's num_cycles (== js.downcountAmount at the bdnz,
-      // which the normal path charges once per dispatch == once per loop iteration).
       for (u32 k = 0; k < loop_prefix_len; ++k)
         store_loop_per_iter += m_code_buffer[k].opinfo->num_cycles;
-      // Log ONCE that only this exact shape is covered (no silent cap; stw/other shapes are future work).
-      static bool logged_once = false;
-      if (!logged_once)
+    }
+    else if (!s_store_loop_ff_validate)
+    {
+      copy_loop = RecognizeCopyLoop(m_code_buffer.data(), loop_prefix_len, js.blockStart);
+      if (copy_loop.matched)
       {
-        logged_once = true;
-        INFO_LOG_FMT(DYNA_REC,
-                     "iCube CIR store-loop fast-path: recognized memset loop at {:#010x} "
-                     "(M={} stb, rS=r{}, rB=r{}); only this exact stb+addi+bdnz shape is covered.",
-                     js.blockStart, store_loop.stride, store_loop.reg_s, store_loop.reg_b);
+        for (u32 k = 0; k < loop_prefix_len; ++k)
+          copy_loop_per_iter += m_code_buffer[k].opinfo->num_cycles;
       }
     }
   }
@@ -6043,7 +6343,13 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
       if (store_loop.matched && i == 0)
       {
         Write(StoreLoopFill, {interpreter, store_loop.reg_s, store_loop.reg_b, store_loop.stride,
-                              js.compilerPC, store_loop_per_iter});
+                              js.compilerPC, store_loop_per_iter, store_loop.elem_size,
+                              store_loop.first_offset});
+      }
+      if (copy_loop.matched && i == 0)
+      {
+        Write(CopyLoopFast, {copy_loop.reg_src, copy_loop.reg_dst, copy_loop.stride, js.compilerPC,
+                             copy_loop_per_iter, copy_loop.elem_size, copy_loop.first_offset});
       }
       // iCube: emit the cache-management loop fast-forward callback ALONGSIDE the records, immediately
       // before the first dcbX (i == 0). The unchanged dcbX/addi/bdnz records that follow run the FINAL

@@ -167,6 +167,9 @@ std::size_t CachedInterpreter::Disassemble(const JitBlock& block, std::ostream& 
       LOOKUP_KV(CachedInterpreter::CheckBreakpoint),
       LOOKUP_KV(CachedInterpreter::CheckIdle),
       LOOKUP_KV(CachedInterpreter::FastForwardCtrIdle),
+      LOOKUP_KV(CachedInterpreter::StoreLoopFill),
+      LOOKUP_KV(CachedInterpreter::CopyLoopFast),
+      LOOKUP_KV(CachedInterpreter::CacheLoopFlush),
   });
 
 #undef LOOKUP_KV

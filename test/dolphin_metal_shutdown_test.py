@@ -467,7 +467,7 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertEqual(cir.count('ppc_state.SetCarry(carry != 0 || a != 0);'), 2)
         self.assertEqual(cir.count('while (rt == rs && jj < code_block.m_num_instructions &&'), 4)
         self.assertIn('if (!load_store_fast && !s_specialized_fp_arith && !s_dead_fprf_elim)', cir)
-        self.assertEqual(cir.count('bulk_count > (0x3FFFFFFFu / per_iter_cycles)'), 2)
+        self.assertEqual(cir.count('bulk_count > (0x3FFFFFFFu / per_iter_cycles)'), 3)
         self.assertIn('jit->InvalidateICacheLines(base, bulk_count);', cir)
         self.assertEqual(cir.count('!loop_prefix_has_skip'), 2)
         for cir_flag in (
@@ -520,6 +520,9 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('kCIRTargetCacheBits = 13;', cir)
         self.assertIn('BuildSliceSampleReport(', cir)
         self.assertIn('Log("cir.hot_blocks", hot_report);', perf)
+        self.assertIn('RecognizeCopyLoop(', cir)
+        self.assertIn('CachedInterpreter::CopyLoopFast(', cir)
+        self.assertIn('elem_size == 4 && (fill_start & 3u) != 0', cir)
         overlay = (ROOT / 'packages/dolphin_internal_bridge/ios/Classes/DolphinPerformanceOverlay.mm').read_text(
             encoding='utf-8')
         self.assertIn('hud.cpuModeText = @"CIR+";', overlay)
