@@ -60,7 +60,9 @@ GUEST_ENTRY_POINTS = ('s2a_rb_guest_prepare_graphics', 's2a_rb_guest_prepare_gpu
                       # engine rb_fg_host.inc (S2Arm patch 0856): read-only live status JSON of frame generation for the in-game menu
                       's2a_rb_guest_fg_status',
                       # patch 0457: non-blocking performance telemetry JSON for unified RBPerformanceHudView
-                      's2a_rb_guest_perf_stats')
+                      's2a_rb_guest_perf_stats',
+                      # patch 0494: pause/resume guest execution, GPU, and controller input while RewindBox's in-game menu is open
+                      's2a_rb_guest_set_paused')
 IDENTIFIER = re.compile(rb'[A-Za-z_][A-Za-z0-9_$.]{1,255}')
 UTF16_IDENTIFIER = re.compile(rb'(?:[A-Za-z_]\x00)(?:[A-Za-z0-9_$.]\x00){1,255}')
 # A run of UTF-16LE identifier characters whose last character's high byte is not looked at (see the module text)

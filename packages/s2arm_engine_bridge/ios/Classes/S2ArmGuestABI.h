@@ -51,6 +51,8 @@ typedef int (*s2a_rb_guest_set_display_rate_fn)(int mode);
 typedef int (*s2a_rb_guest_fg_status_fn)(char *out, size_t cap);
 // patch 0457: read-only live telemetry JSON for unified RBPerformanceHudView (non-blocking, zero GPU calls).
 typedef int (*s2a_rb_guest_perf_stats_fn)(char *out, size_t cap);
+// patch 0494: pause (1) or resume (0) guest execution, GPU, and controller input while RewindBox's in-game menu is open.
+typedef int (*s2a_rb_guest_set_paused_fn)(int paused);
 
 #define S2A_RB_GUEST_CONFIGURE "s2a_rb_guest_configure"
 #define S2A_RB_GUEST_MAKE_VIEW_CONTROLLER "s2a_rb_guest_make_view_controller"
@@ -69,6 +71,7 @@ typedef int (*s2a_rb_stage_title_fn)(const s2a_rb_guest_config *, char *, size_t
 #define S2A_RB_GUEST_SET_DISPLAY_RATE "s2a_rb_guest_set_display_rate"   // engine rb_fg_host.inc: absent in engines before it
 #define S2A_RB_GUEST_FG_STATUS "s2a_rb_guest_fg_status"                 // engine rb_fg_host.inc (0856): absent in engines before it
 #define S2A_RB_GUEST_PERF_STATS "s2a_rb_guest_perf_stats"               // patch 0457: absent in engines before it
+#define S2A_RB_GUEST_SET_PAUSED "s2a_rb_guest_set_paused"               // patch 0494: absent in engines before it
 
 // The title profile is processed on the host work queue before game start. GPU
 // status comes from strict probes in the game's own NVN renderer.
