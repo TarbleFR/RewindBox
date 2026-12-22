@@ -53,6 +53,10 @@ NS_ASSUME_NONNULL_BEGIN
 /// and returns full screen to the renderer.
 @property(nonatomic, assign) BOOL controlsHidden;
 
+/// When YES (Swap Screens enabled), top and bottom 3DS displays are swapped in the renderer,
+/// so touchscreen hit-testing and normalization follow `topScreenFrame` instead of `bottomScreenFrame`.
+@property(nonatomic, assign) BOOL swapScreens;
+
 /// When YES, plays light touch haptics on virtual skin button presses (NO by default).
 @property(nonatomic, assign) BOOL hapticsEnabled;
 

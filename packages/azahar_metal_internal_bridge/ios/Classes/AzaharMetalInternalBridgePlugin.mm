@@ -658,6 +658,7 @@ static void AzaharMetalRestoreAppOrientations(UIViewController* _Nullable presen
 @property(nonatomic, copy) void (^onMenuPressed)(void);
 @property(nonatomic, copy) void (^onPerformanceTogglePressed)(void);
 @property(nonatomic, assign) BOOL controlsHidden;
+@property(nonatomic, assign) BOOL chromeButtonsHidden;
 @property(nonatomic, assign) BOOL hudActive;
 @property(nonatomic, assign) CGFloat controlsOpacity;
 - (void)releaseAllTouches;
@@ -812,6 +813,12 @@ static void AzaharMetalRestoreAppOrientations(UIViewController* _Nullable presen
     if (controlsHidden) {
         [self releaseAllTouches];
     }
+}
+
+- (void)setChromeButtonsHidden:(BOOL)chromeButtonsHidden {
+    _chromeButtonsHidden = chromeButtonsHidden;
+    _menuBtn.hidden = chromeButtonsHidden;
+    _perfBtn.hidden = chromeButtonsHidden;
 }
 
 - (void)setControlsOpacity:(CGFloat)controlsOpacity {
@@ -972,10 +979,10 @@ static void AzaharMetalRestoreAppOrientations(UIViewController* _Nullable presen
 
 // Pass through any touch NOT landing on a control so the underlying 3DS bottom screen receives it!
 - (UIView*)hitTest:(CGPoint)point withEvent:(UIEvent*)event {
-    if (CGRectContainsPoint(CGRectInset(_menuBtn.frame, -6, -6), point)) {
+    if (!_menuBtn.hidden && CGRectContainsPoint(CGRectInset(_menuBtn.frame, -6, -6), point)) {
         return _menuBtn;
     }
-    if (CGRectContainsPoint(CGRectInset(_perfBtn.frame, -6, -6), point)) {
+    if (!_perfBtn.hidden && CGRectContainsPoint(CGRectInset(_perfBtn.frame, -6, -6), point)) {
         return _perfBtn;
     }
     if (self.controlsHidden) return nil;
@@ -997,6 +1004,7 @@ static void AzaharMetalRestoreAppOrientations(UIViewController* _Nullable presen
     const CGFloat stickHalf = _stickBase.bounds.size.width * 0.5;
     const CGFloat stickRadius = std::max<CGFloat>(24.0, stickHalf - 13.0);
     for (UITouch* t in allTouches) {
+        if (t.view != self) continue;
         if (t.phase == UITouchPhaseEnded || t.phase == UITouchPhaseCancelled) {
             if (t == _stickTouch) _stickTouch = nil;
             continue;
@@ -1551,6 +1559,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
     _skinOverlay.controlsHidden = hideControls;
     const BOOL skinActive = (_skinOverlay != nil && _skinOverlay.layoutActive);
     _overlayView.controlsHidden = hideControls || skinActive;
+    _overlayView.chromeButtonsHidden = (skinActive && !hideControls && _skinOverlay.hasMenuControl);
     BOOL hasOp = NO;
     const CGFloat savedOp =
         [AzaharMetalSkinOverlay savedOpacityInFrontendDir:self.frontendDir
@@ -1573,6 +1582,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
     _skinOverlay = [[AzaharMetalSkinOverlay alloc] initWithSkinsDir:self.skinsDir
                                                         frontendDir:self.frontendDir
                                                             gameKey:self.gameKey];
+    _skinOverlay.swapScreens = self.swapScreens;
     _skinOverlay.frame = self.view.bounds;
     _skinOverlay.autoresizingMask =
         UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -1624,6 +1634,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
         __strong __typeof__(weakSelf) s = weakSelf;
         if (!s || s->_closed.load(std::memory_order_acquire)) return;
         s.swapScreens = !s.swapScreens;
+        s->_skinOverlay.swapScreens = s.swapScreens;
         s->_api->set_layout_mode(s.layoutMode, s.swapScreens ? 1 : 0);
         [s syncSkinLayoutToCore];
         [s persistDisplaySettings];
@@ -1911,6 +1922,9 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
 
 - (void)syncSkinLayoutToCore {
     if (_closed.load(std::memory_order_acquire) || ![self hasSetCustomLayoutABI]) return;
+    if (_skinOverlay) {
+        _skinOverlay.swapScreens = self.swapScreens;
+    }
     if (_skinOverlay && _skinOverlay.layoutActive) {
         const CGFloat scale =
             self.view.window ? self.view.window.screen.nativeScale : UIScreen.mainScreen.nativeScale;
@@ -3577,6 +3591,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
                                       __strong __typeof__(weakSelf) s = weakSelf;
                                       if (!s || s->_closed) return;
                                       s.swapScreens = !s.swapScreens;
+                                      s->_skinOverlay.swapScreens = s.swapScreens;
                                       s->_api->set_layout_mode(s.layoutMode,
                                                                s.swapScreens ? 1 : 0);
                                       [s persistDisplaySettings];

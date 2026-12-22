@@ -1046,6 +1046,20 @@ static void AMSkinPlace(AMSkinRepresentation *skin, CGRect bounds, UIEdgeInsets 
 
 #pragma mark - Touch Hit Testing & Routing
 
+- (void)setSwapScreens:(BOOL)swapScreens {
+    if (_swapScreens == swapScreens) return;
+    _swapScreens = swapScreens;
+    [self releaseAllInputs];
+}
+
+- (CGRect)activeTouchScreenFrame {
+    if (_swapScreens && !CGRectIsNull(_topScreenFrame) &&
+        _topScreenFrame.size.width > 0 && _topScreenFrame.size.height > 0) {
+        return _topScreenFrame;
+    }
+    return _bottomScreenFrame;
+}
+
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     (void)event;
     if (self.hidden || self.controlsHidden || !self.userInteractionEnabled ||
@@ -1053,7 +1067,8 @@ static void AMSkinPlace(AMSkinRepresentation *skin, CGRect bounds, UIEdgeInsets 
         return nil;
     }
     if (CGRectContainsPoint(_skinRect, point)) return self;
-    if (!CGRectIsNull(_bottomScreenFrame) && CGRectContainsPoint(_bottomScreenFrame, point)) {
+    const CGRect touchFrame = [self activeTouchScreenFrame];
+    if (!CGRectIsNull(touchFrame) && CGRectContainsPoint(touchFrame, point)) {
         return self;
     }
     return nil;
@@ -1104,11 +1119,16 @@ static BOOL AMSkinAlphaOpaqueAt(AMSkinItem *item, CGPoint local) {
         }
         if (best >= 0) return best;
     }
-    // Pass 4: touchscreen item
-    for (NSInteger i = count - 1; i >= 0; --i) {
-        AMSkinItem *item = items[(NSUInteger)i];
-        if (item.kind == AMSkinItemKindTouchScreen && CGRectContainsPoint(item.frame, local)) {
-            return i;
+    // Pass 4: touchscreen item (when Swap Screens is active and split topScreenFrame exists,
+    // skip the unswapped bottom touchscreen item so touches route to activeTouchScreenFrame)
+    const BOOL swappedSplit = _swapScreens && !CGRectIsNull(_topScreenFrame) &&
+                              _topScreenFrame.size.width > 0 && _topScreenFrame.size.height > 0;
+    if (!swappedSplit) {
+        for (NSInteger i = count - 1; i >= 0; --i) {
+            AMSkinItem *item = items[(NSUInteger)i];
+            if (item.kind == AMSkinItemKindTouchScreen && CGRectContainsPoint(item.frame, local)) {
+                return i;
+            }
         }
     }
     return -1;
@@ -1133,8 +1153,9 @@ static BOOL AMSkinAlphaOpaqueAt(AMSkinItem *item, CGPoint local) {
         AMSkinTrack *tr = [AMSkinTrack new];
         tr.location = [t locationInView:self];
         tr.itemIndex = [self itemAtPoint:tr.location];
-        if (tr.itemIndex < 0 && !CGRectIsNull(_bottomScreenFrame) &&
-            CGRectContainsPoint(_bottomScreenFrame, tr.location)) {
+        const CGRect touchFrame = [self activeTouchScreenFrame];
+        if (tr.itemIndex < 0 && !CGRectIsNull(touchFrame) &&
+            CGRectContainsPoint(touchFrame, tr.location)) {
             tr.directBottomTouch = YES;
         }
         [_tracks setObject:tr forKey:t];
@@ -1186,14 +1207,15 @@ static BOOL AMSkinAlphaOpaqueAt(AMSkinItem *item, CGPoint local) {
     CGPoint touchNorm = CGPointZero;
 
     const CGSize mapping = _current ? _current.mappingSize : CGSizeMake(1, 1);
+    const CGRect activeTouchFrame = [self activeTouchScreenFrame];
     for (UITouch *t in _tracks) {
         AMSkinTrack *tr = [_tracks objectForKey:t];
-        if (tr.directBottomTouch && !CGRectIsNull(_bottomScreenFrame) &&
-            _bottomScreenFrame.size.width > 0 && _bottomScreenFrame.size.height > 0) {
+        if (tr.directBottomTouch && !CGRectIsNull(activeTouchFrame) &&
+            activeTouchFrame.size.width > 0 && activeTouchFrame.size.height > 0) {
             const CGFloat nx = std::clamp<CGFloat>(
-                (tr.location.x - _bottomScreenFrame.origin.x) / _bottomScreenFrame.size.width, 0.0, 1.0);
+                (tr.location.x - activeTouchFrame.origin.x) / activeTouchFrame.size.width, 0.0, 1.0);
             const CGFloat ny = std::clamp<CGFloat>(
-                (tr.location.y - _bottomScreenFrame.origin.y) / _bottomScreenFrame.size.height, 0.0, 1.0);
+                (tr.location.y - activeTouchFrame.origin.y) / activeTouchFrame.size.height, 0.0, 1.0);
             touchActive = YES;
             touchNorm = CGPointMake(nx, ny);
             continue;
@@ -1204,10 +1226,10 @@ static BOOL AMSkinAlphaOpaqueAt(AMSkinItem *item, CGPoint local) {
         const CGRect frame = AMSkinScaleRect(item.frame, mapping, _skinRect);
         switch (item.kind) {
             case AMSkinItemKindTouchScreen: {
-                const CGRect ref = (!CGRectIsNull(_bottomScreenFrame) &&
-                                    _bottomScreenFrame.size.width > 0 &&
-                                    _bottomScreenFrame.size.height > 0)
-                                       ? _bottomScreenFrame
+                const CGRect ref = (!CGRectIsNull(activeTouchFrame) &&
+                                    activeTouchFrame.size.width > 0 &&
+                                    activeTouchFrame.size.height > 0)
+                                       ? activeTouchFrame
                                        : frame;
                 if (ref.size.width > 0 && ref.size.height > 0) {
                     const CGFloat nx =
