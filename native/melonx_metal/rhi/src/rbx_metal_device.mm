@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
+#include <malloc/malloc.h>
 #include <mutex>
 #include <unistd.h>
 
@@ -2723,6 +2724,8 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         ctx->queue = nil;
         ctx->device = nil;
     }
+    ctxSp.reset();
+    malloc_zone_pressure_relief(nullptr, 0);
 }
 
 rbx_metal_status_t rbx_metal_device_set_layer(

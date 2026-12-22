@@ -449,6 +449,7 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
                 MeloNXLaunchJournal.record("jit", "passed", detail:"Actual engine mapping verified; selected helper transaction completed.")
                 // Cache actual one-time JIT success even if donor setup or UIKit fails.
                 DispatchQueue.main.async { [self] in arenaReady = true }
+                self.releaseHostMemoryPressure(reason:"preLaunch")
                 stage = "memory"
                 try MeloNXMemoryLease.shared.prepare(runtime:runtime,enabled:settings["donateMemory"] as? Bool ?? true,
                     isCurrent:{ [weak self] in self?.isCurrent(token) == true })
