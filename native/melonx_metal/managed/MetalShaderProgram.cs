@@ -272,8 +272,10 @@ internal sealed partial class MetalCompileScheduler : IDisposable
     {
         if (_disposed || work == null) return;
         if (_isGameplayActive?.Invoke() == true) return;
+        // 8 GiB iOS runs normal gameplay at 10-14% system availability with 3.5+ GiB free app headroom;
+        // gate speculative AOT preload at < 8% (true memory pressure) rather than < 14%.
         int avail = HostMemoryBudget.DeviceAvailablePercent;
-        if (avail >= 0 && avail < 14) return;
+        if (avail >= 0 && avail < 8) return;
         try
         {
             _aotQueue.Add(work);
@@ -328,7 +330,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                         continue;
                     }
                     int avail = HostMemoryBudget.DeviceAvailablePercent;
-                    if (avail < 0 || avail >= 14) break;
+                    if (avail < 0 || avail >= 8) break;
                     if (_shutdownCts.Token.WaitHandle.WaitOne(250)) return;
                 }
                 if (_disposed || _shutdownCts.IsCancellationRequested) return;
@@ -874,7 +876,8 @@ internal sealed class MetalShaderCache : IDisposable
     private bool _hasSavedOnce;
     private bool _disposed;
 
-    public const int MaxRetainedAotPrograms = 192;
+    public const int MaxRetainedAotPrograms = 1536;
+    public bool IsAotRetainedFull => Volatile.Read(ref _aotRetainedPrograms) >= MaxRetainedAotPrograms;
     public bool IsInitialized => Volatile.Read(ref _initialized) != 0;
     public ulong NativeHandle => Volatile.Read(ref _archiveHandle);
     public int DirtyCompiles => Volatile.Read(ref _dirtyCompiles);
@@ -1431,7 +1434,7 @@ internal sealed class MetalProgram : IProgram
         }
 
         int avail = HostMemoryBudget.DeviceAvailablePercent;
-        if (avail >= 0 && avail < 14)
+        if (avail >= 0 && avail < 8)
         {
             return;
         }
@@ -2337,8 +2340,10 @@ internal sealed class MetalProgram : IProgram
             return;
         }
 
+        // Align with RunLane's proven 6% iOS floor: 8 GiB iPhones sit at 10-14% system availability
+        // during normal 3D combat with 3.5+ GiB of app headroom free, so >= 15% starved DemandCompile.
         int availPrewarm = HostMemoryBudget.DeviceAvailablePercent;
-        if (availPrewarm >= 0 && availPrewarm < 15)
+        if (availPrewarm >= 0 && availPrewarm < 6)
         {
             return;
         }

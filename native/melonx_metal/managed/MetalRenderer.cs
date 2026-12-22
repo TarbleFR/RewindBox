@@ -736,14 +736,15 @@ internal sealed class MetalRenderer : IRenderer
             }
 
             long prevEvictTick = Interlocked.Read(ref _lastColdEvictTick);
-            if (availPct >= 0 && availPct <= 10 &&
+            if (availPct >= 0 && availPct <= 6 &&
                 _programs.Count > 256 &&
                 (prevEvictTick == 0 || (nowTick - prevEvictTick) >= freq * 30L))
             {
                 if (Interlocked.CompareExchange(ref _lastColdEvictTick, nowTick, prevEvictTick) == prevEvictTick)
                 {
                     // PreFrame runs per GPU kick (~145/s in heavy titles). Only evict shaders idle
-                    // for ~2 minutes under <= 10% device availability so active scene shaders never
+                    // for ~2 minutes under real memory pressure (<= 6% device availability; normal
+                    // 8 GiB iOS gameplay sits at 10-14% with 3.5+ GiB free) so active shaders never
                     // thrash through destroy/recompile cycles.
                     const long minIdleFrames = 18000L;
                     MetalProgram activeProgram = _pipeline.CurrentProgram;
