@@ -302,7 +302,7 @@ jobs:
     name: application
     needs: preflight
     if: ${{ needs.preflight.result == 'success' && needs.preflight.outputs.build != '' }}
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 120
     env:
       BUILD_NUMBER: ${{ needs.preflight.outputs.build }}
@@ -333,10 +333,10 @@ jobs:
       run: python3 -B .github/diagnostics/standard_delivery.py materialize
     - name: Authenticate the delivered base and the frozen effective product tree
       run: python3 -B .github/diagnostics/standard_delivery.py baseline
-    - name: Select Xcode 26.3 for NeoPlay and Google Cast
+    - name: Select Xcode 27.1 for iPhone Duo SDK 27.1, NeoPlay and Google Cast
       uses: maxim-lobanov/setup-xcode@v1
       with:
-        xcode-version: '26.3'
+        xcode-version: '27.1'
     - name: Set up Flutter 3.47.2
       uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
       # The action is pinned to the commit its v2 tag named on 12 Nov 2026, and its pub cache is off: that cache's key
@@ -381,7 +381,7 @@ jobs:
       uses: actions/cache@v4
       with:
         path: build/stikjit-current
-        key: stikjit-interfaces-v1-${{ runner.os }}-${{ runner.arch }}-xcode26.3-${{ hashFiles('build-utils/stikjit/source.json','build-utils/patch_stikjit_rpcs3.py','build-utils/patch_stikjit_compat.py','build-utils/install_patched_stikjit.py','build-utils/build_patched_stikjit.py') }}-37844950677
+        key: stikjit-interfaces-v1-${{ runner.os }}-${{ runner.arch }}-xcode27.1-${{ hashFiles('build-utils/stikjit/source.json','build-utils/patch_stikjit_rpcs3.py','build-utils/patch_stikjit_compat.py','build-utils/install_patched_stikjit.py','build-utils/build_patched_stikjit.py') }}-37844950677
     - name: Build canonical StikJIT from pinned sources for iOS 18 26 and 27
       shell: bash
       run: |

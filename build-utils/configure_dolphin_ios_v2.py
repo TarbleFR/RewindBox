@@ -35,6 +35,8 @@ def configure_info_plist() -> None:
     orientations = ['UIInterfaceOrientationLandscapeLeft', 'UIInterfaceOrientationLandscapeRight']
     payload['UISupportedInterfaceOrientations'] = orientations
     payload['UISupportedInterfaceOrientations~ipad'] = orientations
+    # Explicitly allow fluid resizing on iPhone Duo (SDK 27.1+) and iPad windowed modes.
+    payload['UIRequiresFullScreen'] = False
     retired = {'dolphin', 'dolphinios', 'dolphin-emu', 'armsx2', 'melonx', 'atariemulator'}
     schemes = payload.get('LSApplicationQueriesSchemes', [])
     if not isinstance(schemes, list):

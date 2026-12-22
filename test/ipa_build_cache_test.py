@@ -233,7 +233,10 @@ class Recipe(unittest.TestCase):
         # 19 December 2026: added 'DesmumeMetal-native-identity.json': [] to ENGINE_HELPERS in the version step for the
         # pinned native Apple Metal 4 Nintendo DS engine (DesmumeMetalCore.framework, handled automatically by
         # prepare-engines / embed-engines when listed in a manifest).
-        self.assertEqual(hashlib.sha256(reduced.encode()).hexdigest(), '1e35ee3f3fb7bd667728a75c23f6379e399cede423fb811c11ef65f5f23a37c0')
+        # 22 December 2026: migrated the application job from macos-15 / Xcode 26.3 (SDK 26.2) to xcode-27 /
+        # Xcode 27.1 (iPhoneOS SDK 27.1) for native iPhone Duo full-screen support, and bumped the StikJIT cache key
+        # segment from -xcode26.3- to -xcode27.1-.
+        self.assertEqual(hashlib.sha256(reduced.encode()).hexdigest(), '8338f7afe58531c079584eb991c46e609abd224ceca0adf71411a9d25227e5a8')
         self.assertLess(workflow.index(names[3]), workflow.index('    - name: Compile Release device binary'))
         self.assertLess(workflow.index('neostation-fast-xcodebuild.log"\n', workflow.index('    - name: Compile Release device binary')),
                         workflow.index(names[4]))

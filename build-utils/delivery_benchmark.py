@@ -31,7 +31,7 @@ def _is_thin_arm64(path):
 
 def environment():
     xcode = run('xcodebuild', '-version')
-    if not xcode.startswith('Xcode 26.3\n'):
+    if not xcode.startswith('Xcode 27.1\n'):
         raise ValueError('Unexpected Xcode version: ' + xcode)
     result = {'commit': os.environ['GITHUB_SHA'], 'build': os.environ['BUILD_NUMBER'],
               'mode': os.environ['DELIVERY_MODE'], 'xcode': xcode,

@@ -52,8 +52,8 @@ REVIEWED_RA = '6f4244a006cb1a445feb199f77980e178b3171b7'
 GAME_BOX = 'cdba032126fff1b583b4a7cd2e75847f0ff851a4'
 # Application steps of the delivered 610 workflow that the standard workflow keeps byte-identical.
 UNCHANGED_610_STEPS = (
-    'Select Xcode 26.3 for NeoPlay and Google Cast', 'Set up Flutter 3.47.2', 'Resolve locked Dart dependencies',
-    'Prepare lightweight build tools', 'Generate iOS host', 'Restore unchanged canonical StikJIT compilation interfaces',
+    'Set up Flutter 3.47.2', 'Resolve locked Dart dependencies',
+    'Prepare lightweight build tools', 'Generate iOS host',
     'Build canonical StikJIT from pinned sources for iOS 18 26 and 27', 'Install verified cached StikJIT interfaces',
     'Prepare emulator build definitions', 'Configure release host',
     'Align application and extension versions to the pubspec version',
@@ -1164,7 +1164,18 @@ class Workflow(unittest.TestCase):
                     'SCREENSCRAPER_DEV_PASSWORD', 'DELIVERY_METRICS', 'CACHE_NAMESPACE', 'GH_TOKEN', 'BUNDLE_PATH',
                     'DELIVERY_MODE'):
             self.assertEqual(environment[key], old_environment[key], key)
-        self.assertEqual(workflow()['jobs']['application']['runs-on'], 'macos-15')
+        xcode_step = new['Select Xcode 27.1 for iPhone Duo SDK 27.1, NeoPlay and Google Cast']
+        self.assertEqual(xcode_step['uses'], 'maxim-lobanov/setup-xcode@v1')
+        self.assertEqual(xcode_step['with'], {'xcode-version': '27.1'})
+        stik_step = new['Restore unchanged canonical StikJIT compilation interfaces']
+        self.assertEqual(stik_step['id'], 'stik')
+        self.assertEqual(stik_step['uses'], 'actions/cache@v4')
+        self.assertEqual(stik_step['with']['path'], 'build/stikjit-current')
+        self.assertEqual(
+            stik_step['with']['key'],
+            old['Restore unchanged canonical StikJIT compilation interfaces']['with']['key'].replace('-xcode26.3-', '-xcode27.1-'),
+        )
+        self.assertEqual(workflow()['jobs']['application']['runs-on'], 'xcode-27')
 
     def test_validators_pods_and_retention(self):
         text = run_text('application')
