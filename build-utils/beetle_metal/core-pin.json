@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
   "release": "beetle-psx-10e4b0c6-lot30",
-  "run": 51027407682,
-  "job": 157542468864,
+  "run": 51098894086,
+  "job": 157788416023,
   "attempt": 1,
   "workflow": ".github/workflows/beetle-metal-core.yml",
-  "artifact": 17533599207,
-  "name": "BeetleMetalCore-ffa7bd2d01bde1e4269ef9ffcaa2412b1f271f99",
-  "bytes": 1886456,
-  "sha256": "93d9780c069ee2f544b0deb2d937f2b9bdb97ea1420d86a101949c073a30dc6d",
-  "expiresAt": "2027-01-05T09:58:31Z",
+  "artifact": 17562938338,
+  "name": "BeetleMetalCore-0d8e4f09e61db028eccb07882dff73d8de16a7e7",
+  "bytes": 1886885,
+  "sha256": "e25009981dc70b1b76ddaba724fe7f475771735b488f031496f8ea4b194396fe",
+  "expiresAt": "2027-01-05T15:43:59Z",
   "image": "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "7bf923536e7077a37c62844f95414692a7e29f527df0ae80dabedac7be48da14",
-      "bytes": 10248968
+      "sha256": "c07f0d0d141bfc1a138e4c42d19a5e14368e8310ea28374f0c99458c163e12d3",
+      "bytes": 10265920
     }
   },
   "metallib": {
     "sha256": "7c1351559604bd101d4862d1844fb67e139392b560e28cc43631b9bd21c73c82",
     "bytes": 328196
   },
-  "packagedFingerprint": "729ba49c7b082957ba97c519696b9818369b65846843c79b6070b4dea98f7b9d",
+  "packagedFingerprint": "3fcdd5aee8083b99c0c2ab97363a86ceff253568532befd90d34c2062af64563",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
-    "run": 50955347978,
-    "artifact": 17504047470,
-    "packagedFingerprint": "fc6ddd7329d2edecca8430ece3c33cc6b9c3a516c64217152f44410de75d7545",
-    "reason": "Segment 42 sustained 120 Hz + 16x optimizations: X-chunked CLUT/64x64 tile versioning + 3-tier 4096x5632 xBRZ atlas + O(1) hash + 2-way texcls cache, fix false 60hz_adapt step-downs at smooth 110-120 FPS + DVFS re-entry, and temporary fi_flow vs fi_mfx + fi_ctl telemetry"
+    "run": 51027407682,
+    "artifact": 17533599207,
+    "packagedFingerprint": "729ba49c7b082957ba97c519696b9818369b65846843c79b6070b4dea98f7b9d",
+    "reason": "Segment 43 fixes: remove temporary ffa7bd2d0 instrumentation, isolate MTL4CounterHeap per in-flight slot (eliminate cross-slot resolve/invalidate race poisoning fiGpuLoadEma_), compile MetalFX FI + optical-flow compute PSOs asynchronously off EmuThread + keep fiCurrTex_ LCC-only across 320x240<->8192x4096 transitions, and promote partial-surface opaque sky/bg cover over everDrawn to zero-DRAM-load TBDR MTLLoadActionClear"
   }
 }
