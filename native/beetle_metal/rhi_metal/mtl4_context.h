@@ -2327,10 +2327,11 @@ public:
         return false;
     }
 
-    // Single-encoder 1/2 color + 1/4 & 1/16 luma pyramid + coarse-to-fine optical flow + GPU scene-cut
+    // Single-encoder 1/2 color + 1/4 & 1/16 YCoCg pyramid + coarse -> 8x8 -> 4x4 sub-pixel optical flow
     void EncodeFiOpticalFlow(id<MTLComputePipelineState> psoLuma,
                              id<MTLComputePipelineState> psoCoarse,
                              id<MTLComputePipelineState> psoFine,
+                             id<MTLComputePipelineState> psoRefine4,
                              id<MTLComputePipelineState> psoUpsample,
                              id<MTLTexture> curSrc,
                              id<MTLTexture> curHalf,
@@ -2341,12 +2342,14 @@ public:
                              id<MTLTexture> motionTex,
                              id<MTLBuffer> coarseMvBuf,
                              id<MTLBuffer> fineMvBuf,
+                             id<MTLBuffer> fine4MvBuf,
                              id<MTLBuffer> cutCounterBuf,
                              id<MTLBuffer> sceneCutBuf,
                              uint32_t mvW, uint32_t mvH,
                              uint32_t l16W, uint32_t l16H,
                              uint32_t coarseBx, uint32_t coarseBy,
                              uint32_t fineBx, uint32_t fineBy,
+                             uint32_t fine4Bx, uint32_t fine4By,
                              bool doMotion) {
         if (!psoLuma || !curSrc || !curHalf || !curLuma4 || !curLuma16 || !EnsureFrameCommandBuffer()) return;
         struct FiMatchParamsHost {
@@ -2354,11 +2357,18 @@ public:
             uint32_t bx, by;
             uint32_t pred_bx, pred_by;
             uint32_t pred_stride;
-            uint32_t pad0;
+            uint32_t flags;
         };
-        const FiMatchParamsHost coarseP = { l16W, l16H, coarseBx, coarseBy, 0u, 0u, 1u, 0u };
-        const FiMatchParamsHost fineP   = { mvW,  mvH,  fineBx,   fineBy,   coarseBx, coarseBy, 4u, 0u };
-        const uint32_t dims[4]          = { mvW, mvH, fineBx, fineBy };
+        struct FiUpsampleParamsHost {
+            uint32_t mv_w, mv_h;
+            uint32_t bx4, by4;
+            uint32_t bx8, by8;
+            uint32_t pad0, pad1;
+        };
+        const FiMatchParamsHost coarseP  = { l16W, l16H, coarseBx, coarseBy, 0u, 0u, 1u, 0u };
+        const FiMatchParamsHost fineP    = { mvW,  mvH,  fineBx,   fineBy,   coarseBx, coarseBy, 4u, 0u };
+        const FiMatchParamsHost refine4P = { mvW,  mvH,  fine4Bx,  fine4By,  fineBx,   fineBy,   2u, 0u };
+        const FiUpsampleParamsHost upP   = { mvW,  mvH,  fine4Bx,  fine4By,  fineBx,   fineBy,   0u, 0u };
         const MTLSize lumaGroups = MTLSizeMake((mvW + 15u) / 16u, (mvH + 15u) / 16u, 1u);
 
         if (useMetal4_) {
@@ -2374,7 +2384,7 @@ public:
                 id<MTL4ArgumentTable> ct = (id<MTL4ArgumentTable>)compArgTable_;
                 [ce setArgumentTable:ct];
 
-                // Step 1: 1/2 color + 1/4 & 1/16 luma pyramid
+                // Step 1: 1/2 color + 1/4 & 1/16 YCoCg feature pyramid
                 [ce setComputePipelineState:psoLuma];
                 [ct setTexture:curSrc.gpuResourceID    atIndex:0];
                 [ct setTexture:curLuma4.gpuResourceID  atIndex:1];
@@ -2382,18 +2392,19 @@ public:
                 [ct setTexture:curHalf.gpuResourceID   atIndex:3];
                 [ce dispatchThreadgroups:lumaGroups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
 
-                if (doMotion && psoCoarse && psoFine && psoUpsample && prevLuma4 && prevLuma16 &&
-                    motionTex && coarseMvBuf && fineMvBuf && cutCounterBuf && sceneCutBuf) {
-                    const uint64_t coarseAddr = AllocUniform(&coarseP, sizeof(coarseP));
-                    const uint64_t fineAddr   = AllocUniform(&fineP, sizeof(fineP));
-                    const uint64_t dimsAddr   = AllocUniform(dims, sizeof(dims));
+                if (doMotion && psoCoarse && psoFine && psoRefine4 && psoUpsample && prevLuma4 && prevLuma16 &&
+                    motionTex && coarseMvBuf && fineMvBuf && fine4MvBuf && cutCounterBuf && sceneCutBuf) {
+                    const uint64_t coarseAddr  = AllocUniform(&coarseP,  sizeof(coarseP));
+                    const uint64_t fineAddr    = AllocUniform(&fineP,    sizeof(fineP));
+                    const uint64_t refine4Addr = AllocUniform(&refine4P, sizeof(refine4P));
+                    const uint64_t upAddr      = AllocUniform(&upP,      sizeof(upP));
 
                     [ce fillBuffer:cutCounterBuf range:NSMakeRange(0, 16) value:0];
                     [ce barrierAfterEncoderStages:(MTLStageDispatch | MTLStageBlit)
                               beforeEncoderStages:MTLStageDispatch
                                 visibilityOptions:MTL4VisibilityOptionDevice];
 
-                    // Step 2: Coarse 1/16 search
+                    // Step 2: Coarse 1/16 YCoCg search
                     [ce setComputePipelineState:psoCoarse];
                     [ct setTexture:curLuma16.gpuResourceID  atIndex:0];
                     [ct setTexture:prevLuma16.gpuResourceID atIndex:1];
@@ -2405,7 +2416,7 @@ public:
                               beforeEncoderStages:MTLStageDispatch
                                 visibilityOptions:MTL4VisibilityOptionDevice];
 
-                    // Step 3: Fine 1/4 refinement + scene-cut counter
+                    // Step 3: Fine 8x8 YCoCg refinement + scene-cut counter
                     [ce setComputePipelineState:psoFine];
                     [ct setTexture:curLuma4.gpuResourceID   atIndex:0];
                     [ct setTexture:prevLuma4.gpuResourceID  atIndex:1];
@@ -2419,12 +2430,25 @@ public:
                               beforeEncoderStages:MTLStageDispatch
                                 visibilityOptions:MTL4VisibilityOptionDevice];
 
-                    // Step 4: Bilinear upsample into RG16Float motionTex + scene_cut flag
+                    // Step 4: Fine 4x4 sub-block YCoCg + 2D parabolic sub-pixel refinement
+                    [ce setComputePipelineState:psoRefine4];
+                    [ct setTexture:curLuma4.gpuResourceID   atIndex:0];
+                    [ct setTexture:prevLuma4.gpuResourceID  atIndex:1];
+                    [ct setAddress:refine4Addr              atIndex:0];
+                    [ct setAddress:fineMvBuf.gpuAddress     atIndex:1];
+                    [ct setAddress:fine4MvBuf.gpuAddress    atIndex:2];
+                    [ce dispatchThreadgroups:MTLSizeMake(fine4Bx, fine4By, 1)
+                       threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+                    [ce barrierAfterEncoderStages:MTLStageDispatch
+                              beforeEncoderStages:MTLStageDispatch
+                                visibilityOptions:MTL4VisibilityOptionDevice];
+
+                    // Step 5: 3x3 VMF + sub-pixel YCoCg bilateral upsample into RG16Float motionTex
                     [ce setComputePipelineState:psoUpsample];
-                    [ct setAddress:fineMvBuf.gpuAddress     atIndex:0];
+                    [ct setAddress:fine4MvBuf.gpuAddress    atIndex:0];
                     [ct setAddress:cutCounterBuf.gpuAddress atIndex:1];
                     [ct setAddress:sceneCutBuf.gpuAddress   atIndex:2];
-                    [ct setAddress:dimsAddr                 atIndex:3];
+                    [ct setAddress:upAddr                   atIndex:3];
                     [ct setTexture:motionTex.gpuResourceID  atIndex:0];
                     [ct setTexture:curLuma4.gpuResourceID   atIndex:1];
                     [ct setTexture:prevLuma4.gpuResourceID  atIndex:2];
@@ -2453,8 +2477,8 @@ public:
         [ce setTexture:curLuma16 atIndex:2];
         [ce setTexture:curHalf   atIndex:3];
         [ce dispatchThreadgroups:lumaGroups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
-        if (doMotion && psoCoarse && psoFine && psoUpsample && prevLuma4 && prevLuma16 &&
-            motionTex && coarseMvBuf && fineMvBuf && cutCounterBuf && sceneCutBuf) {
+        if (doMotion && psoCoarse && psoFine && psoRefine4 && psoUpsample && prevLuma4 && prevLuma16 &&
+            motionTex && coarseMvBuf && fineMvBuf && fine4MvBuf && cutCounterBuf && sceneCutBuf) {
             [ce setComputePipelineState:psoCoarse];
             [ce setTexture:curLuma16  atIndex:0];
             [ce setTexture:prevLuma16 atIndex:1];
@@ -2473,11 +2497,20 @@ public:
             [ce dispatchThreadgroups:MTLSizeMake(fineBx, fineBy, 1)
                threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
 
+            [ce setComputePipelineState:psoRefine4];
+            [ce setTexture:curLuma4  atIndex:0];
+            [ce setTexture:prevLuma4 atIndex:1];
+            [ce setBytes:&refine4P length:sizeof(refine4P) atIndex:0];
+            [ce setBuffer:fineMvBuf  offset:0 atIndex:1];
+            [ce setBuffer:fine4MvBuf offset:0 atIndex:2];
+            [ce dispatchThreadgroups:MTLSizeMake(fine4Bx, fine4By, 1)
+               threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+
             [ce setComputePipelineState:psoUpsample];
-            [ce setBuffer:fineMvBuf     offset:0 atIndex:0];
+            [ce setBuffer:fine4MvBuf    offset:0 atIndex:0];
             [ce setBuffer:cutCounterBuf offset:0 atIndex:1];
             [ce setBuffer:sceneCutBuf   offset:0 atIndex:2];
-            [ce setBytes:dims length:sizeof(dims) atIndex:3];
+            [ce setBytes:&upP length:sizeof(upP) atIndex:3];
             [ce setTexture:motionTex atIndex:0];
             [ce setTexture:curLuma4  atIndex:1];
             [ce setTexture:prevLuma4 atIndex:2];

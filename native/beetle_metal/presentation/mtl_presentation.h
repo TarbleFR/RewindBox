@@ -211,6 +211,7 @@ private:
     id<MTLComputePipelineState> fiLumaPso_ = nil;
     id<MTLComputePipelineState> fiCoarsePso_ = nil;
     id<MTLComputePipelineState> fiFinePso_ = nil;
+    id<MTLComputePipelineState> fiRefine4Pso_ = nil;
     id<MTLComputePipelineState> fiUpsamplePso_ = nil;
     id<MTLTexture> fiHalfColor_[kFiHalfCount]   = { nil, nil, nil, nil, nil };
     id<MTLTexture> fiLuma4_[2]                  = { nil, nil };
@@ -222,12 +223,14 @@ private:
     id<MTLTexture> fiMidTex_[kFiSnapCount]      = { nil, nil, nil, nil };
     id<MTLBuffer>  fiCoarseMvBuf_               = nil;
     id<MTLBuffer>  fiFineMvBuf_                 = nil;
+    id<MTLBuffer>  fiFine4MvBuf_                = nil;
     id<MTLBuffer>  fiCutCounterBuf_             = nil;
     id<MTLBuffer>  fiSceneCutBuf_[kFiSnapCount] = { nil, nil, nil, nil };
     uint32_t fiW_ = 0, fiH_ = 0;
     uint32_t fiMvW_ = 0, fiMvH_ = 0, fiInterpW_ = 0, fiInterpH_ = 0;
     uint32_t fiL16W_ = 0, fiL16H_ = 0;
     uint32_t fiCoarseBx_ = 0, fiCoarseBy_ = 0, fiFineBx_ = 0, fiFineBy_ = 0;
+    uint32_t fiFine4Bx_ = 0, fiFine4By_ = 0;
     MTLPixelFormat fiFmt_ = MTLPixelFormatInvalid;
     bool fiWasMetal4_ = false;
     bool fiDepthCleared_ = false;
@@ -253,6 +256,7 @@ private:
         id<MTLComputePipelineState> lumaPso = nil;
         id<MTLComputePipelineState> coarsePso = nil;
         id<MTLComputePipelineState> finePso = nil;
+        id<MTLComputePipelineState> refine4Pso = nil;
         id<MTLComputePipelineState> upsamplePso = nil;
         id mfxInterpolator = nil;
         id<MTLFence> fiFence = nil;

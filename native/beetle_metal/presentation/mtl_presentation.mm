@@ -906,6 +906,7 @@ void MetalPresenter::ReleaseFrameInterpolator() {
         if (fiDepthTex_)      rt_->RetireAllocation(fiDepthTex_);
         if (fiCoarseMvBuf_)   rt_->RetireAllocation(fiCoarseMvBuf_);
         if (fiFineMvBuf_)     rt_->RetireAllocation(fiFineMvBuf_);
+        if (fiFine4MvBuf_)    rt_->RetireAllocation(fiFine4MvBuf_);
         if (fiCutCounterBuf_) rt_->RetireAllocation(fiCutCounterBuf_);
     }
     for (uint32_t i = 0; i < kFiHalfCount; ++i) {
@@ -925,6 +926,7 @@ void MetalPresenter::ReleaseFrameInterpolator() {
     fiDepthTex_ = nil;
     fiCoarseMvBuf_ = nil;
     fiFineMvBuf_ = nil;
+    fiFine4MvBuf_ = nil;
     fiCutCounterBuf_ = nil;
     mfxInterpolator_ = nil;
     vtProcessor_ = nil;
@@ -933,6 +935,7 @@ void MetalPresenter::ReleaseFrameInterpolator() {
     fiMvW_ = fiMvH_ = fiInterpW_ = fiInterpH_ = 0;
     fiL16W_ = fiL16H_ = 0;
     fiCoarseBx_ = fiCoarseBy_ = fiFineBx_ = fiFineBy_ = 0;
+    fiFine4Bx_ = fiFine4By_ = 0;
     fiFmt_ = MTLPixelFormatInvalid;
     fiWasMetal4_ = false;
     fiDepthCleared_ = false;
@@ -1027,7 +1030,7 @@ bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFor
             pendingFiBuild_.useMetal4 = curM4;
             pendingFiBuild_.inFlight = true;
         }
-        const bool needPsos = (!fiLumaPso_ || !fiCoarsePso_ || !fiFinePso_ || !fiUpsamplePso_);
+        const bool needPsos = (!fiLumaPso_ || !fiCoarsePso_ || !fiFinePso_ || !fiRefine4Pso_ || !fiUpsamplePso_);
         id<MTLDevice> dev = device_;
         id<MTLLibrary> lib = library_;
         dispatch_async(fiBuildQueue_, ^{
@@ -1039,6 +1042,7 @@ bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFor
                 id<MTLComputePipelineState> lumaPso = nil;
                 id<MTLComputePipelineState> coarsePso = nil;
                 id<MTLComputePipelineState> finePso = nil;
+                id<MTLComputePipelineState> refine4Pso = nil;
                 id<MTLComputePipelineState> upsamplePso = nil;
                 bool psosOk = true;
                 if (needPsos) {
@@ -1051,8 +1055,9 @@ bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFor
                     lumaPso     = buildComp(@"psx_fi_luma_pyramid_comp");
                     coarsePso   = buildComp(@"psx_fi_block_match_coarse_comp");
                     finePso     = buildComp(@"psx_fi_block_match_fine_comp");
+                    refine4Pso  = buildComp(@"psx_fi_refine_4x4_comp");
                     upsamplePso = buildComp(@"psx_fi_upsample_mv_comp");
-                    psosOk = (lumaPso && coarsePso && finePso && upsamplePso);
+                    psosOk = (lumaPso && coarsePso && finePso && refine4Pso && upsamplePso);
                 }
                 if (shuttingDown_.load(std::memory_order_acquire) ||
                     fiBuildGen_.load(std::memory_order_acquire) != launchGen) {
@@ -1078,6 +1083,7 @@ bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFor
                 pendingFiBuild_.lumaPso = lumaPso;
                 pendingFiBuild_.coarsePso = coarsePso;
                 pendingFiBuild_.finePso = finePso;
+                pendingFiBuild_.refine4Pso = refine4Pso;
                 pendingFiBuild_.upsamplePso = upsamplePso;
                 pendingFiBuild_.mfxInterpolator = fiObj;
                 pendingFiBuild_.fiFence = fence;
@@ -1099,9 +1105,10 @@ bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFor
     if (adopted.lumaPso)     fiLumaPso_     = adopted.lumaPso;
     if (adopted.coarsePso)   fiCoarsePso_   = adopted.coarsePso;
     if (adopted.finePso)     fiFinePso_     = adopted.finePso;
+    if (adopted.refine4Pso)  fiRefine4Pso_  = adopted.refine4Pso;
     if (adopted.upsamplePso) fiUpsamplePso_ = adopted.upsamplePso;
     if (!adopted.ok || !adopted.mfxInterpolator ||
-        !fiLumaPso_ || !fiCoarsePso_ || !fiFinePso_ || !fiUpsamplePso_) {
+        !fiLumaPso_ || !fiCoarsePso_ || !fiFinePso_ || !fiRefine4Pso_ || !fiUpsamplePso_) {
         fiBuildFailed_ = true;
         fiFailedW_ = w;
         fiFailedH_ = h;
@@ -1135,8 +1142,8 @@ bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFor
         if (!fiHalfColor_[i]) allocOk = false;
     }
     for (int i = 0; i < 2; ++i) {
-        fiLuma4_[i]  = CreateTargetTex(rt_, device_, mvW, mvH, MTLPixelFormatR8Unorm, lumaUsage);
-        fiLuma16_[i] = CreateTargetTex(rt_, device_, l16W, l16H, MTLPixelFormatR8Unorm, lumaUsage);
+        fiLuma4_[i]  = CreateTargetTex(rt_, device_, mvW, mvH, MTLPixelFormatRGBA8Unorm, lumaUsage);
+        fiLuma16_[i] = CreateTargetTex(rt_, device_, l16W, l16H, MTLPixelFormatRGBA8Unorm, lumaUsage);
         if (!fiLuma4_[i] || !fiLuma16_[i]) allocOk = false;
     }
     for (uint32_t i = 0; i < kFiSnapCount; ++i) {
@@ -1157,17 +1164,22 @@ bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFor
     const uint32_t coarseBy = (l16H + 7u) / 8u;
     const uint32_t fineBx   = (mvW + 7u) / 8u;
     const uint32_t fineBy   = (mvH + 7u) / 8u;
+    const uint32_t fine4Bx  = (mvW + 3u) / 4u;
+    const uint32_t fine4By  = (mvH + 3u) / 4u;
 
     fiCoarseMvBuf_   = [device_ newBufferWithLength:std::max<size_t>(size_t(coarseBx) * coarseBy * 8u, 16u)
                                             options:MTLResourceStorageModePrivate];
     fiFineMvBuf_     = [device_ newBufferWithLength:std::max<size_t>(size_t(fineBx) * fineBy * 8u, 16u)
                                             options:MTLResourceStorageModePrivate];
+    fiFine4MvBuf_    = [device_ newBufferWithLength:std::max<size_t>(size_t(fine4Bx) * fine4By * 8u, 16u)
+                                            options:MTLResourceStorageModePrivate];
     fiCutCounterBuf_ = [device_ newBufferWithLength:16 options:MTLResourceStorageModePrivate];
     if (fiCoarseMvBuf_)   rt_->TrackAllocation(fiCoarseMvBuf_);
     if (fiFineMvBuf_)     rt_->TrackAllocation(fiFineMvBuf_);
+    if (fiFine4MvBuf_)    rt_->TrackAllocation(fiFine4MvBuf_);
     if (fiCutCounterBuf_) rt_->TrackAllocation(fiCutCounterBuf_);
 
-    if (!allocOk || !fiDepthTex_ || !fiCoarseMvBuf_ || !fiFineMvBuf_ || !fiCutCounterBuf_) {
+    if (!allocOk || !fiDepthTex_ || !fiCoarseMvBuf_ || !fiFineMvBuf_ || !fiFine4MvBuf_ || !fiCutCounterBuf_) {
         ReleaseFrameInterpolator();
         return false;
     }
@@ -1186,6 +1198,8 @@ bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFor
     fiCoarseBy_ = coarseBy;
     fiFineBx_ = fineBx;
     fiFineBy_ = fineBy;
+    fiFine4Bx_ = fine4Bx;
+    fiFine4By_ = fine4By;
     fiFmt_ = fmt;
     fiWasMetal4_ = curM4;
     fiDepthCleared_ = false;
@@ -1518,11 +1532,11 @@ void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> curTex,
         fiSnapCursor_ = 0u;
         const uint32_t currHalf = fiHalfCursor_;
         rt_->EncodeFiOpticalFlow(
-            fiLumaPso_, fiCoarsePso_, fiFinePso_, fiUpsamplePso_,
+            fiLumaPso_, fiCoarsePso_, fiFinePso_, fiRefine4Pso_, fiUpsamplePso_,
             curTex, fiHalfColor_[currHalf], fiLuma4_[currLuma], fiLuma16_[currLuma],
-            nil, nil, nil, nil, nil, nil, nil,
+            nil, nil, nil, nil, nil, nil, nil, nil,
             fiMvW_, fiMvH_, fiL16W_, fiL16H_,
-            fiCoarseBx_, fiCoarseBy_, fiFineBx_, fiFineBy_,
+            fiCoarseBx_, fiCoarseBy_, fiFineBx_, fiFineBy_, fiFine4Bx_, fiFine4By_,
             false);
         fiHasPrev_ = true;
         fiResetNext_ = true;
@@ -1536,12 +1550,12 @@ void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> curTex,
     const uint32_t prevHalf = (fiHalfCursor_ + kFiHalfCount - 1u) % kFiHalfCount;
 
     rt_->EncodeFiOpticalFlow(
-        fiLumaPso_, fiCoarsePso_, fiFinePso_, fiUpsamplePso_,
+        fiLumaPso_, fiCoarsePso_, fiFinePso_, fiRefine4Pso_, fiUpsamplePso_,
         curTex, fiHalfColor_[currHalf], fiLuma4_[currLuma], fiLuma16_[currLuma],
         fiLuma4_[prevLuma], fiLuma16_[prevLuma], fiMotionTex_[snapIdx],
-        fiCoarseMvBuf_, fiFineMvBuf_, fiCutCounterBuf_, fiSceneCutBuf_[snapIdx],
+        fiCoarseMvBuf_, fiFineMvBuf_, fiFine4MvBuf_, fiCutCounterBuf_, fiSceneCutBuf_[snapIdx],
         fiMvW_, fiMvH_, fiL16W_, fiL16H_,
-        fiCoarseBx_, fiCoarseBy_, fiFineBx_, fiFineBy_,
+        fiCoarseBx_, fiCoarseBy_, fiFineBx_, fiFineBy_, fiFine4Bx_, fiFine4By_,
         true);
 
     const float aspect = float(fiInterpW_) / std::max(float(fiInterpH_), 1.0f);
