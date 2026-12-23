@@ -2,8 +2,8 @@
  "schema": 1,
  "status": "verified",
  "component": "rpcs3",
- "build": 985,
- "note": "RPCS3 Core 985 = Core 984 + 1 pipeline-switch state-cache fix + 1 temporary iOS attribution probe (Segment 23 / IPA 968 / Core 984 / GTA V BLES01807, 8 already-carried LF files in rpcs3/Emu/RSX/Metal/ across isolated commits 8d8ac15..85039c2, 0 new files, 0 reused_modes files, 538 postimages): (1, commit 8d8ac15) Remove spurious m_encoder_state_dirty = true on pipeline switch in load_program() (MTLDraw.cpp:1567) \u2014 open_render_pass, try_clear_as_load_op, and clear_attachments already reset encoder state; MTL4RenderCommandEncoder preserves raster/viewport/scissor/ds/table state across setRenderPipelineState:, eliminating 11 redundant Objective-C encoder calls per pipeline switch; (2, commit 85039c2, TEMPORARY \u2014 revert cleanly in Core 986 after Segment 24) #ifdef RPCS3_IOS PROBE985 attribution inside report_counters(): pre-fault read-only ios_inspect_no_access_overlap() for vertex/index overlaps (~1/f), 1/8-frame setup_us breakdown and r_rsx split reason counters, and Snow rgba16_float tainted/blended/prog-blend shader counters. All 6 Core 984 fixes validated and kept on Segment 23 (0 crashes/0 freezes over 6384+ frames, ZCULLWAIT616=0.000 ms, snapshots 3.85-4.00/f, TEXMEMO660 79.0-91% hits, EPOCH909 invalidate=0, weak_vertex_cache 83-97%, safe 16 KiB bypass). Snow 16x16 black/neon-yellow blocks remain OPEN pending PROBE985 attribution. Vulkan default preserved; Metal 4 FrameGen remains OFF by default under Automatic. Compilation & verification: rpcs3-metal-checks run 51272249523 (green, 4m13s, 944169 M4 checks, 139/139 M5 checks, 224 format/sampler checks, 5 iOS MSL libs), MoltenVK dep run 50765313663 (libMoltenVK.a d19d3a42, host bridge b5b724c3), and RPCS3 Core run 51272249515 (source a03451746, job 158379595395, 7m38s warm, compile+link 3m52s, build-only; hostTests: not-run; passive_dlopen forbiddenReachability=False). Codegen identities unchanged (PPU a987639e9f838d1c, SPU 477a3fa442d27917). Nothing measured on an iPhone.",
+ "build": 986,
+ "note": "RPCS3 Core 986 = Core 985 + Segment 24 GTA V BLES01807 lot (vertex 0xc2704600 fix + PROBE985 removal + Cell CPU single-lane PUTLLC & 2P+4E QoS) across 16 already-carried files (5 isolated commits d5c4ffb..81cd225, 0 new files, 0 reused_modes files, 538 postimages, ABI 30/92 & PPU/SPU codegen unchanged, Vulkan default, FrameGen OFF): (1, commit d5c4ffb) Clean revert of temporary PROBE985 (85039c2), preserving load_program state-cache fix (8d8ac15); (2, commit aa2c099) GPU->GPU copy (+ bswap_u16/bswap_u32 compute shuffle + barrier_vertex) or CPU memcpy if completed for synchronized linear readback_mode::copy vertex overlaps (0xc2704600+28800, 0xc2a8d000+1224) eliminating CPU fence stalls (PROBE985: 5314 calls / 69515.8 ms); (3, commit 87ec5ff) Policy 986 spu_single_lane_putllc (automatic for GTA V): ARM64 128-bit atomic CASP/store fast path in do_putllc()/do_cell_atomic_128_store() without vm::writer_lock (PUTLLCTRACE912: 85.4% single-lane); (4, commit fc97351) IOSThermalGovernor955 all_spus_default_tier2 steering all 6 SPUs to QOS_CLASS_DEFAULT(-8) at tier 2 when non_spu_cores>=1.25, tier 1 target_p_spus=2, lower Nominal entry thresholds (keep/enter 1.90/2.40 tier 2, 1.60/2.00 tier 1); (5, commit 81cd225, request 2) Exact host-only JITCacheCompatibility.cmake alias for Cell/SPUThread.cpp 0a8ce235->b9bc0cfe preserving SPU codegen 477a3fa442d27917 (PPU a987639e9f838d1c unchanged). Compilation & verification: rpcs3-metal-checks run 51375763423 (success, 4m14s, 944169 M4 checks, 139 M5 checks, 224 format/sampler checks, 5 iOS MSL libs), Private IPA artifact protection run 51375764202 (success), MoltenVK dep run 50765313663 (libMoltenVK.a d19d3a42, bridge b5b724c3), and RPCS3 Core run 51375763561 (source 6571b234f, job 158732234965, 7m32s warm, build-only; hostTests: not-run; passive_dlopen forbiddenReachability=False 3177 initializers / 923 symbols; 139/139 markers + policy 983 + policy 986; PROBE985 absent). non mesur\u00e9 sur iPhone.",
  "producer": {
   "workflow": ".github/workflows/rpcs3-core610.yml",
   "validationMode": "build-only",
@@ -19,45 +19,46 @@
     "Provision host build tools and compute compiler cache key",
     "Restore compiler objects of the same frozen recipe",
     "Restore eviction-proof object cache seed if Actions cache missed",
-    "Authenticate the Core 985 source closure and the native dependency",
+    "Authenticate the Core 986 source closure and the native dependency",
     "Preserve the authenticated preflight",
-    "Compile and link the actual iPhone Core 985",
-    "Verify the actual binary and write its Core 985 identity",
+    "Compile and link the actual iPhone Core 986",
+    "Verify the actual binary and write its Core 986 identity",
     "Preserve an unverified binary and actual inputs after metadata failure",
     "Record observed compiler-cache counters and compile duration",
-    "Upload the verified Core 985 without an application delivery",
+    "Upload the verified Core 986 without an application delivery",
     "Preserve compiler objects for the same recipe",
     "Pack eviction-proof object cache seed",
     "Upload eviction-proof object cache seed",
+    "Preserve Homebrew download cache",
     "Preserve real diagnostics including partial failures",
     "Post Checkout immutable candidate and retained source history",
     "Complete job"
    ],
-   "source": "a03451746b82990cd1c828c7f58ed0c79b95e0c8",
-   "run": 51272249515,
+   "source": "6571b234fd7748032abdb610fcb9659bef17ebec",
+   "run": 51375763561,
    "attempt": 1,
-   "job": 158379595395,
-   "artifact": 17637348110,
-   "name": "RPCS3Core-985-a03451746b82990cd1c828c7f58ed0c79b95e0c8",
-   "bytes": 30766860,
-   "sha256": "87ee8700c9c3b717220a8e05dbdd5e6719ec1ce8578c7c836501a7cdf59b2026",
-   "expiresAt": "2027-01-22T07:11:59Z"
+   "job": 158732234965,
+   "artifact": 17681841712,
+   "name": "RPCS3Core-986-6571b234fd7748032abdb610fcb9659bef17ebec",
+   "bytes": 30766775,
+   "sha256": "3ba8f2f1f5d1815761a6e86581c5440826ec56e625d661d7fe2dbcfd16424d8b",
+   "expiresAt": "2027-01-22T16:07:03Z"
   },
   "hostTests": {
    "mode": "not-run"
   }
  },
  "core": {
-  "type": "rpcs3-ios-core985",
-  "dylibBytes": 81530184,
-  "dylibSha256": "c58834367f20e9a1e14f38b033bde708d4c6de7f83d1be2cc6ed64ad7b54dcde",
-  "identitySha256": "0d225215d68b017e027d74e222b46c8fd80a6ccf1255d3373e8735d60f913bec",
+  "type": "rpcs3-ios-core986",
+  "dylibBytes": 81530296,
+  "dylibSha256": "424c31df10526e197cbf752fe3b44a5c9559542411c0cf383028ad0312ace26a",
+  "identitySha256": "c83c6af664df086a48a64deb59f0885765ea5983aabd934b6595a6c7ac14ad30",
   "proofMember": "core610-proof.json",
-  "proofSha256": "75ee06503856e2e4a81235ecf4a1a57a145d067880a60581bcb7967822e19d1f",
-  "payloadFingerprint": "dc5a65b2d4755b06400df9ff2b677d960fd0cb7cab4fa8ed0c22f92c2bc1c64a"
+  "proofSha256": "ff9cc1711d3be00e3c44d6fa4ab88049707545525ed83a5d2bf6b0e6f22d800a",
+  "payloadFingerprint": "263510e3b5a875c22af59ff5eb8c1f16a5e965e322ce469af1dee60193d56d8c"
  },
  "canonical": {
-  "patchSha256": "b34426f935e1cd825131412d2dd13e95be16d8ac71f46445f22f7a0e9a379074",
+  "patchSha256": "bd6c5663d6c1f649c9d0543224a6cc794ccd5055a4bbd492d75481b0a670f2db",
   "postimages": 538,
   "upstreamCommit": "22f1152783cef1f7e04af7b1c895173e28fd5b03"
  },
@@ -317,9 +318,9 @@
  ],
  "cachePath": "build/rpcs3-core-component",
  "replaces": {
-  "source": "1a65473518bf65bbbbd464f3eaecb41d9193d4a2",
-  "run": 51187079967,
-  "artifact": 17601133656,
-  "payloadFingerprint": "7bf181ce38d4490e94faa3d2803d15763ab5ad755ac0eb2dc98726f6826c4780"
+  "source": "a03451746b82990cd1c828c7f58ed0c79b95e0c8",
+  "run": 51272249515,
+  "artifact": 17637348110,
+  "payloadFingerprint": "dc5a65b2d4755b06400df9ff2b677d960fd0cb7cab4fa8ed0c22f92c2bc1c64a"
  }
 }
