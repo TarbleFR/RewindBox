@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
   "release": "beetle-psx-10e4b0c6-lot30",
-  "run": 51379843971,
-  "job": 158746420972,
+  "run": 51465102568,
+  "job": 159039941399,
   "attempt": 1,
   "workflow": ".github/workflows/beetle-metal-core.yml",
-  "artifact": 17681224340,
-  "name": "BeetleMetalCore-08066e0c40b9431971ffdee34e29142ec19ac6f6",
-  "bytes": 1902857,
-  "sha256": "eb0be7edb73aef347dfed92344780cff424e72e8f84d8db478d78dbba811e1b9",
-  "expiresAt": "2027-01-06T16:24:23Z",
+  "artifact": 17717922553,
+  "name": "BeetleMetalCore-32a7b3ba96cca144d2c8a1c250b97241c450dba3",
+  "bytes": 1906722,
+  "sha256": "a464e5ce0be93a084563a89e22b8f803059167e879760224ab13550ae1dad1d4",
+  "expiresAt": "2027-01-06T23:41:15Z",
   "image": "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "662c781cac158a9fc4c466004260143833f39f575f7f152aa1936e7a2c5b40be",
-      "bytes": 10265992
+      "sha256": "1947f06a6bae24ec1a48623dec5e67356ce61ba3c84c0b03515636612c579d26",
+      "bytes": 10266024
     }
   },
   "metallib": {
-    "sha256": "b7e48c3027f1e43948f2f5a75f911152be0e1e4bff687a80fce2d827cc87e24b",
-    "bytes": 356498
+    "sha256": "dc5616b2ba69e307c06ea356444a5c2ac5d84799201fdfaa321fc132da77497f",
+    "bytes": 357330
   },
-  "packagedFingerprint": "6da76ebf4d82f374a5d17096519da47e9f42d21221fb8a435e6f5ee3d6fa0992",
+  "packagedFingerprint": "b6e4be75f07e72ead45b7397f4112a51de6db251e99b757828ce046fe3d546cb",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
-    "run": 51267797231,
-    "artifact": 17636190327,
-    "packagedFingerprint": "a0aec4fd1bf8d49d4b81d82dbf1e89dc9e97583c25cb2506fc54e76968759f19",
-    "reason": "Frame Interpolation precision upgrade (898edd474 + e0cbbd17f + 08066e0c4): YCoCg chroma-luma pyramid + 4x4 sub-block parabolic sub-pixel MV refinement, bidirectional forward-backward occlusion/disocclusion confidence map + symmetric disocclusion synthesis, real PGXP 3D min-depth downsample to MetalFX FI, and 0.60x FI working resolution"
+    "run": 51379843971,
+    "artifact": 17681224340,
+    "packagedFingerprint": "6da76ebf4d82f374a5d17096519da47e9f42d21221fb8a435e6f5ee3d6fa0992",
+    "reason": "Segment 48 proven fixes (3a72c5c7d + f05e2a2ab + 32a7b3ba9): restore 0.50x FI working resolution (keeping YCoCg/4x4 parabolic/bidirectional occlusion/PGXP depth) and unblock AGX DVFS 120 Hz recovery, overlap independent FI compute passes + threadgroup-cache MV tiles in psx_fi_upsample_mv_comp, and promote first-in-pass flat full-surface opaque quads to hardware MTLLoadActionClear"
   }
 }
