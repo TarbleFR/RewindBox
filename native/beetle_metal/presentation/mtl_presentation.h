@@ -220,9 +220,11 @@ private:
     id<MTLTexture> fiBloomTex_[kFiSnapCount]    = { nil, nil, nil, nil };
     id<MTLTexture> fiDepthTex_                  = nil;
     id<MTLTexture> fiMotionTex_[kFiSnapCount]   = { nil, nil, nil, nil };
+    id<MTLTexture> fiConfTex_[kFiSnapCount]     = { nil, nil, nil, nil };
     id<MTLTexture> fiMidTex_[kFiSnapCount]      = { nil, nil, nil, nil };
     id<MTLBuffer>  fiCoarseMvBuf_               = nil;
     id<MTLBuffer>  fiFineMvBuf_                 = nil;
+    id<MTLBuffer>  fiBwdMvBuf_                  = nil;
     id<MTLBuffer>  fiFine4MvBuf_                = nil;
     id<MTLBuffer>  fiCutCounterBuf_             = nil;
     id<MTLBuffer>  fiSceneCutBuf_[kFiSnapCount] = { nil, nil, nil, nil };
@@ -296,6 +298,7 @@ private:
         id<MTLTexture> midTex = nil;
         id<MTLTexture> currTex = nil;
         id<MTLTexture> motionTex = nil;
+        id<MTLTexture> confTex = nil;
         id<MTLTexture> bloomTex = nil;
         id<MTLBuffer>  sceneCutBuf = nil;
         id<MTLRenderPipelineState> quarterPso = nil;

@@ -1213,10 +1213,19 @@ fragment half4 psx_fi_present_cut_fast_frag(
     return half4(saturate(rgb), 1.0h);
 }
 
+static inline half fi_rgb_err(half3 a, half3 b) {
+    half3 d = abs(a - b);
+    half luma_d = dot(d, half3(0.299h, 0.587h, 0.114h));
+    half max_d  = max(d.r, max(d.g, d.b));
+    return 0.5h * (luma_d + max_d);
+}
+
 // Shared continuous-phase optical-flow evaluator:
 // - CPU-precomputed phase & 1/mv_size constants (zero per-fragment divisions/branches)
 // - 2x2 quad-shared FP16 MV fetch + 1-tap true-static fast-path (skips texA/err0/mix on static zones)
 // - Forward-backward consistent trailing-edge limb recovery when mv0 ~= 0 at high disocclusion error
+// - Bidirectional occlusion/disocclusion confidence map (conf_tex.rg) eliminating both leading-edge
+//   and trailing-edge halos around fast moving silhouettes.
 // u.adaptive_params = { step_a, step_b, cur_lead, blend_w }
 // u.smaa_params     = { 1/mv_w, 1/mv_h, cut_use_b, 0 }
 template <bool kWantSharp>
@@ -1225,19 +1234,23 @@ static inline half3 eval_fi_quarter_rgb(
     texture2d<half> texA,
     texture2d<half> texB,
     texture2d<half> mv_tex,
+    texture2d<half> conf_tex,
     constant PSXPostUniforms& u,
     bool is_cut,
     bool cut_use_b,
     uint ql,
     thread half3& out_sharp_ref,
-    thread float2& out_sharp_uv)
+    thread float2& out_sharp_uv,
+    thread bool& out_sharp_use_a)
 {
     constexpr sampler s(coord::normalized, filter::linear, address::clamp_to_edge);
+    out_sharp_use_a = false;
     if (is_cut) {
         half3 rgb = cut_use_b ? texB.sample(s, uv).rgb : texA.sample(s, uv).rgb;
         if (kWantSharp) {
             out_sharp_ref = rgb;
             out_sharp_uv = uv;
+            out_sharp_use_a = !cut_use_b;
         }
         return rgb;
     }
@@ -1270,9 +1283,9 @@ static inline half3 eval_fi_quarter_rgb(
     const float2 d0b   = clamp(mv0 * step_b, float2(-0.08f), float2(0.08f));
     const half3  a0    = texA.sample(s, uv + d0a).rgb;
     const half3  b0    = texB.sample(s, uv - d0b).rgb;
-    const half   err0  = dot(abs(a0 - b0), half3(0.299h, 0.587h, 0.114h));
+    const half   err0  = fi_rgb_err(a0, b0);
 
-    if (quad_all(err0 <= 0.045h)) {
+    if (quad_all(err0 <= 0.040h)) {
         if (kWantSharp) {
             out_sharp_ref = b0;
             out_sharp_uv = uv - d0b;
@@ -1283,6 +1296,7 @@ static inline half3 eval_fi_quarter_rgb(
     half3  bestA   = a0;
     half3  bestB   = b0;
     half   bestErr = err0;
+    float2 bestDA  = d0a;
     float2 bestDB  = d0b;
 
     const float mv0_len2 = dot(mv0_f, mv0_f);
@@ -1293,22 +1307,23 @@ static inline half3 eval_fi_quarter_rgb(
                                    : half2(0.0h);
         const half2 mv1_h = quad_broadcast(mv1_lane, 0);
         const float2 mv1_diff = float2(mv1_h - mv0_h);
-        if (err0 > 0.045h && dot(mv1_diff, mv1_diff) > 0.09f) {
+        if (err0 > 0.040h && dot(mv1_diff, mv1_diff) > 0.09f) {
             const float2 mv1 = float2(mv1_h) * mv_inv;
             const float2 d1a = clamp(mv1 * step_a, float2(-0.08f), float2(0.08f));
             const float2 d1b = clamp(mv1 * step_b, float2(-0.08f), float2(0.08f));
             const half3  a1  = texA.sample(s, uv + d1a).rgb;
             const half3  b1  = texB.sample(s, uv - d1b).rgb;
-            const half   err1 = dot(abs(a1 - b1), half3(0.299h, 0.587h, 0.114h));
+            const half   err1 = fi_rgb_err(a1, b1);
             if (err1 < err0) {
                 bestA = a1;
                 bestB = b1;
                 bestErr = err1;
+                bestDA = d1a;
                 bestDB = d1b;
             }
         }
     } else {
-        // Trailing-edge small-limb recovery: when mv0 ~= 0 in cur but err0 > 0.045h, probe
+        // Trailing-edge small-limb recovery: when mv0 ~= 0 in cur but err0 > 0.040h, probe
         // 4 cardinal neighbors (+/-3 quarter-res texels) and adopt the strongest neighbor MV
         // ONLY when cur-space forward-backward consistency proves the limb occupies (uv, t).
         half2 cand_lane = half2(0.0h);
@@ -1336,30 +1351,53 @@ static inline half3 eval_fi_quarter_rgb(
                                           : half2(0.0h);
             const half2 mv_at_cur = quad_broadcast(at_cur_lane, 0);
             const float diff_l1 = float(abs(mv_at_cur.x - mv_cand_h.x) + abs(mv_at_cur.y - mv_cand_h.y));
-            if (err0 > 0.045h && diff_l1 <= max(2.0f, 0.35f * cand_l1)) {
+            if (err0 > 0.040h && diff_l1 <= max(2.0f, 0.35f * cand_l1)) {
                 const float2 d2a = clamp(mv_cand * step_a, float2(-0.08f), float2(0.08f));
                 const float2 d2b = clamp(mv_cand * step_b, float2(-0.08f), float2(0.08f));
                 const half3  a2  = texA.sample(s, uv + d2a).rgb;
                 const half3  b2  = texB.sample(s, uv - d2b).rgb;
-                const half   err2 = dot(abs(a2 - b2), half3(0.299h, 0.587h, 0.114h));
+                const half   err2 = fi_rgb_err(a2, b2);
                 if (err2 < bestErr * 0.85h) {
                     bestA = a2;
                     bestB = b2;
                     bestErr = err2;
+                    bestDA = d2a;
                     bestDB = d2b;
                 }
             }
         }
     }
 
-    // Blend by local sub-segment phase w on well-matched motion; smoothly bias toward bestB
-    // (MetalFX mid on first half, crisp native cur on second half) on disocclusions.
-    const half disocc = saturate((bestErr - 0.06h) * 6.0h);
+    // Symmetric bidirectional occlusion/disocclusion resolution:
+    // conf.x = disocc_cur (revealed in cur -> favor bestB), conf.y = occ_prev (visible in prev -> favor bestA)
+    const half2 conf = conf_tex.sample(s, uv, level(0.0f)).rg;
+    const half  err_w = saturate((bestErr - 0.055h) * 6.0h);
+    const half  conf_gate = saturate((bestErr - 0.035h) * 12.0h);
+    const half3 blended = mix(bestA, bestB, blend_w);
+
+    if (!cut_use_b && conf.y > conf.x + 0.15h) {
+        const half wA = max(err_w, conf.y * conf_gate);
+        if (kWantSharp) {
+            out_sharp_ref = bestA;
+            out_sharp_uv = uv + bestDA;
+            out_sharp_use_a = true;
+        }
+        return mix(blended, bestA, wA);
+    }
+    if (cut_use_b && conf.y > conf.x + 0.20h && blend_w < 0.65h) {
+        const half wA = conf.y * conf_gate * (1.0h - blend_w);
+        if (kWantSharp) {
+            out_sharp_ref = bestB;
+            out_sharp_uv = uv - bestDB;
+        }
+        return mix(blended, bestA, wA);
+    }
+    const half wB = max(err_w, conf.x * conf_gate);
     if (kWantSharp) {
         out_sharp_ref = bestB;
         out_sharp_uv = uv - bestDB;
     }
-    return mix(mix(bestA, bestB, blend_w), bestB, disocc);
+    return mix(blended, bestB, wB);
 }
 
 // Ultra-lean neutral quarter-step optical-flow present (no unsharp/bloom/grading)
@@ -1368,6 +1406,7 @@ fragment half4 psx_fi_present_quarter_fast_frag(
     texture2d<half> texA        [[texture(0)]],
     texture2d<half> texB        [[texture(1)]],
     texture2d<half> mv_tex      [[texture(2)]],
+    texture2d<half> conf_tex    [[texture(3)]],
     constant PSXPostUniforms& u [[buffer(0)]],
     constant uint* scene_cut    [[buffer(1)]],
     uint ql                     [[thread_index_in_quadgroup]])
@@ -1376,8 +1415,9 @@ fragment half4 psx_fi_present_quarter_fast_frag(
     const bool cut_use_b = (u.smaa_params.z > 0.5f);
     half3 unused_ref;
     float2 unused_uv;
-    half3 rgb = eval_fi_quarter_rgb<false>(in.uv_unit, texA, texB, mv_tex, u,
-                                           is_cut, cut_use_b, ql, unused_ref, unused_uv);
+    bool unused_use_a = false;
+    half3 rgb = eval_fi_quarter_rgb<false>(in.uv_unit, texA, texB, mv_tex, conf_tex, u,
+                                           is_cut, cut_use_b, ql, unused_ref, unused_uv, unused_use_a);
     return half4(saturate(rgb), 1.0h);
 }
 
@@ -1432,7 +1472,8 @@ fragment half4 psx_fi_present_quarter_frag(
     texture2d<half> texA        [[texture(0)]],
     texture2d<half> texB        [[texture(1)]],
     texture2d<half> mv_tex      [[texture(2)]],
-    texture2d<half> bloom_tex   [[texture(3)]],
+    texture2d<half> conf_tex    [[texture(3)]],
+    texture2d<half> bloom_tex   [[texture(4)]],
     constant PSXPostUniforms& u [[buffer(0)]],
     constant uint* scene_cut    [[buffer(1)]],
     uint ql                     [[thread_index_in_quadgroup]])
@@ -1443,12 +1484,13 @@ fragment half4 psx_fi_present_quarter_frag(
     const bool cut_use_b = (u.smaa_params.z > 0.5f);
     half3 sharp_ref = half3(0.0h);
     float2 sharp_uv = uv;
-    half3 rgb = eval_fi_quarter_rgb<true>(uv, texA, texB, mv_tex, u,
-                                          is_cut, cut_use_b, ql, sharp_ref, sharp_uv);
+    bool sharp_use_a = false;
+    half3 rgb = eval_fi_quarter_rgb<true>(uv, texA, texB, mv_tex, conf_tex, u,
+                                          is_cut, cut_use_b, ql, sharp_ref, sharp_uv, sharp_use_a);
 
     half sharp = half(u.grade_b.w);
     if (sharp > 0.01h && u.flags.x == 0u) {
-        const bool sample_a = is_cut && !cut_use_b;
+        const bool sample_a = sharp_use_a;
         const float2 step = sample_a
                                 ? float2(1.0f / max(float(texA.get_width()), 1.0f),
                                          1.0f / max(float(texA.get_height()), 1.0f))
@@ -2066,18 +2108,37 @@ static inline float fi_corner_photo_err(
     return float(e);
 }
 
+static inline float2 fi_sample_grid_bilinear(
+    device const float2* grid,
+    int gx, int gy,
+    float2 q_px,
+    float inv_block_size)
+{
+    float2 fp = q_px * inv_block_size - 0.5f;
+    int2 maxG = int2(max(gx, 1) - 1, max(gy, 1) - 1);
+    int2 p0 = clamp(int2(floor(fp)), int2(0), maxG);
+    int2 p1 = min(p0 + 1, maxG);
+    float2 fr = clamp(fp - float2(p0), 0.0f, 1.0f);
+    float2 a = grid[p0.y * gx + p0.x];
+    float2 b = grid[p0.y * gx + p1.x];
+    float2 c = grid[p1.y * gx + p0.x];
+    float2 d = grid[p1.y * gx + p1.x];
+    return mix(mix(a, b, fr.x), mix(c, d, fr.x), fr.y);
+}
+
 // Spatial 3x3 Vector Median Filter (VMF) on 4x4 sub-pixel blocks + coherent-neighbor smoothing +
-// sub-pixel YCoCg edge-stopping bilateral upsampling into 1/4-res RG16Float motionTexture.
-// Encodes exact (0.0h, 0.0h) ONLY on true-static 3x3 patches while writing (0.001h, 0.0h) on
-// changed zero-MV pixels (fades / disocclusions).
+// sub-pixel YCoCg edge-stopping bilateral upsampling into RG16Float motionTexture +
+// bidirectional forward-backward occlusion/disocclusion confidence map (RG8Unorm conf_tex).
 kernel void psx_fi_upsample_mv_comp(
     device const float2* fine4_mv          [[buffer(0)]],
-    device const uint*   cut_blocks        [[buffer(1)]],
-    device uint*         scene_cut         [[buffer(2)]],
-    constant PSXFiUpsampleParams& up       [[buffer(3)]],
+    device const float2* bwd_mv            [[buffer(1)]],
+    device const uint*   cut_blocks        [[buffer(2)]],
+    device uint*         scene_cut         [[buffer(3)]],
+    constant PSXFiUpsampleParams& up       [[buffer(4)]],
     texture2d<half, access::write>  mv_tex [[texture(0)]],
     texture2d<half, access::read>   cur_l4 [[texture(1)]],
     texture2d<half, access::sample> prev_l4 [[texture(2)]],
+    texture2d<half, access::write>  conf_tex [[texture(3)]],
     uint2 gid [[thread_position_in_grid]],
     uint2 tid [[thread_position_in_threadgroup]],
     uint2 tg  [[threadgroup_position_in_grid]],
@@ -2219,21 +2280,22 @@ kernel void psx_fi_upsample_mv_comp(
                    + abs(v01.x) + abs(v01.y) + abs(v11.x) + abs(v11.y)) == 0.0f;
     if (d_max3x3 < 0.010h && (all_zero || (c_max - c_min) > 0.035h)) {
         mv_tex.write(half4(0.0h), gid);
+        conf_tex.write(half4(0.0h, 0.0h, 0.0h, 1.0h), gid);
         return;
     }
 
     float spread = max(max(abs(v10.x - v00.x) + abs(v10.y - v00.y),
                            abs(v01.x - v00.x) + abs(v01.y - v00.y)),
                        abs(v11.x - v00.x) + abs(v11.y - v00.y));
+    float2 gid_c = float2(gid) + 0.5f;
+    half4 c0 = tg_cur[tid.y + 1u][tid.x + 1u];
+    half4 cx = tg_cur[tid.y + 1u][tid.x + 2u];
+    half4 cy = tg_cur[tid.y + 2u][tid.x + 1u];
     float2 mv;
     if (spread <= 1.0f) {
         mv = mix(mix(v00, v10, frac.x), mix(v01, v11, frac.x), frac.y);
     } else {
         // Sub-pixel YCoCg edge-stopping bilateral upsample on silhouettes
-        half4 c0 = tg_cur[tid.y + 1u][tid.x + 1u];
-        half4 cx = tg_cur[tid.y + 1u][tid.x + 2u];
-        half4 cy = tg_cur[tid.y + 2u][tid.x + 1u];
-        float2 gid_c = float2(gid) + 0.5f;
         float e00 = fi_corner_photo_err(prev_l4, gid_c, c0, cx, cy, v00);
         float e10 = (v10.x == v00.x && v10.y == v00.y)
                         ? e00
@@ -2263,6 +2325,34 @@ kernel void psx_fi_upsample_mv_comp(
         mv = (w00 * v00 + w10 * v10 + w01 * v01 + w11 * v11) / (w00 + w10 + w01 + w11);
     }
 
+    // Bidirectional forward-backward consistency check (cur->prev vs prev->cur)
+    int bx8i = int(up.fine8_grid.x);
+    int by8i = int(up.fine8_grid.y);
+    float2 mv_b_at_prev = fi_sample_grid_bilinear(bwd_mv, bx8i, by8i, gid_c + mv, 0.125f);
+    float fb_err_cur = length(mv + mv_b_at_prev);
+    float fb_tol_cur = max(1.75f, 0.28f * (length(mv) + length(mv_b_at_prev)));
+    half disocc_cur = saturate(half((fb_err_cur - fb_tol_cur) * 0.35f));
+
+    // Prevent moving foreground MV bleed onto disoccluded static background in MetalFX input
+    if (spread > 1.0f && disocc_cur > 0.5h && (abs(mv.x) + abs(mv.y)) > 0.5f) {
+        float e_mv = fi_corner_photo_err(prev_l4, gid_c, c0, cx, cy, mv);
+        float e_z  = fi_corner_photo_err(prev_l4, gid_c, c0, cx, cy, float2(0.0f));
+        if (e_z < e_mv * 0.5f) {
+            mv = float2(0.0f);
+            mv_b_at_prev = fi_sample_grid_bilinear(bwd_mv, bx8i, by8i, gid_c, 0.125f);
+            fb_err_cur = length(mv_b_at_prev);
+            fb_tol_cur = max(1.75f, 0.28f * fb_err_cur);
+            disocc_cur = saturate(half((fb_err_cur - fb_tol_cur) * 0.35f));
+        }
+    }
+
+    float2 mv_b_here = fi_sample_grid_bilinear(bwd_mv, bx8i, by8i, gid_c, 0.125f);
+    float2 mv_f_at_cur = fi_sample_grid_bilinear(fine4_mv, int(bx4), int(by4), gid_c + mv_b_here, 0.25f);
+    float fb_err_prev = length(mv_b_here + mv_f_at_cur);
+    float fb_tol_prev = max(1.75f, 0.28f * (length(mv_b_here) + length(mv_f_at_cur)));
+    half occ_prev = saturate(half((fb_err_prev - fb_tol_prev) * 0.35f));
+
+    conf_tex.write(half4(disocc_cur, occ_prev, 0.0h, 1.0h), gid);
     if (abs(mv.x) < 0.002f && abs(mv.y) < 0.002f) {
         mv_tex.write(half4(0.001h, 0.0h, 0.0h, 0.0h), gid);
     } else {

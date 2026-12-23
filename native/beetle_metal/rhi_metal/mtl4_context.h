@@ -260,7 +260,7 @@ public:
                 for (id tbl : tables) {
                     if (!tbl) continue;
                     id<MTL4ArgumentTable> at = (id<MTL4ArgumentTable>)tbl;
-                    for (NSUInteger idx = 0; idx < 4; ++idx) {
+                    for (NSUInteger idx = 0; idx < 6; ++idx) {
                         [at setTexture:dummyId atIndex:idx];
                     }
                 }
@@ -575,6 +575,7 @@ public:
                                 id<MTLTexture> t1,
                                 id<MTLTexture> t2,
                                 id<MTLTexture> t3,
+                                id<MTLTexture> t4,
                                 id<MTLBuffer> extraFragBuf1,
                                 const void* uniformData,
                                 size_t uniformBytes,
@@ -638,6 +639,7 @@ public:
                 [ft setTexture:(t1 ? t1.gpuResourceID : fbId) atIndex:1];
                 [ft setTexture:(t2 ? t2.gpuResourceID : fbId) atIndex:2];
                 [ft setTexture:(t3 ? t3.gpuResourceID : fbId) atIndex:3];
+                [ft setTexture:(t4 ? t4.gpuResourceID : fbId) atIndex:4];
             }
             [enc setArgumentTable:ft atStages:MTLRenderStageFragment];
             [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
@@ -1989,7 +1991,8 @@ public:
                               uint32_t vertCount,
                               bool isFinalDrawable,
                               id<MTLBuffer> extraFragBuf1 = nil,
-                              id<MTLTexture> t3 = nil) {
+                              id<MTLTexture> t3 = nil,
+                              id<MTLTexture> t4 = nil) {
         if (!pso || !dst || !EnsureFrameCommandBuffer()) return;
 
         if (useMetal4_) {
@@ -2026,6 +2029,7 @@ public:
                 if (t1) [ft setTexture:t1.gpuResourceID atIndex:1];
                 if (t2) [ft setTexture:t2.gpuResourceID atIndex:2];
                 if (t3) [ft setTexture:t3.gpuResourceID atIndex:3];
+                if (t4) [ft setTexture:t4.gpuResourceID atIndex:4];
                 [enc setArgumentTable:ft atStages:MTLRenderStageFragment];
 
                 [enc drawPrimitives:primType vertexStart:0 vertexCount:vertCount];
@@ -2063,6 +2067,7 @@ public:
         if (t1) [enc setFragmentTexture:t1 atIndex:1];
         if (t2) [enc setFragmentTexture:t2 atIndex:2];
         if (t3) [enc setFragmentTexture:t3 atIndex:3];
+        if (t4) [enc setFragmentTexture:t4 atIndex:4];
         [enc drawPrimitives:primType vertexStart:0 vertexCount:vertCount];
         [enc endEncoding];
     }
@@ -2327,7 +2332,7 @@ public:
         return false;
     }
 
-    // Single-encoder 1/2 color + 1/4 & 1/16 YCoCg pyramid + coarse -> 8x8 -> 4x4 sub-pixel optical flow
+    // Single-encoder 1/2 color + 1/4 & 1/16 YCoCg pyramid + coarse -> fwd/bwd 8x8 -> 4x4 sub-pixel flow + occlusion map
     void EncodeFiOpticalFlow(id<MTLComputePipelineState> psoLuma,
                              id<MTLComputePipelineState> psoCoarse,
                              id<MTLComputePipelineState> psoFine,
@@ -2340,8 +2345,10 @@ public:
                              id<MTLTexture> prevLuma4,
                              id<MTLTexture> prevLuma16,
                              id<MTLTexture> motionTex,
+                             id<MTLTexture> confTex,
                              id<MTLBuffer> coarseMvBuf,
                              id<MTLBuffer> fineMvBuf,
+                             id<MTLBuffer> bwdMvBuf,
                              id<MTLBuffer> fine4MvBuf,
                              id<MTLBuffer> cutCounterBuf,
                              id<MTLBuffer> sceneCutBuf,
@@ -2367,6 +2374,7 @@ public:
         };
         const FiMatchParamsHost coarseP  = { l16W, l16H, coarseBx, coarseBy, 0u, 0u, 1u, 0u };
         const FiMatchParamsHost fineP    = { mvW,  mvH,  fineBx,   fineBy,   coarseBx, coarseBy, 4u, 0u };
+        const FiMatchParamsHost bwdFineP = { mvW,  mvH,  fineBx,   fineBy,   coarseBx, coarseBy, 4u, 3u };
         const FiMatchParamsHost refine4P = { mvW,  mvH,  fine4Bx,  fine4By,  fineBx,   fineBy,   2u, 0u };
         const FiUpsampleParamsHost upP   = { mvW,  mvH,  fine4Bx,  fine4By,  fineBx,   fineBy,   0u, 0u };
         const MTLSize lumaGroups = MTLSizeMake((mvW + 15u) / 16u, (mvH + 15u) / 16u, 1u);
@@ -2393,9 +2401,11 @@ public:
                 [ce dispatchThreadgroups:lumaGroups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
 
                 if (doMotion && psoCoarse && psoFine && psoRefine4 && psoUpsample && prevLuma4 && prevLuma16 &&
-                    motionTex && coarseMvBuf && fineMvBuf && fine4MvBuf && cutCounterBuf && sceneCutBuf) {
+                    motionTex && confTex && coarseMvBuf && fineMvBuf && bwdMvBuf && fine4MvBuf &&
+                    cutCounterBuf && sceneCutBuf) {
                     const uint64_t coarseAddr  = AllocUniform(&coarseP,  sizeof(coarseP));
                     const uint64_t fineAddr    = AllocUniform(&fineP,    sizeof(fineP));
+                    const uint64_t bwdFineAddr = AllocUniform(&bwdFineP, sizeof(bwdFineP));
                     const uint64_t refine4Addr = AllocUniform(&refine4P, sizeof(refine4P));
                     const uint64_t upAddr      = AllocUniform(&upP,      sizeof(upP));
 
@@ -2416,7 +2426,7 @@ public:
                               beforeEncoderStages:MTLStageDispatch
                                 visibilityOptions:MTL4VisibilityOptionDevice];
 
-                    // Step 3: Fine 8x8 YCoCg refinement + scene-cut counter
+                    // Step 3a: Forward fine 8x8 YCoCg refinement (cur->prev) + scene-cut counter
                     [ce setComputePipelineState:psoFine];
                     [ct setTexture:curLuma4.gpuResourceID   atIndex:0];
                     [ct setTexture:prevLuma4.gpuResourceID  atIndex:1];
@@ -2430,7 +2440,21 @@ public:
                               beforeEncoderStages:MTLStageDispatch
                                 visibilityOptions:MTL4VisibilityOptionDevice];
 
-                    // Step 4: Fine 4x4 sub-block YCoCg + 2D parabolic sub-pixel refinement
+                    // Step 3b: Backward fine 8x8 YCoCg flow (prev->cur) for occlusion/disocclusion confidence
+                    [ce setComputePipelineState:psoFine];
+                    [ct setTexture:prevLuma4.gpuResourceID  atIndex:0];
+                    [ct setTexture:curLuma4.gpuResourceID   atIndex:1];
+                    [ct setAddress:bwdFineAddr              atIndex:0];
+                    [ct setAddress:coarseMvBuf.gpuAddress   atIndex:1];
+                    [ct setAddress:bwdMvBuf.gpuAddress      atIndex:2];
+                    [ct setAddress:cutCounterBuf.gpuAddress atIndex:3];
+                    [ce dispatchThreadgroups:MTLSizeMake(fineBx, fineBy, 1)
+                       threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+                    [ce barrierAfterEncoderStages:MTLStageDispatch
+                              beforeEncoderStages:MTLStageDispatch
+                                visibilityOptions:MTL4VisibilityOptionDevice];
+
+                    // Step 4: Fine 4x4 sub-block YCoCg + 2D parabolic sub-pixel refinement (cur->prev)
                     [ce setComputePipelineState:psoRefine4];
                     [ct setTexture:curLuma4.gpuResourceID   atIndex:0];
                     [ct setTexture:prevLuma4.gpuResourceID  atIndex:1];
@@ -2443,15 +2467,17 @@ public:
                               beforeEncoderStages:MTLStageDispatch
                                 visibilityOptions:MTL4VisibilityOptionDevice];
 
-                    // Step 5: 3x3 VMF + sub-pixel YCoCg bilateral upsample into RG16Float motionTex
+                    // Step 5: 3x3 VMF + sub-pixel YCoCg bilateral upsample + forward-backward confidence map
                     [ce setComputePipelineState:psoUpsample];
                     [ct setAddress:fine4MvBuf.gpuAddress    atIndex:0];
-                    [ct setAddress:cutCounterBuf.gpuAddress atIndex:1];
-                    [ct setAddress:sceneCutBuf.gpuAddress   atIndex:2];
-                    [ct setAddress:upAddr                   atIndex:3];
+                    [ct setAddress:bwdMvBuf.gpuAddress      atIndex:1];
+                    [ct setAddress:cutCounterBuf.gpuAddress atIndex:2];
+                    [ct setAddress:sceneCutBuf.gpuAddress   atIndex:3];
+                    [ct setAddress:upAddr                   atIndex:4];
                     [ct setTexture:motionTex.gpuResourceID  atIndex:0];
                     [ct setTexture:curLuma4.gpuResourceID   atIndex:1];
                     [ct setTexture:prevLuma4.gpuResourceID  atIndex:2];
+                    [ct setTexture:confTex.gpuResourceID    atIndex:3];
                     [ce dispatchThreadgroups:lumaGroups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
                 }
 
@@ -2478,7 +2504,8 @@ public:
         [ce setTexture:curHalf   atIndex:3];
         [ce dispatchThreadgroups:lumaGroups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
         if (doMotion && psoCoarse && psoFine && psoRefine4 && psoUpsample && prevLuma4 && prevLuma16 &&
-            motionTex && coarseMvBuf && fineMvBuf && fine4MvBuf && cutCounterBuf && sceneCutBuf) {
+            motionTex && confTex && coarseMvBuf && fineMvBuf && bwdMvBuf && fine4MvBuf &&
+            cutCounterBuf && sceneCutBuf) {
             [ce setComputePipelineState:psoCoarse];
             [ce setTexture:curLuma16  atIndex:0];
             [ce setTexture:prevLuma16 atIndex:1];
@@ -2497,6 +2524,16 @@ public:
             [ce dispatchThreadgroups:MTLSizeMake(fineBx, fineBy, 1)
                threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
 
+            [ce setComputePipelineState:psoFine];
+            [ce setTexture:prevLuma4 atIndex:0];
+            [ce setTexture:curLuma4  atIndex:1];
+            [ce setBytes:&bwdFineP length:sizeof(bwdFineP) atIndex:0];
+            [ce setBuffer:coarseMvBuf   offset:0 atIndex:1];
+            [ce setBuffer:bwdMvBuf      offset:0 atIndex:2];
+            [ce setBuffer:cutCounterBuf offset:0 atIndex:3];
+            [ce dispatchThreadgroups:MTLSizeMake(fineBx, fineBy, 1)
+               threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+
             [ce setComputePipelineState:psoRefine4];
             [ce setTexture:curLuma4  atIndex:0];
             [ce setTexture:prevLuma4 atIndex:1];
@@ -2508,12 +2545,14 @@ public:
 
             [ce setComputePipelineState:psoUpsample];
             [ce setBuffer:fine4MvBuf    offset:0 atIndex:0];
-            [ce setBuffer:cutCounterBuf offset:0 atIndex:1];
-            [ce setBuffer:sceneCutBuf   offset:0 atIndex:2];
-            [ce setBytes:&upP length:sizeof(upP) atIndex:3];
+            [ce setBuffer:bwdMvBuf      offset:0 atIndex:1];
+            [ce setBuffer:cutCounterBuf offset:0 atIndex:2];
+            [ce setBuffer:sceneCutBuf   offset:0 atIndex:3];
+            [ce setBytes:&upP length:sizeof(upP) atIndex:4];
             [ce setTexture:motionTex atIndex:0];
             [ce setTexture:curLuma4  atIndex:1];
             [ce setTexture:prevLuma4 atIndex:2];
+            [ce setTexture:confTex   atIndex:3];
             [ce dispatchThreadgroups:lumaGroups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
         }
         [ce endEncoding];
@@ -2890,10 +2929,10 @@ private:
         };
 
         vertArgTable_     = makeTable(4, 0, 0);
-        fragArgTable_     = makeTable(4, 4, 2);
-        compArgTable_     = makeTable(4, 4, 0);
+        fragArgTable_     = makeTable(4, 6, 2);
+        compArgTable_     = makeTable(6, 6, 0);
         syncVertArgTable_ = makeTable(4, 0, 0);
-        syncFragArgTable_ = makeTable(4, 4, 2);
+        syncFragArgTable_ = makeTable(4, 6, 2);
         if (!vertArgTable_ || !fragArgTable_ || !compArgTable_ || !syncVertArgTable_ || !syncFragArgTable_) {
             return false;
         }
@@ -2913,7 +2952,7 @@ private:
         bool asyncPresOk = (presentQ4_ != nil && fiReadyEvent_ != nil);
         if (asyncPresOk) {
             asyncPresVertArgTable_ = makeTable(4, 0, 0);
-            asyncPresFragArgTable_ = makeTable(4, 4, 2);
+            asyncPresFragArgTable_ = makeTable(4, 6, 2);
             asyncPresIdleAlloc_ = makeAlloc();
             asyncPresIdleCb_ = [dev newCommandBuffer];
             asyncPresIdleSem_ = dispatch_semaphore_create(0);

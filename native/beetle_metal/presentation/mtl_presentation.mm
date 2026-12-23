@@ -900,12 +900,14 @@ void MetalPresenter::ReleaseFrameInterpolator() {
             if (fiCurrTex_[i])     rt_->RetireAllocation(fiCurrTex_[i]);
             if (fiBloomTex_[i])    rt_->RetireAllocation(fiBloomTex_[i]);
             if (fiMotionTex_[i])   rt_->RetireAllocation(fiMotionTex_[i]);
+            if (fiConfTex_[i])     rt_->RetireAllocation(fiConfTex_[i]);
             if (fiMidTex_[i])      rt_->RetireAllocation(fiMidTex_[i]);
             if (fiSceneCutBuf_[i]) rt_->RetireAllocation(fiSceneCutBuf_[i]);
         }
         if (fiDepthTex_)      rt_->RetireAllocation(fiDepthTex_);
         if (fiCoarseMvBuf_)   rt_->RetireAllocation(fiCoarseMvBuf_);
         if (fiFineMvBuf_)     rt_->RetireAllocation(fiFineMvBuf_);
+        if (fiBwdMvBuf_)      rt_->RetireAllocation(fiBwdMvBuf_);
         if (fiFine4MvBuf_)    rt_->RetireAllocation(fiFine4MvBuf_);
         if (fiCutCounterBuf_) rt_->RetireAllocation(fiCutCounterBuf_);
     }
@@ -920,12 +922,14 @@ void MetalPresenter::ReleaseFrameInterpolator() {
         fiCurrTex_[i] = nil;
         fiBloomTex_[i] = nil;
         fiMotionTex_[i] = nil;
+        fiConfTex_[i] = nil;
         fiMidTex_[i] = nil;
         fiSceneCutBuf_[i] = nil;
     }
     fiDepthTex_ = nil;
     fiCoarseMvBuf_ = nil;
     fiFineMvBuf_ = nil;
+    fiBwdMvBuf_ = nil;
     fiFine4MvBuf_ = nil;
     fiCutCounterBuf_ = nil;
     mfxInterpolator_ = nil;
@@ -1149,12 +1153,13 @@ bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFor
     for (uint32_t i = 0; i < kFiSnapCount; ++i) {
         fiCurrTex_[i]     = CreateTargetTex(rt_, device_, w, h, fmt, currUsage);
         fiMotionTex_[i]   = CreateTargetTex(rt_, device_, mvW, mvH, MTLPixelFormatRG16Float, motionUsage);
+        fiConfTex_[i]     = CreateTargetTex(rt_, device_, mvW, mvH, MTLPixelFormatRG8Unorm, lumaUsage);
         fiMidTex_[i]      = CreateTargetTex(rt_, device_, interpW, interpH, fmt, midUsage);
         fiSceneCutBuf_[i] = [device_ newBufferWithLength:16 options:MTLResourceStorageModePrivate];
         if (fiSceneCutBuf_[i]) rt_->TrackAllocation(fiSceneCutBuf_[i]);
         fiSnapConsumedVal_[i].store(0u, std::memory_order_relaxed);
         asyncSlotLiveSeq_[i].store(0u, std::memory_order_relaxed);
-        if (!fiCurrTex_[i] || !fiMotionTex_[i] || !fiMidTex_[i] || !fiSceneCutBuf_[i]) {
+        if (!fiCurrTex_[i] || !fiMotionTex_[i] || !fiConfTex_[i] || !fiMidTex_[i] || !fiSceneCutBuf_[i]) {
             allocOk = false;
         }
     }
@@ -1171,15 +1176,19 @@ bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFor
                                             options:MTLResourceStorageModePrivate];
     fiFineMvBuf_     = [device_ newBufferWithLength:std::max<size_t>(size_t(fineBx) * fineBy * 8u, 16u)
                                             options:MTLResourceStorageModePrivate];
+    fiBwdMvBuf_      = [device_ newBufferWithLength:std::max<size_t>(size_t(fineBx) * fineBy * 8u, 16u)
+                                            options:MTLResourceStorageModePrivate];
     fiFine4MvBuf_    = [device_ newBufferWithLength:std::max<size_t>(size_t(fine4Bx) * fine4By * 8u, 16u)
                                             options:MTLResourceStorageModePrivate];
     fiCutCounterBuf_ = [device_ newBufferWithLength:16 options:MTLResourceStorageModePrivate];
     if (fiCoarseMvBuf_)   rt_->TrackAllocation(fiCoarseMvBuf_);
     if (fiFineMvBuf_)     rt_->TrackAllocation(fiFineMvBuf_);
+    if (fiBwdMvBuf_)      rt_->TrackAllocation(fiBwdMvBuf_);
     if (fiFine4MvBuf_)    rt_->TrackAllocation(fiFine4MvBuf_);
     if (fiCutCounterBuf_) rt_->TrackAllocation(fiCutCounterBuf_);
 
-    if (!allocOk || !fiDepthTex_ || !fiCoarseMvBuf_ || !fiFineMvBuf_ || !fiFine4MvBuf_ || !fiCutCounterBuf_) {
+    if (!allocOk || !fiDepthTex_ || !fiCoarseMvBuf_ || !fiFineMvBuf_ || !fiBwdMvBuf_ ||
+        !fiFine4MvBuf_ || !fiCutCounterBuf_) {
         ReleaseFrameInterpolator();
         return false;
     }
@@ -1534,7 +1543,7 @@ void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> curTex,
         rt_->EncodeFiOpticalFlow(
             fiLumaPso_, fiCoarsePso_, fiFinePso_, fiRefine4Pso_, fiUpsamplePso_,
             curTex, fiHalfColor_[currHalf], fiLuma4_[currLuma], fiLuma16_[currLuma],
-            nil, nil, nil, nil, nil, nil, nil, nil,
+            nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
             fiMvW_, fiMvH_, fiL16W_, fiL16H_,
             fiCoarseBx_, fiCoarseBy_, fiFineBx_, fiFineBy_, fiFine4Bx_, fiFine4By_,
             false);
@@ -1552,8 +1561,8 @@ void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> curTex,
     rt_->EncodeFiOpticalFlow(
         fiLumaPso_, fiCoarsePso_, fiFinePso_, fiRefine4Pso_, fiUpsamplePso_,
         curTex, fiHalfColor_[currHalf], fiLuma4_[currLuma], fiLuma16_[currLuma],
-        fiLuma4_[prevLuma], fiLuma16_[prevLuma], fiMotionTex_[snapIdx],
-        fiCoarseMvBuf_, fiFineMvBuf_, fiFine4MvBuf_, fiCutCounterBuf_, fiSceneCutBuf_[snapIdx],
+        fiLuma4_[prevLuma], fiLuma16_[prevLuma], fiMotionTex_[snapIdx], fiConfTex_[snapIdx],
+        fiCoarseMvBuf_, fiFineMvBuf_, fiBwdMvBuf_, fiFine4MvBuf_, fiCutCounterBuf_, fiSceneCutBuf_[snapIdx],
         fiMvW_, fiMvH_, fiL16W_, fiL16H_,
         fiCoarseBx_, fiCoarseBy_, fiFineBx_, fiFineBy_, fiFine4Bx_, fiFine4By_,
         true);
@@ -1862,7 +1871,7 @@ void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
 
     PSXPostUniforms pu = activeAsyncSnap_.pu;
     id<MTLRenderPipelineState> pso = nil;
-    id<MTLTexture> t0 = nil, t1 = nil, t2 = nil, t3 = nil;
+    id<MTLTexture> t0 = nil, t1 = nil, t2 = nil, t3 = nil, t4 = nil;
     id<MTLBuffer> extraBuf = nil;
     id<MTLTexture> bloomTex = activeAsyncSnap_.hasBloom && activeAsyncSnap_.bloomTex
         ? activeAsyncSnap_.bloomTex
@@ -1878,7 +1887,7 @@ void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
         t1 = activeAsyncSnap_.currTex;
         t2 = bloomTex;
         extraBuf = activeAsyncSnap_.sceneCutBuf;
-    } else if (phaseT < 0.50f && activeAsyncSnap_.prevHalfTex && activeAsyncSnap_.motionTex) {
+    } else if (phaseT < 0.50f && activeAsyncSnap_.prevHalfTex && activeAsyncSnap_.motionTex && activeAsyncSnap_.confTex) {
         const float w = std::clamp(2.0f * phaseT, 0.05f, 0.95f);
         const float invMvW = 1.0f / std::max(float(activeAsyncSnap_.motionTex.width), 1.0f);
         const float invMvH = 1.0f / std::max(float(activeAsyncSnap_.motionTex.height), 1.0f);
@@ -1888,9 +1897,10 @@ void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
         t0 = activeAsyncSnap_.prevHalfTex;
         t1 = activeAsyncSnap_.midTex;
         t2 = activeAsyncSnap_.motionTex;
-        t3 = bloomTex;
+        t3 = activeAsyncSnap_.confTex;
+        t4 = bloomTex;
         extraBuf = activeAsyncSnap_.sceneCutBuf;
-    } else if (activeAsyncSnap_.motionTex) {
+    } else if (activeAsyncSnap_.motionTex && activeAsyncSnap_.confTex) {
         const float w = std::clamp(2.0f * (phaseT - 0.5f), 0.05f, 0.95f);
         const float invMvW = 1.0f / std::max(float(activeAsyncSnap_.motionTex.width), 1.0f);
         const float invMvH = 1.0f / std::max(float(activeAsyncSnap_.motionTex.height), 1.0f);
@@ -1900,7 +1910,8 @@ void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
         t0 = activeAsyncSnap_.midTex;
         t1 = activeAsyncSnap_.currHalfTex ? activeAsyncSnap_.currHalfTex : activeAsyncSnap_.currTex;
         t2 = activeAsyncSnap_.motionTex;
-        t3 = bloomTex;
+        t3 = activeAsyncSnap_.confTex;
+        t4 = bloomTex;
         extraBuf = activeAsyncSnap_.sceneCutBuf;
     } else {
         pso = activeAsyncSnap_.midPso;
@@ -1916,7 +1927,7 @@ void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
     if (rt_->SubmitAsyncPresentPass(
             drawable, pso, activeAsyncSnap_.loadAct,
             MTLClearColorMake(0.0, 0.0, 0.0, 1.0),
-            t0, t1, t2, t3, extraBuf,
+            t0, t1, t2, t3, t4, extraBuf,
             &pu, sizeof(pu),
             activeAsyncSnap_.readyEventVal,
             activeAsyncSnap_.snapIdx,
@@ -2182,6 +2193,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
             !fiBudgetBypassed_ &&
             (pendSnap < kFiSnapCount) &&
             (fiMidTex_[pendSnap] != nil) && (fiMotionTex_[pendSnap] != nil) &&
+            (fiConfTex_[pendSnap] != nil) &&
             (fiSceneCutBuf_[pendSnap] != nil) && (fiPendingCurTex_ != nil);
         id<MTLTexture> pendCur = fiPendingCurTex_;
         id<MTLTexture> pendBloom = fiPendingBloomTex_ ? fiPendingBloomTex_ : pendCur;
@@ -2228,7 +2240,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
                                               fiMidTex_[pendSnap], pendCur, fiMotionTex_[pendSnap],
                                               &qPu, sizeof(qPu), true,
                                               MTLPrimitiveTypeTriangleStrip, 4u, false,
-                                              fiSceneCutBuf_[pendSnap], pendBloom);
+                                              fiSceneCutBuf_[pendSnap], fiConfTex_[pendSnap], pendBloom);
                 }
                 rt_->QueuePendingDrawable(qDrawable, 0.0);
                 rt_->FlushPresentMidDrawable();
@@ -2901,6 +2913,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
             snap.midTex = fiMidTex_[asyncSnapIdx];
             snap.currTex = cur;
             snap.motionTex = fiMotionTex_[asyncSnapIdx];
+            snap.confTex = fiConfTex_[asyncSnapIdx];
             snap.bloomTex = bloomSrc;
             snap.sceneCutBuf = fiSceneCutBuf_[asyncSnapIdx];
             snap.quarterPso = qPso;
@@ -2940,7 +2953,8 @@ void MetalPresenter::Present(const PresentFrameInput& input,
                                 fiMidTex_[syncSnap] != nil && fiSceneCutBuf_[syncSnap] != nil &&
                                 fiMinDurationSec > 0.0 && (extL == nil);
     const bool willEmitQuadFi = willEmitDualFi && fiQuadMode &&
-                                fiHalfColor_[fiLastPrevHalfIdx_] != nil && fiMotionTex_[syncSnap] != nil;
+                                fiHalfColor_[fiLastPrevHalfIdx_] != nil &&
+                                fiMotionTex_[syncSnap] != nil && fiConfTex_[syncSnap] != nil;
     // Reset interpolatedCount before presentToLayer so it records the exact synthesized drawables emitted.
     outStats.interpolatedCount = 0u;
 
@@ -2996,7 +3010,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
                                               fiHalfColor_[fiLastPrevHalfIdx_], fiMidTex_[syncSnap], fiMotionTex_[syncSnap],
                                               &qPu, sizeof(qPu), true,
                                               MTLPrimitiveTypeTriangleStrip, 4u, false,
-                                              fiSceneCutBuf_[syncSnap], bloomTex);
+                                              fiSceneCutBuf_[syncSnap], fiConfTex_[syncSnap], bloomTex);
                 }
                 rt_->QueuePendingDrawable(drawable, 0.0);
                 rt_->FlushPresentMidDrawable();
