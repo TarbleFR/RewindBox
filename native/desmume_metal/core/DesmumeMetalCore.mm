@@ -1003,8 +1003,9 @@ static msgBoxInterface gMsgBoxWnd = {
     DmMsgWarn,
 };
 
-static void FlushCoreAudioBatch() {
-    auto inst = AcquireActive();
+static thread_local NeoDesmumeMetalInstance* gEmuAudioInst = nullptr;
+
+static inline void FlushCoreAudioBatchFor(NeoDesmumeMetalInstance* inst) {
     if (!inst || inst->audioBatchFrames == 0) return;
     inst->audioSink.PushStereoFrames(inst->audioBatch, inst->audioBatchFrames);
     inst->audioBatchFrames = 0;
@@ -1031,15 +1032,21 @@ static void SndMetalClearBuffer() {
 static void SndMetalFetchSamples(s16* sampleBuffer, size_t sampleCount,
                                  ESynchMode /*synchMode*/,
                                  ISynchronizingAudioBuffer* /*theSynchronizer*/) {
-    auto inst = AcquireActive();
-    if (!inst || !sampleBuffer || sampleCount == 0) return;
+    if (!sampleBuffer || sampleCount == 0) return;
+    NeoDesmumeMetalInstance* inst = gEmuAudioInst;
+    std::shared_ptr<NeoDesmumeMetalInstance> fallbackHold;
+    if (!inst) {
+        fallbackHold = AcquireActive();
+        inst = fallbackHold.get();
+        if (!inst) return;
+    }
     if (sampleCount > kAudioBatchCapacity) {
-        FlushCoreAudioBatch();
+        FlushCoreAudioBatchFor(inst);
         inst->audioSink.PushStereoFrames(sampleBuffer, sampleCount);
         return;
     }
     if (inst->audioBatchFrames + sampleCount > kAudioBatchCapacity) {
-        FlushCoreAudioBatch();
+        FlushCoreAudioBatchFor(inst);
     }
     std::memcpy(inst->audioBatch + inst->audioBatchFrames * 2u,
                 sampleBuffer, sampleCount * 2u * sizeof(int16_t));
@@ -1490,6 +1497,7 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
     uint32_t windowFrames = 0;
     uint32_t frameIdx = 0;
     uint32_t perfLogFrames = 0;
+    bool lastAudioFastForward = false;
     double sumEmuMs = 0.0, sumPresMs = 0.0, sumUpMs = 0.0, sumNd1Ms = 0.0, sumNd2Ms = 0.0;
 #ifdef REWINDBOX_PERF
     const size_t eCoreCount = DetectEfficiencyCoreCount();
@@ -1499,6 +1507,10 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
     while (!inst->stopRequested.load(std::memory_order_acquire)) {
         if (inst->paused.load(std::memory_order_acquire)) {
             rtPolicy.ReleaseForPause(inst);
+            if (lastAudioFastForward) {
+                inst->audioSink.SetFastForward(false);
+                lastAudioFastForward = false;
+            }
             std::unique_lock<std::mutex> lk(inst->pauseMutex);
             inst->pauseCv.wait_for(lk, std::chrono::milliseconds(25), [inst] {
                 return !inst->paused.load(std::memory_order_acquire) ||
@@ -1520,6 +1532,10 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
             {
                 std::lock_guard<std::mutex> clk(inst->configMutex);
                 fastForward = (inst->graphics.fastForward != 0);
+            }
+            if (fastForward != lastAudioFastForward) {
+                inst->audioSink.SetFastForward(fastForward);
+                lastAudioFastForward = fastForward;
             }
 
             // Apply digital buttons, touch, lid, and microphone
@@ -1579,9 +1595,16 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
 
             // Keep pure-2D screens at native 256x192 (GPU scales cleanly via Metal / MetalFX Spatial)
             GPU->SetWillAutoResolveToCustomBuffer(false);
-            NDS_exec<false>();
+            struct ScopedEmuAudioBind {
+                explicit ScopedEmuAudioBind(NeoDesmumeMetalInstance* p) { gEmuAudioInst = p; }
+                ~ScopedEmuAudioBind() { gEmuAudioInst = nullptr; }
+            };
+            {
+                ScopedEmuAudioBind audioBind(inst);
+                NDS_exec<false>();
+            }
 
-            FlushCoreAudioBatch();
+            FlushCoreAudioBatchFor(inst);
             SPU_Emulate_user();
             const auto afterEmu = Clock::now();
 
@@ -1838,6 +1861,9 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
         }
     }
 
+    if (lastAudioFastForward) {
+        inst->audioSink.SetFastForward(false);
+    }
     rtPolicy.ReleaseForShutdown(inst);
     inst->running.store(false, std::memory_order_release);
 }
@@ -2046,6 +2072,8 @@ static int Core_Create(const NeoDesmumeMetalCreateParams* params, char* errBuf, 
     const int softRasterCores = std::clamp(ncpu, 1, 8);
     CommonSettings.advanced_timing = true;
     CommonSettings.loadToMemory = false;
+    CommonSettings.spuInterpolationMode = SPUInterpolation_Cosine;
+    CommonSettings.spu_advanced = true;
     CommonSettings.micMode = TCommonSettings::InternalNoise;
     CommonSettings.StylusPressure = 50;
     CommonSettings.GFX3D_HighResolutionInterpolateColor = true;
@@ -2221,6 +2249,8 @@ static int Core_Boot(char* errBuf, size_t errCap) {
     }
     if (inst->running.load(std::memory_order_acquire)) return 0;
 
+    inst->audioSink.SetPaused(false);
+    inst->audioSink.SetFastForward(false);
     inst->audioSink.Start(44100.0);
     inst->stopRequested.store(false, std::memory_order_release);
     inst->paused.store(false, std::memory_order_release);
@@ -2336,7 +2366,7 @@ static void Core_SetPaused(int paused) {
     if (!inst) return;
     const bool p = (paused != 0);
     inst->paused.store(p, std::memory_order_release);
-    inst->audioSink.SetMuted(p);
+    inst->audioSink.SetPaused(p);
     if (inst->presenter) {
         inst->presenter->SetPaused(p);
     }
