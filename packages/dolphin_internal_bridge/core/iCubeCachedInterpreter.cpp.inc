@@ -4785,6 +4785,8 @@ std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetAddiCmpBranchL
 template <bool chain>
 s32 CachedInterpreter::BlMidPushRas(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
+  static_assert(sizeof(LinkBlockOperands) % alignof(AnyCallback) == 0);
+  static_assert(sizeof(BlMidPushRasOperands) == 32);
   auto& ops = *const_cast<BlMidPushRasOperands*>(static_cast<const BlMidPushRasOperands*>(payload));
   LR(ppc_state) = ops.ret.pc;
   CIRRasEntry& ras = s_ras[s_ras_sp & kCIRRasMask];
@@ -6652,6 +6654,7 @@ template <int kind, bool chain>
 template <int kind, bool chain>
 s32 CachedInterpreter::QuadMem(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
+  static_assert(sizeof(QuadMemOperands) == 16);
   const auto& ops = *static_cast<const QuadMemOperands*>(payload);
   const u32 base = ppc_state.gpr[ops.ra];
   const u32 ea0 = base + static_cast<u32>(s32{ops.off[0]});
@@ -6762,6 +6765,7 @@ s32 CachedInterpreter::QuadMemDisasm(std::ostream& stream, const void* payload)
 template <bool chain>
 s32 CachedInterpreter::QuadAddImm(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
+  static_assert(sizeof(QuadAddImmOperands) == 16);
   const auto& ops = *static_cast<const QuadAddImmOperands*>(payload);
   ppc_state.gpr[ops.rd[0]] = ppc_state.gpr[ops.ra[0]] + static_cast<u32>(s32{ops.imm[0]});
   ppc_state.gpr[ops.rd[1]] = ppc_state.gpr[ops.ra[1]] + static_cast<u32>(s32{ops.imm[1]});
@@ -6796,6 +6800,7 @@ template <bool chain>
 template <bool chain>
 s32 CachedInterpreter::FctiwzStfdLwz(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
+  static_assert(sizeof(FctiwzStfdLwzOperands) == 8);
   const auto& ops = *static_cast<const FctiwzStfdLwzOperands*>(payload);
   const double b = ppc_state.ps[ops.fs].PS0AsDouble();
   const u32 ea = ppc_state.gpr[ops.ra] + static_cast<u32>(s32{ops.d});

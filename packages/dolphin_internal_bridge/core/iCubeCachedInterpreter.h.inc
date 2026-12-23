@@ -790,13 +790,11 @@ struct CachedInterpreter::LinkBlockOperands
   u32 exit_kind;
   u32 pad;
 };
-static_assert(sizeof(CachedInterpreter::LinkBlockOperands) % alignof(void*) == 0);
 
 struct CachedInterpreter::BlMidPushRasOperands
 {
   CIRDirectTarget ret;
 };
-static_assert(sizeof(CachedInterpreter::BlMidPushRasOperands) == 32);
 
 struct CachedInterpreter::InterpretOperands
 {
@@ -850,7 +848,6 @@ struct CachedInterpreter::QuadMemOperands
   u16 psq_wi_packed;  // 4 bits per op: (W << 3) | I (same GQR I across all ops for PSQ)
   s16 off[4];
 };
-static_assert(sizeof(CachedInterpreter::QuadMemOperands) == 16);
 
 // RewindBox CIR+: 16-byte payload (24-byte record = 6 B/inst for 4 ops) for 3-4 consecutive
 // ADD_IMM32 ops with 16-bit signed immediates (slot 3 is rd=ra=rd[2], imm=0 when count==3).
@@ -860,7 +857,6 @@ struct CachedInterpreter::QuadAddImmOperands
   u8 ra[4];
   s16 imm[4];
 };
-static_assert(sizeof(CachedInterpreter::QuadAddImmOperands) == 16);
 
 // RewindBox CIR+: 8-byte payload (16-byte record = 5.3 B/inst) for CodeWarrior's (int)float
 // sequence: fctiwz fT,fS; stfd fT,d(rA); lwz rD,d+4(rA).
@@ -873,7 +869,6 @@ struct CachedInterpreter::FctiwzStfdLwzOperands
   s16 d;
   u16 pad;
 };
-static_assert(sizeof(CachedInterpreter::FctiwzStfdLwzOperands) == 8);
 
 // iCube: specialized-op payload (MAIN_CIR_SPECIALIZED_OPS). Inherits the full InterpretOperands so
 // the handler-invocation fields (interpreter, func, current_pc, inst) are reused verbatim, then adds
