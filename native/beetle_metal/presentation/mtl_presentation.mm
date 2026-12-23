@@ -77,24 +77,32 @@
 
 - (void)startWithTargetHz:(uint32_t)targetHz {
     const uint32_t norm = (targetHz >= 100u) ? 120u : 60u;
-    std::lock_guard<std::mutex> lk(_stateMutex);
-    if (_running) {
-        if (_desiredHz.exchange(norm, std::memory_order_acq_rel) != norm) {
-            _hzDirty.store(true, std::memory_order_release);
+    dispatch_semaphore_t startSem = nil;
+    {
+        std::lock_guard<std::mutex> lk(_stateMutex);
+        if (_running) {
+            if (_desiredHz.exchange(norm, std::memory_order_acq_rel) != norm) {
+                _hzDirty.store(true, std::memory_order_release);
+            }
+            return;
         }
-        return;
+        _desiredHz.store(norm, std::memory_order_release);
+        _stopRequested.store(false, std::memory_order_release);
+        _hzDirty.store(false, std::memory_order_release);
+        startSem = dispatch_semaphore_create(0);
+        _startedSem = startSem;
+        _stoppedSem = dispatch_semaphore_create(0);
+        _thread = [[NSThread alloc] initWithTarget:self selector:@selector(pacerThreadMain) object:nil];
+        _thread.qualityOfService = NSQualityOfServiceUserInteractive;
+        _thread.name = @"BeetleMetal.ProMotion120Hz";
+        _running = true;
+        [_thread start];
     }
-    _desiredHz.store(norm, std::memory_order_release);
-    _stopRequested.store(false, std::memory_order_release);
-    _hzDirty.store(false, std::memory_order_release);
-    _startedSem = dispatch_semaphore_create(0);
-    _stoppedSem = dispatch_semaphore_create(0);
-    _thread = [[NSThread alloc] initWithTarget:self selector:@selector(pacerThreadMain) object:nil];
-    _thread.qualityOfService = NSQualityOfServiceUserInteractive;
-    _thread.name = @"BeetleMetal.ProMotion120Hz";
-    _running = true;
-    [_thread start];
-    dispatch_semaphore_wait(_startedSem, dispatch_time(DISPATCH_TIME_NOW, 500ll * NSEC_PER_MSEC));
+    // Wait AFTER releasing _stateMutex so pacerThreadMain can acquire _stateMutex, register
+    // its CFRunLoop, and signal startSem immediately instead of self-deadlocking for 500 ms.
+    if (startSem) {
+        dispatch_semaphore_wait(startSem, dispatch_time(DISPATCH_TIME_NOW, 500ll * NSEC_PER_MSEC));
+    }
 }
 
 - (void)updateTargetHz:(uint32_t)targetHz {
@@ -128,16 +136,20 @@
 - (void)pacerThreadMain {
     @autoreleasepool {
         CFRunLoopRef rl = CFRunLoopGetCurrent();
+        dispatch_semaphore_t startSem = nil;
+        dispatch_semaphore_t stopSem = nil;
         {
             std::lock_guard<std::mutex> lk(_stateMutex);
             _runLoop = rl;
             if (_runLoop) CFRetain(_runLoop);
+            startSem = _startedSem;
+            stopSem = _stoppedSem;
         }
         _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(onDisplayLinkTick:)];
         [self applyPreferredRateToLink:_link targetHz:_desiredHz.load(std::memory_order_acquire)];
         [_link addToRunLoop:[NSRunLoop currentRunLoop] forMode:NSRunLoopCommonModes];
-        if (_startedSem) {
-            dispatch_semaphore_signal(_startedSem);
+        if (startSem) {
+            dispatch_semaphore_signal(startSem);
         }
         while (!_stopRequested.load(std::memory_order_acquire)) {
             @autoreleasepool {
@@ -153,8 +165,8 @@
                 _runLoop = NULL;
             }
         }
-        if (_stoppedSem) {
-            dispatch_semaphore_signal(_stoppedSem);
+        if (stopSem) {
+            dispatch_semaphore_signal(stopSem);
         }
     }
 }
