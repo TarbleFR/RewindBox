@@ -1,0 +1,151 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index f7410760b..7f9e9d921 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -24326,7 +24326,16 @@ static uint64_t push_gpu(int c, int slot) {
+ // Read on the CPU side at replay time (the memory at the same moment a real GPU would read it at execution); slot unbound / out of range / unreadable = 0 (empty slot: dummy texture / dummy sampler).
+ // A location with a GPU-side write queued in this submit (pend_hits) is still read at its current value; the first case is reported red.
+ // The same read serves storage buffer addresses kept in uniform memory (SBUFU: 8 bytes)
+-typedef struct { uint64_t addr, size, pgen; const uint8_t *host; void *buf; uint64_t off, gpu, avail; } rb_ubo_cpu_ent;
++// RewindBox (patch 0519): add pool-range fields so UBO ring offsets hitting the same pool reuse ce
++// without addr_cpu()/gpu_addr_want()/pc_get(). Opt-out: S2A_RB_ARGS_UBO_CACHE=0.
++typedef struct {
++    uint64_t addr, size, pgen;
++    const uint8_t *host;
++    void *buf;
++    uint64_t off, gpu, avail;
++    uint64_t plo, phi, pbase, pgpu, pbuf_end;
++    uintptr_t phost;
++} rb_ubo_cpu_ent;
+ static __thread rb_ubo_cpu_ent g_rb_ubo_cpu[6][16];
+ static void ubo_read(int stage, int reg, int off, size_t n, void *out) {
+     if (__builtin_expect((unsigned)stage < 6 && (unsigned)reg < 16 && off >= 0, 1)) {
+@@ -24339,17 +24348,35 @@ static void ubo_read(int stage, int reg, int off, size_t n, void *out) {
+                 memcpy(out, ce->host + off, n);
+                 return;
+             }
++            if (__builtin_expect(rb_args_ubo_cache_on() && !xq_state_is_active() && ce->pgen == pgen && ce->phost, 1)) {
++                const uint64_t ua = nvn_ga2ca_inline(u->addr);
++                if (__builtin_expect(ua >= ce->plo && ua < ce->phi && u->size <= ce->phi - ua, 1)) {
++                    const uint64_t uoff = ua - ce->pbase;
++                    ce->addr = u->addr; ce->size = u->size;
++                    ce->off = uoff; ce->gpu = ce->pgpu + uoff; ce->avail = ce->pbuf_end - ua;
++                    ce->host = (const uint8_t *)(ce->phost + uoff);
++                    memcpy(out, ce->host + off, n);
++                    return;
++                }
++            }
+             const uint8_t *p = addr_cpu(u->addr + off, n);
+             if (p) {
+                 memcpy(out, p, n);
+-                const uint64_t ua = nvn_ga2ca_inline(u->addr);
+-                const uint64_t pgen_now = atomic_load_explicit(&g_pool_gen, memory_order_acquire);
+-                const pc_ent *c = pc_get(ua, u->size);
+-                if (c) {
+-                    ce->addr = u->addr; ce->size = u->size; ce->pgen = pgen_now;
+-                    ce->host = (const uint8_t *)(c->host + (ua - c->base));
+-                    ce->buf = (__bridge void *)c->buf; ce->off = ua - c->base;
+-                    ce->gpu = c->gpu + ce->off; ce->avail = pool_buf_end(c->hi) - ua;
++                if (!xq_state_is_active()) {
++                    const uint64_t ua = nvn_ga2ca_inline(u->addr);
++                    const pc_ent *c = pc_get(ua, u->size);
++                    if (c && ua >= c->lo && ua < c->hi && u->size <= c->hi - ua) {
++                        const uint64_t uoff = ua - c->base;
++                        const uint64_t buf_end = pool_buf_end(c->hi);
++                        ce->addr = u->addr; ce->size = u->size; ce->pgen = t_pc.gen;
++                        ce->host = (const uint8_t *)(c->host + uoff);
++                        ce->buf = (__bridge void *)c->buf; ce->off = uoff;
++                        ce->gpu = c->gpu + uoff; ce->avail = buf_end - ua;
++                        ce->plo = c->lo; ce->phi = c->hi; ce->pbase = c->base;
++                        ce->pgpu = c->gpu; ce->pbuf_end = buf_end; ce->phost = c->host;
++                    }
++                } else {
++                    ce->pgen = 0;
+                 }
+             } else {
+                 memset(out, 0, n);
+@@ -24818,20 +24845,30 @@ static uint64_t len_fill_ex(NvShader *sh, int nvn_stage, int kind, const uint64_
+     // The arena generation changes at both a new submission and an in-flight segment cut.
+     // A changed size cap, shadow or unbound slot changes the computed bytes before this lookup.
+     if (rb_bounds_reuse && kind == NVN_RB_UBOLEN && (unsigned)nvn_stage < 6) {
+-        static struct { uint64_t generation, gpu; const uint32_t *bounds; } last[6];
++        // RewindBox (patch 0519): 8-entry hashed MRU ring per stage instead of 1-entry slot.
++        enum { RB_UBOLEN_RING = 8 };
++        static struct { uint64_t generation, hash, gpu; const uint32_t *bounds; } ub_ring[6][RB_UBOLEN_RING];
++        static uint8_t ub_ring_next[6];
+         const size_t length = sizeof(uint32_t) * NVN_UBOLEN_N;
+-        if (last[nvn_stage].generation == g_arena_gen &&
+-            !memcmp(q, last[nvn_stage].bounds, length)) {
+-            rb_bounds_hits++;
+-            return last[nvn_stage].gpu;
++        uint64_t h = 0xcbf29ce484222325ull;
++        for (int k = 0; k < NVN_UBOLEN_N; k++) h = (h ^ q[k]) * 0x100000001b3ull;
++        for (int k = 0; k < RB_UBOLEN_RING; k++) {
++            if (ub_ring[nvn_stage][k].generation == g_arena_gen &&
++                ub_ring[nvn_stage][k].hash == h &&
++                !memcmp(q, ub_ring[nvn_stage][k].bounds, length)) {
++                rb_bounds_hits++;
++                return ub_ring[nvn_stage][k].gpu;
++            }
+         }
+         size_t offset = arena_alloc_u(length, NULL);
+         memcpy(g_cur_arena->cpu + offset, q, length);
+-        last[nvn_stage].bounds = (const uint32_t *)(g_cur_arena->cpu + offset);
+-        last[nvn_stage].generation = g_arena_gen;
+-        last[nvn_stage].gpu = g_cur_arena->gpu + offset;
++        unsigned slot = ub_ring_next[nvn_stage]++ & (RB_UBOLEN_RING - 1);
++        ub_ring[nvn_stage][slot].bounds = (const uint32_t *)(g_cur_arena->cpu + offset);
++        ub_ring[nvn_stage][slot].generation = g_arena_gen;
++        ub_ring[nvn_stage][slot].hash = h;
++        ub_ring[nvn_stage][slot].gpu = g_cur_arena->gpu + offset;
+         rb_bounds_misses++;
+-        return last[nvn_stage].gpu;
++        return ub_ring[nvn_stage][slot].gpu;
+     }
+     if (rb_bounds_reuse && kind == NVN_RB_SBSZ && (unsigned)nvn_stage < 6 && n > 0) {
+         static struct { uint64_t generation, gpu; const uint32_t *bounds; int n; } last_sb[6];
+@@ -25013,20 +25050,40 @@ static inline int cbuf_slot_fast(NvShader *sh, int nvn_stage, int reg, int rmu_h
+                 return 1;
+             }
+         }
++        if (__builtin_expect(u->addr && u->size && ce->pgen == rb_pgen && ce->buf != NULL && !xq_state_is_active() && ce->phi, 1)) {
++            const uint64_t ua = nvn_ga2ca_inline(u->addr);
++            if (__builtin_expect(ua >= ce->plo && ua < ce->phi, 1)) {
++                const uint64_t uoff = ua - ce->pbase;
++                const uint64_t uavail = ce->pbuf_end - ua;
++                const uint64_t want = cb_want(sh, reg);
++                if (!want || (u->size >= want && uavail >= want)) {
++                    const uint64_t ugpu = ce->pgpu + uoff;
++                    ce->addr = u->addr; ce->size = u->size;
++                    ce->off = uoff; ce->gpu = ugpu; ce->avail = uavail;
++                    ce->host = (u->size <= ce->phi - ua) ? (const uint8_t *)(ce->phost + uoff) : NULL;
++                    *mb = ce->buf; *mo = uoff; *gpu = ugpu; *pav = uavail;
++                    *ul = cb_len(sh, reg, u->size); *pk = 2;
++                    return 1;
++                }
++            }
++        }
+     }
+     int ok = cbuf_slot(sh, nvn_stage, reg, rmu_held, mb, mo, gpu, pav, ul, pk);
+-    if (ok && rb_args_ubo_cache_on() && *pk == 2 && (unsigned)nvn_stage < 6 && (unsigned)reg < 16 && g_wd <= 0 && !g_nubd) {
++    if (ok && rb_args_ubo_cache_on() && *pk == 2 && (unsigned)nvn_stage < 6 && (unsigned)reg < 16 && g_wd <= 0 && !g_nubd && !xq_state_is_active()) {
+         const p_bind_buf *u = &S.ubo[nvn_stage][reg];
+         uint64_t want = cb_want(sh, reg);
+         if (u->addr && u->size && (!want || (u->size >= want && *pav >= want))) {
+             const uint64_t ua = nvn_ga2ca_inline(u->addr);
+             const pc_ent *c = pc_get(ua, 1);
+-            if (c && (__bridge void *)c->buf == *mb) {
++            if (c && (__bridge void *)c->buf == *mb && ua >= c->lo && ua < c->hi) {
++                const uint64_t buf_end = pool_buf_end(c->hi);
+                 rb_ubo_cpu_ent *ce = &g_rb_ubo_cpu[nvn_stage][reg];
+                 ce->addr = u->addr; ce->size = u->size;
+-                ce->pgen = atomic_load_explicit(&g_pool_gen, memory_order_acquire);
++                ce->pgen = t_pc.gen;
+                 ce->buf = *mb; ce->off = *mo; ce->gpu = *gpu; ce->avail = *pav;
+-                ce->host = (ua + u->size <= c->hi) ? (const uint8_t *)(c->host + (ua - c->base)) : NULL;
++                ce->plo = c->lo; ce->phi = c->hi; ce->pbase = c->base;
++                ce->pgpu = c->gpu; ce->pbuf_end = buf_end; ce->phost = c->host;
++                ce->host = (u->size <= c->hi - ua) ? (const uint8_t *)(c->host + (ua - c->base)) : NULL;
+             }
+         }
+     }
