@@ -604,15 +604,15 @@ internal sealed class MetalRenderer : IRenderer
         }
         else if (!strict && !_pipeline.IsRenderPassActive)
         {
-            // Commit true DMA texture-to-buffer readback copies immediately before the next 3D
-            // pass queues behind them, and pace compute-storage-write / GPU CopyBuffer syncs at
-            // 2 ms (only when no TBDR render pass is active) so NoteGuestFlushWaits never queues
-            // 4+ syncs behind pending copies or compute writes.
-            if (_pipeline.HasPendingReadbackCopy)
+            // Commit true DMA texture-to-buffer readback and GPU CopyBuffer syncs immediately
+            // before the next 3D pass queues behind them (only when no TBDR render pass is active),
+            // and pace compute-storage-write syncs at 2 ms so NoteGuestFlushWaits never queues
+            // 3-4 syncs behind pending GPU buffer copies.
+            if (_pipeline.HasPendingReadbackCopy || _pipeline.HasPendingBufferCopy)
             {
                 flushNow = true;
             }
-            else if (_pipeline.HasPendingComputeWrite || _pipeline.HasPendingBufferCopy)
+            else if (_pipeline.HasPendingComputeWrite)
             {
                 long lastCommit = _pipeline.LastCommitTicks;
                 long minAsyncWriteInterval = Stopwatch.Frequency / 500L; // 2 ms pacing (restored from 4 ms after Segment 51 NoteGuestFlushWaits regression)
