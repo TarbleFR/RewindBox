@@ -31,6 +31,12 @@ struct StencilPlan {
     u8 value{0};
 };
 
+struct PassLoadOverrides {
+    bool discard_color_load{false};
+    bool discard_depth_load{false};
+    bool discard_stencil_load{false};
+};
+
 class RenderManager {
 public:
     explicit RenderManager(const Instance& instance, Scheduler& scheduler);
@@ -44,7 +50,8 @@ public:
     /// slot_surfaces insertions for this draw (never cached across SlotVector::Reserve()).
     void BeginRendering(const Framebuffer* framebuffer, Surface* color_surf, Surface* depth_surf,
                         Common::Rectangle<u32> render_rect, bool shadow_rendering = false,
-                        const StencilPlan& stencil_plan = {}, bool keep_open_depth = false);
+                        const StencilPlan& stencil_plan = {}, bool keep_open_depth = false,
+                        const PassLoadOverrides& load_overrides = {});
 
     /// Ends the active render command encoder, if any.
     void EndRendering();

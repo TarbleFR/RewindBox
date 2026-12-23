@@ -1478,8 +1478,9 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
     });
     const bool both_d24s8 =
         (source.pixel_format == PixelFormat::D24S8 && dest.pixel_format == PixelFormat::D24S8);
-    if (dest.width == 256u && dest.height == 512u) {
-        if (whole_dest && source.width == 256u && source.height == 512u) {
+    if ((dest.width == 256u && dest.height == 512u) ||
+        (dest.width == 128u && dest.height == 256u)) {
+        if (whole_dest && source.width == dest.width && source.height == dest.height) {
             dest.has_upper_pad_write = source.has_upper_pad_write;
         } else {
             for (const auto& c : copies) {
@@ -1792,8 +1793,10 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
         blit.dst_level == 0 && blit.dst_layer == 0 && dst.left == 0 && dst.bottom == 0 &&
         dst_w == dest.GetScaledWidth() && dst_h == dest.GetScaledHeight() && dest.levels == 1 &&
         dest.texture_type == TextureType::Texture2D;
-    if (blit.dst_level == 0 && dest.width == 256u && dest.height == 512u) {
-        if (whole_dest && source.width == 256u && source.height == 512u) {
+    if (blit.dst_level == 0 &&
+        ((dest.width == 256u && dest.height == 512u) ||
+         (dest.width == 128u && dest.height == 256u))) {
+        if (whole_dest && source.width == dest.width && source.height == dest.height) {
             dest.has_upper_pad_write = source.has_upper_pad_write;
         } else {
             dest.NoteWriteRect(std::max(dst.top, dst.bottom), true);

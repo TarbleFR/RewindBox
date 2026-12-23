@@ -45,7 +45,7 @@ void RenderManager::EmitMidPassBlitBarrier4() {
 void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* color_surf_in,
                                    Surface* depth_surf_in, Common::Rectangle<u32>,
                                    bool shadow_rendering, const StencilPlan& stencil_plan,
-                                   bool keep_open_depth) {
+                                   bool keep_open_depth, const PassLoadOverrides& load_overrides) {
     if (!framebuffer) {
         return;
     }
@@ -140,7 +140,7 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         // Only count a new render pass after the fast-path merge above returns!
         if (depth_surf) {
             ++depth_surf->depth_pass_count_in_frame;
-            if (!depth_needs_clear) {
+            if (!depth_needs_clear && !load_overrides.discard_depth_load) {
                 depth_surf->depth_loaded_in_frame = true;
                 depth_surf->single_pass_clear_streak = 0;
                 depth_surf->runtime.MarkPersistentDepth(depth_surf->addr, depth_surf->width,
@@ -205,6 +205,14 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                     att.loadAction = MTLLoadActionClear;
                     att.clearColor = MTLClearColorMake(cv.color[0], cv.color[1], cv.color[2],
                                                        clear_alpha);
+                } else if (load_overrides.discard_color_load) {
+                    const double clear_alpha =
+                        (color_surf->pixel_format == VideoCore::PixelFormat::RGB565 ||
+                         color_surf->pixel_format == VideoCore::PixelFormat::RGB8)
+                            ? 1.0
+                            : 0.0;
+                    att.loadAction = MTLLoadActionClear;
+                    att.clearColor = MTLClearColorMake(0.0, 0.0, 0.0, clear_alpha);
                 } else {
                     att.loadAction = MTLLoadActionLoad;
                 }
@@ -230,7 +238,7 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                 if (depth_needs_clear) {
                     desc.depthAttachment.loadAction = MTLLoadActionClear;
                     desc.depthAttachment.clearDepth = dv.depth;
-                } else if (is_memoryless) {
+                } else if (is_memoryless || load_overrides.discard_depth_load) {
                     desc.depthAttachment.loadAction = MTLLoadActionClear;
                     desc.depthAttachment.clearDepth = 1.0;
                 } else {
@@ -252,7 +260,7 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                         // on-chip tile clear (zero DRAM read!) and only store if writes occur.
                         desc.stencilAttachment.loadAction = MTLLoadActionClear;
                         desc.stencilAttachment.clearStencil = stencil_plan.value;
-                    } else if (is_memoryless) {
+                    } else if (is_memoryless || load_overrides.discard_stencil_load) {
                         desc.stencilAttachment.loadAction = MTLLoadActionClear;
                         desc.stencilAttachment.clearStencil = 0;
                     } else {

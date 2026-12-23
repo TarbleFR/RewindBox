@@ -10,6 +10,8 @@
 #include <optional>
 #include <span>
 
+#include <nihstro/shader_bytecode.h>
+
 #include "common/alignment.h"
 #include "common/literals.h"
 #include "common/logging/log.h"
@@ -18,6 +20,7 @@
 #include "core/loader/loader.h"
 #include "core/memory.h"
 #include "video_core/pica/pica_core.h"
+#include "video_core/pica/shader_setup.h"
 #include "video_core/rasterizer_cache/utils.h"
 #include "video_core/renderer_metal/mtl_instance.h"
 #include "video_core/renderer_metal/mtl_rasterizer.h"
@@ -43,6 +46,417 @@ constexpr u64 INDEX_BUFFER_SIZE = 2_MiB;
 constexpr u64 UNIFORM_BUFFER_SIZE = 4_MiB;
 constexpr u64 LUT_BUFFER_SIZE = 1_MiB;
 constexpr u64 LUT_LF_BUFFER_SIZE = 8_MiB;
+
+struct RawVSPicaUniforms {
+    u32 b;
+    u32 pad[3];
+    std::array<std::array<u32, 4>, 4> i;
+    std::array<std::array<f32, 4>, 96> f;
+};
+static_assert(sizeof(RawVSPicaUniforms) == sizeof(VSPicaUniformData),
+              "VSPicaUniformData layout mismatch");
+
+struct RawVSUniformData {
+    u32 enable_clip1;
+    u32 flip_viewport;
+    f32 depth_scale;
+    f32 depth_offset;
+    std::array<f32, 4> clip_coef;
+    u32 depth_map;
+    u32 pad[3];
+};
+static_assert(sizeof(RawVSUniformData) == sizeof(VSUniformData),
+              "VSUniformData layout mismatch");
+
+using Vec4f = std::array<f32, 4>;
+
+inline Vec4f MakeVec4(f32 x, f32 y, f32 z, f32 w) noexcept {
+    return Vec4f{x, y, z, w};
+}
+
+inline f32 SelectComp(const Vec4f& v, nihstro::SwizzlePattern::Selector sel) noexcept {
+    using Sel = nihstro::SwizzlePattern::Selector;
+    switch (sel) {
+    case Sel::x: return v[0];
+    case Sel::y: return v[1];
+    case Sel::z: return v[2];
+    case Sel::w: return v[3];
+    default: return 0.0f;
+    }
+}
+
+inline bool EvalFinite(const Vec4f& v) noexcept {
+    return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]) && std::isfinite(v[3]);
+}
+
+inline bool EvalPicaVS(const Pica::ProgramCode& code, const Pica::SwizzleData& swizzles,
+                       u32 main_offset, const RawVSPicaUniforms& uniforms,
+                       const std::array<Vec4f, 16>& v_in, std::array<Vec4f, 16>& out_regs) noexcept {
+    using nihstro::Instruction;
+    using nihstro::OpCode;
+    using nihstro::RegisterType;
+    using nihstro::SourceRegister;
+    using nihstro::SwizzlePattern;
+
+    std::array<Vec4f, 16> tmp{};
+    out_regs.fill(MakeVec4(0.0f, 0.0f, 0.0f, 1.0f));
+
+    u32 steps = 0;
+    constexpr u32 kMaxSteps = 64u;
+    constexpr u32 kMaxDepth = 4u;
+
+    auto read_src = [&](const SourceRegister& src_reg, u32 addr_idx) -> std::optional<Vec4f> {
+        if (addr_idx != 0u) {
+            return std::nullopt;
+        }
+        const u32 idx = static_cast<u32>(src_reg.GetIndex());
+        switch (src_reg.GetRegisterType()) {
+        case RegisterType::Input:
+            return (idx < 16u) ? std::optional<Vec4f>{v_in[idx]} : std::nullopt;
+        case RegisterType::Temporary:
+            return (idx < 16u) ? std::optional<Vec4f>{tmp[idx]} : std::nullopt;
+        case RegisterType::FloatUniform:
+            return (idx < 96u) ? std::optional<Vec4f>{uniforms.f[idx]} : std::nullopt;
+        default:
+            return MakeVec4(0.0f, 0.0f, 0.0f, 0.0f);
+        }
+    };
+
+    auto eval_swz = [](const Vec4f& v, const SwizzlePattern& swz, u32 src_num, bool neg) -> Vec4f {
+        Vec4f r{};
+        const f32 s = neg ? -1.0f : 1.0f;
+        for (int c = 0; c < 4; ++c) {
+            SwizzlePattern::Selector sel = SwizzlePattern::Selector::x;
+            if (src_num == 1u) sel = swz.GetSelectorSrc1(c);
+            else if (src_num == 2u) sel = swz.GetSelectorSrc2(c);
+            else sel = swz.GetSelectorSrc3(c);
+            r[c] = s * SelectComp(v, sel);
+        }
+        return r;
+    };
+
+    auto write_dest = [&](const nihstro::DestRegister& dest_reg, const SwizzlePattern& swz,
+                          const Vec4f& val) -> bool {
+        const u32 idx = static_cast<u32>(dest_reg.GetIndex());
+        Vec4f* dst = nullptr;
+        switch (dest_reg.GetRegisterType()) {
+        case RegisterType::Output:
+            if (idx >= 16u) return false;
+            dst = &out_regs[idx];
+            break;
+        case RegisterType::Temporary:
+            if (idx >= 16u) return false;
+            dst = &tmp[idx];
+            break;
+        default:
+            return false;
+        }
+        for (int c = 0; c < 4; ++c) {
+            if (swz.DestComponentEnabled(c)) {
+                if (!std::isfinite(val[c])) return false;
+                (*dst)[c] = val[c];
+            }
+        }
+        return true;
+    };
+
+    // Return codes: 0 = continue/return, 1 = END, -1 = unsupported/bail
+    auto exec_range = [&](auto&& self, u32 begin, u32 end, u32 depth) -> int {
+        if (depth > kMaxDepth || begin > end || end > code.size()) {
+            return -1;
+        }
+        for (u32 pc = begin; pc < end; ++pc) {
+            if (++steps > kMaxSteps) {
+                return -1;
+            }
+            const Instruction instr = {code[pc]};
+            const auto info = instr.opcode.Value().GetInfo();
+            const u32 swz_idx = (info.type == OpCode::Type::MultiplyAdd)
+                                    ? instr.mad.operand_desc_id
+                                    : instr.common.operand_desc_id;
+            if (swz_idx >= swizzles.size()) {
+                return -1;
+            }
+            const SwizzlePattern swz = {swizzles[swz_idx]};
+
+            if (info.type == OpCode::Type::Arithmetic) {
+                const bool inv = (info.subtype & OpCode::Info::SrcInversed) != 0;
+                const auto eff = instr.opcode.Value().EffectiveOpCode();
+                if (eff == OpCode::Id::CMP || eff == OpCode::Id::MOVA) {
+                    return -1;
+                }
+                const auto s1_raw = read_src(instr.common.GetSrc1(inv),
+                                             !inv ? instr.common.address_register_index : 0u);
+                if (!s1_raw) return -1;
+                const Vec4f s1 = eval_swz(*s1_raw, swz, 1u, swz.negate_src1);
+                Vec4f s2{};
+                if (eff != OpCode::Id::MOV && eff != OpCode::Id::FLR &&
+                    eff != OpCode::Id::RCP && eff != OpCode::Id::RSQ) {
+                    const auto s2_raw = read_src(instr.common.GetSrc2(inv),
+                                                 inv ? instr.common.address_register_index : 0u);
+                    if (!s2_raw) return -1;
+                    s2 = eval_swz(*s2_raw, swz, 2u, swz.negate_src2);
+                }
+                Vec4f res{};
+                switch (eff) {
+                case OpCode::Id::MOV: res = s1; break;
+                case OpCode::Id::ADD:
+                    for (int c = 0; c < 4; ++c) res[c] = s1[c] + s2[c];
+                    break;
+                case OpCode::Id::MUL:
+                    for (int c = 0; c < 4; ++c) {
+                        const f32 p = s1[c] * s2[c];
+                        res[c] = std::isfinite(p) ? p : 0.0f;
+                    }
+                    break;
+                case OpCode::Id::FLR:
+                    for (int c = 0; c < 4; ++c) res[c] = std::floor(s1[c]);
+                    break;
+                case OpCode::Id::MAX:
+                    for (int c = 0; c < 4; ++c) res[c] = (s1[c] > s2[c]) ? s1[c] : s2[c];
+                    break;
+                case OpCode::Id::MIN:
+                    for (int c = 0; c < 4; ++c) res[c] = (s1[c] < s2[c]) ? s1[c] : s2[c];
+                    break;
+                case OpCode::Id::DP3: {
+                    const f32 d = s1[0] * s2[0] + s1[1] * s2[1] + s1[2] * s2[2];
+                    res = MakeVec4(d, d, d, d);
+                    break;
+                }
+                case OpCode::Id::DP4: {
+                    const f32 d = s1[0] * s2[0] + s1[1] * s2[1] + s1[2] * s2[2] + s1[3] * s2[3];
+                    res = MakeVec4(d, d, d, d);
+                    break;
+                }
+                case OpCode::Id::DPH:
+                case OpCode::Id::DPHI: {
+                    const f32 d = s1[0] * s2[0] + s1[1] * s2[1] + s1[2] * s2[2] + s2[3];
+                    res = MakeVec4(d, d, d, d);
+                    break;
+                }
+                case OpCode::Id::RCP:
+                    if (s1[0] == 0.0f) return -1;
+                    res = MakeVec4(1.0f / s1[0], 1.0f / s1[0], 1.0f / s1[0], 1.0f / s1[0]);
+                    break;
+                case OpCode::Id::RSQ:
+                    if (s1[0] <= 0.0f) return -1;
+                    {
+                        const f32 r = 1.0f / std::sqrt(s1[0]);
+                        res = MakeVec4(r, r, r, r);
+                    }
+                    break;
+                case OpCode::Id::SGE:
+                case OpCode::Id::SGEI:
+                    for (int c = 0; c < 4; ++c) res[c] = (s1[c] >= s2[c]) ? 1.0f : 0.0f;
+                    break;
+                case OpCode::Id::SLT:
+                case OpCode::Id::SLTI:
+                    for (int c = 0; c < 4; ++c) res[c] = (s1[c] < s2[c]) ? 1.0f : 0.0f;
+                    break;
+                default:
+                    return -1;
+                }
+                if (!write_dest(instr.common.dest.Value(), swz, res)) {
+                    return -1;
+                }
+                continue;
+            }
+
+            if (info.type == OpCode::Type::MultiplyAdd) {
+                const bool inv = (instr.opcode.Value().EffectiveOpCode() == OpCode::Id::MADI);
+                const auto s1_raw = read_src(instr.mad.GetSrc1(inv), 0u);
+                const auto s2_raw = read_src(instr.mad.GetSrc2(inv),
+                                             !inv ? instr.mad.address_register_index : 0u);
+                const auto s3_raw = read_src(instr.mad.GetSrc3(inv),
+                                             inv ? instr.mad.address_register_index : 0u);
+                if (!s1_raw || !s2_raw || !s3_raw) return -1;
+                const Vec4f s1 = eval_swz(*s1_raw, swz, 1u, swz.negate_src1);
+                const Vec4f s2 = eval_swz(*s2_raw, swz, 2u, swz.negate_src2);
+                const Vec4f s3 = eval_swz(*s3_raw, swz, 3u, swz.negate_src3);
+                Vec4f res{};
+                for (int c = 0; c < 4; ++c) {
+                    res[c] = std::fma(s1[c], s2[c], s3[c]);
+                }
+                if (!write_dest(instr.mad.dest.Value(), swz, res)) {
+                    return -1;
+                }
+                continue;
+            }
+
+            switch (instr.opcode.Value()) {
+            case OpCode::Id::NOP:
+                break;
+            case OpCode::Id::END:
+                return 1;
+            case OpCode::Id::CALL: {
+                const u32 b = instr.flow_control.dest_offset;
+                const u32 e = b + instr.flow_control.num_instructions;
+                const int rc = self(self, b, e, depth + 1u);
+                if (rc != 0) return rc;
+                break;
+            }
+            case OpCode::Id::CALLU: {
+                const u32 b_id = instr.flow_control.bool_uniform_id;
+                if (b_id >= 32u) return -1;
+                if ((uniforms.b & (1u << b_id)) != 0u) {
+                    const u32 b = instr.flow_control.dest_offset;
+                    const u32 e = b + instr.flow_control.num_instructions;
+                    const int rc = self(self, b, e, depth + 1u);
+                    if (rc != 0) return rc;
+                }
+                break;
+            }
+            case OpCode::Id::IFU: {
+                const u32 b_id = instr.flow_control.bool_uniform_id;
+                if (b_id >= 32u) return -1;
+                const u32 dest_off = instr.flow_control.dest_offset;
+                const u32 else_len = instr.flow_control.num_instructions;
+                if (dest_off <= pc) return -1;
+                int rc = 0;
+                if ((uniforms.b & (1u << b_id)) != 0u) {
+                    rc = self(self, pc + 1u, dest_off, depth + 1u);
+                } else if (else_len != 0u) {
+                    rc = self(self, dest_off, dest_off + else_len, depth + 1u);
+                }
+                if (rc != 0) return rc;
+                pc = dest_off + else_len - 1u;
+                break;
+            }
+            default:
+                return -1;
+            }
+        }
+        return 0;
+    };
+
+    return exec_range(exec_range, main_offset, static_cast<u32>(code.size()), 0u) == 1;
+}
+
+inline bool GetRequiredClearExtent(const Surface* surf, u32 level, u32& out_w, u32& out_h) noexcept {
+    if (!surf || surf->IsCustom() || surf->texture_type != TextureType::Texture2D ||
+        level != 0u || surf->levels != 1u) {
+        return false;
+    }
+    if (surf->width == 256u && surf->height == 512u && !surf->has_upper_pad_write) {
+        out_w = 240u * surf->res_scale;
+        out_h = 400u * surf->res_scale;
+        return out_w > 0u && out_h > 0u;
+    }
+    if (surf->width == 128u && surf->height == 256u && !surf->has_upper_pad_write) {
+        out_w = 120u * surf->res_scale;
+        out_h = 200u * surf->res_scale;
+        return out_w > 0u && out_h > 0u;
+    }
+    out_w = surf->GetScaledWidth();
+    out_h = surf->GetScaledHeight();
+    return out_w > 0u && out_h > 0u;
+}
+
+struct Pt2f {
+    f32 x{0.0f};
+    f32 y{0.0f};
+};
+
+inline f32 EdgeCross(const Pt2f& a, const Pt2f& b, const Pt2f& p) noexcept {
+    return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+}
+
+inline bool SamePt(const Pt2f& a, const Pt2f& b) noexcept {
+    return std::fabs(a.x - b.x) <= 1e-2f && std::fabs(a.y - b.y) <= 1e-2f;
+}
+
+inline bool TriSurvivesCulling(const Pt2f& a, const Pt2f& b, const Pt2f& c,
+                               MTLCullMode cull_mode, MTLWinding front_face) noexcept {
+    const f32 area2 = EdgeCross(a, b, c);
+    if (std::fabs(area2) <= 1e-3f) {
+        return false;
+    }
+    if (cull_mode == MTLCullModeNone) {
+        return true;
+    }
+    // Screen coordinates have Y downward, so area2 > 0 is CW and area2 < 0 is CCW.
+    const bool is_front = (front_face == MTLWindingClockwise) ? (area2 > 0.0f) : (area2 < 0.0f);
+    return (cull_mode == MTLCullModeBack) ? is_front : !is_front;
+}
+
+inline bool PointInConvexPoly(const Pt2f* poly, std::size_t n, const Pt2f& p) noexcept {
+    f32 sign = 0.0f;
+    for (std::size_t i = 0; i < n; ++i) {
+        const Pt2f& a = poly[i];
+        const Pt2f& b = poly[(i + 1u) % n];
+        const f32 edge_len = std::hypot(b.x - a.x, b.y - a.y);
+        if (edge_len <= 1e-4f) {
+            return false;
+        }
+        const f32 d = EdgeCross(a, b, p) / edge_len;
+        if (sign == 0.0f) {
+            const Pt2f& c = poly[(i + 2u) % n];
+            const f32 turn = EdgeCross(a, b, c);
+            if (std::fabs(turn) <= 1e-3f) return false;
+            sign = (turn > 0.0f) ? 1.0f : -1.0f;
+        }
+        if (d * sign < -1e-2f) {
+            return false;
+        }
+    }
+    return true;
+}
+
+inline bool ConvexQuadCoversRect(const std::array<Pt2f, 4>& q, u32 req_w, u32 req_h) noexcept {
+    f32 sign = 0.0f;
+    for (std::size_t i = 0; i < 4u; ++i) {
+        const f32 turn = EdgeCross(q[i], q[(i + 1u) % 4u], q[(i + 2u) % 4u]);
+        if (std::fabs(turn) <= 1e-3f) {
+            return false;
+        }
+        if (sign == 0.0f) {
+            sign = (turn > 0.0f) ? 1.0f : -1.0f;
+        } else if (turn * sign <= 0.0f) {
+            return false;
+        }
+    }
+    const f32 w = static_cast<f32>(req_w);
+    const f32 h = static_cast<f32>(req_h);
+    const std::array<Pt2f, 4> corners{Pt2f{0.0f, 0.0f}, Pt2f{w, 0.0f}, Pt2f{w, h}, Pt2f{0.0f, h}};
+    for (const auto& c : corners) {
+        if (!PointInConvexPoly(q.data(), 4u, c)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+inline bool TwoTrisCoverRect(const std::array<Pt2f, 3>& t0, const std::array<Pt2f, 3>& t1,
+                             u32 req_w, u32 req_h) noexcept {
+    // Match the two vertices forming the shared diagonal between t0 and t1.
+    for (int i0 = 0; i0 < 3; ++i0) {
+        for (int j0 = i0 + 1; j0 < 3; ++j0) {
+            const int k0 = 3 - i0 - j0;
+            for (int i1 = 0; i1 < 3; ++i1) {
+                for (int j1 = 0; j1 < 3; ++j1) {
+                    if (i1 == j1) continue;
+                    const int k1 = 3 - i1 - j1;
+                    if (SamePt(t0[i0], t1[i1]) && SamePt(t0[j0], t1[j1])) {
+                        const Pt2f& a = t0[i0];
+                        const Pt2f& b = t0[j0];
+                        const Pt2f& c = t0[k0];
+                        const Pt2f& d = t1[k1];
+                        const f32 side_c = EdgeCross(a, b, c);
+                        const f32 side_d = EdgeCross(a, b, d);
+                        if (side_c * side_d >= -1e-3f) {
+                            continue;
+                        }
+                        const std::array<Pt2f, 4> quad{a, c, b, d};
+                        if (ConvexQuadCoversRect(quad, req_w, req_h)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return false;
+}
 
 bool BlendFactorReadsSourceAlpha(Pica::FramebufferRegs::BlendFactor f) noexcept {
     using BF = Pica::FramebufferRegs::BlendFactor;
@@ -1387,6 +1801,278 @@ void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool sh
     }
 }
 
+void RasterizerMetal::RefreshCachedVSPica() {
+    if (!vs_pica_uploaded) {
+        cached_vs_pica.SetFromRegs(pica.vs_setup);
+        pica.vs_setup.uniforms_bi_dirty = false;
+        pica.vs_setup.uniforms_f_dirty_lo = 0;
+        pica.vs_setup.uniforms_f_dirty_hi = 0;
+        vs_pica_pending_upload = true;
+    } else if (pica.vs_setup.uniforms_bi_dirty || pica.vs_setup.uniforms_f_dirty_lo != 0 ||
+               pica.vs_setup.uniforms_f_dirty_hi != 0) {
+        cached_vs_pica.UpdateFromRegs(pica.vs_setup);
+        vs_pica_pending_upload = true;
+    }
+}
+
+bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w, u32 req_h,
+                                                     bool depth_clamp) noexcept {
+    if (req_w == 0u || req_h == 0u) {
+        return false;
+    }
+    const u32 num_vertices = regs.pipeline.num_vertices;
+    const auto topo = regs.pipeline.triangle_topology.Value();
+    const bool valid_tri = (topo == TriangleTopology::List && num_vertices == 3u);
+    const bool valid_quad_list = (topo == TriangleTopology::List && num_vertices == 6u);
+    const bool valid_quad_strip = (topo == TriangleTopology::Strip && num_vertices == 4u);
+    if (!valid_tri && !valid_quad_list && !valid_quad_strip) {
+        return false;
+    }
+
+    const auto& vp = pipeline_info.dynamic_info.viewport;
+    const s32 vp_w_i = std::abs(vp.right - vp.left);
+    const s32 vp_h_i = std::abs(vp.bottom - vp.top);
+    if (vp_w_i <= 0 || vp_h_i <= 0) {
+        return false;
+    }
+    const f32 vp_x = static_cast<f32>(std::min(vp.left, vp.right));
+    const f32 vp_y = static_cast<f32>(std::min(vp.top, vp.bottom));
+    const f32 vp_w = static_cast<f32>(vp_w_i);
+    const f32 vp_h = static_cast<f32>(vp_h_i);
+
+    const auto& vtx_attrs = regs.pipeline.vertex_attributes;
+    const PAddr base_address = vtx_attrs.GetPhysicalBaseAddress();
+    std::array<u32, 6> v_indices{};
+    if (is_indexed) {
+        const bool index_u8 = (regs.pipeline.index_array.format == 0);
+        const PAddr idx_addr = base_address + regs.pipeline.index_array.offset;
+        const auto idx_span = memory.GetPhysicalSpan(idx_addr);
+        const u8* raw_idx = idx_span.data();
+        const std::size_t raw_size = idx_span.size();
+        if (!raw_idx) return false;
+        for (u32 k = 0; k < num_vertices; ++k) {
+            if (index_u8) {
+                if (static_cast<std::size_t>(k) >= raw_size) return false;
+                v_indices[k] = static_cast<u32>(raw_idx[k]);
+            } else {
+                const std::size_t off = static_cast<std::size_t>(k) * sizeof(u16);
+                if (off + sizeof(u16) > raw_size) return false;
+                u16 rv = 0;
+                std::memcpy(&rv, raw_idx + off, sizeof(u16));
+                v_indices[k] = static_cast<u32>(rv);
+            }
+        }
+    } else {
+        for (u32 k = 0; k < num_vertices; ++k) {
+            v_indices[k] = vertex_info.vs_input_index_min + k;
+        }
+    }
+
+    std::array<std::array<Vec4f, 16>, 6> v_inputs{};
+    for (u32 k = 0; k < num_vertices; ++k) {
+        v_inputs[k].fill(MakeVec4(0.0f, 0.0f, 0.0f, 1.0f));
+    }
+
+    std::array<bool, 16> reg_loaded{};
+    for (std::size_t li = 0; li < std::size(vtx_attrs.attribute_loaders); ++li) {
+        const auto& loader = vtx_attrs.attribute_loaders[li];
+        if (loader.component_count == 0 || loader.byte_count == 0) {
+            continue;
+        }
+        const PAddr loader_base = base_address + loader.data_offset;
+        const auto loader_span = memory.GetPhysicalSpan(loader_base);
+        const u8* raw_loader = loader_span.data();
+        const std::size_t raw_loader_size = loader_span.size();
+        u32 src_off = 0;
+        for (u32 comp = 0; comp < loader.component_count && comp < 12; ++comp) {
+            const u32 attr_idx = loader.GetComponent(comp);
+            if (attr_idx >= 12) {
+                src_off = Common::AlignUp(src_off, 4u) + (attr_idx - 11u) * 4u;
+                continue;
+            }
+            const u32 size = vtx_attrs.GetNumElements(attr_idx);
+            if (size == 0) {
+                continue;
+            }
+            const u32 elem_bytes = vtx_attrs.GetElementSizeInBytes(attr_idx);
+            src_off = Common::AlignUp(src_off, elem_bytes);
+            const u32 attr_stride = vtx_attrs.GetStride(attr_idx);
+            const u32 reg = regs.vs.GetRegisterForAttribute(attr_idx);
+            if (reg < 16u && size <= 4u) {
+                if (!raw_loader) return false;
+                const auto fmt = vtx_attrs.GetFormat(attr_idx);
+                for (u32 k = 0; k < num_vertices; ++k) {
+                    const std::size_t off =
+                        static_cast<std::size_t>(v_indices[k]) * loader.byte_count + src_off;
+                    if (off + static_cast<std::size_t>(size) * elem_bytes > raw_loader_size) {
+                        return false;
+                    }
+                    Vec4f val = MakeVec4(0.0f, 0.0f, 0.0f, 1.0f);
+                    for (u32 c = 0; c < size; ++c) {
+                        const u8* p = raw_loader + off + static_cast<std::size_t>(c) * elem_bytes;
+                        switch (fmt) {
+                        case PipelineRegs::VertexAttributeFormat::BYTE: {
+                            s8 sv = 0;
+                            std::memcpy(&sv, p, sizeof(sv));
+                            val[c] = static_cast<f32>(sv);
+                            break;
+                        }
+                        case PipelineRegs::VertexAttributeFormat::UBYTE:
+                            val[c] = static_cast<f32>(*p);
+                            break;
+                        case PipelineRegs::VertexAttributeFormat::SHORT: {
+                            s16 sv = 0;
+                            std::memcpy(&sv, p, sizeof(sv));
+                            val[c] = static_cast<f32>(sv);
+                            break;
+                        }
+                        case PipelineRegs::VertexAttributeFormat::FLOAT: {
+                            f32 fv = 0.0f;
+                            std::memcpy(&fv, p, sizeof(fv));
+                            val[c] = fv;
+                            break;
+                        }
+                        default:
+                            return false;
+                        }
+                    }
+                    if (!EvalFinite(val)) return false;
+                    v_inputs[k][reg] = val;
+                }
+                reg_loaded[reg] = true;
+            }
+            src_off += attr_stride;
+        }
+    }
+
+    for (u32 i = 0; i < 16u; ++i) {
+        if (vtx_attrs.IsDefaultAttribute(i)) {
+            const u32 reg = regs.vs.GetRegisterForAttribute(i);
+            if (reg < 16u && !reg_loaded[reg]) {
+                const auto& def = pica.input_default_attributes[i];
+                const Vec4f val = MakeVec4(def.x.ToFloat32(), def.y.ToFloat32(),
+                                           def.z.ToFloat32(), def.w.ToFloat32());
+                if (!EvalFinite(val)) return false;
+                for (u32 k = 0; k < num_vertices; ++k) {
+                    v_inputs[k][reg] = val;
+                }
+            }
+        }
+    }
+
+    RefreshCachedVSPica();
+    RawVSPicaUniforms raw_pica{};
+    std::memcpy(&raw_pica, &cached_vs_pica, sizeof(raw_pica));
+    RawVSUniformData raw_vs{};
+    std::memcpy(&raw_vs, &vs_data, sizeof(raw_vs));
+
+    const Pica::Shader::Generator::PicaVSConfig vs_cfg{regs, pica.vs_setup};
+    const auto& code = pica.vs_setup.GetProgramCode();
+    const auto& swizzles = pica.vs_setup.GetSwizzleData();
+    const u32 num_outputs = std::min<u32>(vs_cfg.state.num_outputs, 16u);
+    const auto semantic_maps = vs_cfg.state.gs_state.GetSemanticMaps();
+    const u32 active_out_count =
+        std::min<u32>(vs_cfg.state.gs_state.gs_output_attributes_count, 16u);
+
+    auto read_sem = [&](const std::array<Vec4f, 16>& reg_out,
+                        Pica::RasterizerRegs::VSOutputAttributes::Semantic sem) -> f32 {
+        const auto& m = semantic_maps[static_cast<std::size_t>(sem)];
+        if (m.attribute_index < active_out_count && m.attribute_index < 16u) {
+            return reg_out[m.attribute_index][m.component_index & 3u];
+        }
+        return 1.0f;
+    };
+
+    std::array<Pt2f, 6> pts{};
+    for (u32 k = 0; k < num_vertices; ++k) {
+        std::array<Vec4f, 16> vs_out{};
+        if (!EvalPicaVS(code, swizzles, vs_cfg.state.main_offset, raw_pica, v_inputs[k], vs_out)) {
+            return false;
+        }
+        std::array<Vec4f, 16> reg_out{};
+        reg_out.fill(MakeVec4(0.0f, 0.0f, 0.0f, 1.0f));
+        for (u32 i = 0; i < 16u; ++i) {
+            const u32 mapped = vs_cfg.state.output_map[i];
+            if (mapped < num_outputs && mapped < 16u) {
+                reg_out[mapped] = vs_out[i];
+            }
+        }
+        using Sem = Pica::RasterizerRegs::VSOutputAttributes::Semantic;
+        Vec4f vtx_pos = MakeVec4(read_sem(reg_out, Sem::POSITION_X),
+                                 read_sem(reg_out, Sem::POSITION_Y),
+                                 read_sem(reg_out, Sem::POSITION_Z),
+                                 read_sem(reg_out, Sem::POSITION_W));
+        if (!EvalFinite(vtx_pos) || vtx_pos[3] <= 1e-6f) {
+            return false;
+        }
+        const f32 raw_ndc_z = vtx_pos[2] / vtx_pos[3];
+        if (raw_ndc_z > 0.0f && raw_ndc_z < 0.000001f) {
+            vtx_pos[2] = 0.0f;
+        }
+        if (raw_ndc_z < -1.0f && raw_ndc_z > -1.00001f) {
+            vtx_pos[2] = -vtx_pos[3];
+        }
+        const f32 clip0 = -vtx_pos[2];
+        const f32 clip1 =
+            raw_vs.enable_clip1
+                ? (raw_vs.clip_coef[0] * vtx_pos[0] + raw_vs.clip_coef[1] * vtx_pos[1] +
+                   raw_vs.clip_coef[2] * vtx_pos[2] + raw_vs.clip_coef[3] * vtx_pos[3])
+                : 0.0f;
+        const f32 clip2 = raw_vs.depth_map ? (vtx_pos[2] + vtx_pos[3]) : 1.0f;
+        if (clip0 < -1e-5f || clip1 < -1e-5f || clip2 < -1e-5f) {
+            return false;
+        }
+        const f32 out_y = raw_vs.flip_viewport ? vtx_pos[1] : -vtx_pos[1];
+        const f32 out_z = raw_vs.depth_map
+                              ? (vtx_pos[2] * raw_vs.depth_scale + vtx_pos[3] * raw_vs.depth_offset)
+                              : -vtx_pos[2];
+        const f32 inv_w = 1.0f / vtx_pos[3];
+        const f32 ndc_x = vtx_pos[0] * inv_w;
+        const f32 ndc_y = out_y * inv_w;
+        const f32 ndc_z = out_z * inv_w;
+        if (!std::isfinite(ndc_x) || !std::isfinite(ndc_y) || !std::isfinite(ndc_z)) {
+            return false;
+        }
+        if (!depth_clamp && (ndc_z < -1e-4f || ndc_z > 1.0f + 1e-4f)) {
+            return false;
+        }
+        pts[k] = Pt2f{vp_x + (ndc_x * 0.5f + 0.5f) * vp_w, vp_y + (0.5f - ndc_y * 0.5f) * vp_h};
+    }
+
+    const MTLCullMode cull_mode =
+        PicaToMTL::CullMode(pipeline_info.state.rasterization.cull_mode,
+                            pipeline_info.state.rasterization.flip_viewport != 0);
+    const MTLWinding front_face =
+        PicaToMTL::FrontFace(pipeline_info.state.rasterization.cull_mode);
+
+    if (valid_tri) {
+        const std::array<Pt2f, 3> t0{pts[0], pts[1], pts[2]};
+        if (!TriSurvivesCulling(t0[0], t0[1], t0[2], cull_mode, front_face)) {
+            return false;
+        }
+        const f32 w = static_cast<f32>(req_w);
+        const f32 h = static_cast<f32>(req_h);
+        const std::array<Pt2f, 4> corners{Pt2f{0.0f, 0.0f}, Pt2f{w, 0.0f}, Pt2f{w, h},
+                                          Pt2f{0.0f, h}};
+        for (const auto& c : corners) {
+            if (!PointInConvexPoly(t0.data(), 3u, c)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    const std::array<Pt2f, 3> t0{pts[0], pts[1], pts[2]};
+    const std::array<Pt2f, 3> t1 = valid_quad_strip
+                                       ? std::array<Pt2f, 3>{pts[2], pts[1], pts[3]}
+                                       : std::array<Pt2f, 3>{pts[3], pts[4], pts[5]};
+    if (!TriSurvivesCulling(t0[0], t0[1], t0[2], cull_mode, front_face) ||
+        !TriSurvivesCulling(t1[0], t1[1], t1[2], cull_mode, front_face)) {
+        return false;
+    }
+    return TwoTrisCoverRect(t0, t1, req_w, req_h);
+}
+
 void RasterizerMetal::UploadUniforms(bool accelerate_draw) {
     bool need_vs = !vs_data_uploaded || vs_data_dirty;
     bool need_fs = !fs_data_uploaded || fs_data_dirty;
@@ -1395,17 +2081,8 @@ void RasterizerMetal::UploadUniforms(bool accelerate_draw) {
     // memcmp'ing 1616 bytes on every draw call!
     bool need_vs_pica = false;
     if (accelerate_draw) {
-        if (!vs_pica_uploaded) {
-            cached_vs_pica.SetFromRegs(pica.vs_setup);
-            pica.vs_setup.uniforms_bi_dirty = false;
-            pica.vs_setup.uniforms_f_dirty_lo = 0;
-            pica.vs_setup.uniforms_f_dirty_hi = 0;
-            need_vs_pica = true;
-        } else if (pica.vs_setup.uniforms_bi_dirty || pica.vs_setup.uniforms_f_dirty_lo != 0 ||
-                   pica.vs_setup.uniforms_f_dirty_hi != 0) {
-            cached_vs_pica.UpdateFromRegs(pica.vs_setup);
-            need_vs_pica = true;
-        }
+        RefreshCachedVSPica();
+        need_vs_pica = vs_pica_pending_upload || !vs_pica_uploaded;
     }
 
     if (!need_vs && !need_fs && !need_vs_pica) {
@@ -1456,6 +2133,7 @@ void RasterizerMetal::UploadUniforms(bool accelerate_draw) {
         vs_pica_offset = base_offset + cursor;
         cursor += uniform_size_aligned_vs_pica;
         vs_pica_uploaded = true;
+        vs_pica_pending_upload = false;
     }
 
     uniform_buffer.Commit(cursor);
@@ -1945,13 +2623,127 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         depth_surf =
             framebuffer->depth_id ? &res_cache.GetSurface(framebuffer->depth_id) : nullptr;
     }
+    const bool alpha_always_draw = !fallback_alpha_test;
+    const auto vp_for_cov = fb_helper.Viewport();
+    pipeline_info.dynamic_info.viewport = Common::Rectangle<s32>{
+        vp_for_cov.x,
+        vp_for_cov.y,
+        vp_for_cov.x + vp_for_cov.width,
+        vp_for_cov.y + vp_for_cov.height,
+    };
+    pipeline_info.dynamic_info.scissor = scissor;
+    pipeline_info.dynamic_info.depth_clamp =
+        !shadow_rendering && Pica::Shader::FramebufferConfig::IsCustomDepthMap(regs);
+
+    const auto check_full_target_coverage = [&](const Surface* surf, u32 level) -> bool {
+        if (!accelerate || !surf || scissor_mode == Pica::RasterizerRegs::ScissorMode::Exclude ||
+            !alpha_always_draw || regs.texturing.fog_mode == Pica::TexturingRegs::FogMode::Gas ||
+            pipeline_info.state.blending.rgb_blend_emulation != 0 ||
+            pipeline_info.state.blending.alpha_blend_emulation != 0) {
+            return false;
+        }
+        u32 req_w = 0u;
+        u32 req_h = 0u;
+        if (!GetRequiredClearExtent(surf, level, req_w, req_h)) {
+            return false;
+        }
+        if (scissor.left != 0u || scissor.bottom != 0u || scissor.right < req_w ||
+            scissor.top < req_h) {
+            return false;
+        }
+        return EvaluateFullscreenQuadCoverage(is_indexed, req_w, req_h,
+                                              pipeline_info.dynamic_info.depth_clamp);
+    };
+
+    PassLoadOverrides load_overrides{};
+    if (!shadow_rendering && (color_surf || depth_surf)) {
+        const auto& ds = pipeline_info.state.depth_stencil;
+        const auto& bl = pipeline_info.state.blending;
+        const u32 full_color_mask =
+            (cur_targets.color_fmt == Pica::FramebufferRegs::ColorFormat::RGB565 ||
+             cur_targets.color_fmt == Pica::FramebufferRegs::ColorFormat::RGB8)
+                ? 0x7u
+                : 0xFu;
+        using LO = Pica::FramebufferRegs::LogicOp;
+        using CF = Pica::FramebufferRegs::CompareFunc;
+        using SA = Pica::FramebufferRegs::StencilAction;
+        const bool logic_op_overwrite =
+            (bl.logic_op == LO::Copy || bl.logic_op == LO::Clear ||
+             bl.logic_op == LO::Set || bl.logic_op == LO::CopyInverted);
+        const bool depth_always = (!ds.depth_test_enable || ds.depth_compare_op == CF::Always);
+        const bool stencil_always =
+            (!ds.stencil_test_enable || ds.stencil_compare_op == CF::Always);
+        const bool can_discard_color =
+            color_surf && !color_surf->HasPendingClear() && write_color_fb &&
+            bl.blend_enable == 0 && logic_op_overwrite &&
+            (bl.color_write_mask & full_color_mask) == full_color_mask &&
+            depth_always && stencil_always;
+        const bool can_discard_depth =
+            depth_surf && !depth_surf->HasPendingClear() && ds.depth_write_enable &&
+            depth_always && stencil_always;
+        const bool can_discard_stencil =
+            can_discard_depth && depth_surf->pixel_format == VideoCore::PixelFormat::D24S8 &&
+            ds.stencil_test_enable && ds.stencil_compare_op == CF::Always &&
+            ds.stencil_pass_op == SA::Replace &&
+            pipeline_info.dynamic_info.stencil_write_mask == 0xFFu;
+
+        if (can_discard_color || can_discard_depth) {
+            const u32 color_lvl = framebuffer->ColorLevel();
+            const u32 depth_lvl = framebuffer->DepthLevel();
+            const bool color_tex_pending =
+                color_surf && color_surf->Texture() != renderpass_cache.ActiveColorTexture();
+            const bool depth_tex_pending =
+                depth_surf && depth_surf->Texture() != renderpass_cache.ActiveDepthTexture();
+            const bool starting_new_pass =
+                !renderpass_cache.IsRendering() || renderpass_cache.IsShadowPass() ||
+                (color_surf && (color_tex_pending || color_lvl != renderpass_cache.ActiveColorLevel())) ||
+                (depth_surf && (depth_tex_pending || depth_lvl != renderpass_cache.ActiveDepthLevel())) ||
+                (color_surf && color_surf->HasPendingClear()) ||
+                (depth_surf && depth_surf->HasPendingClear());
+            if (starting_new_pass) {
+                std::optional<bool> cached_cov;
+                u32 cached_w = 0u;
+                u32 cached_h = 0u;
+                auto check_cov_cached = [&](const Surface* surf, u32 lvl) -> bool {
+                    u32 rw = 0u;
+                    u32 rh = 0u;
+                    if (!GetRequiredClearExtent(surf, lvl, rw, rh)) {
+                        return false;
+                    }
+                    if (cached_cov.has_value() && cached_w == rw && cached_h == rh) {
+                        return *cached_cov;
+                    }
+                    const bool ok = check_full_target_coverage(surf, lvl);
+                    cached_cov = ok;
+                    cached_w = rw;
+                    cached_h = rh;
+                    return ok;
+                };
+                if (can_discard_color && check_cov_cached(color_surf, color_lvl)) {
+                    load_overrides.discard_color_load = true;
+                }
+                if (can_discard_depth && check_cov_cached(depth_surf, depth_lvl)) {
+                    load_overrides.discard_depth_load = true;
+                    if (can_discard_stencil) {
+                        load_overrides.discard_stencil_load = true;
+                    }
+                }
+            }
+        }
+    }
+
     if (color_surf) {
         if (!shadow_rendering && color_surf->HasDeferredBlit() &&
             !color_surf->HasPendingClear()) {
-            color_surf->MaterializeDeferredBlit();
+            if (!async_shaders && load_overrides.discard_color_load) {
+                color_surf->ClearDeferredBlit();
+            } else {
+                color_surf->MaterializeDeferredBlit();
+            }
         }
         if (color_surf->IsPinned()) {
-            if (!shadow_rendering && color_surf->HasPendingClear()) {
+            if (!shadow_rendering &&
+                (color_surf->HasPendingClear() || load_overrides.discard_color_load)) {
                 color_surf->RotateSlot();
             } else {
                 runtime.DetachAndCopyForPartialWrite(*color_surf);
@@ -2207,7 +2999,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
 
     renderpass_cache.BeginRendering(framebuffer, color_surf, depth_surf,
                                     fb_helper.FramebufferRect(), shadow_rendering, stencil_plan,
-                                    keep_open_depth);
+                                    keep_open_depth, load_overrides);
     if (keep_open_depth && renderpass_cache.PassGeneration() != kept_pass_gen) {
         keep_open_depth = false;
         pipeline_info.state.attachments.depth = framebuffer->Format(SurfaceType::Depth);

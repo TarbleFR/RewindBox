@@ -444,6 +444,11 @@ public:
             if (rect_top > threshold) {
                 has_upper_pad_write = true;
             }
+        } else if (width == 128u && height == 256u) {
+            const u32 threshold = scaled_coords ? (200u * res_scale) : 200u;
+            if (rect_top > threshold) {
+                has_upper_pad_write = true;
+            }
         }
     }
     void NoteRenderFrame(u64 frame) noexcept {
