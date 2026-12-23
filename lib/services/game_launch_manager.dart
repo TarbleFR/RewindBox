@@ -14,6 +14,7 @@ import 'audio_policy_service.dart';
 import 'game_service.dart';
 import 'melonx_internal_service.dart';
 import 'music_player_service.dart';
+import 'rewindbox_center_service.dart';
 import 'sfx_service.dart';
 
 /// Defines the operational phases of a game execution session.
@@ -270,6 +271,7 @@ class GameLaunchManager extends ChangeNotifier with WidgetsBindingObserver {
       );
     }
     SfxService().setEnabled(!_preserveNativeAudio && _sfxWasEnabled);
+    final shouldSyncCloud = !_initializationFailed && _phase == GameLaunchPhase.closed;
     _phase = null;
     _canDismiss = false;
     _isClosing = false;
@@ -278,6 +280,9 @@ class GameLaunchManager extends ChangeNotifier with WidgetsBindingObserver {
     _sfxWasEnabled = true;
     _resumedBeforeMonitoring = false;
     notifyListeners();
+    if (shouldSyncCloud) {
+      unawaited(RewindBoxCenterService.syncAfterGameSessionIfEnabled());
+    }
     _log.i(
       _preserveNativeAudio
           ? '[GameLaunchManager] Native session quarantined; frontend audio remains paused.'

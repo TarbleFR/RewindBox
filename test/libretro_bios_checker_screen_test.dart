@@ -387,7 +387,7 @@ void main() {
             localizationsDelegates: FlutterLocalization.instance.localizationsDelegates,
             supportedLocales: FlutterLocalization.instance.supportedLocales,
             home: Scaffold(
-              body: ToolsSettingsContent(key: key, isContentFocused: true, selectedContentIndex: 2),
+              body: ToolsSettingsContent(key: key, isContentFocused: true, selectedContentIndex: 3),
             ),
           ),
         ),
@@ -396,35 +396,32 @@ void main() {
       return key;
     }
 
-    testWidgets('iOS shows the BIOS checker as the third tool and opens it', (tester) async {
+    testWidgets('iOS shows the BIOS checker as the fourth tool and opens it', (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
       final key = await pumpTools(tester);
-      // Contract replaced (docs/storage-audit-cleanup.md § 3.10, chantier 5):
-      // the storage analysis follows this checker
-      // (test/storage_tools_row_test.dart). With the StikDebug fallback row
-      // removed, the BIOS checker is the third row, index 2, checked below.
-      // Remove duplicate games is fifth (index 4), the Cheats &
-      // Enhancements catalogue is sixth (index 5, docs/ENHANCEMENTS.md), and
-      // the in-game menu shortcut is seventh (index 6).
-      expect(key.currentState!.getItemCount(), 7);
+      // RewindBox Center sits at index 0 at the very top of Tools, followed by
+      // Pairing (1), NeoSwap (2), BIOS checker (3), Storage analysis (4),
+      // Remove duplicate games (5), Cheats & Enhancements (6), and the
+      // in-game menu shortcut (7).
+      expect(key.currentState!.getItemCount(), 8);
       expect(find.text(english['biosCheckerTitle']!), findsOneWidget);
       expect(find.text(english['biosCheckerSubtitle']!), findsOneWidget);
 
-      key.currentState!.selectItem(2);
+      key.currentState!.selectItem(3);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
       expect(find.byType(LibretroBiosCheckerScreen), findsOneWidget);
       debugDefaultTargetPlatformOverride = null;
     });
 
-    testWidgets('other platforms keep three tools and no BIOS checker', (tester) async {
+    testWidgets('other platforms keep four tools and no BIOS checker', (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
       final key = await pumpTools(tester);
-      expect(key.currentState!.getItemCount(), 3);
+      expect(key.currentState!.getItemCount(), 4);
       expect(find.text(english['biosCheckerTitle']!), findsNothing);
-      key.currentState!.selectItem(2);
+      key.currentState!.selectItem(3);
       await tester.pump();
       expect(find.byType(LibretroBiosCheckerScreen), findsNothing);
       debugDefaultTargetPlatformOverride = null;

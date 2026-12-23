@@ -10,17 +10,20 @@ import 'package:neostation/l10n/enhancements_locale.dart';
 import 'package:neostation/l10n/in_game_menu_shortcut_locale.dart';
 import 'package:neostation/l10n/libretro_locale.dart';
 import 'package:neostation/l10n/neoswap_locale.dart';
+import 'package:neostation/l10n/rewindbox_center_locale.dart';
 import 'package:neostation/l10n/storage_locale.dart';
 import 'package:neostation/screens/enhancements/enhancements_catalog_screen.dart';
 import 'package:neostation/screens/libretro/libretro_bios_checker_screen.dart';
 import 'package:neostation/screens/settings_screen/duplicate_games_screen.dart';
 import 'package:neostation/screens/settings_screen/in_game_menu_shortcut_screen.dart';
 import 'package:neostation/screens/settings_screen/neoswap_dialog.dart';
+import 'package:neostation/screens/settings_screen/rewindbox_center_screen.dart';
 import 'package:neostation/screens/storage/storage_audit_screen.dart';
 import 'package:neostation/l10n/pairing_file_locale.dart';
 import 'package:neostation/services/in_game_menu_shortcut_service.dart';
 import 'package:neostation/services/logger_service.dart';
 import 'package:neostation/services/pairing_file_service.dart';
+import 'package:neostation/services/rewindbox_center_service.dart';
 import 'package:neostation/widgets/custom_notification.dart';
 
 import 'settings_title.dart';
@@ -49,10 +52,12 @@ class ToolsSettingsContentState extends State<ToolsSettingsContent> {
   bool _hasPairingFile = false;
   bool _isImportingPairingFile = false;
   InGameMenuShortcutConfig? _menuShortcutConfig;
+  RewindBoxCenterSettings? _centerSettings;
 
   @override
   void initState() {
     super.initState();
+    _refreshCenterState();
     _refreshPairingState();
     if (_showInGameMenuShortcut) {
       _refreshMenuShortcutState();
@@ -79,21 +84,42 @@ class ToolsSettingsContentState extends State<ToolsSettingsContent> {
       defaultTargetPlatform == TargetPlatform.iOS;
 
   /// Index of the cross-platform "Remove duplicate games" row: immediately
-  /// after "Storage analysis and cleanup" on iOS (index 4), and after NeoSwap
-  /// on other platforms (index 2).
-  int get _duplicateGamesIndex => _showStorageAudit ? 4 : 2;
+  /// after "Storage analysis and cleanup" on iOS (index 5), and after NeoSwap
+  /// on other platforms (index 3).
+  int get _duplicateGamesIndex => _showStorageAudit ? 5 : 3;
 
-  /// Pairing, NeoSwap and duplicate games cleaner everywhere; the BIOS checker
-  /// third, the storage analysis fourth, duplicate games fifth, the Cheats &
-  /// Enhancements catalogue sixth, and the in-game menu shortcut seventh, on
-  /// iOS. The StikDebug fallback row was removed: the integrated helper is the
-  /// only JIT method.
-  int getItemCount() => _showBiosChecker ? 7 : 3;
+  /// RewindBox Center sits at the very top (index 0) on every platform,
+  /// followed by Pairing, NeoSwap and duplicate games everywhere; on iOS, the
+  /// BIOS checker is fourth (index 3), storage analysis fifth (index 4),
+  /// duplicate games sixth (index 5), the Cheats & Enhancements catalogue
+  /// seventh (index 6), and the in-game menu shortcut eighth (index 7). The
+  /// StikDebug fallback row was removed: the integrated helper is the only
+  /// JIT method.
+  int getItemCount() => _showBiosChecker ? 8 : 4;
 
   final List<GlobalKey> _rowKeys = List<GlobalKey>.generate(
-    7,
+    8,
     (_) => GlobalKey(),
   );
+
+  Future<void> _refreshCenterState() async {
+    try {
+      final settings = await RewindBoxCenterService.loadSettings();
+      if (!mounted) return;
+      setState(() => _centerSettings = settings);
+    } catch (_) {
+      // Keep default subtitle if SharedPreferences is unavailable in minimal test hosts.
+    }
+  }
+
+  Future<void> _openRewindBoxCenter() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const RewindBoxCenterScreen()),
+    );
+    if (mounted) {
+      await _refreshCenterState();
+    }
+  }
 
   void _openNeoSwap() {
     showDialog<void>(context: context, builder: (_) => const NeoSwapDialog());
@@ -159,11 +185,11 @@ class ToolsSettingsContentState extends State<ToolsSettingsContent> {
   }
 
   void selectItem(int index) {
-    if (index == 6 && _showInGameMenuShortcut) {
+    if (index == 7 && _showInGameMenuShortcut) {
       _openInGameMenuShortcut();
       return;
     }
-    if (index == 5 && _showEnhancements) {
+    if (index == 6 && _showEnhancements) {
       _openEnhancements();
       return;
     }
@@ -171,20 +197,24 @@ class ToolsSettingsContentState extends State<ToolsSettingsContent> {
       _openDuplicateGamesCleaner();
       return;
     }
-    if (index == 3 && _showStorageAudit) {
+    if (index == 4 && _showStorageAudit) {
       _openStorageAudit();
       return;
     }
-    if (index == 2 && _showBiosChecker) {
+    if (index == 3 && _showBiosChecker) {
       _openBiosChecker();
       return;
     }
-    if (index == 1) {
+    if (index == 2) {
       _openNeoSwap();
       return;
     }
-    if (index == 0) {
+    if (index == 1) {
       _importOrReplacePairingFile();
+      return;
+    }
+    if (index == 0) {
+      _openRewindBoxCenter();
     }
   }
 
@@ -283,10 +313,43 @@ class ToolsSettingsContentState extends State<ToolsSettingsContent> {
     }
   }
 
+  String _centerSubtitle(BuildContext context) {
+    final settings = _centerSettings;
+    if (settings == null || !settings.hasLinkedFolder) {
+      return RewindBoxCenterLocale.text(
+        context,
+        RewindBoxCenterLocale.toolSubtitleNotConfigured,
+      );
+    }
+    final provider = switch (settings.providerHint) {
+      CloudProviderHint.icloud => RewindBoxCenterLocale.text(
+        context,
+        RewindBoxCenterLocale.providerICloud,
+      ),
+      CloudProviderHint.googleDrive => RewindBoxCenterLocale.text(
+        context,
+        RewindBoxCenterLocale.providerGoogleDrive,
+      ),
+      CloudProviderHint.files => RewindBoxCenterLocale.text(
+        context,
+        RewindBoxCenterLocale.providerFiles,
+      ),
+    };
+    return RewindBoxCenterLocale.format(
+      context,
+      settings.keepLocalAndCloud
+          ? RewindBoxCenterLocale.toolSubtitleSyncOn
+          : RewindBoxCenterLocale.toolSubtitleReady,
+      {'folder': settings.folderDisplayName, 'provider': provider},
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final pairingSelected =
+    final centerSelected =
         widget.isContentFocused && widget.selectedContentIndex == 0;
+    final pairingSelected =
+        widget.isContentFocused && widget.selectedContentIndex == 1;
 
     final pairingStatus = !_pairingStateLoaded
         ? PairingFileLocale.get(context, PairingFileLocale.checking)
@@ -315,6 +378,19 @@ class ToolsSettingsContentState extends State<ToolsSettingsContent> {
             children: [
               SettingsCardRow(
                 key: _rowKeys[0],
+                icon: Symbols.cloud_sync_rounded,
+                title: RewindBoxCenterLocale.text(
+                  context,
+                  RewindBoxCenterLocale.toolTitle,
+                ),
+                subtitle: _centerSubtitle(context),
+                subtitleMaxLines: 4,
+                selected: centerSelected,
+                onTap: _openRewindBoxCenter,
+                trailing: const Icon(Icons.chevron_right),
+              ),
+              SettingsCardRow(
+                key: _rowKeys[1],
                 icon: Symbols.key_rounded,
                 title: PairingFileLocale.get(context, PairingFileLocale.title),
                 subtitle: '$pairingStatus — $pairingDescription',
@@ -337,32 +413,32 @@ class ToolsSettingsContentState extends State<ToolsSettingsContent> {
                       ),
               ),
               SettingsCardRow(
-                key: _rowKeys[1],
+                key: _rowKeys[2],
                 icon: Icons.memory,
                 title: NeoSwapLocale.get(context, 'title'),
                 subtitle: NeoSwapLocale.get(context, 'scope'),
                 subtitleMaxLines: 4,
                 selected:
-                    widget.isContentFocused && widget.selectedContentIndex == 1,
+                    widget.isContentFocused && widget.selectedContentIndex == 2,
                 onTap: _openNeoSwap,
                 trailing: const Icon(Icons.chevron_right),
               ),
               if (_showBiosChecker)
                 SettingsCardRow(
-                  key: _rowKeys[2],
+                  key: _rowKeys[3],
                   icon: Symbols.fact_check_rounded,
                   title: LibretroLocale.text(context, 'biosCheckerTitle'),
                   subtitle: LibretroLocale.text(context, 'biosCheckerSubtitle'),
                   subtitleMaxLines: 4,
                   selected:
                       widget.isContentFocused &&
-                      widget.selectedContentIndex == 2,
+                      widget.selectedContentIndex == 3,
                   onTap: _openBiosChecker,
                   trailing: const Icon(Icons.chevron_right),
                 ),
               if (_showStorageAudit)
                 SettingsCardRow(
-                  key: _rowKeys[3],
+                  key: _rowKeys[4],
                   icon: Symbols.storage_rounded,
                   title: StorageLocale.text(context, StorageLocale.toolTitle),
                   subtitle: StorageLocale.text(
@@ -372,7 +448,7 @@ class ToolsSettingsContentState extends State<ToolsSettingsContent> {
                   subtitleMaxLines: 4,
                   selected:
                       widget.isContentFocused &&
-                      widget.selectedContentIndex == 3,
+                      widget.selectedContentIndex == 4,
                   onTap: _openStorageAudit,
                   trailing: const Icon(Icons.chevron_right),
                 ),
@@ -396,7 +472,7 @@ class ToolsSettingsContentState extends State<ToolsSettingsContent> {
               ),
               if (_showEnhancements)
                 SettingsCardRow(
-                  key: _rowKeys[5],
+                  key: _rowKeys[6],
                   icon: Symbols.auto_fix_high_rounded,
                   title: EnhancementsLocale.text(
                     context,
@@ -409,13 +485,13 @@ class ToolsSettingsContentState extends State<ToolsSettingsContent> {
                   subtitleMaxLines: 4,
                   selected:
                       widget.isContentFocused &&
-                      widget.selectedContentIndex == 5,
+                      widget.selectedContentIndex == 6,
                   onTap: _openEnhancements,
                   trailing: const Icon(Icons.chevron_right),
                 ),
               if (_showInGameMenuShortcut)
                 SettingsCardRow(
-                  key: _rowKeys[6],
+                  key: _rowKeys[7],
                   icon: Symbols.gamepad_rounded,
                   title: InGameMenuShortcutLocale.text(
                     context,
@@ -441,7 +517,7 @@ class ToolsSettingsContentState extends State<ToolsSettingsContent> {
                   subtitleMaxLines: 4,
                   selected:
                       widget.isContentFocused &&
-                      widget.selectedContentIndex == 6,
+                      widget.selectedContentIndex == 7,
                   onTap: _openInGameMenuShortcut,
                   trailing: const Icon(Icons.chevron_right),
                 ),

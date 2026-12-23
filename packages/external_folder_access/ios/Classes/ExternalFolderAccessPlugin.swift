@@ -33,6 +33,12 @@ public class ExternalFolderAccessPlugin: NSObject, FlutterPlugin, UIDocumentPick
         label: "com.rewindbox.audioSession",
         qos: .userInitiated
     )
+    /// Dedicated serial queue for NSFileCoordinator I/O against iCloud Drive
+    /// and Google Drive folders exposed via the Files app.
+    private static let cloudIOQueue = DispatchQueue(
+        label: "com.rewindbox.cloudIO",
+        qos: .userInitiated
+    )
     private let retroArchHandoff = RetroArchURLHandoff()
     private var retroArchBackgroundTask = UIBackgroundTaskIdentifier.invalid
     private var incomingUrlReady = false
@@ -128,6 +134,12 @@ public class ExternalFolderAccessPlugin: NSObject, FlutterPlugin, UIDocumentPick
             clearBookmark(key: Self.bookmarkKey(from: call), result: result)
         case "moveBookmark":
             moveBookmark(call: call, result: result)
+        case "coordinatedInspectFile":
+            coordinatedInspectFile(call: call, result: result)
+        case "coordinatedReplaceFile":
+            coordinatedReplaceFile(call: call, result: result)
+        case "coordinatedCopyOutFile":
+            coordinatedCopyOutFile(call: call, result: result)
         case "openInMenu":
             openInMenu(call: call, result: result)
         case "openRawUrl":
@@ -410,6 +422,275 @@ public class ExternalFolderAccessPlugin: NSObject, FlutterPlugin, UIDocumentPick
             }
         }
         result(true)
+    }
+
+    // MARK: - Coordinated Cloud Folder I/O (iCloud Drive / Google Drive via Files)
+
+    private static func validatedRelativePath(_ raw: String) -> String? {
+        if raw.isEmpty || raw.hasPrefix("/") || raw.contains("\\") || raw.contains("\0") {
+            return nil
+        }
+        let parts = raw.split(separator: "/", omittingEmptySubsequences: false)
+        if parts.isEmpty { return nil }
+        for part in parts {
+            if part.isEmpty || part == "." || part == ".." {
+                return nil
+            }
+        }
+        return raw
+    }
+
+    /// Resolves a bookmark safely for the duration of a single background I/O
+    /// call. The caller MUST call `stopAccessingSecurityScopedResource()` on
+    /// the returned URL when done.
+    private static func acquireBookmarkFolder(for key: String) throws -> URL {
+        let defaultsKey = Self.bookmarkDefaultsKey(for: key)
+        guard let bookmarkData = UserDefaults.standard.data(forKey: defaultsKey) else {
+            throw NSError(
+                domain: "RewindBoxCloudIO",
+                code: 10,
+                userInfo: [NSLocalizedDescriptionKey: "No linked cloud folder for key '\(key)'."]
+            )
+        }
+        var isStale = false
+        let url = try URL(
+            resolvingBookmarkData: bookmarkData,
+            options: [.withoutUI],
+            relativeTo: nil,
+            bookmarkDataIsStale: &isStale
+        )
+        guard url.startAccessingSecurityScopedResource() else {
+            throw NSError(
+                domain: "RewindBoxCloudIO",
+                code: 11,
+                userInfo: [NSLocalizedDescriptionKey: "Access to the linked cloud folder was denied."]
+            )
+        }
+        if isStale,
+           let refreshed = try? url.bookmarkData(
+               options: [],
+               includingResourceValuesForKeys: nil,
+               relativeTo: nil
+           ) {
+            UserDefaults.standard.set(refreshed, forKey: defaultsKey)
+        }
+        return url
+    }
+
+    private static func validatedChildURL(in folderURL: URL, relativePath: String) throws -> URL {
+        guard let clean = validatedRelativePath(relativePath) else {
+            throw NSError(
+                domain: "RewindBoxCloudIO",
+                code: 12,
+                userInfo: [NSLocalizedDescriptionKey: "Invalid relative cloud path."]
+            )
+        }
+        let root = folderURL.standardizedFileURL
+        let candidate = root.appendingPathComponent(clean).standardizedFileURL
+        let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
+        guard candidate.path.hasPrefix(prefix) else {
+            throw NSError(
+                domain: "RewindBoxCloudIO",
+                code: 13,
+                userInfo: [NSLocalizedDescriptionKey: "Cloud path escapes the linked folder."]
+            )
+        }
+        return candidate
+    }
+
+    private static func iCloudPlaceholderURL(for targetURL: URL) -> URL {
+        let parent = targetURL.deletingLastPathComponent()
+        let name = targetURL.lastPathComponent
+        return parent.appendingPathComponent(".\(name).icloud")
+    }
+
+    private func coordinatedInspectFile(call: FlutterMethodCall, result: @escaping FlutterResult) {
+        guard let args = call.arguments as? [String: Any],
+              let key = args["key"] as? String, !key.isEmpty,
+              let relativePath = args["relativePath"] as? String else {
+            result(FlutterError(code: "INVALID_ARGS", message: "key and relativePath are required", details: nil))
+            return
+        }
+        Self.cloudIOQueue.async {
+            let fm = FileManager.default
+            do {
+                let folder = try Self.acquireBookmarkFolder(for: key)
+                defer { folder.stopAccessingSecurityScopedResource() }
+                let target = try Self.validatedChildURL(in: folder, relativePath: relativePath)
+                let placeholder = Self.iCloudPlaceholderURL(for: target)
+                let existsLocally = fm.fileExists(atPath: target.path)
+                let existsPlaceholder = !existsLocally && fm.fileExists(atPath: placeholder.path)
+                guard existsLocally || existsPlaceholder else {
+                    DispatchQueue.main.async {
+                        result([
+                            "exists": false,
+                            "isUbiquitous": false,
+                            "isDownloaded": false,
+                            "sizeBytes": 0,
+                            "modifiedMs": 0,
+                            "path": target.path,
+                        ])
+                    }
+                    return
+                }
+                let inspectURL = existsLocally ? target : placeholder
+                let values = try? inspectURL.resourceValues(forKeys: [
+                    .fileSizeKey,
+                    .contentModificationDateKey,
+                    .isUbiquitousItemKey,
+                    .ubiquitousItemDownloadingStatusKey,
+                ])
+                let isUbiquitous = (values?.isUbiquitousItem ?? false) || existsPlaceholder
+                let status = values?.ubiquitousItemDownloadingStatus
+                let isDownloaded: Bool
+                if existsPlaceholder {
+                    isDownloaded = false
+                } else if isUbiquitous {
+                    isDownloaded = (status == .current || status == .downloaded || status == nil)
+                } else {
+                    isDownloaded = true
+                }
+                let sizeBytes = values?.fileSize ?? 0
+                let modifiedMs = Int((values?.contentModificationDate?.timeIntervalSince1970 ?? 0) * 1000.0)
+                DispatchQueue.main.async {
+                    result([
+                        "exists": true,
+                        "isUbiquitous": isUbiquitous,
+                        "isDownloaded": isDownloaded,
+                        "sizeBytes": sizeBytes,
+                        "modifiedMs": modifiedMs,
+                        "path": target.path,
+                    ])
+                }
+            } catch {
+                let ns = error as NSError
+                DispatchQueue.main.async {
+                    result(FlutterError(code: "CLOUD_INSPECT_FAILED", message: ns.localizedDescription, details: nil))
+                }
+            }
+        }
+    }
+
+    private func coordinatedReplaceFile(call: FlutterMethodCall, result: @escaping FlutterResult) {
+        guard let args = call.arguments as? [String: Any],
+              let key = args["key"] as? String, !key.isEmpty,
+              let relativePath = args["relativePath"] as? String,
+              let sourcePath = args["sourcePath"] as? String, !sourcePath.isEmpty else {
+            result(FlutterError(code: "INVALID_ARGS", message: "key, relativePath and sourcePath are required", details: nil))
+            return
+        }
+        Self.cloudIOQueue.async {
+            let fm = FileManager.default
+            do {
+                let sourceURL = URL(fileURLWithPath: sourcePath)
+                guard fm.fileExists(atPath: sourceURL.path) else {
+                    throw NSError(
+                        domain: "RewindBoxCloudIO",
+                        code: 14,
+                        userInfo: [NSLocalizedDescriptionKey: "Source backup file does not exist."]
+                    )
+                }
+                let folder = try Self.acquireBookmarkFolder(for: key)
+                defer { folder.stopAccessingSecurityScopedResource() }
+                let target = try Self.validatedChildURL(in: folder, relativePath: relativePath)
+                let parent = target.deletingLastPathComponent()
+                if !fm.fileExists(atPath: parent.path) {
+                    try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+                }
+                let tempURL = parent.appendingPathComponent(".rewindbox-tmp-\(UUID().uuidString)")
+                defer {
+                    if fm.fileExists(atPath: tempURL.path) {
+                        try? fm.removeItem(at: tempURL)
+                    }
+                }
+                try fm.copyItem(at: sourceURL, to: tempURL)
+                var coordError: NSError?
+                var replaceError: Error?
+                NSFileCoordinator().coordinate(
+                    writingItemAt: target,
+                    options: .forReplacing,
+                    error: &coordError
+                ) { coordinatedURL in
+                    do {
+                        if fm.fileExists(atPath: coordinatedURL.path) {
+                            do {
+                                _ = try fm.replaceItemAt(coordinatedURL, withItemAt: tempURL)
+                            } catch {
+                                try fm.removeItem(at: coordinatedURL)
+                                try fm.moveItem(at: tempURL, to: coordinatedURL)
+                            }
+                        } else {
+                            try fm.moveItem(at: tempURL, to: coordinatedURL)
+                        }
+                    } catch {
+                        replaceError = error
+                    }
+                }
+                if let err = coordError ?? (replaceError as NSError?) {
+                    throw err
+                }
+                DispatchQueue.main.async { result(true) }
+            } catch {
+                let ns = error as NSError
+                DispatchQueue.main.async {
+                    result(FlutterError(code: "CLOUD_WRITE_FAILED", message: ns.localizedDescription, details: nil))
+                }
+            }
+        }
+    }
+
+    private func coordinatedCopyOutFile(call: FlutterMethodCall, result: @escaping FlutterResult) {
+        guard let args = call.arguments as? [String: Any],
+              let key = args["key"] as? String, !key.isEmpty,
+              let relativePath = args["relativePath"] as? String,
+              let destinationPath = args["destinationPath"] as? String, !destinationPath.isEmpty else {
+            result(FlutterError(code: "INVALID_ARGS", message: "key, relativePath and destinationPath are required", details: nil))
+            return
+        }
+        Self.cloudIOQueue.async {
+            let fm = FileManager.default
+            do {
+                let folder = try Self.acquireBookmarkFolder(for: key)
+                defer { folder.stopAccessingSecurityScopedResource() }
+                let target = try Self.validatedChildURL(in: folder, relativePath: relativePath)
+                let placeholder = Self.iCloudPlaceholderURL(for: target)
+                let values = try? target.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey])
+                if fm.fileExists(atPath: placeholder.path) ||
+                    (values?.isUbiquitousItem == true && values?.ubiquitousItemDownloadingStatus == .notDownloaded) {
+                    try? fm.startDownloadingUbiquitousItem(at: target)
+                }
+                let destURL = URL(fileURLWithPath: destinationPath)
+                let destParent = destURL.deletingLastPathComponent()
+                if !fm.fileExists(atPath: destParent.path) {
+                    try fm.createDirectory(at: destParent, withIntermediateDirectories: true)
+                }
+                var coordError: NSError?
+                var copyError: Error?
+                NSFileCoordinator().coordinate(
+                    readingItemAt: target,
+                    options: [],
+                    error: &coordError
+                ) { coordinatedURL in
+                    do {
+                        if fm.fileExists(atPath: destURL.path) {
+                            try fm.removeItem(at: destURL)
+                        }
+                        try fm.copyItem(at: coordinatedURL, to: destURL)
+                    } catch {
+                        copyError = error
+                    }
+                }
+                if let err = coordError ?? (copyError as NSError?) {
+                    throw err
+                }
+                DispatchQueue.main.async { result(destURL.path) }
+            } catch {
+                let ns = error as NSError
+                DispatchQueue.main.async {
+                    result(FlutterError(code: "CLOUD_READ_FAILED", message: ns.localizedDescription, details: nil))
+                }
+            }
+        }
     }
 
     /// Reacquire only a matching security scope for the entire coordinated

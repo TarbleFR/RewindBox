@@ -1,0 +1,831 @@
+import 'dart:async';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:material_symbols_icons/symbols.dart';
+
+import '../../l10n/rewindbox_center_locale.dart';
+import '../../services/rewindbox_center_service.dart';
+import '../../widgets/custom_notification.dart';
+import '../libretro/libretro_skin_manager_screen.dart';
+
+/// Settings › Tools › "RewindBox Center".
+///
+/// Centralizes Cloud backup and restore for RewindBox saves, save states, and
+/// configuration using an iOS security-scoped folder bookmark pointing to
+/// iCloud Drive or Google Drive via Apple Files (no paid iCloud entitlement,
+/// no OAuth client ID, 100% compatible with SideStore/AltStore).
+class RewindBoxCenterScreen extends StatefulWidget {
+  const RewindBoxCenterScreen({super.key});
+
+  @override
+  State<RewindBoxCenterScreen> createState() => _RewindBoxCenterScreenState();
+}
+
+class _RewindBoxCenterScreenState extends State<RewindBoxCenterScreen>
+    with LibretroPageNavigation<RewindBoxCenterScreen> {
+  RewindBoxCenterSettings _settings = const RewindBoxCenterSettings();
+  RewindBoxBackupSummary? _cloudSummary;
+  RewindBoxCenterProgress? _progress;
+  bool _loaded = false;
+  bool _inspecting = false;
+  bool _working = false;
+
+  String _t(String key) => RewindBoxCenterLocale.text(context, key);
+  String _tf(String key, Map<String, Object?> params) =>
+      RewindBoxCenterLocale.format(context, key, params);
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    final settings = await RewindBoxCenterService.loadSettings();
+    if (!mounted) return;
+    setState(() {
+      _settings = settings;
+      _loaded = true;
+    });
+    if (settings.hasLinkedFolder) {
+      await _refreshCloudSummary();
+    }
+  }
+
+  Future<void> _refreshCloudSummary() async {
+    if (!_settings.hasLinkedFolder || _inspecting) return;
+    setState(() => _inspecting = true);
+    try {
+      final summary = await RewindBoxCenterService.inspectCloudBackup();
+      if (!mounted) return;
+      setState(() => _cloudSummary = summary);
+    } on RewindBoxCenterException catch (error) {
+      if (!mounted) return;
+      AppNotification.showNotification(
+        context,
+        _localizedError(error),
+        type: NotificationType.error,
+      );
+    } catch (error) {
+      if (!mounted) return;
+      AppNotification.showNotification(
+        context,
+        _tf(RewindBoxCenterLocale.errorGeneric, {'detail': error}),
+        type: NotificationType.error,
+      );
+    } finally {
+      if (mounted) setState(() => _inspecting = false);
+    }
+  }
+
+  String _providerLabel(CloudProviderHint provider) {
+    switch (provider) {
+      case CloudProviderHint.icloud:
+        return _t(RewindBoxCenterLocale.providerICloud);
+      case CloudProviderHint.googleDrive:
+        return _t(RewindBoxCenterLocale.providerGoogleDrive);
+      case CloudProviderHint.files:
+        return _t(RewindBoxCenterLocale.providerFiles);
+    }
+  }
+
+  String _formatBytes(int bytes) {
+    if (bytes <= 0) return '0 B';
+    const units = <String>['B', 'KB', 'MB', 'GB'];
+    var value = bytes.toDouble();
+    var unit = 0;
+    while (value >= 1024 && unit < units.length - 1) {
+      value /= 1024;
+      unit++;
+    }
+    return unit == 0
+        ? '${value.round()} ${units[unit]}'
+        : '${value.toStringAsFixed(value >= 10 ? 1 : 2)} ${units[unit]}';
+  }
+
+  String _formatUtc(String? raw) {
+    if (raw == null || raw.isEmpty) return '—';
+    final parsed = DateTime.tryParse(raw)?.toLocal();
+    if (parsed == null) return raw;
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${parsed.year}-${two(parsed.month)}-${two(parsed.day)} '
+        '${two(parsed.hour)}:${two(parsed.minute)}';
+  }
+
+  String _phaseLabel(RewindBoxCenterPhase phase) {
+    switch (phase) {
+      case RewindBoxCenterPhase.scanning:
+        return _t(RewindBoxCenterLocale.phaseScanning);
+      case RewindBoxCenterPhase.archiving:
+        return _t(RewindBoxCenterLocale.phaseArchiving);
+      case RewindBoxCenterPhase.uploading:
+        return _t(RewindBoxCenterLocale.phaseUploading);
+      case RewindBoxCenterPhase.downloading:
+        return _t(RewindBoxCenterLocale.phaseDownloading);
+      case RewindBoxCenterPhase.verifying:
+        return _t(RewindBoxCenterLocale.phaseVerifying);
+      case RewindBoxCenterPhase.restoring:
+        return _t(RewindBoxCenterLocale.phaseRestoring);
+    }
+  }
+
+  String _localizedError(RewindBoxCenterException error) {
+    switch (error.code) {
+      case 'noFolder':
+        return _t(RewindBoxCenterLocale.errorNoFolder);
+      case 'noCategories':
+        return _t(RewindBoxCenterLocale.errorNoCategories);
+      case 'accessLost':
+        return _t(RewindBoxCenterLocale.errorAccessLost);
+      case 'backupMissing':
+        return _t(RewindBoxCenterLocale.errorBackupMissing);
+      case 'invalidArchive':
+      case 'unsupportedVersion':
+      case 'corruptArchive':
+        return _t(RewindBoxCenterLocale.errorInvalidArchive);
+      case 'checksumMismatch':
+        return _t(RewindBoxCenterLocale.errorChecksum);
+      case 'busy':
+        return _t(RewindBoxCenterLocale.errorBusy);
+      default:
+        return _tf(RewindBoxCenterLocale.errorGeneric, {
+          'detail': error.detail.isEmpty ? error.code : error.detail,
+        });
+    }
+  }
+
+  Future<void> _linkFolder(CloudProviderHint preferredProvider) async {
+    if (_working) return;
+    final providerName = _providerLabel(preferredProvider);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(
+          _tf(RewindBoxCenterLocale.pickerHintTitle, {
+            'provider': providerName,
+          }),
+        ),
+        content: Text(
+          _tf(RewindBoxCenterLocale.pickerHintBody, {'provider': providerName}),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(_t(RewindBoxCenterLocale.cancel)),
+          ),
+          FilledButton.icon(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            icon: const Icon(Symbols.folder_open_rounded, size: 18),
+            label: Text(_t(RewindBoxCenterLocale.continueToPicker)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    try {
+      final updated = await RewindBoxCenterService.pickCloudFolder(
+        preferredProvider: preferredProvider,
+      );
+      if (updated == null || !mounted) return;
+      setState(() {
+        _settings = updated;
+        _cloudSummary = null;
+      });
+      AppNotification.showNotification(
+        context,
+        _tf(RewindBoxCenterLocale.folderLinked, {
+          'folder': updated.folderDisplayName,
+          'provider': _providerLabel(updated.providerHint),
+        }),
+        type: NotificationType.success,
+      );
+      await _refreshCloudSummary();
+    } catch (error) {
+      if (!mounted) return;
+      AppNotification.showNotification(
+        context,
+        _tf(RewindBoxCenterLocale.errorGeneric, {'detail': error}),
+        type: NotificationType.error,
+      );
+    }
+  }
+
+  Future<void> _unlinkFolder() async {
+    if (_working) return;
+    final updated = await RewindBoxCenterService.unlinkCloudFolder();
+    if (!mounted) return;
+    setState(() {
+      _settings = updated;
+      _cloudSummary = null;
+    });
+    AppNotification.showNotification(
+      context,
+      _t(RewindBoxCenterLocale.folderUnlinked),
+      type: NotificationType.info,
+    );
+  }
+
+  Future<void> _toggleKeepLocalAndCloud(bool enabled) async {
+    if (_working || !_settings.hasLinkedFolder) return;
+    final updated = await RewindBoxCenterService.setKeepLocalAndCloud(enabled);
+    if (!mounted) return;
+    setState(() => _settings = updated);
+  }
+
+  Future<void> _toggleCategory({
+    bool? includeSaves,
+    bool? includeSavestates,
+    bool? includeConfig,
+  }) async {
+    if (_working) return;
+    final updated = await RewindBoxCenterService.setIncludedCategories(
+      includeSaves: includeSaves,
+      includeSavestates: includeSavestates,
+      includeConfig: includeConfig,
+    );
+    if (!mounted) return;
+    setState(() => _settings = updated);
+  }
+
+  Future<void> _createOrReplaceBackup() async {
+    if (_working) return;
+    setState(() {
+      _working = true;
+      _progress = const RewindBoxCenterProgress(
+        phase: RewindBoxCenterPhase.scanning,
+        completed: 0,
+        total: 0,
+      );
+    });
+    try {
+      final result = await RewindBoxCenterService.createOrUpdateBackup(
+        onProgress: (p) {
+          if (!mounted) return;
+          setState(() => _progress = p);
+        },
+      );
+      final latest = await RewindBoxCenterService.loadSettings();
+      if (!mounted) return;
+      setState(() {
+        _settings = latest;
+        _cloudSummary = result.summary;
+      });
+      AppNotification.showNotification(
+        context,
+        _tf(
+          result.replacedPrevious
+              ? RewindBoxCenterLocale.backupReplaced
+              : RewindBoxCenterLocale.backupDone,
+          {'size': _formatBytes(result.bytesWritten)},
+        ),
+        type: NotificationType.success,
+      );
+    } on RewindBoxCenterException catch (error) {
+      if (!mounted) return;
+      AppNotification.showNotification(
+        context,
+        _localizedError(error),
+        type: NotificationType.error,
+      );
+    } catch (error) {
+      if (!mounted) return;
+      AppNotification.showNotification(
+        context,
+        _tf(RewindBoxCenterLocale.errorGeneric, {'detail': error}),
+        type: NotificationType.error,
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _working = false;
+          _progress = null;
+        });
+      }
+    }
+  }
+
+  Future<Set<BackupCategory>?> _askRestoreCategories(String sourceLabel) {
+    return showDialog<Set<BackupCategory>>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(_t(RewindBoxCenterLocale.restoreDialogTitle)),
+        content: Text(
+          _tf(RewindBoxCenterLocale.restoreDialogBody, {'source': sourceLabel}),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text(_t(RewindBoxCenterLocale.cancel)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(
+              dialogContext,
+            ).pop(const <BackupCategory>{BackupCategory.config}),
+            child: Text(_t(RewindBoxCenterLocale.restoreConfigOnly)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(
+              const <BackupCategory>{
+                BackupCategory.saves,
+                BackupCategory.savestates,
+              },
+            ),
+            child: Text(_t(RewindBoxCenterLocale.restoreSavesOnly)),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(
+              const <BackupCategory>{
+                BackupCategory.saves,
+                BackupCategory.savestates,
+                BackupCategory.config,
+              },
+            ),
+            child: Text(_t(RewindBoxCenterLocale.restoreAll)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _restoreFromCloud() async {
+    if (_working || !_settings.hasLinkedFolder) return;
+    final categories = await _askRestoreCategories(_settings.folderDisplayName);
+    if (categories == null || !mounted) return;
+
+    setState(() {
+      _working = true;
+      _progress = const RewindBoxCenterProgress(
+        phase: RewindBoxCenterPhase.downloading,
+        completed: 0,
+        total: 1,
+      );
+    });
+    try {
+      final result = await RewindBoxCenterService.restoreFromCloud(
+        categories: categories,
+        onProgress: (p) {
+          if (!mounted) return;
+          setState(() => _progress = p);
+        },
+      );
+      if (!mounted) return;
+      _showRestoreSuccess(result);
+    } on RewindBoxCenterException catch (error) {
+      if (!mounted) return;
+      AppNotification.showNotification(
+        context,
+        _localizedError(error),
+        type: NotificationType.error,
+      );
+    } catch (error) {
+      if (!mounted) return;
+      AppNotification.showNotification(
+        context,
+        _tf(RewindBoxCenterLocale.errorGeneric, {'detail': error}),
+        type: NotificationType.error,
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _working = false;
+          _progress = null;
+        });
+      }
+    }
+  }
+
+  Future<void> _restoreFromFile() async {
+    if (_working) return;
+    final picked = await FilePicker.pickFiles(
+      type: FileType.any,
+      allowMultiple: false,
+    );
+    final selectedPath = picked?.files.singleOrNull?.path;
+    if (selectedPath == null || selectedPath.isEmpty || !mounted) return;
+
+    try {
+      final summary = await RewindBoxCenterService.inspectLocalArchive(
+        selectedPath,
+      );
+      if (!mounted) return;
+      final categories = await _askRestoreCategories(summary.sourceLabel);
+      if (categories == null || !mounted) return;
+
+      setState(() {
+        _working = true;
+        _progress = const RewindBoxCenterProgress(
+          phase: RewindBoxCenterPhase.verifying,
+          completed: 0,
+          total: 1,
+        );
+      });
+      final result = await RewindBoxCenterService.restoreFromLocalFile(
+        archivePath: selectedPath,
+        categories: categories,
+        onProgress: (p) {
+          if (!mounted) return;
+          setState(() => _progress = p);
+        },
+      );
+      if (!mounted) return;
+      _showRestoreSuccess(result);
+    } on RewindBoxCenterException catch (error) {
+      if (!mounted) return;
+      AppNotification.showNotification(
+        context,
+        _localizedError(error),
+        type: NotificationType.error,
+      );
+    } catch (error) {
+      if (!mounted) return;
+      AppNotification.showNotification(
+        context,
+        _tf(RewindBoxCenterLocale.errorGeneric, {'detail': error}),
+        type: NotificationType.error,
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _working = false;
+          _progress = null;
+        });
+      }
+    }
+  }
+
+  void _showRestoreSuccess(RewindBoxRestoreResult result) {
+    final message = _tf(RewindBoxCenterLocale.restoreDone, {
+      'files': result.restoredFiles,
+    });
+    final full = result.restoredDatabase || result.restoredPrefsKeys > 0
+        ? '$message ${_t(RewindBoxCenterLocale.restoreDoneRestartHint)}'
+        : message;
+    AppNotification.showNotification(
+      context,
+      full,
+      type: NotificationType.success,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return libretroPage(
+      Scaffold(
+        appBar: AppBar(
+          title: Text(_t(RewindBoxCenterLocale.screenTitle)),
+          actions: [
+            if (_settings.hasLinkedFolder)
+              IconButton(
+                tooltip: _t(RewindBoxCenterLocale.refresh),
+                onPressed: (_working || _inspecting)
+                    ? null
+                    : _refreshCloudSummary,
+                icon: const Icon(Symbols.refresh_rounded),
+              ),
+          ],
+        ),
+        body: !_loaded
+            ? const Center(child: CircularProgressIndicator())
+            : ListView(
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
+                children: [
+                  if (_progress != null) ...[
+                    _buildProgressBanner(context, scheme, _progress!),
+                    const SizedBox(height: 16),
+                  ],
+                  _buildDestinationCard(context, scheme),
+                  const SizedBox(height: 16),
+                  _buildKeepLocalCard(context, scheme),
+                  const SizedBox(height: 16),
+                  _buildIncludedCategoriesCard(context, scheme),
+                  const SizedBox(height: 16),
+                  _buildBackupRestoreCard(context, scheme),
+                ],
+              ),
+      ),
+    );
+  }
+
+  Widget _buildProgressBanner(
+    BuildContext context,
+    ColorScheme scheme,
+    RewindBoxCenterProgress progress,
+  ) {
+    return Card(
+      color: scheme.primaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              _phaseLabel(progress.phase),
+              style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                color: scheme.onPrimaryContainer,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            if (progress.detail.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                progress.detail,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: scheme.onPrimaryContainer,
+                ),
+              ),
+            ],
+            const SizedBox(height: 10),
+            LinearProgressIndicator(value: progress.fraction),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDestinationCard(BuildContext context, ColorScheme scheme) {
+    final linked = _settings.hasLinkedFolder;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Symbols.cloud_rounded, color: scheme.primary),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    _t(RewindBoxCenterLocale.destinationTitle),
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                if (linked)
+                  Chip(
+                    label: Text(_providerLabel(_settings.providerHint)),
+                    visualDensity: VisualDensity.compact,
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              linked
+                  ? _settings.folderDisplayName
+                  : _t(RewindBoxCenterLocale.destinationNotLinked),
+              style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                fontWeight: FontWeight.w600,
+                color: linked ? scheme.onSurface : scheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              _t(RewindBoxCenterLocale.destinationSubtitle),
+              style: Theme.of(
+                context,
+              ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              children: [
+                FilledButton.tonalIcon(
+                  onPressed: _working
+                      ? null
+                      : () => _linkFolder(CloudProviderHint.icloud),
+                  icon: const Icon(Symbols.cloud_done_rounded, size: 18),
+                  label: Text(_t(RewindBoxCenterLocale.linkICloud)),
+                ),
+                FilledButton.tonalIcon(
+                  onPressed: _working
+                      ? null
+                      : () => _linkFolder(CloudProviderHint.googleDrive),
+                  icon: const Icon(Symbols.add_to_drive_rounded, size: 18),
+                  label: Text(_t(RewindBoxCenterLocale.linkGoogleDrive)),
+                ),
+                if (linked)
+                  TextButton.icon(
+                    onPressed: _working ? null : _unlinkFolder,
+                    icon: const Icon(Symbols.link_off_rounded, size: 18),
+                    label: Text(_t(RewindBoxCenterLocale.unlinkFolder)),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildKeepLocalCard(BuildContext context, ColorScheme scheme) {
+    final linked = _settings.hasLinkedFolder;
+    return Card(
+      child: Column(
+        children: [
+          CheckboxListTile(
+            value: _settings.keepLocalAndCloud,
+            onChanged: (!linked || _working)
+                ? null
+                : (value) => _toggleKeepLocalAndCloud(value ?? false),
+            secondary: Icon(
+              Symbols.sync_rounded,
+              color: linked ? scheme.primary : scheme.onSurfaceVariant,
+            ),
+            title: Text(_t(RewindBoxCenterLocale.keepLocalTitle)),
+            subtitle: Text(
+              linked
+                  ? _t(RewindBoxCenterLocale.keepLocalSubtitle)
+                  : _t(RewindBoxCenterLocale.keepLocalRequiresFolder),
+            ),
+            controlAffinity: ListTileControlAffinity.trailing,
+          ),
+          if (_settings.lastSyncUtc != null &&
+              _settings.lastSyncUtc!.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  _tf(RewindBoxCenterLocale.lastSyncLabel, {
+                    'date': _formatUtc(_settings.lastSyncUtc),
+                  }),
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ),
+          if (_settings.lastSyncError != null &&
+              _settings.lastSyncError!.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  _tf(RewindBoxCenterLocale.lastSyncErrorLabel, {
+                    'error': _settings.lastSyncError,
+                  }),
+                  style: Theme.of(
+                    context,
+                  ).textTheme.bodySmall?.copyWith(color: scheme.error),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildIncludedCategoriesCard(
+    BuildContext context,
+    ColorScheme scheme,
+  ) {
+    return Card(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+            child: Text(
+              _t(RewindBoxCenterLocale.includedTitle),
+              style: Theme.of(
+                context,
+              ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+            ),
+          ),
+          CheckboxListTile(
+            value: _settings.includeSaves,
+            onChanged: _working
+                ? null
+                : (v) => _toggleCategory(includeSaves: v ?? true),
+            title: Text(_t(RewindBoxCenterLocale.includeSaves)),
+            subtitle: Text(_t(RewindBoxCenterLocale.includeSavesSubtitle)),
+          ),
+          CheckboxListTile(
+            value: _settings.includeSavestates,
+            onChanged: _working
+                ? null
+                : (v) => _toggleCategory(includeSavestates: v ?? true),
+            title: Text(_t(RewindBoxCenterLocale.includeSavestates)),
+            subtitle: Text(_t(RewindBoxCenterLocale.includeSavestatesSubtitle)),
+          ),
+          CheckboxListTile(
+            value: _settings.includeConfig,
+            onChanged: _working
+                ? null
+                : (v) => _toggleCategory(includeConfig: v ?? true),
+            title: Text(_t(RewindBoxCenterLocale.includeConfig)),
+            subtitle: Text(_t(RewindBoxCenterLocale.includeConfigSubtitle)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBackupRestoreCard(BuildContext context, ColorScheme scheme) {
+    final linked = _settings.hasLinkedFolder;
+    final summary = _cloudSummary;
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Symbols.backup_rounded, color: scheme.primary),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    _t(RewindBoxCenterLocale.backupSectionTitle),
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                if (_inspecting)
+                  const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            if (summary != null) ...[
+              Text(
+                _tf(RewindBoxCenterLocale.backupSummaryLine, {
+                  'date': _formatUtc(summary.createdAtUtc),
+                  'size': _formatBytes(summary.archiveSizeBytes),
+                  'files': summary.fileCount,
+                  'saves': summary.savesCount,
+                  'states': summary.savestatesCount,
+                  'config': summary.configCount,
+                }),
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
+              if (!summary.isDownloaded) ...[
+                const SizedBox(height: 4),
+                Text(
+                  _t(RewindBoxCenterLocale.backupNotDownloaded),
+                  style: Theme.of(
+                    context,
+                  ).textTheme.bodySmall?.copyWith(color: scheme.primary),
+                ),
+              ],
+            ] else if (linked) ...[
+              Text(
+                _t(RewindBoxCenterLocale.noBackupFound),
+                style: Theme.of(
+                  context,
+                ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+            ],
+            const SizedBox(height: 6),
+            Text(
+              _t(RewindBoxCenterLocale.createOrReplaceHint),
+              style: Theme.of(
+                context,
+              ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: [
+                FilledButton.icon(
+                  onPressed:
+                      (_working || !linked || !_settings.hasAnyCategorySelected)
+                      ? null
+                      : _createOrReplaceBackup,
+                  icon: const Icon(Symbols.cloud_upload_rounded, size: 18),
+                  label: Text(_t(RewindBoxCenterLocale.createOrReplaceBackup)),
+                ),
+                FilledButton.tonalIcon(
+                  onPressed: (_working || !linked || summary == null)
+                      ? null
+                      : _restoreFromCloud,
+                  icon: const Icon(Symbols.cloud_download_rounded, size: 18),
+                  label: Text(_t(RewindBoxCenterLocale.restoreBackup)),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _working ? null : _restoreFromFile,
+                  icon: const Icon(Symbols.folder_open_rounded, size: 18),
+                  label: Text(_t(RewindBoxCenterLocale.restoreFromFile)),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

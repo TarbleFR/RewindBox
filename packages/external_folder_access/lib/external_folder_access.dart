@@ -2,6 +2,34 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
+/// Metadata reported for a file inside a coordinated cloud folder (iCloud Drive
+/// or Google Drive accessed through the iOS Files picker).
+class CoordinatedCloudFileInfo {
+  const CoordinatedCloudFileInfo({
+    required this.exists,
+    required this.isUbiquitous,
+    required this.isDownloaded,
+    required this.sizeBytes,
+    required this.modifiedMs,
+    this.path,
+  });
+
+  final bool exists;
+  final bool isUbiquitous;
+  final bool isDownloaded;
+  final int sizeBytes;
+  final int modifiedMs;
+  final String? path;
+
+  static const CoordinatedCloudFileInfo missing = CoordinatedCloudFileInfo(
+    exists: false,
+    isUbiquitous: false,
+    isDownloaded: false,
+    sizeBytes: 0,
+    modifiedMs: 0,
+  );
+}
+
 /// A native failure of the folder picker, or of the access to a folder
 /// picked earlier. A cancelled pick is not a failure: the pick methods
 /// return `null` for it, and only for it.
@@ -191,6 +219,197 @@ class ExternalFolderAccess {
     } on PlatformException {
       // Nothing meaningful to recover here — worst case the bookmark
       // lingers and a future resolve attempt fails, which is handled.
+    }
+  }
+
+  static String _validateCloudRelativePath(String relativePath) {
+    if (relativePath.isEmpty ||
+        relativePath.startsWith('/') ||
+        relativePath.contains('\\') ||
+        relativePath.contains('\x00')) {
+      throw const ExternalFolderAccessException(
+        'INVALID_PATH',
+        message: 'Invalid relative cloud path.',
+      );
+    }
+    final segments = relativePath.split('/');
+    for (final segment in segments) {
+      if (segment.isEmpty || segment == '.' || segment == '..') {
+        throw const ExternalFolderAccessException(
+          'INVALID_PATH',
+          message: 'Invalid relative cloud path.',
+        );
+      }
+    }
+    return relativePath;
+  }
+
+  static String _joinLocalPath(String root, String cleanRelativePath) {
+    final sep = Platform.pathSeparator;
+    final trimmedRoot = root.endsWith(sep)
+        ? root.substring(0, root.length - sep.length)
+        : root;
+    final relative = sep == '/'
+        ? cleanRelativePath
+        : cleanRelativePath.replaceAll('/', sep);
+    return '$trimmedRoot$sep$relative';
+  }
+
+  /// Inspects a file inside the bookmarked cloud folder using
+  /// `NSFileCoordinator`-safe metadata on iOS (recognizing `.icloud`
+  /// placeholders without blocking UI). Outside iOS (or in tests), uses
+  /// [fallbackDirectoryPath] directly.
+  static Future<CoordinatedCloudFileInfo> coordinatedInspectFile({
+    required String key,
+    required String relativePath,
+    String? fallbackDirectoryPath,
+  }) async {
+    final clean = _validateCloudRelativePath(relativePath);
+    if (!_isIos) {
+      if (fallbackDirectoryPath == null || fallbackDirectoryPath.isEmpty) {
+        return CoordinatedCloudFileInfo.missing;
+      }
+      final file = File(_joinLocalPath(fallbackDirectoryPath, clean));
+      if (!await file.exists()) return CoordinatedCloudFileInfo.missing;
+      final stat = await file.stat();
+      return CoordinatedCloudFileInfo(
+        exists: true,
+        isUbiquitous: false,
+        isDownloaded: true,
+        sizeBytes: stat.size,
+        modifiedMs: stat.modified.millisecondsSinceEpoch,
+        path: file.path,
+      );
+    }
+    try {
+      final raw = await _channel.invokeMapMethod<Object?, Object?>(
+        'coordinatedInspectFile',
+        {'key': key, 'relativePath': clean},
+      );
+      if (raw == null || raw['exists'] != true) {
+        return CoordinatedCloudFileInfo.missing;
+      }
+      return CoordinatedCloudFileInfo(
+        exists: true,
+        isUbiquitous: raw['isUbiquitous'] == true,
+        isDownloaded: raw['isDownloaded'] != false,
+        sizeBytes: (raw['sizeBytes'] as num?)?.toInt() ?? 0,
+        modifiedMs: (raw['modifiedMs'] as num?)?.toInt() ?? 0,
+        path: raw['path']?.toString(),
+      );
+    } on PlatformException catch (error) {
+      throw ExternalFolderAccessException(
+        error.code,
+        message: error.message,
+        key: key,
+      );
+    }
+  }
+
+  /// Atomically replaces [relativePath] inside the bookmarked cloud folder
+  /// with a copy of [sourcePath]. On iOS this runs on a background queue under
+  /// `NSFileCoordinator(..., options: .forReplacing)` so the old backup stays
+  /// intact if the copy fails.
+  static Future<bool> coordinatedReplaceFile({
+    required String key,
+    required String relativePath,
+    required String sourcePath,
+    String? fallbackDirectoryPath,
+  }) async {
+    final clean = _validateCloudRelativePath(relativePath);
+    if (!_isIos) {
+      if (fallbackDirectoryPath == null || fallbackDirectoryPath.isEmpty) {
+        throw const ExternalFolderAccessException(
+          'UNAVAILABLE',
+          message: 'No cloud destination directory is configured.',
+        );
+      }
+      final source = File(sourcePath);
+      final target = File(_joinLocalPath(fallbackDirectoryPath, clean));
+      await target.parent.create(recursive: true);
+      final temp = File(
+        '${target.path}.rewindbox-tmp-${DateTime.now().microsecondsSinceEpoch}',
+      );
+      try {
+        await source.copy(temp.path);
+        if (await target.exists()) {
+          await target.delete();
+        }
+        await temp.rename(target.path);
+        return true;
+      } finally {
+        if (await temp.exists()) {
+          try {
+            await temp.delete();
+          } catch (_) {}
+        }
+      }
+    }
+    try {
+      return await _channel.invokeMethod<bool>('coordinatedReplaceFile', {
+            'key': key,
+            'relativePath': clean,
+            'sourcePath': sourcePath,
+          }) ??
+          false;
+    } on PlatformException catch (error) {
+      throw ExternalFolderAccessException(
+        error.code,
+        message: error.message,
+        key: key,
+      );
+    }
+  }
+
+  /// Copies [relativePath] out of the bookmarked cloud folder to
+  /// [destinationPath], coordinating with iCloud Drive / Google Drive on iOS
+  /// so evicted items materialize before reading.
+  static Future<String> coordinatedCopyOutFile({
+    required String key,
+    required String relativePath,
+    required String destinationPath,
+    String? fallbackDirectoryPath,
+  }) async {
+    final clean = _validateCloudRelativePath(relativePath);
+    if (!_isIos) {
+      if (fallbackDirectoryPath == null || fallbackDirectoryPath.isEmpty) {
+        throw const ExternalFolderAccessException(
+          'UNAVAILABLE',
+          message: 'No cloud destination directory is configured.',
+        );
+      }
+      final source = File(_joinLocalPath(fallbackDirectoryPath, clean));
+      final destination = File(destinationPath);
+      await destination.parent.create(recursive: true);
+      if (await destination.exists()) {
+        await destination.delete();
+      }
+      await source.copy(destination.path);
+      return destination.path;
+    }
+    try {
+      final copied = await _channel.invokeMethod<String>(
+        'coordinatedCopyOutFile',
+        {
+          'key': key,
+          'relativePath': clean,
+          'destinationPath': destinationPath,
+        },
+      );
+      if (copied == null || copied.isEmpty) {
+        throw ExternalFolderAccessException(
+          'CLOUD_READ_FAILED',
+          message: 'Cloud copy returned no destination path.',
+          key: key,
+        );
+      }
+      return copied;
+    } on PlatformException catch (error) {
+      throw ExternalFolderAccessException(
+        error.code,
+        message: error.message,
+        key: key,
+      );
     }
   }
 

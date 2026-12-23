@@ -63,7 +63,7 @@ void main() {
 
   Future<GlobalKey<ToolsSettingsContentState>> pumpTools(
     WidgetTester tester, {
-    int selected = 3,
+    int selected = 4,
     bool focused = true,
   }) async {
     final key = GlobalKey<ToolsSettingsContentState>();
@@ -95,63 +95,65 @@ void main() {
   List<SettingsCardRow> rows(WidgetTester tester) =>
       tester.widgetList<SettingsCardRow>(find.byType(SettingsCardRow)).toList();
 
-  testWidgets('iOS: the storage analysis is the fourth tool, after the BIOS '
+  testWidgets('iOS: the storage analysis is the fifth tool, after the BIOS '
       'checker', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final key = await pumpTools(tester);
-    // Remove duplicate games follows it (index 4), then the Cheats &
-    // Enhancements catalogue (index 5, docs/ENHANCEMENTS.md), then the
-    // customizable in-game menu shortcut (index 6).
-    expect(key.currentState!.getItemCount(), 7);
+    // RewindBox Center sits at index 0, Pairing (1), NeoSwap (2), BIOS checker
+    // (3), storage analysis (4), Remove duplicate games (5), Cheats &
+    // Enhancements (6), and the in-game menu shortcut (7).
+    expect(key.currentState!.getItemCount(), 8);
 
     final all = rows(tester);
-    expect(all, hasLength(7));
-    final storage = all[3];
+    expect(all, hasLength(8));
+    final storage = all[4];
     expect(storage.icon, Symbols.storage_rounded);
     expect(storage.title, english[StorageLocale.toolTitle]);
     expect(storage.subtitle, english[StorageLocale.toolSubtitle]);
     expect(storage.subtitleMaxLines, 4);
-    expect(storage.selected, isTrue, reason: 'the controller is on index 3');
+    expect(storage.selected, isTrue, reason: 'the controller is on index 4');
     expect(storage.trailing, isA<Icon>());
     expect((storage.trailing! as Icon).icon, Icons.chevron_right);
     expect(storage.key, isA<GlobalKey>(), reason: 'its own row key');
     expect(
       {for (final row in all) row.key}.length,
-      7,
-      reason: 'seven distinct row keys',
+      8,
+      reason: 'eight distinct row keys',
     );
-    // The BIOS checker stays just before it and is no longer selected.
-    expect(all[2].icon, Symbols.fact_check_rounded);
-    expect(all[2].selected, isFalse);
+    // RewindBox Center is at the very top (index 0).
+    expect(all[0].icon, Symbols.cloud_sync_rounded);
+    // The BIOS checker stays just before storage analysis and is not selected.
+    expect(all[3].icon, Symbols.fact_check_rounded);
+    expect(all[3].selected, isFalse);
     // The duplicate games cleaner sits immediately after storage analysis.
-    expect(all[4].icon, Symbols.delete_sweep_rounded);
-    expect(all[4].title, duplicateEnglish[DuplicateGamesLocale.settingTitle]);
+    expect(all[5].icon, Symbols.delete_sweep_rounded);
+    expect(all[5].title, duplicateEnglish[DuplicateGamesLocale.settingTitle]);
     expect(
-      all[4].subtitle,
+      all[5].subtitle,
       duplicateEnglish[DuplicateGamesLocale.settingSubtitle],
     );
-    expect(all[4].selected, isFalse);
+    expect(all[5].selected, isFalse);
     expect(find.text(english[StorageLocale.toolTitle]!), findsOneWidget);
     expect(find.text(english[StorageLocale.toolSubtitle]!), findsOneWidget);
 
-    // The controller keeps the fourth row on screen.
-    key.currentState!.scrollToIndex(3);
+    // The controller keeps the fifth row on screen.
+    key.currentState!.scrollToIndex(4);
     await tester.pump(const Duration(milliseconds: 200));
     expect(tester.takeException(), isNull);
     // Reset before the binding checks its debug variables.
     debugDefaultTargetPlatformOverride = null;
   });
 
-  testWidgets('iOS: index 3 and a tap open the storage analysis', (
+  testWidgets('iOS: index 4 and a tap open the storage analysis', (
     tester,
   ) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final key = await pumpTools(tester, selected: 0);
-    expect(rows(tester)[3].selected, isFalse);
+    expect(rows(tester)[4].selected, isFalse);
 
-    key.currentState!.selectItem(3);
+    key.currentState!.selectItem(4);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.byType(StorageAuditScreen), findsOneWidget);
@@ -174,13 +176,13 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 
-  testWidgets('iOS: index 2 still opens the BIOS checker', (tester) async {
+  testWidgets('iOS: index 3 still opens the BIOS checker', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
-    final key = await pumpTools(tester, selected: 2);
-    expect(rows(tester)[2].selected, isTrue);
-    expect(rows(tester)[3].selected, isFalse);
-    key.currentState!.selectItem(2);
+    final key = await pumpTools(tester, selected: 3);
+    expect(rows(tester)[3].selected, isTrue);
+    expect(rows(tester)[4].selected, isFalse);
+    key.currentState!.selectItem(3);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.byType(LibretroBiosCheckerScreen), findsOneWidget);
@@ -189,19 +191,20 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 
-  testWidgets('other platforms keep three tools and no storage row', (
+  testWidgets('other platforms keep four tools and no storage row', (
     tester,
   ) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final key = await pumpTools(tester);
-    expect(key.currentState!.getItemCount(), 3);
-    expect(rows(tester), hasLength(3));
-    expect(rows(tester)[2].icon, Symbols.delete_sweep_rounded);
+    expect(key.currentState!.getItemCount(), 4);
+    expect(rows(tester), hasLength(4));
+    expect(rows(tester)[0].icon, Symbols.cloud_sync_rounded);
+    expect(rows(tester)[3].icon, Symbols.delete_sweep_rounded);
     expect(find.text(english[StorageLocale.toolTitle]!), findsNothing);
     expect(find.byIcon(Symbols.storage_rounded), findsNothing);
 
-    key.currentState!.selectItem(3);
+    key.currentState!.selectItem(4);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.byType(StorageAuditScreen), findsNothing);

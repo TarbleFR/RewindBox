@@ -629,10 +629,12 @@ class StorageScreensAndLocaleContract(unittest.TestCase):
         tools = Source(TOOLS)
         self.assertEqual(tools.masked.count('StorageAuditScreen('), 1)
         self.assertIn('bool get _showStorageAudit => defaultTargetPlatform == TargetPlatform.iOS;', tools.masked)
-        # Fifth row: Remove duplicate games; sixth row: Cheats & Enhancements catalogue (docs/ENHANCEMENTS.md).
-        self.assertIn('int getItemCount() => _showBiosChecker ? 6 : 3;', tools.masked)
+        # Index 0: RewindBox Center; 1: Pairing; 2: NeoSwap; 3: BIOS checker (iOS);
+        # 4: storage analysis (iOS); 5: Remove duplicate games; 6: Cheats & Enhancements (iOS);
+        # 7: in-game menu shortcut (iOS).
+        self.assertIn('int getItemCount() => _showBiosChecker ? 8 : 4;', tools.masked)
         select = Span(tools, 'void selectItem(')
-        self.assertLess(select.find('if (index == 3 && _showStorageAudit) {'), select.find('_openStorageAudit();'))
+        self.assertLess(select.find('if (index == 4 && _showStorageAudit) {'), select.find('_openStorageAudit();'))
 
     def test_every_key_the_pages_use_exists_in_the_twelve_languages(self) -> None:
         constants, languages = catalog()

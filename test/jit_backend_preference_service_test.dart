@@ -70,7 +70,7 @@ void main() {
 
         expect(
           state.getItemCount(),
-          platform == TargetPlatform.iOS ? 7 : 3,
+          platform == TargetPlatform.iOS ? 8 : 4,
           reason:
               'Controller navigation must match the visible tools on $platform',
         );
@@ -78,17 +78,20 @@ void main() {
     },
   );
 
-  test('Tools preserves pairing, NeoSwap and the iOS BIOS checker without a fallback switch', () {
+  test('Tools preserves RewindBox Center, pairing, NeoSwap and the iOS BIOS checker without a fallback switch', () {
     final tools = File(
       'lib/screens/settings_screen/new_settings_options/'
       'tools_settings_content.dart',
     ).readAsStringSync();
 
+    // Index 0 is RewindBox Center at the very top, index 1 is Pairing, index 2 is NeoSwap.
     expect(tools, contains('if (index == 0)'));
+    expect(tools, contains('builder: (_) => const RewindBoxCenterScreen()'));
     expect(tools, contains('if (index == 1)'));
+    expect(tools, contains('if (index == 2)'));
     expect(tools, contains('builder: (_) => const NeoSwapDialog()'));
-    // Index 2 is the iOS-only BIOS checker (Build 440), never NeoPlay.
-    expect(tools, contains('if (index == 2 && _showBiosChecker)'));
+    // Index 3 is the iOS-only BIOS checker (Build 440), never NeoPlay.
+    expect(tools, contains('if (index == 3 && _showBiosChecker)'));
     expect(
       tools,
       contains(
@@ -96,20 +99,22 @@ void main() {
       ),
     );
     expect(tools, contains('builder: (_) => const LibretroBiosCheckerScreen()'));
-    expect(RegExp(r'index == 2').allMatches(tools).length, 1);
-    // Index 3 is the iOS-only storage analysis (chantier 5), never NeoPlay.
-    expect(tools, contains('if (index == 3 && _showStorageAudit)'));
     expect(RegExp(r'index == 3').allMatches(tools).length, 1);
+    // Index 4 is the iOS-only storage analysis (chantier 5), never NeoPlay.
+    expect(tools, contains('if (index == 4 && _showStorageAudit)'));
+    expect(RegExp(r'index == 4').allMatches(tools).length, 1);
     expect(tools, contains('builder: (_) => const StorageAuditScreen()'));
-    // Index 4 on iOS (index 2 on other platforms) is Remove duplicate games.
+    // Index 5 on iOS (index 3 on other platforms) is Remove duplicate games.
     expect(tools, contains('if (index == _duplicateGamesIndex)'));
     expect(tools, contains('builder: (_) => const DuplicateGamesScreen()'));
-    // Index 5 is the iOS-only Cheats & Enhancements catalogue
+    // Index 6 is the iOS-only Cheats & Enhancements catalogue
     // (docs/ENHANCEMENTS.md), never NeoPlay.
-    expect(tools, contains('if (index == 5 && _showEnhancements)'));
-    expect(RegExp(r'index == 5').allMatches(tools).length, 1);
+    expect(tools, contains('if (index == 6 && _showEnhancements)'));
+    expect(RegExp(r'index == 6').allMatches(tools).length, 1);
     expect(tools, contains('builder: (_) => const EnhancementsCatalogScreen()'));
-    expect(tools, isNot(contains('index == 6')));
+    // Index 7 is the iOS-only customizable in-game menu shortcut.
+    expect(tools, contains('if (index == 7 && _showInGameMenuShortcut)'));
+    expect(tools, isNot(contains('index == 8')));
     expect(tools, isNot(contains('showNeoPlayDialog(context)')));
     expect(tools, isNot(contains('LocalJitTunnel')));
     expect(tools, isNot(contains('VPN')));

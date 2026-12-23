@@ -295,21 +295,29 @@ class Build398Integration(unittest.TestCase):
         # (index 4 on iOS, index 2 on other platforms), and the Cheats &
         # Enhancements catalogue is sixth on iOS (index 5, docs/ENHANCEMENTS.md);
         # none of them is ever NeoPlay.
-        self.assertIn('int getItemCount() => _showBiosChecker ? 6 : 3;', text)
-        self.assertRegex(text, r'if \(index == 5 && _showEnhancements\)\s*\{\s*_openEnhancements\(\);')
+        # RewindBox Center sits at index 0 at the top of Tools, followed by
+        # Pairing (1), NeoSwap (2), BIOS checker (3, iOS), storage analysis
+        # (4, iOS), Remove duplicate games (5 on iOS, 3 elsewhere), Cheats &
+        # Enhancements (6, iOS), and in-game menu shortcut (7, iOS); none is
+        # ever NeoPlay.
+        self.assertIn('int getItemCount() => _showBiosChecker ? 8 : 4;', text)
+        self.assertRegex(text, r'if \(index == 0\)\s*\{\s*_openRewindBoxCenter\(\);')
+        self.assertRegex(text, r'if \(index == 7 && _showInGameMenuShortcut\)\s*\{\s*_openInGameMenuShortcut\(\);')
+        self.assertRegex(text, r'if \(index == 6 && _showEnhancements\)\s*\{\s*_openEnhancements\(\);')
         self.assertRegex(text, r'if \(index == _duplicateGamesIndex\)\s*\{\s*_openDuplicateGamesCleaner\(\);')
         self.assertEqual(text.count('onTap: _openDuplicateGamesCleaner'), 1)
         self.assertIn('bool get _showStorageAudit => defaultTargetPlatform == TargetPlatform.iOS;', text)
-        self.assertRegex(text, r'if \(index == 3 && _showStorageAudit\)\s*\{\s*_openStorageAudit\(\);')
-        self.assertEqual(text.count('index == 3'), 1)
+        self.assertRegex(text, r'if \(index == 4 && _showStorageAudit\)\s*\{\s*_openStorageAudit\(\);')
+        self.assertEqual(text.count('index == 4'), 1)
         self.assertEqual(text.count('onTap: _openStorageAudit'), 1)
         self.assertIn('bool get _showBiosChecker => defaultTargetPlatform == TargetPlatform.iOS;', text)
-        self.assertRegex(text, r'if \(index == 2 && _showBiosChecker\)\s*\{\s*_openBiosChecker\(\);')
-        self.assertEqual(text.count('index == 2'), 1)
+        self.assertRegex(text, r'if \(index == 3 && _showBiosChecker\)\s*\{\s*_openBiosChecker\(\);')
+        self.assertEqual(text.count('index == 3'), 1)
         self.assertEqual(text.count('onTap: _openBiosChecker'), 1)
-        self.assertEqual(text.count('index == 5'), 1)
-        self.assertNotIn('index == 6', text)
-        self.assertRegex(text, r'if \(index == 1\)\s*\{\s*_openNeoSwap\(\);')
+        self.assertEqual(text.count('index == 6'), 1)
+        self.assertEqual(text.count('index == 7'), 1)
+        self.assertNotIn('index == 8', text)
+        self.assertRegex(text, r'if \(index == 2\)\s*\{\s*_openNeoSwap\(\);')
         self.assertEqual(text.count('onTap: _openNeoSwap'), 1)
         self.assertNotIn('showNeoPlayDialog', text)
         self.assertNotIn('NeoPlayLocale', text)
