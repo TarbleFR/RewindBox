@@ -1,0 +1,161 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 155b0f42f..f7410760b 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -1623,6 +1623,7 @@ static inline const uint8_t *addr_cpu(uint64_t addr, uint64_t len) {
+ // *avail: bytes the GPU pointer has behind it up to the end of the pool's zero-copy buffer (mtl_add_pool rounds the pool's end up to a page). Audit #1534 P1-65 probe (encode_args)
+ static inline uint64_t pool_buf_end(uintptr_t hi) { static uintptr_t pg; if (!pg) pg = (uintptr_t)getpagesize(); return (hi + pg - 1) & ~(pg - 1); }
+ static int xq_addr_want(uint64_t addr, uint64_t len, void **buf, uint64_t *off, uint64_t *gpu, uint64_t *avail);   // nvn_xqueue.inc: only the state of the parked piece currently being replayed
++static int xq_state_is_active(void);   // nvn_xqueue.inc: RewindBox (patch 0518)
+ static inline int gpu_addr_want(uint64_t addr, uint64_t len, uint64_t want, void **buf, uint64_t *off, uint64_t *gpu, uint64_t *avail) {
+     addr = nvn_ga2ca_inline(addr);   // 同 nvn_be_addr
+     const pc_ent *c = pc_get(addr, len);
+@@ -18008,11 +18009,22 @@ static void vbuf_zero(id en, int s) {   // en: the render encoder (plain id: MTL
+     if (!g_vbuf_zero) { g_vbuf_zero = [g_dev newBufferWithLength:64 options:MTLResourceStorageModeShared]; res_add(g_vbuf_zero); g_vbuf_zero_gpu = g_vbuf_zero.gpuAddress; }
+     if (s >= 0) enc_r_vbuf(en, VB_SLOT(s), g_vbuf_zero_gpu);
+ }
++// RewindBox (patch 0518): pool-range cache for bind_vbufs() and draw_emit() index buffers
++// plus [MTLBuffer length] elision using gpu_addr_want() pav. Opt-out: S2A_RB_VBUF_POOL_CACHE=0.
++static int g_rb_vbuf_pool_cache = -1;
++static inline int rb_vbuf_pool_cache_on(void) {
++    if (__builtin_expect(g_rb_vbuf_pool_cache >= 0, 1)) return g_rb_vbuf_pool_cache;
++    const char *e = getenv("S2A_RB_VBUF_POOL_CACHE");
++    g_rb_vbuf_pool_cache = !(e && !strcmp(e, "0"));
++    return g_rb_vbuf_pool_cache;
++}
+ static void bind_vbufs(id<MTL4RenderCommandEncoder> en) {
+-    static struct { uint64_t addr, gpu, gen; } cache[16];
++    static struct { uint64_t addr, gpu, lo, hi, base, gpu_base, gen; } cache[16];
+     static uint64_t last_gen;
+     static int push_was_nz;
+     uint64_t gen = atomic_load_explicit(&g_pool_gen, memory_order_acquire);
++    const int xq_on = xq_state_is_active();
++    const int pool_fast = g_vbuf_cache && rb_vbuf_pool_cache_on() && !xq_on;
+     int full = !g_vbuf_cache || g_rlane || g_m3 || gen != last_gen;
+     if (full) { g_rb_vbuf_dirty = 0xffffu; g_rb_vt_chg = ~0u; last_gen = gen; }
+     uint32_t chg = g_rb_vt_chg;
+@@ -18026,13 +18038,44 @@ static void bind_vbufs(id<MTL4RenderCommandEncoder> en) {
+             clr |= 1u << VB_SLOT(s);
+             uint64_t addr = S.vbuf[s].address, gpu;
+             if (!addr) continue;
+-            if (g_vbuf_cache && cache[s].addr == addr && cache[s].gen == gen) { gpu = cache[s].gpu; g_vbuf_reuse++; }
+-            else {
++            if (g_vbuf_cache && !xq_on && cache[s].addr == addr && cache[s].gen == gen) { gpu = cache[s].gpu; g_vbuf_reuse++; }
++            else if (pool_fast && cache[s].gen == gen && cache[s].hi) {
++                uint64_t ca = nvn_ga2ca_inline(addr);
++                if (ca >= cache[s].lo && ca < cache[s].hi) {
++                    gpu = cache[s].gpu_base + (ca - cache[s].base);
++                    cache[s].addr = addr; cache[s].gpu = gpu;
++                    g_vbuf_reuse++;
++                } else {
++                    void *mb; uint64_t mo; g_vbuf_resolve++;
++                    uint64_t pav; if (!gpu_addr_want(addr, 1, S.vbuf[s].size, &mb, &mo, &gpu, &pav)) { RED_ONCE(162, "vertex buffer slot %d address %#llx is in no memory pool: the slot reads zeros (first case)", s, (unsigned long long)addr); vbuf_zero(en, s); continue; }
++                    const pc_ent *pc = pc_get(ca, 1);
++                    if (pc && (__bridge void *)pc->buf == mb) {
++                        cache[s].addr = addr; cache[s].gpu = gpu;
++                        cache[s].lo = pc->lo; cache[s].hi = pc->hi; cache[s].base = pc->base; cache[s].gpu_base = pc->gpu;
++                        cache[s].gen = t_pc.gen; gen = t_pc.gen;
++                    } else {
++                        cache[s].addr = addr; cache[s].gpu = gpu; cache[s].hi = 0;
++                        cache[s].gen = atomic_load_explicit(&g_pool_gen, memory_order_acquire); gen = cache[s].gen;
++                    }
++                }
++            } else {
+                 void *mb; uint64_t mo; g_vbuf_resolve++;
+                 // Not in any pool (审计 #1534 P1-112 读数缺口): the slot used to keep the previous draw's address, so the draw read another buffer silently;
+                 //   now it reads the zero buffer and says so (the address and slot of the first case)
+                 uint64_t pav; if (!gpu_addr_want(addr, 1, S.vbuf[s].size, &mb, &mo, &gpu, &pav)) { RED_ONCE(162, "vertex buffer slot %d address %#llx is in no memory pool: the slot reads zeros (first case)", s, (unsigned long long)addr); vbuf_zero(en, s); continue; }
+-                cache[s].addr = addr; cache[s].gpu = gpu; cache[s].gen = gen;
++                cache[s].addr = addr; cache[s].gpu = gpu; cache[s].hi = 0;
++                if (!xq_on) {
++                    const uint64_t ca = nvn_ga2ca_inline(addr);
++                    const pc_ent *pc = pc_get(ca, 1);
++                    if (pc && (__bridge void *)pc->buf == mb) {
++                        cache[s].lo = pc->lo; cache[s].hi = pc->hi; cache[s].base = pc->base; cache[s].gpu_base = pc->gpu;
++                        cache[s].gen = t_pc.gen; gen = t_pc.gen;
++                    } else {
++                        cache[s].gen = atomic_load_explicit(&g_pool_gen, memory_order_acquire); gen = cache[s].gen;
++                    }
++                } else {
++                    cache[s].gen = 0;
++                }
+             }
+             enc_r_vbuf(en, VB_SLOT(s), gpu);
+         }
+@@ -34571,7 +34614,7 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+ static void draw_emit(id en, MTLPrimitiveType mp, int prim, const p_draw *dw, const p_draw_idx *di, uint64_t mdx) {
+     if ((dw && dw->ind) || (di && di->ind)) {   // DrawArraysIndirect / DrawElementsIndirect: NVN's argument records {count, instances, first, base instance} and {count, instances, first index,
+         // base vertex, base instance} have the layouts of MTLDrawPrimitivesIndirectArguments and MTLDrawIndexedPrimitivesIndirectArguments; quads, fans and 8-bit indices use the converted ones (ixc_run)
+-        const ixc_ent *e = ixc_wanted(dw, di) ? ixc_find(dw, di) : NULL; void *mb, *ab; uint64_t mo, ao, ig;
++        const ixc_ent *e = ixc_wanted(dw, di) ? ixc_find(dw, di) : NULL; void *mb, *ab; uint64_t mo, ao, ig, pav = 0;
+         if (di && S.restart.on) { int isz = di->itype == 0 ? 1 : di->itype == 1 ? 2 : 4; int64_t rv = rst_val(isz);   // the indices are only known to the GPU: restart is not translated
+             int native = isz != 1 && rv == (isz == 2 ? 0xFFFF : 0xFFFFFFFF);   // a 16 / 32-bit strip restarting at all-ones: Metal does the same (8-bit ones are widened without it)
+             if (prim == 6 || prim == 7 || ((prim == 3 || prim == 5) && !native))
+@@ -34580,8 +34623,8 @@ static void draw_emit(id en, MTLPrimitiveType mp, int prim, const p_draw *dw, co
+         if (ixc_wanted(dw, di)) { if (e && e->args) enc_r_draw_indexed_indirect(en, mp, MTLIndexTypeUInt32, e->ixb, e->ixlen, e->args); else RED_ONCE(88, "indirect draw skipped: the arguments for primitive %d were not converted (argument address %#llx is in no memory pool, or the conversion pipeline was not created)", prim, (unsigned long long)ind); }
+         else if (!mdx && !nvn_be_addr(ind, dw ? 16 : 20, &ab, &ao)) RED_ONCE(88, "indirect draw skipped: argument address %#llx is in no memory pool", (unsigned long long)ind);
+         else if (dw) { enc_r_draw_indirect(en, mp, mdx ? mdx : ((__bridge id<MTLBuffer>)ab).gpuAddress + ao); if (mdx) mdx_chain(dw->mdi_cnt, dw->mdi_i, mp, MTLIndexTypeUInt32, 0, 0); }
+-        else if (!gpu_addr_want(di->ibuf, 1, 0, &mb, &mo, &ig, &(uint64_t){0})) RED_ONCE(22, "index buffer is in no memory pool");
+-        else { MTLIndexType ty = di->itype == 1 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32; uint64_t il = ((__bridge id<MTLBuffer>)mb).length - mo;
++        else if (!gpu_addr_want(di->ibuf, 1, 0, &mb, &mo, &ig, &pav)) RED_ONCE(22, "index buffer is in no memory pool");
++        else { MTLIndexType ty = di->itype == 1 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32; uint64_t il = !xq_state_is_active() ? pav : (((__bridge id<MTLBuffer>)mb).length - mo);
+             enc_r_draw_indexed_indirect(en, mp, ty, ig, il, mdx ? mdx : ((__bridge id<MTLBuffer>)ab).gpuAddress + ao); if (mdx) mdx_chain(di->mdi_cnt, di->mdi_i, mp, ty, ig, il); }
+     } else if (dw && (prim == 7 || prim == 6)) {   // Quads (shared indices 0,1,2,0,2,3) and triangle fans (13 Sentinels, shared (0, i, i+1)), first as the base vertex
+         uint32_t nt = fanquad_tris(prim, dw->count);
+@@ -34647,10 +34690,40 @@ static void draw_emit(id en, MTLPrimitiveType mp, int prim, const p_draw *dw, co
+                 return;
+             }
+         }
+-        void *mb; uint64_t mo;
+-        uint64_t gpu;
+-        if (!gpu_addr_want(di->ibuf, 1, (uint64_t)di->count << (di->itype == 1 ? 1 : di->itype == 2 ? 2 : 0), &mb, &mo, &gpu, &(uint64_t){0})) { RED_ONCE(22, "index buffer is in no memory pool"); return; }
+-        if (di->count) enc_r_draw_indexed(en, mp, di->count, di->itype == 1 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32, gpu, ((__bridge id<MTLBuffer>)mb).length - mo,
++        static struct { uint64_t lo, hi, base, gpu_base, buf_end, gen; } ib_cache[4];
++        static unsigned ib_next;
++        uint64_t gpu = 0, ilen = 0;
++        int ib_hit = 0;
++        const int xq_on = xq_state_is_active();
++        const int ib_fast = rb_vbuf_pool_cache_on() && !xq_on;
++        if (ib_fast) {
++            const uint64_t pgen = atomic_load_explicit(&g_pool_gen, memory_order_acquire);
++            const uint64_t ca = nvn_ga2ca_inline(di->ibuf);
++            for (int k = 0; k < 4; k++) {
++                if (ib_cache[k].gen == pgen && ca >= ib_cache[k].lo && ca < ib_cache[k].hi) {
++                    gpu = ib_cache[k].gpu_base + (ca - ib_cache[k].base);
++                    ilen = ib_cache[k].buf_end - ca;
++                    ib_hit = 1;
++                    break;
++                }
++            }
++        }
++        if (!ib_hit) {
++            void *mb; uint64_t mo, pav = 0;
++            if (!gpu_addr_want(di->ibuf, 1, (uint64_t)di->count << (di->itype == 1 ? 1 : di->itype == 2 ? 2 : 0), &mb, &mo, &gpu, &pav)) { RED_ONCE(22, "index buffer is in no memory pool"); return; }
++            ilen = !xq_on ? pav : (((__bridge id<MTLBuffer>)mb).length - mo);
++            if (ib_fast) {
++                const uint64_t ca = nvn_ga2ca_inline(di->ibuf);
++                const pc_ent *pc = pc_get(ca, 1);
++                if (pc && (__bridge void *)pc->buf == mb) {
++                    unsigned slot = ib_next++ & 3u;
++                    ib_cache[slot].lo = pc->lo; ib_cache[slot].hi = pc->hi;
++                    ib_cache[slot].base = pc->base; ib_cache[slot].gpu_base = pc->gpu;
++                    ib_cache[slot].buf_end = pool_buf_end(pc->hi); ib_cache[slot].gen = t_pc.gen;
++                }
++            }
++        }
++        if (di->count) enc_r_draw_indexed(en, mp, di->count, di->itype == 1 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32, gpu, ilen,
+                 di->instances ? di->instances : 1, di->base_vertex, di->base_instance);
+     }
+     if (g_rt_range_pending) { PD("j rt_level_range pass=%llu vc=%u", g_stat_pass, (unsigned)(dw ? dw->count : di->count)); g_rt_range_pending=0; }
+diff --git a/graphics/nvn/gfx/nvn/nvn_xqueue.inc b/graphics/nvn/gfx/nvn/nvn_xqueue.inc
+index 7c1a2ed6a..01c18c28b 100644
+--- a/graphics/nvn/gfx/nvn/nvn_xqueue.inc
++++ b/graphics/nvn/gfx/nvn/nvn_xqueue.inc
+@@ -132,6 +132,7 @@ typedef struct {
+     uint64_t rc[];
+ } xq_state;
+ static _Thread_local const xq_state *g_xq_state_active;   // only the submit thread replaying this piece may see the finalized ranges
++static int xq_state_is_active(void) { return g_xq_state_active != NULL; }
+ 
+ static int xq_range_end(uint64_t lo, uint64_t n, uint64_t *hi) { if (!n || lo > UINT64_MAX - n) return 0; *hi = lo + n; return 1; }
+ static const xq_vbuf *xq_vbuf_find(const xq_state *x, uint64_t lo, uint64_t hi) {
