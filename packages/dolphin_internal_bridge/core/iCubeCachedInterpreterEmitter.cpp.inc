@@ -10,7 +10,7 @@
 
 #include "Common/Assert.h"
 
-void CachedInterpreterEmitter::Write(AnyCallback callback, const void* operands, std::size_t size)
+void CachedInterpreterEmitter::WriteRaw(AnyCallback callback, const void* operands, std::size_t size)
 {
   DEBUG_ASSERT(reinterpret_cast<std::uintptr_t>(m_code) % alignof(AnyCallback) == 0);
   if (m_code + sizeof(callback) + size >= m_code_end)
@@ -26,14 +26,19 @@ void CachedInterpreterEmitter::Write(AnyCallback callback, const void* operands,
   m_code += size;
 }
 
+void CachedInterpreterEmitter::Write(AnyCallback callback, const void* operands, std::size_t size)
+{
+  const auto tagged = reinterpret_cast<AnyCallback>(reinterpret_cast<std::uintptr_t>(callback) |
+                                                    NONCHAIN_TAG);
+  WriteRaw(tagged, operands, size);
+}
+
 void CachedInterpreterEmitter::WriteChainable(AnyCallback unchained, const void* operands,
                                               std::size_t size, std::size_t patch_offset,
                                               u64 patch_value, std::size_t patch_size)
 {
   u8* const record = m_code;
-  const auto tagged = reinterpret_cast<AnyCallback>(reinterpret_cast<std::uintptr_t>(unchained) |
-                                                    CHAIN_TAG);
-  Write(tagged, operands, size);
+  WriteRaw(unchained, operands, size);
   if (m_write_failed)
   {
     ResetChain();
@@ -60,6 +65,8 @@ void CachedInterpreterCodeBlock::PoisonMemory()
 {
   DEBUG_ASSERT(reinterpret_cast<std::uintptr_t>(region) % alignof(AnyCallback) == 0);
   DEBUG_ASSERT(region_size % sizeof(AnyCallback) == 0);
+  const auto poisoned = reinterpret_cast<AnyCallback>(
+      reinterpret_cast<std::uintptr_t>(AnyCallbackCast(PoisonCallback)) | NONCHAIN_TAG);
   std::fill(reinterpret_cast<AnyCallback*>(region),
-            reinterpret_cast<AnyCallback*>(region + region_size), AnyCallbackCast(PoisonCallback));
+            reinterpret_cast<AnyCallback*>(region + region_size), poisoned);
 }

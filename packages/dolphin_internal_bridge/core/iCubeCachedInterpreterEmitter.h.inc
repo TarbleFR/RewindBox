@@ -97,20 +97,17 @@ public:
     Write(AnyCallbackCast(callback), &operands, size);
   }
 
-  // iCube: record chaining. A chain-capable record has CHAIN_TAG set in its callback slot and comes in
-  // two variants: `unchained` returns to the executor, `chained` tail-calls the record that follows it.
-  // A record is written unchained; when the NEXT record written is chain-capable too and nothing was
-  // emitted in between, the previous one is patched to continue into it, so a whole run of records
-  // executes without coming back to the executor loop. The patch is `patch_size` bytes of
-  // `patch_value` at `patch_offset` from the start of the record (its callback slot); a fused micro-op
-  // run chains by swapping its END sentinel instead of its entry callback.
-  static constexpr std::uintptr_t CHAIN_TAG = 1;
+  // iCube / RewindBox CIR+: record chaining. Chain-capable records (~99.5% of the tape) store raw
+  // untagged function pointers (bit 0 == 0) so CI_CHAIN_EXIT tail-calls directly without a
+  // serial `sub x16, x16, #1` on every instruction. Rare non-chain records (Write / PoisonMemory)
+  // carry NONCHAIN_TAG (bit 0 == 1), tested by ExecuteOneBlock and dynamic block links.
+  static constexpr std::uintptr_t NONCHAIN_TAG = 1;
   void WriteChainable(AnyCallback unchained, const void* operands, std::size_t size,
                       std::size_t patch_offset, u64 patch_value, std::size_t patch_size);
   void WriteChainable(AnyCallback unchained, AnyCallback chained, const void* operands,
                       std::size_t size)
   {
-    WriteChainable(unchained, operands, size, 0, reinterpret_cast<std::uintptr_t>(chained) | CHAIN_TAG,
+    WriteChainable(unchained, operands, size, 0, reinterpret_cast<std::uintptr_t>(chained),
                    sizeof(AnyCallback));
   }
   void SetChainingEnabled(bool enabled) { m_chaining_enabled = enabled; }
@@ -148,6 +145,7 @@ public:
   static s32 PoisonCallback(std::ostream& stream, const void* operands);
 
 private:
+  void WriteRaw(AnyCallback callback, const void* operands, std::size_t size);
   void Write(AnyCallback callback, const void* operands, std::size_t size);
 
   // Pointer to memory where code will be emitted to.

@@ -177,8 +177,8 @@ std::size_t CachedInterpreter::Disassemble(const JitBlock& block, std::ostream& 
 
 #undef LOOKUP_KV
 
-  // iCube: chain-capable records (erased signature; one disassembler per record type whichever
-  // variant is on the tape). Their callback slot carries CHAIN_TAG, stripped in the loop below.
+  // iCube / RewindBox CIR+: chain-capable records (erased signature; one disassembler per record
+  // type whichever variant is on the tape). Non-chain slots carry NONCHAIN_TAG, stripped below.
   static std::vector<LookupKV> sorted_lookup(base_lookup.begin(), base_lookup.end());
 
   std::call_once(s_sorted_lookup_flag, [] {
@@ -277,7 +277,7 @@ std::size_t CachedInterpreter::Disassemble(const JitBlock& block, std::ostream& 
        ++instruction_count)
   {
     const auto slot = *reinterpret_cast<const std::uintptr_t*>(normal_entry);
-    const auto callback = reinterpret_cast<AnyCallback>(slot & ~CHAIN_TAG);
+    const auto callback = reinterpret_cast<AnyCallback>(slot & ~NONCHAIN_TAG);
     const auto kv = std::ranges::lower_bound(sorted_lookup, callback, {}, &LookupKV::first);
     if (kv != sorted_lookup.end() && kv->first == callback)
     {

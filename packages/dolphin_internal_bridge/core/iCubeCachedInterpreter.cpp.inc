@@ -250,10 +250,9 @@ static Interpreter* s_interpreter = nullptr;
     const u8* const ci_next = static_cast<const u8*>(PAYLOAD) + (PAYLOAD_SIZE);                    \
     if constexpr (CHAIN)                                                                           \
     {                                                                                              \
-      std::uintptr_t ci_slot;                                                                      \
-      std::memcpy(&ci_slot, ci_next, sizeof(ci_slot));                                             \
-      CI_MUSTTAIL return reinterpret_cast<AnyCallback>(ci_slot - CHAIN_TAG)(                       \
-          ppc_state, ci_next + sizeof(AnyCallback));                                               \
+      AnyCallback ci_fn;                                                                           \
+      std::memcpy(&ci_fn, ci_next, sizeof(ci_fn));                                                 \
+      CI_MUSTTAIL return ci_fn(ppc_state, ci_next + sizeof(AnyCallback));                          \
     }                                                                                              \
     else                                                                                           \
     {                                                                                              \
@@ -2527,14 +2526,14 @@ void CachedInterpreter::ExecuteOneBlock(const CPU::State* state_ptr)
         s_tape_thrash_sink = s_tape_thrash_scratch[s_tape_thrash_idx];
       }
     }
-    // iCube: chain-capable records (tagged slot) are by far the most common. Enter the chain and let
-    // its records tail-call each other; the last one returns the distance from this head record.
-    // They never end a block, so the distance is never 0.
+    // iCube / RewindBox CIR+: chain-capable records (untagged slot, bit 0 == 0) are by far the
+    // most common. Enter the chain and let its records tail-call each other directly; the last one
+    // returns the distance from this head record.
     const auto slot = *reinterpret_cast<const std::uintptr_t*>(normal_entry);
-    if ((slot & CHAIN_TAG) != 0) [[likely]]
+    if ((slot & NONCHAIN_TAG) == 0) [[likely]]
     {
       s_chain_base = normal_entry;
-      const s32 distance = reinterpret_cast<AnyCallback>(slot - CHAIN_TAG)(
+      const s32 distance = reinterpret_cast<AnyCallback>(slot)(
           ppc_state, normal_entry + sizeof(AnyCallback));
       // 0: the chain reached a LinkBlock that did not follow (slice over, unlinked, guard tripped).
       if (distance == 0)
@@ -2542,7 +2541,7 @@ void CachedInterpreter::ExecuteOneBlock(const CPU::State* state_ptr)
       normal_entry += distance;
       continue;
     }
-    const auto callback = reinterpret_cast<AnyCallback>(slot);
+    const auto callback = reinterpret_cast<AnyCallback>(slot - NONCHAIN_TAG);
     const u8* payload = normal_entry + sizeof(callback);
     // Direct dispatch to the most commonly used callbacks for better performance
     // (Non-terminal generic records are chain-capable now, see InterpretChained; Interpret<false> is
@@ -2833,9 +2832,9 @@ cir_follow_link:
   std::memcpy(&slot, target, sizeof(slot));
   if constexpr (tail)
   {
-    if ((slot & CHAIN_TAG) != 0) [[likely]]
+    if ((slot & NONCHAIN_TAG) == 0) [[likely]]
     {
-      CI_MUSTTAIL return reinterpret_cast<AnyCallback>(slot - CHAIN_TAG)(
+      CI_MUSTTAIL return reinterpret_cast<AnyCallback>(slot)(
           ppc_state, target + sizeof(AnyCallback));
     }
   }
@@ -3884,9 +3883,9 @@ s32 CachedInterpreter::LoadStoreFastChecked(std::ostream& stream, const void* pa
       const u8* const ci_target = taken ? ci_exits : ci_exits + operands.skip;                     \
       std::uintptr_t ci_target_slot;                                                               \
       std::memcpy(&ci_target_slot, ci_target, sizeof(ci_target_slot));                             \
-      if (s_chain_links && (ci_target_slot & CHAIN_TAG) != 0) [[likely]]                           \
+      if (s_chain_links && (ci_target_slot & NONCHAIN_TAG) == 0) [[likely]]                        \
       {                                                                                            \
-        CI_MUSTTAIL return reinterpret_cast<AnyCallback>(ci_target_slot - CHAIN_TAG)(              \
+        CI_MUSTTAIL return reinterpret_cast<AnyCallback>(ci_target_slot)(                          \
             ppc_state, ci_target + sizeof(AnyCallback));                                           \
       }                                                                                            \
       return static_cast<s32>(ci_target - s_chain_base);                                           \
@@ -4098,9 +4097,9 @@ CachedInterpreter::AnyCallback CachedInterpreter::GetBranchCondCallback(u32 cr_b
         return 0;
       std::uintptr_t slot;
       std::memcpy(&slot, hit_entry, sizeof(slot));
-      if ((slot & CHAIN_TAG) != 0) [[likely]]
+      if ((slot & NONCHAIN_TAG) == 0) [[likely]]
       {
-        CI_MUSTTAIL return reinterpret_cast<AnyCallback>(slot - CHAIN_TAG)(
+        CI_MUSTTAIL return reinterpret_cast<AnyCallback>(slot)(
             ppc_state, hit_entry + sizeof(AnyCallback));
       }
       return static_cast<s32>(hit_entry - s_chain_base);
@@ -4142,9 +4141,9 @@ CachedInterpreter::AnyCallback CachedInterpreter::GetBranchCondCallback(u32 cr_b
     const u8* const ci_target = ci_site + ci_rel;                                                  \
     std::uintptr_t ci_slot;                                                                        \
     std::memcpy(&ci_slot, ci_target, sizeof(ci_slot));                                             \
-    if ((ci_slot & CHAIN_TAG) != 0) [[likely]]                                                     \
+    if ((ci_slot & NONCHAIN_TAG) == 0) [[likely]]                                                  \
     {                                                                                              \
-      CI_MUSTTAIL return reinterpret_cast<AnyCallback>(ci_slot - CHAIN_TAG)(                       \
+      CI_MUSTTAIL return reinterpret_cast<AnyCallback>(ci_slot)(                                   \
           ppc_state, ci_target + sizeof(AnyCallback));                                             \
     }                                                                                              \
     return static_cast<s32>(ci_target - s_chain_base);                                             \
@@ -4388,9 +4387,9 @@ s32 CachedInterpreter::ContinueIfNpc(PowerPC::PowerPCState& ppc_state, const voi
         static_cast<const u8*>(payload) + sizeof(ContinueIfNpcOperands) + operands.skip;
     std::uintptr_t slot;
     std::memcpy(&slot, target, sizeof(slot));
-    if (s_chain_links && (slot & CHAIN_TAG) != 0) [[likely]]
+    if (s_chain_links && (slot & NONCHAIN_TAG) == 0) [[likely]]
     {
-      CI_MUSTTAIL return reinterpret_cast<AnyCallback>(slot - CHAIN_TAG)(
+      CI_MUSTTAIL return reinterpret_cast<AnyCallback>(slot)(
           ppc_state, target + sizeof(AnyCallback));
     }
     return static_cast<s32>(target - s_chain_base);
