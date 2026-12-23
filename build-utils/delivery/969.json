@@ -460,6 +460,18 @@
       {
         "commit": "5b0621b0d28ca5568e664fa40cfd4f13d75ce230",
         "reason": "fix(rpcs3): correct canonical.patchSha256 in core-pin.json for Core 985 [skip ci]"
+      },
+      {
+        "commit": "5003caac2ce3d31ac9c4fde7b17d05eeca4a3263",
+        "reason": "chore(delivery): draft private IPA 969 manifest [skip ci]"
+      },
+      {
+        "commit": "d78488a2435d3e331bf197f30c5468af1f384033",
+        "reason": "chore(delivery): set targetBuild and note on sourceOnly entry in 969 draft [skip ci]"
+      },
+      {
+        "commit": "5e80566fee1527998fc02f600091d64b735eba10",
+        "reason": "fix(rpcs3): remove skipped Homebrew cache step from Core 985 core-pin.json [skip ci]"
       }
     ],
     "sourceOnly": [
