@@ -478,6 +478,27 @@ class _LibretroDsMetalSettingsScreenState
                 value: _s.useExternalBios,
                 onChanged: (v) => _update(_s.copyWith(useExternalBios: v)),
               ),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<int>(
+                key: ValueKey('mic_${_s.micMode}'),
+                initialValue: _s.micMode.clamp(0, 1),
+                decoration: InputDecoration(
+                  labelText: _tr('Micro Nintendo DS', 'Nintendo DS Microphone'),
+                ),
+                items: [
+                  DropdownMenuItem(
+                    value: 0,
+                    child: Text(_tr('Bruit simulé (bouton L2 / menu)', 'Simulated Noise (L2 / menu button)')),
+                  ),
+                  DropdownMenuItem(
+                    value: 1,
+                    child: Text(_tr('Micro iPhone réel (souffle / voix)', 'Real iPhone Microphone (blow / voice)')),
+                  ),
+                ],
+                onChanged: (v) {
+                  if (v != null) _update(_s.copyWith(micMode: v));
+                },
+              ),
               const Divider(),
               Text(
                 _tr(

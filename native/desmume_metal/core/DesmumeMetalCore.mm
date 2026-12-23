@@ -60,6 +60,10 @@
 #define OBJ_C
 #endif
 #include "rhi_metal/metal_direct_2d3d.h"
+
+extern "C" {
+extern u8 (*gRbMetalMicReadSampleFn)(void);
+}
 #include "rhi_metal/metal_render_3d.h"
 #define BOOL desmume_BOOL
 #include "GPU.h"
@@ -218,6 +222,7 @@ struct NeoDesmumeMetalInstance {
     std::atomic<bool> touchDown{false};
     std::atomic<bool> lidClosed{false};
     std::atomic<bool> micPressed{false};
+    std::atomic<bool> realMicMode{false};
 
     // Audio accumulation buffer (SPU emits ~2.8 stereo samples per scanline -> flush once/frame)
     int16_t audioBatch[kAudioBatchCapacity * 2] = {0};
@@ -1068,6 +1073,30 @@ static SoundInterface_struct gSndCoreAudio = {
     SndMetalFetchSamples,
     nullptr
 };
+
+static u8 RbMetalMicReadSample(void) {
+    NeoDesmumeMetalInstance* inst = gEmuAudioInst;
+    if (!inst) return 0x40u;
+    const uint32_t b = inst->buttons.load(std::memory_order_relaxed);
+    const bool manualMic = inst->micPressed.load(std::memory_order_relaxed) ||
+                           ((b & NEO_NDS_BTN_MIC) != 0);
+    if (manualMic) {
+        // Manual mic hotkey (L2 / quick menu) always works even when real iPhone mic is selected.
+        static constexpr u8 kNoise[32] = {
+            0xFC, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+            0xFF, 0xF5, 0xFF, 0xFF, 0xFF, 0xFF, 0x8E, 0xFF,
+            0xF4, 0xE1, 0xBF, 0x9A, 0x71, 0x58, 0x5B, 0x5F,
+            0x62, 0xC2, 0x25, 0x05, 0x01, 0x01, 0x01, 0x01
+        };
+        static uint32_t sIdx = 0;
+        sIdx = (sIdx + 1u) & 31u;
+        return kNoise[sIdx];
+    }
+    if (inst->realMicMode.load(std::memory_order_acquire)) {
+        return inst->audioSink.ReadMicSample();
+    }
+    return 0x40u;
+}
 
 // ============================================================================
 // Shader Library Loader (bundled default.metallib inside DesmumeMetalCore.framework)
@@ -2100,6 +2129,7 @@ static int Core_Create(const NeoDesmumeMetalCreateParams* params, char* errBuf, 
     CommonSettings.spuInterpolationMode = SPUInterpolation_Cosine;
     CommonSettings.spu_advanced = true;
     CommonSettings.micMode = TCommonSettings::InternalNoise;
+    gRbMetalMicReadSampleFn = &RbMetalMicReadSample;
     CommonSettings.StylusPressure = 50;
     CommonSettings.GFX3D_HighResolutionInterpolateColor = true;
     CommonSettings.GFX3D_LineHack = true;
@@ -2353,6 +2383,8 @@ static void CoreDestroyUnlocked(void) {
         }
         ResetDirect2D3DState(false, true);
         gRbMetalSyncVramBankNativeFn = nullptr;
+        gRbMetalMicReadSampleFn = nullptr;
+        CommonSettings.micMode = TCommonSettings::InternalNoise;
     }
 
 #if defined(HAVE_JIT) && defined(REWINDBOX_LIBRETRO_JIT)
@@ -2706,6 +2738,17 @@ static void Core_SetCustomScreenRects(int enabled,
                                           botX, botY, botW, botH);
 }
 
+static void Core_SetMicMode(int mode) {
+    auto inst = AcquireActive();
+    if (!inst) return;
+    const bool useRealMic = (mode != 0);
+    inst->realMicMode.store(useRealMic, std::memory_order_release);
+    gRbMetalMicReadSampleFn = &RbMetalMicReadSample;
+    CommonSettings.micMode = useRealMic ? TCommonSettings::Physical : TCommonSettings::InternalNoise;
+    inst->audioSink.SetRealMicEnabled(useRealMic);
+    WriteSessionLog(inst.get(), "mic_mode=%s", useRealMic ? "iphone_real" : "internal_noise");
+}
+
 static const NeoDesmumeMetalAPI gApiTable = {
     NEO_DESMUME_METAL_ABI_VERSION,
     sizeof(NeoDesmumeMetalAPI),
@@ -2741,6 +2784,7 @@ static const NeoDesmumeMetalAPI gApiTable = {
     &Core_GetStats,
     &Core_NotifyMemoryPressure,
     &Core_SetCustomScreenRects,
+    &Core_SetMicMode,
 };
 
 } // namespace

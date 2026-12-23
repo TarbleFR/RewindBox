@@ -234,6 +234,9 @@ typedef struct NeoDesmumeMetalAPI {
     void (*set_custom_screen_rects)(int enabled,
                                     float topX, float topY, float topW, float topH,
                                     float botX, float botY, float botW, float botH);
+
+    // Optional real iPhone microphone mode (0=InternalNoise hotkey, 1=Real iPhone mic + hotkey backup).
+    void (*set_mic_mode)(int mode);
 } NeoDesmumeMetalAPI;
 
 typedef const NeoDesmumeMetalAPI* (*NeoDesmumeMetalGetAPIFn)(uint32_t requestedVersion);

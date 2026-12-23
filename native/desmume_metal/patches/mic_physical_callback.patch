@@ -1,0 +1,26 @@
+diff --git a/desmume/src/mic.cpp b/desmume/src/mic.cpp
+index 42a5968..f1c2e34 100644
+--- a/desmume/src/mic.cpp
++++ b/desmume/src/mic.cpp
+@@ -28,6 +28,10 @@
+ #define MIC_BUFFER_SIZE (sizeof(u8) * MIC_MAX_BUFFER_SAMPLES)
+ #define NUM_INTERNAL_NOISE_SAMPLES 32
+ 
++extern "C" {
++u8 (*gRbMetalMicReadSampleFn)(void) = NULL;
++}
++
+ static u8 *micSampleBuffer = NULL; // Pointer to the internal sample buffer.
+ static u8 *micReadPosition = NULL; // Pointer to the read position of the internal sample buffer.
+ static u8 *micWritePosition = NULL; // Pointer to the write position of the internal sample buffer.
+@@ -165,6 +169,10 @@ u8 Mic_ReadSample(void)
+ 	// to work.
+ 	if (CommonSettings.micMode == TCommonSettings::Physical) 
+         {
++		if (gRbMetalMicReadSampleFn != NULL)
++		{
++			return gRbMetalMicReadSampleFn();
++		}
+ 		return Mic_DefaultBufferRead();
+ 	}
+ 

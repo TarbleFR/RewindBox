@@ -31,6 +31,11 @@ public:
     void SetVolume(float volume);
     void ClearBuffer();
 
+    // Optional real iPhone microphone input (AVAudioEngine tap -> lock-free 7-bit DS ADC ring).
+    // Safe fallback to silence (0x40) if permission denied or NSMicrophoneUsageDescription missing.
+    void SetRealMicEnabled(bool enabled);
+    uint8_t ReadMicSample();
+
     struct Impl;
 
 private:

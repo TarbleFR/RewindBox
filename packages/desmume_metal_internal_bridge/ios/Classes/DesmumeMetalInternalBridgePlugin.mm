@@ -102,6 +102,15 @@ static inline void DesmumeMetalSetCustomScreenRectsSafe(const NeoDesmumeMetalAPI
     }
 }
 
+static inline void DesmumeMetalSetMicModeSafe(const NeoDesmumeMetalAPI* api, int mode) {
+    if (!api) return;
+    const size_t reqSize =
+        offsetof(NeoDesmumeMetalAPI, set_mic_mode) + sizeof(api->set_mic_mode);
+    if (api->size >= reqSize && api->set_mic_mode != nullptr) {
+        api->set_mic_mode(mode);
+    }
+}
+
 // ============================================================================
 // Chain-Safe iOS Portrait Orientation Hook
 // ============================================================================
@@ -726,6 +735,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 @property(nonatomic, assign) BOOL metalfxSpatialSupported;
 @property(nonatomic, assign) BOOL metalfxFiSupported;
 @property(nonatomic, assign) BOOL showHud;
+@property(nonatomic, assign) uint32_t micMode;
 - (instancetype)initWithCoreAPI:(const NeoDesmumeMetalAPI*)api renderView:(UIView*)renderView;
 - (void)activateSessionInput;
 - (void)prepareCheatsAndStartAchievements;
@@ -1699,6 +1709,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         @"frameInterpMode": @(c.frameInterpMode),
         @"frameInterpTargetHz": @(c.frameInterpTargetHz >= 100u ? 120u : 60u),
         @"showHud": @(self.showHud),
+        @"micMode": @(self.micMode),
     });
 }
 
@@ -2312,6 +2323,17 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         [s commitGraphicsChange];
     }]];
     [toolRows addObject:[RBDesmumeMetalMenuRow
+        rowWithTitle:@"Micro Nintendo DS"
+              detail:(self.micMode != 0u ? @"Micro iPhone (réel)" : @"Bruit simulé (L2)")
+         destructive:NO handler:^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s) return;
+        s.micMode = (s.micMode != 0u) ? 0u : 1u;
+        DesmumeMetalSetMicModeSafe(s->_api, int(s.micMode));
+        [s emitSettingsChanged];
+        [s reloadMenuData];
+    }]];
+    [toolRows addObject:[RBDesmumeMetalMenuRow
         rowWithTitle:@"Fermer / Ouvrir le clapet DS"
               detail:(_lidClosed ? @"Fermé" : @"Ouvert")
          destructive:NO handler:^{
@@ -2736,6 +2758,9 @@ static UIViewController* TopPresenterViewController(void) {
         NSString* raGameHash = [args[@"raGameHash"] isKindOfClass:NSString.class] ? args[@"raGameHash"] : nil;
         NSDictionary* gfxDict = [args[@"graphics"] isKindOfClass:NSDictionary.class] ? args[@"graphics"] : @{};
         NeoDesmumeMetalGraphicsConfig gfxCfg = ParseGraphicsConfig(gfxDict);
+        const uint32_t initialMicMode =
+            ([gfxDict[@"micMode"] respondsToSelector:@selector(unsignedIntValue)] &&
+             [gfxDict[@"micMode"] unsignedIntValue] != 0u) ? 1u : 0u;
 
         // Hold session lock immediately so rapid double-taps cannot race Core_Create / Core_Destroy.
         _sessionActive = YES;
@@ -2776,6 +2801,9 @@ static UIViewController* TopPresenterViewController(void) {
             caps.structSize = sizeof(caps);
             if (createRc == 0 && gDmCoreAPI->probe_capabilities) {
                 gDmCoreAPI->probe_capabilities(&caps);
+            }
+            if (createRc == 0 && initialMicMode != 0u) {
+                DesmumeMetalSetMicModeSafe(gDmCoreAPI, int(initialMicMode));
             }
 
             dispatch_async(dispatch_get_main_queue(), ^{
@@ -2840,6 +2868,7 @@ static UIViewController* TopPresenterViewController(void) {
                 vc.achievementConfiguration = raConfig;
                 vc.graphicsConfig = gfxCfg;
                 vc.showHud = (gfxCfg.showHud != 0);
+                vc.micMode = initialMicMode;
                 vc.metalfxSpatialSupported = (caps.metalfxSpatialSupported != 0);
                 vc.metalfxFiSupported = (caps.metalfxFiSupported != 0);
 

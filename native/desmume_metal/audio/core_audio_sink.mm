@@ -35,6 +35,10 @@ static constexpr double kMaxDrcSkew = 0.005;             // +/-0.5% max rate adj
 static constexpr double kDrcAlpha = 0.04;                // Smooth ~125 ms DRC error filter
 static constexpr float kFfGainCap = 0.70f;               // Gentle Fast Forward volume ceiling
 static constexpr float kUnderrunDecay = 0.94f;           // ~1.5 ms smooth decay to silence
+static constexpr uint32_t kMicRingSize = 4096u;          // ~256 ms at 16 kHz mono (power of 2)
+static constexpr uint64_t kMicRingMask = kMicRingSize - 1u;
+static constexpr uint8_t kDsMicSilence = 0x40u;          // DS TSC2046 7-bit midpoint (0..127)
+static constexpr double kDsMicTargetHz = 16000.0;
 
 static inline float CatmullRom(float ym1, float y0, float y1, float y2, float t) {
     const float c0 = y0;
@@ -60,6 +64,17 @@ struct CoreAudioSink::Impl {
     bool running = false;
     bool unitStarted = false;
     bool interrupted = false;
+    bool realMicRequested = false;
+    bool realMicPermissionAsking = false;
+    AVAudioEngine* micEngine = nil;
+
+    // Lock-free SPSC microphone input ring (AVAudioEngine tap -> EmulationLoop ReadMicSample)
+    alignas(64) uint8_t micRing[kMicRingSize] = {0};
+    alignas(64) std::atomic<uint64_t> micReadPos{0};
+    alignas(64) std::atomic<uint64_t> micWritePos{0};
+    std::atomic<bool> realMicActive{false};
+    float micDcFilter = 0.0f;
+    double micDownsampleAcc = 0.0;
 
     // Lock-free SPSC ring buffer & control atomics
     alignas(64) int16_t ring[kRingFrames * 2u] = {0};
@@ -120,17 +135,153 @@ struct CoreAudioSink::Impl {
         ResetRenderStateLocked(0);
     }
 
+    bool HasMicUsageDescription() const {
+        @autoreleasepool {
+            id val = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"NSMicrophoneUsageDescription"];
+            return [val isKindOfClass:[NSString class]] && [static_cast<NSString*>(val) length] > 0;
+        }
+    }
+
+    bool IsMicCaptureWantedLocked() const {
+        return running && !interrupted && realMicRequested &&
+               !paused.load(std::memory_order_acquire) && HasMicUsageDescription();
+    }
+
     bool ConfigureAudioSessionLocked() {
         @autoreleasepool {
             AVAudioSession* session = [AVAudioSession sharedInstance];
-            [session setCategory:AVAudioSessionCategoryPlayback
-                     withOptions:AVAudioSessionCategoryOptionMixWithOthers
-                           error:nil];
+            const bool wantRecord =
+                IsMicCaptureWantedLocked() &&
+                ([AVAudioApplication sharedInstance].recordPermission == AVAudioApplicationRecordPermissionGranted);
+            if (wantRecord) {
+                [session setCategory:AVAudioSessionCategoryPlayAndRecord
+                         withOptions:(AVAudioSessionCategoryOptionDefaultToSpeaker |
+                                      AVAudioSessionCategoryOptionAllowBluetoothA2DP |
+                                      AVAudioSessionCategoryOptionMixWithOthers)
+                               error:nil];
+            } else {
+                [session setCategory:AVAudioSessionCategoryPlayback
+                         withOptions:AVAudioSessionCategoryOptionMixWithOthers
+                               error:nil];
+            }
             [session setPreferredSampleRate:sampleRate error:nil];
             [session setPreferredIOBufferDuration:0.005 error:nil];
             NSError* actErr = nil;
             const BOOL ok = [session setActive:YES error:&actErr];
             return ok != NO;
+        }
+    }
+
+    void StopMicEngineLocked() {
+        realMicActive.store(false, std::memory_order_release);
+        if (micEngine) {
+            @autoreleasepool {
+                AVAudioInputNode* input = micEngine.inputNode;
+                if (input) {
+                    [input removeTapOnBus:0];
+                }
+                [micEngine stop];
+                micEngine = nil;
+            }
+        }
+        micReadPos.store(0, std::memory_order_relaxed);
+        micWritePos.store(0, std::memory_order_relaxed);
+        micDcFilter = 0.0f;
+        micDownsampleAcc = 0.0;
+    }
+
+    void SyncMicCaptureLocked(const std::shared_ptr<Impl>& selfKeep) {
+        if (!IsMicCaptureWantedLocked()) {
+            const bool wasActive = (micEngine != nil) || realMicActive.load(std::memory_order_relaxed);
+            StopMicEngineLocked();
+            if (wasActive && running && !interrupted) {
+                ConfigureAudioSessionLocked();
+            }
+            return;
+        }
+
+        const AVAudioApplicationRecordPermission perm = [AVAudioApplication sharedInstance].recordPermission;
+        if (perm == AVAudioApplicationRecordPermissionDenied) {
+            StopMicEngineLocked();
+            return;
+        }
+        if (perm == AVAudioApplicationRecordPermissionUndetermined) {
+            if (!realMicPermissionAsking && selfKeep) {
+                realMicPermissionAsking = true;
+                std::weak_ptr<Impl> weakSelf = selfKeep;
+                [AVAudioApplication requestRecordPermissionWithCompletionHandler:^(BOOL granted) {
+                    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                        auto s = weakSelf.lock();
+                        if (!s) return;
+                        std::lock_guard<std::mutex> lk(s->lifecycleMutex);
+                        s->realMicPermissionAsking = false;
+                        if (granted) {
+                            s->SyncMicCaptureLocked(s);
+                        }
+                    });
+                }];
+            }
+            return;
+        }
+
+        if (micEngine && micEngine.isRunning) {
+            realMicActive.store(true, std::memory_order_release);
+            return;
+        }
+
+        StopMicEngineLocked();
+        if (!ConfigureAudioSessionLocked()) {
+            return;
+        }
+
+        @autoreleasepool {
+            AVAudioEngine* engine = [[AVAudioEngine alloc] init];
+            AVAudioInputNode* input = engine.inputNode;
+            if (!input) return;
+            AVAudioFormat* hwFmt = [input outputFormatForBus:0];
+            if (!hwFmt || hwFmt.sampleRate < 8000.0 || hwFmt.channelCount < 1) {
+                return;
+            }
+            const double inRate = hwFmt.sampleRate;
+            const double step = std::max(1.0, inRate / kDsMicTargetHz);
+            Impl* rawImpl = this;
+            [input installTapOnBus:0
+                        bufferSize:1024
+                            format:hwFmt
+                             block:^(AVAudioPCMBuffer* buffer, AVAudioTime* when) {
+                (void)when;
+                if (!rawImpl->realMicActive.load(std::memory_order_acquire)) return;
+                if (!buffer || buffer.frameLength == 0 || !buffer.floatChannelData) return;
+                const float* ch0 = buffer.floatChannelData[0];
+                if (!ch0) return;
+                const uint32_t count = buffer.frameLength;
+                uint64_t w = rawImpl->micWritePos.load(std::memory_order_relaxed);
+                double acc = rawImpl->micDownsampleAcc;
+                float dc = rawImpl->micDcFilter;
+                for (uint32_t i = 0; i < count; ++i) {
+                    const float x = ch0[i];
+                    dc = dc * 0.992f + x * 0.008f;
+                    acc += 1.0;
+                    if (acc >= step) {
+                        acc -= step;
+                        const float ac = std::clamp((x - dc) * 2.2f, -1.0f, 1.0f);
+                        const int q = std::clamp(int(std::lround(ac * 63.0f + 64.0f)), 0, 127);
+                        rawImpl->micRing[w & kMicRingMask] = uint8_t(q);
+                        ++w;
+                    }
+                }
+                rawImpl->micDownsampleAcc = acc;
+                rawImpl->micDcFilter = dc;
+                rawImpl->micWritePos.store(w, std::memory_order_release);
+            }];
+            realMicActive.store(true, std::memory_order_release);
+            NSError* startErr = nil;
+            if ([engine startAndReturnError:&startErr]) {
+                micEngine = engine;
+            } else {
+                realMicActive.store(false, std::memory_order_release);
+                [input removeTapOnBus:0];
+            }
         }
     }
 
@@ -201,12 +352,13 @@ struct CoreAudioSink::Impl {
         return true;
     }
 
-    void EnsureRunningIfActive() {
+    void EnsureRunningIfActive(const std::shared_ptr<Impl>& selfKeep = nullptr) {
         std::lock_guard<std::mutex> lk(lifecycleMutex);
         if (!running || interrupted) return;
         if (!unit) {
             RequestLockFreeFlush();
             CreateAndStartAudioUnitLocked();
+            SyncMicCaptureLocked(selfKeep);
             return;
         }
         UInt32 isRunning = 0;
@@ -219,13 +371,15 @@ struct CoreAudioSink::Impl {
                 unitStarted = true;
             }
         }
+        SyncMicCaptureLocked(selfKeep);
     }
 
-    void OnInterruption(bool began) {
+    void OnInterruption(bool began, const std::shared_ptr<Impl>& selfKeep) {
         std::lock_guard<std::mutex> lk(lifecycleMutex);
         if (!running) return;
         if (began) {
             interrupted = true;
+            StopMicEngineLocked();
             if (unit && unitStarted) {
                 AudioOutputUnitStop(unit);
                 unitStarted = false;
@@ -236,38 +390,48 @@ struct CoreAudioSink::Impl {
         RequestLockFreeFlush();
         if (!unit) {
             CreateAndStartAudioUnitLocked();
+            SyncMicCaptureLocked(selfKeep);
             return;
         }
         ConfigureAudioSessionLocked();
         if (!unitStarted && AudioOutputUnitStart(unit) == noErr) {
             unitStarted = true;
         }
+        SyncMicCaptureLocked(selfKeep);
     }
 
-    void OnRouteChange(AVAudioSessionRouteChangeReason reason) {
+    void OnRouteChange(AVAudioSessionRouteChangeReason reason, const std::shared_ptr<Impl>& selfKeep) {
         switch (reason) {
             case AVAudioSessionRouteChangeReasonNewDeviceAvailable:
             case AVAudioSessionRouteChangeReasonOldDeviceUnavailable:
             case AVAudioSessionRouteChangeReasonCategoryChange:
             case AVAudioSessionRouteChangeReasonOverride:
             case AVAudioSessionRouteChangeReasonWakeFromSleep:
-                EnsureRunningIfActive();
+                {
+                    std::lock_guard<std::mutex> lk(lifecycleMutex);
+                    if (micEngine) {
+                        StopMicEngineLocked();
+                    }
+                }
+                EnsureRunningIfActive(selfKeep);
                 break;
             default:
                 break;
         }
     }
 
-    void OnMediaServicesReset() {
+    void OnMediaServicesReset(const std::shared_ptr<Impl>& selfKeep) {
         std::lock_guard<std::mutex> lk(lifecycleMutex);
         if (!running) return;
         interrupted = false;
+        StopMicEngineLocked();
         DisposeAudioUnitLocked();
         // AudioUnit is stopped so RenderCallback is not executing, while EmulationLoop
         // may still be running PushStereoFrames: keep writePos untouched and advance readPos.
         const uint64_t curW = writePos.load(std::memory_order_acquire);
         ResetRenderStateLocked(curW);
         CreateAndStartAudioUnitLocked();
+        SyncMicCaptureLocked(selfKeep);
     }
 };
 
@@ -498,9 +662,9 @@ static OSStatus RenderCallback(void* inRefCon,
     if (!typeVal) return;
     const auto type = static_cast<AVAudioSessionInterruptionType>(typeVal.unsignedIntegerValue);
     if (type == AVAudioSessionInterruptionTypeBegan) {
-        impl->OnInterruption(true);
+        impl->OnInterruption(true, impl);
     } else if (type == AVAudioSessionInterruptionTypeEnded) {
-        impl->OnInterruption(false);
+        impl->OnInterruption(false, impl);
     }
 }
 
@@ -509,14 +673,14 @@ static OSStatus RenderCallback(void* inRefCon,
     if (!impl) return;
     NSNumber* reasonVal = note.userInfo[AVAudioSessionRouteChangeReasonKey];
     if (!reasonVal) return;
-    impl->OnRouteChange(static_cast<AVAudioSessionRouteChangeReason>(reasonVal.unsignedIntegerValue));
+    impl->OnRouteChange(static_cast<AVAudioSessionRouteChangeReason>(reasonVal.unsignedIntegerValue), impl);
 }
 
 - (void)handleMediaServicesReset:(NSNotification*)note {
     (void)note;
     auto impl = _weakImpl.lock();
     if (!impl) return;
-    impl->OnMediaServicesReset();
+    impl->OnMediaServicesReset(impl);
 }
 
 @end
@@ -540,6 +704,7 @@ bool CoreAudioSink::Start(double sampleRate) {
         return false;
     }
     impl_->running = true;
+    impl_->SyncMicCaptureLocked(impl_);
     @autoreleasepool {
         RBDesmumeAudioSessionObserver* newObs = [[RBDesmumeAudioSessionObserver alloc] initWithImpl:impl_];
         impl_->observer = newObs;
@@ -572,6 +737,7 @@ void CoreAudioSink::Stop() {
         impl_->interrupted = false;
         oldObs = impl_->observer;
         impl_->observer = nil;
+        impl_->StopMicEngineLocked();
         impl_->DisposeAudioUnitLocked();
         impl_->ResetStoppedStateLocked();
     }
@@ -639,8 +805,11 @@ void CoreAudioSink::SetMuted(bool muted) {
 void CoreAudioSink::SetPaused(bool paused) {
     if (!impl_) return;
     impl_->paused.store(paused, std::memory_order_release);
-    if (!paused) {
-        impl_->EnsureRunningIfActive();
+    if (paused) {
+        std::lock_guard<std::mutex> lk(impl_->lifecycleMutex);
+        impl_->SyncMicCaptureLocked(impl_);
+    } else {
+        impl_->EnsureRunningIfActive(impl_);
     }
 }
 
@@ -658,6 +827,32 @@ void CoreAudioSink::ClearBuffer() {
     if (impl_) {
         impl_->RequestLockFreeFlush();
     }
+}
+
+void CoreAudioSink::SetRealMicEnabled(bool enabled) {
+    if (!impl_) return;
+    std::lock_guard<std::mutex> lk(impl_->lifecycleMutex);
+    if (impl_->realMicRequested == enabled) return;
+    impl_->realMicRequested = enabled;
+    impl_->SyncMicCaptureLocked(impl_);
+}
+
+uint8_t CoreAudioSink::ReadMicSample() {
+    if (!impl_ || !impl_->realMicActive.load(std::memory_order_acquire)) {
+        return kDsMicSilence;
+    }
+    const uint64_t w = impl_->micWritePos.load(std::memory_order_acquire);
+    uint64_t r = impl_->micReadPos.load(std::memory_order_relaxed);
+    if (r >= w) {
+        return kDsMicSilence;
+    }
+    // Keep mic latency tightly bounded (< 8 ms at 16 kHz) when a game polls intermittently.
+    if (w - r > 512ull) {
+        r = w - 128ull;
+    }
+    const uint8_t sample = impl_->micRing[r & kMicRingMask];
+    impl_->micReadPos.store(r + 1ull, std::memory_order_release);
+    return sample;
 }
 
 } // namespace DesmumeMetal

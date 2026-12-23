@@ -60,6 +60,7 @@ class DesmumeMetalSettings {
     this.jitBlockSize = 100,
     this.useExternalBios = false,
     this.showHud = true,
+    this.micMode = 0, // 0=Simulated Noise (L2/Menu), 1=Real iPhone Microphone
   });
 
   final NdsEngineBackend backend;
@@ -85,6 +86,7 @@ class DesmumeMetalSettings {
   final int jitBlockSize;
   final bool useExternalBios;
   final bool showHud;
+  final int micMode;
 
   static const DesmumeMetalSettings defaults = DesmumeMetalSettings();
 
@@ -112,6 +114,7 @@ class DesmumeMetalSettings {
     'jitBlockSize': jitBlockSize,
     'useExternalBios': useExternalBios,
     'showHud': showHud,
+    'micMode': micMode,
   };
 
   factory DesmumeMetalSettings.fromJson(Map<String, dynamic> j) {
@@ -149,6 +152,7 @@ class DesmumeMetalSettings {
       jitBlockSize: i('jitBlockSize', 100).clamp(1, 100),
       useExternalBios: b('useExternalBios', false),
       showHud: b('showHud', true),
+      micMode: i('micMode', 0).clamp(0, 1),
     );
   }
 
@@ -176,6 +180,7 @@ class DesmumeMetalSettings {
     int? jitBlockSize,
     bool? useExternalBios,
     bool? showHud,
+    int? micMode,
   }) {
     return DesmumeMetalSettings(
       backend: backend ?? this.backend,
@@ -201,6 +206,7 @@ class DesmumeMetalSettings {
       jitBlockSize: jitBlockSize ?? this.jitBlockSize,
       useExternalBios: useExternalBios ?? this.useExternalBios,
       showHud: showHud ?? this.showHud,
+      micMode: micMode ?? this.micMode,
     );
   }
 }
@@ -273,6 +279,7 @@ abstract final class DesmumeMetalInternalService {
             ? (((event['frameInterpTargetHz'] as num).toInt() >= 100) ? 120 : 60)
             : cur.frameInterpTargetHz,
         showHud: (event['showHud'] is bool) ? event['showHud'] as bool : cur.showHud,
+        micMode: (event['micMode'] as num?)?.toInt().clamp(0, 1) ?? cur.micMode,
       );
       await saveSettings(updated);
     } catch (e) {

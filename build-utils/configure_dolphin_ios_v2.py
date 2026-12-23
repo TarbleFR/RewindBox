@@ -30,6 +30,8 @@ def configure_info_plist() -> None:
     # only when the user selects that action; recording itself stays in Files.
     payload.setdefault('NSPhotoLibraryAddUsageDescription',
                        'Save the game recordings you choose to your photo library.')
+    payload.setdefault('NSMicrophoneUsageDescription',
+                       'Use the microphone in Nintendo DS games that require blowing or voice input.')
     # Match the established landscape host configuration. No audio, controller
     # or emulator-specific settings are changed here.
     orientations = ['UIInterfaceOrientationLandscapeLeft', 'UIInterfaceOrientationLandscapeRight']
@@ -55,8 +57,42 @@ def configure_info_plist() -> None:
                 if not isinstance(value, str) or value.lower() not in retired]
     if not any(isinstance(entry, dict) and 'neostation' in entry.get('CFBundleURLSchemes', []) for entry in types):
         types.append({'CFBundleURLName': 'com.neogamelab.neostation', 'CFBundleURLSchemes': ['neostation']})
+    google_client_id = _resolve_google_drive_client_id()
+    if google_client_id:
+        prefix = google_client_id[:-len('.apps.googleusercontent.com')]
+        google_scheme = f'com.googleusercontent.apps.{prefix}'
+        if not any(
+            isinstance(entry, dict)
+            and google_scheme in entry.get('CFBundleURLSchemes', [])
+            for entry in types
+        ):
+            types.append({
+                'CFBundleURLName': 'com.rewindbox.google-drive-oauth',
+                'CFBundleURLSchemes': [google_scheme],
+            })
     payload['CFBundleURLTypes'] = types
     write_plist(path, payload)
+
+
+def _resolve_google_drive_client_id() -> str:
+    import os
+    import re
+    suffix = '.apps.googleusercontent.com'
+    env_val = os.environ.get('REWINDBOX_GOOGLE_DRIVE_CLIENT_ID', '').strip()
+    if env_val.endswith(suffix) and len(env_val) > len(suffix):
+        return env_val
+    service_file = ROOT / 'lib/services/rewindbox_google_drive_service.dart'
+    if service_file.is_file():
+        text = service_file.read_text(encoding='utf-8')
+        match = re.search(
+            r"REWINDBOX_GOOGLE_DRIVE_CLIENT_ID[\s\S]{0,120}?defaultValue:\s*'([^']+)'",
+            text,
+        )
+        if match:
+            val = match.group(1).strip()
+            if val.endswith(suffix) and len(val) > len(suffix):
+                return val
+    return ''
 
 
 def configure_entitlements() -> None:
