@@ -2300,6 +2300,9 @@ static bool AllocateSurfaceTextures(MetalVramSurface& s, bool preserveOnFormatCh
     const uint32_t oldW = s.texW, oldH = s.texH;
     const MTLPixelFormat oldFmt = s.format;
     const bool hadPixels = (oldTex != nil && !s.pendingClear && preserveOnFormatChange);
+    const bool hadPendingClear = (oldTex != nil && s.pendingClear && preserveOnFormatChange);
+    const MTLClearColor savedClearColor = s.clearColor;
+    const bool savedBaseClearIsBlack = s.baseClearIsBlack;
 
     if (hadPixels && !gMtl.batches.empty() && gMtl.initialized) {
         EncodeBatchesToCommandBuffer(false);
@@ -2323,9 +2326,9 @@ static bool AllocateSurfaceTextures(MetalVramSurface& s, bool preserveOnFormatCh
         s.pendingClear = false;
     } else {
         s.pendingClear = true;
-        s.clearColor = MTLClearColorMake(0, 0, 0, 0);
+        s.clearColor = hadPendingClear ? savedClearColor : MTLClearColorMake(0, 0, 0, 0);
         s.everDrawnValid = false;
-        s.baseClearIsBlack = true;
+        s.baseClearIsBlack = hadPendingClear ? savedBaseClearIsBlack : true;
         s.maskKnownZero = true;
         s.pendingDepthClear = true;
         s.hasValidDepthForPresent = false;
@@ -2460,11 +2463,16 @@ static int AcquireSurfaceForRect(uint32_t x0, uint32_t y0, uint32_t w, uint32_t 
         const uint32_t oldX = s.vramX, oldY = s.vramY, oldW = s.vramW, oldH = s.vramH;
         const uint32_t oldTexW = s.texW, oldTexH = s.texH;
         const MTLPixelFormat oldFmt = s.format;
-        const bool hadPixels = (oldTex != nil && !s.pendingClear);
-
         if (!gMtl.batches.empty() && gMtl.initialized) {
             EncodeBatchesToCommandBuffer(false);
         }
+        if (oldTex != nil && s.pendingClear && !s.baseClearIsBlack && gMtl.initialized) {
+            EnsureFrameSlotAcquired();
+            BeetleMetal::ScopedGpuPass gp(&gMtl.rt, BeetleMetal::GpuPassStage::Vram);
+            gMtl.rt.EncodeClearTexture(oldTex, s.clearColor, false);
+            s.pendingClear = false;
+        }
+        const bool hadPixels = (oldTex != nil && !s.pendingClear);
 
         uint32_t nw = w, nh = h;
         SnapSurfaceRectNonColliding(x0, y0, nw, nh);
@@ -2602,6 +2610,13 @@ static int AcquireSurfaceForRect(uint32_t x0, uint32_t y0, uint32_t w, uint32_t 
                 const bool coversAllNew =
                     (ix0 == newSurf.vramX && iy0 == newSurf.vramY &&
                      ix1 == (newSurf.vramX + newSurf.vramW) && iy1 == (newSurf.vramY + newSurf.vramH));
+                if (other.colorTex && other.pendingClear &&
+                    (dstCleared || (!other.baseClearIsBlack && !coversAllNew)) && gMtl.initialized) {
+                    EnsureFrameSlotAcquired();
+                    BeetleMetal::ScopedGpuPass gp(&gMtl.rt, BeetleMetal::GpuPassStage::Vram);
+                    gMtl.rt.EncodeClearTexture(other.colorTex, other.clearColor, false);
+                    other.pendingClear = false;
+                }
                 if (other.colorTex && !other.pendingClear && gMtl.initialized) {
                     const double osx = double(other.texW) / double(other.vramW);
                     const double osy = double(other.texH) / double(other.vramH);
@@ -2652,11 +2667,15 @@ static int AcquireSurfaceForRect(uint32_t x0, uint32_t y0, uint32_t w, uint32_t 
                     newSurf.lastDrawGen = std::max(newSurf.lastDrawGen, other.lastDrawGen);
                     MarkSurfaceEverDrawnRect(newSurf, ix0, iy0, ix1 - ix0, iy1 - iy0);
                     TransferSurfaceDirtySubRect(other, newSurf, ix0, iy0, ix1, iy1);
-                } else if (!dstCleared && other.pendingClear && coversAllNew) {
-                    newSurf.clearColor = other.clearColor;
-                    newSurf.baseClearIsBlack = (other.clearColor.red == 0.0 &&
-                                                other.clearColor.green == 0.0 &&
-                                                other.clearColor.blue == 0.0);
+                } else if (!dstCleared && other.pendingClear && (coversAllNew || other.baseClearIsBlack)) {
+                    if (coversAllNew) {
+                        newSurf.clearColor = other.clearColor;
+                        newSurf.baseClearIsBlack = (other.clearColor.red == 0.0 &&
+                                                    other.clearColor.green == 0.0 &&
+                                                    other.clearColor.blue == 0.0);
+                    }
+                    newSurf.lastDrawGen = std::max(newSurf.lastDrawGen, other.lastDrawGen);
+                    TransferSurfaceDirtySubRect(other, newSurf, ix0, iy0, ix1, iy1);
                 }
             }
 
@@ -3687,6 +3706,12 @@ static void ResolveDirtyBlocksOfSurface(int surfIdx, const BlockMask& reqMask) {
     if (!activeRows) return;
     EnsureFrameSlotAcquired();
 
+    if (s.pendingClear) {
+        BeetleMetal::ScopedGpuPass gp(&gMtl.rt, BeetleMetal::GpuPassStage::Vram);
+        gMtl.rt.EncodeClearTexture(s.colorTex, s.clearColor, false);
+        s.pendingClear = false;
+    }
+
     const uint32_t sX0 = s.vramX, sY0 = s.vramY;
     const uint32_t sX1 = s.vramX + s.vramW, sY1 = s.vramY + s.vramH;
     const uint32_t sBx0 = sX0 >> 4;
@@ -3939,6 +3964,181 @@ static void ResolveHiResToVram16(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
 // ============================================================================
 // Push Primitive Core Helper (Triangles, Quads, Sprites, Lines)
 // ============================================================================
+
+static bool TryPromoteFlatFullCoverClear(
+    int surfIdx,
+    const PSXMetalVertex* verts,
+    uint32_t vcount,
+    uint32_t primType,
+    bool textured,
+    bool semiTrans,
+    bool effMaskTest,
+    bool setMask,
+    bool effDither,
+    bool isSprite,
+    bool isVramUpload,
+    bool skipDirtyMark,
+    bool coherenceOnly)
+{
+    if (primType != 0u || vcount != 6u || textured || semiTrans || effMaskTest || setMask || isVramUpload) {
+        return false;
+    }
+    if (!isSprite && gMtl.cfg.widescreen_hack != 0) {
+        return false;
+    }
+    if (SurfaceReferencedByPendingBatches(surfIdx)) {
+        return false;
+    }
+
+    MetalVramSurface& surf = gMtl.surfaces[surfIdx];
+    if (gMtl.cfg.pgxp_depth_buffer != 0) {
+        if (!surf.pendingDepthClear || surf.passHasPgxpZ) {
+            return false;
+        }
+        for (uint32_t i = 0u; i < 6u; ++i) {
+            const float w = verts[i].pos.w;
+            if (std::isfinite(w) && w > 0.0001f && w < 1e7f) {
+                return false;
+            }
+        }
+    }
+
+    const float r0 = verts[0].color.x;
+    const float g0 = verts[0].color.y;
+    const float b0 = verts[0].color.z;
+    if (!std::isfinite(r0) || !std::isfinite(g0) || !std::isfinite(b0)) {
+        return false;
+    }
+    for (uint32_t i = 1u; i < 6u; ++i) {
+        if (verts[i].color.x != r0 || verts[i].color.y != g0 || verts[i].color.z != b0) {
+            return false;
+        }
+    }
+
+    const double r8 = double(r0) * 255.0;
+    const double g8 = double(g0) * 255.0;
+    const double b8 = double(b0) * 255.0;
+    if (effDither) {
+        auto isExact5Bit = [](double c8) -> bool {
+            const long ci = std::lround(c8);
+            return ci >= 0 && ci <= 248 && ((ci & 7L) == 0L) && std::fabs(c8 - double(ci)) < 0.01;
+        };
+        if (!isExact5Bit(r8) || !isExact5Bit(g8) || !isExact5Bit(b8)) {
+            return false;
+        }
+    }
+
+    MTLClearColor clearCol = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
+    if (gMtl.cfg.hdr_enabled != 0) {
+        clearCol = MTLClearColorMake(double(r0), double(g0), double(b0), 0.0);
+    } else if (surf.format == MTLPixelFormatA1BGR5Unorm || effDither) {
+        const double r5 = std::clamp(std::floor((r8 + 0.004) * 0.125), 0.0, 31.0);
+        const double g5 = std::clamp(std::floor((g8 + 0.004) * 0.125), 0.0, 31.0);
+        const double b5 = std::clamp(std::floor((b8 + 0.004) * 0.125), 0.0, 31.0);
+        clearCol = MTLClearColorMake(r5 / 31.0, g5 / 31.0, b5 / 31.0, 0.0);
+    } else {
+        const double rq = std::clamp(std::floor(std::max(0.0, r8) + 0.004), 0.0, 255.0);
+        const double gq = std::clamp(std::floor(std::max(0.0, g8) + 0.004), 0.0, 255.0);
+        const double bq = std::clamp(std::floor(std::max(0.0, b8) + 0.004), 0.0, 255.0);
+        clearCol = MTLClearColorMake(rq / 255.0, gq / 255.0, bq / 255.0, 0.0);
+    }
+
+    float px[6], py[6];
+    float minX = 1e9f, minY = 1e9f, maxX = -1e9f, maxY = -1e9f;
+    const float ox = float(gMtl.drawOffX);
+    const float oy = float(gMtl.drawOffY);
+    for (uint32_t i = 0u; i < 6u; ++i) {
+        px[i] = verts[i].pos.x + ox;
+        py[i] = verts[i].pos.y + oy;
+        minX = std::min(minX, px[i]);
+        minY = std::min(minY, py[i]);
+        maxX = std::max(maxX, px[i]);
+        maxY = std::max(maxY, py[i]);
+    }
+    const float rectW = maxX - minX;
+    const float rectH = maxY - minY;
+    if (rectW < 1.0f || rectH < 1.0f) {
+        return false;
+    }
+    for (uint32_t i = 0u; i < 6u; ++i) {
+        const bool onX = (std::fabs(px[i] - minX) < 0.01f) || (std::fabs(px[i] - maxX) < 0.01f);
+        const bool onY = (std::fabs(py[i] - minY) < 0.01f) || (std::fabs(py[i] - maxY) < 0.01f);
+        if (!onX || !onY) {
+            return false;
+        }
+    }
+    const float rectArea = rectW * rectH;
+    const float tri0Area = 0.5f * std::fabs((px[1] - px[0]) * (py[2] - py[0]) - (py[1] - py[0]) * (px[2] - px[0]));
+    const float tri1Area = 0.5f * std::fabs((px[4] - px[3]) * (py[5] - py[3]) - (py[4] - py[3]) * (px[5] - px[3]));
+    if (tri0Area < 0.49f * rectArea || tri1Area < 0.49f * rectArea) {
+        return false;
+    }
+    const float c0x = (px[0] + px[1] + px[2]) * (1.0f / 3.0f);
+    const float c0y = (py[0] + py[1] + py[2]) * (1.0f / 3.0f);
+    const float c1x = (px[3] + px[4] + px[5]) * (1.0f / 3.0f);
+    const float c1y = (py[3] + py[4] + py[5]) * (1.0f / 3.0f);
+    if ((std::fabs(c0x - c1x) + std::fabs(c0y - c1y)) < 0.25f * (rectW + rectH)) {
+        return false;
+    }
+
+    const uint32_t covX0 = std::max<uint32_t>(gMtl.clipX0, uint32_t(std::max(0.0f, std::ceil(minX))));
+    const uint32_t covY0 = std::max<uint32_t>(gMtl.clipY0, uint32_t(std::max(0.0f, std::ceil(minY))));
+    const uint32_t covX1 = std::min<uint32_t>(gMtl.clipX1 + 1u, uint32_t(std::max(0.0f, std::floor(maxX))));
+    const uint32_t covY1 = std::min<uint32_t>(gMtl.clipY1 + 1u, uint32_t(std::max(0.0f, std::floor(maxY))));
+    if (covX1 <= covX0 || covY1 <= covY0) {
+        return false;
+    }
+
+    const bool coversAll = (covX0 <= surf.vramX && covY0 <= surf.vramY &&
+                            covX1 >= (surf.vramX + surf.vramW) &&
+                            covY1 >= (surf.vramY + surf.vramH));
+    const bool isBlackClear = (clearCol.red == 0.0 && clearCol.green == 0.0 && clearCol.blue == 0.0);
+    const bool coversAllDrawnBlack =
+        isBlackClear && surf.baseClearIsBlack &&
+        (!surf.everDrawnValid ||
+         (covX0 <= surf.everMinX && covY0 <= surf.everMinY &&
+          covX1 >= surf.everMaxX && covY1 >= surf.everMaxY));
+    if (!coversAll && !coversAllDrawnBlack) {
+        return false;
+    }
+
+    surf.pendingClear = true;
+    surf.clearColor = clearCol;
+    surf.passHasFullOpaqueCover = false;
+    surf.passHasCoverAllDrawnBlack = false;
+    surf.passHasNonCoverDraw = false;
+    surf.coverValid = false;
+    surf.everDrawnValid = false;
+    surf.baseClearIsBlack = isBlackClear;
+    surf.maskKnownZero = true;
+    surf.pendingDepthClear = true;
+    surf.hasValidDepthForPresent = false;
+    surf.drawOrderCounter = 0;
+
+    if (skipDirtyMark) {
+        if (!coherenceOnly || surfIdx == gMtl.lastDispSurfIdx) {
+            surf.lastWriteGen = ++gMtl.vramWriteGen;
+        }
+        if (!coherenceOnly) {
+            surf.lastDrawGen = surf.lastWriteGen;
+        }
+    } else {
+        const uint32_t dx0 = std::max(covX0, surf.vramX);
+        const uint32_t dy0 = std::max(covY0, surf.vramY);
+        const uint32_t dx1 = std::min(covX1, surf.vramX + surf.vramW);
+        const uint32_t dy1 = std::min(covY1, surf.vramY + surf.vramH);
+        if (dx1 > dx0 && dy1 > dy0) {
+            MarkSurfaceDirtyRect(surf, dx0, dy0, dx1 - dx0, dy1 - dy0);
+            ClearOtherSurfacesDirtyRect(surfIdx, false, 0ull, dx0, dy0, dx1 - dx0, dy1 - dy0);
+        }
+        surf.lastWriteGen = ++gMtl.vramWriteGen;
+        if (!coherenceOnly) {
+            surf.lastDrawGen = surf.lastWriteGen;
+        }
+    }
+    gMtl.frameMutated = true;
+    return true;
+}
 
 static void TrackOpaqueFullCover(MetalVramSurface& surf,
                                  const PSXMetalVertex* verts,
@@ -4559,6 +4759,11 @@ static void AppendPrimitive(
     }
 
     const bool effDither = dither && (gMtl.cfg.dither_mode != NEO_PS1_DITHER_OFF) && (gMtl.cfg.hdr_enabled == 0);
+    if (TryPromoteFlatFullCoverClear(surfIdx, verts, vcount, primType,
+                                     textured, semiTrans, effMaskTest, setMask, effDither,
+                                     isSprite, isVramUpload, skipDirtyMark, coherenceOnly)) {
+        return;
+    }
     const bool twActive = textured && !isVramUpload &&
                           (gMtl.twMaskX != 0xFF || gMtl.twMaskY != 0xFF || gMtl.twOrX != 0 || gMtl.twOrY != 0);
 
