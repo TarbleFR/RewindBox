@@ -1645,8 +1645,6 @@ abstract final class RewindBoxCenterService {
       rethrow;
     } on FormatException {
       throw const RewindBoxCenterException('invalidArchive');
-    } on ArchiveException {
-      throw const RewindBoxCenterException('invalidArchive');
     } finally {
       input?.closeSync();
     }
@@ -1800,8 +1798,6 @@ abstract final class RewindBoxCenterService {
         rethrow;
       } on FormatException {
         throw const RewindBoxCenterException('invalidArchive');
-      } on ArchiveException {
-        throw const RewindBoxCenterException('invalidArchive');
       }
       if ((manifest['schemaVersion'] as num?)?.toInt() != schemaVersion) {
         throw const RewindBoxCenterException('unsupportedVersion');
@@ -1859,7 +1855,7 @@ abstract final class RewindBoxCenterService {
         }
 
         final actualSha = await _sha256File(stagedFile);
-        if (expectedSha.isNotEmpty && actualSha != expectedSha) {
+        if (expectedSha.isEmpty || actualSha != expectedSha) {
           throw RewindBoxCenterException('checksumMismatch', relPath);
         }
 
