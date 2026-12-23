@@ -1,0 +1,188 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index cca12e9cf..155b0f42f 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -18401,7 +18401,7 @@ static const prog_t *rb_first_bind_snapshot(const prog_t *p, int stages) {
+     if (!prog_look_mask(p,&mask,recover ? keys : NULL) || mask!=3) {
+         // A finalized program's snapshot retains keys but deliberately clears
+         // guest control pointers. Current on-disk reflection can prove its stages.
+-        if (!rb_first_recovery() || recover || p!=snap || !rb_first_disk_pair(keys)) return NULL;
++        if (!rb_first_recovery() || recover || !rb_first_disk_pair(keys)) return NULL;
+     }
+     if (recover && !nvn_prog_snap_fill_pair(snap, keys)) return NULL;
+     ok |= 3;
+@@ -18448,7 +18448,7 @@ static const prog_t *rb_first_bind_stage_snapshot(const prog_t *p, int stages, i
+     int mask=0;
+     if (prog_look_mask(p,&mask,recover ? keys : NULL) && (mask==1 || mask==2)) st = mask == 1 ? 0 : 1;
+     else if (st < 0) {
+-        if (!rb_first_recovery() || recover || p!=snap) return NULL;
++        if (!rb_first_recovery() || recover) return NULL;
+         char hex[17];
+         for (int j=0;j<8;j++) snprintf(hex+2*j,3,"%02x",keys[0][j]);
+         st = rb_first_reflected_stage([@(hex) stringByAppendingString:@"_b"]);
+@@ -18468,6 +18468,12 @@ static int rb_first_stage_lazy(int st) {
+ }
+ static void rb_look_before_load(const prog_t *p);   // RewindBox (patch 0085): defined after the lookahead (pso_predict_rest_)
+ static void rb_look_before_load_cached(const prog_t *p);   // RewindBox (patch 0488): rb_async_probe only when p is already in g_rb_prog_cache
++// RewindBox (patch 0517): clear empty GS/TCS/TES slots (st >= 2) when a program's known stage mask omits them,
++// preventing per-stage VS/FS binds with stages=0x1f from polluting S.bst[2..4] and bypassing lazy-skip.
++static _Atomic int g_rb_bind_clear_empty_opt;
++static inline int rb_bind_clear_empty_on(void) {
++    return rb_pacing_setting(&g_rb_bind_clear_empty_opt, "S2A_RB_BIND_CLEAR_EMPTY");
++}
+ static const prog_t *bind_stages(const prog_t *p, int stages) {
+     // A program binds only the stages it has shaders for: Taiko no Tatsujin (0100383012646000, 10-30) makes one program per stage and binds each with
+     //   all graphics bits (0x1f), vertex then fragment, before every draw; taking every bit replaced the vertex stage with the fragment-only program and all
+@@ -18478,10 +18484,11 @@ static const prog_t *bind_stages(const prog_t *p, int stages) {
+     //   after a sprite program with the geometry shader 95bfab6122539993; narrowing that bit away kept 95bfab on every later draw, which turned each triangle into a quad
+     //   sized by the motion tile map (all 0 on a still screen), and the whole picture came out black (10-31)
+     const int rb_fast = rb_bind_cache_fast_on();
++    int known_smask = 0, slazy_st = -1;
+     if (p && g_look) {   // RewindBox (patch 0040): the lookahead: resolved already, or its stage mask alone (prog_look_mask); nothing is loaded here
+         __unsafe_unretained NvProg *pr = prog_peek(p); int lm = 0;
+-        if (pr) { if (!pr->unres && pr->smask) stages &= pr->smask | ~0x3; }
+-        else { if (prog_look_mask(p, &lm, NULL)) stages &= lm | ~0x3;
++        if (pr) { if (!pr->unres && pr->smask) { known_smask = pr->smask; stages &= pr->smask | ~0x3; } }
++        else { if (prog_look_mask(p, &lm, NULL)) { known_smask = lm; stages &= lm | ~0x3; }
+             g_look_left++;
+             if (!(g_look_left & (g_look_left - 1)) && g_look_left >= 16) MLOG("RewindBox: lookahead binds of a program whose shaders are not loaded yet: %llu so far, none loaded on the submit thread by the lookahead", (unsigned long long)g_look_left); }
+     } else
+@@ -18493,25 +18500,36 @@ static const prog_t *bind_stages(const prog_t *p, int stages) {
+         if (rb_hit) {
+             rb_look_before_load_cached(p);
+             __unsafe_unretained NvProg *pr = (__bridge NvProg *)rb_hit;
+-            if (!pr->unres && pr->smask) stages &= pr->smask | ~0x3;
++            if (!pr->unres && pr->smask) { known_smask = pr->smask; stages &= pr->smask | ~0x3; }
+         } else {
+             rb_look_before_load(p);
+             const prog_t *lazy=rb_first_bind_snapshot(p,stages);
+-            if (lazy) { g_rb_first_live=p; g_rb_first_snap=lazy; g_rb_first_st_live[0]=g_rb_first_st_live[1]=g_rb_first_st_snap[0]=g_rb_first_st_snap[1]=NULL; }
++            if (lazy) { known_smask = 3; g_rb_first_live=p; g_rb_first_snap=lazy; g_rb_first_st_live[0]=g_rb_first_st_live[1]=g_rb_first_st_snap[0]=g_rb_first_st_snap[1]=NULL; }
+             else {
+                 int lazy_st=-1;
+                 const prog_t *slazy=rb_first_bind_stage_snapshot(p,stages,&lazy_st);
+                 if (slazy && lazy_st>=0) {
++                    known_smask = 1 << lazy_st; slazy_st = lazy_st;
+                     stages &= (1 << lazy_st) | ~0x3;
+                     g_rb_first_st_live[lazy_st]=p; g_rb_first_st_snap[lazy_st]=slazy;
+                 } else {
+                     __unsafe_unretained NvProg *pr=prog_get(p);
+-                    if (pr && !pr->unres && pr->smask) stages &= pr->smask | ~0x3;
++                    if (pr && !pr->unres && pr->smask) { known_smask = pr->smask; stages &= pr->smask | ~0x3; }
+                 }
+             }
+         }
+     }   // RewindBox (patch 0085): rb_look_before_load
+-    for (int st = 0; st < 5; st++) if (stages >> st & 1) { S.bst[st] = p; S.bser[st] = p ? p->serial : 0; }
++    const int rb_clear_empty = rb_bind_clear_empty_on();
++    for (int st = 0; st < 5; st++) if (stages >> st & 1) {
++        if (p && st >= 2 && known_smask && !(known_smask & (1 << st)) && rb_clear_empty) {
++            S.bst[st] = NULL; S.bser[st] = 0;
++        } else {
++            S.bst[st] = p; S.bser[st] = p ? p->serial : 0;
++        }
++        if (!g_look && st < 2 && st != slazy_st && g_rb_first_st_snap[st]) {
++            g_rb_first_st_live[st] = NULL; g_rb_first_st_snap[st] = NULL;
++        }
++    }
+     // A stage this bind leaves alone still names the program of an earlier bind, maybe from an earlier submission: the game may have finalized or reused that object since, and
+     // reading it gave prog_get garbage (Diablo III, 10-26 cold run: keys_hash read a control pointer 0x20200ffffffff and crashed; the stage's program was gone, its pointer kept)
+     for (int st = 0; st < 5; st++) { const prog_t *q = S.bst[st];
+@@ -20056,14 +20074,13 @@ static int rb_first_proof_failure(int proof) {
+     }
+ }
+ static nvn_hmap g_rb_first_windows = {.klen=sizeof(rb_material_pair)};
+-// RewindBox (patch 0456 / 0499): keep the 4-frame window when nothing is compiling or
+-// queued in g_rb_observed_shaders, and extend to a bounded 30 frames (~1 s at 30 FPS)
+-// while a ShaderFlight, g_rb_observed_shaders entry, pending PSO, or vertex-padding job
+-// is actively queued/compiling, avoiding 500-1275 ms synchronous submit freezes on bursts.
++// RewindBox (patch 0456 / 0499 / 0517): keep the 4-frame window when nothing is compiling or
++// queued, and extend to a bounded 90 frames (~3 s at 30 FPS / 1.5 s at 60 FPS)
++// while a ShaderFlight, queued shader, pending PSO, or vertex-padding job is actively queued/compiling.
+ static int rb_first_allow_ex(rb_material_pair pair, int record, int in_flight) {
+     uint64_t frame=atomic_load_explicit(&g_cur_frame,memory_order_relaxed);
+     uintptr_t v=(uintptr_t)nvn_hm_get(&g_rb_first_windows,&pair);
+-    unsigned limit = rb_first_recovery() ? ((in_flight && rb_first_flight_window_on()) ? 30u : 4u) : 2u;
++    unsigned limit = rb_first_recovery() ? ((in_flight && rb_first_flight_window_on()) ? 90u : 4u) : 2u;
+     if (v) return rb_first_window(v-1, frame, limit) || rb_first_reject(RB_FIRST_EXPIRED);
+     if (g_rb_first_windows.n>=4096 || frame==UINT64_MAX) return rb_first_reject(RB_FIRST_TABLE);
+     if (record) nvn_hm_put(&g_rb_first_windows,&pair,(void *)(uintptr_t)(frame+1));
+@@ -34038,8 +34055,11 @@ static int rb_first_library_pair(rb_material_pair pair, NSString * __strong cons
+     if ((missing[0] && !building[0]) || (missing[1] && !building[1])) {
+         os_unfair_lock_lock(&g_shpre_mu);
+         for (int st = 0; st < 2; st++)
+-            if (missing[st] && !building[st] && g_rb_observed_shaders)
+-                queued[st] = [g_rb_observed_shaders containsObject:idn[st]] ? 1 : 0;
++            if (missing[st] && !building[st])
++                queued[st] = ([g_rb_observed_shaders containsObject:idn[st]] ||
++                              [g_rb_burst_queued containsObject:idn[st]] ||
++                              [g_rb_shurg_queued containsObject:idn[st]] ||
++                              [g_rb_shahead_claimed containsObject:idn[st]]) ? 1 : 0;
+         os_unfair_lock_unlock(&g_shpre_mu);
+     }
+     const int in_flight = (building[0] || building[1] || queued[0] || queued[1]);
+diff --git a/graphics/nvn/tests/rb_first_draw_flight.inc b/graphics/nvn/tests/rb_first_draw_flight.inc
+index 079f0b4a2..99114db6f 100644
+--- a/graphics/nvn/tests/rb_first_draw_flight.inc
++++ b/graphics/nvn/tests/rb_first_draw_flight.inc
+@@ -421,18 +421,18 @@ static void rb_test_first_draw(void) {
+     CHECK(!rb_first_library_pair(pair,keys,rb_test_first_enqueue,&di),"fifth frame requires the exact path");
+     CHECK(atomic_load(&g_rb_first_shlib_skips)==n+4 && atomic_load(&g_bp_msl_n)==msl &&
+           atomic_load(&g_shader_waits)==waits,"four real omissions, zero submit source builds and zero waits");
+-    // Patch 0456 / 0499: active in-flight or queued compile extends bounded window from 4 to 30 frames only while in_flight=1.
++    // Patch 0456 / 0499 / 0517: active in-flight or queued compile extends bounded window from 4 to 90 frames only while in_flight=1.
+     rb_material_pair fpair={0x1111222233334444ull,0x5555666677778888ull};
+     atomic_store(&g_cur_frame,100);
+     CHECK(rb_first_allow_ex(fpair,1,1),"active flight records initial window frame");
+     atomic_store(&g_cur_frame,104);
+     CHECK(!rb_first_allow_ex(fpair,0,0),"inactive flight still expires on frame 5");
+     CHECK(rb_first_allow_ex(fpair,0,1),"active flight extends window past frame 4");
+-    atomic_store(&g_cur_frame,129);
+-    CHECK(rb_first_allow_ex(fpair,0,1),"active flight holds through frame 30");
+-    atomic_store(&g_cur_frame,130);
+-    CHECK(!rb_first_allow_ex(fpair,0,1),"active flight window bounds cleanly at frame 31");
+-    // Patch 0499: shader queued in g_rb_observed_shaders counts as in_flight in rb_first_library_pair.
++    atomic_store(&g_cur_frame,189);
++    CHECK(rb_first_allow_ex(fpair,0,1),"active flight holds through frame 90");
++    atomic_store(&g_cur_frame,190);
++    CHECK(!rb_first_allow_ex(fpair,0,1),"active flight window bounds cleanly at frame 91");
++    // Patch 0499 / 0517: shaders queued in g_rb_observed_shaders or g_rb_burst_queued count as in_flight in rb_first_library_pair.
+     {
+         NSString *qid = shader_identity(keys[0], 0, 0, atomic_load_explicit(&g_depth_zero, memory_order_relaxed));
+         os_unfair_lock_lock(&g_shpre_mu);
+@@ -444,7 +444,35 @@ static void rb_test_first_draw(void) {
+               "queued shader in g_rb_observed_shaders extends flight window past frame 4");
+         os_unfair_lock_lock(&g_shpre_mu);
+         [g_rb_observed_shaders removeObject:qid];
++        if (!g_rb_burst_queued) g_rb_burst_queued = [NSMutableSet set];
++        [g_rb_burst_queued addObject:qid];
+         os_unfair_lock_unlock(&g_shpre_mu);
++        CHECK(rb_first_library_pair(pair, keys, rb_test_first_enqueue, &di),
++              "queued shader in g_rb_burst_queued extends flight window past frame 4");
++        os_unfair_lock_lock(&g_shpre_mu);
++        [g_rb_burst_queued removeObject:qid];
++        os_unfair_lock_unlock(&g_shpre_mu);
++    }
++    // Patch 0517: per-stage 1-stage bind with stages=0x1f clears S.bst[2..4] and preserves lazy-skip pair.
++    {
++        const prog_t *saved_bst[5]; uint64_t saved_bser[5];
++        const prog_t *saved_st_live[2], *saved_st_snap[2];
++        for (int i = 0; i < 5; i++) { saved_bst[i] = S.bst[i]; saved_bser[i] = S.bser[i]; S.bst[i] = NULL; S.bser[i] = 0; }
++        for (int i = 0; i < 2; i++) { saved_st_live[i] = g_rb_first_st_live[i]; saved_st_snap[i] = g_rb_first_st_snap[i]; g_rb_first_st_live[i] = NULL; g_rb_first_st_snap[i] = NULL; }
++        prog_t vs_p = {.magic = MAGIC('P','R','O','G'), .nstage = 1, .serial = 0xfeedface0001ull};
++        prog_t fs_l = {.magic = MAGIC('P','R','O','G'), .nstage = 1, .serial = 0xfeedface0002ull};
++        prog_t fs_s = {.magic = MAGIC('P','R','O','G'), .nstage = 1, .serial = 0xfeedface0002ull};
++        NvProg *vs_np = [NvProg new]; vs_np->smask = 1; vs_np->unres = 0;
++        serial_put_kind(vs_p.serial, vs_np, YES);
++        S.bst[1] = &fs_l; S.bser[1] = fs_s.serial;
++        S.bst[2] = &fs_l; S.bser[2] = fs_s.serial;
++        g_rb_first_st_live[1] = &fs_l; g_rb_first_st_snap[1] = &fs_s;
++        const prog_t *got = bind_stages(&vs_p, 0x1f);
++        CHECK(got == &g_rb_first_pair_prog && !S.bst[2] && !S.bst[3] && !S.bst[4],
++              "per-stage bind with 0x1f clears S.bst[2..4] and returns lazy pair sentinel");
++        serial_del_kind(vs_p.serial, YES);
++        for (int i = 0; i < 5; i++) { S.bst[i] = saved_bst[i]; S.bser[i] = saved_bser[i]; }
++        for (int i = 0; i < 2; i++) { g_rb_first_st_live[i] = saved_st_live[i]; g_rb_first_st_snap[i] = saved_st_snap[i]; }
+     }
+     dispatch_semaphore_signal(rb_test_release); dispatch_semaphore_signal(rb_test_release);
+     REQUIRE(!dispatch_group_wait(rb_test_loads,dispatch_time(DISPATCH_TIME_NOW,30*NSEC_PER_SEC)));
