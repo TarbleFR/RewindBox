@@ -7350,11 +7350,10 @@ int main() {
         const uint64_t bufSize55 = 65536ull;
         rbx_metal_buffer_t buf55 = 0;
         rbx_metal_buffer_t sink55 = 0;
-        uint32_t stor55 = 0;
-        CHECK(rbx_metal_buffer_create(dev, bufSize55, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_DEFAULT, &buf55, &stor55) == RBX_METAL_OK &&
-              buf55 != 0 && stor55 == RBX_METAL_STORAGE_SHARED,
+        CHECK(rbx_metal_buffer_create(dev, bufSize55, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_DEFAULT, 0u, &buf55) == RBX_METAL_OK &&
+              buf55 != 0 && rbx_metal_buffer_contents(dev, buf55, nullptr) != nullptr,
               "55 shared buffer create failed");
-        CHECK(rbx_metal_buffer_create(dev, 4096ull, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_DEFAULT, &sink55, &stor55) == RBX_METAL_OK &&
+        CHECK(rbx_metal_buffer_create(dev, 4096ull, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_DEFAULT, 0u, &sink55) == RBX_METAL_OK &&
               sink55 != 0,
               "55 sink buffer create failed");
 
