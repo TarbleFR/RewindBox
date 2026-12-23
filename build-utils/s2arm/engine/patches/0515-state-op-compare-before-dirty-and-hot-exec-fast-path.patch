@@ -227,7 +227,7 @@ index 2cbe09764..d881d56d2 100644
      unsigned discard_suffix = 0;
 +    if (g_allocprof < 0) g_allocprof = getenv("DM_NVN_ALLOCPROF") != NULL;
 +    const int rb_allocprof = g_allocprof;
-+    const int rb_guest_hint = nvn_be_guest_hint_on();
++    const int rb_guest_hint_on = nvn_be_guest_hint_on();
      const uint8_t *list = p, *prev = NULL; if (!g_ret_n) g_exec_top = p;
      for (;;) {
          op_hdr h; memcpy(&h, p, sizeof h);
@@ -246,7 +246,7 @@ index 2cbe09764..d881d56d2 100644
                  state_op(h.op,a,h.size);
                  // Real replay only. Predictive walks must not touch the pager.
 -                if (nvn_be_guest_hint_on()) {
-+                if (rb_guest_hint) {
++                if (rb_guest_hint_on) {
                      p_bind_vbuf t; const p_bind_vbuf *b=bind_vbuf_rec(a,h.size,&t);
                      for (int i=0;i<b->n;++i)
                          nvn_be_guest_range_hint((rb_guest_hint){b->r[i].address,b->r[i].size,0,b->r[i].size,RB_RANGE_REPLAY});
