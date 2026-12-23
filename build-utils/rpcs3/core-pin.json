@@ -58,7 +58,7 @@
   "payloadFingerprint": "dc5a65b2d4755b06400df9ff2b677d960fd0cb7cab4fa8ed0c22f92c2bc1c64a"
  },
  "canonical": {
-  "patchSha256": "5a468d57d195760c9c50950567736a2a59306f26aa2e8a0591b06de954b34705",
+  "patchSha256": "b34426f935e1cd825131412d2dd13e95be16d8ac71f46445f22f7a0e9a379074",
   "postimages": 538,
   "upstreamCommit": "22f1152783cef1f7e04af7b1c895173e28fd5b03"
  },
