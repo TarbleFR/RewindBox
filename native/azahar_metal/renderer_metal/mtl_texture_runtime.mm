@@ -2820,59 +2820,22 @@ id<MTLTexture> Surface::CopyImageView() noexcept {
         copy_dirty_y1 = 0u;
         copy_view_src_ptr = src_ptr;
         copy_view_gen = view_generation;
-        if (runtime.renderpass_cache.IsProbeActive()) [[unlikely]] {
-            char buf[256]{};
-            const u64 p_frame = runtime.renderpass_cache.ProbeFrame();
-            const u32 p_idx = runtime.renderpass_cache.ProbePassIdx();
-            const u32 src_usage = src ? static_cast<u32>(src.usage) : 0u;
-            std::snprintf(buf, sizeof(buf),
-                          "fbc_copy f=%llu p=%u %ux%u rect=%u,%u-%u,%u full=%d addr=0x%x "
-                          "upad=%d pin=%d usage=0x%x",
-                          static_cast<unsigned long long>(p_frame), p_idx, tex_w, tex_h, cx, cy,
-                          cx + cw, cy + ch, full_copy ? 1 : 0, addr,
-                          has_upper_pad_write ? 1 : 0, IsPinned() ? 1 : 0, src_usage);
-            instance.EmitDiagnostic("rb-metal-pica-probe", buf);
-            if (runtime.renderpass_cache.IsProbeTimed() && instance.IsMetal4Active() &&
-                !scheduler.IsSubmitting()) {
-                char tbuf[160]{};
-                std::snprintf(tbuf, sizeof(tbuf), "f=%llu p=%u fbc_copy %ux%u addr=0x%x",
-                              static_cast<unsigned long long>(p_frame), p_idx, cw, ch, addr);
-                scheduler.SetNextCommitProbeTag4(tbuf);
-                scheduler.Flush();
-            }
-        }
     }
     return dst;
 }
 
-id<MTLTexture> Surface::TrySwapFeedbackCopy(bool& swapped_out, const char** reason_out,
-                                            u32* usage_out) noexcept {
+id<MTLTexture> Surface::TrySwapFeedbackCopy(bool& swapped_out) noexcept {
     swapped_out = false;
-    auto fail = [&](const char* r, u32 u = 0u) noexcept -> id<MTLTexture> {
-        if (reason_out) {
-            *reason_out = r;
-        }
-        if (usage_out) {
-            *usage_out = u;
-        }
+    if (IsCustom() || is_memoryless || is_storage || shader_storage || IsPinned() ||
+        HasDeferredBlit() || texture_type != TextureType::Texture2D || levels != 1u) {
         return CopyImageView();
-    };
-    if (IsCustom()) return fail("custom");
-    if (is_memoryless) return fail("memless");
-    if (is_storage) return fail("storage");
-    if (shader_storage) return fail("sh_storage");
-    if (IsPinned()) return fail("pinned");
-    if (HasDeferredBlit()) return fail("defblit");
-    if (texture_type != TextureType::Texture2D || levels != 1u) return fail("type_lvl");
+    }
     EnsureMaterialized();
     id<MTLTexture> src = Texture();
     constexpr MTLTextureUsage kSwapUsage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
-    if (!src) return fail("no_src");
-    if (src.mipmapLevelCount != 1u || src.storageMode != MTLStorageModePrivate) {
-        return fail("mip_sm");
-    }
-    if (src.usage != kSwapUsage) {
-        return fail("usage", static_cast<u32>(src.usage));
+    if (!src || src.mipmapLevelCount != 1u || src.storageMode != MTLStorageModePrivate ||
+        src.usage != kSwapUsage) {
+        return CopyImageView();
     }
     runtime.FlushDeferredDepthCopiesForTexture(src);
     runtime.renderpass_cache.EndRendering();
@@ -2892,7 +2855,7 @@ id<MTLTexture> Surface::TrySwapFeedbackCopy(bool& swapped_out, const char** reas
                                    MTLStorageModePrivate, {}, TexAllocSite::CopyView, &runtime);
     }
     if (!handles[Type::Copy].Texture()) {
-        return fail("alloc_fail");
+        return CopyImageView();
     }
 
     last_used_frame = runtime.CurrentFrame();
@@ -2901,12 +2864,6 @@ id<MTLTexture> Surface::TrySwapFeedbackCopy(bool& swapped_out, const char** reas
     view_generation = ++next_ring_gen;
     MarkCopyViewDirty();
     swapped_out = true;
-    if (reason_out) {
-        *reason_out = "swapped";
-    }
-    if (usage_out) {
-        *usage_out = static_cast<u32>(kSwapUsage);
-    }
     return handles[Type::Copy].Texture();
 }
 

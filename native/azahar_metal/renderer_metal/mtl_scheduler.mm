@@ -292,7 +292,6 @@ void Scheduler::DiscardActiveSlot4() {
 #endif
     has_pre_pass_commands = false;
     pending_write_stages4 = 0;
-    next_probe_tag4.clear();
     ResetTouchedTextures4();
     MakeDirty(StateFlags::AllDirty);
 }
@@ -335,11 +334,8 @@ void Scheduler::CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable
             const auto t1 = std::chrono::steady_clock::now();
             instance.CommitResidencyIfNeeded();
             const auto t2 = std::chrono::steady_clock::now();
-            std::string probe_tag = std::move(next_probe_tag4);
-            next_probe_tag4.clear();
             MTL4CommitOptions* opts = static_cast<MTL4CommitOptions*>(
-                master_semaphore->MakeCommitOptions4(tick, drawable == nil, false,
-                                                     std::move(probe_tag)));
+                master_semaphore->MakeCommitOptions4(tick, drawable == nil));
             if (drawable) {
                 [q4 waitForDrawable:drawable];
             }
@@ -376,11 +372,8 @@ void Scheduler::CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable
             instance.CommitResidencyIfNeeded();
             // Exclude drawable-waited commits from RecordGpuInterval so [q4 waitForDrawable:]
             // VSync pacing never poisons reported GPU busy time.
-            std::string probe_tag = std::move(next_probe_tag4);
-            next_probe_tag4.clear();
             MTL4CommitOptions* opts = static_cast<MTL4CommitOptions*>(
-                master_semaphore->MakeCommitOptions4(tick, drawable == nil, false,
-                                                     std::move(probe_tag)));
+                master_semaphore->MakeCommitOptions4(tick, drawable == nil));
             if (drawable) {
                 [q4 waitForDrawable:drawable];
             }
