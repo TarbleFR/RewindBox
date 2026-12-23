@@ -6,6 +6,7 @@ import 'package:material_symbols_icons/symbols.dart';
 
 import '../../l10n/rewindbox_center_locale.dart';
 import '../../services/rewindbox_center_service.dart';
+import '../../services/storage/storage_import_activity.dart';
 import '../../widgets/custom_notification.dart';
 import '../libretro/libretro_skin_manager_screen.dart';
 
@@ -158,33 +159,37 @@ class _RewindBoxCenterScreenState extends State<RewindBoxCenterScreen>
   Future<void> _linkFolder(CloudProviderHint preferredProvider) async {
     if (_working) return;
     final providerName = _providerLabel(preferredProvider);
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(
-          _tf(RewindBoxCenterLocale.pickerHintTitle, {
-            'provider': providerName,
-          }),
-        ),
-        content: Text(
-          _tf(RewindBoxCenterLocale.pickerHintBody, {'provider': providerName}),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: Text(_t(RewindBoxCenterLocale.cancel)),
-          ),
-          FilledButton.icon(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            icon: const Icon(Symbols.folder_open_rounded, size: 18),
-            label: Text(_t(RewindBoxCenterLocale.continueToPicker)),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
-
+    pausePageNavigation();
+    bool? confirmed;
     try {
+      confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text(
+            _tf(RewindBoxCenterLocale.pickerHintTitle, {
+              'provider': providerName,
+            }),
+          ),
+          content: Text(
+            _tf(RewindBoxCenterLocale.pickerHintBody, {
+              'provider': providerName,
+            }),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: Text(_t(RewindBoxCenterLocale.cancel)),
+            ),
+            FilledButton.icon(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              icon: const Icon(Symbols.folder_open_rounded, size: 18),
+              label: Text(_t(RewindBoxCenterLocale.continueToPicker)),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+
       final updated = await RewindBoxCenterService.pickCloudFolder(
         preferredProvider: preferredProvider,
       );
@@ -209,6 +214,8 @@ class _RewindBoxCenterScreenState extends State<RewindBoxCenterScreen>
         _tf(RewindBoxCenterLocale.errorGeneric, {'detail': error}),
         type: NotificationType.error,
       );
+    } finally {
+      resumePageNavigation();
     }
   }
 
@@ -306,47 +313,56 @@ class _RewindBoxCenterScreenState extends State<RewindBoxCenterScreen>
     }
   }
 
-  Future<Set<BackupCategory>?> _askRestoreCategories(String sourceLabel) {
-    return showDialog<Set<BackupCategory>>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(_t(RewindBoxCenterLocale.restoreDialogTitle)),
-        content: Text(
-          _tf(RewindBoxCenterLocale.restoreDialogBody, {'source': sourceLabel}),
+  Future<Set<BackupCategory>?> _askRestoreCategories(
+    String sourceLabel,
+  ) async {
+    pausePageNavigation();
+    try {
+      return await showDialog<Set<BackupCategory>>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text(_t(RewindBoxCenterLocale.restoreDialogTitle)),
+          content: Text(
+            _tf(RewindBoxCenterLocale.restoreDialogBody, {
+              'source': sourceLabel,
+            }),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: Text(_t(RewindBoxCenterLocale.cancel)),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(
+                dialogContext,
+              ).pop(const <BackupCategory>{BackupCategory.config}),
+              child: Text(_t(RewindBoxCenterLocale.restoreConfigOnly)),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(
+                const <BackupCategory>{
+                  BackupCategory.saves,
+                  BackupCategory.savestates,
+                },
+              ),
+              child: Text(_t(RewindBoxCenterLocale.restoreSavesOnly)),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(
+                const <BackupCategory>{
+                  BackupCategory.saves,
+                  BackupCategory.savestates,
+                  BackupCategory.config,
+                },
+              ),
+              child: Text(_t(RewindBoxCenterLocale.restoreAll)),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: Text(_t(RewindBoxCenterLocale.cancel)),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(
-              dialogContext,
-            ).pop(const <BackupCategory>{BackupCategory.config}),
-            child: Text(_t(RewindBoxCenterLocale.restoreConfigOnly)),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(
-              const <BackupCategory>{
-                BackupCategory.saves,
-                BackupCategory.savestates,
-              },
-            ),
-            child: Text(_t(RewindBoxCenterLocale.restoreSavesOnly)),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(
-              const <BackupCategory>{
-                BackupCategory.saves,
-                BackupCategory.savestates,
-                BackupCategory.config,
-              },
-            ),
-            child: Text(_t(RewindBoxCenterLocale.restoreAll)),
-          ),
-        ],
-      ),
-    );
+      );
+    } finally {
+      resumePageNavigation();
+    }
   }
 
   Future<void> _restoreFromCloud() async {
@@ -396,12 +412,18 @@ class _RewindBoxCenterScreenState extends State<RewindBoxCenterScreen>
     }
   }
 
-  Future<void> _restoreFromFile() async {
+  Future<void> _restoreFromFile() => StorageImportActivity.run(() async {
     if (_working) return;
-    final picked = await FilePicker.pickFiles(
-      type: FileType.any,
-      allowMultiple: false,
-    );
+    pausePageNavigation();
+    FilePickerResult? picked;
+    try {
+      picked = await FilePicker.pickFiles(
+        type: FileType.any,
+        allowMultiple: false,
+      );
+    } finally {
+      resumePageNavigation();
+    }
     final selectedPath = picked?.files.singleOrNull?.path;
     if (selectedPath == null || selectedPath.isEmpty || !mounted) return;
 
@@ -453,7 +475,7 @@ class _RewindBoxCenterScreenState extends State<RewindBoxCenterScreen>
         });
       }
     }
-  }
+  });
 
   void _showRestoreSuccess(RewindBoxRestoreResult result) {
     final message = _tf(RewindBoxCenterLocale.restoreDone, {

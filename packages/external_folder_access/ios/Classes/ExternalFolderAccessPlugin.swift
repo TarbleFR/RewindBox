@@ -504,6 +504,43 @@ public class ExternalFolderAccessPlugin: NSObject, FlutterPlugin, UIDocumentPick
         return parent.appendingPathComponent(".\(name).icloud")
     }
 
+    /// Touches the linked folder through a read-only `NSFileCoordinator` so
+    /// File Provider extensions (Google Drive) and evicted iCloud directories
+    /// materialize their directory listing before concluding a file is absent.
+    private static func refreshCloudDirectoryListingIfNeeded(folder: URL) {
+        var coordError: NSError?
+        NSFileCoordinator().coordinate(
+            readingItemAt: folder,
+            options: .withoutChanges,
+            error: &coordError
+        ) { coordinatedFolder in
+            _ = try? FileManager.default.contentsOfDirectory(
+                at: coordinatedFolder,
+                includingPropertiesForKeys: nil,
+                options: []
+            )
+        }
+    }
+
+    /// Starts an iOS background execution assertion on the main thread so a
+    /// cloud write or download finishes cleanly if the user backgrounds the app.
+    private static func beginCloudBackgroundTask(name: String) -> UIBackgroundTaskIdentifier {
+        let app = UIApplication.shared
+        var identifier = UIBackgroundTaskIdentifier.invalid
+        identifier = app.beginBackgroundTask(withName: name) {
+            if identifier != .invalid {
+                app.endBackgroundTask(identifier)
+                identifier = .invalid
+            }
+        }
+        return identifier
+    }
+
+    private static func endCloudBackgroundTask(_ identifier: UIBackgroundTaskIdentifier) {
+        guard identifier != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(identifier)
+    }
+
     private func coordinatedInspectFile(call: FlutterMethodCall, result: @escaping FlutterResult) {
         guard let args = call.arguments as? [String: Any],
               let key = args["key"] as? String, !key.isEmpty,
@@ -518,8 +555,13 @@ public class ExternalFolderAccessPlugin: NSObject, FlutterPlugin, UIDocumentPick
                 defer { folder.stopAccessingSecurityScopedResource() }
                 let target = try Self.validatedChildURL(in: folder, relativePath: relativePath)
                 let placeholder = Self.iCloudPlaceholderURL(for: target)
-                let existsLocally = fm.fileExists(atPath: target.path)
-                let existsPlaceholder = !existsLocally && fm.fileExists(atPath: placeholder.path)
+                var existsLocally = fm.fileExists(atPath: target.path)
+                var existsPlaceholder = !existsLocally && fm.fileExists(atPath: placeholder.path)
+                if !existsLocally && !existsPlaceholder {
+                    Self.refreshCloudDirectoryListingIfNeeded(folder: folder)
+                    existsLocally = fm.fileExists(atPath: target.path)
+                    existsPlaceholder = !existsLocally && fm.fileExists(atPath: placeholder.path)
+                }
                 guard existsLocally || existsPlaceholder else {
                     DispatchQueue.main.async {
                         result([
@@ -579,6 +621,8 @@ public class ExternalFolderAccessPlugin: NSObject, FlutterPlugin, UIDocumentPick
             result(FlutterError(code: "INVALID_ARGS", message: "key, relativePath and sourcePath are required", details: nil))
             return
         }
+        // `UIApplication.shared` must only be accessed on the main thread.
+        let bgTask = Self.beginCloudBackgroundTask(name: "RewindBoxCenter.replaceFile")
         Self.cloudIOQueue.async {
             let fm = FileManager.default
             do {
@@ -597,13 +641,6 @@ public class ExternalFolderAccessPlugin: NSObject, FlutterPlugin, UIDocumentPick
                 if !fm.fileExists(atPath: parent.path) {
                     try fm.createDirectory(at: parent, withIntermediateDirectories: true)
                 }
-                let tempURL = parent.appendingPathComponent(".rewindbox-tmp-\(UUID().uuidString)")
-                defer {
-                    if fm.fileExists(atPath: tempURL.path) {
-                        try? fm.removeItem(at: tempURL)
-                    }
-                }
-                try fm.copyItem(at: sourceURL, to: tempURL)
                 var coordError: NSError?
                 var replaceError: Error?
                 NSFileCoordinator().coordinate(
@@ -612,27 +649,70 @@ public class ExternalFolderAccessPlugin: NSObject, FlutterPlugin, UIDocumentPick
                     error: &coordError
                 ) { coordinatedURL in
                     do {
+                        let replacementDir: URL?
+                        do {
+                            replacementDir = try fm.url(
+                                for: .itemReplacementDirectory,
+                                in: .userDomainMask,
+                                appropriateFor: coordinatedURL,
+                                create: true
+                            )
+                        } catch {
+                            replacementDir = nil
+                        }
+                        guard let replacementDir else {
+                            // Some third-party File Providers refuse `.itemReplacementDirectory`.
+                            if fm.fileExists(atPath: coordinatedURL.path) {
+                                try fm.removeItem(at: coordinatedURL)
+                            }
+                            try fm.copyItem(at: sourceURL, to: coordinatedURL)
+                            return
+                        }
+                        defer { try? fm.removeItem(at: replacementDir) }
+                        let stagedURL = replacementDir.appendingPathComponent(coordinatedURL.lastPathComponent)
+                        try fm.copyItem(at: sourceURL, to: stagedURL)
                         if fm.fileExists(atPath: coordinatedURL.path) {
                             do {
-                                _ = try fm.replaceItemAt(coordinatedURL, withItemAt: tempURL)
+                                _ = try fm.replaceItemAt(
+                                    coordinatedURL,
+                                    withItemAt: stagedURL,
+                                    backupItemName: nil,
+                                    options: []
+                                )
                             } catch {
                                 try fm.removeItem(at: coordinatedURL)
-                                try fm.moveItem(at: tempURL, to: coordinatedURL)
+                                if fm.fileExists(atPath: stagedURL.path) {
+                                    try fm.moveItem(at: stagedURL, to: coordinatedURL)
+                                } else {
+                                    try fm.copyItem(at: sourceURL, to: coordinatedURL)
+                                }
                             }
                         } else {
-                            try fm.moveItem(at: tempURL, to: coordinatedURL)
+                            do {
+                                try fm.moveItem(at: stagedURL, to: coordinatedURL)
+                            } catch {
+                                let nsError = error as NSError
+                                if nsError.code == NSFileWriteFileExistsError ||
+                                    fm.fileExists(atPath: coordinatedURL.path) {
+                                    try? fm.removeItem(at: coordinatedURL)
+                                }
+                                try fm.copyItem(at: sourceURL, to: coordinatedURL)
+                            }
                         }
                     } catch {
                         replaceError = error
                     }
                 }
-                if let err = coordError ?? (replaceError as NSError?) {
-                    throw err
+                if let err = coordError { throw err }
+                if let err = replaceError { throw err }
+                DispatchQueue.main.async {
+                    Self.endCloudBackgroundTask(bgTask)
+                    result(true)
                 }
-                DispatchQueue.main.async { result(true) }
             } catch {
                 let ns = error as NSError
                 DispatchQueue.main.async {
+                    Self.endCloudBackgroundTask(bgTask)
                     result(FlutterError(code: "CLOUD_WRITE_FAILED", message: ns.localizedDescription, details: nil))
                 }
             }
@@ -647,6 +727,8 @@ public class ExternalFolderAccessPlugin: NSObject, FlutterPlugin, UIDocumentPick
             result(FlutterError(code: "INVALID_ARGS", message: "key, relativePath and destinationPath are required", details: nil))
             return
         }
+        // `UIApplication.shared` must only be accessed on the main thread.
+        let bgTask = Self.beginCloudBackgroundTask(name: "RewindBoxCenter.copyOutFile")
         Self.cloudIOQueue.async {
             let fm = FileManager.default
             do {
@@ -654,6 +736,9 @@ public class ExternalFolderAccessPlugin: NSObject, FlutterPlugin, UIDocumentPick
                 defer { folder.stopAccessingSecurityScopedResource() }
                 let target = try Self.validatedChildURL(in: folder, relativePath: relativePath)
                 let placeholder = Self.iCloudPlaceholderURL(for: target)
+                if !fm.fileExists(atPath: target.path) && !fm.fileExists(atPath: placeholder.path) {
+                    Self.refreshCloudDirectoryListingIfNeeded(folder: folder)
+                }
                 let values = try? target.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey])
                 if fm.fileExists(atPath: placeholder.path) ||
                     (values?.isUbiquitousItem == true && values?.ubiquitousItemDownloadingStatus == .notDownloaded) {
@@ -680,13 +765,16 @@ public class ExternalFolderAccessPlugin: NSObject, FlutterPlugin, UIDocumentPick
                         copyError = error
                     }
                 }
-                if let err = coordError ?? (copyError as NSError?) {
-                    throw err
+                if let err = coordError { throw err }
+                if let err = copyError { throw err }
+                DispatchQueue.main.async {
+                    Self.endCloudBackgroundTask(bgTask)
+                    result(destURL.path)
                 }
-                DispatchQueue.main.async { result(destURL.path) }
             } catch {
                 let ns = error as NSError
                 DispatchQueue.main.async {
+                    Self.endCloudBackgroundTask(bgTask)
                     result(FlutterError(code: "CLOUD_READ_FAILED", message: ns.localizedDescription, details: nil))
                 }
             }

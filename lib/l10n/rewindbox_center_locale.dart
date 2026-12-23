@@ -16,7 +16,6 @@ abstract final class RewindBoxCenterLocale {
   static const providerFiles = 'providerFiles';
   static const linkICloud = 'linkICloud';
   static const linkGoogleDrive = 'linkGoogleDrive';
-  static const changeFolder = 'changeFolder';
   static const unlinkFolder = 'unlinkFolder';
   static const pickerHintTitle = 'pickerHintTitle';
   static const pickerHintBody = 'pickerHintBody';
@@ -88,7 +87,6 @@ abstract final class RewindBoxCenterLocale {
       providerFiles: 'Files',
       linkICloud: 'iCloud Drive',
       linkGoogleDrive: 'Google Drive',
-      changeFolder: 'Change folder',
       unlinkFolder: 'Unlink',
       pickerHintTitle: 'Choose your {provider} folder',
       pickerHintBody:
@@ -143,7 +141,7 @@ abstract final class RewindBoxCenterLocale {
       errorNoFolder: 'Link an iCloud Drive or Google Drive folder first.',
       errorNoCategories: 'Select at least one category to back up or restore.',
       errorAccessLost:
-          'Access to the Cloud folder was lost. Tap Change folder to relink it.',
+          'Access to the Cloud folder was lost. Tap iCloud Drive or Google Drive to relink it.',
       errorBackupMissing: 'No backup archive was found in the linked folder.',
       errorInvalidArchive: 'This backup file is invalid or unsupported.',
       errorChecksum: 'Backup integrity check failed. No local file was changed.',
@@ -169,7 +167,6 @@ abstract final class RewindBoxCenterLocale {
       providerFiles: 'Fichiers',
       linkICloud: 'iCloud Drive',
       linkGoogleDrive: 'Google Drive',
-      changeFolder: 'Changer de dossier',
       unlinkFolder: 'Délier',
       pickerHintTitle: 'Choisir votre dossier {provider}',
       pickerHintBody:
@@ -224,7 +221,7 @@ abstract final class RewindBoxCenterLocale {
       errorNoFolder: 'Liez d’abord un dossier iCloud Drive ou Google Drive.',
       errorNoCategories: 'Cochez au moins une catégorie à sauvegarder ou restaurer.',
       errorAccessLost:
-          'L’accès au dossier Cloud a été perdu. Touchez Changer de dossier pour le relier.',
+          'L’accès au dossier Cloud a été perdu. Touchez iCloud Drive ou Google Drive pour le relier.',
       errorBackupMissing: 'Aucun fichier de backup trouvé dans le dossier lié.',
       errorInvalidArchive: 'Ce fichier de backup est invalide ou non supporté.',
       errorChecksum: 'Vérification d’intégrité échouée. Aucun fichier local n’a été modifié.',
@@ -250,7 +247,6 @@ abstract final class RewindBoxCenterLocale {
       providerFiles: 'Dateien',
       linkICloud: 'iCloud Drive',
       linkGoogleDrive: 'Google Drive',
-      changeFolder: 'Ordner ändern',
       unlinkFolder: 'Trennen',
       pickerHintTitle: '{provider}-Ordner wählen',
       pickerHintBody:
@@ -305,7 +301,7 @@ abstract final class RewindBoxCenterLocale {
       errorNoFolder: 'Verknüpfe zuerst einen iCloud Drive- oder Google Drive-Ordner.',
       errorNoCategories: 'Wähle mindestens eine Kategorie aus.',
       errorAccessLost:
-          'Zugriff auf den Cloud-Ordner verloren. Tippe auf Ordner ändern.',
+          'Zugriff auf den Cloud-Ordner verloren. Tippe auf iCloud Drive oder Google Drive, um ihn neu zu verknüpfen.',
       errorBackupMissing: 'Kein Backup in diesem Ordner gefunden.',
       errorInvalidArchive: 'Diese Backup-Datei ist ungültig oder nicht unterstützt.',
       errorChecksum: 'Integritätsprüfung fehlgeschlagen. Nichts wurde verändert.',
@@ -331,7 +327,6 @@ abstract final class RewindBoxCenterLocale {
       providerFiles: 'Archivos',
       linkICloud: 'iCloud Drive',
       linkGoogleDrive: 'Google Drive',
-      changeFolder: 'Cambiar carpeta',
       unlinkFolder: 'Desvincular',
       pickerHintTitle: 'Elige tu carpeta de {provider}',
       pickerHintBody:
@@ -386,7 +381,7 @@ abstract final class RewindBoxCenterLocale {
       errorNoFolder: 'Vincula primero una carpeta de iCloud Drive o Google Drive.',
       errorNoCategories: 'Selecciona al menos una categoría.',
       errorAccessLost:
-          'Se perdió el acceso a la carpeta. Pulsa Cambiar carpeta para revincular.',
+          'Se perdió el acceso a la carpeta. Pulsa iCloud Drive o Google Drive para revincular.',
       errorBackupMissing: 'No se encontró ninguna copia en la carpeta vinculada.',
       errorInvalidArchive: 'El archivo de copia no es válido o no es compatible.',
       errorChecksum: 'Falló la verificación de integridad. No se modificó ningún archivo.',
@@ -412,7 +407,6 @@ abstract final class RewindBoxCenterLocale {
       providerFiles: 'File',
       linkICloud: 'iCloud Drive',
       linkGoogleDrive: 'Google Drive',
-      changeFolder: 'Cambia cartella',
       unlinkFolder: 'Scollega',
       pickerHintTitle: 'Scegli la cartella di {provider}',
       pickerHintBody:
@@ -467,7 +461,7 @@ abstract final class RewindBoxCenterLocale {
       errorNoFolder: 'Collega prima una cartella iCloud Drive o Google Drive.',
       errorNoCategories: 'Seleziona almeno una categoria.',
       errorAccessLost:
-          'Accesso alla cartella perso. Tocca Cambia cartella per ricollegarla.',
+          'Accesso alla cartella perso. Tocca iCloud Drive o Google Drive per ricollegarla.',
       errorBackupMissing: 'Nessun backup trovato nella cartella collegata.',
       errorInvalidArchive: 'File di backup non valido o non supportato.',
       errorChecksum: 'Verifica di integrità fallita. Nessun file locale modificato.',
@@ -493,7 +487,6 @@ abstract final class RewindBoxCenterLocale {
       providerFiles: 'Arquivos',
       linkICloud: 'iCloud Drive',
       linkGoogleDrive: 'Google Drive',
-      changeFolder: 'Alterar pasta',
       unlinkFolder: 'Desvincular',
       pickerHintTitle: 'Escolha sua pasta do {provider}',
       pickerHintBody:
@@ -548,7 +541,7 @@ abstract final class RewindBoxCenterLocale {
       errorNoFolder: 'Vincule primeiro uma pasta do iCloud Drive ou Google Drive.',
       errorNoCategories: 'Selecione pelo menos uma categoria.',
       errorAccessLost:
-          'O acesso à pasta foi perdido. Toque em Alterar pasta para revincular.',
+          'O acesso à pasta foi perdido. Toque em iCloud Drive ou Google Drive para revincular.',
       errorBackupMissing: 'Nenhum backup encontrado na pasta vinculada.',
       errorInvalidArchive: 'Arquivo de backup inválido ou não suportado.',
       errorChecksum: 'A verificação de integridade falhou. Nada foi alterado.',
@@ -574,7 +567,6 @@ abstract final class RewindBoxCenterLocale {
       providerFiles: 'Файлы',
       linkICloud: 'iCloud Drive',
       linkGoogleDrive: 'Google Drive',
-      changeFolder: 'Сменить папку',
       unlinkFolder: 'Отвязать',
       pickerHintTitle: 'Выберите папку {provider}',
       pickerHintBody:
@@ -629,7 +621,7 @@ abstract final class RewindBoxCenterLocale {
       errorNoFolder: 'Сначала свяжите папку iCloud Drive или Google Drive.',
       errorNoCategories: 'Выберите хотя бы одну категорию.',
       errorAccessLost:
-          'Доступ к папке потерян. Нажмите «Сменить папку».',
+          'Доступ к папке потерян. Нажмите iCloud Drive или Google Drive, чтобы привязать её снова.',
       errorBackupMissing: 'Файл копии не найден в выбранной папке.',
       errorInvalidArchive: 'Файл копии повреждён или не поддерживается.',
       errorChecksum: 'Ошибка проверки целостности. Локальные файлы не изменены.',
@@ -655,7 +647,6 @@ abstract final class RewindBoxCenterLocale {
       providerFiles: 'File',
       linkICloud: 'iCloud Drive',
       linkGoogleDrive: 'Google Drive',
-      changeFolder: 'Ubah folder',
       unlinkFolder: 'Putuskan',
       pickerHintTitle: 'Pilih folder {provider}',
       pickerHintBody:
@@ -710,7 +701,7 @@ abstract final class RewindBoxCenterLocale {
       errorNoFolder: 'Hubungkan folder iCloud Drive atau Google Drive terlebih dahulu.',
       errorNoCategories: 'Pilih minimal satu kategori.',
       errorAccessLost:
-          'Akses folder hilang. Ketuk Ubah folder untuk menautkan ulang.',
+          'Akses folder hilang. Ketuk iCloud Drive atau Google Drive untuk menautkan ulang.',
       errorBackupMissing: 'File backup tidak ditemukan di folder ini.',
       errorInvalidArchive: 'File backup tidak valid atau tidak didukung.',
       errorChecksum: 'Pemeriksaan integritas gagal. Tidak ada file lokal yang diubah.',
@@ -736,7 +727,6 @@ abstract final class RewindBoxCenterLocale {
       providerFiles: 'ファイル',
       linkICloud: 'iCloud Drive',
       linkGoogleDrive: 'Google Drive',
-      changeFolder: 'フォルダを変更',
       unlinkFolder: 'リンク解除',
       pickerHintTitle: '{provider} フォルダを選択',
       pickerHintBody:
@@ -791,7 +781,7 @@ abstract final class RewindBoxCenterLocale {
       errorNoFolder: '先に iCloud Drive または Google Drive のフォルダをリンクしてください。',
       errorNoCategories: '1つ以上のカテゴリを選択してください。',
       errorAccessLost:
-          'フォルダへのアクセスが失われました。「フォルダを変更」から再リンクしてください。',
+          'フォルダへのアクセスが失われました。iCloud Drive または Google Drive から再リンクしてください。',
       errorBackupMissing: 'リンク先にバックアップファイルが見つかりません。',
       errorInvalidArchive: 'バックアップファイルが無効か未対応です。',
       errorChecksum: '整合性チェックに失敗しました。ローカルファイルは変更されていません。',
@@ -817,7 +807,6 @@ abstract final class RewindBoxCenterLocale {
       providerFiles: '파일',
       linkICloud: 'iCloud Drive',
       linkGoogleDrive: 'Google Drive',
-      changeFolder: '폴더 변경',
       unlinkFolder: '연결 해제',
       pickerHintTitle: '{provider} 폴더 선택',
       pickerHintBody:
@@ -872,7 +861,7 @@ abstract final class RewindBoxCenterLocale {
       errorNoFolder: '먼저 iCloud Drive 또는 Google Drive 폴더를 연결하세요.',
       errorNoCategories: '하나 이상의 항목을 선택하세요.',
       errorAccessLost:
-          '클라우드 폴더 접근 권한이 만료되었습니다. 폴더 변경을 눌러 다시 연결하세요.',
+          '클라우드 폴더 접근 권한이 만료되었습니다. iCloud Drive 또는 Google Drive를 눌러 다시 연결하세요.',
       errorBackupMissing: '연결된 폴더에서 백업 파일을 찾을 수 없습니다.',
       errorInvalidArchive: '유효하지 않거나 지원되지 않는 백업 파일입니다.',
       errorChecksum: '무결성 검사 실패. 로컬 파일은 변경되지 않았습니다.',
@@ -898,7 +887,6 @@ abstract final class RewindBoxCenterLocale {
       providerFiles: '文件',
       linkICloud: 'iCloud 云盘',
       linkGoogleDrive: 'Google 云端硬盘',
-      changeFolder: '更换文件夹',
       unlinkFolder: '取消关联',
       pickerHintTitle: '选择 {provider} 文件夹',
       pickerHintBody:
@@ -953,7 +941,7 @@ abstract final class RewindBoxCenterLocale {
       errorNoFolder: '请先关联 iCloud 云盘或 Google 云端硬盘文件夹。',
       errorNoCategories: '请至少选择一个类别。',
       errorAccessLost:
-          '云端文件夹访问权限已失效，请点击“更换文件夹”重新关联。',
+          '云端文件夹访问权限已失效，请点击 iCloud 云盘或 Google 云端硬盘重新关联。',
       errorBackupMissing: '在已关联的文件夹中未找到备份文件。',
       errorInvalidArchive: '此备份文件无效或不受支持。',
       errorChecksum: '完整性校验失败，未修改任何本地文件。',
@@ -979,7 +967,6 @@ abstract final class RewindBoxCenterLocale {
       providerFiles: '檔案',
       linkICloud: 'iCloud 雲碟',
       linkGoogleDrive: 'Google 雲端硬碟',
-      changeFolder: '更換資料夾',
       unlinkFolder: '取消連結',
       pickerHintTitle: '選擇 {provider} 資料夾',
       pickerHintBody:
@@ -1034,7 +1021,7 @@ abstract final class RewindBoxCenterLocale {
       errorNoFolder: '請先連結 iCloud 雲碟或 Google 雲端硬碟資料夾。',
       errorNoCategories: '請至少選擇一個類別。',
       errorAccessLost:
-          '雲端資料夾存取權限已失效，請點選「更換資料夾」重新連結。',
+          '雲端資料夾存取權限已失效，請點選 iCloud 雲碟或 Google 雲端硬碟重新連結。',
       errorBackupMissing: '在已連結的資料夾中找不到備份檔案。',
       errorInvalidArchive: '此備份檔案無效或不支援。',
       errorChecksum: '完整性驗證失敗，未修改任何本機檔案。',

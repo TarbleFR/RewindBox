@@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/datasources/sqlite_service.dart';
 import 'config_service.dart';
+import 'ios_library_root_relocation.dart';
 import 'logger_service.dart';
 
 /// Hint describing which cloud destination the user selected via the Files app.
@@ -244,6 +245,7 @@ class _BackupSourceSpec {
     required this.engine,
     this.isDirectory = true,
     this.excludedChildNames = const <String>{},
+    this.excludedExtensions = const <String>{},
   });
 
   /// One of `documents`, `support`, or `userData`.
@@ -253,6 +255,7 @@ class _BackupSourceSpec {
   final String engine;
   final bool isDirectory;
   final Set<String> excludedChildNames;
+  final Set<String> excludedExtensions;
 }
 
 class _CollectedEntry {
@@ -324,6 +327,7 @@ abstract final class RewindBoxCenterService {
 
   static Future<void>? _inFlightOperation;
   static bool get isBusy => _inFlightOperation != null;
+  static int _workDirSequence = 0;
 
   static const List<String> _sensitivePrefSubstrings = <String>[
     'token',
@@ -361,9 +365,22 @@ abstract final class RewindBoxCenterService {
     ),
     _BackupSourceSpec(
       rootId: 'support',
-      relativePath: 'NeoStation/Dolphin/User/Wii',
+      relativePath: 'NeoStation/Dolphin/User/Wii/title/00010000',
       category: BackupCategory.saves,
       engine: 'dolphin',
+    ),
+    _BackupSourceSpec(
+      rootId: 'support',
+      relativePath: 'NeoStation/Dolphin/User/Wii/title/00010004',
+      category: BackupCategory.saves,
+      engine: 'dolphin',
+    ),
+    _BackupSourceSpec(
+      rootId: 'support',
+      relativePath: 'NeoStation/Dolphin/User/Wii/shared2/menu/FaceLib/RFL_DB.dat',
+      category: BackupCategory.saves,
+      engine: 'dolphin',
+      isDirectory: false,
     ),
     _BackupSourceSpec(
       rootId: 'support',
@@ -387,12 +404,6 @@ abstract final class RewindBoxCenterService {
     _BackupSourceSpec(
       rootId: 'support',
       relativePath: 'NeoStation/RPCS3/Data/dev_hdd0/home/00000001/savedata',
-      category: BackupCategory.saves,
-      engine: 'rpcs3',
-    ),
-    _BackupSourceSpec(
-      rootId: 'documents',
-      relativePath: 'RPCS3/Export/Game Saves',
       category: BackupCategory.saves,
       engine: 'rpcs3',
     ),
@@ -426,6 +437,7 @@ abstract final class RewindBoxCenterService {
       relativePath: 'XeniOS/Content',
       category: BackupCategory.saves,
       engine: 'xenios',
+      excludedChildNames: <String>{'0000000000000000'},
     ),
 
     // Save states
@@ -460,7 +472,28 @@ abstract final class RewindBoxCenterService {
       engine: 'rpcs3',
     ),
 
-    // Engine configuration files (ROMs, BIOS, keys, firmware, caches excluded)
+    // Engine & frontend configuration files (ROMs, BIOS, keys, firmware, secrets, caches, logs excluded)
+    _BackupSourceSpec(
+      rootId: 'userData',
+      relativePath: 'config.json',
+      category: BackupCategory.config,
+      engine: 'rewindbox',
+      isDirectory: false,
+    ),
+    _BackupSourceSpec(
+      rootId: 'documents',
+      relativePath: 'RewindTranslation/settings.json',
+      category: BackupCategory.config,
+      engine: 'rewindbox',
+      isDirectory: false,
+    ),
+    _BackupSourceSpec(
+      rootId: 'documents',
+      relativePath: 'RewindTranslation/profiles.json',
+      category: BackupCategory.config,
+      engine: 'rewindbox',
+      isDirectory: false,
+    ),
     _BackupSourceSpec(
       rootId: 'documents',
       relativePath: 'Libretro/Config',
@@ -472,6 +505,19 @@ abstract final class RewindBoxCenterService {
       relativePath: 'Libretro/Cheats',
       category: BackupCategory.config,
       engine: 'libretro_and_metal',
+    ),
+    _BackupSourceSpec(
+      rootId: 'documents',
+      relativePath: 'Libretro/Saves/Azahar/Azahar/cheats',
+      category: BackupCategory.config,
+      engine: 'libretro_and_metal',
+    ),
+    _BackupSourceSpec(
+      rootId: 'documents',
+      relativePath: 'Libretro/SkinFavorites.json',
+      category: BackupCategory.config,
+      engine: 'libretro_and_metal',
+      isDirectory: false,
     ),
     _BackupSourceSpec(
       rootId: 'documents',
@@ -488,9 +534,22 @@ abstract final class RewindBoxCenterService {
     ),
     _BackupSourceSpec(
       rootId: 'support',
+      relativePath: 'NeoStation/Dolphin/User/GameSettings',
+      category: BackupCategory.config,
+      engine: 'dolphin',
+    ),
+    _BackupSourceSpec(
+      rootId: 'support',
       relativePath: 'NeoStation/Dolphin/User/Profiles',
       category: BackupCategory.config,
       engine: 'dolphin',
+    ),
+    _BackupSourceSpec(
+      rootId: 'support',
+      relativePath: 'NeoStation/Dolphin/User/Wii/shared2/sys/SYSCONF',
+      category: BackupCategory.config,
+      engine: 'dolphin',
+      isDirectory: false,
     ),
     _BackupSourceSpec(
       rootId: 'documents',
@@ -503,10 +562,36 @@ abstract final class RewindBoxCenterService {
       relativePath: 'ARMSX2/inis',
       category: BackupCategory.config,
       engine: 'armsx2',
+      excludedChildNames: <String>{'secrets.ini'},
+    ),
+    _BackupSourceSpec(
+      rootId: 'documents',
+      relativePath: 'ARMSX2/cheats',
+      category: BackupCategory.config,
+      engine: 'armsx2',
+    ),
+    _BackupSourceSpec(
+      rootId: 'documents',
+      relativePath: 'ARMSX2/gamesettings',
+      category: BackupCategory.config,
+      engine: 'armsx2',
+    ),
+    _BackupSourceSpec(
+      rootId: 'documents',
+      relativePath: 'ARMSX2/inputprofiles',
+      category: BackupCategory.config,
+      engine: 'armsx2',
     ),
     _BackupSourceSpec(
       rootId: 'support',
       relativePath: 'NeoStation/RPCS3/Data/config.yml',
+      category: BackupCategory.config,
+      engine: 'rpcs3',
+      isDirectory: false,
+    ),
+    _BackupSourceSpec(
+      rootId: 'support',
+      relativePath: 'NeoStation/RPCS3/Data/games.yml',
       category: BackupCategory.config,
       engine: 'rpcs3',
       isDirectory: false,
@@ -524,8 +609,27 @@ abstract final class RewindBoxCenterService {
       engine: 'rpcs3',
     ),
     _BackupSourceSpec(
+      rootId: 'support',
+      relativePath: 'NeoStation/RPCS3/Data/GuiConfigs',
+      category: BackupCategory.config,
+      engine: 'rpcs3',
+    ),
+    _BackupSourceSpec(
+      rootId: 'support',
+      relativePath: 'NeoStation/RPCS3/Data/input_configs',
+      category: BackupCategory.config,
+      engine: 'rpcs3',
+    ),
+    _BackupSourceSpec(
       rootId: 'documents',
       relativePath: 'MeloNX/config.json',
+      category: BackupCategory.config,
+      engine: 'melonx',
+      isDirectory: false,
+    ),
+    _BackupSourceSpec(
+      rootId: 'documents',
+      relativePath: 'MeloNX/rewindbox-graphics.json',
       category: BackupCategory.config,
       engine: 'melonx',
       isDirectory: false,
@@ -538,9 +642,18 @@ abstract final class RewindBoxCenterService {
     ),
     _BackupSourceSpec(
       rootId: 'documents',
+      relativePath: 'S2Arm/rewindbox-game-settings.json',
+      category: BackupCategory.config,
+      engine: 's2arm',
+      isDirectory: false,
+    ),
+    _BackupSourceSpec(
+      rootId: 'documents',
       relativePath: 'XeniOS/Engine',
       category: BackupCategory.config,
       engine: 'xenios',
+      excludedChildNames: <String>{'logs', 'xenia.log', 'last-fatal.txt'},
+      excludedExtensions: <String>{'.log'},
     ),
     _BackupSourceSpec(
       rootId: 'documents',
@@ -720,12 +833,16 @@ abstract final class RewindBoxCenterService {
     };
   }
 
-  static Future<Directory> _workingDirectory() async {
+  static Future<Directory> _createOperationWorkDir(String tag) async {
     final tmp = await temporaryRootDirectory();
-    final dir = Directory(p.join(tmp.path, 'rewindbox-center'));
-    if (!await dir.exists()) {
-      await dir.create(recursive: true);
-    }
+    final dir = Directory(
+      p.join(
+        tmp.path,
+        'rewindbox-center',
+        'op-$tag-${DateTime.now().microsecondsSinceEpoch}-${++_workDirSequence}',
+      ),
+    );
+    await dir.create(recursive: true);
     return dir;
   }
 
@@ -818,6 +935,86 @@ abstract final class RewindBoxCenterService {
     return restored;
   }
 
+  static const Set<String> _azaharExcludedTopDirs = <String>{
+    'sysdata',
+    'nand',
+    'load',
+    'shaders',
+    'cache',
+    'log',
+    'states',
+    'cheats',
+  };
+
+  static const Set<String> _azaharExcludedTitleHighIds = <String>{
+    '0004000e',
+    '0004008c',
+    '00040010',
+    '00040030',
+    '0004009b',
+    '00040130',
+    '00040138',
+  };
+
+  static bool _shouldSkipCollectedSubpath(
+    _BackupSourceSpec spec,
+    List<String> subParts,
+  ) {
+    if (subParts.isEmpty) return true;
+    if (subParts.any(_shouldSkipName)) return true;
+    if (spec.excludedChildNames.contains(subParts.first)) return true;
+
+    if (spec.excludedExtensions.isNotEmpty) {
+      final lowerExt = p.extension(subParts.last).toLowerCase();
+      if (spec.excludedExtensions.contains(lowerExt)) return true;
+    }
+
+    if (spec.relativePath == 'Libretro/Saves') {
+      // Skip Beetle PSX HW / Metal HD texture packs and dumps.
+      for (final part in subParts) {
+        final lower = part.toLowerCase();
+        if (lower.endsWith('-texture-replacements') ||
+            lower.endsWith('-texture-replacements-pages') ||
+            lower.endsWith('-texture-dump') ||
+            lower.endsWith('-texture-dump-pages')) {
+          return true;
+        }
+      }
+      // Skip 3DS staging directories placed next to Azahar/Azahar.
+      if (subParts.length >= 2 &&
+          subParts[0] == 'Azahar' &&
+          subParts[1].startsWith('.neostation-')) {
+        return true;
+      }
+      // Inside Azahar/Azahar: exclude keys, NAND, HD textures, caches, logs,
+      // states, cheats (backed up under config), updates, DLC, and installed ROMs.
+      if (subParts.length >= 3 &&
+          subParts[0] == 'Azahar' &&
+          subParts[1] == 'Azahar') {
+        final azaharTop = subParts[2];
+        if (_azaharExcludedTopDirs.contains(azaharTop.toLowerCase()) ||
+            azaharTop.startsWith('.neostation-')) {
+          return true;
+        }
+        if (azaharTop.toLowerCase() == 'sdmc') {
+          for (var i = 3; i < subParts.length; i++) {
+            final lower = subParts[i].toLowerCase();
+            if (lower == 'content') return true;
+            if (lower == 'title' && i + 1 < subParts.length) {
+              if (_azaharExcludedTitleHighIds.contains(
+                subParts[i + 1].toLowerCase(),
+              )) {
+                return true;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    return false;
+  }
+
   static Future<List<_CollectedEntry>> _collectFiles(
     Map<String, String> roots,
     Set<BackupCategory> categories,
@@ -878,9 +1075,7 @@ abstract final class RewindBoxCenterService {
 
         final subRel = p.relative(entity.path, from: absPath);
         final subParts = p.split(subRel);
-        if (subParts.isEmpty) continue;
-        if (subParts.any(_shouldSkipName)) continue;
-        if (spec.excludedChildNames.contains(subParts.first)) continue;
+        if (_shouldSkipCollectedSubpath(spec, subParts)) continue;
 
         final fullRel = p
             .join(spec.relativePath, subRel)
@@ -1024,7 +1219,7 @@ abstract final class RewindBoxCenterService {
         fallbackDirectoryPath: fallbackDir,
       );
 
-      final workDir = await _workingDirectory();
+      final workDir = await _createOperationWorkDir('backup');
       final tempArchive = File(p.join(workDir.path, 'backup.rbbackup.tmp'));
       final tempMeta = File(p.join(workDir.path, 'backup.meta.json.tmp'));
 
@@ -1054,6 +1249,7 @@ abstract final class RewindBoxCenterService {
         if (await tempArchive.exists()) await tempArchive.delete();
         final encoder = ZipFileEncoder();
         encoder.create(tempArchive.path, level: DeflateLevel.bestSpeed);
+        var encoderOpen = true;
 
         final manifestEntries = <Map<String, Object?>>[];
         final engines = <String>{};
@@ -1176,6 +1372,7 @@ abstract final class RewindBoxCenterService {
           );
 
           await encoder.close();
+          encoderOpen = false;
 
           if (!await tempArchive.exists() || await tempArchive.length() == 0) {
             throw const RewindBoxCenterException(
@@ -1265,9 +1462,11 @@ abstract final class RewindBoxCenterService {
             replacedPrevious: existingInfo.exists,
           );
         } catch (error) {
-          try {
-            await encoder.close();
-          } catch (_) {}
+          if (encoderOpen) {
+            try {
+              await encoder.close();
+            } catch (_) {}
+          }
           rethrow;
         }
       } catch (error) {
@@ -1318,7 +1517,7 @@ abstract final class RewindBoxCenterService {
       fallbackDirectoryPath: fallbackDir,
     );
 
-    final workDir = await _workingDirectory();
+    final workDir = await _createOperationWorkDir('inspect');
     try {
       if (metaInfo.exists && metaInfo.isDownloaded) {
         final tempMetaPath = p.join(workDir.path, 'inspect.meta.json');
@@ -1442,6 +1641,12 @@ abstract final class RewindBoxCenterService {
         archiveSizeBytes: size,
         sourceLabel: sourceLabel,
       );
+    } on RewindBoxCenterException {
+      rethrow;
+    } on FormatException {
+      throw const RewindBoxCenterException('invalidArchive');
+    } on ArchiveException {
+      throw const RewindBoxCenterException('invalidArchive');
     } finally {
       input?.closeSync();
     }
@@ -1487,7 +1692,7 @@ abstract final class RewindBoxCenterService {
         throw const RewindBoxCenterException('backupMissing');
       }
 
-      final workDir = await _workingDirectory();
+      final workDir = await _createOperationWorkDir('restore-cloud');
       try {
         onProgress?.call(
           const RewindBoxCenterProgress(
@@ -1531,7 +1736,7 @@ abstract final class RewindBoxCenterService {
       if (categories.isEmpty) {
         throw const RewindBoxCenterException('noCategories');
       }
-      final workDir = await _workingDirectory();
+      final workDir = await _createOperationWorkDir('restore-local');
       try {
         return await _restoreArchiveFile(
           archivePath,
@@ -1574,20 +1779,30 @@ abstract final class RewindBoxCenterService {
 
     try {
       input = InputFileStream(archivePath);
-      final archive = ZipDecoder().decodeStream(input);
-      final manifestFile = archive.findFile(_manifestFileName);
-      if (manifestFile == null) {
+      final Archive archive;
+      final Map<String, dynamic> manifest;
+      try {
+        archive = ZipDecoder().decodeStream(input);
+        final manifestFile = archive.findFile(_manifestFileName);
+        if (manifestFile == null) {
+          throw const RewindBoxCenterException('invalidArchive');
+        }
+        final manifestBytes = manifestFile.readBytes();
+        if (manifestBytes == null) {
+          throw const RewindBoxCenterException('invalidArchive');
+        }
+        final decoded = jsonDecode(utf8.decode(manifestBytes));
+        if (decoded is! Map) {
+          throw const RewindBoxCenterException('invalidArchive');
+        }
+        manifest = Map<String, dynamic>.from(decoded);
+      } on RewindBoxCenterException {
+        rethrow;
+      } on FormatException {
+        throw const RewindBoxCenterException('invalidArchive');
+      } on ArchiveException {
         throw const RewindBoxCenterException('invalidArchive');
       }
-      final manifestBytes = manifestFile.readBytes();
-      if (manifestBytes == null) {
-        throw const RewindBoxCenterException('invalidArchive');
-      }
-      final decoded = jsonDecode(utf8.decode(manifestBytes));
-      if (decoded is! Map) {
-        throw const RewindBoxCenterException('invalidArchive');
-      }
-      final manifest = Map<String, dynamic>.from(decoded);
       if ((manifest['schemaVersion'] as num?)?.toInt() != schemaVersion) {
         throw const RewindBoxCenterException('unsupportedVersion');
       }
@@ -1777,6 +1992,15 @@ abstract final class RewindBoxCenterService {
         }
       }
       await backupAndReplace(stagedDatabase, dbFile, 'userData/data.sqlite');
+      if (_isIos) {
+        try {
+          await IosLibraryRootRelocation.run();
+        } catch (error) {
+          _log.w(
+            'RewindBox Center: post-restore container relocation skipped: $error',
+          );
+        }
+      }
       restoredDatabase = true;
       restoredConfigFiles++;
       restoredFiles++;

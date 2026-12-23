@@ -767,6 +767,9 @@ IMPORT_SITES = {
     # A Switch game's mod archive (.zip), from the MeloNX menu's Mods screen (17 November 2026).
     'lib/widgets/melonx_mods_dialog.dart': (
         'Future<void> _import(',),
+    # RewindBox Center local archive restore picker (23 December 2026).
+    'lib/screens/settings_screen/rewindbox_center_screen.dart': (
+        'Future<void> _restoreFromFile(',),
 }
 
 # Dolphin's system files (IPL, Wii keys, system folders): every body given
@@ -810,6 +813,10 @@ NOT_IMPORTS = {
         'FilePicker.getDirectoryPath(': 2, 'ExternalFolderAccess.pickAndActivateFolder(': 1},
     'lib/widgets/system_emulator_settings_dialog.dart': {'FilePicker.pickFiles(': 2},
     'lib/screens/library_screen/library_sources_view.dart': {'FilePicker.pickFiles(': 1},
+    # RewindBox Center cloud folder bookmark (iCloud Drive / Google Drive via Files):
+    # links a folder in place, copies nothing into the application container.
+    'lib/services/rewindbox_center_service.dart': {
+        'ExternalFolderAccess.pickAndActivateFolder(': 1},
 }
 
 
