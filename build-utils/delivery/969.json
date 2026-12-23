@@ -465,7 +465,8 @@
     "sourceOnly": [
       {
         "commit": "716e0866f61b64a1c56b5c94c67a86a3b4e1f1e0",
-        "reason": "Public release 0.0.12 documentation and SideStore source.json catalog outside the IPA product; source.json remains deferred as in base IPA 968."
+        "targetBuild": 970,
+        "note": "Public release 0.0.12 documentation and SideStore source.json catalog outside the IPA product; source.json remains deferred as in base IPA 968."
       }
     ]
   },
