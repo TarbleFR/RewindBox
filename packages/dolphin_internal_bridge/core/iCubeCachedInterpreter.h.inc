@@ -304,6 +304,7 @@ private:
   struct InterpretOperands;
   struct CompactInstOperands;
   struct PairInstOperands;
+  struct StackFrameOpOperands;
   // iCube: specialized-only payload (MAIN_CIR_SPECIALIZED_OPS). Layout-COMPATIBLE prefix with
   // InterpretOperands plus a trailing compact op-id, so the dispatch switch in ExecuteOneBlock can
   // jump-table on the id instead of comparing the callback pointer N times. Deliberately a SEPARATE
@@ -553,6 +554,18 @@ private:
   // Every fused-pair handler, likewise.
   static std::vector<AnyCallback> GetMicroOpPairCallbacks();
   static s32 MicroOpPairRecord(std::ostream& stream, const void* payload);
+  // RewindBox CIR+: fused 3-op PowerPC function prologue (stwu; mflr; stw) and epilogue
+  // (lwz; mtlr; addi) 16-byte leaf handlers.
+  template <bool chain>
+  static s32 PrologueStwuMflrStwCold(PowerPC::PowerPCState& ppc_state, const void* payload);
+  template <bool chain>
+  static s32 PrologueStwuMflrStw(PowerPC::PowerPCState& ppc_state, const void* payload);
+  template <bool chain>
+  static s32 EpilogueLwzMtlrAddiCold(PowerPC::PowerPCState& ppc_state, const void* payload);
+  template <bool chain>
+  static s32 EpilogueLwzMtlrAddi(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static std::vector<AnyCallback> GetStackFrameOpCallbacks();
+  static s32 StackFrameOpDisasm(std::ostream& stream, const void* payload);
   // iCube WIN#2 validate (MAIN_CIR_MICROOP_FUSION_VALIDATE). Self-validating analogue of
   // InterpretSpecialized's double-run: run the real generic Interpreter:: handlers for the original
   // consumed instructions on the live state, snapshot GPR/CR/XER(ca,so_ov)/pc/npc/Exceptions, restore,
@@ -770,6 +783,18 @@ struct CachedInterpreter::PairInstOperands
 {
   UGeckoInstruction inst0;
   UGeckoInstruction inst1;
+};
+
+// RewindBox CIR+: 8-byte payload (16-byte record total = 5.3 B/inst) for fused 3-op PPC
+// stack-frame prologue (stwu rA,d0(rA); mflr rT; stw rT,d1(rA)) and epilogue
+// (lwz rT,d0(rA); mtlr rT; addi rA,rA,d1).
+struct CachedInterpreter::StackFrameOpOperands
+{
+  u8 ra;
+  u8 rt;
+  s16 d0;
+  s16 d1;
+  u16 pad;
 };
 
 // iCube: specialized-op payload (MAIN_CIR_SPECIALIZED_OPS). Inherits the full InterpretOperands so

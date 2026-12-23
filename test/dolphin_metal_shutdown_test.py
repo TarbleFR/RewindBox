@@ -582,6 +582,27 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('if (api_type == APIType::Metal && !uid_data->bounding_box)', patch_src)
         self.assertIn('FindEarlyAlphaTestStage(uid_data, &early_alpha_reg)', patch_src)
         self.assertIn('if (subgroupAll(!( ', patch_src)
+        # Segment 58 CIR+ NONCHAIN_TAG, 16-entry L1D RAS, 1/64 slice sampler, hardware fcvt, and stack-frame fusion
+        cir_emit_h = (
+            ROOT / 'packages/dolphin_internal_bridge/core/iCubeCachedInterpreterEmitter.h.inc'
+        ).read_text(encoding='utf-8')
+        cir_emit_cpp = (
+            ROOT / 'packages/dolphin_internal_bridge/core/iCubeCachedInterpreterEmitter.cpp.inc'
+        ).read_text(encoding='utf-8')
+        self.assertIn('NONCHAIN_TAG = 1;', cir_emit_h)
+        self.assertNotIn(' CHAIN_TAG', cir_emit_h)
+        self.assertIn('WriteRaw(unchained, operands, size);', cir_emit_cpp)
+        self.assertIn('struct CIRRasEntry', cir)
+        self.assertIn('CIR_TryPopRas(', cir)
+        self.assertIn('kCIRSliceSampleStride = 64;', cir)
+        self.assertIn('CI_FastConvertToDouble(', cir)
+        self.assertIn('CI_LoadPsqFloatPairHost(', cir)
+        self.assertIn('CI_ScalarBitsInputOk(', cir)
+        self.assertIn('PairOpNeedsRNE(', cir)
+        self.assertIn('struct StackFrameOpOperands', cir_h)
+        self.assertIn('CachedInterpreter::PrologueStwuMflrStw(', cir)
+        self.assertIn('CachedInterpreter::EpilogueLwzMtlrAddi(', cir)
+        self.assertIn('GetStackFrameOpCallbacks()', cir_disasm)
 
 
 if __name__ == '__main__':
