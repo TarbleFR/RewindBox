@@ -23,6 +23,7 @@ namespace BeetleMetal {
 
 struct PresentFrameInput {
     id<MTLTexture> sourceTexture = nil;
+    id<MTLTexture> depthTexture = nil;
     uint32_t srcWidth = 0;
     uint32_t srcHeight = 0;
     float srcUvRect[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
@@ -123,6 +124,9 @@ private:
                              double& outFiDtSec,
                              uint32_t& outFrameStep);
     void TryEmitInterpolatedFrame(id<MTLTexture> curTex,
+                                  id<MTLTexture> srcDepthTex,
+                                  const float depthSrcUv[4],
+                                  const float depthActiveSub[4],
                                   uint32_t snapIdx,
                                   bool asyncPacerMode,
                                   double fiDtSec,
@@ -213,6 +217,7 @@ private:
     id<MTLComputePipelineState> fiFinePso_ = nil;
     id<MTLComputePipelineState> fiRefine4Pso_ = nil;
     id<MTLComputePipelineState> fiUpsamplePso_ = nil;
+    id<MTLComputePipelineState> fiDepthPso_ = nil;
     id<MTLTexture> fiHalfColor_[kFiHalfCount]   = { nil, nil, nil, nil, nil };
     id<MTLTexture> fiLuma4_[2]                  = { nil, nil };
     id<MTLTexture> fiLuma16_[2]                 = { nil, nil };
@@ -260,6 +265,7 @@ private:
         id<MTLComputePipelineState> finePso = nil;
         id<MTLComputePipelineState> refine4Pso = nil;
         id<MTLComputePipelineState> upsamplePso = nil;
+        id<MTLComputePipelineState> depthPso = nil;
         id mfxInterpolator = nil;
         id<MTLFence> fiFence = nil;
         MTLTextureUsage colorUsage = MTLTextureUsageShaderRead;

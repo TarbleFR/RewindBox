@@ -989,8 +989,14 @@ bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFor
         return false;
     }
 
-    const uint32_t mvW = std::max<uint32_t>(w / 4u, 16u);
-    const uint32_t mvH = std::max<uint32_t>(h / 4u, 16u);
+    uint32_t mvW = std::max<uint32_t>(w / 4u, 16u);
+    uint32_t mvH = std::max<uint32_t>(h / 4u, 16u);
+    if (w >= 128u && h >= 128u) {
+        // 0.60x working resolution (mv = 0.30x 4-aligned, interp = 0.60x = 2*mv):
+        // +44% sharper MetalFX FI frames and finer 4x4 MV grid while keeping exact 2x ratio & l16 = mv/4.
+        mvW = std::clamp<uint32_t>(((w * 3u / 10u) + 2u) & ~3u, 16u, w / 2u);
+        mvH = std::clamp<uint32_t>(((h * 3u / 10u) + 2u) & ~3u, 16u, h / 2u);
+    }
     const uint32_t interpW = mvW * 2u;
     const uint32_t interpH = mvH * 2u;
     const uint32_t l16W = std::max<uint32_t>(mvW / 4u, 8u);
@@ -1034,7 +1040,7 @@ bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFor
             pendingFiBuild_.useMetal4 = curM4;
             pendingFiBuild_.inFlight = true;
         }
-        const bool needPsos = (!fiLumaPso_ || !fiCoarsePso_ || !fiFinePso_ || !fiRefine4Pso_ || !fiUpsamplePso_);
+        const bool needPsos = (!fiLumaPso_ || !fiCoarsePso_ || !fiFinePso_ || !fiRefine4Pso_ || !fiUpsamplePso_ || !fiDepthPso_);
         id<MTLDevice> dev = device_;
         id<MTLLibrary> lib = library_;
         dispatch_async(fiBuildQueue_, ^{
@@ -1048,6 +1054,7 @@ bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFor
                 id<MTLComputePipelineState> finePso = nil;
                 id<MTLComputePipelineState> refine4Pso = nil;
                 id<MTLComputePipelineState> upsamplePso = nil;
+                id<MTLComputePipelineState> depthPso = nil;
                 bool psosOk = true;
                 if (needPsos) {
                     auto buildComp = [&](NSString* fnName) -> id<MTLComputePipelineState> {
@@ -1061,7 +1068,8 @@ bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFor
                     finePso     = buildComp(@"psx_fi_block_match_fine_comp");
                     refine4Pso  = buildComp(@"psx_fi_refine_4x4_comp");
                     upsamplePso = buildComp(@"psx_fi_upsample_mv_comp");
-                    psosOk = (lumaPso && coarsePso && finePso && refine4Pso && upsamplePso);
+                    depthPso    = buildComp(@"psx_fi_depth_downsample_comp");
+                    psosOk = (lumaPso && coarsePso && finePso && refine4Pso && upsamplePso && depthPso);
                 }
                 if (shuttingDown_.load(std::memory_order_acquire) ||
                     fiBuildGen_.load(std::memory_order_acquire) != launchGen) {
@@ -1089,6 +1097,7 @@ bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFor
                 pendingFiBuild_.finePso = finePso;
                 pendingFiBuild_.refine4Pso = refine4Pso;
                 pendingFiBuild_.upsamplePso = upsamplePso;
+                pendingFiBuild_.depthPso = depthPso;
                 pendingFiBuild_.mfxInterpolator = fiObj;
                 pendingFiBuild_.fiFence = fence;
                 pendingFiBuild_.colorUsage = colorU;
@@ -1111,8 +1120,9 @@ bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFor
     if (adopted.finePso)     fiFinePso_     = adopted.finePso;
     if (adopted.refine4Pso)  fiRefine4Pso_  = adopted.refine4Pso;
     if (adopted.upsamplePso) fiUpsamplePso_ = adopted.upsamplePso;
+    if (adopted.depthPso)    fiDepthPso_    = adopted.depthPso;
     if (!adopted.ok || !adopted.mfxInterpolator ||
-        !fiLumaPso_ || !fiCoarsePso_ || !fiFinePso_ || !fiRefine4Pso_ || !fiUpsamplePso_) {
+        !fiLumaPso_ || !fiCoarsePso_ || !fiFinePso_ || !fiRefine4Pso_ || !fiUpsamplePso_ || !fiDepthPso_) {
         fiBuildFailed_ = true;
         fiFailedW_ = w;
         fiFailedH_ = h;
@@ -1136,7 +1146,7 @@ bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFor
     const MTLTextureUsage currUsage      = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
     const MTLTextureUsage halfColorUsage = colorU | MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead;
     const MTLTextureUsage midUsage       = outU | MTLTextureUsageShaderRead;
-    const MTLTextureUsage depthUsage     = depthU | MTLTextureUsageRenderTarget;
+    const MTLTextureUsage depthUsage     = depthU | MTLTextureUsageRenderTarget | MTLTextureUsageShaderWrite;
     const MTLTextureUsage motionUsage    = motionU | MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead;
     const MTLTextureUsage lumaUsage      = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
 
@@ -1494,6 +1504,9 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
 }
 
 void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> curTex,
+                                              id<MTLTexture> srcDepthTex,
+                                              const float depthSrcUv[4],
+                                              const float depthActiveSub[4],
                                               uint32_t snapIdx,
                                               bool asyncPacerMode,
                                               double fiDtSec,
@@ -1528,7 +1541,9 @@ void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> curTex,
     }
 
     ScopedGpuPass gpFi(rt_, GpuPassStage::FrameInterp);
-    if (!fiDepthCleared_) {
+    const bool useRealDepth = (srcDepthTex != nil && fiDepthPso_ != nil &&
+                               depthSrcUv != nullptr && depthActiveSub != nullptr);
+    if (!useRealDepth && !fiDepthCleared_) {
         rt_->EncodeClearTexture(fiDepthTex_, MTLClearColorMake(1.0, 0.0, 0.0, 0.0), false);
         fiDepthCleared_ = true;
     }
@@ -1557,6 +1572,9 @@ void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> curTex,
 
     const uint32_t currHalf = fiHalfCursor_;
     const uint32_t prevHalf = (fiHalfCursor_ + kFiHalfCount - 1u) % kFiHalfCount;
+    if (useRealDepth) {
+        fiDepthCleared_ = false;
+    }
 
     rt_->EncodeFiOpticalFlow(
         fiLumaPso_, fiCoarsePso_, fiFinePso_, fiRefine4Pso_, fiUpsamplePso_,
@@ -1565,7 +1583,12 @@ void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> curTex,
         fiCoarseMvBuf_, fiFineMvBuf_, fiBwdMvBuf_, fiFine4MvBuf_, fiCutCounterBuf_, fiSceneCutBuf_[snapIdx],
         fiMvW_, fiMvH_, fiL16W_, fiL16H_,
         fiCoarseBx_, fiCoarseBy_, fiFineBx_, fiFineBy_, fiFine4Bx_, fiFine4By_,
-        true);
+        true,
+        useRealDepth ? fiDepthPso_ : nil,
+        useRealDepth ? srcDepthTex : nil,
+        useRealDepth ? fiDepthTex_ : nil,
+        useRealDepth ? depthSrcUv : nullptr,
+        useRealDepth ? depthActiveSub : nullptr);
 
     const float aspect = float(fiInterpW_) / std::max(float(fiInterpH_), 1.0f);
     const bool encoded = rt_->EncodeMetalFXFrameInterpolate(
@@ -2779,7 +2802,16 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         // Pass F: Opt-in iOS 26 MetalFX Frame Interpolation (optical flow + half-res synthesis)
         if (willAttemptFi) {
             const uint32_t fiSnapIdx = wantAsyncFi ? asyncSnapIdx : 0u;
-            TryEmitInterpolatedFrame(cur, fiSnapIdx, wantAsyncFi, fiDtSec, fiFrameStep,
+            id<MTLTexture> fiSrcDepth = nil;
+            if (input.depthTexture != nil && input.sourceTexture != nil &&
+                input.depthTexture.width == input.sourceTexture.width &&
+                input.depthTexture.height == input.sourceTexture.height) {
+                fiSrcDepth = input.depthTexture;
+            }
+            const float fullRect[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+            const float* depthActive = (!needPreResolve && wantFsr1) ? fullRect : input.activeDisplaySubRect;
+            TryEmitInterpolatedFrame(cur, fiSrcDepth, input.srcUvRect, depthActive,
+                                     fiSnapIdx, wantAsyncFi, fiDtSec, fiFrameStep,
                                      input.isPal, outStats, fiMinDurationSec, fiQuadMode, asyncFiReady);
         }
     }

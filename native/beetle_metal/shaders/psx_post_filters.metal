@@ -1567,6 +1567,54 @@ kernel void psx_fi_luma_pyramid_comp(
     }
 }
 
+struct PSXFiDepthParams {
+    float4 src_uv_rect;      // (u0, v0, uw, vh) inside src_depth
+    float4 active_sub_rect;  // (ax0, ay0, aw, ah) inside display viewport [0,1]^2
+    float2 dst_inv_size;     // (1/mv_w, 1/mv_h)
+    float2 pad;
+};
+
+// Conservative 2x2 min-depth downsample from PGXP Depth32Float surface into MetalFX R32Float
+// depth input (0.0001 = nearest HUD/foreground, 1.0 = cleared background/letterbox).
+kernel void psx_fi_depth_downsample_comp(
+    depth2d<float, access::read>    src_depth [[texture(0)]],
+    texture2d<float, access::write> dst_depth [[texture(1)]],
+    constant PSXFiDepthParams& p              [[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]])
+{
+    const uint dw = dst_depth.get_width();
+    const uint dh = dst_depth.get_height();
+    if (gid.x >= dw || gid.y >= dh) return;
+
+    const float2 uv = (float2(gid) + 0.5f) * p.dst_inv_size;
+    const float2 a0 = p.active_sub_rect.xy;
+    const float2 as = p.active_sub_rect.zw;
+    if (uv.x < a0.x || uv.x > a0.x + as.x || uv.y < a0.y || uv.y > a0.y + as.y) {
+        dst_depth.write(float4(1.0f, 0.0f, 0.0f, 1.0f), gid);
+        return;
+    }
+
+    const float2 src_sz = float2(float(src_depth.get_width()), float(src_depth.get_height()));
+    const int2 max_valid = int2(max(int(src_depth.get_width()) - 1, 0),
+                                max(int(src_depth.get_height()) - 1, 0));
+    const float2 min_px = p.src_uv_rect.xy * src_sz;
+    const float2 max_px = max(min_px, (p.src_uv_rect.xy + p.src_uv_rect.zw) * src_sz - 1.0f);
+    const int2 imin = clamp(int2(floor(min_px)), int2(0), max_valid);
+    const int2 imax = max(imin, clamp(int2(floor(max_px)), int2(0), max_valid));
+
+    const float2 rel = (uv - a0) / max(as, float2(1e-5f));
+    const float2 c_px = (p.src_uv_rect.xy + rel * p.src_uv_rect.zw) * src_sz - 0.5f;
+    const float2 step = 0.25f * p.src_uv_rect.zw * src_sz * p.dst_inv_size / max(as, float2(1e-5f));
+
+    const uint2 p00 = uint2(clamp(int2(round(c_px + float2(-step.x, -step.y))), imin, imax));
+    const uint2 p10 = uint2(clamp(int2(round(c_px + float2( step.x, -step.y))), imin, imax));
+    const uint2 p01 = uint2(clamp(int2(round(c_px + float2(-step.x,  step.y))), imin, imax));
+    const uint2 p11 = uint2(clamp(int2(round(c_px + float2( step.x,  step.y))), imin, imax));
+    const float d = clamp(min(min(src_depth.read(p00), src_depth.read(p10)),
+                              min(src_depth.read(p01), src_depth.read(p11))), 0.0001f, 1.0f);
+    dst_depth.write(float4(d, 0.0f, 0.0f, 1.0f), gid);
+}
+
 // Coarse 8x8 YCoCg block matcher at 1/16 res: 2-stage coarse-2px (81 pos, 32-px checkerboard SAD) +
 // exact 3x3 1-px refinement (9 pos, full 64-px SAD) across [-8, +7].
 kernel void psx_fi_block_match_coarse_comp(

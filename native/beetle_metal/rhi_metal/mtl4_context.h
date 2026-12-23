@@ -2332,7 +2332,7 @@ public:
         return false;
     }
 
-    // Single-encoder 1/2 color + 1/4 & 1/16 YCoCg pyramid + coarse -> fwd/bwd 8x8 -> 4x4 sub-pixel flow + occlusion map
+    // Single-encoder 1/2 color + 1/4 & 1/16 YCoCg pyramid + coarse -> fwd/bwd 8x8 -> 4x4 sub-pixel flow + occlusion map + optional PGXP depth downsample
     void EncodeFiOpticalFlow(id<MTLComputePipelineState> psoLuma,
                              id<MTLComputePipelineState> psoCoarse,
                              id<MTLComputePipelineState> psoFine,
@@ -2357,7 +2357,12 @@ public:
                              uint32_t coarseBx, uint32_t coarseBy,
                              uint32_t fineBx, uint32_t fineBy,
                              uint32_t fine4Bx, uint32_t fine4By,
-                             bool doMotion) {
+                             bool doMotion,
+                             id<MTLComputePipelineState> psoDepth = nil,
+                             id<MTLTexture> srcDepth = nil,
+                             id<MTLTexture> dstDepth = nil,
+                             const float* depthSrcUvRect = nullptr,
+                             const float* depthActiveSubRect = nullptr) {
         if (!psoLuma || !curSrc || !curHalf || !curLuma4 || !curLuma16 || !EnsureFrameCommandBuffer()) return;
         struct FiMatchParamsHost {
             uint32_t cur_w, cur_h;
@@ -2372,11 +2377,25 @@ public:
             uint32_t bx8, by8;
             uint32_t pad0, pad1;
         };
+        struct FiDepthParamsHost {
+            float src_uv_rect[4];
+            float active_sub_rect[4];
+            float dst_inv_size[2];
+            float pad[2];
+        };
         const FiMatchParamsHost coarseP  = { l16W, l16H, coarseBx, coarseBy, 0u, 0u, 1u, 0u };
         const FiMatchParamsHost fineP    = { mvW,  mvH,  fineBx,   fineBy,   coarseBx, coarseBy, 4u, 0u };
         const FiMatchParamsHost bwdFineP = { mvW,  mvH,  fineBx,   fineBy,   coarseBx, coarseBy, 4u, 3u };
         const FiMatchParamsHost refine4P = { mvW,  mvH,  fine4Bx,  fine4By,  fineBx,   fineBy,   2u, 0u };
         const FiUpsampleParamsHost upP   = { mvW,  mvH,  fine4Bx,  fine4By,  fineBx,   fineBy,   0u, 0u };
+        const bool doDepth = doMotion && psoDepth && srcDepth && dstDepth && depthSrcUvRect && depthActiveSubRect;
+        FiDepthParamsHost depthP{};
+        if (doDepth) {
+            std::memcpy(depthP.src_uv_rect, depthSrcUvRect, sizeof(depthP.src_uv_rect));
+            std::memcpy(depthP.active_sub_rect, depthActiveSubRect, sizeof(depthP.active_sub_rect));
+            depthP.dst_inv_size[0] = 1.0f / std::max(float(mvW), 1.0f);
+            depthP.dst_inv_size[1] = 1.0f / std::max(float(mvH), 1.0f);
+        }
         const MTLSize lumaGroups = MTLSizeMake((mvW + 15u) / 16u, (mvH + 15u) / 16u, 1u);
 
         if (useMetal4_) {
@@ -2408,6 +2427,7 @@ public:
                     const uint64_t bwdFineAddr = AllocUniform(&bwdFineP, sizeof(bwdFineP));
                     const uint64_t refine4Addr = AllocUniform(&refine4P, sizeof(refine4P));
                     const uint64_t upAddr      = AllocUniform(&upP,      sizeof(upP));
+                    const uint64_t depthAddr   = doDepth ? AllocUniform(&depthP, sizeof(depthP)) : 0ull;
 
                     [ce fillBuffer:cutCounterBuf range:NSMakeRange(0, 16) value:0];
                     [ce barrierAfterEncoderStages:(MTLStageDispatch | MTLStageBlit)
@@ -2479,6 +2499,17 @@ public:
                     [ct setTexture:prevLuma4.gpuResourceID  atIndex:2];
                     [ct setTexture:confTex.gpuResourceID    atIndex:3];
                     [ce dispatchThreadgroups:lumaGroups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+
+                    if (doDepth) {
+                        [ce barrierAfterEncoderStages:MTLStageDispatch
+                                  beforeEncoderStages:MTLStageDispatch
+                                    visibilityOptions:MTL4VisibilityOptionDevice];
+                        [ce setComputePipelineState:psoDepth];
+                        [ct setTexture:srcDepth.gpuResourceID atIndex:0];
+                        [ct setTexture:dstDepth.gpuResourceID atIndex:1];
+                        [ct setAddress:depthAddr              atIndex:0];
+                        [ce dispatchThreadgroups:lumaGroups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+                    }
                 }
 
                 [ce barrierAfterStages:(MTLStageDispatch | MTLStageBlit)
@@ -2554,6 +2585,14 @@ public:
             [ce setTexture:prevLuma4 atIndex:2];
             [ce setTexture:confTex   atIndex:3];
             [ce dispatchThreadgroups:lumaGroups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+
+            if (doDepth) {
+                [ce setComputePipelineState:psoDepth];
+                [ce setTexture:srcDepth atIndex:0];
+                [ce setTexture:dstDepth atIndex:1];
+                [ce setBytes:&depthP length:sizeof(depthP) atIndex:0];
+                [ce dispatchThreadgroups:lumaGroups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+            }
         }
         [ce endEncoding];
     }
