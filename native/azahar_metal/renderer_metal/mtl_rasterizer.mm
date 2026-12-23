@@ -333,7 +333,7 @@ inline bool EvalPicaVS(const Pica::ProgramCode& code, const Pica::SwizzleData& s
 }
 
 inline bool GetRequiredClearExtent(const Surface* surf, u32 level, u32& out_w, u32& out_h) noexcept {
-    if (!surf || surf->IsCustom() || surf->texture_type != TextureType::Texture2D ||
+    if (!surf || surf->IsCustom() || surf->texture_type != VideoCore::TextureType::Texture2D ||
         level != 0u || surf->levels != 1u) {
         return false;
     }
