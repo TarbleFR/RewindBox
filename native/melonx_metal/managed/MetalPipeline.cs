@@ -787,7 +787,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             bool drsClear = fullMask &&
                             targetLayer == 0u &&
                             layers >= maxLayers &&
-                            !IsSmallOrNon2DAttachment(rt) &&
+                            !IsNon2DAttachment(rt) &&
+                            !IsSmall2DAttachment(rt) &&
                             rt.NativeWidth != rt.NativeHeight &&
                             _scissors[0].X == 0u &&
                             _scissors[0].Y == 0u &&
@@ -891,7 +892,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                                  !partialStencilMask &&
                                  targetLayer == 0u &&
                                  layers >= maxLayers &&
-                                 !IsSmallOrNon2DAttachment(_depthStencilTarget) &&
+                                 !IsNon2DAttachment(_depthStencilTarget) &&
+                                 !IsSmall2DAttachment(_depthStencilTarget) &&
                                  _depthStencilTarget.NativeWidth != _depthStencilTarget.NativeHeight &&
                                  _scissors[0].X == 0u &&
                                  _scissors[0].Y == 0u &&
