@@ -513,6 +513,59 @@ static inline u32 CIR_TargetCacheIndex(u32 pc)
   return (h ^ (h >> kCIRTargetCacheBits)) & kCIRTargetCacheMask;
 }
 
+// RewindBox CIR+: 16-entry L1D-hot Return Address Stack (512 B = 4 L1D lines). Pushed on bl
+// (LinkBlock terminal==3), checked FIRST on blr (LinkBlock terminal==1) and taken conditional
+// bclr (BranchCondLink to_lr==true) before per-site dyn_rel and the 192 KiB L2 s_target_cache.
+// Reuses bl's unused dyn_* LinkBlockOperands fields once rel != 0 (zero tape growth). Non-
+// destructive on mismatch with 1-deep self-heal; invalidated on every BumpDynLinkGeneration().
+struct CIRRasEntry
+{
+  u32 pc;
+  u32 flags;
+  u32 generation;
+  u32 bl_gen;
+  const u8* entry;
+  void* bl_slot;
+};
+static constexpr u32 kCIRRasSize = 16;
+static constexpr u32 kCIRRasMask = kCIRRasSize - 1;
+static CIRRasEntry s_ras[kCIRRasSize] = {};
+static u32 s_ras_sp = 0;
+static void* s_ras_fill_slot = nullptr;
+
+static inline const u8* CIR_TryPopRas(u32 pc, u32 cur_flags, void** out_fill_bl)
+{
+  if (s_ras_sp == 0)
+    return nullptr;
+  const u32 top_idx = (s_ras_sp - 1) & kCIRRasMask;
+  const CIRRasEntry& top = s_ras[top_idx];
+  if (top.pc == pc && top.flags == cur_flags) [[likely]]
+  {
+    if (top.generation == s_dyn_generation) [[likely]]
+    {
+      --s_ras_sp;
+      return top.entry;
+    }
+    if (top.bl_gen == s_dyn_generation && top.bl_slot != nullptr)
+    {
+      --s_ras_sp;
+      *out_fill_bl = top.bl_slot;
+      return nullptr;
+    }
+  }
+  else if (s_ras_sp >= 2)
+  {
+    const u32 prev_idx = (s_ras_sp - 2) & kCIRRasMask;
+    const CIRRasEntry& prev = s_ras[prev_idx];
+    if (prev.pc == pc && prev.flags == cur_flags && prev.generation == s_dyn_generation)
+    {
+      s_ras_sp -= 2;
+      return prev.entry;
+    }
+  }
+  return nullptr;
+}
+
 // iCube: gather-pipe copy fusion observability (MAIN_CIR_GP_COPY_FUSION). All four are profiler-gated
 // (MAIN_CIR_PROFILE) exactly like s_dyn_hits, so the profiler-OFF speed legs of an A/B pay nothing —
 // the fused record IS the hot path being measured, and an ungated counter would tax the measurement.
@@ -1019,7 +1072,9 @@ static inline double CIR_HostCounterTicksPerMs()
 #endif
 }
 
-static bool s_slice_idled = false;  // CPU-thread only, cleared per slice in Run()
+static constexpr u32 kCIRSliceSampleStride = 64;
+static u32 s_slice_sample_counter = 0;
+static bool s_slice_idled = false;  // CPU-thread only, cleared per sampled slice in Run()
 
 struct CIRSliceSampler
 {
@@ -1583,7 +1638,7 @@ std::string BuildSliceSampleReport(u32 top_n, u64 min_samples)
 {
   const u64 active_n = s_slice_sampler.total_samples.load(std::memory_order_relaxed);
   const u64 idle_n = s_slice_sampler.idle_samples.load(std::memory_order_relaxed);
-  if (active_n + idle_n < min_samples)
+  if ((active_n + idle_n) * kCIRSliceSampleStride < min_samples)
     return {};
 
   const u64 active_t = s_slice_sampler.active_ticks.load(std::memory_order_relaxed);
@@ -2293,6 +2348,9 @@ bool CachedInterpreter::Init()
   s_validate_instance = s_block_linking_validate ? this : nullptr;
   s_dyn_linking = s_block_linking && Config::Get(Config::MAIN_CIR_DYN_LINKING);
   s_dyn_fill_slot = nullptr;
+  s_ras_fill_slot = nullptr;
+  s_ras_sp = 0;
+  std::memset(s_ras, 0, sizeof(s_ras));
   ++s_dyn_generation;
   s_dyn_target_cache = Config::Get(Config::MAIN_CIR_DYN_TARGET_CACHE);
   std::memset(s_target_cache, 0, sizeof(s_target_cache));
@@ -2358,6 +2416,7 @@ bool CachedInterpreter::Init()
     s_block_profile.EnsureAllocated();
   s_slice_sampler.Clear();
   s_slice_sampler.reset_requested.store(false, std::memory_order_relaxed);
+  s_slice_sample_counter = 0;
   s_store_ff_hits.store(0, std::memory_order_relaxed);
   s_store_ff_iters.store(0, std::memory_order_relaxed);
   s_copy_ff_hits.store(0, std::memory_order_relaxed);
@@ -2442,14 +2501,44 @@ static constexpr u32 CIR_MAX_LINKED_HOPS = 4096;
 
 void CachedInterpreter::ExecuteOneBlock(const CPU::State* state_ptr)
 {
-  const u8* normal_entry = m_block_cache.Dispatch();
-  if (!normal_entry)
-  {
-    Jit(m_ppc_state.pc);
-    return;
-  }
-
   auto& ppc_state = m_ppc_state;
+  const u32 cur_flags = static_cast<u32>(ppc_state.feature_flags);
+  const u8* normal_entry = nullptr;
+  bool from_target_cache = false;
+  // RewindBox CIR+: probe the generation-guarded 2-way target cache inline before calling
+  // out-of-line m_block_cache.Dispatch(), eliminating cross-TU dispatch + fast_block_map chases
+  // and duplicate s_target_cache lookups on ~99% of CoreTiming slice entries.
+  if (s_dyn_target_cache && !IsDebuggingEnabled() && !s_block_linking_validate) [[likely]]
+  {
+    CIRTargetCacheSet& set = s_target_cache[CIR_TargetCacheIndex(ppc_state.pc)];
+    auto& w0 = set.ways[0];
+    if (w0.entry != nullptr && w0.pc == ppc_state.pc && w0.generation == s_dyn_generation &&
+        w0.flags == cur_flags) [[likely]]
+    {
+      normal_entry = w0.entry;
+      from_target_cache = true;
+    }
+    else
+    {
+      auto& w1 = set.ways[1];
+      if (w1.entry != nullptr && w1.pc == ppc_state.pc && w1.generation == s_dyn_generation &&
+          w1.flags == cur_flags)
+      {
+        std::swap(w0, w1);
+        normal_entry = w0.entry;
+        from_target_cache = true;
+      }
+    }
+  }
+  if (normal_entry == nullptr)
+  {
+    normal_entry = m_block_cache.Dispatch();
+    if (!normal_entry)
+    {
+      Jit(ppc_state.pc);
+      return;
+    }
+  }
   // iCube: dynamic-link fill. If the previous block's LinkBlock missed its inline cache it published
   // its slot; the dispatcher has just resolved the successor for the CURRENT pc/feature_flags, so
   // record exactly that pairing. Self-consistent even if an exception moved pc in between: a wrong
@@ -2461,17 +2550,28 @@ void CachedInterpreter::ExecuteOneBlock(const CPU::State* state_ptr)
     s_dyn_fill_slot = nullptr;
     const u8* site = reinterpret_cast<const u8*>(slot) - sizeof(AnyCallback);
     slot->dyn_pc = ppc_state.pc;
-    slot->dyn_flags = static_cast<u32>(ppc_state.feature_flags);
+    slot->dyn_flags = cur_flags;
     slot->dyn_generation = s_dyn_generation;
     slot->dyn_rel = static_cast<s32>(normal_entry - site);
   }
-  // iCube: fill the GLOBAL indirect-target cache (MAIN_CIR_DYN_TARGET_CACHE). Done on EVERY dispatcher
-  // entry, not only after a published miss, so the table is warm for exits that have never missed yet.
-  // One tag write per dispatch, which is noise next to the dispatch itself.
-  if (s_dyn_target_cache)
+  if (s_ras_fill_slot != nullptr) [[unlikely]]
+  {
+    auto* bl_slot = static_cast<LinkBlockOperands*>(s_ras_fill_slot);
+    s_ras_fill_slot = nullptr;
+    if (bl_slot->lr_value == ppc_state.pc && bl_slot->feature_flags == cur_flags &&
+        bl_slot->rel != 0)
+    {
+      const u8* bl_site = reinterpret_cast<const u8*>(bl_slot) - sizeof(AnyCallback);
+      bl_slot->dyn_pc = ppc_state.pc;
+      bl_slot->dyn_flags = cur_flags;
+      bl_slot->dyn_generation = s_dyn_generation;
+      bl_slot->dyn_rel = static_cast<s32>(normal_entry - bl_site);
+    }
+  }
+  // iCube: fill the GLOBAL indirect-target cache (MAIN_CIR_DYN_TARGET_CACHE) on misses.
+  if (s_dyn_target_cache && !from_target_cache)
   {
     CIRTargetCacheSet& set = s_target_cache[CIR_TargetCacheIndex(ppc_state.pc)];
-    const u32 cur_flags = static_cast<u32>(ppc_state.feature_flags);
     auto& w0 = set.ways[0];
     if (w0.entry == normal_entry && w0.pc == ppc_state.pc && w0.generation == s_dyn_generation &&
         w0.flags == cur_flags) [[likely]]
@@ -2596,24 +2696,34 @@ void CachedInterpreter::Run()
     // NOTE: Exceptions may change PC
     core_timing.Advance();
 
-    if (s_slice_sampler.reset_requested.load(std::memory_order_relaxed) &&
-        s_slice_sampler.reset_requested.exchange(false, std::memory_order_acq_rel)) [[unlikely]]
+    // Sample 1-in-64 CoreTiming slices (~835 samples/s) to eliminate 98.4% of per-slice
+    // cntvct_el0 reads and 128 KiB atomic hash-table probes while preserving unbiased hot blocks.
+    const bool sample_slice = ((++s_slice_sample_counter) & (kCIRSliceSampleStride - 1)) == 0;
+    u64 slice_t0 = 0;
+    if (sample_slice) [[unlikely]]
     {
-      s_slice_sampler.Clear();
+      if (s_slice_sampler.reset_requested.load(std::memory_order_relaxed) &&
+          s_slice_sampler.reset_requested.exchange(false, std::memory_order_acq_rel)) [[unlikely]]
+      {
+        s_slice_sampler.Clear();
+      }
+      s_slice_idled = false;
+      slice_t0 = CIR_ReadHostCounter();
     }
-    s_slice_idled = false;
-    const u64 slice_t0 = CIR_ReadHostCounter();
 
     do
     {
       ExecuteOneBlock(state_ptr);
     } while (m_ppc_state.downcount > 0 && *state_ptr == CPU::State::Running);
 
-    const u64 slice_dt = CIR_ReadHostCounter() - slice_t0;
-    if (s_slice_idled)
-      s_slice_sampler.RecordIdle(slice_dt);
-    else
-      s_slice_sampler.RecordActive(m_ppc_state.pc, slice_dt);
+    if (sample_slice) [[unlikely]]
+    {
+      const u64 slice_dt = (CIR_ReadHostCounter() - slice_t0) * kCIRSliceSampleStride;
+      if (s_slice_idled)
+        s_slice_sampler.RecordIdle(slice_dt);
+      else
+        s_slice_sampler.RecordActive(m_ppc_state.pc, slice_dt);
+    }
   }
 }
 
@@ -2673,7 +2783,31 @@ s32 CachedInterpreter::LinkBlock(PowerPC::PowerPCState& ppc_state, const void* p
   else if constexpr (terminal >= 2)
   {
     if constexpr (terminal == 3)
+    {
       LR(ppc_state) = operands.lr_value;
+      if (s_dyn_linking && operands.rel != 0 && operands.expected_pc != operands.lr_value) [[likely]]
+      {
+        CIRRasEntry& ras = s_ras[s_ras_sp & kCIRRasMask];
+        ++s_ras_sp;
+        ras.pc = operands.lr_value;
+        ras.flags = static_cast<u32>(ppc_state.feature_flags);
+        if (operands.dyn_generation == s_dyn_generation && operands.dyn_pc == operands.lr_value &&
+            operands.dyn_rel != 0) [[likely]]
+        {
+          ras.generation = s_dyn_generation;
+          ras.bl_gen = 0;
+          ras.entry = callback_site + operands.dyn_rel;
+          ras.bl_slot = nullptr;
+        }
+        else
+        {
+          ras.generation = 0;
+          ras.bl_gen = s_dyn_generation;
+          ras.entry = nullptr;
+          ras.bl_slot = const_cast<LinkBlockOperands*>(&operands);
+        }
+      }
+    }
     ppc_state.npc = operands.expected_pc;
   }
   // (1) End-of-block accounting — IDENTICAL to EndBlock<false>. Must run on EVERY exit (linked or
@@ -2727,9 +2861,28 @@ s32 CachedInterpreter::LinkBlock(PowerPC::PowerPCState& ppc_state, const void* p
   s32 rel = edge == 2 ? 0 : operands.rel;
   if (edge == 2 || rel == 0 || (edge == 0 && ppc_state.pc != operands.expected_pc))
   {
+    const u32 cur_flags = static_cast<u32>(ppc_state.feature_flags);
+    void* ras_fill_bl = nullptr;
+    if constexpr (terminal == 1)
+    {
+      if (const u8* const ras_entry = CIR_TryPopRas(ppc_state.pc, cur_flags, &ras_fill_bl))
+          [[likely]]
+      {
+        if constexpr (instrumented)
+        {
+          if (s_cir_profile) [[unlikely]]
+          {
+            ++s_dyn_hits;
+            ++s_dyn_hits_by_kind[operands.exit_kind < kCIRDynKinds ? operands.exit_kind :
+                                                                     kCIRDynKinds - 1];
+          }
+        }
+        rel = static_cast<s32>(ras_entry - callback_site);
+        goto cir_follow_link;
+      }
+    }
     if (operands.dyn_rel == 0 || operands.dyn_pc != ppc_state.pc ||
-        operands.dyn_generation != s_dyn_generation ||
-        operands.dyn_flags != static_cast<u32>(ppc_state.feature_flags))
+        operands.dyn_generation != s_dyn_generation || operands.dyn_flags != cur_flags)
     {
       // iCube: the per-site slot missed. Before paying a dispatcher round-trip, consult the GLOBAL
       // target cache, which is keyed by the successor's pc rather than by this exit — the whole point,
@@ -2738,7 +2891,6 @@ s32 CachedInterpreter::LinkBlock(PowerPC::PowerPCState& ppc_state, const void* p
       if (s_dyn_target_cache)
       {
         const CIRTargetCacheSet& set = s_target_cache[CIR_TargetCacheIndex(ppc_state.pc)];
-        const u32 cur_flags = static_cast<u32>(ppc_state.feature_flags);
         const u8* hit_entry = nullptr;
         if (set.ways[0].entry != nullptr && set.ways[0].pc == ppc_state.pc &&
             set.ways[0].generation == s_dyn_generation && set.ways[0].flags == cur_flags)
@@ -2752,6 +2904,18 @@ s32 CachedInterpreter::LinkBlock(PowerPC::PowerPCState& ppc_state, const void* p
         }
         if (hit_entry != nullptr)
         {
+          if constexpr (terminal == 1)
+          {
+            if (ras_fill_bl != nullptr) [[unlikely]]
+            {
+              auto* const bl = static_cast<LinkBlockOperands*>(ras_fill_bl);
+              const u8* const bl_site = reinterpret_cast<const u8*>(bl) - sizeof(AnyCallback);
+              bl->dyn_pc = ppc_state.pc;
+              bl->dyn_flags = cur_flags;
+              bl->dyn_generation = s_dyn_generation;
+              bl->dyn_rel = static_cast<s32>(hit_entry - bl_site);
+            }
+          }
           if constexpr (instrumented)
           {
             if (s_cir_profile) [[unlikely]]
@@ -2765,6 +2929,11 @@ s32 CachedInterpreter::LinkBlock(PowerPC::PowerPCState& ppc_state, const void* p
           rel = static_cast<s32>(hit_entry - callback_site);
           goto cir_follow_link;
         }
+      }
+      if constexpr (terminal == 1)
+      {
+        if (ras_fill_bl != nullptr) [[unlikely]]
+          s_ras_fill_slot = ras_fill_bl;
       }
       if (s_dyn_linking)
       {
@@ -2787,6 +2956,19 @@ s32 CachedInterpreter::LinkBlock(PowerPC::PowerPCState& ppc_state, const void* p
         s_dyn_fill_slot = const_cast<LinkBlockOperands*>(&operands);
       }
       return 0;
+    }
+    if constexpr (terminal == 1)
+    {
+      if (ras_fill_bl != nullptr) [[unlikely]]
+      {
+        auto* const bl = static_cast<LinkBlockOperands*>(ras_fill_bl);
+        const u8* const bl_site = reinterpret_cast<const u8*>(bl) - sizeof(AnyCallback);
+        const u8* const hit_entry = callback_site + operands.dyn_rel;
+        bl->dyn_pc = ppc_state.pc;
+        bl->dyn_flags = cur_flags;
+        bl->dyn_generation = s_dyn_generation;
+        bl->dyn_rel = static_cast<s32>(hit_entry - bl_site);
+      }
     }
     if constexpr (instrumented)
     {
@@ -2895,6 +3077,8 @@ void CachedInterpreter::BumpDynLinkGeneration()
 {
   ++s_dyn_generation;
   s_dyn_fill_slot = nullptr;
+  s_ras_fill_slot = nullptr;
+  s_ras_sp = 0;
 }
 
 s32 CachedInterpreter::LinkBlock(std::ostream& stream, const void* payload)
@@ -4093,6 +4277,19 @@ CachedInterpreter::AnyCallback CachedInterpreter::GetBranchCondCallback(u32 cr_b
     }
     if (hit_entry != nullptr)
     {
+      if (s_ras_fill_slot != nullptr) [[unlikely]]
+      {
+        auto* const bl = static_cast<LinkBlockOperands*>(s_ras_fill_slot);
+        s_ras_fill_slot = nullptr;
+        if (bl->lr_value == ppc_state.pc && bl->feature_flags == cur_flags && bl->rel != 0)
+        {
+          const u8* const bl_site = reinterpret_cast<const u8*>(bl) - sizeof(AnyCallback);
+          bl->dyn_pc = ppc_state.pc;
+          bl->dyn_flags = cur_flags;
+          bl->dyn_generation = s_dyn_generation;
+          bl->dyn_rel = static_cast<s32>(hit_entry - bl_site);
+        }
+      }
       if (++s_linked_hops >= CIR_MAX_LINKED_HOPS) [[unlikely]]
         return 0;
       std::uintptr_t slot;
@@ -4177,6 +4374,61 @@ s32 CachedInterpreter::BranchCondLink(PowerPC::PowerPCState& ppc_state, const vo
 
   const u32 destination = to_lr ? (LR(ppc_state) & ~u32{3}) : operands.link.expected_pc;
   const u32 next_pc = taken ? destination : operands.fallthrough_pc;
+  if constexpr (to_lr)
+  {
+    if (taken)
+    {
+      ppc_state.pc = next_pc;
+      ppc_state.npc = next_pc;
+      ppc_state.downcount -= operands.link.downcount;
+      if (ppc_state.downcount <= 0) [[unlikely]]
+        return 0;
+      const u32 cur_flags = static_cast<u32>(ppc_state.feature_flags);
+      void* ras_fill_bl = nullptr;
+      if (const u8* const ras_entry = CIR_TryPopRas(next_pc, cur_flags, &ras_fill_bl)) [[likely]]
+      {
+        if (++s_linked_hops >= CIR_MAX_LINKED_HOPS) [[unlikely]]
+          return 0;
+        std::uintptr_t ci_slot;
+        std::memcpy(&ci_slot, ras_entry, sizeof(ci_slot));
+        if ((ci_slot & NONCHAIN_TAG) == 0) [[likely]]
+        {
+          CI_MUSTTAIL return reinterpret_cast<AnyCallback>(ci_slot)(
+              ppc_state, ras_entry + sizeof(AnyCallback));
+        }
+        return static_cast<s32>(ras_entry - s_chain_base);
+      }
+      if (operands.link.dyn_rel != 0 && operands.link.dyn_pc == next_pc &&
+          operands.link.dyn_generation == s_dyn_generation &&
+          operands.link.dyn_flags == cur_flags)
+      {
+        const u8* const ci_site = static_cast<const u8*>(payload) - sizeof(AnyCallback);
+        const u8* const ci_target = ci_site + operands.link.dyn_rel;
+        if (ras_fill_bl != nullptr) [[unlikely]]
+        {
+          auto* const bl = static_cast<LinkBlockOperands*>(ras_fill_bl);
+          const u8* const bl_site = reinterpret_cast<const u8*>(bl) - sizeof(AnyCallback);
+          bl->dyn_pc = next_pc;
+          bl->dyn_flags = cur_flags;
+          bl->dyn_generation = s_dyn_generation;
+          bl->dyn_rel = static_cast<s32>(ci_target - bl_site);
+        }
+        if (++s_linked_hops >= CIR_MAX_LINKED_HOPS) [[unlikely]]
+          return 0;
+        std::uintptr_t ci_slot;
+        std::memcpy(&ci_slot, ci_target, sizeof(ci_slot));
+        if ((ci_slot & NONCHAIN_TAG) == 0) [[likely]]
+        {
+          CI_MUSTTAIL return reinterpret_cast<AnyCallback>(ci_slot)(
+              ppc_state, ci_target + sizeof(AnyCallback));
+        }
+        return static_cast<s32>(ci_target - s_chain_base);
+      }
+      if (ras_fill_bl != nullptr) [[unlikely]]
+        s_ras_fill_slot = ras_fill_bl;
+      CI_MUSTTAIL return LinkBlockDynMiss(ppc_state, payload);
+    }
+  }
   CI_FOLLOW_LINKED_EXIT(operands.link, next_pc, (!to_lr && taken));
 }
 
