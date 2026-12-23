@@ -135,7 +135,8 @@ private:
                        ScreenRectPx& outTop, ScreenRectPx& outBottom,
                        bool useCustomRects = false,
                        const float* customTopNorm = nullptr,
-                       const float* customBotNorm = nullptr) const;
+                       const float* customBotNorm = nullptr,
+                       uint32_t* outRotMode = nullptr) const;
 
     struct DirectScreenBinding {
         bool active = false;
@@ -189,7 +190,8 @@ private:
                            const NeoDesmumeMetalGraphicsConfig& cfg,
                            bool needSpatialBarrier,
                            const DirectScreenBinding* topDirect = nullptr,
-                           const DirectScreenBinding* botDirect = nullptr);
+                           const DirectScreenBinding* botDirect = nullptr,
+                           uint32_t rotMode = 0u);
 
     void RecordPresented(uint32_t presentedCount, uint32_t interpolatedCount);
 
@@ -207,6 +209,7 @@ private:
     uint64_t layerConfigGen_ = 1;
     ScreenRectPx lastTopRect_{};
     ScreenRectPx lastBottomRect_{};
+    uint32_t lastRotMode_ = 0u;
 
     std::mutex cfgMutex_;
     NeoDesmumeMetalGraphicsConfig cfg_{};

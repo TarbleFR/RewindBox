@@ -1885,6 +1885,8 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         case NEO_NDS_LAYOUT_LARGE_TOP: return @"Grand écran haut";
         case NEO_NDS_LAYOUT_TOP_ONLY: return @"Écran haut seul";
         case NEO_NDS_LAYOUT_BOTTOM_ONLY: return @"Écran bas seul";
+        case NEO_NDS_LAYOUT_BOOK_LEFT: return @"Mode livre gauche (90°)";
+        case NEO_NDS_LAYOUT_BOOK_RIGHT: return @"Mode livre droite (270°)";
         default: return @"Auto";
     }
 }
@@ -2219,7 +2221,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         __strong __typeof__(weakSelf) s = weakSelf;
         if (!s) return;
         NeoDesmumeMetalGraphicsConfig nc = s.graphicsConfig;
-        nc.layoutMode = (nc.layoutMode + 1u) % 6u;
+        nc.layoutMode = (nc.layoutMode + 1u) % 8u;
         s.graphicsConfig = nc;
         [s commitGraphicsChange];
     }]];

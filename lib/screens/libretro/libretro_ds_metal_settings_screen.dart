@@ -87,6 +87,8 @@ class _LibretroDsMetalSettingsScreenState
       3: _tr('Grand écran haut + mini bas', 'Hybrid Large Top + Mini Bottom'),
       4: _tr('Écran haut seul', 'Top Screen Only'),
       5: _tr('Écran bas seul', 'Bottom Screen Only'),
+      6: _tr('Mode livre gauche (90°)', 'Book Mode Left (90° CCW)'),
+      7: _tr('Mode livre droite (270°)', 'Book Mode Right (90° CW)'),
     };
     final postFilters = <int, String>{
       0: _tr('Nearest (Pixels DS exacts)', 'Nearest (Exact DS Pixels)'),

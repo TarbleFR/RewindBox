@@ -52,6 +52,8 @@ typedef enum NeoDesmumeMetalLayoutMode {
     NEO_NDS_LAYOUT_LARGE_TOP    = 3, // Hybrid: Large primary + smaller secondary
     NEO_NDS_LAYOUT_TOP_ONLY     = 4, // Top screen only
     NEO_NDS_LAYOUT_BOTTOM_ONLY  = 5, // Bottom screen only
+    NEO_NDS_LAYOUT_BOOK_LEFT    = 6, // Vertical Book Mode (90 deg CCW: Top on left, Bottom on right)
+    NEO_NDS_LAYOUT_BOOK_RIGHT   = 7, // Vertical Book Mode (90 deg CW: Bottom on left, Top on right)
 } NeoDesmumeMetalLayoutMode;
 
 // Presentation post-filter mode

@@ -27,8 +27,8 @@ struct NdsPresentUniforms {
     float  brightness;      // -0.5 .. 0.5
     float  contrast;        // 0.5 .. 2.0
     float  gamma;           // 0.5 .. 2.2
-    uint   isRgb555Input;   // 0=RGBA8/BGRA8, 1=convert from BGR555
-    uint   pad0;
+    uint   isRgb555Input;   // 0=RGBA8/BGRA8, 1=convert from BGR555, 2=skip MasterBrightness (DISPCAPCNT)
+    uint   rotMode;         // 0=0 deg, 1=90 deg CCW (Book Left), 2=90 deg CW (Book Right)
 };
 
 struct NdsPresentOut {
@@ -48,7 +48,15 @@ vertex NdsPresentOut nds_present_vertex(uint vid [[vertex_id]],
     o.pos = float4(u.screenRect.x + c.x * u.screenRect.z,
                    u.screenRect.y + (1.0f - c.y) * u.screenRect.w,
                    0.0f, 1.0f);
-    o.uv = c;
+    if (u.rotMode == 1u) {
+        // 90 deg CCW (Book Left): screen top-left -> DS top-right, screen bottom-left -> DS top-left
+        o.uv = float2(1.0f - c.y, c.x);
+    } else if (u.rotMode == 2u) {
+        // 90 deg CW (Book Right): screen top-left -> DS bottom-left, screen top-right -> DS top-left
+        o.uv = float2(c.y, 1.0f - c.x);
+    } else {
+        o.uv = c;
+    }
     return o;
 }
 

@@ -132,7 +132,7 @@ class DesmumeMetalSettings {
       backend: parseBackend(j['backend']),
       rendererMode: i('rendererMode', 0).clamp(0, 1),
       resolutionScale: i('resolutionScale', 4).clamp(1, 10),
-      layoutMode: i('layoutMode', 0).clamp(0, 5),
+      layoutMode: i('layoutMode', 0).clamp(0, 7),
       swapScreens: b('swapScreens', false),
       screenGap: i('screenGap', 0).clamp(0, 64),
       textureSmoothing: b('textureSmoothing', false),
@@ -266,7 +266,7 @@ abstract final class DesmumeMetalInternalService {
       final updated = cur.copyWith(
         resolutionScale: (event['resolutionScale'] as num?)?.toInt().clamp(1, 10) ?? cur.resolutionScale,
         rendererMode: (event['rendererMode'] as num?)?.toInt().clamp(0, 1) ?? cur.rendererMode,
-        layoutMode: (event['layoutMode'] as num?)?.toInt().clamp(0, 5) ?? cur.layoutMode,
+        layoutMode: (event['layoutMode'] as num?)?.toInt().clamp(0, 7) ?? cur.layoutMode,
         swapScreens: (event['swapScreens'] is bool) ? event['swapScreens'] as bool : cur.swapScreens,
         postFilter: (event['postFilter'] as num?)?.toInt().clamp(0, 3) ?? cur.postFilter,
         textureSmoothing: (event['textureSmoothing'] is bool) ? event['textureSmoothing'] as bool : cur.textureSmoothing,

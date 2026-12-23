@@ -174,7 +174,7 @@ struct NdsPresentUniforms {
     float contrast;
     float gamma;
     uint32_t isRgb555Input;
-    uint32_t pad0;
+    uint32_t rotMode;
 };
 
 struct NdsFGMatchParams {
@@ -536,10 +536,13 @@ void MetalPresenter::ComputeLayout(uint32_t surfW, uint32_t surfH, bool isPortra
                                    ScreenRectPx& outTop, ScreenRectPx& outBottom,
                                    bool useCustomRects,
                                    const float* customTopNorm,
-                                   const float* customBotNorm) const {
+                                   const float* customBotNorm,
+                                   uint32_t* outRotMode) const {
+    if (outRotMode) *outRotMode = 0u;
     const float W = float(std::max(1u, surfW));
     const float H = float(std::max(1u, surfH));
     constexpr float kNdsAspect = 256.0f / 192.0f; // 4:3
+    constexpr float kBookAspect = 192.0f / 256.0f; // 3:4 rotated 90 deg
 
     if (useCustomRects && customTopNorm && customBotNorm) {
         ScreenRectPx primary{};
@@ -628,6 +631,38 @@ void MetalPresenter::ComputeLayout(uint32_t surfW, uint32_t surfH, bool isPortra
             break;
         }
 
+        case NEO_NDS_LAYOUT_BOOK_LEFT:
+        case NEO_NDS_LAYOUT_BOOK_RIGHT: {
+            // Vertical Book Mode (Hotel Dusk, Brain Age, Rhythm Paradise):
+            // Both DS screens rotated 90 deg side-by-side (each 3:4 aspect).
+            // BOOK_LEFT (90 deg CCW): Top on left, Bottom (touch) on right.
+            // BOOK_RIGHT (90 deg CW): Bottom (touch) on left, Top on right.
+            if (outRotMode) {
+                *outRotMode = (mode == NEO_NDS_LAYOUT_BOOK_LEFT) ? 1u : 2u;
+            }
+            const float availW = std::max(2.0f, W - gapPx);
+            const float halfW = availW * 0.5f;
+            float sW = halfW;
+            float sH = sW / kBookAspect;
+            if (sH > H) {
+                sH = H;
+                sW = sH * kBookAspect;
+            }
+            const float totalW = sW * 2.0f + gapPx;
+            const float startX = (W - totalW) * 0.5f;
+            const float startY = (H - sH) * 0.5f;
+            const ScreenRectPx leftRect  = {startX, startY, sW, sH, true};
+            const ScreenRectPx rightRect = {startX + sW + gapPx, startY, sW, sH, true};
+            if (mode == NEO_NDS_LAYOUT_BOOK_LEFT) {
+                primary = leftRect;
+                secondary = rightRect;
+            } else {
+                primary = rightRect;
+                secondary = leftRect;
+            }
+            break;
+        }
+
         case NEO_NDS_LAYOUT_STACKED:
         default: {
             // In portrait, keep both stacked DS screens in the upper portion so virtual controls
@@ -663,11 +698,13 @@ bool MetalPresenter::MapViewPointToTouch(float viewX, float viewY, float viewW, 
     if (viewW <= 1.0f || viewH <= 1.0f) return false;
     ScreenRectPx bot{};
     uint32_t surfW = 1, surfH = 1;
+    uint32_t rotMode = 0u;
     {
         std::lock_guard<std::mutex> lk(layerMutex_);
         bot = lastBottomRect_;
         surfW = surfaceW_;
         surfH = surfaceH_;
+        rotMode = lastRotMode_;
     }
     if (!bot.visible || bot.w <= 1.0f || bot.h <= 1.0f) return false;
 
@@ -679,8 +716,19 @@ bool MetalPresenter::MapViewPointToTouch(float viewX, float viewY, float viewW, 
 
     const float nx = std::clamp((px - bot.x) / bot.w, 0.0f, 1.0f);
     const float ny = std::clamp((py - bot.y) / bot.h, 0.0f, 1.0f);
-    outDsX = uint16_t(std::clamp(int(std::lround(nx * 255.0f)), 0, 255));
-    outDsY = uint16_t(std::clamp(int(std::lround(ny * 191.0f)), 0, 191));
+    float dsU = nx;
+    float dsV = ny;
+    if (rotMode == 1u) {
+        // Exact inverse of 90 deg CCW vertex UV transform (u = 1 - cy, v = cx)
+        dsU = 1.0f - ny;
+        dsV = nx;
+    } else if (rotMode == 2u) {
+        // Exact inverse of 90 deg CW vertex UV transform (u = cy, v = 1 - cx)
+        dsU = ny;
+        dsV = 1.0f - nx;
+    }
+    outDsX = uint16_t(std::clamp(int(std::lround(dsU * 255.0f)), 0, 255));
+    outDsY = uint16_t(std::clamp(int(std::lround(dsV * 191.0f)), 0, 191));
     return true;
 }
 
@@ -1778,7 +1826,8 @@ void MetalPresenter::EncodeComposePass(FramePacket& pkt,
                                        const NeoDesmumeMetalGraphicsConfig& cfg,
                                        bool needSpatialBarrier,
                                        const DirectScreenBinding* topDirect,
-                                       const DirectScreenBinding* botDirect) {
+                                       const DirectScreenBinding* botDirect,
+                                       uint32_t rotMode) {
     if (!targetTex || !presentPso_) return;
 
     auto makeUniform = [&](const ScreenRectPx& r, uint32_t srcW, uint32_t srcH) -> NdsPresentUniforms {
@@ -1804,6 +1853,7 @@ void MetalPresenter::EncodeComposePass(FramePacket& pkt,
         u.brightness = std::clamp(cfg.brightness, -0.5f, 0.5f);
         u.contrast = std::clamp(cfg.contrast, 0.5f, 2.0f);
         u.gamma = std::clamp(cfg.gamma, 0.5f, 2.2f);
+        u.rotMode = rotMode;
         return u;
     };
 
@@ -1965,18 +2015,22 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
         // 1. Compute dual-screen layout FIRST so we know whether each screen needs MetalFX Spatial
         //    (tiled input) vs high-res direct sampling (fast linear UMA memcpy ring).
         ScreenRectPx topRect{}, botRect{};
+        uint32_t rotMode = 0u;
         ComputeLayout(surfW, surfH, portrait, cfg, topRect, botRect,
-                      useCustomRects, customTopNorm, customBotNorm);
+                      useCustomRects, customTopNorm, customBotNorm, &rotMode);
         {
             std::lock_guard<std::mutex> lk(layerMutex_);
             lastTopRect_ = topRect;
             lastBottomRect_ = botRect;
+            lastRotMode_ = rotMode;
         }
 
-        const uint32_t topOutW = uint32_t(std::lround(topRect.w));
-        const uint32_t topOutH = uint32_t(std::lround(topRect.h));
-        const uint32_t botOutW = uint32_t(std::lround(botRect.w));
-        const uint32_t botOutH = uint32_t(std::lround(botRect.h));
+        // In Book Mode (90 deg CCW/CW), source DS textures are 4:3 while screen rects are 3:4:
+        // pass swapped target dims to MetalFX Spatial so it upscales in exact 4:3 before rotation.
+        const uint32_t topOutW = uint32_t(std::lround(rotMode != 0u ? topRect.h : topRect.w));
+        const uint32_t topOutH = uint32_t(std::lround(rotMode != 0u ? topRect.w : topRect.h));
+        const uint32_t botOutW = uint32_t(std::lround(rotMode != 0u ? botRect.h : botRect.w));
+        const uint32_t botOutH = uint32_t(std::lround(rotMode != 0u ? botRect.w : botRect.h));
         const bool willSpatialTop = cfg.metalfxSpatial && topRect.visible &&
                                     frame.topWidth >= 32 && frame.topHeight >= 32 &&
                                     topOutW > frame.topWidth && topOutH > frame.topHeight;
@@ -2337,7 +2391,7 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
 
             // Compose native DS dual-screen frame into tight active-box composedTex (fiBoxW x fiBoxH)
             EncodeComposePass(pkt, composedTex, fiBoxW, fiBoxH, fiTopRect, fiBotRect, topSrc, botSrc, cfg,
-                              anySpatialRan, &composeDirect[0], &composeDirect[1]);
+                              anySpatialRan, &composeDirect[0], &composeDirect[1], rotMode);
             // Run GPU-Direct DISPCAPCNT -> VRAM capture AFTER Compose so same-bank read sees N-1 (DS hardware order)
             if (runDirectCapture) {
                 outMetrics.didRunDirectCapture =
@@ -2739,7 +2793,7 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
             outMetrics.nextDrawable1Ms = (CACurrentMediaTime() - nd1T0) * 1000.0;
             if (drawable) {
                 EncodeComposePass(pkt, drawable.texture, surfW, surfH, topRect, botRect, topSrc, botSrc, cfg,
-                                  anySpatialRan, &composeDirect[0], &composeDirect[1]);
+                                  anySpatialRan, &composeDirect[0], &composeDirect[1], rotMode);
             }
             // Optional AirPlay external display mirror
             id<CAMetalDrawable> extDrawable = extLayer ? [extLayer nextDrawable] : nil;
@@ -2747,9 +2801,10 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                 const uint32_t ew = uint32_t(extDrawable.texture.width);
                 const uint32_t eh = uint32_t(extDrawable.texture.height);
                 ScreenRectPx et{}, eb{};
-                ComputeLayout(ew, eh, false, cfg, et, eb);
+                uint32_t extRot = 0u;
+                ComputeLayout(ew, eh, false, cfg, et, eb, false, nullptr, nullptr, &extRot);
                 EncodeComposePass(pkt, extDrawable.texture, ew, eh, et, eb, topSrc, botSrc, cfg,
-                                  anySpatialRan, &composeDirect[0], &composeDirect[1]);
+                                  anySpatialRan, &composeDirect[0], &composeDirect[1], extRot);
             }
             if (runDirectCapture) {
                 outMetrics.didRunDirectCapture =
