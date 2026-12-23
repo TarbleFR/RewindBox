@@ -305,6 +305,7 @@ private:
   struct CompactInstOperands;
   struct PairInstOperands;
   struct StackFrameOpOperands;
+  struct StackFrame2OpOperands;
   struct QuadMemOperands;
   struct QuadAddImmOperands;
   struct FctiwzStfdLwzOperands;
@@ -479,7 +480,11 @@ private:
   struct CmpBranchOperands;
   struct CmpBranchLinkOperands;
   struct AddiCmpBranchLinkOperands;
+  struct LoadCmpBranchLinkOperands;
+  struct TestBranchLinkOperands;
+  struct FpCmpBranchLinkOperands;
   struct EpilogueBlrLinkOperands;
+  struct Epilogue2BlrLinkOperands;
   struct OpBlrLinkOperands;
   template <int cmp, u32 cr_bit, bool mid_block, bool chain>
   static s32 CmpBranch(PowerPC::PowerPCState& ppc_state, const void* payload);
@@ -495,9 +500,32 @@ private:
   static s32 AddiCmpBranchLinkDisasm(std::ostream& stream, const void* payload);
   static AnyCallback GetAddiCmpBranchLinkCallback(bool is_unsigned, u32 cr_bit);
   static std::vector<AnyCallback> GetAddiCmpBranchLinkCallbacks();
+  template <int mem_kind, bool is_unsigned, u32 cr_bit>
+  static s32 LoadCmpBranchLinkCold(PowerPC::PowerPCState& ppc_state, const void* payload);
+  template <int mem_kind, bool is_unsigned, u32 cr_bit>
+  static s32 LoadCmpBranchLink(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 LoadCmpBranchLinkDisasm(std::ostream& stream, const void* payload);
+  static AnyCallback GetLoadCmpBranchLinkCallback(MicroOpCode load_op, bool is_unsigned,
+                                                  u32 cr_bit);
+  static std::vector<AnyCallback> GetLoadCmpBranchLinkCallbacks();
+  template <int kind, u32 cr_bit>
+  static s32 TestBranchLink(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 TestBranchLinkDisasm(std::ostream& stream, const void* payload);
+  static AnyCallback GetTestBranchLinkCallback(MicroOpCode test_op, u32 cr_bit);
+  static std::vector<AnyCallback> GetTestBranchLinkCallbacks();
+  template <u32 cr_bit>
+  static s32 FpCmpBranchLinkCold(PowerPC::PowerPCState& ppc_state, const void* payload);
+  template <int lane, u32 cr_bit>
+  static s32 FpCmpBranchLink(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 FpCmpBranchLinkDisasm(std::ostream& stream, const void* payload);
+  static AnyCallback GetFpCmpBranchLinkCallback(int lane, u32 cr_bit);
+  static std::vector<AnyCallback> GetFpCmpBranchLinkCallbacks();
   static s32 EpilogueBlrLinkCold(PowerPC::PowerPCState& ppc_state, const void* payload);
   static s32 EpilogueBlrLink(PowerPC::PowerPCState& ppc_state, const void* payload);
   static s32 EpilogueBlrLinkDisasm(std::ostream& stream, const void* payload);
+  static s32 Epilogue2BlrLinkCold(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 Epilogue2BlrLink(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 Epilogue2BlrLinkDisasm(std::ostream& stream, const void* payload);
   static s32 OpBlrLinkLwzCold(PowerPC::PowerPCState& ppc_state, const void* payload);
   template <int kind>
   static s32 OpBlrLink(PowerPC::PowerPCState& ppc_state, const void* payload);
@@ -588,8 +616,14 @@ private:
   static s32 EpilogueLwzMtlrAddiCold(PowerPC::PowerPCState& ppc_state, const void* payload);
   template <bool chain>
   static s32 EpilogueLwzMtlrAddi(PowerPC::PowerPCState& ppc_state, const void* payload);
+  template <bool chain>
+  static s32 Epilogue2LwzMtlrAddiCold(PowerPC::PowerPCState& ppc_state, const void* payload);
+  template <bool chain>
+  static s32 Epilogue2LwzMtlrAddi(PowerPC::PowerPCState& ppc_state, const void* payload);
   static std::vector<AnyCallback> GetStackFrameOpCallbacks();
   static s32 StackFrameOpDisasm(std::ostream& stream, const void* payload);
+  static std::vector<AnyCallback> GetStackFrame2OpCallbacks();
+  static s32 StackFrame2OpDisasm(std::ostream& stream, const void* payload);
   // RewindBox CIR+: 24-byte same-base quad load/store bursts (3-4 ops, single BAT lookup),
   // quad ADD_IMM32 bursts, and 16-byte CodeWarrior (int)float (fctiwz;stfd;lwz) super-record.
   template <int kind, bool chain>
@@ -838,6 +872,22 @@ struct CachedInterpreter::StackFrameOpOperands
   u16 pad;
 };
 
+// RewindBox CIR+: 16-byte payload (24-byte record) for CodeWarrior 4-op epilogue restoring LR
+// plus one callee-saved GPR (lwz r0,d0(sp); lwz rS,d1(sp); mtlr r0; addi sp,sp,d2 — either lwz
+// order, preserved by flags bit 0 for exact cold-path order).
+struct CachedInterpreter::StackFrame2OpOperands
+{
+  u8 ra;
+  u8 rt;
+  u8 rs;
+  u8 flags;  // bit 0: 0 = rt loaded first (lwz r0; lwz rS), 1 = rs loaded first (lwz rS; lwz r0)
+  s16 d0;    // offset for rt (LR)
+  s16 d1;    // offset for rs (saved GPR)
+  s16 d2;    // stack adjustment addi sp, sp, d2
+  u16 pad0;
+  u32 pad1;
+};
+
 // RewindBox CIR+: 16-byte payload (24-byte record = 6 B/inst for 4 ops) for 3-4 consecutive
 // same-base D-form loads/stores (LWZ/STW/LFS/STFS/LFD/STFD/PSQL/PSQST).
 struct CachedInterpreter::QuadMemOperands
@@ -941,10 +991,52 @@ struct CachedInterpreter::AddiCmpBranchLinkOperands
   u8 crfd_bo;  // bits 0..2 = crfd, bit 3 = bo_true
 };
 
+struct CachedInterpreter::LoadCmpBranchLinkOperands
+{
+  LinkBlockOperands link;
+  u32 fallthrough_pc;
+  MicroOpPayload load_op;
+  u32 cmp_imm;
+  u8 cmp_ra;
+  u8 crfd_bo;  // bits 0..2 = crfd, bit 3 = bo_true
+  u16 pad0;
+  u32 pad1;
+};
+
+struct CachedInterpreter::TestBranchLinkOperands
+{
+  LinkBlockOperands link;
+  u32 fallthrough_pc;
+  u32 mask_imm;  // RLWINM: precomputed MB..ME mask; ANDI/ANDIS: pre-shifted mask
+  u8 rd;
+  u8 ra;
+  u8 sh;
+  u8 bo_true;
+  u32 pad;
+};
+
+struct CachedInterpreter::FpCmpBranchLinkOperands
+{
+  LinkBlockOperands link;
+  u32 fallthrough_pc;
+  UGeckoInstruction cmp_inst;
+  u8 fa;
+  u8 fb;
+  u8 crfd;
+  u8 bo_true;
+  u32 pad;
+};
+
 struct CachedInterpreter::EpilogueBlrLinkOperands
 {
   LinkBlockOperands link;
   StackFrameOpOperands frame;
+};
+
+struct CachedInterpreter::Epilogue2BlrLinkOperands
+{
+  LinkBlockOperands link;
+  StackFrame2OpOperands frame;
 };
 
 struct CachedInterpreter::OpBlrLinkOperands

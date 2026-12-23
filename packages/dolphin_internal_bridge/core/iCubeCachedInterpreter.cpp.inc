@@ -4782,6 +4782,154 @@ std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetAddiCmpBranchL
   };
 }
 
+// RewindBox CIR+: 2-op bit-test + conditional branch LinkBlock (rlwinm./andi./andis. + bcc on CR0).
+// Eliminates the CR0 store-to-load stall and indirect BR x16 on flag-test branches (e.g. 0x80062f64).
+// kind: 0 = RLWINM_IMM (with shift), 1 = ANDI/ANDIS (pre-shifted mask).
+template <int kind, u32 cr_bit>
+s32 CachedInterpreter::TestBranchLink(PowerPC::PowerPCState& ppc_state, const void* payload)
+{
+  static_assert(offsetof(TestBranchLinkOperands, link) == 0);
+  static_assert(sizeof(TestBranchLinkOperands) % alignof(AnyCallback) == 0);
+  const auto& ops = *static_cast<const TestBranchLinkOperands*>(payload);
+  const u32 result = (kind == 0) ? (std::rotl(ppc_state.gpr[ops.ra], ops.sh) & ops.mask_imm) :
+                                   (ppc_state.gpr[ops.ra] & ops.mask_imm);
+  ppc_state.gpr[ops.rd] = result;
+  CI_UpdateCR0(ppc_state, result);
+  bool bit;
+  if constexpr (cr_bit == 0)
+    bit = static_cast<s32>(result) < 0;
+  else if constexpr (cr_bit == 1)
+    bit = static_cast<s32>(result) > 0;
+  else
+    bit = result == 0;
+  const bool taken = static_cast<u8>(bit) == ops.bo_true;
+  const u32 next_pc = taken ? ops.link.expected_pc : ops.fallthrough_pc;
+  CI_FOLLOW_LINKED_EXIT(ops.link, next_pc, taken);
+}
+
+s32 CachedInterpreter::TestBranchLinkDisasm(std::ostream& stream, const void* payload)
+{
+  const auto& ops = *static_cast<const TestBranchLinkOperands*>(payload);
+  fmt::println(stream,
+               "TestBranchLink(r{}=r{} sh={} mask={:#010x}; target={:#010x}, fall={:#010x})", ops.rd,
+               ops.ra, ops.sh, ops.mask_imm, ops.link.expected_pc, ops.fallthrough_pc);
+  return sizeof(AnyCallback) + sizeof(ops);
+}
+
+CachedInterpreter::AnyCallback CachedInterpreter::GetTestBranchLinkCallback(MicroOpCode test_op,
+                                                                            u32 cr_bit)
+{
+  const bool is_rlwinm = test_op == MicroOpCode::RLWINM_IMM;
+  if (!is_rlwinm && test_op != MicroOpCode::ANDI && test_op != MicroOpCode::ANDIS)
+    return nullptr;
+  switch (cr_bit & 3)
+  {
+  case 0:
+    return is_rlwinm ? AnyCallback{TestBranchLink<0, 0>} : AnyCallback{TestBranchLink<1, 0>};
+  case 1:
+    return is_rlwinm ? AnyCallback{TestBranchLink<0, 1>} : AnyCallback{TestBranchLink<1, 1>};
+  case 2:
+    return is_rlwinm ? AnyCallback{TestBranchLink<0, 2>} : AnyCallback{TestBranchLink<1, 2>};
+  default:
+    return nullptr;
+  }
+}
+
+std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetTestBranchLinkCallbacks()
+{
+  return {
+      AnyCallback{TestBranchLink<0, 0>}, AnyCallback{TestBranchLink<0, 1>},
+      AnyCallback{TestBranchLink<0, 2>}, AnyCallback{TestBranchLink<1, 0>},
+      AnyCallback{TestBranchLink<1, 1>}, AnyCallback{TestBranchLink<1, 2>},
+  };
+}
+
+// RewindBox CIR+: 2-op float compare + conditional branch LinkBlock (fcmpu/fcmpo/ps_cmp* + bcc).
+// Eliminates CR store-to-load forwarding stall and indirect BR x16 on 3D physics/AI float tests.
+template <u32 cr_bit>
+[[gnu::noinline]] s32 CachedInterpreter::FpCmpBranchLinkCold(PowerPC::PowerPCState& ppc_state,
+                                                             const void* payload)
+{
+  const auto& ops = *static_cast<const FpCmpBranchLinkOperands*>(payload);
+  Interpreter::GetInterpreterOp(ops.cmp_inst)(*s_interpreter, ops.cmp_inst);
+  const u64 cr = ppc_state.cr.fields[ops.crfd];
+  bool bit;
+  if constexpr (cr_bit == 0)
+    bit = ((cr >> PowerPC::CR_EMU_LT_BIT) & 1) != 0;
+  else if constexpr (cr_bit == 1)
+    bit = static_cast<s64>(cr) > 0;
+  else
+    bit = (cr & 0xFFFFFFFF) == 0;
+  const bool taken = static_cast<u8>(bit) == ops.bo_true;
+  const u32 next_pc = taken ? ops.link.expected_pc : ops.fallthrough_pc;
+  CI_FOLLOW_LINKED_EXIT(ops.link, next_pc, taken);
+}
+
+template <int lane, u32 cr_bit>
+s32 CachedInterpreter::FpCmpBranchLink(PowerPC::PowerPCState& ppc_state, const void* payload)
+{
+  static_assert(offsetof(FpCmpBranchLinkOperands, link) == 0);
+  static_assert(sizeof(FpCmpBranchLinkOperands) % alignof(AnyCallback) == 0);
+  const auto& ops = *static_cast<const FpCmpBranchLinkOperands*>(payload);
+  const double fa =
+      (lane == 0) ? ppc_state.ps[ops.fa].PS0AsDouble() : ppc_state.ps[ops.fa].PS1AsDouble();
+  const double fb =
+      (lane == 0) ? ppc_state.ps[ops.fb].PS0AsDouble() : ppc_state.ps[ops.fb].PS1AsDouble();
+  if (std::isnan(fa) || std::isnan(fb)) [[unlikely]]
+    CI_MUSTTAIL return FpCmpBranchLinkCold<cr_bit>(ppc_state, payload);
+  const bool less = fa < fb;
+  const bool greater = fa > fb;
+  const u32 cmp = less ? 8u : (greater ? 4u : 2u);
+  ppc_state.fpscr.FPRF = (ppc_state.fpscr.FPRF & ~FPCC_MASK) | cmp;
+  using CR = PowerPC::ConditionRegister;
+  constexpr u64 cr_lt = CR::PPCToInternal(PowerPC::CR_LT);
+  constexpr u64 cr_gt = CR::PPCToInternal(PowerPC::CR_GT);
+  constexpr u64 cr_eq = CR::PPCToInternal(PowerPC::CR_EQ);
+  ppc_state.cr.fields[ops.crfd] = less ? cr_lt : (greater ? cr_gt : cr_eq);
+  bool bit;
+  if constexpr (cr_bit == 0)
+    bit = less;
+  else if constexpr (cr_bit == 1)
+    bit = greater;
+  else
+    bit = !less && !greater;
+  const bool taken = static_cast<u8>(bit) == ops.bo_true;
+  const u32 next_pc = taken ? ops.link.expected_pc : ops.fallthrough_pc;
+  CI_FOLLOW_LINKED_EXIT(ops.link, next_pc, taken);
+}
+
+s32 CachedInterpreter::FpCmpBranchLinkDisasm(std::ostream& stream, const void* payload)
+{
+  const auto& ops = *static_cast<const FpCmpBranchLinkOperands*>(payload);
+  fmt::println(stream, "FpCmpBranchLink(f{}, f{}, cr{}, target={:#010x}, fall={:#010x})", ops.fa,
+               ops.fb, ops.crfd, ops.link.expected_pc, ops.fallthrough_pc);
+  return sizeof(AnyCallback) + sizeof(ops);
+}
+
+CachedInterpreter::AnyCallback CachedInterpreter::GetFpCmpBranchLinkCallback(int lane, u32 cr_bit)
+{
+  switch (cr_bit & 3)
+  {
+  case 0:
+    return (lane == 0) ? AnyCallback{FpCmpBranchLink<0, 0>} : AnyCallback{FpCmpBranchLink<1, 0>};
+  case 1:
+    return (lane == 0) ? AnyCallback{FpCmpBranchLink<0, 1>} : AnyCallback{FpCmpBranchLink<1, 1>};
+  case 2:
+    return (lane == 0) ? AnyCallback{FpCmpBranchLink<0, 2>} : AnyCallback{FpCmpBranchLink<1, 2>};
+  default:
+    return nullptr;
+  }
+}
+
+std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetFpCmpBranchLinkCallbacks()
+{
+  return {
+      AnyCallback{FpCmpBranchLink<0, 0>}, AnyCallback{FpCmpBranchLink<0, 1>},
+      AnyCallback{FpCmpBranchLink<0, 2>}, AnyCallback{FpCmpBranchLink<1, 0>},
+      AnyCallback{FpCmpBranchLink<1, 1>}, AnyCallback{FpCmpBranchLink<1, 2>},
+  };
+}
+
 template <bool chain>
 s32 CachedInterpreter::BlMidPushRas(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
@@ -6448,6 +6596,267 @@ s32 CachedInterpreter::StackFrameOpDisasm(std::ostream& stream, const void* payl
   const auto& ops = *static_cast<const StackFrameOpOperands*>(payload);
   fmt::println(stream, "StackFrameOp(rA=r{}, rT=r{}, d0={}, d1={})", ops.ra, ops.rt, ops.d0, ops.d1);
   return sizeof(AnyCallback) + sizeof(StackFrameOpOperands);
+}
+
+// RewindBox CIR+: 24-byte CodeWarrior 4-op epilogue restoring LR + one callee-saved GPR.
+template <bool chain>
+[[gnu::noinline]] s32 CachedInterpreter::Epilogue2LwzMtlrAddiCold(PowerPC::PowerPCState& ppc_state,
+                                                                  const void* payload)
+{
+  const auto& ops = *static_cast<const StackFrame2OpOperands*>(payload);
+  const MicroOpPayload m_lr = {ops.rt, ops.ra, 0, 0, CI_MakeDForm(32, ops.rt, ops.ra, ops.d0)};
+  const MicroOpPayload m_rs = {ops.rs, ops.ra, 0, 0, CI_MakeDForm(32, ops.rs, ops.ra, ops.d1)};
+  if ((ops.flags & 1u) == 0)
+  {
+    CI_SlowMem<CIMemKind::LWZ, false, false>(ppc_state, m_lr);
+    CI_SlowMem<CIMemKind::LWZ, false, false>(ppc_state, m_rs);
+  }
+  else
+  {
+    CI_SlowMem<CIMemKind::LWZ, false, false>(ppc_state, m_rs);
+    CI_SlowMem<CIMemKind::LWZ, false, false>(ppc_state, m_lr);
+  }
+  LR(ppc_state) = ppc_state.gpr[ops.rt];
+  ppc_state.gpr[ops.ra] += static_cast<u32>(s32{ops.d2});
+  CI_CHAIN_EXIT(chain, payload, sizeof(StackFrame2OpOperands));
+}
+
+template <bool chain>
+s32 CachedInterpreter::Epilogue2LwzMtlrAddi(PowerPC::PowerPCState& ppc_state, const void* payload)
+{
+  static_assert(sizeof(StackFrame2OpOperands) == 16 &&
+                sizeof(StackFrame2OpOperands) % alignof(AnyCallback) == 0);
+  const auto& ops = *static_cast<const StackFrame2OpOperands*>(payload);
+  const u32 sp = ppc_state.gpr[ops.ra];
+  const u32 ea0 = sp + static_cast<u32>(s32{ops.d0});
+  const u32 ea1 = sp + static_cast<u32>(s32{ops.d1});
+  u8* const page = CI_PagePtr(ppc_state, ea0);
+  if (page == nullptr || ((ea0 | ea1) & 3u) != 0 ||
+      ((ea0 ^ ea1) >> PowerPC::BAT_INDEX_SHIFT) != 0) [[unlikely]]
+  {
+    CI_MUSTTAIL return Epilogue2LwzMtlrAddiCold<chain>(ppc_state, payload);
+  }
+  const u32 lr_val = Common::swap32(CI_ReadHost<u32>(page + (ea0 & CI_PAGE_OFFSET_MASK)));
+  const u32 rs_val = Common::swap32(CI_ReadHost<u32>(page + (ea1 & CI_PAGE_OFFSET_MASK)));
+  ppc_state.gpr[ops.rt] = lr_val;
+  ppc_state.gpr[ops.rs] = rs_val;
+  LR(ppc_state) = lr_val;
+  ppc_state.gpr[ops.ra] = sp + static_cast<u32>(s32{ops.d2});
+  CI_CHAIN_EXIT(chain, payload, sizeof(StackFrame2OpOperands));
+}
+
+std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetStackFrame2OpCallbacks()
+{
+  return {
+      AnyCallback{Epilogue2LwzMtlrAddi<false>},
+      AnyCallback{Epilogue2LwzMtlrAddi<true>},
+  };
+}
+
+s32 CachedInterpreter::StackFrame2OpDisasm(std::ostream& stream, const void* payload)
+{
+  const auto& ops = *static_cast<const StackFrame2OpOperands*>(payload);
+  fmt::println(stream, "StackFrame2Op(rA=r{}, rT=r{}, rS=r{}, d0={}, d1={}, d2={})", ops.ra, ops.rt,
+               ops.rs, ops.d0, ops.d1, ops.d2);
+  return sizeof(AnyCallback) + sizeof(StackFrame2OpOperands);
+}
+
+// RewindBox CIR+: 5-op CodeWarrior epilogue + RAS return (lwz r0, lwz rS, mtlr r0, addi sp, blr).
+[[gnu::noinline]] s32 CachedInterpreter::Epilogue2BlrLinkCold(PowerPC::PowerPCState& ppc_state,
+                                                              const void* payload)
+{
+  const auto& ops = *static_cast<const Epilogue2BlrLinkOperands*>(payload);
+  const MicroOpPayload m_lr = {ops.frame.rt, ops.frame.ra, 0, 0,
+                               CI_MakeDForm(32, ops.frame.rt, ops.frame.ra, ops.frame.d0)};
+  const MicroOpPayload m_rs = {ops.frame.rs, ops.frame.ra, 0, 0,
+                               CI_MakeDForm(32, ops.frame.rs, ops.frame.ra, ops.frame.d1)};
+  if ((ops.frame.flags & 1u) == 0)
+  {
+    CI_SlowMem<CIMemKind::LWZ, false, false>(ppc_state, m_lr);
+    CI_SlowMem<CIMemKind::LWZ, false, false>(ppc_state, m_rs);
+  }
+  else
+  {
+    CI_SlowMem<CIMemKind::LWZ, false, false>(ppc_state, m_rs);
+    CI_SlowMem<CIMemKind::LWZ, false, false>(ppc_state, m_lr);
+  }
+  const u32 lr_val = ppc_state.gpr[ops.frame.rt];
+  LR(ppc_state) = lr_val;
+  ppc_state.gpr[ops.frame.ra] += static_cast<u32>(s32{ops.frame.d2});
+  const u32 next_pc = lr_val & ~u32{3};
+  CI_FOLLOW_BLR_EXIT(ops.link, next_pc);
+}
+
+s32 CachedInterpreter::Epilogue2BlrLink(PowerPC::PowerPCState& ppc_state, const void* payload)
+{
+  static_assert(offsetof(Epilogue2BlrLinkOperands, link) == 0);
+  static_assert(sizeof(Epilogue2BlrLinkOperands) % alignof(AnyCallback) == 0);
+  const auto& ops = *static_cast<const Epilogue2BlrLinkOperands*>(payload);
+  const u32 sp = ppc_state.gpr[ops.frame.ra];
+  const u32 ea0 = sp + static_cast<u32>(s32{ops.frame.d0});
+  const u32 ea1 = sp + static_cast<u32>(s32{ops.frame.d1});
+  u8* const page = CI_PagePtr(ppc_state, ea0);
+  if (page == nullptr || ((ea0 | ea1) & 3u) != 0 ||
+      ((ea0 ^ ea1) >> PowerPC::BAT_INDEX_SHIFT) != 0) [[unlikely]]
+  {
+    CI_MUSTTAIL return Epilogue2BlrLinkCold(ppc_state, payload);
+  }
+  const u32 lr_val = Common::swap32(CI_ReadHost<u32>(page + (ea0 & CI_PAGE_OFFSET_MASK)));
+  const u32 rs_val = Common::swap32(CI_ReadHost<u32>(page + (ea1 & CI_PAGE_OFFSET_MASK)));
+  ppc_state.gpr[ops.frame.rt] = lr_val;
+  ppc_state.gpr[ops.frame.rs] = rs_val;
+  LR(ppc_state) = lr_val;
+  ppc_state.gpr[ops.frame.ra] = sp + static_cast<u32>(s32{ops.frame.d2});
+  const u32 next_pc = lr_val & ~u32{3};
+  CI_FOLLOW_BLR_EXIT(ops.link, next_pc);
+}
+
+s32 CachedInterpreter::Epilogue2BlrLinkDisasm(std::ostream& stream, const void* payload)
+{
+  const auto& ops = *static_cast<const Epilogue2BlrLinkOperands*>(payload);
+  fmt::println(stream, "Epilogue2BlrLink(rA=r{}, rT=r{}, rS=r{}, d0={}, d1={}, d2={}, dc={})",
+               ops.frame.ra, ops.frame.rt, ops.frame.rs, ops.frame.d0, ops.frame.d1, ops.frame.d2,
+               ops.link.downcount);
+  return sizeof(AnyCallback) + sizeof(ops);
+}
+
+// RewindBox CIR+: 3-op load + cmpwi/cmplwi + conditional branch LinkBlock (lwz/lhz/lbz + cmpi + bcc).
+// mem_kind: 0 = LWZ, 1 = LHZ, 2 = LBZ.
+template <int mem_kind, bool is_unsigned, u32 cr_bit>
+[[gnu::noinline]] s32 CachedInterpreter::LoadCmpBranchLinkCold(PowerPC::PowerPCState& ppc_state,
+                                                               const void* payload)
+{
+  const auto& ops = *static_cast<const LoadCmpBranchLinkOperands*>(payload);
+  if constexpr (mem_kind == 0)
+    CI_SlowMem<CIMemKind::LWZ, false, false>(ppc_state, ops.load_op);
+  else if constexpr (mem_kind == 1)
+    CI_SlowMem<CIMemKind::LHZ, false, false>(ppc_state, ops.load_op);
+  else
+    CI_SlowMem<CIMemKind::LBZ, false, false>(ppc_state, ops.load_op);
+  bool less;
+  bool greater;
+  if constexpr (!is_unsigned)
+  {
+    const s32 a = static_cast<s32>(ppc_state.gpr[ops.cmp_ra]);
+    const s32 b = s32{static_cast<s16>(ops.cmp_imm & 0xFFFF)};
+    less = a < b;
+    greater = a > b;
+  }
+  else
+  {
+    const u32 a = ppc_state.gpr[ops.cmp_ra];
+    const u32 b = ops.cmp_imm & 0xFFFFu;
+    less = a < b;
+    greater = a > b;
+  }
+  CI_WriteCompare(ppc_state, ops.crfd_bo & 7u, less, greater);
+  bool bit;
+  if constexpr (cr_bit == 0)
+    bit = less;
+  else if constexpr (cr_bit == 1)
+    bit = greater;
+  else
+    bit = !less && !greater;
+  const bool taken = static_cast<u8>(bit) == ((ops.crfd_bo >> 3) & 1u);
+  const u32 next_pc = taken ? ops.link.expected_pc : ops.fallthrough_pc;
+  CI_FOLLOW_LINKED_EXIT(ops.link, next_pc, taken);
+}
+
+template <int mem_kind, bool is_unsigned, u32 cr_bit>
+s32 CachedInterpreter::LoadCmpBranchLink(PowerPC::PowerPCState& ppc_state, const void* payload)
+{
+  static_assert(offsetof(LoadCmpBranchLinkOperands, link) == 0);
+  static_assert(sizeof(LoadCmpBranchLinkOperands) % alignof(AnyCallback) == 0);
+  const auto& ops = *static_cast<const LoadCmpBranchLinkOperands*>(payload);
+  constexpr CIMemKind kKind =
+      (mem_kind == 0) ? CIMemKind::LWZ : (mem_kind == 1) ? CIMemKind::LHZ : CIMemKind::LBZ;
+  if (!CI_MicroMemAccess<kKind, false, false>(ppc_state, ops.load_op)) [[unlikely]]
+    CI_MUSTTAIL return LoadCmpBranchLinkCold<mem_kind, is_unsigned, cr_bit>(ppc_state, payload);
+  bool less;
+  bool greater;
+  if constexpr (!is_unsigned)
+  {
+    const s32 a = static_cast<s32>(ppc_state.gpr[ops.cmp_ra]);
+    const s32 b = s32{static_cast<s16>(ops.cmp_imm & 0xFFFF)};
+    less = a < b;
+    greater = a > b;
+  }
+  else
+  {
+    const u32 a = ppc_state.gpr[ops.cmp_ra];
+    const u32 b = ops.cmp_imm & 0xFFFFu;
+    less = a < b;
+    greater = a > b;
+  }
+  CI_WriteCompare(ppc_state, ops.crfd_bo & 7u, less, greater);
+  bool bit;
+  if constexpr (cr_bit == 0)
+    bit = less;
+  else if constexpr (cr_bit == 1)
+    bit = greater;
+  else
+    bit = !less && !greater;
+  const bool taken = static_cast<u8>(bit) == ((ops.crfd_bo >> 3) & 1u);
+  const u32 next_pc = taken ? ops.link.expected_pc : ops.fallthrough_pc;
+  CI_FOLLOW_LINKED_EXIT(ops.link, next_pc, taken);
+}
+
+s32 CachedInterpreter::LoadCmpBranchLinkDisasm(std::ostream& stream, const void* payload)
+{
+  const auto& ops = *static_cast<const LoadCmpBranchLinkOperands*>(payload);
+  fmt::println(stream, "LoadCmpBranchLink(inst={:#010x}; cmp r{},{:#x}; target={:#010x}, fall={:#010x})",
+               ops.load_op.imm, ops.cmp_ra, ops.cmp_imm, ops.link.expected_pc, ops.fallthrough_pc);
+  return sizeof(AnyCallback) + sizeof(ops);
+}
+
+CachedInterpreter::AnyCallback CachedInterpreter::GetLoadCmpBranchLinkCallback(MicroOpCode load_op,
+                                                                               bool is_unsigned,
+                                                                               u32 cr_bit)
+{
+  const int mk = (load_op == MicroOpCode::MEM_LWZ) ? 0 :
+                 (load_op == MicroOpCode::MEM_LHZ) ? 1 :
+                 (load_op == MicroOpCode::MEM_LBZ) ? 2 :
+                                                     -1;
+  if (mk < 0 || cr_bit >= 3)
+    return nullptr;
+#define CI_LCBL_BITS(MK)                                                                           \
+  switch (cr_bit)                                                                                  \
+  {                                                                                                \
+  case 0:                                                                                          \
+    return is_unsigned ? AnyCallback{LoadCmpBranchLink<MK, true, 0>} :                             \
+                         AnyCallback{LoadCmpBranchLink<MK, false, 0>};                             \
+  case 1:                                                                                          \
+    return is_unsigned ? AnyCallback{LoadCmpBranchLink<MK, true, 1>} :                             \
+                         AnyCallback{LoadCmpBranchLink<MK, false, 1>};                             \
+  default:                                                                                         \
+    return is_unsigned ? AnyCallback{LoadCmpBranchLink<MK, true, 2>} :                             \
+                         AnyCallback{LoadCmpBranchLink<MK, false, 2>};                             \
+  }
+  switch (mk)
+  {
+  case 0:
+    CI_LCBL_BITS(0)
+  case 1:
+    CI_LCBL_BITS(1)
+  default:
+    CI_LCBL_BITS(2)
+  }
+#undef CI_LCBL_BITS
+}
+
+std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetLoadCmpBranchLinkCallbacks()
+{
+  return {
+      AnyCallback{LoadCmpBranchLink<0, false, 0>}, AnyCallback{LoadCmpBranchLink<0, false, 1>},
+      AnyCallback{LoadCmpBranchLink<0, false, 2>}, AnyCallback{LoadCmpBranchLink<0, true, 0>},
+      AnyCallback{LoadCmpBranchLink<0, true, 1>},  AnyCallback{LoadCmpBranchLink<0, true, 2>},
+      AnyCallback{LoadCmpBranchLink<1, false, 0>}, AnyCallback{LoadCmpBranchLink<1, false, 1>},
+      AnyCallback{LoadCmpBranchLink<1, false, 2>}, AnyCallback{LoadCmpBranchLink<1, true, 0>},
+      AnyCallback{LoadCmpBranchLink<1, true, 1>},  AnyCallback{LoadCmpBranchLink<1, true, 2>},
+      AnyCallback{LoadCmpBranchLink<2, false, 0>}, AnyCallback{LoadCmpBranchLink<2, false, 1>},
+      AnyCallback{LoadCmpBranchLink<2, false, 2>}, AnyCallback{LoadCmpBranchLink<2, true, 0>},
+      AnyCallback{LoadCmpBranchLink<2, true, 1>},  AnyCallback{LoadCmpBranchLink<2, true, 2>},
+  };
 }
 
 // RewindBox CIR+: 4-op function epilogue + RAS return (lwz rT,d0(sp); mtlr rT; addi sp,sp,d1; blr).
@@ -9449,6 +9858,13 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
   u8* last_epilogue_record = nullptr;
   StackFrameOpOperands last_epilogue_ops{};
   u32 last_epilogue_index = 0;
+  u8* last_epilogue2_record = nullptr;
+  StackFrame2OpOperands last_epilogue2_ops{};
+  u32 last_epilogue2_index = 0;
+  u8* last_fpcmp_record = nullptr;
+  UGeckoInstruction last_fpcmp_inst{};
+  int last_fpcmp_lane = 0;
+  u32 last_fpcmp_index = 0;
 
   // iCube: the direct-pointer load/store handlers bypass the MMU, so they are off whenever an access
   // must be observed (memchecks / MMU mode) or routed through the emulated d-cache.
@@ -9766,6 +10182,8 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                 prev_micro_record = nullptr;
                 last_micro_record = nullptr;
                 last_epilogue_record = nullptr;
+                last_epilogue2_record = nullptr;
+                last_fpcmp_record = nullptr;
                 WriteChainable(AnyCallback{FctiwzStfdLwz<false>}, AnyCallback{FctiwzStfdLwz<true>},
                                &f2i, sizeof(f2i));
                 i += 2;
@@ -9826,6 +10244,8 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                 prev_micro_record = nullptr;
                 last_micro_record = nullptr;
                 last_epilogue_record = nullptr;
+                last_epilogue2_record = nullptr;
+                last_fpcmp_record = nullptr;
                 WriteChainable(GetQuadMemCallback(qkind, false), GetQuadMemCallback(qkind, true),
                                &qops, sizeof(qops));
                 i += n - 1;
@@ -9866,6 +10286,9 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                 if (op1.opinfo->flags & FL_USE_FPU)
                   ++js.numFloatingPointInst;
                 last_micro_record = nullptr;
+                last_epilogue_record = nullptr;
+                last_epilogue2_record = nullptr;
+                last_fpcmp_record = nullptr;
                 WriteChainable(pair_unchained, FastFpHandlers::PickPair(p0, p1, true), &pair_ops,
                                sizeof(pair_ops));
                 i += 1;
@@ -10079,42 +10502,143 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
           auto emit_fused = [&](const ExecuteMicroOpsOperands& mop, u32 first_idx, u32 last_idx) {
             if (!s_microop_fusion_validate)
             {
+              // Helper matchers so greedy 2-op pairing never steals the start of a 3-5 op
+              // prologue/epilogue, quad burst, or block-ending compare/test+branch fusion.
+              const auto match_prologue3 = [&](u32 idx) -> bool {
+                if (idx + 2 >= mop.count)
+                  return false;
+                const MicroOp& m0 = mop.ops[idx];
+                const MicroOp& m1 = mop.ops[idx + 1];
+                const MicroOp& m2 = mop.ops[idx + 2];
+                return m0.op == MicroOpCode::MEM_STWU && m0.rd == m0.ra &&
+                       m1.op == MicroOpCode::MFSPR_RAW && m1.imm == SPR_LR && m1.rd != m0.ra &&
+                       m2.op == MicroOpCode::MEM_STW && m2.rd == m1.rd && m2.ra == m0.ra;
+              };
+              const auto match_epilogue3 = [&](u32 idx, StackFrameOpOperands* out) -> bool {
+                if (idx + 2 >= mop.count)
+                  return false;
+                const MicroOp& m0 = mop.ops[idx];
+                const MicroOp& m1 = mop.ops[idx + 1];
+                const MicroOp& m2 = mop.ops[idx + 2];
+                if (m0.op != MicroOpCode::MEM_LWZ || m0.rd == m0.ra ||
+                    m1.op != MicroOpCode::MTSPR_RAW || m1.imm != SPR_LR || m1.rd != m0.rd ||
+                    m2.op != MicroOpCode::ADD_IMM32 || m2.rd != m0.ra || m2.ra != m0.ra ||
+                    static_cast<u32>(s32{static_cast<s16>(m2.imm)}) != m2.imm)
+                {
+                  return false;
+                }
+                if (out != nullptr)
+                  *out = {m0.ra, m0.rd, static_cast<s16>(m0.imm), static_cast<s16>(m2.imm), 0};
+                return true;
+              };
+              const auto match_epilogue4 = [&](u32 idx, StackFrame2OpOperands* out) -> bool {
+                if (idx + 3 >= mop.count)
+                  return false;
+                const MicroOp& m0 = mop.ops[idx];
+                const MicroOp& m1 = mop.ops[idx + 1];
+                const MicroOp& m2 = mop.ops[idx + 2];
+                const MicroOp& m3 = mop.ops[idx + 3];
+                if (m0.op != MicroOpCode::MEM_LWZ || m1.op != MicroOpCode::MEM_LWZ ||
+                    m0.ra != m1.ra || m0.rd == m0.ra || m1.rd == m0.ra || m0.rd == m1.rd ||
+                    m2.op != MicroOpCode::MTSPR_RAW || m2.imm != SPR_LR ||
+                    (m2.rd != m0.rd && m2.rd != m1.rd) || m3.op != MicroOpCode::ADD_IMM32 ||
+                    m3.rd != m0.ra || m3.ra != m0.ra ||
+                    static_cast<u32>(s32{static_cast<s16>(m3.imm)}) != m3.imm)
+                {
+                  return false;
+                }
+                if (out != nullptr)
+                {
+                  const bool rs_first = (m2.rd == m1.rd);
+                  const MicroOp& mlr = rs_first ? m1 : m0;
+                  const MicroOp& mrs = rs_first ? m0 : m1;
+                  *out = {m0.ra,
+                          mlr.rd,
+                          mrs.rd,
+                          static_cast<u8>(rs_first ? 1u : 0u),
+                          static_cast<s16>(mlr.imm),
+                          static_cast<s16>(mrs.imm),
+                          static_cast<s16>(m3.imm),
+                          0,
+                          0};
+                }
+                return true;
+              };
+              const auto match_quad_at = [&](u32 idx) -> bool {
+                if (idx + 2 >= mop.count)
+                  return false;
+                const MicroOp& m0 = mop.ops[idx];
+                if (m0.op == MicroOpCode::MEM_LWZ || m0.op == MicroOpCode::MEM_STW)
+                {
+                  const bool is_load = (m0.op == MicroOpCode::MEM_LWZ);
+                  if (is_load && m0.rd == m0.ra)
+                    return false;
+                  const MicroOp& m1 = mop.ops[idx + 1];
+                  const MicroOp& m2 = mop.ops[idx + 2];
+                  return m1.op == m0.op && m1.ra == m0.ra && (!is_load || m1.rd != m0.ra) &&
+                         m2.op == m0.op && m2.ra == m0.ra;
+                }
+                if (m0.op == MicroOpCode::ADD_IMM32 &&
+                    static_cast<u32>(s32{static_cast<s16>(m0.imm)}) == m0.imm)
+                {
+                  const MicroOp& m1 = mop.ops[idx + 1];
+                  const MicroOp& m2 = mop.ops[idx + 2];
+                  return m1.op == MicroOpCode::ADD_IMM32 &&
+                         static_cast<u32>(s32{static_cast<s16>(m1.imm)}) == m1.imm &&
+                         m2.op == MicroOpCode::ADD_IMM32 &&
+                         static_cast<u32>(s32{static_cast<s16>(m2.imm)}) == m2.imm;
+                }
+                return false;
+              };
+              const bool tail_is_bc = (last_idx + 1 < code_block.m_num_instructions) &&
+                                      !m_code_buffer[last_idx + 1].skip &&
+                                      m_code_buffer[last_idx + 1].canEndBlock &&
+                                      m_code_buffer[last_idx + 1].inst.OPCD == 16 &&
+                                      !m_code_buffer[last_idx + 1].inst.LK;
+              last_fpcmp_record = nullptr;
               // Close the run with the END sentinel and write only the used part of the record.
               // One direct-threaded record per micro-op; WriteChainable links each to the next.
               for (u32 k = 0; k < mop.count; ++k)
               {
                 const MicroOp& packed = mop.ops[k];
-                // RewindBox CIR+: 3-op PowerPC function prologue / epilogue fusion (16 B record).
+                // RewindBox CIR+: 3-4 op PowerPC function prologue / epilogue fusion.
                 if (s_micro_pairs && k + 2 < mop.count)
                 {
-                  const MicroOp& m1 = mop.ops[k + 1];
-                  const MicroOp& m2 = mop.ops[k + 2];
-                  if (packed.op == MicroOpCode::MEM_STWU && packed.rd == packed.ra &&
-                      m1.op == MicroOpCode::MFSPR_RAW && m1.imm == SPR_LR && m1.rd != packed.ra &&
-                      m2.op == MicroOpCode::MEM_STW && m2.rd == m1.rd && m2.ra == packed.ra)
+                  if (match_prologue3(k))
                   {
+                    const MicroOp& m1 = mop.ops[k + 1];
+                    const MicroOp& m2 = mop.ops[k + 2];
                     const StackFrameOpOperands fops = {packed.ra, m1.rd,
                                                        static_cast<s16>(packed.imm),
                                                        static_cast<s16>(m2.imm), 0};
                     prev_micro_record = nullptr;
                     last_micro_record = nullptr;
                     last_epilogue_record = nullptr;
+                    last_epilogue2_record = nullptr;
                     WriteChainable(AnyCallback{PrologueStwuMflrStw<false>},
                                    AnyCallback{PrologueStwuMflrStw<true>}, &fops, sizeof(fops));
                     k += 2;
                     continue;
                   }
-                  if (packed.op == MicroOpCode::MEM_LWZ && packed.rd != packed.ra &&
-                      m1.op == MicroOpCode::MTSPR_RAW && m1.imm == SPR_LR && m1.rd == packed.rd &&
-                      m2.op == MicroOpCode::ADD_IMM32 && m2.rd == packed.ra &&
-                      m2.ra == packed.ra &&
-                      static_cast<u32>(s32{static_cast<s16>(m2.imm)}) == m2.imm)
+                  StackFrame2OpOperands f2ops{};
+                  if (match_epilogue4(k, &f2ops))
                   {
-                    const StackFrameOpOperands fops = {packed.ra, packed.rd,
-                                                       static_cast<s16>(packed.imm),
-                                                       static_cast<s16>(m2.imm), 0};
                     prev_micro_record = nullptr;
                     last_micro_record = nullptr;
+                    last_epilogue_record = nullptr;
+                    last_epilogue2_record = GetWritableCodePtr();
+                    last_epilogue2_ops = f2ops;
+                    WriteChainable(AnyCallback{Epilogue2LwzMtlrAddi<false>},
+                                   AnyCallback{Epilogue2LwzMtlrAddi<true>}, &f2ops, sizeof(f2ops));
+                    k += 3;
+                    continue;
+                  }
+                  StackFrameOpOperands fops{};
+                  if (match_epilogue3(k, &fops))
+                  {
+                    prev_micro_record = nullptr;
+                    last_micro_record = nullptr;
+                    last_epilogue2_record = nullptr;
                     last_epilogue_record = GetWritableCodePtr();
                     last_epilogue_ops = fops;
                     WriteChainable(AnyCallback{EpilogueLwzMtlrAddi<false>},
@@ -10136,18 +10660,11 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                         const MicroOp& mk = mop.ops[k + n];
                         if (mk.op != target_op || mk.ra != shared_ra)
                           break;
-                        // Do not steal a trailing lwz that starts an EpilogueLwzMtlrAddi (+blr).
-                        if (is_load && n == 3 && (k + n + 2) < mop.count && mk.rd != mk.ra)
+                        // Do not steal a trailing lwz that starts a 3-op or 4-op epilogue (+blr).
+                        if (is_load && (match_epilogue3(k + n, nullptr) ||
+                                        match_epilogue4(k + n, nullptr)))
                         {
-                          const MicroOp& e1 = mop.ops[k + n + 1];
-                          const MicroOp& e2 = mop.ops[k + n + 2];
-                          if (e1.op == MicroOpCode::MTSPR_RAW && e1.imm == SPR_LR &&
-                              e1.rd == mk.rd && e2.op == MicroOpCode::ADD_IMM32 &&
-                              e2.rd == mk.ra && e2.ra == mk.ra &&
-                              static_cast<u32>(s32{static_cast<s16>(e2.imm)}) == e2.imm)
-                          {
-                            break;
-                          }
+                          break;
                         }
                         ++n;
                         // A load that overwrites shared_ra must end the burst.
@@ -10169,6 +10686,7 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                       prev_micro_record = nullptr;
                       last_micro_record = nullptr;
                       last_epilogue_record = nullptr;
+                      last_epilogue2_record = nullptr;
                       const int qkind = is_load ? 0 : 1;
                       WriteChainable(GetQuadMemCallback(qkind, false),
                                      GetQuadMemCallback(qkind, true), &qops, sizeof(qops));
@@ -10208,6 +10726,7 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                       prev_micro_record = nullptr;
                       last_micro_record = nullptr;
                       last_epilogue_record = nullptr;
+                      last_epilogue2_record = nullptr;
                       WriteChainable(AnyCallback{QuadAddImm<false>}, AnyCallback{QuadAddImm<true>},
                                      &qops, sizeof(qops));
                       k += n - 1;
@@ -10216,24 +10735,56 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                   }
                 }
                 // Greedy pairing: this op and the next one as a single fused record when the pair
-                // has one (s_micro_pairs: MAIN_CIR_MICRO_PAIRS).
+                // has one (s_micro_pairs: MAIN_CIR_MICRO_PAIRS). Never steal k+1 if it starts a
+                // 3-5 op prologue/epilogue, quad burst, or block-ending branch fusion.
                 if (s_micro_pairs && k + 1 < mop.count)
                 {
-                  const MicroOp& next_packed = mop.ops[k + 1];
-                  if (const AnyCallback pair =
-                          MicroOpHandlers::GetPair(packed.op, next_packed.op, false))
+                  bool protect_next = match_prologue3(k + 1) ||
+                                      match_epilogue4(k + 1, nullptr) ||
+                                      match_epilogue3(k + 1, nullptr) || match_quad_at(k + 1);
+                  if (!protect_next && tail_is_bc)
                   {
-                    const MicroOpPayload both[2] = {
-                        {packed.rd, packed.ra, packed.rb, packed.rc, packed.imm},
-                        {next_packed.rd, next_packed.ra, next_packed.rb, next_packed.rc,
-                         next_packed.imm}};
-                    prev_micro_record = nullptr;
-                    last_micro_record = nullptr;  // not a lone compare: nothing for CmpBranch to fuse
-                    last_epilogue_record = nullptr;
-                    WriteChainable(pair, MicroOpHandlers::GetPair(packed.op, next_packed.op, true),
-                                   both, sizeof(both));
-                    ++k;
-                    continue;
+                    const MicroOp& n1 = mop.ops[k + 1];
+                    if (k + 2 == mop.count - 1)
+                    {
+                      const MicroOp& n2 = mop.ops[k + 2];
+                      if ((n2.op == MicroOpCode::CMP_S_IMM || n2.op == MicroOpCode::CMPL_U_IMM) &&
+                          (n1.op == MicroOpCode::ADD_IMM32 || n1.op == MicroOpCode::MEM_LWZ ||
+                           n1.op == MicroOpCode::MEM_LHZ || n1.op == MicroOpCode::MEM_LBZ))
+                      {
+                        protect_next = true;
+                      }
+                    }
+                    else if (k + 1 == mop.count - 1)
+                    {
+                      if (n1.op == MicroOpCode::CMP_S_RR || n1.op == MicroOpCode::CMPL_U_RR ||
+                          n1.op == MicroOpCode::CMP_S_IMM || n1.op == MicroOpCode::CMPL_U_IMM ||
+                          n1.op == MicroOpCode::ANDI || n1.op == MicroOpCode::ANDIS ||
+                          (n1.op == MicroOpCode::RLWINM_IMM && n1.rc != 0))
+                      {
+                        protect_next = true;
+                      }
+                    }
+                  }
+                  const MicroOp& next_packed = mop.ops[k + 1];
+                  if (!protect_next)
+                  {
+                    if (const AnyCallback pair =
+                            MicroOpHandlers::GetPair(packed.op, next_packed.op, false))
+                    {
+                      const MicroOpPayload both[2] = {
+                          {packed.rd, packed.ra, packed.rb, packed.rc, packed.imm},
+                          {next_packed.rd, next_packed.ra, next_packed.rb, next_packed.rc,
+                           next_packed.imm}};
+                      prev_micro_record = nullptr;
+                      last_micro_record = nullptr;
+                      last_epilogue_record = nullptr;
+                      last_epilogue2_record = nullptr;
+                      WriteChainable(pair, MicroOpHandlers::GetPair(packed.op, next_packed.op, true),
+                                     both, sizeof(both));
+                      ++k;
+                      continue;
+                    }
                   }
                 }
                 const MicroOpPayload record = {packed.rd, packed.ra, packed.rb, packed.rc, packed.imm};
@@ -10243,11 +10794,13 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                 last_micro_record = GetWritableCodePtr();
                 last_micro = packed;
                 last_epilogue_record = nullptr;
+                last_epilogue2_record = nullptr;
                 WriteChainable(MicroOpHandlers::table[0][code], MicroOpHandlers::table[1][code],
                                &record, sizeof(record));
               }
               last_micro_index = last_idx;
               last_epilogue_index = last_idx;
+              last_epilogue2_index = last_idx;
               return;
             }
             ExecuteMicroOpsValidateOperands vop{};
@@ -11165,11 +11718,27 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
             if (const AnyCallback direct =
                     GetInterpretDirectCallback(func, false, elim_inst.Rc == 0))
             {
+              u8* const direct_rec = GetWritableCodePtr();
               WriteChainable(direct, GetInterpretDirectCallback(func, true, elim_inst.Rc == 0),
                              &compact_operands, sizeof(compact_operands));
+              if (func == &Interpreter::fcmpu || func == &Interpreter::fcmpo ||
+                  func == &Interpreter::ps_cmpu0 || func == &Interpreter::ps_cmpo0 ||
+                  func == &Interpreter::ps_cmpu1 || func == &Interpreter::ps_cmpo1)
+              {
+                last_fpcmp_record = direct_rec;
+                last_fpcmp_inst = elim_inst;
+                last_fpcmp_lane =
+                    (func == &Interpreter::ps_cmpu1 || func == &Interpreter::ps_cmpo1) ? 1 : 0;
+                last_fpcmp_index = i;
+              }
+              else
+              {
+                last_fpcmp_record = nullptr;
+              }
             }
             else
             {
+              last_fpcmp_record = nullptr;
               WriteChainable(AnyCallback{InterpretChained<false>},
                              AnyCallback{InterpretChained<true>}, &operands, sizeof(operands));
             }
@@ -11223,6 +11792,13 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                   prev_micro_record != nullptr && prev_micro.op == MicroOpCode::ADD_IMM32 &&
                   prev_micro_record + sizeof(AnyCallback) + sizeof(MicroOpPayload) ==
                       last_micro_record;
+              const AnyCallback load_cmp_cb =
+                  (!fuse_addi && can_fold_link && cr_bit < 3 && op.branchTo != 0xFFFFFFFF &&
+                   fused_cmp >= 2 && prev_micro_record != nullptr &&
+                   prev_micro_record + sizeof(AnyCallback) + sizeof(MicroOpPayload) ==
+                       last_micro_record) ?
+                      GetLoadCmpBranchLinkCallback(prev_micro.op, fused_cmp == 3, cr_bit) :
+                      nullptr;
               if (fuse_addi)
               {
                 RewindTo(prev_micro_record);
@@ -11247,6 +11823,42 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                 u8* const callback_site = GetWritableCodePtr();
                 WriteChainable(GetAddiCmpBranchLinkCallback(fused_cmp == 3, cr_bit), &add_cmp,
                                sizeof(add_cmp), 0, 0, 0);
+                if (!HasWriteFailed())
+                {
+                  JitBlock::LinkData ld{};
+                  ld.exitPtrs = callback_site;
+#ifdef _M_ARM_64
+                  ld.exitFarcode = nullptr;
+#endif
+                  ld.exitAddress = op.branchTo;
+                  ld.linkStatus = false;
+                  ld.call = false;
+                  js.curBlock->linkData.push_back(ld);
+                }
+                folded_link_emitted = true;
+              }
+              else if (load_cmp_cb != nullptr)
+              {
+                RewindTo(prev_micro_record);
+                prev_micro_record = nullptr;
+                last_micro_record = nullptr;
+                LoadCmpBranchLinkOperands lcmp{};
+                lcmp.link.downcount = js.downcountAmount;
+                lcmp.link.expected_pc = op.branchTo;
+                lcmp.link.feature_flags = static_cast<u32>(js.curBlock->feature_flags);
+                lcmp.link.num_load_stores = js.numLoadStoreInst;
+                lcmp.link.num_fp_inst = js.numFloatingPointInst;
+                lcmp.link.entry_pc = js.blockStart;
+                lcmp.link.exit_kind = 2;
+                lcmp.fallthrough_pc = js.compilerPC + 4;
+                lcmp.load_op = {prev_micro.rd, prev_micro.ra, prev_micro.rb, prev_micro.rc,
+                                prev_micro.imm};
+                lcmp.cmp_imm = last_micro.imm;
+                lcmp.cmp_ra = last_micro.ra;
+                lcmp.crfd_bo = static_cast<u8>((last_micro.rd & 7u) |
+                                               (((op.inst.BO >> 3) & 1u) << 3));
+                u8* const callback_site = GetWritableCodePtr();
+                WriteChainable(load_cmp_cb, &lcmp, sizeof(lcmp), 0, 0, 0);
                 if (!HasWriteFailed())
                 {
                   JitBlock::LinkData ld{};
@@ -11313,6 +11925,91 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                 }
               }
             }
+            else if (is_bc && bo_checks_cond && can_fold_link && cr_bit < 3 &&
+                     op.branchTo != 0xFFFFFFFF && (op.inst.BI >> 2) == 0 && i > 0 &&
+                     last_micro_record != nullptr && last_micro_index == i - 1 &&
+                     !m_code_buffer[i - 1].skip &&
+                     last_micro_record + sizeof(AnyCallback) + sizeof(MicroOpPayload) ==
+                         GetCodePtr() &&
+                     (last_micro.op == MicroOpCode::ANDI || last_micro.op == MicroOpCode::ANDIS ||
+                      (last_micro.op == MicroOpCode::RLWINM_IMM && last_micro.rc != 0)))
+            {
+              RewindTo(last_micro_record);
+              prev_micro_record = nullptr;
+              last_micro_record = nullptr;
+              TestBranchLinkOperands tbl{};
+              tbl.link.downcount = js.downcountAmount;
+              tbl.link.expected_pc = op.branchTo;
+              tbl.link.feature_flags = static_cast<u32>(js.curBlock->feature_flags);
+              tbl.link.num_load_stores = js.numLoadStoreInst;
+              tbl.link.num_fp_inst = js.numFloatingPointInst;
+              tbl.link.entry_pc = js.blockStart;
+              tbl.link.exit_kind = 2;
+              tbl.fallthrough_pc = js.compilerPC + 4;
+              tbl.mask_imm = (last_micro.op == MicroOpCode::ANDI)  ? (last_micro.imm & 0xFFFFu) :
+                             (last_micro.op == MicroOpCode::ANDIS) ? ((last_micro.imm & 0xFFFFu) << 16) :
+                                                                     last_micro.imm;
+              tbl.rd = last_micro.rd;
+              tbl.ra = last_micro.ra;
+              tbl.sh = last_micro.rb;
+              tbl.bo_true = static_cast<u8>((op.inst.BO >> 3) & 1u);
+              u8* const callback_site = GetWritableCodePtr();
+              WriteChainable(GetTestBranchLinkCallback(last_micro.op, cr_bit), &tbl, sizeof(tbl), 0,
+                             0, 0);
+              if (!HasWriteFailed())
+              {
+                JitBlock::LinkData ld{};
+                ld.exitPtrs = callback_site;
+#ifdef _M_ARM_64
+                ld.exitFarcode = nullptr;
+#endif
+                ld.exitAddress = op.branchTo;
+                ld.linkStatus = false;
+                ld.call = false;
+                js.curBlock->linkData.push_back(ld);
+              }
+              folded_link_emitted = true;
+            }
+            else if (is_bc && bo_checks_cond && can_fold_link && cr_bit < 3 &&
+                     op.branchTo != 0xFFFFFFFF && i > 0 && last_fpcmp_record != nullptr &&
+                     last_fpcmp_index == i - 1 && !m_code_buffer[i - 1].skip &&
+                     last_fpcmp_record + sizeof(AnyCallback) + sizeof(CompactInstOperands) ==
+                         GetCodePtr() &&
+                     last_fpcmp_inst.CRFD == (op.inst.BI >> 2))
+            {
+              RewindTo(last_fpcmp_record);
+              last_fpcmp_record = nullptr;
+              FpCmpBranchLinkOperands fcbl{};
+              fcbl.link.downcount = js.downcountAmount;
+              fcbl.link.expected_pc = op.branchTo;
+              fcbl.link.feature_flags = static_cast<u32>(js.curBlock->feature_flags);
+              fcbl.link.num_load_stores = js.numLoadStoreInst;
+              fcbl.link.num_fp_inst = js.numFloatingPointInst;
+              fcbl.link.entry_pc = js.blockStart;
+              fcbl.link.exit_kind = 2;
+              fcbl.fallthrough_pc = js.compilerPC + 4;
+              fcbl.cmp_inst = last_fpcmp_inst;
+              fcbl.fa = static_cast<u8>(last_fpcmp_inst.FA);
+              fcbl.fb = static_cast<u8>(last_fpcmp_inst.FB);
+              fcbl.crfd = static_cast<u8>(last_fpcmp_inst.CRFD);
+              fcbl.bo_true = static_cast<u8>((op.inst.BO >> 3) & 1u);
+              u8* const callback_site = GetWritableCodePtr();
+              WriteChainable(GetFpCmpBranchLinkCallback(last_fpcmp_lane, cr_bit), &fcbl,
+                             sizeof(fcbl), 0, 0, 0);
+              if (!HasWriteFailed())
+              {
+                JitBlock::LinkData ld{};
+                ld.exitPtrs = callback_site;
+#ifdef _M_ARM_64
+                ld.exitFarcode = nullptr;
+#endif
+                ld.exitAddress = op.branchTo;
+                ld.linkStatus = false;
+                ld.call = false;
+                js.curBlock->linkData.push_back(ld);
+              }
+              folded_link_emitted = true;
+            }
             else
             {
               const AnyCallback folded_bc =
@@ -11373,9 +12070,30 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
             if (merged_terminal == 1 && can_fold_link && s_dyn_linking && i > 0 &&
                 !m_code_buffer[i - 1].skip)
             {
-              if (last_epilogue_record != nullptr && last_epilogue_index == i - 1 &&
-                  last_epilogue_record + sizeof(AnyCallback) + sizeof(StackFrameOpOperands) ==
+              if (last_epilogue2_record != nullptr && last_epilogue2_index == i - 1 &&
+                  last_epilogue2_record + sizeof(AnyCallback) + sizeof(StackFrame2OpOperands) ==
                       GetCodePtr())
+              {
+                RewindTo(last_epilogue2_record);
+                last_epilogue2_record = nullptr;
+                last_epilogue_record = nullptr;
+                prev_micro_record = nullptr;
+                last_micro_record = nullptr;
+                Epilogue2BlrLinkOperands e2blr{};
+                e2blr.link.downcount = js.downcountAmount;
+                e2blr.link.expected_pc = 0xFFFFFFFF;
+                e2blr.link.feature_flags = static_cast<u32>(js.curBlock->feature_flags);
+                e2blr.link.num_load_stores = js.numLoadStoreInst;
+                e2blr.link.num_fp_inst = js.numFloatingPointInst;
+                e2blr.link.entry_pc = js.blockStart;
+                e2blr.link.exit_kind = 3;
+                e2blr.frame = last_epilogue2_ops;
+                WriteChainable(AnyCallback{Epilogue2BlrLink}, &e2blr, sizeof(e2blr), 0, 0, 0);
+                folded_link_emitted = true;
+              }
+              else if (last_epilogue_record != nullptr && last_epilogue_index == i - 1 &&
+                       last_epilogue_record + sizeof(AnyCallback) + sizeof(StackFrameOpOperands) ==
+                           GetCodePtr())
               {
                 RewindTo(last_epilogue_record);
                 last_epilogue_record = nullptr;
@@ -11498,8 +12216,25 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
             Write(CallbackCast(Interpret<true>), operands);
           else if (const AnyCallback direct =
                        GetInterpretDirectCallback(func, false, elim_inst.Rc == 0))
+          {
+            u8* const direct_rec = GetWritableCodePtr();
             WriteChainable(direct, GetInterpretDirectCallback(func, true, elim_inst.Rc == 0),
                            &compact_operands, sizeof(compact_operands));
+            if (func == &Interpreter::fcmpu || func == &Interpreter::fcmpo ||
+                func == &Interpreter::ps_cmpu0 || func == &Interpreter::ps_cmpo0 ||
+                func == &Interpreter::ps_cmpu1 || func == &Interpreter::ps_cmpo1)
+            {
+              last_fpcmp_record = direct_rec;
+              last_fpcmp_inst = elim_inst;
+              last_fpcmp_lane =
+                  (func == &Interpreter::ps_cmpu1 || func == &Interpreter::ps_cmpo1) ? 1 : 0;
+              last_fpcmp_index = i;
+            }
+            else
+            {
+              last_fpcmp_record = nullptr;
+            }
+          }
           else
             WriteChainable(AnyCallback{InterpretChained<false>}, AnyCallback{InterpretChained<true>},
                            &operands, sizeof(operands));
