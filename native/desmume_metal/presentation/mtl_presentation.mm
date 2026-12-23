@@ -436,10 +436,28 @@ void MetalPresenter::EvictTransientTargets() {
         mfxInW_[i] = mfxInH_[i] = mfxOutW_[i] = mfxOutH_[i] = 0;
         mfxOutValid_[i] = false;
     }
+    {
+        std::lock_guard<std::mutex> clk(captureMutex_);
+        for (int s = 0; s < 2; ++s) {
+            lastScreenTex_[s] = nil;
+            lastScreenIsDirect_[s] = false;
+            lastDirectBind_[s] = DirectScreenBinding{};
+        }
+    }
 }
 
 void MetalPresenter::ReleaseVramCaptureBank(int blockID) {
     if (blockID < 0 || blockID >= 4) return;
+    id<MTLTexture> doomedTex = vramCaptureTex_[blockID];
+    if (doomedTex) {
+        std::lock_guard<std::mutex> clk(captureMutex_);
+        for (int s = 0; s < 2; ++s) {
+            if (lastDirectBind_[s].tex3D == doomedTex) {
+                lastScreenIsDirect_[s] = false;
+                lastDirectBind_[s] = DirectScreenBinding{};
+            }
+        }
+    }
     if (vramCaptureTex_[blockID] && rt_) {
         rt_->UntrackAndDeferRelease(vramCaptureTex_[blockID]);
     }

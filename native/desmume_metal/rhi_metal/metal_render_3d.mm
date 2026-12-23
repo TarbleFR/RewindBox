@@ -127,6 +127,9 @@ public:
 
         _internalRenderingFormat = NDSColorFormat_BGR888_Rev;
         _outputFormat = NDSColorFormat_BGR888_Rev;
+        // DS Texture VRAM is 512 KiB total; 8 MiB packed (~16 MiB with _workingData)
+        // holds ~16x full VRAM while saving up to ~48 MiB vs the 32/64 MiB desktop default.
+        texCache.SetCacheSizeThreshold(8u * 1024u * 1024u);
 
         EnsurePipelines();
         EnsureTargets(_framebufferWidth, _framebufferHeight);
@@ -143,6 +146,7 @@ public:
         gRbMetalDirect2D3D.rendererReady = 0;
         if (gRuntime) gRuntime->WaitIdle();
         ReleaseTextureCache();
+        texCache.SetCacheSizeThreshold(TEXCACHE_DEFAULT_THRESHOLD);
         ReleaseTargets();
         for (int i = 0; i < 2; ++i) {
             if (vertexBuf_[i] && gRuntime) gRuntime->UntrackAndDeferRelease(vertexBuf_[i]);
@@ -431,23 +435,43 @@ public:
             RenderFinish();
         }
         for (int i = 0; i < 2; ++i) {
-            if (outColor8888Buf_[i]) {
-                std::memset(outColor8888Buf_[i].contents, 0, outColor8888Buf_[i].length);
+            if (gRuntime && slotSeq_[i] > 0) {
+                gRuntime->Wait3D(slotSeq_[i], 250u);
             }
+            if (outColor8888Buf_[i] && gRuntime) {
+                gRuntime->UntrackAndDeferRelease(outColor8888Buf_[i]);
+            }
+            outColor8888Buf_[i] = nil;
             slotToken_[i] = 0;
             slotSeq_[i] = 0;
             slotReadyEventVal_[i] = 0;
             slotHasCpuCopy_[i] = false;
             slotUsedPostTex_[i] = false;
         }
+        if (outColor5551Buf_ && gRuntime) {
+            gRuntime->UntrackAndDeferRelease(outColor5551Buf_);
+        }
+        outColor5551Buf_ = nil;
         hasValidDisp_ = false;
         dispShown_ = false;
         displayDeferred_ = false;
         drawSlot_ = 0;
         dispSlot_ = 0;
         cpuReadbackCooldown_ = 0;
+        flush16Cooldown_ = 0;
+        didWrite5551ThisFrame_ = false;
+        cpuCopyIdleFrames_ = 0;
+        out5551IdleFrames_ = 0;
+        postAuxIdleFrames_ = 0;
         gRbMetalDirect2D3D.rendererReady = 0;
-        return Render3D::RenderPowerOff();
+        // Avoid Render3D::RenderPowerOff() which faults 29.49 MiB of unused CPU _3DFramebufferMain/16.
+        if (_isPoweredOn) {
+            _isPoweredOn = false;
+            if (GPU && GPU->GetEngineMain()) {
+                GPU->GetEngineMain()->Zero3DFramebuffer16(_framebufferPixCount);
+            }
+        }
+        return RENDER3DERROR_NOERR;
     }
 
     Render3DError SetFramebufferSize(size_t w, size_t h) override {
@@ -461,18 +485,25 @@ public:
         if (gRuntime) gRuntime->WaitIdle();
         ReleaseTextureCache();
         for (int i = 0; i < 2; ++i) {
-            if (outColor8888Buf_[i]) {
-                std::memset(outColor8888Buf_[i].contents, 0, outColor8888Buf_[i].length);
+            if (outColor8888Buf_[i] && gRuntime) {
+                gRuntime->UntrackAndDeferRelease(outColor8888Buf_[i]);
             }
+            if (postColorTex_[i] && gRuntime) {
+                gRuntime->UntrackAndDeferRelease(postColorTex_[i]);
+            }
+            outColor8888Buf_[i] = nil;
+            postColorTex_[i] = nil;
             slotToken_[i] = 0;
             slotSeq_[i] = 0;
             slotReadyEventVal_[i] = 0;
             slotHasCpuCopy_[i] = false;
             slotUsedPostTex_[i] = false;
         }
-        if (outColor5551Buf_) {
-            std::memset(outColor5551Buf_.contents, 0, outColor5551Buf_.length);
+        if (outColor5551Buf_ && gRuntime) {
+            gRuntime->UntrackAndDeferRelease(outColor5551Buf_);
         }
+        outColor5551Buf_ = nil;
+        DemoteAuxTargetsToMemoryless();
         pendingFinish_ = false;
         displayDeferred_ = false;
         hasValidDisp_ = false;
@@ -484,8 +515,19 @@ public:
         flush16Cooldown_ = 0;
         cpuReadbackCooldown_ = 0;
         didWrite5551ThisFrame_ = false;
+        cpuCopyIdleFrames_ = 0;
+        out5551IdleFrames_ = 0;
+        postAuxIdleFrames_ = 0;
         gRbMetalDirect2D3D.rendererReady = 0;
-        return Render3D::Reset();
+        // Mirror Render3D::Reset() without faulting 19.66 MiB of unused CPU _3DFramebufferMain.
+        _clearColor6665.color = 0;
+        std::memset(&_clearAttributes, 0, sizeof(FragmentAttributes));
+        _renderNeedsFinish = false;
+        _renderNeedsFlushMain = false;
+        _renderNeedsFlush16 = false;
+        _isPoweredOn = false;
+        texCache.Reset();
+        return RENDER3DERROR_NOERR;
     }
 
     Render3DError VramReconfigureSignal() override {
@@ -505,7 +547,9 @@ public:
         CommonSettings.GFX3D_EdgeMark = s.edgeMarking;
         CommonSettings.GFX3D_Fog = s.fogEnabled;
         CommonSettings.GFX3D_Renderer_TextureSmoothing = s.textureSmoothing;
-        CommonSettings.GFX3D_Renderer_TextureScalingFactor = int(s.textureScaling);
+        // MetalRender3D unpacks textures directly; keep CPU xBRZ scaling at 1 so Render3D
+        // never allocates/leaks a dead 16-64 MiB _textureUpscaleBuffer.
+        CommonSettings.GFX3D_Renderer_TextureScalingFactor = 1;
         return Render3D::ApplyRenderingSettings(renderState);
     }
 
@@ -519,7 +563,20 @@ public:
             RenderFinish();
         }
         if (gPressureFlush.exchange(false, std::memory_order_acq_rel)) {
+            // Drain any in-flight 3D GPU submission before removing allocations from
+            // Metal 4's MTLResidencySet (avoids GPU residency faults on queue3D4_).
+            for (int i = 0; i < 2; ++i) {
+                if (slotSeq_[i] > 0) {
+                    gRuntime->Wait3D(slotSeq_[i], 250u);
+                }
+            }
             ReleaseTextureCache();
+            texCache.Reset();
+            ReclaimIdleCpuReadbackBuffers();
+            ReclaimIdle5551Buffer();
+            if (postAuxIdleFrames_ >= 2u) {
+                ReclaimIdlePostAuxTargets();
+            }
         }
         EnsureTargets(_framebufferWidth, _framebufferHeight);
         drawSlot_ = hasValidDisp_ ? (1u - dispSlot_) : 0u;
@@ -841,7 +898,7 @@ public:
         if ((frameCounter_ & 31u) == 0u) {
             texCache.Evict();
         }
-        if ((frameCounter_ & 127u) == 0u && texMap_.size() > 256u) {
+        if ((frameCounter_ & 127u) == 0u && texMap_.size() > 128u) {
             EvictOldTextures();
         }
         return RENDER3DERROR_NOERR;
@@ -894,9 +951,20 @@ public:
 
             const bool needPostAux = (uniforms_.enableEdgeMark != 0u) || (uniforms_.enableFog != 0u) ||
                                      (wantCpuCopy && !postCopyFastPso_);
-            if (needPostAux && auxMemoryless_) {
-                UpgradeAuxTargetsToPrivate();
-                if (!polyInfoTex_ || !depthTex_) return RENDER3DERROR_NOERR;
+            if (needPostAux) {
+                postAuxIdleFrames_ = 0u;
+                if (auxMemoryless_) {
+                    UpgradeAuxTargetsToPrivate();
+                    if (!polyInfoTex_ || !depthTex_) return RENDER3DERROR_NOERR;
+                }
+            } else {
+                if (postAuxIdleFrames_ < 181u) {
+                    postAuxIdleFrames_++;
+                }
+                if (postAuxIdleFrames_ > 180u &&
+                    (!auxMemoryless_ || postColorTex_[0] != nil || postColorTex_[1] != nil)) {
+                    ReclaimIdlePostAuxTargets();
+                }
             }
 
             const bool fogOnlyPost = (uniforms_.enableFog != 0u) && (uniforms_.enableEdgeMark == 0u);
@@ -920,9 +988,18 @@ public:
 
             id<MTLBuffer> outBuf = nil;
             if (wantCpuCopy) {
+                cpuCopyIdleFrames_ = 0u;
                 EnsureOut8888Buffer(slot);
                 outBuf = outColor8888Buf_[slot];
                 if (!outBuf) return RENDER3DERROR_NOERR;
+            } else {
+                if (cpuCopyIdleFrames_ < 181u) {
+                    cpuCopyIdleFrames_++;
+                }
+                if (cpuCopyIdleFrames_ > 180u &&
+                    (outColor8888Buf_[0] != nil || outColor8888Buf_[1] != nil)) {
+                    ReclaimIdleCpuReadbackBuffers();
+                }
             }
 
             const bool want5551 = wantCpuCopy && (flush16Cooldown_ > 0u);
@@ -930,7 +1007,15 @@ public:
                 flush16Cooldown_--;
             }
             if (want5551) {
+                out5551IdleFrames_ = 0u;
                 EnsureOut5551Buffer();
+            } else if (flush16Cooldown_ == 0u) {
+                if (out5551IdleFrames_ < 181u) {
+                    out5551IdleFrames_++;
+                }
+                if (out5551IdleFrames_ > 180u && outColor5551Buf_ != nil) {
+                    ReclaimIdle5551Buffer();
+                }
             }
             const bool actualWrite5551 = want5551 && (outColor5551Buf_ != nil);
             uniforms_.write5551 = actualWrite5551 ? 1u : 0u;
@@ -1800,6 +1885,9 @@ private:
         dispSlot_ = 0;
         didWrite5551ThisFrame_ = false;
         cpuReadbackCooldown_ = 0;
+        cpuCopyIdleFrames_ = 0;
+        out5551IdleFrames_ = 0;
+        postAuxIdleFrames_ = 0;
         gRbMetalDirect2D3D.rendererReady = 0;
         targetW_ = w;
         targetH_ = h;
@@ -1859,6 +1947,69 @@ private:
         auxMemoryless_ = false;
     }
 
+    void DemoteAuxTargetsToMemoryless() {
+        if (auxMemoryless_ || !postCopyFastPso_ || !gRuntime || !gRuntime->Device() ||
+            targetW_ == 0 || targetH_ == 0) {
+            return;
+        }
+        id<MTLDevice> dev = gRuntime->Device();
+        auto makeMemless = [&](MTLPixelFormat fmt, NSString* lbl) -> id<MTLTexture> {
+            MTLTextureDescriptor* td =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt
+                                                                   width:targetW_
+                                                                  height:targetH_
+                                                               mipmapped:NO];
+            td.storageMode = MTLStorageModeMemoryless;
+            td.usage = MTLTextureUsageRenderTarget;
+            id<MTLTexture> t = [dev newTextureWithDescriptor:td];
+            if (t) t.label = lbl;
+            return t;
+        };
+        id<MTLTexture> newPoly = makeMemless(MTLPixelFormatRGBA8Unorm, @"DesmumeMetal.3D.PolyInfo.Tile");
+        id<MTLTexture> newDepth = makeMemless(MTLPixelFormatDepth32Float, @"DesmumeMetal.3D.Depth.Tile");
+        if (!newPoly || !newDepth) return;
+        if (polyInfoTex_) gRuntime->UntrackAndDeferRelease(polyInfoTex_);
+        if (depthTex_) gRuntime->UntrackAndDeferRelease(depthTex_);
+        polyInfoTex_ = newPoly;
+        depthTex_ = newDepth;
+        auxMemoryless_ = true;
+    }
+
+    void ReclaimIdleCpuReadbackBuffers() {
+        if (!gRuntime) return;
+        for (int i = 0; i < 2; ++i) {
+            if (!outColor8888Buf_[i] || slotHasCpuCopy_[i]) continue;
+            if (slotSeq_[i] == 0 || gRuntime->Is3DComplete(slotSeq_[i])) {
+                gRuntime->UntrackAndDeferRelease(outColor8888Buf_[i]);
+                outColor8888Buf_[i] = nil;
+            }
+        }
+    }
+
+    void ReclaimIdle5551Buffer() {
+        if (!gRuntime || !outColor5551Buf_ || flush16Cooldown_ > 0u || didWrite5551ThisFrame_) return;
+        if ((slotSeq_[0] == 0 || gRuntime->Is3DComplete(slotSeq_[0])) &&
+            (slotSeq_[1] == 0 || gRuntime->Is3DComplete(slotSeq_[1]))) {
+            gRuntime->UntrackAndDeferRelease(outColor5551Buf_);
+            outColor5551Buf_ = nil;
+        }
+    }
+
+    void ReclaimIdlePostAuxTargets() {
+        if (!gRuntime || slotUsedPostTex_[0] || slotUsedPostTex_[1]) return;
+        if ((slotSeq_[0] != 0 && !gRuntime->Is3DComplete(slotSeq_[0])) ||
+            (slotSeq_[1] != 0 && !gRuntime->Is3DComplete(slotSeq_[1]))) {
+            return;
+        }
+        for (int i = 0; i < 2; ++i) {
+            if (postColorTex_[i]) {
+                gRuntime->UntrackAndDeferRelease(postColorTex_[i]);
+                postColorTex_[i] = nil;
+            }
+        }
+        DemoteAuxTargetsToMemoryless();
+    }
+
     void EnsureOut5551Buffer() {
         if (outColor5551Buf_ || !gRuntime || !gRuntime->Device() || targetW_ == 0 || targetH_ == 0) return;
         outColor5551Buf_ = [gRuntime->Device() newBufferWithLength:(targetW_ * targetH_ * 2u)
@@ -1902,6 +2053,9 @@ private:
         drawSlot_ = 0;
         dispSlot_ = 0;
         cpuReadbackCooldown_ = 0;
+        cpuCopyIdleFrames_ = 0;
+        out5551IdleFrames_ = 0;
+        postAuxIdleFrames_ = 0;
         targetW_ = targetH_ = 0;
     }
 
@@ -2104,6 +2258,9 @@ private:
     bool slotHasCpuCopy_[2] = {false, false};
     bool slotUsedPostTex_[2] = {false, false};
     uint32_t cpuReadbackCooldown_ = 0;
+    uint32_t cpuCopyIdleFrames_ = 0;
+    uint32_t out5551IdleFrames_ = 0;
+    uint32_t postAuxIdleFrames_ = 0;
     uint64_t asyncFrameCounter_ = 0;
     uint64_t lastCaptureFrame_ = 0;
     size_t targetW_ = 0;
