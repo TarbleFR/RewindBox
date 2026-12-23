@@ -259,6 +259,8 @@ std::size_t CachedInterpreter::Disassemble(const JitBlock& block, std::ostream& 
     for (const AnyCallback cb : GetCmpBranchLinkCallbacks())
       add(cb, static_cast<ErasedDisassemble>(CmpBranchLink));
     add(AnyCallback{MtmsrLink}, static_cast<ErasedDisassemble>(MtmsrLink));
+    add(AnyCallback{BlMidPushRas<false>}, static_cast<ErasedDisassemble>(BlMidPushRasDisasm));
+    add(AnyCallback{BlMidPushRas<true>}, static_cast<ErasedDisassemble>(BlMidPushRasDisasm));
     add(AnyCallback{ContinueIfNpc<false>}, static_cast<ErasedDisassemble>(ContinueIfNpc));
     add(AnyCallback{ContinueIfNpc<true>}, static_cast<ErasedDisassemble>(ContinueIfNpc));
     add(AnyCallback{InterpretChained<false>},

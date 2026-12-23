@@ -486,8 +486,12 @@ private:
   static std::vector<AnyCallback> GetCmpBranchLinkCallbacks();
   // Shared out-of-line cold dynamic target-cache miss handler for folded LinkBlock trampolines.
   static s32 LinkBlockDynMiss(PowerPC::PowerPCState& ppc_state, const void* payload);
-  // RewindBox CIR+: 16-byte leaf mfmsr and statically linked mtmsr for OSDisable/RestoreInterrupts.
+  // RewindBox CIR+: 16-byte leaf mfmsr, statically linked mtmsr, and mid-block bl RAS push.
   struct MtmsrLinkOperands;
+  struct BlMidPushRasOperands;
+  template <bool chain>
+  static s32 BlMidPushRas(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 BlMidPushRasDisasm(std::ostream& stream, const void* payload);
   template <bool chain>
   static s32 MfmsrCold(PowerPC::PowerPCState& ppc_state, const void* payload);
   template <bool chain>
@@ -714,46 +718,48 @@ struct CachedInterpreter::EndBlockOperands<true> : CachedInterpreter::EndBlockOp
   JitBlock::ProfileData* profile_data;
 };
 
-// iCube: payload for the block-linking trampoline (MAIN_CIR_BLOCK_LINKING). The first three fields
-// mirror EndBlockOperands<false> so the accounting in LinkBlock is identical to EndBlock<false>.
-// expected_pc is the STATIC branch target (op.branchTo) this exit was compiled for — LinkBlock only
-// follows the link when ppc_state.npc == expected_pc (fail-safe deopt otherwise). rel is the patched
-// relative distance (bytes) from the start of THIS callback (the AnyCallback slot) to the target
-// block's normalEntry; 0 means "not linked / unlinked" and forces a dispatcher exit. rel is the ONLY
-// field WriteLinkBlock mutates after emit. Layout is 24 bytes = 3*alignof(AnyCallback) (8 on arm64),
-// trivially copyable, satisfying CachedInterpreterEmitter::Write's size/alignment static_assert.
+// RewindBox CIR+: direct-callable dynamic target slot shared by LinkBlockOperands (blr/bctr/bc
+// fallthrough/bl RAS back-fill) and BlMidPushRasOperands (mid-block followed bl).
+struct CIRDirectTarget
+{
+  s32 (*cb)(PowerPC::PowerPCState&, const void*);
+  const void* payload;
+  u32 pc;
+  u32 flags;
+  u32 generation;
+  s32 rel;
+};
+static_assert(sizeof(CIRDirectTarget) == 32 && sizeof(CIRDirectTarget) % 8 == 0);
+
+// iCube / RewindBox CIR+: payload for the block-linking trampoline (MAIN_CIR_BLOCK_LINKING).
+// Hot static target fields (downcount, expected_pc, target_cb, target_payload, rel, lr_value)
+// sit in the first 32 bytes so ARM64 loads target_cb + target_payload with one LDP without a
+// dependent pointer chase through target's first record or NONCHAIN_TAG masking.
 struct CachedInterpreter::LinkBlockOperands
 {
   u32 downcount;
+  u32 expected_pc;
+  AnyCallback target_cb;
+  const void* target_payload;
+  s32 rel;
+  u32 lr_value;
+  // Dynamic inline cache (also reused by linked bl as its RAS return target cache).
+  CIRDirectTarget dyn;
+  // Cold fields (instrumented / perfmon / profiler / validate only).
+  u32 feature_flags;
   u32 num_load_stores;
   u32 num_fp_inst;
-  u32 expected_pc;
-  // Reserved: the feature_flags the source block was compiled under. Recorded at emit for parity with
-  // the JitBlock and possible future cross-flag checks; validate-mode instead compares the LIVE
-  // ppc_state.feature_flags against the resolved target block, which is the authoritative check.
-  u32 feature_flags;
-  s32 rel;
-  // iCube: block ENTRY guest PC for the hot-block profiler (MAIN_CIR_PROFILE, default OFF). Populated
-  // in WriteEndBlock; read only by the once-per-block profiler hook in LinkBlock, never on the linked
-  // fast path. Grows the trampoline 24->32B (still alignof-multiple; passes the emitter static_assert)
-  // only on the default-ON block-linking path; harmless when profiling is off.
   u32 entry_pc;
-  // iCube: dynamic-link inline cache (MAIN_CIR_DYN_LINKING). The last dynamic successor seen from
-  // this exit: its guest pc, the feature_flags it was resolved under, the generation it was
-  // recorded in, and the relative distance from this callback's AnyCallback slot to its
-  // normalEntry (0 = empty). Written ONLY by ExecuteOneBlock's fill step right after a dispatcher
-  // round-trip; read by LinkBlock when the static edge does not apply. Trampoline grows 32->48 B.
-  u32 dyn_pc;
-  u32 dyn_flags;
-  u32 dyn_generation;
-  s32 dyn_rel;
-  // iCube: terminal kind for the dyn-link miss census (CIRDynExitKind). Occupies what was unnamed
-  // padding, so the trampoline does NOT grow. Written at emit, read only by the profiler-gated
-  // counters in LinkBlock — never on the linked fast path.
   u32 exit_kind;
-  // iCube: LR value for a folded `bl` terminal (LinkBlock terminal 3); fills what was padding.
-  u32 lr_value;
+  u32 pad;
 };
+static_assert(sizeof(CachedInterpreter::LinkBlockOperands) % alignof(void*) == 0);
+
+struct CachedInterpreter::BlMidPushRasOperands
+{
+  CIRDirectTarget ret;
+};
+static_assert(sizeof(CachedInterpreter::BlMidPushRasOperands) == 32);
 
 struct CachedInterpreter::InterpretOperands
 {
