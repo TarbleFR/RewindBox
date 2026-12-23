@@ -126,23 +126,23 @@ Use the tag for the release you want to inspect. The
 combines source files with verified components.
 
 <details>
-<summary>Published example · 0.0.11 (Build 721)</summary>
+<summary>Published example · 0.0.12 (Build 968)</summary>
 
 ```bash
 git clone https://github.com/TarbleFR/RewindBox.git
 cd RewindBox
-git checkout 0.0.11
+git checkout 0.0.12
 ```
 
-[Release 0.0.11](https://github.com/TarbleFR/RewindBox/releases/tag/0.0.11)
-uses [source recorded as `cfb5642`](https://github.com/TarbleFR/RewindBox/tree/2eff04d0831c6b62f3b417182b18bcb96a65b33e),
-Flutter 3.47.2 and Xcode 26.3. The internal app version is 0.0.8.
-Use the [frozen manifest](https://github.com/TarbleFR/RewindBox/blob/2eff04d0831c6b62f3b417182b18bcb96a65b33e/build-utils/delivery/721.json)
-with its [workflow](https://github.com/TarbleFR/RewindBox/blob/2eff04d0831c6b62f3b417182b18bcb96a65b33e/.github/workflows/standard-delivery.yml)
+[Release 0.0.12](https://github.com/TarbleFR/RewindBox/releases/tag/0.0.12)
+uses [source recorded as `2b4ce1f45`](https://github.com/TarbleFR/RewindBox/tree/2b4ce1f45b397c6b03d7169088a300eae18aa38e),
+Flutter 3.47.2 and Xcode 27.1 (iOS 27.1 SDK). The internal app version is 0.0.12.
+Use the [frozen manifest](https://github.com/TarbleFR/RewindBox/blob/2b4ce1f45b397c6b03d7169088a300eae18aa38e/build-utils/delivery/968.json)
+with its [workflow](https://github.com/TarbleFR/RewindBox/blob/2b4ce1f45b397c6b03d7169088a300eae18aa38e/.github/workflows/standard-delivery.yml)
 to identify the inputs and preparation steps. Forks may need to adapt the
 repository-specific build checks described in [BRANDING.md](BRANDING.md).
 
-[Changelog](docs/releases/0.0.11.md) · [Checksums](https://github.com/TarbleFR/RewindBox/releases/download/0.0.11/SHA256SUMS) · [Delivery receipt](docs/evidence/rewind721/delivery.json) · [Download verification](docs/evidence/release-0.0.11-public-download.json)
+[Changelog](docs/releases/0.0.12.md) · [Checksums](https://github.com/TarbleFR/RewindBox/releases/download/0.0.12/SHA256SUMS) · [Delivery receipt](docs/evidence/rewind968/delivery.json)
 
 </details>
 

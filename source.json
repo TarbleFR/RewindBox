@@ -4,7 +4,7 @@
   "subtitle": "Official RewindBox releases",
   "description": "RewindBox releases for SideStore, AltStore Classic and compatible sideloading clients. Requires your own games, firmware and BIOS where applicable.",
   "website": "https://github.com/TarbleFR/RewindBox",
-  "iconURL": "https://raw.githubusercontent.com/TarbleFR/RewindBox/Claude/assets/images/rewindbox-logo.png",
+  "iconURL": "https://raw.githubusercontent.com/TarbleFR/RewindBox/main/assets/images/rewindbox-logo.png",
   "tintColor": "#A7E2F9",
   "apps": [
     {
@@ -13,15 +13,25 @@
       "developerName": "TarbleFR",
       "subtitle": "Your games, together on iPhone.",
       "localizedDescription": "A multi-system emulation frontend for iPhone, with an integrated library, controller skins, per-game enhancements and supported RetroAchievements features. Requires iOS 18 or later and compatible sideload signing. No games, firmware, BIOS or keys are included.",
-      "iconURL": "https://raw.githubusercontent.com/TarbleFR/RewindBox/Claude/assets/images/rewindbox-logo.png",
+      "iconURL": "https://raw.githubusercontent.com/TarbleFR/RewindBox/main/assets/images/rewindbox-logo.png",
       "tintColor": "#A7E2F9",
       "category": "games",
-      "version": "0.0.8",
-      "versionDate": "2026-11-10",
-      "versionDescription": "RewindBox 0.0.11 — Build 721. RPCS3 Core 919, Pocket skins, RetroAchievements, Cheats & Enhancements, library and interface updates. See the full release notes.",
-      "downloadURL": "https://github.com/TarbleFR/RewindBox/releases/download/0.0.11/RewindBox-0.0.11.ipa",
-      "size": 267033667,
+      "version": "0.0.12",
+      "versionDate": "2026-12-23",
+      "versionDescription": "⚠️ BACK UP YOUR SAVES OUTSIDE THE APP BEFORE UPDATING (Files → On My iPhone → RewindBox). RewindBox 0.0.12 — Build 968: S2Arm+ (Switch 2), XeniOS (Xbox 360), Azahar+ (3DS Metal), Beetle+ (PS1 Metal), DeSmuME+ (DS Metal), MeloNX+/Dolphin+/RPCS3+/ARMSX2+ upgrades, HD 2D Mode, RewindTranslation, and iPhone Duo iOS 27.1 SDK support.",
+      "downloadURL": "https://github.com/TarbleFR/RewindBox/releases/download/0.0.12/RewindBox-0.0.12.ipa",
+      "size": 373145082,
       "versions": [
+        {
+          "version": "0.0.12",
+          "buildVersion": "968",
+          "marketingVersion": "0.0.12",
+          "date": "2026-12-23",
+          "localizedDescription": "⚠️ **IMPORTANT — BACK UP YOUR SAVES FIRST!**\nBefore updating, please copy your save files outside the RewindBox app (via the Apple **Files** app → `On My iPhone` → `RewindBox`). Recent sideloading/certificate refresh issues can reset the iOS app container and wipe in-app saves or save states.\n\nEverything since RewindBox 0.0.11 (Build 721), brought together in one major update.\n\n## ✨ New Consoles & Native Apple Metal Engines\n\n- **Switch 2 (S2Arm+) *(experimental)*:** Embedded Switch 2 engine (iPhone 16 Pro Max and newer) with `.nup` import, automatic GPU shader precompilation on import, and MetalFX Frame Interpolation.\n- **Xbox 360 (XeniOS):** Embedded Xbox 360 core (`2.4.1`) with its own playlist, JIT helper, touch controls, and in-game menu.\n- **3DS (Azahar+), PS1 (Beetle+) & DS (DeSmuME+):** Brand-new standalone native Apple Metal engines with MetalFX Spatial, Frame Interpolation (up to 120 Hz on ProMotion), cheats, HD textures, live skins, AirPlay/dual-screen layouts, and RetroAchievements.\n\n## 🎮 Major Engine Upgrades\n\n- **Switch (MeloNX+):** New native Metal renderer *(experimental)* alongside MoltenVK, major RAM/GC optimizations, and redesigned Mods / Cheats menus.\n- **GameCube & Wii (Dolphin+):** Updated core, new fast **CIR+** cached interpreter, Dual Core enabled by default, Metal 4 shader upgrades, visual controller mapper, and RetroAchievements.\n- **PS3 (RPCS3+):** Core 984 with native Metal 4 renderer *(experimental)*, crash & stability fixes, and Artemis cheats.\n- **PS2 (ARMSX2+):** Full Metal graphics settings, Vulkan (MoltenVK) backend switcher, and PS2 patch catalog.\n- **GBA & 2D (Libretro):** Built-in **HD 2D Mode** (directional xBRZ on Metal, no external packs needed), GBA MetalFX resolution selector, Libretro JIT helper, and PSP right-stick camera profiles.\n\n## 🛠️ App & Features\n\n- **RewindTranslation:** Offline real-time on-device translation across all engines.\n- **iPhone Duo Support:** Compiled with Xcode 27.1 / iOS 27.1 SDK (`UIRequiresFullScreen = false`) + hinge-aware dual-screen layouts.\n- **100% Gamepad Menus:** Full controller navigation across all 10 pause menus, customizable controller shortcut, and screen wake-lock while playing with a controller.\n- **Unified Perf HUD & RetroAchievements:** Shared HUD with live thermal load + in-game achievements, live progress, and active challenges across engines.\n- **New Auto-Synced Catalogues & QoL:** Expanded Cheats, Enhancements, HD Textures & Metal-verified Slang shaders, automatic `.m3u` multi-disc grouping, sharper 3D boxes, batch duplicate cleaner, lower-latency Chromecast receiver, and updated RewindBox Discord link in About.\n\n## Testing and known limits\n\nThe Build 968 IPA (`RewindBox-0.0.12.ipa`, CI run `51195054559`, trigger commit `2b4ce1f45`) passed offline verification (`passed-offline-checks`, `SHA256SUMS` and signer receipt matched, 4/4 offline validators exited `0`). Flutter and native CI test suites were marked `not-run` under the current delivery recipe. This complete Build 968 package has not been gameplay-validated on a physical iPhone or iPhone Duo yet. Switch 2 (`S2Arm+`), the MeloNX+ native Metal renderer, and the RPCS3+ native Metal 4 renderer remain **experimental**.\n",
+          "downloadURL": "https://github.com/TarbleFR/RewindBox/releases/download/0.0.12/RewindBox-0.0.12.ipa",
+          "size": 373145082,
+          "minOSVersion": "18.0"
+        },
         {
           "version": "0.0.8",
           "buildVersion": "721",
