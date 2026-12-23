@@ -305,6 +305,9 @@ private:
   struct CompactInstOperands;
   struct PairInstOperands;
   struct StackFrameOpOperands;
+  struct QuadMemOperands;
+  struct QuadAddImmOperands;
+  struct FctiwzStfdLwzOperands;
   // iCube: specialized-only payload (MAIN_CIR_SPECIALIZED_OPS). Layout-COMPATIBLE prefix with
   // InterpretOperands plus a trailing compact op-id, so the dispatch switch in ExecuteOneBlock can
   // jump-table on the id instead of comparing the callback pointer N times. Deliberately a SEPARATE
@@ -550,10 +553,10 @@ private:
   template <void (*Handler)(Interpreter&, UGeckoInstruction), bool chain>
   static s32 InterpretDirectNoFPRF(PowerPC::PowerPCState& ppc_state, const void* payload);
   static AnyCallback GetInterpretDirectNoFPRFCallback(void (*func)(Interpreter&, UGeckoInstruction),
-                                                      bool chain);
+                                                      bool chain, bool rc_zero = true);
   // Null when `func` has no direct instantiation.
   static AnyCallback GetInterpretDirectCallback(void (*func)(Interpreter&, UGeckoInstruction),
-                                                bool chain);
+                                                bool chain, bool rc_zero = true);
   static std::vector<AnyCallback> GetInterpretDirectCallbacks();
   // iCube WIN#2: execute a fused run of pure-register integer/immediate micro-ops via a computed-goto
   // dispatch over the packed MicroOp array (MAIN_CIR_MICROOP_FUSION). Each handler reproduces the
@@ -587,6 +590,23 @@ private:
   static s32 EpilogueLwzMtlrAddi(PowerPC::PowerPCState& ppc_state, const void* payload);
   static std::vector<AnyCallback> GetStackFrameOpCallbacks();
   static s32 StackFrameOpDisasm(std::ostream& stream, const void* payload);
+  // RewindBox CIR+: 24-byte same-base quad load/store bursts (3-4 ops, single BAT lookup),
+  // quad ADD_IMM32 bursts, and 16-byte CodeWarrior (int)float (fctiwz;stfd;lwz) super-record.
+  template <int kind, bool chain>
+  static s32 QuadMemCold(PowerPC::PowerPCState& ppc_state, const void* payload);
+  template <int kind, bool chain>
+  static s32 QuadMem(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static AnyCallback GetQuadMemCallback(int kind, bool chain);
+  static std::vector<AnyCallback> GetQuadMemCallbacks();
+  static s32 QuadMemDisasm(std::ostream& stream, const void* payload);
+  template <bool chain>
+  static s32 QuadAddImm(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 QuadAddImmDisasm(std::ostream& stream, const void* payload);
+  template <bool chain>
+  static s32 FctiwzStfdLwzCold(PowerPC::PowerPCState& ppc_state, const void* payload);
+  template <bool chain>
+  static s32 FctiwzStfdLwz(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 FctiwzStfdLwzDisasm(std::ostream& stream, const void* payload);
   // iCube WIN#2 validate (MAIN_CIR_MICROOP_FUSION_VALIDATE). Self-validating analogue of
   // InterpretSpecialized's double-run: run the real generic Interpreter:: handlers for the original
   // consumed instructions on the live state, snapshot GPR/CR/XER(ca,so_ov)/pc/npc/Exceptions, restore,
@@ -819,6 +839,41 @@ struct CachedInterpreter::StackFrameOpOperands
   s16 d1;
   u16 pad;
 };
+
+// RewindBox CIR+: 16-byte payload (24-byte record = 6 B/inst for 4 ops) for 3-4 consecutive
+// same-base D-form loads/stores (LWZ/STW/LFS/STFS/LFD/STFD/PSQL/PSQST).
+struct CachedInterpreter::QuadMemOperands
+{
+  u8 ra;
+  u8 count;
+  u8 regs[4];
+  u16 psq_wi_packed;  // 4 bits per op: (W << 3) | I (same GQR I across all ops for PSQ)
+  s16 off[4];
+};
+static_assert(sizeof(CachedInterpreter::QuadMemOperands) == 16);
+
+// RewindBox CIR+: 16-byte payload (24-byte record = 6 B/inst for 4 ops) for 3-4 consecutive
+// ADD_IMM32 ops with 16-bit signed immediates (slot 3 is rd=ra=rd[2], imm=0 when count==3).
+struct CachedInterpreter::QuadAddImmOperands
+{
+  u8 rd[4];
+  u8 ra[4];
+  s16 imm[4];
+};
+static_assert(sizeof(CachedInterpreter::QuadAddImmOperands) == 16);
+
+// RewindBox CIR+: 8-byte payload (16-byte record = 5.3 B/inst) for CodeWarrior's (int)float
+// sequence: fctiwz fT,fS; stfd fT,d(rA); lwz rD,d+4(rA).
+struct CachedInterpreter::FctiwzStfdLwzOperands
+{
+  u8 fs;
+  u8 ft;
+  u8 ra;
+  u8 rd;
+  s16 d;
+  u16 pad;
+};
+static_assert(sizeof(CachedInterpreter::FctiwzStfdLwzOperands) == 8);
 
 // iCube: specialized-op payload (MAIN_CIR_SPECIALIZED_OPS). Inherits the full InterpretOperands so
 // the handler-invocation fields (interpreter, func, current_pc, inst) are reused verbatim, then adds

@@ -209,6 +209,12 @@ std::size_t CachedInterpreter::Disassemble(const JitBlock& block, std::ostream& 
       add(pair, static_cast<ErasedDisassemble>(MicroOpPairRecord));
     for (const AnyCallback frame_op : GetStackFrameOpCallbacks())
       add(frame_op, static_cast<ErasedDisassemble>(StackFrameOpDisasm));
+    for (const AnyCallback quad_mem : GetQuadMemCallbacks())
+      add(quad_mem, static_cast<ErasedDisassemble>(QuadMemDisasm));
+    add(AnyCallback{QuadAddImm<false>}, static_cast<ErasedDisassemble>(QuadAddImmDisasm));
+    add(AnyCallback{QuadAddImm<true>}, static_cast<ErasedDisassemble>(QuadAddImmDisasm));
+    add(AnyCallback{FctiwzStfdLwz<false>}, static_cast<ErasedDisassemble>(FctiwzStfdLwzDisasm));
+    add(AnyCallback{FctiwzStfdLwz<true>}, static_cast<ErasedDisassemble>(FctiwzStfdLwzDisasm));
     for (int form = 0; form < 3 * 2 * 2 * 4; ++form)
     {
       add(GetLinkBlockCallback(form % 3, (form / 3) % 2 != 0, (form / 6) % 2 != 0, form / 12),
