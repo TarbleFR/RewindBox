@@ -34,9 +34,11 @@ internal sealed class EmbeddedGraphicsSettings
     // A second background pipeline compile worker, admitted by thermal state, memory headroom and load (Hogwarts Legacy
     // only; adapt_adaptive_compile_worker). Off until a device session shows its thermal and frame-time effect.
     internal bool SecondCompileWorker;
-    // The host render and GPU threads' Mach time constraint at Nominal or Fair (Hogwarts Legacy only;
-    // adapt_host_frame_constraint). On by default; false keeps the user-interactive class alone, as before.
-    internal bool HostFrameConstraint = true;
+    // The host render and GPU threads' Mach time constraint at Nominal or Fair (adapt_host_frame_constraint).
+    // Off by default after Segment 67 (IPA 970, Hogwarts Legacy Viaduc): the 2 ms / 4 ms RT tuple triggers XNU RT
+    // overrun demotion on saturated >25 ms/frame threads (P-core share dropped to 2-13%, DrawIndexed slowed 3.1x-6.1x).
+    // Leaving it false keeps both threads at time-shared user-interactive priority 47; "hostFrameConstraint": true remains the override.
+    internal bool HostFrameConstraint = false;
     // RewindBox (adapt_host_constraint_adaptive): the constraint follows the host threads' saturation, every title.
     internal bool HostFrameConstraintAdaptive = true;
     // One lease per texture array and command buffer instead of a reference to each distinct view (Hogwarts Legacy only;
