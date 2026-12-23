@@ -1936,6 +1936,7 @@ bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
     ctx->visibilityBuffer = [ctx->device newBufferWithLength:rbx_metal::kMaxOcclusionQuerySlots * sizeof(uint64_t)
                                                      options:MTLResourceStorageModeShared];
     ctx->visibilitySlotInUse.assign(rbx_metal::kMaxOcclusionQuerySlots, 0u);
+    ctx->visibilitySlotCursor = 0u;
 
     // Internal blit / present / clear / compute shader library
     NSError *libErr = nil;

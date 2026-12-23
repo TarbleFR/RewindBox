@@ -166,6 +166,7 @@ internal sealed class MetalCounterPool : IDisposable
     private List<(MetalCounterEvent Evt, ulong Value)> _readyCallbacks = new(8);
     private List<(MetalCounterEvent Evt, ulong Value)> _spareCallbacks = new(8);
     private ulong _openSamplesQuery;
+    private long _openSamplesQueryDrawSeq;
     private bool _disposed;
 
     public MetalCounterPool(MetalRenderer renderer, ulong device)
@@ -184,6 +185,7 @@ internal sealed class MetalCounterPool : IDisposable
         {
             _openSamplesQuery = created;
             MetalRhiNative.QueryBegin(_device, created);
+            _openSamplesQueryDrawSeq = _renderer != null ? _renderer.PipelineImpl.DrawSubmitSequence : -1L;
         }
     }
 
@@ -210,6 +212,18 @@ internal sealed class MetalCounterPool : IDisposable
             ulong qh = 0;
             if (type == CounterType.SamplesPassed)
             {
+                if (_openSamplesQuery != 0 &&
+                    _renderer != null &&
+                    _renderer.PipelineImpl.DrawSubmitSequence == _openSamplesQueryDrawSeq)
+                {
+                    var emptyEvt = new MetalCounterEvent(this, _device, type, resultHandler, divisor, hostReserved, 0, alreadyEnded: true);
+                    if (_pendingResets.Remove(type))
+                    {
+                        emptyEvt.ClearRequested = true;
+                    }
+                    _pending.Add(emptyEvt);
+                    return emptyEvt;
+                }
                 if (_openSamplesQuery != 0)
                 {
                     MetalRhiNative.QueryEnd(_device, _openSamplesQuery);
@@ -239,6 +253,12 @@ internal sealed class MetalCounterPool : IDisposable
             _pendingResets.Add(type);
             if (type == CounterType.SamplesPassed)
             {
+                if (_openSamplesQuery != 0 &&
+                    _renderer != null &&
+                    _renderer.PipelineImpl.DrawSubmitSequence == _openSamplesQueryDrawSeq)
+                {
+                    return;
+                }
                 if (_openSamplesQuery != 0)
                 {
                     MetalRhiNative.QueryEnd(_device, _openSamplesQuery);

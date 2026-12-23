@@ -754,6 +754,7 @@ struct DeviceContext {
     uint64_t zeroBufferGpuAddr = 0ull;
     id<MTLBuffer> visibilityBuffer = nil;
     std::vector<uint8_t> visibilitySlotInUse;
+    uint32_t visibilitySlotCursor = 0u;
     uint64_t activeQueryHandle = 0;
     std::unordered_map<uint64_t, id<MTLDepthStencilState>> depthStencilCache;
 

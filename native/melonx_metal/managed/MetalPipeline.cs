@@ -214,8 +214,13 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private long _skipDrawSetPso;
     private long _skipDrawRpRetry;
     private long _asyncHeldDraws;
+    private long _drawSubmitSequence;
     private bool _currentPassHadDraw;
     private bool _currentPassHadSkippedDraw;
+
+    internal long DrawSubmitSequence => Volatile.Read(ref _drawSubmitSequence);
+
+    private void NoteDrawSubmitted() => Volatile.Write(ref _drawSubmitSequence, _drawSubmitSequence + 1);
 
     internal string FormatDrawSkipSummary()
     {
@@ -1244,13 +1249,20 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         ulong indOff = (ulong)Math.Max(0, indirectBuffer.Offset);
         TrackActiveBuffer(ind);
         int indStatus = MetalRhiNative.CmdDrawIndirect(_device, prim, ind, indOff);
-        if (indStatus == (int)RbxMetalStatus.ErrPipeline)
+        if (indStatus == (int)RbxMetalStatus.Ok)
+        {
+            NoteDrawSubmitted();
+        }
+        else if (indStatus == (int)RbxMetalStatus.ErrPipeline)
         {
             MarkRenderPassClosedForRecovery();
             if (PrepareGraphicsDraw(out _))
             {
                 TrackActiveBuffer(ind);
-                MetalRhiNative.CmdDrawIndirect(_device, prim, ind, indOff);
+                if (MetalRhiNative.CmdDrawIndirect(_device, prim, ind, indOff) == (int)RbxMetalStatus.Ok)
+                {
+                    NoteDrawSubmitted();
+                }
             }
         }
     }
@@ -1287,12 +1299,19 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         {
             ulong curOff = baseOff + (ulong)i * step;
             int indStatus = MetalRhiNative.CmdDrawIndirect(_device, prim, ind, curOff);
-            if (indStatus == (int)RbxMetalStatus.ErrPipeline)
+            if (indStatus == (int)RbxMetalStatus.Ok)
+            {
+                NoteDrawSubmitted();
+            }
+            else if (indStatus == (int)RbxMetalStatus.ErrPipeline)
             {
                 MarkRenderPassClosedForRecovery();
                 if (!PrepareGraphicsDraw(out _)) return;
                 TrackActiveBuffer(ind);
-                MetalRhiNative.CmdDrawIndirect(_device, prim, ind, curOff);
+                if (MetalRhiNative.CmdDrawIndirect(_device, prim, ind, curOff) == (int)RbxMetalStatus.Ok)
+                {
+                    NoteDrawSubmitted();
+                }
             }
         }
     }
@@ -1310,14 +1329,21 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         TrackActiveBuffer(ind);
         TrackActiveBuffer(ib);
         int idxIndStatus = MetalRhiNative.CmdDrawIndexedIndirect(_device, prim, idxType, ib, ibOff, ind, indOff);
-        if (idxIndStatus == (int)RbxMetalStatus.ErrPipeline)
+        if (idxIndStatus == (int)RbxMetalStatus.Ok)
+        {
+            NoteDrawSubmitted();
+        }
+        else if (idxIndStatus == (int)RbxMetalStatus.ErrPipeline)
         {
             MarkRenderPassClosedForRecovery();
             if (PrepareGraphicsDraw(out _))
             {
                 TrackActiveBuffer(ind);
                 TrackActiveBuffer(ib);
-                MetalRhiNative.CmdDrawIndexedIndirect(_device, prim, idxType, ib, ibOff, ind, indOff);
+                if (MetalRhiNative.CmdDrawIndexedIndirect(_device, prim, idxType, ib, ibOff, ind, indOff) == (int)RbxMetalStatus.Ok)
+                {
+                    NoteDrawSubmitted();
+                }
             }
         }
     }
@@ -1340,13 +1366,20 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         {
             ulong curOff = baseOff + (ulong)i * step;
             int idxIndStatus = MetalRhiNative.CmdDrawIndexedIndirect(_device, prim, idxType, ib, ibOff, ind, curOff);
-            if (idxIndStatus == (int)RbxMetalStatus.ErrPipeline)
+            if (idxIndStatus == (int)RbxMetalStatus.Ok)
+            {
+                NoteDrawSubmitted();
+            }
+            else if (idxIndStatus == (int)RbxMetalStatus.ErrPipeline)
             {
                 MarkRenderPassClosedForRecovery();
                 if (!PrepareGraphicsDraw(out _)) return;
                 TrackActiveBuffer(ind);
                 TrackActiveBuffer(ib);
-                MetalRhiNative.CmdDrawIndexedIndirect(_device, prim, idxType, ib, ibOff, ind, curOff);
+                if (MetalRhiNative.CmdDrawIndexedIndirect(_device, prim, idxType, ib, ibOff, ind, curOff) == (int)RbxMetalStatus.Ok)
+                {
+                    NoteDrawSubmitted();
+                }
             }
         }
     }
@@ -2405,6 +2438,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 if ((stageFlags & 4u) != 0u) CommitStageBindPlan(in vsPlan, vsBindings);
                 if ((stageFlags & 8u) != 0u) CommitStageBindPlan(in fsPlan, fsBindings);
                 _currentPassHadDraw = true;
+                NoteDrawSubmitted();
                 return;
             }
 

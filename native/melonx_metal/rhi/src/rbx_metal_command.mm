@@ -4155,9 +4155,13 @@ bool AllocVisibilitySlotLocked(rbx_metal::DeviceContext *ctx, uint32_t *outSlot)
     uint32_t cap = std::min<uint32_t>(
         rbx_metal::kMaxOcclusionQuerySlots,
         static_cast<uint32_t>(ctx->visibilitySlotInUse.size()));
-    for (uint32_t i = 0u; i < cap; ++i) {
+    if (cap == 0u) return false;
+    uint32_t start = ctx->visibilitySlotCursor % cap;
+    for (uint32_t k = 0u; k < cap; ++k) {
+        uint32_t i = (start + k) % cap;
         if (ctx->visibilitySlotInUse[i] == 0u) {
             ctx->visibilitySlotInUse[i] = 1u;
+            ctx->visibilitySlotCursor = (i + 1u) % cap;
             uint64_t *slots = static_cast<uint64_t *>([ctx->visibilityBuffer contents]);
             if (slots) {
                 slots[i] = 0u;
@@ -4174,9 +4178,12 @@ bool AllocVisibilitySlotLocked(rbx_metal::DeviceContext *ctx, uint32_t *outSlot)
         }
     }
     if (reclaimed > 0u) {
-        for (uint32_t i = 0u; i < cap; ++i) {
+        start = ctx->visibilitySlotCursor % cap;
+        for (uint32_t k = 0u; k < cap; ++k) {
+            uint32_t i = (start + k) % cap;
             if (ctx->visibilitySlotInUse[i] == 0u) {
                 ctx->visibilitySlotInUse[i] = 1u;
+                ctx->visibilitySlotCursor = (i + 1u) % cap;
                 uint64_t *slots = static_cast<uint64_t *>([ctx->visibilityBuffer contents]);
                 if (slots) {
                     slots[i] = 0u;
