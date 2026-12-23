@@ -1263,9 +1263,11 @@ static size_t DetectEfficiencyCoreCount() {
 #endif
 
 // Keeps DesmumeMetal.Emu on an Apple Silicon Performance Core while the device is
-// Nominal or Fair (thermalState <= 1) using the verified iOS A18 Pro 60 Hz Mach RT
-// tuple (period 16.715 ms, computation 2 ms, constraint 4 ms, preemptible = 1) with
-// thread_policy_get read-back verification. Releases cleanly on Pause, Fast Forward,
+// Nominal or Fair (thermalState <= 1) using a bounded 60 Hz Mach RT tuple
+// (period 16.715 ms, computation 8 ms, constraint 16 ms, preemptible = 1 -> 47.9% of
+// 1 core with exact 2x constraint ratio and zero XNU silent inflation, covering a full
+// 5.5-6.5 ms DS frame without triggering XNU RT overrun demotion to E-cores/half-clock)
+// with thread_policy_get read-back verification. Releases cleanly on Pause, Fast Forward,
 // Low Power Mode, Serious/Critical thermal (>= 2), or Shutdown, restoring time-share
 // priority 47 via THREAD_PRECEDENCE_POLICY so XNU's EPERM on pthread QoS restoration
 // never leaves the thread demoted to base priority 31.
@@ -1343,8 +1345,8 @@ private:
     enum class State { Idle, Held, ThermalReleased, Refused };
 
     static constexpr uint64_t kPeriodNs = 16715112ull;      // 1 / 59.8261 Hz
-    static constexpr uint64_t kComputationNs = 2000000ull;  // 2.0 ms verified A18 Pro RT budget
-    static constexpr uint64_t kConstraintNs = 4000000ull;   // 4.0 ms verified A18 Pro RT constraint
+    static constexpr uint64_t kComputationNs = 8000000ull;  // 8.0 ms (47.9% of 1 core; avoids XNU RT overrun demotion on 5.5-6.5 ms frames)
+    static constexpr uint64_t kConstraintNs = 16000000ull;  // 16.0 ms (2x computation <= period; zero XNU silent inflation)
     static constexpr int kReleasedPriority = 47;            // QOS_CLASS_USER_INTERACTIVE base prio
     static constexpr uint32_t kMaxLogLines = 24;
 
