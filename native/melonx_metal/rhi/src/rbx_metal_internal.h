@@ -325,6 +325,13 @@ struct BufferActiveRange {
     uint8_t hasWrite = 0u;
 };
 
+struct BufferInFlightSnapshot {
+    uint64_t cmdSeq = 0ull;
+    uint8_t allDirty = 0u;
+    uint8_t hasWrite = 0u;
+    std::vector<BufferActiveRange> ranges;
+};
+
 struct BufferAliasRange {
     uint64_t texHandle = 0ull;
     uint64_t start = 0ull;
@@ -332,6 +339,7 @@ struct BufferAliasRange {
 };
 
 struct BufferRecord {
+    static constexpr size_t kInFlightRangeSlots = 4u;
     id<MTLBuffer> buffer = nil;
     uint64_t sizeBytes = 0;
     uint64_t gpuAddress = 0;
@@ -342,6 +350,8 @@ struct BufferRecord {
     uint32_t lastActiveCmdTag = 0u;
     uint64_t lastUsedCmdSeq = 0u;
     uint64_t prevUsedCmdSeq = 0u;
+    uint64_t inFlightAllDirtySeq = 0ull;
+    uint64_t inFlightWriteAllDirtySeq = 0ull;
     uint64_t lastPreloadTag = 0u;
     uint64_t writeGeneration = 1u;
     uint32_t textureAliasCount = 0u;
@@ -349,10 +359,12 @@ struct BufferRecord {
     uint8_t encUseMask = 0u;
     uint8_t activeCmdAllDirty = 0u;
     uint8_t activeCmdHasWrite = 0u;
+    uint8_t inFlightSnapshotCount = 0u;
     uint64_t lastTouchedStart = 0ull;
     uint64_t lastTouchedEnd = 0ull;
     uint8_t lastTouchedWrite = 0u;
     std::vector<BufferActiveRange> activeCmdRanges;
+    std::array<BufferInFlightSnapshot, kInFlightRangeSlots> inFlightSnapshots{};
     std::vector<BufferAliasRange> textureAliasRanges;
     std::vector<uint64_t> nonAliasSourceBufTexHandles;
 };
@@ -1163,6 +1175,27 @@ inline void BumpBufferWriteGenerationLocked(
     }
 }
 
+inline void MarkBufferUntrackedInFlightLocked(BufferRecord &rec, uint64_t seq, bool isWrite) {
+    if (seq > rec.lastUsedCmdSeq) {
+        rec.lastUsedCmdSeq = seq;
+    }
+    if (seq > rec.inFlightAllDirtySeq) {
+        rec.inFlightAllDirtySeq = seq;
+    }
+    if (isWrite && seq > rec.inFlightWriteAllDirtySeq) {
+        rec.inFlightWriteAllDirtySeq = seq;
+    }
+}
+
+inline void FoldBufferInFlightSnapshotLocked(BufferRecord &rec, const BufferInFlightSnapshot &snap) {
+    if (snap.cmdSeq > rec.inFlightAllDirtySeq) {
+        rec.inFlightAllDirtySeq = snap.cmdSeq;
+    }
+    if (snap.hasWrite != 0u && snap.cmdSeq > rec.inFlightWriteAllDirtySeq) {
+        rec.inFlightWriteAllDirtySeq = snap.cmdSeq;
+    }
+}
+
 inline void TouchBufferInActiveCmdLocked(
     const DeviceContext *ctx,
     BufferRecord &rec,
@@ -1173,6 +1206,62 @@ inline void TouchBufferInActiveCmdLocked(
     bool forceAllDirty = false) {
     if (!ctx) return;
     if (rec.lastActiveCmdTag != ctx->activeCmdTag) {
+        uint64_t completedSeq = ctx->asyncState
+            ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
+            : 0ull;
+        uint8_t keep = 0u;
+        for (uint8_t i = 0u; i < rec.inFlightSnapshotCount; ++i) {
+            if (rec.inFlightSnapshots[i].cmdSeq > completedSeq) {
+                if (keep != i) {
+                    rec.inFlightSnapshots[keep] = std::move(rec.inFlightSnapshots[i]);
+                    rec.inFlightSnapshots[i].ranges.clear();
+                    rec.inFlightSnapshots[i].cmdSeq = 0ull;
+                }
+                ++keep;
+            } else {
+                rec.inFlightSnapshots[i].ranges.clear();
+                rec.inFlightSnapshots[i].cmdSeq = 0ull;
+            }
+        }
+        rec.inFlightSnapshotCount = keep;
+
+        if (rec.lastActiveCmdTag != 0u && rec.lastUsedCmdSeq > completedSeq) {
+            if (rec.activeCmdAllDirty != 0u || rec.activeCmdRanges.empty()) {
+                if (rec.lastUsedCmdSeq > rec.inFlightAllDirtySeq) {
+                    rec.inFlightAllDirtySeq = rec.lastUsedCmdSeq;
+                }
+                if (rec.activeCmdHasWrite != 0u && rec.lastUsedCmdSeq > rec.inFlightWriteAllDirtySeq) {
+                    rec.inFlightWriteAllDirtySeq = rec.lastUsedCmdSeq;
+                }
+            } else {
+                size_t dstSlot = 0u;
+                if (rec.inFlightSnapshotCount == BufferRecord::kInFlightRangeSlots) {
+                    uint64_t oldestSeq = rec.inFlightSnapshots[0].cmdSeq;
+                    for (size_t i = 1u; i < BufferRecord::kInFlightRangeSlots; ++i) {
+                        if (rec.inFlightSnapshots[i].cmdSeq < oldestSeq) {
+                            oldestSeq = rec.inFlightSnapshots[i].cmdSeq;
+                            dstSlot = i;
+                        }
+                    }
+                    FoldBufferInFlightSnapshotLocked(rec, rec.inFlightSnapshots[dstSlot]);
+                } else {
+                    dstSlot = rec.inFlightSnapshotCount++;
+                }
+                auto &snap = rec.inFlightSnapshots[dstSlot];
+                snap.cmdSeq = rec.lastUsedCmdSeq;
+                snap.allDirty = 0u;
+                snap.hasWrite = rec.activeCmdHasWrite;
+                snap.ranges.swap(rec.activeCmdRanges);
+            }
+        } else if (rec.lastActiveCmdTag == 0u && rec.lastUsedCmdSeq > completedSeq) {
+            if (rec.lastUsedCmdSeq > rec.inFlightAllDirtySeq) {
+                rec.inFlightAllDirtySeq = rec.lastUsedCmdSeq;
+            }
+            if (rec.lastUsedCmdSeq > rec.inFlightWriteAllDirtySeq) {
+                rec.inFlightWriteAllDirtySeq = rec.lastUsedCmdSeq;
+            }
+        }
+
         rec.prevUsedCmdSeq = rec.lastUsedCmdSeq;
         rec.lastActiveCmdTag = ctx->activeCmdTag;
         rec.activeCmdAllDirty = 0u;
@@ -1260,6 +1349,61 @@ inline uint64_t GetBufferInFlightCmdSeqLocked(const DeviceContext *ctx, const Bu
     return rec.lastUsedCmdSeq;
 }
 
+inline bool DoesSortedRangesOverlap(
+    const std::vector<BufferActiveRange> &ranges,
+    uint64_t offset,
+    uint64_t end,
+    bool writesOnly) {
+    auto it = std::lower_bound(
+        ranges.begin(), ranges.end(), offset,
+        [](const BufferActiveRange &r, uint64_t off) { return r.end <= off; });
+    for (; it != ranges.end() && it->start < end; ++it) {
+        if (!writesOnly || it->hasWrite != 0u) {
+            return true;
+        }
+    }
+    return false;
+}
+
+inline uint64_t GetBufferRangeInFlightCmdSeqLocked(
+    const DeviceContext *ctx,
+    const BufferRecord &rec,
+    uint64_t offset,
+    uint64_t size,
+    bool writesOnly = false) {
+    uint64_t req = writesOnly ? rec.inFlightWriteAllDirtySeq : rec.inFlightAllDirtySeq;
+    uint64_t end = (size == 0ull || offset > (UINT64_MAX - size)) ? UINT64_MAX : (offset + size);
+
+    if (rec.lastActiveCmdTag == 0u) {
+        if (rec.lastUsedCmdSeq > req) {
+            req = rec.lastUsedCmdSeq;
+        }
+    } else if (!ctx || !HasActiveCmdLocked(ctx) || rec.lastActiveCmdTag != ctx->activeCmdTag) {
+        if (rec.lastUsedCmdSeq > req) {
+            if (rec.activeCmdAllDirty != 0u || size == 0ull) {
+                if (!writesOnly || rec.activeCmdHasWrite != 0u) {
+                    req = rec.lastUsedCmdSeq;
+                }
+            } else if ((!writesOnly || rec.activeCmdHasWrite != 0u) &&
+                       DoesSortedRangesOverlap(rec.activeCmdRanges, offset, end, writesOnly)) {
+                req = rec.lastUsedCmdSeq;
+            }
+        }
+    }
+
+    for (uint8_t i = 0u; i < rec.inFlightSnapshotCount; ++i) {
+        const auto &snap = rec.inFlightSnapshots[i];
+        if (snap.cmdSeq <= req || (writesOnly && snap.hasWrite == 0u)) {
+            continue;
+        }
+        if (snap.allDirty != 0u || size == 0ull ||
+            DoesSortedRangesOverlap(snap.ranges, offset, end, writesOnly)) {
+            req = snap.cmdSeq;
+        }
+    }
+    return req;
+}
+
 inline bool DoesBufferRangeConflictActiveCmdLocked(
     const DeviceContext *ctx,
     const BufferRecord &rec,
@@ -1334,7 +1478,7 @@ inline void TouchAliasSourceBufferLocked(
         return;
     }
     if (usedPreload) {
-        bit->second.lastUsedCmdSeq = std::max(bit->second.lastUsedCmdSeq, nextSeq);
+        MarkBufferUntrackedInFlightLocked(bit->second, nextSeq, isWrite);
         bit->second.lastPreloadTag = ctx->pendingPreloadTag;
     } else {
         TouchBufferInActiveCmdLocked(

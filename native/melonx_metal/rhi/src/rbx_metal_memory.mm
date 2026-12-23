@@ -1288,7 +1288,7 @@ void SyncTextureBufferIfStaleLocked(DeviceContext *ctx, TextureRecord &rec) {
             clearStale();
             bit->second.lastPreloadTag = ctx->pendingPreloadTag;
             rec.lastPreloadTag = ctx->pendingPreloadTag;
-            bit->second.lastUsedCmdSeq = std::max(bit->second.lastUsedCmdSeq, nextSeq);
+            rbx_metal::MarkBufferUntrackedInFlightLocked(bit->second, nextSeq, /*isWrite=*/false);
             rec.lastUsedCmdSeq = std::max(rec.lastUsedCmdSeq, nextSeq);
             return;
         }
@@ -1785,7 +1785,8 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
         bool hadRenderEnc = rbx_metal::HasActiveRenderEncLocked(ctx);
         rbx_metal::BumpBufferWriteGenerationLocked(ctx, it->second);
         bool conflictsActiveCmd = rbx_metal::DoesBufferRangeConflictActiveCmdLocked(ctx, it->second, offset, size);
-        uint64_t inFlightSeq = rbx_metal::GetBufferInFlightCmdSeqLocked(ctx, it->second);
+        uint64_t inFlightSeq = rbx_metal::GetBufferRangeInFlightCmdSeqLocked(
+            ctx, it->second, offset, size, /*writesOnly=*/false);
         uint64_t completedSeq = ctx->asyncState
             ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
             : 0ull;
@@ -1853,7 +1854,7 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                             /*srcIsImmutableStaging=*/true,
                             /*dstNoQueueHazard=*/dstNoQueueHazard)) {
                         uint64_t boundSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
-                        it->second.lastUsedCmdSeq = std::max(it->second.lastUsedCmdSeq, boundSeq);
+                        rbx_metal::MarkBufferUntrackedInFlightLocked(it->second, boundSeq, /*isWrite=*/true);
                         it->second.lastPreloadTag = ctx->pendingPreloadTag;
                         return RBX_METAL_OK;
                     }
@@ -1894,7 +1895,7 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                         /*srcIsImmutableStaging=*/true,
                         /*dstNoQueueHazard=*/dstNoQueueHazard)) {
                     uint64_t boundSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
-                    it->second.lastUsedCmdSeq = std::max(it->second.lastUsedCmdSeq, boundSeq);
+                    rbx_metal::MarkBufferUntrackedInFlightLocked(it->second, boundSeq, /*isWrite=*/true);
                     it->second.lastPreloadTag = ctx->pendingPreloadTag;
                     return RBX_METAL_OK;
                 }
@@ -2157,8 +2158,8 @@ rbx_metal_status_t rbx_metal_buffer_copy_ex(
             sit->second.hostPtr && dit->second.hostPtr &&
             !srcActiveWritten && !dstConflictsActive) {
             uint64_t reqSeq = std::max(
-                rbx_metal::GetBufferInFlightCmdSeqLocked(ctx, sit->second),
-                rbx_metal::GetBufferInFlightCmdSeqLocked(ctx, dit->second));
+                rbx_metal::GetBufferRangeInFlightCmdSeqLocked(ctx, sit->second, src_offset, size, /*writesOnly=*/true),
+                rbx_metal::GetBufferRangeInFlightCmdSeqLocked(ctx, dit->second, dst_offset, size, /*writesOnly=*/false));
             uint64_t completedSeq = ctx->asyncState
                 ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
                 : 0ull;
@@ -2192,9 +2193,9 @@ rbx_metal_status_t rbx_metal_buffer_copy_ex(
                         ctx, /*preload=*/true, sit->second.buffer, src_offset, dit->second.buffer, dst_offset, size,
                         /*dstMayAliasTexture=*/rbx_metal::DoesRangeOverlapTextureAliasLocked(dit->second, dst_offset, size))) {
                     uint64_t boundSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
-                    sit->second.lastUsedCmdSeq = std::max(sit->second.lastUsedCmdSeq, boundSeq);
+                    rbx_metal::MarkBufferUntrackedInFlightLocked(sit->second, boundSeq, /*isWrite=*/false);
                     sit->second.lastPreloadTag = ctx->pendingPreloadTag;
-                    dit->second.lastUsedCmdSeq = std::max(dit->second.lastUsedCmdSeq, boundSeq);
+                    rbx_metal::MarkBufferUntrackedInFlightLocked(dit->second, boundSeq, /*isWrite=*/true);
                     dit->second.lastPreloadTag = ctx->pendingPreloadTag;
                     rbx_metal::BumpBufferWriteGenerationLocked(ctx, dit->second);
                     return RBX_METAL_OK;
@@ -3313,13 +3314,16 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
             rec.isTextureBufferFallback = isTbFallback;
             rec.countedAsSourceBufTexture = 1u;
             ctx->liveNonAliasSourceBufTextures++;
-            it->second.lastActiveCmdTag = ctx->activeCmdTag;
-            it->second.lastUsedCmdSeq = nextSeq;
+            if (usedFallbackPreload) {
+                rbx_metal::MarkBufferUntrackedInFlightLocked(it->second, nextSeq, /*isWrite=*/false);
+                it->second.lastPreloadTag = ctx->pendingPreloadTag;
+                rec.lastPreloadTag = ctx->pendingPreloadTag;
+            } else {
+                rbx_metal::TouchBufferInActiveCmdLocked(
+                    ctx, it->second, nextSeq, offset, trackedSourceSize, /*isWrite=*/false);
+            }
             rec.lastActiveCmdTag = ctx->activeCmdTag;
             rec.lastUsedCmdSeq = nextSeq;
-            if (usedFallbackPreload) {
-                rec.lastPreloadTag = ctx->pendingPreloadTag;
-            }
         }
         uint64_t estBytes = rec.estimatedBytes;
         bool registerSourceBufDep = (!isAlias && trackedSourceSize > 0ull);
