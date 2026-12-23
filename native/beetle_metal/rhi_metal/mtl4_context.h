@@ -2446,7 +2446,9 @@ public:
                               beforeEncoderStages:MTLStageDispatch
                                 visibilityOptions:MTL4VisibilityOptionDevice];
 
-                    // Step 3a: Forward fine 8x8 YCoCg refinement (cur->prev) + scene-cut counter
+                    // Step 3a+3b: Forward (cur->prev) + Backward (prev->cur, flags=3 skips cut_blocks)
+                    // fine 8x8 YCoCg refinement run concurrently (disjoint outputs fineMvBuf/cutCounterBuf vs bwdMvBuf)
+                    // sharing curLuma4/prevLuma4/coarseMvBuf in Apple GPU SLC/L2.
                     [ce setComputePipelineState:psoFine];
                     [ct setTexture:curLuma4.gpuResourceID   atIndex:0];
                     [ct setTexture:prevLuma4.gpuResourceID  atIndex:1];
@@ -2456,12 +2458,7 @@ public:
                     [ct setAddress:cutCounterBuf.gpuAddress atIndex:3];
                     [ce dispatchThreadgroups:MTLSizeMake(fineBx, fineBy, 1)
                        threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
-                    [ce barrierAfterEncoderStages:MTLStageDispatch
-                              beforeEncoderStages:MTLStageDispatch
-                                visibilityOptions:MTL4VisibilityOptionDevice];
 
-                    // Step 3b: Backward fine 8x8 YCoCg flow (prev->cur) for occlusion/disocclusion confidence
-                    [ce setComputePipelineState:psoFine];
                     [ct setTexture:prevLuma4.gpuResourceID  atIndex:0];
                     [ct setTexture:curLuma4.gpuResourceID   atIndex:1];
                     [ct setAddress:bwdFineAddr              atIndex:0];
@@ -2498,12 +2495,11 @@ public:
                     [ct setTexture:curLuma4.gpuResourceID   atIndex:1];
                     [ct setTexture:prevLuma4.gpuResourceID  atIndex:2];
                     [ct setTexture:confTex.gpuResourceID    atIndex:3];
+                    // Step 5+6: Upsample + optional PGXP Depth downsample run concurrently
+                    // (disjoint resources: motionTex/confTex/sceneCutBuf vs srcDepth->dstDepth).
                     [ce dispatchThreadgroups:lumaGroups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
 
                     if (doDepth) {
-                        [ce barrierAfterEncoderStages:MTLStageDispatch
-                                  beforeEncoderStages:MTLStageDispatch
-                                    visibilityOptions:MTL4VisibilityOptionDevice];
                         [ce setComputePipelineState:psoDepth];
                         [ct setTexture:srcDepth.gpuResourceID atIndex:0];
                         [ct setTexture:dstDepth.gpuResourceID atIndex:1];

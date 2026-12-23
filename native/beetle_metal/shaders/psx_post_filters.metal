@@ -2156,9 +2156,12 @@ static inline float fi_corner_photo_err(
     return float(e);
 }
 
-static inline float2 fi_sample_grid_bilinear(
+static inline float2 fi_sample_grid_bilinear_cached(
     device const float2* grid,
     int gx, int gy,
+    const threadgroup float2* tg_grid,
+    int tg_dim,
+    int2 tg_lo,
     float2 q_px,
     float inv_block_size)
 {
@@ -2167,10 +2170,23 @@ static inline float2 fi_sample_grid_bilinear(
     int2 p0 = clamp(int2(floor(fp)), int2(0), maxG);
     int2 p1 = min(p0 + 1, maxG);
     float2 fr = clamp(fp - float2(p0), 0.0f, 1.0f);
-    float2 a = grid[p0.y * gx + p0.x];
-    float2 b = grid[p0.y * gx + p1.x];
-    float2 c = grid[p1.y * gx + p0.x];
-    float2 d = grid[p1.y * gx + p1.x];
+    int2 tg_hi = tg_lo + int2(tg_dim - 1);
+    float2 a, b, c, d;
+    if (p0.x >= tg_lo.x && p1.x <= tg_hi.x && p0.y >= tg_lo.y && p1.y <= tg_hi.y) {
+        int2 q0 = p0 - tg_lo;
+        int2 q1 = p1 - tg_lo;
+        int r0 = q0.y * tg_dim;
+        int r1 = q1.y * tg_dim;
+        a = tg_grid[r0 + q0.x];
+        b = tg_grid[r0 + q1.x];
+        c = tg_grid[r1 + q0.x];
+        d = tg_grid[r1 + q1.x];
+    } else {
+        a = grid[p0.y * gx + p0.x];
+        b = grid[p0.y * gx + p1.x];
+        c = grid[p1.y * gx + p0.x];
+        d = grid[p1.y * gx + p1.x];
+    }
     return mix(mix(a, b, fr.x), mix(c, d, fr.x), fr.y);
 }
 
@@ -2201,20 +2217,33 @@ kernel void psx_fi_upsample_mv_comp(
 
     threadgroup float2 raw_mv[8][8];
     threadgroup float2 filt_mv[6][6];
+    threadgroup float2 tg_bwd[36];
     threadgroup half4  tg_cur[18][18];
     threadgroup half   tg_diff[18][18];
 
+    int bx8i = int(up.fine8_grid.x);
+    int by8i = int(up.fine8_grid.y);
     int2 maxB4 = int2(max(int(bx4), 1) - 1, max(int(by4), 1) - 1);
+    int2 maxB8 = int2(max(bx8i, 1) - 1, max(by8i, 1) - 1);
     int2 maxP  = int2(max(int(mw), 1) - 1,  max(int(mh), 1) - 1);
     int2 baseB = int2(tg) * 4;
+    int2 lo4   = baseB - int2(2, 2);
+    int2 lo8   = int2(tg) * 2 - int2(2, 2);
 
-    // Stage 1: Cooperatively load 8x8 raw 4x4-block MVs and 18x18 YCoCg/diff halo
+    // Stage 1: Cooperatively load 8x8 raw 4x4-block MVs, 6x6 backward 8x8-block MVs, and 18x18 YCoCg/diff halo
     // (all 256 threads participate before any gid bounds return to keep barriers uniform).
     if (li < 64u) {
         uint ry = li >> 3u;
         uint rx = li & 7u;
-        int2 cb = clamp(baseB + int2(int(rx) - 2, int(ry) - 2), int2(0), maxB4);
+        int2 cb = clamp(lo4 + int2(int(rx), int(ry)), int2(0), maxB4);
         raw_mv[ry][rx] = fine4_mv[cb.y * int(bx4) + cb.x];
+    }
+    if (li >= 64u && li < 100u) {
+        uint bi = li - 64u;
+        uint by = bi / 6u;
+        uint bx = bi - by * 6u;
+        int2 cb8 = clamp(lo8 + int2(int(bx), int(by)), int2(0), maxB8);
+        tg_bwd[bi] = bwd_mv[cb8.y * bx8i + cb8.x];
     }
     constexpr sampler s_near(coord::pixel, address::clamp_to_edge, filter::nearest);
     int2 baseP = int2(tg) * 16 - int2(1, 1);
@@ -2373,10 +2402,9 @@ kernel void psx_fi_upsample_mv_comp(
         mv = (w00 * v00 + w10 * v10 + w01 * v01 + w11 * v11) / (w00 + w10 + w01 + w11);
     }
 
-    // Bidirectional forward-backward consistency check (cur->prev vs prev->cur)
-    int bx8i = int(up.fine8_grid.x);
-    int by8i = int(up.fine8_grid.y);
-    float2 mv_b_at_prev = fi_sample_grid_bilinear(bwd_mv, bx8i, by8i, gid_c + mv, 0.125f);
+    // Bidirectional forward-backward consistency check (cur->prev vs prev->cur) using threadgroup-cached tiles
+    float2 mv_b_here = fi_sample_grid_bilinear_cached(bwd_mv, bx8i, by8i, tg_bwd, 6, lo8, gid_c, 0.125f);
+    float2 mv_b_at_prev = fi_sample_grid_bilinear_cached(bwd_mv, bx8i, by8i, tg_bwd, 6, lo8, gid_c + mv, 0.125f);
     float fb_err_cur = length(mv + mv_b_at_prev);
     float fb_tol_cur = max(1.75f, 0.28f * (length(mv) + length(mv_b_at_prev)));
     half disocc_cur = saturate(half((fb_err_cur - fb_tol_cur) * 0.35f));
@@ -2387,15 +2415,13 @@ kernel void psx_fi_upsample_mv_comp(
         float e_z  = fi_corner_photo_err(prev_l4, gid_c, c0, cx, cy, float2(0.0f));
         if (e_z < e_mv * 0.5f) {
             mv = float2(0.0f);
-            mv_b_at_prev = fi_sample_grid_bilinear(bwd_mv, bx8i, by8i, gid_c, 0.125f);
-            fb_err_cur = length(mv_b_at_prev);
+            fb_err_cur = length(mv_b_here);
             fb_tol_cur = max(1.75f, 0.28f * fb_err_cur);
             disocc_cur = saturate(half((fb_err_cur - fb_tol_cur) * 0.35f));
         }
     }
 
-    float2 mv_b_here = fi_sample_grid_bilinear(bwd_mv, bx8i, by8i, gid_c, 0.125f);
-    float2 mv_f_at_cur = fi_sample_grid_bilinear(fine4_mv, int(bx4), int(by4), gid_c + mv_b_here, 0.25f);
+    float2 mv_f_at_cur = fi_sample_grid_bilinear_cached(fine4_mv, int(bx4), int(by4), &raw_mv[0][0], 8, lo4, gid_c + mv_b_here, 0.25f);
     float fb_err_prev = length(mv_b_here + mv_f_at_cur);
     float fb_tol_prev = max(1.75f, 0.28f * (length(mv_b_here) + length(mv_f_at_cur)));
     half occ_prev = saturate(half((fb_err_prev - fb_tol_prev) * 0.35f));
