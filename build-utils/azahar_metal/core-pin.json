@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 51175679442,
-  "job": 158056700974,
+  "run": 51270515163,
+  "job": 158373925926,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17597685554,
-  "name": "AzaharMetalCore-241ff419cb9120797a0d302cba97c61a2b4d38d2",
-  "bytes": 8175586,
-  "sha256": "c679d4ea1d43559642f68ba72bde6abc20e5e2d976579b73148af10eb56e2d99",
-  "expiresAt": "2027-01-05T21:38:04Z",
+  "artifact": 17636127673,
+  "name": "AzaharMetalCore-5a5fa25af8402c75c235a5907e94c269b4b5a57f",
+  "bytes": 8181753,
+  "sha256": "9165bead0dfd9e1fdfe67cd92519e41dd2ac71b3c38f1c76527d867acdf38194",
+  "expiresAt": "2027-01-06T06:58:44Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "bf334412cc98d8741f552c749d79b7611584ffb111045e89068fde42da34522f",
-      "bytes": 31757824
+      "sha256": "bae6d1bc557481b01ed8248bb21f0791e427616fd72b62c0b60487dca8b47d84",
+      "bytes": 31775376
     }
   },
   "metallib": {
     "sha256": "870c8cf66b73bc98f77168033657717a38d6a5a54a831a322cb7761c2115a0be",
     "bytes": 144806
   },
-  "packagedFingerprint": "8c618db8e0b534756c3f9da8104d571f8fb65aa3c4b9422797149cf5442a8eda",
+  "packagedFingerprint": "34cc4ac0fae7e05e9ec18fbd0a0af844c26445ddadf2f3b8030a5feb009bce10",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 51141129028,
-    "artifact": 17583605069,
-    "packagedFingerprint": "fc9f9976d67a5c6d1a4990d39511d5e1904519cb7393b5423f5571cdec74407e",
-    "reason": "rc68: fix custom_textures disabling opaque-texture constant alpha + fold constant-alpha/blend states for TBDR HSR + temp zero-flush 1/128 pass/blend/fbc/clear attribution probe"
+    "run": 51175679442,
+    "artifact": 17597685554,
+    "packagedFingerprint": "8c618db8e0b534756c3f9da8104d571f8fb65aa3c4b9422797149cf5442a8eda",
+    "reason": "rc69: revert temp rc68 pica probe, discard loadAction on proven full-target opaque quads, zero-copy feedback ping-pong on full-target opaque feedback draws (Seg 70)"
   }
 }
