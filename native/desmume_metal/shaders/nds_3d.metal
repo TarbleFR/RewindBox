@@ -733,3 +733,305 @@ kernel void nds3d_post_copy_fast(
         }
     }
 }
+
+// ============================================================================
+// GPU Compute xBRZ 2x / 4x Texture Upscaler (runs once per cached 3D texture)
+// Authentic perceptual YCbCr + alpha-aware 5x5 edge-directed xBRZ with
+// premultiplied alpha blending (zero dark cutout halos) and 1-bit alpha snap.
+// ============================================================================
+
+struct Nds3DXbrzParams {
+    uint srcW;
+    uint srcH;
+    uint singleBitAlpha;
+    uint pad0;
+};
+
+static inline half4 xbrz_load_px(const device uchar4* src, int x, int y, int w, int h) {
+    const int cx = clamp(x, 0, w - 1);
+    const int cy = clamp(y, 0, h - 1);
+    return half4(float4(src[uint(cy) * uint(w) + uint(cx)]) * (1.0f / 255.0f));
+}
+
+static inline float xbrz_color_dist(half4 a, half4 b) {
+    const float da = abs(float(a.a) - float(b.a));
+    // Keep fully transparent pixels strictly separate from opaque ones so cutout edges never bleed.
+    if ((a.a < 0.004h) != (b.a < 0.004h)) {
+        return 1.5f + da;
+    }
+    if (a.a < 0.004h && b.a < 0.004h) {
+        return 0.0f;
+    }
+    const float3 d = float3(a.rgb) - float3(b.rgb);
+    const float y  =  0.2627f * d.r + 0.6780f * d.g + 0.0593f * d.b;
+    const float cb = (d.b - y) * 0.5315f;
+    const float cr = (d.r - y) * 0.6781f;
+    return sqrt(y * y + cb * cb + cr * cr) + da * 1.25f;
+}
+
+static inline bool xbrz_color_eq(half4 a, half4 b) {
+    return xbrz_color_dist(a, b) < (30.0f / 255.0f);
+}
+
+static inline half4 xbrz_blend_px(half4 dst, half4 src, half w, bool singleBitAlpha) {
+    if (w <= 0.001h) return dst;
+    if (w >= 0.999h) return src;
+    const half outA = mix(dst.a, src.a, w);
+    if (outA < 0.004h) return half4(0.0h);
+    const half3 premul = mix(dst.rgb * dst.a, src.rgb * src.a, w);
+    const half3 rgb = clamp(premul / outA, half3(0.0h), half3(1.0h));
+    if (singleBitAlpha) {
+        return (outA >= 0.5h) ? half4(rgb, 1.0h) : half4(0.0h);
+    }
+    return half4(rgb, clamp(outA, 0.0h, 1.0h));
+}
+
+// Evaluates bottom-right corner blend mode of center pixel `e` in its rotated 5x5 frame:
+//   0 = none, 1 = 45-deg diagonal, 2 = shallow 2:1, 3 = steep 2:1, 4 = shallow+steep, 5 = gentle corner
+static inline uint xbrz_corner_mode(
+    half4 b, half4 c,
+    half4 d, half4 e, half4 f, half4 f4,
+    half4 g, half4 h, half4 i, half4 i4,
+    half4 h5, half4 i5) {
+    if ((xbrz_color_eq(e, f) && xbrz_color_eq(h, i)) ||
+        (xbrz_color_eq(e, h) && xbrz_color_eq(f, i))) {
+        return 0u;
+    }
+    const float jg = xbrz_color_dist(f, b) + xbrz_color_dist(f, i4) +
+                     xbrz_color_dist(h, d) + xbrz_color_dist(h, i5) +
+                     4.0f * xbrz_color_dist(e, i);
+    const float k  = xbrz_color_dist(e, c) + xbrz_color_dist(e, g) +
+                     xbrz_color_dist(i, f4) + xbrz_color_dist(i, h5) +
+                     4.0f * xbrz_color_dist(f, h);
+    if (k >= jg) {
+        return 0u;
+    }
+    const bool dominant = (jg > 3.6f * k);
+    const bool doLine = dominant || (!xbrz_color_eq(e, f) && !xbrz_color_eq(e, h) &&
+                                     !(xbrz_color_eq(f, b) && xbrz_color_eq(f, c)) &&
+                                     !(xbrz_color_eq(h, d) && xbrz_color_eq(h, g)));
+    if (!doLine) {
+        return 5u;
+    }
+    const float distFG = xbrz_color_dist(f, g);
+    const float distHC = xbrz_color_dist(h, c);
+    const bool shallow = (2.2f * distFG <= distHC) && !xbrz_color_eq(e, g) && !xbrz_color_eq(d, g);
+    const bool steep   = (2.2f * distHC <= distFG) && !xbrz_color_eq(e, c) && !xbrz_color_eq(b, c);
+    if (shallow && steep) return 4u;
+    if (shallow) return 2u;
+    if (steep) return 3u;
+    return 1u;
+}
+
+static inline void xbrz_blend_2x_cell(thread half4 out[2][2], uint rot, uint rr, uint cc,
+                                      half4 px, half w, bool sba) {
+    uint dr = rr;
+    uint dc = cc;
+    if (rot == 1u) { dr = 1u - cc; dc = rr; }
+    else if (rot == 2u) { dr = 1u - rr; dc = 1u - cc; }
+    else if (rot == 3u) { dr = cc; dc = 1u - rr; }
+    out[dr][dc] = xbrz_blend_px(out[dr][dc], px, w, sba);
+}
+
+static inline void xbrz_apply_2x_corner(thread half4 out[2][2], uint rot, uint mode,
+                                        half4 px, bool sba) {
+    if (mode == 0u) return;
+    if (mode == 5u) {
+        xbrz_blend_2x_cell(out, rot, 1u, 1u, px, 0.212h, sba);
+    } else if (mode == 1u) {
+        xbrz_blend_2x_cell(out, rot, 1u, 1u, px, 0.5h, sba);
+    } else if (mode == 2u) {
+        xbrz_blend_2x_cell(out, rot, 1u, 1u, px, 0.75h, sba);
+        xbrz_blend_2x_cell(out, rot, 1u, 0u, px, 0.25h, sba);
+    } else if (mode == 3u) {
+        xbrz_blend_2x_cell(out, rot, 1u, 1u, px, 0.75h, sba);
+        xbrz_blend_2x_cell(out, rot, 0u, 1u, px, 0.25h, sba);
+    } else {
+        xbrz_blend_2x_cell(out, rot, 1u, 1u, px, 0.875h, sba);
+        xbrz_blend_2x_cell(out, rot, 1u, 0u, px, 0.25h, sba);
+        xbrz_blend_2x_cell(out, rot, 0u, 1u, px, 0.25h, sba);
+    }
+}
+
+static inline void xbrz_blend_4x_cell(thread half4 out[4][4], uint rot, uint rr, uint cc,
+                                      half4 px, half w, bool sba) {
+    uint dr = rr;
+    uint dc = cc;
+    if (rot == 1u) { dr = 3u - cc; dc = rr; }
+    else if (rot == 2u) { dr = 3u - rr; dc = 3u - cc; }
+    else if (rot == 3u) { dr = cc; dc = 3u - rr; }
+    out[dr][dc] = xbrz_blend_px(out[dr][dc], px, w, sba);
+}
+
+static inline void xbrz_apply_4x_corner(thread half4 out[4][4], uint rot, uint mode,
+                                        half4 px, bool sba) {
+    if (mode == 0u) return;
+    if (mode == 5u) {
+        xbrz_blend_4x_cell(out, rot, 3u, 3u, px, 68.0h / 255.0h, sba);
+    } else if (mode == 1u) {
+        xbrz_blend_4x_cell(out, rot, 3u, 3u, px, 1.0h, sba);
+        xbrz_blend_4x_cell(out, rot, 2u, 3u, px, 0.5h, sba);
+        xbrz_blend_4x_cell(out, rot, 3u, 2u, px, 0.5h, sba);
+    } else if (mode == 2u) {
+        xbrz_blend_4x_cell(out, rot, 3u, 0u, px, 0.25h, sba);
+        xbrz_blend_4x_cell(out, rot, 3u, 1u, px, 0.75h, sba);
+        xbrz_blend_4x_cell(out, rot, 3u, 2u, px, 1.0h, sba);
+        xbrz_blend_4x_cell(out, rot, 3u, 3u, px, 1.0h, sba);
+        xbrz_blend_4x_cell(out, rot, 2u, 2u, px, 0.25h, sba);
+        xbrz_blend_4x_cell(out, rot, 2u, 3u, px, 0.75h, sba);
+    } else if (mode == 3u) {
+        xbrz_blend_4x_cell(out, rot, 0u, 3u, px, 0.25h, sba);
+        xbrz_blend_4x_cell(out, rot, 1u, 3u, px, 0.75h, sba);
+        xbrz_blend_4x_cell(out, rot, 2u, 3u, px, 1.0h, sba);
+        xbrz_blend_4x_cell(out, rot, 3u, 3u, px, 1.0h, sba);
+        xbrz_blend_4x_cell(out, rot, 2u, 2u, px, 0.25h, sba);
+        xbrz_blend_4x_cell(out, rot, 3u, 2u, px, 0.75h, sba);
+    } else {
+        xbrz_blend_4x_cell(out, rot, 3u, 0u, px, 0.25h, sba);
+        xbrz_blend_4x_cell(out, rot, 3u, 1u, px, 0.75h, sba);
+        xbrz_blend_4x_cell(out, rot, 0u, 3u, px, 0.25h, sba);
+        xbrz_blend_4x_cell(out, rot, 1u, 3u, px, 0.75h, sba);
+        xbrz_blend_4x_cell(out, rot, 2u, 2u, px, 0.25h, sba);
+        xbrz_blend_4x_cell(out, rot, 2u, 3u, px, 1.0h, sba);
+        xbrz_blend_4x_cell(out, rot, 3u, 2u, px, 1.0h, sba);
+        xbrz_blend_4x_cell(out, rot, 3u, 3u, px, 1.0h, sba);
+    }
+}
+
+kernel void nds3d_xbrz_2x(
+    const device uchar4*           srcBuf [[buffer(0)]],
+    constant Nds3DXbrzParams&      p      [[buffer(1)]],
+    texture2d<half, access::write> outTex [[texture(0)]],
+    uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= p.srcW || gid.y >= p.srcH) return;
+    const int x = int(gid.x);
+    const int y = int(gid.y);
+    const int w = int(p.srcW);
+    const int h = int(p.srcH);
+    const bool sba = (p.singleBitAlpha != 0u);
+
+    const half4 A1 = xbrz_load_px(srcBuf, x - 1, y - 2, w, h);
+    const half4 B1 = xbrz_load_px(srcBuf, x,     y - 2, w, h);
+    const half4 C1 = xbrz_load_px(srcBuf, x + 1, y - 2, w, h);
+    const half4 A0 = xbrz_load_px(srcBuf, x - 2, y - 1, w, h);
+    const half4 A  = xbrz_load_px(srcBuf, x - 1, y - 1, w, h);
+    const half4 B  = xbrz_load_px(srcBuf, x,     y - 1, w, h);
+    const half4 C  = xbrz_load_px(srcBuf, x + 1, y - 1, w, h);
+    const half4 C4 = xbrz_load_px(srcBuf, x + 2, y - 1, w, h);
+    const half4 D0 = xbrz_load_px(srcBuf, x - 2, y,     w, h);
+    const half4 D  = xbrz_load_px(srcBuf, x - 1, y,     w, h);
+    const half4 E  = xbrz_load_px(srcBuf, x,     y,     w, h);
+    const half4 F  = xbrz_load_px(srcBuf, x + 1, y,     w, h);
+    const half4 F4 = xbrz_load_px(srcBuf, x + 2, y,     w, h);
+    const half4 G0 = xbrz_load_px(srcBuf, x - 2, y + 1, w, h);
+    const half4 G  = xbrz_load_px(srcBuf, x - 1, y + 1, w, h);
+    const half4 H  = xbrz_load_px(srcBuf, x,     y + 1, w, h);
+    const half4 I  = xbrz_load_px(srcBuf, x + 1, y + 1, w, h);
+    const half4 I4 = xbrz_load_px(srcBuf, x + 2, y + 1, w, h);
+    const half4 G5 = xbrz_load_px(srcBuf, x - 1, y + 2, w, h);
+    const half4 H5 = xbrz_load_px(srcBuf, x,     y + 2, w, h);
+    const half4 I5 = xbrz_load_px(srcBuf, x + 1, y + 2, w, h);
+
+    half4 out[2][2] = { { E, E }, { E, E } };
+
+    // Rot 0 (BR): E vs (F, H)
+    const uint m0 = xbrz_corner_mode(B, C, D, E, F, F4, G, H, I, I4, H5, I5);
+    if (m0 != 0u) {
+        const half4 px = (xbrz_color_dist(E, F) <= xbrz_color_dist(E, H)) ? F : H;
+        xbrz_apply_2x_corner(out, 0u, m0, px, sba);
+    }
+    // Rot 1 (TR): 90 deg CCW -> (d=H, e=E, f=B, h=F, b=D, c=A, g=I, i=C, f4=B1, i4=C1, h5=F4, i5=C4)
+    const uint m1 = xbrz_corner_mode(D, A, H, E, B, B1, I, F, C, C1, F4, C4);
+    if (m1 != 0u) {
+        const half4 px = (xbrz_color_dist(E, B) <= xbrz_color_dist(E, F)) ? B : F;
+        xbrz_apply_2x_corner(out, 1u, m1, px, sba);
+    }
+    // Rot 2 (TL): 180 deg -> (b=H, c=G, d=F, e=E, f=D, f4=D0, g=C, h=B, i=A, i4=A0, h5=B1, i5=A1)
+    const uint m2 = xbrz_corner_mode(H, G, F, E, D, D0, C, B, A, A0, B1, A1);
+    if (m2 != 0u) {
+        const half4 px = (xbrz_color_dist(E, D) <= xbrz_color_dist(E, B)) ? D : B;
+        xbrz_apply_2x_corner(out, 2u, m2, px, sba);
+    }
+    // Rot 3 (BL): 90 deg CW -> (b=F, c=I, d=B, e=E, f=H, f4=H5, g=A, h=D, i=G, i4=G5, h5=D0, i5=G0)
+    const uint m3 = xbrz_corner_mode(F, I, B, E, H, H5, A, D, G, G5, D0, G0);
+    if (m3 != 0u) {
+        const half4 px = (xbrz_color_dist(E, H) <= xbrz_color_dist(E, D)) ? H : D;
+        xbrz_apply_2x_corner(out, 3u, m3, px, sba);
+    }
+
+    const uint2 base = gid * 2u;
+    outTex.write(out[0][0], base + uint2(0u, 0u));
+    outTex.write(out[0][1], base + uint2(1u, 0u));
+    outTex.write(out[1][0], base + uint2(0u, 1u));
+    outTex.write(out[1][1], base + uint2(1u, 1u));
+}
+
+kernel void nds3d_xbrz_4x(
+    const device uchar4*           srcBuf [[buffer(0)]],
+    constant Nds3DXbrzParams&      p      [[buffer(1)]],
+    texture2d<half, access::write> outTex [[texture(0)]],
+    uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= p.srcW || gid.y >= p.srcH) return;
+    const int x = int(gid.x);
+    const int y = int(gid.y);
+    const int w = int(p.srcW);
+    const int h = int(p.srcH);
+    const bool sba = (p.singleBitAlpha != 0u);
+
+    const half4 A1 = xbrz_load_px(srcBuf, x - 1, y - 2, w, h);
+    const half4 B1 = xbrz_load_px(srcBuf, x,     y - 2, w, h);
+    const half4 C1 = xbrz_load_px(srcBuf, x + 1, y - 2, w, h);
+    const half4 A0 = xbrz_load_px(srcBuf, x - 2, y - 1, w, h);
+    const half4 A  = xbrz_load_px(srcBuf, x - 1, y - 1, w, h);
+    const half4 B  = xbrz_load_px(srcBuf, x,     y - 1, w, h);
+    const half4 C  = xbrz_load_px(srcBuf, x + 1, y - 1, w, h);
+    const half4 C4 = xbrz_load_px(srcBuf, x + 2, y - 1, w, h);
+    const half4 D0 = xbrz_load_px(srcBuf, x - 2, y,     w, h);
+    const half4 D  = xbrz_load_px(srcBuf, x - 1, y,     w, h);
+    const half4 E  = xbrz_load_px(srcBuf, x,     y,     w, h);
+    const half4 F  = xbrz_load_px(srcBuf, x + 1, y,     w, h);
+    const half4 F4 = xbrz_load_px(srcBuf, x + 2, y,     w, h);
+    const half4 G0 = xbrz_load_px(srcBuf, x - 2, y + 1, w, h);
+    const half4 G  = xbrz_load_px(srcBuf, x - 1, y + 1, w, h);
+    const half4 H  = xbrz_load_px(srcBuf, x,     y + 1, w, h);
+    const half4 I  = xbrz_load_px(srcBuf, x + 1, y + 1, w, h);
+    const half4 I4 = xbrz_load_px(srcBuf, x + 2, y + 1, w, h);
+    const half4 G5 = xbrz_load_px(srcBuf, x - 1, y + 2, w, h);
+    const half4 H5 = xbrz_load_px(srcBuf, x,     y + 2, w, h);
+    const half4 I5 = xbrz_load_px(srcBuf, x + 1, y + 2, w, h);
+
+    half4 out[4][4];
+    for (uint r = 0u; r < 4u; ++r) {
+        for (uint c = 0u; c < 4u; ++c) {
+            out[r][c] = E;
+        }
+    }
+
+    const uint m0 = xbrz_corner_mode(B, C, D, E, F, F4, G, H, I, I4, H5, I5);
+    if (m0 != 0u) {
+        const half4 px = (xbrz_color_dist(E, F) <= xbrz_color_dist(E, H)) ? F : H;
+        xbrz_apply_4x_corner(out, 0u, m0, px, sba);
+    }
+    const uint m1 = xbrz_corner_mode(D, A, H, E, B, B1, I, F, C, C1, F4, C4);
+    if (m1 != 0u) {
+        const half4 px = (xbrz_color_dist(E, B) <= xbrz_color_dist(E, F)) ? B : F;
+        xbrz_apply_4x_corner(out, 1u, m1, px, sba);
+    }
+    const uint m2 = xbrz_corner_mode(H, G, F, E, D, D0, C, B, A, A0, B1, A1);
+    if (m2 != 0u) {
+        const half4 px = (xbrz_color_dist(E, D) <= xbrz_color_dist(E, B)) ? D : B;
+        xbrz_apply_4x_corner(out, 2u, m2, px, sba);
+    }
+    const uint m3 = xbrz_corner_mode(F, I, B, E, H, H5, A, D, G, G5, D0, G0);
+    if (m3 != 0u) {
+        const half4 px = (xbrz_color_dist(E, H) <= xbrz_color_dist(E, D)) ? H : D;
+        xbrz_apply_4x_corner(out, 3u, m3, px, sba);
+    }
+
+    const uint2 base = gid * 4u;
+    for (uint r = 0u; r < 4u; ++r) {
+        for (uint c = 0u; c < 4u; ++c) {
+            outTex.write(out[r][c], base + uint2(c, r));
+        }
+    }
+}

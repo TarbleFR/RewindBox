@@ -89,8 +89,26 @@ struct CachedMetalTex {
     uint32_t width = 0;
     uint32_t height = 0;
     uint32_t scale = 1;
+    uint64_t gpuBytes = 0;
     uint64_t lastUsedFrame = 0;
     bool isOpaque = false;
+};
+
+struct alignas(16) Nds3DXbrzParams {
+    uint32_t srcW = 0;
+    uint32_t srcH = 0;
+    uint32_t singleBitAlpha = 0;
+    uint32_t pad0 = 0;
+};
+static_assert(sizeof(Nds3DXbrzParams) == 16, "Nds3DXbrzParams must match MSL layout");
+
+struct PendingTexUpscale {
+    id<MTLTexture> dstTex = nil;
+    size_t paramsOffset = 0;
+    size_t pixelsOffset = 0;
+    uint32_t srcW = 0;
+    uint32_t srcH = 0;
+    uint32_t scale = 2;
 };
 
 class MetalRender3D;
@@ -150,6 +168,7 @@ public:
         ReleaseTargets();
         for (int i = 0; i < 2; ++i) {
             if (vertexBuf_[i] && gRuntime) gRuntime->UntrackAndDeferRelease(vertexBuf_[i]);
+            if (texStageBuf_[i] && gRuntime) gRuntime->UntrackAndDeferRelease(texStageBuf_[i]);
             if (clearColorTex_[i] && gRuntime) gRuntime->UntrackAndDeferRelease(clearColorTex_[i]);
             if (clearDepthTex_[i] && gRuntime) gRuntime->UntrackAndDeferRelease(clearDepthTex_[i]);
             if (clearFogTex_[i] && gRuntime) gRuntime->UntrackAndDeferRelease(clearFogTex_[i]);
@@ -547,8 +566,9 @@ public:
         CommonSettings.GFX3D_EdgeMark = s.edgeMarking;
         CommonSettings.GFX3D_Fog = s.fogEnabled;
         CommonSettings.GFX3D_Renderer_TextureSmoothing = s.textureSmoothing;
-        // MetalRender3D unpacks textures directly; keep CPU xBRZ scaling at 1 so Render3D
-        // never allocates/leaks a dead 16-64 MiB _textureUpscaleBuffer.
+        // MetalRender3D upscales textures directly on GPU via compute xBRZ when textureScaling > 1;
+        // keep CPU xBRZ scaling at 1 so Render3D never allocates/leaks a dead 16-64 MiB _textureUpscaleBuffer.
+        activeTexScale_ = (s.textureScaling == 2u || s.textureScaling == 4u) ? s.textureScaling : 1u;
         CommonSettings.GFX3D_Renderer_TextureScalingFactor = 1;
         return Render3D::ApplyRenderingSettings(renderState);
     }
@@ -581,8 +601,10 @@ public:
         EnsureTargets(_framebufferWidth, _framebufferHeight);
         drawSlot_ = hasValidDisp_ ? (1u - dispSlot_) : 0u;
         // Wait ONLY if this exact drawSlot_ (2 frames ago) is still active on queue3D,
-        // ensuring vertexBuf_[drawSlot_], clear*Tex_[drawSlot_], and altTexture are safe to write.
+        // ensuring vertexBuf_[drawSlot_], texStageBuf_[drawSlot_], clear*Tex_[drawSlot_], and altTexture are safe to write.
         gRuntime->Wait3DSlot(drawSlot_, 250u);
+        pendingTexUpscales_.clear();
+        texStageOffset_[drawSlot_] = 0;
 
         frameCounter_++;
         _clippedPolyList = engine.clippedPolyList;
@@ -591,6 +613,9 @@ public:
         gLastPolyCount.store(uint32_t(_clippedPolyCount), std::memory_order_relaxed);
 
         ApplyRenderingSettings(engine.renderState);
+        if (activeTexScale_ == 1u && (texStageBuf_[0] || texStageBuf_[1])) {
+            ReclaimIdleTexStageBuffers();
+        }
         SetTextureProcessingProperties();
 
         std::memset(&uniforms_, 0, sizeof(uniforms_));
@@ -1102,6 +1127,35 @@ public:
             if (pkt.useMetal4 && pkt.m4CmdBuf && uSlice.cpuPtr) {
                 if (@available(iOS 26.0, *)) {
                     id<MTL4CommandBuffer> cb4 = pkt.m4CmdBuf;
+                    if (!pendingTexUpscales_.empty() && texStageBuf_[slot]) {
+                        id<MTL4ComputeCommandEncoder> uenc = [cb4 computeCommandEncoder];
+                        if (uenc) {
+                            uenc.label = @"DesmumeMetal.3D.TexXbrz4";
+                            id<MTL4ArgumentTable> tc = pkt.m4ArgTableC;
+                            [uenc setArgumentTable:tc];
+                            id<MTLComputePipelineState> lastUpscalePso = nil;
+                            const uint64_t stageBase = texStageBuf_[slot].gpuAddress;
+                            for (const PendingTexUpscale& job : pendingTexUpscales_) {
+                                id<MTLComputePipelineState> pso = (job.scale == 4u) ? xbrz4xPso_ : xbrz2xPso_;
+                                if (!pso || !job.dstTex) continue;
+                                if (pso != lastUpscalePso) {
+                                    [uenc setComputePipelineState:pso];
+                                    lastUpscalePso = pso;
+                                }
+                                [tc setAddress:(stageBase + job.pixelsOffset) atIndex:0];
+                                [tc setAddress:(stageBase + job.paramsOffset) atIndex:1];
+                                [tc setTexture:job.dstTex.gpuResourceID atIndex:0];
+                                [uenc dispatchThreadgroups:MTLSizeMake((job.srcW + 7u) / 8u, (job.srcH + 7u) / 8u, 1)
+                                     threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+                            }
+                            [uenc barrierAfterStages:MTLStageDispatch
+                                   beforeQueueStages:MTLStageFragment
+                                   visibilityOptions:MTL4VisibilityOptionDevice];
+                            [uenc endEncoding];
+                        }
+                        pendingTexUpscales_.clear();
+                    }
+
                     MTL4RenderPassDescriptor* rp = [MTL4RenderPassDescriptor new];
                     rp.colorAttachments[0].texture = cTex;
                     rp.colorAttachments[0].loadAction = MTLLoadActionClear;
@@ -1331,6 +1385,30 @@ public:
 #endif
             // Metal 3 fallback path
             if (pkt.m3CmdBuf) {
+                if (!pendingTexUpscales_.empty() && texStageBuf_[slot]) {
+                    id<MTLComputeCommandEncoder> uenc = [pkt.m3CmdBuf computeCommandEncoder];
+                    if (uenc) {
+                        uenc.label = @"DesmumeMetal.3D.TexXbrz3";
+                        id<MTLComputePipelineState> lastUpscalePso = nil;
+                        id<MTLBuffer> stageBuf = texStageBuf_[slot];
+                        for (const PendingTexUpscale& job : pendingTexUpscales_) {
+                            id<MTLComputePipelineState> pso = (job.scale == 4u) ? xbrz4xPso_ : xbrz2xPso_;
+                            if (!pso || !job.dstTex) continue;
+                            if (pso != lastUpscalePso) {
+                                [uenc setComputePipelineState:pso];
+                                lastUpscalePso = pso;
+                            }
+                            [uenc setBuffer:stageBuf offset:job.pixelsOffset atIndex:0];
+                            [uenc setBuffer:stageBuf offset:job.paramsOffset atIndex:1];
+                            [uenc setTexture:job.dstTex atIndex:0];
+                            [uenc dispatchThreadgroups:MTLSizeMake((job.srcW + 7u) / 8u, (job.srcH + 7u) / 8u, 1)
+                                 threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+                        }
+                        [uenc endEncoding];
+                    }
+                    pendingTexUpscales_.clear();
+                }
+
                 MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
                 rp.colorAttachments[0].texture = cTex;
                 rp.colorAttachments[0].loadAction = MTLLoadActionClear;
@@ -1634,6 +1712,8 @@ private:
         id<MTLFunction> cFogOnly = [gLibrary newFunctionWithName:@"nds3d_post_fog_only"];
         id<MTLFunction> cFogOnlyTex = [gLibrary newFunctionWithName:@"nds3d_post_fog_only_tex"];
         id<MTLFunction> cFast = [gLibrary newFunctionWithName:@"nds3d_post_copy_fast"];
+        id<MTLFunction> cXbrz2x = [gLibrary newFunctionWithName:@"nds3d_xbrz_2x"];
+        id<MTLFunction> cXbrz4x = [gLibrary newFunctionWithName:@"nds3d_xbrz_4x"];
         if (!vGeom || !fGeom || !fShdw || !vFull || !fClr || !cPost) return false;
 
         auto makeGeomPair = [&](id<MTLFunction> fragFn,
@@ -1737,6 +1817,8 @@ private:
         postFogOnlyPso_ = cFogOnly ? gRuntime->NewComputePSO(cFogOnly, &err) : nil;
         postFogOnlyTexPso_ = cFogOnlyTex ? gRuntime->NewComputePSO(cFogOnlyTex, &err) : nil;
         postCopyFastPso_ = cFast ? gRuntime->NewComputePSO(cFast, &err) : nil;
+        xbrz2xPso_ = cXbrz2x ? gRuntime->NewComputePSO(cXbrz2x, &err) : nil;
+        xbrz4xPso_ = cXbrz4x ? gRuntime->NewComputePSO(cXbrz4x, &err) : nil;
 
         auto makeDss = [&](MTLCompareFunction depthCmp, bool depthWrite,
                            MTLCompareFunction stencilCmp, uint32_t readMask, uint32_t writeMask,
@@ -2083,6 +2165,62 @@ private:
         clearFogTex_[slot]   = mk(MTLPixelFormatR8Unorm, @"DesmumeMetal.3D.ClearFog");
     }
 
+    bool StageTexUpscalePixels(uint32_t slot,
+                               const u32* rgba,
+                               uint32_t srcW,
+                               uint32_t srcH,
+                               bool singleBitAlpha,
+                               size_t& outParamsOffset,
+                               size_t& outPixelsOffset) {
+        if (!gRuntime || !gRuntime->Device() || !rgba || srcW == 0 || srcH == 0) return false;
+        slot &= 1u;
+        const size_t alignOff = (texStageOffset_[slot] + 15u) & ~size_t(15u);
+        const size_t paramsBytes = sizeof(Nds3DXbrzParams);
+        const size_t pixelsBytes = size_t(srcW) * size_t(srcH) * sizeof(uint32_t);
+        const size_t needed = alignOff + paramsBytes + pixelsBytes;
+
+        id<MTLBuffer> __strong& buf = texStageBuf_[slot];
+        if (!buf || buf.length < needed) {
+            const size_t newCap = std::max<size_t>(needed, buf ? (buf.length * 2u) : (256u * 1024u));
+            id<MTLBuffer> nextBuf = [gRuntime->Device()
+                newBufferWithLength:newCap
+                            options:MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined];
+            if (!nextBuf) return false;
+            nextBuf.label = (slot == 0) ? @"DesmumeMetal.3D.TexStage.0" : @"DesmumeMetal.3D.TexStage.1";
+            if (buf && texStageOffset_[slot] > 0) {
+                std::memcpy(nextBuf.contents, buf.contents, texStageOffset_[slot]);
+            }
+            if (buf) gRuntime->UntrackAndDeferRelease(buf);
+            buf = nextBuf;
+            gRuntime->TrackResource(buf);
+        }
+
+        uint8_t* dst = static_cast<uint8_t*>(buf.contents);
+        Nds3DXbrzParams params{};
+        params.srcW = srcW;
+        params.srcH = srcH;
+        params.singleBitAlpha = singleBitAlpha ? 1u : 0u;
+        std::memcpy(dst + alignOff, &params, paramsBytes);
+        std::memcpy(dst + alignOff + paramsBytes, rgba, pixelsBytes);
+
+        outParamsOffset = alignOff;
+        outPixelsOffset = alignOff + paramsBytes;
+        texStageOffset_[slot] = alignOff + paramsBytes + pixelsBytes;
+        return true;
+    }
+
+    void ReclaimIdleTexStageBuffers() {
+        if (!gRuntime) return;
+        for (int i = 0; i < 2; ++i) {
+            if (!texStageBuf_[i]) continue;
+            if (slotSeq_[i] == 0 || gRuntime->Is3DComplete(slotSeq_[i])) {
+                gRuntime->UntrackAndDeferRelease(texStageBuf_[i]);
+                texStageBuf_[i] = nil;
+                texStageOffset_[i] = 0;
+            }
+        }
+    }
+
     id<MTLTexture> ResolveMetalTexture(const POLY& poly, bool* outIsOpaque) {
         TextureStore* item = texCache.GetTexture(poly.texParam, poly.texPalette);
         if (!item) {
@@ -2101,10 +2239,19 @@ private:
             return whiteTex_;
         }
 
+        uint32_t effScale = activeTexScale_;
+        if (effScale == 4u && (!xbrz4xPso_ || w * 4u > 2048u || h * 4u > 2048u)) {
+            effScale = 2u;
+        }
+        if (effScale == 2u && (!xbrz2xPso_ || w * 2u > 2048u || h * 2u > 2048u)) {
+            effScale = 1u;
+        }
+
         const TextureCacheKey key = item->GetCacheKey();
         auto it = texMap_.find(key);
         const bool needReload = (it == texMap_.end()) || item->IsLoadNeeded() ||
-                                it->second.width != w || it->second.height != h;
+                                it->second.width != w || it->second.height != h ||
+                                it->second.scale != effScale;
 
         if (!needReload) {
             it->second.lastUsedFrame = frameCounter_;
@@ -2124,15 +2271,34 @@ private:
             alphaAnd &= px[k];
         }
         const bool isOpaque = (alphaAnd == 0xFF000000u);
+        const bool singleBitAlpha =
+            (poly.texParam.PackedFormat == TEXMODE_I2 ||
+             poly.texParam.PackedFormat == TEXMODE_I4 ||
+             poly.texParam.PackedFormat == TEXMODE_I8 ||
+             poly.texParam.PackedFormat == TEXMODE_4X4 ||
+             poly.texParam.PackedFormat == TEXMODE_16BPP);
 
-        auto makeSharedTex = [&]() -> id<MTLTexture> {
+        size_t stagedParamsOff = 0;
+        size_t stagedPixelsOff = 0;
+        if (effScale > 1u &&
+            !StageTexUpscalePixels(drawSlot_, unpackScratch_.data(), w, h, singleBitAlpha,
+                                   stagedParamsOff, stagedPixelsOff)) {
+            effScale = 1u;
+        }
+
+        const uint32_t dstW = w * effScale;
+        const uint32_t dstH = h * effScale;
+        const bool useGpuXbrz = (effScale > 1u);
+
+        auto makeTex = [&]() -> id<MTLTexture> {
             MTLTextureDescriptor* td =
                 [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-                                                                   width:w
-                                                                  height:h
+                                                                   width:dstW
+                                                                  height:dstH
                                                                mipmapped:NO];
-            td.storageMode = MTLStorageModeShared;
-            td.usage = MTLTextureUsageShaderRead;
+            td.storageMode = useGpuXbrz ? MTLStorageModePrivate : MTLStorageModeShared;
+            td.usage = useGpuXbrz ? (MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite)
+                                  : MTLTextureUsageShaderRead;
             id<MTLTexture> t = [gRuntime->Device() newTextureWithDescriptor:td];
             if (t && gRuntime) {
                 gRuntime->TrackResource(t);
@@ -2142,50 +2308,91 @@ private:
 
         id<MTLTexture> mtlTex = nil;
         id<MTLTexture> altTex = nil;
-        if (it != texMap_.end() && it->second.texture && it->second.width == w && it->second.height == h) {
+        if (it != texMap_.end() && it->second.texture &&
+            it->second.width == w && it->second.height == h && it->second.scale == effScale) {
             const bool prev3DBusy = hasValidDisp_ && slotSeq_[dispSlot_] > 0 &&
                                     gRuntime && !gRuntime->Is3DComplete(slotSeq_[dispSlot_]);
             if (prev3DBusy) {
                 // Ping-pong to altTexture so animated texture reloads never stall or tear an in-flight 3D frame.
                 altTex = it->second.texture;
-                mtlTex = it->second.altTexture ?: makeSharedTex();
+                mtlTex = it->second.altTexture ?: makeTex();
             } else {
                 mtlTex = it->second.texture;
                 altTex = it->second.altTexture;
             }
-        } else {
-            if (it != texMap_.end() && gRuntime) {
-                if (it->second.texture) gRuntime->UntrackAndDeferRelease(it->second.texture);
-                if (it->second.altTexture) gRuntime->UntrackAndDeferRelease(it->second.altTexture);
+            if (scaledTexBytes_ >= it->second.gpuBytes) {
+                scaledTexBytes_ -= it->second.gpuBytes;
+            } else {
+                scaledTexBytes_ = 0;
             }
-            mtlTex = makeSharedTex();
+        } else {
+            if (it != texMap_.end()) {
+                if (scaledTexBytes_ >= it->second.gpuBytes) {
+                    scaledTexBytes_ -= it->second.gpuBytes;
+                } else {
+                    scaledTexBytes_ = 0;
+                }
+                if (gRuntime) {
+                    if (it->second.texture) gRuntime->UntrackAndDeferRelease(it->second.texture);
+                    if (it->second.altTexture) gRuntime->UntrackAndDeferRelease(it->second.altTexture);
+                }
+            }
+            mtlTex = makeTex();
         }
         if (!mtlTex) {
             if (outIsOpaque) *outIsOpaque = true;
             return whiteTex_;
         }
 
-        [mtlTex replaceRegion:MTLRegionMake2D(0, 0, w, h)
-                  mipmapLevel:0
-                    withBytes:unpackScratch_.data()
-                  bytesPerRow:w * 4u];
+        if (useGpuXbrz) {
+            PendingTexUpscale job{};
+            job.dstTex = mtlTex;
+            job.paramsOffset = stagedParamsOff;
+            job.pixelsOffset = stagedPixelsOff;
+            job.srcW = w;
+            job.srcH = h;
+            job.scale = effScale;
+            pendingTexUpscales_.push_back(job);
+        } else {
+            [mtlTex replaceRegion:MTLRegionMake2D(0, 0, w, h)
+                      mipmapLevel:0
+                        withBytes:unpackScratch_.data()
+                      bytesPerRow:w * 4u];
+        }
+
+        const uint64_t perTexBytes = uint64_t(dstW) * uint64_t(dstH) * 4u;
+        const uint64_t totalEntryBytes = perTexBytes * (altTex ? 2u : 1u);
 
         CachedMetalTex entry{};
         entry.texture = mtlTex;
         entry.altTexture = altTex;
         entry.width = w;
         entry.height = h;
-        entry.scale = 1;
+        entry.scale = effScale;
+        entry.gpuBytes = totalEntryBytes;
         entry.lastUsedFrame = frameCounter_;
         entry.isOpaque = isOpaque;
         texMap_[key] = entry;
+        scaledTexBytes_ += totalEntryBytes;
+        if (scaledTexBytes_ > (64u * 1024u * 1024u)) {
+            EvictOldTextures(true);
+        }
         if (outIsOpaque) *outIsOpaque = isOpaque;
         return mtlTex;
     }
 
-    void EvictOldTextures() {
+    void EvictOldTextures(bool aggressiveBudget = false) {
+        const uint64_t maxAge = aggressiveBudget ? 16u : 180u;
         for (auto it = texMap_.begin(); it != texMap_.end();) {
-            if (frameCounter_ - it->second.lastUsedFrame > 180u) {
+            const uint64_t age = (frameCounter_ >= it->second.lastUsedFrame)
+                                     ? (frameCounter_ - it->second.lastUsedFrame)
+                                     : 0u;
+            if (age > maxAge) {
+                if (scaledTexBytes_ >= it->second.gpuBytes) {
+                    scaledTexBytes_ -= it->second.gpuBytes;
+                } else {
+                    scaledTexBytes_ = 0;
+                }
                 if (gRuntime) {
                     if (it->second.texture) gRuntime->UntrackAndDeferRelease(it->second.texture);
                     if (it->second.altTexture) gRuntime->UntrackAndDeferRelease(it->second.altTexture);
@@ -2205,6 +2412,9 @@ private:
             }
         }
         texMap_.clear();
+        scaledTexBytes_ = 0;
+        pendingTexUpscales_.clear();
+        ReclaimIdleTexStageBuffers();
     }
 
     bool pipelinesReady_ = false;
@@ -2229,6 +2439,8 @@ private:
     id<MTLComputePipelineState> postFogOnlyPso_ = nil;
     id<MTLComputePipelineState> postFogOnlyTexPso_ = nil;
     id<MTLComputePipelineState> postCopyFastPso_ = nil;
+    id<MTLComputePipelineState> xbrz2xPso_ = nil;
+    id<MTLComputePipelineState> xbrz4xPso_ = nil;
     id<MTLDepthStencilState> dssOpaque_[4] = {nil, nil, nil, nil};
     id<MTLDepthStencilState> dssTranslucent_[4] = {nil, nil, nil, nil};
     id<MTLDepthStencilState> dssShadowMask_[2] = {nil, nil};
@@ -2274,6 +2486,11 @@ private:
     std::vector<uint8_t> clearFogScratch_;
 
     id<MTLBuffer> vertexBuf_[2] = {nil, nil};
+    id<MTLBuffer> texStageBuf_[2] = {nil, nil};
+    size_t texStageOffset_[2] = {0, 0};
+    uint32_t activeTexScale_ = 1;
+    uint64_t scaledTexBytes_ = 0;
+    std::vector<PendingTexUpscale> pendingTexUpscales_;
     std::vector<DrawBatch> batches_;
     std::vector<u32> unpackScratch_;
     std::unordered_map<TextureCacheKey, CachedMetalTex> texMap_;
