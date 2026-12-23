@@ -5,7 +5,6 @@
 #import <Metal/Metal.h>
 
 #include <chrono>
-#include <cstdio>
 
 #include "common/scope_exit.h"
 #include "video_core/renderer_metal/mtl_common.h"
@@ -41,41 +40,6 @@ void RenderManager::EmitMidPassBlitBarrier4() {
         }
     }
 #endif
-}
-
-void RenderManager::TickProbeFrame(u64 frame) noexcept {
-    if (frame >= 128u && (frame % 128u) == 0u && probe_frames_emitted < 16u) {
-        probe_active = true;
-        probe_frame = frame;
-        probe_pass_idx = 0u;
-        ++probe_frames_emitted;
-    } else {
-        probe_active = false;
-    }
-}
-
-void RenderManager::NoteProbeDraw(u32 vtx, bool bl_raw, bool bl_eff, bool at_raw, bool at_eff,
-                                  bool zwr, bool sh2, bool fbc, const char* d0_summary,
-                                  const char* bl0_summary) noexcept {
-    if (!probe_active) {
-        return;
-    }
-    ++probe_pass.drw;
-    probe_pass.vtx += vtx;
-    if (bl_raw) ++probe_pass.bl_raw;
-    if (bl_eff) ++probe_pass.bl_eff;
-    if (at_raw) ++probe_pass.at_raw;
-    if (at_eff) ++probe_pass.at_eff;
-    if (zwr) ++probe_pass.zwr;
-    if (sh2) ++probe_pass.sh2;
-    if (fbc) ++probe_pass.fbc;
-    if (!probe_pass.has_d0 && d0_summary != nullptr) {
-        probe_pass.has_d0 = true;
-        std::snprintf(probe_pass.d0_summary, sizeof(probe_pass.d0_summary), "%s", d0_summary);
-    } else if (bl_eff && !probe_pass.has_bl0 && bl0_summary != nullptr) {
-        probe_pass.has_bl0 = true;
-        std::snprintf(probe_pass.bl0_summary, sizeof(probe_pass.bl0_summary), "%s", bl0_summary);
-    }
 }
 
 void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* color_surf_in,
@@ -211,9 +175,6 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         MTLPixelFormat color_fmt = MTLPixelFormatInvalid;
         MTLPixelFormat depth_fmt = MTLPixelFormatInvalid;
         MTLPixelFormat stencil_fmt = MTLPixelFormatInvalid;
-        char p_c_ls[3] = {'-', '-', '\0'};
-        char p_d_ls[3] = {'-', '-', '\0'};
-        char p_s_ls[3] = {'-', '-', '\0'};
 
         const auto fill_descriptor = [&](auto* desc) {
             if (shadow_rendering) {
@@ -251,10 +212,6 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                                       ? MTLStoreActionDontCare
                                       : MTLStoreActionStore;
                 color_fmt = color_tex.pixelFormat;
-                if (probe_active) {
-                    p_c_ls[0] = (att.loadAction == MTLLoadActionClear) ? 'C' : 'L';
-                    p_c_ls[1] = (att.storeAction == MTLStoreActionStore) ? 'S' : '-';
-                }
             }
 
             if (depth_tex) {
@@ -282,11 +239,6 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                 desc.depthAttachment.storeAction =
                     is_memoryless ? MTLStoreActionDontCare : MTLStoreActionStore;
                 depth_fmt = depth_tex.pixelFormat;
-                if (probe_active) {
-                    p_d_ls[0] = (desc.depthAttachment.loadAction == MTLLoadActionClear) ? 'C' : 'L';
-                    p_d_ls[1] =
-                        (desc.depthAttachment.storeAction == MTLStoreActionStore) ? 'S' : '-';
-                }
 
                 if (has_stencil) {
                     desc.stencilAttachment.texture = depth_tex;
@@ -310,12 +262,6 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                         (is_memoryless || !want_stencil_store) ? MTLStoreActionDontCare
                                                                : MTLStoreActionStore;
                     stencil_fmt = depth_tex.pixelFormat;
-                    if (probe_active) {
-                        p_s_ls[0] =
-                            (desc.stencilAttachment.loadAction == MTLLoadActionClear) ? 'C' : 'L';
-                        p_s_ls[1] =
-                            (desc.stencilAttachment.storeAction == MTLStoreActionStore) ? 'S' : '-';
-                    }
                 }
             }
         };
@@ -382,20 +328,6 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         pass_draws = 0;
         kept_open_frames = 0;
         ++pass_generation;
-        if (probe_active) {
-            probe_pass = PassProbeState{};
-            probe_pass.frame = probe_frame;
-            probe_pass.pass_idx = probe_pass_idx++;
-            probe_pass.w = current_width;
-            probe_pass.h = current_height;
-            probe_pass.shadow = shadow_rendering;
-            probe_pass.c_ls[0] = p_c_ls[0];
-            probe_pass.c_ls[1] = p_c_ls[1];
-            probe_pass.d_ls[0] = p_d_ls[0];
-            probe_pass.d_ls[1] = p_d_ls[1];
-            probe_pass.s_ls[0] = p_s_ls[0];
-            probe_pass.s_ls[1] = p_s_ls[1];
-        }
 
         instance.Metrics().render_passes.fetch_add(1, std::memory_order_relaxed);
         scheduler.MakeDirty(StateFlags::AllDirty);
@@ -408,23 +340,6 @@ void RenderManager::EndRendering() {
     }
     id<MTLTexture> closed_depth_tex = current_depth;
     const u32 closed_pass_draws = pass_draws;
-    char probe_line[640]{};
-    bool emit_probe = false;
-    if (probe_active && probe_pass.drw > 0) {
-        emit_probe = true;
-        std::snprintf(
-            probe_line, sizeof(probe_line),
-            "f=%llu p=%u %s %ux%u C:%s D:%s S:%s drw=%u vtx=%u bl=%u/%u at=%u/%u zwr=%u sh2=%u "
-            "fbc=%u d0=[%s]%s%s%s",
-            static_cast<unsigned long long>(probe_pass.frame), probe_pass.pass_idx,
-            probe_pass.shadow ? "sh" : "rp", probe_pass.w, probe_pass.h, probe_pass.c_ls,
-            probe_pass.d_ls, probe_pass.s_ls, probe_pass.drw, probe_pass.vtx, probe_pass.bl_eff,
-            probe_pass.bl_raw, probe_pass.at_eff, probe_pass.at_raw, probe_pass.zwr,
-            probe_pass.sh2, probe_pass.fbc, probe_pass.d0_summary,
-            probe_pass.has_bl0 ? " bl0=[" : "", probe_pass.has_bl0 ? probe_pass.bl0_summary : "",
-            probe_pass.has_bl0 ? "]" : "");
-        probe_pass.drw = 0;
-    }
     @autoreleasepool {
         if (active_encoder4) {
 #if RB_HAS_METAL4_SDK
@@ -485,9 +400,6 @@ void RenderManager::EndRendering() {
         instance.Metrics().flush_on_end_ns.fetch_add(cb_ns, std::memory_order_relaxed);
     }
     last_closed_depth_tex = nil;
-    if (emit_probe) {
-        instance.EmitDiagnostic("rb-metal-pica-probe", probe_line);
-    }
 }
 
 } // namespace Metal

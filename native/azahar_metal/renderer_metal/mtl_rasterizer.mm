@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <cstring>
 #include <optional>
 #include <span>
@@ -503,7 +502,6 @@ void RasterizerMetal::HandleMemoryWarning() {
 
 bool RasterizerMetal::TickFrame() {
     ++frame_counter;
-    renderpass_cache.TickProbeFrame(frame_counter);
     res_cache.TickFrame();
     runtime.TrimIdleResources(frame_counter);
     runtime.ReleaseRetired();
@@ -1792,7 +1790,6 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     // color/alpha) and fold constant-alpha blends (including opaque PICA formats even when
     // custom_textures is enabled, checking Surface::IsCustom() per live texture unit).
     u8 fs_overrides = Pica::Shader::FSOverride::None;
-    s32 probe_const_a = -1;
     {
         using CF = Pica::FramebufferRegs::CompareFunc;
         using TexType = Pica::TexturingRegs::TextureConfig::TextureType;
@@ -1860,7 +1857,6 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
             }
 
             if (const_a.has_value()) {
-                probe_const_a = static_cast<s32>(*const_a);
                 if (need_alpha_test_fold) {
                     if (PassesAlphaTestU8(*const_a, afunc, aref)) {
                         alpha_always = true;
@@ -2462,69 +2458,6 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
             if (pipeline_info.dynamic_info.depth_clamp) {
                 metrics.RecordPicaStat(PicaDiagStat::DepthMap);
             }
-        }
-        if (renderpass_cache.IsProbeActive()) [[unlikely]] {
-            const u32 drawn_vtx =
-                accelerate ? (hw_use_indices ? hw_index_count
-                                             : static_cast<u32>(regs.pipeline.num_vertices))
-                           : sw_vertex_count;
-            const bool bl_raw = (regs.framebuffer.output_merger.alphablend_enable != 0);
-            const bool bl_eff = (bl.blend_enable != 0) &&
-                                !pipeline_cache.CurrentFSUsesFramebufferFetch();
-            const bool at_raw =
-                alpha_test.enable &&
-                alpha_test.func.Value() != Pica::FramebufferRegs::CompareFunc::Always;
-            char d0_buf[160]{};
-            char bl0_buf[128]{};
-            const char* d0_ptr = nullptr;
-            const char* bl0_ptr = nullptr;
-            if (!renderpass_cache.ProbeHasD0()) {
-                const auto pica_tex = regs.texturing.GetTextures();
-                const auto& t0 = pica_tex[0];
-                const auto& ds = pipeline_info.state.depth_stencil;
-                const bool t0_on = t0.enabled;
-                std::snprintf(
-                    d0_buf, sizeof(d0_buf),
-                    "acc=%d v=%u top=%u bl=%d/%d eq=%u/%u f=%u,%u/%u,%u cm=%x z=%u,%u,%u "
-                    "sc=%u,%u-%u,%u ca=%d u=%x t0=%d,%u fbc=%d",
-                    accelerate ? 1 : 0, drawn_vtx,
-                    static_cast<u32>(regs.pipeline.triangle_topology.Value()), bl_eff ? 1 : 0,
-                    bl_raw ? 1 : 0, static_cast<u32>(bl.color_blend_eq.Value()),
-                    static_cast<u32>(bl.alpha_blend_eq.Value()),
-                    static_cast<u32>(bl.src_color_blend_factor.Value()),
-                    static_cast<u32>(bl.dst_color_blend_factor.Value()),
-                    static_cast<u32>(bl.src_alpha_blend_factor.Value()),
-                    static_cast<u32>(bl.dst_alpha_blend_factor.Value()), bl.color_write_mask,
-                    static_cast<u32>(ds.depth_test_enable.Value()),
-                    static_cast<u32>(ds.depth_compare_op.Value()),
-                    static_cast<u32>(ds.depth_write_enable.Value()), scissor.left, scissor.bottom,
-                    scissor.right, scissor.top, probe_const_a,
-                    pipeline_cache.CurrentFSUsedTexMask(),
-                    t0_on ? static_cast<s32>(t0.format) : -1,
-                    static_cast<u32>(t0.config.type.Value()), color_sampled ? 1 : 0);
-                d0_ptr = d0_buf;
-            } else if (bl_eff && !renderpass_cache.ProbeHasBl0()) {
-                const auto pica_tex = regs.texturing.GetTextures();
-                const auto& t0 = pica_tex[0];
-                const bool t0_on = t0.enabled;
-                std::snprintf(
-                    bl0_buf, sizeof(bl0_buf),
-                    "eq=%u/%u f=%u,%u/%u,%u cm=%x ca=%d at=%d zwr=%d u=%x t0=%d,%u",
-                    static_cast<u32>(bl.color_blend_eq.Value()),
-                    static_cast<u32>(bl.alpha_blend_eq.Value()),
-                    static_cast<u32>(bl.src_color_blend_factor.Value()),
-                    static_cast<u32>(bl.dst_color_blend_factor.Value()),
-                    static_cast<u32>(bl.src_alpha_blend_factor.Value()),
-                    static_cast<u32>(bl.dst_alpha_blend_factor.Value()), bl.color_write_mask,
-                    probe_const_a, fallback_alpha_test ? 1 : 0, write_depth_fb ? 1 : 0,
-                    pipeline_cache.CurrentFSUsedTexMask(),
-                    t0_on ? static_cast<s32>(t0.format) : -1,
-                    static_cast<u32>(t0.config.type.Value()));
-                bl0_ptr = bl0_buf;
-            }
-            renderpass_cache.NoteProbeDraw(drawn_vtx, bl_raw, bl_eff, at_raw, fallback_alpha_test,
-                                           write_depth_fb, tex0_diag_kind == 2u, color_sampled,
-                                           d0_ptr, bl0_ptr);
         }
         const u16 fs_diag = pipeline_cache.CurrentFSDiagBits();
         if (fs_diag != 0u) {

@@ -1376,17 +1376,6 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
         clear.texture_rect.top >= 400u * surface.res_scale;
     const bool full_surface =
         exact_full_surface || padded_viewport_clear || pot_top_screen_clear;
-    if (renderpass_cache.IsProbeActive()) [[unlikely]] {
-        char pbuf[160]{};
-        std::snprintf(
-            pbuf, sizeof(pbuf),
-            "%s %ux%u rect=%u,%u-%u,%u exact=%d pad=%d pot=%d up=%d fmt=%u",
-            full_surface ? "clear_full" : "clear_partial", w, h, clear.texture_rect.left,
-            clear.texture_rect.bottom, clear.texture_rect.right, clear.texture_rect.top,
-            exact_full_surface ? 1 : 0, padded_viewport_clear ? 1 : 0, pot_top_screen_clear ? 1 : 0,
-            surface.has_upper_pad_write ? 1 : 0, static_cast<u32>(surface.pixel_format));
-        instance.EmitDiagnostic("rb-metal-pica-probe", pbuf);
-    }
 
     if (id<MTLTexture> tex = surface.Texture()) {
         if (full_surface && surface.texture_type == TextureType::Texture2D) {
@@ -2820,13 +2809,6 @@ id<MTLTexture> Surface::CopyImageView() noexcept {
     }
     if (copied) {
         instance.Metrics().RecordPicaStat(PicaDiagStat::FbCopy);
-        if (runtime.renderpass_cache.IsProbeActive()) [[unlikely]] {
-            char pbuf[160]{};
-            std::snprintf(
-                pbuf, sizeof(pbuf), "fbc_copy %ux%u rect=%u,%u-%u,%u full=%d addr=0x%x", tex_w,
-                tex_h, cx, cy, cx + cw, cy + ch, full_copy ? 1 : 0, static_cast<u32>(addr));
-            instance.EmitDiagnostic("rb-metal-pica-probe", pbuf);
-        }
         copy_view_dirty = false;
         copy_view_full_dirty = false;
         copy_dirty_x0 = 0u;
