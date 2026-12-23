@@ -304,6 +304,7 @@ private:
   struct InterpretOperands;
   struct CompactInstOperands;
   struct PairInstOperands;
+  struct TripletInstOperands;
   struct StackFrameOpOperands;
   struct StackFrame2OpOperands;
   struct QuadMemOperands;
@@ -600,6 +601,8 @@ private:
   struct FastFpHandlers;
   static std::vector<AnyCallback> GetFastFpPairCallbacks();
   static s32 FastFpPairDisasm(std::ostream& stream, const void* payload);
+  static std::vector<AnyCallback> GetFastFpTripletCallbacks();
+  static s32 FastFpTripletDisasm(std::ostream& stream, const void* payload);
   static s32 MicroOpRecord(std::ostream& stream, const void* payload);
   // Every micro-op handler (both chain variants), for the disassembler's callback lookup.
   static std::span<const AnyCallback> GetMicroOpCallbacks();
@@ -858,6 +861,16 @@ struct CachedInterpreter::PairInstOperands
 {
   UGeckoInstruction inst0;
   UGeckoInstruction inst1;
+};
+
+// RewindBox CIR+: 16-byte payload (24-byte record total = 8 B/inst, -67% BR x16) for hot 3-op
+// scalar FP and NEON PS chains (matrix-vector, dot products, THP IDCT).
+struct CachedInterpreter::TripletInstOperands
+{
+  UGeckoInstruction inst0;
+  UGeckoInstruction inst1;
+  UGeckoInstruction inst2;
+  u32 pad;
 };
 
 // RewindBox CIR+: 8-byte payload (16-byte record total = 5.3 B/inst) for fused 3-op PPC

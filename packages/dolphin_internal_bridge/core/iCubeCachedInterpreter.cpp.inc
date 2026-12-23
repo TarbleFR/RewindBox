@@ -8407,8 +8407,8 @@ struct CachedInterpreter::FastFpHandlers
 #undef CIR_FASTFP_REG_OFF
   }
 
-  // RewindBox CIR+: surgical 16-byte leaf FP/PS pair handlers (8 B payload for 2 PPC ops =
-  // 8 B/inst, halving tape traffic and indirect BR x16 jumps on hot scalar FP & NEON PS chains).
+  // RewindBox CIR+: surgical 16-byte leaf FP/PS pair and 24-byte triplet handlers (8 B/inst,
+  // cutting indirect BR x16 jumps by 50-67% on hot scalar FP, double, and NEON PS chains).
   enum class PairOp : u8
   {
     LFS,
@@ -8418,6 +8418,9 @@ struct CachedInterpreter::FastFpHandlers
     FMR,
     FNEG,
     FABS,
+    FNABS,
+    FSEL,
+    FRSP,
     FMULS,
     FMADDS,
     FMSUBS,
@@ -8425,9 +8428,17 @@ struct CachedInterpreter::FastFpHandlers
     FNMSUBS,
     FADDS,
     FSUBS,
+    FDIVS,
+    FADD,
+    FSUB,
+    FMUL,
+    FMADD,
+    FMSUB,
     PSQL,
     PSQST,
     PS_MR,
+    PS_NEG,
+    PS_ABS,
     PS_MERGE00,
     PS_MERGE01,
     PS_MERGE10,
@@ -8437,6 +8448,8 @@ struct CachedInterpreter::FastFpHandlers
     PS_MULS1,
     PS_MADD,
     PS_MSUB,
+    PS_NMADD,
+    PS_NMSUB,
     PS_MADDS0,
     PS_MADDS1,
     PS_ADD,
@@ -8448,10 +8461,13 @@ struct CachedInterpreter::FastFpHandlers
 
   static constexpr bool PairOpNeedsRNE(PairOp op)
   {
-    return op == PairOp::FMULS || op == PairOp::FMADDS || op == PairOp::FMSUBS ||
-           op == PairOp::FNMADDS || op == PairOp::FNMSUBS || op == PairOp::FADDS ||
-           op == PairOp::FSUBS || op == PairOp::PS_MUL || op == PairOp::PS_MULS0 ||
-           op == PairOp::PS_MULS1 || op == PairOp::PS_MADD || op == PairOp::PS_MSUB ||
+    return op == PairOp::FRSP || op == PairOp::FMULS || op == PairOp::FMADDS ||
+           op == PairOp::FMSUBS || op == PairOp::FNMADDS || op == PairOp::FNMSUBS ||
+           op == PairOp::FADDS || op == PairOp::FSUBS || op == PairOp::FDIVS ||
+           op == PairOp::FADD || op == PairOp::FSUB || op == PairOp::FMUL ||
+           op == PairOp::FMADD || op == PairOp::FMSUB || op == PairOp::PS_MUL ||
+           op == PairOp::PS_MULS0 || op == PairOp::PS_MULS1 || op == PairOp::PS_MADD ||
+           op == PairOp::PS_MSUB || op == PairOp::PS_NMADD || op == PairOp::PS_NMSUB ||
            op == PairOp::PS_MADDS0 || op == PairOp::PS_MADDS1 || op == PairOp::PS_ADD ||
            op == PairOp::PS_SUB || op == PairOp::PS_SUM0 || op == PairOp::PS_SUM1;
   }
@@ -8566,20 +8582,116 @@ struct CachedInterpreter::FastFpHandlers
         ppc_state.fpscr.ClearFIFR();
       return true;
     }
-    else if constexpr (op == PairOp::FMR || op == PairOp::FNEG || op == PairOp::FABS)
+    else if constexpr (op == PairOp::FMR || op == PairOp::FNEG || op == PairOp::FABS ||
+                       op == PairOp::FNABS)
     {
       const u64 b = ppc_state.ps[inst.FB].PS0AsU64();
       if constexpr (op == PairOp::FMR)
         ppc_state.ps[inst.FD].SetPS0(b);
       else if constexpr (op == PairOp::FNEG)
         ppc_state.ps[inst.FD].SetPS0(b ^ (UINT64_C(1) << 63));
-      else
+      else if constexpr (op == PairOp::FABS)
         ppc_state.ps[inst.FD].SetPS0(b & ~(UINT64_C(1) << 63));
+      else
+        ppc_state.ps[inst.FD].SetPS0(b | (UINT64_C(1) << 63));
       return true;
     }
-    else if constexpr (op == PairOp::PS_MR)
+    else if constexpr (op == PairOp::FSEL)
     {
-      ppc_state.ps[inst.FD] = ppc_state.ps[inst.FB];
+      const double a0 = ppc_state.ps[inst.FA].PS0AsDouble();
+      ppc_state.ps[inst.FD].SetPS0((a0 >= -0.0) ? ppc_state.ps[inst.FC].PS0AsU64() :
+                                                  ppc_state.ps[inst.FB].PS0AsU64());
+      return true;
+    }
+    else if constexpr (op == PairOp::FRSP)
+    {
+      const double b = ppc_state.ps[inst.FB].PS0AsDouble();
+      if (!CI_ScalarSingleResultOk(b)) [[unlikely]]
+        return false;
+      const float rounded = static_cast<float>(b);
+      const double rd = static_cast<double>(rounded);
+      if (rd == b)
+      {
+        ppc_state.fpscr.ClearFIFR();
+      }
+      else if (ppc_state.fpscr.XE == 0 && ppc_state.fpscr.FEX == 0 && ppc_state.fpscr.XX != 0)
+          [[likely]]
+      {
+        ppc_state.fpscr.FI = 1;
+        ppc_state.fpscr.FR = CI_FastFabs(rd) > CI_FastFabs(b);
+      }
+      else
+      {
+        return false;
+      }
+      ppc_state.ps[inst.FD].Fill(rounded);
+      return true;
+    }
+    else if constexpr (op == PairOp::FDIVS)
+    {
+      const u64 ab = ppc_state.ps[inst.FA].PS0AsU64();
+      const u64 bb = ppc_state.ps[inst.FB].PS0AsU64();
+      if ((CI_ScalarBitsInputOk(ab) & CI_ScalarBitsStrictNormalOk(bb)) == 0) [[unlikely]]
+        return false;
+      const double vr = std::bit_cast<double>(ab) / std::bit_cast<double>(bb);
+      if (!CI_ScalarSingleResultOk(vr)) [[unlikely]]
+        return false;
+      ppc_state.ps[inst.FD].Fill(static_cast<float>(vr));
+      return true;
+    }
+    else if constexpr (op == PairOp::FADD || op == PairOp::FSUB || op == PairOp::FMUL)
+    {
+      const u64 ab = ppc_state.ps[inst.FA].PS0AsU64();
+      const u64 bb = (op == PairOp::FMUL) ? ppc_state.ps[inst.FC].PS0AsU64() :
+                                            ppc_state.ps[inst.FB].PS0AsU64();
+      if ((CI_ScalarBitsInputOk(ab) & CI_ScalarBitsInputOk(bb)) == 0) [[unlikely]]
+        return false;
+      const double a = std::bit_cast<double>(ab);
+      const double b = std::bit_cast<double>(bb);
+      double vr;
+      if constexpr (op == PairOp::FADD)
+        vr = a + b;
+      else if constexpr (op == PairOp::FSUB)
+        vr = a - b;
+      else
+        vr = a * b;
+      if (!CI_ScalarInputOk(vr)) [[unlikely]]
+        return false;
+      ppc_state.ps[inst.FD].SetPS0(vr);
+      if constexpr (op == PairOp::FMUL)
+        ppc_state.fpscr.ClearFIFR();
+      return true;
+    }
+    else if constexpr (op == PairOp::FMADD || op == PairOp::FMSUB)
+    {
+      const u64 ab = ppc_state.ps[inst.FA].PS0AsU64();
+      const u64 bb = ppc_state.ps[inst.FB].PS0AsU64();
+      const u64 cb = ppc_state.ps[inst.FC].PS0AsU64();
+      if ((CI_ScalarBitsInputOk(ab) & CI_ScalarBitsInputOk(bb) & CI_ScalarBitsInputOk(cb)) == 0)
+          [[unlikely]]
+      {
+        return false;
+      }
+      const double b = std::bit_cast<double>(bb);
+      const double vr =
+          CI_FastFma(std::bit_cast<double>(ab), std::bit_cast<double>(cb),
+                     (op == PairOp::FMSUB) ? -b : b);
+      if (!CI_ScalarInputOk(vr)) [[unlikely]]
+        return false;
+      ppc_state.ps[inst.FD].SetPS0(vr);
+      return true;
+    }
+    else if constexpr (op == PairOp::PS_MR || op == PairOp::PS_NEG || op == PairOp::PS_ABS)
+    {
+      const auto b = ppc_state.ps[inst.FB];
+      if constexpr (op == PairOp::PS_MR)
+        ppc_state.ps[inst.FD] = b;
+      else if constexpr (op == PairOp::PS_NEG)
+        ppc_state.ps[inst.FD].SetBoth(b.PS0AsU64() ^ (UINT64_C(1) << 63),
+                                      b.PS1AsU64() ^ (UINT64_C(1) << 63));
+      else
+        ppc_state.ps[inst.FD].SetBoth(b.PS0AsU64() & ~(UINT64_C(1) << 63),
+                                      b.PS1AsU64() & ~(UINT64_C(1) << 63));
       return true;
     }
     else if constexpr (op == PairOp::PS_MERGE00 || op == PairOp::PS_MERGE01 ||
@@ -8673,8 +8785,8 @@ struct CachedInterpreter::FastFpHandlers
       CI_StorePSVec(ppc_state.ps[inst.FD], vcvt_f32_f64(vr));
       return true;
     }
-    else if constexpr (op == PairOp::PS_MADD || op == PairOp::PS_MSUB || op == PairOp::PS_MADDS0 ||
-                       op == PairOp::PS_MADDS1)
+    else if constexpr (op == PairOp::PS_MADD || op == PairOp::PS_MSUB || op == PairOp::PS_NMADD ||
+                       op == PairOp::PS_NMSUB || op == PairOp::PS_MADDS0 || op == PairOp::PS_MADDS1)
     {
       const float64x2_t va = CI_LoadPSVec(ppc_state.ps[inst.FA]);
       const float64x2_t vb = CI_LoadPSVec(ppc_state.ps[inst.FB]);
@@ -8688,11 +8800,14 @@ struct CachedInterpreter::FastFpHandlers
       {
         return false;
       }
-      const float64x2_t vr =
-          vfmaq_f64((op == PairOp::PS_MSUB) ? vnegq_f64(vb) : vb, va, CI_VecForce25(vc));
+      constexpr bool sub = (op == PairOp::PS_MSUB || op == PairOp::PS_NMSUB);
+      const float64x2_t vr = vfmaq_f64(sub ? vnegq_f64(vb) : vb, va, CI_VecForce25(vc));
       if (!CI_VecOutOkNoTie(vr)) [[unlikely]]
         return false;
-      CI_StorePSVec(ppc_state.ps[inst.FD], vcvt_f32_f64(vr));
+      float32x2_t s = vcvt_f32_f64(vr);
+      if constexpr (op == PairOp::PS_NMADD || op == PairOp::PS_NMSUB)
+        s = vneg_f32(s);
+      CI_StorePSVec(ppc_state.ps[inst.FD], s);
       return true;
     }
 #endif
@@ -8783,6 +8898,39 @@ struct CachedInterpreter::FastFpHandlers
     CI_CHAIN_EXIT(chain, payload, sizeof(PairInstOperands));
   }
 
+  template <int from, bool chain>
+  [[gnu::noinline]] static s32 TripletColdFrom(PowerPC::PowerPCState& ppc_state,
+                                               const void* payload)
+  {
+    const auto& ops = *static_cast<const TripletInstOperands*>(payload);
+    if constexpr (from <= 0)
+      RunPairOpCold(ppc_state, ops.inst0);
+    if constexpr (from <= 1)
+      RunPairOpCold(ppc_state, ops.inst1);
+    RunPairOpCold(ppc_state, ops.inst2);
+    CI_CHAIN_EXIT(chain, payload, sizeof(TripletInstOperands));
+  }
+
+  template <PairOp A, PairOp B, PairOp C, bool chain>
+  static s32 RunTriplet(PowerPC::PowerPCState& ppc_state, const void* payload)
+  {
+    static_assert(sizeof(TripletInstOperands) == 16 &&
+                  sizeof(TripletInstOperands) % alignof(AnyCallback) == 0);
+    if constexpr (PairOpNeedsRNE(A) || PairOpNeedsRNE(B) || PairOpNeedsRNE(C))
+    {
+      if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
+        CI_MUSTTAIL return TripletColdFrom<0, chain>(ppc_state, payload);
+    }
+    const auto& ops = *static_cast<const TripletInstOperands*>(payload);
+    if (!ExecPairOp<A>(ppc_state, ops.inst0)) [[unlikely]]
+      CI_MUSTTAIL return TripletColdFrom<0, chain>(ppc_state, payload);
+    if (!ExecPairOp<B>(ppc_state, ops.inst1)) [[unlikely]]
+      CI_MUSTTAIL return TripletColdFrom<1, chain>(ppc_state, payload);
+    if (!ExecPairOp<C>(ppc_state, ops.inst2)) [[unlikely]]
+      CI_MUSTTAIL return TripletColdFrom<2, chain>(ppc_state, payload);
+    CI_CHAIN_EXIT(chain, payload, sizeof(TripletInstOperands));
+  }
+
   static PairOp ClassifyPairOp(const PPCAnalyst::CodeOp& c, bool use_neon)
   {
     if (c.skip || c.canEndBlock)
@@ -8806,17 +8954,22 @@ struct CachedInterpreter::FastFpHandlers
     if (c.inst.Rc != 0 && !(s_dead_flag_elim && DeadFlagElimApplies(c)))
       return PairOp::NONE;
     const auto fn = Interpreter::GetInterpreterOp(c.inst);
-    // Pure moves/shuffles never touch FPSCR.FPRF.
+    // Pure moves/selects/shuffles never touch FPSCR.FPRF.
     if (fn == &Interpreter::fmrx) return PairOp::FMR;
     if (fn == &Interpreter::fnegx) return PairOp::FNEG;
     if (fn == &Interpreter::fabsx) return PairOp::FABS;
+    if (fn == &Interpreter::fnabsx) return PairOp::FNABS;
+    if (fn == &Interpreter::fselx) return PairOp::FSEL;
     if (fn == &Interpreter::ps_mr) return PairOp::PS_MR;
+    if (fn == &Interpreter::ps_neg) return PairOp::PS_NEG;
+    if (fn == &Interpreter::ps_abs) return PairOp::PS_ABS;
     if (fn == &Interpreter::ps_merge00) return PairOp::PS_MERGE00;
     if (fn == &Interpreter::ps_merge01) return PairOp::PS_MERGE01;
     if (fn == &Interpreter::ps_merge10) return PairOp::PS_MERGE10;
     if (fn == &Interpreter::ps_merge11) return PairOp::PS_MERGE11;
     if (!FPRFElimApplies(c))
       return PairOp::NONE;
+    if (fn == &Interpreter::frspx) return PairOp::FRSP;
     if (fn == &Interpreter::fmulsx) return PairOp::FMULS;
     if (fn == &Interpreter::fmaddsx) return PairOp::FMADDS;
     if (fn == &Interpreter::fmsubsx) return PairOp::FMSUBS;
@@ -8824,6 +8977,12 @@ struct CachedInterpreter::FastFpHandlers
     if (fn == &Interpreter::fnmsubsx) return PairOp::FNMSUBS;
     if (fn == &Interpreter::faddsx) return PairOp::FADDS;
     if (fn == &Interpreter::fsubsx) return PairOp::FSUBS;
+    if (fn == &Interpreter::fdivsx) return PairOp::FDIVS;
+    if (fn == &Interpreter::faddx) return PairOp::FADD;
+    if (fn == &Interpreter::fsubx) return PairOp::FSUB;
+    if (fn == &Interpreter::fmulx) return PairOp::FMUL;
+    if (fn == &Interpreter::fmaddx) return PairOp::FMADD;
+    if (fn == &Interpreter::fmsubx) return PairOp::FMSUB;
     if (fn == &Interpreter::ps_sum0) return PairOp::PS_SUM0;
     if (fn == &Interpreter::ps_sum1) return PairOp::PS_SUM1;
 #if defined(_M_ARM_64) || defined(__aarch64__)
@@ -8834,6 +8993,8 @@ struct CachedInterpreter::FastFpHandlers
       if (fn == &Interpreter::ps_muls1) return PairOp::PS_MULS1;
       if (fn == &Interpreter::ps_madd) return PairOp::PS_MADD;
       if (fn == &Interpreter::ps_msub) return PairOp::PS_MSUB;
+      if (fn == &Interpreter::ps_nmadd) return PairOp::PS_NMADD;
+      if (fn == &Interpreter::ps_nmsub) return PairOp::PS_NMSUB;
       if (fn == &Interpreter::ps_madds0) return PairOp::PS_MADDS0;
       if (fn == &Interpreter::ps_madds1) return PairOp::PS_MADDS1;
       if (fn == &Interpreter::ps_add) return PairOp::PS_ADD;
@@ -8845,34 +9006,60 @@ struct CachedInterpreter::FastFpHandlers
     return PairOp::NONE;
   }
 
-  // Surgical hot-pair list covering MKW 3D physics, matrix-vector multiply, and THP IDCT.
+  // Surgical hot-pair list covering MKW 3D physics, double/frsp/fsel, matrix-vector, and THP IDCT.
 #define CIR_FASTFP_SCALAR_PAIRS(X)                                                                 \
   X(LFS, LFS)       X(STFS, STFS)     X(LFD, LFD)       X(STFD, STFD)                              \
   X(STFS, LFS)      X(LFS, STFS)      X(FMADDS, LFS)    X(FMULS, LFS)                              \
   X(LFS, FMULS)     X(LFS, FMADDS)    X(LFS, FMSUBS)    X(LFS, FNMADDS)                            \
-  X(LFS, FNMSUBS)   X(LFS, FADDS)     X(LFS, FSUBS)     X(FMULS, FMADDS)                           \
-  X(FMULS, FMSUBS)  X(FMULS, FNMADDS) X(FMADDS, FMADDS) X(FMULS, FADDS)                            \
-  X(FMULS, FMULS)   X(FADDS, FADDS)   X(FMULS, FSUBS)   X(FSUBS, FMULS)                            \
-  X(FADDS, FMULS)   X(FMADDS, FMULS)  X(FMADDS, FADDS)  X(FMADDS, FSUBS)                           \
-  X(FADDS, LFS)     X(FMSUBS, LFS)    X(FNMADDS, LFS)   X(FNMSUBS, LFS)                            \
-  X(FMADDS, STFS)   X(FMSUBS, STFS)   X(FNMADDS, STFS)  X(FNMSUBS, STFS)                           \
-  X(FMULS, STFS)    X(FADDS, STFS)    X(FSUBS, STFS)    X(FMR, LFS)                                \
-  X(LFS, FMR)       X(FMR, FMULS)     X(FMR, FMADDS)    X(FNEG, FMULS)                             \
-  X(FNEG, FMADDS)   X(FABS, LFS)      X(FMULS, FMR)     X(FMADDS, FMR)                             \
-  X(FMR, STFS)
+  X(LFS, FNMSUBS)   X(LFS, FADDS)     X(LFS, FSUBS)     X(LFS, FDIVS)                              \
+  X(FMULS, FMADDS)  X(FMULS, FMSUBS)  X(FMULS, FNMADDS) X(FMADDS, FMADDS)                          \
+  X(FMULS, FADDS)   X(FMULS, FMULS)   X(FADDS, FADDS)   X(FMULS, FSUBS)                            \
+  X(FSUBS, FMULS)   X(FADDS, FMULS)   X(FMADDS, FMULS)  X(FMADDS, FADDS)                           \
+  X(FMADDS, FSUBS)  X(FADDS, LFS)     X(FMSUBS, LFS)    X(FNMADDS, LFS)                            \
+  X(FNMSUBS, LFS)   X(FMADDS, STFS)   X(FMSUBS, STFS)   X(FNMADDS, STFS)                           \
+  X(FNMSUBS, STFS)  X(FMULS, STFS)    X(FADDS, STFS)    X(FSUBS, STFS)                             \
+  X(FDIVS, STFS)    X(FDIVS, FMULS)   X(FDIVS, FMADDS)  X(FSUBS, FSEL)                             \
+  X(FSEL, STFS)     X(FSEL, FMULS)    X(FSEL, FMADDS)   X(FSEL, FMR)                               \
+  X(LFS, FSEL)      X(FSEL, LFS)      X(FMR, LFS)       X(LFS, FMR)                                \
+  X(FMR, FMULS)     X(FMR, FMADDS)    X(FNEG, FMULS)    X(FNEG, FMADDS)                            \
+  X(FNEG, STFS)     X(FABS, LFS)      X(FABS, FSUBS)    X(FNABS, FMULS)                            \
+  X(FMULS, FMR)     X(FMADDS, FMR)    X(FMR, STFS)      X(LFD, FADD)                               \
+  X(LFD, FSUB)      X(LFD, FMUL)      X(LFD, FMADD)     X(LFD, FMSUB)                              \
+  X(FADD, FRSP)     X(FSUB, FRSP)     X(FMUL, FRSP)     X(FMADD, FRSP)                             \
+  X(FMSUB, FRSP)    X(FADD, STFD)     X(FMUL, FADD)     X(FMUL, FMADD)                             \
+  X(FRSP, STFS)     X(FRSP, FMULS)    X(FRSP, FMADDS)   X(FRSP, FSEL)                              \
+  X(FRSP, LFS)      X(LFS, FADD)      X(LFS, FMUL)      X(LFS, FSUB)
 
 #define CIR_FASTFP_NEON_PAIRS(X)                                                                   \
   X(PSQL, PSQL)         X(PSQST, PSQST)       X(PSQL, PS_MUL)       X(PSQL, PS_MULS0)              \
-  X(PSQL, PS_MULS1)     X(PSQL, PS_MADD)      X(PSQL, PS_MSUB)      X(PSQL, PS_MADDS0)             \
-  X(PSQL, PS_MADDS1)    X(PSQL, PS_ADD)       X(PSQL, PS_SUB)       X(PS_MSUB, PSQL)               \
-  X(PS_SUB, PSQL)       X(PS_ADD, PSQL)       X(PS_MULS0, PSQL)     X(PS_MADDS0, PSQL)             \
-  X(PS_MADDS1, PSQL)    X(PS_MULS0, PS_MADDS1) X(PS_MULS0, PS_MADDS0) X(PS_MADDS1, PS_MADDS0)      \
-  X(PS_MADDS0, PS_MADDS1) X(PS_MADDS0, PS_ADD) X(PS_MADDS1, PS_ADD) X(PS_MULS0, PS_ADD)            \
-  X(PS_MUL, PS_ADD)     X(PS_MUL, PS_SUB)     X(PS_MADD, PS_MADD)   X(PS_ADD, PS_SUB)              \
-  X(PS_MUL, PS_SUM0)    X(PS_MADD, PS_SUM0)   X(PS_MADDS0, PSQST)   X(PS_MADDS1, PSQST)            \
-  X(PS_MUL, PSQST)      X(PS_ADD, PSQST)      X(PS_SUB, PSQST)      X(PS_MSUB, PSQST)              \
-  X(PS_MADD, PSQST)     X(PS_SUM0, PSQST)     X(PS_MERGE00, PSQL)   X(PSQL, PS_MERGE00)            \
-  X(PS_MERGE01, PS_MERGE11) X(PS_MR, PSQL)    X(PSQL, PS_MR)
+  X(PSQL, PS_MULS1)     X(PSQL, PS_MADD)      X(PSQL, PS_MSUB)      X(PSQL, PS_NMADD)              \
+  X(PSQL, PS_NMSUB)     X(PSQL, PS_MADDS0)    X(PSQL, PS_MADDS1)    X(PSQL, PS_ADD)                \
+  X(PSQL, PS_SUB)       X(PS_MSUB, PSQL)      X(PS_SUB, PSQL)       X(PS_ADD, PSQL)                \
+  X(PS_MULS0, PSQL)     X(PS_MADDS0, PSQL)    X(PS_MADDS1, PSQL)    X(PS_MULS0, PS_MADDS1)         \
+  X(PS_MULS0, PS_MADDS0) X(PS_MADDS1, PS_MADDS0) X(PS_MADDS0, PS_MADDS1) X(PS_MADDS0, PS_ADD)      \
+  X(PS_MADDS1, PS_ADD)  X(PS_MULS0, PS_ADD)   X(PS_MUL, PS_ADD)     X(PS_MUL, PS_SUB)              \
+  X(PS_MADD, PS_MADD)   X(PS_ADD, PS_SUB)     X(PS_MUL, PS_SUM0)    X(PS_MADD, PS_SUM0)            \
+  X(PS_MADDS0, PSQST)   X(PS_MADDS1, PSQST)   X(PS_MUL, PSQST)      X(PS_ADD, PSQST)               \
+  X(PS_SUB, PSQST)      X(PS_MSUB, PSQST)     X(PS_MADD, PSQST)     X(PS_NMADD, PSQST)             \
+  X(PS_NMSUB, PSQST)    X(PS_SUM0, PSQST)     X(PS_MERGE00, PSQL)   X(PSQL, PS_MERGE00)            \
+  X(PS_MERGE01, PS_MERGE11) X(PS_MR, PSQL)    X(PSQL, PS_MR)        X(PS_NEG, PSQST)               \
+  X(PS_ABS, PS_SUB)
+
+  // Surgical 24-byte 3-op leaf triplets (-67% BR x16, single fpscr.RN check per 3 ops).
+#define CIR_FASTFP_SCALAR_TRIPLETS(X)                                                              \
+  X(LFS, LFS, FMULS)        X(LFS, LFS, FMADDS)       X(LFS, LFS, FMSUBS)                          \
+  X(LFS, LFS, FADDS)        X(LFS, LFS, FSUBS)        X(LFS, FMULS, FMADDS)                        \
+  X(LFS, FMADDS, FMADDS)    X(FMULS, FMADDS, FMADDS)  X(FMADDS, FMADDS, FMADDS)                    \
+  X(FMADDS, FMADDS, STFS)   X(FMULS, FMADDS, STFS)    X(LFS, FMULS, STFS)                          \
+  X(LFS, FMADDS, STFS)      X(LFS, FADDS, STFS)       X(LFS, FSUBS, STFS)                          \
+  X(FMULS, LFS, FMADDS)     X(FMADDS, LFS, FMADDS)    X(FMULS, FADDS, STFS)                        \
+  X(LFS, FMULS, FADDS)      X(FSUBS, FSEL, STFS)
+
+#define CIR_FASTFP_NEON_TRIPLETS(X)                                                                \
+  X(PSQL, PSQL, PS_MUL)       X(PSQL, PSQL, PS_MADD)      X(PSQL, PSQL, PS_ADD)                    \
+  X(PSQL, PSQL, PS_SUB)       X(PS_MSUB, PSQL, PS_SUB)    X(PSQL, PS_MULS0, PS_MADDS1)             \
+  X(PS_MULS0, PS_MADDS1, PS_MADDS0) X(PS_MADDS0, PS_MADDS1, PSQST)                                 \
+  X(PSQL, PS_MADDS0, PSQST)   X(PS_MUL, PS_ADD, PSQST)
 
   static AnyCallback PickPair(PairOp a, PairOp b, bool chain)
   {
@@ -8888,6 +9075,20 @@ struct CachedInterpreter::FastFpHandlers
     return nullptr;
   }
 
+  static AnyCallback PickTriplet(PairOp a, PairOp b, PairOp c, bool chain)
+  {
+#define CIR_FP_TRIPLET_PICK(A, B, C)                                                               \
+  if (a == PairOp::A && b == PairOp::B && c == PairOp::C)                                          \
+    return chain ? AnyCallback{RunTriplet<PairOp::A, PairOp::B, PairOp::C, true>} :                \
+                   AnyCallback{RunTriplet<PairOp::A, PairOp::B, PairOp::C, false>};
+    CIR_FASTFP_SCALAR_TRIPLETS(CIR_FP_TRIPLET_PICK)
+#if defined(_M_ARM_64) || defined(__aarch64__)
+    CIR_FASTFP_NEON_TRIPLETS(CIR_FP_TRIPLET_PICK)
+#endif
+#undef CIR_FP_TRIPLET_PICK
+    return nullptr;
+  }
+
   static void AppendPairDisasmCallbacks(std::vector<AnyCallback>& out)
   {
 #define CIR_FP_PAIR_REG(A, B)                                                                      \
@@ -8900,8 +9101,22 @@ struct CachedInterpreter::FastFpHandlers
 #undef CIR_FP_PAIR_REG
   }
 
+  static void AppendTripletDisasmCallbacks(std::vector<AnyCallback>& out)
+  {
+#define CIR_FP_TRIPLET_REG(A, B, C)                                                                \
+  out.push_back(AnyCallback{RunTriplet<PairOp::A, PairOp::B, PairOp::C, false>});                  \
+  out.push_back(AnyCallback{RunTriplet<PairOp::A, PairOp::B, PairOp::C, true>});
+    CIR_FASTFP_SCALAR_TRIPLETS(CIR_FP_TRIPLET_REG)
+#if defined(_M_ARM_64) || defined(__aarch64__)
+    CIR_FASTFP_NEON_TRIPLETS(CIR_FP_TRIPLET_REG)
+#endif
+#undef CIR_FP_TRIPLET_REG
+  }
+
 #undef CIR_FASTFP_SCALAR_PAIRS
 #undef CIR_FASTFP_NEON_PAIRS
+#undef CIR_FASTFP_SCALAR_TRIPLETS
+#undef CIR_FASTFP_NEON_TRIPLETS
 };
 
 std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetFastFpPairCallbacks()
@@ -8916,6 +9131,21 @@ s32 CachedInterpreter::FastFpPairDisasm(std::ostream& stream, const void* payloa
   const auto& ops = *static_cast<const PairInstOperands*>(payload);
   fmt::println(stream, "FastFpPair(inst0={:#010x}, inst1={:#010x})", ops.inst0.hex, ops.inst1.hex);
   return sizeof(AnyCallback) + sizeof(PairInstOperands);
+}
+
+std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetFastFpTripletCallbacks()
+{
+  std::vector<AnyCallback> callbacks;
+  FastFpHandlers::AppendTripletDisasmCallbacks(callbacks);
+  return callbacks;
+}
+
+s32 CachedInterpreter::FastFpTripletDisasm(std::ostream& stream, const void* payload)
+{
+  const auto& ops = *static_cast<const TripletInstOperands*>(payload);
+  fmt::println(stream, "FastFpTriplet(inst0={:#010x}, inst1={:#010x}, inst2={:#010x})",
+               ops.inst0.hex, ops.inst1.hex, ops.inst2.hex);
+  return sizeof(AnyCallback) + sizeof(TripletInstOperands);
 }
 
 CachedInterpreter::AnyCallback
@@ -10254,8 +10484,8 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
             }
           }
 
-          // RewindBox CIR+: surgical 16-byte leaf FP/PS pair fusion (placed after GP copy fusion
-          // so Gather Pipe vertex/matrix bursts still fuse up to 32 pairs first).
+          // RewindBox CIR+: surgical 24-byte 3-op and 16-byte 2-op leaf FP/PS fusion (placed after
+          // GP copy fusion and QuadMem so Gather Pipe and 3-4x same-base bursts still fuse first).
           if (load_store_fast && s_micro_pairs && s_dead_fprf_elim && !IsDebuggingEnabled() &&
               !s_cir_profile && !s_microop_fusion_validate && !s_specialized_ops_validate &&
               !s_dead_flag_elim_validate && !s_dead_fprf_elim_validate && !jo.memcheck &&
@@ -10268,6 +10498,48 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
               const auto p1 = (p0 != FastFpHandlers::PairOp::NONE) ?
                                   FastFpHandlers::ClassifyPairOp(op1, s_ps_neon_direct) :
                                   FastFpHandlers::PairOp::NONE;
+              if (p1 != FastFpHandlers::PairOp::NONE && (i + 2) < code_block.m_num_instructions)
+              {
+                const PPCAnalyst::CodeOp& op2 = m_code_buffer[i + 2];
+                if (!ShouldHandleFPExceptionForInstruction(&op2))
+                {
+                  const auto p2 = FastFpHandlers::ClassifyPairOp(op2, s_ps_neon_direct);
+                  if (const AnyCallback trip_unchained =
+                          (p2 != FastFpHandlers::PairOp::NONE) ?
+                              FastFpHandlers::PickTriplet(p0, p1, p2, false) :
+                              nullptr)
+                  {
+                    UGeckoInstruction inst0 = op.inst;
+                    UGeckoInstruction inst1 = op1.inst;
+                    UGeckoInstruction inst2 = op2.inst;
+                    if (s_dead_flag_elim && DeadFlagElimApplies(op))
+                      inst0.Rc = 0;
+                    if (s_dead_flag_elim && DeadFlagElimApplies(op1))
+                      inst1.Rc = 0;
+                    if (s_dead_flag_elim && DeadFlagElimApplies(op2))
+                      inst2.Rc = 0;
+                    const TripletInstOperands trip_ops = {inst0, inst1, inst2, 0};
+                    js.downcountAmount += op1.opinfo->num_cycles + op2.opinfo->num_cycles;
+                    if (op1.opinfo->flags & FL_LOADSTORE)
+                      ++js.numLoadStoreInst;
+                    if (op2.opinfo->flags & FL_LOADSTORE)
+                      ++js.numLoadStoreInst;
+                    if (op1.opinfo->flags & FL_USE_FPU)
+                      ++js.numFloatingPointInst;
+                    if (op2.opinfo->flags & FL_USE_FPU)
+                      ++js.numFloatingPointInst;
+                    prev_micro_record = nullptr;
+                    last_micro_record = nullptr;
+                    last_epilogue_record = nullptr;
+                    last_epilogue2_record = nullptr;
+                    last_fpcmp_record = nullptr;
+                    WriteChainable(trip_unchained, FastFpHandlers::PickTriplet(p0, p1, p2, true),
+                                   &trip_ops, sizeof(trip_ops));
+                    i += 2;
+                    continue;
+                  }
+                }
+              }
               if (const AnyCallback pair_unchained =
                       (p1 != FastFpHandlers::PairOp::NONE) ?
                           FastFpHandlers::PickPair(p0, p1, false) :
@@ -10285,6 +10557,7 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                   ++js.numLoadStoreInst;
                 if (op1.opinfo->flags & FL_USE_FPU)
                   ++js.numFloatingPointInst;
+                prev_micro_record = nullptr;
                 last_micro_record = nullptr;
                 last_epilogue_record = nullptr;
                 last_epilogue2_record = nullptr;
