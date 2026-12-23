@@ -1896,6 +1896,8 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         case NEO_NDS_POST_NEAREST: return @"Nearest (Pixel)";
         case NEO_NDS_POST_LCD_GRID: return @"Grille LCD DS";
         case NEO_NDS_POST_CAS: return @"Netteté CAS";
+        case NEO_NDS_POST_2D_SHARP: return @"2D Net (Sharp)";
+        case NEO_NDS_POST_2D_XBRZ: return @"2D xBRZ (Sprites)";
         default: return @"Bilinéaire";
     }
 }
@@ -2245,7 +2247,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         __strong __typeof__(weakSelf) s = weakSelf;
         if (!s) return;
         NeoDesmumeMetalGraphicsConfig nc = s.graphicsConfig;
-        nc.postFilter = (nc.postFilter + 1u) % 4u;
+        nc.postFilter = (nc.postFilter + 1u) % 6u;
         s.graphicsConfig = nc;
         [s commitGraphicsChange];
     }]];

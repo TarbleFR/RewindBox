@@ -95,6 +95,8 @@ class _LibretroDsMetalSettingsScreenState
       1: _tr('Bilinéaire', 'Bilinear'),
       2: _tr('Grille LCD DS', 'DS LCD Grid'),
       3: _tr('CAS (Netteté adaptative)', 'CAS (Contrast Adaptive Sharpening)'),
+      4: _tr('2D Net (Sharp Bilinear · 3D intacte)', '2D Sharp Bilinear (3D untouched)'),
+      5: _tr('2D xBRZ (Sprites/HUD · 3D intacte)', '2D xBRZ (Sprites/HUD · 3D untouched)'),
     };
     final cpuModes = <int, String>{
       0: _tr('Auto (JIT AArch64 si actif, sinon Cached)', 'Auto (AArch64 JIT if ready, else Cached)'),
