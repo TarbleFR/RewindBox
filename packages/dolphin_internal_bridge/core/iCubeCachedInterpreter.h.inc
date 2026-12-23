@@ -475,6 +475,9 @@ private:
   // cmp: 0 = cmp, 1 = cmpl, 2 = cmpi, 3 = cmpli.
   struct CmpBranchOperands;
   struct CmpBranchLinkOperands;
+  struct AddiCmpBranchLinkOperands;
+  struct EpilogueBlrLinkOperands;
+  struct OpBlrLinkOperands;
   template <int cmp, u32 cr_bit, bool mid_block, bool chain>
   static s32 CmpBranch(PowerPC::PowerPCState& ppc_state, const void* payload);
   static s32 CmpBranch(std::ostream& stream, const void* payload);
@@ -484,6 +487,20 @@ private:
   static s32 CmpBranchLink(std::ostream& stream, const void* payload);
   static AnyCallback GetCmpBranchLinkCallback(int cmp, u32 cr_bit);
   static std::vector<AnyCallback> GetCmpBranchLinkCallbacks();
+  template <bool is_unsigned, u32 cr_bit>
+  static s32 AddiCmpBranchLink(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 AddiCmpBranchLinkDisasm(std::ostream& stream, const void* payload);
+  static AnyCallback GetAddiCmpBranchLinkCallback(bool is_unsigned, u32 cr_bit);
+  static std::vector<AnyCallback> GetAddiCmpBranchLinkCallbacks();
+  static s32 EpilogueBlrLinkCold(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 EpilogueBlrLink(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 EpilogueBlrLinkDisasm(std::ostream& stream, const void* payload);
+  static s32 OpBlrLinkLwzCold(PowerPC::PowerPCState& ppc_state, const void* payload);
+  template <int kind>
+  static s32 OpBlrLink(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 OpBlrLinkDisasm(std::ostream& stream, const void* payload);
+  static AnyCallback GetOpBlrLinkCallback(MicroOpCode code);
+  static std::vector<AnyCallback> GetOpBlrLinkCallbacks();
   // Shared out-of-line cold dynamic target-cache miss handler for folded LinkBlock trampolines.
   static s32 LinkBlockDynMiss(PowerPC::PowerPCState& ppc_state, const void* payload);
   // RewindBox CIR+: 16-byte leaf mfmsr, statically linked mtmsr, and mid-block bl RAS push.
@@ -860,6 +877,30 @@ struct CachedInterpreter::CmpBranchLinkOperands
   u8 rb;
   u8 crfd;
   u8 bo_true;
+};
+
+struct CachedInterpreter::AddiCmpBranchLinkOperands
+{
+  LinkBlockOperands link;
+  u32 fallthrough_pc;
+  u32 add_imm;
+  u32 cmp_imm;
+  u8 add_rd;
+  u8 add_ra;
+  u8 cmp_ra;
+  u8 crfd_bo;  // bits 0..2 = crfd, bit 3 = bo_true
+};
+
+struct CachedInterpreter::EpilogueBlrLinkOperands
+{
+  LinkBlockOperands link;
+  StackFrameOpOperands frame;
+};
+
+struct CachedInterpreter::OpBlrLinkOperands
+{
+  LinkBlockOperands link;
+  MicroOpPayload op;
 };
 
 struct CachedInterpreter::MtmsrLinkOperands
