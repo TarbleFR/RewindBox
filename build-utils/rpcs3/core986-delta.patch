@@ -66003,7 +66003,7 @@ index a446d58..6330a8f 100644
  {
  	state.notify_one();
 diff --git a/rpcs3/Emu/CPU/JITCacheCompatibility.cmake b/rpcs3/Emu/CPU/JITCacheCompatibility.cmake
-index 7f0f61d..d9f5b51 100644
+index 7f0f61d..b0d1055 100644
 --- a/rpcs3/Emu/CPU/JITCacheCompatibility.cmake
 +++ b/rpcs3/Emu/CPU/JITCacheCompatibility.cmake
 @@ -72,6 +72,52 @@ function(neostation_codegen_compatible_hash source actual output)
@@ -66059,7 +66059,7 @@ index 7f0f61d..d9f5b51 100644
      # CELL559: compile() builds the LLVM analysis managers and the function pass
      # pipeline only when no cached object is linked. A miss runs the same passes
      # in the same order on the same IR; a hit generates no code. Generated
-@@ -79,6 +125,142 @@ function(neostation_codegen_compatible_hash source actual output)
+@@ -79,6 +125,151 @@ function(neostation_codegen_compatible_hash source actual output)
      elseif(source STREQUAL "Cell/SPULLVMRecompiler.cpp" AND
             actual STREQUAL "a1a994dab42a9b24990b3bf2e931c97509b25371cc96681216e644655ddb8ea3")
          set(${output} "613a7fa9ff59420720c810b0040e3d3b89cae89ea41e3715e7daf62de20c9be7" PARENT_SCOPE)
@@ -66191,6 +66191,15 @@ index 7f0f61d..d9f5b51 100644
 +           actual STREQUAL "e4c150f8922ed5fa1df90bd391b7e64f569e9795a89b4cce31ddf099f980a496")
 +        set(${output} "b9bc0cfeaeaac3a913e41e7890c7e14b758bd52efebdf56acdea343d9c12a1f4" PARENT_SCOPE)
 +    # End of Core 975 alias.
++    # Core 986, SPUThread.cpp, host bodies only: spu_single_lane_putllc (policy 986) enables ARM64 128-bit atomic
++    # CASP/store for single-lane PUTLLC/PUTLLUC on GTA V in do_putllc() and do_cell_atomic_128_store() without
++    # vm::writer_lock. process_mfc_cmd() keeps its bytes. No emitter, helper signature, SPU layout (SPUThread.h
++    # unchanged) or relocation target changes: the objects call the same host functions. Preserve the delivered
++    # effective hash for this exact reviewed snapshot only.
++    elseif(source STREQUAL "Cell/SPUThread.cpp" AND
++           actual STREQUAL "0a8ce23567ed047dcd8864632f492c9e52e08716eab22ac09b544f35579d145b")
++        set(${output} "b9bc0cfeaeaac3a913e41e7890c7e14b758bd52efebdf56acdea343d9c12a1f4" PARENT_SCOPE)
++    # End of Core 986 alias.
 +    # Core 935, SPULLVMRecompiler.cpp (RPCS3 965f4f58): compile() clears the list of function names the ARM64 frame
 +    # pass has visited before each program, as the constructor already did once. A function compiled for the first
 +    # time by its compiler gets the same passes on the same IR; only a second compilation of the same name by the
