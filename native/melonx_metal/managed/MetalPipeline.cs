@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using Ryujinx.Common.Logging;
@@ -1106,7 +1107,15 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             {
                 return;
             }
-            BindStageResources(ShaderStage.Compute, _program.ComputeShaderHandle, _program.ComputeBindings, _program.ComputeSetsMask, _program.NeedsComputeBufferSizes, out bool computeEncActive);
+            BindStageResources(
+                ShaderStage.Compute,
+                _program.ComputeShaderHandle,
+                _program.ComputeBindings,
+                _program.ComputeSetsMask,
+                _program.ComputeTboSetsMask,
+                _program.ComputeSetOffsets,
+                _program.NeedsComputeBufferSizes,
+                out bool computeEncActive);
             if (computeEncActive)
             {
                 MetalRhiNative.CmdDispatchCompute(_device, (uint)groupsX, (uint)groupsY, (uint)groupsZ, 0u, 0u, 0u);
@@ -1448,6 +1457,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         ulong shaderHandle,
         RbxMetalShaderBinding[] bindings,
         uint stageSetsMask,
+        uint tboSetsMask,
+        int[] setOffsets,
         bool pushBufferSizes,
         ref RbxMetalStageArgItem[] itemBuffer,
         uint* ssboSizes,
@@ -1484,12 +1495,13 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             _boundStagePassEpoch[stageId] == passEpoch)
         {
             bool usesTexOrExtraSets = (stageSetsMask & 0xFFCu) != 0u;
+            bool usesTbo = tboSetsMask != 0u;
             bool arrMutUnchanged = _boundStageArrMutEpoch[stageId] == arrMutEpoch &&
                                    _boundStageResVersion[stageId] == _stageResourcesVersion;
             if (arrMutUnchanged &&
                 (!usesTexOrExtraSets ||
                  (_boundStageTexEpoch[stageId] == texEpoch &&
-                  _boundStageTboEpoch[stageId] == tboEpoch &&
+                  (!usesTbo || _boundStageTboEpoch[stageId] == tboEpoch) &&
                   _boundStageSampEpoch[stageId] == sampEpoch)))
             {
                 return;
@@ -1497,29 +1509,29 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
             bool arrMutChanged = _boundStageArrMutEpoch[stageId] != arrMutEpoch;
             bool texEpochChanged = _boundStageTexEpoch[stageId] != texEpoch;
-            bool tboEpochChanged = _boundStageTboEpoch[stageId] != tboEpoch;
+            bool tboEpochChanged = usesTbo && _boundStageTboEpoch[stageId] != tboEpoch;
             bool sampEpochChanged = _boundStageSampEpoch[stageId] != sampEpoch;
             dirtyMask = 0u;
             if ((stageSetsMask & (1u << 0)) != 0u &&
                 _boundStageSetVersion[stageSetBase + 0] != _uboVersion &&
-                HasUsedSlotChanged(bindings, 0u, _uboSlotVersion, MaxUniformSlots, _boundStageSetVersion[stageSetBase + 0]))
+                HasUsedSlotChanged(bindings, setOffsets[0], setOffsets[1], _uboSlotVersion, MaxUniformSlots, _boundStageSetVersion[stageSetBase + 0]))
             {
                 dirtyMask |= 1u << 0;
             }
             if ((stageSetsMask & (1u << 1)) != 0u &&
                 _boundStageSetVersion[stageSetBase + 1] != _ssboVersion &&
-                HasUsedSlotChanged(bindings, 1u, _ssboSlotVersion, MaxStorageSlots, _boundStageSetVersion[stageSetBase + 1]))
+                HasUsedSlotChanged(bindings, setOffsets[1], setOffsets[2], _ssboSlotVersion, MaxStorageSlots, _boundStageSetVersion[stageSetBase + 1]))
             {
                 dirtyMask |= 1u << 1;
             }
             if ((stageSetsMask & (1u << 2)) != 0u)
             {
                 bool set2SlotDirty = _boundStageSetVersion[stageSetBase + 2] != _gfxTexVersion &&
-                                     HasUsedSlotChanged(bindings, 2u, _gfxTexSlotVersion, MaxTextureSlots, _boundStageSetVersion[stageSetBase + 2]);
+                                     HasUsedSlotChanged(bindings, setOffsets[2], setOffsets[3], _gfxTexSlotVersion, MaxTextureSlots, _boundStageSetVersion[stageSetBase + 2]);
                 bool set2ArrChanged = false;
                 if (!set2SlotDirty && _gfxSet2ArrCount > 0 && arrMutChanged)
                 {
-                    set2ArrDigest = ComputeDirectSetArrayDigest(bindings, isCompute: false, 2u);
+                    set2ArrDigest = ComputeDirectSetArrayDigest(bindings, setOffsets[2], setOffsets[3], isCompute: false, 2u);
                     set2ArrDigestComputed = true;
                     set2ArrChanged = set2ArrDigest != _boundStageSet2ArrDigest[stageId];
                 }
@@ -1527,9 +1539,9 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 {
                     dirtyMask |= 1u << 2;
                 }
-                else if (texEpochChanged || tboEpochChanged || sampEpochChanged)
+                else if (texEpochChanged || sampEpochChanged || (tboEpochChanged && (tboSetsMask & (1u << 2)) != 0u))
                 {
-                    set2Digest = ComputeDirectSetHandleDigest(bindings, isCompute: false, 2u);
+                    set2Digest = ComputeDirectSetHandleDigest(bindings, setOffsets[2], setOffsets[3], isCompute: false, 2u);
                     set2DigestComputed = true;
                     if (set2Digest != _boundStageSet2Digest[stageId])
                     {
@@ -1540,11 +1552,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             if ((stageSetsMask & (1u << 3)) != 0u)
             {
                 bool set3SlotDirty = _boundStageSetVersion[stageSetBase + 3] != _gfxImgVersion &&
-                                     HasUsedSlotChanged(bindings, 3u, _gfxImgSlotVersion, MaxImageSlots, _boundStageSetVersion[stageSetBase + 3]);
+                                     HasUsedSlotChanged(bindings, setOffsets[3], setOffsets[4], _gfxImgSlotVersion, MaxImageSlots, _boundStageSetVersion[stageSetBase + 3]);
                 bool set3ArrChanged = false;
                 if (!set3SlotDirty && _gfxSet3ArrCount > 0 && arrMutChanged)
                 {
-                    set3ArrDigest = ComputeDirectSetArrayDigest(bindings, isCompute: false, 3u);
+                    set3ArrDigest = ComputeDirectSetArrayDigest(bindings, setOffsets[3], setOffsets[4], isCompute: false, 3u);
                     set3ArrDigestComputed = true;
                     set3ArrChanged = set3ArrDigest != _boundStageSet3ArrDigest[stageId];
                 }
@@ -1552,9 +1564,9 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 {
                     dirtyMask |= 1u << 3;
                 }
-                else if (texEpochChanged || tboEpochChanged)
+                else if (texEpochChanged || (tboEpochChanged && (tboSetsMask & (1u << 3)) != 0u))
                 {
-                    set3Digest = ComputeDirectSetHandleDigest(bindings, isCompute: false, 3u);
+                    set3Digest = ComputeDirectSetHandleDigest(bindings, setOffsets[3], setOffsets[4], isCompute: false, 3u);
                     set3DigestComputed = true;
                     if (set3Digest != _boundStageSet3Digest[stageId])
                     {
@@ -1570,7 +1582,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     int extraIdx = s - 4;
                     if (_boundStageSetVersion[stageSetBase + s] != _gfxExtraSetVersion[extraIdx] ||
                         ((arrMutChanged || sampEpochChanged) &&
-                         HasExtraSetChangedOrPendingFlush(bindings, isCompute: false, s, _boundStageExtraSetDigest[stageExtraBase + extraIdx])))
+                         HasExtraSetChangedOrPendingFlush(bindings, setOffsets[s], setOffsets[s + 1], isCompute: false, s, _boundStageExtraSetDigest[stageExtraBase + extraIdx])))
                     {
                         dirtyMask |= 1u << s;
                     }
@@ -1624,14 +1636,17 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             set3DigestComputed = true;
         }
 
-        for (int i = 0; i < bindings.Length; i++)
+        uint activeDirty = dirtyMask & stageSetsMask;
+        while (activeDirty != 0u)
         {
-            ref readonly RbxMetalShaderBinding b = ref bindings[i];
-            if (b.Set < 12u && (dirtyMask & (1u << (int)b.Set)) == 0u)
+            int s = BitOperations.TrailingZeroCount(activeDirty);
+            activeDirty &= activeDirty - 1u;
+            int sliceStart = setOffsets[s];
+            int sliceEnd = setOffsets[s + 1];
+            for (int i = sliceStart; i < sliceEnd; i++)
             {
-                continue;
-            }
-            var kind = (RbxMetalBindingKind)b.Kind;
+                ref readonly RbxMetalShaderBinding b = ref bindings[i];
+                var kind = (RbxMetalBindingKind)b.Kind;
             if (kind == RbxMetalBindingKind.ArgBuffer)
             {
                 ulong arrHandle = 0;
@@ -1988,6 +2003,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     break;
                 }
             }
+            }
         }
 
         plan.NeedsNativeBind = true;
@@ -2009,29 +2025,29 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         plan.Set3DigestComputed = set3DigestComputed;
     }
 
-    private void CommitStageBindPlan(in StageBindPlan plan, RbxMetalShaderBinding[] bindings)
+    private void CommitStageBindPlan(in StageBindPlan plan, RbxMetalShaderBinding[] bindings, int[] setOffsets)
     {
         if (!plan.NeedsNativeBind) return;
         uint stageId = plan.StageId;
         ulong set2ArrDigest = plan.Set2ArrDigest;
         if ((plan.StageSetsMask & (1u << 2)) != 0u && (plan.DirtyMask & (1u << 2)) != 0u && !plan.Set2ArrDigestComputed)
         {
-            set2ArrDigest = ComputeDirectSetArrayDigest(bindings, isCompute: false, 2u);
+            set2ArrDigest = ComputeDirectSetArrayDigest(bindings, setOffsets[2], setOffsets[3], isCompute: false, 2u);
         }
         ulong set3ArrDigest = plan.Set3ArrDigest;
         if ((plan.StageSetsMask & (1u << 3)) != 0u && (plan.DirtyMask & (1u << 3)) != 0u && !plan.Set3ArrDigestComputed)
         {
-            set3ArrDigest = ComputeDirectSetArrayDigest(bindings, isCompute: false, 3u);
+            set3ArrDigest = ComputeDirectSetArrayDigest(bindings, setOffsets[3], setOffsets[4], isCompute: false, 3u);
         }
         ulong set2Digest = plan.Set2Digest;
         if ((plan.StageSetsMask & (1u << 2)) != 0u && (plan.DirtyMask & (1u << 2)) != 0u && !plan.Set2DigestComputed)
         {
-            set2Digest = ComputeDirectSetHandleDigest(bindings, isCompute: false, 2u);
+            set2Digest = ComputeDirectSetHandleDigest(bindings, setOffsets[2], setOffsets[3], isCompute: false, 2u);
         }
         ulong set3Digest = plan.Set3Digest;
         if ((plan.StageSetsMask & (1u << 3)) != 0u && (plan.DirtyMask & (1u << 3)) != 0u && !plan.Set3DigestComputed)
         {
-            set3Digest = ComputeDirectSetHandleDigest(bindings, isCompute: false, 3u);
+            set3Digest = ComputeDirectSetHandleDigest(bindings, setOffsets[3], setOffsets[4], isCompute: false, 3u);
         }
         _boundStageShader[stageId] = plan.ShaderHandle;
         _boundStagePassEpoch[stageId] = plan.PassEpoch;
@@ -2063,7 +2079,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             {
                 if ((plan.StageSetsMask & (1u << s)) != 0u && (plan.DirtyMask & (1u << s)) != 0u)
                 {
-                    _boundStageExtraSetDigest[stageExtraBase + (s - 4)] = ComputeExtraSetDigest(bindings, isCompute: false, s);
+                    _boundStageExtraSetDigest[stageExtraBase + (s - 4)] = ComputeExtraSetDigest(bindings, setOffsets[s], setOffsets[s + 1], isCompute: false, s);
                 }
             }
         }
@@ -2151,6 +2167,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             flipVertY,
             out RbxMetalShaderBinding[] vsBindings,
             out uint vsSetsMask,
+            out uint vsTboSetsMask,
+            out int[] vsSetOffsets,
             out uint firstVbSlot,
             out bool vsNeedsSizes);
         if (vsHandle == 0)
@@ -2162,6 +2180,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 flipVertY,
                 out vsBindings,
                 out vsSetsMask,
+                out vsTboSetsMask,
+                out vsSetOffsets,
                 out firstVbSlot,
                 out vsNeedsSizes,
                 allowBlocking: !canSkipAsync,
@@ -2185,6 +2205,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         ulong fsHandle = _program.FragmentShaderHandle;
         RbxMetalShaderBinding[] fsBindings = _program.FragmentBindings;
         uint fsSetsMask = _program.FragmentSetsMask;
+        uint fsTboSetsMask = _program.FragmentTboSetsMask;
+        int[] fsSetOffsets = _program.FragmentSetOffsets;
         bool fsNeedsSizes = _program.NeedsFragmentBufferSizes;
 
         fixed (uint* vsSsboSizes = vsNeedsSizes ? _vsSsboSizesScratch : null)
@@ -2351,6 +2373,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 vsHandle,
                 vsBindings,
                 vsSetsMask,
+                vsTboSetsMask,
+                vsSetOffsets,
                 vsNeedsSizes,
                 ref _vsStageBatchItems,
                 vsSsboSizes,
@@ -2369,6 +2393,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 fsHandle,
                 fsBindings,
                 fsSetsMask,
+                fsTboSetsMask,
+                fsSetOffsets,
                 fsNeedsSizes,
                 ref _fsStageBatchItems,
                 fsSsboSizes,
@@ -2437,8 +2463,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 if (submittedBlendCol) _blendColorDirty = false;
                 if (submittedViewports) _viewportsDirty = false;
                 if (submittedScissors) _scissorsDirty = false;
-                if ((stageFlags & 4u) != 0u) CommitStageBindPlan(in vsPlan, vsBindings);
-                if ((stageFlags & 8u) != 0u) CommitStageBindPlan(in fsPlan, fsBindings);
+                if ((stageFlags & 4u) != 0u) CommitStageBindPlan(in vsPlan, vsBindings, vsSetOffsets);
+                if ((stageFlags & 8u) != 0u) CommitStageBindPlan(in fsPlan, fsBindings, fsSetOffsets);
                 _currentPassHadDraw = true;
                 NoteDrawSubmitted();
                 return;
@@ -2562,6 +2588,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             flipVertY,
             out RbxMetalShaderBinding[] vsBindings,
             out uint vsSetsMask,
+            out uint vsTboSetsMask,
+            out int[] vsSetOffsets,
             out firstVbSlot,
             out bool vsNeedsSizes);
         if (vsHandle == 0)
@@ -2573,6 +2601,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 flipVertY,
                 out vsBindings,
                 out vsSetsMask,
+                out vsTboSetsMask,
+                out vsSetOffsets,
                 out firstVbSlot,
                 out vsNeedsSizes,
                 allowBlocking: !canSkipAsync,
@@ -2783,11 +2813,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 _scissorsDirty = false;
             }
 
-            BindStageResources(ShaderStage.Vertex, vsHandle, vsBindings, vsSetsMask, vsNeedsSizes, out bool vsRpActive);
+            BindStageResources(ShaderStage.Vertex, vsHandle, vsBindings, vsSetsMask, vsTboSetsMask, vsSetOffsets, vsNeedsSizes, out bool vsRpActive);
             bool fsRpActive = false;
             if (vsRpActive)
             {
-                BindStageResources(ShaderStage.Fragment, _program.FragmentShaderHandle, _program.FragmentBindings, _program.FragmentSetsMask, _program.NeedsFragmentBufferSizes, out fsRpActive);
+                BindStageResources(ShaderStage.Fragment, _program.FragmentShaderHandle, _program.FragmentBindings, _program.FragmentSetsMask, _program.FragmentTboSetsMask, _program.FragmentSetOffsets, _program.NeedsFragmentBufferSizes, out fsRpActive);
             }
 
             if (vsRpActive && fsRpActive)
@@ -2814,17 +2844,16 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         return 0ul;
     }
 
-    private ulong ComputeDirectSetArrayDigest(RbxMetalShaderBinding[] bindings, bool isCompute, uint targetSet)
+    private ulong ComputeDirectSetArrayDigest(RbxMetalShaderBinding[] bindings, int start, int end, bool isCompute, uint targetSet)
     {
         ulong digest = 0x9E3779B97F4A7C15ul ^ targetSet;
         if (targetSet == 3u)
         {
             var imgArrSlots = isCompute ? _computeImageArrays : _imageArrays;
             var bufImgArrSlots = isCompute ? _computeBufferImageArrays : _bufferImageArrays;
-            for (int i = 0; i < bindings.Length; i++)
+            for (int i = start; i < end; i++)
             {
                 ref readonly RbxMetalShaderBinding b = ref bindings[i];
-                if (b.Set != 3u) continue;
                 var kind = (RbxMetalBindingKind)b.Kind;
                 if (kind is not (RbxMetalBindingKind.Texture or RbxMetalBindingKind.BufferTexture or RbxMetalBindingKind.Image))
                 {
@@ -2842,10 +2871,9 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
         var texArrSlots = isCompute ? _computeTextureArrays : _textureArrays;
         var bufTexArrSlots = isCompute ? _computeBufferTextureArrays : _bufferTextureArrays;
-        for (int i = 0; i < bindings.Length; i++)
+        for (int i = start; i < end; i++)
         {
             ref readonly RbxMetalShaderBinding b = ref bindings[i];
-            if (b.Set != 2u) continue;
             var kind = (RbxMetalBindingKind)b.Kind;
             if (kind is not (RbxMetalBindingKind.Texture or RbxMetalBindingKind.BufferTexture or RbxMetalBindingKind.Sampler or RbxMetalBindingKind.SampledImage))
             {
@@ -2861,7 +2889,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         return digest;
     }
 
-    private ulong ComputeExtraSetDigest(RbxMetalShaderBinding[] bindings, bool isCompute, int setIdx)
+    private ulong ComputeExtraSetDigest(RbxMetalShaderBinding[] bindings, int start, int end, bool isCompute, int setIdx)
     {
         int extraIdx = setIdx - 4;
         if ((uint)extraIdx >= 8u) return 0ul;
@@ -2870,10 +2898,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         MetalTextureArray sepTex = sepTexSlots[extraIdx];
         MetalImageArray sepImg = sepImgSlots[extraIdx];
         ulong digest = 0x9E3779B97F4A7C15ul ^ (uint)setIdx;
-        for (int i = 0; i < bindings.Length; i++)
+        for (int i = start; i < end; i++)
         {
             ref readonly RbxMetalShaderBinding b = ref bindings[i];
-            if ((RbxMetalBindingKind)b.Kind != RbxMetalBindingKind.ArgBuffer || b.Set != (uint)setIdx) continue;
+            if ((RbxMetalBindingKind)b.Kind != RbxMetalBindingKind.ArgBuffer) continue;
             long mv = b.Binding == 4u
                 ? (sepImg != null ? sepImg.MutationVersion : (sepTex != null ? sepTex.MutationVersion : -1L))
                 : (sepTex != null ? sepTex.MutationVersion : (sepImg != null ? sepImg.MutationVersion : -1L));
@@ -2902,7 +2930,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         _ => 0L,
     };
 
-    private bool HasExtraSetChangedOrPendingFlush(RbxMetalShaderBinding[] bindings, bool isCompute, int setIdx, ulong boundDigest)
+    private bool HasExtraSetChangedOrPendingFlush(RbxMetalShaderBinding[] bindings, int start, int end, bool isCompute, int setIdx, ulong boundDigest)
     {
         int extraIdx = setIdx - 4;
         if ((uint)extraIdx >= 8u) return false;
@@ -2911,10 +2939,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         MetalTextureArray sepTex = sepTexSlots[extraIdx];
         MetalImageArray sepImg = sepImgSlots[extraIdx];
         ulong digest = 0x9E3779B97F4A7C15ul ^ (uint)setIdx;
-        for (int i = 0; i < bindings.Length; i++)
+        for (int i = start; i < end; i++)
         {
             ref readonly RbxMetalShaderBinding b = ref bindings[i];
-            if ((RbxMetalBindingKind)b.Kind != RbxMetalBindingKind.ArgBuffer || b.Set != (uint)setIdx) continue;
+            if ((RbxMetalBindingKind)b.Kind != RbxMetalBindingKind.ArgBuffer) continue;
             long mv;
             if (b.Binding == 4u)
             {
@@ -2935,24 +2963,24 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     private static bool HasUsedSlotChanged(
         RbxMetalShaderBinding[] bindings,
-        uint targetSet,
+        int start,
+        int end,
         long[] slotVersions,
         int maxSlots,
         long boundVersion)
     {
-        for (int i = 0; i < bindings.Length; i++)
+        for (int i = start; i < end; i++)
         {
             ref readonly RbxMetalShaderBinding b = ref bindings[i];
-            if (b.Set != targetSet) continue;
             uint count = Math.Max(1u, b.ArraySize);
-            uint start = b.Binding;
-            if (start >= (uint)maxSlots || start + count > (uint)maxSlots)
+            uint slotStart = b.Binding;
+            if (slotStart >= (uint)maxSlots || slotStart + count > (uint)maxSlots)
             {
                 return true;
             }
             for (uint k = 0; k < count; k++)
             {
-                if (slotVersions[start + k] > boundVersion)
+                if (slotVersions[slotStart + k] > boundVersion)
                 {
                     return true;
                 }
@@ -2961,7 +2989,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         return false;
     }
 
-    private ulong ComputeDirectSetHandleDigest(RbxMetalShaderBinding[] bindings, bool isCompute, uint targetSet)
+    private ulong ComputeDirectSetHandleDigest(RbxMetalShaderBinding[] bindings, int start, int end, bool isCompute, uint targetSet)
     {
         ulong digest = 0x517CC1B727220A95ul ^ targetSet;
         if (targetSet == 3u)
@@ -2970,10 +2998,9 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             var bufImgArrSlots = isCompute ? _computeBufferImageArrays : _bufferImageArrays;
             var imgSlots = isCompute ? _computeImages : _images;
             var bufImgSlots = isCompute ? _computeBufferImages : _bufferImages;
-            for (int i = 0; i < bindings.Length; i++)
+            for (int i = start; i < end; i++)
             {
                 ref readonly RbxMetalShaderBinding b = ref bindings[i];
-                if (b.Set != 3u) continue;
                 var kind = (RbxMetalBindingKind)b.Kind;
                 if (kind is not (RbxMetalBindingKind.Texture or RbxMetalBindingKind.BufferTexture or RbxMetalBindingKind.Image))
                 {
@@ -2998,10 +3025,9 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         var bufTexArrSlots = isCompute ? _computeBufferTextureArrays : _bufferTextureArrays;
         var texSlots = isCompute ? _computeTextures : _textures;
         var bufTexSlots = isCompute ? _computeBufferTextures : _bufferTextures;
-        for (int i = 0; i < bindings.Length; i++)
+        for (int i = start; i < end; i++)
         {
             ref readonly RbxMetalShaderBinding b = ref bindings[i];
-            if (b.Set != 2u) continue;
             var kind = (RbxMetalBindingKind)b.Kind;
             uint count = Math.Max(1u, b.ArraySize);
             if (kind == RbxMetalBindingKind.BufferTexture)
@@ -3072,7 +3098,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         return digest;
     }
 
-    private unsafe void BindStageResources(ShaderStage stage, ulong shaderHandle, RbxMetalShaderBinding[] bindings, uint stageSetsMask, bool pushBufferSizes, out bool renderPassActive)
+    private unsafe void BindStageResources(ShaderStage stage, ulong shaderHandle, RbxMetalShaderBinding[] bindings, uint stageSetsMask, uint tboSetsMask, int[] setOffsets, bool pushBufferSizes, out bool renderPassActive)
     {
         bool isCompute = stage == ShaderStage.Compute;
         if (shaderHandle == 0ul || bindings == null || bindings.Length == 0 || stageSetsMask == 0u)
@@ -3117,12 +3143,13 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 _boundStagePassEpoch[stageId] == passEpoch)
             {
                 bool usesTexOrExtraSets = (stageSetsMask & 0xFFCu) != 0u;
+                bool usesTbo = tboSetsMask != 0u;
                 bool arrMutUnchanged = _boundStageArrMutEpoch[stageId] == arrMutEpoch &&
                                        _boundStageResVersion[stageId] == _stageResourcesVersion;
                 if (arrMutUnchanged &&
                     (!usesTexOrExtraSets ||
                      (_boundStageTexEpoch[stageId] == texEpoch &&
-                      _boundStageTboEpoch[stageId] == tboEpoch &&
+                      (!usesTbo || _boundStageTboEpoch[stageId] == tboEpoch) &&
                       _boundStageSampEpoch[stageId] == sampEpoch)))
                 {
                     renderPassActive = isCompute || _renderPassActive;
@@ -3136,31 +3163,31 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 int curSet3ArrCount = isCompute ? _cmpSet3ArrCount : _gfxSet3ArrCount;
                 bool arrMutChanged = _boundStageArrMutEpoch[stageId] != arrMutEpoch;
                 bool texEpochChanged = _boundStageTexEpoch[stageId] != texEpoch;
-                bool tboEpochChanged = _boundStageTboEpoch[stageId] != tboEpoch;
+                bool tboEpochChanged = usesTbo && _boundStageTboEpoch[stageId] != tboEpoch;
                 bool sampEpochChanged = _boundStageSampEpoch[stageId] != sampEpoch;
                 long[] curTexSlotVersions = isCompute ? _cmpTexSlotVersion : _gfxTexSlotVersion;
                 long[] curImgSlotVersions = isCompute ? _cmpImgSlotVersion : _gfxImgSlotVersion;
                 dirtyMask = 0u;
                 if ((stageSetsMask & (1u << 0)) != 0u &&
                     _boundStageSetVersion[stageSetBase + 0] != _uboVersion &&
-                    HasUsedSlotChanged(bindings, 0u, _uboSlotVersion, MaxUniformSlots, _boundStageSetVersion[stageSetBase + 0]))
+                    HasUsedSlotChanged(bindings, setOffsets[0], setOffsets[1], _uboSlotVersion, MaxUniformSlots, _boundStageSetVersion[stageSetBase + 0]))
                 {
                     dirtyMask |= 1u << 0;
                 }
                 if ((stageSetsMask & (1u << 1)) != 0u &&
                     _boundStageSetVersion[stageSetBase + 1] != _ssboVersion &&
-                    HasUsedSlotChanged(bindings, 1u, _ssboSlotVersion, MaxStorageSlots, _boundStageSetVersion[stageSetBase + 1]))
+                    HasUsedSlotChanged(bindings, setOffsets[1], setOffsets[2], _ssboSlotVersion, MaxStorageSlots, _boundStageSetVersion[stageSetBase + 1]))
                 {
                     dirtyMask |= 1u << 1;
                 }
                 if ((stageSetsMask & (1u << 2)) != 0u)
                 {
                     bool set2SlotDirty = _boundStageSetVersion[stageSetBase + 2] != curTexVersion &&
-                                         HasUsedSlotChanged(bindings, 2u, curTexSlotVersions, MaxTextureSlots, _boundStageSetVersion[stageSetBase + 2]);
+                                         HasUsedSlotChanged(bindings, setOffsets[2], setOffsets[3], curTexSlotVersions, MaxTextureSlots, _boundStageSetVersion[stageSetBase + 2]);
                     bool set2ArrChanged = false;
                     if (!set2SlotDirty && curSet2ArrCount > 0 && arrMutChanged)
                     {
-                        set2ArrDigest = ComputeDirectSetArrayDigest(bindings, isCompute, 2u);
+                        set2ArrDigest = ComputeDirectSetArrayDigest(bindings, setOffsets[2], setOffsets[3], isCompute, 2u);
                         set2ArrDigestComputed = true;
                         set2ArrChanged = set2ArrDigest != _boundStageSet2ArrDigest[stageId];
                     }
@@ -3168,9 +3195,9 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     {
                         dirtyMask |= 1u << 2;
                     }
-                    else if (texEpochChanged || tboEpochChanged || sampEpochChanged)
+                    else if (texEpochChanged || sampEpochChanged || (tboEpochChanged && (tboSetsMask & (1u << 2)) != 0u))
                     {
-                        set2Digest = ComputeDirectSetHandleDigest(bindings, isCompute, 2u);
+                        set2Digest = ComputeDirectSetHandleDigest(bindings, setOffsets[2], setOffsets[3], isCompute, 2u);
                         set2DigestComputed = true;
                         if (set2Digest != _boundStageSet2Digest[stageId])
                         {
@@ -3181,11 +3208,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 if ((stageSetsMask & (1u << 3)) != 0u)
                 {
                     bool set3SlotDirty = _boundStageSetVersion[stageSetBase + 3] != curImgVersion &&
-                                         HasUsedSlotChanged(bindings, 3u, curImgSlotVersions, MaxImageSlots, _boundStageSetVersion[stageSetBase + 3]);
+                                         HasUsedSlotChanged(bindings, setOffsets[3], setOffsets[4], curImgSlotVersions, MaxImageSlots, _boundStageSetVersion[stageSetBase + 3]);
                     bool set3ArrChanged = false;
                     if (!set3SlotDirty && curSet3ArrCount > 0 && arrMutChanged)
                     {
-                        set3ArrDigest = ComputeDirectSetArrayDigest(bindings, isCompute, 3u);
+                        set3ArrDigest = ComputeDirectSetArrayDigest(bindings, setOffsets[3], setOffsets[4], isCompute, 3u);
                         set3ArrDigestComputed = true;
                         set3ArrChanged = set3ArrDigest != _boundStageSet3ArrDigest[stageId];
                     }
@@ -3193,9 +3220,9 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     {
                         dirtyMask |= 1u << 3;
                     }
-                    else if (texEpochChanged || tboEpochChanged)
+                    else if (texEpochChanged || (tboEpochChanged && (tboSetsMask & (1u << 3)) != 0u))
                     {
-                        set3Digest = ComputeDirectSetHandleDigest(bindings, isCompute, 3u);
+                        set3Digest = ComputeDirectSetHandleDigest(bindings, setOffsets[3], setOffsets[4], isCompute, 3u);
                         set3DigestComputed = true;
                         if (set3Digest != _boundStageSet3Digest[stageId])
                         {
@@ -3211,7 +3238,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                         int extraIdx = s - 4;
                         if (_boundStageSetVersion[stageSetBase + s] != curExtraSetVersion[extraIdx] ||
                             ((arrMutChanged || sampEpochChanged) &&
-                             HasExtraSetChangedOrPendingFlush(bindings, isCompute, s, _boundStageExtraSetDigest[stageExtraBase + extraIdx])))
+                             HasExtraSetChangedOrPendingFlush(bindings, setOffsets[s], setOffsets[s + 1], isCompute, s, _boundStageExtraSetDigest[stageExtraBase + extraIdx])))
                         {
                             dirtyMask |= 1u << s;
                         }
@@ -3270,14 +3297,17 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 set3DigestComputed = true;
             }
 
-            for (int i = 0; i < bindings.Length; i++)
-        {
-            ref readonly RbxMetalShaderBinding b = ref bindings[i];
-            if (b.Set < 12u && (dirtyMask & (1u << (int)b.Set)) == 0u)
+            uint activeDirty = dirtyMask & stageSetsMask;
+            while (activeDirty != 0u)
             {
-                continue;
-            }
-            var kind = (RbxMetalBindingKind)b.Kind;
+                int s = BitOperations.TrailingZeroCount(activeDirty);
+                activeDirty &= activeDirty - 1u;
+                int sliceStart = setOffsets[s];
+                int sliceEnd = setOffsets[s + 1];
+                for (int i = sliceStart; i < sliceEnd; i++)
+                {
+                    ref readonly RbxMetalShaderBinding b = ref bindings[i];
+                    var kind = (RbxMetalBindingKind)b.Kind;
             if (kind == RbxMetalBindingKind.ArgBuffer)
             {
                 ulong arrHandle = 0;
@@ -3665,6 +3695,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     break;
                 }
             }
+            }
         }
 
             uint rpActive;
@@ -3698,19 +3729,19 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             {
                 if ((stageSetsMask & (1u << 2)) != 0u && (dirtyMask & (1u << 2)) != 0u && !set2ArrDigestComputed)
                 {
-                    set2ArrDigest = ComputeDirectSetArrayDigest(bindings, isCompute, 2u);
+                    set2ArrDigest = ComputeDirectSetArrayDigest(bindings, setOffsets[2], setOffsets[3], isCompute, 2u);
                 }
                 if ((stageSetsMask & (1u << 3)) != 0u && (dirtyMask & (1u << 3)) != 0u && !set3ArrDigestComputed)
                 {
-                    set3ArrDigest = ComputeDirectSetArrayDigest(bindings, isCompute, 3u);
+                    set3ArrDigest = ComputeDirectSetArrayDigest(bindings, setOffsets[3], setOffsets[4], isCompute, 3u);
                 }
                 if ((stageSetsMask & (1u << 2)) != 0u && (dirtyMask & (1u << 2)) != 0u && !set2DigestComputed)
                 {
-                    set2Digest = ComputeDirectSetHandleDigest(bindings, isCompute, 2u);
+                    set2Digest = ComputeDirectSetHandleDigest(bindings, setOffsets[2], setOffsets[3], isCompute, 2u);
                 }
                 if ((stageSetsMask & (1u << 3)) != 0u && (dirtyMask & (1u << 3)) != 0u && !set3DigestComputed)
                 {
-                    set3Digest = ComputeDirectSetHandleDigest(bindings, isCompute, 3u);
+                    set3Digest = ComputeDirectSetHandleDigest(bindings, setOffsets[3], setOffsets[4], isCompute, 3u);
                 }
                 _boundStageShader[stageId] = shaderHandle;
                 _boundStagePassEpoch[stageId] = passEpoch;
@@ -3741,7 +3772,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     {
                         if ((stageSetsMask & (1u << s)) != 0u && (dirtyMask & (1u << s)) != 0u)
                         {
-                            _boundStageExtraSetDigest[stageExtraBase + (s - 4)] = ComputeExtraSetDigest(bindings, isCompute, s);
+                            _boundStageExtraSetDigest[stageExtraBase + (s - 4)] = ComputeExtraSetDigest(bindings, setOffsets[s], setOffsets[s + 1], isCompute, s);
                         }
                     }
                 }
