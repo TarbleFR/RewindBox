@@ -989,14 +989,8 @@ bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFor
         return false;
     }
 
-    uint32_t mvW = std::max<uint32_t>(w / 4u, 16u);
-    uint32_t mvH = std::max<uint32_t>(h / 4u, 16u);
-    if (w >= 128u && h >= 128u) {
-        // 0.60x working resolution (mv = 0.30x 4-aligned, interp = 0.60x = 2*mv):
-        // +44% sharper MetalFX FI frames and finer 4x4 MV grid while keeping exact 2x ratio & l16 = mv/4.
-        mvW = std::clamp<uint32_t>(((w * 3u / 10u) + 2u) & ~3u, 16u, w / 2u);
-        mvH = std::clamp<uint32_t>(((h * 3u / 10u) + 2u) & ~3u, 16u, h / 2u);
-    }
+    const uint32_t mvW = std::max<uint32_t>(w / 4u, 16u);
+    const uint32_t mvH = std::max<uint32_t>(h / 4u, 16u);
     const uint32_t interpW = mvW * 2u;
     const uint32_t interpH = mvH * 2u;
     const uint32_t l16W = std::max<uint32_t>(mvW / 4u, 8u);
@@ -1409,7 +1403,7 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
             } else {
                 fiRateOverStreak_ = 0u;
                 if (fiRateStepBackoff_ > 0u &&
-                    fiGpuLoadEma_ < 0.86 &&
+                    fiGpuLoadEma_ < 0.92 &&
                     fiSlotWaitEmaMs_ < 0.5 &&
                     asyncPresNdMs < 1.5) {
                     if (++fiRateHealthyStreak_ >= 250u) { // 10s clean @ 25 FPS
@@ -1422,10 +1416,10 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
             if (fiRateGraceFrames_ > 0u) {
                 fiRateGraceFrames_--;
             }
-            // Do not gate 120 Hz re-entry on asyncPresGpuMs or tight <0.72 load: Apple Silicon AGX
-            // DVFS naturally paces 25 FPS cycles at 60-80% load with zero slot wait and nd < 0.1 ms.
+            // Apple Silicon AGX DVFS naturally downclocks under steady 25 FPS loads to ~88-92%
+            // duty cycle (35.5-36.8 ms / 40.19 ms) with zero slot wait, nd < 0.1 ms, and bp = 0.
             const bool halfRateVeryLight =
-                (fiGpuLoadEma_ < 0.86) &&
+                (fiGpuLoadEma_ < 0.93) &&
                 (fiSlotWaitEmaMs_ < 0.5) &&
                 (asyncPresNdMs < 1.5) &&
                 (asyncBpTicks == 0u);
@@ -1463,9 +1457,9 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
             fiOverBudgetStreak_ = 0u;
             fiHealthyStreak_ = 0u;
             if (canStepHalfRate) {
-                // Re-enter conservatively at 2x ProMotion pacing before testing 120 Hz again.
+                // Re-enter conservatively at 2x ProMotion pacing (4-8s) before testing 120 Hz again.
                 fiRateSteppedTo60_ = true;
-                fiRateStepCooldown_ = 150u << std::min(fiRateStepBackoff_, 2u);
+                fiRateStepCooldown_ = 100u << std::min(fiRateStepBackoff_, 1u);
                 fiRateOverStreak_ = 0u;
                 fiRateHealthyStreak_ = 0u;
                 fiRateGraceFrames_ = 40u;
