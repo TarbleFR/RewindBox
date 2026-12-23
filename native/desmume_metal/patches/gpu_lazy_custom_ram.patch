@@ -1,0 +1,590 @@
+diff --git a/desmume/src/GPU.cpp b/desmume/src/GPU.cpp
+index be7ae5c1..654a2dda 100644
+--- a/desmume/src/GPU.cpp
++++ b/desmume/src/GPU.cpp
+@@ -94,6 +94,76 @@ GPUSubsystem *GPU = NULL;
+ 
+ #if defined(__APPLE__)
+ #include <pthread/qos.h>
++#include <sys/mman.h>
++#include <unistd.h>
++
++static inline size_t RbPageAlignUp(size_t bytes)
++{
++	static size_t sPageSize = 0;
++	if (sPageSize == 0)
++	{
++		long ps = sysconf(_SC_PAGESIZE);
++		sPageSize = (ps > 0) ? (size_t)ps : 16384u;
++	}
++	return (bytes + sPageSize - 1u) & ~(sPageSize - 1u);
++}
++
++static void* RbAllocDemandZero(size_t bytes, size_t *outMappedBytes)
++{
++	const size_t mapped = RbPageAlignUp((bytes > 0) ? bytes : 1u);
++	void *ptr = mmap(NULL, mapped, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
++	if (ptr == MAP_FAILED)
++	{
++		if (outMappedBytes) *outMappedBytes = 0;
++		return NULL;
++	}
++	if (outMappedBytes) *outMappedBytes = mapped;
++	return ptr;
++}
++
++static void RbFreeDemandZero(void *ptr, size_t mappedBytes)
++{
++	if ((ptr != NULL) && (mappedBytes > 0))
++	{
++		munmap(ptr, mappedBytes);
++	}
++}
++
++static void RbResetDemandZero(void *ptr, size_t bytes)
++{
++	if ((ptr == NULL) || (bytes == 0)) return;
++	const size_t pageSize = RbPageAlignUp(1u);
++	if (((((uintptr_t)ptr) & (pageSize - 1u)) == 0) && ((bytes & (pageSize - 1u)) == 0))
++	{
++		void *res = mmap(ptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
++		if (res != MAP_FAILED)
++		{
++			return;
++		}
++	}
++	memset(ptr, 0, bytes);
++}
++#else
++static void* RbAllocDemandZero(size_t bytes, size_t *outMappedBytes)
++{
++	const size_t sz = (bytes > 0) ? bytes : 1u;
++	void *ptr = calloc(1, sz);
++	if (outMappedBytes) *outMappedBytes = (ptr != NULL) ? sz : 0;
++	return ptr;
++}
++
++static void RbFreeDemandZero(void *ptr, size_t /*mappedBytes*/)
++{
++	free(ptr);
++}
++
++static void RbResetDemandZero(void *ptr, size_t bytes)
++{
++	if ((ptr != NULL) && (bytes > 0))
++	{
++		memset(ptr, 0, bytes);
++	}
++}
+ #endif
+ 
+ // RewindBox: the helper threads of the 2D engines (the buffer set-up between two frames, the asynchronous clear
+@@ -1579,6 +1649,8 @@ GPUEngineBase::GPUEngineBase()
+ 	_InitLUTs();
+ 	_internalRenderLineTargetCustom = NULL;
+ 	_renderLineLayerIDCustom = NULL;
++	_rbInternalTargetBytes = 0;
++	_rbLayerIDCustomBytes = 0;
+ 	_deferredIndexCustom = NULL;
+ 	_deferredColorCustom = NULL;
+ 	
+@@ -1609,7 +1681,8 @@ GPUEngineBase::GPUEngineBase()
+ 	}
+ 	
+ 	_asyncClearTransitionedLineFromBackdropCount = 0;
+-	_rbLayerIDCustomDirty = true;
++	_rbLayerIDCustomValid = false;
++	_rbLayerIDCustomDirty = false;
+ 	_rbInternalTargetDirty = false;
+ 	_asyncClearLineCustom = 0;
+ 	_asyncClearInterrupt = 0;
+@@ -1642,10 +1715,12 @@ GPUEngineBase::~GPUEngineBase()
+ 		this->_asyncClearTask = NULL;
+ 	}
+ 	
+-	free_aligned(this->_internalRenderLineTargetCustom);
++	RbFreeDemandZero(this->_internalRenderLineTargetCustom, this->_rbInternalTargetBytes);
+ 	this->_internalRenderLineTargetCustom = NULL;
+-	free_aligned(this->_renderLineLayerIDCustom);
++	this->_rbInternalTargetBytes = 0;
++	RbFreeDemandZero(this->_renderLineLayerIDCustom, this->_rbLayerIDCustomBytes);
+ 	this->_renderLineLayerIDCustom = NULL;
++	this->_rbLayerIDCustomBytes = 0;
+ 	free_aligned(this->_deferredIndexCustom);
+ 	this->_deferredIndexCustom = NULL;
+ 	free_aligned(this->_deferredColorCustom);
+@@ -1702,7 +1777,7 @@ void GPUEngineBase::_Reset_Base()
+ 	// other than the normal one): its 9.8 MB a screen at 2560x1920 stay untouched pages otherwise
+ 	if ( (this->_internalRenderLineTargetCustom != NULL) && this->_rbInternalTargetDirty )
+ 	{
+-		memset(this->_internalRenderLineTargetCustom, 0, dispInfo.customWidth * dispInfo.customHeight * dispInfo.pixelBytes);
++		RbResetDemandZero(this->_internalRenderLineTargetCustom, this->_rbInternalTargetBytes);
+ 		this->_rbInternalTargetDirty = false;
+ 	}
+ 	
+@@ -2780,9 +2855,8 @@ void GPUEngineBase::SetupBuffers()
+ 	if (dispInfo.isCustomSizeRequested)
+ 	{
+ 		// RewindBox: only when a line of the last frames was drawn at the custom size (nothing else writes this
+-		// buffer): an engine whose screen stays native (the 2D screen of most games) no longer has 4.9 MB filled
+-		// every frame at 2560x1920 for nothing
+-		if ( (this->_renderLineLayerIDCustom != NULL) && this->_rbLayerIDCustomDirty )
++		// buffer): an engine whose screen stays native or runs GPU-Direct leaves all 4.8 MB untouched
++		if ( (this->_renderLineLayerIDCustom != NULL) && this->_rbLayerIDCustomValid && this->_rbLayerIDCustomDirty )
+ 		{
+ 			memset(this->_renderLineLayerIDCustom, GPULayerID_Backdrop, dispInfo.customWidth * dispInfo.customHeight * sizeof(u8));
+ 			this->_rbLayerIDCustomDirty = false;
+@@ -2790,6 +2864,31 @@ void GPUEngineBase::SetupBuffers()
+ 	}
+ }
+ 
++void GPUEngineBase::_RbEnsureLayerIDCustomReady()
++{
++	if ( !this->_rbLayerIDCustomValid && (this->_renderLineLayerIDCustom != NULL) )
++	{
++		const NDSDisplayInfo &dispInfo = GPU->GetDisplayInfo();
++		memset(this->_renderLineLayerIDCustom, GPULayerID_Backdrop, dispInfo.customWidth * dispInfo.customHeight * sizeof(u8));
++		this->_rbLayerIDCustomValid = true;
++	}
++}
++
++void GPUEngineBase::RbPurgeIdleCustomCpuBuffers()
++{
++	if (this->_internalRenderLineTargetCustom != NULL)
++	{
++		RbResetDemandZero(this->_internalRenderLineTargetCustom, this->_rbInternalTargetBytes);
++		this->_rbInternalTargetDirty = false;
++	}
++	if ( (this->_renderLineLayerIDCustom != NULL) && this->_rbLayerIDCustomValid )
++	{
++		RbResetDemandZero(this->_renderLineLayerIDCustom, this->_rbLayerIDCustomBytes);
++		this->_rbLayerIDCustomValid = false;
++		this->_rbLayerIDCustomDirty = false;
++	}
++}
++
+ void GPUEngineBase::SetupRenderStates(void *nativeBuffer, void *customBuffer)
+ {
+ 	this->nativeLineRenderCount = GPU_FRAMEBUFFER_NATIVE_HEIGHT;
+@@ -2990,6 +3089,7 @@ void GPUEngineBase::_TransitionLineNativeToCustom(GPUEngineCompositorInfo &compI
+ {
+ 	if (this->isLineRenderNative[compInfo.line.indexNative])
+ 	{
++		this->_RbEnsureLayerIDCustomReady();
+ 		if (compInfo.renderState.previouslyRenderedLayerID == GPULayerID_Backdrop)
+ 		{
+ 			if (this->_asyncClearIsRunning)
+@@ -4919,6 +5019,7 @@ void GPUEngineBase::_CompositeVRAMLineDeferred(GPUEngineCompositorInfo &compInfo
+ 		{
+ 			this->RenderLineClearAsyncWaitForCustomLine(compInfo.line.indexNative);
+ 		}
++		this->_RbEnsureLayerIDCustomReady();
+ 		compInfo.target.lineColorHead = compInfo.target.lineColorHeadCustom;
+ 		compInfo.target.lineLayerIDHead = compInfo.target.lineLayerIDHeadCustom;
+ 		this->isLineRenderNative[compInfo.line.indexNative] = false;
+@@ -7963,7 +8064,9 @@ size_t GPUEngineBase::GetRenderedHeight() const
+ void GPUEngineBase::SetCustomFramebufferSize(size_t w, size_t h)
+ {
+ 	void *oldWorkingLineColor = this->_internalRenderLineTargetCustom;
++	const size_t oldWorkingLineColorBytes = this->_rbInternalTargetBytes;
+ 	u8 *oldWorkingLineLayerID = this->_renderLineLayerIDCustom;
++	const size_t oldWorkingLineLayerIDBytes = this->_rbLayerIDCustomBytes;
+ 	u8 *oldDeferredIndexCustom = this->_deferredIndexCustom;
+ 	u16 *oldDeferredColorCustom = this->_deferredColorCustom;
+ 	u16 *oldSprColorCustom = this->_sprColorCustom;
+@@ -7972,10 +8075,11 @@ void GPUEngineBase::SetCustomFramebufferSize(size_t w, size_t h)
+ 	u8 *oldRbSprPassCustom = this->_rbSprPassCustom;
+ 	u8 *oldDidPassWindowTestCustomMasterPtr = this->_didPassWindowTestCustomMasterPtr;
+ 	
+-	this->_internalRenderLineTargetCustom = calloc(1, w * h * GPU->GetDisplayInfo().pixelBytes); // RewindBox: untouched zero pages
++	this->_internalRenderLineTargetCustom = RbAllocDemandZero(w * h * GPU->GetDisplayInfo().pixelBytes, &this->_rbInternalTargetBytes); // RewindBox: untouched demand-zero pages
+ 	this->_rbInternalTargetDirty = false;
+-	this->_renderLineLayerIDCustom = (u8 *)malloc_alignedPage(w * (h + (_gpuLargestDstLineCount * 4)) * sizeof(u8)); // yes indeed, this is oversized. map debug tools try to write to it
+-	this->_rbLayerIDCustomDirty = true;
++	this->_renderLineLayerIDCustom = (u8 *)RbAllocDemandZero(w * (h + (_gpuLargestDstLineCount * 4)) * sizeof(u8), &this->_rbLayerIDCustomBytes); // yes indeed, this is oversized. map debug tools try to write to it
++	this->_rbLayerIDCustomValid = false;
++	this->_rbLayerIDCustomDirty = false;
+ 	this->_deferredIndexCustom = (u8 *)malloc_alignedPage(w * sizeof(u8));
+ 	this->_deferredColorCustom = (u16 *)malloc_alignedPage(w * sizeof(u16));
+ 	
+@@ -8027,8 +8131,8 @@ void GPUEngineBase::SetCustomFramebufferSize(size_t w, size_t h)
+ 		this->_currentCompositorInfo[line].target.lineColor = (GPU->GetDisplayInfo().colorFormat == NDSColorFormat_BGR555_Rev) ? (void **)&this->_currentCompositorInfo[line].target.lineColor16 : (void **)&this->_currentCompositorInfo[line].target.lineColor32;
+ 	}
+ 	
+-	free_aligned(oldWorkingLineColor);
+-	free_aligned(oldWorkingLineLayerID);
++	RbFreeDemandZero(oldWorkingLineColor, oldWorkingLineColorBytes);
++	RbFreeDemandZero(oldWorkingLineLayerID, oldWorkingLineLayerIDBytes);
+ 	free_aligned(oldDeferredIndexCustom);
+ 	free_aligned(oldDeferredColorCustom);
+ 	free_aligned(oldSprColorCustom);
+@@ -8247,9 +8351,9 @@ GPUEngineA::GPUEngineA()
+ 		_isLineCaptureNative[3][l] = true;
+ 	}
+ 	
+-	_3DFramebufferMain = (FragmentColor *)malloc_alignedPage(GPU_FRAMEBUFFER_NATIVE_WIDTH * GPU_FRAMEBUFFER_NATIVE_HEIGHT * sizeof(FragmentColor));
+-	_3DFramebuffer16 = (u16 *)malloc_alignedPage(GPU_FRAMEBUFFER_NATIVE_WIDTH * GPU_FRAMEBUFFER_NATIVE_HEIGHT * sizeof(u16));
+-	_rb3DFramebuffer16Written = true; // not zero-filled memory: the first reset fills it
++	_3DFramebufferMain = (FragmentColor *)RbAllocDemandZero(GPU_FRAMEBUFFER_NATIVE_WIDTH * GPU_FRAMEBUFFER_NATIVE_HEIGHT * sizeof(FragmentColor), &_rb3DFramebufferMainBytes);
++	_3DFramebuffer16 = (u16 *)RbAllocDemandZero(GPU_FRAMEBUFFER_NATIVE_WIDTH * GPU_FRAMEBUFFER_NATIVE_HEIGHT * sizeof(u16), &_rb3DFramebuffer16Bytes);
++	_rb3DFramebuffer16Written = false;
+ 	_captureWorkingDisplay16 = (u16 *)malloc_alignedPage(GPU_FRAMEBUFFER_NATIVE_WIDTH * sizeof(u16));
+ 	_captureWorkingA16 = (u16 *)malloc_alignedPage(GPU_FRAMEBUFFER_NATIVE_WIDTH * sizeof(u16));
+ 	_captureWorkingB16 = (u16 *)malloc_alignedPage(GPU_FRAMEBUFFER_NATIVE_WIDTH * sizeof(u16));
+@@ -8259,8 +8363,12 @@ GPUEngineA::GPUEngineA()
+ 
+ GPUEngineA::~GPUEngineA()
+ {
+-	free_aligned(this->_3DFramebufferMain);
+-	free_aligned(this->_3DFramebuffer16);
++	RbFreeDemandZero(this->_3DFramebufferMain, this->_rb3DFramebufferMainBytes);
++	this->_3DFramebufferMain = NULL;
++	this->_rb3DFramebufferMainBytes = 0;
++	RbFreeDemandZero(this->_3DFramebuffer16, this->_rb3DFramebuffer16Bytes);
++	this->_3DFramebuffer16 = NULL;
++	this->_rb3DFramebuffer16Bytes = 0;
+ 	free_aligned(this->_captureWorkingDisplay16);
+ 	free_aligned(this->_captureWorkingA16);
+ 	free_aligned(this->_captureWorkingB16);
+@@ -8315,8 +8423,9 @@ void GPUEngineA::Reset()
+ 	this->ResetCaptureLineStates(3);
+ 	this->SetTargetDisplayByID(NDSDisplayID_Main);
+ 	
+-	memset(this->_3DFramebufferMain, 0, dispInfo.customWidth * dispInfo.customHeight * sizeof(FragmentColor));
+-	this->Zero3DFramebuffer16(dispInfo.customWidth * dispInfo.customHeight);
++	RbResetDemandZero(this->_3DFramebufferMain, this->_rb3DFramebufferMainBytes);
++	RbResetDemandZero(this->_3DFramebuffer16, this->_rb3DFramebuffer16Bytes);
++	this->_rb3DFramebuffer16Written = false;
+ 	memset(this->_captureWorkingDisplay16, 0, dispInfo.customWidth * _gpuLargestDstLineCount * sizeof(u16));
+ 	memset(this->_captureWorkingA16, 0, dispInfo.customWidth * _gpuLargestDstLineCount * sizeof(u16));
+ 	memset(this->_captureWorkingB16, 0, dispInfo.customWidth * _gpuLargestDstLineCount * sizeof(u16));
+@@ -8412,9 +8521,32 @@ u16* GPUEngineA::Get3DFramebuffer16ForWriting()
+ 
+ void GPUEngineA::Zero3DFramebuffer16(const size_t pixCount)
+ {
++	(void)pixCount;
+ 	if (this->_rb3DFramebuffer16Written)
+ 	{
+-		memset(this->_3DFramebuffer16, 0, pixCount * sizeof(u16));
++		RbResetDemandZero(this->_3DFramebuffer16, this->_rb3DFramebuffer16Bytes);
++		this->_rb3DFramebuffer16Written = false;
++	}
++}
++
++bool GPUEngineA::RbAreAllVramCapturesNative() const
++{
++	return (this->_nativeLineCaptureCount[0] == GPU_VRAM_BLOCK_LINES) &&
++	       (this->_nativeLineCaptureCount[1] == GPU_VRAM_BLOCK_LINES) &&
++	       (this->_nativeLineCaptureCount[2] == GPU_VRAM_BLOCK_LINES) &&
++	       (this->_nativeLineCaptureCount[3] == GPU_VRAM_BLOCK_LINES);
++}
++
++void GPUEngineA::RbPurgeIdleCustomCpuBuffers(bool purge3DMain)
++{
++	this->GPUEngineBase::RbPurgeIdleCustomCpuBuffers();
++	if (purge3DMain && (this->_3DFramebufferMain != NULL))
++	{
++		RbResetDemandZero(this->_3DFramebufferMain, this->_rb3DFramebufferMainBytes);
++	}
++	if (this->_3DFramebuffer16 != NULL)
++	{
++		RbResetDemandZero(this->_3DFramebuffer16, this->_rb3DFramebuffer16Bytes);
+ 		this->_rb3DFramebuffer16Written = false;
+ 	}
+ }
+@@ -8434,15 +8566,17 @@ void GPUEngineA::SetCustomFramebufferSize(size_t w, size_t h)
+ 	this->GPUEngineBase::SetCustomFramebufferSize(w, h);
+ 	
+ 	FragmentColor *old3DFramebufferMain = this->_3DFramebufferMain;
++	const size_t old3DFramebufferMainBytes = this->_rb3DFramebufferMainBytes;
+ 	u16 *old3DFramebuffer16 = this->_3DFramebuffer16;
++	const size_t old3DFramebuffer16Bytes = this->_rb3DFramebuffer16Bytes;
+ 	u16 *oldCaptureWorkingDisplay16 = this->_captureWorkingDisplay16;
+ 	u16 *oldCaptureWorkingA16 = this->_captureWorkingA16;
+ 	u16 *oldCaptureWorkingB16 = this->_captureWorkingB16;
+ 	FragmentColor *oldCaptureWorkingA32 = this->_captureWorkingA32;
+ 	FragmentColor *oldCaptureWorkingB32 = this->_captureWorkingB32;
+ 	
+-	this->_3DFramebufferMain = (FragmentColor *)malloc_alignedPage(w * h * sizeof(FragmentColor));
+-	this->_3DFramebuffer16 = (u16 *)calloc(1, w * h * sizeof(u16)); // RewindBox: untouched zero pages until a capture needs it
++	this->_3DFramebufferMain = (FragmentColor *)RbAllocDemandZero(w * h * sizeof(FragmentColor), &this->_rb3DFramebufferMainBytes);
++	this->_3DFramebuffer16 = (u16 *)RbAllocDemandZero(w * h * sizeof(u16), &this->_rb3DFramebuffer16Bytes); // RewindBox: untouched demand-zero pages until a capture needs it
+ 	this->_rb3DFramebuffer16Written = false;
+ 	this->_captureWorkingDisplay16 = (u16 *)malloc_alignedPage(w * _gpuLargestDstLineCount * sizeof(u16));
+ 	this->_captureWorkingA16 = (u16 *)malloc_alignedPage(w * _gpuLargestDstLineCount * sizeof(u16));
+@@ -8468,8 +8602,8 @@ void GPUEngineA::SetCustomFramebufferSize(size_t w, size_t h)
+ 		this->_VRAMCustomBlockPtr[3] = (u16 *)this->_VRAMCustomBlockPtr[0] + (3 * lineInfo.indexCustom * w);
+ 	}
+ 	
+-	free_aligned(old3DFramebufferMain);
+-	free_aligned(old3DFramebuffer16);
++	RbFreeDemandZero(old3DFramebufferMain, old3DFramebufferMainBytes);
++	RbFreeDemandZero(old3DFramebuffer16, old3DFramebuffer16Bytes);
+ 	free_aligned(oldCaptureWorkingDisplay16);
+ 	free_aligned(oldCaptureWorkingA16);
+ 	free_aligned(oldCaptureWorkingB16);
+@@ -9634,6 +9768,7 @@ void GPUEngineA::RenderLine_Layer3D(GPUEngineCompositorInfo &compInfo)
+ 	
+ 	if (rbWide)
+ 	{
++		this->_RbEnsureLayerIDCustomReady();
+ 		// _TransitionLineNativeToCustom without the clear or the widening of the block itself
+ 		if (rbUnder == RB_UNDER_BACKDROP)
+ 		{
+@@ -11963,6 +12098,7 @@ GPUSubsystem::GPUSubsystem()
+ 	
+ 	_customVRAM = NULL;
+ 	_customVRAMBlank = NULL;
++	_rbCustomVRAMBytes = 0;
+ 	
+ 	_displayInfo.colorFormat = NDSColorFormat_BGR555_Rev;
+ 	_displayInfo.pixelBytes = sizeof(u16);
+@@ -11972,7 +12108,7 @@ GPUSubsystem::GPUSubsystem()
+ 	
+ 	_displayInfo.framebufferPageSize = ((GPU_FRAMEBUFFER_NATIVE_WIDTH * GPU_FRAMEBUFFER_NATIVE_HEIGHT) + (GPU_FRAMEBUFFER_NATIVE_WIDTH * GPU_FRAMEBUFFER_NATIVE_HEIGHT)) * 2 * _displayInfo.pixelBytes;
+ 	_displayInfo.framebufferPageCount = 1;
+-	_masterFramebuffer = malloc_alignedPage(_displayInfo.framebufferPageSize * _displayInfo.framebufferPageCount);
++	_masterFramebuffer = RbAllocDemandZero(_displayInfo.framebufferPageSize * _displayInfo.framebufferPageCount, &_rbMasterFramebufferBytes);
+ 	_displayInfo.masterFramebufferHead = _masterFramebuffer;
+ 	
+ 	_displayInfo.isDisplayEnabled[NDSDisplayID_Main]  = true;
+@@ -12031,8 +12167,12 @@ GPUSubsystem::~GPUSubsystem()
+ 		this->_asyncEngineBufferSetupTask = NULL;
+ 	}
+ 	
+-	free_aligned(this->_masterFramebuffer);
+-	free_aligned(this->_customVRAM);
++	RbFreeDemandZero(this->_masterFramebuffer, this->_rbMasterFramebufferBytes);
++	this->_masterFramebuffer = NULL;
++	this->_rbMasterFramebufferBytes = 0;
++	RbFreeDemandZero(this->_customVRAM, this->_rbCustomVRAMBytes);
++	this->_customVRAM = NULL;
++	this->_rbCustomVRAMBytes = 0;
+ 	
+ 	free_aligned(_gpuDstToSrcIndex);
+ 	_gpuDstToSrcIndex = NULL;
+@@ -12439,7 +12579,9 @@ void GPUSubsystem::_AllocateFramebuffers(NDSColorFormat outputFormat, size_t w,
+ {
+ 	RbLine3DInvalidateAll(); // RewindBox: new custom buffers (RbLine3DRecord)
+ 	void *oldMasterFramebuffer = this->_masterFramebuffer;
++	const size_t oldMasterFramebufferBytes = this->_rbMasterFramebufferBytes;
+ 	void *oldCustomVRAM = this->_customVRAM;
++	const size_t oldCustomVRAMBytes = this->_rbCustomVRAMBytes;
+ 	
+ 	const size_t pixelBytes = (outputFormat == NDSColorFormat_BGR555_Rev) ? sizeof(u16) : sizeof(FragmentColor);
+ 	const size_t newCustomVRAMBlockSize = this->_lineInfo[GPU_VRAM_BLOCK_LINES].indexCustom * w;
+@@ -12451,7 +12593,7 @@ void GPUSubsystem::_AllocateFramebuffers(NDSColorFormat outputFormat, size_t w,
+ 	
+ 	this->_displayInfo.framebufferPageCount = pageCount;
+ 	this->_displayInfo.framebufferPageSize = (nativeFramebufferSize * 2) + (customFramebufferSize * 2);
+-	this->_masterFramebuffer = malloc_alignedPage(this->_displayInfo.framebufferPageSize * this->_displayInfo.framebufferPageCount);
++	this->_masterFramebuffer = RbAllocDemandZero(this->_displayInfo.framebufferPageSize * this->_displayInfo.framebufferPageCount, &this->_rbMasterFramebufferBytes);
+ 	
+ 	this->_displayInfo.masterFramebufferHead = this->_masterFramebuffer;
+ 	this->_displayInfo.masterNativeBuffer = (u8 *)this->_masterFramebuffer + (this->_displayInfo.bufferIndex * this->_displayInfo.framebufferPageSize);
+@@ -12491,26 +12633,35 @@ void GPUSubsystem::_AllocateFramebuffers(NDSColorFormat outputFormat, size_t w,
+ 	switch (outputFormat)
+ 	{
+ 		case NDSColorFormat_BGR555_Rev:
+-			// RewindBox: zero-filled memory whose pages are committed when a display capture writes them
+-			// (80 MB at 2560x1920, filled with zeros here before)
+-			newCustomVRAM = calloc(1, ((newCustomVRAMBlockSize * 4) + newCustomVRAMBlankSize) * sizeof(u16));
+-			memset_u16(this->_masterFramebuffer, 0x8000, (this->_displayInfo.framebufferPageSize * this->_displayInfo.framebufferPageCount) / sizeof(u16));
++			// RewindBox: demand-zero virtual memory — physical pages commit only if CPU fallback writes them
++			newCustomVRAM = RbAllocDemandZero(((newCustomVRAMBlockSize * 4) + newCustomVRAMBlankSize) * sizeof(u16), &this->_rbCustomVRAMBytes);
++			for (size_t p = 0; p < this->_displayInfo.framebufferPageCount; p++)
++			{
++				u8 *pageHead = (u8 *)this->_masterFramebuffer + (p * this->_displayInfo.framebufferPageSize);
++				memset_u16(pageHead, 0x8000, (nativeFramebufferSize * 2) / sizeof(u16));
++			}
+ 			this->_customVRAM = newCustomVRAM;
+ 			this->_customVRAMBlank = (u16 *)newCustomVRAM + (newCustomVRAMBlockSize * 4);
+ 			break;
+ 			
+ 		case NDSColorFormat_BGR666_Rev:
+-			// RewindBox: zero-filled memory whose pages are committed when a display capture writes them
+-			// (80 MB at 2560x1920, filled with zeros here before)
+-			newCustomVRAM = calloc(1, ((newCustomVRAMBlockSize * 4) + newCustomVRAMBlankSize) * sizeof(u16));
+-			memset_u32(this->_masterFramebuffer, 0x1F000000, (this->_displayInfo.framebufferPageSize * this->_displayInfo.framebufferPageCount) / sizeof(FragmentColor));
++			newCustomVRAM = RbAllocDemandZero(((newCustomVRAMBlockSize * 4) + newCustomVRAMBlankSize) * sizeof(u16), &this->_rbCustomVRAMBytes);
++			for (size_t p = 0; p < this->_displayInfo.framebufferPageCount; p++)
++			{
++				u8 *pageHead = (u8 *)this->_masterFramebuffer + (p * this->_displayInfo.framebufferPageSize);
++				memset_u32(pageHead, 0x1F000000, (nativeFramebufferSize * 2) / sizeof(FragmentColor));
++			}
+ 			this->_customVRAM = newCustomVRAM;
+ 			this->_customVRAMBlank = (u16 *)newCustomVRAM + (newCustomVRAMBlockSize * 4);
+ 			break;
+ 			
+ 		case NDSColorFormat_BGR888_Rev:
+-			newCustomVRAM = calloc(1, ((newCustomVRAMBlockSize * 4) + newCustomVRAMBlankSize) * sizeof(FragmentColor));
+-			memset_u32(this->_masterFramebuffer, 0xFF000000, (this->_displayInfo.framebufferPageSize * this->_displayInfo.framebufferPageCount) / sizeof(FragmentColor));
++			newCustomVRAM = RbAllocDemandZero(((newCustomVRAMBlockSize * 4) + newCustomVRAMBlankSize) * sizeof(FragmentColor), &this->_rbCustomVRAMBytes);
++			for (size_t p = 0; p < this->_displayInfo.framebufferPageCount; p++)
++			{
++				u8 *pageHead = (u8 *)this->_masterFramebuffer + (p * this->_displayInfo.framebufferPageSize);
++				memset_u32(pageHead, 0xFF000000, (nativeFramebufferSize * 2) / sizeof(FragmentColor));
++			}
+ 			this->_customVRAM = newCustomVRAM;
+ 			this->_customVRAMBlank = (FragmentColor *)newCustomVRAM + (newCustomVRAMBlockSize * 4);
+ 			break;
+@@ -12529,8 +12680,8 @@ void GPUSubsystem::_AllocateFramebuffers(NDSColorFormat outputFormat, size_t w,
+ 		CurrentRenderer->SetFramebufferSize(w, h);
+ 	}
+ 	
+-	free_aligned(oldMasterFramebuffer);
+-	free_aligned(oldCustomVRAM);
++	RbFreeDemandZero(oldMasterFramebuffer, oldMasterFramebufferBytes);
++	RbFreeDemandZero(oldCustomVRAM, oldCustomVRAMBytes);
+ }
+ 
+ int GPUSubsystem::Get3DRendererID()
+@@ -13197,21 +13348,70 @@ void GPUSubsystem::ClearWithColor(const u16 colorBGRA5551)
+ 			break;
+ 	}
+ 	
+-	switch (this->_displayInfo.pixelBytes)
++	if (this->_masterFramebuffer == NULL)
+ 	{
+-		case 2:
+-			memset_u16(this->_masterFramebuffer, color16, (this->_displayInfo.framebufferPageSize * this->_displayInfo.framebufferPageCount) / this->_displayInfo.pixelBytes);
+-			break;
+-			
+-		case 4:
+-			memset_u32(this->_masterFramebuffer, color32.color, (this->_displayInfo.framebufferPageSize * this->_displayInfo.framebufferPageCount) / this->_displayInfo.pixelBytes);
+-			break;
+-			
+-		default:
+-			break;
++		return;
++	}
++	const size_t nativeBytes = GPU_FRAMEBUFFER_NATIVE_WIDTH * GPU_FRAMEBUFFER_NATIVE_HEIGHT * this->_displayInfo.pixelBytes * 2;
++	const size_t customBytes = this->_displayInfo.customWidth * this->_displayInfo.customHeight * this->_displayInfo.pixelBytes * 2;
++	for (size_t p = 0; p < this->_displayInfo.framebufferPageCount; p++)
++	{
++		u8 *pageHead = (u8 *)this->_masterFramebuffer + (p * this->_displayInfo.framebufferPageSize);
++		switch (this->_displayInfo.pixelBytes)
++		{
++			case 2:
++				memset_u16(pageHead, color16, nativeBytes / sizeof(u16));
++				break;
++
++			case 4:
++				memset_u32(pageHead, color32.color, nativeBytes / sizeof(u32));
++				break;
++
++			default:
++				break;
++		}
++		if (this->_displayInfo.framebufferPageCount == 1)
++		{
++			RbResetDemandZero(pageHead + nativeBytes, customBytes);
++		}
++		else if (this->_displayInfo.pixelBytes == 2)
++		{
++			memset_u16(pageHead + nativeBytes, color16, customBytes / sizeof(u16));
++		}
++		else if (this->_displayInfo.pixelBytes == 4)
++		{
++			memset_u32(pageHead + nativeBytes, color32.color, customBytes / sizeof(u32));
++		}
+ 	}
+ }
+ 
++void GPUSubsystem::RbPurgeIdleCustomCpuBuffers(bool purge3DMain)
++{
++	if (!this->_displayInfo.isCustomSizeRequested)
++	{
++		return;
++	}
++	RbLine3DInvalidateAll();
++	this->_engineMain->RenderLineClearAsyncFinish();
++	this->_engineSub->RenderLineClearAsyncFinish();
++	this->AsyncSetupEngineBuffersFinish();
++
++	if ( (this->_masterFramebuffer != NULL) && (this->_displayInfo.framebufferPageCount == 1) )
++	{
++		const size_t nativeBytes = GPU_FRAMEBUFFER_NATIVE_WIDTH * GPU_FRAMEBUFFER_NATIVE_HEIGHT * this->_displayInfo.pixelBytes * 2;
++		const size_t customBytes = this->_displayInfo.customWidth * this->_displayInfo.customHeight * this->_displayInfo.pixelBytes * 2;
++		RbResetDemandZero((u8 *)this->_masterFramebuffer + nativeBytes, customBytes);
++	}
++
++	if ( (this->_customVRAM != NULL) && this->_engineMain->RbAreAllVramCapturesNative() )
++	{
++		RbResetDemandZero(this->_customVRAM, this->_rbCustomVRAMBytes);
++	}
++
++	this->_engineMain->RbPurgeIdleCustomCpuBuffers(purge3DMain);
++	this->_engineSub->RbPurgeIdleCustomCpuBuffers();
++}
++
+ u8* GPUSubsystem::_DownscaleAndConvertForSavestate(const NDSDisplayID displayID, void *__restrict intermediateBuffer)
+ {
+ 	u8 *dstBuffer = NULL;
+diff --git a/desmume/src/GPU.h b/desmume/src/GPU.h
+index 0d92ca6a..15b11300 100644
+--- a/desmume/src/GPU.h
++++ b/desmume/src/GPU.h
+@@ -1444,13 +1444,17 @@ protected:
+ 	
+ 	void *_internalRenderLineTargetCustom;
+ 	u8 *_renderLineLayerIDCustom;
++	size_t _rbInternalTargetBytes;
++	size_t _rbLayerIDCustomBytes;
+ 	bool _needUpdateWINH[2];
+ 	
+ 	Task *_asyncClearTask;
+ 	bool _asyncClearIsRunning;
+ 	u8 _asyncClearTransitionedLineFromBackdropCount;
++	bool _rbLayerIDCustomValid; // RewindBox: _renderLineLayerIDCustom has been initialized to GPULayerID_Backdrop
+ 	bool _rbLayerIDCustomDirty; // RewindBox: a line was drawn at the custom size since _renderLineLayerIDCustom was last filled
+ 	bool _rbInternalTargetDirty; // RewindBox: a line was drawn into _internalRenderLineTargetCustom since it was last zero-filled
++	void _RbEnsureLayerIDCustomReady();
+ 	volatile s32 _asyncClearLineCustom;
+ 	volatile s32 _asyncClearInterrupt;
+ 	u16 _asyncClearBackdropColor16; // Do not modify this variable directly.
+@@ -1666,6 +1670,7 @@ public:
+ 	size_t GetRenderedHeight() const;
+ 	
+ 	virtual void SetCustomFramebufferSize(size_t w, size_t h);
++	void RbPurgeIdleCustomCpuBuffers();
+ 	template<NDSColorFormat OUTPUTFORMAT> void ResolveCustomRendering();
+ 	void ResolveToCustomFramebuffer(NDSDisplayInfo &mutableInfo);
+ 	
+@@ -1687,6 +1692,8 @@ protected:
+ 	
+ 	FragmentColor *_3DFramebufferMain;
+ 	u16 *_3DFramebuffer16;
++	size_t _rb3DFramebufferMainBytes;
++	size_t _rb3DFramebuffer16Bytes;
+ 	mutable bool _rb3DFramebuffer16Written; // RewindBox: handed out, so possibly written, since it was last zero-filled
+ 	
+ 	u16 *_VRAMNativeBlockPtr[4];
+@@ -1748,6 +1755,8 @@ public:
+ 	u16* Get3DFramebuffer16() const;
+ 	u16* Get3DFramebuffer16ForWriting();          // RewindBox: for a renderer that writes it
+ 	void Zero3DFramebuffer16(const size_t pixCount); // RewindBox: zero-filled again, if it was written
++	bool RbAreAllVramCapturesNative() const;
++	void RbPurgeIdleCustomCpuBuffers(bool purge3DMain);
+ 	virtual void SetCustomFramebufferSize(size_t w, size_t h);
+ 	
+ 	bool WillRender3DLayer();
+@@ -1864,8 +1873,10 @@ private:
+ 	bool _willAutoResolveToCustomBuffer;
+ 	void *_customVRAM;
+ 	void *_customVRAMBlank;
++	size_t _rbCustomVRAMBytes;
+ 	
+ 	void *_masterFramebuffer;
++	size_t _rbMasterFramebufferBytes;
+ 	
+ 	NDSDisplayInfo _displayInfo;
+ 	
+@@ -1959,6 +1970,7 @@ public:
+ 	template<NDSColorFormat OUTPUTFORMAT> void RenderLine(const size_t l);
+ 	void UpdateAverageBacklightIntensityTotal();
+ 	void ClearWithColor(const u16 colorBGRA5551);
++	void RbPurgeIdleCustomCpuBuffers(bool purge3DMain);
+ 	
+ 	void SaveState(EMUFILE &os);
+ 	bool LoadState(EMUFILE &is, int size);

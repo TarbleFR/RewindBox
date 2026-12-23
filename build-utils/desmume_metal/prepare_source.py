@@ -112,6 +112,7 @@ def prepare_sources(spec: dict, cache_dir: Path, out_dir: Path) -> None:
         'gpu_vram_capture_neon.patch',
         'gpu_dispcap_flush16.patch',
         'gpu_direct_capture_vram.patch',
+        'gpu_lazy_custom_ram.patch',
     ):
         metal_patch = NATIVE_DIR / 'patches' / patch_name
         if metal_patch.is_file():

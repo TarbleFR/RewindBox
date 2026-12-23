@@ -198,6 +198,7 @@ struct NeoDesmumeMetalInstance {
     NeoDesmumeMetalGraphicsConfig graphics{};
     std::atomic<bool> graphicsDirty{false};
     std::atomic<bool> presenterEvictPending{false};
+    std::atomic<bool> customCpuPurgePending{false};
     std::atomic<uint32_t> activeScale{4};
     std::atomic<uint32_t> activeRenderer{NEO_NDS_RENDERER_METAL_HW};
 
@@ -1497,6 +1498,7 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
     uint32_t windowFrames = 0;
     uint32_t frameIdx = 0;
     uint32_t perfLogFrames = 0;
+    uint32_t cpuCustomIdleFrames = 0;
     bool lastAudioFastForward = false;
     double sumEmuMs = 0.0, sumPresMs = 0.0, sumUpMs = 0.0, sumNd1Ms = 0.0, sumNd2Ms = 0.0;
 #ifdef REWINDBOX_PERF
@@ -1743,6 +1745,27 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
                 if (GPU && GPU->GetEngineMain()) {
                     GPU->GetEngineMain()->ResetCaptureLineStates(wb);
                 }
+            }
+
+            // Reclaim any faulted high-res CPU custom GPU pages (up to ~270 MiB at 10x) once
+            // running steady Metal 4 GPU-Direct for 180 frames (~3 s) or on memory pressure.
+            const bool metalHwActive =
+                (inst->activeRenderer.load(std::memory_order_relaxed) == NEO_NDS_RENDERER_METAL_HW);
+            const bool anyCustomCpu =
+                di.didPerformCustomRender[NDSDisplayID_Main] ||
+                di.didPerformCustomRender[NDSDisplayID_Touch];
+            if (GPU && metalHwActive && !anyCustomCpu) {
+                if (cpuCustomIdleFrames < 181u) {
+                    cpuCustomIdleFrames++;
+                }
+                const bool forcedPurge =
+                    inst->customCpuPurgePending.exchange(false, std::memory_order_acq_rel);
+                if (forcedPurge || cpuCustomIdleFrames == 180u) {
+                    GPU->RbPurgeIdleCustomCpuBuffers(true);
+                }
+            } else {
+                cpuCustomIdleFrames = 0u;
+                inst->customCpuPurgePending.store(false, std::memory_order_relaxed);
             }
 
             const auto now = Clock::now();
@@ -2553,6 +2576,7 @@ static int Core_LoadState(const char* pathStr, char* errBuf, size_t errCap) {
     if (inst->presenter) {
         inst->presenter->InvalidateVramCaptureTargets(false);
     }
+    inst->customCpuPurgePending.store(true, std::memory_order_release);
     execute = true;
     WriteSessionLog(inst.get(), "load_state path=%s file_bytes=%zu state_bytes=%zu",
                     pathStr, fileData.size(), decoded.size());
@@ -2663,6 +2687,7 @@ static void Core_NotifyMemoryPressure(int level) {
     auto inst = AcquireActive();
     if (!inst) return;
     DesmumeMetal::NotifyMetal3DMemoryPressure();
+    inst->customCpuPurgePending.store(true, std::memory_order_release);
     if (level >= 1) {
         inst->presenterEvictPending.store(true, std::memory_order_release);
     }
