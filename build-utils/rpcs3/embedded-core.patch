@@ -95989,10 +95989,10 @@ index 0000000..afe9a8f
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLDraw.cpp b/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
 new file mode 100644
-index 0000000..daaa245
+index 0000000..1cf5c9a
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
-@@ -0,0 +1,2836 @@
+@@ -0,0 +1,2959 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M2.2): the draw path of the native Metal 4 renderer (VKDraw.cpp and the draw parts of
 +// VKGSRender.cpp ported to Metal 4 argument tables and render encoders).
@@ -96018,6 +96018,7 @@ index 0000000..daaa245
 +#include "Emu/RSX/NV47/HW/context_accessors.define.h"
 +
 +#ifdef RPCS3_IOS
++#include "Emu/Cell/timers.hpp"
 +#include "ios/IOSDeferredCommit.h"
 +#include "ios/IOSFrameTrace.h"
 +#include "ios/IOSRenderTargetReadOnly954.h"
@@ -96354,6 +96355,7 @@ index 0000000..daaa245
 +		m_stencil_plane_sampled_directly_in_pass = false;
 +		m_color_sampled_directly_in_pass = false;
 +#ifdef RPCS3_IOS
++		m_probe985.split_early++;
 +		ios_on_submit();
 +		rpcs3::ios::deferred_commit::submits.fetch_add(1, std::memory_order_relaxed);
 +#endif
@@ -96474,6 +96476,9 @@ index 0000000..daaa245
 +	m_cached_attachment_layout = compute_attachment_layout();
 +	m_attachment_layout_valid = true;
 +	m_render_pass_dirty = true;
++#ifdef RPCS3_IOS
++	m_probe985.split_rtt++;
++#endif
 +
 +	// As VKGSRender::set_scissor: the scissor changes only when get_scissor recomputed it.
 +	areau scissor;
@@ -97108,6 +97113,9 @@ index 0000000..daaa245
 +			{
 +				m_commands.end_encoder();
 +				m_render_pass_dirty = true;
++#ifdef RPCS3_IOS
++				m_probe985.split_dsro++;
++#endif
 +			}
 +			m_pending_depth_plane_direct_sample = true;
 +			if (samples_stencil)
@@ -97281,6 +97289,9 @@ index 0000000..daaa245
 +		{
 +			// Requires update, copy subresource
 +			view = m_texture_cache.create_temporary_subresource(m_commands, sampler_state->external_subresource_desc);
++#ifdef RPCS3_IOS
++			m_probe985.tmp_subres++;
++#endif
 +		}
 +
 +		if (!view)
@@ -97344,6 +97355,9 @@ index 0000000..daaa245
 +		if (!view && sampler_state->validate())
 +		{
 +			view = m_texture_cache.create_temporary_subresource(m_commands, sampler_state->external_subresource_desc);
++#ifdef RPCS3_IOS
++			m_probe985.tmp_subres++;
++#endif
 +		}
 +
 +		if (!view)
@@ -97559,7 +97573,11 @@ index 0000000..daaa245
 +		m_pipeline_properties,
 +		compile_async, true);
 +
-+	m_encoder_state_dirty = true;
++	// Note: open_render_pass(), try_clear_as_load_op(), and clear_attachments() already reset
++	// m_encoder_state_dirty / m_bound_state when an encoder opens or mutates. MTL4RenderCommandEncoder
++	// preserves viewport/scissor/raster/depth-stencil/argument-table state across setRenderPipelineState:,
++	// and emit_geometry() already rebinds the new pipeline (m_bound_state.pipeline != m_program->pipeline.get())
++	// plus any changed table slot via m_vertex_table_cache / m_fragment_table_cache.
 +	return m_program && m_program->valid();
 +}
 +
@@ -98030,7 +98048,17 @@ index 0000000..daaa245
 +	}
 +
 +	// Uploads may have submitted (full ring): reopen the pass and reset the encoder state if needed.
++#ifdef RPCS3_IOS
++	const u64 ios_p985_pass_t0 = m_probe985.sample_frame ? get_system_time() : 0;
++#endif
 +	open_render_pass(current_vp_metadata.referenced_textures_mask != 0);
++#ifdef RPCS3_IOS
++	if (ios_p985_pass_t0)
++	{
++		const u64 t1 = get_system_time();
++		m_probe985.pass_us += (t1 >= ios_p985_pass_t0) ? (t1 - ios_p985_pass_t0) : 0;
++	}
++#endif
 +	m_depth_plane_sampled_directly_in_pass = m_depth_plane_sampled_directly_in_pass || m_pending_depth_plane_direct_sample;
 +	m_stencil_plane_sampled_directly_in_pass = m_stencil_plane_sampled_directly_in_pass || m_pending_stencil_plane_direct_sample;
 +	m_color_sampled_directly_in_pass = m_color_sampled_directly_in_pass || m_pending_color_direct_sample;
@@ -98073,6 +98101,9 @@ index 0000000..daaa245
 +	}
 +	update_draw_state(raster);
 +
++#ifdef RPCS3_IOS
++	const u64 ios_p985_bind_t0 = m_probe985.sample_frame ? get_system_time() : 0;
++#endif
 +	const auto [vs_streams, fs_streams] = bind_vertex_streams_cached(upload_info);
 +	const auto [vs_tex, fs_tex] = bind_textures_cached();
 +	if (vs_streams || vs_tex || !m_bound_state.vertex_table_bound)
@@ -98085,6 +98116,13 @@ index 0000000..daaa245
 +		mtl::set_argument_table(encoder, m_fragment_table, mtl::stage_fragment);
 +		m_bound_state.fragment_table_bound = true;
 +	}
++#ifdef RPCS3_IOS
++	if (ios_p985_bind_t0)
++	{
++		const u64 t1 = get_system_time();
++		m_probe985.bind_us += (t1 >= ios_p985_bind_t0) ? (t1 - ios_p985_bind_t0) : 0;
++	}
++#endif
 +
 +	m_frame_stats.setup_time += m_profiler.duration();
 +
@@ -98210,6 +98248,41 @@ index 0000000..daaa245
 +	}
 +#endif
 +
++#ifdef RPCS3_IOS
++	{
++		bool has_fp16_rt = false;
++		for (u8 idx = 0; idx < m_cached_attachment_layout.color_count && idx < 4; ++idx)
++		{
++			if (m_cached_attachment_layout.color[idx] == mtl::pixel_format::rgba16_float)
++			{
++				has_fp16_rt = true;
++				break;
++			}
++		}
++		if (has_fp16_rt)
++		{
++			m_probe985.fp16_draws++;
++			if (m_fragment_prog && m_fragment_prog->ios_tainted_outputs != 0u)
++			{
++				m_probe985.fp16_tainted_draws++;
++				m_probe985.last_fp16_tainted_id = m_fragment_prog->id;
++				m_probe985.last_fp16_tainted_mask = m_fragment_prog->ios_tainted_outputs;
++			}
++			for (u8 idx = 0; idx < m_pipeline_properties.color_count && idx < 4; ++idx)
++			{
++				if (m_pipeline_properties.color[idx].blend)
++				{
++					m_probe985.fp16_blended_draws++;
++					break;
++				}
++			}
++			if (current_fragment_program.ctrl & RSX_SHADER_CONTROL_PROGRAMMABLE_BLENDING)
++			{
++				m_probe985.fp16_prog_blend_draws++;
++			}
++		}
++	}
++#endif
 +	mtl::counters().draws_rendered.fetch_add(1, std::memory_order_relaxed);
 +	m_subdraw_id++;
 +}
@@ -98226,8 +98299,16 @@ index 0000000..daaa245
 +	m_profiler.start();
 +#ifdef RPCS3_IOS
 +	ios_watched_submit_at_boundary(false);  // M5: an armed watched submission, if no render pass is open (VKDraw.cpp)
++	const u64 ios_p985_an_t0 = m_probe985.sample_frame ? get_system_time() : 0;
 +#endif
 +	analyse_current_rsx_pipeline();
++#ifdef RPCS3_IOS
++	if (ios_p985_an_t0)
++	{
++		const u64 t1 = get_system_time();
++		m_probe985.analyse_us += (t1 >= ios_p985_an_t0) ? (t1 - ios_p985_an_t0) : 0;
++	}
++#endif
 +	m_frame_stats.setup_time += m_profiler.duration();
 +	load_texture_env();
 +	m_frame_stats.textures_upload_time += m_profiler.duration();
@@ -98235,11 +98316,19 @@ index 0000000..daaa245
 +	ios_watched_submit_at_boundary(true);  // M5: after this draw's texture copies (nothing of the draw bound yet)
 +#endif
 +
++#ifdef RPCS3_IOS
++	const u64 ios_p985_pr_t0 = m_probe985.sample_frame ? get_system_time() : 0;
++#endif
 +	if (!load_program())
 +	{
 +		// Program not available: skip drawing this, as the Vulkan renderer does (counted)
 +		mtl::counters().draws_skipped_program.fetch_add(1, std::memory_order_relaxed);
 +#ifdef RPCS3_IOS
++		if (ios_p985_pr_t0)
++		{
++			const u64 t1 = get_system_time();
++			m_probe985.prog_us += (t1 >= ios_p985_pr_t0) ? (t1 - ios_p985_pr_t0) : 0;
++		}
 +		rpcs3::ios::frame_trace::waits().skipped_draws++;
 +#endif
 +		execute_nop_draw();
@@ -98248,6 +98337,13 @@ index 0000000..daaa245
 +	}
 +
 +	load_program_env();
++#ifdef RPCS3_IOS
++	const u64 ios_p985_br_t0 = m_probe985.sample_frame ? get_system_time() : 0;
++	if (ios_p985_pr_t0)
++	{
++		m_probe985.prog_us += (ios_p985_br_t0 >= ios_p985_pr_t0) ? (ios_p985_br_t0 - ios_p985_pr_t0) : 0;
++	}
++#endif
 +
 +	// Surface memory barriers (initialisation, inheritance) before any of this draw's work is encoded.
 +	if (auto ds = std::get<1>(m_rtts.m_bound_depth_stencil))
@@ -98262,6 +98358,13 @@ index 0000000..daaa245
 +			surface->write_barrier(m_commands);
 +		}
 +	}
++#ifdef RPCS3_IOS
++	if (ios_p985_br_t0)
++	{
++		const u64 t1 = get_system_time();
++		m_probe985.barrier_us += (t1 >= ios_p985_br_t0) ? (t1 - ios_p985_br_t0) : 0;
++	}
++#endif
 +	m_frame_stats.setup_time += m_profiler.duration();
 +
 +	// Shader resources, after the barriers so that no copy reads a surface before its initialisation.
@@ -98272,6 +98375,9 @@ index 0000000..daaa245
 +	{
 +		// A barrier above encoded copies or clears: the render pass must be reopened after them.
 +		m_render_pass_dirty = true;
++#ifdef RPCS3_IOS
++		m_probe985.split_tex++;
++#endif
 +	}
 +#ifdef RPCS3_IOS
 +	else
@@ -98284,6 +98390,7 @@ index 0000000..daaa245
 +			// Cross-tile WAR guard: an earlier read-only draw sampled the written plane directly inside this open pass.
 +			m_commands.end_encoder();
 +			m_render_pass_dirty = true;
++			m_probe985.split_war++;
 +		}
 +	}
 +#endif
@@ -98809,6 +98916,9 @@ index 0000000..daaa245
 +	if (m_commands.kind() != mtl::command_context::encoder_kind::render)
 +	{
 +		m_render_pass_dirty = true;
++#ifdef RPCS3_IOS
++		m_probe985.split_clear++;
++#endif
 +	}
 +	else if ((clear_depth && m_depth_plane_sampled_directly_in_pass) ||
 +		(clear_stencil && m_stencil_plane_sampled_directly_in_pass) ||
@@ -98816,16 +98926,29 @@ index 0000000..daaa245
 +	{
 +		m_commands.end_encoder();
 +		m_render_pass_dirty = true;
++#ifdef RPCS3_IOS
++		m_probe985.split_clear++;
++#endif
 +	}
 +
 +	if (update_color || update_z)
 +	{
++#ifdef RPCS3_IOS
++		const u64 ios_p985_cl_t0 = m_probe985.sample_frame ? get_system_time() : 0;
++#endif
 +		if (!try_clear_as_load_op(color_write_mask, clear_depth, clear_stencil, depth_clear, stencil_clear,
 +			effective_stencil_mask, color))
 +		{
 +			clear_attachments(color_write_mask, clear_depth, clear_stencil, depth_clear, stencil_clear,
 +				effective_stencil_mask, color);
 +		}
++#ifdef RPCS3_IOS
++		if (ios_p985_cl_t0)
++		{
++			const u64 t1 = get_system_time();
++			m_probe985.clear_us += (t1 >= ios_p985_cl_t0) ? (t1 - ios_p985_cl_t0) : 0;
++		}
++#endif
 +		m_rtts.on_write({ update_color, update_color, update_color, update_color }, update_z);
 +	}
 +}
@@ -99032,10 +99155,10 @@ index 0000000..01da0b9
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
 new file mode 100644
-index 0000000..5a3a15d
+index 0000000..21e8677
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
-@@ -0,0 +1,723 @@
+@@ -0,0 +1,740 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M2): RSX fragment program decompiler for the native Metal 4 renderer.
 +// The generated GLSL follows VKFragmentProgram.cpp line for line; only the device queries differ.
@@ -99672,6 +99795,23 @@ index 0000000..5a3a15d
 +			: std::string_view{};
 +		const bool has_32bit_exports = (prog.ctrl & CELL_GCM_SHADER_CONTROL_32_BITS_EXPORTS) != 0;
 +		const u32 tainted_outputs = pipeline_cache::bitpack_tainted_outputs(fs_body, has_32bit_exports, decompiler.properties.has_pkg);
++#ifdef RPCS3_IOS
++		ios_tainted_outputs = tainted_outputs;
++		ios_has_native_half = decompiler.device_props.has_native_half_support;
++		ios_probe985_fp_counts.fp_total.fetch_add(1, std::memory_order_relaxed);
++		if (tainted_outputs != 0u)
++		{
++			ios_probe985_fp_counts.fp_tainted_any.fetch_add(1, std::memory_order_relaxed);
++			if ((tainted_outputs & 0xFu) == 0xFu)
++			{
++				ios_probe985_fp_counts.fp_tainted_all4.fetch_add(1, std::memory_order_relaxed);
++			}
++		}
++		if (ios_has_native_half)
++		{
++			ios_probe985_fp_counts.fp_half.fetch_add(1, std::memory_order_relaxed);
++		}
++#endif
 +		std::string pre_rop;
 +		std::string post_rop;
 +		if (prog.mrt_buffers_count >= 1)
@@ -99761,10 +99901,10 @@ index 0000000..5a3a15d
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.h b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.h
 new file mode 100644
-index 0000000..a44594c
+index 0000000..f8da364
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.h
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,139 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -99779,6 +99919,7 @@ index 0000000..a44594c
 +#include "MTLShaderTranslator.h"
 +
 +#include <array>
++#include <atomic>
 +#include <map>
 +#include <mutex>
 +#include <string>
@@ -99878,6 +100019,12 @@ index 0000000..a44594c
 +
 +		void Decompile(const RSXFragmentProgram& prog, const shader_device_caps& caps);
 +
++#ifdef RPCS3_IOS
++		// Temporary Core 985 attribution probe (Snow RGBA16F tainted shader accounting).
++		u32 ios_tainted_outputs = 0;
++		bool ios_has_native_half = false;
++#endif
++
 +		// GLSL -> SPIR-V (glslang). False with compile_error set when glslang refuses the source.
 +		bool Compile() const;
 +
@@ -99885,13 +100032,24 @@ index 0000000..a44594c
 +		variant& get_variant(const fragment_variant_key& key) const;
 +		const translation_result& get_msl(const fragment_variant_key& key) const { return get_variant(key).msl; }
 +	};
++
++#ifdef RPCS3_IOS
++	struct ios_probe985_fp_counts_t
++	{
++		std::atomic<u32> fp_total{0};
++		std::atomic<u32> fp_tainted_any{0};
++		std::atomic<u32> fp_tainted_all4{0};
++		std::atomic<u32> fp_half{0};
++	};
++	inline ios_probe985_fp_counts_t ios_probe985_fp_counts;
++#endif
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
 new file mode 100644
-index 0000000..12217f4
+index 0000000..41fb490
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
-@@ -0,0 +1,1546 @@
+@@ -0,0 +1,1627 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE: the native Metal 4 renderer (see MTLGSRender.h): device, frames, rings, presentation.
 +// The draw path is in MTLDraw.cpp, vertex and index uploads in MTLVertexBuffers.cpp.
@@ -100440,6 +100598,14 @@ index 0000000..12217f4
 +	m_commands.begin(slot.allocator, "RSX frame");
 +	m_current_frame = &slot;
 +	m_render_pass_dirty = true;
++#ifdef RPCS3_IOS
++	m_probe985.split_frame++;
++	m_probe985.sample_frame = ((m_frame_index & 7u) == 0u);
++	if (m_probe985.sample_frame)
++	{
++		m_probe985.sampled_frames++;
++	}
++#endif
 +	invalidate_environment();
 +}
 +
@@ -100471,6 +100637,9 @@ index 0000000..12217f4
 +
 +	m_commands.begin(m_current_frame->allocator, "RSX frame (continued)");
 +	m_render_pass_dirty = true;
++#ifdef RPCS3_IOS
++	m_probe985.split_early++;
++#endif
 +}
 +
 +bool MTLGSRender::on_ring_exhausted(usz size)
@@ -100973,6 +101142,42 @@ index 0000000..12217f4
 +	report_m4_counters();  // M4
 +	report_m5_counters();  // M5
 +	report_drain_state();  // 906
++#ifdef RPCS3_IOS
++	{
++		const auto& p = m_probe985;
++		const auto& li = p.last_info;
++		const u32 fp_total = mtl::ios_probe985_fp_counts.fp_total.load(std::memory_order_relaxed);
++		const u32 fp_tnt_any = mtl::ios_probe985_fp_counts.fp_tainted_any.load(std::memory_order_relaxed);
++		const u32 fp_tnt_all4 = mtl::ios_probe985_fp_counts.fp_tainted_all4.load(std::memory_order_relaxed);
++		const u32 fp_half = mtl::ios_probe985_fp_counts.fp_half.load(std::memory_order_relaxed);
++		rsx_log.notice("COREPROF METAL PROBE985 vtx_ovl=%u:%llu idx_ovl=%u:%llu last=%s:0x%x+%u:n=%u:ctx=%u:mode=%u:swap=%u:sync=%u:in=%u:peq=%u:ex=%u:tile=%u:sz=%u:lag=%u:done=%u | "
++			"setup_us(an=%llu:pr=%llu:br=%llu:ps=%llu:bd=%llu:cl=%llu:f=%u) | "
++			"splits(rtt=%u:tex=%u:war=%u:dsro=%u:early=%u:clr=%u:fl=%u:fr=%u:tsub=%u) | "
++			"fp16(drw=%u:tnt=%u:bld=%u:pbld=%u:id=%u:msk=0x%x:fp_tnt=%u/%u:all4=%u:half=%u)",
++			p.vtx_ovl_count, static_cast<unsigned long long>(p.vtx_ovl_us),
++			p.idx_ovl_count, static_cast<unsigned long long>(p.idx_ovl_us),
++			p.has_last_info ? (p.last_is_index ? "idx" : "vtx") : "none",
++			p.last_req_addr, p.last_req_len,
++			li.sec_count, li.first_ctx, li.first_mode, li.first_swap, li.first_sync,
++			li.first_inside, li.first_pitch_eq, li.first_exclusions, li.first_tiled,
++			li.first_bytes, li.fence_lag, li.fence_done,
++			static_cast<unsigned long long>(p.analyse_us),
++			static_cast<unsigned long long>(p.prog_us),
++			static_cast<unsigned long long>(p.barrier_us),
++			static_cast<unsigned long long>(p.pass_us),
++			static_cast<unsigned long long>(p.bind_us),
++			static_cast<unsigned long long>(p.clear_us),
++			p.sampled_frames,
++			p.split_rtt, p.split_tex, p.split_war, p.split_dsro,
++			p.split_early, p.split_clear, p.split_flush, p.split_frame, p.tmp_subres,
++			p.fp16_draws, p.fp16_tainted_draws, p.fp16_blended_draws, p.fp16_prog_blend_draws,
++			p.last_fp16_tainted_id, p.last_fp16_tainted_mask,
++			fp_tnt_any, fp_total, fp_tnt_all4, fp_half);
++		const bool keep_sample = p.sample_frame;
++		m_probe985 = {};
++		m_probe985.sample_frame = keep_sample;
++	}
++#endif
 +}
 +
 +void MTLGSRender::report_counters_if_due()
@@ -101236,6 +101441,9 @@ index 0000000..12217f4
 +	{
 +		// The flush submitted and waited: the next draw opens its render pass again.
 +		m_render_pass_dirty = true;
++#ifdef RPCS3_IOS
++		m_probe985.split_flush++;
++#endif
 +	}
 +
 +	return true;
@@ -101253,6 +101461,37 @@ index 0000000..12217f4
 +		return true;
 +	}
 +	return m_texture_cache.overlaps_no_access_data(utils::address_range32::start_length(address, length));
++}
++
++void MTLGSRender::ios_probe985_inspect_overlap(bool is_index, u32 address, u32 length)
++{
++	if (!length || static_cast<u64>(address) + length > 0x100000000ull)
++	{
++		return;
++	}
++	mtl::texture_cache::ios_overlap_probe_info info{};
++	if (m_texture_cache.ios_inspect_no_access_overlap(m_commands, utils::address_range32::start_length(address, length), info))
++	{
++		m_probe985.has_last_info = true;
++		m_probe985.last_is_index = is_index;
++		m_probe985.last_req_addr = address;
++		m_probe985.last_req_len = length;
++		m_probe985.last_info = info;
++	}
++}
++
++void MTLGSRender::ios_probe985_finish_overlap(bool is_index, u64 elapsed_us)
++{
++	if (is_index)
++	{
++		m_probe985.idx_ovl_count++;
++		m_probe985.idx_ovl_us += elapsed_us;
++	}
++	else
++	{
++		m_probe985.vtx_ovl_count++;
++		m_probe985.vtx_ovl_us += elapsed_us;
++	}
 +}
 +#endif
 +
@@ -101440,10 +101679,10 @@ index 0000000..12217f4
 +
 diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.h b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
 new file mode 100644
-index 0000000..ca7044a
+index 0000000..2d30ecf
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
-@@ -0,0 +1,548 @@
+@@ -0,0 +1,593 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -101557,6 +101796,9 @@ index 0000000..ca7044a
 +	u64 get_cycles() final;
 +#ifdef RPCS3_IOS
 +	bool ios_range_overlaps_no_access_data(u32 address, u32 length) override;
++	// Temporary Core 985 attribution probe (remove in Core 986 after Segment 24).
++	void ios_probe985_inspect_overlap(bool is_index, u32 address, u32 length);
++	void ios_probe985_finish_overlap(bool is_index, u64 elapsed_us);
 +#endif
 +
 +protected:
@@ -101989,6 +102231,48 @@ index 0000000..ca7044a
 +	void ios_watched_submit_at_draw_end();
 +	void ios_take_early_submit();
 +	void ios_on_submit();  // every submission: carries an armed one
++
++	// Temporary Core 985 attribution probe (remove in Core 986 after Segment 24).
++	struct ios_probe985_state
++	{
++		bool sample_frame = false;
++		u32 sampled_frames = 0;
++
++		u32 vtx_ovl_count = 0;
++		u32 idx_ovl_count = 0;
++		u64 vtx_ovl_us = 0;
++		u64 idx_ovl_us = 0;
++		bool has_last_info = false;
++		bool last_is_index = false;
++		u32 last_req_addr = 0;
++		u32 last_req_len = 0;
++		mtl::texture_cache::ios_overlap_probe_info last_info{};
++
++		u64 analyse_us = 0;
++		u64 prog_us = 0;
++		u64 barrier_us = 0;
++		u64 pass_us = 0;
++		u64 bind_us = 0;
++		u64 clear_us = 0;
++
++		u32 split_rtt = 0;
++		u32 split_tex = 0;
++		u32 split_war = 0;
++		u32 split_dsro = 0;
++		u32 split_early = 0;
++		u32 split_clear = 0;
++		u32 split_flush = 0;
++		u32 split_frame = 0;
++		u32 tmp_subres = 0;
++
++		u32 fp16_draws = 0;
++		u32 fp16_tainted_draws = 0;
++		u32 fp16_blended_draws = 0;
++		u32 fp16_prog_blend_draws = 0;
++		u32 last_fp16_tainted_id = 0;
++		u32 last_fp16_tainted_mask = 0;
++	};
++	ios_probe985_state m_probe985{};
 +#endif
 +	// M5 end
 +};
@@ -110599,10 +110883,10 @@ index 0000000..cacc520
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
 new file mode 100644
-index 0000000..31f985f
+index 0000000..062c0cc
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
-@@ -0,0 +1,1859 @@
+@@ -0,0 +1,1898 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M3.1): the Metal 4 backend of the common texture cache (VKTextureCache.cpp counterpart).
 +
@@ -112434,6 +112718,45 @@ index 0000000..31f985f
 +	}
 +
 +#ifdef RPCS3_IOS
++	bool texture_cache::ios_inspect_no_access_overlap(const command_context& cmd, const utils::address_range32& range, ios_overlap_probe_info& out)
++	{
++		out = {};
++		if (!range.valid() || !no_access_range.valid() || !range.overlaps(no_access_range))
++		{
++			return false;
++		}
++		reader_lock lock(m_cache_mutex);
++		const u64 submitted = cmd.last_submitted();
++		const u64 done = cmd.completed();
++		const auto* renderer = rsx::get_current_renderer();
++		for (auto it = m_storage.range_begin(range, rsx::section_bounds::full_range, true); it != m_storage.range_end(); ++it)
++		{
++			if (it->get_protection() != utils::protection::no)
++			{
++				continue;
++			}
++			if (out.sec_count == 0)
++			{
++				const auto confirmed = it->get_confirmed_range();
++				const u64 fence = it->readback_fence();
++				out.first_sec_addr = confirmed.start;
++				out.first_bytes = confirmed.valid() ? confirmed.length() : 0u;
++				out.first_ctx = static_cast<u8>(it->get_context());
++				out.first_mode = it->ios_readback_mode_raw();
++				out.first_swap = it->get_pack_unpack_swap_bytes() ? 1u : 0u;
++				out.first_sync = it->is_synchronized() ? 1u : 0u;
++				out.first_inside = (confirmed.valid() && range.inside(confirmed)) ? 1u : 0u;
++				out.first_pitch_eq = it->ios_pitch_contiguous() ? 1u : 0u;
++				out.first_exclusions = it->ios_has_flush_exclusions() ? 1u : 0u;
++				out.first_tiled = (renderer && confirmed.valid() && renderer->get_tiled_memory_region(confirmed).tile != nullptr) ? 1u : 0u;
++				out.fence_lag = (fence && submitted >= fence) ? static_cast<u32>(std::min<u64>(submitted - fence, umax)) : 0u;
++				out.fence_done = (fence && fence <= done) ? 1u : 0u;
++			}
++			out.sec_count++;
++		}
++		return out.sec_count > 0;
++	}
++
 +	bool texture_cache::evict_idle_textures(const std::set<u32>& exclusion_list)
 +	{
 +		namespace residency = rpcs3::ios::texture_residency;
@@ -112464,10 +112787,10 @@ index 0000000..31f985f
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.h b/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
 new file mode 100644
-index 0000000..388ce4a
+index 0000000..b6bbe9b
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
-@@ -0,0 +1,226 @@
+@@ -0,0 +1,249 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -112579,6 +112902,11 @@ index 0000000..388ce4a
 +		bool is_flushed() const { return flushed; }
 +		u64 readback_fence() const noexcept { return m_fence; }
 +		bool readback_keeps_memory() const noexcept { return m_mode == readback_mode::keep_memory; }
++#ifdef RPCS3_IOS
++		u8 ios_readback_mode_raw() const noexcept { return static_cast<u8>(m_mode); }
++		bool ios_pitch_contiguous() const noexcept { return rsx_pitch == real_pitch; }
++		bool ios_has_flush_exclusions() const noexcept { return !flush_exclusions.empty(); }
++#endif
 +
 +		// GPU -> host-visible buffer (VK copy_texture / dma_transfer)
 +		void copy_texture(command_context& cmd, bool miss);
@@ -112689,6 +113017,24 @@ index 0000000..388ce4a
 +		bool try_async_memory_copy(command_context& cmd, const utils::address_range32& src_range, const utils::address_range32& dst_range,
 +			u32 line_length, u32 line_count, u32 in_pitch, u32 out_pitch);
 +#ifdef RPCS3_IOS
++		// Temporary Core 985 read-only attribution probe for exact vertex/index PROT_NONE overlaps.
++		struct ios_overlap_probe_info
++		{
++			u32 sec_count = 0;
++			u32 first_bytes = 0;
++			u32 first_sec_addr = 0;
++			u32 fence_lag = 0;
++			u8 first_ctx = 0;
++			u8 first_mode = 0;
++			u8 first_swap = 0;
++			u8 first_sync = 0;
++			u8 first_inside = 0;
++			u8 first_pitch_eq = 0;
++			u8 first_exclusions = 0;
++			u8 first_tiled = 0;
++			u8 fence_done = 0;
++		};
++		bool ios_inspect_no_access_overlap(const command_context& cmd, const utils::address_range32& range, ios_overlap_probe_info& out);
 +		bool evict_idle_textures(const std::set<u32>& exclusion_list);
 +		bool release_stale_textures(const std::set<u32>& exclusion_list);
 +#endif
@@ -113859,10 +114205,10 @@ index 0000000..9dfdff8
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLVertexBuffers.cpp b/rpcs3/Emu/RSX/Metal/MTLVertexBuffers.cpp
 new file mode 100644
-index 0000000..64c9a33
+index 0000000..fad4732
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLVertexBuffers.cpp
-@@ -0,0 +1,363 @@
+@@ -0,0 +1,402 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M2.2): vertex and index uploads of the native Metal 4 renderer (VKVertexBuffers.cpp).
 +// The same RSX helpers write the same bytes; only the destination (shared Metal rings, read by the GPU in place)
@@ -113877,6 +114223,9 @@ index 0000000..64c9a33
 +#include "Emu/RSX/Utils/rsx_utils.h"
 +#include "Emu/RSX/rsx_methods.h"
 +#include "util/asm.hpp"
++#ifdef RPCS3_IOS
++#include "Emu/Cell/timers.hpp"
++#endif
 +
 +#include <span>
 +
@@ -113968,15 +114317,27 @@ index 0000000..64c9a33
 +			std::span<const std::byte> raw_index_span = command.raw_index_buffer;
 +#ifdef RPCS3_IOS
 +			// Core 984: bypass iOS 16 KiB collateral PROT_NONE faults for exact-byte-range non-overlapping index reads.
++			bool ios_idx_ovl = false;
++			u64 ios_idx_ovl_t0 = 0;
 +			if (!rsx::method_registers.current_draw_clause.is_immediate_draw && m_draw_processor.element_push_buffer().empty())
 +			{
 +				const u32 address = (0u - type_size) & rsx::get_address(rsx::method_registers.index_array_address(), rsx::method_registers.index_array_location());
 +				const u64 byte_offset = static_cast<u64>(rsx::method_registers.current_draw_clause.min_index()) * type_size;
 +				const u64 byte_length = static_cast<u64>(rsx::method_registers.current_draw_clause.get_elements_count()) * type_size;
-+				if (byte_length > 0 && static_cast<u64>(address) + byte_offset + byte_length <= 0x100000000ull &&
-+					!m_renderer.ios_range_overlaps_no_access_data(static_cast<u32>(address + byte_offset), static_cast<u32>(byte_length)))
++				if (byte_length > 0 && static_cast<u64>(address) + byte_offset + byte_length <= 0x100000000ull)
 +				{
-+					raw_index_span = { vm::get_super_ptr<const std::byte>(static_cast<u32>(address + byte_offset)), static_cast<usz>(byte_length) };
++					const u32 req_addr = static_cast<u32>(address + byte_offset);
++					const u32 req_len = static_cast<u32>(byte_length);
++					if (!m_renderer.ios_range_overlaps_no_access_data(req_addr, req_len))
++					{
++						raw_index_span = { vm::get_super_ptr<const std::byte>(req_addr), static_cast<usz>(req_len) };
++					}
++					else
++					{
++						ios_idx_ovl = true;
++						m_renderer.ios_probe985_inspect_overlap(true, req_addr, req_len);
++						ios_idx_ovl_t0 = get_system_time();
++					}
 +				}
 +			}
 +#endif
@@ -113988,6 +114349,13 @@ index 0000000..64c9a33
 +				rsx::method_registers.restart_index_enabled(),
 +				rsx::method_registers.restart_index(),
 +				[](auto prim) { return mtl::get_native_primitive(prim).emulated; });
++#ifdef RPCS3_IOS
++			if (ios_idx_ovl)
++			{
++				const u64 t1 = get_system_time();
++				m_renderer.ios_probe985_finish_overlap(true, t1 >= ios_idx_ovl_t0 ? t1 - ios_idx_ovl_t0 : 0);
++			}
++#endif
 +
 +			if (min_index >= max_index)
 +			{
@@ -114181,17 +114549,34 @@ index 0000000..64c9a33
 +				const u32 data_size = range.second * block->attribute_stride;
 +				const u32 vtx_offset = range.first * block->attribute_stride;
 +				char* src_ptr = nullptr;
++				bool ios_vtx_ovl = false;
++				u64 ios_vtx_ovl_t0 = 0;
 +				if (data_size > 0 &&
-+					static_cast<u64>(block->real_offset_address) + vtx_offset + data_size <= 0x100000000ull &&
-+					!ios_range_overlaps_no_access_data(block->real_offset_address + vtx_offset, data_size))
++					static_cast<u64>(block->real_offset_address) + vtx_offset + data_size <= 0x100000000ull)
 +				{
-+					src_ptr = vm::get_super_ptr<char>(block->real_offset_address + vtx_offset);
++					const u32 req_addr = block->real_offset_address + vtx_offset;
++					if (!ios_range_overlaps_no_access_data(req_addr, data_size))
++					{
++						src_ptr = vm::get_super_ptr<char>(req_addr);
++					}
++					else
++					{
++						ios_vtx_ovl = true;
++						ios_probe985_inspect_overlap(false, req_addr, data_size);
++						ios_vtx_ovl_t0 = get_system_time();
++						src_ptr = vm::_ptr<char>(block->real_offset_address) + vtx_offset;
++					}
 +				}
 +				else
 +				{
 +					src_ptr = vm::_ptr<char>(block->real_offset_address) + vtx_offset;
 +				}
 +				g_fxo->get<rsx::dma_manager>().copy(out, src_ptr, data_size);
++				if (ios_vtx_ovl)
++				{
++					const u64 t1 = get_system_time();
++					ios_probe985_finish_overlap(false, t1 >= ios_vtx_ovl_t0 ? t1 - ios_vtx_ovl_t0 : 0);
++				}
 +				out += data_size;
 +			}
 +			persistent_dst = nullptr;
