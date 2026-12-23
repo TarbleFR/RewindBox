@@ -1625,9 +1625,14 @@ void RasterizerMetal::SyncAndUploadLUTs() {
 }
 
 void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool shadow_rendering,
-                                       u8 used_tex_mask, bool& tex0_is_2d, u8& tex0_diag_kind) {
+                                       u8 used_tex_mask, bool& tex0_is_2d, u8& tex0_diag_kind,
+                                       bool allow_feedback_swap, bool* feedback_swapped) {
     tex0_is_2d = false;
     tex0_diag_kind = 0;
+    if (feedback_swapped) {
+        *feedback_swapped = false;
+    }
+    id<MTLTexture> fb_feedback_view = nil;
     using TexType = Pica::TexturingRegs::TextureConfig::TextureType;
     // Snapshot ARC Metal handles up front instead of keeping Surface&/Sampler& references across
     // GetTextureSurface()/GetTextureCube()/GetSampler(), which can trigger SlotVector::Reserve()!
@@ -1784,7 +1789,23 @@ void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool sh
         Sampler& smp = res_cache.GetSampler(tex.config);
         const bool is_feedback =
             fb_color_id && (&res_cache.GetSurface(fb_color_id) == &surf);
-        id<MTLTexture> view = is_feedback ? surf.CopyImageView() : surf.SampleView();
+        id<MTLTexture> view = nil;
+        if (is_feedback) {
+            if (!fb_feedback_view) {
+                if (allow_feedback_swap && !shadow_rendering) {
+                    bool swapped = false;
+                    fb_feedback_view = surf.TrySwapFeedbackCopy(swapped);
+                    if (feedback_swapped) {
+                        *feedback_swapped = swapped;
+                    }
+                } else {
+                    fb_feedback_view = surf.CopyImageView();
+                }
+            }
+            view = fb_feedback_view;
+        } else {
+            view = surf.SampleView();
+        }
         bound_textures[i] = view ? view : null_2d_view;
         bound_samplers[i] = smp.Handle();
 
@@ -2592,37 +2613,8 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         vertex_batch.clear();
         return true;
     }
-    bool tex0_is_2d = false;
-    u8 tex0_diag_kind = 0;
-    SyncTextureUnits(framebuffer->color_id, shadow_rendering,
-                     pipeline_cache.CurrentFSUsedTexMask(), tex0_is_2d, tex0_diag_kind);
     const bool fallback_alpha_test =
         (fs_overrides & Pica::Shader::FSOverride::AlphaTestAlways) == 0;
-    if (user_config.use_custom_normal != 0) {
-        pipeline_cache.UseFragmentShader(regs, user_config, fs_overrides);
-    }
-    // Resolve live Surface* strictly AFTER SyncTextureUnits() so SlotVector::Reserve() during
-    // texture cache insertions can never leave dangling color_surf / depth_surf pointers!
-    Surface* color_surf =
-        framebuffer->color_id ? &res_cache.GetSurface(framebuffer->color_id) : nullptr;
-    Surface* depth_surf =
-        framebuffer->depth_id ? &res_cache.GetSurface(framebuffer->depth_id) : nullptr;
-    // Refresh framebuffer if SyncTextureUnits upgraded a surface's backing handle (view_generation)
-    if ((color_surf && color_surf->view_generation != framebuffer->color_generation) ||
-        (depth_surf && depth_surf->view_generation != framebuffer->depth_generation)) {
-        framebuffer = res_cache.RefreshFramebuffer(*framebuffer);
-        if (framebuffer) {
-            fb_helper.SetFramebuffer(framebuffer);
-        }
-        if (!framebuffer || !framebuffer->IsValid()) {
-            vertex_batch.clear();
-            return true;
-        }
-        color_surf =
-            framebuffer->color_id ? &res_cache.GetSurface(framebuffer->color_id) : nullptr;
-        depth_surf =
-            framebuffer->depth_id ? &res_cache.GetSurface(framebuffer->depth_id) : nullptr;
-    }
     const bool alpha_always_draw = !fallback_alpha_test;
     const auto vp_for_cov = fb_helper.Viewport();
     pipeline_info.dynamic_info.viewport = Common::Rectangle<s32>{
@@ -2655,29 +2647,95 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                                               pipeline_info.dynamic_info.depth_clamp);
     };
 
-    PassLoadOverrides load_overrides{};
-    if (!shadow_rendering && (color_surf || depth_surf)) {
-        const auto& ds = pipeline_info.state.depth_stencil;
-        const auto& bl = pipeline_info.state.blending;
-        const u32 full_color_mask =
-            (cur_targets.color_fmt == Pica::FramebufferRegs::ColorFormat::RGB565 ||
-             cur_targets.color_fmt == Pica::FramebufferRegs::ColorFormat::RGB8)
-                ? 0x7u
-                : 0xFu;
+    const u32 full_color_mask =
+        (cur_targets.color_fmt == Pica::FramebufferRegs::ColorFormat::RGB565 ||
+         cur_targets.color_fmt == Pica::FramebufferRegs::ColorFormat::RGB8)
+            ? 0x7u
+            : 0xFu;
+    bool color_overwrite_eligible = false;
+    {
         using LO = Pica::FramebufferRegs::LogicOp;
         using CF = Pica::FramebufferRegs::CompareFunc;
-        using SA = Pica::FramebufferRegs::StencilAction;
+        const auto& ds = pipeline_info.state.depth_stencil;
+        const auto& bl = pipeline_info.state.blending;
         const bool logic_op_overwrite =
             (bl.logic_op == LO::Copy || bl.logic_op == LO::Clear ||
              bl.logic_op == LO::Set || bl.logic_op == LO::CopyInverted);
         const bool depth_always = (!ds.depth_test_enable || ds.depth_compare_op == CF::Always);
         const bool stencil_always =
             (!ds.stencil_test_enable || ds.stencil_compare_op == CF::Always);
-        const bool can_discard_color =
-            color_surf && !color_surf->HasPendingClear() && write_color_fb &&
-            bl.blend_enable == 0 && logic_op_overwrite &&
+        color_overwrite_eligible =
+            write_color_fb && bl.blend_enable == 0 && logic_op_overwrite &&
             (bl.color_write_mask & full_color_mask) == full_color_mask &&
             depth_always && stencil_always;
+    }
+
+    bool allow_feedback_swap = false;
+    if (accelerate && color_sampled && using_color_fb && !shadow_rendering &&
+        framebuffer->ColorLevel() == 0u && framebuffer->color_id && color_overwrite_eligible &&
+        regs.pipeline.num_vertices > 0u) {
+        const Surface* pre_color_surf = &res_cache.GetSurface(framebuffer->color_id);
+        if (!pre_color_surf->HasPendingClear() &&
+            check_full_target_coverage(pre_color_surf, 0u)) {
+            allow_feedback_swap = true;
+        }
+    }
+
+    bool tex0_is_2d = false;
+    u8 tex0_diag_kind = 0;
+    bool feedback_swapped = false;
+    SyncTextureUnits(framebuffer->color_id, shadow_rendering,
+                     pipeline_cache.CurrentFSUsedTexMask(), tex0_is_2d, tex0_diag_kind,
+                     allow_feedback_swap, &feedback_swapped);
+    const VideoCore::SurfaceId feedback_swap_id =
+        feedback_swapped ? framebuffer->color_id : VideoCore::SurfaceId{};
+    bool drew = false;
+    struct FeedbackSwapRollback {
+        RasterizerCache& cache;
+        VideoCore::SurfaceId id;
+        bool& drew_ref;
+        ~FeedbackSwapRollback() {
+            if (id && !drew_ref) {
+                cache.GetSurface(id).UndoSwapFeedbackCopy();
+            }
+        }
+    } feedback_swap_guard{res_cache, feedback_swap_id, drew};
+    if (user_config.use_custom_normal != 0) {
+        pipeline_cache.UseFragmentShader(regs, user_config, fs_overrides);
+    }
+    // Resolve live Surface* strictly AFTER SyncTextureUnits() so SlotVector::Reserve() during
+    // texture cache insertions can never leave dangling color_surf / depth_surf pointers!
+    Surface* color_surf =
+        framebuffer->color_id ? &res_cache.GetSurface(framebuffer->color_id) : nullptr;
+    Surface* depth_surf =
+        framebuffer->depth_id ? &res_cache.GetSurface(framebuffer->depth_id) : nullptr;
+    // Refresh framebuffer if SyncTextureUnits upgraded a surface's backing handle (view_generation)
+    if ((color_surf && color_surf->view_generation != framebuffer->color_generation) ||
+        (depth_surf && depth_surf->view_generation != framebuffer->depth_generation)) {
+        framebuffer = res_cache.RefreshFramebuffer(*framebuffer);
+        if (framebuffer) {
+            fb_helper.SetFramebuffer(framebuffer);
+        }
+        if (!framebuffer || !framebuffer->IsValid()) {
+            vertex_batch.clear();
+            return true;
+        }
+        color_surf =
+            framebuffer->color_id ? &res_cache.GetSurface(framebuffer->color_id) : nullptr;
+        depth_surf =
+            framebuffer->depth_id ? &res_cache.GetSurface(framebuffer->depth_id) : nullptr;
+    }
+
+    PassLoadOverrides load_overrides{};
+    if (!shadow_rendering && (color_surf || depth_surf)) {
+        const auto& ds = pipeline_info.state.depth_stencil;
+        using CF = Pica::FramebufferRegs::CompareFunc;
+        using SA = Pica::FramebufferRegs::StencilAction;
+        const bool depth_always = (!ds.depth_test_enable || ds.depth_compare_op == CF::Always);
+        const bool stencil_always =
+            (!ds.stencil_test_enable || ds.stencil_compare_op == CF::Always);
+        const bool can_discard_color =
+            color_surf && !color_surf->HasPendingClear() && color_overwrite_eligible;
         const bool can_discard_depth =
             depth_surf && !depth_surf->HasPendingClear() && ds.depth_write_enable &&
             depth_always && stencil_always;
@@ -2704,6 +2762,10 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                 std::optional<bool> cached_cov;
                 u32 cached_w = 0u;
                 u32 cached_h = 0u;
+                if (feedback_swapped && color_surf) {
+                    cached_cov = true;
+                    GetRequiredClearExtent(color_surf, 0u, cached_w, cached_h);
+                }
                 auto check_cov_cached = [&](const Surface* surf, u32 lvl) -> bool {
                     u32 rw = 0u;
                     u32 rh = 0u;
@@ -3088,7 +3150,6 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         bl.color_write_mask == 0u;
 
     bool succeeded = true;
-    bool drew = false;
     if (accelerate) {
         const u32 num_vertices = regs.pipeline.num_vertices;
         const bool wait_built =

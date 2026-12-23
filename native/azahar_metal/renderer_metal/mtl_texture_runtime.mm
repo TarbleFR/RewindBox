@@ -2824,6 +2824,55 @@ id<MTLTexture> Surface::CopyImageView() noexcept {
     return dst;
 }
 
+id<MTLTexture> Surface::TrySwapFeedbackCopy(bool& swapped_out) noexcept {
+    swapped_out = false;
+    if (IsCustom() || is_memoryless || is_storage || shader_storage || IsPinned() ||
+        HasDeferredBlit() || texture_type != TextureType::Texture2D || levels != 1u) {
+        return CopyImageView();
+    }
+    EnsureMaterialized();
+    id<MTLTexture> src = Texture();
+    constexpr MTLTextureUsage kSwapUsage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+    if (!src || src.mipmapLevelCount != 1u || src.storageMode != MTLStorageModePrivate ||
+        src.usage != kSwapUsage) {
+        return CopyImageView();
+    }
+    runtime.FlushDeferredDepthCopiesForTexture(src);
+    runtime.renderpass_cache.EndRendering();
+
+    const bool need_alloc =
+        !handles[Type::Copy] || handles[Type::Copy].width != src.width ||
+        handles[Type::Copy].height != src.height ||
+        !handles[Type::Copy].Texture() ||
+        handles[Type::Copy].Texture().pixelFormat != src.pixelFormat ||
+        handles[Type::Copy].Texture().mipmapLevelCount != 1u ||
+        handles[Type::Copy].Texture().storageMode != MTLStorageModePrivate ||
+        handles[Type::Copy].Texture().usage != kSwapUsage;
+    if (need_alloc) {
+        runtime.RetireHandle(handles[Type::Copy]);
+        handles[Type::Copy].Create(static_cast<u32>(src.width), static_cast<u32>(src.height), 1u,
+                                   TextureType::Texture2D, src.pixelFormat, 1u, kSwapUsage,
+                                   MTLStorageModePrivate, {}, TexAllocSite::CopyView, &runtime);
+    }
+    if (!handles[Type::Copy].Texture()) {
+        return CopyImageView();
+    }
+
+    last_used_frame = runtime.CurrentFrame();
+    copy_handle_last_used_frame = runtime.CurrentFrame();
+    std::swap(handles[current], handles[Type::Copy]);
+    view_generation = ++next_ring_gen;
+    MarkCopyViewDirty();
+    swapped_out = true;
+    return handles[Type::Copy].Texture();
+}
+
+void Surface::UndoSwapFeedbackCopy() noexcept {
+    std::swap(handles[current], handles[Type::Copy]);
+    view_generation = ++next_ring_gen;
+    MarkCopyViewDirty();
+}
+
 void Surface::BlitScale(const VideoCore::TextureBlit& blit, bool up_scale) {
     MarkCopyViewDirty();
     if (is_memoryless || !up_scale) {

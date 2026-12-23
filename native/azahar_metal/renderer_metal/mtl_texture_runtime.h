@@ -472,6 +472,8 @@ public:
         return Texture();
     }
     id<MTLTexture> CopyImageView() noexcept;
+    id<MTLTexture> TrySwapFeedbackCopy(bool& swapped_out) noexcept;
+    void UndoSwapFeedbackCopy() noexcept;
     id<MTLTexture> StencilView() noexcept;
     id<MTLTexture> RawStencilView() noexcept;
     id<MTLTexture> StorageView() noexcept;
