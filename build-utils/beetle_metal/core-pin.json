@@ -2,19 +2,19 @@
   "status": "verified",
   "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
   "release": "beetle-psx-10e4b0c6-lot30",
-  "run": 51180025350,
-  "job": 158071812853,
+  "run": 51267797231,
+  "job": 158365048399,
   "attempt": 1,
   "workflow": ".github/workflows/beetle-metal-core.yml",
-  "artifact": 17598946788,
-  "name": "BeetleMetalCore-724abc7ac9ecc8f950ce69f4303bce2c0b3ceb3c",
-  "bytes": 1892469,
-  "sha256": "b647850b6a23c18fd84818cf03904748980328f601e11058648e4b7688a4f29d",
-  "expiresAt": "2027-01-05T22:00:02Z",
+  "artifact": 17636190327,
+  "name": "BeetleMetalCore-f18af6baa47c87730d97509384737c49467e90f2",
+  "bytes": 1892564,
+  "sha256": "bb5194dae521a46e9681ff35afcb2f3c4c966c58a1897d3e1bde81472f168b38",
+  "expiresAt": "2027-01-06T06:42:42Z",
   "image": "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "78f9b52f9648fb9edd0db183b7b58c8f462299501902aa81fc6bf7801f62afa7",
+      "sha256": "e147d689235a38c920cb5f7bfd0ca849a17f48aadc3b7e2be61ebe1644c02492",
       "bytes": 10265920
     }
   },
@@ -22,7 +22,7 @@
     "sha256": "6ee0c21cfab02ede268f902a7a6e41762e56f02cb96032bfab599adf91cd9403",
     "bytes": 334388
   },
-  "packagedFingerprint": "fda9aa46537ac7f971265e4bf7d35292f861bea3a0653152084a2eca552f89d1",
+  "packagedFingerprint": "a0aec4fd1bf8d49d4b81d82dbf1e89dc9e97583c25cb2506fc54e76968759f19",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
-    "run": 51098894086,
-    "artifact": 17562938338,
-    "packagedFingerprint": "3fcdd5aee8083b99c0c2ab97363a86ceff253568532befd90d34c2062af64563",
-    "reason": "Segment 44 FI 120 Hz & latency fixes: multi-coarse predictor in psx_fi_block_match_fine_comp, 3x3 L1 VMF + coherent anti-tramage smoothing + photometric bilateral upsample + 3x3 static contrast guard in psx_fi_upsample_mv_comp, 1-tap true-static fast-path + CPU-precomputed phase/mv_inv + forward-backward consistent trailing-edge limb recovery in eval_fi_quarter_rgb, and gentle 1-tick async backlog drain in OnAsyncDisplayTick"
+    "run": 51180025350,
+    "artifact": 17598946788,
+    "packagedFingerprint": "fda9aa46537ac7f971265e4bf7d35292f861bea3a0653152084a2eca552f89d1",
+    "reason": "Segment 45 fix: release _stateMutex before dispatch_semaphore_wait in RBBeetleMetalDisplayPacer startWithTargetHz: (and capture startSem/stopSem under _stateMutex in pacerThreadMain) to eliminate the deterministic 500 ms EmuThread self-deadlock on ProMotion 120 Hz pacer startup (IPA 968 L37-L38 p99=508.21 ms)"
   }
 }
