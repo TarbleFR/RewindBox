@@ -1,7 +1,12 @@
 // Copyright 2026 RewindBox
 // Licensed under GPLv3 or any later version.
 //
-// Lock-free Apple CoreAudio RemoteIO sink (44100 Hz stereo S16) for DesmumeMetalCore.
+// Lock-free Apple CoreAudio RemoteIO sink (44100 Hz stereo S16) for DesmumeMetalCore:
+//   - Race-free SPSC 64-bit monotonic ring buffer with deferred audio-thread flush
+//   - Gentle Dynamic Rate Control (+/-0.5%) + 4-tap Catmull-Rom resampling (~46 ms target latency)
+//   - Click-free 4 ms gain ramps, smooth underrun decay, and 128-frame high-water crossfade
+//   - Independent user mute vs pause state, and clean Fast Forward batch decimation
+//   - AVAudioSession interruption, route-change (AirPods/Bluetooth), and media-reset recovery
 
 #import "core_audio_sink.h"
 
@@ -12,20 +17,258 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <mutex>
 
 namespace DesmumeMetal {
 
-static constexpr uint32_t kRingFrames = 8192; // ~185 ms at 44100 Hz (power of 2)
-static constexpr uint32_t kRingMask = kRingFrames - 1u;
+static constexpr uint32_t kRingFrames = 16384u;          // ~371.5 ms at 44100 Hz (power of 2)
+static constexpr uint64_t kRingMask = kRingFrames - 1u;
+static constexpr uint64_t kTargetFrames = 2048u;         // ~46.4 ms steady-state target fill
+static constexpr uint64_t kPrimeFrames = 1100u;          // ~24.9 ms prefill on start / resume / flush
+static constexpr uint64_t kRecoverFrames = 660u;         // ~15.0 ms prefill after unexpected underrun
+static constexpr uint64_t kHighWaterFrames = 5120u;      // ~116.1 ms soft catch-up threshold
+static constexpr uint64_t kFastForwardMaxFrames = 3072u; // ~69.7 ms cap during Fast Forward
+static constexpr uint32_t kXfadeFrames = 128u;           // ~2.9 ms catch-up crossfade
+static constexpr size_t kFfResumeRampFrames = 32u;       // ~0.7 ms fade-in after FF drop
+static constexpr float kRampSamples = 176.0f;            // ~4.0 ms anti-pop mute/pause/volume ramp
+static constexpr double kMaxDrcSkew = 0.005;             // +/-0.5% max rate adjustment (inaudible)
+static constexpr double kDrcAlpha = 0.04;                // Smooth ~125 ms DRC error filter
+static constexpr float kFfGainCap = 0.70f;               // Gentle Fast Forward volume ceiling
+static constexpr float kUnderrunDecay = 0.94f;           // ~1.5 ms smooth decay to silence
+
+static inline float CatmullRom(float ym1, float y0, float y1, float y2, float t) {
+    const float c0 = y0;
+    const float c1 = 0.5f * (y1 - ym1);
+    const float c2 = ym1 - 2.5f * y0 + 2.0f * y1 - 0.5f * y2;
+    const float c3 = 0.5f * (y2 - ym1) + 1.5f * (y0 - y1);
+    return ((c3 * t + c2) * t + c1) * t + c0;
+}
+
+static OSStatus RenderCallback(void* inRefCon,
+                               AudioUnitRenderActionFlags* ioActionFlags,
+                               const AudioTimeStamp* inTimeStamp,
+                               UInt32 inBusNumber,
+                               UInt32 inNumberFrames,
+                               AudioBufferList* ioData);
 
 struct CoreAudioSink::Impl {
+    // Lifecycle state (NEVER touched from RenderCallback or PushStereoFrames)
+    std::mutex lifecycleMutex;
     AudioComponentInstance unit = nullptr;
+    id observer = nil;
+    double sampleRate = 44100.0;
     bool running = false;
-    int16_t ring[kRingFrames * 2] = {0};
-    std::atomic<uint32_t> readPos{0};
-    std::atomic<uint32_t> writePos{0};
-    std::atomic<bool> muted{false};
+    bool unitStarted = false;
+    bool interrupted = false;
+
+    // Lock-free SPSC ring buffer & control atomics
+    alignas(64) int16_t ring[kRingFrames * 2u] = {0};
+    alignas(64) std::atomic<uint64_t> readPos{0};
+    alignas(64) std::atomic<uint64_t> writePos{0};
+    std::atomic<uint64_t> flushTargetPos{0};
+    std::atomic<uint32_t> flushSeq{0};
+    std::atomic<bool> userMuted{false};
+    std::atomic<bool> paused{false};
+    std::atomic<bool> fastForward{false};
     std::atomic<float> volume{1.0f};
+
+    // Producer-thread-only state
+    bool ffDroppedLast = false;
+
+    // Render-thread-only state (only reset in Stop() after AudioOutputUnitStop)
+    uint32_t observedFlushSeq = 0;
+    double fracPos = 0.0;
+    double smoothedErr = 0.0;
+    float prevL = 0.0f;
+    float prevR = 0.0f;
+    bool hasPrev = false;
+    float lastOutL = 0.0f;
+    float lastOutR = 0.0f;
+    float gainEnv = 0.0f;
+    bool primed = false;
+    bool postUnderrun = false;
+    uint32_t xfadePos = 0;
+    uint32_t xfadeTotal = 0;
+    int16_t xfadeBuf[kXfadeFrames * 2u] = {0};
+
+    void RequestLockFreeFlush() {
+        const uint64_t w = writePos.load(std::memory_order_acquire);
+        flushTargetPos.store(w, std::memory_order_release);
+        flushSeq.fetch_add(1u, std::memory_order_acq_rel);
+    }
+
+    void ResetRenderStateLocked(uint64_t newReadPos) {
+        readPos.store(newReadPos, std::memory_order_release);
+        observedFlushSeq = flushSeq.load(std::memory_order_acquire);
+        fracPos = 0.0;
+        smoothedErr = 0.0;
+        prevL = prevR = 0.0f;
+        hasPrev = false;
+        lastOutL = lastOutR = 0.0f;
+        gainEnv = 0.0f;
+        primed = false;
+        postUnderrun = false;
+        xfadePos = 0;
+        xfadeTotal = 0;
+    }
+
+    void ResetStoppedStateLocked() {
+        writePos.store(0, std::memory_order_relaxed);
+        flushTargetPos.store(0, std::memory_order_relaxed);
+        flushSeq.store(0, std::memory_order_relaxed);
+        ffDroppedLast = false;
+        ResetRenderStateLocked(0);
+    }
+
+    bool ConfigureAudioSessionLocked() {
+        @autoreleasepool {
+            AVAudioSession* session = [AVAudioSession sharedInstance];
+            [session setCategory:AVAudioSessionCategoryPlayback
+                     withOptions:AVAudioSessionCategoryOptionMixWithOthers
+                           error:nil];
+            [session setPreferredSampleRate:sampleRate error:nil];
+            [session setPreferredIOBufferDuration:0.005 error:nil];
+            NSError* actErr = nil;
+            const BOOL ok = [session setActive:YES error:&actErr];
+            return ok != NO;
+        }
+    }
+
+    void DisposeAudioUnitLocked() {
+        if (!unit) {
+            unitStarted = false;
+            return;
+        }
+        if (unitStarted) {
+            AudioOutputUnitStop(unit);
+            unitStarted = false;
+        }
+        AudioUnitUninitialize(unit);
+        AudioComponentInstanceDispose(unit);
+        unit = nullptr;
+    }
+
+    bool CreateAndStartAudioUnitLocked() {
+        DisposeAudioUnitLocked();
+        ConfigureAudioSessionLocked();
+
+        AudioComponentDescription desc{};
+        desc.componentType = kAudioUnitType_Output;
+        desc.componentSubType = kAudioUnitSubType_RemoteIO;
+        desc.componentManufacturer = kAudioUnitManufacturer_Apple;
+
+        AudioComponent comp = AudioComponentFindNext(nullptr, &desc);
+        if (!comp) return false;
+        if (AudioComponentInstanceNew(comp, &unit) != noErr || !unit) {
+            unit = nullptr;
+            return false;
+        }
+
+        UInt32 enable = 1;
+        AudioUnitSetProperty(unit, kAudioOutputUnitProperty_EnableIO,
+                             kAudioUnitScope_Output, 0, &enable, sizeof(enable));
+
+        AudioStreamBasicDescription fmt{};
+        fmt.mSampleRate = sampleRate;
+        fmt.mFormatID = kAudioFormatLinearPCM;
+        fmt.mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked;
+        fmt.mFramesPerPacket = 1;
+        fmt.mChannelsPerFrame = 2;
+        fmt.mBitsPerChannel = 16;
+        fmt.mBytesPerFrame = 4;
+        fmt.mBytesPerPacket = 4;
+        AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat,
+                             kAudioUnitScope_Input, 0, &fmt, sizeof(fmt));
+
+        AURenderCallbackStruct cb{};
+        cb.inputProc = &RenderCallback;
+        cb.inputProcRefCon = this;
+        AudioUnitSetProperty(unit, kAudioUnitProperty_SetRenderCallback,
+                             kAudioUnitScope_Input, 0, &cb, sizeof(cb));
+
+        if (AudioUnitInitialize(unit) != noErr) {
+            AudioComponentInstanceDispose(unit);
+            unit = nullptr;
+            return false;
+        }
+        if (AudioOutputUnitStart(unit) != noErr) {
+            AudioUnitUninitialize(unit);
+            AudioComponentInstanceDispose(unit);
+            unit = nullptr;
+            return false;
+        }
+        unitStarted = true;
+        return true;
+    }
+
+    void EnsureRunningIfActive() {
+        std::lock_guard<std::mutex> lk(lifecycleMutex);
+        if (!running || interrupted) return;
+        if (!unit) {
+            RequestLockFreeFlush();
+            CreateAndStartAudioUnitLocked();
+            return;
+        }
+        UInt32 isRunning = 0;
+        UInt32 sz = sizeof(isRunning);
+        const OSStatus st = AudioUnitGetProperty(unit, kAudioOutputUnitProperty_IsRunning,
+                                                 kAudioUnitScope_Global, 0, &isRunning, &sz);
+        if (st != noErr || !isRunning || !unitStarted) {
+            ConfigureAudioSessionLocked();
+            if (AudioOutputUnitStart(unit) == noErr) {
+                unitStarted = true;
+            }
+        }
+    }
+
+    void OnInterruption(bool began) {
+        std::lock_guard<std::mutex> lk(lifecycleMutex);
+        if (!running) return;
+        if (began) {
+            interrupted = true;
+            if (unit && unitStarted) {
+                AudioOutputUnitStop(unit);
+                unitStarted = false;
+            }
+            return;
+        }
+        interrupted = false;
+        RequestLockFreeFlush();
+        if (!unit) {
+            CreateAndStartAudioUnitLocked();
+            return;
+        }
+        ConfigureAudioSessionLocked();
+        if (!unitStarted && AudioOutputUnitStart(unit) == noErr) {
+            unitStarted = true;
+        }
+    }
+
+    void OnRouteChange(AVAudioSessionRouteChangeReason reason) {
+        switch (reason) {
+            case AVAudioSessionRouteChangeReasonNewDeviceAvailable:
+            case AVAudioSessionRouteChangeReasonOldDeviceUnavailable:
+            case AVAudioSessionRouteChangeReasonCategoryChange:
+            case AVAudioSessionRouteChangeReasonOverride:
+            case AVAudioSessionRouteChangeReasonWakeFromSleep:
+                EnsureRunningIfActive();
+                break;
+            default:
+                break;
+        }
+    }
+
+    void OnMediaServicesReset() {
+        std::lock_guard<std::mutex> lk(lifecycleMutex);
+        if (!running) return;
+        interrupted = false;
+        DisposeAudioUnitLocked();
+        // AudioUnit is stopped so RenderCallback is not executing, while EmulationLoop
+        // may still be running PushStereoFrames: keep writePos untouched and advance readPos.
+        const uint64_t curW = writePos.load(std::memory_order_acquire);
+        ResetRenderStateLocked(curW);
+        CreateAndStartAudioUnitLocked();
+    }
 };
 
 static OSStatus RenderCallback(void* inRefCon,
@@ -35,149 +278,386 @@ static OSStatus RenderCallback(void* inRefCon,
                                UInt32 inNumberFrames,
                                AudioBufferList* ioData) {
     auto* impl = reinterpret_cast<CoreAudioSink::Impl*>(inRefCon);
-    if (!impl || !ioData || ioData->mNumberBuffers < 1) return noErr;
+    if (!impl || !ioData || ioData->mNumberBuffers < 1 || !ioData->mBuffers[0].mData) return noErr;
 
     int16_t* out = reinterpret_cast<int16_t*>(ioData->mBuffers[0].mData);
-    const uint32_t frames = inNumberFrames;
-    const bool muted = impl->muted.load(std::memory_order_relaxed);
+    const uint32_t maxBufFrames = ioData->mBuffers[0].mDataByteSize / (2u * sizeof(int16_t));
+    const uint32_t frames = std::min(inNumberFrames, maxBufFrames);
+    if (frames == 0) return noErr;
+
+    uint64_t r = impl->readPos.load(std::memory_order_relaxed);
+    const uint32_t curFlushSeq = impl->flushSeq.load(std::memory_order_acquire);
+    uint64_t w = impl->writePos.load(std::memory_order_acquire);
+
+    if (curFlushSeq != impl->observedFlushSeq) {
+        impl->observedFlushSeq = curFlushSeq;
+        const uint64_t target = impl->flushTargetPos.load(std::memory_order_acquire);
+        w = impl->writePos.load(std::memory_order_acquire);
+        if (target > r && target <= w) {
+            r = target;
+        }
+        impl->fracPos = 0.0;
+        impl->hasPrev = false;
+        impl->primed = false;
+        impl->postUnderrun = false;
+        impl->xfadePos = 0;
+        impl->xfadeTotal = 0;
+        impl->smoothedErr = 0.0;
+        impl->gainEnv = 0.0f;
+    }
+
+    const bool isPaused = impl->paused.load(std::memory_order_relaxed);
+    const bool isMuted = impl->userMuted.load(std::memory_order_relaxed);
+    const bool isFf = impl->fastForward.load(std::memory_order_relaxed);
     const float vol = impl->volume.load(std::memory_order_relaxed);
+    const bool wantSilence = isPaused || isMuted || (vol <= 0.001f);
+    const float targetGain = wantSilence ? 0.0f : (isFf ? std::min(vol, kFfGainCap) : vol);
 
-    uint32_t r = impl->readPos.load(std::memory_order_relaxed);
-    const uint32_t w = impl->writePos.load(std::memory_order_acquire);
-    const uint32_t avail = w - r;
-    const uint32_t toRead = std::min(frames, avail);
+    auto decayToSilence = [&](uint32_t startIdx) {
+        if (std::fabs(impl->lastOutL) < 0.5f && std::fabs(impl->lastOutR) < 0.5f) {
+            impl->lastOutL = 0.0f;
+            impl->lastOutR = 0.0f;
+            std::memset(out + startIdx * 2u, 0, size_t(frames - startIdx) * 2u * sizeof(int16_t));
+            return;
+        }
+        for (uint32_t i = startIdx; i < frames; ++i) {
+            impl->lastOutL *= kUnderrunDecay;
+            impl->lastOutR *= kUnderrunDecay;
+            if (std::fabs(impl->lastOutL) < 0.5f) impl->lastOutL = 0.0f;
+            if (std::fabs(impl->lastOutR) < 0.5f) impl->lastOutR = 0.0f;
+            out[i * 2u + 0u] = int16_t(impl->lastOutL);
+            out[i * 2u + 1u] = int16_t(impl->lastOutR);
+        }
+    };
 
-    if (muted || vol <= 0.001f || toRead == 0) {
-        std::memset(out, 0, size_t(frames) * 2u * sizeof(int16_t));
-        impl->readPos.store(r + toRead, std::memory_order_release);
+    // Fast path when already cleanly faded to silence.
+    if (wantSilence && impl->gainEnv <= 0.0001f) {
+        impl->gainEnv = 0.0f;
+        decayToSilence(0);
+        if (isPaused) {
+            r = w;
+            impl->primed = false;
+            impl->postUnderrun = false;
+            impl->hasPrev = false;
+            impl->fracPos = 0.0;
+            impl->smoothedErr = 0.0;
+        } else if (w > r + kTargetFrames) {
+            // Game is running muted: keep ring near target so unmuting resumes live without lag.
+            r = w - kTargetFrames;
+            impl->hasPrev = false;
+            impl->fracPos = 0.0;
+        }
+        impl->xfadePos = 0;
+        impl->xfadeTotal = 0;
+        impl->readPos.store(r, std::memory_order_release);
         return noErr;
     }
 
-    if (std::fabs(vol - 1.0f) < 0.001f) {
-        for (uint32_t i = 0; i < toRead; ++i) {
-            const uint32_t idx = ((r + i) & kRingMask) * 2u;
-            out[i * 2u + 0u] = impl->ring[idx + 0u];
-            out[i * 2u + 1u] = impl->ring[idx + 1u];
+    uint64_t avail = (w >= r) ? (w - r) : 0ull;
+
+    // Wait for a small cushion after boot, unpause, flush, or underrun to prevent stutter bursts.
+    if (!impl->primed) {
+        if (!wantSilence) {
+            const uint64_t needPrime = impl->postUnderrun ? kRecoverFrames : kPrimeFrames;
+            if (avail >= needPrime) {
+                impl->primed = true;
+                impl->postUnderrun = false;
+            }
         }
-    } else {
-        for (uint32_t i = 0; i < toRead; ++i) {
-            const uint32_t idx = ((r + i) & kRingMask) * 2u;
-            out[i * 2u + 0u] = int16_t(std::clamp(float(impl->ring[idx + 0u]) * vol, -32768.0f, 32767.0f));
-            out[i * 2u + 1u] = int16_t(std::clamp(float(impl->ring[idx + 1u]) * vol, -32768.0f, 32767.0f));
+        if (!impl->primed) {
+            impl->gainEnv = 0.0f;
+            decayToSilence(0);
+            impl->readPos.store(r, std::memory_order_release);
+            return noErr;
         }
     }
 
-    if (toRead < frames) {
-        std::memset(out + toRead * 2u, 0, size_t(frames - toRead) * 2u * sizeof(int16_t));
+    // Soft high-water catch-up: crossfade smoothly to target latency instead of letting lag grow.
+    if (!wantSilence && avail > kHighWaterFrames && impl->xfadeTotal == 0) {
+        for (uint32_t k = 0; k < kXfadeFrames; ++k) {
+            const uint32_t srcIdx = uint32_t((r + k) & kRingMask) * 2u;
+            impl->xfadeBuf[k * 2u + 0u] = impl->ring[srcIdx + 0u];
+            impl->xfadeBuf[k * 2u + 1u] = impl->ring[srcIdx + 1u];
+        }
+        r = w - kTargetFrames;
+        avail = kTargetFrames;
+        impl->fracPos = 0.0;
+        impl->hasPrev = false;
+        impl->xfadePos = 0;
+        impl->xfadeTotal = kXfadeFrames;
+        impl->smoothedErr = 0.0;
     }
-    impl->readPos.store(r + toRead, std::memory_order_release);
+
+    // Smooth Dynamic Rate Control (+/-0.5% max) locks buffer occupancy near ~46 ms without pitch drift.
+    const double rawErr =
+        std::clamp((double(avail) - double(kTargetFrames)) / double(kTargetFrames), -1.0, 1.0);
+    impl->smoothedErr += kDrcAlpha * (rawErr - impl->smoothedErr);
+    const double rate =
+        isFf ? 1.0
+             : std::clamp(1.0 + kMaxDrcSkew * impl->smoothedErr, 1.0 - kMaxDrcSkew, 1.0 + kMaxDrcSkew);
+
+    constexpr float kRampStep = 1.0f / kRampSamples;
+    for (uint32_t i = 0; i < frames; ++i) {
+        float g = impl->gainEnv;
+        if (g < targetGain) {
+            g = std::min(targetGain, g + kRampStep);
+        } else if (g > targetGain) {
+            g = std::max(targetGain, g - kRampStep);
+        }
+        impl->gainEnv = g;
+
+        if (w - r < 3u) {
+            decayToSilence(i);
+            if (!wantSilence) {
+                impl->primed = false;
+                impl->postUnderrun = true;
+                impl->gainEnv = 0.0f;
+                impl->xfadePos = 0;
+                impl->xfadeTotal = 0;
+            } else {
+                impl->gainEnv = 0.0f;
+            }
+            break;
+        }
+
+        const uint32_t idx0 = uint32_t(r & kRingMask) * 2u;
+        const uint32_t idx1 = uint32_t((r + 1u) & kRingMask) * 2u;
+        const uint32_t idx2 = uint32_t((r + 2u) & kRingMask) * 2u;
+
+        const float y0L = float(impl->ring[idx0 + 0u]);
+        const float y0R = float(impl->ring[idx0 + 1u]);
+        const float ym1L = impl->hasPrev ? impl->prevL : y0L;
+        const float ym1R = impl->hasPrev ? impl->prevR : y0R;
+        const float y1L = float(impl->ring[idx1 + 0u]);
+        const float y1R = float(impl->ring[idx1 + 1u]);
+        const float y2L = float(impl->ring[idx2 + 0u]);
+        const float y2R = float(impl->ring[idx2 + 1u]);
+
+        const float t = float(impl->fracPos);
+        float sL = CatmullRom(ym1L, y0L, y1L, y2L, t);
+        float sR = CatmullRom(ym1R, y0R, y1R, y2R, t);
+
+        if (impl->xfadePos < impl->xfadeTotal) {
+            const float alpha = float(impl->xfadePos + 1u) / float(impl->xfadeTotal);
+            const float oldL = float(impl->xfadeBuf[impl->xfadePos * 2u + 0u]);
+            const float oldR = float(impl->xfadeBuf[impl->xfadePos * 2u + 1u]);
+            sL = oldL + (sL - oldL) * alpha;
+            sR = oldR + (sR - oldR) * alpha;
+            impl->xfadePos++;
+            if (impl->xfadePos >= impl->xfadeTotal) {
+                impl->xfadePos = 0;
+                impl->xfadeTotal = 0;
+            }
+        }
+
+        const float outL = std::clamp(sL * g, -32768.0f, 32767.0f);
+        const float outR = std::clamp(sR * g, -32768.0f, 32767.0f);
+        impl->lastOutL = outL;
+        impl->lastOutR = outR;
+        out[i * 2u + 0u] = int16_t(outL);
+        out[i * 2u + 1u] = int16_t(outR);
+
+        const double nextFrac = impl->fracPos + rate;
+        const uint64_t step = uint64_t(nextFrac);
+        impl->fracPos = nextFrac - double(step);
+        if (step > 0u) {
+            const uint32_t prevIdx = uint32_t((r + step - 1u) & kRingMask) * 2u;
+            impl->prevL = float(impl->ring[prevIdx + 0u]);
+            impl->prevR = float(impl->ring[prevIdx + 1u]);
+            impl->hasPrev = true;
+            r += step;
+        }
+    }
+
+    impl->readPos.store(r, std::memory_order_release);
     return noErr;
 }
 
-CoreAudioSink::CoreAudioSink() : impl_(new Impl()) {}
+} // namespace DesmumeMetal
+
+@interface RBDesmumeAudioSessionObserver : NSObject
+- (instancetype)initWithImpl:(std::weak_ptr<DesmumeMetal::CoreAudioSink::Impl>)weakImpl;
+@end
+
+@implementation RBDesmumeAudioSessionObserver {
+    std::weak_ptr<DesmumeMetal::CoreAudioSink::Impl> _weakImpl;
+}
+
+- (instancetype)initWithImpl:(std::weak_ptr<DesmumeMetal::CoreAudioSink::Impl>)weakImpl {
+    self = [super init];
+    if (self) {
+        _weakImpl = std::move(weakImpl);
+    }
+    return self;
+}
+
+- (void)handleInterruption:(NSNotification*)note {
+    auto impl = _weakImpl.lock();
+    if (!impl) return;
+    NSNumber* typeVal = note.userInfo[AVAudioSessionInterruptionTypeKey];
+    if (!typeVal) return;
+    const auto type = static_cast<AVAudioSessionInterruptionType>(typeVal.unsignedIntegerValue);
+    if (type == AVAudioSessionInterruptionTypeBegan) {
+        impl->OnInterruption(true);
+    } else if (type == AVAudioSessionInterruptionTypeEnded) {
+        impl->OnInterruption(false);
+    }
+}
+
+- (void)handleRouteChange:(NSNotification*)note {
+    auto impl = _weakImpl.lock();
+    if (!impl) return;
+    NSNumber* reasonVal = note.userInfo[AVAudioSessionRouteChangeReasonKey];
+    if (!reasonVal) return;
+    impl->OnRouteChange(static_cast<AVAudioSessionRouteChangeReason>(reasonVal.unsignedIntegerValue));
+}
+
+- (void)handleMediaServicesReset:(NSNotification*)note {
+    (void)note;
+    auto impl = _weakImpl.lock();
+    if (!impl) return;
+    impl->OnMediaServicesReset();
+}
+
+@end
+
+namespace DesmumeMetal {
+
+CoreAudioSink::CoreAudioSink() : impl_(std::make_shared<Impl>()) {}
 
 CoreAudioSink::~CoreAudioSink() {
     Stop();
-    delete impl_;
-    impl_ = nullptr;
 }
 
 bool CoreAudioSink::Start(double sampleRate) {
-    if (!impl_ || impl_->running) return true;
-
-    AVAudioSession* session = [AVAudioSession sharedInstance];
-    [session setCategory:AVAudioSessionCategoryPlayback
-             withOptions:AVAudioSessionCategoryOptionMixWithOthers
-                   error:nil];
-    [session setPreferredSampleRate:sampleRate error:nil];
-    [session setPreferredIOBufferDuration:0.005 error:nil];
-    [session setActive:YES error:nil];
-
-    AudioComponentDescription desc{};
-    desc.componentType = kAudioUnitType_Output;
-    desc.componentSubType = kAudioUnitSubType_RemoteIO;
-    desc.componentManufacturer = kAudioUnitManufacturer_Apple;
-
-    AudioComponent comp = AudioComponentFindNext(nullptr, &desc);
-    if (!comp) return false;
-    if (AudioComponentInstanceNew(comp, &impl_->unit) != noErr) return false;
-
-    UInt32 enable = 1;
-    AudioUnitSetProperty(impl_->unit, kAudioOutputUnitProperty_EnableIO,
-                         kAudioUnitScope_Output, 0, &enable, sizeof(enable));
-
-    AudioStreamBasicDescription fmt{};
-    fmt.mSampleRate = sampleRate;
-    fmt.mFormatID = kAudioFormatLinearPCM;
-    fmt.mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked;
-    fmt.mFramesPerPacket = 1;
-    fmt.mChannelsPerFrame = 2;
-    fmt.mBitsPerChannel = 16;
-    fmt.mBytesPerFrame = 4;
-    fmt.mBytesPerPacket = 4;
-    AudioUnitSetProperty(impl_->unit, kAudioUnitProperty_StreamFormat,
-                         kAudioUnitScope_Input, 0, &fmt, sizeof(fmt));
-
-    AURenderCallbackStruct cb{};
-    cb.inputProc = &RenderCallback;
-    cb.inputProcRefCon = impl_;
-    AudioUnitSetProperty(impl_->unit, kAudioUnitProperty_SetRenderCallback,
-                         kAudioUnitScope_Input, 0, &cb, sizeof(cb));
-
-    if (AudioUnitInitialize(impl_->unit) != noErr) {
-        AudioComponentInstanceDispose(impl_->unit);
-        impl_->unit = nullptr;
+    if (!impl_) return false;
+    std::lock_guard<std::mutex> lk(impl_->lifecycleMutex);
+    if (impl_->running) return true;
+    impl_->sampleRate = (sampleRate > 8000.0 && sampleRate <= 192000.0) ? sampleRate : 44100.0;
+    impl_->interrupted = false;
+    impl_->ResetStoppedStateLocked();
+    if (!impl_->CreateAndStartAudioUnitLocked()) {
         return false;
     }
-    if (AudioOutputUnitStart(impl_->unit) != noErr) {
-        AudioUnitUninitialize(impl_->unit);
-        AudioComponentInstanceDispose(impl_->unit);
-        impl_->unit = nullptr;
-        return false;
-    }
-
     impl_->running = true;
+    @autoreleasepool {
+        RBDesmumeAudioSessionObserver* newObs = [[RBDesmumeAudioSessionObserver alloc] initWithImpl:impl_];
+        impl_->observer = newObs;
+        if (newObs) {
+            NSNotificationCenter* nc = [NSNotificationCenter defaultCenter];
+            AVAudioSession* session = [AVAudioSession sharedInstance];
+            [nc addObserver:newObs
+                   selector:@selector(handleInterruption:)
+                       name:AVAudioSessionInterruptionNotification
+                     object:session];
+            [nc addObserver:newObs
+                   selector:@selector(handleRouteChange:)
+                       name:AVAudioSessionRouteChangeNotification
+                     object:session];
+            [nc addObserver:newObs
+                   selector:@selector(handleMediaServicesReset:)
+                       name:AVAudioSessionMediaServicesWereResetNotification
+                     object:session];
+        }
+    }
     return true;
 }
 
 void CoreAudioSink::Stop() {
-    if (!impl_ || !impl_->unit) return;
-    if (impl_->running) {
-        AudioOutputUnitStop(impl_->unit);
+    if (!impl_) return;
+    id oldObs = nil;
+    {
+        std::lock_guard<std::mutex> lk(impl_->lifecycleMutex);
         impl_->running = false;
+        impl_->interrupted = false;
+        oldObs = impl_->observer;
+        impl_->observer = nil;
+        impl_->DisposeAudioUnitLocked();
+        impl_->ResetStoppedStateLocked();
     }
-    AudioUnitUninitialize(impl_->unit);
-    AudioComponentInstanceDispose(impl_->unit);
-    impl_->unit = nullptr;
-    ClearBuffer();
+    // Remove observers strictly outside lifecycleMutex to guarantee zero lock-order inversion.
+    if (oldObs) {
+        @autoreleasepool {
+            [[NSNotificationCenter defaultCenter] removeObserver:oldObs];
+        }
+    }
 }
 
 void CoreAudioSink::PushStereoFrames(const int16_t* frames, size_t frameCount) {
     if (!impl_ || !frames || frameCount == 0) return;
-    const uint32_t r = impl_->readPos.load(std::memory_order_acquire);
-    uint32_t w = impl_->writePos.load(std::memory_order_relaxed);
-    const uint32_t freeSpace = kRingFrames - (w - r);
-    const uint32_t toWrite = std::min<uint32_t>((uint32_t)frameCount, freeSpace);
-    for (uint32_t i = 0; i < toWrite; ++i) {
-        const uint32_t idx = ((w + i) & kRingMask) * 2u;
-        impl_->ring[idx + 0u] = frames[i * 2u + 0u];
-        impl_->ring[idx + 1u] = frames[i * 2u + 1u];
+
+    const uint64_t r = impl_->readPos.load(std::memory_order_acquire);
+    const uint64_t w = impl_->writePos.load(std::memory_order_relaxed);
+    const uint64_t used = (w >= r) ? (w - r) : 0ull;
+
+    if (impl_->fastForward.load(std::memory_order_relaxed) && used >= kFastForwardMaxFrames) {
+        impl_->ffDroppedLast = true;
+        return;
     }
+
+    const uint64_t freeSpace = (used < kRingFrames) ? (kRingFrames - used) : 0ull;
+    const size_t toWrite = std::min<size_t>(frameCount, size_t(freeSpace));
+    if (toWrite == 0) {
+        impl_->ffDroppedLast = true;
+        return;
+    }
+
+    const bool applyFadeIn = impl_->ffDroppedLast;
+    impl_->ffDroppedLast = false;
+
+    if (!applyFadeIn) {
+        // Fast wrapped memcpy in at most 2 contiguous chunks.
+        const uint32_t start = uint32_t(w & kRingMask);
+        const size_t first = std::min<size_t>(toWrite, size_t(kRingFrames - start));
+        std::memcpy(impl_->ring + size_t(start) * 2u, frames, first * 2u * sizeof(int16_t));
+        const size_t rem = toWrite - first;
+        if (rem > 0) {
+            std::memcpy(impl_->ring, frames + first * 2u, rem * 2u * sizeof(int16_t));
+        }
+    } else {
+        const size_t rampN = std::min<size_t>(toWrite, kFfResumeRampFrames);
+        for (size_t i = 0; i < toWrite; ++i) {
+            const uint32_t idx = uint32_t((w + i) & kRingMask) * 2u;
+            if (i < rampN) {
+                const float a = float(i + 1u) / float(rampN);
+                impl_->ring[idx + 0u] = int16_t(float(frames[i * 2u + 0u]) * a);
+                impl_->ring[idx + 1u] = int16_t(float(frames[i * 2u + 1u]) * a);
+            } else {
+                impl_->ring[idx + 0u] = frames[i * 2u + 0u];
+                impl_->ring[idx + 1u] = frames[i * 2u + 1u];
+            }
+        }
+    }
+
     impl_->writePos.store(w + toWrite, std::memory_order_release);
 }
 
 void CoreAudioSink::SetMuted(bool muted) {
-    if (impl_) impl_->muted.store(muted, std::memory_order_relaxed);
+    if (impl_) impl_->userMuted.store(muted, std::memory_order_release);
+}
+
+void CoreAudioSink::SetPaused(bool paused) {
+    if (!impl_) return;
+    impl_->paused.store(paused, std::memory_order_release);
+    if (!paused) {
+        impl_->EnsureRunningIfActive();
+    }
+}
+
+void CoreAudioSink::SetFastForward(bool fastForward) {
+    if (impl_) impl_->fastForward.store(fastForward, std::memory_order_release);
 }
 
 void CoreAudioSink::SetVolume(float volume) {
-    if (impl_) impl_->volume.store(std::clamp(volume, 0.0f, 1.5f), std::memory_order_relaxed);
+    if (!impl_) return;
+    const float clamped = std::isfinite(volume) ? std::clamp(volume, 0.0f, 1.5f) : 1.0f;
+    impl_->volume.store(clamped, std::memory_order_release);
 }
 
 void CoreAudioSink::ClearBuffer() {
-    if (!impl_) return;
-    impl_->readPos.store(0, std::memory_order_relaxed);
-    impl_->writePos.store(0, std::memory_order_relaxed);
+    if (impl_) {
+        impl_->RequestLockFreeFlush();
+    }
 }
 
 } // namespace DesmumeMetal

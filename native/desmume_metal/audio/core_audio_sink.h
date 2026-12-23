@@ -1,13 +1,16 @@
 // Copyright 2026 RewindBox
 // Licensed under GPLv3 or any later version.
 //
-// Lock-free CoreAudio RemoteIO stereo S16 sink (44100 Hz) for DesmumeMetalCore.
+// Lock-free CoreAudio RemoteIO stereo S16 sink (44100 Hz) for DesmumeMetalCore
+// with Dynamic Rate Control (DRC), click-free envelopes, Fast Forward handling,
+// and iOS AVAudioSession interruption/route-change recovery.
 
 #ifndef DESMUME_METAL_CORE_AUDIO_SINK_H
 #define DESMUME_METAL_CORE_AUDIO_SINK_H
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 
 namespace DesmumeMetal {
 
@@ -23,13 +26,15 @@ public:
     void Stop();
     void PushStereoFrames(const int16_t* frames, size_t frameCount);
     void SetMuted(bool muted);
+    void SetPaused(bool paused);
+    void SetFastForward(bool fastForward);
     void SetVolume(float volume);
     void ClearBuffer();
 
     struct Impl;
 
 private:
-    Impl* impl_ = nullptr;
+    std::shared_ptr<Impl> impl_;
 };
 
 } // namespace DesmumeMetal
