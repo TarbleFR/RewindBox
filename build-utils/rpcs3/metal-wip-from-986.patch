@@ -1,0 +1,208 @@
+diff --git a/rpcs3/Emu/CPU/JITCacheCompatibility.cmake b/rpcs3/Emu/CPU/JITCacheCompatibility.cmake
+index b0d1055..b971d7d 100644
+--- a/rpcs3/Emu/CPU/JITCacheCompatibility.cmake
++++ b/rpcs3/Emu/CPU/JITCacheCompatibility.cmake
+@@ -262,6 +262,15 @@ function(neostation_codegen_compatible_hash source actual output)
+            actual STREQUAL "0a8ce23567ed047dcd8864632f492c9e52e08716eab22ac09b544f35579d145b")
+         set(${output} "b9bc0cfeaeaac3a913e41e7890c7e14b758bd52efebdf56acdea343d9c12a1f4" PARENT_SCOPE)
+     # End of Core 986 alias.
++    # Core 987, SPUThread.cpp, host body only: do_putllc() uses IOSSpursRelaxedStore under range_lock<128>
++    # for multi-lane SPURS header PUTLLC (addr - spurs_addr <= 0x80) when spu_single_lane_putllc (policy 986)
++    # is active. process_mfc_cmd() keeps its bytes. No emitter, helper signature, SPU layout (SPUThread.h
++    # unchanged) or relocation target changes: the objects call the same host functions. Preserve the delivered
++    # effective hash for this exact reviewed snapshot only.
++    elseif(source STREQUAL "Cell/SPUThread.cpp" AND
++           actual STREQUAL "01ea79bd93add60cc876c468fc59c8c6bd2326f65f6dee38c12b791631db4882")
++        set(${output} "b9bc0cfeaeaac3a913e41e7890c7e14b758bd52efebdf56acdea343d9c12a1f4" PARENT_SCOPE)
++    # End of Core 987 alias.
+     # Core 935, SPULLVMRecompiler.cpp (RPCS3 965f4f58): compile() clears the list of function names the ARM64 frame
+     # pass has visited before each program, as the constructor already did once. A function compiled for the first
+     # time by its compiler gets the same passes on the same IR; only a second compilation of the same name by the
+diff --git a/rpcs3/Emu/Cell/SPUThread.cpp b/rpcs3/Emu/Cell/SPUThread.cpp
+index 7642660..30cd4cf 100644
+--- a/rpcs3/Emu/Cell/SPUThread.cpp
++++ b/rpcs3/Emu/Cell/SPUThread.cpp
+@@ -4039,6 +4039,54 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
+ 		}
+ #endif
+ 
++#ifdef RPCS3_IOS
++		// Core 987 (iOS GTA V): multi-lane SPURS header PUTLLC (addr - spurs_addr <= 0x80) uses
++		// IOSSpursRelaxedStore (lane-by-lane 128-bit CASP with full non-clobbering rollback on PPU race)
++		// under rsx::reservation_lock + rsrv_unique_lock + range_lock<128>, avoiding vm::writer_lock.
++		if (accurate && diff16_pos == umax && spurs_addr != (0u - 0x80u) && (addr - spurs_addr <= 0x80u) &&
++			rpcs3::ios::get_experimental_policy().spu_single_lane_putllc)
++		{
++			vm::range_lock<128>(range_lock, addr, 128);
++			const rpcs3::ios::spurs_relaxed_store::result ios_spurs_result = rpcs3::ios::spurs_relaxed_store::store(
++				vm::get_super_ptr<unsigned char>(addr),
++				reinterpret_cast<const unsigned char*>(&rdata),
++				reinterpret_cast<const unsigned char*>(&to_write),
++				[](unsigned char* lane, rpcs3::ios::spurs_relaxed_store::lane_t& expected, const rpcs3::ios::spurs_relaxed_store::lane_t& desired)
++				{
++					u128 comp, exch;
++					std::memcpy(&comp, expected.bytes, sizeof(comp));
++					std::memcpy(&exch, desired.bytes, sizeof(exch));
++					const bool ok = atomic_storage<u128>::compare_exchange(*reinterpret_cast<u128*>(lane), comp, exch);
++					std::memcpy(expected.bytes, &comp, sizeof(comp));
++					return ok;
++				});
++			range_lock->release(0);
++
++			if (ios_trace_result)
++			{
++				ios_trace_result = (ios_spurs_result == rpcs3::ios::spurs_relaxed_store::result::stored)
++					? rpcs3::ios::capture912::putllc_trace::stored
++					: (ios_spurs_result == rpcs3::ios::spurs_relaxed_store::result::refused_changed)
++						? rpcs3::ios::capture912::putllc_trace::failed_compare
++						: rpcs3::ios::capture912::putllc_trace::failed_exchange;
++				if (ios_spurs_result != rpcs3::ios::spurs_relaxed_store::result::stored)
++				{
++					mov_rdata(ios_trace_memory, *vm::get_super_ptr<spu_rdata_t>(addr));
++					ios_trace_observed = true;
++				}
++			}
++
++			res += ios_spurs_result == rpcs3::ios::spurs_relaxed_store::result::refused_changed ? 0 - 64 : 64;
++
++			if (ios_spurs_result == rpcs3::ios::spurs_relaxed_store::result::refused_undone)
++			{
++				vm::reservation_notifier_notify(addr, rtime);
++			}
++
++			return ios_spurs_result == rpcs3::ios::spurs_relaxed_store::result::stored;
++		}
++#endif
++
+ 		auto& super_data = *vm::get_super_ptr<spu_rdata_t>(addr);
+ 		const bool success = [&]()
+ 		{
+diff --git a/rpcs3/Emu/RSX/RSXZCULL.cpp b/rpcs3/Emu/RSX/RSXZCULL.cpp
+index f7228b7..cb8d83e 100644
+--- a/rpcs3/Emu/RSX/RSXZCULL.cpp
++++ b/rpcs3/Emu/RSX/RSXZCULL.cpp
+@@ -421,7 +421,7 @@ namespace rsx
+ 			}
+ 		}
+ 
+-		void ZCULL_control::retire(::rsx::thread* ptimer, queued_report_write* writer, u32 result)
++		void ZCULL_control::retire(::rsx::thread* ptimer, queued_report_write* writer, u32 result, u64 query_sync_tag)
+ 		{
+ 			if (!writer->forwarder)
+ 			{
+@@ -430,7 +430,8 @@ namespace rsx
+ 				write(writer, ptimer->timestamp(), value);
+ 			}
+ 
+-			if (writer->query && writer->query->sync_tag == ptimer->cond_render_ctrl.eval_sync_tag)
++			const u64 sync_tag = query_sync_tag ? query_sync_tag : (writer->query ? writer->query->sync_tag : 0);
++			if (sync_tag && sync_tag == ptimer->cond_render_ctrl.eval_sync_tag)
+ 			{
+ 				bool eval_failed;
+ 				if (!writer->forwarder) [[likely]]
+@@ -552,6 +553,7 @@ namespace rsx
+ 					break;
+ 
+ 				auto query = writer.query;
++				const u64 query_sync_tag = query ? query->sync_tag : 0;
+ 				auto& counter = m_statistics_map[writer.counter_tag];
+ 
+ 				if (query)
+@@ -580,7 +582,7 @@ namespace rsx
+ 					writer.query = nullptr;
+ 				}
+ 
+-				retire(ptimer, &writer, counter.result);
++				retire(ptimer, &writer, counter.result, query_sync_tag);
+ 				processed++;
+ 			}
+ 
+@@ -790,6 +792,7 @@ namespace rsx
+ 					break;
+ 
+ 				auto query = writer.query;
++				const u64 query_sync_tag = query ? query->sync_tag : 0;
+ 				auto& counter = m_statistics_map[writer.counter_tag];
+ 
+ 				const bool force_read = (sync_address != 0);
+@@ -834,7 +837,7 @@ namespace rsx
+ 				// Release the stat tag for this object. Slots are all or nothing.
+ 				m_statistics_map[writer.counter_tag].flags = 0;
+ 
+-				retire(ptimer, &writer, counter.result);
++				retire(ptimer, &writer, counter.result, query_sync_tag);
+ 				processed++;
+ 			}
+ 
+diff --git a/rpcs3/Emu/RSX/RSXZCULL.h b/rpcs3/Emu/RSX/RSXZCULL.h
+index 0ec6f66..52ae848 100644
+--- a/rpcs3/Emu/RSX/RSXZCULL.h
++++ b/rpcs3/Emu/RSX/RSXZCULL.h
+@@ -187,7 +187,7 @@ namespace rsx
+ 			void write(queued_report_write* writer, u64 timestamp, u32 value);
+ 
+ 			// Retire operation
+-			void retire(class ::rsx::thread* ptimer, queued_report_write* writer, u32 result);
++			void retire(class ::rsx::thread* ptimer, queued_report_write* writer, u32 result, u64 query_sync_tag = 0);
+ 
+ 		public:
+ 
+diff --git a/rpcs3/ios/IOSThermalGovernor955.h b/rpcs3/ios/IOSThermalGovernor955.h
+index c33e1cc..ac752f1 100644
+--- a/rpcs3/ios/IOSThermalGovernor955.h
++++ b/rpcs3/ios/IOSThermalGovernor955.h
+@@ -66,7 +66,7 @@ namespace rpcs3::ios::thermal_governor955
+ 		std::uint32_t target_p_spus = 2u;
+ 		if (tier >= 2u)
+ 		{
+-			if (non_spu_cores >= 1.25)
++			if (non_spu_cores >= 1.15)
+ 			{
+ 				all_spus_default_tier2.store(true, std::memory_order_release);
+ 				p_preferred_count.store(0u, std::memory_order_release);
+@@ -383,6 +383,7 @@ namespace rpcs3::ios::thermal_governor955
+ 			// Use actual busy P-cores (p_cores = process_cores * p_share) proactively in both Fair and Nominal
+ 			// when heavy SPU oversubscription saturates the 2 P-cores. Tiers 1-2 use QOS_CLASS_DEFAULT(-8) (Core 975,
+ 			// never UTILITY thermal duty-cycling), dynamic Mach-TID P-core ranking, and automatic FPS-floor rollback.
++			const double non_spu_cores = std::max(0.0, process_cores - spu_cores);
+ 			const double p_cores = process_cores * p_share;
+ 			std::uint32_t target = 0u;
+ 			if (thermal_state >= 3)
+@@ -395,11 +396,12 @@ namespace rpcs3::ios::thermal_governor955
+ 			}
+ 			else if (thermal_state >= 1)
+ 			{
+-				// Core 981: downward hysteresis keeps an active tier across transient 500 ms SPU/process dips.
+-				const bool keep_tier2 = (m_tier >= max_proactive_tier) && spu_cores >= 1.80 && process_cores >= 2.90;
+-				const bool enter_tier2 = spu_cores >= 2.20 && process_cores >= 3.40 && p_cores >= 1.75;
+-				const bool keep_tier1 = (m_tier >= 1u) && spu_cores >= 1.50 && process_cores >= 2.40;
+-				const bool enter_tier1 = spu_cores >= tier1_spu_cores && process_cores >= tier1_proc_cores && p_cores >= 1.60;
++				// Core 981 + Core 987: remove the p_cores catch-22 in Fair (CLPC duty-cycles p_cores down to
++				// 0.62-1.39 at 1.26 GHz while SPUs starve PPU/RSX, locking gov_tier=0 throughout Seg 25 Bank).
++				const bool keep_tier2 = (m_tier >= max_proactive_tier) && spu_cores >= 1.70 && process_cores >= 2.70;
++				const bool enter_tier2 = spu_cores >= 2.10 && process_cores >= 3.20;
++				const bool keep_tier1 = (m_tier >= 1u) && spu_cores >= 1.40 && process_cores >= 2.20;
++				const bool enter_tier1 = spu_cores >= 1.60 && process_cores >= 2.60;
+ 				if (enter_tier2 || keep_tier2)
+ 				{
+ 					target = max_proactive_tier;
+@@ -411,13 +413,12 @@ namespace rpcs3::ios::thermal_governor955
+ 			}
+ 			else
+ 			{
+-				// Core 981 + Core 986: downward hysteresis prevents 500 ms jitter cascades; lower Nominal
+-				// entry thresholds so Bank (W22-W29, 60.5k pset_switches, RSX 56% on E-cores) enters tier 1-2
+-				// instead of stalling at tier 0 while P-cores saturate.
+-				const bool keep_tier2 = (m_tier >= max_proactive_tier) && spu_cores >= 1.90 && process_cores >= 3.00;
+-				const bool enter_tier2 = spu_cores >= 2.40 && process_cores >= 3.50 && p_cores >= 1.65;
+-				const bool keep_tier1 = (m_tier >= 1u) && spu_cores >= 1.60 && process_cores >= 2.50;
+-				const bool enter_tier1 = spu_cores >= 2.00 && process_cores >= 3.00 && p_cores >= 1.50;
++				// Core 981 + Core 986 + Core 987: downward hysteresis prevents 500 ms jitter cascades; allow
++				// non_spu_cores pressure as an alternate entry trigger so Nominal does not stall at tier 0.
++				const bool keep_tier2 = (m_tier >= max_proactive_tier) && spu_cores >= 1.80 && process_cores >= 2.90;
++				const bool enter_tier2 = spu_cores >= 2.30 && process_cores >= 3.40 && (p_cores >= 1.55 || non_spu_cores >= 1.25);
++				const bool keep_tier1 = (m_tier >= 1u) && spu_cores >= 1.50 && process_cores >= 2.40;
++				const bool enter_tier1 = spu_cores >= 1.90 && process_cores >= 2.90 && (p_cores >= 1.45 || non_spu_cores >= 1.15);
+ 				if (enter_tier2 || keep_tier2)
+ 				{
+ 					target = max_proactive_tier;

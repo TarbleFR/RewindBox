@@ -69805,10 +69805,10 @@ index e11a275..353f459 100644
  	{
 diff --git a/rpcs3/Emu/CPU/JITCacheCompatibility.cmake b/rpcs3/Emu/CPU/JITCacheCompatibility.cmake
 new file mode 100644
-index 0000000..b0d1055
+index 0000000..b971d7d
 --- /dev/null
 +++ b/rpcs3/Emu/CPU/JITCacheCompatibility.cmake
-@@ -0,0 +1,276 @@
+@@ -0,0 +1,285 @@
 +# CELL591: the exact reviewed JITLLVM change clears a stack ObjectCache on
 +# recoverable failure; SPULLVM drops finalized IR after obtaining native code.
 +# Neither changes object emission, relocations or the callable ABI.
@@ -70073,6 +70073,15 @@ index 0000000..b0d1055
 +           actual STREQUAL "0a8ce23567ed047dcd8864632f492c9e52e08716eab22ac09b544f35579d145b")
 +        set(${output} "b9bc0cfeaeaac3a913e41e7890c7e14b758bd52efebdf56acdea343d9c12a1f4" PARENT_SCOPE)
 +    # End of Core 986 alias.
++    # Core 987, SPUThread.cpp, host body only: do_putllc() uses IOSSpursRelaxedStore under range_lock<128>
++    # for multi-lane SPURS header PUTLLC (addr - spurs_addr <= 0x80) when spu_single_lane_putllc (policy 986)
++    # is active. process_mfc_cmd() keeps its bytes. No emitter, helper signature, SPU layout (SPUThread.h
++    # unchanged) or relocation target changes: the objects call the same host functions. Preserve the delivered
++    # effective hash for this exact reviewed snapshot only.
++    elseif(source STREQUAL "Cell/SPUThread.cpp" AND
++           actual STREQUAL "01ea79bd93add60cc876c468fc59c8c6bd2326f65f6dee38c12b791631db4882")
++        set(${output} "b9bc0cfeaeaac3a913e41e7890c7e14b758bd52efebdf56acdea343d9c12a1f4" PARENT_SCOPE)
++    # End of Core 987 alias.
 +    # Core 935, SPULLVMRecompiler.cpp (RPCS3 965f4f58): compile() clears the list of function names the ARM64 frame
 +    # pass has visited before each program, as the constructor already did once. A function compiled for the first
 +    # time by its compiler gets the same passes on the same IR; only a second compilation of the same name by the
@@ -80618,7 +80627,7 @@ index faf4082..d08c480 100644
  	// Interpreter table (spu_itype -> ptr)
  	static std::array<u64, 256> g_interpreter_table;
 diff --git a/rpcs3/Emu/Cell/SPUThread.cpp b/rpcs3/Emu/Cell/SPUThread.cpp
-index bc9ec5e..7642660 100644
+index bc9ec5e..30cd4cf 100644
 --- a/rpcs3/Emu/Cell/SPUThread.cpp
 +++ b/rpcs3/Emu/Cell/SPUThread.cpp
 @@ -25,11 +25,30 @@
@@ -81440,7 +81449,7 @@ index bc9ec5e..7642660 100644
  
  		auto [_oldd, _ok] = res.fetch_op([&](u64& r)
  		{
-@@ -3503,29 +3984,137 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
+@@ -3503,29 +3984,185 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
  
  		if (!_ok)
  		{
@@ -81499,6 +81508,54 @@ index bc9ec5e..7642660 100644
  		{
  			utils::trigger_write_page_fault(vm::base(addr));
  		}
++#endif
++
++#ifdef RPCS3_IOS
++		// Core 987 (iOS GTA V): multi-lane SPURS header PUTLLC (addr - spurs_addr <= 0x80) uses
++		// IOSSpursRelaxedStore (lane-by-lane 128-bit CASP with full non-clobbering rollback on PPU race)
++		// under rsx::reservation_lock + rsrv_unique_lock + range_lock<128>, avoiding vm::writer_lock.
++		if (accurate && diff16_pos == umax && spurs_addr != (0u - 0x80u) && (addr - spurs_addr <= 0x80u) &&
++			rpcs3::ios::get_experimental_policy().spu_single_lane_putllc)
++		{
++			vm::range_lock<128>(range_lock, addr, 128);
++			const rpcs3::ios::spurs_relaxed_store::result ios_spurs_result = rpcs3::ios::spurs_relaxed_store::store(
++				vm::get_super_ptr<unsigned char>(addr),
++				reinterpret_cast<const unsigned char*>(&rdata),
++				reinterpret_cast<const unsigned char*>(&to_write),
++				[](unsigned char* lane, rpcs3::ios::spurs_relaxed_store::lane_t& expected, const rpcs3::ios::spurs_relaxed_store::lane_t& desired)
++				{
++					u128 comp, exch;
++					std::memcpy(&comp, expected.bytes, sizeof(comp));
++					std::memcpy(&exch, desired.bytes, sizeof(exch));
++					const bool ok = atomic_storage<u128>::compare_exchange(*reinterpret_cast<u128*>(lane), comp, exch);
++					std::memcpy(expected.bytes, &comp, sizeof(comp));
++					return ok;
++				});
++			range_lock->release(0);
++
++			if (ios_trace_result)
++			{
++				ios_trace_result = (ios_spurs_result == rpcs3::ios::spurs_relaxed_store::result::stored)
++					? rpcs3::ios::capture912::putllc_trace::stored
++					: (ios_spurs_result == rpcs3::ios::spurs_relaxed_store::result::refused_changed)
++						? rpcs3::ios::capture912::putllc_trace::failed_compare
++						: rpcs3::ios::capture912::putllc_trace::failed_exchange;
++				if (ios_spurs_result != rpcs3::ios::spurs_relaxed_store::result::stored)
++				{
++					mov_rdata(ios_trace_memory, *vm::get_super_ptr<spu_rdata_t>(addr));
++					ios_trace_observed = true;
++				}
++			}
++
++			res += ios_spurs_result == rpcs3::ios::spurs_relaxed_store::result::refused_changed ? 0 - 64 : 64;
++
++			if (ios_spurs_result == rpcs3::ios::spurs_relaxed_store::result::refused_undone)
++			{
++				vm::reservation_notifier_notify(addr, rtime);
++			}
++
++			return ios_spurs_result == rpcs3::ios::spurs_relaxed_store::result::stored;
++		}
 +#endif
  
  		auto& super_data = *vm::get_super_ptr<spu_rdata_t>(addr);
@@ -81580,7 +81637,7 @@ index bc9ec5e..7642660 100644
  			vm::writer_lock lock(addr, range_lock);
  
  			if (cmp_rdata(rdata, super_data))
-@@ -3537,6 +4126,9 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
+@@ -3537,6 +4174,9 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
  					{
  						return true;
  					}
@@ -81590,7 +81647,7 @@ index bc9ec5e..7642660 100644
  				}
  				else
  				{
-@@ -3545,13 +4137,50 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
+@@ -3545,13 +4185,50 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
  				}
  			}
  
@@ -81641,7 +81698,7 @@ index bc9ec5e..7642660 100644
  		if (raddr)
  		{
  			if (raddr != spurs_addr || pc != 0x11e4)
-@@ -3579,6 +4208,10 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
+@@ -3579,6 +4256,10 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
  	}
  	else
  	{
@@ -81652,7 +81709,7 @@ index bc9ec5e..7642660 100644
  		if (raddr)
  		{
  			// Last check for event before we clear the reservation
-@@ -3631,7 +4264,7 @@ void do_cell_atomic_128_store(u32 addr, const void* to_write)
+@@ -3631,7 +4312,7 @@ void do_cell_atomic_128_store(u32 addr, const void* to_write)
  
  			if (!(at_read_time & 127))
  			{
@@ -81661,7 +81718,7 @@ index bc9ec5e..7642660 100644
  				{
  					// Write of the same data (verified atomically)
  					vm::try_reservation_update(addr);
-@@ -3640,6 +4273,19 @@ void do_cell_atomic_128_store(u32 addr, const void* to_write)
+@@ -3640,6 +4321,19 @@ void do_cell_atomic_128_store(u32 addr, const void* to_write)
  			}
  		}
  
@@ -81681,7 +81738,7 @@ index bc9ec5e..7642660 100644
  		for (u64 j = 0;; j++)
  		{
  			auto [_oldd, _ok] = res.fetch_op([&](u128& r)
-@@ -3714,21 +4360,84 @@ void do_cell_atomic_128_store(u32 addr, const void* to_write)
+@@ -3714,21 +4408,84 @@ void do_cell_atomic_128_store(u32 addr, const void* to_write)
  		}
  		else
  		{
@@ -81769,7 +81826,7 @@ index bc9ec5e..7642660 100644
  		}
  
  		if (result == 0)
-@@ -3880,8 +4589,15 @@ bool spu_thread::do_mfc(bool can_escape, bool must_finish)
+@@ -3880,8 +4637,15 @@ bool spu_thread::do_mfc(bool can_escape, bool must_finish)
  	auto get_exec_mask = [&size = mfc_size]
  	{
  		// Get commands' execution mask
@@ -81787,7 +81844,7 @@ index bc9ec5e..7642660 100644
  	};
  
  	// Process enqueued commands
-@@ -3941,8 +4657,9 @@ bool spu_thread::do_mfc(bool can_escape, bool must_finish)
+@@ -3941,8 +4705,9 @@ bool spu_thread::do_mfc(bool can_escape, bool must_finish)
  
  bool spu_thread::check_mfc_interrupts(u32 next_pc)
  {
@@ -81798,7 +81855,7 @@ index bc9ec5e..7642660 100644
  		srr0 = next_pc;
  
  		// Test for BR/BRA instructions (they are equivalent at zero pc)
-@@ -4263,8 +4980,47 @@ u32 evaluate_spin_optimization(std::span<u8> stats, u64 evaluate_time, const cfg
+@@ -4263,8 +5028,47 @@ u32 evaluate_spin_optimization(std::span<u8> stats, u64 evaluate_time, const cfg
  	return busy_waiting_switch;
  }
  
@@ -81846,7 +81903,7 @@ index bc9ec5e..7642660 100644
  	// Stall infinitely if MFC queue is full
  	while (mfc_size >= 16) [[unlikely]]
  	{
-@@ -4273,11 +5029,57 @@ bool spu_thread::process_mfc_cmd()
+@@ -4273,11 +5077,57 @@ bool spu_thread::process_mfc_cmd()
  
  		if (test_stopped())
  		{
@@ -81906,7 +81963,7 @@ index bc9ec5e..7642660 100644
  
  		if (mfc_size < 16)
  		{
-@@ -4288,11 +5090,76 @@ bool spu_thread::process_mfc_cmd()
+@@ -4288,11 +5138,76 @@ bool spu_thread::process_mfc_cmd()
  
  		if (is_stopped(old))
  		{
@@ -81984,7 +82041,7 @@ index bc9ec5e..7642660 100644
  
  	spu::scheduler::concurrent_execution_watchdog watchdog(*this);
  	spu_log.trace("DMAC: (%s)", ch_mfc_cmd);
-@@ -4306,6 +5173,25 @@ bool spu_thread::process_mfc_cmd()
+@@ -4306,6 +5221,25 @@ bool spu_thread::process_mfc_cmd()
  	{
  		perf_meter<"GETLLAR"_u64> perf0;
  
@@ -82010,7 +82067,7 @@ index bc9ec5e..7642660 100644
  		const u32 addr = ch_mfc_cmd.eal & -128;
  		const auto& data = vm::_ref<spu_rdata_t>(addr);
  
-@@ -4315,7 +5201,7 @@ bool spu_thread::process_mfc_cmd()
+@@ -4315,7 +5249,7 @@ bool spu_thread::process_mfc_cmd()
  			spu_log.trace(u8"GETLLAR after fail: addr=0x%x, time=%u c", last_faddr, (perf0.get() - last_ftsc));
  		}
  
@@ -82019,7 +82076,7 @@ index bc9ec5e..7642660 100644
  		{
  			rtime = last_ftime;
  			raddr = last_faddr;
-@@ -4355,8 +5241,14 @@ bool spu_thread::process_mfc_cmd()
+@@ -4355,8 +5289,14 @@ bool spu_thread::process_mfc_cmd()
  					// Need to check twice for it to be accurate, the code is before and not after this check for:
  					// 1. Reduce time between reservation accesses so TSX panelty would be lowered
  					// 2. Increase the chance of change detection: if GETLLAR has been called again new data is probably wanted
@@ -82035,7 +82092,7 @@ index bc9ec5e..7642660 100644
  						if (this_time != rtime)
  						{
  							// Reservation was lost but the data itself remains unchanged so try to ignore it
-@@ -4367,7 +5259,7 @@ bool spu_thread::process_mfc_cmd()
+@@ -4367,7 +5307,7 @@ bool spu_thread::process_mfc_cmd()
  						if ([&]() -> bool
  						{
  							// Validation that it is indeed GETLLAR spinning (large time window is intentional)
@@ -82044,7 +82101,7 @@ index bc9ec5e..7642660 100644
  							{
  								// Seemingly not
  								getllar_busy_waiting_switch = umax;
-@@ -4441,7 +5333,7 @@ bool spu_thread::process_mfc_cmd()
+@@ -4441,7 +5381,7 @@ bool spu_thread::process_mfc_cmd()
  								}
  							}
  							// Don't be stubborn, force operating sleep if too much time has passed
@@ -82053,7 +82110,7 @@ index bc9ec5e..7642660 100644
  							{
  								// Hidden value to force busy waiting
  								if (!g_cfg.core.spu_getllar_spin_optimization_disabled)
-@@ -4452,6 +5344,18 @@ bool spu_thread::process_mfc_cmd()
+@@ -4452,6 +5392,18 @@ bool spu_thread::process_mfc_cmd()
  								}
  							}
  
@@ -82072,7 +82129,7 @@ index bc9ec5e..7642660 100644
  							// Either 1 or umax
  							return getllar_busy_waiting_switch != 0;
  						}())
-@@ -4472,6 +5376,11 @@ bool spu_thread::process_mfc_cmd()
+@@ -4472,6 +5424,11 @@ bool spu_thread::process_mfc_cmd()
  							if (getllar_busy_waiting_switch == 1)
  							{
  								getllar_wait_time[(addr % SPU_LS_SIZE) / 128].front() = 0;
@@ -82084,7 +82141,7 @@ index bc9ec5e..7642660 100644
  
  #if defined(ARCH_X64)
  								if (utils::has_um_wait())
-@@ -4522,7 +5431,15 @@ bool spu_thread::process_mfc_cmd()
+@@ -4522,7 +5479,15 @@ bool spu_thread::process_mfc_cmd()
  						if (auto [wait_var, flag_val] = vm::reservation_notifier_begin_wait(addr, rtime); wait_var)
  						{
  							cache_line_waiter_index = register_cache_line_waiter(addr);
@@ -82100,7 +82157,7 @@ index bc9ec5e..7642660 100644
  							vm::reservation_notifier_end_wait(*wait_var);
  						}
  
-@@ -4533,7 +5450,7 @@ bool spu_thread::process_mfc_cmd()
+@@ -4533,7 +5498,7 @@ bool spu_thread::process_mfc_cmd()
  						// Quick check if there were reservation changes
  						const u64 new_time = res;
  
@@ -82109,7 +82166,7 @@ index bc9ec5e..7642660 100644
  						{
  							if (g_cfg.core.mfc_debug)
  							{
-@@ -4551,8 +5468,13 @@ bool spu_thread::process_mfc_cmd()
+@@ -4551,8 +5516,13 @@ bool spu_thread::process_mfc_cmd()
  								rtime = new_time;
  							}
  
@@ -82125,7 +82182,7 @@ index bc9ec5e..7642660 100644
  
  							// Reset perf
  							perf0.restart();
-@@ -4659,6 +5581,8 @@ bool spu_thread::process_mfc_cmd()
+@@ -4659,6 +5629,8 @@ bool spu_thread::process_mfc_cmd()
  
  			mov_rdata(rdata, data);
  
@@ -82134,7 +82191,7 @@ index bc9ec5e..7642660 100644
  			if (u64 time0 = vm::reservation_acquire(addr); ntime != time0)
  			{
  				// Reservation data has been modified recently
-@@ -5075,7 +5999,7 @@ bool spu_thread::reservation_check(u32 addr, const decltype(rdata)& data, u32 cu
+@@ -5075,7 +6047,7 @@ bool spu_thread::reservation_check(u32 addr, const decltype(rdata)& data, u32 cu
  	if ((addr >> 28) < 2 || (addr >> 28) == 0xd)
  	{
  		// Always-allocated memory does not need strict checking (vm::main or vm::stack)
@@ -82143,7 +82200,7 @@ index bc9ec5e..7642660 100644
  	}
  
  	if ((addr >> 20) == (current_eal >> 20))
-@@ -5083,13 +6007,13 @@ bool spu_thread::reservation_check(u32 addr, const decltype(rdata)& data, u32 cu
+@@ -5083,13 +6055,13 @@ bool spu_thread::reservation_check(u32 addr, const decltype(rdata)& data, u32 cu
  		if (vm::check_addr(addr, vm::page_1m_size))
  		{
  			// Same random-access-memory page as the current MFC command, assume allocated
@@ -82159,7 +82216,7 @@ index bc9ec5e..7642660 100644
  		}
  	}
  
-@@ -5163,7 +6087,7 @@ bool spu_thread::reservation_check(u32 addr, const decltype(rdata)& data, u32 cu
+@@ -5163,7 +6135,7 @@ bool spu_thread::reservation_check(u32 addr, const decltype(rdata)& data, u32 cu
  	const bool res = cmp_rdata(data, vm::_ref<decltype(rdata)>(addr));
  
  	range_lock->release(0);
@@ -82168,7 +82225,7 @@ index bc9ec5e..7642660 100644
  }
  
  bool spu_thread::reservation_check(u32 addr, u32 hash, atomic_t<u64, 128>* range_lock)
-@@ -5171,7 +6095,7 @@ bool spu_thread::reservation_check(u32 addr, u32 hash, atomic_t<u64, 128>* range
+@@ -5171,7 +6143,7 @@ bool spu_thread::reservation_check(u32 addr, u32 hash, atomic_t<u64, 128>* range
  	if ((addr >> 28) < 2 || (addr >> 28) == 0xd)
  	{
  		// Always-allocated memory does not need strict checking (vm::main or vm::stack)
@@ -82177,7 +82234,7 @@ index bc9ec5e..7642660 100644
  	}
  
  	// Ensure data is allocated (HACK: would raise LR event if not)
-@@ -5244,11 +6168,24 @@ bool spu_thread::reservation_check(u32 addr, u32 hash, atomic_t<u64, 128>* range
+@@ -5244,11 +6216,24 @@ bool spu_thread::reservation_check(u32 addr, u32 hash, atomic_t<u64, 128>* range
  	const bool res = compute_rdata_hash32(*vm::get_super_ptr<decltype(rdata)>(addr)) == hash;
  
  	range_lock->release(0);
@@ -82203,7 +82260,7 @@ index bc9ec5e..7642660 100644
  	const u64 value = u64{compute_rdata_hash32(rdata)} << 32 | addr;
  
  	for (usz attempts = 0; attempts < 2; attempts++)
-@@ -5300,6 +6237,28 @@ usz spu_thread::register_cache_line_waiter(u32 addr)
+@@ -5300,6 +6285,28 @@ usz spu_thread::register_cache_line_waiter(u32 addr)
  
  void spu_thread::deregister_cache_line_waiter(usz index)
  {
@@ -82232,7 +82289,7 @@ index bc9ec5e..7642660 100644
  	if (index == umax)
  	{
  		return;
-@@ -5352,6 +6311,7 @@ retry:
+@@ -5352,6 +6359,7 @@ retry:
  			// Set next event to the next time the decrementer underflows
  			ch_dec_start_timestamp -= res << 32;
  			collect |= SPU_EVENT_TM;
@@ -82240,7 +82297,7 @@ index bc9ec5e..7642660 100644
  		}
  	}
  
-@@ -5400,29 +6360,155 @@ void spu_thread::set_events(u32 bits)
+@@ -5400,29 +6408,155 @@ void spu_thread::set_events(u32 bits)
  	}
  }
  
@@ -82408,7 +82465,7 @@ index bc9ec5e..7642660 100644
  }
  
  u32 spu_thread::get_ch_count(u32 ch)
-@@ -5760,8 +6846,16 @@ s64 spu_thread::get_ch_value(u32 ch)
+@@ -5760,8 +6894,16 @@ s64 spu_thread::get_ch_value(u32 ch)
  			eventstat_busy_waiting_switch = value ? 1 : 0;
  		}
  
@@ -82425,7 +82482,7 @@ index bc9ec5e..7642660 100644
  			const auto old = +state;
  
  			if (is_stopped(old))
-@@ -5792,7 +6886,7 @@ s64 spu_thread::get_ch_value(u32 ch)
+@@ -5792,7 +6934,7 @@ s64 spu_thread::get_ch_value(u32 ch)
  				{
  					set_lr = true;
  				}
@@ -82434,7 +82491,7 @@ index bc9ec5e..7642660 100644
  				{
  					if (vm::reservation_acquire(raddr) == rtime)
  					{
-@@ -5929,7 +7023,7 @@ s64 spu_thread::get_ch_value(u32 ch)
+@@ -5929,7 +7071,7 @@ s64 spu_thread::get_ch_value(u32 ch)
  						// Abort notifications are handled specially for performance reasons
  						if (auto [wait_var, flag_val] = vm::reservation_notifier_begin_wait(raddr, rtime); wait_var)
  						{
@@ -82443,7 +82500,7 @@ index bc9ec5e..7642660 100644
  							{
  								raddr = 0;
  								set_events(SPU_EVENT_LR);
-@@ -5949,7 +7043,7 @@ s64 spu_thread::get_ch_value(u32 ch)
+@@ -5949,7 +7091,7 @@ s64 spu_thread::get_ch_value(u32 ch)
  #ifdef __linux__
  					if (auto [wait_var, flag_val] = vm::reservation_notifier_begin_wait(_raddr, rtime); wait_var)
  					{
@@ -82452,7 +82509,7 @@ index bc9ec5e..7642660 100644
  						{
  							raddr = 0;
  							set_events(SPU_EVENT_LR);
-@@ -6024,12 +7118,23 @@ s64 spu_thread::get_ch_value(u32 ch)
+@@ -6024,12 +7166,23 @@ s64 spu_thread::get_ch_value(u32 ch)
  						// Check other reservations in other threads
  						lv2_obj::notify_all();
  
@@ -82477,7 +82534,7 @@ index bc9ec5e..7642660 100644
  						{
  							raddr = 0;
  							set_events(SPU_EVENT_LR);
-@@ -6037,7 +7142,19 @@ s64 spu_thread::get_ch_value(u32 ch)
+@@ -6037,7 +7190,19 @@ s64 spu_thread::get_ch_value(u32 ch)
  						else if (check_cache_line_waiter())
  						{
  							atomic_wait_engine::set_one_time_use_wait_callback(wait_cb);
@@ -82497,7 +82554,7 @@ index bc9ec5e..7642660 100644
  						}
  
  						vm::reservation_notifier_end_wait(*wait_var);
-@@ -6053,8 +7170,31 @@ s64 spu_thread::get_ch_value(u32 ch)
+@@ -6053,8 +7218,31 @@ s64 spu_thread::get_ch_value(u32 ch)
  				continue;
  			}
  
@@ -82529,7 +82586,7 @@ index bc9ec5e..7642660 100644
  
  		if (is_reservation_data_checking_thread)
  		{
-@@ -6452,6 +7592,9 @@ bool spu_thread::set_ch_value(u32 ch, u32 value)
+@@ -6452,6 +7640,9 @@ bool spu_thread::set_ch_value(u32 ch, u32 value)
  		ch_dec_start_timestamp = get_timebased_time();
  		ch_dec_value = value;
  		is_dec_frozen = false;
@@ -82539,7 +82596,7 @@ index bc9ec5e..7642660 100644
  		return true;
  	}
  
-@@ -6479,6 +7622,8 @@ bool spu_thread::set_ch_value(u32 ch, u32 value)
+@@ -6479,6 +7670,8 @@ bool spu_thread::set_ch_value(u32 ch, u32 value)
  			}
  		}
  
@@ -82548,7 +82605,7 @@ index bc9ec5e..7642660 100644
  		return true;
  	}
  
-@@ -6509,6 +7654,7 @@ bool spu_thread::set_ch_value(u32 ch, u32 value)
+@@ -6509,6 +7702,7 @@ bool spu_thread::set_ch_value(u32 ch, u32 value)
  			// Save current time, this will be the reported value until the decrementer resumes
  			ch_dec_value = read_dec().first;
  			is_dec_frozen = true;
@@ -121424,7 +121481,7 @@ index fefbfb9..166ddf5 100644
  
  	inline thread* get_current_renderer()
 diff --git a/rpcs3/Emu/RSX/RSXZCULL.cpp b/rpcs3/Emu/RSX/RSXZCULL.cpp
-index 4db3766..f7228b7 100644
+index 4db3766..cb8d83e 100644
 --- a/rpcs3/Emu/RSX/RSXZCULL.cpp
 +++ b/rpcs3/Emu/RSX/RSXZCULL.cpp
 @@ -3,6 +3,15 @@
@@ -121478,7 +121535,26 @@ index 4db3766..f7228b7 100644
  			ptimer->async_tasks_pending++;
  
  			if (m_statistics_map[m_statistics_tag_id].result != 0)
-@@ -408,7 +443,13 @@ namespace rsx
+@@ -386,7 +421,7 @@ namespace rsx
+ 			}
+ 		}
+ 
+-		void ZCULL_control::retire(::rsx::thread* ptimer, queued_report_write* writer, u32 result)
++		void ZCULL_control::retire(::rsx::thread* ptimer, queued_report_write* writer, u32 result, u64 query_sync_tag)
+ 		{
+ 			if (!writer->forwarder)
+ 			{
+@@ -395,7 +430,8 @@ namespace rsx
+ 				write(writer, ptimer->timestamp(), value);
+ 			}
+ 
+-			if (writer->query && writer->query->sync_tag == ptimer->cond_render_ctrl.eval_sync_tag)
++			const u64 sync_tag = query_sync_tag ? query_sync_tag : (writer->query ? writer->query->sync_tag : 0);
++			if (sync_tag && sync_tag == ptimer->cond_render_ctrl.eval_sync_tag)
+ 			{
+ 				bool eval_failed;
+ 				if (!writer->forwarder) [[likely]]
+@@ -408,7 +444,13 @@ namespace rsx
  					// Eval was inserted while ZCULL was active but not enqueued to write to memory yet
  					// write(addr) -> enable_zpass_stats -> eval_condition -> write(addr)
  					// In this case, use what already exists in memory, not the current counter
@@ -121492,7 +121568,7 @@ index 4db3766..f7228b7 100644
  				}
  
  				ptimer->cond_render_ctrl.set_eval_result(ptimer, eval_failed);
-@@ -417,24 +458,72 @@ namespace rsx
+@@ -417,24 +459,72 @@ namespace rsx
  
  		void ZCULL_control::sync(::rsx::thread* ptimer)
  		{
@@ -121566,7 +121642,7 @@ index 4db3766..f7228b7 100644
  			// Quick reverse scan to push commands ahead of time
  			for (auto It = m_pending_writes.rbegin(); It != m_pending_writes.rend(); ++It)
  			{
-@@ -443,6 +532,9 @@ namespace rsx
+@@ -443,6 +533,9 @@ namespace rsx
  					if (It->query->sync_tag > m_sync_tag)
  					{
  						// rsx_log.trace("[Performance warning] Query hint emit during sync command.");
@@ -121576,7 +121652,15 @@ index 4db3766..f7228b7 100644
  						ptimer->sync_hint(FIFO::interrupt_hint::zcull_sync, { .query = It->query });
  					}
  
-@@ -471,6 +563,10 @@ namespace rsx
+@@ -460,6 +553,7 @@ namespace rsx
+ 					break;
+ 
+ 				auto query = writer.query;
++				const u64 query_sync_tag = query ? query->sync_tag : 0;
+ 				auto& counter = m_statistics_map[writer.counter_tag];
+ 
+ 				if (query)
+@@ -471,6 +565,10 @@ namespace rsx
  
  					if (implemented && !have_result && query->num_draws)
  					{
@@ -121587,15 +121671,19 @@ index 4db3766..f7228b7 100644
  						get_occlusion_query_result(query);
  						counter.result += query->result;
  					}
-@@ -481,6 +577,7 @@ namespace rsx
+@@ -481,9 +579,10 @@ namespace rsx
  					}
  
  					free_query(query);
 +					writer.query = nullptr;
  				}
  
- 				retire(ptimer, &writer, counter.result);
-@@ -529,6 +626,21 @@ namespace rsx
+-				retire(ptimer, &writer, counter.result);
++				retire(ptimer, &writer, counter.result, query_sync_tag);
+ 				processed++;
+ 			}
+ 
+@@ -529,6 +628,21 @@ namespace rsx
  
  		void ZCULL_control::update(::rsx::thread* ptimer, u32 sync_address, bool hint)
  		{
@@ -121617,7 +121705,7 @@ index 4db3766..f7228b7 100644
  			if (m_pending_writes.empty())
  			{
  				return;
-@@ -551,7 +663,15 @@ namespace rsx
+@@ -551,7 +665,15 @@ namespace rsx
  						if (It->query)
  						{
  							if (It->query->num_draws && It->query->sync_tag > m_sync_tag)
@@ -121633,7 +121721,7 @@ index 4db3766..f7228b7 100644
  								ptimer->sync_hint(FIFO::interrupt_hint::zcull_sync, { .query = It->query });
  								ensure(It->query->sync_tag <= m_sync_tag);
  							}
-@@ -567,10 +687,86 @@ namespace rsx
+@@ -567,10 +689,86 @@ namespace rsx
  				}
  				else
  				{
@@ -121721,7 +121809,7 @@ index 4db3766..f7228b7 100644
  					if (!g_cfg.video.relaxed_zcull_sync && m_critical_reports_in_flight &&
  						front.query && front.query->num_draws && front.query->sync_tag > m_sync_tag)
  					{
-@@ -583,6 +779,7 @@ namespace rsx
+@@ -583,6 +781,7 @@ namespace rsx
  
  						return;
  					}
@@ -121729,7 +121817,15 @@ index 4db3766..f7228b7 100644
  				}
  			}
  
-@@ -615,6 +812,11 @@ namespace rsx
+@@ -593,6 +792,7 @@ namespace rsx
+ 					break;
+ 
+ 				auto query = writer.query;
++				const u64 query_sync_tag = query ? query->sync_tag : 0;
+ 				auto& counter = m_statistics_map[writer.counter_tag];
+ 
+ 				const bool force_read = (sync_address != 0);
+@@ -615,6 +815,11 @@ namespace rsx
  					}
  					else if (force_read || check_occlusion_query_status(query))
  					{
@@ -121741,7 +121837,7 @@ index 4db3766..f7228b7 100644
  						get_occlusion_query_result(query);
  						counter.result += query->result;
  					}
-@@ -626,6 +828,7 @@ namespace rsx
+@@ -626,12 +831,13 @@ namespace rsx
  					}
  
  					free_query(query);
@@ -121749,7 +121845,14 @@ index 4db3766..f7228b7 100644
  				}
  
  				// Release the stat tag for this object. Slots are all or nothing.
-@@ -666,6 +869,24 @@ namespace rsx
+ 				m_statistics_map[writer.counter_tag].flags = 0;
+ 
+-				retire(ptimer, &writer, counter.result);
++				retire(ptimer, &writer, counter.result, query_sync_tag);
+ 				processed++;
+ 			}
+ 
+@@ -666,6 +872,24 @@ namespace rsx
  
  			AUDIT(memory_end >= memory_address);
  
@@ -121774,7 +121877,7 @@ index 4db3766..f7228b7 100644
  			u32 sync_address = 0;
  			occlusion_query_info* query = nullptr;
  
-@@ -701,7 +922,21 @@ namespace rsx
+@@ -701,7 +925,21 @@ namespace rsx
  				return result_none;
  			}
  
@@ -121796,7 +121899,7 @@ index 4db3766..f7228b7 100644
  			{
  				std::scoped_lock lock(m_pages_mutex);
  
-@@ -725,6 +960,9 @@ namespace rsx
+@@ -725,6 +963,9 @@ namespace rsx
  				{
  					if (query->sync_tag > m_sync_tag) [[unlikely]]
  					{
@@ -121806,7 +121909,7 @@ index 4db3766..f7228b7 100644
  						ptimer->sync_hint(FIFO::interrupt_hint::zcull_sync, { .query = query });
  						ensure(m_sync_tag >= query->sync_tag);
  					}
-@@ -755,11 +993,11 @@ namespace rsx
+@@ -755,11 +996,11 @@ namespace rsx
  		query_search_result ZCULL_control::find_query(vm::addr_t sink_address, bool all)
  		{
  			query_search_result result{};
@@ -121820,7 +121923,7 @@ index 4db3766..f7228b7 100644
  				{
  					if (It->counter_tag != stat_id)
  					{
-@@ -828,11 +1066,29 @@ namespace rsx
+@@ -828,11 +1069,29 @@ namespace rsx
  				}
  			}
  
@@ -121850,7 +121953,7 @@ index 4db3766..f7228b7 100644
  			const auto location = rsx::classify_location(address);
  			std::scoped_lock lock(m_pages_mutex);
  
-@@ -841,6 +1097,13 @@ namespace rsx
+@@ -841,6 +1100,13 @@ namespace rsx
  				const auto page_address = utils::page_start(static_cast<u32>(address));
  				auto& page = m_locked_pages[location][page_address];
  				page.add_ref();
@@ -121864,7 +121967,7 @@ index 4db3766..f7228b7 100644
  
  				if (page.prot == utils::protection::rw)
  				{
-@@ -851,6 +1114,10 @@ namespace rsx
+@@ -851,6 +1117,10 @@ namespace rsx
  			else
  			{
  				m_critical_reports_in_flight++;
@@ -121875,7 +121978,7 @@ index 4db3766..f7228b7 100644
  			}
  		}
  
-@@ -860,16 +1127,31 @@ namespace rsx
+@@ -860,16 +1130,31 @@ namespace rsx
  			if (!m_pages_accessed[location])
  			{
  				const auto page_address = utils::page_start(static_cast<u32>(address));
@@ -121914,7 +122017,7 @@ index 4db3766..f7228b7 100644
  			}
  
  			if (m_pages_accessed[location])
-@@ -917,6 +1199,37 @@ namespace rsx
+@@ -917,6 +1202,37 @@ namespace rsx
  				return false;
  			}
  
@@ -121952,7 +122055,7 @@ index 4db3766..f7228b7 100644
  			bool need_disable_optimizations = false;
  			{
  				reader_lock lock(m_pages_mutex);
-@@ -950,12 +1263,24 @@ namespace rsx
+@@ -950,12 +1266,24 @@ namespace rsx
  			// Deadlock avoidance, do not pause RSX FIFO eng while holding the pages lock
  			if (need_disable_optimizations)
  			{
@@ -121977,7 +122080,7 @@ index 4db3766..f7228b7 100644
  				return true;
  			}
  
-@@ -963,6 +1288,649 @@ namespace rsx
+@@ -963,6 +1291,649 @@ namespace rsx
  		}
  
  
@@ -122627,7 +122730,7 @@ index 4db3766..f7228b7 100644
  		// Conditional rendering helpers
  		void conditional_render_eval::reset()
  		{
-@@ -1029,9 +1997,22 @@ namespace rsx
+@@ -1029,9 +2000,22 @@ namespace rsx
  
  		void conditional_render_eval::eval_result(::rsx::thread* pthr)
  		{
@@ -122652,7 +122755,7 @@ index 4db3766..f7228b7 100644
  }
 \ No newline at end of file
 diff --git a/rpcs3/Emu/RSX/RSXZCULL.h b/rpcs3/Emu/RSX/RSXZCULL.h
-index 8823905..0ec6f66 100644
+index 8823905..52ae848 100644
 --- a/rpcs3/Emu/RSX/RSXZCULL.h
 +++ b/rpcs3/Emu/RSX/RSXZCULL.h
 @@ -7,6 +7,10 @@
@@ -122713,6 +122816,15 @@ index 8823905..0ec6f66 100644
 +#endif
  
  		protected:
+ 
+@@ -149,7 +187,7 @@ namespace rsx
+ 			void write(queued_report_write* writer, u64 timestamp, u32 value);
+ 
+ 			// Retire operation
+-			void retire(class ::rsx::thread* ptimer, queued_report_write* writer, u32 result);
++			void retire(class ::rsx::thread* ptimer, queued_report_write* writer, u32 result, u64 query_sync_tag = 0);
+ 
+ 		public:
  
 @@ -195,6 +233,11 @@ namespace rsx
  
@@ -156992,10 +157104,10 @@ index 0000000..ed0604d
 +}
 diff --git a/rpcs3/ios/IOSThermalGovernor955.h b/rpcs3/ios/IOSThermalGovernor955.h
 new file mode 100644
-index 0000000..c33e1cc
+index 0000000..ac752f1
 --- /dev/null
 +++ b/rpcs3/ios/IOSThermalGovernor955.h
-@@ -0,0 +1,677 @@
+@@ -0,0 +1,678 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -157064,7 +157176,7 @@ index 0000000..c33e1cc
 +		std::uint32_t target_p_spus = 2u;
 +		if (tier >= 2u)
 +		{
-+			if (non_spu_cores >= 1.25)
++			if (non_spu_cores >= 1.15)
 +			{
 +				all_spus_default_tier2.store(true, std::memory_order_release);
 +				p_preferred_count.store(0u, std::memory_order_release);
@@ -157381,6 +157493,7 @@ index 0000000..c33e1cc
 +			// Use actual busy P-cores (p_cores = process_cores * p_share) proactively in both Fair and Nominal
 +			// when heavy SPU oversubscription saturates the 2 P-cores. Tiers 1-2 use QOS_CLASS_DEFAULT(-8) (Core 975,
 +			// never UTILITY thermal duty-cycling), dynamic Mach-TID P-core ranking, and automatic FPS-floor rollback.
++			const double non_spu_cores = std::max(0.0, process_cores - spu_cores);
 +			const double p_cores = process_cores * p_share;
 +			std::uint32_t target = 0u;
 +			if (thermal_state >= 3)
@@ -157393,11 +157506,12 @@ index 0000000..c33e1cc
 +			}
 +			else if (thermal_state >= 1)
 +			{
-+				// Core 981: downward hysteresis keeps an active tier across transient 500 ms SPU/process dips.
-+				const bool keep_tier2 = (m_tier >= max_proactive_tier) && spu_cores >= 1.80 && process_cores >= 2.90;
-+				const bool enter_tier2 = spu_cores >= 2.20 && process_cores >= 3.40 && p_cores >= 1.75;
-+				const bool keep_tier1 = (m_tier >= 1u) && spu_cores >= 1.50 && process_cores >= 2.40;
-+				const bool enter_tier1 = spu_cores >= tier1_spu_cores && process_cores >= tier1_proc_cores && p_cores >= 1.60;
++				// Core 981 + Core 987: remove the p_cores catch-22 in Fair (CLPC duty-cycles p_cores down to
++				// 0.62-1.39 at 1.26 GHz while SPUs starve PPU/RSX, locking gov_tier=0 throughout Seg 25 Bank).
++				const bool keep_tier2 = (m_tier >= max_proactive_tier) && spu_cores >= 1.70 && process_cores >= 2.70;
++				const bool enter_tier2 = spu_cores >= 2.10 && process_cores >= 3.20;
++				const bool keep_tier1 = (m_tier >= 1u) && spu_cores >= 1.40 && process_cores >= 2.20;
++				const bool enter_tier1 = spu_cores >= 1.60 && process_cores >= 2.60;
 +				if (enter_tier2 || keep_tier2)
 +				{
 +					target = max_proactive_tier;
@@ -157409,13 +157523,12 @@ index 0000000..c33e1cc
 +			}
 +			else
 +			{
-+				// Core 981 + Core 986: downward hysteresis prevents 500 ms jitter cascades; lower Nominal
-+				// entry thresholds so Bank (W22-W29, 60.5k pset_switches, RSX 56% on E-cores) enters tier 1-2
-+				// instead of stalling at tier 0 while P-cores saturate.
-+				const bool keep_tier2 = (m_tier >= max_proactive_tier) && spu_cores >= 1.90 && process_cores >= 3.00;
-+				const bool enter_tier2 = spu_cores >= 2.40 && process_cores >= 3.50 && p_cores >= 1.65;
-+				const bool keep_tier1 = (m_tier >= 1u) && spu_cores >= 1.60 && process_cores >= 2.50;
-+				const bool enter_tier1 = spu_cores >= 2.00 && process_cores >= 3.00 && p_cores >= 1.50;
++				// Core 981 + Core 986 + Core 987: downward hysteresis prevents 500 ms jitter cascades; allow
++				// non_spu_cores pressure as an alternate entry trigger so Nominal does not stall at tier 0.
++				const bool keep_tier2 = (m_tier >= max_proactive_tier) && spu_cores >= 1.80 && process_cores >= 2.90;
++				const bool enter_tier2 = spu_cores >= 2.30 && process_cores >= 3.40 && (p_cores >= 1.55 || non_spu_cores >= 1.25);
++				const bool keep_tier1 = (m_tier >= 1u) && spu_cores >= 1.50 && process_cores >= 2.40;
++				const bool enter_tier1 = spu_cores >= 1.90 && process_cores >= 2.90 && (p_cores >= 1.45 || non_spu_cores >= 1.15);
 +				if (enter_tier2 || keep_tier2)
 +				{
 +					target = max_proactive_tier;
