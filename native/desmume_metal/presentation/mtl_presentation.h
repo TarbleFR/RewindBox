@@ -52,8 +52,14 @@ struct Direct3DScreenInfo {
 
 struct DirectVramCaptureInfo {
     bool active = false;
+    uint8_t srcMode = 0;                // 0 = SrcA only, 1 = SrcB (VRAM) only, 2 = SrcA + SrcB blend
     bool src3DOnly = false;             // true = DISPCAPCNT SrcA==1 (raw 3D preserving alpha); false = Display 2D+3D
     uint8_t writeBlock = 0;             // 0..3 (VRAM bank A..D)
+    uint8_t readBlock = 0;              // 0..3 (DISPCNT.VRAM_Block for SrcB)
+    bool readIsGpu = false;             // true = read vramCaptureTex_[readBlock], false = srcBNative16 or blank
+    bool readIsBlank = false;           // true = readBlock purpose != LCDC (blank 0)
+    uint8_t eva = 16;                   // 0..16
+    uint8_t evb = 0;                    // 0..16
     int8_t reuseScreenSlot = -1;        // 0 or 1 if already uploaded in direct3D[reuseScreenSlot]
     id<MTLTexture> tex3D = nil;         // Live 3D texture (2x..10x)
     uint32_t width = 0;
@@ -63,6 +69,7 @@ struct DirectVramCaptureInfo {
     const uint32_t* underRgba = nullptr;
     const uint32_t* overRgba = nullptr;
     const void* line3D = nullptr;
+    const uint16_t* srcBNative16 = nullptr; // 256x192 native RGBA5551 VRAM bank when !readIsGpu && !readIsBlank
 };
 
 struct DualScreenFrame {
@@ -163,7 +170,11 @@ private:
                                  bool ignoreMasterBrightness = false,
                                  bool barrierBeforeFragment = false);
     id<MTLTexture> EnsureVramCaptureTex(int blockID, uint32_t w, uint32_t h);
+    id<MTLTexture> EnsureVramCaptureScratchTex(uint32_t w, uint32_t h);
+    id<MTLTexture> EnsureVramSrcBNativeTex(int ringIdx);
+    id<MTLTexture> EnsureVramSrcBDummyTex();
     void ReleaseVramCaptureBank(int blockID);
+    void ReleaseVramCaptureAux();
     bool EncodeDirectCapturePass(FramePacket& pkt,
                                  const DirectVramCaptureInfo& cap,
                                  const DirectScreenBinding* capBind,
@@ -224,6 +235,7 @@ private:
     id<MTLRenderPipelineState> directPresentFastPso_ = nil;
     id<MTLRenderPipelineState> directPrecompPso_ = nil;
     id<MTLRenderPipelineState> capture3DCopyPso_ = nil;
+    id<MTLRenderPipelineState> captureBlendPso_ = nil;
     id<MTLComputePipelineState> vramReduce5551Pso_ = nil;
     id<MTLRenderPipelineState> fgCopyPso_ = nil;
     id<MTLRenderPipelineState> fgCopyCutPso_ = nil;
@@ -269,6 +281,14 @@ private:
     uint64_t vramCaptureTimelineVal_[4] = {0, 0, 0, 0};
     uint32_t vramCaptureIdleFrames_[4] = {0, 0, 0, 0};
     bool vramCaptureHasData_[4] = {false, false, false, false};
+    id<MTLTexture> vramCaptureScratchTex_ = nil;
+    uint32_t vramCaptureScratchW_ = 0;
+    uint32_t vramCaptureScratchH_ = 0;
+    uint32_t vramCaptureScratchIdleFrames_ = 0;
+    id<MTLTexture> vramSrcBNativeTex_[2] = {nil, nil};
+    id<MTLTexture> vramSrcBDummyTex_ = nil;
+    uint32_t vramSrcBRingIdx_ = 0;
+    uint32_t vramSrcBIdleFrames_ = 0;
 
     mutable std::mutex captureMutex_;
     id<MTLTexture> lastScreenTex_[2] = {nil, nil};

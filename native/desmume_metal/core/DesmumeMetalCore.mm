@@ -1672,10 +1672,12 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
 
             bool usedDirect3D = false;
             int8_t engine0BoundScreenSlot = -1;
+            const bool capUsesSrcA = (gRbMetalDirect2D3D.captureActive != 0) &&
+                                     (gRbMetalDirect2D3D.captureSrcMode != 1u);
             const bool needLive3D =
                 (gRbMetalDirect2D3D.engine[0].eligible && gRbMetalDirect2D3D.engine[0].used &&
                  !gRbMetalDirect2D3D.engine[0].aborted && gRbMetalDirect2D3D.engine[0].sourceBlock < 0) ||
-                (gRbMetalDirect2D3D.captureActive && !gRbMetalDirect2D3D.engine[0].aborted);
+                (capUsesSrcA && !gRbMetalDirect2D3D.engine[0].aborted);
             const DesmumeMetal::Metal3DDirectOutput d3d =
                 needLive3D ? DesmumeMetal::GetMetal3DDirectOutput() : DesmumeMetal::Metal3DDirectOutput{};
             const bool live3DValid = (d3d.colorTex != nil && d3d.width > 0 && d3d.height > 0 && d3d.slot >= 0);
@@ -1738,22 +1740,41 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
                 }
             }
 
+            const bool capSrcReady =
+                (gRbMetalDirect2D3D.captureSrcMode == 1u)
+                    ? (di.customWidth > 0 && di.customHeight > 0)
+                    : live3DValid;
             if (gRbMetalDirect2D3D.captureActive && !gRbMetalDirect2D3D.engine[0].aborted &&
-                gRbMetalDirect2D3D.captureWriteBlock < 4u && live3DValid) {
+                gRbMetalDirect2D3D.captureWriteBlock < 4u && capSrcReady) {
                 auto& cap = dsf.directCapture;
                 cap.active = true;
+                cap.srcMode = gRbMetalDirect2D3D.captureSrcMode;
                 cap.src3DOnly = (gRbMetalDirect2D3D.captureSrc3DOnly != 0);
                 cap.writeBlock = gRbMetalDirect2D3D.captureWriteBlock;
-                cap.reuseScreenSlot = cap.src3DOnly ? int8_t(-1) : engine0BoundScreenSlot;
-                cap.tex3D = d3d.colorTex;
-                cap.width = d3d.width;
-                cap.height = d3d.height;
-                cap.slot3D = d3d.slot;
-                cap.readyEventVal3D = d3d.readyEventVal;
-                if (!cap.src3DOnly) {
-                    cap.underRgba = &gRbMetalDirect2D3D.engine[0].underRgba[0][0];
-                    cap.overRgba = &gRbMetalDirect2D3D.engine[0].overRgba[0][0];
-                    cap.line3D = gRbMetalDirect2D3D.engine[0].line;
+                cap.readBlock = gRbMetalDirect2D3D.captureReadBlock;
+                cap.readIsGpu = (gRbMetalDirect2D3D.captureReadIsGpu != 0);
+                cap.readIsBlank = (gRbMetalDirect2D3D.captureReadIsBlank != 0);
+                cap.eva = gRbMetalDirect2D3D.captureEva;
+                cap.evb = gRbMetalDirect2D3D.captureEvb;
+                cap.reuseScreenSlot = (cap.srcMode == 1u || cap.src3DOnly) ? int8_t(-1) : engine0BoundScreenSlot;
+                if (cap.srcMode != 1u) {
+                    cap.tex3D = d3d.colorTex;
+                    cap.width = d3d.width;
+                    cap.height = d3d.height;
+                    cap.slot3D = d3d.slot;
+                    cap.readyEventVal3D = d3d.readyEventVal;
+                    if (!cap.src3DOnly) {
+                        cap.underRgba = &gRbMetalDirect2D3D.engine[0].underRgba[0][0];
+                        cap.overRgba = &gRbMetalDirect2D3D.engine[0].overRgba[0][0];
+                        cap.line3D = gRbMetalDirect2D3D.engine[0].line;
+                    }
+                } else {
+                    cap.width = uint32_t(di.customWidth);
+                    cap.height = uint32_t(di.customHeight);
+                }
+                if (cap.srcMode != 0u && !cap.readIsBlank && !cap.readIsGpu &&
+                    cap.readBlock < 4u && GPU && GPU->GetEngineMain()) {
+                    cap.srcBNative16 = GPU->GetEngineMain()->RbGetNativeVRAMBlockPtr(cap.readBlock);
                 }
             } else if (gRbMetalDirect2D3D.captureActive && gRbMetalDirect2D3D.captureWriteBlock < 4u) {
                 // Defensive: if live3D was not ready, clear vramGpuValid so next frame uses native VRAM.

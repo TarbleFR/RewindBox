@@ -311,6 +311,72 @@ fragment half4 nds_capture_3d_copy_fragment(
     return tex3d.sample(sNear, in.uv);
 }
 
+// GPU-Direct DISPCAPCNT SrcB-only (CaptureSrc==1) and SrcA+SrcB blend (CaptureSrc==2/3)
+// Exact match with DeSmuME GPUEngineA::_RenderLine_DispCapture_BlendFunc (EVA/EVB 0..16).
+struct NdsCaptureBlendUniforms {
+    uint mode;           // 1 = SrcB (VRAM) only, 2 = SrcA + SrcB blend
+    uint srcAIs3DOnly;   // 0 = Display (engine[0] 2D+3D pre-MasterBright), 1 = raw tex3d
+    uint srcBIsNative16; // 0 = GPU high-res RGBA8 vramTex, 1 = 256x192 R16Uint native VRAM, 2 = blank
+    uint eva;            // 0..16
+    uint evb;            // 0..16
+    uint pad0;
+    uint pad1;
+    uint pad2;
+};
+
+static inline half4 unpack_nds_vram5551(ushort p) {
+    const half r = half(float((p >> 0u) & 0x1Fu) * (1.0f / 31.0f));
+    const half g = half(float((p >> 5u) & 0x1Fu) * (1.0f / 31.0f));
+    const half b = half(float((p >> 10u) & 0x1Fu) * (1.0f / 31.0f));
+    const half a = ((p & 0x8000u) != 0u) ? 1.0h : 0.0h;
+    return half4(r, g, b, a);
+}
+
+fragment half4 nds_capture_blend_fragment(
+    NdsPresentOut in [[stage_in]],
+    texture2d<half,   access::sample> tex3d        [[texture(0)]],
+    texture2d<half,   access::sample> underTex     [[texture(1)]],
+    texture2d<half,   access::sample> overTex      [[texture(2)]],
+    texture2d<half,   access::sample> srcBGpuTex   [[texture(3)]],
+    texture2d<ushort, access::read>   srcBNatTex   [[texture(4)]],
+    constant NdsPresentUniforms&      u            [[buffer(0)]],
+    constant NdsDirectLine3D*         lines        [[buffer(1)]],
+    constant NdsCaptureBlendUniforms& cb           [[buffer(2)]]) {
+    constexpr sampler sNear(coord::normalized, address::clamp_to_edge, filter::nearest);
+
+    half4 colB = half4(0.0h);
+    if (cb.srcBIsNative16 == 0u) {
+        colB = srcBGpuTex.sample(sNear, in.uv);
+    } else if (cb.srcBIsNative16 == 1u) {
+        const uint nx = min(uint(in.uv.x * 256.0f), 255u);
+        const uint ny = min(uint(in.uv.y * 192.0f), 191u);
+        colB = unpack_nds_vram5551(srcBNatTex.read(uint2(nx, ny)).r);
+    }
+
+    if (cb.mode == 1u) {
+        return colB;
+    }
+
+    half4 colA;
+    if (cb.srcAIs3DOnly != 0u) {
+        colA = tex3d.sample(sNear, in.uv);
+    } else {
+        colA = half4(compose_direct_3d_rgb(in.uv, tex3d, underTex, overTex, u, lines, false), 1.0h);
+    }
+
+    half3 acc = half3(0.0h);
+    half outA = 0.0h;
+    if (colA.a > 0.002h) {
+        acc += colA.rgb * half(min(cb.eva, 16u)) * (1.0h / 16.0h);
+        outA = 1.0h;
+    }
+    if (colB.a > 0.002h) {
+        acc += colB.rgb * half(min(cb.evb, 16u)) * (1.0h / 16.0h);
+        outA = 1.0h;
+    }
+    return half4(clamp(acc, half3(0.0h), half3(1.0h)), outA);
+}
+
 // Ultra-light 256x192 (49,152 px = 96 KiB) reduction from private GPU VRAM capture texture
 // to native DS RGBA5551 so MMU.ARM9_LCD stays exact for capture-to-texture, CPU reads, and savestates.
 kernel void nds_vram_reduce_5551(

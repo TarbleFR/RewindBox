@@ -177,6 +177,17 @@ struct NdsPresentUniforms {
     uint32_t rotMode;
 };
 
+struct NdsCaptureBlendUniforms {
+    uint32_t mode;
+    uint32_t srcAIs3DOnly;
+    uint32_t srcBIsNative16;
+    uint32_t eva;
+    uint32_t evb;
+    uint32_t pad0;
+    uint32_t pad1;
+    uint32_t pad2;
+};
+
 struct NdsFGMatchParams {
     uint32_t cur_w, cur_h;
     uint32_t bx, by;
@@ -473,6 +484,27 @@ void MetalPresenter::ReleaseVramCaptureBank(int blockID) {
     vramCaptureHasData_[blockID] = false;
 }
 
+void MetalPresenter::ReleaseVramCaptureAux() {
+    if (vramCaptureScratchTex_ && rt_) {
+        rt_->UntrackAndDeferRelease(vramCaptureScratchTex_);
+    }
+    vramCaptureScratchTex_ = nil;
+    vramCaptureScratchW_ = 0;
+    vramCaptureScratchH_ = 0;
+    vramCaptureScratchIdleFrames_ = 0;
+    for (int i = 0; i < 2; ++i) {
+        if (vramSrcBNativeTex_[i] && rt_) {
+            rt_->UntrackAndDeferRelease(vramSrcBNativeTex_[i]);
+        }
+        vramSrcBNativeTex_[i] = nil;
+    }
+    if (vramSrcBDummyTex_ && rt_) {
+        rt_->UntrackAndDeferRelease(vramSrcBDummyTex_);
+    }
+    vramSrcBDummyTex_ = nil;
+    vramSrcBIdleFrames_ = 0;
+}
+
 void MetalPresenter::InvalidateVramCaptureTargets(bool releaseTextures) {
     for (int b = 0; b < 4; ++b) {
         vramCaptureHasData_[b] = false;
@@ -481,6 +513,9 @@ void MetalPresenter::InvalidateVramCaptureTargets(bool releaseTextures) {
         if (releaseTextures) {
             ReleaseVramCaptureBank(b);
         }
+    }
+    if (releaseTextures) {
+        ReleaseVramCaptureAux();
     }
 }
 
@@ -764,6 +799,7 @@ bool MetalPresenter::EnsurePipelines() {
         directPrecompPso_ = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_fragment", MTLPixelFormatRGBA8Unorm);
     }
     capture3DCopyPso_ = makeRenderFmt(@"nds_present_vertex", @"nds_capture_3d_copy_fragment", MTLPixelFormatRGBA8Unorm);
+    captureBlendPso_  = makeRenderFmt(@"nds_present_vertex", @"nds_capture_blend_fragment", MTLPixelFormatRGBA8Unorm);
     vramReduce5551Pso_ = makeCompute(@"nds_vram_reduce_5551");
     fgCopyPso_        = makeRenderFmt(@"nds_fg_copy_vertex", @"nds_fg_copy_fragment", MTLPixelFormatBGRA8Unorm);
     fgCopyCutPso_     = makeRenderFmt(@"nds_fg_copy_vertex", @"nds_fg_copy_cut_fragment", MTLPixelFormatBGRA8Unorm);
@@ -1003,20 +1039,211 @@ id<MTLTexture> MetalPresenter::EnsureVramCaptureTex(int blockID, uint32_t w, uin
     return vramCaptureTex_[blockID];
 }
 
+id<MTLTexture> MetalPresenter::EnsureVramCaptureScratchTex(uint32_t w, uint32_t h) {
+    if (!device_ || w == 0 || h == 0) return nil;
+    if (vramCaptureScratchTex_ && vramCaptureScratchW_ == w && vramCaptureScratchH_ == h) {
+        return vramCaptureScratchTex_;
+    }
+    if (vramCaptureScratchTex_ && rt_) {
+        rt_->UntrackAndDeferRelease(vramCaptureScratchTex_);
+    }
+    vramCaptureScratchTex_ = MakePrivateTex(
+        device_, rt_, MTLPixelFormatRGBA8Unorm, w, h,
+        MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead,
+        @"DesmumeMetal.VramCapture.Scratch");
+    if (!vramCaptureScratchTex_) {
+        vramCaptureScratchW_ = vramCaptureScratchH_ = 0;
+        return nil;
+    }
+    vramCaptureScratchW_ = w;
+    vramCaptureScratchH_ = h;
+    return vramCaptureScratchTex_;
+}
+
+id<MTLTexture> MetalPresenter::EnsureVramSrcBNativeTex(int ringIdx) {
+    ringIdx &= 1;
+    if (!device_) return nil;
+    if (vramSrcBNativeTex_[ringIdx]) return vramSrcBNativeTex_[ringIdx];
+    MTLTextureDescriptor* td =
+        [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR16Uint
+                                                           width:256
+                                                          height:192
+                                                       mipmapped:NO];
+    td.storageMode = MTLStorageModeShared;
+    td.usage = MTLTextureUsageShaderRead;
+    id<MTLTexture> t = [device_ newTextureWithDescriptor:td];
+    if (t) {
+        t.label = (ringIdx == 0) ? @"DesmumeMetal.VramSrcB.Nat.0" : @"DesmumeMetal.VramSrcB.Nat.1";
+        if (rt_) rt_->TrackResource(t);
+        vramSrcBNativeTex_[ringIdx] = t;
+    }
+    return vramSrcBNativeTex_[ringIdx];
+}
+
+id<MTLTexture> MetalPresenter::EnsureVramSrcBDummyTex() {
+    if (!device_) return nil;
+    if (vramSrcBDummyTex_) return vramSrcBDummyTex_;
+    MTLTextureDescriptor* td =
+        [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR16Uint
+                                                           width:1
+                                                          height:1
+                                                       mipmapped:NO];
+    td.storageMode = MTLStorageModeShared;
+    td.usage = MTLTextureUsageShaderRead;
+    id<MTLTexture> t = [device_ newTextureWithDescriptor:td];
+    if (t) {
+        const uint16_t zero = 0u;
+        [t replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:&zero bytesPerRow:2];
+        t.label = @"DesmumeMetal.VramSrcB.Dummy";
+        if (rt_) rt_->TrackResource(t);
+        vramSrcBDummyTex_ = t;
+    }
+    return vramSrcBDummyTex_;
+}
+
 bool MetalPresenter::EncodeDirectCapturePass(FramePacket& pkt,
                                              const DirectVramCaptureInfo& cap,
                                              const DirectScreenBinding* capBind,
                                              bool barrierAfterCompose) {
-    if (!cap.active || cap.writeBlock >= 4u || !cap.tex3D || cap.width == 0 || cap.height == 0) {
+    if (!cap.active || cap.writeBlock >= 4u || cap.width == 0 || cap.height == 0) {
+        return false;
+    }
+    if (cap.srcMode != 1u && !cap.tex3D) {
         return false;
     }
     const int b = int(cap.writeBlock);
-    id<MTLTexture> dstTex = EnsureVramCaptureTex(b, cap.width, cap.height);
+    id<MTLTexture> bankTex = EnsureVramCaptureTex(b, cap.width, cap.height);
     id<MTLBuffer> nativeBuf = vramNative5551Buf_[b];
-    if (!dstTex || !nativeBuf) return false;
+    if (!bankTex || !nativeBuf) return false;
 
-    if (cap.src3DOnly) {
-        if (!capture3DCopyPso_) return false;
+    id<MTLTexture> dstTex = bankTex;
+
+    if (cap.srcMode == 0u) {
+        if (cap.src3DOnly) {
+            if (!capture3DCopyPso_) return false;
+            NdsPresentUniforms u{};
+            u.screenRect[0] = -1.0f;
+            u.screenRect[1] = -1.0f;
+            u.screenRect[2] = 2.0f;
+            u.screenRect[3] = 2.0f;
+            u.srcTexSize[0] = float(cap.width);
+            u.srcTexSize[1] = float(cap.height);
+            u.dstPixelSize[0] = float(cap.width);
+            u.dstPixelSize[1] = float(cap.height);
+#if DM_HAS_METAL4_SDK
+            if (pkt.useMetal4 && pkt.m4CmdBuf) {
+                if (@available(iOS 26.0, *)) {
+                    MTL4RenderPassDescriptor* rp = [MTL4RenderPassDescriptor new];
+                    rp.colorAttachments[0].texture = dstTex;
+                    rp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+                    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+                    id<MTL4RenderCommandEncoder> enc =
+                        [static_cast<id<MTL4CommandBuffer>>(pkt.m4CmdBuf) renderCommandEncoderWithDescriptor:rp];
+                    if (enc) {
+                        enc.label = @"DesmumeMetal.DirectCap3DOnly4";
+                        if (barrierAfterCompose) {
+                            [enc barrierAfterQueueStages:MTLStageFragment
+                                            beforeStages:MTLStageFragment
+                                       visibilityOptions:MTL4VisibilityOptionDevice];
+                        }
+                        UniformSlice sl = rt_->AllocUniform(pkt.slotIndex, sizeof(u));
+                        if (sl.cpuPtr) {
+                            std::memcpy(sl.cpuPtr, &u, sizeof(u));
+                            [enc setRenderPipelineState:capture3DCopyPso_];
+                            id<MTL4ArgumentTable> tv = pkt.m4ArgTableV;
+                            id<MTL4ArgumentTable> tf = pkt.m4ArgTableF;
+                            [enc setArgumentTable:tv atStages:MTLRenderStageVertex];
+                            [enc setArgumentTable:tf atStages:MTLRenderStageFragment];
+                            [tv setAddress:sl.gpuAddress atIndex:0];
+                            [tf setTexture:cap.tex3D.gpuResourceID atIndex:0];
+                            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+                        }
+                        [enc barrierAfterStages:MTLStageFragment
+                              beforeQueueStages:(MTLStageDispatch | MTLStageFragment)
+                              visibilityOptions:MTL4VisibilityOptionDevice];
+                        [enc endEncoding];
+                    }
+                }
+            } else
+#endif
+            if (pkt.m3CmdBuf) {
+                MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+                rp.colorAttachments[0].texture = dstTex;
+                rp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+                rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+                id<MTLRenderCommandEncoder> enc = [pkt.m3CmdBuf renderCommandEncoderWithDescriptor:rp];
+                if (enc) {
+                    enc.label = @"DesmumeMetal.DirectCap3DOnly3";
+                    [enc setRenderPipelineState:capture3DCopyPso_];
+                    [enc setVertexBytes:&u length:sizeof(u) atIndex:0];
+                    [enc setFragmentTexture:cap.tex3D atIndex:0];
+                    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+                    [enc endEncoding];
+                }
+            }
+        } else {
+            if (!capBind || !capBind->active || !directPrecompPso_) return false;
+            // Note: EncodeDirectPrecompPass with ignoreMasterBrightness=true matches DS pre-MasterBright DISPCAPCNT,
+            // and barrierBeforeFragment inserts the queue barrier inside the render encoder when Compose read this bank.
+            EncodeDirectPrecompPass(pkt, dstTex, *capBind, true, barrierAfterCompose);
+        }
+    } else {
+        // CaptureSrc == 1 (SrcB VRAM only) or CaptureSrc == 2/3 (SrcA + SrcB VRAM blend)
+        if (!captureBlendPso_) return false;
+        const bool needDisplayBind = (cap.srcMode == 2u && !cap.src3DOnly);
+        if (needDisplayBind && (!capBind || !capBind->active)) return false;
+
+        const bool readGpuAvailable =
+            !cap.readIsBlank && cap.readIsGpu && cap.readBlock < 4u &&
+            vramCaptureHasData_[cap.readBlock] && vramCaptureTex_[cap.readBlock] != nil;
+        const bool selfFeedback = readGpuAvailable && (int(cap.readBlock) == b);
+
+        id<MTLTexture> srcBGpuTex = nil;
+        id<MTLTexture> srcBNatTex = EnsureVramSrcBDummyTex();
+        uint32_t srcBMode = 2u; // 0=GPU RGBA8, 1=Native 256x192 R16Uint, 2=Blank
+        if (readGpuAvailable) {
+            srcBGpuTex = vramCaptureTex_[cap.readBlock];
+            srcBMode = 0u;
+            vramCaptureIdleFrames_[cap.readBlock] = 0;
+        } else if (!cap.readIsBlank && cap.srcBNative16) {
+            const int rIdx = int(vramSrcBRingIdx_ & 1u);
+            vramSrcBRingIdx_++;
+            id<MTLTexture> natTex = EnsureVramSrcBNativeTex(rIdx);
+            if (!natTex) return false;
+            [natTex replaceRegion:MTLRegionMake2D(0, 0, 256, 192)
+                      mipmapLevel:0
+                        withBytes:cap.srcBNative16
+                      bytesPerRow:256u * sizeof(uint16_t)];
+            srcBNatTex = natTex;
+            srcBMode = 1u;
+            vramSrcBIdleFrames_ = 0;
+        }
+
+        if (selfFeedback) {
+            dstTex = EnsureVramCaptureScratchTex(cap.width, cap.height);
+            if (!dstTex) return false;
+            vramCaptureScratchIdleFrames_ = 0;
+        }
+
+        // Bind valid non-aliasing dummy textures for unused slots so Metal 4/3 validation stays clean.
+        id<MTLTexture> dummyTex = cap.tex3D ?: srcBGpuTex;
+        if (!dummyTex) {
+            if (!EnsureDirectUploadRing(2)) return false;
+            dummyTex = directUnderTex_[2][0];
+        }
+        id<MTLTexture> bindTex3D = cap.tex3D ?: dummyTex;
+        id<MTLTexture> bindUnder = (needDisplayBind && capBind->underTex) ? capBind->underTex : dummyTex;
+        id<MTLTexture> bindOver  = (needDisplayBind && capBind->overTex) ? capBind->overTex : dummyTex;
+        id<MTLBuffer>  bindLines = (needDisplayBind && capBind->lineBuf) ? capBind->lineBuf : nil;
+        if (!bindLines) {
+            if (!EnsureDirectUploadRing(2)) return false;
+            bindLines = directLineBuf_[2][0];
+        }
+        if (!srcBGpuTex) {
+            srcBGpuTex = dummyTex;
+        }
+        if (!srcBNatTex || !bindTex3D || !bindUnder || !bindOver || !bindLines) return false;
+
         NdsPresentUniforms u{};
         u.screenRect[0] = -1.0f;
         u.screenRect[1] = -1.0f;
@@ -1026,6 +1253,16 @@ bool MetalPresenter::EncodeDirectCapturePass(FramePacket& pkt,
         u.srcTexSize[1] = float(cap.height);
         u.dstPixelSize[0] = float(cap.width);
         u.dstPixelSize[1] = float(cap.height);
+        u.postFilter = NEO_NDS_POST_NEAREST;
+        u.isRgb555Input = 2u; // Skip MasterBrightness for pre-MasterBright DISPCAPCNT
+
+        NdsCaptureBlendUniforms cb{};
+        cb.mode = cap.srcMode;
+        cb.srcAIs3DOnly = cap.src3DOnly ? 1u : 0u;
+        cb.srcBIsNative16 = srcBMode;
+        cb.eva = std::min<uint32_t>(cap.eva, 16u);
+        cb.evb = std::min<uint32_t>(cap.evb, 16u);
+
 #if DM_HAS_METAL4_SDK
         if (pkt.useMetal4 && pkt.m4CmdBuf) {
             if (@available(iOS 26.0, *)) {
@@ -1036,22 +1273,31 @@ bool MetalPresenter::EncodeDirectCapturePass(FramePacket& pkt,
                 id<MTL4RenderCommandEncoder> enc =
                     [static_cast<id<MTL4CommandBuffer>>(pkt.m4CmdBuf) renderCommandEncoderWithDescriptor:rp];
                 if (enc) {
-                    enc.label = @"DesmumeMetal.DirectCap3DOnly4";
-                    if (barrierAfterCompose) {
+                    enc.label = (cap.srcMode == 1u) ? @"DesmumeMetal.DirectCapVram4" : @"DesmumeMetal.DirectCapBlend4";
+                    if (barrierAfterCompose || selfFeedback) {
                         [enc barrierAfterQueueStages:MTLStageFragment
                                         beforeStages:MTLStageFragment
                                    visibilityOptions:MTL4VisibilityOptionDevice];
                     }
-                    UniformSlice sl = rt_->AllocUniform(pkt.slotIndex, sizeof(u));
-                    if (sl.cpuPtr) {
-                        std::memcpy(sl.cpuPtr, &u, sizeof(u));
-                        [enc setRenderPipelineState:capture3DCopyPso_];
+                    UniformSlice slU = rt_->AllocUniform(pkt.slotIndex, sizeof(u));
+                    UniformSlice slCb = rt_->AllocUniform(pkt.slotIndex, sizeof(cb));
+                    if (slU.cpuPtr && slCb.cpuPtr) {
+                        std::memcpy(slU.cpuPtr, &u, sizeof(u));
+                        std::memcpy(slCb.cpuPtr, &cb, sizeof(cb));
+                        [enc setRenderPipelineState:captureBlendPso_];
                         id<MTL4ArgumentTable> tv = pkt.m4ArgTableV;
                         id<MTL4ArgumentTable> tf = pkt.m4ArgTableF;
                         [enc setArgumentTable:tv atStages:MTLRenderStageVertex];
                         [enc setArgumentTable:tf atStages:MTLRenderStageFragment];
-                        [tv setAddress:sl.gpuAddress atIndex:0];
-                        [tf setTexture:cap.tex3D.gpuResourceID atIndex:0];
+                        [tv setAddress:slU.gpuAddress atIndex:0];
+                        [tf setAddress:slU.gpuAddress atIndex:0];
+                        [tf setAddress:bindLines.gpuAddress atIndex:1];
+                        [tf setAddress:slCb.gpuAddress atIndex:2];
+                        [tf setTexture:bindTex3D.gpuResourceID atIndex:0];
+                        [tf setTexture:bindUnder.gpuResourceID atIndex:1];
+                        [tf setTexture:bindOver.gpuResourceID atIndex:2];
+                        [tf setTexture:srcBGpuTex.gpuResourceID atIndex:3];
+                        [tf setTexture:srcBNatTex.gpuResourceID atIndex:4];
                         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
                     }
                     [enc barrierAfterStages:MTLStageFragment
@@ -1069,19 +1315,26 @@ bool MetalPresenter::EncodeDirectCapturePass(FramePacket& pkt,
             rp.colorAttachments[0].storeAction = MTLStoreActionStore;
             id<MTLRenderCommandEncoder> enc = [pkt.m3CmdBuf renderCommandEncoderWithDescriptor:rp];
             if (enc) {
-                enc.label = @"DesmumeMetal.DirectCap3DOnly3";
-                [enc setRenderPipelineState:capture3DCopyPso_];
+                enc.label = (cap.srcMode == 1u) ? @"DesmumeMetal.DirectCapVram3" : @"DesmumeMetal.DirectCapBlend3";
+                [enc setRenderPipelineState:captureBlendPso_];
                 [enc setVertexBytes:&u length:sizeof(u) atIndex:0];
-                [enc setFragmentTexture:cap.tex3D atIndex:0];
+                [enc setFragmentBytes:&u length:sizeof(u) atIndex:0];
+                [enc setFragmentBuffer:bindLines offset:0 atIndex:1];
+                [enc setFragmentBytes:&cb length:sizeof(cb) atIndex:2];
+                [enc setFragmentTexture:bindTex3D atIndex:0];
+                [enc setFragmentTexture:bindUnder atIndex:1];
+                [enc setFragmentTexture:bindOver atIndex:2];
+                [enc setFragmentTexture:srcBGpuTex atIndex:3];
+                [enc setFragmentTexture:srcBNatTex atIndex:4];
                 [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
                 [enc endEncoding];
             }
         }
-    } else {
-        if (!capBind || !capBind->active || !directPrecompPso_) return false;
-        // Note: EncodeDirectPrecompPass with ignoreMasterBrightness=true matches DS pre-MasterBright DISPCAPCNT,
-        // and barrierBeforeFragment inserts the queue barrier inside the render encoder when Compose read this bank.
-        EncodeDirectPrecompPass(pkt, dstTex, *capBind, true, barrierAfterCompose);
+
+        if (selfFeedback) {
+            std::swap(vramCaptureTex_[b], vramCaptureScratchTex_);
+            dstTex = vramCaptureTex_[b];
+        }
     }
 
     // Reduce captured GPU VRAM texture to native 256x192 RGBA5551 (96 KiB, <0.03 ms) for MMU.ARM9_LCD fidelity.
@@ -2132,15 +2385,17 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
 
         // Upload capture-only 2D planes when DISPCAPCNT SrcA==0 does not reuse an already uploaded screen slot
         const DirectVramCaptureInfo& capInfo = frame.directCapture;
+        const bool capHasSrcA = (capInfo.srcMode != 1u);
         const bool runDirectCapture = capInfo.active && capInfo.writeBlock < 4u &&
-                                      capInfo.tex3D != nil && capInfo.width > 0 && capInfo.height > 0;
+                                      (!capHasSrcA || capInfo.tex3D != nil) &&
+                                      capInfo.width > 0 && capInfo.height > 0;
         const DirectScreenBinding* capBindPtr = nullptr;
         if (runDirectCapture) {
-            if (capInfo.slot3D >= 0 && capInfo.readyEventVal3D > 0) {
+            if (capHasSrcA && capInfo.slot3D >= 0 && capInfo.readyEventVal3D > 0) {
                 wait3dSlot = capInfo.slot3D;
                 wait3dReadyVal = capInfo.readyEventVal3D;
             }
-            if (!capInfo.src3DOnly) {
+            if (capHasSrcA && !capInfo.src3DOnly) {
                 if (capInfo.reuseScreenSlot >= 0 && capInfo.reuseScreenSlot <= 1 &&
                     directBind[capInfo.reuseScreenSlot].active &&
                     directBind[capInfo.reuseScreenSlot].tex3D == capInfo.tex3D) {
@@ -2154,9 +2409,12 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                 }
             }
         }
-        // Reclaim idle GPU VRAM capture banks after 180 frames (~3s) so RAM returns to baseline after flyovers.
+        // Reclaim idle GPU VRAM capture banks & auxiliary blend scratch after 180 frames (~3s).
         for (int b = 0; b < 4; ++b) {
-            const bool activeThisFrame = composeReadVramBank[b] || (runDirectCapture && int(capInfo.writeBlock) == b);
+            const bool activeThisFrame =
+                composeReadVramBank[b] ||
+                (runDirectCapture && (int(capInfo.writeBlock) == b ||
+                                      (capInfo.srcMode != 0u && capInfo.readIsGpu && !capInfo.readIsBlank && int(capInfo.readBlock) == b)));
             if (activeThisFrame) {
                 vramCaptureIdleFrames_[b] = 0;
             } else if (vramCaptureTex_[b] != nil) {
@@ -2165,6 +2423,32 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                     (!rt_ || rt_->IsTimelineComplete(vramCaptureTimelineVal_[b]))) {
                     ReleaseVramCaptureBank(b);
                 }
+            }
+        }
+        if (vramCaptureScratchTex_ != nil) {
+            const bool scratchUsed = runDirectCapture && capInfo.srcMode != 0u &&
+                                     capInfo.readIsGpu && !capInfo.readIsBlank &&
+                                     capInfo.readBlock == capInfo.writeBlock;
+            if (scratchUsed) {
+                vramCaptureScratchIdleFrames_ = 0;
+            } else if (++vramCaptureScratchIdleFrames_ > 180u) {
+                if (rt_) rt_->UntrackAndDeferRelease(vramCaptureScratchTex_);
+                vramCaptureScratchTex_ = nil;
+                vramCaptureScratchW_ = vramCaptureScratchH_ = 0;
+                vramCaptureScratchIdleFrames_ = 0;
+            }
+        }
+        if (vramSrcBNativeTex_[0] != nil || vramSrcBNativeTex_[1] != nil) {
+            const bool natSrcBUsed = runDirectCapture && capInfo.srcMode != 0u &&
+                                     !capInfo.readIsGpu && !capInfo.readIsBlank && capInfo.srcBNative16 != nullptr;
+            if (natSrcBUsed) {
+                vramSrcBIdleFrames_ = 0;
+            } else if (++vramSrcBIdleFrames_ > 180u) {
+                for (int i = 0; i < 2; ++i) {
+                    if (vramSrcBNativeTex_[i] && rt_) rt_->UntrackAndDeferRelease(vramSrcBNativeTex_[i]);
+                    vramSrcBNativeTex_[i] = nil;
+                }
+                vramSrcBIdleFrames_ = 0;
             }
         }
         outMetrics.uploadMs = (CACurrentMediaTime() - upT0) * 1000.0;

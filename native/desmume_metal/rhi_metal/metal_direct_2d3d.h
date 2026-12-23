@@ -61,14 +61,18 @@ typedef struct RbMetalDirectPlane {
 } RbMetalDirectPlane;
 
 typedef struct RbMetalDirect2D3DState {
-    uint8_t  enabled;           // Set by DesmumeMetalCore when GPU3D_METAL & scale >= 2
-    uint8_t  rendererReady;     // Set by MetalRender3D once a valid 3D texture exists
-    uint8_t  fallbackCooldown;  // Stay on CPU for N frames after a mid-frame abort
-    uint8_t  captureActive;     // Current frame runs GPU-Direct DISPCAPCNT -> vramCaptureTex_[captureWriteBlock]
-    uint8_t  captureSrc3DOnly;  // 0 = Display only (engine[0] 2D+3D), 1 = 3D only (raw tex3D preserving alpha)
-    uint8_t  captureWriteBlock; // 0..3 (VRAM bank A..D)
-    uint8_t  pad0;
-    uint8_t  pad1;
+    uint8_t  enabled;            // Set by DesmumeMetalCore when GPU3D_METAL & scale >= 2
+    uint8_t  rendererReady;      // Set by MetalRender3D once a valid 3D texture exists
+    uint8_t  fallbackCooldown;   // Stay on CPU for N frames after a mid-frame abort
+    uint8_t  captureActive;      // Current frame runs GPU-Direct DISPCAPCNT -> vramCaptureTex_[captureWriteBlock]
+    uint8_t  captureSrcMode;     // 0 = SrcA only, 1 = SrcB (VRAM) only, 2 = SrcA + SrcB (VRAM blend)
+    uint8_t  captureSrc3DOnly;   // 0 = Display (engine[0] 2D+3D), 1 = 3D only (raw tex3D preserving alpha)
+    uint8_t  captureWriteBlock;  // 0..3 (VRAM bank A..D)
+    uint8_t  captureReadBlock;   // 0..3 (DISPCNT.VRAM_Block for SrcB)
+    uint8_t  captureReadIsGpu;   // 1 = SrcB reads vramCaptureTex_[captureReadBlock], 0 = native 16-bit LCDC VRAM
+    uint8_t  captureReadIsBlank; // 1 = SrcB bank purpose != LCDC (blank 0x0000)
+    uint8_t  captureEva;         // Clamped DISPCAPCNT.EVA (0..16)
+    uint8_t  captureEvb;         // Clamped DISPCAPCNT.EVB (0..16)
 
     uint8_t  vramGpuValid[4];   // 1 = MetalPresenter holds valid high-res vramCaptureTex_[b]
     uint8_t  vramNativeDirty[4];// 1 = MetalPresenter has pending 256x192 5551 native copy for MMU.ARM9_LCD
