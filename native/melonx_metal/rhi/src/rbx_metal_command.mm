@@ -3939,9 +3939,10 @@ id<MTLBuffer> EnsureSampArgBufferLocked(
     }
     uint64_t sBytes = static_cast<uint64_t>(rec.count) * sizeof(uint64_t);
     if (sBytes == 0ull || sBytes > rbx_metal::DeviceMaxBufferLengthLocked(ctx)) return nil;
-    rec.sampArgBuffer = [ctx->device newBufferWithLength:static_cast<NSUInteger>(sBytes)
-                                                options:MTLResourceStorageModeShared];
+    uint64_t sampHeapId = 0ull;
+    rec.sampArgBuffer = rbx_metal::AllocateSmallSharedHeapBufferLocked(ctx, sBytes, &sampHeapId);
     if (!rec.sampArgBuffer) return nil;
+    rec.sampArgHeapId = sampHeapId;
     rec.sampArgBufferGpuAddr = static_cast<uint64_t>([rec.sampArgBuffer gpuAddress]);
     uint64_t dummyId = 0ull;
     if (ctx->dummySampler) {
@@ -3952,7 +3953,6 @@ id<MTLBuffer> EnsureSampArgBufferLocked(
     for (uint32_t k = 0u; k < rec.count; ++k) {
         sw[k] = dummyId;
     }
-    rbx_metal::TrackResidencyResourceLocked(ctx, rec.sampArgBuffer);
     rec.bufferBytes += sBytes;
     ctx->argumentBuffersBytes += sBytes;
     rbx_metal::UpdatePeakAllocated(ctx);
@@ -3967,11 +3967,11 @@ id<MTLBuffer> EnsureCombinedArgBufferLocked(
     uint64_t cBytes = static_cast<uint64_t>(rec.count) * 2ull * sizeof(uint64_t);
     if (cBytes == 0ull || cBytes > rbx_metal::DeviceMaxBufferLengthLocked(ctx)) return nil;
     if (!rec.combinedArgBuffer) {
-        rec.combinedArgBuffer = [ctx->device newBufferWithLength:static_cast<NSUInteger>(cBytes)
-                                                        options:MTLResourceStorageModeShared];
+        uint64_t combHeapId = 0ull;
+        rec.combinedArgBuffer = rbx_metal::AllocateSmallSharedHeapBufferLocked(ctx, cBytes, &combHeapId);
         if (!rec.combinedArgBuffer) return nil;
+        rec.combinedArgHeapId = combHeapId;
         rec.combinedArgBufferGpuAddr = static_cast<uint64_t>([rec.combinedArgBuffer gpuAddress]);
-        rbx_metal::TrackResidencyResourceLocked(ctx, rec.combinedArgBuffer);
         rec.bufferBytes += cBytes;
         ctx->argumentBuffersBytes += cBytes;
         rbx_metal::UpdatePeakAllocated(ctx);
@@ -4041,22 +4041,29 @@ id<MTLBuffer> EnsureStridedCombinedBufferLocked(
             auto &victim = rec.combinedStridedBuffers.front();
             if (victim.buffer) {
                 uint64_t vLen = static_cast<uint64_t>([victim.buffer length]);
-                rbx_metal::UntrackResidencyResourceLocked(ctx, victim.buffer, vLen);
-                rbx_metal::DeferObjectRetirementLocked(ctx, victim.buffer);
+                uint64_t completedSeq = ctx->asyncState
+                    ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
+                    : 0ull;
+                uint64_t committedSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire);
+                bool m4Busy = ctx->useMetal4Commands && !rbx_metal::IsMetal4QueueIdleLocked(ctx);
+                bool inUse = rbx_metal::HasActiveCmdLocked(ctx) ||
+                             rbx_metal::HasPendingPreloadLocked(ctx) ||
+                             (completedSeq < committedSeq) ||
+                             m4Busy;
+                rbx_metal::ReleaseHeapOrResidencyBufferLocked(ctx, victim.buffer, victim.heapId, vLen, inUse);
                 rec.bufferBytes -= std::min(rec.bufferBytes, vLen);
                 ctx->argumentBuffersBytes -= std::min(ctx->argumentBuffersBytes, vLen);
             }
             rec.combinedStridedBuffers.erase(rec.combinedStridedBuffers.begin());
         }
-        id<MTLBuffer> buf = [ctx->device newBufferWithLength:static_cast<NSUInteger>(sBytes)
-                                                    options:MTLResourceStorageModeShared];
+        uint64_t bufHeapId = 0ull;
+        id<MTLBuffer> buf = rbx_metal::AllocateSmallSharedHeapBufferLocked(ctx, sBytes, &bufHeapId);
         if (!buf) return nil;
         uint64_t bufGpuAddr = static_cast<uint64_t>([buf gpuAddress]);
-        rbx_metal::TrackResidencyResourceLocked(ctx, buf);
         rec.bufferBytes += sBytes;
         ctx->argumentBuffersBytes += sBytes;
         rbx_metal::UpdatePeakAllocated(ctx);
-        rec.combinedStridedBuffers.push_back({stride, 0u, buf, bufGpuAddr});
+        rec.combinedStridedBuffers.push_back({stride, 0u, buf, bufGpuAddr, bufHeapId});
         entry = &rec.combinedStridedBuffers.back();
     }
     if (entry->version != rec.dataVersion) {

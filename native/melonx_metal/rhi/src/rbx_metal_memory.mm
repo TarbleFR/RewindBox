@@ -1105,6 +1105,93 @@ bool EncodeTranscodeBcBufferToTextureLocked(
 
 namespace rbx_metal {
 
+id<MTLBuffer> AllocateSmallSharedHeapBufferLocked(
+    DeviceContext *ctx,
+    uint64_t sizeBytes,
+    uint64_t *outHeapId) {
+    if (outHeapId) *outHeapId = 0ull;
+    if (!ctx || sizeBytes == 0ull || sizeBytes > DeviceMaxBufferLengthLocked(ctx)) {
+        return nil;
+    }
+    const MTLResourceOptions opts = MTLResourceStorageModeShared;
+    if (sizeBytes <= kSmallSharedBufferMaxBytes) {
+        MTLSizeAndAlign sa = [ctx->device heapBufferSizeAndAlignWithLength:static_cast<NSUInteger>(sizeBytes)
+                                                                  options:opts];
+        uint64_t heapId = 0ull;
+        id<MTLHeap> heap = EnsureHeapLocked(
+            ctx,
+            HeapClass::SmallSharedBuffer,
+            static_cast<uint64_t>(sa.size),
+            static_cast<uint64_t>(sa.align),
+            kSmallSharedBufferHeapBytes,
+            MTLStorageModeShared,
+            &heapId);
+        if (heap) {
+            id<MTLBuffer> buf = [heap newBufferWithLength:static_cast<NSUInteger>(sizeBytes) options:opts];
+            if (buf) {
+                auto hit = ctx->heaps.find(heapId);
+                if (hit != ctx->heaps.end()) {
+                    hit->second.activeAllocations++;
+                }
+                if (outHeapId) *outHeapId = heapId;
+                return buf;
+            }
+        }
+    }
+    id<MTLBuffer> buf = [ctx->device newBufferWithLength:static_cast<NSUInteger>(sizeBytes) options:opts];
+    if (buf) {
+        TrackResidencyResourceLocked(ctx, buf);
+    }
+    return buf;
+}
+
+void ReleaseHeapOrResidencyBufferLocked(
+    DeviceContext *ctx,
+    id<MTLBuffer> buf,
+    uint64_t heapId,
+    uint64_t sizeBytes,
+    bool inUse) {
+    if (!ctx || !buf) return;
+    if (heapId != 0ull) {
+        auto hit = ctx->heaps.find(heapId);
+        if (hit != ctx->heaps.end() && hit->second.activeAllocations > 0u) {
+            if (inUse) {
+                uint64_t holdSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+                hit->second.lastUsedCmdSeq = std::max(hit->second.lastUsedCmdSeq, holdSeq);
+                uint64_t holdM4 = NextRetireM4TickLocked(ctx);
+                hit->second.lastUsedM4Tick = std::max(hit->second.lastUsedM4Tick, holdM4);
+            }
+            hit->second.activeAllocations--;
+            if (hit->second.activeAllocations == 0u && !inUse) {
+                ReclaimExcessEmptyHeapsLocked(ctx, hit->second.heapClass);
+            }
+        }
+        if (inUse) {
+            DeferObjectRetirementLocked(ctx, buf);
+        }
+        return;
+    }
+    if (inUse) {
+        UntrackResidencyResourceLocked(ctx, buf, sizeBytes);
+        DeferObjectRetirementLocked(ctx, buf);
+    } else if (@available(iOS 18.0, macOS 15.0, *)) {
+        if (ctx->residencySet) {
+            const void *key = (__bridge const void *)buf;
+            auto rit = ctx->residencyRefcounts.find(key);
+            if (rit != ctx->residencyRefcounts.end()) {
+                if (rit->second > 1u) {
+                    rit->second--;
+                } else {
+                    ctx->residencyRefcounts.erase(rit);
+                    [(id<MTLResidencySet>)ctx->residencySet removeAllocation:buf];
+                    ctx->residencyPendingRemovedBytes += sizeBytes;
+                    ctx->residencyPendingRemovedCount++;
+                }
+            }
+        }
+    }
+}
+
 void ReclaimRetiredEmptyHeapsLocked(DeviceContext *ctx) {
     if (!ctx || ctx->heaps.size() <= 3u) return;
     uint64_t completedSeq = ctx->asyncState

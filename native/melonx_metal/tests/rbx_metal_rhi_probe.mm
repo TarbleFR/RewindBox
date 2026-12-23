@@ -7292,6 +7292,53 @@ int main() {
         rbx_metal_shader_destroy(dev, fs53);
     }
 
+    // 54. ResourceArray argument buffers are suballocated from SmallSharedBuffer MTLHeap
+    //     so churning 256 arrays keeps MTLResidencySet entry count (rset=) flat.
+    {
+        auto parseRsetCount = [](const char *text, unsigned long *outVal) -> bool {
+            const char *p = std::strstr(text, "rset=");
+            if (!p) return false;
+            char *endp = nullptr;
+            unsigned long v = std::strtoul(p + 5, &endp, 10);
+            if (endp == p + 5) return false;
+            *outVal = v;
+            return true;
+        };
+        char sum54Before[1024]{};
+        char sum54After[1024]{};
+        unsigned long rset0 = 0ul, rset1 = 0ul;
+        CHECK(rbx_metal_format_memory_summary(dev, sum54Before, sizeof(sum54Before)) > 0 &&
+              parseRsetCount(sum54Before, &rset0), "54 summary before missing rset=");
+
+        rbx_metal_resource_array_t kept54[16]{};
+        rbx_metal_texture_t tex54[2] = { rtTex, rtTex };
+        rbx_metal_sampler_t samp54[2] = { sampler, sampler };
+        for (uint32_t i = 0u; i < 256u; ++i) {
+            rbx_metal_resource_array_t arr54 = 0u;
+            CHECK(rbx_metal_resource_array_create(dev, 32u, 0u, 0u, &arr54) == RBX_METAL_OK && arr54 != 0u,
+                  "54 resource_array_create failed");
+            CHECK(rbx_metal_resource_array_set_textures(dev, arr54, 0u, 2u, tex54) == RBX_METAL_OK,
+                  "54 set_textures failed");
+            CHECK(rbx_metal_resource_array_set_samplers(dev, arr54, 0u, 2u, samp54) == RBX_METAL_OK,
+                  "54 set_samplers failed");
+            if (i < 16u) {
+                kept54[i] = arr54;
+            } else {
+                rbx_metal_resource_array_destroy(dev, arr54);
+            }
+        }
+
+        CHECK(rbx_metal_format_memory_summary(dev, sum54After, sizeof(sum54After)) > 0 &&
+              parseRsetCount(sum54After, &rset1), "54 summary after missing rset=");
+        CHECK(rset1 <= rset0 + 4ul,
+              "54 ResourceArray heap suballocation did not keep rset flat");
+
+        for (uint32_t i = 0u; i < 16u; ++i) {
+            rbx_metal_resource_array_destroy(dev, kept54[i]);
+        }
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "54 flush failed");
+    }
+
     char summary[1024]{};
     CHECK(rbx_metal_format_memory_summary(dev, summary, sizeof(summary)) > 0, "format_memory_summary failed");
     uint32_t featFlags = rbx_metal_device_get_feature_flags(dev);

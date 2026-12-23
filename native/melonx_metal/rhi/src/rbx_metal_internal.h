@@ -555,15 +555,19 @@ struct StridedCombinedBuffer {
     uint64_t version = 0u;
     id<MTLBuffer> buffer = nil;
     uint64_t gpuAddr = 0ull;
+    uint64_t heapId = 0ull;
 };
 
 struct ResourceArrayRecord {
     id<MTLBuffer> texArgBuffer = nil;
     uint64_t texArgBufferGpuAddr = 0ull;
+    uint64_t texArgHeapId = 0ull;
     id<MTLBuffer> sampArgBuffer = nil;
     uint64_t sampArgBufferGpuAddr = 0ull;
+    uint64_t sampArgHeapId = 0ull;
     id<MTLBuffer> combinedArgBuffer = nil;
     uint64_t combinedArgBufferGpuAddr = 0ull;
+    uint64_t combinedArgHeapId = 0ull;
     std::vector<StridedCombinedBuffer> combinedStridedBuffers;
     uint32_t count = 0;
     uint32_t maxPopulatedSlotEnd = 0;
@@ -1551,6 +1555,16 @@ id<MTLDepthStencilState> GetOrCreateDepthStencilStateLocked(
 void TrackResidencyResourceLocked(DeviceContext *ctx, id allocation);
 void UntrackResidencyResourceLocked(DeviceContext *ctx, id allocation, uint64_t bytes = 0);
 void CommitResidencyIfNeededLocked(DeviceContext *ctx, bool forceCommit = false);
+id<MTLBuffer> AllocateSmallSharedHeapBufferLocked(
+    DeviceContext *ctx,
+    uint64_t sizeBytes,
+    uint64_t *outHeapId);
+void ReleaseHeapOrResidencyBufferLocked(
+    DeviceContext *ctx,
+    id<MTLBuffer> buf,
+    uint64_t heapId,
+    uint64_t sizeBytes,
+    bool inUse);
 void NoteRingChunksCommittedLocked(DeviceContext *ctx, uint64_t cmdSeq, uint64_t m4Tick = 0ull);
 void ReclaimCompletedRingChunksLocked(DeviceContext *ctx, bool forceAll = false);
 void ReleaseRingPoolsLocked(

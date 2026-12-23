@@ -276,8 +276,8 @@ rbx_metal_status_t rbx_metal_resource_array_create(
             return RBX_METAL_ERR_OOM;
         }
 
-        id<MTLBuffer> texArgBuf = [ctx->device newBufferWithLength:static_cast<NSUInteger>(bufBytes)
-                                                          options:MTLResourceStorageModeShared];
+        uint64_t texHeapId = 0ull;
+        id<MTLBuffer> texArgBuf = rbx_metal::AllocateSmallSharedHeapBufferLocked(ctx, bufBytes, &texHeapId);
         if (!texArgBuf) return RBX_METAL_ERR_OOM;
 
         id<MTLTexture> placeholderTex = is_buffer
@@ -289,11 +289,10 @@ rbx_metal_status_t rbx_metal_resource_array_create(
             words[i] = dummyTexId;
         }
 
-        rbx_metal::TrackResidencyResourceLocked(ctx, texArgBuf);
-
         rbx_metal::ResourceArrayRecord rec;
         rec.texArgBuffer = texArgBuf;
         rec.texArgBufferGpuAddr = static_cast<uint64_t>([texArgBuf gpuAddress]);
+        rec.texArgHeapId = texHeapId;
         rec.count = count;
         rec.isImage = is_image;
         rec.isBuffer = is_buffer;
@@ -509,13 +508,13 @@ rbx_metal_status_t rbx_metal_resource_array_set_samplers(
         bool createdSampBuf = false;
         if (!rec.sampArgBuffer && anyNonNullSamp) {
             uint64_t sBytes = static_cast<uint64_t>(rec.count) * sizeof(uint64_t);
-            rec.sampArgBuffer = [ctx->device newBufferWithLength:static_cast<NSUInteger>(sBytes)
-                                                        options:MTLResourceStorageModeShared];
+            uint64_t sampHeapId = 0ull;
+            rec.sampArgBuffer = rbx_metal::AllocateSmallSharedHeapBufferLocked(ctx, sBytes, &sampHeapId);
             if (!rec.sampArgBuffer) return RBX_METAL_ERR_OOM;
+            rec.sampArgHeapId = sampHeapId;
             rec.sampArgBufferGpuAddr = static_cast<uint64_t>([rec.sampArgBuffer gpuAddress]);
             uint64_t *sw = static_cast<uint64_t *>([rec.sampArgBuffer contents]);
             for (uint32_t k = 0; k < rec.count; ++k) sw[k] = dummyId;
-            rbx_metal::TrackResidencyResourceLocked(ctx, rec.sampArgBuffer);
             rec.bufferBytes += sBytes;
             ctx->argumentBuffersBytes += sBytes;
             createdSampBuf = true;
@@ -579,22 +578,35 @@ void rbx_metal_resource_array_destroy(
         std::lock_guard<std::mutex> lock(ctx->mutex);
         auto it = ctx->resourceArrays.find(array);
         if (it == ctx->resourceArrays.end()) return;
+        uint64_t completedSeq = ctx->asyncState
+            ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
+            : 0ull;
+        uint64_t committedSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire);
+        bool m4Busy = ctx->useMetal4Commands && !rbx_metal::IsMetal4QueueIdleLocked(ctx);
+        bool inUse = rbx_metal::HasActiveCmdLocked(ctx) ||
+                     rbx_metal::HasPendingPreloadLocked(ctx) ||
+                     (completedSeq < committedSeq) ||
+                     m4Busy;
         if (it->second.texArgBuffer) {
-            rbx_metal::UntrackResidencyResourceLocked(ctx, it->second.texArgBuffer, [it->second.texArgBuffer length]);
-            rbx_metal::DeferObjectRetirementLocked(ctx, it->second.texArgBuffer);
+            rbx_metal::ReleaseHeapOrResidencyBufferLocked(
+                ctx, it->second.texArgBuffer, it->second.texArgHeapId,
+                static_cast<uint64_t>([it->second.texArgBuffer length]), inUse);
         }
         if (it->second.sampArgBuffer) {
-            rbx_metal::UntrackResidencyResourceLocked(ctx, it->second.sampArgBuffer, [it->second.sampArgBuffer length]);
-            rbx_metal::DeferObjectRetirementLocked(ctx, it->second.sampArgBuffer);
+            rbx_metal::ReleaseHeapOrResidencyBufferLocked(
+                ctx, it->second.sampArgBuffer, it->second.sampArgHeapId,
+                static_cast<uint64_t>([it->second.sampArgBuffer length]), inUse);
         }
         if (it->second.combinedArgBuffer) {
-            rbx_metal::UntrackResidencyResourceLocked(ctx, it->second.combinedArgBuffer, [it->second.combinedArgBuffer length]);
-            rbx_metal::DeferObjectRetirementLocked(ctx, it->second.combinedArgBuffer);
+            rbx_metal::ReleaseHeapOrResidencyBufferLocked(
+                ctx, it->second.combinedArgBuffer, it->second.combinedArgHeapId,
+                static_cast<uint64_t>([it->second.combinedArgBuffer length]), inUse);
         }
         for (const auto &sb : it->second.combinedStridedBuffers) {
             if (sb.buffer) {
-                rbx_metal::UntrackResidencyResourceLocked(ctx, sb.buffer, [sb.buffer length]);
-                rbx_metal::DeferObjectRetirementLocked(ctx, sb.buffer);
+                rbx_metal::ReleaseHeapOrResidencyBufferLocked(
+                    ctx, sb.buffer, sb.heapId,
+                    static_cast<uint64_t>([sb.buffer length]), inUse);
             }
         }
         ctx->argumentBuffersBytes -= std::min(ctx->argumentBuffersBytes, it->second.bufferBytes);
