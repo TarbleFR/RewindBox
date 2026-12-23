@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
   "release": "beetle-psx-10e4b0c6-lot30",
-  "run": 51267797231,
-  "job": 158365048399,
+  "run": 51379843971,
+  "job": 158746420972,
   "attempt": 1,
   "workflow": ".github/workflows/beetle-metal-core.yml",
-  "artifact": 17636190327,
-  "name": "BeetleMetalCore-f18af6baa47c87730d97509384737c49467e90f2",
-  "bytes": 1892564,
-  "sha256": "bb5194dae521a46e9681ff35afcb2f3c4c966c58a1897d3e1bde81472f168b38",
-  "expiresAt": "2027-01-06T06:42:42Z",
+  "artifact": 17681224340,
+  "name": "BeetleMetalCore-08066e0c40b9431971ffdee34e29142ec19ac6f6",
+  "bytes": 1902857,
+  "sha256": "eb0be7edb73aef347dfed92344780cff424e72e8f84d8db478d78dbba811e1b9",
+  "expiresAt": "2027-01-06T16:24:23Z",
   "image": "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "e147d689235a38c920cb5f7bfd0ca849a17f48aadc3b7e2be61ebe1644c02492",
-      "bytes": 10265920
+      "sha256": "662c781cac158a9fc4c466004260143833f39f575f7f152aa1936e7a2c5b40be",
+      "bytes": 10265992
     }
   },
   "metallib": {
-    "sha256": "6ee0c21cfab02ede268f902a7a6e41762e56f02cb96032bfab599adf91cd9403",
-    "bytes": 334388
+    "sha256": "b7e48c3027f1e43948f2f5a75f911152be0e1e4bff687a80fce2d827cc87e24b",
+    "bytes": 356498
   },
-  "packagedFingerprint": "a0aec4fd1bf8d49d4b81d82dbf1e89dc9e97583c25cb2506fc54e76968759f19",
+  "packagedFingerprint": "6da76ebf4d82f374a5d17096519da47e9f42d21221fb8a435e6f5ee3d6fa0992",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
-    "run": 51180025350,
-    "artifact": 17598946788,
-    "packagedFingerprint": "fda9aa46537ac7f971265e4bf7d35292f861bea3a0653152084a2eca552f89d1",
-    "reason": "Segment 45 fix: release _stateMutex before dispatch_semaphore_wait in RBBeetleMetalDisplayPacer startWithTargetHz: (and capture startSem/stopSem under _stateMutex in pacerThreadMain) to eliminate the deterministic 500 ms EmuThread self-deadlock on ProMotion 120 Hz pacer startup (IPA 968 L37-L38 p99=508.21 ms)"
+    "run": 51267797231,
+    "artifact": 17636190327,
+    "packagedFingerprint": "a0aec4fd1bf8d49d4b81d82dbf1e89dc9e97583c25cb2506fc54e76968759f19",
+    "reason": "Frame Interpolation precision upgrade (898edd474 + e0cbbd17f + 08066e0c4): YCoCg chroma-luma pyramid + 4x4 sub-block parabolic sub-pixel MV refinement, bidirectional forward-backward occlusion/disocclusion confidence map + symmetric disocclusion synthesis, real PGXP 3D min-depth downsample to MetalFX FI, and 0.60x FI working resolution"
   }
 }
