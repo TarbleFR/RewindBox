@@ -252,15 +252,16 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         _currentPassHadSkippedDraw = false;
     }
 
-    private static bool IsSmallOrNon2DAttachment(MetalTexture rt)
+    private static bool IsNon2DAttachment(MetalTexture rt)
     {
-        if (rt.NativeWidth <= 256u || rt.NativeHeight <= 256u)
-        {
-            return true;
-        }
         return rt.Info.Width > 0 &&
                rt.Info.Target != Target.Texture2D &&
                rt.Info.Target != Target.Texture2DMultisample;
+    }
+
+    private static bool IsSmall2DAttachment(MetalTexture rt)
+    {
+        return rt.NativeWidth <= 256u || rt.NativeHeight <= 256u;
     }
 
     private bool ClassifyOffscreenFramebuffer(out bool isBoundedFirstFrameSceneRt)
@@ -271,7 +272,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         bool incomplete = false;
         bool allHadPrevPass = true;
         bool anyClearedWhole = false;
-        bool hasSmallOrNon2D = false;
+        bool hasNon2D = false;
+        bool hasSmall2D = false;
         bool hasSquareColor = false;
         int colorCount = 0;
 
@@ -298,9 +300,13 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             {
                 anyClearedWhole = true;
             }
-            if (IsSmallOrNon2DAttachment(rt))
+            if (IsNon2DAttachment(rt))
             {
-                hasSmallOrNon2D = true;
+                hasNon2D = true;
+            }
+            else if (IsSmall2DAttachment(rt))
+            {
+                hasSmall2D = true;
             }
             if (rt.NativeWidth == rt.NativeHeight)
             {
@@ -325,26 +331,41 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             {
                 anyClearedWhole = true;
             }
-            if (IsSmallOrNon2DAttachment(_depthStencilTarget))
+            if (IsNon2DAttachment(_depthStencilTarget))
             {
-                hasSmallOrNon2D = true;
+                hasNon2D = true;
+            }
+            else if (IsSmall2DAttachment(_depthStencilTarget))
+            {
+                hasSmall2D = true;
             }
         }
 
-        // Attachmentless (UAV/SSBO-only), uncleared/sub-tile (e.g. RVT page updates, partial shadow
-        // atlases, second-pass deferred lighting), small/non-2D (<=256px, cubemap, 3D, array, 1D LUT),
-        // square color targets (e.g. 264x264 / 512x512 / 1024x1024 UE4 RVT tile/atlas bakes), and
+        // Attachmentless (UAV/SSBO-only), non-2D targets (1D LUT, 3D volume, cubemap, array),
+        // square color targets (e.g. 256x256 / 512x512 / 1024x1024 UE4 RVT tile/atlas bakes), and
         // depthless multi-color-target passes (e.g. RVT BaseColor+Normal+Specular MRT bakes) must
-        // always compile synchronously so persistent cached tiles and lighting never drop to black.
+        // always compile synchronously so persistent cached tiles and LUTs never drop to black.
         bool isDepthlessColorMrt = colorCount >= 2 && !hasDepthTarget;
-        if (!anyAttachment || !anyClearedWhole || hasSmallOrNon2D || hasSquareColor || isDepthlessColorMrt)
+        if (!anyAttachment || hasNon2D || hasSquareColor || isDepthlessColorMrt)
         {
             return true;
         }
 
+        // Dynamic every-frame 2D non-square targets (scene GBuffers, HDR SceneColor, deferred lighting,
+        // decals, translucency, post-process/bloom mips, and depth-only shadow/Z-prepasses) that already
+        // completed a render pass and ran on the previous frame are redrawn every frame; compile misses
+        // asynchronously on DemandCompile even when the pass did not clear the whole target (!anyClearedWhole)
+        // or renders a small 16:9 post-process mip (hasSmall2D), avoiding multi-second RenderThread freezes.
         if (!incomplete && allHadPrevPass)
         {
             return false;
+        }
+
+        // First-frame or sporadic uncleared / small 2D targets (e.g. one-shot partial bakes or 2D LUTs)
+        // still hold synchronously on first encounter.
+        if (!anyClearedWhole || hasSmall2D)
+        {
+            return true;
         }
 
         // Large (>256x256) whole-cleared 2D scene RTs on their first frame (e.g. UE4 level entry GBuffers/HDR RTs):
