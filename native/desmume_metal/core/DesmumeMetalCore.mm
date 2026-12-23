@@ -1781,7 +1781,7 @@ static int Core_Create(const NeoDesmumeMetalCreateParams* params, char* errBuf, 
 
     // SoftRasterizer thread count (used if user switches to Software Reference A/B)
     const int ncpu = int(NSProcessInfo.processInfo.activeProcessorCount);
-    CommonSettings.num_cores = std::clamp(ncpu, 1, 8);
+    const int softRasterCores = std::clamp(ncpu, 1, 8);
     CommonSettings.advanced_timing = true;
     CommonSettings.loadToMemory = false;
     CommonSettings.micMode = TCommonSettings::InternalNoise;
@@ -1820,6 +1820,11 @@ static int Core_Create(const NeoDesmumeMetalCreateParams* params, char* errBuf, 
     //    and NDS_Init() again in the same iOS process therefore leaves dangling/NULL
     //    slot1_device/slot2_device pointers and crashes with SIGSEGV inside NDS_LoadROM().
     if (!gNdsEngineInited) {
+        // Keep GPUSubsystem / GPUEngineBase single-threaded during one-time NDS_Init() so
+        // DeSmuME does not spawn 3 permanent QOS_CLASS_USER_INTERACTIVE helper threads
+        // (_asyncEngineBufferSetupTask + Main/Sub _asyncClearTask) that wake 60x/s for <1 us
+        // of native buffer setup under Metal 4 GPU-Direct and compete for A18 Pro P-cores.
+        CommonSettings.num_cores = 1;
         if (BaseRenderer == nullptr) {
             CurrentRenderer = nullptr;
             gpu3D = &gpu3DNull;
@@ -1842,6 +1847,10 @@ static int Core_Create(const NeoDesmumeMetalCreateParams* params, char* errBuf, 
             return -4;
         }
     }
+
+    // Restore multi-core SoftRasterizer count before ApplyCoreSettingsLocked() so optional
+    // Software Reference A/B rendering still scales across CPU cores if selected.
+    CommonSettings.num_cores = softRasterCores;
 
     SPU_ChangeSoundCore(0, 0);
     SPU_SetSynchMode(ESynchMode_Synchronous, ESynchMethod_N);
